@@ -22,7 +22,7 @@ function result(): ProcurementSourceMonitoring {
 const wrappers: ReturnType<typeof mount>[] = []
 function view() { const w = mount(Monitoring, { props: { item: item(), entry: entry() } }); wrappers.push(w); return w }
 beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(result()) })
-afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers() })
+afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
   it('shows the specific failure reason and asks the original inventory to refresh', async () => {
@@ -89,7 +89,7 @@ describe('source model existing-monitoring read', () => {
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
   })
   it('withdraws the source result at expiry without starting another read', async () => {
-    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-28T01:00:00Z'))
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-28T01:00:00Z'))
     vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(result())
     const w = view(); await w.get('button').trigger('click'); await flushPromises()
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(true)
@@ -97,6 +97,53 @@ describe('source model existing-monitoring read', () => {
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
     expect(w.get('[data-testid="source-monitoring-conclusion"]').text()).toContain('expired')
     expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(1)
+  })
+  it('expires monitoring even when the browser wall clock moves backwards', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-28T01:00:00Z'))
+    let elapsed = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(result())
+    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(true)
+    vi.setSystemTime(new Date('2026-11-27T01:00:00Z')); elapsed = 61000
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
+    expect(w.get('[data-testid="source-monitoring-conclusion"]').text()).toContain('expired')
+  })
+  it('does not expire fresh server evidence just because the browser clock is ahead', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-28T01:00:00Z'))
+    const data = result()
+    vi.setSystemTime(new Date('2026-11-29T01:00:00Z'))
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('pass')
+    expect(w.get('[data-testid="availability-scope-status"]').text()).toContain('fail')
+  })
+  it('expires a shorter quality window independently of the source and availability', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    vi.setSystemTime(new Date('2026-11-28T01:00:00Z'))
+    const data = result(), until = new Date(Date.now() + 30000).toISOString()
+    data.result.quality_evidence!.valid_until = until
+    data.result.quality_evidence!.rules[0]!.valid_until = until
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    await vi.advanceTimersByTimeAsync(31000)
+    expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('unknown')
+    expect(w.get('[data-testid="quality-scope-rules"]').text()).toContain('expired')
+    expect(w.get('[data-testid="availability-scope-status"]').text()).toContain('fail')
+    expect(w.get('[data-testid="source-monitoring-conclusion"]').text()).not.toContain('expired')
+  })
+  it('does not grant fresh lifetime to evidence that expires while its response is in flight', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    vi.setSystemTime(new Date('2026-11-28T01:00:00Z'))
+    const data = result()
+    let finish!: (data: ProcurementSourceMonitoring) => void
+    vi.mocked(readProcurementSourceMonitoring).mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const w = view(); await w.get('button').trigger('click')
+    await vi.advanceTimersByTimeAsync(61000)
+    finish(data); await flushPromises()
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
+    expect(w.get('[data-testid="source-monitoring-conclusion"]').text()).toContain('expired')
   })
   it('keeps unconfigured checks distinct from passed checks', async () => {
     const data = result()

@@ -48,7 +48,7 @@ describe('policy draft preview inside the existing Group form', () => {
     expect(w.get('[data-testid="procurement-product"]').attributes('disabled')).toBeDefined()
   })
   it('sends the exact draft and clearly labels the hypothetical revision without saving', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     vi.mocked(previewProcurementScopes).mockImplementation(async ({ requests }) => response(requests))
     const w = await draftView()
     await w.get('[data-testid="catalog-preview"]').trigger('click'); await flushPromises()
@@ -193,7 +193,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(saveProcurementCatalog).not.toHaveBeenCalled()
   })
   it('shows every configured blocker from one v4 assessment, not just the first rejection', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -221,7 +221,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.text()).toContain(prefix + 'modelIdentityUnknown')
   })
   it('expires each v4 row independently without rebuilding an overall decision from a partial snapshot', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -243,7 +243,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(previewProcurementScopes).toHaveBeenCalledTimes(1)
   })
   it.each(['missing', 'null', 'empty', 'extra', 'duplicate', 'order', 'key', 'state', 'reason', 'deadline', 'unknown-deadline', 'extra-field', 'legacy-mixed'])('rejects incoherent or unknown v4 gate details and recovers (%s)', async kind => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -274,7 +274,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.findAll('[data-testid="product-evaluated-gate"]')).toHaveLength(3)
   })
   it('retains the valid v3 summary while explaining that per-gate detail is missing', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -285,7 +285,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.text()).toContain(prefix + 'gateDetailsLegacy')
   })
   it.each(['disabled', 'not_evaluated'])('preserves the explicit unevaluated price reason without claiming validity (%s)', async state => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -300,7 +300,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.unknown')
   })
   it.each(['pass', 'fail'])('expires price independently of the longer account snapshot (%s)', async state => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -323,7 +323,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="product-procurement-state"]').text()).toContain(prefix + 'productStates.constraints_passed')
   })
   it.each(['missing', 'null', 'invalid', 'past', 'too-long', 'mixed'])('rejects an untrusted price deadline and recovers on retry (%s)', async kind => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -345,7 +345,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.pass')
   })
   it('keeps legacy v2 price unknown while retaining its checked account result', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -361,7 +361,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="product-account-controls"]').text()).toContain(prefix + 'accountControlsStates.pass')
   })
   it.each(['pass', 'fail', 'unknown', 'not_required'])('intersects explicitly evaluated product gates (%s)', async state => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -374,8 +374,20 @@ describe('catalog editing and scope classification in the original operations pa
     await vi.advanceTimersByTimeAsync(300000)
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.unknown')
   })
+  it.each([-86400000, 86400000])('keeps product preview deadlines independent of client clock offset %d', async offset => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    const serverTime = Date.parse('2026-11-19T00:00:00Z')
+    vi.setSystemTime(serverTime + offset)
+    const w = await open(); await setupProbe(w)
+    await w.get('[data-testid="procurement-product"]').setValue('42')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => productPreview(requests, 'pass'))
+    await submitPreview(w); await flushPromises()
+    expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.pass')
+    await vi.advanceTimersByTimeAsync(300000)
+    expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.unknown')
+  })
   it.each(['scheduling_disabled', 'performance_paused', 'account_inactive', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded'])('keeps price and protection independent, then expires the protection snapshot (%s)', async reason => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -396,7 +408,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.unknown')
   })
   it.each(['account_unavailable', 'account_state_unconfirmed'])('keeps missing or future account state unknown (%s)', async reason => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -412,7 +424,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.unknown')
   })
   it('does not upgrade a legacy price/evidence intersection into checked account controls', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -430,7 +442,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="product-account-controls-reason"]').text()).toContain(prefix + 'accountControlsReasons.not_checked')
   })
   it.each(['missing', 'version', 'time', 'deadline', 'too-long', 'reason', 'contradiction', 'missing-expiry', 'mixed-versions'])('rejects malformed account controls and recovers on retry (%s)', async kind => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -455,7 +467,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="product-account-controls"]').text()).toContain(prefix + 'accountControlsStates.pass')
   })
   it.each(['version', 'state', 'reason', 'count', 'required', 'time', 'deadline', 'missing-gate'])('rejects inconsistent product gate intersections (%s)', async kind => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -479,7 +491,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.pass')
   })
   it('expires answer evidence, rules and the required product gate at the deadline', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -501,7 +513,7 @@ describe('catalog editing and scope classification in the original operations pa
   })
 
   it('expires a displayed pass and the required product gate without reloading', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -521,6 +533,8 @@ describe('catalog editing and scope classification in the original operations pa
   })
 
   it.each(['pass', 'fail', 'unknown', 'not_configured', 'legacy'])('shows independent latest availability conclusions (%s)', async status => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => ({
       ...fixture(), observed_at: '2026-11-19T00:00:00Z', results: requests.map(request => ({ ...request,
@@ -529,6 +543,7 @@ describe('catalog editing and scope classification in the original operations pa
       }))
     }))
     await submitPreview(w); await flushPromises()
+    await vi.advanceTimersByTimeAsync(300000)
     const expected = status === 'legacy' || status === 'pass' || status === 'fail' ? 'unknown' : status
     expect(w.get('[data-testid="availability-scope-status"]').text()).toContain(prefix + 'availabilityStates.' + expected)
     expect(w.get('[data-testid="availability-scope-evidence"]').text()).toContain(prefix + 'availabilityBoundary')
@@ -570,6 +585,8 @@ describe('catalog editing and scope classification in the original operations pa
   })
 
   it.each(['pass', 'fail', 'unknown', 'not_required'])('shows the product answer gate independently of price and full qualification (%s)', async state => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
     vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => ({
@@ -581,6 +598,7 @@ describe('catalog editing and scope classification in the original operations pa
       }))
     }))
     await submitPreview(w); await flushPromises()
+    await vi.advanceTimersByTimeAsync(300000)
     expect(w.get('[data-testid="product-answer-quality"]').text()).toContain(prefix + 'answerQualityStates.' + (state === 'pass' || state === 'fail' ? 'unknown' : state))
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.unknown')
     expect(w.get('[data-testid="product-procurement-state"]').text()).toContain(prefix + 'productStates.unknown')
@@ -601,6 +619,8 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="procurement-error"]').text()).toContain(prefix + 'previewFailed')
   })
   it.each(['pass', 'fail', 'unknown', 'not_configured', 'legacy'])('shows scope answer evidence separately from model identity (%s)', async status => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => ({
       ...fixture(), observed_at: '2026-11-19T00:00:00Z', results: requests.map(request => ({ ...request,
@@ -609,6 +629,7 @@ describe('catalog editing and scope classification in the original operations pa
       }))
     }))
     await submitPreview(w); await flushPromises()
+    await vi.advanceTimersByTimeAsync(300000)
     expect(w.get('[data-testid="quality-scope-status"]').text()).toContain(prefix + 'qualityStates.' + (['legacy', 'pass', 'fail'].includes(status) ? 'unknown' : status))
     expect(w.get('[data-testid="quality-scope-evidence"]').text()).toContain(prefix + 'modelIdentityUnknown')
     if (['pass', 'fail', 'unknown'].includes(status)) {
@@ -647,7 +668,7 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.get('[data-testid="procurement-error"]').text()).toContain(prefix + 'previewFailed')
   })
   it('previews product constraints separately and clears them when the selected product changes', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-product"]').setValue('42')
@@ -850,7 +871,7 @@ function qualityFixture(status: string) {
 
 describe('approved-source candidate evaluation', () => {
   it('requires a selected product and explicitly requests candidate mode without saving anything', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w)
     expect(w.get('[data-testid="procurement-candidate"]').attributes('disabled')).toBeDefined()
@@ -899,7 +920,7 @@ describe('approved-source candidate evaluation', () => {
 
 describe('candidate conclusions and recovery', () => {
   it.each(['unknown', 'fail', 'protected', 'bound'])('keeps %s separate from association and complete qualification', async state => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w); await w.get('[data-testid="procurement-product"]').setValue('42'); await w.get('[data-testid="procurement-candidate"]').setValue(true)
     vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
       const out=withGateDetails(productPreview(requests,'not_required')), p=out.results[0]!.product_procurement!, gates=p.evaluated_gates!
@@ -915,7 +936,7 @@ describe('candidate conclusions and recovery', () => {
     expect(w.text()).toContain(prefix+'notQualified');expect(saveProcurementCatalog).not.toHaveBeenCalled()
   })
   it('preserves the reviewed candidate on 403 and accepts only a new explicit preview', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w=await open();await setupProbe(w);await w.get('[data-testid="procurement-product"]').setValue('42');await w.get('[data-testid="procurement-candidate"]').setValue(true)
     vi.mocked(previewProcurementScopes).mockRejectedValueOnce({status:403})
     await submitPreview(w);await flushPromises();expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(false)
@@ -925,7 +946,7 @@ describe('candidate conclusions and recovery', () => {
     expect(previewProcurementScopes).toHaveBeenCalledTimes(2);expect(saveProcurementCatalog).not.toHaveBeenCalled()
   })
   it('does not render a candidate reply after returning to current-membership mode', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] });vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w=await open();await setupProbe(w);await w.get('[data-testid="procurement-product"]').setValue('42');await w.get('[data-testid="procurement-candidate"]').setValue(true)
     let resolve!:(value:ProcurementPreview)=>void
     vi.mocked(previewProcurementScopes).mockImplementationOnce(()=>new Promise(done=>{resolve=done}))

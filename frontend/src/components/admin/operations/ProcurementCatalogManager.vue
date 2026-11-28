@@ -90,7 +90,7 @@
               <div><dt class="text-gray-500">{{ t(`${p}.applicability`) }}</dt><dd>{{ item.applicability === 'covered' ? t(`${p}.covered`) : t('upstreamOps.unknown') }}</dd></div>
             </dl>
             <p v-if="item.reason" class="break-all font-mono text-xs">{{ item.reason }}</p>
-            <ProcurementScopeObservations :item="item" />
+            <ProcurementScopeObservations :item="item" :observed-now="observedNow" />
             <div v-if="item.product_procurement" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="product-procurement">
               <p class="break-words text-sm font-medium">{{ t(`${p}.productResult`, { id: item.product_procurement.group_id, revision: item.product_procurement.policy_revision }) }}</p>
               <div v-if="item.product_procurement.candidate" class="space-y-1 rounded-lg border border-amber-200 p-2 text-sm dark:border-amber-800" data-testid="product-candidate">
@@ -147,7 +147,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useNow } from '@vueuse/core'
+import { useObservationClock } from '@/composables/useObservationClock'
 import { readProcurementCatalog, saveProcurementCatalog, previewProcurementScopes, type ProcurementCatalog, type ProcurementCatalogSnapshot, type ProcurementRequestScope, type ProcurementPreview, type ProcurementEvaluatedGate, type ProcurementProfitDraft } from '@/api/admin/procurementCatalog'
 import { validProcurementSnapshot, validateProcurementCatalog } from '@/utils/procurementCatalog'
 import { cloneProcurementPolicy, procurementPolicyCommand, validateProcurementPolicy, validProcurementProfitDraft } from '@/utils/procurementPolicy'
@@ -159,7 +159,7 @@ import ProcurementScopeObservations from './ProcurementScopeObservations.vue'
 const props = withDefaults(defineProps<{ previewOnly?: boolean; productGroupId?: number; policyDraft?: GroupProcurementPolicy | null; profitDraft?: ProcurementProfitDraft; disabled?: boolean }>(), { previewOnly: false, disabled: false })
 const emit = defineEmits<{ policyConflict: [] }>()
 const { t } = useI18n(), p = 'upstreamOps.procurement'
-const now = useNow({ interval: 1000 })
+const { observedNow, observe, clear: clearClock } = useObservationClock()
 const saved = ref<ProcurementCatalogSnapshot | null>(null), latest = ref<ProcurementCatalogSnapshot | null>(null)
 const busy = ref(false), error = ref(''), conflict = ref(false), success = ref(false), result = ref<ProcurementPreview | null>(null)
 let rowKey = 0, alive = true, generation = 0
@@ -239,7 +239,8 @@ async function preview() {
   const product = productID.value, evaluateCandidate = probe.value.candidate
   const draft = props.previewOnly && props.policyDraft ? cloneProcurementPolicy(props.policyDraft) : undefined
   const profit = draft && props.profitDraft ? { ...props.profitDraft } : undefined
-  busy.value = true; error.value = ''; result.value = null
+  busy.value = true; error.value = ''; result.value = null; clearClock()
+  const started = performance.now()
   try {
     const next = await previewProcurementScopes({ requests: [request], ...(product === undefined ? {} : { product_group_id: product }), ...(evaluateCandidate ? { evaluate_candidate: true } : {}), ...(draft ? { policy_draft: draft } : {}), ...(profit ? { profit_draft: profit } : {}) }, controller.signal)
     if (!validProcurementSnapshot(next) || next.catalog.revision !== saved.value.catalog.revision || !Number.isFinite(Date.parse(next.observed_at)) || !Array.isArray(next.results) || next.results.length !== 1 ||
@@ -275,7 +276,10 @@ async function preview() {
       availabilityGate.required && availabilityGate.state !== 'unknown' && (!availability || availability.status !== availabilityGate.state))) throw new Error('unknown availability gate')
     if (projection && (projection.price_valid_until !== undefined || [3, 4].includes(projection.evaluated_gates?.version ?? 0)) && !validPriceSnapshot(projection, next.observed_at)) throw new Error('unknown price deadline')
     if (!validEvaluatedGates(next.results[0]!, next.observed_at)) throw new Error('inconsistent evaluated product gates')
-    if (alive && generation === id) result.value = next
+    if (alive && generation === id) {
+      observe(next.observed_at, started)
+      result.value = next
+    }
   } catch (e) {
     if (alive && generation === id) {
       if (draft && (e as { status?: number })?.status === 409) { error.value = 'draftConflict'; emit('policyConflict') }
@@ -293,11 +297,11 @@ function validCandidate(product: NonNullable<ProcurementPreview['results'][numbe
   return candidate.source_state !== 'fail' || product.state !== 'constraints_passed'
 }
 function candidateSourceState(candidate: { source_state: string }): string {
-  return result.value && now.value.getTime() - Date.parse(result.value.observed_at) < 30000 ? candidate.source_state : 'unknown'
+  return result.value && observedNow.value - Date.parse(result.value.observed_at) < 30000 ? candidate.source_state : 'unknown'
 }
 function knownState(value: string) { return ['classified','unclassified','scope_unconfirmed','rate_unavailable','account_unavailable','not_configured'].includes(value) ? value : 'unknown' }
 function evidenceExpired(evidence?: { valid_until: string | null }) {
-  return Boolean(evidence?.valid_until && Date.parse(evidence.valid_until) <= now.value.getTime())
+  return Boolean(evidence?.valid_until && Date.parse(evidence.valid_until) <= observedNow.value)
 }
 function productEvidenceState(gate?: { required: boolean; state: string }, evidence?: { valid_until: string | null }) {
   return gate?.required && evidenceExpired(evidence) ? 'unknown' : gate?.state ?? 'unknown'
@@ -337,7 +341,7 @@ function accountControlsReason(item: ProcurementPreview['results'][number]) {
 function validAccountControls(controls: NonNullable<ProcurementPreview['results'][number]['product_procurement']>['account_controls'], observedAt: string): boolean {
   if (!controls || controls.version !== 1 || !['pass', 'fail', 'unknown'].includes(controls.state) ||
     !Object.prototype.hasOwnProperty.call(qualityMessages.procurement.accountControlsReasons, controls.reason) ||
-    !Number.isFinite(Date.parse(controls.evaluated_at)) || Date.parse(controls.evaluated_at) !== Date.parse(observedAt) || Date.parse(observedAt) > Date.now() + 60000) return false
+    !Number.isFinite(Date.parse(controls.evaluated_at)) || Date.parse(controls.evaluated_at) !== Date.parse(observedAt)) return false
   if (controls.state === 'unknown') return ['account_unavailable', 'account_state_unconfirmed'].includes(controls.reason) && controls.valid_until === null
   if (typeof controls.valid_until !== 'string' || !Number.isFinite(Date.parse(controls.valid_until)) ||
     Date.parse(controls.valid_until) <= Date.parse(observedAt) || Date.parse(controls.valid_until) > Date.parse(observedAt) + 30000) return false

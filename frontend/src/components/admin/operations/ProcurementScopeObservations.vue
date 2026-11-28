@@ -52,11 +52,10 @@
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { useNow } from '@vueuse/core'
 import type { ProcurementClassification } from '@/api/admin/procurementCatalog'
 
-const props = defineProps<{ item: Pick<ProcurementClassification, 'quality_evidence' | 'availability_evidence'>; sourceValidUntil?: string | null }>()
-const { t } = useI18n(), p = 'upstreamOps.procurement', now = useNow({ interval: 1000 })
-const evidenceExpired = (evidence?: { valid_until: string | null }) => Boolean((props.sourceValidUntil && Date.parse(props.sourceValidUntil) <= now.value.getTime()) || (evidence?.valid_until && Date.parse(evidence.valid_until) <= now.value.getTime()))
+const props = defineProps<{ item: Pick<ProcurementClassification, 'quality_evidence' | 'availability_evidence'>; observedNow: number; sourceValidUntil?: string | null }>()
+const { t } = useI18n(), p = 'upstreamOps.procurement'
+const evidenceExpired = (evidence?: { valid_until: string | null }) => Boolean((props.sourceValidUntil && Date.parse(props.sourceValidUntil) <= props.observedNow) || (evidence?.valid_until && Date.parse(evidence.valid_until) <= props.observedNow))
 const evidenceState = (evidence?: { status: string; valid_until: string | null }) => evidence && !evidenceExpired(evidence) ? evidence.status : 'unknown'
 </script>

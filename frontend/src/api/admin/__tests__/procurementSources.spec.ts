@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../../client'
 import { sourceMonitoringCommand, readProcurementSourceMonitoring } from '../procurementSources'
 import type { ProcurementPreview } from '../procurementCatalog'
@@ -18,6 +18,7 @@ const quotation = (): UpstreamGroupCatalogView => ({ version: 1, account_id: 9, 
   version: 1, provider: 'new_api', scope: 'management_user', status: 'ok', attempted_at: '2026-11-28T00:00:00Z', received_at: '2026-11-28T00:00:00Z', fresh_until: '2026-11-28T01:00:00Z', groups: [{ id: 'vip', name: 'VIP', personal_rate: 0, public_rate: 0.5 }], changes: []
 }, impact: { sources: [], products: [], truncated: false } })
 beforeEach(() => vi.resetAllMocks())
+afterEach(() => vi.restoreAllMocks())
 
 function monitoringFixture(): ProcurementPreview {
   const observed = new Date().toISOString(), until = new Date(Date.now() + 60000).toISOString()
@@ -30,6 +31,14 @@ function monitoringFixture(): ProcurementPreview {
 }
 
 describe('exact saved source monitoring identity', () => {
+  it.each([-86400000, 86400000])('validates evidence in the server clock domain, despite client offset %d', async offset => {
+    const data = monitoringFixture()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + offset)
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const result = await readProcurementSourceMonitoring(sourceFixture(), evidenceFixture().models.entries[0]!, true)
+    expect(result.observed_at).toBe(data.observed_at)
+    expect(result.result.source_observation?.dispatchable).toBe(false)
+  })
   it.each([
     ['source_scope_matching', 'matching'], ['registration_changed', 'mapping_changed'],
     ['mapping_paused', 'source_unavailable'], ['source_group_mismatch', 'source_unavailable'],
