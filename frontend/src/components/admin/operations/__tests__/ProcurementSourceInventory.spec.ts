@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import Inventory from '../ProcurementSourceInventory.vue'
-import { listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, type ProcurementSourceMapping, type ProcurementSourcePage, type UpstreamGroupCatalogView } from '@/api/admin/procurementSources'
+import { listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, readProcurementSourceMonitoring, sourceMonitoringCommand, type ProcurementSourceMapping, type ProcurementSourcePage, type UpstreamGroupCatalogView } from '@/api/admin/procurementSources'
 import { list as listGroups } from '@/api/admin/groups'
 import { list as listAccounts } from '@/api/admin/accounts'
 
@@ -69,6 +69,26 @@ async function draft(w: ReturnType<typeof mount>) {
 }
 
 describe('source registration in the existing operations page', () => {
+  it('refreshes the current inventory page and removes stale model results through the child action', async () => {
+    const oldPage = evidencePage(), next = evidencePage()
+    oldPage.page = next.page = 2; oldPage.total = next.total = 21
+    next.items[0]!.revision++
+    next.items[0]!.evidence!.models.entries = [{ ...next.items[0]!.evidence!.models.entries[0]!, model: 'updated-model' }]
+    vi.mocked(listProcurementSources).mockResolvedValueOnce(oldPage).mockResolvedValueOnce(next)
+    const item = oldPage.items[0]!, entry = item.evidence!.models.entries[0]!
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue({ observed_at: new Date().toISOString(), result: {
+      ...sourceMonitoringCommand(item, entry, true).requests[0]!, state: 'not_configured', applicability: 'unknown', rate_source: 'unavailable', effective_rate: null, bucket: null, qualification: 'not_evaluated',
+      source_observation: { version: 1, id: item.id, revision: item.revision, group_revision: item.source_group_revision, site_revision: item.site_revision, state: 'scope_unconfirmed', reason: 'model_scope_not_declared', selection: 'supplier_declared', valid_until: null, dispatchable: false }
+    } })
+    const w = await view()
+    await w.findAll('[data-testid="source-monitoring-read"]')[0]!.trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-monitoring-conclusion"]').text()).toContain('model_scope_not_declared')
+    await w.get('[data-testid="source-monitoring-refresh"]').trigger('click'); await flushPromises()
+    expect(listProcurementSources).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }), expect.any(AbortSignal))
+    expect(w.text()).toContain('updated-model')
+    expect(w.find('[data-testid="source-monitoring-conclusion"]').exists()).toBe(false)
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(1)
+  })
   it('shows server-computed unit estimates with zero versus unknown and no qualified status', async () => {
     const next = evidencePage(), e = next.items[0]!.evidence!
     e.selection.effective_group_rate = 0.5

@@ -25,6 +25,31 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers() })
 
 describe('source model existing-monitoring read', () => {
+  it('shows the specific failure reason and asks the original inventory to refresh', async () => {
+    const data = result()
+    Object.assign(data.result.source_observation!, { state: 'scope_unconfirmed', reason: 'model_scope_not_declared', valid_until: null })
+    delete data.result.quality_evidence; delete data.result.availability_evidence
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-monitoring-conclusion"]').text()).toContain('.reasons.model_scope_not_declared')
+    await w.get('[data-testid="source-monitoring-refresh"]').trigger('click')
+    expect(w.emitted('refresh')).toHaveLength(1)
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(1)
+  })
+  it('offers the same refresh recovery for a removed registration (409)', async () => {
+    vi.mocked(readProcurementSourceMonitoring).mockRejectedValue({ response: { status: 409 } })
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain('.changed')
+    await w.get('[data-testid="source-monitoring-refresh"]').trigger('click')
+    expect(w.emitted('refresh')).toHaveLength(1)
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
+  })
+  it.each([409, 403])('uses the actual API client normalized status instead of assuming Axios shape: %s', async status => {
+    vi.mocked(readProcurementSourceMonitoring).mockRejectedValue({ status, reason: 'fixture' })
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain(status === 409 ? '.changed' : '.forbidden')
+    expect(w.find('[data-testid="source-monitoring-refresh"]').exists()).toBe(status === 409)
+  })
   it('does not start probes or eager reads; scopes the read to explicit stream mode', async () => {
     const w = view()
     expect(readProcurementSourceMonitoring).not.toHaveBeenCalled()

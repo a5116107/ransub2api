@@ -71,7 +71,9 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 		return out.Results[0]
 	}
 	require.Equal(t, "matching", read().SourceObservation.State)
-	require.Equal(t, "pass", read().Quality.Status)
+	require.Equal(t, "source_scope_matching", read().SourceObservation.Reason)
+	quality := read().Quality
+	require.Equal(t, "pass", quality.Status, "native quality evidence: %+v", quality)
 	require.Equal(t, "not_configured", read().Availability.Status)
 	plans := NewScheduledTestPlanRepository(integrationDB)
 	due := time.Now().UTC().Add(-time.Minute)
@@ -114,6 +116,7 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 	command.SourceMapping.GroupRevision++
 	changed := read()
 	require.Equal(t, "mapping_changed", changed.SourceObservation.State)
+	require.Equal(t, "registration_changed", changed.SourceObservation.Reason)
 	require.Nil(t, changed.Quality)
 	require.Nil(t, changed.Availability)
 	command.SourceMapping.GroupRevision--

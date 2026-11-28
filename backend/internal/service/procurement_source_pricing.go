@@ -33,7 +33,7 @@ type ProcurementSourceUnitComponent struct {
 // AddProcurementSourcePricing enriches only the administrator's existing read
 // model. Hold one catalog read lock per source so hot reload cannot mix model
 // versions within a single result. No network/files, writes or mutable caches.
-func (s *ChannelService) AddProcurementSourcePricing(row *ProcurementSourceMapping) {
+func (s *ChannelService) AddProcurementSourcePricing(row *ProcurementSourceMapping, readStarted time.Time) {
 	if row == nil || row.Evidence == nil || row.Evidence.Models.Status != "declared" {
 		return
 	}
@@ -43,7 +43,17 @@ func (s *ChannelService) AddProcurementSourcePricing(row *ProcurementSourceMappi
 	}
 	for i := range row.Evidence.Models.Entries {
 		entry := &row.Evidence.Models.Entries[i]
-		entry.UnitQuote = s.procurementSourceUnitQuote(row, entry, time.Now().UTC())
+		// Keep the database snapshot's clock domain. Counting the full monotonic
+		// read duration is a conservative upper bound, including catalog-lock
+		// waits, and never extends the evidence's original expiry.
+		at := time.Time{}
+		if !readStarted.IsZero() && !row.Evidence.AssessedAt.IsZero() {
+			elapsed := time.Since(readStarted)
+			if elapsed >= 0 {
+				at = row.Evidence.AssessedAt.Add(elapsed)
+			}
+		}
+		entry.UnitQuote = s.procurementSourceUnitQuote(row, entry, at)
 	}
 }
 
@@ -54,7 +64,7 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 	if entry.Conclusion != "covered" {
 		return quote
 	}
-	if evidence.Models.ExpiresAt == nil || !at.Before(*evidence.Models.ExpiresAt) || at.Before(evidence.AssessedAt) ||
+	if at.IsZero() || evidence.Models.ExpiresAt == nil || !at.Before(*evidence.Models.ExpiresAt) || at.Before(evidence.AssessedAt) ||
 		(evidence.Selection.Status != "supplier_declared" && evidence.Selection.Status != "receipt_confirmed") {
 		quote.Status = "evidence_expired"
 		return quote

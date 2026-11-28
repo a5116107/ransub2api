@@ -68,7 +68,7 @@ export interface ProcurementClassification extends ProcurementRequestScope {
 }
 export interface ProcurementSourceObservationSelection { id: number; revision: number; group_revision: number; site_revision: number }
 export interface ProcurementSourceObservation extends ProcurementSourceObservationSelection {
-  version: 1; state: 'matching' | 'mapping_changed' | 'source_unavailable' | 'scope_unconfirmed'; selection: string; valid_until: string | null; dispatchable: false
+  version: 1; state: 'matching' | 'mapping_changed' | 'source_unavailable' | 'scope_unconfirmed'; reason?: string; selection: string; valid_until: string | null; dispatchable: false
 }
 export interface ProcurementEvaluatedGate {
   key: 'price' | 'account_controls' | 'answer_quality' | 'availability'

@@ -122,6 +122,13 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 		command := map[string]any{"source_version": "reviewed-fixture-v1", "reason": "local contract fixture", "expires_at": time.Now().UTC().Add(validFor), "confirm_current_binding": true, "expected_revision": revision, "entries": []any{map[string]any{"model": "wire-model", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true}}}
 		_, err = management.UpdateAccount(ctx, accountID, &service.UpdateAccountInput{ManualRateApplicability: json.RawMessage(encode(command))})
 		require.NoError(t, err)
+		// Preserve the real admin validation/binding path, then put this
+		// synthetic repository fixture's timestamps on its SQL read clock.
+		// No lifetime is extended: it still lasts exactly validFor.
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(jsonb_set(extra,
+ ARRAY[$2,'observed_at'],to_jsonb(t.at)),ARRAY[$2,'expires_at'],to_jsonb(t.at+$3::bigint*interval '1 microsecond'))
+ FROM (SELECT clock_timestamp() AS at) t WHERE id=$1`, accountID, service.UpstreamBillingManualApplicabilityExtraKey, validFor.Microseconds())
+		require.NoError(t, err)
 	}
 	request := service.ProfitPreviewRequestScope{AccountID: accountID, PublicModel: "public-model", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "wire-model", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}}
 	preview := func(scopes ...service.ProfitPreviewRequestScope) *service.ProcurementClassificationPreview {
@@ -249,7 +256,7 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 		require.Nil(t, original.Results[0].Product.Candidate)
 		candidate := read(true)
 		row := candidate.Results[0]
-		require.Equal(t, "constraints_passed", row.Product.State)
+		require.Equal(t, "constraints_passed", row.Product.State, "classification=%s reason=%s applicability=%s; product=%+v", row.State, row.Reason, row.Applicability, row.Product)
 		require.Equal(t, "pass", row.Product.EvaluatedGates.State)
 		require.Equal(t, 2, row.Product.Version)
 		require.False(t, row.Product.Candidate.InProduct)
@@ -352,7 +359,7 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 		}
 		savePolicy(true)
 		out := readProduct(groupID)
-		require.Equal(t, "classified", out.Results[0].State)
+		require.Equal(t, "classified", out.Results[0].State, "reason=%s applicability=%s", out.Results[0].Reason, out.Results[0].Applicability)
 		require.Equal(t, "blocked", out.Results[0].Product.State)
 		require.Equal(t, service.ProfitPreviewClassRejectedSource, out.Results[0].Product.PriceClass)
 		require.Equal(t, "fail", out.Results[0].Product.EvaluatedGates.State)
@@ -469,13 +476,13 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 			require.True(t, expected.Equal(*product.PriceValidUntil), "use the original declaration's exact deadline, not a new 30-second lease")
 			require.True(t, product.PriceValidUntil.Before(*product.AccountControls.ValidUntil))
 			require.True(t, expected.Equal(*product.EvaluatedGates.ValidUntil))
-			timer := time.NewTimer(time.Until(expected) + time.Millisecond)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
+			// Observe expiry on the same authority used by the preview. A host
+			// timer alone does not prove the Docker database reached this instant.
+			require.Eventually(t, func() bool {
+				var expired bool
+				err := db.QueryRowContext(ctx, `SELECT clock_timestamp()>=$1`, expected).Scan(&expired)
+				return err == nil && expired
+			}, 15*time.Second, 50*time.Millisecond, "database must reach the original evidence deadline")
 			out = readProduct(groupID)
 			require.Equal(t, "unknown", out.Results[0].Product.EvaluatedGates.State)
 			require.Nil(t, out.Results[0].Product.PriceValidUntil)

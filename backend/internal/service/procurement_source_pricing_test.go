@@ -25,7 +25,7 @@ func procurementSourcePricingFixture(t *testing.T, raw string) (*ChannelService,
 
 func TestProcurementSourcePricingUsesExactCatalogAndNativeUnitCalculation(t *testing.T) {
 	s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0.0000002,"cache_creation_input_token_cost":0.0000025}}`)
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	quote := row.Evidence.Models.Entries[0].UnitQuote
 	require.NotNil(t, quote)
 	require.Equal(t, "estimated", quote.Status)
@@ -43,10 +43,36 @@ func TestProcurementSourcePricingUsesExactCatalogAndNativeUnitCalculation(t *tes
 	require.Equal(t, "scope_not_covered", row.Evidence.Models.Entries[1].UnitQuote.Status)
 }
 
+func TestProcurementSourcePricingKeepsDatabaseClockAndReadElapsedBound(t *testing.T) {
+	for _, offset := range []time.Duration{-2 * time.Second, 2 * time.Second} {
+		t.Run(offset.String(), func(t *testing.T) {
+			s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001}}`)
+			row.Evidence.AssessedAt = time.Now().UTC().Add(offset)
+			until := row.Evidence.AssessedAt.Add(time.Second)
+			row.Evidence.Models.ExpiresAt = &until
+			s.AddProcurementSourcePricing(row, time.Now())
+			require.Equal(t, "partial", row.Evidence.Models.Entries[0].UnitQuote.Status, "host/database skew does not expire a current database snapshot")
+			require.Equal(t, until, *row.Evidence.Models.Entries[0].UnitQuote.ExpiresAt)
+			s.AddProcurementSourcePricing(row, time.Now().Add(-2*time.Second))
+			require.Equal(t, "evidence_expired", row.Evidence.Models.Entries[0].UnitQuote.Status, "the complete read duration conservatively counts against the original deadline")
+			require.Empty(t, row.Evidence.Models.Entries[0].UnitQuote.Components)
+		})
+	}
+}
+
+func TestProcurementSourcePricingRejectsMissingOrFutureReadClock(t *testing.T) {
+	for _, start := range []time.Time{{}, time.Now().Add(time.Hour)} {
+		s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002}}`)
+		s.AddProcurementSourcePricing(row, start)
+		require.Equal(t, "evidence_expired", row.Evidence.Models.Entries[0].UnitQuote.Status)
+		require.Empty(t, row.Evidence.Models.Entries[0].UnitQuote.Components)
+	}
+}
+
 func TestProcurementSourcePricingMissingZeroAndPriorityAreNotSubstituted(t *testing.T) {
 	s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0,"output_cost_per_token":0.00001,"input_cost_per_token_priority":0.000004,"output_cost_per_token_priority":0.00002,"cache_read_input_token_cost":null,"cache_creation_input_token_cost":-1}}`)
 	row.Evidence.Models.Entries[1].Conclusion = "covered"
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	normal := row.Evidence.Models.Entries[0].UnitQuote
 	require.Equal(t, "partial", normal.Status)
 	require.NotNil(t, normal.Components[0].Amount)
@@ -61,10 +87,10 @@ func TestProcurementSourcePricingMissingZeroAndPriorityAreNotSubstituted(t *test
 
 func TestProcurementSourcePricingNeverUsesFamilyFallbackOrOtherVendor(t *testing.T) {
 	s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"anthropic","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001}}`)
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	require.Equal(t, "provider_mismatch", row.Evidence.Models.Entries[0].UnitQuote.Status)
 	row.Evidence.Models.Entries[0].Model = "gpt-fixture-unknown"
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	require.Equal(t, "model_not_exact", row.Evidence.Models.Entries[0].UnitQuote.Status)
 	require.Empty(t, row.Evidence.Models.Entries[0].UnitQuote.Components)
 }
@@ -73,7 +99,7 @@ func TestProcurementSourcePricingIsVersionedAndDoesNotMutateTheCatalog(t *testin
 	s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0,"long_context_input_token_threshold":1,"long_context_input_cost_multiplier":10}}`)
 	before, err := json.Marshal(s.pricingService.pricingData)
 	require.NoError(t, err)
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	quote := row.Evidence.Models.Entries[0].UnitQuote
 	require.Equal(t, "estimated", quote.Status)
 	require.InDelta(t, 1, *quote.Components[0].Amount, 1e-12, "per-million is a unit, not a million-token long-context request")
@@ -81,10 +107,10 @@ func TestProcurementSourcePricingIsVersionedAndDoesNotMutateTheCatalog(t *testin
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	hash := quote.BaselineHash
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	require.Equal(t, hash, row.Evidence.Models.Entries[0].UnitQuote.BaselineHash)
 	s.pricingService.pricingData["gpt-fixture"].InputCostPerToken = .000003
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	require.NotEqual(t, hash, row.Evidence.Models.Entries[0].UnitQuote.BaselineHash)
 	require.InDelta(t, 1.5, *row.Evidence.Models.Entries[0].UnitQuote.Components[0].Amount, 1e-12)
 }
@@ -93,15 +119,15 @@ func TestProcurementSourcePricingRechecksEvidenceAndNeverUsesCOrSavedRate(t *tes
 	s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001}}`)
 	rate := 0.0
 	row.Evidence.Selection.EffectiveGroupRate = &rate
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	require.Zero(t, *row.Evidence.Models.Entries[0].UnitQuote.Components[0].Amount)
 	row.Evidence.Models.ExpiresAt = probeTimePtr(time.Now().Add(-time.Second))
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	require.Equal(t, "evidence_expired", row.Evidence.Models.Entries[0].UnitQuote.Status)
 	require.Empty(t, row.Evidence.Models.Entries[0].UnitQuote.Components)
 	row.Evidence.Models.ExpiresAt = probeTimePtr(time.Now().Add(time.Hour))
 	row.Evidence.Selection.EffectiveGroupRate = nil
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	require.Equal(t, "rate_unavailable", row.Evidence.Models.Entries[0].UnitQuote.Status)
 }
 
@@ -115,7 +141,7 @@ func TestProcurementSourcePricingDeclarationPresenceIsNotZeroOrLooseJSON(t *test
 	} {
 		t.Run(fields, func(t *testing.T) {
 			s, row := procurementSourcePricingFixture(t, fmt.Sprintf(`{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,%s}}`, fields))
-			s.AddProcurementSourcePricing(row)
+			s.AddProcurementSourcePricing(row, time.Now())
 			require.Nil(t, row.Evidence.Models.Entries[0].UnitQuote.Components[2].Amount)
 		})
 	}
@@ -124,7 +150,7 @@ func TestProcurementSourcePricingDeclarationPresenceIsNotZeroOrLooseJSON(t *test
 func TestProcurementSourcePricingNativePolicyMismatchNeverInventsAFreeFastTier(t *testing.T) {
 	s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"input_cost_per_token_priority":0,"output_cost_per_token_priority":0}}`)
 	row.Evidence.Models.Entries[1].Conclusion = "covered"
-	s.AddProcurementSourcePricing(row)
+	s.AddProcurementSourcePricing(row, time.Now())
 	fast := row.Evidence.Models.Entries[1].UnitQuote
 	require.Equal(t, "partial", fast.Status)
 	require.Equal(t, "billing_policy_differs", fast.Components[0].Status)
@@ -153,7 +179,7 @@ func TestProcurementSourcePricingConcurrentCatalogReloadIsOneCoherentBaseline(t 
 		}
 	}()
 	for range 100 {
-		s.AddProcurementSourcePricing(row)
+		s.AddProcurementSourcePricing(row, time.Now())
 		quote := row.Evidence.Models.Entries[0].UnitQuote
 		require.InDelta(t, *quote.Components[0].Amount*5, *quote.Components[1].Amount, 1e-12)
 	}

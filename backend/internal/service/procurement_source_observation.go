@@ -26,37 +26,92 @@ type ProcurementSourceObservation struct {
 	Version int `json:"version"`
 	ProcurementSourceObservationSelection
 	State        string     `json:"state"`
+	Reason       string     `json:"reason,omitempty"`
 	Selection    string     `json:"selection"`
 	ValidUntil   *time.Time `json:"valid_until"`
 	Dispatchable bool       `json:"dispatchable"`
 }
 
 func AssessProcurementSourceObservation(row *ProcurementSourceMapping, expected ProcurementSourceObservationSelection, request ProfitPreviewRequestScope, at time.Time) *ProcurementSourceObservation {
-	out := &ProcurementSourceObservation{Version: 1, ProcurementSourceObservationSelection: expected, State: "source_unavailable", Selection: "unavailable"}
+	out := &ProcurementSourceObservation{Version: 1, ProcurementSourceObservationSelection: expected, State: "source_unavailable", Reason: "mapping_unavailable", Selection: "unavailable"}
+	blocked := func(reason string) *ProcurementSourceObservation { out.Reason = reason; return out }
 	if row == nil {
 		return out
 	}
 	out.ProcurementSourceObservationSelection = ProcurementSourceObservationSelection{ID: row.ID, Revision: row.Revision, GroupRevision: row.SourceGroupRevision, SiteRevision: row.SiteRevision}
 	if !expected.Valid() || out.ProcurementSourceObservationSelection != expected {
 		out.State = "mapping_changed"
-		return out
+		return blocked("registration_changed")
 	}
 	e := row.Evidence
-	if row.RouteIdentity != "current" || !row.Enabled || !row.SourceGroupEnabled || row.AccountDeleted || row.LocalGroupDeleted ||
-		!row.InLocalGroup || row.AccountStatus != StatusActive || row.LocalGroupStatus != StatusActive ||
-		row.Platform != row.AccountPlatform || row.Platform != row.LocalGroupPlatform || e == nil || e.Version != 1 {
-		return out
+	switch {
+	case !row.Enabled:
+		return blocked("mapping_paused")
+	case !row.SourceGroupEnabled:
+		return blocked("source_group_paused")
+	case row.AccountDeleted:
+		return blocked("account_deleted")
+	case row.LocalGroupDeleted:
+		return blocked("local_group_deleted")
+	case row.Platform != row.AccountPlatform || row.Platform != row.LocalGroupPlatform:
+		return blocked("platform_mismatch")
+	case !row.InLocalGroup:
+		return blocked("source_membership_missing")
+	case row.AccountStatus != StatusActive:
+		return blocked("account_inactive")
+	case row.LocalGroupStatus != StatusActive:
+		return blocked("local_group_inactive")
+	case row.RouteIdentity == "changed":
+		return blocked("route_changed")
+	case row.RouteIdentity != "current":
+		return blocked("route_unconfirmed")
+	case e == nil:
+		return blocked("evidence_unavailable")
+	case e.Version != 1 || at.Before(e.AssessedAt):
+		return blocked("evidence_invalid")
 	}
 	out.Selection = e.Selection.Status
-	if (e.Selection.Status != "supplier_declared" && e.Selection.Status != "receipt_confirmed") || e.Selection.GroupID != row.ExternalGroupID ||
-		e.Models.Status != "declared" || at.Before(e.AssessedAt) || e.Selection.ExpiresAt == nil || e.Models.ExpiresAt == nil ||
-		!at.Before(*e.Selection.ExpiresAt) || !at.Before(*e.Models.ExpiresAt) {
-		return out
+	switch e.Selection.Status {
+	case "not_observed":
+		return blocked("quote_not_observed")
+	case "failed":
+		return blocked("quote_failed")
+	case "invalid":
+		return blocked("evidence_invalid")
+	case "expired":
+		return blocked("quote_expired")
+	case "mismatch":
+		return blocked("source_group_mismatch")
+	case "supplier_declared", "receipt_confirmed":
+	default:
+		return blocked("source_group_unconfirmed")
+	}
+	switch {
+	case e.Selection.GroupID != row.ExternalGroupID:
+		return blocked("source_group_mismatch")
+	case e.Selection.ExpiresAt == nil:
+		return blocked("evidence_invalid")
+	case !at.Before(*e.Selection.ExpiresAt):
+		return blocked("quote_expired")
+	case e.Models.Status == "invalid":
+		return blocked("evidence_invalid")
+	case e.Models.Status == "expired":
+		return blocked("models_expired")
+	case e.Models.Status != "declared":
+		return blocked("models_unavailable")
+	case e.Models.ExpiresAt == nil:
+		return blocked("evidence_invalid")
+	case !at.Before(*e.Models.ExpiresAt):
+		return blocked("models_expired")
 	}
 	out.State = "scope_unconfirmed"
-	if request.AccountID != row.AccountID || request.PublicModel != request.Scope.Model || !billingApplicabilityScopeShapeKnown(request.Scope) {
-		return out
+	if request.AccountID != row.AccountID {
+		return blocked("account_scope_mismatch")
 	}
+	if request.PublicModel != request.Scope.Model || !billingApplicabilityScopeShapeKnown(request.Scope) {
+		return blocked("request_scope_unconfirmed")
+	}
+	out.Reason = "model_scope_not_declared"
 	// Stream is explicitly selected by the caller, then checked independently
 	// by the native monitoring assessors. The price declaration does not imply
 	// either stream mode was observed, nor does an excluded price block reading.
@@ -68,6 +123,7 @@ func AssessProcurementSourceObservation(row *ProcurementSourceMapping, expected 
 			continue
 		}
 		out.State = "matching"
+		out.Reason = "source_scope_matching"
 		until := *e.Selection.ExpiresAt
 		if e.Models.ExpiresAt.Before(until) {
 			until = *e.Models.ExpiresAt

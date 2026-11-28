@@ -133,7 +133,7 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 		request := service.ProfitPreviewRequestScope{AccountID: account, PublicModel: "gpt-fixture", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "gpt-fixture", ServiceTier: "priority", ReasoningEffort: "high", Capability: "text", Stream: true}}
 		selection := &service.ProcurementSourceObservationSelection{ID: item.ID, Revision: item.Revision, GroupRevision: item.SourceGroupRevision, SiteRevision: item.SiteRevision}
 		command := service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{request}, SourceMapping: selection}
-		readMonitoring := func(state string) {
+		readMonitoring := func(state, reason string) {
 			t.Helper()
 			raw, err := json.Marshal(command)
 			require.NoError(t, err)
@@ -146,6 +146,7 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 			require.Len(t, envelope.Data.Results, 1)
 			result := envelope.Data.Results[0]
 			require.Equal(t, state, result.SourceObservation.State)
+			require.Equal(t, reason, result.SourceObservation.Reason)
 			require.False(t, result.SourceObservation.Dispatchable)
 			require.Equal(t, "not_evaluated", result.Qualification)
 			require.Nil(t, result.Product)
@@ -162,32 +163,61 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 		}
 		for _, stream := range []bool{true, false} {
 			command.Requests[0].Scope.Stream = stream
-			readMonitoring("matching")
+			readMonitoring("matching", "source_scope_matching")
 		}
 		command.Requests[0].Scope.ReasoningEffort = "low"
-		readMonitoring("scope_unconfirmed")
+		readMonitoring("scope_unconfirmed", "model_scope_not_declared")
 		command.Requests[0] = request
 		selection.Revision++
-		readMonitoring("mapping_changed")
+		readMonitoring("mapping_changed", "registration_changed")
 		selection.Revision--
 		_, err = db.Exec(`UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"rotated-fixture-key"') WHERE id=$1`, account)
 		require.NoError(t, err)
-		readMonitoring("source_unavailable")
+		readMonitoring("source_unavailable", "route_changed")
 		_, err = db.Exec(`UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"do-not-disclose-key"') WHERE id=$1`, account)
 		require.NoError(t, err)
-		readMonitoring("matching")
+		readMonitoring("matching", "source_scope_matching")
 		_, err = db.Exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, account, group)
 		require.NoError(t, err)
-		readMonitoring("source_unavailable")
+		readMonitoring("source_unavailable", "source_membership_missing")
 		_, err = db.Exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, group)
 		require.NoError(t, err)
-		readMonitoring("matching")
+		readMonitoring("matching", "source_scope_matching")
+		for _, variant := range []string{"failed", "expired", "wrong_group"} {
+			changed := snapshot
+			changed.Data = make(map[string]any, len(snapshot.Data))
+			for key, value := range snapshot.Data {
+				changed.Data[key] = value
+			}
+			reason := "quote_failed"
+			switch variant {
+			case "failed":
+				changed.Status = "failed"
+			case "expired":
+				expires := time.Now().UTC().Add(-time.Second)
+				changed.FreshUntil = &expires
+				reason = "quote_expired"
+			case "wrong_group":
+				changed.Data["selected_group_id"] = "42"
+				reason = "source_group_mismatch"
+			}
+			raw, err := json.Marshal(changed)
+			require.NoError(t, err)
+			_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+			require.NoError(t, err)
+			readMonitoring("source_unavailable", reason)
+		}
+		raw, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		readMonitoring("matching", "source_scope_matching")
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
-		readMonitoring("matching")
+		readMonitoring("matching", "source_scope_matching")
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
 		require.Equal(t, beforeRead, afterRead)
 		selection.ID = 9007199254740991
-		raw, err := json.Marshal(command)
+		raw, err = json.Marshal(command)
 		require.NoError(t, err)
 		missing := run("POST", "/preview", string(raw))
 		require.Equal(t, 409, missing.Code, missing.Body.String())

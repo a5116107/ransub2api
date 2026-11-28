@@ -104,6 +104,16 @@ func procurementQualityFixture(t *testing.T, managed ...bool) (*service.Schedule
 	scope := sample.PelicanConfig.QualityMeasurement.Scope
 	scope.ServiceTier, scope.ReasoningEffort = "unspecified", "unspecified"
 	m := sample.PelicanConfig.QualityMeasurement
+	// Repository evidence is evaluated against PostgreSQL's clock. Windows
+	// and the Docker VM can drift independently; keep synthetic observation
+	// times on that authority rather than manufacturing a future sample.
+	var observed time.Time
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT clock_timestamp()-interval '1 millisecond'`).Scan(&observed))
+	m.ObservedAt, m.CompletedAt = observed, observed
+	sample.StartedAt, sample.FinishedAt = observed, observed
+	sample.QualityRouteEvidence.ObservedAt = observed
+	sample.PelicanConfig.AvailabilityResult.StartedAt = observed
+	sample.PelicanConfig.AvailabilityResult.FinishedAt = observed
 	m.ValidForSeconds = 60
 	until := m.ObservedAt.Add(time.Minute)
 	m.ValidUntil = &until
@@ -127,7 +137,9 @@ func saveProcurementQualityRound(t *testing.T, plan *service.ScheduledTestPlan, 
 	require.NoError(t, err)
 	lease, err := time.Parse(time.RFC3339Nano, sample.QualityRoundID)
 	require.NoError(t, err)
-	require.NoError(t, NewScheduledTestPlanRepository(integrationDB).FinishPelican(t.Context(), plan.ID, lease, time.Now().UTC().Truncate(time.Microsecond)))
+	var finished time.Time
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT clock_timestamp()`).Scan(&finished))
+	require.NoError(t, NewScheduledTestPlanRepository(integrationDB).FinishPelican(t.Context(), plan.ID, lease, finished))
 }
 
 func TestProcurementQualityEvidenceCurrentRound(t *testing.T) {

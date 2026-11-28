@@ -30,6 +30,27 @@ function monitoringFixture(): ProcurementPreview {
 }
 
 describe('exact saved source monitoring identity', () => {
+  it.each([
+    ['source_scope_matching', 'matching'], ['registration_changed', 'mapping_changed'],
+    ['mapping_paused', 'source_unavailable'], ['source_group_mismatch', 'source_unavailable'],
+    ['quote_expired', 'source_unavailable'], ['models_expired', 'source_unavailable'],
+    ['model_scope_not_declared', 'scope_unconfirmed']
+  ] as const)('accepts a reason only within its actual state: %s', async (reason, state) => {
+    const data = monitoringFixture(), r = data.results[0]!
+    Object.assign(r.source_observation!, { reason, state })
+    if (state !== 'matching') {
+      r.source_observation!.valid_until = null; delete r.quality_evidence; delete r.availability_evidence
+    }
+    if (state === 'mapping_changed') r.source_observation!.revision++
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    expect((await readProcurementSourceMonitoring(sourceFixture(), evidenceFixture().models.entries[0]!, true)).result.source_observation).toMatchObject({ reason, state })
+  })
+  it.each(['private-arbitrary-reason', 'source_group_mismatch', null, '', 5])('rejects unknown or contradictory source reasons: %s', async reason => {
+    const data = monitoringFixture()
+    Object.assign(data.results[0]!.source_observation!, { reason })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), evidenceFixture().models.entries[0]!, true)).rejects.toThrow()
+  })
   it('reads existing preview with revisions, exact options, explicit stream and cancellation', async () => {
     const item = sourceFixture(), entry = { ...evidenceFixture().models.entries[0]!, text_verbosity: 'high', reasoning_summary: 'auto', include_encrypted_content: true }
     const command = sourceMonitoringCommand(item, entry, false)

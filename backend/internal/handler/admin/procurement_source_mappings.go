@@ -36,6 +36,7 @@ func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
 	defer cancel()
 	switch c.Request.Method {
 	case http.MethodGet:
+		readStarted := time.Now()
 		if c.Param("id") != "" {
 			id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 			if err != nil {
@@ -47,7 +48,7 @@ func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
 				procurementSourceMappingError(c, err)
 				return
 			}
-			h.channelService.AddProcurementSourcePricing(out)
+			h.channelService.AddProcurementSourcePricing(out, readStarted)
 			response.Success(c, out)
 			return
 		}
@@ -58,7 +59,7 @@ func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
 			return
 		}
 		for i := range out.Items {
-			h.channelService.AddProcurementSourcePricing(&out.Items[i])
+			h.channelService.AddProcurementSourcePricing(&out.Items[i], readStarted)
 		}
 		response.Success(c, out)
 	case http.MethodPost:

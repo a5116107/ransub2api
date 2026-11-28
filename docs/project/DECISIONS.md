@@ -4880,3 +4880,14 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 开发首轮发现抽取后未用导入/函数，已删除；新增集成夹具的SiteID字段名、缺Data.observed_at和空next_run_at分别导致编译/声明/租约断言失败，按实际字段与原合同修夹具，不放宽产品规则。浏览器首次错误cwd导致Tailwind未读本项目配置，随后夹具误用availability理由码及英文unknown文案；均按真实源码修夹具后重验，失败不计通过。
 - 前端5套Vitest267pass/0fail，最后展开依据后两套169pass（重叠，不相加），类型及12路径ESLint exit0。原Edge/Vite加载真实来源清册及API客户端，中英390/1440共40检查通过，pageerror/未预期API/外站请求0；含键盘读取/依据展开收起、流式切换、失败/恢复、版本变化/到期撤结论、清册刷新和无横向溢出。API为隔离夹具，不冒充生产；最小截图与source-monitoring.latest.json复用H:/Root/DevCache/evidence/sub2api-production-flow-review。
 - 无迁移，未运行CI/推送/PR/发布/部署，不改生产。保留既有首页/图册/设计历史未提交内容，不夹带；旧拒删dist及历史产物仍由宿主/拥有者解除，不重试绕行。来源请求选组回执、供应商模型/Fast分项基准和缓存域证据仍是B2/C2及安全迁移依赖，读取质量通过不升级为验真/高缓存/自动供货资格。
+
+## 2026-11-29：D7.4-C1/E1 来源监测原因、原位刷新与目录测算时钟
+
+- 接续“继续推进任务”，在ba5862483后的唯一工作区/研发分支原位改造；25类有界原因解释登记/暂停/账号/厂商/关联/线路/报价/模型范围等首个阻断，不增加资格门、采集器或数据库。source_observation.reason可选，旧客户端可忽略，旧服务器缺字段时沿原状态展示；新客户端拒绝未知或与state矛盾的原因。模型身份unknown、dispatchable=false及原监测/成本/成员/调度保持，原28项20done/8partial不变。
+- 模型范围不再声明、登记版本变化、登记移除409或页面证据到期时，可键盘点击“刷新清册”，调用原当前分页读路径，撤旧模型和监测结果再选；不重新登记、自动检测、恢复停用或改成员。现有原账号管理入口继续承接报价/组绑定/停用问题。
+- 发现真实错误合同缺口：api/client.ts把Axios错误规范化为顶层status，组件仅查response.status，409/403均误显示普通失败，且409无刷新动作。两条红测明确复现后，组件原位读取规范化状态并兼容原错误形状；浏览器走真实API客户端，409显示登记变化/刷新，403显示权限且无刷新越权动作。
+- PG原HTTP读回出现应为estimated却evidence_expired，源码确认目录估价用本机time.Now与数据库assessed_at比较；两时钟略偏便会误判未来/过期。AddProcurementSourcePricing原位改为必传读取起点，按数据库核对时间+从读前累计的单调耗时上界（含目录锁/逐项处理）复核原期限，不续期；零/未来起点拒绝。两处生产调用和所有测试同步，不保留旧签名/平行实现。服务用例覆盖数据库时钟前后2秒、读耗时越界、缺起点及真实0/普通Fast/目录热更新。
+- 早期PG扩大回归还发现合成质量invalid_measurement/untracked_run及手工报价scope_expired。原因定位到夹具把Windows主机观测/整轮完成时间与Docker PG核对时钟混用，不是放行策略错误。仅把合成测量、探测、线路观测、整轮完成及手工声明的相对寿命对齐其数据库权威；3秒期限仍用原存储值，并有界观察数据库实际到期，未延长生产期限、改skip或放宽任何判定。此前失败与SQL finisher再次暴露的untracked_run保留；生产多节点仍要求原时钟同步，不外推本地修复为全局业务恢复。
+- 服务最终采购/来源聚焦race exit0（1.352s）；四包unit,integration-tag vet已过。真实PG18/Redis8扩大命令：go test -race -p 1 -parallel 2 -tags=integration ./internal/repository -run '^Test(ProcurementSourceObservation|ProcurementSourceMappingHTTP|ProcurementQuality|ProcurementCatalogPostgres)' -count=1 -timeout=6m，exit0/27.789s，含原质量scope矩阵、多规则、同事务/取消恢复、成本预演、管理HTTP原因和只读性/本地供应商接收0；来源监测/管理HTTP专项另以-count=2复验通过（18.921s），原期限/原因/恢复与零写入/零出站保持；最终四包fast增量lint为0 issues。
+- 前端五套284pass/0fail，类型/9路径ESLint exit0，Go/TS/中英25原因键逐一对应。Edge加载真实来源清册与API客户端，中英390/1440共56项通过，pageerror/未预期API/外站请求0；键盘懒读、五类明确原因、刷新后的模型独立读回/旧结果撤下、409/403/503、恢复及过期覆盖。浏览器为隔离API夹具，不冒充生产；初轮等待刷新后的折叠模型“可见”超时，改先确认已读回再显式展开原控件，未改产品数据迁就夹具。最小证据复用H:/Root/DevCache/evidence/sub2api-production-flow-review/source-monitoring-reasons.latest.json及四张截图。
+- 设计12.1.16与STATE在原位置更新；仅本地提交，不推送/CI/PR/发行/部署。既有首页/图册/设计历史改动保护且不夹带；旧拒删dist/历史资源不重试。B2/C2仍等待业务固定组回执和供应商模型/Fast分项共同基准，D5/D6缓存域及D8/D9原混版/生产验收不因界面或本地回归关闭。

@@ -48,6 +48,17 @@ export interface CreateProcurementSourceMapping {
 
 export interface ProcurementSourceMonitoring { observed_at: string; result: ProcurementClassification }
 
+const sourceReasonStates: Record<string, string> = {
+  source_scope_matching: 'matching', registration_changed: 'mapping_changed',
+  mapping_unavailable: 'source_unavailable', mapping_paused: 'source_unavailable', source_group_paused: 'source_unavailable',
+  account_deleted: 'source_unavailable', local_group_deleted: 'source_unavailable', platform_mismatch: 'source_unavailable',
+  source_membership_missing: 'source_unavailable', account_inactive: 'source_unavailable', local_group_inactive: 'source_unavailable',
+  route_changed: 'source_unavailable', route_unconfirmed: 'source_unavailable', evidence_unavailable: 'source_unavailable', evidence_invalid: 'source_unavailable',
+  quote_not_observed: 'source_unavailable', quote_failed: 'source_unavailable', quote_expired: 'source_unavailable',
+  source_group_mismatch: 'source_unavailable', source_group_unconfirmed: 'source_unavailable', models_expired: 'source_unavailable', models_unavailable: 'source_unavailable',
+  account_scope_mismatch: 'scope_unconfirmed', request_scope_unconfirmed: 'scope_unconfirmed', model_scope_not_declared: 'scope_unconfirmed'
+}
+
 export function sourceMonitoringCommand(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean): ProcurementPreviewCommand {
   const scope: ProcurementRequestScope['scope'] = { version: entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
     protocol: entry.protocol, stream, model: entry.model, service_tier: entry.service_tier, reasoning_effort: entry.reasoning_effort, capability: 'text',
@@ -64,6 +75,7 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
     !['matching', 'mapping_changed', 'source_unavailable', 'scope_unconfirmed'].includes(source.state) ||
     ![source.revision, source.group_revision, source.site_revision].every(v => integer(v)) ||
     !['unavailable', 'not_observed', 'failed', 'invalid', 'expired', 'unverified', 'mismatch', 'supplier_declared', 'receipt_confirmed'].includes(source.selection) ||
+    source.reason !== undefined && (typeof source.reason !== 'string' || !Object.prototype.hasOwnProperty.call(sourceReasonStates, source.reason) || sourceReasonStates[source.reason] !== source.state) ||
     result.account_id !== item.account_id || result.public_model !== entry.model || result.qualification !== 'not_evaluated' || result.product_procurement !== undefined ||
     !record(result.scope) || JSON.stringify(Object.entries(result.scope).sort()) !== JSON.stringify(Object.entries(expected.scope).sort())) throw new Error('Mismatched source monitoring identity')
   const same = source.revision === item.revision && source.group_revision === item.source_group_revision && source.site_revision === item.site_revision

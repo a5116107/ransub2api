@@ -56,6 +56,9 @@ func TestProcurementSourceObservationMatchesOnlyCurrentDeclaredScope(t *testing.
 		require.False(t, out.Dispatchable)
 		require.Equal(t, "supplier_declared", out.Selection)
 		require.NotNil(t, out.ValidUntil)
+		raw, err := json.Marshal(out)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), `"reason":"source_scope_matching"`)
 	}
 	request.Scope.ServiceTier = "priority" // excluded price is still independently observable quality
 	require.Equal(t, "matching", AssessProcurementSourceObservation(row, selection, request, at).State)
@@ -64,6 +67,80 @@ func TestProcurementSourceObservationMatchesOnlyCurrentDeclaredScope(t *testing.
 	request.Scope.Model = "gpt-fixture"
 	request.AccountID++
 	require.Equal(t, "scope_unconfirmed", AssessProcurementSourceObservation(row, selection, request, at).State)
+}
+
+func TestProcurementSourceObservationExplainsEachBlockingBoundary(t *testing.T) {
+	t.Run("mapping missing", func(t *testing.T) {
+		_, selected, request, at := sourceObservationFixture(t)
+		out := AssessProcurementSourceObservation(nil, selected, request, at)
+		require.Equal(t, "source_unavailable", out.State)
+		require.Equal(t, "mapping_unavailable", out.Reason)
+	})
+	for _, test := range []struct {
+		name, reason string
+		change       func(*ProcurementSourceMapping, *ProfitPreviewRequestScope)
+	}{
+		{"registration", "registration_changed", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.Revision++ }},
+		{"paused mapping", "mapping_paused", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.Enabled = false }},
+		{"paused group", "source_group_paused", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.SourceGroupEnabled = false }},
+		{"deleted account", "account_deleted", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.AccountDeleted = true }},
+		{"deleted group", "local_group_deleted", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.LocalGroupDeleted = true }},
+		{"inactive account", "account_inactive", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.AccountStatus = "error" }},
+		{"inactive group", "local_group_inactive", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.LocalGroupStatus = "disabled" }},
+		{"wrong platform", "platform_mismatch", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.AccountPlatform = "gemini" }},
+		{"left group", "source_membership_missing", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.InLocalGroup = false }},
+		{"changed route", "route_changed", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.RouteIdentity = "changed" }},
+		{"unknown route", "route_unconfirmed", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.RouteIdentity = "unknown" }},
+		{"no evidence", "evidence_unavailable", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.Evidence = nil }},
+		{"future evidence", "evidence_invalid", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) {
+			r.Evidence.AssessedAt = r.Evidence.AssessedAt.Add(time.Hour)
+		}},
+		{"no quote", "quote_not_observed", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) {
+			r.Evidence.Selection.Status = "not_observed"
+		}},
+		{"failed quote", "quote_failed", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) {
+			r.Evidence.Selection.Status = "failed"
+		}},
+		{"invalid quote", "evidence_invalid", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) {
+			r.Evidence.Selection.Status = "invalid"
+		}},
+		{"expired quote", "quote_expired", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) {
+			r.Evidence.Selection.ExpiresAt = probeTimePtr(r.Evidence.AssessedAt)
+		}},
+		{"group mismatch", "source_group_mismatch", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) {
+			r.Evidence.Selection.GroupID = "different"
+		}},
+		{"unverified group", "source_group_unconfirmed", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) {
+			r.Evidence.Selection.Status = "unverified"
+		}},
+		{"models absent", "models_unavailable", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) {
+			r.Evidence.Models.Status = "not_declared"
+		}},
+		{"models invalid", "evidence_invalid", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) { r.Evidence.Models.Status = "invalid" }},
+		{"models expired", "models_expired", func(r *ProcurementSourceMapping, _ *ProfitPreviewRequestScope) {
+			r.Evidence.Models.ExpiresAt = probeTimePtr(r.Evidence.AssessedAt)
+		}},
+		{"account scope", "account_scope_mismatch", func(_ *ProcurementSourceMapping, q *ProfitPreviewRequestScope) { q.AccountID++ }},
+		{"model alias", "request_scope_unconfirmed", func(_ *ProcurementSourceMapping, q *ProfitPreviewRequestScope) { q.PublicModel = "other" }},
+		{"request scope", "request_scope_unconfirmed", func(_ *ProcurementSourceMapping, q *ProfitPreviewRequestScope) { q.Scope.Capability = "tools" }},
+		{"model changed", "model_scope_not_declared", func(_ *ProcurementSourceMapping, q *ProfitPreviewRequestScope) {
+			q.Scope.Model, q.PublicModel = "other", "other"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			row, selected, request, at := sourceObservationFixture(t)
+			test.change(row, &request)
+			out := AssessProcurementSourceObservation(row, selected, request, at)
+			raw, err := json.Marshal(out)
+			require.NoError(t, err)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(raw, &body))
+			require.Equal(t, test.reason, body["reason"])
+			require.NotEqual(t, "matching", out.State)
+			require.Nil(t, out.ValidUntil)
+			require.False(t, out.Dispatchable)
+		})
+	}
 }
 
 func TestProcurementSourceObservationNeverReusesChangedExpiredOrPausedEvidence(t *testing.T) {

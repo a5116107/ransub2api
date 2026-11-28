@@ -13,10 +13,11 @@
     <p v-if="reading" role="status">{{ t('common.loading') }}</p>
     <p v-else-if="error" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(p + '.' + error) }}</p>
     <template v-else-if="snapshot">
-      <p class="break-words text-sm font-medium text-amber-800 dark:text-amber-300" data-testid="source-monitoring-conclusion">{{ t(p + '.states.' + state) }}</p>
+      <p class="break-words text-sm font-medium text-amber-800 dark:text-amber-300" data-testid="source-monitoring-conclusion">{{ t(p + (reason ? '.reasons.' + reason : '.states.' + state)) }}</p>
       <p class="text-xs text-gray-500">{{ t(p + '.readAt') }} {{ formatDateTimeToMinute(snapshot.observed_at, locale) }}</p>
       <ProcurementScopeObservations v-if="state === 'matching'" :item="snapshot.result" :source-valid-until="snapshot.result.source_observation?.valid_until" />
     </template>
+    <button v-if="canRefresh" type="button" class="btn btn-secondary" data-testid="source-monitoring-refresh" @click="emit('refresh')">{{ t(p + '.refreshInventory') }}</button>
   </section>
 </template>
 
@@ -30,6 +31,7 @@ import { formatDateTimeToMinute } from '@/utils/format'
 import ProcurementScopeObservations from './ProcurementScopeObservations.vue'
 
 const props = defineProps<{ item: ProcurementSourceMapping; entry: UpstreamBillingApplicabilityEntry }>()
+const emit = defineEmits<{ refresh: [] }>()
 const { t, locale } = useI18n(), p = 'upstreamOps.sources.monitoring', now = useNow({ interval: 1000 })
 const mode = ref('stream'), reading = ref(false), error = ref(''), snapshot = ref<ProcurementSourceMonitoring | null>(null)
 const identity = computed(() => JSON.stringify(sourceMonitoringCommand(props.item, props.entry, mode.value === 'stream')))
@@ -37,6 +39,8 @@ const state = computed(() => {
   const source = snapshot.value?.result.source_observation
   return source?.state === 'matching' && source.valid_until && Date.parse(source.valid_until) <= now.value.getTime() ? 'expired' : source?.state
 })
+const reason = computed(() => state.value === 'expired' ? undefined : snapshot.value?.result.source_observation?.reason)
+const canRefresh = computed(() => !reading.value && (error.value === 'changed' || state.value === 'mapping_changed' || state.value === 'expired' || reason.value === 'model_scope_not_declared' || reason.value === 'mapping_unavailable'))
 let controller: AbortController | undefined
 function clear() { controller?.abort(); controller = undefined; snapshot.value = null; reading.value = false; error.value = '' }
 watch([identity, () => props.item, () => props.entry], clear, { flush: 'sync' })
@@ -48,7 +52,8 @@ async function read() {
     if (controller === request && !request.signal.aborted) snapshot.value = data
   } catch (e) {
     if (controller === request && !request.signal.aborted) {
-      const code = (e as { response?: { status?: number } })?.response?.status
+      const failure = e as { status?: number; response?: { status?: number } }
+      const code = failure?.status ?? failure?.response?.status
       error.value = code === 409 ? 'changed' : code === 403 ? 'forbidden' : 'failed'
     }
   } finally {
