@@ -78,6 +78,14 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 	if command == nil || len(command.Requests) < 1 || len(command.Requests) > 100 || command.ProductGroupID != nil && (*command.ProductGroupID < 1 || *command.ProductGroupID > domain.MaxProcurementPolicyRevision) || command.PolicyDraft != nil && !command.EvaluateCandidate || command.ProfitDraft != nil && command.PolicyDraft == nil {
 		return nil, service.ErrProcurementCatalogInvalid
 	}
+	if command.SourceMapping != nil {
+		if !command.SourceMapping.Valid() || len(command.Requests) != 1 || command.ProductGroupID != nil || command.EvaluateCandidate || command.PolicyDraft != nil || command.ProfitDraft != nil {
+			return nil, service.ErrProcurementCatalogInvalid
+		}
+		if err := procurementSourceMappingAccess(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if command.EvaluateCandidate {
 		if command.ProductGroupID == nil {
 			return nil, service.ErrProcurementCatalogInvalid
@@ -99,6 +107,16 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var source *service.ProcurementSourceMapping
+	if command.SourceMapping != nil {
+		source, err = readProcurementSourceMappingInTx(ctx, tx, command.SourceMapping.ID)
+		if err != nil {
+			if errors.Is(err, service.ErrProcurementSourceMappingNotFound) {
+				return nil, service.ErrProcurementSourceMappingConflict
+			}
+			return nil, err
+		}
+	}
 	catalog, err := loadProcurementCatalog(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -181,8 +199,13 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 	qualityRules := quality.assess(out.ObservedAt)
 	for _, request := range requests {
 		result := service.ClassifyProcurementScope(catalog, byID[request.AccountID], request, out.ObservedAt, product, command.EvaluateCandidate)
-		result.Quality = service.AssessQualityScopeEvidence(byID[request.AccountID], request.Scope, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
-		result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
+		if command.SourceMapping != nil {
+			result.SourceObservation = service.AssessProcurementSourceObservation(source, *command.SourceMapping, request, out.ObservedAt)
+		}
+		if result.SourceObservation == nil || result.SourceObservation.State == "matching" {
+			result.Quality = service.AssessQualityScopeEvidence(byID[request.AccountID], request.Scope, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
+			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
+		}
 		if result.Product != nil {
 			result.Product.AssessEvidence(product.ProcurementPolicy, result.Quality, result.Availability, out.ObservedAt)
 		}

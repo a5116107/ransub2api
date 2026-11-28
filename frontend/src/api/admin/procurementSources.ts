@@ -1,5 +1,8 @@
 import { apiClient } from '../client'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
+import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope } from './procurementCatalog'
+import { previewProcurementScopes } from './procurementCatalog'
+import { validAvailabilityEvidence, validQualityEvidence } from '@/utils/procurementScopeEvidence'
 
 export interface ProcurementSourceUnitQuote {
   version: 1
@@ -41,6 +44,35 @@ export interface ProcurementSourcePage {
 export interface CreateProcurementSourceMapping {
   version: 1; site_code: string; site_name: string; platform: string
   external_group_id: string; external_group_name: string; local_group_id: number; account_id: number; confirm: true
+}
+
+export interface ProcurementSourceMonitoring { observed_at: string; result: ProcurementClassification }
+
+export function sourceMonitoringCommand(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean): ProcurementPreviewCommand {
+  const scope: ProcurementRequestScope['scope'] = { version: entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
+    protocol: entry.protocol, stream, model: entry.model, service_tier: entry.service_tier, reasoning_effort: entry.reasoning_effort, capability: 'text',
+    ...(entry.reasoning_summary ? { reasoning_summary: entry.reasoning_summary } : {}), ...(entry.include_encrypted_content ? { include_encrypted_content: true } : {}), ...(entry.text_verbosity ? { text_verbosity: entry.text_verbosity } : {}) }
+  return { source_mapping: { id: item.id, revision: item.revision, group_revision: item.source_group_revision, site_revision: item.site_revision }, requests: [{ account_id: item.account_id, public_model: entry.model, scope }] }
+}
+
+export async function readProcurementSourceMonitoring(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean, signal?: AbortSignal): Promise<ProcurementSourceMonitoring> {
+  const command = sourceMonitoringCommand(item, entry, stream)
+  const read = await previewProcurementScopes(command, signal)
+  if (!read || !instant(read.observed_at) || !Array.isArray(read.results) || read.results.length !== 1) throw new Error('Invalid source monitoring response')
+  const result = read.results[0]!, source = result.source_observation, expected = command.requests[0]!
+  if (!source || source.version !== 1 || source.id !== item.id || source.dispatchable !== false ||
+    !['matching', 'mapping_changed', 'source_unavailable', 'scope_unconfirmed'].includes(source.state) ||
+    ![source.revision, source.group_revision, source.site_revision].every(v => integer(v)) ||
+    !['unavailable', 'not_observed', 'failed', 'invalid', 'expired', 'unverified', 'mismatch', 'supplier_declared', 'receipt_confirmed'].includes(source.selection) ||
+    result.account_id !== item.account_id || result.public_model !== entry.model || result.qualification !== 'not_evaluated' || result.product_procurement !== undefined ||
+    !record(result.scope) || JSON.stringify(Object.entries(result.scope).sort()) !== JSON.stringify(Object.entries(expected.scope).sort())) throw new Error('Mismatched source monitoring identity')
+  const same = source.revision === item.revision && source.group_revision === item.source_group_revision && source.site_revision === item.site_revision
+  if ((source.state === 'mapping_changed') === same) throw new Error('Mismatched source monitoring revision')
+  if (source.state === 'matching') {
+    if (!['supplier_declared', 'receipt_confirmed'].includes(source.selection) || !instant(source.valid_until) || Date.parse(source.valid_until) <= Date.parse(read.observed_at) ||
+      !result.quality_evidence || !validQualityEvidence(result.quality_evidence, read.observed_at) || !result.availability_evidence || !validAvailabilityEvidence(result.availability_evidence, read.observed_at)) throw new Error('Invalid source monitoring evidence')
+  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
+  return { observed_at: read.observed_at, result }
 }
 
 export interface UpstreamGroupQuote { id: string; name: string; personal_rate: number | null; public_rate: number | null }

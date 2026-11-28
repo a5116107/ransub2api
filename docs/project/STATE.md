@@ -3,15 +3,15 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-B1 | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base218fa4868.
-Unit estimate verified: Win2107+focused/Linux/PG21/UI212/Edge44/vet/lint. See design12.1.14.
-28/20/8; supplier component basis and business routing pending. No CI/PR/release/deploy; scratch waits retained.
+C1-read | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply baseffb8fa3c5.
+Verified: service race2.366s; PG race2x30.093s; UI267; Edge40; type/lint/vet0. See design12.1.15.
+28/20/8. Next: business group receipts/component basis -> B2/C2. Local commit only; no CI/push/PR/deploy.
 <!-- resume:end -->
 
 ## 目标与入口
 
 更新：2026-11-28。倍率内自动调度，保护质量、响应/缓存及自研。
-- [唯一设计与任务定义](monitor-driven-scheduling-design.md)：13.3缺口、12.1.10线路卡实施边界。
+- [唯一设计与任务定义](monitor-driven-scheduling-design.md)：13.3缺口、12.1.15来源监测关联边界。
 - [生产图册/可点击草图](production-observation-flow.html)：13图；实际界面见开发分支渠道运维。
 - [决策与验证历史](DECISIONS.md)；功能分支未上线，热修复已加载。
 - 原28项20done/8部分；单PR，不加分母。
@@ -30,7 +30,7 @@ Unit estimate verified: Win2107+focused/Linux/PG21/UI212/Edge44/vet/lint. See de
 | D2.5 | done | 最终凭据HTTP/WS及权限已验；非实际组/缓存域 |
 | D2.6.1–.4 | done | 声明/精确预演/TTL/CAS及HTTP/WS/UI已本地验 |
 | D2.6.5–.17 | done | 转换/逐轮/池桥及effort/Fast/输出桶已验，见方案5.3.5–.17 |
-| D3 | in_progress | .2.1–.10本地已验；独立池/基线/其余scope/生产待验 |
+| D3 | in_progress | 原准入/5/3/1及工具已验；来源模型已有监测关联已验；其他能力/插件计量待核 |
 | D3.2.8 | done | 同scope多规则/全样本、SQL/HTTP/有界100范围与中英手机已验；仅答题证据，模型身份/资格未知 |
 | D3.2.10 | done | 原生HTTP/WS声明诊断、重试/隐私/旧数据和中英UI本地已验；非身份基线/资格/生产 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项/完整回归 |
@@ -55,7 +55,7 @@ Unit estimate verified: Win2107+focused/Linux/PG21/UI212/Edge44/vet/lint. See de
 | D5.4.1 | done | 原生OpenAI Key/模型HTTP同路探测及中英UI本地已验；非缓存域/严格资格 |
 | D5 | in_progress | 逐尝试缓存/等待/输出/来源及同路探测已本地验；实际组/其余scope/缓存域/存活与资格仍缺 |
 | D6 | in_progress | 已配置健康保留/故障避让及恢复不抢回已验；D6.2产品接线仍缺，D6.3软迁移待可信前缀/候选域和净收益 |
-| D7 | in_progress | 来源/组/模型档及分项目录价面板已验；业务路由与接管待验 |
+| D7 | in_progress | 来源/报价/模型监测读模型已验；完整资格/业务路由/接管待验 |
 | D7.4-A1 | done | 外部组≠本地Group；财务实体不复用路由，登记不授予资格；见设计12.1.10十 |
 | D7.4-A2 | in_progress | 组声明/报价回执/模型档读模型已验；业务选组及产品消费待验 |
 | D5.1/D6.1 | done | 上下游/账单合同；同run粘性/跨run隔离、Messages独立前缀，race40/vet |
@@ -73,6 +73,8 @@ Unit estimate verified: Win2107+focused/Linux/PG21/UI212/Edge44/vet/lint. See de
 | R1 | done | 稳定线已留证2.25.5-ransub.2/86a1db655；研发线在研保持，本轮无发行/部署 |
 
 ## 剩余执行顺序与等待
+
+- D7.4-C1来源监测读模型已验；业务选组回执/分项合同→B2/C2资格，单PR仅本地交付。
 
 - V1原到期/配置围栏与V2/V3同配置原时钟已核；续D8.1全scope/跨通道及D2/D3/D5。
 - 稳定生产沿已留证.2/86a1db655；研发线整合稳定线及单PR仍待，不发布未验功能。

@@ -178,6 +178,19 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 					require.Contains(t, w.Body.String(), `"scheduling_disabled"`)
 				}
 			}
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/upstream-procurement/preview", strings.NewReader(encode(map[string]any{"requests": []service.ProfitPreviewRequestScope{request}, "source_mapping": service.ProcurementSourceObservationSelection{ID: 9007199254740991, Revision: 1, GroupRevision: 1, SiteRevision: 1}})))
+			if token != "" {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			router.ServeHTTP(w, req)
+			if role == "admin" {
+				require.Equal(t, 409, w.Code, w.Body.String())
+				require.Contains(t, w.Body.String(), "PROCUREMENT_SOURCE_MAPPING_CONFLICT")
+			} else {
+				require.Equal(t, code, w.Code, w.Body.String())
+			}
+			require.NotContains(t, w.Body.String(), "source_observation")
 		}
 	})
 	t.Run("approved source candidate uses one read-only authority", func(t *testing.T) {

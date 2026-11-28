@@ -43,6 +43,7 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	router.DELETE("/groups/:id", h.DeleteProcurementSourceGroup)
 	router.PUT("/sites/:id", h.ProcurementSourceSite)
 	router.DELETE("/sites/:id", h.ProcurementSourceSite)
+	router.POST("/preview", h.ProcurementClassificationPreview)
 	run := func(method, path, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		request := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -128,6 +129,70 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	require.False(t, receipt.Data.Dispatchable)
 	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
 	require.Equal(t, beforeRead, afterRead)
+	t.Run("saved source monitoring is exact read only and recovers", func(t *testing.T) {
+		request := service.ProfitPreviewRequestScope{AccountID: account, PublicModel: "gpt-fixture", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "gpt-fixture", ServiceTier: "priority", ReasoningEffort: "high", Capability: "text", Stream: true}}
+		selection := &service.ProcurementSourceObservationSelection{ID: item.ID, Revision: item.Revision, GroupRevision: item.SourceGroupRevision, SiteRevision: item.SiteRevision}
+		command := service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{request}, SourceMapping: selection}
+		readMonitoring := func(state string) {
+			t.Helper()
+			raw, err := json.Marshal(command)
+			require.NoError(t, err)
+			out := run("POST", "/preview", string(raw))
+			require.Equal(t, 200, out.Code, out.Body.String())
+			var envelope struct {
+				Data service.ProcurementClassificationPreview `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(out.Body.Bytes(), &envelope))
+			require.Len(t, envelope.Data.Results, 1)
+			result := envelope.Data.Results[0]
+			require.Equal(t, state, result.SourceObservation.State)
+			require.False(t, result.SourceObservation.Dispatchable)
+			require.Equal(t, "not_evaluated", result.Qualification)
+			require.Nil(t, result.Product)
+			if state == "matching" {
+				require.Equal(t, "not_configured", result.Quality.Status)
+				require.Equal(t, "not_configured", result.Availability.Status)
+			} else {
+				require.Nil(t, result.Quality)
+				require.Nil(t, result.Availability)
+			}
+			for _, secret := range []string{"do-not-disclose-key", "private-source.example", "credentials", "route_fingerprint", "do-not-disclose-model-extra"} {
+				require.NotContains(t, out.Body.String(), secret)
+			}
+		}
+		for _, stream := range []bool{true, false} {
+			command.Requests[0].Scope.Stream = stream
+			readMonitoring("matching")
+		}
+		command.Requests[0].Scope.ReasoningEffort = "low"
+		readMonitoring("scope_unconfirmed")
+		command.Requests[0] = request
+		selection.Revision++
+		readMonitoring("mapping_changed")
+		selection.Revision--
+		_, err = db.Exec(`UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"rotated-fixture-key"') WHERE id=$1`, account)
+		require.NoError(t, err)
+		readMonitoring("source_unavailable")
+		_, err = db.Exec(`UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"do-not-disclose-key"') WHERE id=$1`, account)
+		require.NoError(t, err)
+		readMonitoring("matching")
+		_, err = db.Exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, account, group)
+		require.NoError(t, err)
+		readMonitoring("source_unavailable")
+		_, err = db.Exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, group)
+		require.NoError(t, err)
+		readMonitoring("matching")
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+		readMonitoring("matching")
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+		require.Equal(t, beforeRead, afterRead)
+		selection.ID = 9007199254740991
+		raw, err := json.Marshal(command)
+		require.NoError(t, err)
+		missing := run("POST", "/preview", string(raw))
+		require.Equal(t, 409, missing.Code, missing.Body.String())
+		require.Contains(t, missing.Body.String(), "PROCUREMENT_SOURCE_MAPPING_CONFLICT")
+	})
 
 	for _, bad := range []string{
 		strings.Replace(body, `"confirm":true`, `"confirm":true,"confirmed":true`, 1),

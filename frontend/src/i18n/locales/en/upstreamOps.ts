@@ -1,5 +1,11 @@
 export default {
   sources: {
+    monitoring: {
+      mode: 'Request mode', stream: 'Streaming', nonStream: 'Non-streaming', read: 'Read saved monitoring', readAt: 'Read at:',
+      scope: 'Saved availability and answer results for this source, model and request mode only. No probe or monitoring budget is used. Correct answers are not model authentication or automatic supply qualification.',
+      failed: 'Read failed. Previous conclusions have been cleared; retry the read.', changed: 'Registration changed. Refresh the source inventory before reading again.', forbidden: 'Only administrators can read source monitoring.',
+      states: { matching: 'Source and scope matched · see individual results below', mapping_changed: 'Registration changed; refresh the inventory. Old results are not reused', source_unavailable: 'Source paused, changed or expired; monitoring results are not linked', scope_unconfirmed: 'Model or request scope unconfirmed; other scopes are not borrowed', expired: 'Source evidence expired. Previous conclusions cleared; read again' }
+    },
     unitQuote: {
       "title": "Component catalog estimate",
       "scope": "Current local catalog × group multiplier only, not a supplier invoice or verified cost. Supplier component baselines, cache discounts, long context and other charges remain unverified. This does not qualify a product.",

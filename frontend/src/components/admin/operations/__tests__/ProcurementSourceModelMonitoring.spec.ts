@@ -1,0 +1,98 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+import Monitoring from '../ProcurementSourceModelMonitoring.vue'
+import { readProcurementSourceMonitoring, type ProcurementSourceMapping, type ProcurementSourceMonitoring } from '@/api/admin/procurementSources'
+import { sourceMonitoringCommand } from '@/api/admin/procurementSources'
+import type { UpstreamBillingApplicabilityEntry } from '@/types'
+
+vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, locale: ref('en') }) }))
+vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), readProcurementSourceMonitoring: vi.fn() }))
+const item = (): ProcurementSourceMapping => ({ id: 1, account_id: 9, revision: 2, source_group_revision: 3, site_revision: 4 } as ProcurementSourceMapping)
+const entry = (): UpstreamBillingApplicabilityEntry => ({ model: 'gpt-fixture', protocol: 'responses_http', service_tier: 'priority', reasoning_effort: 'high', context: 'all', group_rate_applies: false, conclusion: 'excluded' })
+function result(): ProcurementSourceMonitoring {
+  const at = new Date().toISOString(), until = new Date(Date.now() + 60000).toISOString()
+  return { observed_at: at, result: {
+    ...sourceMonitoringCommand(item(), entry(), true).requests[0]!, state: 'not_configured', applicability: 'excluded', rate_source: 'unavailable', effective_rate: null, bucket: null, qualification: 'not_evaluated',
+    source_observation: { version: 1, id: 1, revision: 2, group_revision: 3, site_revision: 4, state: 'matching', selection: 'supplier_declared', valid_until: until, dispatchable: false },
+    quality_evidence: { version: 1, status: 'pass', reason: 'all_rules_passed', model_identity: 'unknown', evaluated_at: at, valid_until: until, rule_count: 1, confirmed_rules: 1, other_scope_rules: 0, samples: 1, valid_samples: 1, rules: [{ plan_id: 1, status: 'pass', reason: 'all_samples_passed', samples: 1, valid_samples: 1, valid_until: until }] },
+    availability_evidence: { version: 1, status: 'fail', reason: 'availability_not_confirmed', evaluated_at: at, valid_until: until, rule_count: 1, confirmed_rules: 0 }
+  } }
+}
+const wrappers: ReturnType<typeof mount>[] = []
+function view() { const w = mount(Monitoring, { props: { item: item(), entry: entry() } }); wrappers.push(w); return w }
+beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(result()) })
+afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers() })
+
+describe('source model existing-monitoring read', () => {
+  it('does not start probes or eager reads; scopes the read to explicit stream mode', async () => {
+    const w = view()
+    expect(readProcurementSourceMonitoring).not.toHaveBeenCalled()
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledWith(item(), entry(), true, expect.any(AbortSignal))
+    expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('qualityStates.pass')
+    expect(w.get('[data-testid="availability-scope-status"]').text()).toContain('availabilityStates.fail')
+    expect(w.text()).toContain('modelIdentityUnknown')
+    expect((w.get('[data-testid="quality-evidence-details"]').element as HTMLDetailsElement).open).toBe(false)
+    expect((w.get('[data-testid="availability-evidence-details"]').element as HTMLDetailsElement).open).toBe(false)
+    await w.get('select').setValue('non_stream')
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(readProcurementSourceMonitoring).toHaveBeenLastCalledWith(item(), entry(), false, expect.any(AbortSignal))
+  })
+  it('aborts and ignores a late response after changing scope or source revision', async () => {
+    let resolve!: (v: ProcurementSourceMonitoring) => void
+    vi.mocked(readProcurementSourceMonitoring).mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    const w = view()
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click')
+    const signal = vi.mocked(readProcurementSourceMonitoring).mock.calls[0]![3]!
+    await w.get('select').setValue('non_stream')
+    expect(signal.aborted).toBe(true)
+    resolve(result()); await flushPromises()
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    await w.setProps({ item: { ...item(), revision: 3 } })
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
+    await w.setProps({ entry: { ...entry(), model: 'other-model' } })
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(2)
+  })
+  it.each(['mapping_changed', 'source_unavailable', 'scope_unconfirmed'] as const)('shows the source conclusion without borrowing native passes: %s', async state => {
+    const data = result(); data.result.source_observation!.state = state
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-monitoring-conclusion"]').text()).toContain(state)
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
+  })
+  it('withdraws the source result at expiry without starting another read', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-28T01:00:00Z'))
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(result())
+    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(61000)
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
+    expect(w.get('[data-testid="source-monitoring-conclusion"]').text()).toContain('expired')
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(1)
+  })
+  it('keeps unconfigured checks distinct from passed checks', async () => {
+    const data = result()
+    Object.assign(data.result.quality_evidence!, { status: 'not_configured', reason: 'quality_not_configured', rule_count: 0, confirmed_rules: 0, samples: 0, valid_samples: 0, valid_until: null, rules: [] })
+    Object.assign(data.result.availability_evidence!, { status: 'not_configured', reason: 'availability_not_configured', rule_count: 0, confirmed_rules: 0, valid_until: null })
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('not_configured')
+    expect(w.get('[data-testid="availability-scope-status"]').text()).toContain('not_configured')
+  })
+  it('clears an old pass during refresh, supports failure/recovery and cancels on unmount', async () => {
+    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    vi.mocked(readProcurementSourceMonitoring).mockRejectedValueOnce(new Error('fixture failed'))
+    await w.get('button').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
+    expect(w.get('[role="alert"]').text()).toContain('failed')
+    await w.get('button').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(true)
+    vi.mocked(readProcurementSourceMonitoring).mockImplementationOnce(() => new Promise(() => {}))
+    await w.get('button').trigger('click')
+    const signal = vi.mocked(readProcurementSourceMonitoring).mock.calls.at(-1)![3]!
+    w.unmount(); expect(signal.aborted).toBe(true)
+  })
+})

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../../client'
+import { sourceMonitoringCommand, readProcurementSourceMonitoring } from '../procurementSources'
+import type { ProcurementPreview } from '../procurementCatalog'
 import { listProcurementSources, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
 
 vi.mock('../../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
@@ -16,6 +18,63 @@ const quotation = (): UpstreamGroupCatalogView => ({ version: 1, account_id: 9, 
   version: 1, provider: 'new_api', scope: 'management_user', status: 'ok', attempted_at: '2026-11-28T00:00:00Z', received_at: '2026-11-28T00:00:00Z', fresh_until: '2026-11-28T01:00:00Z', groups: [{ id: 'vip', name: 'VIP', personal_rate: 0, public_rate: 0.5 }], changes: []
 }, impact: { sources: [], products: [], truncated: false } })
 beforeEach(() => vi.resetAllMocks())
+
+function monitoringFixture(): ProcurementPreview {
+  const observed = new Date().toISOString(), until = new Date(Date.now() + 60000).toISOString()
+  const command = sourceMonitoringCommand(sourceFixture(), evidenceFixture().models.entries[0]!, true)
+  return { catalog: { version: 1, revision: 0, buckets: [] }, gaps: [], observed_at: observed, results: [{ ...command.requests[0]!, state: 'not_configured', applicability: 'excluded', rate_source: 'unavailable', effective_rate: null, bucket: null, qualification: 'not_evaluated',
+    source_observation: { version: 1, ...command.source_mapping!, state: 'matching', selection: 'supplier_declared', valid_until: until, dispatchable: false },
+    quality_evidence: { version: 1, status: 'not_configured', reason: 'quality_not_configured', model_identity: 'unknown', evaluated_at: observed, valid_until: null, rule_count: 0, confirmed_rules: 0, other_scope_rules: 0, samples: 0, valid_samples: 0, rules: [] },
+    availability_evidence: { version: 1, status: 'not_configured', reason: 'availability_not_configured', evaluated_at: observed, valid_until: null, rule_count: 0, confirmed_rules: 0 }
+  }] }
+}
+
+describe('exact saved source monitoring identity', () => {
+  it('reads existing preview with revisions, exact options, explicit stream and cancellation', async () => {
+    const item = sourceFixture(), entry = { ...evidenceFixture().models.entries[0]!, text_verbosity: 'high', reasoning_summary: 'auto', include_encrypted_content: true }
+    const command = sourceMonitoringCommand(item, entry, false)
+    expect(command.requests[0]!.scope).toMatchObject({ version: 4, stream: false, service_tier: 'priority', reasoning_effort: 'high', text_verbosity: 'high', reasoning_summary: 'auto', include_encrypted_content: true })
+    const data = monitoringFixture(); data.results[0]!.scope = command.requests[0]!.scope
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const signal = new AbortController().signal
+    expect((await readProcurementSourceMonitoring(item, entry, false, signal)).result.quality_evidence?.status).toBe('not_configured')
+    expect(apiClient.post).toHaveBeenCalledWith('/admin/upstream-procurement/preview', command, { signal })
+    expect(apiClient.get).not.toHaveBeenCalled()
+  })
+  it.each(['other-account', 'other-model', 'other-stream', 'other-options', 'other-mapping', 'old-revision', 'old-group', 'old-site', 'wrong-version', 'future-time', 'expired-source', 'dispatch-upgrade', 'qualified', 'product', 'missing-quality', 'missing-availability', 'invalid-quality', 'invalid-availability', 'borrowed-pass', 'null', 'two-results'])('rejects mismatched or malformed monitoring: %s', async mode => {
+    const data = monitoringFixture(), r = data.results[0]!, s = r.source_observation!
+    if (mode === 'other-account') r.account_id++
+    if (mode === 'other-model') r.scope.model = 'other'
+    if (mode === 'other-stream') r.scope.stream = false
+    if (mode === 'other-options') r.scope.reasoning_summary = 'auto'
+    if (mode === 'other-mapping') s.id++
+    if (mode === 'old-revision') s.revision++
+    if (mode === 'old-group') s.group_revision++
+    if (mode === 'old-site') s.site_revision++
+    if (mode === 'wrong-version') Object.assign(s, { version: 2 })
+    if (mode === 'future-time') { data.observed_at = new Date(Date.now() + 120000).toISOString(); r.quality_evidence!.evaluated_at = data.observed_at; r.availability_evidence!.evaluated_at = data.observed_at }
+    if (mode === 'expired-source') s.valid_until = data.observed_at
+    if (mode === 'dispatch-upgrade') Object.assign(s, { dispatchable: true })
+    if (mode === 'qualified') r.qualification = 'qualified'
+    if (mode === 'product') r.product_procurement = {} as never
+    if (mode === 'missing-quality') delete r.quality_evidence
+    if (mode === 'missing-availability') delete r.availability_evidence
+    if (mode === 'invalid-quality') r.quality_evidence!.model_identity = 'verified'
+    if (mode === 'invalid-availability') r.availability_evidence!.confirmed_rules = 100
+    if (mode === 'borrowed-pass') s.state = 'source_unavailable'
+    if (mode === 'two-results') data.results.push(r)
+    vi.mocked(apiClient.post).mockResolvedValue({ data: mode === 'null' ? null : data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), evidenceFixture().models.entries[0]!, true)).rejects.toThrow()
+  })
+  it.each(['mapping_changed', 'source_unavailable', 'scope_unconfirmed'] as const)('accepts a non-matching conclusion only without retained monitoring: %s', async state => {
+    const data = monitoringFixture(), r = data.results[0]!
+    r.source_observation!.state = state; r.source_observation!.valid_until = null
+    if (state === 'mapping_changed') r.source_observation!.revision++
+    delete r.quality_evidence; delete r.availability_evidence
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    expect((await readProcurementSourceMonitoring(sourceFixture(), evidenceFixture().models.entries[0]!, true)).result.source_observation!.state).toBe(state)
+  })
+})
 
 export const evidenceFixture = (): ProcurementSourceEvidence => ({ version: 1, assessed_at: '2026-11-28T00:01:00Z',
   selection: { status: 'supplier_declared', source: 'new_api.management', group_id: '9007199254740993', observed_at: '2026-11-28T00:00:00Z', expires_at: '2026-11-28T01:00:00Z' },

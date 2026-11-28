@@ -77,6 +77,7 @@
                             </template>
                           </div>
                         </details>
+                        <ProcurementSourceModelMonitoring :item="item" :entry="entry" />
                       </article>
                       <p v-if="!filteredModels(item).length" class="text-xs text-gray-500">{{ t(p + '.evidence.noMatch') }}</p>
                       <nav v-if="filteredModels(item).length > 10" class="flex flex-wrap items-center gap-2" :aria-label="t(p + '.evidence.pagination')"><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) <= 1" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) - 1">{{ t('upstreamOps.previous') }}</button><span>{{ modelPages[item.id] ?? 1 }} / {{ Math.ceil(filteredModels(item).length / 10) }}</span><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) * 10 >= filteredModels(item).length" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) + 1">{{ t('upstreamOps.next') }}</button></nav>
@@ -144,6 +145,7 @@ import {
   type ProcurementSourceMapping, type ProcurementSourcePage, type CreateProcurementSourceMapping, type UpstreamGroupCatalogView
 } from '@/api/admin/procurementSources'
 import type { AccountListItem, AdminGroup, GroupPlatform } from '@/types'
+import ProcurementSourceModelMonitoring from './ProcurementSourceModelMonitoring.vue'
 
 const { t, locale } = useI18n(), p = 'upstreamOps.sources'
 const unitAmount = (value: number | null) => value === null ? '—' : new Intl.NumberFormat(locale.value, { maximumSignificantDigits: 8 }).format(value)

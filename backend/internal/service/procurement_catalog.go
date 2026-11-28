@@ -28,24 +28,26 @@ type ProcurementCatalogSnapshot struct {
 
 type ProcurementScopeClassification struct {
 	ProfitPreviewRequestScope
-	State         string                     `json:"state"`
-	Reason        string                     `json:"reason,omitempty"`
-	Applicability string                     `json:"applicability"`
-	RateSource    string                     `json:"rate_source"`
-	EffectiveRate *string                    `json:"effective_rate"`
-	Bucket        *domain.ProcurementBucket  `json:"bucket"`
-	Qualification string                     `json:"qualification"`
-	Quality       *QualityScopeEvidence      `json:"quality_evidence,omitempty"`
-	Availability  *AvailabilityScopeEvidence `json:"availability_evidence,omitempty"`
-	Product       *ProcurementProductPreview `json:"product_procurement,omitempty"`
+	State             string                        `json:"state"`
+	Reason            string                        `json:"reason,omitempty"`
+	Applicability     string                        `json:"applicability"`
+	RateSource        string                        `json:"rate_source"`
+	EffectiveRate     *string                       `json:"effective_rate"`
+	Bucket            *domain.ProcurementBucket     `json:"bucket"`
+	Qualification     string                        `json:"qualification"`
+	Quality           *QualityScopeEvidence         `json:"quality_evidence,omitempty"`
+	Availability      *AvailabilityScopeEvidence    `json:"availability_evidence,omitempty"`
+	Product           *ProcurementProductPreview    `json:"product_procurement,omitempty"`
+	SourceObservation *ProcurementSourceObservation `json:"source_observation,omitempty"`
 }
 
 type ProcurementPreviewCommand struct {
-	Requests          []ProfitPreviewRequestScope `json:"requests"`
-	EvaluateCandidate bool                        `json:"evaluate_candidate,omitempty"`
-	ProductGroupID    *int64                      `json:"product_group_id,omitempty"`
-	PolicyDraft       *domain.ProcurementPolicy   `json:"policy_draft,omitempty"`
-	ProfitDraft       *ProcurementProfitDraft     `json:"profit_draft,omitempty"`
+	Requests          []ProfitPreviewRequestScope            `json:"requests"`
+	EvaluateCandidate bool                                   `json:"evaluate_candidate,omitempty"`
+	ProductGroupID    *int64                                 `json:"product_group_id,omitempty"`
+	PolicyDraft       *domain.ProcurementPolicy              `json:"policy_draft,omitempty"`
+	ProfitDraft       *ProcurementProfitDraft                `json:"profit_draft,omitempty"`
+	SourceMapping     *ProcurementSourceObservationSelection `json:"source_mapping,omitempty"`
 }
 
 type ProcurementProfitDraft struct {
@@ -392,7 +394,7 @@ func ParseProcurementCatalogCommand(raw []byte) (*domain.ProcurementCatalog, err
 func ParseProcurementPreviewCommand(raw []byte) (*ProcurementPreviewCommand, error) {
 	value := gjson.ParseBytes(raw)
 	fields, valid := procurementUniqueObject(value)
-	if len(raw) > 65536 || !gjson.ValidBytes(raw) || !valid || (len(fields) < 1 || len(fields) > 5) || !value.Get("requests").IsArray() {
+	if len(raw) > 65536 || !gjson.ValidBytes(raw) || !valid || (len(fields) < 1 || len(fields) > 6) || !value.Get("requests").IsArray() {
 		return nil, ErrProcurementCatalogInvalid
 	}
 	command := &ProcurementPreviewCommand{}
@@ -404,6 +406,13 @@ func ParseProcurementPreviewCommand(raw []byte) (*ProcurementPreviewCommand, err
 		command.ProductGroupID = &id
 	}
 	known := 1
+	if field, present := fields["source_mapping"]; present {
+		if !procurementCatalogObject(field, "id", "revision", "group_revision", "site_revision") ||
+			json.Unmarshal([]byte(field.Raw), &command.SourceMapping) != nil || !command.SourceMapping.Valid() {
+			return nil, ErrProcurementCatalogInvalid
+		}
+		known++
+	}
 	if command.ProductGroupID != nil {
 		known++
 	}
@@ -460,6 +469,9 @@ func ParseProcurementPreviewCommand(raw []byte) (*ProcurementPreviewCommand, err
 		requests = append(requests, request)
 	}
 	command.Requests = requests
+	if command.SourceMapping != nil && (len(requests) != 1 || command.ProductGroupID != nil || command.EvaluateCandidate || command.PolicyDraft != nil || command.ProfitDraft != nil) {
+		return nil, ErrProcurementCatalogInvalid
+	}
 	return command, nil
 }
 

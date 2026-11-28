@@ -15,7 +15,7 @@ import (
 )
 
 func procurementCatalogError(c *gin.Context, err error) {
-	if errors.Is(err, service.ErrProcurementCatalogInvalid) || errors.Is(err, service.ErrProcurementCatalogConflict) || errors.Is(err, service.ErrObserverScope) || errors.Is(err, service.ErrProcurementPolicyConflict) || errors.Is(err, service.ErrProcurementPolicyInvalid) {
+	if errors.Is(err, service.ErrProcurementCatalogInvalid) || errors.Is(err, service.ErrProcurementCatalogConflict) || errors.Is(err, service.ErrObserverScope) || errors.Is(err, service.ErrProcurementPolicyConflict) || errors.Is(err, service.ErrProcurementPolicyInvalid) || errors.Is(err, service.ErrProcurementSourceMappingConflict) {
 		response.ErrorFrom(c, err)
 		return
 	}

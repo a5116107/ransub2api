@@ -54,6 +54,7 @@ export interface ProcurementClassification extends ProcurementRequestScope {
   bucket: ProcurementBucket | null; qualification: string
   quality_evidence?: QualityScopeEvidence
   availability_evidence?: AvailabilityScopeEvidence
+  source_observation?: ProcurementSourceObservation
   product_procurement?: {
     candidate?: { in_product: boolean; source_state: string }
     price_valid_until?: string | null
@@ -64,6 +65,10 @@ export interface ProcurementClassification extends ProcurementRequestScope {
     version: number; group_id: number; policy_revision: number; price_basis: string; default_d: number; threshold: number
     state: string; price_class: string; reason?: string; catalog_revision?: number
   }
+}
+export interface ProcurementSourceObservationSelection { id: number; revision: number; group_revision: number; site_revision: number }
+export interface ProcurementSourceObservation extends ProcurementSourceObservationSelection {
+  version: 1; state: 'matching' | 'mapping_changed' | 'source_unavailable' | 'scope_unconfirmed'; selection: string; valid_until: string | null; dispatchable: false
 }
 export interface ProcurementEvaluatedGate {
   key: 'price' | 'account_controls' | 'answer_quality' | 'availability'
@@ -81,7 +86,7 @@ export interface QualityScopeEvidence {
   rule_count: number; confirmed_rules: number; samples: number; valid_samples: number; other_scope_rules: number
   rules: QualityScopeRuleEvidence[]
 }
-export interface ProcurementPreviewCommand { requests: ProcurementRequestScope[]; product_group_id?: number; evaluate_candidate?: boolean; policy_draft?: GroupProcurementPolicy; profit_draft?: ProcurementProfitDraft }
+export interface ProcurementPreviewCommand { requests: ProcurementRequestScope[]; product_group_id?: number; evaluate_candidate?: boolean; policy_draft?: GroupProcurementPolicy; profit_draft?: ProcurementProfitDraft; source_mapping?: ProcurementSourceObservationSelection }
 export interface ProcurementProfitDraft {
   version: number; platform: string; rate_multiplier: number; profit_control_enabled: boolean; profit_min_margin: number; profit_safety_buffer: number
 }

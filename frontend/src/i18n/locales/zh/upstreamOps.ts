@@ -1,5 +1,11 @@
 export default {
   sources: {
+    monitoring: {
+      mode: '请求方式', stream: '流式', nonStream: '非流式', read: '读取已有监测', readAt: '本次读取：',
+      scope: '仅查看此来源、模型和请求方式的已有可用与回答结论；不发起检测、不消耗检测额度。回答正确不等于模型验真，也不代表该来源已可自动供货。',
+      failed: '读取失败，旧结论已撤下，请重试。', changed: '登记已变化，请刷新上游清册后重读。', forbidden: '仅管理员可读取来源监测。',
+      states: { matching: '来源与范围已对应 · 查看下方单项结果', mapping_changed: '登记已变化，请刷新清册；旧结论不沿用', source_unavailable: '来源暂停、已变化或证据失效，暂不关联监测结果', scope_unconfirmed: '当前模型与请求档位尚未对应，不借用其他范围结果', expired: '来源证据已到期，旧结论已撤下，请重新读取' }
+    },
     unitQuote: {
       "title": "分项目录价测算",
       "scope": "仅按当前本地价目与组倍率测算，不是供应商账单或已核成本。供应商分项基准、缓存折扣、长上下文及其他费用仍待核对，不据此放行产品。",

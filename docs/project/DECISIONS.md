@@ -4871,3 +4871,12 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - Linux只读挂载唯一源码、复用既有Go模块/构建缓存，以go1.27.4运行相关四包计费/报价聚焦全部通过；最后大小写歧义修改另跑服务聚焦exit0/0.030s。非Linux数据库/race或生产验收；任务容器自动移除。前端四套Vitest212pass，类型/四路径ESLint exit0。原Edge/Vite夹具中英390/1440px共44检查通过，异常/未预期API/外站请求0；含分项数字、0/未知、版本、键盘、分组/模型撤旧及恢复。浏览器接口为隔离夹具，持久化由真实HTTP/PG另验。
 - 未向拒删dist写新构建、未重试删除或移动；原约925MB及其他拒删项保持STATE等待。Vite已停，未留任务监听/源码副本；共享缓存与最小证据保留。仅提交本任务文件及设计12.1.14/状态/本条决策，首页、图册及旧设计草稿不夹带；不CI/PR/发行/部署，仍为一个功能PR研发线。
 - 下一依赖仍是供应商/接入方提供同模型/协议/档位及输入输出缓存分项的共同价格基准和业务请求选组回执，再接B2严格成本/产品消费；不以缺少外部合同为由把目录测算升级为已核资格。
+
+## 2026-11-28：D7.4-C1 来源模型已有监测的只读关联
+
+- 承接“继续推进任务”，只在唯一工作区扩展原采购preview及来源清册。来源映射/组/站点revision、线路、供应商固定组与精确模型档在同一repeatable-read快照核对，再复用原质量/可用Assess；不新增检测器、数据表、评分、成员维护或调度开关。读取零供应商请求，不续证据期限；dispatchable=false、模型身份unknown保持。原28项20done/8partial，读模型切片完成不关闭C1/B2/C2或生产。
+- 管理员显式选择stream后懒读；错组/离组/暂停/改线路/登记版本或范围不符不返回旧质量与可用结论。缺登记409、权威读失败关闭并可恢复；用户/观察员无来源读取权限。前端核对账号、版本、模型/协议/服务档/effort/输出选项/stream、规则和有效期，取消/迟到/切换/到期撤旧结果。复用原证据展示与校验器，不留平行算法；默认结论、展开依据，未用导入和旧展示函数删除。
+- Windows `go test -race -p 1 -parallel 2 ./internal/service ./internal/repository ./internal/handler/admin ./internal/server/routes -run 'Test(ProcurementSource|ProcurementCatalog|ChannelOperationsRoutes)' -count=1 -timeout=5m` 四包exit0（admin包该过滤器无独立测试，管理HTTP另由真实PG专项覆盖）；最终服务 `-run 'Test(Procurement|QualityScope|AvailabilityScope)'` race通过（2.366s）。真实PG18/Redis8 `go test -race -p 1 -parallel 2 -tags=integration ./internal/repository -run '^Test(ProcurementSourceObservation|ProcurementSourceMappingHTTP|ProcurementQualityEvidenceHTTP|ProcurementCatalogPostgres)' -count=2 -timeout=6m` exit0（30.093s）。原生可用通过/失败/恢复、质量独立/换stream未知、权限/脱敏、读错/取消/恢复、账号ctid/xmin/extra/凭据/样本和scheduler_outbox不变及本地供应商接收0已验。四包unit,integration-tag vet exit0。
+- 开发首轮发现抽取后未用导入/函数，已删除；新增集成夹具的SiteID字段名、缺Data.observed_at和空next_run_at分别导致编译/声明/租约断言失败，按实际字段与原合同修夹具，不放宽产品规则。浏览器首次错误cwd导致Tailwind未读本项目配置，随后夹具误用availability理由码及英文unknown文案；均按真实源码修夹具后重验，失败不计通过。
+- 前端5套Vitest267pass/0fail，最后展开依据后两套169pass（重叠，不相加），类型及12路径ESLint exit0。原Edge/Vite加载真实来源清册及API客户端，中英390/1440共40检查通过，pageerror/未预期API/外站请求0；含键盘读取/依据展开收起、流式切换、失败/恢复、版本变化/到期撤结论、清册刷新和无横向溢出。API为隔离夹具，不冒充生产；最小截图与source-monitoring.latest.json复用H:/Root/DevCache/evidence/sub2api-production-flow-review。
+- 无迁移，未运行CI/推送/PR/发布/部署，不改生产。保留既有首页/图册/设计历史未提交内容，不夹带；旧拒删dist及历史产物仍由宿主/拥有者解除，不重试绕行。来源请求选组回执、供应商模型/Fast分项基准和缓存域证据仍是B2/C2及安全迁移依赖，读取质量通过不升级为验真/高缓存/自动供货资格。
