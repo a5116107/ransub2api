@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ScheduledTestsPanel from '../ScheduledTestsPanel.vue'
 import { adminAPI } from '@/api/admin'
-vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 vi.mock('@/api/admin', () => ({ adminAPI: { scheduledTests: { listByAccount: vi.fn(), listResults: vi.fn(), getResult: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() } } }))
 const config = { prompt: 'draw a pelican', reasoning_effort: 'medium', parallel_count: 2 }
@@ -14,6 +14,25 @@ function mountPanel(pelican = true) {
   return mount(ScheduledTestsPanel, { props: { show: true, embedded: pelican, accountId: 42, modelOptions: [], defaultModel: 'gpt-6-astra', ...(pelican ? { pelicanConfig: config } : {}) }, global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, ConfirmDialog: true, Select: true, Input: true, Toggle: true, Icon: true, HelpTooltip: true, PelicanTestFields: true } } })
 }
 describe('shared scheduled test plans for Pelican', () => {
+  it('persists opt-in tool tests without recovery and keeps deferred results neutral', async () => {
+    const tool = { prompt: '', question_kind: 'tool_call', reasoning_effort: 'low', parallel_count: 1, tool_call_token_budget: 1024 }
+    vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([{ ...plan, auto_recover: false, pelican_config: tool }] as any)
+    vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([{ id: 11, plan_id: 4, status: 'failed', error_message: 'token_budget_reached', pelican_config: { ...tool, model_id: 'gpt-fixture', tool_call_result: { version: 1, protocol: 'responses_http', status: 'deferred', reason: 'token_budget_reached', rounds: [], token_budget: 1024, observed_tokens: 12 } } }] as any)
+    const wrapper = mountPanel(); await flushPromises()
+    const vm = wrapper.vm as any
+    vm.newPlan.auto_recover = true
+    vm.newPelican = tool
+    expect(vm.newPlan.auto_recover).toBe(false)
+    await vm.handleCreate()
+    expect(adminAPI.scheduledTests.create).toHaveBeenLastCalledWith(expect.objectContaining({ auto_recover: false, pelican_config: tool }))
+    expect(wrapper.get('[data-testid="tool-verdict"]').text()).toBe('admin.accounts.pelicanTest.tool.deferred')
+    expect(wrapper.get('[data-testid="result-status"]').classes()).toContain('text-gray-600')
+    vi.mocked(adminAPI.scheduledTests.create).mockClear()
+    vm.newPelican = { ...tool, tool_call_token_budget: 0 }
+    await vm.handleCreate()
+    expect(adminAPI.scheduledTests.create).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
   beforeEach(() => { vi.useFakeTimers(); vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([]); vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([]) })
   afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
   it('uses existing cron, retention, enabled and auto-recovery controls', async () => {

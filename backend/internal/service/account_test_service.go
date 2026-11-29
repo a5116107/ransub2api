@@ -416,6 +416,12 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if err != nil || account == nil {
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
+	if probe, _ := ctx.Value(toolCallProbeKey{}).(*ToolCallProbeResult); probe != nil {
+		if reason := s.toolCallUnsupportedReason(ctx, account, modelID); reason != "" {
+			probe.Status, probe.Reason = "deferred", reason
+			return s.sendErrorAndEnd(c, reason)
+		}
+	}
 	if err := validateUpstreamCacheProbeAccount(ctx, account); err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}
@@ -1197,6 +1203,10 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
+	}
+
+	if probe, _ := ctx.Value(toolCallProbeKey{}).(*ToolCallProbeResult); probe != nil {
+		return s.runOpenAIToolCallProbe(c, req, account, proxyURL, probe)
 	}
 
 	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true, payloadBytes)

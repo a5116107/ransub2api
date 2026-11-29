@@ -141,6 +141,29 @@ func TestNewAPICompleteInventoryKeyProof(t *testing.T) {
 	}
 }
 
+func TestNewAPIProbeMinimumPhysicalCoverageMatchesTransport(t *testing.T) {
+	svc, repo, upstream, accounts := newAPIConfigFixture()
+	// An unmasked inventory already proves ownership; no raw-key lookup or
+	// additional inventory page is needed for this successful minimum case.
+	upstream.bodies["GET /api/token/?p=0&page_size=100"] = `{"success":true,"data":{"items":[{"id":3,"key":"sk-abcd123456789wxyz","group":"vip"}],"total":1,"page":1,"page_size":100}}`
+	_, err := svc.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+	require.NoError(t, err)
+	var paths []string
+	upstream.check = func(req *http.Request) { paths = append(paths, req.Method+" "+req.URL.RequestURI()) }
+	account := accounts.accounts[1]
+	account.Status = StatusActive
+	account.Extra = map[string]any{UpstreamBillingProbeEnabledExtraKey: true}
+	snapshot, err := svc.probeNewAPIAccount(t.Context(), account, repo.bindings[1], 30)
+	require.NoError(t, err)
+	require.Equal(t, "ok", snapshot.Status)
+	require.ElementsMatch(t, []string{"GET /api/status", "GET /api/user/self", "GET /api/pricing", "GET /api/user/self/groups", "GET /api/token/?p=0&page_size=100"}, paths)
+	coverage := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 30},
+		[]MonitoringProbeCoverageAccount{{Account: *account, NewAPIBindingIdentity: NewAPIAccountFingerprint(account), NewAPIAuthorizationID: 1,
+			NewAPIAuthorizationSite: "https://example.com", NewAPIAuthorizationUserID: 7}}, true, nil, true, nil, true, nil, true, time.Now())
+	require.EqualValues(t, len(paths), coverage.MinimumRequestsPerSweep, "coverage follows the successful native physical request path")
+	require.EqualValues(t, len(paths), coverage.BillingScopes.MaxCredentialRequestsPerSweep)
+}
+
 func TestNewAPIProbeRechecksUniqueMaskedKeyAndRecovers(t *testing.T) {
 	s, repo, upstream, accounts := newAPIConfigFixture()
 	upstream.bodies["POST /api/token/3/key"] = `{"success":true,"data":{"key":"sk-abcd123456789wxyz"}}`

@@ -289,7 +289,7 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 	if result.PeriodicCredentials.UnresolvedBillingTargets+result.PeriodicCredentials.UnresolvedActiveTargets > 0 {
 		result.Warnings = append(result.Warnings, "periodic_key_unresolved")
 	}
-	result.MinimumScheduledRequests = result.ScheduledSamples + result.MinimumJudgeRequests
+	result.MinimumScheduledRequests += result.ScheduledSamples + result.MinimumJudgeRequests
 	result.MinimumTotalRequestsPerDay = result.MinimumRequestsPerDay + result.MinimumScheduledRequests + result.MinimumCandyRequests + result.MinimumActiveRequests
 	if policy.Enabled && result.MinimumTotalRequestsPerDay > result.RegularDayCapacity {
 		result.BlockingReasons = append(result.BlockingReasons, "day_capacity")
@@ -577,6 +577,11 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		c.ScheduledRuns += count
 		c.ScheduledSamples += count * samples
 		c.MinimumJudgeRequests += count * judge
+		if isToolCallPlan(cfg) {
+			// Successful tool observations require a second physical call. The
+			// local calculator is free; actual admission can defer either turn.
+			c.MinimumScheduledRequests += count * samples
+		}
 	}
 	if c.UnresolvedPlans > 0 {
 		c.Warnings = append(c.Warnings, "scheduled_unresolved")

@@ -1294,18 +1294,18 @@ func TestMonitoringProbeCoverageBillingManagementProfilesPostgres(t *testing.T) 
 			policy.KeyRequestsPerMinute = 1
 			preview, err := repo.PreviewCoverage(ctx, policy)
 			require.NoError(t, err)
-			require.EqualValues(t, 8, preview.MinimumRequestsPerSweep)
+			require.EqualValues(t, 10, preview.MinimumRequestsPerSweep, "each account also reads authenticated user groups")
 			require.Zero(t, preview.BillingScopes.UnresolvedNewAPIAuthorizations)
 			if shared {
 				require.EqualValues(t, 1, preview.BillingScopes.NewAPIAuthorizationGroups)
-				require.EqualValues(t, 8, preview.BillingScopes.MaxCredentialRequestsPerSweep)
+				require.EqualValues(t, 10, preview.BillingScopes.MaxCredentialRequestsPerSweep)
 				require.False(t, preview.CanSave)
 				_, err = repo.SaveSettings(ctx, policy)
 				require.ErrorContains(t, err, "key_capacity")
 				policy.Enabled = false
 			} else {
 				require.EqualValues(t, 2, preview.BillingScopes.NewAPIAuthorizationGroups)
-				require.EqualValues(t, 4, preview.BillingScopes.MaxCredentialRequestsPerSweep)
+				require.EqualValues(t, 5, preview.BillingScopes.MaxCredentialRequestsPerSweep)
 				require.True(t, preview.CanSave, "opaque ciphertext equality is not credential identity")
 			}
 			_, err = repo.SaveSettings(ctx, policy)
@@ -1418,7 +1418,7 @@ func TestMonitoringProbeCoveragePreviewAndRevalidation(t *testing.T) {
 	preview, err = NewMonitoringProbeBudgetRepository(db).PreviewCoverage(ctx, policy)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, preview.NewAPIAccounts)
-	require.EqualValues(t, 4, preview.MinimumRequestsPerSweep)
+	require.EqualValues(t, 5, preview.MinimumRequestsPerSweep)
 	_, err = db.ExecContext(ctx, `UPDATE new_api_account_bindings SET account_fingerprint='stale' WHERE account_id=$1`, id)
 	require.NoError(t, err)
 	preview, err = repo.PreviewCoverage(ctx, policy)

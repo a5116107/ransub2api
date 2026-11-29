@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-C1/E1/F-local | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=e75d77789.
-Verified: UI326/type+lint0; Edge home8/clock8(75 checks); HTML12. Prior C1 race/PG unchanged. See12.1.16–17.
-28/20/8. Next: B2/C2 supplier receipts/components. Local commit only; no CI/push/PR/release/deploy. Scratch deletion denied.
+D3.2/C1-tool | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=62e847f61.
+Verified: UI94/type+lint0; Edge56+card40; Win race6.568s/Linux0.050s; PG57.522s/coverage20.209s/100Key117.895s.
+28/20/8. Next: C1 scoped tool evidence; B2/C2 supplier contracts pending. Local commit only; no CI/push/PR/release/deploy.
 <!-- resume:end -->
 
 ## 目标与入口
@@ -13,7 +13,7 @@ Verified: UI326/type+lint0; Edge home8/clock8(75 checks); HTML12. Prior C1 race/
 更新日期：2026-11-29。倍率范围内多供应商自动调度，保护质量、完整响应体验与会话缓存，便于同步原仓库。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
-- 本轮本地监测时效、首页与文档收口，保留自研；不CI/推送/PR/发行/上线，现金价延期。
+- 本轮补回开发线工具检测与预算/结果卡；仅本地提交，现金价延期。
 
 ## 任务进度
 
@@ -26,7 +26,7 @@ Verified: UI326/type+lint0; Edge home8/clock8(75 checks); HTML12. Prior C1 race/
 | D2.3 | done | 统一线路身份/旧证据失效及9平台实际发送前终检已验 |
 | D2.4 | done | 探测与New API授权/列表/绑定/事务使用生效地址；旧源码6例失败、修复四包三轮通过 |
 | D3.1 | done | gpt-6.1-sol真实工具两轮/同账号/每轮唯一用量已验；未改自动监测规则，文本不证明工具能力 |
-| D3.2 | done | 独立工具计划/预算/结果卡、UI55/副本回退/.4生产已验；默认不启用，不扩大准入 |
+| D3.2 | done | 原稳定线/.4已验；开发线工具/预算回传/两次调用预览/UI与PG已验；默认不启用，不授予资格 |
 | D3 | in_progress | 原准入/工具、来源监测关联/原因/恢复已验；其他能力/插件计量待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
 | D4.2 | done | 配置失败/空对象/错组拒绝，HTTP/WS/免费及恢复；原断言、默认标签、vet及Linux完整通过 |
@@ -77,12 +77,12 @@ Verified: UI326/type+lint0; Edge home8/clock8(75 checks); HTML12. Prior C1 race/
 ## 工作区与验证约定
 
 - 当前目录即唯一工作树；不建clone/worktree/副本，origin自有，upstream禁推。
-- 测试/静态/协议/区域夹具见DECISIONS；并发1–2，Redis5.0.14.1；夹具不等于供应商验收。
+- 测试/静态/协议/区域夹具见DECISIONS；并发1–2，夹具不等于供应商验收。
 - 不增平行实现/台账；C盘effb8271不计主线，开发统一H盘。
 
 ## 下一项工作
 
-D7.4同一PR：本地交付收口后，业务选组/分项合同→B2/C2产品资格；D5/D6/D8/D9原验收保留。
+D7.4同一PR：C1工具证据准确scope；B2/C2业务选组/分项合同待补；缓存域/混版/长流原验收保留。
 
 ## 外部等待与清理
 

@@ -416,6 +416,29 @@ func TestMonitoringProbeCoverageScheduledModelsSamplesAndJudges(t *testing.T) {
 	require.True(t, CompileMonitoringProbeCoverage(p, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, plans, true, nil, true, nil, true, now).CanSave)
 }
 
+func TestMonitoringProbeCoverageToolCallNeedsTwoPhysicalRequests(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	draft := &MonitoringProbePlanDraft{AccountID: 42, ModelID: "fixture-model", CronExpression: "*/30 * * * *", Enabled: true, MaxResults: 20,
+		PelicanConfig: &PelicanTestConfig{QuestionKind: "tool_call", ReasoningEffort: "low", ParallelCount: 1}}
+	plan, err := draft.Plan(now)
+	require.NoError(t, err)
+	policy := DefaultMonitoringProbeBudgetSettings()
+	policy.Enabled, policy.RecoveryReservePercent, policy.RequestsPerDay = true, 0, 60
+	coverage := CompileMonitoringProbeCoverage(policy, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true,
+		[]MonitoringProbeCoveragePlan{{Plan: *plan}}, true, nil, true, nil, true, now)
+	require.EqualValues(t, 48, coverage.ScheduledRuns)
+	require.EqualValues(t, 48, coverage.ScheduledSamples, "a tool sample is one two-round observation")
+	require.Zero(t, coverage.MinimumJudgeRequests, "the local calculator is not an upstream judge")
+	require.EqualValues(t, 96, coverage.MinimumScheduledRequests, "a successful tool sample requires both physical rounds")
+	require.Contains(t, coverage.BlockingReasons, "day_capacity")
+	require.False(t, coverage.CanSave)
+	plan.Enabled = false
+	coverage = CompileMonitoringProbeCoverage(policy, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true,
+		[]MonitoringProbeCoveragePlan{{Plan: *plan}}, true, nil, true, nil, true, now)
+	require.Zero(t, coverage.MinimumScheduledRequests)
+	require.True(t, coverage.CanSave)
+}
+
 func TestMonitoringProbeCoverageCronWindowsUnknownAndBoundedInventory(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	p := DefaultMonitoringProbeBudgetSettings()
