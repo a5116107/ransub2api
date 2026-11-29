@@ -1,6 +1,13 @@
 export default {
   sources: {
     monitoring: {
+      trafficTitle: '最近网关请求', trafficFirstText: '首文本等待（均值）', trafficSuccess: '上游尝试成功率（已知结果）',
+      trafficStates: { observed: '已关联此来源账号的同 Key、线路和发送参数样本', no_samples: '暂无可确认匹配的样本，不按零值判断', scope_not_covered: '当前请求范围尚未关联业务观测', query_failed: '业务观测读取失败，可重读；其他检测结论保留', not_linked: '当前服务尚未返回业务观测' },
+      trafficCounts: '{requests} 个请求 · {attempts} 次上游尝试：{succeeded} 成功 / {failed} 失败 / {interrupted} 中断 / {unknown} 未知',
+      trafficRateBoundary: '按上游尝试统计，不等于下游请求成功率。',
+      trafficCoverage: '字段覆盖：缓存 {cache} · 首文本 {text} · 明确结果 {outcome}',
+      trafficWindow: '留存请求开始时间：{from} — {until}', trafficModel: '实际发送模型：',
+      trafficBoundary: '最多取近24小时、当前登记及来源修订后的记录。输入长短、工具等未完整分桶；供应商实际组、模型身份和缓存共享仍待核实，不作为当前可用或调度许可。',
       toolTitle: '工具检测 · 历史样本',
       toolHistorical: '已找到最近一次工具检测，展开查看结论与线路核对；仅为历史样本，不代表当前可用或供货许可。',
       toolNotObserved: '此来源与模型还没有工具检测记录；不借用文本检测的通过结论。',
@@ -36,7 +43,7 @@ export default {
         model_scope_not_declared: '所选模型、协议或档位已不在当前声明中，刷新清册后重新选择'
       },
       mode: '请求方式', stream: '流式', nonStream: '非流式', read: '读取已有监测', readAt: '本次读取：',
-      scope: '查看此来源、模型和请求方式的已有可用、回答结论与工具历史；不发起检测、不消耗检测额度。样本通过不等于模型验真，也不代表该来源已可自动供货。',
+      scope: '查看此来源的已有监测、工具历史与网关请求；不发起新检测。样本不等于模型验真或自动供货许可。',
       failed: '读取失败，旧结论已撤下，请重试。', changed: '登记已变化，请刷新上游清册后重读。', forbidden: '仅管理员可读取来源监测。',
       states: { matching: '来源与范围已对应 · 查看下方单项结果', mapping_changed: '登记已变化，请刷新清册；旧结论不沿用', source_unavailable: '来源暂停、已变化或证据失效，暂不关联监测结果', scope_unconfirmed: '当前模型与请求档位尚未对应，不借用其他范围结果', expired: '来源证据已到期，旧结论已撤下，请重新读取' }
     },

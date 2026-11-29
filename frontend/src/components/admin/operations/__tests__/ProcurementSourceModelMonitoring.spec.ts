@@ -5,6 +5,7 @@ import Monitoring from '../ProcurementSourceModelMonitoring.vue'
 import { readProcurementSourceMonitoring, type ProcurementSourceMapping, type ProcurementSourceMonitoring } from '@/api/admin/procurementSources'
 import { sourceMonitoringCommand } from '@/api/admin/procurementSources'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
+import { sourceTrafficFixture } from '@/api/admin/__tests__/sourceTraffic.fixture'
 
 vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, te: () => true, locale: ref('en') }) }))
 vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), readProcurementSourceMonitoring: vi.fn() }))
@@ -25,6 +26,18 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
+  it('shows retained gateway cache and zero wait independently from quality and permission', async () => {
+    const data = result(); data.result.traffic_observation = sourceTrafficFixture(data.observed_at)
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-traffic-cache-rate"]').text()).toBe('50.0%')
+    expect(w.get('[data-testid="source-traffic-first-text"]').text()).toBe('0 ms')
+    expect(w.get('[data-testid="source-traffic-success"]').text()).toBe('50.0%')
+    expect(w.find('[data-testid="availability-scope-status"]').exists()).toBe(true)
+    vi.mocked(readProcurementSourceMonitoring).mockRejectedValueOnce(new Error('read failed'))
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="source-traffic-cache-rate"]').exists()).toBe(false)
+  })
   it('expires tool evidence independently and preserves age across details and refresh', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     let clock = 0

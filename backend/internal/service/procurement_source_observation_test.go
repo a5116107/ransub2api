@@ -9,6 +9,52 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProcurementSourceTrafficUsesNativeRequestMetadata(t *testing.T) {
+	a := &Account{ID: 9, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture-key", "model_mapping": map[string]any{"public-model": "wire-model"}}}
+	scope := AvailabilityRequestScope{Version: 4, Model: "public-model", Protocol: "responses_http", Capability: "text", Stream: true,
+		ServiceTier: "priority", ReasoningEffort: "high", ReasoningSummary: "auto", IncludeEncryptedContent: true, TextVerbosity: "low"}
+	before, err := json.Marshal(scope)
+	require.NoError(t, err)
+	got := ProcurementSourceTrafficRequest(a, scope)
+	require.NotNil(t, got)
+	require.Equal(t, "wire-model", got.Model)
+	require.Equal(t, "http_transport_body", got.Source)
+	require.Equal(t, "responses", got.Protocol)
+	require.Equal(t, 2, got.Version)
+	require.Equal(t, "requested", got.EncryptedContent)
+	require.Equal(t, "auto", got.ReasoningSummary)
+	require.Equal(t, "low", got.TextVerbosity)
+	after, err := json.Marshal(scope)
+	require.NoError(t, err)
+	require.JSONEq(t, string(before), string(after))
+	scope.Protocol = "responses_ws_v2"
+	require.Equal(t, "websocket_generation_payload", ProcurementSourceTrafficRequest(a, scope).Source)
+	scope.Protocol, scope.ReasoningSummary, scope.IncludeEncryptedContent, scope.TextVerbosity, scope.Version = "chat_http", "", false, "", 2
+	require.Equal(t, "chat_completions", ProcurementSourceTrafficRequest(a, scope).Protocol)
+	for _, mode := range []string{"parent", "connection", "missing-key", "other-platform", "unknown-scope", "missing-proxy"} {
+		copy := *a
+		copy.Credentials = map[string]any{"api_key": "fixture-key"}
+		bad := scope
+		switch mode {
+		case "parent":
+			parent := int64(1)
+			copy.ParentAccountID = &parent
+		case "connection":
+			copy.AuthConnectionID = "managed"
+		case "missing-key":
+			delete(copy.Credentials, "api_key")
+		case "other-platform":
+			copy.Platform = PlatformGemini
+		case "unknown-scope":
+			bad.Protocol = "future"
+		case "missing-proxy":
+			id := int64(1)
+			copy.ProxyID = &id
+		}
+		require.Nil(t, ProcurementSourceTrafficRequest(&copy, bad), mode)
+	}
+}
+
 func sourceObservationFixture(t *testing.T) (*ProcurementSourceMapping, ProcurementSourceObservationSelection, ProfitPreviewRequestScope, time.Time) {
 	t.Helper()
 	row, account, binding, at := procurementEvidenceFixture(t)

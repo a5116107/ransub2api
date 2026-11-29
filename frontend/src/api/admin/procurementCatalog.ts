@@ -1,6 +1,14 @@
 import { apiClient } from '../client'
 import type { MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
 import type { GroupProcurementPolicy, ScheduledTestResult, ToolCallProbeResult } from '@/types'
+import type { UpstreamAttemptMetrics, UpstreamAttemptCacheMetrics, UpstreamAttemptOutputMetrics, UpstreamWaitSet } from './upstreamOperations'
+
+export interface ProcurementSourceTrafficObservation {
+  version: number; status: 'observed' | 'no_samples' | 'scope_not_covered' | 'query_failed'
+  source: string; sampling_basis: string; traffic_source: string; supplier_group_status: string; model_identity: string
+  window_from: string; window_until: string; model?: string; transport?: string
+  stats?: UpstreamAttemptMetrics & { raw_cache: UpstreamAttemptCacheMetrics; waits: UpstreamWaitSet; output: UpstreamAttemptOutputMetrics }
+}
 
 export interface ProcurementBucket { code: string; name: string; min_rate: string | null; max_rate: string | null }
 export interface ProcurementCatalog { version: number; revision: number; buckets: ProcurementBucket[] }
@@ -56,6 +64,7 @@ export interface ProcurementClassification extends ProcurementRequestScope {
   availability_evidence?: AvailabilityScopeEvidence
   source_observation?: ProcurementSourceObservation
   tool_call_observation?: ProcurementToolCallObservation
+  traffic_observation?: ProcurementSourceTrafficObservation
   product_procurement?: {
     candidate?: { in_product: boolean; source_state: string }
     price_valid_until?: string | null

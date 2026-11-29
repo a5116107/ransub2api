@@ -153,9 +153,13 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 			if state == "matching" {
 				require.Equal(t, "not_configured", result.Quality.Status)
 				require.Equal(t, "not_configured", result.Availability.Status)
+				require.NotNil(t, result.Traffic)
+				require.Equal(t, "no_samples", result.Traffic.Status)
+				require.Nil(t, result.Traffic.Stats)
 			} else {
 				require.Nil(t, result.Quality)
 				require.Nil(t, result.Availability)
+				require.Nil(t, result.Traffic)
 			}
 			for _, secret := range []string{"do-not-disclose-key", "private-source.example", "credentials", "route_fingerprint", "do-not-disclose-model-extra"} {
 				require.NotContains(t, out.Body.String(), secret)

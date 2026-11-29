@@ -117,7 +117,7 @@ func (b *upstreamRequestBody) finish() {
 		if b.protocol == "gemini_generate_content" || b.protocol == "gemini_stream_generate_content" {
 			recordUpstreamRequest(b.ctx, parseGeminiUpstreamRequest(b.protocol, b.geminiModel, b.geminiEnvelope, b.data))
 		} else {
-			recordUpstreamRequest(b.ctx, parseUpstreamRequest(b.protocol, b.data, false))
+			recordUpstreamRequest(b.ctx, ParseUpstreamRequestMetadata(b.protocol, b.data, false))
 		}
 	}
 	b.done, b.data = true, nil
@@ -255,7 +255,10 @@ func parseGeminiUpstreamRequest(protocol, model string, envelope bool, payload [
 	return out
 }
 
-func parseUpstreamRequest(protocol string, payload []byte, ws bool) *UpstreamRequestObservation {
+// ParseUpstreamRequestMetadata is the shared, side-effect-free wire decoder.
+// Only transport EOF/frame collection establishes provenance; parsing a local
+// comparison template is never evidence that a request was sent.
+func ParseUpstreamRequestMetadata(protocol string, payload []byte, ws bool) *UpstreamRequestObservation {
 	if len(payload) > maxUpstreamRequestScopeBytes || !gjson.ValidBytes(payload) {
 		return nil
 	}
@@ -416,6 +419,6 @@ func recordUpstreamRequest(ctx context.Context, observation *UpstreamRequestObse
 // existing socket write, independently for every physical WS generation.
 func (w *WSTurnCapture) RecordRequest(payload []byte) {
 	if w != nil {
-		recordUpstreamRequest(w.ctx, parseUpstreamRequest("responses", payload, true))
+		recordUpstreamRequest(w.ctx, ParseUpstreamRequestMetadata("responses", payload, true))
 	}
 }

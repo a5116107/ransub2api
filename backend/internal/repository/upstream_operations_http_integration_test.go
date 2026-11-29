@@ -7,13 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
-	"github.com/Wei-Shaw/sub2api/internal/repository"
-	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
-	"github.com/Wei-Shaw/sub2api/internal/service"
-	"github.com/gin-gonic/gin"
-	"github.com/stretchr/testify/require"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +14,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 )
 
 func TestUpstreamOperationsHTTPPostgresWithoutModelChannelBinding(t *testing.T) {
@@ -184,6 +186,44 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 				_, _ = fmt.Fprint(w, `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"fixture complete text"}]}],"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":75},"output_tokens":120,"output_tokens_details":{"reasoning_tokens":20}}}}`+"\n\n")
 			}))
 			defer upstream.Close()
+			fingerprint := [32]byte{1}
+			var sourceCommand *service.ProcurementPreviewCommand
+			if protocol == "responses" {
+				credentials := map[string]any{"api_key": "diagnostic-transport-fixture", "base_url": upstream.URL,
+					"header_override_enabled": true, "header_overrides": map[string]string{"X-Sub2API-Group-ID": "42"},
+					"model_mapping": map[string]string{"public-model": "second-wire-model"}}
+				raw, err := json.Marshal(credentials)
+				require.NoError(t, err)
+				_, err = db.Exec(`UPDATE accounts SET credentials=$2::jsonb WHERE id=$1`, account, string(raw))
+				require.NoError(t, err)
+				fingerprint = service.AccountRouteFingerprint(&service.Account{Platform: "openai", Type: "apikey", Credentials: credentials})
+				var group int64
+				require.NoError(t, db.QueryRow(`INSERT INTO groups(name,platform) VALUES('source traffic HTTP','openai') RETURNING id`).Scan(&group))
+				_, err = db.Exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, group)
+				require.NoError(t, err)
+				var observed time.Time
+				require.NoError(t, db.QueryRow(`SELECT clock_timestamp()-interval '1 second'`).Scan(&observed))
+				fresh := observed.Add(time.Hour)
+				declaration := map[string]any{"schema_version": 3, "source_version": "source-http-v1", "observed_at": observed, "expires_at": fresh,
+					"entries": []any{map[string]any{"model": "public-model", "protocol": "responses_http", "service_tier": "priority", "reasoning_effort": "high", "reasoning_summary": "auto", "include_encrypted_content": true, "text_verbosity": "high", "context": "all", "group_rate_applies": true}}}
+				probe := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: observed, ReceivedAt: &observed, FreshUntil: &fresh,
+					Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": "42", "resolved_rate_multiplier": 0.5, "peak_rate_enabled": false, "observed_at": observed.Format(time.RFC3339Nano), "rate_applicability": declaration}}
+				raw, err = json.Marshal(probe)
+				require.NoError(t, err)
+				_, err = db.Exec(`UPDATE accounts SET extra=jsonb_build_object('upstream_billing_probe',$2::jsonb) WHERE id=$1`, account, string(raw))
+				require.NoError(t, err)
+				m, err := repository.NewChannelRepository(db).(service.ProcurementSourceMappingRepository).CreateProcurementSourceMapping(t.Context(), domain.ProcurementSourceMappingCommand{
+					Version: 1, SiteCode: fmt.Sprintf("source-http-%d", account), SiteName: "Source HTTP", Platform: "openai", ExternalGroupID: "42", LocalGroupID: group, AccountID: account, Confirm: true})
+				require.NoError(t, err)
+				require.NotNil(t, m.Evidence)
+				require.Equal(t, "declared", m.Evidence.Models.Status, "the fixture must declare the exact output-option scope before recording traffic")
+				t.Cleanup(func() {
+					_, _ = db.Exec(`DELETE FROM procurement_supplier_sites WHERE id=$1`, m.SourceSiteID)
+					_, _ = db.Exec(`DELETE FROM groups WHERE id=$1`, group)
+				})
+				sourceCommand = &service.ProcurementPreviewCommand{SourceMapping: &service.ProcurementSourceObservationSelection{ID: m.ID, Revision: m.Revision, GroupRevision: m.SourceGroupRevision, SiteRevision: m.SiteRevision},
+					Requests: []service.ProfitPreviewRequestScope{{AccountID: account, PublicModel: "public-model", Scope: service.AvailabilityRequestScope{Version: 4, Model: "public-model", Protocol: "responses_http", Stream: true, Capability: "text", ServiceTier: "priority", ReasoningEffort: "high", ReasoningSummary: "auto", IncludeEncryptedContent: true, TextVerbosity: "high"}}}}
+			}
 			usage := repository.NewUsageLogRepository(nil, db)
 			recorder, ok := usage.(middleware.ConnectionTraceRecorder)
 			require.True(t, ok)
@@ -224,7 +264,7 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 					}
 					req.Header.Set("Authorization", "Bearer diagnostic-transport-fixture")
 					req, _ = requesttiming.StartAttempt(req, account, 0)
-					requesttiming.RecordAccountRoute(req.Context(), [32]byte{1})
+					requesttiming.RecordAccountRoute(req.Context(), fingerprint)
 					resp, err := client.Do(req, "", account, 1)
 					if err != nil {
 						c.AbortWithStatus(500)
@@ -270,6 +310,39 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 			h := admin.NewChannelHandler(service.NewChannelService(repository.NewChannelRepository(db), nil, nil, nil, nil), nil, nil)
 			r := gin.New()
 			r.GET("/snapshot", h.UpstreamOperations)
+			if sourceCommand != nil {
+				r.POST("/source-preview", h.ProcurementClassificationPreview)
+				raw, err := json.Marshal(sourceCommand)
+				require.NoError(t, err)
+				result := httptest.NewRecorder()
+				req := httptest.NewRequest("POST", "/source-preview", strings.NewReader(string(raw)))
+				req.Header.Set("Content-Type", "application/json")
+				r.ServeHTTP(result, req)
+				require.Equal(t, 200, result.Code, result.Body.String())
+				var read struct {
+					Data service.ProcurementClassificationPreview `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(result.Body.Bytes(), &read))
+				require.Len(t, read.Data.Results, 1)
+				traffic := read.Data.Results[0].Traffic
+				require.NotNil(t, traffic, result.Body.String())
+				require.Equal(t, "observed", traffic.Status, result.Body.String())
+				var stats struct {
+					Attempts, Succeeded int
+					RawCache            struct {
+						Rate float64 `json:"token_read_rate"`
+					} `json:"raw_cache"`
+				}
+				require.NoError(t, json.Unmarshal(traffic.Stats, &stats))
+				require.Equal(t, 1, stats.Attempts)
+				require.Equal(t, 1, stats.Succeeded)
+				require.InDelta(t, 0.75, stats.RawCache.Rate, 1e-9)
+				require.Equal(t, "second-wire-model", traffic.Model)
+				for _, secret := range []string{"diagnostic-transport-fixture", upstream.URL, "credential_fingerprint", "route_fingerprint"} {
+					require.NotContains(t, result.Body.String(), secret)
+				}
+				require.EqualValues(t, 2, calls.Load(), "source read must not send a third provider request")
+			}
 			result := httptest.NewRecorder()
 			now := time.Now().UTC()
 			r.ServeHTTP(result, httptest.NewRequest("GET", fmt.Sprintf("/snapshot?account_id=%d&from=%s&until=%s", account, now.Add(-time.Minute).Format(time.RFC3339), now.Add(time.Minute).Format(time.RFC3339)), nil))

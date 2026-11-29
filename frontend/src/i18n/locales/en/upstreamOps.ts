@@ -1,6 +1,13 @@
 export default {
   sources: {
     monitoring: {
+      trafficTitle: 'Recent gateway requests', trafficFirstText: 'First-text wait (mean)', trafficSuccess: 'Upstream attempt success (known outcomes)',
+      trafficStates: { observed: 'This source account’s retained samples match its key, route and sent options', no_samples: 'No confirmed matching samples; not treated as zero', scope_not_covered: 'Business observations are not linked for this request scope', query_failed: 'Business observations failed to load; retry. Other test results are retained.', not_linked: 'This server did not return business observations' },
+      trafficCounts: '{requests} requests · {attempts} upstream attempts: {succeeded} succeeded / {failed} failed / {interrupted} interrupted / {unknown} unknown',
+      trafficRateBoundary: 'Per upstream attempt, not the downstream request success rate.',
+      trafficCoverage: 'Field coverage: cache {cache} · first text {text} · known outcome {outcome}',
+      trafficWindow: 'Retained request start times: {from} — {until}', trafficModel: 'Model sent upstream:',
+      trafficBoundary: 'Up to 24 hours, after the current registration and source revisions. Input size and tools are not fully separated. Supplier group, model identity and shared cache remain unverified; not current availability or scheduling permission.',
       toolTitle: 'Tool test · historical sample',
       toolHistorical: 'Latest tool sample found. Expand for its result and route check; it does not confirm current availability or supply permission.',
       toolNotObserved: 'No tool sample for this source and model. A passed text test is not tool evidence.',

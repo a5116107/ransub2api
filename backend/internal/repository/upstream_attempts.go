@@ -153,7 +153,7 @@ var upstreamAttemptOutputCTEs = `, output_fields AS (
  SELECT *,CASE WHEN output_tokens IS NOT NULL THEN rate_window END output_window FROM output_samples
 ) `
 
-var upstreamOperationsAttempts = `WITH ` + upstreamOperationsCohort + `, retained AS (
+var upstreamAttemptsCTEs = `WITH ` + upstreamOperationsCohort + `, retained AS (
  SELECT trace_id,started_at,account_id,group_id,model AS public_model,stream,detail
  FROM request_connection_traces
  WHERE source='application' AND started_at >= $1 AND started_at < $2
@@ -352,6 +352,7 @@ var upstreamOperationsAttempts = `WITH ` + upstreamOperationsCohort + `, retaine
  FROM cache_candidates ` + rawCacheCounterJoins + `
  ) ` + upstreamAttemptOutputCTEs + `, attributed AS (
  SELECT trace_id,started_at,created_at,physical_account_id AS account_id,public_model,stream,outcome,identity_known,traffic_source,
+ request_scope,request_scope_known AND raw_attempt IS NOT NULL AS raw_request_confirmed,
  wait_first_byte,wait_first_event,wait_first_reasoning,wait_first_text,cache_observed,raw_input,raw_read,
  output_gap,output_tail,partial_gap,partial_tail,output_tokens,output_window,
  item->>'transport' AS transport,
@@ -377,7 +378,9 @@ var upstreamOperationsAttempts = `WITH ` + upstreamOperationsCohort + `, retaine
 ), eligible_traces AS (
  SELECT * FROM traces t WHERE (($5::bigint=0 OR account_id=$5) AND ($4='' OR account_id IN (SELECT id FROM cohort)))
  OR EXISTS (SELECT 1 FROM selected s WHERE s.trace_id=t.trace_id)
-), buckets AS (
+) `
+
+var upstreamOperationsAttempts = upstreamAttemptsCTEs + `, buckets AS (
  SELECT account_id,credential_fingerprint,route_fingerprint,transport,protocol,public_model,stream,traffic_source,
  upstream_model,upstream_protocol,service_tier,reasoning_effort,reasoning_summary,encrypted_content,text_verbosity,speed,thinking_mode,thinking_budget_tokens,thinking_level,include_thoughts,upstream_stream,upstream_model_status,
  'not_observed'::text AS upstream_group_status,

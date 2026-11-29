@@ -3,14 +3,18 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"time"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -211,6 +215,16 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 			}
 		}
 	}
+	var traffic *service.ProcurementSourceTrafficObservation
+	if source != nil {
+		var at time.Time
+		if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
+			return nil, err
+		}
+		if service.AssessProcurementSourceObservation(source, *command.SourceMapping, requests[0], at).State == "matching" {
+			traffic = readProcurementSourceTraffic(ctx, tx, source, byID[requests[0].AccountID], requests[0].Scope, at)
+		}
+	}
 	// Expiry is checked at the end of loading, not at transaction start.
 	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&out.ObservedAt); err != nil {
 		return nil, err
@@ -225,6 +239,7 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 			result.Quality = service.AssessQualityScopeEvidence(byID[request.AccountID], request.Scope, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
 			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
 			if result.SourceObservation != nil {
+				result.Traffic = traffic
 				result.ToolCall = &service.ProcurementToolCallObservation{Version: 1, Status: "scope_not_covered"}
 				if service.ProcurementToolCallScopeCovered(request.Scope) {
 					result.ToolCall.Status = "not_observed"
@@ -245,6 +260,60 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 		return nil, err
 	}
 	return out, nil
+}
+
+// The same CTE supplies the original operations page. Only exact, private
+// current-route selection and the public aggregate projection differ here.
+func readProcurementSourceTraffic(ctx context.Context, tx *sql.Tx, source *service.ProcurementSourceMapping, account *service.Account, scope service.AvailabilityRequestScope, at time.Time) *service.ProcurementSourceTrafficObservation {
+	out := &service.ProcurementSourceTrafficObservation{Version: 1, Status: "scope_not_covered", Source: "retained_physical_transport_attempts",
+		SamplingBasis: "recorded_model_and_options", TrafficSource: "gateway_ingress", SupplierGroupStatus: "not_observed", ModelIdentity: "unknown",
+		WindowFrom: at.Add(-24 * time.Hour).UTC(), WindowUntil: at.UTC()}
+	expected := service.ProcurementSourceTrafficRequest(account, scope)
+	fingerprint, known := service.AvailabilityPreparedRouteFingerprint(account)
+	if expected == nil || !known {
+		return out
+	}
+	out.Model, out.Transport, out.Status = expected.Model, "http", "query_failed"
+	if scope.Protocol == "responses_ws_v2" {
+		out.Transport = "ws_turn"
+	}
+	raw, err := json.Marshal(expected)
+	if err != nil {
+		return out
+	}
+	query := upstreamAttemptsCTEs + `, source_window AS (
+ SELECT GREATEST($1::timestamptz,m.updated_at,g.updated_at,s.updated_at) AS since
+ FROM procurement_supplier_group_accounts m JOIN procurement_supplier_groups g ON g.id=m.source_group_id
+ JOIN procurement_supplier_sites s ON s.id=g.site_id WHERE m.id=$12
+), matching AS (
+ SELECT * FROM attributed WHERE identity_known AND raw_request_confirmed AND traffic_source='gateway_ingress'
+ AND route_fingerprint=$9 AND credential_fingerprint=$10 AND request_scope=$11::jsonb
+ AND started_at>=(SELECT since FROM source_window)
+), stats AS (SELECT ` + upstreamAttemptsAggregate + `,` + upstreamAttemptCacheAggregate + ` raw_cache,
+ ` + upstreamAttemptOutputAggregate + ` output,
+ jsonb_build_object('version',1,'source',CASE $13 WHEN 'ws_turn' THEN 'canonical_physical_ws_turn_generation_start'
+ ELSE 'canonical_physical_http_attempt' END,'first_byte',` + upstreamWaitAggregate("wait_first_byte") + `,
+ 'first_event',` + upstreamWaitAggregate("wait_first_event") + `,'first_reasoning',` + upstreamWaitAggregate("wait_first_reasoning") + `,
+ 'first_text',` + upstreamWaitAggregate("wait_first_text") + `) waits FROM matching)
+ SELECT jsonb_build_object('window_from',(SELECT since FROM source_window),'stats',(SELECT to_jsonb(s) FROM stats s))`
+	section := readUpstreamSection(ctx, tx, query, out.WindowFrom, out.WindowUntil, fmt.Sprintf(`[{"id":%d}]`, account.ID), "", account.ID, int64(0), "", "upstream",
+		hex.EncodeToString(fingerprint[:]), config.UpstreamKeyFingerprint(account.GetCredential("api_key")), string(raw), source.ID, out.Transport)
+	var data struct {
+		From  time.Time       `json:"window_from"`
+		Stats json.RawMessage `json:"stats"`
+	}
+	var count struct {
+		Attempts int64 `json:"attempts"`
+	}
+	if section.Status != "ready" || json.Unmarshal(section.Data, &data) != nil || data.From.IsZero() ||
+		data.From.Before(out.WindowFrom) || data.From.After(out.WindowUntil) || json.Unmarshal(data.Stats, &count) != nil || count.Attempts < 0 {
+		return out
+	}
+	out.WindowFrom, out.Status = data.From, "no_samples"
+	if count.Attempts > 0 {
+		out.Status, out.Stats = "observed", data.Stats
+	}
+	return out
 }
 
 // Caller holds the same read-only snapshot as the product policy. A missing,

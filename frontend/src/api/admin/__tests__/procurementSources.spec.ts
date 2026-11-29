@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../../client'
 import { sourceMonitoringCommand, readProcurementSourceMonitoring } from '../procurementSources'
 import type { ProcurementPreview } from '../procurementCatalog'
+import { sourceTrafficFixture } from './sourceTraffic.fixture'
 import { listProcurementSources, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
 
 vi.mock('../../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
@@ -43,6 +44,34 @@ function toolMonitoringFixture() {
 }
 
 describe('exact saved source monitoring identity', () => {
+  it.each(['valid', 'zero-cache', 'unknown-cache', 'interrupted', 'no_samples', 'scope_not_covered', 'query_failed', 'future-version', 'future-time', 'old-mapping', 'wrong-traffic', 'wrong-group', 'fake-identity', 'private', 'counts', 'logical-zero', 'read-exceeds-input', 'ratio', 'wait-zero', 'wait-time', 'output-version', 'transport', 'null'])('checks retained traffic independently without borrowing scope or zero: %s', async mode => {
+    const data = monitoringFixture(), row = data.results[0]!, value = sourceTrafficFixture(data.observed_at), s = value.stats!, c = s.raw_cache
+    row.traffic_observation = value
+    if (mode === 'zero-cache') Object.assign(c, { hit_attempts: 0, read_tokens: 0, token_read_rate: 0, attempt_hit_rate: 0 })
+    if (mode === 'unknown-cache') Object.assign(c, { observed_attempts: 0, unknown_attempts: 2, hit_attempts: 0, input_tokens: 0, read_tokens: 0, coverage: 0, token_read_rate: null, attempt_hit_rate: null, latest_sample_at: null })
+    if (mode === 'interrupted') Object.assign(s, { succeeded: 0, failed: 0, interrupted: 2, outcome_coverage: 0, confirmed_success_rate: null })
+    if (['no_samples', 'scope_not_covered', 'query_failed'].includes(mode)) { value.status = mode as typeof value.status; delete value.stats }
+    if (mode === 'future-version') value.version = 2
+    if (mode === 'future-time') value.window_until = new Date(Date.parse(data.observed_at) + 1000).toISOString()
+    if (mode === 'old-mapping') value.window_from = '2026-11-27T23:59:59Z'
+    if (mode === 'wrong-traffic') value.traffic_source = 'account_connection_test'
+    if (mode === 'wrong-group') value.supplier_group_status = 'confirmed'
+    if (mode === 'fake-identity') value.model_identity = 'verified'
+    if (mode === 'private') Object.assign(s, { credential_fingerprint: 'internal-only' })
+    if (mode === 'counts') s.failed = 8
+    if (mode === 'logical-zero') s.logical_requests = 0
+    if (mode === 'read-exceeds-input') c.read_tokens = 1001
+    if (mode === 'ratio') c.token_read_rate = 0.9
+    if (mode === 'wait-zero') Object.assign(s.waits.first_text, { samples: 0, unknown_samples: 2, coverage: 0 })
+    if (mode === 'wait-time') s.waits.first_text.latest_sample_at = new Date(Date.parse(data.observed_at) + 1).toISOString()
+    if (mode === 'output-version') s.output.version = 2
+    if (mode === 'transport') value.transport = 'ws_turn'
+    if (mode === 'null') Object.assign(row, { traffic_observation: null })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = readProcurementSourceMonitoring(sourceFixture(), evidenceFixture().models.entries[0]!, true)
+    if (['valid', 'zero-cache', 'unknown-cache', 'interrupted', 'no_samples', 'scope_not_covered', 'query_failed'].includes(mode)) expect((await read).result.qualification).toBe('not_evaluated')
+    else await expect(read).rejects.toThrow('Invalid source traffic observation')
+  })
   it('accepts only a historical sample of the fixed tool scope, preserving mapped model and no admission', async () => {
     const { data, r, entry } = toolMonitoringFixture()
     vi.mocked(apiClient.post).mockResolvedValue({ data })

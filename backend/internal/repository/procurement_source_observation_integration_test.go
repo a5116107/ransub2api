@@ -6,22 +6,38 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *testing.T) {
 	ctx := t.Context()
 	plan, sample := procurementQualityFixture(t)
 	var sends atomic.Int64
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { sends.Add(1); w.WriteHeader(500) }))
+	var replyOK atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		if !replyOK.Load() {
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"fixture response"}]}],"usage":{"input_tokens":1000,"output_tokens":32,"input_tokens_details":{"cached_tokens":750},"output_tokens_details":{"reasoning_tokens":0}}}}`)
+	}))
 	t.Cleanup(upstream.Close)
 	credentials, err := json.Marshal(map[string]any{"api_key": "private-source-observation", "base_url": upstream.URL, "header_override_enabled": true, "header_overrides": map[string]string{"X-Sub2API-Group-ID": "42"}})
 	require.NoError(t, err)
@@ -68,10 +84,153 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 		require.Len(t, out.Results, 1)
 		require.Equal(t, "not_evaluated", out.Results[0].Qualification)
 		require.False(t, out.Results[0].SourceObservation.Dispatchable)
+		if out.Results[0].SourceObservation.State == "matching" {
+			require.NotNil(t, out.Results[0].Traffic)
+		}
 		return out.Results[0]
 	}
 	require.Equal(t, "matching", read().SourceObservation.State)
 	require.Equal(t, "source_scope_matching", read().SourceObservation.Reason)
+	t.Run("traffic", func(t *testing.T) {
+		f := newChannelOperationsFixture(t)
+		traceFixture := *f
+		traceFixture.account = plan.AccountID
+		account, err := NewAccountRepository(integrationEntClient, integrationDB, nil).GetByID(ctx, plan.AccountID)
+		require.NoError(t, err)
+		expected := service.ProcurementSourceTrafficRequest(account, command.Requests[0].Scope)
+		require.NotNil(t, expected)
+		require.Equal(t, "no_samples", read().Traffic.Status, "empty or old data is not a query failure or a zero cache rate")
+		var started time.Time
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&started))
+		collector := requesttiming.New(time.Now(), 2)
+		captureCtx := requesttiming.With(requesttiming.WithTrafficSource(ctx, requesttiming.TrafficGateway), collector)
+		transport := NewHTTPUpstream(&config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}})
+		for _, succeed := range []bool{false, true} {
+			replyOK.Store(succeed)
+			body := fmt.Sprintf(`{"model":%q,"stream":%t,"input":"fixture"}`, expected.Model, expected.Stream)
+			req, err := http.NewRequestWithContext(captureCtx, http.MethodPost, upstream.URL+"/v1/responses", strings.NewReader(body))
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer private-source-observation")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Sub2API-Group-ID", "42")
+			req, logical := requesttiming.StartAttempt(req, account.ID, 0)
+			requesttiming.RecordAccountRoute(req.Context(), fingerprint)
+			response, err := transport.Do(req, "", account.ID, 1)
+			require.NoError(t, err)
+			payload, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			if succeed {
+				responseCtx := requesttiming.ResponseContext(req.Context(), response)
+				require.True(t, requesttiming.Content(responseCtx, payload))
+				requesttiming.Output(responseCtx, true, true, "completed")
+				requesttiming.Outcome(captureCtx, "success", false)
+			}
+			require.NoError(t, response.Body.Close())
+			logical.Response(response, nil)
+		}
+		replyOK.Store(false)
+		collector.Finish(http.StatusOK, false)
+		var captured requesttiming.Snapshot
+		collector.WhenFinished(func(s requesttiming.Snapshot) { captured = s })
+		require.NotEmpty(t, captured.TraceID)
+		writeUpstreamAttemptWaits(t, &traceFixture, started, captured)
+		baseline := sends.Load()
+		stat := read().Traffic
+		require.Equal(t, "observed", stat.Status, "the original decoder, persisted trace and source reader must agree")
+		require.EqualValues(t, 2, gjson.GetBytes(stat.Stats, "attempts").Int())
+		require.EqualValues(t, 1, gjson.GetBytes(stat.Stats, "logical_requests").Int())
+		require.EqualValues(t, 1, gjson.GetBytes(stat.Stats, "failed").Int(), "recovered unbilled failure remains visible")
+		require.EqualValues(t, 1, gjson.GetBytes(stat.Stats, "succeeded").Int())
+		require.EqualValues(t, 750, gjson.GetBytes(stat.Stats, "raw_cache.read_tokens").Int())
+		require.InDelta(t, 0.75, gjson.GetBytes(stat.Stats, "raw_cache.token_read_rate").Float(), 1e-9)
+		require.False(t, stat.WindowFrom.Before(mapping.UpdatedAt))
+		frozen, err := json.Marshal(captured)
+		require.NoError(t, err)
+		for _, variant := range []string{"credential", "route", "model", "tier", "effort", "stream", "encrypted", "summary", "verbosity", "legacy", "detection", "unknown_entry", "before_registration"} {
+			var altered requesttiming.Snapshot
+			require.NoError(t, json.Unmarshal(frozen, &altered))
+			for i := range altered.Attempts {
+				a := &altered.Attempts[i]
+				if a.Kind != "http" {
+					continue
+				}
+				switch variant {
+				case "credential":
+					a.UpstreamCredential.Fingerprint = strings.Repeat("c", 64)
+				case "route":
+					a.RouteFingerprint = strings.Repeat("d", 64)
+				case "model":
+					a.UpstreamRequest.Model = "different-model"
+				case "tier":
+					a.UpstreamRequest.ServiceTier = "priority"
+				case "effort":
+					a.UpstreamRequest.ReasoningEffort = "high"
+				case "stream":
+					a.UpstreamRequest.Stream = !a.UpstreamRequest.Stream
+				case "encrypted":
+					a.UpstreamRequest.EncryptedContent = "requested"
+				case "summary":
+					a.UpstreamRequest.ReasoningSummary = "auto"
+				case "verbosity":
+					a.UpstreamRequest.TextVerbosity = "low"
+				case "legacy":
+					a.UpstreamRequest.Version, a.UpstreamRequest.ReasoningSummary, a.UpstreamRequest.EncryptedContent, a.UpstreamRequest.TextVerbosity = 1, "", "", ""
+				}
+			}
+			if variant == "detection" {
+				altered.TrafficSource.Source, altered.TrafficSource.Kind = requesttiming.TrafficAccountTest, "synthetic"
+			}
+			if variant == "unknown_entry" {
+				altered.TrafficSource = nil
+			}
+			at := started
+			if variant == "before_registration" {
+				at = mapping.UpdatedAt.Add(-time.Second)
+			}
+			writeUpstreamAttemptWaits(t, &traceFixture, at, altered)
+		}
+		stat = read().Traffic
+		require.EqualValues(t, 2, gjson.GetBytes(stat.Stats, "attempts").Int(), "different key, options, entry point and registration epoch must not mix")
+		var originalUpdated time.Time
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT updated_at FROM procurement_supplier_groups WHERE id=$1`, mapping.SourceGroupID).Scan(&originalUpdated))
+		_, err = integrationDB.ExecContext(ctx, `UPDATE procurement_supplier_groups SET revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, mapping.SourceGroupID)
+		require.NoError(t, err)
+		command.SourceMapping.GroupRevision++
+		changed := read().Traffic
+		require.Equal(t, "no_samples", changed.Status, "source revisions do not inherit previously attributed traffic")
+		require.True(t, changed.WindowFrom.After(started))
+		_, err = integrationDB.ExecContext(ctx, `UPDATE procurement_supplier_groups SET revision=$2,updated_at=$3 WHERE id=$1`, mapping.SourceGroupID, mapping.SourceGroupRevision, originalUpdated)
+		require.NoError(t, err)
+		command.SourceMapping.GroupRevision--
+		require.Equal(t, "observed", read().Traffic.Status)
+		raw, err := json.Marshal(stat)
+		require.NoError(t, err)
+		for _, secret := range []string{"private-source-observation", upstream.URL, "credential_fingerprint", "route_fingerprint", "request_scope"} {
+			require.NotContains(t, string(raw), secret)
+		}
+		renamed := false
+		t.Cleanup(func() {
+			if renamed {
+				_, _ = integrationDB.ExecContext(context.Background(), `ALTER TABLE source_traffic_trace_fault RENAME TO request_connection_traces`)
+			}
+		})
+		_, err = integrationDB.ExecContext(ctx, `ALTER TABLE request_connection_traces RENAME TO source_traffic_trace_fault`)
+		require.NoError(t, err)
+		renamed = true
+		partial := read()
+		require.Equal(t, "query_failed", partial.Traffic.Status)
+		require.Nil(t, partial.Traffic.Stats)
+		require.Equal(t, "pass", partial.Quality.Status, "a new observation fault must not discard other readable tests")
+		_, err = integrationDB.ExecContext(ctx, `ALTER TABLE source_traffic_trace_fault RENAME TO request_connection_traces`)
+		require.NoError(t, err)
+		renamed = false
+		require.Equal(t, "observed", read().Traffic.Status)
+		require.Equal(t, baseline, sends.Load(), "all observation reads are zero-outbound")
+	})
+	outboundBaseline := sends.Load()
+	require.NotNil(t, read().Traffic)
+	require.Equal(t, "no_samples", read().Traffic.Status)
+	require.Empty(t, read().Traffic.Stats, "absence of retained gateway attempts is not a zero cache or success rate")
 	quality := read().Quality
 	require.Equal(t, "pass", quality.Status, "native quality evidence: %+v", quality)
 	require.Equal(t, "not_configured", read().Availability.Status)
@@ -141,7 +300,7 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 	}
 	require.NoError(t, integrationDB.QueryRowContext(ctx, saved, plan.AccountID, plan.ID).Scan(&after))
 	require.Equal(t, before, after, "reads do not renew evidence, trigger scheduling or create samples")
-	require.Zero(t, sends.Load(), "reading saved source monitoring never contacts the supplier")
+	require.Equal(t, outboundBaseline, sends.Load(), "reading saved source monitoring never contacts the supplier")
 	_, err = repo.PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{groupID}), command)
 	require.ErrorIs(t, err, service.ErrObserverScope)
 }

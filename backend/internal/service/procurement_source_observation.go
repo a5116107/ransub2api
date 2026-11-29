@@ -1,10 +1,51 @@
 package service
 
 import (
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 )
+
+// Retained gateway attempts, not current availability, supplier grouping,
+// identity or cache-domain certification. No private route identity is public.
+type ProcurementSourceTrafficObservation struct {
+	Version             int             `json:"version"`
+	Status              string          `json:"status"`
+	Source              string          `json:"source"`
+	SamplingBasis       string          `json:"sampling_basis"`
+	TrafficSource       string          `json:"traffic_source"`
+	SupplierGroupStatus string          `json:"supplier_group_status"`
+	ModelIdentity       string          `json:"model_identity"`
+	WindowFrom          time.Time       `json:"window_from"`
+	WindowUntil         time.Time       `json:"window_until"`
+	Model               string          `json:"model,omitempty"`
+	Transport           string          `json:"transport,omitempty"`
+	Stats               json.RawMessage `json:"stats,omitempty"`
+}
+
+// Generate a comparison template with the same native decoder as capture.
+// Neither this template nor a matching history sample authorizes new sends.
+func ProcurementSourceTrafficRequest(account *Account, scope AvailabilityRequestScope) *requesttiming.UpstreamRequestObservation {
+	if account == nil || account.ID <= 0 || !account.IsOpenAI() || account.Type != AccountTypeAPIKey ||
+		account.ParentAccountID != nil || account.AuthConnectionID != "" || account.HasManagedOpenAIConnections() ||
+		account.ProxyID != nil && account.Proxy == nil || strings.TrimSpace(account.GetCredential("api_key")) == "" ||
+		!billingApplicabilityScopeShapeKnown(scope) {
+		return nil
+	}
+	scope.Model = account.GetMappedModel(scope.Model)
+	if !billingApplicabilityScopeShapeKnown(scope) {
+		return nil
+	}
+	_, payload := billingApplicabilityScopeRequest(scope)
+	protocol := "responses"
+	if scope.Protocol == "chat_http" {
+		protocol = "chat_completions"
+	}
+	return requesttiming.ParseUpstreamRequestMetadata(protocol, payload, scope.Protocol == "responses_ws_v2")
+}
 
 type ProcurementSourceObservationSelection struct {
 	ID            int64 `json:"id"`

@@ -1,6 +1,6 @@
 import { apiClient } from '../client'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
-import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation } from './procurementCatalog'
+import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
 import { validAvailabilityEvidence, validQualityEvidence } from '@/utils/procurementScopeEvidence'
 import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
@@ -85,8 +85,55 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
     if (!['supplier_declared', 'receipt_confirmed'].includes(source.selection) || !instant(source.valid_until) || Date.parse(source.valid_until) <= Date.parse(read.observed_at) ||
       !result.quality_evidence || !validQualityEvidence(result.quality_evidence, read.observed_at) || !result.availability_evidence || !validAvailabilityEvidence(result.availability_evidence, read.observed_at)) throw new Error('Invalid source monitoring evidence')
     if (result.tool_call_observation !== undefined && !validSourceToolObservation(result.tool_call_observation, read.observed_at, expected.scope)) throw new Error('Invalid source tool observation')
-  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
+    if (result.traffic_observation !== undefined && !validSourceTraffic(result.traffic_observation, read.observed_at, item, expected.scope)) throw new Error('Invalid source traffic observation')
+  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
   return { observed_at: read.observed_at, result }
+}
+
+function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, item: ProcurementSourceMapping, scope: ProcurementRequestScope['scope']): boolean {
+  if (!record(v) || v.version !== 1 || v.source !== 'retained_physical_transport_attempts' || v.sampling_basis !== 'recorded_model_and_options' ||
+    v.traffic_source !== 'gateway_ingress' || v.supplier_group_status !== 'not_observed' || v.model_identity !== 'unknown' ||
+    !['observed', 'no_samples', 'scope_not_covered', 'query_failed'].includes(v.status) || !instant(v.window_from) || !instant(v.window_until) ||
+    Date.parse(v.window_from) > Date.parse(v.window_until) || Date.parse(v.window_until) > Date.parse(at) || Date.parse(v.window_until) - Date.parse(v.window_from) > 86400000 ||
+    Object.keys(v).some(k => !['version', 'status', 'source', 'sampling_basis', 'traffic_source', 'supplier_group_status', 'model_identity', 'window_from', 'window_until', 'model', 'transport', 'stats'].includes(k))) return false
+  if (v.status === 'scope_not_covered' || v.status === 'query_failed') return v.stats === undefined
+  if (item.platform !== 'openai' || !['responses_http', 'responses_ws_v2', 'chat_http'].includes(scope.protocol) ||
+    typeof v.model !== 'string' || !/^[!-~]{1,200}$/.test(v.model) || v.transport !== (scope.protocol === 'responses_ws_v2' ? 'ws_turn' : 'http') ||
+    !instant(item.updated_at) || Date.parse(v.window_from) < Date.parse(item.updated_at)) return false
+  if (v.status === 'no_samples') return v.stats === undefined
+  const s = v.stats, count = (n: unknown): n is number => integer(n, 0)
+  const nonnegative = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
+  const ratio = (n: unknown, numerator: number, denominator: number) => denominator === 0 ? n === null : nonnegative(n) && Math.abs(n - numerator / denominator) <= 1e-9 * Math.max(1, numerator / denominator)
+  const sampleAt = (date: unknown, samples: number) => samples === 0 ? date === null : instant(date) && Date.parse(date) >= Date.parse(v.window_from) && Date.parse(date) <= Date.parse(v.window_until)
+  if (!record(s) || ![s.attempts, s.logical_requests, s.succeeded, s.failed, s.interrupted, s.unknown, s.unattributed_attempts].every(count) ||
+    Object.keys(s).some(k => !['attempts', 'logical_requests', 'succeeded', 'failed', 'interrupted', 'unknown', 'unattributed_attempts', 'outcome_coverage', 'confirmed_success_rate', 'attempts_per_request', 'latest_sample_at', 'raw_cache', 'waits', 'output'].includes(k)) ||
+    s.attempts < 1 || s.logical_requests < 1 || s.logical_requests > s.attempts || s.unattributed_attempts !== 0 ||
+    s.succeeded + s.failed + s.interrupted + s.unknown !== s.attempts || !sampleAt(s.latest_sample_at, s.attempts) ||
+    !ratio(s.outcome_coverage, s.succeeded + s.failed, s.attempts) || !ratio(s.confirmed_success_rate, s.succeeded, s.succeeded + s.failed) ||
+    !ratio(s.attempts_per_request, s.attempts, s.logical_requests)) return false
+  const c = s.raw_cache, w = s.waits, o = s.output
+  if (!record(c) || c.version !== 1 || c.source !== 'canonical_physical_attempt_cache_reports' || c.attempts !== s.attempts ||
+    ![c.observed_attempts, c.unknown_attempts, c.hit_attempts, c.input_tokens, c.read_tokens].every(count) ||
+    c.observed_attempts + c.unknown_attempts !== s.attempts || c.hit_attempts > c.observed_attempts || c.read_tokens > c.input_tokens ||
+    (c.observed_attempts > 0 ? c.input_tokens < c.observed_attempts : c.input_tokens !== 0 || c.read_tokens !== 0) ||
+    !ratio(c.coverage, c.observed_attempts, s.attempts) || !ratio(c.attempt_hit_rate, c.hit_attempts, c.observed_attempts) ||
+    !ratio(c.token_read_rate, c.read_tokens, c.input_tokens) || !sampleAt(c.latest_sample_at, c.observed_attempts)) return false
+  const sampleCounts = (x: unknown) => record(x) && count(x.samples) && count(x.unknown_samples) && x.samples + x.unknown_samples === s.attempts && ratio(x.coverage, x.samples, s.attempts)
+  if (!record(w) || w.version !== 1 || w.source !== (v.transport === 'ws_turn' ? 'canonical_physical_ws_turn_generation_start' : 'canonical_physical_http_attempt') ||
+    !(['first_byte', 'first_event', 'first_reasoning', 'first_text'] as const).every(key => {
+      const m = w[key]
+      return record(m) && sampleCounts(m) && (m.samples === 0 ? m.mean_ms === null : nonnegative(m.mean_ms)) && sampleAt(m.latest_sample_at, m.samples)
+    })) return false
+  if (!record(o) || o.version !== 1 || o.source !== 'canonical_physical_attempt_output' || o.attempts !== s.attempts ||
+    !(['max_gap', 'tail_wait'] as const).every(key => {
+      const d = o[key]
+      return record(d) && sampleCounts(d) && count(d.partial_samples) && d.partial_samples <= d.unknown_samples &&
+        (d.samples === 0 ? d.mean_ms === null && d.p95_ms === null && d.max_ms === null : nonnegative(d.mean_ms) && nonnegative(d.p95_ms) && nonnegative(d.max_ms) && d.mean_ms <= d.max_ms + 1e-6 && d.p95_ms <= d.max_ms + 1e-6) &&
+        (d.partial_samples === 0 ? d.partial_max_ms === null : nonnegative(d.partial_max_ms)) && sampleAt(d.latest_sample_at, d.samples) && sampleAt(d.latest_partial_at, d.partial_samples)
+    })) return false
+  const r = o.rate
+  return record(r) && sampleCounts(r) && sampleAt(r.latest_sample_at, r.samples) && (r.samples === 0 ? r.tokens_per_second === null && r.non_reasoning_tokens === null && r.window_ms === null :
+    count(r.non_reasoning_tokens) && r.non_reasoning_tokens > 0 && nonnegative(r.window_ms) && r.window_ms > 0 && ratio(r.tokens_per_second, r.non_reasoning_tokens * 1000, r.window_ms))
 }
 
 function validSourceToolObservation(value: ProcurementToolCallObservation, observedAt: string, scope: ProcurementRequestScope['scope']): boolean {

@@ -3,10 +3,10 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-D8-cadence | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=8ebec66bf.
-Verified12.1.22: Win race3/PG14.990s/Linux0.031s/UI69/browser232+5hash/vet+lint0.
-28/20/8. Next: C1 retained physical scope/cache/waits linkage to source models (D5.3).
-Local commit only; no CI/push/PR/release/deploy.
+C1-source-traffic | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=4435fd724.
+Verified12.1.23: PG/race37.443s+HTTP15.965s; Linux0.050s; UI150/type/lint0; browser224/8hash matched.
+Native metadata/CTE reused; v3 fixture repaired. Next: B2 price-contract and C2 qualification dependencies.
+28/20/8; local commit only, no CI/push/PR/deploy. Real-group/cache-domain/full qualification remain open.
 <!-- resume:end -->
 
 ## 目标与入口
@@ -47,11 +47,11 @@ Local commit only; no CI/push/PR/release/deploy.
 | M13 | done | 重复GroupService.GetStats已删；引用0，race/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
 | D4 | in_progress | 原倍率门/终检及分项目录价测算已验；严格分项合同/准入待核 |
-| D5 | in_progress | v2.25.4退役逐请求诊断，账号usage指标保留；线路来源/缓存域与估计仍待证据 |
+| D5 | in_progress | 来源同Key/线路/模型的缓存、等待与真实尝试关联已验；实际组、缓存域与估计待证据 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | .2同源API/PG、中英双宽总览交互/沙箱/失败恢复已验，详见DECISIONS |
-| D7 | in_progress | 来源/报价/监测与工具时效已验；完整资格/路由/接管待验 |
+| D7 | in_progress | 来源/报价/监测/工具时效与近期请求面板已验；完整资格/路由/接管待验 |
 | D7.4-A1 | done | 来源身份/登记闭环已验，见设计12.1.11 |
 | D7.4-A2 | in_progress | 组声明/报价回执/模型档读模型已验；业务选组及产品消费待验 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
@@ -83,7 +83,7 @@ Local commit only; no CI/push/PR/release/deploy.
 
 ## 下一项工作
 
-D7.4-C1/E1：核对D5.3已留存的physical_upstream发送范围/缓存/等待与当前来源模型的关联，复用原聚合，不另建统计器；B2/C2合同、缓存域/混版/长流待验。
+D7.4-B2/C2：沿原价格门核对模型/档位共同价目及分项合同，再接统一资格与原成员归属；C1近期请求关联已验。缓存域/混版/长流仍开放。
 
 ## 外部等待与清理
 

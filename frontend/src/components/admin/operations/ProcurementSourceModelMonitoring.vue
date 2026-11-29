@@ -16,6 +16,31 @@
       <p class="break-words text-sm font-medium text-amber-800 dark:text-amber-300" data-testid="source-monitoring-conclusion">{{ t(p + (reason ? '.reasons.' + reason : '.states.' + state)) }}</p>
       <p class="text-xs text-gray-500">{{ t(p + '.readAt') }} {{ formatDateTimeToMinute(snapshot.observed_at, locale) }}</p>
       <ProcurementScopeObservations v-if="state === 'matching'" :item="snapshot.result" :observed-now="observedNow" :source-valid-until="snapshot.result.source_observation?.valid_until" />
+      <section v-if="state === 'matching'" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="source-traffic">
+        <h4 class="text-sm font-medium">{{ t(p + '.trafficTitle') }}</h4>
+        <p class="text-sm text-gray-600 dark:text-gray-300" data-testid="source-traffic-state">{{ t(p + '.trafficStates.' + (traffic?.status ?? 'not_linked')) }}</p>
+        <template v-if="trafficStats">
+          <dl class="grid min-w-0 grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+            <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.tokenRate') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-cache-rate">{{ trafficPercent(trafficStats.raw_cache.token_read_rate) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficFirstText') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-first-text">{{ trafficMS(trafficStats.waits.first_text.mean_ms) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficSuccess') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-success">{{ trafficPercent(trafficStats.confirmed_success_rate) }}</dd></div>
+          </dl>
+          <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCounts', { requests: trafficStats.logical_requests, attempts: trafficStats.attempts, succeeded: trafficStats.succeeded, failed: trafficStats.failed, interrupted: trafficStats.interrupted, unknown: trafficStats.unknown }) }}</p>
+          <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCoverage', { cache: trafficPercent(trafficStats.raw_cache.coverage), text: trafficPercent(trafficStats.waits.first_text.coverage), outcome: trafficPercent(trafficStats.outcome_coverage) }) }}</p>
+          <p class="text-xs text-gray-500">{{ t(p + '.trafficRateBoundary') }}</p>
+          <details class="min-w-0" data-testid="source-traffic-details">
+            <summary class="cursor-pointer text-sm">{{ t('upstreamOps.sources.details') }}</summary>
+            <div class="mt-2 min-w-0 space-y-2">
+              <p class="break-words text-xs">{{ t(p + '.trafficWindow', { from: formatDateTimeToMinute(traffic!.window_from, locale), until: formatDateTimeToMinute(traffic!.window_until, locale) }) }}</p>
+              <p class="break-words text-xs">{{ t(p + '.trafficModel') }} {{ traffic!.model }}</p>
+              <p class="text-xs text-gray-500">{{ t(p + '.trafficBoundary') }}</p>
+              <UpstreamAttemptCacheMetrics :cache="trafficStats.raw_cache" :attempts="trafficStats.attempts" />
+              <UpstreamWaitMetrics :waits="trafficStats.waits" :transport="traffic?.transport ?? null" scope="attempts" />
+              <UpstreamOutputMetrics :output="trafficStats.output" :attempts="trafficStats.attempts" />
+            </div>
+          </details>
+        </template>
+      </section>
       <section v-if="state === 'matching' && snapshot.result.tool_call_observation" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600">
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="text-sm font-medium">{{ t(p + '.toolTitle') }}</h4>
@@ -45,6 +70,9 @@ import { formatDateTimeToMinute } from '@/utils/format'
 import { toolCallFreshnessState, toolCallRouteReason, toolCallVerdict } from '@/utils/intelligenceTest'
 import ProcurementScopeObservations from './ProcurementScopeObservations.vue'
 import ToolCallProbeCard from '../account/ToolCallProbeCard.vue'
+import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
+import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
+import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
 
 const props = defineProps<{ item: ProcurementSourceMapping; entry: UpstreamBillingApplicabilityEntry }>()
 const emit = defineEmits<{ refresh: [] }>()
@@ -58,6 +86,10 @@ const state = computed(() => {
 })
 const reason = computed(() => state.value === 'expired' ? undefined : snapshot.value?.result.source_observation?.reason)
 const tool = computed(() => snapshot.value?.result.tool_call_observation)
+const traffic = computed(() => snapshot.value?.result.traffic_observation)
+const trafficStats = computed(() => traffic.value?.status === 'observed' ? traffic.value.stats : undefined)
+function trafficPercent(n: number | null | undefined) { return n != null && Number.isFinite(n) && n >= 0 && n <= 1 ? `${(n * 100).toFixed(1)}%` : '—' }
+function trafficMS(n: number | null | undefined) { return n != null && Number.isFinite(n) && n >= 0 ? `${n.toLocaleString(locale.value, { maximumFractionDigits: 1 })} ms` : '—' }
 const canRefresh = computed(() => !reading.value && (error.value === 'changed' || state.value === 'mapping_changed' || state.value === 'expired' || reason.value === 'model_scope_not_declared' || reason.value === 'mapping_unavailable'))
 let controller: AbortController | undefined
 function clear() { controller?.abort(); controller = undefined; snapshot.value = null; clearClock(); reading.value = false; error.value = '' }

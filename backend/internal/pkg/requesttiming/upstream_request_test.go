@@ -43,7 +43,7 @@ func TestUpstreamRequestMetadataParsing(t *testing.T) {
 		{"oversized_body", "responses", `{"model":"wire-model","input":"` + strings.Repeat("p", maxUpstreamRequestScopeBytes) + `"}`, false, false, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := parseUpstreamRequest(tc.protocol, []byte(tc.payload), tc.ws)
+			got := ParseUpstreamRequestMetadata(tc.protocol, []byte(tc.payload), tc.ws)
 			if !tc.observed {
 				require.Nil(t, got)
 				return
@@ -76,7 +76,7 @@ func TestUpstreamRequestResponsesOutputOptions(t *testing.T) {
 					wireProtocol = "responses"
 				}
 				payload := []byte(`{"type":"response.create","model":"wire-model","input":"private-prompt"` + tc.options + `}`)
-				got := parseUpstreamRequest(wireProtocol, payload, protocol == "ws")
+				got := ParseUpstreamRequestMetadata(wireProtocol, payload, protocol == "ws")
 				require.NotNil(t, got)
 				raw, err := json.Marshal(got)
 				require.NoError(t, err)
@@ -104,9 +104,9 @@ func TestUpstreamRequestResponsesInvalidOutputOptions(t *testing.T) {
 	} {
 		t.Run(options, func(t *testing.T) {
 			payload := []byte(`{"type":"response.create","model":"wire-model",` + options + `}`)
-			require.Nil(t, parseUpstreamRequest("responses", payload, false))
-			require.Nil(t, parseUpstreamRequest("responses_compact", payload, false))
-			require.Nil(t, parseUpstreamRequest("responses", payload, true))
+			require.Nil(t, ParseUpstreamRequestMetadata("responses", payload, false))
+			require.Nil(t, ParseUpstreamRequestMetadata("responses_compact", payload, false))
+			require.Nil(t, ParseUpstreamRequestMetadata("responses", payload, true))
 		})
 	}
 }

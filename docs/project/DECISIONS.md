@@ -5547,3 +5547,14 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 前端最终6套Vitest69pass/0fail（12.68s），`pnpm exec vue-tsc --noEmit`与5改动路径ESLint退出0；原Browserslist陈旧警告保留，不为本轮更换依赖。Edge实际ScheduledTestsPanel父表单、原组件/CSS/API客户端配隔离只读接口，中英×390/1440×浅深色8组合232项通过，pageerrors/unexpected_requests/配置写入0；键盘预演、周期缺口/等值/余量、未声明/停用、改草稿撤旧、旧服务/矛盾、503/恢复、无溢出已验。plan-cadence-browser.latest.json的5运行源码SHA-256与终稿匹配，4张最小截图沿用既有证据目录；不将浏览器夹具当生产或DB证据。
 - 一功能PR/唯一目录保持；仅本地提交，不CI/推送/PR/发行/迁移/部署。无schema变化，回退源码忽略可选字段并保留计划/历史/usage。宿主旧拒删dist/首页产物和sub2api-tool-monitor父目录不重试、不移动绕行；本轮浏览器/HTTP服务退出，复用缓存和原夹具，不声称已释放其占用。141本地文档链接无缺失、diff空白检查通过，代码无新增待办标记。
 - 下一就绪C1/E1验收从D5.3已有physical_upstream的UpstreamRequestObservation及原upstream_attempts准确发送范围/缓存/等待读法关联来源模型，不借混合AccountPerformance计费缓存平均值或缺范围的旧raw_cache bucket作精确证据。先核实有真实消费者的聚合复用与快照/当前指纹边界，再改原来源卡；B2/C2完整模型/档位成本、真实业务固定组回执、缓存域/混版/长流及生产继续开放，不以本轮预算提示关闭父项。
+
+## 2026-11-29：D7.4-C1/E1 / D5 来源模型的真实请求关联与验证收口
+
+- 同一工作树`feat/automated-upstream-supply`基线`4435fd724`继续12.1.23既有改动；20个待交付路径归属于该验收，不另建源码副本、统计器、表、worker或资格门。原生请求元数据解析器、物理尝试SQL CTE和缓存/等待/输出组件原位复用，旧私有解析符号已无引用。
+- 来源模型读取仅选择当前账号Key摘要/线路指纹、实际映射模型、协议/流式/服务档/推理/输出选项匹配且标记为网关入口的留存物理尝试；近24小时与登记/组/站点更新时间取交集。恢复前未计费的失败仍计入尝试，逻辑请求去重。缺数据、真实0、未覆盖和读取故障分离；供应商实际组、模型真实性、缓存共享、当前可用和调度资格均不由这些样本推定。
+- 原失败保留：上轮PG句柄7273在Redis容器启动阶段因Docker状态读取超时退出1，repository19.234s，未进入业务断言。Docker恢复可读后扩大运行真实端到端用例，发现`TestUpstreamAttemptsHTTPTransportToPostgresToAdmin/responses`的夹具声明携带`text_verbosity`却使用v2，来源正确返回`evidence_invalid`，repository41.433s退出1。按现有v3合同修正夹具并新增声明有效性前置断言，生产解析与准入规则不变。
+- 最终真实PG：`go test -race -p 1 -parallel 2 -tags=integration ./internal/repository -run '^Test(ProcurementSourceObservation|ProcurementSourceMappingsHTTP|UpstreamAttempts|UpstreamOperationsHTTP)' -count=1 -timeout=6m`退出0，repository37.443s。首次HTTP采集→留存→来源预演独立读回、原运维回归、同Key/线路/模型/档位隔离、失败恢复、零新增出站、子查询故障与恢复已验。命令中的MappingsHTTP并不匹配原单数MappingHTTP，因此再单独执行`-run '^TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery$'`，repository15.965s退出0，补齐原管理HTTP权限、CAS、过期/暂停撤旧和隐私边界，不把未匹配测试算通过。
+- 复用同一源码已完成的Windows解析器与服务race结果；Linux原句柄14009退出0，service0.050s。原五包unit/integration-tag vet及增量fast lint句柄36623退出0、`0 issues.`；夹具修正后repository单包vet和相同lint再次退出0、`0 issues.`。
+- 前端本轮`pnpm exec vitest run`实际发现并执行2套150项，退出0；其后`pnpm exec vue-tsc --noEmit`、8个改动路径ESLint均退出0。命令还列了3个不存在的指标spec路径，Vitest未将其作为测试，故只记150项，不宣称5套通过。既有浏览器`source-traffic-browser.latest.json`的中英×390/1440×浅深色8组合224项、8个源码SHA-256与当前终稿一致，pageerrors/unexpected_requests/console_errors均0；本轮仅复核哈希，没有重复启动浏览器。
+- 原STATE/设计的141条本地链接无缺失，diff空白检查通过，新增TODO/FIXME/XXX为0。无schema变化，源码回退忽略可选traffic_observation即可，原留存/用量不删；测试容器沿原defer终止，共享缓存复用。已记录的历史拒删产物不绕行重试，不声称释放其空间。
+- 子验收本地完成并本地提交；不CI/推送/PR/发行/部署，原28项20done/8partial保持。下一依赖为B2按模型/档位的共同价目与分项成本合同、C2统一资格和原成员生命周期；真实固定组、模型身份、缓存域与完整供应池验收继续开放。
