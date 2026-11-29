@@ -25,24 +25,14 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ScheduledTestResult, ToolCallProbeResult } from '@/types'
-import { toolCallVerdict } from '@/utils/intelligenceTest'
+import { toolCallRouteReason, toolCallVerdict } from '@/utils/intelligenceTest'
 
 const props = defineProps<{ result?: ToolCallProbeResult; model?: string; validity?: ScheduledTestResult['tool_call_validity'] }>()
 const { t, te } = useI18n()
 const status = computed(() => toolCallVerdict(props.result))
 const rounds = computed(() => Array.isArray(props.result?.rounds) ? props.result.rounds.filter(r => r && typeof r === 'object') : [])
 const observedUsage = computed(() => rounds.value.some(r => r.input_tokens != null || r.output_tokens != null) ? props.result?.observed_tokens : '—')
-const routeConclusion = computed(() => {
-  const v = props.validity, s = props.result?.scope
-  const known = new Set(['historical_only', 'rule_paused', 'rule_changed', 'route_changed', 'account_unavailable', 'connection_changed', 'connection_unavailable', 'route_not_observed', 'invalid_route_evidence', 'scope_not_observed'])
-  const validScope = props.result?.version === 1 && s?.version === 1 && s.template === 'add_numbers_v1' && s.model === props.result.model && s.protocol === 'responses_http' && s.reasoning_effort === 'low' && s.stream === true && s.max_output_tokens === 512
-  const reason = v?.version === 1 && validScope && Number.isFinite(Date.parse(v.evaluated_at)) && known.has(v.reason) &&
-    ((v.reason === 'historical_only' && v.status === 'matching') || (v.reason === 'rule_paused' && v.status === 'unknown') ||
-      (['route_changed', 'connection_changed', 'rule_changed'].includes(v.reason) && v.status === 'changed') ||
-      (['account_unavailable', 'connection_unavailable'].includes(v.reason) && v.status === 'unavailable') ||
-      (['route_not_observed', 'invalid_route_evidence', 'scope_not_observed'].includes(v.reason) && v.status === 'unknown')) ? v.reason : 'scope_not_observed'
-  return t(`admin.accounts.pelicanTest.tool.route.${reason}`)
-})
+const routeConclusion = computed(() => t(`admin.accounts.pelicanTest.tool.route.${toolCallRouteReason(props.result, props.validity)}`))
 const tone = computed(() => status.value === 'pass' ? 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400' : status.value === 'fail' ? 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400' : 'bg-gray-200 text-gray-700 dark:bg-dark-600 dark:text-gray-300')
 const reason = computed(() => {
   if (status.value === 'inconclusive' && props.result?.status !== 'inconclusive') return t('admin.accounts.pelicanTest.tool.reasons.not_observed')

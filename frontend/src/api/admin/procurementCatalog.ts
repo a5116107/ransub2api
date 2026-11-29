@@ -1,6 +1,6 @@
 import { apiClient } from '../client'
 import type { MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
-import type { GroupProcurementPolicy } from '@/types'
+import type { GroupProcurementPolicy, ScheduledTestResult, ToolCallProbeResult } from '@/types'
 
 export interface ProcurementBucket { code: string; name: string; min_rate: string | null; max_rate: string | null }
 export interface ProcurementCatalog { version: number; revision: number; buckets: ProcurementBucket[] }
@@ -55,6 +55,7 @@ export interface ProcurementClassification extends ProcurementRequestScope {
   quality_evidence?: QualityScopeEvidence
   availability_evidence?: AvailabilityScopeEvidence
   source_observation?: ProcurementSourceObservation
+  tool_call_observation?: ProcurementToolCallObservation
   product_procurement?: {
     candidate?: { in_product: boolean; source_state: string }
     price_valid_until?: string | null
@@ -65,6 +66,11 @@ export interface ProcurementClassification extends ProcurementRequestScope {
     version: number; group_id: number; policy_revision: number; price_basis: string; default_d: number; threshold: number
     state: string; price_class: string; reason?: string; catalog_revision?: number
   }
+}
+export interface ProcurementToolCallObservation {
+  version: number; status: 'historical' | 'not_observed' | 'scope_not_covered'
+  plan_id?: number; result_id?: number; started_at?: string; finished_at?: string
+  probe?: ToolCallProbeResult; validity?: ScheduledTestResult['tool_call_validity']
 }
 export interface ProcurementSourceObservationSelection { id: number; revision: number; group_revision: number; site_revision: number }
 export interface ProcurementSourceObservation extends ProcurementSourceObservationSelection {

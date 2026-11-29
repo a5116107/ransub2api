@@ -617,23 +617,51 @@ func (r *scheduledTestResultRepository) PruneExpiredPelican(ctx context.Context,
 }
 
 func (r *scheduledTestResultRepository) GetResult(ctx context.Context, planID, resultID int64) (*service.ScheduledTestResult, error) {
-	filter, args := scheduledObserverAccountFilter(ctx, "p.account_id", []any{planID, resultID})
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	read, err := readScheduledTestResultInTx(ctx, tx, planID, resultID)
+	if err != nil {
+		return nil, err
+	}
+	// Use the database clock after all snapshot reads. Slow route/connection
+	// reads must not extend either the evidence window or connection cooldown.
+	var at time.Time
+	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return read.assess(at), nil
+}
+
+type scheduledTestResultRead struct {
+	result       *service.ScheduledTestResult
+	ruleVersion  time.Time
+	ruleEnabled  bool
+	round        qualityMeasurementRoundRead
+	route        *qualityRouteRead
+	faultVersion int64
+}
+
+// Shared by the original detail endpoint and the source read model. The caller
+// owns the read-only snapshot and evaluates after its final authoritative read.
+func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, resultID int64) (*scheduledTestResultRead, error) {
+	filter, args := scheduledObserverAccountFilter(ctx, "p.account_id", []any{planID, resultID})
 	out := &service.ScheduledTestResult{}
 	var judgment []byte
 	var config []byte
 	var deferral []byte
-	var evaluatedAt, ruleVersion time.Time
+	var ruleVersion time.Time
 	var ruleEnabled bool
 	var round qualityMeasurementRoundRead
 	var accountID int64
 	var faultVersion int64
 	var routeJSON []byte
-	err = tx.QueryRowContext(ctx, `WITH detail AS (
+	err := tx.QueryRowContext(ctx, `WITH detail AS (
  SELECT r.*,p.account_id,p.updated_at AS current_rule_version,p.enabled AS current_rule_enabled,
  p.pelican_config->'_quality_latest_round' AS latest_round,p.running_until,p.last_run_at,p.availability_fault_version
  FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
@@ -677,24 +705,21 @@ func (r *scheduledTestResultRepository) GetResult(ctx context.Context, planID, r
 			return nil, err
 		}
 	}
-	// Use the database clock after all snapshot reads. Slow route/connection
-	// reads must not extend either the evidence window or connection cooldown.
-	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&evaluatedAt); err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	out.QualityMeasurementValidity = service.AssessQualityMeasurementValidity(out, ruleVersion, ruleEnabled, evaluatedAt)
+	return &scheduledTestResultRead{result: out, ruleVersion: ruleVersion, ruleEnabled: ruleEnabled, round: round, route: route, faultVersion: faultVersion}, nil
+}
+
+func (read *scheduledTestResultRead) assess(at time.Time) *service.ScheduledTestResult {
+	out := read.result
+	out.QualityMeasurementValidity = service.AssessQualityMeasurementValidity(out, read.ruleVersion, read.ruleEnabled, at)
 	if out.QualityMeasurementValidity != nil {
-		out.QualityMeasurementValidity.Round = round.assess(out, ruleVersion, ruleEnabled, evaluatedAt)
-		out.QualityMeasurementValidity.Route = route.assess(evaluatedAt)
-		out.QualityMeasurementValidity.Fault = route.assessFault(out, ruleVersion, ruleEnabled, faultVersion, evaluatedAt)
+		out.QualityMeasurementValidity.Round = read.round.assess(out, read.ruleVersion, read.ruleEnabled, at)
+		out.QualityMeasurementValidity.Route = read.route.assess(at)
+		out.QualityMeasurementValidity.Fault = read.route.assessFault(out, read.ruleVersion, read.ruleEnabled, read.faultVersion, at)
 	}
 	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind {
-		out.ToolCallValidity = service.AssessToolCallProbeValidity(out, ruleVersion, ruleEnabled, evaluatedAt, route.assess(evaluatedAt))
+		out.ToolCallValidity = service.AssessToolCallProbeValidity(out, read.ruleVersion, read.ruleEnabled, at, read.route.assess(at))
 	}
-	return out, nil
+	return out
 }
 
 type qualityMeasurementRoundRead struct {

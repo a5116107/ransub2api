@@ -1,6 +1,12 @@
 export default {
   sources: {
     monitoring: {
+      toolTitle: 'Tool test · historical sample',
+      toolHistorical: 'Latest tool sample found. Expand for its result and route check; it does not confirm current availability or supply permission.',
+      toolNotObserved: 'No tool sample for this source and model. A passed text test is not tool evidence.',
+      toolScopeNotCovered: 'The tool test does not cover this protocol, stream mode or tier. Samples from other scopes are not reused.',
+      toolFinishedAt: 'Sample finished:',
+      toolStates: { pass: 'Historical sample passed', fail: 'Historical sample failed', inconclusive: 'Historical evidence incomplete', deferred: 'Latest test deferred' },
       refreshInventory: 'Refresh inventory',
       reasons: {
         source_scope_matching: 'Source and scope matched · see individual results below',
@@ -30,7 +36,7 @@ export default {
         model_scope_not_declared: 'The selected model, protocol or tier is no longer declared. Refresh the inventory and select again'
       },
       mode: 'Request mode', stream: 'Streaming', nonStream: 'Non-streaming', read: 'Read saved monitoring', readAt: 'Read at:',
-      scope: 'Saved availability and answer results for this source, model and request mode only. No probe or monitoring budget is used. Correct answers are not model authentication or automatic supply qualification.',
+      scope: 'Saved availability, answer results and tool history for this source, model and request mode. No probe or monitoring budget is used. A passed sample is not model authentication or automatic supply qualification.',
       failed: 'Read failed. Previous conclusions have been cleared; retry the read.', changed: 'Registration changed. Refresh the source inventory before reading again.', forbidden: 'Only administrators can read source monitoring.',
       states: { matching: 'Source and scope matched · see individual results below', mapping_changed: 'Registration changed; refresh the inventory. Old results are not reused', source_unavailable: 'Source paused, changed or expired; monitoring results are not linked', scope_unconfirmed: 'Model or request scope unconfirmed; other scopes are not borrowed', expired: 'Source evidence expired. Previous conclusions cleared; read again' }
     },

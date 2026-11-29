@@ -6,7 +6,7 @@ import { readProcurementSourceMonitoring, type ProcurementSourceMapping, type Pr
 import { sourceMonitoringCommand } from '@/api/admin/procurementSources'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
 
-vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, locale: ref('en') }) }))
+vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, te: () => true, locale: ref('en') }) }))
 vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), readProcurementSourceMonitoring: vi.fn() }))
 const item = (): ProcurementSourceMapping => ({ id: 1, account_id: 9, revision: 2, source_group_revision: 3, site_revision: 4 } as ProcurementSourceMapping)
 const entry = (): UpstreamBillingApplicabilityEntry => ({ model: 'gpt-fixture', protocol: 'responses_http', service_tier: 'priority', reasoning_effort: 'high', context: 'all', group_rate_applies: false, conclusion: 'excluded' })
@@ -25,6 +25,37 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
+  it('links a separate historical tool sample without treating it as current quality or admission', async () => {
+    const data = result(), at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    Object.assign(data.result, { tool_call_observation: { version: 1, status: 'historical', plan_id: 7, result_id: 8, started_at: at, finished_at: at,
+      probe: { version: 1, status: 'pass', reason: 'completed', model: 'gpt-fixture', protocol: 'responses_http', token_budget: 1024, observed_tokens: 24, arguments_verified: true, result_verified: true,
+        scope: { version: 1, template: 'add_numbers_v1', model: 'gpt-fixture', protocol: 'responses_http', reasoning_effort: 'low', stream: true, max_output_tokens: 512 },
+        rounds: Array.from({ length: 2 }, () => ({ http_status: 200, latency_ms: 20, input_tokens: 10, output_tokens: 2, cached_tokens: null })) },
+      validity: { version: 1, status: 'matching', reason: 'historical_only', evaluated_at: data.observed_at } } })
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-tool-status"]').text()).toContain('.toolHistorical')
+    expect(w.get('[data-testid="source-tool-verdict"]').text()).toContain('.toolStates.pass')
+    expect(w.get('[data-testid="source-tool-route"]').text()).toContain('historical_only')
+    expect((w.get('[data-testid="source-tool-details"]').element as HTMLDetailsElement).open).toBe(false)
+    expect(w.get('[data-testid="tool-verdict"]').text()).toMatch(/\.pass$/)
+    expect(w.get('[data-testid="tool-route"]').text()).toContain('historical_only')
+    expect(w.get('[data-testid="availability-scope-status"]').text()).toContain('fail')
+    await w.get('select').setValue('non_stream')
+    expect(w.find('[data-testid="source-tool-status"]').exists()).toBe(false)
+  })
+  it.each(['not_observed', 'scope_not_covered'])('shows a neutral tool conclusion with no borrowed sample: %s', async status => {
+    const data = result(); Object.assign(data.result, { tool_call_observation: { version: 1, status } })
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-tool-status"]').text()).toContain(status === 'not_observed' ? '.toolNotObserved' : '.toolScopeNotCovered')
+    expect(w.find('[data-testid="tool-call-result"]').exists()).toBe(false)
+  })
+  it('retains old-server quality and availability without inventing tool monitoring', async () => {
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="source-tool-status"]').exists()).toBe(false)
+    expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('pass')
+  })
   it('shows the specific failure reason and asks the original inventory to refresh', async () => {
     const data = result()
     Object.assign(data.result.source_observation!, { state: 'scope_unconfirmed', reason: 'model_scope_not_declared', valid_until: null })

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -55,6 +56,9 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		if gjson.GetBytes(body, "tool_choice.type").String() == "function" {
 			write(map[string]any{"type": "response.function_call_arguments.done", "item_id": "fc_fixture", "arguments": `{"a":7,"b":11}`})
 			output = []any{map[string]any{"type": "function_call", "id": "fc_fixture", "call_id": "call_fixture", "name": "add_numbers", "arguments": `{"a":7,"b":11}`}}
+			if mode.Load() == 3 {
+				output[0].(map[string]any)["arguments"] = `{"a":8,"b":11}`
+			}
 		} else {
 			if gjson.GetBytes(body, "input.2.call_id").String() != "call_fixture" || gjson.GetBytes(body, "input.2.output").String() != `{"sum":18}` {
 				invalid.Add(1)
@@ -77,7 +81,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	accounts := repository.NewAccountRepository(client, db, nil)
 	account := &service.Account{Name: "tool-runtime-fixture", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
 		Status: service.StatusActive, Schedulable: false, Concurrency: 2,
-		Credentials: map[string]any{"api_key": "tool-fixture-key", "base_url": server.URL + "/tenant/v1"}, Extra: map[string]any{"api_protocol": "responses"}}
+		Credentials: map[string]any{"api_key": "tool-fixture-key", "base_url": server.URL + "/tenant/v1", "header_override_enabled": true, "header_overrides": map[string]any{"X-Sub2API-Group-ID": "42"}}, Extra: map[string]any{"api_protocol": "responses"}}
 	require.NoError(t, accounts.Create(ctx, account))
 	row := func() string {
 		var raw string
@@ -218,6 +222,13 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, history, 5)
 	require.Equal(t, "pass", history[0].PelicanConfig.ToolCallResult.Status)
+	// The runner uses the host clock and detail assessments use PostgreSQL's
+	// clock. Observe the DB passing the real sample time; never relax freshness.
+	require.Eventually(t, func() bool {
+		var reached bool
+		err := db.QueryRowContext(ctx, `SELECT clock_timestamp()>=$1`, history[0].FinishedAt).Scan(&reached)
+		return err == nil && reached
+	}, 3*time.Second, 20*time.Millisecond)
 	require.EqualValues(t, 7, calls.Load())
 	require.Equal(t, before, row(), "tool results cannot recover manual account state or edit ownership")
 	read := request(http.MethodGet, fmt.Sprintf("/plans/%d/results/%d", plan.ID, history[0].ID), nil)
@@ -296,4 +307,163 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	require.EqualValues(t, 5, usage.UsageReported)
 	require.Zero(t, usage.ActiveRequests)
 	require.Zero(t, usage.UsagePending)
+	t.Run("source monitoring links independent tool history without a probe", func(t *testing.T) {
+		var groupID int64
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('tool source','openai') RETURNING id`).Scan(&groupID))
+		_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account.ID, groupID)
+		require.NoError(t, err)
+		var at time.Time
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT clock_timestamp()-interval '1 second'`).Scan(&at))
+		fresh := at.Add(time.Hour)
+		snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &fresh, Data: map[string]any{
+			"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": "42", "resolved_rate_multiplier": 0.5, "peak_rate_enabled": false, "observed_at": at.Format(time.RFC3339Nano),
+			"rate_applicability": map[string]any{"schema_version": 2, "source_version": "tool-source-fixture", "observed_at": at, "expires_at": fresh, "entries": []any{map[string]any{"model": plan.ModelID, "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "low", "include_encrypted_content": true, "context": "all", "group_rate_applies": true}}}}}
+		raw, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account.ID, string(raw))
+		require.NoError(t, err)
+		channel := repository.NewChannelRepository(db)
+		mapping, err := channel.(service.ProcurementSourceMappingRepository).CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "tool-source", SiteName: "Tool source", Platform: "openai", ExternalGroupID: "42", LocalGroupID: groupID, AccountID: account.ID, Confirm: true})
+		require.NoError(t, err)
+		command := &service.ProcurementPreviewCommand{SourceMapping: &service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Requests: []service.ProfitPreviewRequestScope{{AccountID: account.ID, PublicModel: plan.ModelID,
+			Scope: service.AvailabilityRequestScope{Version: 3, Protocol: "responses_http", Model: plan.ModelID, Stream: true, ServiceTier: "unspecified", ReasoningEffort: "low", IncludeEncryptedContent: true, Capability: "text"}}}}
+		callsBefore, accountBefore := calls.Load(), row()
+		router.POST("/source-preview", admin.NewChannelHandler(service.NewChannelService(channel, nil, nil, nil, nil), nil, nil).ProcurementClassificationPreview)
+		readSource := func() *service.ProcurementClassificationPreview {
+			t.Helper()
+			w := request(http.MethodPost, "/source-preview", command)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			var data struct {
+				Data service.ProcurementClassificationPreview `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &data))
+			return &data.Data
+		}
+		out := readSource()
+		require.Equal(t, "matching", out.Results[0].SourceObservation.State, "reason=%s evidence=%+v", out.Results[0].SourceObservation.Reason, mapping.Evidence)
+		raw, err = json.Marshal(out)
+		require.NoError(t, err)
+		observation := gjson.GetBytes(raw, "results.0.tool_call_observation")
+		require.True(t, observation.Exists(), "source monitoring must link the independently stored tool result")
+		require.Equal(t, "historical", observation.Get("status").String())
+		require.Equal(t, "pass", observation.Get("probe.status").String())
+		require.Equal(t, "historical_only", observation.Get("validity.reason").String())
+		require.Equal(t, callsBefore, calls.Load(), "read must not contact supplier")
+		require.Equal(t, accountBefore, row(), "read must not modify account or renew evidence")
+		for _, secret := range []string{"tool-fixture-key", server.URL, "_quality_observed_route", "measurement_hash", "fingerprint", "call_fixture"} {
+			require.NotContains(t, string(raw), secret)
+		}
+		for _, scenario := range []string{"paused", "rule_changed", "missing_binding", "tampered_sample"} {
+			switch scenario {
+			case "paused":
+				_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, plan.ID)
+			case "rule_changed":
+				_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET updated_at=updated_at-interval '1 second' WHERE id=$1`, plan.ID)
+			case "missing_binding":
+				_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=pelican_config-'_quality_observed_route' WHERE id=$1`, history[0].ID)
+			case "tampered_sample":
+				_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{tool_call_result,observed_tokens}','999') WHERE id=$1`, history[0].ID)
+			}
+			require.NoError(t, err)
+			changed := readSource().Results[0].ToolCall
+			require.NotEqual(t, "matching", changed.Validity.Status, scenario)
+			require.Equal(t, "pass", changed.Probe.Status)
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true,updated_at=$2 WHERE id=$1`, plan.ID, currentPlan.UpdatedAt)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=$2::jsonb WHERE id=$1`, history[0].ID, originalConfig)
+			require.NoError(t, err)
+			require.Equal(t, "matching", readSource().Results[0].ToolCall.Validity.Status)
+		}
+		command.Requests[0].Scope.Stream = false
+		require.Equal(t, "scope_not_covered", readSource().Results[0].ToolCall.Status)
+		command.Requests[0].Scope.Stream = true
+		command.SourceMapping.Revision++
+		require.Nil(t, readSource().Results[0].ToolCall)
+		command.SourceMapping.Revision--
+		selection := command.SourceMapping
+		command.SourceMapping = nil
+		require.Nil(t, readSource().Results[0].ToolCall, "ordinary preview does not expose or load source tool history")
+		command.SourceMapping = selection
+		for _, scenario := range []string{"snapshot", "cancel"} {
+			t.Run(scenario, func(t *testing.T) {
+				gate, err := db.BeginTx(ctx, nil)
+				require.NoError(t, err)
+				defer func() { _ = gate.Rollback() }()
+				var gatePID int
+				require.NoError(t, gate.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&gatePID))
+				_, err = gate.ExecContext(ctx, `LOCK TABLE scheduled_test_results IN ACCESS EXCLUSIVE MODE`)
+				require.NoError(t, err)
+				readCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+				defer stop()
+				type outcome struct {
+					result *service.ProcurementClassificationPreview
+					err    error
+				}
+				finished := make(chan outcome, 1)
+				go func() {
+					data, readErr := channel.(service.ProcurementCatalogRepository).PreviewProcurementClassification(readCtx, command)
+					finished <- outcome{data, readErr}
+				}()
+				require.Eventually(t, func() bool {
+					var waiting bool
+					err := db.QueryRowContext(readCtx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE state='active' AND wait_event_type='Lock' AND query LIKE '%scheduled_test_results%' AND $1=ANY(pg_blocking_pids(pid)))`, gatePID).Scan(&waiting)
+					return err == nil && waiting
+				}, 5*time.Second, 10*time.Millisecond)
+				var changedAt time.Time
+				if scenario == "cancel" {
+					stop()
+				} else {
+					_, err = gate.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, plan.ID)
+					require.NoError(t, err)
+					require.NoError(t, gate.QueryRowContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"snapshot-rotated-key"') WHERE id=$1 RETURNING clock_timestamp()`, account.ID).Scan(&changedAt))
+					require.NoError(t, gate.Commit())
+				}
+				var read outcome
+				select {
+				case read = <-finished:
+				case <-time.After(5 * time.Second):
+					t.Fatal("source tool read did not release its database wait")
+				}
+				if scenario == "cancel" {
+					require.Error(t, read.err)
+					require.Nil(t, read.result)
+					require.NoError(t, gate.Rollback())
+				} else {
+					require.NoError(t, read.err)
+					require.Equal(t, "matching", read.result.Results[0].SourceObservation.State)
+					require.Equal(t, "matching", read.result.Results[0].ToolCall.Validity.Status, "source and tool detail must use one snapshot")
+					require.False(t, read.result.ObservedAt.Before(changedAt), "assessment clock follows the blocked read")
+					require.Nil(t, readSource().Results[0].ToolCall, "a new snapshot must withdraw changed-source history")
+					_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=$2::jsonb WHERE id=$1`, account.ID, originalCredentials)
+					require.NoError(t, err)
+					_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, plan.ID)
+					require.NoError(t, err)
+				}
+				require.Equal(t, "matching", readSource().Results[0].ToolCall.Validity.Status)
+			})
+		}
+		_, err = channel.(service.ProcurementCatalogRepository).PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{groupID}), command)
+		require.ErrorIs(t, err, service.ErrObserverScope)
+		_, err = channel.(service.ProcurementCatalogRepository).PreviewProcurementClassification(canceled, command)
+		require.Error(t, err)
+		require.Equal(t, "historical", readSource().Results[0].ToolCall.Status)
+		require.Equal(t, callsBefore, calls.Load(), "all source reads are free of supplier calls")
+		mode.Store(3)
+		failed := run(ctx, plan.PelicanConfig)
+		require.Equal(t, "fail", failed.PelicanConfig.ToolCallResult.Status)
+		require.Equal(t, callsBefore+1, calls.Load())
+		latest := readSource().Results[0].ToolCall
+		var savedFailedID int64
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM scheduled_test_results WHERE plan_id=$1 AND started_at=$2 ORDER BY id DESC LIMIT 1`, plan.ID, failed.StartedAt).Scan(&savedFailedID))
+		require.Equal(t, savedFailedID, latest.ResultID)
+		require.Equal(t, "fail", latest.Probe.Status, "a newer failed sample must never fall back to an older pass")
+		mode.Store(0)
+		_, err = db.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE plan_id=$1`, plan.ID)
+		require.NoError(t, err)
+		require.Equal(t, "not_observed", readSource().Results[0].ToolCall.Status)
+		var billed int64
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs WHERE account_id=$1`, account.ID).Scan(&billed))
+		require.Zero(t, billed, "tool monitoring never enters downstream usage")
+	})
 }

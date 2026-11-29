@@ -28,17 +28,18 @@ type ProcurementCatalogSnapshot struct {
 
 type ProcurementScopeClassification struct {
 	ProfitPreviewRequestScope
-	State             string                        `json:"state"`
-	Reason            string                        `json:"reason,omitempty"`
-	Applicability     string                        `json:"applicability"`
-	RateSource        string                        `json:"rate_source"`
-	EffectiveRate     *string                       `json:"effective_rate"`
-	Bucket            *domain.ProcurementBucket     `json:"bucket"`
-	Qualification     string                        `json:"qualification"`
-	Quality           *QualityScopeEvidence         `json:"quality_evidence,omitempty"`
-	Availability      *AvailabilityScopeEvidence    `json:"availability_evidence,omitempty"`
-	Product           *ProcurementProductPreview    `json:"product_procurement,omitempty"`
-	SourceObservation *ProcurementSourceObservation `json:"source_observation,omitempty"`
+	State             string                          `json:"state"`
+	Reason            string                          `json:"reason,omitempty"`
+	Applicability     string                          `json:"applicability"`
+	RateSource        string                          `json:"rate_source"`
+	EffectiveRate     *string                         `json:"effective_rate"`
+	Bucket            *domain.ProcurementBucket       `json:"bucket"`
+	Qualification     string                          `json:"qualification"`
+	Quality           *QualityScopeEvidence           `json:"quality_evidence,omitempty"`
+	Availability      *AvailabilityScopeEvidence      `json:"availability_evidence,omitempty"`
+	Product           *ProcurementProductPreview      `json:"product_procurement,omitempty"`
+	SourceObservation *ProcurementSourceObservation   `json:"source_observation,omitempty"`
+	ToolCall          *ProcurementToolCallObservation `json:"tool_call_observation,omitempty"`
 }
 
 type ProcurementPreviewCommand struct {

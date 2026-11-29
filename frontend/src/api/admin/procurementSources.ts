@@ -1,8 +1,9 @@
 import { apiClient } from '../client'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
-import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope } from './procurementCatalog'
+import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
 import { validAvailabilityEvidence, validQualityEvidence } from '@/utils/procurementScopeEvidence'
+import { TOOL_CALL_VALIDITY_STATES } from '@/utils/intelligenceTest'
 
 export interface ProcurementSourceUnitQuote {
   version: 1
@@ -83,8 +84,27 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
   if (source.state === 'matching') {
     if (!['supplier_declared', 'receipt_confirmed'].includes(source.selection) || !instant(source.valid_until) || Date.parse(source.valid_until) <= Date.parse(read.observed_at) ||
       !result.quality_evidence || !validQualityEvidence(result.quality_evidence, read.observed_at) || !result.availability_evidence || !validAvailabilityEvidence(result.availability_evidence, read.observed_at)) throw new Error('Invalid source monitoring evidence')
-  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
+    if (result.tool_call_observation !== undefined && !validSourceToolObservation(result.tool_call_observation, read.observed_at, expected.scope)) throw new Error('Invalid source tool observation')
+  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
   return { observed_at: read.observed_at, result }
+}
+
+function validSourceToolObservation(value: ProcurementToolCallObservation, observedAt: string, scope: ProcurementRequestScope['scope']): boolean {
+  if (!record(value) || value.version !== 1 || !['historical', 'not_observed', 'scope_not_covered'].includes(value.status)) return false
+  const covered = scope.protocol === 'responses_http' && scope.stream === true && scope.service_tier === 'unspecified' && scope.reasoning_effort === 'low' && scope.include_encrypted_content === true &&
+    !scope.reasoning_summary && !scope.text_verbosity && !scope.thinking_mode && !scope.thinking_budget && !scope.protocol_options
+  if ((value.status === 'scope_not_covered') === covered) return false
+  if (value.status !== 'historical') return Object.keys(value).every(key => ['version', 'status'].includes(key))
+  const p = value.probe, v = value.validity
+  if (!integer(value.plan_id) || !integer(value.result_id) || !instant(value.started_at) || !instant(value.finished_at) ||
+    Date.parse(value.started_at) > Date.parse(value.finished_at) || Date.parse(value.finished_at) > Date.parse(observedAt) ||
+    !record(p) || p.version !== 1 || p.protocol !== 'responses_http' || !['pass', 'fail', 'inconclusive', 'deferred'].includes(p.status) ||
+    !record(v) || v.version !== 1 || !Object.prototype.hasOwnProperty.call(TOOL_CALL_VALIDITY_STATES, v.reason) || v.status !== TOOL_CALL_VALIDITY_STATES[v.reason] || v.evaluated_at !== observedAt) return false
+  // A template/model may map on the wire. Only its recorded scope, not the
+  // public selector or a matching status string, attests to that wire model.
+  const s = p.scope
+  if (s !== undefined && (!record(s) || s.version !== 1 || s.template !== 'add_numbers_v1' || !p.model || s.model !== p.model || s.protocol !== 'responses_http' || s.reasoning_effort !== 'low' || s.stream !== true || s.max_output_tokens !== 512)) return false
+  return s !== undefined || (v.status === 'unknown' && v.reason === 'scope_not_observed')
 }
 
 export interface UpstreamGroupQuote { id: string; name: string; personal_rate: number | null; public_rate: number | null }

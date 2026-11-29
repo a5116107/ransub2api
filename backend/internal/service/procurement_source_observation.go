@@ -32,6 +32,25 @@ type ProcurementSourceObservation struct {
 	Dispatchable bool       `json:"dispatchable"`
 }
 
+// A read-only link to a frozen tool sample. Neither a matching route nor a
+// historical pass establishes freshness, text quality or product admission.
+type ProcurementToolCallObservation struct {
+	Version    int                    `json:"version"`
+	Status     string                 `json:"status"`
+	PlanID     int64                  `json:"plan_id,omitempty"`
+	ResultID   int64                  `json:"result_id,omitempty"`
+	StartedAt  *time.Time             `json:"started_at,omitempty"`
+	FinishedAt *time.Time             `json:"finished_at,omitempty"`
+	Probe      *ToolCallProbeResult   `json:"probe,omitempty"`
+	Validity   *ToolCallProbeValidity `json:"validity,omitempty"`
+}
+
+func ProcurementToolCallScopeCovered(scope AvailabilityRequestScope) bool {
+	return billingApplicabilityScopeShapeKnown(scope) && scope.Protocol == "responses_http" && scope.Stream &&
+		scope.ServiceTier == "unspecified" && scope.ReasoningEffort == "low" && scope.IncludeEncryptedContent &&
+		scope.ReasoningSummary == "" && scope.TextVerbosity == "" && scope.ThinkingMode == "" && scope.ThinkingBudget == 0 && scope.ProtocolOptions == ""
+}
+
 func AssessProcurementSourceObservation(row *ProcurementSourceMapping, expected ProcurementSourceObservationSelection, request ProfitPreviewRequestScope, at time.Time) *ProcurementSourceObservation {
 	out := &ProcurementSourceObservation{Version: 1, ProcurementSourceObservationSelection: expected, State: "source_unavailable", Reason: "mapping_unavailable", Selection: "unavailable"}
 	blocked := func(reason string) *ProcurementSourceObservation { out.Reason = reason; return out }

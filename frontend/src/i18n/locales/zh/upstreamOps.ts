@@ -1,6 +1,12 @@
 export default {
   sources: {
     monitoring: {
+      toolTitle: '工具检测 · 历史样本',
+      toolHistorical: '已找到最近一次工具检测，展开查看结论与线路核对；仅为历史样本，不代表当前可用或供货许可。',
+      toolNotObserved: '此来源与模型还没有工具检测记录；不借用文本检测的通过结论。',
+      toolScopeNotCovered: '现有工具检测未覆盖这个协议、请求方式或档位，不借用其他范围的样本。',
+      toolFinishedAt: '样本完成：',
+      toolStates: { pass: '历史样本通过', fail: '历史样本未通过', inconclusive: '历史证据不足', deferred: '最近检测延期' },
       refreshInventory: '刷新清册',
       reasons: {
         source_scope_matching: '来源与范围已对应 · 查看下方单项结果',
@@ -30,7 +36,7 @@ export default {
         model_scope_not_declared: '所选模型、协议或档位已不在当前声明中，刷新清册后重新选择'
       },
       mode: '请求方式', stream: '流式', nonStream: '非流式', read: '读取已有监测', readAt: '本次读取：',
-      scope: '仅查看此来源、模型和请求方式的已有可用与回答结论；不发起检测、不消耗检测额度。回答正确不等于模型验真，也不代表该来源已可自动供货。',
+      scope: '查看此来源、模型和请求方式的已有可用、回答结论与工具历史；不发起检测、不消耗检测额度。样本通过不等于模型验真，也不代表该来源已可自动供货。',
       failed: '读取失败，旧结论已撤下，请重试。', changed: '登记已变化，请刷新上游清册后重读。', forbidden: '仅管理员可读取来源监测。',
       states: { matching: '来源与范围已对应 · 查看下方单项结果', mapping_changed: '登记已变化，请刷新清册；旧结论不沿用', source_unavailable: '来源暂停、已变化或证据失效，暂不关联监测结果', scope_unconfirmed: '当前模型与请求档位尚未对应，不借用其他范围结果', expired: '来源证据已到期，旧结论已撤下，请重新读取' }
     },

@@ -35,6 +35,16 @@ export function toolCallVerdict(result?: ToolCallProbeResult): ToolCallProbeResu
   return tokens[0]! < result.token_budget && tokens[0]! + tokens[1]! === result.observed_tokens ? 'pass' : 'inconclusive'
 }
 
+// All historical result surfaces explain the same read-time route conclusion.
+// Unknown versions, scope or contradictory statuses never imply a matching route.
+export const TOOL_CALL_VALIDITY_STATES: Readonly<Record<string, string>> = Object.freeze({ historical_only: 'matching', rule_paused: 'unknown', rule_changed: 'changed', route_changed: 'changed', account_unavailable: 'unavailable', connection_changed: 'changed', connection_unavailable: 'unavailable', route_not_observed: 'unknown', invalid_route_evidence: 'unknown', scope_not_observed: 'unknown' })
+
+export function toolCallRouteReason(result?: ToolCallProbeResult, validity?: ScheduledTestResult['tool_call_validity']): string {
+  const v = validity, s = result?.scope
+  const validScope = result?.version === 1 && result.protocol === 'responses_http' && typeof result.model === 'string' && result.model.length > 0 && s?.version === 1 && s.template === 'add_numbers_v1' && s.model === result.model && s.protocol === 'responses_http' && s.reasoning_effort === 'low' && s.stream === true && s.max_output_tokens === 512
+  return v?.version === 1 && validScope && Number.isFinite(Date.parse(v.evaluated_at)) && Object.prototype.hasOwnProperty.call(TOOL_CALL_VALIDITY_STATES, v.reason) && v.status === TOOL_CALL_VALIDITY_STATES[v.reason] ? v.reason : 'scope_not_observed'
+}
+
 // 与后端约定：满血 = success；降智 = failed + state_degraded；其余失败都是无法判断。
 export function stateProbeVerdict(result: Pick<ScheduledTestResult, 'status' | 'error_message' | 'pelican_config'>): StateProbeVerdict | null {
   if (result.pelican_config?.question_kind !== STATE_PROBE_QUESTION || result.status === 'running') return null

@@ -20,7 +20,8 @@ func claimQualityFaultSample(t *testing.T, plan *service.ScheduledTestPlan, orig
 	policy := *cfg.Quality
 	policy.EvidenceValidForSeconds = 60
 	cfg.Quality = &policy
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	var now time.Time
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT clock_timestamp()`).Scan(&now))
 	_, err := integrationDB.ExecContext(t.Context(), `UPDATE scheduled_test_plans SET pelican_config=$2,next_run_at=$3 WHERE id=$1`, plan.ID, marshalPelicanConfig(&cfg), now.Add(-time.Minute))
 	require.NoError(t, err)
 	plans := NewScheduledTestPlanRepository(integrationDB)
@@ -33,7 +34,10 @@ func claimQualityFaultSample(t *testing.T, plan *service.ScheduledTestPlan, orig
 	require.NotEmpty(t, plan.QualityFaultRound)
 	out, frozen := *original, *original.PelicanConfig
 	measurement, probe, evidence := *frozen.QualityMeasurement, *frozen.AvailabilityResult, *original.QualityRouteEvidence
-	observed := time.Now().UTC().Truncate(time.Microsecond)
+	// These are synthetic saved samples, assessed by the database clock. A
+	// host timestamp can appear in the future when Docker's clock drifts.
+	var observed time.Time
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT clock_timestamp()`).Scan(&observed))
 	probe.StartedAt, probe.FinishedAt = observed, observed
 	measurement.RuleVersion, measurement.ObservedAt, measurement.CompletedAt = plan.UpdatedAt, observed, observed
 	frozen.Quality, frozen.QualityMeasurement, frozen.AvailabilityResult = &policy, &measurement, &probe

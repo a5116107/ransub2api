@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-C1-tool-scope | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=9b123d768.
-Verified: UI77/type+lint0, Edge56 source matched; Win race/Linux3pkgs, PG74.028s, vet/lint0.
-28/20/8. Next: tool TTL and B2/C2 contracts pending. Local commit only; no CI/push/PR/release/deploy.
+C1-tool-source | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=4ed046a6d.
+Verified: UI205/type+lint0, Edge120; Win race/Linux3pkgs, PG65.276s, vet/lint0; source link done.
+28/20/8. Next: tool TTL and B2/C2 contracts. Local only; no CI/push/PR/release/deploy.
 <!-- resume:end -->
 
 ## 目标与入口
@@ -13,7 +13,7 @@ Verified: UI77/type+lint0, Edge56 source matched; Win race/Linux3pkgs, PG74.028s
 更新日期：2026-11-29。倍率范围内多供应商自动调度，保护质量、完整响应体验与会话缓存，便于同步原仓库。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
-- 本轮补回开发线工具检测与预算/结果卡；仅本地提交，现金价延期。
+- 本轮接原来源模型卡的工具历史；仅本地提交，现金价延期。
 
 ## 任务进度
 
@@ -50,7 +50,7 @@ Verified: UI77/type+lint0, Edge56 source matched; Win race/Linux3pkgs, PG74.028s
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | .2同源API/PG、中英双宽总览交互/沙箱/失败恢复已验，详见DECISIONS |
-| D7 | in_progress | 来源/报价/监测及恢复、时效本地回归已验；完整资格/路由/接管待验 |
+| D7 | in_progress | 来源/报价/监测、工具历史及恢复/时效已验；完整资格/路由/接管待验 |
 | D7.4-A1 | done | 来源身份/登记闭环已验，见设计12.1.11 |
 | D7.4-A2 | in_progress | 组声明/报价回执/模型档读模型已验；业务选组及产品消费待验 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
@@ -82,16 +82,17 @@ Verified: UI77/type+lint0, Edge56 source matched; Win race/Linux3pkgs, PG74.028s
 
 ## 下一项工作
 
-D7.4同一PR：C1工具范围/历史复核已验，待工具有效期再接资格读取；B2/C2合同、缓存域/混版/长流原验收保留。
+D7.4同一PR：工具历史关联已验；工具有效期/B2/C2合同、缓存域/混版/长流待验。
 
 ## 外部等待与清理
 
 - D2/D4/A2：供应商/接入方补业务选组回执、unknown关联及模型/fast分项报价范围；真实现金价延期。
 - D9旧长流/520待客户端或Cloudflare请求关联；入口499与上游reset已分开，不以单例推广。
-- D3：工具范围/历史复核本地已验；工具有效期待用户确认，其他能力/插件计量待契约；业务保持。
+- D3：工具范围/来源历史已验；有效期待用户，其他能力/插件计量待契约；业务保持。
 - D5/D6待供应商/接入方补可信前缀、候选缓存共享/存活证据；验证迁移净收益后恢复D7/D8依赖验收。
 - `backend/tmp/availability-non5xx-regression`历史overlay曾拒删，导致根`go test ./...`误编译；正式源码目录153包通过，未改删该目录。
-- Windows完整repository缺`SeCreateSymbolicLinkPrivilege`，Linux同例已过；管理员提供权限后重跑，未改skip。
+- Windows完整repository缺符号链接权限；Linux同例已过；管理员授权后重跑，未改skip。
 - 拒删d93及gemini-codex内421MB验证产物由宿主/拥有者释放；完整路径见DECISIONS，不绕行。
 - 新凭据等待本机`.codex/secrets/hudy-chatgpt.json`，此前元数据检查不存在；未读聊天token，测试通过后入group2。
 - 拒删：`backend/internal/web/dist`及旧产物保留；本轮`build/home-experience`29182653B、渲染草稿3507654B亦被宿主拦截；路径见DECISIONS，待宿主/用户解除策略或手动清理，不重试。
+- 拒删：`H:/Root/DevCache/tmp/sub2api-tool-monitor`52文件/9415331B；无活进程，宿主/用户手动清理。

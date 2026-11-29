@@ -31,6 +31,35 @@ function monitoringFixture(): ProcurementPreview {
 }
 
 describe('exact saved source monitoring identity', () => {
+  it('accepts only a historical sample of the fixed tool scope, preserving mapped model and no admission', async () => {
+    const entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low', include_encrypted_content: true }
+    const data = monitoringFixture(), r = data.results[0]!, at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    r.scope = sourceMonitoringCommand(sourceFixture(), entry, true).requests[0]!.scope
+    Object.assign(r, { tool_call_observation: { version: 1, status: 'historical', plan_id: 2, result_id: 3, started_at: at, finished_at: at,
+      probe: { version: 1, status: 'pass', reason: 'completed', model: 'mapped-model', protocol: 'responses_http', scope: { version: 1, template: 'add_numbers_v1', model: 'mapped-model', protocol: 'responses_http', reasoning_effort: 'low', stream: true, max_output_tokens: 512 } },
+      validity: { version: 1, status: 'matching', reason: 'historical_only', evaluated_at: data.observed_at } } })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    expect((await readProcurementSourceMonitoring(sourceFixture(), entry, true)).result.tool_call_observation?.status).toBe('historical')
+    expect((await readProcurementSourceMonitoring(sourceFixture(), entry, true)).result.qualification).toBe('not_evaluated')
+    Object.assign(r, { tool_call_observation: { version: 1, status: 'not_observed' } })
+    expect((await readProcurementSourceMonitoring(sourceFixture(), entry, true)).result.tool_call_observation?.status).toBe('not_observed')
+  })
+  it.each(['future', 'upgrade', 'retained', 'foreign-model', 'invalid-scope', 'future-sample'])('rejects false or unscoped tool conclusions: %s', async mode => {
+    const data = monitoringFixture(), r = data.results[0]!
+    const observation = { version: 1, status: 'not_observed', probe: undefined as unknown, finished_at: undefined as unknown }
+    if (mode === 'future') observation.version = 2
+    if (mode === 'upgrade') observation.status = 'pass'
+    if (mode === 'retained') {
+      r.source_observation!.state = 'source_unavailable'; r.source_observation!.valid_until = null
+      delete r.quality_evidence; delete r.availability_evidence
+    }
+    if (mode === 'foreign-model') Object.assign(observation, { status: 'historical', probe: { model: 'other-model' } })
+    if (mode === 'invalid-scope') Object.assign(observation, { status: 'historical', probe: { model: r.public_model } })
+    if (mode === 'future-sample') Object.assign(observation, { status: 'historical', finished_at: '2099-01-01T00:00:00Z' })
+    Object.assign(r, { tool_call_observation: observation })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), evidenceFixture().models.entries[0]!, true)).rejects.toThrow()
+  })
   it.each([-86400000, 86400000])('validates evidence in the server clock domain, despite client offset %d', async offset => {
     const data = monitoringFixture()
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + offset)

@@ -47,6 +47,43 @@ func TestProcurementSourceObservationCommandRejectsAmbiguousOrMixedSelection(t *
 	require.EqualValues(t, row.ID, selection.ID)
 }
 
+func TestProcurementSourceToolScopeNeverBorrowsTextOrOtherTierSamples(t *testing.T) {
+	scope := AvailabilityRequestScope{Version: 3, Model: "public-model", Protocol: "responses_http", Stream: true, ServiceTier: "unspecified", ReasoningEffort: "low", IncludeEncryptedContent: true, Capability: "text"}
+	require.True(t, ProcurementToolCallScopeCovered(scope))
+	for _, scenario := range []string{"model", "protocol", "tier", "effort", "stream", "encrypted", "summary", "verbosity", "thinking", "options", "capability", "future"} {
+		t.Run(scenario, func(t *testing.T) {
+			other := scope
+			switch scenario {
+			case "model":
+				other.Model = ""
+			case "protocol":
+				other.Protocol = "responses_ws_v2"
+			case "tier":
+				other.ServiceTier = "priority"
+			case "effort":
+				other.ReasoningEffort = "high"
+			case "stream":
+				other.Stream = false
+			case "encrypted":
+				other.IncludeEncryptedContent = false
+			case "summary":
+				other.ReasoningSummary = "auto"
+			case "verbosity":
+				other.TextVerbosity = "low"
+			case "thinking":
+				other.ThinkingBudget = 1
+			case "options":
+				other.ProtocolOptions = "extra"
+			case "capability":
+				other.Capability = "tools"
+			case "future":
+				other.Version = 99
+			}
+			require.False(t, ProcurementToolCallScopeCovered(other))
+		})
+	}
+}
+
 func TestProcurementSourceObservationMatchesOnlyCurrentDeclaredScope(t *testing.T) {
 	row, selection, request, at := sourceObservationFixture(t)
 	for _, stream := range []bool{true, false} {

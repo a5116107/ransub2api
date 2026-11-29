@@ -192,6 +192,25 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 			return nil, err
 		}
 	}
+	var tool *scheduledTestResultRead
+	if source != nil && service.ProcurementToolCallScopeCovered(requests[0].Scope) {
+		var planID, resultID int64
+		// Select the latest attempt, never the last pass. Frozen public model
+		// identity survives later rule edits, which the detail reader invalidates.
+		err = tx.QueryRowContext(ctx, `SELECT p.id,r.id FROM scheduled_test_plans p
+ JOIN scheduled_test_results r ON r.plan_id=p.id
+ WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
+ ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, requests[0].AccountID, service.ToolCallQuestionKind, requests[0].PublicModel).Scan(&planID, &resultID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil {
+			tool, err = readScheduledTestResultInTx(ctx, tx, planID, resultID)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	// Expiry is checked at the end of loading, not at transaction start.
 	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&out.ObservedAt); err != nil {
 		return nil, err
@@ -205,6 +224,17 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 		if result.SourceObservation == nil || result.SourceObservation.State == "matching" {
 			result.Quality = service.AssessQualityScopeEvidence(byID[request.AccountID], request.Scope, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
 			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
+			if result.SourceObservation != nil {
+				result.ToolCall = &service.ProcurementToolCallObservation{Version: 1, Status: "scope_not_covered"}
+				if service.ProcurementToolCallScopeCovered(request.Scope) {
+					result.ToolCall.Status = "not_observed"
+					if tool != nil {
+						sample := tool.assess(out.ObservedAt)
+						result.ToolCall = &service.ProcurementToolCallObservation{Version: 1, Status: "historical", PlanID: sample.PlanID, ResultID: sample.ID,
+							StartedAt: &sample.StartedAt, FinishedAt: &sample.FinishedAt, Probe: sample.PelicanConfig.ToolCallResult, Validity: sample.ToolCallValidity}
+					}
+				}
+			}
 		}
 		if result.Product != nil {
 			result.Product.AssessEvidence(product.ProcurementPolicy, result.Quality, result.Availability, out.ObservedAt)
