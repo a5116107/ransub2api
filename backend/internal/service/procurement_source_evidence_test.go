@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +47,49 @@ func TestProcurementSourceEvidenceLinksFixedDeclarationAndExactModelScopes(t *te
 	encoded := string(mustJSONForEvidence(t, got))
 	for _, secret := range []string{"fixture-private-key", "fixture-private-site", binding.Fingerprint} {
 		require.NotContains(t, encoded, secret)
+	}
+}
+
+func TestProcurementSourceEvidencePriceReferenceNeverSelectsAFavorableDuplicate(t *testing.T) {
+	for _, mode := range []string{"single", "equivalent", "different", "missing", "other-tier", "other-model", "invalid"} {
+		t.Run(mode, func(t *testing.T) {
+			row, account, binding, at := procurementEvidenceFixture(t)
+			snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
+			pricing := newAPIPricingApplicabilityFixture(t, *snapshot.ReceivedAt)
+			declaration := pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)
+			entry := billingApplicabilityEntry("responses_http", "unspecified", true)
+			entry["price_reference"] = json.RawMessage(priceReferenceFixture)
+			entries := []map[string]any{entry}
+			if mode != "single" {
+				other := billingApplicabilityEntry("responses_http", "unspecified", true)
+				other["price_reference"] = json.RawMessage(priceReferenceFixture)
+				switch mode {
+				case "equivalent":
+					other["price_reference"] = json.RawMessage(strings.Replace(priceReferenceFixture, `"2.000"`, `"2"`, 1))
+				case "different":
+					other["price_reference"] = json.RawMessage(strings.Replace(priceReferenceFixture, `"2.000"`, `"3"`, 1))
+				case "missing":
+					delete(other, "price_reference")
+				case "other-tier":
+					other["service_tier"] = "priority"
+				case "other-model":
+					other["model"] = "other-model"
+				case "invalid":
+					other["price_reference"] = nil
+				}
+				entries = append(entries, other)
+			}
+			declaration["entries"] = entries
+			applyNewAPIBillingApplicability(snapshot.Data, mustJSONForEvidence(t, pricing), "vip", .5, at)
+			account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			before := mustJSONForEvidence(t, account)
+			got := BuildProcurementSourceEvidence(&row, account, binding, at)
+			require.Equal(t, "declared", got.Models.Status)
+			require.Equal(t, "covered", got.Models.Entries[0].Conclusion)
+			require.Equal(t, mode == "different" || mode == "missing" || mode == "invalid", got.Models.Entries[0].priceReferenceConflict)
+			require.Equal(t, "2", got.Models.Entries[0].PriceReference.Components["input"])
+			require.Equal(t, before, mustJSONForEvidence(t, account))
+		})
 	}
 }
 

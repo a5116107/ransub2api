@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"math"
+	"reflect"
 	"strconv"
 	"time"
 )
@@ -37,7 +38,8 @@ type ProcurementSourceModelEvidence struct {
 
 type ProcurementSourceModelEntry struct {
 	upstreamBillingApplicabilityEntry
-	UnitQuote *ProcurementSourceUnitQuote `json:"unit_quote,omitempty"`
+	UnitQuote              *ProcurementSourceUnitQuote `json:"unit_quote,omitempty"`
+	priceReferenceConflict bool
 }
 
 // BuildProcurementSourceEvidence consumes the account, binding and declaration
@@ -155,7 +157,19 @@ func BuildProcurementSourceEvidence(row *ProcurementSourceMapping, account *Acco
 	declaration.setConclusions(at) // reuse the same exact-scope verdict as final sending
 	out.Models.Status = "declared"
 	for _, entry := range declaration.Entries {
-		out.Models.Entries = append(out.Models.Entries, ProcurementSourceModelEntry{upstreamBillingApplicabilityEntry: entry})
+		conflict := false
+		for _, other := range declaration.Entries {
+			left, right := entry, other
+			left.PriceReference, right.PriceReference = nil, nil
+			left.GroupRateApplies, right.GroupRateApplies = nil, nil
+			// Read-only declarations are small (128 entries) and share all
+			// native scope dimensions; never select a favorable duplicate.
+			if left == right && !reflect.DeepEqual(entry.PriceReference, other.PriceReference) {
+				conflict = true
+				break
+			}
+		}
+		out.Models.Entries = append(out.Models.Entries, ProcurementSourceModelEntry{upstreamBillingApplicabilityEntry: entry, priceReferenceConflict: conflict})
 	}
 	return out
 }

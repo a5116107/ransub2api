@@ -72,6 +72,14 @@
                               <p>{{ t(p + '.unitQuote.unit') }}</p>
                               <dl class="grid min-w-0 grid-cols-2 gap-3"><div v-for="component in entry.unit_quote.components" :key="component.code" class="min-w-0"><dt>{{ t(p + '.unitQuote.components.' + component.code) }}</dt><dd class="break-words font-medium" data-testid="source-unit-amount">{{ unitAmount(component.amount) }}</dd><dd v-if="component.status !== 'estimated'" class="mt-1 text-gray-500">{{ t(p + '.unitQuote.componentStates.' + component.status) }}</dd></div></dl>
                               <p>{{ t(p + '.unitQuote.groupRate') }} {{ entry.unit_quote.effective_group_rate }}</p>
+                              <details v-if="entry.unit_quote.reference_comparison" data-testid="source-price-reference">
+                                <summary class="cursor-pointer font-medium">{{ t(p + '.unitQuote.reference.title') }} · {{ t(p + '.unitQuote.reference.states.' + entry.unit_quote.reference_comparison.state) }}</summary>
+                                <p class="mt-2 text-gray-500">{{ t(p + '.unitQuote.reference.scope') }}</p>
+                                <dl class="mt-2 space-y-2"><div v-for="component in entry.unit_quote.reference_comparison.components" :key="component.code" data-testid="source-price-reference-component">
+                                  <dt class="font-medium">{{ t(p + '.unitQuote.components.' + component.code) }} · {{ t(p + '.unitQuote.reference.components.' + component.state) }}</dt>
+                                  <dd class="break-words">{{ t(p + '.unitQuote.reference.supplier') }} {{ component.supplier_price ?? '—' }} · {{ t(p + '.unitQuote.reference.catalog') }} {{ component.catalog_price ?? '—' }}</dd>
+                                </div></dl>
+                              </details>
                               <p v-if="entry.unit_quote.catalog_updated_at" class="text-gray-500">{{ t(p + '.unitQuote.updated') }} {{ formatDateTimeToMinute(entry.unit_quote.catalog_updated_at, locale) }}</p>
                               <details class="text-gray-500"><summary class="cursor-pointer">{{ t(p + '.unitQuote.version') }}</summary><code class="mt-1 block break-all">{{ entry.unit_quote.baseline_hash }}</code></details>
                             </template>

@@ -208,6 +208,28 @@ describe('administrator-only source declaration contract', () => {
   const unit = (): ProcurementSourceUnitQuote => ({ version: 1, status: 'estimated', currency: 'USD', unit: 'per_1m_tokens_base_context', baseline_hash: 'a'.repeat(64), catalog_updated_at: '2026-11-28T00:00:00Z', expires_at: '2026-11-28T00:10:00Z', effective_group_rate: 0.5,
     components: [{ code: 'input', status: 'estimated', amount: 1 }, { code: 'output', status: 'estimated', amount: 5 }, { code: 'cache_read', status: 'estimated', amount: 0 }, { code: 'cache_write', status: 'estimated', amount: 1.25 }],
     pending: ['supplier_baseline_unverified', 'supplier_components_unverified', 'other_components_unreviewed'] })
+  it.each(['matched', 'zero', 'missing', 'catalog', 'different', 'precision', 'invalid', 'not_declared', 'conflict', 'fake-matched', 'fake-aggregate', 'version', 'number', 'negative', 'exponent', 'duplicate', 'private', 'wrong-local', 'unknown-zero', 'expired'])('checks supplier references separately from estimates: %s', mode => {
+    const q = unit()
+    const comparison: NonNullable<ProcurementSourceUnitQuote['reference_comparison']> = { version: 1, state: 'matched', components: ['2', '10', '0', '2.5'].map((price, i) => ({ code: q.components[i]!.code, state: 'matched', supplier_price: price, catalog_price: price })) }
+    q.reference_comparison = comparison
+    if (mode === 'zero') { comparison.components[0]!.supplier_price = comparison.components[0]!.catalog_price = '0'; q.components[0]!.amount = 0 }
+    if (mode === 'missing') { Object.assign(comparison.components[3]!, { state: 'not_declared', supplier_price: null }); comparison.state = 'partial' }
+    if (mode === 'catalog') { Object.assign(comparison.components[3]!, { state: 'catalog_unavailable', catalog_price: null }); Object.assign(q.components[3]!, { status: 'not_declared', amount: null }); comparison.state = q.status = 'partial' }
+    if (mode === 'different' || mode === 'precision') { comparison.components[0]!.supplier_price = mode === 'precision' ? '2.000000000001' : '3'; comparison.components[0]!.state = 'different'; comparison.state = 'different' }
+    if (['invalid', 'not_declared', 'conflict'].includes(mode)) { comparison.state = mode as typeof comparison.state; comparison.components = [] }
+    if (mode === 'fake-matched') comparison.components[0]!.supplier_price = '3'
+    if (mode === 'fake-aggregate') comparison.state = 'partial'
+    if (mode === 'version') Object.assign(comparison, { version: 2 })
+    if (mode === 'number') Object.assign(comparison.components[0]!, { supplier_price: 2 })
+    if (mode === 'negative') comparison.components[0]!.supplier_price = '-1'
+    if (mode === 'exponent') comparison.components[0]!.supplier_price = '2e0'
+    if (mode === 'duplicate') comparison.components[0]!.code = 'output'
+    if (mode === 'private') Object.assign(comparison, { api_key: 'do-not-display' })
+    if (mode === 'wrong-local') comparison.components[0]!.supplier_price = comparison.components[0]!.catalog_price = '400'
+    if (mode === 'unknown-zero') { Object.assign(q.components[0]!, { status: 'not_declared', amount: null }); q.status = 'partial' }
+    if (mode === 'expired') { q.status = 'evidence_expired'; q.components = [] }
+    expect(validProcurementUnitQuote(q)).toBe(['matched', 'zero', 'missing', 'catalog', 'different', 'precision', 'invalid', 'not_declared', 'conflict'].includes(mode))
+  })
   it('accepts bounded component estimates and preserves a stated zero, never qualification', () => {
     const e = evidenceFixture(), q = unit()
     expect(validProcurementUnitQuote(q)).toBe(true)

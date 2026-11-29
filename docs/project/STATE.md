@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-source-quote-expiry | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=29d5fd91c.
-Verified12.1.24: Win/race1.326s; PG15.776s/13.681s; Linux0.045s; UI190/type/lint0/browser192+224.
-C1 traffic committed29d5fd91c; quote deadlines/clock fixed. Next: B2 contracts and C2 qualification.
+D7.4-B2.1 | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=7c4edb066.
+Verified12.1.25: Win/race1.346s; PG11.194s; Linux0.057s; UI187/type0/lint0; Edge200/hashes5 match.
+B2.1 source reference comparison done; next: B2 component-cost admission and C2 native qualification/ownership.
 28/20/8; local commit only, no CI/push/PR/deploy. Real-group/cache-domain/full qualification remain open.
 <!-- resume:end -->
 
@@ -46,7 +46,7 @@ C1 traffic committed29d5fd91c; quote deadlines/clock fixed. Next: B2 contracts a
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M13 | done | 重复GroupService.GetStats已删；引用0，race/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
-| D4 | in_progress | 倍率门/终检及分项测算、高峰/过期撤价已验；严格分项合同/准入待核 |
+| D4 | in_progress | 倍率门/终检、分项基准对照及期限已验；严格分项成本合同/准入待接 |
 | D5 | in_progress | 来源同Key/线路/模型的缓存、等待与真实尝试关联已验；实际组、缓存域与估计待证据 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -54,6 +54,7 @@ C1 traffic committed29d5fd91c; quote deadlines/clock fixed. Next: B2 contracts a
 | D7 | in_progress | 来源/报价/监测/工具时效与近期请求面板已验；完整资格/路由/接管待验 |
 | D7.4-A1 | done | 来源身份/登记闭环已验，见设计12.1.11 |
 | D7.4-A2 | in_progress | 组声明/报价回执/模型档读模型已验；业务选组及产品消费待验 |
+| D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
@@ -67,13 +68,7 @@ C1 traffic committed29d5fd91c; quote deadlines/clock fixed. Next: B2 contracts a
 | D9.5 | done | Gemini profile/终端入口配置；生产CLI两轮成功；不推广自动检测 |
 | D9.6 | done | Win/Linux HTTP1/2及race/vet/lint；副本/回退/生产UI、SSE双ID与唯一结算通过 |
 | R1 | done | 2.25.5-ransub.2/86a1db655上线，程序/镜像/UI/SSE145188唯一结算一致，开发线保留 |
-| R1.1 | done | PR7/2.25.3/.2发布、迁移回退/UI已验 |
-| R1.2 | done | PR8/2.25.4诊断/499迁移回退及.2生产已验 |
-| R1.3 | done | PR9/70abfd1c5混合复核、PG race/UI及.3生产已验 |
-| R1.4 | done | PR11/becb95d40/.5四阶段回退及生产UI/唯一结算已验 |
-| R1.5 | done | PR12/204fe3a93/.6副本回退/生产/UI/唯一结算已验，无迁移 |
-| R1.6 | done | PR13/.7发行/副本/在线更新/UI及SSE143809唯一结算已验 |
-| R1.7 | done | PR14/.1/337c92a62迁移/回退/更新/UI及SSE144699已验 |
+| R1.1–R1.7 | done | PR7–14的历史发行、迁移/回退、UI及唯一结算已验，版本证据保留于DECISIONS |
 
 ## 工作区与验证约定
 
@@ -83,7 +78,7 @@ C1 traffic committed29d5fd91c; quote deadlines/clock fixed. Next: B2 contracts a
 
 ## 下一项工作
 
-D7.4-B2/C2：沿原价格门核对模型/档位共同价目及分项合同，再接统一资格与原成员归属；C1近期请求关联已验。缓存域/混版/长流仍开放。
+沿原价格门完成模型/档位分项成本准入，再接C2统一资格与原成员归属；B2.1分项声明对照和C1请求关联已验。真实组/缓存域/混版/长流仍开放。
 
 ## 外部等待与清理
 

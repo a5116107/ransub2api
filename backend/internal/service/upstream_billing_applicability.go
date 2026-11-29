@@ -56,16 +56,17 @@ type upstreamBillingApplicability struct {
 }
 
 type upstreamBillingApplicabilityEntry struct {
-	Model                   string `json:"model"`
-	Protocol                string `json:"protocol"`
-	ServiceTier             string `json:"service_tier"`
-	ReasoningEffort         string `json:"reasoning_effort"`
-	ReasoningSummary        string `json:"reasoning_summary,omitempty"`
-	IncludeEncryptedContent bool   `json:"include_encrypted_content,omitempty"`
-	TextVerbosity           string `json:"text_verbosity,omitempty"`
-	Context                 string `json:"context"`
-	GroupRateApplies        *bool  `json:"group_rate_applies"`
-	Conclusion              string `json:"conclusion"`
+	Model                   string                         `json:"model"`
+	Protocol                string                         `json:"protocol"`
+	ServiceTier             string                         `json:"service_tier"`
+	ReasoningEffort         string                         `json:"reasoning_effort"`
+	ReasoningSummary        string                         `json:"reasoning_summary,omitempty"`
+	IncludeEncryptedContent bool                           `json:"include_encrypted_content,omitempty"`
+	TextVerbosity           string                         `json:"text_verbosity,omitempty"`
+	Context                 string                         `json:"context"`
+	GroupRateApplies        *bool                          `json:"group_rate_applies"`
+	Conclusion              string                         `json:"conclusion"`
+	PriceReference          *upstreamBillingPriceReference `json:"price_reference,omitempty"`
 }
 
 func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstreamBillingApplicability {
@@ -107,6 +108,9 @@ func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstr
 				(entry.Protocol != "responses_http" && entry.Protocol != "responses_ws_v2") {
 				return nil
 			}
+		}
+		if reference := rawEntry.Get("price_reference"); reference.Exists() {
+			entry.PriceReference = decodeUpstreamBillingPriceReference(reference)
 		}
 		declaration.Entries = append(declaration.Entries, entry)
 	}

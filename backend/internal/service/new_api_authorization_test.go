@@ -219,6 +219,7 @@ func TestNewAPIBillingApplicabilityExactSourceAndFinalSend(t *testing.T) {
 	s, repo, upstream, accounts := newAPIConfigFixture()
 	at := time.Now().UTC().Add(-time.Minute)
 	pricing := newAPIPricingApplicabilityFixture(t, at)
+	pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)["entries"].([]map[string]any)[0]["price_reference"] = json.RawMessage(priceReferenceFixture)
 	body, err := json.Marshal(pricing)
 	require.NoError(t, err)
 	upstream.bodies["GET /api/pricing"] = string(body)
@@ -236,6 +237,8 @@ func TestNewAPIBillingApplicabilityExactSourceAndFinalSend(t *testing.T) {
 	require.NotNil(t, declaration)
 	require.Equal(t, "new_api.pricing", declaration.Source)
 	require.Equal(t, "fixture-1", declaration.SourceVersion)
+	require.Equal(t, "2", declaration.Entries[0].PriceReference.Components["input"])
+	require.Equal(t, "0", declaration.Entries[0].PriceReference.Components["cache_read"])
 	require.Equal(t, "vip", snapshot.Data["group"])
 	for _, tc := range []struct {
 		payload, verdict string

@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import Inventory from '../ProcurementSourceInventory.vue'
-import { listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, readProcurementSourceMonitoring, sourceMonitoringCommand, type ProcurementSourceMapping, type ProcurementSourcePage, type UpstreamGroupCatalogView } from '@/api/admin/procurementSources'
+import { listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, readProcurementSourceMonitoring, sourceMonitoringCommand, validProcurementUnitQuote, type ProcurementSourceMapping, type ProcurementSourcePage, type UpstreamGroupCatalogView } from '@/api/admin/procurementSources'
 import { list as listGroups } from '@/api/admin/groups'
 import { list as listAccounts } from '@/api/admin/accounts'
 
@@ -77,6 +77,27 @@ async function draft(w: ReturnType<typeof mount>) {
 }
 
 describe('source registration in the existing operations page', () => {
+  it.each(['matched', 'partial', 'different', 'invalid', 'conflict', 'not_declared'] as const)('shows a clear supplier-reference conclusion without granting supply: %s', state => {
+    const next = pricedPage(), q = next.items[0]!.evidence!.models.entries[0]!.unit_quote!
+    const prices = ['2', '10', '0', '2.5']
+    q.status = 'estimated'
+    q.components.forEach((component, i) => Object.assign(component, { status: 'estimated', amount: Number(prices[i]) * 0.5 }))
+    q.reference_comparison = { version: 1, state, components: ['invalid', 'conflict', 'not_declared'].includes(state) ? [] : q.components.map((component, i) => ({
+      code: component.code,
+      state: state === 'different' && i === 0 ? 'different' : state === 'partial' && i === 3 ? 'not_declared' : 'matched',
+      supplier_price: state === 'different' && i === 0 ? '3' : state === 'partial' && i === 3 ? null : prices[i]!,
+      catalog_price: prices[i]!
+    })) }
+    expect(validProcurementUnitQuote(q)).toBe(true)
+    vi.mocked(listProcurementSources).mockResolvedValue(next)
+    return view().then(w => {
+      const check = w.get('[data-testid="source-price-reference"]')
+      expect(check.text()).toContain('upstreamOps.sources.unitQuote.reference.states.' + state)
+      expect(w.get('[data-testid="source-conclusion"]').text()).toContain('pending_verification')
+      if (q.reference_comparison!.components.length) expect(check.text()).toContain('0')
+      expect(readProcurementSourceMonitoring).not.toHaveBeenCalled()
+    })
+  })
   it.each(['quote', 'selection', 'models'])('withdraws expired %s without polling or extending history from browser time', async boundary => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     const next = pricedPage(), e = next.items[0]!.evidence!, deadline = new Date(Date.parse(next.observed_at) + 2000).toISOString()

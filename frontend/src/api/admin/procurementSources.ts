@@ -11,6 +11,10 @@ export interface ProcurementSourceUnitQuote {
   currency: 'USD'; unit: 'per_1m_tokens_base_context'; baseline_hash: string; catalog_updated_at: string | null; expires_at: string | null; effective_group_rate: number | null
   components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; status: 'estimated' | 'not_declared' | 'billing_policy_differs'; amount: number | null }>
   pending: Array<'supplier_baseline_unverified' | 'supplier_components_unverified' | 'other_components_unreviewed'>
+  reference_comparison?: {
+    version: 1; state: 'not_declared' | 'invalid' | 'conflict' | 'matched' | 'partial' | 'different'
+    components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; state: 'matched' | 'different' | 'not_declared' | 'catalog_unavailable'; supplier_price: string | null; catalog_price: string | null }>
+  }
 }
 
 export interface ProcurementSourceEvidence {
@@ -186,7 +190,33 @@ export function validProcurementUnitQuote(value: unknown): value is ProcurementS
   const codes = ['input', 'output', 'cache_read', 'cache_write']
   if (!value.components.every((v, index) => record(v) && v.code === codes[index] &&
     ['estimated', 'not_declared', 'billing_policy_differs'].includes(String(v.status)) && (v.status === 'estimated' ? number(v.amount) : v.amount === null))) return false
+  if (value.reference_comparison !== undefined && (!computed || !validPriceReferenceComparison(value.reference_comparison, value.components, Number(value.effective_group_rate)))) return false
   return !computed || (value.status === 'estimated' ? value.components.every(v => v.status === 'estimated') : value.components.some(v => v.status !== 'estimated'))
+}
+
+function validPriceReferenceComparison(value: unknown, components: Array<unknown>, rate: number): boolean {
+  if (!record(value) || value.version !== 1 || !['not_declared', 'invalid', 'conflict', 'matched', 'partial', 'different'].includes(String(value.state)) ||
+    Object.keys(value).some(key => !['version', 'state', 'components'].includes(key)) || !Array.isArray(value.components)) return false
+  if (['not_declared', 'invalid', 'conflict'].includes(String(value.state))) return value.components.length === 0
+  if (value.components.length !== 4) return false
+  const decimal = (v: unknown, supplier: boolean): v is string => typeof v === 'string' && (supplier ? /^(0|[1-9][0-9]{0,8})(\.[0-9]{1,12})?$/ : /^(0|[1-9][0-9]*)(\.[0-9]+)?$/).test(v) && v.length <= 350
+  const normalized = (v: string) => v.includes('.') ? v.replace(/0+$/, '').replace(/\.$/, '') : v
+  let state = 'matched'
+  for (let i = 0; i < value.components.length; i++) {
+    const c = value.components[i], local = components[i]
+    if (!record(c) || !record(local) || c.code !== local.code || Object.keys(c).some(k => !['code', 'state', 'supplier_price', 'catalog_price'].includes(k)) ||
+      c.supplier_price !== null && !decimal(c.supplier_price, true) || c.catalog_price !== null && (!decimal(c.catalog_price, false) || local.status !== 'estimated')) return false
+    if ((c.catalog_price !== null) !== (local.status === 'estimated')) return false
+    if (c.catalog_price !== null) {
+      const amount = Number(c.catalog_price) * rate
+      if (!Number.isFinite(amount) || typeof local.amount !== 'number' || Math.abs(amount - local.amount) > Math.max(Math.abs(amount), Math.abs(local.amount)) * 1e-9) return false
+    }
+    const expected = c.supplier_price === null ? 'not_declared' : c.catalog_price === null ? 'catalog_unavailable' : normalized(c.supplier_price as string) === normalized(c.catalog_price as string) ? 'matched' : 'different'
+    if (c.state !== expected) return false
+    if (expected === 'different') state = 'different'
+    else if (expected !== 'matched' && state === 'matched') state = 'partial'
+  }
+  return value.state === state
 }
 
 export function validProcurementSourceEvidence(value: unknown): value is ProcurementSourceEvidence {

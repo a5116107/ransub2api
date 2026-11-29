@@ -129,6 +129,46 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	require.False(t, receipt.Data.Dispatchable)
 	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
 	require.Equal(t, beforeRead, afterRead)
+	t.Run("supplier component references are exact current read only annotations", func(t *testing.T) {
+		entry := snapshot.Data["rate_applicability"].(map[string]any)["entries"].([]any)[0].(map[string]any)
+		for _, tc := range []struct{ state, raw string }{
+			{"matched", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4.000","output":"20","cache_read":"0","cache_write":"5"}}`},
+			{"different", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4.000000000001","output":"20","cache_read":"0","cache_write":"5"}}`},
+			{"partial", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4","output":"20"}}`},
+			{"invalid", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4","api_key":"do-not-disclose-price-extra"}}`},
+		} {
+			entry["price_reference"] = json.RawMessage(tc.raw)
+			raw, err := json.Marshal(snapshot)
+			require.NoError(t, err)
+			_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+			require.NoError(t, err)
+			require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+			result := run("GET", fmt.Sprintf("/maps/%d", item.ID), "")
+			require.Equal(t, 200, result.Code, result.Body.String())
+			var actual struct {
+				Data service.ProcurementSourceMapping `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(result.Body.Bytes(), &actual))
+			quote := actual.Data.Evidence.Models.Entries[0].UnitQuote
+			require.NotNil(t, quote.ReferenceComparison)
+			require.Equal(t, tc.state, quote.ReferenceComparison.State)
+			require.False(t, actual.Data.Dispatchable)
+			require.Equal(t, "estimated", quote.Status, "supplier annotations never rewrite native local estimates")
+			require.Contains(t, quote.Pending, "supplier_components_unverified")
+			if tc.state == "matched" {
+				require.Equal(t, "0", *quote.ReferenceComparison.Components[2].SupplierPrice)
+				require.Equal(t, "0", *quote.ReferenceComparison.Components[2].CatalogPrice)
+			}
+			require.NotContains(t, result.Body.String(), "do-not-disclose-price-extra")
+			require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+			require.Equal(t, beforeRead, afterRead)
+		}
+		delete(entry, "price_reference")
+		raw, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+	})
 	t.Run("peak quote expires before its saved declaration", func(t *testing.T) {
 		snapshot.Data["peak_rate_enabled"], snapshot.Data["peak_start"], snapshot.Data["peak_end"] = true, "08:00", "09:00"
 		snapshot.Data["timezone"], snapshot.Data["peak_rate_multiplier"] = "Asia/Kathmandu", 2.0

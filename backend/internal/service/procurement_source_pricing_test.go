@@ -9,6 +9,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func procurementSourcePricingFixture(t *testing.T, raw string) (*ChannelService, *ProcurementSourceMapping) {
@@ -41,6 +42,71 @@ func TestProcurementSourcePricingUsesExactCatalogAndNativeUnitCalculation(t *tes
 	require.InDelta(t, 1.25, *quote.Components[3].Amount, 1e-12)
 	require.Contains(t, quote.Pending, "supplier_components_unverified")
 	require.Equal(t, "scope_not_covered", row.Evidence.Models.Entries[1].UnitQuote.Status)
+}
+
+func TestProcurementSourcePricingComparesSupplierReferenceWithoutAdmission(t *testing.T) {
+	for _, mode := range []string{"matched", "different", "precise", "missing", "zero", "invalid", "none", "priority", "conflict", "expiry", "catalog"} {
+		t.Run(mode, func(t *testing.T) {
+			s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025,"input_cost_per_token_priority":0.000004,"output_cost_per_token_priority":0.00002,"cache_read_input_token_cost_priority":0,"cache_creation_input_token_cost_priority":0.000005}}`)
+			entry := &row.Evidence.Models.Entries[0]
+			entry.PriceReference = decodeUpstreamBillingPriceReference(gjson.Parse(priceReferenceFixture))
+			want := "matched"
+			switch mode {
+			case "different":
+				entry.PriceReference.Components["output"], want = "11", "different"
+			case "precise":
+				entry.PriceReference.Components["output"], want = "10.000000000001", "different"
+			case "missing":
+				delete(entry.PriceReference.Components, "cache_write")
+				want = "partial"
+			case "zero":
+				entry.PriceReference.Components["input"], want = "0", "different"
+			case "invalid":
+				entry.PriceReference, want = &upstreamBillingPriceReference{}, "invalid"
+			case "none":
+				entry.PriceReference, want = nil, "not_declared"
+			case "priority":
+				entry.ServiceTier, want = "priority", "different"
+			case "conflict":
+				entry.priceReferenceConflict, want = true, "conflict"
+			case "expiry":
+				entry.Context = "all"
+				row.Evidence.Selection.ExpiresAt = probeTimePtr(row.Evidence.AssessedAt)
+			case "catalog":
+				delete(s.pricingService.pricingData["gpt-fixture"].DeclaredTokenPrices, "cache_creation_input_token_cost")
+				want = "partial"
+			}
+			before := mustJSONForEvidence(t, entry.PriceReference)
+			s.AddProcurementSourcePricing(row, time.Now())
+			quote := entry.UnitQuote
+			require.NotNil(t, quote)
+			if mode == "expiry" {
+				require.Equal(t, "evidence_expired", quote.Status)
+				require.Nil(t, quote.ReferenceComparison)
+				return
+			}
+			require.NotNil(t, quote.ReferenceComparison)
+			require.Equal(t, want, quote.ReferenceComparison.State)
+			require.Equal(t, before, mustJSONForEvidence(t, entry.PriceReference))
+			require.Contains(t, quote.Pending, "supplier_baseline_unverified", "matching declarations are not independent verification")
+			require.False(t, row.Dispatchable)
+			if mode == "invalid" || mode == "none" || mode == "conflict" {
+				require.Empty(t, quote.ReferenceComparison.Components)
+				return
+			}
+			require.Len(t, quote.ReferenceComparison.Components, 4)
+			if mode == "matched" {
+				require.Equal(t, "0", *quote.ReferenceComparison.Components[2].SupplierPrice)
+				require.Equal(t, "0", *quote.ReferenceComparison.Components[2].CatalogPrice)
+			}
+			if mode == "missing" {
+				require.Nil(t, quote.ReferenceComparison.Components[3].SupplierPrice)
+			}
+			if mode == "catalog" {
+				require.Nil(t, quote.ReferenceComparison.Components[3].CatalogPrice)
+			}
+		})
+	}
 }
 
 func TestProcurementSourcePricingKeepsDatabaseClockAndReadElapsedBound(t *testing.T) {

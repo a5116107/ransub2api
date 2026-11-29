@@ -48,6 +48,12 @@ export default {
       states: { matching: 'Source and scope matched · see individual results below', mapping_changed: 'Registration changed; refresh the inventory. Old results are not reused', source_unavailable: 'Source paused, changed or expired; monitoring results are not linked', scope_unconfirmed: 'Model or request scope unconfirmed; other scopes are not borrowed', expired: 'Source evidence expired. Previous conclusions cleared; read again' }
     },
     unitQuote: {
+      reference: {
+        title: 'Price reference check', supplier: 'Supplier:', catalog: 'Local:',
+        scope: 'USD per million tokens before the group multiplier. Compares this scope’s supplier declaration with the local billing basis; not verification of charges, margin or model identity.',
+        states: { not_declared: 'Supplier component reference not declared', invalid: 'Invalid component declaration', conflict: 'Conflicting declarations for this scope', matched: 'Declared reference matches local billing', partial: 'Some components remain unconfirmed', different: 'Different price references found' },
+        components: { matched: 'Matches', different: 'Differs', not_declared: 'Not declared by supplier', catalog_unavailable: 'Local billing basis unconfirmed' }
+      },
       "title": "Component catalog estimate",
       "scope": "Current local catalog × group multiplier only, not a supplier invoice or verified cost. Supplier component baselines, cache discounts, long context and other charges remain unverified. This does not qualify a product.",
       "unit": "USD / million tokens · base context only",

@@ -5570,3 +5570,17 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - Edge原清册/原CSS/API客户端配隔离只读接口，中英×390/1440×浅深色8组合192项通过、5源码SHA-256一致，pageerrors/unexpected_requests/console_errors/配置写入0；每组合6次显式读，过期不自动轮询。浏览器首轮仅因summary选择器匹配到嵌套summary而失败，改为直接子summary后沿键盘控制验证通过，没有改DOM结论或mock被测组件。证据为`source-quote-expiry-browser.latest.json`及4张最小截图，使用既有外部证据目录/夹具路径，无新增实现副本。
 - 无schema变化，回退源码保留原报价/用量/历史；本地提交不CI/推送/PR/发行/部署。B2分项价格来源/共同计价合同与C2完整资格仍须完成，原28项20done/8partial不变。历史拒删产物维持STATE的owner/释放条件；新增测试进程/容器退出，编译缓存复用。
 - 最终消费者核对：本项更改共享`procurementSources.ts`后，12.1.23原浏览器证据有一个文件哈希失配；据此复用原来源监测夹具补跑224项、8组合全部通过并更新原latest证据，不借用旧哈希。两个页面192/224项证据共13个文件摘要全部匹配终稿，页面异常/未预期请求均0；编译临时go-build目录、4318监听与本项Linux容器均已退出/移除，Git保持唯一目录。
+
+
+## 2026-11-29：D7.4-B2.1 同范围供应商分项基准对照
+
+- 唯一工作树`feat/automated-upstream-supply`，基线`7c4edb066`。接续原12.1.25改动，不复制仓库或新增价格服务；本项只补原采购来源读模型的分项基准证据，不授予严格产品资格。原28项20done/8partial保持，真实现金采购价继续延期。
+- 原`rate_applicability`条目可选`price_reference`：独立版本1、USD、每百万Token且未乘组倍率，输入/输出/缓存读/缓存写使用非负十进制字符串。原解析器白名单清除未知字段，0与缺失分离；非法、重复、版本/单位错误保留异常标记。复用原scope、组、Key、时钟、期限、CAS与重放，不改变原标量适用性判定。
+- 原来源单位测算复用本地原生BillingService的具体模型/普通或Fast计价；仅在该项本地基准可用时精确比较十进制值。重复同scope的缺失/相异声明不任选有利者；到期、错模型、未覆盖或本地策略不一致撤下对照。管理员直接看到已对应/不同/部分待核/未声明/异常/冲突，展开查看两侧分项，普通和Fast不混用。价格相同仍保留供应商成本与模型身份未验证；不新增检测、出站、成员写入、调度器或下游字段。
+- 清理：删除单一调用的重复map相等函数，复用原标准库DeepEqual；旧符号`upstreamPriceReferenceEqual`全源码0引用。新UI单测原先绕过API校验且只给两项，把夹具改成完整四分项并先执行原API合同校验；界面35项再次通过。无新增TODO/FIXME/XXX、迁移或依赖。
+- Windows专项`go test -race -p 1 -parallel 2 -tags=unit ./internal/service -run '^Test(BillingPriceReference|NewAPIBillingApplicabilityExactSourceAndFinalSend|ProcurementSourceEvidence|ProcurementSourcePricing)' -count=1 -timeout=4m`终稿退出0，service1.346s。此前扩大原Billing/NewAPIBillingApplicability/ProcurementSource回归退出0、22.524s，保留其原发送/HTTP/WS/重放证据，不将后续仅测试夹具变化重复累计。
+- 真实PG初轮原管理HTTP27.535s通过。补New API持久化断言的首次组合命令29.039s失败：夹具直接持久化`4.000`、绕过正常解析器，却要求数据库原样读回成规范`4`，且依赖JSON字段顺序。修正为生产解析后的规范输入和字段JSONEq；正常解析器的`2.000`→`2`断言保留，不改生产解析/存储来迎合夹具。最终`go test -race -p 1 -parallel 2 -tags=integration ./internal/repository -run '^Test(NewAPIIntegrationApplicabilitySnapshotCASAndRotation|ProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery)$' -count=1 -timeout=6m`退出0、repository11.194s，保存/独立读回、失败保留重放下限、恢复、轮换失效、原权限/CAS/隐私/只读零写保持。
+- Linux首次容器默认`GOTOOLCHAIN=local`以1.26.6拒绝go.mod的1.27.4要求；指定已有缓存的go1.27.4后，同一只读源码/原共享缓存、禁外网、非race专项退出0，service0.057s。`sub2api-source-price-reference-check`使用`--rm`，不是Linux数据库或供应商验收。Windows三包unit/integration-tag go vet退出0；复用Go1.27.4构建的golangci-lint-v2.15.0，原增量fast三包及新增测试后两包均为`0 issues.`，源码gofmt和diff空白检查通过。
+- 前端三套Vitest共187项通过；修正单测夹具后原35项重新通过，不重复加到总数；终稿vue-tsc、七路径ESLint及改动单测ESLint退出0。原Browserslist数据陈旧提示保留，本轮不更换依赖。已存在Edge证据`source-price-reference-browser.latest.json`的5个源码SHA-256与终稿一致，复用200项/中英×390或1440×浅深色8组合；权限边界、精确差值、0/缺项/冲突、旧响应、坏合同/503撤旧、显式恢复、键盘、时钟偏差/到期及无溢出已验，异常/未预期请求/写入均0。原390px中文截图已目视核对；隔离只读浏览器接口不证明实际供应商或生产加载。
+- 本地文档141链接0缺失；STATE压缩历史发行行、保持原任务ID和外部等待，当前检查点/状态限制继续校验。仅本地提交，不CI/推送/PR/发行/部署；源码回退忽略可选注释/对照，保留原报价、usage和历史，不改数据库。历史拒删目录维持原owner和释放条件，不通过换工具或移动绕行，不声称释放其空间。
+- 下一依赖仍为原B2模型/档位分项成本准入与原C2统一资格/成员归属：必须沿原价格门逐项消费两侧有效价目和真实固定组适用合同；长上下文、缓存存活档和非文本计费缺项保持未核。真实业务选组/模型独立身份/缓存共享与软迁移净收益/完整混版及旧长流仍开放，本节不替代其父验收。

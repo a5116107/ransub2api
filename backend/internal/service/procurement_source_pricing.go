@@ -12,16 +12,30 @@ import (
 // A local catalog estimate is not a supplier component-price contract or cash
 // cost. It never participates in dispatch, margin checks or user billing.
 type ProcurementSourceUnitQuote struct {
-	Version            int                              `json:"version"`
-	Status             string                           `json:"status"`
-	Currency           string                           `json:"currency"`
-	Unit               string                           `json:"unit"`
-	BaselineHash       string                           `json:"baseline_hash"`
-	CatalogUpdatedAt   *time.Time                       `json:"catalog_updated_at"`
-	ExpiresAt          *time.Time                       `json:"expires_at"`
-	EffectiveGroupRate *float64                         `json:"effective_group_rate"`
-	Components         []ProcurementSourceUnitComponent `json:"components"`
-	Pending            []string                         `json:"pending"`
+	Version             int                                  `json:"version"`
+	Status              string                               `json:"status"`
+	Currency            string                               `json:"currency"`
+	Unit                string                               `json:"unit"`
+	BaselineHash        string                               `json:"baseline_hash"`
+	CatalogUpdatedAt    *time.Time                           `json:"catalog_updated_at"`
+	ExpiresAt           *time.Time                           `json:"expires_at"`
+	EffectiveGroupRate  *float64                             `json:"effective_group_rate"`
+	Components          []ProcurementSourceUnitComponent     `json:"components"`
+	Pending             []string                             `json:"pending"`
+	ReferenceComparison *ProcurementPriceReferenceComparison `json:"reference_comparison,omitempty"`
+}
+
+type ProcurementPriceReferenceComparison struct {
+	Version    int                                  `json:"version"`
+	State      string                               `json:"state"`
+	Components []ProcurementPriceReferenceComponent `json:"components"`
+}
+
+type ProcurementPriceReferenceComponent struct {
+	Code          string  `json:"code"`
+	State         string  `json:"state"`
+	SupplierPrice *string `json:"supplier_price"`
+	CatalogPrice  *string `json:"catalog_price"`
 }
 
 type ProcurementSourceUnitComponent struct {
@@ -126,6 +140,18 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 		quote.CatalogUpdatedAt = probeTimePtr(s.pricingService.lastUpdated)
 	}
 	quote.Status = "estimated"
+	comparison := &ProcurementPriceReferenceComparison{Version: 1, State: "not_declared", Components: []ProcurementPriceReferenceComponent{}}
+	quote.ReferenceComparison = comparison
+	reference := entry.PriceReference
+	switch {
+	case entry.priceReferenceConflict:
+		comparison.State = "conflict"
+	case reference == nil:
+	case reference.Version != 1:
+		comparison.State = "invalid"
+	default:
+		comparison.State = "matched"
+	}
 	fields := []struct {
 		code, key          string
 		ordinary, priority float64
@@ -158,6 +184,30 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 			quote.Status = "partial"
 		}
 		quote.Components = append(quote.Components, component)
+		if reference != nil && (comparison.State == "matched" || comparison.State == "partial" || comparison.State == "different") {
+			result := ProcurementPriceReferenceComponent{Code: field.code, State: "not_declared"}
+			supplier, declared := reference.Components[field.code]
+			catalog, equal := upstreamPriceReferenceMatchesDecimal(supplier, expected)
+			if component.Status == "estimated" {
+				result.CatalogPrice = &catalog
+			}
+			if declared {
+				result.SupplierPrice = &supplier
+				result.State = "catalog_unavailable"
+				if component.Status == "estimated" {
+					result.State = "different"
+					if equal {
+						result.State = "matched"
+					}
+				}
+			}
+			if result.State == "different" {
+				comparison.State = "different"
+			} else if result.State != "matched" && comparison.State == "matched" {
+				comparison.State = "partial"
+			}
+			comparison.Components = append(comparison.Components, result)
+		}
 	}
 	return quote
 }

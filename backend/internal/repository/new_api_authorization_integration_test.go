@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -113,7 +114,8 @@ func TestNewAPIIntegrationApplicabilitySnapshotCASAndRotation(t *testing.T) {
 			"resolved_rate_multiplier": 0.5, "observed_at": now.Format(time.RFC3339Nano), "rate_applicability": map[string]any{
 				"schema_version": 1, "source": "new_api.pricing", "source_version": "fixture-1", "observed_at": now, "expires_at": fresh,
 				"entries": []any{map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "priority",
-					"reasoning_effort": "unspecified", "context": "all", "group_rate_applies": false, "conclusion": "excluded"}},
+					"reasoning_effort": "unspecified", "context": "all", "group_rate_applies": false, "conclusion": "excluded",
+					"price_reference": map[string]any{"version": 1, "currency": "USD", "unit": "per_1m_tokens_before_group_rate", "components": map[string]string{"input": "4", "cache_read": "0"}}}},
 			}}}
 	require.NoError(t, r.WriteSnapshot(ctx, loaded, binding, snapshot))
 	updated, err := ar.GetByID(ctx, a.ID)
@@ -122,6 +124,7 @@ func TestNewAPIIntegrationApplicabilitySnapshotCASAndRotation(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(projection), `"source":"new_api.pricing"`)
 	require.Contains(t, string(projection), `"conclusion":"excluded"`)
+	require.JSONEq(t, `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"cache_read":"0","input":"4"}}`, gjson.GetBytes(projection, "0.snapshot.data.rate_applicability.entries.0.price_reference").Raw)
 	require.NotContains(t, string(projection), "fixture-encrypted")
 	require.NotContains(t, string(projection), "sk-first")
 	// The losing probe loaded before the stored observation cannot overwrite it.
@@ -135,6 +138,7 @@ func TestNewAPIIntegrationApplicabilitySnapshotCASAndRotation(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(projection), `"status":"failed"`)
 	require.Contains(t, string(projection), `"source":"new_api.pricing"`, "a failure retains the sanitized replay floor")
+	require.JSONEq(t, `{"cache_read":"0","input":"4"}`, gjson.GetBytes(projection, "0.snapshot.data.rate_applicability.entries.0.price_reference.components").Raw, "failed probes retain the normalized component replay floor")
 	require.NoError(t, r.WriteSnapshot(ctx, updated, binding, snapshot))
 	updated, err = ar.GetByID(ctx, a.ID)
 	require.NoError(t, err)

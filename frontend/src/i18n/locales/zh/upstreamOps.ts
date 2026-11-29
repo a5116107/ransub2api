@@ -48,6 +48,12 @@ export default {
       states: { matching: '来源与范围已对应 · 查看下方单项结果', mapping_changed: '登记已变化，请刷新清册；旧结论不沿用', source_unavailable: '来源暂停、已变化或证据失效，暂不关联监测结果', scope_unconfirmed: '当前模型与请求档位尚未对应，不借用其他范围结果', expired: '来源证据已到期，旧结论已撤下，请重新读取' }
     },
     unitQuote: {
+      reference: {
+        title: '计价基准对照', supplier: '供应商：', catalog: '本地：',
+        scope: '美元／百万 Token，未乘组倍率。仅核对本范围的供应商声明与本地计费基准；不代表已核实扣费、利润或模型真实性。',
+        states: { not_declared: '供应商未声明分项基准', invalid: '分项声明格式异常', conflict: '同范围声明相互冲突', matched: '声明与本地基准已对应', partial: '部分分项待核对', different: '存在不同的计价基准' },
+        components: { matched: '已对应', different: '不同', not_declared: '供应商未声明', catalog_unavailable: '本地计费基准待确认' }
+      },
       "title": "分项目录价测算",
       "scope": "仅按当前本地价目与组倍率测算，不是供应商账单或已核成本。供应商分项基准、缓存折扣、长上下文及其他费用仍待核对，不据此放行产品。",
       "unit": "美元 / 百万 Token · 仅基础上下文档",
