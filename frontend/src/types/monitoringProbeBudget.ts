@@ -47,6 +47,17 @@ export interface MonitoringProbeBudgetSummary {
 
 export interface MonitoringProbeCoverage {
   plan_change?: {
+    evidence_cadence?: {
+      version: number
+      basis: string
+      cron_expression: string
+      status: string
+      window_start: string
+      window_end: string
+      valid_for_seconds: number
+      max_gap_seconds: number | null
+      next_run_at: string | null
+    }
     version: number
     plan_id: number
     account_id: number

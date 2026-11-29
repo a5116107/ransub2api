@@ -200,6 +200,7 @@ func compileMonitoringProbeCoverage(ctx context.Context, tx sqlQueryer, settings
 	}
 	result := compile(proposed, plansComplete && len(proposed) <= monitoringCoverageInventoryLimit)
 	result.PlanChange = &service.MonitoringProbePlanChange{Version: 1, PlanID: draft.PlanID, AccountID: draft.AccountID, Enabled: draft.Enabled,
+		EvidenceCadence:              service.AssessMonitoringProbeEvidenceCadence(plan, now),
 		CurrentMinimumRequestsPerDay: baseline.MinimumTotalRequestsPerDay, ProposedMinimumRequestsPerDay: result.MinimumTotalRequestsPerDay,
 		DeltaMinimumRequestsPerDay: result.MinimumTotalRequestsPerDay - baseline.MinimumTotalRequestsPerDay}
 	return result, nil

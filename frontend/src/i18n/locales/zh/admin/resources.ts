@@ -10,6 +10,10 @@ export default {
         insufficient: '变更后已知需求超限，请降低频率或调整共享预算', notEnforced: '共享预算限制未启用，仅展示需求下界',
         disabledPlan: '本计划停用后不计入后续定时需求。即使其他已保存需求超限，仍可停用原计划修复配置。',
         snapshot: '预算修订 {revision} · 读取于 {time} · UTC 窗口 {start} — {end}',
+        cadence: { gap: '检查周期长于有效期', no_headroom: '没有等待余量：周期已用满有效期', within_window: '名义周期在时限内，实际覆盖仍需观察', not_declared: '仅历史：尚未声明证据有效期', disabled: '计划已停用，不安排后续检测', unknown: '周期与时效未核对，不作为持续覆盖依据' },
+        cadenceValues: '最短证据有效期 {lifetime} 秒 · 最长名义间隔 {gap} 秒',
+        cadenceNext: '下一名义开始：',
+        cadenceBoundary: '仅比较未来24小时及下一次计划起点；稀疏计划比较接下来两次。不计排队、执行、失败或补样，不自动加测或续期。',
         conflict: '预算已变化；保留草稿，请重新预演获取最新配置。', forbidden: '当前权限未开放共享预算预演，计划草稿已保留。',
         invalid: '请检查模型、周期及检测配置；编辑时必须属于当前账号。', failed: '预算预演未完成，未显示旧结论。请重试；旧版本可能尚未支持计划草稿。'
       },

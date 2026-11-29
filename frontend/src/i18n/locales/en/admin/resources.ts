@@ -1,6 +1,10 @@
 export default {
     scheduledTests: {
       planBudget: {
+        cadence: { gap: 'Check interval exceeds evidence lifetime', no_headroom: 'No waiting headroom: interval uses the full lifetime', within_window: 'Nominal cadence fits; actual coverage still needs observation', not_declared: 'History only: evidence lifetime not declared', disabled: 'Plan disabled; no further checks scheduled', unknown: 'Cadence and lifetime not assessed; not continuous coverage evidence' },
+        cadenceValues: 'Shortest evidence lifetime {lifetime} s · longest nominal gap {gap} s',
+        cadenceNext: 'Next nominal start:',
+        cadenceBoundary: 'Next 24 hours plus the following start; sparse plans use their next two. Queueing, execution, failures and extra samples are excluded. No added checks or renewed evidence.',
         title: 'Check monitoring budget before changing', preview: 'Preview budget', loading: 'Previewing…',
         singleAccountOnly: 'Budget preview covers single-account rules; select one account. Bulk rules, group templates and automatic product recipes are not included.',
         completeDraft: 'Complete the required rule fields to preview this account’s monitoring budget.',

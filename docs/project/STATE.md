@@ -3,10 +3,10 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-C1-tool-lifetime | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=f8c3288c1.
-Verified: optional frozen tool lifetime; Win race3/PG140.340s/UI406/browser216+10hash/vet+lint0.
-28 total/20 done/8 partial. Local commit only; no CI/push/PR/release/deploy.
-Next: C1/B2/C2 qualification contracts, cache-domain and mixed-version acceptance; see open rows.
+D8-cadence | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=8ebec66bf.
+Verified12.1.22: Win race3/PG14.990s/Linux0.031s/UI69/browser232+5hash/vet+lint0.
+28/20/8. Next: C1 retained physical scope/cache/waits linkage to source models (D5.3).
+Local commit only; no CI/push/PR/release/deploy.
 <!-- resume:end -->
 
 ## 目标与入口
@@ -14,7 +14,7 @@ Next: C1/B2/C2 qualification contracts, cache-domain and mixed-version acceptanc
 更新日期：2026-11-29。倍率范围内多供应商自动调度，保护质量、完整响应体验与会话缓存，便于同步原仓库。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
-- 原28项：20done/8partial，不重复累计子项。本轮工具时效本地已验；仅本地提交，现金价延期。
+- 原28项：20done/8partial，不重复累计子项。工具时效及周期预演本地已验；仅本地提交，现金价延期。
 
 ## 任务进度
 
@@ -59,7 +59,7 @@ Next: C1/B2/C2 qualification contracts, cache-domain and mixed-version acceptanc
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
 | D8.4 | done | .4/.5 CLI双向WS/HTTP容量、续接/拒绝/唯一结算和回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
-| D8 | in_progress | 当前.1/.2管理/HTTP/WS双版容量/取消已验；旧版/区域/后台全混版待验 |
+| D8 | in_progress | 双版容量/取消及周期时效预演已验；完整预算/旧版/区域/后台混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |
 | D9.3 | done | 生产TCP reset/唯一终态/中英UI/SSE通过；不等于所有旧会话恢复 |
@@ -83,7 +83,7 @@ Next: C1/B2/C2 qualification contracts, cache-domain and mixed-version acceptanc
 
 ## 下一项工作
 
-D7.4同一PR：12.1.21工具时效本地已验，默认仅历史；B2/C2完整资格待固定组业务回执及模型/档位合同，缓存域/混版/长流待验。
+D7.4-C1/E1：核对D5.3已留存的physical_upstream发送范围/缓存/等待与当前来源模型的关联，复用原聚合，不另建统计器；B2/C2合同、缓存域/混版/长流待验。
 
 ## 外部等待与清理
 

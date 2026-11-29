@@ -26,13 +26,106 @@ type MonitoringProbePlanDraft struct {
 }
 
 type MonitoringProbePlanChange struct {
-	Version                       int   `json:"version"`
-	PlanID                        int64 `json:"plan_id"`
-	AccountID                     int64 `json:"account_id"`
-	Enabled                       bool  `json:"enabled"`
-	CurrentMinimumRequestsPerDay  int64 `json:"current_minimum_requests_per_day"`
-	DeltaMinimumRequestsPerDay    int64 `json:"delta_minimum_requests_per_day"`
-	ProposedMinimumRequestsPerDay int64 `json:"proposed_minimum_requests_per_day"`
+	EvidenceCadence               *MonitoringProbeEvidenceCadence `json:"evidence_cadence,omitempty"`
+	Version                       int                             `json:"version"`
+	PlanID                        int64                           `json:"plan_id"`
+	AccountID                     int64                           `json:"account_id"`
+	Enabled                       bool                            `json:"enabled"`
+	CurrentMinimumRequestsPerDay  int64                           `json:"current_minimum_requests_per_day"`
+	DeltaMinimumRequestsPerDay    int64                           `json:"delta_minimum_requests_per_day"`
+	ProposedMinimumRequestsPerDay int64                           `json:"proposed_minimum_requests_per_day"`
+}
+
+// This compares nominal starts only. Queueing, execution, failures and extra
+// samples remain unestimated; affordable calls are not continuous evidence.
+type MonitoringProbeEvidenceCadence struct {
+	Version         int        `json:"version"`
+	Basis           string     `json:"basis"`
+	CronExpression  string     `json:"cron_expression"`
+	Status          string     `json:"status"`
+	WindowStart     time.Time  `json:"window_start"`
+	WindowEnd       time.Time  `json:"window_end"`
+	ValidForSeconds int        `json:"valid_for_seconds"`
+	MaxGapSeconds   *int64     `json:"max_gap_seconds"`
+	NextRunAt       *time.Time `json:"next_run_at"`
+}
+
+func AssessMonitoringProbeEvidenceCadence(plan *ScheduledTestPlan, at time.Time) *MonitoringProbeEvidenceCadence {
+	out := &MonitoringProbeEvidenceCadence{Version: 1, Basis: "scheduled_starts", Status: "unknown",
+		WindowStart: at.UTC(), WindowEnd: at.UTC().Add(24 * time.Hour)}
+	if plan == nil || at.IsZero() {
+		return out
+	}
+	out.CronExpression = plan.CronExpression
+	if cfg := plan.PelicanConfig; cfg != nil {
+		lifetimes := []int{cfg.ToolCallEvidenceValidForSeconds}
+		if cfg.Quality != nil {
+			lifetimes = append(lifetimes, cfg.Quality.EvidenceValidForSeconds)
+		}
+		for _, seconds := range lifetimes {
+			if seconds == 0 {
+				continue
+			}
+			if !validMeasurementEvidenceLifetime(seconds) {
+				return out
+			}
+			if out.ValidForSeconds == 0 || seconds < out.ValidForSeconds {
+				out.ValidForSeconds = seconds
+			}
+		}
+		if cfg.Availability != nil {
+			seconds := cfg.Availability.ValidForSeconds
+			if seconds < 30 || seconds > 86400 {
+				return out
+			}
+			if out.ValidForSeconds == 0 || seconds < out.ValidForSeconds {
+				out.ValidForSeconds = seconds
+			}
+		}
+	}
+	if !plan.Enabled {
+		out.Status = "disabled"
+		return out
+	}
+	if out.ValidForSeconds == 0 {
+		out.Status = "not_declared"
+		return out
+	}
+	schedule, err := scheduledTestCronParser.Parse(plan.CronExpression)
+	if err != nil {
+		return out
+	}
+	// Match the original daily coverage calendar; explicit CRON_TZ overrides
+	// it in the native parser. Include the following start across the boundary,
+	// even for a sparse expression with no start inside the next 24 hours.
+	next := schedule.Next(at.In(time.Local))
+	if next.IsZero() {
+		return out
+	}
+	first, maximum := next.UTC(), int64(0)
+	for steps := 0; steps < 1442; steps++ {
+		after := schedule.Next(next)
+		if !after.After(next) {
+			return out
+		}
+		if gap := int64(after.Sub(next) / time.Second); gap > maximum {
+			maximum = gap
+		}
+		if !after.Before(out.WindowEnd) {
+			out.NextRunAt, out.MaxGapSeconds = &first, &maximum
+			switch {
+			case maximum > int64(out.ValidForSeconds):
+				out.Status = "gap"
+			case maximum == int64(out.ValidForSeconds):
+				out.Status = "no_headroom"
+			default:
+				out.Status = "within_window"
+			}
+			return out
+		}
+		next = after
+	}
+	return out
 }
 
 // Validate new input strictly without changing the legacy settings-only JSON

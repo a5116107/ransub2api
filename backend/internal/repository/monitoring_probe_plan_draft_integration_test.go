@@ -103,7 +103,69 @@ func TestMonitoringProbePlanDraftHTTPPostgres(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
 		return &out.Data
 	}
+	// The same read-only preview must distinguish affordable calls from a
+	// shorter evidence lifetime, without scheduling or saving extra probes.
+	var originalAccount string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, account).Scan(&originalAccount))
+	draft["cron_expression"] = "*/30 * * * *"
+	tool := &service.PelicanTestConfig{QuestionKind: "tool_call", ReasoningEffort: "low", ParallelCount: 1, ToolCallTokenBudget: 1024}
+	draft["pelican_config"] = tool
+	for _, tc := range []struct {
+		ttl    int
+		status string
+	}{{60, "gap"}, {1800, "no_headroom"}, {1801, "within_window"}, {0, "not_declared"}} {
+		tool.ToolCallEvidenceValidForSeconds = tc.ttl
+		v := read()
+		require.True(t, v.CanSave, "cadence advice must not change existing budget admission")
+		require.EqualValues(t, 96, v.MinimumTotalRequestsPerDay, "two physical calls per tool sample remain counted")
+		c := v.PlanChange.EvidenceCadence
+		require.NotNil(t, c)
+		require.Equal(t, tc.status, c.Status)
+		require.Equal(t, tc.ttl, c.ValidForSeconds)
+		require.Equal(t, v.ObservedAt, c.WindowStart)
+		require.Equal(t, v.ObservedAt.Add(24*time.Hour), c.WindowEnd)
+		if tc.ttl != 0 {
+			require.EqualValues(t, 1800, *c.MaxGapSeconds)
+			require.Equal(t, "*/30 * * * *", c.CronExpression)
+			require.True(t, c.NextRunAt.After(v.ObservedAt))
+		}
+	}
+	draft["pelican_config"] = &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "Answer one", ReasoningEffort: "low", ParallelCount: 1,
+		Quality:      &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "1", EvidenceValidForSeconds: 600},
+		Availability: &service.AvailabilityPolicy{ValidForSeconds: 30}}
+	v := read()
+	require.Equal(t, "gap", v.PlanChange.EvidenceCadence.Status)
+	require.Equal(t, 30, v.PlanChange.EvidenceCadence.ValidForSeconds)
+	require.EqualValues(t, 48, v.MinimumTotalRequestsPerDay)
+	draft["enabled"] = false
+	v = read()
+	require.Equal(t, "disabled", v.PlanChange.EvidenceCadence.Status)
+	require.Nil(t, v.PlanChange.EvidenceCadence.NextRunAt)
+	require.Nil(t, v.PlanChange.EvidenceCadence.MaxGapSeconds)
+	require.Zero(t, v.MinimumTotalRequestsPerDay)
+	var unchangedAccount string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, account).Scan(&unchangedAccount))
+	require.Equal(t, originalAccount, unchangedAccount)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM scheduled_test_plans`).Scan(&plans))
+	require.Zero(t, plans)
 	native := service.NewScheduledTestService(repository.NewScheduledTestPlanRepository(db), nil)
+	stored, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "*/30 * * * *", MaxResults: 50,
+		PelicanConfig: &service.PelicanTestConfig{QuestionKind: "tool_call", ReasoningEffort: "low", ParallelCount: 1, ToolCallEvidenceValidForSeconds: 1801}})
+	require.NoError(t, err)
+	independent := service.NewScheduledTestService(repository.NewScheduledTestPlanRepository(db), nil)
+	stored, err = independent.GetPlan(ctx, stored.ID)
+	require.NoError(t, err)
+	require.False(t, stored.Enabled)
+	require.Equal(t, 1801, stored.PelicanConfig.ToolCallEvidenceValidForSeconds)
+	draft["plan_id"], draft["pelican_config"] = stored.ID, stored.PelicanConfig
+	v = read()
+	require.Equal(t, "disabled", v.PlanChange.EvidenceCadence.Status)
+	draft["enabled"] = true
+	v = read()
+	require.Equal(t, "within_window", v.PlanChange.EvidenceCadence.Status, "editing a saved plan uses its independently read lifetime")
+	require.NoError(t, native.DeletePlan(ctx, stored.ID))
+	delete(draft, "pelican_config")
+	draft["plan_id"], draft["enabled"], draft["cron_expression"] = 0, true, "0 * * * *"
 	saved, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "0 * * * *", Enabled: true, MaxResults: 50})
 	require.NoError(t, err)
 	draft["plan_id"] = saved.ID

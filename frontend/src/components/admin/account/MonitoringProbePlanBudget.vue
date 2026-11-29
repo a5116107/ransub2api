@@ -11,6 +11,12 @@
       <dl class="grid min-w-0 grid-cols-2 gap-3 text-sm sm:grid-cols-4">
         <div v-for="[key, value] in metrics" :key="key" class="min-w-0"><dt class="text-xs text-gray-500">{{ t(`${p}.${key}`) }}</dt><dd class="break-all font-semibold tabular-nums" :data-testid="`plan-budget-${key}`">{{ key === 'delta' && Number(value) > 0 ? '+' : '' }}{{ value }}</dd></div>
       </dl>
+      <div class="space-y-1 border-t border-gray-200 pt-2 text-xs dark:border-dark-600" role="status" data-testid="plan-budget-cadence">
+        <p class="font-medium" :class="['gap', 'no_headroom', 'unknown'].includes(cadenceStatus) ? 'text-amber-800 dark:text-amber-300' : 'text-gray-700 dark:text-gray-200'">{{ t(`${p}.cadence.${cadenceStatus}`) }}</p>
+        <p v-if="cadence?.max_gap_seconds != null" class="break-words">{{ t(`${p}.cadenceValues`, { lifetime: cadence.valid_for_seconds, gap: cadence.max_gap_seconds }) }}</p>
+        <p v-if="cadence?.next_run_at" class="break-words">{{ t(`${p}.cadenceNext`) }} {{ formatDateTimeToMinute(cadence.next_run_at, locale) }}</p>
+        <p class="leading-5 text-gray-500 dark:text-gray-400">{{ t(`${p}.cadenceBoundary`) }}</p>
+      </div>
       <p class="break-words text-xs text-gray-500">{{ t(`${p}.snapshot`, { revision: result.budget_revision, time: result.observed_at, start: result.schedule_window_start, end: result.schedule_window_end }) }}</p>
       <p v-if="!draft.enabled" class="text-xs">{{ t(`${p}.disabledPlan`) }}</p>
       <ul v-if="result.blocking_reasons.length || result.warnings.length" class="space-y-1 text-xs text-amber-800 dark:text-amber-300"><li v-for="reason in reasons" :key="reason">{{ t(`admin.settings.upstreamBillingProbe.budget.capacityReason.${knownReasons.has(reason) ? reason : 'unknown'}`) }}</li></ul>
@@ -23,9 +29,10 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getMonitoringProbeBudget, previewMonitoringProbeCoverage } from '@/api/admin/accounts'
 import type { MonitoringProbeCoverage, MonitoringProbePlanDraft } from '@/types/monitoringProbeBudget'
+import { formatDateTimeToMinute } from '@/utils/format'
 
 const props = defineProps<{ draft: MonitoringProbePlanDraft; disabled?: boolean }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const p = 'admin.scheduledTests.planBudget'
 const result = ref<MonitoringProbeCoverage | null>(null), busy = ref(false)
 const error = ref('')
@@ -38,6 +45,22 @@ const metrics = computed(() => [
   ['proposed', result.value?.plan_change?.proposed_minimum_requests_per_day], ['capacity', result.value?.regular_day_capacity]
 ] as const)
 const reasons = computed(() => [...new Set([...(result.value?.blocking_reasons ?? []), ...(result.value?.warnings ?? [])])])
+const cadence = computed(() => {
+  const v = result.value?.plan_change?.evidence_cadence, cfg = props.draft.pelican_config
+  if (!v || v.version !== 1 || v.basis !== 'scheduled_starts' || v.cron_expression !== props.draft.cron_expression ||
+    v.window_start !== result.value?.observed_at || !Number.isFinite(Date.parse(v.window_start)) || Date.parse(v.window_end) - Date.parse(v.window_start) !== 86400000) return null
+  const seconds = [cfg?.tool_call_evidence_valid_for_seconds ?? 0, cfg?.quality?.evidence_valid_for_seconds ?? 0, cfg?.availability?.valid_for_seconds ?? 0]
+  if (seconds.some(s => !Number.isSafeInteger(s) || s < 0)) return null
+  const declared = seconds.filter(s => s > 0), shortest = declared.length ? Math.min(...declared) : 0
+  if (v.valid_for_seconds !== shortest) return null
+  if (v.status === 'disabled' || v.status === 'not_declared' || v.status === 'unknown') {
+    if (v.max_gap_seconds !== null || v.next_run_at !== null || (v.status === 'disabled') !== !props.draft.enabled || v.status === 'not_declared' && shortest !== 0) return null
+    return v
+  }
+  if (!props.draft.enabled || shortest === 0 || !Number.isSafeInteger(v.max_gap_seconds) || v.max_gap_seconds! < 1 || typeof v.next_run_at !== 'string' || !Number.isFinite(Date.parse(v.next_run_at)) || Date.parse(v.next_run_at) <= Date.parse(v.window_start)) return null
+  return v.status === (v.max_gap_seconds! > shortest ? 'gap' : v.max_gap_seconds === shortest ? 'no_headroom' : 'within_window') ? v : null
+})
+const cadenceStatus = computed(() => cadence.value?.status ?? 'unknown')
 const knownReasons = new Set(['runner_capacity', 'minute_capacity', 'day_capacity', 'site_capacity', 'key_capacity', 'billing_scope_unresolved', 'periodic_site_capacity', 'periodic_site_unresolved', 'periodic_key_capacity', 'periodic_key_unresolved', 'runner_no_headroom', 'invalid_interval', 'scheduled_unresolved', 'scheduled_inventory_truncated', 'candy_unresolved', 'candy_inventory_truncated', 'active_unresolved', 'active_inventory_truncated', 'active_quota_unestimated'])
 
 function invalidate() {

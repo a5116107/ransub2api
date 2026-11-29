@@ -21,6 +21,56 @@ function panel(locale = 'zh') {
 beforeEach(() => { vi.mocked(getMonitoringProbeBudget).mockResolvedValue({ settings } as any); vi.mocked(previewMonitoringProbeCoverage).mockResolvedValue(coverage() as any) })
 afterEach(() => vi.resetAllMocks())
 describe('native account plan budget preview', () => {
+  it.each(['gap', 'no_headroom', 'within_window', 'old-server', 'bad-version', 'bad-lifetime', 'bad-status', 'bad-window', 'bad-next', 'bad-cron', 'bad-basis', 'zero-gap', 'null'])('separates evidence cadence from affordable calls: %s', async mode => {
+    const data = coverage(), start = data.observed_at
+    const cadence = { version: 1, basis: 'scheduled_starts', cron_expression: draft.cron_expression, status: 'gap', window_start: start, window_end: '2026-11-21T12:00:00Z', valid_for_seconds: 60, max_gap_seconds: 3600, next_run_at: '2026-11-20T13:00:00Z' }
+    if (mode === 'no_headroom') cadence.valid_for_seconds = 3600
+    if (mode === 'within_window') cadence.valid_for_seconds = 3601
+    if (['no_headroom', 'within_window'].includes(mode)) cadence.status = mode
+    const input = { ...draft, pelican_config: { question_kind: 'tool_call', parallel_count: 1, tool_call_evidence_valid_for_seconds: cadence.valid_for_seconds } }
+    if (mode === 'bad-version') cadence.version = 2
+    if (mode === 'bad-lifetime') cadence.valid_for_seconds = 120
+    if (mode === 'bad-status') cadence.status = 'within_window'
+    if (mode === 'bad-window') cadence.window_end = start
+    if (mode === 'bad-next') cadence.next_run_at = '2026-11-20T11:00:00Z'
+    if (mode === 'bad-cron') cadence.cron_expression = '* * * * *'
+    if (mode === 'bad-basis') cadence.basis = 'completed_samples'
+    if (mode === 'zero-gap') cadence.max_gap_seconds = 0
+    if (mode !== 'old-server') Object.assign(data.plan_change, { evidence_cadence: mode === 'null' ? null : cadence })
+    vi.mocked(previewMonitoringProbeCoverage).mockResolvedValueOnce(data as any)
+    const w = panel(); await w.setProps({ draft: input }); await w.get('button').trigger('click'); await flushPromises()
+    const text = w.get('[data-testid="plan-budget-cadence"]').text()
+    const expected = { gap: '检查周期长于有效期', no_headroom: '没有等待余量', within_window: '名义周期在时限内' }
+    expect(text).toContain(expected[mode as keyof typeof expected] ?? '周期与时效未核对')
+    expect(w.get('[data-testid="plan-budget-capacity"]').text()).toBe('100')
+    expect(w.emitted()).not.toHaveProperty('update:draft')
+    w.unmount()
+  })
+  it.each(['not_declared', 'disabled'])('separates %s from a freshness guarantee', async status => {
+    const data = coverage(), input = { ...draft, enabled: status !== 'disabled' }
+    Object.assign(data.plan_change, { enabled: input.enabled, evidence_cadence: { version: 1, basis: 'scheduled_starts', cron_expression: draft.cron_expression,
+      status, window_start: data.observed_at, window_end: '2026-11-21T12:00:00Z', valid_for_seconds: 0, max_gap_seconds: null, next_run_at: null } })
+    vi.mocked(previewMonitoringProbeCoverage).mockResolvedValueOnce(data as any)
+    const w = panel('en'); await w.setProps({ draft: input }); await w.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="plan-budget-cadence"]').text()).toContain(status === 'disabled' ? 'Plan disabled' : 'History only')
+    expect(w.get('[data-testid="plan-budget-cadence"]').text()).not.toContain('Next nominal start')
+    w.unmount()
+  })
+  it('checks the shortest quality and availability lifetime, not a longer individual policy', async () => {
+    const data = coverage()
+    const cadence = { version: 1, basis: 'scheduled_starts', cron_expression: draft.cron_expression, status: 'gap',
+      window_start: data.observed_at, window_end: '2026-11-21T12:00:00Z', valid_for_seconds: 30, max_gap_seconds: 3600, next_run_at: '2026-11-20T13:00:00Z' }
+    Object.assign(data.plan_change, { evidence_cadence: cadence })
+    vi.mocked(previewMonitoringProbeCoverage).mockResolvedValue(data as any)
+    const w = panel()
+    await w.setProps({ draft: { ...draft, pelican_config: { question_kind: 'candy', quality: { evidence_valid_for_seconds: 600 }, availability: { valid_for_seconds: 30 } } } as any })
+    await w.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="plan-budget-cadence"]').text()).toContain('最短证据有效期 30 秒')
+    cadence.valid_for_seconds = 600
+    await w.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="plan-budget-cadence"]').text()).toContain('周期与时效未核对')
+    w.unmount()
+  })
   it.each(['zh', 'en'])('shows independent current/delta/proposed/capacity and a bounded conclusion in %s', async locale => {
     const w = panel(locale)
     expect(getMonitoringProbeBudget).not.toHaveBeenCalled()
