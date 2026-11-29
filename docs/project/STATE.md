@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-C1-source-traffic | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=4435fd724.
-Verified12.1.23: PG/race37.443s+HTTP15.965s; Linux0.050s; UI150/type/lint0; browser224/8hash matched.
-Native metadata/CTE reused; v3 fixture repaired. Next: B2 price-contract and C2 qualification dependencies.
+source-quote-expiry | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=29d5fd91c.
+Verified12.1.24: Win/race1.326s; PG15.776s/13.681s; Linux0.045s; UI190/type/lint0/browser192+224.
+C1 traffic committed29d5fd91c; quote deadlines/clock fixed. Next: B2 contracts and C2 qualification.
 28/20/8; local commit only, no CI/push/PR/deploy. Real-group/cache-domain/full qualification remain open.
 <!-- resume:end -->
 
@@ -46,7 +46,7 @@ Native metadata/CTE reused; v3 fixture repaired. Next: B2 price-contract and C2 
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M13 | done | 重复GroupService.GetStats已删；引用0，race/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
-| D4 | in_progress | 原倍率门/终检及分项目录价测算已验；严格分项合同/准入待核 |
+| D4 | in_progress | 倍率门/终检及分项测算、高峰/过期撤价已验；严格分项合同/准入待核 |
 | D5 | in_progress | 来源同Key/线路/模型的缓存、等待与真实尝试关联已验；实际组、缓存域与估计待证据 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |

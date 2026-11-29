@@ -5558,3 +5558,15 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 前端本轮`pnpm exec vitest run`实际发现并执行2套150项，退出0；其后`pnpm exec vue-tsc --noEmit`、8个改动路径ESLint均退出0。命令还列了3个不存在的指标spec路径，Vitest未将其作为测试，故只记150项，不宣称5套通过。既有浏览器`source-traffic-browser.latest.json`的中英×390/1440×浅深色8组合224项、8个源码SHA-256与当前终稿一致，pageerrors/unexpected_requests/console_errors均0；本轮仅复核哈希，没有重复启动浏览器。
 - 原STATE/设计的141条本地链接无缺失，diff空白检查通过，新增TODO/FIXME/XXX为0。无schema变化，源码回退忽略可选traffic_observation即可，原留存/用量不删；测试容器沿原defer终止，共享缓存复用。已记录的历史拒删产物不绕行重试，不声称释放其空间。
 - 子验收本地完成并本地提交；不CI/推送/PR/发行/部署，原28项20done/8partial保持。下一依赖为B2按模型/档位的共同价目与分项成本合同、C2统一资格和原成员生命周期；真实固定组、模型身份、缓存域与完整供应池验收继续开放。
+
+## 2026-11-29：D7.4-B1/C1/E1 来源报价到期与高峰读取期限
+
+- 基线`29d5fd91c`的来源清册可在报价失效后继续显示估计金额；选择读模型的当前高峰倍率也沿用整段保存TTL，单位估计仅取模型TTL。12.1.24原位修复显示与期限，不扩展现金价格、严格利润合同、自动入池、调度或计费。
+- 先复现再修：`go test -p 1 -parallel 2 -tags=unit ./internal/service -run '^TestProcurementSource(EvidencePeakRateHasBoundedReadDeadline|PricingUsesTheEarliestSelectionAndModelDeadline)$' -count=1 -timeout=3m`旧实现退出1，6个高峰场景与较短选择期限失败，service1.427s。前端`-t 'withdraws expired|slow inventory'`旧实现4fail/25未选，金额到期仍有4项；保留这次红测，不计完整测试通过。
+- 原价格预演的本地分钟/时区边界抽取为两个真实消费者共享的`procurementPriceMinuteDeadline`，旧内联计算删除。高峰报价选择期限取源TTL与下一本地分钟/时区边界最小值；无高峰不缩短原TTL。单位估计同时受选择与模型期限约束，读耗时跨期不返回估计金额。UTC峰前/峰内/峰后、加德满都偏移、纽约春秋DST、短于一分钟的源TTL和原快照不变均有回归。
+- 原清册复用`useObservationClock`的服务端观察时刻加单调耗时，只有一个页面级时钟。选择到期显示过期，模型声明到期撤下范围，估计到期撤下金额及其倍率/基准；用户沿原刷新入口恢复，未增加自动出站或检测。API客户端同时拒绝比选择期限更长的金额合同。浏览器本地时间正负一天、慢请求跨期、失败刷新、显式重读恢复和卸载定时器释放已验。
+- Windows：`go test -race -p 1 -parallel 2 -tags=unit ./internal/service -run '^TestProcurement(SourceEvidence|SourcePricing|PriceDeadline|EvaluatedGates)' -count=1 -timeout=4m`退出0，service1.326s。真实PG/race同时运行原`TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery`与`TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound`，repository15.776s；增加跨分钟终稿断言后只重跑前者，repository13.681s退出0。原生清册独立读取的quote/selection最短期限、源行ctid/xmin/extra不变和原读取/失效/权限/恢复保持。测试靠近真实分钟边界时仅允许数据库时刻已越界且金额为空，避免错误要求返回过期估计。
+- Linux只读挂载同一源码，复用原Go模块/构建卷，原服务专项退出0、0.045s；`sub2api-source-quote-check`容器带`--rm`，不新建源码/镜像。三包service/repository/admin的unit/integration-tag vet退出0；增量fast lint句柄10596退出0、`0 issues.`。前端4套190pass/0fail，`vue-tsc --noEmit`及4路径ESLint退出0，保留原Browserslist数据陈旧警告，不为此改锁文件。
+- Edge原清册/原CSS/API客户端配隔离只读接口，中英×390/1440×浅深色8组合192项通过、5源码SHA-256一致，pageerrors/unexpected_requests/console_errors/配置写入0；每组合6次显式读，过期不自动轮询。浏览器首轮仅因summary选择器匹配到嵌套summary而失败，改为直接子summary后沿键盘控制验证通过，没有改DOM结论或mock被测组件。证据为`source-quote-expiry-browser.latest.json`及4张最小截图，使用既有外部证据目录/夹具路径，无新增实现副本。
+- 无schema变化，回退源码保留原报价/用量/历史；本地提交不CI/推送/PR/发行/部署。B2分项价格来源/共同计价合同与C2完整资格仍须完成，原28项20done/8partial不变。历史拒删产物维持STATE的owner/释放条件；新增测试进程/容器退出，编译缓存复用。
+- 最终消费者核对：本项更改共享`procurementSources.ts`后，12.1.23原浏览器证据有一个文件哈希失配；据此复用原来源监测夹具补跑224项、8组合全部通过并更新原latest证据，不借用旧哈希。两个页面192/224项证据共13个文件摘要全部匹配终稿，页面异常/未预期请求均0；编译临时go-build目录、4318监听与本项Linux容器均已退出/移除，Git保持唯一目录。

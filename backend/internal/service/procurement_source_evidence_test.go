@@ -114,6 +114,47 @@ func TestProcurementSourceEvidenceFreshnessAndModelUnknowns(t *testing.T) {
 	require.Equal(t, "new_api.pricing", got.Models.Source)
 }
 
+func TestProcurementSourceEvidencePeakRateHasBoundedReadDeadline(t *testing.T) {
+	for _, tc := range []struct{ name, zone, at string }{
+		{"before peak", "UTC", "2026-11-29T07:59:58.123456789Z"},
+		{"within peak", "UTC", "2026-11-29T08:30:58.123456789Z"},
+		{"after peak", "UTC", "2026-11-29T09:00:58.123456789Z"},
+		{"fractional zone", "Asia/Kathmandu", "2026-11-29T02:14:58.123456789Z"},
+		{"spring change", "America/New_York", "2026-03-08T06:59:58.123456789Z"},
+		{"fall change", "America/New_York", "2026-11-01T05:59:58.123456789Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row, account, binding, _ := procurementEvidenceFixture(t)
+			at, err := time.Parse(time.RFC3339Nano, tc.at)
+			require.NoError(t, err)
+			observed, fresh := at.Add(-time.Minute), at.Add(time.Hour)
+			snap := decodeUpstreamBillingProbeSnapshot(account.Extra)
+			snap.LastAttemptAt, snap.ReceivedAt, snap.FreshUntil = observed, &observed, &fresh
+			snap.Data["observed_at"] = observed.Format(time.RFC3339Nano)
+			snap.Data["peak_rate_enabled"], snap.Data["peak_start"], snap.Data["peak_end"] = true, "08:00", "09:00"
+			snap.Data["timezone"], snap.Data["peak_rate_multiplier"] = tc.zone, 2.0
+			applyNewAPIBillingApplicability(snap.Data, mustJSONForEvidence(t, newAPIPricingApplicabilityFixture(t, observed)), "vip", .5, observed)
+			account.Extra[UpstreamBillingProbeExtraKey] = snap
+			before := mustJSONForEvidence(t, account)
+			got := BuildProcurementSourceEvidence(&row, account, binding, at)
+			require.Equal(t, "supplier_declared", got.Selection.Status)
+			require.Equal(t, "declared", got.Models.Status)
+			require.True(t, got.Selection.ExpiresAt.Equal(at.Truncate(time.Minute).Add(time.Minute)), "the displayed current rate cannot outlive a local-minute/zone boundary")
+			multiplier, ok := upstreamBillingPeakMultiplierAt(snap.Data, at)
+			require.True(t, ok)
+			require.Equal(t, .5*multiplier, *got.Selection.EffectiveGroupRate)
+			require.Equal(t, before, mustJSONForEvidence(t, account), "a read never shortens or rewrites the saved source")
+			short := at.Add(100 * time.Millisecond)
+			snap.FreshUntil = &short
+			account.Extra[UpstreamBillingProbeExtraKey] = snap
+			require.True(t, BuildProcurementSourceEvidence(&row, account, binding, at).Selection.ExpiresAt.Equal(short))
+			snap.Data["peak_rate_enabled"], snap.FreshUntil = false, &fresh
+			account.Extra[UpstreamBillingProbeExtraKey] = snap
+			require.True(t, BuildProcurementSourceEvidence(&row, account, binding, at).Selection.ExpiresAt.Equal(fresh), "non-peak sources retain their existing TTL")
+		})
+	}
+}
+
 func TestProcurementSourceEvidenceSub2APIRequiresTheRequestedExternalGroup(t *testing.T) {
 	row, a, _, now := procurementEvidenceFixture(t)
 	row.ExternalGroupID = "9007199254740993"

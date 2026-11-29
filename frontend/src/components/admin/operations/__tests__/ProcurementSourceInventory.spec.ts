@@ -35,6 +35,14 @@ function evidencePage(): ProcurementSourcePage {
   }
   return next
 }
+function pricedPage(): ProcurementSourcePage {
+  const next = evidencePage(), e = next.items[0]!.evidence!
+  next.observed_at = e.assessed_at
+  e.selection.effective_group_rate = 0.5
+  e.models.entries[0]!.unit_quote = { version: 1, status: 'partial', currency: 'USD', unit: 'per_1m_tokens_base_context', baseline_hash: 'b'.repeat(64), catalog_updated_at: '2026-11-28T00:00:00Z', expires_at: '2026-11-28T00:10:00Z', effective_group_rate: .5,
+    components: [{ code: 'input', status: 'estimated', amount: 1 }, { code: 'output', status: 'estimated', amount: 5 }, { code: 'cache_read', status: 'estimated', amount: 0 }, { code: 'cache_write', status: 'not_declared', amount: null }], pending: ['supplier_baseline_unverified', 'supplier_components_unverified', 'other_components_unreviewed'] }
+  return next
+}
 const SelectStub = defineComponent({
   props: ['modelValue', 'options', 'id', 'disabled'], emits: ['update:modelValue', 'open', 'search'],
   template: '<select :id="id" :value="modelValue" :disabled="disabled" @focus="$emit(\'open\')" @change="$emit(\'update:modelValue\', Number($event.target.value))"><option value="0"></option><option v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</option></select>'
@@ -49,7 +57,7 @@ beforeEach(() => {
   vi.mocked(listGroups).mockResolvedValue({ items: [{ id: 7, name: 'Local source', platform: 'openai' }], total: 1 } as never)
   vi.mocked(listAccounts).mockResolvedValue({ items: [{ id: 9, name: 'Route A', platform: 'openai' }], total: 1 } as never)
 })
-afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()) })
+afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.restoreAllMocks(); vi.useRealTimers() })
 async function view() {
   const w = mount(Inventory, { attachTo: document.body, global: { stubs: { Select: SelectStub, ConfirmDialog: Confirmation } } })
   wrappers.push(w)
@@ -69,6 +77,47 @@ async function draft(w: ReturnType<typeof mount>) {
 }
 
 describe('source registration in the existing operations page', () => {
+  it.each(['quote', 'selection', 'models'])('withdraws expired %s without polling or extending history from browser time', async boundary => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    const next = pricedPage(), e = next.items[0]!.evidence!, deadline = new Date(Date.parse(next.observed_at) + 2000).toISOString()
+    if (boundary === 'quote') e.models.entries[0]!.unit_quote!.expires_at = deadline
+    if (boundary === 'selection') e.selection.expires_at = deadline
+    if (boundary === 'models') e.models.expires_at = deadline
+    vi.setSystemTime(Date.parse(next.observed_at) - 86400000)
+    vi.mocked(listProcurementSources).mockResolvedValue(next)
+    const w = await view()
+    expect(w.findAll('[data-testid="source-unit-amount"]')).toHaveLength(4)
+    vi.setSystemTime(Date.parse(next.observed_at) + 86400000)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(w.findAll('[data-testid="source-unit-amount"]')).toHaveLength(4)
+    vi.setSystemTime(Date.parse(next.observed_at) - 86400000)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(w.findAll('[data-testid="source-unit-amount"]')).toHaveLength(0)
+    if (boundary === 'models') expect(w.findAll('[data-testid="source-model-scope"]')).toHaveLength(0)
+    else expect(w.get('[data-testid="source-unit-quote"]').text()).toContain('evidence_expired')
+    if (boundary === 'selection') expect(w.get('[data-testid="source-selection"]').text()).toContain('expired')
+    expect(listProcurementSources).toHaveBeenCalledTimes(1)
+    vi.mocked(listProcurementSources).mockRejectedValueOnce({ status: 503 })
+    await w.get('[data-testid="source-refresh"]').trigger('click'); await flushPromises()
+    expect(w.findAll('[data-testid="source-unit-amount"]')).toHaveLength(0)
+    vi.mocked(listProcurementSources).mockResolvedValueOnce(pricedPage())
+    await w.get('[data-testid="source-refresh"]').trigger('click'); await flushPromises()
+    expect(w.findAll('[data-testid="source-unit-amount"]')).toHaveLength(4)
+    w.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('charges a slow inventory read against unit-price freshness', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    const next = pricedPage(), e = next.items[0]!.evidence!
+    e.models.entries[0]!.unit_quote!.expires_at = new Date(Date.parse(next.observed_at) + 1000).toISOString()
+    let deliver!: (value: ProcurementSourcePage) => void
+    vi.mocked(listProcurementSources).mockImplementationOnce(() => new Promise(resolve => { deliver = resolve }))
+    const w = await view()
+    await vi.advanceTimersByTimeAsync(2000)
+    deliver(next); await flushPromises()
+    expect(w.get('[data-testid="source-unit-quote"]').text()).toContain('evidence_expired')
+    expect(w.findAll('[data-testid="source-unit-amount"]')).toHaveLength(0)
+  })
   it('refreshes the current inventory page and removes stale model results through the child action', async () => {
     const oldPage = evidencePage(), next = evidencePage()
     oldPage.page = next.page = 2; oldPage.total = next.total = 21
@@ -90,10 +139,7 @@ describe('source registration in the existing operations page', () => {
     expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(1)
   })
   it('shows server-computed unit estimates with zero versus unknown and no qualified status', async () => {
-    const next = evidencePage(), e = next.items[0]!.evidence!
-    e.selection.effective_group_rate = 0.5
-    e.models.entries[0]!.unit_quote = { version: 1, status: 'partial', currency: 'USD', unit: 'per_1m_tokens_base_context', baseline_hash: 'b'.repeat(64), catalog_updated_at: '2026-11-28T00:00:00Z', expires_at: '2026-11-28T00:10:00Z', effective_group_rate: .5,
-      components: [{ code: 'input', status: 'estimated', amount: 1 }, { code: 'output', status: 'estimated', amount: 5 }, { code: 'cache_read', status: 'estimated', amount: 0 }, { code: 'cache_write', status: 'not_declared', amount: null }], pending: ['supplier_baseline_unverified', 'supplier_components_unverified', 'other_components_unreviewed'] }
+    const next = pricedPage()
     vi.mocked(listProcurementSources).mockResolvedValue(next)
     const w = await view(), quote = w.get('[data-testid="source-unit-quote"]')
     expect(quote.text()).toContain('upstreamOps.sources.unitQuote.states.partial')

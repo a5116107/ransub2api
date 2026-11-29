@@ -208,7 +208,8 @@ export function validProcurementSourceEvidence(value: unknown): value is Procure
       (e.reasoning_summary === undefined || ['none', 'auto', 'concise', 'detailed'].includes(String(e.reasoning_summary))) &&
       (e.include_encrypted_content === undefined || typeof e.include_encrypted_content === 'boolean') && (e.text_verbosity === undefined || ['low', 'medium', 'high'].includes(String(e.text_verbosity))) &&
       (e.unit_quote === undefined || validProcurementUnitQuote(e.unit_quote) && (!['estimated', 'partial'].includes(e.unit_quote.status) || e.conclusion === 'covered' &&
-        e.unit_quote.effective_group_rate === s.effective_group_rate && Date.parse(e.unit_quote.expires_at!) <= Date.parse(m.expires_at as string) && Date.parse(e.unit_quote.expires_at!) > Date.parse(value.assessed_at as string))))
+        e.unit_quote.effective_group_rate === s.effective_group_rate && Date.parse(e.unit_quote.expires_at!) <= Date.parse(m.expires_at as string) &&
+        Date.parse(e.unit_quote.expires_at!) <= Date.parse(s.expires_at as string) && Date.parse(e.unit_quote.expires_at!) > Date.parse(value.assessed_at as string))))
 }
 
 export function validUpstreamGroupCatalog(value: unknown): value is UpstreamGroupCatalogView {

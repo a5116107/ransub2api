@@ -121,6 +121,17 @@ func BuildProcurementSourceEvidence(row *ProcurementSourceMapping, account *Acco
 	if peak, ok := upstreamBillingPeakMultiplierAt(data, at); ok && newAPIFinite(rate*peak) {
 		effective := rate * peak
 		out.Selection.EffectiveGroupRate = &effective
+		if enabled, _ := data["peak_rate_enabled"].(bool); enabled {
+			// The saved quote stays fresh, but its current effective rate must
+			// be read again at the next local-minute or zone transition.
+			name, _ := data["timezone"].(string)
+			if location, err := time.LoadLocation(name); err == nil {
+				until := procurementPriceMinuteDeadline(at, location)
+				if until.Before(*out.Selection.ExpiresAt) {
+					out.Selection.ExpiresAt = &until
+				}
+			}
+		}
 	}
 	declaration, present := upstreamBillingApplicabilityFromData(data)
 	if !present {

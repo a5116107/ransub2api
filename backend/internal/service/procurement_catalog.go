@@ -220,12 +220,9 @@ func procurementPriceDeadlineAt(account *Account, product *Group, at time.Time) 
 		}
 	}
 	minuteBoundary := func(location *time.Location) {
-		local := at.In(location)
 		// Peak rules have minute precision. Do not predict beyond the next
 		// local minute or timezone transition, even if the price stays equal.
-		shorten(at.Add(time.Minute - time.Duration(local.Second())*time.Second - time.Duration(local.Nanosecond())))
-		_, zoneEnd := local.ZoneBounds()
-		shorten(zoneEnd)
+		shorten(procurementPriceMinuteDeadline(at, location))
 	}
 	if product != nil && product.IsSubscriptionType() && product.PeakRateEnabled {
 		minuteBoundary(timezone.Location())
@@ -259,6 +256,15 @@ func procurementPriceDeadlineAt(account *Account, product *Group, at time.Time) 
 		}
 	}
 	return &until
+}
+
+func procurementPriceMinuteDeadline(at time.Time, location *time.Location) time.Time {
+	local := at.In(location)
+	until := at.Add(time.Minute - time.Duration(local.Second())*time.Second - time.Duration(local.Nanosecond()))
+	if _, zoneEnd := local.ZoneBounds(); zoneEnd.After(at) && zoneEnd.Before(until) {
+		until = zoneEnd
+	}
+	return until
 }
 
 func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, quality *QualityScopeEvidence, availability *AvailabilityScopeEvidence, at time.Time) {

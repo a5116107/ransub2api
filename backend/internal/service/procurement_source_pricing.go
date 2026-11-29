@@ -64,12 +64,17 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 	if entry.Conclusion != "covered" {
 		return quote
 	}
-	if at.IsZero() || evidence.Models.ExpiresAt == nil || !at.Before(*evidence.Models.ExpiresAt) || at.Before(evidence.AssessedAt) ||
+	if at.IsZero() || evidence.Models.ExpiresAt == nil || !at.Before(*evidence.Models.ExpiresAt) ||
+		evidence.Selection.ExpiresAt == nil || !at.Before(*evidence.Selection.ExpiresAt) || at.Before(evidence.AssessedAt) ||
 		(evidence.Selection.Status != "supplier_declared" && evidence.Selection.Status != "receipt_confirmed") {
 		quote.Status = "evidence_expired"
 		return quote
 	}
-	quote.ExpiresAt = evidence.Models.ExpiresAt
+	until := *evidence.Models.ExpiresAt
+	if evidence.Selection.ExpiresAt.Before(until) {
+		until = *evidence.Selection.ExpiresAt
+	}
+	quote.ExpiresAt = &until
 	rate := evidence.Selection.EffectiveGroupRate
 	if rate == nil || !newAPIFinite(*rate) || *rate < 0 {
 		quote.Status = "rate_unavailable"

@@ -219,7 +219,7 @@ describe('administrator-only source declaration contract', () => {
     expect(validProcurementSourceEvidence(e)).toBe(true)
     expect(q.components[2].amount).toBeNull()
   })
-  it.each(['version', 'negative', 'nonfinite', 'currency', 'unit', 'duplicate-component', 'unknown-as-zero', 'missing-pending', 'hash', 'expired', 'wrong-rate', 'excluded-scope'])('rejects malformed or mis-scoped unit prices: %s', mode => {
+  it.each(['version', 'negative', 'nonfinite', 'currency', 'unit', 'duplicate-component', 'unknown-as-zero', 'missing-pending', 'hash', 'expired', 'wrong-rate', 'excluded-scope', 'selection-expiry'])('rejects malformed or mis-scoped unit prices: %s', mode => {
     const e = evidenceFixture(), q = unit(); e.selection.effective_group_rate = 0.5
     e.models.entries[0]!.conclusion = 'covered'; e.models.entries[0]!.unit_quote = q
     if (mode === 'version') Object.assign(q, { version: 2 })
@@ -234,6 +234,7 @@ describe('administrator-only source declaration contract', () => {
     if (mode === 'expired') q.expires_at = '2026-11-27T00:00:00Z'
     if (mode === 'wrong-rate') q.effective_group_rate = .1
     if (mode === 'excluded-scope') e.models.entries[0]!.conclusion = 'excluded'
+    if (mode === 'selection-expiry') e.selection.expires_at = '2026-11-28T00:05:00Z'
     expect(validProcurementSourceEvidence(e)).toBe(false)
   })
   it('accepts a declaration-level group/model read model without upgrading dispatch eligibility', () => {

@@ -69,6 +69,27 @@ func TestProcurementSourcePricingRejectsMissingOrFutureReadClock(t *testing.T) {
 	}
 }
 
+func TestProcurementSourcePricingUsesTheEarliestSelectionAndModelDeadline(t *testing.T) {
+	for _, first := range []string{"selection", "model"} {
+		t.Run(first, func(t *testing.T) {
+			s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001}}`)
+			at := row.Evidence.AssessedAt
+			short, long := at.Add(time.Second), at.Add(time.Minute)
+			row.Evidence.Selection.ExpiresAt, row.Evidence.Models.ExpiresAt = &short, &long
+			if first == "model" {
+				row.Evidence.Selection.ExpiresAt, row.Evidence.Models.ExpiresAt = &long, &short
+			}
+			s.AddProcurementSourcePricing(row, time.Now())
+			quote := row.Evidence.Models.Entries[0].UnitQuote
+			require.Equal(t, "partial", quote.Status)
+			require.True(t, quote.ExpiresAt.Equal(short))
+			s.AddProcurementSourcePricing(row, time.Now().Add(-2*time.Second))
+			require.Equal(t, "evidence_expired", row.Evidence.Models.Entries[0].UnitQuote.Status)
+			require.Empty(t, row.Evidence.Models.Entries[0].UnitQuote.Components)
+		})
+	}
+}
+
 func TestProcurementSourcePricingMissingZeroAndPriorityAreNotSubstituted(t *testing.T) {
 	s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0,"output_cost_per_token":0.00001,"input_cost_per_token_priority":0.000004,"output_cost_per_token_priority":0.00002,"cache_read_input_token_cost":null,"cache_creation_input_token_cost":-1}}`)
 	row.Evidence.Models.Entries[1].Conclusion = "covered"

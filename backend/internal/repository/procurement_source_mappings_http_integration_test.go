@@ -129,6 +129,45 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	require.False(t, receipt.Data.Dispatchable)
 	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
 	require.Equal(t, beforeRead, afterRead)
+	t.Run("peak quote expires before its saved declaration", func(t *testing.T) {
+		snapshot.Data["peak_rate_enabled"], snapshot.Data["peak_start"], snapshot.Data["peak_end"] = true, "08:00", "09:00"
+		snapshot.Data["timezone"], snapshot.Data["peak_rate_multiplier"] = "Asia/Kathmandu", 2.0
+		raw, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+		var page struct {
+			Data service.ProcurementSourceMappingPage `json:"data"`
+		}
+		result := run("GET", "/maps?search=HTTP&platform=openai", "")
+		require.Equal(t, 200, result.Code, result.Body.String())
+		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &page))
+		require.Len(t, page.Data.Items, 1)
+		evidence := page.Data.Items[0].Evidence
+		require.NotNil(t, evidence)
+		deadline := page.Data.ObservedAt.Truncate(time.Minute).Add(time.Minute)
+		require.True(t, evidence.Selection.ExpiresAt.Equal(deadline))
+		require.True(t, evidence.Models.ExpiresAt.After(deadline), "the read's current rate deadline does not rewrite the saved model declaration")
+		quote := evidence.Models.Entries[0].UnitQuote
+		if quote.Status == "evidence_expired" {
+			var finished time.Time
+			require.NoError(t, db.QueryRow(`SELECT clock_timestamp()`).Scan(&finished))
+			require.False(t, finished.Before(deadline), "only a read crossing the boundary may withdraw the quote")
+			require.Empty(t, quote.Components)
+		} else {
+			require.Equal(t, "estimated", quote.Status)
+			require.True(t, quote.ExpiresAt.Equal(deadline))
+		}
+		require.False(t, page.Data.Items[0].Dispatchable)
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+		require.Equal(t, beforeRead, afterRead, "reading a peak deadline does not persist a shorter source TTL")
+		snapshot.Data["peak_rate_enabled"] = false
+		raw, err = json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+	})
 	t.Run("saved source monitoring is exact read only and recovers", func(t *testing.T) {
 		request := service.ProfitPreviewRequestScope{AccountID: account, PublicModel: "gpt-fixture", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "gpt-fixture", ServiceTier: "priority", ReasoningEffort: "high", Capability: "text", Stream: true}}
 		selection := &service.ProcurementSourceObservationSelection{ID: item.ID, Revision: item.Revision, GroupRevision: item.SourceGroupRevision, SiteRevision: item.SiteRevision}

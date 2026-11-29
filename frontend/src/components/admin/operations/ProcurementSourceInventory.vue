@@ -44,7 +44,7 @@
               <article v-for="item in group.items" :key="item.id" class="min-w-0 space-y-2 rounded-lg bg-white p-3 dark:bg-dark-700" data-testid="source-row">
                 <div class="flex flex-wrap items-start justify-between gap-2"><span class="break-words text-sm font-medium">{{ item.account_name || t(p + '.noAccount') }}</span><span :class="statusClass(item)" class="rounded-full px-2 py-1 text-xs font-medium" data-testid="source-conclusion">{{ t(p + '.states.' + item.conclusion) }}</span></div>
                 <p class="break-words text-sm">{{ reason(item.reasons[0]) }}</p>
-                <p v-if="item.evidence" class="break-words text-sm" :class="item.evidence.selection.status === 'mismatch' ? 'text-red-700 dark:text-red-300' : 'text-gray-700 dark:text-gray-300'" data-testid="source-selection">{{ t(p + '.evidence.selectionTitle') }}：{{ t(p + '.evidence.selections.' + item.evidence.selection.status) }}</p>
+                <p v-if="item.evidence" class="break-words text-sm" :class="item.evidence.selection.status === 'mismatch' ? 'text-red-700 dark:text-red-300' : 'text-gray-700 dark:text-gray-300'" data-testid="source-selection">{{ t(p + '.evidence.selectionTitle') }}：{{ t(p + '.evidence.selections.' + selectionState(item)) }}</p>
                 <details class="text-xs text-gray-500"><summary class="cursor-pointer">{{ t(p + '.details') }}</summary><dl class="mt-2 space-y-1">
                   <div><dt class="inline">{{ t(p + '.route') }}：</dt><dd class="inline">{{ t(p + '.routes.' + item.route_identity) }}</dd></div>
                   <div><dt class="inline">{{ t(p + '.fixedGroup') }}：</dt><dd class="inline">{{ t(p + '.unverified') }}</dd></div>
@@ -52,23 +52,23 @@
                   <div><dt class="inline">{{ t(p + '.updated') }}：</dt><dd class="inline">{{ item.updated_at }}</dd></div>
                 </dl></details>
                 <details v-if="item.evidence" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="source-model-evidence">
-                  <summary class="cursor-pointer font-medium">{{ t(p + '.evidence.modelsTitle') }} · {{ t(p + '.evidence.modelStates.' + item.evidence.models.status) }}</summary>
+                  <summary class="cursor-pointer font-medium">{{ t(p + '.evidence.modelsTitle') }} · {{ t(p + '.evidence.modelStates.' + modelState(item)) }}</summary>
                   <div class="mt-3 min-w-0 space-y-3">
                     <p class="text-xs text-gray-500">{{ t(p + '.evidence.scope') }}</p>
                     <p v-if="item.evidence.selection.group_id" class="break-all text-xs">{{ t(p + '.externalID') }}：{{ item.evidence.selection.group_id }}</p>
                     <p v-if="item.evidence.selection.observed_at" class="text-xs text-gray-500">{{ t(p + '.evidence.selectionAt') }} {{ formatDateTimeToMinute(item.evidence.selection.observed_at, locale) }} · {{ t(p + '.catalog.expires') }} {{ formatDateTimeToMinute(item.evidence.selection.expires_at, locale) }}</p>
                     <p v-if="item.evidence.models.observed_at" class="break-words text-xs text-gray-500">{{ t(p + '.evidence.declarationAt') }} {{ formatDateTimeToMinute(item.evidence.models.observed_at, locale) }} · {{ t(p + '.catalog.expires') }} {{ formatDateTimeToMinute(item.evidence.models.expires_at, locale) }} · {{ item.evidence.models.source_version }}</p>
-                    <template v-if="item.evidence.models.entries.length">
+                    <template v-if="modelState(item) === 'declared' && item.evidence.models.entries.length">
                       <label class="block text-sm">{{ t(p + '.evidence.findModel') }}<input v-model="modelSearch[item.id]" class="input mt-1 w-full" maxlength="200" @input="modelPages[item.id] = 1" /></label>
                       <article v-for="(entry, index) in visibleModels(item)" :key="index" class="min-w-0 space-y-1 rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-800" data-testid="source-model-scope">
                         <p class="break-all font-medium">{{ entry.model }}</p><p :class="entry.conclusion === 'conflict' || entry.conclusion === 'excluded' ? 'text-red-700 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'" data-testid="source-model-verdict">{{ t(p + '.evidence.verdicts.' + entry.conclusion) }}</p>
                         <p class="break-words">{{ t(p + '.evidence.protocol') }}：{{ entry.protocol }} · {{ t(p + '.evidence.tier') }}：{{ entry.service_tier }}</p><p class="break-words">{{ t(p + '.evidence.effort') }}：{{ entry.reasoning_effort }} · {{ t(p + '.evidence.context') }}：{{ entry.context }}</p>
                         <p v-if="entry.reasoning_summary">{{ t('admin.accounts.upstreamBilling.manualApplicability.summary') }}：{{ entry.reasoning_summary }}</p><p v-if="entry.text_verbosity">{{ t('admin.accounts.upstreamBilling.manualApplicability.verbosity') }}：{{ entry.text_verbosity }}</p><p v-if="entry.include_encrypted_content">{{ t('admin.accounts.upstreamBilling.manualApplicability.encrypted') }}</p>
                         <details v-if="entry.unit_quote" class="border-t border-gray-200 pt-2 dark:border-dark-600" data-testid="source-unit-quote">
-                          <summary class="cursor-pointer font-medium">{{ t(p + '.unitQuote.title') }} · {{ t(p + '.unitQuote.states.' + entry.unit_quote.status) }}</summary>
+                          <summary class="cursor-pointer font-medium">{{ t(p + '.unitQuote.title') }} · {{ t(p + '.unitQuote.states.' + unitQuoteState(item, entry.unit_quote)) }}</summary>
                           <div class="mt-2 space-y-2">
                             <p class="text-amber-800 dark:text-amber-300">{{ t(p + '.unitQuote.scope') }}</p>
-                            <template v-if="entry.unit_quote.components.length">
+                            <template v-if="entry.unit_quote.components.length && unitQuoteState(item, entry.unit_quote) !== 'evidence_expired'">
                               <p>{{ t(p + '.unitQuote.unit') }}</p>
                               <dl class="grid min-w-0 grid-cols-2 gap-3"><div v-for="component in entry.unit_quote.components" :key="component.code" class="min-w-0"><dt>{{ t(p + '.unitQuote.components.' + component.code) }}</dt><dd class="break-words font-medium" data-testid="source-unit-amount">{{ unitAmount(component.amount) }}</dd><dd v-if="component.status !== 'estimated'" class="mt-1 text-gray-500">{{ t(p + '.unitQuote.componentStates.' + component.status) }}</dd></div></dl>
                               <p>{{ t(p + '.unitQuote.groupRate') }} {{ entry.unit_quote.effective_group_rate }}</p>
@@ -138,16 +138,31 @@ import Select from '@/components/common/Select.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { formatDateTimeToMinute } from '@/utils/format'
+import { useObservationClock } from '@/composables/useObservationClock'
 import { list as listGroups } from '@/api/admin/groups'
 import { list as listAccounts } from '@/api/admin/accounts'
 import {
   listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog,
-  type ProcurementSourceMapping, type ProcurementSourcePage, type CreateProcurementSourceMapping, type UpstreamGroupCatalogView
+  type ProcurementSourceMapping, type ProcurementSourcePage, type CreateProcurementSourceMapping, type UpstreamGroupCatalogView, type ProcurementSourceUnitQuote
 } from '@/api/admin/procurementSources'
 import type { AccountListItem, AdminGroup, GroupPlatform } from '@/types'
 import ProcurementSourceModelMonitoring from './ProcurementSourceModelMonitoring.vue'
 
 const { t, locale } = useI18n(), p = 'upstreamOps.sources'
+const { observedNow, observe, clear: clearClock } = useObservationClock()
+const currentUntil = (until: string | null | undefined) => typeof until === 'string' && Date.parse(until) > observedNow.value
+function selectionState(item: ProcurementSourceMapping) {
+  const selection = item.evidence?.selection
+  return selection && ['supplier_declared', 'receipt_confirmed'].includes(selection.status) && !currentUntil(selection.expires_at) ? 'expired' : selection?.status
+}
+function modelState(item: ProcurementSourceMapping) {
+  const models = item.evidence?.models
+  return models?.status === 'declared' && !currentUntil(models.expires_at) ? 'expired' : models?.status
+}
+function unitQuoteState(item: ProcurementSourceMapping, quote: ProcurementSourceUnitQuote) {
+  return ['estimated', 'partial'].includes(quote.status) &&
+    (!currentUntil(quote.expires_at) || !['supplier_declared', 'receipt_confirmed'].includes(selectionState(item) ?? '') || modelState(item) !== 'declared') ? 'evidence_expired' : quote.status
+}
 const unitAmount = (value: number | null) => value === null ? '—' : new Intl.NumberFormat(locale.value, { maximumSignificantDigits: 8 }).format(value)
 const search = ref(''), filterPlatform = ref(''), snapshot = ref<ProcurementSourcePage | null>(null)
 const reading = ref(false), saving = ref(false), showForm = ref(false), consent = ref(false), uncertain = ref(false), error = ref(''), optionsError = ref(false)
@@ -209,12 +224,15 @@ const statusClass = (item: ProcurementSourceMapping) => item.conclusion === 'blo
 const status = (e: unknown) => (e as { status?: number; response?: { status?: number } })?.status ?? (e as { response?: { status?: number } })?.response?.status
 async function load(page = 1, explicit = false): Promise<boolean> {
   const seq = ++generation
+  clearClock()
   clearSourceDetails()
   controller?.abort(); controller = new AbortController()
   reading.value = true; error.value = ''; snapshot.value = null
+  const started = performance.now()
   try {
     const next = await listProcurementSources({ search: search.value, platform: filterPlatform.value, page, page_size: 20 }, controller.signal)
     if (!alive || seq !== generation) return false
+    observe(next.observed_at, started)
     snapshot.value = next
     if (explicit) { uncertain.value = false; saved.value = null }
     return true
@@ -276,7 +294,7 @@ async function mutate() {
       if (read.revision !== written.revision || read.enabled !== written.enabled) throw new Error('Saved state changed')
     }
     if (alive && !await load(snapshot.value?.page ?? 1)) throw new Error('Read-back failed')
-  } catch (e) { if (alive) { snapshot.value = null; uncertain.value = true; error.value = status(e) === 409 ? 'conflict' : 'saveUnconfirmed' } }
+  } catch (e) { if (alive) { clearClock(); snapshot.value = null; uncertain.value = true; error.value = status(e) === 409 ? 'conflict' : 'saveUnconfirmed' } }
   finally { if (alive) saving.value = false }
 }
 onBeforeUnmount(() => { alive = false; clearSourceDetails(); generation++; controller?.abort(); groupsGeneration++; groupsController?.abort(); accountsGeneration++; accountsController?.abort() })
