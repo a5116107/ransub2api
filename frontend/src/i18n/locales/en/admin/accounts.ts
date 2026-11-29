@@ -2017,6 +2017,18 @@ export default {
           usage: '{used} observed tokens / {budget} per-test budget',
           round: 'Turn {round}: input {input} · output {output} · cache read {cached} tokens · {ms} ms',
           scope: 'Evidence for this tool roundtrip only, not model authenticity, intelligence, text admission, cache hit rate or scheduling permission. Missing usage is —, never zero.',
+          route: {
+            historical_only: 'At read time, the tested route matched configuration. Historical result only; no tool-evidence validity window is configured.',
+            scope_not_observed: 'Test provenance is incomplete. The result does not confirm the current route.',
+            rule_paused: 'This test plan is paused. Historical results do not prove current availability.',
+            rule_changed: 'The test plan changed. Run a new test with the current configuration.',
+            route_changed: 'The account route changed. The old result does not apply to the current route.',
+            account_unavailable: 'The tested account was removed. This result is historical only.',
+            connection_changed: 'Account authorization changed. The old result does not apply to it.',
+            connection_unavailable: 'Account authorization is unavailable. Historical results do not prove current availability.',
+            route_not_observed: 'This historical result has no complete route evidence.',
+            invalid_route_evidence: 'Historical route evidence is incomplete or inconsistent.'
+          },
           reasons: {
             completed: 'Both turns completed with correct arguments and final result.',
             monitoring_budget_deferred: 'Shared monitoring capacity or metering is unavailable. Further calls stopped; this is not an upstream failure.',

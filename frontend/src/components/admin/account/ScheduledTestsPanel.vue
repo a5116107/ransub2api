@@ -404,7 +404,7 @@
                   </span>
                 </div>
 
-                <ToolCallProbeCard v-if="result.pelican_config?.question_kind === TOOL_CALL_QUESTION" class="mt-2" :result="result.pelican_config.tool_call_result" :model="result.pelican_config.model_id" />
+                <ToolCallProbeCard v-if="result.pelican_config?.question_kind === TOOL_CALL_QUESTION" class="mt-2" :result="result.pelican_config.tool_call_result" :model="result.pelican_config.model_id" :validity="result.tool_call_validity" />
                 <div v-if="pelicanConfig" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                   {{ t('admin.accounts.pelicanTest.sourceScheduled') }} · {{ result.pelican_config?.model_id || '—' }} / {{ result.pelican_config?.reasoning_effort || '—' }}
                 </div>

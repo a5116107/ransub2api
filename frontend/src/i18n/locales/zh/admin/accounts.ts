@@ -2103,6 +2103,18 @@ export default {
           usage: '已观察 {used} token / 本次预算 {budget}',
           round: '第 {round} 轮：输入 {input} · 输出 {output} · 缓存读取 {cached} token · {ms} ms',
           scope: '仅证明本次模型的工具闭环，不代表模型验真、智力、文本准入、缓存命中率或自动调度许可。未知用量显示 —，不按零计。',
+          route: {
+            historical_only: '读取时检测线路与配置一致，仅为历史结果，尚未配置工具证据有效期。',
+            scope_not_observed: '检测来源未完整确认，仅保留本次结果，不作为当前线路证明。',
+            rule_paused: '检测计划已暂停，历史结果不代表当前可用。',
+            rule_changed: '检测计划已修改，请以新配置重新检测。',
+            route_changed: '账号线路已变化，旧检测结果不适用于当前线路。',
+            account_unavailable: '原检测账号已移除，历史结果仅供查看。',
+            connection_changed: '账号授权已变化，旧检测结果不适用于当前授权。',
+            connection_unavailable: '原账号授权暂不可用，历史结果不代表当前可用。',
+            route_not_observed: '历史结果未记录完整的线路依据。',
+            invalid_route_evidence: '历史线路依据不完整或不一致，暂未确认。'
+          },
           reasons: {
             completed: '两轮完整结束，工具参数与回填答案均正确。',
             monitoring_budget_deferred: '共享检测额度或计量暂不可用，已停止后续请求；不计为上游故障。',

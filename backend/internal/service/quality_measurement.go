@@ -180,6 +180,10 @@ func recordQualityMeasurement(plan *ScheduledTestPlan, result *ScheduledTestResu
 	cfg := *result.PelicanConfig
 	cfg.QualityMeasurement = nil
 	result.PelicanConfig = &cfg
+	if isToolCallPlan(&cfg) {
+		recordToolCallRoute(plan, result)
+		return
+	}
 	if plan == nil || plan.PelicanConfig == nil || plan.PelicanConfig.Quality == nil ||
 		plan.TriggerSource == AvailabilityCoverageSource || cfg.Quality == nil {
 		return

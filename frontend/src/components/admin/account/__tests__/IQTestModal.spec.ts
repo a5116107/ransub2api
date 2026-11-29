@@ -280,13 +280,15 @@ describe('IQTestModal', () => {
   it.each([1, 2])('previews tool evidence version %s without changing the manual question or rendering HTML', async version => {
     const wrapper = mountModal()
     const vm = wrapper.vm as any
-    vm.previewScheduled({ id: 10, status: 'success', response_text: '<html>untrusted</html>',
+    vm.previewScheduled({ id: 10, status: 'success', response_text: '<html>untrusted</html>', tool_call_validity: { version: 1, status: 'changed', reason: 'route_changed', evaluated_at: '2026-11-29T01:00:00Z' },
       pelican_config: { question_kind: 'tool_call', model_id: 'fixture-model', tool_call_result: {
+        model: 'fixture-model', scope: { version: 1, template: 'add_numbers_v1', model: 'fixture-model', protocol: 'responses_http', reasoning_effort: 'low', stream: true, max_output_tokens: 512 },
         version, protocol: 'responses_http', status: 'pass', reason: 'completed', token_budget: 1024, observed_tokens: 24,
         arguments_verified: true, result_verified: true, rounds: Array.from({ length: 2 }, () => ({ http_status: 200, input_tokens: 10, output_tokens: 2, cached_tokens: null, latency_ms: 5 }))
       } } })
     await flushPromises()
     expect(wrapper.get('[data-testid="tool-verdict"]').text()).toBe(`admin.accounts.pelicanTest.tool.${version === 1 ? 'pass' : 'inconclusive'}`)
+    expect(wrapper.get('[data-testid="tool-route"]').text()).toBe(`admin.accounts.pelicanTest.tool.route.${version === 1 ? 'route_changed' : 'scope_not_observed'}`)
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('untrusted')
     expect(vm.questionKind).toBe('candy')

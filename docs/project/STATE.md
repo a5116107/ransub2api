@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-D3.2/C1-tool | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=62e847f61.
-Verified: UI94/type+lint0; Edge56+card40; Win race6.568s/Linux0.050s; PG57.522s/coverage20.209s/100Key117.895s.
-28/20/8. Next: C1 scoped tool evidence; B2/C2 supplier contracts pending. Local commit only; no CI/push/PR/release/deploy.
+C1-tool-scope | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=9b123d768.
+Verified: UI77/type+lint0, Edge56 source matched; Win race/Linux3pkgs, PG74.028s, vet/lint0.
+28/20/8. Next: tool TTL and B2/C2 contracts pending. Local commit only; no CI/push/PR/release/deploy.
 <!-- resume:end -->
 
 ## 目标与入口
@@ -26,7 +26,7 @@ Verified: UI94/type+lint0; Edge56+card40; Win race6.568s/Linux0.050s; PG57.522s/
 | D2.3 | done | 统一线路身份/旧证据失效及9平台实际发送前终检已验 |
 | D2.4 | done | 探测与New API授权/列表/绑定/事务使用生效地址；旧源码6例失败、修复四包三轮通过 |
 | D3.1 | done | gpt-6.1-sol真实工具两轮/同账号/每轮唯一用量已验；未改自动监测规则，文本不证明工具能力 |
-| D3.2 | done | 原稳定线/.4已验；开发线工具/预算回传/两次调用预览/UI与PG已验；默认不启用，不授予资格 |
+| D3.2 | done | 原稳定线/.4；开发线工具/预算/历史线路复核UI与PG已验；默认不启用，不授予资格 |
 | D3 | in_progress | 原准入/工具、来源监测关联/原因/恢复已验；其他能力/插件计量待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
 | D4.2 | done | 配置失败/空对象/错组拒绝，HTTP/WS/免费及恢复；原断言、默认标签、vet及Linux完整通过 |
@@ -82,13 +82,13 @@ Verified: UI94/type+lint0; Edge56+card40; Win race6.568s/Linux0.050s; PG57.522s/
 
 ## 下一项工作
 
-D7.4同一PR：C1工具证据准确scope；B2/C2业务选组/分项合同待补；缓存域/混版/长流原验收保留。
+D7.4同一PR：C1工具范围/历史复核已验，待工具有效期再接资格读取；B2/C2合同、缓存域/混版/长流原验收保留。
 
 ## 外部等待与清理
 
 - D2/D4/A2：供应商/接入方补业务选组回执、unknown关联及模型/fast分项报价范围；真实现金价延期。
 - D9旧长流/520待客户端或Cloudflare请求关联；入口499与上游reset已分开，不以单例推广。
-- D3：独立工具检测及结果卡已交付、默认不启用；其他能力与插件物理计量仍待，不据文本/工具样本推广。
+- D3：工具范围/历史复核本地已验；工具有效期待用户确认，其他能力/插件计量待契约；业务保持。
 - D5/D6待供应商/接入方补可信前缀、候选缓存共享/存活证据；验证迁移净收益后恢复D7/D8依赖验收。
 - `backend/tmp/availability-non5xx-regression`历史overlay曾拒删，导致根`go test ./...`误编译；正式源码目录153包通过，未改删该目录。
 - Windows完整repository缺`SeCreateSymbolicLinkPrivilege`，Linux同例已过；管理员提供权限后重跑，未改skip。

@@ -2996,6 +2996,8 @@ export interface PelicanTestConfig {
 }
 
 export interface ToolCallProbeResult {
+  scope?: { version: number; template: string; model: string; protocol: string; reasoning_effort: string; stream: boolean; max_output_tokens: number }
+  rule_version?: string
   version: number
   status: 'pass' | 'fail' | 'inconclusive' | 'deferred'
   reason: string
@@ -3032,6 +3034,7 @@ export interface ScheduledTestPlan {
 }
 
 export interface ScheduledTestResult {
+  tool_call_validity?: { version: number; status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string; evaluated_at: string }
   budget_deferral?: MonitoringProbeBudgetDeferral
   quality_measurement_validity?: {
     status: 'within_window' | 'expired' | 'unknown'

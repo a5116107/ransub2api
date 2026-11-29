@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -288,6 +289,98 @@ func TestToolCallProbeMonitoringBudgetAndQueue(t *testing.T) {
 			raw, err := json.Marshal(result)
 			require.NoError(t, err)
 			require.NotContains(t, string(raw), "private persistence details")
+		})
+	}
+}
+
+func TestToolCallPhysicalScopeAndPrivateBinding(t *testing.T) {
+	for _, scenario := range []string{"native", "mapped", "synthetic", "rewrite_body", "extra_identity", "redirect_chain"} {
+		t.Run(scenario, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, toolProbeWire(calls, toolProbeUsage))
+			}))
+			t.Cleanup(server.Close)
+			upstream := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+				if scenario == "synthetic" {
+					calls++
+					return &http.Response{StatusCode: 200, Request: req, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(toolProbeWire(calls, toolProbeUsage)))}, nil
+				}
+				req, trace := requesttiming.StartTransport(req)
+				response, err := server.Client().Do(req)
+				trace.Response(response, err)
+				if response != nil && scenario == "rewrite_body" {
+					response.Request = response.Request.Clone(req.Context())
+					response.Request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(`{"model":"other-model"}`)), nil }
+				}
+				if response != nil && scenario == "redirect_chain" {
+					response.Request = response.Request.Clone(req.Context())
+					response.Request.Response = &http.Response{StatusCode: 307}
+				}
+				return response, err
+			}}
+			account := &Account{ID: 91, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"base_url": server.URL, "api_key": "fixture-key"}, Extra: map[string]any{"api_protocol": "responses"}}
+			if scenario == "extra_identity" {
+				account.Credentials[credKeyHeaderOverrideEnabled] = true
+				account.Credentials[credKeyHeaderOverrides] = map[string]any{"OpenAI-Project": "unconfirmed-project"}
+			}
+			if scenario == "mapped" {
+				account.Credentials["model_mapping"] = map[string]any{"fixture-model": "wire-model"}
+			}
+			cfg := &PelicanTestConfig{QuestionKind: ToolCallQuestionKind, ParallelCount: 1}
+			plan := &ScheduledTestPlan{ID: 1, AccountID: 91, ModelID: "fixture-model", UpdatedAt: time.Now().Add(-time.Minute), PelicanConfig: cfg}
+			tester := pelicanClaudeTestService(account, upstream)
+			tester.cfg = rawChatCompletionsTestConfig()
+			result, err := tester.RunPelicanBackground(t.Context(), 91, plan.ModelID, cfg)
+			require.NoError(t, err)
+			recordQualityMeasurement(plan, result)
+			require.Nil(t, result.PelicanConfig.QualityMeasurement)
+			if scenario != "native" && scenario != "mapped" {
+				require.Nil(t, result.PelicanConfig.ToolCallResult.Scope, "unproven request/body/identity cannot grant source scope")
+				require.Nil(t, result.QualityRouteEvidence)
+				return
+			}
+			require.NotNil(t, result.PelicanConfig.ToolCallResult.Scope, "status=%s reason=%s", result.PelicanConfig.ToolCallResult.Status, result.PelicanConfig.ToolCallResult.Reason)
+			if scenario == "mapped" {
+				require.Equal(t, "wire-model", result.PelicanConfig.ToolCallResult.Scope.Model)
+			}
+			require.NotNil(t, result.QualityRouteEvidence)
+			require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+			copy := *result
+			copy.StartedAt, copy.FinishedAt = result.StartedAt.UTC(), result.FinishedAt.UTC()
+			require.True(t, result.QualityRouteEvidence.MatchesResult(&copy), "database timezone normalization preserves the frozen binding")
+			for _, state := range []string{"matching", "paused", "rule_changed", "route_changed", "unknown"} {
+				route := &QualityMeasurementRouteValidity{Status: "matching", Reason: "route_matches"}
+				version, enabled := plan.UpdatedAt, true
+				want := state
+				switch state {
+				case "paused":
+					enabled, want = false, "unknown"
+				case "rule_changed":
+					version, want = version.Add(time.Second), "changed"
+				case "route_changed":
+					route.Status, route.Reason, want = "changed", "route_changed", "changed"
+				case "unknown":
+					route.Status, route.Reason = "unknown", "route_not_observed"
+				}
+				validity := AssessToolCallProbeValidity(result, version, enabled, time.Now(), route)
+				require.Equal(t, want, validity.Status, state)
+			}
+			raw, err := json.Marshal(result)
+			require.NoError(t, err)
+			for _, private := range []string{"fixture-key", server.URL, "fingerprint", "measurement_hash"} {
+				require.NotContains(t, string(raw), private)
+			}
+			var decoded ScheduledTestResult
+			require.NoError(t, json.Unmarshal(raw, &decoded))
+			recordQualityMeasurement(plan, &decoded)
+			require.Nil(t, decoded.QualityRouteEvidence, "public JSON cannot provide physical route observation")
+			result.PelicanConfig.ToolCallResult.ObservedTokens++
+			require.False(t, result.QualityRouteEvidence.MatchesResult(result), "private binding includes the immutable observed sample")
 		})
 	}
 }

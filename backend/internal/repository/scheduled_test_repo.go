@@ -671,7 +671,7 @@ func (r *scheduledTestResultRepository) GetResult(ctx context.Context, planID, r
 		}
 	}
 	var route *qualityRouteRead
-	if out.PelicanConfig != nil && out.PelicanConfig.QualityMeasurement != nil {
+	if out.PelicanConfig != nil && (out.PelicanConfig.QualityMeasurement != nil || out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind) {
 		route, err = readQualityRoute(ctx, tx, accountID, out, routeJSON)
 		if err != nil {
 			return nil, err
@@ -690,6 +690,9 @@ func (r *scheduledTestResultRepository) GetResult(ctx context.Context, planID, r
 		out.QualityMeasurementValidity.Round = round.assess(out, ruleVersion, ruleEnabled, evaluatedAt)
 		out.QualityMeasurementValidity.Route = route.assess(evaluatedAt)
 		out.QualityMeasurementValidity.Fault = route.assessFault(out, ruleVersion, ruleEnabled, faultVersion, evaluatedAt)
+	}
+	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind {
+		out.ToolCallValidity = service.AssessToolCallProbeValidity(out, ruleVersion, ruleEnabled, evaluatedAt, route.assess(evaluatedAt))
 	}
 	return out, nil
 }

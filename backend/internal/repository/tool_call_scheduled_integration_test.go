@@ -225,9 +225,63 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	var detail service.ScheduledTestResult
 	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &detail))
 	require.Equal(t, "pass", detail.PelicanConfig.ToolCallResult.Status)
-	for _, secret := range []string{"tool-fixture-key", server.URL, "call_fixture", "fc_fixture"} {
+	require.NotNil(t, detail.PelicanConfig.ToolCallResult.Scope)
+	require.NotNil(t, detail.ToolCallValidity)
+	require.Equal(t, "matching", detail.ToolCallValidity.Status, "reason=%s", detail.ToolCallValidity.Reason)
+	require.Equal(t, "historical_only", detail.ToolCallValidity.Reason)
+	for _, secret := range []string{"tool-fixture-key", server.URL, "call_fixture", "fc_fixture", "fingerprint", "_quality_observed_route", "measurement_hash"} {
 		require.NotContains(t, read.Body.String(), secret)
 	}
+	// Detail reads derive current configuration in the same snapshot. Stored
+	// capability conclusions remain historical rather than changing into failures.
+	var originalConfig, originalCredentials string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT pelican_config::text FROM scheduled_test_results WHERE id=$1`, history[0].ID).Scan(&originalConfig))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT credentials::text FROM accounts WHERE id=$1`, account.ID).Scan(&originalCredentials))
+	currentPlan, err := plans.GetByID(ctx, plan.ID)
+	require.NoError(t, err)
+	proxy := &service.Proxy{Name: "tool-route-proxy-fixture", Protocol: "http", Host: "127.0.0.1", Port: 1, Status: service.StatusActive, FallbackMode: service.FallbackModeNone, ExpiryWarnDays: 7}
+	require.NoError(t, repository.NewProxyRepository(client, db).Create(ctx, proxy))
+	for _, scenario := range []string{"key", "address", "proxy", "model_mapping", "paused", "rule_changed", "missing_binding", "tampered_sample"} {
+		switch scenario {
+		case "key":
+			_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"rotated-fixture-key"') WHERE id=$1`, account.ID)
+		case "address":
+			_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{base_url}','"https://different.invalid"') WHERE id=$1`, account.ID)
+		case "proxy":
+			_, err = db.ExecContext(ctx, `UPDATE accounts SET proxy_id=$2 WHERE id=$1`, account.ID, proxy.ID)
+		case "model_mapping":
+			_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{model_mapping}','{"fixture-model":"other-model"}') WHERE id=$1`, account.ID)
+		case "paused":
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, plan.ID)
+		case "rule_changed":
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET updated_at=updated_at-interval '1 second' WHERE id=$1`, plan.ID)
+		case "missing_binding":
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=pelican_config-'_quality_observed_route' WHERE id=$1`, history[0].ID)
+		case "tampered_sample":
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{tool_call_result,observed_tokens}','999') WHERE id=$1`, history[0].ID)
+		}
+		require.NoError(t, err)
+		changed, readErr := results.GetResult(ctx, plan.ID, history[0].ID)
+		require.NoError(t, readErr)
+		require.NotNil(t, changed.ToolCallValidity)
+		require.NotEqual(t, "matching", changed.ToolCallValidity.Status, scenario)
+		require.Equal(t, "pass", changed.PelicanConfig.ToolCallResult.Status, "configuration does not rewrite historical result")
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=$2::jsonb,proxy_id=NULL WHERE id=$1`, account.ID, originalCredentials)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true,updated_at=$2 WHERE id=$1`, plan.ID, currentPlan.UpdatedAt)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=$2::jsonb WHERE id=$1`, history[0].ID, originalConfig)
+		require.NoError(t, err)
+		restored, readErr := results.GetResult(ctx, plan.ID, history[0].ID)
+		require.NoError(t, readErr)
+		require.Equal(t, "matching", restored.ToolCallValidity.Status)
+	}
+	canceled, stop := context.WithCancel(ctx)
+	stop()
+	_, err = results.GetResult(canceled, plan.ID, history[0].ID)
+	require.Error(t, err)
+	_, err = results.GetResult(ctx, plan.ID, history[0].ID)
+	require.NoError(t, err, "a canceled detail read must not poison later reads")
 	listed := request(http.MethodGet, fmt.Sprintf("/accounts/%d/plans", account.ID), nil)
 	require.Equal(t, http.StatusOK, listed.Code)
 	var stored []*service.ScheduledTestPlan

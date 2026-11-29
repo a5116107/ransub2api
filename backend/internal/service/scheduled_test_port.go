@@ -91,6 +91,7 @@ type ScheduledTestResult struct {
 	QualityRouteEvidence     *QualityRouteEvidence        `json:"-"`
 	// Derived for a detail read; never saved or accepted as rule configuration.
 	QualityMeasurementValidity *QualityMeasurementValidity `json:"quality_measurement_validity,omitempty"`
+	ToolCallValidity           *ToolCallProbeValidity      `json:"tool_call_validity,omitempty"`
 	// Runtime-only; set solely from an actual own-credential OAuth HTTP 401.
 	DirectOAuth401        bool `json:"-"`
 	DirectOAuthRevoked401 bool `json:"-"`

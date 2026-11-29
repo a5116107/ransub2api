@@ -11,8 +11,9 @@ beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); localStorage.clear();
 afterEach(() => { vi.useRealTimers() })
 describe('Pelican record dashboard', () => {
   it.each([1, 2])('uses the same tool verdict in history and details for schema %s', async version => {
-    const record = { id: 9, plan_id: 4, account_id: 42, account_name: 'Manual account', status: 'success', started_at: '2026-11-29T01:00:00Z', response_text: '<html>untrusted</html>',
+    const record = { id: 9, plan_id: 4, account_id: 42, account_name: 'Manual account', status: 'success', started_at: '2026-11-29T01:00:00Z', response_text: '<html>untrusted</html>', tool_call_validity: { version: 1, status: 'changed', reason: 'route_changed', evaluated_at: '2026-11-29T01:00:00Z' },
       pelican_config: { question_kind: 'tool_call', model_id: 'fixture-model', tool_call_result: {
+        model: 'fixture-model', scope: { version: 1, template: 'add_numbers_v1', model: 'fixture-model', protocol: 'responses_http', reasoning_effort: 'low', stream: true, max_output_tokens: 512 },
         version, protocol: 'responses_http', status: 'pass', reason: 'completed', token_budget: 1024, observed_tokens: 24,
         arguments_verified: true, result_verified: true, rounds: Array.from({ length: 2 }, () => ({ http_status: 200, input_tokens: 10, output_tokens: 2, cached_tokens: null, latency_ms: 5 }))
       } } }
@@ -23,6 +24,7 @@ describe('Pelican record dashboard', () => {
     expect(wrapper.get('article').text()).toContain(verdict)
     await wrapper.get('article button').trigger('click'); await flushPromises()
     expect(wrapper.get('[data-testid="tool-verdict"]').text()).toBe(verdict)
+    expect(wrapper.get('[data-testid="tool-route"]').text()).toBe(`admin.accounts.pelicanTest.tool.route.${version === 1 ? 'route_changed' : 'scope_not_observed'}`)
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('untrusted')
     wrapper.unmount()

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
@@ -27,6 +28,8 @@ type toolCallProbeKey struct{}
 // availability, model authenticity, intelligence or scheduling permission.
 // Only allowlisted conclusions and actual usage are retained, never history.
 type ToolCallProbeResult struct {
+	Scope             *ToolCallProbeScope  `json:"scope,omitempty"`
+	RuleVersion       *time.Time           `json:"rule_version,omitempty"`
 	Version           int                  `json:"version"`
 	Status            string               `json:"status"`
 	Reason            string               `json:"reason"`
@@ -37,6 +40,32 @@ type ToolCallProbeResult struct {
 	ArgumentsVerified bool                 `json:"arguments_verified"`
 	ResultVerified    bool                 `json:"result_verified"`
 	Rounds            []ToolCallProbeRound `json:"rounds"`
+	routes            []*QualityRouteEvidence
+	route             *QualityRouteEvidence
+}
+
+// This fixed capability scope is deliberately separate from text availability.
+// Non-empty tools and tool history remain unsupported by the text scope parser.
+type ToolCallProbeScope struct {
+	Version         int    `json:"version"`
+	Template        string `json:"template"`
+	Model           string `json:"model"`
+	Protocol        string `json:"protocol"`
+	ReasoningEffort string `json:"reasoning_effort"`
+	Stream          bool   `json:"stream"`
+	MaxOutputTokens int    `json:"max_output_tokens"`
+}
+
+type ToolCallProbeValidity struct {
+	Version     int       `json:"version"`
+	Status      string    `json:"status"`
+	Reason      string    `json:"reason"`
+	EvaluatedAt time.Time `json:"evaluated_at"`
+}
+
+func (s *ToolCallProbeScope) valid(model string) bool {
+	return s != nil && s.Version == 1 && s.Template == "add_numbers_v1" && s.Model != "" && s.Model == model &&
+		s.Protocol == "responses_http" && s.ReasoningEffort == "low" && s.Stream && s.MaxOutputTokens == 512
 }
 
 type ToolCallProbeRound struct {
@@ -81,6 +110,8 @@ func (s *AccountTestService) runToolCallBackground(ctx context.Context, accountI
 		probe.TokenBudget = 1024
 	}
 	snapshot.ToolCallResult = probe
+	observation := &availabilityProbeObservation{}
+	ctx = context.WithValue(ctx, availabilityProbeSnapshotKey{}, observation)
 	ctx, cancel := context.WithTimeout(context.WithValue(ctx, toolCallProbeKey{}, probe), 90*time.Second)
 	defer cancel()
 	w := &pelicanRecorder{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
@@ -99,6 +130,7 @@ func (s *AccountTestService) runToolCallBackground(ctx context.Context, accountI
 		probe.Reason = "local_admission"
 	}
 	finished := time.Now()
+	confirmToolCallScope(probe, observation.snapshot)
 	snapshot.AvailabilityResult = &AvailabilityProbeResult{Version: 1, Status: "inconclusive", Reason: "tool_probe_not_text", StartedAt: started, FinishedAt: finished}
 	status, message := "failed", probe.Reason
 	if probe.Status == "pass" {
@@ -160,6 +192,7 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 		req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 		req.Header.Set("Session-Id", session)
+		candidate := qualityRouteForRequest(account, req, proxy)
 		start := time.Now()
 		// No application retry, credential fallback or TLS retry. Every physical
 		// call uses the original test transport, shared Key admission and proxy.
@@ -171,6 +204,7 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 			return finish("inconclusive", "incomplete_response")
 		}
 		observation := ToolCallProbeRound{HTTPStatus: resp.StatusCode}
+		sourceConfirmed := false
 		stream, reason := func() (toolCallStream, string) {
 			defer func() { _ = resp.Body.Close() }()
 			stop := context.AfterFunc(req.Context(), func() { _ = resp.Body.Close() })
@@ -180,6 +214,24 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 			if !sentOK || !gotOK || sentIdentity != gotIdentity || resp.Request.URL == nil || resp.Request.URL.String() != req.URL.String() || resp.Request.Method != req.Method || resp.Request.Host != req.Host {
 				return toolCallStream{}, "response_source_unconfirmed"
 			}
+			// Body is already consumed by the transport. Verify its immutable
+			// replay copy, as the existing physical route observer does.
+			if resp.Request.GetBody == nil || resp.Request.Response != nil {
+				return toolCallStream{}, "response_source_unconfirmed"
+			}
+			replay, replayErr := resp.Request.GetBody()
+			if replayErr != nil || replay == nil {
+				if replay != nil {
+					_ = replay.Close()
+				}
+				return toolCallStream{}, "response_source_unconfirmed"
+			}
+			returnedBody, replayErr := io.ReadAll(io.LimitReader(replay, int64(len(body))+1))
+			closeErr := replay.Close()
+			if replayErr != nil || closeErr != nil || !bytes.Equal(body, returnedBody) {
+				return toolCallStream{}, "response_source_unconfirmed"
+			}
+			sourceConfirmed = true
 			if resp.StatusCode != http.StatusOK {
 				return toolCallStream{}, "request_rejected"
 			}
@@ -191,6 +243,10 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 		observation.LatencyMs = time.Since(start).Milliseconds()
 		observation.InputTokens, observation.OutputTokens, observation.CachedTokens = toolCallUsage(stream.response)
 		probe.Rounds = append(probe.Rounds, observation)
+		if !sourceConfirmed {
+			candidate = nil
+		}
+		probe.routes = append(probe.routes, candidate)
 		if observation.InputTokens != nil {
 			probe.ObservedTokens += *observation.InputTokens
 		}
@@ -231,6 +287,82 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 	probe.Status, probe.Reason = "pass", "completed"
 	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 	return nil
+}
+
+func confirmToolCallScope(probe *ToolCallProbeResult, snapshot *requesttiming.Snapshot) {
+	probe.Scope, probe.route = nil, nil
+	if snapshot == nil || snapshot.Truncated || len(probe.Rounds) == 0 || len(probe.routes) != len(probe.Rounds) {
+		return
+	}
+	physical, egress := 0, 0
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Kind == "http" {
+			physical++
+		}
+		if attempt.Kind != "egress" {
+			continue
+		}
+		if egress >= len(probe.routes) || probe.routes[egress] == nil || probe.routes[0] == nil ||
+			probe.routes[egress].AccountID != attempt.AccountID || probe.routes[egress].Fingerprint != probe.routes[0].Fingerprint ||
+			attempt.Status != http.StatusOK || attempt.Error != "" || !qualityRouteAttemptObserved(snapshot, &attempt, "responses_http") {
+			return
+		}
+		egress++
+	}
+	if physical != len(probe.Rounds) || egress != len(probe.Rounds) {
+		return
+	}
+	probe.Scope = &ToolCallProbeScope{Version: 1, Template: "add_numbers_v1", Model: probe.Model, Protocol: probe.Protocol,
+		ReasoningEffort: "low", Stream: true, MaxOutputTokens: 512}
+	probe.route = probe.routes[0]
+}
+
+func toolCallMeasurementHash(result *ScheduledTestResult) string {
+	return qualityMeasurementHash([]any{"tool-call-route-v1", result.PelicanConfig.ModelID, result.PelicanConfig.ToolCallResult,
+		qualityMeasurementSQLTime(result.StartedAt).UTC(), qualityMeasurementSQLTime(result.FinishedAt).UTC()})
+}
+
+func recordToolCallRoute(plan *ScheduledTestPlan, result *ScheduledTestResult) {
+	result.QualityRouteEvidence, result.ToolCallValidity = nil, nil
+	probe := result.PelicanConfig.ToolCallResult
+	if plan == nil || !isToolCallPlan(plan.PelicanConfig) || result.PelicanConfig.ModelID != plan.ModelID ||
+		probe == nil || probe.Version != 1 || probe.Protocol != "responses_http" || !probe.Scope.valid(probe.Model) || probe.route == nil || probe.route.AccountID != plan.AccountID || plan.UpdatedAt.IsZero() {
+		return
+	}
+	version := plan.UpdatedAt
+	probe.RuleVersion = &version
+	evidence := *probe.route
+	evidence.MeasurementHash, evidence.ObservedAt = toolCallMeasurementHash(result), result.FinishedAt
+	evidence.FaultVersion, evidence.FaultRound = nil, ""
+	if evidence.MatchesResult(result) {
+		result.QualityRouteEvidence = &evidence
+	}
+}
+
+// No freshness policy is configured for this capability yet: even a matching
+// route is historical evidence, never current admission or model identity.
+func AssessToolCallProbeValidity(result *ScheduledTestResult, ruleVersion time.Time, enabled bool, at time.Time, route *QualityMeasurementRouteValidity) *ToolCallProbeValidity {
+	if result == nil || !isToolCallPlan(result.PelicanConfig) {
+		return nil
+	}
+	out := &ToolCallProbeValidity{Version: 1, Status: "unknown", Reason: "scope_not_observed", EvaluatedAt: at}
+	p := result.PelicanConfig.ToolCallResult
+	if p == nil || !p.Scope.valid(p.Model) || p.RuleVersion == nil || result.FinishedAt.IsZero() || result.FinishedAt.Before(result.StartedAt) || at.Before(result.FinishedAt) || route == nil {
+		return out
+	}
+	if route.Status != "matching" {
+		out.Status, out.Reason = route.Status, route.Reason
+		return out
+	}
+	switch {
+	case !enabled:
+		out.Reason = "rule_paused"
+	case !qualityMeasurementSQLTime(*p.RuleVersion).Equal(qualityMeasurementSQLTime(ruleVersion)):
+		out.Status, out.Reason = "changed", "rule_changed"
+	default:
+		out.Status, out.Reason = "matching", "historical_only"
+	}
+	return out
 }
 
 type toolCallStream struct {

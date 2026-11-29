@@ -261,7 +261,7 @@
               <div>{{ t('admin.accounts.pelicanTest.generatedAt') }}：{{ run.startedAt ? formatDate(run.startedAt) : '—' }}</div>
               <div>{{ t('admin.accounts.pelicanTest.duration') }}：{{ run.durationMs == null ? '—' : `${(run.durationMs / 1000).toFixed(1)} s` }}</div>
             </div>
-            <ToolCallProbeCard v-if="run.questionKind === TOOL_CALL_QUESTION" class="m-3" :result="run.toolCallResult" :model="run.modelId" />
+            <ToolCallProbeCard v-if="run.questionKind === TOOL_CALL_QUESTION" class="m-3" :result="run.toolCallResult" :model="run.modelId" :validity="run.toolCallValidity" />
             <div v-else-if="run.html" class="aspect-[4/3] bg-white dark:bg-white">
               <iframe :srcdoc="run.html" class="h-full w-full border-0" sandbox="allow-scripts" referrerpolicy="no-referrer" :title="`${t('admin.accounts.pelicanTest.output')} ${index + 1}`"></iframe>
             </div>
@@ -336,6 +336,7 @@ const testModes: TestMode[] = ['question', 'probe', 'modeltrace']
 type RunStatus = 'running' | 'success' | 'error'
 interface TestRun {
   toolCallResult?: PelicanTestConfig['tool_call_result']
+  toolCallValidity?: ScheduledTestResult['tool_call_validity']
   questionKind?: PelicanTestConfig['question_kind']
   // 定时探针结果的判定；手动题目测试没有。
   verdict?: StateProbeVerdict
@@ -580,7 +581,7 @@ function previewScheduled(result: ScheduledTestResult) {
   const config = result.pelican_config
   if (config) editSchedule(config, config.model_id || modelId.value)
   const html = isTextAnswerKind(config?.question_kind) ? '' : extractHtml(result.response_text)
-  runs.value = [{ id: `scheduled-${result.id}`, toolCallResult: config?.tool_call_result, questionKind: config?.question_kind || 'pelican', verdict: stateProbeVerdict(result) ?? undefined, status: result.status === 'success' ? 'success' : 'error', output: result.response_text, html, error: result.error_message,
+  runs.value = [{ id: `scheduled-${result.id}`, toolCallResult: config?.tool_call_result, toolCallValidity: result.tool_call_validity, questionKind: config?.question_kind || 'pelican', verdict: stateProbeVerdict(result) ?? undefined, status: result.status === 'success' ? 'success' : 'error', output: result.response_text, html, error: result.error_message,
     source: 'scheduled', startedAt: result.started_at, finishedAt: result.finished_at,
     durationMs: result.latency_ms, modelId: config?.model_id, reasoningEffort: config?.reasoning_effort
   }]

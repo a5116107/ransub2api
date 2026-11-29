@@ -5496,3 +5496,17 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 本切片终检：权限handler/race 1.205s、路由/race 1.182s退出0，四包go vet unit,integration退出0；复用Go1.27.4构建的golangci-lint-v2.15.0原fast增量最终0 issues/exit0。系统Go1.26构建的旧lint版本拒绝保持失败记录；未降Go版本或放宽lint。141本地链接0缺失、diff空白检查通过。供应商五请求对照首轮因fixture账号非active且未显式启用采集而统计0，按真实原筛选补fixture后绿色；不改变生产筛选。Linux更新后的新增回归0.050s通过。
 - 下一独立可执行验收为C1工具观察绑定准确来源/模型/协议档的证据scope，复用原时效和线路边界，旧无scope记录保留未知；这不依赖尚缺的供应商B2合同，也不以此打开产品准入。计划中原C1/C2父验收及外部等待继续保留。
+
+
+## 2026-11-29：D7.4-C1 工具样本的真实范围与只读线路复核
+
+- 延续9b123d768交付后的下一就绪验收，沿同一工作区/计划12.1.19补工具历史来源，不开产品准入、不改原文本availability scope，不另建状态表/worker/副本。单次工具结果的历史pass与当前配置是否仍是该线路分开，旧记录缺scope或私有绑定不补造证据。
+- 固定加法模板保存实际请求模型/Responses HTTP/low/流式/每轮512输出上限的有界scope。两轮逐次核对响应Request的URL/方法/身份和GetBody重放字节，再复用原requesttiming物理发送/首字节事件与QualityRouteEvidence私有结果信封；缺物理发送、额外身份、重写正文、重定向或路线不一致保持范围未知。定时runner复核计划账号/请求模型，才绑定规则版本、SQL精度UTC时间和完整样本摘要；公开JSON、配置注入、另账号/旧模板不提供私有凭据证明。
+- 原GetResult在同一repeatable-read只读事务复用既有指纹/授权读取及数据库核对时间，返回可选tool_call_validity。当前账号Key/端点/代理/模型映射变化、规则停用/修订、旧无绑定和篡改样本明确变化/未知；原工具样本结论不被配置变动改写。所有公开结果隐藏Key/端点/私有连接/指纹/摘要。没有工具有效期配置时，即使matching也只说明读取时配置一致，不保证此刻可用、不恢复账号或授予成员。
+- 开发初轮误用availabilityRequestPayload读取已消费的response.Request.Body，原两轮/预算回归真实失败response_source_unconfirmed；定位后改核对有界GetBody重放字节，保持Body生命周期和原流式解析。另一个真实PG读取为unknown：私有摘要混用了本机+08时间和SQL UTC表示；按同一瞬间的SQL精度UTC计算摘要，原时钟/期限不放宽，增加timezone重放不变回归。最初native范围夹具未启用本地私有HTTP路线，按原安全配置补齐夹具，不放宽产品出站。
+- 单测保留真实HTTP正例、公开型号→实际发送型号、合成响应无物理事件、重写/重定向/额外身份、公开JSON不授予私有绑定、未知/停用/改规则/改线路、样本篡改及原质量线路行为。PG专项扩展原工具runner→持久结果→独立详情，换Key/端点/代理/映射、暂停/修改规则、删私有绑定/改token数及恢复、取消读取后恢复；无额外上游调用、不改预算/quality/availability/下游计费。首轮工具与原质量线路PG聚焦59.024s已过，增补端点/代理及原fault扩大回归终检另记。
+- 前端计划结果、IQ预览、历史卡与详情共用原ToolCallProbeCard，增加一条可读线路结论，历史通过仍与读时变化分开。元数据版本/范围/原因与状态不一致时中性；新字段缺失保持旧结果可读。新增历史集成回归抓到列表卡漏传toolCallValidity导致列表/详情不一致，已原位补齐所有调用者，不新增第二套结果卡。最终六套Vitest77pass（19.08s），vue-tsc与10路径ESLint exit0。Edge中英×390/1440×浅深色56检查通过，含历史pass并列线路变更/计划暂停/改规则、无scope/矛盾/旧记录中性及键盘切换，0页面异常/未预期请求；tool-scope-browser.latest.json绑定组件/翻译源码hash，四张截图保存于既有证据目录。浏览器为实际组件/CSS配隔离props，不冒充生产或数据库证据。
+- 原QualityRouteEvidence及私有字段名保留以兼容已有质量历史，只扩展它的已有结果绑定；工具scope与质量测量完全独立，不复用文本通过作为工具通过。无schema变更，源码回退保留历史/用量/成员。用户关于工具证据有效期的产品策略问题已发出，历史绑定与独立回归继续推进；当前不新增隐式有效期、自动检测或产品放行。最终Windows/Linux/PG/vet/lint与提交状态见STATE。
+
+- 本切片最终终检：Windows `go test -race -p 1 -parallel 2 -tags=unit ./internal/service ./internal/handler/admin ./internal/server/routes -run '^Test(ToolCall|QualityMeasurement|QualityRoute|MonitoringProbeCoverage|MonitoringProbePlanDraft|PelicanSchedule|PelicanSample|Scheduled|ChannelOperationsRoutes)' -count=1 -timeout=3m`三包通过（1.541s/1.227s/1.156s）；Linux同源码/过滤器、无race通过（0.108s/0.023s/0.027s），非Linux数据库或全仓测试。真实PG扩大专项最终输出repository74.028s退出0，复用`tool-scope-postgres.latest.txt`；先前59.024s首轮不重复累加。四包`go vet -p 1 -tags 'unit,integration'`退出0，Go1.27.4构建的golangci-lint-v2.15.0同四包增量fast最终`0 issues.`。
+- 前端同六套最终重跑77pass/0fail（36.04s），vue-tsc及10路径ESLint退出0；原Browserslist陈旧警告保留，不改变依赖。56项Edge最小证据逐一比对组件/中英翻译SHA-256全部一致，页面异常/未预期请求0；142条本地文档链接0缺失，diff空白及新增TODO/FIXME/XXX检查通过。Linux首次登录shell重置PATH报go未找到、改非登录shell后镜像GOTOOLCHAIN=local拒绝较新go.mod，最终显式auto复用已存在1.27.4工具链通过；没有降版本、放宽断言或把环境失败算通过。Linux任务容器随退出自动移除，测试scratch和提交收口继续按STATE约定处理；无新dist/clone/worktree，原受限产物未动。此前“一起提交”的首页/landing/图册已由62e847f61收口，本轮没有重复改动或遗漏待提交的同批首页文件。原28项20done/8partial保持；完整C1/B2/C2及原缓存域/混版/生产验收继续开放，仅本地提交，不CI/推送/PR/发行/迁移/部署。

@@ -12,6 +12,8 @@ import (
 // private result envelope persists it; neither rule JSON nor API results accept
 // or expose account/connection fingerprints. It attests to the selected account
 // configuration, not the provider's internal route or physical network exit.
+// Tool-call observations reuse this existing private envelope; their fixed
+// capability scope and measurement hash remain separate from answer quality.
 type QualityRouteEvidence struct {
 	Version            int       `json:"version"`
 	AccountID          int64     `json:"account_id"`
@@ -34,6 +36,16 @@ type QualityMeasurementRouteValidity struct {
 func (e *QualityRouteEvidence) MatchesResult(result *ScheduledTestResult) bool {
 	if e == nil || e.Version != 1 || e.AccountID <= 0 || result == nil || result.PelicanConfig == nil {
 		return false
+	}
+	if isToolCallPlan(result.PelicanConfig) {
+		p := result.PelicanConfig.ToolCallResult
+		fingerprint, err := hex.DecodeString(e.Fingerprint)
+		return p != nil && p.Version == 1 && p.Scope.valid(p.Model) && p.RuleVersion != nil && !p.RuleVersion.IsZero() &&
+			err == nil && len(fingerprint) == 32 && len(e.Fingerprint) == 64 && e.Fingerprint == strings.ToLower(e.Fingerprint) &&
+			e.MeasurementHash == toolCallMeasurementHash(result) && !e.ObservedAt.IsZero() &&
+			qualityMeasurementSQLTime(e.ObservedAt).Equal(qualityMeasurementSQLTime(result.FinishedAt)) &&
+			!result.FinishedAt.Before(result.StartedAt) && !result.StartedAt.IsZero() &&
+			e.ConnectionID == "" && e.ConnectionRevision == 0 && e.FaultVersion == nil && e.FaultRound == ""
 	}
 	m := result.PelicanConfig.QualityMeasurement
 	probe := qualityMeasurementProbe(result)

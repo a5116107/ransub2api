@@ -33,7 +33,7 @@
               <p>{{ t('admin.accounts.pelicanTest.generatedAt') }}：{{ formatDate(card.record.startedAt) }}</p>
             </div>
             <div class="mt-3 overflow-hidden rounded-xl bg-gray-50" :class="card.record.toolCall ? '' : 'aspect-[4/3]'">
-              <ToolCallProbeCard v-if="card.record.toolCall" :result="card.record.toolCallResult" :model="card.record.modelId" />
+              <ToolCallProbeCard v-if="card.record.toolCall" :result="card.record.toolCallResult" :model="card.record.modelId" :validity="card.record.toolCallValidity" />
               <iframe v-else-if="card.record.html" :srcdoc="card.record.html" class="pointer-events-none h-full w-full border-0" tabindex="-1" sandbox="allow-scripts" referrerpolicy="no-referrer" :title="card.account.name" />
               <p v-else-if="!card.loaded && !card.loadError" class="p-4 text-sm text-gray-500">{{ t('common.loading') }}...</p>
               <pre v-else-if="card.record.output && !card.record.html" class="whitespace-pre-wrap break-words p-4 text-sm text-gray-800">{{ card.record.output }}</pre>
@@ -59,7 +59,7 @@
           <button type="button" class="btn btn-secondary" @click="selected = null">{{ t('common.close') }}</button>
         </header>
         <PelicanQuestionSnapshot :question="selected.record.pelicanQuestion" :actual-prompt="selected.record.actualPrompt" />
-        <ToolCallProbeCard v-if="selected.record.toolCall" class="m-4 overflow-auto" :result="selected.record.toolCallResult" :model="selected.record.modelId" />
+        <ToolCallProbeCard v-if="selected.record.toolCall" class="m-4 overflow-auto" :result="selected.record.toolCallResult" :model="selected.record.modelId" :validity="selected.record.toolCallValidity" />
         <iframe v-else-if="selected.record.html" :srcdoc="selected.record.html" class="min-h-0 w-full flex-1 border-0" sandbox="allow-scripts" referrerpolicy="no-referrer" :title="selected.account.name" />
         <p v-else-if="!selected.loaded && !selected.loadError" class="p-4">{{ t('common.loading') }}...</p>
         <pre v-else class="overflow-auto whitespace-pre-wrap p-4 text-sm">{{ detailText(selected) }}</pre>
@@ -104,6 +104,7 @@ interface ManualRecord {
 interface DisplayRecord {
   toolCall?: boolean
   toolCallResult?: ToolCallProbeResult
+  toolCallValidity?: ScheduledTestResult['tool_call_validity']
   pelicanQuestion?: PelicanQuestion
   actualPrompt?: string
   source: 'manual' | 'scheduled'
@@ -214,7 +215,7 @@ function manualCards(server: PelicanHistoryResult[]): Card[] {
   return [...results.values()]
 }
 function serverRecord(result: ScheduledTestResult): DisplayRecord {
-  return { toolCall: result.pelican_config?.question_kind === TOOL_CALL_QUESTION, toolCallResult: result.pelican_config?.tool_call_result, pelicanQuestion: result.pelican_config?.pelican_question, actualPrompt: result.pelican_config?.actual_prompt || result.pelican_config?.prompt, source: 'scheduled', startedAt: result.started_at, durationMs: result.latency_ms,
+  return { toolCall: result.pelican_config?.question_kind === TOOL_CALL_QUESTION, toolCallResult: result.pelican_config?.tool_call_result, toolCallValidity: result.tool_call_validity, pelicanQuestion: result.pelican_config?.pelican_question, actualPrompt: result.pelican_config?.actual_prompt || result.pelican_config?.prompt, source: 'scheduled', startedAt: result.started_at, durationMs: result.latency_ms,
     modelId: result.pelican_config?.model_id, reasoningEffort: result.pelican_config?.reasoning_effort,
     status: result.status, verdict: stateProbeVerdict(result) ?? undefined, output: result.response_text || '',
     html: isTextAnswerKind(result.pelican_config?.question_kind) ? '' : extractPelicanHtml(result.response_text || ''), error: result.error_message }

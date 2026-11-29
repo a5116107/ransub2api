@@ -4,17 +4,41 @@ import { describe, expect, it } from 'vitest'
 import ToolCallProbeCard from '../ToolCallProbeCard.vue'
 import zh from '@/i18n/locales/zh'
 import en from '@/i18n/locales/en'
-import type { ToolCallProbeResult } from '@/types'
+import type { ScheduledTestResult, ToolCallProbeResult } from '@/types'
 
 const result: ToolCallProbeResult = {
   version: 1, status: 'pass', reason: 'completed', protocol: 'responses_http', model: 'mapped-model',
   token_budget: 1024, observed_tokens: 24, arguments_verified: true, result_verified: true,
   rounds: Array.from({ length: 2 }, () => ({ http_status: 200, latency_ms: 35, input_tokens: 10, output_tokens: 2, cached_tokens: null }))
 }
-function card(value?: ToolCallProbeResult, locale = 'zh') {
-  return mount(ToolCallProbeCard, { props: { result: value, model: 'public-model' }, global: { plugins: [createI18n({ legacy: false, locale, messages: { zh, en } })] } })
+function card(value?: ToolCallProbeResult, locale = 'zh', validity?: ScheduledTestResult['tool_call_validity']) {
+  return mount(ToolCallProbeCard, { props: { result: value, model: 'public-model', validity }, global: { plugins: [createI18n({ legacy: false, locale, messages: { zh, en } })] } })
 }
 describe('independent tool-call conclusions', () => {
+  const scoped = { ...result, scope: { version: 1, template: 'add_numbers_v1', model: 'mapped-model', protocol: 'responses_http', reasoning_effort: 'low', stream: true, max_output_tokens: 512 } }
+  it.each(['zh', 'en'])('separates historical success from read-time route changes in %s', async locale => {
+    const wrapper = card(scoped, locale, { version: 1, status: 'matching', reason: 'historical_only', evaluated_at: '2026-11-29T01:00:00Z' })
+    expect(wrapper.get('[data-testid="tool-route"]').text()).toContain(locale === 'zh' ? '仅为历史结果' : 'Historical result only')
+    await wrapper.setProps({ validity: { version: 1, status: 'changed', reason: 'route_changed', evaluated_at: '2026-11-29T01:01:00Z' } })
+    expect(wrapper.get('[data-testid="tool-route"]').text()).toContain(locale === 'zh' ? '旧检测结果不适用' : 'old result does not apply')
+    expect(wrapper.get('[data-testid="tool-verdict"]').text()).toBe(locale === 'zh' ? '通过' : 'Passed')
+    wrapper.unmount()
+  })
+  it.each([
+    { version: 2, status: 'matching', reason: 'historical_only', evaluated_at: '2026-11-29T01:00:00Z' },
+    { version: 1, status: 'changed', reason: 'historical_only', evaluated_at: '2026-11-29T01:00:00Z' },
+    { version: 1, status: 'matching', reason: '<script>private</script>', evaluated_at: '2026-11-29T01:00:00Z' }
+  ])('keeps unsupported or contradictory read evidence neutral', value => {
+    const wrapper = card(scoped, 'zh', value as ScheduledTestResult['tool_call_validity'])
+    expect(wrapper.get('[data-testid="tool-route"]').text()).toContain('未完整确认')
+    expect(wrapper.text()).not.toContain('private')
+    wrapper.unmount()
+  })
+  it('never infers a route from an old result without physical scope', () => {
+    const wrapper = card(result, 'zh', { version: 1, status: 'matching', reason: 'historical_only', evaluated_at: '2026-11-29T01:00:00Z' })
+    expect(wrapper.get('[data-testid="tool-route"]').text()).toContain('未完整确认')
+    wrapper.unmount()
+  })
   it.each(['zh', 'en'])('shows both stages, model mapping and actual usage in %s', locale => {
     const wrapper = card(result, locale)
     expect(wrapper.get('[data-testid="tool-verdict"]').text()).toBe(locale === 'zh' ? '通过' : 'Passed')
