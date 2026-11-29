@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +24,109 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
+	db, _ := repository.UpstreamChannelsTestDatabase(t)
+	ctx := t.Context()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "model_pricing.json"), []byte(`{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025}}`), 0600))
+	pricing := service.NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: dir, UpdateIntervalHours: 24}}, nil)
+	require.NoError(t, pricing.Initialize())
+	t.Cleanup(pricing.Stop)
+	repo := repository.NewChannelRepository(db)
+	svc := service.NewChannelService(repo, nil, nil, pricing, nil)
+	router := gin.New()
+	router.POST("/preview", admin.NewChannelHandler(svc, nil, nil).ProcurementClassificationPreview)
+	var group, account int64
+	require.NoError(t, db.QueryRow(`INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled,profit_min_margin,profit_safety_buffer) VALUES('Component product','openai',0.5,true,0.1,0.1) RETURNING id`).Scan(&group))
+	at := time.Now().UTC().Add(-time.Minute)
+	fresh := at.Add(time.Hour)
+	entry := map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true,
+		"price_reference": map[string]any{"version": 1, "currency": "USD", "unit": "per_1m_tokens_before_group_rate", "components": map[string]string{"input": "2", "output": "10", "cache_read": "0", "cache_write": "2.5"}}}
+	snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &fresh, Data: map[string]any{
+		"schema_version": 1, "object": "sub2api.key_billing", "billing_scope": "token", "selected_group_id": "42", "resolved_rate_multiplier": .25, "peak_rate_enabled": false, "observed_at": at.Format(time.RFC3339Nano),
+		"rate_applicability": map[string]any{"schema_version": 1, "source_version": "component-fixture", "observed_at": at, "expires_at": fresh, "entries": []any{entry}}}}
+	extra, err := json.Marshal(map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingRateSyncEnabledExtraKey: true, service.UpstreamBillingProbeEnabledExtraKey: true})
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRow(`INSERT INTO accounts(name,platform,type,rate_multiplier,credentials,extra) VALUES('Component source','openai','apikey',0.25,'{"api_key":"component-private-key","base_url":"https://component-private.example/v1","header_override_enabled":true,"header_overrides":{"X-Sub2API-Group-ID":"42"}}',$1::jsonb) RETURNING id`, string(extra)).Scan(&account))
+	_, err = db.Exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, group)
+	require.NoError(t, err)
+	command := service.ProcurementPreviewCommand{ProductGroupID: &group, Requests: []service.ProfitPreviewRequestScope{{AccountID: account, PublicModel: "gpt-fixture", Scope: service.AvailabilityRequestScope{Version: 2, Model: "gpt-fixture", Protocol: "responses_http", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}}}}
+	read := func() *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(command)
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("POST", "/preview", strings.NewReader(string(raw))))
+		return w
+	}
+	check := func(w *httptest.ResponseRecorder, sale, state string) {
+		t.Helper()
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var response struct {
+			Data service.ProcurementClassificationPreview `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		require.Len(t, response.Data.Results, 1)
+		result := response.Data.Results[0]
+		require.Equal(t, "not_evaluated", result.Qualification)
+		require.NotNil(t, result.Product.ComponentPrice)
+		require.Equal(t, state, result.Product.ComponentPrice.State, w.Body.String())
+		require.Equal(t, 5, result.Product.EvaluatedGates.Version)
+		require.Equal(t, state, result.Product.EvaluatedGates.State, "component rejection must be reflected by the same summary")
+		require.Equal(t, sale, *result.Product.ComponentPrice.Components[0].Sale)
+		require.Equal(t, "0.5", *result.Product.ComponentPrice.Components[0].Purchase)
+		for _, secret := range []string{"component-private-key", "component-private.example", "credentials", "route_fingerprint"} {
+			require.NotContains(t, w.Body.String(), secret)
+		}
+		if destination := os.Getenv("SUB2API_COMPONENT_PRICE_FIXTURE"); destination != "" {
+			// Opt-in browser evidence: the original handler's sanitized receipt,
+			// never the account or private snapshot used to construct the fixture.
+			require.NoError(t, os.WriteFile(destination, w.Body.Bytes(), 0600))
+		}
+	}
+	var before, after string
+	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&before))
+	check(read(), "1", "pass")
+	price := 4e-6
+	channel := &service.Channel{Name: "Component channel", Status: "active", BillingModelSource: service.BillingModelSourceUpstream, GroupIDs: []int64{group}, ModelPricing: []service.ChannelModelPricing{{Platform: "openai", Models: []string{"gpt-fixture"}, InputPrice: &price}}}
+	require.NoError(t, repo.Create(ctx, channel))
+	check(read(), "2", "pass")
+	price = 1e-6
+	groupPrices, err := json.Marshal([]service.ChannelModelPricing{{Models: []string{"gpt-fixture"}, Platform: "openai", InputPrice: &price}})
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE groups SET model_pricing=$1::jsonb WHERE id=$2`, string(groupPrices), group)
+	require.NoError(t, err)
+	check(read(), "0.5", "fail")
+	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
+	require.Equal(t, before, after)
+	_, err = db.Exec(`ALTER TABLE channel_model_pricing RENAME TO hidden_component_pricing`)
+	require.NoError(t, err)
+	require.Equal(t, 503, read().Code)
+	_, err = db.Exec(`ALTER TABLE hidden_component_pricing RENAME TO channel_model_pricing`)
+	require.NoError(t, err)
+	check(read(), "0.5", "fail")
+	previewRepo := repo.(service.ProcurementCatalogRepository)
+	preview, err := previewRepo.PreviewProcurementClassification(ctx, &command, func(ctx context.Context, input service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+		// The outer transaction already loaded all billing inputs. A concurrent
+		// administrative price change must not leak into half of this result.
+		_, writeErr := db.Exec(`UPDATE groups SET model_pricing='[]'::jsonb WHERE id=$1`, group)
+		require.NoError(t, writeErr)
+		return svc.ProcurementComponentPrice(ctx, input)
+	})
+	require.NoError(t, err)
+	require.Equal(t, "0.5", *preview.Results[0].Product.ComponentPrice.Components[0].Sale)
+	check(read(), "2", "pass")
+	_, err = db.Exec(`UPDATE groups SET model_pricing=$1::jsonb WHERE id=$2`, string(groupPrices), group)
+	require.NoError(t, err)
+	check(read(), "0.5", "fail")
+	scoped, err := previewRepo.PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{group}), &command, svc.ProcurementComponentPrice)
+	require.NoError(t, err)
+	require.Nil(t, scoped.Results[0].Product.ComponentPrice, "scoped observers retain the old preview without procurement price disclosure")
+	command.EvaluateCandidate = true
+	_, err = previewRepo.PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{group}), &command, svc.ProcurementComponentPrice)
+	require.ErrorIs(t, err, service.ErrObserverScope)
+}
 
 func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
@@ -257,7 +362,10 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 		candidate := read(true)
 		row := candidate.Results[0]
 		require.Equal(t, "constraints_passed", row.Product.State, "classification=%s reason=%s applicability=%s; product=%+v", row.State, row.Reason, row.Applicability, row.Product)
-		require.Equal(t, "pass", row.Product.EvaluatedGates.State)
+		require.Equal(t, "unknown", row.Product.EvaluatedGates.State)
+		require.Equal(t, "component_price_unavailable", row.Product.EvaluatedGates.Reason)
+		require.Equal(t, "pass", row.Product.EvaluatedGates.Gates[0].State)
+		require.Equal(t, "pass", row.Product.EvaluatedGates.Gates[1].State)
 		require.Equal(t, 2, row.Product.Version)
 		require.False(t, row.Product.Candidate.InProduct)
 		require.Equal(t, "pass", row.Product.Candidate.SourceState)
@@ -374,7 +482,7 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 		require.Equal(t, "fail", out.Results[0].Product.EvaluatedGates.State)
 		require.Equal(t, "account_controls_failed", out.Results[0].Product.EvaluatedGates.Reason)
 		require.Equal(t, "scheduling_disabled", out.Results[0].Product.AccountControls.Reason)
-		require.Equal(t, 2, out.Results[0].Product.EvaluatedGates.RequiredGates)
+		require.Equal(t, 3, out.Results[0].Product.EvaluatedGates.RequiredGates)
 		require.Equal(t, 1, out.Results[0].Product.EvaluatedGates.PassedGates)
 		require.Equal(t, out.ObservedAt, out.Results[0].Product.EvaluatedGates.EvaluatedAt)
 		require.Equal(t, out.ObservedAt.Add(service.ProcurementPreviewTTL), *out.Results[0].Product.EvaluatedGates.ValidUntil)
@@ -386,10 +494,11 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 			require.NoError(t, err)
 		})
 		out = readProduct(groupID)
-		require.Equal(t, "pass", out.Results[0].Product.EvaluatedGates.State)
+		require.Equal(t, "unknown", out.Results[0].Product.EvaluatedGates.State)
+		require.Equal(t, "component_price_unavailable", out.Results[0].Product.EvaluatedGates.Reason)
 		require.Equal(t, 2, out.Results[0].Product.EvaluatedGates.PassedGates)
-		require.Equal(t, 4, out.Results[0].Product.EvaluatedGates.Version)
-		require.Len(t, out.Results[0].Product.EvaluatedGates.Gates, 2)
+		require.Equal(t, 5, out.Results[0].Product.EvaluatedGates.Version)
+		require.Len(t, out.Results[0].Product.EvaluatedGates.Gates, 3)
 		require.Equal(t, "price", out.Results[0].Product.EvaluatedGates.Gates[0].Key)
 		require.Equal(t, "account_controls", out.Results[0].Product.EvaluatedGates.Gates[1].Key)
 		for _, tc := range []struct{ name, apply, undo, reason string }{
@@ -445,17 +554,18 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 			gates := out.Results[0].Product.EvaluatedGates
 			require.Equal(t, "fail", gates.State)
 			require.Equal(t, "account_controls_failed", gates.Reason, "a later unknown cannot conceal the native pause")
-			require.Len(t, gates.Gates, 4)
+			require.Len(t, gates.Gates, 5)
 			for i, expected := range []struct{ key, state, reason string }{
 				{"price", "pass", "price_constraints_passed"}, {"account_controls", "fail", "account_controls_failed"},
 				{"answer_quality", "unknown", "answer_quality_unavailable"}, {"availability", "unknown", "availability_unavailable"},
+				{"component_price", "unknown", "component_price_unavailable"},
 			} {
 				require.Equal(t, expected.key, gates.Gates[i].Key)
 				require.Equal(t, expected.state, gates.Gates[i].State)
 				require.Equal(t, expected.reason, gates.Gates[i].Reason)
 			}
 			require.Equal(t, 1, gates.PassedGates)
-			require.Equal(t, 4, gates.RequiredGates)
+			require.Equal(t, 5, gates.RequiredGates)
 			require.Nil(t, gates.Gates[2].ValidUntil)
 			require.Nil(t, gates.Gates[3].ValidUntil)
 			require.Equal(t, "not_evaluated", out.Results[0].Qualification)
@@ -471,7 +581,9 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 			require.NoError(t, err)
 			out := readProduct(groupID)
 			product := out.Results[0].Product
-			require.Equal(t, "pass", product.EvaluatedGates.State)
+			require.Equal(t, "unknown", product.EvaluatedGates.State)
+			require.Equal(t, "pass", product.EvaluatedGates.Gates[0].State)
+			require.Equal(t, "component_price_unavailable", product.EvaluatedGates.Reason)
 			require.NotNil(t, product.PriceValidUntil)
 			require.True(t, expected.Equal(*product.PriceValidUntil), "use the original declaration's exact deadline, not a new 30-second lease")
 			require.True(t, product.PriceValidUntil.Before(*product.AccountControls.ValidUntil))
@@ -488,7 +600,8 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 			require.Nil(t, out.Results[0].Product.PriceValidUntil)
 			require.Equal(t, "pass", out.Results[0].Product.AccountControls.State, "a fresh account snapshot cannot renew expired price evidence")
 			attest(time.Hour)
-			require.Equal(t, "pass", readProduct(groupID).Results[0].Product.EvaluatedGates.State)
+			require.Equal(t, "unknown", readProduct(groupID).Results[0].Product.EvaluatedGates.State)
+			require.Equal(t, "pass", readProduct(groupID).Results[0].Product.EvaluatedGates.Gates[0].State)
 			var effects int
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM scheduled_test_plans)+(SELECT count(*) FROM scheduled_test_results)+(SELECT count(*) FROM usage_logs)+(SELECT count(*) FROM monitoring_probe_budget_counters)+(SELECT count(*) FROM monitoring_probe_budget_leases)`).Scan(&effects))
 			require.Zero(t, effects)
@@ -524,7 +637,7 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 		require.Equal(t, "constraints_passed", out.Results[0].Product.State)
 		require.Equal(t, "unknown", out.Results[0].Product.EvaluatedGates.State)
 		require.Equal(t, "answer_quality_unavailable", out.Results[0].Product.EvaluatedGates.Reason)
-		require.Equal(t, 4, out.Results[0].Product.EvaluatedGates.RequiredGates)
+		require.Equal(t, 5, out.Results[0].Product.EvaluatedGates.RequiredGates)
 		require.Equal(t, 2, out.Results[0].Product.EvaluatedGates.PassedGates)
 		require.Equal(t, "not_evaluated", out.Results[0].Qualification)
 		policy.Quality, policy.Availability = "not_required", "not_required"
@@ -810,7 +923,9 @@ func TestProcurementPolicyDraftPostgresHTTPAndSnapshot(t *testing.T) {
 		original.PolicyDraft = nil
 		actual := call("admin", &original, 200)
 		require.Nil(t, actual.PolicyDraft)
-		require.Equal(t, "pass", actual.Results[0].Product.EvaluatedGates.State)
+		require.Equal(t, "unknown", actual.Results[0].Product.EvaluatedGates.State)
+		require.Equal(t, "component_price_unavailable", actual.Results[0].Product.EvaluatedGates.Reason)
+		require.Equal(t, "pass", actual.Results[0].Product.EvaluatedGates.Gates[0].State)
 		out := call("admin", command, 200)
 		require.NotNil(t, out.PolicyDraft)
 		require.EqualValues(t, 3, out.PolicyDraft.BasedOnRevision)
@@ -819,7 +934,7 @@ func TestProcurementPolicyDraftPostgresHTTPAndSnapshot(t *testing.T) {
 		require.True(t, out.PolicyDraft.ProfitControlEnabled)
 		require.EqualValues(t, 4, out.Results[0].Product.PolicyRevision)
 		require.Equal(t, "unknown", out.Results[0].Product.EvaluatedGates.State)
-		require.Equal(t, 4, out.Results[0].Product.EvaluatedGates.RequiredGates)
+		require.Equal(t, 5, out.Results[0].Product.EvaluatedGates.RequiredGates)
 		require.Equal(t, "not_evaluated", out.Results[0].Qualification)
 		require.EqualValues(t, 3, command.PolicyDraft.Revision)
 		require.Equal(t, "not_required", saved.Quality)

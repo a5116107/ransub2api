@@ -183,9 +183,7 @@ func (d *upstreamBillingApplicability) verdict(scope *AvailabilityRequestScope, 
 	}
 	verdict, matched, limitedContext := "unknown", false, false
 	for _, entry := range d.Entries {
-		if entry.Model != scope.Model || entry.Protocol != scope.Protocol || entry.ServiceTier != scope.ServiceTier ||
-			entry.ReasoningEffort != scope.ReasoningEffort || entry.ReasoningSummary != scope.ReasoningSummary ||
-			entry.IncludeEncryptedContent != scope.IncludeEncryptedContent || entry.TextVerbosity != scope.TextVerbosity {
+		if !entry.matchesScope(scope) {
 			continue
 		}
 		if entry.Context != "all" {
@@ -210,6 +208,12 @@ func (d *upstreamBillingApplicability) verdict(scope *AvailabilityRequestScope, 
 		return "unknown"
 	}
 	return verdict
+}
+
+func (e upstreamBillingApplicabilityEntry) matchesScope(scope *AvailabilityRequestScope) bool {
+	return scope != nil && e.Model == scope.Model && e.Protocol == scope.Protocol && e.ServiceTier == scope.ServiceTier &&
+		e.ReasoningEffort == scope.ReasoningEffort && e.ReasoningSummary == scope.ReasoningSummary &&
+		e.IncludeEncryptedContent == scope.IncludeEncryptedContent && e.TextVerbosity == scope.TextVerbosity
 }
 
 func guardUpstreamBillingApplicability(account *Account, scope *AvailabilityRequestScope) error {
@@ -245,11 +249,23 @@ func upstreamBillingHasApplicability(account *Account) bool {
 // The offline preview and final send consume one contract at one explicit
 // instant. Legacy/manual routing compatibility is NOT strict scope evidence.
 func upstreamBillingScopeVerdictAt(account *Account, scope *AvailabilityRequestScope, at time.Time) (string, string) {
+	declaration, status, reason := upstreamBillingScopeDeclarationAt(account, at)
+	if reason != "" {
+		return status, reason
+	}
+	status = declaration.verdict(scope, at)
+	if status != "covered" {
+		return status, "profit_upstream_scope_" + status
+	}
+	return status, ""
+}
+
+func upstreamBillingScopeDeclarationAt(account *Account, at time.Time) (*upstreamBillingApplicability, string, string) {
 	if account == nil || account.Type != AccountTypeAPIKey {
-		return "not_declared", "profit_upstream_scope_not_declared"
+		return nil, "not_declared", "profit_upstream_scope_not_declared"
 	}
 	if _, reason := profitControlAccountRateAt(account, at); reason != "" {
-		return "unavailable", reason
+		return nil, "unavailable", reason
 	}
 	var declaration *upstreamBillingApplicability
 	present := false
@@ -262,19 +278,15 @@ func upstreamBillingScopeVerdictAt(account *Account, scope *AvailabilityRequestS
 	// supplier exclusion, invalid declaration or expiry never falls back to it.
 	if !present {
 		if _, manual := account.Extra[UpstreamBillingManualApplicabilityExtraKey]; !manual || manualApplicabilityRevoked(account.Extra) {
-			return "not_declared", "profit_upstream_scope_not_declared"
+			return nil, "not_declared", "profit_upstream_scope_not_declared"
 		}
 		stored, status := manualBillingApplicabilityAt(account, at)
 		if status != "active" {
-			return status, "profit_upstream_scope_" + status
+			return nil, status, "profit_upstream_scope_" + status
 		}
 		declaration = &stored.upstreamBillingApplicability
 	}
-	status := declaration.verdict(scope, at)
-	if status != "covered" {
-		return status, "profit_upstream_scope_" + status
-	}
-	return status, ""
+	return declaration, "", ""
 }
 
 func guardUpstreamBillingHTTPApplicability(account *Account, request *http.Request) error {

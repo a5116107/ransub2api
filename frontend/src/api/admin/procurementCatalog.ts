@@ -66,6 +66,7 @@ export interface ProcurementClassification extends ProcurementRequestScope {
   tool_call_observation?: ProcurementToolCallObservation
   traffic_observation?: ProcurementSourceTrafficObservation
   product_procurement?: {
+	component_price?: ProcurementComponentPrice
     candidate?: { in_product: boolean; source_state: string }
     price_valid_until?: string | null
     account_controls?: { version: number; state: string; reason: string; evaluated_at: string; valid_until: string | null }
@@ -75,6 +76,11 @@ export interface ProcurementClassification extends ProcurementRequestScope {
     version: number; group_id: number; policy_revision: number; price_basis: string; default_d: number; threshold: number
     state: string; price_class: string; reason?: string; catalog_revision?: number
   }
+}
+export interface ProcurementComponentPrice {
+  version: 1; state: 'pass' | 'fail' | 'unknown'; reason: string; currency: 'USD'; unit: 'per_1m_tokens'; basis: 'group_default_base_context'
+  billing_model: string; evaluated_at: string; valid_until: string | null
+  components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; state: 'pass' | 'fail' | 'unknown'; purchase: string | null; sale: string | null; limit: string | null }>
 }
 export interface ProcurementToolCallObservation {
   version: number; status: 'historical' | 'not_observed' | 'scope_not_covered'
@@ -86,7 +92,7 @@ export interface ProcurementSourceObservation extends ProcurementSourceObservati
   version: 1; state: 'matching' | 'mapping_changed' | 'source_unavailable' | 'scope_unconfirmed'; reason?: string; selection: string; valid_until: string | null; dispatchable: false
 }
 export interface ProcurementEvaluatedGate {
-  key: 'price' | 'account_controls' | 'answer_quality' | 'availability'
+  key: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price'
   state: string; reason: string; valid_until: string | null
 }
 export interface AvailabilityScopeEvidence {

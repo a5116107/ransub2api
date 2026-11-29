@@ -93,6 +93,7 @@ type ProcurementCandidatePreview struct {
 }
 
 type ProcurementProductPreview struct {
+	ComponentPrice  *ProcurementComponentPricePreview  `json:"component_price,omitempty"`
 	Candidate       *ProcurementCandidatePreview       `json:"candidate,omitempty"`
 	PriceValidUntil *time.Time                         `json:"price_valid_until"`
 	AccountControls *ProcurementAccountControlsPreview `json:"account_controls"`
@@ -329,6 +330,20 @@ func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, qu
 		}
 		add("availability", p.Availability.State, reason, until)
 	}
+	if p.ComponentPrice != nil {
+		out.Version = 5
+		price := p.ComponentPrice
+		switch {
+		case price.Version != 1 || !price.EvaluatedAt.Equal(at) || price.ValidUntil == nil || !price.ValidUntil.After(at) || price.ValidUntil.After(at.Add(ProcurementPreviewTTL)):
+			add("component_price", "unknown", "component_price_unavailable", nil)
+		case price.State == "pass" && price.Reason == "base_components_covered":
+			add("component_price", "pass", "component_price_passed", price.ValidUntil)
+		case price.State == "fail" && price.Reason == "component_exceeds_limit":
+			add("component_price", "fail", "component_price_failed", price.ValidUntil)
+		default:
+			add("component_price", "unknown", "component_price_unavailable", nil)
+		}
+	}
 	// The explanation and aggregate have one decision source, including every
 	// simultaneous failure/unknown and the original first-failure precedence.
 	out.RequiredGates = len(out.Gates)
@@ -356,7 +371,7 @@ type ProcurementClassificationPreview struct {
 type ProcurementCatalogRepository interface {
 	ReadProcurementCatalog(context.Context) (*domain.ProcurementCatalog, error)
 	SaveProcurementCatalog(context.Context, *domain.ProcurementCatalog) (*domain.ProcurementCatalog, error)
-	PreviewProcurementClassification(context.Context, *ProcurementPreviewCommand) (*ProcurementClassificationPreview, error)
+	PreviewProcurementClassification(context.Context, *ProcurementPreviewCommand, ...ProcurementComponentPriceEvaluator) (*ProcurementClassificationPreview, error)
 	PreviewProcurementProductImpact(context.Context, int64, ...int64) (*ProcurementProductImpact, error)
 }
 

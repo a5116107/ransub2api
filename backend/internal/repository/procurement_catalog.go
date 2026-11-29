@@ -78,9 +78,13 @@ func (r *channelRepository) SaveProcurementCatalog(ctx context.Context, draft *d
 	return next, nil
 }
 
-func (r *channelRepository) PreviewProcurementClassification(ctx context.Context, command *service.ProcurementPreviewCommand) (*service.ProcurementClassificationPreview, error) {
-	if command == nil || len(command.Requests) < 1 || len(command.Requests) > 100 || command.ProductGroupID != nil && (*command.ProductGroupID < 1 || *command.ProductGroupID > domain.MaxProcurementPolicyRevision) || command.PolicyDraft != nil && !command.EvaluateCandidate || command.ProfitDraft != nil && command.PolicyDraft == nil {
+func (r *channelRepository) PreviewProcurementClassification(ctx context.Context, command *service.ProcurementPreviewCommand, pricing ...service.ProcurementComponentPriceEvaluator) (*service.ProcurementClassificationPreview, error) {
+	readStarted := time.Now()
+	if len(pricing) > 1 || len(pricing) == 1 && pricing[0] == nil || command == nil || len(command.Requests) < 1 || len(command.Requests) > 100 || command.ProductGroupID != nil && (*command.ProductGroupID < 1 || *command.ProductGroupID > domain.MaxProcurementPolicyRevision) || command.PolicyDraft != nil && !command.EvaluateCandidate || command.ProfitDraft != nil && command.PolicyDraft == nil {
 		return nil, service.ErrProcurementCatalogInvalid
+	}
+	if command.ProductGroupID != nil && !command.EvaluateCandidate && procurementManagementAccess(ctx, *command.ProductGroupID) != nil {
+		pricing = nil // Preserve scoped observers' original preview without procurement prices.
 	}
 	if command.SourceMapping != nil {
 		if !command.SourceMapping.Valid() || len(command.Requests) != 1 || command.ProductGroupID != nil || command.EvaluateCandidate || command.PolicyDraft != nil || command.ProfitDraft != nil {
@@ -159,6 +163,39 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 			}
 		}
 		product.ProcurementSources, _ = loadProcurementSources(ctx, tx, product)
+	}
+	var priceChannel *service.Channel
+	modelBilling := service.DefaultModelBillingConfig()
+	if product != nil && len(pricing) == 1 {
+		priceChannel = &service.Channel{}
+		var mapping []byte
+		err = tx.QueryRowContext(ctx, `SELECT c.id,c.status,c.billing_model_source,c.model_mapping FROM channels c
+ JOIN channel_groups cg ON cg.channel_id=c.id WHERE cg.group_id=$1 AND c.status='active'`, product.ID).
+			Scan(&priceChannel.ID, &priceChannel.Status, &priceChannel.BillingModelSource, &mapping)
+		if errors.Is(err, sql.ErrNoRows) {
+			priceChannel = nil
+		} else if err != nil {
+			return nil, err
+		} else {
+			priceChannel.GroupIDs = []int64{product.ID}
+			if err = json.Unmarshal(mapping, &priceChannel.ModelMapping); err != nil {
+				return nil, err
+			}
+			priceChannel.ModelPricing, err = listChannelModelPricing(ctx, tx, priceChannel.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var raw sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT value::jsonb->'model_billing' FROM settings WHERE key=$1`, service.SettingKeyOAuthAutoConfig).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if raw.Valid && raw.String != "null" {
+			if err = json.Unmarshal([]byte(raw.String), &modelBilling); err != nil {
+				return nil, err
+			}
+		}
 	}
 	entities, err := observerAccountQuery(ctx, client.Account.Query()).Where(dbaccount.IDIn(ids...), dbaccount.DeletedAtIsNil()).All(ctx)
 	if err != nil {
@@ -252,6 +289,12 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 			}
 		}
 		if result.Product != nil {
+			if len(pricing) == 1 {
+				result.Product.ComponentPrice = pricing[0](ctx, service.ProcurementComponentPriceInput{
+					Account: byID[request.AccountID], Request: request, Product: product, Channel: priceChannel, ModelBilling: modelBilling,
+					ProductPreview: result.Product, EvaluatedAt: out.ObservedAt, ReadStarted: readStarted,
+				})
+			}
 			result.Product.AssessEvidence(product.ProcurementPolicy, result.Quality, result.Availability, out.ObservedAt)
 		}
 		out.Results = append(out.Results, result)

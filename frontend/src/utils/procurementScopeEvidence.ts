@@ -1,5 +1,38 @@
-import type { AvailabilityScopeEvidence, QualityScopeEvidence } from '@/api/admin/procurementCatalog'
+import type { AvailabilityScopeEvidence, QualityScopeEvidence, ProcurementComponentPrice } from '@/api/admin/procurementCatalog'
 import qualityMessages from '@/i18n/locales/en/upstreamOps'
+
+export function validProcurementComponentPrice(value: unknown, observedAt: string): value is ProcurementComponentPrice {
+  const object = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+  const keys = (v: Record<string, unknown>, expected: string) => Object.keys(v).sort().join(',') === expected
+  if (!object(value) || !keys(value, 'basis,billing_model,components,currency,evaluated_at,reason,state,unit,valid_until,version') ||
+    value.version !== 1 || value.currency !== 'USD' || value.unit !== 'per_1m_tokens' || value.basis !== 'group_default_base_context' ||
+    !['pass', 'fail', 'unknown'].includes(String(value.state)) || typeof value.reason !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(qualityMessages.procurement.componentPrice.reasons, value.reason) ||
+    value.evaluated_at !== observedAt || !Number.isFinite(Date.parse(observedAt)) || typeof value.billing_model !== 'string' || value.billing_model.length > 200 ||
+    !Array.isArray(value.components)) return false
+  if (value.components.length === 0) return value.state === 'unknown' && value.valid_until === null && !['base_components_covered', 'component_exceeds_limit', 'components_unconfirmed'].includes(value.reason)
+  if (value.components.length !== 4 || !value.billing_model || typeof value.valid_until !== 'string' ||
+    !Number.isFinite(Date.parse(value.valid_until)) || Date.parse(value.valid_until) <= Date.parse(observedAt) || Date.parse(value.valid_until) > Date.parse(observedAt) + 30000) return false
+  const decimal = (v: unknown): v is string => typeof v === 'string' && v.length <= 700 && /^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(v)
+  const compare = (left: string, right: string) => {
+    const [a, af = ''] = left.split('.'), [b, bf = ''] = right.split('.'), scale = Math.max(af.length, bf.length)
+    const av = BigInt(a! + af.padEnd(scale, '0')), bv = BigInt(b! + bf.padEnd(scale, '0'))
+    return av < bv ? -1 : av > bv ? 1 : 0
+  }
+  let state = 'pass'
+  const codes = ['input', 'output', 'cache_read', 'cache_write']
+  for (const [i, row] of value.components.entries()) {
+    if (!object(row) || !keys(row, 'code,limit,purchase,sale,state') || row.code !== codes[i] ||
+      ![row.purchase, row.sale, row.limit].every(amount => amount === null || decimal(amount)) || (row.sale === null) !== (row.limit === null)) return false
+    if (row.limit !== null && compare(row.limit as string, row.sale as string) > 0) return false
+    const expected = row.purchase === null || row.limit === null ? 'unknown' : compare(row.purchase as string, row.limit as string) > 0 ? 'fail' : 'pass'
+    if (row.state !== expected) return false
+    if (expected === 'fail') state = 'fail'
+    else if (expected === 'unknown' && state === 'pass') state = 'unknown'
+  }
+  const reason = state === 'pass' ? 'base_components_covered' : state === 'fail' ? 'component_exceeds_limit' : 'components_unconfirmed'
+  return value.state === state && value.reason === reason
+}
 
 export function validAvailabilityEvidence(e: AvailabilityScopeEvidence, observedAt: string): boolean {
   if (!e || e.version !== 1 || !['pass', 'fail', 'unknown', 'not_configured'].includes(e.status) ||

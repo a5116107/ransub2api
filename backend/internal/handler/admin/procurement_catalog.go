@@ -117,7 +117,7 @@ func (h *ChannelHandler) ProcurementClassificationPreview(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
-	out, err := repo.PreviewProcurementClassification(ctx, command)
+	out, err := repo.PreviewProcurementClassification(ctx, command, h.channelService.ProcurementComponentPrice)
 	if err != nil {
 		procurementCatalogError(c, err)
 		return

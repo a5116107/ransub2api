@@ -4,7 +4,8 @@ import ProcurementCatalogManager from '../ProcurementCatalogManager.vue'
 import catalogSource from '../ProcurementCatalogManager.vue?raw'
 import zhOperations from '@/i18n/locales/zh/upstreamOps'
 import enOperations from '@/i18n/locales/en/upstreamOps'
-import { readProcurementCatalog, saveProcurementCatalog, previewProcurementScopes, type ProcurementCatalogSnapshot, type ProcurementPreview, type ProcurementRequestScope } from '@/api/admin/procurementCatalog'
+import { readProcurementCatalog, saveProcurementCatalog, previewProcurementScopes, type ProcurementCatalogSnapshot, type ProcurementPreview, type ProcurementRequestScope, type ProcurementComponentPrice } from '@/api/admin/procurementCatalog'
+import { validProcurementComponentPrice } from '@/utils/procurementScopeEvidence'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/api/admin/procurementCatalog', () => ({ readProcurementCatalog: vi.fn(), saveProcurementCatalog: vi.fn(), previewProcurementScopes: vi.fn() }))
@@ -182,6 +183,51 @@ beforeEach(() => {
 afterEach(() => { for (const w of wrappers.splice(0)) w.unmount(); vi.useRealTimers() })
 
 describe('catalog editing and scope classification in the original operations page', () => {
+  it.each(['pass', 'fail', 'unknown', 'bad', 'expired', 'legacy', 'summary-missing', 'summary-state', 'summary-version'])('shows bounded component prices and clears incompatible or expired amounts (%s)', async mode => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
+    const w = await open(); await setupProbe(w); await w.get('[data-testid="procurement-product"]').setValue('42')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const out = withGateDetails(productPreview(requests, 'not_required'))
+      if (mode !== 'legacy') out.results[0]!.product_procurement!.component_price = componentPriceFixture(mode)
+      if (mode !== 'legacy') withComponentGate(out)
+      if (mode === 'summary-missing') delete out.results[0]!.product_procurement!.evaluated_gates
+      if (mode === 'summary-state') out.results[0]!.product_procurement!.evaluated_gates!.state = 'fail'
+      if (mode === 'summary-version') out.results[0]!.product_procurement!.evaluated_gates!.version = 4
+      return out
+    })
+    await submitPreview(w); await flushPromises()
+    if (mode === 'bad' || mode.startsWith('summary-')) {
+      expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(false)
+      expect(w.get('[data-testid="procurement-error"]').text()).toContain(prefix + 'previewFailed')
+    } else {
+      const block = w.get('[data-testid="product-component-price"]')
+      expect(block.text()).toContain(prefix + 'componentPrice.states.' + (mode === 'expired' || mode === 'legacy' ? 'unknown' : mode))
+      expect(w.findAll('[data-testid="product-component-row"]').length).toBe(mode === 'expired' || mode === 'legacy' ? 0 : 4)
+      expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.' + (mode === 'expired' ? 'unknown' : mode === 'legacy' ? 'pass' : mode))
+      if (mode === 'pass') {
+        expect(block.text()).toContain('0')
+        await vi.advanceTimersByTimeAsync(31000)
+        expect(w.findAll('[data-testid="product-component-row"]')).toHaveLength(0)
+        expect(block.text()).toContain(prefix + 'componentPrice.reasons.price_expired')
+      }
+    }
+    expect(saveProcurementCatalog).not.toHaveBeenCalled()
+  })
+  it.each(['matched', 'precise', 'missing', 'zero', 'state', 'limit', 'decimal', 'private', 'order', 'deadline', 'scope', 'reason'])('validates exact component amounts and their derived conclusion (%s)', mode => {
+    const result = componentPriceFixture('pass')
+    if (mode === 'precise') { result.components[0]!.purchase = '0.8000000000000000000001'; result.components[0]!.state = 'fail'; result.state = 'fail'; result.reason = 'component_exceeds_limit' }
+    if (mode === 'missing') { result.components[0]!.purchase = null; result.components[0]!.state = result.state = 'unknown'; result.reason = 'components_unconfirmed' }
+    if (mode === 'zero') { result.components[0]!.purchase = result.components[0]!.sale = result.components[0]!.limit = '0' }
+    if (mode === 'state') result.state = 'fail'
+    if (mode === 'limit') result.components[0]!.limit = '2'
+    if (mode === 'decimal') result.components[0]!.purchase = '1e0'
+    if (mode === 'private') Object.assign(result, { api_key: 'not-to-display' })
+    if (mode === 'order') result.components[0]!.code = 'output'
+    if (mode === 'deadline') result.valid_until = '2026-11-19T00:01:00Z'
+    if (mode === 'scope') result.basis = 'other' as never
+    if (mode === 'reason') result.reason = 'other'
+    expect(validProcurementComponentPrice(result, '2026-11-19T00:00:00Z')).toBe(['matched', 'precise', 'missing', 'zero'].includes(mode))
+  })
   it('preserves native submit semantics for keyboard preview on the original page', async () => {
     const w = await open(); await setupProbe(w)
     expect(w.get('[data-testid="catalog-preview"]').attributes('type')).toBe('submit')
@@ -827,6 +873,29 @@ describe('catalog editing and scope classification in the original operations pa
     expect(vi.mocked(saveProcurementCatalog).mock.calls[0]![0]).toEqual({ version: 1, revision: 1, buckets: [] })
   })
 })
+
+function componentPriceFixture(mode: string): ProcurementComponentPrice {
+  const result: ProcurementComponentPrice = { version: 1, state: 'pass', reason: 'base_components_covered', currency: 'USD', unit: 'per_1m_tokens', basis: 'group_default_base_context', billing_model: 'wire-model', evaluated_at: '2026-11-19T00:00:00Z', valid_until: '2026-11-19T00:00:20Z', components: [
+    { code: 'input', state: 'pass', purchase: '0.5', sale: '1', limit: '0.8' }, { code: 'output', state: 'pass', purchase: '2.5', sale: '5', limit: '4' }, { code: 'cache_read', state: 'pass', purchase: '0', sale: '0', limit: '0' }, { code: 'cache_write', state: 'pass', purchase: '0.625', sale: '1.25', limit: '1' }
+  ] }
+  if (mode === 'fail') { result.components[0]!.purchase = '1'; result.components[0]!.state = result.state = 'fail'; result.reason = 'component_exceeds_limit' }
+  if (mode === 'unknown') { result.components[3]!.purchase = null; result.components[3]!.state = result.state = 'unknown'; result.reason = 'components_unconfirmed' }
+  if (mode === 'bad') result.components[0]!.purchase = '99'
+  if (mode === 'expired') { result.state = 'unknown'; result.reason = 'price_expired'; result.valid_until = null; result.components = [] }
+  return result
+}
+
+function withComponentGate(preview: ProcurementPreview): ProcurementPreview {
+  const p = preview.results[0]!.product_procurement!, summary = p.evaluated_gates!, cp = p.component_price!
+  summary.version = 5
+  summary.gates!.push({ key: 'component_price', state: cp.state, reason: `component_price_${cp.state === 'pass' ? 'passed' : cp.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: cp.state === 'unknown' ? null : cp.valid_until })
+  const veto = summary.gates!.find(g => g.state === 'fail') ?? summary.gates!.find(g => g.state !== 'pass')
+  summary.state = veto?.state ?? 'pass'; summary.reason = veto?.reason ?? 'all_evaluated_gates_passed'
+  summary.required_gates = summary.gates!.length; summary.passed_gates = summary.gates!.filter(g => g.state === 'pass').length
+  const deadlines = summary.gates!.flatMap(g => g.valid_until === null ? [] : [Date.parse(g.valid_until)])
+  summary.valid_until = deadlines.length ? new Date(Math.min(...deadlines)).toISOString() : null
+  return preview
+}
 
 function productPreview(requests: ProcurementRequestScope[], state: string): ProcurementPreview {
   const required = state !== 'not_required', resultState = required ? state : 'pass'

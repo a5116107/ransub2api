@@ -107,8 +107,7 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 		quote.Status = "model_not_exact"
 		return quote
 	}
-	provider := map[string]string{PlatformOpenAI: "openai", PlatformAnthropic: "anthropic", PlatformGemini: "gemini", PlatformGrok: "xai",
-		PlatformDeepseek: "deepseek", PlatformKimi: "moonshot", PlatformZhipu: "z_ai", PlatformMiniMax: "minimax", PlatformMistral: "mistral", PlatformQwen: "qwen"}[row.Platform]
+	provider := procurementCatalogProvider(row.Platform)
 	if provider == "" {
 		quote.Status = "unsupported_scope"
 		return quote
@@ -210,4 +209,9 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 		}
 	}
 	return quote
+}
+
+func procurementCatalogProvider(platform string) string {
+	return map[string]string{PlatformOpenAI: "openai", PlatformAnthropic: "anthropic", PlatformGemini: "gemini", PlatformGrok: "xai",
+		PlatformDeepseek: "deepseek", PlatformKimi: "moonshot", PlatformZhipu: "z_ai", PlatformMiniMax: "minimax", PlatformMistral: "mistral", PlatformQwen: "qwen"}[platform]
 }

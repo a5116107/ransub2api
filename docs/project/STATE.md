@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-D7.4-B2.1 | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=7c4edb066.
-Verified12.1.25: Win/race1.346s; PG11.194s; Linux0.057s; UI187/type0/lint0; Edge200/hashes5 match.
-B2.1 source reference comparison done; next: B2 component-cost admission and C2 native qualification/ownership.
+D7.4-B2.2 local done | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=1b2eee3af.
+Win/race1.565s; Linux14.297s; PG22.461s; UI187/type/lint0; Edge168/hash6 match; vet/lint0.
+B2.2 v5 summary/snapshot/privacy/native peak expiry verified; next B2 strict charge scope/final-send gate.
 28/20/8; local commit only, no CI/push/PR/deploy. Real-group/cache-domain/full qualification remain open.
 <!-- resume:end -->
 
@@ -14,7 +14,7 @@ B2.1 source reference comparison done; next: B2 component-cost admission and C2 
 更新日期：2026-11-29。倍率范围内多供应商自动调度，保护质量、完整响应体验与会话缓存，便于同步原仓库。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
-- 原28项：20done/8partial，不重复累计子项。工具时效及周期预演本地已验；仅本地提交，现金价延期。
+- 原28项：20done/8partial，不重复累计子项。工具时效、周期及分项成本预演本地已验；仅本地提交，现金价延期。
 
 ## 任务进度
 
@@ -46,7 +46,7 @@ B2.1 source reference comparison done; next: B2 component-cost admission and C2 
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M13 | done | 重复GroupService.GetStats已删；引用0，race/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
-| D4 | in_progress | 倍率门/终检、分项基准对照及期限已验；严格分项成本合同/准入待接 |
+| D4 | in_progress | 倍率门/终检、分项基准及原生计费成本预演/期限已验；严格分项成本合同/准入待接 |
 | D5 | in_progress | 来源同Key/线路/模型的缓存、等待与真实尝试关联已验；实际组、缓存域与估计待证据 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -55,6 +55,7 @@ B2.1 source reference comparison done; next: B2 component-cost admission and C2 
 | D7.4-A1 | done | 来源身份/登记闭环已验，见设计12.1.11 |
 | D7.4-A2 | in_progress | 组声明/报价回执/模型档读模型已验；业务选组及产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
+| D7.4-B2.2 | done | 原计费器四分项/同快照/v5交集、峰谷期限/权限及Win/Linux/PG/中英UI已验；不授予准入 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
