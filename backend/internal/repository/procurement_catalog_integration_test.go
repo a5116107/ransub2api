@@ -29,7 +29,7 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 	db, _ := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "model_pricing.json"), []byte(`{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025}}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "model_pricing.json"), []byte(`{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025,"input_cost_per_token_priority":0.000004,"INPUT_COST_PER_TOKEN_PRIORITY":0.000008,"output_cost_per_token_priority":0.00002},"gpt-interval":{"litellm_provider":"openai","mode":"chat","output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025}}`), 0600))
 	pricing := service.NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: dir, UpdateIntervalHours: 24}}, nil)
 	require.NoError(t, pricing.Initialize())
 	t.Cleanup(pricing.Stop)
@@ -43,9 +43,14 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 	fresh := at.Add(time.Hour)
 	entry := map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true,
 		"price_reference": map[string]any{"version": 1, "currency": "USD", "unit": "per_1m_tokens_before_group_rate", "components": map[string]string{"input": "2", "output": "10", "cache_read": "0", "cache_write": "2.5"}}}
+	priorityEntry, intervalEntry := make(map[string]any), make(map[string]any)
+	for key, value := range entry {
+		priorityEntry[key], intervalEntry[key] = value, value
+	}
+	priorityEntry["service_tier"], intervalEntry["model"] = "priority", "gpt-interval"
 	snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &fresh, Data: map[string]any{
 		"schema_version": 1, "object": "sub2api.key_billing", "billing_scope": "token", "selected_group_id": "42", "resolved_rate_multiplier": .25, "peak_rate_enabled": false, "observed_at": at.Format(time.RFC3339Nano),
-		"rate_applicability": map[string]any{"schema_version": 1, "source_version": "component-fixture", "observed_at": at, "expires_at": fresh, "entries": []any{entry}}}}
+		"rate_applicability": map[string]any{"schema_version": 1, "source_version": "component-fixture", "observed_at": at, "expires_at": fresh, "entries": []any{entry, priorityEntry, intervalEntry}}}}
 	extra, err := json.Marshal(map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingRateSyncEnabledExtraKey: true, service.UpstreamBillingProbeEnabledExtraKey: true})
 	require.NoError(t, err)
 	require.NoError(t, db.QueryRow(`INSERT INTO accounts(name,platform,type,rate_multiplier,credentials,extra) VALUES('Component source','openai','apikey',0.25,'{"api_key":"component-private-key","base_url":"https://component-private.example/v1","header_override_enabled":true,"header_overrides":{"X-Sub2API-Group-ID":"42"}}',$1::jsonb) RETURNING id`, string(extra)).Scan(&account))
@@ -74,7 +79,12 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 		require.Equal(t, state, result.Product.ComponentPrice.State, w.Body.String())
 		require.Equal(t, 5, result.Product.EvaluatedGates.Version)
 		require.Equal(t, state, result.Product.EvaluatedGates.State, "component rejection must be reflected by the same summary")
-		require.Equal(t, sale, *result.Product.ComponentPrice.Components[0].Sale)
+		if sale == "" {
+			require.Nil(t, result.Product.ComponentPrice.Components[0].Sale)
+			require.Nil(t, result.Product.ComponentPrice.Components[0].Limit)
+		} else {
+			require.Equal(t, sale, *result.Product.ComponentPrice.Components[0].Sale)
+		}
 		require.Equal(t, "0.5", *result.Product.ComponentPrice.Components[0].Purchase)
 		for _, secret := range []string{"component-private-key", "component-private.example", "credentials", "route_fingerprint"} {
 			require.NotContains(t, w.Body.String(), secret)
@@ -126,6 +136,34 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 	command.EvaluateCandidate = true
 	_, err = previewRepo.PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{group}), &command, svc.ProcurementComponentPrice)
 	require.ErrorIs(t, err, service.ErrObserverScope)
+	command.EvaluateCandidate = false
+	t.Run("selected tier provenance and native override recovery", func(t *testing.T) {
+		_, err := db.Exec(`UPDATE groups SET model_pricing='[]'::jsonb WHERE id=$1`, group)
+		require.NoError(t, err)
+		command.Requests[0].Scope.ServiceTier = "priority"
+		check(read(), "", "unknown")
+		price, fast := 4e-6, 2.0
+		card := service.ChannelModelPricing{Platform: "openai", Models: []string{"gpt-fixture"}, InputPrice: &price, FastMultiplier: &fast}
+		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, []service.ChannelModelPricing{card}))
+		check(read(), "4", "pass")
+		card.FastMultiplier = nil
+		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, []service.ChannelModelPricing{card}))
+		check(read(), "", "unknown")
+		command.Requests[0].Scope.ServiceTier = "unspecified"
+		check(read(), "2", "pass")
+	})
+	t.Run("only the native matching interval supplies the missing base price", func(t *testing.T) {
+		command.Requests[0].PublicModel, command.Requests[0].Scope.Model = "gpt-interval", "gpt-interval"
+		price, end := 4e-6, 128
+		card := service.ChannelModelPricing{Platform: "openai", Models: []string{"gpt-interval"}, Intervals: []service.PricingInterval{{MinTokens: 0, MaxTokens: &end, InputPrice: &price}}}
+		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, []service.ChannelModelPricing{card}))
+		check(read(), "2", "pass")
+		card.Intervals[0].MinTokens = 2
+		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, []service.ChannelModelPricing{card}))
+		check(read(), "", "unknown")
+	})
+	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
+	require.Equal(t, before, after, "all extended tier/interval previews retain the account and evidence untouched")
 }
 
 func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {

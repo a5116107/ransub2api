@@ -151,24 +151,15 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 	default:
 		comparison.State = "matched"
 	}
-	fields := []struct {
-		code, key          string
-		ordinary, priority float64
-		tokens             UsageTokens
-	}{
-		{"input", "input_cost_per_token", pricing.InputCostPerToken, pricing.InputCostPerTokenPriority, UsageTokens{InputTokens: 1}},
-		{"output", "output_cost_per_token", pricing.OutputCostPerToken, pricing.OutputCostPerTokenPriority, UsageTokens{OutputTokens: 1}},
-		{"cache_read", "cache_read_input_token_cost", pricing.CacheReadInputTokenCost, pricing.CacheReadInputTokenCostPriority, UsageTokens{CacheReadTokens: 1}},
-		{"cache_write", "cache_creation_input_token_cost", pricing.CacheCreationInputTokenCost, pricing.CacheCreationInputTokenCostPriority, UsageTokens{CacheCreationTokens: 1}},
-	}
-	for _, field := range fields {
+	for _, field := range procurementTextPriceComponents {
 		component := ProcurementSourceUnitComponent{Code: field.code, Status: "not_declared"}
-		expected := field.ordinary
+		expected, priority := field.catalogPrices(pricing)
+		key := field.catalogKey
 		if entry.ServiceTier == "priority" || entry.ServiceTier == "fast" {
-			field.key += "_priority"
-			expected = field.priority
+			key += "_priority"
+			expected = priority
 		}
-		if pricing.DeclaredTokenPrices[field.key] {
+		if pricing.DeclaredTokenPrices[key] && field.declared(pricing, native, nil, native, model, entry.ServiceTier, 0) {
 			// Reuse the native one-token calculation; a million-token test
 			// request would accidentally select a long-context session tier.
 			cost := (&BillingService{}).computeTokenBreakdown(native, field.tokens, 1, entry.ServiceTier, false)

@@ -160,6 +160,177 @@ func TestProcurementComponentDecimalProductPreservesSmallValues(t *testing.T) {
 	require.Equal(t, "2", decodeUpstreamBillingPriceReference(gjson.Parse(priceReferenceFixture)).Components["input"])
 }
 
+func TestProcurementComponentPriceConfirmsSelectedNativePriceSource(t *testing.T) {
+	const catalog = `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025,"input_cost_per_token_priority":0.000004,"output_cost_per_token_priority":0.00002,"cache_read_input_token_cost_priority":0,"cache_creation_input_token_cost_priority":0.000005}}`
+	for _, mode := range []string{"ambiguous-priority", "missing-standard-priority", "zero-priority-without-standard", "standard-fallback", "explicit-fast-multiplier", "channel-inherited-ratio", "group-inherited-ratio", "interval-explicit", "interval-inherited-ratio", "interval-unmatched"} {
+		t.Run(mode, func(t *testing.T) {
+			s, in := procurementComponentPriceFixture(t)
+			raw, tier, want := catalog, "priority", "pass"
+			price, end := 4e-6, 128
+			config := ChannelModelPricing{Platform: PlatformOpenAI, Models: []string{"gpt-fixture"}}
+			switch mode {
+			case "ambiguous-priority", "explicit-fast-multiplier", "channel-inherited-ratio", "group-inherited-ratio", "interval-inherited-ratio":
+				raw = strings.Replace(raw, `"input_cost_per_token_priority":0.000004`, `"input_cost_per_token_priority":0.000004,"INPUT_COST_PER_TOKEN_PRIORITY":0.000008`, 1)
+				want = "unknown"
+				if mode == "explicit-fast-multiplier" {
+					fast := 3.0
+					config.FastMultiplier, want = &fast, "pass"
+				}
+				if mode == "channel-inherited-ratio" || mode == "group-inherited-ratio" {
+					config.InputPrice = &price
+				}
+				if mode == "interval-inherited-ratio" {
+					config.Intervals = []PricingInterval{{MinTokens: 0, MaxTokens: &end, InputPrice: &price}}
+				}
+			case "missing-standard-priority", "zero-priority-without-standard", "interval-explicit", "interval-unmatched":
+				raw = strings.Replace(raw, `"input_cost_per_token":0.000002,`, "", 1)
+				if mode == "zero-priority-without-standard" {
+					raw = strings.Replace(raw, `"input_cost_per_token_priority":0.000004`, `"input_cost_per_token_priority":0`, 1)
+					want = "unknown"
+				}
+				if mode == "interval-explicit" || mode == "interval-unmatched" {
+					tier = "unspecified"
+					config.Intervals = []PricingInterval{{MinTokens: 0, MaxTokens: &end, InputPrice: &price}}
+					if mode == "interval-unmatched" {
+						config.Intervals[0].MinTokens, want = 2, "unknown"
+					}
+				}
+			case "standard-fallback":
+				var object map[string]map[string]any
+				require.NoError(t, json.Unmarshal([]byte(raw), &object))
+				for _, key := range []string{"input_cost_per_token_priority", "output_cost_per_token_priority", "cache_read_input_token_cost_priority", "cache_creation_input_token_cost_priority"} {
+					delete(object["gpt-fixture"], key)
+				}
+				encoded, err := json.Marshal(object)
+				require.NoError(t, err)
+				raw = string(encoded)
+			}
+			parsed, err := s.pricingService.parsePricingData([]byte(raw))
+			require.NoError(t, err)
+			s.pricingService.pricingData = parsed
+			if mode == "group-inherited-ratio" {
+				in.Product.ModelPricing = []ChannelModelPricing{config}
+			} else if mode != "ambiguous-priority" && mode != "missing-standard-priority" && mode != "zero-priority-without-standard" && mode != "standard-fallback" {
+				in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{7}, ModelPricing: []ChannelModelPricing{config}}
+			}
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)["service_tier"] = tier
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			in.Request.Scope.ServiceTier = tier
+			result := s.ProcurementComponentPrice(t.Context(), in)
+			require.Equal(t, want, result.State, "%+v", result)
+			require.Len(t, result.Components, 4)
+			if want == "unknown" {
+				require.Nil(t, result.Components[0].Sale, "an unconfirmed source must not supply a sale price")
+				require.Nil(t, result.Components[0].Limit)
+			} else {
+				require.NotNil(t, result.Components[0].Sale)
+			}
+		})
+	}
+}
+
+func TestProcurementComponentPriceNativePolicyDependencies(t *testing.T) {
+	for _, mode := range []string{"fixed-fast-ratio", "implicit-cache-write-input", "explicit-cache-write"} {
+		t.Run(mode, func(t *testing.T) {
+			s, in := procurementComponentPriceFixture(t)
+			const model = "gpt-5.6-sol"
+			in.Request.PublicModel, in.Request.Scope.Model = model, model
+			in.Request.Scope.ServiceTier = "priority"
+			data := `{"gpt-5.6-sol":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0,"input_cost_per_token_priority":0.000004,"INPUT_COST_PER_TOKEN_PRIORITY":0.000008,"output_cost_per_token_priority":0.00002,"cache_read_input_token_cost_priority":0,"cache_creation_input_token_cost_priority":0}}`
+			if mode != "fixed-fast-ratio" {
+				data = strings.Replace(data, `"input_cost_per_token":0.000002`, `"input_cost_per_token":0.000002,"INPUT_COST_PER_TOKEN":0.000004`, 1)
+			}
+			if mode == "explicit-cache-write" {
+				price := 2.5e-6
+				in.Product.ModelPricing = []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{model}, CacheWritePrice: &price}}
+			}
+			parsed, err := s.pricingService.parsePricingData([]byte(data))
+			require.NoError(t, err)
+			s.pricingService.pricingData = parsed
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry["model"], entry["service_tier"] = model, "priority"
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			result := s.ProcurementComponentPrice(t.Context(), in)
+			if mode == "fixed-fast-ratio" {
+				require.Equal(t, "pass", result.State, "native fixed Fast ratio does not use the conflicting raw tier")
+				require.Equal(t, "2", *result.Components[0].Sale)
+				billing := NewBillingService(nil, s.pricingService)
+				cost, err := billing.CalculateTokenCostForRequest(TokenCostRequest{Ctx: t.Context(), Model: model, Group: in.Product, Tokens: UsageTokens{CacheCreationTokens: 1},
+					RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.EvaluatedAt, ServiceTier: "priority", Resolver: NewModelPricingResolver(nil, billing)})
+				require.NoError(t, err)
+				require.Equal(t, procurementDecimalProduct(strconv.FormatFloat(cost.ActualCost, 'f', -1, 64), "1000000"), result.Components[3].Sale, "retain the native decimal spelling, without display rounding")
+			} else {
+				require.Equal(t, "unknown", result.State)
+				require.Nil(t, result.Components[0].Sale)
+				if mode == "explicit-cache-write" {
+					require.NotNil(t, result.Components[3].Sale, "an explicit cache-write card removes the implicit input dependency")
+				} else {
+					require.Nil(t, result.Components[3].Sale, "implicit write premium inherits the unconfirmed input price")
+				}
+			}
+		})
+	}
+}
+
+func TestProcurementComponentPriceProvenanceEachComponent(t *testing.T) {
+	for _, field := range procurementTextPriceComponents {
+		for _, tier := range []string{"unspecified", "priority"} {
+			for _, override := range []bool{false, true} {
+				t.Run(field.code+"/"+tier+"/override="+strconv.FormatBool(override), func(t *testing.T) {
+					s, in := procurementComponentPriceFixture(t)
+					catalog := s.pricingService.pricingData["gpt-fixture"]
+					key := field.catalogKey
+					if tier != "unspecified" {
+						key += "_priority"
+						// Ensure this component actually uses its explicit tier,
+						// rather than the native zero-tier Standard fallback.
+						if field.code == "cache_read" {
+							catalog.CacheReadInputTokenCostPriority = 1e-6
+						}
+					}
+					catalog.DeclaredTokenPrices[key] = false
+					snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+					snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)["service_tier"] = tier
+					in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+					in.Request.Scope.ServiceTier = tier
+					if override {
+						price, fast := 4e-6, 2.0
+						card := ChannelModelPricing{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI, FastMultiplier: &fast}
+						*map[string]**float64{"input": &card.InputPrice, "output": &card.OutputPrice, "cache_read": &card.CacheReadPrice, "cache_write": &card.CacheWritePrice}[field.code] = &price
+						in.Product.ModelPricing = []ChannelModelPricing{card}
+					}
+					result := s.ProcurementComponentPrice(t.Context(), in)
+					var row ProcurementComponentPrice
+					for _, candidate := range result.Components {
+						if candidate.Code == field.code {
+							row = candidate
+						}
+					}
+					if override {
+						require.NotNil(t, row.Sale, "explicit card plus Fast multiplier has an independent source")
+					} else {
+						require.Nil(t, row.Sale)
+						require.Equal(t, "unknown", row.State)
+					}
+					if tier == "priority" {
+						// Billing accepts Fast as an internal alias, while the
+						// observed OpenAI wire scope must still say priority.
+						billing := NewBillingService(nil, s.pricingService)
+						original, err := billing.GetModelPricing("gpt-fixture")
+						require.NoError(t, err)
+						resolver := NewModelPricingResolver(nil, billing)
+						resolved := resolver.Resolve(t.Context(), PricingInput{Model: "gpt-fixture", Group: in.Product})
+						selected := resolver.GetIntervalPricing(resolved, 1)
+						require.Equal(t, override, field.declared(catalog, original, resolved, selected, "gpt-fixture", "fast", 1))
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestProcurementComponentSummaryIncludesRejectionUnknownAndExpiry(t *testing.T) {
 	for _, state := range []string{"pass", "fail", "unknown", "expired"} {
 		t.Run(state, func(t *testing.T) {

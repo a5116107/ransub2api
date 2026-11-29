@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-D7.4-B2.2 local done | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=1b2eee3af.
-Win/race1.565s; Linux14.297s; PG22.461s; UI187/type/lint0; Edge168/hash6 match; vet/lint0.
-B2.2 v5 summary/snapshot/privacy/native peak expiry verified; next B2 strict charge scope/final-send gate.
+D7.4-B2.3 local done | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=db244c93a.
+Win/race35.264s; Linux13.434s; PG25.113s; UI190/type/lint0; Edge192/hash6 match; vet/lint0.
+Selected native-price provenance verified; next B2 strict charge scope/final-send gate, then C2 ownership.
 28/20/8; local commit only, no CI/push/PR/deploy. Real-group/cache-domain/full qualification remain open.
 <!-- resume:end -->
 
@@ -56,6 +56,7 @@ B2.2 v5 summary/snapshot/privacy/native peak expiry verified; next B2 strict cha
 | D7.4-A2 | in_progress | 组声明/报价回执/模型档读模型已验；业务选组及产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
 | D7.4-B2.2 | done | 原计费器四分项/同快照/v5交集、峰谷期限/权限及Win/Linux/PG/中英UI已验；不授予准入 |
+| D7.4-B2.3 | done | 实际档位/区间/派生价源红→绿；Win/Linux、PG只读/恢复及中英UI已验，计费/准入不变 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |

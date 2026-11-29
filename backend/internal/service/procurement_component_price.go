@@ -133,6 +133,7 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel && frozen[strings.ToLower(model)] == nil {
 		return unknown("catalog_not_exact")
 	}
+	original, _ := billing.getModelPricingAt(model, in.EvaluatedAt)
 	if catalog := frozen[strings.ToLower(model)]; catalog != nil && (catalog.TokenPricingAbsent || catalog.Mode != "chat" || procurementCatalogProvider(in.Account.Platform) == "" || strings.ToLower(catalog.LiteLLMProvider) != procurementCatalogProvider(in.Account.Platform)) {
 		return unknown("scope_unconfirmed")
 	}
@@ -170,25 +171,19 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if !newAPIFinite(margin) || margin <= 0 || margin > 1 || !newAPIFinite(in.ProductPreview.DefaultD) || in.ProductPreview.DefaultD < 0 {
 		return unknown("billing_configuration_invalid")
 	}
-	fields := []struct {
-		code       string
-		catalogKey string
-		tokens     UsageTokens
-	}{
-		{"input", "input_cost_per_token", UsageTokens{InputTokens: 1}}, {"output", "output_cost_per_token", UsageTokens{OutputTokens: 1}},
-		{"cache_read", "cache_read_input_token_cost", UsageTokens{CacheReadTokens: 1}}, {"cache_write", "cache_creation_input_token_cost", UsageTokens{CacheCreationTokens: 1}},
-	}
 	out.State, out.Reason = "pass", "base_components_covered"
-	for _, field := range fields {
+	for _, field := range procurementTextPriceComponents {
 		row := ProcurementComponentPrice{Code: field.code, State: "unknown"}
 		cost, err := billing.CalculateTokenCostForRequest(TokenCostRequest{Ctx: ctx, Model: model, Group: in.Product,
 			Tokens: field.tokens, RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.EvaluatedAt, ServiceTier: in.Request.Scope.ServiceTier,
 			ReasoningEffort: in.Request.Scope.ReasoningEffort, Resolver: resolver, Resolved: resolved})
-		declared := frozen[strings.ToLower(model)] != nil && frozen[strings.ToLower(model)].DeclaredTokenPrices[field.catalogKey]
-		if configured := resolved.channelPricing; configured != nil {
-			overrides := map[string]*float64{"input": configured.InputPrice, "output": configured.OutputPrice, "cache_read": configured.CacheReadPrice, "cache_write": configured.CacheWritePrice}
-			declared = declared || overrides[field.code] != nil
+		contextTokens := field.tokens.InputTokens + field.tokens.CacheReadTokens + field.tokens.CacheCreationTokens
+		if !resolved.longContextPricingEnabled {
+			contextTokens = 1 // Native calculateTokenCost selects the first tier when disabled.
 		}
+		selected := resolver.GetIntervalPricing(resolved, contextTokens)
+		selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.EvaluatedAt)
+		declared := field.declared(frozen[strings.ToLower(model)], original, resolved, selected, model, in.Request.Scope.ServiceTier, contextTokens)
 		if err == nil && cost != nil && newAPIFinite(cost.ActualCost) && cost.ActualCost >= 0 && declared {
 			applyModelBillingMultiplier(cost, in.ModelBilling, model, &in.Product.ID)
 			if newAPIFinite(cost.ActualCost) {
@@ -222,6 +217,107 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	}
 	out.ValidUntil = &until
 	return out
+}
+
+// Both administrator price projections use the same four native text inputs.
+// These descriptors carry provenance only; billing remains the sole calculator.
+type procurementTextPriceComponent struct {
+	code, catalogKey string
+	tokens           UsageTokens
+}
+
+var procurementTextPriceComponents = [...]procurementTextPriceComponent{
+	{"input", "input_cost_per_token", UsageTokens{InputTokens: 1}},
+	{"output", "output_cost_per_token", UsageTokens{OutputTokens: 1}},
+	{"cache_read", "cache_read_input_token_cost", UsageTokens{CacheReadTokens: 1}},
+	{"cache_write", "cache_creation_input_token_cost", UsageTokens{CacheCreationTokens: 1}},
+}
+
+func (f procurementTextPriceComponent) nativePrices(p *ModelPricing) (float64, float64) {
+	if p != nil {
+		switch f.code {
+		case "input":
+			return p.InputPricePerToken, p.InputPricePerTokenPriority
+		case "output":
+			return p.OutputPricePerToken, p.OutputPricePerTokenPriority
+		case "cache_read":
+			return p.CacheReadPricePerToken, p.CacheReadPricePerTokenPriority
+		case "cache_write":
+			return p.CacheCreationPricePerToken, p.CacheCreationPricePerTokenPriority
+		}
+	}
+	return 0, 0
+}
+
+func (f procurementTextPriceComponent) catalogPrices(p *LiteLLMModelPricing) (float64, float64) {
+	if p != nil {
+		switch f.code {
+		case "input":
+			return p.InputCostPerToken, p.InputCostPerTokenPriority
+		case "output":
+			return p.OutputCostPerToken, p.OutputCostPerTokenPriority
+		case "cache_read":
+			return p.CacheReadInputTokenCost, p.CacheReadInputTokenCostPriority
+		case "cache_write":
+			return p.CacheCreationInputTokenCost, p.CacheCreationInputTokenCostPriority
+		}
+	}
+	return 0, 0
+}
+
+func (f procurementTextPriceComponent) declared(catalog *LiteLLMModelPricing, original *ModelPricing, resolved *ResolvedPricing, selected *ModelPricing, model, tier string, contextTokens int) bool {
+	if selected == nil {
+		return false
+	}
+	standard, priority := false, false
+	fixedFastRatio := openAIModelFastPricingRatio(normalizeKnownOpenAICodexModel(model)) > 0
+	if catalog != nil {
+		standard, priority = catalog.DeclaredTokenPrices[f.catalogKey], catalog.DeclaredTokenPrices[f.catalogKey+"_priority"]
+		rawStandard, rawPriority := f.catalogPrices(catalog)
+		nativeStandard, nativePriority := f.nativePrices(original)
+		// Native model policies can derive tier prices from Standard, and
+		// implicit cache writes from input. Missing/ambiguous dependencies do
+		// not acquire provenance just because the derived value is nonzero.
+		if f.code == "cache_write" && original != nil && !original.CacheCreationPriceExplicit {
+			if rawStandard <= 0 && nativeStandard > 0 {
+				standard = standard && catalog.DeclaredTokenPrices["input_cost_per_token"]
+			}
+			if rawPriority <= 0 && nativePriority > 0 && !fixedFastRatio {
+				priority = priority && catalog.DeclaredTokenPrices["input_cost_per_token_priority"] && catalog.DeclaredTokenPrices["input_cost_per_token"]
+			}
+		}
+		if nativePriority > 0 && nativePriority != rawPriority {
+			priority = priority && standard
+		}
+	}
+	apply := func(before *ModelPricing, override *float64) {
+		if override == nil {
+			return
+		}
+		base, fast := f.nativePrices(before)
+		// The native absolute override preserves the previous tier/base
+		// ratio. Its new Standard price alone cannot certify that ratio.
+		priority = standard && priority && base > 0 && fast > 0
+		standard = true
+	}
+	if resolved != nil {
+		if p := resolved.channelPricing; p != nil {
+			apply(original, map[string]*float64{"input": p.InputPrice, "output": p.OutputPrice, "cache_read": p.CacheReadPrice, "cache_write": p.CacheWritePrice}[f.code])
+		}
+		if p := FindMatchingInterval(resolved.Intervals, contextTokens); p != nil {
+			apply(resolved.BasePricing, map[string]*float64{"input": p.InputPrice, "output": p.OutputPrice, "cache_read": p.CacheReadPrice, "cache_write": p.CacheWritePrice}[f.code])
+		}
+	}
+	selectedStandard, selectedPriority := f.nativePrices(selected)
+	if usePriorityServiceTierPricing(tier, selected) && selectedPriority > 0 {
+		// Native model policy can replace the inherited ratio altogether.
+		// Reuse its exact model selector, not a second price/ratio table.
+		if fixedFastRatio && selectedStandard > 0 {
+			return standard
+		}
+		return priority
+	}
+	return standard
 }
 
 // Decimal inputs have finite decimal denominators; retain their exact product,
