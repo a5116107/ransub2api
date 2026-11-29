@@ -78,9 +78,10 @@ export interface ProcurementClassification extends ProcurementRequestScope {
   }
 }
 export interface ProcurementComponentPrice {
-  version: 1; state: 'pass' | 'fail' | 'unknown'; reason: string; currency: 'USD'; unit: 'per_1m_tokens'; basis: 'group_default_base_context'
+  version: 1 | 2; state: 'pass' | 'fail' | 'unknown'; reason: string; currency: 'USD'; unit: 'per_1m_tokens'; basis: 'group_default_base_context' | 'group_default_text_charge_envelope'
   billing_model: string; evaluated_at: string; valid_until: string | null
-  components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; state: 'pass' | 'fail' | 'unknown'; purchase: string | null; sale: string | null; limit: string | null }>
+  coverage?: { context_bands: number; cache_modes: Array<'aggregate' | '5m' | '1h' | '30m' | '12h'> }
+  components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; state: 'pass' | 'fail' | 'unknown'; purchase: string | null; sale: string | null; limit: string | null; witness?: { context_tokens: number; cache_mode: 'none' | 'aggregate' | '5m' | '1h' | '30m' | '12h' } }>
 }
 export interface ProcurementToolCallObservation {
   version: number; status: 'historical' | 'not_observed' | 'scope_not_covered'

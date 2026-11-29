@@ -417,11 +417,14 @@ export default {
   },
   "procurement": {
     componentPrice: {
+      envelopeScope: '美元／百万 Token。用供应商声明的全部文本费用上限，对比此产品默认售价在当前上下文和缓存时长各档的最低已核值；保护线已扣除利润和缓冲。不是用户专属价、现金利润、模型验真或自动入池许可。',
+      coverage: '已检查 {count} 个上下文价格段，含零上下文输出和原生缓存时长档。', minimumSale: '最低已核售价：', witness: '最低价校验点：{context} 输入侧 Token',
+      cacheModes: { none: '文本分项', aggregate: '聚合缓存写入', '5m': '5 分钟缓存写入', '1h': '1 小时缓存写入', '30m': '30 分钟缓存写入', '12h': '12 小时缓存写入' },
       title: '分项成本测算', model: '计费模型：', purchase: '声明采购价：', sale: '产品售价：', limit: '保护线：',
       scope: '美元／百万 Token，基础文本上下文。采购按供应商声明与当前倍率测算，售价复用产品计费规则；保护线已扣除利润和缓冲。长上下文、缓存存活及其他费用仍需核实，不据此自动入池。',
       states: { pass: '本次分项已覆盖', fail: '分项超出保护线', unknown: '部分价格待核' },
       rowStates: { pass: '已覆盖', fail: '超出保护线', unknown: '待核' },
-      reasons: { sale_coverage_unconfirmed: '供应商已声明完整文本费用上限；销售侧的全部收费范围尚未核对，暂不测算。', base_components_covered: '四个基础文本分项均在保护线内。', component_exceeds_limit: '至少一项声明采购价超过保护线，请核对供应商价格或产品售价。', components_unconfirmed: '部分分项缺少有效报价，未知项保留为空。', price_unavailable: '价格来源尚未就绪，请重新读取。', scope_unconfirmed: '当前产品或请求范围尚未对应，暂不测算。', billing_configuration_invalid: '计费配置尚未核实。', supplier_scope_unconfirmed: '供应商尚未确认该请求范围适用。', supplier_reference_conflict: '同一范围的供应商分项声明相互冲突。', supplier_reference_missing: '供应商未声明该范围的分项基准。', supplier_reference_invalid: '供应商分项声明格式异常。', price_expired: '本次测算已过期，请重新预演。', response_billing_unconfirmed: '此产品按上游响应中的模型计费，发送前尚未确定售价。', token_billing_unconfirmed: '此模型尚未确认按 Token 计费。', catalog_not_exact: '缺少该计费模型的精确价目，未借用其他模型。', not_returned: '当前服务尚未返回分项测算，原结论不代表分项成本已核。' }
+      reasons: { text_charge_envelope_covered: '本次已核文本费用上限均在各档最低售价保护线内；仍不授予完整调度资格。', sale_coverage_unconfirmed: '供应商已声明完整文本费用上限；销售侧的全部收费范围尚未核对，暂不测算。', base_components_covered: '四个基础文本分项均在保护线内。', component_exceeds_limit: '至少一项声明采购价超过保护线，请核对供应商价格或产品售价。', components_unconfirmed: '部分分项缺少有效报价，未知项保留为空。', price_unavailable: '价格来源尚未就绪，请重新读取。', scope_unconfirmed: '当前产品或请求范围尚未对应，暂不测算。', billing_configuration_invalid: '计费配置尚未核实。', supplier_scope_unconfirmed: '供应商尚未确认该请求范围适用。', supplier_reference_conflict: '同一范围的供应商分项声明相互冲突。', supplier_reference_missing: '供应商未声明该范围的分项基准。', supplier_reference_invalid: '供应商分项声明格式异常。', price_expired: '本次测算已过期，请重新预演。', response_billing_unconfirmed: '此产品按上游响应中的模型计费，发送前尚未确定售价。', token_billing_unconfirmed: '此模型尚未确认按 Token 计费。', catalog_not_exact: '缺少该计费模型的精确价目，未借用其他模型。', not_returned: '当前服务尚未返回分项测算，原结论不代表分项成本已核。' }
     },
     candidateMode: '评估批准来源中的候选（需先填写产品）',
     draftProfitBoundary: '只读模拟当前未保存的采购策略、默认销售倍率、利润开关、利润率和安全垫；高峰、订阅、平台、模型限制及其他设置仍采用已保存值。非完整保存影响或用户专属报价；不保存、不检测、不授予发送资格。修改任一草稿参数后撤下旧结果。',
@@ -443,12 +446,12 @@ export default {
     candidateSourceStates: { pass: '账号属于已明确批准的来源分组。', fail: '账号不在批准来源内，或批准来源明确为空。', unknown: '批准来源未确认或本次读取已到期，请核对配置后重新预演。' },
     evaluatedGatesTitle: '已评估配置门交集',
     gateDetailsTitle: '逐项条件与阻断原因',
-    gateNames: { component_price: '基础文本分项成本', price: '价格与批准来源', account_controls: '账号原生保护', answer_quality: '当前答题质量', availability: '最新可用状态' },
+    gateNames: { component_price: '文本分项成本', price: '价格与批准来源', account_controls: '账号原生保护', answer_quality: '当前答题质量', availability: '最新可用状态' },
     gateStates: { pass: '核对时通过', fail: '未通过', unknown: '待确认或已到期' },
     gateDetailsLegacy: '旧版响应未提供逐项清单；保留原交集结论，不补造各项通过。',
     evaluatedGatesCoverage: '核对时通过 {passed} / 必需 {required} 项',
     evaluatedGatesStates: { pass: '已配置且已评估的门均通过', fail: '至少一项配置门拒绝', unknown: '配置门待确认' },
-    evaluatedGatesReasons: { component_price_passed: '本次基础文本分项均在保护线内；非完整成本资格', component_price_failed: '至少一项声明采购成本超过保护线', component_price_unavailable: '基础文本分项价格待核', all_evaluated_gates_passed: '本次核对的账号保护、价格与必需证据门均通过', account_controls_passed: '核对时账号原生保护通过；不代表已取得容量', account_controls_failed: '账号原生保护拒绝', account_controls_unavailable: '账号保护尚未核对或快照已失效', price_constraints_passed: '核对时价格、来源与采购桶满足配置；关联状态另列', price_constraints_failed: '价格、来源、采购桶或产品关联不满足', price_constraints_unavailable: '价格门未启用或未完成核对', answer_quality_passed: '本范围的当前答题门通过；不认证模型身份', answer_quality_failed: '当前答题门拒绝', answer_quality_unavailable: '所需答题证据未确认', availability_passed: '本范围的最新可用状态通过', availability_failed: '最新可用状态门拒绝', availability_unavailable: '所需最新状态未确认', expired: '本项或整体所需证据已到期，请重新预演' },
+    evaluatedGatesReasons: { component_price_passed: '本次已核文本分项均在保护线内；非完整成本资格', component_price_failed: '至少一项声明采购成本超过保护线', component_price_unavailable: '文本分项价格待核', all_evaluated_gates_passed: '本次核对的账号保护、价格与必需证据门均通过', account_controls_passed: '核对时账号原生保护通过；不代表已取得容量', account_controls_failed: '账号原生保护拒绝', account_controls_unavailable: '账号保护尚未核对或快照已失效', price_constraints_passed: '核对时价格、来源与采购桶满足配置；关联状态另列', price_constraints_failed: '价格、来源、采购桶或产品关联不满足', price_constraints_unavailable: '价格门未启用或未完成核对', answer_quality_passed: '本范围的当前答题门通过；不认证模型身份', answer_quality_failed: '当前答题门拒绝', answer_quality_unavailable: '所需答题证据未确认', availability_passed: '本范围的最新可用状态通过', availability_failed: '最新可用状态门拒绝', availability_unavailable: '所需最新状态未确认', expired: '本项或整体所需证据已到期，请重新预演' },
     priceSnapshotBoundary: '价格快照最迟有效至；倍率、适用声明或高峰边界可提前结束：',
     evaluatedGatesLegacy: '此响应缺少当前账号保护或价格期限合同，整体结论保持未知；请刷新或升级服务。',
     accountControlsTitle: '账号原生保护快照',

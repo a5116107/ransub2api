@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -726,9 +727,12 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 		if fields, unique := availabilityJSONObject(gjson.ParseBytes(rawEntry)); unique {
 			pricing.DeclaredTokenPrices = make(map[string]bool)
 			for _, key := range []string{"input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost", "cache_creation_input_token_cost",
-				"input_cost_per_token_priority", "output_cost_per_token_priority", "cache_read_input_token_cost_priority", "cache_creation_input_token_cost_priority"} {
+				"input_cost_per_token_priority", "output_cost_per_token_priority", "cache_read_input_token_cost_priority", "cache_creation_input_token_cost_priority",
+				"cache_creation_input_token_cost_above_1hr", "long_context_input_token_threshold", "long_context_input_cost_multiplier", "long_context_output_cost_multiplier"} {
 				value := fields[key]
-				pricing.DeclaredTokenPrices[key] = value.Type == gjson.Number && newAPIFinite(value.Float()) && value.Float() >= 0
+				if value.Exists() {
+					pricing.DeclaredTokenPrices[key] = value.Type == gjson.Number && newAPIFinite(value.Float()) && value.Float() >= 0 && (key != "long_context_input_token_threshold" || value.Float() == math.Trunc(value.Float()))
+				}
 				// Go's legacy struct decoder accepts case-insensitive aliases.
 				// Keep billing compatibility, but never call an ambiguous field
 				// a canonical explicit price in an administrator's estimate.

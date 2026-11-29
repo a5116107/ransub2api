@@ -25,29 +25,41 @@ type ProcurementComponentPriceInput struct {
 type ProcurementComponentPriceEvaluator func(context.Context, ProcurementComponentPriceInput) *ProcurementComponentPricePreview
 
 type ProcurementComponentPricePreview struct {
-	Version      int                         `json:"version"`
-	State        string                      `json:"state"`
-	Reason       string                      `json:"reason"`
-	Currency     string                      `json:"currency"`
-	Unit         string                      `json:"unit"`
-	Basis        string                      `json:"basis"`
-	BillingModel string                      `json:"billing_model"`
-	EvaluatedAt  time.Time                   `json:"evaluated_at"`
-	ValidUntil   *time.Time                  `json:"valid_until"`
-	Components   []ProcurementComponentPrice `json:"components"`
+	Version      int                           `json:"version"`
+	State        string                        `json:"state"`
+	Reason       string                        `json:"reason"`
+	Currency     string                        `json:"currency"`
+	Unit         string                        `json:"unit"`
+	Basis        string                        `json:"basis"`
+	BillingModel string                        `json:"billing_model"`
+	EvaluatedAt  time.Time                     `json:"evaluated_at"`
+	ValidUntil   *time.Time                    `json:"valid_until"`
+	Components   []ProcurementComponentPrice   `json:"components"`
+	Coverage     *ProcurementTextPriceCoverage `json:"coverage,omitempty"`
+}
+
+type ProcurementTextPriceCoverage struct {
+	ContextBands int      `json:"context_bands"`
+	CacheModes   []string `json:"cache_modes"`
+}
+
+type ProcurementTextPriceWitness struct {
+	ContextTokens int    `json:"context_tokens"`
+	CacheMode     string `json:"cache_mode"`
 }
 
 type ProcurementComponentPrice struct {
-	Code     string  `json:"code"`
-	State    string  `json:"state"`
-	Purchase *string `json:"purchase"`
-	Sale     *string `json:"sale"`
-	Limit    *string `json:"limit"`
+	Code     string                       `json:"code"`
+	State    string                       `json:"state"`
+	Purchase *string                      `json:"purchase"`
+	Sale     *string                      `json:"sale"`
+	Limit    *string                      `json:"limit"`
+	Witness  *ProcurementTextPriceWitness `json:"witness,omitempty"`
 }
 
-// ProcurementComponentPrice compares four base-context text components through
-// the native billing resolver. Context/cache-duration/media coverage remains a
-// separate contract; these figures never enter dispatch or customer billing.
+// ProcurementComponentPrice uses native billing to compare base-context v1
+// references or full-text v2 ceilings. Media and customer-specific prices remain
+// separate contracts; these figures never enter dispatch or customer billing.
 func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in ProcurementComponentPriceInput) *ProcurementComponentPricePreview {
 	out := &ProcurementComponentPricePreview{Version: 1, State: "unknown", Reason: "price_unavailable", Currency: "USD",
 		Unit: "per_1m_tokens", Basis: "group_default_base_context", EvaluatedAt: in.EvaluatedAt, Components: []ProcurementComponentPrice{}}
@@ -79,11 +91,11 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if reference == nil {
 		return unknown("supplier_reference_missing")
 	}
-	if reference.Version == 2 {
-		return unknown("sale_coverage_unconfirmed")
-	}
-	if reference.Version != 1 {
+	if reference.Version != 1 && reference.Version != 2 {
 		return unknown("supplier_reference_invalid")
+	}
+	if reference.Version == 2 {
+		out.Version, out.Basis = 2, "group_default_text_charge_envelope"
 	}
 	until := in.EvaluatedAt.Add(ProcurementPreviewTTL)
 	for _, deadline := range []*time.Time{in.ProductPreview.PriceValidUntil, &declaration.ExpiresAt} {
@@ -181,25 +193,69 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if groupBillsOpenAIFastAtStandard(&APIKey{Group: in.Product}, in.Account, saleTier) {
 		saleTier = ""
 	}
+	contexts := []int{1}
+	if reference.Version == 2 {
+		// Use billing's own breakpoints, including the account's additive
+		// long-context switch. Output-only usage also reaches context zero.
+		bounds := *resolved
+		if enabled := openAILongContextBillingGate(in.Account); enabled != nil && *enabled {
+			bounds.longContextPricingEnabled = true
+		}
+		if len(bounds.Intervals) > 64 {
+			return unknown("sale_coverage_unconfirmed")
+		}
+		for _, interval := range bounds.Intervals {
+			if interval.MinTokens < 0 || interval.MinTokens >= 1<<31-1 || interval.MaxTokens != nil && (*interval.MaxTokens <= interval.MinTokens || *interval.MaxTokens >= 1<<31-1) {
+				return unknown("billing_configuration_invalid")
+			}
+		}
+		if catalog := frozen[strings.ToLower(model)]; catalog != nil && bounds.longContextPricingEnabled {
+			for _, name := range []string{"long_context_input_token_threshold", "long_context_input_cost_multiplier", "long_context_output_cost_multiplier"} {
+				if valid, present := catalog.DeclaredTokenPrices[name]; present && !valid {
+					return unknown("billing_configuration_invalid")
+				}
+			}
+			if catalog.LongContextInputTokenThreshold < 0 || catalog.LongContextInputTokenThreshold >= 1<<31-1 {
+				return unknown("billing_configuration_invalid")
+			}
+		}
+		plan := billing.contextPricingBreakpoints(resolver, &bounds, model)
+		segments := buildContextSegments(plan.bounds)
+		contexts = []int{0}
+		for _, segment := range segments {
+			contexts = append(contexts, segment.min+1)
+		}
+		out.Coverage = &ProcurementTextPriceCoverage{ContextBands: len(segments), CacheModes: []string{"aggregate", "5m", "1h", "30m", "12h"}}
+	}
 	out.State, out.Reason = "pass", "base_components_covered"
+	if reference.Version == 2 {
+		out.Reason = "text_charge_envelope_covered"
+	}
 	for _, field := range procurementTextPriceComponents {
 		row := ProcurementComponentPrice{Code: field.code, State: "unknown"}
-		cost, err := billing.CalculateTokenCostForRequest(TokenCostRequest{Ctx: ctx, Model: model, Group: in.Product,
-			Tokens: field.tokens, RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.EvaluatedAt, ServiceTier: saleTier,
-			ReasoningEffort: in.Request.Scope.ReasoningEffort, Resolver: resolver, Resolved: resolved})
-		contextTokens := field.tokens.InputTokens + field.tokens.CacheReadTokens + field.tokens.CacheCreationTokens
-		if !resolved.longContextPricingEnabled {
-			contextTokens = 1 // Native calculateTokenCost selects the first tier when disabled.
-		}
-		selected := resolver.GetIntervalPricing(resolved, contextTokens)
-		selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.EvaluatedAt)
-		declared := field.declared(frozen[strings.ToLower(model)], original, resolved, selected, model, saleTier, contextTokens)
-		if err == nil && cost != nil && newAPIFinite(cost.ActualCost) && cost.ActualCost >= 0 && declared {
-			applyModelBillingMultiplier(cost, in.ModelBilling, model, &in.Product.ID)
-			if newAPIFinite(cost.ActualCost) {
-				row.Sale = procurementDecimalProduct(strconv.FormatFloat(cost.ActualCost, 'f', -1, 64), "1000000")
-				if row.Sale != nil {
-					row.Limit = procurementDecimalProduct(*row.Sale, strconv.FormatFloat(margin, 'f', -1, 64))
+		if reference.Version == 2 {
+			row.Sale, row.Witness = field.saleEnvelope(ctx, billing, resolver, resolved, original, frozen[strings.ToLower(model)], in, model, saleTier, contexts, reference.Components[field.code], upstream, margin)
+			if row.Sale != nil {
+				row.Limit = procurementDecimalProduct(*row.Sale, strconv.FormatFloat(margin, 'f', -1, 64))
+			}
+		} else {
+			cost, err := billing.CalculateTokenCostForRequest(TokenCostRequest{Ctx: ctx, Model: model, Group: in.Product,
+				Tokens: field.tokens, RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.EvaluatedAt, ServiceTier: saleTier,
+				ReasoningEffort: in.Request.Scope.ReasoningEffort, Resolver: resolver, Resolved: resolved})
+			contextTokens := field.tokens.InputTokens + field.tokens.CacheReadTokens + field.tokens.CacheCreationTokens
+			if !resolved.longContextPricingEnabled {
+				contextTokens = 1 // Native calculateTokenCost selects the first tier when disabled.
+			}
+			selected := resolver.GetIntervalPricing(resolved, contextTokens)
+			selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.EvaluatedAt)
+			declared := field.declared(frozen[strings.ToLower(model)], original, resolved, selected, model, saleTier, contextTokens)
+			if err == nil && cost != nil && newAPIFinite(cost.ActualCost) && cost.ActualCost >= 0 && declared {
+				applyModelBillingMultiplier(cost, in.ModelBilling, model, &in.Product.ID)
+				if newAPIFinite(cost.ActualCost) {
+					row.Sale = procurementDecimalProduct(strconv.FormatFloat(cost.ActualCost, 'f', -1, 64), "1000000")
+					if row.Sale != nil {
+						row.Limit = procurementDecimalProduct(*row.Sale, strconv.FormatFloat(margin, 'f', -1, 64))
+					}
 				}
 			}
 		}
@@ -227,6 +283,152 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	}
 	out.ValidUntil = &until
 	return out
+}
+
+// Samples only native, piecewise-linear text billing at its own context
+// boundaries. No request text, outbound calls, display-price rounding or new
+// price formula is involved. The returned minimum includes every cache mode.
+func (f procurementTextPriceComponent) saleEnvelope(ctx context.Context, billing *BillingService, resolver *ModelPricingResolver, resolved *ResolvedPricing, original *ModelPricing, catalog *LiteLLMModelPricing, in ProcurementComponentPriceInput, model, tier string, contexts []int, supplier string, upstream, margin float64) (*string, *ProcurementTextPriceWitness) {
+	var minimum *big.Rat
+	var witness *ProcurementTextPriceWitness
+	complete := true
+	modes := []string{"none"}
+	if f.code == "cache_write" {
+		modes = []string{"aggregate", "5m", "1h", "30m", "12h"}
+	}
+	for _, n := range contexts {
+		if ctx.Err() != nil {
+			return nil, nil
+		}
+		if n == 0 && f.code != "output" {
+			continue
+		}
+		pricingContext := n
+		if enabled := openAILongContextBillingGate(in.Account); !resolved.longContextPricingEnabled && (enabled == nil || !*enabled) {
+			pricingContext = 1
+		}
+		selected := resolver.GetIntervalPricing(resolved, pricingContext)
+		selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.EvaluatedAt)
+		for _, mode := range modes {
+			tokens, count := UsageTokens{}, n
+			switch f.code {
+			case "input":
+				tokens.InputTokens = n
+			case "output":
+				tokens.InputTokens, tokens.OutputTokens, count = n, 1, 1
+			case "cache_read":
+				tokens.CacheReadTokens = n
+			case "cache_write":
+				tokens.CacheCreationTokens = n
+				switch mode {
+				case "5m":
+					tokens.CacheCreation5mTokens = n
+				case "1h":
+					tokens.CacheCreation1hTokens = n
+				case "30m":
+					tokens.CacheCreation30mTokens = n
+				case "12h":
+					tokens.CacheCreation12hTokens = n
+				}
+			}
+			if !f.retentionDeclared(catalog, original, resolved, selected, model, tier, pricingContext, mode) {
+				complete = false
+				continue
+			}
+			cost, err := billing.CalculateCostUnified(CostInput{Ctx: ctx, Model: model, GroupID: &in.Product.ID, Group: in.Product, Tokens: tokens,
+				RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.EvaluatedAt, ServiceTier: tier, ReasoningEffort: in.Request.Scope.ReasoningEffort,
+				Resolver: resolver, Resolved: resolved, LongContextBillingEnabled: openAILongContextBillingGate(in.Account)})
+			if err != nil || cost == nil {
+				complete = false
+				continue
+			}
+			if f.code == "output" {
+				cost.ActualCost = cost.OutputCost * in.ProductPreview.DefaultD // discard the context carrier's input charge
+			}
+			applyModelBillingMultiplier(cost, in.ModelBilling, model, &in.Product.ID)
+			if !newAPIFinite(cost.ActualCost) || cost.ActualCost < 0 {
+				complete = false
+				continue
+			}
+			amount, _ := new(big.Rat).SetString(strconv.FormatFloat(cost.ActualCost, 'f', -1, 64))
+			amount.Mul(amount, big.NewRat(1_000_000, int64(count)))
+			if minimum == nil || amount.Cmp(minimum) < 0 {
+				minimum, witness = amount, &ProcurementTextPriceWitness{ContextTokens: n, CacheMode: mode}
+			}
+		}
+	}
+	if minimum == nil {
+		return nil, nil
+	}
+	// Division by an integer context length can repeat. Truncate down at 400
+	// fractional places, so conversion never raises the sales protection line.
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(400), nil)
+	units := new(big.Int).Quo(new(big.Int).Mul(minimum.Num(), scale), minimum.Denom())
+	value := new(big.Rat).SetFrac(units, scale).FloatString(400)
+	value = strings.TrimRight(strings.TrimRight(value, "0"), ".")
+	if !complete {
+		purchase := procurementDecimalProduct(supplier, strconv.FormatFloat(upstream, 'f', -1, 64))
+		limit := procurementDecimalProduct(value, strconv.FormatFloat(margin, 'f', -1, 64))
+		if purchase == nil || limit == nil {
+			return nil, nil
+		}
+		a, _ := new(big.Rat).SetString(*purchase)
+		b, _ := new(big.Rat).SetString(*limit)
+		if a.Cmp(b) <= 0 {
+			return nil, nil
+		} // keep a known failing witness, never an incomplete pass
+	}
+	return &value, witness
+}
+
+func (f procurementTextPriceComponent) retentionDeclared(catalog *LiteLLMModelPricing, original *ModelPricing, resolved *ResolvedPricing, selected *ModelPricing, model, tier string, contextTokens int, mode string) bool {
+	if selected == nil {
+		return false
+	}
+	if f.code != "cache_write" {
+		return f.declared(catalog, original, resolved, selected, model, tier, contextTokens)
+	}
+	if mode == "12h" && selected.CacheCreation12hPricePerToken != nil {
+		known := catalog != nil && catalog.DeclaredTokenPrices["input_cost_per_token"] && original != nil && original.CacheCreation12hPricePerToken != nil
+		if p := resolved.channelPricing; p != nil {
+			if p.CacheWritePrice != nil {
+				known = false
+			}
+			if p.CacheWrite12hPrice != nil {
+				known = true
+			}
+		}
+		if p := FindMatchingInterval(resolved.Intervals, contextTokens); p != nil {
+			if p.CacheWritePrice != nil {
+				known = false
+			}
+			if p.CacheWrite12hPrice != nil {
+				known = true
+			}
+		}
+		if usePriorityServiceTierPricing(tier, selected) {
+			known = known && f.declared(catalog, original, resolved, selected, model, tier, contextTokens) && f.declared(catalog, original, resolved, selected, model, "", contextTokens)
+		}
+		return known
+	}
+	if mode != "30m" && mode != "12h" && selected.SupportsCacheBreakdown && (selected.CacheCreation5mPrice > 0 || selected.CacheCreation1hPrice > 0) {
+		if mode == "1h" {
+			known := catalog != nil && catalog.DeclaredTokenPrices["cache_creation_input_token_cost_above_1hr"]
+			if p := resolved.channelPricing; p != nil {
+				if p.CacheWritePrice != nil || p.CacheWrite1hPrice != nil {
+					known = true
+				}
+			}
+			if p := FindMatchingInterval(resolved.Intervals, contextTokens); p != nil {
+				if p.CacheWritePrice != nil || p.CacheWrite1hPrice != nil {
+					known = true
+				}
+			}
+			return known
+		}
+		return f.declared(catalog, original, resolved, selected, model, "", contextTokens)
+	}
+	return f.declared(catalog, original, resolved, selected, model, tier, contextTokens)
 }
 
 // Both administrator price projections use the same four native text inputs.

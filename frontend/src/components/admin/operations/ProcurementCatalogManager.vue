@@ -136,16 +136,18 @@
               <details class="min-w-0 text-sm" data-testid="product-component-price">
                 <summary class="cursor-pointer font-medium">{{ t(`${p}.componentPrice.title`) }} · {{ t(`${p}.componentPrice.states.${!item.product_procurement.component_price || evidenceExpired(item.product_procurement.component_price) ? 'unknown' : item.product_procurement.component_price.state}`) }}</summary>
                 <div class="mt-2 space-y-2">
-                  <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.componentPrice.scope`) }}</p>
+                  <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.componentPrice.${item.product_procurement.component_price?.version === 2 ? 'envelopeScope' : 'scope'}`) }}</p>
                   <template v-if="item.product_procurement.component_price">
                     <p>{{ t(`${p}.componentPrice.reasons.${evidenceExpired(item.product_procurement.component_price) ? 'price_expired' : item.product_procurement.component_price.reason}`) }}</p>
                     <template v-if="!evidenceExpired(item.product_procurement.component_price)">
                       <p v-if="item.product_procurement.component_price.billing_model" class="break-all">{{ t(`${p}.componentPrice.model`) }} {{ item.product_procurement.component_price.billing_model }}</p>
+                      <p v-if="item.product_procurement.component_price.coverage" data-testid="product-component-coverage">{{ t(`${p}.componentPrice.coverage`, { count: item.product_procurement.component_price.coverage.context_bands }) }}</p>
                       <dl class="space-y-2"><div v-for="component in item.product_procurement.component_price.components" :key="component.code" class="break-words" data-testid="product-component-row">
                         <dt class="font-medium">{{ t(`upstreamOps.sources.unitQuote.components.${component.code}`) }} · {{ t(`${p}.componentPrice.rowStates.${component.state}`) }}</dt>
                         <dd>{{ t(`${p}.componentPrice.purchase`) }} {{ component.purchase ?? t('upstreamOps.unknown') }}</dd>
-                        <dd>{{ t(`${p}.componentPrice.sale`) }} {{ component.sale ?? t('upstreamOps.unknown') }}</dd>
+                        <dd>{{ t(`${p}.componentPrice.${item.product_procurement.component_price.version === 2 ? 'minimumSale' : 'sale'}`) }} {{ component.sale ?? t('upstreamOps.unknown') }}</dd>
                         <dd>{{ t(`${p}.componentPrice.limit`) }} {{ component.limit ?? t('upstreamOps.unknown') }}</dd>
+                        <dd v-if="component.witness" data-testid="product-component-witness">{{ t(`${p}.componentPrice.witness`, { context: component.witness.context_tokens }) }} · {{ t(`${p}.componentPrice.cacheModes.${component.witness.cache_mode}`) }}</dd>
                       </div></dl>
                     </template>
                   </template>

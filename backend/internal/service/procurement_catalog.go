@@ -334,9 +334,9 @@ func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, qu
 		out.Version = 5
 		price := p.ComponentPrice
 		switch {
-		case price.Version != 1 || !price.EvaluatedAt.Equal(at) || price.ValidUntil == nil || !price.ValidUntil.After(at) || price.ValidUntil.After(at.Add(ProcurementPreviewTTL)):
+		case price.Version != 1 && price.Version != 2 || !price.EvaluatedAt.Equal(at) || price.ValidUntil == nil || !price.ValidUntil.After(at) || price.ValidUntil.After(at.Add(ProcurementPreviewTTL)):
 			add("component_price", "unknown", "component_price_unavailable", nil)
-		case price.State == "pass" && price.Reason == "base_components_covered":
+		case price.State == "pass" && (price.Version == 1 && price.Reason == "base_components_covered" || price.Version == 2 && price.Reason == "text_charge_envelope_covered"):
 			add("component_price", "pass", "component_price_passed", price.ValidUntil)
 		case price.State == "fail" && price.Reason == "component_exceeds_limit":
 			add("component_price", "fail", "component_price_failed", price.ValidUntil)

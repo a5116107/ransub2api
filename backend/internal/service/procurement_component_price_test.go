@@ -211,20 +211,132 @@ func TestProcurementComponentPriceFreeFastUsesCustomerStandardCharge(t *testing.
 	}
 }
 
-func TestProcurementComponentPriceCeilingDoesNotInventCompleteSaleCoverage(t *testing.T) {
-	s, in := procurementComponentPriceFixture(t)
-	snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-	snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)["price_reference"] = json.RawMessage(priceCeilingFixture)
-	in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
-	result := s.ProcurementComponentPrice(t.Context(), in)
-	require.Equal(t, "unknown", result.State)
-	require.Equal(t, "sale_coverage_unconfirmed", result.Reason)
-	require.Empty(t, result.Components)
-	require.Nil(t, result.ValidUntil)
-	in.ProductPreview.ComponentPrice = result
-	in.ProductPreview.AssessEvidence(nil, nil, nil, in.EvaluatedAt)
-	require.Equal(t, "unknown", in.ProductPreview.EvaluatedGates.State)
-	require.Equal(t, 5, in.ProductPreview.EvaluatedGates.Version)
+func TestProcurementComponentPriceCeilingUsesEveryNativeSaleBand(t *testing.T) {
+	for _, mode := range []string{"flat", "long-discount", "account-long", "interval-discount", "interval-gap", "one-token-tier", "cache-1h", "cache-12h", "zero", "missing", "free-fast", "invalid-boundary", "output-zero-context", "incomplete-fail", "disabled-interval", "tiny", "invalid-long", "too-many-intervals", "expired-ceiling", "cancel-ceiling"} {
+		t.Run(mode, func(t *testing.T) {
+			s, in := procurementComponentPriceFixture(t)
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry["price_reference"] = json.RawMessage(priceCeilingFixture)
+			price, end := .5e-6, 10
+			card := ChannelModelPricing{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI}
+			want := "pass"
+			ctx := t.Context()
+			switch mode {
+			case "output-zero-context":
+				delete(s.pricingService.pricingData["gpt-fixture"].DeclaredTokenPrices, "input_cost_per_token")
+				s.pricingService.pricingData["gpt-fixture"].OutputCostPerToken = .5e-6
+				in.Product.LongContextPricingEnabled = true
+				high := 20e-6
+				card.Intervals = []PricingInterval{{MinTokens: 0, OutputPrice: &high}}
+				in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{7}, ModelPricing: []ChannelModelPricing{card}}
+				want = "fail"
+			case "incomplete-fail":
+				delete(s.pricingService.pricingData["gpt-fixture"].DeclaredTokenPrices, "cache_read_input_token_cost")
+				card.CacheWrite12hPrice = &price
+				in.Product.ModelPricing = []ChannelModelPricing{card}
+				want = "fail"
+			case "disabled-interval":
+				card.Intervals = []PricingInterval{{MinTokens: 10, InputPrice: &price}}
+				in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{7}, ModelPricing: []ChannelModelPricing{card}}
+			case "tiny":
+				s.pricingService.pricingData["gpt-fixture"].InputCostPerToken = 1e-100
+				entry["price_reference"] = json.RawMessage(strings.Replace(priceCeilingFixture, `"input":"2.000"`, `"input":"0"`, 1))
+			case "invalid-long":
+				in.Product.LongContextPricingEnabled = true
+				s.pricingService.pricingData["gpt-fixture"].DeclaredTokenPrices["long_context_input_cost_multiplier"] = false
+				want = "unknown"
+			case "too-many-intervals":
+				in.Product.LongContextPricingEnabled = true
+				for i := 0; i < 65; i++ {
+					card.Intervals = append(card.Intervals, PricingInterval{MinTokens: i, InputPrice: &price})
+				}
+				in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{7}, ModelPricing: []ChannelModelPricing{card}}
+				want = "unknown"
+			case "expired-ceiling":
+				in.ReadStarted = time.Now().Add(-time.Hour)
+				want = "unknown"
+			case "cancel-ceiling":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+				want = "unknown"
+			case "long-discount", "account-long":
+				catalog := s.pricingService.pricingData["gpt-fixture"]
+				catalog.LongContextInputTokenThreshold, catalog.LongContextInputCostMultiplier, catalog.LongContextOutputCostMultiplier = 10, .1, 2
+				catalog.DeclaredTokenPrices["long_context_input_token_threshold"], catalog.DeclaredTokenPrices["long_context_input_cost_multiplier"], catalog.DeclaredTokenPrices["long_context_output_cost_multiplier"] = true, true, true
+				in.Product.LongContextPricingEnabled = mode == "long-discount"
+				if mode == "account-long" {
+					in.Account.Extra["openai_long_context_billing_enabled"] = true
+				}
+				want = "fail"
+			case "interval-discount", "interval-gap", "one-token-tier", "invalid-boundary":
+				in.Product.LongContextPricingEnabled = true
+				card.Intervals = []PricingInterval{{MinTokens: 10, MaxTokens: nil, InputPrice: &price}}
+				if mode == "interval-gap" {
+					card.Intervals[0].MaxTokens = &end
+					card.Intervals[0].MinTokens = 1
+				}
+				if mode == "one-token-tier" {
+					card.Intervals[0].MinTokens = 9
+					card.Intervals[0].MaxTokens = &end
+				}
+				if mode == "invalid-boundary" {
+					card.Intervals[0].MinTokens = -1
+					want = "unknown"
+				} else {
+					want = "fail"
+				}
+				in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{7}, ModelPricing: []ChannelModelPricing{card}}
+			case "cache-1h", "cache-12h":
+				if mode == "cache-1h" {
+					card.CacheWrite1hPrice = &price
+				} else {
+					card.CacheWrite12hPrice = &price
+				}
+				in.Product.ModelPricing = []ChannelModelPricing{card}
+				want = "fail"
+			case "zero":
+				zero := 0.0
+				card.CacheWrite12hPrice = &zero
+				in.Product.ModelPricing = []ChannelModelPricing{card}
+				want = "fail"
+			case "missing":
+				delete(s.pricingService.pricingData["gpt-fixture"].DeclaredTokenPrices, "cache_read_input_token_cost")
+				want = "unknown"
+			case "free-fast":
+				in.Product.FreeOpenAIFast = true
+				in.Request.Scope.ServiceTier = "priority"
+				entry["service_tier"] = "priority"
+			}
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			result := s.ProcurementComponentPrice(ctx, in)
+			require.Equal(t, want, result.State, "%+v", result)
+			if mode == "invalid-boundary" || mode == "invalid-long" || mode == "too-many-intervals" || mode == "expired-ceiling" || mode == "cancel-ceiling" {
+				require.Empty(t, result.Components)
+				return
+			}
+			require.Equal(t, 2, result.Version)
+			require.Equal(t, "group_default_text_charge_envelope", result.Basis)
+			require.Len(t, result.Components, 4)
+			if mode == "output-zero-context" {
+				require.Equal(t, 0, result.Components[1].Witness.ContextTokens)
+			}
+			if mode == "long-discount" || mode == "account-long" {
+				require.Equal(t, 11, result.Components[0].Witness.ContextTokens)
+			}
+			if mode == "tiny" {
+				require.NotEqual(t, "0", *result.Components[0].Sale)
+			}
+			require.NotNil(t, result.ValidUntil)
+			in.ProductPreview.ComponentPrice = result
+			in.ProductPreview.AssessEvidence(nil, nil, nil, in.EvaluatedAt)
+			if want != "pass" {
+				require.Equal(t, want, in.ProductPreview.EvaluatedGates.State)
+			}
+			require.Equal(t, 5, in.ProductPreview.EvaluatedGates.Version)
+		})
+	}
 }
 
 func TestProcurementComponentPriceConfirmsSelectedNativePriceSource(t *testing.T) {

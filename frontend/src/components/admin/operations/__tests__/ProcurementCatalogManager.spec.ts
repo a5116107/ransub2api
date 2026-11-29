@@ -218,6 +218,43 @@ describe('catalog editing and scope classification in the original operations pa
     }
     expect(saveProcurementCatalog).not.toHaveBeenCalled()
   })
+  it.each(['pass', 'fail', 'unknown', 'coverage', 'basis', 'witness', 'mode', 'unknown-witness', 'reason', 'version'])('validates full-text coverage and minimum-price evidence (%s)', mode => {
+    const result = componentPriceFixture('pass')
+    result.version = 2; result.basis = 'group_default_text_charge_envelope'; result.reason = 'text_charge_envelope_covered'
+    result.coverage = { context_bands: 3, cache_modes: ['aggregate', '5m', '1h', '30m', '12h'] }
+    for (const row of result.components) row.witness = { context_tokens: row.code === 'output' ? 0 : 11, cache_mode: row.code === 'cache_write' ? '12h' : 'none' }
+    if (mode === 'fail') { result.components[0]!.purchase = '0.800000000000000000001'; result.components[0]!.state = result.state = 'fail'; result.reason = 'component_exceeds_limit' }
+    if (mode === 'unknown' || mode === 'unknown-witness') { const row = result.components[0]!; row.sale = row.limit = null; row.state = result.state = 'unknown'; result.reason = 'components_unconfirmed'; if (mode === 'unknown') delete row.witness }
+    if (mode === 'coverage') delete result.coverage
+    if (mode === 'basis') result.basis = 'group_default_base_context'
+    if (mode === 'witness') delete result.components[0]!.witness
+    if (mode === 'mode') result.components[0]!.witness!.cache_mode = '1h'
+    if (mode === 'reason') result.reason = 'base_components_covered'
+    if (mode === 'version') result.version = 1
+    expect(validProcurementComponentPrice(result, '2026-11-19T00:00:00Z')).toBe(['pass', 'fail', 'unknown'].includes(mode))
+  })
+  it('shows full-text minimum sale scope and its context/retention witness in the original product details', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
+    const w = await open(); await setupProbe(w); await w.get('[data-testid="procurement-product"]').setValue('42')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const out = withGateDetails(productPreview(requests, 'not_required')), cp = componentPriceFixture('pass')
+      cp.version = 2; cp.basis = 'group_default_text_charge_envelope'; cp.reason = 'text_charge_envelope_covered'
+      cp.coverage = { context_bands: 3, cache_modes: ['aggregate', '5m', '1h', '30m', '12h'] }
+      for (const row of cp.components) row.witness = { context_tokens: row.code === 'output' ? 0 : 11, cache_mode: row.code === 'cache_write' ? '12h' : 'none' }
+      out.results[0]!.product_procurement!.component_price = cp
+      return withComponentGate(out)
+    })
+    await submitPreview(w); await flushPromises()
+    const block = w.get('[data-testid="product-component-price"]')
+    expect(block.text()).toContain(prefix + 'componentPrice.envelopeScope')
+    expect(block.text()).toContain(prefix + 'componentPrice.coverage')
+    expect(block.text()).toContain(prefix + 'componentPrice.minimumSale')
+    expect(block.text()).toContain(prefix + 'componentPrice.witness')
+    expect(block.text()).toContain(prefix + 'componentPrice.cacheModes.12h')
+    await vi.advanceTimersByTimeAsync(31000)
+    expect(w.findAll('[data-testid="product-component-row"]')).toHaveLength(0)
+    expect(saveProcurementCatalog).not.toHaveBeenCalled()
+  })
   it.each(['matched', 'precise', 'missing', 'sale-missing', 'orphan-limit', 'zero', 'state', 'limit', 'decimal', 'private', 'order', 'deadline', 'scope', 'reason'])('validates exact component amounts and their derived conclusion (%s)', mode => {
     const result = componentPriceFixture('pass')
     if (mode === 'precise') { result.components[0]!.purchase = '0.8000000000000000000001'; result.components[0]!.state = 'fail'; result.state = 'fail'; result.reason = 'component_exceeds_limit' }

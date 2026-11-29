@@ -3,15 +3,15 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-D7.4-B2.5 done | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=e43e86d58.
-B2.4 Win28.390s/Linux13.302s/PG30.213s/UI394/Edge232. B2.5 red5->race1.652s/PG16.898s/vet-lint0.
-Next: full sales charge scope/final-send gate, then C2 qualification/ownership; production unchanged.
-28/20/8; local commit only, no CI/push/PR/deploy. Real-group/cache-domain/full qualification remain open.
+D7.4-B2.6 done | feat/automated-upstream-supply base=87d00ebdf.
+Win race24.508s/Linux0.093s/PG14.962s/UI405/Edge192; type-eslint/vet-lint0.
+Next: design12.1.30 user sale/final-send, then C2.
+28/20/8; local only, no CI/push/PR/deploy; production unchanged.
 <!-- resume:end -->
 
 ## 目标与入口
 
-更新：2026-11-30。倍率内多供应商调度，保护质量与会话缓存，便于同步上游。
+更新：2026-11-30。倍率内多供应商调度，保护质量与缓存，便于同步上游。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
 - 原28项：20done/8partial，不重复累计子项。工具时效、周期及分项成本预演本地已验；仅本地提交，现金价延期。
@@ -58,7 +58,8 @@ Next: full sales charge scope/final-send gate, then C2 qualification/ownership; 
 | D7.4-B2.2 | done | 原计费器四分项/同快照/v5交集、峰谷期限/权限及Win/Linux/PG/UI已验；不授予准入 |
 | D7.4-B2.3 | done | 实际档位/区间/派生价源红→绿；Win/Linux、PG只读/恢复及中英UI已验，计费/准入不变 |
 | D7.4-B2.4 | done | 全文本费用上限/精确对照；双模板解析/保存/CAS、PG/中英UI已验，不授予准入 |
-| D7.4-B2.5 | done | Free Fast按实际普通售价预演；5红→race/PG开关恢复/原账单通过，采购档不变 |
+| D7.4-B2.5 | done | Free Fast按普通售价预演，采购档/原账单不变 |
+| D7.4-B2.6 | done | 全文本/缓存档最低售价；Win/Linux/PG/UI405/Edge192及静态通过，非发送资格 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
@@ -77,7 +78,7 @@ Next: full sales charge scope/final-send gate, then C2 qualification/ownership; 
 ## 工作区与验证约定
 
 - 唯一工作树；不建clone/worktree/副本，origin自有、upstream禁推。
-- 验证见DECISIONS；并发1–2，夹具不等于供应商验收。
+- 验证见DECISIONS；并发1–2，夹具非供应商验收。
 - 不增平行实现/台账；C盘effb8271不计主线，开发统一H盘。
 
 ## 下一项工作

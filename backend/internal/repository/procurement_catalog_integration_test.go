@@ -179,7 +179,7 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
 		require.Equal(t, before, after)
 	})
-	t.Run("supplier ceiling never borrows base-sale coverage", func(t *testing.T) {
+	t.Run("supplier ceiling uses native full-text sale coverage", func(t *testing.T) {
 		command.Requests[0].PublicModel, command.Requests[0].Scope.Model = "gpt-fixture", "gpt-fixture"
 		command.Requests[0].Scope.ServiceTier = "unspecified"
 		entry["price_reference"] = map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate",
@@ -192,9 +192,27 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
 		w := read()
 		require.Equal(t, 200, w.Code)
-		require.Contains(t, w.Body.String(), `"reason":"sale_coverage_unconfirmed"`)
-		require.Contains(t, w.Body.String(), `"components":[]`)
+		check(w, "0.5", "fail")
+		require.Contains(t, w.Body.String(), `"basis":"group_default_text_charge_envelope"`)
+		require.Contains(t, w.Body.String(), `"cache_modes":["aggregate","5m","1h","30m","12h"]`)
+		require.Contains(t, w.Body.String(), `"witness":{"context_tokens":1,"cache_mode":"none"}`)
 		require.Contains(t, w.Body.String(), `"qualification":"not_evaluated"`)
+		// Restore the native Standard card, then prove a narrow discount and a
+		// retention-specific discount both veto the otherwise profitable card.
+		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, nil))
+		check(read(), "1", "pass")
+		_, err = db.Exec(`UPDATE groups SET long_context_pricing_enabled=true WHERE id=$1`, group)
+		require.NoError(t, err)
+		price, end := .5e-6, 10
+		card := service.ChannelModelPricing{Platform: "openai", Models: []string{"gpt-fixture"}, Intervals: []service.PricingInterval{{MinTokens: 9, MaxTokens: &end, InputPrice: &price}}}
+		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, []service.ChannelModelPricing{card}))
+		check(read(), "0.24999999999999998", "fail") // native float charge, never rounded up for protection
+		card.Intervals, card.CacheWrite12hPrice = nil, &price
+		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, []service.ChannelModelPricing{card}))
+		check(read(), "1", "fail")
+		require.Contains(t, read().Body.String(), `"cache_mode":"12h"`)
+		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, nil))
+		check(read(), "1", "pass")
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
 		require.Equal(t, beforeRead, after)
 	})
