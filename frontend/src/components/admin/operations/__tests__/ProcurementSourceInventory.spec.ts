@@ -77,6 +77,26 @@ async function draft(w: ReturnType<typeof mount>) {
 }
 
 describe('source registration in the existing operations page', () => {
+  it.each(['within_ceiling', 'exceeds_ceiling', 'partial', 'conflict'] as const)('labels supplier ceilings separately and never grants supply: %s', state => {
+    const next = pricedPage(), q = next.items[0]!.evidence!.models.entries[0]!.unit_quote!, prices = ['2', '10', '0', '2.5']
+    q.status = 'estimated'
+    q.components.forEach((component, i) => Object.assign(component, { status: 'estimated', amount: Number(prices[i]) * 0.5 }))
+    q.reference_comparison = { version: 2, state, coverage: { context: 'all', cache_retention: 'all', extra_fees: 'none' }, components: state === 'conflict' ? [] : q.components.map((component, i) => ({
+      code: component.code, state: state === 'exceeds_ceiling' && i === 0 ? 'exceeds_ceiling' : state === 'partial' && i === 3 ? 'catalog_unavailable' : 'within_ceiling',
+      supplier_price: state === 'exceeds_ceiling' && i === 0 ? '1' : prices[i]!, catalog_price: state === 'partial' && i === 3 ? null : prices[i]!
+    })) }
+    if (state === 'partial') { q.status = 'partial'; q.components[3]!.status = 'not_declared'; q.components[3]!.amount = null }
+    expect(validProcurementUnitQuote(q)).toBe(true)
+    vi.mocked(listProcurementSources).mockResolvedValue(next)
+    return view().then(w => {
+      const block = w.get('[data-testid="source-price-reference"]')
+      expect(block.text()).toContain('upstreamOps.sources.unitQuote.reference.ceilingTitle')
+      expect(block.text()).toContain('upstreamOps.sources.unitQuote.reference.ceilingScope')
+      expect(block.text()).toContain('upstreamOps.sources.unitQuote.reference.states.' + state)
+      expect(w.get('[data-testid="source-conclusion"]').text()).toContain('pending_verification')
+      expect(readProcurementSourceMonitoring).not.toHaveBeenCalled()
+    })
+  })
   it.each(['matched', 'partial', 'different', 'invalid', 'conflict', 'not_declared'] as const)('shows a clear supplier-reference conclusion without granting supply: %s', state => {
     const next = pricedPage(), q = next.items[0]!.evidence!.models.entries[0]!.unit_quote!
     const prices = ['2', '10', '0', '2.5']

@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -42,6 +43,42 @@ func TestProcurementSourcePricingUsesExactCatalogAndNativeUnitCalculation(t *tes
 	require.InDelta(t, 1.25, *quote.Components[3].Amount, 1e-12)
 	require.Contains(t, quote.Pending, "supplier_components_unverified")
 	require.Equal(t, "scope_not_covered", row.Evidence.Models.Entries[1].UnitQuote.Status)
+}
+
+func TestProcurementSourcePricingComparesCeilingWithoutCallingItAnExactBaseline(t *testing.T) {
+	for _, mode := range []string{"within", "equal", "exceeds", "precision", "catalog-missing", "conflict"} {
+		t.Run(mode, func(t *testing.T) {
+			s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025}}`)
+			entry := &row.Evidence.Models.Entries[0]
+			raw, want := priceCeilingFixture, "within_ceiling"
+			switch mode {
+			case "within":
+				raw = strings.Replace(raw, `"2.000"`, `"3"`, 1)
+			case "exceeds", "precision":
+				raw = strings.Replace(raw, `"10"`, `"9.999999999999"`, 1)
+				want = "exceeds_ceiling"
+			case "catalog-missing":
+				delete(s.pricingService.pricingData["gpt-fixture"].DeclaredTokenPrices, "cache_read_input_token_cost")
+				want = "partial"
+			case "conflict":
+				entry.priceReferenceConflict, want = true, "conflict"
+			}
+			entry.PriceReference = decodeUpstreamBillingPriceReference(gjson.Parse(raw))
+			before := mustJSONForEvidence(t, entry.PriceReference)
+			s.AddProcurementSourcePricing(row, time.Now())
+			q := entry.UnitQuote
+			require.Equal(t, 2, q.ReferenceComparison.Version)
+			require.Equal(t, want, q.ReferenceComparison.State)
+			require.False(t, row.Dispatchable)
+			require.Equal(t, before, mustJSONForEvidence(t, entry.PriceReference))
+			require.Contains(t, q.Pending, "other_components_unreviewed", "a supplier ceiling is not a sale-price or model qualification")
+			if mode != "conflict" {
+				require.Len(t, q.ReferenceComparison.Components, 4)
+				require.Equal(t, "0", *q.ReferenceComparison.Components[2].SupplierPrice)
+				require.NotEqual(t, "matched", q.ReferenceComparison.State, "an upper bound is not an exact baseline")
+			}
+		})
+	}
 }
 
 func TestProcurementSourcePricingComparesSupplierReferenceWithoutAdmission(t *testing.T) {

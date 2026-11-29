@@ -49,10 +49,12 @@ export default {
     },
     unitQuote: {
       reference: {
+        ceilingTitle: '供应商费用上限对照',
+        ceilingScope: '美元／百万 Token，未乘组倍率。供应商声明四个文本分项覆盖所有上下文和缓存时长，且无额外费用；这里只对照基础目录价是否在声明上限内，不核实实际扣费，也不证明产品售价、利润或模型真实性。',
         title: '计价基准对照', supplier: '供应商：', catalog: '本地：',
         scope: '美元／百万 Token，未乘组倍率。仅核对本范围的供应商声明与本地计费基准；不代表已核实扣费、利润或模型真实性。',
-        states: { not_declared: '供应商未声明分项基准', invalid: '分项声明格式异常', conflict: '同范围声明相互冲突', matched: '声明与本地基准已对应', partial: '部分分项待核对', different: '存在不同的计价基准' },
-        components: { matched: '已对应', different: '不同', not_declared: '供应商未声明', catalog_unavailable: '本地计费基准待确认' }
+        states: { not_declared: '供应商未声明分项基准', invalid: '分项声明格式异常', conflict: '同范围声明相互冲突', matched: '声明与本地基准已对应', partial: '部分分项待核对', different: '存在不同的计价基准', within_ceiling: '基础目录价在声明上限内', exceeds_ceiling: '基础目录价超过声明上限' },
+        components: { matched: '已对应', different: '不同', not_declared: '供应商未声明', catalog_unavailable: '本地计费基准待确认', within_ceiling: '在声明上限内', exceeds_ceiling: '超过声明上限' }
       },
       "title": "分项目录价测算",
       "scope": "仅按当前本地价目与组倍率测算，不是供应商账单或已核成本。供应商分项基准、缓存折扣、长上下文及其他费用仍待核对，不据此放行产品。",
@@ -419,7 +421,7 @@ export default {
       scope: '美元／百万 Token，基础文本上下文。采购按供应商声明与当前倍率测算，售价复用产品计费规则；保护线已扣除利润和缓冲。长上下文、缓存存活及其他费用仍需核实，不据此自动入池。',
       states: { pass: '本次分项已覆盖', fail: '分项超出保护线', unknown: '部分价格待核' },
       rowStates: { pass: '已覆盖', fail: '超出保护线', unknown: '待核' },
-      reasons: { base_components_covered: '四个基础文本分项均在保护线内。', component_exceeds_limit: '至少一项声明采购价超过保护线，请核对供应商价格或产品售价。', components_unconfirmed: '部分分项缺少有效报价，未知项保留为空。', price_unavailable: '价格来源尚未就绪，请重新读取。', scope_unconfirmed: '当前产品或请求范围尚未对应，暂不测算。', billing_configuration_invalid: '计费配置尚未核实。', supplier_scope_unconfirmed: '供应商尚未确认该请求范围适用。', supplier_reference_conflict: '同一范围的供应商分项声明相互冲突。', supplier_reference_missing: '供应商未声明该范围的分项基准。', supplier_reference_invalid: '供应商分项声明格式异常。', price_expired: '本次测算已过期，请重新预演。', response_billing_unconfirmed: '此产品按上游响应中的模型计费，发送前尚未确定售价。', token_billing_unconfirmed: '此模型尚未确认按 Token 计费。', catalog_not_exact: '缺少该计费模型的精确价目，未借用其他模型。', not_returned: '当前服务尚未返回分项测算，原结论不代表分项成本已核。' }
+      reasons: { sale_coverage_unconfirmed: '供应商已声明完整文本费用上限；销售侧的全部收费范围尚未核对，暂不测算。', base_components_covered: '四个基础文本分项均在保护线内。', component_exceeds_limit: '至少一项声明采购价超过保护线，请核对供应商价格或产品售价。', components_unconfirmed: '部分分项缺少有效报价，未知项保留为空。', price_unavailable: '价格来源尚未就绪，请重新读取。', scope_unconfirmed: '当前产品或请求范围尚未对应，暂不测算。', billing_configuration_invalid: '计费配置尚未核实。', supplier_scope_unconfirmed: '供应商尚未确认该请求范围适用。', supplier_reference_conflict: '同一范围的供应商分项声明相互冲突。', supplier_reference_missing: '供应商未声明该范围的分项基准。', supplier_reference_invalid: '供应商分项声明格式异常。', price_expired: '本次测算已过期，请重新预演。', response_billing_unconfirmed: '此产品按上游响应中的模型计费，发送前尚未确定售价。', token_billing_unconfirmed: '此模型尚未确认按 Token 计费。', catalog_not_exact: '缺少该计费模型的精确价目，未借用其他模型。', not_returned: '当前服务尚未返回分项测算，原结论不代表分项成本已核。' }
     },
     candidateMode: '评估批准来源中的候选（需先填写产品）',
     draftProfitBoundary: '只读模拟当前未保存的采购策略、默认销售倍率、利润开关、利润率和安全垫；高峰、订阅、平台、模型限制及其他设置仍采用已保存值。非完整保存影响或用户专属报价；不保存、不检测、不授予发送资格。修改任一草稿参数后撤下旧结果。',

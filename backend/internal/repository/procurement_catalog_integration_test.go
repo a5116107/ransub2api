@@ -164,6 +164,24 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 	})
 	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
 	require.Equal(t, before, after, "all extended tier/interval previews retain the account and evidence untouched")
+	t.Run("supplier ceiling never borrows base-sale coverage", func(t *testing.T) {
+		command.Requests[0].PublicModel, command.Requests[0].Scope.Model = "gpt-fixture", "gpt-fixture"
+		entry["price_reference"] = map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate",
+			"coverage": map[string]string{"context": "all", "cache_retention": "all", "extra_fees": "none"}, "components": map[string]string{"input": "2", "output": "10", "cache_read": "0", "cache_write": "2.5"}}
+		extra, err := json.Marshal(map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingRateSyncEnabledExtraKey: true, service.UpstreamBillingProbeEnabledExtraKey: true})
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=$1::jsonb WHERE id=$2`, string(extra), account)
+		require.NoError(t, err)
+		beforeRead := ""
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+		w := read()
+		require.Equal(t, 200, w.Code)
+		require.Contains(t, w.Body.String(), `"reason":"sale_coverage_unconfirmed"`)
+		require.Contains(t, w.Body.String(), `"components":[]`)
+		require.Contains(t, w.Body.String(), `"qualification":"not_evaluated"`)
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
+		require.Equal(t, beforeRead, after)
+	})
 }
 
 func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {

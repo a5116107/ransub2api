@@ -160,6 +160,22 @@ func TestProcurementComponentDecimalProductPreservesSmallValues(t *testing.T) {
 	require.Equal(t, "2", decodeUpstreamBillingPriceReference(gjson.Parse(priceReferenceFixture)).Components["input"])
 }
 
+func TestProcurementComponentPriceCeilingDoesNotInventCompleteSaleCoverage(t *testing.T) {
+	s, in := procurementComponentPriceFixture(t)
+	snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+	snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)["price_reference"] = json.RawMessage(priceCeilingFixture)
+	in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+	result := s.ProcurementComponentPrice(t.Context(), in)
+	require.Equal(t, "unknown", result.State)
+	require.Equal(t, "sale_coverage_unconfirmed", result.Reason)
+	require.Empty(t, result.Components)
+	require.Nil(t, result.ValidUntil)
+	in.ProductPreview.ComponentPrice = result
+	in.ProductPreview.AssessEvidence(nil, nil, nil, in.EvaluatedAt)
+	require.Equal(t, "unknown", in.ProductPreview.EvaluatedGates.State)
+	require.Equal(t, 5, in.ProductPreview.EvaluatedGates.Version)
+}
+
 func TestProcurementComponentPriceConfirmsSelectedNativePriceSource(t *testing.T) {
 	const catalog = `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025,"input_cost_per_token_priority":0.000004,"output_cost_per_token_priority":0.00002,"cache_read_input_token_cost_priority":0,"cache_creation_input_token_cost_priority":0.000005}}`
 	for _, mode := range []string{"ambiguous-priority", "missing-standard-priority", "zero-priority-without-standard", "standard-fallback", "explicit-fast-multiplier", "channel-inherited-ratio", "group-inherited-ratio", "interval-explicit", "interval-inherited-ratio", "interval-unmatched"} {

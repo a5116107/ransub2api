@@ -208,6 +208,25 @@ describe('administrator-only source declaration contract', () => {
   const unit = (): ProcurementSourceUnitQuote => ({ version: 1, status: 'estimated', currency: 'USD', unit: 'per_1m_tokens_base_context', baseline_hash: 'a'.repeat(64), catalog_updated_at: '2026-11-28T00:00:00Z', expires_at: '2026-11-28T00:10:00Z', effective_group_rate: 0.5,
     components: [{ code: 'input', status: 'estimated', amount: 1 }, { code: 'output', status: 'estimated', amount: 5 }, { code: 'cache_read', status: 'estimated', amount: 0 }, { code: 'cache_write', status: 'estimated', amount: 1.25 }],
     pending: ['supplier_baseline_unverified', 'supplier_components_unverified', 'other_components_unreviewed'] })
+  it.each(['within', 'equal', 'exceeds', 'precision', 'zero', 'partial', 'conflict', 'missing-coverage', 'wrong-coverage', 'extra-coverage', 'missing-component', 'legacy-state', 'false-row', 'false-summary', 'version-string'])('checks complete text ceilings without converting them to exact references: %s', mode => {
+    const q = unit()
+    const comparison: NonNullable<ProcurementSourceUnitQuote['reference_comparison']> = { version: 2, state: 'within_ceiling', coverage: { context: 'all', cache_retention: 'all', extra_fees: 'none' }, components: ['2', '10', '0', '2.5'].map((price, i) => ({ code: q.components[i]!.code, state: 'within_ceiling', supplier_price: price, catalog_price: price })) }
+    q.reference_comparison = comparison
+    if (mode === 'within') comparison.components[0]!.supplier_price = '3'
+    if (mode === 'exceeds' || mode === 'precision') { comparison.components[0]!.supplier_price = mode === 'precision' ? '1.999999999999' : '1'; comparison.components[0]!.state = comparison.state = 'exceeds_ceiling' }
+    if (mode === 'zero') { comparison.components[0]!.supplier_price = comparison.components[0]!.catalog_price = '0'; q.components[0]!.amount = 0 }
+    if (mode === 'partial') { comparison.components[3]!.state = 'catalog_unavailable'; comparison.components[3]!.catalog_price = null; q.components[3]!.status = 'not_declared'; q.components[3]!.amount = null; q.status = comparison.state = 'partial' }
+    if (mode === 'conflict') { comparison.state = 'conflict'; comparison.components = [] }
+    if (mode === 'missing-coverage') delete comparison.coverage
+    if (mode === 'wrong-coverage') Object.assign(comparison.coverage!, { cache_retention: '5m' })
+    if (mode === 'extra-coverage') Object.assign(comparison.coverage!, { api_key: 'not-to-display' })
+    if (mode === 'missing-component') comparison.components[0]!.supplier_price = null
+    if (mode === 'legacy-state') { comparison.state = 'matched'; comparison.components.forEach(c => { c.state = 'matched' }) }
+    if (mode === 'false-row') comparison.components[0]!.state = 'exceeds_ceiling'
+    if (mode === 'false-summary') comparison.state = 'exceeds_ceiling'
+    if (mode === 'version-string') Object.assign(comparison, { version: '2' })
+    expect(validProcurementUnitQuote(q)).toBe(['within', 'equal', 'exceeds', 'precision', 'zero', 'partial', 'conflict'].includes(mode))
+  })
   it.each(['matched', 'zero', 'missing', 'catalog', 'different', 'precision', 'invalid', 'not_declared', 'conflict', 'fake-matched', 'fake-aggregate', 'version', 'number', 'negative', 'exponent', 'duplicate', 'private', 'wrong-local', 'unknown-zero', 'expired'])('checks supplier references separately from estimates: %s', mode => {
     const q = unit()
     const comparison: NonNullable<ProcurementSourceUnitQuote['reference_comparison']> = { version: 1, state: 'matched', components: ['2', '10', '0', '2.5'].map((price, i) => ({ code: q.components[i]!.code, state: 'matched', supplier_price: price, catalog_price: price })) }

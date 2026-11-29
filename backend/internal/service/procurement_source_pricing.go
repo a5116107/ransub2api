@@ -29,6 +29,7 @@ type ProcurementPriceReferenceComparison struct {
 	Version    int                                  `json:"version"`
 	State      string                               `json:"state"`
 	Components []ProcurementPriceReferenceComponent `json:"components"`
+	Coverage   *upstreamBillingPriceCoverage        `json:"coverage,omitempty"`
 }
 
 type ProcurementPriceReferenceComponent struct {
@@ -142,14 +143,22 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 	comparison := &ProcurementPriceReferenceComparison{Version: 1, State: "not_declared", Components: []ProcurementPriceReferenceComponent{}}
 	quote.ReferenceComparison = comparison
 	reference := entry.PriceReference
+	if reference != nil && reference.Version == 2 {
+		comparison.Version = 2
+		comparison.Coverage = reference.Coverage
+	}
+	pass, fail := "matched", "different"
+	if comparison.Version == 2 {
+		pass, fail = "within_ceiling", "exceeds_ceiling"
+	}
 	switch {
 	case entry.priceReferenceConflict:
 		comparison.State = "conflict"
 	case reference == nil:
-	case reference.Version != 1:
+	case reference.Version != 1 && reference.Version != 2:
 		comparison.State = "invalid"
 	default:
-		comparison.State = "matched"
+		comparison.State = pass
 	}
 	for _, field := range procurementTextPriceComponents {
 		component := ProcurementSourceUnitComponent{Code: field.code, Status: "not_declared"}
@@ -174,10 +183,10 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 			quote.Status = "partial"
 		}
 		quote.Components = append(quote.Components, component)
-		if reference != nil && (comparison.State == "matched" || comparison.State == "partial" || comparison.State == "different") {
+		if reference != nil && (comparison.State == pass || comparison.State == "partial" || comparison.State == fail) {
 			result := ProcurementPriceReferenceComponent{Code: field.code, State: "not_declared"}
 			supplier, declared := reference.Components[field.code]
-			catalog, equal := upstreamPriceReferenceMatchesDecimal(supplier, expected)
+			catalog, compared, valid := upstreamPriceReferenceCompareDecimal(supplier, expected)
 			if component.Status == "estimated" {
 				result.CatalogPrice = &catalog
 			}
@@ -185,15 +194,15 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 				result.SupplierPrice = &supplier
 				result.State = "catalog_unavailable"
 				if component.Status == "estimated" {
-					result.State = "different"
-					if equal {
-						result.State = "matched"
+					result.State = fail
+					if valid && (comparison.Version == 2 && compared <= 0 || comparison.Version == 1 && compared == 0) {
+						result.State = pass
 					}
 				}
 			}
-			if result.State == "different" {
-				comparison.State = "different"
-			} else if result.State != "matched" && comparison.State == "matched" {
+			if result.State == fail {
+				comparison.State = fail
+			} else if result.State != pass && comparison.State == pass {
 				comparison.State = "partial"
 			}
 			comparison.Components = append(comparison.Components, result)

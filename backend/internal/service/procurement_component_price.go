@@ -79,6 +79,9 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if reference == nil {
 		return unknown("supplier_reference_missing")
 	}
+	if reference.Version == 2 {
+		return unknown("sale_coverage_unconfirmed")
+	}
 	if reference.Version != 1 {
 		return unknown("supplier_reference_invalid")
 	}

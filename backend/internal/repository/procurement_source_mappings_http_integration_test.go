@@ -136,6 +136,9 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 			{"different", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4.000000000001","output":"20","cache_read":"0","cache_write":"5"}}`},
 			{"partial", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4","output":"20"}}`},
 			{"invalid", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4","api_key":"do-not-disclose-price-extra"}}`},
+			{"within_ceiling", `{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","coverage":{"context":"all","cache_retention":"all","extra_fees":"none"},"components":{"input":"5","output":"20","cache_read":"0","cache_write":"5"}}`},
+			{"exceeds_ceiling", `{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","coverage":{"context":"all","cache_retention":"all","extra_fees":"none"},"components":{"input":"3.999999999999","output":"20","cache_read":"0","cache_write":"5"}}`},
+			{"invalid", `{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","coverage":{"context":"all","cache_retention":"5m","extra_fees":"none"},"components":{"input":"4","output":"20","cache_read":"0","cache_write":"5"}}`},
 		} {
 			entry["price_reference"] = json.RawMessage(tc.raw)
 			raw, err := json.Marshal(snapshot)
@@ -152,6 +155,13 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 			quote := actual.Data.Evidence.Models.Entries[0].UnitQuote
 			require.NotNil(t, quote.ReferenceComparison)
 			require.Equal(t, tc.state, quote.ReferenceComparison.State)
+			if tc.state == "within_ceiling" || tc.state == "exceeds_ceiling" {
+				require.Equal(t, 2, quote.ReferenceComparison.Version)
+				encoded, err := json.Marshal(quote.ReferenceComparison)
+				require.NoError(t, err)
+				require.Contains(t, string(encoded), `"cache_retention":"all"`)
+				require.Len(t, quote.ReferenceComparison.Components, 4)
+			}
 			require.False(t, actual.Data.Dispatchable)
 			require.Equal(t, "estimated", quote.Status, "supplier annotations never rewrite native local estimates")
 			require.Contains(t, quote.Pending, "supplier_components_unverified")
@@ -160,6 +170,11 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 				require.Equal(t, "0", *quote.ReferenceComparison.Components[2].CatalogPrice)
 			}
 			require.NotContains(t, result.Body.String(), "do-not-disclose-price-extra")
+			if tc.state == "within_ceiling" {
+				if destination := os.Getenv("SUB2API_SOURCE_PRICE_FIXTURE"); destination != "" {
+					require.NoError(t, os.WriteFile(destination, result.Body.Bytes(), 0600))
+				}
+			}
 			require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
 			require.Equal(t, beforeRead, afterRead)
 		}

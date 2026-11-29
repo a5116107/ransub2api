@@ -97,59 +97,68 @@ func TestNewAPIIntegrationSharedEncryptedRotationAndUnbind(t *testing.T) {
 }
 
 func TestNewAPIIntegrationApplicabilitySnapshotCASAndRotation(t *testing.T) {
-	ctx := t.Context()
-	a, _, site := newAPIIntegrationAccounts(t)
-	r := NewNewAPIAuthorizationRepository(integrationDB)
-	p := &service.NewAPISiteAuthorization{SiteURL: site, UserID: 7, Ciphertext: "fixture-encrypted"}
-	require.NoError(t, r.Save(ctx, p, []service.NewAPIBindingSave{{Account: a, TokenID: 3, Group: "vip"}}))
-	binding, err := r.GetBinding(ctx, a.ID)
-	require.NoError(t, err)
-	ar := newAccountRepositoryWithSQL(testEntClient(t), integrationDB, nil)
-	loaded, err := ar.GetByID(ctx, a.ID)
-	require.NoError(t, err)
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	fresh := now.Add(time.Hour)
-	snapshot := &service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: now, ReceivedAt: &now, FreshUntil: &fresh, NextProbeAt: fresh,
-		Data: map[string]any{"provider": "new_api", "object": "new_api.group_billing", "billing_scope": "group", "group": "vip", "token_id": 3,
-			"resolved_rate_multiplier": 0.5, "observed_at": now.Format(time.RFC3339Nano), "rate_applicability": map[string]any{
-				"schema_version": 1, "source": "new_api.pricing", "source_version": "fixture-1", "observed_at": now, "expires_at": fresh,
-				"entries": []any{map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "priority",
-					"reasoning_effort": "unspecified", "context": "all", "group_rate_applies": false, "conclusion": "excluded",
-					"price_reference": map[string]any{"version": 1, "currency": "USD", "unit": "per_1m_tokens_before_group_rate", "components": map[string]string{"input": "4", "cache_read": "0"}}}},
-			}}}
-	require.NoError(t, r.WriteSnapshot(ctx, loaded, binding, snapshot))
-	updated, err := ar.GetByID(ctx, a.ID)
-	require.NoError(t, err)
-	projection, err := json.Marshal(service.BuildUpstreamBillingRateSnapshotItems([]service.Account{*updated}))
-	require.NoError(t, err)
-	require.Contains(t, string(projection), `"source":"new_api.pricing"`)
-	require.Contains(t, string(projection), `"conclusion":"excluded"`)
-	require.JSONEq(t, `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"cache_read":"0","input":"4"}}`, gjson.GetBytes(projection, "0.snapshot.data.rate_applicability.entries.0.price_reference").Raw)
-	require.NotContains(t, string(projection), "fixture-encrypted")
-	require.NotContains(t, string(projection), "sk-first")
-	// The losing probe loaded before the stored observation cannot overwrite it.
-	require.ErrorIs(t, r.WriteSnapshot(ctx, loaded, binding, snapshot), service.ErrUpstreamBillingProbeIdentityChanged)
-	failed := *snapshot
-	failed.Status, failed.FreshUntil, failed.ReceivedAt = "failed", nil, nil
-	require.NoError(t, r.WriteSnapshot(ctx, updated, binding, &failed))
-	updated, err = ar.GetByID(ctx, a.ID)
-	require.NoError(t, err)
-	projection, err = json.Marshal(service.BuildUpstreamBillingRateSnapshotItems([]service.Account{*updated}))
-	require.NoError(t, err)
-	require.Contains(t, string(projection), `"status":"failed"`)
-	require.Contains(t, string(projection), `"source":"new_api.pricing"`, "a failure retains the sanitized replay floor")
-	require.JSONEq(t, `{"cache_read":"0","input":"4"}`, gjson.GetBytes(projection, "0.snapshot.data.rate_applicability.entries.0.price_reference.components").Raw, "failed probes retain the normalized component replay floor")
-	require.NoError(t, r.WriteSnapshot(ctx, updated, binding, snapshot))
-	updated, err = ar.GetByID(ctx, a.ID)
-	require.NoError(t, err)
-	p, err = r.GetProfile(ctx, site, 7)
-	require.NoError(t, err)
-	p.Ciphertext = "fixture-rotated"
-	require.NoError(t, r.Save(ctx, p, []service.NewAPIBindingSave{{Account: updated, TokenID: 3, Group: "vip"}}))
-	updated, err = ar.GetByID(ctx, a.ID)
-	require.NoError(t, err)
-	require.NotContains(t, updated.Extra, service.UpstreamBillingProbeExtraKey)
-	require.ErrorIs(t, r.WriteSnapshot(ctx, updated, binding, snapshot), service.ErrUpstreamBillingProbeIdentityChanged)
+	for _, version := range []int{1, 2} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			ctx := t.Context()
+			a, _, site := newAPIIntegrationAccounts(t)
+			r := NewNewAPIAuthorizationRepository(integrationDB)
+			p := &service.NewAPISiteAuthorization{SiteURL: site, UserID: 7, Ciphertext: "fixture-encrypted"}
+			require.NoError(t, r.Save(ctx, p, []service.NewAPIBindingSave{{Account: a, TokenID: 3, Group: "vip"}}))
+			binding, err := r.GetBinding(ctx, a.ID)
+			require.NoError(t, err)
+			ar := newAccountRepositoryWithSQL(testEntClient(t), integrationDB, nil)
+			loaded, err := ar.GetByID(ctx, a.ID)
+			require.NoError(t, err)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			fresh := now.Add(time.Hour)
+			snapshot := &service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: now, ReceivedAt: &now, FreshUntil: &fresh, NextProbeAt: fresh,
+				Data: map[string]any{"provider": "new_api", "object": "new_api.group_billing", "billing_scope": "group", "group": "vip", "token_id": 3,
+					"resolved_rate_multiplier": 0.5, "observed_at": now.Format(time.RFC3339Nano), "rate_applicability": map[string]any{
+						"schema_version": 1, "source": "new_api.pricing", "source_version": "fixture-1", "observed_at": now, "expires_at": fresh,
+						"entries": []any{map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "priority",
+							"reasoning_effort": "unspecified", "context": "all", "group_rate_applies": false, "conclusion": "excluded",
+							"price_reference": map[string]any{"version": 1, "currency": "USD", "unit": "per_1m_tokens_before_group_rate", "components": map[string]string{"input": "4", "cache_read": "0"}}}},
+					}}}
+			expectedReference := `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"cache_read":"0","input":"4"}}`
+			if version == 2 {
+				expectedReference = `{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","coverage":{"context":"all","cache_retention":"all","extra_fees":"none"},"components":{"input":"4","output":"20","cache_read":"0","cache_write":"5"}}`
+				snapshot.Data["rate_applicability"].(map[string]any)["entries"].([]any)[0].(map[string]any)["price_reference"] = json.RawMessage(expectedReference)
+			}
+			require.NoError(t, r.WriteSnapshot(ctx, loaded, binding, snapshot))
+			updated, err := ar.GetByID(ctx, a.ID)
+			require.NoError(t, err)
+			projection, err := json.Marshal(service.BuildUpstreamBillingRateSnapshotItems([]service.Account{*updated}))
+			require.NoError(t, err)
+			require.Contains(t, string(projection), `"source":"new_api.pricing"`)
+			require.Contains(t, string(projection), `"conclusion":"excluded"`)
+			require.JSONEq(t, expectedReference, gjson.GetBytes(projection, "0.snapshot.data.rate_applicability.entries.0.price_reference").Raw)
+			require.NotContains(t, string(projection), "fixture-encrypted")
+			require.NotContains(t, string(projection), "sk-first")
+			// The losing probe loaded before the stored observation cannot overwrite it.
+			require.ErrorIs(t, r.WriteSnapshot(ctx, loaded, binding, snapshot), service.ErrUpstreamBillingProbeIdentityChanged)
+			failed := *snapshot
+			failed.Status, failed.FreshUntil, failed.ReceivedAt = "failed", nil, nil
+			require.NoError(t, r.WriteSnapshot(ctx, updated, binding, &failed))
+			updated, err = ar.GetByID(ctx, a.ID)
+			require.NoError(t, err)
+			projection, err = json.Marshal(service.BuildUpstreamBillingRateSnapshotItems([]service.Account{*updated}))
+			require.NoError(t, err)
+			require.Contains(t, string(projection), `"status":"failed"`)
+			require.Contains(t, string(projection), `"source":"new_api.pricing"`, "a failure retains the sanitized replay floor")
+			require.JSONEq(t, expectedReference, gjson.GetBytes(projection, "0.snapshot.data.rate_applicability.entries.0.price_reference").Raw, "failed probes retain the normalized charge contract replay floor")
+			require.NoError(t, r.WriteSnapshot(ctx, updated, binding, snapshot))
+			updated, err = ar.GetByID(ctx, a.ID)
+			require.NoError(t, err)
+			p, err = r.GetProfile(ctx, site, 7)
+			require.NoError(t, err)
+			p.Ciphertext = "fixture-rotated"
+			require.NoError(t, r.Save(ctx, p, []service.NewAPIBindingSave{{Account: updated, TokenID: 3, Group: "vip"}}))
+			updated, err = ar.GetByID(ctx, a.ID)
+			require.NoError(t, err)
+			require.NotContains(t, updated.Extra, service.UpstreamBillingProbeExtraKey)
+			require.ErrorIs(t, r.WriteSnapshot(ctx, updated, binding, snapshot), service.ErrUpstreamBillingProbeIdentityChanged)
+		})
+	}
 }
 func TestNewAPIIntegrationProbeWaitPersistsAcrossRunners(t *testing.T) {
 	ctx := t.Context()

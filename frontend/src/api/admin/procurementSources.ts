@@ -12,8 +12,9 @@ export interface ProcurementSourceUnitQuote {
   components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; status: 'estimated' | 'not_declared' | 'billing_policy_differs'; amount: number | null }>
   pending: Array<'supplier_baseline_unverified' | 'supplier_components_unverified' | 'other_components_unreviewed'>
   reference_comparison?: {
-    version: 1; state: 'not_declared' | 'invalid' | 'conflict' | 'matched' | 'partial' | 'different'
-    components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; state: 'matched' | 'different' | 'not_declared' | 'catalog_unavailable'; supplier_price: string | null; catalog_price: string | null }>
+    version: 1 | 2; state: 'not_declared' | 'invalid' | 'conflict' | 'matched' | 'partial' | 'different' | 'within_ceiling' | 'exceeds_ceiling'
+    coverage?: { context: 'all'; cache_retention: 'all'; extra_fees: 'none' }
+    components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; state: 'matched' | 'different' | 'not_declared' | 'catalog_unavailable' | 'within_ceiling' | 'exceeds_ceiling'; supplier_price: string | null; catalog_price: string | null }>
   }
 }
 
@@ -195,26 +196,36 @@ export function validProcurementUnitQuote(value: unknown): value is ProcurementS
 }
 
 function validPriceReferenceComparison(value: unknown, components: Array<unknown>, rate: number): boolean {
-  if (!record(value) || value.version !== 1 || !['not_declared', 'invalid', 'conflict', 'matched', 'partial', 'different'].includes(String(value.state)) ||
-    Object.keys(value).some(key => !['version', 'state', 'components'].includes(key)) || !Array.isArray(value.components)) return false
+  if (!record(value) || ![1, 2].includes(Number(value.version)) || typeof value.version !== 'number' ||
+    !['not_declared', 'invalid', 'conflict', 'partial', ...(value.version === 1 ? ['matched', 'different'] : ['within_ceiling', 'exceeds_ceiling'])].includes(String(value.state)) ||
+    Object.keys(value).some(key => !['version', 'state', 'components', ...(value.version === 2 ? ['coverage'] : [])].includes(key)) || !Array.isArray(value.components)) return false
+  if (value.version === 2 && (!record(value.coverage) || Object.keys(value.coverage).sort().join(',') !== 'cache_retention,context,extra_fees' ||
+    value.coverage.context !== 'all' || value.coverage.cache_retention !== 'all' || value.coverage.extra_fees !== 'none')) return false
   if (['not_declared', 'invalid', 'conflict'].includes(String(value.state))) return value.components.length === 0
   if (value.components.length !== 4) return false
   const decimal = (v: unknown, supplier: boolean): v is string => typeof v === 'string' && (supplier ? /^(0|[1-9][0-9]{0,8})(\.[0-9]{1,12})?$/ : /^(0|[1-9][0-9]*)(\.[0-9]+)?$/).test(v) && v.length <= 350
-  const normalized = (v: string) => v.includes('.') ? v.replace(/0+$/, '').replace(/\.$/, '') : v
-  let state = 'matched'
+  const compare = (left: string, right: string) => {
+    const [a, af = ''] = left.split('.'), [b, bf = ''] = right.split('.'), scale = Math.max(af.length, bf.length)
+    const av = BigInt(a! + af.padEnd(scale, '0')), bv = BigInt(b! + bf.padEnd(scale, '0'))
+    return av < bv ? -1 : av > bv ? 1 : 0
+  }
+  const pass = value.version === 2 ? 'within_ceiling' : 'matched', fail = value.version === 2 ? 'exceeds_ceiling' : 'different'
+  let state: string = pass
   for (let i = 0; i < value.components.length; i++) {
     const c = value.components[i], local = components[i]
     if (!record(c) || !record(local) || c.code !== local.code || Object.keys(c).some(k => !['code', 'state', 'supplier_price', 'catalog_price'].includes(k)) ||
       c.supplier_price !== null && !decimal(c.supplier_price, true) || c.catalog_price !== null && (!decimal(c.catalog_price, false) || local.status !== 'estimated')) return false
+    if (value.version === 2 && c.supplier_price === null) return false
     if ((c.catalog_price !== null) !== (local.status === 'estimated')) return false
     if (c.catalog_price !== null) {
       const amount = Number(c.catalog_price) * rate
       if (!Number.isFinite(amount) || typeof local.amount !== 'number' || Math.abs(amount - local.amount) > Math.max(Math.abs(amount), Math.abs(local.amount)) * 1e-9) return false
     }
-    const expected = c.supplier_price === null ? 'not_declared' : c.catalog_price === null ? 'catalog_unavailable' : normalized(c.supplier_price as string) === normalized(c.catalog_price as string) ? 'matched' : 'different'
+    const comparison = c.supplier_price === null || c.catalog_price === null ? null : compare(c.catalog_price as string, c.supplier_price as string)
+    const expected = c.supplier_price === null ? 'not_declared' : c.catalog_price === null ? 'catalog_unavailable' : (value.version === 2 ? comparison! <= 0 : comparison === 0) ? pass : fail
     if (c.state !== expected) return false
-    if (expected === 'different') state = 'different'
-    else if (expected !== 'matched' && state === 'matched') state = 'partial'
+    if (expected === fail) state = fail
+    else if (expected !== pass && state === pass) state = 'partial'
   }
   return value.state === state
 }

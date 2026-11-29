@@ -183,7 +183,7 @@ beforeEach(() => {
 afterEach(() => { for (const w of wrappers.splice(0)) w.unmount(); vi.useRealTimers() })
 
 describe('catalog editing and scope classification in the original operations page', () => {
-  it.each(['pass', 'fail', 'unknown', 'sale-unknown', 'bad', 'expired', 'legacy', 'summary-missing', 'summary-state', 'summary-version'])('shows bounded component prices and clears incompatible or expired amounts (%s)', async mode => {
+  it.each(['pass', 'fail', 'unknown', 'sale-unknown', 'sale-coverage', 'bad', 'expired', 'legacy', 'summary-missing', 'summary-state', 'summary-version'])('shows bounded component prices and clears incompatible or expired amounts (%s)', async mode => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w); await w.get('[data-testid="procurement-product"]').setValue('42')
     vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
@@ -201,9 +201,9 @@ describe('catalog editing and scope classification in the original operations pa
       expect(w.get('[data-testid="procurement-error"]').text()).toContain(prefix + 'previewFailed')
     } else {
       const block = w.get('[data-testid="product-component-price"]')
-      expect(block.text()).toContain(prefix + 'componentPrice.states.' + (mode === 'expired' || mode === 'legacy' || mode === 'sale-unknown' ? 'unknown' : mode))
-      expect(w.findAll('[data-testid="product-component-row"]').length).toBe(mode === 'expired' || mode === 'legacy' ? 0 : 4)
-      expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.' + (mode === 'expired' || mode === 'sale-unknown' ? 'unknown' : mode === 'legacy' ? 'pass' : mode))
+      expect(block.text()).toContain(prefix + 'componentPrice.states.' + (mode === 'expired' || mode === 'legacy' || mode === 'sale-unknown' || mode === 'sale-coverage' ? 'unknown' : mode))
+      expect(w.findAll('[data-testid="product-component-row"]').length).toBe(mode === 'expired' || mode === 'legacy' || mode === 'sale-coverage' ? 0 : 4)
+      expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.' + (mode === 'expired' || mode === 'sale-unknown' || mode === 'sale-coverage' ? 'unknown' : mode === 'legacy' ? 'pass' : mode))
       if (mode === 'sale-unknown') {
         const row = w.findAll('[data-testid="product-component-row"]')[0]!
         expect(row.text()).toContain('0.5')
@@ -887,6 +887,7 @@ function componentPriceFixture(mode: string): ProcurementComponentPrice {
   if (mode === 'fail') { result.components[0]!.purchase = '1'; result.components[0]!.state = result.state = 'fail'; result.reason = 'component_exceeds_limit' }
   if (mode === 'unknown') { result.components[3]!.purchase = null; result.components[3]!.state = result.state = 'unknown'; result.reason = 'components_unconfirmed' }
   if (mode === 'sale-unknown') { result.components[0]!.sale = result.components[0]!.limit = null; result.components[0]!.state = result.state = 'unknown'; result.reason = 'components_unconfirmed' }
+  if (mode === 'sale-coverage') { result.state = 'unknown'; result.reason = 'sale_coverage_unconfirmed'; result.valid_until = null; result.components = [] }
   if (mode === 'bad') result.components[0]!.purchase = '99'
   if (mode === 'expired') { result.state = 'unknown'; result.reason = 'price_expired'; result.valid_until = null; result.components = [] }
   return result

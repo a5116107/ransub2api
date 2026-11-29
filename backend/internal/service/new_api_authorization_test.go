@@ -216,54 +216,62 @@ func newAPIPricingApplicabilityFixture(t *testing.T, at time.Time) map[string]an
 }
 
 func TestNewAPIBillingApplicabilityExactSourceAndFinalSend(t *testing.T) {
-	s, repo, upstream, accounts := newAPIConfigFixture()
-	at := time.Now().UTC().Add(-time.Minute)
-	pricing := newAPIPricingApplicabilityFixture(t, at)
-	pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)["entries"].([]map[string]any)[0]["price_reference"] = json.RawMessage(priceReferenceFixture)
-	body, err := json.Marshal(pricing)
-	require.NoError(t, err)
-	upstream.bodies["GET /api/pricing"] = string(body)
-	_, err = s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
-	require.NoError(t, err)
-	account := accounts.accounts[1]
-	rate := 0.5
-	account.RateMultiplier = &rate
-	account.Extra = map[string]any{UpstreamBillingProbeEnabledExtraKey: true, UpstreamBillingRateSyncEnabledExtraKey: true}
-	snapshot, err := s.probeNewAPIAccount(t.Context(), account, repo.bindings[1], 30)
-	require.NoError(t, err)
-	require.Equal(t, "ok", snapshot.Status)
-	declaration, present := upstreamBillingApplicabilityFromData(snapshot.Data)
-	require.True(t, present, "the verified fixed group must retain its own explicit supplier contract")
-	require.NotNil(t, declaration)
-	require.Equal(t, "new_api.pricing", declaration.Source)
-	require.Equal(t, "fixture-1", declaration.SourceVersion)
-	require.Equal(t, "2", declaration.Entries[0].PriceReference.Components["input"])
-	require.Equal(t, "0", declaration.Entries[0].PriceReference.Components["cache_read"])
-	require.Equal(t, "vip", snapshot.Data["group"])
-	for _, tc := range []struct {
-		payload, verdict string
-	}{
-		{`{"model":"gpt-fixture","input":"hello"}`, "covered"},
-		{`{"model":"gpt-fixture","input":"hello","service_tier":"priority"}`, "excluded"},
-		{`{"model":"gpt-fixture","input":"hello","reasoning":{"effort":"high"}}`, "unknown"},
-	} {
-		request, err := http.NewRequest(http.MethodPost, "https://example.com/v1/responses", strings.NewReader(tc.payload))
-		require.NoError(t, err)
-		scope := availabilityScopeForRequest(request, []byte(tc.payload))
-		verdict, _ := upstreamBillingScopeVerdictAt(account, scope, time.Now())
-		require.Equal(t, tc.verdict, verdict)
-		_, err = guardUpstreamBillingRequest(t.Context(), account, request)
-		if tc.verdict == "covered" {
+	for _, version := range []int{1, 2} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			s, repo, upstream, accounts := newAPIConfigFixture()
+			at := time.Now().UTC().Add(-time.Minute)
+			pricing := newAPIPricingApplicabilityFixture(t, at)
+			pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)["entries"].([]map[string]any)[0]["price_reference"] = json.RawMessage(priceReferenceFixture)
+			if version == 2 {
+				pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)["entries"].([]map[string]any)[0]["price_reference"] = json.RawMessage(priceCeilingFixture)
+			}
+			body, err := json.Marshal(pricing)
 			require.NoError(t, err)
-		} else {
-			require.True(t, IsOpenAITurnAdmissionError(err))
-		}
+			upstream.bodies["GET /api/pricing"] = string(body)
+			_, err = s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+			require.NoError(t, err)
+			account := accounts.accounts[1]
+			rate := 0.5
+			account.RateMultiplier = &rate
+			account.Extra = map[string]any{UpstreamBillingProbeEnabledExtraKey: true, UpstreamBillingRateSyncEnabledExtraKey: true}
+			snapshot, err := s.probeNewAPIAccount(t.Context(), account, repo.bindings[1], 30)
+			require.NoError(t, err)
+			require.Equal(t, "ok", snapshot.Status)
+			declaration, present := upstreamBillingApplicabilityFromData(snapshot.Data)
+			require.True(t, present, "the verified fixed group must retain its own explicit supplier contract")
+			require.NotNil(t, declaration)
+			require.Equal(t, "new_api.pricing", declaration.Source)
+			require.Equal(t, "fixture-1", declaration.SourceVersion)
+			require.Equal(t, "2", declaration.Entries[0].PriceReference.Components["input"])
+			require.Equal(t, "0", declaration.Entries[0].PriceReference.Components["cache_read"])
+			require.Equal(t, version, declaration.Entries[0].PriceReference.Version)
+			require.Equal(t, "vip", snapshot.Data["group"])
+			for _, tc := range []struct {
+				payload, verdict string
+			}{
+				{`{"model":"gpt-fixture","input":"hello"}`, "covered"},
+				{`{"model":"gpt-fixture","input":"hello","service_tier":"priority"}`, "excluded"},
+				{`{"model":"gpt-fixture","input":"hello","reasoning":{"effort":"high"}}`, "unknown"},
+			} {
+				request, err := http.NewRequest(http.MethodPost, "https://example.com/v1/responses", strings.NewReader(tc.payload))
+				require.NoError(t, err)
+				scope := availabilityScopeForRequest(request, []byte(tc.payload))
+				verdict, _ := upstreamBillingScopeVerdictAt(account, scope, time.Now())
+				require.Equal(t, tc.verdict, verdict)
+				_, err = guardUpstreamBillingRequest(t.Context(), account, request)
+				if tc.verdict == "covered" {
+					require.NoError(t, err)
+				} else {
+					require.True(t, IsOpenAITurnAdmissionError(err))
+				}
+			}
+			// Full snapshot JSON is an admin-facing projection, not management access.
+			projection, err := json.Marshal(snapshot)
+			require.NoError(t, err)
+			require.NotContains(t, string(projection), "fixture-secret")
+			require.NotContains(t, string(projection), "abcd123456789wxyz")
+		})
 	}
-	// Full snapshot JSON is an admin-facing projection, not management access.
-	projection, err := json.Marshal(snapshot)
-	require.NoError(t, err)
-	require.NotContains(t, string(projection), "fixture-secret")
-	require.NotContains(t, string(projection), "abcd123456789wxyz")
 }
 
 func TestNewAPIBillingApplicabilityBindingValidation(t *testing.T) {

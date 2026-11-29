@@ -1168,7 +1168,7 @@ export interface UpstreamBillingApplicabilityEntry {
   reasoning_summary?: 'none' | 'auto' | 'concise' | 'detailed'
   include_encrypted_content?: boolean
   text_verbosity?: 'low' | 'medium' | 'high'
-  price_reference?: { version: number; currency: string; unit: string; components: Record<string, string> | null }
+  price_reference?: { version: number; currency: string; unit: string; components: Record<string, string> | null; coverage?: { context: 'all'; cache_retention: 'all'; extra_fees: 'none' } }
   context: string
   group_rate_applies: boolean | null
   conclusion: 'covered' | 'excluded' | 'unknown' | 'conflict' | 'expired'
