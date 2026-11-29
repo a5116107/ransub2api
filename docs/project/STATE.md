@@ -3,9 +3,10 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-C1-tool-source | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=4ed046a6d.
-Verified: UI205/type+lint0, Edge120; Win race/Linux3pkgs, PG65.276s, vet/lint0; source link done.
-28/20/8. Next: tool TTL and B2/C2 contracts. Local only; no CI/push/PR/release/deploy.
+C1-tool-lifetime | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=f8c3288c1.
+Verified: optional frozen tool lifetime; Win race3/PG140.340s/UI406/browser216+10hash/vet+lint0.
+28 total/20 done/8 partial. Local commit only; no CI/push/PR/release/deploy.
+Next: C1/B2/C2 qualification contracts, cache-domain and mixed-version acceptance; see open rows.
 <!-- resume:end -->
 
 ## 目标与入口
@@ -13,7 +14,7 @@ Verified: UI205/type+lint0, Edge120; Win race/Linux3pkgs, PG65.276s, vet/lint0; 
 更新日期：2026-11-29。倍率范围内多供应商自动调度，保护质量、完整响应体验与会话缓存，便于同步原仓库。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
-- 本轮接原来源模型卡的工具历史；仅本地提交，现金价延期。
+- 原28项：20done/8partial，不重复累计子项。本轮工具时效本地已验；仅本地提交，现金价延期。
 
 ## 任务进度
 
@@ -26,13 +27,13 @@ Verified: UI205/type+lint0, Edge120; Win race/Linux3pkgs, PG65.276s, vet/lint0; 
 | D2.3 | done | 统一线路身份/旧证据失效及9平台实际发送前终检已验 |
 | D2.4 | done | 探测与New API授权/列表/绑定/事务使用生效地址；旧源码6例失败、修复四包三轮通过 |
 | D3.1 | done | gpt-6.1-sol真实工具两轮/同账号/每轮唯一用量已验；未改自动监测规则，文本不证明工具能力 |
-| D3.2 | done | 原稳定线/.4；开发线工具/预算/历史线路复核UI与PG已验；默认不启用，不授予资格 |
+| D3.2 | done | 工具/预算/历史线路与可选时效UI/PG已验；默认历史，不启用或授予资格 |
 | D3 | in_progress | 原准入/工具、来源监测关联/原因/恢复已验；其他能力/插件计量待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
 | D4.2 | done | 配置失败/空对象/错组拒绝，HTTP/WS/免费及恢复；原断言、默认标签、vet及Linux完整通过 |
 | M1 | done | 未引用辅助符号及死计数器已删，unused归零 |
 | M2 | done | 历史断言/错误处理/静态诊断已修，原回归及lint通过 |
-| M2.1 | done | 7368pass/2原skip、race/静态、PR10/.4副本/生产/UI/结算已验 |
+| M2.1 | done | 7368pass/2原skip；race/静态、PR10/.4生产/UI/结算已验 |
 | M3 | done | WinSock持久故障识别与5轮真实备用链通过，超时/重置不误判 |
 | M4 | done | 三处私有原子持久化收敛；22项Windows失败修复，双平台回归/vet/lint通过 |
 | M5 | done | 生产依赖边界保留，兼容测试例外明确；lint及生产负向检查通过 |
@@ -50,14 +51,14 @@ Verified: UI205/type+lint0, Edge120; Win race/Linux3pkgs, PG65.276s, vet/lint0; 
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | .2同源API/PG、中英双宽总览交互/沙箱/失败恢复已验，详见DECISIONS |
-| D7 | in_progress | 来源/报价/监测、工具历史及恢复/时效已验；完整资格/路由/接管待验 |
+| D7 | in_progress | 来源/报价/监测与工具时效已验；完整资格/路由/接管待验 |
 | D7.4-A1 | done | 来源身份/登记闭环已验，见设计12.1.11 |
 | D7.4-A2 | in_progress | 组声明/报价回执/模型档读模型已验；业务选组及产品消费待验 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
-| D8.4 | done | .4/.5实际CLI双向WS/HTTP容量、18轮/6续接/6拒绝/唯一结算/回退清理已验 |
-| D8.5 | in_progress | 当前.1/.2真实双版8取消/恢复/部分及未知usage/回退已验；原.5/.6仍漏账，禁止混流 |
+| D8.4 | done | .4/.5 CLI双向WS/HTTP容量、续接/拒绝/唯一结算和回退已验 |
+| D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
 | D8 | in_progress | 当前.1/.2管理/HTTP/WS双版容量/取消已验；旧版/区域/后台全混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |
@@ -66,33 +67,33 @@ Verified: UI205/type+lint0, Edge120; Win race/Linux3pkgs, PG65.276s, vet/lint0; 
 | D9.5 | done | Gemini profile/终端入口配置；生产CLI两轮成功；不推广自动检测 |
 | D9.6 | done | Win/Linux HTTP1/2及race/vet/lint；副本/回退/生产UI、SSE双ID与唯一结算通过 |
 | R1 | done | 2.25.5-ransub.2/86a1db655上线，程序/镜像/UI/SSE145188唯一结算一致，开发线保留 |
-| R1.1 | done | PR7/官方2.25.3/.2发布及迁移回退/UI已验；原父项保留 |
-| R1.2 | done | PR8/官方2.25.4/诊断归档恢复/499迁移回退及.2生产已验 |
-| R1.3 | done | PR9/官方70abfd1c5/混合复核、PG race/UI与.3生产已验 |
+| R1.1 | done | PR7/2.25.3/.2发布、迁移回退/UI已验 |
+| R1.2 | done | PR8/2.25.4诊断/499迁移回退及.2生产已验 |
+| R1.3 | done | PR9/70abfd1c5混合复核、PG race/UI及.3生产已验 |
 | R1.4 | done | PR11/becb95d40/.5四阶段回退及生产UI/唯一结算已验 |
 | R1.5 | done | PR12/204fe3a93/.6副本回退/生产/UI/唯一结算已验，无迁移 |
-| R1.6 | done | PR13/.7同源发行/副本/在线更新重建/UI双宽双语及SSE143809唯一结算通过 |
-| R1.7 | done | PR14/.1/337c92a62，500迁移/副本回退/更新重建/UI/SSE144699通过 |
+| R1.6 | done | PR13/.7发行/副本/在线更新/UI及SSE143809唯一结算已验 |
+| R1.7 | done | PR14/.1/337c92a62迁移/回退/更新/UI及SSE144699已验 |
 
 ## 工作区与验证约定
 
-- 当前目录即唯一工作树；不建clone/worktree/副本，origin自有，upstream禁推。
-- 测试/静态/协议/区域夹具见DECISIONS；并发1–2，夹具不等于供应商验收。
+- 唯一工作树；不建clone/worktree/副本，origin自有、upstream禁推。
+- 验证见DECISIONS；并发1–2，夹具不等于供应商验收。
 - 不增平行实现/台账；C盘effb8271不计主线，开发统一H盘。
 
 ## 下一项工作
 
-D7.4同一PR：工具历史关联已验；工具有效期/B2/C2合同、缓存域/混版/长流待验。
+D7.4同一PR：12.1.21工具时效本地已验，默认仅历史；B2/C2完整资格待固定组业务回执及模型/档位合同，缓存域/混版/长流待验。
 
 ## 外部等待与清理
 
 - D2/D4/A2：供应商/接入方补业务选组回执、unknown关联及模型/fast分项报价范围；真实现金价延期。
 - D9旧长流/520待客户端或Cloudflare请求关联；入口499与上游reset已分开，不以单例推广。
-- D3：工具范围/来源历史已验；有效期待用户，其他能力/插件计量待契约；业务保持。
+- D3：工具范围/来源/可选时效已验；生产期限、其他能力/插件计量待确认，不改业务。
 - D5/D6待供应商/接入方补可信前缀、候选缓存共享/存活证据；验证迁移净收益后恢复D7/D8依赖验收。
-- `backend/tmp/availability-non5xx-regression`历史overlay曾拒删，导致根`go test ./...`误编译；正式源码目录153包通过，未改删该目录。
-- Windows完整repository缺符号链接权限；Linux同例已过；管理员授权后重跑，未改skip。
-- 拒删d93及gemini-codex内421MB验证产物由宿主/拥有者释放；完整路径见DECISIONS，不绕行。
-- 新凭据等待本机`.codex/secrets/hudy-chatgpt.json`，此前元数据检查不存在；未读聊天token，测试通过后入group2。
-- 拒删：`backend/internal/web/dist`及旧产物保留；本轮`build/home-experience`29182653B、渲染草稿3507654B亦被宿主拦截；路径见DECISIONS，待宿主/用户解除策略或手动清理，不重试。
-- 拒删：`H:/Root/DevCache/tmp/sub2api-tool-monitor`52文件/9415331B；无活进程，宿主/用户手动清理。
+- `backend/tmp/availability-non5xx-regression`旧overlay拒删，根`go test ./...`误编译；正式153包已验。
+- Windows完整repository缺符号链接权限；Linux同例已过，待宿主开放权限，不改skip。
+- d93/gemini-codex 421MB拒删产物待宿主释放，完整路径见DECISIONS，不绕行。
+- 新凭据待本机`.codex/secrets/hudy-chatgpt.json`，此前不存在；验过再入group2。
+- 宿主拒删：`backend/internal/web/dist`、`build/home-experience`29182653B及渲染草稿3507654B；详DECISIONS，用户/宿主释放，不重试。
+- 拒删：`H:/Root/DevCache/tmp/sub2api-tool-monitor`旧52文件/9415331B；新夹具原位复用，无活进程，待宿主/用户清理。

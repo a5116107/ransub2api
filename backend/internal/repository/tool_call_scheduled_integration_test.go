@@ -117,7 +117,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		return w
 	}
 	input := map[string]any{"account_id": account.ID, "model_id": "fixture-model", "cron_expression": "0 0 1 1 *", "enabled": false, "auto_recover": false, "max_results": 20,
-		"pelican_config": &service.PelicanTestConfig{QuestionKind: "tool_call", ReasoningEffort: "low", ParallelCount: 1, ToolCallTokenBudget: 1024,
+		"pelican_config": &service.PelicanTestConfig{QuestionKind: "tool_call", ReasoningEffort: "low", ParallelCount: 1, ToolCallTokenBudget: 1024, ToolCallEvidenceValidForSeconds: 60,
 			ToolCallResult: &service.ToolCallProbeResult{Version: 1, Status: "pass"}}}
 	created := request(http.MethodPost, "/plans", input)
 	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
@@ -125,6 +125,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &plan))
 	require.False(t, plan.Enabled)
 	require.Nil(t, plan.PelicanConfig.ToolCallResult, "a configuration write strips injected evidence")
+	require.Equal(t, 60, plan.PelicanConfig.ToolCallEvidenceValidForSeconds)
 	require.Zero(t, calls.Load(), "creating a disabled rule does not start detection")
 	input["auto_recover"] = true
 	require.Equal(t, http.StatusBadRequest, request(http.MethodPost, "/plans", input).Code)
@@ -240,6 +241,10 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	require.NotNil(t, detail.ToolCallValidity)
 	require.Equal(t, "matching", detail.ToolCallValidity.Status, "reason=%s", detail.ToolCallValidity.Reason)
 	require.Equal(t, "historical_only", detail.ToolCallValidity.Reason)
+	require.Equal(t, 60, detail.PelicanConfig.ToolCallResult.ValidForSeconds, "the actual HTTP sample freezes the configured lifetime")
+	require.NotNil(t, detail.ToolCallValidity.Freshness)
+	require.Equal(t, "within_window", detail.ToolCallValidity.Freshness.Status)
+	require.Equal(t, detail.FinishedAt.Add(time.Minute), detail.ToolCallValidity.Freshness.ExpiresAt)
 	for _, secret := range []string{"tool-fixture-key", server.URL, "call_fixture", "fc_fixture", "fingerprint", "_quality_observed_route", "measurement_hash"} {
 		require.NotContains(t, read.Body.String(), secret)
 	}
@@ -252,7 +257,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	proxy := &service.Proxy{Name: "tool-route-proxy-fixture", Protocol: "http", Host: "127.0.0.1", Port: 1, Status: service.StatusActive, FallbackMode: service.FallbackModeNone, ExpiryWarnDays: 7}
 	require.NoError(t, repository.NewProxyRepository(client, db).Create(ctx, proxy))
-	for _, scenario := range []string{"key", "address", "proxy", "model_mapping", "paused", "rule_changed", "missing_binding", "tampered_sample"} {
+	for _, scenario := range []string{"key", "address", "proxy", "model_mapping", "paused", "rule_changed", "missing_binding", "tampered_sample", "tampered_lifetime", "tampered_config", "tampered_pair"} {
 		switch scenario {
 		case "key":
 			_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"rotated-fixture-key"') WHERE id=$1`, account.ID)
@@ -270,12 +275,19 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=pelican_config-'_quality_observed_route' WHERE id=$1`, history[0].ID)
 		case "tampered_sample":
 			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{tool_call_result,observed_tokens}','999') WHERE id=$1`, history[0].ID)
+		case "tampered_lifetime":
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{tool_call_result,valid_for_seconds}','120') WHERE id=$1`, history[0].ID)
+		case "tampered_config":
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{tool_call_evidence_valid_for_seconds}','120') WHERE id=$1`, history[0].ID)
+		case "tampered_pair":
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(jsonb_set(pelican_config,'{tool_call_evidence_valid_for_seconds}','120'),'{tool_call_result,valid_for_seconds}','120') WHERE id=$1`, history[0].ID)
 		}
 		require.NoError(t, err)
 		changed, readErr := results.GetResult(ctx, plan.ID, history[0].ID)
 		require.NoError(t, readErr)
 		require.NotNil(t, changed.ToolCallValidity)
 		require.NotEqual(t, "matching", changed.ToolCallValidity.Status, scenario)
+		require.Nil(t, changed.ToolCallValidity.Freshness, scenario)
 		require.Equal(t, "pass", changed.PelicanConfig.ToolCallResult.Status, "configuration does not rewrite historical result")
 		_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=$2::jsonb,proxy_id=NULL WHERE id=$1`, account.ID, originalCredentials)
 		require.NoError(t, err)
@@ -286,6 +298,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		restored, readErr := results.GetResult(ctx, plan.ID, history[0].ID)
 		require.NoError(t, readErr)
 		require.Equal(t, "matching", restored.ToolCallValidity.Status)
+		require.Equal(t, detail.ToolCallValidity.Freshness.ExpiresAt, restored.ToolCallValidity.Freshness.ExpiresAt)
 	}
 	canceled, stop := context.WithCancel(ctx)
 	stop()
@@ -299,6 +312,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	require.NoError(t, json.Unmarshal(listed.Body.Bytes(), &stored))
 	require.Len(t, stored, 1)
 	require.Nil(t, stored[0].PelicanConfig.ToolCallResult)
+	require.Equal(t, 60, stored[0].PelicanConfig.ToolCallEvidenceValidForSeconds)
 	require.EqualValues(t, 7, calls.Load(), "history and configuration reads must not probe")
 	require.Zero(t, invalid.Load())
 	usage, err = budget.Summary(ctx)
@@ -349,6 +363,8 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		require.Equal(t, "historical", observation.Get("status").String())
 		require.Equal(t, "pass", observation.Get("probe.status").String())
 		require.Equal(t, "historical_only", observation.Get("validity.reason").String())
+		require.Equal(t, "within_window", observation.Get("validity.freshness.status").String())
+		require.Equal(t, detail.ToolCallValidity.Freshness.ExpiresAt.Format(time.RFC3339Nano), observation.Get("validity.freshness.expires_at").String())
 		require.Equal(t, callsBefore, calls.Load(), "read must not contact supplier")
 		require.Equal(t, accountBefore, row(), "read must not modify account or renew evidence")
 		for _, secret := range []string{"tool-fixture-key", server.URL, "_quality_observed_route", "measurement_hash", "fingerprint", "call_fixture"} {
@@ -368,6 +384,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 			require.NoError(t, err)
 			changed := readSource().Results[0].ToolCall
 			require.NotEqual(t, "matching", changed.Validity.Status, scenario)
+			require.Nil(t, changed.Validity.Freshness)
 			require.Equal(t, "pass", changed.Probe.Status)
 			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true,updated_at=$2 WHERE id=$1`, plan.ID, currentPlan.UpdatedAt)
 			require.NoError(t, err)
@@ -385,7 +402,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		command.SourceMapping = nil
 		require.Nil(t, readSource().Results[0].ToolCall, "ordinary preview does not expose or load source tool history")
 		command.SourceMapping = selection
-		for _, scenario := range []string{"snapshot", "cancel"} {
+		for _, scenario := range []string{"snapshot", "cancel", "expires_while_reading"} {
 			t.Run(scenario, func(t *testing.T) {
 				gate, err := db.BeginTx(ctx, nil)
 				require.NoError(t, err)
@@ -394,7 +411,11 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 				require.NoError(t, gate.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&gatePID))
 				_, err = gate.ExecContext(ctx, `LOCK TABLE scheduled_test_results IN ACCESS EXCLUSIVE MODE`)
 				require.NoError(t, err)
-				readCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+				timeout := 10 * time.Second
+				if scenario == "expires_while_reading" {
+					timeout = 75 * time.Second
+				}
+				readCtx, stop := context.WithTimeout(ctx, timeout)
 				defer stop()
 				type outcome struct {
 					result *service.ProcurementClassificationPreview
@@ -413,6 +434,11 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 				var changedAt time.Time
 				if scenario == "cancel" {
 					stop()
+				} else if scenario == "expires_while_reading" {
+					_, err = gate.ExecContext(readCtx, `SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM ($1::timestamptz-clock_timestamp()))))`, detail.ToolCallValidity.Freshness.ExpiresAt)
+					require.NoError(t, err)
+					require.NoError(t, gate.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&changedAt))
+					require.NoError(t, gate.Rollback())
 				} else {
 					_, err = gate.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, plan.ID)
 					require.NoError(t, err)
@@ -429,6 +455,17 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 					require.Error(t, read.err)
 					require.Nil(t, read.result)
 					require.NoError(t, gate.Rollback())
+				} else if scenario == "expires_while_reading" {
+					require.NoError(t, read.err)
+					v := read.result.Results[0].ToolCall.Validity
+					require.Equal(t, "matching", v.Status)
+					require.Equal(t, "expired", v.Freshness.Status, "the DB end-of-read clock must expire a sample while a read is blocked")
+					require.False(t, v.EvaluatedAt.Before(changedAt))
+					require.Equal(t, detail.ToolCallValidity.Freshness.ExpiresAt, v.Freshness.ExpiresAt, "refresh must never renew the sample")
+					again, err := results.GetResult(ctx, plan.ID, history[0].ID)
+					require.NoError(t, err)
+					require.Equal(t, "expired", again.ToolCallValidity.Freshness.Status)
+					require.Equal(t, "pass", again.PelicanConfig.ToolCallResult.Status, "expiration is not a rewritten historical verdict")
 				} else {
 					require.NoError(t, read.err)
 					require.Equal(t, "matching", read.result.Results[0].SourceObservation.State)

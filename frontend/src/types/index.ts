@@ -2957,6 +2957,7 @@ export interface PelicanQuestion {
 
 export interface PelicanTestConfig {
   tool_call_token_budget?: number
+  tool_call_evidence_valid_for_seconds?: number
   tool_call_result?: ToolCallProbeResult
   quality_measurement?: QualityMeasurement
   prompt_mode?: 'custom' | 'random'
@@ -2996,6 +2997,7 @@ export interface PelicanTestConfig {
 }
 
 export interface ToolCallProbeResult {
+  valid_for_seconds?: number
   scope?: { version: number; template: string; model: string; protocol: string; reasoning_effort: string; stream: boolean; max_output_tokens: number }
   rule_version?: string
   version: number
@@ -3034,7 +3036,12 @@ export interface ScheduledTestPlan {
 }
 
 export interface ScheduledTestResult {
-  tool_call_validity?: { version: number; status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string; evaluated_at: string }
+  tool_call_validity?: {
+    version: number; status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string; evaluated_at: string
+    freshness?: { status: 'within_window' | 'expired'; valid_for_seconds: number; observed_at: string; expires_at: string }
+    // Client-only monotonic request origin, overwritten by the detail API.
+    readStarted?: number
+  }
   budget_deferral?: MonitoringProbeBudgetDeferral
   quality_measurement_validity?: {
     status: 'within_window' | 'expired' | 'unknown'

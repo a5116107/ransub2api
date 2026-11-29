@@ -3,7 +3,7 @@ import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
 import { validAvailabilityEvidence, validQualityEvidence } from '@/utils/procurementScopeEvidence'
-import { TOOL_CALL_VALIDITY_STATES } from '@/utils/intelligenceTest'
+import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
 
 export interface ProcurementSourceUnitQuote {
   version: 1
@@ -103,6 +103,8 @@ function validSourceToolObservation(value: ProcurementToolCallObservation, obser
   // A template/model may map on the wire. Only its recorded scope, not the
   // public selector or a matching status string, attests to that wire model.
   const s = p.scope
+  if (p.valid_for_seconds !== undefined && p.valid_for_seconds !== 0 && !validToolCallEvidenceLifetime(p.valid_for_seconds) ||
+    v.freshness !== undefined && !validToolCallFreshness(p, v, value.finished_at)) return false
   if (s !== undefined && (!record(s) || s.version !== 1 || s.template !== 'add_numbers_v1' || !p.model || s.model !== p.model || s.protocol !== 'responses_http' || s.reasoning_effort !== 'low' || s.stream !== true || s.max_output_tokens !== 512)) return false
   return s !== undefined || (v.status === 'unknown' && v.reason === 'scope_not_observed')
 }

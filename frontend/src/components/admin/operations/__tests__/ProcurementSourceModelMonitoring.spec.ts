@@ -25,6 +25,40 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
+  it('expires tool evidence independently and preserves age across details and refresh', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let clock = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    const data = result(), at = data.observed_at
+    data.result.source_observation!.valid_until = new Date(Date.parse(at) + 600000).toISOString()
+    data.result.tool_call_observation = { version: 1, status: 'historical', plan_id: 7, result_id: 8, started_at: at, finished_at: at,
+      probe: { version: 1, status: 'pass', reason: 'completed', model: 'gpt-fixture', protocol: 'responses_http', token_budget: 1024, observed_tokens: 24, arguments_verified: true, result_verified: true, valid_for_seconds: 60, rule_version: at,
+        scope: { version: 1, template: 'add_numbers_v1', model: 'gpt-fixture', protocol: 'responses_http', reasoning_effort: 'low', stream: true, max_output_tokens: 512 },
+        rounds: Array.from({ length: 2 }, () => ({ http_status: 200, latency_ms: 20, input_tokens: 10, output_tokens: 2, cached_tokens: null })) },
+      validity: { version: 1, status: 'matching', reason: 'historical_only', evaluated_at: at, freshness: { status: 'within_window', valid_for_seconds: 60, observed_at: at, expires_at: new Date(Date.parse(at) + 60000).toISOString() } } }
+    vi.mocked(readProcurementSourceMonitoring).mockImplementation(async () => { clock += 5000; return data })
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-tool-freshness"]').text()).toContain('.within_window')
+    expect(w.get('[data-testid="tool-freshness"]').text()).toContain('.within_window')
+    clock = 60000; await vi.advanceTimersByTimeAsync(1000)
+    expect(w.get('[data-testid="source-tool-freshness"]').text()).toContain('.expired')
+    expect(w.get('[data-testid="tool-freshness"]').text()).toContain('.expired')
+    await w.get('summary').trigger('click')
+    expect(w.get('[data-testid="tool-freshness"]').text()).toContain('.expired')
+    expect(w.get('[data-testid="source-tool-verdict"]').text()).toContain('.pass')
+    expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(true)
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(1)
+    const refreshed = structuredClone(data)
+    refreshed.observed_at = new Date(Date.parse(at) + 65000).toISOString()
+    refreshed.result.quality_evidence!.evaluated_at = refreshed.observed_at
+    refreshed.result.availability_evidence!.evaluated_at = refreshed.observed_at
+    refreshed.result.tool_call_observation!.validity!.evaluated_at = refreshed.observed_at
+    refreshed.result.tool_call_observation!.validity!.freshness!.status = 'expired'
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(refreshed)
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-tool-freshness"]').text()).toContain('.expired')
+    expect(w.get('[data-testid="tool-freshness"]').text()).toContain('.expired')
+  })
   it('links a separate historical tool sample without treating it as current quality or admission', async () => {
     const data = result(), at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
     Object.assign(data.result, { tool_call_observation: { version: 1, status: 'historical', plan_id: 7, result_id: 8, started_at: at, finished_at: at,

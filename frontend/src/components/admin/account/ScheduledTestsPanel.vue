@@ -491,7 +491,7 @@ import PelicanTestFields from './PelicanTestFields.vue'
 import MonitoringProbeBudgetNotice from './MonitoringProbeBudgetNotice.vue'
 import MonitoringProbePlanBudget from './MonitoringProbePlanBudget.vue'
 import ToolCallProbeCard from './ToolCallProbeCard.vue'
-import { STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, stateProbeVerdict, toolCallVerdict, type StateProbeVerdict } from '@/utils/intelligenceTest'
+import { STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, stateProbeVerdict, toolCallVerdict, validToolCallEvidenceLifetime, type StateProbeVerdict } from '@/utils/intelligenceTest'
 import { validAvailability } from '@/utils/availability'
 import type { PelicanTestConfig, ScheduledTestPlan, ScheduledTestResult } from '@/types'
 
@@ -587,7 +587,8 @@ const newPlan = reactive({
 })
 
 function pelicanAvailabilityValid(config: PelicanTestConfig) {
-  if (config.question_kind === TOOL_CALL_QUESTION) return !config.availability && !config.quality && config.parallel_count === 1 && Number.isInteger(config.tool_call_token_budget ?? 1024) && (config.tool_call_token_budget ?? 1024) >= 1 && (config.tool_call_token_budget ?? 1024) <= 1000000
+  if (config.question_kind === TOOL_CALL_QUESTION) return !config.availability && !config.quality && config.parallel_count === 1 && Number.isInteger(config.tool_call_token_budget ?? 1024) && (config.tool_call_token_budget ?? 1024) >= 1 && (config.tool_call_token_budget ?? 1024) <= 1000000 && ((config.tool_call_evidence_valid_for_seconds ?? 0) === 0 || validToolCallEvidenceLifetime(config.tool_call_evidence_valid_for_seconds))
+  if ((config.tool_call_evidence_valid_for_seconds ?? 0) !== 0) return false
   return validAvailability(config.availability, config.question_kind !== STATE_PROBE_QUESTION && config.test_channel !== 'bps')
 }
 watch(() => !!newPelican.value.availability, enabled => { if (enabled) newPlan.auto_recover = false }, { flush: 'sync' })

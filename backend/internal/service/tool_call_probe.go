@@ -30,6 +30,7 @@ type toolCallProbeKey struct{}
 type ToolCallProbeResult struct {
 	Scope             *ToolCallProbeScope  `json:"scope,omitempty"`
 	RuleVersion       *time.Time           `json:"rule_version,omitempty"`
+	ValidForSeconds   int                  `json:"valid_for_seconds,omitempty"`
 	Version           int                  `json:"version"`
 	Status            string               `json:"status"`
 	Reason            string               `json:"reason"`
@@ -57,10 +58,20 @@ type ToolCallProbeScope struct {
 }
 
 type ToolCallProbeValidity struct {
-	Version     int       `json:"version"`
-	Status      string    `json:"status"`
-	Reason      string    `json:"reason"`
-	EvaluatedAt time.Time `json:"evaluated_at"`
+	Version     int                     `json:"version"`
+	Status      string                  `json:"status"`
+	Reason      string                  `json:"reason"`
+	EvaluatedAt time.Time               `json:"evaluated_at"`
+	Freshness   *ToolCallProbeFreshness `json:"freshness,omitempty"`
+}
+
+// Freshness describes the age of the frozen attempt, including failed attempts.
+// It never changes its verdict or grants availability/admission permission.
+type ToolCallProbeFreshness struct {
+	Status          string    `json:"status"`
+	ValidForSeconds int       `json:"valid_for_seconds"`
+	ObservedAt      time.Time `json:"observed_at"`
+	ExpiresAt       time.Time `json:"expires_at"`
 }
 
 func (s *ToolCallProbeScope) valid(model string) bool {
@@ -86,6 +97,9 @@ func validateToolCallPlan(plan *ScheduledTestPlan) error {
 		if cfg.ToolCallTokenBudget != 0 {
 			return fmt.Errorf("tool budget requires a tool-call test")
 		}
+		if cfg.ToolCallEvidenceValidForSeconds != 0 {
+			return fmt.Errorf("tool evidence lifetime requires a tool-call test")
+		}
 		return nil
 	}
 	if cfg.Quality != nil || cfg.Availability != nil || plan.AutoRecover || cfg.TestChannel == "bps" || cfg.ParallelCount != 1 || len(cfg.ModelIDs) > 1 {
@@ -97,6 +111,9 @@ func validateToolCallPlan(plan *ScheduledTestPlan) error {
 	if cfg.ToolCallTokenBudget < 1 || cfg.ToolCallTokenBudget > 1000000 {
 		return fmt.Errorf("tool-call token budget must be 1–1000000")
 	}
+	if cfg.ToolCallEvidenceValidForSeconds != 0 && !validMeasurementEvidenceLifetime(cfg.ToolCallEvidenceValidForSeconds) {
+		return fmt.Errorf("tool-call evidence lifetime must be 0 or 60–604800 seconds")
+	}
 	cfg.Prompt, cfg.ActualPrompt, cfg.ReasoningEffort = "", "", "low"
 	return nil
 }
@@ -106,6 +123,7 @@ func (s *AccountTestService) runToolCallBackground(ctx context.Context, accountI
 	snapshot := *cfg
 	snapshot.ModelID, snapshot.ActualPrompt = model, ""
 	probe := &ToolCallProbeResult{Version: 1, Status: "inconclusive", Reason: "not_observed", Protocol: "responses_http", TokenBudget: cfg.ToolCallTokenBudget, Rounds: []ToolCallProbeRound{}}
+	probe.ValidForSeconds = cfg.ToolCallEvidenceValidForSeconds
 	if probe.TokenBudget == 0 {
 		probe.TokenBudget = 1024
 	}
@@ -326,7 +344,9 @@ func recordToolCallRoute(plan *ScheduledTestPlan, result *ScheduledTestResult) {
 	result.QualityRouteEvidence, result.ToolCallValidity = nil, nil
 	probe := result.PelicanConfig.ToolCallResult
 	if plan == nil || !isToolCallPlan(plan.PelicanConfig) || result.PelicanConfig.ModelID != plan.ModelID ||
-		probe == nil || probe.Version != 1 || probe.Protocol != "responses_http" || !probe.Scope.valid(probe.Model) || probe.route == nil || probe.route.AccountID != plan.AccountID || plan.UpdatedAt.IsZero() {
+		probe == nil || probe.Version != 1 || probe.Protocol != "responses_http" || !probe.Scope.valid(probe.Model) || probe.route == nil || probe.route.AccountID != plan.AccountID || plan.UpdatedAt.IsZero() ||
+		probe.ValidForSeconds != plan.PelicanConfig.ToolCallEvidenceValidForSeconds || probe.ValidForSeconds != result.PelicanConfig.ToolCallEvidenceValidForSeconds ||
+		(probe.ValidForSeconds != 0 && !validMeasurementEvidenceLifetime(probe.ValidForSeconds)) {
 		return
 	}
 	version := plan.UpdatedAt
@@ -339,15 +359,16 @@ func recordToolCallRoute(plan *ScheduledTestPlan, result *ScheduledTestResult) {
 	}
 }
 
-// No freshness policy is configured for this capability yet: even a matching
-// route is historical evidence, never current admission or model identity.
+// Read-time route/rule validity and optional sample age remain independent of
+// historical success, current admission and model identity.
 func AssessToolCallProbeValidity(result *ScheduledTestResult, ruleVersion time.Time, enabled bool, at time.Time, route *QualityMeasurementRouteValidity) *ToolCallProbeValidity {
 	if result == nil || !isToolCallPlan(result.PelicanConfig) {
 		return nil
 	}
 	out := &ToolCallProbeValidity{Version: 1, Status: "unknown", Reason: "scope_not_observed", EvaluatedAt: at}
 	p := result.PelicanConfig.ToolCallResult
-	if p == nil || !p.Scope.valid(p.Model) || p.RuleVersion == nil || result.FinishedAt.IsZero() || result.FinishedAt.Before(result.StartedAt) || at.Before(result.FinishedAt) || route == nil {
+	if p == nil || !p.Scope.valid(p.Model) || p.RuleVersion == nil || p.RuleVersion.IsZero() || result.StartedAt.IsZero() || result.FinishedAt.IsZero() || result.FinishedAt.Before(result.StartedAt) || at.Before(result.FinishedAt) || route == nil ||
+		p.ValidForSeconds != result.PelicanConfig.ToolCallEvidenceValidForSeconds || (p.ValidForSeconds != 0 && !validMeasurementEvidenceLifetime(p.ValidForSeconds)) {
 		return out
 	}
 	if route.Status != "matching" {
@@ -361,6 +382,14 @@ func AssessToolCallProbeValidity(result *ScheduledTestResult, ruleVersion time.T
 		out.Status, out.Reason = "changed", "rule_changed"
 	default:
 		out.Status, out.Reason = "matching", "historical_only"
+		if p.ValidForSeconds != 0 {
+			expires := result.FinishedAt.Add(time.Duration(p.ValidForSeconds) * time.Second)
+			status := "within_window"
+			if !at.Before(expires) {
+				status = "expired"
+			}
+			out.Freshness = &ToolCallProbeFreshness{Status: status, ValidForSeconds: p.ValidForSeconds, ObservedAt: result.FinishedAt, ExpiresAt: expires}
+		}
 	}
 	return out
 }

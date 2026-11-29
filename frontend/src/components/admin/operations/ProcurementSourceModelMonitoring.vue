@@ -23,10 +23,11 @@
         </div>
         <p class="text-sm text-amber-800 dark:text-amber-300" data-testid="source-tool-status">{{ t(p + (snapshot.result.tool_call_observation.status === 'historical' ? '.toolHistorical' : snapshot.result.tool_call_observation.status === 'scope_not_covered' ? '.toolScopeNotCovered' : '.toolNotObserved')) }}</p>
         <p v-if="tool?.status === 'historical'" class="text-xs text-gray-600 dark:text-gray-300" data-testid="source-tool-route">{{ t('admin.accounts.pelicanTest.tool.route.' + toolCallRouteReason(tool.probe, tool.validity)) }}</p>
+        <p v-if="tool?.status === 'historical'" class="text-xs text-gray-600 dark:text-gray-300" role="status" data-testid="source-tool-freshness">{{ t('admin.accounts.pelicanTest.tool.freshness.' + toolCallFreshnessState(tool.probe, tool.validity, observedNow)) }}</p>
         <p v-if="tool?.finished_at" class="text-xs text-gray-500">{{ t(p + '.toolFinishedAt') }} {{ formatDateTimeToMinute(tool.finished_at, locale) }}</p>
         <details v-if="snapshot.result.tool_call_observation.status === 'historical'" data-testid="source-tool-details">
           <summary class="cursor-pointer text-sm">{{ t('upstreamOps.sources.details') }}</summary>
-          <ToolCallProbeCard :result="snapshot.result.tool_call_observation.probe" :model="entry.model" :validity="snapshot.result.tool_call_observation.validity" />
+          <ToolCallProbeCard :result="snapshot.result.tool_call_observation.probe" :model="entry.model" :validity="snapshot.result.tool_call_observation.validity" :observed-now="observedNow" />
         </details>
       </section>
     </template>
@@ -41,7 +42,7 @@ import { useObservationClock } from '@/composables/useObservationClock'
 import { readProcurementSourceMonitoring, sourceMonitoringCommand, type ProcurementSourceMapping, type ProcurementSourceMonitoring } from '@/api/admin/procurementSources'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import { formatDateTimeToMinute } from '@/utils/format'
-import { toolCallRouteReason, toolCallVerdict } from '@/utils/intelligenceTest'
+import { toolCallFreshnessState, toolCallRouteReason, toolCallVerdict } from '@/utils/intelligenceTest'
 import ProcurementScopeObservations from './ProcurementScopeObservations.vue'
 import ToolCallProbeCard from '../account/ToolCallProbeCard.vue'
 

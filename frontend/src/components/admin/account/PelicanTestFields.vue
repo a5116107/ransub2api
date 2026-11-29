@@ -5,7 +5,8 @@
     <p v-if="isProbe" class="text-xs text-gray-500 dark:text-gray-400" data-testid="state-probe-hint">{{ t('admin.accounts.pelicanTest.stateProbeHint') }}</p>
     <template v-else-if="isTool">
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.pelicanTest.tool.hint') }}</p>
-      <Input :model-value="String(modelValue.tool_call_token_budget ?? 1024)" type="number" :label="t('admin.accounts.pelicanTest.tool.budget')" :hint="t('admin.accounts.pelicanTest.tool.budgetHint')" @update:model-value="update('tool_call_token_budget', Number($event))" />
+      <Input :id="budgetId" :model-value="String(modelValue.tool_call_token_budget ?? 1024)" type="number" :label="t('admin.accounts.pelicanTest.tool.budget')" :hint="t('admin.accounts.pelicanTest.tool.budgetHint')" @update:model-value="update('tool_call_token_budget', Number($event))" />
+      <Input :id="lifetimeId" data-testid="tool-evidence-lifetime" :model-value="String(modelValue.tool_call_evidence_valid_for_seconds ?? 0)" type="number" :label="t('admin.accounts.pelicanTest.tool.lifetime')" :hint="t('admin.accounts.pelicanTest.tool.lifetimeHint')" :error="lifetimeInvalid ? t('admin.accounts.pelicanTest.tool.lifetimeError') : ''" @update:model-value="update('tool_call_evidence_valid_for_seconds', Number($event))" />
     </template>
     <template v-else>
       <PelicanPromptMode v-if="!modelValue.question_kind || modelValue.question_kind === 'pelican'" :model-value="modelValue.prompt_mode" @update:model-value="update('prompt_mode', $event)" />
@@ -22,9 +23,9 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import PelicanPromptMode from './PelicanPromptMode.vue'
-import { questionPrompt, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION } from '@/utils/intelligenceTest'
+import { questionPrompt, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, validToolCallEvidenceLifetime } from '@/utils/intelligenceTest'
 import { useI18n } from 'vue-i18n'
 import Input from '@/components/common/Input.vue'
 import Select from '@/components/common/Select.vue'
@@ -34,8 +35,10 @@ import type { AvailabilityPolicy, PelicanTestConfig } from '@/types'
 const props = defineProps<{ modelValue: PelicanTestConfig }>()
 const emit = defineEmits<{ 'update:modelValue': [value: PelicanTestConfig] }>()
 const { t } = useI18n()
+const budgetId = useId(), lifetimeId = useId()
 const isProbe = computed(() => props.modelValue.question_kind === STATE_PROBE_QUESTION)
 const isTool = computed(() => props.modelValue.question_kind === TOOL_CALL_QUESTION)
+const lifetimeInvalid = computed(() => (props.modelValue.tool_call_evidence_valid_for_seconds ?? 0) !== 0 && !validToolCallEvidenceLifetime(props.modelValue.tool_call_evidence_valid_for_seconds))
 const reasoningOptions = computed(() => ['low', 'medium', 'high'].map(value => ({ value, label: t(`admin.accounts.pelicanTest.reasoning${value[0].toUpperCase()}${value.slice(1)}`) })))
 const questionOptions = computed(() => [
   ...['candy', 'pelican'].map(value => ({ value, label: t(`admin.accounts.pelicanTest.${value}Question`) })),
@@ -45,6 +48,7 @@ const questionOptions = computed(() => [
 function selectQuestion(value: string | number | boolean | null) {
   const config = { ...props.modelValue }
   delete config.tool_call_token_budget
+  delete config.tool_call_evidence_valid_for_seconds
   delete config.tool_call_result
   if (value === TOOL_CALL_QUESTION) {
     emit('update:modelValue', { ...config, prompt_mode: 'custom', question_kind: TOOL_CALL_QUESTION, prompt: '', parallel_count: 1, reasoning_effort: 'low', availability: undefined, quality: undefined, model_ids: undefined, test_channel: 'account', tool_call_token_budget: 1024 })

@@ -45,6 +45,28 @@ export function toolCallRouteReason(result?: ToolCallProbeResult, validity?: Sch
   return v?.version === 1 && validScope && Number.isFinite(Date.parse(v.evaluated_at)) && Object.prototype.hasOwnProperty.call(TOOL_CALL_VALIDITY_STATES, v.reason) && v.status === TOOL_CALL_VALIDITY_STATES[v.reason] ? v.reason : 'scope_not_observed'
 }
 
+export function validToolCallEvidenceLifetime(seconds: unknown): seconds is number {
+  return Number.isSafeInteger(seconds) && Number(seconds) >= 60 && Number(seconds) <= 604800
+}
+
+// Validate the optional read-time projection independently of the historical
+// verdict. Failed attempts can be recent; a recent attempt is not a pass.
+export function validToolCallFreshness(result?: ToolCallProbeResult, validity?: ScheduledTestResult['tool_call_validity'], finishedAt?: string): boolean {
+  const f = validity?.freshness, ttl = result?.valid_for_seconds
+  if (!f || !validToolCallEvidenceLifetime(ttl) || f.valid_for_seconds !== ttl || toolCallRouteReason(result, validity) !== 'historical_only' ||
+    typeof result?.rule_version !== 'string' || !Number.isFinite(Date.parse(result.rule_version)) ||
+    typeof f.observed_at !== 'string' || typeof f.expires_at !== 'string') return false
+  const observed = Date.parse(f.observed_at), expires = Date.parse(f.expires_at), at = Date.parse(validity!.evaluated_at)
+  return Number.isFinite(observed) && Number.isFinite(expires) && observed <= at && expires === observed + ttl * 1000 &&
+    (!finishedAt || observed === Date.parse(finishedAt)) && f.status === (expires <= at ? 'expired' : 'within_window')
+}
+
+export function toolCallFreshnessState(result?: ToolCallProbeResult, validity?: ScheduledTestResult['tool_call_validity'], observedNow?: number): 'historical' | 'within_window' | 'expired' | 'unknown' {
+  if ((result?.valid_for_seconds === undefined || result.valid_for_seconds === 0) && validity?.freshness === undefined) return 'historical'
+  if (!validToolCallFreshness(result, validity) || typeof observedNow !== 'number' || Number.isNaN(observedNow) || observedNow < Date.parse(validity!.evaluated_at)) return 'unknown'
+  return observedNow >= Date.parse(validity!.freshness!.expires_at) ? 'expired' : 'within_window'
+}
+
 // 与后端约定：满血 = success；降智 = failed + state_degraded；其余失败都是无法判断。
 export function stateProbeVerdict(result: Pick<ScheduledTestResult, 'status' | 'error_message' | 'pelican_config'>): StateProbeVerdict | null {
   if (result.pelican_config?.question_kind !== STATE_PROBE_QUESTION || result.status === 'running') return null

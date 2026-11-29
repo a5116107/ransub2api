@@ -8,9 +8,11 @@ import (
 // PelicanTestConfig stores intelligence test inputs; a missing kind preserves legacy HTML plans.
 type PelicanTestConfig struct {
 	// Opt-in per-run budget based only on actual upstream usage.
-	ToolCallTokenBudget int                  `json:"tool_call_token_budget,omitempty"`
-	ToolCallResult      *ToolCallProbeResult `json:"tool_call_result,omitempty"`
-	Availability        *AvailabilityPolicy  `json:"availability,omitempty"`
+	ToolCallTokenBudget int `json:"tool_call_token_budget,omitempty"`
+	// Zero preserves historical-only observations; never a dispatch policy.
+	ToolCallEvidenceValidForSeconds int                  `json:"tool_call_evidence_valid_for_seconds,omitempty"`
+	ToolCallResult                  *ToolCallProbeResult `json:"tool_call_result,omitempty"`
+	Availability                    *AvailabilityPolicy  `json:"availability,omitempty"`
 	// Optional display name stored in the existing configuration JSON.
 	RuleName string `json:"rule_name,omitempty"`
 	// Filled only on saved result snapshots, never used to configure a rule.

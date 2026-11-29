@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../../client'
-import { listPelicanHistory } from '../scheduledTests'
+import { getResult, listPelicanHistory } from '../scheduledTests'
 import { createQualityPreset, listQualityPresets, updateQualityPreset } from '../accountQuality'
 import { configureProcurementSharedMonitoringMaintenance, readProcurementSharedMonitoring, previewProcurementSharedMonitoring, applyProcurementSharedMonitoring } from '../procurementCatalog'
 
@@ -32,6 +32,18 @@ describe('reusable quality templates API', () => {
 })
 
 describe('Pelican history API', () => {
+  it('anchors tool evidence to the start of the actual read, not render or response time', async () => {
+    let clock = 100
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    try {
+      vi.mocked(apiClient.get).mockImplementationOnce(async () => {
+        clock = 5100
+        return { data: { id: 8, tool_call_validity: { evaluated_at: '2026-11-29T01:00:00Z', readStarted: 99999 } } }
+      })
+      expect((await getResult(4, 8)).tool_call_validity).toMatchObject({ readStarted: 100 })
+      expect(apiClient.get).toHaveBeenCalledWith('/admin/scheduled-test-plans/4/results/8')
+    } finally { spy.mockRestore() }
+  })
   it('asks for one account only when the records window names it', async () => {
     await listPelicanHistory(0, 42)
     expect(apiClient.get).toHaveBeenLastCalledWith('/admin/pelican-test-results', { params: { before_id: 0, account_id: 42 } })

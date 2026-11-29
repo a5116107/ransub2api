@@ -5,6 +5,7 @@ import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 export function useObservationClock() {
   const origin = shallowRef<{ server: number; started: number } | null>(null)
   const elapsed = ref(0)
+  let timer: ReturnType<typeof setInterval> | undefined
   const observedNow = computed(() => origin.value ? origin.value.server + elapsed.value : Infinity)
 
   function tick() {
@@ -14,15 +15,20 @@ export function useObservationClock() {
   }
 
   function observe(observedAt: string, started: number) {
+    clear()
     const server = Date.parse(observedAt)
     origin.value = Number.isFinite(server) && Number.isFinite(started) && started >= 0 ? { server, started } : null
     elapsed.value = 0
     tick()
+    if (origin.value) timer = setInterval(tick, 1000)
   }
 
-  function clear() { origin.value = null }
+  function clear() {
+    origin.value = null
+    if (timer !== undefined) clearInterval(timer)
+    timer = undefined
+  }
 
-  const timer = setInterval(tick, 1000)
-  onScopeDispose(() => { clearInterval(timer); clear() })
+  onScopeDispose(clear)
   return { observedNow, observe, clear }
 }

@@ -72,7 +72,7 @@ func validateQualityPolicy(plan *ScheduledTestPlan) error {
 	if q == nil {
 		return nil
 	}
-	if q.EvidenceValidForSeconds != 0 && (!validQualityEvidenceLifetime(q.EvidenceValidForSeconds) || !isQualityAnswerQuestion(plan.PelicanConfig.QuestionKind)) {
+	if q.EvidenceValidForSeconds != 0 && (!validMeasurementEvidenceLifetime(q.EvidenceValidForSeconds) || !isQualityAnswerQuestion(plan.PelicanConfig.QuestionKind)) {
 		return fmt.Errorf("quality evidence validity requires an answer test and 60-604800 seconds (0 leaves it undeclared)")
 	}
 	if q.OAuth401MaxRounds < 0 || q.OAuth401MaxRounds > 100 {

@@ -30,19 +30,52 @@ function monitoringFixture(): ProcurementPreview {
   }] }
 }
 
+function toolMonitoringFixture() {
+  const entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low', include_encrypted_content: true }
+  const data = monitoringFixture(), r = data.results[0]!, at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+  r.scope = sourceMonitoringCommand(sourceFixture(), entry, true).requests[0]!.scope
+  r.tool_call_observation = { version: 1, status: 'historical', plan_id: 2, result_id: 3, started_at: at, finished_at: at,
+    probe: { version: 1, status: 'pass', reason: 'completed', model: 'mapped-model', protocol: 'responses_http', token_budget: 1024, observed_tokens: 24, arguments_verified: true, result_verified: true,
+      rounds: Array.from({ length: 2 }, () => ({ http_status: 200, latency_ms: 20, input_tokens: 10, output_tokens: 2, cached_tokens: null })),
+      scope: { version: 1, template: 'add_numbers_v1', model: 'mapped-model', protocol: 'responses_http', reasoning_effort: 'low', stream: true, max_output_tokens: 512 } },
+    validity: { version: 1, status: 'matching', reason: 'historical_only', evaluated_at: data.observed_at } }
+  return { data, r, entry, tool: r.tool_call_observation }
+}
+
 describe('exact saved source monitoring identity', () => {
   it('accepts only a historical sample of the fixed tool scope, preserving mapped model and no admission', async () => {
-    const entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low', include_encrypted_content: true }
-    const data = monitoringFixture(), r = data.results[0]!, at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
-    r.scope = sourceMonitoringCommand(sourceFixture(), entry, true).requests[0]!.scope
-    Object.assign(r, { tool_call_observation: { version: 1, status: 'historical', plan_id: 2, result_id: 3, started_at: at, finished_at: at,
-      probe: { version: 1, status: 'pass', reason: 'completed', model: 'mapped-model', protocol: 'responses_http', scope: { version: 1, template: 'add_numbers_v1', model: 'mapped-model', protocol: 'responses_http', reasoning_effort: 'low', stream: true, max_output_tokens: 512 } },
-      validity: { version: 1, status: 'matching', reason: 'historical_only', evaluated_at: data.observed_at } } })
+    const { data, r, entry } = toolMonitoringFixture()
     vi.mocked(apiClient.post).mockResolvedValue({ data })
     expect((await readProcurementSourceMonitoring(sourceFixture(), entry, true)).result.tool_call_observation?.status).toBe('historical')
     expect((await readProcurementSourceMonitoring(sourceFixture(), entry, true)).result.qualification).toBe('not_evaluated')
     Object.assign(r, { tool_call_observation: { version: 1, status: 'not_observed' } })
     expect((await readProcurementSourceMonitoring(sourceFixture(), entry, true)).result.tool_call_observation?.status).toBe('not_observed')
+  })
+  it.each(['valid', 'expired', 'old-server', 'longer', 'mismatch', 'future', 'wrong-finish', 'wrong-status', 'zero', 'negative', 'fractional', 'paused', 'null'])('validates an independent frozen tool lifetime: %s', async mode => {
+    const { data, entry, tool } = toolMonitoringFixture(), p = tool.probe!, v = tool.validity!
+    Object.assign(p, { valid_for_seconds: 60, rule_version: tool.started_at })
+    v.freshness = { status: 'within_window', valid_for_seconds: 60, observed_at: tool.finished_at!, expires_at: new Date(Date.parse(tool.finished_at!) + 60000).toISOString() }
+    if (mode === 'expired') {
+      const at = new Date(Date.parse(data.observed_at) - 60000).toISOString()
+      Object.assign(tool, { started_at: at, finished_at: at }); p.rule_version = at
+      Object.assign(v.freshness, { observed_at: at, expires_at: data.observed_at, status: 'expired' })
+    }
+    if (mode === 'old-server') delete v.freshness
+    if (mode === 'longer') v.freshness!.expires_at = new Date(Date.parse(v.freshness!.expires_at) + 1000).toISOString()
+    if (mode === 'mismatch') v.freshness!.valid_for_seconds = 120
+    if (mode === 'future') v.freshness!.observed_at = new Date(Date.parse(data.observed_at) + 1000).toISOString()
+    if (mode === 'wrong-finish') tool.finished_at = data.observed_at
+    if (mode === 'wrong-status') v.freshness!.status = 'expired'
+    if (mode === 'zero') p.valid_for_seconds = 0
+    if (mode === 'negative') p.valid_for_seconds = -1
+    if (mode === 'fractional') p.valid_for_seconds = 60.5
+    if (mode === 'paused') Object.assign(v, { status: 'unknown', reason: 'rule_paused' })
+    if (mode === 'null') Object.assign(v, { freshness: null })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = readProcurementSourceMonitoring(sourceFixture(), entry, true)
+    if (['valid', 'expired', 'old-server'].includes(mode)) {
+      expect((await read).result.qualification).toBe('not_evaluated')
+    } else await expect(read).rejects.toThrow('Invalid source tool observation')
   })
   it.each(['future', 'upgrade', 'retained', 'foreign-model', 'invalid-scope', 'future-sample'])('rejects false or unscoped tool conclusions: %s', async mode => {
     const data = monitoringFixture(), r = data.results[0]!

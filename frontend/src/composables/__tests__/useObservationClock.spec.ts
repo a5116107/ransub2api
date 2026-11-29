@@ -23,10 +23,13 @@ afterEach(() => {
 describe('observation time stays in the server clock domain', () => {
   it('has no live evidence before a read or after it is cleared', () => {
     const c = clock()
+    expect(vi.getTimerCount()).toBe(0)
     expect(c.observedNow.value).toBe(Infinity)
     c.observe(serverAt, performance.now())
+    expect(vi.getTimerCount()).toBe(1)
     expect(c.observedNow.value).toBe(epoch)
     c.clear()
+    expect(vi.getTimerCount()).toBe(0)
     expect(c.observedNow.value).toBe(Infinity)
   })
 
@@ -73,6 +76,8 @@ describe('observation time stays in the server clock domain', () => {
 
   it('releases the interval with its consumer scope', () => {
     const c = clock()
+    c.observe(serverAt, performance.now())
+    c.observe(serverAt, performance.now())
     expect(vi.getTimerCount()).toBe(1)
     c.stop()
     expect(vi.getTimerCount()).toBe(0)

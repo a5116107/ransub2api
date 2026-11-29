@@ -33,6 +33,23 @@ describe('shared scheduled test plans for Pelican', () => {
     expect(adminAPI.scheduledTests.create).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+  it.each([0, 60, 604800, -1, 59, 60.5, 604801, NaN])('validates optional tool lifetime before create and edit: %s', async lifetime => {
+    const tool = { prompt: '', question_kind: 'tool_call', reasoning_effort: 'low', parallel_count: 1, tool_call_token_budget: 1024, tool_call_evidence_valid_for_seconds: lifetime }
+    const saved = { ...plan, auto_recover: false, pelican_config: tool }
+    vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([saved] as any)
+    vi.mocked(adminAPI.scheduledTests.create).mockResolvedValue(saved as any)
+    vi.mocked(adminAPI.scheduledTests.update).mockResolvedValue(saved as any)
+    const wrapper = mountPanel(); await flushPromises()
+    const vm = wrapper.vm as any
+    vm.newPelican = tool
+    await vm.handleCreate()
+    const valid = [0, 60, 604800].includes(lifetime)
+    expect(adminAPI.scheduledTests.create).toHaveBeenCalledTimes(valid ? 1 : 0)
+    vm.startEdit(saved); vm.editPelican = tool
+    await vm.handleEdit()
+    expect(adminAPI.scheduledTests.update).toHaveBeenCalledTimes(valid ? 1 : 0)
+    wrapper.unmount()
+  })
   beforeEach(() => { vi.useFakeTimers(); vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([]); vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([]) })
   afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
   it('uses existing cron, retention, enabled and auto-recovery controls', async () => {

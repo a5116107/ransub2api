@@ -3,12 +3,15 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +139,99 @@ func TestToolCallPlanValidation(t *testing.T) {
 		mutate(p)
 		_, err := nextPlanRun(p, time.Now())
 		require.Error(t, err)
+	}
+}
+
+func TestToolCallEvidenceLifetimeValidation(t *testing.T) {
+	for _, seconds := range []int{0, 60, 604800, -1, 1, 59, 604801} {
+		t.Run(strconv.Itoa(seconds), func(t *testing.T) {
+			var cfg PelicanTestConfig
+			require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"question_kind":"tool_call","parallel_count":1,"tool_call_evidence_valid_for_seconds":%d}`, seconds), &cfg))
+			p := &ScheduledTestPlan{ModelID: "fixture-model", CronExpression: "*/30 * * * *", MaxResults: 20, PelicanConfig: &cfg}
+			_, err := nextPlanRun(p, time.Now())
+			if seconds != 0 && (seconds < 60 || seconds > 604800) {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			raw, err := json.Marshal(p.PelicanConfig)
+			require.NoError(t, err)
+			require.Equal(t, int64(seconds), gjson.GetBytes(raw, "tool_call_evidence_valid_for_seconds").Int())
+			if seconds != 0 {
+				cfg.QuestionKind, cfg.Prompt, cfg.ToolCallTokenBudget = "candy", "fixture question", 0
+				_, err = nextPlanRun(p, time.Now())
+				require.Error(t, err, "a non-tool rule must reject a residual tool lifetime")
+			}
+		})
+	}
+}
+
+func TestToolCallEvidenceLifetimeFrozenWindow(t *testing.T) {
+	finished := time.Date(2026, 11, 29, 1, 0, 0, 123000000, time.UTC)
+	version := finished.Add(-time.Hour)
+	for _, seconds := range []int{0, 60, 604800} {
+		t.Run(strconv.Itoa(seconds), func(t *testing.T) {
+			var cfg PelicanTestConfig
+			require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"question_kind":"tool_call","model_id":"fixture-model","parallel_count":1,"tool_call_evidence_valid_for_seconds":%d,"tool_call_result":{"version":1,"status":"pass","reason":"completed","model":"wire-model","protocol":"responses_http","valid_for_seconds":%d,"scope":{"version":1,"template":"add_numbers_v1","model":"wire-model","protocol":"responses_http","reasoning_effort":"low","stream":true,"max_output_tokens":512},"token_budget":1024,"observed_tokens":24,"arguments_verified":true,"result_verified":true,"rounds":[]}}`, seconds, seconds), &cfg))
+			cfg.ToolCallResult.route = &QualityRouteEvidence{Version: 1, AccountID: 91, Fingerprint: strings.Repeat("a", 64)}
+			result := &ScheduledTestResult{PelicanConfig: &cfg, StartedAt: finished.Add(-time.Second), FinishedAt: finished}
+			plan := &ScheduledTestPlan{AccountID: 91, ModelID: "fixture-model", UpdatedAt: version, PelicanConfig: &cfg}
+			recordToolCallRoute(plan, result)
+			require.NotNil(t, result.QualityRouteEvidence)
+			require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+			if seconds == 0 {
+				legacyProbe := `{"scope":{"version":1,"template":"add_numbers_v1","model":"wire-model","protocol":"responses_http","reasoning_effort":"low","stream":true,"max_output_tokens":512},"rule_version":"2026-11-29T00:00:00.123Z","version":1,"status":"pass","reason":"completed","protocol":"responses_http","model":"wire-model","token_budget":1024,"observed_tokens":24,"arguments_verified":true,"result_verified":true,"rounds":[]}`
+				require.Equal(t, qualityMeasurementHash([]any{"tool-call-route-v1", "fixture-model", json.RawMessage(legacyProbe), result.StartedAt.UTC(), finished}), toolCallMeasurementHash(result), "unset lifetime must preserve the pre-lifetime private binding")
+			}
+			for _, delta := range []time.Duration{0, time.Duration(seconds)*time.Second - time.Nanosecond, time.Duration(seconds) * time.Second, time.Duration(seconds)*time.Second + time.Second} {
+				if delta < 0 {
+					continue
+				}
+				at := finished.Add(delta)
+				v := AssessToolCallProbeValidity(result, version, true, at, &QualityMeasurementRouteValidity{Status: "matching", Reason: "route_matches"})
+				require.Equal(t, "matching", v.Status)
+				raw, err := json.Marshal(v)
+				require.NoError(t, err)
+				fresh := gjson.GetBytes(raw, "freshness")
+				if seconds == 0 {
+					require.False(t, fresh.Exists(), "no implicit default lifetime")
+					continue
+				}
+				want := "within_window"
+				if delta >= time.Duration(seconds)*time.Second {
+					want = "expired"
+				}
+				require.Equal(t, want, fresh.Get("status").String())
+				require.Equal(t, int64(seconds), fresh.Get("valid_for_seconds").Int())
+				require.Equal(t, finished.Format(time.RFC3339Nano), fresh.Get("observed_at").String())
+				require.Equal(t, finished.Add(time.Duration(seconds)*time.Second).Format(time.RFC3339Nano), fresh.Get("expires_at").String(), "reading never extends the frozen window")
+			}
+			for _, state := range []string{"paused", "rule_changed", "route_changed", "future_sample"} {
+				route := &QualityMeasurementRouteValidity{Status: "matching", Reason: "route_matches"}
+				current, enabled, at := version, true, finished
+				switch state {
+				case "paused":
+					enabled = false
+				case "rule_changed":
+					current = version.Add(time.Second)
+				case "route_changed":
+					route.Status, route.Reason = "changed", "route_changed"
+				case "future_sample":
+					at = finished.Add(-time.Nanosecond)
+				}
+				v := AssessToolCallProbeValidity(result, current, enabled, at, route)
+				raw, err := json.Marshal(v)
+				require.NoError(t, err)
+				require.False(t, gjson.GetBytes(raw, "freshness").Exists(), state)
+			}
+			if seconds > 0 {
+				raw, err := json.Marshal(result)
+				require.NoError(t, err)
+				var tampered ScheduledTestResult
+				require.NoError(t, json.Unmarshal(bytes.ReplaceAll(raw, []byte(fmt.Sprintf(`"valid_for_seconds":%d`, seconds)), []byte(fmt.Sprintf(`"valid_for_seconds":%d`, seconds+60))), &tampered))
+				require.False(t, result.QualityRouteEvidence.MatchesResult(&tampered), "editing public lifetime cannot renew a sample")
+			}
+		})
 	}
 }
 

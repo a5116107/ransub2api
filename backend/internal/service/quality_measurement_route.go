@@ -41,6 +41,8 @@ func (e *QualityRouteEvidence) MatchesResult(result *ScheduledTestResult) bool {
 		p := result.PelicanConfig.ToolCallResult
 		fingerprint, err := hex.DecodeString(e.Fingerprint)
 		return p != nil && p.Version == 1 && p.Scope.valid(p.Model) && p.RuleVersion != nil && !p.RuleVersion.IsZero() &&
+			p.ValidForSeconds == result.PelicanConfig.ToolCallEvidenceValidForSeconds &&
+			(p.ValidForSeconds == 0 || validMeasurementEvidenceLifetime(p.ValidForSeconds)) &&
 			err == nil && len(fingerprint) == 32 && len(e.Fingerprint) == 64 && e.Fingerprint == strings.ToLower(e.Fingerprint) &&
 			e.MeasurementHash == toolCallMeasurementHash(result) && !e.ObservedAt.IsZero() &&
 			qualityMeasurementSQLTime(e.ObservedAt).Equal(qualityMeasurementSQLTime(result.FinishedAt)) &&

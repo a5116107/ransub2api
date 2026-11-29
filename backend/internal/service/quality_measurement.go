@@ -56,7 +56,7 @@ type QualityMeasurementRoundValidity struct {
 	ExpectedSampleCount *int64 `json:"expected_sample_count"`
 }
 
-func validQualityEvidenceLifetime(seconds int) bool {
+func validMeasurementEvidenceLifetime(seconds int) bool {
 	return seconds >= 60 && seconds <= 604800
 }
 
@@ -64,7 +64,7 @@ func validQualityEvidenceLifetime(seconds int) bool {
 // fault counter without changing probe scheduling or quarantine actions.
 func (cfg *PelicanTestConfig) TracksQualityFaults() bool {
 	return cfg != nil && cfg.Quality != nil && isQualityAnswerQuestion(cfg.QuestionKind) &&
-		validQualityEvidenceLifetime(cfg.Quality.EvidenceValidForSeconds)
+		validMeasurementEvidenceLifetime(cfg.Quality.EvidenceValidForSeconds)
 }
 
 // Frozen JSON retains nanoseconds; PostgreSQL timestamps use microseconds and
@@ -131,7 +131,7 @@ func AssessQualityMeasurementValidity(result *ScheduledTestResult, ruleVersion t
 		out.Reason = "validity_not_declared"
 		return out
 	}
-	if cfg.Quality == nil || !isQualityAnswerQuestion(cfg.QuestionKind) || !validQualityEvidenceLifetime(m.ValidForSeconds) ||
+	if cfg.Quality == nil || !isQualityAnswerQuestion(cfg.QuestionKind) || !validMeasurementEvidenceLifetime(m.ValidForSeconds) ||
 		cfg.Quality.EvidenceValidForSeconds != m.ValidForSeconds ||
 		m.PolicyHash != qualityMeasurementHash([]any{qualityMeasurementVersion, cfg.Quality, cfg.ModelIDs, cfg.ParallelCount}) {
 		return out
@@ -285,7 +285,7 @@ func recordQualityMeasurement(plan *ScheduledTestPlan, result *ScheduledTestResu
 			m.Dimensions[dimension] = QualityDimensionMeasurement{Status: "unknown", Reason: "invalid_measurement"}
 		}
 	}
-	if validQualityEvidenceLifetime(m.ValidForSeconds) && qualityMeasurementProbe(result) != nil && qualityMeasuredAnswer(m) {
+	if validMeasurementEvidenceLifetime(m.ValidForSeconds) && qualityMeasurementProbe(result) != nil && qualityMeasuredAnswer(m) {
 		deadline := m.ObservedAt.Add(time.Duration(m.ValidForSeconds) * time.Second)
 		m.ValidUntil = &deadline
 	}
