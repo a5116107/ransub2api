@@ -164,8 +164,24 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 	})
 	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
 	require.Equal(t, before, after, "all extended tier/interval previews retain the account and evidence untouched")
+	t.Run("Free Fast product uses Standard sale but keeps Priority procurement", func(t *testing.T) {
+		command.Requests[0].PublicModel, command.Requests[0].Scope.Model, command.Requests[0].Scope.ServiceTier = "gpt-fixture", "gpt-fixture", "priority"
+		price, fast := 1e-6, 3.0
+		card := service.ChannelModelPricing{Platform: "openai", Models: []string{"gpt-fixture"}, InputPrice: &price, FastMultiplier: &fast}
+		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, []service.ChannelModelPricing{card}))
+		check(read(), "1.5", "pass")
+		_, err := db.Exec(`UPDATE groups SET free_openai_fast=true WHERE id=$1`, group)
+		require.NoError(t, err)
+		check(read(), "0.5", "fail")
+		_, err = db.Exec(`UPDATE groups SET free_openai_fast=false WHERE id=$1`, group)
+		require.NoError(t, err)
+		check(read(), "1.5", "pass")
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
+		require.Equal(t, before, after)
+	})
 	t.Run("supplier ceiling never borrows base-sale coverage", func(t *testing.T) {
 		command.Requests[0].PublicModel, command.Requests[0].Scope.Model = "gpt-fixture", "gpt-fixture"
+		command.Requests[0].Scope.ServiceTier = "unspecified"
 		entry["price_reference"] = map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate",
 			"coverage": map[string]string{"context": "all", "cache_retention": "all", "extra_fees": "none"}, "components": map[string]string{"input": "2", "output": "10", "cache_read": "0", "cache_write": "2.5"}}
 		extra, err := json.Marshal(map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingRateSyncEnabledExtraKey: true, service.UpstreamBillingProbeEnabledExtraKey: true})

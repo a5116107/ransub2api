@@ -160,6 +160,57 @@ func TestProcurementComponentDecimalProductPreservesSmallValues(t *testing.T) {
 	require.Equal(t, "2", decodeUpstreamBillingPriceReference(gjson.Parse(priceReferenceFixture)).Components["input"])
 }
 
+func TestProcurementComponentPriceFreeFastUsesCustomerStandardCharge(t *testing.T) {
+	for _, mode := range []string{"enabled", "disabled", "grok", "zero", "ambiguous-tier", "fast-multiplier", "reasoning", "model-billing"} {
+		t.Run(mode, func(t *testing.T) {
+			s, in := procurementComponentPriceFixture(t)
+			in.Product.FreeOpenAIFast = mode != "disabled"
+			in.Request.Scope.ServiceTier = "priority"
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry["service_tier"] = "priority"
+			entry["price_reference"] = json.RawMessage(strings.Replace(priceReferenceFixture, `"2.000"`, `"3.200000000001"`, 1))
+			want, sale := "fail", "1"
+			switch mode {
+			case "disabled":
+				want, sale = "pass", "2"
+			case "grok":
+				in.Product.Platform, in.Account.Platform = PlatformGrok, PlatformGrok
+				s.pricingService.pricingData["gpt-fixture"].LiteLLMProvider = "xai"
+				want, sale = "pass", "2"
+			case "zero":
+				zero := 0.0
+				in.Product.ModelPricing = []ChannelModelPricing{{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI, InputPrice: &zero}}
+				sale = "0"
+			case "ambiguous-tier":
+				s.pricingService.pricingData["gpt-fixture"].DeclaredTokenPrices["input_cost_per_token_priority"] = false
+			case "fast-multiplier", "reasoning":
+				price, fast := 4e-6, 3.0
+				card := ChannelModelPricing{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI, InputPrice: &price, FastMultiplier: &fast}
+				want, sale = "pass", "2"
+				if mode == "reasoning" {
+					in.Request.Scope.ReasoningEffort, entry["reasoning_effort"] = "high", "high"
+					card.ReasoningEffortMultipliers, sale = map[string]float64{"high": 2}, "4"
+				}
+				in.Product.ModelPricing = []ChannelModelPricing{card}
+			case "model-billing":
+				in.ModelBilling = ModelBillingConfig{Enabled: true, Rules: []ModelBillingRule{{Model: "gpt-fixture", Multiplier: 2, GroupIDs: []int64{in.Product.ID}}}}
+				want, sale = "pass", "2"
+			}
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			before, err := json.Marshal(in)
+			require.NoError(t, err)
+			result := s.ProcurementComponentPrice(t.Context(), in)
+			require.Equal(t, want, result.State)
+			require.Equal(t, sale, *result.Components[0].Sale)
+			require.Equal(t, "priority", in.Request.Scope.ServiceTier, "the purchase contract remains on the actual upstream tier")
+			after, err := json.Marshal(in)
+			require.NoError(t, err)
+			require.Equal(t, string(before), string(after), "the projection must not alter billing inputs or supplier evidence")
+		})
+	}
+}
+
 func TestProcurementComponentPriceCeilingDoesNotInventCompleteSaleCoverage(t *testing.T) {
 	s, in := procurementComponentPriceFixture(t)
 	snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)

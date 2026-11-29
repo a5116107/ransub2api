@@ -3,15 +3,15 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-D7.4-B2.4 local done | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=55812002d.
-Win/race28.390s; Linux13.302s; PG30.213s/CAS33.857s; UI394/type/lint0; Edge232/hash5; vet/lint0.
-Next: fix native Free Fast sale-preview mismatch; then full sales scope/final-send and C2 ownership.
+D7.4-B2.5 done | H:/Root/jiaoben/01_AI接口与网关/sub2api | feat/automated-upstream-supply base=e43e86d58.
+B2.4 Win28.390s/Linux13.302s/PG30.213s/UI394/Edge232. B2.5 red5->race1.652s/PG16.898s/vet-lint0.
+Next: full sales charge scope/final-send gate, then C2 qualification/ownership; production unchanged.
 28/20/8; local commit only, no CI/push/PR/deploy. Real-group/cache-domain/full qualification remain open.
 <!-- resume:end -->
 
 ## 目标与入口
 
-更新日期：2026-11-29。倍率范围内多供应商自动调度，保护质量、完整响应体验与会话缓存，便于同步原仓库。
+更新：2026-11-30。倍率内多供应商调度，保护质量与会话缓存，便于同步上游。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
 - 原28项：20done/8partial，不重复累计子项。工具时效、周期及分项成本预演本地已验；仅本地提交，现金价延期。
@@ -32,7 +32,7 @@ Next: fix native Free Fast sale-preview mismatch; then full sales scope/final-se
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
 | D4.2 | done | 配置失败/空对象/错组拒绝，HTTP/WS/免费及恢复；原断言、默认标签、vet及Linux完整通过 |
 | M1 | done | 未引用辅助符号及死计数器已删，unused归零 |
-| M2 | done | 历史断言/错误处理/静态诊断已修，原回归及lint通过 |
+| M2 | done | 历史断言/错误处理/静态修复已验 |
 | M2.1 | done | 7368pass/2原skip；race/静态、PR10/.4生产/UI/结算已验 |
 | M3 | done | WinSock持久故障识别与5轮真实备用链通过，超时/重置不误判 |
 | M4 | done | 三处私有原子持久化收敛；22项Windows失败修复，双平台回归/vet/lint通过 |
@@ -58,6 +58,7 @@ Next: fix native Free Fast sale-preview mismatch; then full sales scope/final-se
 | D7.4-B2.2 | done | 原计费器四分项/同快照/v5交集、峰谷期限/权限及Win/Linux/PG/UI已验；不授予准入 |
 | D7.4-B2.3 | done | 实际档位/区间/派生价源红→绿；Win/Linux、PG只读/恢复及中英UI已验，计费/准入不变 |
 | D7.4-B2.4 | done | 全文本费用上限/精确对照；双模板解析/保存/CAS、PG/中英UI已验，不授予准入 |
+| D7.4-B2.5 | done | Free Fast按实际普通售价预演；5红→race/PG开关恢复/原账单通过，采购档不变 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
@@ -81,7 +82,7 @@ Next: fix native Free Fast sale-preview mismatch; then full sales scope/final-se
 
 ## 下一项工作
 
-沿原价格门完成全范围销售成本及发送终检，再接C2资格/成员归属；真实组/缓存域/混版/长流仍开放。
+B2全范围销售成本/终检→C2资格及成员；真实组/缓存域/混版/长流开放。
 
 ## 外部等待与清理
 

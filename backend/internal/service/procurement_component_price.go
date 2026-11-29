@@ -174,11 +174,18 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if !newAPIFinite(margin) || margin <= 0 || margin > 1 || !newAPIFinite(in.ProductPreview.DefaultD) || in.ProductPreview.DefaultD < 0 {
 		return unknown("billing_configuration_invalid")
 	}
+	saleTier := in.Request.Scope.ServiceTier
+	// Match RecordUsage: Free Fast keeps Priority on the physical supplier
+	// request, but charges this product at Standard. Never change the scope
+	// used above to confirm the supplier's procurement declaration.
+	if groupBillsOpenAIFastAtStandard(&APIKey{Group: in.Product}, in.Account, saleTier) {
+		saleTier = ""
+	}
 	out.State, out.Reason = "pass", "base_components_covered"
 	for _, field := range procurementTextPriceComponents {
 		row := ProcurementComponentPrice{Code: field.code, State: "unknown"}
 		cost, err := billing.CalculateTokenCostForRequest(TokenCostRequest{Ctx: ctx, Model: model, Group: in.Product,
-			Tokens: field.tokens, RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.EvaluatedAt, ServiceTier: in.Request.Scope.ServiceTier,
+			Tokens: field.tokens, RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.EvaluatedAt, ServiceTier: saleTier,
 			ReasoningEffort: in.Request.Scope.ReasoningEffort, Resolver: resolver, Resolved: resolved})
 		contextTokens := field.tokens.InputTokens + field.tokens.CacheReadTokens + field.tokens.CacheCreationTokens
 		if !resolved.longContextPricingEnabled {
@@ -186,7 +193,7 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 		}
 		selected := resolver.GetIntervalPricing(resolved, contextTokens)
 		selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.EvaluatedAt)
-		declared := field.declared(frozen[strings.ToLower(model)], original, resolved, selected, model, in.Request.Scope.ServiceTier, contextTokens)
+		declared := field.declared(frozen[strings.ToLower(model)], original, resolved, selected, model, saleTier, contextTokens)
 		if err == nil && cost != nil && newAPIFinite(cost.ActualCost) && cost.ActualCost >= 0 && declared {
 			applyModelBillingMultiplier(cost, in.ModelBilling, model, &in.Product.ID)
 			if newAPIFinite(cost.ActualCost) {
