@@ -529,6 +529,10 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if requestID, _ := parent.Value(ctxkey.RequestID).(string); strings.TrimSpace(requestID) != "" {
 		base = context.WithValue(base, ctxkey.RequestID, strings.TrimSpace(requestID))
 	}
+	platform, _ := service.ResolvedTargetPlatformFromContext(parent)
+	base = context.WithValue(base, ctxkey.ResolvedTargetPlatform, strings.Clone(platform))
+	force, _ := parent.Value(ctxkey.ForcePlatform).(string)
+	base = context.WithValue(base, ctxkey.ForcePlatform, strings.Clone(strings.TrimSpace(force)))
 	base = service.WithUsageUserGroupRate(base, parent)
 	return requesttiming.With(base, requesttiming.From(parent))
 }

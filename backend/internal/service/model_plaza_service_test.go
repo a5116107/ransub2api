@@ -58,6 +58,34 @@ func TestListPlazaGroups_GroupCentricAggregation(t *testing.T) {
 	require.Equal(t, "claude-sonnet", out[0].Models[1].Name)
 }
 
+func TestListPlazaGroups_SameModelCardsStayWithinProvider(t *testing.T) {
+	for _, mode := range []BillingMode{BillingModeToken, BillingModePerRequest, BillingModeImage} {
+		t.Run(string(mode), func(t *testing.T) {
+			openai, anthropic := 1e-6, 9e-6
+			cards := []ChannelModelPricing{
+				{Platform: PlatformAnthropic, Models: []string{"shared-model"}, BillingMode: mode, InputPrice: &anthropic, PerRequestPrice: &anthropic},
+				{Platform: PlatformOpenAI, Models: []string{"shared-model"}, BillingMode: mode, InputPrice: &openai, PerRequestPrice: &openai},
+			}
+			group := Group{ID: 55, Platform: PlatformComposite, ModelPricing: cards}
+			channel := Channel{ID: 9, Status: StatusActive, GroupIDs: []int64{group.ID}, ModelPricing: cards}
+			groups, err := newPlazaService([]Channel{channel}, []Group{group}, nil).ListGroups(t.Context())
+			require.NoError(t, err)
+			require.Len(t, groups, 1)
+			require.Len(t, groups[0].Models, 2)
+			for _, model := range groups[0].Models {
+				require.NotNil(t, model.Pricing)
+				require.Equal(t, model.Platform, model.Pricing.Platform)
+				want := openai
+				if model.Platform == PlatformAnthropic {
+					want = anthropic
+				}
+				require.Equal(t, want, *model.Pricing.InputPrice)
+				require.Equal(t, want, *model.Pricing.PerRequestPrice)
+			}
+		})
+	}
+}
+
 func TestListPlazaGroups_Fable51HasNoImplicitReasoningMultiplier(t *testing.T) {
 	ch := plazaPricedChannel(1, "ch", []int64{10}, "anthropic", "claude-fable-5-1")
 	svc := newPlazaService([]Channel{ch}, []Group{{ID: 10, Platform: "anthropic"}}, nil)

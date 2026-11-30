@@ -57,6 +57,74 @@ func newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo UsageLogReposi
 	return svc
 }
 
+func TestRecordUsageKeepsProviderScopedParentPricing(t *testing.T) {
+	for _, engine := range []string{"openai", "native"} {
+		for _, source := range []string{"group", "channel"} {
+			for _, scope := range []string{"account", "resolved", "forced", "both", "quota-only", "canceled"} {
+				t.Run(engine+"/"+source+"/"+scope, func(t *testing.T) {
+					channels, _ := procurementTerminalTextFixture(t)
+					input, output, foreignInput, foreignOutput := 1e-6, 2e-6, 9e-6, 18e-6
+					cards := []ChannelModelPricing{
+						{Platform: PlatformAnthropic, Models: []string{"gpt-fixture"}, InputPrice: &foreignInput, OutputPrice: &foreignOutput},
+						{Platform: PlatformOpenAI, Models: []string{"gpt-fixture"}, InputPrice: &input, OutputPrice: &output},
+					}
+					group := &Group{ID: 55, Platform: PlatformComposite, RateMultiplier: .5, ModelPricing: cards}
+					var configured []Channel
+					if source == "channel" {
+						group.ModelPricing = nil
+						configured = []Channel{{ID: 9, Status: StatusActive, GroupIDs: []int64{group.ID}, ModelPricing: cards}}
+					}
+					channels.cache.Store(populateChannelCache(configured, map[int64]string{group.ID: PlatformComposite}))
+					ctx := t.Context()
+					if scope == "resolved" {
+						ctx = WithResolvedTargetPlatform(ctx, PlatformAnthropic)
+					} else if scope == "both" {
+						ctx = WithResolvedTargetPlatform(ctx, PlatformOpenAI)
+					}
+					if scope == "forced" || scope == "both" {
+						ctx = context.WithValue(ctx, ctxkey.ForcePlatform, PlatformAnthropic)
+					}
+					if scope == "canceled" {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithCancel(ctx)
+						cancel()
+					}
+					quota := PlatformOpenAI
+					if scope == "quota-only" {
+						quota = PlatformAnthropic // Quota attribution must not select the price card.
+					}
+					key, user := &APIKey{ID: 51, GroupID: &group.ID, Group: group}, &User{ID: 61}
+					account := &Account{ID: 71, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+					usage, money := &openAIRecordUsageLogRepoStub{}, &openAIRecordUsageBillingRepoStub{}
+					billing := NewBillingService(nil, channels.pricingService)
+					resolver := NewModelPricingResolver(channels, billing)
+					if engine == "openai" {
+						svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(usage, money, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+						svc.billingService, svc.channelService, svc.resolver = billing, channels, resolver
+						require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{Result: &OpenAIForwardResult{RequestID: "provider-bill", Model: "gpt-fixture", Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 200}},
+							APIKey: key, User: user, Account: account, QuotaPlatform: quota}))
+					} else {
+						svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usage, money, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+						svc.billingService, svc.channelService, svc.resolver = billing, channels, resolver
+						require.NoError(t, svc.RecordUsage(ctx, &RecordUsageInput{Result: &ForwardResult{RequestID: "provider-bill", Model: "gpt-fixture", Usage: ClaudeUsage{InputTokens: 1000, OutputTokens: 200}},
+							APIKey: key, User: user, Account: account, QuotaPlatform: quota}))
+					}
+					want := .0007
+					if scope == "resolved" || scope == "forced" || scope == "both" {
+						want = .0063
+					}
+					require.NotNil(t, usage.lastLog)
+					require.InDelta(t, want, usage.lastLog.ActualCost, 1e-12)
+					require.Equal(t, &group.ID, usage.lastLog.GroupID)
+					require.Equal(t, .5, usage.lastLog.RateMultiplier)
+					require.Equal(t, quota, money.lastCmd.PlatformQuotaPlatform)
+					require.Equal(t, PlatformOpenAI, account.Platform, "billing must not change the routed account")
+				})
+			}
+		}
+	}
+}
+
 type openAIRecordUsageBestEffortLogRepoStub struct {
 	UsageLogRepository
 

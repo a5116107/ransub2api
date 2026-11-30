@@ -1,16 +1,15 @@
 # 项目状态
-
 ## 恢复检查点
 <!-- resume:start -->
-D7.4-B2.13 done | base=385766710; single ref.
-Win172.438/15.351; Linux146.166/11.794; PG19.337; default3 2.494; UI71.
-Next: B2 tool/media scope+quote -> C2. vet/lint0; Go6=ed6a1124.
+D7.4-B2.14 done | base=5313a4d43; Go16=695717a5.
+Win194.483/17.276; Linux152.745/14.344; PG29.755; default3 2.301/1.587.
+Next: B2 tool/media scope+quote -> C2; vet/lint0; single ref.
 28/20/8; local only, no CI/push/PR/deploy.
 <!-- resume:end -->
 
 ## 目标与入口
 
-更新：2026-11-30。倍率内多供应商调度，保护质量与缓存，便于同步上游。
+更新：2026-12-01。倍率内多供应商调度，保护质量与缓存，便于同步上游。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
 - 原28项20done/8partial；子项不累计，现金价延期。
@@ -45,7 +44,7 @@ Next: B2 tool/media scope+quote -> C2. vet/lint0; Go6=ed6a1124.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M13 | done | 重复GroupService.GetStats已删；引用0，race/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
-| D4 | in_progress | HTTP/WS/复合父价及零发送重选已验；工具媒体/映射待核 |
+| D4 | in_progress | HTTP/WS/父价/厂商卡与预留已验；工具媒体/映射待核 |
 | D5 | in_progress | 来源同Key/线路/模型的缓存、等待与真实尝试关联已验；实际组、缓存域与估计待证据 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -62,7 +61,8 @@ Next: B2 tool/media scope+quote -> C2. vet/lint0; Go6=ed6a1124.
 | D7.4-B2.9 | done | HTTP/响应结算下界/同名异价隔离、双平台/PG/CAS/UI已验；默认关，全协议父项开放 |
 | D7.4-B2.10/B2.11 | done | WS同轮门/账单；HTTP零发送重选；双平台/PG/静态已验 |
 | D7.4-B2.12 | done | 三链逐轮模型/文本成本；48变体、双平台/PG/静态/UI已验 |
-| D7.4-B2.13 | done | 父价/子保护/额度修复；双平台/PG/默认三轮/静态/UI已验 |
+| D7.4-B2.13 | done | 父价/子保护/额度；双平台/PG/UI；厂商价卡隔离见B2.14 |
+| D7.4-B2.14 | done | 厂商价卡/后台/预留/展示；双平台/PG/默认/静态已验 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |

@@ -169,7 +169,7 @@ func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
 
 func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 	for _, mode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
-		for _, scenario := range []string{"pass", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast", "composite-pass", "composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast", "composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch", "composite-canceled"} {
+		for _, scenario := range []string{"pass", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast", "composite-pass", "composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast", "composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch", "composite-canceled", "composite-foreign-cheap", "composite-foreign-high-first", "composite-next-foreign"} {
 			t.Run(mode+"/"+scenario, func(t *testing.T) {
 				composite := strings.HasPrefix(scenario, "composite-")
 				scenario := strings.TrimPrefix(scenario, "composite-")
@@ -211,6 +211,14 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						parent.ModelPricing = []ChannelModelPricing{card}
 					} else if scenario == "member-cheap" {
 						in.Product.ModelPricing = []ChannelModelPricing{card}
+					} else if scenario == "foreign-cheap" || scenario == "foreign-high-first" {
+						foreign := card.Clone()
+						foreign.Platform = PlatformAnthropic
+						parent.ModelPricing = []ChannelModelPricing{foreign}
+						if scenario == "foreign-high-first" {
+							foreign.InputPrice = testPtrFloat64(100e-6)
+							parent.ModelPricing = []ChannelModelPricing{foreign, card}
+						}
 					}
 					channels.cache.Store(populateChannelCache(nil, map[int64]string{parent.ID: PlatformComposite, in.Product.ID: PlatformOpenAI}))
 				}
@@ -278,6 +286,10 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 								card.InputPrice = &expensive
 							}
 							group.ModelPricing = []ChannelModelPricing{card}
+						} else if scenario == "next-foreign" {
+							foreign := card.Clone()
+							foreign.Platform, foreign.InputPrice = PlatformAnthropic, testPtrFloat64(100e-6)
+							group.ModelPricing = []ChannelModelPricing{foreign, card}
 						}
 						model, mapped := "gpt-fixture", "gpt-fixture"
 						if scenario == "model-switch" || scenario == "key-model-mismatch" {
@@ -358,7 +370,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				client := dialPassthroughLifecycleClientWithPayload(t, server, body)
 				defer func() { _ = client.CloseNow() }()
 				_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
-				if scenario == "parent-cheap" || scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" {
+				if scenario == "parent-cheap" || scenario == "foreign-high-first" || scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" {
 					require.Error(t, err)
 					require.Zero(t, writes.Load(), "no protocol or turn proof means no generation")
 				} else {
@@ -379,7 +391,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					stop()
 					require.NoError(t, err)
 					_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
-					if scenario == "next-cheap" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" {
+					if scenario == "next-cheap" || scenario == "next-foreign" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" {
 						require.Error(t, err)
 						require.EqualValues(t, 1, writes.Load(), "a rejected second turn must not generate")
 					} else {
@@ -393,7 +405,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("ingress did not close")
 				}
-				if scenario != "parent-cheap" && scenario != "wrong-protocol" && scenario != "wrong-wire-key" && scenario != "no-hook" && scenario != "missing-model" {
+				if scenario != "parent-cheap" && scenario != "foreign-high-first" && scenario != "wrong-protocol" && scenario != "wrong-wire-key" && scenario != "no-hook" && scenario != "missing-model" {
 					require.EqualValues(t, 1, finalized[1].Load())
 					require.EqualValues(t, 1, finalized[2].Load())
 				}

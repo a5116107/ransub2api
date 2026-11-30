@@ -68,11 +68,15 @@ func TestUsageBillingRawQuoteBoundarySurvivesStorageWithoutDoubleRounding(t *tes
 }
 
 func TestUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T) {
-	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformOpenAI)
+	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformOpenAI, "catalog")
 }
 
 func TestUsageBillingCompositeKeepsParentSaleThroughPostgresRateChange(t *testing.T) {
-	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformComposite)
+	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformComposite, "group")
+}
+
+func TestUsageBillingCompositeChannelKeepsParentSaleThroughPostgresRateChange(t *testing.T) {
+	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformComposite, "channel")
 }
 
 type saleSnapshotBillingRepo struct {
@@ -85,7 +89,7 @@ func (r *saleSnapshotBillingRepo) StageUsageBilling(ctx context.Context, command
 	return r.usageBillingRepository.StageUsageBilling(ctx, command, usage)
 }
 
-func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, platform string) {
+func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, platform, source string) {
 	t.Helper()
 	ctx := t.Context()
 	db, client := newBillingAuditDatabase(t)
@@ -95,8 +99,10 @@ func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, pl
 	memberID := groupID
 	if platform == service.PlatformComposite {
 		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled) VALUES('scheduled-member','openai',99,true) RETURNING id`).Scan(&memberID))
-		_, err := db.ExecContext(ctx, `UPDATE groups SET model_pricing='[{"models":["gpt-5.1"],"platform":"openai","input_price":0.000001,"output_price":0.000002}]'::jsonb WHERE id=$1`, groupID)
-		require.NoError(t, err)
+		if source == "group" {
+			_, err := db.ExecContext(ctx, `UPDATE groups SET model_pricing='[{"models":["gpt-5.1"],"platform":"anthropic","input_price":0.0001,"output_price":0.0002},{"models":["gpt-5.1"],"platform":"openai","input_price":0.000001,"output_price":0.000002}]'::jsonb WHERE id=$1`, groupID)
+			require.NoError(t, err)
+		}
 	}
 	group, err := NewGroupRepository(client, db).GetByIDLite(ctx, groupID)
 	require.NoError(t, err)
@@ -112,10 +118,19 @@ func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, pl
 	cfg.Gateway.UserGroupRateCacheTTLSeconds = 1
 	keys := service.NewAPIKeyService(NewAPIKeyRepository(client, db), NewUserRepository(client, db), NewGroupRepository(client, db), nil, nil, nil, cfg)
 	billing := service.NewBillingService(cfg, nil)
-	resolver := service.NewModelPricingResolver(nil, billing)
+	channels := service.NewChannelService(NewChannelRepository(db), NewGroupRepository(client, db), nil, nil, nil)
+	if source == "channel" {
+		wrongInput, wrongOutput, ownInput, ownOutput := .0001, .0002, .000001, .000002
+		channel := &service.Channel{Name: "provider-specific parent", Status: service.StatusActive, GroupIDs: []int64{groupID}, ModelPricing: []service.ChannelModelPricing{
+			{Platform: service.PlatformAnthropic, Models: []string{"gpt-5.1"}, BillingMode: service.BillingModeToken, InputPrice: &wrongInput, OutputPrice: &wrongOutput},
+			{Platform: service.PlatformOpenAI, Models: []string{"gpt-5.1"}, BillingMode: service.BillingModeToken, InputPrice: &ownInput, OutputPrice: &ownOutput},
+		}}
+		require.NoError(t, NewChannelRepository(db).Create(ctx, channel))
+	}
+	resolver := service.NewModelPricingResolver(channels, billing)
 	snapshot := service.NewSchedulerSnapshotService(nil, nil, nil, NewGroupRepository(client, db), nil)
 	money := &saleSnapshotBillingRepo{usageBillingRepository: NewUsageBillingRepository(nil, db).(*usageBillingRepository)}
-	svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), money, NewUserRepository(client, db), nil, rates, nil, cfg, snapshot, nil, billing, nil, nil, nil, &service.DeferredService{}, nil, nil, resolver, nil, nil, nil, nil)
+	svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), money, NewUserRepository(client, db), nil, rates, nil, cfg, snapshot, nil, billing, nil, nil, nil, &service.DeferredService{}, nil, nil, resolver, channels, nil, nil, nil)
 	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
 	parent := context.WithValue(ctx, ctxkey.Group, group)
 	parent = context.WithValue(parent, ctxkey.UserID, user.ID)
@@ -159,7 +174,7 @@ func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, pl
 		require.Equal(t, 1, count, "retry must settle the original request only once")
 		require.Equal(t, groupID, billedGroup, "the sale belongs to the parent, never the scheduled member")
 		require.Equal(t, snapshot.rate, multiplier)
-		expected, err := billing.CalculateCostUnified(service.CostInput{Ctx: worker, Model: "gpt-5.1", GroupID: &groupID, Group: group,
+		expected, err := billing.CalculateCostUnified(service.CostInput{Ctx: service.WithResolvedTargetPlatform(worker, service.PlatformOpenAI), Model: "gpt-5.1", GroupID: &groupID, Group: group,
 			Tokens: service.UsageTokens{InputTokens: 1000, OutputTokens: 200}, RateMultiplier: snapshot.rate, PricingAt: snapshot.at, Resolver: resolver})
 		require.NoError(t, err)
 		if platform == service.PlatformComposite {

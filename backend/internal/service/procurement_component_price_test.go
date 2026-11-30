@@ -187,7 +187,7 @@ func TestProcurementTextCostInitialSendReselectRequiresZeroEarlierSends(t *testi
 
 func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T) {
 	for _, engine := range []string{"openai", "native"} {
-		for _, scenario := range []string{"catalog", "parent-card-cheap", "member-card-cheap", "parent-channel-cheap", "member-channel-cheap", "other-provider-card", "zero-sale", "user-discount", "free-fast", "stale", "wrong-key", "wrong-group", "tools", "disabled"} {
+		for _, scenario := range []string{"catalog", "parent-card-cheap", "member-card-cheap", "parent-channel-cheap", "member-channel-cheap", "other-provider-card", "foreign-group-cheap", "foreign-group-high-first", "foreign-group-request", "foreign-exact-own-wildcard", "wrong-target", "wrong-forced-target", "invalid-forced-target", "zero-sale", "user-discount", "free-fast", "stale", "wrong-key", "wrong-group", "tools", "disabled"} {
 			t.Run(engine+"/"+scenario, func(t *testing.T) {
 				channels, in := procurementTerminalTextFixture(t)
 				member := in.Product
@@ -203,7 +203,7 @@ func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T)
 				defer server.Close()
 				in.Account.Credentials["base_url"] = server.URL
 				body, key, want := `{"model":"gpt-fixture","input":"fixture"}`, in.Account.GetCredential("api_key"), ""
-				cheap := .01e-6
+				cheap, high, perRequest := .01e-6, 100e-6, 99.0
 				card := ChannelModelPricing{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI, InputPrice: &cheap}
 				var configured []Channel
 				switch scenario {
@@ -219,6 +219,19 @@ func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T)
 				case "other-provider-card":
 					card.Platform = PlatformAnthropic
 					configured = []Channel{{ID: 2, Status: StatusActive, GroupIDs: []int64{parent.ID}, ModelPricing: []ChannelModelPricing{card}}}
+				case "foreign-group-cheap", "foreign-group-high-first", "foreign-group-request", "foreign-exact-own-wildcard":
+					foreign := card.Clone()
+					foreign.Platform = PlatformAnthropic
+					parent.ModelPricing = []ChannelModelPricing{foreign}
+					if scenario == "foreign-group-high-first" || scenario == "foreign-exact-own-wildcard" {
+						foreign.InputPrice = &high
+						if scenario == "foreign-exact-own-wildcard" {
+							card.Models = []string{"gpt-*"}
+						}
+						parent.ModelPricing, want = []ChannelModelPricing{foreign, card}, "procurement_text_cost_failed"
+					} else if scenario == "foreign-group-request" {
+						parent.ModelPricing[0].BillingMode, parent.ModelPricing[0].PerRequestPrice = BillingModePerRequest, &perRequest
+					}
 				case "zero-sale", "user-discount":
 					parent.RateMultiplier, want = 0, openAIProfitFilterReasonThreshold
 					if scenario == "user-discount" {
@@ -247,6 +260,15 @@ func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T)
 				in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 				channels.cache.Store(populateChannelCache(configured, map[int64]string{parent.ID: PlatformComposite, member.ID: PlatformOpenAI}))
 				ctx := context.WithValue(profitControlTestCtx(&parent), ctxkey.RequestedPublicModel, "gpt-fixture")
+				if scenario == "wrong-target" {
+					ctx, want = WithResolvedTargetPlatform(ctx, PlatformAnthropic), "procurement_text_cost_unavailable"
+				} else if scenario == "wrong-forced-target" || scenario == "invalid-forced-target" {
+					forced := PlatformAnthropic
+					if scenario == "invalid-forced-target" {
+						forced = PlatformComposite
+					}
+					ctx, want = context.WithValue(ctx, ctxkey.ForcePlatform, forced), "procurement_text_cost_unavailable"
+				}
 				snapshotService := NewSchedulerSnapshotService(nil, nil, nil, profitControlGroupRepo{group: member}, nil)
 				upstream := availabilityWSHTTPUpstream{client: server.Client()}
 				openai := &OpenAIGatewayService{cfg: &config.Config{}, schedulerSnapshot: snapshotService, channelService: channels, accountRepo: &turnAdmissionRepo{account: in.Account}, httpUpstream: upstream}

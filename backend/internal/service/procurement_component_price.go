@@ -277,7 +277,13 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 		list = []Channel{*in.Channel.Clone()}
 	}
 	channels.cache.Store(populateChannelCache(list, map[int64]string{in.Product.ID: in.Product.Platform}))
+	if platform := channelLookupPlatform(ctx, in.Product.Platform); platform != in.Account.Platform && platform != PlatformComposite {
+		return unknown("scope_unconfirmed")
+	}
 	ctx = WithResolvedTargetPlatform(ctx, in.Account.Platform)
+	if channelLookupPlatform(ctx, in.Product.Platform) != in.Account.Platform {
+		return unknown("scope_unconfirmed") // An invalid or conflicting forced platform is not a price scope.
+	}
 	mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, in.Request.PublicModel)
 	model := in.Request.Scope.Model
 	switch mapping.BillingModelSource {

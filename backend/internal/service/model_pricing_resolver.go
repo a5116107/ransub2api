@@ -71,7 +71,7 @@ type PricingInput struct {
 // 2. 如果指定了 GroupID，查找渠道定价并覆盖
 func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) *ResolvedPricing {
 	longContextPricingEnabled := input.Group == nil || input.Group.LongContextPricingEnabled
-	if groupPricing := matchGroupModelPricing(input.Group, input.Model); groupPricing != nil {
+	if groupPricing := matchGroupModelPricing(ctx, input.Group, input.Model); groupPricing != nil {
 		// Group token cards only override the first-tier / flat rates.
 		// Long-context ladders come from official presets, gated by the checkbox.
 		if groupPricing.BillingMode == "" || groupPricing.BillingMode == BillingModeToken {
@@ -144,14 +144,25 @@ func (r *ModelPricingResolver) resolveConfiguredPricing(config *ChannelModelPric
 	return resolved
 }
 
-func matchGroupModelPricing(group *Group, model string) *ChannelModelPricing {
+func matchGroupModelPricing(ctx context.Context, group *Group, model string) *ChannelModelPricing {
 	if group == nil {
 		return nil
+	}
+	platform := channelLookupPlatform(ctx, group.Platform)
+	if group.Platform == PlatformComposite && !isConcreteRequestPlatform(platform) {
+		return nil // Model names alone do not identify a composite provider.
 	}
 	model = normalizeChannelPricingModelName(model)
 	var wildcard *ChannelModelPricing
 	for i := range group.ModelPricing {
 		entry := &group.ModelPricing[i]
+		entryPlatform := entry.Platform
+		if entryPlatform == "" && group.Platform != PlatformComposite {
+			entryPlatform = group.Platform // Legacy concrete cards inherit their one provider.
+		}
+		if entryPlatform != platform {
+			continue
+		}
 		for _, pattern := range entry.Models {
 			normalized := normalizeChannelPricingModelName(pattern)
 			if normalized == model {

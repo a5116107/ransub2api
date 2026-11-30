@@ -1,11 +1,11 @@
 package handler
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -35,33 +35,87 @@ func TestPromptAuditGatePrecedesAccountBillingAndUpstreamSideEffects(t *testing.
 		{file: "image_task_handler.go", function: "Submit", auditToken: "checkSecurityAuditBeforeSubmit"},
 		{file: "batch_image_handler.go", function: "Submit", auditToken: "checkSecurityAuditBeforeSubmit"},
 	}
-	sideEffectTokens := []string{
-		"CheckBillingEligibility(", "SelectAccount", ".Forward", "acquireResponsesUserSlot(",
-		"AcquireUserSlot", "TryAcquireUserSlot", "acquireImageGenerationSlot(",
-		"h.tasks.Create(", "h.service.Submit(",
-	}
 	for _, tt := range tests {
 		t.Run(tt.file+"/"+tt.function, func(t *testing.T) {
-			functionSource := stripGoComments(goFunctionSource(t, tt.file, tt.function))
-			auditIndex := strings.Index(functionSource, tt.auditToken)
-			require.NotEqual(t, -1, auditIndex, "missing Prompt Audit gate")
-			foundSideEffect := false
-			for _, sideEffect := range sideEffectTokens {
-				index := strings.Index(functionSource, sideEffect)
-				if index < 0 {
-					continue
-				}
-				foundSideEffect = true
-				require.Lessf(t, auditIndex, index, "%s must run before %s", tt.auditToken, sideEffect)
-			}
-			require.True(t, foundSideEffect, "coverage case must contain a downstream side effect")
+			violations, err := promptAuditOrderViolations(goFunctionSource(t, tt.file, tt.function), tt.auditToken)
+			require.NoError(t, err)
+			require.Empty(t, violations)
 		})
 	}
 }
 
-func stripGoComments(source string) string {
-	source = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(source, "")
-	return regexp.MustCompile(`(?m)//.*$`).ReplaceAllString(source, "")
+// This is a source-order regression, not proof of control-flow dominance.
+// Actual blocking media requests are covered by the handler flow tests.
+func promptAuditOrderViolations(source, auditToken string) ([]string, error) {
+	parsed, err := parser.ParseFile(token.NewFileSet(), "audit.go", "package handler\n"+source, 0)
+	if err != nil {
+		return nil, err
+	}
+	audit := token.NoPos
+	var effects []*ast.CallExpr
+	var names []string
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		var name string
+		switch fun := call.Fun.(type) {
+		case *ast.SelectorExpr:
+			name = fun.Sel.Name
+		case *ast.Ident:
+			name = fun.Name
+		}
+		if name == auditToken && (audit == token.NoPos || call.Pos() < audit) {
+			audit = call.Pos()
+		}
+		// This helper only queries an existing task after authentication and
+		// independently rejects generation endpoints. It does not generate.
+		forward := strings.HasPrefix(name, "Forward") && name != "ForwardRegionalVideoQuery"
+		switch name {
+		case "CheckBillingEligibility", "acquireResponsesUserSlot", "AcquireUserSlot", "TryAcquireUserSlot", "acquireImageGenerationSlot", "Create", "Submit":
+			forward = true
+		}
+		if forward || strings.HasPrefix(name, "SelectAccount") {
+			effects, names = append(effects, call), append(names, name)
+		}
+		return true
+	})
+	var violations []string
+	if audit == token.NoPos {
+		violations = append(violations, "missing Prompt Audit gate")
+	}
+	if len(effects) == 0 {
+		violations = append(violations, "coverage case has no generation or admission side effect")
+	}
+	for i, effect := range effects {
+		if audit == token.NoPos || audit >= effect.Pos() {
+			violations = append(violations, fmt.Sprintf("%s must run before %s", auditToken, names[i]))
+		}
+	}
+	return violations, nil
+}
+
+func TestPromptAuditOrderCheckerUsesCallsNotNamesInCommentsOrStrings(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"normal", `h.checkSecurityAudit(); h.ForwardResponses()`, true},
+		{"query then guarded generation", `h.ForwardRegionalVideoQuery(); h.checkSecurityAudit(); h.ForwardGrokMedia()`, true},
+		{"unguarded generation", `h.ForwardResponses(); h.checkSecurityAudit()`, false},
+		{"other forward", `h.ForwardCustom(); h.checkSecurityAudit()`, false},
+		{"query only", `h.ForwardRegionalVideoQuery(); h.checkSecurityAudit()`, false},
+		{"comment gate", "/* h.checkSecurityAudit() */ h.Forward()", false},
+		{"string gate", `s := "h.checkSecurityAudit()"; h.Forward()`, false},
+		{"string forward", `s := "h.Forward()"; h.checkSecurityAudit(); h.Forward()`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			violations, err := promptAuditOrderViolations("func fixture() {"+tc.body+"}", "checkSecurityAudit")
+			require.NoError(t, err)
+			require.Equal(t, tc.valid, len(violations) == 0, "%v", violations)
+		})
+	}
 }
 
 func goFunctionSource(t *testing.T, filename, functionName string) string {

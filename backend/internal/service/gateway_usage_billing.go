@@ -131,6 +131,17 @@ func QuotaPlatform(ctx context.Context, apiKey *APIKey) string {
 	return platform
 }
 
+// Delayed billing may have no request routing context. Composite prices still
+// belong to the concrete route, never the first provider with the same model
+// name. Preserve captured/forced routing; quotas have their own input field.
+func withUsagePricingPlatform(ctx context.Context, apiKey *APIKey, account *Account) context.Context {
+	if apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != PlatformComposite || account == nil ||
+		isConcreteRequestPlatform(channelLookupPlatform(ctx, PlatformComposite)) || !isConcreteRequestPlatform(account.Platform) {
+		return ctx
+	}
+	return WithResolvedTargetPlatform(ctx, account.Platform)
+}
+
 func (p *postUsageBillingParams) shouldDeductAPIKeyQuota() bool {
 	return p.Cost.ActualCost > 0 && p.APIKey.Quota > 0 && p.APIKeyService != nil
 }
@@ -824,6 +835,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	user := input.User
 	account := input.Account
 	subscription := input.Subscription
+	ctx = withUsagePricingPlatform(ctx, apiKey, account)
 	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
