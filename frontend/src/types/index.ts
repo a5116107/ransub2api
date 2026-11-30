@@ -675,6 +675,8 @@ export interface GroupProcurementPolicy {
   source_group_ids?: number[] | null
   // Version 7 pins a template version without granting model/cache qualification.
   evidence_template?: { version: number; code: string }
+  // Version 8 explicitly opts native HTTP text into terminal cost checks.
+  text_cost?: 'not_required' | 'required'
 }
 
 export interface AdminGroup extends Group {

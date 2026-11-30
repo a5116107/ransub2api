@@ -11,6 +11,14 @@
       </select>
       <p class="text-xs leading-5 text-gray-500 dark:text-gray-400" data-testid="procurement-template-hint">{{ t(`${p}.templateHint`) }}</p>
     </div>
+    <label v-if="!unsupported" class="block space-y-1 text-sm">
+      <span>{{ t(`${p}.textCostTitle`) }}</span>
+      <select class="input" data-testid="procurement-text-cost" :value="modelValue?.text_cost ?? 'not_required'" @change="setTextCost(($event.target as HTMLSelectElement).value)">
+        <option value="not_required">{{ t(`${p}.textCostOff`) }}</option>
+        <option value="required">{{ t(`${p}.textCostRequired`) }}</option>
+      </select>
+      <span class="block break-words text-xs text-gray-500">{{ t(`${p}.textCostHint`) }}</span>
+    </label>
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <label :for="`${idPrefix}-min`" class="input-label">{{ t('admin.groups.profitControl.procurement.min') }}</label>
@@ -130,6 +138,7 @@
       <p v-if="latestPolicy !== undefined && !latestError" class="break-words">{{ t(`${p}.latestAvailability`) }}: {{ t(`${p}.${latestPolicy?.availability === 'current_state' ? 'availabilityRequired' : 'availabilityOff'}`) }}</p>
       <p v-if="latestPolicy !== undefined && !latestError" class="break-words">{{ t(`${p}.sourceGroupsLatest`) }}: {{ Array.isArray(latestPolicy?.source_group_ids) ? latestPolicy.source_group_ids.length ? latestPolicy.source_group_ids.join(', ') : t(`${p}.sourceGroupsEmpty`) : t(`${p}.sourceGroupsOriginal`) }}</p>
       <p v-if="latestPolicy !== undefined && !latestError" class="break-words" data-testid="procurement-latest-template">{{ t(`${p}.latestTemplate`) }}: {{ t(`${p}.${latestPolicy?.evidence_template?.code === 'answer_availability' ? 'templateMonitored' : latestPolicy?.evidence_template?.code === 'custom' ? 'templateCustom' : 'templateLegacy'}`) }}</p>
+      <p v-if="latestPolicy !== undefined && !latestError" class="break-words" data-testid="procurement-latest-text-cost">{{ t(`${p}.textCostTitle`) }}: {{ t(`${p}.${latestPolicy?.text_cost === 'required' ? 'textCostRequired' : 'textCostOff'}`) }}</p>
       <div class="flex flex-wrap gap-2">
         <button type="button" class="btn btn-secondary text-xs" :disabled="refreshing" @click="emit('refresh')">
           {{ t('admin.groups.profitControl.procurement.reloadLatest') }}
@@ -172,7 +181,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const p = 'admin.groups.profitControl.procurement'
 const error = computed(() => validateProcurementPolicy(props.modelValue))
-const unsupported = computed(() => error.value === 'unsupported' || error.value === 'templateFormat')
+const unsupported = computed(() => error.value === 'unsupported' || error.value === 'templateFormat' || error.value === 'textCostFormat')
 const fixedTemplate = computed(() => props.modelValue?.evidence_template?.version === 1 && props.modelValue.evidence_template.code === 'answer_availability')
 const latestError = computed(() => props.latestPolicy === undefined ? null : validateProcurementPolicy(props.latestPolicy))
 const restrictedSources = computed(() => (props.modelValue?.version ?? 0) >= 2 && Array.isArray(props.modelValue?.sources?.account_ids))
@@ -245,6 +254,14 @@ function draft(): GroupProcurementPolicy {
 function setTemplate(value: string) {
   if (unsupported.value || !['custom', 'answer_availability'].includes(value)) return
   emit('update:modelValue', applyProcurementEvidenceTemplate(draft(), value as 'custom' | 'answer_availability'))
+}
+
+function setTextCost(value: string) {
+  if (unsupported.value || !['not_required', 'required'].includes(value)) return
+  const next = applyProcurementEvidenceTemplate(draft(), props.modelValue?.evidence_template?.code === 'answer_availability' ? 'answer_availability' : 'custom')
+  next.version = 8
+  next.text_cost = value as 'not_required' | 'required'
+  emit('update:modelValue', next)
 }
 
 function setQuality(value: string) {

@@ -516,3 +516,36 @@ describe('pinned evidence templates in the original Group form',()=>{
   expect(mocks.update.mock.calls[1][1].procurement_policy).toEqual({...fixed,revision:2,max_rate:'0.06'})
  })
 })
+
+describe('explicit pre-send text cost requirement in the original Group form', () => {
+ const policy: GroupProcurementPolicy = { ...savedPolicy, version: 8, sources: { account_ids: null }, buckets: { codes: null }, quality: 'not_required', availability: 'not_required', source_group_ids: null, evidence_template: { version: 1, code: 'custom' }, text_cost: 'required' }
+ it('defaults to legacy behavior and explicitly saves and reopens the text requirement', async () => {
+  const wrapper = mountView(); await edit(wrapper)
+  expect((wrapper.get('[data-testid="procurement-text-cost"]').element as HTMLSelectElement).value).toBe('not_required')
+  await wrapper.get('[data-testid="procurement-text-cost"]').setValue('required')
+  await wrapper.get('#edit-procurement-max').setValue('0.04'); await submit(wrapper)
+  expect(mocks.update.mock.calls[0][1].procurement_policy).toEqual({ ...policy, max_rate: '0.04' })
+  const reopened = mountView({ ...base, procurement_policy: policy }); await edit(reopened)
+  expect((reopened.get('[data-testid="procurement-text-cost"]').element as HTMLSelectElement).value).toBe('required')
+  await reopened.get('[data-testid="procurement-text-cost"]').setValue('not_required'); await submit(reopened)
+  expect(mocks.update.mock.calls[1][1].procurement_policy).toEqual({ ...policy, text_cost: 'not_required' })
+ })
+ it('shows a newer requirement on CAS conflict and inherits it without discarding the draft interval', async () => {
+  mocks.update.mockRejectedValueOnce({ status: 409, reason: 'GROUP_PROCUREMENT_POLICY_CONFLICT' })
+  mocks.getById.mockResolvedValue({ ...base, procurement_policy: { ...policy, revision: 2 } })
+  const wrapper = mountView(); await edit(wrapper)
+  await wrapper.get('#edit-procurement-max').setValue('0.04'); await submit(wrapper)
+  await button(wrapper, 'admin.groups.profitControl.procurement.reloadLatest').trigger('click'); await flushPromises()
+  expect(wrapper.get('[data-testid="procurement-latest-text-cost"]').text()).toContain('textCostRequired')
+  await button(wrapper, 'admin.groups.profitControl.procurement.useLatestRevision').trigger('click'); await submit(wrapper)
+  expect(mocks.update.mock.calls[1][1].procurement_policy).toEqual({ ...policy, revision: 2, max_rate: '0.04' })
+ })
+ it('does not turn a malformed saved v8 requirement into an editable off setting', async () => {
+  const wrapper = mountView({ ...base, procurement_policy: { ...policy, text_cost: undefined } }); await edit(wrapper)
+  expect(wrapper.text()).toContain('textCostFormat')
+  expect(wrapper.find('[data-testid="procurement-text-cost"]').exists()).toBe(false)
+  expect(wrapper.get('#edit-procurement-max').attributes('disabled')).toBeDefined()
+  await submit(wrapper)
+  expect(mocks.update.mock.calls[0][1]).not.toHaveProperty('procurement_policy')
+ })
+})

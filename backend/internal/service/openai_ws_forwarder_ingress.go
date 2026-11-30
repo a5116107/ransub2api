@@ -587,6 +587,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return errors.New("account is nil")
 	}
 	ctx = WithoutUpstreamBillingCandidateRequest(ctx)
+	// HTTP bridges still bill WS turns; they are outside the native HTTP
+	// text-cost contract until their own per-turn evidence is integrated.
+	ctx = context.WithValue(ctx, procurementPhysicalHTTPKey{}, false)
 	agentRecovery := newOpenAIWSAgentRecovery(s, ctx, c)
 	ctx = context.WithValue(ctx, openAIWSAgentRecoveryKey{}, agentRecovery)
 	defer agentRecovery.abort()

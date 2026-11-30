@@ -108,7 +108,7 @@ describe('approved source-group contract', () => {
   expect(validateProcurementPolicy(missing)).toBe('unsupported')
   for (const ids of [[0], [-1], [2, 2], [Number.MAX_SAFE_INTEGER + 1], Array.from({ length: 65 }, (_, i) => i + 1)]) expect(validateProcurementPolicy({ ...base, source_group_ids: ids })).toBe('sourceGroupFormat')
   expect(validateProcurementPolicy({ ...base, version: 5 })).toBe('sourceGroupFormat')
-  expect(validateProcurementPolicy({ ...base, version: 8 })).toBe('unsupported')
+  expect(validateProcurementPolicy({ ...base, version: 9 })).toBe('unsupported')
  })
 })
 
@@ -129,5 +129,20 @@ describe('pinned procurement evidence templates',()=>{
   expect(validateProcurementPolicy({...policy,source_group_ids:[12],quality:'not_required'})).toBe('templateFormat')
   expect(validateProcurementPolicy({...policy,source_group_ids:[12],availability:'not_required'})).toBe('templateFormat')
   expect(validateProcurementPolicy({...base,evidence_template:{version:1,code:'custom'}})).toBe('templateFormat')
+ })
+})
+
+describe('explicit terminal text cost contract',()=>{
+ const base:GroupProcurementPolicy={version:8,revision:3,min_rate:null,max_rate:null,sources:{account_ids:null},buckets:{codes:null},quality:'not_required',availability:'not_required',source_group_ids:null,evidence_template:{version:1,code:'custom'},text_cost:'required'}
+ it('keeps the requirement when selecting templates and detects requirement-only edits',()=>{
+   expect(validateProcurementPolicy(base)).toBeNull()
+   expect(validateProcurementPolicy({...base,text_cost:'not_required'})).toBeNull()
+   expect(procurementPolicyCommand({...base,text_cost:'not_required'},base)).toMatchObject({version:8,text_cost:'not_required'})
+   expect(applyProcurementEvidenceTemplate(base,'custom')).toMatchObject({version:8,text_cost:'required'})
+   expect(cloneProcurementPolicy(base)).toEqual(base)
+ })
+ it('does not treat missing/unknown values as off or accept them on older versions',()=>{
+   for(const text_cost of [undefined,'',null,'future'])expect(validateProcurementPolicy({...base,text_cost} as never)).toBe('textCostFormat')
+   expect(validateProcurementPolicy({...base,version:7})).toBe('textCostFormat')
  })
 })

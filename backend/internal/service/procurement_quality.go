@@ -156,6 +156,9 @@ func withProcurementHTTPRequest(request *http.Request, account *Account) *http.R
 		return request
 	}
 	ctx = context.WithValue(ctx, procurementPreparedAccountKey{}, account)
+	if nativeHTTP, known := ctx.Value(procurementPhysicalHTTPKey{}).(bool); !known || nativeHTTP {
+		ctx = context.WithValue(ctx, procurementPhysicalHTTPKey{}, true)
+	}
 	ctx = context.WithValue(ctx, procurementQualityWireConfirmedKey{}, func() bool {
 		proxy := ""
 		if account != nil && account.Proxy != nil {

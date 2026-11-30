@@ -20,9 +20,10 @@ export function procurementDecimalUnits(value: string | null): bigint | null {
   return BigInt(whole) * 100000000n + BigInt(fraction.padEnd(8, '0'))
 }
 
-export function validateProcurementPolicy(policy: GroupProcurementPolicy | null): 'unsupported' | 'format' | 'emptyRange' | 'sourceFormat' | 'bucketFormat' | 'qualityFormat' | 'availabilityFormat' | 'sourceGroupFormat' | 'templateFormat' | 'templateSources' | null {
+export function validateProcurementPolicy(policy: GroupProcurementPolicy | null): 'unsupported' | 'format' | 'emptyRange' | 'sourceFormat' | 'bucketFormat' | 'qualityFormat' | 'availabilityFormat' | 'sourceGroupFormat' | 'templateFormat' | 'templateSources' | 'textCostFormat' | null {
   if (policy === null) return null
-  if (![1, 2, 3, 4, 5, 6, 7].includes(policy.version)) return 'unsupported'
+  if (![1, 2, 3, 4, 5, 6, 7, 8].includes(policy.version)) return 'unsupported'
+  if (policy.version < 8 ? policy.text_cost !== undefined : !['not_required', 'required'].includes(policy.text_cost ?? '')) return 'textCostFormat'
   if (policy.version >= 2 && (!policy.sources || !Object.prototype.hasOwnProperty.call(policy.sources, 'account_ids'))) return 'unsupported'
   if (policy.version === 1 && policy.sources !== undefined) return 'sourceFormat'
   if (policy.version >= 2 && policy.sources!.account_ids !== null) {
@@ -66,7 +67,7 @@ export function validateProcurementPolicy(policy: GroupProcurementPolicy | null)
 export function procurementPolicyCommand(current: GroupProcurementPolicy | null, original: GroupProcurementPolicy | null): GroupProcurementPolicy | undefined {
   if (current?.version === original?.version && current?.revision === original?.revision &&
     current?.min_rate === original?.min_rate && current?.max_rate === original?.max_rate &&
-    JSON.stringify(current?.sources) === JSON.stringify(original?.sources) && JSON.stringify(current?.buckets) === JSON.stringify(original?.buckets) && current?.quality === original?.quality && current?.availability === original?.availability && JSON.stringify(current?.source_group_ids) === JSON.stringify(original?.source_group_ids) && JSON.stringify(current?.evidence_template) === JSON.stringify(original?.evidence_template)) return undefined
+    JSON.stringify(current?.sources) === JSON.stringify(original?.sources) && JSON.stringify(current?.buckets) === JSON.stringify(original?.buckets) && current?.quality === original?.quality && current?.availability === original?.availability && current?.text_cost === original?.text_cost && JSON.stringify(current?.source_group_ids) === JSON.stringify(original?.source_group_ids) && JSON.stringify(current?.evidence_template) === JSON.stringify(original?.evidence_template)) return undefined
   return current === null ? undefined : cloneProcurementPolicy(current)
 }
 
@@ -86,7 +87,7 @@ export function parseProcurementSourceIDs(value: string): number[] {
 
 export function applyProcurementEvidenceTemplate(policy: GroupProcurementPolicy, code: 'custom' | 'answer_availability'): GroupProcurementPolicy {
   const next = cloneProcurementPolicy(policy)
-  next.version = 7
+  next.version = Math.max(7, next.version)
   next.sources ??= { account_ids: null }; next.buckets ??= { codes: null }
   next.quality ??= 'not_required'; next.availability ??= 'not_required'
   next.source_group_ids ??= null

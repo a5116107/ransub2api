@@ -72,6 +72,7 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 		qualityCache:       &sync.Map{},
 		availabilityReader: procurementAvailabilityReader(s.schedulerSnapshot, s.groupRepo),
 		availabilityCache:  &sync.Map{},
+		textCost:           procurementTextCostEvaluator(s.channelService, billingGroup, downstream, pricingAt, group.ProfitMinMargin, group.ProfitSafetyBuffer),
 	}
 	openAIProfitControlObserverInstance.recordInstall(gate.groupID, gate.platform, gate.threshold)
 	return withProfitControlSaleGate(ctx, gate)

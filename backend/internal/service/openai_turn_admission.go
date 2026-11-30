@@ -532,6 +532,7 @@ func (s *OpenAIGatewayService) bindOpenAIWSHandshake(account *Account, model str
 
 func (s *OpenAIGatewayService) checkOpenAIWSBinding(ctx context.Context, account *Account, model string, b *openAIWSTurnBinding, payload any) error {
 	ctx = context.WithValue(ctx, procurementPreparedAccountKey{}, account)
+	ctx = context.WithValue(ctx, procurementPhysicalHTTPKey{}, false)
 	ctx = context.WithValue(ctx, procurementQualityWireConfirmedKey{}, func() bool {
 		return b != nil && b.availability != nil && b.availability.route != nil
 	})

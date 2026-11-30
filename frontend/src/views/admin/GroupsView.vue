@@ -6504,6 +6504,9 @@ const resolveProcurementConflict = () => {
   if (latest && latest.version >= 7 && editProcurementPolicy.value.version < 7) {
     editProcurementPolicy.value = applyProcurementEvidenceTemplate(editProcurementPolicy.value, latest.evidence_template!.code as 'custom' | 'answer_availability');
   }
+  if (latest && latest.version >= 8 && editProcurementPolicy.value.version < 8) {
+    editProcurementPolicy.value = { ...editProcurementPolicy.value, version: 8, text_cost: latest.text_cost };
+  }
   editProcurementPolicy.value = { ...editProcurementPolicy.value, revision: latest?.revision ?? 0 };
   editProcurementConflict.value = false;
   latestProcurementPolicy.value = undefined;

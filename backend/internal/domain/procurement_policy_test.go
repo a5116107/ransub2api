@@ -357,3 +357,21 @@ func TestProcurementEvidenceTemplateRejectsDriftAndClones(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(b), "evidence_template")
 }
+
+func TestProcurementTextCostCompleteVersionedContract(t *testing.T) {
+	const raw = `{"version":8,"revision":3,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"not_required","availability":"not_required","source_group_ids":null,"evidence_template":{"version":1,"code":"custom"},"text_cost":"required"}`
+	var policy ProcurementPolicy
+	for _, mode := range []string{"required", "not_required"} {
+		value := strings.Replace(raw, `"text_cost":"required"`, `"text_cost":"`+mode+`"`, 1)
+		require.NoError(t, json.Unmarshal([]byte(value), &policy))
+		require.NoError(t, policy.Validate())
+		encoded, err := json.Marshal(policy.Clone())
+		require.NoError(t, err)
+		require.JSONEq(t, value, string(encoded))
+	}
+	for _, invalid := range []string{strings.Replace(raw, `,"text_cost":"required"`, "", 1), strings.Replace(raw, `"required"`, `null`, 1), strings.Replace(raw, `"required"`, `"future"`, 1), strings.Replace(raw, `"text_cost":`, `"Text_Cost":`, 1), strings.Replace(raw, `"text_cost":`, `"text_cost":"required","text_cost":`, 1), strings.Replace(raw, `"version":8`, `"version":7`, 1)} {
+		before := policy.Clone()
+		require.Error(t, json.Unmarshal([]byte(invalid), &policy))
+		require.Equal(t, before, &policy)
+	}
+}

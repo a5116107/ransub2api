@@ -4,13 +4,15 @@ import (
 	"context"
 	"math/big"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Inputs are loaded by the original repeatable-read preview transaction. This
-// evaluator never reads another SQL snapshot, writes policy, or grants admission.
+// Preview inputs come from the original repeatable-read transaction. Terminal
+// inputs come from the existing send guard. Calculation never reads SQL or
+// writes policy; callers own the admission decision and evidence lifetime.
 type ProcurementComponentPriceInput struct {
 	Account        *Account
 	Request        ProfitPreviewRequestScope
@@ -19,10 +21,93 @@ type ProcurementComponentPriceInput struct {
 	ModelBilling   ModelBillingConfig
 	ProductPreview *ProcurementProductPreview
 	EvaluatedAt    time.Time
+	PricingAt      time.Time // zero keeps administrative preview's single instant
 	ReadStarted    time.Time
 }
 
 type ProcurementComponentPriceEvaluator func(context.Context, ProcurementComponentPriceInput) *ProcurementComponentPricePreview
+
+// Use the original evaluator and native channel cache; no new pricing store,
+// quote worker or supplier call belongs in the terminal guard.
+func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group, downstream float64, pricingAt time.Time, margin, buffer float64) func(context.Context, *Account, *AvailabilityRequestScope) *ProcurementComponentPricePreview {
+	if channels == nil || channels.pricingService == nil || billingGroup == nil || pricingAt.IsZero() {
+		return nil
+	}
+	group := *billingGroup
+	group.ModelPricing = slices.Clone(billingGroup.ModelPricing)
+	for i := range group.ModelPricing {
+		group.ModelPricing[i] = group.ModelPricing[i].Clone()
+	}
+	group.ProfitMinMargin, group.ProfitSafetyBuffer = margin, buffer
+	return func(ctx context.Context, account *Account, scope *AvailabilityRequestScope) *ProcurementComponentPricePreview {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		public, known := RequestedPublicModelFromContext(ctx)
+		// Different model-selection/response pricing contracts require their own
+		// final billing descriptor. Do not infer it from a display alias.
+		if !known || scope == nil || public != scope.Model || account == nil || account.Platform != group.Platform ||
+			account.Type != AccountTypeAPIKey || group.Platform != PlatformOpenAI ||
+			(scope.Protocol != "responses_http" && scope.Protocol != "chat_http") {
+			return nil
+		}
+		channel, err := channels.GetChannelForGroup(ctx, group.ID)
+		if err != nil {
+			return nil
+		}
+		if channel != nil && (channel.BillingModelSource == BillingModelSourceResponse || len(channel.ModelMapping) > 0) {
+			return nil
+		}
+		started := time.Now()
+		at := started
+		until := at.Add(ProcurementPreviewTTL)
+		projection := &ProcurementProductPreview{Version: 1, GroupID: group.ID, State: "constraints_passed", PriceBasis: "group_default", DefaultD: downstream, PriceValidUntil: &until}
+		// Do not count optional model surcharges as guaranteed income. Their
+		// original validator permits only multipliers >= 1; zero config here
+		// means no surcharge, not a zero sales price.
+		return channels.ProcurementComponentPrice(ctx, ProcurementComponentPriceInput{Account: account, Product: &group, Channel: channel,
+			Request: ProfitPreviewRequestScope{AccountID: account.ID, PublicModel: public, Scope: *scope}, ProductPreview: projection,
+			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started})
+	}
+}
+
+type procurementPhysicalHTTPKey struct{}
+
+func procurementTextCostVetoReason(ctx context.Context, gate *openAIProfitControlGate, account *Account) string {
+	if gate == nil || gate.procurementPolicy == nil || gate.procurementPolicy.TextCost != "required" {
+		return ""
+	}
+	actual, physical := ctx.Value(procurementActualScopeKey{}).(func() *AvailabilityRequestScope)
+	evaluate := func(scope *AvailabilityRequestScope) string {
+		if gate.textCost == nil || gate.procurementPolicy.Validate() != nil {
+			return "procurement_text_cost_unavailable"
+		}
+		out := gate.textCost(ctx, account, scope)
+		if out == nil || out.Version != 2 || out.ValidUntil == nil || !out.ValidUntil.After(time.Now()) {
+			return "procurement_text_cost_unavailable"
+		}
+		if out.State == "fail" {
+			return "procurement_text_cost_failed"
+		}
+		if out.State != "pass" || out.Reason != "text_charge_envelope_covered" {
+			return "procurement_text_cost_unavailable"
+		}
+		return ""
+	}
+	if !physical {
+		return upstreamCandidateScopeVetoReason(ctx, account, func(scope *AvailabilityRequestScope) string {
+			if scope == nil {
+				return ""
+			} // Unknown conversion waits for the actual send; this grants no send permission.
+			return evaluate(scope)
+		})
+	}
+	http, _ := ctx.Value(procurementPhysicalHTTPKey{}).(bool)
+	confirmed, known := ctx.Value(procurementQualityWireConfirmedKey{}).(func() bool)
+	if !http || actual == nil || !known || confirmed == nil || !confirmed() {
+		return "procurement_text_cost_unavailable"
+	}
+	return evaluate(actual())
+}
 
 type ProcurementComponentPricePreview struct {
 	Version      int                           `json:"version"`
@@ -58,9 +143,12 @@ type ProcurementComponentPrice struct {
 }
 
 // ProcurementComponentPrice uses native billing to compare base-context v1
-// references or full-text v2 ceilings. Media and customer-specific prices remain
-// separate contracts; these figures never enter dispatch or customer billing.
+// references or full-text v2 ceilings. The same read-only calculation serves
+// explicit terminal text-cost checks; it never changes customer billing.
 func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in ProcurementComponentPriceInput) *ProcurementComponentPricePreview {
+	if in.PricingAt.IsZero() {
+		in.PricingAt = in.EvaluatedAt
+	}
 	out := &ProcurementComponentPricePreview{Version: 1, State: "unknown", Reason: "price_unavailable", Currency: "USD",
 		Unit: "per_1m_tokens", Basis: "group_default_base_context", EvaluatedAt: in.EvaluatedAt, Components: []ProcurementComponentPrice{}}
 	unknown := func(reason string) *ProcurementComponentPricePreview { out.Reason = reason; return out }
@@ -100,6 +188,9 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	}
 	if reference.Version != 1 && reference.Version != 2 {
 		return unknown("supplier_reference_invalid")
+	}
+	if in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required" && reference.Version != 2 {
+		return unknown("supplier_ceiling_required")
 	}
 	if reference.Version == 2 {
 		out.Version, out.Basis = 2, strings.TrimSuffix(out.Basis, "base_context")+"text_charge_envelope"
@@ -155,7 +246,7 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel && frozen[strings.ToLower(model)] == nil {
 		return unknown("catalog_not_exact")
 	}
-	original, _ := billing.getModelPricingAt(model, in.EvaluatedAt)
+	original, _ := billing.getModelPricingAt(model, in.PricingAt)
 	if catalog := frozen[strings.ToLower(model)]; catalog != nil && (catalog.TokenPricingAbsent || catalog.Mode != "chat" || procurementCatalogProvider(in.Account.Platform) == "" || strings.ToLower(catalog.LiteLLMProvider) != procurementCatalogProvider(in.Account.Platform)) {
 		return unknown("scope_unconfirmed")
 	}
@@ -247,14 +338,14 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 			}
 		} else {
 			cost, err := billing.CalculateTokenCostForRequest(TokenCostRequest{Ctx: ctx, Model: model, Group: in.Product,
-				Tokens: field.tokens, RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.EvaluatedAt, ServiceTier: saleTier,
+				Tokens: field.tokens, RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.PricingAt, ServiceTier: saleTier,
 				ReasoningEffort: in.Request.Scope.ReasoningEffort, Resolver: resolver, Resolved: resolved})
 			contextTokens := field.tokens.InputTokens + field.tokens.CacheReadTokens + field.tokens.CacheCreationTokens
 			if !resolved.longContextPricingEnabled {
 				contextTokens = 1 // Native calculateTokenCost selects the first tier when disabled.
 			}
 			selected := resolver.GetIntervalPricing(resolved, contextTokens)
-			selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.EvaluatedAt)
+			selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.PricingAt)
 			declared := field.declared(frozen[strings.ToLower(model)], original, resolved, selected, model, saleTier, contextTokens)
 			if err == nil && cost != nil && newAPIFinite(cost.ActualCost) && cost.ActualCost >= 0 && declared {
 				applyModelBillingMultiplier(cost, in.ModelBilling, model, &in.Product.ID)
@@ -315,7 +406,7 @@ func (f procurementTextPriceComponent) saleEnvelope(ctx context.Context, billing
 			pricingContext = 1
 		}
 		selected := resolver.GetIntervalPricing(resolved, pricingContext)
-		selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.EvaluatedAt)
+		selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.PricingAt)
 		for _, mode := range modes {
 			tokens, count := UsageTokens{}, n
 			switch f.code {
@@ -343,7 +434,7 @@ func (f procurementTextPriceComponent) saleEnvelope(ctx context.Context, billing
 				continue
 			}
 			cost, err := billing.CalculateCostUnified(CostInput{Ctx: ctx, Model: model, GroupID: &in.Product.ID, Group: in.Product, Tokens: tokens,
-				RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.EvaluatedAt, ServiceTier: tier, ReasoningEffort: in.Request.Scope.ReasoningEffort,
+				RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.PricingAt, ServiceTier: tier, ReasoningEffort: in.Request.Scope.ReasoningEffort,
 				Resolver: resolver, Resolved: resolved, LongContextBillingEnabled: openAILongContextBillingGate(in.Account)})
 			if err != nil || cost == nil {
 				complete = false

@@ -196,6 +196,7 @@ type openAIProfitControlGate struct {
 	qualityCache       *sync.Map
 	availabilityReader AccountAvailabilityReader
 	availabilityCache  *sync.Map
+	textCost           func(context.Context, *Account, *AvailabilityRequestScope) *ProcurementComponentPricePreview
 }
 
 func profitControlUnavailableGroupGate(groupID int64, pricingAt time.Time) *openAIProfitControlGate {
@@ -231,6 +232,7 @@ func WithOpenAIProfitControlSuppressed(ctx context.Context) context.Context {
 // 包括已确认关闭的成员分组；无既有决定时回退入口分组。抑制标记下只刷新 pricingAt。
 func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
+	ctx = context.WithValue(ctx, procurementPhysicalHTTPKey{}, false)
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
 	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, requestUserGroupRate{})
 	if _, suppressed := ctx.Value(openAIProfitControlSuppressCtxKey{}).(struct{}); suppressed {
@@ -364,6 +366,7 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 		qualityCache:       &sync.Map{},
 		availabilityReader: procurementAvailabilityReader(s.schedulerSnapshot, s.availabilityReader),
 		availabilityCache:  &sync.Map{},
+		textCost:           procurementTextCostEvaluator(s.channelService, billingGroup, downstream, pricingAt, group.ProfitMinMargin, group.ProfitSafetyBuffer),
 	}
 }
 
@@ -438,6 +441,10 @@ func openAIProfitControlVetoReason(ctx context.Context, account *Account) (bool,
 		return true, reason
 	}
 	if reason := upstreamBillingCandidateVetoReason(ctx, account, attemptAt); reason != "" {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
+		return true, reason
+	}
+	if reason := procurementTextCostVetoReason(ctx, gate, account); reason != "" {
 		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
 		return true, reason
 	}
@@ -523,6 +530,8 @@ type openAIProfitControlGroupStats struct {
 	vetoSaleRate            atomic.Int64
 	vetoScope               atomic.Int64
 	vetoProcurement         atomic.Int64
+	vetoTextCost            atomic.Int64
+	vetoTextCostUnknown     atomic.Int64
 	vetoSource              atomic.Int64
 	vetoPolicy              atomic.Int64
 	vetoBucket              atomic.Int64
@@ -595,6 +604,10 @@ func (o *openAIProfitControlObserver) recordVeto(groupID int64, platform string,
 		s.vetoAvailability.Add(1)
 	case "procurement_availability_unavailable":
 		s.vetoAvailabilityUnknown.Add(1)
+	case "procurement_text_cost_failed":
+		s.vetoTextCost.Add(1)
+	case "procurement_text_cost_unavailable":
+		s.vetoTextCostUnknown.Add(1)
 	case openAIProfitFilterReasonProcurementUnavailable:
 		s.vetoPolicy.Add(1)
 	default:
@@ -642,6 +655,8 @@ func (o *openAIProfitControlObserver) maybeLog(groupID int64, platform string, t
 		"veto_procurement_quality_unknown_total", s.vetoQualityUnknown.Load(),
 		"veto_procurement_availability_failed_total", s.vetoAvailability.Load(),
 		"veto_procurement_availability_unknown_total", s.vetoAvailabilityUnknown.Load(),
+		"veto_text_cost_failed_total", s.vetoTextCost.Load(),
+		"veto_text_cost_unknown_total", s.vetoTextCostUnknown.Load(),
 		"refresh_failure_total", s.refreshFailures.Load(),
 	)
 }

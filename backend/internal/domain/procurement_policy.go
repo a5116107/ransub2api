@@ -27,6 +27,7 @@ type ProcurementPolicy struct {
 	Availability     string                       `json:"availability,omitempty"`
 	SourceGroupIDs   []int64                      `json:"source_group_ids,omitempty"`
 	EvidenceTemplate *ProcurementEvidenceTemplate `json:"evidence_template,omitempty"`
+	TextCost         string                       `json:"text_cost,omitempty"`
 }
 
 // Template versions pin the existing evidence requirements. They never
@@ -74,7 +75,7 @@ func (p ProcurementPolicy) MarshalJSON() ([]byte, error) {
 // struct decoding accepts missing bounds, case aliases and last-value wins,
 // which could turn a damaged snapshot into less restrictive admission.
 func (p *ProcurementPolicy) UnmarshalJSON(raw []byte) error {
-	fields, err := procurementJSONFields(raw, []string{"version", "revision", "min_rate", "max_rate"}, "sources", "buckets", "quality", "availability", "source_group_ids", "evidence_template")
+	fields, err := procurementJSONFields(raw, []string{"version", "revision", "min_rate", "max_rate"}, "sources", "buckets", "quality", "availability", "source_group_ids", "evidence_template", "text_cost")
 	if err != nil {
 		return err
 	}
@@ -90,7 +91,7 @@ func (p *ProcurementPolicy) UnmarshalJSON(raw []byte) error {
 	if err := policy.ValidateDraft(); err != nil {
 		return err
 	}
-	if policy.Version == 1 && fields["sources"] != nil || policy.Version < 3 && fields["buckets"] != nil || policy.Version < 4 && fields["quality"] != nil || policy.Version < 5 && fields["availability"] != nil || policy.Version < 6 && fields["source_group_ids"] != nil || policy.Version >= 6 && fields["source_group_ids"] == nil || policy.Version < 7 && fields["evidence_template"] != nil {
+	if policy.Version == 1 && fields["sources"] != nil || policy.Version < 3 && fields["buckets"] != nil || policy.Version < 4 && fields["quality"] != nil || policy.Version < 5 && fields["availability"] != nil || policy.Version < 6 && fields["source_group_ids"] != nil || policy.Version >= 6 && fields["source_group_ids"] == nil || policy.Version < 7 && fields["evidence_template"] != nil || policy.Version < 8 && fields["text_cost"] != nil {
 		return errors.New("procurement fields do not match the policy version")
 	}
 	*p = policy
@@ -218,8 +219,11 @@ func procurementBound(value *string) (*big.Rat, error) {
 }
 
 func (p *ProcurementPolicy) ValidateDraft() error {
-	if p == nil || p.Version < 1 || p.Version > 7 || p.Revision < 0 || p.Revision > MaxProcurementPolicyRevision {
+	if p == nil || p.Version < 1 || p.Version > 8 || p.Revision < 0 || p.Revision > MaxProcurementPolicyRevision {
 		return errors.New("invalid procurement policy version or revision")
+	}
+	if p.Version < 8 && p.TextCost != "" || p.Version >= 8 && p.TextCost != "not_required" && p.TextCost != "required" {
+		return errors.New("text cost requirement does not match the policy version")
 	}
 	if p.Version == 1 && p.Sources != nil || p.Version >= 2 && p.Sources == nil {
 		return errors.New("procurement source contract does not match its version")
