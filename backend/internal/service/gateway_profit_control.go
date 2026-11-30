@@ -50,9 +50,11 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 	}
 
 	downstream := billingGroup.RateMultiplier
-	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
+	userID, _ := ctx.Value(ctxkey.UserID).(int64)
+	if userID > 0 {
 		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
 	}
+	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: downstream}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 	threshold := clampProfitControlThreshold(downstream * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer))
 
@@ -61,6 +63,7 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 		platform:           group.Platform,
 		threshold:          threshold,
 		pricingAt:          pricingAt,
+		userGroupRate:      userRate,
 		procurementPolicy:  group.ProcurementPolicy.Clone(),
 		procurementCatalog: group.ProcurementCatalog.Clone(),
 		procurementSources: group.ProcurementSources.Clone(),
@@ -71,7 +74,7 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 		availabilityCache:  &sync.Map{},
 	}
 	openAIProfitControlObserverInstance.recordInstall(gate.groupID, gate.platform, gate.threshold)
-	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+	return withProfitControlSaleGate(ctx, gate)
 }
 
 func (s *GatewayService) resolveProfitControlGroup(ctx context.Context, groupID int64) (*Group, error) {

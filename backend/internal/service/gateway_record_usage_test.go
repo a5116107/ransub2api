@@ -5,12 +5,14 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/stretchr/testify/require"
 )
 
@@ -818,4 +820,62 @@ func TestGatewayServiceRecordUsage_FastSpeedHonouredKeepsPremium(t *testing.T) {
 	fastCost, err := svc.billingService.CalculateCostWithServiceTier("claude-opus-5", UsageTokens{InputTokens: 100, OutputTokens: 50}, 1.0, "fast")
 	require.NoError(t, err)
 	require.InDelta(t, fastCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
+}
+
+func TestRecordUsageKeepsProfitAdmissionSaleAcrossRateInvalidation(t *testing.T) {
+	for _, gatewayMode := range []bool{false, true} {
+		for _, rate := range []float64{0, .4, .8} {
+			t.Run(fmt.Sprintf("gateway=%t/rate=%g", gatewayMode, rate), func(t *testing.T) {
+				group := profitControlTestGroup(993, .1, .1)
+				group.RateMultiplier, group.PeakRateEnabled, group.PeakRateMultiplier = .8, true, 3
+				group.SubscriptionType = SubscriptionTypeSubscription
+				group.PeakStart, group.PeakEnd = "08:00", "09:00"
+				pricingAt := time.Date(2026, time.January, 15, 8, 30, 0, 0, timezone.Location())
+				repo := &userGroupRateResolverRepoStub{rate: &rate}
+				resolver := newUserGroupRateResolver(repo, nil, time.Minute, nil, "service.test")
+				user := &User{ID: 55}
+				key := &APIKey{ID: 1001, GroupID: &group.ID, Group: group}
+				account := profitControlTestAccountWithRate(&Account{ID: 994, Platform: PlatformOpenAI}, 0)
+				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+				userRepo := &openAIRecordUsageUserRepoStub{}
+				base := context.WithValue(profitControlTestCtx(group), ctxkey.UserID, user.ID)
+				var ctx context.Context
+				var record func(context.Context) error
+				if gatewayMode {
+					svc := newGatewayRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{})
+					svc.userGroupRateResolver = resolver
+					base = context.WithValue(base, gatewayTokenRequestPricingAtCtxKey{}, pricingAt)
+					ctx = svc.withGatewayProfitControlGate(base, &group.ID)
+					record = func(worker context.Context) error {
+						return svc.RecordUsage(worker, &RecordUsageInput{Result: &ForwardResult{RequestID: "gateway-frozen-sale", Model: "gpt-5.1", Usage: ClaudeUsage{InputTokens: 100, OutputTokens: 20}, Duration: time.Second}, APIKey: key, User: user, Account: account, PricingAt: pricingAt})
+					}
+				} else {
+					svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, repo)
+					svc.userGroupRateResolver = resolver
+					base = context.WithValue(base, openAIPricingAtCtxKey{}, pricingAt)
+					ctx = svc.withOpenAIProfitControlGate(base, &group.ID)
+					record = func(worker context.Context) error {
+						return svc.RecordUsage(worker, &OpenAIRecordUsageInput{Result: &OpenAIForwardResult{RequestID: "openai-frozen-sale", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 100, OutputTokens: 20}, Duration: time.Second}, APIKey: key, User: user, Account: account, PricingAt: pricingAt})
+					}
+				}
+				gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+				require.NotNil(t, gate)
+				require.InDelta(t, rate*3*.8, gate.threshold, 1e-12)
+				changed := .7
+				repo.rate = &changed
+				resolver.cache.Flush()
+				worker := WithUsageUserGroupRate(context.Background(), ctx)
+				require.NoError(t, record(worker))
+				require.Equal(t, rate*3, usageRepo.lastLog.RateMultiplier)
+				require.Equal(t, 1, repo.calls, "deferred billing must not re-read an invalidated rate")
+				billing := NewBillingService(nil, nil)
+				expected, err := billing.CalculateCost("gpt-5.1", UsageTokens{InputTokens: 100, OutputTokens: 20}, rate*3)
+				require.NoError(t, err)
+				require.InDelta(t, QuantizeUsageBillingAmount(expected.ActualCost), usageRepo.lastLog.ActualCost, 1e-12)
+				if rate > 0 {
+					require.Equal(t, 1, userRepo.deductCalls)
+				}
+			})
+		}
+	}
 }

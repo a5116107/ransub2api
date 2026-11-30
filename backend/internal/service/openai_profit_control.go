@@ -184,7 +184,8 @@ type openAIProfitControlGate struct {
 	// threshold = D(pricingAt) × (1 − margin − buffer)，账号倍率必须 <= 它。
 	threshold float64
 	// pricingAt 是本请求的统一定价时刻（D 侧）。
-	pricingAt time.Time
+	pricingAt     time.Time
+	userGroupRate requestUserGroupRate
 	// configUnavailable 拒绝未知配置，不能用 threshold=0 代替（那会放行免费账号）。
 	configUnavailable  bool
 	procurementCatalog *domain.ProcurementCatalog
@@ -209,6 +210,9 @@ func profitControlUnavailableGroupGate(groupID int64, pricingAt time.Time) *open
 // 只固定 pricingAt、不装门。handler 各文本入口应在选号循环前调用一次。
 func (s *OpenAIGatewayService) WithOpenAIRequestPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
+	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, requestUserGroupRate{})
+	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil))
+	ctx = context.WithValue(ctx, openAIProfitControlDisabledGroupCtxKey{}, int64(0))
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
 	return s.withOpenAIProfitControlGate(ctx, groupID), pricingAt
 }
@@ -228,6 +232,7 @@ func WithOpenAIProfitControlSuppressed(ctx context.Context) context.Context {
 func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
+	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, requestUserGroupRate{})
 	if _, suppressed := ctx.Value(openAIProfitControlSuppressCtxKey{}).(struct{}); suppressed {
 		return ctx, pricingAt
 	}
@@ -242,7 +247,7 @@ func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context,
 		return withProfitControlDisabledGroup(ctx, groupID), pricingAt
 	}
 	openAIProfitControlObserverInstance.recordInstall(gate.groupID, gate.platform, gate.threshold)
-	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate), pricingAt
+	return withProfitControlSaleGate(ctx, gate), pricingAt
 }
 
 // openAIPricingAtFromContext 返回请求级定价时刻；未装配（内部调用、非文本
@@ -281,7 +286,7 @@ func (s *OpenAIGatewayService) withOpenAIProfitControlGate(ctx context.Context, 
 		return withProfitControlDisabledGroup(ctx, groupID)
 	}
 	openAIProfitControlObserverInstance.recordInstall(gate.groupID, gate.platform, gate.threshold)
-	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+	return withProfitControlSaleGate(ctx, gate)
 }
 
 func withProfitControlDisabledGroup(ctx context.Context, groupID *int64) context.Context {
@@ -336,9 +341,11 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 		billingGroup = ctxGroup
 	}
 	downstream := billingGroup.RateMultiplier
-	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
+	userID, _ := ctx.Value(ctxkey.UserID).(int64)
+	if userID > 0 {
 		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
 	}
+	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: downstream}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 
 	deduction := group.ProfitMinMargin + group.ProfitSafetyBuffer
@@ -348,6 +355,7 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 		platform:           group.Platform,
 		threshold:          threshold,
 		pricingAt:          pricingAt,
+		userGroupRate:      userRate,
 		procurementPolicy:  group.ProcurementPolicy.Clone(),
 		procurementCatalog: group.ProcurementCatalog.Clone(),
 		procurementSources: group.ProcurementSources.Clone(),
@@ -393,7 +401,7 @@ func ContextWithSelectionProfitGate(ctx context.Context, sel *AccountSelectionRe
 	if existing, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && existing == sel.profitGate {
 		return ctx
 	}
-	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, sel.profitGate)
+	return withProfitControlSaleGate(ctx, sel.profitGate)
 }
 
 // openAIProfitControlVetoReason 报告利润门是否否决该账号。ctx 中没有门

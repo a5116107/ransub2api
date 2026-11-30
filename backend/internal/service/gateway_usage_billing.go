@@ -15,12 +15,12 @@ import (
 
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
 	if s == nil {
-		return groupDefaultMultiplier
+		return (*userGroupRateResolver)(nil).Resolve(ctx, userID, groupID, groupDefaultMultiplier)
 	}
 	resolver := s.userGroupRateResolver
 	if resolver == nil {
 		if s.userGroupRateRepo == nil && s.userGroupRateCache == nil {
-			return groupDefaultMultiplier
+			return resolver.Resolve(ctx, userID, groupID, groupDefaultMultiplier)
 		}
 		resolver = newUserGroupRateResolver(
 			s.userGroupRateRepo,

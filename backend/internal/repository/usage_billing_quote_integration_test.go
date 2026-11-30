@@ -5,7 +5,10 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -62,4 +65,67 @@ func TestUsageBillingRawQuoteBoundarySurvivesStorageWithoutDoubleRounding(t *tes
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT quota_used::text FROM api_keys WHERE id=$1", key.ID).Scan(&quota))
 		require.Equal(t, tc.canonical, quota, "canonical receipt is the executed command, not a re-rounded stored quote")
 	}
+}
+
+func TestUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T) {
+	ctx := t.Context()
+	db, client := newBillingAuditDatabase(t)
+	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", PasswordHash: "hash", Balance: 10})
+	var groupID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled) VALUES('sale-snapshot','openai',0.8,true) RETURNING id`).Scan(&groupID))
+	group, err := NewGroupRepository(client, db).GetByIDLite(ctx, groupID)
+	require.NoError(t, err)
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &groupID, Key: "fixture-" + uuid.NewString(), Name: "frozen-sale", Quota: 10})
+	key.Group = group
+	account := mustCreateAccount(t, client, &service.Account{Name: "sale-source", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey})
+	rate, changed := .4, .7
+	rates := NewUserGroupRateRepository(db)
+	require.NoError(t, rates.SyncUserGroupRates(ctx, user.ID, map[int64]*float64{groupID: &rate}))
+	cfg := &config.Config{}
+	cfg.Default.RateMultiplier = 1
+	cfg.Runtime.Role = config.RuntimeRoleGateway
+	cfg.Gateway.UserGroupRateCacheTTLSeconds = 1
+	keys := service.NewAPIKeyService(NewAPIKeyRepository(client, db), NewUserRepository(client, db), NewGroupRepository(client, db), nil, nil, nil, cfg)
+	billing := service.NewBillingService(cfg, nil)
+	svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), NewUsageBillingRepository(client, db), NewUserRepository(client, db), nil, rates, nil, cfg, nil, nil, billing, nil, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
+	parent := context.WithValue(ctx, ctxkey.Group, group)
+	parent = context.WithValue(parent, ctxkey.UserID, user.ID)
+	admitted, at := svc.WithOpenAIRequestPricingContext(parent, &groupID)
+	require.Equal(t, rate, svc.ResolveUserGroupRateMultiplier(admitted, user.ID, groupID, group.RateMultiplier))
+	require.NoError(t, rates.SyncUserGroupRates(ctx, user.ID, map[int64]*float64{groupID: &changed}))
+	// Exercise an actual expired cache, rather than inventing a second price reader.
+	time.Sleep(1100 * time.Millisecond)
+	next, nextAt := svc.WithOpenAIRequestPricingContext(parent, &groupID)
+	require.Equal(t, changed, svc.ResolveUserGroupRateMultiplier(next, user.ID, groupID, group.RateMultiplier))
+	expectedTotal := 0.0
+	for i, snapshot := range []struct {
+		ctx  context.Context
+		at   time.Time
+		rate float64
+	}{{admitted, at, rate}, {next, nextAt, changed}} {
+		id := uuid.NewString()
+		input := &service.OpenAIRecordUsageInput{Result: &service.OpenAIForwardResult{RequestID: id, Model: "gpt-5.1", Usage: service.OpenAIUsage{InputTokens: 1000, OutputTokens: 200}, Duration: time.Second}, APIKey: key, User: user, Account: account, PricingAt: snapshot.at, APIKeyService: keys}
+		worker := service.WithUsageUserGroupRate(context.Background(), snapshot.ctx)
+		for j := 0; j < 2; j++ {
+			require.NoError(t, svc.RecordUsage(worker, input))
+		}
+		var amount, multiplier float64
+		var count int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),min(actual_cost),min(rate_multiplier) FROM usage_logs WHERE request_id=$1 AND api_key_id=$2`, id, key.ID).Scan(&count, &amount, &multiplier))
+		require.Equal(t, 1, count, "retry must settle the original request only once")
+		require.Equal(t, snapshot.rate, multiplier)
+		expected, err := billing.CalculateCost("gpt-5.1", service.UsageTokens{InputTokens: 1000, OutputTokens: 200}, snapshot.rate)
+		require.NoError(t, err)
+		require.InDelta(t, service.QuantizeUsageBillingAmount(expected.ActualCost), amount, 1e-8)
+		expectedTotal += amount
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=$2`, id, key.ID).Scan(&count))
+		require.Equal(t, 1, count)
+		t.Logf("request %d: admitted=%g, billed=%g, amount=%.8f, canonical rows=1", i+1, snapshot.rate, multiplier, amount)
+	}
+	var balance, quota float64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, user.ID).Scan(&balance))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_used FROM api_keys WHERE id=$1`, key.ID).Scan(&quota))
+	require.InDelta(t, 10-expectedTotal, balance, 1e-8)
+	require.InDelta(t, expectedTotal, quota, 1e-8)
 }

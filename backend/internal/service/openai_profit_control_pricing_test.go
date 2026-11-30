@@ -561,3 +561,52 @@ func (profitControlFailingGroupRepo) GetByIDLite(context.Context, int64) (*Group
 func (profitControlFailingGroupRepo) GetByID(context.Context, int64) (*Group, error) {
 	panic("profit control gate must read groups via GetByIDLite (no account-count aggregation)")
 }
+
+// Cache invalidation must apply to a new request, not an already admitted bill.
+func TestProfitControlUserSaleRateSurvivesCacheRefresh(t *testing.T) {
+	for _, mode := range []string{"openai", "gateway", "composite", "zero", "default", "lookup-failure"} {
+		t.Run(mode, func(t *testing.T) {
+			group := profitControlTestGroup(990, 0, 0)
+			group.RateMultiplier = .8
+			rate, changed := .4, .7
+			repo := &userGroupRateResolverRepoStub{rate: &rate}
+			if mode == "zero" {
+				rate = 0
+			}
+			if mode == "default" {
+				repo.rate = nil
+			}
+			if mode == "lookup-failure" {
+				repo.err = errors.New("rate read failed")
+			}
+			resolver := newUserGroupRateResolver(repo, nil, time.Minute, nil, "service.test")
+			svc := &OpenAIGatewayService{userGroupRateResolver: resolver}
+			gateway := &GatewayService{userGroupRateResolver: resolver}
+			base := context.WithValue(profitControlTestCtx(group), ctxkey.UserID, int64(55))
+			var ctx context.Context
+			if mode == "gateway" {
+				base, _ = WithGatewayTokenRequestPricing(base)
+				ctx = gateway.withGatewayProfitControlGate(base, &group.ID)
+			} else {
+				ctx, _ = svc.WithOpenAIRequestPricingContext(base, &group.ID)
+			}
+			gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+			require.NotNil(t, gate)
+			original := gate.threshold
+			repo.rate, repo.err = &changed, nil
+			resolver.cache.Flush()
+			if mode == "composite" {
+				child := profitControlTestGroup(991, 0, 0)
+				child.RateMultiplier = .9
+				svc.schedulerSnapshot = &SchedulerSnapshotService{groupRepo: profitControlGroupRepo{group: child}}
+				ctx = svc.withOpenAIProfitControlGate(ctx, &child.ID)
+				childGate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+				require.InDelta(t, original, childGate.threshold, 1e-12, "routing to a child keeps the billing parent sale")
+			}
+			require.Equal(t, original, svc.ResolveUserGroupRateMultiplier(ctx, 55, group.ID, group.RateMultiplier), "bill must use the admitted sale")
+			require.Equal(t, original, gateway.ResolveUserGroupRateMultiplier(ctx, 55, group.ID, group.RateMultiplier), "both gateways share the same request sale")
+			next, _ := svc.WithOpenAITurnPricingContext(ctx, &group.ID)
+			require.Equal(t, changed, svc.ResolveUserGroupRateMultiplier(next, 55, group.ID, group.RateMultiplier), "next turn sees the refreshed cache")
+		})
+	}
+}
