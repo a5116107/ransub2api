@@ -177,9 +177,10 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 		return nil, err
 	}
 	var err error
+	requestContext := request.Context()
 	request, err = s.guardOpenAIProfitRequest(request, account)
 	if err != nil {
-		return nil, err
+		return nil, markOpenAIInitialAdmissionError(requestContext, err)
 	}
 	if s.excelOAuthReauth != nil {
 		if err := s.excelOAuthReauth.validateAuthConnectionPolicy(request.Context(), account); err != nil {

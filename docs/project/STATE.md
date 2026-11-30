@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-D7.4-B2.10 done | base=781f05b05; same checkout/ref.
-Win race161.541/19.803s; Linux133.176/15.480s; PG30.939s; vet/lint0.
-Next: B2 late-change pre-send safe reselect; keep sent/unknown work closed.
+D7.4-B2.11 done | base=b1ad30729; same checkout/ref.
+Win165.961/15.020s; Linux134.833/11.795s; focused x3; vet/lint0.
+Next: B2 WS request billing scope → tool/media/composite → C2.
 28/20/8; local only, no CI/push/PR/deploy.
 <!-- resume:end -->
 
@@ -46,7 +46,7 @@ Next: B2 late-change pre-send safe reselect; keep sent/unknown work closed.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M13 | done | 重复GroupService.GetStats已删；引用0，race/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
-| D4 | in_progress | HTTP成本门含响应结算下界已验；WS/工具媒体/复合及晚变价安全重选待验 |
+| D4 | in_progress | HTTP成本/响应下界/零发送晚变价重选已验；WS/工具媒体/复合待验 |
 | D5 | in_progress | 来源同Key/线路/模型的缓存、等待与真实尝试关联已验；实际组、缓存域与估计待证据 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -61,7 +61,8 @@ Next: B2 late-change pre-send safe reselect; keep sent/unknown work closed.
 | D7.4-B2.5/B2.6 | done | Free Fast及全文本售价下界已验，详DECISIONS |
 | D7.4-B2.7/B2.8 | done | 请求倍率/用户分项预演、双平台/PG/UI已验；全协议门待接 |
 | D7.4-B2.9 | done | HTTP/响应结算下界/同名异价隔离、双平台/PG/CAS/UI已验；默认关，全协议父项开放 |
-| D7.4-B2.10 | done | WS/透传/桥逐轮门与账单同源，15变体/三轮取消与唯一回调、双平台/PG已验 |
+| D7.4-B2.10 | done | WS/透传/桥同轮门/账单；15变体、双平台/PG已验 |
+| D7.4-B2.11 | done | HTTP零发送价格重选；28变体/恢复/负例、双平台/静态已验 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
@@ -78,17 +79,16 @@ Next: B2 late-change pre-send safe reselect; keep sent/unknown work closed.
 | R1.1–R1.7 | done | PR7–14的历史发行、迁移/回退、UI及唯一结算已验，版本证据保留于DECISIONS |
 
 ## 工作区与验证约定
-
 - 唯一工作树；不建clone/worktree/副本，origin自有、upstream禁推。
 - 验证见DECISIONS；并发1–2，夹具非供应商验收。
 - 不增平行实现/台账；C盘effb8271不计主线，开发统一H盘。
 
 ## 下一项工作
-B2晚变价安全重选→WS/工具媒体/复合成本→C2；真实组/缓存域/混版/长流开放。
+B2逐轮计费scope→WS/工具媒体/复合成本→C2；真实组/缓存域/混版/长流开放。
 
 ## 外部等待与清理
 
-- D2/D4/A2：供应商/接入方补选组回执、unknown关联及模型/fast报价范围；现金价延期。
+- D2/D4/A2：接入方补选组回执、unknown关联和模型/fast报价；现金价延期。
 - D9旧长流/520待客户端或Cloudflare请求关联；入口499与上游reset已分开，不以单例推广。
 - D3：工具范围/来源/可选时效已验；生产期限、其他能力/插件计量待确认，不改业务。
 - D5/D6待供应商/接入方补可信前缀、候选缓存共享/存活证据；验证迁移净收益后恢复D7/D8依赖验收。

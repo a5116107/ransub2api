@@ -389,7 +389,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		// attempt using the stale scheduler snapshot.
 		latest, admissionErr := s.admitOpenAITurn(ctx, c, account, actualModel, body)
 		if admissionErr != nil {
-			return nil, admissionErr
+			return nil, markOpenAIInitialAdmissionError(ctx, admissionErr)
 		}
 		account = latest
 		token, _, err := s.GetAccessToken(ctx, account)

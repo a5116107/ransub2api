@@ -136,7 +136,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if errors.Is(admissionErr, errExcelOAuthRouteUnavailable) {
 			return nil, writeExcelOAuthRouteError(c)
 		}
-		return nil, markOpenAIInitialAdmissionError(admissionErr)
+		return nil, markOpenAIInitialAdmissionError(ctx, admissionErr)
 	}
 	account = latest
 	if err := s.checkOpenAIAgentRecoveryDispatch(ctx, c, account, body); err != nil {
@@ -1362,7 +1362,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	for {
 		latest, admissionErr := s.admitOpenAITurn(ctx, c, account, extractOpenAICodexTicketModel(body), body)
 		if admissionErr != nil {
-			return nil, admissionErr
+			return nil, markOpenAIInitialAdmissionError(ctx, admissionErr)
 		}
 		account = latest
 		token, _, err = s.GetAccessToken(ctx, account)

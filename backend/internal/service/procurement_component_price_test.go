@@ -120,6 +120,71 @@ func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 	}
 }
 
+func TestProcurementTextCostInitialSendReselectRequiresZeroEarlierSends(t *testing.T) {
+	for _, state := range []string{"first", "after-send", "recovery", "no-scope", "unknown"} {
+		t.Run(state, func(t *testing.T) {
+			channels, in := procurementTerminalTextFixture(t)
+			var sends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				sends.Add(1)
+				_, _ = w.Write([]byte(`{"fixture":true}`))
+			}))
+			defer server.Close()
+			in.Account.Credentials["base_url"] = server.URL
+			ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, "gpt-fixture")
+			ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{
+				groupID: in.Product.ID, platform: PlatformOpenAI, threshold: .4,
+				procurementPolicy: in.Product.ProcurementPolicy.Clone(),
+				procurementGroup:  func(context.Context) (*Group, error) { return in.Product, nil },
+				textCost:          procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)})
+			if state != "no-scope" {
+				var scope *priorityAttemptScope
+				ctx, scope = withPriorityAttemptScope(ctx, "gpt-fixture", "/v1/responses")
+				defer scope.finish(nil)
+			}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: &turnAdmissionRepo{account: in.Account},
+				httpUpstream: availabilityWSHTTPUpstream{client: server.Client()}}
+			send := func() (*http.Response, error) {
+				request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-fixture","input":"fixture"}`))
+				require.NoError(t, err)
+				request.Header.Set("Authorization", "Bearer "+in.Account.GetCredential("api_key"))
+				request.Header.Set("X-Sub2API-Group-ID", "42")
+				return svc.doOpenAIUpstream(request, "", in.Account)
+			}
+			if state == "after-send" {
+				response, err := send()
+				require.NoError(t, err)
+				require.NoError(t, response.Body.Close())
+			}
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry["price_reference"] = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"3.200000001"`, 1))
+			if state == "unknown" {
+				entry["price_reference"] = json.RawMessage(priceReferenceFixture)
+			}
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			if state == "recovery" {
+				ctx = markAgentIdentityTaskRecoveryTried(ctx)
+			}
+			response, err := send()
+			require.Nil(t, response)
+			var denied *OpenAITurnAdmissionError
+			require.ErrorAs(t, err, &denied)
+			want := "procurement_text_cost_failed"
+			if state == "unknown" {
+				want = "procurement_text_cost_unavailable"
+			}
+			require.Equal(t, want, denied.Reason)
+			require.Equal(t, state == "first", IsOpenAIInitialAdmissionRejection(err))
+			if state == "after-send" {
+				require.EqualValues(t, 1, sends.Load(), "a successful earlier attempt must not be replayed")
+			} else {
+				require.Zero(t, sends.Load())
+			}
+		})
+	}
+}
+
 func TestProcurementTextCostUsesRequestPricingInstant(t *testing.T) {
 	channels, in := procurementTerminalTextFixture(t)
 	at := time.Now().UTC().Truncate(time.Minute).Add(-30 * time.Second)

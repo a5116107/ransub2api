@@ -37,19 +37,33 @@ func IsOpenAITurnAdmissionError(err error) bool {
 	return errors.As(err, &denied)
 }
 
-// markOpenAIInitialAdmissionError is used only at the entry to an HTTP forward,
-// before any upstream work. Later per-send/WS admission failures must stay
-// unmarked: an earlier send may already have executed the request.
-func markOpenAIInitialAdmissionError(err error) error {
+// markOpenAIInitialAdmissionError permits bounded HTTP reselection only when
+// the original forward scope proves that no physical attempt has started.
+// Downstream silence alone never proves that an earlier send did no work.
+func markOpenAIInitialAdmissionError(ctx context.Context, err error) error {
 	var denied *OpenAITurnAdmissionError
-	if !errors.As(err, &denied) {
+	if !errors.As(err, &denied) || ctx.Err() != nil || agentIdentityTaskRecoveryWasTried(ctx) {
 		return err
 	}
 	switch denied.Reason {
-	case "account_binding_changed", "account_ineligible", "credential_parent_ineligible", "group_membership_changed", "account_runtime_blocked":
-		// Only a positively identified stale account permits bounded reselect.
-		// A failed authoritative read or model/ownership rejection stays closed.
+	case "account_binding_changed", "account_ineligible", "credential_parent_ineligible", "group_membership_changed", "account_runtime_blocked",
+		openAIProfitFilterReasonThreshold, openAIProfitFilterReasonAccountSaleRateMismatch,
+		openAIProfitFilterReasonProcurementRange, openAIProfitFilterReasonProcurementSource, openAIProfitFilterReasonProcurementBucket,
+		"procurement_quality_failed", "procurement_availability_failed", "procurement_text_cost_failed",
+		"availability_not_confirmed", "availability_rule_paused", "availability_model_unobserved":
+		// Only a positively identified account-local veto permits reselect.
+		// Failed reads, unknown evidence, model/ownership errors stay closed.
 	default:
+		return err
+	}
+	scope, _ := ctx.Value(priorityAttemptScopeContextKey{}).(*priorityAttemptScope)
+	if scope == nil {
+		return err
+	}
+	scope.mu.Lock()
+	started := scope.current != nil
+	scope.mu.Unlock()
+	if started {
 		return err
 	}
 	copy := *denied
