@@ -58,6 +58,7 @@
             <p v-if="dirty || conflict" class="text-sm text-amber-800 dark:text-amber-300">{{ t(`${p}.saveBeforePreview`) }}</p>
             <div class="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <label class="min-w-0 text-sm">{{ t(`${p}.product`) }}<input v-model="probe.product" inputmode="numeric" maxlength="16" class="input mt-1 w-full" data-testid="procurement-product" aria-describedby="procurement-product-hint" :aria-invalid="Number.isNaN(productID)" :disabled="previewOnly" /></label>
+              <label class="min-w-0 text-sm">{{ t(`${p}.saleUser`) }}<input v-model="probe.saleUser" inputmode="numeric" maxlength="16" class="input mt-1 w-full" data-testid="procurement-sale-user" :aria-invalid="Number.isNaN(saleUserID)" /><span class="mt-1 block text-xs text-gray-500">{{ t(`${p}.saleUserHint`) }}</span></label>
               <label class="min-w-0 text-sm">{{ t('upstreamOps.account') }}<input v-model.number="probe.account" type="number" min="1" step="1" class="input mt-1 w-full" required data-testid="procurement-account" /></label>
               <label class="min-w-0 text-sm">{{ t('upstreamOps.public') }}<input v-model="probe.publicModel" class="input mt-1 w-full" maxlength="200" required data-testid="procurement-public-model" /></label>
               <label class="min-w-0 text-sm">{{ t(`${p}.wireModel`) }}<input v-model="probe.model" class="input mt-1 w-full" maxlength="200" required data-testid="procurement-wire-model" /></label>
@@ -130,13 +131,13 @@
               <p class="break-words text-sm" data-testid="product-answer-quality">{{ t(`${p}.answerQualityTitle`) }}: {{ t(`${p}.answerQualityStates.${productEvidenceState(item.product_procurement.answer_quality, item.quality_evidence)}`) }}</p>
               <p class="break-words text-sm" data-testid="product-availability">{{ t(`${p}.availabilityGateTitle`) }}: {{ t(`${p}.availabilityGateStates.${productEvidenceState(item.product_procurement.availability, item.availability_evidence)}`) }}</p>
               <dl class="grid gap-3 text-sm sm:grid-cols-2">
-                <div><dt class="text-gray-500">{{ t(`${p}.productSale`) }}</dt><dd>{{ item.product_procurement.default_d }}</dd></div>
+                <div><dt class="text-gray-500">{{ t(`${p}.${item.product_procurement.sale_user_id ? 'productUserSale' : 'productSale'}`) }}</dt><dd>{{ item.product_procurement.default_d }}</dd></div>
                 <div><dt class="text-gray-500">{{ t(`${p}.productThreshold`) }}</dt><dd>{{ item.product_procurement.threshold }}</dd></div>
               </dl>
               <details class="min-w-0 text-sm" data-testid="product-component-price">
                 <summary class="cursor-pointer font-medium">{{ t(`${p}.componentPrice.title`) }} · {{ t(`${p}.componentPrice.states.${!item.product_procurement.component_price || evidenceExpired(item.product_procurement.component_price) ? 'unknown' : item.product_procurement.component_price.state}`) }}</summary>
                 <div class="mt-2 space-y-2">
-                  <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.componentPrice.${item.product_procurement.component_price?.version === 2 ? 'envelopeScope' : 'scope'}`) }}</p>
+                  <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.componentPrice.${item.product_procurement.sale_user_id ? item.product_procurement.component_price?.version === 2 ? 'userEnvelopeScope' : 'userScope' : item.product_procurement.component_price?.version === 2 ? 'envelopeScope' : 'scope'}`) }}</p>
                   <template v-if="item.product_procurement.component_price">
                     <p>{{ t(`${p}.componentPrice.reasons.${evidenceExpired(item.product_procurement.component_price) ? 'price_expired' : item.product_procurement.component_price.reason}`) }}</p>
                     <template v-if="!evidenceExpired(item.product_procurement.component_price)">
@@ -155,7 +156,7 @@
                 </div>
               </details>
               <p v-if="item.product_procurement.reason && !['candidate_sources_unconfirmed', 'candidate_source_not_approved'].includes(item.product_procurement.reason)" class="break-all font-mono text-xs">{{ item.product_procurement.reason === 'rejected_procurement_bucket' ? t(`${p}.bucketRejected`) : item.product_procurement.reason === 'rejected_procurement_catalog_unavailable' ? t(`${p}.catalogUnavailable`) : item.product_procurement.reason }}</p>
-              <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.productDefaultBasis`) }}</p>
+              <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.${item.product_procurement.sale_user_id ? 'productUserBasis' : 'productDefaultBasis'}`, { user: item.product_procurement.sale_user_id }) }}</p>
             </div>
           </div>
           <p class="text-sm leading-6 text-amber-800 dark:text-amber-300">{{ t(`${p}.notQualified`) }}</p>
@@ -186,15 +187,16 @@ const busy = ref(false), error = ref(''), conflict = ref(false), success = ref(f
 let rowKey = 0, alive = true, generation = 0
 const controller = new AbortController()
 const rows = ref<Array<{ key: number; code: string; name: string; min: string; max: string; unbounded: boolean }>>([])
-const probe = ref({ product: '', candidate: false, account: 0, publicModel: '', model: '', protocol: 'responses_http', tier: 'unspecified', effort: 'unspecified', stream: false, summary: '', verbosity: '', encrypted: false })
+const probe = ref({ product: '', saleUser: '', candidate: false, account: 0, publicModel: '', model: '', protocol: 'responses_http', tier: 'unspecified', effort: 'unspecified', stream: false, summary: '', verbosity: '', encrypted: false })
 const productID = computed(() => probe.value.product.trim() === '' ? undefined : /^[1-9]\d*$/.test(probe.value.product.trim()) && Number.isSafeInteger(Number(probe.value.product)) ? Number(probe.value.product) : NaN)
+const saleUserID = computed(() => probe.value.saleUser.trim() === '' ? undefined : /^[1-9]\d*$/.test(probe.value.saleUser.trim()) && Number.isSafeInteger(Number(probe.value.saleUser)) ? Number(probe.value.saleUser) : NaN)
 watch(productID, id => { if (id === undefined || Number.isNaN(id)) probe.value.candidate = false }, { flush: 'sync' })
 const responses = computed(() => probe.value.protocol !== 'chat_http')
 const candidate = computed<ProcurementCatalog>(() => ({ version: 1, revision: saved.value?.catalog.revision ?? 0, buckets: rows.value.map(row => ({ code: row.code, name: row.name, min_rate: row.min === '' ? null : row.min, max_rate: row.unbounded ? null : row.max })) }))
 const validation = computed(() => validateProcurementCatalog(candidate.value))
 const dirty = computed(() => Boolean(saved.value) && JSON.stringify(candidate.value) !== JSON.stringify(saved.value?.catalog))
 const draftInvalid = computed(() => props.previewOnly && (!props.policyDraft || Boolean(validateProcurementPolicy(props.policyDraft)) || !Number.isSafeInteger(props.productGroupId) || props.productGroupId! < 1 || props.profitDraft !== undefined && !validProcurementProfitDraft(props.profitDraft)))
-const validProbe = computed(() => !props.disabled && !draftInvalid.value && (!probe.value.candidate || productID.value !== undefined) && !Number.isNaN(productID.value) && Number.isSafeInteger(probe.value.account) && probe.value.account > 0 && probe.value.publicModel.trim() !== '' && probe.value.model.trim() !== '' && probe.value.tier !== '' && probe.value.effort !== '')
+const validProbe = computed(() => !props.disabled && !draftInvalid.value && (!probe.value.candidate && saleUserID.value === undefined || productID.value !== undefined) && !Number.isNaN(saleUserID.value) && !Number.isNaN(productID.value) && Number.isSafeInteger(probe.value.account) && probe.value.account > 0 && probe.value.publicModel.trim() !== '' && probe.value.model.trim() !== '' && probe.value.tier !== '' && probe.value.effort !== '')
 watch([rows, probe], () => { generation++; result.value = null; success.value = false }, { deep: true, flush: 'sync' })
 watch(() => [props.productGroupId, props.policyDraft, props.profitDraft, props.disabled], () => {
   if (!props.previewOnly) return
@@ -257,13 +259,13 @@ async function preview() {
     service_tier: probe.value.tier, reasoning_effort: probe.value.effort, capability: 'text', ...options
   } }
   const id = generation
-  const product = productID.value, evaluateCandidate = probe.value.candidate
+  const product = productID.value, saleUser = saleUserID.value, evaluateCandidate = probe.value.candidate
   const draft = props.previewOnly && props.policyDraft ? cloneProcurementPolicy(props.policyDraft) : undefined
   const profit = draft && props.profitDraft ? { ...props.profitDraft } : undefined
   busy.value = true; error.value = ''; result.value = null; clearClock()
   const started = performance.now()
   try {
-    const next = await previewProcurementScopes({ requests: [request], ...(product === undefined ? {} : { product_group_id: product }), ...(evaluateCandidate ? { evaluate_candidate: true } : {}), ...(draft ? { policy_draft: draft } : {}), ...(profit ? { profit_draft: profit } : {}) }, controller.signal)
+    const next = await previewProcurementScopes({ requests: [request], ...(product === undefined ? {} : { product_group_id: product }), ...(saleUser === undefined ? {} : { sale_user_id: saleUser }), ...(evaluateCandidate ? { evaluate_candidate: true } : {}), ...(draft ? { policy_draft: draft } : {}), ...(profit ? { profit_draft: profit } : {}) }, controller.signal)
     if (!validProcurementSnapshot(next) || next.catalog.revision !== saved.value.catalog.revision || !Number.isFinite(Date.parse(next.observed_at)) || !Array.isArray(next.results) || next.results.length !== 1 ||
       next.results[0]?.account_id !== request.account_id || next.results[0]?.public_model !== request.public_model || !next.results[0]?.scope ||
       !Object.entries(request.scope).every(([key, value]) => next.results[0]!.scope[key as keyof ProcurementRequestScope['scope']] === value) || next.results[0]?.qualification !== 'not_evaluated') throw new Error('unknown preview response')
@@ -278,12 +280,13 @@ async function preview() {
         projection.answer_quality?.required !== (prepared.quality === 'current_answer') || projection.availability?.required !== (prepared.availability === 'current_state') || ![4, 5].includes(projection.evaluated_gates?.version ?? 0)) throw new Error('inconsistent policy simulation')
     } else if (next.policy_draft !== undefined) throw new Error('unexpected policy simulation')
     if (projection?.component_price !== undefined && !validProcurementComponentPrice(projection.component_price, next.observed_at)) throw new Error('unknown component price')
+    if (projection?.component_price && !projection.component_price.basis.startsWith(saleUser === undefined ? 'group_default_' : 'user_group_')) throw new Error('wrong component sale basis')
     const quality = next.results[0]!.quality_evidence
     const availability = next.results[0]!.availability_evidence
     if (projection?.account_controls !== undefined && !validAccountControls(projection.account_controls, next.observed_at)) throw new Error('unknown account controls')
     if (quality !== undefined && !validQualityEvidence(quality, next.observed_at)) throw new Error('unknown quality evidence')
     if (availability !== undefined && !validAvailabilityEvidence(availability, next.observed_at)) throw new Error('unknown availability evidence')
-    if (product === undefined ? projection !== undefined : !projection || projection.version !== (evaluateCandidate ? 2 : 1) || !validCandidate(projection, evaluateCandidate) || projection.group_id !== product || projection.price_basis !== 'group_default' ||
+    if (product === undefined ? projection !== undefined : !projection || projection.version !== (evaluateCandidate ? 2 : 1) || !validCandidate(projection, evaluateCandidate) || projection.group_id !== product || projection.price_basis !== (saleUser === undefined ? 'group_default' : 'user_group') || projection.sale_user_id !== saleUser ||
       projection.catalog_revision !== undefined && (projection.catalog_revision !== next.catalog.revision || !Number.isSafeInteger(projection.catalog_revision)) ||
       !Number.isSafeInteger(projection.policy_revision) || projection.policy_revision < 0 || !Number.isFinite(projection.default_d) || projection.default_d < 0 || !Number.isFinite(projection.threshold) || projection.threshold < 0 ||
       !['constraints_passed', 'blocked', 'disabled', 'product_inactive', 'not_associated', 'not_evaluated'].includes(projection.state) ||

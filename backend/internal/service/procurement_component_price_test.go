@@ -610,3 +610,29 @@ func TestProcurementComponentNativeModelPeakDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestProcurementComponentPriceLabelsUserSaleAndUnknownScope(t *testing.T) {
+	for _, ceiling := range []bool{false, true} {
+		for _, invalid := range []bool{false, true} {
+			s, in := procurementComponentPriceFixture(t)
+			id := int64(55)
+			in.ProductPreview.SaleUserID = &id
+			in.ProductPreview.PriceBasis = "user_group"
+			if ceiling {
+				snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+				snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)["price_reference"] = json.RawMessage(priceCeilingFixture)
+				in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			}
+			if invalid {
+				in.Request.Scope.Protocol = "unknown"
+			}
+			out := s.ProcurementComponentPrice(t.Context(), in)
+			require.True(t, strings.HasPrefix(out.Basis, "user_group_"))
+			if invalid {
+				require.Equal(t, "unknown", out.State)
+			} else {
+				require.Equal(t, "pass", out.State)
+			}
+		}
+	}
+}

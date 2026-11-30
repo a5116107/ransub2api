@@ -73,12 +73,12 @@ export interface ProcurementClassification extends ProcurementRequestScope {
     evaluated_gates?: { version: number; state: string; reason: string; passed_gates: number; required_gates: number; evaluated_at: string; valid_until: string | null; gates?: ProcurementEvaluatedGate[] }
     answer_quality?: { version: number; required: boolean; state: string }
     availability?: { version: number; required: boolean; state: string }
-    version: number; group_id: number; policy_revision: number; price_basis: string; default_d: number; threshold: number
+    version: number; group_id: number; policy_revision: number; price_basis: string; sale_user_id?: number; default_d: number; threshold: number
     state: string; price_class: string; reason?: string; catalog_revision?: number
   }
 }
 export interface ProcurementComponentPrice {
-  version: 1 | 2; state: 'pass' | 'fail' | 'unknown'; reason: string; currency: 'USD'; unit: 'per_1m_tokens'; basis: 'group_default_base_context' | 'group_default_text_charge_envelope'
+  version: 1 | 2; state: 'pass' | 'fail' | 'unknown'; reason: string; currency: 'USD'; unit: 'per_1m_tokens'; basis: 'group_default_base_context' | 'group_default_text_charge_envelope' | 'user_group_base_context' | 'user_group_text_charge_envelope'
   billing_model: string; evaluated_at: string; valid_until: string | null
   coverage?: { context_bands: number; cache_modes: Array<'aggregate' | '5m' | '1h' | '30m' | '12h'> }
   components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; state: 'pass' | 'fail' | 'unknown'; purchase: string | null; sale: string | null; limit: string | null; witness?: { context_tokens: number; cache_mode: 'none' | 'aggregate' | '5m' | '1h' | '30m' | '12h' } }>
@@ -108,7 +108,7 @@ export interface QualityScopeEvidence {
   rule_count: number; confirmed_rules: number; samples: number; valid_samples: number; other_scope_rules: number
   rules: QualityScopeRuleEvidence[]
 }
-export interface ProcurementPreviewCommand { requests: ProcurementRequestScope[]; product_group_id?: number; evaluate_candidate?: boolean; policy_draft?: GroupProcurementPolicy; profit_draft?: ProcurementProfitDraft; source_mapping?: ProcurementSourceObservationSelection }
+export interface ProcurementPreviewCommand { requests: ProcurementRequestScope[]; product_group_id?: number; sale_user_id?: number; evaluate_candidate?: boolean; policy_draft?: GroupProcurementPolicy; profit_draft?: ProcurementProfitDraft; source_mapping?: ProcurementSourceObservationSelection }
 export interface ProcurementProfitDraft {
   version: number; platform: string; rate_multiplier: number; profit_control_enabled: boolean; profit_min_margin: number; profit_safety_buffer: number
 }

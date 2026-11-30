@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -82,6 +83,14 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 	readStarted := time.Now()
 	if len(pricing) > 1 || len(pricing) == 1 && pricing[0] == nil || command == nil || len(command.Requests) < 1 || len(command.Requests) > 100 || command.ProductGroupID != nil && (*command.ProductGroupID < 1 || *command.ProductGroupID > domain.MaxProcurementPolicyRevision) || command.PolicyDraft != nil && !command.EvaluateCandidate || command.ProfitDraft != nil && command.PolicyDraft == nil {
 		return nil, service.ErrProcurementCatalogInvalid
+	}
+	if command.SaleUserID != nil {
+		if *command.SaleUserID < 1 || *command.SaleUserID > domain.MaxProcurementPolicyRevision || command.ProductGroupID == nil || len(pricing) != 1 {
+			return nil, service.ErrProcurementCatalogInvalid
+		}
+		if err := procurementManagementAccess(ctx, *command.ProductGroupID); err != nil {
+			return nil, err
+		}
 	}
 	if command.ProductGroupID != nil && !command.EvaluateCandidate && procurementManagementAccess(ctx, *command.ProductGroupID) != nil {
 		pricing = nil // Preserve scoped observers' original preview without procurement prices.
@@ -163,6 +172,28 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 			}
 		}
 		product.ProcurementSources, _ = loadProcurementSources(ctx, tx, product)
+		if command.SaleUserID != nil {
+			var active bool
+			if err := tx.QueryRowContext(ctx, `SELECT status='active' FROM users WHERE id=$1 AND deleted_at IS NULL`, *command.SaleUserID).Scan(&active); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil, service.ErrProcurementCatalogInvalid
+				}
+				return nil, err
+			}
+			if !active {
+				return nil, service.ErrProcurementCatalogInvalid
+			}
+			rate, err := (&userGroupRateRepository{sql: tx}).GetByUserAndGroup(ctx, *command.SaleUserID, product.ID)
+			if err != nil {
+				return nil, err
+			}
+			if rate != nil {
+				if math.IsNaN(*rate) || math.IsInf(*rate, 0) || *rate < 0 {
+					return nil, service.ErrProcurementCatalogInvalid
+				}
+				product.RateMultiplier = *rate // This group exists only in the read-only SQL snapshot.
+			}
+		}
 	}
 	var priceChannel *service.Channel
 	modelBilling := service.DefaultModelBillingConfig()
@@ -289,6 +320,9 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 			}
 		}
 		if result.Product != nil {
+			if command.SaleUserID != nil {
+				result.Product.PriceBasis, result.Product.SaleUserID = "user_group", command.SaleUserID
+			}
 			if len(pricing) == 1 {
 				result.Product.ComponentPrice = pricing[0](ctx, service.ProcurementComponentPriceInput{
 					Account: byID[request.AccountID], Request: request, Product: product, Channel: priceChannel, ModelBilling: modelBilling,

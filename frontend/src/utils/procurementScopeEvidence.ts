@@ -6,7 +6,7 @@ export function validProcurementComponentPrice(value: unknown, observedAt: strin
   const keys = (v: Record<string, unknown>, expected: string) => Object.keys(v).sort().join(',') === expected
   if (!object(value) || ![1, 2].includes(Number(value.version)) || typeof value.version !== 'number' ||
     !keys(value, value.version === 2 && value.coverage !== undefined ? 'basis,billing_model,components,coverage,currency,evaluated_at,reason,state,unit,valid_until,version' : 'basis,billing_model,components,currency,evaluated_at,reason,state,unit,valid_until,version') ||
-    value.currency !== 'USD' || value.unit !== 'per_1m_tokens' || value.basis !== (value.version === 1 ? 'group_default_base_context' : 'group_default_text_charge_envelope') ||
+    value.currency !== 'USD' || value.unit !== 'per_1m_tokens' || !(value.version === 1 ? ['group_default_base_context', 'user_group_base_context'] : ['group_default_text_charge_envelope', 'user_group_text_charge_envelope']).includes(String(value.basis)) ||
     !['pass', 'fail', 'unknown'].includes(String(value.state)) || typeof value.reason !== 'string' ||
     !Object.prototype.hasOwnProperty.call(qualityMessages.procurement.componentPrice.reasons, value.reason) ||
     value.evaluated_at !== observedAt || !Number.isFinite(Date.parse(observedAt)) || typeof value.billing_model !== 'string' || value.billing_model.length > 200 ||

@@ -633,3 +633,18 @@ func TestProcurementCandidateUsesApprovedInventoryWithoutGrantingSend(t *testing
 		})
 	}
 }
+
+func TestProcurementUserSalePreviewCommand(t *testing.T) {
+	raw := `{"requests":[{"account_id":7,"public_model":"fixture","scope":{"version":2,"protocol":"responses_http","model":"fixture","stream":false,"service_tier":"unspecified","reasoning_effort":"unspecified","capability":"text"}}],"product_group_id":42,"sale_user_id":55}`
+	command, err := ParseProcurementPreviewCommand([]byte(raw))
+	require.NoError(t, err)
+	require.Equal(t, int64(55), *command.SaleUserID)
+	for _, invalid := range []string{"0", "-1", "null", `"55"`, "1.2", "9007199254740992"} {
+		_, err = ParseProcurementPreviewCommand([]byte(strings.Replace(raw, `"sale_user_id":55`, `"sale_user_id":`+invalid, 1)))
+		require.ErrorIs(t, err, ErrProcurementCatalogInvalid)
+	}
+	for _, invalid := range []string{strings.Replace(raw, `,"product_group_id":42`, "", 1), strings.Replace(raw, `"sale_user_id":55`, `"sale_user_id":55,"sale_user_id":55`, 1), strings.Replace(raw, `"sale_user_id":55`, `"Sale_User_ID":55`, 1)} {
+		_, err = ParseProcurementPreviewCommand([]byte(invalid))
+		require.ErrorIs(t, err, ErrProcurementCatalogInvalid)
+	}
+}

@@ -64,10 +64,17 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	out := &ProcurementComponentPricePreview{Version: 1, State: "unknown", Reason: "price_unavailable", Currency: "USD",
 		Unit: "per_1m_tokens", Basis: "group_default_base_context", EvaluatedAt: in.EvaluatedAt, Components: []ProcurementComponentPrice{}}
 	unknown := func(reason string) *ProcurementComponentPricePreview { out.Reason = reason; return out }
+	if in.ProductPreview != nil && in.ProductPreview.SaleUserID != nil {
+		out.Basis = "user_group_base_context"
+	}
 	if in.EvaluatedAt.IsZero() || in.ReadStarted.IsZero() || in.Product == nil || in.Account == nil || in.ProductPreview == nil ||
 		in.Account.ID != in.Request.AccountID || in.ProductPreview.GroupID != in.Product.ID || in.ProductPreview.Version < 1 ||
 		in.Product.Status != StatusActive || in.Product.Platform != in.Account.Platform || in.Product.Platform == PlatformComposite ||
 		in.ProductPreview.State != "constraints_passed" || !billingApplicabilityScopeShapeKnown(in.Request.Scope) || ctx.Err() != nil {
+		return unknown("scope_unconfirmed")
+	}
+	if in.ProductPreview.SaleUserID != nil && (*in.ProductPreview.SaleUserID <= 0 || in.ProductPreview.PriceBasis != "user_group") ||
+		in.ProductPreview.SaleUserID == nil && in.ProductPreview.PriceBasis == "user_group" {
 		return unknown("scope_unconfirmed")
 	}
 	if validateModelBillingConfig(in.ModelBilling) != nil {
@@ -95,7 +102,7 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 		return unknown("supplier_reference_invalid")
 	}
 	if reference.Version == 2 {
-		out.Version, out.Basis = 2, "group_default_text_charge_envelope"
+		out.Version, out.Basis = 2, strings.TrimSuffix(out.Basis, "base_context")+"text_charge_envelope"
 	}
 	until := in.EvaluatedAt.Add(ProcurementPreviewTTL)
 	for _, deadline := range []*time.Time{in.ProductPreview.PriceValidUntil, &declaration.ExpiresAt} {

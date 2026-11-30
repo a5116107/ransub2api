@@ -416,7 +416,9 @@ export default {
     }
   },
   "procurement": {
+    saleUser: 'Customer ID to check (optional)', saleUserHint: 'Leave blank for product defaults. Enter an ID to use that customer’s rate for this product. Read only; prices stay unchanged.', productUserSale: 'Customer sale multiplier D (including current peak)', productUserBasis: 'Checked current pricing for customer #{user} in this product, including their rate override. This is not qualification for all their keys, model identity, cache or dispatch.',
     componentPrice: {
+      userScope: 'USD per million tokens at the selected customer’s current rate for this product, for base text only. Context and cache-lifetime coverage remain separate. Read-only preview; no dispatch authorization.', userEnvelopeScope: 'USD per million tokens at the selected customer’s current rate for this product. Text charge ceilings are checked against minimum sale-price protection lines across context and cache bands. Model identity and full dispatch qualification remain separate.',
       envelopeScope: 'USD per million tokens. Supplier-declared text charge ceilings are compared with the lowest confirmed default sale prices across current context and cache-lifetime bands, after margin and buffer. This is not a user-specific quote, cash margin, model verification or automatic admission.',
       coverage: 'Checked {count} context price bands, including zero-context output and native cache-lifetime buckets.', minimumSale: 'Lowest confirmed sale:', witness: 'Lowest-price check: {context} input-side tokens',
       cacheModes: { none: 'Text component', aggregate: 'Aggregate cache write', '5m': '5-minute cache write', '1h': '1-hour cache write', '30m': '30-minute cache write', '12h': '12-hour cache write' },
@@ -498,12 +500,12 @@ export default {
   "previewFailed": "Classification failed or the catalog changed. Previous results are hidden; reload the catalog.",
   "preview": "Preview an exact account and model scope",
   "product": "Downstream product group ID (optional)",
-  "productHint": "Leave blank for inventory only. A product checks its original membership, approved sources, range and default-price profit gate in the same snapshot; no configuration is changed.",
+  "productHint": "Leave blank for inventory only. A product checks its original membership, approved sources, range and selected-price profit gate in the same snapshot; no configuration is changed.",
   "productResult": "Product #{id} · procurement policy revision {revision}",
   "productSale": "Default sale rate D (including current peak)",
   "bucketRejected": "The current procurement rate is outside this product’s allowed buckets.",
   "catalogUnavailable": "The catalog is unavailable or a selected code was removed. Admission pauses; restrictions are not relaxed.",
-  "productThreshold": "Procurement ceiling at the default sale price",
+  "productThreshold": "Procurement ceiling at the selected sale price",
   "productDefaultBasis": "Group default price only: user price overrides, live health, quality, cache, concurrency and session ownership are not evaluated. This is not scheduling eligibility.",
   "productStates": {
     "unknown": "Price validity unconfirmed",

@@ -416,7 +416,9 @@ export default {
     }
   },
   "procurement": {
+    saleUser: '核对用户 ID（可选）', saleUserHint: '留空按产品默认价；填入后使用该用户在此产品的专属倍率。只读，不修改售价。', productUserSale: '该用户销售倍率 D（含当前高峰）', productUserBasis: '本次按用户 #{user} 在此产品的当前售价核对。覆盖倍率已计入；不代表其所有 Key、模型身份、缓存或完整调度资格。',
     componentPrice: {
+      userScope: '美元／百万 Token，按所选用户在本产品的当前倍率核对基础文本价格；长上下文与缓存时长仍需核实。只读预演，不放行调度。', userEnvelopeScope: '美元／百万 Token。用所选用户在此产品的当前倍率，比较全部文本费用上限与上下文、缓存各档最低售价保护线；不代表模型验真或完整调度资格。',
       envelopeScope: '美元／百万 Token。用供应商声明的全部文本费用上限，对比此产品默认售价在当前上下文和缓存时长各档的最低已核值；保护线已扣除利润和缓冲。不是用户专属价、现金利润、模型验真或自动入池许可。',
       coverage: '已检查 {count} 个上下文价格段，含零上下文输出和原生缓存时长档。', minimumSale: '最低已核售价：', witness: '最低价校验点：{context} 输入侧 Token',
       cacheModes: { none: '文本分项', aggregate: '聚合缓存写入', '5m': '5 分钟缓存写入', '1h': '1 小时缓存写入', '30m': '30 分钟缓存写入', '12h': '12 小时缓存写入' },
@@ -498,12 +500,12 @@ export default {
   "previewFailed": "归类预演失败或目录已变更；旧结果已隐藏。请重新读取目录。",
   "preview": "按账号与精确模型范围预演",
   "product": "下游产品分组 ID（选填）",
-  "productHint": "留空仅归类库存；填写后同一快照核对该产品的原关联、批准来源、区间、默认售价利润门及明确要求的答题质量门，不修改配置。",
+  "productHint": "留空仅归类库存；填写后同一快照核对该产品的原关联、批准来源、区间、所选售价的利润门及明确要求的答题质量门，不修改配置。",
   "productResult": "产品 #{id} · 采购策略修订 {revision}",
   "productSale": "默认销售倍率 D（含当前高峰）",
   "bucketRejected": "当前采购倍率不在本产品允许的采购桶内。",
   "catalogUnavailable": "采购目录不可用或已选桶被移除；暂不接纳，未自动放开限制。",
-  "productThreshold": "默认售价的采购上限",
+  "productThreshold": "所选售价的采购上限",
   "productDefaultBasis": "仅按分组默认售价计算，价格门不包含用户售价覆盖、实时健康、缓存、并发和会话归属；答题质量门独立展示；不是实际调度资格。",
   "productStates": {
     "unknown": "价格期限待确认",

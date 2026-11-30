@@ -255,6 +255,33 @@ describe('catalog editing and scope classification in the original operations pa
     expect(w.findAll('[data-testid="product-component-row"]')).toHaveLength(0)
     expect(saveProcurementCatalog).not.toHaveBeenCalled()
   })
+  it.each(['matching', 'ignored', 'wrong-user', 'wrong-basis', 'component-basis'])('binds customer pricing to the requested customer (%s)', async mode => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
+    const w = await open(); await setupProbe(w); await w.get('[data-testid="procurement-product"]').setValue('42'); await w.get('[data-testid="procurement-sale-user"]').setValue('55')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const out = withGateDetails(productPreview(requests, 'not_required')), product = out.results[0]!.product_procurement!
+      product.component_price = componentPriceFixture('pass')
+      if (mode !== 'ignored') { product.price_basis = 'user_group'; product.sale_user_id = mode === 'wrong-user' ? 56 : 55; product.component_price.basis = 'user_group_base_context' }
+      if (mode === 'wrong-basis') product.price_basis = 'group_default'
+      if (mode === 'component-basis') product.component_price.basis = 'group_default_base_context'
+      return withComponentGate(out)
+    })
+    await submitPreview(w); await flushPromises()
+    expect(vi.mocked(previewProcurementScopes).mock.calls[0]![0]).toMatchObject({ product_group_id: 42, sale_user_id: 55 })
+    if (mode === 'matching') {
+      expect(w.get('[data-testid="catalog-preview-result"]').text()).toContain(prefix + 'productUserBasis')
+      expect(w.text()).toContain(prefix + 'productUserSale')
+      expect(w.text()).toContain(prefix + 'componentPrice.userScope')
+      await w.get('[data-testid="procurement-sale-user"]').setValue('56')
+      expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(false)
+    } else { expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(false); expect(w.get('[data-testid="procurement-error"]').text()).toContain(prefix + 'previewFailed') }
+    expect(saveProcurementCatalog).not.toHaveBeenCalled()
+  })
+  it.each(['0', '-1', '1.2', '9007199254740992', 'not-id'])('rejects malformed customer IDs before querying (%s)', async id => {
+    const w = await open(); await setupProbe(w); await w.get('[data-testid="procurement-product"]').setValue('42'); await w.get('[data-testid="procurement-sale-user"]').setValue(id)
+    expect(w.get('[data-testid="catalog-preview"]').attributes('disabled')).toBeDefined()
+    expect(previewProcurementScopes).not.toHaveBeenCalled()
+  })
   it.each(['matched', 'precise', 'missing', 'sale-missing', 'orphan-limit', 'zero', 'state', 'limit', 'decimal', 'private', 'order', 'deadline', 'scope', 'reason'])('validates exact component amounts and their derived conclusion (%s)', mode => {
     const result = componentPriceFixture('pass')
     if (mode === 'precise') { result.components[0]!.purchase = '0.8000000000000000000001'; result.components[0]!.state = 'fail'; result.state = 'fail'; result.reason = 'component_exceeds_limit' }

@@ -47,6 +47,7 @@ type ProcurementPreviewCommand struct {
 	Requests          []ProfitPreviewRequestScope            `json:"requests"`
 	EvaluateCandidate bool                                   `json:"evaluate_candidate,omitempty"`
 	ProductGroupID    *int64                                 `json:"product_group_id,omitempty"`
+	SaleUserID        *int64                                 `json:"sale_user_id,omitempty"`
 	PolicyDraft       *domain.ProcurementPolicy              `json:"policy_draft,omitempty"`
 	ProfitDraft       *ProcurementProfitDraft                `json:"profit_draft,omitempty"`
 	SourceMapping     *ProcurementSourceObservationSelection `json:"source_mapping,omitempty"`
@@ -85,8 +86,8 @@ type ProcurementPolicyDraftPreview struct {
 	Policy               *domain.ProcurementPolicy `json:"policy"`
 }
 
-// This is a read-only projection at the group's default sale price, never a
-// user-specific price quote or a scheduling/quality/cache qualification.
+// Read-only product constraints, at the default price unless an administrator
+// explicitly selects a customer. Never scheduling/quality/cache qualification.
 type ProcurementCandidatePreview struct {
 	InProduct   bool   `json:"in_product"`
 	SourceState string `json:"source_state"`
@@ -105,6 +106,7 @@ type ProcurementProductPreview struct {
 	PolicyRevision  int64                              `json:"policy_revision"`
 	CatalogRevision *int64                             `json:"catalog_revision,omitempty"`
 	PriceBasis      string                             `json:"price_basis"`
+	SaleUserID      *int64                             `json:"sale_user_id,omitempty"`
 	DefaultD        float64                            `json:"default_d"`
 	Threshold       float64                            `json:"threshold"`
 	State           string                             `json:"state"`
@@ -417,7 +419,7 @@ func ParseProcurementCatalogCommand(raw []byte) (*domain.ProcurementCatalog, err
 func ParseProcurementPreviewCommand(raw []byte) (*ProcurementPreviewCommand, error) {
 	value := gjson.ParseBytes(raw)
 	fields, valid := procurementUniqueObject(value)
-	if len(raw) > 65536 || !gjson.ValidBytes(raw) || !valid || (len(fields) < 1 || len(fields) > 6) || !value.Get("requests").IsArray() {
+	if len(raw) > 65536 || !gjson.ValidBytes(raw) || !valid || (len(fields) < 1 || len(fields) > 7) || !value.Get("requests").IsArray() {
 		return nil, ErrProcurementCatalogInvalid
 	}
 	command := &ProcurementPreviewCommand{}
@@ -429,6 +431,14 @@ func ParseProcurementPreviewCommand(raw []byte) (*ProcurementPreviewCommand, err
 		command.ProductGroupID = &id
 	}
 	known := 1
+	if field, present := fields["sale_user_id"]; present {
+		var id int64
+		if json.Unmarshal([]byte(field.Raw), &id) != nil || id < 1 || id > domain.MaxProcurementPolicyRevision || command.ProductGroupID == nil {
+			return nil, ErrProcurementCatalogInvalid
+		}
+		command.SaleUserID = &id
+		known++
+	}
 	if field, present := fields["source_mapping"]; present {
 		if !procurementCatalogObject(field, "id", "revision", "group_revision", "site_revision") ||
 			json.Unmarshal([]byte(field.Raw), &command.SourceMapping) != nil || !command.SourceMapping.Valid() {

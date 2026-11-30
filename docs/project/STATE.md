@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-D7.4-B2.7 done | feat/automated-upstream-supply base=e77200fcf.
-Red6+5 -> race svc8.195s/handler9.511s; Linux .568/.228s; PG128.140s; vet/lint0.
-Next: B2 user component quote/final-send, then C2; design12.1.31.
+D7.4-B2.8 done | feat/automated-upstream-supply base=6510be225.
+Win17.528s/Linux13.674s/PG13.596s/UI415/Edge216; type-eslint/vet-lint0.
+Next: B2 component final-send integration, then C2; design12.1.30-32.
 28/20/8; local only, no CI/push/PR/deploy; production unchanged.
 <!-- resume:end -->
 
@@ -59,7 +59,7 @@ Next: B2 user component quote/final-send, then C2; design12.1.31.
 | D7.4-B2.3 | done | 实际档位/区间/派生价源红→绿；Win/Linux、PG只读/恢复及中英UI已验，计费/准入不变 |
 | D7.4-B2.4 | done | 全文本费用上限/精确对照；双模板解析/保存/CAS、PG/中英UI已验，不授予准入 |
 | D7.4-B2.5/B2.6 | done | Free Fast及全文本售价下界已验，详DECISIONS |
-| D7.4-B2.7 | done | 请求倍率/异步结算同源，双网关/WS/PG唯一扣费已验；完整发送门待接 |
+| D7.4-B2.7/B2.8 | done | 请求倍率/用户分项预演同源、双平台/PG/UI已验；完整发送门待接 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
@@ -83,7 +83,7 @@ Next: B2 user component quote/final-send, then C2; design12.1.31.
 
 ## 下一项工作
 
-B2用户分项报价/终检→C2资格及成员；真实组/缓存域/混版/长流开放。
+B2分项发送终检→C2资格及成员；真实组/缓存域/混版/长流开放。
 
 ## 外部等待与清理
 

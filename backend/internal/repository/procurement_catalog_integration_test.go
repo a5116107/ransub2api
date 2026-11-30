@@ -216,6 +216,83 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
 		require.Equal(t, beforeRead, after)
 	})
+	t.Run("customer sale override uses the same read-only SQL snapshot", func(t *testing.T) {
+		var productBefore, productAfter, accountBefore, accountAfter string
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||rate_multiplier::text||model_pricing::text FROM groups WHERE id=$1`, group).Scan(&productBefore))
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&accountBefore))
+		var user int64
+		require.NoError(t, db.QueryRow(`INSERT INTO users(email,password_hash,status) VALUES('component-customer@example.com','fixture-hash','active') RETURNING id`).Scan(&user))
+		command.SaleUserID = &user
+		defer func() { command.SaleUserID = nil }()
+		var otherProduct int64
+		require.NoError(t, db.QueryRow(`INSERT INTO groups(name,platform,rate_multiplier) VALUES('different user price','openai',0.9) RETURNING id`).Scan(&otherProduct))
+		_, otherErr := db.Exec(`INSERT INTO user_group_rate_multipliers(user_id,group_id,rate_multiplier) VALUES($1,$2,0.01)`, user, otherProduct)
+		require.NoError(t, otherErr)
+		check(read(), "1", "pass") // no override uses this product's default
+		_, err := db.Exec(`INSERT INTO user_group_rate_multipliers(user_id,group_id,rate_multiplier) VALUES($1,$2,0.35)`, user, group)
+		require.NoError(t, err)
+		check(read(), "0.7", "pass")
+		command.EvaluateCandidate = true
+		command.PolicyDraft = &domain.ProcurementPolicy{Version: 1, Revision: 0}
+		command.ProfitDraft = &service.ProcurementProfitDraft{Version: 1, Platform: "openai", RateMultiplier: 0.9, ProfitControlEnabled: true, ProfitMinMargin: 0.1, ProfitSafetyBuffer: 0.1}
+		draftResponse := read()
+		require.Equal(t, 200, draftResponse.Code)
+		require.Contains(t, draftResponse.Body.String(), `"default_d":0.35`)
+		require.Contains(t, draftResponse.Body.String(), `"price_basis":"user_group"`)
+		command.EvaluateCandidate = false
+		command.PolicyDraft = nil
+		command.ProfitDraft = nil
+		w := read()
+		require.Contains(t, w.Body.String(), `"price_basis":"user_group"`)
+		require.Contains(t, w.Body.String(), `"basis":"user_group_text_charge_envelope"`)
+		for _, secret := range []string{"component-customer@example.com", "fixture-hash"} {
+			require.NotContains(t, w.Body.String(), secret)
+		}
+		var beforeRate, afterRate string
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||rate_multiplier::text FROM user_group_rate_multipliers WHERE user_id=$1 AND group_id=$2`, user, group).Scan(&beforeRate))
+		check(read(), "0.7", "pass")
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||rate_multiplier::text FROM user_group_rate_multipliers WHERE user_id=$1 AND group_id=$2`, user, group).Scan(&afterRate))
+		require.Equal(t, beforeRate, afterRate)
+		_, err = repo.(service.ProcurementCatalogRepository).PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{group}), &command, svc.ProcurementComponentPrice)
+		require.ErrorIs(t, err, service.ErrObserverScope)
+		preview, err := repo.(service.ProcurementCatalogRepository).PreviewProcurementClassification(ctx, &command, func(ctx context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+			_, writeErr := db.Exec(`UPDATE user_group_rate_multipliers SET rate_multiplier=0.1 WHERE user_id=$1 AND group_id=$2`, user, group)
+			require.NoError(t, writeErr)
+			return svc.ProcurementComponentPrice(ctx, in)
+		})
+		require.NoError(t, err)
+		require.Equal(t, "0.7", *preview.Results[0].Product.ComponentPrice.Components[0].Sale)
+		w = read()
+		require.Equal(t, 200, w.Code)
+		require.Contains(t, w.Body.String(), `"default_d":0.1`)
+		require.Contains(t, w.Body.String(), `"price_class":"rejected_threshold"`)
+		_, err = db.Exec(`UPDATE user_group_rate_multipliers SET rate_multiplier=0 WHERE user_id=$1 AND group_id=$2`, user, group)
+		require.NoError(t, err)
+		w = read()
+		require.Equal(t, 200, w.Code)
+		require.Contains(t, w.Body.String(), `"default_d":0`)
+		require.Contains(t, w.Body.String(), `"threshold":0`)
+		_, err = db.Exec(`UPDATE user_group_rate_multipliers SET rate_multiplier=0.35 WHERE user_id=$1 AND group_id=$2`, user, group)
+		require.NoError(t, err)
+		_, err = db.Exec(`ALTER TABLE user_group_rate_multipliers RENAME TO hidden_component_user_rates`)
+		require.NoError(t, err)
+		require.Equal(t, 503, read().Code)
+		_, err = db.Exec(`ALTER TABLE hidden_component_user_rates RENAME TO user_group_rate_multipliers`)
+		require.NoError(t, err)
+		check(read(), "0.7", "pass")
+		_, err = db.Exec(`UPDATE users SET status='disabled' WHERE id=$1`, user)
+		require.NoError(t, err)
+		require.Equal(t, 400, read().Code)
+		_, err = db.Exec(`UPDATE users SET status='active' WHERE id=$1`, user)
+		require.NoError(t, err)
+		check(read(), "0.7", "pass")
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||rate_multiplier::text||model_pricing::text FROM groups WHERE id=$1`, group).Scan(&productAfter))
+		require.Equal(t, productBefore, productAfter)
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&accountAfter))
+		require.Equal(t, accountBefore, accountAfter)
+
+	})
+
 }
 
 func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
