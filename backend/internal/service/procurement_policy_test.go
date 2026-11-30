@@ -6,18 +6,165 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
+	for _, mode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
+		for _, direction := range []string{"lower", "higher", "disabled", "missing", "canceled"} {
+			t.Run(mode+"/"+direction, func(t *testing.T) {
+				var writes atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					terminal := `{"type":"response.completed","response":{"id":"resp_price","status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}`
+					if mode == OpenAIWSIngressModeHTTPBridge {
+						writes.Add(1)
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = fmt.Fprint(w, "data: "+terminal+"\n\ndata: [DONE]\n\n")
+						return
+					}
+					conn, err := coderws.Accept(w, r, nil)
+					if err != nil {
+						return
+					}
+					defer func() { _ = conn.CloseNow() }()
+					for {
+						if _, _, err := conn.Read(r.Context()); err != nil {
+							return
+						}
+						writes.Add(1)
+						if err := conn.Write(r.Context(), coderws.MessageText, []byte(terminal)); err != nil {
+							return
+						}
+					}
+				}))
+				defer upstream.Close()
+				group := profitControlTestGroup(7, 0, 0)
+				group.RateMultiplier = .9
+				if direction != "lower" {
+					group.RateMultiplier = .3
+				}
+				account := gatewayProfitTestAccount(914, PlatformOpenAI, .2, group.ID)
+				account.Credentials = map[string]any{"api_key": "sk-test", "base_url": upstream.URL}
+				account.Extra = map[string]any{"openai_passthrough": true, "openai_responses_supported": true, "openai_apikey_responses_websockets_v2_mode": mode}
+				repo := &billingWSCandidateAccountRepo{}
+				repo.account.Store(&account)
+				svc := newOpenAIGatewayServiceWithSettings(t, nil)
+				svc.cfg = passthroughLifecycleConfig()
+				svc.cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds = 5
+				svc.cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 5
+				svc.cache, svc.toolCorrector = &stubGatewayCache{}, NewCodexToolCorrector()
+				svc.httpUpstream = availabilityWSHTTPUpstream{client: upstream.Client()}
+				svc.accountRepo, svc.requireLatestTurnAdmission = repo, true
+				defer svc.getOpenAIWSConnPool().Close()
+				ctx, _ := svc.WithOpenAIRequestPricingContext(profitControlTestCtx(group), &group.ID)
+				live, cancelLive := context.WithCancel(ctx)
+				defer cancelLive()
+				var prices sync.Map
+				prices.Store(1, ctx)
+				settled := make(chan int, 3)
+				var finalized [3]atomic.Int32
+				hooks := &OpenAIWSIngressHooks{
+					BeforeTurn: func(turn int) error {
+						if turn == 1 {
+							return nil
+						}
+						updated := *group
+						updated.RateMultiplier = .3
+						if direction != "lower" {
+							updated.RateMultiplier = .9
+						}
+						if direction == "disabled" {
+							updated.ProfitControlEnabled = false
+						}
+						fresh := context.WithValue(ctx, ctxkey.Group, &updated)
+						priced, _ := svc.WithOpenAITurnPricingContext(fresh, &group.ID)
+						if direction != "missing" {
+							prices.Store(turn, priced)
+						}
+						// The account changes AFTER this turn was admitted, simulating
+						// a concurrent rate update during the final lease/send boundary.
+						next := account
+						rate := .4
+						next.RateMultiplier = &rate
+						repo.account.Store(&next)
+						if direction == "canceled" {
+							cancelLive()
+						}
+						return nil
+					},
+					TurnPricingContext: func(turn int, live context.Context) (context.Context, error) {
+						stored, ok := prices.Load(turn)
+						if !ok {
+							return live, denyOpenAITurn("turn_pricing_unavailable")
+						}
+						price := stored.(context.Context)
+						return WithOpenAIAdmittedTurnPricing(live, price), nil
+					},
+					AfterTurn: func(turn int, _ *OpenAIForwardResult, _ error) {
+						if turn > 0 && turn < len(finalized) {
+							finalized[turn].Add(1)
+						}
+						settled <- turn
+					},
+				}
+				body := `{"type":"response.create","model":"gpt-fixture","input":"fixture","store":true}`
+				server, done := startPassthroughLifecycleServer(t, live, svc, &account, hooks)
+				defer server.Close()
+				client := dialPassthroughLifecycleClientWithPayload(t, server, body)
+				defer func() { _ = client.CloseNow() }()
+				_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
+				require.NoError(t, err)
+				select {
+				case <-settled:
+				case <-time.After(3 * time.Second):
+					t.Fatal("first turn did not settle")
+				}
+				if direction != "lower" {
+					next := account
+					rate := .4
+					next.RateMultiplier = &rate
+					repo.account.Store(&next)
+				}
+				writeCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+				err = client.Write(writeCtx, coderws.MessageText, []byte(body))
+				cancel()
+				require.NoError(t, err)
+				_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
+				if direction == "lower" || direction == "missing" || direction == "canceled" {
+					require.Error(t, err, "unpriced, canceled or unprofitable turns must not be sent")
+					require.EqualValues(t, 1, writes.Load(), "no rejected turn may write a new upstream generation")
+				} else {
+					require.NoError(t, err, "the new turn must not reuse the earlier D=.3 gate")
+					require.EqualValues(t, 2, writes.Load())
+				}
+				_ = client.CloseNow()
+				select {
+				case terminalErr := <-done:
+					if direction == "missing" {
+						require.ErrorContains(t, terminalErr, "turn_pricing_unavailable")
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("ingress did not close")
+				}
+				require.EqualValues(t, 1, finalized[1].Load(), "the completed turn must finalize exactly once")
+				require.EqualValues(t, 1, finalized[2].Load(), "the second turn must finalize even when send admission fails")
+			})
+		}
+	}
+}
 
 func TestProcurementPolicyVersionedCommands(t *testing.T) {
 	valid := json.RawMessage(`{"version":1,"revision":0,"min_rate":"0.02000000","max_rate":"0.03"}`)

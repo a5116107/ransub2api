@@ -16,6 +16,94 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProfitControlAdmittedTurnPricingKeepsLiveLifecycle(t *testing.T) {
+	type privateKey struct{}
+	type leaseKey struct{}
+	svc := &OpenAIGatewayService{}
+	group := profitControlTestGroup(720, .1, .1)
+	group.RateMultiplier = .5
+	donor, cancelDonor := context.WithCancel(context.WithValue(profitControlTestCtx(group), privateKey{}, "unrelated-source-data"))
+	donor = context.WithValue(donor, ctxkey.UserID, int64(55))
+	priced, at := svc.WithOpenAITurnPricingContext(donor, &group.ID)
+	snapshot := WithOpenAIAdmittedTurnPricing(context.Background(), priced)
+	cancelDonor()
+	require.NoError(t, snapshot.Err())
+	require.Nil(t, snapshot.Value(privateKey{}))
+	require.Nil(t, snapshot.Value(ctxkey.Group))
+	liveGroup := profitControlTestGroup(721, 0, 0)
+	live, cancel := context.WithTimeout(context.WithValue(profitControlTestCtx(liveGroup), leaseKey{}, "held-live-lease"), time.Minute)
+	defer cancel()
+	live = context.WithValue(live, procurementActualScopeKey{}, "live-wire-evidence")
+	overlaid := WithOpenAIAdmittedTurnPricing(live, snapshot)
+	deadline, ok := live.Deadline()
+	gotDeadline, gotOK := overlaid.Deadline()
+	require.Equal(t, ok, gotOK)
+	require.Equal(t, deadline, gotDeadline)
+	require.Same(t, liveGroup, overlaid.Value(ctxkey.Group))
+	require.Equal(t, "held-live-lease", overlaid.Value(leaseKey{}))
+	require.Equal(t, "live-wire-evidence", overlaid.Value(procurementActualScopeKey{}))
+	require.Equal(t, at, OpenAIPricingAtFromContext(overlaid))
+	require.Equal(t, .5, svc.ResolveUserGroupRateMultiplier(overlaid, 55, group.ID, 9))
+	accountRate := .3
+	account := Account{ID: 822, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, RateMultiplier: &accountRate}
+	vetoed, _ := OpenAIProfitControlVeto(overlaid, &account)
+	require.False(t, vetoed)
+	rate := .5
+	account.RateMultiplier = &rate
+	vetoed, reason := OpenAIProfitControlVeto(overlaid, &account)
+	require.True(t, vetoed)
+	require.Equal(t, "profit_threshold", reason)
+	cancel()
+	require.ErrorIs(t, overlaid.Err(), context.Canceled)
+	require.NoError(t, snapshot.Err())
+	// An explicitly disabled next turn must also clear the old enabled gate,
+	// and an empty source ends the preceding sale rather than borrowing it.
+	off := *group
+	off.ProfitControlEnabled = false
+	offCtx, _ := svc.WithOpenAITurnPricingContext(context.WithValue(priced, ctxkey.Group, &off), &group.ID)
+	cleared := WithOpenAIAdmittedTurnPricing(snapshot, offCtx)
+	require.False(t, gatewayProfitControlGateActive(cleared))
+	require.Equal(t, group.ID, cleared.Value(openAIProfitControlDisabledGroupCtxKey{}))
+	empty := WithOpenAIAdmittedTurnPricing(snapshot, context.Background())
+	require.False(t, gatewayProfitControlGateActive(empty))
+	require.True(t, OpenAIPricingAtFromContext(empty).IsZero())
+	require.Equal(t, requestUserGroupRate{}, requestUserGroupRateFromContext(empty))
+}
+
+func TestProfitControlWSTurnHookMissingAndLegacyContract(t *testing.T) {
+	live := context.Background()
+	for _, hooks := range []*OpenAIWSIngressHooks{nil, {}} {
+		got, err := hooks.pricingContext(9, live)
+		require.NoError(t, err)
+		require.Equal(t, live, got)
+	}
+	for _, mode := range []string{"nil", "no-pricing", "error"} {
+		hooks := &OpenAIWSIngressHooks{TurnPricingContext: func(turn int, ctx context.Context) (context.Context, error) {
+			require.Equal(t, 9, turn)
+			switch mode {
+			case "nil":
+				return nil, nil
+			case "error":
+				return ctx, denyOpenAITurn("turn_pricing_unavailable")
+			default:
+				return ctx, nil
+			}
+		}}
+		got, err := hooks.pricingContext(9, live)
+		require.Equal(t, live, got)
+		require.True(t, IsOpenAITurnAdmissionError(err))
+	}
+	type secretKey struct{}
+	donor, cancel := context.WithCancel(context.WithValue(context.Background(), secretKey{}, "source-only"))
+	priced, _ := (&OpenAIGatewayService{}).WithOpenAIRequestPricingContext(donor, nil)
+	cancel()
+	hooks := &OpenAIWSIngressHooks{TurnPricingContext: func(int, context.Context) (context.Context, error) { return priced, nil }}
+	got, err := hooks.pricingContext(1, live)
+	require.NoError(t, err)
+	require.NoError(t, got.Err(), "hook source cancellation is not the live connection's cancellation")
+	require.Nil(t, got.Value(secretKey{}))
+}
+
 func TestProfitControlFixedSaleAcrossWSTurns(t *testing.T) {
 	group := profitControlTestGroup(946, 0, 0)
 	svc := &OpenAIGatewayService{}

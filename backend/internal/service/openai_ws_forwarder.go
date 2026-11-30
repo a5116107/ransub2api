@@ -270,6 +270,9 @@ type OpenAIWSIngressHooks struct {
 	APIKeyModelMapping bool
 	TurnStarted        func(turn int, startedAt time.Time)
 	BeforeTurn         func(turn int) error
+	// TurnPricingContext overlays only the admitted turn's pricing decision on
+	// the live send context. Nil preserves the original embedding contract.
+	TurnPricingContext func(turn int, ctx context.Context) (context.Context, error)
 	BeforeRequest      func(turn int, payload []byte, originalModel string) error
 	// BeforeRequestWithClientPayload runs at the same admission boundary as
 	// BeforeRequest. clientPayload is the original client frame, before outbound
@@ -294,6 +297,22 @@ func (h *OpenAIWSIngressHooks) forcedReasoningEffort() string {
 		return ""
 	}
 	return h.ForcedReasoningEffort
+}
+
+func (h *OpenAIWSIngressHooks) pricingContext(turn int, ctx context.Context) (context.Context, error) {
+	if h == nil || h.TurnPricingContext == nil {
+		return ctx, nil
+	}
+	priced, err := h.TurnPricingContext(turn, ctx)
+	if err != nil {
+		return ctx, err
+	}
+	if priced == nil || OpenAIPricingAtFromContext(priced).IsZero() {
+		return ctx, denyOpenAITurn("turn_pricing_unavailable")
+	}
+	// Even an embedding's hook cannot replace the live lease/cancellation or
+	// attach unrelated authentication/request data through this pricing lane.
+	return WithOpenAIAdmittedTurnPricing(ctx, priced), nil
 }
 
 // beforeRequest preserves both admission callbacks when an embedding installs

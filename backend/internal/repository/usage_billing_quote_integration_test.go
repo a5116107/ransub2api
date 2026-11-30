@@ -106,7 +106,12 @@ func TestUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T) {
 	}{{admitted, at, rate}, {next, nextAt, changed}} {
 		id := uuid.NewString()
 		input := &service.OpenAIRecordUsageInput{Result: &service.OpenAIForwardResult{RequestID: id, Model: "gpt-5.1", Usage: service.OpenAIUsage{InputTokens: 1000, OutputTokens: 200}, Duration: time.Second}, APIKey: key, User: user, Account: account, PricingAt: snapshot.at, APIKeyService: keys}
-		worker := service.WithUsageUserGroupRate(context.Background(), snapshot.ctx)
+		// Physical WS sends receive only their admitted turn's pricing overlay;
+		// their detached workers must preserve the same primitive sale through
+		// this handoff, even after the original cache/SQL rate has changed.
+		send := service.WithOpenAIAdmittedTurnPricing(ctx, snapshot.ctx)
+		require.Equal(t, snapshot.at, service.OpenAIPricingAtFromContext(send))
+		worker := service.WithUsageUserGroupRate(context.Background(), send)
 		for j := 0; j < 2; j++ {
 			require.NoError(t, svc.RecordUsage(worker, input))
 		}

@@ -41,14 +41,17 @@ func TestOpenAIWSTurnPricingKeepsEachAdmittedTurn(t *testing.T) {
 		require.Nil(t, ctx.Value(ctxkey.Group), "only the primitive snapshot survives")
 	}
 	type observation struct {
-		at   time.Time
-		sale float64
+		at, sendAt     time.Time
+		sale, sendSale float64
+		err            error
 	}
 	observations := make(chan observation, 32)
 	for i := 0; i < cap(observations); i++ {
 		go func() {
 			got, ctx := p.forTurn(2, time.Time{})
-			observations <- observation{got, svc.ResolveUserGroupRateMultiplier(ctx, 55, group.ID, .9)}
+			send, err := p.forSend(2, context.Background())
+			observations <- observation{at: got, sale: svc.ResolveUserGroupRateMultiplier(ctx, 55, group.ID, .9),
+				sendAt: service.OpenAIPricingAtFromContext(send), sendSale: svc.ResolveUserGroupRateMultiplier(send, 55, group.ID, .9), err: err}
 		}()
 	}
 	updated := make(chan struct{})
@@ -57,9 +60,63 @@ func TestOpenAIWSTurnPricingKeepsEachAdmittedTurn(t *testing.T) {
 		got := <-observations
 		require.Equal(t, at.Add(time.Minute), got.at)
 		require.Equal(t, .7, got.sale)
+		require.NoError(t, got.err)
+		require.Equal(t, service.OpenAIPricingAtFromContext(second), got.sendAt)
+		require.Equal(t, got.sale, got.sendSale)
 	}
 	<-updated
 	_, removed := p.forTurn(1, at)
 	require.Nil(t, removed, "completed old turns must not accumulate")
 	require.Len(t, p.snapshots, 2)
+	_, err := p.forSend(1, context.Background())
+	require.Error(t, err, "retired send pricing must not borrow the current turn")
+	for turn, rate := range map[int]float64{2: .7, 3: .7} {
+		live, cancel := context.WithCancel(context.Background())
+		got, err := p.forSend(turn, live)
+		require.NoError(t, err)
+		require.Equal(t, rate, svc.ResolveUserGroupRateMultiplier(got, 55, group.ID, 9))
+		require.Nil(t, got.Value(ctxkey.Group))
+		cancel()
+		require.ErrorIs(t, got.Err(), context.Canceled)
+	}
+	// Detached asynchronous usage keeps only the primitive sale, never a gate
+	// or original request context from the new send-pricing handoff.
+	_, bill := p.forTurn(3, at)
+	require.True(t, service.OpenAIPricingAtFromContext(bill).IsZero())
+	account := &service.Account{ID: 5}
+	vetoed, _ := service.OpenAIProfitControlVeto(bill, account)
+	require.False(t, vetoed)
+}
+
+func TestOpenAIWSTurnSendSnapshotKeepsPriceAndDisableDecisions(t *testing.T) {
+	var p openAIWSTurnPricing
+	svc := &service.OpenAIGatewayService{}
+	group := &service.Group{ID: 902, Platform: service.PlatformOpenAI, Status: service.StatusActive, Hydrated: true, RateMultiplier: .3, ProfitControlEnabled: true}
+	base := context.WithValue(context.Background(), ctxkey.Group, group)
+	first, at := svc.WithOpenAIRequestPricingContext(base, &group.ID)
+	p.freeze(1, first, time.Time{}) // passthrough's original first-frame fallback
+	send, err := p.forSend(1, context.Background())
+	require.NoError(t, err)
+	require.Equal(t, at, service.OpenAIPricingAtFromContext(send))
+	rate := .4
+	account := &service.Account{ID: 5, RateMultiplier: &rate}
+	vetoed, _ := service.OpenAIProfitControlVeto(send, account)
+	require.True(t, vetoed)
+	off := *group
+	off.ProfitControlEnabled = false
+	next, nextAt := svc.WithOpenAITurnPricingContext(context.WithValue(base, ctxkey.Group, &off), &group.ID)
+	p.freeze(2, next, nextAt)
+	send, err = p.forSend(2, send)
+	require.NoError(t, err)
+	vetoed, _ = service.OpenAIProfitControlVeto(send, account)
+	require.False(t, vetoed, "an earlier enabled gate must not survive the next turn's explicit disable")
+	// A second freeze of the same admitted turn never replaces its decision.
+	p.freeze(2, first, at.Add(time.Hour))
+	send, err = p.forSend(2, context.Background())
+	require.NoError(t, err)
+	require.Equal(t, nextAt, service.OpenAIPricingAtFromContext(send))
+	vetoed, _ = service.OpenAIProfitControlVeto(send, account)
+	require.False(t, vetoed)
+	_, err = p.forSend(3, send)
+	require.True(t, service.IsOpenAITurnAdmissionError(err))
 }

@@ -1469,7 +1469,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					return fmt.Errorf("resolve Grok websocket cache identity: %w", err)
 				}
 			}
-			bridgeCtx := context.WithValue(ctx, openAIWSAgentSourceKey{}, currentBridgePayload.clientPayloadRaw)
+			bridgeCtx, pricingErr := hooks.pricingContext(turn, ctx)
+			if pricingErr != nil {
+				return pricingErr
+			}
+			bridgeCtx = context.WithValue(bridgeCtx, openAIWSAgentSourceKey{}, currentBridgePayload.clientPayloadRaw)
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
 				context.WithValue(bridgeCtx, openAIWSQueueArrivalKey{}, turnArrivedAt),
 				c,
@@ -1748,13 +1752,17 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	agentTaskRecoveryTried := false
 	var acquireTurnLease func(int, string, bool, bool) (*openAIWSConnLease, error)
 	acquireTurnLease = func(turn int, preferred string, forcePreferredConn bool, forceNewConn bool) (*openAIWSConnLease, error) {
+		turnCtx, pricingErr := hooks.pricingContext(turn, ctx)
+		if pricingErr != nil {
+			return nil, pricingErr
+		}
 		req := cloneOpenAIWSAcquireRequest(baseAcquireReq)
 		req.PreferredConnID = strings.TrimSpace(preferred)
 		req.ForcePreferredConn = forcePreferredConn
 		// dedicated 模式下每次获取均新建连接，避免跨会话复用残留上下文；
 		// 上游读写失败后的重试同样新建，避免再拿到同批陈旧的空闲连接。
 		req.ForceNewConn = dedicatedMode || forceNewConn
-		acquireCtx, acquireCancel := context.WithTimeout(ctx, acquireTimeout)
+		acquireCtx, acquireCancel := context.WithTimeout(turnCtx, acquireTimeout)
 		proxyURL, releaseHarvest, pinErr := s.pinCodexTicketWSAcquire(acquireCtx, req.Headers, account)
 		if pinErr != nil {
 			acquireCancel()
@@ -1860,6 +1868,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	latencyGenerationStartedTurn := 0
 	priorityLatencyCtx := ctx
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, clientPayload []byte) (forwardResult *OpenAIForwardResult, forwardErr error) {
+		ctx, pricingErr := hooks.pricingContext(turn, ctx)
+		if pricingErr != nil {
+			return nil, pricingErr
+		}
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
@@ -1905,7 +1917,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		turnStart := requesttiming.Now(ctx)
 		turnCtx, startDrain, finishDrain := openAIWSDrainContext(continuationCtx)
 		defer finishDrain()
-		ctx := turnCtx
+		ctx = turnCtx
 		var timing *requesttiming.WSTurnCapture
 		defer func() { finishOpenAIWSTurnTiming(timing, continuationCtx, forwardResult, forwardErr) }()
 		keyTurn := &openAIWSKeyTurn{authority: keyAuthority, fingerprints: lease.conn.upstreamKeyFingerprints, abort: func(error) { lease.MarkBroken() }}
@@ -2537,19 +2549,23 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return true
 	}
 	for {
-		// Always run, even when recovery deliberately skips billing hooks.
-		if _, err := s.admitOpenAITurn(ctx, c, account, extractOpenAICodexTicketModel(currentPayload), currentPayload); err != nil {
-			if sessionLease != nil {
-				sessionLease.MarkBroken()
+		// Legacy embeddings keep their original pre-hook check. A handler
+		// providing turn pricing checks the newly admitted decision below;
+		// never veto it using the preceding turn's threshold first.
+		if hooks == nil || hooks.TurnPricingContext == nil {
+			if _, err := s.admitOpenAITurn(ctx, c, account, extractOpenAICodexTicketModel(currentPayload), currentPayload); err != nil {
+				if sessionLease != nil {
+					sessionLease.MarkBroken()
+				}
+				s.invalidateOpenAIWSTurnStateAfterAdmissionFailureForRequest(
+					ctx,
+					c,
+					currentPayload,
+					account.ID,
+					err,
+				)
+				return err
 			}
-			s.invalidateOpenAIWSTurnStateAfterAdmissionFailureForRequest(
-				ctx,
-				c,
-				currentPayload,
-				account.ID,
-				err,
-			)
-			return err
 		}
 		if turn > 1 && !skipBeforeTurn && hooks != nil {
 			if err := hooks.beforeRequest(turn, currentPayload, currentClientPayload, currentOriginalModel); err != nil {
@@ -2572,6 +2588,19 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					account.ID,
 					err,
 				)
+				return err
+			}
+		}
+		if hooks != nil && hooks.TurnPricingContext != nil {
+			turnCtx, pricingErr := hooks.pricingContext(turn, ctx)
+			if pricingErr != nil {
+				return pricingErr
+			}
+			if _, err := s.admitOpenAITurn(turnCtx, c, account, extractOpenAICodexTicketModel(currentPayload), currentPayload); err != nil {
+				if sessionLease != nil {
+					sessionLease.MarkBroken()
+				}
+				s.invalidateOpenAIWSTurnStateAfterAdmissionFailureForRequest(turnCtx, c, currentPayload, account.ID, err)
 				return err
 			}
 		}

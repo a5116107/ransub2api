@@ -2596,8 +2596,9 @@ type openAIWSTurnPricing struct {
 }
 
 type openAIWSTurnPriceSnapshot struct {
-	at   time.Time
-	sale context.Context // only WithUsageUserGroupRate's primitive value
+	at      time.Time
+	sale    context.Context // only WithUsageUserGroupRate's primitive value
+	pricing context.Context // detached pricing-only state, never passed to billing workers
 }
 
 func (p *openAIWSTurnPricing) freeze(turn int, ctx context.Context, at time.Time) {
@@ -2614,7 +2615,19 @@ func (p *openAIWSTurnPricing) freeze(turn int, ctx context.Context, at time.Time
 			delete(p.snapshots, previous)
 		}
 	}
-	p.snapshots[turn] = openAIWSTurnPriceSnapshot{at: at, sale: service.WithUsageUserGroupRate(context.Background(), ctx)}
+	p.snapshots[turn] = openAIWSTurnPriceSnapshot{at: at,
+		sale:    service.WithUsageUserGroupRate(context.Background(), ctx),
+		pricing: service.WithOpenAIAdmittedTurnPricing(context.Background(), ctx)}
+}
+
+func (p *openAIWSTurnPricing) forSend(turn int, live context.Context) (context.Context, error) {
+	p.mu.Lock()
+	snapshot, exists := p.snapshots[turn]
+	p.mu.Unlock()
+	if !exists || snapshot.pricing == nil {
+		return live, &service.OpenAITurnAdmissionError{Reason: "turn_pricing_unavailable"}
+	}
+	return service.WithOpenAIAdmittedTurnPricing(live, snapshot.pricing), nil
 }
 
 func (p *openAIWSTurnPricing) forTurn(turn int, fallback time.Time) (time.Time, context.Context) {
@@ -3815,6 +3828,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 底层 WS/bridge 发送前仍保留同一检查，防止检查与网络写入之间
 				// 出现竞态；本处只是把失败尽量提前到 turn 边界。
 				if turn > 1 {
+					// This is pre-queue eligibility, not the admitted price. Use
+					// this turn's billing group rather than the connection gate;
+					// slot admission below freezes a new post-wait price again.
+					preflightCtx, _ := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
 					outboundModel := ""
 					if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
 						outboundModel = strings.TrimSpace(snapshot.mapping.MappedModel)
@@ -3822,16 +3839,23 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if outboundModel == "" {
 						outboundModel = strings.TrimSpace(wsForwardModel)
 					}
-					if _, admissionErr := h.gatewayService.AdmitOpenAITurn(ctx, c, account, outboundModel); admissionErr != nil {
+					if _, admissionErr := h.gatewayService.AdmitOpenAITurn(preflightCtx, c, account, outboundModel); admissionErr != nil {
 						reqLog.Info("openai.websocket_turn_admission_rejected",
 							zap.Int("turn", turn),
 							zap.Int64("account_id", account.ID),
 							zap.String("outbound_model", outboundModel),
 							zap.Error(admissionErr),
 						)
+						reason := "account eligibility changed; reconnect with complete context"
+						var denied *service.OpenAITurnAdmissionError
+						if errors.As(admissionErr, &denied) && (strings.HasPrefix(denied.Reason, "profit_") || strings.HasPrefix(denied.Reason, "procurement_")) {
+							// Moving the same price veto before the wait must not
+							// change the existing public profit-admission close.
+							reason = "account is no longer eligible for this connection, please reconnect"
+						}
 						return service.NewOpenAIWSClientCloseError(
 							coderws.StatusTryAgainLater,
-							"account eligibility changed; reconnect with complete context",
+							reason,
 							admissionErr,
 						)
 					}
@@ -3871,6 +3895,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				return checkSimpleModeTurnBilling()
 			},
+			TurnPricingContext: turnPricing.forSend,
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
 				turnStart := getTurnStart(turn)
 				// Each ingress samples its own forward boundary. Callback cleanup is

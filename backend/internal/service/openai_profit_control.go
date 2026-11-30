@@ -267,6 +267,19 @@ func OpenAIPricingAtFromContext(ctx context.Context) time.Time {
 	return pricingAt
 }
 
+// WithOpenAIAdmittedTurnPricing transfers only an already admitted pricing
+// decision. The live receiver owns cancellation, leases, authorization and
+// protocol evidence; the source's request, credentials and body are not kept.
+// Explicit empty values also end a preceding turn's enabled gate or price.
+func WithOpenAIAdmittedTurnPricing(ctx, source context.Context) context.Context {
+	gate, _ := source.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	disabled, _ := source.Value(openAIProfitControlDisabledGroupCtxKey{}).(int64)
+	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+	ctx = context.WithValue(ctx, openAIProfitControlDisabledGroupCtxKey{}, disabled)
+	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, OpenAIPricingAtFromContext(source))
+	return WithUsageUserGroupRate(ctx, source)
+}
+
 // withOpenAIProfitControlGate 解析分组利润控制配置；启用时把预计算好的准入门
 // 装进 ctx。抑制标记、已确认关闭或不适用的分组维持无门行为；配置读取失败
 // 则安装拒绝准入门。ctx 已有同分组门或已确认关闭的决定时直接
