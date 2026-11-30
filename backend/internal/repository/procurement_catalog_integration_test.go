@@ -201,6 +201,27 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 		// retention-specific discount both veto the otherwise profitable card.
 		require.NoError(t, repo.ReplaceModelPricing(ctx, channel.ID, nil))
 		check(read(), "1", "pass")
+		t.Run("required_saved_policy_uses_the_native_response_tier_floor_without_read_side_writes", func(t *testing.T) {
+			var policy domain.ProcurementPolicy
+			require.NoError(t, json.Unmarshal([]byte(`{"version":8,"revision":0,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"not_required","availability":"not_required","source_group_ids":null,"evidence_template":{"version":1,"code":"custom"},"text_cost":"required"}`), &policy))
+			policy.Revision = 1
+			raw, err := json.Marshal(policy)
+			require.NoError(t, err)
+			_, err = db.Exec(`UPDATE groups SET procurement_policy=$1::jsonb WHERE id=$2`, string(raw), group)
+			require.NoError(t, err)
+			defer func() {
+				_, err := db.Exec(`UPDATE groups SET procurement_policy=NULL WHERE id=$1`, group)
+				require.NoError(t, err)
+			}()
+			var beforeGroup, afterGroup string
+			require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||COALESCE(procurement_policy::text,'null') FROM groups WHERE id=$1`, group).Scan(&beforeGroup))
+			check(read(), "0.5", "fail")
+			require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||COALESCE(procurement_policy::text,'null') FROM groups WHERE id=$1`, group).Scan(&afterGroup))
+			require.Equal(t, beforeGroup, afterGroup, "response-tier coverage must not rewrite the saved policy")
+			_, err = db.Exec(`UPDATE groups SET procurement_policy=NULL WHERE id=$1`, group)
+			require.NoError(t, err)
+			check(read(), "1", "pass")
+		})
 		_, err = db.Exec(`UPDATE groups SET long_context_pricing_enabled=true WHERE id=$1`, group)
 		require.NoError(t, err)
 		price, end := .5e-6, 10

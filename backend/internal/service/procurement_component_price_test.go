@@ -19,13 +19,19 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+var terminalTextPriceCeilingFixture = strings.NewReplacer(
+	`"input":"2.000"`, `"input":"1"`,
+	`"output":"10"`, `"output":"5"`,
+	`"cache_write":"2.5"`, `"cache_write":"1.25"`,
+).Replace(priceCeilingFixture)
+
 func procurementTerminalTextFixture(t *testing.T) (*ChannelService, ProcurementComponentPriceInput) {
 	t.Helper()
 	channels, in := procurementComponentPriceFixture(t)
 	in.Product.Hydrated, in.Product.SubscriptionType = true, SubscriptionTypeStandard
 	snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
 	entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
-	entry["price_reference"] = json.RawMessage(priceCeilingFixture)
+	entry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
 	in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 	in.Account.Status, in.Account.Schedulable, in.Account.Concurrency = StatusActive, true, 2
 	in.Account.GroupIDs = []int64{in.Product.ID}
@@ -94,13 +100,13 @@ func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 			send(`{"model":"gpt-fixture","input":"fixture","tools":[{"type":"web_search"}]}`, key, "procurement_text_cost_unavailable")
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
 			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
-			entry["price_reference"] = json.RawMessage(strings.Replace(priceCeilingFixture, `"2.000"`, `"3.200000001"`, 1))
+			entry["price_reference"] = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"3.200000001"`, 1))
 			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 			send(body, key, "procurement_text_cost_failed")
 			entry["price_reference"] = json.RawMessage(priceReferenceFixture)
 			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 			send(body, key, "procurement_text_cost_unavailable")
-			entry["price_reference"] = json.RawMessage(priceCeilingFixture)
+			entry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
 			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 			send(body, key, "")
 			channels.pricingService.mu.Lock()
@@ -126,9 +132,53 @@ func TestProcurementTextCostUsesRequestPricingInstant(t *testing.T) {
 	result := evaluate(ctx, in.Account, &in.Request.Scope)
 	require.NotNil(t, result)
 	require.Equal(t, "fail", result.State, "%+v", result)
-	require.Equal(t, "0.2", *result.Components[0].Sale, "use the admitted time, not the later physical send time")
+	require.Equal(t, "0.1", *result.Components[0].Sale, "use the admitted time, not the later physical send time")
 	result = procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
 	require.Equal(t, "pass", result.State, "%+v", result)
+}
+
+func TestProcurementTextCostIncludesNativeResponseTierFloor(t *testing.T) {
+	for _, requested := range []string{"unspecified", "priority"} {
+		t.Run(requested, func(t *testing.T) {
+			channels, in := procurementTerminalTextFixture(t)
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry["service_tier"], in.Request.Scope.ServiceTier = requested, requested
+			entry["price_reference"] = json.RawMessage(priceCeilingFixture)
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			named := in
+			product := *in.Product
+			product.ProcurementPolicy = nil
+			named.Product = &product
+			preview := channels.ProcurementComponentPrice(t.Context(), named)
+			require.Equal(t, "pass", preview.State, "the named-tier administrative preview remains its original contract")
+			require.Equal(t, "fail", channels.ProcurementComponentPrice(t.Context(), in).State, "required-policy previews must not display a misleading pass for admission")
+			tier := requested
+			if tier == "unspecified" {
+				tier = ""
+			}
+			result := &OpenAIForwardResult{ServiceTier: &tier, UpstreamResponseServiceTier: "flex"}
+			resolution := ApplyOpenAIServiceTierBillingResolution(in.Account, result)
+			require.True(t, resolution.Downgraded)
+			require.Equal(t, "flex", *result.ServiceTier, "the actual native bill may settle below the requested tier")
+			ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, "gpt-fixture")
+			strict := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+			require.NotNil(t, strict)
+			require.Equal(t, "fail", strict.State, "do not authorize a cost that exceeds the lower native settlement price")
+		})
+	}
+	for _, responseBilling := range []bool{false, true} {
+		t.Run("custom_fast_price/response_billing="+strconv.FormatBool(responseBilling), func(t *testing.T) {
+			channels, in := procurementTerminalTextFixture(t)
+			in.Account.Extra[OpenAIResponseTierBillingEnabledKey] = responseBilling
+			fast := .1
+			in.Product.ModelPricing = []ChannelModelPricing{{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI, FastMultiplier: &fast}}
+			ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, "gpt-fixture")
+			strict := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+			require.Equal(t, "fail", strict.State, "native price settings may invert tier ranks; do not assume Flex is always the minimum")
+			require.Equal(t, responseBilling, in.Account.Extra[OpenAIResponseTierBillingEnabledKey], "the conservative calculation must not enable response-tier billing")
+		})
+	}
 }
 
 func TestProcurementTextCostSchedulersPreserveHealthyStickyAndRelease(t *testing.T) {
@@ -153,9 +203,9 @@ func TestProcurementTextCostSchedulersPreserveHealthyStickyAndRelease(t *testing
 			for _, state := range []string{"healthy", "over", "missing", "recovered"} {
 				snapshot := decodeUpstreamBillingProbeSnapshot(first.Extra)
 				entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
-				entry["price_reference"] = json.RawMessage(priceCeilingFixture)
+				entry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
 				if state == "over" {
-					entry["price_reference"] = json.RawMessage(strings.Replace(priceCeilingFixture, `"2.000"`, `"4"`, 1))
+					entry["price_reference"] = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"4"`, 1))
 				} else if state == "missing" {
 					entry["price_reference"] = nil
 				}
@@ -262,7 +312,7 @@ func TestProcurementTextCostRequiresCompleteTerminalEvidence(t *testing.T) {
 }
 
 func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
-	for _, mode := range []string{"standard", "fast", "free-fast", "zero-sale", "user-discount", "user-premium", "missing-model", "mapped-model", "response-billing", "channel-mapping", "composite", "wrong-provider", "oauth", "managed", "websocket", "cancel", "expired", "baseline-only", "missing-price"} {
+	for _, mode := range []string{"standard", "fast", "free-fast", "zero-sale", "user-discount", "user-premium", "missing-model", "mapped-model", "key-model-cycle", "account-billing-model", "response-billing", "channel-mapping", "composite", "wrong-provider", "oauth", "managed", "websocket", "cancel", "expired", "baseline-only", "missing-price"} {
 		t.Run(mode, func(t *testing.T) {
 			channels, in := procurementTerminalTextFixture(t)
 			ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, "gpt-fixture")
@@ -284,6 +334,12 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 				want = "nil"
 			case "mapped-model":
 				in.Request.Scope.Model = "other-model"
+				want = "nil"
+			case "key-model-cycle":
+				ctx = WithAPIKeyMappedModel(ctx, "other-model")
+				want = "nil"
+			case "account-billing-model":
+				in.Account.Credentials["model_mapping"] = map[string]any{"gpt-fixture": "other-model"}
 				want = "nil"
 			case "response-billing", "channel-mapping":
 				channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceResponse}

@@ -1221,7 +1221,7 @@ export default {
           textCostTitle: "Check text costs before sending",
           textCostOff: "Keep existing behavior (no component ceiling required)",
           textCostRequired: "Send only when text costs are covered",
-          textCostHint: "Off by default. Requires complete supplier text ceilings and valid local pricing. Currently supports native OpenAI HTTP text with matching models only; WS, tools/media, composite and mapped models remain unconfirmed and are rejected before sending. Prices, tests and session bindings stay unchanged. All nodes must support the policy version.",
+          textCostHint: "Off by default. Requires complete supplier text ceilings and valid local pricing; checks the lowest possible native settlement tier, including response downgrades. A named-tier preview is not send eligibility. Currently supports native OpenAI HTTP text with matching models only; WS, tools/media, composite and mapped models remain unconfirmed and are rejected before sending. Prices, tests and session bindings stay unchanged. All nodes must support the policy version.",
           textCostFormat: "Unknown or incomplete text-cost requirement. Read the saved policy.",
           templateTitle: "Evidence requirements template (pinned version)",
           templateLegacy: "Keep existing individual settings",

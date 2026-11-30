@@ -23,6 +23,9 @@ type ProcurementComponentPriceInput struct {
 	EvaluatedAt    time.Time
 	PricingAt      time.Time // zero keeps administrative preview's single instant
 	ReadStarted    time.Time
+	// Nil keeps the administrative quote's named-tier scope. Terminal checks
+	// additionally cover the native bill's possible response-tier settlements.
+	settlementTiers []string
 }
 
 type ProcurementComponentPriceEvaluator func(context.Context, ProcurementComponentPriceInput) *ProcurementComponentPricePreview
@@ -50,6 +53,12 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 			(scope.Protocol != "responses_http" && scope.Protocol != "chat_http") {
 			return nil
 		}
+		if mapped := APIKeyMappedModelFromContext(ctx); mapped != "" && mapped != public {
+			return nil
+		}
+		if billed, wire := resolveOpenAIForwardMappedModels(account, public, false); billed != public || wire != public {
+			return nil
+		}
 		channel, err := channels.GetChannelForGroup(ctx, group.ID)
 		if err != nil {
 			return nil
@@ -66,8 +75,32 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		// means no surcharge, not a zero sales price.
 		return channels.ProcurementComponentPrice(ctx, ProcurementComponentPriceInput{Account: account, Product: &group, Channel: channel,
 			Request: ProfitPreviewRequestScope{AccountID: account.ID, PublicModel: public, Scope: *scope}, ProductPreview: projection,
-			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started})
+			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started, settlementTiers: procurementTextSettlementTiers(&group, account, scope.ServiceTier)})
 	}
+}
+
+// Delayed billing may read a different response-tier/relay setting from
+// candidate admission. Cover every native response-tier setting, not just its
+// current rank: custom Fast/Flex prices may invert that rank. This private
+// copy never changes account flags or customer billing. Required management
+// previews and terminal admission consume this same conservative scope.
+func procurementTextSettlementTiers(group *Group, account *Account, requested string) []string {
+	if requested == "unspecified" {
+		requested = ""
+	}
+	settlementAccount := *account
+	settlementAccount.Extra = map[string]any{OpenAIResponseTierBillingEnabledKey: true}
+	var tiers []string
+	for _, observed := range []string{"", "default", "flex", "priority", "scale", OpenAIFastTierUltrafast} {
+		tier := ResolveOpenAIServiceTierBilling(&settlementAccount, requested, observed).Billing
+		if groupBillsOpenAIFastAtStandard(&APIKey{Group: group}, account, tier) {
+			tier = ""
+		}
+		if !slices.Contains(tiers, tier) {
+			tiers = append(tiers, tier)
+		}
+	}
+	return tiers
 }
 
 type procurementPhysicalHTTPKey struct{}
@@ -191,6 +224,9 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	}
 	if in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required" && reference.Version != 2 {
 		return unknown("supplier_ceiling_required")
+	}
+	if in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required" && len(in.settlementTiers) == 0 {
+		in.settlementTiers = procurementTextSettlementTiers(in.Product, in.Account, in.Request.Scope.ServiceTier)
 	}
 	if reference.Version == 2 {
 		out.Version, out.Basis = 2, strings.TrimSuffix(out.Basis, "base_context")+"text_charge_envelope"
@@ -394,64 +430,70 @@ func (f procurementTextPriceComponent) saleEnvelope(ctx context.Context, billing
 	if f.code == "cache_write" {
 		modes = []string{"aggregate", "5m", "1h", "30m", "12h"}
 	}
-	for _, n := range contexts {
-		if ctx.Err() != nil {
-			return nil, nil
-		}
-		if n == 0 && f.code != "output" {
-			continue
-		}
-		pricingContext := n
-		if enabled := openAILongContextBillingGate(in.Account); !resolved.longContextPricingEnabled && (enabled == nil || !*enabled) {
-			pricingContext = 1
-		}
-		selected := resolver.GetIntervalPricing(resolved, pricingContext)
-		selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.PricingAt)
-		for _, mode := range modes {
-			tokens, count := UsageTokens{}, n
-			switch f.code {
-			case "input":
-				tokens.InputTokens = n
-			case "output":
-				tokens.InputTokens, tokens.OutputTokens, count = n, 1, 1
-			case "cache_read":
-				tokens.CacheReadTokens = n
-			case "cache_write":
-				tokens.CacheCreationTokens = n
-				switch mode {
-				case "5m":
-					tokens.CacheCreation5mTokens = n
-				case "1h":
-					tokens.CacheCreation1hTokens = n
-				case "30m":
-					tokens.CacheCreation30mTokens = n
-				case "12h":
-					tokens.CacheCreation12hTokens = n
+	tiers := in.settlementTiers
+	if len(tiers) == 0 {
+		tiers = []string{tier}
+	}
+	for _, tier := range tiers {
+		for _, n := range contexts {
+			if ctx.Err() != nil {
+				return nil, nil
+			}
+			if n == 0 && f.code != "output" {
+				continue
+			}
+			pricingContext := n
+			if enabled := openAILongContextBillingGate(in.Account); !resolved.longContextPricingEnabled && (enabled == nil || !*enabled) {
+				pricingContext = 1
+			}
+			selected := resolver.GetIntervalPricing(resolved, pricingContext)
+			selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.PricingAt)
+			for _, mode := range modes {
+				tokens, count := UsageTokens{}, n
+				switch f.code {
+				case "input":
+					tokens.InputTokens = n
+				case "output":
+					tokens.InputTokens, tokens.OutputTokens, count = n, 1, 1
+				case "cache_read":
+					tokens.CacheReadTokens = n
+				case "cache_write":
+					tokens.CacheCreationTokens = n
+					switch mode {
+					case "5m":
+						tokens.CacheCreation5mTokens = n
+					case "1h":
+						tokens.CacheCreation1hTokens = n
+					case "30m":
+						tokens.CacheCreation30mTokens = n
+					case "12h":
+						tokens.CacheCreation12hTokens = n
+					}
 				}
-			}
-			if !f.retentionDeclared(catalog, original, resolved, selected, model, tier, pricingContext, mode) {
-				complete = false
-				continue
-			}
-			cost, err := billing.CalculateCostUnified(CostInput{Ctx: ctx, Model: model, GroupID: &in.Product.ID, Group: in.Product, Tokens: tokens,
-				RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.PricingAt, ServiceTier: tier, ReasoningEffort: in.Request.Scope.ReasoningEffort,
-				Resolver: resolver, Resolved: resolved, LongContextBillingEnabled: openAILongContextBillingGate(in.Account)})
-			if err != nil || cost == nil {
-				complete = false
-				continue
-			}
-			if f.code == "output" {
-				cost.ActualCost = cost.OutputCost * in.ProductPreview.DefaultD // discard the context carrier's input charge
-			}
-			applyModelBillingMultiplier(cost, in.ModelBilling, model, &in.Product.ID)
-			if !newAPIFinite(cost.ActualCost) || cost.ActualCost < 0 {
-				complete = false
-				continue
-			}
-			amount, _ := new(big.Rat).SetString(strconv.FormatFloat(cost.ActualCost, 'f', -1, 64))
-			amount.Mul(amount, big.NewRat(1_000_000, int64(count)))
-			if minimum == nil || amount.Cmp(minimum) < 0 {
-				minimum, witness = amount, &ProcurementTextPriceWitness{ContextTokens: n, CacheMode: mode}
+				if !f.retentionDeclared(catalog, original, resolved, selected, model, tier, pricingContext, mode) {
+					complete = false
+					continue
+				}
+				cost, err := billing.CalculateCostUnified(CostInput{Ctx: ctx, Model: model, GroupID: &in.Product.ID, Group: in.Product, Tokens: tokens,
+					RateMultiplier: in.ProductPreview.DefaultD, PricingAt: in.PricingAt, ServiceTier: tier, ReasoningEffort: in.Request.Scope.ReasoningEffort,
+					Resolver: resolver, Resolved: resolved, LongContextBillingEnabled: openAILongContextBillingGate(in.Account)})
+				if err != nil || cost == nil {
+					complete = false
+					continue
+				}
+				if f.code == "output" {
+					cost.ActualCost = cost.OutputCost * in.ProductPreview.DefaultD // discard the context carrier's input charge
+				}
+				applyModelBillingMultiplier(cost, in.ModelBilling, model, &in.Product.ID)
+				if !newAPIFinite(cost.ActualCost) || cost.ActualCost < 0 {
+					complete = false
+					continue
+				}
+				amount, _ := new(big.Rat).SetString(strconv.FormatFloat(cost.ActualCost, 'f', -1, 64))
+				amount.Mul(amount, big.NewRat(1_000_000, int64(count)))
+				if minimum == nil || amount.Cmp(minimum) < 0 {
+					minimum, witness = amount, &ProcurementTextPriceWitness{ContextTokens: n, CacheMode: mode}
+				}
 			}
 		}
 	}

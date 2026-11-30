@@ -3,9 +3,9 @@
 ## 恢复检查点
 
 <!-- resume:start -->
-D7.4-B2.9 done | feat/automated-upstream-supply base=3e37db239.
-Win32.461s/Linux19.455s/PG21.745s/UI444/Edge115; type-eslint/vet-lint0.
-Next: B2 remaining scopes/late reselect → C2; design12.1.33.
+D7.4-B2.9 done | feat/automated-upstream-supply base=587e7e503.
+Win30.265s/Linux19.405s/PG19.546s/UI444/Edge123; vet-lint0.
+Next: remaining B2 scopes/late reselect → C2; design12.1.33.
 28/20/8; local only, no CI/push/PR/deploy.
 <!-- resume:end -->
 
@@ -46,7 +46,7 @@ Next: B2 remaining scopes/late reselect → C2; design12.1.33.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M13 | done | 重复GroupService.GetStats已删；引用0，race/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
-| D4 | in_progress | 原生HTTP文本成本门/预演已验；WS/工具媒体/复合成本及晚变价安全重选待验 |
+| D4 | in_progress | HTTP成本门含响应结算下界已验；WS/工具媒体/复合及晚变价安全重选待验 |
 | D5 | in_progress | 来源同Key/线路/模型的缓存、等待与真实尝试关联已验；实际组、缓存域与估计待证据 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -60,7 +60,7 @@ Next: B2 remaining scopes/late reselect → C2; design12.1.33.
 | D7.4-B2.4 | done | 全文本费用上限/精确对照；双模板解析/保存/CAS、PG/中英UI已验，不授予准入 |
 | D7.4-B2.5/B2.6 | done | Free Fast及全文本售价下界已验，详DECISIONS |
 | D7.4-B2.7/B2.8 | done | 请求倍率/用户分项预演、双平台/PG/UI已验；全协议门待接 |
-| D7.4-B2.9 | done | HTTP文本门/两选号器/零出站/恢复、v8 PG/CAS/中英UI已验；默认关，全协议待验 |
+| D7.4-B2.9 | done | HTTP/响应结算下界/同名异价隔离、双平台/PG/CAS/UI已验；默认关，全协议父项开放 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
