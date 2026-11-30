@@ -50,7 +50,7 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		// final billing descriptor. Do not infer it from a display alias.
 		if !known || scope == nil || public != scope.Model || account == nil || account.Platform != group.Platform ||
 			account.Type != AccountTypeAPIKey || group.Platform != PlatformOpenAI ||
-			(scope.Protocol != "responses_http" && scope.Protocol != "chat_http") {
+			(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "responses_ws_v2") {
 			return nil
 		}
 		if mapped := APIKeyMappedModelFromContext(ctx); mapped != "" && mapped != public {
@@ -136,10 +136,21 @@ func procurementTextCostVetoReason(ctx context.Context, gate *openAIProfitContro
 	}
 	http, _ := ctx.Value(procurementPhysicalHTTPKey{}).(bool)
 	confirmed, known := ctx.Value(procurementQualityWireConfirmedKey{}).(func() bool)
-	if !http || actual == nil || !known || confirmed == nil || !confirmed() {
+	if actual == nil || !known || confirmed == nil || !confirmed() {
 		return "procurement_text_cost_unavailable"
 	}
-	return evaluate(actual())
+	scope := actual()
+	if !http {
+		// Native WS and HTTP bridges both require the admitted turn's model
+		// handoff, independently of their physical route/credential evidence.
+		// A connection model or HTTP declaration alone grants no WS permission.
+		admitted, _ := ctx.Value(openAIAdmittedTurnPricingCtxKey{}).(bool)
+		billingKnown, _ := ctx.Value(openAIWSTurnBillingSourceCtxKey{}).(bool)
+		if !admitted || !billingKnown || scope == nil || (scope.Protocol != "responses_ws_v2" && scope.Protocol != "responses_http") {
+			return "procurement_text_cost_unavailable"
+		}
+	}
+	return evaluate(scope)
 }
 
 type ProcurementComponentPricePreview struct {

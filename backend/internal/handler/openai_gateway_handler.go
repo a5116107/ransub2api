@@ -60,8 +60,10 @@ const openAICyberIdentityMetricsLogInterval = 1024
 var openAICyberIdentityMetricsLogCounter atomic.Uint64
 
 type openAIWSTurnChannelMappingSnapshot struct {
-	turn    int
-	mapping service.ChannelMappingResult
+	turn        int
+	mapping     service.ChannelMappingResult
+	publicModel string
+	apiKeyModel string
 }
 
 type openAIWSCyberTurnContext struct {
@@ -3434,6 +3436,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 并按最新门复核当前账号（准入与计费同源），峰前建连保活不能让后续 turn
 	// 继续按建连时刻的谷价计费。生图意图只影响能力路由与图片计费，不关门。
 	// 建连时刻只用于选号/准入，不作为任何 turn 的计费定价时刻。
+	ctx = service.WithOpenAIWSTurnBillingModel(ctx, reqModel, service.MapAPIKeyModel(apiKey, reqModel), channelMappingWS)
 	wsPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
 	ctx = service.WithOpenAIEncryptedReasoningAffinity(wsPricingCtx, firstMessage)
 
@@ -3646,7 +3649,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// Passthrough rejects overlapping response.create frames, so one immutable
 		// turn-tagged slot preserves the exact mapping used for the in-flight request.
 		var turnChannelMapping atomic.Pointer[openAIWSTurnChannelMappingSnapshot]
-		turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: 1, mapping: channelMappingWS})
+		turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: 1, mapping: channelMappingWS,
+			publicModel: strings.Clone(reqModel), apiKeyModel: strings.Clone(service.MapAPIKeyModel(apiKey, reqModel))})
 		// turn 级定价：首轮回退到 TurnStarted 的所属 turn 时刻；后续 turn 由
 		// BeforeTurn 重新冻结 pricingAt 并按最新门复核当前账号。
 		var turnPricing openAIWSTurnPricing
@@ -3813,7 +3817,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return "", newOpenAIWSUnsupportedModelSwitchError(mapping.MappedModel)
 				}
 				c.Request = c.Request.WithContext(service.WithOpenAIForwardModel(c.Request.Context(), mapping.MappedModel, false))
-				turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: turn, mapping: mapping})
+				turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: turn, mapping: mapping,
+					publicModel: strings.Clone(model), apiKeyModel: strings.Clone(service.MapAPIKeyModel(apiKey, model))})
 				return mapping.MappedModel, nil
 			},
 			BeforeTurn: func(turn int) error {
@@ -3822,6 +3827,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return newOpenAIWSLocalAdmissionCloseError(cyberSessionBlockedClientMsg)
 				}
 				turnBillingCtx := turnBillingAPIKeys.begin(ctx, h.apiKeyService, turn, apiKey)
+				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
+					// Prices and model identity must describe this frame, not the
+					// connection's first model. The detached handoff retains only
+					// these primitive names; wire evidence is supplied separately.
+					turnBillingCtx = service.WithOpenAIWSTurnBillingModel(turnBillingCtx, snapshot.publicModel, snapshot.apiKeyModel, snapshot.mapping)
+				}
 				// MapRequestModel 已在当前 turn 的 payload 解析阶段完成。这里
 				// 再用最终出站模型做一次权威资格终检，确保账号被禁用、移组、
 				// 到期或该模型票据失效后，不会先抢槽再把请求交给旧账号。

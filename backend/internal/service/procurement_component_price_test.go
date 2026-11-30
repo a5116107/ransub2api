@@ -316,7 +316,7 @@ func TestProcurementTextCostSchedulersPreserveHealthyStickyAndRelease(t *testing
 }
 
 func TestProcurementTextCostRequiresCompleteTerminalEvidence(t *testing.T) {
-	for _, mode := range []string{"pass", "fail", "v1", "expired", "unknown", "missing-evaluator", "missing-deadline", "wrong-reason", "missing-scope", "missing-wire-proof", "wire-changed", "websocket", "ws-http-bridge", "disabled", "candidate-unknown"} {
+	for _, mode := range []string{"pass", "fail", "v1", "expired", "unknown", "missing-evaluator", "missing-deadline", "wrong-reason", "missing-scope", "missing-wire-proof", "wire-changed", "websocket", "ws-http-bridge", "websocket-admitted", "bridge-admitted", "websocket-no-model", "websocket-no-time", "unsupported-admitted", "disabled", "candidate-unknown"} {
 		t.Run(mode, func(t *testing.T) {
 			_, in := procurementTerminalTextFixture(t)
 			result := &ProcurementComponentPricePreview{Version: 2, State: "pass", Reason: "text_charge_envelope_covered", ValidUntil: probeTimePtr(time.Now().Add(time.Minute))}
@@ -361,6 +361,26 @@ func TestProcurementTextCostRequiresCompleteTerminalEvidence(t *testing.T) {
 				request := httptest.NewRequest(http.MethodPost, "https://fixture.example/v1/responses", strings.NewReader(`{"model":"gpt-fixture","input":"fixture"}`)).WithContext(ctx)
 				request.Header.Set("Authorization", "Bearer "+in.Account.GetCredential("api_key"))
 				ctx = withProcurementHTTPRequest(request, in.Account).Context()
+			case "websocket-admitted", "bridge-admitted", "websocket-no-model", "websocket-no-time", "unsupported-admitted":
+				ctx = context.WithValue(ctx, procurementPhysicalHTTPKey{}, false)
+				in.Request.Scope.Protocol = "responses_ws_v2"
+				if mode == "bridge-admitted" {
+					in.Request.Scope.Protocol = "responses_http"
+				}
+				if mode == "unsupported-admitted" {
+					in.Request.Scope.Protocol = "chat_http"
+				}
+				source := WithOpenAIWSTurnBillingModel(t.Context(), "gpt-fixture", "gpt-fixture", ChannelMappingResult{})
+				if mode == "websocket-no-model" {
+					source = t.Context()
+				}
+				if mode != "websocket-no-time" {
+					source, _ = (&OpenAIGatewayService{}).WithOpenAITurnPricingContext(source, nil)
+				}
+				ctx = WithOpenAIAdmittedTurnPricing(ctx, source)
+				if mode == "websocket-admitted" || mode == "bridge-admitted" {
+					want = ""
+				}
 			case "disabled":
 				gate.procurementPolicy.TextCost = "not_required"
 				want = ""
@@ -369,7 +389,7 @@ func TestProcurementTextCostRequiresCompleteTerminalEvidence(t *testing.T) {
 				want = ""
 			}
 			require.Equal(t, want, procurementTextCostVetoReason(ctx, gate, in.Account))
-			if mode == "disabled" || mode == "candidate-unknown" || mode == "websocket" || mode == "ws-http-bridge" || mode == "missing-wire-proof" || mode == "wire-changed" || mode == "missing-scope" {
+			if mode == "disabled" || mode == "candidate-unknown" || mode == "websocket" || mode == "ws-http-bridge" || mode == "websocket-no-model" || mode == "websocket-no-time" || mode == "unsupported-admitted" || mode == "missing-wire-proof" || mode == "wire-changed" || mode == "missing-scope" {
 				require.Zero(t, calls)
 			}
 		})
@@ -428,7 +448,7 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 				want = "unknown"
 			case "websocket":
 				in.Request.Scope.Protocol = "responses_ws_v2"
-				want = "nil"
+				want = "unknown" // An HTTP declaration is not a WS procurement quote.
 			case "cancel":
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)

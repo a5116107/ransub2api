@@ -119,6 +119,23 @@ type openAIProfitControlSuppressCtxKey struct{}
 // 的高峰因子共用，保证一个请求从准入到扣费不中途变价。
 type openAIPricingAtCtxKey struct{}
 
+// A pricing-only handoff also attests to the admitted turn's billing model.
+// Wire/route proof remains independent and must be provided by the transport.
+type openAIAdmittedTurnPricingCtxKey struct{}
+type openAIWSTurnBillingSourceCtxKey struct{}
+
+// WithOpenAIWSTurnBillingModel records the current frame's public/Key model
+// and whether its captured billing mapping is within the native text contract.
+// A later channel-cache edit must not turn a response-priced admitted frame
+// into a proven fixed-model bill. No mapping object or request is retained.
+func WithOpenAIWSTurnBillingModel(ctx context.Context, public, keyModel string, mapping ChannelMappingResult) context.Context {
+	ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, strings.Clone(public))
+	ctx = context.WithValue(ctx, apiKeyMappedModelContextKey{}, strings.Clone(keyModel))
+	known := !mapping.Mapped && (mapping.BillingModelSource == "" || mapping.BillingModelSource == BillingModelSourceRequested ||
+		mapping.BillingModelSource == BillingModelSourceChannelMapped || mapping.BillingModelSource == BillingModelSourceUpstream)
+	return context.WithValue(ctx, openAIWSTurnBillingSourceCtxKey{}, known)
+}
+
 // clampProfitControlThreshold 归一化利润门阈值。Validate/Normalize 已保证
 // margin+buffer < 1，这里只对存量脏数据兜底：阈值非有限或为负时按 0 处理
 // （等价于只放行免费上游）。装门点与 profit-preview 共用，避免口径漂移。
@@ -270,13 +287,21 @@ func OpenAIPricingAtFromContext(ctx context.Context) time.Time {
 // WithOpenAIAdmittedTurnPricing transfers only an already admitted pricing
 // decision. The live receiver owns cancellation, leases, authorization and
 // protocol evidence; the source's request, credentials and body are not kept.
-// Explicit empty values also end a preceding turn's enabled gate or price.
+// Only primitive public/Key-mapped model names accompany the price. Explicit
+// empty values also end a preceding turn's gate, price or billing model.
 func WithOpenAIAdmittedTurnPricing(ctx, source context.Context) context.Context {
 	gate, _ := source.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
 	disabled, _ := source.Value(openAIProfitControlDisabledGroupCtxKey{}).(int64)
 	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
 	ctx = context.WithValue(ctx, openAIProfitControlDisabledGroupCtxKey{}, disabled)
-	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, OpenAIPricingAtFromContext(source))
+	at := OpenAIPricingAtFromContext(source)
+	public, known := RequestedPublicModelFromContext(source)
+	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, at)
+	ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, strings.Clone(public))
+	ctx = context.WithValue(ctx, apiKeyMappedModelContextKey{}, strings.Clone(APIKeyMappedModelFromContext(source)))
+	ctx = context.WithValue(ctx, openAIAdmittedTurnPricingCtxKey{}, known && !at.IsZero())
+	billingKnown, _ := source.Value(openAIWSTurnBillingSourceCtxKey{}).(bool)
+	ctx = context.WithValue(ctx, openAIWSTurnBillingSourceCtxKey{}, billingKnown)
 	return WithUsageUserGroupRate(ctx, source)
 }
 

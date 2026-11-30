@@ -270,8 +270,8 @@ type OpenAIWSIngressHooks struct {
 	APIKeyModelMapping bool
 	TurnStarted        func(turn int, startedAt time.Time)
 	BeforeTurn         func(turn int) error
-	// TurnPricingContext overlays only the admitted turn's pricing decision on
-	// the live send context. Nil preserves the original embedding contract.
+	// TurnPricingContext overlays the admitted turn's price and primitive
+	// billing model on the live send context. Nil keeps legacy embedding behavior.
 	TurnPricingContext func(turn int, ctx context.Context) (context.Context, error)
 	BeforeRequest      func(turn int, payload []byte, originalModel string) error
 	// BeforeRequestWithClientPayload runs at the same admission boundary as

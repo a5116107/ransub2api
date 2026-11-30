@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,6 +162,215 @@ func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
 				}
 				require.EqualValues(t, 1, finalized[1].Load(), "the completed turn must finalize exactly once")
 				require.EqualValues(t, 1, finalized[2].Load(), "the second turn must finalize even when send admission fails")
+			})
+		}
+	}
+}
+
+func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
+	for _, mode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
+		for _, scenario := range []string{"pass", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast"} {
+			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				var writes atomic.Int32
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					terminal := []byte(`{"type":"response.completed","response":{"id":"resp_cost","status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}`)
+					if mode == OpenAIWSIngressModeHTTPBridge {
+						writes.Add(1)
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", terminal)
+						return
+					}
+					conn, err := coderws.Accept(w, r, nil)
+					if err != nil {
+						return
+					}
+					defer func() { _ = conn.CloseNow() }()
+					for {
+						if _, _, err := conn.Read(r.Context()); err != nil {
+							return
+						}
+						writes.Add(1)
+						if err := conn.Write(r.Context(), coderws.MessageText, terminal); err != nil {
+							return
+						}
+					}
+				}))
+				defer upstream.Close()
+				channels, in := procurementTerminalTextFixture(t)
+				account := in.Account
+				account.Credentials["base_url"], account.Credentials["api_key"] = upstream.URL, "sk-test"
+				if scenario == "wrong-wire-key" {
+					account.Credentials["api_key"] = "not-the-wire-key"
+				}
+				account.Extra["openai_apikey_responses_websockets_v2_mode"] = mode
+				account.Extra["openai_passthrough"], account.Extra["openai_responses_supported"] = true, true
+				snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
+				entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+				protocol := "responses_ws_v2"
+				if mode == OpenAIWSIngressModeHTTPBridge {
+					protocol = "responses_http"
+				}
+				if scenario == "wrong-protocol" {
+					if protocol == "responses_http" {
+						protocol = "responses_ws_v2"
+					} else {
+						protocol = "responses_http"
+					}
+				}
+				entry["protocol"] = protocol
+				if scenario == "fast" || scenario == "free-fast" {
+					entry["service_tier"] = "priority"
+					in.Product.FreeOpenAIFast = scenario == "free-fast"
+				}
+				nextEntry := maps.Clone(entry)
+				nextEntry["model"] = "gpt-next"
+				snapshot.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*snapshot.ReceivedAt, entry, nextEntry)
+				account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+				channels.pricingService.pricingData["gpt-next"] = channels.pricingService.pricingData["gpt-fixture"]
+				repo := &billingWSCandidateAccountRepo{}
+				repo.account.Store(account)
+				svc := newOpenAIGatewayServiceWithSettings(t, nil)
+				svc.cfg, svc.channelService = passthroughLifecycleConfig(), channels
+				svc.cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds = 5
+				svc.cache, svc.toolCorrector = &stubGatewayCache{}, NewCodexToolCorrector()
+				svc.httpUpstream, svc.accountRepo, svc.requireLatestTurnAdmission = availabilityWSHTTPUpstream{client: upstream.Client()}, repo, true
+				defer svc.getOpenAIWSConnPool().Close()
+				parent := WithOpenAIWSTurnBillingModel(profitControlTestCtx(in.Product), "gpt-fixture", "gpt-fixture", ChannelMappingResult{})
+				if scenario == "missing-model" {
+					parent = context.WithValue(parent, ctxkey.RequestedPublicModel, "")
+				}
+				priced, _ := svc.WithOpenAIRequestPricingContext(parent, &in.Product.ID)
+				priced.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate).procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
+				live, cancel := context.WithCancel(priced)
+				defer cancel()
+				var prices sync.Map
+				prices.Store(1, priced)
+				var finalized [3]atomic.Int32
+				settled := make(chan int, 3)
+				hooks := &OpenAIWSIngressHooks{
+					BeforeTurn: func(turn int) error {
+						if turn == 1 {
+							return nil
+						}
+						group := *in.Product
+						model, mapped := "gpt-fixture", "gpt-fixture"
+						if scenario == "model-switch" || scenario == "key-model-mismatch" {
+							model, mapped = "gpt-next", "gpt-next"
+						}
+						if scenario == "key-model-mismatch" {
+							mapped = "aliased-price"
+						}
+						if scenario == "disable" {
+							group.ProfitControlEnabled = false
+						}
+						mapping := ChannelMappingResult{}
+						if scenario == "captured-response-billing" {
+							mapping.BillingModelSource = BillingModelSourceResponse
+						}
+						ctx := WithOpenAIWSTurnBillingModel(context.WithValue(parent, ctxkey.Group, &group), model, mapped, mapping)
+						next, _ := svc.WithOpenAITurnPricingContext(ctx, &group.ID)
+						if gate, _ := next.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); gate != nil {
+							gate.procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
+						}
+						prices.Store(turn, next)
+						if scenario == "late-ceiling" || scenario == "stale" || scenario == "wrong-group" || scenario == "disable" {
+							updated := *account
+							updated.Extra = maps.Clone(account.Extra)
+							fresh := decodeUpstreamBillingProbeSnapshot(account.Extra)
+							changed := maps.Clone(entry)
+							if scenario == "late-ceiling" || scenario == "disable" {
+								changed["price_reference"] = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"4"`, 1))
+							}
+							fresh.Data = maps.Clone(fresh.Data)
+							fresh.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*fresh.ReceivedAt, changed)
+							if scenario == "stale" {
+								fresh.FreshUntil = probeTimePtr(time.Now().Add(-time.Second))
+							}
+							if scenario == "wrong-group" {
+								fresh.Data["selected_group_id"] = "43"
+							}
+							updated.Extra[UpstreamBillingProbeExtraKey] = fresh
+							repo.account.Store(&updated)
+						}
+						if scenario == "canceled" {
+							cancel()
+						}
+						return nil
+					},
+					TurnPricingContext: func(turn int, ctx context.Context) (context.Context, error) {
+						price, exists := prices.Load(turn)
+						if !exists {
+							return ctx, denyOpenAITurn("turn_pricing_unavailable")
+						}
+						return WithOpenAIAdmittedTurnPricing(ctx, price.(context.Context)), nil
+					},
+					AfterTurn: func(turn int, _ *OpenAIForwardResult, _ error) {
+						if turn > 0 && turn < 3 {
+							finalized[turn].Add(1)
+						}
+						settled <- turn
+					},
+				}
+				if scenario == "no-hook" {
+					hooks.TurnPricingContext = nil
+				}
+				body := `{"type":"response.create","model":"gpt-fixture","input":"fixture"}`
+				if scenario == "fast" || scenario == "free-fast" {
+					body = strings.TrimSuffix(body, "}") + `,"service_tier":"priority"}`
+				}
+				if scenario == "pass" || scenario == "no-hook" {
+					request := httptest.NewRequest(http.MethodGet, "wss://fixture.example/v1/responses", nil)
+					candidate := svc.WithUpstreamBillingWSCandidateRequest(priced, request, []byte(body), "gpt-fixture", nil)
+					metadata, _ := candidate.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+					require.NotNil(t, metadata.scope)
+					require.True(t, metadata.policyKnown)
+					gate := priced.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+					require.Empty(t, procurementTextCostVetoReason(candidate, gate, account), "qualified WS supply must not be rejected by the candidate-only descriptor")
+				}
+				server, done := startPassthroughLifecycleServer(t, live, svc, account, hooks)
+				defer server.Close()
+				client := dialPassthroughLifecycleClientWithPayload(t, server, body)
+				defer func() { _ = client.CloseNow() }()
+				_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
+				if scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" {
+					require.Error(t, err)
+					require.Zero(t, writes.Load(), "no protocol or turn proof means no generation")
+				} else {
+					require.NoError(t, err, "a qualified first text turn must pass its own physical cost check")
+					select {
+					case <-settled:
+					case <-time.After(3 * time.Second):
+						t.Fatal("first turn did not settle")
+					}
+					if scenario == "model-switch" || scenario == "key-model-mismatch" {
+						body = strings.Replace(body, "gpt-fixture", "gpt-next", 1)
+					}
+					if scenario == "tools" {
+						body = strings.TrimSuffix(body, "}") + `,"tools":[{"type":"web_search"}]}`
+					}
+					writeCtx, stop := context.WithTimeout(t.Context(), time.Second)
+					err = client.Write(writeCtx, coderws.MessageText, []byte(body))
+					stop()
+					require.NoError(t, err)
+					_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
+					if scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" {
+						require.Error(t, err)
+						require.EqualValues(t, 1, writes.Load(), "a rejected second turn must not generate")
+					} else {
+						require.NoError(t, err)
+						require.EqualValues(t, 2, writes.Load())
+					}
+				}
+				_ = client.CloseNow()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+					t.Fatal("ingress did not close")
+				}
+				if scenario != "wrong-protocol" && scenario != "wrong-wire-key" && scenario != "no-hook" && scenario != "missing-model" {
+					require.EqualValues(t, 1, finalized[1].Load())
+					require.EqualValues(t, 1, finalized[2].Load())
+				}
 			})
 		}
 	}

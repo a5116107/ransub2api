@@ -1453,7 +1453,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if _, err := keyTurn.begin(ctx); err != nil {
 		return err
 	}
-	if keyAuthority != nil || s.hasAvailabilityAdmission() || authenticatedResponseOwner {
+	if keyAuthority != nil || s.hasAvailabilityAdmission() || authenticatedResponseOwner || gatewayProfitControlGateActive(ctx) {
 		if _, err := checkAdmission(1, firstClientMessage, gjson.GetBytes(firstClientMessage, "model").String()); err != nil {
 			return err
 		}
@@ -1535,7 +1535,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if _, err := keyTurn.begin(ctx); err != nil {
 					return err
 				}
-				if keyAuthority != nil || s.hasAvailabilityAdmission() || authenticatedResponseOwner {
+				if keyAuthority != nil || s.hasAvailabilityAdmission() || authenticatedResponseOwner || gatewayProfitControlGateActive(ctx) {
 					if _, err := checkAdmission(int(admittedPricingTurn.Load()), payload, model); err != nil {
 						return err
 					}

@@ -587,8 +587,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return errors.New("account is nil")
 	}
 	ctx = WithoutUpstreamBillingCandidateRequest(ctx)
-	// HTTP bridges still bill WS turns; they are outside the native HTTP
-	// text-cost contract until their own per-turn evidence is integrated.
+	// Bridges still bill WS turns: require admitted per-turn billing identity
+	// in addition to the eventual HTTP route/credential/body proof.
 	ctx = context.WithValue(ctx, procurementPhysicalHTTPKey{}, false)
 	agentRecovery := newOpenAIWSAgentRecovery(s, ctx, c)
 	ctx = context.WithValue(ctx, openAIWSAgentRecoveryKey{}, agentRecovery)
@@ -1953,7 +1953,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if err := s.acquireOpenAIRPMForSend(ctx, latest); err != nil {
 			return nil, err
 		}
-		if latest.IsOpenAIOAuth() && latest.GetBaseRPM() > 0 {
+		if latest.IsOpenAIOAuth() && latest.GetBaseRPM() > 0 || gatewayProfitControlGateActive(ctx) {
 			if _, err := checkAdmission(ctx); err != nil {
 				return nil, err
 			}

@@ -24,6 +24,7 @@ func TestProfitControlAdmittedTurnPricingKeepsLiveLifecycle(t *testing.T) {
 	group.RateMultiplier = .5
 	donor, cancelDonor := context.WithCancel(context.WithValue(profitControlTestCtx(group), privateKey{}, "unrelated-source-data"))
 	donor = context.WithValue(donor, ctxkey.UserID, int64(55))
+	donor = WithAPIKeyMappedModel(context.WithValue(donor, ctxkey.RequestedPublicModel, "current-public"), "current-key-model")
 	priced, at := svc.WithOpenAITurnPricingContext(donor, &group.ID)
 	snapshot := WithOpenAIAdmittedTurnPricing(context.Background(), priced)
 	cancelDonor()
@@ -34,6 +35,7 @@ func TestProfitControlAdmittedTurnPricingKeepsLiveLifecycle(t *testing.T) {
 	live, cancel := context.WithTimeout(context.WithValue(profitControlTestCtx(liveGroup), leaseKey{}, "held-live-lease"), time.Minute)
 	defer cancel()
 	live = context.WithValue(live, procurementActualScopeKey{}, "live-wire-evidence")
+	live = WithAPIKeyMappedModel(context.WithValue(live, ctxkey.RequestedPublicModel, "old-public"), "old-key-model")
 	overlaid := WithOpenAIAdmittedTurnPricing(live, snapshot)
 	deadline, ok := live.Deadline()
 	gotDeadline, gotOK := overlaid.Deadline()
@@ -42,6 +44,11 @@ func TestProfitControlAdmittedTurnPricingKeepsLiveLifecycle(t *testing.T) {
 	require.Same(t, liveGroup, overlaid.Value(ctxkey.Group))
 	require.Equal(t, "held-live-lease", overlaid.Value(leaseKey{}))
 	require.Equal(t, "live-wire-evidence", overlaid.Value(procurementActualScopeKey{}))
+	public, known := RequestedPublicModelFromContext(overlaid)
+	require.True(t, known)
+	require.Equal(t, "current-public", public)
+	require.Equal(t, "current-key-model", APIKeyMappedModelFromContext(overlaid))
+	require.Equal(t, true, overlaid.Value(openAIAdmittedTurnPricingCtxKey{}))
 	require.Equal(t, at, OpenAIPricingAtFromContext(overlaid))
 	require.Equal(t, .5, svc.ResolveUserGroupRateMultiplier(overlaid, 55, group.ID, 9))
 	accountRate := .3
@@ -68,6 +75,10 @@ func TestProfitControlAdmittedTurnPricingKeepsLiveLifecycle(t *testing.T) {
 	require.False(t, gatewayProfitControlGateActive(empty))
 	require.True(t, OpenAIPricingAtFromContext(empty).IsZero())
 	require.Equal(t, requestUserGroupRate{}, requestUserGroupRateFromContext(empty))
+	_, known = RequestedPublicModelFromContext(empty)
+	require.False(t, known)
+	require.Empty(t, APIKeyMappedModelFromContext(empty))
+	require.Equal(t, false, empty.Value(openAIAdmittedTurnPricingCtxKey{}))
 }
 
 func TestProfitControlWSTurnHookMissingAndLegacyContract(t *testing.T) {

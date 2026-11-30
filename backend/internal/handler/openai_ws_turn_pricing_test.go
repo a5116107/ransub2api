@@ -120,3 +120,27 @@ func TestOpenAIWSTurnSendSnapshotKeepsPriceAndDisableDecisions(t *testing.T) {
 	_, err = p.forSend(3, send)
 	require.True(t, service.IsOpenAITurnAdmissionError(err))
 }
+
+func TestOpenAIWSTurnPricingTransfersOnlyItsOwnBillingModels(t *testing.T) {
+	var p openAIWSTurnPricing
+	svc := &service.OpenAIGatewayService{}
+	for turn, model := range []string{"public-first", "public-second"} {
+		source := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, model)
+		source = service.WithAPIKeyMappedModel(source, model+"-key-mapped")
+		priced, at := svc.WithOpenAITurnPricingContext(source, nil)
+		p.freeze(turn+1, priced, at)
+	}
+	for turn, model := range map[int]string{1: "public-first", 2: "public-second"} {
+		live := service.WithAPIKeyMappedModel(context.WithValue(t.Context(), ctxkey.RequestedPublicModel, "connection-model"), "connection-key-model")
+		send, err := p.forSend(turn, live)
+		require.NoError(t, err)
+		public, known := service.RequestedPublicModelFromContext(send)
+		require.True(t, known)
+		require.Equal(t, model, public)
+		require.Equal(t, model+"-key-mapped", service.APIKeyMappedModelFromContext(send))
+		_, bill := p.forTurn(turn, time.Time{})
+		_, known = service.RequestedPublicModelFromContext(bill)
+		require.False(t, known, "deferred billing retains no request model or full gate")
+		require.Empty(t, service.APIKeyMappedModelFromContext(bill))
+	}
+}

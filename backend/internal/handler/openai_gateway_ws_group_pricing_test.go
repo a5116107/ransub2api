@@ -179,6 +179,39 @@ func TestOpenAIResponsesWebSocket_HigherTurnPriceAndDisableReachSendAndUsage(t *
 	}
 }
 
+func TestOpenAIResponsesWebSocket_AdmissionAndUsageKeepCurrentModel(t *testing.T) {
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newWSGroupPricingAPIKeyRepoStub(.5)
+			repo.apiKey.ModelMapping = map[string]string{"public-first": "gpt-5.6-sol", "public-next": "gpt-5.6-terra"}
+			var mu sync.Mutex
+			var models [][2]string
+			got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				firstPayload:  `{"type":"response.create","model":"public-first","stream":false}`,
+				secondPayload: `{"type":"response.create","model":"public-next","stream":false}`,
+				ingressMode:   mode, apiKeyService: newWSGroupPricingAPIKeyService(repo), apiKeyCredential: wsGroupPricingKey,
+				accountModelMapping: map[string]any{"gpt-5.6-sol": "gpt-5.6-sol", "gpt-5.6-terra": "gpt-5.6-terra"},
+				afterAccountSlot: func(ctx context.Context) {
+					public, _ := service.RequestedPublicModelFromContext(ctx)
+					mu.Lock()
+					models = append(models, [2]string{public, service.APIKeyMappedModelFromContext(ctx)})
+					mu.Unlock()
+				},
+			})
+			mu.Lock()
+			observed := append([][2]string(nil), models...)
+			mu.Unlock()
+			// The scheduler acquires the first account slot itself; this cache
+			// callback observes the subsequent turn's handler-owned acquisition.
+			require.Equal(t, [][2]string{{"public-next", "gpt-5.6-terra"}}, observed)
+			require.Len(t, got.logs, 2)
+			require.Equal(t, "public-first", got.logs[0].RequestedModel)
+			require.Equal(t, "public-next", got.logs[1].RequestedModel)
+			require.NotEqual(t, got.logs[0].RequestID, got.logs[1].RequestID)
+		})
+	}
+}
+
 func TestOpenAIResponsesWebSocket_KeyMovedToAnotherGroupKeepsConnectionGroup(t *testing.T) {
 	repo := newWSGroupPricingAPIKeyRepoStub(3.0)
 	apiKeyService := newWSGroupPricingAPIKeyService(repo)
