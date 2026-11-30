@@ -169,8 +169,10 @@ func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
 
 func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 	for _, mode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
-		for _, scenario := range []string{"pass", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast"} {
+		for _, scenario := range []string{"pass", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast", "composite-pass", "composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast", "composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch", "composite-canceled"} {
 			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				composite := strings.HasPrefix(scenario, "composite-")
+				scenario := strings.TrimPrefix(scenario, "composite-")
 				var writes atomic.Int32
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					terminal := []byte(`{"type":"response.completed","response":{"id":"resp_cost","status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}`)
@@ -197,6 +199,21 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				}))
 				defer upstream.Close()
 				channels, in := procurementTerminalTextFixture(t)
+				billingGroup := in.Product
+				cheap, expensive := .01e-6, 8e-6
+				card := ChannelModelPricing{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI, InputPrice: &cheap}
+				if composite {
+					parent := *in.Product
+					parent.ID, parent.Platform, parent.ProcurementPolicy = parent.ID+100, PlatformComposite, nil
+					billingGroup = &parent
+					in.Product.RateMultiplier = 99
+					if scenario == "parent-cheap" {
+						parent.ModelPricing = []ChannelModelPricing{card}
+					} else if scenario == "member-cheap" {
+						in.Product.ModelPricing = []ChannelModelPricing{card}
+					}
+					channels.cache.Store(populateChannelCache(nil, map[int64]string{parent.ID: PlatformComposite, in.Product.ID: PlatformOpenAI}))
+				}
 				account := in.Account
 				account.Credentials["base_url"], account.Credentials["api_key"] = upstream.URL, "sk-test"
 				if scenario == "wrong-wire-key" {
@@ -220,7 +237,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				entry["protocol"] = protocol
 				if scenario == "fast" || scenario == "free-fast" {
 					entry["service_tier"] = "priority"
-					in.Product.FreeOpenAIFast = scenario == "free-fast"
+					billingGroup.FreeOpenAIFast = scenario == "free-fast"
 				}
 				nextEntry := maps.Clone(entry)
 				nextEntry["model"] = "gpt-next"
@@ -234,8 +251,11 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				svc.cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds = 5
 				svc.cache, svc.toolCorrector = &stubGatewayCache{}, NewCodexToolCorrector()
 				svc.httpUpstream, svc.accountRepo, svc.requireLatestTurnAdmission = availabilityWSHTTPUpstream{client: upstream.Client()}, repo, true
+				if composite {
+					svc.schedulerSnapshot = NewSchedulerSnapshotService(nil, nil, repo, profitControlGroupRepo{group: in.Product}, nil)
+				}
 				defer svc.getOpenAIWSConnPool().Close()
-				parent := WithOpenAIWSTurnBillingModel(profitControlTestCtx(in.Product), "gpt-fixture", "gpt-fixture", ChannelMappingResult{})
+				parent := WithOpenAIWSTurnBillingModel(profitControlTestCtx(billingGroup), "gpt-fixture", "gpt-fixture", ChannelMappingResult{})
 				if scenario == "missing-model" {
 					parent = context.WithValue(parent, ctxkey.RequestedPublicModel, "")
 				}
@@ -252,7 +272,13 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						if turn == 1 {
 							return nil
 						}
-						group := *in.Product
+						group := *billingGroup
+						if scenario == "next-cheap" || scenario == "next-expensive" {
+							if scenario == "next-expensive" {
+								card.InputPrice = &expensive
+							}
+							group.ModelPricing = []ChannelModelPricing{card}
+						}
 						model, mapped := "gpt-fixture", "gpt-fixture"
 						if scenario == "model-switch" || scenario == "key-model-mismatch" {
 							model, mapped = "gpt-next", "gpt-next"
@@ -268,7 +294,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 							mapping.BillingModelSource = BillingModelSourceResponse
 						}
 						ctx := WithOpenAIWSTurnBillingModel(context.WithValue(parent, ctxkey.Group, &group), model, mapped, mapping)
-						next, _ := svc.WithOpenAITurnPricingContext(ctx, &group.ID)
+						next, _ := svc.WithOpenAITurnPricingContext(ctx, &in.Product.ID)
 						if gate, _ := next.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); gate != nil {
 							gate.procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
 						}
@@ -332,7 +358,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				client := dialPassthroughLifecycleClientWithPayload(t, server, body)
 				defer func() { _ = client.CloseNow() }()
 				_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
-				if scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" {
+				if scenario == "parent-cheap" || scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" {
 					require.Error(t, err)
 					require.Zero(t, writes.Load(), "no protocol or turn proof means no generation")
 				} else {
@@ -353,7 +379,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					stop()
 					require.NoError(t, err)
 					_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
-					if scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" {
+					if scenario == "next-cheap" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" {
 						require.Error(t, err)
 						require.EqualValues(t, 1, writes.Load(), "a rejected second turn must not generate")
 					} else {
@@ -367,7 +393,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("ingress did not close")
 				}
-				if scenario != "wrong-protocol" && scenario != "wrong-wire-key" && scenario != "no-hook" && scenario != "missing-model" {
+				if scenario != "parent-cheap" && scenario != "wrong-protocol" && scenario != "wrong-wire-key" && scenario != "no-hook" && scenario != "missing-model" {
 					require.EqualValues(t, 1, finalized[1].Load())
 					require.EqualValues(t, 1, finalized[2].Load())
 				}

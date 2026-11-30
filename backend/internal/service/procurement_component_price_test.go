@@ -185,6 +185,115 @@ func TestProcurementTextCostInitialSendReselectRequiresZeroEarlierSends(t *testi
 	}
 }
 
+func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T) {
+	for _, engine := range []string{"openai", "native"} {
+		for _, scenario := range []string{"catalog", "parent-card-cheap", "member-card-cheap", "parent-channel-cheap", "member-channel-cheap", "other-provider-card", "zero-sale", "user-discount", "free-fast", "stale", "wrong-key", "wrong-group", "tools", "disabled"} {
+			t.Run(engine+"/"+scenario, func(t *testing.T) {
+				channels, in := procurementTerminalTextFixture(t)
+				member := in.Product
+				parent := *member
+				parent.ID, parent.Platform, parent.ProcurementPolicy = member.ID+100, PlatformComposite, nil
+				member.RateMultiplier = 99
+				parent.ProfitMinMargin, parent.ProfitSafetyBuffer = .49, .49 // Only the member owns these constraints.
+				var sends atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					sends.Add(1)
+					_, _ = w.Write([]byte(`{"fixture":true}`))
+				}))
+				defer server.Close()
+				in.Account.Credentials["base_url"] = server.URL
+				body, key, want := `{"model":"gpt-fixture","input":"fixture"}`, in.Account.GetCredential("api_key"), ""
+				cheap := .01e-6
+				card := ChannelModelPricing{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI, InputPrice: &cheap}
+				var configured []Channel
+				switch scenario {
+				case "parent-card-cheap":
+					parent.ModelPricing, want = []ChannelModelPricing{card}, "procurement_text_cost_failed"
+				case "member-card-cheap":
+					member.ModelPricing = []ChannelModelPricing{card}
+				case "parent-channel-cheap":
+					configured = []Channel{{ID: 2, Status: StatusActive, GroupIDs: []int64{parent.ID}, ModelPricing: []ChannelModelPricing{card}}}
+					want = "procurement_text_cost_failed"
+				case "member-channel-cheap":
+					configured = []Channel{{ID: 2, Status: StatusActive, GroupIDs: []int64{member.ID}, ModelPricing: []ChannelModelPricing{card}}}
+				case "other-provider-card":
+					card.Platform = PlatformAnthropic
+					configured = []Channel{{ID: 2, Status: StatusActive, GroupIDs: []int64{parent.ID}, ModelPricing: []ChannelModelPricing{card}}}
+				case "zero-sale", "user-discount":
+					parent.RateMultiplier, want = 0, openAIProfitFilterReasonThreshold
+					if scenario == "user-discount" {
+						parent.RateMultiplier = .1
+					}
+				case "free-fast":
+					parent.FreeOpenAIFast = true
+					body = strings.TrimSuffix(body, "}") + `,"service_tier":"priority"}`
+				case "wrong-key":
+					key, want = "not-the-wire-key", "procurement_text_cost_unavailable"
+				case "wrong-group":
+					want = "account_binding_changed"
+				case "tools":
+					body, want = strings.TrimSuffix(body, "}")+`,"tools":[{"type":"web_search"}]}`, "procurement_text_cost_unavailable"
+				case "disabled":
+					member.ProcurementPolicy.TextCost = "not_required"
+				}
+				snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+				entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+				if scenario == "free-fast" {
+					entry["service_tier"] = "priority"
+				}
+				if scenario == "stale" {
+					snapshot.FreshUntil, want = probeTimePtr(time.Now().Add(-time.Second)), "profit_upstream_rate_unavailable"
+				}
+				in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+				channels.cache.Store(populateChannelCache(configured, map[int64]string{parent.ID: PlatformComposite, member.ID: PlatformOpenAI}))
+				ctx := context.WithValue(profitControlTestCtx(&parent), ctxkey.RequestedPublicModel, "gpt-fixture")
+				snapshotService := NewSchedulerSnapshotService(nil, nil, nil, profitControlGroupRepo{group: member}, nil)
+				upstream := availabilityWSHTTPUpstream{client: server.Client()}
+				openai := &OpenAIGatewayService{cfg: &config.Config{}, schedulerSnapshot: snapshotService, channelService: channels, accountRepo: &turnAdmissionRepo{account: in.Account}, httpUpstream: upstream}
+				native := &GatewayService{cfg: &config.Config{}, schedulerSnapshot: snapshotService, channelService: channels, accountRepo: gatewayProfitAccountRepo{account: in.Account}, httpUpstream: upstream}
+				if engine == "openai" {
+					ctx, _ = openai.WithOpenAIRequestPricingContext(ctx, &member.ID)
+				} else {
+					ctx, _ = WithGatewayTokenRequestPricing(ctx)
+					ctx = native.withGatewayProfitControlGate(ctx, &member.ID)
+				}
+				// The selection snapshot owns group policy; this physical-send
+				// fixture reads its account directly through the original repo.
+				openai.schedulerSnapshot, native.schedulerSnapshot = nil, nil
+				gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+				require.NotNil(t, gate)
+				require.Equal(t, member.ID, gate.groupID)
+				require.Equal(t, parent.ID, gate.userGroupRate.groupID)
+				require.InDelta(t, parent.RateMultiplier*.8, gate.threshold, 1e-12)
+				request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", strings.NewReader(body))
+				require.NoError(t, err)
+				request.Header.Set("Authorization", "Bearer "+key)
+				request.Header.Set("X-Sub2API-Group-ID", "42")
+				if scenario == "wrong-group" {
+					request.Header.Set("X-Sub2API-Group-ID", "43")
+				}
+				var response *http.Response
+				if engine == "openai" {
+					response, err = openai.doOpenAIUpstream(request, "", in.Account)
+				} else {
+					response, err = native.doGatewayUpstream(request, "", in.Account)
+				}
+				if want != "" {
+					var denied *OpenAITurnAdmissionError
+					require.ErrorAs(t, err, &denied)
+					require.Equal(t, want, denied.Reason)
+					require.Nil(t, response)
+					require.Zero(t, sends.Load())
+					return
+				}
+				require.NoError(t, err, "a fully priced composite request must use its parent sale, not reject the parent platform")
+				require.NoError(t, response.Body.Close())
+				require.EqualValues(t, 1, sends.Load())
+			})
+		}
+	}
+}
+
 func TestProcurementTextCostUsesRequestPricingInstant(t *testing.T) {
 	channels, in := procurementTerminalTextFixture(t)
 	at := time.Now().UTC().Truncate(time.Minute).Add(-30 * time.Second)
@@ -436,7 +545,6 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 				want = "nil"
 			case "composite":
 				in.Product.Platform = PlatformComposite
-				want = "nil"
 			case "wrong-provider":
 				in.Account.Platform = PlatformAnthropic
 				want = "nil"

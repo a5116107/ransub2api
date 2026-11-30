@@ -1,11 +1,10 @@
 # 项目状态
 
 ## 恢复检查点
-
 <!-- resume:start -->
-D7.4-B2.12 done | base=ad832539e; same checkout/ref.
-Win166.143/15.138s; Linux139.977/12.051s; PG20.442s; UI71; vet/lint0.
-Next: B2 tools/media/composite billing → C2 eligibility/ownership.
+D7.4-B2.13 done | base=385766710; single ref.
+Win172.438/15.351; Linux146.166/11.794; PG19.337; default3 2.494; UI71.
+Next: B2 tool/media scope+quote -> C2. vet/lint0; Go6=ed6a1124.
 28/20/8; local only, no CI/push/PR/deploy.
 <!-- resume:end -->
 
@@ -14,7 +13,7 @@ Next: B2 tools/media/composite billing → C2 eligibility/ownership.
 更新：2026-11-30。倍率内多供应商调度，保护质量与缓存，便于同步上游。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
-- 原28项20done/8partial，子项不累计；本地验收见下，现金价延期。
+- 原28项20done/8partial；子项不累计，现金价延期。
 
 ## 任务进度
 
@@ -30,12 +29,12 @@ Next: B2 tools/media/composite billing → C2 eligibility/ownership.
 | D3.2 | done | 工具/预算/历史线路与可选时效UI/PG已验；默认历史，不启用或授予资格 |
 | D3 | in_progress | 原准入/工具、来源监测关联/原因/恢复已验；其他能力/插件计量待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
-| D4.2 | done | 配置失败/空对象/错组拒绝，HTTP/WS/免费及恢复；原断言、默认标签、vet及Linux完整通过 |
+| D4.2 | done | 配置失败/空/错组拒绝及恢复；HTTP/WS/免费、默认标签/静态/Linux通过 |
 | M1 | done | 未引用辅助符号及死计数器已删，unused归零 |
 | M2 | done | 历史断言/错误处理/静态修复已验 |
 | M2.1 | done | 7368pass/2原skip；race/静态、PR10/.4生产/UI/结算已验 |
 | M3 | done | WinSock持久故障识别与5轮真实备用链通过，超时/重置不误判 |
-| M4 | done | 三处私有原子持久化收敛；22项Windows失败修复，双平台回归/vet/lint通过 |
+| M4 | done | 三处原子持久化收敛、22项Win修复；双平台/静态通过 |
 | M5 | done | 生产依赖边界保留，兼容测试例外明确；lint及生产负向检查通过 |
 | M6 | done | ProxyService.TestConnection假成功已删；引用0，编译/vet通过 |
 | M7 | done | AccountService.TestCredentials假成功已删；引用0，编译/vet通过 |
@@ -46,7 +45,7 @@ Next: B2 tools/media/composite billing → C2 eligibility/ownership.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M13 | done | 重复GroupService.GetStats已删；引用0，race/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
-| D4 | in_progress | HTTP/WS文本成本、响应下界/零发送重选已验；工具媒体/复合待验 |
+| D4 | in_progress | HTTP/WS/复合父价及零发送重选已验；工具媒体/映射待核 |
 | D5 | in_progress | 来源同Key/线路/模型的缓存、等待与真实尝试关联已验；实际组、缓存域与估计待证据 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -63,6 +62,7 @@ Next: B2 tools/media/composite billing → C2 eligibility/ownership.
 | D7.4-B2.9 | done | HTTP/响应结算下界/同名异价隔离、双平台/PG/CAS/UI已验；默认关，全协议父项开放 |
 | D7.4-B2.10/B2.11 | done | WS同轮门/账单；HTTP零发送重选；双平台/PG/静态已验 |
 | D7.4-B2.12 | done | 三链逐轮模型/文本成本；48变体、双平台/PG/静态/UI已验 |
+| D7.4-B2.13 | done | 父价/子保护/额度修复；双平台/PG/默认三轮/静态/UI已验 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消排空/拒绝零计费/唯一结算与清理已验，详见DECISIONS |
@@ -74,17 +74,17 @@ Next: B2 tools/media/composite billing → C2 eligibility/ownership.
 | D9.3 | done | 生产TCP reset/唯一终态/中英UI/SSE通过；不等于所有旧会话恢复 |
 | D9.4 | done | 11427零记账；保留生产正负例，8离线/9工具/Go回归通过 |
 | D9.5 | done | Gemini profile/终端入口配置；生产CLI两轮成功；不推广自动检测 |
-| D9.6 | done | Win/Linux HTTP1/2及race/vet/lint；副本/回退/生产UI、SSE双ID与唯一结算通过 |
+| D9.6 | done | 双平台/静态；副本回退、生产UI/SSE双ID与唯一结算通过 |
 | R1 | done | 2.25.5-ransub.2/86a1db655上线，程序/镜像/UI/SSE145188唯一结算一致，开发线保留 |
-| R1.1–R1.7 | done | PR7–14的历史发行、迁移/回退、UI及唯一结算已验，版本证据保留于DECISIONS |
+| R1.1–R1.7 | done | PR7–14发行/迁移回退/UI/唯一结算；版本见DECISIONS |
 
 ## 工作区与验证约定
-- 唯一工作树；不建clone/worktree/副本，origin自有、upstream禁推。
-- 验证见DECISIONS；并发1–2，夹具非供应商验收。
-- 不增平行实现/台账；C盘effb8271不计主线，开发统一H盘。
+- 唯一H盘工作树；不建副本，origin自有、upstream禁推。
+- DECISIONS存证；并发1–2，夹具非生产。
+- C盘effb8271非主线；不增实现/台账。
 
 ## 下一项工作
-B2工具媒体/复合成本→C2；真实组/缓存域/混版/长流开放。
+B2工具媒体报价/scope→C2；实际组/缓存域/混版/长流开放。
 
 ## 外部等待与清理
 

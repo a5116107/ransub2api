@@ -70,6 +70,38 @@ func TestOpenAIGatewayServiceRecordUsage_RejectsNilInput(t *testing.T) {
 	require.Error(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{}))
 }
 
+func TestOpenAIGatewayServiceRecordUsage_CompositeQuotaUsesConcreteAccount(t *testing.T) {
+	for _, platform := range []string{PlatformOpenAI, PlatformComposite} {
+		for _, mode := range []string{"implicit", "explicit", "cyber"} {
+			t.Run(platform+"/"+mode, func(t *testing.T) {
+				usage := &openAIRecordUsageLogRepoStub{inserted: true}
+				money := &openAIRecordUsageBillingRepoStub{}
+				svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(usage, money, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+				parent := &Group{ID: 55, Platform: platform, RateMultiplier: .5}
+				user := &User{ID: 61}
+				key := &APIKey{ID: 51, GroupID: &parent.ID, Group: parent, User: user, Quota: 10}
+				account := &Account{ID: 71, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+				input := &OpenAIRecordUsageInput{Result: &OpenAIForwardResult{RequestID: "quota-scope", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 200}}, APIKey: key, User: user, Account: account}
+				want := PlatformOpenAI
+				if mode == "explicit" {
+					input.QuotaPlatform, want = PlatformGemini, PlatformGemini // Preserve the handler's captured quota authority.
+				}
+				if mode == "cyber" {
+					svc.RecordCyberPolicyUsageLog(t.Context(), CyberPolicyUsageInput{RequestID: input.Result.RequestID, Model: input.Result.Model,
+						InputTokens: 1000, OutputTokens: 200, APIKey: key, Account: account})
+				} else {
+					require.NoError(t, svc.RecordUsage(t.Context(), input))
+				}
+				require.Equal(t, 1, money.calls)
+				require.NotNil(t, money.lastCmd)
+				require.Equal(t, want, money.lastCmd.PlatformQuotaPlatform)
+				require.Positive(t, money.lastCmd.PlatformQuotaCost)
+				require.Equal(t, &parent.ID, usage.lastLog.GroupID, "quota platform must not replace the sales product")
+			})
+		}
+	}
+}
+
 func TestRecordCyberPolicyUsageLog_BillsRealUpstreamTokens(t *testing.T) {
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	userRepo := &openAIRecordUsageUserRepoStub{}

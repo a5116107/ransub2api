@@ -48,8 +48,8 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		public, known := RequestedPublicModelFromContext(ctx)
 		// Different model-selection/response pricing contracts require their own
 		// final billing descriptor. Do not infer it from a display alias.
-		if !known || scope == nil || public != scope.Model || account == nil || account.Platform != group.Platform ||
-			account.Type != AccountTypeAPIKey || group.Platform != PlatformOpenAI ||
+		if !known || scope == nil || public != scope.Model || account == nil || account.Platform != PlatformOpenAI ||
+			account.Type != AccountTypeAPIKey || (group.Platform != PlatformOpenAI && group.Platform != PlatformComposite) ||
 			(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "responses_ws_v2") {
 			return nil
 		}
@@ -199,9 +199,16 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if in.ProductPreview != nil && in.ProductPreview.SaleUserID != nil {
 		out.Basis = "user_group_base_context"
 	}
+	// A composite parent supplies the sale card, not membership or procurement
+	// authority. Only the terminal's concrete OpenAI descriptor and settlement
+	// envelope can price it here; the existing administrative preview remains
+	// scoped to concrete products. Keep the parent's ID/platform for native
+	// provider-specific channel lookup instead of borrowing its member's card.
+	compositeText := in.Product != nil && in.Product.Platform == PlatformComposite && in.Account != nil &&
+		in.Account.Platform == PlatformOpenAI && len(in.settlementTiers) > 0
 	if in.EvaluatedAt.IsZero() || in.ReadStarted.IsZero() || in.Product == nil || in.Account == nil || in.ProductPreview == nil ||
 		in.Account.ID != in.Request.AccountID || in.ProductPreview.GroupID != in.Product.ID || in.ProductPreview.Version < 1 ||
-		in.Product.Status != StatusActive || in.Product.Platform != in.Account.Platform || in.Product.Platform == PlatformComposite ||
+		in.Product.Status != StatusActive || (!compositeText && (in.Product.Platform != in.Account.Platform || in.Product.Platform == PlatformComposite)) ||
 		in.ProductPreview.State != "constraints_passed" || !billingApplicabilityScopeShapeKnown(in.Request.Scope) || ctx.Err() != nil {
 		return unknown("scope_unconfirmed")
 	}

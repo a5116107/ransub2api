@@ -68,11 +68,36 @@ func TestUsageBillingRawQuoteBoundarySurvivesStorageWithoutDoubleRounding(t *tes
 }
 
 func TestUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T) {
+	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformOpenAI)
+}
+
+func TestUsageBillingCompositeKeepsParentSaleThroughPostgresRateChange(t *testing.T) {
+	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformComposite)
+}
+
+type saleSnapshotBillingRepo struct {
+	*usageBillingRepository
+	commands []service.UsageBillingCommand
+}
+
+func (r *saleSnapshotBillingRepo) StageUsageBilling(ctx context.Context, command *service.UsageBillingCommand, usage *service.UsageLog) error {
+	r.commands = append(r.commands, *command)
+	return r.usageBillingRepository.StageUsageBilling(ctx, command, usage)
+}
+
+func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, platform string) {
+	t.Helper()
 	ctx := t.Context()
 	db, client := newBillingAuditDatabase(t)
 	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", PasswordHash: "hash", Balance: 10})
 	var groupID int64
-	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled) VALUES('sale-snapshot','openai',0.8,true) RETURNING id`).Scan(&groupID))
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled) VALUES('sale-snapshot',$1,0.8,true) RETURNING id`, platform).Scan(&groupID))
+	memberID := groupID
+	if platform == service.PlatformComposite {
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled) VALUES('scheduled-member','openai',99,true) RETURNING id`).Scan(&memberID))
+		_, err := db.ExecContext(ctx, `UPDATE groups SET model_pricing='[{"models":["gpt-5.1"],"platform":"openai","input_price":0.000001,"output_price":0.000002}]'::jsonb WHERE id=$1`, groupID)
+		require.NoError(t, err)
+	}
 	group, err := NewGroupRepository(client, db).GetByIDLite(ctx, groupID)
 	require.NoError(t, err)
 	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &groupID, Key: "fixture-" + uuid.NewString(), Name: "frozen-sale", Quota: 10})
@@ -87,16 +112,19 @@ func TestUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T) {
 	cfg.Gateway.UserGroupRateCacheTTLSeconds = 1
 	keys := service.NewAPIKeyService(NewAPIKeyRepository(client, db), NewUserRepository(client, db), NewGroupRepository(client, db), nil, nil, nil, cfg)
 	billing := service.NewBillingService(cfg, nil)
-	svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), NewUsageBillingRepository(client, db), NewUserRepository(client, db), nil, rates, nil, cfg, nil, nil, billing, nil, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+	resolver := service.NewModelPricingResolver(nil, billing)
+	snapshot := service.NewSchedulerSnapshotService(nil, nil, nil, NewGroupRepository(client, db), nil)
+	money := &saleSnapshotBillingRepo{usageBillingRepository: NewUsageBillingRepository(nil, db).(*usageBillingRepository)}
+	svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), money, NewUserRepository(client, db), nil, rates, nil, cfg, snapshot, nil, billing, nil, nil, nil, &service.DeferredService{}, nil, nil, resolver, nil, nil, nil, nil)
 	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
 	parent := context.WithValue(ctx, ctxkey.Group, group)
 	parent = context.WithValue(parent, ctxkey.UserID, user.ID)
-	admitted, at := svc.WithOpenAIRequestPricingContext(parent, &groupID)
+	admitted, at := svc.WithOpenAIRequestPricingContext(parent, &memberID)
 	require.Equal(t, rate, svc.ResolveUserGroupRateMultiplier(admitted, user.ID, groupID, group.RateMultiplier))
 	require.NoError(t, rates.SyncUserGroupRates(ctx, user.ID, map[int64]*float64{groupID: &changed}))
 	// Exercise an actual expired cache, rather than inventing a second price reader.
 	time.Sleep(1100 * time.Millisecond)
-	next, nextAt := svc.WithOpenAIRequestPricingContext(parent, &groupID)
+	next, nextAt := svc.WithOpenAIRequestPricingContext(parent, &memberID)
 	require.Equal(t, changed, svc.ResolveUserGroupRateMultiplier(next, user.ID, groupID, group.RateMultiplier))
 	expectedTotal := 0.0
 	for i, snapshot := range []struct {
@@ -113,15 +141,30 @@ func TestUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T) {
 		require.Equal(t, snapshot.at, service.OpenAIPricingAtFromContext(send))
 		worker := service.WithUsageUserGroupRate(context.Background(), send)
 		for j := 0; j < 2; j++ {
-			require.NoError(t, svc.RecordUsage(worker, input))
+			err := svc.RecordUsage(worker, input)
+			require.NotEmpty(t, money.commands)
+			require.Equal(t, service.PlatformOpenAI, money.commands[len(money.commands)-1].PlatformQuotaPlatform, "the parent is the sale, not a concrete quota platform")
+			if j == 1 {
+				require.Len(t, money.commands, 2*(i+1))
+				first, repeated := money.commands[2*i], money.commands[2*i+1]
+				first.PlatformUsageAt, repeated.PlatformUsageAt = time.Time{}, time.Time{}
+				require.Equal(t, first, repeated, "repeat delivery must retain the exact billing command, excluding observation time")
+			}
+			require.NoError(t, err)
 		}
 		var amount, multiplier float64
 		var count int
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),min(actual_cost),min(rate_multiplier) FROM usage_logs WHERE request_id=$1 AND api_key_id=$2`, id, key.ID).Scan(&count, &amount, &multiplier))
+		var billedGroup int64
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),min(actual_cost),min(rate_multiplier),min(group_id) FROM usage_logs WHERE request_id=$1 AND api_key_id=$2`, id, key.ID).Scan(&count, &amount, &multiplier, &billedGroup))
 		require.Equal(t, 1, count, "retry must settle the original request only once")
+		require.Equal(t, groupID, billedGroup, "the sale belongs to the parent, never the scheduled member")
 		require.Equal(t, snapshot.rate, multiplier)
-		expected, err := billing.CalculateCost("gpt-5.1", service.UsageTokens{InputTokens: 1000, OutputTokens: 200}, snapshot.rate)
+		expected, err := billing.CalculateCostUnified(service.CostInput{Ctx: worker, Model: "gpt-5.1", GroupID: &groupID, Group: group,
+			Tokens: service.UsageTokens{InputTokens: 1000, OutputTokens: 200}, RateMultiplier: snapshot.rate, PricingAt: snapshot.at, Resolver: resolver})
 		require.NoError(t, err)
+		if platform == service.PlatformComposite {
+			require.InDelta(t, .0014*snapshot.rate, expected.ActualCost, 1e-12, "use the persisted parent price card, not member/catalog fallback")
+		}
 		require.InDelta(t, service.QuantizeUsageBillingAmount(expected.ActualCost), amount, 1e-8)
 		expectedTotal += amount
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=$2`, id, key.ID).Scan(&count))
