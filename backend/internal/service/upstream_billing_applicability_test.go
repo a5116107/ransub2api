@@ -17,6 +17,54 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestBillingApplicabilityClientFunctionsRequireExplicitContract(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Second)
+	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {
+		for _, capability := range []any{"text", "client_function", "", "web_search", nil, true} {
+			for _, version := range []int{1, 2, 3, 4} {
+				entry := billingApplicabilityEntry(protocol, "unspecified", true)
+				entry["capability"] = capability
+				fixture := billingApplicabilityFixture(at, entry)
+				fixture["schema_version"] = version
+				raw, err := json.Marshal(fixture)
+				require.NoError(t, err)
+				declaration := decodeUpstreamBillingApplicability(raw, at)
+				valid := version == 4 && (capability == "text" || capability == "client_function")
+				if !valid {
+					require.Nil(t, declaration, fmt.Sprintf("v%d capability=%v must not erase capability", version, capability))
+					continue
+				}
+				require.NotNil(t, declaration)
+				declaration.setConclusions(at)
+				require.Equal(t, "covered", declaration.Entries[0].Conclusion)
+				for _, requested := range []string{"text", "client_function"} {
+					scope := AvailabilityRequestScope{Version: 2, Protocol: protocol, Stream: protocol == "responses_ws_v2", Model: "gpt-fixture", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: requested}
+					if requested == "client_function" {
+						scope.Version = 5
+					}
+					want := "unknown"
+					if requested == capability {
+						want = "covered"
+					}
+					require.Equal(t, want, declaration.verdict(&scope, at), "same-name capabilities must not borrow declarations")
+				}
+			}
+		}
+	}
+	entry := billingApplicabilityEntry("responses_http", "unspecified", true)
+	fixture := billingApplicabilityFixture(at, entry)
+	raw, err := json.Marshal(fixture)
+	require.NoError(t, err)
+	declaration := decodeUpstreamBillingApplicability(raw, at)
+	require.NotNil(t, declaration, "legacy declarations remain text-only")
+	scope := AvailabilityRequestScope{Model: "gpt-fixture", Protocol: "responses_http", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "client_function"}
+	require.Equal(t, "unknown", declaration.verdict(&scope, at))
+	fixture["schema_version"] = 4
+	raw, err = json.Marshal(fixture)
+	require.NoError(t, err)
+	require.Nil(t, decodeUpstreamBillingApplicability(raw, at), "v4 requires an explicit capability, not implicit text")
+}
+
 func TestBillingApplicabilityResponsesOutputScope(t *testing.T) {
 	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {
 		for _, summary := range []string{"", "none", "auto", "concise", "detailed"} {

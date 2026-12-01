@@ -9,6 +9,38 @@ const account = (current?: Account['extra']) => ({ id: 42, type: 'apikey', extra
 const build = (wrapper: ReturnType<typeof mount>) => (wrapper.vm as unknown as { buildUpdate: () => UpstreamBillingManualApplicabilityUpdate | undefined }).buildUpdate()
 
 describe('manual rate applicability editor', () => {
+  it('requires explicit function scope and clears it for Chat without upgrading text-only contracts', async () => {
+    const wrapper = mount(UpstreamBillingManualApplicabilityForm, { props: { account: account(), show: true } })
+    await wrapper.get('[data-testid="manual-edit"]').setValue(true)
+    await wrapper.get('[data-testid="manual-version"]').setValue('review-functions')
+    await wrapper.get('[data-testid="manual-reason"]').setValue('reviewed function contract')
+    await wrapper.get('[data-testid="manual-model"]').setValue('wire-fixture')
+    await wrapper.get('[data-testid="manual-confirm"]').setValue(true)
+    const plain = build(wrapper)
+    expect(plain && 'entries' in plain && plain.entries[0]).not.toHaveProperty('capability')
+    await wrapper.get('[data-testid="manual-capability"]').setValue('client_function')
+    expect(wrapper.get('[data-testid="manual-capability-hint"]').text()).toContain('capabilityHint')
+    expect(build(wrapper)).toMatchObject({ entries: [{ capability: 'client_function' }] })
+    await wrapper.get('[data-testid="manual-add"]').trigger('click')
+    await wrapper.findAll('[data-testid="manual-model"]')[1]!.setValue('other-fixture')
+    expect(build(wrapper)).toMatchObject({ entries: [{ capability: 'client_function' }, { capability: 'text' }] })
+    await wrapper.findAll('[data-testid="manual-protocol"]')[0]!.setValue('chat_http')
+    const chat = build(wrapper)
+    expect(chat && 'entries' in chat && chat.entries[0]).not.toHaveProperty('capability')
+    expect(wrapper.findAll('[data-testid="manual-capability"]')).toHaveLength(1)
+  })
+
+  it('reopens a function contract without borrowing the neighboring text declaration', async () => {
+    const extra = { upstream_billing_manual_applicability: { status: 'active', revision: 'functions-1', source_version: 'review-1', reason: 'reviewed', expires_at: new Date(Date.now() + 3600000).toISOString(),
+      entries: [{ model: 'wire-fixture', protocol: 'responses_http', service_tier: 'unspecified', reasoning_effort: 'unspecified', context: 'all', capability: 'client_function', group_rate_applies: true, conclusion: 'covered' }] } } as Account['extra']
+    const wrapper = mount(UpstreamBillingManualApplicabilityForm, { props: { account: account(extra), show: true } })
+    expect(build(wrapper)).toBeUndefined()
+    await wrapper.get('[data-testid="manual-edit"]').setValue(true)
+    expect((wrapper.get('[data-testid="manual-capability"]').element as HTMLSelectElement).value).toBe('client_function')
+    await wrapper.get('[data-testid="manual-confirm"]').setValue(true)
+    expect(build(wrapper)).toMatchObject({ expected_revision: 'functions-1', entries: [{ capability: 'client_function' }] })
+  })
+
   it('does not silently renew on an ordinary save', () => {
     const wrapper = mount(UpstreamBillingManualApplicabilityForm, { props: { account: account(), show: true } })
     expect(build(wrapper)).toBeUndefined()

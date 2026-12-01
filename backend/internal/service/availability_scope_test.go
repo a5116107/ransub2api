@@ -95,6 +95,63 @@ func TestAvailabilityTextParallelToolCalls(t *testing.T) {
 	}
 }
 
+func TestAvailabilityClientFunctionsKeepIndependentScope(t *testing.T) {
+	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {
+		request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/responses", nil)
+		extra := ""
+		if protocol == "responses_ws_v2" {
+			request.Method, request.URL.Scheme, extra = http.MethodGet, "wss", `,"type":"response.create"`
+		}
+		for _, input := range []string{
+			`"private prompt"`,
+			`[{"type":"function_call","id":"fc_private","call_id":"call_private","name":"private_tool","arguments":"{\"secret\":42}","status":"completed"},{"type":"function_call_output","call_id":"call_private","output":"private result"}]`,
+		} {
+			for _, choice := range []string{`"auto"`, `"required"`, `"none"`, `{"type":"function","name":"private_tool"}`} {
+				body := []byte(`{"model":"gpt-fixture","input":` + input + `,"tools":[{"type":"function","name":"private_tool","description":"private description","parameters":{"type":"object","properties":{}},"strict":true}],"tool_choice":` + choice + `,"parallel_tool_calls":true,"reasoning":{"summary":"auto"},"text":{"verbosity":"high"}` + extra + `}`)
+				t.Run(protocol+"/"+input+"/"+choice, func(t *testing.T) {
+					scope := availabilityScopeForRequest(request, body)
+					require.NotNil(t, scope)
+					require.Equal(t, 5, scope.Version)
+					require.Equal(t, "client_function", scope.Capability)
+					require.True(t, billingApplicabilityScopeShapeKnown(*scope), "administrative and physical scopes must round-trip")
+					raw, err := json.Marshal(scope)
+					require.NoError(t, err)
+					require.NotContains(t, string(raw), "private")
+					plain := availabilityScopeForRequest(request, []byte(`{"model":"gpt-fixture","input":"hello"`+extra+`}`))
+					require.NotEqual(t, scope, plain, "text observations never prove client functions")
+				})
+			}
+		}
+		history := []byte(`{"model":"gpt-fixture","input":[{"type":"function_call_output","call_id":"old_call","output":"old text"}]` + extra + `}`)
+		require.Equal(t, "client_function", availabilityScopeForRequest(request, history).Capability)
+	}
+}
+
+func TestAvailabilityClientFunctionsRejectUnsupportedShapes(t *testing.T) {
+	for _, options := range []string{
+		`"tools":[{"type":"web_search"}]`,
+		`"tools":[{"type":"function","name":"lookup"},{"type":"code_interpreter"}]`,
+		`"tools":[{"type":"function","name":"lookup"},{"type":"function","name":"lookup"}]`,
+		`"tools":[{"type":"function","name":"lookup","unknown":true}]`,
+		`"tools":[{"type":"function","name":"lookup","strict":"true"}]`,
+		`"tools":[{"type":"function","name":"lookup","parameters":[]}]`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":{"type":"function","name":"other"}`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":{"type":"function","name":"lookup","unknown":true}`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":null`,
+		`"input":[{"type":"function_call_output","call_id":"call","output":[{"type":"input_image","image_url":"private"}]}]`,
+		`"input":[{"type":"function_call","call_id":"call","name":"lookup","arguments":"[]"}]`,
+		`"input":[{"type":"function_call","call_id":"call","name":"lookup","arguments":"{}","status":"in_progress"}]`,
+		`"input":[{"type":"function_call_output","call_id":"","output":"text"}]`,
+		`"input":[{"type":"reasoning","encrypted_content":"private"}]`,
+	} {
+		body := []byte(`{"model":"gpt-fixture",` + options + `}`)
+		require.Nil(t, availabilityScopeForRequest(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), body), options)
+	}
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		require.Nil(t, availabilityScopeForRequest(httptest.NewRequest(http.MethodPost, path, nil), []byte(`{"model":"gpt-fixture","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","name":"lookup"}]}`)))
+	}
+}
+
 func TestAvailabilityResponsesTextVerbosity(t *testing.T) {
 	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {
 		request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)

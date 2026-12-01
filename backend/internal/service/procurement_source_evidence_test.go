@@ -30,6 +30,31 @@ func mustJSONForEvidence(t *testing.T, value any) []byte {
 	return raw
 }
 
+func TestProcurementSourceEvidenceKeepsClientFunctionQuotesSeparate(t *testing.T) {
+	row, account, binding, at := procurementEvidenceFixture(t)
+	snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
+	pricing := newAPIPricingApplicabilityFixture(t, *snapshot.ReceivedAt)
+	declaration := pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)
+	declaration["schema_version"] = 4
+	text := billingApplicabilityEntry("responses_http", "unspecified", false)
+	text["capability"], text["price_reference"] = "text", json.RawMessage(priceReferenceFixture)
+	functions := billingApplicabilityEntry("responses_http", "unspecified", true)
+	functions["capability"], functions["price_reference"] = "client_function", json.RawMessage(terminalTextPriceCeilingFixture)
+	declaration["entries"] = []any{text, functions}
+	applyNewAPIBillingApplicability(snapshot.Data, mustJSONForEvidence(t, pricing), "vip", .5, *snapshot.ReceivedAt)
+	account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+	before := mustJSONForEvidence(t, account)
+	evidence := BuildProcurementSourceEvidence(&row, account, binding, at)
+	require.Equal(t, "declared", evidence.Models.Status)
+	require.Equal(t, "new_api.pricing", evidence.Models.Source)
+	require.Len(t, evidence.Models.Entries, 2)
+	require.Equal(t, "excluded", evidence.Models.Entries[0].Conclusion)
+	require.Equal(t, "covered", evidence.Models.Entries[1].Conclusion)
+	require.Equal(t, "client_function", evidence.Models.Entries[1].Capability)
+	require.False(t, evidence.Models.Entries[1].priceReferenceConflict, "text and functions are not duplicate quotes")
+	require.Equal(t, before, mustJSONForEvidence(t, account))
+}
+
 func TestProcurementSourceEvidenceLinksFixedDeclarationAndExactModelScopes(t *testing.T) {
 	row, a, binding, now := procurementEvidenceFixture(t)
 	before := mustJSONForEvidence(t, a)

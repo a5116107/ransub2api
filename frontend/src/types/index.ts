@@ -1170,6 +1170,7 @@ export interface UpstreamBillingApplicabilityEntry {
   reasoning_summary?: 'none' | 'auto' | 'concise' | 'detailed'
   include_encrypted_content?: boolean
   text_verbosity?: 'low' | 'medium' | 'high'
+  capability?: 'text' | 'client_function'
   price_reference?: { version: number; currency: string; unit: string; components: Record<string, string> | null; coverage?: { context: 'all'; cache_retention: 'all'; extra_fees: 'none' } }
   context: string
   group_rate_applies: boolean | null
@@ -1177,7 +1178,7 @@ export interface UpstreamBillingApplicabilityEntry {
 }
 
 export interface UpstreamBillingApplicability {
-  schema_version: 1 | 2 | 3
+  schema_version: 1 | 2 | 3 | 4
   source: 'sub2api.key_billing' | 'new_api.pricing'
   source_version: string
   observed_at: string

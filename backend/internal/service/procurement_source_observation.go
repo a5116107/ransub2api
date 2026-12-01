@@ -32,7 +32,7 @@ func ProcurementSourceTrafficRequest(account *Account, scope AvailabilityRequest
 	if account == nil || account.ID <= 0 || !account.IsOpenAI() || account.Type != AccountTypeAPIKey ||
 		account.ParentAccountID != nil || account.AuthConnectionID != "" || account.HasManagedOpenAIConnections() ||
 		account.ProxyID != nil && account.Proxy == nil || strings.TrimSpace(account.GetCredential("api_key")) == "" ||
-		!billingApplicabilityScopeShapeKnown(scope) {
+		scope.Capability != "text" || !billingApplicabilityScopeShapeKnown(scope) {
 		return nil
 	}
 	scope.Model = account.GetMappedModel(scope.Model)
@@ -87,7 +87,7 @@ type ProcurementToolCallObservation struct {
 }
 
 func ProcurementToolCallScopeCovered(scope AvailabilityRequestScope) bool {
-	return billingApplicabilityScopeShapeKnown(scope) && scope.Protocol == "responses_http" && scope.Stream &&
+	return scope.Capability == "text" && billingApplicabilityScopeShapeKnown(scope) && scope.Protocol == "responses_http" && scope.Stream &&
 		scope.ServiceTier == "unspecified" && scope.ReasoningEffort == "low" && scope.IncludeEncryptedContent &&
 		scope.ReasoningSummary == "" && scope.TextVerbosity == "" && scope.ThinkingMode == "" && scope.ThinkingBudget == 0 && scope.ProtocolOptions == ""
 }

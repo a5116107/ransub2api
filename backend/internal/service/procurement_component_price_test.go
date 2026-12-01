@@ -41,6 +41,119 @@ func procurementTerminalTextFixture(t *testing.T) (*ChannelService, ProcurementC
 	return channels, in
 }
 
+func TestProcurementClientFunctionPhysicalHTTPAndRecovery(t *testing.T) {
+	for _, engine := range []string{"openai", "native"} {
+		for _, scenario := range []string{"pass", "history", "legacy-text", "v4-text", "missing-price", "v1-price", "price-rise", "duplicate-conflict", "wrong-group", "stale", "zero", "fast", "free-fast", "composite", "server-tool", "media", "disabled"} {
+			t.Run(engine+"/"+scenario, func(t *testing.T) {
+				channels, in := procurementTerminalTextFixture(t)
+				billingGroup := in.Product
+				body := `{"model":"gpt-fixture","input":"fixture","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`
+				if scenario == "history" {
+					body = `{"model":"gpt-fixture","input":[{"type":"function_call_output","call_id":"call_fixture","output":"result"}]}`
+				} else if scenario == "server-tool" {
+					body = strings.TrimSuffix(body, "}") + `,"tool_choice":"required","tools":[{"type":"web_search"}]}`
+				} else if scenario == "media" {
+					body = strings.TrimSuffix(body, "}") + `,"input":[{"role":"user","content":[{"type":"input_image","image_url":"fixture"}]}]}`
+				}
+				snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+				declaration := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)
+				entry := declaration["entries"].([]any)[0].(map[string]any)
+				declaration["schema_version"], entry["capability"] = 4, "client_function"
+				allowed := scenario == "pass" || scenario == "history" || scenario == "zero" || scenario == "fast" || scenario == "free-fast" || scenario == "composite" || scenario == "disabled"
+				switch scenario {
+				case "legacy-text":
+					declaration["schema_version"] = 1
+					delete(entry, "capability")
+				case "v4-text":
+					entry["capability"] = "text"
+				case "missing-price":
+					delete(entry, "price_reference")
+				case "v1-price":
+					entry["price_reference"] = json.RawMessage(priceReferenceFixture)
+				case "price-rise", "disabled":
+					entry["price_reference"] = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"4"`, 1))
+					if scenario == "disabled" {
+						in.Product.ProcurementPolicy.TextCost = "not_required"
+					}
+				case "duplicate-conflict":
+					other := map[string]any{}
+					for k, v := range entry {
+						other[k] = v
+					}
+					other["price_reference"] = json.RawMessage(priceReferenceFixture)
+					declaration["entries"] = []any{entry, other}
+				case "wrong-group":
+					snapshot.Data["selected_group_id"] = "43"
+				case "stale":
+					snapshot.FreshUntil = probeTimePtr(time.Now().Add(-time.Second))
+				case "zero":
+					entry["price_reference"] = json.RawMessage(`{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","components":{"input":"0","output":"0","cache_read":"0","cache_write":"0"},"coverage":{"context":"all","cache_retention":"all","extra_fees":"none"}}`)
+				case "fast", "free-fast":
+					body = strings.TrimSuffix(body, "}") + `,"service_tier":"priority"}`
+					entry["service_tier"], in.Product.FreeOpenAIFast = "priority", scenario == "free-fast"
+				case "composite":
+					parent := *in.Product
+					parent.ID, parent.Platform, parent.ProcurementPolicy = in.Product.ID+100, PlatformComposite, nil
+					billingGroup = &parent
+				}
+				in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+				var sends atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					sends.Add(1)
+					actual, err := io.ReadAll(r.Body)
+					if err != nil || string(actual) != body {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					_, _ = w.Write([]byte(`{"fixture":true}`))
+				}))
+				defer server.Close()
+				in.Account.Credentials["base_url"] = server.URL
+				gate := &openAIProfitControlGate{groupID: in.Product.ID, platform: PlatformOpenAI, threshold: .4,
+					procurementPolicy: in.Product.ProcurementPolicy.Clone(), procurementGroup: func(context.Context) (*Group, error) { return in.Product, nil },
+					textCost: procurementTextCostEvaluator(channels, billingGroup, .5, time.Now(), .1, .1)}
+				ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, "gpt-fixture")
+				ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+				send := func() error {
+					req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", strings.NewReader(body))
+					require.NoError(t, err)
+					req.Header.Set("Authorization", "Bearer "+in.Account.GetCredential("api_key"))
+					req.Header.Set("X-Sub2API-Group-ID", "42")
+					upstream := availabilityWSHTTPUpstream{client: server.Client()}
+					var res *http.Response
+					if engine == "openai" {
+						svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: &turnAdmissionRepo{account: in.Account}, httpUpstream: upstream}
+						res, err = svc.doOpenAIUpstream(req, "", in.Account)
+					} else {
+						svc := &GatewayService{cfg: &config.Config{}, accountRepo: gatewayProfitAccountRepo{account: in.Account}, httpUpstream: upstream}
+						res, err = svc.doGatewayUpstream(req, "", in.Account)
+					}
+					if res != nil {
+						require.Equal(t, http.StatusOK, res.StatusCode)
+						require.NoError(t, res.Body.Close())
+					}
+					return err
+				}
+				err := send()
+				if allowed {
+					require.NoError(t, err)
+					require.EqualValues(t, 1, sends.Load())
+				} else {
+					require.True(t, IsOpenAITurnAdmissionError(err), "%v", err)
+					require.Zero(t, sends.Load(), "rejection must produce no upstream generation")
+					declaration["schema_version"], declaration["entries"], entry["capability"] = 4, []any{entry}, "client_function"
+					entry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
+					snapshot.Data["selected_group_id"], snapshot.FreshUntil = "42", probeTimePtr(time.Now().Add(time.Minute))
+					in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+					body = `{"model":"gpt-fixture","input":"fixture","tools":[{"type":"function","name":"lookup"}]}`
+					require.NoError(t, send(), "a restored exact contract must recover without a restart")
+					require.EqualValues(t, 1, sends.Load())
+				}
+			})
+		}
+	}
+}
+
 func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 	for _, engine := range []string{"openai", "native"} {
 		t.Run(engine, func(t *testing.T) {

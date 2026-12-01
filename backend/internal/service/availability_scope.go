@@ -23,6 +23,7 @@ const (
 	availabilityRequestScopeVersion         = 2
 	availabilityResponsesOutputScopeVersion = 3
 	availabilityResponsesTextScopeVersion   = 4
+	availabilityClientFunctionScopeVersion  = 5
 )
 
 // AvailabilityRequestScope describes only observed wire capabilities. It stores
@@ -270,18 +271,47 @@ func availabilityTextContent(value gjson.Result, messages bool) bool {
 }
 
 func availabilityTextInput(value gjson.Result, protocol string) bool {
+	_, valid := availabilityInput(value, protocol, false)
+	return valid
+}
+
+func availabilityInput(value gjson.Result, protocol string, functions bool) (bool, bool) {
 	if !value.Exists() {
-		return protocol != "messages_http"
+		return false, protocol != "messages_http"
 	}
 	if protocol == "responses_http" && value.Type == gjson.String {
-		return true
+		return false, true
 	}
 	if !value.IsArray() {
-		return false
+		return false, false
 	}
-	valid := true
+	valid, hasFunction := true, false
 	value.ForEach(func(_, item gjson.Result) bool {
 		fields, ok := availabilityJSONObject(item)
+		if ok && functions && protocol == "responses_http" && (fields["type"].String() == "function_call" || fields["type"].String() == "function_call_output") {
+			for name := range fields {
+				if name != "type" && name != "call_id" && name != "id" && name != "status" &&
+					!(fields["type"].String() == "function_call" && (name == "name" || name == "arguments")) &&
+					!(fields["type"].String() == "function_call_output" && name == "output") {
+					valid = false
+				}
+			}
+			valid = valid && fields["call_id"].Type == gjson.String && fields["call_id"].String() != ""
+			if id := fields["id"]; id.Exists() && (id.Type != gjson.String || id.String() == "") {
+				valid = false
+			}
+			if status := fields["status"]; status.Exists() && (status.Type != gjson.String || status.String() != "completed") {
+				valid = false
+			}
+			if fields["type"].String() == "function_call" {
+				valid = valid && availabilityFunctionName(fields["name"]) && fields["arguments"].Type == gjson.String &&
+					gjson.Valid(fields["arguments"].String()) && gjson.Parse(fields["arguments"].String()).IsObject()
+			} else {
+				valid = valid && fields["output"].Type == gjson.String
+			}
+			hasFunction = true
+			return valid
+		}
 		if !ok || !availabilityTextContent(fields["content"], protocol == "messages_http") {
 			valid = false
 			return false
@@ -305,7 +335,55 @@ func availabilityTextInput(value gjson.Result, protocol string) bool {
 		}
 		return valid
 	})
-	return valid
+	return hasFunction, valid
+}
+
+func availabilityFunctionName(value gjson.Result) bool {
+	if value.Type != gjson.String || len(value.String()) == 0 || len(value.String()) > 64 {
+		return false
+	}
+	for _, r := range value.String() {
+		if r != '_' && r != '-' && !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// Classify only client-executed function definitions. Server-side tools have
+// different charge units and cannot inherit the token-only price envelope.
+func availabilityFunctionTools(value gjson.Result) (map[string]bool, bool) {
+	if !value.Exists() {
+		return nil, true
+	}
+	if !value.IsArray() || len(value.Array()) > 128 {
+		return nil, false
+	}
+	names := make(map[string]bool)
+	for _, item := range value.Array() {
+		fields, valid := availabilityJSONObject(item)
+		if !valid || fields["type"].String() != "function" || !availabilityFunctionName(fields["name"]) || names[fields["name"].String()] {
+			return nil, false
+		}
+		for name, field := range fields {
+			switch name {
+			case "type", "name":
+			case "description":
+				valid = valid && field.Type == gjson.String
+			case "parameters":
+				valid = valid && field.IsObject()
+			case "strict":
+				valid = valid && (field.Type == gjson.True || field.Type == gjson.False || field.Type == gjson.Null)
+			default:
+				valid = false
+			}
+		}
+		if !valid {
+			return nil, false
+		}
+		names[fields["name"].String()] = true
+	}
+	return names, true
 }
 
 func availabilityScopeForRequest(request *http.Request, payload []byte) *AvailabilityRequestScope {
@@ -373,6 +451,12 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 	if !valid {
 		return nil
 	}
+	functionNames, valid := availabilityFunctionTools(fields["tools"])
+	functions := len(functionNames) > 0
+	if !valid || functions && scope.Protocol == "chat_http" {
+		return nil
+	}
+	functionHistory := false
 	for name, value := range fields {
 		switch name {
 		case "type":
@@ -390,7 +474,8 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 				return nil
 			}
 		case "input":
-			if (scope.Protocol != "responses_http" && !websocket) || !availabilityTextInput(value, "responses_http") {
+			functionHistory, valid = availabilityInput(value, "responses_http", true)
+			if (scope.Protocol != "responses_http" && !websocket) || !valid {
 				return nil
 			}
 		case "messages":
@@ -430,8 +515,7 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 				scope.IncludeEncryptedContent = true
 			}
 		case "parallel_tool_calls":
-			// With no tools this boolean does not extend text capability.
-			// Non-empty tools and active tool_choice remain rejected below.
+			// An inert boolean alone does not extend text capability.
 			if value.Type != gjson.True && value.Type != gjson.False {
 				return nil
 			}
@@ -445,11 +529,14 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 				return nil
 			}
 		case "tools":
-			if !value.IsArray() || len(value.Array()) != 0 {
-				return nil
-			}
+			// Already validated without retaining names or schemas above.
 		case "tool_choice":
-			if value.Type != gjson.String || value.String() != "none" {
+			choice, object := availabilityJSONObject(value)
+			named := object && len(choice) == 2 && choice["type"].String() == "function" && availabilityFunctionName(choice["name"]) && functionNames[choice["name"].String()]
+			if value.Type == gjson.String && (value.String() == "none" || functions && (value.String() == "auto" || value.String() == "required")) {
+				break
+			}
+			if !functions || !named {
 				return nil
 			}
 		default:
@@ -463,6 +550,9 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 	}
 	if scope.TextVerbosity != "" {
 		scope.Version = availabilityResponsesTextScopeVersion
+	}
+	if functions || functionHistory {
+		scope.Version, scope.Capability = availabilityClientFunctionScopeVersion, "client_function"
 	}
 	return scope
 }

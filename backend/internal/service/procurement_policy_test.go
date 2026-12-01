@@ -169,10 +169,12 @@ func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
 
 func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 	for _, mode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
-		for _, scenario := range []string{"pass", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast", "composite-pass", "composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast", "composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch", "composite-canceled", "composite-foreign-cheap", "composite-foreign-high-first", "composite-next-foreign"} {
+		for _, scenario := range []string{"pass", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast", "composite-pass", "composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast", "composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch", "composite-canceled", "composite-foreign-cheap", "composite-foreign-high-first", "composite-next-foreign", "functions-pass", "functions-history", "functions-scope-switch", "functions-late-ceiling", "functions-stale", "functions-tools", "functions-fast", "functions-free-fast", "functions-wrong-protocol", "functions-canceled", "composite-functions-pass", "composite-functions-free-fast", "composite-functions-late-ceiling"} {
 			t.Run(mode+"/"+scenario, func(t *testing.T) {
 				composite := strings.HasPrefix(scenario, "composite-")
 				scenario := strings.TrimPrefix(scenario, "composite-")
+				functions := strings.HasPrefix(scenario, "functions-")
+				scenario = strings.TrimPrefix(scenario, "functions-")
 				var writes atomic.Int32
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					terminal := []byte(`{"type":"response.completed","response":{"id":"resp_cost","status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}`)
@@ -243,6 +245,9 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					}
 				}
 				entry["protocol"] = protocol
+				if functions {
+					entry["capability"] = "client_function"
+				}
 				if scenario == "fast" || scenario == "free-fast" {
 					entry["service_tier"] = "priority"
 					billingGroup.FreeOpenAIFast = scenario == "free-fast"
@@ -250,6 +255,9 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				nextEntry := maps.Clone(entry)
 				nextEntry["model"] = "gpt-next"
 				snapshot.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*snapshot.ReceivedAt, entry, nextEntry)
+				if functions {
+					snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["schema_version"] = 4
+				}
 				account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 				channels.pricingService.pricingData["gpt-next"] = channels.pricingService.pricingData["gpt-fixture"]
 				repo := &billingWSCandidateAccountRepo{}
@@ -321,6 +329,9 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 							}
 							fresh.Data = maps.Clone(fresh.Data)
 							fresh.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*fresh.ReceivedAt, changed)
+							if functions {
+								fresh.Data[upstreamBillingApplicabilityKey].(map[string]any)["schema_version"] = 4
+							}
 							if scenario == "stale" {
 								fresh.FreshUntil = probeTimePtr(time.Now().Add(-time.Second))
 							}
@@ -353,6 +364,9 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					hooks.TurnPricingContext = nil
 				}
 				body := `{"type":"response.create","model":"gpt-fixture","input":"fixture"}`
+				if functions {
+					body = strings.TrimSuffix(body, "}") + `,"tools":[{"type":"function","name":"lookup"}]}`
+				}
 				if scenario == "fast" || scenario == "free-fast" {
 					body = strings.TrimSuffix(body, "}") + `,"service_tier":"priority"}`
 				}
@@ -386,12 +400,17 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					if scenario == "tools" {
 						body = strings.TrimSuffix(body, "}") + `,"tools":[{"type":"web_search"}]}`
 					}
+					if scenario == "history" {
+						body = `{"type":"response.create","model":"gpt-fixture","input":[{"type":"function_call","call_id":"call_fixture","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_fixture","output":"result"}]}`
+					} else if scenario == "scope-switch" {
+						body = `{"type":"response.create","model":"gpt-fixture","input":"fixture"}`
+					}
 					writeCtx, stop := context.WithTimeout(t.Context(), time.Second)
 					err = client.Write(writeCtx, coderws.MessageText, []byte(body))
 					stop()
 					require.NoError(t, err)
 					_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
-					if scenario == "next-cheap" || scenario == "next-foreign" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" {
+					if scenario == "next-cheap" || scenario == "next-foreign" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" || scenario == "scope-switch" {
 						require.Error(t, err)
 						require.EqualValues(t, 1, writes.Load(), "a rejected second turn must not generate")
 					} else {

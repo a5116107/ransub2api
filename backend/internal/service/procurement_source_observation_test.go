@@ -31,7 +31,7 @@ func TestProcurementSourceTrafficUsesNativeRequestMetadata(t *testing.T) {
 	require.Equal(t, "websocket_generation_payload", ProcurementSourceTrafficRequest(a, scope).Source)
 	scope.Protocol, scope.ReasoningSummary, scope.IncludeEncryptedContent, scope.TextVerbosity, scope.Version = "chat_http", "", false, "", 2
 	require.Equal(t, "chat_completions", ProcurementSourceTrafficRequest(a, scope).Protocol)
-	for _, mode := range []string{"parent", "connection", "missing-key", "other-platform", "unknown-scope", "missing-proxy"} {
+	for _, mode := range []string{"parent", "connection", "missing-key", "other-platform", "unknown-scope", "missing-proxy", "client-functions"} {
 		copy := *a
 		copy.Credentials = map[string]any{"api_key": "fixture-key"}
 		bad := scope
@@ -47,6 +47,8 @@ func TestProcurementSourceTrafficUsesNativeRequestMetadata(t *testing.T) {
 			copy.Platform = PlatformGemini
 		case "unknown-scope":
 			bad.Protocol = "future"
+		case "client-functions":
+			bad.Protocol, bad.Version, bad.Capability = "responses_http", 5, "client_function"
 		case "missing-proxy":
 			id := int64(1)
 			copy.ProxyID = &id
@@ -96,7 +98,7 @@ func TestProcurementSourceObservationCommandRejectsAmbiguousOrMixedSelection(t *
 func TestProcurementSourceToolScopeNeverBorrowsTextOrOtherTierSamples(t *testing.T) {
 	scope := AvailabilityRequestScope{Version: 3, Model: "public-model", Protocol: "responses_http", Stream: true, ServiceTier: "unspecified", ReasoningEffort: "low", IncludeEncryptedContent: true, Capability: "text"}
 	require.True(t, ProcurementToolCallScopeCovered(scope))
-	for _, scenario := range []string{"model", "protocol", "tier", "effort", "stream", "encrypted", "summary", "verbosity", "thinking", "options", "capability", "future"} {
+	for _, scenario := range []string{"model", "protocol", "tier", "effort", "stream", "encrypted", "summary", "verbosity", "thinking", "options", "capability", "client-functions", "future"} {
 		t.Run(scenario, func(t *testing.T) {
 			other := scope
 			switch scenario {
@@ -122,6 +124,8 @@ func TestProcurementSourceToolScopeNeverBorrowsTextOrOtherTierSamples(t *testing
 				other.ProtocolOptions = "extra"
 			case "capability":
 				other.Capability = "tools"
+			case "client-functions":
+				other.Capability, other.Version = "client_function", 5
 			case "future":
 				other.Version = 99
 			}

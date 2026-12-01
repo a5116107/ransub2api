@@ -57,6 +57,25 @@ func procurementAnswerPolicy() *ProcurementPolicy {
 	return &ProcurementPolicy{Version: 4, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "current_answer"}
 }
 
+func TestProcurementClientFunctionsCannotBorrowTextQuality(t *testing.T) {
+	account, scope, rule, at := qualityScopeFixture()
+	require.Equal(t, "pass", AssessQualityScopeEvidence(account, scope, []QualityEvidenceRule{rule}, at, false).Status)
+	textScope := scope
+	report := availabilityAdmissionPass(account.ID, "public-model")
+	report.EvaluatedAt = at
+	report.Models[0].Decision.Scope = &textScope
+	report.Models[0].Decision.StartedAt, report.Models[0].Decision.FinishedAt = at.Add(-2*time.Second), at.Add(-time.Second)
+	report.Models[0].ValidUntil = probeTimePtr(at.Add(time.Minute))
+	require.Equal(t, "pass", AssessAvailabilityScopeEvidence(account, &scope, []*AvailabilityReport{report}, at).Status)
+	scope.Version, scope.Capability = 5, "client_function"
+	evidence := AssessQualityScopeEvidence(account, scope, []QualityEvidenceRule{rule}, at, false)
+	require.NotEqual(t, "pass", evidence.Status)
+	require.Zero(t, evidence.ConfirmedRules)
+	availability := AssessAvailabilityScopeEvidence(account, &scope, []*AvailabilityReport{report}, at)
+	require.NotEqual(t, "pass", availability.Status)
+	require.Equal(t, "availability_scope_unconfirmed", availability.Reason)
+}
+
 func TestProcurementQualityRequiresCurrentExactEvidence(t *testing.T) {
 	for _, scenario := range []string{"pass", "incorrect", "expired", "unknown", "not-configured", "missing", "read-error", "coverage", "future-version", "missing-deadline", "inconsistent-read", "clock-offset", "off"} {
 		t.Run(scenario, func(t *testing.T) {

@@ -517,7 +517,7 @@ export default {
     "not_associated": "Account not associated with this product",
     "not_evaluated": "Insufficient scope evidence"
 },
-  "previewHint": "Reads local evidence only, with no upstream calls or probe budget use. This form covers Responses/Chat text scopes; uncovered combinations never inherit a pass. unspecified means the request did not set the option.",
+  "previewHint": "Reads local evidence only, with no upstream calls or probe budget use. Covers Responses text and client functions, and Chat text. Cost and monitoring checks stay scope-specific; uncovered combinations never inherit a pass. unspecified means the request did not set the option.",
   "saveBeforePreview": "Save or explicitly discard the catalog draft before previewing the saved catalog.",
   "wireModel": "Actual wire model (no guessed public aliases)",
   "protocol": "Actual wire protocol",

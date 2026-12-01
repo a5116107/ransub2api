@@ -66,8 +66,8 @@ const sourceReasonStates: Record<string, string> = {
 }
 
 export function sourceMonitoringCommand(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean): ProcurementPreviewCommand {
-  const scope: ProcurementRequestScope['scope'] = { version: entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
-    protocol: entry.protocol, stream, model: entry.model, service_tier: entry.service_tier, reasoning_effort: entry.reasoning_effort, capability: 'text',
+  const scope: ProcurementRequestScope['scope'] = { version: entry.capability === 'client_function' ? 5 : entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
+    protocol: entry.protocol, stream, model: entry.model, service_tier: entry.service_tier, reasoning_effort: entry.reasoning_effort, capability: entry.capability ?? 'text',
     ...(entry.reasoning_summary ? { reasoning_summary: entry.reasoning_summary } : {}), ...(entry.include_encrypted_content ? { include_encrypted_content: true } : {}), ...(entry.text_verbosity ? { text_verbosity: entry.text_verbosity } : {}) }
   return { source_mapping: { id: item.id, revision: item.revision, group_revision: item.source_group_revision, site_revision: item.site_revision }, requests: [{ account_id: item.account_id, public_model: entry.model, scope }] }
 }
@@ -102,7 +102,7 @@ function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, 
     Date.parse(v.window_from) > Date.parse(v.window_until) || Date.parse(v.window_until) > Date.parse(at) || Date.parse(v.window_until) - Date.parse(v.window_from) > 86400000 ||
     Object.keys(v).some(k => !['version', 'status', 'source', 'sampling_basis', 'traffic_source', 'supplier_group_status', 'model_identity', 'window_from', 'window_until', 'model', 'transport', 'stats'].includes(k))) return false
   if (v.status === 'scope_not_covered' || v.status === 'query_failed') return v.stats === undefined
-  if (item.platform !== 'openai' || !['responses_http', 'responses_ws_v2', 'chat_http'].includes(scope.protocol) ||
+  if (scope.capability !== 'text' || item.platform !== 'openai' || !['responses_http', 'responses_ws_v2', 'chat_http'].includes(scope.protocol) ||
     typeof v.model !== 'string' || !/^[!-~]{1,200}$/.test(v.model) || v.transport !== (scope.protocol === 'responses_ws_v2' ? 'ws_turn' : 'http') ||
     !instant(item.updated_at) || Date.parse(v.window_from) < Date.parse(item.updated_at)) return false
   if (v.status === 'no_samples') return v.stats === undefined
@@ -143,7 +143,7 @@ function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, 
 
 function validSourceToolObservation(value: ProcurementToolCallObservation, observedAt: string, scope: ProcurementRequestScope['scope']): boolean {
   if (!record(value) || value.version !== 1 || !['historical', 'not_observed', 'scope_not_covered'].includes(value.status)) return false
-  const covered = scope.protocol === 'responses_http' && scope.stream === true && scope.service_tier === 'unspecified' && scope.reasoning_effort === 'low' && scope.include_encrypted_content === true &&
+  const covered = scope.capability === 'text' && scope.protocol === 'responses_http' && scope.stream === true && scope.service_tier === 'unspecified' && scope.reasoning_effort === 'low' && scope.include_encrypted_content === true &&
     !scope.reasoning_summary && !scope.text_verbosity && !scope.thinking_mode && !scope.thinking_budget && !scope.protocol_options
   if ((value.status === 'scope_not_covered') === covered) return false
   if (value.status !== 'historical') return Object.keys(value).every(key => ['version', 'status'].includes(key))
@@ -245,6 +245,7 @@ export function validProcurementSourceEvidence(value: unknown): value is Procure
     (m.status !== 'declared' || selection && live(m) && token(m.source_version, 128) && (s.source === 'new_api.management' ? m.source === 'new_api.pricing' : m.source === 'sub2api.key_billing')) &&
     Array.isArray(m.entries) && m.entries.length <= 128 && (m.status === 'declared' ? m.entries.length > 0 : m.entries.length === 0) && m.entries.every(e => record(e) &&
       token(e.model, 200) && token(e.protocol, 64) && token(e.service_tier, 64) && token(e.reasoning_effort, 64) && token(e.context, 64) &&
+      (e.capability === undefined || e.capability === 'text' || e.capability === 'client_function' && ['responses_http', 'responses_ws_v2'].includes(String(e.protocol))) &&
       (e.group_rate_applies === null || typeof e.group_rate_applies === 'boolean') && ['covered', 'excluded', 'unknown', 'conflict', 'expired'].includes(String(e.conclusion)) &&
       (e.reasoning_summary === undefined || ['none', 'auto', 'concise', 'detailed'].includes(String(e.reasoning_summary))) &&
       (e.include_encrypted_content === undefined || typeof e.include_encrypted_content === 'boolean') && (e.text_verbosity === undefined || ['low', 'medium', 'high'].includes(String(e.text_verbosity))) &&

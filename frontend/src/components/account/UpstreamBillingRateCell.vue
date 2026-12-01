@@ -128,6 +128,7 @@
         <p>{{ t('admin.accounts.upstreamBilling.applicability.expires', { value: formatDate(applicability.expires_at) }) }}</p>
         <div v-for="(entry, index) in applicability.entries" :key="index" class="mt-2 rounded bg-gray-50 p-2 dark:bg-dark-800" data-testid="upstream-scope-entry">
           <p class="break-all font-medium text-gray-800 dark:text-gray-200">{{ entry.model }}</p>
+          <p data-testid="upstream-scope-capability">{{ t('admin.accounts.upstreamBilling.manualApplicability.' + (entry.capability === 'client_function' ? 'capabilityFunctions' : 'capabilityText')) }}</p>
           <p class="break-all">{{ entry.protocol }} · {{ entry.service_tier }} · {{ entry.reasoning_effort }} · {{ entry.context }}</p>
           <p v-if="entry.reasoning_summary" class="break-all" data-testid="upstream-scope-summary">{{ t('admin.accounts.upstreamBilling.manualApplicability.summary') }}: {{ entry.reasoning_summary }}</p>
           <p v-if="entry.text_verbosity" class="break-all" data-testid="upstream-scope-verbosity">{{ t('admin.accounts.upstreamBilling.manualApplicability.verbosity') }}: {{ entry.text_verbosity }}</p>
@@ -147,6 +148,7 @@
       <p v-if="manualApplicability.expires_at">{{ t('admin.accounts.upstreamBilling.applicability.expires', { value: formatDate(manualApplicability.expires_at) }) }}</p>
       <div v-for="(entry, index) in manualApplicability.entries" :key="index" class="mt-2 rounded bg-gray-50 p-2 dark:bg-dark-800" data-testid="upstream-manual-entry">
         <p class="break-all font-medium">{{ entry.model }}</p>
+        <p data-testid="upstream-scope-capability">{{ t('admin.accounts.upstreamBilling.manualApplicability.' + (entry.capability === 'client_function' ? 'capabilityFunctions' : 'capabilityText')) }}</p>
         <p class="break-all">{{ entry.protocol }} · {{ entry.service_tier }} · {{ entry.reasoning_effort }} · {{ entry.context }}</p>
         <p v-if="entry.reasoning_summary" class="break-all" data-testid="upstream-scope-summary">{{ t('admin.accounts.upstreamBilling.manualApplicability.summary') }}: {{ entry.reasoning_summary }}</p>
         <p v-if="entry.text_verbosity" class="break-all" data-testid="upstream-scope-verbosity">{{ t('admin.accounts.upstreamBilling.manualApplicability.verbosity') }}: {{ entry.text_verbosity }}</p>

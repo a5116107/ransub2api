@@ -65,6 +65,7 @@
               <label class="min-w-0 text-sm">{{ t(`${p}.protocol`) }}<select v-model="probe.protocol" class="input mt-1 w-full" data-testid="procurement-protocol"><option value="responses_http">Responses HTTP</option><option value="responses_ws_v2">Responses WS v2</option><option value="chat_http">Chat Completions</option></select></label>
               <label class="min-w-0 text-sm">{{ t(`${p}.tier`) }}<input v-model="probe.tier" class="input mt-1 w-full" maxlength="64" required data-testid="procurement-tier" /></label>
               <label class="min-w-0 text-sm">{{ t(`${p}.effort`) }}<input v-model="probe.effort" class="input mt-1 w-full" maxlength="64" required data-testid="procurement-effort" /></label>
+              <label v-if="responses" class="min-w-0 text-sm">{{ t('admin.accounts.upstreamBilling.manualApplicability.capability') }}<select v-model="probe.capability" class="input mt-1 w-full" data-testid="procurement-capability"><option value="text">{{ t('admin.accounts.upstreamBilling.manualApplicability.capabilityText') }}</option><option value="client_function">{{ t('admin.accounts.upstreamBilling.manualApplicability.capabilityFunctions') }}</option></select></label>
               <label v-if="responses" class="min-w-0 text-sm">{{ t(`${p}.summary`) }}<select v-model="probe.summary" class="input mt-1 w-full"><option value="">{{ t(`${p}.unspecified`) }}</option><option v-for="value in ['none','auto','concise','detailed']" :key="value" :value="value">{{ value }}</option></select></label>
               <label v-if="responses" class="min-w-0 text-sm">{{ t(`${p}.verbosity`) }}<select v-model="probe.verbosity" class="input mt-1 w-full" data-testid="procurement-verbosity"><option value="">{{ t(`${p}.unspecified`) }}</option><option v-for="value in ['low','medium','high']" :key="value" :value="value">{{ value }}</option></select></label>
             </div>
@@ -187,7 +188,7 @@ const busy = ref(false), error = ref(''), conflict = ref(false), success = ref(f
 let rowKey = 0, alive = true, generation = 0
 const controller = new AbortController()
 const rows = ref<Array<{ key: number; code: string; name: string; min: string; max: string; unbounded: boolean }>>([])
-const probe = ref({ product: '', saleUser: '', candidate: false, account: 0, publicModel: '', model: '', protocol: 'responses_http', tier: 'unspecified', effort: 'unspecified', stream: false, summary: '', verbosity: '', encrypted: false })
+const probe = ref({ product: '', saleUser: '', candidate: false, account: 0, publicModel: '', model: '', protocol: 'responses_http', tier: 'unspecified', effort: 'unspecified', stream: false, summary: '', verbosity: '', encrypted: false, capability: 'text' })
 const productID = computed(() => probe.value.product.trim() === '' ? undefined : /^[1-9]\d*$/.test(probe.value.product.trim()) && Number.isSafeInteger(Number(probe.value.product)) ? Number(probe.value.product) : NaN)
 const saleUserID = computed(() => probe.value.saleUser.trim() === '' ? undefined : /^[1-9]\d*$/.test(probe.value.saleUser.trim()) && Number.isSafeInteger(Number(probe.value.saleUser)) ? Number(probe.value.saleUser) : NaN)
 watch(productID, id => { if (id === undefined || Number.isNaN(id)) probe.value.candidate = false }, { flush: 'sync' })
@@ -253,10 +254,11 @@ async function save() {
 async function preview() {
   if (busy.value || dirty.value || conflict.value || !validProbe.value || !saved.value) return
   const options = responses.value ? { reasoning_summary: probe.value.summary || undefined, text_verbosity: probe.value.verbosity || undefined, include_encrypted_content: probe.value.encrypted || undefined } : {}
+  const capability = responses.value ? probe.value.capability : 'text'
   const request: ProcurementRequestScope = { account_id: probe.value.account, public_model: probe.value.publicModel, scope: {
-    version: options.text_verbosity ? 4 : options.reasoning_summary || options.include_encrypted_content ? 3 : 2,
+    version: capability === 'client_function' ? 5 : options.text_verbosity ? 4 : options.reasoning_summary || options.include_encrypted_content ? 3 : 2,
     model: probe.value.model, protocol: probe.value.protocol, stream: probe.value.protocol === 'responses_ws_v2' || probe.value.stream,
-    service_tier: probe.value.tier, reasoning_effort: probe.value.effort, capability: 'text', ...options
+    service_tier: probe.value.tier, reasoning_effort: probe.value.effort, capability, ...options
   } }
   const id = generation
   const product = productID.value, saleUser = saleUserID.value, evaluateCandidate = probe.value.candidate

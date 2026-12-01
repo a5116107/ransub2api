@@ -183,6 +183,19 @@ beforeEach(() => {
 afterEach(() => { for (const w of wrappers.splice(0)) w.unmount(); vi.useRealTimers() })
 
 describe('catalog editing and scope classification in the original operations page', () => {
+  it('previews client functions independently and drops that capability for Chat', async () => {
+    const w = await open(); await setupProbe(w)
+    await w.get('[data-testid="procurement-capability"]').setValue('client_function')
+    await submitPreview(w); await flushPromises()
+    expect(vi.mocked(previewProcurementScopes).mock.calls.at(-1)?.[0].requests[0]?.scope).toMatchObject({ version: 5, capability: 'client_function' })
+    expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(true)
+    await w.get('[data-testid="procurement-protocol"]').setValue('chat_http')
+    expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(false)
+    expect(w.find('[data-testid="procurement-capability"]').exists()).toBe(false)
+    await submitPreview(w); await flushPromises()
+    expect(vi.mocked(previewProcurementScopes).mock.calls.at(-1)?.[0].requests[0]?.scope).toMatchObject({ version: 2, protocol: 'chat_http', capability: 'text' })
+  })
+
   it.each(['pass', 'fail', 'unknown', 'sale-unknown', 'sale-coverage', 'bad', 'expired', 'legacy', 'summary-missing', 'summary-state', 'summary-version'])('shows bounded component prices and clears incompatible or expired amounts (%s)', async mode => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
     const w = await open(); await setupProbe(w); await w.get('[data-testid="procurement-product"]').setValue('42')

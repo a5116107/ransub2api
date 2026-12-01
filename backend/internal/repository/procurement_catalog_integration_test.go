@@ -237,6 +237,51 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
 		require.Equal(t, beforeRead, after)
 	})
+	t.Run("client functions require their own persisted ceiling", func(t *testing.T) {
+		original, err := json.Marshal(map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingRateSyncEnabledExtraKey: true, service.UpstreamBillingProbeEnabledExtraKey: true})
+		require.NoError(t, err)
+		scope := command.Requests[0].Scope
+		defer func() {
+			command.Requests[0].Scope = scope
+			delete(entry, "capability")
+			delete(priorityEntry, "capability")
+			delete(intervalEntry, "capability")
+			snapshot.Data["rate_applicability"].(map[string]any)["schema_version"] = 1
+			_, restoreErr := db.Exec(`UPDATE accounts SET extra=$1::jsonb WHERE id=$2`, string(original), account)
+			require.NoError(t, restoreErr)
+		}()
+		command.Requests[0].Scope.Capability, command.Requests[0].Scope.Version = "client_function", 5
+		w := read()
+		require.Equal(t, 200, w.Code)
+		require.Contains(t, w.Body.String(), `"reason":"profit_upstream_scope_unknown"`)
+		snapshot.Data["rate_applicability"].(map[string]any)["schema_version"] = 4
+		entry["capability"], priorityEntry["capability"], intervalEntry["capability"] = "client_function", "text", "text"
+		write := func() {
+			t.Helper()
+			raw, err := json.Marshal(map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingRateSyncEnabledExtraKey: true, service.UpstreamBillingProbeEnabledExtraKey: true})
+			require.NoError(t, err)
+			_, err = db.Exec(`UPDATE accounts SET extra=$1::jsonb WHERE id=$2`, string(raw), account)
+			require.NoError(t, err)
+		}
+		write()
+		var before, after string
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&before))
+		check(read(), "1", "pass")
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&after))
+		require.Equal(t, before, after, "function cost checks must leave the supplier record untouched")
+		command.Requests[0].Scope = scope
+		w = read()
+		require.Contains(t, w.Body.String(), `"reason":"profit_upstream_scope_unknown"`, "text must not borrow a function ceiling")
+		command.Requests[0].Scope.Capability, command.Requests[0].Scope.Version = "client_function", 5
+		ceiling := entry["price_reference"]
+		delete(entry, "price_reference")
+		write()
+		w = read()
+		require.Contains(t, w.Body.String(), `"reason":"supplier_reference_missing"`)
+		entry["price_reference"] = ceiling
+		write()
+		check(read(), "1", "pass")
+	})
 	t.Run("customer sale override uses the same read-only SQL snapshot", func(t *testing.T) {
 		var productBefore, productAfter, accountBefore, accountAfter string
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||rate_multiplier::text||model_pricing::text FROM groups WHERE id=$1`, group).Scan(&productBefore))

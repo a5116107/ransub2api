@@ -44,6 +44,25 @@ function toolMonitoringFixture() {
 }
 
 describe('exact saved source monitoring identity', () => {
+  it('keeps declared function scope separate from text and does not borrow historical cache or tool samples', async () => {
+    const entry = { ...evidenceFixture().models.entries[0]!, capability: 'client_function' as const }
+    const command = sourceMonitoringCommand(sourceFixture(), entry, true)
+    expect(command.requests[0]!.scope).toMatchObject({ version: 5, capability: 'client_function' })
+    const data = monitoringFixture(), r = data.results[0]!
+    r.scope = command.requests[0]!.scope
+    r.traffic_observation = { ...sourceTrafficFixture(data.observed_at), status: 'scope_not_covered' }
+    delete r.traffic_observation.stats
+    r.tool_call_observation = { version: 1, status: 'scope_not_covered' }
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).resolves.toBeTruthy()
+    r.traffic_observation = sourceTrafficFixture(data.observed_at)
+    await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).rejects.toThrow()
+    r.traffic_observation = { ...r.traffic_observation, status: 'scope_not_covered' }
+    delete r.traffic_observation.stats
+    r.tool_call_observation = { version: 1, status: 'not_observed' }
+    await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).rejects.toThrow()
+  })
+
   it.each(['valid', 'zero-cache', 'unknown-cache', 'interrupted', 'no_samples', 'scope_not_covered', 'query_failed', 'future-version', 'future-time', 'old-mapping', 'wrong-traffic', 'wrong-group', 'fake-identity', 'private', 'counts', 'logical-zero', 'read-exceeds-input', 'ratio', 'wait-zero', 'wait-time', 'output-version', 'transport', 'null'])('checks retained traffic independently without borrowing scope or zero: %s', async mode => {
     const data = monitoringFixture(), row = data.results[0]!, value = sourceTrafficFixture(data.observed_at), s = value.stats!, c = s.raw_cache
     row.traffic_observation = value

@@ -240,7 +240,7 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if reference.Version != 1 && reference.Version != 2 {
 		return unknown("supplier_reference_invalid")
 	}
-	if in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required" && reference.Version != 2 {
+	if (in.Request.Scope.Capability == "client_function" || in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required") && reference.Version != 2 {
 		return unknown("supplier_ceiling_required")
 	}
 	if in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required" && len(in.settlementTiers) == 0 {

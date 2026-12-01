@@ -65,7 +65,7 @@ func TestManualApplicabilityLockedSaveRevokeAndBindingInvalidation(t *testing.T)
 }
 
 func TestManualApplicabilityAdminSQLLifecycle(t *testing.T) {
-	for _, output := range []string{"plain", "summary", "verbosity"} {
+	for _, output := range []string{"plain", "summary", "verbosity", "functions"} {
 		t.Run("extended-output="+output, func(t *testing.T) {
 			tx := testEntTx(t)
 			repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
@@ -77,8 +77,14 @@ func TestManualApplicabilityAdminSQLLifecycle(t *testing.T) {
 			if output != "plain" {
 				entry["reasoning_summary"], entry["include_encrypted_content"] = "auto", true
 			}
-			if output == "verbosity" {
+			if output == "verbosity" || output == "functions" {
 				entry["text_verbosity"] = "medium"
+			}
+			if output == "functions" {
+				entry["capability"] = "client_function"
+				entry["price_reference"] = map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate",
+					"components": map[string]string{"input": "2", "output": "10", "cache_read": "0", "cache_write": "2.5"},
+					"coverage":   map[string]string{"context": "all", "cache_retention": "all", "extra_fees": "none"}}
 			}
 			command, err := json.Marshal(map[string]any{"expected_revision": "", "confirm_current_binding": true, "source_version": "sql-review-1", "reason": "supplier terms reviewed",
 				"expires_at": time.Now().Add(time.Hour), "entries": []any{entry}})
@@ -97,9 +103,14 @@ func TestManualApplicabilityAdminSQLLifecycle(t *testing.T) {
 			storedEntry := stored["entries"].([]any)[0].(map[string]any)
 			if output != "plain" {
 				version := float64(2)
-				if output == "verbosity" {
+				if output == "verbosity" || output == "functions" {
 					version = 3
 					require.Equal(t, "medium", storedEntry["text_verbosity"])
+				}
+				if output == "functions" {
+					version = 4
+					require.Equal(t, "client_function", storedEntry["capability"])
+					require.Equal(t, float64(2), storedEntry["price_reference"].(map[string]any)["version"])
 				}
 				require.Equal(t, version, stored["schema_version"])
 				require.Equal(t, "auto", storedEntry["reasoning_summary"])

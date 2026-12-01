@@ -517,7 +517,7 @@ export default {
     "not_associated": "该账号未关联本产品",
     "not_evaluated": "采购范围证据不足"
 },
-  "previewHint": "仅查询当前本地证据，不请求上游、不消耗检测预算。当前表单覆盖Responses/Chat文本范围；未覆盖组合不会继承通过。unspecified表示请求未显式指定。",
+  "previewHint": "仅查询当前本地证据，不请求上游、不消耗检测预算。覆盖Responses纯文本及客户端函数、Chat纯文本；费用与检测各按范围核对，未覆盖组合不继承通过。unspecified表示请求未显式指定。",
   "saveBeforePreview": "先保存或明确放弃目录草稿，再按已保存目录预演。",
   "wireModel": "实际发送模型（不猜测公开别名）",
   "protocol": "实际发送协议",

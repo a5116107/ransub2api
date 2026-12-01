@@ -28,6 +28,34 @@ func billingManualCommand(t *testing.T, account *Account, at time.Time, entries 
 	return raw
 }
 
+func TestBillingManualApplicabilityClientFunctionLifecycle(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Second)
+	account := billingManualAccount()
+	entry := billingApplicabilityEntry("responses_http", "unspecified", true)
+	entry["capability"], entry["text_verbosity"] = "client_function", "high"
+	entry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
+	text := billingApplicabilityEntry("responses_http", "unspecified", false)
+	text["capability"] = "text"
+	_, err := prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, account, at, entry, text), at)
+	require.NoError(t, err)
+	raw, err := json.Marshal(account.Extra)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &account.Extra))
+	view := UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))
+	require.Equal(t, "active", view["status"])
+	require.Equal(t, 4, view["schema_version"])
+	entries := view["entries"].([]upstreamBillingApplicabilityEntry)
+	require.Equal(t, "client_function", entries[0].Capability)
+	require.Equal(t, "covered", entries[0].Conclusion)
+	require.Equal(t, 2, entries[0].PriceReference.Version)
+	require.Equal(t, "excluded", entries[1].Conclusion, "same-name text exclusion stays independent")
+	_, err = prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, billingManualAccount(), at, entry, text), at)
+	require.ErrorIs(t, err, ErrUpstreamBillingManualApplicabilityConflict)
+	account.Credentials["api_key"] = "rotated-fixture-key"
+	require.Equal(t, "binding_changed", UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))["status"])
+	require.Equal(t, "expired", UpstreamBillingManualApplicabilityView(account, at.Add(2*time.Hour))["status"])
+}
+
 func TestBillingManualApplicabilityLifecycle(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Second)
 	account := billingManualAccount()

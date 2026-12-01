@@ -37,7 +37,7 @@ func (d *upstreamBillingApplicability) setConclusions(at time.Time) {
 		entry := &d.Entries[i]
 		entry.Conclusion = d.verdict(&AvailabilityRequestScope{
 			Model: entry.Model, Protocol: entry.Protocol, ServiceTier: entry.ServiceTier,
-			ReasoningEffort: entry.ReasoningEffort, Capability: "text",
+			ReasoningEffort: entry.ReasoningEffort, Capability: entry.capability(),
 			ReasoningSummary: entry.ReasoningSummary, IncludeEncryptedContent: entry.IncludeEncryptedContent,
 			TextVerbosity: entry.TextVerbosity,
 		}, at)
@@ -63,6 +63,7 @@ type upstreamBillingApplicabilityEntry struct {
 	ReasoningSummary        string                         `json:"reasoning_summary,omitempty"`
 	IncludeEncryptedContent bool                           `json:"include_encrypted_content,omitempty"`
 	TextVerbosity           string                         `json:"text_verbosity,omitempty"`
+	Capability              string                         `json:"capability,omitempty"`
 	Context                 string                         `json:"context"`
 	GroupRateApplies        *bool                          `json:"group_rate_applies"`
 	Conclusion              string                         `json:"conclusion"`
@@ -73,7 +74,7 @@ func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstr
 	var declaration upstreamBillingApplicability
 	value := gjson.ParseBytes(raw)
 	if !gjson.ValidBytes(raw) || !decodeBillingApplicabilityFields(value, &declaration,
-		"schema_version", "source_version", "observed_at", "expires_at") || (declaration.SchemaVersion < 1 || declaration.SchemaVersion > 3) ||
+		"schema_version", "source_version", "observed_at", "expires_at") || (declaration.SchemaVersion < 1 || declaration.SchemaVersion > 4) ||
 		!billingDeclarationToken(declaration.SourceVersion, 128) || !declaration.ObservedAt.Equal(observedAt) ||
 		!declaration.ExpiresAt.After(observedAt) || declaration.ExpiresAt.Sub(observedAt) > 24*time.Hour {
 		return nil
@@ -84,11 +85,19 @@ func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstr
 	}
 	for _, rawEntry := range entries.Array() {
 		var entry upstreamBillingApplicabilityEntry
-		if !decodeBillingApplicabilityFields(rawEntry, &entry, "model", "protocol", "service_tier", "reasoning_effort", "reasoning_summary", "include_encrypted_content", "text_verbosity", "context", "group_rate_applies") ||
+		if !decodeBillingApplicabilityFields(rawEntry, &entry, "model", "protocol", "service_tier", "reasoning_effort", "reasoning_summary", "include_encrypted_content", "text_verbosity", "capability", "context", "group_rate_applies") ||
 			!billingDeclarationToken(entry.Model, 200) || !billingDeclarationToken(entry.Protocol, 64) ||
 			!billingDeclarationToken(entry.ServiceTier, 64) || !billingDeclarationToken(entry.ReasoningEffort, 64) ||
 			!billingDeclarationToken(entry.Context, 64) {
 			return nil
+		}
+		if capability := rawEntry.Get("capability"); declaration.SchemaVersion == 4 {
+			if capability.Type != gjson.String || (entry.Capability != "text" && entry.Capability != "client_function") ||
+				entry.Capability == "client_function" && entry.Protocol != "responses_http" && entry.Protocol != "responses_ws_v2" {
+				return nil
+			}
+		} else if capability.Exists() {
+			return nil // An old version must never silently discard a capability.
 		}
 		if _, valid := availabilityResponsesReasoningSummary(rawEntry.Get("reasoning_summary")); !valid {
 			return nil
@@ -104,7 +113,7 @@ func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstr
 			}
 		}
 		if verbosity := rawEntry.Get("text_verbosity"); verbosity.Exists() {
-			if _, valid := availabilityOption(verbosity, "low", "medium", "high"); !valid || declaration.SchemaVersion != 3 ||
+			if _, valid := availabilityOption(verbosity, "low", "medium", "high"); !valid || declaration.SchemaVersion < 3 ||
 				(entry.Protocol != "responses_http" && entry.Protocol != "responses_ws_v2") {
 				return nil
 			}
@@ -178,7 +187,7 @@ func (d *upstreamBillingApplicability) verdict(scope *AvailabilityRequestScope, 
 	if at.Before(d.ObservedAt) || !at.Before(d.ExpiresAt) {
 		return "expired"
 	}
-	if scope == nil || scope.Capability != "text" || scope.ThinkingMode != "" || scope.ProtocolOptions != "" {
+	if scope == nil || (scope.Capability != "text" && scope.Capability != "client_function") || scope.ThinkingMode != "" || scope.ProtocolOptions != "" {
 		return "unknown"
 	}
 	verdict, matched, limitedContext := "unknown", false, false
@@ -213,7 +222,14 @@ func (d *upstreamBillingApplicability) verdict(scope *AvailabilityRequestScope, 
 func (e upstreamBillingApplicabilityEntry) matchesScope(scope *AvailabilityRequestScope) bool {
 	return scope != nil && e.Model == scope.Model && e.Protocol == scope.Protocol && e.ServiceTier == scope.ServiceTier &&
 		e.ReasoningEffort == scope.ReasoningEffort && e.ReasoningSummary == scope.ReasoningSummary &&
-		e.IncludeEncryptedContent == scope.IncludeEncryptedContent && e.TextVerbosity == scope.TextVerbosity
+		e.IncludeEncryptedContent == scope.IncludeEncryptedContent && e.TextVerbosity == scope.TextVerbosity && e.capability() == scope.Capability
+}
+
+func (e upstreamBillingApplicabilityEntry) capability() string {
+	if e.Capability == "" {
+		return "text" // Legacy declarations remain text-only across persistence.
+	}
+	return e.Capability
 }
 
 func guardUpstreamBillingApplicability(account *Account, scope *AvailabilityRequestScope) error {
@@ -394,6 +410,11 @@ func billingApplicabilityScopeRequest(scope AvailabilityRequestScope) (*http.Req
 	}
 	if scope.TextVerbosity != "" {
 		body["text"] = map[string]any{"verbosity": scope.TextVerbosity}
+	}
+	if scope.Capability == "client_function" {
+		// Metadata-only round-trip through the original parser. No real tool
+		// schema, arguments, output or prompt is retained or sent.
+		body["tools"] = []any{map[string]any{"type": "function", "name": "scope_check"}}
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {

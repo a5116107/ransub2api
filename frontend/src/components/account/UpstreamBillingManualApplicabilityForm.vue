@@ -16,6 +16,10 @@
           <select v-model="entry.protocol" class="input mt-1" data-testid="manual-protocol"><option value="responses_http">Responses HTTP</option><option value="responses_ws_v2">Responses WS v2</option><option value="chat_http">Chat Completions</option></select>
         </label>
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label v-if="entry.protocol !== 'chat_http'" class="block text-xs">{{ t(`${prefix}.capability`) }}
+            <select v-model="entry.capability" class="input mt-1" data-testid="manual-capability"><option value="text">{{ t(`${prefix}.capabilityText`) }}</option><option value="client_function">{{ t(`${prefix}.capabilityFunctions`) }}</option></select>
+          </label>
+          <p v-if="entry.protocol !== 'chat_http' && entry.capability === 'client_function'" class="input-hint" data-testid="manual-capability-hint">{{ t(`${prefix}.capabilityHint`) }}</p>
           <label class="block text-xs">{{ t(`${prefix}.tier`) }}<input v-model="entry.service_tier" class="input mt-1" data-testid="manual-tier" /></label>
           <label class="block text-xs">{{ t(`${prefix}.effort`) }}<input v-model="entry.reasoning_effort" class="input mt-1" data-testid="manual-effort" /></label>
         </div>
@@ -49,8 +53,8 @@ const props = defineProps<{ account: Account; show: boolean }>()
 const { t } = useI18n()
 const prefix = 'admin.accounts.upstreamBilling.manualApplicability'
 const current = ref(props.account.extra?.upstream_billing_manual_applicability)
-type Entry = Omit<UpstreamBillingApplicabilityEntry, 'conclusion' | 'reasoning_summary' | 'text_verbosity'> & { reasoning_summary: NonNullable<UpstreamBillingApplicabilityEntry['reasoning_summary']> | ''; text_verbosity: NonNullable<UpstreamBillingApplicabilityEntry['text_verbosity']> | '' }
-const emptyEntry = (): Entry => ({ model: '', protocol: 'responses_http', service_tier: 'unspecified', reasoning_effort: 'unspecified', context: 'all', group_rate_applies: true, reasoning_summary: '', include_encrypted_content: false, text_verbosity: '' })
+type Entry = Omit<UpstreamBillingApplicabilityEntry, 'conclusion' | 'reasoning_summary' | 'text_verbosity' | 'capability'> & { reasoning_summary: NonNullable<UpstreamBillingApplicabilityEntry['reasoning_summary']> | ''; text_verbosity: NonNullable<UpstreamBillingApplicabilityEntry['text_verbosity']> | ''; capability: NonNullable<UpstreamBillingApplicabilityEntry['capability']> }
+const emptyEntry = (): Entry => ({ model: '', protocol: 'responses_http', service_tier: 'unspecified', reasoning_effort: 'unspecified', context: 'all', group_rate_applies: true, reasoning_summary: '', include_encrypted_content: false, text_verbosity: '', capability: 'text' })
 const editing = ref(false), revoke = ref(false), confirmed = ref(false)
 const version = ref(''), reason = ref(''), expiry = ref('')
 const entries = ref<Entry[]>([emptyEntry()])
@@ -64,7 +68,7 @@ watch([() => props.account.id, () => props.show], () => {
   const date = new Date(current.value?.expires_at ?? Date.now() + 3600000)
   expiry.value = Number.isFinite(date.getTime()) ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
   entries.value = current.value?.entries?.length
-    ? current.value.entries.map(({ conclusion: _conclusion, ...entry }) => ({ ...entry, reasoning_summary: entry.reasoning_summary ?? '', text_verbosity: entry.text_verbosity ?? '' }))
+    ? current.value.entries.map(({ conclusion: _conclusion, ...entry }) => ({ ...entry, reasoning_summary: entry.reasoning_summary ?? '', text_verbosity: entry.text_verbosity ?? '', capability: entry.capability ?? 'text' }))
     : [emptyEntry()]
 }, { immediate: true })
 
@@ -76,8 +80,10 @@ function buildUpdate(): UpstreamBillingManualApplicabilityUpdate | undefined {
   if (!confirmed.value || !version.value.trim() || !reason.value.trim() || !Number.isFinite(duration) || duration <= 0 || duration > 86400000 || entries.value.some(entry => !entry.model.trim())) {
     throw new Error(t(`${prefix}.invalid`))
   }
-  return { expected_revision, confirm_current_binding: true, source_version: version.value.trim(), reason: reason.value.trim(), expires_at: new Date(end).toISOString(), entries: entries.value.map(({ reasoning_summary, include_encrypted_content, text_verbosity, ...entry }) => ({
+  const functions = entries.value.some(entry => entry.protocol !== 'chat_http' && entry.capability === 'client_function')
+  return { expected_revision, confirm_current_binding: true, source_version: version.value.trim(), reason: reason.value.trim(), expires_at: new Date(end).toISOString(), entries: entries.value.map(({ reasoning_summary, include_encrypted_content, text_verbosity, capability, ...entry }) => ({
     ...entry,
+    ...(functions ? { capability: entry.protocol === 'chat_http' ? 'text' as const : capability } : {}),
     ...(entry.protocol !== 'chat_http' && reasoning_summary ? { reasoning_summary } : {}),
     ...(entry.protocol !== 'chat_http' && include_encrypted_content ? { include_encrypted_content: true } : {}),
     ...(entry.protocol !== 'chat_http' && text_verbosity ? { text_verbosity } : {})
