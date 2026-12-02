@@ -817,13 +817,9 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
 	}
-	// Grok chat bridge: bill native search tools found in the terminal Responses body.
-	if account != nil && account.IsGrok() && finalResponse != nil {
-		if body, err := json.Marshal(finalResponse); err == nil {
-			if n := countGrokNativeSearchCallsFromJSONBytes(body); n > 0 {
-				result.SearchCount = n
-			}
-		}
+	// Typed output omits ownership fields; use the raw event stream's count.
+	if account != nil && account.IsGrok() {
+		result.SearchCount = priorModels.searchCalls
 	}
 	return result, nil
 }

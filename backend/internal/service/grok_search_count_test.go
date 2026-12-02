@@ -1,10 +1,117 @@
 package service
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestCountGrokNativeSearchChargesOnlyHostedCalls(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, item string
+		want       int
+	}{
+		{"web completed", `{"type":"web_search_call","id":"hosted","status":"completed"}`, 1},
+		{"x legacy", `{"type":"x_search_call","id":"hosted"}`, 1},
+		{"web server execution", `{"type":"web_search_call","id":"hosted","execution":"server","status":"completed"}`, 1},
+		{"web client execution", `{"type":"web_search_call","id":"local","execution":"client","status":"completed"}`, 0},
+		{"tool discovery", `{"type":"tool_search_call","id":"discovery","execution":"client","status":"completed"}`, 0},
+		{"tool discovery unspecified", `{"type":"tool_search_call","id":"discovery"}`, 0},
+		{"function web", `{"type":"function_call","name":"web_search","call_id":"local","status":"completed"}`, 0},
+		{"function x", `{"type":"function_call","name":"x_search","call_id":"local","status":"completed"}`, 0},
+		{"function discovery", `{"type":"function_call","name":"tool_search","call_id":"local","status":"completed"}`, 0},
+		{"custom web", `{"type":"custom_tool_call","name":"web_search","call_id":"local","status":"completed"}`, 0},
+		{"web failed", `{"type":"web_search_call","id":"hosted","status":"failed"}`, 0},
+		{"web progress", `{"type":"web_search_call","id":"hosted","status":"in_progress"}`, 0},
+		{"web incomplete", `{"type":"web_search_call","id":"hosted","status":"incomplete"}`, 0},
+		{"status type", `{"type":"web_search_call","id":"hosted","status":true}`, 0},
+		{"execution type", `{"type":"web_search_call","id":"hosted","execution":false}`, 0},
+		{"unknown execution", `{"type":"web_search_call","id":"hosted","execution":"future"}`, 0},
+		{"case sensitive", `{"type":"WEB_SEARCH_CALL","id":"hosted"}`, 0},
+		{"unknown", `{"type":"future_search_call","id":"hosted"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"output":[` + tc.item + `]}`)
+			done := []byte(`{"type":"response.output_item.done","item":` + tc.item + `}`)
+			terminal := []byte(`{"type":"response.completed","response":` + string(body) + `}`)
+			require.Equal(t, tc.want, countGrokNativeSearchCallsFromJSONBytes(body))
+			require.Equal(t, tc.want, countGrokNativeSearchCallsInSSEData(done))
+			require.Equal(t, tc.want, countGrokNativeSearchCallsFromSSEBody("data: "+string(done)+"\n\ndata: "+string(terminal)+"\n\n"))
+		})
+	}
+}
+
+func TestCountGrokNativeSearchStableIdentityAcrossEnvelopes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		want       int
+	}{
+		{"duplicate id", `{"output":[{"type":"web_search_call","id":"one"},{"type":"web_search_call","id":"one"}]}`, 1},
+		{"same call id", `{"output":[{"type":"web_search_call","id":"one","call_id":"shared"},{"type":"web_search_call","id":"two","call_id":"shared"}]}`, 1},
+		{"distinct ids", `{"output":[{"type":"web_search_call","id":"one"},{"type":"web_search_call","id":"two"}]}`, 2},
+		{"same response copy", `{"output":[{"type":"web_search_call"},{"type":"web_search_call"}],"response":{"output":[{"type":"web_search_call"},{"type":"web_search_call"}]}}`, 2},
+		{"canonical empty", `{"output":[{"type":"web_search_call"}],"response":{"output":[]}}`, 0},
+		{"canonical different", `{"output":[{"type":"web_search_call","id":"stale"}],"response":{"output":[{"type":"web_search_call","id":"actual"}]}}`, 1},
+		{"null fallback", `{"output":[{"type":"web_search_call"}],"response":{"output":null}}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, countGrokNativeSearchCallsFromJSONBytes([]byte(tc.body)))
+			var body map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(tc.body), &body))
+			body["type"] = json.RawMessage(`"response.completed"`)
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, countGrokNativeSearchCallsInSSEData(raw))
+			require.Equal(t, tc.want, countGrokNativeSearchCallsFromSSEBody(fmt.Sprintf("data: %s\n\n", raw)))
+		})
+	}
+}
+
+func TestCountGrokNativeSearchPhysicalCompletionBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, events string
+		want         int
+	}{
+		{"id then call id", stringsJoin(
+			`data: {"type":"response.output_item.done","item":{"type":"web_search_call","id":"item"}}`,
+			`data: {"type":"response.completed","response":{"output":[{"type":"web_search_call","id":"item","call_id":"call"}]}}`), 1},
+		{"call id then item id", stringsJoin(
+			`data: {"type":"response.output_item.done","item":{"type":"x_search_call","call_id":"call"}}`,
+			`data: {"type":"response.completed","response":{"output":[{"type":"x_search_call","id":"item","call_id":"call"}]}}`,
+			`data: {"type":"response.done","response":{"output":[{"type":"x_search_call","id":"item"}]}}`), 1},
+		{"failed after completed tool", stringsJoin(
+			`data: {"type":"response.output_item.done","item":{"type":"web_search_call","id":"completed","status":"completed"}}`,
+			`data: {"type":"response.failed","response":{"output":[{"type":"web_search_call","id":"pending","status":"in_progress"}]}}`), 1},
+		{"partial then EOF", stringsJoin(`data: {"type":"response.output_item.done","item":{"type":"web_search_call","id":"completed"}}`), 1},
+		{"only started", stringsJoin(`data: {"type":"response.output_item.added","item":{"type":"web_search_call","id":"pending","status":"completed"}}`), 0},
+		{"unrelated after terminal", stringsJoin(
+			`data: {"type":"response.completed","response":{"output":[]}}`,
+			`data: {"type":"future_event","output":[{"type":"web_search_call"}]}`), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, countGrokNativeSearchCallsFromSSEBody(tc.events))
+		})
+	}
+	for i, body := range []string{
+		`{"output":[{"type":"function_call","type":"web_search_call","id":"ambiguous"}]}`,
+		`{"output":[{"type":"web_search_call","execution":"client","execution":"server"}]}`,
+		`{"output":[{"type":"web_search_call","status":"failed","status":"completed"}]}`,
+		`{"output":[{"type":"web_search_call"}],"output":[]}`,
+		`{"response":{"output":[{"type":"web_search_call"}],"output":[]}}`,
+		`{"type":null,"output":[{"type":"web_search_call"}]}`,
+		`{"type":"","output":[{"type":"web_search_call"}]}`,
+		`{"type":"web_search_call","id":"not-a-response-output"}`,
+	} {
+		t.Run(fmt.Sprintf("ambiguous envelope %d", i), func(t *testing.T) {
+			require.Zero(t, countGrokNativeSearchCallsFromJSONBytes([]byte(body)))
+		})
+	}
+}
 
 func TestCountGrokNativeSearchCallsFromJSONBytes(t *testing.T) {
 	t.Parallel()
@@ -16,7 +123,7 @@ func TestCountGrokNativeSearchCallsFromJSONBytes(t *testing.T) {
 		{"type":"function_call","name":"tool_search","call_id":"ts1"},
 		{"type":"function_call","name":"lookup","call_id":"other"}
 	]}`)
-	require.Equal(t, 3, countGrokNativeSearchCallsFromJSONBytes(body))
+	require.Equal(t, 2, countGrokNativeSearchCallsFromJSONBytes(body), "tool discovery is a client function, not a paid hosted search")
 }
 
 func TestCountGrokNativeSearchCallsFromJSONBytes_PrefersNestedResponse(t *testing.T) {

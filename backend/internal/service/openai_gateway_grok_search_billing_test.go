@@ -5,10 +5,15 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +22,113 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type hostedSearchHTTPUpstream struct {
+	HTTPUpstream
+	target *url.URL
+	client *http.Client
+}
+
+func (u hostedSearchHTTPUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	if err := CheckHTTPUpstreamSendGuard(req.Context()); err != nil {
+		return nil, err
+	}
+	local := req.Clone(req.Context())
+	target := *u.target
+	local.URL, local.Host = &target, ""
+	return u.client.Do(local)
+}
+
+func TestHostedSearchForwardingAndUsageOnlyChargeActualServerCalls(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse"} {
+		mode := strings.TrimSuffix(variant, "_sparse")
+		for _, hosted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/hosted=%t", variant, hosted), func(t *testing.T) {
+				output := `{"type":"function_call","id":"item_client_web","name":"web_search","call_id":"client-web","status":"completed","arguments":"{}"},{"type":"custom_tool_call","name":"x_search","call_id":"client-x","input":"query"},{"type":"tool_search_call","execution":"client","id":"discovery","status":"completed","arguments":{}}`
+				if hosted {
+					output += `,{"type":"web_search_call","id":"hosted-web","status":"completed"},{"type":"web_search_call","id":"hosted-web","status":"completed"}`
+				}
+				message := `{"type":"message","id":"msg_fixture","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok"}]}`
+				output += `,{"type":"web_search_call","id":"client-execution","execution":"client","status":"completed"},` + message
+				if variant != mode {
+					output = message
+				}
+				response := `{"id":"resp_hosted_count","object":"response","model":"grok-4.6","status":"completed","output":[` + output + `],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
+				var calls atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if r.Method != http.MethodPost {
+						http.Error(w, "wrong fixture method", http.StatusBadRequest)
+						return
+					}
+					if mode == "json" {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, response)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"execution\":\"client\",\"id\":\"client-execution\",\"status\":\"completed\"}}\n\n")
+					if hosted {
+						_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"hosted-web\",\"status\":\"completed\"}}\n\n")
+					}
+					_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\n", response)
+				}))
+				t.Cleanup(server.Close)
+				target, err := url.Parse(server.URL)
+				require.NoError(t, err)
+				logs := &openAIRecordUsageLogRepoStub{inserted: true}
+				users := &openAIRecordUsageUserRepoStub{}
+				svc := newOpenAIRecordUsageServiceForTest(logs, users, &openAIRecordUsageSubRepoStub{}, nil)
+				t.Cleanup(svc.CloseOpenAIWSPool)
+				account := grokChatBridgeTestAccount(9916)
+				repo := &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{account.ID: account}}
+				svc.accountRepo, svc.grokTokenProvider = repo, NewGrokTokenProvider(repo, nil)
+				svc.httpUpstream = hostedSearchHTTPUpstream{target: target, client: server.Client()}
+				body := fmt.Sprintf(`{"model":"grok","input":"hi","stream":%t}`, mode == "sse")
+				path := "/v1/responses"
+				if mode == "chat" || mode == "messages" {
+					path = "/v1/" + map[string]string{"chat": "chat/completions", "messages": "messages"}[mode]
+					body = `{"model":"grok","messages":[{"role":"user","content":"hi"}],"max_tokens":64,"prompt_cache_key":"search-fixture","stream":false}`
+				}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+				c.Set("api_key", &APIKey{ID: 18, AllowLongContext: true})
+				var result *OpenAIForwardResult
+				switch mode {
+				case "chat":
+					result, err = svc.forwardGrokChatCompletionsViaResponses(t.Context(), c, account, []byte(body), "search-fixture", "")
+				case "messages":
+					result, err = svc.ForwardAsAnthropic(t.Context(), c, account, []byte(body), "search-fixture", "")
+				default:
+					result, err = svc.forwardGrokResponses(t.Context(), c, account, []byte(body), "grok", mode == "sse", time.Now())
+				}
+				var failed *UpstreamFailoverError
+				if errors.As(err, &failed) {
+					t.Logf("local fixture forwarding failure: %s", failed.ResponseBody)
+				}
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				wantCalls := 0
+				if hosted {
+					wantCalls = 1
+				}
+				require.Equal(t, wantCalls, result.SearchCount)
+				require.EqualValues(t, 1, calls.Load(), "counting must not probe or retry the provider")
+				price, inputPrice, outputPrice := 10.0, .000001, .000002
+				group := &Group{ID: 17, Platform: PlatformGrok, RateMultiplier: .2, SearchPricePer1k: &price,
+					ModelPricing: []ChannelModelPricing{{Platform: PlatformGrok, Models: []string{"grok", "grok-4.6"}, BillingMode: BillingModeToken, InputPrice: &inputPrice, OutputPrice: &outputPrice}}}
+				key := &APIKey{ID: 18, GroupID: &group.ID, Group: group}
+				svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+				require.NoError(t, svc.RecordUsage(t.Context(), &OpenAIRecordUsageInput{Result: result, APIKey: key, User: &User{ID: 19}, Account: account, OriginalModel: "grok"}))
+				want := (float64(result.Usage.InputTokens)*inputPrice + float64(result.Usage.OutputTokens)*outputPrice + float64(wantCalls)*price/1000) * .2
+				require.InDelta(t, want, users.lastAmount, 1e-12)
+				require.InDelta(t, want, logs.lastLog.ActualCost, 1e-12)
+				require.Equal(t, 1, logs.calls)
+			})
+		}
+	}
+}
 
 func TestForwardGrokResponses_PropagatesSearchCountFromJSON(t *testing.T) {
 	gin.SetMode(gin.TestMode)

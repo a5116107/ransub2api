@@ -7,28 +7,13 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// countGrokNativeSearchCallsFromJSONBytes counts completed native search tool
-// calls in a Responses-style JSON body (output array or nested response.output).
-// Counts: web_search_call, x_search_call, tool_search_call, and function_call
-// named tool_search / web_search / x_search.
+// The original counter is shared by Responses, Grok, compatibility adapters and
+// account probes. Client functions and tool discovery never prove a hosted fee.
 func countGrokNativeSearchCallsFromJSONBytes(body []byte) int {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return 0
-	}
-	// Responses envelopes normally expose either top-level output (JSON mode)
-	// or response.output (terminal SSE payload). Compatibility layers can retain
-	// both copies; counting both would bill the same search twice. Prefer the
-	// canonical nested response when present and fall back to top-level output.
-	if nested := gjson.GetBytes(body, "response.output"); nested.IsArray() {
-		return countGrokNativeSearchCallsInOutputArray(nested)
-	}
-	return countGrokNativeSearchCallsInOutputArray(gjson.GetBytes(body, "output"))
+	return countGrokNativeSearchCallsInSSEData(body)
 }
 
 func countGrokNativeSearchCallsFromSSEBody(body string) int {
-	if strings.TrimSpace(body) == "" {
-		return 0
-	}
 	seen := make(map[string]struct{})
 	total := 0
 	forEachOpenAISSEDataPayload(body, func(data []byte) {
@@ -37,197 +22,119 @@ func countGrokNativeSearchCallsFromSSEBody(body string) int {
 	return total
 }
 
-// countGrokNativeSearchCallsInSSEData counts search tool calls in one SSE
-// payload without cross-event dedup. Prefer countGrokNativeSearchCallsInSSEDataDedup
-// for live streams so item.done + response.completed do not double-bill.
 func countGrokNativeSearchCallsInSSEData(data []byte) int {
-	n, _ := countGrokNativeSearchCallsInSSEDataWithKeys(data)
-	return n
+	return countGrokNativeSearchCallsInSSEDataDedup(data, make(map[string]struct{}))
 }
 
-// countGrokNativeSearchCallsInSSEDataDedup increments only unseen call ids.
-// Callers must reuse the same seen map for the full stream lifetime.
-//
-// When call_id/id is missing, a synthetic key is built from item type + name so
-// item.done + response.completed for the same tool still count once (never fall
-// back to raw multi-event n, which ~2× overbills).
+// Callers retain seen for one physical response, never across requests. Real
+// item IDs deduplicate item.done/terminal copies; id-less completions retain
+// the existing ordered synthetic identity so multiple invocations survive.
 func countGrokNativeSearchCallsInSSEDataDedup(data []byte, seen map[string]struct{}) int {
 	if seen == nil {
-		return countGrokNativeSearchCallsInSSEData(data)
+		seen = make(map[string]struct{})
 	}
-	n, keys := countGrokNativeSearchCallsInSSEDataWithKeys(data)
-	if n <= 0 {
-		return 0
-	}
-	// Prefer stable ids; fill gaps with synthetic keys so we never raw-add n.
-	if len(keys) < n {
-		// Rebuild keys for every item so unkeyed items still get a fingerprint.
-		keys = collectGrokNativeSearchCallKeys(data)
-	}
-	if len(keys) == 0 {
-		// True empty — should not happen when n>0; fail-closed to 0 extra bill.
-		return 0
-	}
+	keys := collectGrokNativeSearchCallKeys(data)
+	isItemDone := gjson.GetBytes(data, "type").String() == "response.output_item.done"
 	added := 0
-	local := make(map[string]struct{}, len(keys))
-	isItemDone := strings.TrimSpace(gjson.GetBytes(data, "type").String()) == "response.output_item.done"
-	for _, k := range keys {
-		if k == "" {
-			continue
+	for _, aliases := range keys {
+		key := aliases[0]
+		observed := false
+		for _, alias := range aliases {
+			_, exists := seen[alias]
+			observed = observed || exists
 		}
-		if _, ok := local[k]; ok {
-			continue
-		}
-		local[k] = struct{}{}
-		if _, ok := seen[k]; ok {
-			if !isItemDone || !strings.HasPrefix(k, "synth:") {
+		if observed {
+			if !isItemDone || !strings.HasPrefix(key, "synth:") {
+				for _, alias := range aliases {
+					seen[alias] = struct{}{}
+				}
 				continue
 			}
-			// Each id-less item.done is a distinct completed invocation. Advance
-			// its ordinal so interrupted streams remain accurately billable.
-			separator := strings.LastIndexByte(k, ':')
-			if separator < 0 {
-				continue
-			}
-			base := k[:separator]
+			separator := strings.LastIndexByte(key, ':')
+			base := key[:separator]
 			for ordinal := 2; ; ordinal++ {
 				candidate := base + ":" + strconv.Itoa(ordinal)
 				if _, exists := seen[candidate]; !exists {
-					k = candidate
+					key = candidate
+					aliases[0] = key
 					break
 				}
 			}
 		}
-		seen[k] = struct{}{}
+		for _, alias := range aliases {
+			seen[alias] = struct{}{}
+		}
 		added++
 	}
 	return added
 }
 
-func collectGrokNativeSearchCallKeys(data []byte) []string {
-	if len(data) == 0 || !gjson.ValidBytes(data) {
+func collectGrokNativeSearchCallKeys(data []byte) [][]string {
+	if !gjson.ValidBytes(data) {
 		return nil
 	}
-	// An empty type means a bare item object without an SSE envelope; anything
-	// else that is not a completion event carries no billable call.
-	switch strings.TrimSpace(gjson.GetBytes(data, "type").String()) {
-	case "response.output_item.done", "response.completed", "response.done", "":
+	root := gjson.ParseBytes(data)
+	fields, valid := availabilityJSONObject(root)
+	if !valid {
+		return nil
+	}
+	if eventType := fields["type"]; eventType.Exists() && (eventType.Type != gjson.String || eventType.String() == "") {
+		return nil
+	}
+	var output gjson.Result
+	switch fields["type"].String() {
+	case "response.output_item.done":
+		output = fields["item"]
+	case "response.completed", "response.done", "":
+		// A compatibility copy at the top level must not add paid calls to
+		// the canonical response, even when its output is explicitly empty.
+		if response := fields["response"]; response.IsObject() {
+			values, ok := availabilityJSONObject(response)
+			if !ok {
+				return nil
+			}
+			output = values["output"]
+		}
+		if !output.IsArray() {
+			output = fields["output"]
+		}
 	default:
 		return nil
 	}
-	var keys []string
-	syntheticOrdinals := make(map[string]int)
+	keys := [][]string{}
+	ordinals := make(map[string]int)
 	consider := func(item gjson.Result) {
-		if !isGrokNativeSearchOutputItem(item) {
+		values, ok := availabilityJSONObject(item)
+		if !ok || values["type"].Type != gjson.String {
 			return
 		}
-		key := firstNonEmpty(
-			strings.TrimSpace(item.Get("call_id").String()),
-			strings.TrimSpace(item.Get("id").String()),
-			strings.TrimSpace(item.Get("item.call_id").String()),
-			strings.TrimSpace(item.Get("item.id").String()),
-		)
-		if key == "" {
-			// Include the ordinal among same-kind calls. A plain type:name key
-			// collapses two id-less web searches in one completed response into
-			// one charge. The ordinal remains stable between ordered item.done
-			// events and response.completed output.
-			base := "synth:" + strings.ToLower(strings.TrimSpace(item.Get("type").String())) +
-				":" + strings.ToLower(strings.TrimSpace(item.Get("name").String()))
-			syntheticOrdinals[base]++
-			key = base + ":" + strconv.Itoa(syntheticOrdinals[base])
+		kind := values["type"].String()
+		if kind != "web_search_call" && kind != "x_search_call" {
+			return
 		}
-		keys = append(keys, key)
+		if status := values["status"]; status.Exists() && (status.Type != gjson.String || status.String() != "completed") {
+			return
+		}
+		if execution := values["execution"]; execution.Exists() && (execution.Type != gjson.String || execution.String() != "server") {
+			return
+		}
+		var aliases []string
+		for _, field := range []string{"call_id", "id"} {
+			if value := values[field]; value.Type == gjson.String && strings.TrimSpace(value.String()) != "" {
+				aliases = append(aliases, "id:"+strings.TrimSpace(value.String()))
+			}
+		}
+		if len(aliases) == 0 {
+			base := "synth:" + kind
+			ordinals[base]++
+			aliases = []string{base + ":" + strconv.Itoa(ordinals[base])}
+		}
+		keys = append(keys, aliases)
 	}
-	if item := gjson.GetBytes(data, "item"); item.Exists() {
-		consider(item)
-	}
-	gjson.GetBytes(data, "response.output").ForEach(func(_, item gjson.Result) bool {
-		consider(item)
-		return true
-	})
-	gjson.GetBytes(data, "output").ForEach(func(_, item gjson.Result) bool {
-		consider(item)
-		return true
-	})
-	if len(keys) == 0 && isGrokNativeSearchOutputItem(gjson.ParseBytes(data)) {
-		consider(gjson.ParseBytes(data))
+	if fields["type"].String() == "response.output_item.done" {
+		consider(output)
+	} else if output.IsArray() {
+		output.ForEach(func(_, item gjson.Result) bool { consider(item); return true })
 	}
 	return keys
-}
-
-func countGrokNativeSearchCallsInSSEDataWithKeys(data []byte) (int, []string) {
-	if len(data) == 0 || !gjson.ValidBytes(data) {
-		return 0, nil
-	}
-	// Count once on item completion / completed response, not on every delta.
-	// An empty type is a bare item object without an SSE envelope.
-	switch strings.TrimSpace(gjson.GetBytes(data, "type").String()) {
-	case "response.output_item.done", "response.completed", "response.done", "":
-	default:
-		return 0, nil
-	}
-	var keys []string
-	n := 0
-	consider := func(item gjson.Result) {
-		if !isGrokNativeSearchOutputItem(item) {
-			return
-		}
-		n++
-		key := firstNonEmpty(
-			strings.TrimSpace(item.Get("call_id").String()),
-			strings.TrimSpace(item.Get("id").String()),
-			strings.TrimSpace(item.Get("item.call_id").String()),
-			strings.TrimSpace(item.Get("item.id").String()),
-		)
-		if key != "" {
-			keys = append(keys, key)
-		}
-	}
-	if item := gjson.GetBytes(data, "item"); item.Exists() {
-		consider(item)
-	}
-	gjson.GetBytes(data, "response.output").ForEach(func(_, item gjson.Result) bool {
-		consider(item)
-		return true
-	})
-	gjson.GetBytes(data, "output").ForEach(func(_, item gjson.Result) bool {
-		consider(item)
-		return true
-	})
-	// Bare output item event without nested item key.
-	if n == 0 && isGrokNativeSearchOutputItem(gjson.ParseBytes(data)) {
-		consider(gjson.ParseBytes(data))
-	}
-	return n, keys
-}
-
-func countGrokNativeSearchCallsInOutputArray(output gjson.Result) int {
-	if !output.IsArray() {
-		return 0
-	}
-	count := 0
-	output.ForEach(func(_, item gjson.Result) bool {
-		if isGrokNativeSearchOutputItem(item) {
-			count++
-		}
-		return true
-	})
-	return count
-}
-
-func isGrokNativeSearchOutputItem(item gjson.Result) bool {
-	if !item.Exists() {
-		return false
-	}
-	itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
-	switch itemType {
-	case "web_search_call", "x_search_call", "tool_search_call":
-		return true
-	case "function_call", "custom_tool_call":
-		name := strings.ToLower(strings.TrimSpace(item.Get("name").String()))
-		return name == "web_search" || name == "x_search" || name == "tool_search"
-	default:
-		return false
-	}
 }

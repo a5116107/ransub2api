@@ -42,8 +42,8 @@ func TestCollectionHandoffWaitsForExclusiveOwner(t *testing.T) {
 	}()
 	<-firstAttempt
 	select {
-	case <-acquired:
-		t.Fatal("standby must not start while the old scanner owns the lock")
+	case err := <-acquired:
+		t.Fatalf("standby must not start while the old scanner owns the lock: %v", err)
 	default:
 	}
 	require.NoError(t, owner.Unlock())

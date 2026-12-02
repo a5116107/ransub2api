@@ -99,7 +99,7 @@ func waitForEngine(ctx context.Context, timeout time.Duration, initialize func()
 }
 
 func initialize(dir string, scan bool) error {
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil { //nolint:gosec // DATA_DIR and SetDataDir are operator-owned startup paths; custom absolute directories are supported.
 		return err
 	}
 	lock := flock.New(filepath.Join(dir, "engine.lock"))
