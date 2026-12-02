@@ -12,13 +12,14 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
 func TestProcurementProductLegacyWritersPostgres(t *testing.T) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
-	repo := repository.NewChannelRepository(db).(service.ProcurementCatalogRepository)
+	repo := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
 	var productID, sourceID, otherID int64
 	for i, id := range []*int64{&productID, &sourceID, &otherID} {
 		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES($1,'openai') RETURNING id`, fmt.Sprintf("writer product %d", i)).Scan(id))
@@ -84,7 +85,7 @@ func TestProcurementProductLegacyWritersPostgres(t *testing.T) {
 		account, err := accounts.GetByID(ctx, current)
 		require.NoError(t, err)
 		require.True(t, find(read(), "excel_bps_403", current).WritesProduct)
-		changed, err := accounts.(service.AccountExcelBPSGroupRepository).MoveExcelBPSOn403(ctx, account)
+		changed, err := assertions.Type[service.AccountExcelBPSGroupRepository](t, accounts).MoveExcelBPSOn403(ctx, account)
 		require.NoError(t, err)
 		require.True(t, changed)
 		var groups string

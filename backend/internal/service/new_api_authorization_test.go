@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
@@ -221,9 +222,9 @@ func TestNewAPIBillingApplicabilityExactSourceAndFinalSend(t *testing.T) {
 			s, repo, upstream, accounts := newAPIConfigFixture()
 			at := time.Now().UTC().Add(-time.Minute)
 			pricing := newAPIPricingApplicabilityFixture(t, at)
-			pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)["entries"].([]map[string]any)[0]["price_reference"] = json.RawMessage(priceReferenceFixture)
+			assertions.Type[[]map[string]any](t, assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])["entries"])[0]["price_reference"] = json.RawMessage(priceReferenceFixture)
 			if version == 2 {
-				pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)["entries"].([]map[string]any)[0]["price_reference"] = json.RawMessage(priceCeilingFixture)
+				assertions.Type[[]map[string]any](t, assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])["entries"])[0]["price_reference"] = json.RawMessage(priceCeilingFixture)
 			}
 			body, err := json.Marshal(pricing)
 			require.NoError(t, err)
@@ -283,22 +284,22 @@ func TestNewAPIBillingApplicabilityBindingValidation(t *testing.T) {
 	}{
 		{"matching source", func(map[string]any) {}, "covered"},
 		{"other group is not borrowed", func(p map[string]any) {
-			p["rate_applicability"] = map[string]any{"other": p["rate_applicability"].(map[string]any)["vip"]}
+			p["rate_applicability"] = map[string]any{"other": assertions.Type[map[string]any](t, p["rate_applicability"])["vip"]}
 		}, "invalid"},
 		{"explicit null", func(p map[string]any) { p["rate_applicability"] = nil }, "invalid"},
 		{"source version required", func(p map[string]any) { delete(p, "pricing_version") }, "invalid"},
 		{"source version mismatch", func(p map[string]any) { p["pricing_version"] = "changed" }, "invalid"},
 		{"rate changed", func(p map[string]any) { p["group_ratio"] = map[string]any{"vip": 0.6} }, "invalid"},
 		{"future observation", func(p map[string]any) {
-			d := p["rate_applicability"].(map[string]any)["vip"].(map[string]any)
+			d := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, p["rate_applicability"])["vip"])
 			d["observed_at"] = at.Add(time.Hour)
 			d["expires_at"] = at.Add(2 * time.Hour)
 		}, "invalid"},
 		{"expired observation", func(p map[string]any) {
-			p["rate_applicability"].(map[string]any)["vip"].(map[string]any)["expires_at"] = at.Add(time.Second)
+			assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, p["rate_applicability"])["vip"])["expires_at"] = at.Add(time.Second)
 		}, "expired"},
 		{"untrusted source stripped", func(p map[string]any) {
-			p["rate_applicability"].(map[string]any)["vip"].(map[string]any)["source"] = "https://credential.example/TOKEN"
+			assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, p["rate_applicability"])["vip"])["source"] = "https://credential.example/TOKEN"
 		}, "covered"},
 		{"native catalog is not a declaration", func(p map[string]any) {
 			delete(p, "rate_applicability")
@@ -374,7 +375,7 @@ func TestNewAPIBillingApplicabilityReplayFailureAndRecovery(t *testing.T) {
 	probe("ok")
 	setPricing(at.Add(time.Second), func(p map[string]any) {
 		p["group_ratio"] = map[string]any{"vip": 0.6}
-		p["rate_applicability"].(map[string]any)["vip"].(map[string]any)["group_rate_multiplier"] = 0.6
+		assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, p["rate_applicability"])["vip"])["group_rate_multiplier"] = 0.6
 	})
 	probe("failed") // Same observation cannot acquire another price.
 	setPricing(at.Add(2*time.Second), nil)
@@ -453,9 +454,8 @@ func TestNewAPIBillingApplicabilityPhysicalSendAndWS(t *testing.T) {
 	account.Credentials["base_url"] = server.URL + "/v1"
 	at := time.Now().UTC().Add(-time.Minute)
 	pricing := newAPIPricingApplicabilityFixture(t, at)
-	declaration := pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)
-	declaration["entries"] = append(declaration["entries"].([]map[string]any),
-		billingApplicabilityEntry("responses_ws_v2", "unspecified", true),
+	declaration := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])
+	declaration["entries"] = append(assertions.Type[[]map[string]any](t, declaration["entries"]), billingApplicabilityEntry("responses_ws_v2", "unspecified", true),
 		billingApplicabilityEntry("responses_ws_v2", "priority", false))
 	body, err := json.Marshal(pricing)
 	require.NoError(t, err)

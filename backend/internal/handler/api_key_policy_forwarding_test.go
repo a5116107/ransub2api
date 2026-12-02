@@ -100,10 +100,11 @@ func TestAPIKeyPolicyHTTPFinalUpstreamPayloadAndKeyIsolation(t *testing.T) {
 				path := "/v1/" + endpoint
 				forward := h.Responses
 				body := `{"model":"gpt-6.1-sol","input":"hello","stream":false,"reasoning":{"effort":"low"}}`
-				if endpoint == "chat/completions" {
+				switch endpoint {
+				case "chat/completions":
 					forward = h.ChatCompletions
 					body = `{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"hello"}],"stream":false,"reasoning_effort":"low"}`
-				} else if endpoint == "messages" {
+				case "messages":
 					forward = h.Messages
 					body = `{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"hello"}],"max_tokens":32,"stream":false,"output_config":{"effort":"low"}}`
 				}

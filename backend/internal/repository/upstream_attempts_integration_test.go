@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -144,8 +145,8 @@ func TestUpstreamAttemptsDeduplicateFallbackAndKeepUnknownCapture(t *testing.T) 
 	require.Equal(t, "ready", out.Attempts.Status)
 	var filtered map[string]any
 	require.NoError(t, json.Unmarshal(out.Attempts.Data, &filtered))
-	require.Equal(t, 0.0, filtered["summary"].(map[string]any)["attempts"], "unobserved historical aliases cannot match a physical model")
-	require.Equal(t, 1.0, filtered["request_scope"].(map[string]any)["unknown_attempts"])
+	require.Equal(t, 0.0, assertions.Type[map[string]any](t, filtered["summary"])["attempts"], "unobserved historical aliases cannot match a physical model")
+	require.Equal(t, 1.0, assertions.Type[map[string]any](t, filtered["request_scope"])["unknown_attempts"])
 	q.ModelScope = "recorded"
 	out, err = f.repo.ReadUpstreamOperations(t.Context(), q)
 	require.NoError(t, err)
@@ -195,20 +196,20 @@ func TestUpstreamAttemptsRequestMetadataBucketsAndModelFilter(t *testing.T) {
 		return data
 	}
 	all := read()
-	require.Equal(t, 7.0, all["summary"].(map[string]any)["attempts"])
-	require.Equal(t, 3.0, all["request_scope"].(map[string]any)["observed_attempts"])
-	require.Equal(t, 4.0, all["request_scope"].(map[string]any)["unknown_attempts"])
+	require.Equal(t, 7.0, assertions.Type[map[string]any](t, all["summary"])["attempts"])
+	require.Equal(t, 3.0, assertions.Type[map[string]any](t, all["request_scope"])["observed_attempts"])
+	require.Equal(t, 4.0, assertions.Type[map[string]any](t, all["request_scope"])["unknown_attempts"])
 	require.Equal(t, 4.0, all["total"], "model/tier/effort and unknown metadata must not merge")
 	q.Model = "wire-a"
 	filtered := read()
-	summary := filtered["summary"].(map[string]any)
+	summary := assertions.Type[map[string]any](t, filtered["summary"])
 	require.Equal(t, 2.0, summary["attempts"])
 	require.Equal(t, 1.0, summary["failed"])
 	require.Equal(t, 1.0, summary["succeeded"])
 	require.Equal(t, 0.5, summary["confirmed_success_rate"])
 	require.Equal(t, all["request_scope"], filtered["request_scope"], "unknown model attempts remain visible in the cohort coverage rather than being assigned to the selected model")
-	for _, value := range filtered["rows"].([]any) {
-		row := value.(map[string]any)
+	for _, value := range assertions.Type[[]any](t, filtered["rows"]) {
+		row := assertions.Type[map[string]any](t, value)
 		require.Equal(t, "wire-a", row["upstream_model"])
 		require.Equal(t, "observed", row["upstream_model_status"])
 		require.Equal(t, "responses", row["upstream_protocol"])
@@ -219,7 +220,7 @@ func TestUpstreamAttemptsRequestMetadataBucketsAndModelFilter(t *testing.T) {
 	q.Model = "public-alias"
 	require.Equal(t, all["summary"], read()["summary"])
 	q.Model = "wire-a"
-	require.Equal(t, 0.0, read()["summary"].(map[string]any)["attempts"], "wire and public model scopes are distinct")
+	require.Equal(t, 0.0, assertions.Type[map[string]any](t, read()["summary"])["attempts"], "wire and public model scopes are distinct")
 }
 
 type upstreamAttemptWaitReport struct {
@@ -231,16 +232,17 @@ type upstreamAttemptWaitReport struct {
 	Summary  struct{ Attempts, Failed, Succeeded, Interrupted, Unknown int }
 	RawCache upstreamAttemptCacheMetrics `json:"raw_cache"`
 	Rows     []struct {
-		AccountID            int64  `json:"account_id"`
-		UpstreamModel        string `json:"upstream_model"`
-		Speed                string `json:"speed"`
-		ThinkingMode         string `json:"thinking_mode"`
-		ThinkingBudgetTokens *int64 `json:"thinking_budget_tokens"`
-		ThinkingLevel        string `json:"thinking_level"`
-		IncludeThoughts      string `json:"include_thoughts"`
-		ReasoningSummary     string `json:"reasoning_summary"`
-		EncryptedContent     string `json:"encrypted_content"`
-		TextVerbosity        string `json:"text_verbosity"`
+		AccountID            int64   `json:"account_id"`
+		UpstreamModel        string  `json:"upstream_model"`
+		Speed                string  `json:"speed"`
+		ThinkingMode         string  `json:"thinking_mode"`
+		ThinkingBudgetTokens *int64  `json:"thinking_budget_tokens"`
+		ThinkingLevel        string  `json:"thinking_level"`
+		IncludeThoughts      string  `json:"include_thoughts"`
+		ReasoningSummary     string  `json:"reasoning_summary"`
+		EncryptedContent     string  `json:"encrypted_content"`
+		TextVerbosity        string  `json:"text_verbosity"`
+		Capability           *string `json:"capability"`
 		Transport            string
 		Attempts             int
 		RawCache             upstreamAttemptCacheMetrics  `json:"raw_cache"`
@@ -820,6 +822,125 @@ func upstreamAttemptMessagesFixture(account int64) requesttiming.Attempt {
 	return a
 }
 
+func TestUpstreamAttemptsResponsesCapabilityBuckets(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, transport := range []string{"http", "ws_turn"} {
+		for _, capability := range []string{"historical", "text", "client_function", "client_function", "unconfirmed"} {
+			a := upstreamAttemptOutputFixture(f.account)
+			a.UpstreamRequest.Version = 2
+			a.UpstreamRequest.ReasoningSummary, a.UpstreamRequest.EncryptedContent, a.UpstreamRequest.TextVerbosity = "unspecified", "not_requested", "unspecified"
+			if capability != "historical" {
+				a.UpstreamRequest.Version, a.UpstreamRequest.Capability = 3, capability
+			}
+			mode, status := "upstream", 200
+			if transport == "ws_turn" {
+				a.Kind, a.Status, a.UpstreamCredential.Source, a.UpstreamRequest.Source = "ws_turn", 0, "websocket_handshake_credentials", "websocket_generation_payload"
+				mode, status = "ws_turn", 0
+			}
+			a.CacheUsage = &requesttiming.CacheUsage{Status: "observed", InputTokens: 100, ReadTokens: 90}
+			writeUpstreamAttemptWaits(t, f, now, requesttiming.Snapshot{TotalMS: 500, TTFTMode: mode, Status: status, Attempts: []requesttiming.Attempt{a}})
+		}
+	}
+	failed := upstreamAttemptWaitFixture(f.account)
+	failed.UpstreamRequest.Version, failed.UpstreamRequest.Capability = 3, "client_function"
+	failed.UpstreamRequest.ReasoningSummary, failed.UpstreamRequest.EncryptedContent, failed.UpstreamRequest.TextVerbosity = "unspecified", "not_requested", "unspecified"
+	failed.Status, failed.Error, failed.Terminal = 0, "timeout", ""
+	failed.Events = map[string]float64{"headers_written": 0, "request_written": 10}
+	writeUpstreamAttemptWaits(t, f, now, requesttiming.Snapshot{TotalMS: 500, Status: 502, Attempts: []requesttiming.Attempt{failed}})
+	data := readUpstreamAttemptWaits(t, f, now)
+	require.Equal(t, 11, data.Summary.Attempts)
+	require.Equal(t, 1, data.Summary.Failed)
+	require.Equal(t, 11, data.RequestScope.Observed)
+	require.Zero(t, data.RequestScope.Unknown)
+	require.Len(t, data.Rows, 8, "history, text, functions and unconfirmed stay separate on each physical transport")
+	seen := map[string]int{}
+	for _, row := range data.Rows {
+		capability := "historical"
+		if row.Capability != nil {
+			capability = *row.Capability
+		}
+		seen[row.Transport+"/"+capability] = row.Attempts
+		missing := 0
+		if row.Transport == "http" && capability == "client_function" {
+			missing = 1
+		}
+		require.Equal(t, row.Attempts-missing, row.RawCache.Observed)
+		require.Equal(t, row.Attempts-missing, row.Waits.FirstText.Samples)
+		require.Equal(t, row.Attempts-missing, row.Output.Rate.Samples)
+	}
+	for _, transport := range []string{"http", "ws_turn"} {
+		require.Equal(t, 1, seen[transport+"/historical"])
+		require.Equal(t, 1, seen[transport+"/text"])
+		want := 2
+		if transport == "http" {
+			want = 3
+		}
+		require.Equal(t, want, seen[transport+"/client_function"])
+		require.Equal(t, 1, seen[transport+"/unconfirmed"])
+	}
+	paged := map[string]bool{}
+	for page := 1; page <= 8; page++ {
+		out, err := f.repo.ReadUpstreamOperations(t.Context(), service.UpstreamOperationsFilter{From: now.Add(-time.Minute), Until: now.Add(time.Minute), GroupID: f.group, Model: "public-waits", ModelScope: "public", Dimension: "account", Sort: "requests", Direction: "desc", Page: page, PageSize: 1})
+		require.NoError(t, err)
+		var result upstreamAttemptWaitReport
+		require.NoError(t, json.Unmarshal(out.Attempts.Data, &result))
+		require.Equal(t, 8, result.Total)
+		require.Len(t, result.Rows, 1)
+		row := result.Rows[0]
+		capability := "historical"
+		if row.Capability != nil {
+			capability = *row.Capability
+		}
+		key := row.Transport + "/" + capability
+		require.False(t, paged[key], "stable pagination must not repeat a different capability's bucket")
+		paged[key] = true
+	}
+	require.Len(t, paged, 8)
+}
+
+func TestUpstreamAttemptsResponsesCapabilityValidation(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name, patch string
+		observed    int
+	}{
+		{"valid", `detail`, 1},
+		{"missing", `detail #- '{physical_upstream,attempts,0,upstream_request,capability}'`, 0},
+		{"null", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,capability}','null')`, 0},
+		{"boolean", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,capability}','true')`, 0},
+		{"unknown", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,capability}','"future"')`, 0},
+		{"v2 with capability", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,version}','2')`, 0},
+		{"future version", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,version}','4')`, 0},
+		{"cross protocol", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,protocol}','"messages"')`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := upstreamAttemptOutputFixture(f.account)
+			a.UpstreamRequest.Version, a.UpstreamRequest.Capability = 3, "client_function"
+			a.UpstreamRequest.ReasoningSummary, a.UpstreamRequest.EncryptedContent, a.UpstreamRequest.TextVerbosity = "unspecified", "not_requested", "unspecified"
+			a.CacheUsage = &requesttiming.CacheUsage{Status: "observed", InputTokens: 100, ReadTokens: 90}
+			trace := writeUpstreamAttemptWaits(t, f, now, requesttiming.Snapshot{TotalMS: 500, Status: 200, Attempts: []requesttiming.Attempt{a}})
+			_, err := integrationDB.Exec(`UPDATE request_connection_traces SET detail=`+tc.patch+` WHERE trace_id=$1`, trace)
+			require.NoError(t, err)
+			var before, after string
+			require.NoError(t, integrationDB.QueryRow(`SELECT detail::text FROM request_connection_traces WHERE trace_id=$1`, trace).Scan(&before))
+			data := readUpstreamAttemptWaits(t, f, now)
+			require.Equal(t, 1, data.Summary.Attempts)
+			require.Equal(t, tc.observed, data.RequestScope.Observed)
+			require.Equal(t, 1-tc.observed, data.RequestScope.Unknown)
+			require.Len(t, data.Rows, 1)
+			require.Equal(t, tc.observed, data.RawCache.Observed)
+			require.Equal(t, tc.observed, data.Rows[0].Waits.FirstText.Samples)
+			require.Equal(t, tc.observed, data.Rows[0].Output.Rate.Samples)
+			require.NoError(t, integrationDB.QueryRow(`SELECT detail::text FROM request_connection_traces WHERE trace_id=$1`, trace).Scan(&after))
+			require.Equal(t, before, after)
+			_, err = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE trace_id=$1`, trace)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestUpstreamAttemptsResponsesOutputOptionBuckets(t *testing.T) {
 	f := newChannelOperationsFixture(t)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -879,7 +1000,7 @@ func TestUpstreamAttemptsResponsesOutputScopeValidation(t *testing.T) {
 		{"boolean_encrypted", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,encrypted_content}','true')`, 0},
 		{"unknown_verbosity", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,text_verbosity}','"future"')`, 0},
 		{"v1_with_new_fields", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,version}','1')`, 0},
-		{"future_version", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,version}','3')`, 0},
+		{"future_version", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,version}','4')`, 0},
 		{"cross_protocol", `jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,protocol}','"chat_completions"')`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -117,9 +118,9 @@ func TestBillingPriceReferenceSharesScopeReplayAndNeverChangesApplicability(t *t
 	scope := &AvailabilityRequestScope{Model: "gpt-fixture", Protocol: "responses_http", ServiceTier: "priority", ReasoningEffort: "unspecified", Capability: "text"}
 	require.Equal(t, "covered", parsed.verdict(scope, at.Add(time.Second)))
 	changed := billingApplicabilityFixture(at, billingApplicabilityEntry("responses_http", "priority", true))
-	changed["entries"].([]map[string]any)[0]["price_reference"] = json.RawMessage(strings.Replace(priceReferenceFixture, `"2.000"`, `"3"`, 1))
+	assertions.Type[[]map[string]any](t, changed["entries"])[0]["price_reference"] = json.RawMessage(strings.Replace(priceReferenceFixture, `"2.000"`, `"3"`, 1))
 	require.True(t, upstreamBillingApplicabilityReplay(data, map[string]any{"observed_at": at.Format(time.RFC3339Nano), upstreamBillingApplicabilityKey: changed}))
-	delete(changed["entries"].([]map[string]any)[0], "price_reference")
+	delete(assertions.Type[[]map[string]any](t, changed["entries"])[0], "price_reference")
 	require.True(t, upstreamBillingApplicabilityReplay(data, map[string]any{"observed_at": at.Format(time.RFC3339Nano), upstreamBillingApplicabilityKey: changed}), "same-time annotation withdrawal cannot erase evidence")
 	entry["price_reference"] = nil
 	parsed, _ = upstreamBillingApplicabilityFromData(data)

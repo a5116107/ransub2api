@@ -150,8 +150,7 @@ func (q *monitoringProbeQueue) order(ctx context.Context, source any, cfg GroupM
 // tier. A recent fast job must not spend the last budget while an older/review
 // job is still acquiring its scheduler or physical slot.
 func (q *monitoringProbeQueue) run(ctx context.Context, due []monitoringProbeQueueKey, run func(context.Context, monitoringProbeQueueKey) monitoringProbeQueueRun) {
-	ctx = withMonitoringProbeDispatchStop(ctx)
-	dispatch := ctx.Value(monitoringProbeDispatchStopKey{}).(*monitoringProbeDispatchStop)
+	ctx, dispatch := withMonitoringProbeDispatchStop(ctx)
 	stopSignal := dispatch.stopped
 	q.observeState("running")
 	type finished struct {
@@ -301,8 +300,9 @@ type monitoringProbeDispatchStop struct {
 	stopped chan struct{}
 }
 
-func withMonitoringProbeDispatchStop(ctx context.Context) context.Context {
-	return context.WithValue(ctx, monitoringProbeDispatchStopKey{}, &monitoringProbeDispatchStop{stopped: make(chan struct{})})
+func withMonitoringProbeDispatchStop(ctx context.Context) (context.Context, *monitoringProbeDispatchStop) {
+	stop := &monitoringProbeDispatchStop{stopped: make(chan struct{})}
+	return context.WithValue(ctx, monitoringProbeDispatchStopKey{}, stop), stop
 }
 
 func monitoringProbeDispatchStopped(ctx context.Context) bool {

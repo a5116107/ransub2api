@@ -95,6 +95,31 @@ func TestAvailabilityTextParallelToolCalls(t *testing.T) {
 	}
 }
 
+func TestAvailabilityScopeSharesRecordedResponsesCapability(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/responses", nil)
+	for _, options := range []string{
+		`"input":"hello"`, `"input":[{"role":"user","content":"hello"}]`,
+		`"tools":[],"tool_choice":"none"`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":"required"`,
+		`"input":[{"type":"function_call_output","call_id":"call","output":"text"}]`,
+		`"tools":[{"type":"web_search"}]`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":{"type":"function","name":"other"}`,
+		`"input":[{"role":"user","content":[{"type":"input_image","image_url":"fixture"}]}]`,
+		`"previous_response_id":"opaque"`,
+	} {
+		payload := []byte(`{"model":"gpt-fixture",` + options + `}`)
+		observed := requesttiming.ParseUpstreamRequestMetadata("responses", payload, false)
+		require.NotNil(t, observed)
+		scope := availabilityScopeForRequest(request, payload)
+		if observed.Capability == "unconfirmed" {
+			require.Nil(t, scope, "an unknown visible input/tool shape grants no price or quality scope")
+		} else {
+			require.NotNil(t, scope)
+			require.Equal(t, observed.Capability, scope.Capability, "admission and telemetry consume the same classifier")
+		}
+	}
+}
+
 func TestAvailabilityClientFunctionsKeepIndependentScope(t *testing.T) {
 	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {
 		request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/responses", nil)

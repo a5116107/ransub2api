@@ -32,7 +32,7 @@ func ProcurementSourceTrafficRequest(account *Account, scope AvailabilityRequest
 	if account == nil || account.ID <= 0 || !account.IsOpenAI() || account.Type != AccountTypeAPIKey ||
 		account.ParentAccountID != nil || account.AuthConnectionID != "" || account.HasManagedOpenAIConnections() ||
 		account.ProxyID != nil && account.Proxy == nil || strings.TrimSpace(account.GetCredential("api_key")) == "" ||
-		scope.Capability != "text" || !billingApplicabilityScopeShapeKnown(scope) {
+		!billingApplicabilityScopeShapeKnown(scope) {
 		return nil
 	}
 	scope.Model = account.GetMappedModel(scope.Model)

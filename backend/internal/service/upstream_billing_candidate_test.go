@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -777,9 +778,10 @@ func TestBillingCandidateDeferredMediaKeepsDeclarationValidity(t *testing.T) {
 			_, err := prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, account, at, entry), at)
 			require.NoError(t, err)
 			expected := ""
-			if state == "expired" {
+			switch state {
+			case "expired":
 				at = at.Add(2 * time.Hour)
-			} else if state == "binding_changed" {
+			case "binding_changed":
 				account.Credentials["api_key"] = "changed-fixture-key"
 			}
 			if state != "active" {
@@ -816,9 +818,10 @@ func TestBillingCandidateDeferredPolicyKeepsDeclarationValidity(t *testing.T) {
 					ctx = svc.WithUpstreamBillingCandidateRequest(ctx, request, []byte(`{"model":"gpt-fixture","messages":[{"role":"user","content":"private prompt"}],"service_tier":"priority"}`))
 				}
 				expected := ""
-				if state == "expired" {
+				switch state {
+				case "expired":
 					at = at.Add(2 * time.Hour)
-				} else if state == "binding_changed" {
+				case "binding_changed":
 					account.Credentials["api_key"] = "changed-fixture-key"
 				}
 				if state != "active" {
@@ -840,9 +843,10 @@ func TestBillingCandidateGlobalDeclarationValidity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			at := time.Now().UTC().Add(-time.Minute)
 			var declaration any = billingApplicabilityFixture(at, billingApplicabilityEntry("responses_http", "unspecified", true))
-			if tc.name == "expired automatic" {
-				declaration.(map[string]any)["expires_at"] = at.Add(time.Second).Format(time.RFC3339Nano)
-			} else if tc.name == "invalid automatic" {
+			switch tc.name {
+			case "expired automatic":
+				assertions.Type[map[string]any](t, declaration)["expires_at"] = at.Add(time.Second).Format(time.RFC3339Nano)
+			case "invalid automatic":
 				declaration = nil
 			}
 			account := billingApplicabilityAccount(t, at, declaration)
@@ -961,7 +965,7 @@ func TestBillingCandidateChatIngressDeferredAndMetadata(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 			ctx = svc.WithUpstreamBillingCandidateRequest(ctx, request, body)
 			if name == "metadata" {
-				stored := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+				stored := assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 				require.NotNil(t, stored.scope)
 				require.Equal(t, "chat_http", stored.scope.Protocol)
 				require.NotContains(t, stored.scope.Model, "private")
@@ -1019,10 +1023,11 @@ func TestBillingCandidateHiddenChatHistoryKeepsDeclarationValidity(t *testing.T)
 					if source == "ordinary Chat" {
 						expected = "profit_upstream_scope_excluded"
 					}
-					if state == "expired" {
+					switch state {
+					case "expired":
 						at = at.Add(2 * time.Hour)
 						expected = "profit_upstream_scope_expired"
-					} else if state == "binding_changed" {
+					case "binding_changed":
 						account.Credentials["api_key"] = "changed-fixture-key"
 						expected = "profit_upstream_scope_binding_changed"
 					}
@@ -1053,7 +1058,7 @@ func TestBillingCandidatePolicySnapshotAndPromptIsolation(t *testing.T) {
 	body := []byte(`{"model":"gpt-fixture","input":"private prompt","service_tier":"priority"}`)
 	request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	ctx = svc.WithUpstreamBillingCandidateRequest(ctx, request, body)
-	stored := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+	stored := assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 	require.NotNil(t, stored.scope)
 	require.True(t, stored.policyKnown)
 	require.Same(t, stored.fastPolicy, openAIFastPolicySettingsFromContext(ctx))

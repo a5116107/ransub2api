@@ -44,7 +44,7 @@ function toolMonitoringFixture() {
 }
 
 describe('exact saved source monitoring identity', () => {
-  it('keeps declared function scope separate from text and does not borrow historical cache or tool samples', async () => {
+  it('keeps declared function traffic scope separate and does not borrow fixed-template tool samples', async () => {
     const entry = { ...evidenceFixture().models.entries[0]!, capability: 'client_function' as const }
     const command = sourceMonitoringCommand(sourceFixture(), entry, true)
     expect(command.requests[0]!.scope).toMatchObject({ version: 5, capability: 'client_function' })
@@ -56,7 +56,7 @@ describe('exact saved source monitoring identity', () => {
     vi.mocked(apiClient.post).mockResolvedValue({ data })
     await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).resolves.toBeTruthy()
     r.traffic_observation = sourceTrafficFixture(data.observed_at)
-    await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).rejects.toThrow()
+    await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).resolves.toBeTruthy()
     r.traffic_observation = { ...r.traffic_observation, status: 'scope_not_covered' }
     delete r.traffic_observation.stats
     r.tool_call_observation = { version: 1, status: 'not_observed' }

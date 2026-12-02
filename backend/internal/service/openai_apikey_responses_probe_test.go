@@ -203,7 +203,7 @@ func TestProbeOpenAIAPIKeyResponsesSupportUsesCodexProbeHeaders(t *testing.T) {
 		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
 	}
 
-	svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID)
+	require.Nil(t, svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID))
 
 	require.NotNil(t, upstream.lastReq)
 	require.Equal(t, "https://compat-upstream.example/v1/responses", upstream.lastReq.URL.String())
@@ -244,7 +244,7 @@ func TestProbeOpenAIAPIKeyResponsesSupportCNProviders(t *testing.T) {
 			}
 			svc := &AccountTestService{accountRepo: repo}
 
-			svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID)
+			require.Nil(t, svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID))
 
 			updates := <-updateCalls
 			require.Equal(t, tc.wantSupport, updates[openai_compat.ExtraKeyResponsesSupported])
@@ -291,7 +291,7 @@ func TestProbeOpenAIAPIKeyResponsesSupportSkipsForcedModes(t *testing.T) {
 				cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
 			}
 
-			svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID)
+			require.Nil(t, svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID))
 
 			if !tc.wantProbe {
 				require.Nil(t, upstream.lastReq)
@@ -506,7 +506,7 @@ func TestProbeOpenAIAPIKeyResponsesCancelledBeforeLoadDoesNoWork(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	svc := NewAccountTestService(repo, nil, nil, nil, nil, &httpUpstreamRecorder{}, &config.Config{}, nil)
-	svc.ProbeOpenAIAPIKeyResponsesSupport(ctx, account.ID)
+	require.Nil(t, svc.ProbeOpenAIAPIKeyResponsesSupport(ctx, account.ID))
 	require.Zero(t, loads, "an already-cancelled automatic event must not start loading or writing")
 }
 
@@ -548,7 +548,11 @@ func TestResponsesCapabilityRuntimeConcurrentEventsAndCancellation(t *testing.T)
 	defer cancel()
 	var wg sync.WaitGroup
 	for range events {
-		wg.Go(func() { svc.ProbeOpenAIAPIKeyResponsesSupport(ctx, 4700) })
+		wg.Go(func() {
+			if denial := svc.ProbeOpenAIAPIKeyResponsesSupport(ctx, 4700); denial != nil {
+				t.Errorf("unexpected probe deferral: %+v", denial)
+			}
+		})
 	}
 	for range events {
 		<-entered
@@ -586,7 +590,7 @@ func TestResponsesCapabilityRuntimeConcurrentEventsAndCancellation(t *testing.T)
 	finished := *after.LastFinishedAt
 	*after.LastFinishedAt = time.Time{}
 	require.Equal(t, finished, *svc.ResponsesCapabilityRuntime().LastFinishedAt)
-	svc.ProbeOpenAIAPIKeyResponsesSupport(ctx, 4700)
+	require.Nil(t, svc.ProbeOpenAIAPIKeyResponsesSupport(ctx, 4700))
 	require.EqualValues(t, events, svc.ResponsesCapabilityRuntime().StartedEvents, "already-cancelled calls do not start work")
 	rebuilt := NewAccountTestService(repo, nil, nil, nil, nil, &httpUpstreamRecorder{}, &config.Config{}, nil).ResponsesCapabilityRuntime()
 	require.NotEqual(t, initial.InstanceID, rebuilt.InstanceID)

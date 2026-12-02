@@ -5,7 +5,6 @@ package repository_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -116,7 +116,7 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 	_, err = db.Exec(`ALTER TABLE hidden_component_pricing RENAME TO channel_model_pricing`)
 	require.NoError(t, err)
 	check(read(), "0.5", "fail")
-	previewRepo := repo.(service.ProcurementCatalogRepository)
+	previewRepo := assertions.Type[service.ProcurementCatalogRepository](t, repo)
 	preview, err := previewRepo.PreviewProcurementClassification(ctx, &command, func(ctx context.Context, input service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
 		// The outer transaction already loaded all billing inputs. A concurrent
 		// administrative price change must not leak into half of this result.
@@ -246,7 +246,7 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 			delete(entry, "capability")
 			delete(priorityEntry, "capability")
 			delete(intervalEntry, "capability")
-			snapshot.Data["rate_applicability"].(map[string]any)["schema_version"] = 1
+			assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])["schema_version"] = 1
 			_, restoreErr := db.Exec(`UPDATE accounts SET extra=$1::jsonb WHERE id=$2`, string(original), account)
 			require.NoError(t, restoreErr)
 		}()
@@ -254,7 +254,7 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 		w := read()
 		require.Equal(t, 200, w.Code)
 		require.Contains(t, w.Body.String(), `"reason":"profit_upstream_scope_unknown"`)
-		snapshot.Data["rate_applicability"].(map[string]any)["schema_version"] = 4
+		assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])["schema_version"] = 4
 		entry["capability"], priorityEntry["capability"], intervalEntry["capability"] = "client_function", "text", "text"
 		write := func() {
 			t.Helper()
@@ -319,9 +319,9 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 		check(read(), "0.7", "pass")
 		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||rate_multiplier::text FROM user_group_rate_multipliers WHERE user_id=$1 AND group_id=$2`, user, group).Scan(&afterRate))
 		require.Equal(t, beforeRate, afterRate)
-		_, err = repo.(service.ProcurementCatalogRepository).PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{group}), &command, svc.ProcurementComponentPrice)
+		_, err = assertions.Type[service.ProcurementCatalogRepository](t, repo).PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{group}), &command, svc.ProcurementComponentPrice)
 		require.ErrorIs(t, err, service.ErrObserverScope)
-		preview, err := repo.(service.ProcurementCatalogRepository).PreviewProcurementClassification(ctx, &command, func(ctx context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+		preview, err := assertions.Type[service.ProcurementCatalogRepository](t, repo).PreviewProcurementClassification(ctx, &command, func(ctx context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
 			_, writeErr := db.Exec(`UPDATE user_group_rate_multipliers SET rate_multiplier=0.1 WHERE user_id=$1 AND group_id=$2`, user, group)
 			require.NoError(t, writeErr)
 			return svc.ProcurementComponentPrice(ctx, in)
@@ -364,7 +364,7 @@ func TestProcurementComponentPricePostgresHTTPReadOnly(t *testing.T) {
 func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
-	repo := repository.NewChannelRepository(db).(service.ProcurementCatalogRepository)
+	repo := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
 	h := admin.NewChannelHandler(service.NewChannelService(repository.NewChannelRepository(db), nil, nil, nil, nil), nil, nil)
 	router := gin.New()
 	router.GET("/catalog", h.ProcurementCatalog)
@@ -1025,7 +1025,7 @@ func TestProcurementCatalogPostgresHTTPAndSnapshot(t *testing.T) {
 		result := preview(request)
 		require.Equal(t, "not_configured", result.Results[0].State)
 	})
-	t.Log(fmt.Sprintf("isolated PostgreSQL catalog/HTTP/100 scopes/CAS/expiry binding/snapshot/failure recovery verified for account %d", accountID))
+	t.Logf("isolated PostgreSQL catalog/HTTP/100 scopes/CAS/expiry binding/snapshot/failure recovery verified for account %d", accountID)
 }
 
 func TestProcurementQualityEvidenceHTTPReadOnlyAndRecovery(t *testing.T) {
@@ -1074,7 +1074,7 @@ func TestProcurementQualityEvidenceHTTPReadOnlyAndRecovery(t *testing.T) {
 func TestProcurementPolicyDraftPostgresHTTPAndSnapshot(t *testing.T) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
-	repo := repository.NewChannelRepository(db).(service.ProcurementCatalogRepository)
+	repo := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
 	var productID, sourceID, accountID int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled) VALUES('draft product','openai',.15,true) RETURNING id`).Scan(&productID))
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('draft approved source','openai') RETURNING id`).Scan(&sourceID))

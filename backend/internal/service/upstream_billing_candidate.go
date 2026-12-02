@@ -166,7 +166,7 @@ func (s *OpenAIGatewayService) upstreamBillingWSCandidateScopes(ctx context.Cont
 		return nil
 	}
 	smartHTTP := false
-	if s.cfg.Gateway.OpenAIWS.SmartProtocol.Enabled && !httpBridge && !(mode == OpenAIWSIngressModePassthrough && passthroughBridge) {
+	if s.cfg.Gateway.OpenAIWS.SmartProtocol.Enabled && !httpBridge && (mode != OpenAIWSIngressModePassthrough || !passthroughBridge) {
 		if smartRequest == nil {
 			return nil
 		}
@@ -247,7 +247,8 @@ func upstreamCandidateScopeVetoReason(ctx context.Context, account *Account, vet
 		!account.HasManagedOpenAIConnections() && !account.IsShadow() &&
 		!account.routesByModel() && !account.IsAdaptiveAPIProtocol() && !account.UsesNativeCNResponses() &&
 		controlledMode(ctx) == nil {
-		if candidate.scope.Protocol == "responses_ws_v2" {
+		switch candidate.scope.Protocol {
+		case "responses_ws_v2":
 			scopes := candidate.gateway.upstreamBillingWSCandidateScopes(ctx, account, *candidate.scope, candidate.wsPassthroughBridge, candidate.wsSmartRequest)
 			if len(scopes) == 0 {
 				return vetoScope(nil)
@@ -264,9 +265,9 @@ func upstreamCandidateScopeVetoReason(ctx context.Context, account *Account, vet
 				}
 			}
 			return reason
-		} else if candidate.scope.Protocol == "messages_http" {
+		case "messages_http":
 			scope = candidate.messagesScope(ctx, account)
-		} else if candidate.scope.Protocol == "chat_http" {
+		case "chat_http":
 			protocol := resolveUpstreamProtocol(account, APIProtocolChatCompletions, "", nil)
 			if protocol == APIProtocolChatCompletions || protocol == APIProtocolResponses && candidate.gateway != nil {
 				request, body := billingApplicabilityScopeRequest(*candidate.scope)
@@ -303,7 +304,7 @@ func upstreamCandidateScopeVetoReason(ctx context.Context, account *Account, vet
 					}
 				}
 			}
-		} else {
+		default:
 			protocol := resolveUpstreamProtocol(account, APIProtocolResponses, "", nil)
 			transport := candidate.gateway.getOpenAIWSProtocolResolver().Resolve(account).Transport
 			nativeHTTP := protocol == APIProtocolResponses && transport == OpenAIUpstreamTransportHTTPSSE

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,7 +66,7 @@ func TestOpenAIOAuthFallbackAttribution(t *testing.T) {
 	insertError("duplicated", &api.ID, "alias", "[]", "upstream_error", 502, start.Add(time.Second))
 	insertError("canceled", &oauth.ID, "alias", "[]", "client_canceled", 499, start)
 	insertError("outside", &oauth.ID, "alias", "[]", "upstream_error", 503, end)
-	repo := NewOpsRepository(integrationDB).(*opsRepository)
+	repo := assertions.Type[*opsRepository](t, NewOpsRepository(integrationDB))
 	filter := &service.OpsDashboardFilter{StartTime: start, EndTime: end, Platform: service.PlatformOpenAI, GroupID: &group.ID, OpenAIOAuthOnly: true}
 	stats, err := repo.GetWindowStats(ctx, filter)
 	require.NoError(t, err)

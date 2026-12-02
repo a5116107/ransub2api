@@ -10,6 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -129,7 +130,7 @@ func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, pl
 	}
 	resolver := service.NewModelPricingResolver(channels, billing)
 	snapshot := service.NewSchedulerSnapshotService(nil, nil, nil, NewGroupRepository(client, db), nil)
-	money := &saleSnapshotBillingRepo{usageBillingRepository: NewUsageBillingRepository(nil, db).(*usageBillingRepository)}
+	money := &saleSnapshotBillingRepo{usageBillingRepository: assertions.Type[*usageBillingRepository](t, NewUsageBillingRepository(nil, db))}
 	svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), money, NewUserRepository(client, db), nil, rates, nil, cfg, snapshot, nil, billing, nil, nil, nil, &service.DeferredService{}, nil, nil, resolver, channels, nil, nil, nil)
 	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
 	parent := context.WithValue(ctx, ctxkey.Group, group)

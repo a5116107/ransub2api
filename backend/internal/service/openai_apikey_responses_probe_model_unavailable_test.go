@@ -28,7 +28,7 @@ func TestResponsesProbeModelUnavailableIsInconclusive(t *testing.T) {
 		svc := &AccountTestService{accountRepo: repo, cfg: &config.Config{}, httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
 			StatusCode: 404, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)),
 		}}}
-		svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID)
+		require.Nil(t, svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID))
 		select {
 		case <-updates:
 			t.Fatal("a model failure must not overwrite the account endpoint capability")

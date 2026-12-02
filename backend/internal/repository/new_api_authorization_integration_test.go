@@ -122,7 +122,7 @@ func TestNewAPIIntegrationApplicabilitySnapshotCASAndRotation(t *testing.T) {
 			expectedReference := `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"cache_read":"0","input":"4"}}`
 			if version == 2 {
 				expectedReference = `{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","coverage":{"context":"all","cache_retention":"all","extra_fees":"none"},"components":{"input":"4","output":"20","cache_read":"0","cache_write":"5"}}`
-				snapshot.Data["rate_applicability"].(map[string]any)["entries"].([]any)[0].(map[string]any)["price_reference"] = json.RawMessage(expectedReference)
+				assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])["entries"])[0])["price_reference"] = json.RawMessage(expectedReference)
 			}
 			require.NoError(t, r.WriteSnapshot(ctx, loaded, binding, snapshot))
 			updated, err := ar.GetByID(ctx, a.ID)

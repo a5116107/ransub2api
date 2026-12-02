@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -124,7 +125,7 @@ func newIssue715Context(t *testing.T, body string) (*gin.Context, *httptest.Resp
 	t.Helper()
 	c, rec := newAstraProFailoverContext(t, body)
 	key, _ := c.Get(string(middleware.ContextKeyAPIKey))
-	key.(*service.APIKey).AllowLongContext = true
+	assertions.Type[*service.APIKey](t, key).AllowLongContext = true
 	return c, rec
 }
 
@@ -133,7 +134,7 @@ func issue715Request(t *testing.T, handler *OpenAIGatewayHandler, body string, k
 	c, rec := newIssue715Context(t, body)
 	c.Request.Header.Set("session_id", session)
 	key, _ := c.Get(string(middleware.ContextKeyAPIKey))
-	key.(*service.APIKey).ID = keyID
+	assertions.Type[*service.APIKey](t, key).ID = keyID
 	if canceled {
 		ctx, cancel := context.WithCancel(c.Request.Context())
 		cancel()
@@ -221,11 +222,12 @@ func TestIssue715HTTPRecoveryKeepsHardRestrictionsAndScope(t *testing.T) {
 			}
 			status, answer := issue715Request(t, handler, body, key, session, change == "canceled")
 			require.NotContains(t, answer, "Same task: ledger balance 18", "unproved or unavailable route must not report recovered work")
-			if change == "disabled" || change == "credentials" || change == "canceled" {
+			switch change {
+			case "disabled", "credentials", "canceled":
 				require.Len(t, upstream.ids, 1, "hard rejection/cancellation must not send another task")
-			} else if change == "timeout" {
+			case "timeout":
 				require.Equal(t, []int64{1, 1}, upstream.ids, "ambiguous submitted request must never move to a different account")
-			} else {
+			default:
 				require.GreaterOrEqual(t, len(upstream.ids), 2)
 				require.Equal(t, int64(2), upstream.ids[1], "a new scope or unseen task must not inherit a compatibility grant")
 			}
@@ -305,7 +307,7 @@ func TestIssue715HTTPFailedDeliveryNeverGrantsOwner(t *testing.T) {
 				c, _ := newIssue715Context(t, firstBody)
 				c.Request.Header.Set("session_id", "fixture-715-thread")
 				key, _ := c.Get(string(middleware.ContextKeyAPIKey))
-				key.(*service.APIKey).ID = 99
+				assertions.Type[*service.APIKey](t, key).ID = 99
 				ctx, cancel := context.WithCancel(c.Request.Context())
 				defer cancel()
 				c.Request = c.Request.WithContext(ctx)
@@ -529,7 +531,7 @@ func TestIssue715HTTPGeneratedOwnerSurvivesApplicationRestart(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
-	defer client.Close()
+	defer func() { require.NoError(t, client.Close()) }()
 	accounts := issue715Accounts()
 	upstream := &issue715Upstream{mode: "generated-json"}
 	producer := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, repository.NewGatewayCache(client), accounts...)
@@ -579,7 +581,7 @@ func TestIssue715HTTPRecoveryCannotBypassLongContextPermission(t *testing.T) {
 	c, rec := newIssue715Context(t, issue715Body(true, false))
 	c.Request.Header.Set("session_id", "fixture-715-thread")
 	key, _ := c.Get(string(middleware.ContextKeyAPIKey))
-	key.(*service.APIKey).AllowLongContext = false
+	assertions.Type[*service.APIKey](t, key).AllowLongContext = false
 	handler.Responses(c)
 	require.Equal(t, 400, rec.Code)
 	require.Equal(t, "context_length_exceeded", gjson.Get(rec.Body.String(), "error.code").String())

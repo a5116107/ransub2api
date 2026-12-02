@@ -26,6 +26,22 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
+  it('shows function-scope cache observations without promoting fixed-template tool or text evidence', async () => {
+    const functions = { ...entry(), capability: 'client_function' as const }
+    const data = result()
+    data.result.scope = sourceMonitoringCommand(item(), functions, true).requests[0]!.scope
+    data.result.traffic_observation = sourceTrafficFixture(data.observed_at)
+    data.result.tool_call_observation = { version: 1, status: 'scope_not_covered' }
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = mount(Monitoring, { props: { item: item(), entry: functions } }); wrappers.push(w)
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledWith(item(), functions, true, expect.any(AbortSignal))
+    expect(w.get('[data-testid="source-traffic-cache-rate"]').text()).toBe('50.0%')
+    expect(w.get('[data-testid="source-tool-status"]').text()).toContain('toolScopeNotCovered')
+    await w.setProps({ entry: entry() })
+    expect(w.find('[data-testid="source-traffic-cache-rate"]').exists()).toBe(false)
+  })
+
   it('shows retained gateway cache and zero wait independently from quality and permission', async () => {
     const data = result(); data.result.traffic_observation = sourceTrafficFixture(data.observed_at)
     vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -333,7 +334,7 @@ func TestOllamaCloudUsageMonitoringBudgetSettlesBeforeSnapshot(t *testing.T) {
 				upstream.status = http.StatusFound
 			case "lease_before_body":
 				upstream.beforeResponse = func(req *http.Request) {
-					probe := req.Context().Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext)
+					probe := assertions.Type[monitoringProbeBudgetContext](t, req.Context().Value(monitoringProbeBudgetKey{}))
 					probe.local.record(ErrMonitoringProbeBudgetLeaseLost)
 				}
 			}
@@ -476,7 +477,7 @@ func TestOllamaCloudUsageMonitoringBudgetFinalCookieIdentity(t *testing.T) {
 			req := upstream.lastRequest.Clone(NewMonitoringProbeBudgetService(budget).Context(t.Context(), "https://ollama.com", false))
 			req.Header = http.Header{"Cookie": {"wos-session=shared"}}
 			if invalid != "unmarked" {
-				probe := req.Context().Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext)
+				probe := assertions.Type[monitoringProbeBudgetContext](t, req.Context().Value(monitoringProbeBudgetKey{}))
 				probe.ollamaSession = true
 				req = req.WithContext(context.WithValue(req.Context(), monitoringProbeBudgetKey{}, probe))
 			}

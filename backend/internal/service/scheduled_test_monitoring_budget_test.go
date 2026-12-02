@@ -431,7 +431,7 @@ func TestScheduledConnectivityClaimFencesBeforeUpstream(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			ctx = withMonitoringProbeDispatchStop(ctx)
+			ctx, _ = withMonitoringProbeDispatchStop(ctx)
 			tests, upstream := qualityBudgetTestService(&monitoringBudgetRepoStub{}, scheduledBudgetReply())
 			plans := &scheduledBudgetPlanRepo{claim: func(context.Context) (bool, error) {
 				switch scenario {

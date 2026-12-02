@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,7 +64,7 @@ func TestChannelMonitorV1ConfigurationRevisionTransactionsAndObservations(t *tes
 	db, client := newBillingAuditDatabase(t)
 	ctx := t.Context()
 	repo := NewChannelMonitorRepository(client, db)
-	source := repo.(service.ChannelMonitorScheduleRepository)
+	source := assertions.Type[service.ChannelMonitorScheduleRepository](t, repo)
 	initial, err := source.LoadScheduleSnapshot(ctx, -1)
 	require.NoError(t, err)
 	require.Empty(t, initial.Monitors)
@@ -73,7 +74,7 @@ func TestChannelMonitorV1ConfigurationRevisionTransactionsAndObservations(t *tes
 	require.NoError(t, err)
 	require.Len(t, first.Monitors, 1)
 	require.Greater(t, first.Revision, initial.Revision)
-	claims := repo.(service.ChannelMonitorScheduledRepository)
+	claims := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo)
 	m = readV1ClaimSnapshot(t, repo, m)
 	claim, err := claims.ClaimScheduledCheck(ctx, m, time.Minute, time.Hour)
 	require.NoError(t, err)
@@ -161,7 +162,7 @@ func TestChannelMonitorV1ConfigurationSnapshotIsRepeatableRead(t *testing.T) {
 	db, client := newBillingAuditDatabase(t)
 	ctx := t.Context()
 	repo := NewChannelMonitorRepository(client, db)
-	source := repo.(service.ChannelMonitorScheduleRepository)
+	source := assertions.Type[service.ChannelMonitorScheduleRepository](t, repo)
 	m := v1ConfigSyncMonitor()
 	require.NoError(t, repo.Create(ctx, m))
 	before, err := source.LoadScheduleSnapshot(ctx, -1)
@@ -210,7 +211,7 @@ func TestChannelMonitorV1ConfigurationForeignKeysAndTemplateGenerations(t *testi
 	db, client := newBillingAuditDatabase(t)
 	ctx := t.Context()
 	repo := NewChannelMonitorRepository(client, db)
-	source := repo.(service.ChannelMonitorScheduleRepository)
+	source := assertions.Type[service.ChannelMonitorScheduleRepository](t, repo)
 	var accountID int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('V1 config FK','openai','apikey') RETURNING id`).Scan(&accountID))
 	templates := NewChannelMonitorRequestTemplateRepository(client, db)
@@ -257,7 +258,7 @@ func TestChannelMonitorV1ConfigurationConcurrentSavesAndCompletion(t *testing.T)
 	db, client := newBillingAuditDatabase(t)
 	ctx := t.Context()
 	repo := NewChannelMonitorRepository(client, db)
-	claims := repo.(service.ChannelMonitorScheduledRepository)
+	claims := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo)
 	m := v1ConfigSyncMonitor()
 	require.NoError(t, repo.Create(ctx, m))
 	for range 20 {
@@ -301,7 +302,7 @@ func TestChannelMonitorV1ConfigurationMigrationRollbackPreservesData(t *testing.
 	require.NoError(t, repo.Create(ctx, m))
 	require.NoError(t, repo.InsertHistoryBatch(ctx, []*service.ChannelMonitorHistoryRow{{MonitorID: m.ID, Model: m.PrimaryModel,
 		Status: service.MonitorStatusOperational, CheckedAt: time.Now()}}))
-	claims := repo.(service.ChannelMonitorScheduledRepository)
+	claims := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo)
 	m = readV1ClaimSnapshot(t, repo, m)
 	claim, err := claims.ClaimScheduledCheck(ctx, m, time.Minute, time.Hour)
 	require.NoError(t, err)
@@ -326,7 +327,7 @@ func TestChannelMonitorV1ConfigurationMigrationRollbackPreservesData(t *testing.
 	_, err = db.ExecContext(ctx, v1ScheduleRevisionRollbackSQL)
 	require.NoError(t, err, "rollback runs only in the disposable private database")
 	require.Equal(t, before, observe())
-	_, err = repo.(service.ChannelMonitorScheduleRepository).LoadScheduleSnapshot(ctx, -1)
+	_, err = assertions.Type[service.ChannelMonitorScheduleRepository](t, repo).LoadScheduleSnapshot(ctx, -1)
 	require.Error(t, err, "missing clock fails closed rather than returning empty inventory")
 	renewed, err = claims.RenewScheduledCheck(ctx, m.ID, claim, time.Minute)
 	require.NoError(t, err)
@@ -334,7 +335,7 @@ func TestChannelMonitorV1ConfigurationMigrationRollbackPreservesData(t *testing.
 	_, err = db.ExecContext(ctx, string(migration))
 	require.NoError(t, err)
 	require.Equal(t, before, observe())
-	snapshot, err := repo.(service.ChannelMonitorScheduleRepository).LoadScheduleSnapshot(ctx, -1)
+	snapshot, err := assertions.Type[service.ChannelMonitorScheduleRepository](t, repo).LoadScheduleSnapshot(ctx, -1)
 	require.NoError(t, err)
 	require.Len(t, snapshot.Monitors, 1)
 }

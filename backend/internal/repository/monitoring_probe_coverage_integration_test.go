@@ -654,7 +654,7 @@ func TestMonitoringProbeCoverageCandyReadsExecutableScope(t *testing.T) {
 	require.NoError(t, settings.Delete(ctx, service.SettingKeyChannelMonitorEnabled))
 	check(1)
 	cfg.CandyProbes[0].IntervalMinutes = 0 // Historical invalid data stays unresolved, not free.
-	cfg, err = v2.UpdateConfig(ctx, *cfg, cfg.Version)
+	_, err = v2.UpdateConfig(ctx, *cfg, cfg.Version)
 	require.NoError(t, err)
 	preview, err := budget.PreviewCoverage(ctx, policy)
 	require.NoError(t, err)
@@ -1000,9 +1000,10 @@ func TestMonitoringProbeCoverageInitialQualityDisableAndPlainCreate(t *testing.T
 			require.NoError(t, err)
 			account := &service.Account{Name: "initial-coverage", Platform: service.PlatformOpenAI, Type: service.AccountTypeOAuth,
 				Status: service.StatusActive, Concurrency: 1, Schedulable: true, InitialQualityPlan: coverageAccountPlan(0)}
-			if mode == "plain_account" {
+			switch mode {
+			case "plain_account":
 				account.InitialQualityPlan = nil
-			} else if mode == "disabled_plan" {
+			case "disabled_plan":
 				account.InitialQualityPlan.Enabled = false
 			}
 			require.NoError(t, newAccountRepositoryWithSQL(client, db, nil).Create(ctx, account))

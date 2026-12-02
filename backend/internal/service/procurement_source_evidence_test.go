@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,7 +35,7 @@ func TestProcurementSourceEvidenceKeepsClientFunctionQuotesSeparate(t *testing.T
 	row, account, binding, at := procurementEvidenceFixture(t)
 	snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
 	pricing := newAPIPricingApplicabilityFixture(t, *snapshot.ReceivedAt)
-	declaration := pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)
+	declaration := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])
 	declaration["schema_version"] = 4
 	text := billingApplicabilityEntry("responses_http", "unspecified", false)
 	text["capability"], text["price_reference"] = "text", json.RawMessage(priceReferenceFixture)
@@ -81,7 +82,7 @@ func TestProcurementSourceEvidencePriceReferenceNeverSelectsAFavorableDuplicate(
 			row, account, binding, at := procurementEvidenceFixture(t)
 			snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
 			pricing := newAPIPricingApplicabilityFixture(t, *snapshot.ReceivedAt)
-			declaration := pricing["rate_applicability"].(map[string]any)["vip"].(map[string]any)
+			declaration := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])
 			entry := billingApplicabilityEntry("responses_http", "unspecified", true)
 			entry["price_reference"] = json.RawMessage(priceReferenceFixture)
 			entries := []map[string]any{entry}

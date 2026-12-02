@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -137,7 +138,7 @@ func TestOpenAICapacityShedModelRule_ProtectionBoundaries(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			account := openAICapacityShedModelRuleAccount(AccountTypeAPIKey)
-			rule := account.Credentials["temp_unschedulable_rules"].([]any)[0].(map[string]any)
+			rule := assertions.Type[map[string]any](t, assertions.Type[[]any](t, account.Credentials["temp_unschedulable_rules"])[0])
 			tt.change(account, rule)
 			repo := &modelNotFoundAccountRepoStub{}
 			svc := &OpenAIGatewayService{rateLimitService: &RateLimitService{accountRepo: repo}}
@@ -184,7 +185,7 @@ func TestOpenAICapacityShedModelRule_ErrorFieldsOnly(t *testing.T) {
 			svc := &OpenAIGatewayService{rateLimitService: &RateLimitService{accountRepo: repo}}
 			account := openAICapacityShedModelRuleAccount(AccountTypeOAuth)
 			if tt.keyword != "" {
-				rule := account.Credentials["temp_unschedulable_rules"].([]any)[0].(map[string]any)
+				rule := assertions.Type[map[string]any](t, assertions.Type[[]any](t, account.Credentials["temp_unschedulable_rules"])[0])
 				rule["keywords"] = []any{tt.keyword}
 			}
 			payload := []byte(tt.payload)

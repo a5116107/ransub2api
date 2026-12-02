@@ -684,6 +684,8 @@ export default {
       "geminiThoughts": "Thought output requested:",
       "geminiModes": { "unspecified": "Unspecified (default not inferred)", "budget_dynamic": "Dynamic budget (-1)", "budget_zero": "Explicit zero budget (0)", "budget_fixed": "Fixed budget", "level": "Thinking level" },
       "geminiThoughtOptions": { "unspecified": "Unspecified", "enabled": "Include thoughts", "disabled": "Exclude thoughts" },
+      responsesCapability: "Request category:",
+      responsesCapabilityOptions: { text: "Text only", client_function: "Client function tools", unconfirmed: "Unconfirmed (media, server tools or unknown shapes)", historical: "Not recorded in history; not assumed to be text" },
       "responsesSummary": "Reasoning summary requested:",
       "responsesSummaryOptions": { "unspecified": "Unspecified (default not inferred)", "none": "None", "auto": "Automatic", "concise": "Concise", "detailed": "Detailed" },
       "responsesEncrypted": "Encrypted reasoning output:",

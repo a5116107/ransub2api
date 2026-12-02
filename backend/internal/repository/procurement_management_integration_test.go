@@ -13,6 +13,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
 )
@@ -36,7 +37,7 @@ type managementFixture struct {
 func newManagementFixture(t *testing.T) managementFixture {
 	t.Helper()
 	db, client := UpstreamChannelsTestDatabase(t)
-	f := managementFixture{db: db, client: client, repo: NewChannelRepository(db).(*channelRepository)}
+	f := managementFixture{db: db, client: client, repo: assertions.Type[*channelRepository](t, NewChannelRepository(db))}
 	ctx := t.Context()
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('review product','openai') RETURNING id`).Scan(&f.product))
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('approved supply','openai') RETURNING id`).Scan(&f.source))
@@ -224,11 +225,12 @@ func TestProcurementManagementPostgresCAS(t *testing.T) {
 				cancel()
 			}
 			_, err := f.repo.SaveProcurementManagement(ctx, f.product, cmd)
-			if change == "notification" {
+			switch change {
+			case "notification":
 				require.ErrorContains(t, err, "review outbox failed")
-			} else if change == "cancelled" {
+			case "cancelled":
 				require.ErrorIs(t, err, context.Canceled)
-			} else {
+			default:
 				require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
 			}
 			require.Equal(t, before, f.preserved(t))

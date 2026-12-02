@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,7 +28,7 @@ type lifecycleCheckedMonitorRepo struct {
 func (r *lifecycleCheckedMonitorRepo) FinishScheduledCheck(ctx context.Context, id int64, claim *service.ChannelMonitorScheduledClaim, rows []*service.ChannelMonitorHistoryRow) (bool, error) {
 	finished, err := r.ChannelMonitorScheduledRepository.FinishScheduledCheck(ctx, id, claim, rows)
 	if finished && err == nil && len(rows) > 0 {
-		m, loadErr := r.ChannelMonitorRepository.GetByID(ctx, id)
+		m, loadErr := r.GetByID(ctx, id)
 		if loadErr != nil {
 			return false, loadErr
 		}
@@ -101,9 +102,9 @@ func testChannelMonitorRunnerLifecycle(t *testing.T, action string) {
 	require.NoError(t, monitors.InsertHistoryBatch(ctx, history))
 	require.NoError(t, monitors.MarkChecked(ctx, monitor.ID, old))
 	newService := func(marked chan time.Time) *service.ChannelMonitorService {
-		var repo service.ChannelMonitorRepository = repository.NewChannelMonitorRepository(client, db)
+		repo := repository.NewChannelMonitorRepository(client, db)
 		if marked != nil {
-			repo = &lifecycleCheckedMonitorRepo{repo, repo.(service.ChannelMonitorScheduledRepository), repo.(service.ChannelMonitorScheduleRepository), marked}
+			repo = &lifecycleCheckedMonitorRepo{repo, assertions.Type[service.ChannelMonitorScheduledRepository](t, repo), assertions.Type[service.ChannelMonitorScheduleRepository](t, repo), marked}
 		}
 		return service.ProvideChannelMonitorService(repo, v1BudgetMonitorEncryptor{},
 			service.NewSettingService(repository.NewSettingRepository(client), cfg), cfg, nil, repository.NewMonitoringProbeBudgetRepository(db))

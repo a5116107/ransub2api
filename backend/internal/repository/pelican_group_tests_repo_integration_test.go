@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	dbmigrations "github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -86,7 +87,7 @@ func testPelicanGroupMonitoringBudgetPostgresHistoryAndMonitorIsolation(t *testi
 	require.NoError(t, err)
 	require.Nil(t, old.BudgetDeferral)
 
-	v2 := NewChannelMonitorV2Repository(integrationDB).(*channelMonitorV2Repository)
+	v2 := assertions.Type[*channelMonitorV2Repository](t, NewChannelMonitorV2Repository(integrationDB))
 	original, err := v2.GetConfig(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -106,7 +107,7 @@ func testPelicanGroupMonitoringBudgetPostgresHistoryAndMonitorIsolation(t *testi
 	require.NoError(t, v2.FinishCandyProbe(ctx, service.ChannelMonitorV2CandyResult{ID: candyID, Verdict: "deferred", Reason: "monitoring_budget_deferred", BudgetDeferral: denial}))
 	// An old or late worker cannot replace a completed local deferral with green.
 	require.NoError(t, v2.FinishCandyProbe(ctx, service.ChannelMonitorV2CandyResult{ID: candyID, Verdict: "correct"}))
-	candy, err := NewChannelMonitorV2Repository(integrationDB).(*channelMonitorV2Repository).CandyHistory(ctx, []service.ChannelMonitorV2CandyScope{{GroupID: group.ID, ConfigKey: "fixture-budget-key"}}, now.Add(-time.Hour), 20)
+	candy, err := assertions.Type[*channelMonitorV2Repository](t, NewChannelMonitorV2Repository(integrationDB)).CandyHistory(ctx, []service.ChannelMonitorV2CandyScope{{GroupID: group.ID, ConfigKey: "fixture-budget-key"}}, now.Add(-time.Hour), 20)
 	require.NoError(t, err)
 	require.Len(t, candy, 1)
 	require.Equal(t, "deferred", candy[0].Verdict)

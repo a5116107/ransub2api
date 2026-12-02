@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -30,7 +31,7 @@ func procurementTerminalTextFixture(t *testing.T) (*ChannelService, ProcurementC
 	channels, in := procurementComponentPriceFixture(t)
 	in.Product.Hydrated, in.Product.SubscriptionType = true, SubscriptionTypeStandard
 	snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-	entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+	entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 	entry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
 	in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 	in.Account.Status, in.Account.Schedulable, in.Account.Concurrency = StatusActive, true, 2
@@ -48,16 +49,17 @@ func TestProcurementClientFunctionPhysicalHTTPAndRecovery(t *testing.T) {
 				channels, in := procurementTerminalTextFixture(t)
 				billingGroup := in.Product
 				body := `{"model":"gpt-fixture","input":"fixture","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`
-				if scenario == "history" {
+				switch scenario {
+				case "history":
 					body = `{"model":"gpt-fixture","input":[{"type":"function_call_output","call_id":"call_fixture","output":"result"}]}`
-				} else if scenario == "server-tool" {
+				case "server-tool":
 					body = strings.TrimSuffix(body, "}") + `,"tool_choice":"required","tools":[{"type":"web_search"}]}`
-				} else if scenario == "media" {
+				case "media":
 					body = strings.TrimSuffix(body, "}") + `,"input":[{"role":"user","content":[{"type":"input_image","image_url":"fixture"}]}]}`
 				}
 				snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-				declaration := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)
-				entry := declaration["entries"].([]any)[0].(map[string]any)
+				declaration := assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])
+				entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, declaration["entries"])[0])
 				declaration["schema_version"], entry["capability"] = 4, "client_function"
 				allowed := scenario == "pass" || scenario == "history" || scenario == "zero" || scenario == "fast" || scenario == "free-fast" || scenario == "composite" || scenario == "disabled"
 				switch scenario {
@@ -212,7 +214,7 @@ func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 			send(body, "different-fixture-key", "procurement_text_cost_unavailable")
 			send(`{"model":"gpt-fixture","input":"fixture","tools":[{"type":"web_search"}]}`, key, "procurement_text_cost_unavailable")
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 			entry["price_reference"] = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"3.200000001"`, 1))
 			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 			send(body, key, "procurement_text_cost_failed")
@@ -270,7 +272,7 @@ func TestProcurementTextCostInitialSendReselectRequiresZeroEarlierSends(t *testi
 				require.NoError(t, response.Body.Close())
 			}
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 			entry["price_reference"] = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"3.200000001"`, 1))
 			if state == "unknown" {
 				entry["price_reference"] = json.RawMessage(priceReferenceFixture)
@@ -336,13 +338,14 @@ func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T)
 					foreign := card.Clone()
 					foreign.Platform = PlatformAnthropic
 					parent.ModelPricing = []ChannelModelPricing{foreign}
-					if scenario == "foreign-group-high-first" || scenario == "foreign-exact-own-wildcard" {
+					switch scenario {
+					case "foreign-group-high-first", "foreign-exact-own-wildcard":
 						foreign.InputPrice = &high
 						if scenario == "foreign-exact-own-wildcard" {
 							card.Models = []string{"gpt-*"}
 						}
 						parent.ModelPricing, want = []ChannelModelPricing{foreign, card}, "procurement_text_cost_failed"
-					} else if scenario == "foreign-group-request" {
+					case "foreign-group-request":
 						parent.ModelPricing[0].BillingMode, parent.ModelPricing[0].PerRequestPrice = BillingModePerRequest, &perRequest
 					}
 				case "zero-sale", "user-discount":
@@ -363,7 +366,7 @@ func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T)
 					member.ProcurementPolicy.TextCost = "not_required"
 				}
 				snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-				entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+				entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 				if scenario == "free-fast" {
 					entry["service_tier"] = "priority"
 				}
@@ -373,9 +376,10 @@ func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T)
 				in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 				channels.cache.Store(populateChannelCache(configured, map[int64]string{parent.ID: PlatformComposite, member.ID: PlatformOpenAI}))
 				ctx := context.WithValue(profitControlTestCtx(&parent), ctxkey.RequestedPublicModel, "gpt-fixture")
-				if scenario == "wrong-target" {
+				switch scenario {
+				case "wrong-target":
 					ctx, want = WithResolvedTargetPlatform(ctx, PlatformAnthropic), "procurement_text_cost_unavailable"
-				} else if scenario == "wrong-forced-target" || scenario == "invalid-forced-target" {
+				case "wrong-forced-target", "invalid-forced-target":
 					forced := PlatformAnthropic
 					if scenario == "invalid-forced-target" {
 						forced = PlatformComposite
@@ -451,7 +455,7 @@ func TestProcurementTextCostIncludesNativeResponseTierFloor(t *testing.T) {
 		t.Run(requested, func(t *testing.T) {
 			channels, in := procurementTerminalTextFixture(t)
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 			entry["service_tier"], in.Request.Scope.ServiceTier = requested, requested
 			entry["price_reference"] = json.RawMessage(priceCeilingFixture)
 			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
@@ -511,18 +515,19 @@ func TestProcurementTextCostSchedulersPreserveHealthyStickyAndRelease(t *testing
 				rateLimitService: newOpenAIAdvancedSchedulerRateLimitService(engine), concurrencyService: NewConcurrencyService(concurrency)}
 			for _, state := range []string{"healthy", "over", "missing", "recovered"} {
 				snapshot := decodeUpstreamBillingProbeSnapshot(first.Extra)
-				entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+				entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 				entry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
-				if state == "over" {
+				switch state {
+				case "over":
 					entry["price_reference"] = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"4"`, 1))
-				} else if state == "missing" {
+				case "missing":
 					entry["price_reference"] = nil
 				}
 				first.Extra[UpstreamBillingProbeExtraKey] = snapshot
 				svc.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{*first, *second}}
 				ctx := context.WithValue(profitControlTestCtx(in.Product), ctxkey.RequestedPublicModel, "gpt-fixture")
 				ctx, _ = svc.WithOpenAIRequestPricingContext(ctx, &in.Product.ID)
-				gate := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+				gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
 				gate.procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
 				body := `{"model":"gpt-fixture","input":"fixture"}`
 				ctx = svc.WithUpstreamBillingCandidateRequest(ctx, httptest.NewRequest(http.MethodPost, "/v1/responses", nil), []byte(body))
@@ -647,7 +652,7 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 			ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, "gpt-fixture")
 			downstream, want := .5, "pass"
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 			switch mode {
 			case "fast", "free-fast":
 				entry["service_tier"], in.Request.Scope.ServiceTier = "priority", "priority"
@@ -755,7 +760,7 @@ func TestProcurementComponentPriceUsesNativeBillingAndExactLimits(t *testing.T) 
 			price := 4e-6
 			config := ChannelModelPricing{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI, InputPrice: &price}
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 			ctx := t.Context()
 			want := "pass"
 			switch mode {
@@ -803,7 +808,7 @@ func TestProcurementComponentPriceUsesNativeBillingAndExactLimits(t *testing.T) 
 				want = "unknown"
 			case "conflict":
 				other := billingApplicabilityEntry("responses_http", "unspecified", true)
-				snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"] = []map[string]any{entry, other}
+				assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"] = []map[string]any{entry, other}
 				want = "unknown"
 			case "response":
 				in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{7}, BillingModelSource: BillingModelSourceResponse}
@@ -879,7 +884,7 @@ func TestProcurementComponentPriceFreeFastUsesCustomerStandardCharge(t *testing.
 			in.Product.FreeOpenAIFast = mode != "disabled"
 			in.Request.Scope.ServiceTier = "priority"
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 			entry["service_tier"] = "priority"
 			entry["price_reference"] = json.RawMessage(strings.Replace(priceReferenceFixture, `"2.000"`, `"3.200000000001"`, 1))
 			want, sale := "fail", "1"
@@ -928,7 +933,7 @@ func TestProcurementComponentPriceCeilingUsesEveryNativeSaleBand(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s, in := procurementComponentPriceFixture(t)
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 			entry["price_reference"] = json.RawMessage(priceCeilingFixture)
 			price, end := .5e-6, 10
 			card := ChannelModelPricing{Models: []string{"gpt-fixture"}, Platform: PlatformOpenAI}
@@ -1105,7 +1110,7 @@ func TestProcurementComponentPriceConfirmsSelectedNativePriceSource(t *testing.T
 				in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{7}, ModelPricing: []ChannelModelPricing{config}}
 			}
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)["service_tier"] = tier
+			assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])["service_tier"] = tier
 			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 			in.Request.Scope.ServiceTier = tier
 			result := s.ProcurementComponentPrice(t.Context(), in)
@@ -1140,7 +1145,7 @@ func TestProcurementComponentPriceNativePolicyDependencies(t *testing.T) {
 			require.NoError(t, err)
 			s.pricingService.pricingData = parsed
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 			entry["model"], entry["service_tier"] = model, "priority"
 			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 			result := s.ProcurementComponentPrice(t.Context(), in)
@@ -1183,7 +1188,7 @@ func TestProcurementComponentPriceProvenanceEachComponent(t *testing.T) {
 					}
 					catalog.DeclaredTokenPrices[key] = false
 					snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-					snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)["service_tier"] = tier
+					assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])["service_tier"] = tier
 					in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 					in.Request.Scope.ServiceTier = tier
 					if override {
@@ -1332,7 +1337,7 @@ func TestProcurementComponentPriceLabelsUserSaleAndUnknownScope(t *testing.T) {
 			in.ProductPreview.PriceBasis = "user_group"
 			if ceiling {
 				snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-				snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)["price_reference"] = json.RawMessage(priceCeilingFixture)
+				assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])["price_reference"] = json.RawMessage(priceCeilingFixture)
 				in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 			}
 			if invalid {

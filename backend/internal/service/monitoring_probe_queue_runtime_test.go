@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,9 +34,9 @@ func TestMonitoringProbeQueueRuntimeBudgetMissingSources(t *testing.T) {
 			view = nested
 		}
 		require.Contains(t, view, "group_probe_queues", "unbound sources must be explicit unknown observations, not silently absent or zero")
-		queues := view["group_probe_queues"].(map[string]any)
+		queues := assertions.Type[map[string]any](t, view["group_probe_queues"])
 		for _, mode := range []string{"v2", "v3"} {
-			queue := queues[mode].(map[string]any)
+			queue := assertions.Type[map[string]any](t, queues[mode])
 			require.Equal(t, "unavailable", queue["state"])
 			require.Nil(t, queue["last_scan"])
 			require.Nil(t, queue["cycle"])

@@ -154,9 +154,10 @@ func TestInflightEstimate_CompositeUsesProviderScopedPrices(t *testing.T) {
 					openai := &OpenAIGatewayService{cfg: native.cfg, billingService: native.billingService, resolver: native.resolver, channelService: channels}
 					ctx := t.Context()
 					want := .15
-					if scope == "resolved" {
+					switch scope {
+					case "resolved":
 						ctx = WithResolvedTargetPlatform(ctx, PlatformOpenAI)
-					} else if scope == "forced" {
+					case "forced":
 						ctx, want = context.WithValue(ctx, ctxkey.ForcePlatform, PlatformAnthropic), .9
 					}
 					key := &APIKey{User: &User{ID: 1}, GroupID: &group.ID, Group: group}

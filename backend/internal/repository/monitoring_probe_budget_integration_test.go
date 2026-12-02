@@ -27,6 +27,7 @@ import (
 	httppool "github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -594,9 +595,10 @@ func TestResponsesSupportMonitoringBudgetPostgresSharedKeyAndRecovery(t *testing
 			deferred := run(alias.ID)
 			require.NotNil(t, deferred)
 			wantScope, wantReason := "key_minute", "token_limit"
-			if scope == "global_day" {
+			switch scope {
+			case "global_day":
 				wantScope = "global_day"
-			} else if scope == "key_requests" {
+			case "key_requests":
 				wantReason = "request_limit"
 			}
 			require.Equal(t, wantScope, deferred.Scope)
@@ -2320,7 +2322,7 @@ func TestMonitoringProbeBudgetPhysicalBillingDeferralAndRecovery(t *testing.T) {
 	restored, err := accounts.GetByID(t.Context(), account.ID)
 	require.NoError(t, err)
 	require.Nil(t, restored.Extra[service.UpstreamBillingProbeDeferralExtraKey])
-	require.Equal(t, "ok", restored.Extra[service.UpstreamBillingProbeExtraKey].(map[string]any)["status"])
+	require.Equal(t, "ok", assertions.Type[map[string]any](t, restored.Extra[service.UpstreamBillingProbeExtraKey])["status"])
 	require.ErrorIs(t, accounts.DeferUpstreamBillingProbe(t.Context(), before, denial), service.ErrUpstreamBillingProbeIdentityChanged, "late deferral cannot overwrite a newer snapshot")
 	summary, err := budgetRepo.Summary(t.Context())
 	require.NoError(t, err)
@@ -2341,6 +2343,8 @@ func TestMonitoringProbeBudgetNewAPIPhysicalPaginationRecovery(t *testing.T) {
 			body = `{"success":true,"data":{"id":7,"quota":1250000}}`
 		case "GET /api/pricing":
 			body = `{"success":true,"group_ratio":{"vip":0.5}}`
+		case "GET /api/user/self/groups":
+			body = `{"success":true,"data":{"vip":{"ratio":0.5}}}`
 		case "GET /api/token/?p=0&page_size=100":
 			body = `{"success":true,"data":{"items":[{"id":2,"key":"foreign","group":"vip"}],"total":2,"page":0,"page_size":1}}`
 		case "GET /api/token/?p=1&page_size=100":
@@ -2367,7 +2371,7 @@ func TestMonitoringProbeBudgetNewAPIPhysicalPaginationRecovery(t *testing.T) {
 	require.NoError(t, err)
 	summary, err := budget.Summary(t.Context())
 	require.NoError(t, err)
-	require.EqualValues(t, 6, summary.DayUsed, "previews count every management request and page, including across a minute boundary")
+	require.EqualValues(t, 7, summary.DayUsed, "previews count every management request and page, including the authorized group directory")
 	_, err = db.ExecContext(t.Context(), `TRUNCATE monitoring_probe_budget_counters,monitoring_probe_budget_leases`)
 	require.NoError(t, err)
 	calls.Store(0)
@@ -2384,18 +2388,18 @@ func TestMonitoringProbeBudgetNewAPIPhysicalPaginationRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before.Extra[service.UpstreamBillingProbeExtraKey], deferred.Extra[service.UpstreamBillingProbeExtraKey])
 	require.NotNil(t, deferred.Extra[service.UpstreamBillingProbeDeferralExtraKey])
-	policy.RequestsPerDay = 200
+	policy.RequestsPerDay = 1000 // Above the saved coverage lower bound; the legacy 4-call budget remains the denial fixture.
 	_, err = budget.SaveSettings(t.Context(), policy)
 	require.NoError(t, err)
 	snapshot, err := runner.ProbeAccount(t.Context(), account.ID)
 	require.NoError(t, err)
 	require.Equal(t, "ok", snapshot.Status)
-	require.EqualValues(t, 10, calls.Load())
+	require.EqualValues(t, 11, calls.Load())
 	restored, err := accounts.GetByID(t.Context(), account.ID)
 	require.NoError(t, err)
 	require.Nil(t, restored.Extra[service.UpstreamBillingProbeDeferralExtraKey])
 	summary, err = budget.Summary(t.Context())
 	require.NoError(t, err)
-	require.EqualValues(t, 10, summary.DayUsed)
+	require.EqualValues(t, 11, summary.DayUsed)
 	require.Zero(t, summary.ActiveRequests)
 }

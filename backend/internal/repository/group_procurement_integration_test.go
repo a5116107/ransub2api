@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -432,7 +433,7 @@ func TestProcurementPolicyBucketsPostgresHTTPAndAtomicCatalog(t *testing.T) {
 	}
 	require.Equal(t, []string{"low"}, read().ProcurementPolicy.Buckets.Codes)
 	require.Empty(t, read().ProcurementCatalog.Buckets, "missing settings is an empty directory, never an invented allowed bucket")
-	catalogs := repository.NewChannelRepository(db).(service.ProcurementCatalogRepository)
+	catalogs := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
 	catalog, err := service.ParseProcurementCatalogCommand([]byte(`{"version":1,"revision":0,"buckets":[{"code":"low","name":"Low","min_rate":"0.02","max_rate":"0.03"},{"code":"next","name":"Next","min_rate":"0.03","max_rate":"0.05"}]}`))
 	require.NoError(t, err)
 	catalog, err = catalogs.SaveProcurementCatalog(ctx, catalog)
@@ -713,7 +714,7 @@ func TestProcurementSourceGroupsPostgresHTTPAuthority(t *testing.T) {
 	require.Equal(t, 409, response.Code, response.Body.String())
 	check([]int64{accountID})
 	// The preview and authority read consume the same current member set.
-	previewRepo := repository.NewChannelRepository(db).(service.ProcurementCatalogRepository)
+	previewRepo := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
 	preview := func() string {
 		t.Helper()
 		out, e := previewRepo.PreviewProcurementClassification(ctx, &service.ProcurementPreviewCommand{ProductGroupID: &productID, Requests: []service.ProfitPreviewRequestScope{{AccountID: accountID, PublicModel: "public-model", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "wire-model", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}}}})

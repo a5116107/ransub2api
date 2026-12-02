@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -215,7 +216,7 @@ func TestNormalizeCodexPageContextRecognizesOnlyKnownEnvelopes(t *testing.T) {
 			got, changed := normalizeCodexAgentContext(body)
 			require.Equal(t, tt.change, changed)
 			if changed {
-				require.Equal(t, "<external_"+tt.tool+">\n"+tt.output.(string)+"\n</external_"+tt.tool+">", gjson.GetBytes(got, "input.0.content.0.text").String())
+				require.Equal(t, "<external_"+tt.tool+">\n"+assertions.Type[string](t, tt.output)+"\n</external_"+tt.tool+">", gjson.GetBytes(got, "input.0.content.0.text").String())
 			} else {
 				require.Equal(t, body, got)
 			}

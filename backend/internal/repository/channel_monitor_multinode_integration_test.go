@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -209,7 +210,7 @@ func TestChannelMonitorV1ScheduledClaimsFailureClosed(t *testing.T) {
 		_, restoreErr := db.ExecContext(cleanup, `ALTER TABLE fixture_held_claims RENAME TO channel_monitor_probe_claims`)
 		require.NoError(t, restoreErr)
 	})
-	claim, err := repo.(service.ChannelMonitorScheduledRepository).ClaimScheduledCheck(ctx, m, 2*time.Minute, time.Minute)
+	claim, err := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo).ClaimScheduledCheck(ctx, m, 2*time.Minute, time.Minute)
 	require.Error(t, err)
 	require.Nil(t, claim)
 	current, err := repo.GetByID(ctx, m.ID)

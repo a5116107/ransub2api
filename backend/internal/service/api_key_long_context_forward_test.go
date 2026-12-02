@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -166,19 +167,19 @@ func TestAPIKeyLongContextForwardErrorAfterQueuePing(t *testing.T) {
 			case strings.Contains(path, "/responses"):
 				require.Contains(t, wire, "event: response.failed\n")
 				require.Equal(t, "response.failed", event["type"])
-				response := event["response"].(map[string]any)
+				response := assertions.Type[map[string]any](t, event["response"])
 				require.Equal(t, "failed", response["status"])
 				require.NotEmpty(t, response["id"])
 				require.NotNil(t, response["created_at"])
-				require.Equal(t, "context_length_exceeded", response["error"].(map[string]any)["code"])
+				require.Equal(t, "context_length_exceeded", assertions.Type[map[string]any](t, response["error"])["code"])
 			case strings.HasSuffix(path, "/messages"):
 				require.Contains(t, wire, "event: error\n")
 				require.Equal(t, "error", event["type"])
-				require.Equal(t, "context_length_exceeded", event["error"].(map[string]any)["code"])
+				require.Equal(t, "context_length_exceeded", assertions.Type[map[string]any](t, event["error"])["code"])
 			case strings.HasPrefix(path, "/v1beta/"):
-				require.Equal(t, "INVALID_ARGUMENT", event["error"].(map[string]any)["status"])
+				require.Equal(t, "INVALID_ARGUMENT", assertions.Type[map[string]any](t, event["error"])["status"])
 			default:
-				require.Equal(t, "context_length_exceeded", event["error"].(map[string]any)["code"])
+				require.Equal(t, "context_length_exceeded", assertions.Type[map[string]any](t, event["error"])["code"])
 			}
 		})
 	}

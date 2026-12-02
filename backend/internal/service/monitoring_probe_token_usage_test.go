@@ -115,12 +115,13 @@ func TestMonitoringProbeBudgetActualUsageLifecycle(t *testing.T) {
 				}
 				response := &http.Response{Body: io.NopCloser(strings.NewReader(payload))}
 				require.NoError(t, FinishMonitoringProbeResponse(ctx, response, nil, finish))
-				if mode == "decoder_close" {
+				switch mode {
+				case "decoder_close":
 					var document map[string]any
 					err = json.NewDecoder(response.Body).Decode(&document)
-				} else if mode == "partial_close" {
+				case "partial_close":
 					_, err = response.Body.Read(make([]byte, 5))
-				} else {
+				default:
 					_, err = io.ReadAll(response.Body)
 				}
 				require.NoError(t, err)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,7 +24,7 @@ func TestChannelMonitorV1ScheduledClaimsPostgresBoundaries(t *testing.T) {
 	db, client := newBillingAuditDatabase(t)
 	ctx := t.Context()
 	repo := NewChannelMonitorRepository(client, db)
-	claims := repo.(service.ChannelMonitorScheduledRepository)
+	claims := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo)
 	m := &service.ChannelMonitor{Name: "V1 claims", Provider: service.MonitorProviderOpenAI,
 		APIMode: service.MonitorAPIModeChatCompletions, Endpoint: "https://example.com/tenant/v1", APIKey: "fixture-encrypted",
 		PrimaryModel: "model-a", Enabled: true, IntervalSeconds: 60, ExtraHeaders: map[string]string{}}
@@ -188,7 +189,7 @@ func TestChannelMonitorV1ClaimMigrationRollbackPreservesData(t *testing.T) {
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(m)::text FROM channel_monitors m WHERE id=$1`, m.ID).Scan(&row))
 		return row
 	}()
-	claim, err := repo.(service.ChannelMonitorScheduledRepository).ClaimScheduledCheck(ctx, m, 2*time.Minute, time.Minute)
+	claim, err := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo).ClaimScheduledCheck(ctx, m, 2*time.Minute, time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	migration, err := os.ReadFile("../../migrations/351_channel_monitor_probe_claims.sql")
@@ -211,7 +212,7 @@ func TestChannelMonitorV1ClaimMigrationRollbackPreservesData(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, string(revisionMigration))
 	require.NoError(t, err)
-	_, err = repo.(service.ChannelMonitorScheduledRepository).ClaimScheduledCheck(ctx, m, 2*time.Minute, time.Minute)
+	_, err = assertions.Type[service.ChannelMonitorScheduledRepository](t, repo).ClaimScheduledCheck(ctx, m, 2*time.Minute, time.Minute)
 	require.NoError(t, err)
 }
 
@@ -224,7 +225,7 @@ func TestChannelMonitorV1TemplateApplyInvalidatesOnlyOwnedClaims(t *testing.T) {
 		ExtraHeaders: map[string]string{"X-Fixture": "template"}}
 	require.NoError(t, templates.Create(ctx, tpl))
 	repo := NewChannelMonitorRepository(client, db)
-	claims := repo.(service.ChannelMonitorScheduledRepository)
+	claims := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo)
 	linked := &service.ChannelMonitor{Name: "V1 linked", Provider: service.MonitorProviderOpenAI,
 		APIMode: service.MonitorAPIModeChatCompletions, Endpoint: "https://example.com/v1", APIKey: "fixture-encrypted",
 		PrimaryModel: "model", Enabled: true, IntervalSeconds: 60, TemplateID: &tpl.ID}

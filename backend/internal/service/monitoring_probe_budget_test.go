@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -142,7 +143,7 @@ func TestMonitoringProbeBudgetQualitySiteBoundaries(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			repo := &monitoringBudgetRepoStub{}
 			ctx := NewMonitoringProbeBudgetService(repo).qualityContext(t.Context())
-			probe := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext)
+			probe := assertions.Type[monitoringProbeBudgetContext](t, ctx.Value(monitoringProbeBudgetKey{}))
 			probe.sites = []string{"https://example.com/tenant/v1"}
 			target, expectedSite := "https://example.com/tenant/v1/responses", "https://example.com/tenant"
 			switch mode {

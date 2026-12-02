@@ -321,7 +321,7 @@ func (s *PelicanGroupTestService) RunDue(ctx context.Context, now time.Time) {
 		return
 	}
 	defer s.dueMu.Unlock()
-	ctx = withMonitoringProbeDispatchStop(ctx)
+	ctx, _ = withMonitoringProbeDispatchStop(ctx)
 	plans, err := s.repo.ListDue(ctx, now)
 	if err != nil {
 		logger.LegacyPrintf("service.pelican_group_test", "list due plans failed: %v", err)

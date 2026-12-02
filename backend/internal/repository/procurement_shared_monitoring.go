@@ -142,7 +142,7 @@ func compileProcurementSharedMonitoring(ctx context.Context, tx *sql.Tx, command
 		if group.Status != service.StatusActive {
 			entry.State = "product_inactive"
 		}
-		if entry.State != "approved_sources" && !(maintenance && entry.State == "no_approved_accounts") {
+		if entry.State != "approved_sources" && (!maintenance || entry.State != "no_approved_accounts") {
 			out.State = "incomplete"
 		}
 		out.Products = append(out.Products, entry)
@@ -298,7 +298,7 @@ func compileProcurementSharedMonitoring(ctx context.Context, tx *sql.Tx, command
 		review := &service.ProcurementSharedMonitoringReview{Revision: saved.Revision, ObservedAt: observed, ExpiresAt: observed.Add(2 * time.Minute), ReleaseOwnership: command.ReleaseOwnership, Changes: changes}
 		// Pausing/releasing all requirements remains an available repair when
 		// budget protection is off or unrelated old demand is already excessive.
-		compiled.requireBudget = len(products) > 0 && !(maintenance && len(accounts) == 0)
+		compiled.requireBudget = len(products) > 0 && (!maintenance || len(accounts) != 0)
 		review.CanConfirm = out.State == "compatible" && out.Coverage != nil && (!compiled.requireBudget || out.Coverage.Enforced && out.Coverage.CanSave)
 		definitions := make([]any, 0, len(native))
 		planIDs := make([]int64, 0, len(native))

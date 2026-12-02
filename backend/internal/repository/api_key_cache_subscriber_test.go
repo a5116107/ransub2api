@@ -116,7 +116,10 @@ func TestAPIKeyCacheSubscriberReturnsRuntimeRedisErrors(t *testing.T) {
 		cancel()
 		if !joined {
 			select {
-			case <-done:
+			case err := <-done:
+				if err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("subscriber cleanup: %v", err)
+				}
 			case <-time.After(time.Second):
 				t.Error("subscriber did not stop after cancellation")
 			}
@@ -173,7 +176,10 @@ func TestAPIKeyCacheSubscriberIdleHeartbeat(t *testing.T) {
 				cancel()
 				if !joined {
 					select {
-					case <-done:
+					case err := <-done:
+						if err != nil && !errors.Is(err, context.Canceled) {
+							t.Errorf("subscriber cleanup: %v", err)
+						}
 					case <-time.After(time.Second):
 						t.Error("idle subscriber did not stop after cancellation")
 					}
@@ -245,7 +251,10 @@ func TestAPIKeyCacheSubscriberCancelsPendingAcknowledgement(t *testing.T) {
 		cancel()
 		if !joined {
 			select {
-			case <-done:
+			case err := <-done:
+				if err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("subscriber cleanup: %v", err)
+				}
 			case <-time.After(time.Second):
 				t.Error("pending subscriber did not stop after cancellation")
 			}

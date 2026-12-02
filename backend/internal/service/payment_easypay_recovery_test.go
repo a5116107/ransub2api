@@ -15,6 +15,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,9 +45,9 @@ func newEasyPayRecoveryFixture(t *testing.T, status string, expires time.Time) *
 			return
 		}
 		mode := f.mode.Load()
-		if mode == 0 || (mode == 5 && r.URL.Query().Get("out_trade_no") != f.target.Load().(string)) {
+		if mode == 0 || (mode == 5 && r.URL.Query().Get("out_trade_no") != assertions.Type[string](t, f.target.Load())) {
 			// Close before response headers to exercise the original EOF path.
-			conn, _, err := w.(http.Hijacker).Hijack()
+			conn, _, err := assertions.Type[http.Hijacker](t, w).Hijack()
 			if err == nil {
 				_ = conn.Close()
 			}

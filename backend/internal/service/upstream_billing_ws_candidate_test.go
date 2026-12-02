@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -332,7 +333,7 @@ func TestBillingWSCandidateBridgeDispatchBoundaries(t *testing.T) {
 			_, err := prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, account, at, wsEntry, httpEntry), at)
 			require.NoError(t, err)
 			ctx := billingWSCandidateContext(t, svc, profitControlTestGroup(7, 0.5, 0), string(body), channelModel, nil)
-			stored := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+			stored := assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 			require.NotNil(t, stored.scope)
 			require.Equal(t, tc.thresholdDelta <= 0, stored.wsPassthroughBridge)
 			vetoed, reason := openAIProfitControlVetoReason(ctx, account)
@@ -341,13 +342,13 @@ func TestBillingWSCandidateBridgeDispatchBoundaries(t *testing.T) {
 				require.Equal(t, "profit_upstream_scope_excluded", reason)
 			}
 			require.Equal(t, "profit_upstream_scope_expired", upstreamBillingCandidateVetoReason(ctx, account, at.Add(2*time.Hour)))
-			cleared := WithoutUpstreamBillingCandidateRequest(ctx).Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+			cleared := assertions.Type[upstreamBillingCandidate](t, WithoutUpstreamBillingCandidateRequest(ctx).Value(upstreamBillingCandidateKey{}))
 			require.False(t, cleared.wsPassthroughBridge)
 			request := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 			request.Header.Set("Upgrade", "websocket")
 			unknown := svc.WithUpstreamBillingWSCandidateRequest(ctx, request, []byte(`{"type":"response.create","model":"gpt-fixture","tools":[{"type":"web_search"}]}`), channelModel, nil)
-			require.Nil(t, unknown.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate).scope)
-			require.False(t, unknown.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate).wsPassthroughBridge)
+			require.Nil(t, assertions.Type[upstreamBillingCandidate](t, unknown.Value(upstreamBillingCandidateKey{})).scope)
+			require.False(t, assertions.Type[upstreamBillingCandidate](t, unknown.Value(upstreamBillingCandidateKey{})).wsPassthroughBridge)
 		})
 	}
 }
@@ -503,13 +504,13 @@ func TestBillingWSCandidateLifetimeAndPolicySnapshot(t *testing.T) {
 		require.True(t, vetoed)
 		require.Equal(t, "profit_upstream_scope_excluded", reason)
 	}
-	stored := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+	stored := assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 	require.Equal(t, "gpt-fixture", stored.scope.Model)
 	require.NotNil(t, stored.wsSmartRequest)
 	require.Equal(t, "gpt-fixture", stored.wsSmartRequest.model)
 	require.Same(t, stored.fastPolicy, openAIFastPolicySettingsFromContext(ctx))
 	turnCtx := WithoutUpstreamBillingCandidateRequest(ctx)
-	cleared := turnCtx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+	cleared := assertions.Type[upstreamBillingCandidate](t, turnCtx.Value(upstreamBillingCandidateKey{}))
 	require.Nil(t, cleared.scope)
 	require.Nil(t, cleared.gateway)
 	require.Nil(t, cleared.wsSmartRequest)
@@ -522,8 +523,8 @@ func TestBillingWSCandidateLifetimeAndPolicySnapshot(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	request.Header.Set("Upgrade", "websocket")
 	unknown := svc.WithUpstreamBillingWSCandidateRequest(ctx, request, []byte(`{"type":"response.create","model":"gpt-fixture","tools":[{"type":"web_search"}]}`), "gpt-fixture", nil)
-	require.Nil(t, unknown.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate).scope)
-	require.Nil(t, unknown.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate).wsSmartRequest)
+	require.Nil(t, assertions.Type[upstreamBillingCandidate](t, unknown.Value(upstreamBillingCandidateKey{})).scope)
+	require.Nil(t, assertions.Type[upstreamBillingCandidate](t, unknown.Value(upstreamBillingCandidateKey{})).wsSmartRequest)
 	vetoed, reason = openAIProfitControlVetoReason(unknown, account)
 	require.False(t, vetoed, reason)
 }
@@ -579,7 +580,7 @@ func TestBillingCandidateMetadataDoesNotRetainInputBacking(t *testing.T) {
 	model, tier, effort := backing[:11], backing[11:19], backing[19:23]
 	scope := &AvailabilityRequestScope{Model: model, ServiceTier: tier, ReasoningEffort: effort, ThinkingMode: model, ProtocolOptions: tier, TextVerbosity: effort}
 	ctx := (&OpenAIGatewayService{}).withUpstreamBillingCandidatePolicy(t.Context(), upstreamBillingCandidate{scope: scope})
-	stored := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate).scope
+	stored := assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{})).scope
 	for _, tc := range []struct{ name, original, stored string }{
 		{"model", model, stored.Model}, {"tier", tier, stored.ServiceTier}, {"effort", effort, stored.ReasoningEffort},
 		{"thinking", model, stored.ThinkingMode}, {"protocol options", tier, stored.ProtocolOptions},
@@ -597,7 +598,7 @@ func TestBillingCandidateMetadataDoesNotRetainInputBacking(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	request.Header.Set("Anthropic-Beta", "fast-mode-2026-02-01")
 	ctx = svc.WithUpstreamBillingCandidateRequest(ctx, request, body, model)
-	candidate := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+	candidate := assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 	require.NotNil(t, candidate.scope)
 	require.True(t, candidate.messagesFast)
 	require.Equal(t, model, candidate.messagesDispatchModel)
@@ -610,7 +611,7 @@ func TestBillingCandidateMetadataDoesNotRetainInputBacking(t *testing.T) {
 	require.Equal(t, "gpt-fixture", candidate.scope.Model)
 	require.Equal(t, "enabled", candidate.scope.ThinkingMode)
 	ctx = svc.WithUpstreamBillingCandidateRequest(ctx, request, body)
-	candidate = ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+	candidate = assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 	require.Nil(t, candidate.scope, "invalid next request must discard the previous descriptor")
 	require.Empty(t, candidate.messagesDispatchModel)
 	require.False(t, candidate.messagesFast)

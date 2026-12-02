@@ -158,7 +158,7 @@ func availabilityBPSScopeForRequest(request *http.Request, payload []byte) *Avai
 	fields, valid := availabilityJSONObject(gjson.ParseBytes(payload))
 	if !valid || fields["model"].Type != gjson.String || fields["model"].String() != source.scope.Model ||
 		fields["model_selection"].String() != "explicit" || fields["stream"].Type != gjson.True ||
-		fields["store"].Type != gjson.False || !fields["input"].IsArray() || !availabilityTextInput(fields["input"], "responses_http") {
+		fields["store"].Type != gjson.False || !fields["input"].IsArray() || !requesttiming.PlainTextInput(fields["input"], "responses_http") {
 		return nil
 	}
 	management := fields["context_management"]
@@ -234,158 +234,6 @@ func availabilityResponsesReasoningSummary(value gjson.Result) (string, bool) {
 	return availabilityOption(value, "none", "auto", "concise", "detailed")
 }
 
-func availabilityTextContent(value gjson.Result, messages bool) bool {
-	if value.Type == gjson.String {
-		return true
-	}
-	if !value.IsArray() {
-		return false
-	}
-	valid := true
-	value.ForEach(func(_, item gjson.Result) bool {
-		fields, ok := availabilityJSONObject(item)
-		if !ok || fields["text"].Type != gjson.String {
-			valid = false
-			return false
-		}
-		if cache, exists := fields["cache_control"]; exists && messages {
-			options, ok := availabilityJSONObject(cache)
-			if !ok || len(options) != 1 || options["type"].Type != gjson.String || options["type"].String() != "ephemeral" {
-				valid = false
-				return false
-			}
-			delete(fields, "cache_control")
-		}
-		if len(fields) != 2 || messages && fields["type"].String() != "text" {
-			valid = false
-			return false
-		}
-		switch fields["type"].String() {
-		case "text", "input_text", "output_text":
-		default:
-			valid = false
-		}
-		return valid
-	})
-	return valid
-}
-
-func availabilityTextInput(value gjson.Result, protocol string) bool {
-	_, valid := availabilityInput(value, protocol, false)
-	return valid
-}
-
-func availabilityInput(value gjson.Result, protocol string, functions bool) (bool, bool) {
-	if !value.Exists() {
-		return false, protocol != "messages_http"
-	}
-	if protocol == "responses_http" && value.Type == gjson.String {
-		return false, true
-	}
-	if !value.IsArray() {
-		return false, false
-	}
-	valid, hasFunction := true, false
-	value.ForEach(func(_, item gjson.Result) bool {
-		fields, ok := availabilityJSONObject(item)
-		if ok && functions && protocol == "responses_http" && (fields["type"].String() == "function_call" || fields["type"].String() == "function_call_output") {
-			for name := range fields {
-				if name != "type" && name != "call_id" && name != "id" && name != "status" &&
-					!(fields["type"].String() == "function_call" && (name == "name" || name == "arguments")) &&
-					!(fields["type"].String() == "function_call_output" && name == "output") {
-					valid = false
-				}
-			}
-			valid = valid && fields["call_id"].Type == gjson.String && fields["call_id"].String() != ""
-			if id := fields["id"]; id.Exists() && (id.Type != gjson.String || id.String() == "") {
-				valid = false
-			}
-			if status := fields["status"]; status.Exists() && (status.Type != gjson.String || status.String() != "completed") {
-				valid = false
-			}
-			if fields["type"].String() == "function_call" {
-				valid = valid && availabilityFunctionName(fields["name"]) && fields["arguments"].Type == gjson.String &&
-					gjson.Valid(fields["arguments"].String()) && gjson.Parse(fields["arguments"].String()).IsObject()
-			} else {
-				valid = valid && fields["output"].Type == gjson.String
-			}
-			hasFunction = true
-			return valid
-		}
-		if !ok || !availabilityTextContent(fields["content"], protocol == "messages_http") {
-			valid = false
-			return false
-		}
-		for name := range fields {
-			if name != "role" && name != "content" && name != "type" {
-				valid = false
-				return false
-			}
-		}
-		if kind := fields["type"]; kind.Exists() && (protocol != "responses_http" || kind.Type != gjson.String || kind.String() != "message") {
-			valid = false
-			return false
-		}
-		switch fields["role"].String() {
-		case "system", "developer":
-			valid = protocol != "messages_http"
-		case "user", "assistant":
-		default:
-			valid = false
-		}
-		return valid
-	})
-	return hasFunction, valid
-}
-
-func availabilityFunctionName(value gjson.Result) bool {
-	if value.Type != gjson.String || len(value.String()) == 0 || len(value.String()) > 64 {
-		return false
-	}
-	for _, r := range value.String() {
-		if r != '_' && r != '-' && !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9') {
-			return false
-		}
-	}
-	return true
-}
-
-// Classify only client-executed function definitions. Server-side tools have
-// different charge units and cannot inherit the token-only price envelope.
-func availabilityFunctionTools(value gjson.Result) (map[string]bool, bool) {
-	if !value.Exists() {
-		return nil, true
-	}
-	if !value.IsArray() || len(value.Array()) > 128 {
-		return nil, false
-	}
-	names := make(map[string]bool)
-	for _, item := range value.Array() {
-		fields, valid := availabilityJSONObject(item)
-		if !valid || fields["type"].String() != "function" || !availabilityFunctionName(fields["name"]) || names[fields["name"].String()] {
-			return nil, false
-		}
-		for name, field := range fields {
-			switch name {
-			case "type", "name":
-			case "description":
-				valid = valid && field.Type == gjson.String
-			case "parameters":
-				valid = valid && field.IsObject()
-			case "strict":
-				valid = valid && (field.Type == gjson.True || field.Type == gjson.False || field.Type == gjson.Null)
-			default:
-				valid = false
-			}
-		}
-		if !valid {
-			return nil, false
-		}
-		names[fields["name"].String()] = true
-	}
-	return names, true
-}
-
 func availabilityScopeForRequest(request *http.Request, payload []byte) *AvailabilityRequestScope {
 	if request == nil || request.URL == nil || request.URL.Fragment != "" || request.Header.Get("Content-Encoding") != "" || !gjson.ValidBytes(payload) {
 		return nil
@@ -451,12 +299,12 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 	if !valid {
 		return nil
 	}
-	functionNames, valid := availabilityFunctionTools(fields["tools"])
-	functions := len(functionNames) > 0
-	if !valid || functions && scope.Protocol == "chat_http" {
-		return nil
+	if scope.Protocol != "chat_http" {
+		scope.Capability, valid = requesttiming.ResponsesRequestCapability(fields)
+		if !valid {
+			return nil
+		}
 	}
-	functionHistory := false
 	for name, value := range fields {
 		switch name {
 		case "type":
@@ -474,12 +322,12 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 				return nil
 			}
 		case "input":
-			functionHistory, valid = availabilityInput(value, "responses_http", true)
-			if (scope.Protocol != "responses_http" && !websocket) || !valid {
+			// Visible Responses input was checked by the shared classifier.
+			if scope.Protocol != "responses_http" && !websocket {
 				return nil
 			}
 		case "messages":
-			if scope.Protocol != "chat_http" || !availabilityTextInput(value, "chat_http") {
+			if scope.Protocol != "chat_http" || !requesttiming.PlainTextInput(value, "chat_http") {
 				return nil
 			}
 		case "reasoning_effort":
@@ -529,14 +377,11 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 				return nil
 			}
 		case "tools":
-			// Already validated without retaining names or schemas above.
-		case "tool_choice":
-			choice, object := availabilityJSONObject(value)
-			named := object && len(choice) == 2 && choice["type"].String() == "function" && availabilityFunctionName(choice["name"]) && functionNames[choice["name"].String()]
-			if value.Type == gjson.String && (value.String() == "none" || functions && (value.String() == "auto" || value.String() == "required")) {
-				break
+			if scope.Protocol == "chat_http" && (!value.IsArray() || len(value.Array()) != 0) {
+				return nil
 			}
-			if !functions || !named {
+		case "tool_choice":
+			if scope.Protocol == "chat_http" && (value.Type != gjson.String || value.String() != "none") {
 				return nil
 			}
 		default:
@@ -551,7 +396,7 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 	if scope.TextVerbosity != "" {
 		scope.Version = availabilityResponsesTextScopeVersion
 	}
-	if functions || functionHistory {
+	if scope.Capability == "client_function" {
 		scope.Version, scope.Capability = availabilityClientFunctionScopeVersion, "client_function"
 	}
 	return scope
@@ -564,7 +409,7 @@ func availabilityMessagesScope(request *http.Request, fields map[string]gjson.Re
 	scope.Protocol, scope.ReasoningEffort = "messages_http", "unspecified"
 	var valid bool
 	scope.ServiceTier, valid = availabilityOption(fields["service_tier"], "auto", "standard_only")
-	if !valid || !availabilityTextInput(fields["messages"], scope.Protocol) || len(fields["messages"].Array()) == 0 {
+	if !valid || !requesttiming.PlainTextInput(fields["messages"], scope.Protocol) || len(fields["messages"].Array()) == 0 {
 		return nil
 	}
 	options := request.URL.RawQuery
@@ -586,7 +431,7 @@ func availabilityMessagesScope(request *http.Request, fields map[string]gjson.Re
 		switch name {
 		case "model", "messages", "stream", "service_tier", "max_tokens", "temperature", "top_p", "top_k", "metadata", "stop_sequences":
 		case "system":
-			if !availabilityTextContent(value, true) {
+			if !requesttiming.PlainTextContent(value, true) {
 				return nil
 			}
 		case "thinking":

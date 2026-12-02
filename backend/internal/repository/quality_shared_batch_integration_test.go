@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -34,7 +35,7 @@ func TestQualitySharedBatchPostgresFinalizationAndRestart(t *testing.T) {
 					_, _ = integrationDB.ExecContext(ctx, `DELETE FROM quality_probe_batches WHERE id=$1`, batch.ID)
 				}()
 				plans := NewScheduledTestPlanRepository(integrationDB)
-				repo := plans.(*scheduledTestPlanRepository)
+				repo := assertions.Type[*scheduledTestPlanRepository](t, plans)
 				var group int64
 				if action == service.QualityActionIsolateModels {
 					require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('shared-batch-fixture','openai') RETURNING id`).Scan(&group))
@@ -186,7 +187,7 @@ func TestQualitySharedBatchPostgresFinalizationAndRestart(t *testing.T) {
 				// Simulate closing the start window without sleeping or making requests.
 				_, err := integrationDB.ExecContext(ctx, `UPDATE quality_probe_batches SET start_deadline=clock_timestamp()-interval '1 second' WHERE id=$1`, batch.ID)
 				require.NoError(t, err)
-				restarted := NewScheduledTestPlanRepository(integrationDB).(*scheduledTestPlanRepository)
+				restarted := assertions.Type[*scheduledTestPlanRepository](t, NewScheduledTestPlanRepository(integrationDB))
 				require.NoError(t, restarted.FinalizeQualityBatches(ctx))
 				require.NoError(t, restarted.FinalizeQualityBatches(ctx), "finalization is idempotent")
 				if scenario == "all-wrong" || scenario == "passing-peer-finishes-last" {
@@ -267,7 +268,7 @@ func TestQualitySharedBatchPostgresFinalizationAndRestart(t *testing.T) {
 					require.NoError(t, restarted.CollectQualityBatch(ctx, &service.QualityBatchRun{Apply: true, Plan: plan, Until: until, Results: []*service.ScheduledTestResult{&result}}))
 					_, err = integrationDB.ExecContext(ctx, `UPDATE quality_probe_batches SET start_deadline=clock_timestamp()-interval '1 second' WHERE id=$1`, recoveryBatch.ID)
 					require.NoError(t, err)
-					recovered := NewScheduledTestPlanRepository(integrationDB).(*scheduledTestPlanRepository)
+					recovered := assertions.Type[*scheduledTestPlanRepository](t, NewScheduledTestPlanRepository(integrationDB))
 					require.NoError(t, recovered.FinalizeQualityBatches(ctx))
 					require.NoError(t, recovered.FinalizeQualityBatches(ctx))
 					var restored string

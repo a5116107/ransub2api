@@ -106,7 +106,7 @@ func TestChannelMonitorV2IndependentProcessesRealCronBudgetAndRecovery(t *testin
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, account.ID).Scan(&row))
 		before[account.ID] = row
 	}
-	config, err = v2.UpdateConfig(ctx, *config, config.Version)
+	_, err = v2.UpdateConfig(ctx, *config, config.Version)
 	require.NoError(t, err)
 	budget := NewMonitoringProbeBudgetRepository(db)
 	policy := monitoringBudgetPolicy()

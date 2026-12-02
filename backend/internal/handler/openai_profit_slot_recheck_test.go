@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -83,14 +84,14 @@ func profitSlotTestContext(t *testing.T, gw *service.OpenAIGatewayService, group
 	return ctx
 }
 
-func profitBillingScopeTestAccount(id int64, model, protocol string, covered bool) *service.Account {
+func profitBillingScopeTestAccount(t *testing.T, id int64, model, protocol string, covered bool) *service.Account {
 	account := profitSlotTestAccount(id, 0.3)
 	account.Credentials = map[string]any{"base_url": "https://relay.example", "api_key": "fixture-key"}
 	account.Extra["openai_passthrough"] = true
 	account.Extra[service.UpstreamBillingProbeEnabledExtraKey] = true
 	account.Extra[service.UpstreamBillingRateSyncEnabledExtraKey] = true
-	snapshot := account.Extra[service.UpstreamBillingProbeExtraKey].(map[string]any)
-	data := snapshot["data"].(map[string]any)
+	snapshot := assertions.Type[map[string]any](t, account.Extra[service.UpstreamBillingProbeExtraKey])
+	data := assertions.Type[map[string]any](t, snapshot["data"])
 	at := time.Now().UTC().Add(-time.Minute)
 	data["observed_at"] = at.Format(time.RFC3339Nano)
 	data["rate_applicability"] = map[string]any{
@@ -127,13 +128,13 @@ func TestAcquireResponsesAccountSlotBillingScope(t *testing.T) {
 					ctx := profitSlotTestContext(t, gw, groupID, false)
 					ctx = gw.WithUpstreamBillingCandidateRequest(ctx, c.Request, []byte(body))
 					c.Request = c.Request.WithContext(ctx)
-					account := profitBillingScopeTestAccount(91, "gpt-fixture", wireProtocol, covered)
+					account := profitBillingScopeTestAccount(t, 91, "gpt-fixture", wireProtocol, covered)
 					if wireProtocol == "chat_http" {
 						account.Extra["openai_responses_mode"] = "force_chat_completions"
 					}
 					if protocol == "messages_chat" {
-						data := account.Extra[service.UpstreamBillingProbeExtraKey].(map[string]any)["data"].(map[string]any)
-						entry := data["rate_applicability"].(map[string]any)["entries"].([]map[string]any)[0]
+						data := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, account.Extra[service.UpstreamBillingProbeExtraKey])["data"])
+						entry := assertions.Type[[]map[string]any](t, assertions.Type[map[string]any](t, data["rate_applicability"])["entries"])[0]
 						entry["service_tier"], entry["reasoning_effort"] = "unspecified", "medium"
 					}
 					selection := &service.AccountSelectionResult{Account: account, Acquired: acquired,
@@ -188,7 +189,7 @@ func TestBillingCandidateHTTPHandlersFilterBeforeSlot(t *testing.T) {
 				}
 				repo.accounts = nil
 				for id := int64(1); id <= 2; id++ {
-					account := profitBillingScopeTestAccount(id, wireModel, wireProtocol, covered && id == 2)
+					account := profitBillingScopeTestAccount(t, id, wireModel, wireProtocol, covered && id == 2)
 					account.Priority, account.GroupIDs = int(id), []int64{groupID}
 					if !responses {
 						account.Extra["openai_responses_mode"] = "force_chat_completions"
@@ -204,18 +205,18 @@ func TestBillingCandidateHTTPHandlersFilterBeforeSlot(t *testing.T) {
 					}
 					account.Credentials["model_mapping"] = mapping
 					if ingress != "chat" {
-						data := account.Extra[service.UpstreamBillingProbeExtraKey].(map[string]any)["data"].(map[string]any)
-						entry := data["rate_applicability"].(map[string]any)["entries"].([]map[string]any)[0]
+						data := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, account.Extra[service.UpstreamBillingProbeExtraKey])["data"])
+						entry := assertions.Type[[]map[string]any](t, assertions.Type[map[string]any](t, data["rate_applicability"])["entries"])[0]
 						entry["service_tier"], entry["reasoning_effort"] = "unspecified", "medium"
 						if responses {
-							data["rate_applicability"].(map[string]any)["schema_version"] = 3
+							assertions.Type[map[string]any](t, data["rate_applicability"])["schema_version"] = 3
 							entry["reasoning_summary"], entry["include_encrypted_content"], entry["text_verbosity"] = "auto", true, "medium"
 						}
 					}
 					repo.accounts = append(repo.accounts, *account)
 				}
 				ctx := profitSlotTestContext(t, h.gatewayService, groupID, false)
-				group := ctx.Value(ctxkey.Group).(*service.Group)
+				group := assertions.Type[*service.Group](t, ctx.Value(ctxkey.Group))
 				group.AllowMessagesDispatch = ingress != "chat"
 				if dispatch {
 					group.MessagesDispatchModelConfig.SonnetMappedModel = "dispatch-fixture"

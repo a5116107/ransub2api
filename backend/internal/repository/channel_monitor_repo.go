@@ -183,7 +183,7 @@ func (r *channelMonitorRepository) GetByID(ctx context.Context, id int64) (*serv
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		return nil, fmt.Errorf("decode channel monitor snapshot: %w", err)
 	}
-	stored.ChannelMonitor.APIKeyEncrypted = stored.EncryptedKey
+	stored.APIKeyEncrypted = stored.EncryptedKey
 	// Keep the driver's existing timezone/precision representation. JSON would
 	// otherwise replace time.UTC with an anonymous zero-offset Location.
 	stored.CreatedAt, stored.UpdatedAt = createdAt, updatedAt

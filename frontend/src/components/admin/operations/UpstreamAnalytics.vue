@@ -68,6 +68,7 @@
                   <p class="break-all font-medium">{{ row.upstream_model }}</p>
                   <p class="break-words text-xs text-gray-500">{{ row.upstream_protocol }} · {{ row.service_tier }} · {{ row.reasoning_effort }} · {{ row.upstream_stream ? t('upstreamOps.rawCache.streaming') : t('upstreamOps.rawCache.nonStreaming') }}</p>
                   <template v-if="row.upstream_protocol === 'responses' || row.upstream_protocol === 'responses_compact'">
+                    <p class="break-words text-xs text-gray-500" data-testid="attempt-responses-capability">{{ t('upstreamOps.attempts.responsesCapability') }} {{ t('upstreamOps.attempts.responsesCapabilityOptions.' + (row.capability ?? 'historical')) }}</p>
                     <div v-if="row.reasoning_summary != null" class="space-y-1 text-xs text-gray-500" data-testid="attempt-responses-output">
                       <p>{{ t('upstreamOps.attempts.responsesSummary') }} {{ t(`upstreamOps.attempts.responsesSummaryOptions.${row.reasoning_summary}`) }}</p>
                       <p>{{ t('upstreamOps.attempts.responsesEncrypted') }} {{ t(`upstreamOps.attempts.responsesEncryptedOptions.${row.encrypted_content}`) }}</p>
@@ -203,6 +204,8 @@ function cacheStatus(value: UpstreamRawCacheMetrics) { return value.requests ===
 function trafficSource(source: string | undefined) { return source === 'gateway_ingress' || source === 'account_connection_test' ? source : 'unknown' }
 function validRequestScope(row: UpstreamAttemptRow) {
  const responseOptions = [row.reasoning_summary, row.encrypted_content, row.text_verbosity]
+ if(row.capability != null && (!['responses','responses_compact'].includes(row.upstream_protocol ?? '') ||
+  !['text','client_function','unconfirmed'].includes(row.capability) || responseOptions.some(value => value == null))) return false
  if(responseOptions.some(value => value != null)) {
   if(!['responses','responses_compact'].includes(row.upstream_protocol ?? '') ||
    !['unspecified','none','auto','concise','detailed'].includes(row.reasoning_summary ?? '') ||

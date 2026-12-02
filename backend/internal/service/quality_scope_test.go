@@ -32,14 +32,16 @@ func TestQualityReportedModelDoesNotAuthorizeOrReplaceAnswerEvidence(t *testing.
 				sample := rule.Samples[0]
 				measurement := sample.PelicanConfig.QualityMeasurement
 				measurement.Dimensions["reported_model"] = QualityDimensionMeasurement{Status: "unknown", Reason: "model_declaration_not_observed"}
-				if declaration == "match" {
+				switch declaration {
+				case "match":
 					measurement.Dimensions["reported_model"] = measuredQualityDimension("pass", "upstream_model_matches_request", 1)
-				} else if declaration == "mismatch" {
+				case "mismatch":
 					measurement.Dimensions["reported_model"] = measuredQualityDimension("fail", "upstream_model_differs_from_request", 0)
 				}
-				if answer == "fail" {
+				switch answer {
+				case "fail":
 					measurement.Dimensions["answer_correctness"] = measuredQualityDimension("fail", "graded_incorrect", 0)
-				} else if answer == "unknown" {
+				case "unknown":
 					measurement.Dimensions["answer_correctness"] = QualityDimensionMeasurement{Status: "unknown", Reason: "grading_inconclusive"}
 				}
 				out := AssessQualityScopeEvidence(account, scope, []QualityEvidenceRule{rule}, at, false)

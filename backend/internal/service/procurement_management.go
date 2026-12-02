@@ -131,7 +131,7 @@ func (c *ProcurementManagementCommand) Validate() error {
 			return ErrProcurementManagementInvalid
 		}
 		for _, ch := range c.Fingerprint {
-			if !('0' <= ch && ch <= '9' || 'a' <= ch && ch <= 'f') {
+			if ('0' > ch || ch > '9') && ('a' > ch || ch > 'f') {
 				return ErrProcurementManagementInvalid
 			}
 		}

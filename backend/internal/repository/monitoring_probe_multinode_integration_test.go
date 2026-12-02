@@ -31,6 +31,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	redisclient "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
@@ -168,7 +169,7 @@ func runMonitoringBillingNode(t *testing.T, command monitoringBudgetNodeCommand,
 	rdb := redisclient.NewClient(&redisclient.Options{Addr: command.RedisAddress, DB: command.RedisDB})
 	defer func() { _ = rdb.Close() }()
 	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
-	upstream := NewHTTPUpstream(cfg).(*httpUpstreamService)
+	upstream := assertions.Type[*httpUpstreamService](t, NewHTTPUpstream(cfg))
 	defer func() {
 		upstream.mu.Lock()
 		defer upstream.mu.Unlock()
@@ -401,9 +402,10 @@ func runMonitoringGroupProbeNode(t *testing.T, command monitoringBudgetNodeComma
 	tester.SetMonitoringBudget(budget)
 	groups := service.NewPelicanGroupTestService(NewPelicanGroupTestRepository(db), NewGroupRepository(client, db), nil, gateway, concurrency, tester, nil, nil)
 	var queueState string
-	if command.Mode == "group" {
+	switch command.Mode {
+	case "group":
 		groups.RunDue(t.Context(), command.Tick)
-	} else if command.Mode == "scheduled" || command.Mode == "v2" {
+	case "scheduled", "v2":
 		original := NewScheduledTestPlanRepository(db)
 		batches, ok := original.(service.QualitySharedBatchRepository)
 		require.True(t, ok)
@@ -437,7 +439,7 @@ func runMonitoringGroupProbeNode(t *testing.T, command monitoringBudgetNodeComma
 			}
 		}
 		runner.Stop()
-	} else {
+	default:
 		prober := service.NewChannelMonitorV3Prober(NewChannelMonitorV3Repository(db), groups, settings)
 		defer prober.Stop()
 		prober.RunDue(t.Context(), command.Tick)

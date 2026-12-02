@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,7 +29,7 @@ func TestChannelMonitorV1ClaimAndFinishLockMonitorBeforeLease(t *testing.T) {
 			m := v1ConfigSyncMonitor()
 			require.NoError(t, repo.Create(ctx, m))
 			m = readV1ClaimSnapshot(t, repo, m)
-			claims := repo.(service.ChannelMonitorScheduledRepository)
+			claims := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo)
 			var claim *service.ChannelMonitorScheduledClaim
 			if operation == "finish" {
 				var err error
@@ -80,7 +81,7 @@ func TestChannelMonitorV1StaleLeaseWaitIsNotAnotherOwnersDelay(t *testing.T) {
 	_, err := db.ExecContext(ctx, `UPDATE channel_monitors SET primary_model='model-b' WHERE id=$1`, m.ID)
 	require.NoError(t, err)
 	current := readV1ClaimSnapshot(t, repo, m)
-	claims := repo.(service.ChannelMonitorScheduledRepository)
+	claims := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo)
 	winner, err := claims.ClaimScheduledCheck(ctx, current, time.Minute, time.Hour)
 	require.NoError(t, err)
 	require.NotNil(t, winner)
@@ -139,7 +140,7 @@ func TestChannelMonitorV1ClaimWaitsForConfigurationCommit(t *testing.T) {
 			claimCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			go func() {
-				claim, err := repo.(service.ChannelMonitorScheduledRepository).ClaimScheduledCheck(claimCtx, stale, time.Minute, time.Hour)
+				claim, err := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo).ClaimScheduledCheck(claimCtx, stale, time.Minute, time.Hour)
 				finished <- v1ClaimResult{claim, err}
 			}()
 			require.Eventually(t, func() bool {
@@ -168,7 +169,7 @@ func TestChannelMonitorV1ClaimWaitsForConfigurationCommit(t *testing.T) {
 			}
 			current, err := repo.GetByID(ctx, m.ID)
 			require.NoError(t, err)
-			claim, err := repo.(service.ChannelMonitorScheduledRepository).ClaimScheduledCheck(ctx, current, time.Minute, time.Hour)
+			claim, err := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo).ClaimScheduledCheck(ctx, current, time.Minute, time.Hour)
 			require.NoError(t, err)
 			require.NotNil(t, claim, "the current committed snapshot can still acquire immediately")
 		})
@@ -191,7 +192,7 @@ func TestChannelMonitorV1ClaimDoesNotSerializeIndependentMonitors(t *testing.T) 
 	require.NoError(t, err)
 	claimCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	claims := repo.(service.ChannelMonitorScheduledRepository)
+	claims := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo)
 	claim, err := claims.ClaimScheduledCheck(claimCtx, other, time.Minute, time.Hour)
 	require.NoError(t, err, "holding another monitor and the configuration clock must not serialize claims globally")
 	require.NotNil(t, claim)
@@ -233,7 +234,7 @@ func TestChannelMonitorV1ClaimSnapshotReaderPreservesExistingMapping(t *testing.
 			require.NotContains(t, string(encoded), "ScheduledConfigurationKey")
 			got.ScheduledConfigurationKey = ""
 			require.Equal(t, want, got, "all existing public and internal field mappings must remain identical")
-			claim, err := repo.(service.ChannelMonitorScheduledRepository).ClaimScheduledCheck(ctx, got, time.Minute, time.Hour)
+			claim, err := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo).ClaimScheduledCheck(ctx, got, time.Minute, time.Hour)
 			require.Error(t, err, "a missing stored snapshot identity must fail before creating a lease")
 			require.Nil(t, claim)
 		}
@@ -336,8 +337,8 @@ func TestChannelMonitorV1ClaimCommitFenceHTTPAndRecovery(t *testing.T) {
 	m.Endpoint = server.URL + "/v1"
 	require.NoError(t, repo.Create(ctx, m))
 	fence := &v1ClaimReadFence{ChannelMonitorRepository: repo,
-		ChannelMonitorScheduledRepository: repo.(service.ChannelMonitorScheduledRepository),
-		ChannelMonitorScheduleRepository:  repo.(service.ChannelMonitorScheduleRepository),
+		ChannelMonitorScheduledRepository: assertions.Type[service.ChannelMonitorScheduledRepository](t, repo),
+		ChannelMonitorScheduleRepository:  assertions.Type[service.ChannelMonitorScheduleRepository](t, repo),
 		loaded:                            make(chan struct{}), release: make(chan struct{}), claims: make(chan v1ClaimResult, 4)}
 	svc := service.ProvideChannelMonitorService(fence, ollamaBudgetFixtureEncryptor{}, settings, &config.Config{}, nil, budget)
 	runner := service.NewChannelMonitorRunner(svc, settings)

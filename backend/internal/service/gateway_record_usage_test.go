@@ -76,9 +76,10 @@ func TestRecordUsageKeepsProviderScopedParentPricing(t *testing.T) {
 					}
 					channels.cache.Store(populateChannelCache(configured, map[int64]string{group.ID: PlatformComposite}))
 					ctx := t.Context()
-					if scope == "resolved" {
+					switch scope {
+					case "resolved":
 						ctx = WithResolvedTargetPlatform(ctx, PlatformAnthropic)
-					} else if scope == "both" {
+					case "both":
 						ctx = WithResolvedTargetPlatform(ctx, PlatformOpenAI)
 					}
 					if scope == "forced" || scope == "both" {

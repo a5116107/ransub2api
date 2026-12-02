@@ -152,21 +152,22 @@ func TestPhysicalUpstreamOutputKeepsAttemptScopeAndDeliverySeparate(t *testing.T
 			require.NoError(t, err)
 			require.NoError(t, json.Unmarshal(raw, &projected))
 			require.Equal(t, 1, projected.Output.Version)
-			if mode == "complete" || mode == "downstream_failed" || mode == "ws" {
+			switch mode {
+			case "complete", "downstream_failed", "ws":
 				require.Equal(t, "observed", projected.Output.Stream.Status)
 				require.Equal(t, 200.0, *projected.Output.Stream.MaxGapMS)
 				require.Equal(t, 100.0, *projected.Output.Stream.TailWaitMS)
 				require.Equal(t, "estimated", projected.Output.Rate.Status)
 				require.Equal(t, 250.0, *projected.Output.Rate.TokensPerSecond)
-			} else if mode == "failed" || mode == "truncated" {
+			case "failed", "truncated":
 				require.Equal(t, "partial", projected.Output.Stream.Status)
 				require.Equal(t, 200.0, *projected.Output.Stream.MaxGapMS)
 				require.Nil(t, projected.Output.Rate.TokensPerSecond)
-			} else if mode == "single" {
+			case "single":
 				require.Nil(t, projected.Output.Stream.MaxGapMS)
-			} else if mode == "zero_gap" {
+			case "zero_gap":
 				require.Equal(t, 0.0, *projected.Output.Stream.MaxGapMS)
-			} else {
+			default:
 				require.Nil(t, projected.Output.Stream.MaxGapMS)
 				require.Nil(t, projected.Output.Rate.TokensPerSecond)
 			}

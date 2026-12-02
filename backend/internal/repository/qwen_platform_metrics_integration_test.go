@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,7 +39,7 @@ func TestQwenPlatformMetricsAreSeparateFromOpenAI(t *testing.T) {
 		_, err := integrationDB.ExecContext(ctx, `INSERT INTO ops_error_logs(api_key_id,group_id,account_id,platform,model,error_phase,error_type,error_owner,severity,status_code,created_at) VALUES($1,$2,$3,'qwen','qwen3.8-max','routing','no_accounts','platform','error',503,$4)`, key.ID, qwenGroup.ID, id, start)
 		require.NoError(t, err)
 	}
-	repo := NewOpsRepository(integrationDB).(*opsRepository)
+	repo := assertions.Type[*opsRepository](t, NewOpsRepository(integrationDB))
 	for platform, want := range map[string]int64{service.PlatformOpenAI: 0, service.PlatformQwen: 2} {
 		stats, err := repo.GetWindowStats(ctx, &service.OpsDashboardFilter{StartTime: start, EndTime: start.Add(time.Minute), Platform: platform})
 		require.NoError(t, err)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -19,7 +20,7 @@ import (
 
 func TestProcurementQualityEvidencePreviewIsExplicit(t *testing.T) {
 	plan, sample := qualityRouteFixture(t, false)
-	repo := NewChannelRepository(integrationDB).(service.ProcurementCatalogRepository)
+	repo := assertions.Type[service.ProcurementCatalogRepository](t, NewChannelRepository(integrationDB))
 	preview, err := repo.PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{{AccountID: plan.AccountID, PublicModel: plan.ModelID, Scope: *sample.PelicanConfig.QualityMeasurement.Scope}}})
 	require.NoError(t, err)
 	raw, err := json.Marshal(preview)
@@ -258,13 +259,14 @@ func TestQualityMeasurementRouteDetailSnapshotAndCancellation(t *testing.T) {
 				return readErr == nil && waiting
 			}, 5*time.Second, 10*time.Millisecond, "the real detail read must reach the account query after freezing its result snapshot")
 			var changedAt time.Time
-			if scenario == "cancel" {
+			switch scenario {
+			case "cancel":
 				cancel()
-			} else if scenario == "fault-snapshot" {
+			case "fault-snapshot":
 				require.NoError(t, gate.QueryRowContext(ctx, `UPDATE scheduled_test_plans
  SET availability_fault_version=availability_fault_version+1 WHERE id=$1 RETURNING clock_timestamp()`, plan.ID).Scan(&changedAt))
 				require.NoError(t, gate.Commit())
-			} else {
+			default:
 				require.NoError(t, gate.QueryRowContext(ctx, `UPDATE accounts SET credentials='{"api_key":"changed-during-read"}'
  WHERE id=$1 RETURNING clock_timestamp()`, plan.AccountID).Scan(&changedAt))
 				require.NoError(t, gate.Commit())
@@ -294,9 +296,10 @@ func TestQualityMeasurementRouteDetailSnapshotAndCancellation(t *testing.T) {
 			}
 			require.Equal(t, want, recovered.QualityMeasurementValidity.Route.Status)
 			wantFault := "unchanged"
-			if scenario == "fault-snapshot" {
+			switch scenario {
+			case "fault-snapshot":
 				wantFault = "invalidated"
-			} else if scenario == "snapshot" {
+			case "snapshot":
 				wantFault = "unknown"
 			}
 			require.Equal(t, wantFault, recovered.QualityMeasurementValidity.Fault.Status)

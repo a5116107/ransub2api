@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -134,11 +135,12 @@ func TestQualityMeasurementFaultCurrentness(t *testing.T) {
 					reason = "fault_not_tracked"
 				}
 			case "paused", "rule-changed", "undeclared":
-				if scenario == "paused" {
+				switch scenario {
+				case "paused":
 					exec(`UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, plan.ID)
-				} else if scenario == "rule-changed" {
+				case "rule-changed":
 					exec(`UPDATE scheduled_test_plans SET updated_at=updated_at+interval '1 second' WHERE id=$1`, plan.ID)
-				} else {
+				default:
 					exec(`UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{quality,evidence_valid_for_seconds}','0') WHERE id=$1`, created.ID)
 				}
 				want, reason = "unknown", "fault_tracking_not_current"
@@ -248,7 +250,7 @@ func TestQualityMeasurementFaultConcurrentRegistrationAndRollback(t *testing.T) 
 }
 
 func TestQualityMeasurementFaultSharedBatchRestart(t *testing.T) {
-	plans := NewScheduledTestPlanRepository(integrationDB).(*scheduledTestPlanRepository)
+	plans := assertions.Type[*scheduledTestPlanRepository](t, NewScheduledTestPlanRepository(integrationDB))
 	plan, sample := qualityRouteFixture(t, false)
 	plan.PelicanConfig.QuestionKind = service.QualityRandomQuestionKind
 	plan, sample = claimQualityFaultSample(t, plan, sample)
@@ -276,7 +278,7 @@ func TestQualityMeasurementFaultSharedBatchRestart(t *testing.T) {
 	require.NoError(t, (&accountRepository{sql: integrationDB}).ApplyAvailabilityFault(t.Context(), plan.AccountID))
 	_, err = integrationDB.ExecContext(t.Context(), `UPDATE quality_probe_batches SET start_deadline=clock_timestamp()-interval '1 second' WHERE id=$1`, batch.ID)
 	require.NoError(t, err)
-	restarted := NewScheduledTestPlanRepository(integrationDB).(*scheduledTestPlanRepository)
+	restarted := assertions.Type[*scheduledTestPlanRepository](t, NewScheduledTestPlanRepository(integrationDB))
 	require.NoError(t, restarted.FinalizeQualityBatches(t.Context()))
 	require.NoError(t, restarted.FinalizeQualityBatches(t.Context()), "finalizing twice must not backfill a newer fault version")
 	var raw []byte

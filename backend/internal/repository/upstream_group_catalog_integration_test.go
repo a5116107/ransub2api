@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,14 +68,14 @@ func TestUpstreamGroupCatalogIntegrationCollectReadFailureRecoveryAndIsolation(t
 	source, id := seedProcurementSourceMappingRoute(t, db, "catalog-source", "openai")
 	_, err := db.ExecContext(ctx, `UPDATE accounts SET credentials=$2::jsonb WHERE id=$1`, id, fmt.Sprintf(`{"base_url":%q,"api_key":"sk-fixture-call-first"}`, server.URL+"/v1"))
 	require.NoError(t, err)
-	mappings := NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+	mappings := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
 	mapping, err := mappings.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "catalog-supplier", SiteName: "Supplier", Platform: "openai", ExternalGroupID: "vip", LocalGroupID: source, AccountID: id, Confirm: true})
 	require.NoError(t, err)
 	product, _ := seedProcurementSourceMappingRoute(t, db, "catalog-product", "openai")
 	_, err = db.ExecContext(ctx, `UPDATE groups SET procurement_policy=$2::jsonb WHERE id=$1`, product, fmt.Sprintf(`{"version":6,"revision":1,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"not_required","availability":"not_required","source_group_ids":[%d]}`, source))
 	require.NoError(t, err)
 	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
-	upstream := NewHTTPUpstream(cfg).(*httpUpstreamService)
+	upstream := assertions.Type[*httpUpstreamService](t, NewHTTPUpstream(cfg))
 	defer func() {
 		upstream.mu.Lock()
 		defer upstream.mu.Unlock()
@@ -251,7 +252,7 @@ func TestUpstreamGroupCatalogIntegrationSharedProfileSerializesAndRejectsLateWri
 	for e := range errs {
 		require.NoError(t, e)
 	}
-	read := auth.(service.UpstreamGroupCatalogRepository)
+	read := assertions.Type[service.UpstreamGroupCatalogRepository](t, auth)
 	catalog, err := read.ReadNewAPIGroupCatalog(ctx, bindA.Profile.ID, bindA.Profile.Revision)
 	require.NoError(t, err)
 	require.Equal(t, .2, *catalog.Groups[0].PersonalRate)

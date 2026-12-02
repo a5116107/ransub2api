@@ -30,10 +30,11 @@ func cnQueueAccounts(t *testing.T, count int) *fakeCNCheckRepo {
 	for i := 1; i <= count; i++ {
 		account := Account{ID: int64(i), Platform: PlatformKimi, Type: AccountTypeAPIKey, Status: StatusActive,
 			Credentials: map[string]any{"account_mode": AccountModeCoding}}
-		if i%3 == 1 {
+		switch i % 3 {
+		case 1:
 			account = *mistralUsageTestAccount(int64(i), "")
 			require.True(t, account.mistralUsageSupported())
-		} else if i%3 == 2 {
+		case 2:
 			account = *clineTestAccount(int64(i))
 			require.True(t, account.clineAccountAPISupported())
 		}

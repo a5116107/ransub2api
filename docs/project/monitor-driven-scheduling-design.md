@@ -2610,7 +2610,7 @@ PG实测另暴露原OpenAI后台记账在未带QuotaPlatform时把composite父�
 
 验收含接续半成品的范围丢失、旧声明丢字段及未定义工具选择先红后绿；HTTP及三WS链函数首轮/回填、普通/Fast/父产品、同名不同能力、缺/错/过期/冲突/零/涨价报价、服务端工具/混合媒体拒绝、取消/关闭恢复、拒绝零生成与原唯一结算；原生parser/供应及人工声明保存CAS/独立读回、源清册范围、中英表单与窄宽浏览器、Win race/Linux及静态回归。无数据库迁移；回退旧程序拒绝v4，不要求旧程序解释新能力。只唯一目录本地实现/验证/提交，不CI/推送/PR/发布/部署；B2/C2与真实供应商固定组/缓存域等父验收保持开放。
 
-本地子验收完成：函数首轮/完整调用及文本回填、同名文本报价隔离、费用/组/凭据失效与恢复、两HTTP和三WS链、父产品及Fast、严格质量/可用性不借用文本证据均已验；真实PG保存/CAS/独立读回和只读预演、原唯一结算、双平台扩大回归、默认三轮、前端511项/翻译11项与中英390/1440px已验，具体命令/原失败见DECISIONS。来源原attempt未记录工具能力，函数范围的历史流量明确未覆盖，不给出假缓存率；原固定模板工具历史也不扩大到任意函数。只更新现有实现，不新增定价器、开关、依赖或schema；源码回退的旧读者拒绝v4，保留数据库与历史账单。原28项20done/8partial不变，收费工具/媒体、完整C2及供应商/生产验收继续开放。
+本地子验收完成：函数首轮/完整调用及文本回填、同名文本报价隔离、费用/组/凭据失效与恢复、两HTTP和三WS链、父产品及Fast、严格质量/可用性不借用文本证据均已验；真实PG保存/CAS/独立读回和只读预演、原唯一结算、双平台扩大回归、默认三轮、前端511项/翻译11项与中英390/1440px已验，具体命令/原失败见DECISIONS。本阶段原attempt未记录工具能力，函数历史流量明确未覆盖；后续D5.3.14仅关联新采集的同范围记录，旧样本不回填。原固定模板工具历史也不扩大到任意函数。只更新现有实现，不新增定价器、开关、依赖或schema；源码回退的旧读者拒绝v4，保留数据库与历史账单。原28项20done/8partial不变，收费工具/媒体、完整C2及供应商/生产验收继续开放。
 
 ## 13. 实施任务、验收与回滚
 
@@ -2841,7 +2841,7 @@ D2.5在原timing JSON的物理`http`/`ws_turn` attempt中增加`upstream_credent
 | 自动采购分类与产品 | [Group利润门字段](../../backend/ent/schema/group.go#L314)、[固定请求售价与原门](../../backend/internal/service/openai_profit_control.go#L8)、[上游归组对象](../../backend/internal/service/upstream_channels.go#L19) | 审计时仅利润门/人工关联；D4.3.1–.5后续已补采购区间、本地批准来源、[桶目录/产品预演](../../backend/internal/service/procurement_catalog.go)、[同SQL快照](../../backend/internal/repository/procurement_catalog.go)、允许桶与原选路终检/区域传播及[原运维页配置](../../frontend/src/components/admin/operations/ProcurementCatalogManager.vue)，见5.4.1–5.4.5。允许桶随有效倍率动态判定，但不改账号原销售关联，不是供应商/实际分组或模型质量证明。统一资格、模式/拥有者、降价确认和自动迁入产品继续归D4.3，不能以价格归类代替 |
 | 最新可用及质量 | [最终scope准入](../../backend/internal/service/availability_admission.go#L86)、[质量隔离策略](../../backend/internal/service/account_quality.go#L48)、[共享冻结题集](../../backend/internal/service/quality_shared_batch.go#L24) | 审计时缺分维度测量/策略版本；D3.2.1–.8沿原链补判题来源、批次围栏、多维历史、期限/规则/登记轮次、API-Key配置线路与登记故障核对及采购预演的精确scope多规则交集。独立模型参考、其余线路/跨规则真实覆盖、未覆盖故障/漂移及调度资格消费仍缺。历史单题/同群结果不是模型身份认证，D3.2保持开放 |
 | 下游原始缓存 | [本人统计入口](../../backend/internal/handler/usage_handler.go#L475)、[唯一trace聚合](../../backend/internal/repository/usage_log_repo_stats.go#L700)、[用户面板](../../frontend/src/views/user/UsageView.vue#L178) | D5.2已有原始聚合/权限/UI及匹配测试；不再列为待开发。仅覆盖已记用量，不是全部失败率或上游Key统计，也不证明已部署 |
-| 上游Key/模型缓存 | [最终凭据摘要](../../backend/internal/pkg/requesttiming/credential.go)、[原始统计SQL](../../backend/internal/repository/upstream_raw_cache.go)、[面板DTO](../../frontend/src/api/admin/upstreamOperations.ts) | D5.3.1–.12已接最终Key/线路原始缓存、逐尝试发送scope、HTTP四阶段/独立WS三阶段等待及输出停顿/吞吐，按服务端入口来源分桶；Messages按速度/思考模式与预算，Gemini按原生action/预算模式/等级与思考输出开关分桶。失败、中断和未知保留覆盖分母。实际组、受信外部检测、其余scope与完整资格消费仍缺，D5.3继续开放；不以当前配置补历史 |
+| 上游Key/模型缓存 | [最终凭据摘要](../../backend/internal/pkg/requesttiming/credential.go)、[原始统计SQL](../../backend/internal/repository/upstream_raw_cache.go)、[面板DTO](../../frontend/src/api/admin/upstreamOperations.ts) | D5.3.1–.14已接最终Key/线路原始缓存、逐尝试发送scope、HTTP四阶段/独立WS三阶段等待及输出停顿/吞吐，按服务端入口来源分桶；Messages按速度/思考模式与预算，Gemini按原生action/预算模式/等级与思考输出开关分桶。失败、中断和未知保留覆盖分母。实际组、受信外部检测、其余scope与完整资格消费仍缺，D5.3继续开放；不以当前配置补历史 |
 | 缓存接口与探测对象 | [本仓billing DTO](../../backend/internal/handler/gateway_key_billing.go#L17)、[New API接入](../../backend/internal/service/new_api_upstream.go#L226)、[缓存测试请求](../../frontend/src/api/groupCacheTest.ts#L101) | 本仓billing接口返回倍率、不返回命中率；现New API接入读取价格/钱包/库存，不等于已接上游逐Key缓存日志。分组缓存测试实际持下游Key走本项目路由；不能把其结果当指定上游Key检测。D5.3/D5.4 |
 | 健康黏性与迁移 | [保护开关与适用范围](../../backend/internal/service/priority_observation.go#L141)、[关闭软重平衡](../../backend/internal/service/priority_scheduling_fairness.go#L109)、[冷输入观测](../../backend/internal/pkg/requesttiming/cache_migration.go#L5) | 健康保留、故障迁移/恢复不抢回已有本地证据；缺高缓存产品的自动策略接线。冷输入区间是非因果边界，缺可信前缀、候选缓存域/存活及净收益；软迁移继续关闭。D6.2/D5.4/D6.3 |
 | 可视化结论 | [质量API合同](../../frontend/src/api/admin/channelOperations.ts#L11)、[历史结论组件](../../frontend/src/components/admin/operations/QualityRoundAssessment.vue#L1)、[现有总览](../../frontend/src/components/admin/operations/UpstreamAnalytics.vue#L21) | 历史结论/覆盖率可读，模型身份明确未知；D4.3.2已补目录/精确归类与空档/409结构化结果；产品价格/来源/归属影响、单计划及观察型产品配方调用下界已本地补齐；仍缺实时分维度资格、基线/指纹、完整预算与共享容量解释。D7.3/D7.4；不重新制作第二个总览 |
@@ -3051,6 +3051,17 @@ D5.2、D6.1、D7.1/D7.2、D3.1及D2.1–D2.5/D4.1/D4.2的已验子范围继续�
 - 同一Key/线路/模型/协议/档位/effort/流式/入口来源下，三个维度独立参与逐尝试缓存、等待和输出性能分桶及稳定分页；失败/中断/未知仍保留原覆盖分母。管理员卡片同步显示枚举结论和历史未知提示，不把观测当模型验真、实际组或严格池资格。
 - 验收包含HTTP原字节保持与WS逐轮独立采集、版本/非法输入/历史边界、真实PG只读聚合、缓存/等待/输出同范围及中英手机/桌面展示；具体结果见STATE/DECISIONS。实际供应商分组、缓存域、质量及D5父验收仍开放，不增加原任务分母。
 
+#### D5.3.14 Responses客户端函数与文本观测分离
+
+D7.4-B2.15已有独立费用scope，但最终物理attempt尚未采集请求类别。此项只补同范围观测，不扩大质量/模型身份/缓存域或自动入池资格。复用原requesttiming发送读取器、WS逐帧采集、物理投影、只读SQL和原管理面板；原位共享现有文本/函数结构校验，不保留第二套分类器。
+
+- 新Responses/compact及WS元数据version=3包含`capability=text/client_function/unconfirmed`；只保存枚举，不保存工具名/schema/参数、正文或结果。服务端工具、媒体、未知结构明确未确认。价格准入继续使用同一结构校验和原严格费用门。
+- 旧v1/v2未采集类别，保持NULL并单独分桶，不借当前账号/新解析器回填。新v3字段缺失/非法/串协议/重复或未来版本不成为已知范围；历史输出选项仍保持原v2含义。
+- 类别参与原attempt缓存、等待、输出、失败/中断分母与稳定分页。来源模型读回仅匹配新version=3同Key/线路/模型/协议/档位/选项/类别的业务attempt；旧样本不补作函数/文本新范围，0与无样本继续分开。固定工具历史与下游本人Key统计不变。
+- 原管理员请求卡和来源关联显示直观类别及历史未知；英文/中文和窄宽交互、旧响应、非法字段及读失败恢复保持。验收含共享分类正负例、真实HTTP原字节/WS逐轮、PG零写/重试/缓存等待输出同桶/权限、来源准确关联、回归与静态、构建/浏览器。无schema/生产变更；旧读者不识别v3即未知，回退保留历史数据。
+
+本地子验收已完成：文本/函数/未知及历史独立分桶、同范围来源查询、原HTTP字节/WS逐轮、真实SQL只读/重试及中英四视口均已验；最终Go与同范围维护回归见M2.2及DECISIONS。没有供应商实际组/缓存域或生产资格的外推，原D5父项仍开放。
+
 #### 执行顺序与解除条件
 
 1. **可立即本地推进：** D2.6、D5.3，随后D3.2/D8.1，再D4.3→D6.2→D7.3/D7.4→D8.2；D5.4在输入合同稳定后补齐，严格高缓存产品的D6.2须等它通过。先写有真实消费者的合同与回归，原位实现，不新增空接口/平行服务。质量/缓存运行数据尚缺，不妨碍完成本地采集、版本失效、未知和拒绝边界。
@@ -3059,6 +3070,14 @@ D5.2、D6.1、D7.1/D7.2、D3.1及D2.1–D2.5/D4.1/D4.2的已验子范围继续�
 4. **最终交付：** 完成本地组合与所启用范围真实验收后，D9.2统一提交完整功能PR并沿自有production发行/安装；不拆多个功能PR，不向官方upstream推送。严格混版未验、历史符号链接权限和拒删资源保留原owner/解除条件，不以归档/skip改成done。
 
 真实采购价/现金对账继续排除；“模型真”“缓存真”只对实际观测范围给带年龄和证据的结论，不产生永久承诺。此次源码审计不调整原20done/8部分，也不把此前未验项统一写成外部阻塞。
+
+#### M2.2 同范围未限量静态诊断整理
+
+D5.3.14终稿四包完整原规则检查报出378项（errcheck304、staticcheck73、gofmt1），不能以先前差异检查替代。复用既有assertions.Type处理测试类型断言；按原语义检查返回值、事务关闭和取消；只做经核对的等价条件/格式整理，不关闭规则、不引入平行实现。监测批次初始化直接返回已创建的停止信号，移除立即从context取回的无检查断言，保留每批独立信号、父上下文隔离和原取消/预算规则。
+
+原生WS取消的扩大回归暴露关闭竞态：正常握手与硬中断共享Once会阻挡抢占，标坏租约也曾等待正常握手。沿原closeWith将退役信号、正常握手、硬关闭分别幂等化；只对MarkBroken先硬中断，普通驱逐/正常关闭仍沿原握手，不增配置/后台任务/接口或重试权限。确定性红测及故障租约/正常/硬关/并发矩阵保护此边界，实际监测取消和预算释放须一起通过。
+
+验收：诊断归零、变更文件全部测试及原D5专项/真实PG/双平台、四包vet与Linux构建；前端输入不变则复用已通过UI证据。原失败保留，已验证子项不增加28项分母，不代替供应商或生产验收；无数据库迁移/外部变更。
 
 ## 14. 待讨论与源码依据
 

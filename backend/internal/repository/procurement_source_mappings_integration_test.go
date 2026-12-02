@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,7 +21,7 @@ func TestProcurementSourceMappingsRequireExplicitCurrentRouteAndNeverAuthorizeDi
 	ctx := context.Background()
 	db, client := UpstreamChannelsTestDatabase(t)
 	defer func() { _ = db.Close(); _ = client.Close() }()
-	repo := NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
 
 	groupA, accountA := seedProcurementSourceMappingRoute(t, db, "source-map-a", "openai")
 	groupB, accountB := seedProcurementSourceMappingRoute(t, db, "source-map-b", "openai")
@@ -85,7 +86,7 @@ func TestProcurementSourceMappingsRequireExplicitCurrentRouteAndNeverAuthorizeDi
 
 func TestProcurementSourceMappingWritersLockSiteBeforeChildren(t *testing.T) {
 	db, _ := UpstreamChannelsTestDatabase(t)
-	repo := NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
 	group, account := seedProcurementSourceMappingRoute(t, db, "lock-order", "openai")
 	mapping, err := repo.CreateProcurementSourceMapping(t.Context(), domain.ProcurementSourceMappingCommand{
 		Version: 1, SiteCode: "lock-order", SiteName: "Lock order", Platform: "openai",
@@ -135,7 +136,7 @@ func TestProcurementSourceMappingCreateRejectsPlatformAndMembershipMismatch(t *t
 	ctx := context.Background()
 	db, client := UpstreamChannelsTestDatabase(t)
 	defer func() { _ = db.Close(); _ = client.Close() }()
-	repo := NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
 	groupID, accountID := seedProcurementSourceMappingRoute(t, db, "source-map-negative", "openai")
 	_, err := repo.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{
 		Version: 1, SiteCode: "supplier-negative", SiteName: "Supplier Negative", Platform: "anthropic",
@@ -155,7 +156,7 @@ func TestProcurementSourceMappingInventoryIsPagedAndSearchable(t *testing.T) {
 	ctx := context.Background()
 	db, client := UpstreamChannelsTestDatabase(t)
 	defer func() { _ = db.Close(); _ = client.Close() }()
-	repo := NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
 	for i := range 100 {
 		groupID, accountID := seedProcurementSourceMappingRoute(t, db, fmt.Sprintf("source-map-page-%d", i), "openai")
 		_, err := repo.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{
@@ -184,7 +185,7 @@ func TestProcurementSourceMappingInventoryIsPagedAndSearchable(t *testing.T) {
 
 func TestProcurementSourceMappingRouteAndMembershipDriftStaysUnverified(t *testing.T) {
 	db, _ := UpstreamChannelsTestDatabase(t)
-	repo := NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
 	group, account := seedProcurementSourceMappingRoute(t, db, "drift", "openai")
 	mapping, err := repo.CreateProcurementSourceMapping(t.Context(), domain.ProcurementSourceMappingCommand{
 		Version: 1, SiteCode: "drift", SiteName: "Drift", Platform: "openai", ExternalGroupID: "fixed-1", LocalGroupID: group, AccountID: account, Confirm: true,
@@ -210,7 +211,7 @@ func TestProcurementSourceMappingRouteAndMembershipDriftStaysUnverified(t *testi
 
 func TestProcurementSourceMappingFailedInsertRollsBackEntireDeclaration(t *testing.T) {
 	db, _ := UpstreamChannelsTestDatabase(t)
-	repo := NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
 	group, account := seedProcurementSourceMappingRoute(t, db, "rollback", "openai")
 	_, err := db.Exec(`CREATE FUNCTION source_mapping_fixture_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture insert failure'; END $$;
  CREATE TRIGGER source_mapping_fixture_fail BEFORE INSERT ON procurement_supplier_group_accounts FOR EACH ROW EXECUTE FUNCTION source_mapping_fixture_fail()`)
@@ -232,7 +233,7 @@ func TestProcurementSourceMappingFailedInsertRollsBackEntireDeclaration(t *testi
 
 func TestProcurementSourceMappingInventoryEvidenceAtScale(t *testing.T) {
 	db, _ := UpstreamChannelsTestDatabase(t)
-	repo := NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
 	at := time.Now().UTC().Add(-time.Minute)
 	fresh := at.Add(time.Hour)
 	for i := range 100 {

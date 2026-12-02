@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -30,7 +31,7 @@ func TestQualityOAuth401SharedBatchCountsBeforeErrorRedaction(t *testing.T) {
 		Questions: []service.QualityBatchQuestion{{Prompt: "Synthetic question", Expected: "42",
 			Question: &service.QualityRandomQuestion{ID: "oauth401-question", Family: "paths", Version: "fixture"}}}}
 	t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM quality_probe_batches WHERE id=$1`, batch.ID) })
-	repo := f.plans.(*scheduledTestPlanRepository)
+	repo := assertions.Type[*scheduledTestPlanRepository](t, f.plans)
 	_, err = repo.StartQualityBatch(ctx, batch, f.plan, f.until)
 	require.NoError(t, err)
 	cfg := *f.plan.PelicanConfig
@@ -51,7 +52,7 @@ func TestQualityOAuth401SharedBatchCountsBeforeErrorRedaction(t *testing.T) {
 	_, err = integrationDB.Exec(`UPDATE quality_probe_batches SET start_deadline=clock_timestamp()-interval '1 second' WHERE id=$1`, batch.ID)
 	require.NoError(t, err)
 	// A new primary can finish without provider response bodies or another call.
-	restarted := NewScheduledTestPlanRepository(integrationDB).(*scheduledTestPlanRepository)
+	restarted := assertions.Type[*scheduledTestPlanRepository](t, NewScheduledTestPlanRepository(integrationDB))
 	require.NoError(t, restarted.FinalizeQualityBatches(ctx))
 	var plans, accounts int
 	require.NoError(t, integrationDB.QueryRow(`SELECT count(*) FROM scheduled_test_plans WHERE id=$1`, f.plan.ID).Scan(&plans))
@@ -76,7 +77,7 @@ func oauth401Evidence() *service.QualityOAuth401Round {
 func oauth401Complete(t *testing.T, f *qualityBPSFixture, evidence *service.QualityOAuth401Round) bool {
 	t.Helper()
 	// Constructing a fresh repository for every round models a process restart.
-	r := NewScheduledTestPlanRepository(integrationDB).(service.QualityOAuth401Repository)
+	r := assertions.Type[service.QualityOAuth401Repository](t, NewScheduledTestPlanRepository(integrationDB))
 	deleted, err := r.CompleteQualityOAuth401Round(context.Background(), f.plan, f.until, evidence)
 	require.NoError(t, err)
 	return deleted
@@ -254,9 +255,10 @@ func TestQualityOAuth401UnavailableUsesOnlyCurrentCredentialTrust(t *testing.T) 
 				require.NoError(t, err)
 			}
 			oauth401Next(t, f)
-			if scenario == "unfinished-round" {
+			switch scenario {
+			case "unfinished-round":
 				oauth401Next(t, f)
-			} else if scenario == "inconclusive" {
+			case "inconclusive":
 				require.False(t, oauth401Complete(t, f, &service.QualityOAuth401Round{}))
 				oauth401Next(t, f)
 			}

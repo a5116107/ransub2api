@@ -1,17 +1,16 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D7.4-B2.15 done | base=e62f2f7ee; single worktree.
-Win179.317/14.279; Linux155.293/11.833; PG27.649; UI511+11.
-Default3=2.665s; vet/lint0; form+preview browser passed.
-28/20/8; local only, no CI/push/PR/deploy.
+D5.3.14/M2.2 done | Go69190057; single H worktree.
+Win/Linux/vet/build/lint pass; PG288 roots by profiles + repair; final47.158s.
+UI364/browser4/in-memory build unchanged; no CI/push/PR/deploy.
+Next B2 server-tool/media -> C2; original28/20/8; local delivery only.
 <!-- resume:end -->
-
 ## 目标与入口
 更新：2026-12-02。倍率内多供应商调度，保护质量与缓存，便于同步上游。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
-- 原28项20done/8partial；子项不累计，现金价延期。
+- 子项不增加原28项；现金价延期。
 
 ## 任务进度
 
@@ -34,17 +33,16 @@ Default3=2.665s; vet/lint0; form+preview browser passed.
 | M3 | done | WinSock持久故障识别与5轮真实备用链通过，超时/重置不误判 |
 | M4 | done | 三处原子持久化收敛、22项Win修复；双平台/静态通过 |
 | M5 | done | 生产依赖边界保留，兼容测试例外明确；lint及生产负向检查通过 |
-| M6 | done | ProxyService.TestConnection假成功已删；引用0，编译/vet通过 |
-| M7 | done | AccountService.TestCredentials假成功已删；引用0，编译/vet通过 |
+| M6/M7/M10/M13 | done | 四个无调用假成功/重复入口已删；引用0、回归/vet见DECISIONS |
+| M2.2 | done | 原规则378→0；WS关闭/线路修复，PG288根例分批/双平台已验 |
 | M8 | done | Key真实分页和用量/成本聚合；race/vet已验 |
 | M9 | done | 兑换码状态/类型/面值统计；回归/vet通过 |
-| M10 | done | RefreshAccountCredentials假成功已删；引用0/回归/vet通过 |
 | M11 | done | 用户周期用量聚合；校验/缺依赖拒绝及回归/vet通过 |
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
-| M13 | done | 重复GroupService.GetStats已删；引用0，race/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
-| D5 | in_progress | 来源同Key/线路/模型的缓存、等待与真实尝试关联已验；实际组、缓存域与估计待证据 |
+| D5 | in_progress | D5.3.14文本/函数观测及原统计已验；实际组、缓存域与估计待证据 |
+| D5.3.14 | done | 文本/函数独立观测；最终PG47.158s/双平台/原UI已验 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
@@ -83,7 +81,7 @@ Default3=2.665s; vet/lint0; form+preview browser passed.
 - C盘effb8271非主线；不增实现/台账。
 
 ## 下一项工作
-收费工具/媒体B2→C2；真实组/缓存域/混版/长流开放。
+B2收费工具/媒体同范围合同与校验→C2资格/成员；真实组/缓存域等待接入方证据。
 
 ## 外部等待与清理
 

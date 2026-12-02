@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -84,14 +85,15 @@ func TestOpenCodeGoUsageMonitoringBudgetSettlesBeforeSnapshot(t *testing.T) {
 				defer cancel(nil)
 				upstream := &openCodeGoUsageHTTPStub{status: status, body: []byte(openCodeGoUsageFixture)}
 				var transport HTTPUpstream = upstream
-				if phase == "settlement" {
+				switch phase {
+				case "settlement":
 					budget.releaseErr = errors.New("fixture settlement failure")
-				} else if phase == "lease_before_body" {
+				case "lease_before_body":
 					upstream.beforeResponse = func(req *http.Request) {
-						probe := req.Context().Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext)
+						probe := assertions.Type[monitoringProbeBudgetContext](t, req.Context().Value(monitoringProbeBudgetKey{}))
 						probe.local.record(ErrMonitoringProbeBudgetLeaseLost)
 					}
-				} else {
+				default:
 					transport = ollamaLifecycleLateBodyUpstream{body: []byte(openCodeGoUsageFixture), status: status, onRead: func() { cancel(context.Canceled) }}
 				}
 				svc := newOpenCodeGoUsageTestService(t, repo, monitoringBudgetHTTP{base: transport}, nil)

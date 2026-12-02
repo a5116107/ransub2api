@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -132,8 +133,12 @@ func TestUpstreamOperationsHTTPPostgresWithoutModelChannelBinding(t *testing.T) 
 }
 
 func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
-	for _, protocol := range []string{"responses", "messages", "gemini_native", "gemini_internal"} {
-		t.Run(protocol, func(t *testing.T) {
+	for _, variant := range []string{"responses", "responses_functions", "messages", "gemini_native", "gemini_internal"} {
+		protocol, functions := variant, variant == "responses_functions"
+		if functions {
+			protocol = "responses"
+		}
+		t.Run(variant, func(t *testing.T) {
 			db := repository.ChannelOperationsTestDatabase()
 			var account int64
 			require.NoError(t, db.QueryRow(`INSERT INTO accounts(name,platform,type,credentials) VALUES('attempt transport fixture','openai','apikey','{}') RETURNING id`).Scan(&account))
@@ -157,7 +162,7 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 							chunk = `{"response":` + chunk + `}`
 						}
 						_, _ = fmt.Fprint(w, "data: "+chunk+"\n\n")
-						w.(http.Flusher).Flush()
+						assertions.Type[http.Flusher](t, w).Flush()
 					}
 					write(`{"candidates":[{"content":{"parts":[{"text":"fixture first text"}]}}]}`)
 					time.Sleep(300 * time.Millisecond)
@@ -169,19 +174,19 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 				if protocol == "messages" {
 					_, _ = fmt.Fprint(w, "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":20,\"cache_read_input_tokens\":75,\"cache_creation_input_tokens\":5}}}\n\n")
 					_, _ = fmt.Fprint(w, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"fixture first text\"}}\n\n")
-					w.(http.Flusher).Flush()
+					assertions.Type[http.Flusher](t, w).Flush()
 					time.Sleep(300 * time.Millisecond)
 					_, _ = fmt.Fprint(w, "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"fixture second text\"}}\n\n")
-					w.(http.Flusher).Flush()
+					assertions.Type[http.Flusher](t, w).Flush()
 					time.Sleep(10 * time.Millisecond)
 					_, _ = fmt.Fprint(w, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":120,\"output_tokens_details\":{\"thinking_tokens\":20}}}\n\ndata: {\"type\":\"message_stop\"}\n\n")
 					return
 				}
 				_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture first text\"}\n\n")
-				w.(http.Flusher).Flush()
+				assertions.Type[http.Flusher](t, w).Flush()
 				time.Sleep(300 * time.Millisecond)
 				_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture second text\"}\n\n")
-				w.(http.Flusher).Flush()
+				assertions.Type[http.Flusher](t, w).Flush()
 				time.Sleep(10 * time.Millisecond)
 				_, _ = fmt.Fprint(w, `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"fixture complete text"}]}],"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":75},"output_tokens":120,"output_tokens_details":{"reasoning_tokens":20}}}}`+"\n\n")
 			}))
@@ -204,15 +209,18 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 				var observed time.Time
 				require.NoError(t, db.QueryRow(`SELECT clock_timestamp()-interval '1 second'`).Scan(&observed))
 				fresh := observed.Add(time.Hour)
-				declaration := map[string]any{"schema_version": 3, "source_version": "source-http-v1", "observed_at": observed, "expires_at": fresh,
-					"entries": []any{map[string]any{"model": "public-model", "protocol": "responses_http", "service_tier": "priority", "reasoning_effort": "high", "reasoning_summary": "auto", "include_encrypted_content": true, "text_verbosity": "high", "context": "all", "group_rate_applies": true}}}
+				entries := []any{}
+				for _, capability := range []string{"text", "client_function"} {
+					entries = append(entries, map[string]any{"model": "public-model", "protocol": "responses_http", "service_tier": "priority", "reasoning_effort": "high", "reasoning_summary": "auto", "include_encrypted_content": true, "text_verbosity": "high", "capability": capability, "context": "all", "group_rate_applies": true})
+				}
+				declaration := map[string]any{"schema_version": 4, "source_version": "source-http-v1", "observed_at": observed, "expires_at": fresh, "entries": entries}
 				probe := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: observed, ReceivedAt: &observed, FreshUntil: &fresh,
 					Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": "42", "resolved_rate_multiplier": 0.5, "peak_rate_enabled": false, "observed_at": observed.Format(time.RFC3339Nano), "rate_applicability": declaration}}
 				raw, err = json.Marshal(probe)
 				require.NoError(t, err)
 				_, err = db.Exec(`UPDATE accounts SET extra=jsonb_build_object('upstream_billing_probe',$2::jsonb) WHERE id=$1`, account, string(raw))
 				require.NoError(t, err)
-				m, err := repository.NewChannelRepository(db).(service.ProcurementSourceMappingRepository).CreateProcurementSourceMapping(t.Context(), domain.ProcurementSourceMappingCommand{
+				m, err := assertions.Type[service.ProcurementSourceMappingRepository](t, repository.NewChannelRepository(db)).CreateProcurementSourceMapping(t.Context(), domain.ProcurementSourceMappingCommand{
 					Version: 1, SiteCode: fmt.Sprintf("source-http-%d", account), SiteName: "Source HTTP", Platform: "openai", ExternalGroupID: "42", LocalGroupID: group, AccountID: account, Confirm: true})
 				require.NoError(t, err)
 				require.NotNil(t, m.Evidence)
@@ -223,6 +231,9 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 				})
 				sourceCommand = &service.ProcurementPreviewCommand{SourceMapping: &service.ProcurementSourceObservationSelection{ID: m.ID, Revision: m.Revision, GroupRevision: m.SourceGroupRevision, SiteRevision: m.SiteRevision},
 					Requests: []service.ProfitPreviewRequestScope{{AccountID: account, PublicModel: "public-model", Scope: service.AvailabilityRequestScope{Version: 4, Model: "public-model", Protocol: "responses_http", Stream: true, Capability: "text", ServiceTier: "priority", ReasoningEffort: "high", ReasoningSummary: "auto", IncludeEncryptedContent: true, TextVerbosity: "high"}}}}
+				if functions {
+					sourceCommand.Requests[0].Scope.Version, sourceCommand.Requests[0].Scope.Capability = 5, "client_function"
+				}
 			}
 			usage := repository.NewUsageLogRepository(nil, db)
 			recorder, ok := usage.(middleware.ConnectionTraceRecorder)
@@ -246,6 +257,9 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 							verbosity = "high"
 						}
 						payload = `{"model":"` + model + `","stream":true,"service_tier":"priority","reasoning":{"effort":"high","summary":"auto"},"include":["reasoning.encrypted_content"],"text":{"verbosity":"` + verbosity + `"},"input":"private-output-scope-prompt"}`
+					}
+					if functions {
+						payload = strings.TrimSuffix(payload, "}") + `,"tools":[{"type":"function","name":"private_function","parameters":{"type":"object"}}]}`
 					}
 					if protocol == "messages" {
 						payload = `{"model":"` + model + `","stream":true,"service_tier":"standard_only","speed":"fast","thinking":{"type":"enabled","budget_tokens":4096},"output_config":{"effort":"high"},"messages":[{"role":"user","content":"fixture"}]}`
@@ -342,6 +356,24 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 					require.NotContains(t, result.Body.String(), secret)
 				}
 				require.EqualValues(t, 2, calls.Load(), "source read must not send a third provider request")
+				// Both capabilities are explicitly declared; only the actual wire
+				// category may contribute to this source's cache/wait observation.
+				other := sourceCommand.Requests[0].Scope
+				sourceCommand.Requests[0].Scope.Version, sourceCommand.Requests[0].Scope.Capability = 5, "client_function"
+				if functions {
+					sourceCommand.Requests[0].Scope.Version, sourceCommand.Requests[0].Scope.Capability = 4, "text"
+				}
+				raw, err = json.Marshal(sourceCommand)
+				require.NoError(t, err)
+				otherResult := httptest.NewRecorder()
+				r.ServeHTTP(otherResult, httptest.NewRequest("POST", "/source-preview", strings.NewReader(string(raw))))
+				require.Equal(t, 200, otherResult.Code, otherResult.Body.String())
+				read.Data.Results = nil
+				require.NoError(t, json.Unmarshal(otherResult.Body.Bytes(), &read))
+				require.Equal(t, "no_samples", read.Data.Results[0].Traffic.Status, "do not borrow the neighboring capability's samples")
+				require.Empty(t, read.Data.Results[0].Traffic.Stats)
+				require.EqualValues(t, 2, calls.Load())
+				sourceCommand.Requests[0].Scope = other
 			}
 			result := httptest.NewRecorder()
 			now := time.Now().UTC()
@@ -365,6 +397,7 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 								ReasoningSummary string `json:"reasoning_summary"`
 								EncryptedContent string `json:"encrypted_content"`
 								TextVerbosity    string `json:"text_verbosity"`
+								Capability       string `json:"capability"`
 								Output           struct {
 									Gap  struct{ Samples int } `json:"max_gap"`
 									Tail struct{ Samples int } `json:"tail_wait"`
@@ -410,6 +443,11 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 					require.Len(t, body.Data.Attempts.Data.Rows, 1)
 					row := body.Data.Attempts.Data.Rows[0]
 					require.Equal(t, "auto", row.ReasoningSummary)
+					want := "text"
+					if functions {
+						want = "client_function"
+					}
+					require.Equal(t, want, row.Capability)
 					require.Equal(t, "requested", row.EncryptedContent)
 					verbosity := "low"
 					if model == "second-wire-model" {

@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -109,7 +110,7 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	}
 	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
 	require.Equal(t, beforeRead, afterRead, "reading declarations must not persist rewritten conclusions or renew evidence")
-	snapshot.Data["rate_applicability"].(map[string]any)["entries"].([]any)[0].(map[string]any)["group_rate_applies"] = true
+	assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])["entries"])[0])["group_rate_applies"] = true
 	snapshot.Data["resolved_rate_multiplier"] = 0.5
 	raw, err = json.Marshal(snapshot)
 	require.NoError(t, err)
@@ -130,7 +131,7 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
 	require.Equal(t, beforeRead, afterRead)
 	t.Run("supplier component references are exact current read only annotations", func(t *testing.T) {
-		entry := snapshot.Data["rate_applicability"].(map[string]any)["entries"].([]any)[0].(map[string]any)
+		entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])["entries"])[0])
 		for _, tc := range []struct{ state, raw string }{
 			{"matched", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4.000","output":"20","cache_read":"0","cache_write":"5"}}`},
 			{"different", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4.000000000001","output":"20","cache_read":"0","cache_write":"5"}}`},
@@ -396,6 +397,6 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	require.NoError(t, db.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_groups WHERE account_id=$1 AND group_id=$2)`, account, group).Scan(&member))
 	require.True(t, member)
 	// Scoped observers receive no private inventory even through the repository.
-	_, err = repo.(service.ProcurementSourceMappingRepository).ListProcurementSourceMappings(service.WithObserverScope(t.Context(), []int64{group}), "", "", 1, 20)
+	_, err = assertions.Type[service.ProcurementSourceMappingRepository](t, repo).ListProcurementSourceMappings(service.WithObserverScope(t.Context(), []int64{group}), "", "", 1, 20)
 	require.ErrorIs(t, err, service.ErrObserverScope)
 }

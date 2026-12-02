@@ -26,6 +26,7 @@ type UpstreamRequestObservation struct {
 	ReasoningSummary     string `json:"reasoning_summary,omitempty"`
 	EncryptedContent     string `json:"encrypted_content,omitempty"`
 	TextVerbosity        string `json:"text_verbosity,omitempty"`
+	Capability           string `json:"capability,omitempty"`
 	Speed                string `json:"speed,omitempty"`
 	ThinkingMode         string `json:"thinking_mode,omitempty"`
 	ThinkingBudgetTokens int64  `json:"thinking_budget_tokens,omitempty"`
@@ -133,13 +134,13 @@ func (b *upstreamRequestBody) Close() error {
 	return err
 }
 
-func requestScopeFields(raw gjson.Result) (map[string]gjson.Result, bool) {
+func requestScopeFields(raw gjson.Result, identicalDuplicates bool) (map[string]gjson.Result, bool) {
 	if !raw.IsObject() {
 		return nil, false
 	}
 	fields, valid := make(map[string]gjson.Result), true
 	raw.ForEach(func(k, v gjson.Result) bool {
-		if _, exists := fields[k.Str]; exists {
+		if previous, exists := fields[k.Str]; exists && (!identicalDuplicates || previous.Raw != v.Raw) {
 			valid = false
 			return false
 		}
@@ -169,7 +170,7 @@ func geminiScopeModel(model string) bool {
 		return false
 	}
 	for _, r := range model {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' && r != '.' {
 			return false
 		}
 	}
@@ -180,7 +181,7 @@ func parseGeminiUpstreamRequest(protocol, model string, envelope bool, payload [
 	if len(payload) > maxUpstreamRequestScopeBytes || !gjson.ValidBytes(payload) {
 		return nil
 	}
-	fields, valid := requestScopeFields(gjson.ParseBytes(payload))
+	fields, valid := requestScopeFields(gjson.ParseBytes(payload), false)
 	if !valid {
 		return nil
 	}
@@ -190,7 +191,7 @@ func parseGeminiUpstreamRequest(protocol, model string, envelope bool, payload [
 			return nil
 		}
 		model, source = strings.Clone(fields["model"].Str), "http_transport_body"
-		fields, valid = requestScopeFields(fields["request"])
+		fields, valid = requestScopeFields(fields["request"], false)
 		if !valid {
 			return nil
 		}
@@ -203,12 +204,12 @@ func parseGeminiUpstreamRequest(protocol, model string, envelope bool, payload [
 	out := &UpstreamRequestObservation{Version: 1, Status: "observed", Source: source, Protocol: protocol, Model: model,
 		ServiceTier: "unspecified", ReasoningEffort: "unspecified", ThinkingMode: "unspecified", IncludeThoughts: "unspecified", Stream: protocol == "gemini_stream_generate_content"}
 	if config := fields["generationConfig"]; config.Exists() {
-		values, ok := requestScopeFields(config)
+		values, ok := requestScopeFields(config, false)
 		if !ok {
 			return nil
 		}
 		if thinking := values["thinkingConfig"]; thinking.Exists() {
-			options, ok := requestScopeFields(thinking)
+			options, ok := requestScopeFields(thinking, false)
 			if !ok {
 				return nil
 			}
@@ -262,7 +263,7 @@ func ParseUpstreamRequestMetadata(protocol string, payload []byte, ws bool) *Ups
 	if len(payload) > maxUpstreamRequestScopeBytes || !gjson.ValidBytes(payload) {
 		return nil
 	}
-	fields, valid := requestScopeFields(gjson.ParseBytes(payload))
+	fields, valid := requestScopeFields(gjson.ParseBytes(payload), false)
 	model := fields["model"]
 	if !valid || model.Type != gjson.String || len(model.Str) == 0 || len(model.Str) > 200 {
 		return nil
@@ -299,7 +300,7 @@ func ParseUpstreamRequestMetadata(protocol string, payload []byte, ws bool) *Ups
 		}
 		out.ThinkingMode = "unspecified"
 		if thinking := fields["thinking"]; thinking.Exists() {
-			values, ok := requestScopeFields(thinking)
+			values, ok := requestScopeFields(thinking, false)
 			if !ok {
 				return nil
 			}
@@ -320,7 +321,7 @@ func ParseUpstreamRequestMetadata(protocol string, payload []byte, ws bool) *Ups
 		}
 		effort := gjson.Result{}
 		if config := fields["output_config"]; config.Exists() {
-			values, ok := requestScopeFields(config)
+			values, ok := requestScopeFields(config, false)
 			if !ok {
 				return nil
 			}
@@ -342,7 +343,7 @@ func ParseUpstreamRequestMetadata(protocol string, payload []byte, ws bool) *Ups
 			return nil
 		}
 		if reasoning := fields["reasoning"]; reasoning.Exists() {
-			values, ok := requestScopeFields(reasoning)
+			values, ok := requestScopeFields(reasoning, false)
 			if !ok {
 				return nil
 			}
@@ -357,9 +358,13 @@ func ParseUpstreamRequestMetadata(protocol string, payload []byte, ws bool) *Ups
 			}
 			effort = values["effort"]
 		}
-		// V1 did not observe these options. Do not recast historical omissions
-		// as a known default or let an old reader silently merge new scopes.
-		out.Version, out.EncryptedContent = 2, "not_requested"
+		// V1 omitted output options; V2 omitted input/tool categories. Keep
+		// historical omissions distinct instead of inferring text or defaults.
+		out.Version, out.EncryptedContent = 3, "not_requested"
+		out.Capability, valid = ResponsesRequestCapability(fields)
+		if !valid {
+			out.Capability = "unconfirmed"
+		}
 		if out.ReasoningSummary == "" {
 			out.ReasoningSummary = "unspecified"
 		}
@@ -376,7 +381,7 @@ func ParseUpstreamRequestMetadata(protocol string, payload []byte, ws bool) *Ups
 		}
 		out.TextVerbosity = "unspecified"
 		if text := fields["text"]; text.Exists() {
-			values, ok := requestScopeFields(text)
+			values, ok := requestScopeFields(text, false)
 			if !ok || len(values) > 1 || len(values) == 1 && !values["verbosity"].Exists() {
 				return nil
 			}
@@ -393,6 +398,200 @@ func ParseUpstreamRequestMetadata(protocol string, payload []byte, ws bool) *Ups
 		return nil
 	}
 	return out
+}
+
+// PlainTextContent validates content without treating tool or media data as text.
+func PlainTextContent(value gjson.Result, messages bool) bool {
+	if value.Type == gjson.String {
+		return true
+	}
+	if !value.IsArray() {
+		return false
+	}
+	valid := true
+	value.ForEach(func(_, item gjson.Result) bool {
+		fields, ok := requestScopeFields(item, true)
+		if !ok || fields["text"].Type != gjson.String {
+			valid = false
+			return false
+		}
+		if cache, exists := fields["cache_control"]; exists && messages {
+			options, ok := requestScopeFields(cache, true)
+			if !ok || len(options) != 1 || options["type"].Type != gjson.String || options["type"].String() != "ephemeral" {
+				valid = false
+				return false
+			}
+			delete(fields, "cache_control")
+		}
+		if len(fields) != 2 || messages && fields["type"].String() != "text" {
+			valid = false
+			return false
+		}
+		switch fields["type"].String() {
+		case "text", "input_text", "output_text":
+		default:
+			valid = false
+		}
+		return valid
+	})
+	return valid
+}
+
+// PlainTextInput validates native text-only input for existing protocol callers.
+func PlainTextInput(value gjson.Result, protocol string) bool {
+	_, valid := requestInput(value, protocol, false)
+	return valid
+}
+
+func requestInput(value gjson.Result, protocol string, functions bool) (bool, bool) {
+	if !value.Exists() {
+		return false, protocol != "messages_http"
+	}
+	if protocol == "responses_http" && value.Type == gjson.String {
+		return false, true
+	}
+	if !value.IsArray() {
+		return false, false
+	}
+	valid, hasFunction := true, false
+	value.ForEach(func(_, item gjson.Result) bool {
+		fields, ok := requestScopeFields(item, true)
+		if ok && functions && protocol == "responses_http" && (fields["type"].String() == "function_call" || fields["type"].String() == "function_call_output") {
+			for name := range fields {
+				if name != "type" && name != "call_id" && name != "id" && name != "status" &&
+					(fields["type"].String() != "function_call" || name != "name" && name != "arguments") &&
+					(fields["type"].String() != "function_call_output" || name != "output") {
+					valid = false
+				}
+			}
+			valid = valid && fields["call_id"].Type == gjson.String && fields["call_id"].String() != ""
+			if id := fields["id"]; id.Exists() && (id.Type != gjson.String || id.String() == "") {
+				valid = false
+			}
+			if status := fields["status"]; status.Exists() && (status.Type != gjson.String || status.String() != "completed") {
+				valid = false
+			}
+			if fields["type"].String() == "function_call" {
+				valid = valid && requestFunctionName(fields["name"]) && fields["arguments"].Type == gjson.String &&
+					gjson.Valid(fields["arguments"].String()) && gjson.Parse(fields["arguments"].String()).IsObject()
+			} else {
+				valid = valid && fields["output"].Type == gjson.String
+			}
+			hasFunction = true
+			return valid
+		}
+		if !ok || !PlainTextContent(fields["content"], protocol == "messages_http") {
+			valid = false
+			return false
+		}
+		for name := range fields {
+			if name != "role" && name != "content" && name != "type" {
+				valid = false
+				return false
+			}
+		}
+		if kind := fields["type"]; kind.Exists() && (protocol != "responses_http" || kind.Type != gjson.String || kind.String() != "message") {
+			valid = false
+			return false
+		}
+		switch fields["role"].String() {
+		case "system", "developer":
+			valid = protocol != "messages_http"
+		case "user", "assistant":
+		default:
+			valid = false
+		}
+		return valid
+	})
+	return hasFunction, valid
+}
+
+func requestFunctionName(value gjson.Result) bool {
+	if value.Type != gjson.String || len(value.String()) == 0 || len(value.String()) > 64 {
+		return false
+	}
+	for _, r := range value.String() {
+		if r != '_' && r != '-' && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// Classify only client-executed function definitions. Server-side tools have
+// different charge units and cannot inherit the token-only price envelope.
+func requestFunctionTools(value gjson.Result) (map[string]bool, bool) {
+	if !value.Exists() {
+		return nil, true
+	}
+	if !value.IsArray() || len(value.Array()) > 128 {
+		return nil, false
+	}
+	names := make(map[string]bool)
+	for _, item := range value.Array() {
+		fields, valid := requestScopeFields(item, true)
+		if !valid || fields["type"].String() != "function" || !requestFunctionName(fields["name"]) || names[fields["name"].String()] {
+			return nil, false
+		}
+		for name, field := range fields {
+			switch name {
+			case "type", "name":
+			case "description":
+				valid = valid && field.Type == gjson.String
+			case "parameters":
+				valid = valid && field.IsObject()
+			case "strict":
+				valid = valid && (field.Type == gjson.True || field.Type == gjson.False || field.Type == gjson.Null)
+			default:
+				valid = false
+			}
+		}
+		if !valid {
+			return nil, false
+		}
+		names[fields["name"].String()] = true
+	}
+	return names, true
+}
+
+// ResponsesRequestCapability classifies only visible input and tool structures.
+// It records no names, schemas, arguments or content and grants no authority.
+// A stored continuation hides its input scope and remains unconfirmed.
+func ResponsesRequestCapability(fields map[string]gjson.Result) (string, bool) {
+	if fields == nil {
+		return "", false
+	}
+	if previous := fields["previous_response_id"]; previous.Exists() && (previous.Type != gjson.String || previous.String() != "") {
+		return "", false
+	}
+	for _, name := range []string{"messages", "modalities", "audio", "attachments"} {
+		if fields[name].Exists() {
+			return "", false
+		}
+	}
+	names, valid := requestFunctionTools(fields["tools"])
+	if !valid {
+		return "", false
+	}
+	history, valid := requestInput(fields["input"], "responses_http", true)
+	if !valid {
+		return "", false
+	}
+	if parallel := fields["parallel_tool_calls"]; parallel.Exists() && parallel.Type != gjson.True && parallel.Type != gjson.False {
+		return "", false
+	}
+	if choice := fields["tool_choice"]; choice.Exists() {
+		named, object := requestScopeFields(choice, true)
+		stringChoice := choice.Type == gjson.String && (choice.String() == "none" || len(names) > 0 && (choice.String() == "auto" || choice.String() == "required"))
+		namedChoice := object && len(named) == 2 && named["type"].String() == "function" && requestFunctionName(named["name"]) && names[named["name"].String()]
+		if !stringChoice && !namedChoice {
+			return "", false
+		}
+	}
+	if len(names) > 0 || history {
+		return "client_function", true
+	}
+	return "text", true
 }
 
 func recordUpstreamRequest(ctx context.Context, observation *UpstreamRequestObservation) {

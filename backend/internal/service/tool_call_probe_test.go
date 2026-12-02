@@ -379,7 +379,7 @@ func TestToolCallProbeMonitoringBudgetAndQueue(t *testing.T) {
 			require.Equal(t, "deferred", result.PelicanConfig.ToolCallResult.Status)
 			require.Equal(t, "monitoring_budget_deferred", result.PelicanConfig.ToolCallResult.Reason)
 			require.NotNil(t, result.BudgetDeferral)
-			stopCtx := withMonitoringProbeDispatchStop(t.Context())
+			stopCtx, _ := withMonitoringProbeDispatchStop(t.Context())
 			stopMonitoringProbeDispatch(stopCtx, monitoringProbeResultDeferral(result))
 			require.True(t, monitoringProbeDispatchStopped(stopCtx))
 			raw, err := json.Marshal(result)

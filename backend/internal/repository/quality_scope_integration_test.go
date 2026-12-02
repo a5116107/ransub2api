@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,7 +24,7 @@ func TestProcurementQualityAdmissionReadsCurrentSQL(t *testing.T) {
 	accounts := NewAccountRepository(integrationEntClient, integrationDB, nil)
 	selected, err := accounts.GetByID(t.Context(), plan.AccountID)
 	require.NoError(t, err)
-	reader := NewGroupRepository(integrationEntClient, integrationDB).(service.QualityScopeEvidenceReader)
+	reader := assertions.Type[service.QualityScopeEvidenceReader](t, NewGroupRepository(integrationEntClient, integrationDB))
 	scope := *sample.PelicanConfig.QualityMeasurement.Scope
 	policy := &service.ProcurementPolicy{Version: 4, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "current_answer"}
 	assertState := func(want string) {
@@ -70,7 +71,7 @@ func TestProcurementQualityAdmissionKeepsManagedConnectionIdentity(t *testing.T)
 	saveProcurementQualityRound(t, plan, sample)
 	selected, err := NewAccountRepository(integrationEntClient, integrationDB, nil).GetByID(t.Context(), plan.AccountID)
 	require.NoError(t, err)
-	reader := NewGroupRepository(integrationEntClient, integrationDB).(service.QualityScopeEvidenceReader)
+	reader := assertions.Type[service.QualityScopeEvidenceReader](t, NewGroupRepository(integrationEntClient, integrationDB))
 	scope := *sample.PelicanConfig.QualityMeasurement.Scope
 	_, err = reader.ReadQualityScopeEvidence(t.Context(), selected, scope)
 	require.Error(t, err, "unprepared parent has no confirmed connection")
@@ -145,7 +146,7 @@ func saveProcurementQualityRound(t *testing.T, plan *service.ScheduledTestPlan, 
 func TestProcurementQualityEvidenceCurrentRound(t *testing.T) {
 	plan, sample := procurementQualityFixture(t)
 	saveProcurementQualityRound(t, plan, sample)
-	repo := NewChannelRepository(integrationDB).(service.ProcurementCatalogRepository)
+	repo := assertions.Type[service.ProcurementCatalogRepository](t, NewChannelRepository(integrationDB))
 	preview, err := repo.PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{{AccountID: plan.AccountID, PublicModel: plan.ModelID, Scope: *sample.PelicanConfig.QualityMeasurement.Scope}}})
 	require.NoError(t, err)
 	require.Equal(t, "pass", preview.Results[0].Quality.Status)
@@ -235,7 +236,7 @@ func TestProcurementQualityEvidenceStateMatrix(t *testing.T) {
 				exec(`UPDATE scheduled_test_plans SET updated_at=updated_at+interval '1 second' WHERE id=$1`, plan.ID)
 				reason = "rule_changed"
 			case "running":
-				plan, _ = claimQualityFaultSample(t, plan, sample)
+				_, _ = claimQualityFaultSample(t, plan, sample)
 				reason = "evidence_not_observed"
 			case "legacy-marker":
 				exec(`UPDATE scheduled_test_plans SET pelican_config=pelican_config-'_quality_latest_round' WHERE id=$1`, plan.ID)
@@ -252,7 +253,7 @@ func TestProcurementQualityEvidenceStateMatrix(t *testing.T) {
 			case "deleted-account":
 				exec(`UPDATE accounts SET deleted_at=clock_timestamp() WHERE id=$1`, plan.AccountID)
 			}
-			preview, err := NewChannelRepository(integrationDB).(service.ProcurementCatalogRepository).PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{request}})
+			preview, err := assertions.Type[service.ProcurementCatalogRepository](t, NewChannelRepository(integrationDB)).PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{request}})
 			require.NoError(t, err)
 			q := preview.Results[0].Quality
 			require.Equal(t, want, q.Status)
@@ -292,7 +293,7 @@ func TestProcurementQualityEvidenceSnapshotAndRecovery(t *testing.T) {
 				err  error
 			}
 			finished := make(chan outcome, 1)
-			repo := NewChannelRepository(db).(service.ProcurementCatalogRepository)
+			repo := assertions.Type[service.ProcurementCatalogRepository](t, NewChannelRepository(db))
 			go func() { view, e := repo.PreviewProcurementClassification(ctx, command); finished <- outcome{view, e} }()
 			require.Eventually(t, func() bool {
 				var waiting bool
@@ -373,13 +374,14 @@ func TestProcurementQualityEvidenceMultipleRulesAndLateResults(t *testing.T) {
 				raw, err := json.Marshal([]any{1, sample.PelicanConfig.Quality, sample.PelicanConfig.ModelIDs, sample.PelicanConfig.ParallelCount})
 				require.NoError(t, err)
 				sample.PelicanConfig.QualityMeasurement.PolicyHash = fmt.Sprintf("%x", sha256.Sum256(raw))
-				if scenario == "second-fails" || scenario == "late-old-pass" {
+				switch scenario {
+				case "second-fails", "late-old-pass":
 					zero := 0.0
 					sample.PelicanConfig.QualityMeasurement.Dimensions["answer_correctness"] = service.QualityDimensionMeasurement{Status: "fail", Reason: "graded_incorrect", Score: &zero, SampleCount: 1}
 					sample.QualityJudgment = &service.QualityJudgment{Verdict: "incorrect"}
 					sample.Status, sample.ErrorMessage = "failed", "answer_mismatch"
 					want = "fail"
-				} else if scenario == "both-pass" || scenario == "other-scope" {
+				case "both-pass", "other-scope":
 					want = "pass"
 					if scenario == "other-scope" {
 						scope := *sample.PelicanConfig.QualityMeasurement.Scope
@@ -403,7 +405,7 @@ func TestProcurementQualityEvidenceMultipleRulesAndLateResults(t *testing.T) {
 			for i := range requests {
 				requests[i] = request
 			}
-			preview, err := NewChannelRepository(integrationDB).(service.ProcurementCatalogRepository).PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: requests})
+			preview, err := assertions.Type[service.ProcurementCatalogRepository](t, NewChannelRepository(integrationDB)).PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: requests})
 			require.NoError(t, err)
 			require.Len(t, preview.Results, 100)
 			for _, result := range preview.Results {
@@ -432,7 +434,7 @@ func TestProcurementQualityEvidenceBoundedRead(t *testing.T) {
  SELECT $1,'success',clock_timestamp(),clock_timestamp(),$2,'{}'::jsonb FROM generate_series(1,$3)`, plan.ID, round, count)
 				require.NoError(t, err)
 			}
-			preview, err := NewChannelRepository(integrationDB).(service.ProcurementCatalogRepository).PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{{AccountID: plan.AccountID, PublicModel: plan.ModelID, Scope: *sample.PelicanConfig.QualityMeasurement.Scope}}})
+			preview, err := assertions.Type[service.ProcurementCatalogRepository](t, NewChannelRepository(integrationDB)).PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{{AccountID: plan.AccountID, PublicModel: plan.ModelID, Scope: *sample.PelicanConfig.QualityMeasurement.Scope}}})
 			require.NoError(t, err)
 			q := preview.Results[0].Quality
 			if scenario == "null-quality-rule" {
@@ -463,7 +465,7 @@ func TestProcurementQualityEvidenceRejectsPartiallyMatchingModel(t *testing.T) {
 	measurement.Scope, probe.Scope = &scope, &scope
 	sample.PelicanConfig.QualityMeasurement, sample.PelicanConfig.AvailabilityResult = &measurement, &probe
 	saveProcurementQualityRound(t, plan, sample)
-	preview, err := NewChannelRepository(integrationDB).(service.ProcurementCatalogRepository).PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{request}})
+	preview, err := assertions.Type[service.ProcurementCatalogRepository](t, NewChannelRepository(integrationDB)).PreviewProcurementClassification(t.Context(), &service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{request}})
 	require.NoError(t, err)
 	require.Equal(t, "unknown", preview.Results[0].Quality.Status)
 	require.Equal(t, 2, preview.Results[0].Quality.Samples)
@@ -489,7 +491,7 @@ func TestProcurementAvailabilityPreviewSQLSameSnapshot(t *testing.T) {
 		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, product.ID)
 	})
 	command.ProductGroupID = &product.ID
-	repo := NewChannelRepository(integrationDB).(service.ProcurementCatalogRepository)
+	repo := assertions.Type[service.ProcurementCatalogRepository](t, NewChannelRepository(integrationDB))
 	publish := func(status string) {
 		t.Helper()
 		plan, err = plans.GetByID(t.Context(), plan.ID)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -300,7 +301,7 @@ func TestQualityMeasurementRoundCurrentness(t *testing.T) {
 			case "quota-skip":
 				newer := until.Add(time.Second)
 				claim(now.Add(-10*time.Second), newer)
-				require.NoError(t, plans.(service.QualityQuotaSkipRepository).FinishQuotaSkippedPelican(ctx, plan, newer, now.Add(-time.Second)))
+				require.NoError(t, assertions.Type[service.QualityQuotaSkipRepository](t, plans).FinishQuotaSkippedPelican(ctx, plan, newer, now.Add(-time.Second)))
 				want, reason = "superseded", "different_claim"
 			case "lost-claim":
 				plan.NextRunAt = &now

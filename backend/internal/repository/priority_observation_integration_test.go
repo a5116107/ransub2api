@@ -33,10 +33,10 @@ func TestPriorityObservationPersistedRouteIsolation(t *testing.T) {
 					ttft = 25000
 				}
 				f.usage.AccountID, f.usage.FirstTokenMs, f.usage.ActualCost = id, &ttft, 1
- f.usage.OutputTokens = 20
- duration := 30000
- f.usage.DurationMs = &duration
- f.trace.StartedAt = time.Now().Add(-time.Minute)
+				f.usage.OutputTokens = 20
+				duration := 30000
+				f.usage.DurationMs = &duration
+				f.trace.StartedAt = time.Now().Add(-time.Minute)
 				f.trace.Version, f.trace.Status, f.trace.Outcome, f.trace.Terminal, f.trace.BodyComplete = 1, 200, "success", "completed", true
 				f.trace.Attempts = []requesttiming.Attempt{{Kind: "http", AccountID: id, RouteFingerprint: route, Status: 200, Terminal: "completed", Events: map[string]float64{"first_semantic": float64(ttft)}}}
 				switch mode {
@@ -124,12 +124,12 @@ func TestPriorityObservationPersistedEndpointIsolation(t *testing.T) {
 			ttft   *int
 			effort *string
 		}{{&ttft, &high}, {nil, &high}, {&mediumTTFT, &medium}} {
-			usage := &service.UsageLog{UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, RequestID: fmt.Sprintf("endpoint-%d-%d", i, n), Model: "public-model", InboundEndpoint: inbound, ReasoningEffort: sample.effort, Stream: true, FirstTokenMs: sample.ttft, InputTokens: 10, ActualCost: 1, CreatedAt: time.Now().Add(-time.Minute)}
+			usage := &service.UsageLog{UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, RequestID: fmt.Sprintf("endpoint-%d-%d", i, n), Model: "public-model", InboundEndpoint: inbound, ReasoningEffort: sample.effort, Stream: true, FirstTokenMs: sample.ttft, InputTokens: 10, OutputTokens: 20, DurationMs: func() *int { value := 100000; return &value }(), ActualCost: 1, CreatedAt: time.Now().Add(-time.Minute)}
 			_, err := repo.Create(ctx, usage)
 			require.NoError(t, err)
 			if sample.ttft != nil {
 				detail, err := json.Marshal(map[string]any{
-					"version": 1, "status": 200, "outcome": "success", "terminal": "completed", "truncated": false, "body_complete": true, "canceled": false, "client_disconnect": false, "downstream_error": false,
+					"version": 1, "started_at": time.Now().Add(-time.Minute).UTC(), "status": 200, "outcome": "success", "terminal": "completed", "truncated": false, "body_complete": true, "canceled": false, "client_disconnect": false, "downstream_error": false,
 					"attempts": []any{map[string]any{"kind": "http", "account_id": account.ID, "status": 200, "terminal": "completed", "start_ms": 100, "events": map[string]int{"first_semantic": 100 + *sample.ttft}}},
 				})
 				require.NoError(t, err)
@@ -149,24 +149,26 @@ func TestPriorityObservationPersistedEndpointIsolation(t *testing.T) {
 				for _, effort := range []string{"all", "xhigh", "medium"} {
 					t.Run(measurement+"/"+effort, func(t *testing.T) {
 						query.InboundEndpoint, query.LatencyMeasurement, query.ObservationEffort = endpoint, measurement, nil
-						samples, unknown, profit := 2, 1, 3
-						want := 81000.0 + 100.0*float64(i+1)
+						samples, profit := 2, 21
+						want := (90000.0 + 1000.0*float64(i+1)) / 2
 						if effort != "all" {
 							query.ObservationEffort = &effort
-							samples, profit, want = 1, 2, 1000.0*float64(i+1)
+							samples, profit, want = 1, 14, 1000.0*float64(i+1)
 							if effort == "medium" {
-								unknown, profit, want = 0, 1, 90000
+								profit, want = 7, 90000
 							}
 						}
 						signals, err := repo.ReadPrioritySchedulingSignals(ctx, query)
 						require.NoError(t, err)
 						signal := signals[account.ID]
-						require.Equal(t, samples, signal.Samples, "missing and other ingress records must not become current-endpoint samples")
-						require.Equal(t, unknown, signal.LatencyUnknownSamples)
+						require.NotNil(t, signal.Performance)
+						require.Equal(t, samples, signal.Performance.TTFTSamples, "missing and other ingress records must not become current-endpoint samples")
+						require.Zero(t, signal.Samples, "retired percentile fields must not become a second scoring source")
 						require.Equal(t, profit, signal.ProfitSamples)
-						require.InDelta(t, want, signal.P90TTFTMs, .01)
-						require.Equal(t, i+1, signal.ErrorSamples, "raw request_path is not a substitute for the recorded canonical ingress")
-						require.InDelta(t, float64(i+1)/float64(i+1+samples), signal.UpstreamErrorRate, .00001)
+						require.NotNil(t, signal.Performance.AvgTTFTMs)
+						require.InDelta(t, want, *signal.Performance.AvgTTFTMs, .01)
+						require.Zero(t, signal.ErrorSamples, "account-wide errors without immutable route proof are not request-scoped performance evidence")
+						require.Zero(t, signal.UpstreamErrorRate)
 						seriesQuery := service.PriorityLatencySeriesQuery{AccountIDs: query.AccountIDs, Model: query.Model, Since: query.UsageSince, LatencyMeasurement: measurement, InboundEndpoint: endpoint, ObservationEffort: query.ObservationEffort}
 						buckets, err := repo.ReadPriorityLatencySeries(ctx, seriesQuery)
 						require.NoError(t, err)
@@ -185,15 +187,16 @@ func TestPriorityObservationPersistedEndpointIsolation(t *testing.T) {
 	query.InboundEndpoint, query.LatencyMeasurement, query.ObservationEffort = "", "legacy_forward", nil
 	signals, err := repo.ReadPrioritySchedulingSignals(ctx, query)
 	require.NoError(t, err)
-	require.Equal(t, 14, signals[account.ID].Samples, "explicit unscoped repository reads retain their legacy aggregate")
-	require.Equal(t, 7, signals[account.ID].LatencyUnknownSamples)
-	require.Equal(t, 28, signals[account.ID].ErrorSamples)
+	require.Equal(t, 14, signals[account.ID].Performance.TTFTSamples, "explicit unscoped repository reads retain the shared instrumented population")
+	require.InDelta(t, 47000, *signals[account.ID].Performance.AvgTTFTMs, .01)
+	require.Zero(t, signals[account.ID].Samples)
+	require.Zero(t, signals[account.ID].ErrorSamples)
 	query.InboundEndpoint = "/not-observed"
 	signals, err = repo.ReadPrioritySchedulingSignals(ctx, query)
 	require.NoError(t, err)
-	require.Zero(t, signals[account.ID].Samples)
-	require.Zero(t, signals[account.ID].ErrorSamples)
-	require.Zero(t, signals[account.ID].ProfitSamples)
+	require.Zero(t, signals[account.ID].Performance.TTFTSamples)
+	require.Nil(t, signals[account.ID].Performance.AvgTTFTMs)
+	require.Equal(t, 21, signals[account.ID].ProfitSamples, "financial history retains model and group scope, not endpoint scope")
 }
 
 func TestPriorityObservationPersistedPublicAliasAndGroup(t *testing.T) {

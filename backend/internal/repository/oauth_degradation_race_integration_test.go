@@ -15,6 +15,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,7 +36,7 @@ func degradationReplica(t *testing.T) (*accountRepository, *settingRepository, i
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	var pid int
 	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT pg_backend_pid()").Scan(&pid))
-	return newAccountRepositoryWithSQL(client, db, NewSchedulerCache(testRedis(t))), NewSettingRepository(client).(*settingRepository), pid
+	return newAccountRepositoryWithSQL(client, db, NewSchedulerCache(testRedis(t))), assertions.Type[*settingRepository](t, NewSettingRepository(client)), pid
 }
 
 func degradationEntered(t *testing.T, pid int, query string, blocker int) {

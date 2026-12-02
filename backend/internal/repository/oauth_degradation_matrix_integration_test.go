@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -154,7 +155,7 @@ func TestOAuthDegradationPostgresMatrix(t *testing.T) {
 func TestOAuthDegradationSettingsCASAndDisableFence(t *testing.T) {
 	repo, c := degradationPolicyFixture(t)
 	ctx := t.Context()
-	settings := NewSettingRepository(integrationEntClient).(*settingRepository)
+	settings := assertions.Type[*settingRepository](t, NewSettingRepository(integrationEntClient))
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 	for i := range 2 {

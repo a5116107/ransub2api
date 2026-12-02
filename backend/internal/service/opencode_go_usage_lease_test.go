@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,7 +69,7 @@ func openCodeLeaderLeaseFixture(t *testing.T, count int) (*OpenCodeGoUsageServic
 
 func TestOpenCodeGoUsageLeaderCoordinationErrorStopsBeforeScan(t *testing.T) {
 	svc, repo := openCodeLeaderLeaseFixture(t, 1)
-	upstream := svc.httpUpstream.(*openCodeGoUsageHTTPStub)
+	upstream := assertions.Type[*openCodeGoUsageHTTPStub](t, svc.httpUpstream)
 	svc.lockCache = &fakeLeaderLockCache{acquireErr: errors.New("fixture coordinator unavailable")}
 	err := svc.RunDue(t.Context())
 	require.Error(t, err, "a configured Redis failure must not degrade to uncoordinated execution")

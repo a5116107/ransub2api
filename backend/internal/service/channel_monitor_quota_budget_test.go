@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	httppool "github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -511,7 +512,7 @@ func TestChannelMonitorQuotaBudgetIndependentClientKeepsOrdinaryPolicy(t *testin
 	req.Header.Set("Authorization", "Bearer redirect-quota-fixture")
 	probeClient := MonitoringProbeHTTPClient(ctx, client)
 	require.NotSame(t, client, probeClient)
-	require.Same(t, client.Transport, probeClient.Transport.(monitoringProbeTransport).base)
+	require.Same(t, client.Transport, assertions.Type[monitoringProbeTransport](t, probeClient.Transport).base)
 	require.Nil(t, client.CheckRedirect)
 	resp, err := probeClient.Do(req)
 	require.NoError(t, err)

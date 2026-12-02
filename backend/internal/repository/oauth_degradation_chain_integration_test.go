@@ -128,7 +128,7 @@ type degradationNamespace struct{ prefix string }
 
 func (h degradationNamespace) DialHook(next redis.DialHook) redis.DialHook { return next }
 func (h degradationNamespace) prefixCmd(cmd redis.Cmder) {
-	prefixHook{prefix: h.prefix}.prefixCmd(cmd)
+	prefixHook(h).prefixCmd(cmd)
 	args := cmd.Args()
 	addPrefix := func(index int) {
 		if index < len(args) {

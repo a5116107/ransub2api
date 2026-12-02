@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -56,7 +57,7 @@ func issue715PathRequest(t *testing.T, handler *OpenAIGatewayHandler, path, body
 	c.Request.URL.Path = path
 	c.Request.Header.Set("session_id", "fixture-715-thread")
 	key, _ := c.Get(string(middleware.ContextKeyAPIKey))
-	key.(*service.APIKey).ID = 99
+	assertions.Type[*service.APIKey](t, key).ID = 99
 	handler.Responses(c)
 	return rec.Code, rec.Body.String()
 }

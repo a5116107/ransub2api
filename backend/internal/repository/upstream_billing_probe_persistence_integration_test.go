@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,14 +30,14 @@ func TestManualApplicabilityLockedSaveRevokeAndBindingInvalidation(t *testing.T)
 	require.NoError(t, repo.UpdateWithAccountBillingSettings(t.Context(), loaded, nil, nil, nil))
 	got, err := repo.GetByID(t.Context(), account.ID)
 	require.NoError(t, err)
-	stored := got.Extra[service.UpstreamBillingManualApplicabilityExtraKey].(map[string]any)
+	stored := assertions.Type[map[string]any](t, got.Extra[service.UpstreamBillingManualApplicabilityExtraKey])
 	require.Equal(t, "revision-1", stored["revision"])
 	require.Equal(t, "fixture-binding", stored["binding"])
 	got.Credentials["api_key"] = "fixture-2"
 	require.NoError(t, repo.UpdateWithAccountBillingSettings(t.Context(), got, nil, nil, nil))
 	rotated, err := repo.GetByID(t.Context(), account.ID)
 	require.NoError(t, err)
-	require.Equal(t, true, rotated.Extra[service.UpstreamBillingManualApplicabilityExtraKey].(map[string]any)["invalidated"])
+	require.Equal(t, true, assertions.Type[map[string]any](t, rotated.Extra[service.UpstreamBillingManualApplicabilityExtraKey])["invalidated"])
 	rotated.Credentials["api_key"] = "fixture-1"
 	require.NoError(t, repo.UpdateWithAccountBillingSettings(t.Context(), rotated, nil, nil, nil))
 	reverted, err := repo.GetByID(t.Context(), account.ID)
@@ -59,7 +60,7 @@ func TestManualApplicabilityLockedSaveRevokeAndBindingInvalidation(t *testing.T)
 			require.NoError(t, err)
 			got, err := repo.GetByID(t.Context(), account.ID)
 			require.NoError(t, err)
-			require.Equal(t, true, got.Extra[service.UpstreamBillingManualApplicabilityExtraKey].(map[string]any)["invalidated"], "all original account mutation paths retain a failed-closed marker")
+			require.Equal(t, true, assertions.Type[map[string]any](t, got.Extra[service.UpstreamBillingManualApplicabilityExtraKey])["invalidated"], "all original account mutation paths retain a failed-closed marker")
 		})
 	}
 }
@@ -99,8 +100,8 @@ func TestManualApplicabilityAdminSQLLifecycle(t *testing.T) {
 			loaded, err := repo.GetByID(t.Context(), account.ID)
 			require.NoError(t, err)
 			require.Equal(t, revision, service.UpstreamBillingManualApplicabilityView(loaded, time.Now())["revision"])
-			stored := loaded.Extra[service.UpstreamBillingManualApplicabilityExtraKey].(map[string]any)
-			storedEntry := stored["entries"].([]any)[0].(map[string]any)
+			stored := assertions.Type[map[string]any](t, loaded.Extra[service.UpstreamBillingManualApplicabilityExtraKey])
+			storedEntry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, stored["entries"])[0])
 			if output != "plain" {
 				version := float64(2)
 				if output == "verbosity" || output == "functions" {
@@ -110,7 +111,7 @@ func TestManualApplicabilityAdminSQLLifecycle(t *testing.T) {
 				if output == "functions" {
 					version = 4
 					require.Equal(t, "client_function", storedEntry["capability"])
-					require.Equal(t, float64(2), storedEntry["price_reference"].(map[string]any)["version"])
+					require.Equal(t, float64(2), assertions.Type[map[string]any](t, storedEntry["price_reference"])["version"])
 				}
 				require.Equal(t, version, stored["schema_version"])
 				require.Equal(t, "auto", storedEntry["reasoning_summary"])
@@ -158,7 +159,7 @@ func TestManualApplicabilityAdminSQLMutationRecovery(t *testing.T) {
 			require.NoError(t, err)
 			view := service.UpstreamBillingManualApplicabilityView(updated, time.Now())
 			require.Equal(t, "active", view["status"], "start with a real server-generated binding, not a fabricated digest")
-			revision := view["revision"].(string)
+			revision := assertions.Type[string](t, view["revision"])
 			expiresAt := view["expires_at"]
 			_, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{Name: "ordinary edit"})
 			require.NoError(t, err)
@@ -279,9 +280,9 @@ func TestProbeApplicabilityCASAndCredentialInvalidation(t *testing.T) {
 	require.NoError(t, err)
 	items := service.BuildUpstreamBillingRateSnapshotItems([]service.Account{*got})
 	require.Len(t, items, 1)
-	declaration := items[0].Snapshot.Data["rate_applicability"].(map[string]any)
+	declaration := assertions.Type[map[string]any](t, items[0].Snapshot.Data["rate_applicability"])
 	require.Equal(t, "v2", declaration["source_version"])
-	entry := declaration["entries"].([]any)[0].(map[string]any)
+	entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, declaration["entries"])[0])
 	require.Equal(t, false, entry["group_rate_applies"], "explicit exception survives JSONB round trip")
 	require.Equal(t, "excluded", entry["conclusion"])
 	got.Credentials["api_key"] = "fixture-v2"

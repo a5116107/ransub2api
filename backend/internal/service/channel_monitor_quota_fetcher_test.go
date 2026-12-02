@@ -241,7 +241,8 @@ func TestQuotaFetcher_LoadsAccountOnceAndPassesItThrough(t *testing.T) {
 		accounts.accounts[21] = acc
 		usage.usage = &UsageInfo{}
 
-		fetcher.Fetch(context.Background(), 21)
+		_, err := fetcher.Fetch(context.Background(), 21)
+		require.NoError(t, err)
 
 		require.Equal(t, 1, accounts.calls)
 		require.Same(t, acc, usage.getLastAccount())
@@ -254,7 +255,8 @@ func TestQuotaFetcher_LoadsAccountOnceAndPassesItThrough(t *testing.T) {
 		accounts.accounts[22] = acc
 		cnQuota.result = &CNProviderQuotaProbeResult{Success: true}
 
-		fetcher.Fetch(context.Background(), 22)
+		_, err := fetcher.Fetch(context.Background(), 22)
+		require.NoError(t, err)
 
 		require.Equal(t, 1, accounts.calls)
 		require.Same(t, acc, cnQuota.lastAccount)
@@ -267,7 +269,8 @@ func TestQuotaFetcher_LoadsAccountOnceAndPassesItThrough(t *testing.T) {
 		accounts.accounts[23] = acc
 		cnBalance.result = &CNProviderBalanceResult{Success: true, Available: true, Balance: 1, Currency: "CNY"}
 
-		fetcher.Fetch(context.Background(), 23)
+		_, err := fetcher.Fetch(context.Background(), 23)
+		require.NoError(t, err)
 
 		require.Equal(t, 1, accounts.calls)
 		require.Same(t, acc, cnBalance.lastAccount)

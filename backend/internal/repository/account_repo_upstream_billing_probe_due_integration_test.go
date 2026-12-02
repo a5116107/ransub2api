@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -630,7 +631,7 @@ func TestUpstreamBillingProbeReviewPriorityHTTPPostgresBudgetRecovery(t *testing
 	}))
 	t.Cleanup(server.Close)
 	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
-	upstream := NewHTTPUpstream(cfg).(*httpUpstreamService)
+	upstream := assertions.Type[*httpUpstreamService](t, NewHTTPUpstream(cfg))
 	t.Cleanup(func() {
 		upstream.mu.Lock()
 		defer upstream.mu.Unlock()

@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -103,7 +104,7 @@ func TestMonitoringProbeQueueInventory(t *testing.T) {
 	due := slices.Clone(targets)
 	orderProbeQueue(t, &q, targets, due)
 	require.Equal(t, []monitoringProbeQueueKey{a, b, c}, due)
-	store := q.store.(*groupMonitoringTurnsFake)
+	store := assertions.Type[*groupMonitoringTurnsFake](t, q.store)
 	store.setAge(a, 12, 0)
 	store.setAge(b, 1, 12)
 	newTarget := monitoringProbeQueueKey{groupID: 1, scope: "new"}
@@ -322,9 +323,8 @@ func TestMonitoringProbeQueueGlobalPauseBeforeSaveDrain(t *testing.T) {
 func TestMonitoringProbeDispatchSignalScopesAndIsolation(t *testing.T) {
 	for _, scope := range []string{"global", "global_day", "global_minute", "system", "unknown", "", "key", "key_minute", "site", "site_minute", "plugin"} {
 		t.Run(scope, func(t *testing.T) {
-			parent := withMonitoringProbeDispatchStop(t.Context())
-			ctx := withMonitoringProbeDispatchStop(parent)
-			stop := ctx.Value(monitoringProbeDispatchStopKey{}).(*monitoringProbeDispatchStop)
+			parent, _ := withMonitoringProbeDispatchStop(t.Context())
+			ctx, stop := withMonitoringProbeDispatchStop(parent)
 			denial := &MonitoringProbeBudgetDenial{Reason: "fixture_limit", Scope: scope, RetryAt: time.Now().Add(time.Hour)}
 			stopMonitoringProbeDispatch(ctx, nil)
 			stopMonitoringProbeDispatch(ctx, denial)

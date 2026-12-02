@@ -257,6 +257,22 @@ describe('all retained upstream attempts', () => {
   expect(w.get('[data-testid="upstream-attempt-row"]').text()).toContain('upstreamOps.attempts.supplierScopeUnknown')
   w.unmount()
  })
+ it.each(['text','client_function','unconfirmed',null])('shows observed request category %s without inferring historical text',async capability=>{
+  const row={...data.rows[0],upstream_model_status:'observed',upstream_model:'wire-responses',upstream_protocol:'responses',service_tier:'priority',reasoning_effort:'high',upstream_stream:true,reasoning_summary:'unspecified',encrypted_content:'not_requested',text_verbosity:'unspecified',capability}
+  vi.mocked(readOperations).mockResolvedValue({...base,attempts:{status:'ready',data:{...data,rows:[row]}}} as unknown as OperationsSnapshot)
+  const w=mount(UpstreamChannelOperationsView);await flushPromises()
+  expect(w.get('[data-testid="attempt-responses-capability"]').text()).toContain('upstreamOps.attempts.responsesCapabilityOptions.'+(capability??'historical'))
+  expect(w.get('[data-testid="attempt-request-scope"]').text()).toContain('upstreamOps.attempts.requestMetadataObserved')
+  w.unmount()
+ })
+ it.each([{capability:'future'},{capability:true},{capability:'text',upstream_protocol:'messages'},{capability:'client_function',reasoning_summary:undefined}])('rejects a malformed category instead of showing a text label: %j',async patch=>{
+  const row={...data.rows[0],upstream_model_status:'observed',upstream_model:'wire-responses',upstream_protocol:'responses',service_tier:'priority',reasoning_effort:'high',upstream_stream:true,reasoning_summary:'unspecified',encrypted_content:'not_requested',text_verbosity:'unspecified',...patch}
+  vi.mocked(readOperations).mockResolvedValue({...base,attempts:{status:'ready',data:{...data,rows:[row]}}} as unknown as OperationsSnapshot)
+  const w=mount(UpstreamChannelOperationsView);await flushPromises()
+  expect(w.find('[data-testid="attempt-responses-capability"]').exists()).toBe(false)
+  expect(w.get('[data-testid="attempt-request-scope-unknown"]').text()).toContain('upstreamOps.attempts.physicalScopeUnknown')
+  w.unmount()
+ })
  it.each(['responses','responses_compact'])('shows exact %s output options separately from model verification',async protocol=>{
   const row={...data.rows[0],upstream_model_status:'observed',upstream_model:'wire-responses',upstream_protocol:protocol,service_tier:'priority',reasoning_effort:'high',upstream_stream:true,reasoning_summary:'concise',encrypted_content:'requested',text_verbosity:'low'}
   vi.mocked(readOperations).mockResolvedValue({...base,attempts:{status:'ready',data:{...data,rows:[row]}}} as unknown as OperationsSnapshot)

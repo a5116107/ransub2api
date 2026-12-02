@@ -77,7 +77,7 @@ var (
 		"OLLAMA_CLOUD_USAGE_REFRESH_RATE_LIMITED", "Ollama Cloud usage can be refreshed manually once every 30 seconds",
 	)
 	errOllamaCloudUsageUnauthorizedHTML = errors.New("settings HTML is a sign-in page")
-	errOllamaCloudUsageLeaderLockLost   = errors.New("Ollama Cloud usage leader lock lost")
+	errOllamaCloudUsageLeaderLockLost   = errors.New("ollama cloud usage leader lock lost")
 )
 
 const (

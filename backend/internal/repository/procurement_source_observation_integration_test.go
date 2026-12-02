@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -68,7 +69,7 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 	require.NoError(t, err)
 	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(COALESCE(extra,'{}'),'{upstream_billing_probe}',$2) WHERE id=$1`, plan.AccountID, string(raw))
 	require.NoError(t, err)
-	repo := NewChannelRepository(integrationDB).(*channelRepository)
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(integrationDB))
 	mapping, err := repo.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "observation-source", SiteName: "Observation source", Platform: "openai", ExternalGroupID: "42", LocalGroupID: groupID, AccountID: plan.AccountID, Confirm: true})
 	require.NoError(t, err)
 	require.Equal(t, "receipt_confirmed", mapping.Evidence.Selection.Status)

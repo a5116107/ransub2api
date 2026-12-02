@@ -11,8 +11,93 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUpstreamRequestCapabilitySeparatesTextAndClientFunctions(t *testing.T) {
+	for _, protocol := range []string{"responses", "responses_compact", "ws"} {
+		for _, tc := range []struct{ name, options, capability string }{
+			{"plain", `"input":"private-prompt"`, "text"},
+			{"text message", `"input":[{"role":"user","content":[{"type":"input_text","text":"private-prompt"}]}]`, "text"},
+			{"inert", `"tools":[],"tool_choice":"none","parallel_tool_calls":true`, "text"},
+			{"function", `"tools":[{"type":"function","name":"private_tool","parameters":{"type":"object","properties":{"private_schema":{}}}}],"tool_choice":"auto"`, "client_function"},
+			{"history", `"input":[{"type":"function_call","name":"private_tool","call_id":"private_call","arguments":"{}"},{"type":"function_call_output","call_id":"private_call","output":"private-result"}]`, "client_function"},
+			{"server tool", `"tools":[{"type":"web_search"}]`, "unconfirmed"},
+			{"mixed tool", `"tools":[{"type":"function","name":"lookup"},{"type":"code_interpreter"}]`, "unconfirmed"},
+			{"missing definition", `"tools":[{"type":"function","name":"lookup"}],"tool_choice":{"type":"function","name":"other"}`, "unconfirmed"},
+			{"duplicate definition", `"tools":[{"type":"function","name":"lookup"},{"type":"function","name":"lookup"}]`, "unconfirmed"},
+			{"media", `"input":[{"role":"user","content":[{"type":"input_image","image_url":"private-image"}]}]`, "unconfirmed"},
+			{"encrypted history", `"input":[{"type":"reasoning","encrypted_content":"private-history"}]`, "unconfirmed"},
+			{"nontext result", `"input":[{"type":"function_call_output","call_id":"private_call","output":[]}]`, "unconfirmed"},
+			{"unknown tool", `"tools":[{"type":"future_tool","private":"schema"}]`, "unconfirmed"},
+			{"hidden continuation", `"previous_response_id":"private-response"`, "unconfirmed"},
+			{"audio", `"modalities":["audio"]`, "unconfirmed"},
+		} {
+			t.Run(protocol+"/"+tc.name, func(t *testing.T) {
+				wire := protocol
+				if wire == "ws" {
+					wire = "responses"
+				}
+				payload := []byte(`{"type":"response.create","model":"wire-model",` + tc.options + `}`)
+				got := ParseUpstreamRequestMetadata(wire, payload, protocol == "ws")
+				require.NotNil(t, got, "an unknown capability does not erase independently observed model metadata")
+				raw, err := json.Marshal(got)
+				require.NoError(t, err)
+				var data map[string]any
+				require.NoError(t, json.Unmarshal(raw, &data))
+				require.EqualValues(t, 3, data["version"])
+				require.Equal(t, tc.capability, data["capability"])
+				require.NotContains(t, string(raw), "private")
+			})
+		}
+	}
+	for _, protocol := range []string{"messages", "chat_completions"} {
+		got := ParseUpstreamRequestMetadata(protocol, []byte(`{"model":"wire-model"}`), false)
+		require.NotNil(t, got)
+		raw, err := json.Marshal(got)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "capability", "this change does not infer capabilities for other protocols")
+	}
+}
+
+func TestUpstreamRequestCapabilityPhysicalCapture(t *testing.T) {
+	const body = `{"model":"wire-model","input":"private-prompt","tools":[{"type":"function","name":"private_tool","parameters":{"type":"object"}}]}`
+	c := New(time.Now(), 0)
+	req, err := http.NewRequestWithContext(With(t.Context(), c), http.MethodPost, "https://fixture.invalid/v1/responses", strings.NewReader(body))
+	require.NoError(t, err)
+	req, _ = StartAttempt(req, 7, 0)
+	req, _ = StartTransport(req)
+	request := ObserveUpstreamRequest(req)
+	RecordUpstreamCredentials(request.Context(), []string{strings.Repeat("a", 64)})
+	actual, err := io.ReadAll(request.Body)
+	require.NoError(t, err)
+	require.Equal(t, body, string(actual))
+	require.NoError(t, request.Body.Close())
+	c.Finish(200, false)
+	c.WhenFinished(func(s Snapshot) {
+		physical := DerivePhysicalUpstream(s)
+		require.Len(t, physical.Attempts, 1)
+		require.Equal(t, "client_function", physical.Attempts[0].UpstreamRequest.Capability)
+		raw, err := json.Marshal(s)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "private")
+	})
+	for _, tc := range []struct{ payload, capability string }{
+		{`{"type":"response.create","model":"wire-model","tools":[{"type":"function","name":"private_tool"}]}`, "client_function"},
+		{`{"type":"response.create","model":"wire-model","input":"private-prompt"}`, "text"},
+		{`{"type":"response.create","model":"wire-model","tools":[{"type":"web_search"}]}`, "unconfirmed"},
+	} {
+		turn := NewWSTurn(time.Now(), 7, 0, [32]byte{1})
+		turn.RecordRequest([]byte(tc.payload))
+		turn.Finish(nil, false, false)
+		turn.WhenFinished(func(s Snapshot) {
+			got := DerivePhysicalUpstream(s)
+			require.Len(t, got.Attempts, 1)
+			require.Equal(t, tc.capability, got.Attempts[0].UpstreamRequest.Capability)
+		})
+	}
+}
 
 func TestUpstreamRequestMetadataParsing(t *testing.T) {
 	for _, tc := range []struct {
@@ -82,7 +167,7 @@ func TestUpstreamRequestResponsesOutputOptions(t *testing.T) {
 				require.NoError(t, err)
 				var fields map[string]any
 				require.NoError(t, json.Unmarshal(raw, &fields))
-				require.EqualValues(t, 2, fields["version"])
+				require.EqualValues(t, 3, fields["version"])
 				require.Equal(t, tc.summary, fields["reasoning_summary"])
 				require.Equal(t, tc.encrypted, fields["encrypted_content"])
 				require.Equal(t, tc.verbosity, fields["text_verbosity"])
@@ -130,7 +215,7 @@ func TestUpstreamRequestResponsesOutputPhysicalCapture(t *testing.T) {
 		require.Len(t, got.Attempts, 1)
 		metadata := got.Attempts[0].UpstreamRequest
 		require.NotNil(t, metadata)
-		require.Equal(t, 2, metadata.Version)
+		require.Equal(t, 3, metadata.Version)
 		require.Equal(t, "auto", metadata.ReasoningSummary)
 		require.Equal(t, "requested", metadata.EncryptedContent)
 		require.Equal(t, "medium", metadata.TextVerbosity)
@@ -294,7 +379,7 @@ func TestUpstreamRequestObservesOnlyConsumedCompleteBody(t *testing.T) {
 				require.NoError(t, err)
 				require.NotContains(t, string(raw), "private-prompt")
 			})
-			require.Nil(t, observed.Body.(*upstreamRequestBody).data, "release transient body storage")
+			require.Nil(t, assertions.Type[*upstreamRequestBody](t, observed.Body).data, "release transient body storage")
 		})
 	}
 }
@@ -329,7 +414,7 @@ func TestUpstreamRequestBoundedAndUnsupportedBodiesRemainUnknown(t *testing.T) {
 	n, err := io.Copy(io.Discard, req.Body)
 	require.NoError(t, err)
 	require.EqualValues(t, maxUpstreamRequestScopeBytes+1, n)
-	require.Nil(t, req.Body.(*upstreamRequestBody).data)
+	require.Nil(t, assertions.Type[*upstreamRequestBody](t, req.Body).data)
 	c.Finish(502, false)
 	c.WhenFinished(func(s Snapshot) { require.Nil(t, s.Attempts[1].UpstreamRequest) })
 }

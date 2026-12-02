@@ -684,6 +684,8 @@ export default {
       "geminiThoughts": "返回思考内容：",
       "geminiModes": { "unspecified": "未指定（不推断默认值）", "budget_dynamic": "动态预算（-1）", "budget_zero": "明确零预算（0）", "budget_fixed": "固定预算", "level": "按思考等级" },
       "geminiThoughtOptions": { "unspecified": "未指定", "enabled": "请求返回", "disabled": "请求不返回" },
+      responsesCapability: "请求类别：",
+      responsesCapabilityOptions: { text: "纯文本", client_function: "客户端函数工具", unconfirmed: "类别未确认（媒体、服务端工具或未知结构）", historical: "旧记录未采集，不推断为纯文本" },
       "responsesSummary": "本次请求的推理摘要：",
       "responsesSummaryOptions": { "unspecified": "未指定（不推断默认值）", "none": "不返回", "auto": "自动", "concise": "简洁", "detailed": "详细" },
       "responsesEncrypted": "加密推理输出请求：",

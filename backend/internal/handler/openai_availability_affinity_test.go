@@ -54,7 +54,7 @@ func (r *affinityAvailabilityReader) ReadAccountAvailability(_ context.Context, 
 	}
 	report := &service.AvailabilityReport{AccountID: account.ID, Configured: true, Enabled: true, EvaluatedAt: now,
 		Models: []service.AvailabilityModelState{{ModelID: "gpt-6-astra", Status: status, AvailabilityState: service.AvailabilityState{
-			ValidUntil: &until, Decision: &service.AvailabilityProbeResult{Version: 1, Status: status, Scope: &service.AvailabilityRequestScope{
+			ValidUntil: &until, Decision: &service.AvailabilityProbeResult{Version: 1, Status: status, StartedAt: now.Add(-2 * time.Second), FinishedAt: now.Add(-time.Second), Scope: &service.AvailabilityRequestScope{
 				Version: 2, Protocol: "responses_http", Stream: r.stream, Model: "gpt-6-astra", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text",
 			}},
 		}}}}

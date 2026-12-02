@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -329,7 +330,7 @@ func TestOpenAIInitialAdmissionReselectsChangedProfitBeforeSending(t *testing.T)
 							c, rec := newExcelBPSFailoverTestContext(ctx, stream)
 							key, exists := c.Get(string(middleware.ContextKeyAPIKey))
 							require.True(t, exists)
-							key.(*service.APIKey).Group = group
+							assertions.Type[*service.APIKey](t, key).Group = group
 							c.Request.Body, c.Request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
 							if chat {
 								c.Request.URL.Path = "/v1/chat/completions"
@@ -556,7 +557,7 @@ func TestOpenAIInitialAdmissionRetryBoundaries(t *testing.T) {
 						ctx = context.WithValue(ctx, ctxkey.Group, group)
 						c.Request = c.Request.WithContext(ctx)
 						key, _ := c.Get(string(middleware.ContextKeyAPIKey))
-						key.(*service.APIKey).Group = group
+						assertions.Type[*service.APIKey](t, key).Group = group
 					}
 					switch kind {
 					case "budget":
@@ -626,7 +627,7 @@ func TestOpenAIInitialAdmissionCannotReplayContinuationOrOutput(t *testing.T) {
 					ctx = context.WithValue(ctx, ctxkey.Group, group)
 					c.Request = c.Request.WithContext(ctx)
 					key, _ := c.Get(string(middleware.ContextKeyAPIKey))
-					key.(*service.APIKey).Group = group
+					assertions.Type[*service.APIKey](t, key).Group = group
 					ctx, _ = h.gatewayService.WithOpenAIRequestPricingContext(ctx, &group.ID)
 				}
 				account, err := repo.GetByID(ctx, 1)

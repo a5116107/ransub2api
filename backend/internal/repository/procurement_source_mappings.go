@@ -73,11 +73,11 @@ func (r *channelRepository) CreateProcurementSourceMapping(ctx context.Context, 
 	var localGroupID int64
 	err = tx.QueryRowContext(ctx, `SELECT id,external_group_name,local_group_id FROM procurement_supplier_groups
  WHERE site_id=$1 AND platform=$2 AND external_group_id=$3 FOR UPDATE`, siteID, command.Platform, command.ExternalGroupID).Scan(&groupID, &externalName, &localGroupID)
-	switch {
-	case err == sql.ErrNoRows:
+	switch err {
+	case sql.ErrNoRows:
 		err = tx.QueryRowContext(ctx, `INSERT INTO procurement_supplier_groups(site_id,platform,external_group_id,external_group_name,local_group_id)
  VALUES($1,$2,$3,$4,$5) RETURNING id`, siteID, command.Platform, command.ExternalGroupID, command.ExternalGroupName, command.LocalGroupID).Scan(&groupID)
-	case err == nil:
+	case nil:
 		if externalName != command.ExternalGroupName || localGroupID != command.LocalGroupID {
 			return nil, service.ErrProcurementSourceMappingConflict
 		}

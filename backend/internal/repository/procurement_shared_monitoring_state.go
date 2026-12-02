@@ -47,7 +47,7 @@ func loadProcurementObservationState(ctx context.Context, q sqlQueryer) (*procur
 		return nil, err
 	}
 	root := gjson.Parse(raw)
-	if len(raw) > 1<<20 || !gjson.Valid(raw) || !(procurementObservationJSONKeys(root, "version", "revision", "products", "plans") || procurementObservationJSONKeys(root, "version", "revision", "products", "plans", "maintenance")) || root.Get("revision").Type != gjson.Number || !root.Get("products").IsArray() || !root.Get("plans").IsArray() {
+	if len(raw) > 1<<20 || !gjson.Valid(raw) || (!procurementObservationJSONKeys(root, "version", "revision", "products", "plans") && !procurementObservationJSONKeys(root, "version", "revision", "products", "plans", "maintenance")) || root.Get("revision").Type != gjson.Number || !root.Get("products").IsArray() || !root.Get("plans").IsArray() {
 		return nil, service.ErrProcurementSharedMonitoringUnavailable
 	}
 	if m := root.Get("maintenance"); m.Exists() {

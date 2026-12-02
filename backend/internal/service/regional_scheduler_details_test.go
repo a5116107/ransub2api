@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -187,7 +188,7 @@ func TestRegionalSchedulerProcurementCatalogAtomicRefreshAndRestore(t *testing.T
 	veto, reason = openAIProfitControlLatestPolicyVetoReason(request, account)
 	require.True(t, veto)
 	require.Equal(t, "procurement_bucket", reason)
-	original := request.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	original := assertions.Type[*openAIProfitControlGate](t, request.Value(openAIProfitControlGateCtxKey{}))
 	require.EqualValues(t, 1, original.procurementCatalog.Revision, "terminal refresh never mutates a shared request snapshot")
 	restored := regionalTestReplica(t, path, false)
 	restoredReader, err := NewRegionalSchedulerReader(restored)

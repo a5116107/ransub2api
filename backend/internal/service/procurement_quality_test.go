@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -216,7 +217,7 @@ func TestProcurementQualityBothSchedulersKeepHealthyBinding(t *testing.T) {
 			group.ProcurementPolicy = procurementAnswerPolicy()
 			for _, state := range []string{"first-fails", "first-recovers"} {
 				ctx := billingCandidateContext(t, svc, group, `{"model":"gpt-fixture","input":"fixture","service_tier":"priority"}`)
-				gate := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+				gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
 				gate.qualityReader = procurementQualityTestReader(func(ctx context.Context, a *Account, scope AvailabilityRequestScope) (*QualityScopeEvidence, error) {
 					at := time.Now()
 					until := at.Add(time.Minute)
@@ -347,7 +348,7 @@ func TestProcurementQualityPostSlotAndRegionalAuthority(t *testing.T) {
 	group := profitControlTestGroup(7, 0, 0)
 	group.ProcurementPolicy = procurementAnswerPolicy()
 	ctx := billingCandidateContext(t, &OpenAIGatewayService{}, group, `{"model":"gpt-fixture","input":"fixture","service_tier":"priority"}`)
-	gate := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
 	gate.procurementGroup = func(context.Context) (*Group, error) { return group, nil }
 	status, calls := "pass", 0
 	reader := procurementQualityTestReader(func(context.Context, *Account, AvailabilityRequestScope) (*QualityScopeEvidence, error) {

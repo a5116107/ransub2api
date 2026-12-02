@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -23,7 +24,7 @@ import (
 func TestProcurementProductImpactPostgresAdminHTTP(t *testing.T) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
-	repo := repository.NewChannelRepository(db).(service.ProcurementCatalogRepository)
+	repo := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
 	var groupID, accountID, userID int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_min_margin,profit_safety_buffer)
 	 VALUES('Fixed sale product','openai',.2,.1,.05) RETURNING id`).Scan(&groupID))
@@ -419,25 +420,25 @@ func TestProcurementProductImpactPostgresAdminHTTP(t *testing.T) {
 		}
 		review := get()
 		require.Contains(t, review, "source_inventory", "approved but unbound supply must not disappear from the handover check")
-		inventory := review["source_inventory"].(map[string]any)
+		inventory := assertions.Type[map[string]any](t, review["source_inventory"])
 		require.Equal(t, "approved_sources", inventory["state"])
 		require.Equal(t, float64(1), inventory["approved_accounts"])
 		require.Equal(t, float64(1), inventory["unbound_approved_accounts"])
 		require.Equal(t, "current_bindings_and_approved_sources_and_saved_rule_targets", review["scope"])
-		entries := inventory["accounts"].([]any)
+		entries := assertions.Type[[]any](t, inventory["accounts"])
 		require.Len(t, entries, 2, "union must retain the existing member, deduplicate sources and exclude unapproved accounts")
 		seen := map[int64]map[string]any{}
 		for _, row := range entries {
-			r := row.(map[string]any)
-			seen[int64(r["account_id"].(float64))] = r
+			r := assertions.Type[map[string]any](t, row)
+			seen[int64(assertions.Type[float64](t, r["account_id"]))] = r
 		}
 		require.Equal(t, false, seen[newID]["in_product"])
 		require.Equal(t, true, seen[newID]["in_approved_sources"])
 		require.Equal(t, true, seen[accountID]["in_product"])
 		require.Equal(t, false, seen[accountID]["in_approved_sources"])
 		planFound, ignoredFound := false, false
-		for _, row := range review["rules"].([]any) {
-			r := row.(map[string]any)
+		for _, row := range assertions.Type[[]any](t, review["rules"]) {
+			r := assertions.Type[map[string]any](t, row)
 			if r["plan_id"] == float64(planID) {
 				planFound = true
 				require.Equal(t, "account_protection", r["risk"])
@@ -452,7 +453,7 @@ func TestProcurementProductImpactPostgresAdminHTTP(t *testing.T) {
 		_, e = db.ExecContext(ctx, `UPDATE groups SET status='inactive' WHERE id=$1`, sourceID)
 		require.NoError(t, e)
 		review = get()
-		inventory = review["source_inventory"].(map[string]any)
+		inventory = assertions.Type[map[string]any](t, review["source_inventory"])
 		require.Equal(t, "unavailable", inventory["state"])
 		require.Nil(t, inventory["approved_accounts"])
 		require.Nil(t, inventory["unbound_approved_accounts"])
@@ -463,12 +464,12 @@ func TestProcurementProductImpactPostgresAdminHTTP(t *testing.T) {
 		require.NoError(t, e)
 		_, e = db.ExecContext(ctx, `UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{source_group_ids}','[]'::jsonb) WHERE id=$1`, groupID)
 		require.NoError(t, e)
-		inventory = get()["source_inventory"].(map[string]any)
+		inventory = assertions.Type[map[string]any](t, get()["source_inventory"])
 		require.Equal(t, "approved_sources", inventory["state"])
 		require.Equal(t, float64(0), inventory["approved_accounts"])
 		_, e = db.ExecContext(ctx, `UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{source_group_ids}','null'::jsonb) WHERE id=$1`, groupID)
 		require.NoError(t, e)
-		inventory = get()["source_inventory"].(map[string]any)
+		inventory = assertions.Type[map[string]any](t, get()["source_inventory"])
 		require.Equal(t, "original_pool", inventory["state"])
 		require.Nil(t, inventory["approved_accounts"])
 		// All review reads, including source faults, leave membership, plans and

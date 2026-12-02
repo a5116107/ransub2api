@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 )
@@ -111,7 +112,7 @@ func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
 						if !ok {
 							return live, denyOpenAITurn("turn_pricing_unavailable")
 						}
-						price := stored.(context.Context)
+						price := assertions.Type[context.Context](t, stored)
 						return WithOpenAIAdmittedTurnPricing(live, price), nil
 					},
 					AfterTurn: func(turn int, _ *OpenAIForwardResult, _ error) {
@@ -209,11 +210,12 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					parent.ID, parent.Platform, parent.ProcurementPolicy = parent.ID+100, PlatformComposite, nil
 					billingGroup = &parent
 					in.Product.RateMultiplier = 99
-					if scenario == "parent-cheap" {
+					switch scenario {
+					case "parent-cheap":
 						parent.ModelPricing = []ChannelModelPricing{card}
-					} else if scenario == "member-cheap" {
+					case "member-cheap":
 						in.Product.ModelPricing = []ChannelModelPricing{card}
-					} else if scenario == "foreign-cheap" || scenario == "foreign-high-first" {
+					case "foreign-cheap", "foreign-high-first":
 						foreign := card.Clone()
 						foreign.Platform = PlatformAnthropic
 						parent.ModelPricing = []ChannelModelPricing{foreign}
@@ -232,7 +234,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				account.Extra["openai_apikey_responses_websockets_v2_mode"] = mode
 				account.Extra["openai_passthrough"], account.Extra["openai_responses_supported"] = true, true
 				snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
-				entry := snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["entries"].([]any)[0].(map[string]any)
+				entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 				protocol := "responses_ws_v2"
 				if mode == OpenAIWSIngressModeHTTPBridge {
 					protocol = "responses_http"
@@ -256,7 +258,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				nextEntry["model"] = "gpt-next"
 				snapshot.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*snapshot.ReceivedAt, entry, nextEntry)
 				if functions {
-					snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["schema_version"] = 4
+					assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["schema_version"] = 4
 				}
 				account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 				channels.pricingService.pricingData["gpt-next"] = channels.pricingService.pricingData["gpt-fixture"]
@@ -276,7 +278,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					parent = context.WithValue(parent, ctxkey.RequestedPublicModel, "")
 				}
 				priced, _ := svc.WithOpenAIRequestPricingContext(parent, &in.Product.ID)
-				priced.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate).procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
+				assertions.Type[*openAIProfitControlGate](t, priced.Value(openAIProfitControlGateCtxKey{})).procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
 				live, cancel := context.WithCancel(priced)
 				defer cancel()
 				var prices sync.Map
@@ -289,12 +291,13 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 							return nil
 						}
 						group := *billingGroup
-						if scenario == "next-cheap" || scenario == "next-expensive" {
+						switch scenario {
+						case "next-cheap", "next-expensive":
 							if scenario == "next-expensive" {
 								card.InputPrice = &expensive
 							}
 							group.ModelPricing = []ChannelModelPricing{card}
-						} else if scenario == "next-foreign" {
+						case "next-foreign":
 							foreign := card.Clone()
 							foreign.Platform, foreign.InputPrice = PlatformAnthropic, testPtrFloat64(100e-6)
 							group.ModelPricing = []ChannelModelPricing{foreign, card}
@@ -330,7 +333,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 							fresh.Data = maps.Clone(fresh.Data)
 							fresh.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*fresh.ReceivedAt, changed)
 							if functions {
-								fresh.Data[upstreamBillingApplicabilityKey].(map[string]any)["schema_version"] = 4
+								assertions.Type[map[string]any](t, fresh.Data[upstreamBillingApplicabilityKey])["schema_version"] = 4
 							}
 							if scenario == "stale" {
 								fresh.FreshUntil = probeTimePtr(time.Now().Add(-time.Second))
@@ -351,7 +354,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						if !exists {
 							return ctx, denyOpenAITurn("turn_pricing_unavailable")
 						}
-						return WithOpenAIAdmittedTurnPricing(ctx, price.(context.Context)), nil
+						return WithOpenAIAdmittedTurnPricing(ctx, assertions.Type[context.Context](t, price)), nil
 					},
 					AfterTurn: func(turn int, _ *OpenAIForwardResult, _ error) {
 						if turn > 0 && turn < 3 {
@@ -376,7 +379,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					metadata, _ := candidate.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
 					require.NotNil(t, metadata.scope)
 					require.True(t, metadata.policyKnown)
-					gate := priced.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+					gate := assertions.Type[*openAIProfitControlGate](t, priced.Value(openAIProfitControlGateCtxKey{}))
 					require.Empty(t, procurementTextCostVetoReason(candidate, gate, account), "qualified WS supply must not be rejected by the candidate-only descriptor")
 				}
 				server, done := startPassthroughLifecycleServer(t, live, svc, account, hooks)
@@ -400,9 +403,10 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					if scenario == "tools" {
 						body = strings.TrimSuffix(body, "}") + `,"tools":[{"type":"web_search"}]}`
 					}
-					if scenario == "history" {
+					switch scenario {
+					case "history":
 						body = `{"type":"response.create","model":"gpt-fixture","input":[{"type":"function_call","call_id":"call_fixture","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_fixture","output":"result"}]}`
-					} else if scenario == "scope-switch" {
+					case "scope-switch":
 						body = `{"type":"response.create","model":"gpt-fixture","input":"fixture"}`
 					}
 					writeCtx, stop := context.WithTimeout(t.Context(), time.Second)
@@ -420,7 +424,17 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				}
 				_ = client.CloseNow()
 				select {
-				case <-done:
+				case terminalErr := <-done:
+					if err == nil {
+						require.NoError(t, terminalErr)
+					} else {
+						var denied *OpenAITurnAdmissionError
+						if errors.As(terminalErr, &denied) {
+							require.Contains(t, []string{"procurement_text_cost_unavailable", "procurement_text_cost_failed", "profit_upstream_rate_unavailable", "turn_pricing_unavailable"}, denied.Reason)
+						} else {
+							require.ErrorIs(t, terminalErr, context.Canceled)
+						}
+					}
 				case <-time.After(3 * time.Second):
 					t.Fatal("ingress did not close")
 				}
@@ -826,17 +840,17 @@ func TestProcurementPolicyPhysicalWSTurnRevisionAndRecovery(t *testing.T) {
 					body = strings.Replace(body, `"stream":false`, `"stream":true`, 1)
 				}
 				ctx := billingWSCandidateContext(t, svc, group, body, "gpt-fixture", nil)
-				gate := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+				gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
 				gate.procurementGroup = func(context.Context) (*Group, error) { return latest.Load(), nil }
 				gate.qualityReader = procurementQualityTestReader(func(context.Context, *Account, AvailabilityRequestScope) (*QualityScopeEvidence, error) {
 					now := time.Now()
 					until := now.Add(time.Minute)
-					return &QualityScopeEvidence{Version: 1, Status: qualityStatus.Load().(string), Reason: "all_rules_passed", EvaluatedAt: now, ValidUntil: &until, RuleCount: 1, ConfirmedRules: 1, Samples: 1, ValidSamples: 1}, nil
+					return &QualityScopeEvidence{Version: 1, Status: assertions.Type[string](t, qualityStatus.Load()), Reason: "all_rules_passed", EvaluatedAt: now, ValidUntil: &until, RuleCount: 1, ConfirmedRules: 1, Samples: 1, ValidSamples: 1}, nil
 				})
 				gate.availabilityReader = procurementAvailabilityTestReader(func(context.Context, *Account) ([]*AvailabilityReport, error) {
 					report := availabilityAdmissionPass(account.ID, "gpt-fixture")
 					report.Models[0].Decision.Scope.Protocol, report.Models[0].Decision.Scope.Stream = "responses_ws_v2", true
-					report.Models[0].Status, report.Models[0].Decision.Status = qualityStatus.Load().(string), qualityStatus.Load().(string)
+					report.Models[0].Status, report.Models[0].Decision.Status = assertions.Type[string](t, qualityStatus.Load()), assertions.Type[string](t, qualityStatus.Load())
 					return []*AvailabilityReport{report}, nil
 				})
 				settled := make(chan int, 3)
@@ -903,7 +917,8 @@ func TestProcurementPolicyPhysicalWSTurnRevisionAndRecovery(t *testing.T) {
 				require.EqualValues(t, 2, frames.Load())
 				_ = recoveryClient.CloseNow()
 				select {
-				case <-recovered:
+				case err := <-recovered:
+					require.NoError(t, err)
 				case <-time.After(3 * time.Second):
 					t.Fatal("recovered session did not close")
 				}

@@ -308,9 +308,10 @@ func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, qu
 	}
 	if p.AnswerQuality.Required {
 		reason := "answer_quality_unavailable"
-		if p.AnswerQuality.State == "fail" {
+		switch p.AnswerQuality.State {
+		case "fail":
 			reason = "answer_quality_failed"
-		} else if p.AnswerQuality.State == "pass" {
+		case "pass":
 			reason = "answer_quality_passed"
 		}
 		var until *time.Time
@@ -321,9 +322,10 @@ func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, qu
 	}
 	if p.Availability.Required {
 		reason := "availability_unavailable"
-		if p.Availability.State == "fail" {
+		switch p.Availability.State {
+		case "fail":
 			reason = "availability_failed"
-		} else if p.Availability.State == "pass" {
+		case "pass":
 			reason = "availability_passed"
 		}
 		var until *time.Time

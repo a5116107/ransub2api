@@ -279,6 +279,9 @@ func (l *openAIWSConnLease) MarkBroken() {
 	if l == nil || l.pool == nil || l.conn == nil || l.released.Load() {
 		return
 	}
+	// A broken transport is no longer reusable. Do not wait for a close
+	// handshake before returning its request and monitoring capacity.
+	l.conn.abort()
 	l.pool.evictConn(l.accountID, l.conn.id)
 }
 
@@ -308,9 +311,11 @@ type openAIWSConn struct {
 	handshakeCompatibility  openAIWSHandshakeCompatibilityKey
 	routingAffinity         string
 
-	leaseCh   chan struct{}
-	closedCh  chan struct{}
-	closeOnce sync.Once
+	leaseCh            chan struct{}
+	closedCh           chan struct{}
+	closeOnce          sync.Once
+	transportCloseOnce sync.Once
+	forceCloseOnce     sync.Once
 
 	readMu  sync.Mutex
 	writeMu sync.Mutex
@@ -577,18 +582,24 @@ func (c *openAIWSConn) closeWith(force bool) {
 	}
 	c.closeOnce.Do(func() {
 		close(c.closedCh)
-		if c.ws != nil {
-			if forceCloser, ok := c.ws.(openAIWSForceCloser); ok && force {
-				_ = forceCloser.CloseNow()
-			} else {
-				_ = c.ws.Close()
-			}
-		}
 		select {
 		case c.leaseCh <- struct{}{}:
 		default:
 		}
 	})
+	if c.ws == nil {
+		return
+	}
+	// Signal retirement before closing the socket so our reader does not
+	// misclassify a local abort as an upstream disconnect. The force path
+	// must run outside the graceful handshake's Once to interrupt it.
+	if forceCloser, ok := c.ws.(openAIWSForceCloser); ok && force {
+		c.forceCloseOnce.Do(func() { _ = forceCloser.CloseNow() })
+		// Seal a handshake that has not started, or join one just interrupted.
+		c.transportCloseOnce.Do(func() {})
+		return
+	}
+	c.transportCloseOnce.Do(func() { _ = c.ws.Close() })
 }
 
 func (c *openAIWSConn) writeJSONWithTimeout(parent context.Context, value any, timeout time.Duration) error {

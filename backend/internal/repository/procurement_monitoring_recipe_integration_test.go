@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -236,7 +237,7 @@ func TestProcurementMonitoringRecipePostgresAdminHTTP(t *testing.T) {
 				err error
 			}
 			done := make(chan reply, 1)
-			repo := repository.NewChannelRepository(db).(service.ProcurementSharedMonitoringRepository)
+			repo := assertions.Type[service.ProcurementSharedMonitoringRepository](t, repository.NewChannelRepository(db))
 			go func() { out, err := repo.PreviewProcurementSharedMonitoring(ctx, selection); done <- reply{out, err} }()
 			require.Eventually(t, func() bool {
 				var waiting bool
@@ -282,7 +283,7 @@ func TestProcurementMonitoringRecipePostgresAdminHTTP(t *testing.T) {
 		require.Nil(t, got.Coverage)
 		canceled, cancel := context.WithCancel(ctx)
 		cancel()
-		_, err = repository.NewChannelRepository(db).(service.ProcurementSharedMonitoringRepository).PreviewProcurementSharedMonitoring(canceled, selection)
+		_, err = assertions.Type[service.ProcurementSharedMonitoringRepository](t, repository.NewChannelRepository(db)).PreviewProcurementSharedMonitoring(canceled, selection)
 		require.ErrorIs(t, err, context.Canceled)
 		_, err = db.ExecContext(ctx, `ALTER TABLE quality_rule_presets RENAME TO shared_fault_presets`)
 		require.NoError(t, err)
@@ -381,7 +382,7 @@ func TestProcurementMonitoringRecipePostgresAdminHTTP(t *testing.T) {
 		require.NoError(t, err)
 		pending := make(chan error, 1)
 		go func() {
-			_, err := repository.NewChannelRepository(db).(service.ProcurementRecipeRepository).ApplyProcurementRecipe(ctx, product, &cmd)
+			_, err := assertions.Type[service.ProcurementRecipeRepository](t, repository.NewChannelRepository(db)).ApplyProcurementRecipe(ctx, product, &cmd)
 			pending <- err
 		}()
 		require.Eventually(t, func() bool {
@@ -429,7 +430,7 @@ func TestProcurementMonitoringRecipePostgresAdminHTTP(t *testing.T) {
 		require.NoError(t, err)
 		pending := make(chan error, 1)
 		go func() {
-			_, err := repository.NewChannelRepository(db).(service.ProcurementRecipeRepository).ApplyProcurementRecipe(ctx, product, &cmd)
+			_, err := assertions.Type[service.ProcurementRecipeRepository](t, repository.NewChannelRepository(db)).ApplyProcurementRecipe(ctx, product, &cmd)
 			pending <- err
 		}()
 		require.Eventually(t, func() bool {
@@ -453,7 +454,7 @@ func TestProcurementMonitoringRecipePostgresAdminHTTP(t *testing.T) {
 		repo := repository.NewChannelRepository(db)
 		reviews := map[int64]*service.ProcurementRecipeCommand{}
 		for _, id := range []int64{product, other} {
-			out, err := repo.(service.ProcurementCatalogRepository).PreviewProcurementProductImpact(ctx, id, preset)
+			out, err := assertions.Type[service.ProcurementCatalogRepository](t, repo).PreviewProcurementProductImpact(ctx, id, preset)
 			require.NoError(t, err)
 			r := out.MonitoringRecipe.ApplicationReview
 			require.True(t, r.CanConfirm)
@@ -462,7 +463,7 @@ func TestProcurementMonitoringRecipePostgresAdminHTTP(t *testing.T) {
 		pending := make(chan error, 2)
 		for id, cmd := range reviews {
 			go func() {
-				_, err := repo.(service.ProcurementRecipeRepository).ApplyProcurementRecipe(ctx, id, cmd)
+				_, err := assertions.Type[service.ProcurementRecipeRepository](t, repo).ApplyProcurementRecipe(ctx, id, cmd)
 				pending <- err
 			}()
 		}
@@ -658,7 +659,7 @@ func TestProcurementMonitoringRecipePostgresAdminHTTP(t *testing.T) {
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		go func() {
-			out, err := repository.NewChannelRepository(db).(service.ProcurementCatalogRepository).PreviewProcurementProductImpact(readCtx, product, preset)
+			out, err := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db)).PreviewProcurementProductImpact(readCtx, product, preset)
 			pending <- result{out, err}
 		}()
 		require.Eventually(t, func() bool {
@@ -795,6 +796,6 @@ func TestProcurementMonitoringRecipePostgresAdminHTTP(t *testing.T) {
 	require.Nil(t, out.MonitoringRecipe.Demand)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err = repository.NewChannelRepository(db).(service.ProcurementCatalogRepository).PreviewProcurementProductImpact(canceled, product, preset)
+	_, err = assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db)).PreviewProcurementProductImpact(canceled, product, preset)
 	require.ErrorIs(t, err, context.Canceled)
 }

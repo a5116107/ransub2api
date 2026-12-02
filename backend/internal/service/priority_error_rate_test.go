@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,7 +40,7 @@ func TestPriorityMonitoringBudgetDeferralsAreNotSupplierFailures(t *testing.T) {
 							// url.Error, which implements net.Error without networking.
 							observe(nil, &url.Error{Op: "Post", URL: request.URL.String(), Err: local})
 						} else {
-							probe := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext)
+							probe := assertions.Type[monitoringProbeBudgetContext](t, ctx.Value(monitoringProbeBudgetKey{}))
 							response := qualityBudgetReply("21")
 							response.Body = qualityBudgetCloseBody{ReadCloser: response.Body, close: func() { probe.local.record(local) }}
 							observe(response, nil)

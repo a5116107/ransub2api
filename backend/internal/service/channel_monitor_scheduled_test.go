@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -167,16 +168,17 @@ func TestChannelMonitorV1ScheduledAdmissionAndManualIsolation(t *testing.T) {
 				repo.finished = false
 			}
 			_, err := svc.RunCheck(ctx, 1)
-			if mode == "manual" {
+			switch mode {
+			case "manual":
 				require.NoError(t, err)
 				require.EqualValues(t, 1, calls.Load())
 				require.Zero(t, repo.claimN.Load())
 				require.Len(t, repo.history, 1)
-			} else if mode == "stale_finish" {
+			case "stale_finish":
 				require.ErrorIs(t, err, errChannelMonitorScheduledClaimLost)
 				require.EqualValues(t, 1, calls.Load())
 				require.Empty(t, repo.history)
-			} else {
+			default:
 				if mode == "wait" || mode == "disabled" {
 					require.NoError(t, err)
 				} else {
@@ -198,7 +200,7 @@ func TestChannelMonitorV1RunnerUsesDatabaseDueHint(t *testing.T) {
 	var calls atomic.Int32
 	svc := &stubMonitorSvc{enabled: []*ChannelMonitor{{ID: 1, Enabled: true, IntervalSeconds: 60}}}
 	svc.run = func(ctx context.Context, _ int64) ([]*CheckResult, error) {
-		require.True(t, ctx.Value(automaticMonitoringProbeKey{}).(bool))
+		require.True(t, assertions.Type[bool](t, ctx.Value(automaticMonitoringProbeKey{})))
 		calls.Add(1)
 		// A short returned due hint makes this discriminating without waiting
 		// a real minute. Pond's process-global Stop pool is not synctest-owned.

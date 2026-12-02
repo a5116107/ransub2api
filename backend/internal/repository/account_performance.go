@@ -141,7 +141,8 @@ func readAccountPerformance(ctx context.Context, db sqlExecutor, ids []int64, no
  AND ($4::text='' OR u.inbound_endpoint=$4)
  AND ($5::text IS NULL OR COALESCE(u.reasoning_effort,'')=$5)
  AND ($6::jsonb IS NULL OR (
-  t.detail->'attempts'->-1->>'account_id'=u.account_id::text
+  t.detail->'attempts'->-1->>'kind' IN ('http','ws_turn')
+  AND t.detail->'attempts'->-1->>'account_id'=u.account_id::text
   AND t.detail->'attempts'->-1->>'route_fingerprint' ~ '^[0-9a-f]{64}$'
   AND t.detail->'attempts'->-1->>'route_fingerprint'<>repeat('0',64)
   AND t.detail->'attempts'->-1->>'route_fingerprint'=($6::jsonb->>u.account_id::text)

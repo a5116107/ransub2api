@@ -143,7 +143,7 @@ func (s *ScheduledTestRunnerService) runScheduled(parent context.Context) {
 
 	ctx, cancel := context.WithTimeout(parent, 12*time.Minute)
 	defer cancel()
-	ctx = withMonitoringProbeDispatchStop(ctx)
+	ctx, _ = withMonitoringProbeDispatchStop(ctx)
 
 	s.reconcileSharedMonitoring(ctx)
 	if ctx.Err() != nil {

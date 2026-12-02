@@ -46,7 +46,7 @@ func classifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
 		// explicit submission marker qualifies; client deadlines and other
 		// request-scoped admission/capacity failures remain excluded.
 		if failoverErr.Scope == GatewayFailureScopeRequest &&
-			!(failoverErr.HeaderTimeoutSubmitted && failoverErr.StatusCode == http.StatusGatewayTimeout) {
+			(!failoverErr.HeaderTimeoutSubmitted || failoverErr.StatusCode != http.StatusGatewayTimeout) {
 			return failoverErr.StatusCode, failoverErr.ResponseBody, false
 		}
 		if failoverErr.StatusCode == http.StatusTooManyRequests || failoverErr.StatusCode >= http.StatusInternalServerError {

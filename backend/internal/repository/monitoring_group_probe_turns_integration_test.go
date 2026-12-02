@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,14 +26,14 @@ func groupTurnsFixture(t *testing.T, db *sql.DB, lane string) (service.GroupMoni
 		cfg.Enabled = true
 		cfg, err = repo.UpdateConfig(t.Context(), *cfg, cfg.Version)
 		require.NoError(t, err)
-		return repo.(service.GroupMonitoringTurnRepository), service.GroupMonitoringQueueConfig{Version: cfg.Version}
+		return assertions.Type[service.GroupMonitoringTurnRepository](t, repo), service.GroupMonitoringQueueConfig{Version: cfg.Version}
 	}
 	repo := NewChannelMonitorV3Repository(db)
 	cfg, err := repo.GetConfig(t.Context())
 	require.NoError(t, err)
 	cfg.IdleProbe = service.ChannelMonitorV3IdleProbe{Enabled: true, Groups: []service.ChannelMonitorV3IdleProbeGroup{}}
 	require.NoError(t, repo.UpdateIdleProbe(t.Context(), cfg.IdleProbe))
-	return repo.(service.GroupMonitoringTurnRepository), service.GroupMonitoringQueueConfig{Version: cfg.Version, IdleProbe: &cfg.IdleProbe}
+	return assertions.Type[service.GroupMonitoringTurnRepository](t, repo), service.GroupMonitoringQueueConfig{Version: cfg.Version, IdleProbe: &cfg.IdleProbe}
 }
 
 func groupTurn(t *testing.T, queue *service.GroupMonitoringQueue, id int64) service.GroupMonitoringTurn {
@@ -74,9 +75,9 @@ func TestGroupMonitoringTurnsPersistenceCASAndInventory(t *testing.T) {
 				wg.Go(func() {
 					var peer service.GroupMonitoringTurnRepository
 					if lane == "v2" {
-						peer = NewChannelMonitorV2Repository(db).(service.GroupMonitoringTurnRepository)
+						peer = assertions.Type[service.GroupMonitoringTurnRepository](t, NewChannelMonitorV2Repository(db))
 					} else {
-						peer = NewChannelMonitorV3Repository(db).(service.GroupMonitoringTurnRepository)
+						peer = assertions.Type[service.GroupMonitoringTurnRepository](t, NewChannelMonitorV3Repository(db))
 					}
 					turn, ok, err := peer.ClaimGroupMonitoringTurn(ctx, before)
 					done <- reply{turn, ok, err}

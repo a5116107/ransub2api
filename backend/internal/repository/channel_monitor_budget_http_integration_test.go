@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -720,7 +721,7 @@ func TestCNProviderQueueBudgetHTTPPostgresCyclesAndStop(t *testing.T) {
 	policy.Enabled, policy.RecoveryReservePercent, policy.RequestsPerDay = true, 0, 4
 	policy, err := budget.SaveSettings(ctx, policy)
 	require.NoError(t, err)
-	gate := &cnQueueCycleAccountRepo{AccountRepository: accounts, CNMonitoringTurnRepository: accounts.(service.CNMonitoringTurnRepository), cycles: make(chan struct{}), resume: make(chan struct{})}
+	gate := &cnQueueCycleAccountRepo{AccountRepository: accounts, CNMonitoringTurnRepository: assertions.Type[service.CNMonitoringTurnRepository](t, accounts), cycles: make(chan struct{}), resume: make(chan struct{})}
 	svc := service.NewCNProviderBalanceCheckService(gate,
 		service.NewCNProviderBalanceService(accounts, nil, repository.NewHTTPUpstream(cfg), cfg), nil, cfg, time.Millisecond)
 	svc.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))

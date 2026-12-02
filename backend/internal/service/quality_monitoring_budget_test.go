@@ -20,6 +20,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service/basispoints"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 )
@@ -75,7 +76,7 @@ func TestScheduledAstraCandyMonitoringBudgetLeaseLossAndRecovery(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				// Ticket timestamps intentionally reject pre-2020 claims; advance
 				// synctest's epoch before constructing a valid current fixture.
-				if delta := wallTime.Sub(time.Now()); delta > 0 {
+				if delta := time.Until(wallTime); delta > 0 {
 					time.Sleep(delta)
 				}
 				s, accounts, account, ticket, headers := candyFixture(t)
@@ -232,7 +233,7 @@ func TestStateProbeMonitoringBudgetStopsAndRecovers(t *testing.T) {
 				svc := stateProbeTestService(upstream)
 				svc.openaiGatewayService.httpUpstream = monitoringBudgetHTTP{base: upstream}
 				svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(repo))
-				account := svc.accountRepo.(*stateProbeAccountRepo).account
+				account := assertions.Type[*stateProbeAccountRepo](t, svc.accountRepo).account
 				before, err := json.Marshal(account)
 				require.NoError(t, err)
 				result, err := svc.ProbeOpenAICodexState(t.Context(), 7, "")
@@ -447,7 +448,7 @@ func TestQualityMonitoringBudgetLLMFailoverAndFinalCredentials(t *testing.T) {
 				responses = append([]*http.Response{newJSONResponse(503, `{"error":"busy"}`)}, responses...)
 			}
 			tests, upstream := qualityBudgetTestService(repo, responses...)
-			loaded := tests.accountRepo.(*openAIAccountTestRepo).accountsByID
+			loaded := assertions.Type[*openAIAccountTestRepo](t, tests.accountRepo).accountsByID
 			second := *loaded[2]
 			second.ID = 3
 			second.Credentials = map[string]any{"api_key": "second-quality-fixture", "base_url": "https://second.example/another/v1"}
@@ -541,7 +542,8 @@ func TestQualityMonitoringBudgetNativeInvocation(t *testing.T) {
 					Credentials: map[string]any{"auth_mode": "apikey", "api_key": "fixture-bedrock-key", "aws_region": "us-east-1"}}
 				body := `{"type":"message","content":[{"type":"text","text":"answer"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2,"cache_read_input_tokens":5,"cache_creation_input_tokens":4}}`
 				response := newJSONResponse(http.StatusOK, body)
-				if provider == "vertex" {
+				switch provider {
+				case "vertex":
 					account.Type = AccountTypeServiceAccount
 					account.Credentials = map[string]any{
 						"service_account_json": `{"type":"service_account","project_id":"vertex-proj","private_key_id":"kid","private_key":"-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n","client_email":"svc@vertex-proj.iam.gserviceaccount.com"}`,
@@ -549,7 +551,7 @@ func TestQualityMonitoringBudgetNativeInvocation(t *testing.T) {
 					}
 					response.Header.Set("Content-Type", "text/event-stream")
 					response.Body = io.NopCloser(strings.NewReader("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":0,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":4}}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\ndata: {\"type\":\"message_stop\"}\n\n"))
-				} else if provider == "bedrock_sigv4" {
+				case "bedrock_sigv4":
 					account.Credentials = map[string]any{"aws_access_key_id": "AKIAFIXTUREBUDGET1234", "aws_secret_access_key": "fixture-secret", "aws_region": "us-east-1"}
 				}
 				upstream := &queuedHTTPUpstreamStub{responses: []*http.Response{response}}
@@ -563,14 +565,15 @@ func TestQualityMonitoringBudgetNativeInvocation(t *testing.T) {
 				}
 				denial := &MonitoringProbeBudgetDenial{Reason: "token_limit", Scope: "global_day", RetryAt: time.Now().Add(time.Hour)}
 				repo := &monitoringBudgetRepoStub{}
-				if outcome == "token_limit" || outcome == "unmarked" {
+				switch outcome {
+				case "token_limit", "unmarked":
 					repo.acquire = func(request MonitoringProbeBudgetRequest, _ int) (string, error) {
 						if request.MeterTokens {
 							return "", denial
 						}
 						return "fixture-lease", nil
 					}
-				} else if outcome == "settlement_failure" {
+				case "settlement_failure":
 					repo.releaseErr = errors.New("fixture SQL failure")
 				}
 				tests.SetMonitoringBudget(NewMonitoringProbeBudgetService(repo))
@@ -629,14 +632,15 @@ func TestQualityMonitoringBudgetJevActualUsage(t *testing.T) {
 			})
 			repo := &monitoringBudgetRepoStub{}
 			denial := &MonitoringProbeBudgetDenial{Reason: "token_limit", Scope: "global_day", RetryAt: time.Now().Add(time.Hour)}
-			if outcome == "token_limit" {
+			switch outcome {
+			case "token_limit":
 				repo.acquire = func(request MonitoringProbeBudgetRequest, _ int) (string, error) {
 					if request.MeterTokens {
 						return "", denial
 					}
 					return "fixture-lease", nil
 				}
-			} else if outcome == "settlement_failure" {
+			case "settlement_failure":
 				repo.releaseErr = errors.New("PRIVATE_FIXTURE_SQL_FAILURE")
 			}
 			svc.monitoringBudget = NewMonitoringProbeBudgetService(repo)
@@ -760,9 +764,10 @@ func TestQualityMonitoringBudgetAdaptiveNativeBases(t *testing.T) {
 		for _, bases := range []string{"separate_hosts", "tenant_paths", "defaults"} {
 			t.Run(platform+"/"+bases, func(t *testing.T) {
 				account := adaptiveCNAccountTestAccount(2, platform)
-				if bases == "defaults" {
+				switch bases {
+				case "defaults":
 					delete(account.Credentials, "api_base_urls")
-				} else if bases == "tenant_paths" {
+				case "tenant_paths":
 					account.Credentials["api_base_urls"] = map[string]any{
 						APIProtocolChatCompletions: "https://quality.example/chat/v1",
 						APIProtocolAnthropic:       "https://quality.example/anthropic",
@@ -1279,7 +1284,7 @@ func TestQualityMonitoringBudgetBPSImageEditsAndFallback(t *testing.T) {
 			account.Credentials["base_url"] = "https://native.example/tenant"
 			ctx := NewMonitoringProbeBudgetService(repo).qualityContext(t.Context())
 			ctx = withPelicanTestOptions(ctx, pelicanTestOptions{observeOnly: true})
-			probe := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext)
+			probe := assertions.Type[monitoringProbeBudgetContext](t, ctx.Value(monitoringProbeBudgetKey{}))
 			probe.sites = []string{"https://native.example/tenant"}
 			ctx = context.WithValue(ctx, monitoringProbeBudgetKey{}, probe)
 			c, _ := newTestContext()

@@ -65,11 +65,12 @@ func TestSchedulerPublicationDiagnostics(t *testing.T) {
 				}
 				return nil
 			})
-			if failure == "complete" {
+			switch failure {
+			case "complete":
 				require.NoError(t, err)
-			} else if failure == "lock" {
+			case "lock":
 				require.ErrorIs(t, err, context.DeadlineExceeded)
-			} else {
+			default:
 				require.ErrorIs(t, err, privateError)
 			}
 			require.Equal(t, failure == "publish" || failure == "complete", called)
@@ -87,11 +88,12 @@ func TestSchedulerPublicationDiagnostics(t *testing.T) {
 			if failure != "begin" {
 				require.Equal(t, float64(2), record["lock_count"], "counts must describe deduplicated lock keys")
 			}
-			if failure == "lock" {
+			switch failure {
+			case "lock":
 				require.Equal(t, "deadline", record["failure_kind"])
-			} else if failure == "complete" {
+			case "complete":
 				require.Equal(t, "none", record["failure_kind"])
-			} else {
+			default:
 				require.Equal(t, "error", record["failure_kind"])
 			}
 			for _, secret := range []string{"987654321012345", "876543210123456", privateError.Error()} {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,7 +45,7 @@ func TestBillingManualApplicabilityClientFunctionLifecycle(t *testing.T) {
 	view := UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))
 	require.Equal(t, "active", view["status"])
 	require.Equal(t, 4, view["schema_version"])
-	entries := view["entries"].([]upstreamBillingApplicabilityEntry)
+	entries := assertions.Type[[]upstreamBillingApplicabilityEntry](t, view["entries"])
 	require.Equal(t, "client_function", entries[0].Capability)
 	require.Equal(t, "covered", entries[0].Conclusion)
 	require.Equal(t, 2, entries[0].PriceReference.Version)
@@ -93,7 +94,7 @@ func TestBillingManualApplicabilityResponsesOutputLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	view := UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))
 	require.Equal(t, 2, view["schema_version"])
-	entries := view["entries"].([]upstreamBillingApplicabilityEntry)
+	entries := assertions.Type[[]upstreamBillingApplicabilityEntry](t, view["entries"])
 	require.Equal(t, "auto", entries[0].ReasoningSummary)
 	require.True(t, entries[0].IncludeEncryptedContent)
 	require.Equal(t, "covered", entries[0].Conclusion)
@@ -121,7 +122,7 @@ func TestBillingManualApplicabilityVerbosityLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			view := UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))
 			require.Equal(t, 3, view["schema_version"])
-			entries := view["entries"].([]upstreamBillingApplicabilityEntry)
+			entries := assertions.Type[[]upstreamBillingApplicabilityEntry](t, view["entries"])
 			require.Equal(t, verbosity, entries[0].TextVerbosity)
 			require.Equal(t, "covered", entries[0].Conclusion)
 			raw, err := json.Marshal(account.Extra)

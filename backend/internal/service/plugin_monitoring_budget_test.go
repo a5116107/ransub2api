@@ -116,7 +116,8 @@ func TestPluginMonitoringBudgetBoundary(t *testing.T) {
 			require.NoError(t, err)
 			request.Header.Set("X-Automatic-Monitoring-Probe", "true")
 			response, handled, err := manager.RoundTripOpenAIOAuth(ctx, request, "", stateProbeAccount())
-			if mode == "automatic" {
+			switch mode {
+			case "automatic":
 				require.Nil(t, response)
 				require.True(t, handled, "a deferred plugin must not fall through to native HTTP")
 				denial := monitoringProbeDeferral(err, time.Now())
@@ -126,13 +127,13 @@ func TestPluginMonitoringBudgetBoundary(t *testing.T) {
 				require.ErrorIs(t, monitoringProbeLocalError(ctx), err, "SSE must retain the local typed result")
 				require.Equal(t, 1, closed)
 				require.Zero(t, api.calls.Load())
-			} else if mode == "not_bound" {
+			case "not_bound":
 				require.False(t, handled)
 				require.Nil(t, response)
 				require.NoError(t, err)
 				require.Zero(t, api.calls.Load())
 				require.NoError(t, request.Body.Close())
-			} else {
+			default:
 				require.NoError(t, err)
 				require.True(t, handled)
 				require.NotNil(t, response)
@@ -296,7 +297,8 @@ func TestPluginMonitoringBudgetGroupEntrypoints(t *testing.T) {
 			router := &groupTestRouterFake{steps: []routeStep{{account: account}, {account: stateProbeAccount()}}}
 			groups, showcase := newGroupTestService(repo, router, tests.RunPelicanBackground)
 			var result *MonitoringProbeBudgetDenial
-			if mode == "idle" {
+			switch mode {
+			case "idle":
 				prober, idleRepo, _ := monitorV3ProberFixture(router, tests.RunPelicanBackground)
 				t.Cleanup(prober.Stop)
 				prober.RunDue(t.Context(), monitorV3ProbeTick)
@@ -304,14 +306,14 @@ func TestPluginMonitoringBudgetGroupEntrypoints(t *testing.T) {
 				require.Equal(t, ChannelMonitorV3ProbeDeferred, idleRepo.finished[0].Outcome)
 				require.Empty(t, idleRepo.finished[0].ErrorMessage)
 				result = idleRepo.finished[0].BudgetDeferral
-			} else if mode == "candy" {
+			case "candy":
 				candyRepo := &candyRepoFake{channelMonitorV2RepoStub: channelMonitorV2RepoStub{config: candyConfigFixture()}}
 				candyServiceFixture(candyRepo, groups).RunDue(t.Context(), groupTestNow)
 				require.Len(t, candyRepo.results, 1)
 				require.Equal(t, "deferred", candyRepo.results[0].Verdict)
 				require.Empty(t, candyRepo.results[0].AnswerPreview)
 				result = candyRepo.results[0].BudgetDeferral
-			} else {
+			default:
 				if mode == "manual" {
 					require.NoError(t, groups.RunNow(t.Context(), plan.ID))
 					groups.runs.Wait()

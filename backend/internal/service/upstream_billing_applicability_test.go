@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -77,7 +78,7 @@ func TestBillingApplicabilityResponsesOutputScope(t *testing.T) {
 						body["type"] = "response.create"
 					}
 					if summary != "" {
-						body["reasoning"].(map[string]any)["summary"] = summary
+						assertions.Type[map[string]any](t, body["reasoning"])["summary"] = summary
 					}
 					if encrypted {
 						body["include"] = []string{"reasoning.encrypted_content"}
@@ -318,18 +319,30 @@ func TestBillingApplicabilityContract(t *testing.T) {
 		want   string
 	}{
 		{"covered", func(map[string]any) {}, "covered"},
-		{"explicit exception", func(d map[string]any) { d["entries"].([]map[string]any)[0]["group_rate_applies"] = false }, "excluded"},
-		{"explicit unknown", func(d map[string]any) { d["entries"].([]map[string]any)[0]["group_rate_applies"] = nil }, "unknown"},
-		{"missing is not false", func(d map[string]any) { delete(d["entries"].([]map[string]any)[0], "group_rate_applies") }, "unknown"},
-		{"limited context not measured", func(d map[string]any) { d["entries"].([]map[string]any)[0]["context"] = "long" }, "unknown"},
+		{"explicit exception", func(d map[string]any) {
+			assertions.Type[[]map[string]any](t, d["entries"])[0]["group_rate_applies"] = false
+		}, "excluded"},
+		{"explicit unknown", func(d map[string]any) {
+			assertions.Type[[]map[string]any](t, d["entries"])[0]["group_rate_applies"] = nil
+		}, "unknown"},
+		{"missing is not false", func(d map[string]any) {
+			delete(assertions.Type[[]map[string]any](t, d["entries"])[0], "group_rate_applies")
+		}, "unknown"},
+		{"limited context not measured", func(d map[string]any) { assertions.Type[[]map[string]any](t, d["entries"])[0]["context"] = "long" }, "unknown"},
 		{"context exception blocks generic borrowing", func(d map[string]any) {
 			exception := billingApplicabilityEntry("responses_http", "unspecified", false)
 			exception["context"] = "long"
-			d["entries"] = append(d["entries"].([]map[string]any), exception)
+			d["entries"] = append(assertions.Type[[]map[string]any](t, d["entries"]), exception)
 		}, "unknown"},
-		{"protocol not inherited", func(d map[string]any) { d["entries"].([]map[string]any)[0]["protocol"] = "chat_http" }, "unknown"},
-		{"tier not normalized", func(d map[string]any) { d["entries"].([]map[string]any)[0]["service_tier"] = "default" }, "unknown"},
-		{"effort not inherited", func(d map[string]any) { d["entries"].([]map[string]any)[0]["reasoning_effort"] = "high" }, "unknown"},
+		{"protocol not inherited", func(d map[string]any) {
+			assertions.Type[[]map[string]any](t, d["entries"])[0]["protocol"] = "chat_http"
+		}, "unknown"},
+		{"tier not normalized", func(d map[string]any) {
+			assertions.Type[[]map[string]any](t, d["entries"])[0]["service_tier"] = "default"
+		}, "unknown"},
+		{"effort not inherited", func(d map[string]any) {
+			assertions.Type[[]map[string]any](t, d["entries"])[0]["reasoning_effort"] = "high"
+		}, "unknown"},
 		{"expired exact boundary", func(d map[string]any) { d["expires_at"] = at.Add(time.Second).Format(time.RFC3339Nano) }, "expired"},
 		{"v3 plain remains compatible", func(d map[string]any) { d["schema_version"] = 3 }, "covered"},
 		{"version unsupported", func(d map[string]any) { d["schema_version"] = 4 }, "invalid"},
@@ -338,15 +351,15 @@ func TestBillingApplicabilityContract(t *testing.T) {
 		{"expiry missing", func(d map[string]any) { delete(d, "expires_at") }, "invalid"},
 		{"ttl exceeds cap", func(d map[string]any) { d["expires_at"] = at.Add(24*time.Hour + time.Second).Format(time.RFC3339Nano) }, "invalid"},
 		{"empty entries", func(d map[string]any) { d["entries"] = []map[string]any{} }, "invalid"},
-		{"wildcard not a proof", func(d map[string]any) { d["entries"].([]map[string]any)[0]["model"] = "*" }, "invalid"},
+		{"wildcard not a proof", func(d map[string]any) { assertions.Type[[]map[string]any](t, d["entries"])[0]["model"] = "*" }, "invalid"},
 		{"conflicting entries", func(d map[string]any) {
-			d["entries"] = append(d["entries"].([]map[string]any), billingApplicabilityEntry("responses_http", "unspecified", false))
+			d["entries"] = append(assertions.Type[[]map[string]any](t, d["entries"]), billingApplicabilityEntry("responses_http", "unspecified", false))
 		}, "conflict"},
 		{"unknown conflicts with pass", func(d map[string]any) {
-			d["entries"] = append(d["entries"].([]map[string]any), billingApplicabilityEntry("responses_http", "unspecified", nil))
+			d["entries"] = append(assertions.Type[[]map[string]any](t, d["entries"]), billingApplicabilityEntry("responses_http", "unspecified", nil))
 		}, "conflict"},
 		{"unrelated exception local only", func(d map[string]any) {
-			d["entries"] = append(d["entries"].([]map[string]any), billingApplicabilityEntry("responses_http", "priority", false))
+			d["entries"] = append(assertions.Type[[]map[string]any](t, d["entries"]), billingApplicabilityEntry("responses_http", "priority", false))
 		}, "covered"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -366,7 +379,7 @@ func TestBillingApplicabilitySanitizesAndDoesNotRejuvenate(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Second)
 	fixture := billingApplicabilityFixture(at, billingApplicabilityEntry("responses_http", "unspecified", true))
 	fixture["source"], fixture["api_key"] = "https://private.example/TOKEN", "secret-field-fixture"
-	fixture["entries"].([]map[string]any)[0]["api_key"] = "secret-entry-fixture"
+	assertions.Type[[]map[string]any](t, fixture["entries"])[0]["api_key"] = "secret-entry-fixture"
 	data, err := parseUpstreamBillingProbeResponse(billingApplicabilityBody(t, at, fixture))
 	require.NoError(t, err)
 	encoded, err := json.Marshal(data)
@@ -471,7 +484,7 @@ func TestBillingApplicabilityReplayAndDowngrade(t *testing.T) {
 				require.Equal(t, "failed", snapshot.Status)
 				require.Equal(t, "applicability_declaration_replayed", snapshot.LastError)
 				require.Nil(t, rate)
-				require.Equal(t, "fixture-1", stringMapValue(snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any), "source_version"))
+				require.Equal(t, "fixture-1", stringMapValue(assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey]), "source_version"))
 			}
 		})
 	}
@@ -610,12 +623,12 @@ func TestBillingApplicabilityPhysicalRetryRechecksExpiry(t *testing.T) {
 			req, err = svc.guardOpenAIProfitRequest(req, account)
 			require.NoError(t, err, "entry admission has valid evidence")
 			if source == "manual" {
-				stored := account.Extra[UpstreamBillingManualApplicabilityExtraKey].(upstreamBillingManualApplicability)
+				stored := assertions.Type[upstreamBillingManualApplicability](t, account.Extra[UpstreamBillingManualApplicabilityExtraKey])
 				stored.ExpiresAt = time.Now().Add(-time.Second)
 				account.Extra[UpstreamBillingManualApplicabilityExtraKey] = stored
 			} else {
 				snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
-				snapshot.Data[upstreamBillingApplicabilityKey].(map[string]any)["expires_at"] = time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+				assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["expires_at"] = time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
 				account.Extra[UpstreamBillingProbeExtraKey] = snapshot
 			}
 			// No HTTPUpstream is installed: a stale physical attempt must stop before

@@ -49,7 +49,11 @@ func TestPriorityAnalysisPostgresCancellationAndDeadline(t *testing.T) {
 				// can prevent this independent transaction taking the table lock.
 				blocker, err := integrationDB.BeginTx(context.Background(), nil)
 				require.NoError(t, err)
-				defer blocker.Rollback()
+				defer func() {
+					if err := blocker.Rollback(); err != nil {
+						require.ErrorIs(t, err, sql.ErrTxDone)
+					}
+				}()
 				_, err = blocker.ExecContext(context.Background(), `LOCK TABLE usage_logs IN ACCESS EXCLUSIVE MODE`)
 				require.NoError(t, err)
 				ctx, cancel := context.WithCancel(context.Background())

@@ -102,7 +102,7 @@ function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, 
     Date.parse(v.window_from) > Date.parse(v.window_until) || Date.parse(v.window_until) > Date.parse(at) || Date.parse(v.window_until) - Date.parse(v.window_from) > 86400000 ||
     Object.keys(v).some(k => !['version', 'status', 'source', 'sampling_basis', 'traffic_source', 'supplier_group_status', 'model_identity', 'window_from', 'window_until', 'model', 'transport', 'stats'].includes(k))) return false
   if (v.status === 'scope_not_covered' || v.status === 'query_failed') return v.stats === undefined
-  if (scope.capability !== 'text' || item.platform !== 'openai' || !['responses_http', 'responses_ws_v2', 'chat_http'].includes(scope.protocol) ||
+  if (!['text', 'client_function'].includes(scope.capability) || item.platform !== 'openai' || !['responses_http', 'responses_ws_v2', 'chat_http'].includes(scope.protocol) ||
     typeof v.model !== 'string' || !/^[!-~]{1,200}$/.test(v.model) || v.transport !== (scope.protocol === 'responses_ws_v2' ? 'ws_turn' : 'http') ||
     !instant(item.updated_at) || Date.parse(v.window_from) < Date.parse(item.updated_at)) return false
   if (v.status === 'no_samples') return v.stats === undefined

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -255,7 +256,7 @@ func TestProcurementAvailabilityBothSchedulersKeepHealthyBinding(t *testing.T) {
 			group.ProcurementPolicy = procurementCurrentAvailabilityPolicy()
 			for _, state := range []string{"first-fails", "first-recovers"} {
 				ctx := billingCandidateContext(t, svc, group, `{"model":"gpt-fixture","input":"fixture","service_tier":"priority"}`)
-				gate := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+				gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
 				gate.availabilityReader = procurementAvailabilityTestReader(func(ctx context.Context, a *Account) ([]*AvailabilityReport, error) {
 					status := "pass"
 					if state == "first-fails" && a.ID == first.ID {

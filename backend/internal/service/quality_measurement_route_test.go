@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 )
@@ -139,11 +140,12 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 			for _, private := range []string{"route-fixture-secret", "private-grant", "fingerprint", "connection_revision", "_quality_observed_route"} {
 				require.NotContains(t, string(raw), private)
 			}
-			if scenario == "synthetic-response" {
+			switch scenario {
+			case "synthetic-response":
 				require.Zero(t, calls.Load())
-			} else if scenario == "redirect" {
+			case "redirect":
 				require.EqualValues(t, 2, calls.Load())
-			} else {
+			default:
 				require.EqualValues(t, 1, calls.Load())
 			}
 		})
@@ -179,7 +181,7 @@ func TestQualityMeasurementRouteManagedSocket(t *testing.T) {
 			binding := gateway.bindOpenAIWSHandshake(account, "wire-model", headers, target)
 			wire, _, _, err := newDefaultOpenAIWSClientDialer().Dial(t.Context(), target, headers, "")
 			require.NoError(t, err)
-			t.Cleanup(func() { _ = wire.(openAIWSForceCloser).CloseNow() })
+			t.Cleanup(func() { _ = assertions.Type[openAIWSForceCloser](t, wire).CloseNow() })
 			if scenario == "revision-changed" {
 				account.AuthConnectionRevision++
 			}

@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -43,7 +44,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		if mode.Load() == 2 {
 			w.WriteHeader(http.StatusOK)
-			w.(http.Flusher).Flush()
+			assertions.Type[http.Flusher](t, w).Flush()
 			entered <- struct{}{}
 			<-r.Context().Done()
 			return
@@ -57,7 +58,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 			write(map[string]any{"type": "response.function_call_arguments.done", "item_id": "fc_fixture", "arguments": `{"a":7,"b":11}`})
 			output = []any{map[string]any{"type": "function_call", "id": "fc_fixture", "call_id": "call_fixture", "name": "add_numbers", "arguments": `{"a":7,"b":11}`}}
 			if mode.Load() == 3 {
-				output[0].(map[string]any)["arguments"] = `{"a":8,"b":11}`
+				assertions.Type[map[string]any](t, output[0])["arguments"] = `{"a":8,"b":11}`
 			}
 		} else {
 			if gjson.GetBytes(body, "input.2.call_id").String() != "call_fixture" || gjson.GetBytes(body, "input.2.output").String() != `{"sum":18}` {
@@ -137,7 +138,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	alias := *account
 	alias.ID, alias.Name = 0, "same-tool-key-alias"
 	require.NoError(t, accounts.Create(ctx, &alias))
-	authority := repository.ProvideHTTPUpstream(cfg, nil, rdb, nil).(service.UpstreamKeyConcurrency)
+	authority := assertions.Type[service.UpstreamKeyConcurrency](t, repository.ProvideHTTPUpstream(cfg, nil, rdb, nil))
 	_, release, err := authority.AcquireUpstreamKeySlots(ctx, []string{fingerprint})
 	require.NoError(t, err)
 	t.Cleanup(release)
@@ -337,7 +338,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 		_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account.ID, string(raw))
 		require.NoError(t, err)
 		channel := repository.NewChannelRepository(db)
-		mapping, err := channel.(service.ProcurementSourceMappingRepository).CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "tool-source", SiteName: "Tool source", Platform: "openai", ExternalGroupID: "42", LocalGroupID: groupID, AccountID: account.ID, Confirm: true})
+		mapping, err := assertions.Type[service.ProcurementSourceMappingRepository](t, channel).CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "tool-source", SiteName: "Tool source", Platform: "openai", ExternalGroupID: "42", LocalGroupID: groupID, AccountID: account.ID, Confirm: true})
 		require.NoError(t, err)
 		command := &service.ProcurementPreviewCommand{SourceMapping: &service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Requests: []service.ProfitPreviewRequestScope{{AccountID: account.ID, PublicModel: plan.ModelID,
 			Scope: service.AvailabilityRequestScope{Version: 3, Protocol: "responses_http", Model: plan.ModelID, Stream: true, ServiceTier: "unspecified", ReasoningEffort: "low", IncludeEncryptedContent: true, Capability: "text"}}}}
@@ -423,7 +424,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 				}
 				finished := make(chan outcome, 1)
 				go func() {
-					data, readErr := channel.(service.ProcurementCatalogRepository).PreviewProcurementClassification(readCtx, command)
+					data, readErr := assertions.Type[service.ProcurementCatalogRepository](t, channel).PreviewProcurementClassification(readCtx, command)
 					finished <- outcome{data, readErr}
 				}()
 				require.Eventually(t, func() bool {
@@ -432,14 +433,15 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 					return err == nil && waiting
 				}, 5*time.Second, 10*time.Millisecond)
 				var changedAt time.Time
-				if scenario == "cancel" {
+				switch scenario {
+				case "cancel":
 					stop()
-				} else if scenario == "expires_while_reading" {
+				case "expires_while_reading":
 					_, err = gate.ExecContext(readCtx, `SELECT pg_sleep(GREATEST(0,EXTRACT(EPOCH FROM ($1::timestamptz-clock_timestamp()))))`, detail.ToolCallValidity.Freshness.ExpiresAt)
 					require.NoError(t, err)
 					require.NoError(t, gate.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&changedAt))
 					require.NoError(t, gate.Rollback())
-				} else {
+				default:
 					_, err = gate.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, plan.ID)
 					require.NoError(t, err)
 					require.NoError(t, gate.QueryRowContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"snapshot-rotated-key"') WHERE id=$1 RETURNING clock_timestamp()`, account.ID).Scan(&changedAt))
@@ -451,11 +453,12 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 				case <-time.After(5 * time.Second):
 					t.Fatal("source tool read did not release its database wait")
 				}
-				if scenario == "cancel" {
+				switch scenario {
+				case "cancel":
 					require.Error(t, read.err)
 					require.Nil(t, read.result)
 					require.NoError(t, gate.Rollback())
-				} else if scenario == "expires_while_reading" {
+				case "expires_while_reading":
 					require.NoError(t, read.err)
 					v := read.result.Results[0].ToolCall.Validity
 					require.Equal(t, "matching", v.Status)
@@ -466,7 +469,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, "expired", again.ToolCallValidity.Freshness.Status)
 					require.Equal(t, "pass", again.PelicanConfig.ToolCallResult.Status, "expiration is not a rewritten historical verdict")
-				} else {
+				default:
 					require.NoError(t, read.err)
 					require.Equal(t, "matching", read.result.Results[0].SourceObservation.State)
 					require.Equal(t, "matching", read.result.Results[0].ToolCall.Validity.Status, "source and tool detail must use one snapshot")
@@ -480,9 +483,9 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 				require.Equal(t, "matching", readSource().Results[0].ToolCall.Validity.Status)
 			})
 		}
-		_, err = channel.(service.ProcurementCatalogRepository).PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{groupID}), command)
+		_, err = assertions.Type[service.ProcurementCatalogRepository](t, channel).PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{groupID}), command)
 		require.ErrorIs(t, err, service.ErrObserverScope)
-		_, err = channel.(service.ProcurementCatalogRepository).PreviewProcurementClassification(canceled, command)
+		_, err = assertions.Type[service.ProcurementCatalogRepository](t, channel).PreviewProcurementClassification(canceled, command)
 		require.Error(t, err)
 		require.Equal(t, "historical", readSource().Results[0].ToolCall.Status)
 		require.Equal(t, callsBefore, calls.Load(), "all source reads are free of supplier calls")

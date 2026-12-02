@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -196,12 +197,12 @@ func TestPreviewProfitAdmissionFinalScopes(t *testing.T) {
 		{"manual not qualified", "not_declared", "profit_upstream_scope_not_declared", func(a *Account, _ *AvailabilityRequestScope) { a.Extra[UpstreamBillingRateSyncEnabledExtraKey] = false }, false},
 		{"expired independently", "expired", "profit_upstream_scope_expired", func(a *Account, _ *AvailabilityRequestScope) {
 			snap := decodeUpstreamBillingProbeSnapshot(a.Extra)
-			snap.Data[upstreamBillingApplicabilityKey].(map[string]any)["expires_at"] = at.Add(30 * time.Second).Format(time.RFC3339Nano)
+			assertions.Type[map[string]any](t, snap.Data[upstreamBillingApplicabilityKey])["expires_at"] = at.Add(30 * time.Second).Format(time.RFC3339Nano)
 			a.Extra[UpstreamBillingProbeExtraKey] = snap
 		}, false},
 		{"unknown public alias", "covered", "model_not_supported", func(_ *Account, s *AvailabilityRequestScope) {}, false},
 		{"public mapping changed", "covered", "model_mapping_unconfirmed", func(a *Account, _ *AvailabilityRequestScope) {
-			a.Credentials["model_mapping"].(map[string]any)["public-fixture"] = "another-wire-model"
+			assertions.Type[map[string]any](t, a.Credentials["model_mapping"])["public-fixture"] = "another-wire-model"
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

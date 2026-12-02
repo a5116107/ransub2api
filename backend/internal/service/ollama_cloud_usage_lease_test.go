@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,7 +70,7 @@ func ollamaLeaderLeaseFixture(t *testing.T, count int) (*OllamaCloudUsageService
 
 func TestOllamaCloudUsageLeaderCoordinationErrorStopsBeforeScan(t *testing.T) {
 	svc, repo := ollamaLeaderLeaseFixture(t, 1)
-	upstream := svc.httpUpstream.(*ollamaUsageHTTPStub)
+	upstream := assertions.Type[*ollamaUsageHTTPStub](t, svc.httpUpstream)
 	svc.lockCache = &fakeLeaderLockCache{acquireErr: errors.New("fixture coordinator unavailable")}
 	err := svc.RunDue(t.Context())
 	require.Error(t, err, "a configured Redis failure must not degrade to uncoordinated execution")

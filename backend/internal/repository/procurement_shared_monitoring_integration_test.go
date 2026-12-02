@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -48,7 +49,7 @@ func TestProcurementSharedMonitoringPersistencePostgresHTTP(t *testing.T) {
 	settings.Enabled, settings.RequestsPerDay, settings.RecoveryReservePercent = true, 10000, 0
 	settings, err = budget.SaveSettings(ctx, settings)
 	require.NoError(t, err)
-	repo := repository.NewChannelRepository(db).(service.ProcurementSharedMonitoringRepository)
+	repo := assertions.Type[service.ProcurementSharedMonitoringRepository](t, repository.NewChannelRepository(db))
 	native := repository.NewScheduledTestPlanRepository(db)
 	users := repository.NewUserRepository(client, db)
 	auth := service.NewAuthService(client, users, nil, nil, &config.Config{JWT: config.JWTConfig{Secret: "shared-local-fixture", ExpireHour: 1}}, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -107,7 +108,7 @@ func TestProcurementSharedMonitoringPersistencePostgresHTTP(t *testing.T) {
 		return out
 	}
 	initial := snapshot()
-	require.NoError(t, native.(service.ProcurementSharedMonitoringMaintainer).ReconcileProcurementSharedMonitoring(ctx))
+	require.NoError(t, assertions.Type[service.ProcurementSharedMonitoringMaintainer](t, native).ReconcileProcurementSharedMonitoring(ctx))
 	require.Equal(t, initial, snapshot(), "old installations do not opt in or create authority")
 	command := service.ProcurementSharedMonitoringCommand{Version: 2, Products: []service.ProcurementMonitoringProductSelection{{ProductID: first, PresetID: preset}, {ProductID: second, PresetID: otherPreset}}}
 	preview := func(c service.ProcurementSharedMonitoringCommand) *service.ProcurementSharedMonitoringPreview {
@@ -187,7 +188,7 @@ func TestProcurementSharedMonitoringPersistencePostgresHTTP(t *testing.T) {
 		_, err = native.Update(ctx, plan)
 		require.ErrorIs(t, err, service.ErrProcurementSharedMonitoringOwned)
 		require.ErrorIs(t, native.Delete(ctx, ids[0]), service.ErrProcurementSharedMonitoringOwned)
-		_, err = native.(service.QualityOwnershipRepository).QualityOwnership(ctx, ids[0], &service.QualityOwnershipRequest{Delete: true, Confirm: true})
+		_, err = assertions.Type[service.QualityOwnershipRepository](t, native).QualityOwnership(ctx, ids[0], &service.QualityOwnershipRequest{Delete: true, Confirm: true})
 		require.ErrorIs(t, err, service.ErrProcurementSharedMonitoringOwned)
 		require.Equal(t, before, snapshot())
 	})
@@ -396,7 +397,7 @@ func TestProcurementSharedMonitoringPersistencePostgresHTTP(t *testing.T) {
 		w := call("admin", http.MethodPut, "monitoring", []byte(fmt.Sprintf(`{"version":1,"expected_revision":%d,"enabled":true,"confirm":true}`, read().Revision)))
 		require.Equal(t, 200, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), `"enabled":true`)
-		maintainer := native.(service.ProcurementSharedMonitoringMaintainer)
+		maintainer := assertions.Type[service.ProcurementSharedMonitoringMaintainer](t, native)
 		reconcile := func() { t.Helper(); require.NoError(t, maintainer.ReconcileProcurementSharedMonitoring(ctx)) }
 		nativeSnapshot := func() map[string]string {
 			t.Helper()

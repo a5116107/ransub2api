@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -415,7 +416,7 @@ func TestUpstreamCacheProbeSSEAndDisconnectStopsWarmRounds(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	svc, budget := cacheProbeHTTPFixture(upstream.Client().Do)
-	svc.accountRepo.(*upstreamCacheProbeRepo).account.Credentials["base_url"] = upstream.URL
+	assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo).account.Credentials["base_url"] = upstream.URL
 	done := make(chan error, 1)
 	router := gin.New()
 	router.POST("/cache-probe", func(c *gin.Context) {
@@ -427,7 +428,7 @@ func TestUpstreamCacheProbeSSEAndDisconnectStopsWarmRounds(t *testing.T) {
 	require.NoError(t, err)
 	response, err := server.Client().Do(req)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() { require.NoError(t, response.Body.Close()) }()
 	require.Equal(t, "no-store", response.Header.Get("Cache-Control"))
 	require.Equal(t, "text/event-stream", response.Header.Get("Content-Type"))
 	reader := bufio.NewReader(response.Body)

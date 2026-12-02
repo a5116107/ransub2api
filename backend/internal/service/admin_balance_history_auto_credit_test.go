@@ -42,7 +42,7 @@ func TestAutoCreditBalanceHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
-			defer db.Close()
+			defer func() { mock.ExpectClose(); require.NoError(t, db.Close()) }()
 			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 			repo := &autoCreditHistoryRedeemRepo{codes: []RedeemCode{{ID: 2, Type: "admin_balance", CreatedAt: now.Add(time.Hour), Value: 8000}}}
 			s := &adminServiceImpl{entClient: client, redeemCodeRepo: repo}
@@ -93,7 +93,7 @@ func TestAutoCreditBalanceHistory(t *testing.T) {
 func TestAutoCreditBalanceHistoryFailsOnLedgerError(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { mock.ExpectClose(); require.NoError(t, db.Close()) }()
 	s := &adminServiceImpl{entClient: dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))}
 	mock.ExpectQuery("SELECT COUNT.*FROM auto_credit_ledger").WithArgs(int64(7)).WillReturnError(errors.New("ledger unavailable"))
 	_, _, _, err = s.GetUserBalanceHistory(context.Background(), 7, 1, 15, BalanceHistoryTypeAutoCredit)
