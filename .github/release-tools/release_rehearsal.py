@@ -862,7 +862,7 @@ class Rehearsal:
         candidate = self.app
         migrations = self.migrations()
         legacy_token = self.start_app(self.baseline, 'mixed_legacy', slot='legacy')
-        legacy = self.app
+        legacy = self.result['stages'][-1]['container_id']
         require(candidate != legacy, 'mixed nodes must have different container identities')
         nodes = self.docker('inspect', '--format', '{{.State.Running}}', candidate, legacy).stdout.splitlines()
         require(nodes == ['true', 'true'], 'both application versions must be running')
@@ -932,14 +932,13 @@ class Rehearsal:
 
     def exercise_l1_invalidation(self, key_id, credential, account, original):
         candidate = self.result['mixed_shared_state']['candidate_container_id']
-        self.stop_app()
-        self.app = candidate
-        self.stop_app()
+        self.stop_app(self.result['mixed_shared_state']['legacy_container_id'])
+        self.stop_app(candidate)
         candidate_token = self.start_app(Path(self.args.candidate).resolve(), 'mixed_l1_candidate', l1_enabled=True)
         candidate = self.app
         peer_binary = self.baseline if self.args.l1_peer == 'baseline' else Path(self.args.candidate).resolve()
         peer_token = self.start_app(peer_binary, 'mixed_l1_peer', slot='legacy', l1_enabled=True)
-        peer = self.app
+        peer = self.result['stages'][-1]['container_id']
         nodes = (peer, candidate)
         migrations = self.migrations()
         probe = {'passed': False, 'l1_ttl_seconds': 600, 'l1_reuse_observed': False, 'transitions': [],

@@ -1,12 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-R2 app4eb6f7de1 pushed; one H; no CI; deploy authorized.
-UI8348/53skip; Win/Linux race/vet/lint/build pass.
-PG500->517/rollback/reupgrade pass; fixture7 removed.
-PR17 waits maintainer merge; no self-merge.
-Next Release -> drained deploy -> real business/settlement.
-Prod2.25.5-ransub.2/86a1db655 unchanged; C2/D pending.
+R2 user explicitly approves PR17 review/merge/release/deploy and scoped cleanup.
+Review P2 peer identity/order fixed; unit54 + real Docker L1/recovery pass.
+Candidate app4eb6f7de1 tested; prod .2 unchanged; no CI.
+Next push tool fix, merge PR17, exact-merge .3 build/rehearse/deploy; keep .2 rollback.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -80,13 +78,13 @@ Prod2.25.5-ransub.2/86a1db655 unchanged; C2/D pending.
 | D9.6 | done | 双平台/回退及生产UI/SSE/结算见DECISIONS |
 | R1 | done | 2.25.5-ransub.2/86a1db655上线，程序/镜像/UI/SSE145188唯一结算一致，开发线保留 |
 | R1.1–R1.7 | done | PR7–14发行/迁移回退/UI/唯一结算；版本见DECISIONS |
-| R2 | in_progress | 合并/修复/推送/副本四阶段已验；[PR17](https://github.com/a5116107/ransub2api/pull/17)待维护者合并，发行/生产待 |
+| R2 | in_progress | 合并/修复/推送/副本四阶段已验；[PR17](https://github.com/a5116107/ransub2api/pull/17)审查工具缺口已修；按新授权合并/发行/生产验收中 |
 ## 工作区与验证约定
 - 唯一H盘工作树；不建副本，origin自有、upstream禁推。
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-R2待维护者合并PR17后发行/部署/真实请求验收；C2及原外部证据仍开放。
+R2按本轮授权审核合并/发布并清理闲置产物；C2及原外部证据仍开放。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

@@ -175,6 +175,46 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertEqual(run.resources, [('container', run.app)])
         self.assertEqual(run.app, 'c' * 64)
 
+    def test_mixed_l1_stops_captured_legacy_before_restarting_candidate(self):
+        run = rehearsal.Rehearsal(self.args)
+        candidate, legacy = 'c' * 64, 'd' * 64
+        run.app = candidate
+        run.resources = [('container', candidate), ('container', legacy)]
+        run.result['mixed_shared_state'] = {'candidate_container_id': candidate,
+                                           'legacy_container_id': legacy}
+        with patch.object(run, 'docker') as docker, \
+                patch.object(run, 'start_app', side_effect=RuntimeError('reached candidate restart')):
+            with self.assertRaisesRegex(RuntimeError, 'reached candidate restart'):
+                run.exercise_l1_invalidation(1, 'synthetic-key', 1, 'original')
+        self.assertEqual(docker.call_args_list[0].args, ('stop', '--time', '20', legacy))
+        self.assertEqual(docker.call_args_list[2].args, ('stop', '--time', '20', candidate))
+        self.assertEqual(run.resources, [])
+
+    def test_mixed_l1_warms_captured_peer_without_replacing_candidate_selection(self):
+        run = rehearsal.Rehearsal(self.args)
+        candidate, legacy, restarted, peer = ('c' * 64, 'd' * 64, 'e' * 64, 'f' * 64)
+        run.app = candidate
+        run.resources = [('container', candidate), ('container', legacy)]
+        run.result['mixed_shared_state'] = {'candidate_container_id': candidate,
+                                           'legacy_container_id': legacy}
+
+        def start(_binary, _stage, *, slot=None, l1_enabled=False):
+            self.assertTrue(l1_enabled)
+            identity = peer if slot == 'legacy' else restarted
+            if slot is None:
+                run.app = identity
+            run.resources.append(('container', identity))
+            run.result['stages'].append({'container_id': identity})
+            return 'synthetic-token'
+
+        with patch.object(run, 'docker'), patch.object(run, 'start_app', side_effect=start), \
+                patch.object(run, 'migrations', return_value={}), \
+                patch.object(run, 'api', side_effect=RuntimeError('reached L1 warmup')) as api:
+            with self.assertRaisesRegex(RuntimeError, 'reached L1 warmup'):
+                run.exercise_l1_invalidation(1, 'synthetic-key', 1, 'original')
+        self.assertEqual(api.call_args.kwargs['container'], peer)
+        self.assertEqual(run.app, restarted)
+
     def overlap_fixture(self, drop_candidate_field=False):
         run = rehearsal.Rehearsal(self.args)
         run.app, run.db, run.redis = 'c' * 64, 'e' * 64, 'f' * 64
@@ -356,7 +396,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 key_name = None
 
                 def start(*args, **kwargs):
-                    run.app = 'legacy-node'
+                    run.result['stages'].append({'container_id': 'legacy-node'})
                     return 'legacy-token'
 
                 def api(method, path, body=None, token=None, *, container=None):
@@ -433,7 +473,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 run.app, run.db, run.redis = 'candidate-node', 'shared-db', 'shared-redis'
 
                 def start(*args, **kwargs):
-                    run.app = 'legacy-node'
+                    run.result['stages'].append({'container_id': 'legacy-node'})
                     return 'legacy-token'
 
                 with patch.object(run, 'start_app', side_effect=start), \
