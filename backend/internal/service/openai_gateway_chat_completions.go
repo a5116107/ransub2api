@@ -146,10 +146,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		gjson.GetBytes(body, "model").String(),
 	)
 	if admissionErr != nil {
-		if !agentIdentityTaskRecoveryWasTried(ctx) {
-			return nil, markOpenAIInitialAdmissionError(admissionErr)
-		}
-		return nil, admissionErr
+		return nil, markOpenAIInitialAdmissionError(ctx, admissionErr)
 	}
 	account = latest
 	// Alias normalization must follow the payload shape: Responses-shaped
@@ -918,13 +915,9 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
 	}
-	// Grok chat bridge: bill native search tools found in the terminal Responses body.
-	if account != nil && account.IsGrok() && finalResponse != nil {
-		if body, err := json.Marshal(finalResponse); err == nil {
-			if n := countGrokNativeSearchCallsFromJSONBytes(body); n > 0 {
-				result.SearchCount = n
-			}
-		}
+	// Typed output omits ownership fields; use the raw event stream's count.
+	if account != nil && account.IsGrok() {
+		result.SearchCount = priorModels.searchCalls
 	}
 	return result, nil
 }
@@ -1022,7 +1015,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	terminalEventType := ""
 	// Grok chat bridge reuses Responses SSE; count native search tools for surcharge.
 	searchCount := 0
-	streamSearchSeen := make(map[string]struct{})
+	var streamSearchCalls grokNativeSearchCounter
 	countSearch := account != nil && account.IsGrok()
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -1070,7 +1063,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	processDataLine := func(payload string) bool {
 		payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
 		if countSearch {
-			searchCount += countGrokNativeSearchCallsInSSEDataDedup([]byte(payload), streamSearchSeen)
+			searchCount += streamSearchCalls.add([]byte(payload))
 			searchCount = grokSearchCountWithTerminalUsage(searchCount, []byte(payload))
 		}
 

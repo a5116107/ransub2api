@@ -5,12 +5,14 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,6 +55,75 @@ func newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo UsageLogReposi
 	svc := newGatewayRecordUsageServiceForTest(usageRepo, userRepo, subRepo)
 	svc.usageBillingRepo = billingRepo
 	return svc
+}
+
+func TestRecordUsageKeepsProviderScopedParentPricing(t *testing.T) {
+	for _, engine := range []string{"openai", "native"} {
+		for _, source := range []string{"group", "channel"} {
+			for _, scope := range []string{"account", "resolved", "forced", "both", "quota-only", "canceled"} {
+				t.Run(engine+"/"+source+"/"+scope, func(t *testing.T) {
+					channels, _ := procurementTerminalTextFixture(t)
+					input, output, foreignInput, foreignOutput := 1e-6, 2e-6, 9e-6, 18e-6
+					cards := []ChannelModelPricing{
+						{Platform: PlatformAnthropic, Models: []string{"gpt-fixture"}, InputPrice: &foreignInput, OutputPrice: &foreignOutput},
+						{Platform: PlatformOpenAI, Models: []string{"gpt-fixture"}, InputPrice: &input, OutputPrice: &output},
+					}
+					group := &Group{ID: 55, Platform: PlatformComposite, RateMultiplier: .5, ModelPricing: cards}
+					var configured []Channel
+					if source == "channel" {
+						group.ModelPricing = nil
+						configured = []Channel{{ID: 9, Status: StatusActive, GroupIDs: []int64{group.ID}, ModelPricing: cards}}
+					}
+					channels.cache.Store(populateChannelCache(configured, map[int64]string{group.ID: PlatformComposite}))
+					ctx := t.Context()
+					switch scope {
+					case "resolved":
+						ctx = WithResolvedTargetPlatform(ctx, PlatformAnthropic)
+					case "both":
+						ctx = WithResolvedTargetPlatform(ctx, PlatformOpenAI)
+					}
+					if scope == "forced" || scope == "both" {
+						ctx = context.WithValue(ctx, ctxkey.ForcePlatform, PlatformAnthropic)
+					}
+					if scope == "canceled" {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithCancel(ctx)
+						cancel()
+					}
+					quota := PlatformOpenAI
+					if scope == "quota-only" {
+						quota = PlatformAnthropic // Quota attribution must not select the price card.
+					}
+					key, user := &APIKey{ID: 51, GroupID: &group.ID, Group: group}, &User{ID: 61}
+					account := &Account{ID: 71, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+					usage, money := &openAIRecordUsageLogRepoStub{}, &openAIRecordUsageBillingRepoStub{}
+					billing := NewBillingService(nil, channels.pricingService)
+					resolver := NewModelPricingResolver(channels, billing)
+					if engine == "openai" {
+						svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(usage, money, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+						svc.billingService, svc.channelService, svc.resolver = billing, channels, resolver
+						require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{Result: &OpenAIForwardResult{RequestID: "provider-bill", Model: "gpt-fixture", Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 200}},
+							APIKey: key, User: user, Account: account, QuotaPlatform: quota}))
+					} else {
+						svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usage, money, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+						svc.billingService, svc.channelService, svc.resolver = billing, channels, resolver
+						require.NoError(t, svc.RecordUsage(ctx, &RecordUsageInput{Result: &ForwardResult{RequestID: "provider-bill", Model: "gpt-fixture", Usage: ClaudeUsage{InputTokens: 1000, OutputTokens: 200}},
+							APIKey: key, User: user, Account: account, QuotaPlatform: quota}))
+					}
+					want := .0007
+					if scope == "resolved" || scope == "forced" || scope == "both" {
+						want = .0063
+					}
+					require.NotNil(t, usage.lastLog)
+					require.InDelta(t, want, usage.lastLog.ActualCost, 1e-12)
+					require.Equal(t, &group.ID, usage.lastLog.GroupID)
+					require.Equal(t, .5, usage.lastLog.RateMultiplier)
+					require.Equal(t, quota, money.lastCmd.PlatformQuotaPlatform)
+					require.Equal(t, PlatformOpenAI, account.Platform, "billing must not change the routed account")
+				})
+			}
+		}
+	}
 }
 
 type openAIRecordUsageBestEffortLogRepoStub struct {
@@ -820,4 +891,62 @@ func TestGatewayServiceRecordUsage_FastSpeedHonouredKeepsPremium(t *testing.T) {
 	fastCost, err := svc.billingService.CalculateCostWithServiceTier("claude-opus-5", UsageTokens{InputTokens: 100, OutputTokens: 50}, 1.0, "fast")
 	require.NoError(t, err)
 	require.InDelta(t, fastCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
+}
+
+func TestRecordUsageKeepsProfitAdmissionSaleAcrossRateInvalidation(t *testing.T) {
+	for _, gatewayMode := range []bool{false, true} {
+		for _, rate := range []float64{0, .4, .8} {
+			t.Run(fmt.Sprintf("gateway=%t/rate=%g", gatewayMode, rate), func(t *testing.T) {
+				group := profitControlTestGroup(993, .1, .1)
+				group.RateMultiplier, group.PeakRateEnabled, group.PeakRateMultiplier = .8, true, 3
+				group.SubscriptionType = SubscriptionTypeSubscription
+				group.PeakStart, group.PeakEnd = "08:00", "09:00"
+				pricingAt := time.Date(2026, time.January, 15, 8, 30, 0, 0, timezone.Location())
+				repo := &userGroupRateResolverRepoStub{rate: &rate}
+				resolver := newUserGroupRateResolver(repo, nil, time.Minute, nil, "service.test")
+				user := &User{ID: 55}
+				key := &APIKey{ID: 1001, GroupID: &group.ID, Group: group}
+				account := profitControlTestAccountWithRate(&Account{ID: 994, Platform: PlatformOpenAI}, 0)
+				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+				userRepo := &openAIRecordUsageUserRepoStub{}
+				base := context.WithValue(profitControlTestCtx(group), ctxkey.UserID, user.ID)
+				var ctx context.Context
+				var record func(context.Context) error
+				if gatewayMode {
+					svc := newGatewayRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{})
+					svc.userGroupRateResolver = resolver
+					base = context.WithValue(base, gatewayTokenRequestPricingAtCtxKey{}, pricingAt)
+					ctx = svc.withGatewayProfitControlGate(base, &group.ID)
+					record = func(worker context.Context) error {
+						return svc.RecordUsage(worker, &RecordUsageInput{Result: &ForwardResult{RequestID: "gateway-frozen-sale", Model: "gpt-5.1", Usage: ClaudeUsage{InputTokens: 100, OutputTokens: 20}, Duration: time.Second}, APIKey: key, User: user, Account: account, PricingAt: pricingAt})
+					}
+				} else {
+					svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, repo)
+					svc.userGroupRateResolver = resolver
+					base = context.WithValue(base, openAIPricingAtCtxKey{}, pricingAt)
+					ctx = svc.withOpenAIProfitControlGate(base, &group.ID)
+					record = func(worker context.Context) error {
+						return svc.RecordUsage(worker, &OpenAIRecordUsageInput{Result: &OpenAIForwardResult{RequestID: "openai-frozen-sale", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 100, OutputTokens: 20}, Duration: time.Second}, APIKey: key, User: user, Account: account, PricingAt: pricingAt})
+					}
+				}
+				gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+				require.NotNil(t, gate)
+				require.InDelta(t, rate*3*.8, gate.threshold, 1e-12)
+				changed := .7
+				repo.rate = &changed
+				resolver.cache.Flush()
+				worker := WithUsageUserGroupRate(context.Background(), ctx)
+				require.NoError(t, record(worker))
+				require.Equal(t, rate*3, usageRepo.lastLog.RateMultiplier)
+				require.Equal(t, 1, repo.calls, "deferred billing must not re-read an invalidated rate")
+				billing := NewBillingService(nil, nil)
+				expected, err := billing.CalculateCost("gpt-5.1", UsageTokens{InputTokens: 100, OutputTokens: 20}, rate*3)
+				require.NoError(t, err)
+				require.InDelta(t, QuantizeUsageBillingAmount(expected.ActualCost), usageRepo.lastLog.ActualCost, 1e-12)
+				if rate > 0 {
+					require.Equal(t, 1, userRepo.deductCalls)
+				}
+			})
+		}
+	}
 }

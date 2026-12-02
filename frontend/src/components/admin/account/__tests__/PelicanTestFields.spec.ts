@@ -12,6 +12,20 @@ function render(modelValue: Record<string, unknown> = config) {
   return mount(PelicanTestFields, { props: { modelValue: modelValue as any }, global: { stubs: { Select: SelectStub, TextArea: true, Input: true } } })
 }
 describe('PelicanTestFields question kinds', () => {
+  it('offers an optional lifetime without an implicit default and removes it with the tool kind', async () => {
+    const tool = { ...config, question_kind: 'tool_call', parallel_count: 1 }
+    const wrapper = render(tool)
+    const input = wrapper.find('[data-testid="tool-evidence-lifetime"]')
+    expect(input).toBeDefined()
+    const field = wrapper.findAllComponents({ name: 'Input' }).find(i => i.attributes('data-testid') === 'tool-evidence-lifetime')!
+    expect(field.props('modelValue')).toBe('0')
+    field.vm.$emit('update:modelValue', '120')
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toMatchObject({ tool_call_evidence_valid_for_seconds: 120 })
+    await wrapper.setProps({ modelValue: { ...tool, tool_call_evidence_valid_for_seconds: 120 } as any })
+    wrapper.findAllComponents(SelectStub)[0].vm.$emit('update:modelValue', 'candy')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).not.toHaveProperty('tool_call_evidence_valid_for_seconds')
+    wrapper.unmount()
+  })
   it('offers the state probe and switches to a prompt-free single run', async () => {
     const wrapper = render()
     expect(wrapper.find('text-area-stub').exists()).toBe(true)

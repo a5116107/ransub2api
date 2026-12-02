@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"slices"
@@ -23,8 +24,9 @@ import (
 // only for slots whose real traffic is too thin to judge.
 
 const (
-	ChannelMonitorV3ProbeSuccess = "success"
-	ChannelMonitorV3ProbeFailure = "failure"
+	ChannelMonitorV3ProbeSuccess  = "success"
+	ChannelMonitorV3ProbeFailure  = "failure"
+	ChannelMonitorV3ProbeDeferred = "deferred"
 
 	// ChannelMonitorV3ProbeQuestionKind marks the arithmetic probe on the
 	// Pelican account-test path, which then only requires a non-empty answer.
@@ -35,7 +37,6 @@ const (
 	// channelMonitorV3ProbeLead is how long before a slot ends it is probed.
 	channelMonitorV3ProbeLead    = 30 * time.Second
 	channelMonitorV3ProbeTimeout = 90 * time.Second
-	channelMonitorV3ProbeWorkers = 4
 	channelMonitorV3ProbeMessage = 300
 
 	channelMonitorV3WrongAnswerPrefix = "answer_mismatch:"
@@ -93,21 +94,24 @@ type ChannelMonitorV3ProbeFact struct {
 
 // ChannelMonitorV3ProbeResult is what a finished probe writes back.
 type ChannelMonitorV3ProbeResult struct {
-	ID           int64
-	Outcome      string
-	LatencyMs    int64
-	Category     string
-	ErrorMessage string
-	AccountID    int64
-	CostUSD      *float64
+	BudgetDeferral *MonitoringProbeBudgetDenial
+	ID             int64
+	Outcome        string
+	LatencyMs      int64
+	Category       string
+	ErrorMessage   string
+	AccountID      int64
+	CostUSD        *float64
 }
 
 // ChannelMonitorV3IdleProbeStat summarises one group's recent probes for the admin.
 type ChannelMonitorV3IdleProbeStat struct {
-	GroupID  int64   `json:"group_id"`
-	Probes   int64   `json:"probes"`
-	Failures int64   `json:"failures"`
-	CostUSD  float64 `json:"cost_usd"`
+	Deferred           int64                        `json:"deferred"`
+	LastBudgetDeferral *MonitoringProbeBudgetDenial `json:"last_budget_deferral,omitempty"`
+	GroupID            int64                        `json:"group_id"`
+	Probes             int64                        `json:"probes"`
+	Failures           int64                        `json:"failures"`
+	CostUSD            float64                      `json:"cost_usd"`
 	// Last* describe the newest finished probe, which may be older than a day.
 	LastAt        *time.Time `json:"last_at"`
 	LastModel     string     `json:"last_model,omitempty"`
@@ -203,11 +207,14 @@ type ChannelMonitorV3Prober struct {
 
 	tick     sync.Mutex
 	prunedAt time.Time
+	queue    monitoringProbeQueue
 
-	ctx       context.Context
-	cancel    context.CancelFunc
-	startOnce sync.Once
-	stopOnce  sync.Once
+	ctx         context.Context
+	cancel      context.CancelFunc
+	lifecycleMu sync.Mutex
+	started     bool
+	stopped     bool
+	wg          sync.WaitGroup
 }
 
 func NewChannelMonitorV3Prober(repo ChannelMonitorV3Repository, groups *PelicanGroupTestService, settings channelMonitorRuntimeReader) *ChannelMonitorV3Prober {
@@ -219,15 +226,32 @@ func (p *ChannelMonitorV3Prober) Start() {
 	if p == nil || p.repo == nil || p.groups == nil {
 		return
 	}
-	p.startOnce.Do(func() { go p.loop() })
+	p.lifecycleMu.Lock()
+	defer p.lifecycleMu.Unlock()
+	if p.started || p.stopped {
+		return
+	}
+	p.started = true
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		p.loop()
+	}()
 }
 
-// Stop cancels the loop and any probe in flight; a cancelled probe is saved as a failure.
+// Stop prevents new work and waits for the loop, in-flight probes and their
+// bounded result saves. Interrupted probes keep their original unfinished state.
 func (p *ChannelMonitorV3Prober) Stop() {
 	if p == nil {
 		return
 	}
-	p.stopOnce.Do(p.cancel)
+	p.lifecycleMu.Lock()
+	p.stopped = true
+	if p.cancel != nil {
+		p.cancel()
+	}
+	p.lifecycleMu.Unlock()
+	p.wg.Wait()
 }
 
 func (p *ChannelMonitorV3Prober) loop() {
@@ -251,32 +275,72 @@ func (p *ChannelMonitorV3Prober) loop() {
 // RunDue probes the idle targets of the slot that ends within a minute of now.
 // It returns once those probes finished; ticks that arrive meanwhile are skipped.
 func (p *ChannelMonitorV3Prober) RunDue(ctx context.Context, now time.Time) {
-	if p == nil || !p.tick.TryLock() {
+	if p == nil || ctx.Err() != nil {
+		return
+	}
+	// Registration and shutdown share the lock: Wait never races a late Add.
+	p.lifecycleMu.Lock()
+	if p.stopped {
+		p.lifecycleMu.Unlock()
+		return
+	}
+	p.wg.Add(1)
+	p.lifecycleMu.Unlock()
+	defer p.wg.Done()
+	runCtx, cancel := context.WithCancel(ctx)
+	stopLifetime := context.AfterFunc(p.ctx, cancel)
+	defer stopLifetime()
+	defer cancel()
+	if p.ctx.Err() != nil {
+		return
+	}
+	ctx = runCtx
+	if !p.tick.TryLock() {
 		return
 	}
 	defer p.tick.Unlock()
+	p.queue.observeState("scanning")
+	defer func() {
+		if ctx.Err() != nil {
+			p.queue.observeState("canceled")
+		}
+	}()
 	now = now.UTC()
 	cfg, err := p.repo.GetConfig(ctx)
 	if err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v3", "idle probe config failed: %v", err)
+		p.queue.observeState("inventory_unavailable")
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	p.prune(ctx, cfg.AvailabilityRange, now)
 	if !cfg.IdleProbe.Enabled || len(cfg.IdleProbe.Groups) == 0 || p.settings == nil || !p.settings.GetChannelMonitorRuntime(ctx).V3Active() {
+		p.queue.turns = nil
+		p.queue.observeState("inactive")
 		return
 	}
 	interval := time.Duration(cfg.IntervalMinutes) * time.Minute
 	slot := now.Truncate(interval)
 	if slot.Add(interval).Sub(now) > time.Minute {
+		p.queue.observeState("not_due")
 		return
 	}
 	components, err := p.repo.ListComponents(ctx)
 	if err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v3", "idle probe components failed: %v", err)
+		p.queue.observeState("inventory_unavailable")
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	targets := channelMonitorV3ProbeTargets(cfg.IdleProbe, components)
 	if len(targets) == 0 {
+		if p.queue.order(ctx, p.repo, GroupMonitoringQueueConfig{Version: cfg.Version, IdleProbe: &cfg.IdleProbe}, nil, nil) {
+			p.queue.run(ctx, nil, nil)
+		}
 		return
 	}
 	groupIDs := []int64{}
@@ -288,28 +352,31 @@ func (p *ChannelMonitorV3Prober) RunDue(ctx context.Context, now time.Time) {
 	counts, err := p.repo.SuccessCounts(ctx, groupIDs, slot, now)
 	if err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v3", "idle probe traffic count failed: %v", err)
+		p.queue.observeState("inventory_unavailable")
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	due := channelMonitorV3DueProbes(targets, counts, cfg.MinRequests)
-	jobs := make(chan channelMonitorV3ProbeTarget)
-	var wg sync.WaitGroup
-	for i := 0; i < min(channelMonitorV3ProbeWorkers, len(due)); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for target := range jobs {
-				p.runOne(ctx, target, slot, cfg.IntervalMinutes)
-			}
-		}()
+	identities := make(map[monitoringProbeQueueKey]monitoringProbeQueueTarget, len(targets))
+	byKey := make(map[monitoringProbeQueueKey]channelMonitorV3ProbeTarget, len(targets))
+	for _, target := range targets {
+		key := target.key()
+		identities[key] = monitoringProbeQueueTarget{identity: target.identity(cfg.IntervalMinutes),
+			evidenceKey: ChannelMonitorV3ProbeConfigKey(target.Model, target.ReasoningEffort, cfg.IntervalMinutes), intervalMinutes: cfg.IntervalMinutes}
+		byKey[key] = target
 	}
+	keys := make([]monitoringProbeQueueKey, 0, len(due))
 	for _, target := range due {
-		select {
-		case jobs <- target:
-		case <-ctx.Done():
-		}
+		keys = append(keys, target.key())
 	}
-	close(jobs)
-	wg.Wait()
+	if !p.queue.order(ctx, p.repo, GroupMonitoringQueueConfig{Version: cfg.Version, IdleProbe: &cfg.IdleProbe, ObservedAt: now}, identities, keys) {
+		return
+	}
+	p.queue.run(ctx, keys, func(ctx context.Context, key monitoringProbeQueueKey) monitoringProbeQueueRun {
+		return p.runOne(ctx, byKey[key], slot, cfg.IntervalMinutes)
+	})
 }
 
 func (p *ChannelMonitorV3Prober) prune(ctx context.Context, availabilityRange string, now time.Time) {
@@ -322,15 +389,15 @@ func (p *ChannelMonitorV3Prober) prune(ctx context.Context, availabilityRange st
 	}
 }
 
-func (p *ChannelMonitorV3Prober) runOne(ctx context.Context, target channelMonitorV3ProbeTarget, slot time.Time, slotMinutes int) {
-	if ctx.Err() != nil {
+func (p *ChannelMonitorV3Prober) runOne(ctx context.Context, target channelMonitorV3ProbeTarget, slot time.Time, slotMinutes int) (run monitoringProbeQueueRun) {
+	if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
 		return
 	}
 	group, err := p.groups.groups.GetByID(ctx, target.GroupID)
-	if err != nil || group == nil || group.Status != StatusActive {
+	if err != nil || group == nil || group.Status != StatusActive || ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
 		return
 	}
-	id, err := p.repo.ClaimProbe(ctx, target.GroupID, target.Model, slot, slotMinutes)
+	id, err := p.repo.ClaimProbe(ctx, target.GroupID, target.Model, slot, slotMinutes, ChannelMonitorV3ProbeConfigKey(target.Model, target.ReasoningEffort, slotMinutes))
 	if err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v3", "idle probe claim group=%d failed: %v", target.GroupID, err)
 		return
@@ -352,7 +419,7 @@ func (p *ChannelMonitorV3Prober) runOne(ctx context.Context, target channelMonit
 		}
 		result.LatencyMs = p.now().Sub(started).Milliseconds()
 		result.ErrorMessage = channelMonitorV3Truncate(result.ErrorMessage, channelMonitorV3ProbeMessage)
-		if result.Outcome != ChannelMonitorV3ProbeSuccess {
+		if result.Outcome == ChannelMonitorV3ProbeFailure {
 			result.Category = channelMonitorV3ProbeCategory(result.ErrorMessage)
 		}
 		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -362,21 +429,33 @@ func (p *ChannelMonitorV3Prober) runOne(ctx context.Context, target channelMonit
 		}
 	}()
 	challenge := generateChallenge()
-	runCtx, cancel := context.WithTimeout(ctx, channelMonitorV3ProbeTimeout)
+	runCtx, cancel := context.WithTimeout(withAutomaticMonitoringProbe(ctx), channelMonitorV3ProbeTimeout)
 	defer cancel()
 	plan := &PelicanGroupTestPlan{GroupID: target.GroupID, ModelID: target.Model, PelicanConfig: &PelicanTestConfig{
 		QuestionKind: ChannelMonitorV3ProbeQuestionKind, Prompt: challenge.Prompt, ReasoningEffort: target.ReasoningEffort,
 		ParallelCount: 1, ModelID: target.Model,
 	}}
 	sample := p.groups.runSample(runCtx, plan, group)
+	if sample != nil {
+		run.served = sample.monitoringBudgetAdmitted
+		run.budgetDeferral = sample.BudgetDeferral
+	}
 	if ctx.Err() != nil {
 		abandoned = true
 		return
 	}
 	if sample != nil {
+		run.served = run.served || sample.BudgetDeferral == nil
 		result.AccountID, result.CostUSD = sample.AccountID, sample.CostUSD
+		if sample.BudgetDeferral != nil {
+			result.Outcome, result.Category, result.ErrorMessage = ChannelMonitorV3ProbeDeferred, "monitoring_budget_deferred", ""
+			result.BudgetDeferral = sample.BudgetDeferral
+			run.stop = monitoringProbeBudgetStopsQueue(sample.BudgetDeferral)
+			return
+		}
 	}
 	result.Outcome, result.ErrorMessage = channelMonitorV3ProbeVerdict(runCtx.Err(), sample, challenge.Expected)
+	return
 }
 
 // channelMonitorV3ProbeVerdict judges a probe the way V1 judges a check: the
@@ -426,6 +505,21 @@ type channelMonitorV3ProbeTarget struct {
 	Component       ChannelMonitorV3Component
 	Model           string
 	ReasoningEffort string
+}
+
+func (t channelMonitorV3ProbeTarget) key() monitoringProbeQueueKey {
+	return monitoringProbeQueueKey{groupID: t.GroupID, scope: t.Model}
+}
+
+func (t channelMonitorV3ProbeTarget) identity(intervalMinutes int) string {
+	return fmt.Sprintf("%s\x00%s\x00%d", t.Model, t.ReasoningEffort, intervalMinutes)
+}
+
+// ChannelMonitorV3ProbeConfigKey records only the native probe configuration.
+// It does not identify the actual upstream account or attest model identity.
+func ChannelMonitorV3ProbeConfigKey(model, effort string, intervalMinutes int) string {
+	target := channelMonitorV3ProbeTarget{Model: model, ReasoningEffort: effort}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(target.identity(intervalMinutes))))
 }
 
 // channelMonitorV3ProbeTargets lists what the enabled components of the

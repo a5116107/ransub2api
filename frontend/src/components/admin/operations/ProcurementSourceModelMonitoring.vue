@@ -1,0 +1,155 @@
+<template>
+  <section class="min-w-0 space-y-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="source-monitoring">
+    <div class="flex flex-wrap items-end gap-3">
+      <div class="min-w-0 flex-1 basis-64">
+        <label :for="productInputID" class="mb-1 block text-sm">{{ t(p + '.product') }}</label>
+        <Select :id="productInputID" v-model="productID" :options="productOptions" :aria-label="t(p + '.product')" :placeholder="t(p + '.noProduct')" searchable remote clearable :loading="productsReading" @open="loadProducts('')" @search="loadProducts" />
+        <p v-if="productsError" role="alert" class="mt-1 text-sm text-red-700 dark:text-red-300">{{ t(p + '.productsFailed') }}</p>
+      </div>
+      <label class="min-w-0 text-sm">{{ t(p + '.mode') }}
+        <select v-model="mode" class="input mt-1 block w-full">
+          <option value="stream">{{ t(p + '.stream') }}</option>
+          <option value="non_stream">{{ t(p + '.nonStream') }}</option>
+        </select>
+      </label>
+      <button type="button" class="btn btn-secondary" :disabled="reading" data-testid="source-monitoring-read" @click="read">{{ t(p + '.read') }}</button>
+    </div>
+    <p class="text-xs leading-5 text-gray-500">{{ t(p + '.scope') }}</p>
+    <p v-if="reading" role="status">{{ t('common.loading') }}</p>
+    <p v-else-if="error" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ t(p + '.' + error) }}</p>
+    <template v-else-if="snapshot">
+      <p class="break-words text-sm font-medium text-amber-800 dark:text-amber-300" data-testid="source-monitoring-conclusion">{{ t(p + (reason ? '.reasons.' + reason : '.states.' + state)) }}</p>
+      <p class="text-xs text-gray-500">{{ t(p + '.readAt') }} {{ formatDateTimeToMinute(snapshot.observed_at, locale) }}</p>
+      <template v-if="snapshot.result.product_procurement">
+        <p class="break-words text-sm font-medium" data-testid="source-product-name">{{ selectedProduct?.name }} · {{ t(p + (snapshot.result.product_procurement.candidate?.in_product ? '.associated' : '.notAssociated')) }}</p>
+        <ProcurementEvaluatedGates :item="snapshot.result" :observed-now="observedNow" />
+      </template>
+      <ProcurementScopeObservations v-if="state === 'matching'" :item="snapshot.result" :observed-now="observedNow" :source-valid-until="snapshot.result.source_observation?.valid_until" />
+      <section v-if="state === 'matching'" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="source-traffic">
+        <h4 class="text-sm font-medium">{{ t(p + '.trafficTitle') }}</h4>
+        <p class="text-sm text-gray-600 dark:text-gray-300" data-testid="source-traffic-state">{{ t(p + '.trafficStates.' + (traffic?.status ?? 'not_linked')) }}</p>
+        <template v-if="trafficStats">
+          <dl class="grid min-w-0 grid-cols-2 gap-3 text-sm sm:grid-cols-3">
+            <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.tokenRate') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-cache-rate">{{ trafficPercent(trafficStats.raw_cache.token_read_rate) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficFirstText') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-first-text">{{ trafficMS(trafficStats.waits.first_text.mean_ms) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficSuccess') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-success">{{ trafficPercent(trafficStats.confirmed_success_rate) }}</dd></div>
+          </dl>
+          <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCounts', { requests: trafficStats.logical_requests, attempts: trafficStats.attempts, succeeded: trafficStats.succeeded, failed: trafficStats.failed, interrupted: trafficStats.interrupted, unknown: trafficStats.unknown }) }}</p>
+          <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCoverage', { cache: trafficPercent(trafficStats.raw_cache.coverage), text: trafficPercent(trafficStats.waits.first_text.coverage), outcome: trafficPercent(trafficStats.outcome_coverage) }) }}</p>
+          <p class="text-xs text-gray-500">{{ t(p + '.trafficRateBoundary') }}</p>
+          <details class="min-w-0" data-testid="source-traffic-details">
+            <summary class="cursor-pointer text-sm">{{ t('upstreamOps.sources.details') }}</summary>
+            <div class="mt-2 min-w-0 space-y-2">
+              <p class="break-words text-xs">{{ t(p + '.trafficWindow', { from: formatDateTimeToMinute(traffic!.window_from, locale), until: formatDateTimeToMinute(traffic!.window_until, locale) }) }}</p>
+              <p class="break-words text-xs">{{ t(p + '.trafficModel') }} {{ traffic!.model }}</p>
+              <p class="text-xs text-gray-500">{{ t(p + '.trafficBoundary') }}</p>
+              <UpstreamAttemptCacheMetrics :cache="trafficStats.raw_cache" :attempts="trafficStats.attempts" />
+              <UpstreamWaitMetrics :waits="trafficStats.waits" :transport="traffic?.transport ?? null" scope="attempts" />
+              <UpstreamOutputMetrics :output="trafficStats.output" :attempts="trafficStats.attempts" />
+            </div>
+          </details>
+        </template>
+      </section>
+      <section v-if="state === 'matching' && snapshot.result.tool_call_observation" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600">
+        <div class="flex flex-wrap items-center gap-2">
+          <h4 class="text-sm font-medium">{{ t(p + '.toolTitle') }}</h4>
+          <span v-if="tool?.status === 'historical'" class="rounded-full px-3 py-1 text-sm" :class="toolCallVerdict(tool.probe) === 'pass' ? 'bg-green-100 text-green-900 dark:bg-green-900/30 dark:text-green-200' : toolCallVerdict(tool.probe) === 'fail' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200'" data-testid="source-tool-verdict">{{ t(p + '.toolStates.' + toolCallVerdict(tool.probe)) }}</span>
+        </div>
+        <p class="text-sm text-amber-800 dark:text-amber-300" data-testid="source-tool-status">{{ t(p + (snapshot.result.tool_call_observation.status === 'historical' ? '.toolHistorical' : snapshot.result.tool_call_observation.status === 'scope_not_covered' ? '.toolScopeNotCovered' : '.toolNotObserved')) }}</p>
+        <p v-if="tool?.status === 'historical'" class="text-xs text-gray-600 dark:text-gray-300" data-testid="source-tool-route">{{ t('admin.accounts.pelicanTest.tool.route.' + toolCallRouteReason(tool.probe, tool.validity)) }}</p>
+        <p v-if="tool?.status === 'historical'" class="text-xs text-gray-600 dark:text-gray-300" role="status" data-testid="source-tool-freshness">{{ t('admin.accounts.pelicanTest.tool.freshness.' + toolCallFreshnessState(tool.probe, tool.validity, observedNow)) }}</p>
+        <p v-if="tool?.finished_at" class="text-xs text-gray-500">{{ t(p + '.toolFinishedAt') }} {{ formatDateTimeToMinute(tool.finished_at, locale) }}</p>
+        <details v-if="snapshot.result.tool_call_observation.status === 'historical'" data-testid="source-tool-details">
+          <summary class="cursor-pointer text-sm">{{ t('upstreamOps.sources.details') }}</summary>
+          <ToolCallProbeCard :result="snapshot.result.tool_call_observation.probe" :model="entry.model" :validity="snapshot.result.tool_call_observation.validity" :observed-now="observedNow" />
+        </details>
+      </section>
+    </template>
+    <button v-if="canRefresh" type="button" class="btn btn-secondary" data-testid="source-monitoring-refresh" @click="emit('refresh')">{{ t(p + '.refreshInventory') }}</button>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useObservationClock } from '@/composables/useObservationClock'
+import { readProcurementSourceMonitoring, sourceMonitoringCommand, type ProcurementSourceMapping, type ProcurementSourceMonitoring } from '@/api/admin/procurementSources'
+import type { UpstreamBillingApplicabilityEntry } from '@/types'
+import { formatDateTimeToMinute } from '@/utils/format'
+import { toolCallFreshnessState, toolCallRouteReason, toolCallVerdict } from '@/utils/intelligenceTest'
+import ProcurementScopeObservations from './ProcurementScopeObservations.vue'
+import ToolCallProbeCard from '../account/ToolCallProbeCard.vue'
+import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
+import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
+import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
+import Select from '@/components/common/Select.vue'
+import { list as listGroups } from '@/api/admin/groups'
+import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
+
+const props = defineProps<{ item: ProcurementSourceMapping; entry: UpstreamBillingApplicabilityEntry }>()
+const emit = defineEmits<{ refresh: [] }>()
+const { t, locale } = useI18n(), p = 'upstreamOps.sources.monitoring'
+const { observedNow, observe, clear: clearClock } = useObservationClock()
+const mode = ref('stream'), reading = ref(false), error = ref(''), snapshot = ref<ProcurementSourceMonitoring | null>(null)
+const productID = ref<number | null>(null), products = ref<Array<{ id: number; name: string; platform: string }>>([]), selectedProduct = ref<{ id: number; name: string } | null>(null)
+const productInputID = `source-product-${useId()}`
+const productsReading = ref(false), productsError = ref(false)
+const productOptions = computed(() => {
+  const rows: Array<{ value: number | null; label: string }> = [{ value: null, label: t(p + '.noProduct') }, ...products.value.map(row => ({ value: row.id, label: row.name }))]
+  if (selectedProduct.value && !rows.some(row => row.value === selectedProduct.value!.id)) rows.unshift({ value: selectedProduct.value.id, label: selectedProduct.value.name })
+  return rows
+})
+let productsController: AbortController | undefined
+async function loadProducts(search: string) {
+  productsController?.abort()
+  const request = new AbortController(); productsController = request
+  productsReading.value = true; productsError.value = false
+  try {
+    const next = await listGroups(1, 100, { search, sort_by: 'name', sort_order: 'asc' }, { signal: request.signal })
+    if (!next || !Array.isArray(next.items) || !Number.isSafeInteger(next.total) || next.total < next.items.length || next.items.some(row => !Number.isSafeInteger(row.id) || row.id < 1 || typeof row.name !== 'string' || typeof row.platform !== 'string')) throw new Error('Invalid product list')
+    if (productsController === request && !request.signal.aborted) products.value = next.items.filter(row => row.platform === props.item.platform)
+  } catch {
+    if (productsController === request && !request.signal.aborted) { products.value = []; productsError.value = true }
+  } finally {
+    if (productsController === request) { productsReading.value = false; productsController = undefined }
+  }
+}
+watch(productID, id => { selectedProduct.value = products.value.find(row => row.id === id) ?? (selectedProduct.value?.id === id ? selectedProduct.value : null) }, { flush: 'sync' })
+const identity = computed(() => JSON.stringify(sourceMonitoringCommand(props.item, props.entry, mode.value === 'stream', productID.value ?? undefined)))
+const state = computed(() => {
+  const source = snapshot.value?.result.source_observation
+  return source?.state === 'matching' && source.valid_until && Date.parse(source.valid_until) <= observedNow.value ? 'expired' : source?.state
+})
+const reason = computed(() => state.value === 'expired' ? undefined : snapshot.value?.result.source_observation?.reason)
+const tool = computed(() => snapshot.value?.result.tool_call_observation)
+const traffic = computed(() => snapshot.value?.result.traffic_observation)
+const trafficStats = computed(() => traffic.value?.status === 'observed' ? traffic.value.stats : undefined)
+function trafficPercent(n: number | null | undefined) { return n != null && Number.isFinite(n) && n >= 0 && n <= 1 ? `${(n * 100).toFixed(1)}%` : '—' }
+function trafficMS(n: number | null | undefined) { return n != null && Number.isFinite(n) && n >= 0 ? `${n.toLocaleString(locale.value, { maximumFractionDigits: 1 })} ms` : '—' }
+const canRefresh = computed(() => !reading.value && (error.value === 'changed' || state.value === 'mapping_changed' || state.value === 'expired' || reason.value === 'model_scope_not_declared' || reason.value === 'mapping_unavailable'))
+let controller: AbortController | undefined
+function clear() { controller?.abort(); controller = undefined; snapshot.value = null; clearClock(); reading.value = false; error.value = '' }
+watch([identity, () => props.item, () => props.entry], clear, { flush: 'sync' })
+async function read() {
+  clear()
+  const request = new AbortController(); controller = request; reading.value = true
+  const started = performance.now()
+  try {
+    const data = productID.value === null ? await readProcurementSourceMonitoring(props.item, props.entry, mode.value === 'stream', request.signal) :
+      await readProcurementSourceMonitoring(props.item, props.entry, mode.value === 'stream', request.signal, productID.value)
+    if (controller === request && !request.signal.aborted) {
+      observe(data.observed_at, started)
+      snapshot.value = data
+    }
+  } catch (e) {
+    if (controller === request && !request.signal.aborted) {
+      const failure = e as { status?: number; response?: { status?: number } }
+      const code = failure?.status ?? failure?.response?.status
+      error.value = code === 409 ? 'changed' : code === 403 ? 'forbidden' : 'failed'
+    }
+  } finally {
+    if (controller === request) { reading.value = false; controller = undefined }
+  }
+}
+onBeforeUnmount(() => { clear(); productsController?.abort(); productsController = undefined })
+</script>

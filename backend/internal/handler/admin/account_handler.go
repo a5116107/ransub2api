@@ -192,6 +192,7 @@ type UpdateAccountRequest struct {
 	AutoPauseOnExpired      *bool              `json:"auto_pause_on_expired"`
 	ProbeEnabled            *bool              `json:"upstream_billing_probe_enabled"`
 	RateSyncEnabled         *bool              `json:"upstream_billing_rate_sync_enabled"`
+	ManualRateApplicability json.RawMessage    `json:"upstream_billing_manual_applicability"`
 	ConfirmMixedChannelRisk *bool              `json:"confirm_mixed_channel_risk"` // 用户确认混合渠道风险
 	GroupSyncEnabled        *bool              `json:"upstream_billing_group_sync_enabled"`
 }
@@ -1344,28 +1345,29 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	skipCheck := req.ConfirmMixedChannelRisk != nil && *req.ConfirmMixedChannelRisk
 
 	account, err := h.adminService.UpdateAccount(c.Request.Context(), accountID, &service.UpdateAccountInput{
-		UpstreamGroupGuard:    req.UpstreamGroupGuard,
-		Platform:              req.Platform,
-		Name:                  req.Name,
-		Notes:                 req.Notes,
-		Type:                  req.Type,
-		Credentials:           req.Credentials,
-		Extra:                 req.Extra,
-		ProxyID:               req.ProxyID,
-		Concurrency:           req.Concurrency, // 指针类型，nil 表示未提供
-		Priority:              req.Priority,    // 指针类型，nil 表示未提供
-		RateMultiplier:        req.RateMultiplier,
-		GroupRateMultiplier:   req.GroupRateMultiplier,
-		LoadFactor:            req.LoadFactor,
-		Status:                req.Status,
-		GroupIDs:              req.GroupIDs,
-		GroupAllowedModels:    req.GroupAllowedModels,
-		ExpiresAt:             req.ExpiresAt,
-		AutoPauseOnExpired:    req.AutoPauseOnExpired,
-		ProbeEnabled:          req.ProbeEnabled,
-		GroupSyncEnabled:      req.GroupSyncEnabled,
-		RateSyncEnabled:       req.RateSyncEnabled,
-		SkipMixedChannelCheck: skipCheck,
+		UpstreamGroupGuard:      req.UpstreamGroupGuard,
+		Platform:                req.Platform,
+		Name:                    req.Name,
+		Notes:                   req.Notes,
+		Type:                    req.Type,
+		Credentials:             req.Credentials,
+		Extra:                   req.Extra,
+		ProxyID:                 req.ProxyID,
+		Concurrency:             req.Concurrency, // 指针类型，nil 表示未提供
+		Priority:                req.Priority,    // 指针类型，nil 表示未提供
+		RateMultiplier:          req.RateMultiplier,
+		GroupRateMultiplier:     req.GroupRateMultiplier,
+		LoadFactor:              req.LoadFactor,
+		Status:                  req.Status,
+		GroupIDs:                req.GroupIDs,
+		GroupAllowedModels:      req.GroupAllowedModels,
+		ExpiresAt:               req.ExpiresAt,
+		AutoPauseOnExpired:      req.AutoPauseOnExpired,
+		ProbeEnabled:            req.ProbeEnabled,
+		GroupSyncEnabled:        req.GroupSyncEnabled,
+		RateSyncEnabled:         req.RateSyncEnabled,
+		ManualRateApplicability: req.ManualRateApplicability,
+		SkipMixedChannelCheck:   skipCheck,
 	})
 	if err != nil {
 		// 检查是否为混合渠道错误
@@ -1413,7 +1415,10 @@ func (h *AccountHandler) scheduleOpenAIResponsesProbe(account *service.Account) 
 				slog.Error("openai_responses_probe_panic", "account_id", accountID, "recover", r)
 			}
 		}()
-		h.accountTestService.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), accountID)
+		if deferral := h.accountTestService.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), accountID); deferral != nil {
+			slog.Info("openai_responses_probe_budget_deferred", "account_id", accountID,
+				"reason", deferral.Reason, "scope", deferral.Scope, "retry_at", deferral.RetryAt)
+		}
 	}()
 }
 

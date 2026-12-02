@@ -4,7 +4,7 @@
       <HelpTooltip class="-ml-1" width-class="w-max max-w-[calc(100vw-2rem)]" data-testid="upstream-billing-details">
         <template #trigger>
           <button
-            v-if="canConfigure && (newAPIGateway || (account.type === 'apikey' && (snapshot?.status === 'unsupported' || account.extra?.upstream_billing_provider === 'new_api')))"
+            v-if="!readOnly && canConfigure && (newAPIGateway || (account.type === 'apikey' && (snapshot?.status === 'unsupported' || account.extra?.upstream_billing_provider === 'new_api')))"
             type="button"
             class="cursor-help border-b border-dotted border-gray-300 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500 dark:border-dark-600"
             :class="hasEffectiveRate ? 'font-mono text-gray-800 dark:text-gray-200' : statusClass || 'text-gray-400 dark:text-gray-500'"
@@ -89,18 +89,24 @@
         {{ statusLabel }}
       </span>
       <button
+        v-if="!readOnly"
         type="button"
         class="inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded text-blue-600 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-900/30"
         :disabled="probing"
         :aria-label="t('admin.accounts.upstreamBilling.manualProbe')"
         :title="t('admin.accounts.upstreamBilling.manualProbe')"
-        v-if="!readOnly"
         data-testid="upstream-billing-probe"
         @click="$emit('probe')"
       >
         <Icon name="refresh" size="xs" :class="{ 'animate-spin': probing }" />
       </button>
     </div>
+    <details v-if="deferral" class="my-1 max-w-sm text-xs text-amber-800 dark:text-amber-300" data-testid="upstream-billing-deferral">
+      <summary class="cursor-pointer">{{ t('admin.settings.upstreamBillingProbe.budget.deferred') }}</summary>
+      <p class="mt-1">{{ t(`admin.settings.upstreamBillingProbe.budget.${deferralReason}`) }}</p>
+      <p>{{ t('admin.settings.upstreamBillingProbe.budget.retryAt', { value: formatDate(deferral.retry_at) }) }}</p>
+      <p>{{ t('admin.settings.upstreamBillingProbe.budget.deferralHint') }}</p>
+    </details>
     <details v-if="isMultiGroup" class="my-1 max-w-sm text-xs" data-testid="upstream-billing-groups">
       <summary class="cursor-pointer text-blue-600 dark:text-blue-400">{{ t('admin.accounts.upstreamBilling.multiGroupCount', { count: declaredGroups.length }) }}</summary>
       <p class="mt-1 text-gray-500">{{ t('admin.accounts.upstreamBilling.multiGroupSyncPaused') }}</p>
@@ -112,6 +118,43 @@
         <p>{{ t('admin.accounts.upstreamBilling.effectiveRate', { value: formatGroupRate(group) }) }}</p>
         <p v-if="group.peak_rate_enabled">{{ t('admin.accounts.upstreamBilling.peakRate', { start: group.peak_start, end: group.peak_end, value: group.peak_rate_multiplier, timezone: group.timezone }) }}</p>
         <p v-if="group.status !== 'active'" class="text-amber-600">{{ t('admin.accounts.upstreamBilling.groupInactive') }}</p>
+      </div>
+    </details>
+    <details v-if="snapshot && !isMultiGroup" class="my-1 max-w-sm text-xs" data-testid="upstream-billing-applicability">
+      <summary class="cursor-pointer text-blue-600 dark:text-blue-400">{{ t('admin.accounts.upstreamBilling.applicability.title') }}</summary>
+      <p class="mt-1 text-gray-500">{{ t('admin.accounts.upstreamBilling.applicability.hint') }}</p>
+      <p v-if="!applicability" class="mt-1 text-amber-600" data-testid="upstream-scope-missing">{{ scopeLabel(data?.rate_applicability === null ? 'invalid' : 'unknown') }}</p>
+      <template v-else>
+        <p class="mt-1 break-all">{{ t('admin.accounts.upstreamBilling.applicability.source', { source: applicability.source, version: applicability.source_version }) }}</p>
+        <p>{{ t('admin.accounts.upstreamBilling.applicability.expires', { value: formatDate(applicability.expires_at) }) }}</p>
+        <div v-for="(entry, index) in applicability.entries" :key="index" class="mt-2 rounded bg-gray-50 p-2 dark:bg-dark-800" data-testid="upstream-scope-entry">
+          <p class="break-all font-medium text-gray-800 dark:text-gray-200">{{ entry.model }}</p>
+          <p data-testid="upstream-scope-capability">{{ t('admin.accounts.upstreamBilling.manualApplicability.' + (entry.capability === 'client_function' ? 'capabilityFunctions' : 'capabilityText')) }}</p>
+          <p class="break-all">{{ entry.protocol }} · {{ entry.service_tier }} · {{ entry.reasoning_effort }} · {{ entry.context }}</p>
+          <p v-if="entry.reasoning_summary" class="break-all" data-testid="upstream-scope-summary">{{ t('admin.accounts.upstreamBilling.manualApplicability.summary') }}: {{ entry.reasoning_summary }}</p>
+          <p v-if="entry.text_verbosity" class="break-all" data-testid="upstream-scope-verbosity">{{ t('admin.accounts.upstreamBilling.manualApplicability.verbosity') }}: {{ entry.text_verbosity }}</p>
+          <p v-if="entry.include_encrypted_content" class="break-all" data-testid="upstream-scope-encrypted">{{ t('admin.accounts.upstreamBilling.manualApplicability.encrypted') }}</p>
+          <span class="mt-1 inline-flex rounded px-1.5 py-0.5 font-medium" :class="scopeStatus(entry.conclusion) === 'covered' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-300'" data-testid="upstream-scope-conclusion">{{ scopeLabel(scopeStatus(entry.conclusion)) }}</span>
+        </div>
+      </template>
+    </details>
+    <p v-if="isNewAPIGroup" class="text-xs text-gray-500 dark:text-gray-400" data-testid="upstream-price-source">{{ t(data?.group_rate_source === 'user_groups' ? 'admin.accounts.upstreamBilling.newAPI.personalSource' : 'admin.accounts.upstreamBilling.newAPI.personalUnconfirmed') }}</p>
+    <p v-if="isNewAPIGroup && typeof data?.public_group_rate_multiplier === 'number' && Number.isFinite(data.public_group_rate_multiplier) && data.public_group_rate_multiplier >= 0" class="text-xs text-gray-500 dark:text-gray-400" data-testid="upstream-public-quote">{{ t('admin.accounts.upstreamBilling.newAPI.publicRatio', { value: data.public_group_rate_multiplier }) }}</p>
+    <details v-if="manualApplicability" class="my-1 max-w-sm text-xs" data-testid="upstream-manual-applicability">
+      <summary class="cursor-pointer text-blue-600 dark:text-blue-400">{{ t('admin.accounts.upstreamBilling.manualApplicability.title') }}</summary>
+      <p class="mt-1" :class="manualStatus === 'active' ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'" data-testid="upstream-manual-status">{{ t(`admin.accounts.upstreamBilling.manualApplicability.${manualStatus}`) }}</p>
+      <p class="mt-1 break-all">{{ manualApplicability.source }} · {{ manualApplicability.source_version }}</p>
+      <p v-if="manualApplicability.reason" class="break-all">{{ manualApplicability.reason }}</p>
+      <p v-if="manualApplicability.rate_multiplier != null">{{ t('admin.accounts.upstreamBilling.manualApplicability.rate', { value: manualApplicability.rate_multiplier }) }}</p>
+      <p v-if="manualApplicability.expires_at">{{ t('admin.accounts.upstreamBilling.applicability.expires', { value: formatDate(manualApplicability.expires_at) }) }}</p>
+      <div v-for="(entry, index) in manualApplicability.entries" :key="index" class="mt-2 rounded bg-gray-50 p-2 dark:bg-dark-800" data-testid="upstream-manual-entry">
+        <p class="break-all font-medium">{{ entry.model }}</p>
+        <p data-testid="upstream-scope-capability">{{ t('admin.accounts.upstreamBilling.manualApplicability.' + (entry.capability === 'client_function' ? 'capabilityFunctions' : 'capabilityText')) }}</p>
+        <p class="break-all">{{ entry.protocol }} · {{ entry.service_tier }} · {{ entry.reasoning_effort }} · {{ entry.context }}</p>
+        <p v-if="entry.reasoning_summary" class="break-all" data-testid="upstream-scope-summary">{{ t('admin.accounts.upstreamBilling.manualApplicability.summary') }}: {{ entry.reasoning_summary }}</p>
+        <p v-if="entry.text_verbosity" class="break-all" data-testid="upstream-scope-verbosity">{{ t('admin.accounts.upstreamBilling.manualApplicability.verbosity') }}: {{ entry.text_verbosity }}</p>
+        <p v-if="entry.include_encrypted_content" class="break-all" data-testid="upstream-scope-encrypted">{{ t('admin.accounts.upstreamBilling.manualApplicability.encrypted') }}</p>
+        <span :class="manualStatus === 'active' && entry.conclusion === 'covered' ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'">{{ manualStatus === 'active' ? scopeLabel(entry.conclusion) : t(`admin.accounts.upstreamBilling.manualApplicability.${manualStatus}`) }}</span>
       </div>
     </details>
     <div v-if="showBalance" class="flex h-5 items-center gap-1 text-xs" data-testid="upstream-balance">
@@ -216,7 +259,27 @@ const CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000
 const eligible = computed(() => props.account.type === 'apikey' || props.account.type === 'gateway')
 const newAPIGateway = computed(() => props.account.type === 'gateway' && props.account.credentials?.upstream_kind === 'new_api')
 const snapshot = computed<UpstreamBillingProbeSnapshot | undefined>(() => props.account.extra?.upstream_billing_probe)
+const deferral = computed(() => props.account.extra?.upstream_billing_probe_deferral)
+const deferralReason = computed(() => ['request_limit', 'recovery_reserve', 'concurrency_limit', 'budget_unavailable'].includes(deferral.value?.reason ?? '') ? deferral.value!.reason : 'budget_unavailable')
 const data = computed(() => snapshot.value?.data)
+const applicability = computed(() => data.value?.rate_applicability)
+const manualApplicability = computed(() => props.account.extra?.upstream_billing_manual_applicability)
+const manualStatus = computed(() => {
+  const value = manualApplicability.value
+  if (!value || !['active', 'expired', 'unavailable', 'binding_changed', 'superseded', 'revoked'].includes(value.status)) return 'invalid'
+  const expiry = Date.parse(value.expires_at ?? '')
+  if (value.status === 'active' && (!Number.isFinite(expiry) || props.now >= expiry)) return 'expired'
+  return value.status
+})
+const scopeLabel = (status: string) => t(`admin.accounts.upstreamBilling.applicability.${status}`)
+const scopeStatus = (conclusion: string) => {
+  if (snapshot.value?.status !== 'ok' || !validTimestamps.value || props.now >= freshUntil.value) return 'unavailable'
+  const expiry = Date.parse(applicability.value?.expires_at ?? '')
+  const observed = Date.parse(applicability.value?.observed_at ?? '')
+  if (!Number.isFinite(expiry) || !Number.isFinite(observed)) return 'invalid'
+  if (props.now < observed || props.now >= expiry) return 'expired'
+  return ['covered', 'excluded', 'unknown', 'conflict'].includes(conclusion) ? conclusion : 'unknown'
+}
 const isMultiGroup = computed(() => data.value?.schema_version === 2 && data.value.billing_mode === 'multi_group' && Array.isArray(data.value.groups))
 const declaredGroups = computed(() => isMultiGroup.value ? data.value?.groups ?? [] : [])
 const isNewAPIGroup = computed(() => data.value?.provider === 'new_api' && data.value.object === 'new_api.group_billing' && data.value.billing_scope === 'group')
@@ -270,6 +333,7 @@ const minuteInTimeZone = (timestamp: number, timeZone?: string) => {
 }
 const effectiveMultiplier = (billing?: UpstreamBillingData) => {
   if (!billing) return null
+  if (billing.provider === 'new_api' && billing.group_rate_source !== 'user_groups') return null
   if (billing.billing_scope !== 'token' && billing.provider !== 'new_api') return null
   const base = billing.resolved_rate_multiplier
   if (typeof base !== 'number' || !Number.isFinite(base) || base < 0) return null

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import Dashboard from '../PelicanRecordsDashboard.vue'
 import { scheduledTestsAPI as api } from '@/api/admin/scheduledTests'
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 vi.mock('@/api/admin/scheduledTests', () => ({ scheduledTestsAPI: { listPelicanHistory: vi.fn(), getResult: vi.fn() } }))
 const account = { id: 42, name: 'Manual account' } as any
 const manual = { createdAt: '2026-09-23T12:00:00Z', modelId: 'saved-model', reasoningEffort: 'medium', runs: [{ html: '<html><body>MANUAL-ANIMATION</body></html>', output: '', durationMs: 34000, status: 'success' }] }
@@ -10,6 +10,25 @@ function render(extra = {}) { return mount(Dashboard, { props: { accounts: [], a
 beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); localStorage.clear(); vi.mocked(api.listPelicanHistory).mockResolvedValue({ items: [], next_cursor: 0 }) })
 afterEach(() => { vi.useRealTimers() })
 describe('Pelican record dashboard', () => {
+  it.each([1, 2])('uses the same tool verdict in history and details for schema %s', async version => {
+    const record = { id: 9, plan_id: 4, account_id: 42, account_name: 'Manual account', status: 'success', started_at: '2026-11-29T01:00:00Z', response_text: '<html>untrusted</html>', tool_call_validity: { version: 1, status: 'changed', reason: 'route_changed', evaluated_at: '2026-11-29T01:00:00Z' },
+      pelican_config: { question_kind: 'tool_call', model_id: 'fixture-model', tool_call_result: {
+        model: 'fixture-model', scope: { version: 1, template: 'add_numbers_v1', model: 'fixture-model', protocol: 'responses_http', reasoning_effort: 'low', stream: true, max_output_tokens: 512 },
+        version, protocol: 'responses_http', status: 'pass', reason: 'completed', token_budget: 1024, observed_tokens: 24,
+        arguments_verified: true, result_verified: true, rounds: Array.from({ length: 2 }, () => ({ http_status: 200, input_tokens: 10, output_tokens: 2, cached_tokens: null, latency_ms: 5 }))
+      } } }
+    vi.mocked(api.listPelicanHistory).mockResolvedValue({ items: [record] as any, next_cursor: 0 })
+    vi.mocked(api.getResult).mockResolvedValue(record as any)
+    const wrapper = render({ manualRecord: null }); await flushPromises()
+    const verdict = `admin.accounts.pelicanTest.tool.${version === 1 ? 'pass' : 'inconclusive'}`
+    expect(wrapper.get('article').text()).toContain(verdict)
+    await wrapper.get('article button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="tool-verdict"]').text()).toBe(verdict)
+    expect(wrapper.get('[data-testid="tool-route"]').text()).toBe(`admin.accounts.pelicanTest.tool.route.${version === 1 ? 'route_changed' : 'scope_not_observed'}`)
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('untrusted')
+    wrapper.unmount()
+  })
   it('shows and opens a manual result when the current account is outside the list', async () => {
     const wrapper = render(); await flushPromises()
     expect(wrapper.findAll('[data-testid="pelican-record-card"]')).toHaveLength(1)

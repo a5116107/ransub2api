@@ -72,9 +72,10 @@ func TestAPIKeyContextTokenLimitFinalForwardAndSSEError(t *testing.T) {
 				require.Equal(t, "response.failed", event["type"])
 				response, ok := event["response"].(map[string]any)
 				require.True(t, ok)
-				detail, ok := response["error"].(map[string]any)
+				responseError, ok := response["error"].(map[string]any)
 				require.True(t, ok)
-				require.Equal(t, APIKeyContextLengthExceededCode, detail["code"])
+				require.Equal(t, APIKeyContextLengthExceededCode, responseError["code"])
+
 			}
 			require.Contains(t, rec.Body.String(), APIKeyContextLengthExceededMessage)
 			require.NotContains(t, rec.Body.String(), "disabled")

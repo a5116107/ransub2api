@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type newAPIAccounts struct {
@@ -26,9 +31,10 @@ func (r *newAPIAccounts) ListAllWithFilters(_ context.Context, platform, kind, _
 
 type newAPIAuthRepoFake struct {
 	NewAPIAuthorizationRepository
-	profile  *NewAPISiteAuthorization
-	bindings map[int64]*NewAPIAccountBinding
-	saves    int
+	profile    *NewAPISiteAuthorization
+	bindings   map[int64]*NewAPIAccountBinding
+	saves      int
+	writeCheck func(context.Context)
 }
 
 func (r *newAPIAuthRepoFake) GetProfile(context.Context, string, int64) (*NewAPISiteAuthorization, error) {
@@ -55,6 +61,7 @@ func (newAPIEncryptorFake) Decrypt(s string) (string, error) {
 func newAPIConfigFixture() (*UpstreamBillingProbeService, *newAPIAuthRepoFake, *newAPIHTTP, *newAPIAccounts) {
 	accounts := &newAPIAccounts{&upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{1: {ID: 1, Name: "first", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://example.com/v1", "api_key": "sk-abcd123456789wxyz"}}, 2: {ID: 2, Name: "peer", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://example.com", "api_key": "sk-nope123456789xxxx"}}, 3: {ID: 3, Name: "foreign", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://example.com/tenant", "api_key": "sk-abcd123456789wxyz"}}}}}
 	h := &newAPIHTTP{bodies: map[string]string{"GET /api/status": `{"success":true,"data":{"quota_per_unit":500000}}`, "GET /api/user/self": `{"success":true,"data":{"id":7,"quota":1250000}}`, "GET /api/pricing": `{"success":true,"group_ratio":{"vip":0.5}}`, "GET /api/token/?p=0&page_size=100": `{"success":true,"data":{"items":[{"id":3,"key":"abcd**********wxyz","group":"vip","name":"mine"}],"total":1,"page":1,"page_size":100}}`}}
+	h.bodies["GET /api/user/self/groups"] = `{"success":true,"data":{"vip":{"ratio":0.5}}}`
 	h.bodies["POST /api/token/3/key"] = `{"success":true,"data":{"key":"sk-abcd123456789wxyz"}}`
 	h.bodies["POST /api/token/4/key"] = `{"success":true,"data":{"key":"sk-nope123456789xxxx"}}`
 	s := newUpstreamBillingProbeTestService(accounts, h, nil)
@@ -137,6 +144,29 @@ func TestNewAPICompleteInventoryKeyProof(t *testing.T) {
 	}
 }
 
+func TestNewAPIProbeMinimumPhysicalCoverageMatchesTransport(t *testing.T) {
+	svc, repo, upstream, accounts := newAPIConfigFixture()
+	// An unmasked inventory already proves ownership; no raw-key lookup or
+	// additional inventory page is needed for this successful minimum case.
+	upstream.bodies["GET /api/token/?p=0&page_size=100"] = `{"success":true,"data":{"items":[{"id":3,"key":"sk-abcd123456789wxyz","group":"vip"}],"total":1,"page":1,"page_size":100}}`
+	_, err := svc.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+	require.NoError(t, err)
+	var paths []string
+	upstream.check = func(req *http.Request) { paths = append(paths, req.Method+" "+req.URL.RequestURI()) }
+	account := accounts.accounts[1]
+	account.Status = StatusActive
+	account.Extra = map[string]any{UpstreamBillingProbeEnabledExtraKey: true}
+	snapshot, err := svc.probeNewAPIAccount(t.Context(), account, repo.bindings[1], 30)
+	require.NoError(t, err)
+	require.Equal(t, "ok", snapshot.Status)
+	require.ElementsMatch(t, []string{"GET /api/status", "GET /api/user/self", "GET /api/pricing", "GET /api/user/self/groups", "GET /api/token/?p=0&page_size=100"}, paths)
+	coverage := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 30},
+		[]MonitoringProbeCoverageAccount{{Account: *account, NewAPIBindingIdentity: NewAPIAccountFingerprint(account), NewAPIAuthorizationID: 1,
+			NewAPIAuthorizationSite: "https://example.com", NewAPIAuthorizationUserID: 7}}, true, nil, true, nil, true, nil, true, time.Now())
+	require.EqualValues(t, len(paths), coverage.MinimumRequestsPerSweep, "coverage follows the successful native physical request path")
+	require.EqualValues(t, len(paths), coverage.BillingScopes.MaxCredentialRequestsPerSweep)
+}
+
 func TestNewAPIProbeRechecksUniqueMaskedKeyAndRecovers(t *testing.T) {
 	s, repo, upstream, accounts := newAPIConfigFixture()
 	upstream.bodies["POST /api/token/3/key"] = `{"success":true,"data":{"key":"sk-abcd123456789wxyz"}}`
@@ -157,7 +187,13 @@ func TestNewAPIProbeRechecksUniqueMaskedKeyAndRecovers(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.status, snapshot.Status)
 		if tc.status == UpstreamBillingProbeStatusFailed {
-			require.Equal(t, "new_api_bound_key_not_owned", snapshot.LastError)
+			if tc.key == "" {
+				require.Equal(t, "new_api_request_failed", snapshot.LastError)
+				require.Equal(t, http.StatusNotFound, snapshot.HTTPStatus)
+			} else {
+				require.Equal(t, "new_api_bound_key_not_owned", snapshot.LastError)
+				require.Zero(t, snapshot.HTTPStatus)
+			}
 			require.Nil(t, snapshot.Data)
 			require.Nil(t, snapshot.FreshUntil)
 			require.Nil(t, snapshot.ReceivedAt)
@@ -172,22 +208,331 @@ func TestNewAPIProbeRechecksUniqueMaskedKeyAndRecovers(t *testing.T) {
 	}
 }
 
-func TestNewAPIPreviewAndProbeUseSameFixedGroupRule(t *testing.T) {
+func newAPIPricingApplicabilityFixture(t *testing.T, at time.Time) map[string]any {
+	t.Helper()
+	declaration := billingApplicabilityFixture(at,
+		billingApplicabilityEntry("responses_http", "unspecified", true),
+		billingApplicabilityEntry("responses_http", "priority", false))
+	declaration["group_rate_multiplier"] = 0.5
+	return map[string]any{"success": true, "group_ratio": map[string]any{"vip": 0.5},
+		"pricing_version": "fixture-1", "rate_applicability": map[string]any{"vip": declaration}}
+}
+
+func TestNewAPIBillingApplicabilityExactSourceAndFinalSend(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			s, repo, upstream, accounts := newAPIConfigFixture()
+			at := time.Now().UTC().Add(-time.Minute)
+			pricing := newAPIPricingApplicabilityFixture(t, at)
+			assertions.Type[[]map[string]any](t, assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])["entries"])[0]["price_reference"] = json.RawMessage(priceReferenceFixture)
+			if version == 2 {
+				assertions.Type[[]map[string]any](t, assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])["entries"])[0]["price_reference"] = json.RawMessage(priceCeilingFixture)
+			}
+			body, err := json.Marshal(pricing)
+			require.NoError(t, err)
+			upstream.bodies["GET /api/pricing"] = string(body)
+			_, err = s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+			require.NoError(t, err)
+			account := accounts.accounts[1]
+			rate := 0.5
+			account.RateMultiplier = &rate
+			account.Extra = map[string]any{UpstreamBillingProbeEnabledExtraKey: true, UpstreamBillingRateSyncEnabledExtraKey: true}
+			snapshot, err := s.probeNewAPIAccount(t.Context(), account, repo.bindings[1], 30)
+			require.NoError(t, err)
+			require.Equal(t, "ok", snapshot.Status)
+			declaration, present := upstreamBillingApplicabilityFromData(snapshot.Data)
+			require.True(t, present, "the verified fixed group must retain its own explicit supplier contract")
+			require.NotNil(t, declaration)
+			require.Equal(t, "new_api.pricing", declaration.Source)
+			require.Equal(t, "fixture-1", declaration.SourceVersion)
+			require.Equal(t, "2", declaration.Entries[0].PriceReference.Components["input"])
+			require.Equal(t, "0", declaration.Entries[0].PriceReference.Components["cache_read"])
+			require.Equal(t, version, declaration.Entries[0].PriceReference.Version)
+			require.Equal(t, "vip", snapshot.Data["group"])
+			for _, tc := range []struct {
+				payload, verdict string
+			}{
+				{`{"model":"gpt-fixture","input":"hello"}`, "covered"},
+				{`{"model":"gpt-fixture","input":"hello","service_tier":"priority"}`, "excluded"},
+				{`{"model":"gpt-fixture","input":"hello","reasoning":{"effort":"high"}}`, "unknown"},
+			} {
+				request, err := http.NewRequest(http.MethodPost, "https://example.com/v1/responses", strings.NewReader(tc.payload))
+				require.NoError(t, err)
+				scope := availabilityScopeForRequest(request, []byte(tc.payload))
+				verdict, _ := upstreamBillingScopeVerdictAt(account, scope, time.Now())
+				require.Equal(t, tc.verdict, verdict)
+				_, err = guardUpstreamBillingRequest(t.Context(), account, request)
+				if tc.verdict == "covered" {
+					require.NoError(t, err)
+				} else {
+					require.True(t, IsOpenAITurnAdmissionError(err))
+				}
+			}
+			// Full snapshot JSON is an admin-facing projection, not management access.
+			projection, err := json.Marshal(snapshot)
+			require.NoError(t, err)
+			require.NotContains(t, string(projection), "fixture-secret")
+			require.NotContains(t, string(projection), "abcd123456789wxyz")
+		})
+	}
+}
+
+func TestNewAPIBillingApplicabilityBindingValidation(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Minute)
 	for _, tc := range []struct {
-		name, group, routes string
-		cross, eligible     bool
+		name   string
+		mutate func(map[string]any)
+		want   string
 	}{
-		{"legacy fixed group", "vip", `[]`, false, true},
-		{"matching route", "vip", `["vip"]`, false, true},
-		{"different route", "vip", `["default"]`, false, false},
-		{"empty route", "vip", `[""]`, false, false},
-		{"multiple routes", "vip", `["vip","default"]`, false, false},
-		{"cross group retry", "vip", `["vip"]`, true, false},
-		{"auto declared group", "auto", `[]`, false, false},
+		{"matching source", func(map[string]any) {}, "covered"},
+		{"other group is not borrowed", func(p map[string]any) {
+			p["rate_applicability"] = map[string]any{"other": assertions.Type[map[string]any](t, p["rate_applicability"])["vip"]}
+		}, "invalid"},
+		{"explicit null", func(p map[string]any) { p["rate_applicability"] = nil }, "invalid"},
+		{"source version required", func(p map[string]any) { delete(p, "pricing_version") }, "invalid"},
+		{"source version mismatch", func(p map[string]any) { p["pricing_version"] = "changed" }, "invalid"},
+		{"rate changed", func(p map[string]any) { p["group_ratio"] = map[string]any{"vip": 0.6} }, "invalid"},
+		{"future observation", func(p map[string]any) {
+			d := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, p["rate_applicability"])["vip"])
+			d["observed_at"] = at.Add(time.Hour)
+			d["expires_at"] = at.Add(2 * time.Hour)
+		}, "invalid"},
+		{"expired observation", func(p map[string]any) {
+			assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, p["rate_applicability"])["vip"])["expires_at"] = at.Add(time.Second)
+		}, "expired"},
+		{"untrusted source stripped", func(p map[string]any) {
+			assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, p["rate_applicability"])["vip"])["source"] = "https://credential.example/TOKEN"
+		}, "covered"},
+		{"native catalog is not a declaration", func(p map[string]any) {
+			delete(p, "rate_applicability")
+			p["data"] = []any{map[string]any{"model_name": "gpt-fixture", "quota_type": 0, "enable_groups": []string{"vip"}}}
+		}, "not_declared"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, repo, upstream, accounts := newAPIConfigFixture()
-			upstream.bodies["GET /api/pricing"] = `{"success":true,"group_ratio":{"vip":0.5,"auto":0.1}}`
+			pricing := newAPIPricingApplicabilityFixture(t, at)
+			tc.mutate(pricing)
+			body, err := json.Marshal(pricing)
+			require.NoError(t, err)
+			upstream.bodies["GET /api/pricing"] = string(body)
+			_, err = s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+			require.NoError(t, err)
+			account := accounts.accounts[1]
+			rate := 0.5
+			account.RateMultiplier = &rate
+			account.Extra = map[string]any{UpstreamBillingProbeEnabledExtraKey: true, UpstreamBillingRateSyncEnabledExtraKey: true}
+			snapshot, err := s.probeNewAPIAccount(t.Context(), account, repo.bindings[1], 30)
+			require.NoError(t, err)
+			declaration, present := upstreamBillingApplicabilityFromData(snapshot.Data)
+			if tc.want == "not_declared" {
+				require.False(t, present)
+				require.Nil(t, guardUpstreamBillingApplicability(account, nil), "native catalog keeps legacy compatibility, not strict eligibility")
+				return
+			}
+			require.True(t, present)
+			scope := &AvailabilityRequestScope{Model: "gpt-fixture", Protocol: "responses_http", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}
+			require.Equal(t, tc.want, declaration.verdict(scope, time.Now()))
+			encoded, err := json.Marshal(snapshot)
+			require.NoError(t, err)
+			require.NotContains(t, string(encoded), "credential.example")
+		})
+	}
+}
+
+func TestNewAPIBillingApplicabilityReplayFailureAndRecovery(t *testing.T) {
+	s, repo, upstream, accounts := newAPIConfigFixture()
+	at := time.Now().UTC().Add(-time.Minute)
+	setPricing := func(when time.Time, mutate func(map[string]any)) {
+		t.Helper()
+		pricing := newAPIPricingApplicabilityFixture(t, when)
+		if mutate != nil {
+			mutate(pricing)
+		}
+		body, err := json.Marshal(pricing)
+		require.NoError(t, err)
+		upstream.bodies["GET /api/pricing"] = string(body)
+	}
+	setPricing(at, nil)
+	_, err := s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+	require.NoError(t, err)
+	probe := func(want string) *UpstreamBillingProbeSnapshot {
+		t.Helper()
+		snapshot, err := s.probeNewAPIAccount(t.Context(), accounts.accounts[1], repo.bindings[1], 30)
+		require.NoError(t, err)
+		require.Equal(t, want, snapshot.Status)
+		return snapshot
+	}
+	probe("ok")
+	probe("ok") // An unchanged observation may be read again; its TTL is not renewed.
+	setPricing(at.Add(-time.Second), nil)
+	for range 2 {
+		snapshot := probe("failed")
+		require.Equal(t, "applicability_declaration_replayed", snapshot.LastError)
+		require.Nil(t, snapshot.FreshUntil)
+		require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Balance.Status)
+	}
+	setPricing(at, func(p map[string]any) { delete(p, "rate_applicability") })
+	probe("failed")
+	setPricing(at.Add(time.Second), nil)
+	probe("ok")
+	setPricing(at.Add(time.Second), func(p map[string]any) {
+		p["group_ratio"] = map[string]any{"vip": 0.6}
+		assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, p["rate_applicability"])["vip"])["group_rate_multiplier"] = 0.6
+	})
+	probe("failed") // Same observation cannot acquire another price.
+	setPricing(at.Add(2*time.Second), nil)
+	probe("ok")
+	delete(upstream.bodies, "GET /api/pricing")
+	probe("failed") // HTTP/pricing loss cannot erase the declaration floor.
+	setPricing(at.Add(time.Second), nil)
+	probe("failed")
+	setPricing(at.Add(3*time.Second), nil)
+	probe("ok")
+}
+
+func TestNewAPIBillingApplicabilityObservationDuringFetch(t *testing.T) {
+	s, repo, upstream, accounts := newAPIConfigFixture()
+	_, err := s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+	require.NoError(t, err)
+	start := time.Now().UTC().Add(-time.Minute)
+	now := start
+	s.now = func() time.Time { return now }
+	pricing := newAPIPricingApplicabilityFixture(t, start.Add(time.Second))
+	body, err := json.Marshal(pricing)
+	require.NoError(t, err)
+	upstream.bodies["GET /api/pricing"] = string(body)
+	upstream.check = func(request *http.Request) {
+		if request.URL.Path == "/api/pricing" {
+			now = start.Add(2 * time.Second)
+		}
+	}
+	snapshot, err := s.probeNewAPIAccount(t.Context(), accounts.accounts[1], repo.bindings[1], 30)
+	require.NoError(t, err)
+	declaration, present := upstreamBillingApplicabilityFromData(snapshot.Data)
+	require.True(t, present)
+	require.NotNil(t, declaration, "the supplier may observe after the request starts but before the verified response completes")
+	require.Equal(t, now, *snapshot.ReceivedAt)
+}
+
+func TestNewAPIBillingApplicabilityRejectsDuplicateSelectors(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Minute)
+	for _, mutate := range []func(string) string{
+		func(raw string) string {
+			return strings.Replace(raw, `"pricing_version":"fixture-1"`, `"pricing_version":"fixture-1","pricing_version":"other"`, 1)
+		},
+		func(raw string) string { return strings.Replace(raw, `"vip":0.5`, `"vip":0.6,"vip":0.5`, 1) },
+		func(raw string) string {
+			return strings.Replace(raw, `"group_rate_applies":true`, `"group_rate_applies":false,"group_rate_applies":true`, 1)
+		},
+	} {
+		s, repo, upstream, accounts := newAPIConfigFixture()
+		_, err := s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+		require.NoError(t, err)
+		body, err := json.Marshal(newAPIPricingApplicabilityFixture(t, at))
+		require.NoError(t, err)
+		upstream.bodies["GET /api/pricing"] = mutate(string(body))
+		account := accounts.accounts[1]
+		rate := 0.5
+		account.RateMultiplier = &rate
+		account.Extra = map[string]any{UpstreamBillingProbeEnabledExtraKey: true, UpstreamBillingRateSyncEnabledExtraKey: true}
+		_, err = s.probeNewAPIAccount(t.Context(), account, repo.bindings[1], 30)
+		require.NoError(t, err)
+		scope := &AvailabilityRequestScope{Model: "gpt-fixture", Protocol: "responses_http", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}
+		verdict, reason := upstreamBillingScopeVerdictAt(account, scope, time.Now())
+		require.NotEqual(t, "covered", verdict)
+		require.NotEmpty(t, reason)
+	}
+}
+
+func TestNewAPIBillingApplicabilityPhysicalSendAndWS(t *testing.T) {
+	var sends atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	s, repo, upstream, accounts := newAPIConfigFixture()
+	account := accounts.accounts[1]
+	account.Credentials["base_url"] = server.URL + "/v1"
+	at := time.Now().UTC().Add(-time.Minute)
+	pricing := newAPIPricingApplicabilityFixture(t, at)
+	declaration := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])
+	declaration["entries"] = append(assertions.Type[[]map[string]any](t, declaration["entries"]), billingApplicabilityEntry("responses_ws_v2", "unspecified", true),
+		billingApplicabilityEntry("responses_ws_v2", "priority", false))
+	body, err := json.Marshal(pricing)
+	require.NoError(t, err)
+	upstream.bodies["GET /api/pricing"] = string(body)
+	_, err = s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+	require.NoError(t, err)
+	rate := 0.5
+	account.RateMultiplier = &rate
+	account.GroupIDs = []int64{41}
+	account.Extra = map[string]any{UpstreamBillingProbeEnabledExtraKey: true, UpstreamBillingRateSyncEnabledExtraKey: true}
+	_, err = s.probeNewAPIAccount(t.Context(), account, repo.bindings[1], 30)
+	require.NoError(t, err)
+	ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: 41, threshold: 1})
+	for _, payload := range []string{`{"model":"gpt-fixture","input":"hello"}`, `{"model":"gpt-fixture","input":"hello","service_tier":"priority"}`} {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", strings.NewReader(payload))
+		require.NoError(t, err)
+		guarded, err := (&OpenAIGatewayService{}).guardOpenAIProfitRequest(request, account)
+		if strings.Contains(payload, "priority") {
+			require.True(t, IsOpenAITurnAdmissionError(err))
+			continue
+		}
+		require.NoError(t, err)
+		response, err := server.Client().Do(guarded)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+	}
+	require.EqualValues(t, 1, sends.Load(), "only the covered physical request reaches the upstream")
+	svc := &OpenAIGatewayService{}
+	target := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/responses"
+	headers := http.Header{"Authorization": {"Bearer " + account.GetCredential("api_key")}}
+	binding := svc.bindOpenAIWSHandshake(account, "gpt-fixture", headers, target)
+	guardedCtx, err := guardOpenAIWSBillingHandshake(ctx, account, target, headers)
+	require.NoError(t, err)
+	binding.billingHandshake = newOpenAIWSBillingHandshake(guardedCtx, target, headers)
+	require.NoError(t, svc.checkOpenAIWSBinding(guardedCtx, account, "gpt-fixture", binding,
+		[]byte(`{"type":"response.create","model":"gpt-fixture","input":"hello"}`)))
+	require.True(t, IsOpenAITurnAdmissionError(svc.checkOpenAIWSBinding(guardedCtx, account, "gpt-fixture", binding,
+		[]byte(`{"type":"response.create","model":"gpt-fixture","input":"hello","service_tier":"priority"}`))))
+}
+
+func TestNewAPIPreviewAndProbeUseSameFixedGroupRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, group, routes, pricing string
+		cross, eligible              bool
+	}{
+		{"legacy fixed group", "vip", `[]`, `{"vip":0.5,"auto":0.1}`, false, true},
+		{"matching route", "vip", `["vip"]`, `{"vip":0.5}`, false, true},
+		{"different route", "vip", `["default"]`, `{"vip":0.5}`, false, false},
+		{"empty route", "vip", `[""]`, `{"vip":0.5}`, false, false},
+		{"multiple routes", "vip", `["vip","default"]`, `{"vip":0.5}`, false, false},
+		{"cross group retry", "vip", `["vip"]`, `{"vip":0.5}`, true, false},
+		{"auto declared group", "auto", `[]`, `{"auto":0.1}`, false, false},
+		{"null group rate is unknown", "vip", `["vip"]`, `{"vip":null,"default":0.2}`, false, false},
+		{"missing group rate is unknown", "vip", `["vip"]`, `{"default":0.2}`, false, false},
+		{"null ratio table is unknown", "vip", `["vip"]`, `null`, false, false},
+		{"explicit zero remains valid", "vip", `["vip"]`, `{"vip":0}`, false, true},
+		{"unrelated null does not erase numeric group", "vip", `["vip"]`, `{"vip":0.5,"default":null}`, false, true},
+		{"numeric string is not a rate", "vip", `["vip"]`, `{"vip":"0.5"}`, false, false},
+		{"boolean is not a rate", "vip", `["vip"]`, `{"vip":false}`, false, false},
+		{"object is not a rate", "vip", `["vip"]`, `{"vip":{}}`, false, false},
+		{"negative rate", "vip", `["vip"]`, `{"vip":-0.5}`, false, false},
+		{"excessive rate", "vip", `["vip"]`, `{"vip":1000001}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, repo, upstream, accounts := newAPIConfigFixture()
+			upstream.bodies["GET /api/pricing"] = fmt.Sprintf(`{"success":true,"group_ratio":%s}`, tc.pricing)
+			var ratios map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(tc.pricing), &ratios))
+			groups := make(map[string]map[string]json.RawMessage)
+			for group, ratio := range ratios {
+				groups[group] = map[string]json.RawMessage{"ratio": ratio}
+			}
+			groupBody, err := json.Marshal(map[string]any{"success": true, "data": groups})
+			require.NoError(t, err)
+			upstream.bodies["GET /api/user/self/groups"] = string(groupBody)
 			upstream.bodies["POST /api/token/3/key"] = `{"success":true,"data":{"key":"sk-abcd123456789wxyz"}}`
 			upstream.bodies["GET /api/token/?p=0&page_size=100"] = fmt.Sprintf(`{"success":true,"data":{"items":[{"id":3,"key":"abcd**********wxyz","group":%q,"route_groups":%s,"cross_group_retry":%t}],"total":1,"page":1,"page_size":100}}`, tc.group, tc.routes, tc.cross)
 			preview, err := s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
@@ -198,6 +543,19 @@ func TestNewAPIPreviewAndProbeUseSameFixedGroupRule(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.eligible, snapshot.Status == UpstreamBillingProbeStatusOK)
 			require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Balance.Status)
+			require.Equal(t, 2.5, snapshot.Balance.Data["wallet_balance"])
+			if tc.eligible {
+				require.Equal(t, *preview.Accounts[0].Rate, snapshot.Data["resolved_rate_multiplier"])
+				require.NotNil(t, snapshot.ReceivedAt)
+				require.NotNil(t, snapshot.FreshUntil)
+			} else {
+				require.Equal(t, "unsupported_group", snapshot.LastError)
+				require.Nil(t, snapshot.ReceivedAt)
+				require.Nil(t, snapshot.FreshUntil)
+				for _, name := range []string{"group_rate_multiplier", "resolved_rate_multiplier", "effective_rate_multiplier"} {
+					require.NotContains(t, snapshot.Data, name)
+				}
+			}
 		})
 	}
 }
@@ -304,10 +662,190 @@ func TestNewAPIFingerprintIgnoresModelMappingButGuardsTransport(t *testing.T) {
 	a.Credentials["base_url"] = "https://foreign.example"
 	require.NotEqual(t, first, NewAPIAccountFingerprint(a))
 }
-func (r *newAPIAuthRepoFake) WriteSnapshot(_ context.Context, a *Account, _ *NewAPIAccountBinding, s *UpstreamBillingProbeSnapshot) error {
-	a.Extra = map[string]any{UpstreamBillingProbeExtraKey: s}
+func (r *newAPIAuthRepoFake) WriteSnapshot(ctx context.Context, a *Account, _ *NewAPIAccountBinding, s *UpstreamBillingProbeSnapshot) error {
+	if r.writeCheck != nil {
+		r.writeCheck(ctx)
+	}
+	if a.Extra == nil {
+		a.Extra = map[string]any{}
+	}
+	a.Extra[UpstreamBillingProbeExtraKey] = s
 	return nil
 }
+
+func TestNewAPIProbeHonorsRetryAfterAndRecovers(t *testing.T) {
+	for _, stage := range []string{"GET /api/status", "GET /api/user/self", "GET /api/pricing", "GET /api/user/self/groups", "GET /api/token/?p=0&page_size=100", "POST /api/token/3/key"} {
+		for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+			t.Run(fmt.Sprintf("%s/%d", stage, code), func(t *testing.T) {
+				s, repo, upstream, accounts := newAPIConfigFixture()
+				ctx := t.Context()
+				_, err := s.SaveNewAPIConfig(ctx, 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+				require.NoError(t, err)
+				now := time.Date(2026, 11, 14, 8, 0, 0, 0, time.UTC)
+				s.now = func() time.Time { return now }
+				account := accounts.accounts[1]
+				initial, err := s.probeNewAPIAccount(ctx, account, repo.bindings[1], 30)
+				require.NoError(t, err)
+				require.Equal(t, UpstreamBillingProbeStatusOK, initial.Status)
+				upstream.statusCodes = map[string]int{stage: code}
+				upstream.headers = map[string]http.Header{stage: {"Retry-After": []string{"14400"}}}
+				var requests []string
+				upstream.check = func(req *http.Request) { requests = append(requests, req.Method+" "+req.URL.RequestURI()) }
+
+				snapshot, err := s.probeNewAPIAccount(ctx, account, repo.bindings[1], 30)
+				require.NoError(t, err)
+				require.Equal(t, UpstreamBillingProbeStatusFailed, snapshot.Status)
+				require.Equal(t, "new_api_request_failed", snapshot.LastError)
+				require.Equal(t, code, snapshot.HTTPStatus)
+				require.Equal(t, now.Add(4*time.Hour), snapshot.NextProbeAt)
+				require.Equal(t, stage, requests[len(requests)-1], "a wait response must stop the remaining management requests")
+				require.Nil(t, snapshot.Data, "a failed ownership/rate observation must not authorize a stale rate")
+				require.Nil(t, snapshot.ReceivedAt)
+				require.Nil(t, snapshot.FreshUntil)
+				require.Equal(t, UpstreamBillingProbeStatusFailed, snapshot.Balance.Status)
+				stored := decodeUpstreamBillingProbeSnapshot(account.Extra)
+				require.Equal(t, snapshot.NextProbeAt, stored.NextProbeAt)
+				require.Equal(t, code, stored.HTTPStatus)
+				require.Equal(t, 1, stored.FailureCount)
+				encoded, err := json.Marshal(stored)
+				require.NoError(t, err)
+				require.NotContains(t, string(encoded), "fixture-secret")
+				require.NotContains(t, string(encoded), "abcd123456789wxyz")
+
+				upstream.statusCodes = nil
+				upstream.headers = nil
+				now = snapshot.NextProbeAt
+				recovered, err := s.probeNewAPIAccount(ctx, account, repo.bindings[1], 30)
+				require.NoError(t, err)
+				require.Equal(t, UpstreamBillingProbeStatusOK, recovered.Status)
+				require.Zero(t, recovered.FailureCount)
+				require.Zero(t, recovered.HTTPStatus)
+				require.Equal(t, now, *recovered.ReceivedAt)
+				require.Equal(t, 0.5, recovered.Data["resolved_rate_multiplier"])
+				require.Equal(t, UpstreamBillingProbeStatusOK, recovered.Balance.Status)
+			})
+		}
+	}
+}
+func TestNewAPIProbeRetryAfterFormats(t *testing.T) {
+	now := time.Date(2026, 11, 14, 8, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, header string
+		wait         time.Duration
+	}{
+		{"seconds", "14400", 4 * time.Hour},
+		{"http date", now.Add(4 * time.Hour).Format(http.TimeFormat), 4 * time.Hour},
+		{"capped seconds", "172800", upstreamBillingProbeMaxDelay},
+		{"overflow seconds", "9223372036854775807", upstreamBillingProbeMaxDelay},
+		{"overflow integer", "999999999999999999999999999999999999", upstreamBillingProbeMaxDelay},
+		{"capped date", now.Add(48 * time.Hour).Format(http.TimeFormat), upstreamBillingProbeMaxDelay},
+		{"zero", "0", 0},
+		{"negative", "-1", 0},
+		{"invalid", "later", 0},
+		{"expired date", now.Add(-time.Hour).Format(http.TimeFormat), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, repo, upstream, accounts := newAPIConfigFixture()
+			_, err := s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+			require.NoError(t, err)
+			s.now = func() time.Time { return now }
+			upstream.statusCodes = map[string]int{"GET /api/status": http.StatusServiceUnavailable}
+			upstream.headers = map[string]http.Header{"GET /api/status": {"Retry-After": []string{tc.header}}}
+			snapshot, err := s.probeNewAPIAccount(t.Context(), accounts.accounts[1], repo.bindings[1], 30)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusServiceUnavailable, snapshot.HTTPStatus)
+			if tc.wait > 0 {
+				require.Equal(t, now.Add(tc.wait), snapshot.NextProbeAt)
+			} else {
+				require.GreaterOrEqual(t, snapshot.NextProbeAt.Sub(now), 24*time.Minute)
+				require.LessOrEqual(t, snapshot.NextProbeAt.Sub(now), 36*time.Minute)
+			}
+		})
+	}
+}
+
+func TestNewAPIProbeWaitStartsAtResponse(t *testing.T) {
+	s, repo, upstream, accounts := newAPIConfigFixture()
+	_, err := s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+	require.NoError(t, err)
+	start := time.Date(2026, 11, 14, 8, 0, 0, 0, time.UTC)
+	now := start
+	s.now = func() time.Time { return now }
+	upstream.statusCodes = map[string]int{"GET /api/status": http.StatusServiceUnavailable}
+	upstream.headers = map[string]http.Header{"GET /api/status": {"Retry-After": []string{"14400"}}}
+	upstream.check = func(*http.Request) { now = start.Add(10 * time.Second) }
+	snapshot, err := s.probeNewAPIAccount(t.Context(), accounts.accounts[1], repo.bindings[1], 30)
+	require.NoError(t, err)
+	require.Equal(t, start, snapshot.LastAttemptAt)
+	require.Equal(t, now.Add(4*time.Hour), snapshot.NextProbeAt)
+}
+
+func TestNewAPIProbePersistsWithIndependentDeadline(t *testing.T) {
+	for _, code := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			s, repo, upstream, accounts := newAPIConfigFixture()
+			_, err := s.SaveNewAPIConfig(t.Context(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1}})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			upstream.statusCodes = map[string]int{"GET /api/status": code}
+			var requestDeadline time.Time
+			var requestContext context.Context
+			upstream.check = func(req *http.Request) {
+				requestContext = req.Context()
+				var ok bool
+				requestDeadline, ok = req.Context().Deadline()
+				require.True(t, ok)
+				require.True(t, requestDeadline.Before(deadline))
+			}
+			writes := 0
+			repo.writeCheck = func(writeCtx context.Context) {
+				writes++
+				writeDeadline, ok := writeCtx.Deadline()
+				require.True(t, ok)
+				require.True(t, writeDeadline.Before(deadline), "snapshot persistence must retain the caller's deadline")
+				require.False(t, writeDeadline.Before(requestDeadline), "persistence must not shorten the last request's budget")
+				require.ErrorIs(t, requestContext.Err(), context.Canceled, "the network context is already released before the independent write")
+				require.Positive(t, time.Until(writeDeadline))
+				require.LessOrEqual(t, time.Until(writeDeadline), upstreamBillingProbeRequestTimeout, "snapshot persistence must remain bounded")
+				require.NoError(t, writeCtx.Err())
+			}
+			_, err = s.probeNewAPIAccount(ctx, accounts.accounts[1], repo.bindings[1], 30)
+			require.NoError(t, err)
+			require.Equal(t, 1, writes)
+		})
+	}
+}
+
+func TestNewAPIPreviewStopsOnKeyVerificationWait(t *testing.T) {
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, save := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/save_%t", code, save), func(t *testing.T) {
+				s, repo, upstream, _ := newAPIConfigFixture()
+				upstream.statusCodes = map[string]int{"POST /api/token/3/key": code}
+				upstream.headers = map[string]http.Header{"POST /api/token/3/key": {"Retry-After": []string{"14400"}}}
+				var requests []string
+				upstream.check = func(req *http.Request) { requests = append(requests, req.Method+" "+req.URL.RequestURI()) }
+				req := NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1, 2}}
+				var err error
+				if save {
+					_, err = s.SaveNewAPIConfig(t.Context(), 1, req)
+				} else {
+					_, err = s.PreviewNewAPIConfig(t.Context(), 1, req)
+				}
+				require.ErrorIs(t, err, newAPIError("http_error"))
+				require.NotContains(t, err.Error(), "fixture-secret")
+				require.Len(t, requests, 6, "the next selected account must not send requests after a wait")
+				require.Equal(t, "POST /api/token/3/key", requests[len(requests)-1])
+				require.Zero(t, repo.saves)
+				require.Empty(t, repo.bindings)
+			})
+		}
+	}
+}
+
 func TestNewAPIBoundKeyDisappearsPersistsFailureWithBackoff(t *testing.T) {
 	s, r, h, accounts := newAPIConfigFixture()
 	_, e := s.SaveNewAPIConfig(context.Background(), 1, NewAPIConfigRequest{UserID: 7, AccessToken: "secret", AccountIDs: []int64{1}})

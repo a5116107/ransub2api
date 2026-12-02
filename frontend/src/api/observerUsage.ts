@@ -13,6 +13,10 @@ function ownParams<T extends { user_id?: number | null }>(params: T): Omit<T, 'u
 export interface UsageFilterOption { id: number; name: string; deleted?: boolean }
 
 export const observerUsageAPI = {
+  async getTiming(id: number, signal?: AbortSignal) {
+    const { data } = await apiClient.get<{ traces: import('./admin/usageTiming').RequestTiming[]; retention_days: number }>(`/usage/${id}/timing`, { signal })
+    return data
+  },
   async list(params: AdminUsageQueryParams, options?: { signal?: AbortSignal }) {
     const { data } = await apiClient.get<PaginatedResponse<AdminUsageLog>>('/usage', { params: ownParams(params), signal: options?.signal })
     return data

@@ -17,8 +17,11 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -30,6 +33,7 @@ type initialAdmissionRepo struct {
 	disabled     map[int64]bool
 	readErr      error
 	onRead       func()
+	updateLatest func(*service.Account)
 	initialReads []int64
 	slots        *helperConcurrencyCacheStub
 }
@@ -49,6 +53,9 @@ func (r *initialAdmissionRepo) GetOpenAITurnAdmission(ctx context.Context, id in
 	}
 	if a != nil && r.disabled[id] {
 		a.Schedulable = false
+	}
+	if a != nil && r.updateLatest != nil {
+		r.updateLatest(a)
 	}
 	return a, nil, err
 }
@@ -247,6 +254,122 @@ func TestOpenAIInitialAdmissionReselectsBeforeSending(t *testing.T) {
 	}
 }
 
+func TestOpenAIInitialAdmissionReselectsChangedProfitBeforeSending(t *testing.T) {
+	for _, chat := range []bool{false, true} {
+		for _, stream := range []bool{false, true} {
+			for _, change := range []string{"purchase-rate", "account-sale"} {
+				boundaries := []string{"initial", "prepared", "wire", "passthrough"}
+				if chat {
+					boundaries = []string{"initial", "wire", "passthrough"}
+				} // Chat has no separate request-builder admission.
+				for _, boundary := range boundaries {
+					t.Run(fmt.Sprintf("chat=%t/stream=%t/%s/%s", chat, stream, change, boundary), func(t *testing.T) {
+						type sentRequest struct {
+							authorization string
+							body          []byte
+						}
+						sent := make(chan sentRequest, 4)
+						server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							body, err := io.ReadAll(r.Body)
+							if err != nil {
+								w.WriteHeader(http.StatusBadRequest)
+								return
+							}
+							sent <- sentRequest{r.Header.Get("Authorization"), body}
+							response := excelBPSCompleted()
+							defer func() { _ = response.Body.Close() }()
+							w.Header().Set("Content-Type", "text/event-stream")
+							_, _ = fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"done\",\"output_index\":0,\"content_index\":0}\n\n")
+							_, _ = io.Copy(w, response.Body)
+						}))
+						defer server.Close()
+						transportConfig := &config.Config{}
+						transportConfig.Security.URLAllowlist.AllowPrivateHosts = true
+						transportConfig.Security.URLAllowlist.AllowInsecureHTTP = true
+						reads, changeAt := 0, 1
+						if boundary != "initial" {
+							changeAt = 2
+						}
+						if boundary == "wire" && !chat {
+							changeAt = 3
+						}
+						repo := &initialAdmissionRepo{updateLatest: func(account *service.Account) {
+							if account.ID != 1 {
+								return
+							}
+							reads++
+							if reads < changeAt {
+								return
+							}
+							if change == "purchase-rate" {
+								rate := .6
+								account.RateMultiplier = &rate
+							} else {
+								rate := 2.0
+								account.GroupRateMultiplier = &rate
+							}
+						}}
+						h := newInitialAdmissionHandler(t, repo, testutil.NewRealHTTPUpstream(transportConfig))
+						h.cfg.Security = transportConfig.Security
+						for i := range repo.accounts {
+							account := &repo.accounts[i]
+							rate := .1
+							account.RateMultiplier = &rate
+							account.Type = service.AccountTypeAPIKey
+							account.Credentials = map[string]any{"api_key": fmt.Sprintf("fixture-key-%d", account.ID), "base_url": server.URL}
+							account.Extra = map[string]any{"openai_responses_supported": true, "openai_passthrough": boundary == "passthrough"}
+						}
+						group := &service.Group{ID: 3131, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+							Hydrated: true, RateMultiplier: .5, ProfitControlEnabled: true, ProfitMinMargin: .1, ProfitSafetyBuffer: .1}
+						ctx := context.WithValue(t.Context(), ctxkey.Group, group)
+						ctx = context.WithValue(ctx, ctxkey.UserID, int64(100))
+						body := fmt.Sprintf(`{"model":"gpt-6-astra","stream":%t,"input":"public-fixture-history"}`, stream)
+						if chat {
+							body = fmt.Sprintf(`{"model":"gpt-6-astra","stream":%t,"messages":[{"role":"user","content":"public-fixture-history"}]}`, stream)
+						}
+						run := func() (*gin.Context, *httptest.ResponseRecorder) {
+							c, rec := newExcelBPSFailoverTestContext(ctx, stream)
+							key, exists := c.Get(string(middleware.ContextKeyAPIKey))
+							require.True(t, exists)
+							assertions.Type[*service.APIKey](t, key).Group = group
+							c.Request.Body, c.Request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+							if chat {
+								c.Request.URL.Path = "/v1/chat/completions"
+								h.ChatCompletions(c)
+							} else {
+								h.Responses(c)
+							}
+							return c, rec
+						}
+						c, rec := run()
+						require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+						require.Contains(t, rec.Body.String(), "done")
+						require.Len(t, sent, 1, "only the qualified replacement may generate upstream")
+						require.Equal(t, changeAt, reads, "the fixture must change price at the intended real admission boundary")
+						request := <-sent
+						require.Equal(t, "Bearer fixture-key-2", request.authorization)
+						require.Contains(t, string(request.body), "public-fixture-history", "reselection must not discard client history")
+						sale := h.gatewayService.ResolveUserGroupRateMultiplier(c.Request.Context(), 100, group.ID, 9)
+						require.Equal(t, .5, sale, "account reselection retains the customer's admitted price")
+						repo.updateLatest = nil
+						_, recovered := run()
+						require.Equal(t, http.StatusOK, recovered.Code, recovered.Body.String())
+						require.Len(t, sent, 1)
+						require.Equal(t, "Bearer fixture-key-1", (<-sent).authorization, "recovered price can serve a new request without sticky exclusion")
+						repo.slots.mu.Lock()
+						acquired, released := repo.slots.accountAcquireCalls, repo.slots.accountReleaseCalls
+						repo.slots.mu.Unlock()
+						require.Equal(t, 3, acquired)
+						require.Equal(t, acquired, released)
+						_, recorded := c.Get(service.OpsUpstreamErrorsKey)
+						require.False(t, recorded, "a local price veto is not an upstream outage")
+					})
+				}
+			}
+		}
+	}
+}
+
 func TestOpenAIBareServerFailureSwitchesOnlyBeforeOutput(t *testing.T) {
 	for _, passthrough := range []bool{false, true} {
 		for _, stream := range []bool{false, true} {
@@ -409,92 +532,137 @@ func TestOpenAIResponses_HTTPContinuationScopeRejectsAndRecovers(t *testing.T) {
 
 func TestOpenAIInitialAdmissionRetryBoundaries(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, chat := range []bool{false, true} {
-		for _, kind := range []string{"budget", "all_changed", "database_error", "cancel", "downstream_written", "conversation"} {
-			t.Run(fmt.Sprintf("chat=%t/%s", chat, kind), func(t *testing.T) {
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				repo := &initialAdmissionRepo{changed: map[int64]bool{1: true}}
-				upstream := &excelBPSFailoverUpstream{answer: func(int) *http.Response { return excelBPSCompleted() }}
-				h := newInitialAdmissionHandler(t, repo, upstream)
-				c, rec := newExcelBPSFailoverTestContext(ctx, false)
-				switch kind {
-				case "budget":
-					h.maxAccountSwitches = 0
-				case "all_changed":
-					repo.changed[2] = true
-				case "database_error":
-					repo.readErr = errors.New("test database unavailable")
-				case "cancel":
-					repo.onRead = cancel
-				case "downstream_written":
-					repo.onRead = func() { c.Writer.WriteHeaderNow() }
-				case "conversation":
-					c.Request.Body = http.NoBody
-					body := `{"model":"gpt-6-astra","input":"hello","conversation":"conv_test"}`
-					c.Request.Body = io.NopCloser(strings.NewReader(body))
-					c.Request.ContentLength = int64(len(body))
-				}
-				if chat {
-					c.Request.URL.Path = "/v1/chat/completions"
-					h.ChatCompletions(c)
-				} else {
-					h.Responses(c)
-				}
-				require.Empty(t, upstream.calls(), "unsafe/exhausted admission must not send")
-				if kind == "all_changed" {
-					require.Equal(t, []int64{1, 2}, repo.initialReads)
-				} else {
-					require.Equal(t, []int64{1}, repo.initialReads)
-				}
-				if kind != "cancel" && kind != "downstream_written" {
-					require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
-					require.Contains(t, rec.Body.String(), "admission_unavailable")
-				}
-			})
+	for _, rejection := range []string{"binding", "profit"} {
+		for _, chat := range []bool{false, true} {
+			for _, kind := range []string{"budget", "all_changed", "database_error", "cancel", "downstream_written", "conversation"} {
+				t.Run(fmt.Sprintf("%s/chat=%t/%s", rejection, chat, kind), func(t *testing.T) {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					repo := &initialAdmissionRepo{changed: map[int64]bool{1: true}}
+					upstream := &excelBPSFailoverUpstream{answer: func(int) *http.Response { return excelBPSCompleted() }}
+					h := newInitialAdmissionHandler(t, repo, upstream)
+					c, rec := newExcelBPSFailoverTestContext(ctx, false)
+					if rejection == "profit" {
+						repo.changed = nil
+						repo.updateLatest = func(a *service.Account) {
+							if a.ID == 1 || kind == "all_changed" {
+								rate := .6
+								a.RateMultiplier = &rate
+							}
+						}
+						for i := range repo.accounts {
+							rate := .1
+							repo.accounts[i].RateMultiplier = &rate
+						}
+						group := &service.Group{ID: 3131, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+							Hydrated: true, RateMultiplier: .5, ProfitControlEnabled: true}
+						ctx = context.WithValue(ctx, ctxkey.Group, group)
+						c.Request = c.Request.WithContext(ctx)
+						key, _ := c.Get(string(middleware.ContextKeyAPIKey))
+						assertions.Type[*service.APIKey](t, key).Group = group
+					}
+					switch kind {
+					case "budget":
+						h.maxAccountSwitches = 0
+					case "all_changed":
+						if rejection == "binding" {
+							repo.changed[2] = true
+						}
+					case "database_error":
+						repo.readErr = errors.New("test database unavailable")
+					case "cancel":
+						repo.onRead = cancel
+					case "downstream_written":
+						repo.onRead = func() { c.Writer.WriteHeaderNow() }
+					case "conversation":
+						c.Request.Body = http.NoBody
+						body := `{"model":"gpt-6-astra","input":"hello","conversation":"conv_test"}`
+						c.Request.Body = io.NopCloser(strings.NewReader(body))
+						c.Request.ContentLength = int64(len(body))
+					}
+					if chat {
+						c.Request.URL.Path = "/v1/chat/completions"
+						h.ChatCompletions(c)
+					} else {
+						h.Responses(c)
+					}
+					require.Empty(t, upstream.calls(), "unsafe/exhausted admission must not send")
+					if kind == "all_changed" {
+						require.Equal(t, []int64{1, 2}, repo.initialReads)
+					} else {
+						require.Equal(t, []int64{1}, repo.initialReads)
+					}
+					if kind != "cancel" && kind != "downstream_written" {
+						require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+						require.Contains(t, rec.Body.String(), "admission_unavailable")
+					}
+				})
+			}
 		}
 	}
 }
 
 func TestOpenAIInitialAdmissionCannotReplayContinuationOrOutput(t *testing.T) {
-	for _, kind := range []string{"previous_response_id", "conversation", "partial_result", "written", "canceled", "budget", "already_excluded", "later_send"} {
-		t.Run(kind, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			repo := &initialAdmissionRepo{changed: map[int64]bool{1: true}}
-			upstream := &excelBPSFailoverUpstream{answer: func(int) *http.Response { t.Fatal("unexpected upstream call"); return nil }}
-			h := newInitialAdmissionHandler(t, repo, upstream)
-			c, _ := newExcelBPSFailoverTestContext(ctx, false)
-			account, err := repo.GetByID(ctx, 1)
-			require.NoError(t, err)
-			_, admissionErr := h.gatewayService.Forward(ctx, c, account, []byte(`{"model":"gpt-6-astra"}`))
-			require.True(t, service.IsOpenAIInitialAdmissionRejection(admissionErr))
-			body := []byte(`{"model":"gpt-6-astra","input":"hello"}`)
-			excluded := map[int64]struct{}{}
-			switches, budget := 0, 2
-			var result *service.OpenAIForwardResult
-			switch kind {
-			case "previous_response_id":
-				body = []byte(`{"previous_response_id":"resp_test"}`)
-			case "conversation":
-				body = []byte(`{"conversation":{"id":"conv_test"}}`)
-			case "partial_result":
-				result = &service.OpenAIForwardResult{}
-			case "written":
-				_, err = c.Writer.Write([]byte(": heartbeat\n\n"))
+	for _, rejection := range []string{"binding", "profit"} {
+		for _, kind := range []string{"previous_response_id", "conversation", "partial_result", "written", "canceled", "budget", "already_excluded", "later_send"} {
+			t.Run(rejection+"/"+kind, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				repo := &initialAdmissionRepo{changed: map[int64]bool{1: true}}
+				upstream := &excelBPSFailoverUpstream{answer: func(int) *http.Response { t.Fatal("unexpected upstream call"); return nil }}
+				h := newInitialAdmissionHandler(t, repo, upstream)
+				c, _ := newExcelBPSFailoverTestContext(ctx, false)
+				if rejection == "profit" {
+					repo.changed = nil
+					repo.updateLatest = func(a *service.Account) {
+						if a.ID == 1 {
+							rate := .6
+							a.RateMultiplier = &rate
+						}
+					}
+					for i := range repo.accounts {
+						rate := .1
+						repo.accounts[i].RateMultiplier = &rate
+					}
+					group := &service.Group{ID: 3131, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+						Hydrated: true, RateMultiplier: .5, ProfitControlEnabled: true}
+					ctx = context.WithValue(ctx, ctxkey.Group, group)
+					c.Request = c.Request.WithContext(ctx)
+					key, _ := c.Get(string(middleware.ContextKeyAPIKey))
+					assertions.Type[*service.APIKey](t, key).Group = group
+					ctx, _ = h.gatewayService.WithOpenAIRequestPricingContext(ctx, &group.ID)
+				}
+				account, err := repo.GetByID(ctx, 1)
 				require.NoError(t, err)
-			case "canceled":
-				cancel()
-			case "budget":
-				budget = 0
-			case "already_excluded":
-				excluded[1] = struct{}{}
-			case "later_send":
-				admissionErr = &service.OpenAITurnAdmissionError{Reason: "account_binding_changed"}
-			}
-			require.False(t, retryOpenAIInitialAdmission(c, admissionErr, result, body, 1, excluded, &switches, budget))
-			require.Zero(t, switches)
-			require.Empty(t, upstream.calls())
-		})
+				_, admissionErr := h.gatewayService.Forward(ctx, c, account, []byte(`{"model":"gpt-6-astra"}`))
+				require.True(t, service.IsOpenAIInitialAdmissionRejection(admissionErr))
+				body := []byte(`{"model":"gpt-6-astra","input":"hello"}`)
+				excluded := map[int64]struct{}{}
+				switches, budget := 0, 2
+				var result *service.OpenAIForwardResult
+				switch kind {
+				case "previous_response_id":
+					body = []byte(`{"previous_response_id":"resp_test"}`)
+				case "conversation":
+					body = []byte(`{"conversation":{"id":"conv_test"}}`)
+				case "partial_result":
+					result = &service.OpenAIForwardResult{}
+				case "written":
+					_, err = c.Writer.Write([]byte(": heartbeat\n\n"))
+					require.NoError(t, err)
+				case "canceled":
+					cancel()
+				case "budget":
+					budget = 0
+				case "already_excluded":
+					excluded[1] = struct{}{}
+				case "later_send":
+					admissionErr = &service.OpenAITurnAdmissionError{Reason: "account_binding_changed"}
+				}
+				require.False(t, retryOpenAIInitialAdmission(c, admissionErr, result, body, 1, excluded, &switches, budget))
+				require.Zero(t, switches)
+				require.Empty(t, upstream.calls())
+			})
+		}
 	}
 }

@@ -281,8 +281,11 @@ func TestOpenAIStreamingPassthroughScannerErrorFlushesWrittenResidual(t *testing
 
 	require.ErrorIs(t, err, readErr)
 	wantBody := string(upstream) + "\n"
-	require.Equal(t, wantBody, recorder.Body.String())
-	require.Equal(t, []int{len(wantBody)}, writer.flushBodyLengths)
+	require.True(t, strings.HasPrefix(recorder.Body.String(), wantBody))
+	require.Equal(t, 1, strings.Count(recorder.Body.String(), "event: response.failed\n"))
+	require.Contains(t, recorder.Body.String(), `"code":"upstream_stream_read_error"`)
+	require.NotContains(t, recorder.Body.String(), "response.completed")
+	require.Equal(t, []int{recorder.Body.Len(), recorder.Body.Len()}, writer.flushBodyLengths)
 }
 
 func TestOpenAIStreamingPassthroughNamespaceRestoreErrorFlushesWrittenResidualOnce(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	gocache "github.com/patrickmn/go-cache"
 	"github.com/stretchr/testify/require"
 )
@@ -80,4 +81,63 @@ func TestGatewayServiceGetUserGroupRateMultiplier_FallbacksAndUsesExistingResolv
 	got := svc.getUserGroupRateMultiplier(context.Background(), 101, 202, 1.2)
 	require.Equal(t, rate, got)
 	require.Equal(t, 1, repo.calls)
+}
+
+func TestUserGroupRateSnapshotIsIdentityScopedAndDoesNotChangeLegacyRequests(t *testing.T) {
+	for _, mode := range []string{"enabled", "disabled", "suppressed"} {
+		t.Run(mode, func(t *testing.T) {
+			group := profitControlTestGroup(995, 0, 0)
+			rate, changed := .4, .7
+			repo := &userGroupRateResolverRepoStub{rate: &rate}
+			resolver := newUserGroupRateResolver(repo, nil, time.Minute, nil, "service.test")
+			svc := &OpenAIGatewayService{userGroupRateResolver: resolver}
+			ctx := context.WithValue(profitControlTestCtx(group), ctxkey.UserID, int64(55))
+			if mode == "disabled" {
+				group.ProfitControlEnabled = false
+			}
+			if mode == "suppressed" {
+				ctx = WithOpenAIProfitControlSuppressed(ctx)
+			}
+			ctx, _ = svc.WithOpenAIRequestPricingContext(ctx, &group.ID)
+			// First resolve in a legacy request is still served by its cache.
+			require.Equal(t, rate, svc.ResolveUserGroupRateMultiplier(ctx, 55, group.ID, group.RateMultiplier))
+			repo.rate = &changed
+			resolver.cache.Flush()
+			expected := changed
+			if mode == "enabled" {
+				expected = rate
+			}
+			require.Equal(t, expected, svc.ResolveUserGroupRateMultiplier(ctx, 55, group.ID, group.RateMultiplier))
+			require.Equal(t, changed, svc.ResolveUserGroupRateMultiplier(ctx, 56, group.ID, group.RateMultiplier))
+			require.Equal(t, changed, svc.ResolveUserGroupRateMultiplier(ctx, 55, group.ID+1, group.RateMultiplier))
+			fresh, _ := svc.WithOpenAIRequestPricingContext(ctx, &group.ID)
+			require.Equal(t, changed, svc.ResolveUserGroupRateMultiplier(fresh, 55, group.ID, group.RateMultiplier))
+		})
+	}
+}
+
+func TestUserGroupRateSnapshotConcurrentDeferredReadsAreStable(t *testing.T) {
+	group := profitControlTestGroup(996, 0, 0)
+	group.RateMultiplier = .4
+	type privateKey struct{}
+	parent := context.WithValue(profitControlTestCtx(group), ctxkey.UserID, int64(55))
+	parent = context.WithValue(parent, privateKey{}, "request-body-marker")
+	parent, _ = (&OpenAIGatewayService{}).WithOpenAIRequestPricingContext(parent, &group.ID)
+	worker, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	copied := WithUsageUserGroupRate(worker, parent)
+	require.Nil(t, copied.Value(privateKey{}))
+	require.Nil(t, copied.Value(ctxkey.Group))
+	expectedDeadline, _ := worker.Deadline()
+	gotDeadline, _ := copied.Deadline()
+	require.Equal(t, expectedDeadline, gotDeadline)
+	values := make(chan float64, 32)
+	for i := 0; i < cap(values); i++ {
+		go func() { values <- (*userGroupRateResolver)(nil).Resolve(copied, 55, group.ID, .9) }()
+	}
+	for i := 0; i < cap(values); i++ {
+		require.Equal(t, .4, <-values)
+	}
+	empty := WithUsageUserGroupRate(copied, context.Background())
+	require.Equal(t, .9, (*userGroupRateResolver)(nil).Resolve(empty, 55, group.ID, .9), "missing turn never inherits connection pricing")
 }

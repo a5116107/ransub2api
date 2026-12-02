@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"go.uber.org/zap"
 )
@@ -114,12 +115,9 @@ func (s *OpenAIGatewayService) RecordCyberPolicyUsageLog(ctx context.Context, in
 
 // ResolveUserGroupRateMultiplier resolves the same cached multiplier used by OpenAI usage billing.
 func (s *OpenAIGatewayService) ResolveUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
-	if s == nil {
-		return groupDefaultMultiplier
-	}
-	resolver := s.userGroupRateResolver
-	if resolver == nil {
-		return groupDefaultMultiplier
+	var resolver *userGroupRateResolver
+	if s != nil {
+		resolver = s.userGroupRateResolver
 	}
 	return resolver.Resolve(ctx, userID, groupID, groupDefaultMultiplier)
 }
@@ -162,13 +160,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result == nil {
 		return errors.New("openai usage result is nil")
 	}
+	ctx = requesttiming.WithUsageTurn(ctx, result.requestTiming)
 	if result.RegionalMetered {
 		return nil
 	}
 	if s.regionalMetering != nil {
 		return errors.New("legacy billing disabled for metered request")
 	}
-	if result.UsageUnavailable && !(result.ImageCount > 0 && input.APIKey != nil && imageMinimumCharge(input.APIKey.Group, input.OriginalModel, result.Model) > 0) {
+	if result.UsageUnavailable && !(result.ImageCount > 0 && input.APIKey != nil && imageMinimumCharge(ctx, input.APIKey.Group, input.OriginalModel, result.Model) > 0) {
 		return errors.New("upstream usage unavailable; token usage was not recorded and request was not billed")
 	}
 	if s.rateLimitService != nil && input.Account != nil && input.Account.Platform == PlatformOpenAI {
@@ -179,6 +178,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	user := input.User
 	account := input.Account
 	subscription := input.Subscription
+	ctx = withUsagePricingPlatform(ctx, apiKey, account)
 	billingAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 	if err != nil {
 		return err
@@ -464,7 +464,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			customerCostDetails.ActualCost *= factor
 		}
 	}
-	if details := applyImageMinimumCharge(cost, result.ImageCount, result.HeaderTimeoutRetries, imageMinimumCharge(apiKey.Group, requestedBillingModel, billingModel), customerCostDetails); details != nil {
+	if details := applyImageMinimumCharge(cost, result.ImageCount, result.HeaderTimeoutRetries, imageMinimumCharge(ctx, apiKey.Group, requestedBillingModel, billingModel), customerCostDetails); details != nil {
 		usageLog.CustomerCostDetails = details
 	}
 	if cost != nil {
@@ -561,6 +561,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		quotaPlatform = usageLog.Platform
 	} else if quotaPlatform == "" {
 		quotaPlatform = PlatformFromAPIKey(apiKey)
+		if quotaPlatform == PlatformComposite && account != nil {
+			quotaPlatform = account.Platform
+		}
 	}
 
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
@@ -582,6 +585,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	if !s.DurableUsageBillingEnabled() {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+	} else {
+		recordDurableUsageTiming(ctx, s.usageLogRepo, usageLog)
 	}
 
 	return nil

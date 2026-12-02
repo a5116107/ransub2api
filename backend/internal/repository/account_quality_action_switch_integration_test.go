@@ -76,6 +76,9 @@ func TestQualityIsolationSwitchRestoresLegacyAccountActionAtomically(t *testing.
 			require.Equal(t, "stale_run", got)
 			require.NoError(t, f.plans.FinishPelican(ctx, f.plan.ID, f.until, time.Now()))
 			f.plan = updated
+			// A new policy starts a new execution; API reads do not carry the
+			// previous worker's private route fence into a restarted worker.
+			require.NoError(t, f.plans.FinishPelican(ctx, f.plan.ID, f.until, time.Now()))
 			f.claim()
 			require.Equal(t, "models_isolated", isolationRound(f, "failed", "passed"))
 			require.Equal(t, 2, f.count(`SELECT count(*) FROM account_groups WHERE account_id=$1`))

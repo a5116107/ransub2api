@@ -74,7 +74,7 @@ func checkOpenAIWSBillingHandshake(ctx context.Context, account *Account, bindin
 		return err
 	}
 	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
-	if gate != nil && account != nil && account.Type == AccountTypeAPIKey && upstreamBillingRateSyncEnabled(account) &&
+	if gate != nil && account != nil && account.Type == AccountTypeAPIKey && upstreamBillingEvidenceRequired(account) &&
 		(binding == nil || !binding.redirectsDisabled) {
 		return denyOpenAITurn(openAIProfitFilterReasonUpstreamRateUnavailable)
 	}
@@ -84,7 +84,18 @@ func checkOpenAIWSBillingHandshake(ctx context.Context, account *Account, bindin
 // guardUpstreamBillingRequest ties automatically synced rates to the actual
 // prepared request. Callers retain their existing authoritative account checks.
 func guardUpstreamBillingRequest(ctx context.Context, account *Account, request *http.Request) (context.Context, error) {
-	if account == nil || account.Type != AccountTypeAPIKey || !upstreamBillingRateSyncEnabled(account) {
+	ctx, err := guardUpstreamBillingTarget(ctx, account, request)
+	if err != nil || account == nil || account.Type != AccountTypeAPIKey || !upstreamBillingEvidenceRequired(account) {
+		return ctx, err
+	}
+	if err := guardUpstreamBillingHTTPApplicability(account, request); err != nil {
+		return ctx, err
+	}
+	return ctx, nil
+}
+
+func guardUpstreamBillingTarget(ctx context.Context, account *Account, request *http.Request) (context.Context, error) {
+	if account == nil || account.Type != AccountTypeAPIKey || !upstreamBillingEvidenceRequired(account) {
 		return ctx, nil
 	}
 	if !upstreamBillingRequestTargetConfirmed(account, request) {
@@ -103,7 +114,7 @@ func guardUpstreamBillingRequest(ctx context.Context, account *Account, request 
 // for requests governed by the automatic-rate profit gate.
 func guardOpenAIWSBillingHandshake(ctx context.Context, account *Account, target string, headers http.Header) (context.Context, error) {
 	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
-	if gate == nil || account == nil || account.Type != AccountTypeAPIKey || !upstreamBillingRateSyncEnabled(account) {
+	if gate == nil || account == nil || account.Type != AccountTypeAPIKey || !upstreamBillingEvidenceRequired(account) {
 		return ctx, nil
 	}
 	if gate.configUnavailable {
@@ -122,12 +133,13 @@ func guardOpenAIWSBillingHandshake(ctx context.Context, account *Account, target
 		return ctx, denyOpenAITurn(openAIProfitFilterReasonUpstreamRateUnavailable)
 	}
 	request := &http.Request{Method: http.MethodPost, URL: u, Host: headers.Get("Host"), Header: headers}
-	return guardUpstreamBillingRequest(ctx, account, request)
+	return guardUpstreamBillingTarget(ctx, account, request)
 }
 
 // guardOpenAIProfitRequest shares the authoritative final account and billing
 // checks with adapters that send outside the ordinary OpenAI transport.
 func (s *OpenAIGatewayService) guardOpenAIProfitRequest(request *http.Request, account *Account) (*http.Request, error) {
+	request = withProcurementHTTPRequest(request, account)
 	if gate, _ := request.Context().Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); gate != nil {
 		if gate.configUnavailable {
 			return nil, denyOpenAITurn(openAIProfitFilterReasonGroupConfigUnavailable)
@@ -143,7 +155,7 @@ func (s *OpenAIGatewayService) guardOpenAIProfitRequest(request *http.Request, a
 			if account.excelBPSParentRoute == nil || *account.excelBPSParentRoute != excelBPSParentRouteFingerprint(latest) {
 				return nil, denyOpenAITurn("account_binding_changed")
 			}
-			if vetoed, reason := openAIProfitControlVetoReason(request.Context(), latest); vetoed {
+			if vetoed, reason := openAIProfitControlLatestPolicyVetoReason(request.Context(), latest); vetoed {
 				return nil, denyOpenAITurn(reason)
 			}
 		} else if err := checkOpenAITurnBindingAndRate(request.Context(), account, latest); err != nil {
@@ -166,9 +178,10 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 		return nil, err
 	}
 	var err error
+	requestContext := request.Context()
 	request, err = s.guardOpenAIProfitRequest(request, account)
 	if err != nil {
-		return nil, err
+		return nil, markOpenAIInitialAdmissionError(requestContext, err)
 	}
 	route, scoped := openAIRequestProxyFromContext(request.Context(), account.ID)
 	// A fresh admission snapshot may disable request routing after acquisition.
@@ -251,7 +264,7 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 		observeScope := func(*http.Response) {}
 		if request.Context().Value(availabilityProbeSnapshotKey{}) != nil {
 			request, probeTrace = requesttiming.StartAttempt(request, account.ID, 0)
-			observeScope = observeAvailabilityProbeRequest(request, probeTrace, account)
+			observeScope = observeAvailabilityProbeRequest(request, probeTrace, account, proxyURL)
 		}
 		resp, err := s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
 		observeScope(resp)

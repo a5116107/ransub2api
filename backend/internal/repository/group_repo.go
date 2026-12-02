@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
+	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -90,6 +92,12 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 	if groupIn == nil {
 		return errors.New("group is nil")
 	}
+	if groupIn.ProcurementPolicy != nil {
+		if groupIn.ProcurementPolicy.Validate() != nil {
+			return service.ErrProcurementPolicyInvalid
+		}
+		groupIn.ProcurementPolicy = groupIn.ProcurementPolicy.WithRevision(1)
+	}
 	modelPricing, err := json.Marshal(groupIn.ModelPricing)
 	if err != nil {
 		return fmt.Errorf("marshal group model pricing: %w", err)
@@ -161,6 +169,9 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
+	if groupIn.ProcurementPolicy != nil {
+		builder = builder.SetProcurementPolicy(groupIn.ProcurementPolicy)
+	}
 	if groupIn.DuplicateOperationID != "" {
 		builder = builder.SetDuplicateOperationID(groupIn.DuplicateOperationID)
 	}
@@ -285,10 +296,47 @@ func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.G
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
-	return groupEntityToService(m), nil
+	out := groupEntityToService(m)
+	if out.ProcurementPolicy == nil || out.ProcurementPolicy.Version < 3 {
+		return out, nil
+	}
+	// The initial read only selects the contract. Re-read policy and catalog
+	// in one read-only snapshot; never pair an old policy with a new directory.
+	queryer := r.sql
+	if db, ok := r.sql.(interface {
+		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+	}); ok {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+		m, err = client.Group.Query().Where(group.IDEQ(id)).Only(ctx)
+		if err != nil {
+			return nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)
+		}
+		out, queryer = groupEntityToService(m), tx
+	}
+	if out.ProcurementPolicy != nil && out.ProcurementPolicy.Version >= 3 {
+		// Missing/corrupt catalog is carried as unknown, not an empty unrestricted
+		// catalog. This keeps disabled gates and admin repair reads available.
+		out.ProcurementCatalog, _ = loadProcurementCatalog(ctx, queryer)
+		out.ProcurementSources, _ = loadProcurementSources(ctx, queryer, out)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) error {
+	if groupIn.ProcurementPolicyExpectedRevision != nil {
+		if groupIn.ProcurementPolicy == nil || groupIn.ProcurementPolicy.Validate() != nil ||
+			groupIn.ProcurementPolicy.Revision != *groupIn.ProcurementPolicyExpectedRevision+1 {
+			return service.ErrProcurementPolicyInvalid
+		}
+	}
 	client := r.client
 	var gatewayTx *dbent.Tx
 	if groupIn.RequireOAuthOnly {
@@ -394,6 +442,17 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
+	if expected := groupIn.ProcurementPolicyExpectedRevision; expected != nil {
+		builder = builder.SetProcurementPolicy(groupIn.ProcurementPolicy).Where(func(s *entsql.Selector) {
+			if *expected == 0 {
+				s.Where(entsql.IsNull(s.C(group.FieldProcurementPolicy)))
+			} else {
+				s.Where(entsql.P(func(b *entsql.Builder) {
+					b.Ident(s.C(group.FieldProcurementPolicy)).WriteString("->>'revision' = ").Arg(strconv.FormatInt(*expected, 10))
+				}))
+			}
+		})
+	}
 
 	// 显式处理可空字段：nil 需要 clear，非 nil 需要 set。
 	if groupIn.DailyLimitUSD != nil {
@@ -498,8 +557,13 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 
 	updated, err := builder.Save(ctx)
 	if err != nil {
+		if groupIn.ProcurementPolicyExpectedRevision != nil && dbent.IsNotFound(err) {
+			return service.ErrProcurementPolicyConflict
+		}
 		return translatePersistenceError(err, service.ErrGroupNotFound, service.ErrGroupExists)
 	}
+	groupIn.ProcurementPolicy = updated.ProcurementPolicy.Clone()
+	groupIn.ProcurementPolicyExpectedRevision = nil
 	groupIn.UpdatedAt = updated.UpdatedAt
 	if gatewayTx != nil {
 		if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
@@ -1179,11 +1243,15 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 		return nil
 	}
 
-	tx, err := r.client.Tx(ctx)
+	if err := service.ValidateObserverGroupBindings(ctx, []int64{groupID}); err != nil {
+		return err
+	}
+	client := clientFromContext(ctx, r.client)
+	tx, err := client.Tx(ctx)
 	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
 		return err
 	}
-	exec := sqlExecutor(r.client)
+	exec := sqlExecutor(client)
 	if tx != nil {
 		defer func() { _ = tx.Rollback() }()
 		exec = tx.Client()
@@ -1192,24 +1260,18 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 		return err
 	}
 
-	// Account locks serialize bulk binding with a concurrently committed
-	// degradation action. Use a stable order for overlapping bulk operations.
+	// Account locks serialize all native membership writers and recovery.
+	// Use a stable order for overlapping bulk operations.
 	accountIDs = uniquePositiveInt64s(accountIDs)
 	sort.Slice(accountIDs, func(i, j int) bool { return accountIDs[i] < accountIDs[j] })
-	allowedAccounts := make([]int64, 0, len(accountIDs))
 	for _, id := range accountIDs {
-		allowed, err := lockOAuthDegradationGroupBindings(ctx, exec, id, []int64{groupID})
-		if err != nil {
+		if _, err := lockAndValidateAccountGroupBindings(ctx, exec, id, []int64{groupID}); err != nil {
 			return err
 		}
-		if len(allowed) > 0 {
-			allowedAccounts = append(allowedAccounts, id)
-		}
 	}
-	accountIDs = allowedAccounts
 
 	// 使用 INSERT ... ON CONFLICT DO NOTHING 忽略已存在的绑定
-	_, err = exec.ExecContext(
+	result, err := exec.ExecContext(
 		ctx,
 		`INSERT INTO account_groups (account_id, group_id, priority, created_at)
 		 SELECT unnest($1::bigint[]), $2, 50, NOW()
@@ -1220,15 +1282,19 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 	if err != nil {
 		return err
 	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed > 0 {
+		if err := enqueueSchedulerOutbox(ctx, exec, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
+			return err
+		}
+	}
 	if tx != nil {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-	}
-
-	// 发送调度器事件
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupID, nil); err != nil {
-		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue bind accounts to group failed: group=%d err=%v", groupID, err)
 	}
 
 	return nil

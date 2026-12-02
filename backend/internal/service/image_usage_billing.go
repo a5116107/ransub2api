@@ -46,9 +46,9 @@ func WithImageBillingModel(ctx context.Context, fields ChannelUsageFields) conte
 
 // ImageMinimumCharge is a final customer charge per completed image. It is
 // deliberately not a token price or a multiplier and survives personal discounts.
-func imageMinimumCharge(group *Group, models ...string) float64 {
+func imageMinimumCharge(ctx context.Context, group *Group, models ...string) float64 {
 	for _, model := range models {
-		if p := matchGroupModelPricing(group, model); p != nil && p.BillingMode == BillingModeToken && p.ImageMinimumCharge != nil {
+		if p := matchGroupModelPricing(ctx, group, model); p != nil && p.BillingMode == BillingModeToken && p.ImageMinimumCharge != nil {
 			return *p.ImageMinimumCharge
 		}
 	}
@@ -129,11 +129,11 @@ func resolveImageCountForBillingMode(c *gin.Context, fields ChannelUsageFields, 
 	}
 	if key != nil {
 		requestedModel, billingModel, _ := openAIUsageBillingModels(&OpenAIForwardResult{Model: model, UpstreamModel: upstreamModel}, fields)
-		if p := matchGroupModelPricing(key.Group, billingModel); p != nil && p.BillingMode == BillingModeImage {
+		if p := matchGroupModelPricing(c.Request.Context(), key.Group, billingModel); p != nil && p.BillingMode == BillingModeImage {
 			return max(reported, 0)
 		}
 		for _, model := range []string{requestedModel, billingModel} {
-			if p := matchGroupModelPricing(key.Group, model); p != nil && p.BillingMode == BillingModeToken && p.ImageMinimumCharge != nil {
+			if p := matchGroupModelPricing(c.Request.Context(), key.Group, model); p != nil && p.BillingMode == BillingModeToken && p.ImageMinimumCharge != nil {
 				return max(reported, 0)
 			}
 		}

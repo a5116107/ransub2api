@@ -159,6 +159,11 @@
           </template>
         </div>
         <AvailabilityFields v-if="editsField('test')" v-model="form.pelican_config.availability" :supported="!isProbe && form.pelican_config.test_channel !== 'bps'" />
+        <div v-if="editsField('test') && !isProbe" class="space-y-1">
+          <label for="quality-evidence-validity">{{ t('qualityOps.evidenceValidity') }}</label>
+          <input id="quality-evidence-validity" v-model.number="form.pelican_config.quality.evidence_valid_for_seconds" type="number" min="0" max="604800" step="1" class="input" aria-describedby="quality-evidence-validity-hint" data-testid="quality-evidence-validity" />
+          <p id="quality-evidence-validity-hint" class="text-xs text-gray-500 dark:text-gray-400">{{ t('qualityOps.evidenceValidityHint') }}</p>
+        </div>
         <template v-if="editsField('test') && !isProbe">
         <p v-if="isCiallo" class="text-sm text-gray-500" data-testid="quality-ciallo-hint">{{ t('qualityOps.ciallo.ruleHint') }}</p>
         <p v-else-if="isRandom" class="text-sm text-gray-500" data-testid="quality-random-hint">{{ t('qualityOps.randomHint') }}</p>
@@ -231,6 +236,11 @@
         </template>
         <label v-if="editsField('retention')" class="block space-y-1"><span>{{ t('qualityOps.maxResults') }}</span><input v-model.number="form.max_results" type="number" min="1" max="200" required class="input" data-testid="quality-copy-max-results" /></label>
         <label v-if="editsField('enabled')" class="flex items-center gap-2"><input v-model="form.enabled" type="checkbox" data-testid="quality-rule-enabled" />{{ t('qualityOps.enabled') }}</label>
+        <template v-if="planBudgetAccountId">
+          <MonitoringProbePlanBudget v-if="planBudgetDraft" :draft="planBudgetDraft" :disabled="busy || ownershipWorking || selectingAccounts" />
+          <p v-else class="text-sm text-gray-500" data-testid="quality-budget-invalid">{{ t('admin.scheduledTests.planBudget.completeDraft') }}</p>
+        </template>
+        <p v-else-if="canCopyRules && !savingPreset" class="text-xs text-gray-500" data-testid="quality-budget-scope-hint">{{ t('admin.scheduledTests.planBudget.singleAccountOnly') }}</p>
       </fieldset></form>
       <template #footer><div class="w-full"><p v-if="bulkSaveHint" id="quality-bulk-save-hint" class="mb-3 text-sm text-amber-700 dark:text-amber-300" role="status" data-testid="quality-bulk-save-hint">{{ bulkSaveHint }}</p><div class="editor-footer"><button v-if="editing || bulkEditing" type="button" class="delete-rule" data-testid="quality-editor-delete" :disabled="busy || selectingAccounts || (bulkEditing && !bulkRuleIds.length)" @click="requestDelete(bulkEditing ? bulkRuleIds : editing ? [editing] : [])">{{ bulkEditing ? t('qualityOps.bulkDelete') : t('qualityOps.delete') }}</button><button v-else-if="editingTemplate" type="button" class="delete-rule" :disabled="busy" data-testid="quality-delete-template" @click="openTemplateDelete">{{ t('qualityOps.deleteTemplate') }}</button><span class="flex-1" /><button class="btn btn-secondary" :disabled="busy" @click="closeForm">{{ t('qualityOps.cancel') }}</button><button form="quality-rule-form" type="submit" class="btn btn-primary" :aria-describedby="bulkSaveHint ? 'quality-bulk-save-hint' : undefined" :disabled="busy || ownershipWorking || selectingAccounts || (!!editing && ownershipBlocked) || (bulkEditing ? !bulkFields.length || !bulkRuleIds.length || (!!reuseSourceLabel && !reuseConfirmed) : !savingPreset && !editing && !editingTemplate && accountScope !== 'all' && !selectedAccounts.length)">{{ busy ? t('qualityOps.saving') : savingPreset ? t('qualityOps.savePreset') : bulkEditing ? t('qualityOps.applyToRules', { count: bulkRuleIds.length }) : t('qualityOps.save') }}</button></div></div></template>
     </BaseDialog>
@@ -268,7 +278,44 @@
               <div v-else-if="selectedResult.status !== 'skipped' && !isProbeResult(selectedResult)" class="answer-reference"><span>{{ t('qualityOps.answer') }}</span><p>{{ selectedResult.pelican_config?.quality?.expected_answer || detailOperation?.pelican_config?.quality?.expected_answer || '—' }}</p></div>
               <div class="response-heading">{{ t(selectedResult.status === 'skipped' ? 'qualityOps.skipReason' : isProbeResult(selectedResult) ? 'qualityOps.probeDetail' : 'qualityOps.actualAnswer') }}<span v-if="selectedResult.latency_ms">{{ (selectedResult.latency_ms / 1000).toFixed(1) }}s</span></div>
               <pre class="response-content">{{ resultContent(selectedResult) }}</pre>
-              <div v-if="selectedResult.quality_judgment && !isProbeResult(selectedResult)" class="judge-reason"><h5>{{ t('qualityOps.judgeReason') }}</h5><p>{{ judgmentReason(selectedResult) }}</p><span v-if="selectedResult.quality_judgment.kind !== 'ciallo'">{{ selectedResult.quality_judgment.model_id || '—' }} · {{ selectedResult.quality_judgment.kind === 'jev' ? t('qualityOps.judgeJev') : groupNames[selectedResult.quality_judgment.group_id || 0] || selectedResult.quality_judgment.group_id || '—' }}</span><p v-if="selectedResult.quality_judgment.kind === 'jev'">{{ t('qualityOps.judgeJevLatency', { ms: selectedResult.quality_judgment.latency_ms ?? '—' }) }} · {{ selectedResult.quality_judgment.rules_version }}</p></div>
+              <section v-if="measurement" class="judge-reason min-w-0" data-testid="quality-measurement">
+                <h5>{{ t('qualityOps.measurement.title') }}</h5>
+                <p>{{ t('qualityOps.measurement.historical') }}</p>
+                <p v-if="!measurement.supported" class="text-amber-700 dark:text-amber-400" role="status">{{ t('qualityOps.measurement.unsupported') }}</p>
+                <table class="w-full table-fixed text-left text-xs">
+                  <thead><tr><th scope="col" class="w-1/3 break-words py-2">{{ t('qualityOps.measurement.dimension') }}</th><th scope="col" class="break-words py-2">{{ t('qualityOps.measurement.result') }}</th><th scope="col" class="w-14 break-words py-2 text-right">{{ t('qualityOps.measurement.score') }}</th><th scope="col" class="w-14 break-words py-2 text-right">{{ t('qualityOps.measurement.samples') }}</th></tr></thead>
+                  <tbody>
+                    <tr v-for="dimension in measurement.dimensions" :key="dimension.key" :data-testid="`quality-measurement-${dimension.key}`" :data-status="dimension.status" class="border-t border-gray-200 align-top dark:border-gray-700">
+                      <th scope="row" class="break-words py-2 pr-2 font-medium">{{ t(`qualityOps.measurement.dimensions.${dimension.key}`) }}</th>
+                      <td class="break-words py-2 pr-1"><span :class="dimension.tone">{{ t(dimension.label) }}</span><p class="mt-1 text-gray-500">{{ t(`qualityOps.measurement.reasons.${dimension.reason}`) }}</p></td>
+                      <td class="py-2 text-right tabular-nums">{{ dimension.score == null ? '—' : `${dimension.score}/1` }}</td>
+                      <td class="py-2 text-right tabular-nums">{{ dimension.samples }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <p class="mt-2 text-xs text-gray-500 dark:text-gray-400" data-testid="quality-model-declaration-note">{{ t('qualityOps.measurement.modelDeclarationNote') }}</p>
+                <p class="mt-2 text-amber-700 dark:text-amber-400" data-testid="quality-measurement-current">{{ t('qualityOps.measurement.currentUnknown') }}</p>
+                <p class="mt-2 break-words text-sm text-gray-600 dark:text-gray-300" data-testid="quality-measurement-validity" :data-status="measurement.validity.status" role="status">{{ t('qualityOps.measurement.validityAtRead') }} · {{ t(`qualityOps.measurement.validityStates.${measurement.validity.status}`) }}<span class="block text-xs">{{ t(`qualityOps.measurement.validityReasons.${measurement.validity.reason}`) }}</span></p>
+                <p class="mt-2 break-words text-sm text-gray-600 dark:text-gray-300" data-testid="quality-measurement-round" :data-status="measurement.round.status" role="status">{{ t('qualityOps.measurement.roundAtRead') }} · {{ t(`qualityOps.measurement.roundStates.${measurement.round.status}`) }}<span class="block text-xs">{{ t(`qualityOps.measurement.roundReasons.${measurement.round.reason}`) }}</span><span v-if="measurement.round.samples !== null" class="block text-xs">{{ t('qualityOps.measurement.roundCoverage', { count: measurement.round.samples, expected: measurement.round.expected ?? '—' }) }}</span></p>
+                <p class="mt-2 break-words text-sm text-gray-600 dark:text-gray-300" data-testid="quality-measurement-route" :data-status="measurement.route.status" role="status">{{ t('qualityOps.measurement.routeAtRead') }} · <span class="font-medium">{{ t(`qualityOps.measurement.routeStates.${measurement.route.status}`) }}</span><span class="block text-xs">{{ t(`qualityOps.measurement.routeReasons.${measurement.route.reason}`) }}</span></p>
+                <p class="mt-2 break-words text-sm text-gray-600 dark:text-gray-300" data-testid="quality-measurement-fault" :data-status="measurement.fault.status" role="status">{{ t('qualityOps.measurement.faultAtRead') }} · <span class="font-medium" :class="measurement.fault.status === 'invalidated' ? 'text-red-600 dark:text-red-400' : ''">{{ t(`qualityOps.measurement.faultStates.${measurement.fault.status}`) }}</span><span class="block text-xs">{{ t(`qualityOps.measurement.faultReasons.${measurement.fault.reason}`) }}</span></p>
+                <details class="mt-3 min-w-0"><summary class="cursor-pointer text-primary-600 dark:text-primary-400">{{ t('qualityOps.measurement.details') }}</summary><dl class="mt-2 grid min-w-0 grid-cols-1 gap-2 text-xs sm:grid-cols-2"><div v-for="fact in measurement.facts" :key="fact.key" class="min-w-0"><dt class="text-gray-500">{{ t(`qualityOps.measurement.${fact.key}`) }}</dt><dd class="break-all">{{ fact.value }}</dd></div></dl></details>
+              </section>
+              <div v-if="selectedResult.quality_judgment && !isProbeResult(selectedResult)" class="judge-reason">
+                <h5>{{ t('qualityOps.judgeReason') }}</h5><p>{{ judgmentReason(selectedResult) }}</p>
+                <p v-if="isJudgeBudgetDeferred(selectedResult)" role="status" data-testid="quality-judge-budget-deferral">{{ judgeBudgetExplanation(selectedResult) }}</p>
+                <span v-if="selectedResult.quality_judgment.kind !== 'ciallo'">{{ selectedResult.quality_judgment.model_id || '—' }} · {{ selectedResult.quality_judgment.kind === 'jev' ? t('qualityOps.judgeJev') : groupNames[selectedResult.quality_judgment.group_id || 0] || selectedResult.quality_judgment.group_id || '—' }}</span><p v-if="selectedResult.quality_judgment.kind === 'jev'">{{ t('qualityOps.judgeJevLatency', { ms: selectedResult.quality_judgment.latency_ms ?? '—' }) }} · {{ selectedResult.quality_judgment.rules_version }}</p>
+                <section class="mt-3 min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-gray-700" data-testid="quality-judge-dependency" :data-status="judgeDependency.status" aria-labelledby="judge-dependency-title">
+                  <h5 id="judge-dependency-title">{{ t('qualityOps.judgeDependency.title') }} · {{ t(`qualityOps.judgeDependency.states.${judgeDependency.status}`) }}</h5>
+                  <p>{{ t(`qualityOps.judgeDependency.reasons.${judgeDependency.reason}`) }}</p>
+                  <dl v-if="judgeDependency.observation" class="grid min-w-0 grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+                    <div v-for="[key, value] in judgeDependency.counts" :key="key" class="min-w-0"><dt class="break-words text-gray-500">{{ t(`qualityOps.judgeDependency.counts.${key}`) }}</dt><dd class="mt-1 break-all font-semibold tabular-nums" :data-testid="`judge-${key.replace(/_/g, '-')}`">{{ value ?? '—' }}</dd></div>
+                  </dl>
+                  <p v-if="judgeDependency.observation?.rule_removes_grading_group" class="text-amber-700 dark:text-amber-300" role="note">{{ t('qualityOps.judgeDependency.poolRisk') }}</p>
+                  <p>{{ t('qualityOps.judgeDependency.independence') }}</p>
+                  <p class="text-xs text-gray-500">{{ t('qualityOps.judgeDependency.boundary') }}</p>
+                </section>
+              </div>
             </template><div v-else-if="!detailsError" class="panel-empty">{{ t('qualityOps.noResults') }}</div>
           </section>
         </div>
@@ -310,6 +357,7 @@ import SmartOpsNav from '@/components/admin/operations/SmartOpsNav.vue'
 import Icon from '@/components/icons/Icon.vue'
 import QualityBPSSettings from '@/components/admin/operations/QualityBPSSettings.vue'
 import AvailabilityFields from '@/components/admin/account/AvailabilityFields.vue'
+import MonitoringProbePlanBudget from '@/components/admin/account/MonitoringProbePlanBudget.vue'
 import QualityBPSRestoreOptions from '@/components/admin/operations/QualityBPSRestoreOptions.vue'
 import { useAccountQualityStore } from '@/stores/accountQuality'
 import { useAuthStore } from '@/stores/auth'
@@ -326,6 +374,7 @@ import QualityModelShortcuts from '@/components/admin/operations/QualityModelSho
 import { qualityAccountStatusOptions, qualityAccountTypeOptions } from '@/utils/qualityAccountFilter'
 import { validAvailability } from '@/utils/availability'
 import type { AccountListItem, AvailabilityPolicy, QualityBPSPolicy, QualityJudgeConfig, QualityPolicy, ScheduledTestPlan, ScheduledTestResult } from '@/types'
+import type { MonitoringProbePlanDraft } from '@/types/monitoringProbeBudget'
 
 const { t, te } = useI18n()
 const store = useAccountQualityStore(), auth = useAuthStore()
@@ -424,6 +473,140 @@ let alive = true, poll: ReturnType<typeof setInterval> | undefined
 const historyPlan = ref<ScheduledTestPlan | null>(null), detailOperation = ref<QualityOperation | null>(null)
 const results = ref<ScheduledTestResult[]>([]), selectedResultId = ref<number | null>(null)
 const selectedResult = ref<ScheduledTestResult | null>(null)
+const judgeDependency = computed(() => {
+  const judgment = selectedResult.value?.quality_judgment, d = judgment?.dependency
+  const unknown = { status: 'unknown', reason: judgment?.kind === 'jev' ? 'external_grader' : 'not_recorded', observation: null, counts: [] } as const
+  if (!d || judgment?.kind !== 'llm') return unknown
+  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  const keys = ['candidate_accounts', 'slot_checks', 'busy_accounts', 'request_calls', 'failed_calls', 'budget_deferred_calls'] as const
+  const beforeInventory = ['judge_input_too_large', 'judge_group_unavailable', 'judge_model_not_allowed', 'judge_accounts_unavailable']
+  const blockedReasons = ['no_candidates', 'all_slots_busy', 'judge_capacity_unavailable', 'judge_request_failed', 'judge_invalid_response', 'judge_budget_deferred', 'judge_canceled']
+  const known = d.version === 1 && d.independence === 'not_established' && d.self_grading_excluded === true && typeof d.rule_removes_grading_group === 'boolean' &&
+    keys.every(key => key === 'candidate_accounts' && d[key] === null || count(d[key])) &&
+    d.failed_calls + d.budget_deferred_calls <= d.request_calls && d.busy_accounts + d.request_calls <= d.slot_checks &&
+    (d.candidate_accounts === null ? beforeInventory.includes(d.reason) && d.slot_checks === 0 : d.slot_checks <= d.candidate_accounts) &&
+    (d.status === 'blocked' && [...beforeInventory, ...blockedReasons].includes(d.reason) ||
+      d.status === 'responded' && d.reason === 'grading_completed' && ['correct', 'incorrect'].includes(judgment.verdict) && d.request_calls > 0 && d.failed_calls + d.budget_deferred_calls === d.request_calls - 1 ||
+      d.status === 'inconclusive' && d.reason === 'grading_uncertain' && judgment.verdict === 'unknown' && d.request_calls > 0 && d.failed_calls + d.budget_deferred_calls === d.request_calls - 1)
+  if (!known || d.status === 'blocked' && judgment.verdict !== 'unknown' ||
+    beforeInventory.includes(d.reason) && d.candidate_accounts !== null ||
+    d.reason === 'no_candidates' && d.candidate_accounts !== 0 ||
+    d.reason === 'all_slots_busy' && (!d.candidate_accounts || d.busy_accounts !== d.candidate_accounts)) return { ...unknown, reason: 'unsupported' }
+  return { status: d.status, reason: d.reason, observation: d, counts: keys.map(key => [key, d[key]] as const) }
+})
+const measurement = computed(() => {
+  const value = selectedResult.value?.pelican_config?.quality_measurement
+  if (!value) return null
+  const hash = (candidate: unknown) => typeof candidate === 'string' && /^[a-f0-9]{64}$/.test(candidate)
+  const observed = Date.parse(value.observed_at), completed = Date.parse(value.completed_at)
+  const supported = value.version === 1 && hash(value.measurement_hash) && hash(value.policy_hash) &&
+    Number.isFinite(observed) && Number.isFinite(completed) && observed <= completed
+  const keys = ['answer_correctness', 'transport', 'grading', 'reported_model', 'model_identity'] as const
+  const contracts = {
+    answer_correctness: { pass: 'graded_correct', fail: 'graded_incorrect', unknown: ['grading_not_observed', 'grading_inconclusive', 'invalid_measurement'] },
+    transport: { pass: 'completed_response', fail: 'request_failed', unknown: ['transport_not_observed', 'invalid_measurement'] },
+    grading: { pass: 'grading_completed', fail: 'grading_failed', unknown: ['grading_not_observed', 'grader_identity_not_observed', 'invalid_measurement'] },
+    reported_model: { pass: 'upstream_model_matches_request', fail: 'upstream_model_differs_from_request', unknown: ['model_declaration_not_observed', 'model_declaration_conflict', 'invalid_measurement'] },
+    model_identity: { pass: '', fail: '', unknown: ['independent_baseline_not_observed'] },
+  }
+  const dimensions = keys.map(key => {
+    const dimension = value.dimensions?.[key]
+    const contract = contracts[key]
+    // A provider's model declaration is diagnostic only, never an identity baseline.
+    // A malformed score/count must never color an unverified dimension green.
+    const definite = supported && key !== 'model_identity' && dimension?.sample_count === 1 &&
+      ((dimension.status === 'pass' && dimension.score === 1 && dimension.reason === contract.pass) ||
+        (dimension.status === 'fail' && dimension.score === 0 && dimension.reason === contract.fail))
+    const unknown = supported && dimension?.status === 'unknown' && dimension.score === null && dimension.sample_count === 0 &&
+      contract.unknown.includes(dimension.reason)
+    const status = definite ? dimension.status : 'unknown'
+    const tone = status === 'pass' ? 'text-emerald-700 dark:text-emerald-400' : status === 'fail' ?
+      key === 'reported_model' ? 'text-amber-700 dark:text-amber-400' : 'text-red-600 dark:text-red-400' : 'text-gray-500 dark:text-gray-400'
+    const label = `qualityOps.measurement.${key === 'reported_model' ? 'declarationStates' : 'states'}.${status}`
+    return { key, status, tone, label, score: definite ? dimension.score : null,
+      samples: definite ? 1 : 0,
+      reason: key === 'model_identity' ? 'independent_baseline_not_observed' : key === 'reported_model' && !dimension ? 'model_declaration_not_observed' : definite || unknown ? dimension.reason : 'invalid_measurement' }
+  })
+  const safe = (candidate: unknown) => typeof candidate === 'string' && candidate.trim() ? candidate : '—'
+  const assessment = selectedResult.value?.quality_measurement_validity
+  const evaluated = Date.parse(assessment?.evaluated_at || '')
+  const deadline = Date.parse(value.valid_until || '')
+  const seconds = value.valid_for_seconds
+  const knownWindow = supported && Number.isInteger(seconds) && seconds! >= 60 && seconds! <= 604800 && deadline === observed + seconds! * 1000
+  let validity = { status: 'unknown', reason: 'assessment_not_observed' }
+  if (assessment) {
+    const unknownReasons = ['invalid_measurement', 'rule_version_unknown', 'rule_changed', 'rule_paused', 'validity_not_declared', 'answer_not_observed']
+    validity = { status: 'unknown', reason: 'invalid_measurement' }
+    if (supported && Number.isFinite(evaluated) && evaluated >= completed) {
+      if (assessment.status === 'unknown' && unknownReasons.includes(assessment.reason)) validity.reason = assessment.reason
+      else if (knownWindow && assessment.status === assessment.reason &&
+        ((assessment.status === 'within_window' && evaluated < deadline) || (assessment.status === 'expired' && evaluated >= deadline))) {
+        validity = { status: assessment.status, reason: assessment.reason }
+      }
+    }
+  }
+  const readRound = assessment?.round
+  let round: { status: string; reason: string; samples: number | null; expected: number | null } = { status: 'unknown', reason: 'round_assessment_not_observed', samples: null, expected: null }
+  if (readRound) {
+    round.reason = 'invalid_round_assessment'
+    const reasons: Record<string, string[]> = {
+      latest_complete: ['latest_complete'], superseded: ['different_claim'], running: ['round_running'],
+      incomplete: ['lease_expired', 'round_not_finished', 'round_incomplete', 'comparison_pending'],
+      unknown: ['round_not_tracked', 'rule_changed', 'rule_paused', 'untracked_run'],
+    }
+    const count = readRound.sample_count, expected = readRound.expected_sample_count
+    const validCount = Number.isInteger(count) && count >= 0 && count <= 400 &&
+      (expected === null || (Number.isInteger(expected) && expected >= 1 && expected <= 400))
+    if (supported && Number.isFinite(evaluated) && evaluated >= completed && validCount && Array.isArray(reasons[readRound.status]) && reasons[readRound.status]!.includes(readRound.reason) &&
+      (readRound.status !== 'latest_complete' || (count > 0 && count === expected))) {
+      round = { status: readRound.status, reason: readRound.reason, samples: count, expected }
+    }
+  }
+  let route = { status: 'unknown', reason: 'route_assessment_not_observed' }
+  if (assessment?.route) {
+    route.reason = 'invalid_route_assessment'
+    const reasons: Record<string, string[]> = {
+      matching: ['route_matches'], changed: ['route_changed', 'connection_changed'],
+      unavailable: ['account_unavailable', 'connection_unavailable'], unknown: ['route_not_observed', 'invalid_route_evidence'],
+    }
+    const candidate = assessment.route
+    if (supported && Number.isFinite(evaluated) && evaluated >= completed && Array.isArray(reasons[candidate.status]) && reasons[candidate.status]!.includes(candidate.reason)) {
+      route = { status: candidate.status, reason: candidate.reason }
+    }
+  }
+  let fault = { status: 'unknown', reason: 'fault_assessment_not_observed' }
+  if (assessment?.fault) {
+    fault.reason = 'invalid_fault_assessment'
+    const reasons: Record<string, string[]> = {
+      unchanged: ['no_new_registered_fault'], invalidated: ['business_fault_recorded'],
+      unknown: ['fault_not_tracked', 'invalid_fault_evidence', 'fault_tracking_not_current', 'route_not_current'],
+    }
+    const candidate = assessment.fault
+    if (supported && Number.isFinite(evaluated) && evaluated >= completed && Array.isArray(reasons[candidate.status]) && reasons[candidate.status]!.includes(candidate.reason) &&
+      (candidate.status === 'unknown' || route.status === 'matching')) {
+      fault = { status: candidate.status, reason: candidate.reason }
+    }
+  }
+  const facts = [
+    { key: 'requestedModel', value: safe(value.requested_model) },
+    { key: 'wireModel', value: supported ? safe(value.scope?.model) : '—' },
+    { key: 'protocol', value: supported ? safe(value.scope?.protocol) : '—' },
+    { key: 'stream', value: supported && typeof value.scope?.stream === 'boolean' ? t(`qualityOps.measurement.${value.scope.stream ? 'streaming' : 'nonStreaming'}`) : '—' },
+    { key: 'serviceTier', value: supported ? safe(value.scope?.service_tier) : '—' },
+    { key: 'reasoningEffort', value: supported ? safe(value.scope?.reasoning_effort) : '—' },
+    { key: 'capability', value: supported ? safe(value.scope?.capability) : '—' },
+    { key: 'questionKind', value: safe(value.question_kind) },
+    { key: 'questionVersion', value: safe(value.question_version) },
+    { key: 'observedAt', value: Number.isFinite(observed) ? date(value.observed_at) : '—' },
+    { key: 'completedAt', value: Number.isFinite(completed) ? date(value.completed_at) : '—' },
+    { key: 'validUntil', value: knownWindow ? date(value.valid_until!) : '—' },
+    { key: 'evaluatedAt', value: Number.isFinite(evaluated) ? date(assessment!.evaluated_at) : '—' },
+    { key: 'ruleVersion', value: safe(value.rule_version) },
+    { key: 'measurementHash', value: hash(value.measurement_hash) ? value.measurement_hash : '—' },
+    { key: 'policyHash', value: hash(value.policy_hash) ? value.policy_hash : '—' },
+  ]
+  return { supported, dimensions, facts, validity, round, route, fault }
+})
 const detailsLoading = ref(false), answerLoading = ref(false), detailsError = ref('')
 const loadedAnswers = new Map<number, ScheduledTestResult>()
 const identity = () => auth.user ? `${auth.user.id}:${auth.user.role}` : ''
@@ -480,6 +663,7 @@ function reuseFieldSummary(rule: Pick<ScheduledTestPlan, 'model_id' | 'cron_expr
   const question = cfg?.question_kind === 'state_probe' ? 'qualityOps.questionStateProbe' : cfg?.question_kind === 'ciallo' ? 'qualityOps.ciallo.title' : cfg?.question_kind === 'random_reasoning' ? 'qualityOps.questionRandom' : 'qualityOps.questionCandy'
   return [t(question), t(cfg?.test_channel === 'bps' ? 'qualityOps.bpsChannel' : 'qualityOps.accountChannel'),
     `${t('admin.accounts.pelicanTest.availabilityTitle')}: ${cfg?.availability ? `${cfg.availability.valid_for_seconds}s / ${t('admin.accounts.pelicanTest.availabilityBudget')}: ${cfg.availability.max_extra_samples ?? 0}` : t('qualityOps.off')}`,
+    `${t('qualityOps.evidenceValidity')}: ${q?.evidence_valid_for_seconds ? `${q.evidence_valid_for_seconds}s` : t('qualityOps.off')}`,
     `${t('qualityOps.effort')}: ${cfg?.reasoning_effort || '—'}`, `${t('qualityOps.parallel')}: ${cfg?.parallel_count || 1}`,
     cfg?.prompt, q?.expected_answer ? `${t('qualityOps.answer')}: ${q.expected_answer}` : '',
     q?.judge && cfg?.question_kind !== 'state_probe' ? `${t('qualityOps.judgeTitle')}: ${q.judge.kind === 'jev' ? t('qualityOps.judgeJev') : `#${q.judge.group_id} / ${q.judge.model_id}`}\n${q.judge.prompt}` : ''].filter(Boolean).join('\n')
@@ -646,6 +830,7 @@ const probeLabels: Record<StateProbeVerdict, string> = { healthy: 'qualityOps.pr
 function isProbePlan(plan: ScheduledTestPlan) { return plan.pelican_config?.question_kind === STATE_PROBE_QUESTION }
 function isProbeResult(result: ScheduledTestResult) { return result.pelican_config?.question_kind === STATE_PROBE_QUESTION }
 function resultLabel(result: ScheduledTestResult) {
+  if (isJudgeBudgetDeferred(result)) return t('qualityOps.judgeBudgetDeferred')
   if (result.pelican_config?.quality_429_streak) return rateLimitLabel(result.pelican_config.quality_429_streak)
   if (result.status === 'skipped') return t(result.error_message === 'model_catalog_unavailable' ? 'qualityOps.catalogUnavailable' : result.error_message === 'model_unavailable' ? 'qualityOps.modelUnavailableSkipped' : 'qualityOps.modelUnsupportedSkipped')
   if (!result.status) return t('qualityOps.notLoaded')
@@ -655,16 +840,20 @@ function resultLabel(result: ScheduledTestResult) {
   }
   const verdict = stateProbeVerdict(result)
   if (verdict) return t(probeLabels[verdict])
-  return t(result.status === 'success' ? 'qualityOps.passed' : result.error_message === 'answer_mismatch' ? 'qualityOps.wrongAnswer' : isJudgeInconclusive(result) ? 'qualityOps.judgeUnknown' : 'qualityOps.requestError')
+  if (isJudgeInconclusive(result)) return t('qualityOps.judgeUnknown')
+  return t(result.status === 'success' ? 'qualityOps.passed' : result.error_message === 'answer_mismatch' ? 'qualityOps.wrongAnswer' : 'qualityOps.requestError')
+}
+function isJudgeInconclusive(result: ScheduledTestResult) {
+  // Legacy rows can store transport success alongside an unknown grader.
+  // Transport completion is never sufficient evidence for answer correctness.
+  return result.quality_judgment?.verdict === 'unknown' || result.status !== 'success' && !!result.error_message?.startsWith('judge_')
 }
 function rateLimitLabel(n: number) {
   return n >= 3 ? t('qualityOps.rateLimitDegraded') : t('qualityOps.rateLimitPending', { n })
 }
 // 探针「无法判断」不是账号问题，用中性色，避免和降智混在一起。
-function isJudgeInconclusive(result: ScheduledTestResult) {
-  return result.status !== 'success' && (result.quality_judgment?.verdict === 'unknown' || !!result.error_message?.startsWith('judge_'))
-}
 function resultTextClass(result: ScheduledTestResult) {
+  if (isJudgeBudgetDeferred(result)) return 'text-gray-500 dark:text-gray-400'
   if (!result.status) return 'text-gray-400'
   if (result.status === 'skipped') return 'text-gray-500 dark:text-gray-400'
   if (stateProbeVerdict(result) === 'inconclusive') return 'text-gray-500'
@@ -673,20 +862,35 @@ function resultTextClass(result: ScheduledTestResult) {
 }
 function resultTone(result: ScheduledTestResult) {
   if (!result.status || isJudgeInconclusive(result)) return 'tone-neutral'
+  if (isJudgeBudgetDeferred(result)) return 'tone-neutral'
   if (result.status === 'skipped') return 'tone-neutral'
   if (stateProbeVerdict(result) === 'inconclusive') return 'tone-neutral'
   return result.status === 'success' ? 'tone-success' : 'tone-danger'
 }
 function resultContent(result: ScheduledTestResult) {
   if (result.status === 'skipped') return t(result.error_message === 'model_catalog_unavailable' ? 'qualityOps.catalogSkipHelp' : result.error_message === 'model_unavailable' ? 'qualityOps.modelUnavailableSkipHelp' : 'qualityOps.unsupportedSkipHelp')
+  if (!result.response_text && isJudgeBudgetDeferred(result)) return t('qualityOps.budgetNoAnswer')
   return result.response_text || result.error_message || t('qualityOps.noAnswer')
 }
 function defaults() {
   return { model_id: 'gpt-6-astra', cron_expression: '*/30 * * * *', enabled: true, max_results: 100, auto_recover: false,
     pelican_config: { rule_name: '', question_kind: 'candy' as 'candy' | 'ciallo' | 'random_reasoning' | typeof STATE_PROBE_QUESTION, test_channel: 'account' as 'account' | 'bps', prompt: CANDY_PROMPT, reasoning_effort: 'high', parallel_count: 1, model_ids: [] as string[], availability: undefined as AvailabilityPolicy | undefined,
-      quality: { trigger_on_upstream_5xx: false, oauth_401_max_rounds: 6, expected_answer: '21', action: 'remove_groups' as QualityPolicy['action'], remove_group_ids: [] as number[], remove_models: [] as string[], recovery_concurrency: 5, retest_rest_minutes: 0, auto_restore: false, judge: { group_id: 0, model_id: '', prompt: t('qualityOps.defaultJudgePrompt') } as QualityJudgeConfig, bps: defaultQualityBPS() } } }
+      quality: { evidence_valid_for_seconds: undefined as number | undefined, trigger_on_upstream_5xx: false, oauth_401_max_rounds: 6, expected_answer: '21', action: 'remove_groups' as QualityPolicy['action'], remove_group_ids: [] as number[], remove_models: [] as string[], recovery_concurrency: 5, retest_rest_minutes: 0, auto_restore: false, judge: { group_id: 0, model_id: '', prompt: t('qualityOps.defaultJudgePrompt') } as QualityJudgeConfig, bps: defaultQualityBPS() } } }
 }
 const form = ref(defaults())
+const planBudgetAccountId = computed(() => {
+  if (!showForm.value || !canCopyRules.value || bulkEditing.value || editingTemplate.value || savingPreset.value) return null
+  if (editing.value) return reuseEditingPlan.value?.account_id ?? null
+  return accountScope.value === 'manual' && selectedAccounts.value.length === 1 ? selectedAccounts.value[0] : null
+})
+const planBudgetDraft = computed<MonitoringProbePlanDraft | null>(() => {
+  if (!planBudgetAccountId.value) return null
+  try {
+    return { ...payload(), plan_id: editing.value ?? 0, account_id: planBudgetAccountId.value }
+  } catch {
+    return null
+  }
+})
 const removeModelsInput = ref('')
 // Keep imported/edit drafts in sync, but render the raw text while typing so
 // trailing delimiters and whitespace survive normalization of the model array.
@@ -958,7 +1162,7 @@ function payload() {
   const max_results = Math.max(form.value.max_results, model_ids.length * form.value.pelican_config.parallel_count)
   const quality = form.value.pelican_config.quality
   let nextQuality: QualityPolicy
-  try { nextQuality = qualityActionPayload(quality) } catch (cause) {
+  try { nextQuality = qualityActionPayload(isProbe.value ? { ...quality, evidence_valid_for_seconds: 0 } : quality) } catch (cause) {
     throw new Error(t(cause instanceof Error ? cause.message : 'qualityOps.error'))
   }
   if (nextQuality.action === 'isolate_models' && isProbe.value) throw new Error(t('qualityOps.isolationRequiresCandy'))
@@ -1228,16 +1432,29 @@ async function confirmDelete() {
 }
 function judgmentReason(result: ScheduledTestResult) {
   const judgment = result.quality_judgment
+  if (isJudgeBudgetDeferred(result)) return t('qualityOps.judgeBudgetDeferredHint')
   if (judgment?.kind === 'ciallo') return t('qualityOps.ciallo.' + judgment.reason)
   if (judgment?.kind !== 'jev') {
     const reason = judgment?.reason?.replace(/^judge_/, '') || ''
     const known = ['not_configured', 'invalid_config', 'input_too_large', 'group_unavailable', 'model_not_allowed', 'accounts_unavailable',
-      'no_available_account', 'capacity_unavailable', 'request_failed', 'invalid_response']
+      'no_available_account', 'capacity_unavailable', 'request_failed', 'invalid_response', 'canceled']
     return judgment?.verdict === 'unknown' && known.includes(reason) ? t(`qualityOps.llmReasons.${reason}`) : judgment?.reason || '—'
   }
   const reason = judgment.reason.replace(/^judge_jev_/, '')
   const known = ['not_configured', 'config_unavailable', 'disabled', 'invalid_config', 'invalid_input', 'capacity', 'canceled', 'keys_unavailable', 'invalid_endpoint', 'transport_unavailable', 'timeout', 'credentials_rejected', 'rate_limited', 'invalid_response', 'request_failed', 'uncertain', 'correct', 'incorrect']
   return t(`qualityOps.jevReasons.${known.includes(reason) ? reason : 'uncertain'}`)
+}
+function isJudgeBudgetDeferred(result: ScheduledTestResult) {
+  const judgment = result.quality_judgment
+  return judgment?.verdict === 'unknown' && (judgment.reason === 'judge_budget_deferred' || judgment.reason === 'answer_budget_deferred')
+}
+function judgeBudgetExplanation(result: ScheduledTestResult) {
+  const denial = result.quality_judgment?.budget_deferral
+  const reasons = ['request_limit', 'recovery_reserve', 'concurrency_limit', 'budget_unavailable']
+  const reason = denial && reasons.includes(denial.reason) ? denial.reason : 'budget_unavailable'
+  const prefix = 'admin.settings.upstreamBillingProbe.budget'
+  const retryAt = typeof denial?.retry_at === 'string' ? Date.parse(denial.retry_at) : NaN
+  return `${t(`${prefix}.${reason}`)} ${Number.isFinite(retryAt) ? t(`${prefix}.retryAt`, { value: new Date(retryAt).toISOString() }) : t('qualityOps.judgeBudgetRetryUnknown')}`
 }
 function selectJudgeKind(event: Event) {
   const judge = form.value.pelican_config.quality.judge
@@ -1276,7 +1493,8 @@ async function selectResult(result: ScheduledTestResult) {
   const request = ++answerRequest, planId = historyPlan.value.id
   selectedResultId.value = result.id; selectedResult.value = null; detailsError.value = ''
   const cached = loadedAnswers.get(result.id)
-  if (cached) { selectedResult.value = cached; answerLoading.value = false; return }
+  // Re-read validity against database time and the current rule on every open.
+  if (cached && !cached.pelican_config?.quality_measurement) { selectedResult.value = cached; answerLoading.value = false; return }
   answerLoading.value = true
   try {
     const answer = await scheduledTests.getResult(planId, result.id)

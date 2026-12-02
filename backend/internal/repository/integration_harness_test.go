@@ -45,6 +45,14 @@ var (
 	redisNamespaceSeq uint64
 )
 
+func init() {
+	// Dependencies can start timers before package init; leave time.Local
+	// untouched and configure only the application timezone.
+	if err := timezone.InitLocation("UTC"); err != nil {
+		panic(err)
+	}
+}
+
 func TestMain(m *testing.M) {
 	os.Exit(runIntegrationTests(m))
 }
@@ -52,15 +60,18 @@ func TestMain(m *testing.M) {
 func runIntegrationTests(m *testing.M) int {
 	ctx := context.Background()
 
-	if err := timezone.Init("UTC"); err != nil {
-		log.Printf("failed to init timezone: %v", err)
-		return 1
-	}
 	// The opt-in CLI fixture passes its own disposable connections on stdin.
 	// A child gateway must not create another database or Redis container.
 	if os.Getenv("SUB2API_PRIORITY_PROCESS") == "1" {
 		for _, arg := range os.Args {
 			if arg == "-test.run=^TestPrioritySchedulingCLIProcessNode$" {
+				return m.Run()
+			}
+		}
+	}
+	if os.Getenv("SUB2API_MONITORING_BUDGET_PROCESS") == "1" {
+		for _, arg := range os.Args {
+			if arg == "-test.run=^TestMonitoringProbeBudgetProcessNode$" {
 				return m.Run()
 			}
 		}

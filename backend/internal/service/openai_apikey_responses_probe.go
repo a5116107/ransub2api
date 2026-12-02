@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 )
 
@@ -21,6 +23,62 @@ import (
 // 探测在后台 goroutine 中异步执行,不阻塞账号创建/更新;留出余量给推理型模型
 // 先思考再产出 function_call 的往返。超时则保持 unknown,不下结论。
 const openaiResponsesProbeTimeout = 15 * time.Second
+
+// Bound account storage as well as HTTP for the asynchronous admin event.
+// A caller's earlier deadline still wins; the nested HTTP allowance stays 15s.
+const openaiResponsesProbeLifecycleTimeout = 2 * openaiResponsesProbeTimeout
+
+// This is the responding service instance's event activity, not enabled
+// account inventory, supplier capability, physical calls, or future demand.
+type ResponsesCapabilityMonitoringRuntime struct {
+	Version                 int        `json:"version"`
+	Scope                   string     `json:"scope"`
+	InstanceID              string     `json:"instance_id"`
+	State                   string     `json:"state"`
+	ObservedAt              time.Time  `json:"observed_at"`
+	StartedEvents           int64      `json:"started_events"`
+	FinishedEvents          int64      `json:"finished_events"`
+	ActiveEvents            int64      `json:"active_events"`
+	LifecycleTimeoutSeconds int64      `json:"lifecycle_timeout_seconds"`
+	HTTPTimeoutSeconds      int64      `json:"http_timeout_seconds"`
+	LastStartedAt           *time.Time `json:"last_started_at"`
+	LastFinishedAt          *time.Time `json:"last_finished_at"`
+}
+
+func (s *AccountTestService) ResponsesCapabilityRuntime() *ResponsesCapabilityMonitoringRuntime {
+	view := &ResponsesCapabilityMonitoringRuntime{
+		Version: 1, Scope: "responding_process", State: "unavailable", ObservedAt: time.Now().UTC(),
+		LifecycleTimeoutSeconds: int64(openaiResponsesProbeLifecycleTimeout / time.Second),
+		HTTPTimeoutSeconds:      int64(openaiResponsesProbeTimeout / time.Second),
+	}
+	if s == nil {
+		return view
+	}
+	s.responsesProbeRuntimeMu.Lock()
+	defer s.responsesProbeRuntimeMu.Unlock()
+	r := &s.responsesProbeRuntime
+	if r.instanceID == "" {
+		r.instanceID = uuid.NewString()
+	}
+	view.InstanceID = r.instanceID
+	view.ObservedAt = time.Now().UTC()
+	view.StartedEvents, view.FinishedEvents, view.ActiveEvents = r.started, r.finished, r.active
+	if !r.lastStartedAt.IsZero() {
+		started := r.lastStartedAt
+		view.LastStartedAt = &started
+	}
+	if !r.lastFinishedAt.IsZero() {
+		finished := r.lastFinishedAt
+		view.LastFinishedAt = &finished
+	}
+	if s.accountRepo != nil && s.httpUpstream != nil && s.cfg != nil {
+		view.State = "idle"
+		if r.active > 0 {
+			view.State = "active"
+		}
+	}
+	return view
+}
 
 // responsesProbeMaxBodyBytes 限制读取探测响应体的字节数,够判定 output 项类型即可。
 const responsesProbeMaxBodyBytes = 256 * 1024
@@ -119,12 +177,32 @@ func selectResponsesProbeModel(account *Account) string {
 //
 // 该方法是幂等的：重复调用会以最新探测结果覆盖标记。
 //
-// 关于失败处理：探测本身的失败不应阻塞账号创建——账号能创建/更新成功就够了，
-// 探测结果只影响后续路由优化。所有错误都仅记录日志，不向调用方传播。
-func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Context, accountID int64) {
+// 本地预算或网络/读取故障不阻塞账号创建/更新，也不覆盖旧能力结论。
+// 本地预算延期单独返回供后台调用方记录；供应商响应保持原能力判据。
+func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Context, accountID int64) (deferral *MonitoringProbeBudgetDenial) {
+	ctx, cancelLifecycle := context.WithTimeout(ctx, openaiResponsesProbeLifecycleTimeout)
+	defer cancelLifecycle()
+	if ctx.Err() != nil {
+		return
+	}
+	s.responsesProbeRuntimeMu.Lock()
+	s.responsesProbeRuntime.started++
+	s.responsesProbeRuntime.active++
+	s.responsesProbeRuntime.lastStartedAt = time.Now().UTC()
+	s.responsesProbeRuntimeMu.Unlock()
+	defer func() {
+		s.responsesProbeRuntimeMu.Lock()
+		defer s.responsesProbeRuntimeMu.Unlock()
+		s.responsesProbeRuntime.active--
+		s.responsesProbeRuntime.finished++
+		s.responsesProbeRuntime.lastFinishedAt = time.Now().UTC()
+	}()
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		logger.LegacyPrintf("service.openai_probe", "probe_load_account_failed: account_id=%d err=%v", accountID, err)
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	if account.Type != AccountTypeAPIKey {
@@ -179,6 +257,7 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 
 	probeCtx, cancel := context.WithTimeout(ctx, openaiResponsesProbeTimeout)
 	defer cancel()
+	probeCtx = s.monitoringBudget.Context(WithHTTPUpstreamRedirectsDisabled(probeCtx), normalizedBaseURL, false)
 
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, probeURL, bytes.NewReader(openaiResponsesProbePayload(probeModel)))
 	if err != nil {
@@ -202,14 +281,28 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 	if err != nil {
+		if local := monitoringProbeLocalError(probeCtx); local != nil {
+			return monitoringProbeDeferral(local, time.Now())
+		}
 		// 网络层失败：不写标记，保持 unknown，下次重试或由网关 fallback 处理
 		logger.LegacyPrintf("service.openai_probe", "probe_request_failed: account_id=%d url=%s err=%v", accountID, probeURL, err)
 		return
 	}
-	defer func() { _ = resp.Body.Close() }()
 	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, responsesProbeMaxBodyBytes))
 	// 有界排空剩余响应体:既帮助连接复用,又避免行为异常的上游用超大响应体拖住探测。
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, responsesProbeMaxBodyBytes))
+	_, drainErr := io.Copy(io.Discard, io.LimitReader(resp.Body, responsesProbeMaxBodyBytes))
+	closeErr := resp.Body.Close()
+	// Body closure settles actual usage and can reveal lease/settlement failure.
+	// Never publish a routing capability before that local outcome is known.
+	if local := monitoringProbeLocalError(probeCtx); local != nil {
+		return monitoringProbeDeferral(local, time.Now())
+	}
+	// Closing/settling an admitted call can outlive cancellation. Its actual
+	// usage is still charged, but a late result must not change routing state.
+	if probeCtx.Err() != nil {
+		return
+	}
+	readErr = errors.Join(readErr, drainErr, closeErr)
 	if readErr != nil {
 		// 响应体读取失败(部分读取/传输错误):按网络层失败处理,保持 unknown,
 		// 不写标记——否则可能给一个 2xx 响应误写 supported=false。
@@ -257,6 +350,7 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 		"probe_done: account_id=%d base_url=%s probe_model=%s status=%d supported=%v",
 		accountID, normalizedBaseURL, probeModel, resp.StatusCode, supported,
 	)
+	return
 }
 
 // responsesProbeVerdictIsConclusive 判断本次探测响应是否足以对「上游是否支持带工具的

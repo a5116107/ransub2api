@@ -4,12 +4,188 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testing.T) {
+	db, client := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	var hosted atomic.Bool
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer hosted-search-fixture" {
+			http.Error(w, "invalid local fixture", http.StatusBadRequest)
+			return
+		}
+		indexed := strings.HasSuffix(r.Header.Get("X-Fixture-Response"), "_indexed")
+		output := `{"type":"function_call","id":"client-function","call_id":"local","name":"web_search","arguments":"{}"},{"type":"tool_search_call","execution":"client","id":"discovery","arguments":{}},{"type":"web_search_call","execution":"client","id":"client-execution","status":"completed"}`
+		if hosted.Load() {
+			output += `,{"type":"web_search_call","id":"paid","status":"completed"}`
+			if indexed {
+				output += `,{"type":"x_search_call","id":"paid-x","status":"completed"}`
+			} else {
+				output += `,{"type":"web_search_call","id":"paid","status":"completed"}`
+			}
+			if strings.HasSuffix(r.Header.Get("X-Fixture-Response"), "_anonymous") {
+				output += `,{"type":"web_search_call"},{"type":"web_search_call"},{"type":"x_search_call"}`
+			}
+		}
+		message := `{"type":"message","id":"msg_fixture","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok"}]}`
+		output += `,` + message
+		if strings.Contains(r.Header.Get("X-Fixture-Response"), "_sparse") {
+			output = message
+		}
+		response := `{"id":"resp_fixture","object":"response","status":"completed","model":"grok-4.6","output":[` + output + `],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
+		if strings.TrimSuffix(r.Header.Get("X-Fixture-Response"), "_anonymous") == "json" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, response)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"execution\":\"client\",\"id\":\"client-execution\",\"status\":\"completed\"}}\n\n")
+		if hosted.Load() {
+			if indexed {
+				for i, kind := range []string{"web_search_call", "x_search_call"} {
+					for range 2 {
+						_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"output_index\":%d,\"item\":{\"type\":\"%s\",\"status\":\"completed\"}}\n\n", i+3, kind)
+					}
+				}
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"output_index\":3,\"item\":{\"type\":\"web_search_call\",\"id\":\"paid\",\"call_id\":\"paid-call\",\"status\":\"completed\"}}\n\n")
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"call_id\":\"paid-call\",\"status\":\"completed\"}}\n\n")
+			} else {
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"paid\",\"status\":\"completed\"}}\n\n")
+			}
+			if strings.HasSuffix(r.Header.Get("X-Fixture-Response"), "_anonymous") {
+				for _, kind := range []string{"web_search_call", "web_search_call", "x_search_call"} {
+					_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"%s\"}}\n\n", kind)
+				}
+			}
+		}
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\n", response)
+	}))
+	t.Cleanup(server.Close)
+	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@test.invalid", PasswordHash: "fixture", Balance: 1})
+	inputPrice, outputPrice, searchPrice := .000001, .000002, 10.0
+	group := &service.Group{Name: "hosted-search", Platform: service.PlatformGrok, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: .2, SearchPricePer1k: &searchPrice,
+		ModelPricing: []service.ChannelModelPricing{{Platform: service.PlatformGrok, Models: []string{"grok", "grok-4.6"}, BillingMode: service.BillingModeToken, InputPrice: &inputPrice, OutputPrice: &outputPrice}}}
+	groups := NewGroupRepository(client, db)
+	require.NoError(t, groups.Create(ctx, group))
+	keyRepo := NewAPIKeyRepository(client, db)
+	key := &service.APIKey{UserID: user.ID, GroupID: &group.ID, Key: uuid.NewString(), Name: "hosted-search", Status: service.StatusActive, Quota: 1, AllowLongContext: true}
+	require.NoError(t, keyRepo.Create(ctx, key))
+	key.Group = group
+	accounts := NewAccountRepository(client, db, nil)
+	account := mustCreateAccount(t, client, &service.Account{Name: "hosted-search", Platform: service.PlatformGrok, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "hosted-search-fixture", "base_url": server.URL}})
+	chatAccount := mustCreateAccount(t, client, &service.Account{Name: "hosted-search-oauth", Platform: service.PlatformGrok, Type: service.AccountTypeOAuth, Status: service.StatusActive, Schedulable: true, Concurrency: 1,
+		Credentials: map[string]any{"access_token": "hosted-search-fixture", "refresh_token": "hosted-search-refresh", "expires_at": time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339), "base_url": server.URL}})
+	cfg := &config.Config{}
+	cfg.Default.RateMultiplier, cfg.Runtime.Role = 1, config.RuntimeRoleGateway
+	cfg.Security.URLAllowlist.AllowInsecureHTTP, cfg.Security.URLAllowlist.AllowPrivateHosts = true, true
+	billing := service.NewBillingService(cfg, nil)
+	channels := service.NewChannelService(NewChannelRepository(db), groups, nil, nil, nil)
+	resolver := service.NewModelPricingResolver(channels, billing)
+	keys := service.NewAPIKeyService(keyRepo, NewUserRepository(client, db), groups, nil, nil, nil, cfg)
+	svc := service.NewOpenAIGatewayService(accounts, nil, NewUsageLogRepository(client, db), NewUsageBillingRepository(nil, db), NewUserRepository(client, db), nil, nil, nil,
+		cfg, nil, nil, billing, nil, nil, NewHTTPUpstream(cfg), &service.DeferredService{}, nil, service.NewGrokTokenProvider(accounts, nil), resolver, channels, nil, nil, nil)
+	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
+	t.Cleanup(svc.CloseOpenAIWSPool)
+	expectedTotal := 0.0
+	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse", "json_anonymous", "sse_anonymous", "buffered_anonymous", "chat_anonymous", "messages_anonymous", "chat_sparse_anonymous", "messages_sparse_anonymous", "chat_stream", "messages_stream", "chat_stream_anonymous", "messages_stream_anonymous", "sse_indexed", "buffered_indexed", "chat_indexed", "messages_indexed", "chat_sparse_indexed", "messages_sparse_indexed", "chat_stream_indexed", "messages_stream_indexed"} {
+		entryPoint := strings.TrimSuffix(strings.TrimSuffix(variant, "_anonymous"), "_indexed")
+		clientStream := strings.HasSuffix(entryPoint, "_stream")
+		mode := strings.TrimSuffix(strings.TrimSuffix(entryPoint, "_sparse"), "_stream")
+		for _, paid := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/hosted=%t", variant, paid), func(t *testing.T) {
+				hosted.Store(paid)
+				accountID := account.ID
+				if mode == "chat" {
+					accountID = chatAccount.ID
+				}
+				// Billing notifications can outlive this subtest. Keep the request
+				// snapshot immutable while configuring the next request separately.
+				selected, err := accounts.GetByID(ctx, accountID)
+				require.NoError(t, err)
+				body := fmt.Sprintf(`{"model":"grok-4.6","input":"hi","stream":%t}`, mode == "sse")
+				path := "/v1/responses"
+				if mode == "chat" || mode == "messages" {
+					path = "/v1/" + map[string]string{"chat": "chat/completions", "messages": "messages"}[mode]
+					body = fmt.Sprintf(`{"model":"grok-4.6","messages":[{"role":"user","content":"hi"}],"max_tokens":256,"prompt_cache_key":"source-fixture","stream":%t}`, clientStream)
+				}
+				selected.Credentials["header_override_enabled"] = true
+				selected.Credentials["header_overrides"] = map[string]any{"X-Fixture-Response": variant}
+				require.NoError(t, accounts.Update(ctx, selected))
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+				c.Set("api_key", key)
+				before := calls.Load()
+				var result *service.OpenAIForwardResult
+				switch mode {
+				case "chat":
+					result, err = svc.ForwardAsChatCompletions(ctx, c, selected, []byte(body), "source-fixture", "")
+				case "messages":
+					result, err = svc.ForwardAsAnthropic(ctx, c, selected, []byte(body), "source-fixture", "")
+				default:
+					result, err = svc.Forward(ctx, c, selected, []byte(body))
+				}
+				var failover *service.UpstreamFailoverError
+				if errors.As(err, &failover) {
+					t.Logf("local HTTP fixture failed after %d sends: %s", calls.Load()-before, failover.ResponseBody)
+				}
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.EqualValues(t, 1, calls.Load()-before)
+				wantCalls, want := 0, .000004
+				if paid {
+					wantCalls = 1
+					if strings.HasSuffix(variant, "_anonymous") {
+						wantCalls = 4
+					} else if strings.HasSuffix(variant, "_indexed") {
+						wantCalls = 2
+					}
+					want += float64(wantCalls) * .002
+				}
+				require.Equal(t, wantCalls, result.SearchCount)
+				requestID := uuid.NewString()
+				result.RequestID = requestID
+				input := &service.OpenAIRecordUsageInput{Result: result, APIKey: key, User: user, Account: selected, APIKeyService: keys, OriginalModel: "grok-4.6"}
+				for range 2 {
+					require.NoError(t, svc.RecordUsage(ctx, input))
+				}
+				var count, dedup int
+				var amount float64
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),min(actual_cost) FROM usage_logs WHERE api_key_id=$1 AND request_id=$2`, key.ID, requestID).Scan(&count, &amount))
+				require.Equal(t, 1, count)
+				require.InDelta(t, want, amount, 1e-8)
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_billing_dedup WHERE api_key_id=$1 AND request_id=$2`, key.ID, requestID).Scan(&dedup))
+				require.Equal(t, 1, dedup)
+				expectedTotal += want
+			})
+		}
+	}
+	var balance, quota float64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, user.ID).Scan(&balance))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_used FROM api_keys WHERE id=$1`, key.ID).Scan(&quota))
+	require.InDelta(t, 1-expectedTotal, balance, 1e-8)
+	require.InDelta(t, expectedTotal, quota, 1e-8)
+}
 
 func TestUsageBillingQuoteKeepsRawQuoteAndExactMoneyDelta(t *testing.T) {
 	ctx := context.Background()
@@ -81,4 +257,130 @@ func TestUsageBillingRawQuoteBoundarySurvivesStorageWithoutDoubleRounding(t *tes
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT quota_used::text FROM api_keys WHERE id=$1", key.ID).Scan(&quota))
 		require.Equal(t, tc.canonical, quota, "canonical receipt is the executed command, not a re-rounded stored quote")
 	}
+}
+
+func TestUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T) {
+	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformOpenAI, "catalog")
+}
+
+func TestUsageBillingCompositeKeepsParentSaleThroughPostgresRateChange(t *testing.T) {
+	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformComposite, "group")
+}
+
+func TestUsageBillingCompositeChannelKeepsParentSaleThroughPostgresRateChange(t *testing.T) {
+	testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t, service.PlatformComposite, "channel")
+}
+
+type saleSnapshotBillingRepo struct {
+	*usageBillingRepository
+	commands []service.UsageBillingCommand
+}
+
+func (r *saleSnapshotBillingRepo) StageUsageBilling(ctx context.Context, command *service.UsageBillingCommand, usage *service.UsageLog) error {
+	r.commands = append(r.commands, *command)
+	return r.usageBillingRepository.StageUsageBilling(ctx, command, usage)
+}
+
+func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, platform, source string) {
+	t.Helper()
+	ctx := t.Context()
+	db, client := newBillingAuditDatabase(t)
+	user := mustCreateUser(t, client, &service.User{Email: uuid.NewString() + "@example.com", PasswordHash: "hash", Balance: 10})
+	var groupID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled) VALUES('sale-snapshot',$1,0.8,true) RETURNING id`, platform).Scan(&groupID))
+	memberID := groupID
+	if platform == service.PlatformComposite {
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled) VALUES('scheduled-member','openai',99,true) RETURNING id`).Scan(&memberID))
+		if source == "group" {
+			_, err := db.ExecContext(ctx, `UPDATE groups SET model_pricing='[{"models":["gpt-5.1"],"platform":"anthropic","input_price":0.0001,"output_price":0.0002},{"models":["gpt-5.1"],"platform":"openai","input_price":0.000001,"output_price":0.000002}]'::jsonb WHERE id=$1`, groupID)
+			require.NoError(t, err)
+		}
+	}
+	group, err := NewGroupRepository(client, db).GetByIDLite(ctx, groupID)
+	require.NoError(t, err)
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &groupID, Key: "fixture-" + uuid.NewString(), Name: "frozen-sale", Quota: 10})
+	key.Group = group
+	account := mustCreateAccount(t, client, &service.Account{Name: "sale-source", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey})
+	rate, changed := .4, .7
+	rates := NewUserGroupRateRepository(db)
+	require.NoError(t, rates.SyncUserGroupRates(ctx, user.ID, map[int64]*float64{groupID: &rate}))
+	cfg := &config.Config{}
+	cfg.Default.RateMultiplier = 1
+	cfg.Runtime.Role = config.RuntimeRoleGateway
+	cfg.Gateway.UserGroupRateCacheTTLSeconds = 1
+	keys := service.NewAPIKeyService(NewAPIKeyRepository(client, db), NewUserRepository(client, db), NewGroupRepository(client, db), nil, nil, nil, cfg)
+	billing := service.NewBillingService(cfg, nil)
+	channels := service.NewChannelService(NewChannelRepository(db), NewGroupRepository(client, db), nil, nil, nil)
+	if source == "channel" {
+		wrongInput, wrongOutput, ownInput, ownOutput := .0001, .0002, .000001, .000002
+		channel := &service.Channel{Name: "provider-specific parent", Status: service.StatusActive, GroupIDs: []int64{groupID}, ModelPricing: []service.ChannelModelPricing{
+			{Platform: service.PlatformAnthropic, Models: []string{"gpt-5.1"}, BillingMode: service.BillingModeToken, InputPrice: &wrongInput, OutputPrice: &wrongOutput},
+			{Platform: service.PlatformOpenAI, Models: []string{"gpt-5.1"}, BillingMode: service.BillingModeToken, InputPrice: &ownInput, OutputPrice: &ownOutput},
+		}}
+		require.NoError(t, NewChannelRepository(db).Create(ctx, channel))
+	}
+	resolver := service.NewModelPricingResolver(channels, billing)
+	snapshot := service.NewSchedulerSnapshotService(nil, nil, nil, NewGroupRepository(client, db), nil)
+	money := &saleSnapshotBillingRepo{usageBillingRepository: assertions.Type[*usageBillingRepository](t, NewUsageBillingRepository(nil, db))}
+	svc := service.NewOpenAIGatewayService(nil, nil, NewUsageLogRepository(client, db), money, NewUserRepository(client, db), nil, rates, nil, cfg, snapshot, nil, billing, nil, nil, nil, &service.DeferredService{}, nil, nil, resolver, channels, nil, nil, nil)
+	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
+	parent := context.WithValue(ctx, ctxkey.Group, group)
+	parent = context.WithValue(parent, ctxkey.UserID, user.ID)
+	admitted, at := svc.WithOpenAIRequestPricingContext(parent, &memberID)
+	require.Equal(t, rate, svc.ResolveUserGroupRateMultiplier(admitted, user.ID, groupID, group.RateMultiplier))
+	require.NoError(t, rates.SyncUserGroupRates(ctx, user.ID, map[int64]*float64{groupID: &changed}))
+	// Exercise an actual expired cache, rather than inventing a second price reader.
+	time.Sleep(1100 * time.Millisecond)
+	next, nextAt := svc.WithOpenAIRequestPricingContext(parent, &memberID)
+	require.Equal(t, changed, svc.ResolveUserGroupRateMultiplier(next, user.ID, groupID, group.RateMultiplier))
+	expectedTotal := 0.0
+	for i, snapshot := range []struct {
+		ctx  context.Context
+		at   time.Time
+		rate float64
+	}{{admitted, at, rate}, {next, nextAt, changed}} {
+		id := uuid.NewString()
+		input := &service.OpenAIRecordUsageInput{Result: &service.OpenAIForwardResult{RequestID: id, Model: "gpt-5.1", Usage: service.OpenAIUsage{InputTokens: 1000, OutputTokens: 200}, Duration: time.Second}, APIKey: key, User: user, Account: account, PricingAt: snapshot.at, APIKeyService: keys}
+		// Physical WS sends receive only their admitted turn's pricing overlay;
+		// their detached workers must preserve the same primitive sale through
+		// this handoff, even after the original cache/SQL rate has changed.
+		send := service.WithOpenAIAdmittedTurnPricing(ctx, snapshot.ctx)
+		require.Equal(t, snapshot.at, service.OpenAIPricingAtFromContext(send))
+		worker := service.WithUsageUserGroupRate(context.Background(), send)
+		for j := 0; j < 2; j++ {
+			err := svc.RecordUsage(worker, input)
+			require.NotEmpty(t, money.commands)
+			require.Equal(t, service.PlatformOpenAI, money.commands[len(money.commands)-1].PlatformQuotaPlatform, "the parent is the sale, not a concrete quota platform")
+			if j == 1 {
+				require.Len(t, money.commands, 2*(i+1))
+				first, repeated := money.commands[2*i], money.commands[2*i+1]
+				first.PlatformUsageAt, repeated.PlatformUsageAt = time.Time{}, time.Time{}
+				require.Equal(t, first, repeated, "repeat delivery must retain the exact billing command, excluding observation time")
+			}
+			require.NoError(t, err)
+		}
+		var amount, multiplier float64
+		var count int
+		var billedGroup int64
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),min(actual_cost),min(rate_multiplier),min(group_id) FROM usage_logs WHERE request_id=$1 AND api_key_id=$2`, id, key.ID).Scan(&count, &amount, &multiplier, &billedGroup))
+		require.Equal(t, 1, count, "retry must settle the original request only once")
+		require.Equal(t, groupID, billedGroup, "the sale belongs to the parent, never the scheduled member")
+		require.Equal(t, snapshot.rate, multiplier)
+		expected, err := billing.CalculateCostUnified(service.CostInput{Ctx: service.WithResolvedTargetPlatform(worker, service.PlatformOpenAI), Model: "gpt-5.1", GroupID: &groupID, Group: group,
+			Tokens: service.UsageTokens{InputTokens: 1000, OutputTokens: 200}, RateMultiplier: snapshot.rate, PricingAt: snapshot.at, Resolver: resolver})
+		require.NoError(t, err)
+		if platform == service.PlatformComposite {
+			require.InDelta(t, .0014*snapshot.rate, expected.ActualCost, 1e-12, "use the persisted parent price card, not member/catalog fallback")
+		}
+		require.InDelta(t, service.QuantizeUsageBillingAmount(expected.ActualCost), amount, 1e-8)
+		expectedTotal += amount
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=$2`, id, key.ID).Scan(&count))
+		require.Equal(t, 1, count)
+		t.Logf("request %d: admitted=%g, billed=%g, amount=%.8f, canonical rows=1", i+1, snapshot.rate, multiplier, amount)
+	}
+	var balance, quota float64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1`, user.ID).Scan(&balance))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_used FROM api_keys WHERE id=$1`, key.ID).Scan(&quota))
+	require.InDelta(t, 10-expectedTotal, balance, 1e-8)
+	require.InDelta(t, expectedTotal, quota, 1e-8)
 }

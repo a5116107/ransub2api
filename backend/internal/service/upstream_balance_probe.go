@@ -80,7 +80,9 @@ type upstreamUsageBalanceRateLimit struct {
 
 // A slow rate endpoint can time out while the separate key usage endpoint
 // still answers. Other transport failures skip the second GET, as do key
-// rejections and rate limits. Official APIs do not serve Sub2API key usage.
+// rejections and rate limits. A 503 with an active
+// Retry-After also defers the balance request without refreshing old evidence.
+// Official APIs do not serve Sub2API key usage.
 func upstreamBalanceProbeAllowed(baseURL string, rate upstreamBillingProbeHTTPResult) bool {
 	if rate.statusCode == 0 && !rate.timedOut {
 		return false
@@ -88,6 +90,10 @@ func upstreamBalanceProbeAllowed(baseURL string, rate upstreamBillingProbeHTTPRe
 	switch rate.statusCode {
 	case http.StatusUnauthorized, http.StatusTooManyRequests:
 		return false
+	case http.StatusServiceUnavailable:
+		if retryAfter(rate.header, time.Now()) > 0 {
+			return false
+		}
 	}
 	return !upstreamBillingProbeTargetIsOfficialAPI(baseURL)
 }

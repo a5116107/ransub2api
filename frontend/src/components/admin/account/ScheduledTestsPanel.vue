@@ -113,6 +113,7 @@
           </div>
         </div>
         <PelicanTestFields v-if="pelicanConfig" v-model="newPelican" class="mt-3" />
+        <MonitoringProbePlanBudget :draft="{ plan_id: 0, account_id: accountId || 0, ...newPlan, max_results: Number(newPlan.max_results) || 100, ...(pelicanConfig ? { pelican_config: newPelican } : {}) }" :disabled="disabled || creating" />
         <div class="mt-3 flex justify-end gap-2">
           <button
             @click="showAddForm = false; resetNewPlan()"
@@ -332,6 +333,7 @@
               </div>
             </div>
             <PelicanTestFields v-if="pelicanConfig" v-model="editPelican" class="mt-3" />
+            <MonitoringProbePlanBudget :draft="{ plan_id: editingPlanId || 0, account_id: accountId || 0, ...editForm, max_results: Number(editForm.max_results) || 100, ...(pelicanConfig ? { pelican_config: editPelican } : {}) }" :disabled="disabled || updating" />
             <div class="mt-3 flex justify-end gap-2">
               <button
                 @click="cancelEdit"
@@ -402,15 +404,16 @@
                   </span>
                 </div>
 
-                <ToolCallProbeCard v-if="result.pelican_config?.question_kind === TOOL_CALL_QUESTION" class="mt-2" :result="result.pelican_config.tool_call_result" :model="result.pelican_config.model_id" />
+                <ToolCallProbeCard v-if="result.pelican_config?.question_kind === TOOL_CALL_QUESTION" class="mt-2" :result="result.pelican_config.tool_call_result" :model="result.pelican_config.model_id" :validity="result.tool_call_validity" />
                 <div v-if="pelicanConfig" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                   {{ t('admin.accounts.pelicanTest.sourceScheduled') }} · {{ result.pelican_config?.model_id || '—' }} / {{ result.pelican_config?.reasoning_effort || '—' }}
                 </div>
                 <button v-if="pelicanConfig" type="button" class="mt-2 text-xs text-primary-600" :disabled="disabled" @click="previewResult(result)">
                   {{ t('admin.accounts.pelicanTest.preview') }}
                 </button>
+                <MonitoringProbeBudgetNotice v-if="resultBudgetDeferral(result)" :deferral="resultBudgetDeferral(result)!" :title="t('modelTrace.budgetPaused')" class="mt-2" data-testid="scheduled-budget-deferral" />
                 <!-- Response / Error (collapsible) -->
-                <div v-if="result.error_message && stateProbeVerdict(result) !== 'degraded'" class="mt-2">
+                <div v-if="result.error_message && stateProbeVerdict(result) !== 'degraded' && !resultBudgetDeferral(result)" class="mt-2">
                   <div
                     class="cursor-pointer text-xs font-medium text-red-600 dark:text-red-400"
                     @click="toggleResultDetail(result.id)"
@@ -485,8 +488,10 @@ import { adminAPI } from '@/api/admin'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime } from '@/utils/format'
 import PelicanTestFields from './PelicanTestFields.vue'
+import MonitoringProbeBudgetNotice from './MonitoringProbeBudgetNotice.vue'
+import MonitoringProbePlanBudget from './MonitoringProbePlanBudget.vue'
 import ToolCallProbeCard from './ToolCallProbeCard.vue'
-import { STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, stateProbeVerdict, type StateProbeVerdict } from '@/utils/intelligenceTest'
+import { STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, stateProbeVerdict, toolCallVerdict, validToolCallEvidenceLifetime, type StateProbeVerdict } from '@/utils/intelligenceTest'
 import { validAvailability } from '@/utils/availability'
 import type { PelicanTestConfig, ScheduledTestPlan, ScheduledTestResult } from '@/types'
 
@@ -499,18 +504,24 @@ const probeVerdictClass: Record<StateProbeVerdict, string> = {
   degraded: 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400',
   inconclusive: 'bg-gray-100 text-gray-600 dark:bg-dark-600 dark:text-gray-300'
 }
+const resultBudgetDeferral = (result: ScheduledTestResult) => result.budget_deferral ?? result.quality_judgment?.budget_deferral
 const statusClass = (result: ScheduledTestResult) => {
-  if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION && result.pelican_config.tool_call_result?.status !== 'pass' && result.pelican_config.tool_call_result?.status !== 'fail') return probeVerdictClass.inconclusive
+  if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) {
+    const verdict = toolCallVerdict(result.pelican_config.tool_call_result)
+    return probeVerdictClass[verdict === 'pass' ? 'healthy' : verdict === 'fail' ? 'degraded' : 'inconclusive']
+  }
   const verdict = stateProbeVerdict(result)
   if (verdict) return probeVerdictClass[verdict]
+  if (resultBudgetDeferral(result)) return probeVerdictClass.inconclusive
   if (result.status === 'success') return 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400'
   if (result.status === 'running') return 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-400'
   return 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400'
 }
 const statusLabel = (result: ScheduledTestResult) => {
-  if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) return t(`admin.accounts.pelicanTest.tool.${result.pelican_config.tool_call_result?.status || 'inconclusive'}`)
+  if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) return t(`admin.accounts.pelicanTest.tool.${toolCallVerdict(result.pelican_config.tool_call_result)}`)
   const verdict = stateProbeVerdict(result)
   if (verdict) return t(`admin.accounts.pelicanTest.probe.${probeVerdictLabel[verdict]}`)
+  if (resultBudgetDeferral(result)) return t('admin.scheduledTests.deferred')
   if (result.status === 'success') return t('admin.scheduledTests.success')
   if (result.status === 'running') return t('admin.scheduledTests.running')
   return t('admin.scheduledTests.failed')
@@ -576,7 +587,8 @@ const newPlan = reactive({
 })
 
 function pelicanAvailabilityValid(config: PelicanTestConfig) {
-  if (config.question_kind === TOOL_CALL_QUESTION) return !config.availability && !config.quality && config.parallel_count === 1 && Number.isInteger(config.tool_call_token_budget ?? 1024) && (config.tool_call_token_budget ?? 1024) >= 1 && (config.tool_call_token_budget ?? 1024) <= 1000000
+  if (config.question_kind === TOOL_CALL_QUESTION) return !config.availability && !config.quality && config.parallel_count === 1 && Number.isInteger(config.tool_call_token_budget ?? 1024) && (config.tool_call_token_budget ?? 1024) >= 1 && (config.tool_call_token_budget ?? 1024) <= 1000000 && ((config.tool_call_evidence_valid_for_seconds ?? 0) === 0 || validToolCallEvidenceLifetime(config.tool_call_evidence_valid_for_seconds))
+  if ((config.tool_call_evidence_valid_for_seconds ?? 0) !== 0) return false
   return validAvailability(config.availability, config.question_kind !== STATE_PROBE_QUESTION && config.test_channel !== 'bps')
 }
 watch(() => !!newPelican.value.availability, enabled => { if (enabled) newPlan.auto_recover = false }, { flush: 'sync' })

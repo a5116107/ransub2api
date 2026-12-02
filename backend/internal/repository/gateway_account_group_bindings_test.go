@@ -27,7 +27,7 @@ func TestGatewayManagementRepositoryBindingGuard(t *testing.T) {
 				rows.AddRow(2, service.PlatformGateway, false)
 			}
 			mock.ExpectQuery(`SELECT id,platform,require_oauth_only FROM groups`).WithArgs("[1,2]").WillReturnRows(rows)
-			ids, err := lockOAuthDegradationGroupBindings(context.Background(), db, 959, []int64{1, 2})
+			ids, err := lockAndValidateAccountGroupBindings(context.Background(), db, 959, []int64{1, 2})
 			if policy == "explicit-mixed" {
 				require.NoError(t, err)
 				require.Equal(t, []int64{1, 2}, ids)

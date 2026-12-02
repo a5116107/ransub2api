@@ -32,6 +32,62 @@ func (f *fakeCNQuotaProber) QueryUsage(ctx context.Context, accountID int64) (*C
 type fakeCNCheckRepo struct {
 	AccountRepository
 	byPlatform map[string][]Account
+	turnMu     sync.Mutex
+	turnSeq    int64
+	turns      map[int64]CNMonitoringTurn
+}
+
+func (r *fakeCNCheckRepo) SyncCNMonitoringTurns(_ context.Context, targets []CNMonitoringTurn, complete bool) (*CNMonitoringQueue, error) {
+	r.turnMu.Lock()
+	defer r.turnMu.Unlock()
+	if r.turns == nil {
+		r.turns = make(map[int64]CNMonitoringTurn)
+	}
+	r.turnSeq++
+	present := make(map[int64]bool, len(targets))
+	for _, target := range targets {
+		present[target.AccountID] = true
+		if previous, exists := r.turns[target.AccountID]; !exists || previous.IdentityHash != target.IdentityHash {
+			target.Served = r.turnSeq
+			r.turns[target.AccountID] = target
+		}
+	}
+	if complete {
+		for id := range r.turns {
+			if !present[id] {
+				delete(r.turns, id)
+			}
+		}
+	}
+	r.turnSeq++
+	result := &CNMonitoringQueue{Round: r.turnSeq, Turns: make(map[int64]CNMonitoringTurn)}
+	for id := range present {
+		result.Turns[id] = r.turns[id]
+	}
+	return result, nil
+}
+
+func (r *fakeCNCheckRepo) ClaimCNMonitoringTurn(_ context.Context, expected CNMonitoringTurn) (CNMonitoringTurn, bool, error) {
+	r.turnMu.Lock()
+	defer r.turnMu.Unlock()
+	if r.turns[expected.AccountID] != expected {
+		return expected, false, nil
+	}
+	r.turnSeq++
+	expected.Tried = r.turnSeq
+	r.turns[expected.AccountID] = expected
+	return expected, true, nil
+}
+
+func (r *fakeCNCheckRepo) FinishCNMonitoringTurn(_ context.Context, expected CNMonitoringTurn, round int64) (bool, error) {
+	r.turnMu.Lock()
+	defer r.turnMu.Unlock()
+	if r.turns[expected.AccountID] != expected {
+		return false, nil
+	}
+	expected.Served = round
+	r.turns[expected.AccountID] = expected
+	return true, nil
 }
 
 func (r *fakeCNCheckRepo) ListByPlatform(ctx context.Context, platform string) ([]Account, error) {
@@ -64,7 +120,7 @@ func TestCNProviderBalanceCheckRunOnceProbesCodingPlanQuota(t *testing.T) {
 		cfg:          &config.Config{},
 	}
 
-	svc.runOnce()
+	svc.runOnce(t.Context())
 
 	require.ElementsMatch(t, []int64{1, 2, 4, 5}, prober.probed)
 }
@@ -76,7 +132,7 @@ func TestCNProviderBalanceCheckRunOnceWithoutQuotaService(t *testing.T) {
 			Credentials: map[string]any{"account_mode": "coding"}}},
 	}}
 	svc := &CNProviderBalanceCheckService{accountRepo: repo, cfg: &config.Config{}}
-	require.NotPanics(t, func() { svc.runOnce() })
+	require.NotPanics(t, func() { svc.runOnce(t.Context()) })
 }
 
 // recordingCNBalanceLoadRepo 记录余额探测服务的 GetByID 调用：payg 账号进入
@@ -119,7 +175,7 @@ func TestCNProviderBalanceCheckRunOnceSkipsOllamaCloudUsageAccounts(t *testing.T
 		cfg:            &config.Config{},
 	}
 
-	svc.runOnce()
+	svc.runOnce(t.Context())
 
 	require.Equal(t, []int64{1}, prober.probed)
 	require.Empty(t, loadRepo.getByIDIDs, "ollama 账号不得进入 payg 检查队列")

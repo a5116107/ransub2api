@@ -77,7 +77,9 @@ export async function listResults(planId: number, limit?: number, includeContent
 }
 
 export async function getResult(planId: number, resultId: number): Promise<ScheduledTestResult> {
+  const started = performance.now()
   const { data } = await apiClient.get<ScheduledTestResult>(`/admin/scheduled-test-plans/${planId}/results/${resultId}`)
+  if (data.tool_call_validity) data.tool_call_validity = { ...data.tool_call_validity, readStarted: started }
   return data
 }
 

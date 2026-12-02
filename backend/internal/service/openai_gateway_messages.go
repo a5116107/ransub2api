@@ -796,13 +796,9 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
 	}
-	// Grok /v1/messages uses Responses upstream; count native search for surcharge.
-	if account != nil && account.IsGrok() && finalResponse != nil {
-		if body, err := json.Marshal(finalResponse); err == nil {
-			if n := countGrokNativeSearchCallsFromJSONBytes(body); n > 0 {
-				result.SearchCount = n
-			}
-		}
+	// Count before typed compatibility conversion can discard execution/status.
+	if account != nil && account.IsGrok() {
+		result.SearchCount = prior.searchCalls
 	}
 	return result, nil
 }
@@ -892,6 +888,8 @@ func openAICompatBufferedPriorModel(event *apicompat.ResponsesStreamEvent) (stri
 type openAICompatPriorModelAudit struct {
 	enabled  bool
 	observer upstreamResponseModelObserver
+	// Only the count leaves the raw reader; tool fields and IDs stay local.
+	searchCalls int
 }
 
 func newOpenAICompatPriorModelAudit(account *Account) openAICompatPriorModelAudit {
@@ -940,8 +938,13 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	recordPrior := func(event *apicompat.ResponsesStreamEvent) {
+	var searchCalls grokNativeSearchCounter
+	recordPrior := func(event *apicompat.ResponsesStreamEvent, payload []byte) {
 		prior.record(event)
+		if prior.enabled {
+			prior.searchCalls += searchCalls.add(payload)
+			prior.searchCalls = grokSearchCountWithTerminalUsage(prior.searchCalls, payload)
+		}
 	}
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
@@ -1020,7 +1023,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 					if err := json.Unmarshal([]byte(payload), &event); err == nil {
 						s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 						acc.ProcessEvent(&event)
-						recordPrior(&event)
+						recordPrior(&event, []byte(payload))
 						if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
 							if event.Usage != nil {
 								usage = copyOpenAIUsageFromResponsesUsage(event.Usage, usage)
@@ -1073,7 +1076,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 
 			acc.ProcessEvent(&event)
-			recordPrior(&event)
+			recordPrior(&event, []byte(payload))
 
 			if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
 				if event.Usage != nil {
@@ -1131,7 +1134,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	var streamNonFailoverErr error
 	terminalEventType := ""
 	searchCount := 0
-	streamSearchSeen := make(map[string]struct{})
+	var streamSearchCalls grokNativeSearchCounter
 	countSearch := account != nil && account.IsGrok()
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
@@ -1215,7 +1218,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			firstTokenMs = &ms
 		}
 		if countSearch {
-			searchCount += countGrokNativeSearchCallsInSSEDataDedup([]byte(payload), streamSearchSeen)
+			searchCount += streamSearchCalls.add([]byte(payload))
 			searchCount = grokSearchCountWithTerminalUsage(searchCount, []byte(payload))
 		}
 

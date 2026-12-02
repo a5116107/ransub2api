@@ -198,7 +198,8 @@ func TestOpenAIWSTurnPricingFreezesAfterBlockedKeyGrant(t *testing.T) {
 		resultCh <- pricingAdmissionResult{userRelease: userRelease, accountRelease: accountRelease, err: err}
 	}()
 	requireQueueWaiting(t, queueCache, 77, 1)
-	require.True(t, pricing.currentOr(time.Time{}).IsZero(), "pricing must not be frozen while the key wait is pending")
+	pendingAt, _ := pricing.forTurn(2, time.Time{})
+	require.True(t, pendingAt.IsZero(), "pricing must not be frozen while the key wait is pending")
 
 	grantAt := time.Now()
 	holder.Release()
@@ -212,7 +213,7 @@ func TestOpenAIWSTurnPricingFreezesAfterBlockedKeyGrant(t *testing.T) {
 	require.NotNil(t, got.userRelease)
 	require.NotNil(t, got.accountRelease)
 
-	frozen := pricing.currentOr(time.Time{})
+	frozen, _ := pricing.forTurn(2, time.Time{})
 	require.False(t, frozen.IsZero(), "granted admission must freeze the turn pricing")
 	require.False(t, frozen.Before(grantAt), "pricing must be frozen no earlier than the key grant")
 	got.userRelease()

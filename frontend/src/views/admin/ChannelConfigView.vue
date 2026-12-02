@@ -21,7 +21,7 @@
             <div v-if="directoryOpen" class="mt-4 space-y-4">
               <p class="text-sm text-gray-500">{{ t('channelConfig.identityHelp') }}</p>
               <UpstreamChannelManager expanded @changed="changed" @selected="selectChannel($event.id)" />
-              <RouterLink class="btn btn-secondary inline-block" to="/admin/channels/pricing">{{ t('channelOps.pricing') }}</RouterLink>
+              <RouterLink class="btn btn-secondary inline-block" to="/admin/channels/pricing">{{ t('admin.channels.columns.pricing') }}</RouterLink>
             </div>
           </details>
           <details class="rounded-lg border p-4 dark:border-dark-700" @toggle="walletOpen = ($event.target as HTMLDetailsElement).open">

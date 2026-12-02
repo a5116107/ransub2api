@@ -131,6 +131,8 @@ func newOpenAIResponsesFailoverTestHandlerWithConcurrency(t *testing.T, upstream
 	ownOpenAIGatewayFixture(t, gatewayService)
 	billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingService.Stop)
+	t.Cleanup(gatewayService.StopOpenAICodexTicketHarvester)
+	t.Cleanup(gatewayService.CloseOpenAIWSPool)
 	concurrencyService := concurrency
 	if concurrencyService == nil {
 		concurrencyService = service.NewConcurrencyService(nil)

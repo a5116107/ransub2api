@@ -29,7 +29,19 @@ func AvailabilityModelForAccount(account *Account, requested string) string {
 }
 
 func (s *OpenAIGatewayService) admitAvailabilityRequest(ctx context.Context, request *http.Request, account *Account) error {
-	return admitAvailabilityRequest(ctx, request, account, s.availabilityReader, s.schedulerSnapshot)
+	err := admitAvailabilityRequest(ctx, request, account, s.availabilityReader, s.schedulerSnapshot)
+	var denied *OpenAITurnAdmissionError
+	if !errors.As(err, &denied) || account == nil || account.Platform != PlatformOpenAI {
+		return err
+	}
+	switch denied.Reason {
+	case "availability_not_confirmed", "availability_rule_paused", "availability_model_unobserved":
+		// A current account-local rejection may leave another qualified route.
+		// An unreadable authority or an unconfirmed wire scope stays terminal.
+	default:
+		return err
+	}
+	return markOpenAIInitialAdmissionError(ctx, err)
 }
 
 // Native gateways share the same authoritative reader and regional override as
@@ -98,34 +110,16 @@ func admitAvailabilityScope(ctx context.Context, account *Account, reader Accoun
 	if scope == nil {
 		return denyOpenAITurn("availability_scope_unconfirmed")
 	}
-	matched := false
+	at := time.Time{}
 	for _, report := range reports {
-		if !report.Configured {
-			continue
-		}
-		if report.EvaluatedAt.IsZero() || len(report.Models) == 0 {
-			return denyOpenAITurn("availability_not_confirmed")
-		}
-		for _, state := range report.Models {
-			if AvailabilityModelForAccount(account, state.ModelID) != scope.Model {
-				continue
-			}
-			matched = true
-			if !report.Enabled {
-				return denyOpenAITurn("availability_rule_paused")
-			}
-			// Charge the read and payload parsing time against the database
-			// clock, so latency and local clock skew cannot extend a pass.
-			if state.Status != "pass" || state.StatusAt(report.EvaluatedAt.Add(time.Since(started))) != "pass" {
-				return denyOpenAITurn("availability_not_confirmed")
-			}
-			if state.Decision == nil || state.Decision.Scope == nil || *state.Decision.Scope != *scope {
-				return denyOpenAITurn("availability_scope_unconfirmed")
-			}
+		if report.EvaluatedAt.After(at) {
+			at = report.EvaluatedAt
 		}
 	}
-	if !matched {
-		return denyOpenAITurn("availability_model_unobserved")
+	// Charge both authoritative reads and lazy wire parsing to its clock.
+	evidence := AssessAvailabilityScopeEvidence(account, scope, reports, at.Add(time.Since(started)))
+	if evidence.Status != "pass" {
+		return denyOpenAITurn(evidence.Reason)
 	}
 	return nil
 }

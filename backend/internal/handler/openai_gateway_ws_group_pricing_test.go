@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -122,25 +123,93 @@ func TestOpenAIResponsesWebSocket_GroupRateChangeAppliesToNextTurn(t *testing.T)
 }
 
 func TestOpenAIResponsesWebSocket_GroupRateChangeReachesProfitGateOnNextTurn(t *testing.T) {
-	repo := newWSGroupPricingAPIKeyRepoStub(3.0)
-	repo.group.ProfitControlEnabled = true
-	repo.group.ProfitMinMargin = 0.1
-	apiKeyService := newWSGroupPricingAPIKeyService(repo)
-	accountRate := 1.0
-	runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
-		firstPayload:          wsGroupPricingFirst,
-		secondPayload:         wsGroupPricingSecond,
-		apiKeyService:         apiKeyService,
-		apiKeyCredential:      wsGroupPricingKey,
-		accountRateMultiplier: &accountRate,
-		// 3.0 → 0.3：账号倍率 1.0 在新售价下已越线，第二个 turn 必须在转发上游前被拒。
-		afterFirstUpstreamRequest: func(*service.ChannelService) error {
-			return repo.adminUpdate(apiKeyService, func(_ *service.APIKey, group *service.Group) { group.RateMultiplier = 0.3 })
-		},
-		secondTurnCloseExpected: true,
-		closeStatus:             coderws.StatusTryAgainLater,
-		closeReason:             "no longer eligible for this connection",
-	})
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newWSGroupPricingAPIKeyRepoStub(3.0)
+			repo.group.ProfitControlEnabled = true
+			repo.group.ProfitMinMargin = 0.1
+			apiKeyService := newWSGroupPricingAPIKeyService(repo)
+			accountRate := 1.0
+			runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				ingressMode:           mode,
+				firstPayload:          wsGroupPricingFirst,
+				secondPayload:         wsGroupPricingSecond,
+				apiKeyService:         apiKeyService,
+				apiKeyCredential:      wsGroupPricingKey,
+				accountRateMultiplier: &accountRate,
+				// 3.0 → 0.3：账号倍率 1.0 在新售价下已越线，第二个 turn 必须在转发上游前被拒。
+				afterFirstUpstreamRequest: func(*service.ChannelService) error {
+					return repo.adminUpdate(apiKeyService, func(_ *service.APIKey, group *service.Group) { group.RateMultiplier = 0.3 })
+				},
+				secondTurnCloseExpected: true,
+				closeStatus:             coderws.StatusTryAgainLater,
+				closeReason:             "no longer eligible for this connection",
+			})
+		})
+	}
+}
+
+func TestOpenAIResponsesWebSocket_HigherTurnPriceAndDisableReachSendAndUsage(t *testing.T) {
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
+		for _, enabled := range []bool{true, false} {
+			t.Run(mode+"/enabled="+strconv.FormatBool(enabled), func(t *testing.T) {
+				repo := newWSGroupPricingAPIKeyRepoStub(.3)
+				repo.group.ProfitControlEnabled = true
+				apiKeyService := newWSGroupPricingAPIKeyService(repo)
+				accountRate := .2
+				got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+					firstPayload: wsGroupPricingFirst, secondPayload: wsGroupPricingSecond,
+					ingressMode: mode, apiKeyService: apiKeyService, apiKeyCredential: wsGroupPricingKey,
+					accountRateMultiplier: &accountRate,
+					afterFirstUpstreamRequest: func(*service.ChannelService) error {
+						return repo.adminUpdate(apiKeyService, func(_ *service.APIKey, group *service.Group) {
+							group.RateMultiplier, group.ProfitControlEnabled = .9, enabled
+						})
+					},
+				})
+				require.Len(t, got.upstreamPayloads, 2)
+				require.Len(t, got.logs, 2)
+				require.InDelta(t, .3, got.logs[0].RateMultiplier, 1e-12)
+				require.InDelta(t, .9, got.logs[1].RateMultiplier, 1e-12)
+				require.Greater(t, got.logs[0].ActualCost, 0.0)
+				require.InDelta(t, got.logs[0].ActualCost*3, got.logs[1].ActualCost, 1e-15)
+				require.NotEqual(t, got.logs[0].RequestID, got.logs[1].RequestID, "each admitted turn settles independently")
+			})
+		}
+	}
+}
+
+func TestOpenAIResponsesWebSocket_AdmissionAndUsageKeepCurrentModel(t *testing.T) {
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
+		t.Run(mode, func(t *testing.T) {
+			repo := newWSGroupPricingAPIKeyRepoStub(.5)
+			repo.apiKey.ModelMapping = map[string]string{"public-first": "gpt-5.6-sol", "public-next": "gpt-5.6-terra"}
+			var mu sync.Mutex
+			var models [][2]string
+			got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				firstPayload:  `{"type":"response.create","model":"public-first","stream":false}`,
+				secondPayload: `{"type":"response.create","model":"public-next","stream":false}`,
+				ingressMode:   mode, apiKeyService: newWSGroupPricingAPIKeyService(repo), apiKeyCredential: wsGroupPricingKey,
+				accountModelMapping: map[string]any{"gpt-5.6-sol": "gpt-5.6-sol", "gpt-5.6-terra": "gpt-5.6-terra"},
+				afterAccountSlot: func(ctx context.Context) {
+					public, _ := service.RequestedPublicModelFromContext(ctx)
+					mu.Lock()
+					models = append(models, [2]string{public, service.APIKeyMappedModelFromContext(ctx)})
+					mu.Unlock()
+				},
+			})
+			mu.Lock()
+			observed := append([][2]string(nil), models...)
+			mu.Unlock()
+			// The scheduler acquires the first account slot itself; this cache
+			// callback observes the subsequent turn's handler-owned acquisition.
+			require.Equal(t, [][2]string{{"public-next", "gpt-5.6-terra"}}, observed)
+			require.Len(t, got.logs, 2)
+			require.Equal(t, "public-first", got.logs[0].RequestedModel)
+			require.Equal(t, "public-next", got.logs[1].RequestedModel)
+			require.NotEqual(t, got.logs[0].RequestID, got.logs[1].RequestID)
+		})
+	}
 }
 
 func TestOpenAIResponsesWebSocket_KeyMovedToAnotherGroupKeepsConnectionGroup(t *testing.T) {

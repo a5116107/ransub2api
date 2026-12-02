@@ -1,4 +1,5 @@
 import type { AccountPerformance, PerformanceConfig, PerformanceEvent } from '@/types/accountPerformance'
+import type { MonitoringProbeBudgetDeferral, MonitoringProbeBudgetSettings, MonitoringProbeBudgetSummary, MonitoringProbeCoverage, MonitoringProbePlanDraft } from '@/types/monitoringProbeBudget'
 /**
  * Admin Accounts API endpoints
  * Handles AI platform account management for administrators
@@ -1094,6 +1095,21 @@ export async function deleteNewAPIUpstreamConfig(id: number): Promise<{ account_
   return data
 }
 
+export async function getMonitoringProbeBudget(options?: { signal?: AbortSignal }): Promise<MonitoringProbeBudgetSummary> {
+  const { data } = await apiClient.get<MonitoringProbeBudgetSummary>('/admin/accounts/upstream-billing-probe/budget', options)
+  return data
+}
+
+export async function updateMonitoringProbeBudget(settings: MonitoringProbeBudgetSettings): Promise<MonitoringProbeBudgetSettings> {
+  const { data } = await apiClient.put<MonitoringProbeBudgetSettings>('/admin/accounts/upstream-billing-probe/budget', settings)
+  return data
+}
+
+export async function previewMonitoringProbeCoverage(settings: MonitoringProbeBudgetSettings & { plan_draft?: MonitoringProbePlanDraft }, options?: { signal?: AbortSignal }): Promise<MonitoringProbeCoverage> {
+  const { data } = await apiClient.post<MonitoringProbeCoverage>('/admin/accounts/upstream-billing-probe/budget/preview', settings, options)
+  return data
+}
+
 export async function getUpstreamBillingProbeSettings(): Promise<UpstreamBillingProbeSettings> {
   const { data } = await apiClient.get<UpstreamBillingProbeSettings>('/admin/accounts/upstream-billing-probe/settings')
   return data
@@ -1151,6 +1167,7 @@ export async function probeUpstreamBillingBatch(accountIds: number[]): Promise<U
 export type OpenAICodexStateVerdict = 'healthy' | 'degraded' | 'inconclusive'
 
 export interface OpenAICodexStateProbeResult {
+  budget_deferral?: MonitoringProbeBudgetDeferral
   account_id: number
   model: string
   verdict: OpenAICodexStateVerdict
@@ -1290,6 +1307,7 @@ export interface CodexHarvestFlowStage {
 }
 
 export interface CodexHarvestFlowEvent {
+  budget_deferral?: MonitoringProbeBudgetDeferral
   id: string
   at: string
   stage: string
@@ -1568,6 +1586,9 @@ export const accountsAPI = {
   saveNewAPIUpstreamConfig,
   deleteNewAPIUpstreamConfig,
   getUpstreamBillingProbeSettings,
+  getMonitoringProbeBudget,
+  updateMonitoringProbeBudget,
+  previewMonitoringProbeCoverage,
   updateUpstreamBillingProbeSettings,
   setUpstreamBillingProbeEnabled,
   probeUpstreamBilling,

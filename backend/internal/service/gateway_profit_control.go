@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -49,20 +50,32 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 	}
 
 	downstream := billingGroup.RateMultiplier
-	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
+	userID, _ := ctx.Value(ctxkey.UserID).(int64)
+	if userID > 0 {
 		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
 	}
+	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: downstream}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 	threshold := clampProfitControlThreshold(downstream * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer))
 
 	gate := &openAIProfitControlGate{
-		groupID:   group.ID,
-		platform:  group.Platform,
-		threshold: threshold,
-		pricingAt: pricingAt,
+		groupID:            group.ID,
+		platform:           group.Platform,
+		threshold:          threshold,
+		pricingAt:          pricingAt,
+		userGroupRate:      userRate,
+		procurementPolicy:  group.ProcurementPolicy.Clone(),
+		procurementCatalog: group.ProcurementCatalog.Clone(),
+		procurementSources: group.ProcurementSources.Clone(),
+		procurementGroup:   procurementPolicyGroupReader(s.schedulerSnapshot, s.groupRepo, group.ID),
+		qualityReader:      procurementQualityReader(s.schedulerSnapshot, s.groupRepo),
+		qualityCache:       &sync.Map{},
+		availabilityReader: procurementAvailabilityReader(s.schedulerSnapshot, s.groupRepo),
+		availabilityCache:  &sync.Map{},
+		textCost:           procurementTextCostEvaluator(s.channelService, billingGroup, downstream, pricingAt, group.ProfitMinMargin, group.ProfitSafetyBuffer),
 	}
 	openAIProfitControlObserverInstance.recordInstall(gate.groupID, gate.platform, gate.threshold)
-	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+	return withProfitControlSaleGate(ctx, gate)
 }
 
 func (s *GatewayService) resolveProfitControlGroup(ctx context.Context, groupID int64) (*Group, error) {
@@ -108,7 +121,7 @@ func profitControlVetoLatest(ctx context.Context, selected *Account, snapshot *S
 			latest = refreshed
 		}
 	}
-	vetoed, reason := openAIProfitControlVetoReason(ctx, latest)
+	vetoed, reason := openAIProfitControlLatestPolicyVetoReason(ctx, latest)
 	return latest, vetoed, reason
 }
 
@@ -148,6 +161,7 @@ func (s *GatewayService) doGatewayUpstream(request *http.Request, proxyURL strin
 // guardGatewayUpstreamRequest is shared by native gateway implementations so
 // every protocol consumes the same final account and billing evidence.
 func guardGatewayUpstreamRequest(request *http.Request, selected *Account, repo AccountRepository, cfg *config.Config) (*http.Request, error) {
+	request = withProcurementHTTPRequest(request, selected)
 	ctx := request.Context()
 	if gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); gate != nil {
 		if gate.configUnavailable {
@@ -171,7 +185,7 @@ func guardGatewayUpstreamRequest(request *http.Request, selected *Account, repo 
 		if (cfg == nil || cfg.RunMode != config.RunModeSimple) && !slices.Contains(latest.GroupIDs, gate.groupID) {
 			return nil, denyOpenAITurn("group_membership_changed")
 		}
-		if vetoed, reason := openAIProfitControlVetoReason(ctx, latest); vetoed {
+		if vetoed, reason := openAIProfitControlLatestPolicyVetoReason(ctx, latest); vetoed {
 			return nil, denyOpenAITurn(reason)
 		}
 		guardedCtx, err := guardUpstreamBillingRequest(ctx, latest, request)

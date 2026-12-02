@@ -10,15 +10,16 @@ import (
 )
 
 func TestWithoutOpenAIRemoteCompactionV2FeatureKeepsOtherWireIdentity(t *testing.T) {
-	header := http.Header{}
+	// Construct raw non-canonical input; Header.Set would erase this boundary.
+	raw := map[string][]string{"x-codex-beta-features": {"alpha, remote_compaction_v2 ,beta", "remote_compaction_v2"}}
+	header := http.Header(raw)
 	header.Set("Authorization", "Bearer fixture")
-	header["x-codex-beta-features"] = []string{"alpha, remote_compaction_v2 ,beta", "remote_compaction_v2"}
 
 	stripped := withoutOpenAIRemoteCompactionV2Feature(header)
 
-	require.Equal(t, []string{"alpha,beta"}, stripped["x-codex-beta-features"])
+	require.Equal(t, []string{"alpha,beta"}, map[string][]string(stripped)["x-codex-beta-features"])
 	require.Equal(t, "Bearer fixture", stripped.Get("Authorization"))
-	require.Equal(t, []string{"alpha, remote_compaction_v2 ,beta", "remote_compaction_v2"}, header["x-codex-beta-features"], "the outbound request header must not be modified")
+	require.Equal(t, []string{"alpha, remote_compaction_v2 ,beta", "remote_compaction_v2"}, raw["x-codex-beta-features"], "the outbound request header must not be modified")
 
 	onlyV2 := http.Header{}
 	ensureOpenAIRemoteCompactionV2BetaFeature(onlyV2)

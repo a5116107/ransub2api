@@ -64,7 +64,13 @@ type ChannelMonitor struct {
 	// already committed duplicate after an ambiguous idempotency-store failure.
 	// Repository implementations must keep it out of ExtraHeaders so it can
 	// never be serialized to clients or forwarded to an upstream provider.
-	DuplicateOperationID string
+	DuplicateOperationID  string
+	BudgetCredentialScope *ChannelMonitorBudgetCredentialScope `json:"-"`
+
+	// ScheduledConfigurationKey is captured with the stored row by GetByID.
+	// Automatic claims compare this opaque key before using that exact snapshot;
+	// never derive it from a caller's decrypted/normalized configuration.
+	ScheduledConfigurationKey string `json:"-"`
 
 	// APIKeyDecryptFailed 表示 APIKey 字段无法解密（密钥不一致或损坏）。
 	// 此时 APIKey 为空字符串，runner / RunCheck 必须跳过该监控并提示重填。
@@ -134,13 +140,16 @@ type ChannelMonitorUpdateParams struct {
 
 // CheckResult 单个模型一次检测的结果。
 type CheckResult struct {
-	Model         string
-	Status        string // operational / degraded / failed / error
-	Skipped       bool
-	LatencyMs     *int
-	PingLatencyMs *int
-	Message       string
-	CheckedAt     time.Time
+	BudgetDeferral *MonitoringProbeBudgetDenial
+	// A quota-only deferral does not invalidate an independently observed model.
+	QuotaBudgetDeferral *MonitoringProbeBudgetDenial
+	Model               string
+	Status              string // operational / degraded / failed / error
+	Skipped             bool
+	LatencyMs           *int
+	PingLatencyMs       *int
+	Message             string
+	CheckedAt           time.Time
 	// Quota 配额模式附带快照（quota 模式唯一数据；quota_probe 挂在主模型行）。
 	Quota *domain.MonitorQuotaSnapshot
 }

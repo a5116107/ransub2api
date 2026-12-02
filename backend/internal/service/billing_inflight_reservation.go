@@ -389,11 +389,12 @@ type InflightEstimateRequest struct {
 
 // inflightEstimateDeps 两种网关 service 共用的估算依赖。
 type inflightEstimateDeps struct {
-	cfg            *config.Config
-	billing        *BillingService
-	resolver       *ModelPricingResolver
-	resolveMapping func(ctx context.Context, groupID int64, model string) ChannelMappingResult
-	userGroupRate  func(ctx context.Context, userID, groupID int64, groupDefault float64) float64
+	cfg             *config.Config
+	billing         *BillingService
+	resolver        *ModelPricingResolver
+	resolveMapping  func(ctx context.Context, groupID int64, model string) ChannelMappingResult
+	userGroupRate   func(ctx context.Context, userID, groupID int64, groupDefault float64) float64
+	resolvePlatform func(ctx context.Context, apiKey *APIKey, model string) (string, bool, bool)
 	// accountMappedModels 返回调度器可选账号对 model 的账号级映射结果（去重，不含 model 本身）。
 	// 准入时账号尚未选定，计费侧 billableModelWithFallback 会回退到实际转发模型（UpstreamModel，
 	// 即账号映射后的模型），因此这里取所有候选映射模型的最高估算。
@@ -662,6 +663,19 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		// 免费分组：不计费，也无需预留。
 		return 0, true
 	}
+	if apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite && !isConcreteRequestPlatform(channelLookupPlatform(ctx, PlatformComposite)) {
+		if d.resolvePlatform == nil {
+			return 0, false
+		}
+		platform, _, known := d.resolvePlatform(ctx, apiKey, req.Model)
+		if !known || !isConcreteRequestPlatform(platform) {
+			return 0, false
+		}
+		ctx = WithResolvedTargetPlatform(ctx, platform)
+		if channelLookupPlatform(ctx, PlatformComposite) != platform {
+			return 0, false
+		}
+	}
 	primary, fallbacks, upstreamInput := inflightBillingModelCandidates(ctx, d, apiKey, req.Model)
 	bestOf := func(models []string) float64 {
 		best := 0.0
@@ -731,6 +745,10 @@ func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
 		d.resolveMapping = s.channelService.ResolveChannelMapping
 	}
 	d.userGroupRate = s.getUserGroupRateMultiplier
+	d.resolvePlatform = func(ctx context.Context, apiKey *APIKey, model string) (string, bool, bool) {
+		platform, forced, err := s.resolvePlatform(ctx, apiKey.GroupID, apiKey.Group, model)
+		return platform, forced, err == nil
+	}
 	if s.schedulerSnapshot != nil {
 		snap := s.schedulerSnapshot
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(
@@ -738,10 +756,7 @@ func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
 				accounts, _, err := snap.ListSchedulableAccounts(ctx, groupID, platform, forced)
 				return accounts, err
 			},
-			func(ctx context.Context, apiKey *APIKey, model string) (string, bool, bool) {
-				platform, forced, err := s.resolvePlatform(ctx, apiKey.GroupID, apiKey.Group, model)
-				return platform, forced, err == nil
-			},
+			d.resolvePlatform,
 		)
 	}
 	return d
@@ -762,6 +777,13 @@ func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
 		d.resolveMapping = s.channelService.ResolveChannelMapping
 	}
 	d.userGroupRate = s.ResolveUserGroupRateMultiplier
+	d.resolvePlatform = func(_ context.Context, apiKey *APIKey, _ string) (string, bool, bool) {
+		platform := PlatformOpenAI
+		if apiKey.Group != nil && apiKey.Group.Platform != "" && apiKey.Group.Platform != PlatformComposite {
+			platform = apiKey.Group.Platform
+		}
+		return NormalizeOpenAICompatiblePlatform(platform), false, true
+	}
 	if s.schedulerSnapshot != nil {
 		snap := s.schedulerSnapshot
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(
@@ -769,13 +791,7 @@ func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
 				accounts, _, err := snap.ListSchedulableAccounts(ctx, groupID, platform, forced)
 				return accounts, err
 			},
-			func(ctx context.Context, apiKey *APIKey, model string) (string, bool, bool) {
-				platform := PlatformOpenAI
-				if apiKey.Group != nil && apiKey.Group.Platform != "" && apiKey.Group.Platform != PlatformComposite {
-					platform = apiKey.Group.Platform
-				}
-				return NormalizeOpenAICompatiblePlatform(platform), false, true
-			},
+			d.resolvePlatform,
 		)
 	}
 	return d

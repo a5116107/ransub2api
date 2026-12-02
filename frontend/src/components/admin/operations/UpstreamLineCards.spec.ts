@@ -15,7 +15,7 @@ function fixture(): OperationsSnapshot {
  return {
   scope: {}, queried_at: '2026-11-25T10:00:00Z',
   usage: { members: [{ id: 9, name: 'Line nine', type: 'apikey', platform: 'openai', key: 'https://line.invalid', schedulable: true, status: 'active', concurrency: 10, rate_multiplier: .2, cost_multiplier: .08, metrics: { requests: 2, p50_ms: 100, p90_ms: 200 } }, { id: 14, name: 'Paused line', schedulable: false, status: 'active' }], summary: {}, rows: [], total: 0, catalog: [] },
-  quality: { status: 'ready', data: { rows: [] } },
+  quality: { status: 'ready', data: { rows: [] } }, raw_cache: { status: 'ready', data: { rows: [{ account_id: 9, public_model: 'tested-model', token_read_rate: 0, service_tier: 'standard', reasoning_effort: 'low' }] } },
   model_tests: { status: 'ready', data: { version: 1, source: 'persisted_pelican_group_test_frozen_model', total: 1, rows: [{ ...artwork, id: 5, plan_id: 3, status: 'failed', has_output: false, finished_at: '2026-11-25T08:01:00Z', attempts: [{ account_id: 14 }], artwork: { ...artwork } }] } }
  } as unknown as OperationsSnapshot
 }
@@ -33,6 +33,8 @@ describe('latest availability on the original line card',()=>{
  it('separates the latest inconclusive observation from an existing current decision and frozen wire scope',()=>{
   const w=render(availabilityFixture())
   expect(w.get('[data-testid="line-availability-state"]').text()).toBe('upstreamOps.lines.availability.pass')
+  expect(w.get('[data-account-id="9"] [data-testid="line-conclusion-badge"]').text()).toBe('upstreamOps.workbench.lineConclusions.ready_observed')
+  expect(w.get('[data-account-id="14"] [data-testid="line-conclusion-badge"]').text()).toBe('upstreamOps.workbench.lineConclusions.off')
   expect(w.get('[data-testid="line-availability-model"]').text()).toContain('wire-model')
   expect(w.get('[data-testid="line-availability-model"]').text()).toContain('responses_http')
   expect(w.get('[data-testid="line-availability-model"]').text()).toContain('upstreamOps.lines.availability.unknown')
@@ -76,14 +78,12 @@ describe('actual upstream line panel', () => {
  it('shows actual tested model, latest failure and historical artwork without equating generation to verification', () => {
   const w = render()
   expect(w.findAll('[data-testid="upstream-line-card"]')).toHaveLength(2)
-  expect(w.get('[data-account-id="9"]').text()).toContain('P50 / P90 \u00b7')
-  expect(w.get('[data-testid="line-pelican-result"]').text()).toContain('low \u00b7 G2 \u00b7 #5')
   expect(w.get('[data-testid="line-test-model"]').text()).toBe('tested-model')
   expect(w.get('[data-testid="line-test-outcome"]').text()).toContain('executionFailed')
   expect(w.get('[data-testid="line-test-attribution"]').text()).toContain('finalAccount 9')
   expect(w.get('[data-testid="line-test-attribution"]').text()).toContain('priorAttempt 14')
   expect(w.get('[data-account-id="14"]').find('[data-testid="line-pelican-result"]').exists()).toBe(false)
-  expect(w.get('[data-testid="line-cache-unknown"]').text()).toContain('noComparable')
+  expect(w.text()).toContain('0.00%')
   expect(w.get('[data-testid="price-read-only"]').text()).toBe('true')
   expect(w.text()).not.toContain('100%')
   w.unmount()
@@ -107,6 +107,32 @@ describe('actual upstream line panel', () => {
   expect(w.find('[data-account-id="9"]').exists()).toBe(false)
   w.unmount()
  })
+ it.each(['http', 'ws_turn', 'future', 'wrong source', 'no samples', 'unknown transport'])('keeps %s first-text timing bound to its observed transport', mode => {
+  const s = fixture()
+  const metric = { mean_ms: 123, samples: mode === 'no samples' ? 0 : 1, unknown_samples: 0, coverage: 1, latest_sample_at: null }
+  Object.assign(s.raw_cache!.data!.rows[0], { transport: mode === 'unknown transport' ? 'legacy' : mode === 'ws_turn' ? 'ws_turn' : 'http', waits: { version: mode === 'future' ? 2 : 1, source: mode === 'wrong source' ? 'legacy_ttft' : mode === 'ws_turn' ? 'canonical_physical_ws_turn_generation_start' : 'canonical_final_physical_http_attempt', first_text: metric } })
+  const w = render(s)
+  expect(w.get('[data-account-id="9"]').text()).toContain(`upstreamOps.lines.firstText ${['http', 'ws_turn'].includes(mode) ? '123' : 'upstreamOps.unknown'} ms`)
+  w.unmount()
+ })
+ it.each(['missing', 'future', 'wrong source', 'bad total'])('keeps %s test data unknown instead of showing historical green evidence', mode => {
+  const s = fixture()
+  if (mode === 'missing') delete s.model_tests
+  else if (mode === 'future') s.model_tests!.data!.version = 9
+  else if (mode === 'wrong source') s.model_tests!.data!.source = 'client_claim'
+  else s.model_tests!.data!.total = 0
+  const w = render(s)
+  expect(w.find('[data-testid="line-pelican-result"]').exists()).toBe(false)
+  expect(w.text()).toContain('testScopeUnknown')
+  w.unmount()
+ })
+ it.each(['model', 'account_id', 'group_id', 'reasoning_effort'])('does not attach an artwork belonging to another %s', key => {
+  const s = fixture()
+  Object.assign(s.model_tests!.data!.rows[0].artwork!, { [key]: key.endsWith('id') ? 999 : 'different' })
+  const w = render(s)
+  expect(w.find('[data-testid="line-historical-artwork"]').exists()).toBe(false)
+  w.unmount()
+ })
  it('lazily reads the original result, extracts HTML and opens its sandbox preview without executing a test', async () => {
   vi.mocked(getResult).mockResolvedValue(detail() as never)
   const w = render()
@@ -128,13 +154,4 @@ describe('actual upstream line panel', () => {
   expect(w.get('[data-testid="art-status"]').text()).toBe('ready')
   w.unmount()
  })
-})
-
-it('shows the accepted HTTP 429 policy reason without rewriting it as an incorrect answer', () => {
- const s = fixture()
- s.quality.data!.rows = [{ account_id: 9, id: 12, plan_id: 3, measured_model: 'tested-model', observed_at: '2026-11-25T09:00:00Z', probes: 1, passed_probes: 0, expected: 1, outcome: 'degraded', round_complete: true, round_probes: 1, round_expected: 1, quality_429_streak: 3 }]
- const w = render(s)
- expect(w.get('[data-testid="quality-rate-limit-policy"]').text()).toContain('qualityOps.rateLimitDegraded')
- expect(w.get('[data-testid="quality-round-identity"]').text()).toContain('channelOps.evidence.identityUnknown')
- w.unmount()
 })

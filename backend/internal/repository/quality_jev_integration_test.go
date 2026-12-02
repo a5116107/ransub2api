@@ -20,12 +20,12 @@ func TestQualityJevPersistenceAndIsolationSafety(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, f.plan.PelicanConfig.Quality.Judge, reloaded.PelicanConfig.Quality.Judge)
 	// Editing the profile invalidates the earlier claimed rule version. Prove
-	// stale evidence cannot isolate, then use the saved version for new evidence.
+	// stale evidence cannot isolate, then claim the saved version for new evidence.
 	require.Equal(t, "stale_run", isolationRound(f, "failed", "failed"))
 	require.Equal(t, 2, f.count(`SELECT count(*) FROM account_groups WHERE account_id=$1`))
 	require.NoError(t, f.plans.FinishPelican(ctx, f.plan.ID, f.until, time.Now()))
-	f.plan = reloaded
 	f.claim()
+	require.NotNil(t, f.plan.QualityAccountFingerprint, "new evidence needs the claim's runtime-only route fence")
 	results := NewScheduledTestResultRepository(integrationDB)
 	result, err := results.Create(ctx, &service.ScheduledTestResult{PlanID: f.plan.ID, Status: "failed", ResponseText: "21", ErrorMessage: "judge_inconclusive", LatencyMs: 12, StartedAt: time.Now(), FinishedAt: time.Now(), PelicanConfig: f.plan.PelicanConfig, QualityRoundID: "jev-synthetic-round", QualityJudgment: &service.QualityJudgment{Kind: "jev", ModelID: "jev-latest", Verdict: "unknown", Reason: "judge_jev_credentials_rejected", RulesVersion: "quality-choice-v1", LatencyMS: 53}})
 	require.NoError(t, err)
@@ -35,6 +35,20 @@ func TestQualityJevPersistenceAndIsolationSafety(t *testing.T) {
 	require.Equal(t, result.QualityJudgment, listed[0].QualityJudgment)
 	require.Equal(t, int64(12), listed[0].LatencyMs)
 	require.Equal(t, "jev", listed[0].PelicanConfig.Quality.Judge.Kind)
+	deferred := *result
+	deferred.ID = 0
+	for _, kind := range []string{"jev", "llm", ""} {
+		deferred.QualityJudgment = &service.QualityJudgment{Kind: kind, Verdict: "unknown", Reason: "judge_budget_deferred",
+			BudgetDeferral: &service.MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "global_day", RetryAt: time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)}}
+		if kind == "" {
+			deferred.QualityJudgment.Reason = "answer_budget_deferred"
+		}
+		saved, err := results.Create(ctx, &deferred)
+		require.NoError(t, err)
+		persisted, err := results.GetResult(ctx, f.plan.ID, saved.ID)
+		require.NoError(t, err)
+		require.Equal(t, deferred.QualityJudgment, persisted.QualityJudgment)
+	}
 	// Inconclusive Jev evidence neither isolates nor restores either model.
 	isolationRound(f, "inconclusive", "inconclusive")
 	require.Equal(t, 2, f.count(`SELECT count(*) FROM account_groups WHERE account_id=$1`))

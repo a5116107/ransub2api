@@ -33,8 +33,10 @@ func TestBEpusdtNativeCreateAllNetworksQueryAndCancel(t *testing.T) {
 			require.Equal(t, "CNY", fields["fiat"])
 			require.Equal(t, "merchant-order", fields["order_id"])
 			require.Equal(t, "https://merchant.example/payment/result?order_id=7", fields["redirect_url"])
-			require.GreaterOrEqual(t, fields["timeout"].(float64), float64(120))
-			require.LessOrEqual(t, fields["timeout"].(float64), float64(600))
+			timeout, ok := fields["timeout"].(float64)
+			require.True(t, ok, "the upstream request timeout must be numeric")
+			require.GreaterOrEqual(t, timeout, float64(120))
+			require.LessOrEqual(t, timeout, float64(600))
 			canonical := fmt.Sprintf("amount=28.88&fiat=CNY&name=Recharge&notify_url=https://merchant.example/api/v1/payment/webhook/bepusdt&order_id=merchant-order&redirect_url=https://merchant.example/payment/result?order_id=7&timeout=%v&trade_type=%vtest-token", fields["timeout"], fields["trade_type"])
 			require.Equal(t, fmt.Sprintf("%x", md5.Sum([]byte(canonical))), fields["signature"])
 			_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 200, "data": map[string]any{

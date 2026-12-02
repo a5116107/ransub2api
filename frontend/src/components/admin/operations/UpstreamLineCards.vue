@@ -8,12 +8,18 @@
     <article v-for="member in members" :key="member.id" class="card min-w-0 overflow-hidden" data-testid="upstream-line-card" :data-account-id="member.id">
       <header class="flex flex-wrap items-start justify-between gap-3 border-b border-gray-100 p-4 dark:border-dark-600">
         <div class="min-w-0"><h3 class="break-words font-semibold">{{ member.name }} <span class="text-xs font-normal text-gray-500">#{{ member.id }}</span></h3><p class="mt-1 break-all text-xs text-gray-500">{{ member.key }}</p></div>
-        <div class="text-xs"><span class="rounded-md bg-gray-100 px-2 py-1 dark:bg-dark-700">{{ t(member.deleted ? 'upstreamOps.lines.deleted' : member.schedulable === true && member.status === 'active' ? 'upstreamOps.lines.on' : member.schedulable === false ? 'upstreamOps.lines.off' : 'upstreamOps.unknown') }}</span><p class="mt-2 text-gray-500">{{ t('upstreamOps.lines.notCertified') }}</p></div>
+        <div class="text-right text-xs">
+          <div class="flex flex-wrap justify-end gap-2">
+            <span class="rounded-md px-2 py-1 font-medium" :class="lineConclusionClass(lineConclusion(member))" data-testid="line-conclusion-badge">{{ t(`upstreamOps.workbench.lineConclusions.${lineConclusion(member)}`) }}</span>
+            <span class="rounded-md bg-gray-100 px-2 py-1 dark:bg-dark-700">{{ t(member.deleted ? 'upstreamOps.lines.deleted' : member.schedulable === true && member.status === 'active' ? 'upstreamOps.lines.on' : member.schedulable === false ? 'upstreamOps.lines.off' : 'upstreamOps.unknown') }}</span>
+          </div>
+          <p class="mt-2 text-gray-500">{{ t('upstreamOps.lines.notCertified') }}</p>
+        </div>
       </header>
       <dl class="grid min-w-0 gap-5 p-4 sm:grid-cols-2 xl:grid-cols-4">
         <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.purchaseRate') }}</dt><dd><UpstreamBillingRateCell v-if="member.type === 'apikey'" :account="billingAccount(member)" :now="now" read-only :can-configure="false" /><span v-else>{{ t('upstreamOps.unknown') }}</span><p class="mt-2 text-xs text-gray-500">{{ t('upstreamOps.lines.localRates', { admission: number(member.rate_multiplier), estimate: number(member.cost_multiplier) }) }}</p></dd></div>
         <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.answerAndIdentity') }}</dt><dd><template v-if="quality(member.id)"><code class="break-all text-xs">{{ quality(member.id)?.measured_model || t('upstreamOps.unknown') }}</code><QualityRoundAssessment :round="quality(member.id)!" :queried-at="snapshot.quality.queried_at" /></template><p v-else class="text-sm">{{ t('upstreamOps.lines.noQuality') }}</p><p class="mt-2 text-xs text-gray-500">{{ t('upstreamOps.lines.identityUnknown') }}</p></dd></div>
-        <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.cacheAndWait') }}</dt><dd><p class="text-sm" data-testid="line-cache-unknown">{{ t('upstreamOps.lines.noComparable') }}</p><p class="mt-2 text-xs text-gray-500">{{ t('upstreamOps.lines.cacheScope') }}</p></dd></div>
+        <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.cacheAndWait') }}</dt><dd><p v-if="!caches(member.id).length" class="text-sm">{{ t('upstreamOps.lines.noComparable') }}</p><div v-for="(row, index) in caches(member.id).slice(0, 3)" :key="index" class="mb-2"><code class="break-all text-xs">{{ row.upstream_model || row.public_model || t('upstreamOps.unknown') }}</code><p class="text-lg font-semibold tabular-nums">{{ percent(row.token_read_rate) }}</p><p class="text-xs text-gray-500">{{ row.service_tier ?? t('upstreamOps.unknown') }} / {{ row.reasoning_effort ?? t('upstreamOps.unknown') }} · {{ t('upstreamOps.lines.firstText') }} {{ number(firstText(row)) }} ms</p></div><p class="text-xs text-gray-500">{{ t('upstreamOps.lines.cacheScope') }}</p></dd></div>
         <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.activity') }}</dt><dd class="space-y-2 text-sm"><p>{{ t('upstreamOps.lines.usageRows', { count: member.metrics?.requests ?? t('upstreamOps.unknown') }) }}</p><p>P50 / P90 · {{ number(member.metrics?.p50_ms) }} / {{ number(member.metrics?.p90_ms) }} ms</p><p class="text-xs text-gray-500">{{ t('upstreamOps.lines.completionUnknown') }}</p><p class="text-xs text-gray-500">{{ t('upstreamOps.lines.capacity', { count: member.concurrency ?? t('upstreamOps.unknown') }) }}</p></dd></div>
       </dl>
       <section class="min-w-0 border-t border-gray-100 p-4 dark:border-dark-600" :aria-label="t('upstreamOps.lines.availability.title')" data-testid="line-availability">
@@ -68,7 +74,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account } from '@/types'
-import type { AccountBasis, ModelTestArtwork, ModelTestRow, OperationsSnapshot, AvailabilityLineReport, AvailabilityLineModel } from '@/api/admin/upstreamOperations'
+import type { AccountBasis, ModelTestArtwork, ModelTestRow, OperationsSnapshot, UpstreamRawCacheRow, AvailabilityLineReport, AvailabilityLineModel } from '@/api/admin/upstreamOperations'
 import { getResult } from '@/api/admin/pelicanTests'
 import { extractPelicanHtml } from '@/utils/pelicanHtml'
 import type { PelicanBody } from '@/components/user/pelican/pelicanShowcaseFormat'
@@ -112,10 +118,28 @@ function availabilityReason(report: AvailabilityLineReport, model: AvailabilityL
   const reason = state === 'paused' ? 'rule_paused' : state === 'expired' ? 'expired' : known.includes(model.reason) ? model.reason : state === 'pass' || state === 'fail' ? 'latest_decision' : 'unknown'
   return t(`upstreamOps.lines.availability.reasons.${reason}`)
 }
+function lineConclusion(member: AccountBasis) {
+  if (member.deleted) return 'deleted'
+  if (member.schedulable === false) return 'off'
+  const states = availabilityReports(member.id).flatMap(r => r.models.map(m => availabilityState(r, m)))
+  if (states.includes('fail')) return 'fault_isolated'
+  if (member.schedulable === true && member.status === 'active' && states.includes('pass')) return 'ready_observed'
+  return 'observation_pending'
+}
+function lineConclusionClass(state: string) {
+  return state === 'ready_observed' ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300' : state === 'fault_isolated' ? 'bg-red-50 text-red-800 dark:bg-red-900/30 dark:text-red-300' : state === 'observation_pending' ? 'bg-amber-50 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300' : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
+}
 const number = (v: number | undefined | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : t('upstreamOps.unknown')
+const percent = (v: number | undefined | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? `${(v * 100).toFixed(2)}%` : t('upstreamOps.unknown')
 const date = (v: string) => Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString() : t('upstreamOps.unknown')
 const billingAccount = (a: AccountBasis) => ({ id: a.id, type: a.type, platform: a.platform, extra: { upstream_billing_probe: a.billing_probe ?? undefined, upstream_billing_probe_enabled: a.billing_probe_enabled === true, new_api_apply_usd_rate: a.new_api_apply_usd_rate ?? undefined } } as Account)
 const quality = (id: number) => props.snapshot.quality.status === 'ready' ? props.snapshot.quality.data?.rows.find(r => r.account_id === id) : undefined
+const caches = (id: number) => props.snapshot.raw_cache?.status === 'ready' ? props.snapshot.raw_cache.data?.rows.filter(r => r.account_id === id) ?? [] : []
+function firstText(row: UpstreamRawCacheRow) {
+  const source = row.transport === 'ws_turn' ? 'canonical_physical_ws_turn_generation_start' : 'canonical_final_physical_http_attempt'
+  if (!['http', 'ws_turn'].includes(row.transport ?? '') || row.waits?.version !== 1 || row.waits.source !== source) return null
+  return row.waits.first_text?.samples > 0 ? row.waits.first_text.mean_ms : null
+}
 const tests = (id: number) => testsReady.value ? props.snapshot.model_tests!.data!.rows.filter(r => r.account_id === id) : []
 const validArtwork = (r: ModelTestRow) => r.artwork && r.artwork.account_id === r.account_id && r.artwork.group_id === r.group_id && r.artwork.model === r.model && r.artwork.reasoning_effort === r.reasoning_effort && r.artwork.id <= r.id && Number.isFinite(Date.parse(r.artwork.started_at))
 const showcaseItem = (a: ModelTestArtwork) => ({ id: a.id, group_id: a.group_id, model_id: a.model ?? '', reasoning_effort: a.reasoning_effort ?? '', latency_ms: a.latency_ms ?? 0, generated_at: a.started_at })

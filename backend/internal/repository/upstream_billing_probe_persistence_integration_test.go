@@ -9,8 +9,289 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
+
+func TestManualApplicabilityLockedSaveRevokeAndBindingInvalidation(t *testing.T) {
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	rate := 0.4
+	account := mustCreateAccount(t, tx.Client(), &service.Account{Name: "manual-applicability", Platform: service.PlatformOpenAI,
+		Type: service.AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example", "api_key": "fixture-1"}, RateMultiplier: &rate})
+	manual := json.RawMessage(`{"schema_version":1,"source":"manual.admin","source_version":"contract-1","revision":"revision-1","binding":"fixture-binding","rate_multiplier":0.4,"reason":"fixture reviewed","observed_at":"2026-11-16T00:00:00Z","expires_at":"2026-11-16T01:00:00Z","entries":[{"model":"gpt-fixture","protocol":"responses_http","service_tier":"unspecified","reasoning_effort":"unspecified","context":"all","group_rate_applies":true}]}`)
+	_, err := tx.ExecContext(t.Context(), `UPDATE accounts SET extra=jsonb_build_object($1::text,$2::jsonb) WHERE id=$3`, service.UpstreamBillingManualApplicabilityExtraKey, string(manual), account.ID)
+	require.NoError(t, err)
+	loaded, err := repo.GetByID(t.Context(), account.ID)
+	require.NoError(t, err)
+	// An old form cannot remove the current attestation or inject its private binding.
+	loaded.Extra = map[string]any{service.UpstreamBillingManualApplicabilityExtraKey: "forged"}
+	loaded.Name = "ordinary edit"
+	require.NoError(t, repo.UpdateWithAccountBillingSettings(t.Context(), loaded, service.AccountBillingSettingsUpdate{SetName: true}))
+	got, err := repo.GetByID(t.Context(), account.ID)
+	require.NoError(t, err)
+	stored := assertions.Type[map[string]any](t, got.Extra[service.UpstreamBillingManualApplicabilityExtraKey])
+	require.Equal(t, "revision-1", stored["revision"])
+	require.Equal(t, "fixture-binding", stored["binding"])
+	got.Credentials["api_key"] = "fixture-2"
+	require.NoError(t, repo.UpdateWithAccountBillingSettings(t.Context(), got, service.AccountBillingSettingsUpdate{SetName: true}))
+	rotated, err := repo.GetByID(t.Context(), account.ID)
+	require.NoError(t, err)
+	require.Equal(t, true, assertions.Type[map[string]any](t, rotated.Extra[service.UpstreamBillingManualApplicabilityExtraKey])["invalidated"])
+	rotated.Credentials["api_key"] = "fixture-1"
+	require.NoError(t, repo.UpdateWithAccountBillingSettings(t.Context(), rotated, service.AccountBillingSettingsUpdate{SetName: true}))
+	reverted, err := repo.GetByID(t.Context(), account.ID)
+	require.NoError(t, err)
+	require.Equal(t, "binding_changed", service.UpstreamBillingManualApplicabilityView(reverted, time.Now())["status"], "restoring a former key must not revive an invalidated attestation")
+	for _, mode := range []string{"credentials", "bulk-key", "bulk-rate"} {
+		t.Run(mode, func(t *testing.T) {
+			_, err := tx.ExecContext(t.Context(), `UPDATE accounts SET extra=jsonb_build_object($1::text,$2::jsonb) WHERE id=$3`, service.UpstreamBillingManualApplicabilityExtraKey, string(manual), account.ID)
+			require.NoError(t, err)
+			key := "fixture-3"
+			switch mode {
+			case "credentials":
+				require.NoError(t, repo.UpdateCredentials(t.Context(), account.ID, map[string]any{"base_url": "https://relay.example", "api_key": key}))
+			case "bulk-key":
+				_, err = repo.BulkUpdate(t.Context(), []int64{account.ID}, service.AccountBulkUpdate{Credentials: map[string]any{"api_key": "fixture-4"}})
+			case "bulk-rate":
+				newRate := 0.5
+				_, err = repo.BulkUpdate(t.Context(), []int64{account.ID}, service.AccountBulkUpdate{RateMultiplier: &newRate})
+			}
+			require.NoError(t, err)
+			got, err := repo.GetByID(t.Context(), account.ID)
+			require.NoError(t, err)
+			require.Equal(t, true, assertions.Type[map[string]any](t, got.Extra[service.UpstreamBillingManualApplicabilityExtraKey])["invalidated"], "all original account mutation paths retain a failed-closed marker")
+		})
+	}
+}
+
+func TestManualApplicabilityAdminSQLLifecycle(t *testing.T) {
+	for _, output := range []string{"plain", "summary", "verbosity", "functions"} {
+		t.Run("extended-output="+output, func(t *testing.T) {
+			tx := testEntTx(t)
+			repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+			rate := 0.4
+			account := mustCreateAccount(t, tx.Client(), &service.Account{Name: "manual-admin-lifecycle", Platform: service.PlatformOpenAI,
+				Type: service.AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example", "api_key": "fixture-key"}, RateMultiplier: &rate})
+			svc := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			entry := map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true}
+			if output != "plain" {
+				entry["reasoning_summary"], entry["include_encrypted_content"] = "auto", true
+			}
+			if output == "verbosity" || output == "functions" {
+				entry["text_verbosity"] = "medium"
+			}
+			if output == "functions" {
+				entry["capability"] = "client_function"
+				entry["price_reference"] = map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate",
+					"components": map[string]string{"input": "2", "output": "10", "cache_read": "0", "cache_write": "2.5"},
+					"coverage":   map[string]string{"context": "all", "cache_retention": "all", "extra_fees": "none"}}
+			}
+			command, err := json.Marshal(map[string]any{"expected_revision": "", "confirm_current_binding": true, "source_version": "sql-review-1", "reason": "supplier terms reviewed",
+				"expires_at": time.Now().Add(time.Hour), "entries": []any{entry}})
+			require.NoError(t, err)
+			updated, err := svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{ManualRateApplicability: command})
+			require.NoError(t, err)
+			view := service.UpstreamBillingManualApplicabilityView(updated, time.Now())
+			require.Equal(t, "active", view["status"])
+			revision := view["revision"]
+			_, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{ManualRateApplicability: command})
+			require.ErrorIs(t, err, service.ErrUpstreamBillingManualApplicabilityConflict)
+			loaded, err := repo.GetByID(t.Context(), account.ID)
+			require.NoError(t, err)
+			require.Equal(t, revision, service.UpstreamBillingManualApplicabilityView(loaded, time.Now())["revision"])
+			stored := assertions.Type[map[string]any](t, loaded.Extra[service.UpstreamBillingManualApplicabilityExtraKey])
+			storedEntry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, stored["entries"])[0])
+			if output != "plain" {
+				version := float64(2)
+				if output == "verbosity" || output == "functions" {
+					version = 3
+					require.Equal(t, "medium", storedEntry["text_verbosity"])
+				}
+				if output == "functions" {
+					version = 4
+					require.Equal(t, "client_function", storedEntry["capability"])
+					require.Equal(t, float64(2), assertions.Type[map[string]any](t, storedEntry["price_reference"])["version"])
+				}
+				require.Equal(t, version, stored["schema_version"])
+				require.Equal(t, "auto", storedEntry["reasoning_summary"])
+				require.Equal(t, true, storedEntry["include_encrypted_content"])
+			} else {
+				require.Equal(t, float64(1), stored["schema_version"])
+				require.NotContains(t, storedEntry, "reasoning_summary")
+				require.NotContains(t, storedEntry, "include_encrypted_content")
+			}
+			_, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{Extra: map[string]any{service.UpstreamBillingManualApplicabilityExtraKey: "forged"}})
+			require.NoError(t, err)
+			loaded, err = repo.GetByID(t.Context(), account.ID)
+			require.NoError(t, err)
+			require.Equal(t, revision, service.UpstreamBillingManualApplicabilityView(loaded, time.Now())["revision"])
+			revoke, err := json.Marshal(map[string]any{"revoke": true, "expected_revision": revision})
+			require.NoError(t, err)
+			_, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{ManualRateApplicability: revoke})
+			require.NoError(t, err)
+			loaded, err = repo.GetByID(t.Context(), account.ID)
+			require.NoError(t, err)
+			require.Equal(t, "revoked", service.UpstreamBillingManualApplicabilityView(loaded, time.Now())["status"])
+			_, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{ManualRateApplicability: command})
+			require.ErrorIs(t, err, service.ErrUpstreamBillingManualApplicabilityConflict, "revocation retains an ABA-safe revision")
+		})
+	}
+}
+
+func TestManualApplicabilityAdminSQLMutationRecovery(t *testing.T) {
+	for _, mode := range []string{"credentials", "mapping", "rate", "bulk-key", "bulk-rate"} {
+		t.Run(mode, func(t *testing.T) {
+			tx := testEntTx(t)
+			repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+			rate := 0.4
+			originalCredentials := map[string]any{"base_url": "https://relay.example", "api_key": "fixture-key"}
+			account := mustCreateAccount(t, tx.Client(), &service.Account{Name: "manual-recovery-" + mode, Platform: service.PlatformOpenAI,
+				Type: service.AccountTypeAPIKey, Credentials: originalCredentials, RateMultiplier: &rate})
+			svc := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			command := func(revision string) json.RawMessage {
+				raw, err := json.Marshal(map[string]any{"expected_revision": revision, "confirm_current_binding": true, "source_version": "sql-binding-review", "reason": "supplier terms reviewed",
+					"expires_at": time.Now().Add(time.Hour), "entries": []any{map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true}}})
+				require.NoError(t, err)
+				return raw
+			}
+			updated, err := svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{ManualRateApplicability: command("")})
+			require.NoError(t, err)
+			view := service.UpstreamBillingManualApplicabilityView(updated, time.Now())
+			require.Equal(t, "active", view["status"], "start with a real server-generated binding, not a fabricated digest")
+			revision := assertions.Type[string](t, view["revision"])
+			expiresAt := view["expires_at"]
+			_, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{Name: "ordinary edit"})
+			require.NoError(t, err)
+			loaded, err := repo.GetByID(t.Context(), account.ID)
+			require.NoError(t, err)
+			view = service.UpstreamBillingManualApplicabilityView(loaded, time.Now())
+			require.Equal(t, "active", view["status"])
+			require.Equal(t, expiresAt, view["expires_at"], "ordinary saves never renew evidence")
+			changedRate := 0.5
+			switch mode {
+			case "credentials":
+				err = repo.UpdateCredentials(t.Context(), account.ID, map[string]any{"base_url": "https://relay.example", "api_key": "rotated-key"})
+			case "mapping":
+				_, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{Credentials: map[string]any{"model_mapping": map[string]any{"alias": "different-model"}}})
+			case "rate":
+				_, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{RateMultiplier: &changedRate})
+			case "bulk-key":
+				_, err = repo.BulkUpdate(t.Context(), []int64{account.ID}, service.AccountBulkUpdate{Credentials: map[string]any{"api_key": "rotated-key"}})
+			case "bulk-rate":
+				_, err = repo.BulkUpdate(t.Context(), []int64{account.ID}, service.AccountBulkUpdate{RateMultiplier: &changedRate})
+			}
+			require.NoError(t, err)
+			loaded, err = repo.GetByID(t.Context(), account.ID)
+			require.NoError(t, err)
+			require.Equal(t, "binding_changed", service.UpstreamBillingManualApplicabilityView(loaded, time.Now())["status"])
+			require.NoError(t, repo.UpdateCredentials(t.Context(), account.ID, originalCredentials))
+			_, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{RateMultiplier: &rate})
+			require.NoError(t, err)
+			loaded, err = repo.GetByID(t.Context(), account.ID)
+			require.NoError(t, err)
+			require.Equal(t, "binding_changed", service.UpstreamBillingManualApplicabilityView(loaded, time.Now())["status"], "restoring the former configuration must not revive prior evidence")
+			updated, err = svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{ManualRateApplicability: command(revision)})
+			require.NoError(t, err)
+			view = service.UpstreamBillingManualApplicabilityView(updated, time.Now())
+			require.Equal(t, "active", view["status"], "explicit reconfirmation is the recovery path")
+			require.NotEqual(t, revision, view["revision"])
+		})
+	}
+}
+
+func TestManualApplicabilityAutomaticRateMutationRecovery(t *testing.T) {
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	rate := 0.4
+	account := mustCreateAccount(t, tx.Client(), &service.Account{Name: "manual-automatic-rate", Platform: service.PlatformOpenAI,
+		Type: service.AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example", "api_key": "fixture-key"}, RateMultiplier: &rate,
+		Extra: map[string]any{service.UpstreamBillingProbeEnabledExtraKey: true, service.UpstreamBillingRateSyncEnabledExtraKey: true}})
+	probe := func(nextRate float64) {
+		current, err := repo.GetByID(t.Context(), account.ID)
+		require.NoError(t, err)
+		at := time.Now().UTC()
+		until := at.Add(time.Hour)
+		snapshot := &service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &until,
+			Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token",
+				"group_rate_multiplier": nextRate, "resolved_rate_multiplier": nextRate, "effective_rate_multiplier": nextRate,
+				"peak_rate_enabled": false, "observed_at": at.Format(time.RFC3339Nano)}}
+		require.NoError(t, repo.UpdateUpstreamBillingProbeSnapshot(t.Context(), current, snapshot, &nextRate, service.BillingGroupInfo{}))
+	}
+	probe(rate)
+	svc := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	command, err := json.Marshal(map[string]any{"expected_revision": "", "confirm_current_binding": true, "source_version": "automatic-review", "reason": "supplier terms reviewed",
+		"expires_at": time.Now().Add(time.Hour), "entries": []any{map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true}}})
+	require.NoError(t, err)
+	updated, err := svc.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{ManualRateApplicability: command})
+	require.NoError(t, err)
+	initial := service.UpstreamBillingManualApplicabilityView(updated, time.Now())
+	require.Equal(t, "active", initial["status"])
+	for _, step := range []struct {
+		rate   float64
+		status string
+	}{{rate, "active"}, {0.5, "binding_changed"}, {rate, "binding_changed"}} {
+		probe(step.rate)
+		loaded, err := repo.GetByID(t.Context(), account.ID)
+		require.NoError(t, err)
+		view := service.UpstreamBillingManualApplicabilityView(loaded, time.Now())
+		require.Equal(t, step.status, view["status"])
+		require.Equal(t, step.rate, *loaded.RateMultiplier)
+		require.Equal(t, initial["revision"], view["revision"], "a probe is not explicit reconfirmation")
+		require.Equal(t, initial["expires_at"], view["expires_at"])
+	}
+	loaded, err := repo.GetByID(t.Context(), account.ID)
+	require.NoError(t, err)
+	require.Equal(t, "binding_changed", service.UpstreamBillingManualApplicabilityView(loaded, time.Now())["status"], "observed automatic price changes stay invalid after restoration")
+}
+
+func TestProbeApplicabilityCASAndCredentialInvalidation(t *testing.T) {
+	ctx := t.Context()
+	tx := testEntTx(t)
+	repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
+	rate := 0.4
+	account := mustCreateAccount(t, tx.Client(), &service.Account{
+		Name: "probe-applicability-cas", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "fixture-v1"}, RateMultiplier: &rate,
+		Extra: map[string]any{service.UpstreamBillingProbeEnabledExtraKey: true, service.UpstreamBillingRateSyncEnabledExtraKey: true},
+	})
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	makeSnapshot := func(version string, observed time.Time) *service.UpstreamBillingProbeSnapshot {
+		until := observed.Add(10 * time.Minute)
+		return &service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: observed, ReceivedAt: &observed, FreshUntil: &until,
+			Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token",
+				"group_rate_multiplier": rate, "resolved_rate_multiplier": rate, "effective_rate_multiplier": rate,
+				"peak_rate_enabled": false, "observed_at": observed.Format(time.RFC3339Nano),
+				"rate_applicability": map[string]any{"schema_version": 1, "source": "sub2api.key_billing", "source_version": version,
+					"observed_at": observed.Format(time.RFC3339Nano), "expires_at": until.Format(time.RFC3339Nano),
+					"entries": []any{map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "priority",
+						"reasoning_effort": "unspecified", "context": "all", "group_rate_applies": false, "conclusion": "excluded"}}}}}
+	}
+	initial, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.NoError(t, repo.UpdateUpstreamBillingProbeSnapshot(ctx, initial, makeSnapshot("v1", at), &rate, service.BillingGroupInfo{}))
+	stale, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	current, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.NoError(t, repo.UpdateUpstreamBillingProbeSnapshot(ctx, current, makeSnapshot("v2", at.Add(time.Second)), &rate, service.BillingGroupInfo{}))
+	require.ErrorIs(t, repo.UpdateUpstreamBillingProbeSnapshot(ctx, stale, makeSnapshot("v1-late", at), &rate, service.BillingGroupInfo{}), service.ErrUpstreamBillingProbeIdentityChanged)
+	got, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	items := service.BuildUpstreamBillingRateSnapshotItems([]service.Account{*got})
+	require.Len(t, items, 1)
+	declaration := assertions.Type[map[string]any](t, items[0].Snapshot.Data["rate_applicability"])
+	require.Equal(t, "v2", declaration["source_version"])
+	entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, declaration["entries"])[0])
+	require.Equal(t, false, entry["group_rate_applies"], "explicit exception survives JSONB round trip")
+	require.Equal(t, "excluded", entry["conclusion"])
+	got.Credentials["api_key"] = "fixture-v2"
+	require.NoError(t, repo.Update(ctx, got))
+	require.ErrorIs(t, repo.UpdateUpstreamBillingProbeSnapshot(ctx, current, makeSnapshot("v2-late", at), &rate, service.BillingGroupInfo{}), service.ErrUpstreamBillingProbeIdentityChanged)
+	rotated, err := repo.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.NotContains(t, rotated.Extra, service.UpstreamBillingProbeExtraKey, "credential replacement invalidates price applicability with its parent snapshot")
+}
 
 func TestAccountUpdatePreservesConcurrentProbeSnapshot(t *testing.T) {
 	ctx := context.Background()
@@ -381,6 +662,15 @@ func TestProxyIdentityUpdateInvalidatesProbeAndRejectsInFlightSnapshot(t *testin
 
 			proxyToUpdate, err := proxyRepo.GetByID(ctx, proxy.ID)
 			require.NoError(t, err)
+			// This transaction can see committed events from previous fixtures.
+			// Keep exact event-count/payload assertions, but scope them to the
+			// operation under test instead of requiring an empty shared outbox.
+			var beforeEventID int64
+			rows, err := tx.QueryContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM scheduler_outbox`)
+			require.NoError(t, err)
+			require.True(t, rows.Next())
+			require.NoError(t, rows.Scan(&beforeEventID))
+			require.NoError(t, rows.Close())
 			proxyToUpdate.Host = "new.example"
 			require.NoError(t, proxyRepo.Update(ctx, proxyToUpdate))
 
@@ -401,11 +691,11 @@ func TestProxyIdentityUpdateInvalidatesProbeAndRejectsInFlightSnapshot(t *testin
 			}, nil, service.BillingGroupInfo{})
 			require.ErrorIs(t, err, service.ErrUpstreamBillingProbeIdentityChanged)
 
-			rows, err := tx.QueryContext(ctx, `
+			rows, err = tx.QueryContext(ctx, `
 				SELECT COUNT(*), COALESCE(MAX(payload::text), '')
 				FROM scheduler_outbox
-				WHERE event_type = $1
-			`, service.SchedulerOutboxEventAccountBulkChanged)
+				WHERE event_type = $1 AND id > $2
+			`, service.SchedulerOutboxEventAccountBulkChanged, beforeEventID)
 			require.NoError(t, err)
 			require.True(t, rows.Next())
 			var (

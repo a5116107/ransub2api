@@ -204,6 +204,8 @@ func (r *channelMonitorRequestTemplateRepository) applyToMonitorsWithClient(
 	if headersAffected != int64(affected) {
 		return 0, fmt.Errorf("apply template headers: affected %d rows, expected %d", headersAffected, affected)
 	}
+	// Both writes share the original transaction. The configuration trigger
+	// fences only the rows actually selected above, retaining their generations.
 	return headersAffected, nil
 }
 

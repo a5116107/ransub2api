@@ -16,6 +16,105 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProfitControlAdmittedTurnPricingKeepsLiveLifecycle(t *testing.T) {
+	type privateKey struct{}
+	type leaseKey struct{}
+	svc := &OpenAIGatewayService{}
+	group := profitControlTestGroup(720, .1, .1)
+	group.RateMultiplier = .5
+	donor, cancelDonor := context.WithCancel(context.WithValue(profitControlTestCtx(group), privateKey{}, "unrelated-source-data"))
+	donor = context.WithValue(donor, ctxkey.UserID, int64(55))
+	donor = WithAPIKeyMappedModel(context.WithValue(donor, ctxkey.RequestedPublicModel, "current-public"), "current-key-model")
+	priced, at := svc.WithOpenAITurnPricingContext(donor, &group.ID)
+	snapshot := WithOpenAIAdmittedTurnPricing(context.Background(), priced)
+	cancelDonor()
+	require.NoError(t, snapshot.Err())
+	require.Nil(t, snapshot.Value(privateKey{}))
+	require.Nil(t, snapshot.Value(ctxkey.Group))
+	liveGroup := profitControlTestGroup(721, 0, 0)
+	live, cancel := context.WithTimeout(context.WithValue(profitControlTestCtx(liveGroup), leaseKey{}, "held-live-lease"), time.Minute)
+	defer cancel()
+	live = context.WithValue(live, procurementActualScopeKey{}, "live-wire-evidence")
+	live = WithAPIKeyMappedModel(context.WithValue(live, ctxkey.RequestedPublicModel, "old-public"), "old-key-model")
+	overlaid := WithOpenAIAdmittedTurnPricing(live, snapshot)
+	deadline, ok := live.Deadline()
+	gotDeadline, gotOK := overlaid.Deadline()
+	require.Equal(t, ok, gotOK)
+	require.Equal(t, deadline, gotDeadline)
+	require.Same(t, liveGroup, overlaid.Value(ctxkey.Group))
+	require.Equal(t, "held-live-lease", overlaid.Value(leaseKey{}))
+	require.Equal(t, "live-wire-evidence", overlaid.Value(procurementActualScopeKey{}))
+	public, known := RequestedPublicModelFromContext(overlaid)
+	require.True(t, known)
+	require.Equal(t, "current-public", public)
+	require.Equal(t, "current-key-model", APIKeyMappedModelFromContext(overlaid))
+	require.Equal(t, true, overlaid.Value(openAIAdmittedTurnPricingCtxKey{}))
+	require.Equal(t, at, OpenAIPricingAtFromContext(overlaid))
+	require.Equal(t, .5, svc.ResolveUserGroupRateMultiplier(overlaid, 55, group.ID, 9))
+	accountRate := .3
+	account := Account{ID: 822, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, RateMultiplier: &accountRate}
+	vetoed, _ := OpenAIProfitControlVeto(overlaid, &account)
+	require.False(t, vetoed)
+	rate := .5
+	account.RateMultiplier = &rate
+	vetoed, reason := OpenAIProfitControlVeto(overlaid, &account)
+	require.True(t, vetoed)
+	require.Equal(t, "profit_threshold", reason)
+	cancel()
+	require.ErrorIs(t, overlaid.Err(), context.Canceled)
+	require.NoError(t, snapshot.Err())
+	// An explicitly disabled next turn must also clear the old enabled gate,
+	// and an empty source ends the preceding sale rather than borrowing it.
+	off := *group
+	off.ProfitControlEnabled = false
+	offCtx, _ := svc.WithOpenAITurnPricingContext(context.WithValue(priced, ctxkey.Group, &off), &group.ID)
+	cleared := WithOpenAIAdmittedTurnPricing(snapshot, offCtx)
+	require.False(t, gatewayProfitControlGateActive(cleared))
+	require.Equal(t, group.ID, cleared.Value(openAIProfitControlDisabledGroupCtxKey{}))
+	empty := WithOpenAIAdmittedTurnPricing(snapshot, context.Background())
+	require.False(t, gatewayProfitControlGateActive(empty))
+	require.True(t, OpenAIPricingAtFromContext(empty).IsZero())
+	require.Equal(t, requestUserGroupRate{}, requestUserGroupRateFromContext(empty))
+	_, known = RequestedPublicModelFromContext(empty)
+	require.False(t, known)
+	require.Empty(t, APIKeyMappedModelFromContext(empty))
+	require.Equal(t, false, empty.Value(openAIAdmittedTurnPricingCtxKey{}))
+}
+
+func TestProfitControlWSTurnHookMissingAndLegacyContract(t *testing.T) {
+	live := context.Background()
+	for _, hooks := range []*OpenAIWSIngressHooks{nil, {}} {
+		got, err := hooks.pricingContext(9, live)
+		require.NoError(t, err)
+		require.Equal(t, live, got)
+	}
+	for _, mode := range []string{"nil", "no-pricing", "error"} {
+		hooks := &OpenAIWSIngressHooks{TurnPricingContext: func(turn int, ctx context.Context) (context.Context, error) {
+			require.Equal(t, 9, turn)
+			switch mode {
+			case "nil":
+				return nil, nil
+			case "error":
+				return ctx, denyOpenAITurn("turn_pricing_unavailable")
+			default:
+				return ctx, nil
+			}
+		}}
+		got, err := hooks.pricingContext(9, live)
+		require.Equal(t, live, got)
+		require.True(t, IsOpenAITurnAdmissionError(err))
+	}
+	type secretKey struct{}
+	donor, cancel := context.WithCancel(context.WithValue(context.Background(), secretKey{}, "source-only"))
+	priced, _ := (&OpenAIGatewayService{}).WithOpenAIRequestPricingContext(donor, nil)
+	cancel()
+	hooks := &OpenAIWSIngressHooks{TurnPricingContext: func(int, context.Context) (context.Context, error) { return priced, nil }}
+	got, err := hooks.pricingContext(1, live)
+	require.NoError(t, err)
+	require.NoError(t, got.Err(), "hook source cancellation is not the live connection's cancellation")
+	require.Nil(t, got.Value(secretKey{}))
+}
+
 func TestProfitControlFixedSaleAcrossWSTurns(t *testing.T) {
 	group := profitControlTestGroup(946, 0, 0)
 	svc := &OpenAIGatewayService{}
@@ -560,4 +659,53 @@ func (profitControlFailingGroupRepo) GetByIDLite(context.Context, int64) (*Group
 // 见 profitControlGroupRepo.GetByID：利润门必须走不带账号计数聚合的 lite 读取。
 func (profitControlFailingGroupRepo) GetByID(context.Context, int64) (*Group, error) {
 	panic("profit control gate must read groups via GetByIDLite (no account-count aggregation)")
+}
+
+// Cache invalidation must apply to a new request, not an already admitted bill.
+func TestProfitControlUserSaleRateSurvivesCacheRefresh(t *testing.T) {
+	for _, mode := range []string{"openai", "gateway", "composite", "zero", "default", "lookup-failure"} {
+		t.Run(mode, func(t *testing.T) {
+			group := profitControlTestGroup(990, 0, 0)
+			group.RateMultiplier = .8
+			rate, changed := .4, .7
+			repo := &userGroupRateResolverRepoStub{rate: &rate}
+			if mode == "zero" {
+				rate = 0
+			}
+			if mode == "default" {
+				repo.rate = nil
+			}
+			if mode == "lookup-failure" {
+				repo.err = errors.New("rate read failed")
+			}
+			resolver := newUserGroupRateResolver(repo, nil, time.Minute, nil, "service.test")
+			svc := &OpenAIGatewayService{userGroupRateResolver: resolver}
+			gateway := &GatewayService{userGroupRateResolver: resolver}
+			base := context.WithValue(profitControlTestCtx(group), ctxkey.UserID, int64(55))
+			var ctx context.Context
+			if mode == "gateway" {
+				base, _ = WithGatewayTokenRequestPricing(base)
+				ctx = gateway.withGatewayProfitControlGate(base, &group.ID)
+			} else {
+				ctx, _ = svc.WithOpenAIRequestPricingContext(base, &group.ID)
+			}
+			gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+			require.NotNil(t, gate)
+			original := gate.threshold
+			repo.rate, repo.err = &changed, nil
+			resolver.cache.Flush()
+			if mode == "composite" {
+				child := profitControlTestGroup(991, 0, 0)
+				child.RateMultiplier = .9
+				svc.schedulerSnapshot = &SchedulerSnapshotService{groupRepo: profitControlGroupRepo{group: child}}
+				ctx = svc.withOpenAIProfitControlGate(ctx, &child.ID)
+				childGate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+				require.InDelta(t, original, childGate.threshold, 1e-12, "routing to a child keeps the billing parent sale")
+			}
+			require.Equal(t, original, svc.ResolveUserGroupRateMultiplier(ctx, 55, group.ID, group.RateMultiplier), "bill must use the admitted sale")
+			require.Equal(t, original, gateway.ResolveUserGroupRateMultiplier(ctx, 55, group.ID, group.RateMultiplier), "both gateways share the same request sale")
+			next, _ := svc.WithOpenAITurnPricingContext(ctx, &group.ID)
+			require.Equal(t, changed, svc.ResolveUserGroupRateMultiplier(next, 55, group.ID, group.RateMultiplier), "next turn sees the refreshed cache")
+		})
+	}
 }

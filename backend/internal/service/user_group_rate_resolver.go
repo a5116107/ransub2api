@@ -18,6 +18,43 @@ type userGroupRateResolver struct {
 	logComponent string
 }
 
+// Only primitive billing identity and the already resolved base rate survive
+// into a deferred bill. No request, gate, credential or prompt is retained.
+type requestUserGroupRate struct {
+	userID, groupID int64
+	multiplier      float64
+}
+
+type requestUserGroupRateKey struct{}
+
+func requestUserGroupRateFromContext(ctx context.Context) requestUserGroupRate {
+	if ctx == nil {
+		return requestUserGroupRate{}
+	}
+	if rate, present := ctx.Value(requestUserGroupRateKey{}).(requestUserGroupRate); present {
+		return rate // An explicit empty value ends a preceding turn's snapshot.
+	}
+	if gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); gate != nil {
+		return gate.userGroupRate
+	}
+	return requestUserGroupRate{}
+}
+
+// WithUsageUserGroupRate copies only the admitted sale-rate value to a new
+// context. The receiver's cancellation/deadline and unrelated values remain its
+// own; an empty source never borrows an earlier turn's sale.
+func WithUsageUserGroupRate(ctx, source context.Context) context.Context {
+	return context.WithValue(ctx, requestUserGroupRateKey{}, requestUserGroupRateFromContext(source))
+}
+
+func withProfitControlSaleGate(ctx context.Context, gate *openAIProfitControlGate) context.Context {
+	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+	if gate != nil && gate.userGroupRate.userID > 0 && gate.userGroupRate.groupID > 0 {
+		ctx = context.WithValue(ctx, requestUserGroupRateKey{}, gate.userGroupRate)
+	}
+	return ctx
+}
+
 func newUserGroupRateResolver(repo UserGroupRateRepository, cache *gocache.Cache, cacheTTL time.Duration, sf *singleflight.Group, logComponent string) *userGroupRateResolver {
 	if cacheTTL <= 0 {
 		cacheTTL = defaultUserGroupRateCacheTTL
@@ -42,6 +79,9 @@ func newUserGroupRateResolver(repo UserGroupRateRepository, cache *gocache.Cache
 }
 
 func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+	if rate := requestUserGroupRateFromContext(ctx); userID > 0 && groupID > 0 && rate.userID == userID && rate.groupID == groupID {
+		return rate.multiplier
+	}
 	if r == nil || userID <= 0 || groupID <= 0 {
 		return groupDefaultMultiplier
 	}

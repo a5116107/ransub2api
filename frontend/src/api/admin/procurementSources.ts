@@ -1,0 +1,346 @@
+import { apiClient } from '../client'
+import type { UpstreamBillingApplicabilityEntry } from '@/types'
+import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
+import { previewProcurementScopes } from './procurementCatalog'
+import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate } from '@/utils/procurementScopeEvidence'
+import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
+
+export interface ProcurementSourceUnitQuote {
+  version: 1
+  status: 'estimated' | 'partial' | 'scope_not_covered' | 'evidence_expired' | 'rate_unavailable' | 'catalog_unavailable' | 'model_not_exact' | 'provider_mismatch' | 'unsupported_scope' | 'invalid_catalog'
+  currency: 'USD'; unit: 'per_1m_tokens_base_context'; baseline_hash: string; catalog_updated_at: string | null; expires_at: string | null; effective_group_rate: number | null
+  components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; status: 'estimated' | 'not_declared' | 'billing_policy_differs'; amount: number | null }>
+  pending: Array<'supplier_baseline_unverified' | 'supplier_components_unverified' | 'other_components_unreviewed'>
+  reference_comparison?: {
+    version: 1 | 2; state: 'not_declared' | 'not_compared' | 'invalid' | 'conflict' | 'matched' | 'partial' | 'different' | 'within_ceiling' | 'exceeds_ceiling'
+    coverage?: { context: 'all'; cache_retention: 'all'; extra_fees: 'none' }
+    components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; state: 'matched' | 'different' | 'not_declared' | 'catalog_unavailable' | 'within_ceiling' | 'exceeds_ceiling'; supplier_price: string | null; catalog_price: string | null }>
+  }
+}
+
+export interface ProcurementSourceEvidence {
+  version: 1; assessed_at: string
+  selection: {
+    status: 'unavailable' | 'not_observed' | 'failed' | 'invalid' | 'expired' | 'unverified' | 'mismatch' | 'supplier_declared' | 'receipt_confirmed'
+    source: 'none' | 'new_api.management' | 'sub2api.key_billing'; group_id: string; observed_at: string | null; expires_at: string | null
+    effective_group_rate?: number | null
+  }
+  models: {
+    status: 'unavailable' | 'not_declared' | 'invalid' | 'expired' | 'declared'
+    source: '' | 'new_api.pricing' | 'sub2api.key_billing'; source_version: string; observed_at: string | null; expires_at: string | null
+    entries: Array<UpstreamBillingApplicabilityEntry & { unit_quote?: ProcurementSourceUnitQuote }>
+  }
+}
+
+export interface ProcurementSourceMapping {
+  id: number; site_id: number; site_code: string; site_name: string; site_revision: number
+  platform: string; source_group_id: number; external_group_id: string; external_group_name: string
+  source_group_enabled: boolean; source_group_revision: number
+  local_group_id: number; local_group_name: string; local_group_platform: string; local_group_status: string; local_group_deleted: boolean
+  account_id: number; account_name: string; account_platform: string; account_status: string; account_deleted: boolean; in_local_group: boolean
+  enabled: boolean; revision: number; updated_at: string
+  conclusion: 'pending_verification' | 'paused' | 'blocked' | 'review_required'
+  reasons: string[]; route_identity: 'current' | 'changed' | 'unknown'
+  source_identity: 'declared'; fixed_group_selection: 'unverified'; dispatchable: false
+  evidence?: ProcurementSourceEvidence
+}
+export interface ProcurementSourcePage {
+  version: 1; observed_at: string; items: ProcurementSourceMapping[]; total: number; page: number; page_size: number
+}
+export interface CreateProcurementSourceMapping {
+  version: 1; site_code: string; site_name: string; platform: string
+  external_group_id: string; external_group_name: string; local_group_id: number; account_id: number; confirm: true
+}
+
+export interface ProcurementSourceMonitoring { observed_at: string; result: ProcurementClassification }
+
+const sourceReasonStates: Record<string, string> = {
+  source_scope_matching: 'matching', registration_changed: 'mapping_changed',
+  mapping_unavailable: 'source_unavailable', mapping_paused: 'source_unavailable', source_group_paused: 'source_unavailable',
+  account_deleted: 'source_unavailable', local_group_deleted: 'source_unavailable', platform_mismatch: 'source_unavailable',
+  source_membership_missing: 'source_unavailable', account_inactive: 'source_unavailable', local_group_inactive: 'source_unavailable',
+  route_changed: 'source_unavailable', route_unconfirmed: 'source_unavailable', evidence_unavailable: 'source_unavailable', evidence_invalid: 'source_unavailable',
+  quote_not_observed: 'source_unavailable', quote_failed: 'source_unavailable', quote_expired: 'source_unavailable',
+  source_group_mismatch: 'source_unavailable', source_group_unconfirmed: 'source_unavailable', models_expired: 'source_unavailable', models_unavailable: 'source_unavailable',
+  account_scope_mismatch: 'scope_unconfirmed', request_scope_unconfirmed: 'scope_unconfirmed', model_scope_not_declared: 'scope_unconfirmed'
+}
+
+export function sourceMonitoringCommand(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean, productID?: number): ProcurementPreviewCommand {
+  if (productID !== undefined && !integer(productID)) throw new Error('Invalid source product selection')
+  const scope: ProcurementRequestScope['scope'] = { version: entry.capability === 'client_function' ? 5 : entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
+    protocol: entry.protocol, stream, model: entry.model, service_tier: entry.service_tier, reasoning_effort: entry.reasoning_effort, capability: entry.capability ?? 'text',
+    ...(entry.reasoning_summary ? { reasoning_summary: entry.reasoning_summary } : {}), ...(entry.include_encrypted_content ? { include_encrypted_content: true } : {}), ...(entry.text_verbosity ? { text_verbosity: entry.text_verbosity } : {}) }
+  return { source_mapping: { id: item.id, revision: item.revision, group_revision: item.source_group_revision, site_revision: item.site_revision }, requests: [{ account_id: item.account_id, public_model: entry.model, scope }], ...(productID === undefined ? {} : { product_group_id: productID, evaluate_candidate: true }) }
+}
+
+export async function readProcurementSourceMonitoring(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean, signal?: AbortSignal, productID?: number): Promise<ProcurementSourceMonitoring> {
+  const command = sourceMonitoringCommand(item, entry, stream, productID)
+  const read = await previewProcurementScopes(command, signal)
+  if (!read || !instant(read.observed_at) || !Array.isArray(read.results) || read.results.length !== 1 || read.policy_draft !== undefined) throw new Error('Invalid source monitoring response')
+  const result = read.results[0]!, source = result.source_observation, expected = command.requests[0]!
+  if (!source || source.version !== 1 || source.id !== item.id || source.dispatchable !== false ||
+    Object.keys(source).some(key => !['version', 'id', 'revision', 'group_revision', 'site_revision', 'state', 'reason', 'selection', 'valid_until', 'dispatchable'].includes(key)) ||
+    !['matching', 'mapping_changed', 'source_unavailable', 'scope_unconfirmed'].includes(source.state) ||
+    ![source.revision, source.group_revision, source.site_revision].every(v => integer(v)) ||
+    !['unavailable', 'not_observed', 'failed', 'invalid', 'expired', 'unverified', 'mismatch', 'supplier_declared', 'receipt_confirmed'].includes(source.selection) ||
+    source.reason !== undefined && (typeof source.reason !== 'string' || !Object.prototype.hasOwnProperty.call(sourceReasonStates, source.reason) || sourceReasonStates[source.reason] !== source.state) ||
+    result.account_id !== item.account_id || result.public_model !== entry.model || result.qualification !== 'not_evaluated' ||
+    !record(result.scope) || JSON.stringify(Object.entries(result.scope).sort()) !== JSON.stringify(Object.entries(expected.scope).sort())) throw new Error('Mismatched source monitoring identity')
+  const same = source.revision === item.revision && source.group_revision === item.source_group_revision && source.site_revision === item.site_revision
+  if ((source.state === 'mapping_changed') === same) throw new Error('Mismatched source monitoring revision')
+  if (source.state === 'matching') {
+    if (!['supplier_declared', 'receipt_confirmed'].includes(source.selection) || !instant(source.valid_until) || Date.parse(source.valid_until) <= Date.parse(read.observed_at) ||
+      !result.quality_evidence || !validQualityEvidence(result.quality_evidence, read.observed_at) || !result.availability_evidence || !validAvailabilityEvidence(result.availability_evidence, read.observed_at)) throw new Error('Invalid source monitoring evidence')
+    if (result.tool_call_observation !== undefined && !validSourceToolObservation(result.tool_call_observation, read.observed_at, expected.scope)) throw new Error('Invalid source tool observation')
+    if (result.traffic_observation !== undefined && !validSourceTraffic(result.traffic_observation, read.observed_at, item, expected.scope)) throw new Error('Invalid source traffic observation')
+  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
+  const product = result.product_procurement
+  if (productID === undefined ? product !== undefined : !product || product.version !== 3 || product.group_id !== productID || product.price_basis !== 'group_default' || product.sale_user_id !== undefined ||
+    !integer(product.policy_revision, 0) || !Number.isFinite(product.default_d) || product.default_d < 0 || !Number.isFinite(product.threshold) || product.threshold < 0 ||
+    product.catalog_revision !== undefined && (!integer(product.catalog_revision, 0) || product.catalog_revision !== read.catalog?.revision) ||
+    !['constraints_passed', 'blocked', 'disabled', 'product_inactive', 'not_evaluated'].includes(product.state) || product.state === 'constraints_passed' && product.price_class !== 'admitted' ||
+    !validCandidate(product, true) ||
+    product.source_approval?.local_group_id !== item.local_group_id || product.evaluated_gates?.version !== 6 || !validEvaluatedGates(result, read.observed_at)) throw new Error('Invalid source product intersection')
+  return { observed_at: read.observed_at, result }
+}
+
+function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, item: ProcurementSourceMapping, scope: ProcurementRequestScope['scope']): boolean {
+  if (!record(v) || v.version !== 1 || v.source !== 'retained_physical_transport_attempts' || v.sampling_basis !== 'recorded_model_and_options' ||
+    v.traffic_source !== 'gateway_ingress' || v.supplier_group_status !== 'not_observed' || v.model_identity !== 'unknown' ||
+    !['observed', 'no_samples', 'scope_not_covered', 'query_failed'].includes(v.status) || !instant(v.window_from) || !instant(v.window_until) ||
+    Date.parse(v.window_from) > Date.parse(v.window_until) || Date.parse(v.window_until) > Date.parse(at) || Date.parse(v.window_until) - Date.parse(v.window_from) > 86400000 ||
+    Object.keys(v).some(k => !['version', 'status', 'source', 'sampling_basis', 'traffic_source', 'supplier_group_status', 'model_identity', 'window_from', 'window_until', 'model', 'transport', 'stats'].includes(k))) return false
+  if (v.status === 'scope_not_covered' || v.status === 'query_failed') return v.stats === undefined
+  if (!['text', 'client_function'].includes(scope.capability) || item.platform !== 'openai' || !['responses_http', 'responses_ws_v2', 'chat_http'].includes(scope.protocol) ||
+    typeof v.model !== 'string' || !/^[!-~]{1,200}$/.test(v.model) || v.transport !== (scope.protocol === 'responses_ws_v2' ? 'ws_turn' : 'http') ||
+    !instant(item.updated_at) || Date.parse(v.window_from) < Date.parse(item.updated_at)) return false
+  if (v.status === 'no_samples') return v.stats === undefined
+  const s = v.stats, count = (n: unknown): n is number => integer(n, 0)
+  const nonnegative = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
+  const ratio = (n: unknown, numerator: number, denominator: number) => denominator === 0 ? n === null : nonnegative(n) && Math.abs(n - numerator / denominator) <= 1e-9 * Math.max(1, numerator / denominator)
+  const sampleAt = (date: unknown, samples: number) => samples === 0 ? date === null : instant(date) && Date.parse(date) >= Date.parse(v.window_from) && Date.parse(date) <= Date.parse(v.window_until)
+  if (!record(s) || ![s.attempts, s.logical_requests, s.succeeded, s.failed, s.interrupted, s.unknown, s.unattributed_attempts].every(count) ||
+    Object.keys(s).some(k => !['attempts', 'logical_requests', 'succeeded', 'failed', 'interrupted', 'unknown', 'unattributed_attempts', 'outcome_coverage', 'confirmed_success_rate', 'attempts_per_request', 'latest_sample_at', 'raw_cache', 'waits', 'output'].includes(k)) ||
+    s.attempts < 1 || s.logical_requests < 1 || s.logical_requests > s.attempts || s.unattributed_attempts !== 0 ||
+    s.succeeded + s.failed + s.interrupted + s.unknown !== s.attempts || !sampleAt(s.latest_sample_at, s.attempts) ||
+    !ratio(s.outcome_coverage, s.succeeded + s.failed, s.attempts) || !ratio(s.confirmed_success_rate, s.succeeded, s.succeeded + s.failed) ||
+    !ratio(s.attempts_per_request, s.attempts, s.logical_requests)) return false
+  const c = s.raw_cache, w = s.waits, o = s.output
+  if (!record(c) || c.version !== 1 || c.source !== 'canonical_physical_attempt_cache_reports' || c.attempts !== s.attempts ||
+    ![c.observed_attempts, c.unknown_attempts, c.hit_attempts, c.input_tokens, c.read_tokens].every(count) ||
+    c.observed_attempts + c.unknown_attempts !== s.attempts || c.hit_attempts > c.observed_attempts || c.read_tokens > c.input_tokens ||
+    (c.observed_attempts > 0 ? c.input_tokens < c.observed_attempts : c.input_tokens !== 0 || c.read_tokens !== 0) ||
+    !ratio(c.coverage, c.observed_attempts, s.attempts) || !ratio(c.attempt_hit_rate, c.hit_attempts, c.observed_attempts) ||
+    !ratio(c.token_read_rate, c.read_tokens, c.input_tokens) || !sampleAt(c.latest_sample_at, c.observed_attempts)) return false
+  const sampleCounts = (x: unknown) => record(x) && count(x.samples) && count(x.unknown_samples) && x.samples + x.unknown_samples === s.attempts && ratio(x.coverage, x.samples, s.attempts)
+  if (!record(w) || w.version !== 1 || w.source !== (v.transport === 'ws_turn' ? 'canonical_physical_ws_turn_generation_start' : 'canonical_physical_http_attempt') ||
+    !(['first_byte', 'first_event', 'first_reasoning', 'first_text'] as const).every(key => {
+      const m = w[key]
+      return record(m) && sampleCounts(m) && (m.samples === 0 ? m.mean_ms === null : nonnegative(m.mean_ms)) && sampleAt(m.latest_sample_at, m.samples)
+    })) return false
+  if (!record(o) || o.version !== 1 || o.source !== 'canonical_physical_attempt_output' || o.attempts !== s.attempts ||
+    !(['max_gap', 'tail_wait'] as const).every(key => {
+      const d = o[key]
+      return record(d) && sampleCounts(d) && count(d.partial_samples) && d.partial_samples <= d.unknown_samples &&
+        (d.samples === 0 ? d.mean_ms === null && d.p95_ms === null && d.max_ms === null : nonnegative(d.mean_ms) && nonnegative(d.p95_ms) && nonnegative(d.max_ms) && d.mean_ms <= d.max_ms + 1e-6 && d.p95_ms <= d.max_ms + 1e-6) &&
+        (d.partial_samples === 0 ? d.partial_max_ms === null : nonnegative(d.partial_max_ms)) && sampleAt(d.latest_sample_at, d.samples) && sampleAt(d.latest_partial_at, d.partial_samples)
+    })) return false
+  const r = o.rate
+  return record(r) && sampleCounts(r) && sampleAt(r.latest_sample_at, r.samples) && (r.samples === 0 ? r.tokens_per_second === null && r.non_reasoning_tokens === null && r.window_ms === null :
+    count(r.non_reasoning_tokens) && r.non_reasoning_tokens > 0 && nonnegative(r.window_ms) && r.window_ms > 0 && ratio(r.tokens_per_second, r.non_reasoning_tokens * 1000, r.window_ms))
+}
+
+function validSourceToolObservation(value: ProcurementToolCallObservation, observedAt: string, scope: ProcurementRequestScope['scope']): boolean {
+  if (!record(value) || value.version !== 1 || !['historical', 'not_observed', 'scope_not_covered'].includes(value.status)) return false
+  const covered = scope.capability === 'text' && scope.protocol === 'responses_http' && scope.stream === true && scope.service_tier === 'unspecified' && scope.reasoning_effort === 'low' && scope.include_encrypted_content === true &&
+    !scope.reasoning_summary && !scope.text_verbosity && !scope.thinking_mode && !scope.thinking_budget && !scope.protocol_options
+  if ((value.status === 'scope_not_covered') === covered) return false
+  if (value.status !== 'historical') return Object.keys(value).every(key => ['version', 'status'].includes(key))
+  const p = value.probe, v = value.validity
+  if (!integer(value.plan_id) || !integer(value.result_id) || !instant(value.started_at) || !instant(value.finished_at) ||
+    Date.parse(value.started_at) > Date.parse(value.finished_at) || Date.parse(value.finished_at) > Date.parse(observedAt) ||
+    !record(p) || p.version !== 1 || p.protocol !== 'responses_http' || !['pass', 'fail', 'inconclusive', 'deferred'].includes(p.status) ||
+    !record(v) || v.version !== 1 || !Object.prototype.hasOwnProperty.call(TOOL_CALL_VALIDITY_STATES, v.reason) || v.status !== TOOL_CALL_VALIDITY_STATES[v.reason] || v.evaluated_at !== observedAt) return false
+  // A template/model may map on the wire. Only its recorded scope, not the
+  // public selector or a matching status string, attests to that wire model.
+  const s = p.scope
+  if (p.valid_for_seconds !== undefined && p.valid_for_seconds !== 0 && !validToolCallEvidenceLifetime(p.valid_for_seconds) ||
+    v.freshness !== undefined && !validToolCallFreshness(p, v, value.finished_at)) return false
+  if (s !== undefined && (!record(s) || s.version !== 1 || s.template !== 'add_numbers_v1' || !p.model || s.model !== p.model || s.protocol !== 'responses_http' || s.reasoning_effort !== 'low' || s.stream !== true || s.max_output_tokens !== 512)) return false
+  return s !== undefined || (v.status === 'unknown' && v.reason === 'scope_not_observed')
+}
+
+export interface UpstreamGroupQuote { id: string; name: string; personal_rate: number | null; public_rate: number | null }
+export interface UpstreamGroupChange { kind: 'group_added' | 'group_removed' | 'group_updated'; group_id: string; at: string; before: UpstreamGroupQuote | null; after: UpstreamGroupQuote | null }
+export interface UpstreamGroupCatalogView {
+  version: 1; account_id: number; platform: string; user_id: number | null; observed_at: string
+  catalog: {
+    version: 1; provider: 'new_api' | 'sub2api'; scope: 'management_user' | 'call_key'
+    status: 'ok' | 'failed' | 'expired' | 'not_observed' | 'authorization_changed'
+    attempted_at: string; received_at: string | null; fresh_until: string | null
+    groups: UpstreamGroupQuote[]; changes: UpstreamGroupChange[]
+  }
+  impact: { sources: Array<{ id: number; name: string }>; products: Array<{ id: number; name: string }>; truncated: boolean }
+}
+
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+const integer = (value: unknown, min = 1): value is number => Number.isSafeInteger(value) && (value as number) >= min
+const instant = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value))
+
+export function validProcurementUnitQuote(value: unknown): value is ProcurementSourceUnitQuote {
+  if (!record(value) || value.version !== 1 || value.currency !== 'USD' || value.unit !== 'per_1m_tokens_base_context' ||
+    !['estimated', 'partial', 'scope_not_covered', 'evidence_expired', 'rate_unavailable', 'catalog_unavailable', 'model_not_exact', 'provider_mismatch', 'unsupported_scope', 'invalid_catalog'].includes(String(value.status))) return false
+  const number = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0
+  const computed = value.status === 'estimated' || value.status === 'partial'
+  if (typeof value.baseline_hash !== 'string' || value.catalog_updated_at !== null && !instant(value.catalog_updated_at) ||
+    value.expires_at !== null && !instant(value.expires_at) || value.effective_group_rate !== null && !number(value.effective_group_rate) ||
+    !Array.isArray(value.pending) || value.pending.length !== 3 || new Set(value.pending).size !== 3 || !value.pending.every(v => ['supplier_baseline_unverified', 'supplier_components_unverified', 'other_components_unreviewed'].includes(String(v))) ||
+    !Array.isArray(value.components) || value.components.length !== (computed ? 4 : 0)) return false
+  if (computed && (!/^[a-f0-9]{64}$/.test(value.baseline_hash) || !instant(value.expires_at) || !number(value.effective_group_rate))) return false
+  const codes = ['input', 'output', 'cache_read', 'cache_write']
+  if (!value.components.every((v, index) => record(v) && v.code === codes[index] &&
+    ['estimated', 'not_declared', 'billing_policy_differs'].includes(String(v.status)) && (v.status === 'estimated' ? number(v.amount) : v.amount === null))) return false
+  if (value.reference_comparison !== undefined) {
+    const comparable = ['catalog_unavailable', 'model_not_exact', 'provider_mismatch', 'unsupported_scope', 'invalid_catalog'].includes(String(value.status))
+    if ((!computed && !comparable) || !instant(value.expires_at) || !number(value.effective_group_rate) ||
+      !validPriceReferenceComparison(value.reference_comparison, value.components, Number(value.effective_group_rate))) return false
+  }
+  return !computed || (value.status === 'estimated' ? value.components.every(v => v.status === 'estimated') : value.components.some(v => v.status !== 'estimated'))
+}
+
+function validPriceReferenceComparison(value: unknown, components: Array<unknown>, rate: number): boolean {
+  if (!record(value) || ![1, 2].includes(Number(value.version)) || typeof value.version !== 'number' ||
+    !['not_declared', 'not_compared', 'invalid', 'conflict', 'partial', ...(value.version === 1 ? ['matched', 'different'] : ['within_ceiling', 'exceeds_ceiling'])].includes(String(value.state)) ||
+    Object.keys(value).some(key => !['version', 'state', 'components', ...(value.version === 2 ? ['coverage'] : [])].includes(key)) || !Array.isArray(value.components)) return false
+  if (value.version === 2 && (!record(value.coverage) || Object.keys(value.coverage).sort().join(',') !== 'cache_retention,context,extra_fees' ||
+    value.coverage.context !== 'all' || value.coverage.cache_retention !== 'all' || value.coverage.extra_fees !== 'none')) return false
+  if (['not_declared', 'invalid', 'conflict'].includes(String(value.state))) return value.components.length === 0
+  if (value.components.length !== 4) return false
+  const codes = ['input', 'output', 'cache_read', 'cache_write']
+  const unpriced = components.length === 0
+  if ((value.state === 'not_compared') !== unpriced) return false
+  const decimal = (v: unknown, supplier: boolean): v is string => typeof v === 'string' && (supplier ? /^(0|[1-9][0-9]{0,8})(\.[0-9]{1,12})?$/ : /^(0|[1-9][0-9]*)(\.[0-9]+)?$/).test(v) && v.length <= 350
+  const compare = (left: string, right: string) => {
+    const [a, af = ''] = left.split('.'), [b, bf = ''] = right.split('.'), scale = Math.max(af.length, bf.length)
+    const av = BigInt(a! + af.padEnd(scale, '0')), bv = BigInt(b! + bf.padEnd(scale, '0'))
+    return av < bv ? -1 : av > bv ? 1 : 0
+  }
+  const pass = value.version === 2 ? 'within_ceiling' : 'matched', fail = value.version === 2 ? 'exceeds_ceiling' : 'different'
+  let state: string = pass
+  for (let i = 0; i < value.components.length; i++) {
+    const c = value.components[i], local = components[i]
+    if (!record(c) || c.code !== codes[i] || Object.keys(c).sort().join(',') !== 'catalog_price,code,state,supplier_price' ||
+      c.supplier_price !== null && !decimal(c.supplier_price, true) || c.catalog_price !== null && !decimal(c.catalog_price, false)) return false
+    if (unpriced) {
+      if (c.catalog_price !== null || c.state !== (c.supplier_price === null ? 'not_declared' : 'catalog_unavailable') || value.version === 2 && c.supplier_price === null) return false
+      continue
+    }
+    if (!record(local) || c.code !== local.code) return false
+    if (value.version === 2 && c.supplier_price === null) return false
+    if ((c.catalog_price !== null) !== (local.status === 'estimated')) return false
+    if (c.catalog_price !== null) {
+      const amount = Number(c.catalog_price) * rate
+      if (!Number.isFinite(amount) || typeof local.amount !== 'number' || Math.abs(amount - local.amount) > Math.max(Math.abs(amount), Math.abs(local.amount)) * 1e-9) return false
+    }
+    const comparison = c.supplier_price === null || c.catalog_price === null ? null : compare(c.catalog_price as string, c.supplier_price as string)
+    const expected = c.supplier_price === null ? 'not_declared' : c.catalog_price === null ? 'catalog_unavailable' : (value.version === 2 ? comparison! <= 0 : comparison === 0) ? pass : fail
+    if (c.state !== expected) return false
+    if (expected === fail) state = fail
+    else if (expected !== pass && state === pass) state = 'partial'
+  }
+  return unpriced ? value.state === 'not_compared' : value.state === state
+}
+
+export function validProcurementSourceEvidence(value: unknown): value is ProcurementSourceEvidence {
+  if (!record(value) || value.version !== 1 || !instant(value.assessed_at) || !record(value.selection) || !record(value.models)) return false
+  const s = value.selection, m = value.models
+  const dates = (v: Record<string, unknown>) => (v.observed_at === null || instant(v.observed_at)) && (v.expires_at === null || instant(v.expires_at))
+  const live = (v: Record<string, unknown>) => instant(v.observed_at) && instant(v.expires_at) && Date.parse(v.observed_at) <= Date.parse(value.assessed_at as string) && Date.parse(v.expires_at) > Date.parse(value.assessed_at as string)
+  const token = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max && /^[\x21-\x7e]+$/.test(v) && !v.includes('*')
+  const selection = ['supplier_declared', 'receipt_confirmed'].includes(String(s.status))
+  return ['unavailable', 'not_observed', 'failed', 'invalid', 'expired', 'unverified', 'mismatch', 'supplier_declared', 'receipt_confirmed'].includes(String(s.status)) &&
+    ['none', 'new_api.management', 'sub2api.key_billing'].includes(String(s.source)) && typeof s.group_id === 'string' && s.group_id.length <= 256 && dates(s) &&
+    (!selection || s.group_id !== '' && live(s) && (s.status === 'supplier_declared' ? s.source === 'new_api.management' : s.source === 'sub2api.key_billing')) &&
+    (s.effective_group_rate === undefined || s.effective_group_rate === null || typeof s.effective_group_rate === 'number' && Number.isFinite(s.effective_group_rate) && s.effective_group_rate >= 0) &&
+    ['unavailable', 'not_declared', 'invalid', 'expired', 'declared'].includes(String(m.status)) && ['', 'new_api.pricing', 'sub2api.key_billing'].includes(String(m.source)) && typeof m.source_version === 'string' && dates(m) &&
+    (m.status !== 'declared' || selection && live(m) && token(m.source_version, 128) && (s.source === 'new_api.management' ? m.source === 'new_api.pricing' : m.source === 'sub2api.key_billing')) &&
+    Array.isArray(m.entries) && m.entries.length <= 128 && (m.status === 'declared' ? m.entries.length > 0 : m.entries.length === 0) && m.entries.every(e => record(e) &&
+      token(e.model, 200) && token(e.protocol, 64) && token(e.service_tier, 64) && token(e.reasoning_effort, 64) && token(e.context, 64) &&
+      (e.capability === undefined || e.capability === 'text' || e.capability === 'client_function' && ['responses_http', 'responses_ws_v2'].includes(String(e.protocol))) &&
+      (e.group_rate_applies === null || typeof e.group_rate_applies === 'boolean') && ['covered', 'excluded', 'unknown', 'conflict', 'expired'].includes(String(e.conclusion)) &&
+      (e.reasoning_summary === undefined || ['none', 'auto', 'concise', 'detailed'].includes(String(e.reasoning_summary))) &&
+      (e.include_encrypted_content === undefined || typeof e.include_encrypted_content === 'boolean') && (e.text_verbosity === undefined || ['low', 'medium', 'high'].includes(String(e.text_verbosity))) &&
+      (e.unit_quote === undefined || validProcurementUnitQuote(e.unit_quote) && (!['estimated', 'partial'].includes(e.unit_quote.status) && e.unit_quote.reference_comparison === undefined || e.conclusion === 'covered' &&
+        e.unit_quote.effective_group_rate === s.effective_group_rate && Date.parse(e.unit_quote.expires_at!) <= Date.parse(m.expires_at as string) &&
+        Date.parse(e.unit_quote.expires_at!) <= Date.parse(s.expires_at as string) && Date.parse(e.unit_quote.expires_at!) > Date.parse(value.assessed_at as string))))
+}
+
+export function validUpstreamGroupCatalog(value: unknown): value is UpstreamGroupCatalogView {
+  const rate = (v: unknown) => v === null || typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1e6
+  const quote = (v: unknown) => record(v) && typeof v.id === 'string' && v.id.length > 0 && v.id.length <= 256 && typeof v.name === 'string' && rate(v.personal_rate) && rate(v.public_rate)
+  if (!record(value) || value.version !== 1 || !integer(value.account_id) || typeof value.platform !== 'string' || !instant(value.observed_at) || !record(value.catalog) || !record(value.impact)) return false
+  const c = value.catalog, impact = value.impact
+  return c.version === 1 && ['ok', 'failed', 'expired', 'not_observed', 'authorization_changed'].includes(String(c.status)) &&
+    (c.provider === 'new_api' && c.scope === 'management_user' && integer(value.user_id) || c.provider === 'sub2api' && c.scope === 'call_key' && value.user_id === null) &&
+    instant(c.attempted_at) && (c.received_at === null || instant(c.received_at)) && (c.fresh_until === null || instant(c.fresh_until)) &&
+    (c.status !== 'ok' || instant(c.received_at) && instant(c.fresh_until) && Date.parse(c.fresh_until) > Date.parse(c.received_at) && Date.parse(c.fresh_until) > Date.parse(value.observed_at)) &&
+    Array.isArray(c.groups) && c.groups.length <= 1024 && c.groups.every(quote) && new Set(c.groups.map(g => g.id)).size === c.groups.length &&
+    Array.isArray(c.changes) && c.changes.length <= 100 && c.changes.every(v => record(v) && ['group_added', 'group_removed', 'group_updated'].includes(String(v.kind)) && typeof v.group_id === 'string' && instant(v.at) &&
+      (v.before === null || quote(v.before) && record(v.before) && v.before.id === v.group_id) && (v.after === null || quote(v.after) && record(v.after) && v.after.id === v.group_id) &&
+      (v.kind === 'group_added' ? v.before === null && v.after !== null : v.kind === 'group_removed' ? v.before !== null && v.after === null : v.before !== null && v.after !== null)) &&
+    ['sources', 'products'].every(key => Array.isArray(impact[key]) && impact[key].length <= 100 && impact[key].every(v => record(v) && integer(v.id) && typeof v.name === 'string')) && typeof impact.truncated === 'boolean'
+}
+
+export async function getUpstreamGroupCatalog(accountID: number, signal?: AbortSignal): Promise<UpstreamGroupCatalogView> {
+  const { data } = await apiClient.get<unknown>(`/admin/accounts/${accountID}/upstream-billing-probe/catalog`, { signal })
+  if (!validUpstreamGroupCatalog(data) || data.account_id !== accountID) throw new Error('Invalid upstream group quotation response')
+  return data
+}
+
+export function validProcurementSourceMapping(value: unknown): value is ProcurementSourceMapping {
+  if (!record(value)) return false
+  return ['site_id', 'source_group_id', 'site_revision', 'source_group_revision', 'local_group_id'].every(key => integer(value[key])) &&
+    ['id', 'account_id', 'revision'].every(key => integer(value[key], 0)) &&
+    ['site_code', 'site_name', 'platform', 'external_group_id', 'external_group_name', 'local_group_name', 'local_group_platform', 'local_group_status', 'account_name', 'account_platform', 'account_status'].every(key => typeof value[key] === 'string') &&
+    value.site_code !== '' && value.external_group_id !== '' &&
+    ['source_group_enabled', 'local_group_deleted', 'account_deleted', 'in_local_group', 'enabled'].every(key => typeof value[key] === 'boolean') &&
+    ['pending_verification', 'paused', 'blocked', 'review_required'].includes(String(value.conclusion)) &&
+    ['current', 'changed', 'unknown'].includes(String(value.route_identity)) &&
+    value.source_identity === 'declared' && value.fixed_group_selection === 'unverified' && value.dispatchable === false &&
+    (value.evidence === undefined || validProcurementSourceEvidence(value.evidence)) &&
+    (value.evidence === undefined || !['supplier_declared', 'receipt_confirmed'].includes(String((value.evidence as ProcurementSourceEvidence).selection.status)) || (value.evidence as ProcurementSourceEvidence).selection.group_id === value.external_group_id) &&
+    Array.isArray(value.reasons) && value.reasons.length > 0 && value.reasons.every(reason => typeof reason === 'string') &&
+    instant(value.updated_at) && (value.account_id === 0 ? value.id === 0 && value.revision === 0 : integer(value.id) && integer(value.revision))
+}
+export function validProcurementSourcePage(value: unknown): value is ProcurementSourcePage {
+  return record(value) && value.version === 1 && instant(value.observed_at) && integer(value.page) &&
+    integer(value.page_size) && value.page_size <= 100 && integer(value.total, 0) && Array.isArray(value.items) &&
+    value.items.length <= value.page_size && value.items.every(validProcurementSourceMapping) && value.total >= value.items.length
+}
+
+const base = '/admin/upstream-procurement/source-mappings'
+export async function listProcurementSources(params: { search: string; platform: string; page: number; page_size: number }, signal?: AbortSignal): Promise<ProcurementSourcePage> {
+  const { data } = await apiClient.get<unknown>(base, { params, signal })
+  if (!validProcurementSourcePage(data) || data.page !== params.page || data.page_size !== params.page_size) throw new Error('Invalid source inventory response')
+  return data
+}
+export async function getProcurementSource(id: number): Promise<ProcurementSourceMapping> {
+  const { data } = await apiClient.get<unknown>(`${base}/${id}`)
+  if (!validProcurementSourceMapping(data) || data.id !== id) throw new Error('Invalid source mapping response')
+  return data
+}
+export async function createProcurementSource(command: CreateProcurementSourceMapping): Promise<ProcurementSourceMapping> {
+  const { data } = await apiClient.post<unknown>(base, command)
+  if (!validProcurementSourceMapping(data) || data.site_code !== command.site_code || data.external_group_id !== command.external_group_id ||
+    data.local_group_id !== command.local_group_id || data.account_id !== command.account_id || data.platform !== command.platform) throw new Error('Invalid source mapping receipt')
+  return data
+}
+export async function setProcurementSourceEnabled(item: ProcurementSourceMapping): Promise<ProcurementSourceMapping> {
+  const { data } = await apiClient.put<unknown>(`${base}/${item.id}`, { version: 1, expected_revision: item.revision, enabled: !item.enabled, confirm: true })
+  if (!validProcurementSourceMapping(data) || data.id !== item.id || data.revision !== item.revision + 1 || data.enabled !== !item.enabled) throw new Error('Invalid source mapping receipt')
+  return data
+}
+export async function deleteProcurementSource(item: ProcurementSourceMapping): Promise<void> {
+  const { data } = await apiClient.delete<{ deleted: number }>(`${base}/${item.id}`, { data: { version: 1, expected_revision: item.revision, confirm: true } })
+  if (data?.deleted !== item.id) throw new Error('Invalid deletion receipt')
+}

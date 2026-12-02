@@ -9,11 +9,52 @@ import (
 	"errors"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/regional"
+	"github.com/stretchr/testify/require"
 )
+
+func TestRegionalSchedulerProcurementJSONRejectsPartialPublish(t *testing.T) {
+	group := profitControlTestGroup(7, 0, 0)
+	group.ProcurementPolicy = &ProcurementPolicy{Version: 3, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{Codes: []string{"low"}}}
+	doc := RegionalSchedulerDocument{Version: 3, Groups: []*Group{group}, ProcurementCatalog: procurementBucketTestCatalog(), Buckets: []RegionalSchedulerBucket{}, Availability: []RegionalAccountAvailability{}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	policy, err := json.Marshal(group.ProcurementPolicy)
+	require.NoError(t, err)
+	replica := regionalTestReplica(t, filepath.Join(t.TempDir(), "strict-json"), true)
+	require.NoError(t, replica.PublishNext(t.Context(), "test", time.Minute, raw))
+	before, err := replica.Current()
+	require.NoError(t, err)
+	for name, broken := range map[string]string{
+		"missing policy bound":      strings.Replace(string(raw), string(policy), strings.Replace(string(policy), `"max_rate":null,`, "", 1), 1),
+		"duplicate policy version":  strings.Replace(string(raw), string(policy), strings.Replace(string(policy), `"version":3`, `"version":1,"version":3`, 1), 1),
+		"overwritten bucket filter": strings.Replace(string(raw), string(policy), strings.Replace(string(policy), `"buckets":{"codes":["low"]}`, `"buckets":{"codes":["low"]},"buckets":{"codes":null}`, 1), 1),
+		"missing catalog bound":     strings.Replace(string(raw), `"max_rate":"0.03"`, `"unused":null`, 1),
+		"overwritten catalog bound": strings.Replace(string(raw), `"max_rate":"0.03"`, `"max_rate":"0.03","max_rate":null`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEqual(t, string(raw), broken)
+			require.Error(t, replica.PublishNext(t.Context(), "test", time.Minute, []byte(broken)))
+			after, err := replica.Current()
+			require.NoError(t, err)
+			require.Equal(t, before.Revision, after.Revision)
+			require.Equal(t, before.ExpiresAt, after.ExpiresAt)
+			require.Equal(t, before.Payload, after.Payload, "a rejected document must leave the last complete view intact")
+		})
+	}
+	require.NoError(t, replica.PublishNext(t.Context(), "test", time.Minute, raw))
+	after, err := replica.Current()
+	require.NoError(t, err)
+	require.Greater(t, after.Revision, before.Revision)
+	loaded, err := decodeRegionalScheduler(after.Payload)
+	require.NoError(t, err)
+	require.Equal(t, []string{"low"}, loaded.Groups[0].ProcurementPolicy.Buckets.Codes)
+}
 
 func regionalTestReplica(t *testing.T, path string, bootstrap bool) *regional.Replica {
 	t.Helper()
@@ -187,5 +228,108 @@ func TestRegionalSchedulerWorkerCancellation(t *testing.T) {
 	cancel()
 	if err := RunRegionalSchedulerSync(ctx, r, "https://unused.invalid", nil, time.Second, time.Minute); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+type regionalProcurementGroupRepo struct {
+	GroupRepository
+	groups []*Group
+	reads  int
+}
+
+func (r *regionalProcurementGroupRepo) GetByIDLite(context.Context, int64) (*Group, error) {
+	g := r.groups[r.reads%len(r.groups)]
+	r.reads++
+	return g, nil
+}
+
+func TestRegionalSchedulerProcurementExportRejectsConflictingAuthority(t *testing.T) {
+	group := profitControlTestGroup(7, 0, 0)
+	group.ProcurementPolicy = &ProcurementPolicy{Version: 3, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{Codes: []string{"low"}}}
+	group.ProcurementCatalog = procurementBucketTestCatalog()
+	newer := *group
+	newer.ProcurementCatalog = group.ProcurementCatalog.WithRevision(2)
+	groups := &regionalProcurementGroupRepo{groups: []*Group{group, &newer}}
+	accounts := &regionalExportRepo{accounts: []Account{{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, GroupIDs: []int64{7}}}}
+	svc := NewSchedulerSnapshotService(nil, nil, accounts, groups, nil)
+	buckets := []SchedulerBucket{{GroupID: 7, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}, {GroupID: 7, Platform: PlatformOpenAI, Mode: SchedulerModeForced}}
+	replica := regionalTestReplica(t, filepath.Join(t.TempDir(), "export"), true)
+	require.NoError(t, svc.PublishRegionalScheduler(t.Context(), replica, "test", time.Minute, buckets[:1], []int64{1}))
+	before, err := replica.Current()
+	require.NoError(t, err)
+	doc, err := decodeRegionalScheduler(before.Payload)
+	require.NoError(t, err)
+	require.Equal(t, 3, doc.Version)
+	require.EqualValues(t, 1, doc.ProcurementCatalog.Revision)
+	groups.reads = 0
+	require.ErrorContains(t, svc.PublishRegionalScheduler(t.Context(), replica, "test", time.Minute, buckets, []int64{1}), "conflicting regional procurement catalogs")
+	after, err := replica.Current()
+	require.NoError(t, err)
+	require.Equal(t, before.Revision, after.Revision)
+	require.Equal(t, before.ExpiresAt, after.ExpiresAt)
+	groups.groups = []*Group{group}
+	group.ProcurementCatalog = nil
+	require.ErrorContains(t, svc.PublishRegionalScheduler(t.Context(), replica, "test", time.Minute, buckets[:1], []int64{1}), "requires procurement catalog authority")
+	group.ProcurementCatalog = procurementBucketTestCatalog().WithRevision(3)
+	require.NoError(t, svc.PublishRegionalScheduler(t.Context(), replica, "test", time.Minute, buckets, []int64{1}))
+	group.ProcurementPolicy = procurementSourceGroupTestPolicy()
+	group.ProcurementSources = procurementSourceGroupTestSnapshot(group.ID, []int64{1})
+	require.NoError(t, svc.PublishRegionalScheduler(t.Context(), replica, "test", time.Minute, buckets, []int64{1}))
+	before, err = replica.Current()
+	require.NoError(t, err)
+	doc, err = decodeRegionalScheduler(before.Payload)
+	require.NoError(t, err)
+	require.Equal(t, 4, doc.Version)
+	local, err := NewRegionalSchedulerReader(replica)
+	require.NoError(t, err)
+	receiver := NewSchedulerSnapshotService(nil, nil, nil, nil, nil)
+	receiver.SetLocalSnapshotReader(local)
+	current, err := receiver.GetGroupByIDLite(t.Context(), group.ID)
+	require.NoError(t, err)
+	require.Equal(t, []int64{1}, current.ProcurementSources.AccountIDs)
+	group.ProcurementSources = nil
+	require.ErrorContains(t, svc.PublishRegionalScheduler(t.Context(), replica, "test", time.Minute, buckets, []int64{1}), "requires procurement source authority")
+	after, err = replica.Current()
+	require.NoError(t, err)
+	require.Equal(t, before.Revision, after.Revision)
+	require.Equal(t, before.ExpiresAt, after.ExpiresAt)
+	group.ProcurementSources = procurementSourceGroupTestSnapshot(group.ID, []int64{})
+	require.NoError(t, svc.PublishRegionalScheduler(t.Context(), replica, "test", time.Minute, buckets, []int64{1}))
+	current, err = receiver.GetGroupByIDLite(t.Context(), group.ID)
+	require.NoError(t, err)
+	require.Empty(t, current.ProcurementSources.AccountIDs)
+	newer = *group
+	newer.ProcurementSources = procurementSourceGroupTestSnapshot(group.ID, []int64{1})
+	groups.groups = []*Group{group, &newer}
+	groups.reads = 0
+	require.ErrorContains(t, svc.PublishRegionalScheduler(t.Context(), replica, "test", time.Minute, buckets, []int64{1}), "conflicting regional procurement sources")
+
+}
+
+func TestRegionalSchedulerProcurementSourceGroupsAuthority(t *testing.T) {
+	group := profitControlTestGroup(7, 0, 0)
+	group.ProcurementPolicy = procurementSourceGroupTestPolicy()
+	source := procurementSourceGroupTestSnapshot(7, []int64{901})
+	doc := RegionalSchedulerDocument{Version: 4, Groups: []*Group{group}, ProcurementCatalog: procurementBucketTestCatalog(), ProcurementSources: []*domain.ProcurementSourceSnapshot{source}, Buckets: []RegionalSchedulerBucket{}, Availability: []RegionalAccountAvailability{}}
+	raw, err := json.Marshal(doc)
+	require.NoError(t, err)
+	decoded, err := decodeRegionalScheduler(raw)
+	require.NoError(t, err)
+	require.Equal(t, []int64{901}, decoded.Groups[0].ProcurementSources.AccountIDs)
+	decoded.Groups[0].ProcurementSources.AccountIDs[0] = 999
+	require.Equal(t, int64(901), source.AccountIDs[0])
+	for _, change := range []func(*RegionalSchedulerDocument){
+		func(d *RegionalSchedulerDocument) { d.Version = 3 }, func(d *RegionalSchedulerDocument) { d.ProcurementSources = nil }, func(d *RegionalSchedulerDocument) {
+			d.ProcurementSources = append(d.ProcurementSources, source.Clone())
+		},
+		func(d *RegionalSchedulerDocument) { d.ProcurementSources[0].PolicyRevision++ }, func(d *RegionalSchedulerDocument) { d.ProcurementSources[0].ProductGroupID++ }, func(d *RegionalSchedulerDocument) { d.ProcurementSources[0].GroupIDs = []int64{701} },
+	} {
+		copy := doc
+		copy.ProcurementSources = []*domain.ProcurementSourceSnapshot{source.Clone()}
+		change(&copy)
+		raw, err := json.Marshal(copy)
+		require.NoError(t, err)
+		_, err = decodeRegionalScheduler(raw)
+		require.Error(t, err)
 	}
 }

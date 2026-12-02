@@ -69,10 +69,12 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
@@ -89,6 +91,11 @@ const (
 	openAIProfitFilterReasonGroupConfigUnavailable  = "profit_group_config_unavailable"
 	openAIProfitFilterReasonUpstreamRateUnavailable = "profit_upstream_rate_unavailable"
 	openAIProfitFilterReasonAccountSaleRateMismatch = "profit_account_sale_rate_mismatch"
+	openAIProfitFilterReasonProcurementRange        = "procurement_range"
+	openAIProfitFilterReasonProcurementSource       = "procurement_source"
+	openAIProfitFilterReasonProcurementBucket       = "procurement_bucket"
+	openAIProfitFilterReasonProcurementCatalog      = "procurement_catalog_unavailable"
+	openAIProfitFilterReasonProcurementUnavailable  = "procurement_policy_unavailable"
 
 	// 槽位获取后的账号刷新失败由终检返回，沿用 refresh_failure_total 观测。
 	openAIProfitFilterReasonAccountRefreshFailed = "profit_account_refresh_failed"
@@ -111,6 +118,23 @@ type openAIProfitControlSuppressCtxKey struct{}
 // openAIPricingAtCtxKey 携带请求级定价时刻 pricingAt：门的 D 与 RecordUsage
 // 的高峰因子共用，保证一个请求从准入到扣费不中途变价。
 type openAIPricingAtCtxKey struct{}
+
+// A pricing-only handoff also attests to the admitted turn's billing model.
+// Wire/route proof remains independent and must be provided by the transport.
+type openAIAdmittedTurnPricingCtxKey struct{}
+type openAIWSTurnBillingSourceCtxKey struct{}
+
+// WithOpenAIWSTurnBillingModel records the current frame's public/Key model
+// and whether its captured billing mapping is within the native text contract.
+// A later channel-cache edit must not turn a response-priced admitted frame
+// into a proven fixed-model bill. No mapping object or request is retained.
+func WithOpenAIWSTurnBillingModel(ctx context.Context, public, keyModel string, mapping ChannelMappingResult) context.Context {
+	ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, strings.Clone(public))
+	ctx = context.WithValue(ctx, apiKeyMappedModelContextKey{}, strings.Clone(keyModel))
+	known := !mapping.Mapped && (mapping.BillingModelSource == "" || mapping.BillingModelSource == BillingModelSourceRequested ||
+		mapping.BillingModelSource == BillingModelSourceChannelMapped || mapping.BillingModelSource == BillingModelSourceUpstream)
+	return context.WithValue(ctx, openAIWSTurnBillingSourceCtxKey{}, known)
+}
 
 // clampProfitControlThreshold 归一化利润门阈值。Validate/Normalize 已保证
 // margin+buffer < 1，这里只对存量脏数据兜底：阈值非有限或为负时按 0 处理
@@ -166,8 +190,8 @@ func profitControlAccountRateAt(account *Account, attemptAt time.Time) (float64,
 	return math.Max(saved, current), ""
 }
 
-// openAIProfitControlGate 是一个请求的利润准入门。除 pricingAt 外全部为预计算
-// 标量：候选过滤热路径上每账号只做一次快照解码与一次浮点比较。
+// openAIProfitControlGate stores the request's precomputed price threshold.
+// Candidate checks also consume any applicable, fresh scope declaration.
 type openAIProfitControlGate struct {
 	// groupID 是门配置来源的被调度分组；请求内按分组复用（failover 阈值稳定），
 	// composite 等跨分组调度切换分组时重新解析。
@@ -177,9 +201,19 @@ type openAIProfitControlGate struct {
 	// threshold = D(pricingAt) × (1 − margin − buffer)，账号倍率必须 <= 它。
 	threshold float64
 	// pricingAt 是本请求的统一定价时刻（D 侧）。
-	pricingAt time.Time
+	pricingAt     time.Time
+	userGroupRate requestUserGroupRate
 	// configUnavailable 拒绝未知配置，不能用 threshold=0 代替（那会放行免费账号）。
-	configUnavailable bool
+	configUnavailable  bool
+	procurementCatalog *domain.ProcurementCatalog
+	procurementPolicy  *ProcurementPolicy
+	procurementSources *domain.ProcurementSourceSnapshot
+	procurementGroup   func(context.Context) (*Group, error)
+	qualityReader      QualityScopeEvidenceReader
+	qualityCache       *sync.Map
+	availabilityReader AccountAvailabilityReader
+	availabilityCache  *sync.Map
+	textCost           func(context.Context, *Account, *AvailabilityRequestScope) *ProcurementComponentPricePreview
 }
 
 func profitControlUnavailableGroupGate(groupID int64, pricingAt time.Time) *openAIProfitControlGate {
@@ -194,6 +228,9 @@ func profitControlUnavailableGroupGate(groupID int64, pricingAt time.Time) *open
 // 只固定 pricingAt、不装门。handler 各文本入口应在选号循环前调用一次。
 func (s *OpenAIGatewayService) WithOpenAIRequestPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
+	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, requestUserGroupRate{})
+	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil))
+	ctx = context.WithValue(ctx, openAIProfitControlDisabledGroupCtxKey{}, int64(0))
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
 	return s.withOpenAIProfitControlGate(ctx, groupID), pricingAt
 }
@@ -212,7 +249,9 @@ func WithOpenAIProfitControlSuppressed(ctx context.Context) context.Context {
 // 包括已确认关闭的成员分组；无既有决定时回退入口分组。抑制标记下只刷新 pricingAt。
 func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
+	ctx = context.WithValue(ctx, procurementPhysicalHTTPKey{}, false)
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)
+	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, requestUserGroupRate{})
 	if _, suppressed := ctx.Value(openAIProfitControlSuppressCtxKey{}).(struct{}); suppressed {
 		return ctx, pricingAt
 	}
@@ -227,7 +266,7 @@ func (s *OpenAIGatewayService) WithOpenAITurnPricingContext(ctx context.Context,
 		return withProfitControlDisabledGroup(ctx, groupID), pricingAt
 	}
 	openAIProfitControlObserverInstance.recordInstall(gate.groupID, gate.platform, gate.threshold)
-	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate), pricingAt
+	return withProfitControlSaleGate(ctx, gate), pricingAt
 }
 
 // openAIPricingAtFromContext 返回请求级定价时刻；未装配（内部调用、非文本
@@ -243,6 +282,27 @@ func openAIPricingAtFromContext(ctx context.Context) (time.Time, bool) {
 func OpenAIPricingAtFromContext(ctx context.Context) time.Time {
 	pricingAt, _ := openAIPricingAtFromContext(ctx)
 	return pricingAt
+}
+
+// WithOpenAIAdmittedTurnPricing transfers only an already admitted pricing
+// decision. The live receiver owns cancellation, leases, authorization and
+// protocol evidence; the source's request, credentials and body are not kept.
+// Only primitive public/Key-mapped model names accompany the price. Explicit
+// empty values also end a preceding turn's gate, price or billing model.
+func WithOpenAIAdmittedTurnPricing(ctx, source context.Context) context.Context {
+	gate, _ := source.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	disabled, _ := source.Value(openAIProfitControlDisabledGroupCtxKey{}).(int64)
+	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+	ctx = context.WithValue(ctx, openAIProfitControlDisabledGroupCtxKey{}, disabled)
+	at := OpenAIPricingAtFromContext(source)
+	public, known := RequestedPublicModelFromContext(source)
+	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, at)
+	ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, strings.Clone(public))
+	ctx = context.WithValue(ctx, apiKeyMappedModelContextKey{}, strings.Clone(APIKeyMappedModelFromContext(source)))
+	ctx = context.WithValue(ctx, openAIAdmittedTurnPricingCtxKey{}, known && !at.IsZero())
+	billingKnown, _ := source.Value(openAIWSTurnBillingSourceCtxKey{}).(bool)
+	ctx = context.WithValue(ctx, openAIWSTurnBillingSourceCtxKey{}, billingKnown)
+	return WithUsageUserGroupRate(ctx, source)
 }
 
 // withOpenAIProfitControlGate 解析分组利润控制配置；启用时把预计算好的准入门
@@ -266,7 +326,7 @@ func (s *OpenAIGatewayService) withOpenAIProfitControlGate(ctx context.Context, 
 		return withProfitControlDisabledGroup(ctx, groupID)
 	}
 	openAIProfitControlObserverInstance.recordInstall(gate.groupID, gate.platform, gate.threshold)
-	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+	return withProfitControlSaleGate(ctx, gate)
 }
 
 func withProfitControlDisabledGroup(ctx context.Context, groupID *int64) context.Context {
@@ -321,18 +381,30 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 		billingGroup = ctxGroup
 	}
 	downstream := billingGroup.RateMultiplier
-	if userID, _ := ctx.Value(ctxkey.UserID).(int64); userID > 0 {
+	userID, _ := ctx.Value(ctxkey.UserID).(int64)
+	if userID > 0 {
 		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
 	}
+	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: downstream}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 
 	deduction := group.ProfitMinMargin + group.ProfitSafetyBuffer
 	threshold := clampProfitControlThreshold(downstream * (1 - deduction))
 	return &openAIProfitControlGate{
-		groupID:   *groupID,
-		platform:  group.Platform,
-		threshold: threshold,
-		pricingAt: pricingAt,
+		groupID:            *groupID,
+		platform:           group.Platform,
+		threshold:          threshold,
+		pricingAt:          pricingAt,
+		userGroupRate:      userRate,
+		procurementPolicy:  group.ProcurementPolicy.Clone(),
+		procurementCatalog: group.ProcurementCatalog.Clone(),
+		procurementSources: group.ProcurementSources.Clone(),
+		procurementGroup:   procurementPolicyGroupReader(s.schedulerSnapshot, nil, *groupID),
+		qualityReader:      procurementQualityReader(s.schedulerSnapshot, nil),
+		qualityCache:       &sync.Map{},
+		availabilityReader: procurementAvailabilityReader(s.schedulerSnapshot, s.availabilityReader),
+		availabilityCache:  &sync.Map{},
+		textCost:           procurementTextCostEvaluator(s.channelService, billingGroup, downstream, pricingAt, group.ProfitMinMargin, group.ProfitSafetyBuffer),
 	}
 }
 
@@ -370,7 +442,7 @@ func ContextWithSelectionProfitGate(ctx context.Context, sel *AccountSelectionRe
 	if existing, ok := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate); ok && existing == sel.profitGate {
 		return ctx
 	}
-	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, sel.profitGate)
+	return withProfitControlSaleGate(ctx, sel.profitGate)
 }
 
 // openAIProfitControlVetoReason 报告利润门是否否决该账号。ctx 中没有门
@@ -384,7 +456,8 @@ func openAIProfitControlVetoReason(ctx context.Context, account *Account) (bool,
 		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, openAIProfitFilterReasonGroupConfigUnavailable)
 		return true, openAIProfitFilterReasonGroupConfigUnavailable
 	}
-	upstream, reason := profitControlAccountRateAt(account, timezone.Now())
+	attemptAt := timezone.Now()
+	upstream, reason := profitControlAccountRateAt(account, attemptAt)
 	if reason != "" {
 		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
 		return true, reason
@@ -392,6 +465,26 @@ func openAIProfitControlVetoReason(ctx context.Context, account *Account) (bool,
 	if profitControlOverThreshold(upstream, gate.threshold) {
 		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, openAIProfitFilterReasonThreshold)
 		return true, openAIProfitFilterReasonThreshold
+	}
+	if reason := procurementPolicyVetoReason(gate.procurementPolicy, gate.procurementCatalog, account, upstream, gate.procurementSources, gate.groupID); reason != "" {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
+		return true, reason
+	}
+	if reason := procurementQualityCandidateVetoReason(ctx, account); reason != "" {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
+		return true, reason
+	}
+	if reason := procurementAvailabilityCandidateVetoReason(ctx, account); reason != "" {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
+		return true, reason
+	}
+	if reason := upstreamBillingCandidateVetoReason(ctx, account, attemptAt); reason != "" {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
+		return true, reason
+	}
+	if reason := procurementTextCostVetoReason(ctx, gate, account); reason != "" {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
+		return true, reason
 	}
 	return false, ""
 }
@@ -467,14 +560,26 @@ func (s *OpenAIGatewayService) bindOpenAIStickySessionAfterAdmission(ctx context
 // 构成，不能当作精确的请求数或账号数。
 
 type openAIProfitControlGroupStats struct {
-	installs         atomic.Int64
-	vetoThreshold    atomic.Int64
-	vetoInvalidRate  atomic.Int64
-	vetoGroupConfig  atomic.Int64
-	vetoUpstreamRate atomic.Int64
-	vetoSaleRate     atomic.Int64
-	refreshFailures  atomic.Int64
-	lastLogUnixMilli atomic.Int64
+	installs                atomic.Int64
+	vetoThreshold           atomic.Int64
+	vetoInvalidRate         atomic.Int64
+	vetoGroupConfig         atomic.Int64
+	vetoUpstreamRate        atomic.Int64
+	vetoSaleRate            atomic.Int64
+	vetoScope               atomic.Int64
+	vetoProcurement         atomic.Int64
+	vetoTextCost            atomic.Int64
+	vetoTextCostUnknown     atomic.Int64
+	vetoSource              atomic.Int64
+	vetoPolicy              atomic.Int64
+	vetoBucket              atomic.Int64
+	vetoCatalog             atomic.Int64
+	vetoQuality             atomic.Int64
+	vetoQualityUnknown      atomic.Int64
+	vetoAvailability        atomic.Int64
+	vetoAvailabilityUnknown atomic.Int64
+	refreshFailures         atomic.Int64
+	lastLogUnixMilli        atomic.Int64
 }
 
 type openAIProfitControlObserver struct {
@@ -521,6 +626,32 @@ func (o *openAIProfitControlObserver) recordVeto(groupID int64, platform string,
 		s.vetoUpstreamRate.Add(1)
 	case openAIProfitFilterReasonAccountSaleRateMismatch:
 		s.vetoSaleRate.Add(1)
+	case openAIProfitFilterReasonProcurementRange:
+		s.vetoProcurement.Add(1)
+	case openAIProfitFilterReasonProcurementSource:
+		s.vetoSource.Add(1)
+	case openAIProfitFilterReasonProcurementBucket:
+		s.vetoBucket.Add(1)
+	case openAIProfitFilterReasonProcurementCatalog:
+		s.vetoCatalog.Add(1)
+	case "procurement_quality_failed":
+		s.vetoQuality.Add(1)
+	case "procurement_quality_unavailable":
+		s.vetoQualityUnknown.Add(1)
+	case "procurement_availability_failed":
+		s.vetoAvailability.Add(1)
+	case "procurement_availability_unavailable":
+		s.vetoAvailabilityUnknown.Add(1)
+	case "procurement_text_cost_failed":
+		s.vetoTextCost.Add(1)
+	case "procurement_text_cost_unavailable":
+		s.vetoTextCostUnknown.Add(1)
+	case openAIProfitFilterReasonProcurementUnavailable:
+		s.vetoPolicy.Add(1)
+	default:
+		if strings.HasPrefix(reason, "profit_upstream_scope_") {
+			s.vetoScope.Add(1)
+		}
 	}
 	o.maybeLog(groupID, platform, threshold, s)
 }
@@ -552,6 +683,18 @@ func (o *openAIProfitControlObserver) maybeLog(groupID int64, platform string, t
 		"veto_group_config_unavailable_total", s.vetoGroupConfig.Load(),
 		"veto_upstream_rate_unavailable_total", s.vetoUpstreamRate.Load(),
 		"veto_account_sale_rate_mismatch_total", s.vetoSaleRate.Load(),
+		"veto_upstream_scope_total", s.vetoScope.Load(),
+		"veto_procurement_range_total", s.vetoProcurement.Load(),
+		"veto_procurement_source_total", s.vetoSource.Load(),
+		"veto_procurement_bucket_total", s.vetoBucket.Load(),
+		"veto_procurement_catalog_unavailable_total", s.vetoCatalog.Load(),
+		"veto_procurement_policy_unavailable_total", s.vetoPolicy.Load(),
+		"veto_procurement_quality_failed_total", s.vetoQuality.Load(),
+		"veto_procurement_quality_unknown_total", s.vetoQualityUnknown.Load(),
+		"veto_procurement_availability_failed_total", s.vetoAvailability.Load(),
+		"veto_procurement_availability_unknown_total", s.vetoAvailabilityUnknown.Load(),
+		"veto_text_cost_failed_total", s.vetoTextCost.Load(),
+		"veto_text_cost_unknown_total", s.vetoTextCostUnknown.Load(),
 		"refresh_failure_total", s.refreshFailures.Load(),
 	)
 }

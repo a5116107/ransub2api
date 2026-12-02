@@ -57,28 +57,6 @@ const (
 	}`
 )
 
-func mistralUsageTestAccount(id int64, apiKey string) *Account {
-	if apiKey == "" {
-		apiKey = "mstrl_test_key_0123456789abcdef"
-	}
-	return &Account{
-		ID:          id,
-		Name:        "mistral-test",
-		Platform:    PlatformMistral,
-		Type:        AccountTypeAPIKey,
-		Status:      StatusActive,
-		Schedulable: true,
-		Concurrency: 1,
-		Credentials: map[string]any{
-			"api_key":       apiKey,
-			"base_url":      DefaultMistralBaseURL,
-			"account_mode":  AccountModePayG,
-			"api_protocol":  APIProtocolAdaptive,
-			"api_base_urls": map[string]any{APIProtocolChatCompletions: DefaultMistralBaseURL},
-		},
-	}
-}
-
 func newMistralBillingUpstream(budgetBody, subscriptionBody string) *commandCodeAlphaUpstream {
 	return &commandCodeAlphaUpstream{responses: map[string]commandCodeAlphaResponse{
 		"/v1/billing/budget":       {status: http.StatusOK, body: budgetBody},
@@ -260,9 +238,9 @@ func TestCNProviderBalanceCheckRunOnceProbesMistral(t *testing.T) {
 	prober := &commandCodeBalanceProber{balance: 0}
 	cfg := &config.Config{}
 	cfg.Gateway.CNProviders.BalanceThreshold = 0.5
-	svc := &CNProviderBalanceCheckService{accountRepo: repo, quotaService: prober, cfg: cfg}
+	svc := &CNProviderBalanceCheckService{accountRepo: cnQueueStoredAccounts{repo, &fakeCNCheckRepo{}}, quotaService: prober, cfg: cfg}
 
-	svc.runOnce()
+	svc.runOnce(t.Context())
 
 	require.ElementsMatch(t, []int64{1, 2}, prober.probed)
 	require.Equal(t, []int64{1}, repo.paused)

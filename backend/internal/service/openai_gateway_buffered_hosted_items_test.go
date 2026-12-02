@@ -247,7 +247,8 @@ func TestBufferedCompat_EmptyTerminalOutputKeepsAccumulatedItems(t *testing.T) {
 
 // Native search calls are billed from the terminal Responses body, so an empty
 // terminal output that is rebuilt with hosted items must count them, and a
-// terminal output that already has items must keep the count it reports.
+// terminal output that already has items must merge earlier physical calls
+// without counting the same search twice.
 func TestBufferedCompat_GrokSearchCountFromRebuiltHostedItems(t *testing.T) {
 	const searchDone = `{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"q"}}}`
 	const xSearchDone = `{"type":"response.output_item.done","output_index":1,"item":{"type":"x_search_call","id":"xs_1","status":"completed"}}`
@@ -267,7 +268,7 @@ func TestBufferedCompat_GrokSearchCountFromRebuiltHostedItems(t *testing.T) {
 	}{
 		{"empty terminal output", `[]`, 2},
 		{"terminal output with the search items", `[{"type":"web_search_call","id":"ws_1","status":"completed"},{"type":"x_search_call","id":"xs_1","status":"completed"},{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"found it"}]}]`, 2},
-		{"terminal output without search items", `[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"found it"}]}]`, 0},
+		{"terminal output without search items", `[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"found it"}]}]`, 2},
 	}
 	for _, tc := range cases {
 		for _, path := range []string{"/v1/messages", "/v1/chat/completions"} {

@@ -14,6 +14,42 @@ function mountPanel(pelican = true) {
   return mount(ScheduledTestsPanel, { props: { show: true, embedded: pelican, accountId: 42, modelOptions: [], defaultModel: 'gpt-6-astra', ...(pelican ? { pelicanConfig: config } : {}) }, global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, ConfirmDialog: true, Select: true, Input: true, Toggle: true, Icon: true, HelpTooltip: true, PelicanTestFields: true } } })
 }
 describe('shared scheduled test plans for Pelican', () => {
+  it('persists opt-in tool tests without recovery and keeps deferred results neutral', async () => {
+    const tool = { prompt: '', question_kind: 'tool_call', reasoning_effort: 'low', parallel_count: 1, tool_call_token_budget: 1024 }
+    vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([{ ...plan, auto_recover: false, pelican_config: tool }] as any)
+    vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([{ id: 11, plan_id: 4, status: 'failed', error_message: 'token_budget_reached', pelican_config: { ...tool, model_id: 'gpt-fixture', tool_call_result: { version: 1, protocol: 'responses_http', status: 'deferred', reason: 'token_budget_reached', rounds: [], token_budget: 1024, observed_tokens: 12 } } }] as any)
+    const wrapper = mountPanel(); await flushPromises()
+    const vm = wrapper.vm as any
+    vm.newPlan.auto_recover = true
+    vm.newPelican = tool
+    expect(vm.newPlan.auto_recover).toBe(false)
+    await vm.handleCreate()
+    expect(adminAPI.scheduledTests.create).toHaveBeenLastCalledWith(expect.objectContaining({ auto_recover: false, pelican_config: tool }))
+    expect(wrapper.get('[data-testid="tool-verdict"]').text()).toBe('admin.accounts.pelicanTest.tool.deferred')
+    expect(wrapper.get('[data-testid="result-status"]').classes()).toContain('text-gray-600')
+    vi.mocked(adminAPI.scheduledTests.create).mockClear()
+    vm.newPelican = { ...tool, tool_call_token_budget: 0 }
+    await vm.handleCreate()
+    expect(adminAPI.scheduledTests.create).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it.each([0, 60, 604800, -1, 59, 60.5, 604801, NaN])('validates optional tool lifetime before create and edit: %s', async lifetime => {
+    const tool = { prompt: '', question_kind: 'tool_call', reasoning_effort: 'low', parallel_count: 1, tool_call_token_budget: 1024, tool_call_evidence_valid_for_seconds: lifetime }
+    const saved = { ...plan, auto_recover: false, pelican_config: tool }
+    vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([saved] as any)
+    vi.mocked(adminAPI.scheduledTests.create).mockResolvedValue(saved as any)
+    vi.mocked(adminAPI.scheduledTests.update).mockResolvedValue(saved as any)
+    const wrapper = mountPanel(); await flushPromises()
+    const vm = wrapper.vm as any
+    vm.newPelican = tool
+    await vm.handleCreate()
+    const valid = [0, 60, 604800].includes(lifetime)
+    expect(adminAPI.scheduledTests.create).toHaveBeenCalledTimes(valid ? 1 : 0)
+    vm.startEdit(saved); vm.editPelican = tool
+    await vm.handleEdit()
+    expect(adminAPI.scheduledTests.update).toHaveBeenCalledTimes(valid ? 1 : 0)
+    wrapper.unmount()
+  })
   beforeEach(() => { vi.useFakeTimers(); vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([]); vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([]) })
   afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
   it('uses existing cron, retention, enabled and auto-recovery controls', async () => {
@@ -97,6 +133,25 @@ describe('shared scheduled test plans for Pelican', () => {
     expect(wrapper.text().split('admin.scheduledTests.errorMessage')).toHaveLength(2)
     wrapper.unmount()
   })
+  it('shows the stored local budget conclusion instead of an upstream error for deferred state probes', async () => {
+    const probe = { prompt: '', reasoning_effort: 'medium', parallel_count: 1, question_kind: 'state_probe' }
+    vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([{ ...plan, auto_recover: false, pelican_config: probe }] as any)
+    vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([{
+      id: 9, plan_id: 4, status: 'failed', error_message: 'answer_budget_deferred', pelican_config: probe,
+      quality_judgment: { verdict: 'unknown', reason: 'answer_budget_deferred', budget_deferral: {
+        reason: 'request_limit', scope: 'global_day', retry_at: '2026-11-18T00:00:00Z'
+      } }
+    }] as any)
+    const wrapper = mountPanel(); await flushPromises()
+    expect(wrapper.get('[data-testid="result-status"]').text()).toBe('admin.accounts.pelicanTest.probe.verdictInconclusive')
+    const notice = wrapper.get('[data-testid="scheduled-budget-deferral"]')
+    expect(notice.text()).toContain('modelTrace.budgetPaused')
+    expect(notice.text()).toContain('modelTrace.budgetScopes.global_day')
+    expect(notice.get('time').attributes('datetime')).toBe('2026-11-18T00:00:00Z')
+    expect(wrapper.text()).not.toContain('admin.scheduledTests.errorMessage')
+    expect(wrapper.text()).not.toContain('answer_budget_deferred')
+    wrapper.unmount()
+  })
   it('keeps ordinary connection tests free of Pelican options', async () => {
     const wrapper = mountPanel(false); await flushPromises()
     const vm = wrapper.vm as any
@@ -105,10 +160,28 @@ describe('shared scheduled test plans for Pelican', () => {
     expect(vm.newPlan.max_results).toBe('100')
     wrapper.unmount()
   })
+  it('shows deferred connectivity history without a failure badge or quality conclusion', async () => {
+    vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([{ ...plan, pelican_config: undefined }] as any)
+    vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([{
+      id: 17, plan_id: 4, status: 'deferred', error_message: 'monitoring_budget_deferred',
+      budget_deferral: { reason: 'token_limit', scope: 'global_day', retry_at: '2026-11-19T00:00:00Z' }
+    }] as any)
+    const wrapper = mountPanel(false); await flushPromises()
+    await (wrapper.vm as any).toggleExpand(4); await flushPromises()
+    const badge = wrapper.get('[data-testid="result-status"]')
+    expect(badge.text()).toBe('admin.scheduledTests.deferred')
+    expect(badge.classes()).not.toContain('text-red-700')
+    const notice = wrapper.get('[data-testid="scheduled-budget-deferral"]')
+    expect(notice.text()).toContain('admin.settings.upstreamBillingProbe.budget.token_limit')
+    expect(notice.get('time').attributes('datetime')).toBe('2026-11-19T00:00:00Z')
+    expect(wrapper.text()).not.toContain('admin.scheduledTests.errorMessage')
+    expect(wrapper.text()).not.toContain('monitoring_budget_deferred')
+    wrapper.unmount()
+  })
   it('persists opt-in tool tests with no recovery, and keeps incomplete results neutral', async () => {
     const tool = { prompt: '', question_kind: 'tool_call', reasoning_effort: 'low', parallel_count: 1, tool_call_token_budget: 1024 }
     vi.mocked(adminAPI.scheduledTests.listByAccount).mockResolvedValue([{ ...plan, auto_recover: false, pelican_config: tool }] as any)
-    vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([{ id: 11, plan_id: 4, status: 'failed', error_message: 'token_budget_reached', pelican_config: { ...tool, model_id: 'gpt-6-astra', tool_call_result: { status: 'deferred', reason: 'token_budget_reached', rounds: [], token_budget: 1024, observed_tokens: 12 } } }] as any)
+    vi.mocked(adminAPI.scheduledTests.listResults).mockResolvedValue([{ id: 11, plan_id: 4, status: 'failed', error_message: 'token_budget_reached', pelican_config: { ...tool, model_id: 'gpt-6-astra', tool_call_result: { version: 1, protocol: 'responses_http', status: 'deferred', reason: 'token_budget_reached', rounds: [], token_budget: 1024, observed_tokens: 12 } } }] as any)
     const wrapper = mountPanel(); await flushPromises()
     const vm = wrapper.vm as any
     vm.newPlan.auto_recover = true

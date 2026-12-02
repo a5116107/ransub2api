@@ -28,6 +28,9 @@
         <h3 class="font-semibold text-gray-900 dark:text-gray-100">{{ t(`modelTrace.status.${result.status}`) }}</h3>
         <span class="text-xs text-gray-500">{{ result.analysis?.used_outputs || 0 }} / 3 · {{ result.requested_model }} · {{ result.reasoning_effort || t('modelTrace.providerDefault') }}</span>
       </div>
+      <MonitoringProbeBudgetNotice v-if="result.budget_deferral" :deferral="result.budget_deferral" :title="t('modelTrace.budgetPaused')" data-testid="modeltrace-budget-deferral">
+        <p>{{ t('modelTrace.budgetRemaining', { count: Math.max(0, 3 - result.samples.length) }) }}</p>
+      </MonitoringProbeBudgetNotice>
       <p v-if="result.analysis" class="text-sm text-gray-800 dark:text-gray-200">
         {{ t('modelTrace.prediction') }} <strong>{{ result.analysis.prediction }}</strong> · {{ percent(result.analysis.probability) }}
       </p>
@@ -73,7 +76,7 @@
         <button type="button" class="text-xs text-gray-500" :disabled="running" @click="clearHistory">{{ t('modelTrace.clear') }}</button>
       </div>
       <p class="text-xs text-gray-500">{{ t('modelTrace.historyHint') }}</p>
-      <button v-for="record in history" :key="record.created_at" type="button" :disabled="running" class="flex w-full flex-wrap justify-between gap-2 rounded-lg border border-gray-200 p-3 text-left text-xs text-gray-700 disabled:opacity-50 dark:border-dark-600 dark:text-gray-300" @click="showRecord(record)">
+      <button v-for="record in history" :key="record.created_at" type="button" :disabled="running" data-testid="modeltrace-history-record" class="flex w-full flex-wrap justify-between gap-2 rounded-lg border border-gray-200 p-3 text-left text-xs text-gray-700 disabled:opacity-50 dark:border-dark-600 dark:text-gray-300" @click="showRecord(record)">
         <span>{{ new Date(record.created_at).toLocaleString() }} · {{ record.requested_model }}</span>
         <span>{{ record.analysis?.prediction || t('modelTrace.status.insufficient') }} · {{ record.analysis?.used_outputs || 0 }}/3</span>
       </button>
@@ -88,6 +91,7 @@ import type { Account } from '@/types'
 import { runModelTrace, type ModelTraceChallenge, type ModelTraceResult, type ModelTraceSample } from '@/api/admin/modelTrace'
 import Select from '@/components/common/Select.vue'
 import TestModelSelect from './TestModelSelect.vue'
+import MonitoringProbeBudgetNotice from './MonitoringProbeBudgetNotice.vue'
 
 const props = defineProps<{
   account: Account

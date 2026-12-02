@@ -274,6 +274,14 @@ func newExcelBPSRequestTo(ctx context.Context, targetURL, accept string, body []
 // BPS deliberately bypasses Codex ticket/cookie injection and OAuth plugins:
 // only the selected account's bearer and ChatGPT account ID belong on this host.
 func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Context, account *Account, body []byte, start time.Time) (forwardResult *OpenAIForwardResult, forwardErr error) {
+	ctx = withAccountTestMonitoringSite(ctx, "https://bps.openai.com")
+	defer func() {
+		// A budget can be lost while an adapter reads or closes an otherwise
+		// complete response. Keep that local outcome after all body cleanup.
+		if local := monitoringProbeLocalError(ctx); local != nil {
+			forwardErr = local
+		}
+	}()
 	var compactUsage OpenAIUsage
 	var compactID string
 	originalImagePolicyModel := gjson.GetBytes(body, "model").String()
@@ -599,6 +607,9 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 			return id, nil
 		})
 		if err != nil {
+			if monitoringProbeDeferral(err, time.Now()) != nil {
+				return nil, err
+			}
 			if isExcelBPSClientCancellation(c, err) {
 				return clientCanceled()
 			}
@@ -652,6 +663,9 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 			defer cl.Release()
 		}
 		if compactErr != nil {
+			if monitoringProbeDeferral(compactErr, time.Now()) != nil {
+				return nil, compactErr
+			}
 			if IsOpenAITurnAdmissionError(compactErr) {
 				return fail(503, "admission_unavailable", "Excel BPS request admission is unavailable; retry later")
 			}
@@ -732,6 +746,9 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 	resp, lease, proxyURL, err := s.doExcelBPSRequest(requestCtx, c, account, sessionScope, upstreamBody, token, accountID, requestAcquire)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(sent).Milliseconds())
 	if err != nil {
+		if monitoringProbeDeferral(err, time.Now()) != nil {
+			return nil, err
+		}
 		if isExcelBPSClientCancellation(c, err) {
 			return clientCanceled()
 		}
@@ -760,6 +777,9 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 		const maxRejectionBytes = 512 << 10
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRejectionBytes+1))
 		_ = resp.Body.Close()
+		if local := monitoringProbeLocalError(requestCtx); local != nil {
+			return nil, local
+		}
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
 		if retryBody, retry := prepareExcelBPSInvalidEncryptedRetry(upstreamBody, raw); !isControlledExperiment(ctx) && retry && readErr == nil && len(raw) <= maxRejectionBytes && ctx.Err() == nil {
 			retryReq, retryErr := newExcelBPSRequest(requestCtx, retryBody, token, accountID)
@@ -782,6 +802,9 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 			}
 			SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(sent).Milliseconds())
 			if err != nil {
+				if monitoringProbeDeferral(err, time.Now()) != nil {
+					return nil, err
+				}
 				if isExcelBPSClientCancellation(c, err) {
 					return clientCanceled()
 				}
@@ -881,6 +904,7 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 	// BPS and Codex share quota. Refresh at the HTTP boundary even if the client
 	// disconnects or a later stream/protocol error prevents normal completion.
 	s.UpdateCodexUsageSnapshotFromHeaders(ctx, account.ID, resp.Header)
+	serviceTier := extractOpenAIServiceTierFromBody(upstreamBody)
 	var converted io.ReadCloser
 	if searchPlan != nil {
 		converted = bridge.StreamWithSearch(requestCtx, resp.Body, upstreamBody, searchPlan,
@@ -913,6 +937,9 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 			}
 			s.rateLimitService.observeQualityResponse(repairReq.Context(), account, repairResp, err)
 			if err != nil {
+				if monitoringProbeDeferral(err, time.Now()) != nil {
+					return nil, err
+				}
 				if repairCtx.Err() != nil {
 					return nil, repairCtx.Err()
 				}
@@ -963,6 +990,9 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 			}
 			s.rateLimitService.observeQualityResponse(retry.Context(), account, repaired, err)
 			if err != nil {
+				if monitoringProbeDeferral(err, time.Now()) != nil {
+					return nil, err
+				}
 				return nil, fmt.Errorf("excel BPS tool correction transport failed")
 			}
 			if repaired.StatusCode >= 200 && repaired.StatusCode < 300 {
@@ -1000,7 +1030,7 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 	// The bridge sees the body after group policy mapping. Keep the original
 	// client effort for usage display, and the BPS-normalized effort for billing.
 	requestedEffort := coalesceRequestedReasoningEffort(RequestedReasoningEffortFromContext(ctx), &bridge.RequestedEffort)
-	result := &OpenAIForwardResult{Model: originalModel, UpstreamModel: model, UpstreamEndpoint: "/basispoints/api/responses", Stream: stream, ReasoningEffort: &bridge.Effort, RequestedReasoningEffort: requestedEffort, ServiceTier: extractOpenAIServiceTierFromBody(upstreamBody), RequestID: resp.Header.Get("x-request-id")}
+	result := &OpenAIForwardResult{Model: originalModel, UpstreamModel: model, UpstreamEndpoint: "/basispoints/api/responses", Stream: stream, ReasoningEffort: &bridge.Effort, RequestedReasoningEffort: requestedEffort, ServiceTier: serviceTier, RequestID: resp.Header.Get("x-request-id")}
 	if stream {
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-cache")
@@ -1023,6 +1053,9 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 	terminalSuccessful := false
 	cacheCreationAsInput := account.IsExcelBPSCacheCreationAsInputEnabled()
 	for scanner.Next(ctx, 0, heartbeat.C, keepalive) {
+		if local := monitoringProbeLocalError(requestCtx); local != nil {
+			return result, local
+		}
 		line := scanner.Text()
 		if strings.HasPrefix(line, "data: ") {
 			payload := []byte(strings.TrimPrefix(line, "data: "))
@@ -1133,6 +1166,9 @@ func (s *OpenAIGatewayService) forwardExcelBPS(ctx context.Context, c *gin.Conte
 	}
 	result.Duration = time.Since(start)
 	result.UpstreamTerminalEvent = terminal
+	if local := monitoringProbeLocalError(requestCtx); local != nil {
+		return result, local
+	}
 	if err = scanner.Err(); err != nil || terminal == "" {
 		if ctx.Err() != nil {
 			if isExcelBPSClientCancellation(c, ctx.Err()) {

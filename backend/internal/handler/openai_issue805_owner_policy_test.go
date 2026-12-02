@@ -34,7 +34,8 @@ func issue805Policy(t *testing.T, cfg *config.Config, disabled bool) {
 }
 
 // Never use miniredis for ownership lifecycle evidence. Each fixture has its
-// own real loopback Redis process with persistence disabled.
+// own real loopback Redis process with persistence disabled. TCP also works on
+// Windows Redis, which does not implement the Unix socket option.
 func issue805Redis(t *testing.T) func() *redis.Client {
 	t.Helper()
 	binary, err := exec.LookPath("redis-server")
@@ -46,12 +47,13 @@ func issue805Redis(t *testing.T) func() *redis.Client {
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	dir := t.TempDir()
 	address := listener.Addr().String()
 	_, port, err := net.SplitHostPort(address)
 	require.NoError(t, err)
 	require.NoError(t, listener.Close())
 	//nolint:gosec // Fixed executable, isolated fixture arguments only.
-	process := exec.Command(binary, "--bind", "127.0.0.1", "--port", port, "--dir", t.TempDir(), "--save", "", "--appendonly", "no")
+	process := exec.Command(binary, "--bind", "127.0.0.1", "--port", port, "--dir", dir, "--save", "", "--appendonly", "no")
 	process.Stdout, process.Stderr = io.Discard, io.Discard
 	require.NoError(t, process.Start())
 	t.Cleanup(func() { _ = process.Process.Kill(); _ = process.Wait() })

@@ -161,6 +161,20 @@ func (r *upstreamBillingProbeAccountRepo) FindByExtraField(_ context.Context, ke
 	return result, nil
 }
 
+func (r *upstreamBillingProbeAccountRepo) DeferUpstreamBillingProbe(_ context.Context, account *Account, denial *MonitoringProbeBudgetDenial) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current := r.accounts[account.ID]
+	if current == nil || !reflect.DeepEqual(current.Credentials, account.Credentials) {
+		return ErrUpstreamBillingProbeIdentityChanged
+	}
+	if current.Extra == nil {
+		current.Extra = make(map[string]any)
+	}
+	current.Extra[UpstreamBillingProbeDeferralExtraKey] = denial
+	return nil
+}
+
 type upstreamBillingProbeSettingRepo struct {
 	SettingRepository
 	mu     sync.Mutex
@@ -289,6 +303,7 @@ func TestUpstreamBillingPinnedGroupConfirmation(t *testing.T) {
 				require.Nil(t, snapshot.SyncedRateMultiplier)
 			}
 			account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			account.Extra[UpstreamBillingProbeDeferralExtraKey] = nil
 			_, reason := profitControlAccountRateAt(account, now)
 			if tc.valid {
 				require.Empty(t, reason)
@@ -957,6 +972,33 @@ func TestUpstreamBillingProbeRetryAfterIsCappedAtMaxDelay(t *testing.T) {
 	require.Equal(t, upstreamBillingProbeMaxDelay, delay)
 }
 
+func TestUpstreamBillingProbeRetryAfterDoesNotOverflow(t *testing.T) {
+	now := time.Date(2026, 11, 14, 8, 0, 0, 0, time.UTC)
+	for _, value := range []string{"9223372037", "9223372036854775807", "999999999999999999999999999999999999"} {
+		t.Run(value, func(t *testing.T) {
+			delay := retryAfter(http.Header{"Retry-After": []string{value}}, now)
+			require.Equal(t, time.Duration(1<<63-1), delay)
+			require.Equal(t, upstreamBillingProbeMaxDelay, nextProbeDelay(30, delay))
+		})
+	}
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"9223372036", time.Duration(9223372036) * time.Second},
+		{"172800", 48 * time.Hour},
+		{"14400", 4 * time.Hour},
+		{"0", 0},
+		{"-1", 0},
+		{"-999999999999999999999999999999999999", 0},
+		{"invalid", 0},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			require.Equal(t, tc.want, retryAfter(http.Header{"Retry-After": []string{tc.value}}, now))
+		})
+	}
+}
+
 // unsupported 的重探间隔明显长于普通失败，但始终有上界：上游后来接入 sub2api
 // 时最迟一天内会被重新发现，且上游超长 Retry-After 亦受 24h 封顶保护。
 func TestUpstreamBillingProbeUnsupportedDelayIsStretchedAndBounded(t *testing.T) {
@@ -973,6 +1015,55 @@ func TestUpstreamBillingProbeUnsupportedDelayIsStretchedAndBounded(t *testing.T)
 	// Retry-After 更长时受封顶保护，不超过 upstreamBillingProbeMaxDelay；更短时至少不早于该指令。
 	require.Equal(t, upstreamBillingProbeMaxDelay, unsupportedProbeDelay(30, 48*time.Hour))
 	require.GreaterOrEqual(t, unsupportedProbeDelay(30, time.Hour), time.Hour)
+}
+
+func TestUpstreamBillingProbeRunnerDoesNotStarveDueRecoveryWithNewInventory(t *testing.T) {
+	now := time.Date(2026, time.November, 18, 8, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"supplier_failure", "budget_deferral", "invalid_snapshot", "zero_snapshot", "unknown_status"} {
+		t.Run(kind, func(t *testing.T) {
+			repo := &upstreamBillingProbeAccountRepo{accounts: make(map[int64]*Account)}
+			for id := int64(1); id <= upstreamBillingProbeMaxPerCycle+1; id++ {
+				repo.accounts[id] = &Account{
+					ID: id, Name: fmt.Sprintf("fairness-%d", id), Platform: PlatformOpenAI,
+					Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+					Credentials: map[string]any{"api_key": fmt.Sprintf("fixture-fairness-%d", id), "base_url": "https://upstream.example"},
+					CreatedAt:   now.Add(-time.Minute),
+					Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+				}
+			}
+			recovery := repo.accounts[upstreamBillingProbeMaxPerCycle+1]
+			recovery.CreatedAt = now.Add(-time.Hour)
+			switch kind {
+			case "supplier_failure":
+				recovery.Extra[UpstreamBillingProbeExtraKey] = &UpstreamBillingProbeSnapshot{
+					Status: UpstreamBillingProbeStatusFailed, NextProbeAt: now.Add(-10 * time.Minute), FailureCount: 3,
+				}
+			case "budget_deferral":
+				recovery.Extra[UpstreamBillingProbeDeferralExtraKey] = &MonitoringProbeBudgetDenial{
+					Reason: "request_limit", Scope: "global_minute", RetryAt: now.Add(-5 * time.Minute),
+				}
+			case "invalid_snapshot":
+				recovery.Extra[UpstreamBillingProbeExtraKey] = map[string]any{"status": "ok", "next_probe_at": "invalid"}
+			case "zero_snapshot":
+				recovery.Extra[UpstreamBillingProbeExtraKey] = &UpstreamBillingProbeSnapshot{Status: UpstreamBillingProbeStatusOK}
+			case "unknown_status":
+				recovery.Extra[UpstreamBillingProbeExtraKey] = map[string]any{"status": "future-status", "next_probe_at": now.Add(time.Hour)}
+			}
+			upstream := &upstreamBillingProbeHTTPStub{}
+			runner := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+			runner.now = func() time.Time { return now }
+
+			require.NoError(t, runner.RunDue(t.Context()))
+			snapshot := decodeUpstreamBillingProbeSnapshot(recovery.Extra)
+			require.NotNil(t, snapshot, "eligible recovery must not be displaced by a full batch of newer inventory")
+			require.Equal(t, now, snapshot.LastAttemptAt)
+			require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Status)
+			require.EqualValues(t, upstreamBillingProbeMaxPerCycle, upstream.calls.Load())
+			require.EqualValues(t, upstreamBillingProbeMaxPerCycle, upstream.balanceCalls.Load())
+			require.NotContains(t, repo.accounts[upstreamBillingProbeMaxPerCycle].Extra, UpstreamBillingProbeExtraKey,
+				"the youngest equal-age account waits its turn instead of displacing older recovery")
+		})
+	}
 }
 
 // 加长退避只把 unsupported 账号移出周期性热队列，手动探测不受影响。
@@ -1221,7 +1312,7 @@ func TestUpstreamBillingProbeRunnerOnlyScansOnLeader(t *testing.T) {
 	peer := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
 	peer.instanceID = "peer"
 	peer.SetLeaderLock(cache, nil)
-	_, acquired, err := peer.tryAcquireLeaderLock(context.Background(), lockKey)
+	_, acquired, err := tryAcquireDetectionLeaderLock(context.Background(), peer.lockCache, peer.db, lockKey, peer.instanceID, upstreamBillingProbeLeaderLockTTL)
 	require.NoError(t, err)
 	require.True(t, acquired)
 	svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
@@ -1239,7 +1330,7 @@ func TestUpstreamBillingProbeLeaderLockFailsClosedOnCacheError(t *testing.T) {
 	svc := newUpstreamBillingProbeTestService(&upstreamBillingProbeAccountRepo{}, &upstreamBillingProbeHTTPStub{}, &upstreamBillingProbeSettingRepo{})
 	svc.SetLeaderLock(&fakeLeaderLockCache{acquireErr: context.DeadlineExceeded}, nil)
 
-	release, acquired, err := svc.tryAcquireLeaderLock(context.Background(), upstreamBillingProbeLeaderLockKeyAt(time.Now()))
+	release, acquired, err := tryAcquireDetectionLeaderLock(context.Background(), svc.lockCache, svc.db, upstreamBillingProbeLeaderLockKeyAt(time.Now()), svc.instanceID, upstreamBillingProbeLeaderLockTTL)
 
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.False(t, acquired)
@@ -1255,10 +1346,10 @@ func TestUpstreamBillingProbeLeaderLockUsesCadenceBuckets(t *testing.T) {
 	beforeBoundary := time.Unix(59, 0)
 	afterBoundary := beforeBoundary.Add(time.Second)
 
-	releaseFirst, acquired, err := first.tryAcquireLeaderLock(context.Background(), upstreamBillingProbeLeaderLockKeyAt(beforeBoundary))
+	releaseFirst, acquired, err := tryAcquireDetectionLeaderLock(context.Background(), first.lockCache, first.db, upstreamBillingProbeLeaderLockKeyAt(beforeBoundary), first.instanceID, upstreamBillingProbeLeaderLockTTL)
 	require.NoError(t, err)
 	require.True(t, acquired)
-	releaseSecond, acquired, err := second.tryAcquireLeaderLock(context.Background(), upstreamBillingProbeLeaderLockKeyAt(afterBoundary))
+	releaseSecond, acquired, err := tryAcquireDetectionLeaderLock(context.Background(), second.lockCache, second.db, upstreamBillingProbeLeaderLockKeyAt(afterBoundary), second.instanceID, upstreamBillingProbeLeaderLockTTL)
 	require.NoError(t, err)
 	require.True(t, acquired, "the prior cadence lock must not suppress the next cadence")
 	releaseFirst()
@@ -1480,7 +1571,7 @@ func TestUpstreamBillingProbeLeaderLockCoversStaggeredInstancesInCadenceWindow(t
 
 	require.NoError(t, first.RunDue(context.Background()))
 	require.Equal(t, int64(1), upstream.calls.Load())
-	require.Equal(t, first.instanceID, cache.heldBy(upstreamBillingProbeLeaderLockKeyAt(time.Now())))
+	require.True(t, strings.HasPrefix(cache.heldBy(upstreamBillingProbeLeaderLockKeyAt(time.Now())), first.instanceID+":"))
 
 	repo.mu.Lock()
 	repo.accounts[42] = account(42)

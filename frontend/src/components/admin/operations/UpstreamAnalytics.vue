@@ -4,46 +4,198 @@
       <header class="flex flex-wrap items-start justify-between gap-3"><div><h1 class="text-2xl font-semibold">{{ t('upstreamOps.overviewTitle') }}</h1><p class="mt-2 text-sm text-gray-500">{{ t('upstreamOps.description') }}</p></div><button class="btn btn-secondary" data-testid="refresh-operations" :disabled="loading" @click="load">{{ t('upstreamOps.refresh') }}</button></header>
       <SmartOpsNav v-if="!embedded" />
       <slot />
-      <p class="rounded-xl bg-primary-50 p-4 text-sm leading-6 dark:bg-dark-800">{{ t('upstreamOps.attribution') }}</p>
-      <form data-testid="upstream-filters" class="card grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4" @submit.prevent="apply">
-        <label>{{ t('upstreamOps.from') }}<input v-model="from" type="datetime-local" class="input w-full" required /></label>
-        <label>{{ t('upstreamOps.until') }}<input v-model="until" type="datetime-local" class="input w-full" required /></label>
-        <label>{{ t('upstreamOps.account') }}<input v-model.number="draft.account_id" type="number" min="0" class="input w-full" /></label>
-        <label>{{ t('upstreamOps.group') }}<input v-model.number="draft.group_id" type="number" min="0" class="input w-full" /></label>
-        <label>{{ t('upstreamOps.upstream') }}<input v-model="draft.upstream" maxlength="2048" class="input w-full" /></label>
-        <label>{{ t('upstreamOps.model') }}<input v-model="draft.model" data-testid="model-filter" maxlength="200" class="input w-full" /></label>
-        <label>{{ t('upstreamOps.modelScope') }}<select v-model="draft.model_scope" data-testid="model-scope" class="input w-full"><option value="public">{{ t('upstreamOps.public') }}</option><option value="recorded">{{ t('upstreamOps.recorded') }}</option><option value="upstream">{{ t('upstreamOps.upstreamModel') }}</option></select></label>
-        <label>{{ t('upstreamOps.dimension') }}<select v-model="draft.dimension" class="input w-full"><option value="upstream">{{ t('upstreamOps.upstream') }}</option><option value="account">{{ t('upstreamOps.account') }}</option><option value="model">{{ t('upstreamOps.model') }}</option></select></label>
-        <label>{{ t('upstreamOps.sort') }}<select v-model="draft.sort" data-testid="sort-filter" class="input w-full"><option v-for="key in sortKeys" :key="key" :value="key">{{ t(`upstreamOps.${key}`) }}</option></select></label>
-        <label>{{ t('upstreamOps.direction') }}<select v-model="draft.direction" class="input w-full"><option value="desc">{{ t('upstreamOps.desc') }}</option><option value="asc">{{ t('upstreamOps.asc') }}</option></select></label>
-        <button class="btn btn-primary self-end" :disabled="loading">{{ t('upstreamOps.apply') }}</button><button type="button" class="btn btn-secondary self-end" :disabled="loading" @click="last24h">{{ t('upstreamOps.last24h') }}</button>
-      </form>
+      <section class="card space-y-3 p-4" data-testid="workbench-nav">
+        <p class="text-xs leading-5 text-gray-600 dark:text-gray-300">{{ t('upstreamOps.workbench.pipelineBanner') }}</p>
+        <div class="flex flex-wrap gap-2" role="tablist" :aria-label="t('upstreamOps.workbench.tabs.label')">
+          <button v-for="tab in workbenchTabs" :key="tab" type="button" role="tab" :aria-selected="activeTab === tab" :data-testid="`workbench-tab-${tab}`" class="btn text-xs" :class="activeTab === tab ? 'btn-primary' : 'btn-secondary'" @click="activeTab = tab">{{ t(`upstreamOps.workbench.tabs.${tab}`) }}</button>
+        </div>
+      </section>
+      <dl v-if="snapshot && !error" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="workbench-overview">
+        <div class="card space-y-1 p-4" data-testid="workbench-kpi-sites">
+          <dt class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.sitesTitle') }}</dt>
+          <dd class="text-2xl font-semibold tabular-nums">{{ number(snapshot.usage.catalog_total ?? snapshot.usage.catalog?.length ?? 0, 0) }}</dd>
+          <p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.sitesSub', { schedulable: number(snapshot.usage.capacity?.schedulable, 0), accounts: number(snapshot.usage.capacity?.accounts ?? snapshot.usage.member_total, 0), concurrency: number(snapshot.usage.capacity?.configured_concurrency, 0) }) }}</p>
+        </div>
+        <div class="card space-y-1 p-4" data-testid="workbench-kpi-traffic">
+          <dt class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.trafficTitle') }}</dt>
+          <dd class="text-2xl font-semibold tabular-nums">{{ percent(validAttempts ? snapshot.attempts?.data?.summary?.confirmed_success_rate : null) }}</dd>
+          <p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.trafficSub', { requests: number(snapshot.usage.summary?.requests, 0), rate: percent(validAttempts ? snapshot.attempts?.data?.summary?.confirmed_success_rate : null), unknown: number(snapshot.usage.summary?.unknown_upstream_requests, 0) }) }}</p>
+        </div>
+        <div class="card space-y-1 p-4" data-testid="workbench-kpi-cache">
+          <dt class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.cacheTitle') }}</dt>
+          <dd class="text-2xl font-semibold tabular-nums">{{ percent(snapshot.raw_cache?.status === 'ready' ? snapshot.raw_cache.data?.summary?.token_read_rate : null) }}</dd>
+          <p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.cacheSub', { requestRate: percent(snapshot.raw_cache?.status === 'ready' ? snapshot.raw_cache.data?.summary?.request_hit_rate : null), coverage: percent(snapshot.raw_cache?.status === 'ready' ? snapshot.raw_cache.data?.summary?.coverage : null) }) }}</p>
+        </div>
+        <div class="card space-y-1 p-4" data-testid="workbench-kpi-quality">
+          <dt class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.qualityTitle') }}</dt>
+          <dd class="text-2xl font-semibold tabular-nums">{{ number(snapshot.quality?.status === 'ready' ? snapshot.quality.data?.summary?.passed : null, 0) }}</dd>
+          <p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.qualitySub', { passed: number(snapshot.quality?.status === 'ready' ? snapshot.quality.data?.summary?.passed : null, 0), degraded: number(snapshot.quality?.status === 'ready' ? snapshot.quality.data?.summary?.degraded : null, 0), errors5xx: number(snapshot.errors?.status === 'ready' ? snapshot.errors.data?.upstream_5xx : null, 0) }) }}</p>
+        </div>
+      </dl>
+      <section v-if="showSection('inventory')" class="min-w-0 space-y-3" data-testid="workbench-stage-inventory">
+        <slot />
+        <div class="px-1"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.inventoryTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.inventoryDesc') }}</p></div>
+        <ProcurementSourceInventory />
+      </section>
+      <section v-if="showSection('products')" class="min-w-0 space-y-4" data-testid="workbench-stage-products">
+        <div class="px-1"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.productsTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.productsDesc') }}</p></div>
+        <ProcurementProductImpact />
+        <ProcurementCatalogManager />
+      </section>
+      <template v-if="showSection('overview') || showSection('diagnostics')">
+        <div class="px-1">
+          <h2 class="text-base font-semibold">{{ t(showSection('overview') ? 'upstreamOps.workbench.stages.overviewTitle' : 'upstreamOps.workbench.stages.diagnosticsTitle') }}</h2>
+          <p class="text-xs text-gray-500">{{ t(showSection('overview') ? 'upstreamOps.workbench.stages.overviewDesc' : 'upstreamOps.workbench.stages.diagnosticsDesc') }}</p>
+        </div>
+        <p class="rounded-xl bg-primary-50 p-4 text-sm leading-6 dark:bg-dark-800">{{ t('upstreamOps.attribution') }}</p>
+        <form data-testid="upstream-filters" class="card grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4" @submit.prevent="apply">
+          <label>{{ t('upstreamOps.from') }}<input v-model="from" type="datetime-local" class="input w-full" required /></label>
+          <label>{{ t('upstreamOps.until') }}<input v-model="until" type="datetime-local" class="input w-full" required /></label>
+          <label>{{ t('upstreamOps.account') }}<input v-model.number="draft.account_id" type="number" min="0" class="input w-full" /></label>
+          <label>{{ t('upstreamOps.group') }}<input v-model.number="draft.group_id" type="number" min="0" class="input w-full" /></label>
+          <label>{{ t('upstreamOps.upstream') }}<input v-model="draft.upstream" maxlength="2048" class="input w-full" /></label>
+          <label>{{ t('upstreamOps.model') }}<input v-model="draft.model" data-testid="model-filter" maxlength="200" class="input w-full" /></label>
+          <label>{{ t('upstreamOps.modelScope') }}<select v-model="draft.model_scope" data-testid="model-scope" class="input w-full"><option value="public">{{ t('upstreamOps.public') }}</option><option value="recorded">{{ t('upstreamOps.recorded') }}</option><option value="upstream">{{ t('upstreamOps.upstreamModel') }}</option></select></label>
+          <label>{{ t('upstreamOps.dimension') }}<select v-model="draft.dimension" class="input w-full"><option value="upstream">{{ t('upstreamOps.upstream') }}</option><option value="account">{{ t('upstreamOps.account') }}</option><option value="model">{{ t('upstreamOps.model') }}</option></select></label>
+          <label>{{ t('upstreamOps.sort') }}<select v-model="draft.sort" data-testid="sort-filter" class="input w-full"><option v-for="key in sortKeys" :key="key" :value="key">{{ t(`upstreamOps.${key}`) }}</option></select></label>
+          <label>{{ t('upstreamOps.direction') }}<select v-model="draft.direction" class="input w-full"><option value="desc">{{ t('upstreamOps.desc') }}</option><option value="asc">{{ t('upstreamOps.asc') }}</option></select></label>
+          <button class="btn btn-primary self-end" :disabled="loading">{{ t('upstreamOps.apply') }}</button><button type="button" class="btn btn-secondary self-end" :disabled="loading" @click="last24h">{{ t('upstreamOps.last24h') }}</button>
+        </form>
+      </template>
       <p v-if="error" role="alert" class="text-red-600">{{ error }}</p><p v-if="loading" role="status">{{ t('upstreamOps.loading') }}</p>
       <p v-if="editorError" role="alert" class="text-red-600">{{ editorError }}</p><p v-if="editorLoading" role="status">{{ t('common.loading') }}</p>
-      <template v-if="snapshot && !error">
+      <template v-if="snapshot && !error && (showSection('overview') || showSection('diagnostics'))">
         <p class="break-words text-xs text-gray-500" data-testid="applied-scope">{{ snapshot.scope.from }} ≤ t &lt; {{ snapshot.scope.until }} · {{ t('upstreamOps.queried') }} {{ snapshot.queried_at }}</p>
-        <section class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.discovery') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.discoveryNote') }}</p><div class="flex flex-wrap gap-2"><button v-for="c in snapshot.usage.catalog" :key="c.key" class="btn btn-secondary max-w-full break-all" @click="selectUpstream(c.key)">{{ c.name }} · {{ c.accounts }}</button></div><p class="text-xs">{{ applied.page }} · {{ snapshot.usage.catalog_total }}</p></section>
-        <section v-if="applied.upstream || applied.account_id" class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.currentMembers') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.memberNote') }}</p><div class="flex flex-wrap gap-2"><button v-for="a in snapshot.usage.members" :key="a.id" class="btn btn-secondary" data-testid="member-drill" @click="selectAccount(a.id)">{{ a.name }} #{{ a.id }}</button></div><p class="text-xs">{{ applied.page }} · {{ snapshot.usage.member_total }}</p></section>
-        <section class="card p-4" data-testid="upstream-summary"><h2>{{ t('upstreamOps.summary') }}</h2><p>{{ t('upstreamOps.requests') }} {{ snapshot.usage.summary.requests }} · {{ t('upstreamOps.unknownUpstream') }} {{ snapshot.usage.summary.unknown_upstream_requests }}</p></section>
-        <UpstreamLineCards :snapshot="snapshot" :read-elapsed-ms="readElapsedMs" @select="selectAccount" @edit="openAccountEditor" @configure="openPriceAuthorization" />
-        <section class="card space-y-4 p-4">
+        <template v-if="showSection('overview')">
+          <section class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.discovery') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.discoveryNote') }}</p><div class="flex flex-wrap gap-2"><button v-for="c in snapshot.usage.catalog" :key="c.key" class="btn btn-secondary max-w-full break-all" @click="selectUpstream(c.key)">{{ c.name }} · {{ c.accounts }}</button></div><p class="text-xs">{{ applied.page }} · {{ snapshot.usage.catalog_total }}</p></section>
+          <section v-if="applied.upstream || applied.account_id" class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.currentMembers') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.memberNote') }}</p><div class="flex flex-wrap gap-2"><button v-for="a in snapshot.usage.members" :key="a.id" class="btn btn-secondary" data-testid="member-drill" @click="selectAccount(a.id)">{{ a.name }} #{{ a.id }}</button></div><p class="text-xs">{{ applied.page }} · {{ snapshot.usage.member_total }}</p></section>
+          <section class="card p-4" data-testid="upstream-summary"><h2>{{ t('upstreamOps.summary') }}</h2><p>{{ t('upstreamOps.requests') }} {{ snapshot.usage.summary.requests }} · {{ t('upstreamOps.unknownUpstream') }} {{ snapshot.usage.summary.unknown_upstream_requests }}</p></section>
+          <UpstreamLineCards :snapshot="snapshot" :read-elapsed-ms="readElapsedMs" @select="selectAccount" @edit="openAccountEditor" @configure="openPriceAuthorization" />
+          <section v-if="snapshot.usage.capacity" class="card space-y-2 p-4"><h2 class="font-semibold">{{ t('upstreamOps.capacity') }}</h2><p>{{ t('upstreamOps.account') }} {{ snapshot.usage.capacity.accounts }} · {{ t('upstreamOps.schedulable') }} {{ snapshot.usage.capacity.schedulable }} · {{ t('upstreamOps.concurrency') }} {{ snapshot.usage.capacity.configured_concurrency }}</p><p class="text-xs text-gray-500">{{ t('upstreamOps.capacityNote') }}</p></section>
+        </template>
+        <nav class="flex flex-wrap items-center gap-3" :aria-label="t('upstreamOps.lines.pagination')" data-testid="operations-pagination">
+          <button class="btn btn-secondary" data-testid="operations-previous" :disabled="loading || applied.page <= 1" @click="page(-1)">{{ t('upstreamOps.previous') }}</button>
+          <span class="text-sm">{{ t('upstreamOps.lines.page', { page: applied.page, total: snapshot.usage.member_total ?? 0 }) }}</span>
+          <button class="btn btn-secondary" data-testid="operations-next" :disabled="loading || applied.page * applied.page_size >= Math.max(snapshot.usage.member_total || 0, snapshot.usage.total, snapshot.usage.catalog_total || 0, snapshot.quality.data?.total || 0, snapshot.raw_cache?.data?.total || 0, snapshot.attempts?.data?.total || 0)" @click="page(1)">{{ t('upstreamOps.next') }}</button>
+        </nav>
+        <template v-if="showSection('diagnostics')">
+          <div v-if="activeTab === 'all'" class="px-1 pt-2"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.diagnosticsTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.diagnosticsDesc') }}</p></div>
+          <details class="card space-y-4 p-4" data-testid="operations-diagnostics"><summary class="cursor-pointer font-semibold">{{ t('upstreamOps.lines.aggregateDetails') }}</summary>
           <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="font-semibold">{{ t('upstreamOps.compare') }} · {{ t(`upstreamOps.${applied.dimension}`) }}</h2><button class="btn btn-secondary" @click="overview">{{ t('upstreamOps.overview') }}</button></div>
           <p v-if="!snapshot.usage.rows.length">{{ t('upstreamOps.empty') }}</p>
           <div v-else class="overflow-x-auto"><table class="w-full min-w-[1000px] text-left text-sm"><thead><tr><th class="p-2">{{ t(`upstreamOps.${applied.dimension}`) }}</th><th v-for="key in amountKeys" :key="key" class="p-2">{{ t(`upstreamOps.${key}`) }}</th><th>P50 / P90 / P95 (ms)</th><th>{{ t('upstreamOps.duration') }}</th></tr></thead><tbody><tr v-for="row in snapshot.usage.rows" :key="row.key" class="border-t dark:border-dark-700"><td class="max-w-80 break-all p-2"><button v-if="applied.dimension !== 'model'" class="text-primary-600 underline" data-testid="drill-row" @click="drill(row)">{{ row.name }}</button><span v-else>{{ row.name }}</span></td><td v-for="key in amountKeys" :key="key" class="p-2">{{ key === 'requests' ? row.requests : formatMetric(row,key) }}</td><td>{{ number(row.p50_ms, 0) }} / {{ number(row.p90_ms, 0) }} / {{ number(row.p95_ms, 0) }}<span class="block text-xs">{{ t('upstreamOps.samples') }} {{ row.samples }} / {{ t('upstreamOps.unknown') }} {{ row.unknown_samples }}</span></td><td>{{ number(row.duration_p90_ms,0) }}</td></tr></tbody></table></div>
           <p class="text-xs text-gray-500">{{ t('upstreamOps.latencyNote') }}</p>
-          <div class="flex flex-wrap items-center gap-3"><button class="btn btn-secondary" :disabled="loading || applied.page <= 1" @click="page(-1)">{{ t('upstreamOps.previous') }}</button><span>{{ applied.page }} · {{ snapshot.usage.total }}</span><button class="btn btn-secondary" data-testid="operations-next" :disabled="loading || applied.page * applied.page_size >= Math.max(snapshot.usage.member_total || 0, snapshot.usage.total, snapshot.usage.catalog_total || 0, snapshot.quality.data?.total || 0, applied.upstream || applied.account_id ? snapshot.usage.member_total || 0 : 0)" @click="page(1)">{{ t('upstreamOps.next') }}</button></div>
+        </details>
+        <section v-if="snapshot.attempts" class="card min-w-0 space-y-4 p-4" data-testid="upstream-attempts" aria-labelledby="upstream-attempts-title">
+          <h2 id="upstream-attempts-title" class="font-semibold">{{ t('upstreamOps.attempts.title') }}</h2>
+          <p class="text-xs leading-5 text-gray-500">{{ t('upstreamOps.attempts.scope') }}</p>
+          <p v-if="snapshot.attempts.status === 'unsupported_scope'" role="status">{{ t('upstreamOps.attempts.unsupported') }}</p>
+          <p v-else-if="snapshot.attempts.status !== 'ready' || !validAttempts" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t('upstreamOps.queryFailed') }}</p>
+          <template v-else-if="snapshot.attempts.data">
+            <dl class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" data-testid="upstream-attempt-counts">
+              <div v-for="key in attemptKeys" :key="key"><dt class="text-xs text-gray-500">{{ t(`upstreamOps.attempts.${key}`) }}</dt><dd :data-testid="`attempt-count-${key}`" class="text-xl font-semibold tabular-nums" :class="key === 'failed' ? 'text-red-600 dark:text-red-400' : key === 'succeeded' ? 'text-green-700 dark:text-green-400' : ''">{{ number(snapshot.attempts.data.summary[key], 0) }}</dd></div>
+            </dl>
+            <dl class="grid gap-3 sm:grid-cols-3">
+              <div><dt class="text-sm text-gray-500">{{ t('upstreamOps.attempts.confirmedRate') }}</dt><dd class="text-xl font-semibold tabular-nums" data-testid="attempt-success-rate">{{ percent(snapshot.attempts.data.summary.confirmed_success_rate) }}</dd></div>
+              <div><dt class="text-sm text-gray-500">{{ t('upstreamOps.attempts.outcomeCoverage') }}</dt><dd class="text-xl font-semibold tabular-nums">{{ percent(snapshot.attempts.data.summary.outcome_coverage) }}</dd></div>
+              <div><dt class="text-sm text-gray-500">{{ t('upstreamOps.attempts.amplification') }}</dt><dd class="text-xl font-semibold tabular-nums">{{ number(snapshot.attempts.data.summary.attempts_per_request, 2) }}</dd></div>
+            </dl>
+            <p class="text-xs text-gray-500" data-testid="attempt-capture-coverage">{{ t('upstreamOps.attempts.capture', { complete: number(snapshot.attempts.data.capture.complete_traces, 0), total: number(snapshot.attempts.data.capture.traces, 0), unknown: number(snapshot.attempts.data.capture.unknown_traces, 0), coverage: percent(snapshot.attempts.data.capture.coverage) }) }}</p>
+            <p v-if="snapshot.attempts.data.request_scope" class="text-xs leading-5 text-gray-500" data-testid="attempt-request-scope-coverage">{{ t('upstreamOps.attempts.requestScopeCoverage', { observed: number(snapshot.attempts.data.request_scope.observed_attempts, 0), total: number(snapshot.attempts.data.request_scope.attempts, 0), unknown: number(snapshot.attempts.data.request_scope.unknown_attempts, 0), coverage: percent(snapshot.attempts.data.request_scope.coverage) }) }}</p>
+            <div data-testid="attempt-cache-summary"><UpstreamAttemptCacheMetrics :cache="snapshot.attempts.data.raw_cache" :attempts="snapshot.attempts.data.summary.attempts" /></div>
+            <UpstreamTrafficSources :traffic="snapshot.attempts.data.traffic" :samples="snapshot.attempts.data.summary.attempts" />
+            <p v-if="!snapshot.attempts.data.summary.attempts" data-testid="attempt-empty">{{ t('upstreamOps.attempts.empty') }}</p>
+            <ul class="grid min-w-0 gap-3 lg:grid-cols-2">
+              <li v-for="(row, index) in snapshot.attempts.data.rows" :key="index" class="min-w-0 space-y-2 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="upstream-attempt-row">
+                <p class="text-xs font-medium" data-testid="attempt-traffic-source">{{ t(`upstreamOps.traffic.${trafficSource(row.traffic_source)}`) }}</p>
+                <p class="break-all font-medium">#{{ row.account_id }} · {{ t('upstreamOps.rawCache.credential') }} {{ row.credential_fingerprint?.slice(0, 12) ?? t('upstreamOps.unknown') }}</p>
+                <p class="break-words text-xs text-gray-500">{{ row.transport }} / {{ row.protocol ?? t('upstreamOps.unknown') }} · {{ t('upstreamOps.attempts.ingressModel') }} {{ row.public_model || t('upstreamOps.unknown') }}</p>
+                <dl class="grid grid-cols-3 gap-2 tabular-nums"><div v-for="key in attemptKeys" :key="key"><dt class="text-xs text-gray-500">{{ t(`upstreamOps.attempts.${key}`) }}</dt><dd>{{ number(row[key], 0) }}</dd></div></dl>
+                <div v-if="row.upstream_model_status === 'observed' && row.upstream_model && row.upstream_protocol && row.service_tier && row.reasoning_effort && typeof row.upstream_stream === 'boolean' && validRequestScope(row)" class="space-y-1" data-testid="attempt-request-scope">
+                  <p class="text-xs font-medium text-green-700 dark:text-green-400">{{ t('upstreamOps.attempts.requestMetadataObserved') }}</p>
+                  <p class="break-all font-medium">{{ row.upstream_model }}</p>
+                  <p class="break-words text-xs text-gray-500">{{ row.upstream_protocol }} · {{ row.service_tier }} · {{ row.reasoning_effort }} · {{ row.upstream_stream ? t('upstreamOps.rawCache.streaming') : t('upstreamOps.rawCache.nonStreaming') }}</p>
+                  <template v-if="row.upstream_protocol === 'responses' || row.upstream_protocol === 'responses_compact'">
+                    <p class="break-words text-xs text-gray-500" data-testid="attempt-responses-capability">{{ t('upstreamOps.attempts.responsesCapability') }} {{ t('upstreamOps.attempts.responsesCapabilityOptions.' + (row.capability ?? 'historical')) }}</p>
+                    <div v-if="row.reasoning_summary != null" class="space-y-1 text-xs text-gray-500" data-testid="attempt-responses-output">
+                      <p>{{ t('upstreamOps.attempts.responsesSummary') }} {{ t(`upstreamOps.attempts.responsesSummaryOptions.${row.reasoning_summary}`) }}</p>
+                      <p>{{ t('upstreamOps.attempts.responsesEncrypted') }} {{ t(`upstreamOps.attempts.responsesEncryptedOptions.${row.encrypted_content}`) }}</p>
+                      <p>{{ t('upstreamOps.attempts.responsesVerbosity') }} {{ t(`upstreamOps.attempts.responsesVerbosityOptions.${row.text_verbosity}`) }}</p>
+                    </div>
+                    <p v-else class="text-xs text-amber-700 dark:text-amber-400" data-testid="attempt-responses-output-unknown">{{ t('upstreamOps.attempts.responsesOutputUnknown') }}</p>
+                  </template>
+                  <template v-if="row.upstream_protocol === 'messages'">
+                    <p class="break-words text-xs text-gray-500" data-testid="attempt-messages-speed">{{ t('upstreamOps.attempts.messagesSpeed', { value: row.speed }) }}</p>
+                    <p class="break-words text-xs text-gray-500" data-testid="attempt-messages-thinking">{{ t('upstreamOps.attempts.messagesThinking', { value: row.thinking_mode }) }}</p>
+                    <p v-if="row.thinking_mode === 'enabled'" class="break-words text-xs text-gray-500" data-testid="attempt-messages-budget">{{ t('upstreamOps.attempts.messagesBudget', { value: number(row.thinking_budget_tokens, 0) }) }}</p>
+                  </template>
+                  <template v-if="row.upstream_protocol === 'gemini_generate_content' || row.upstream_protocol === 'gemini_stream_generate_content'">
+                    <p class="break-words text-xs text-gray-500" data-testid="attempt-gemini-thinking">{{ t('upstreamOps.attempts.geminiThinking') }} {{ t(`upstreamOps.attempts.geminiModes.${row.thinking_mode}`) }}</p>
+                    <p v-if="row.thinking_mode === 'budget_fixed'" class="break-words text-xs text-gray-500" data-testid="attempt-gemini-budget">{{ t('upstreamOps.attempts.messagesBudget', { value: number(row.thinking_budget_tokens, 0) }) }}</p>
+                    <p v-if="row.thinking_mode === 'level'" class="break-words text-xs text-gray-500" data-testid="attempt-gemini-level">{{ t('upstreamOps.attempts.geminiLevel', { value: row.thinking_level }) }}</p>
+                    <p class="break-words text-xs text-gray-500" data-testid="attempt-gemini-thoughts">{{ t('upstreamOps.attempts.geminiThoughts') }} {{ t(`upstreamOps.attempts.geminiThoughtOptions.${row.include_thoughts}`) }}</p>
+                  </template>
+                </div>
+                <p v-else class="text-xs text-amber-700 dark:text-amber-400" data-testid="attempt-request-scope-unknown">{{ t('upstreamOps.attempts.physicalScopeUnknown') }}</p>
+                <UpstreamWaitMetrics :transport="row.transport" :waits="row.waits" scope="attempts" />
+                <UpstreamAttemptCacheMetrics :cache="row.raw_cache" :attempts="row.attempts" />
+                <UpstreamOutputMetrics :output="row.output" :attempts="row.attempts" />
+                <p class="text-xs text-gray-500">{{ t('upstreamOps.attempts.supplierScopeUnknown') }}</p>
+                <details class="text-xs"><summary class="cursor-pointer text-primary-600 dark:text-primary-400">{{ t('upstreamOps.rawCache.route') }}</summary><p class="mt-2 break-all">{{ row.route_fingerprint ?? t('upstreamOps.unknown') }}</p><p class="mt-1 break-words">{{ row.latest_sample_at ?? t('upstreamOps.unknown') }}</p></details>
+              </li>
+            </ul>
+            <p class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.page', { page: applied.page, total: snapshot.attempts.data.total }) }}</p>
+          </template>
         </section>
-        <section v-if="snapshot.usage.capacity" class="card space-y-2 p-4"><h2 class="font-semibold">{{ t('upstreamOps.capacity') }}</h2><p>{{ t('upstreamOps.account') }} {{ snapshot.usage.capacity.accounts }} · {{ t('upstreamOps.schedulable') }} {{ snapshot.usage.capacity.schedulable }} · {{ t('upstreamOps.concurrency') }} {{ snapshot.usage.capacity.configured_concurrency }}</p><p class="text-xs text-gray-500">{{ t('upstreamOps.capacityNote') }}</p></section>
-        <section class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.quality') }}</h2><p class="text-sm text-gray-500">{{ t('upstreamOps.qualityNote') }}</p><p v-if="snapshot.quality.status !== 'ready'" role="alert">{{ snapshot.quality.error }}</p><template v-else-if="snapshot.quality.data"><p>{{ t('upstreamOps.rounds') }} {{ snapshot.quality.data.summary.rounds }} · {{ t('upstreamOps.passed') }} {{ snapshot.quality.data.summary.passed }} · {{ t('upstreamOps.degraded') }} {{ snapshot.quality.data.summary.degraded }} · {{ t('upstreamOps.inconclusive') }} {{ snapshot.quality.data.summary.inconclusive }}</p><div class="overflow-x-auto"><table class="w-full min-w-[650px] text-left text-sm"><tbody><tr v-for="round in snapshot.quality.data.rows" :key="round.id"><td class="p-2">#{{ round.account_id }}</td><td>{{ round.measured_model }}</td><td>{{ round.observed_at }}</td><td>{{ round.outcome }} ({{ round.round_probes }} / {{ round.round_expected ?? '—' }})</td><td><a class="underline text-primary-600" :href="`/admin/account-quality?plan_id=${round.plan_id}`">{{ t('upstreamOps.plan') }} #{{ round.plan_id }}</a></td></tr></tbody></table></div><p class="text-xs">{{ t('upstreamOps.pageScope') }} {{ applied.page }} · {{ snapshot.quality.data.total }}</p></template><a class="text-primary-600 underline" href="/admin/account-quality">{{ t('upstreamOps.quality') }}</a></section>
+        <section v-if="snapshot.raw_cache" class="card min-w-0 space-y-4 p-4" data-testid="upstream-raw-cache" aria-labelledby="upstream-raw-cache-title">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="upstream-raw-cache-title" class="font-semibold">{{ t('upstreamOps.rawCache.title') }}</h2>
+            <span v-if="snapshot.raw_cache.data" class="rounded-full bg-primary-50 px-3 py-1 text-xs dark:bg-dark-800" data-testid="upstream-cache-status">{{ t(`upstreamOps.rawCache.${cacheStatus(snapshot.raw_cache.data.summary)}`) }}</span>
+          </div>
+          <p class="text-xs leading-5 text-gray-500">{{ t('upstreamOps.rawCache.scope') }}</p>
+          <p v-if="snapshot.raw_cache.status !== 'ready'" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t('upstreamOps.queryFailed') }}</p>
+          <template v-else-if="snapshot.raw_cache.data">
+            <dl class="grid gap-3 sm:grid-cols-3">
+              <div><dt class="text-sm text-gray-500">{{ t('upstreamOps.rawCache.tokenRate') }}</dt><dd class="text-2xl font-semibold tabular-nums" data-testid="upstream-cache-token-rate">{{ percent(snapshot.raw_cache.data.summary.token_read_rate) }}</dd></div>
+              <div><dt class="text-sm text-gray-500">{{ t('upstreamOps.rawCache.requestRate') }}</dt><dd class="text-2xl font-semibold tabular-nums" data-testid="upstream-cache-request-rate">{{ percent(snapshot.raw_cache.data.summary.request_hit_rate) }}</dd></div>
+              <div><dt class="text-sm text-gray-500">{{ t('upstreamOps.rawCache.coverage') }}</dt><dd class="text-2xl font-semibold tabular-nums" data-testid="upstream-cache-coverage">{{ percent(snapshot.raw_cache.data.summary.coverage) }}</dd></div>
+            </dl>
+            <p class="text-sm">{{ t('upstreamOps.rawCache.counts', { observed: number(snapshot.raw_cache.data.summary.observed_requests, 0), total: number(snapshot.raw_cache.data.summary.requests, 0), unknown: number(snapshot.raw_cache.data.summary.unknown_requests, 0), unattributed: number(snapshot.raw_cache.data.summary.unattributed_requests, 0) }) }}</p>
+            <UpstreamTrafficSources :traffic="snapshot.raw_cache.data.traffic" :samples="snapshot.raw_cache.data.summary.requests" />
+            <p v-if="!snapshot.raw_cache.data.summary.requests" class="text-sm text-gray-500">{{ t('upstreamOps.empty') }}</p>
+            <ul v-else class="grid min-w-0 gap-3 lg:grid-cols-2">
+              <li v-for="(row, index) in snapshot.raw_cache.data.rows" :key="index" class="min-w-0 space-y-2 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="upstream-cache-row">
+                <p class="text-xs font-medium" data-testid="cache-traffic-source">{{ t(`upstreamOps.traffic.${trafficSource(row.traffic_source)}`) }}</p>
+                <p class="break-all font-medium">#{{ row.account_id }} · {{ t('upstreamOps.rawCache.credential') }} {{ row.credential_fingerprint?.slice(0, 12) ?? t('upstreamOps.unknown') }}</p>
+                <p class="break-words">{{ row.public_model }} → {{ row.upstream_model ?? t('upstreamOps.unknown') }}</p>
+                <p class="break-words text-xs text-gray-500">{{ row.protocol ?? t('upstreamOps.unknown') }} / {{ row.transport ?? t('upstreamOps.unknown') }} · {{ row.service_tier || t('upstreamOps.unknown') }} · {{ row.reasoning_effort || t('upstreamOps.unknown') }}</p>
+                <p class="text-xs text-gray-500">{{ row.stream === true ? t('upstreamOps.rawCache.streaming') : row.stream === false ? t('upstreamOps.rawCache.nonStreaming') : t('upstreamOps.unknown') }}</p>
+                <dl class="grid grid-cols-3 gap-2 tabular-nums">
+                  <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.tokenRate') }}</dt><dd>{{ percent(row.token_read_rate) }}</dd></div>
+                  <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.requestRate') }}</dt><dd>{{ percent(row.request_hit_rate) }}</dd></div>
+                  <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.coverage') }}</dt><dd>{{ percent(row.coverage) }}</dd></div>
+                </dl>
+                <p class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.rowCounts', { observed: number(row.observed_requests, 0), total: number(row.requests, 0), read: number(row.read_tokens, 0), input: number(row.input_tokens, 0) }) }}</p>
+                <UpstreamWaitMetrics :transport="row.transport" :waits="row.waits" scope="cache" />
+                <p class="text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.rawCache.groupUnknown') }}</p>
+                <details class="text-xs"><summary class="cursor-pointer text-primary-600 dark:text-primary-400">{{ t('upstreamOps.rawCache.route') }}</summary><p class="mt-2 break-all">{{ row.route_fingerprint ?? t('upstreamOps.unknown') }}</p><p class="mt-1 break-words">{{ row.latest_sample_at ?? t('upstreamOps.unknown') }}</p></details>
+              </li>
+            </ul>
+            <p class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.page', { page: applied.page, total: snapshot.raw_cache.data.total }) }}</p>
+          </template>
+        </section>
+        <section class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.quality') }}</h2><p class="text-sm text-gray-500">{{ t('upstreamOps.qualityNote') }}</p><p v-if="snapshot.quality.status !== 'ready'" role="alert">{{ snapshot.quality.error }}</p><template v-else-if="snapshot.quality.data"><p>{{ t('upstreamOps.rounds') }} {{ snapshot.quality.data.summary.rounds }} · {{ t('upstreamOps.passed') }} {{ snapshot.quality.data.summary.passed }} · {{ t('upstreamOps.degraded') }} {{ snapshot.quality.data.summary.degraded }} · {{ t('upstreamOps.inconclusive') }} {{ snapshot.quality.data.summary.inconclusive }}</p><div class="overflow-x-auto"><table class="w-full min-w-[650px] text-left text-sm"><tbody><tr v-for="round in snapshot.quality.data.rows" :key="round.id"><td class="p-2">#{{ round.account_id }}</td><td>{{ round.measured_model }}</td><td>{{ round.observed_at }}</td><td><QualityRoundAssessment :round="round" :queried-at="snapshot.quality.queried_at" /></td><td><a class="underline text-primary-600" :href="`/admin/account-quality?plan_id=${round.plan_id}`">{{ t('upstreamOps.plan') }} #{{ round.plan_id }}</a></td></tr></tbody></table></div><p class="text-xs">{{ t('upstreamOps.pageScope') }} {{ applied.page }} · {{ snapshot.quality.data.total }}</p></template><a class="text-primary-600 underline" href="/admin/account-quality">{{ t('upstreamOps.quality') }}</a></section>
         <section class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.errors') }}</h2><p class="text-sm text-gray-500">{{ t('upstreamOps.errorNote') }}</p><p v-if="snapshot.errors.status !== 'ready'" role="alert">{{ snapshot.errors.error }}</p><template v-else-if="snapshot.errors.data"><p>{{ t('upstreamOps.errorRecords') }} {{ snapshot.errors.data.records }} · 5xx {{ snapshot.errors.data.upstream_5xx }}</p><p v-for="(row, i) in snapshot.errors.data.rows" :key="i" class="text-sm">{{ row.error_type }} / {{ row.error_phase }} / {{ row.status_code }}: {{ row.records }}</p></template><a class="text-primary-600 underline" href="/admin/ops">{{ t('upstreamOps.errors') }}</a></section>
+        </template>
       </template>
+      <p v-if="editorLoading" role="status">{{ t('common.loading') }}</p><p v-if="editorError" role="alert" class="text-red-600">{{ editorError }}</p>
       <EditAccountModal v-if="editingAccount" :show="true" :account="editingAccount" :groups="editorGroups" :proxies="editorProxies" @close="closeEditors" @updated="accountSaved" />
       <NewAPIUpstreamConfigDialog v-if="configuringAccount" :show="true" :account="configuringAccount" @close="closeEditors" @saved="accountSaved" />
     </div>
   </component>
 </template>
 <script setup lang="ts">
-import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import SmartOpsNav from './SmartOpsNav.vue'
@@ -54,9 +206,23 @@ import * as proxiesAPI from '@/api/admin/proxies'
 import type { Account, AdminGroup, Proxy } from '@/types'
 const EditAccountModal = defineAsyncComponent(() => import('@/components/account/EditAccountModal.vue'))
 const NewAPIUpstreamConfigDialog = defineAsyncComponent(() => import('@/components/account/NewAPIUpstreamConfigDialog.vue'))
-import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics } from '@/api/admin/upstreamOperations'
-defineProps<{ embedded?: boolean }>()
+import ProcurementCatalogManager from './ProcurementCatalogManager.vue'
+import ProcurementSourceInventory from './ProcurementSourceInventory.vue'
+import ProcurementProductImpact from './ProcurementProductImpact.vue'
+import QualityRoundAssessment from './QualityRoundAssessment.vue'
+import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
+import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
+import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
+import UpstreamTrafficSources from './UpstreamTrafficSources.vue'
+import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics, type UpstreamRawCacheMetrics, type UpstreamAttemptRow } from '@/api/admin/upstreamOperations'
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const { t } = useI18n()
+const workbenchTabs = ['all', 'overview', 'inventory', 'products', 'diagnostics'] as const
+type WorkbenchTab = typeof workbenchTabs[number]
+const activeTab = ref<WorkbenchTab>('all')
+const showSection = (section: Exclude<WorkbenchTab, 'all'>) => activeTab.value === 'all' || activeTab.value === section
+const attemptKeys = ['attempts', 'logical_requests', 'succeeded', 'failed', 'interrupted', 'unknown'] as const
+const validAttempts = computed(() => snapshot.value?.attempts?.data?.version === 1 && snapshot.value?.attempts?.data?.source === 'retained_physical_transport_attempts')
 const amountKeys = ['requests'] as const
 const sortKeys = [...amountKeys, 'name']
 const at = new Date(), start = new Date(at.getTime()-86400000)
@@ -86,11 +252,36 @@ async function openPriceAuthorization(id:number){
 async function accountSaved(){closeEditors();await load()}
 
 function number(v: number|null|undefined, decimals=6) { return v==null || !Number.isFinite(v) ? t('upstreamOps.unknown') : v.toLocaleString(undefined,{minimumFractionDigits:decimals,maximumFractionDigits:decimals}) }
+function percent(value: number | null | undefined) { return value != null && Number.isFinite(value) && value >= 0 && value <= 1 ? `${(value * 100).toFixed(1)}%` : t('upstreamOps.unknown') }
+function cacheStatus(value: UpstreamRawCacheMetrics) { return value.requests === 0 ? 'empty' : value.observed_requests === 0 ? 'unknown' : value.observed_requests < value.requests ? 'partial' : 'observed' }
+function trafficSource(source: string | undefined) { return source === 'gateway_ingress' || source === 'account_connection_test' ? source : 'unknown' }
+function validRequestScope(row: UpstreamAttemptRow) {
+ const responseOptions = [row.reasoning_summary, row.encrypted_content, row.text_verbosity]
+ if(row.capability != null && (!['responses','responses_compact'].includes(row.upstream_protocol ?? '') ||
+  !['text','client_function','unconfirmed'].includes(row.capability) || responseOptions.some(value => value == null))) return false
+ if(responseOptions.some(value => value != null)) {
+  if(!['responses','responses_compact'].includes(row.upstream_protocol ?? '') ||
+   !['unspecified','none','auto','concise','detailed'].includes(row.reasoning_summary ?? '') ||
+   !['not_requested','requested'].includes(row.encrypted_content ?? '') ||
+   !['unspecified','low','medium','high'].includes(row.text_verbosity ?? '')) return false
+ }
+ if(row.upstream_protocol === 'gemini_generate_content' || row.upstream_protocol === 'gemini_stream_generate_content') {
+  if(row.service_tier !== 'unspecified' || row.reasoning_effort !== 'unspecified' || row.speed != null || !['unspecified','enabled','disabled'].includes(row.include_thoughts ?? '') || row.upstream_stream !== (row.upstream_protocol === 'gemini_stream_generate_content')) return false
+  if(row.thinking_mode === 'level') return ['minimal','low','medium','high','MINIMAL','LOW','MEDIUM','HIGH'].includes(row.thinking_level ?? '') && row.thinking_budget_tokens == null
+  if(row.thinking_level != null) return false
+  if(row.thinking_mode === 'budget_fixed') return Number.isSafeInteger(row.thinking_budget_tokens) && row.thinking_budget_tokens! > 0
+  return ['unspecified','budget_dynamic','budget_zero'].includes(row.thinking_mode ?? '') && row.thinking_budget_tokens == null
+ }
+ if(row.upstream_protocol !== 'messages') return true
+ if(row.thinking_level != null || row.include_thoughts != null) return false
+ if(!['unspecified','auto','standard_only'].includes(row.service_tier ?? '') || !['unspecified','low','medium','high','max'].includes(row.reasoning_effort ?? '') || !['unspecified','standard','fast'].includes(row.speed ?? '')) return false
+ if(row.thinking_mode === 'enabled') return Number.isSafeInteger(row.thinking_budget_tokens) && row.thinking_budget_tokens! > 0
+ return ['unspecified','disabled','adaptive'].includes(row.thinking_mode ?? '') && row.thinking_budget_tokens == null
+}
 function formatMetric(m:UpstreamMetrics,key:typeof amountKeys[number]) {return number(m[key],0)}
 async function load() {
- const id=++request; controller?.abort(); controller=new AbortController(); loading.value=true; error.value=''; snapshot.value=null
- const started=performance.now()
- try { const next=await readOperations({...applied.value},controller.signal); if(alive && request===id) {readElapsedMs.value=Math.max(0,performance.now()-started);snapshot.value=next} }
+ const id=++request, started=performance.now(); controller?.abort(); controller=new AbortController(); loading.value=true; error.value=''; snapshot.value=null
+ try { const next=await readOperations({...applied.value},controller.signal); if(alive && request===id) { readElapsedMs.value=Math.max(0,performance.now()-started); snapshot.value=next } }
  catch { if(alive && request===id) error.value=t('upstreamOps.queryFailed') }
  finally { if(alive && request===id) loading.value=false }
 }

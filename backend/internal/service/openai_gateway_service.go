@@ -249,6 +249,7 @@ type OpenAIUsage struct {
 
 // OpenAIForwardResult represents the result of forwarding
 type OpenAIForwardResult struct {
+	requestTiming    *requesttiming.Collector
 	SLAExcluded      bool // A metered rejection must not become a successful SLA request.
 	AuthConnectionID string
 	// RegionalMetered prevents the legacy asynchronous path from double charging.
@@ -596,6 +597,7 @@ type OpenAIGatewayService struct {
 	channelService         *ChannelService
 	balanceNotifyService   *BalanceNotifyService
 	settingService         *SettingService
+	monitoringBudget       *MonitoringProbeBudgetService
 	userPlatformQuotaRepo  UserPlatformQuotaRepository
 	liveAttestation        liveattestation.Provider
 	liveAttestationCipher  SecretEncryptor

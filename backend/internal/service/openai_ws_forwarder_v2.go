@@ -68,7 +68,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	if s == nil || account == nil {
 		return nil, wrapOpenAIWSFallback("invalid_state", errors.New("service or account is nil"))
 	}
-
+	var timing *requesttiming.WSTurnCapture
+	defer func() { finishOpenAIWSTurnTiming(timing, ctx, forwardResult, forwardErr) }()
 	keyAuthority, authorityErr := s.openAIWSKeyAuthority()
 	if authorityErr != nil {
 		return nil, wrapOpenAIWSFallback("upstream_key_concurrency_unavailable", authorityErr)
@@ -394,6 +395,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		ProxyURL:           proxyURL,
 	})
 	if err != nil {
+		if monitoringProbeDeferral(err, time.Now()) != nil {
+			return nil, err
+		}
 		if IsOpenAITurnAdmissionError(err) {
 			return nil, err
 		}
@@ -601,13 +605,29 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 				c.Data(openAIWSModelFailureStatus(account, modelErr.payload), "application/json", modelErr.payload)
 				return nil, err
 			}
-			cleanExit = errors.Is(err, errOpenAIWSSSEPayloadTooLarge)
+			cleanExit = errors.Is(err, errOpenAIWSSSEPayloadTooLarge) || monitoringProbeDeferral(err, time.Now()) != nil
 			return nil, err
 		}
 	}
 	if err := checkBeforeWrite(); err != nil {
 		return nil, err
 	}
+	var finishBudget func()
+	budgetParentCtx := ctx
+	defer func() {
+		interrupted := finishBudget != nil && context.Cause(ctx) != nil
+		err := finishMonitoringProbeWSRequest(ctx, finishBudget)
+		if err != nil {
+			forwardErr = err
+		}
+		if interrupted || err != nil {
+			lease.conn.abort()
+			lease.MarkBroken()
+		}
+		// Budget cleanup must not turn a successful attempt's timing into a
+		// canceled downstream request.
+		ctx = budgetParentCtx
+	}()
 	sendRequest := func(value any) error {
 		if err := s.guardOpenAIResponseContinuation(ctx, account); err != nil {
 			return err
@@ -635,7 +655,12 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 				return err
 			}
 		}
-
+		ctx, finishBudget, err = lease.beginMonitoringProbeRequest(ctx)
+		if err != nil {
+			cleanExit = true
+			return err
+		}
+		timing = newOpenAIWSTurnTiming(ctx, account, time.Now(), lease.conn.upstreamKeyFingerprints, value)
 		if err := lease.WriteJSONWithContextTimeout(ctx, value, s.openAIWSWriteTimeout()); err != nil {
 			lease.MarkBroken()
 			logOpenAIWSModeInfo(
@@ -799,7 +824,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			}
 		}
 		if err := FlushGatewayResponse(c.Writer); err != nil {
-
+			timing.DownstreamWrite(err)
 			markClientDisconnected("downstream_flush_error")
 			return
 		}
@@ -817,7 +842,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		frame = append(frame, '\n', '\n')
 		commitTurnState()
 		n, wErr := c.Writer.Write(frame)
-
+		timing.DownstreamWrite(wErr)
 		if wErr == nil && n == len(frame) {
 			wroteDownstream = true
 			deliveryObservation.data(message, gjson.GetBytes(message, "type").String())
@@ -859,6 +884,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 
 readLoop:
 	for {
+		if finishBudget != nil && context.Cause(ctx) != nil {
+			return partialResultWithUsage(), context.Cause(ctx)
+		}
 		markClientRequestCanceled()
 		if errors.Is(context.Cause(ctx), ErrUpstreamKeyLease) {
 			return resultWithUsage(), ErrUpstreamKeyLease
@@ -896,9 +924,15 @@ readLoop:
 				}
 			}
 		}
+		if finishBudget != nil && context.Cause(ctx) != nil {
+			return partialResultWithUsage(), context.Cause(ctx)
+		}
 		markClientRequestCanceled()
 		if errors.Is(context.Cause(ctx), ErrUpstreamKeyLease) {
 			return resultWithUsage(), ErrUpstreamKeyLease
+		}
+		if readErr == nil {
+			observeMonitoringProbeWSUsage(ctx, message)
 		}
 		if readErr == nil && !json.Valid(message) {
 			eventType, _, _ := parseOpenAIWSEventEnvelope(message)
@@ -963,7 +997,7 @@ readLoop:
 			setOpsUpstreamError(c, 0, sanitizeUpstreamErrorMessage(readErr.Error()), "")
 			return nil, fmt.Errorf("openai ws read event: %w", readErr)
 		}
-
+		timing.Content(message)
 		if normalized, changed := normalizeCompletedImageGenerationStatus(message); changed {
 			message = normalized
 		}
@@ -1293,7 +1327,11 @@ readLoop:
 		}
 
 		commitTurnState()
+		renderErrors := len(c.Errors)
 		c.Data(http.StatusOK, "application/json", finalResponse)
+		for _, renderError := range c.Errors[renderErrors:] {
+			timing.DownstreamWrite(renderError.Err)
+		}
 	} else {
 		flushStreamWriter(true)
 	}

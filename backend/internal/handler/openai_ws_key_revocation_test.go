@@ -102,7 +102,7 @@ func TestOpenAIResponsesWebSocketRevalidatesKeyWithoutCache(t *testing.T) {
 						svc = service.NewAPIKeyService(repo, nil, nil, nil, nil, &wsRevocationAuthCache{}, cfg)
 						return svc
 					},
-					afterAccountSlot: func() {
+					afterAccountSlot: func(context.Context) {
 						if slots.Add(1) == scenario.atAccountSlot {
 							repo.changed.Store(true)
 						}

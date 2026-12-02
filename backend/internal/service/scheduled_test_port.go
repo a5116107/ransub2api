@@ -7,11 +7,13 @@ import (
 
 // PelicanTestConfig stores intelligence test inputs; a missing kind preserves legacy HTML plans.
 type PelicanTestConfig struct {
-	// Opt-in, per-run actual-usage budget; not an estimated or daily budget.
-	ToolCallTokenBudget int                  `json:"tool_call_token_budget,omitempty"`
-	ToolCallResult      *ToolCallProbeResult `json:"tool_call_result,omitempty"`
-	Availability        *AvailabilityPolicy  `json:"availability,omitempty"`
-	Ciallo              *CialloEvidence      `json:"ciallo,omitempty"`
+	// Opt-in per-run budget based only on actual upstream usage.
+	ToolCallTokenBudget int `json:"tool_call_token_budget,omitempty"`
+	// Zero preserves historical-only observations; never a dispatch policy.
+	ToolCallEvidenceValidForSeconds int                  `json:"tool_call_evidence_valid_for_seconds,omitempty"`
+	ToolCallResult                  *ToolCallProbeResult `json:"tool_call_result,omitempty"`
+	Availability                    *AvailabilityPolicy  `json:"availability,omitempty"`
+	Ciallo                          *CialloEvidence      `json:"ciallo,omitempty"`
 	// Result-only evidence from the terminal answer request and the round classifier.
 	QualityHTTPStatus int `json:"quality_http_status,omitempty"`
 	Quality429Streak  int `json:"quality_429_streak,omitempty"`
@@ -19,6 +21,7 @@ type PelicanTestConfig struct {
 	RuleName string `json:"rule_name,omitempty"`
 	// Filled only on saved result snapshots, never used to configure a rule.
 	AvailabilityResult       *AvailabilityProbeResult  `json:"availability_result,omitempty"`
+	QualityMeasurement       *QualityMeasurement       `json:"quality_measurement,omitempty"`
 	QualityRestoreDiagnostic *QualityRestoreDiagnostic `json:"quality_restore_diagnostic,omitempty"`
 	QualityModelOutcomes     map[string]string         `json:"quality_model_outcomes,omitempty"`
 	QualityModelActions      map[string]string         `json:"quality_model_actions,omitempty"`
@@ -60,6 +63,8 @@ type ScheduledTestPlan struct {
 	AvailabilityExpectedFault       int64    `json:"-"`
 	// Captured transactionally at claim, never accepted from configuration JSON.
 	QualityAccountFingerprint *[32]byte         `json:"-"`
+	QualityFaultVersion       *int64            `json:"-"`
+	QualityFaultRound         string            `json:"-"`
 	QualityBatchEvaluated     bool              `json:"-"`
 	QualityBatchModels        map[string]string `json:"-"`
 	// Request-only: importing configuration preserves this target's ownership.
@@ -88,6 +93,13 @@ type ScheduledTestPlan struct {
 
 // ScheduledTestResult represents a single test execution result.
 type ScheduledTestResult struct {
+	// Runtime-only queue accounting; never persisted or accepted as evidence.
+	monitoringBudgetAdmitted bool
+	BudgetDeferral           *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
+	QualityRouteEvidence     *QualityRouteEvidence        `json:"-"`
+	// Derived for a detail read; never saved or accepted as rule configuration.
+	QualityMeasurementValidity *QualityMeasurementValidity `json:"quality_measurement_validity,omitempty"`
+	ToolCallValidity           *ToolCallProbeValidity      `json:"tool_call_validity,omitempty"`
 	// Attempt-local Grok recovery evidence; never accepted from or stored in JSON.
 	grokRecovery *grokTestRecovery
 
@@ -127,7 +139,8 @@ type ScheduledTestPlanRepository interface {
 	ListDue(ctx context.Context, now time.Time) ([]*ScheduledTestPlan, error)
 	Update(ctx context.Context, plan *ScheduledTestPlan) (*ScheduledTestPlan, error)
 	Delete(ctx context.Context, id int64) error
-	UpdateAfterRun(ctx context.Context, id int64, lastRunAt time.Time, nextRunAt time.Time) error
+	// A nil finish releases an unstarted claim without recording last_run_at.
+	FinishConnectivity(ctx context.Context, plan *ScheduledTestPlan, until time.Time, finished *time.Time, next time.Time) error
 }
 
 // PelicanHistoryResult includes account identity without exposing account credentials.

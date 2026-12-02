@@ -158,7 +158,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if errors.Is(admissionErr, errExcelOAuthRouteUnavailable) {
 			return nil, writeExcelOAuthRouteError(c)
 		}
-		return nil, markOpenAIInitialAdmissionError(admissionErr)
+		return nil, markOpenAIInitialAdmissionError(ctx, admissionErr)
 	}
 	account = latest
 	body = normalizeQwenRequestEffort(account, body, "", "reasoning.effort")
@@ -650,8 +650,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Upstream model resolved: %s -> %s (account: %s, type: %s, isCodexCLI: %v)", billingModel, upstreamModel, account.Name, account.Type, isCodexCLI)
 		}
 	}
-	if strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String()) == "minimal" {
-		markPatchSet("reasoning.effort", "none")
+	if effort := gjson.GetBytes(body, "reasoning.effort").String(); normalizeOpenAIResponsesMinimalEffort(effort) != effort {
+		markPatchSet("reasoning.effort", normalizeOpenAIResponsesMinimalEffort(effort))
 		logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Normalized reasoning.effort: minimal -> none (account: %s)", account.Name)
 	}
 	if strings.TrimSpace(gjson.GetBytes(body, "text.format.type").String()) == "json_schema" ||
@@ -1210,6 +1210,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if wsErr == nil {
 				break
 			}
+			if monitoringProbeDeferral(wsErr, time.Now()) != nil {
+				return nil, wsErr
+			}
 			var capacityFailover *UpstreamFailoverError
 			if errors.As(wsErr, &capacityFailover) && !c.Writer.Written() {
 				return nil, wsErr
@@ -1436,7 +1439,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	for {
 		latest, admissionErr := s.admitOpenAITurn(ctx, c, account, extractOpenAICodexTicketModel(body), body)
 		if admissionErr != nil {
-			return nil, admissionErr
+			return nil, markOpenAIInitialAdmissionError(ctx, admissionErr)
 		}
 		account = latest
 		token, _, err = s.GetAccessToken(ctx, account)
@@ -1847,9 +1850,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			forwardResult.ImageOutputSizes = imageOutputSizes
 			forwardResult.BillingModel = imageBillingModel
 		}
-		// Grok-native web_search / x_search / tool_search tool invocations (per-1k pricing).
-		// Token cost still applies separately when usage is present; search is additive only
-		// when search_price_per_1k is configured (nil price → $0 from CalculateSearchCost).
+		// Explicit hosted web_search / x_search calls use the original per-1k price.
+		// Token cost remains separate; nil/zero/overridden search prices retain the
+		// native CalculateSearchCost policy. Client functions/discovery add no fee.
 		if searchCount > 0 && account != nil && account.IsGrok() {
 			forwardResult.SearchCount = searchCount
 		}

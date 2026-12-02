@@ -35,6 +35,15 @@ import (
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 )
 
+func TestMain(m *testing.M) {
+	// Dependencies start timers during init; preserve the process clock and
+	// initialize the application location once before any fixture worker runs.
+	if err := timezone.InitLocation("UTC"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
 type countedKeyRepository struct {
 	service.APIKeyRepository
 	reads atomic.Int64
@@ -70,7 +79,7 @@ func (c *observedWorkerCache) DeleteAuthCache(ctx context.Context, key string) e
 		c.denied.Store(true)
 	}
 	if err == nil && key == c.target {
-		_, readErr := c.APIKeyCache.GetAuthCache(ctx, key)
+		_, readErr := c.GetAuthCache(ctx, key)
 		c.deleted.Store(errors.Is(readErr, redis.Nil))
 	}
 	return err
@@ -167,7 +176,6 @@ func testDatabaseOutboxHTTPRevocation(t *testing.T, scenario outboxHTTPScenario)
 		}
 		t.Skip("Docker is required for the isolated auth outbox fixture")
 	}
-	require.NoError(t, timezone.Init("UTC"))
 	// The worker claims the entire outbox table. Give it an exclusive database
 	// instead of allowing it to consume another integration test's events.
 	pg, err := tcpostgres.Run(ctx, "postgres:18.1-alpine3.23",

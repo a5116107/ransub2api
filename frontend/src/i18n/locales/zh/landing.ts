@@ -5,7 +5,6 @@ export default {
   },
   // Home Page
   home: {
-    viewOnGithub: '在 GitHub 上查看',
     viewDocs: '查看文档',
     docs: '文档',
     switchToLight: '切换到浅色模式',
@@ -14,56 +13,155 @@ export default {
     login: '登录',
     getStarted: '立即开始',
     goToDashboard: '进入控制台',
-    // 新增：面向用户的价值主张
+    keyUsage: '用量查询',
+    nav: {
+      architecture: '架构',
+      providers: '平台矩阵',
+      capabilities: '核心能力',
+      comparison: '方案对比'
+    },
+    // Hero
+    heroBadge: '企业级多模型 AI API 网关',
     heroSubtitle: '一个密钥，畅用多个 AI 模型',
     heroDescription: '无需管理多个订阅账号，一站式接入 Claude、GPT、Gemini 等主流 AI 服务',
-    tags: {
-      subscriptionToApi: '订阅转 API',
-      stickySession: '会话保持',
-      realtimeBilling: '按量计费'
+    heroMetrics: {
+      platformsCount: '15+',
+      platformsLabel: '上游平台原生支持',
+      protocolsCount: '4',
+      protocolsLabel: '主流协议统一兼容',
+      billingPrecision: '实时',
+      billingLabel: 'Token 级精准计费'
     },
-    // 用户痛点区块
-    painPoints: {
-      title: '你是否也遇到这些问题？',
-      items: {
-        expensive: {
-          title: '订阅费用高',
-          desc: '每个 AI 服务都要单独订阅，每月支出越来越多'
+    simulator: {
+      title: '路由过程演示',
+      demoBadge: '交互示例',
+      demoNotice: '仅演示流程，不发送请求。延迟、缓存率、账号和线路均为示例，不代表生产实测或当前可用性。',
+      runButton: '模拟请求',
+      running: '路由中...',
+      copyBaseUrl: '复制 Base URL',
+      copiedBaseUrl: '已复制',
+      selectModel: '选择目标模型',
+      pipeline: {
+        inbound: '入站协议',
+        guard: '网关准入',
+        scheduler: '账号池调度',
+        upstream: '上游交付'
+      },
+      guardChecks: '鉴权 ✓ · 白名单 ✓ · 冲突校验 ✓',
+      schedulerNote: '会话粘性锁定 · 并发槽位',
+      outputLabel: '流式输出示例',
+      metrics: {
+        ttft: '示例首 Token',
+        tokens: '示例 Token',
+        route: '示例策略'
+      }
+    },
+    inspector: {
+      eyebrow: '交互式路由探测器',
+      title: '15+ 上游平台，点击即查协议与端点',
+      subtitle: '查看已支持的协议接入方式；实际可用模型和权限以你的产品配置为准，不代表此刻所有平台均可用。',
+      gatewayFamily: '所属网关族',
+      routingStrategy: '分流策略',
+      routingInbound: '按入站协议透传',
+      routingModel: '按模型名自动分流',
+      routingStandard: '标准网关直连',
+      supportedEndpoints: '支持协议端点',
+      modesLabel: '接入模式',
+      compositeSupport: '已加入组合分组 (Composite) 优先级队列'
+    },
+    bento: {
+      poolTitle: '智能账号池与无感故障转移',
+      poolDesc: 'OAuth / Setup Token / API Key 混合池化，在输出前且符合重试条件时自动切换；健康会话保持粘性。',
+      demoNotice: '以下账号状态、价格、折扣和缓存率均为交互示例，不代表实时供给、销售报价或你的用量。',
+      nodeHealthy: '健康',
+      nodeRateLimited: '429 避让中',
+      nodeStandby: '就绪',
+      simulateFailover: '模拟限流切换',
+      billingTitle: '计费与倍率示例',
+      billingDesc: '支持缓存读写折扣、长上下文阶梯定价与分时倍率，每一分钱清晰可溯。',
+      peakToggle: '分时低谷 0.5x',
+      standardToggle: '标准时段 1.0x',
+      cacheSave: '缓存命中节省'
+    },
+    // Architecture Flow
+    architecture: {
+      eyebrow: '请求调度全链路',
+      title: '从密钥鉴权到上游交付的请求流程',
+      subtitle: '每一次请求都经过精细化的策略校验、组合路由解析与健康账号池调度',
+      steps: {
+        client: {
+          title: '任意客户端接入',
+          desc: 'Claude Code、Codex CLI、OpenAI SDK 或 Gemini 客户端零改动直连'
         },
-        complex: {
-          title: '多账号难管理',
-          desc: '不同平台的账号、密钥分散各处，管理起来很麻烦'
+        gateway: {
+          title: '统一网关解析',
+          desc: 'API Key 鉴权、模型白名单准入、长上下文策略与组合路由改写'
         },
-        unstable: {
-          title: '服务不稳定',
-          desc: '单一账号容易触发限制，影响正常使用'
+        scheduler: {
+          title: '智能账号调度',
+          desc: '并发槽位控制、会话粘性锁定、故障自动切换与区域健康探测'
         },
-        noControl: {
-          title: '用量无法控制',
-          desc: '不知道钱花在哪了，也无法限制团队成员的使用'
+        upstream: {
+          title: '15+ 上游交付',
+          desc: 'SSE/WebSocket 实时流式透传，同步完成 Token 缓存与分时倍率计费'
         }
       }
     },
-    // 解决方案区块
-    solutions: {
-      title: '我们帮你解决',
-      subtitle: '简单三步，开始省心使用 AI'
+    // Provider Matrix
+    providers: {
+      title: '全栈 AI 平台与多协议矩阵',
+      description: '一个统一网关，覆盖国际前沿大模型与国内主流 AI 平台，支持按入站协议或模型名自动分流',
+      supported: '已支持',
+      soon: '即将推出',
+      claude: 'Claude',
+      gemini: 'Gemini',
+      antigravity: 'Antigravity',
+      more: '更多',
+      filters: {
+        all: '全部平台',
+        global: '国际前沿',
+        cn: '国产大模型',
+        coding: '编程与智能体'
+      },
+      badges: {
+        cn: '国产直连',
+        multiProtocol: '多协议',
+        composite: '支持组合路由'
+      },
+      gateways: {
+        anthropic: 'Anthropic 网关',
+        openai: 'OpenAI 网关',
+        gemini: 'Gemini 网关',
+        antigravity: 'Antigravity 网关'
+      },
+      compositeNote: '组合分组 (Composite) 可将多个平台聚合为单一密钥，按模型前缀与优先级自动路由。'
     },
     features: {
-      unifiedGateway: '一键接入',
-      unifiedGatewayDesc: '获取一个 API 密钥，即可调用所有已接入的 AI 模型，无需分别申请。',
-      multiAccount: '稳定可靠',
-      multiAccountDesc: '智能调度多个上游账号，自动切换和负载均衡，告别频繁报错。',
-      balanceQuota: '用多少付多少',
-      balanceQuotaDesc: '按实际使用量计费，支持设置配额上限，团队用量一目了然。'
+      eyebrow: '核心能力',
+      title: '为高可用与精细化运营而生',
+      subtitle: '不仅是一个反向代理，更是集路由调度、风控审计与精确计费于一体的完整 AI 网关基础设施',
+      unifiedGateway: '多协议统一网关',
+      unifiedGatewayDesc: '同时兼容 /v1/messages、/v1/responses、/v1/chat/completions 与 /v1beta，一个密钥畅通全生态。',
+      multiAccount: '高可用账号池调度',
+      multiAccountDesc: '支持 OAuth、Setup Token 与 API Key 混合池化，具备会话粘性、限流避让与自动故障转移。',
+      balanceQuota: '精细化计费与配额',
+      balanceQuotaDesc: '支持缓存读写计费、长上下文阶梯价、分时倍率与分组独立倍率，消费明细实时可查。',
+      compositeRouting: '组合分组路由',
+      compositeRoutingDesc: '将多个上游平台聚合为单一 API Key，依据模型名与端点协议自动改写并精准分发。',
+      securityGuard: '企业级安全与风控',
+      securityGuardDesc: '内置模型白名单、IP 访问审计、客户端识别与请求体冲突校验，严守网关安全边界。',
+      observability: '实时监控与模型广场',
+      observabilityDesc: '开箱即用的渠道健康度监控、公开模型价目广场与免登录 API Key 用量实时查询。'
     },
     // 优势对比
     comparison: {
+      eyebrow: '方案对比',
       title: '为什么选择我们？',
+      subtitle: '告别分散订阅与单点限流，用统一的工程化网关释放团队生产力',
       headers: {
-        feature: '对比项',
-        official: '官方订阅',
-        us: '本平台'
+        feature: '对比维度',
+        official: '传统官方订阅',
+        us: '本平台统一网关'
       },
       items: {
         pricing: {
@@ -73,44 +171,39 @@ export default {
         },
         models: {
           feature: '模型选择',
-          official: '单一服务商',
-          us: '多模型随意切换'
+          official: '单一服务商，切换成本高',
+          us: '15+ 平台模型随意切换'
         },
         management: {
           feature: '账号管理',
-          official: '每个服务单独管理',
-          us: '统一密钥，一站管理'
+          official: '每个服务单独申请与维护',
+          us: '统一密钥，一站式管理'
         },
         stability: {
           feature: '服务稳定性',
-          official: '单账号易触发限制',
-          us: '多账号池，自动切换'
+          official: '单账号易触发频率限制',
+          us: '多账号池，会话粘性与自动切换'
         },
         control: {
           feature: '用量控制',
-          official: '无法限制',
-          us: '可设配额、查明细'
+          official: '缺乏团队配额与细粒度账单',
+          us: '支持配额上限、分时倍率与明细审计'
         }
       }
     },
-    providers: {
-      title: '已支持的 AI 模型',
-      description: '一个 API，多种选择',
-      supported: '已支持',
-      soon: '即将推出',
-      claude: 'Claude',
-      gemini: 'Gemini',
-      antigravity: 'Antigravity',
-      more: '更多'
-    },
     // CTA 区块
     cta: {
-      title: '准备好开始了吗？',
-      description: '注册即可获得免费试用额度，体验一站式 AI 服务',
-      button: '免费注册'
+      title: '准备好接入统一 AI 网关了吗？',
+      description: '立即登录控制台创建你的专属 API Key，或前往模型广场与用量查询体验完整能力',
+      button: '立即开始使用',
+      plazaButton: '浏览模型广场',
+      usageButton: '查询 Key 用量'
     },
     footer: {
-      allRightsReserved: '保留所有权利。'
+      allRightsReserved: '保留所有权利。',
+      quickLinks: '快速入口',
+      modelPlaza: '模型广场',
+      keyUsage: 'Key 用量查询'
     }
   },
 

@@ -100,7 +100,7 @@ func TestExcelBPSToolCorrectionPreservesRouteAndUsage(t *testing.T) {
 				}
 				require.Len(t, upstream.requests, attempts)
 				require.NotNil(t, result)
-				require.Nil(t, result.ServiceTier, "an omitted BPS tier must not be recorded as executed priority")
+				require.Nil(t, result.ServiceTier, "repairs must not bill a priority tier omitted from every physical request")
 				require.Equal(t, attempts*10, result.Usage.InputTokens)
 				require.Equal(t, attempts*2, result.Usage.OutputTokens)
 				require.Equal(t, "resp_0", result.ResponseID)

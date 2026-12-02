@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,14 +34,15 @@ func (p ChannelMonitorV2CandyProbe) key() string {
 }
 
 type ChannelMonitorV2CandyResult struct {
-	ID            int64     `json:"-"`
-	GroupID       int64     `json:"-"`
-	ConfigKey     string    `json:"-"`
-	CheckedAt     time.Time `json:"checked_at"`
-	Verdict       string    `json:"verdict"`
-	LatencyMs     int64     `json:"latency_ms"`
-	AnswerPreview string    `json:"answer_preview,omitempty"`
-	Reason        string    `json:"reason,omitempty"`
+	BudgetDeferral *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
+	ID             int64                        `json:"-"`
+	GroupID        int64                        `json:"-"`
+	ConfigKey      string                       `json:"-"`
+	CheckedAt      time.Time                    `json:"checked_at"`
+	Verdict        string                       `json:"verdict"`
+	LatencyMs      int64                        `json:"latency_ms"`
+	AnswerPreview  string                       `json:"answer_preview,omitempty"`
+	Reason         string                       `json:"reason,omitempty"`
 }
 
 type ChannelMonitorV2CandyHistory struct {
@@ -71,6 +73,7 @@ type ChannelMonitorV2CandyService struct {
 	settings channelMonitorRuntimeReader
 	tick     sync.Mutex
 	now      func() time.Time
+	queue    monitoringProbeQueue
 }
 
 func newChannelMonitorV2CandyService(repo ChannelMonitorV2Repository, groups *PelicanGroupTestService, settings channelMonitorRuntimeReader) *ChannelMonitorV2CandyService {
@@ -157,63 +160,90 @@ func (s *ChannelMonitorV2CandyService) validateGroups(ctx context.Context, probe
 // usage totals. Authentication/rate-limit health handling remains in the shared
 // account-test and gateway paths.
 func (s *ChannelMonitorV2CandyService) RunDue(ctx context.Context, now time.Time) {
-	if s == nil || !s.tick.TryLock() {
+	if s == nil || ctx.Err() != nil || !s.tick.TryLock() {
 		return
 	}
 	defer s.tick.Unlock()
+	s.queue.observeState("scanning")
+	defer func() {
+		if ctx.Err() != nil {
+			s.queue.observeState("canceled")
+		}
+	}()
 	if err := s.repo.PruneCandyHistory(ctx, now); err != nil {
 		logger.LegacyPrintf("service.channel_monitor_v2", "candy retention failed: %v", err)
 	}
 	if s.settings == nil || !s.settings.GetChannelMonitorRuntime(ctx).V2Active() {
+		s.queue.turns = nil
+		s.queue.observeState("inactive")
 		return
 	}
 	cfg, err := s.config.GetConfig(ctx)
-	if err != nil || cfg == nil || !cfg.Enabled {
+	if err != nil || cfg == nil || ctx.Err() != nil {
+		s.queue.observeState("inventory_unavailable")
 		return
 	}
-	jobs := make(chan ChannelMonitorV2CandyProbe)
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for probe := range jobs {
-				s.runOne(ctx, probe, cfg, now)
-			}
-		}()
+	if !cfg.Enabled {
+		s.queue.turns = nil
+		s.queue.observeState("inactive")
+		return
 	}
+	targets := make(map[monitoringProbeQueueKey]ChannelMonitorV2CandyProbe, len(cfg.CandyProbes))
+	identities := make(map[monitoringProbeQueueKey]monitoringProbeQueueTarget, len(cfg.CandyProbes))
+	keys := make([]monitoringProbeQueueKey, 0, len(cfg.CandyProbes))
+	groupInventory := make(map[int64]*Group)
 	for _, probe := range cfg.CandyProbes {
 		if !probe.Enabled || (len(cfg.GroupIDs) > 0 && !slices.Contains(cfg.GroupIDs, probe.GroupID)) {
 			continue
 		}
-		select {
-		case jobs <- probe:
-		case <-ctx.Done():
-			close(jobs)
-			wg.Wait()
-			return
+		group, read := groupInventory[probe.GroupID]
+		if !read {
+			group, err = s.groups.groups.GetByID(ctx, probe.GroupID)
+			if err != nil && !errors.Is(err, ErrGroupNotFound) {
+				// This is not a complete inventory; retain the shared ages.
+				s.queue.observeState("inventory_unavailable")
+				return
+			}
+			groupInventory[probe.GroupID] = group
 		}
+		if !cfg.CandyProbeAllowed(probe, group) {
+			continue
+		}
+		configKey := probe.key()
+		key := monitoringProbeQueueKey{groupID: probe.GroupID, scope: configKey}
+		keys = append(keys, key)
+		targets[key] = probe
+		identities[key] = monitoringProbeQueueTarget{identity: configKey, evidenceKey: configKey, intervalMinutes: probe.IntervalMinutes}
 	}
-	close(jobs)
-	wg.Wait()
+	if !s.queue.order(ctx, s.repo, GroupMonitoringQueueConfig{Version: cfg.Version, ObservedAt: now}, identities, keys) {
+		return
+	}
+	s.queue.run(ctx, keys, func(ctx context.Context, key monitoringProbeQueueKey) monitoringProbeQueueRun {
+		return s.runOne(ctx, targets[key], cfg, now)
+	})
 }
 
-func (s *ChannelMonitorV2CandyService) runOne(ctx context.Context, probe ChannelMonitorV2CandyProbe, cfg *ChannelMonitorV2Config, tick time.Time) {
-	if ctx.Err() != nil || !s.settings.GetChannelMonitorRuntime(ctx).V2Active() {
+// CandyProbeAllowed is shared by execution and capacity preflight. Display model
+// filters do not suppress a configured candy probe; only its group/platform do.
+func (cfg ChannelMonitorV2Config) CandyProbeAllowed(probe ChannelMonitorV2CandyProbe, group *Group) bool {
+	if !cfg.Enabled || !probe.Enabled || group == nil || group.Status != StatusActive ||
+		(len(cfg.GroupIDs) > 0 && !slices.Contains(cfg.GroupIDs, probe.GroupID)) {
+		return false
+	}
+	for _, platform := range cfg.Platforms {
+		if platform.Enabled && (platform.Platform == group.Platform || group.Platform == PlatformComposite) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *ChannelMonitorV2CandyService) runOne(ctx context.Context, probe ChannelMonitorV2CandyProbe, cfg *ChannelMonitorV2Config, tick time.Time) (run monitoringProbeQueueRun) {
+	if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) || !s.settings.GetChannelMonitorRuntime(ctx).V2Active() {
 		return
 	}
 	group, err := s.groups.groups.GetByID(ctx, probe.GroupID)
-	if err != nil || group == nil || group.Status != StatusActive {
-		return
-	}
-	platformEnabled := false
-	for _, p := range cfg.Platforms {
-		if p.Enabled && (p.Platform == group.Platform || group.Platform == PlatformComposite) {
-			platformEnabled = true
-			break
-		}
-	}
-	if !platformEnabled {
+	if err != nil || !cfg.CandyProbeAllowed(probe, group) || ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
 		return
 	}
 	slot := tick.UTC().Truncate(time.Duration(probe.IntervalMinutes) * time.Minute)
@@ -237,11 +267,20 @@ func (s *ChannelMonitorV2CandyService) runOne(ctx context.Context, probe Channel
 			logger.LegacyPrintf("service.channel_monitor_v2", "candy save group=%d failed: %v", probe.GroupID, err)
 		}
 	}()
-	runCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	runCtx, cancel := context.WithTimeout(withAutomaticMonitoringProbe(ctx), 90*time.Second)
 	defer cancel()
 	plan := &PelicanGroupTestPlan{GroupID: probe.GroupID, ModelID: probe.Model, PelicanConfig: &PelicanTestConfig{QuestionKind: "candy", Prompt: CandyPrompt, ReasoningEffort: probe.ReasoningEffort, ParallelCount: 1, ModelID: probe.Model}}
 	sample := s.groups.runSample(runCtx, plan, group)
 	result.LatencyMs = s.now().Sub(result.CheckedAt).Milliseconds()
+	if sample != nil {
+		run.budgetDeferral = sample.BudgetDeferral
+		run.served = sample.monitoringBudgetAdmitted || sample.BudgetDeferral == nil && ctx.Err() == nil
+		run.stop = monitoringProbeBudgetStopsQueue(sample.BudgetDeferral)
+	}
+	if sample != nil && sample.BudgetDeferral != nil {
+		result.Verdict, result.Reason, result.BudgetDeferral = "deferred", "monitoring_budget_deferred", sample.BudgetDeferral
+		return
+	}
 	if runCtx.Err() != nil {
 		result.Reason = "timeout"
 		return
@@ -266,6 +305,7 @@ func (s *ChannelMonitorV2CandyService) runOne(ctx context.Context, probe Channel
 	if CandyAnswerCorrect(answer) {
 		result.Verdict = "correct"
 	}
+	return
 }
 
 func (s *ChannelMonitorV2CandyService) attachHistory(ctx context.Context, matrix *ChannelMonitorV2Matrix, cfg *ChannelMonitorV2Config, admin bool) error {
@@ -312,6 +352,7 @@ func (s *ChannelMonitorV2CandyService) attachHistory(ctx context.Context, matrix
 		if !admin {
 			r.AnswerPreview = ""
 			r.Reason = ""
+			r.BudgetDeferral = nil
 		}
 		byProbe[key] = append(byProbe[key], r)
 	}

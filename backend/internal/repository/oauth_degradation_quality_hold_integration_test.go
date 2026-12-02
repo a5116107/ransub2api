@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,7 +86,7 @@ func TestOAuthDegradationHoldSurvivesQualityRecovery(t *testing.T) {
 				// degradation hold must survive both block and arm; lowering to 2
 				// retains the separate policy's ownership conflict in either order.
 				require.Equal(t, tc.expectedOutcome, f.apply("passed"))
-				ramp := f.extra()[service.AutoConfigConcurrencyExtraKey].(map[string]any)
+				ramp := assertions.Type[map[string]any](t, f.extra()[service.AutoConfigConcurrencyExtraKey])
 				require.Equal(t, true, ramp["degradation_hold"], "quality block/arm must retain the independent hold")
 				for range 3 {
 					require.NoError(t, repo.RecordConcurrencyResult(ctx, service.AccountConcurrencyResult{

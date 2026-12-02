@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/stretchr/testify/require"
 )
 
@@ -928,6 +929,55 @@ func TestResolve_GroupPricingOverridesChannel(t *testing.T) {
 	require.Equal(t, PricingSourceGroup, resolved.Source)
 	require.InDelta(t, 1e-6, resolved.BasePricing.InputPricePerToken, 1e-12)
 	require.InDelta(t, 2e-6, resolved.BasePricing.OutputPricePerToken, 1e-12)
+}
+
+func TestResolve_GroupCardsRespectProvider(t *testing.T) {
+	for _, mode := range []string{"composite", "foreign-only", "foreign-per-request", "foreign-wildcard", "own-wildcard", "own-zero", "unknown-provider", "unscoped-composite", "concrete", "legacy-concrete", "forced-provider", "forced-over-resolved"} {
+		t.Run(mode, func(t *testing.T) {
+			billing := newTestBillingServiceForResolver()
+			resolver := NewModelPricingResolver(nil, billing)
+			wrong := ChannelModelPricing{Platform: PlatformOpenAI, Models: []string{"claude-sonnet-4"}, InputPrice: testPtrFloat64(100e-6)}
+			own := ChannelModelPricing{Platform: PlatformAnthropic, Models: []string{"claude-sonnet-4"}, InputPrice: testPtrFloat64(1e-6)}
+			group := &Group{ID: 100, Platform: PlatformComposite, ModelPricing: []ChannelModelPricing{wrong, own}}
+			ctx := WithResolvedTargetPlatform(t.Context(), PlatformAnthropic)
+			want, source := 1e-6, PricingSourceGroup
+			switch mode {
+			case "foreign-only":
+				group.ModelPricing, want, source = group.ModelPricing[:1], 3e-6, PricingSourceLiteLLM
+			case "foreign-per-request":
+				group.ModelPricing[0].BillingMode, group.ModelPricing[0].PerRequestPrice = BillingModePerRequest, testPtrFloat64(99)
+			case "foreign-wildcard":
+				group.ModelPricing[0].Models = []string{"claude-*"}
+			case "own-wildcard":
+				group.ModelPricing[1].Models = []string{"claude-*"}
+			case "own-zero":
+				group.ModelPricing[1].InputPrice, want = testPtrFloat64(0), 0
+			case "unknown-provider":
+				ctx, want, source = t.Context(), 3e-6, PricingSourceLiteLLM
+			case "unscoped-composite":
+				group.ModelPricing = []ChannelModelPricing{{Models: own.Models, InputPrice: testPtrFloat64(99e-6)}}
+				want, source = 3e-6, PricingSourceLiteLLM
+			case "concrete", "legacy-concrete":
+				group.Platform = PlatformAnthropic
+				ctx = t.Context()
+				if mode == "legacy-concrete" {
+					group.ModelPricing[1].Platform = ""
+				}
+			case "forced-provider", "forced-over-resolved":
+				if mode == "forced-provider" {
+					ctx = t.Context()
+				}
+				ctx = context.WithValue(ctx, ctxkey.ForcePlatform, PlatformOpenAI)
+				want = 100e-6
+			}
+			resolved := resolver.Resolve(ctx, PricingInput{Model: "claude-sonnet-4", Group: group})
+			require.NotNil(t, resolved.BasePricing)
+			require.Equal(t, source, resolved.Source)
+			require.Equal(t, BillingModeToken, resolved.Mode, "another provider's per-request card must not replace token billing")
+			require.InDelta(t, want, resolved.BasePricing.InputPricePerToken, 1e-12)
+			require.InDelta(t, 3e-6, billing.fallbackPrices["claude-sonnet-4"].InputPricePerToken, 1e-12, "selection must not mutate the catalog")
+		})
+	}
 }
 
 func TestResolve_GroupLongContextUsesPresetNotCustomIntervals(t *testing.T) {

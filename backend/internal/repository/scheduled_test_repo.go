@@ -21,7 +21,19 @@ func NewScheduledTestPlanRepository(db *sql.DB) service.ScheduledTestPlanReposit
 }
 
 func (r *scheduledTestPlanRepository) Create(ctx context.Context, plan *service.ScheduledTestPlan) (*service.ScheduledTestPlan, error) {
-	return insertScheduledTestPlan(ctx, r.db, plan)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockMonitoringCoveragePlanWrite(ctx, tx); err != nil {
+		return nil, err
+	}
+	created, err := insertScheduledTestPlan(ctx, tx, plan)
+	if err != nil {
+		return nil, err
+	}
+	return created, tx.Commit()
 }
 
 type planRowQuerier interface {
@@ -29,7 +41,23 @@ type planRowQuerier interface {
 }
 
 // insertScheduledTestPlan is shared with group rules, which insert inside their own transaction.
-func insertScheduledTestPlan(ctx context.Context, q planRowQuerier, plan *service.ScheduledTestPlan) (*service.ScheduledTestPlan, error) {
+func insertScheduledTestPlan(ctx context.Context, q *sql.Tx, plan *service.ScheduledTestPlan) (*service.ScheduledTestPlan, error) {
+	created, err := insertScheduledTestPlanRow(ctx, q, plan)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateMonitoringCoveragePlanWrite(ctx, q, created.Enabled); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// Callers hold the native budget write lock. Atomic batches validate coverage
+// once after their final row, before committing any of the additions.
+func insertScheduledTestPlanRow(ctx context.Context, q *sql.Tx, plan *service.ScheduledTestPlan) (*service.ScheduledTestPlan, error) {
+	if err := authorizeScheduledObserverWrite(ctx, q, plan.AccountID); err != nil {
+		return nil, err
+	}
 	if err := validateQualityGroupReferences(ctx, q, plan.PelicanConfig); err != nil {
 		return nil, err
 	}
@@ -42,19 +70,22 @@ func insertScheduledTestPlan(ctx context.Context, q planRowQuerier, plan *servic
 }
 
 func (r *scheduledTestPlanRepository) GetByID(ctx context.Context, id int64) (*service.ScheduledTestPlan, error) {
+	filter, args := scheduledObserverAccountFilter(ctx, "scheduled_test_plans.account_id", []any{id})
 	row := r.db.QueryRowContext(ctx, `
 		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at, pelican_config, running_until
 		FROM scheduled_test_plans WHERE id = $1
-	`, id)
+	`+filter, args...)
 	return scanPlan(row)
 }
 
 func (r *scheduledTestPlanRepository) ListByAccountID(ctx context.Context, accountID int64) ([]*service.ScheduledTestPlan, error) {
+	filter, args := scheduledObserverAccountFilter(ctx, "scheduled_test_plans.account_id", []any{accountID})
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, account_id, model_id, cron_expression, enabled, max_results, auto_recover, last_run_at, next_run_at, created_at, updated_at, pelican_config, running_until
 		FROM scheduled_test_plans WHERE account_id = $1
+	`+filter+`
 		ORDER BY created_at DESC, id DESC
-	`, accountID)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +108,35 @@ func (r *scheduledTestPlanRepository) ListDue(ctx context.Context, now time.Time
 }
 
 func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.ScheduledTestPlan) (*service.ScheduledTestPlan, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockMonitoringCoveragePlanWrite(ctx, tx); err != nil {
+		return nil, err
+	}
+	var accountID int64
+	if err := tx.QueryRowContext(ctx, `SELECT account_id FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID).Scan(&accountID); err != nil {
+		return nil, err
+	}
+	if err := authorizeScheduledObserverWrite(ctx, tx, accountID); err != nil {
+		return nil, err
+	}
+	if err := checkProcurementObservationManualWrite(ctx, tx, plan.ID); err != nil {
+		return nil, err
+	}
+	updated, err := updateScheduledTestPlanTx(ctx, tx, plan, true)
+	if err != nil {
+		return nil, err
+	}
+	return updated, tx.Commit()
+}
+
+// Both native edits and an approved shared batch use the original definition,
+// reference and quality-state rules. A batch validates budget once at its end.
+// Callers hold the plan lock and have authorized the persisted account.
+func updateScheduledTestPlanTx(ctx context.Context, tx *sql.Tx, plan *service.ScheduledTestPlan, validateCoverage bool) (*service.ScheduledTestPlan, error) {
 	// Configuration saves cannot cancel a newer pending manual run or revive
 	// one already consumed by a claimant. Read its intent from the locked row.
 	// Explicitly pausing/removing quality configuration still cancels it.
@@ -92,11 +152,6 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 	`
 	args := []any{plan.ID, plan.ModelID, plan.CronExpression, plan.Enabled, plan.MaxResults, plan.AutoRecover, plan.NextRunAt, marshalPelicanConfig(plan.PelicanConfig)}
 
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
 	updated, err := scanPlan(tx.QueryRowContext(ctx, query, args...))
 	if err != nil {
 		return nil, err
@@ -144,8 +199,10 @@ func (r *scheduledTestPlanRepository) Update(ctx context.Context, plan *service.
 		}
 	}
 
-	if err = tx.Commit(); err != nil {
-		return nil, err
+	if validateCoverage {
+		if err = validateMonitoringCoveragePlanWrite(ctx, tx, updated.Enabled); err != nil {
+			return nil, err
+		}
 	}
 	return updated, nil
 }
@@ -171,6 +228,18 @@ func (r *scheduledTestPlanRepository) Delete(ctx context.Context, id int64) erro
 // The caller holds the plan lock. Manual and automated deletion share exactly
 // the same ownership checks and never restore or modify the account.
 func deleteScheduledTestPlanTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	if _, scoped := service.ObserverGroupIDs(ctx); scoped {
+		var accountID int64
+		if err := tx.QueryRowContext(ctx, `SELECT account_id FROM scheduled_test_plans WHERE id=$1`, id).Scan(&accountID); err != nil {
+			return err
+		}
+		if err := authorizeScheduledObserverWrite(ctx, tx, accountID); err != nil {
+			return err
+		}
+	}
+	if err := checkProcurementObservationManualWrite(ctx, tx, id); err != nil {
+		return err
+	}
 	state, err := readQualityState(ctx, tx, id)
 	if err != nil {
 		return err
@@ -210,10 +279,12 @@ func deleteScheduledTestPlanTx(ctx context.Context, tx *sql.Tx, id int64) error 
 	return nil
 }
 
-func (r *scheduledTestPlanRepository) UpdateAfterRun(ctx context.Context, id int64, lastRunAt time.Time, nextRunAt time.Time) error {
+func (r *scheduledTestPlanRepository) FinishConnectivity(ctx context.Context, plan *service.ScheduledTestPlan, until time.Time, finished *time.Time, next time.Time) error {
 	_, err := r.db.ExecContext(ctx, `
-		UPDATE scheduled_test_plans SET last_run_at = $2, next_run_at = $3, updated_at = NOW() WHERE id = $1
-	`, id, lastRunAt, nextRunAt)
+		UPDATE scheduled_test_plans SET running_until=NULL,last_run_at=COALESCE($3::timestamptz,last_run_at),
+		next_run_at=CASE WHEN updated_at=$4 AND next_run_at=$5 THEN $6 ELSE next_run_at END
+		WHERE id=$1 AND running_until=$2
+	`, plan.ID, until, finished, plan.UpdatedAt, plan.NextRunAt, next)
 	return err
 }
 
@@ -233,17 +304,18 @@ func (r *scheduledTestResultRepository) Create(ctx context.Context, result *serv
 
 func insertScheduledTestResult(ctx context.Context, q planRowQuerier, result *service.ScheduledTestResult) (*service.ScheduledTestResult, error) {
 	row := q.QueryRowContext(ctx, `
-		INSERT INTO scheduled_test_results (plan_id, status, response_text, error_message, latency_ms, started_at, finished_at, created_at, pelican_config, quality_action, quality_judgment, quality_round_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), $8, $9, $10, $11)
-		RETURNING id, plan_id, status, response_text, error_message, latency_ms, started_at, finished_at, created_at, pelican_config, quality_action, quality_judgment, quality_round_id
-	`, result.PlanID, result.Status, result.ResponseText, result.ErrorMessage, result.LatencyMs, result.StartedAt, result.FinishedAt, marshalPelicanConfig(result.PelicanConfig), result.QualityAction, marshalQualityJudgment(result.QualityJudgment), result.QualityRoundID)
+		INSERT INTO scheduled_test_results (plan_id, status, response_text, error_message, latency_ms, started_at, finished_at, created_at, pelican_config, quality_action, quality_judgment, quality_round_id, budget_deferral)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), $8, $9, $10, $11, $12)
+		RETURNING id, plan_id, status, response_text, error_message, latency_ms, started_at, finished_at, created_at, pelican_config, quality_action, quality_judgment, quality_round_id, budget_deferral
+	`, result.PlanID, result.Status, result.ResponseText, result.ErrorMessage, result.LatencyMs, result.StartedAt, result.FinishedAt, marshalQualityResultConfig(result), result.QualityAction, marshalQualityJudgment(result.QualityJudgment), result.QualityRoundID, marshalMonitoringProbeBudgetDeferral(result.BudgetDeferral))
 
 	out := &service.ScheduledTestResult{}
 	var judgment []byte
 	var config []byte
+	var deferral []byte
 	if err := row.Scan(
 		&out.ID, &out.PlanID, &out.Status, &out.ResponseText, &out.ErrorMessage,
-		&out.LatencyMs, &out.StartedAt, &out.FinishedAt, &out.CreatedAt, &config, &out.QualityAction, &judgment, &out.QualityRoundID,
+		&out.LatencyMs, &out.StartedAt, &out.FinishedAt, &out.CreatedAt, &config, &out.QualityAction, &judgment, &out.QualityRoundID, &deferral,
 	); err != nil {
 		return nil, err
 	}
@@ -257,17 +329,27 @@ func insertScheduledTestResult(ctx context.Context, q planRowQuerier, result *se
 			return nil, err
 		}
 	}
+	if len(deferral) > 0 {
+		if err := json.Unmarshal(deferral, &out.BudgetDeferral); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
 func (r *scheduledTestResultRepository) ListByPlanID(ctx context.Context, planID int64, limit int, includeContent ...bool) ([]*service.ScheduledTestResult, error) {
+	filter, args := scheduledObserverAccountFilter(ctx, "observer_plan.account_id", []any{planID, limit, len(includeContent) == 0 || includeContent[0]})
+	if filter != "" {
+		filter = ` AND EXISTS(SELECT 1 FROM scheduled_test_plans observer_plan WHERE observer_plan.id=scheduled_test_results.plan_id` + filter + `)`
+	}
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, plan_id, status, CASE WHEN $3 THEN response_text ELSE '' END, error_message, latency_ms, started_at, finished_at, created_at, `+qualityHistoryConfig+`, quality_action, quality_judgment, quality_round_id
+		SELECT id, plan_id, status, CASE WHEN $3 THEN response_text ELSE '' END, error_message, latency_ms, started_at, finished_at, created_at, `+qualityHistoryConfig+`, quality_action, quality_judgment, quality_round_id, budget_deferral
 		FROM scheduled_test_results
 		WHERE plan_id = $1
+	`+filter+`
 		ORDER BY created_at DESC, id DESC
 		LIMIT $2
-	`, planID, limit, len(includeContent) == 0 || includeContent[0])
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -278,9 +360,10 @@ func (r *scheduledTestResultRepository) ListByPlanID(ctx context.Context, planID
 		r := &service.ScheduledTestResult{}
 		var judgment []byte
 		var config []byte
+		var deferral []byte
 		if err := rows.Scan(
 			&r.ID, &r.PlanID, &r.Status, &r.ResponseText, &r.ErrorMessage,
-			&r.LatencyMs, &r.StartedAt, &r.FinishedAt, &r.CreatedAt, &config, &r.QualityAction, &judgment, &r.QualityRoundID,
+			&r.LatencyMs, &r.StartedAt, &r.FinishedAt, &r.CreatedAt, &config, &r.QualityAction, &judgment, &r.QualityRoundID, &deferral,
 		); err != nil {
 			return nil, err
 		}
@@ -291,6 +374,11 @@ func (r *scheduledTestResultRepository) ListByPlanID(ctx context.Context, planID
 		}
 		if len(judgment) > 0 {
 			if err := json.Unmarshal(judgment, &r.QualityJudgment); err != nil {
+				return nil, err
+			}
+		}
+		if len(deferral) > 0 {
+			if err := json.Unmarshal(deferral, &r.BudgetDeferral); err != nil {
 				return nil, err
 			}
 		}
@@ -370,8 +458,11 @@ func marshalPelicanConfig(config *service.PelicanTestConfig) any {
 	return string(data)
 }
 
-// Compare the saved version as well as the due time: a concurrent pause/edit wins.
+// Both connectivity and Pelican plans use this original claim. Compare the saved
+// version as well as the due time: a concurrent pause/edit wins.
 func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *service.ScheduledTestPlan, now, until, next time.Time) (bool, error) {
+	plan.QualityFaultVersion = nil
+	plan.QualityFaultRound = ""
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -391,7 +482,7 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
  COALESCE(pelican_config->>'_manual_quality_run_id','') AS manual_quality_run_id
  FROM scheduled_test_plans WHERE id=$1 FOR UPDATE
  ) UPDATE scheduled_test_plans
- SET running_until = $3, next_run_at = $4, pelican_config = pelican_config - '_manual_quality_run' - '_manual_quality_run_id',
+ SET running_until = $3, next_run_at = $4, pelican_config = (pelican_config - '_manual_quality_run' - '_manual_quality_run_id') || CASE WHEN NOT $9 AND jsonb_typeof(pelican_config->'quality')='object' THEN jsonb_build_object('_quality_latest_round',jsonb_build_object('version',1,'lease_until',$3::timestamptz,'rule_version',updated_at)) ELSE '{}'::jsonb END,
  quality_round_seq = quality_round_seq + 1
  FROM candidate
  WHERE id = $1 AND enabled = true
@@ -450,9 +541,14 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 		}
 	}
 	var currentNext time.Time
-	if claimed && plan.PelicanConfig != nil && plan.PelicanConfig.Availability != nil {
+	var qualityFaultVersion *int64
+	if claimed && plan.PelicanConfig != nil && (plan.PelicanConfig.Availability != nil || plan.PelicanConfig.TracksQualityFaults()) {
 		if err := tx.QueryRowContext(ctx, `SELECT next_run_at,availability_fault_version FROM scheduled_test_plans WHERE id=$1`, plan.ID).Scan(&currentNext, &plan.AvailabilityFaultVersion); err != nil {
 			return false, err
+		}
+		if plan.PelicanConfig.TracksQualityFaults() && plan.TriggerSource != service.AvailabilityCoverageSource {
+			version := plan.AvailabilityFaultVersion
+			qualityFaultVersion = &version
 		}
 		if plan.TriggerSource == service.AvailabilityCoverageSource && plan.AvailabilityFaultVersion != plan.AvailabilityExpectedFault {
 			return false, nil // A newer business fault owns the next probe.
@@ -478,6 +574,10 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 		plan.PelicanConfig = &config
 	}
 	if claimed {
+		plan.QualityFaultVersion = qualityFaultVersion
+		if qualityFaultVersion != nil {
+			plan.QualityFaultRound = until.Format(time.RFC3339Nano)
+		}
 		plan.QualityAccountFingerprint = accountFingerprint
 		plan.AvailabilityAccountFingerprint = accountFingerprint
 		plan.AvailabilityProbeConnectionID = availabilityProbeConnectionID
@@ -489,8 +589,15 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 	return claimed, nil
 }
 
+// All native quality finish paths use the same marker. Legacy finishers leave
+// it incomplete, or change last_run_at without its completion time; neither can
+// certify an old result as the latest completed quality round.
+const finishQualityRoundMarker = `CASE WHEN pelican_config->'_quality_latest_round'->'lease_until'=to_jsonb($2::timestamptz)
+ THEN jsonb_set(pelican_config,'{_quality_latest_round,completed_at}',to_jsonb($3::timestamptz)) ELSE pelican_config END`
+
 func (r *scheduledTestPlanRepository) FinishPelican(ctx context.Context, id int64, until, finished time.Time) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until = NULL, last_run_at = $3,
+ pelican_config=`+finishQualityRoundMarker+`,
  next_run_at=CASE WHEN pelican_config->'quality'->>'action'='openai_two_fa_admission'
  THEN $3::timestamptz+make_interval(secs => (pelican_config->'quality'->'admission'->>'wait_seconds')::int) ELSE next_run_at END
  WHERE id = $1 AND running_until = $2`, id, until, finished)
@@ -516,6 +623,7 @@ func (r *scheduledTestPlanRepository) FinishAvailabilityCoverage(ctx context.Con
 
 func (r *scheduledTestPlanRepository) FinishTriggeredQuality(ctx context.Context, plan *service.ScheduledTestPlan, until, finished, next time.Time) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL,last_run_at=$3,
+ pelican_config=`+finishQualityRoundMarker+`,
  next_run_at=CASE WHEN updated_at=$4 AND next_run_at=$5 AND next_run_at<=$3 THEN $6 ELSE next_run_at END
  WHERE id=$1 AND running_until=$2`, plan.ID, until, finished, plan.UpdatedAt, plan.NextRunAt, next)
 	return err
@@ -532,13 +640,69 @@ func (r *scheduledTestResultRepository) PruneExpiredPelican(ctx context.Context,
 }
 
 func (r *scheduledTestResultRepository) GetResult(ctx context.Context, planID, resultID int64) (*service.ScheduledTestResult, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	read, err := readScheduledTestResultInTx(ctx, tx, planID, resultID)
+	if err != nil {
+		return nil, err
+	}
+	// Use the database clock after all snapshot reads. Slow route/connection
+	// reads must not extend either the evidence window or connection cooldown.
+	var at time.Time
+	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return read.assess(at), nil
+}
+
+type scheduledTestResultRead struct {
+	result       *service.ScheduledTestResult
+	ruleVersion  time.Time
+	ruleEnabled  bool
+	round        qualityMeasurementRoundRead
+	route        *qualityRouteRead
+	faultVersion int64
+}
+
+// Shared by the original detail endpoint and the source read model. The caller
+// owns the read-only snapshot and evaluates after its final authoritative read.
+func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, resultID int64) (*scheduledTestResultRead, error) {
+	filter, args := scheduledObserverAccountFilter(ctx, "p.account_id", []any{planID, resultID})
 	out := &service.ScheduledTestResult{}
 	var judgment []byte
 	var config []byte
-	err := r.db.QueryRowContext(ctx, `SELECT id, plan_id, status, response_text, error_message, latency_ms, started_at, finished_at, created_at, `+qualityHistoryConfig+`, quality_action, quality_judgment, quality_round_id
- FROM scheduled_test_results WHERE plan_id = $1 AND id = $2`, planID, resultID).Scan(
+	var deferral []byte
+	var ruleVersion time.Time
+	var ruleEnabled bool
+	var round qualityMeasurementRoundRead
+	var accountID int64
+	var faultVersion int64
+	var routeJSON []byte
+	err := tx.QueryRowContext(ctx, `WITH detail AS (
+ SELECT r.*,p.account_id,p.updated_at AS current_rule_version,p.enabled AS current_rule_enabled,
+ p.pelican_config->'_quality_latest_round' AS latest_round,p.running_until,p.last_run_at,p.availability_fault_version
+ FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
+ WHERE r.plan_id=$1 AND r.id=$2`+filter+`
+ ), scoped AS (
+ SELECT d.account_id,r.id,r.plan_id,r.status,r.created_at,r.pelican_config,r.quality_round_id,r.quality_action,r.quality_judgment,r.error_message,`+qualityMeasuredModel+` AS measured_model
+ FROM scheduled_test_results r JOIN detail d ON d.plan_id=r.plan_id AND d.quality_round_id=r.quality_round_id
+ WHERE jsonb_typeof(r.pelican_config->'quality')='object'
+ `+qualityRoundClassification+`, integrity AS (
+ SELECT COALESCE(bool_and(round_complete),false) AS complete,COALESCE(max(round_probes),0)::bigint AS probes,max(round_expected)::bigint AS expected,
+ (SELECT COALESCE(bool_and(COALESCE(quality_action NOT IN ('','comparison_pending'),false)),false) FROM scoped) AS finalized,
+ (SELECT max(r.finished_at) FROM scheduled_test_results r JOIN detail d ON d.plan_id=r.plan_id AND d.quality_round_id=r.quality_round_id) AS samples_finished_at
+ FROM quality_classified
+ ) SELECT id, plan_id, status, response_text, error_message, latency_ms, started_at, finished_at, created_at, `+qualityHistoryConfig+`, quality_action, quality_judgment, quality_round_id,
+ current_rule_version,current_rule_enabled,latest_round,running_until,last_run_at,complete,probes,expected,finalized,samples_finished_at,account_id,pelican_config->'_quality_observed_route',availability_fault_version,budget_deferral FROM detail CROSS JOIN integrity`, args...).Scan(
 		&out.ID, &out.PlanID, &out.Status, &out.ResponseText, &out.ErrorMessage,
-		&out.LatencyMs, &out.StartedAt, &out.FinishedAt, &out.CreatedAt, &config, &out.QualityAction, &judgment, &out.QualityRoundID)
+		&out.LatencyMs, &out.StartedAt, &out.FinishedAt, &out.CreatedAt, &config, &out.QualityAction, &judgment, &out.QualityRoundID,
+		&ruleVersion, &ruleEnabled, &round.marker, &round.runningUntil, &round.lastRunAt, &round.complete, &round.probes, &round.expected, &round.finalized, &round.samplesFinishedAt, &accountID, &routeJSON, &faultVersion, &deferral)
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +716,105 @@ func (r *scheduledTestResultRepository) GetResult(ctx context.Context, planID, r
 			return nil, err
 		}
 	}
-	return out, nil
+	if len(deferral) > 0 {
+		if err := json.Unmarshal(deferral, &out.BudgetDeferral); err != nil {
+			return nil, err
+		}
+	}
+	var route *qualityRouteRead
+	if out.PelicanConfig != nil && (out.PelicanConfig.QualityMeasurement != nil || out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind) {
+		route, err = readQualityRoute(ctx, tx, accountID, out, routeJSON)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &scheduledTestResultRead{result: out, ruleVersion: ruleVersion, ruleEnabled: ruleEnabled, round: round, route: route, faultVersion: faultVersion}, nil
+}
+
+func (read *scheduledTestResultRead) assess(at time.Time) *service.ScheduledTestResult {
+	out := read.result
+	out.QualityMeasurementValidity = service.AssessQualityMeasurementValidity(out, read.ruleVersion, read.ruleEnabled, at)
+	if out.QualityMeasurementValidity != nil {
+		out.QualityMeasurementValidity.Round = read.round.assess(out, read.ruleVersion, read.ruleEnabled, at)
+		out.QualityMeasurementValidity.Route = read.route.assess(at)
+		out.QualityMeasurementValidity.Fault = read.route.assessFault(out, read.ruleVersion, read.ruleEnabled, read.faultVersion, at)
+	}
+	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind {
+		out.ToolCallValidity = service.AssessToolCallProbeValidity(out, read.ruleVersion, read.ruleEnabled, at, read.route.assess(at))
+	}
+	return out
+}
+
+type qualityMeasurementRoundRead struct {
+	marker                  []byte
+	runningUntil, lastRunAt sql.NullTime
+	samplesFinishedAt       sql.NullTime
+	complete, finalized     bool
+	probes                  int64
+	expected                sql.NullInt64
+}
+
+func (read *qualityMeasurementRoundRead) assess(result *service.ScheduledTestResult, ruleVersion time.Time, enabled bool, now time.Time) *service.QualityMeasurementRoundValidity {
+	out := &service.QualityMeasurementRoundValidity{Status: "unknown", Reason: "round_not_tracked", SampleCount: read.probes}
+	if read.expected.Valid {
+		out.ExpectedSampleCount = &read.expected.Int64
+	}
+	var marker struct {
+		Version     int        `json:"version"`
+		LeaseUntil  time.Time  `json:"lease_until"`
+		RuleVersion time.Time  `json:"rule_version"`
+		CompletedAt *time.Time `json:"completed_at"`
+	}
+	if len(read.marker) == 0 || json.Unmarshal(read.marker, &marker) != nil || marker.Version != 1 || marker.LeaseUntil.IsZero() || marker.RuleVersion.IsZero() {
+		return out
+	}
+	if !marker.RuleVersion.Equal(ruleVersion) || !result.PelicanConfig.QualityMeasurement.RuleVersion.Equal(ruleVersion) {
+		out.Reason = "rule_changed"
+		return out
+	}
+	if !enabled {
+		out.Reason = "rule_paused"
+		return out
+	}
+	// A legacy/foreign finisher can update the lease or last_run_at without
+	// updating our marker. Check that coherence before comparing sample IDs.
+	if (read.runningUntil.Valid && !read.runningUntil.Time.Equal(marker.LeaseUntil)) ||
+		(marker.CompletedAt != nil && (read.runningUntil.Valid || marker.CompletedAt.IsZero() || marker.CompletedAt.After(now) || !read.lastRunAt.Valid || !marker.CompletedAt.Equal(read.lastRunAt.Time))) {
+		out.Reason = "untracked_run"
+		return out
+	}
+	round, err := time.Parse(time.RFC3339Nano, result.QualityRoundID)
+	if err != nil {
+		return out
+	}
+	if !round.Equal(marker.LeaseUntil) {
+		// Never order by insertion ID or a late result's completion time.
+		out.Status, out.Reason = "superseded", "different_claim"
+		return out
+	}
+	if read.runningUntil.Valid {
+		out.Status, out.Reason = "incomplete", "lease_expired"
+		if now.Before(read.runningUntil.Time) {
+			out.Status, out.Reason = "running", "round_running"
+		}
+		return out
+	}
+	if marker.CompletedAt == nil {
+		out.Status, out.Reason = "incomplete", "round_not_finished"
+		return out
+	}
+	if !read.samplesFinishedAt.Valid || read.samplesFinishedAt.Time.After(*marker.CompletedAt) {
+		out.Reason = "untracked_run"
+		return out
+	}
+	out.Status, out.Reason = "incomplete", "round_incomplete"
+	if read.complete {
+		out.Reason = "comparison_pending"
+		if read.finalized {
+			out.Status, out.Reason = "latest_complete", "latest_complete"
+		}
+	}
+	return out
 }
 
 // ListPelicanHistory lists every retained output, including failures and paused plans.
@@ -596,5 +858,13 @@ func marshalQualityJudgment(judgment *service.QualityJudgment) any {
 		return nil
 	}
 	data, _ := json.Marshal(judgment)
+	return string(data)
+}
+
+func marshalMonitoringProbeBudgetDeferral(deferral *service.MonitoringProbeBudgetDenial) any {
+	if deferral == nil {
+		return nil
+	}
+	data, _ := json.Marshal(deferral)
 	return string(data)
 }

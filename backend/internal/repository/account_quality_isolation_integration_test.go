@@ -60,7 +60,8 @@ func TestQualityIsolationGroupsFollowIndependentModelRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.plans.FinishPelican(context.Background(), f.plan.ID, f.until, time.Now()))
 	f.plan = reloaded
-	f.claim()
+	require.NoError(t, f.plans.FinishPelican(context.Background(), f.plan.ID, f.until, time.Now()))
+	f.claim() // A restarted worker obtains a fresh execution and route fence.
 	require.Equal(t, "groups_restored_models_isolated", isolationRound(f, "failed", "passed"))
 	require.Equal(t, 1, countGroup(group))
 	require.NotContains(t, f.extra()[service.QualityModelIsolationKey], "astra")

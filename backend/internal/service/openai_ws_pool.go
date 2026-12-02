@@ -72,6 +72,7 @@ func (e *openAIWSDialError) Unwrap() error {
 
 type openAIWSAcquireRequest struct {
 	billingGate       *openAIProfitControlGate
+	monitoringBudget  *monitoringProbeBudgetContext
 	timezoneBinding   *requestTimezoneBinding
 	timezoneMode      string
 	continuationScope OpenAIWSContinuationScope
@@ -285,6 +286,9 @@ func (l *openAIWSConnLease) MarkBroken() {
 	if l == nil || l.pool == nil || l.conn == nil || l.released.Load() {
 		return
 	}
+	// A broken transport is no longer reusable. Do not wait for a close
+	// handshake before returning its request and monitoring capacity.
+	l.conn.abort()
 	l.pool.evictConn(l.accountID, l.conn.id)
 }
 
@@ -314,9 +318,11 @@ type openAIWSConn struct {
 	handshakeCompatibility  openAIWSHandshakeCompatibilityKey
 	routingAffinity         string
 
-	leaseCh   chan struct{}
-	closedCh  chan struct{}
-	closeOnce sync.Once
+	leaseCh            chan struct{}
+	closedCh           chan struct{}
+	closeOnce          sync.Once
+	transportCloseOnce sync.Once
+	forceCloseOnce     sync.Once
 
 	readMu  sync.Mutex
 	writeMu sync.Mutex
@@ -583,18 +589,24 @@ func (c *openAIWSConn) closeWith(force bool) {
 	}
 	c.closeOnce.Do(func() {
 		close(c.closedCh)
-		if c.ws != nil {
-			if forceCloser, ok := c.ws.(openAIWSForceCloser); ok && force {
-				_ = forceCloser.CloseNow()
-			} else {
-				_ = c.ws.Close()
-			}
-		}
 		select {
 		case c.leaseCh <- struct{}{}:
 		default:
 		}
 	})
+	if c.ws == nil {
+		return
+	}
+	// Signal retirement before closing the socket so our reader does not
+	// misclassify a local abort as an upstream disconnect. The force path
+	// must run outside the graceful handshake's Once to interrupt it.
+	if forceCloser, ok := c.ws.(openAIWSForceCloser); ok && force {
+		c.forceCloseOnce.Do(func() { _ = forceCloser.CloseNow() })
+		// Seal a handshake that has not started, or join one just interrupted.
+		c.transportCloseOnce.Do(func() {})
+		return
+	}
+	c.transportCloseOnce.Do(func() { _ = c.ws.Close() })
 }
 
 func (c *openAIWSConn) writeJSONWithTimeout(parent context.Context, value any, timeout time.Duration) error {
@@ -1145,6 +1157,10 @@ func (p *openAIWSConnPool) Acquire(ctx context.Context, req openAIWSAcquireReque
 	if ctx != nil {
 		req.billingGate, _ = ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
 		req.timezoneBinding, _ = ctx.Value(requestTimezoneEgressKey{}).(*requestTimezoneBinding)
+		if probe, ok := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); ok {
+			probe.sites = append([]string(nil), probe.sites...)
+			req.monitoringBudget = &probe
+		}
 	}
 	if b := req.timezoneBinding; b != nil && b.service.settingService.GetOpenAIRequestTimezoneEnabled(ctx, false) {
 		req.timezoneMode = "manual"
@@ -1486,8 +1502,10 @@ retryAcquire:
 			return nil, errOpenAIWSConnClosed
 		}
 		if dialErr != nil {
-			ap.prewarmFails++
-			ap.prewarmFailAt = time.Now()
+			if monitoringProbeDeferral(dialErr, time.Now()) == nil {
+				ap.prewarmFails++
+				ap.prewarmFailAt = time.Now()
+			}
 			ap.signalChangedLocked()
 			ap.mu.Unlock()
 			return nil, dialErr
@@ -2028,8 +2046,10 @@ func (p *openAIWSConnPool) prewarmConns(accountID int64, req openAIWSAcquireRequ
 			ap.creating--
 		}
 		if err != nil {
-			ap.prewarmFails++
-			ap.prewarmFailAt = time.Now()
+			if monitoringProbeDeferral(err, time.Now()) == nil {
+				ap.prewarmFails++
+				ap.prewarmFailAt = time.Now()
+			}
 			ap.signalChangedLocked()
 			ap.mu.Unlock()
 			continue
@@ -2191,6 +2211,18 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 	if req.billingGate != nil {
 		ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, req.billingGate)
 	}
+	if req.monitoringBudget != nil {
+		if _, ok := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); !ok {
+			probe := *req.monitoringBudget
+			// A delayed background dial has its own result. It must not change
+			// the originating quality test after that test has completed.
+			probe.local = &monitoringProbeBudgetError{}
+			ctx = context.WithValue(WithHTTPUpstreamRedirectsDisabled(ctx), monitoringProbeBudgetKey{}, probe)
+		}
+	}
+	if _, ok := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); ok {
+		ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
+	}
 	headers := cloneHeader(req.Headers)
 	var err error
 	if req.HeadersFactory != nil {
@@ -2211,6 +2243,13 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 	if req.BindAgentPublicKey != nil {
 		credentialRequest = req.BindAgentPublicKey(credentialRequest)
 	}
+	ctx, finishBudget, err := beginMonitoringProbeWSRequest(ctx, req.WSURL, config.UpstreamCredentialFingerprints(credentialRequest), false)
+	if err != nil {
+		return nil, err
+	}
+	if finishBudget != nil {
+		defer finishBudget()
+	}
 	if req.Account != nil {
 		ctx = upstreamroute.WithAccountID(ctx, req.Account.ID)
 	}
@@ -2224,6 +2263,16 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 	finishCapture := captureOpenAIWSHandshake(ctx, accountIDForCapture, req.WSURL)
 	ctx, networkStarted := availabilityTransportContext(ctx)
 	conn, status, handshakeHeaders, err := p.clientDialer.Dial(ctx, req.WSURL, headers, req.ProxyURL)
+	if budgetErr := finishMonitoringProbeWSRequest(ctx, finishBudget); budgetErr != nil {
+		if conn != nil {
+			if closer, ok := conn.(openAIWSForceCloser); ok {
+				_ = closer.CloseNow()
+			} else {
+				_ = conn.Close()
+			}
+		}
+		err = budgetErr
+	}
 	captureErr := err
 	if captureErr == nil && conn == nil {
 		captureErr = errors.New("openai ws dialer returned nil connection")

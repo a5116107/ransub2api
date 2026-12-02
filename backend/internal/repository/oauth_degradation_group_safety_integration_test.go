@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,7 +59,7 @@ func TestOAuthDegradationScopedAdminServiceRestoresNativeGroupWithinPermission(t
 	require.NoError(t, err)
 	adminRepo := NewAdminAccountRepository(integrationEntClient, integrationDB, nil)
 	adminGroups := NewAdminGroupRepository(integrationEntClient, integrationDB)
-	admin := service.NewAdminService(nil, nil, adminGroups, adminRepo, nil, nil, nil, nil, nil, nil, nil, nil, nil, integrationEntClient, nil, nil, nil, nil, nil, nil, nil, nil, nil).(service.ScopedAdminAccounts)
+	admin := assertions.Type[service.ScopedAdminAccounts](t, service.NewAdminService(nil, nil, adminGroups, adminRepo, nil, nil, nil, nil, nil, nil, nil, nil, nil, integrationEntClient, nil, nil, nil, nil, nil, nil, nil, nil, nil))
 	principal := &adminaccess.Principal{CreatorID: 9, Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{"accounts.groups"}, GroupIDs: []int64{closed, kept}, AccountTypes: []string{"oauth"}, Platforms: []string{"openai"}}}}}
 	raw, err := json.Marshal([]int64{closed, kept})
 	require.NoError(t, err)

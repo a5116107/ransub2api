@@ -15,7 +15,11 @@ import (
 // --- 模型定价 ---
 
 func (r *channelRepository) ListModelPricing(ctx context.Context, channelID int64) ([]service.ChannelModelPricing, error) {
-	rows, err := r.db.QueryContext(ctx,
+	return listChannelModelPricing(ctx, r.db, channelID)
+}
+
+func listChannelModelPricing(ctx context.Context, db sqlQueryer, channelID int64) ([]service.ChannelModelPricing, error) {
+	rows, err := db.QueryContext(ctx,
 		`SELECT id, channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, reasoning_effort_multipliers, image_input_price, image_output_price, per_request_price, time_pricing, created_at, updated_at
 		 FROM channel_model_pricing WHERE channel_id = $1 ORDER BY id`, channelID,
 	)
@@ -30,7 +34,7 @@ func (r *channelRepository) ListModelPricing(ctx context.Context, channelID int6
 	}
 
 	if len(pricingIDs) > 0 {
-		intervalMap, err := r.batchLoadIntervals(ctx, pricingIDs)
+		intervalMap, err := loadChannelPricingIntervals(ctx, db, pricingIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -122,7 +126,7 @@ func (r *channelRepository) batchLoadModelPricing(ctx context.Context, channelID
 
 	// 批量加载所有区间
 	if len(allPricingIDs) > 0 {
-		intervalMap, err := r.batchLoadIntervals(ctx, allPricingIDs)
+		intervalMap, err := loadChannelPricingIntervals(ctx, r.db, allPricingIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -136,9 +140,9 @@ func (r *channelRepository) batchLoadModelPricing(ctx context.Context, channelID
 	return pricingMap, nil
 }
 
-// batchLoadIntervals 批量加载多个定价条目的区间
-func (r *channelRepository) batchLoadIntervals(ctx context.Context, pricingIDs []int64) (map[int64][]service.PricingInterval, error) {
-	rows, err := r.db.QueryContext(ctx,
+// loadChannelPricingIntervals shares native interval loading with SQL previews.
+func loadChannelPricingIntervals(ctx context.Context, db sqlQueryer, pricingIDs []int64) (map[int64][]service.PricingInterval, error) {
+	rows, err := db.QueryContext(ctx,
 		`SELECT id, pricing_id, min_tokens, max_tokens, tier_label,
 		        input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price,
 		        input_multiplier, output_multiplier, cache_write_multiplier, cache_read_multiplier,

@@ -121,10 +121,19 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 	snapshot.ModelID = model
 	snapshot.AvailabilityResult = availability
 	snapshot.ActualPrompt = intelligenceTestPrompt(cfg)
-	return &ScheduledTestResult{DirectOAuth401: directOAuth401, DirectOAuthRevoked401: directOAuthRevoked401, Status: status, ResponseText: output, ErrorMessage: message, LatencyMs: finished.Sub(started).Milliseconds(), StartedAt: started, FinishedAt: finished, PelicanConfig: &snapshot}, nil
+	var judgment *QualityJudgment
+	if denial := monitoringProbeDeferral(err, finished); denial != nil {
+		status, message = "failed", "answer_budget_deferred"
+		judgment = &QualityJudgment{Verdict: "unknown", Reason: message, BudgetDeferral: denial}
+		availability.Status, availability.Reason = "inconclusive", "monitoring_budget_deferred"
+	}
+	return &ScheduledTestResult{monitoringBudgetAdmitted: monitoringProbeWasAdmitted(c.Request.Context()), DirectOAuth401: directOAuth401, DirectOAuthRevoked401: directOAuthRevoked401, Status: status, ResponseText: output, ErrorMessage: message, LatencyMs: finished.Sub(started).Milliseconds(), StartedAt: started, FinishedAt: finished, PelicanConfig: &snapshot, QualityJudgment: judgment}, nil
 }
 
 func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *ScheduledTestPlan) bool {
+	if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
+		return false
+	}
 	plan.AvailabilityCoverageStop = false
 	coverageOnly := plan.TriggerSource == AvailabilityCoverageSource
 	var triggeredAccount *Account
@@ -154,6 +163,9 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	// Persisted lease prevents duplicate execution across ticks and server replicas.
 	// It also recovers automatically after a process crash.
 	until := now.Add(15 * time.Minute).Truncate(time.Microsecond)
+	if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
+		return false
+	}
 	claimed, err := s.planRepo.ClaimPelican(ctx, plan, now, until, next)
 	if err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "pelican plan=%d claim failed: %v", plan.ID, err)
@@ -306,6 +318,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 					continue
 				}
 				result := s.runPelicanSample(runCtx, &samplePlan)
+				stopMonitoringProbeDispatch(runCtx, monitoringProbeResultDeferral(result))
 				if plan.PelicanConfig.Quality != nil && !coverageOnly && result.PelicanConfig != nil && result.PelicanConfig.QualityHTTPStatus != http.StatusTooManyRequests && qualityModelUnsupported(result.ErrorMessage) {
 					unsupported.Store(samplePlan.ModelID, true)
 					persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(runCtx), 3*time.Second)
@@ -323,10 +336,19 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		}()
 	}
 	wg.Wait()
+	for _, result := range results {
+		if plan.PelicanConfig.Quality != nil && !coverageOnly {
+			result.QualityRoundID = until.Format(time.RFC3339Nano)
+		}
+		recordQualityMeasurement(plan, result)
+	}
 	// Persist timeout failures with a fresh context even after the request deadline.
 	saveCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
-	if plan.PelicanConfig.Availability != nil {
+	if runCtx.Err() != nil {
+		plan.AvailabilityCoverageStop = true
+	}
+	if plan.PelicanConfig.Availability != nil && runCtx.Err() == nil {
 		outcomes := availabilityRoundOutcomes(plan, results)
 		for _, result := range results {
 			if result != nil && result.PelicanConfig != nil && result.PelicanConfig.AvailabilityResult != nil {
@@ -352,10 +374,9 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	if sharedBatch != nil && randomQuestionErr == nil {
 		for _, result := range results {
 			result.PlanID = plan.ID
-			result.QualityRoundID = until.Format(time.RFC3339Nano)
 			result.QualityAction = "comparison_pending"
 		}
-		applyBatch := applyTriggeredQuality
+		applyBatch := applyTriggeredQuality && runCtx.Err() == nil
 		if plan.TriggerSource == quality5xxSource && plan.TriggerObservedAt != nil && s.qualityTrigger != nil {
 			applyBatch = applyBatch && s.qualityTrigger.signalIsCurrent(plan.AccountID, *plan.TriggerObservedAt)
 		}
@@ -380,7 +401,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		if plan.TriggerSource == quality5xxSource && plan.TriggerObservedAt != nil && s.qualityTrigger != nil {
 			freshSignal = s.qualityTrigger.signalIsCurrent(plan.AccountID, *plan.TriggerObservedAt)
 		}
-		if applyTriggeredQuality && freshSignal && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
+		if runCtx.Err() == nil && applyTriggeredQuality && freshSignal && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
 			var actionErr error
 			outcome := qualityRoundOutcome(results)
 			if store, ok := s.planRepo.(Quality429Repository); ok && len(Quality429Models(plan, results)) > 0 {
@@ -425,7 +446,6 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 			result.QualityRoundID = ""
 		}
 		if plan.PelicanConfig.Quality != nil && !coverageOnly {
-			result.QualityRoundID = until.Format(time.RFC3339Nano)
 			result.PelicanConfig.QualityModelOutcomes = plan.QualityModelOutcomes
 			result.PelicanConfig.QualityRestoreDiagnostic = nil
 			if qualityAction == "restore_conflict" {
@@ -454,7 +474,10 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		return false
 	}
 	if cleanup, ok := s.planRepo.(QualityOAuth401Repository); ok {
-		evidence := QualityOAuth401Evidence(plan, results)
+		evidence := &QualityOAuth401Round{}
+		if allSaved && runCtx.Err() == nil {
+			evidence = QualityOAuth401Evidence(plan, results)
+		}
 		deleted, cleanupErr := cleanup.CompleteQualityOAuth401Round(saveCtx, plan, until, evidence)
 		if cleanupErr != nil {
 			logger.LegacyPrintf("service.scheduled_test_runner", "quality OAuth 401 cleanup plan=%d account=%d failed", plan.ID, plan.AccountID)
@@ -463,7 +486,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 			return true // Native deletion cascaded results; do not write them again.
 		}
 	}
-	if succeeded && plan.AutoRecover && plan.PelicanConfig.Quality == nil && plan.PelicanConfig.Availability == nil && !isBuiltinCandyPlan(plan.PelicanConfig) && !isOpenAICodexStateProbePlan(plan.PelicanConfig) && !isToolCallPlan(plan.PelicanConfig) {
+	if runCtx.Err() == nil && succeeded && plan.AutoRecover && plan.PelicanConfig.Quality == nil && plan.PelicanConfig.Availability == nil && !isBuiltinCandyPlan(plan.PelicanConfig) && !isOpenAICodexStateProbePlan(plan.PelicanConfig) && !isToolCallPlan(plan.PelicanConfig) {
 		s.tryRecoverAccount(saveCtx, plan.AccountID, plan.ID)
 	}
 	if plan.PelicanConfig.Quality != nil && isBuiltinCandyPlan(plan.PelicanConfig) && applyTriggeredQuality &&
@@ -503,9 +526,9 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 // result so an upstream adapter or judge panic cannot kill the process or leave
 // the persistence loop with a nil entry. Panic values may contain request data.
 func (s *ScheduledTestRunnerService) runPelicanSample(ctx context.Context, plan *ScheduledTestPlan) (result *ScheduledTestResult) {
+	ctx = withAutomaticMonitoringProbe(ctx)
 	started := time.Now()
-	// Own the result metadata; rule/client evidence is not proof of the input
-	// assembled by the answer executor. Probes do not send a question prompt.
+	// Keep executor prompt evidence and independent transport observations together.
 	var snapshot PelicanTestConfig
 	var availability *AvailabilityProbeResult
 	failure := func(message string) *ScheduledTestResult {
@@ -524,6 +547,7 @@ func (s *ScheduledTestRunnerService) runPelicanSample(ctx context.Context, plan 
 	}()
 	snapshot = *plan.PelicanConfig
 	snapshot.ActualPrompt = ""
+	snapshot.AvailabilityResult = nil
 	if plan.PelicanConfig.QuestionKind == QualityRandomQuestionKind && (plan.PelicanConfig.RandomQuestion == nil || plan.PelicanConfig.Prompt == "" || plan.PelicanConfig.Quality == nil || plan.PelicanConfig.Quality.ExpectedAnswer == "") {
 		return failure("random_question_not_prepared")
 	}
@@ -550,13 +574,21 @@ func (s *ScheduledTestRunnerService) runPelicanSample(ctx context.Context, plan 
 	if result.PelicanConfig != nil {
 		// The trusted executor's snapshot describes the actual answer call.
 		snapshot = *result.PelicanConfig
+		// Invocation evidence must not replace the scheduler-owned origin.
+		snapshot.TriggerSource = plan.PelicanConfig.TriggerSource
 	}
-	snapshot.TriggerSource = plan.PelicanConfig.TriggerSource
 	result.PelicanConfig = &snapshot
 	if snapshot.AvailabilityResult == nil {
 		snapshot.AvailabilityResult = availabilityProbeResult(result.StartedAt, result.FinishedAt, nil, false, false, ctx.Err())
 	}
 	availability = snapshot.AvailabilityResult
+	if ctx.Err() != nil {
+		// The adapter may finish concurrently with shutdown. Retain its answer
+		// evidence, but do not start grading or publish a late quality verdict.
+		result.Status, result.ErrorMessage = "failed", ctx.Err().Error()
+		result.QualityJudgment = nil
+		return result
+	}
 	// 探针题型的结果自带 correct/incorrect/unknown 判定，不经过判题模型。
 	if plan.PelicanConfig.Quality != nil && plan.TriggerSource != AvailabilityCoverageSource && result.Status == "success" && !isOpenAICodexStateProbePlan(plan.PelicanConfig) {
 		var judgment *QualityJudgment
@@ -581,7 +613,11 @@ func (s *ScheduledTestRunnerService) runPelicanSample(ctx context.Context, plan 
 		} else if s.judgeQuality != nil {
 			judgment = s.judgeQuality(ctx, plan.AccountID, plan.PelicanConfig, result.ResponseText)
 		}
-		applyQualityJudgment(result, judgment)
+		if ctx.Err() != nil {
+			result.Status, result.ErrorMessage, result.QualityJudgment = "failed", ctx.Err().Error(), nil
+		} else {
+			applyQualityJudgment(result, judgment)
+		}
 		result.FinishedAt = time.Now()
 		if judgment == nil || judgment.Kind != "jev" {
 			result.LatencyMs = result.FinishedAt.Sub(result.StartedAt).Milliseconds()

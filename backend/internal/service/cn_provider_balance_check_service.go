@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/google/uuid"
 )
 
 // cnQuotaProber 抽象额度探测（*CNProviderQuotaService 实现，测试可替换）。
@@ -16,8 +19,13 @@ type cnQuotaProber interface {
 	QueryUsage(ctx context.Context, accountID int64) (*CNProviderQuotaProbeResult, error)
 }
 
-// cnQuotaProbeConcurrency 周期任务并发探测额度账号的并发度。
+// cnQuotaProbeConcurrency bounds all periodic checks; payg keeps one in-flight.
 const cnQuotaProbeConcurrency = 4
+
+const (
+	cnBalanceCheckLeaderLockKey = "cn_provider_balance_check"
+	cnBalanceCheckLeaderLockTTL = 2 * time.Minute
+)
 
 // CNProviderBalanceCheckService 周期性探测国产供应商账号：
 //   - payg（按量付费）：余额低于阈值则临时停调，恢复则清除（仅清除本服务写入的停调）；
@@ -30,14 +38,23 @@ const cnQuotaProbeConcurrency = 4
 // Command Code 账号一次探测同时刷新窗口快照与积分余额，积分低于阈值时同样临时停调。
 // Cline 账号同样一次探测刷新 ClinePass 窗口与积分，只冷却用完的一边（见 cline_usage.go）。
 type CNProviderBalanceCheckService struct {
-	accountRepo    AccountRepository
-	balanceService *CNProviderBalanceService
-	quotaService   cnQuotaProber
-	cfg            *config.Config
-	interval       time.Duration
-	stopCh         chan struct{}
-	stopOnce       sync.Once
-	wg             sync.WaitGroup
+	accountRepo            AccountRepository
+	balanceService         *CNProviderBalanceService
+	quotaService           cnQuotaProber
+	monitoringBudget       *MonitoringProbeBudgetService
+	lockCache              LeaderLockCache
+	cfg                    *config.Config
+	interval               time.Duration
+	lifecycleMu            sync.Mutex
+	started                bool
+	stopped                bool
+	drained                bool
+	instanceID             string
+	lastScan               *CNMonitoringInventory
+	cancel                 context.CancelFunc
+	wg                     sync.WaitGroup
+	cycleMu                sync.Mutex
+	turnCoordinationFailed bool
 }
 
 // NewCNProviderBalanceCheckService 构造周期余额/额度检测服务。
@@ -55,33 +72,74 @@ func NewCNProviderBalanceCheckService(
 		quotaService:   quotaService,
 		cfg:            cfg,
 		interval:       interval,
-		stopCh:         make(chan struct{}),
+		instanceID:     uuid.NewString(),
 	}
 }
 
+func (s *CNProviderBalanceCheckService) SetMonitoringBudget(budget *MonitoringProbeBudgetService) {
+	s.monitoringBudget = budget
+}
+
+func (s *CNProviderBalanceCheckService) SetLeaderLock(cache LeaderLockCache) {
+	s.lockCache = cache
+}
+
+func (s *CNProviderBalanceCheckService) acquireCycleLock(ctx context.Context, key, owner string, ttl time.Duration) bool {
+	lockCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	acquired, err := s.lockCache.TryAcquireLeaderLock(lockCtx, key, owner, ttl)
+	if err != nil {
+		log.Printf("[CNBalance] acquire cycle lock failed: %v", err)
+	}
+	return acquired && err == nil
+}
+
+// Give every account its own local error state. Detached provider flights keep
+// that policy, while ordinary manual quota queries remain unmetered.
+func (s *CNProviderBalanceCheckService) probeContext(ctx context.Context) context.Context {
+	// The dispatcher owns a fresh state per job. Its adapter must retain that
+	// state so local deferrals and admitted physical work reach the queue.
+	if probe, ok := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); ok && probe.accountTest && probe.service == s.monitoringBudget {
+		return withAccountTestMonitoringSite(ctx, "")
+	}
+	return withAccountTestMonitoringSite(s.monitoringBudget.qualityContext(ctx), "")
+}
+
+func logCNMonitoringBudgetDeferral(ctx context.Context, accountID int64, err error) bool {
+	denial := monitoringProbeDeferral(err, time.Now())
+	if denial == nil {
+		return false
+	}
+	recordMonitoringProbeLocalError(ctx, err)
+	slog.Info("cn_provider_monitoring_budget_deferred", "account_id", accountID,
+		"reason", denial.Reason, "scope", denial.Scope, "retry_at", denial.RetryAt)
+	return true
+}
+
 func (s *CNProviderBalanceCheckService) Start() {
-	if s == nil || s.accountRepo == nil || s.balanceService == nil || s.cfg == nil {
+	if s == nil || s.accountRepo == nil || s.balanceService == nil || s.cfg == nil ||
+		!s.cfg.Gateway.CNProviders.BalanceCheckEnabled || s.interval <= 0 {
 		return
 	}
-	if !s.cfg.Gateway.CNProviders.BalanceCheckEnabled {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.started || s.stopped {
 		return
 	}
-	if s.interval <= 0 {
-		return
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel, s.started = cancel, true
 	log.Printf("[CNBalance] started (interval=%s threshold=%.2f)", s.interval, s.cfg.Gateway.CNProviders.BalanceThreshold)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		ticker := time.NewTicker(s.interval)
 		defer ticker.Stop()
-
-		// 启动后先等待一个周期再首次探测，避免与进程启动峰重叠。
+		// Wait one period before the first cycle, preserving startup behavior.
 		for {
 			select {
 			case <-ticker.C:
-				s.runOnce()
-			case <-s.stopCh:
+				s.runOnce(ctx)
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -92,181 +150,352 @@ func (s *CNProviderBalanceCheckService) Stop() {
 	if s == nil {
 		return
 	}
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
+	s.lifecycleMu.Lock()
+	s.stopped = true
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.lifecycleMu.Unlock()
 	s.wg.Wait()
+	s.lifecycleMu.Lock()
+	s.drained = true
+	s.lifecycleMu.Unlock()
 }
 
-func (s *CNProviderBalanceCheckService) runOnce() {
-	// 收集 coding 探测目标（kimi/deepseek + 智谱）与 payg 检查队列。
-	// coding 探测统一在收集完成后按 4 并发执行：单账号探测 15-20s，串行 ×
-	// 多账号会耗尽整体预算（120s 上限），排在后面的账号快照会饥饿，
-	// 连锁影响阈值停调的新鲜度判定。
-	type quotaTarget struct {
-		id       int64
-		platform string
+type accountProbeCheck func(ctx context.Context, account *Account, threshold float64) cnBalanceCheckOutcome
+
+type accountProbeTarget struct {
+	account  *Account
+	check    accountProbeCheck
+	balance  bool
+	reviewAt time.Time
+}
+
+func (s *CNProviderBalanceCheckService) runOnce(ctx context.Context) {
+	// A ticker is serial, but a concurrent invocation must not duplicate its
+	// queue or race inventory synchronization.
+	if !s.cycleMu.TryLock() {
+		return
 	}
-	var quotaTargets []quotaTarget
-	var paygTargets []*Account
-	collect := func(platform string, accounts []Account) {
-		for i := range accounts {
-			account := &accounts[i]
-			if !account.IsActive() {
-				continue
-			}
-			// 挂在国产平台下、base_url 指向官方 ollama.com 的账号由 Ollama Cloud
-			// 用量窗口负责：CN 探测端点由 base_url 衍生，ollama.com 会被出站
-			// URL 白名单拒绝（CN_BALANCE_URL_REJECTED），不跳过则每个周期都
-			// 白跑并产生告警噪声。
-			if IsOllamaCloudUsageAccount(account) {
-				continue
-			}
-			// coding 账号：探测滚动窗口并落快照（不要求 Schedulable——已被
-			// 阈值停调的账号也需要新鲜快照决定是否续停）。
-			if account.IsCodingPlan() {
-				quotaTargets = append(quotaTargets, quotaTarget{id: account.ID, platform: account.Platform})
-				continue
-			}
-			// payg 余额探测仅 kimi/deepseek（智谱 / MiniMax 无公开余额端点，
-			// payg 账号依赖响应式 402/429 处理）。
-			if platform != PlatformZhipu && platform != PlatformMiniMax && account.Schedulable {
-				paygTargets = append(paygTargets, account)
-			}
+	defer s.cycleMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	if s.lockCache != nil {
+		if s.interval <= 0 {
+			return
+		}
+		// A distinct owner per run prevents a delayed release/renewal from
+		// touching the next run, even when the same process wins again.
+		owner := s.instanceID + ":" + uuid.NewString()
+		started := time.Now()
+		if !s.acquireCycleLock(ctx, cnBalanceCheckLeaderLockKey, owner, cnBalanceCheckLeaderLockTTL) {
+			return
+		}
+		defer func() {
+			releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = s.lockCache.ReleaseLeaderLock(releaseCtx, cnBalanceCheckLeaderLockKey, owner)
+		}()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stopRenewal := keepRenewedLease(ctx, started, cnBalanceCheckLeaderLockTTL,
+			func(ctx context.Context) (bool, error) {
+				return s.lockCache.RenewLeaderLock(ctx, cnBalanceCheckLeaderLockKey, owner, cnBalanceCheckLeaderLockTTL)
+			}, func() {
+				log.Print("[CNBalance] leader lease lost; stopping this cycle")
+				cancel()
+			})
+		defer stopRenewal()
+		now := time.Now().UTC()
+		slot := now.Truncate(s.interval)
+		key := fmt.Sprintf("%s:%d:%d", cnBalanceCheckLeaderLockKey, s.interval, slot.UnixNano())
+		// Keep this one-shot marker until the UTC window ends. Releasing the
+		// main lock after a fast run must not let a peer scan the same window.
+		if !s.acquireCycleLock(ctx, key, owner, slot.Add(s.interval).Sub(now)) {
+			return
 		}
 	}
-	for _, platform := range s.platforms() {
-		accounts, err := s.accountRepo.ListByPlatform(context.Background(), platform)
+	collectCtx, cancelCollect := context.WithTimeout(ctx, 30*time.Second)
+	targets, complete := s.collectProbeTargets(collectCtx)
+	cancelCollect()
+	if ctx.Err() == nil {
+		s.observeMonitoringInventory(targets, complete)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	store, ok := s.accountRepo.(CNMonitoringTurnRepository)
+	if !ok {
+		s.observeTurnCoordination(false)
+		log.Print("[CNBalance] persistent scheduling unavailable; cycle stopped")
+		return
+	}
+	identities := make([]CNMonitoringTurn, 0, len(targets))
+	for _, target := range targets {
+		turn, err := cnMonitoringTurn(target)
 		if err != nil {
-			log.Printf("[CNBalance] list %s accounts failed: %v", platform, err)
-			continue
+			s.observeTurnCoordination(false)
+			log.Print("[CNBalance] invalid scheduling identity; cycle stopped")
+			return
 		}
-		collect(platform, accounts)
+		identities = append(identities, turn)
 	}
-	// 智谱 / MiniMax 无余额端点，仅进额度探测。
-	if s.quotaService != nil {
-		for _, platform := range []string{PlatformZhipu, PlatformMiniMax} {
-			accounts, err := s.accountRepo.ListByPlatform(context.Background(), platform)
-			if err != nil {
-				log.Printf("[CNBalance] list %s accounts failed: %v", platform, err)
-				continue
-			}
-			collect(platform, accounts)
+	stateCtx, cancelState := context.WithTimeout(ctx, 3*time.Second)
+	queue, err := store.SyncCNMonitoringTurns(stateCtx, identities, complete)
+	cancelState()
+	if err != nil || queue == nil || queue.Round <= 0 {
+		s.observeTurnCoordination(false)
+		log.Print("[CNBalance] persistent scheduling read failed; cycle stopped")
+		return
+	}
+	s.observeTurnCoordination(true)
+	current := targets[:0]
+	for i, target := range targets {
+		turn, exists := queue.Turns[target.account.ID]
+		if exists && turn.IdentityHash == identities[i].IdentityHash && turn.Served > 0 && turn.Served < queue.Round && turn.Tried >= 0 {
+			current = append(current, target)
 		}
 	}
-
-	// 预算按工作量放大：4 并发 × 15s/批 + payg 每账号 5s，下限 30s 上限 300s。
-	accountTargets := s.collectAccountProbeTargets()
-	batches := (len(quotaTargets) + len(accountTargets) + cnQuotaProbeConcurrency - 1) / cnQuotaProbeConcurrency
-	timeout := 30*time.Second + time.Duration(batches)*15*time.Second + time.Duration(len(paygTargets))*5*time.Second
-	if timeout > 300*time.Second {
-		timeout = 300 * time.Second
+	targets = current
+	if len(targets) == 0 {
+		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	sort.Slice(targets, func(i, j int) bool {
+		left, right := queue.Turns[targets[i].account.ID], queue.Turns[targets[j].account.ID]
+		if left.Served != right.Served {
+			return left.Served < right.Served
+		}
+		leftReview, rightReview := targets[i].reviewAt, targets[j].reviewAt
+		if leftReview.IsZero() != rightReview.IsZero() {
+			return !leftReview.IsZero()
+		}
+		if !leftReview.Equal(rightReview) {
+			return leftReview.Before(rightReview)
+		}
+		if left.Tried != right.Tried {
+			return left.Tried < right.Tried
+		}
+		leftCreated, rightCreated := targets[i].account.CreatedAt.Truncate(time.Microsecond), targets[j].account.CreatedAt.Truncate(time.Microsecond)
+		if !leftCreated.Equal(rightCreated) {
+			return leftCreated.Before(rightCreated)
+		}
+		return targets[i].account.ID < targets[j].account.ID
+	})
+	var balances, quotas []int
+	for i, target := range targets {
+		if target.balance {
+			balances = append(balances, i)
+		} else {
+			quotas = append(quotas, i)
+		}
+	}
+	// Drain older unserved work before recent work can spend the last budget.
+	// A completed round shares one age so the next round retains concurrency.
+	age := queue.Turns[targets[0].account.ID].Served
+	review := !targets[0].reviewAt.IsZero()
+	inTier := func(index int) bool {
+		return queue.Turns[targets[index].account.ID].Served == age && !targets[index].reviewAt.IsZero() == review
+	}
+	// Retain the original workload-derived 30..300s bound. This is not a
+	// promise that every target fits or that a detached flight was withdrawn.
+	batches := (len(quotas) + cnQuotaProbeConcurrency - 1) / cnQuotaProbeConcurrency
+	timeout := min(300*time.Second, 30*time.Second+time.Duration(batches)*15*time.Second+time.Duration(len(balances))*5*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
+	type finished struct {
+		index   int
+		outcome cnBalanceCheckOutcome
+		served  bool
+		stop    bool
+		turn    CNMonitoringTurn
+	}
+	done := make(chan finished, cnQuotaProbeConcurrency)
 	threshold := s.cfg.Gateway.CNProviders.BalanceThreshold
-	paused, cleared := 0, 0
-	for _, account := range paygTargets {
-		switch s.checkOne(ctx, account, threshold) {
+	active, nextBalance, nextQuota, paused, cleared := 0, 0, 0, 0, 0
+	activeQuotas := 0
+	balanceBusy, exhausted := false, false
+	for {
+		// Finish an ordered quota wave before refilling slots. Otherwise a fast
+		// newer target can claim the remaining budget before older goroutines
+		// have reached their physical admission, despite the sorted inventory.
+		// The independent serial balance lane must not block quota progress.
+		if activeQuotas == 0 {
+			for !exhausted && runCtx.Err() == nil && active < cnQuotaProbeConcurrency {
+				index := -1
+				if nextQuota < len(quotas) && inTier(quotas[nextQuota]) {
+					index = quotas[nextQuota]
+				}
+				if !balanceBusy && nextBalance < len(balances) && inTier(balances[nextBalance]) &&
+					(index < 0 || balances[nextBalance] < index) {
+					index = balances[nextBalance]
+				}
+				if index < 0 {
+					break
+				}
+				target := targets[index]
+				if target.balance {
+					nextBalance++
+				} else {
+					nextQuota++
+				}
+				claimCtx, cancelClaim := context.WithTimeout(runCtx, 2*time.Second)
+				turn, claimed, claimErr := store.ClaimCNMonitoringTurn(claimCtx, queue.Turns[target.account.ID])
+				cancelClaim()
+				if claimErr != nil {
+					s.observeTurnCoordination(false)
+					exhausted = true
+					log.Print("[CNBalance] persistent scheduling claim failed; dispatch stopped")
+					break
+				}
+				if !claimed {
+					continue // An updated inventory/owner wins; no process-local retry.
+				}
+				if target.balance {
+					balanceBusy = true
+				} else {
+					activeQuotas++
+				}
+				active++
+				// Always create job-owned state, even if the caller already carries
+				// this service's policy. Adapters retain it within this job only.
+				jobCtx := withAccountTestMonitoringSite(s.monitoringBudget.qualityContext(runCtx), "")
+				go func() {
+					result := finished{index: index, turn: turn}
+					defer func() {
+						if recover() != nil {
+							log.Printf("[CNBalance] probe account %d panicked", target.account.ID)
+						}
+						local := monitoringProbeLocalError(jobCtx)
+						denial := monitoringProbeDeferral(local, time.Now())
+						result.served = denial == nil && jobCtx.Err() == nil
+						result.served = result.served || monitoringProbeWasAdmitted(jobCtx)
+						if denial != nil {
+							switch denial.Scope {
+							case "key", "key_minute", "site", "site_minute":
+								// Independent credentials/sites may still have capacity.
+							default:
+								result.stop = true
+							}
+						}
+						done <- result
+					}()
+					result.outcome = target.check(jobCtx, target.account, threshold)
+				}()
+			}
+		}
+		if active == 0 {
+			if !exhausted && runCtx.Err() == nil {
+				next := -1
+				if nextQuota < len(quotas) {
+					next = quotas[nextQuota]
+				}
+				if nextBalance < len(balances) && (next < 0 || balances[nextBalance] < next) {
+					next = balances[nextBalance]
+				}
+				if next >= 0 {
+					age = queue.Turns[targets[next].account.ID].Served
+					review = !targets[next].reviewAt.IsZero()
+					continue
+				}
+			}
+			break
+		}
+		result := <-done
+		active--
+		target := targets[result.index]
+		if target.balance {
+			balanceBusy = false
+		} else {
+			activeQuotas--
+		}
+		if result.served {
+			// Admission can precede cancellation, so persist the consumed turn
+			// with an independent bounded context after the original worker exits.
+			finishCtx, cancelFinish := context.WithTimeout(context.Background(), 2*time.Second)
+			_, finishErr := store.FinishCNMonitoringTurn(finishCtx, result.turn, queue.Round)
+			cancelFinish()
+			if finishErr != nil {
+				s.observeTurnCoordination(false)
+				exhausted = true
+				log.Print("[CNBalance] persistent scheduling save failed; dispatch stopped")
+			}
+		}
+		exhausted = exhausted || result.stop
+		switch result.outcome {
 		case cnBalancePaused:
 			paused++
 		case cnBalanceCleared:
 			cleared++
 		}
 	}
-
-	if len(quotaTargets) > 0 && s.quotaService != nil {
-		sem := make(chan struct{}, cnQuotaProbeConcurrency)
-		var wg sync.WaitGroup
-		for _, target := range quotaTargets {
-			wg.Add(1)
-			go func(t quotaTarget) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				s.probeQuota(ctx, t.id, t.platform)
-			}(target)
-		}
-		wg.Wait()
-	}
-
-	if len(accountTargets) > 0 {
-		sem := make(chan struct{}, cnQuotaProbeConcurrency)
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		for _, target := range accountTargets {
-			wg.Add(1)
-			go func(t accountProbeTarget) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				switch t.check(ctx, t.account, threshold) {
-				case cnBalancePaused:
-					mu.Lock()
-					paused++
-					mu.Unlock()
-				case cnBalanceCleared:
-					mu.Lock()
-					cleared++
-					mu.Unlock()
-				}
-			}(target)
-		}
-		wg.Wait()
-	}
-
 	if paused > 0 || cleared > 0 {
 		log.Printf("[CNBalance] paused=%d cleared=%d (threshold=%.2f)", paused, cleared, threshold)
 	}
 }
 
-// accountProbeCheck 是走账号接口探测的平台的周期检测函数。
-type accountProbeCheck func(ctx context.Context, account *Account, threshold float64) cnBalanceCheckOutcome
-
-// accountProbeTarget 是一个待检测账号与其平台的检测函数。
-type accountProbeTarget struct {
-	account *Account
-	check   accountProbeCheck
-}
-
-// collectAccountProbeTargets 选出走账号接口探测的平台上、官方主机上激活的账号，并配上
-// 该平台的检测函数。一次探测同时刷新窗口快照与积分余额：
-//   - Command Code：手动可调度的账号再按积分余额停调 / 恢复（窗口快照供阈值停调读取）；
-//   - Cline：探测中按结果设置或解除两个钱包的冷却，不停整个账号。
-func (s *CNProviderBalanceCheckService) collectAccountProbeTargets() []accountProbeTarget {
-	if s.quotaService == nil {
-		return nil
-	}
+// Collect only original supported active targets. A partial inventory does not
+// erase absent scheduling ages; a complete one reclaims removed account state.
+func (s *CNProviderBalanceCheckService) collectProbeTargets(ctx context.Context) ([]accountProbeTarget, bool) {
 	var targets []accountProbeTarget
-	for _, p := range []struct {
-		platform  string
-		supported func(*Account) bool
-		check     accountProbeCheck
-	}{
-		{PlatformCommandCode, (*Account).commandCodeUsageSupported, s.checkCommandCode},
-		{PlatformCline, (*Account).clineAccountAPISupported, s.checkCline},
-		{PlatformMistral, (*Account).mistralUsageSupported, s.checkMistral},
-	} {
-		accounts, err := s.accountRepo.ListByPlatform(context.Background(), p.platform)
+	complete := true
+	seen := map[int64]bool{}
+	now := time.Now().UTC()
+	for _, platform := range []string{PlatformKimi, PlatformDeepseek, PlatformZhipu, PlatformMiniMax, PlatformCommandCode, PlatformCline, PlatformMistral} {
+		if ctx.Err() != nil {
+			return targets, false
+		}
+		if s.quotaService == nil && platform != PlatformKimi && platform != PlatformDeepseek {
+			continue
+		}
+		accounts, err := s.accountRepo.ListByPlatform(ctx, platform)
 		if err != nil {
-			log.Printf("[CNBalance] list %s accounts failed: %v", p.platform, err)
+			complete = false
+			log.Printf("[CNBalance] list %s accounts failed: %v", platform, err)
 			continue
 		}
 		for i := range accounts {
-			if account := &accounts[i]; account.IsActive() && p.supported(account) {
-				targets = append(targets, accountProbeTarget{account: account, check: p.check})
+			account := &accounts[i]
+			if !account.IsActive() || seen[account.ID] || IsOllamaCloudUsageAccount(account) {
+				continue
+			}
+			var check accountProbeCheck
+			balance := false
+			switch {
+			case platform == PlatformCommandCode && account.commandCodeUsageSupported() && s.quotaService != nil:
+				check = s.checkCommandCode
+			case platform == PlatformCline && account.clineAccountAPISupported() && s.quotaService != nil:
+				check = s.checkCline
+			case platform == PlatformMistral && account.mistralUsageSupported() && s.quotaService != nil:
+				check = s.checkMistral
+			case account.IsCodingPlan() && s.quotaService != nil && (platform == PlatformKimi || platform == PlatformDeepseek || platform == PlatformZhipu || platform == PlatformMiniMax):
+				check = func(ctx context.Context, a *Account, _ float64) cnBalanceCheckOutcome {
+					s.probeQuota(ctx, a.ID, a.Platform)
+					return cnBalanceNoChange
+				}
+			case (platform == PlatformKimi || platform == PlatformDeepseek) && !account.IsCodingPlan() && account.Schedulable && s.balanceService != nil:
+				check, balance = s.checkOne, true
+			}
+			if check != nil {
+				seen[account.ID] = true
+				target := accountProbeTarget{account: account, check: check, balance: balance}
+				target.reviewAt = cnMonitoringReviewAt(target, s.interval, now)
+				targets = append(targets, target)
 			}
 		}
 	}
-	return targets
+	return targets, complete
 }
 
 // checkCommandCode 探测 Command Code 窗口与积分；手动可调度的账号再按积分余额停调 / 恢复。
 func (s *CNProviderBalanceCheckService) checkCommandCode(ctx context.Context, account *Account, threshold float64) cnBalanceCheckOutcome {
+	ctx = s.probeContext(ctx)
 	result, err := s.quotaService.QueryUsage(ctx, account.ID)
 	if err != nil {
-		log.Printf("[CNBalance] command code usage account %d failed: %v", account.ID, err)
+		if !logCNMonitoringBudgetDeferral(ctx, account.ID, err) {
+			log.Printf("[CNBalance] command code usage account %d failed: %v", account.ID, err)
+		}
 		return cnBalanceNoChange
 	}
 	if result == nil || !result.Success || result.Balance == nil {
@@ -283,9 +512,12 @@ func (s *CNProviderBalanceCheckService) checkCommandCode(ctx context.Context, ac
 
 // checkCline 探测 Cline 窗口与积分；钱包冷却在探测中按结果设置或解除，不停整个账号。
 func (s *CNProviderBalanceCheckService) checkCline(ctx context.Context, account *Account, _ float64) cnBalanceCheckOutcome {
+	ctx = s.probeContext(ctx)
 	result, err := s.quotaService.QueryUsage(ctx, account.ID)
 	if err != nil {
-		log.Printf("[CNBalance] cline usage account %d failed: %v", account.ID, err)
+		if !logCNMonitoringBudgetDeferral(ctx, account.ID, err) {
+			log.Printf("[CNBalance] cline usage account %d failed: %v", account.ID, err)
+		}
 	} else if result != nil && !result.Success && result.Error != "" {
 		log.Printf("[CNBalance] cline usage account %d error: %s", account.ID, result.Error)
 	}
@@ -295,9 +527,12 @@ func (s *CNProviderBalanceCheckService) checkCline(ctx context.Context, account 
 // checkMistral 探测 Mistral 月度预算窗口与剩余额度；手动可调度的账号再按剩余额度停调 / 恢复。
 // 开启按量付费（payg_enabled）的账号不受包月预算余额阈值限制。
 func (s *CNProviderBalanceCheckService) checkMistral(ctx context.Context, account *Account, threshold float64) cnBalanceCheckOutcome {
+	ctx = s.probeContext(ctx)
 	result, err := s.quotaService.QueryUsage(ctx, account.ID)
 	if err != nil {
-		log.Printf("[CNBalance] mistral usage account %d failed: %v", account.ID, err)
+		if !logCNMonitoringBudgetDeferral(ctx, account.ID, err) {
+			log.Printf("[CNBalance] mistral usage account %d failed: %v", account.ID, err)
+		}
 		return cnBalanceNoChange
 	}
 	if result == nil || !result.Success || result.Balance == nil {
@@ -322,9 +557,12 @@ func (s *CNProviderBalanceCheckService) probeQuota(ctx context.Context, accountI
 	if s.quotaService == nil {
 		return
 	}
+	ctx = s.probeContext(ctx)
 	result, err := s.quotaService.QueryUsage(ctx, accountID)
 	if err != nil {
-		log.Printf("[CNBalance] quota probe account %d (%s) failed: %v", accountID, platform, err)
+		if !logCNMonitoringBudgetDeferral(ctx, accountID, err) {
+			log.Printf("[CNBalance] quota probe account %d (%s) failed: %v", accountID, platform, err)
+		}
 		return
 	}
 	if result != nil && !result.Success && result.Error != "" {
@@ -343,7 +581,11 @@ const (
 // checkOne 探测单账号余额并决定停调/恢复。探测失败时不动现状（避免瞬时网络抖动
 // 误解除或误停调）。
 func (s *CNProviderBalanceCheckService) checkOne(ctx context.Context, account *Account, threshold float64) cnBalanceCheckOutcome {
+	ctx = s.probeContext(ctx)
 	result, err := s.balanceService.QueryBalance(ctx, account.ID)
+	if err != nil {
+		logCNMonitoringBudgetDeferral(ctx, account.ID, err)
+	}
 	if err != nil || result == nil || !result.Success {
 		return cnBalanceNoChange
 	}
@@ -379,10 +621,6 @@ func (s *CNProviderBalanceCheckService) applyBalanceResult(ctx context.Context, 
 		return cnBalanceCleared
 	}
 	return cnBalanceNoChange
-}
-
-func (s *CNProviderBalanceCheckService) platforms() []string {
-	return []string{PlatformKimi, PlatformDeepseek}
 }
 
 // allCNBalancesBelowThreshold 判断全部币种余额是否均低于阈值。

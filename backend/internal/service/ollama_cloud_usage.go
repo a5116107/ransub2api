@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math/rand/v2"
 	"net/http"
@@ -78,6 +77,7 @@ var (
 		"OLLAMA_CLOUD_USAGE_REFRESH_RATE_LIMITED", "Ollama Cloud usage can be refreshed manually once every 30 seconds",
 	)
 	errOllamaCloudUsageUnauthorizedHTML = errors.New("settings HTML is a sign-in page")
+	errOllamaCloudUsageLeaderLockLost   = errors.New("ollama cloud usage leader lock lost")
 )
 
 const (
@@ -148,12 +148,13 @@ type OllamaCloudUsageSnapshot struct {
 
 // OllamaCloudUsageState is the dedicated DTO exposed to administrators.
 type OllamaCloudUsageState struct {
-	AccountID               int64                     `json:"account_id"`
-	Eligible                bool                      `json:"eligible"`
-	Configured              bool                      `json:"configured"`
-	AutoRefreshEnabled      bool                      `json:"auto_refresh_enabled"`
-	EncryptionKeyConfigured bool                      `json:"encryption_key_configured"`
-	Snapshot                *OllamaCloudUsageSnapshot `json:"snapshot,omitempty"`
+	AccountID               int64                        `json:"account_id"`
+	Eligible                bool                         `json:"eligible"`
+	Configured              bool                         `json:"configured"`
+	AutoRefreshEnabled      bool                         `json:"auto_refresh_enabled"`
+	EncryptionKeyConfigured bool                         `json:"encryption_key_configured"`
+	Snapshot                *OllamaCloudUsageSnapshot    `json:"snapshot,omitempty"`
+	BudgetDeferral          *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
 }
 
 type ollamaCloudUsageRepository interface {
@@ -376,6 +377,7 @@ func scheduleOllamaCloudUsageActivity(deferred *DeferredService, account *Accoun
 type OllamaCloudUsageService struct {
 	accountRepo             AccountRepository
 	httpUpstream            HTTPUpstream
+	monitoringBudget        *MonitoringProbeBudgetService
 	settingService          *SettingService
 	encryptor               SecretEncryptor
 	encryptionKeyConfigured bool
@@ -386,6 +388,9 @@ type OllamaCloudUsageService struct {
 	mu           sync.Mutex
 	started      bool
 	stopped      bool
+	drained      bool
+	background   bool
+	lastScan     *OllamaMonitoringScan
 	cycleMu      sync.Mutex
 	refreshGroup singleflight.Group
 	refreshSlots chan struct{}
@@ -399,10 +404,12 @@ type OllamaCloudUsageService struct {
 	// requests to one controlled refresh per api_key group, reusing the recent
 	// group snapshot for coalesced members so each account still gets its own
 	// result without a second upstream fetch. See ollama_cloud_usage_rate_limit_probe.go.
-	probeMu     sync.Mutex
-	probeQueue  []ollamaCloudUsageProbeRequest
-	probeWake   chan struct{}
-	probeGroups map[string]ollamaCloudUsageProbeGroupEntry
+	probeBatchPending int
+	probeRunning      bool
+	probeMu           sync.Mutex
+	probeQueue        []ollamaCloudUsageProbeRequest
+	probeWake         chan struct{}
+	probeGroups       map[string]ollamaCloudUsageProbeGroupEntry
 }
 
 func NewOllamaCloudUsageService(
@@ -437,13 +444,28 @@ func ProvideOllamaCloudUsageService(
 	cfg *config.Config,
 	lockCache LeaderLockCache,
 	db *sql.DB,
+	budgetRepo MonitoringProbeBudgetRepository,
 ) *OllamaCloudUsageService {
 	keyConfigured := cfg != nil && cfg.Totp.EncryptionKeyConfigured
 	svc := NewOllamaCloudUsageService(accountRepo, httpUpstream, settingService, encryptor, keyConfigured)
 	svc.lockCache = lockCache
 	svc.db = db
+	svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budgetRepo))
 	svc.start(cfg.RunsBackgroundJobs())
 	return svc
+}
+
+func (s *OllamaCloudUsageService) SetMonitoringBudget(budget *MonitoringProbeBudgetService) {
+	s.monitoringBudget = budget
+}
+
+func (s *OllamaCloudUsageService) monitoringDeferral(accountID int64, err error) *MonitoringProbeBudgetDenial {
+	denial := monitoringProbeDeferral(err, s.currentTime())
+	if denial != nil {
+		logger.LegacyPrintf("service.ollama_cloud_usage", "monitoring_budget_deferred: account_id=%d reason=%s scope=%s retry_at=%s",
+			accountID, denial.Reason, denial.Scope, denial.RetryAt.Format(time.RFC3339))
+	}
+	return denial
 }
 
 func (s *OllamaCloudUsageService) Start() {
@@ -461,6 +483,7 @@ func (s *OllamaCloudUsageService) start(background bool) {
 		return
 	}
 	s.started = true
+	s.background = background
 	s.wg.Add(1)
 	if background {
 		s.wg.Add(1)
@@ -477,14 +500,15 @@ func (s *OllamaCloudUsageService) Stop() {
 		return
 	}
 	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return
+	if !s.stopped {
+		s.stopped = true
+		s.parentCancel()
 	}
-	s.stopped = true
-	s.parentCancel()
 	s.mu.Unlock()
 	s.wg.Wait()
+	s.mu.Lock()
+	s.drained = true
+	s.mu.Unlock()
 }
 
 func (s *OllamaCloudUsageService) runLoop() {
@@ -497,7 +521,7 @@ func (s *OllamaCloudUsageService) runLoop() {
 		case <-s.parentCtx.Done():
 			return
 		case <-ticker.C:
-			if err := s.RunDue(s.parentCtx); err != nil {
+			if err := s.RunDue(s.parentCtx); err != nil && s.parentCtx.Err() == nil {
 				logger.LegacyPrintf("service.ollama_cloud_usage", "run_due_failed: err=%v", err)
 			}
 		}
@@ -721,6 +745,14 @@ func (s *OllamaCloudUsageService) Refresh(ctx context.Context, accountID int64) 
 		return nil, err
 	}
 	if _, err := s.refreshAccount(ctx, accountID, settings, false); err != nil {
+		if denial := s.monitoringDeferral(accountID, err); denial != nil {
+			state, stateErr := s.GetState(ctx, accountID)
+			if stateErr != nil {
+				return nil, stateErr
+			}
+			state.BudgetDeferral = denial
+			return state, nil
+		}
 		return nil, err
 	}
 	return s.GetState(ctx, accountID)
@@ -730,32 +762,80 @@ func (s *OllamaCloudUsageService) RunDue(ctx context.Context) error {
 	if s == nil || s.accountRepo == nil {
 		return nil
 	}
+	// External automatic ticks share Stop's drain; manual Refresh keeps its
+	// caller lifetime. Admission and Wait use the same lifecycle lock.
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return context.Canceled
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer s.wg.Done()
+	observationCtx := ctx
+	ctx, cancelRun := context.WithCancelCause(ctx)
+	stopParent := context.AfterFunc(s.parentCtx, func() { cancelRun(context.Cause(s.parentCtx)) })
+	defer stopParent()
+	defer cancelRun(nil)
 	s.cycleMu.Lock()
 	defer s.cycleMu.Unlock()
+	if err := context.Cause(s.parentCtx); err != nil {
+		cancelRun(err)
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
 	settings, err := s.GetSettings(ctx)
 	if err != nil {
+		s.observeMonitoringScan(ctx, "settings_unavailable", nil, 0, 0)
 		return err
 	}
 	if !settings.Enabled {
+		s.observeMonitoringScan(ctx, "disabled", settings, 0, 0)
 		return nil
 	}
-	release, acquired := tryAcquireSingletonLeaderLock(ctx, s.lockCache, s.db, ollamaCloudUsageLeaderLockKey, s.instanceID, ollamaCloudUsageLeaderLockTTL)
+	owner := s.instanceID + ":" + uuid.NewString()
+	lockStarted := time.Now()
+	release, acquired, lockErr := tryAcquireDetectionLeaderLock(ctx, s.lockCache, s.db, ollamaCloudUsageLeaderLockKey, owner, ollamaCloudUsageLeaderLockTTL)
+	if lockErr != nil {
+		s.observeMonitoringScan(ctx, "coordination_unavailable", settings, 0, 0)
+		return fmt.Errorf("acquire Ollama usage leader lock: %w", lockErr)
+	}
 	if !acquired {
+		s.observeMonitoringScan(ctx, "not_leader", settings, 0, 0)
 		return nil
 	}
 	defer release()
+	if s.lockCache != nil {
+		stopRenewal := keepRenewedLease(ctx, lockStarted, ollamaCloudUsageLeaderLockTTL,
+			func(ctx context.Context) (bool, error) {
+				return s.lockCache.RenewLeaderLock(ctx, ollamaCloudUsageLeaderLockKey, owner, ollamaCloudUsageLeaderLockTTL)
+			}, func() { cancelRun(errOllamaCloudUsageLeaderLockLost) })
+		defer stopRenewal()
+		defer func() {
+			if errors.Is(context.Cause(ctx), errOllamaCloudUsageLeaderLockLost) {
+				s.observeMonitoringScan(observationCtx, "coordination_unavailable", settings, 0, 0)
+			}
+		}()
+	}
 
 	writer, ok := s.accountRepo.(ollamaCloudUsageRepository)
 	if !ok {
+		s.observeMonitoringScan(ctx, "inventory_unavailable", settings, 0, 0)
 		return ErrOllamaCloudUsageUnavailable
 	}
 	now := s.currentTime()
 	debounce, maxWait := ollamaCloudUsageDurations(settings)
 	accounts, err := writer.ListDueOllamaCloudUsageAccounts(ctx, now, debounce, maxWait, ollamaCloudUsageMaxPerCycle)
 	if err != nil {
+		s.observeMonitoringScan(ctx, "inventory_unavailable", settings, 0, 0)
 		return fmt.Errorf("list due Ollama Cloud usage accounts: %w", err)
 	}
-	var group errgroup.Group
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	targets := make([]Account, 0, len(accounts))
+	dueTimes := make(map[int64]time.Time, len(accounts))
 	seenGroups := make(map[string]struct{}, len(accounts))
 	for index := range accounts {
 		account := accounts[index]
@@ -769,30 +849,55 @@ func (s *OllamaCloudUsageService) RunDue(ctx context.Context) error {
 		seenGroups[fingerprint] = struct{}{}
 		snapshot := decodeOllamaCloudUsageSnapshot(account.Extra)
 		// ListDue stamps Account.LastUsedAt with the api_key group MAX(last_used_at).
-		if !ollamaCloudUsageIsAutoRefreshDue(snapshot, account.LastUsedAt, now, debounce, maxWait) {
+		dueAt, eligible := ollamaCloudUsageAutoRefreshDueAt(snapshot, account.LastUsedAt, debounce, maxWait)
+		if !eligible || now.Before(dueAt) {
 			continue
 		}
-		accountID := account.ID
-		expected := account
-		group.Go(func() error {
-			if _, refreshErr := s.refreshAccount(ctx, accountID, settings, true); refreshErr != nil {
-				if errors.Is(refreshErr, ErrOllamaCloudUsageIdentityChanged) {
-					if disableErr := writer.DisableOllamaCloudUsageAutoRefresh(ctx, &expected); disableErr != nil {
-						logger.LegacyPrintf("service.ollama_cloud_usage", "disable_auto_refresh_failed: account_id=%d err=%v", accountID, disableErr)
-					}
-					return nil
-				}
-				logger.LegacyPrintf("service.ollama_cloud_usage", "refresh_due_failed: account_id=%d err=%v", accountID, refreshErr)
-			}
-			return nil
-		})
+		targets = append(targets, account)
+		dueTimes[account.ID] = dueAt
 	}
-	return group.Wait()
+	s.observeMonitoringScan(ctx, "observed", settings, len(accounts), len(targets))
+	for _, phase := range monitoringUsageProbePhases(targets, dueTimes) {
+		var group errgroup.Group
+		group.SetLimit(ollamaCloudUsageConcurrency)
+		for _, account := range phase {
+			if ctx.Err() != nil {
+				break
+			}
+			accountID := account.ID
+			expected := account
+			group.Go(func() error {
+				if _, refreshErr := s.refreshAccount(ctx, accountID, settings, true); refreshErr != nil {
+					if ctx.Err() != nil {
+						return nil // Cancellation is not a supplier or identity failure.
+					}
+					if s.monitoringDeferral(accountID, refreshErr) != nil {
+						return nil
+					}
+					if errors.Is(refreshErr, ErrOllamaCloudUsageIdentityChanged) {
+						if disableErr := writer.DisableOllamaCloudUsageAutoRefresh(ctx, &expected); disableErr != nil {
+							logger.LegacyPrintf("service.ollama_cloud_usage", "disable_auto_refresh_failed: account_id=%d err=%v", accountID, disableErr)
+						}
+						return nil
+					}
+					logger.LegacyPrintf("service.ollama_cloud_usage", "refresh_due_failed: account_id=%d err=%v", accountID, refreshErr)
+				}
+				return nil
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return err
+		}
+	}
+	return context.Cause(ctx)
 }
 
 func (s *OllamaCloudUsageService) refreshAccount(ctx context.Context, accountID int64, settings *OllamaCloudUsageSettings, requireEnabled bool) (*OllamaCloudUsageSnapshot, error) {
 	if s == nil || s.accountRepo == nil {
 		return nil, ErrOllamaCloudUsageUnavailable
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
 	}
 	if settings == nil {
 		settings = defaultOllamaCloudUsageSettings()
@@ -813,6 +918,9 @@ func (s *OllamaCloudUsageService) refreshAccount(ctx context.Context, accountID 
 			defer func() { <-s.refreshSlots }()
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		}
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
 		}
 		account, loadErr := s.accountRepo.GetByID(ctx, accountID)
 		if loadErr != nil {
@@ -904,6 +1012,11 @@ func (s *OllamaCloudUsageService) refreshLoadedAccount(ctx context.Context, acco
 		}
 		proxyURL = account.Proxy.URL()
 	}
+	ctx = withAccountTestMonitoringSite(s.monitoringBudget.qualityContext(ctx), "https://ollama.com")
+	if probe, ok := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); ok {
+		probe.ollamaSession = true
+		ctx = context.WithValue(ctx, monitoringProbeBudgetKey{}, probe)
+	}
 	requestCtx, cancel := context.WithTimeout(WithHTTPUpstreamRedirectsDisabled(ctx), ollamaCloudUsageRequestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, ollamaCloudUsageSettingsURL, nil)
@@ -913,14 +1026,41 @@ func (s *OllamaCloudUsageService) refreshLoadedAccount(ctx context.Context, acco
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 	req.Header.Set("Cookie", cookie)
 	req.Header.Set("User-Agent", "sub2api-ollama-usage/1")
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
-	if err != nil {
+	if canceled := context.Cause(ctx); canceled != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, canceled
+	}
+	if local := monitoringProbeLocalError(requestCtx); local != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, local
+	}
+	if err != nil || requestCtx.Err() != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return s.persistFailure(ctx, account, intervalMinutes, now, 0, "request_failed", 0, false)
 	}
 	if resp == nil || resp.Body == nil {
 		return s.persistFailure(ctx, account, intervalMinutes, now, 0, "empty_response", 0, false)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	body, readErr := ReadMonitoringProbeResponse(requestCtx, resp, ollamaCloudUsageMaxBodyBytes+1)
+	if IsMonitoringProbeBudgetFailure(readErr) {
+		return nil, readErr
+	}
+	if canceled := context.Cause(ctx); canceled != nil {
+		return nil, canceled
+	}
+	if requestCtx.Err() != nil {
+		return s.persistFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "response_read_failed", 0, false)
+	}
 	if resp.Request != nil && !isExactOllamaCloudSettingsURL(resp.Request.URL) {
 		return s.persistFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "response_host_mismatch", 0, false)
 	}
@@ -933,7 +1073,6 @@ func (s *OllamaCloudUsageService) refreshLoadedAccount(ctx context.Context, acco
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return s.persistFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "http_error", retryAfter(resp.Header, now), false)
 	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, ollamaCloudUsageMaxBodyBytes+1))
 	if readErr != nil {
 		return s.persistFailure(ctx, account, intervalMinutes, now, resp.StatusCode, "response_read_failed", 0, false)
 	}
@@ -999,6 +1138,9 @@ func (s *OllamaCloudUsageService) persistFailure(
 }
 
 func (s *OllamaCloudUsageService) updateSnapshot(ctx context.Context, account *Account, snapshot *OllamaCloudUsageSnapshot) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
 	writer, ok := s.accountRepo.(ollamaCloudUsageRepository)
 	if !ok {
 		return ErrOllamaCloudUsageUnavailable

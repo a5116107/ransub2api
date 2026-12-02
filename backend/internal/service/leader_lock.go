@@ -14,8 +14,38 @@ type LeaderLockCache interface {
 	// TryAcquireLeaderLock sets key=owner with the given TTL iff key is absent.
 	// It returns true when the caller becomes the owner.
 	TryAcquireLeaderLock(ctx context.Context, key, owner string, ttl time.Duration) (bool, error)
+	// RenewLeaderLock extends an unexpired lock iff it is still owned by owner.
+	// It never creates a missing lock or changes its owner.
+	RenewLeaderLock(ctx context.Context, key, owner string, ttl time.Duration) (bool, error)
 	// ReleaseLeaderLock deletes key iff it is still owned by owner.
 	ReleaseLeaderLock(ctx context.Context, key, owner string) error
+}
+
+// Detection runners must keep one coordination authority: a configured Redis
+// error must not split leadership between Redis and a Postgres fallback.
+// Database-only runners retain their session advisory lock; local fixtures with
+// neither backend remain ungated. Redis callers must renew long-running leases.
+func tryAcquireDetectionLeaderLock(ctx context.Context, cache LeaderLockCache, db *sql.DB, key, owner string, ttl time.Duration) (func(), bool, error) {
+	lockCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if cache != nil {
+		acquired, err := cache.TryAcquireLeaderLock(lockCtx, key, owner, ttl)
+		if err != nil {
+			return nil, false, err
+		}
+		if !acquired {
+			return nil, false, nil
+		}
+		return func() {
+			releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer releaseCancel()
+			_ = cache.ReleaseLeaderLock(releaseCtx, key, owner)
+		}, true, nil
+	}
+	if db != nil {
+		return tryAcquireDBAdvisoryLockWithError(lockCtx, db, hashAdvisoryLockID(key))
+	}
+	return func() {}, true, nil
 }
 
 // tryAcquireSingletonLeaderLock provides best-effort single-flight execution of a

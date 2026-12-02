@@ -47,7 +47,7 @@ func TestExcelBPSCacheScopeUsesEffectiveRouteAndModel(t *testing.T) {
 		{name: "effective model whitespace", nextModel: " gpt-5.6-sol ", same: true},
 		{name: "effective model changes", nextModel: "gpt-6-astra"},
 		{name: "downstream product changes", nextGroup: 11},
-		{name: "filtered fast tier remains same", nextTier: "priority", same: true},
+		{name: "priority tier preserves route identity", nextTier: "priority", same: true},
 		{name: "normal OAuth refresh", same: true, configure: func(first, next *Account) {
 			first.Credentials["access_token"] = excelBPSCacheScopeToken(t, "actor-one", "test-account", "before")
 			next.Credentials["access_token"] = excelBPSCacheScopeToken(t, "actor-one", "test-account", "after")
@@ -138,7 +138,7 @@ func TestExcelBPSCacheScopeUsesEffectiveRouteAndModel(t *testing.T) {
 				c.Set("api_key", &APIKey{ID: 42, UserID: 7, GroupID: &group})
 				_, err = svc.Forward(context.Background(), c, account, body)
 				require.NoError(t, err, "response: %s", recorder.Body.String())
-				require.False(t, gjson.GetBytes(upstream.lastBody, "service_tier").Exists())
+				require.False(t, gjson.GetBytes(upstream.lastBody, "service_tier").Exists(), "the BPS wire omits priority without changing the cache route")
 				cache := gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String()
 				task := gjson.GetBytes(upstream.lastBody, "metadata.task_id").String()
 				require.NotEmpty(t, cache)

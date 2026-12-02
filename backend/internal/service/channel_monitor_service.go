@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -27,6 +27,7 @@ type ChannelMonitorRepository interface {
 	Delete(ctx context.Context, id int64) error
 	List(ctx context.Context, params ChannelMonitorListParams) ([]*ChannelMonitor, int64, error)
 	FindByDuplicateOperationID(ctx context.Context, operationID string) (*ChannelMonitor, error)
+	RecordBudgetCredentialScope(ctx context.Context, expected *ChannelMonitor) (bool, error)
 
 	// 调度器辅助
 	ListEnabled(ctx context.Context) ([]*ChannelMonitor, error)
@@ -63,6 +64,43 @@ type ChannelMonitorRepository interface {
 	UpdateAggregationWatermark(ctx context.Context, date time.Time) error
 }
 
+// ChannelMonitorScheduledRepository coordinates only the original V1 runner.
+// Claims are private scheduling state, never health evidence or downstream use.
+type ChannelMonitorScheduledRepository interface {
+	ClaimScheduledCheck(context.Context, *ChannelMonitor, time.Duration, time.Duration) (*ChannelMonitorScheduledClaim, error)
+	RenewScheduledCheck(context.Context, int64, *ChannelMonitorScheduledClaim, time.Duration) (bool, error)
+	FinishScheduledCheck(context.Context, int64, *ChannelMonitorScheduledClaim, []*ChannelMonitorHistoryRow) (bool, error)
+	ReleaseScheduledCheck(context.Context, int64, *ChannelMonitorScheduledClaim, bool) error
+}
+
+type ChannelMonitorScheduledClaim struct {
+	ID               string
+	ConfigurationKey string
+	NextDelay        time.Duration
+}
+
+type ChannelMonitorScheduledWait struct{ After time.Duration }
+
+// ChannelMonitorScheduleRepository exposes only a configuration snapshot. The
+// clock and per-monitor generations are not quality evidence or API data.
+type ChannelMonitorScheduleRepository interface {
+	LoadScheduleSnapshot(context.Context, int64) (*ChannelMonitorScheduleSnapshot, error)
+}
+
+type ChannelMonitorScheduleSnapshot struct {
+	Revision  int64
+	Monitors  []*ChannelMonitor
+	Revisions map[int64]int64
+}
+
+func (*ChannelMonitorScheduledWait) Error() string {
+	return "channel monitor scheduled check is not due"
+}
+
+const channelMonitorScheduledLeaseTTL = 2 * time.Minute
+
+var errChannelMonitorScheduledClaimLost = errors.New("channel monitor scheduled claim lost")
+
 // channelMonitorRuntimeReader is the optional settings view used to gate V1
 // active probes by channel_monitor_enabled + channel_monitor_mode.
 type channelMonitorRuntimeReader interface {
@@ -75,6 +113,8 @@ type ChannelMonitorService struct {
 	encryptor                   SecretEncryptor
 	upstreamKeyAdmission        UpstreamKeyRequestAdmission
 	requireUpstreamKeyAdmission bool
+	monitoringBudget            *MonitoringProbeBudgetService
+	requireScheduledClaims      bool
 	// settings is optional; when nil, RunCheck fails closed for active probes
 	// (mode defaults to v2 / retired) so tests without settings never hit upstream.
 	settings channelMonitorRuntimeReader
@@ -108,6 +148,15 @@ func (s *ChannelMonitorService) SetUpstreamKeyAuthority(cfg *config.Config, upst
 	}
 	s.requireUpstreamKeyAdmission = upstreamKeyAdmissionRequired(cfg)
 	s.upstreamKeyAdmission, _ = upstream.(UpstreamKeyRequestAdmission)
+}
+
+func (s *ChannelMonitorService) SetMonitoringBudget(budget *MonitoringProbeBudgetService) {
+	if s != nil {
+		s.monitoringBudget = budget
+		if s.quotaFetcher != nil {
+			s.quotaFetcher.monitoringBudget = budget
+		}
+	}
 }
 
 // SetRuntimeReader injects the settings reader used to gate active probes.
@@ -196,6 +245,7 @@ func (s *ChannelMonitorService) Create(ctx context.Context, p ChannelMonitorCrea
 		CheckMode:        checkMode,
 		AccountID:        cloneInt64Pointer(p.AccountID),
 	}
+	m.setBudgetCredentialScope(p.APIKey)
 	if err := s.repo.Create(ctx, m); err != nil {
 		return nil, fmt.Errorf("create channel monitor: %w", err)
 	}
@@ -264,6 +314,7 @@ func (s *ChannelMonitorService) Duplicate(
 		AccountID:            cloneInt64Pointer(source.AccountID),
 		DuplicateOperationID: operationID,
 	}
+	duplicate.setBudgetCredentialScope(plainAPIKey)
 	if err := s.repo.Create(ctx, duplicate); err != nil {
 		return nil, fmt.Errorf("duplicate channel monitor: %w", err)
 	}
@@ -449,11 +500,12 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 		return nil, err
 	}
 
-	newPlainAPIKey, apiKeyUpdated, err := s.applyAPIKeyUpdate(existing, p.APIKey)
+	newPlainAPIKey, err := s.applyAPIKeyUpdate(existing, p.APIKey)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateProbeAPIKey(existing, newPlainAPIKey); err != nil {
+	plainAPIKey, err := s.validateProbeAPIKey(existing, newPlainAPIKey)
+	if err != nil {
 		return nil, err
 	}
 	if p.Provider != nil || p.CheckMode != nil || p.AccountID != nil {
@@ -462,16 +514,13 @@ func (s *ChannelMonitorService) Update(ctx context.Context, id int64, p ChannelM
 		}
 	}
 
+	existing.setBudgetCredentialScope(plainAPIKey)
 	if err := s.repo.Update(ctx, existing); err != nil {
 		return nil, fmt.Errorf("update channel monitor: %w", err)
 	}
 
 	// 不再调 s.Get 重走解密链：避免二次解密带来的"密文被静默清空"风险（与 Create 一致）。
-	if apiKeyUpdated {
-		existing.APIKey = newPlainAPIKey
-	} else {
-		s.decryptInPlace(existing)
-	}
+	existing.APIKey = plainAPIKey
 	if s.scheduler != nil {
 		// Schedule 内部根据 Enabled 自动选择 Unschedule 或重建任务，
 		// IntervalSeconds 变化也会被自然吸收（旧 task 取消 + 新 task 用新 interval）。
@@ -498,24 +547,26 @@ func validateMonitorModeFields(m *ChannelMonitor) error {
 // validateProbeAPIKey 探活模式（probe / quota_probe）必须持有可用明文 key：
 // 存量密文解密为空串（quota 监控切回探活但未重填 key）时拒绝。
 // 密文损坏的情况交给既有 APIKeyDecryptFailed 链路（Get/RunCheck 会显式报错）。
-func (s *ChannelMonitorService) validateProbeAPIKey(m *ChannelMonitor, newPlainKey string) error {
-	if defaultCheckMode(m.CheckMode) == MonitorCheckModeQuota {
-		return nil
-	}
+func (s *ChannelMonitorService) validateProbeAPIKey(m *ChannelMonitor, newPlainKey string) (string, error) {
+	m.APIKeyDecryptFailed = false
 	if strings.TrimSpace(newPlainKey) != "" {
-		return nil
+		return newPlainKey, nil
 	}
 	if strings.TrimSpace(m.APIKey) == "" {
-		return ErrChannelMonitorMissingAPIKey
+		if defaultCheckMode(m.CheckMode) == MonitorCheckModeQuota {
+			return "", nil
+		}
+		return "", ErrChannelMonitorMissingAPIKey
 	}
 	plain, err := s.encryptor.Decrypt(m.APIKey)
 	if err != nil {
-		return nil
+		m.APIKeyDecryptFailed = true
+		return "", nil
 	}
-	if strings.TrimSpace(plain) == "" {
-		return ErrChannelMonitorMissingAPIKey
+	if strings.TrimSpace(plain) == "" && defaultCheckMode(m.CheckMode) != MonitorCheckModeQuota {
+		return "", ErrChannelMonitorMissingAPIKey
 	}
-	return nil
+	return plain, nil
 }
 
 // revalidateLinkedAccount 在 provider/check_mode/account_id 任一变化后复核关联账号：
@@ -560,20 +611,20 @@ func (s *ChannelMonitorService) revalidateLinkedAccount(ctx context.Context, m *
 }
 
 // applyAPIKeyUpdate 处理 Update 中的 APIKey 字段：
-//   - 入参 raw 为 nil 或空白：不修改 existing.APIKey（仍为密文），返回 updated=false
+//   - 入参 raw 为 nil 或空白：不修改 existing.APIKey（仍为密文），返回空明文
 //   - 非空：加密后写入 existing.APIKey；同时把明文返回给调用方，
 //     供写库成功后塞回 existing 避免把密文吐回客户端
-func (s *ChannelMonitorService) applyAPIKeyUpdate(existing *ChannelMonitor, raw *string) (plain string, updated bool, err error) {
+func (s *ChannelMonitorService) applyAPIKeyUpdate(existing *ChannelMonitor, raw *string) (plain string, err error) {
 	if raw == nil || strings.TrimSpace(*raw) == "" {
-		return "", false, nil
+		return "", nil
 	}
 	plain = strings.TrimSpace(*raw)
 	encrypted, encErr := s.encryptor.Encrypt(plain)
 	if encErr != nil {
-		return "", false, fmt.Errorf("encrypt api key: %w", encErr)
+		return "", fmt.Errorf("encrypt api key: %w", encErr)
 	}
 	existing.APIKey = encrypted
-	return plain, true, nil
+	return plain, nil
 }
 
 // Delete 删除监控（历史通过外键 CASCADE 自动清理）。
@@ -616,6 +667,9 @@ func (s *ChannelMonitorService) ListHistory(ctx context.Context, id int64, model
 // 按 check_mode 分派：probe（默认，现状探活）/ quota（仅查关联账号配额，
 // 零 LLM 成本）/ quota_probe（探活 + 配额快照挂主模型行）。
 func (s *ChannelMonitorService) RunCheck(ctx context.Context, id int64) ([]*CheckResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	rt := s.probeRuntime(ctx)
 	if !rt.Enabled {
 		return nil, ErrChannelMonitorDisabled
@@ -623,10 +677,59 @@ func (s *ChannelMonitorService) RunCheck(ctx context.Context, id int64) ([]*Chec
 	if !rt.ActiveProbesAllowed() {
 		return nil, ErrChannelMonitorActiveProbesRetired
 	}
-	m, err := s.Get(ctx, id) // 已解密 APIKey
+	m, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	var claim *ChannelMonitorScheduledClaim
+	var scheduledRepo ChannelMonitorScheduledRepository
+	if automatic, _ := ctx.Value(automaticMonitoringProbeKey{}).(bool); automatic {
+		if !m.Enabled {
+			return nil, nil
+		}
+		var supported bool
+		scheduledRepo, supported = s.repo.(ChannelMonitorScheduledRepository)
+		if !supported && s.requireScheduledClaims {
+			return nil, fmt.Errorf("channel monitor scheduled coordination is unavailable")
+		}
+		if supported {
+			if m.IntervalSeconds < monitorMinIntervalSeconds || m.IntervalSeconds > monitorMaxIntervalSeconds ||
+				m.JitterSeconds < 0 || m.IntervalSeconds-m.JitterSeconds < monitorMinIntervalSeconds {
+				return nil, fmt.Errorf("invalid channel monitor schedule")
+			}
+			delay := (&scheduledMonitor{interval: time.Duration(m.IntervalSeconds) * time.Second, jitter: time.Duration(m.JitterSeconds) * time.Second}).nextDelay()
+			started := time.Now()
+			claimCtx, stopClaim := context.WithTimeout(ctx, 2*time.Second)
+			claim, err = scheduledRepo.ClaimScheduledCheck(claimCtx, m, channelMonitorScheduledLeaseTTL, delay)
+			stopClaim()
+			var wait *ChannelMonitorScheduledWait
+			if errors.As(err, &wait) {
+				recordChannelMonitorSchedule(ctx, wait.After)
+				return nil, nil
+			}
+			if err != nil || claim == nil {
+				return nil, err
+			}
+			recordChannelMonitorSchedule(ctx, claim.NextDelay)
+			var cancel context.CancelCauseFunc
+			ctx, cancel = context.WithCancelCause(ctx)
+			defer cancel(nil)
+			defer func() {
+				releaseCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+				defer stop()
+				if releaseErr := scheduledRepo.ReleaseScheduledCheck(releaseCtx, id, claim, ctx.Err() != nil); releaseErr != nil {
+					slog.Warn("channel_monitor: release scheduled claim failed", "monitor_id", id)
+				}
+			}()
+			stopRenewal := keepRenewedLease(ctx, started, channelMonitorScheduledLeaseTTL,
+				func(ctx context.Context) (bool, error) {
+					return scheduledRepo.RenewScheduledCheck(ctx, id, claim, channelMonitorScheduledLeaseTTL)
+				},
+				func() { cancel(errChannelMonitorScheduledClaimLost) })
+			defer stopRenewal()
+		}
+	}
+	s.decryptAndPublishBudgetScope(ctx, m)
 	checkMode := defaultCheckMode(m.CheckMode)
 	if checkMode != MonitorCheckModeQuota && m.APIKeyDecryptFailed {
 		return nil, ErrChannelMonitorAPIKeyDecryptFailed
@@ -638,31 +741,57 @@ func (s *ChannelMonitorService) RunCheck(ctx context.Context, id int64) ([]*Chec
 		results = s.runQuotaOnlyCheck(ctx, m)
 	case MonitorCheckModeQuotaProbe:
 		results = s.runChecksConcurrent(ctx, m)
-		attachQuotaSnapshot(results, s.fetchQuotaSnapshot(ctx, m))
+		if ctx.Err() != nil {
+			break
+		}
+		snapshot, quotaErr := s.fetchQuotaSnapshot(ctx, m)
+		if deferral := monitoringProbeDeferral(quotaErr, time.Now()); deferral != nil && len(results) > 0 {
+			results[0].QuotaBudgetDeferral = deferral
+		} else {
+			attachQuotaSnapshot(results, snapshot)
+		}
 	default:
 		results = s.runChecksConcurrent(ctx, m)
 	}
-	s.persistCheckResults(ctx, m, results)
+	// Retiring a runner/task or canceling a manual request is not a new
+	// upstream observation, even when its transport returns a late answer.
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	if claim != nil {
+		finished, finishErr := scheduledRepo.FinishScheduledCheck(ctx, id, claim, channelMonitorHistoryRows(m, results))
+		if finishErr != nil {
+			return nil, finishErr
+		}
+		if !finished {
+			return nil, errChannelMonitorScheduledClaimLost
+		}
+	} else {
+		s.persistCheckResults(ctx, m, results)
+	}
 	return results, nil
 }
 
 // runQuotaOnlyCheck quota 模式：一次配额抓取 → 单条 CheckResult
 // （Model=PrimaryModel，默认 "quota"；无 ping/latency，状态由快照推导）。
 func (s *ChannelMonitorService) runQuotaOnlyCheck(ctx context.Context, m *ChannelMonitor) []*CheckResult {
-	snapshot := s.fetchQuotaSnapshot(ctx, m)
+	snapshot, err := s.fetchQuotaSnapshot(ctx, m)
 	res := deriveQuotaCheckResult(snapshot, m.PrimaryModel, time.Now())
+	if deferral := monitoringProbeDeferral(err, time.Now()); deferral != nil {
+		res.Skipped, res.Message, res.BudgetDeferral = true, "monitoring_budget_deferred", deferral
+	}
 	res.Quota = snapshot
 	return []*CheckResult{res}
 }
 
-// fetchQuotaSnapshot 抓取关联账号配额。未关联账号 / fetcher 未注入时返回
-// 显式错误快照（不返回 error，保证检测周期与历史时间线连续）。
-func (s *ChannelMonitorService) fetchQuotaSnapshot(ctx context.Context, m *ChannelMonitor) *domain.MonitorQuotaSnapshot {
+// fetchQuotaSnapshot keeps supplier/config errors as snapshots and local
+// monitoring deferrals as typed errors without inventing a new observation.
+func (s *ChannelMonitorService) fetchQuotaSnapshot(ctx context.Context, m *ChannelMonitor) (*domain.MonitorQuotaSnapshot, error) {
 	if m.AccountID == nil {
-		return quotaErrorSnapshot("usage", "linked account not found", time.Now())
+		return quotaErrorSnapshot("usage", "linked account not found", time.Now()), nil
 	}
 	if s.quotaFetcher == nil {
-		return quotaErrorSnapshot("usage", "quota fetcher is not configured", time.Now())
+		return quotaErrorSnapshot("usage", "quota fetcher is not configured", time.Now()), nil
 	}
 	return s.quotaFetcher.Fetch(ctx, *m.AccountID)
 }
@@ -683,6 +812,21 @@ func attachQuotaSnapshot(results []*CheckResult, snapshot *domain.MonitorQuotaSn
 // persistCheckResults 写入本次检测的历史记录并更新 last_checked_at。
 // 任一写库失败都只记日志，不影响调用方拿到 results（与 MVP 期望一致：宁可漏记历史也要先返回结果）。
 func (s *ChannelMonitorService) persistCheckResults(ctx context.Context, m *ChannelMonitor, results []*CheckResult) {
+	rows := channelMonitorHistoryRows(m, results)
+	if len(rows) == 0 {
+		return
+	}
+	if err := s.repo.InsertHistoryBatch(ctx, rows); err != nil {
+		slog.Error("channel_monitor: insert history failed",
+			"monitor_id", m.ID, "name", m.Name, "error", err)
+	}
+	if err := s.repo.MarkChecked(ctx, m.ID, time.Now()); err != nil {
+		slog.Error("channel_monitor: mark checked failed",
+			"monitor_id", m.ID, "error", err)
+	}
+}
+
+func channelMonitorHistoryRows(m *ChannelMonitor, results []*CheckResult) []*ChannelMonitorHistoryRow {
 	rows := make([]*ChannelMonitorHistoryRow, 0, len(results))
 	for _, r := range results {
 		if r == nil || r.Skipped {
@@ -699,17 +843,7 @@ func (s *ChannelMonitorService) persistCheckResults(ctx context.Context, m *Chan
 			Quota:         r.Quota,
 		})
 	}
-	if len(rows) == 0 {
-		return
-	}
-	if err := s.repo.InsertHistoryBatch(ctx, rows); err != nil {
-		slog.Error("channel_monitor: insert history failed",
-			"monitor_id", m.ID, "name", m.Name, "error", err)
-	}
-	if err := s.repo.MarkChecked(ctx, m.ID, time.Now()); err != nil {
-		slog.Error("channel_monitor: mark checked failed",
-			"monitor_id", m.ID, "error", err)
-	}
+	return rows
 }
 
 // runChecksConcurrent 对 primary + extra 模型并发执行检测。
@@ -717,9 +851,6 @@ func (s *ChannelMonitorService) persistCheckResults(ctx context.Context, m *Chan
 func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *ChannelMonitor) []*CheckResult {
 	models := append([]string{m.PrimaryModel}, m.ExtraModels...)
 	results := make([]*CheckResult, len(models))
-
-	// ping 共享一次，所有模型记录同一个 ping 延迟。
-	pingMs := pingEndpointOrigin(ctx, m.Endpoint)
 
 	// 所有模型共用同一份 CheckOptions（来自监控的快照字段）。
 	opts := &CheckOptions{
@@ -730,17 +861,21 @@ func (s *ChannelMonitorService) runChecksConcurrent(ctx context.Context, m *Chan
 		keyAdmission:        s.upstreamKeyAdmission,
 		requireKeyAdmission: s.requireUpstreamKeyAdmission,
 	}
+	// Ping and each model own their local error state. A skipped sibling must
+	// not invalidate a different model's fully completed observation.
+	pingMs := pingEndpointOrigin(s.monitoringBudget.Context(ctx, m.Endpoint, false), m, opts)
+	if ctx.Err() != nil {
+		return nil
+	}
 
 	var eg errgroup.Group
-	var mu sync.Mutex
 	for i, model := range models {
 		i, model := i, model
 		eg.Go(func() error {
-			r := runCheckForModel(ctx, m.Provider, m.Endpoint, m.APIKey, model, opts)
+			probeCtx := s.monitoringBudget.Context(ctx, m.Endpoint, false)
+			r := runCheckForModel(probeCtx, m.Provider, m.Endpoint, m.APIKey, model, opts)
 			r.PingLatencyMs = pingMs
-			mu.Lock()
 			results[i] = r
-			mu.Unlock()
 			return nil
 		})
 	}
@@ -762,6 +897,9 @@ func (s *ChannelMonitorService) SetQuotaFetcher(fetcher *ChannelMonitorQuotaFetc
 		return
 	}
 	s.quotaFetcher = fetcher
+	if fetcher != nil {
+		fetcher.monitoringBudget = s.monitoringBudget
+	}
 }
 
 // ListEnabledMonitors 返回所有 enabled=true 的监控（解密后），供 runner 启动时建立任务表。
@@ -770,10 +908,31 @@ func (s *ChannelMonitorService) ListEnabledMonitors(ctx context.Context) ([]*Cha
 	if err != nil {
 		return nil, err
 	}
-	for _, m := range all {
-		s.decryptInPlace(m)
-	}
+	s.decryptScheduledMonitors(ctx, all)
 	return all, nil
+}
+
+func (s *ChannelMonitorService) LoadScheduleSnapshot(ctx context.Context, known int64) (*ChannelMonitorScheduleSnapshot, error) {
+	repo, ok := s.repo.(ChannelMonitorScheduleRepository)
+	if !ok {
+		return nil, errors.New("channel monitor schedule snapshot repository missing")
+	}
+	snapshot, err := repo.LoadScheduleSnapshot(ctx, known)
+	if err != nil || snapshot == nil {
+		return snapshot, err
+	}
+	s.decryptScheduledMonitors(ctx, snapshot.Monitors)
+	return snapshot, nil
+}
+
+func (s *ChannelMonitorService) decryptScheduledMonitors(ctx context.Context, all []*ChannelMonitor) {
+	// Backfill is best effort for the whole batch, not N independent waits.
+	// Always finish decryption so a slow evidence store cannot stall scheduling.
+	publishCtx, cancel := context.WithTimeout(ctx, channelMonitorBudgetScopePublishTimeout)
+	defer cancel()
+	for _, m := range all {
+		s.decryptAndPublishBudgetScope(publishCtx, m)
+	}
 }
 
 // cleanupOldHistory 删除 monitorHistoryRetentionDays 天之前的明细历史记录。

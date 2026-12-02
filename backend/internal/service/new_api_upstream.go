@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -17,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tidwall/gjson"
 )
 
 const UpstreamBillingProviderExtraKey = "upstream_billing_provider"
@@ -26,6 +29,22 @@ var ErrNewAPIEncryptionKey = infraerrors.ServiceUnavailable("NEW_API_ENCRYPTION_
 
 func newAPIError(reason string) error {
 	return infraerrors.BadRequest("NEW_API_VERIFICATION_FAILED", "New API verification failed: "+reason)
+}
+
+// Retain only scheduling metadata; response bodies and credentials stay private.
+type newAPIHTTPError struct {
+	error
+	statusCode int
+	retryAfter time.Duration
+	observedAt time.Time
+}
+
+func (e *newAPIHTTPError) Unwrap() error { return e.error }
+
+func newAPIRequestRequiresWait(err error) bool {
+	var responseErr *newAPIHTTPError
+	return errors.As(err, &responseErr) && (responseErr.statusCode == http.StatusTooManyRequests ||
+		(responseErr.statusCode == http.StatusServiceUnavailable && responseErr.retryAfter > 0))
 }
 
 // CanonicalNewAPISite preserves the origin and tenant path. Only a terminal v1
@@ -91,16 +110,22 @@ type NewAPIToken struct {
 	Name            string   `json:"name"`
 	Key             string   `json:"key"`
 	Group           string   `json:"group"`
+	BillingGroupID  string   `json:"billing_group_id"`
 	CrossGroupRetry bool     `json:"cross_group_retry"`
 	RouteGroups     []string `json:"route_groups"`
 }
 type newAPIData struct {
-	wallet     float64
-	walletUnit string
-	rawWallet  float64
-	walletRate float64
-	ratios     map[string]float64
-	tokens     []NewAPIToken
+	wallet       float64
+	walletUnit   string
+	rawWallet    float64
+	walletRate   float64
+	ratios       map[string]float64
+	publicRatios map[string]float64
+	publicOK     bool
+	tokens       []NewAPIToken
+	pricing      json.RawMessage
+	catalog      []UpstreamGroupQuote
+	catalogOK    bool
 }
 
 func matchNewAPITokens(a *Account, tokens []NewAPIToken) []NewAPIToken {
@@ -118,6 +143,12 @@ func matchNewAPITokens(a *Account, tokens []NewAPIToken) []NewAPIToken {
 // User credentials are applied last, so account relay-key header overrides
 // cannot impersonate a different management user.
 func (s *UpstreamBillingProbeService) newAPIRequest(ctx context.Context, a *Account, site string, userID int64, secret, method, path string, out any) error {
+	if _, marked := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); !marked {
+		ctx = s.monitoringBudget.Context(ctx, site, false)
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
 	if s.accountTestService == nil || s.accountTestService.httpUpstream == nil {
 		return newAPIError("transport_unavailable")
 	}
@@ -137,25 +168,16 @@ func (s *UpstreamBillingProbeService) newAPIRequest(ctx context.Context, a *Acco
 	if e != nil {
 		return newAPIError("request_build_failed")
 	}
-	// Identify these management queries instead of inheriting Go's generic UA,
-	// which some upstream gateways reject on token inventory routes.
-	// Explicit account overrides still take precedence.
-	req.Header.Set("User-Agent", "Sub2API-Upstream-Probe/1.0")
-	a.ApplyHeaderOverridesWithContext(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
-	for key := range req.Header {
-		if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "New-Api-User") || strings.EqualFold(key, "Cookie") {
-			delete(req.Header, key)
-		}
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+secret)
-	req.Header.Set("New-Api-User", strconv.FormatInt(userID, 10))
+	applyNewAPIManagementHeaders(req.Context(), req.Header, a, userID, secret)
 	var tlsProfile *tlsfingerprint.Profile
 	if s.accountTestService.tlsFPProfileService != nil {
 		tlsProfile = s.accountTestService.tlsFPProfileService.ResolveTLSProfile(a)
 	}
 	resp, e := s.accountTestService.httpUpstream.DoWithTLS(req, proxy, a.ID, a.Concurrency, tlsProfile)
 	if e != nil {
+		if monitoringProbeDeferral(e, s.currentTime()) != nil {
+			return e
+		}
 		return newAPIError("request_failed")
 	}
 	if resp == nil || resp.Body == nil {
@@ -163,9 +185,13 @@ func (s *UpstreamBillingProbeService) newAPIRequest(ctx context.Context, a *Acco
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return newAPIError("http_error")
+		now := s.currentTime().UTC()
+		return &newAPIHTTPError{error: newAPIError("http_error"), statusCode: resp.StatusCode, retryAfter: retryAfter(resp.Header, now), observedAt: now}
 	}
 	b, e := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024+1))
+	if monitoringProbeDeferral(e, s.currentTime()) != nil {
+		return e
+	}
 	if e != nil || len(b) > 2*1024*1024 {
 		return newAPIError("invalid_body")
 	}
@@ -173,6 +199,19 @@ func (s *UpstreamBillingProbeService) newAPIRequest(ctx context.Context, a *Acco
 		return newAPIError("invalid_response")
 	}
 	return nil
+}
+
+func applyNewAPIManagementHeaders(ctx context.Context, headers http.Header, a *Account, userID int64, secret string) {
+	headers.Set("User-Agent", "Sub2API-Upstream-Probe/1.0")
+	a.ApplyHeaderOverridesWithContext(withoutHeaderOverrideRequestScope(ctx), headers)
+	for key := range headers {
+		if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "New-Api-User") || strings.EqualFold(key, "Cookie") {
+			delete(headers, key)
+		}
+	}
+	headers.Set("Accept", "application/json")
+	headers.Set("Authorization", "Bearer "+secret)
+	headers.Set("New-Api-User", strconv.FormatInt(userID, 10))
 }
 func (s *UpstreamBillingProbeService) fetchNewAPI(ctx context.Context, a *Account, site string, userID int64, secret string) (*newAPIData, error) {
 	if userID <= 0 || secret == "" {
@@ -207,18 +246,46 @@ func (s *UpstreamBillingProbeService) fetchNewAPI(ctx context.Context, a *Accoun
 		return nil, newAPIError("invalid_user_wallet")
 	}
 	amount, currency, exchangeRate := status.Data.displayWallet(wallet)
-	result := &newAPIData{wallet: amount, walletUnit: currency, rawWallet: wallet, walletRate: exchangeRate, ratios: map[string]float64{}, tokens: []NewAPIToken{}}
+	result := &newAPIData{wallet: amount, walletUnit: currency, rawWallet: wallet, walletRate: exchangeRate, ratios: map[string]float64{}, publicRatios: map[string]float64{}, tokens: []NewAPIToken{}}
 	// A missing pricing endpoint does not erase a successfully verified wallet.
-	var pricing struct {
-		Success bool               `json:"success"`
-		Ratios  map[string]float64 `json:"group_ratio"`
-	}
-	if e := s.newAPIRequest(ctx, a, site, userID, secret, "GET", "/api/pricing", &pricing); e == nil && pricing.Success {
-		for g, r := range pricing.Ratios {
-			if validNewAPIGroupRate(g, r) {
-				result.ratios[g] = r
+	var pricing json.RawMessage
+	if e := s.newAPIRequest(ctx, a, site, userID, secret, "GET", "/api/pricing", &pricing); e == nil {
+		fields, valid := availabilityJSONObject(gjson.ParseBytes(pricing))
+		_, ratiosValid := availabilityJSONObject(fields["group_ratio"])
+		var ratios map[string]*float64
+		if valid && fields["success"].Type == gjson.True && ratiosValid && json.Unmarshal([]byte(fields["group_ratio"].Raw), &ratios) == nil {
+			result.pricing = pricing
+			result.publicOK = true
+			for g, r := range ratios {
+				if r != nil && validNewAPIGroupRate(g, *r) {
+					result.publicRatios[g] = *r
+				} else if g != "auto" {
+					result.publicOK = false
+				}
 			}
 		}
+	} else if newAPIRequestRequiresWait(e) || monitoringProbeDeferral(e, s.currentTime()) != nil {
+		return nil, e
+	}
+	// Public pricing may ignore bearer authentication on templates whose
+	// optional login middleware only checks a browser session. A verified wallet
+	// is not evidence that the pricing handler used this user's group override.
+	// Read the UserAuth-protected endpoint with the same final management headers.
+	var groups json.RawMessage
+	err := s.newAPIRequest(ctx, a, site, userID, secret, "GET", "/api/user/self/groups", &groups)
+	var httpErr *newAPIHTTPError
+	if errors.As(err, &httpErr) && (httpErr.statusCode == http.StatusNotFound || httpErr.statusCode == http.StatusMethodNotAllowed) {
+		err = s.newAPIRequest(ctx, a, site, userID, secret, "GET", "/api/user/groups", &groups)
+	}
+	if err == nil {
+		result.catalog, result.catalogOK = parseNewAPIGroupCatalog(groups, result.publicRatios)
+		// An unrelated group's invalid price makes the whole directory
+		// incomplete, but must not erase a valid bound group's own evidence.
+		for _, group := range result.catalog {
+			result.ratios[group.ID] = *group.PersonalRate
+		}
+	} else if newAPIRequestRequiresWait(err) || monitoringProbeDeferral(err, s.currentTime()) != nil {
+		return nil, err
 	}
 	seen := map[int64]bool{}
 	queryPage := 0
@@ -268,7 +335,7 @@ func (s *UpstreamBillingProbeService) fetchNewAPI(ctx context.Context, a *Accoun
 			return nil, newAPIError("inventory_limit")
 		}
 		for _, t := range items {
-			if t.ID <= 0 || seen[t.ID] || len(t.Key) > 512 || len(t.Group) > 128 || len(t.Name) > 1024 {
+			if t.ID <= 0 || seen[t.ID] || len(t.Key) > 512 || len(t.Group) > 128 || len(t.BillingGroupID) > 128 || len(t.Name) > 1024 {
 				return nil, newAPIError("invalid_inventory_pagination")
 			}
 			seen[t.ID] = true
@@ -300,7 +367,7 @@ func newAPIFixedGroupRate(t NewAPIToken, d *newAPIData) (float64, bool) {
 	// A single route is fixed only when it names the declared group. Older
 	// inventories omit route_groups; their fixed group remains usable. Never
 	// substitute a different group's ratio or mutate upstream key configuration.
-	fixedGroup := !t.CrossGroupRetry && (len(t.RouteGroups) == 0 ||
+	fixedGroup := !t.CrossGroupRetry && (t.BillingGroupID == "" || t.BillingGroupID == t.Group) && (len(t.RouteGroups) == 0 ||
 		(len(t.RouteGroups) == 1 && t.RouteGroups[0] == t.Group))
 	rate, ok := d.ratios[t.Group]
 	return rate, ok && fixedGroup && validNewAPIGroupRate(t.Group, rate)
@@ -325,7 +392,8 @@ func newAPISnapshot(a *Account, t NewAPIToken, d *newAPIData, interval int, now 
 		LastError:     "unsupported_group",
 		Data: map[string]any{
 			"provider": "new_api", "group": sanitizeUpstreamBalanceText(t.Group, 128),
-			"token_id": t.ID, "object": "new_api.group_billing", "schema_version": 1, "billing_scope": "group",
+			"group_rate_source": "unconfirmed",
+			"token_id":          t.ID, "object": "new_api.group_billing", "schema_version": 1, "billing_scope": "group",
 		},
 		Balance: &UpstreamBalanceSnapshot{
 			Status: UpstreamBillingProbeStatusOK, LastAttemptAt: now,
@@ -333,15 +401,20 @@ func newAPISnapshot(a *Account, t NewAPIToken, d *newAPIData, interval int, now 
 			Data: balance,
 		},
 	}
+	if rate, ok := d.publicRatios[t.Group]; ok {
+		snap.Data["public_group_rate_multiplier"] = rate
+	}
 	if rate, ok := newAPIFixedGroupRate(t, d); ok {
 		snap.Status = UpstreamBillingProbeStatusOK
 		snap.LastError = ""
 		snap.ReceivedAt = probeTimePtr(now)
 		snap.FreshUntil = probeTimePtr(fresh)
+		snap.Data["group_rate_source"] = "user_groups"
 		for _, k := range []string{"group_rate_multiplier", "resolved_rate_multiplier", "effective_rate_multiplier"} {
 			snap.Data[k] = rate
 		}
 		snap.Data["peak_rate_enabled"] = false
+		applyNewAPIBillingApplicability(snap.Data, d.pricing, t.Group, rate, now)
 	}
 	if scale := NewAPICostScale(a); NewAPICostSyncEnabled(a) {
 		if cost, ok := NewAPICostToSync(snap, scale); ok {
@@ -350,4 +423,50 @@ func newAPISnapshot(a *Account, t NewAPIToken, d *newAPIData, interval int, now 
 		}
 	}
 	return snap
+}
+
+// Native pricing catalogs do not declare tier/effort/context applicability.
+// Only an explicit extension for this verified fixed group can fill that gap.
+// Bind its version and rate to the same pricing response, never another group
+// or a model's unrelated ratio. Raw pricing bodies remain request-local.
+func applyNewAPIBillingApplicability(data map[string]any, pricing []byte, group string, rate float64, now time.Time) {
+	fields, valid := availabilityJSONObject(gjson.ParseBytes(pricing))
+	if !valid {
+		return
+	}
+	groups, present := fields[upstreamBillingApplicabilityKey]
+	if !present {
+		return
+	}
+	data[upstreamBillingApplicabilityKey] = nil
+	declarations, valid := availabilityJSONObject(groups)
+	if !valid || len(declarations) > 1024 {
+		return
+	}
+	selected, present := declarations[group]
+	if !present {
+		return
+	}
+	entryFields, valid := availabilityJSONObject(selected)
+	version := fields["pricing_version"]
+	boundRate := entryFields["group_rate_multiplier"]
+	catalog, catalogValid := availabilityJSONObject(fields["group_ratio"])
+	catalogRate := catalog[group]
+	if !valid || version.Type != gjson.String || !billingDeclarationToken(version.String(), 128) ||
+		!catalogValid || catalogRate.Type != gjson.Number || !equalBillingMultiplier(catalogRate.Float(), rate) ||
+		boundRate.Type != gjson.Number || !equalBillingMultiplier(boundRate.Float(), rate) {
+		return
+	}
+	observed, err := time.Parse(time.RFC3339Nano, entryFields["observed_at"].String())
+	if err != nil || observed.IsZero() || observed.After(now) {
+		return
+	}
+	declaration := decodeUpstreamBillingApplicability([]byte(selected.Raw), observed)
+	if declaration == nil || declaration.SourceVersion != version.String() {
+		return
+	}
+	declaration.Source = "new_api.pricing"
+	declaration.setConclusions(now)
+	data["observed_at"] = observed.UTC().Format(time.RFC3339Nano)
+	data[upstreamBillingApplicabilityKey] = declaration
 }

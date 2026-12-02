@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"log/slog"
 	"reflect"
 	"sort"
 	"strconv"
@@ -111,7 +112,7 @@ func (r *newAPIAuthorizationRepository) Save(ctx context.Context, p *service.New
 		return e
 	}
 	// Every rotation invalidates snapshots for other bindings on this profile.
-	rows, e := tx.QueryContext(ctx, `UPDATE accounts a SET extra=COALESCE(a.extra,'{}'::jsonb)-'upstream_billing_probe',updated_at=NOW() FROM new_api_account_bindings b WHERE a.id=b.account_id AND b.authorization_id=$1 RETURNING a.id`, id)
+	rows, e := tx.QueryContext(ctx, `UPDATE accounts a SET extra=COALESCE(a.extra,'{}'::jsonb)-'upstream_billing_probe'-'upstream_billing_probe_deferral',updated_at=NOW() FROM new_api_account_bindings b WHERE a.id=b.account_id AND b.authorization_id=$1 RETURNING a.id`, id)
 	if e != nil {
 		return e
 	}
@@ -151,7 +152,7 @@ func (r *newAPIAuthorizationRepository) Save(ctx context.Context, p *service.New
 		if err != nil {
 			return err
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE accounts SET extra=(COALESCE(extra,'{}'::jsonb)-'upstream_billing_probe') || jsonb_build_object('upstream_billing_provider','new_api','upstream_billing_site',$2::text,'upstream_billing_user_id',$3::bigint,'upstream_billing_probe_enabled',true,'upstream_billing_rate_sync_enabled',false) || $4::jsonb,updated_at=NOW() WHERE id=$1`, b.Account.ID, p.SiteURL, p.UserID, string(costJSON))
+		_, e = tx.ExecContext(ctx, `UPDATE accounts SET extra=(COALESCE(extra,'{}'::jsonb)-'upstream_billing_probe'-'upstream_billing_probe_deferral') || jsonb_build_object('upstream_billing_provider','new_api','upstream_billing_site',$2::text,'upstream_billing_user_id',$3::bigint,'upstream_billing_probe_enabled',true,'upstream_billing_rate_sync_enabled',false) || $4::jsonb,updated_at=NOW() WHERE id=$1`, b.Account.ID, p.SiteURL, p.UserID, string(costJSON))
 		if e != nil {
 			return e
 		}
@@ -170,7 +171,7 @@ func (r *newAPIAuthorizationRepository) Unbind(ctx context.Context, id int64) er
 		return e
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, e = tx.ExecContext(ctx, `UPDATE accounts SET extra=COALESCE(extra,'{}'::jsonb)-'upstream_billing_provider'-'upstream_billing_site'-'upstream_billing_user_id'-'upstream_billing_probe'-'new_api_apply_usd_rate',updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL`, id); e != nil {
+	if _, e = tx.ExecContext(ctx, `UPDATE accounts SET extra=COALESCE(extra,'{}'::jsonb)-'upstream_billing_provider'-'upstream_billing_site'-'upstream_billing_user_id'-'upstream_billing_probe'-'upstream_billing_probe_deferral'-'new_api_apply_usd_rate',updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL`, id); e != nil {
 		return e
 	}
 	if _, e = tx.ExecContext(ctx, `DELETE FROM new_api_account_bindings WHERE account_id=$1`, id); e != nil {
@@ -188,7 +189,13 @@ func (r *newAPIAuthorizationRepository) WriteSnapshot(ctx context.Context, a *se
 	}
 	defer func() { _ = tx.Rollback() }()
 	var revision int64
-	if e = tx.QueryRowContext(ctx, `SELECT revision FROM new_api_site_authorizations WHERE id=$1 FOR SHARE`, b.Profile.ID).Scan(&revision); e != nil {
+	var catalog []byte
+	if snap.CatalogObservation == nil {
+		e = tx.QueryRowContext(ctx, `SELECT revision FROM new_api_site_authorizations WHERE id=$1 FOR SHARE`, b.Profile.ID).Scan(&revision)
+	} else {
+		e = tx.QueryRowContext(ctx, `SELECT revision,group_catalog FROM new_api_site_authorizations WHERE id=$1 FOR UPDATE`, b.Profile.ID).Scan(&revision, &catalog)
+	}
+	if e != nil {
 		return e
 	}
 	if revision != b.Profile.Revision {
@@ -219,7 +226,7 @@ func (r *newAPIAuthorizationRepository) WriteSnapshot(ctx context.Context, a *se
 	if e != nil {
 		return e
 	}
-	result, e := tx.ExecContext(ctx, `UPDATE accounts a SET extra=COALESCE(extra,'{}'::jsonb)||(CASE WHEN extra @> '{"cost_multiplier_auto_sync":false}'::jsonb THEN $1::jsonb-'cost_multiplier' ELSE $1::jsonb END),updated_at=NOW() WHERE a.id=$2 AND COALESCE(extra->'upstream_billing_probe','null'::jsonb)=$3::jsonb AND COALESCE(extra->'upstream_billing_probe_enabled','null'::jsonb)=$4::jsonb AND COALESCE(extra->'new_api_apply_usd_rate','null'::jsonb)=$8::jsonb AND EXISTS(SELECT 1 FROM new_api_account_bindings b WHERE b.account_id=a.id AND b.authorization_id=$5 AND b.upstream_token_id=$6 AND b.account_fingerprint=$7)`, string(payload), a.ID, string(old), string(enabled), b.Profile.ID, b.TokenID, b.Fingerprint, string(expectedUSDRate))
+	result, e := tx.ExecContext(ctx, `UPDATE accounts a SET extra=COALESCE(extra,'{}'::jsonb)||(CASE WHEN extra @> '{"cost_multiplier_auto_sync":false}'::jsonb THEN $1::jsonb-'cost_multiplier' ELSE $1::jsonb END)||jsonb_build_object('upstream_billing_probe_deferral',NULL),updated_at=NOW() WHERE a.id=$2 AND COALESCE(extra->'upstream_billing_probe','null'::jsonb)=$3::jsonb AND COALESCE(extra->'upstream_billing_probe_enabled','null'::jsonb)=$4::jsonb AND COALESCE(extra->'new_api_apply_usd_rate','null'::jsonb)=$8::jsonb AND EXISTS(SELECT 1 FROM new_api_account_bindings b WHERE b.account_id=a.id AND b.authorization_id=$5 AND b.upstream_token_id=$6 AND b.account_fingerprint=$7)`, string(payload), a.ID, string(old), string(enabled), b.Profile.ID, b.TokenID, b.Fingerprint, string(expectedUSDRate))
 	if e != nil {
 		return e
 	}
@@ -229,6 +236,24 @@ func (r *newAPIAuthorizationRepository) WriteSnapshot(ctx context.Context, a *se
 	}
 	if n != 1 {
 		return service.ErrUpstreamBillingProbeIdentityChanged
+	}
+	if snap.CatalogObservation != nil {
+		previous, err := decodeGroupCatalog(catalog)
+		if err != nil {
+			// A future or malformed observation is not a reason to stop the
+			// existing billing refresh. Keep it unreadable and untouched; never
+			// overwrite it with a fabricated empty baseline or log its contents.
+			slog.Warn("upstream_group_catalog_invalid", "authorization_id", b.Profile.ID)
+		} else {
+			merged := service.MergeUpstreamGroupCatalog(previous, snap.CatalogObservation)
+			raw, err := json.Marshal(merged)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE new_api_site_authorizations SET group_catalog=$2::jsonb WHERE id=$1`, b.Profile.ID, string(raw)); err != nil {
+				return err
+			}
+		}
 	}
 	if e = enqueueSchedulerOutbox(ctx, tx, service.SchedulerOutboxEventAccountChanged, &a.ID, nil, nil); e != nil {
 		return e

@@ -98,6 +98,7 @@ func TestNewAPIWalletCurrencyPreviewAndPeriodicSnapshot(t *testing.T) {
 		require.Equal(t, expected, cost)
 	}
 	delete(h.bodies, "GET /api/pricing")
+	delete(h.bodies, "GET /api/user/self/groups")
 	snap, err := s.probeNewAPIAccount(context.Background(), a, repo.bindings[1], 30)
 	require.NoError(t, err)
 	require.Equal(t, "unsupported", snap.Status)

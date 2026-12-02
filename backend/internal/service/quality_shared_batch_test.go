@@ -2,12 +2,31 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestSharedQualityPlanFingerprintIsNotAPIJSON(t *testing.T) {
+	fingerprint := [32]byte{1, 2, 3}
+	plan := &ScheduledTestPlan{ID: 7, QualityAccountFingerprint: &fingerprint}
+	raw, err := json.Marshal(plan)
+	require.NoError(t, err)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	for _, name := range []string{"account_fingerprint", "quality_account_fingerprint", "QualityAccountFingerprint"} {
+		require.NotContains(t, fields, name)
+		var supplied ScheduledTestPlan
+		input, marshalErr := json.Marshal(map[string]any{"id": 7, name: fingerprint})
+		require.NoError(t, marshalErr)
+		require.NoError(t, json.Unmarshal(input, &supplied))
+		require.EqualValues(t, 7, supplied.ID)
+		require.Nil(t, supplied.QualityAccountFingerprint, "API input cannot supply a claim fence")
+	}
+}
 
 type sharedBatchPlanRepo struct {
 	*qualityPlanRepo
@@ -85,6 +104,84 @@ func TestSharedQualityPassingControlDoesNotDependOnFinishOrder(t *testing.T) {
 		require.Equal(t, "peer_passed", wrong.Results[0].PelicanConfig.QualityBatch.Decision)
 		require.Equal(t, "failed", wrong.Plan.QualityModelOutcomes["test-model"])
 		require.Equal(t, "passed", EvaluateQualityBatch(passed, peers))
+	}
+}
+
+func TestSharedQualityRuntimeGraderIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		comparable bool
+		change     func(*QualityJudgment)
+	}{
+		{name: "same runtime", comparable: true},
+		{name: "different rules", change: func(j *QualityJudgment) { j.RulesVersion += "-next" }},
+		{name: "missing rules", change: func(j *QualityJudgment) { j.RulesVersion = "" }},
+		{name: "different kind", change: func(j *QualityJudgment) { j.Kind = "llm" }},
+		{name: "different model", change: func(j *QualityJudgment) { j.ModelID = "other-judge" }},
+		{name: "different group", change: func(j *QualityJudgment) { j.GroupID = 99 }},
+		{name: "reason is not identity", comparable: true, change: func(j *QualityJudgment) { j.Reason = "different explanation" }},
+		{name: "latency is not identity", comparable: true, change: func(j *QualityJudgment) { j.LatencyMS = 250 }},
+		{name: "rotated judge account", comparable: true, change: func(j *QualityJudgment) { j.AccountID = 99 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			batch, err := newQualitySharedBatch(time.Now())
+			require.NoError(t, err)
+			wrong, control := sharedBatchFixture(t, batch, 1, "incorrect"), sharedBatchFixture(t, batch, 2, "correct")
+			for _, run := range []*QualityBatchRun{wrong, control} {
+				cfg := run.Results[0].PelicanConfig
+				cfg.Quality.Judge = &QualityJudgeConfig{Kind: "jev", Prompt: "Compare the answers"}
+				judgment := run.Results[0].QualityJudgment
+				judgment.Kind, judgment.RulesVersion, judgment.ModelID = "jev", qualityJevRulesVersion, "jev-latest"
+			}
+			if tc.change != nil {
+				tc.change(control.Results[0].QualityJudgment)
+			}
+			want, decision, passed := "inconclusive", "no_passing_peer", 0
+			if tc.comparable {
+				want, decision, passed = "failed", "peer_passed", 1
+			}
+			require.Equal(t, want, EvaluateQualityBatch(wrong, []*QualityBatchRun{wrong, control}))
+			require.Equal(t, decision, wrong.Results[0].PelicanConfig.QualityBatch.Decision)
+			require.Equal(t, passed, wrong.Results[0].PelicanConfig.QualityBatch.PeerPassed)
+			require.Equal(t, "incorrect", wrong.Results[0].QualityJudgment.Verdict)
+			require.Equal(t, "failed", wrong.Results[0].Status)
+		})
+	}
+}
+
+func TestSharedQualityExternalGraderRequiresRuntimeIdentity(t *testing.T) {
+	for _, kind := range []string{"jev", "llm"} {
+		for _, tc := range []struct {
+			name   string
+			change func(*QualityJudgment)
+		}{
+			{name: "missing kind", change: func(j *QualityJudgment) { j.Kind = "" }},
+			{name: "missing rules", change: func(j *QualityJudgment) { j.RulesVersion = "" }},
+			{name: "missing model", change: func(j *QualityJudgment) { j.ModelID = "" }},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				batch, err := newQualitySharedBatch(time.Now())
+				require.NoError(t, err)
+				wrong, control := sharedBatchFixture(t, batch, 1, "incorrect"), sharedBatchFixture(t, batch, 2, "correct")
+				for _, run := range []*QualityBatchRun{wrong, control} {
+					cfg := run.Results[0].PelicanConfig
+					cfg.Quality.Judge = &QualityJudgeConfig{Kind: kind, Prompt: "Compare the answers"}
+					j := run.Results[0].QualityJudgment
+					j.Kind, j.RulesVersion, j.ModelID = kind, "grading-v1", "judge-model"
+					if kind == "llm" {
+						cfg.Quality.Judge.GroupID, cfg.Quality.Judge.ModelID = 8, "judge-model"
+						j.GroupID = 8
+					}
+					tc.change(j)
+				}
+				require.Equal(t, "inconclusive", EvaluateQualityBatch(wrong, []*QualityBatchRun{wrong, control}))
+				require.Equal(t, "inconclusive", wrong.Results[0].PelicanConfig.QualityBatch.Decision)
+				require.Zero(t, wrong.Results[0].PelicanConfig.QualityBatch.PeerPassed)
+				require.Empty(t, wrong.Results[0].PelicanConfig.QualityBatch.ComparisonKey)
+				require.Equal(t, "incorrect", wrong.Results[0].QualityJudgment.Verdict)
+				require.Equal(t, "success", control.Results[0].Status)
+			})
+		}
 	}
 }
 

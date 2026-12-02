@@ -19,61 +19,67 @@ type Span struct {
 	Attempt int     `json:"attempt,omitempty"`
 }
 type Attempt struct {
-	OutputUsage      *OutputUsage        `json:"output_usage,omitempty"`
-	RouteFingerprint string              `json:"route_fingerprint,omitempty"`
-	CacheUsage       *CacheUsage         `json:"cache_usage,omitempty"`
-	TextStream       *TextStreamTiming   `json:"text_stream,omitempty"`
-	ContentEncoding  string              `json:"content_encoding,omitempty"`
-	AutoDecompressed bool                `json:"auto_decompressed,omitempty"`
-	Route            transportdiag.Route `json:"route"`
-	Terminal         string              `json:"terminal,omitempty"`
-	CleanupCanceled  bool                `json:"cleanup_canceled,omitempty"`
-	Kind             string              `json:"kind"`
-	Parent           int                 `json:"parent,omitempty"`
-	Number           int                 `json:"number"`
-	AccountID        int64               `json:"account_id"`
-	ProxyID          int64               `json:"proxy_id"`
-	StartMS          float64             `json:"start_ms"`
-	EndMS            *float64            `json:"end_ms"`
-	Status           int                 `json:"status"`
-	Error            string              `json:"error,omitempty"`
-	Reused           *bool               `json:"reused"`
-	RequestBytes     int64               `json:"request_bytes"`
-	ResponseBytes    int64               `json:"response_bytes"`
-	BodyEOF          bool                `json:"body_eof"`
-	Events           map[string]float64  `json:"events"`
+	UpstreamRequest    *UpstreamRequestObservation    `json:"upstream_request,omitempty"`
+	UpstreamCredential *UpstreamCredentialObservation `json:"upstream_credential,omitempty"`
+	OutputUsage        *OutputUsage                   `json:"output_usage,omitempty"`
+	RouteFingerprint   string                         `json:"route_fingerprint,omitempty"`
+	CacheUsage         *CacheUsage                    `json:"cache_usage,omitempty"`
+	TextStream         *TextStreamTiming              `json:"text_stream,omitempty"`
+	ContentEncoding    string                         `json:"content_encoding,omitempty"`
+	AutoDecompressed   bool                           `json:"auto_decompressed,omitempty"`
+	Route              transportdiag.Route            `json:"route"`
+	Terminal           string                         `json:"terminal,omitempty"`
+	CleanupCanceled    bool                           `json:"cleanup_canceled,omitempty"`
+	Kind               string                         `json:"kind"`
+	Parent             int                            `json:"parent,omitempty"`
+	Number             int                            `json:"number"`
+	AccountID          int64                          `json:"account_id"`
+	ProxyID            int64                          `json:"proxy_id"`
+	StartMS            float64                        `json:"start_ms"`
+	EndMS              *float64                       `json:"end_ms"`
+	Status             int                            `json:"status"`
+	Error              string                         `json:"error,omitempty"`
+	Reused             *bool                          `json:"reused"`
+	RequestBytes       int64                          `json:"request_bytes"`
+	ResponseBytes      int64                          `json:"response_bytes"`
+	BodyEOF            bool                           `json:"body_eof"`
+	Events             map[string]float64             `json:"events"`
 }
 type Snapshot struct {
-	FinalResponseAttempt int                    `json:"final_response_attempt,omitempty"`
-	OutputRate           *OutputRateObservation `json:"output_rate,omitempty"`
-	WSTurns              []WSTurnTiming         `json:"ws_turns,omitempty"`
-	ProtocolDecision     *ProtocolDecision      `json:"protocol_decision,omitempty"`
-	Latency              *LatencySummary        `json:"latency,omitempty"`
-	IdentitySource       string                 `json:"identity_source,omitempty"`
-	AuthRejection        string                 `json:"auth_rejection,omitempty"`
-	Routes               []RouteObservation     `json:"routes,omitempty"`
-	Outcome              string                 `json:"outcome,omitempty"`
-	ClientDisconnect     bool                   `json:"client_disconnect"`
-	Version              int                    `json:"version"`
-	TraceID              string                 `json:"trace_id"`
-	StartedAt            time.Time              `json:"started_at"`
-	TotalMS              float64                `json:"total_ms"`
-	Status               int                    `json:"status"`
-	Canceled             bool                   `json:"canceled"`
-	Truncated            bool                   `json:"truncated"`
-	BodyBytes            int64                  `json:"body_bytes"`
-	BodyExpected         int64                  `json:"body_expected"`
-	BodyComplete         bool                   `json:"body_complete"`
-	BodyReadMS           float64                `json:"body_read_ms"`
-	DownstreamBytes      int64                  `json:"downstream_bytes"`
-	DownstreamWriteMS    float64                `json:"downstream_write_ms"`
-	DownstreamError      bool                   `json:"downstream_error"`
-	TTFTMode             string                 `json:"ttft_mode,omitempty"`
-	Terminal             string                 `json:"terminal,omitempty"`
-	TerminalFlushed      string                 `json:"terminal_flushed,omitempty"`
-	Events               map[string]float64     `json:"events"`
-	Spans                []Span                 `json:"spans"`
-	Attempts             []Attempt              `json:"attempts"`
+	TrafficSource        *TrafficSourceObservation    `json:"traffic_source,omitempty"`
+	PhysicalUpstream     *PhysicalUpstreamObservation `json:"physical_upstream,omitempty"`
+	RawUpstream          *CacheUpstreamObservation    `json:"raw_upstream,omitempty"`
+	RawCache             *CacheObservation            `json:"raw_cache,omitempty"`
+	FinalResponseAttempt int                          `json:"final_response_attempt,omitempty"`
+	OutputRate           *OutputRateObservation       `json:"output_rate,omitempty"`
+	WSTurns              []WSTurnTiming               `json:"ws_turns,omitempty"`
+	ProtocolDecision     *ProtocolDecision            `json:"protocol_decision,omitempty"`
+	Latency              *LatencySummary              `json:"latency,omitempty"`
+	IdentitySource       string                       `json:"identity_source,omitempty"`
+	AuthRejection        string                       `json:"auth_rejection,omitempty"`
+	Routes               []RouteObservation           `json:"routes,omitempty"`
+	Outcome              string                       `json:"outcome,omitempty"`
+	ClientDisconnect     bool                         `json:"client_disconnect"`
+	Version              int                          `json:"version"`
+	TraceID              string                       `json:"trace_id"`
+	StartedAt            time.Time                    `json:"started_at"`
+	TotalMS              float64                      `json:"total_ms"`
+	Status               int                          `json:"status"`
+	Canceled             bool                         `json:"canceled"`
+	Truncated            bool                         `json:"truncated"`
+	BodyBytes            int64                        `json:"body_bytes"`
+	BodyExpected         int64                        `json:"body_expected"`
+	BodyComplete         bool                         `json:"body_complete"`
+	BodyReadMS           float64                      `json:"body_read_ms"`
+	DownstreamBytes      int64                        `json:"downstream_bytes"`
+	DownstreamWriteMS    float64                      `json:"downstream_write_ms"`
+	DownstreamError      bool                         `json:"downstream_error"`
+	TTFTMode             string                       `json:"ttft_mode,omitempty"`
+	Terminal             string                       `json:"terminal,omitempty"`
+	TerminalFlushed      string                       `json:"terminal_flushed,omitempty"`
+	Events               map[string]float64           `json:"events"`
+	Spans                []Span                       `json:"spans"`
+	Attempts             []Attempt                    `json:"attempts"`
 }
 type Collector struct {
 	mu        sync.Mutex
@@ -95,6 +101,7 @@ func With(ctx context.Context, c *Collector) context.Context {
 	if c == nil {
 		return ctx
 	}
+	inheritTrafficSource(ctx, c)
 	return context.WithValue(ctx, key{}, c)
 }
 func From(ctx context.Context) *Collector {
@@ -203,6 +210,10 @@ func Mode(ctx context.Context, mode string) {
 }
 func (c *Collector) snapshot() Snapshot {
 	d := c.data
+	if d.TrafficSource != nil {
+		source := *d.TrafficSource
+		d.TrafficSource = &source
+	}
 	if d.ProtocolDecision != nil {
 		decision := *d.ProtocolDecision
 		d.ProtocolDecision = &decision
@@ -217,6 +228,22 @@ func (c *Collector) snapshot() Snapshot {
 	d.Attempts = append([]Attempt{}, d.Attempts...)
 	for i := range d.Attempts {
 		d.Attempts[i].Events = cloneEvents(d.Attempts[i].Events)
+		if d.Attempts[i].EndMS != nil {
+			end := *d.Attempts[i].EndMS
+			d.Attempts[i].EndMS = &end
+		}
+		if d.Attempts[i].Reused != nil {
+			reused := *d.Attempts[i].Reused
+			d.Attempts[i].Reused = &reused
+		}
+		if d.Attempts[i].UpstreamCredential != nil {
+			credential := *d.Attempts[i].UpstreamCredential
+			d.Attempts[i].UpstreamCredential = &credential
+		}
+		if d.Attempts[i].UpstreamRequest != nil {
+			request := *d.Attempts[i].UpstreamRequest
+			d.Attempts[i].UpstreamRequest = &request
+		}
 		if d.Attempts[i].CacheUsage != nil {
 			usage := *d.Attempts[i].CacheUsage
 			d.Attempts[i].CacheUsage = &usage
@@ -276,10 +303,9 @@ func (c *Collector) Finish(status int, canceled bool) {
 	c.data.Canceled = canceled
 	callbacks := c.callbacks
 	c.callbacks = nil
-	d := c.snapshot()
 	c.mu.Unlock()
 	for _, fn := range callbacks {
-		fn(d)
+		c.WhenFinished(fn)
 	}
 }
 

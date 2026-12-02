@@ -2183,6 +2183,7 @@
             />
           </div>
         </div>
+        <UpstreamBillingManualApplicabilityForm class="col-span-2" v-if="account?.type === 'apikey' && !isSparkShadow" ref="manualApplicabilityForm" :account="account" :show="show" />
         <div>
           <div class="mb-2 flex items-center justify-between gap-1">
             <label class="input-label mb-0" for="account-cost-multiplier">{{ t('admin.accounts.costMultiplier') }}</label>
@@ -2719,6 +2720,14 @@
           <Icon name="refresh" size="sm" class="animate-spin" />
         </div>
         <template v-else>
+          <MonitoringProbeBudgetNotice
+            v-if="opencodeGoState?.budget_deferral"
+            :deferral="opencodeGoState.budget_deferral"
+            :title="t('modelTrace.budgetPaused')"
+            data-testid="opencode-go-budget-deferral"
+          >
+            <p>{{ t('admin.accounts.opencodeGo.budgetRetained') }}</p>
+          </MonitoringProbeBudgetNotice>
           <div
             v-if="opencodeGoSnapshot"
             class="border-y border-gray-100 py-3 dark:border-dark-700"
@@ -3896,6 +3905,7 @@
 </template>
 
 <script setup lang="ts">
+import MonitoringProbeBudgetNotice from '@/components/admin/account/MonitoringProbeBudgetNotice.vue'
 import { listPlatforms, platformDisplayName } from '@/constants/platformCatalog'
 import { platformAccountDraft } from './accountPlatformChange'
 import QwenPlatformNotice from '@/components/common/QwenPlatformNotice.vue'
@@ -4027,6 +4037,7 @@ import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiErro
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import { getAccountExpiryTimestamp } from '@/components/account/accountExpiry'
+import UpstreamBillingManualApplicabilityForm from './UpstreamBillingManualApplicabilityForm.vue'
 import { allSelectedGroupsEnableLongContextPricing } from '@/components/account/longContextBilling'
 import { DEFAULT_EXCEL_BPS_MODELS, VERTEX_LOCATION_OPTIONS } from '@/constants/account'
 import {
@@ -4058,6 +4069,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+const manualApplicabilityForm = ref<InstanceType<typeof UpstreamBillingManualApplicabilityForm> | null>(null)
 // Keep the persisted prop intact while all platform-specific form sections use
 // the same draft. Cancel/reopen restores the source account.
 const editingAccount = shallowRef<Account | null>(props.account)
@@ -4215,8 +4227,9 @@ const setOpenCodeGoAutoRefresh = async (enabled: boolean) => {
 const refreshOpenCodeGoUsage = async () => {
   opencodeGoRefreshing.value = true
   try {
-    applyOpenCodeGoState(await adminAPI.accounts.refreshOpenCodeGoUsage(editingAccount.value!.id))
-    appStore.showSuccess(t('admin.accounts.opencodeGo.refreshSuccess'))
+    const next = await adminAPI.accounts.refreshOpenCodeGoUsage(editingAccount.value!.id)
+    applyOpenCodeGoState(next)
+    if (!next.budget_deferral) appStore.showSuccess(t('admin.accounts.opencodeGo.refreshSuccess'))
   } catch (error) {
     appStore.showError(extractI18nErrorMessage(
       error,
@@ -6680,6 +6693,8 @@ const handleSubmit = async () => {
     delete updatePayload.status
   }
   try {
+    const manualUpdate = manualApplicabilityForm.value?.buildUpdate?.()
+    if (manualUpdate) updatePayload.upstream_billing_manual_applicability = manualUpdate
     if (authStore.isObserver) {
       delete updatePayload.proxy_id
     }

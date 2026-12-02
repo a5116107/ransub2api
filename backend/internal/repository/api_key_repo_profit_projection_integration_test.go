@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -21,6 +22,7 @@ import (
 func TestGetByKeyForAuthCarriesProfitControlProjection(t *testing.T) {
 	ctx := context.Background()
 	suffix := time.Now().UnixNano()
+	min, max := "0.02", "0.03"
 	group := mustCreateGroup(t, integrationEntClient, &service.Group{
 		Name:                 fmt.Sprintf("profit-proj-group-%d", suffix),
 		Platform:             service.PlatformOpenAI,
@@ -28,6 +30,7 @@ func TestGetByKeyForAuthCarriesProfitControlProjection(t *testing.T) {
 		ProfitControlEnabled: true,
 		ProfitMinMargin:      0.2,
 		ProfitSafetyBuffer:   0.05,
+		ProcurementPolicy:    &service.ProcurementPolicy{Version: 1, Revision: 1, MinRate: &min, MaxRate: &max},
 	})
 	user := mustCreateUser(t, integrationEntClient, &service.User{
 		Email: fmt.Sprintf("profit-proj-%d@example.com", suffix), Concurrency: 5,
@@ -57,4 +60,16 @@ func TestGetByKeyForAuthCarriesProfitControlProjection(t *testing.T) {
 	require.True(t, got.Group.ProfitControlEnabled, "profit_control_enabled 必须进入认证投影（投影漏列会让门静默失效）")
 	require.InDelta(t, 0.2, got.Group.ProfitMinMargin, 1e-9)
 	require.InDelta(t, 0.05, got.Group.ProfitSafetyBuffer, 1e-9)
+	require.Equal(t, group.ProcurementPolicy, got.Group.ProcurementPolicy)
+	// The same JSON projection must carry source restrictions, including an
+	// explicitly empty list rather than converting it to the original pool.
+	for _, ids := range [][]int64{nil, {}, {901, 902}} {
+		expected := group.ProcurementPolicy.Revision
+		group.ProcurementPolicy = &service.ProcurementPolicy{Version: 2, Revision: expected + 1, Sources: &domain.ProcurementSources{AccountIDs: ids}}
+		group.ProcurementPolicyExpectedRevision = &expected
+		require.NoError(t, NewAdminGroupRepository(integrationEntClient, integrationDB).Update(ctx, group))
+		got, err = apiKeyRepo.GetByKeyForAuth(ctx, keyValue)
+		require.NoError(t, err)
+		require.Equal(t, group.ProcurementPolicy, got.Group.ProcurementPolicy)
+	}
 }

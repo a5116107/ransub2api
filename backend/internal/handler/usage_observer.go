@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -77,4 +78,72 @@ func applyObserverUsageFilters(c *gin.Context, filters *usagestats.UsageLogFilte
 		filters.ExactTotal = parsed
 	}
 	return true
+}
+
+// ObserverTiming preserves the ownership boundary before loading diagnostic data.
+func (h *UsageHandler) ObserverTiming(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if !isObserverUsageRequest(c) {
+		response.Forbidden(c, "Observer role required")
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid usage ID")
+		return
+	}
+	record, err := h.usageService.GetByID(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if record.UserID != subject.UserID {
+		response.NotFound(c, "Usage record not found")
+		return
+	}
+	traces, err := h.usageService.RequestTimings(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	// Keep transport credential identity admin-only. Preserve unknown diagnostic
+	// fields and avoid mutating repository-owned buffers or the stored evidence.
+	projected := make([]json.RawMessage, 0, len(traces))
+	for _, raw := range traces {
+		var trace map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &trace); err != nil || trace == nil {
+			response.InternalError(c, "Invalid timing data")
+			return
+		}
+		delete(trace, "raw_upstream")
+		delete(trace, "physical_upstream")
+		delete(trace, "traffic_source")
+		if attemptsRaw, exists := trace["attempts"]; exists {
+			var attempts []map[string]json.RawMessage
+			if err := json.Unmarshal(attemptsRaw, &attempts); err != nil {
+				response.InternalError(c, "Invalid timing data")
+				return
+			}
+			for _, attempt := range attempts {
+				delete(attempt, "upstream_credential")
+				delete(attempt, "upstream_request")
+			}
+			trace["attempts"], err = json.Marshal(attempts)
+			if err != nil {
+				response.InternalError(c, "Invalid timing data")
+				return
+			}
+		}
+		data, err := json.Marshal(trace)
+		if err != nil {
+			response.InternalError(c, "Invalid timing data")
+			return
+		}
+		projected = append(projected, data)
+	}
+	response.Success(c, gin.H{"traces": projected, "retention_days": 30, "end_to_end_ms": nil, "end_to_end_status": "not_collected", "end_to_end_source": "none", "client_upload_ms": nil, "client_upload_status": "not_collected"})
 }

@@ -1,6 +1,7 @@
 /**
  * Core Type Definitions for Sub2API Frontend
  */
+import type { MonitoringProbeBudgetDeferral } from './monitoringProbeBudget'
 
 // ==================== Common Types ====================
 
@@ -660,6 +661,27 @@ export interface Group {
   updated_at: string
 }
 
+export interface GroupProcurementPolicy {
+  version: number
+  revision: number
+  min_rate: string | null
+  max_rate: string | null
+  // Version 2. null keeps the original pool; [] explicitly admits no source.
+  sources?: { account_ids: number[] | null }
+  // Version 3. null is unrestricted; [] explicitly admits no procurement bucket.
+  buckets?: { codes: string[] | null }
+  // Version 4 requires an explicit answer quality mode.
+  quality?: string
+  // Version 5 additionally requires an explicit latest availability mode.
+  availability?: string
+  // Version 6: null preserves the pool; [] admits no approved source group.
+  source_group_ids?: number[] | null
+  // Version 7 pins a template version without granting model/cache qualification.
+  evidence_template?: { version: number; code: string }
+  // Version 8 explicitly opts native HTTP text into terminal cost checks.
+  text_cost?: 'not_required' | 'required'
+}
+
 export interface AdminGroup extends Group {
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n
@@ -677,6 +699,7 @@ export interface AdminGroup extends Group {
   profit_control_enabled: boolean
   profit_min_margin: number
   profit_safety_buffer: number
+  procurement_policy?: GroupProcurementPolicy | null
 
   // 模型路由配置（仅管理员可见，内部信息）
   model_routing: Record<string, number[]> | null
@@ -903,6 +926,7 @@ export interface CreateGroupRequest {
   profit_control_enabled?: boolean
   profit_min_margin?: number
   profit_safety_buffer?: number
+  procurement_policy?: GroupProcurementPolicy
   claude_code_only?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
@@ -976,6 +1000,7 @@ export interface UpdateGroupRequest {
   profit_control_enabled?: boolean
   profit_min_margin?: number
   profit_safety_buffer?: number
+  procurement_policy?: GroupProcurementPolicy
   claude_code_only?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
@@ -1158,11 +1183,58 @@ export interface TempUnschedulableStatus {
   state?: TempUnschedulableState
 }
 
+export interface UpstreamBillingApplicabilityEntry {
+  model: string
+  protocol: string
+  service_tier: string
+  reasoning_effort: string
+  reasoning_summary?: 'none' | 'auto' | 'concise' | 'detailed'
+  include_encrypted_content?: boolean
+  text_verbosity?: 'low' | 'medium' | 'high'
+  capability?: 'text' | 'client_function'
+  price_reference?: { version: number; currency: string; unit: string; components: Record<string, string> | null; coverage?: { context: 'all'; cache_retention: 'all'; extra_fees: 'none' } }
+  context: string
+  group_rate_applies: boolean | null
+  conclusion: 'covered' | 'excluded' | 'unknown' | 'conflict' | 'expired'
+}
+
+export interface UpstreamBillingApplicability {
+  schema_version: 1 | 2 | 3 | 4
+  source: 'sub2api.key_billing' | 'new_api.pricing'
+  source_version: string
+  observed_at: string
+  expires_at: string
+  entries: UpstreamBillingApplicabilityEntry[]
+}
+
+export interface UpstreamBillingManualApplicability {
+  status: 'active' | 'invalid' | 'expired' | 'unavailable' | 'binding_changed' | 'superseded' | 'revoked'
+  revision: string
+  source?: 'manual.admin'
+  source_version?: string
+  observed_at?: string
+  expires_at?: string
+  reason?: string
+  rate_multiplier?: number
+  entries?: Array<Omit<UpstreamBillingApplicabilityEntry, 'conclusion'> & { conclusion: string }>
+}
+
+export type UpstreamBillingManualApplicabilityUpdate = { revoke: true; expected_revision: string } | {
+  expected_revision: string
+  confirm_current_binding: true
+  source_version: string
+  reason: string
+  expires_at: string
+  entries: Array<Omit<UpstreamBillingApplicabilityEntry, 'conclusion'>>
+}
+
 export interface UpstreamBillingData {
   object: 'sub2api.key_billing' | 'new_api.group_billing'
   schema_version: 1 | 2
   billing_scope: 'token' | 'group'
   provider?: 'new_api'
+  group_rate_source?: 'user_groups' | 'unconfirmed'
+  public_group_rate_multiplier?: number
   group?: string
   token_id?: number
   group_rate_multiplier?: number
@@ -1176,6 +1248,8 @@ export interface UpstreamBillingData {
   effective_rate_multiplier?: number
   timezone?: string
   observed_at: string
+  // Absent: legacy supplier. Null: explicitly invalid/unknown declaration.
+  rate_applicability?: UpstreamBillingApplicability | null
   billing_mode?: 'multi_group'
   min_rate_multiplier?: number
   max_rate_multiplier?: number
@@ -1277,6 +1351,8 @@ export interface NewAPIUpstreamPreview {
     token_id?: number
     group?: string
     rate?: number
+    public_rate?: number
+    rate_source?: 'user_groups' | 'unconfirmed'
     cost_multiplier_scale?: number
     cn_provider?: boolean
     cost_auto_sync_enabled?: boolean
@@ -1295,13 +1371,16 @@ export interface UpstreamBillingProbeSettings {
 export interface UpstreamBillingProbeResult {
   account_id: number
   snapshot?: UpstreamBillingProbeSnapshot
+  deferred?: import('./monitoringProbeBudget').MonitoringProbeBudgetDeferral
   error?: string
 }
 
 export interface UpstreamBillingRateSnapshotItem {
+  deferred?: import('./monitoringProbeBudget').MonitoringProbeBudgetDeferral | null
   cost_multiplier?: number
   account_id: number
   snapshot?: UpstreamBillingProbeSnapshot | null
+  manual_applicability?: UpstreamBillingManualApplicability | null
 }
 
 export interface UpstreamBillingRatesResponse {
@@ -1351,6 +1430,7 @@ export interface OllamaCloudUsageState {
   auto_refresh_enabled: boolean
   encryption_key_configured: boolean
   snapshot?: OllamaCloudUsageSnapshot
+  budget_deferral?: MonitoringProbeBudgetDeferral
 }
 
 export interface OllamaCloudUsageSettings {
@@ -1387,6 +1467,7 @@ export interface OpenCodeGoUsageSnapshot {
 }
 
 export interface OpenCodeGoUsageState {
+  budget_deferral?: MonitoringProbeBudgetDeferral
   account_id: number
   eligible: boolean
   auto_refresh_enabled: boolean
@@ -1476,7 +1557,9 @@ export interface Account {
     upstream_billing_probe_enabled?: boolean
     upstream_billing_group_sync_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
+    upstream_billing_manual_applicability?: UpstreamBillingManualApplicability
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
+    upstream_billing_probe_deferral?: import('./monitoringProbeBudget').MonitoringProbeBudgetDeferral | null
     codex_reset_credit_snapshot?: {
       available_count?: number
       credits?: { expires_at?: string }[]
@@ -1864,6 +1947,7 @@ export interface UpdateAccountRequest {
   upstream_billing_probe_enabled?: boolean
   upstream_billing_group_sync_enabled?: boolean
   upstream_billing_rate_sync_enabled?: boolean
+  upstream_billing_manual_applicability?: UpstreamBillingManualApplicabilityUpdate
   confirm_mixed_channel_risk?: boolean
 }
 
@@ -2329,7 +2413,20 @@ export interface DashboardStats {
   tpm: number // 近5分钟平均每分钟Token数
 }
 
+export interface RawCacheStats {
+  total_requests: number
+  observed_requests: number
+  hit_requests: number
+  unknown_requests: number
+  input_tokens: number
+  read_tokens: number
+  coverage: number | null
+  request_hit_rate: number | null
+  token_read_rate: number | null
+}
+
 export interface UsageStatsResponse {
+  raw_cache?: RawCacheStats
   period?: string
   total_requests: number
   total_input_tokens: number
@@ -2828,7 +2925,39 @@ export interface QualityJudgeConfig {
   model_id: string
   prompt: string
 }
+export type QualityMeasurementDimension = 'answer_correctness' | 'transport' | 'grading' | 'reported_model' | 'model_identity'
+export interface QualityMeasurement {
+  version: number
+  measurement_hash: string
+  policy_hash: string
+  rule_version: string
+  requested_model: string
+  question_kind: string
+  question_version?: string
+  observed_at: string
+  completed_at: string
+  valid_until: string | null
+  valid_for_seconds?: number
+  scope: { version: number; model: string; protocol: string; stream: boolean; service_tier: string; reasoning_effort: string; capability: string } | null
+  dimensions: Record<QualityMeasurementDimension, { status: 'pass' | 'fail' | 'unknown'; reason: string; score: number | null; sample_count: number }>
+}
+
 export interface QualityJudgment {
+  dependency?: {
+    version: number
+    status: 'responded' | 'blocked' | 'inconclusive'
+    reason: string
+    candidate_accounts: number | null
+    slot_checks: number
+    busy_accounts: number
+    request_calls: number
+    failed_calls: number
+    budget_deferred_calls: number
+    self_grading_excluded: boolean
+    rule_removes_grading_group: boolean
+    independence: 'not_established'
+  }
+  budget_deferral?: MonitoringProbeBudgetDeferral
   kind?: 'llm' | 'jev' | 'ciallo'
   rules_version?: string
   latency_ms?: number
@@ -2862,6 +2991,7 @@ export interface QualityBPSPolicy {
   hold_on_usage: boolean
 }
 export interface QualityPolicy {
+  evidence_valid_for_seconds?: number
   trigger_on_upstream_5xx?: boolean
   // OAuth quality rules only: 0 or missing disables automatic rule cleanup.
   oauth_401_max_rounds?: number
@@ -2909,7 +3039,9 @@ export interface PelicanQuestion {
 
 export interface PelicanTestConfig {
   tool_call_token_budget?: number
+  tool_call_evidence_valid_for_seconds?: number
   tool_call_result?: ToolCallProbeResult
+  quality_measurement?: QualityMeasurement
   quality_http_status?: number
   quality_429_streak?: number
   prompt_mode?: 'custom' | 'random'
@@ -2950,6 +3082,9 @@ export interface PelicanTestConfig {
 }
 
 export interface ToolCallProbeResult {
+  valid_for_seconds?: number
+  scope?: { version: number; template: string; model: string; protocol: string; reasoning_effort: string; stream: boolean; max_output_tokens: number }
+  rule_version?: string
   version: number
   status: 'pass' | 'fail' | 'inconclusive' | 'deferred'
   reason: string
@@ -2986,6 +3121,32 @@ export interface ScheduledTestPlan {
 }
 
 export interface ScheduledTestResult {
+  tool_call_validity?: {
+    version: number; status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string; evaluated_at: string
+    freshness?: { status: 'within_window' | 'expired'; valid_for_seconds: number; observed_at: string; expires_at: string }
+    // Client-only monotonic request origin, overwritten by the detail API.
+    readStarted?: number
+  }
+  budget_deferral?: MonitoringProbeBudgetDeferral
+  quality_measurement_validity?: {
+    status: 'within_window' | 'expired' | 'unknown'
+    reason: string
+    evaluated_at: string
+    fault?: {
+      status: 'unchanged' | 'invalidated' | 'unknown'
+      reason: string
+    }
+    route?: {
+      status: 'matching' | 'changed' | 'unavailable' | 'unknown'
+      reason: string
+    }
+    round?: {
+      status: 'latest_complete' | 'superseded' | 'running' | 'incomplete' | 'unknown'
+      reason: string
+      sample_count: number
+      expected_sample_count: number | null
+    }
+  }
   quality_judgment?: QualityJudgment
   quality_round_id?: string
   quality_action?: string

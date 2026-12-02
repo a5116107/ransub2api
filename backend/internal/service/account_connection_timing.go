@@ -32,8 +32,11 @@ func timedAccountTestUpstream(upstream HTTPUpstream, account *Account) HTTPUpstr
 }
 
 func (u accountTimingUpstream) Do(req *http.Request, proxy string, account int64, concurrency int) (*http.Response, error) {
+	if err := validateUpstreamCacheProbeEgress(req, u.account, proxy); err != nil {
+		return nil, err
+	}
 	req, trace := requesttiming.StartAttempt(req, account, 0)
-	observeScope := observeAvailabilityProbeRequest(req, trace, u.account)
+	observeScope := observeAvailabilityProbeRequest(req, trace, u.account, proxy)
 	resp, err := u.upstream.Do(req, proxy, account, concurrency)
 	observeScope(resp)
 	trace.Response(resp, err)
@@ -43,8 +46,11 @@ func (u accountTimingUpstream) Do(req *http.Request, proxy string, account int64
 }
 
 func (u accountTimingUpstream) DoWithTLS(req *http.Request, proxy string, account int64, concurrency int, profile *tlsfingerprint.Profile) (*http.Response, error) {
+	if err := validateUpstreamCacheProbeEgress(req, u.account, proxy); err != nil {
+		return nil, err
+	}
 	req, trace := requesttiming.StartAttempt(req, account, 0)
-	observeScope := observeAvailabilityProbeRequest(req, trace, u.account)
+	observeScope := observeAvailabilityProbeRequest(req, trace, u.account, proxy)
 	resp, err := u.upstream.DoWithTLS(req, proxy, account, concurrency, profile)
 	observeScope(resp)
 	trace.Response(resp, err)
@@ -96,7 +102,8 @@ func beginAccountConnectionTiming(c *gin.Context) (*requesttiming.Collector, tim
 	if observation, ok := c.Request.Context().Value(availabilityProbeSnapshotKey{}).(*availabilityProbeObservation); ok {
 		collector.WhenFinished(func(snapshot requesttiming.Snapshot) { observation.snapshot = &snapshot })
 	}
-	c.Request = c.Request.WithContext(requesttiming.With(c.Request.Context(), collector))
+	ctx := requesttiming.WithTrafficSource(c.Request.Context(), requesttiming.TrafficAccountTest)
+	c.Request = c.Request.WithContext(requesttiming.With(ctx, collector))
 	return collector, start
 }
 

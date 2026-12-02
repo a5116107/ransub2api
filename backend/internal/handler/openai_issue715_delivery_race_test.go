@@ -91,7 +91,8 @@ func (w *issue715BarrierWriter) Write(body []byte) (int, error) {
 		ready = ready && strings.Contains(payload, "response.completed") && strings.HasSuffix(payload, "\n\n")
 	}
 	if ready {
-		w.once.Do(func() { w.ResponseWriter.Flush(); close(w.delivered); <-w.release })
+		writer := w.ResponseWriter
+		w.once.Do(func() { writer.Flush(); close(w.delivered); <-w.release })
 	}
 	if ready {
 		switch w.failure {
@@ -130,7 +131,7 @@ func TestIssue715HTTPFirstDeliveryCrossNodeBarrier(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			mr := miniredis.RunT(t)
 			client := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
-			defer client.Close()
+			defer func() { require.NoError(t, client.Close()) }()
 			base := repository.NewGatewayCache(client)
 			upstream := &issue715Upstream{mode: format}
 			producer := newOpenAIResponsesFailoverTestHandlerWithCache(t, upstream, base, issue715Accounts()...)
@@ -290,7 +291,7 @@ func TestIssue715HTTPDeliveryPublicationFailures(t *testing.T) {
 			t.Run(fmt.Sprint(failure, "/", stream), func(t *testing.T) {
 				mr := miniredis.RunT(t)
 				client := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
-				defer client.Close()
+				defer func() { require.NoError(t, client.Close()) }()
 				base := repository.NewGatewayCache(client)
 				cache := &issue715FailingDeliveryCache{GatewayCache: base, issue715DeliveryOwners: issue715RequireDeliveryOwners(t, base), mode: failure}
 				mode := "generated-json"

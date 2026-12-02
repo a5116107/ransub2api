@@ -333,7 +333,7 @@ func TestAccountConnectionTimingCancellationAndTimeout(t *testing.T) {
 				// disconnected-client delivery is tested separately below.
 				if dir := os.Getenv("ACCOUNT_TIMING_FIXTURES_DIR"); dir != "" {
 					require.NoError(t, os.MkdirAll(dir, 0700))
-					require.NoError(t, os.WriteFile(filepath.Join(dir, outcome+"-"+phase+".sse"), []byte(recorder.Body.String()), 0600))
+					require.NoError(t, os.WriteFile(filepath.Join(dir, outcome+"-"+phase+".sse"), recorder.Body.Bytes(), 0600))
 				}
 			})
 		}

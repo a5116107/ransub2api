@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -182,6 +181,15 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 	if account == nil {
 		return service.ErrAccountNilInput
 	}
+	// Both callers already use a transaction when an initial plan is present.
+	// Serialize with ordinary plan and budget saves before inserting any rows.
+	hasEnabledPlan := (account.InitialQualityPlan != nil && account.InitialQualityPlan.Enabled) ||
+		(account.InitialAdmissionPlan != nil && account.InitialAdmissionPlan.Enabled)
+	if hasEnabledPlan {
+		if err := lockMonitoringCoveragePlanWrite(ctx, client); err != nil {
+			return err
+		}
+	}
 	if err := service.ValidateGatewayAccountIdentity(account.Platform, account.Type, account.Credentials); err != nil {
 		return err
 	}
@@ -280,6 +288,9 @@ func createAccountRecord(ctx context.Context, client *dbent.Client, account *ser
 		if err != nil {
 			return err
 		}
+	}
+	if err := validateMonitoringCoveragePlanWrite(ctx, client, hasEnabledPlan); err != nil {
+		return err
 	}
 	if account.InitialAdmissionPlan != nil {
 		rows, err := client.QueryContext(ctx, `SELECT id FROM scheduled_test_plans WHERE account_id=$1 AND pelican_config->'quality'->>'action'=$2`, created.ID, service.QualityActionOpenAITwoFAAdmission)
@@ -1003,6 +1014,7 @@ func lockAndMergeAccountProbeExtra(
 		service.UpstreamBillingRateSyncEnabledExtraKey,
 		service.UpstreamBillingGroupSyncEnabledExtraKey,
 		service.UpstreamBillingProbeExtraKey,
+		service.UpstreamBillingProbeDeferralExtraKey,
 		service.OllamaCloudUsageSessionExtraKey,
 		service.OllamaCloudUsageAutoRefreshExtraKey,
 		service.OllamaCloudUsageSnapshotExtraKey,
@@ -1057,6 +1069,9 @@ func lockAndMergeAccountProbeExtra(
 	}
 	probeExplicitlyDisabled := probeEnabledPresent && !probeEnabled
 	if identityUnchanged && !probeExplicitlyDisabled {
+		if deferred, exists := currentExtra[service.UpstreamBillingProbeDeferralExtraKey]; exists {
+			extra[service.UpstreamBillingProbeDeferralExtraKey] = deferred
+		}
 		if snapshot, ok, err := decodeAccountExtraJSON(currentSnapshot); err != nil {
 			return nil, err
 		} else if ok {
@@ -1149,7 +1164,24 @@ func lockAndMergeAccountProbeExtra(
 			}
 		}
 	}
-	return extra, nil
+	mergedManual, err := service.MergeUpstreamBillingManualApplicability(ctx, currentExtra, extra)
+	if err != nil {
+		return nil, err
+	}
+	if !service.HasUpstreamBillingManualApplicabilityUpdate(ctx) {
+		candidate := *account
+		candidate.Extra = mergedManual
+		view := service.UpstreamBillingManualApplicabilityView(&candidate, time.Now())
+		if !identityUnchanged || view != nil && view["status"] == "binding_changed" {
+			service.InvalidateUpstreamBillingManualApplicability(mergedManual)
+		}
+	}
+	return mergedManual, nil
+}
+
+// Input predicates are repository-owned SQL; all data remains parameterized.
+func manualApplicabilityInvalidationPatchSQL(changed string) string {
+	return "CASE WHEN (" + changed + ") AND jsonb_typeof(extra->'upstream_billing_manual_applicability')='object' THEN jsonb_build_object('upstream_billing_manual_applicability',(extra->'upstream_billing_manual_applicability') || '{\"invalidated\":true}'::jsonb) ELSE '{}'::jsonb END"
 }
 
 func decodeAccountExtraJSON(raw []byte) (any, bool, error) {
@@ -1223,7 +1255,7 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 							AND (`+opencodeGoBaseURLMatchSQLPrefix+`$1::jsonb ->> 'base_url'`+opencodeGoBaseURLMatchSQLSuffix+`) IS NOT TRUE)
 					)
 				THEN COALESCE(extra, '{}'::jsonb)
-					- 'upstream_billing_probe'
+					- 'upstream_billing_probe' - 'upstream_billing_probe_deferral'
 					- 'opencode_go_usage_auto_refresh'
 					- 'opencode_go_usage_snapshot'
 					- 'ollama_cloud_usage_session'
@@ -1242,7 +1274,7 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 						)
 					)
 				THEN COALESCE(extra, '{}'::jsonb)
-					- 'upstream_billing_probe'
+					- 'upstream_billing_probe' - 'upstream_billing_probe_deferral'
 					- 'ollama_cloud_usage_session'
 					- 'ollama_cloud_usage_auto_refresh'
 					- 'ollama_cloud_usage_snapshot'
@@ -1250,9 +1282,9 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 				-- 身份变化，丢弃 stale 快照。
 				WHEN type = 'apikey'
 					AND credentials IS DISTINCT FROM $1::jsonb
-				THEN COALESCE(extra, '{}'::jsonb) - 'upstream_billing_probe'
+				THEN COALESCE(extra, '{}'::jsonb) - 'upstream_billing_probe' - 'upstream_billing_probe_deferral'
 				ELSE extra
-			END,
+			END || `+manualApplicabilityInvalidationPatchSQL("type = 'apikey' AND credentials IS DISTINCT FROM $1::jsonb")+`,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 	`, string(payload), id)
@@ -2370,63 +2402,6 @@ func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (r *accountRepository) AddToGroup(ctx context.Context, accountID, groupID int64, priority int) error {
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return err
-	}
-	client := r.client
-	if tx != nil {
-		defer func() { _ = tx.Rollback() }()
-		client = tx.Client()
-	}
-	if err := lockLiveGroups(ctx, client, []int64{groupID}); err != nil {
-		return err
-	}
-	allowed, err := lockOAuthDegradationGroupBindings(ctx, client, accountID, []int64{groupID})
-	if err != nil {
-		return err
-	}
-	if len(allowed) == 0 {
-		return nil
-	}
-	_, err = client.AccountGroup.Create().
-		SetAccountID(accountID).
-		SetGroupID(groupID).
-		SetPriority(priority).
-		Save(ctx)
-	if err != nil {
-		return err
-	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-	}
-	payload := buildSchedulerGroupPayload([]int64{groupID})
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountGroupsChanged, &accountID, nil, payload); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue add to group failed: account=%d group=%d err=%v", accountID, groupID, err)
-	}
-	return nil
-}
-
-func (r *accountRepository) RemoveFromGroup(ctx context.Context, accountID, groupID int64) error {
-	_, err := r.client.AccountGroup.Delete().
-		Where(
-			dbaccountgroup.AccountIDEQ(accountID),
-			dbaccountgroup.GroupIDEQ(groupID),
-		).
-		Exec(ctx)
-	if err != nil {
-		return err
-	}
-	payload := buildSchedulerGroupPayload([]int64{groupID})
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountGroupsChanged, &accountID, nil, payload); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue remove from group failed: account=%d group=%d err=%v", accountID, groupID, err)
-	}
-	return nil
-}
-
 func (r *accountRepository) GetGroups(ctx context.Context, accountID int64) ([]service.Group, error) {
 	groups, err := r.client.Group.Query().
 		Where(
@@ -2442,182 +2417,6 @@ func (r *accountRepository) GetGroups(ctx context.Context, accountID int64) ([]s
 		outGroups = append(outGroups, *groupEntityToService(groups[i]))
 	}
 	return outGroups, nil
-}
-
-func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, groupIDs []int64) error {
-	if err := service.ValidateObserverGroupBindings(ctx, groupIDs); err != nil {
-		return err
-	}
-	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.BindGroups(ctx, accountID, groupIDs)
-	}
-	if adminaccess.RestrictedFromContext(ctx) != nil {
-		return r.scopedAdminBindGroups(ctx, accountID, groupIDs)
-	}
-	// 使用事务保证删除旧绑定与创建新绑定的原子性
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return err
-	}
-
-	var txClient *dbent.Client
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
-	} else {
-		// 已处于外部事务中（ErrTxStarted），复用当前 client
-		txClient = r.client
-	}
-	if err := lockLiveGroups(ctx, txClient, groupIDs); err != nil {
-		return err
-	}
-
-	groupIDs, err = lockOAuthDegradationGroupBindings(ctx, txClient, accountID, groupIDs)
-	if err != nil {
-		return err
-	}
-	existingGroupIDs, err := loadAccountGroupIDsWithClient(ctx, txClient, accountID)
-	if err != nil {
-		return err
-	}
-
-	// 绑定关系是整体删除重建的；仍保留的分组要沿用原有的模型限制，否则每次改分组都会把它清掉。
-	existingAllowedModels, err := loadAccountGroupAllowedModels(ctx, txClient, accountID)
-	if err != nil {
-		return err
-	}
-
-	deleteGroups := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(accountID))
-	if allowed, scoped := service.ObserverGroupIDs(ctx); scoped {
-		deleteGroups.Where(dbaccountgroup.GroupIDIn(allowed...))
-	}
-	if _, err := deleteGroups.Exec(ctx); err != nil {
-		return err
-	}
-
-	builders := make([]*dbent.AccountGroupCreate, 0, len(groupIDs))
-	for i, groupID := range groupIDs {
-		builder := txClient.AccountGroup.Create().
-			SetAccountID(accountID).
-			SetGroupID(groupID).
-			SetPriority(i + 1)
-		if models := existingAllowedModels[groupID]; len(models) > 0 {
-			builder.SetAllowedModels(models)
-		}
-		builders = append(builders, builder)
-	}
-
-	if len(builders) > 0 {
-		if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
-			return err
-		}
-	}
-
-	payload := buildSchedulerGroupPayload(mergeGroupIDs(existingGroupIDs, groupIDs))
-	if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventAccountGroupsChanged, &accountID, nil, payload); err != nil {
-		return err
-	}
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		r.syncSchedulerAccountSnapshotDetached(ctx, accountID)
-	}
-	return nil
-}
-
-// SetGroupAllowedModels 覆盖账号在各个已绑定分组内的模型限制：allowed 里没有的分组恢复为不限制，
-// 账号未绑定的分组被忽略。有变化时通知调度器刷新该账号的缓存。
-func (r *accountRepository) SetGroupAllowedModels(ctx context.Context, accountID int64, allowed map[int64][]string) error {
-	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.SetGroupAllowedModels(ctx, accountID, allowed)
-	}
-	tx, err := r.client.Tx(ctx)
-	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
-		return err
-	}
-
-	var txClient *dbent.Client
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		txClient = tx.Client()
-	} else {
-		// 已处于外部事务中（ErrTxStarted），复用当前 client
-		txClient = r.client
-	}
-
-	entries, err := txClient.AccountGroup.Query().
-		Where(dbaccountgroup.AccountIDEQ(accountID)).
-		All(ctx)
-	if err != nil {
-		return err
-	}
-
-	changedGroupIDs := make([]int64, 0, len(entries))
-	for _, entry := range entries {
-		groupID := entry.GroupID
-		if !service.ObserverCanManageGroup(ctx, groupID) {
-			continue
-		}
-		next := service.NormalizeGroupAllowedModels(allowed[groupID])
-		if slices.Equal(next, service.NormalizeGroupAllowedModels(entry.AllowedModels)) {
-			continue
-		}
-		update := txClient.AccountGroup.Update().
-			Where(dbaccountgroup.AccountIDEQ(accountID), dbaccountgroup.GroupIDEQ(groupID))
-		if len(next) == 0 {
-			update.ClearAllowedModels()
-		} else {
-			update.SetAllowedModels(next)
-		}
-		if _, err := update.Save(ctx); err != nil {
-			return err
-		}
-		changedGroupIDs = append(changedGroupIDs, groupID)
-	}
-
-	if tx != nil {
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-	}
-	if len(changedGroupIDs) == 0 {
-		return nil
-	}
-	payload := buildSchedulerGroupPayload(changedGroupIDs)
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountGroupsChanged, &accountID, nil, payload); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue group allowed models failed: account=%d err=%v", accountID, err)
-	}
-	return nil
-}
-
-// loadAccountGroupAllowedModels 读取账号各分组绑定上已设置的模型限制，只返回有限制的分组。
-func loadAccountGroupIDsWithClient(ctx context.Context, client *dbent.Client, accountID int64) ([]int64, error) {
-	entries, err := client.AccountGroup.Query().Where(dbaccountgroup.AccountIDEQ(accountID)).All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]int64, 0, len(entries))
-	for _, entry := range entries {
-		ids = append(ids, entry.GroupID)
-	}
-	return ids, nil
-}
-
-func loadAccountGroupAllowedModels(ctx context.Context, client *dbent.Client, accountID int64) (map[int64][]string, error) {
-	entries, err := client.AccountGroup.Query().
-		Where(dbaccountgroup.AccountIDEQ(accountID)).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[int64][]string, len(entries))
-	for _, entry := range entries {
-		if models := service.NormalizeGroupAllowedModels(entry.AllowedModels); len(models) > 0 {
-			out[entry.GroupID] = models
-		}
-	}
-	return out, nil
 }
 
 func (r *accountRepository) ListSchedulable(ctx context.Context) ([]service.Account, error) {
@@ -3474,7 +3273,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	}
 	extraExpression := "COALESCE(extra, '{}'::jsonb) || $1::jsonb"
 	if clearProbeSnapshot {
-		extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe'"
+		extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_billing_probe_deferral'"
 	}
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
@@ -3566,7 +3365,7 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	rateMultiplier *float64,
 	group service.BillingGroupInfo,
 ) error {
-	updates := map[string]any{service.UpstreamBillingProbeExtraKey: snapshot}
+	updates := map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingProbeDeferralExtraKey: nil}
 	if service.IsUpstreamBillingProbeIdentity(account.Platform, account.Type) {
 		if cost, ok := snapshot.CostMultiplierToSync(); ok {
 			updates[service.AccountCostMultiplierExtraKey] = cost
@@ -3623,7 +3422,7 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 				WHEN extra @> '{"cost_multiplier_auto_sync": false}'::jsonb
 				THEN $1::jsonb - 'cost_multiplier'
 				ELSE $1::jsonb
-			END,
+			END || `+manualApplicabilityInvalidationPatchSQL("$10::numeric IS NOT NULL AND rate_multiplier IS DISTINCT FROM $10::numeric")+`,
 			rate_multiplier = CASE
 				WHEN $10::numeric IS NOT NULL
 					AND extra @> '{"upstream_billing_probe_enabled": true}'::jsonb
@@ -3742,11 +3541,13 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	// Only ordinary bulk saves reject this input; runtime UpdateExtra remains
 	// available to the dedicated isolation owner.
 	delete(updates.Extra, service.QualityModelIsolationKey)
+	delete(updates.Extra, service.UpstreamBillingManualApplicabilityExtraKey)
 
 	setClauses := make([]string, 0, 8)
 	args := make([]any, 0, 8)
 
 	idx := 1
+	manualChanges := make([]string, 0, 4)
 	ollamaProxyIdentityChanged := ""
 	if updates.Name != nil {
 		setClauses = append(setClauses, "name = $"+itoa(idx))
@@ -3777,11 +3578,13 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		idx++
 	}
 	if updates.RateMultiplier != nil {
+		manualChanges = append(manualChanges, "rate_multiplier IS DISTINCT FROM $"+itoa(idx)+"::numeric")
 		setClauses = append(setClauses, "rate_multiplier = $"+itoa(idx))
 		args = append(args, *updates.RateMultiplier)
 		idx++
 	}
 	if updates.GroupRateMultiplier != nil {
+		manualChanges = append(manualChanges, "group_rate_multiplier IS DISTINCT FROM $"+itoa(idx)+"::numeric")
 		setClauses = append(setClauses, "group_rate_multiplier = $"+itoa(idx))
 		args = append(args, *updates.GroupRateMultiplier)
 		idx++
@@ -3819,6 +3622,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			return 0, err
 		}
 		credentialPlaceholder = "$" + itoa(idx)
+		manualChanges = append(manualChanges, "credentials IS DISTINCT FROM (COALESCE(credentials, '{}'::jsonb) || "+credentialPlaceholder+"::jsonb)")
 		setClauses = append(setClauses, "credentials = COALESCE(credentials, '{}'::jsonb) || "+credentialPlaceholder+"::jsonb")
 		args = append(args, payload)
 		idx++
@@ -3866,7 +3670,10 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				" AND COALESCE(btrim("+credentialPlaceholder+"::jsonb ->> 'account_mode') <> 'zen', true) IS NOT TRUE")
 	}
 
-	if updates.Concurrency != nil || len(updates.Extra) > 0 || len(updates.ExcelBPSAuthorizationPending) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
+	if ollamaProxyIdentityChanged != "" {
+		manualChanges = append(manualChanges, ollamaProxyIdentityChanged)
+	}
+	if updates.Concurrency != nil || len(updates.Extra) > 0 || len(updates.ExcelBPSAuthorizationPending) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed || len(manualChanges) > 0 {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
 		if len(updates.Extra) > 0 {
 			payload, err := json.Marshal(updates.Extra)
@@ -3905,7 +3712,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				}
 			}
 			if upstreamBillingProbeExplicitlyDisabled(updates.Extra) || upstreamBillingProbeSnapshotClearRequested(updates.Extra) {
-				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe'"
+				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_billing_probe_deferral'"
 			}
 			if ollamaCloudUsageSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'ollama_cloud_usage_snapshot'"
@@ -3992,6 +3799,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			// An explicit native concurrency save releases only this upgrade
 			// hold. The degradation history remains immutable audit data.
 			extraExpression = "(" + extraExpression + ") - 'auto_config_concurrency'"
+		}
+		if len(manualChanges) > 0 {
+			extraExpression = "(" + extraExpression + ") || " + manualApplicabilityInvalidationPatchSQL("("+strings.Join(manualChanges, " OR ")+")")
 		}
 		setClauses = append(setClauses, "extra = "+extraExpression)
 	}
@@ -4571,12 +4381,27 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 		return nil, errors.New("account repository SQL executor not configured")
 	}
 
+	// All four persisted clocks use the same defensive parser. A malformed
+	// evidence window must not discard a valid next attempt or budget deferral.
+	parseTimestamp := func(field string) string {
+		return `CASE WHEN ` + field + ` ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+		 AND ` + field + ` NOT LIKE '0000-%' THEN
+		 (jsonb_path_query_first_tz(jsonb_build_object('value',
+		 replace(regexp_replace(regexp_replace(` + field + `,
+		 '(\.[0-9]{6})[0-9]+(Z|[+-][0-9]{2}:[0-9]{2})$', '\1\2'), 'Z$', '+00:00'), 'T', ' ')),
+		 '$.value.datetime()', '{}'::jsonb, true) #>> '{}')::timestamptz END`
+	}
+
 	rows, err := r.sql.QueryContext(ctx, `
 		WITH candidates AS (
 			SELECT
 				id,
+				created_at,
 				extra #>> '{upstream_billing_probe,status}' AS probe_status,
-				extra #>> '{upstream_billing_probe,next_probe_at}' AS next_probe_at
+				extra #>> '{upstream_billing_probe,next_probe_at}' AS next_probe_at,
+				extra #>> '{upstream_billing_probe,received_at}' AS received_at,
+				extra #>> '{upstream_billing_probe,fresh_until}' AS fresh_until,
+				extra #>> '{upstream_billing_probe_deferral,retry_at}' AS deferred_until
 			FROM accounts
 			WHERE deleted_at IS NULL
 				AND status = 'active'
@@ -4585,52 +4410,38 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 		), parsed AS MATERIALIZED (
 			SELECT
 				id,
+				created_at,
 				probe_status,
-				next_probe_at,
-				next_probe_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' AS rfc3339_shape,
-				jsonb_path_query_first_tz(
-					jsonb_build_object(
-						'value',
-						replace(regexp_replace(regexp_replace(
-							next_probe_at,
-							'(\.[0-9]{6})[0-9]+(Z|[+-][0-9]{2}:[0-9]{2})$',
-							'\1\2'
-						), 'Z$', '+00:00'), 'T', ' ')
-					),
-					'$.value.datetime()',
-					'{}'::jsonb,
-					true
-				) #>> '{}' AS parsed_next_probe_at
+				`+parseTimestamp("next_probe_at")+` AS parsed_next_probe_at,
+				`+parseTimestamp("received_at")+` AS parsed_received_at,
+				`+parseTimestamp("fresh_until")+` AS parsed_fresh_until,
+				`+parseTimestamp("deferred_until")+` AS parsed_deferred_until
 			FROM candidates
 		), normalized AS (
-			SELECT
-				id,
-				probe_status,
-				next_probe_at,
-				parsed_next_probe_at,
-				rfc3339_shape AND parsed_next_probe_at IS NOT NULL AS valid_next_probe_at
+			SELECT *,
+				COALESCE(probe_status IN ('ok', 'failed') AND parsed_next_probe_at IS NOT NULL
+				 AND parsed_next_probe_at <> TIMESTAMPTZ '0001-01-01 00:00:00+00', FALSE) AS recheck,
+				COALESCE(NULLIF(GREATEST(
+				 CASE WHEN probe_status IN ('ok', 'unsupported', 'failed') THEN parsed_next_probe_at END,
+				 parsed_deferred_until), TIMESTAMPTZ '0001-01-01 00:00:00+00'), created_at) AS due_at
 			FROM parsed
 		)
 		SELECT id
 		FROM normalized
-		WHERE probe_status NOT IN ('ok', 'unsupported', 'failed')
+		WHERE (parsed_deferred_until IS NULL OR parsed_deferred_until::timestamptz <= $1)
+		AND (probe_status NOT IN ('ok', 'unsupported', 'failed')
 			OR probe_status IS NULL
-			OR next_probe_at IS NULL
-			OR NOT valid_next_probe_at
-			OR CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz <= $1 ELSE FALSE END
+			OR parsed_next_probe_at IS NULL
+			OR parsed_next_probe_at::timestamptz <= $1)
 		ORDER BY
-			CASE
-				WHEN probe_status NOT IN ('ok', 'unsupported', 'failed')
-					OR probe_status IS NULL
-					OR next_probe_at IS NULL
-					OR NOT valid_next_probe_at
-				THEN 0
-				ELSE 1
-			END ASC,
-			CASE WHEN valid_next_probe_at THEN parsed_next_probe_at::timestamptz END ASC NULLS FIRST,
+			recheck DESC,
+			CASE WHEN recheck AND parsed_received_at <> TIMESTAMPTZ '0001-01-01 00:00:00+00'
+			 AND parsed_received_at <= $1 AND parsed_fresh_until > parsed_received_at
+			 THEN parsed_fresh_until ELSE due_at END ASC,
+			due_at ASC,
 			id ASC
 		LIMIT $2
-	`, now.UTC(), limit)
+	`, now.UTC().Truncate(time.Microsecond), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -4864,7 +4675,7 @@ func (r *accountRepository) RevertProxyFallback(ctx context.Context, accountID i
 	res, err := r.sql.ExecContext(ctx, `
 		UPDATE accounts SET
 			extra=CASE WHEN type='apikey' AND proxy_id IS DISTINCT FROM proxy_fallback_origin_id
-				THEN extra - 'upstream_billing_probe' ELSE extra END,
+				THEN extra - 'upstream_billing_probe' - 'upstream_billing_probe_deferral' ELSE extra END,
 			proxy_id=proxy_fallback_origin_id, proxy_fallback_origin_id=NULL, updated_at=NOW()
 		WHERE id=$1 AND proxy_fallback_origin_id IS NOT NULL AND deleted_at IS NULL`, accountID)
 	if err != nil {

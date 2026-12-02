@@ -19,7 +19,9 @@ import {
   setPlatformCatalog
 } from '@/constants/platformCatalog'
 
-const { updateAccountMock, syncUpstreamModelsMock, previewUpstreamGroup, checkMixedChannelRiskMock, authIsSimpleMode, showErrorMock, showWarningMock } = vi.hoisted(() => ({
+const { updateAccountMock, syncUpstreamModelsMock, previewUpstreamGroup, checkMixedChannelRiskMock, authIsSimpleMode, showErrorMock, showWarningMock, showSuccessMock, refreshOpenCodeGoUsageMock } = vi.hoisted(() => ({
+  showSuccessMock: vi.fn(),
+  refreshOpenCodeGoUsageMock: vi.fn(),
   showErrorMock: vi.fn(),
   showWarningMock: vi.fn(),
   updateAccountMock: vi.fn(),
@@ -33,7 +35,7 @@ vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError: showErrorMock,
     showWarning: showWarningMock,
-    showSuccess: vi.fn(),
+    showSuccess: showSuccessMock,
     showInfo: vi.fn()
   })
 }))
@@ -58,7 +60,8 @@ vi.mock('@/api/admin', () => ({
       update: updateAccountMock,
       syncUpstreamModels: syncUpstreamModelsMock,
       previewUpstreamGroup,
-      checkMixedChannelRisk: checkMixedChannelRiskMock
+      checkMixedChannelRisk: checkMixedChannelRiskMock,
+      refreshOpenCodeGoUsage: refreshOpenCodeGoUsageMock
     },
     settings: {
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
@@ -359,6 +362,22 @@ function mountModal(account = buildAccount(), renderGroupSelector = false) {
 }
 
 describe('EditAccountModal', () => {
+  it('sends explicit manual applicability through the existing save only after confirmation', async () => {
+    const account = buildAccount()
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('[data-testid="manual-edit"]').setValue(true)
+    await wrapper.get('[data-testid="manual-version"]').setValue('contract-1')
+    await wrapper.get('[data-testid="manual-reason"]').setValue('reviewed supplier terms')
+    await wrapper.get('[data-testid="manual-model"]').setValue('wire-fixture')
+    await wrapper.get('[data-testid="manual-confirm"]').setValue(true)
+    await wrapper.get('#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledWith(account.id, expect.objectContaining({ upstream_billing_manual_applicability: expect.objectContaining({ expected_revision: '', source_version: 'contract-1', confirm_current_binding: true }) }))
+  })
+
   it('announces gateway model settings independently and shares persistent dismissal', async () => {
     localStorage.removeItem('sub2api:new-feature-notices:v1:41')
     const pinia = createPinia()
@@ -1717,6 +1736,28 @@ describe('EditAccountModal', () => {
     expect(credentials.api_base_urls).toEqual({ chat_completions: 'https://relay.example.com/v1' })
     if (rotate) expect(credentials.api_key).toBe('fixture-rotated-mistral-key')
     else expect(credentials).not.toHaveProperty('api_key')
+  })
+
+  it('shows a neutral OpenCode budget deferral without a refresh-success toast, then recovers', async () => {
+    const account = buildAccount() as ReturnType<typeof buildAccount> & { opencode_go_usage?: import('@/types').OpenCodeGoUsageState }
+    account.credentials.base_url = 'https://opencode.ai/zen/go/v1'
+    const snapshot = { status: 'ok' as const, last_attempt_at: '2026-11-24T10:00:00Z', next_refresh_at: '2026-11-24T11:00:00Z' }
+    const state = { account_id: account.id, eligible: true, auto_refresh_enabled: true, snapshot }
+    account.opencode_go_usage = state
+    refreshOpenCodeGoUsageMock.mockReset().mockResolvedValueOnce({ ...state,
+      budget_deferral: { reason: 'request_limit', scope: 'key_minute', retry_at: '2026-11-24T15:00:00Z' }
+    }).mockResolvedValueOnce(state)
+    showSuccessMock.mockClear()
+    const wrapper = mountModal(account)
+    await wrapper.get('[data-testid="opencode-go-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="opencode-go-budget-deferral"]').text()).toContain('modelTrace.budgetPaused')
+    expect(wrapper.find('[data-testid="opencode-go-usage-details"]').exists()).toBe(true)
+    expect(showSuccessMock).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="opencode-go-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="opencode-go-budget-deferral"]').exists()).toBe(false)
+    expect(showSuccessMock).toHaveBeenCalledWith('admin.accounts.opencodeGo.refreshSuccess')
   })
 
   it('preserves OpenCode Zen account type and endpoints on submit', async () => {

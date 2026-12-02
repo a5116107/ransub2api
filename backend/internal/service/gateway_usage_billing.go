@@ -15,12 +15,12 @@ import (
 
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
 	if s == nil {
-		return groupDefaultMultiplier
+		return (*userGroupRateResolver)(nil).Resolve(ctx, userID, groupID, groupDefaultMultiplier)
 	}
 	resolver := s.userGroupRateResolver
 	if resolver == nil {
 		if s.userGroupRateRepo == nil && s.userGroupRateCache == nil {
-			return groupDefaultMultiplier
+			return resolver.Resolve(ctx, userID, groupID, groupDefaultMultiplier)
 		}
 		resolver = newUserGroupRateResolver(
 			s.userGroupRateRepo,
@@ -129,6 +129,17 @@ func QuotaPlatform(ctx context.Context, apiKey *APIKey) string {
 		return ""
 	}
 	return platform
+}
+
+// Delayed billing may have no request routing context. Composite prices still
+// belong to the concrete route, never the first provider with the same model
+// name. Preserve captured/forced routing; quotas have their own input field.
+func withUsagePricingPlatform(ctx context.Context, apiKey *APIKey, account *Account) context.Context {
+	if apiKey == nil || apiKey.Group == nil || apiKey.Group.Platform != PlatformComposite || account == nil ||
+		isConcreteRequestPlatform(channelLookupPlatform(ctx, PlatformComposite)) || !isConcreteRequestPlatform(account.Platform) {
+		return ctx
+	}
+	return WithResolvedTargetPlatform(ctx, account.Platform)
 }
 
 func (p *postUsageBillingParams) shouldDeductAPIKeyQuota() bool {
@@ -663,6 +674,13 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 	}
 	usageCtx, cancel := detachedBillingContext(ctx)
 	defer cancel()
+	defer func() {
+		if recorder, ok := repo.(interface {
+			RecordRequestTiming(context.Context, string, int64)
+		}); ok {
+			recorder.RecordRequestTiming(ctx, usageLog.RequestID, usageLog.APIKeyID)
+		}
+	}()
 
 	if writer, ok := repo.(usageLogBestEffortWriter); ok {
 		if err := writer.CreateBestEffort(usageCtx, usageLog); err != nil {
@@ -686,6 +704,14 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 
 	if _, err := repo.Create(usageCtx, usageLog); err != nil {
 		logger.LegacyPrintf(logKey, "Create usage log failed: %v", err)
+	}
+}
+
+func recordDurableUsageTiming(ctx context.Context, repo UsageLogRepository, usage *UsageLog) {
+	if recorder, ok := repo.(interface {
+		RecordRequestTiming(context.Context, string, int64)
+	}); ok && usage != nil {
+		recorder.RecordRequestTiming(ctx, usage.RequestID, usage.APIKeyID)
 	}
 }
 
@@ -813,6 +839,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	user := input.User
 	account := input.Account
 	subscription := input.Subscription
+	ctx = withUsagePricingPlatform(ctx, apiKey, account)
 	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
@@ -1018,6 +1045,8 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 	if !s.DurableUsageBillingEnabled() {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+	} else {
+		recordDurableUsageTiming(ctx, s.usageLogRepo, usageLog)
 	}
 
 	return nil

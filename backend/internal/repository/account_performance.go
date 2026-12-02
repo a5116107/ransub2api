@@ -52,25 +52,44 @@ func (r *accountPerformanceRepository) Stop() {
 // Score billed text usage in the selected window. Quality rounds use their
 // own completion evidence; a latency sample does not establish stream success.
 const performanceMetricsSQL = `
-WITH usage AS (
- SELECT account_id,
-   AVG(output_tokens * 1000.0 / NULLIF(duration_ms, 0)) FILTER (WHERE output_tokens >= 2 AND duration_ms > 0) AS tps,
-   COUNT(*) FILTER (WHERE output_tokens >= 2 AND duration_ms > 0) AS tps_n,
-   AVG(first_token_ms) FILTER (WHERE stream AND output_tokens >= 2 AND first_token_ms BETWEEN 0 AND duration_ms) AS ttft,
-   COUNT(*) FILTER (WHERE stream AND output_tokens >= 2 AND first_token_ms BETWEEN 0 AND duration_ms) AS ttft_n,
-   AVG(100.0 * cache_read_tokens / NULLIF(input_tokens::numeric + cache_read_tokens + cache_creation_tokens, 0))
-     FILTER (WHERE input_tokens >= 0 AND cache_read_tokens >= 0 AND cache_creation_tokens >= 0) AS cache_percent,
-   COUNT(*) FILTER (WHERE input_tokens >= 0 AND cache_read_tokens >= 0 AND cache_creation_tokens >= 0
-     AND input_tokens::numeric + cache_read_tokens + cache_creation_tokens > 0) AS cache_n
+WITH source AS (
+ SELECT u.*, t.detail,
+  (jsonb_path_query_first_tz(jsonb_build_object('at',
+   regexp_replace(regexp_replace(t.detail->>'started_at','Z$','+00:00'),
+    '(\.[0-9]{6})[0-9]+([+-])','\1\2')),
+   '$.at.datetime()', '{}',true)#>>'{}')::timestamptz AS event_at
  FROM usage_logs u
- WHERE u.account_id = ANY($1) AND u.created_at >= $2 AND u.created_at <= $3
- /* scheduling_scope */
-   AND COALESCE(image_count, 0) = 0 AND COALESCE(image_output_tokens, 0) = 0
-   AND COALESCE(billing_mode, 'token') NOT IN ('image','video')
- GROUP BY account_id
+ JOIN LATERAL (
+  SELECT (array_agg(detail))[1] AS detail FROM (
+   SELECT detail FROM request_timing_details WHERE usage_log_id=u.id LIMIT 2
+  ) bounded_traces HAVING COUNT(*)=1
+ ) t ON true
+ -- Successful usage is timestamped at completion, never before trace start.
+ -- Reuses idx_usage_logs_account_created_at before joining timing evidence.
+ WHERE u.account_id=ANY($1) AND u.created_at >= $2
+), successful AS (
+ SELECT * FROM source
+ WHERE event_at >= $2 AND event_at <= $3
+ AND detail->>'version'='1' AND detail->>'outcome'='success'
+ AND detail->>'status'='200' AND detail->>'body_complete'='true'
+ AND detail->>'canceled'='false' AND detail->>'truncated'='false'
+ AND detail->>'client_disconnect'='false' AND detail->>'downstream_error'='false'
+ AND (NOT stream OR detail->>'terminal'='completed')
+ AND COALESCE(image_count,0)=0 AND COALESCE(image_output_tokens,0)=0 AND COALESCE(billing_mode,'token') NOT IN ('image','video')
+), usage AS (
+ SELECT account_id,
+ AVG(output_tokens*1000.0/NULLIF(duration_ms,0)) FILTER(WHERE output_tokens>=2 AND duration_ms>0) AS tps,
+ COUNT(*) FILTER(WHERE output_tokens>=2 AND duration_ms>0) AS tps_n,
+ AVG(first_token_ms) FILTER(WHERE stream AND first_token_ms>=0 AND first_token_ms<=duration_ms AND output_tokens>=2) AS ttft,
+ COUNT(*) FILTER(WHERE stream AND first_token_ms>=0 AND first_token_ms<=duration_ms AND output_tokens>=2) AS ttft_n,
+ AVG(100.0*cache_read_tokens/NULLIF(input_tokens::numeric+cache_read_tokens+cache_creation_tokens,0))
+  FILTER(WHERE input_tokens>=0 AND cache_read_tokens>=0 AND cache_creation_tokens>=0) AS cache_percent,
+ COUNT(*) FILTER(WHERE input_tokens>=0 AND cache_read_tokens>=0 AND cache_creation_tokens>=0
+  AND input_tokens::numeric+cache_read_tokens+cache_creation_tokens>0) AS cache_n
+ FROM successful GROUP BY account_id
 ), rounds AS (
  SELECT p.account_id,p.id,r.quality_round_id,
- bool_or(r.pelican_config @> '{"quality_429_streak":3,"quality_http_status":429}' OR r.quality_judgment->>'verdict'='incorrect' AND r.status='failed' AND r.error_message IN ('answer_mismatch','state_degraded')
+ bool_or(r.quality_judgment->>'verdict'='incorrect' AND r.status='failed' AND r.error_message IN ('answer_mismatch','state_degraded')
     AND (COALESCE(r.pelican_config->>'question_kind','')<>'random_reasoning'
       OR r.pelican_config->'quality_batch'->>'decision'='peer_passed')) AS failed,
  bool_and(COALESCE(r.quality_judgment->>'verdict'='correct' AND r.status='success'
@@ -143,17 +162,25 @@ func readAccountPerformanceWindow(ctx context.Context, db sqlExecutor, ids []int
 	statement := performanceMetricsSQL
 	args := []any{pq.Array(ids), since, now}
 	if scope != nil {
-		// Recorded usage has no immutable physical-route proof after diagnostic
-		// retirement. Never reinterpret account-wide history as a current route.
-		predicate := `AND ($4::text='' OR u.inbound_endpoint=$4)
- AND ($5::text IS NULL OR COALESCE(u.reasoning_effort,'')=$5)
- AND COALESCE(NULLIF(u.requested_model,''),u.model)=$6
- AND u.group_id IS NOT DISTINCT FROM $7::bigint`
-		if scope.AccountRouteFingerprints != nil {
-			predicate += "\n AND false"
+		routes, err := priorityRouteQueryValue(scope.AccountRouteFingerprints)
+		if err != nil {
+			return nil, err
 		}
-		statement = strings.Replace(statement, "/* scheduling_scope */", predicate, 1)
-		args = append(args, scope.InboundEndpoint, scope.ObservationEffort, scope.Model, scope.GroupID)
+		// Reuse the shared metrics/formula; never borrow a different physical route,
+		// endpoint or effort population for request-scoped scheduling evidence.
+		statement = strings.Replace(statement, "WHERE u.account_id=ANY($1) AND u.created_at >= $2", `WHERE u.account_id=ANY($1) AND u.created_at >= $2
+ AND ($4::text='' OR u.inbound_endpoint=$4)
+ AND ($5::text IS NULL OR COALESCE(u.reasoning_effort,'')=$5)
+ AND ($6::jsonb IS NULL OR (
+  t.detail->'attempts'->-1->>'kind' IN ('http','ws_turn')
+  AND t.detail->'attempts'->-1->>'account_id'=u.account_id::text
+  AND t.detail->'attempts'->-1->>'route_fingerprint' ~ '^[0-9a-f]{64}$'
+  AND t.detail->'attempts'->-1->>'route_fingerprint'<>repeat('0',64)
+  AND t.detail->'attempts'->-1->>'route_fingerprint'=($6::jsonb->>u.account_id::text)
+ ))
+ AND COALESCE(NULLIF(u.requested_model,''),u.model)=$7
+ AND u.group_id IS NOT DISTINCT FROM $8::bigint`, 1)
+		args = append(args, scope.InboundEndpoint, scope.ObservationEffort, routes, scope.Model, scope.GroupID)
 	}
 	rows, err := db.QueryContext(ctx, statement, args...)
 	if err != nil {
@@ -394,4 +421,15 @@ func (r *accountPerformanceRepository) Events(ctx context.Context, id int64) ([]
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func priorityRouteQueryValue(routes map[int64]string) (any, error) {
+	if routes == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(routes)
+	if err != nil {
+		return nil, err
+	}
+	return string(data), nil
 }

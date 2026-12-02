@@ -60,7 +60,7 @@ func (p *qqBotModelPrices) ModelPrice(ctx context.Context, model string, uid int
 		}
 		billingModel := model
 		note := ""
-		configured := matchGroupModelPricing(&g, model) != nil
+		configured := matchGroupModelPricing(ctx, &g, model) != nil
 		if lookup != nil {
 			mapping := resolveMapping(lookup, g.ID, model)
 			if mapping.BillingModelSource == BillingModelSourceChannelMapped && mapping.Mapped {

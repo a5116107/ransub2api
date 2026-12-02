@@ -8,11 +8,40 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProcurementPolicyAuthSnapshotRejectsIncompleteJSON(t *testing.T) {
+	svc := &APIKeyService{}
+	apiKey := profitAuthTestAPIKey()
+	max := "0.03"
+	apiKey.Group.ProcurementPolicy = &ProcurementPolicy{Version: 1, Revision: 2, MaxRate: &max}
+	raw, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: svc.snapshotFromAPIKey(t.Context(), apiKey)})
+	require.NoError(t, err)
+	policy, err := json.Marshal(apiKey.Group.ProcurementPolicy)
+	require.NoError(t, err)
+	for _, replacement := range []string{
+		`{"version":1,"revision":2,"min_rate":null}`,
+		`{"version":1,"revision":2,"min_rate":null,"max_rate":"0.03","max_rate":null}`,
+		`{"version":1,"revision":2,"min_rate":null,"max_rate":"0.03","sources":null}`,
+	} {
+		broken := strings.Replace(string(raw), string(policy), replacement, 1)
+		require.NotEqual(t, string(raw), broken)
+		var entry APIKeyAuthCacheEntry
+		require.Error(t, json.Unmarshal([]byte(broken), &entry), "corrupt L2 policy must be a decode miss, not unrestricted admission")
+	}
+	var entry APIKeyAuthCacheEntry
+	require.NoError(t, json.Unmarshal(raw, &entry))
+	loaded, used, err := svc.applyAuthCacheEntry(apiKey.Key, &entry)
+	require.NoError(t, err)
+	require.True(t, used)
+	require.Equal(t, "0.03", *loaded.Group.ProcurementPolicy.MaxRate)
+}
 
 func profitAuthTestAPIKey() *APIKey {
 	groupID := int64(50)
@@ -41,6 +70,25 @@ func profitAuthTestAPIKey() *APIKey {
 			ProfitMinMargin:      0.2,
 			ProfitSafetyBuffer:   0.05,
 		},
+	}
+}
+
+func TestProcurementPolicyAvailabilityAuthSnapshot(t *testing.T) {
+	svc := &APIKeyService{}
+	apiKey := profitAuthTestAPIKey()
+	apiKey.Group.ProcurementPolicy = &ProcurementPolicy{Version: 5, Revision: 2, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "not_required", Availability: "current_state"}
+	raw, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: svc.snapshotFromAPIKey(t.Context(), apiKey)})
+	require.NoError(t, err)
+	var entry APIKeyAuthCacheEntry
+	require.NoError(t, json.Unmarshal(raw, &entry))
+	loaded, used, err := svc.applyAuthCacheEntry(apiKey.Key, &entry)
+	require.NoError(t, err)
+	require.True(t, used)
+	require.Equal(t, apiKey.Group.ProcurementPolicy, loaded.Group.ProcurementPolicy)
+	for _, replacement := range []string{`"availability":null`, `"availability":"future"`, `"Availability":"current_state"`} {
+		broken := strings.Replace(string(raw), `"availability":"current_state"`, replacement, 1)
+		require.NotEqual(t, string(raw), broken)
+		require.Error(t, json.Unmarshal([]byte(broken), &entry), "malformed auth cache must not erase a strict requirement")
 	}
 }
 
@@ -90,4 +138,79 @@ func TestAPIKeyAuthSnapshotOldVersionEvicted(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, used, "版本不匹配的缓存条目必须淘汰并回源重建")
 	require.Nil(t, materialized)
+}
+
+func TestProcurementPolicyAuthSnapshotRoundtrip(t *testing.T) {
+	svc := &APIKeyService{}
+	apiKey := profitAuthTestAPIKey()
+	min, max := "0.02", "0.03"
+	apiKey.Group.ProcurementPolicy = &ProcurementPolicy{Version: 1, Revision: 2, MinRate: &min, MaxRate: &max}
+	snapshot := svc.snapshotFromAPIKey(t.Context(), apiKey)
+	payload, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: snapshot})
+	require.NoError(t, err)
+	var restored APIKeyAuthCacheEntry
+	require.NoError(t, json.Unmarshal(payload, &restored))
+	materialized, used, err := svc.applyAuthCacheEntry(apiKey.Key, &restored)
+	require.NoError(t, err)
+	require.True(t, used)
+	require.Equal(t, apiKey.Group.ProcurementPolicy, materialized.Group.ProcurementPolicy)
+	*apiKey.Group.ProcurementPolicy.MinRate = "0"
+	second := svc.snapshotToAPIKey(apiKey.Key, snapshot)
+	require.Equal(t, "0.02", *second.Group.ProcurementPolicy.MinRate, "auth snapshots own their policy values")
+	*second.Group.ProcurementPolicy.MinRate = "0.01"
+	require.Equal(t, "0.02", *svc.snapshotToAPIKey(apiKey.Key, snapshot).Group.ProcurementPolicy.MinRate)
+	snapshot.Version = 34
+	_, used, err = svc.applyAuthCacheEntry(apiKey.Key, &APIKeyAuthCacheEntry{Snapshot: snapshot})
+	require.NoError(t, err)
+	require.False(t, used, "pre-procurement cached projections must reload")
+}
+
+func TestProcurementPolicySourcesAuthSnapshotRoundtrip(t *testing.T) {
+	for _, ids := range []string{"null", "[]", "[901,902]"} {
+		t.Run(ids, func(t *testing.T) {
+			svc := &APIKeyService{}
+			apiKey := profitAuthTestAPIKey()
+			require.NoError(t, json.Unmarshal([]byte(`{"procurement_policy":{"version":2,"revision":2,"min_rate":null,"max_rate":null,"sources":{"account_ids":`+ids+`}}}`), apiKey.Group))
+			snapshot := svc.snapshotFromAPIKey(t.Context(), apiKey)
+			payload, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: snapshot})
+			require.NoError(t, err)
+			var restored APIKeyAuthCacheEntry
+			require.NoError(t, json.Unmarshal(payload, &restored))
+			materialized, used, err := svc.applyAuthCacheEntry(apiKey.Key, &restored)
+			require.NoError(t, err)
+			require.True(t, used)
+			require.Equal(t, apiKey.Group.ProcurementPolicy, materialized.Group.ProcurementPolicy)
+			if ids == "[901,902]" {
+				materialized.Group.ProcurementPolicy.Sources.AccountIDs[0] = 1
+				require.EqualValues(t, 901, apiKey.Group.ProcurementPolicy.Sources.AccountIDs[0])
+				require.EqualValues(t, 901, svc.snapshotToAPIKey(apiKey.Key, snapshot).Group.ProcurementPolicy.Sources.AccountIDs[0])
+			}
+		})
+	}
+}
+
+func TestProcurementPolicyBucketsAuthSnapshotRoundtrip(t *testing.T) {
+	for _, codes := range []string{"null", "[]", `["low"]`} {
+		t.Run(codes, func(t *testing.T) {
+			svc := &APIKeyService{}
+			key := profitAuthTestAPIKey()
+			require.NoError(t, json.Unmarshal([]byte(`{"procurement_policy":{"version":3,"revision":2,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":`+codes+`}}}`), key.Group))
+			key.Group.ProcurementCatalog = procurementBucketTestCatalog()
+			snapshot := svc.snapshotFromAPIKey(t.Context(), key)
+			raw, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: snapshot})
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "procurement_catalog", "auth is not a catalog authority")
+			var restored APIKeyAuthCacheEntry
+			require.NoError(t, json.Unmarshal(raw, &restored))
+			materialized, used, err := svc.applyAuthCacheEntry(key.Key, &restored)
+			require.NoError(t, err)
+			require.True(t, used)
+			require.Equal(t, key.Group.ProcurementPolicy, materialized.Group.ProcurementPolicy)
+			if len(materialized.Group.ProcurementPolicy.Buckets.Codes) > 0 {
+				materialized.Group.ProcurementPolicy.Buckets.Codes[0] = "other"
+				require.Equal(t, "low", key.Group.ProcurementPolicy.Buckets.Codes[0])
+				require.Equal(t, "low", svc.snapshotToAPIKey(key.Key, snapshot).Group.ProcurementPolicy.Buckets.Codes[0])
+			}
+		})
+	}
 }

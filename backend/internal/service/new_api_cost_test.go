@@ -34,6 +34,7 @@ func TestNewAPICostConversionIsExplicitAndPreservesRawRatio(t *testing.T) {
 func TestNewAPIConfigUsesPlatformCostsAndOptionalUSDConversion(t *testing.T) {
 	s, _, h, accounts := newAPIConfigFixture()
 	accounts.accounts[2].Platform = PlatformKimi
+	h.bodies["GET /api/user/self/groups"] = `{"success":true,"data":{"foreign":{"ratio":0.1},"domestic":{"ratio":0.7}}}`
 	h.bodies["GET /api/pricing"] = `{"success":true,"group_ratio":{"foreign":0.1,"domestic":0.7}}`
 	h.bodies["GET /api/token/?p=0&page_size=100"] = `{"success":true,"data":{"items":[{"id":3,"key":"abcd**********wxyz","group":"foreign"},{"id":4,"key":"nope**********xxxx","group":"domestic"}],"total":2,"page":1,"page_size":100}}`
 	req := NewAPIConfigRequest{UserID: 7, AccessToken: "fixture-secret", AccountIDs: []int64{1, 2}, ApplyUSDRate: map[string]bool{"1": true, "2": true}}

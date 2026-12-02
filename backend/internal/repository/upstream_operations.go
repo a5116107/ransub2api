@@ -164,10 +164,16 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 		return nil, fmt.Errorf("read upstream usage: %w", err)
 	}
 	out.Errors = readUpstreamSection(ctx, tx, upstreamOperationsErrors, args[:8]...)
+	out.RawCache = readUpstreamSection(ctx, tx, upstreamOperationsRawCache, args...)
 	if f.Model != "" && f.ModelScope != "public" {
 		out.ModelTests = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Tests record their requested model; mapped or billed aliases cannot be inferred", QueriedAt: out.QueriedAt}
 	} else {
 		out.ModelTests = readUpstreamSection(ctx, tx, upstreamOperationsModelTests, args...)
+	}
+	if f.Model != "" && f.ModelScope == "recorded" {
+		out.Attempts = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Per-attempt billing model is not observed; final usage aliases cannot be borrowed", QueriedAt: out.QueriedAt}
+	} else {
+		out.Attempts = readUpstreamSection(ctx, tx, upstreamOperationsAttempts, args...)
 	}
 	if f.Model != "" && f.ModelScope != "upstream" {
 		out.Quality = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Quality uses probe model identity; public/recorded aliases cannot be inferred", QueriedAt: out.QueriedAt}

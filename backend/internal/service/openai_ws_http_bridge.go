@@ -742,6 +742,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			return nil, admissionErr
 		}
+		// Freeze the first-send boundary. Rejected-field network attempts remain
+		// in forwarding and in the compatible helper-entry legacy timer.
+		if forwardStart.IsZero() {
+			forwardStart = requesttiming.Now(ctx)
+		}
 		if recovery := openAIWSAgentRecoveryFromContext(ctx); recovery != nil {
 			source, _ := ctx.Value(openAIWSAgentSourceKey{}).([]byte)
 			if err := recovery.begin(latest, source, body, upstreamReq, "http_bridge"); err != nil {

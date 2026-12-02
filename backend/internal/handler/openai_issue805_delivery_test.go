@@ -18,7 +18,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil"
-	testassert "github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -50,10 +49,13 @@ func issue805HTTPNodes(t *testing.T, upstream string, clients func() *redis.Clie
 // consumer reached the delivery fence because a timer happened to elapse.
 type issue805ReadObserver struct {
 	service.GatewayCache
+	service.OpenAIResponseOwnerCache
 	issue715WSDeliveryCache
 	seen chan struct{}
 	once *sync.Once
 }
+
+var _ service.OpenAIResponseOwnerCache = (*issue805ReadObserver)(nil)
 
 func (c *issue805ReadObserver) GetOpenAIAgentRecovery(ctx context.Context, key string) (string, error) {
 	raw, err := c.issue715WSDeliveryCache.GetOpenAIAgentRecovery(ctx, key)
@@ -152,7 +154,9 @@ func TestIssue805HTTPNewOutputDeliveryAcrossNodes(t *testing.T) {
 				nodes, accounts := issue805HTTPNodes(t, srv.URL, clients, func(base service.GatewayCache) service.GatewayCache {
 					delivery, ok := base.(issue715WSDeliveryCache)
 					require.True(t, ok)
-					return &issue805ReadObserver{GatewayCache: base, issue715WSDeliveryCache: delivery, seen: observed, once: &observeOnce}
+					owners, ok := base.(service.OpenAIResponseOwnerCache)
+					require.True(t, ok)
+					return &issue805ReadObserver{GatewayCache: base, OpenAIResponseOwnerCache: owners, issue715WSDeliveryCache: delivery, seen: observed, once: &observeOnce}
 				})
 				first := issue758Request(t, nodes(false), strings.Replace(issue715Body(false, stream), issue715Agent+",", "", 1))
 				require.Equal(t, 200, first.Code, first.Body.String())
@@ -236,8 +240,10 @@ func TestIssue805HTTPKeyPermissionStillRejectsBeforeSend(t *testing.T) {
 	accounts[0].RateLimitResetAt = &reset
 	c, rec := newIssue715Context(t, issue715Body(true, false))
 	c.Request.Header.Set("session_id", "fixture-758-thread")
-	key, _ := c.Get(string(middleware.ContextKeyAPIKey))
-	testassert.Type[*service.APIKey](t, key).AllowLongContext = false
+	key, ok := middleware.GetAPIKeyFromContext(c)
+	require.True(t, ok)
+	require.NotNil(t, key)
+	key.AllowLongContext = false
 	nodes(true).Responses(c)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "context_length_exceeded", gjson.Get(rec.Body.String(), "error.code").String())

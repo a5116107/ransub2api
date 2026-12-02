@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
@@ -56,6 +57,9 @@ func (f *AntigravityQuotaFetcher) FetchQuota(ctx context.Context, account *Accou
 	if err != nil {
 		return nil, fmt.Errorf("create antigravity client failed: %w", err)
 	}
+	client.ConfigureHTTPClient(func(httpClient *http.Client) *http.Client {
+		return MonitoringProbeHTTPClient(ctx, httpClient)
+	})
 
 	baseURL := resolveAntigravityForwardBaseURL(account)
 	if baseURL == "" {
@@ -89,6 +93,9 @@ func (f *AntigravityQuotaFetcher) FetchQuota(ctx context.Context, account *Accou
 
 	// 调用 LoadCodeAssist 获取订阅等级和 AI Credits 余额（非关键路径，失败不影响主流程）
 	tierRaw, tierNormalized, loadResp := f.fetchSubscriptionTier(ctx, client, accessToken)
+	if local := monitoringProbeLocalError(ctx); local != nil {
+		return nil, local
+	}
 
 	// 转换为 UsageInfo
 	usageInfo := f.buildUsageInfo(modelsResp, tierRaw, tierNormalized, loadResp)
@@ -99,6 +106,9 @@ func (f *AntigravityQuotaFetcher) FetchQuota(ctx context.Context, account *Accou
 		slog.Warn("failed to fetch antigravity quota summary", "account_id", account.ID, "error", err)
 	} else {
 		usageInfo.AntigravityQuotaGroups = buildAntigravityQuotaGroups(summary)
+	}
+	if local := monitoringProbeLocalError(ctx); local != nil {
+		return nil, local
 	}
 
 	return &QuotaResult{

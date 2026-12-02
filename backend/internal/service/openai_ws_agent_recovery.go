@@ -52,6 +52,7 @@ type openAIWSAgentRecovery struct {
 	ctx                              context.Context
 	session                          string
 	request                          *openAIAgentRecoveryRequest
+	creationScope                    OpenAIWSContinuationScope
 	finish                           func(bool)
 	blocked                          *atomic.Bool
 	itemDone                         [][32]byte
@@ -456,6 +457,11 @@ func (r *openAIWSAgentRecovery) begin(account *Account, source, payload []byte, 
 		return err
 	}
 	r.finish = finish
+	// Freeze the actual outbound identity before any response can race a
+	// credential/model edit. The delivery lock publishes this same identity
+	// before a pipelined next frame is allowed to consume its response ID.
+	r.creationScope = openAIWSContinuationScope(account,
+		gjson.GetBytes(payload, "model").String(), gjson.GetBytes(payload, "service_tier").String())
 	if mode == "http_bridge" {
 		r.pendingHistoryTools = acceptedOpenAIWSToolHistory(source, account, r.request.model)
 	}
@@ -558,8 +564,16 @@ func (r *openAIWSAgentRecovery) write(payload []byte, write func() error) error 
 		responseID := gjson.GetBytes(payload, "response.id").String()
 		if completed && (responseID != "" || len(request.outputs) > 0 || len(request.keys) > 0) {
 			storeCtx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
-			if responseID == "" || r.service.getOpenAIWSStateStore().BindResponseAccount(storeCtx, request.groupID, responseID, request.delivery.binding.accountID, r.service.openAIWSResponseStickyTTL()) != nil {
+			store := r.service.getOpenAIWSStateStore()
+			ttl := r.service.openAIWSResponseStickyTTL()
+			if responseID == "" {
 				completed = false
+			} else if request.userID > 0 && request.keyID > 0 {
+				owner := OpenAIResponseOwner{UserID: request.userID, APIKeyID: request.keyID, Scope: r.creationScope}
+				completed = store.BindResponseOwner(storeCtx, request.groupID, responseID, owner, ttl) == nil
+			}
+			if completed {
+				completed = store.BindResponseAccount(storeCtx, request.groupID, responseID, request.delivery.binding.accountID, ttl) == nil
 			}
 			cancel()
 		}

@@ -2057,7 +2057,7 @@ func newOpenAIWSHandlerTestServer(t *testing.T, h *OpenAIGatewayHandler, subject
 type openAIResponsesWSUsageLogCase struct {
 	timing                 *pr610TimingScenario
 	authSetup              func(*service.APIKey, *config.Config) *service.APIKeyService
-	afterAccountSlot       func()
+	afterAccountSlot       func(context.Context)
 	closeStatus            coderws.StatusCode
 	simpleModeRejectAtRead int64
 	compositeResolver      *service.CompositeRouteResolver
@@ -3314,7 +3314,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		acquireAccountSlotFn: func(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
 			acquiredAccounts.Add(1)
 			if tc.afterAccountSlot != nil {
-				tc.afterAccountSlot()
+				tc.afterAccountSlot(ctx)
 			}
 			return true, nil
 		},

@@ -1,0 +1,539 @@
+//go:build integration
+
+package repository_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) {
+	db, _ := repository.UpstreamChannelsTestDatabase(t)
+	repo := repository.NewChannelRepository(db)
+	// The administrator consumes the real local catalog loader, not a second
+	// calculator in a mock response or the browser.
+	dir := t.TempDir()
+	catalog := filepath.Join(dir, "model_pricing.json")
+	require.NoError(t, os.WriteFile(catalog, []byte(`{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025,"input_cost_per_token_priority":0.000004,"output_cost_per_token_priority":0.00002,"cache_read_input_token_cost_priority":0,"cache_creation_input_token_cost_priority":0.000005}}`), 0600))
+	pricing := service.NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: dir, UpdateIntervalHours: 24}}, nil)
+	require.NoError(t, pricing.Initialize())
+	defer pricing.Stop()
+	h := admin.NewChannelHandler(service.NewChannelService(repo, nil, nil, pricing, nil), nil, nil)
+	router := gin.New()
+	router.GET("/maps", h.ProcurementSourceMappings)
+	router.GET("/maps/:id", h.ProcurementSourceMappings)
+	noCatalog := admin.NewChannelHandler(service.NewChannelService(repo, nil, nil, nil, nil), nil, nil)
+	router.GET("/maps-no-catalog/:id", noCatalog.ProcurementSourceMappings)
+	router.POST("/maps", h.ProcurementSourceMappings)
+	router.PUT("/maps/:id", h.ProcurementSourceMappings)
+	router.DELETE("/maps/:id", h.ProcurementSourceMappings)
+	router.PUT("/groups/:id", h.ProcurementSourceGroup)
+	router.DELETE("/groups/:id", h.DeleteProcurementSourceGroup)
+	router.PUT("/sites/:id", h.ProcurementSourceSite)
+	router.DELETE("/sites/:id", h.ProcurementSourceSite)
+	router.POST("/preview", h.ProcurementClassificationPreview)
+	run := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, request)
+		return w
+	}
+	var group, account int64
+	require.NoError(t, db.QueryRow(`INSERT INTO groups(name,platform) VALUES('Source HTTP group','openai') RETURNING id`).Scan(&group))
+	require.NoError(t, db.QueryRow(`INSERT INTO accounts(name,platform,type,credentials) VALUES('Source HTTP account','openai','apikey','{"api_key":"do-not-disclose-key","base_url":"https://private-source.example/v1","header_override_enabled":true,"header_overrides":{"X-Sub2API-Group-ID":"9007199254740993"}}') RETURNING id`).Scan(&account))
+	_, err := db.Exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, group)
+	require.NoError(t, err)
+	var beforeOutbox int64
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM scheduler_outbox`).Scan(&beforeOutbox))
+	body := fmt.Sprintf(`{"version":1,"site_code":"http-site","site_name":"HTTP Supplier","platform":"openai","external_group_id":"9007199254740993","external_group_name":"Fixed group","local_group_id":%d,"account_id":%d,"confirm":true}`, group, account)
+	created := run("POST", "/maps", body)
+	require.Equal(t, 200, created.Code, created.Body.String())
+	var receipt struct {
+		Data service.ProcurementSourceMapping `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &receipt))
+	item := receipt.Data
+	require.Positive(t, item.ID)
+	require.False(t, item.Dispatchable)
+	require.Equal(t, 200, run("GET", fmt.Sprintf("/maps/%d", item.ID), "").Code)
+	require.Equal(t, "9007199254740993", item.ExternalGroupID)
+	require.Equal(t, "no-store", created.Header().Get("Cache-Control"))
+	read := run("GET", "/maps?search=HTTP&platform=openai", "")
+	require.Equal(t, 200, read.Code, read.Body.String())
+	for _, private := range []string{"do-not-disclose-key", "private-source.example", "route_fingerprint", "credentials", "api_key"} {
+		require.NotContains(t, read.Body.String(), private)
+	}
+	require.Contains(t, read.Body.String(), `"version":1`)
+	require.Contains(t, read.Body.String(), `"conclusion":"pending_verification"`)
+	require.Contains(t, read.Body.String(), `"external_group_id":"9007199254740993"`)
+	require.Equal(t, "not_observed", item.Evidence.Selection.Status)
+	// The same exact external ID is confirmed by a call-key billing receipt,
+	// not by the unrelated local source Group's numeric ID or a visible list.
+	at := time.Now().UTC().Add(-time.Minute)
+	fresh := at.Add(time.Hour)
+	snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &fresh,
+		Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": item.ExternalGroupID, "resolved_rate_multiplier": 0, "peak_rate_enabled": false,
+			"observed_at": at.Format(time.RFC3339Nano), "rate_applicability": map[string]any{"schema_version": 1, "source_version": "http-v1", "observed_at": at, "expires_at": fresh,
+				"source": "private-discarded-source", "entries": []any{map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "priority", "reasoning_effort": "high", "context": "all", "group_rate_applies": false, "conclusion": "covered", "private": "do-not-disclose-model-extra"}}}}}
+	raw, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(COALESCE(extra,'{}'::jsonb),'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+	require.NoError(t, err)
+	var beforeRead, afterRead string
+	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+	read = run("GET", fmt.Sprintf("/maps/%d", item.ID), "")
+	require.Equal(t, 200, read.Code)
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &receipt))
+	require.Equal(t, "receipt_confirmed", receipt.Data.Evidence.Selection.Status)
+	require.Equal(t, item.ExternalGroupID, receipt.Data.Evidence.Selection.GroupID)
+	require.Equal(t, "declared", receipt.Data.Evidence.Models.Status)
+	require.Equal(t, "excluded", receipt.Data.Evidence.Models.Entries[0].Conclusion, "conclusions are recomputed, never copied from the supplier")
+	require.Equal(t, "scope_not_covered", receipt.Data.Evidence.Models.Entries[0].UnitQuote.Status)
+	require.False(t, receipt.Data.Dispatchable)
+	require.Equal(t, "unverified", receipt.Data.FixedGroupSelection)
+	for _, private := range []string{"do-not-disclose-key", "private-source.example", "route_fingerprint", "private-discarded-source", "do-not-disclose-model-extra"} {
+		require.NotContains(t, read.Body.String(), private)
+	}
+	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+	require.Equal(t, beforeRead, afterRead, "reading declarations must not persist rewritten conclusions or renew evidence")
+	assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])["entries"])[0])["group_rate_applies"] = true
+	snapshot.Data["resolved_rate_multiplier"] = 0.5
+	raw, err = json.Marshal(snapshot)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+	read = run("GET", fmt.Sprintf("/maps/%d", item.ID), "")
+	require.Equal(t, 200, read.Code)
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &receipt))
+	quote := receipt.Data.Evidence.Models.Entries[0].UnitQuote
+	require.Equal(t, "estimated", quote.Status)
+	require.InDelta(t, 2.0, *quote.Components[0].Amount, 1e-12)
+	require.InDelta(t, 10.0, *quote.Components[1].Amount, 1e-12)
+	require.Zero(t, *quote.Components[2].Amount)
+	require.Len(t, quote.BaselineHash, 64)
+	require.Contains(t, quote.Pending, "supplier_components_unverified")
+	require.False(t, receipt.Data.Dispatchable)
+	require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+	require.Equal(t, beforeRead, afterRead)
+	t.Run("supplier component references are exact current read only annotations", func(t *testing.T) {
+		entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])["entries"])[0])
+		for _, tc := range []struct{ state, raw string }{
+			{"matched", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4.000","output":"20","cache_read":"0","cache_write":"5"}}`},
+			{"different", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4.000000000001","output":"20","cache_read":"0","cache_write":"5"}}`},
+			{"partial", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4","output":"20"}}`},
+			{"invalid", `{"version":1,"currency":"USD","unit":"per_1m_tokens_before_group_rate","components":{"input":"4","api_key":"do-not-disclose-price-extra"}}`},
+			{"within_ceiling", `{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","coverage":{"context":"all","cache_retention":"all","extra_fees":"none"},"components":{"input":"5","output":"20","cache_read":"0","cache_write":"5"}}`},
+			{"exceeds_ceiling", `{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","coverage":{"context":"all","cache_retention":"all","extra_fees":"none"},"components":{"input":"3.999999999999","output":"20","cache_read":"0","cache_write":"5"}}`},
+			{"invalid", `{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","coverage":{"context":"all","cache_retention":"5m","extra_fees":"none"},"components":{"input":"4","output":"20","cache_read":"0","cache_write":"5"}}`},
+		} {
+			entry["price_reference"] = json.RawMessage(tc.raw)
+			raw, err := json.Marshal(snapshot)
+			require.NoError(t, err)
+			_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+			require.NoError(t, err)
+			require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+			result := run("GET", fmt.Sprintf("/maps/%d", item.ID), "")
+			require.Equal(t, 200, result.Code, result.Body.String())
+			var actual struct {
+				Data service.ProcurementSourceMapping `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(result.Body.Bytes(), &actual))
+			quote := actual.Data.Evidence.Models.Entries[0].UnitQuote
+			require.NotNil(t, quote.ReferenceComparison)
+			require.Equal(t, tc.state, quote.ReferenceComparison.State)
+			if tc.state == "within_ceiling" || tc.state == "exceeds_ceiling" {
+				require.Equal(t, 2, quote.ReferenceComparison.Version)
+				encoded, err := json.Marshal(quote.ReferenceComparison)
+				require.NoError(t, err)
+				require.Contains(t, string(encoded), `"cache_retention":"all"`)
+				require.Len(t, quote.ReferenceComparison.Components, 4)
+			}
+			require.False(t, actual.Data.Dispatchable)
+			require.Equal(t, "estimated", quote.Status, "supplier annotations never rewrite native local estimates")
+			require.Contains(t, quote.Pending, "supplier_components_unverified")
+			if tc.state == "matched" {
+				require.Equal(t, "0", *quote.ReferenceComparison.Components[2].SupplierPrice)
+				require.Equal(t, "0", *quote.ReferenceComparison.Components[2].CatalogPrice)
+			}
+			require.NotContains(t, result.Body.String(), "do-not-disclose-price-extra")
+			unpriced := run("GET", fmt.Sprintf("/maps-no-catalog/%d", item.ID), "")
+			require.Equal(t, 200, unpriced.Code, unpriced.Body.String())
+			var withoutCatalog struct {
+				Data service.ProcurementSourceMapping `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(unpriced.Body.Bytes(), &withoutCatalog))
+			unpricedQuote := withoutCatalog.Data.Evidence.Models.Entries[0].UnitQuote
+			require.Equal(t, "catalog_unavailable", unpricedQuote.Status)
+			require.Empty(t, unpricedQuote.Components)
+			require.NotNil(t, unpricedQuote.ReferenceComparison)
+			want := "not_compared"
+			if tc.state == "invalid" {
+				want = "invalid"
+			}
+			require.Equal(t, want, unpricedQuote.ReferenceComparison.State)
+			for _, component := range unpricedQuote.ReferenceComparison.Components {
+				require.Nil(t, component.CatalogPrice, "a declaration alone is never a local sale or comparison price")
+			}
+			require.False(t, withoutCatalog.Data.Dispatchable)
+			require.Equal(t, quote.ExpiresAt, unpricedQuote.ExpiresAt, "missing catalog does not renew source evidence")
+			require.NotContains(t, unpriced.Body.String(), "do-not-disclose-price-extra")
+			if tc.state == "within_ceiling" {
+				if destination := os.Getenv("SUB2API_SOURCE_FEE_FIXTURE"); destination != "" {
+					require.NoError(t, os.WriteFile(destination, unpriced.Body.Bytes(), 0600))
+				}
+			}
+			if tc.state == "within_ceiling" {
+				if destination := os.Getenv("SUB2API_SOURCE_PRICE_FIXTURE"); destination != "" {
+					require.NoError(t, os.WriteFile(destination, result.Body.Bytes(), 0600))
+				}
+			}
+			require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+			require.Equal(t, beforeRead, afterRead)
+		}
+		delete(entry, "price_reference")
+		raw, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+	})
+	t.Run("peak quote expires before its saved declaration", func(t *testing.T) {
+		snapshot.Data["peak_rate_enabled"], snapshot.Data["peak_start"], snapshot.Data["peak_end"] = true, "08:00", "09:00"
+		snapshot.Data["timezone"], snapshot.Data["peak_rate_multiplier"] = "Asia/Kathmandu", 2.0
+		raw, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+		var page struct {
+			Data service.ProcurementSourceMappingPage `json:"data"`
+		}
+		result := run("GET", "/maps?search=HTTP&platform=openai", "")
+		require.Equal(t, 200, result.Code, result.Body.String())
+		require.NoError(t, json.Unmarshal(result.Body.Bytes(), &page))
+		require.Len(t, page.Data.Items, 1)
+		evidence := page.Data.Items[0].Evidence
+		require.NotNil(t, evidence)
+		deadline := page.Data.ObservedAt.Truncate(time.Minute).Add(time.Minute)
+		require.True(t, evidence.Selection.ExpiresAt.Equal(deadline))
+		require.True(t, evidence.Models.ExpiresAt.After(deadline), "the read's current rate deadline does not rewrite the saved model declaration")
+		quote := evidence.Models.Entries[0].UnitQuote
+		if quote.Status == "evidence_expired" {
+			var finished time.Time
+			require.NoError(t, db.QueryRow(`SELECT clock_timestamp()`).Scan(&finished))
+			require.False(t, finished.Before(deadline), "only a read crossing the boundary may withdraw the quote")
+			require.Empty(t, quote.Components)
+		} else {
+			require.Equal(t, "estimated", quote.Status)
+			require.True(t, quote.ExpiresAt.Equal(deadline))
+		}
+		require.False(t, page.Data.Items[0].Dispatchable)
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+		require.Equal(t, beforeRead, afterRead, "reading a peak deadline does not persist a shorter source TTL")
+		snapshot.Data["peak_rate_enabled"] = false
+		raw, err = json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+	})
+	t.Run("saved source product intersection HTTP contract", func(t *testing.T) {
+		var originalExtra string
+		var originalRate, originalSale *float64
+		require.NoError(t, db.QueryRow(`SELECT extra::text FROM accounts WHERE id=$1`, account).Scan(&originalExtra))
+		require.NoError(t, db.QueryRow(`SELECT rate_multiplier,group_rate_multiplier FROM accounts WHERE id=$1`, account).Scan(&originalRate, &originalSale))
+		entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])["entries"])[0])
+		entry["price_reference"] = map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate", "coverage": map[string]string{"context": "all", "cache_retention": "all", "extra_fees": "none"}, "components": map[string]string{"input": "4", "output": "20", "cache_read": "0", "cache_write": "5"}}
+		raw, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET rate_multiplier=0.5,group_rate_multiplier=1,extra=jsonb_set(extra,'{upstream_billing_probe}',$2)||'{"upstream_billing_probe_enabled":true,"upstream_billing_rate_sync_enabled":true}'::jsonb WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		defer func() {
+			delete(entry, "price_reference")
+			_, err = db.Exec(`UPDATE accounts SET extra=$2,rate_multiplier=$3,group_rate_multiplier=$4 WHERE id=$1`, account, originalExtra, originalRate, originalSale)
+			require.NoError(t, err)
+		}()
+		var productID int64
+		require.NoError(t, db.QueryRow(`INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled,profit_min_margin) VALUES('source product HTTP','openai',2,true,0.1) RETURNING id`).Scan(&productID))
+		policy := domain.ProcurementPolicy{Version: 8, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, SourceGroupIDs: []int64{group}, Quality: "not_required", Availability: "not_required", EvidenceTemplate: &domain.ProcurementEvidenceTemplate{Version: 1, Code: "custom"}, TextCost: "required"}
+		raw, err = json.Marshal(policy)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE groups SET procurement_policy=$2 WHERE id=$1`, productID, string(raw))
+		require.NoError(t, err)
+		command := service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{{AccountID: account, PublicModel: "gpt-fixture", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "gpt-fixture", ServiceTier: "priority", ReasoningEffort: "high", Capability: "text", Stream: true}}},
+			SourceMapping: &service.ProcurementSourceObservationSelection{ID: item.ID, Revision: item.Revision, GroupRevision: item.SourceGroupRevision, SiteRevision: item.SiteRevision}, ProductGroupID: &productID, EvaluateCandidate: true}
+		read := func() (*httptest.ResponseRecorder, service.ProcurementScopeClassification) {
+			t.Helper()
+			raw, err := json.Marshal(command)
+			require.NoError(t, err)
+			w := run("POST", "/preview", string(raw))
+			require.Equal(t, 200, w.Code, w.Body.String())
+			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			var envelope struct {
+				Data service.ProcurementClassificationPreview `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
+			require.Len(t, envelope.Data.Results, 1)
+			result := envelope.Data.Results[0]
+			require.Equal(t, 3, result.Product.Version)
+			require.Equal(t, 6, result.Product.EvaluatedGates.Version)
+			require.Equal(t, "not_evaluated", result.Qualification)
+			require.False(t, result.SourceObservation.Dispatchable)
+			require.Equal(t, result.SourceObservation, result.Product.SourceObservation)
+			for _, private := range []string{"do-not-disclose-key", "private-source.example", "credentials", "route_fingerprint", "do-not-disclose-model-extra"} {
+				require.NotContains(t, w.Body.String(), private)
+			}
+			return w, result
+		}
+		_, result := read()
+		require.Equal(t, "fail", result.Product.ComponentPrice.State, "Priority procurement must cover even the native cheaper settlement tier")
+		_, err = db.Exec(`UPDATE groups SET rate_multiplier=4 WHERE id=$1`, productID)
+		require.NoError(t, err)
+		w, result := read()
+		require.Equal(t, "pass", result.Product.EvaluatedGates.State, w.Body.String())
+		require.Equal(t, "pass", result.Product.ComponentPrice.State)
+		require.Equal(t, "0", *result.Product.ComponentPrice.Components[2].Purchase)
+		if destination := os.Getenv("SUB2API_SOURCE_PRODUCT_EVIDENCE"); destination != "" {
+			bundle, err := json.Marshal(map[string]json.RawMessage{"preview": w.Body.Bytes(), "source": run("GET", fmt.Sprintf("/maps/%d", item.ID), "").Body.Bytes()})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(destination, bundle, 0600))
+		}
+		_, err = db.Exec(`UPDATE accounts SET group_rate_multiplier=0 WHERE id=$1`, account)
+		require.NoError(t, err)
+		_, result = read()
+		require.Equal(t, "fail", result.Product.EvaluatedGates.State, "an explicit zero sale override must still veto the otherwise healthy source")
+		_, err = db.Exec(`UPDATE accounts SET group_rate_multiplier=1 WHERE id=$1`, account)
+		require.NoError(t, err)
+		command.Requests[0].Scope.Capability, command.Requests[0].Scope.Version = "client_function", 5
+		_, result = read()
+		require.Equal(t, "scope_unconfirmed", result.SourceObservation.State)
+		require.NotEqual(t, "pass", result.Product.EvaluatedGates.State)
+		declaration := assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])
+		originalSchema, originalEntries := declaration["schema_version"], declaration["entries"]
+		defer func() {
+			delete(entry, "capability")
+			declaration["schema_version"], declaration["entries"] = originalSchema, originalEntries
+		}()
+		functionEntry := make(map[string]any, len(entry)+1)
+		for key, value := range entry {
+			functionEntry[key] = value
+		}
+		functionEntry["capability"] = "client_function"
+		entry["capability"] = "text"
+		declaration["schema_version"], declaration["entries"] = 4, []any{entry, functionEntry}
+		raw, err = json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		_, result = read()
+		require.Equal(t, "matching", result.SourceObservation.State, "%+v", result.SourceObservation)
+		require.Equal(t, "pass", result.Product.EvaluatedGates.State, "an independently declared client-function scope can pass the same native product gates")
+		declaration["schema_version"], declaration["entries"] = 1, []any{entry}
+		delete(entry, "capability")
+		raw, err = json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		command.Requests[0].Scope.Capability, command.Requests[0].Scope.Version = "text", 2
+		command.SourceMapping.Revision++
+		_, result = read()
+		require.Equal(t, "mapping_changed", result.SourceObservation.State)
+		require.NotEqual(t, "pass", result.Product.EvaluatedGates.State)
+		command.SourceMapping.Revision--
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+		read()
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+		require.Equal(t, beforeRead, afterRead)
+	})
+	t.Run("saved source monitoring is exact read only and recovers", func(t *testing.T) {
+		request := service.ProfitPreviewRequestScope{AccountID: account, PublicModel: "gpt-fixture", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "gpt-fixture", ServiceTier: "priority", ReasoningEffort: "high", Capability: "text", Stream: true}}
+		selection := &service.ProcurementSourceObservationSelection{ID: item.ID, Revision: item.Revision, GroupRevision: item.SourceGroupRevision, SiteRevision: item.SiteRevision}
+		command := service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{request}, SourceMapping: selection}
+		readMonitoring := func(state, reason string) {
+			t.Helper()
+			raw, err := json.Marshal(command)
+			require.NoError(t, err)
+			out := run("POST", "/preview", string(raw))
+			require.Equal(t, 200, out.Code, out.Body.String())
+			var envelope struct {
+				Data service.ProcurementClassificationPreview `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(out.Body.Bytes(), &envelope))
+			require.Len(t, envelope.Data.Results, 1)
+			result := envelope.Data.Results[0]
+			require.Equal(t, state, result.SourceObservation.State)
+			require.Equal(t, reason, result.SourceObservation.Reason)
+			require.False(t, result.SourceObservation.Dispatchable)
+			require.Equal(t, "not_evaluated", result.Qualification)
+			require.Nil(t, result.Product)
+			if state == "matching" {
+				require.Equal(t, "not_configured", result.Quality.Status)
+				require.Equal(t, "not_configured", result.Availability.Status)
+				require.NotNil(t, result.Traffic)
+				require.Equal(t, "no_samples", result.Traffic.Status)
+				require.Nil(t, result.Traffic.Stats)
+			} else {
+				require.Nil(t, result.Quality)
+				require.Nil(t, result.Availability)
+				require.Nil(t, result.Traffic)
+			}
+			for _, secret := range []string{"do-not-disclose-key", "private-source.example", "credentials", "route_fingerprint", "do-not-disclose-model-extra"} {
+				require.NotContains(t, out.Body.String(), secret)
+			}
+		}
+		for _, stream := range []bool{true, false} {
+			command.Requests[0].Scope.Stream = stream
+			readMonitoring("matching", "source_scope_matching")
+		}
+		command.Requests[0].Scope.ReasoningEffort = "low"
+		readMonitoring("scope_unconfirmed", "model_scope_not_declared")
+		command.Requests[0] = request
+		selection.Revision++
+		readMonitoring("mapping_changed", "registration_changed")
+		selection.Revision--
+		_, err = db.Exec(`UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"rotated-fixture-key"') WHERE id=$1`, account)
+		require.NoError(t, err)
+		readMonitoring("source_unavailable", "route_changed")
+		_, err = db.Exec(`UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"do-not-disclose-key"') WHERE id=$1`, account)
+		require.NoError(t, err)
+		readMonitoring("matching", "source_scope_matching")
+		_, err = db.Exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, account, group)
+		require.NoError(t, err)
+		readMonitoring("source_unavailable", "source_membership_missing")
+		_, err = db.Exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, group)
+		require.NoError(t, err)
+		readMonitoring("matching", "source_scope_matching")
+		for _, variant := range []string{"failed", "expired", "wrong_group"} {
+			changed := snapshot
+			changed.Data = make(map[string]any, len(snapshot.Data))
+			for key, value := range snapshot.Data {
+				changed.Data[key] = value
+			}
+			reason := "quote_failed"
+			switch variant {
+			case "failed":
+				changed.Status = "failed"
+			case "expired":
+				expires := time.Now().UTC().Add(-time.Second)
+				changed.FreshUntil = &expires
+				reason = "quote_expired"
+			case "wrong_group":
+				changed.Data["selected_group_id"] = "42"
+				reason = "source_group_mismatch"
+			}
+			raw, err := json.Marshal(changed)
+			require.NoError(t, err)
+			_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+			require.NoError(t, err)
+			readMonitoring("source_unavailable", reason)
+		}
+		raw, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		readMonitoring("matching", "source_scope_matching")
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+		readMonitoring("matching", "source_scope_matching")
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+		require.Equal(t, beforeRead, afterRead)
+		selection.ID = 9007199254740991
+		raw, err = json.Marshal(command)
+		require.NoError(t, err)
+		missing := run("POST", "/preview", string(raw))
+		require.Equal(t, 409, missing.Code, missing.Body.String())
+		require.Contains(t, missing.Body.String(), "PROCUREMENT_SOURCE_MAPPING_CONFLICT")
+	})
+
+	for _, bad := range []string{
+		strings.Replace(body, `"confirm":true`, `"confirm":true,"confirmed":true`, 1),
+		strings.Replace(body, `"external_group_id":"9007199254740993"`, `"external_group_id":9007199254740993`, 1),
+		strings.Replace(body, `"confirm":true`, `"confirm":true,"confirm":true`, 1),
+		strings.Replace(body, `"confirm":true`, `"confirm":true,"expected_revision":1`, 1),
+	} {
+		require.Equal(t, 400, run("POST", "/maps", bad).Code)
+	}
+	require.Equal(t, 409, run("POST", "/maps", body).Code)
+	require.Equal(t, 409, run("DELETE", fmt.Sprintf("/groups/%d", item.SourceGroupID), fmt.Sprintf(`{"version":1,"expected_revision":%d,"confirm":true}`, item.SourceGroupRevision)).Code)
+	require.Equal(t, 400, run("PUT", fmt.Sprintf("/maps/%d", item.ID), `{"version":1,"expected_revision":1,"enabled":null,"confirm":true}`).Code)
+
+	// Two administrators editing the same revision get one success, one
+	// conflict. The rejected edit never changes the committed state.
+	path := fmt.Sprintf("/maps/%d", item.ID)
+	command := fmt.Sprintf(`{"version":1,"expected_revision":%d,"enabled":false,"confirm":true}`, item.Revision)
+	results := make(chan int, 2)
+	var wait sync.WaitGroup
+	for range 2 {
+		wait.Add(1)
+		go func() { defer wait.Done(); results <- run("PUT", path, command).Code }()
+	}
+	wait.Wait()
+	close(results)
+	counts := map[int]int{}
+	for status := range results {
+		counts[status]++
+	}
+	require.Equal(t, map[int]int{200: 1, 409: 1}, counts)
+	read = run("GET", "/maps", "")
+	var page struct {
+		Data service.ProcurementSourceMappingPage `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &page))
+	require.Len(t, page.Data.Items, 1)
+	item = page.Data.Items[0]
+	require.EqualValues(t, 2, item.Revision)
+	require.Equal(t, service.ProcurementSourceConclusionPaused, item.Conclusion)
+
+	// A read failure is not an empty inventory or a successful write receipt.
+	_, err = db.Exec(`ALTER TABLE procurement_supplier_sites RENAME TO hidden_supplier_sites`)
+	require.NoError(t, err)
+	failed := run("GET", "/maps", "")
+	require.Equal(t, 503, failed.Code)
+	require.NotContains(t, failed.Body.String(), "pq:")
+	_, err = db.Exec(`ALTER TABLE hidden_supplier_sites RENAME TO procurement_supplier_sites`)
+	require.NoError(t, err)
+	require.Equal(t, 200, run("GET", "/maps", "").Code)
+
+	renamed := run("PUT", fmt.Sprintf("/sites/%d", item.SourceSiteID), fmt.Sprintf(`{"version":1,"expected_revision":%d,"name":"Renamed supplier","confirm":true}`, item.SiteRevision))
+	require.Equal(t, 200, renamed.Code, renamed.Body.String())
+	read = run("GET", "/maps?search=Renamed", "")
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &page))
+	require.Equal(t, "Renamed supplier", page.Data.Items[0].SiteName)
+	require.Equal(t, 409, run("DELETE", fmt.Sprintf("/sites/%d", item.SourceSiteID), fmt.Sprintf(`{"version":1,"expected_revision":%d,"confirm":true}`, item.SiteRevision)).Code)
+
+	require.Equal(t, 200, run("DELETE", path, `{"version":1,"expected_revision":2,"confirm":true}`).Code)
+	require.Equal(t, 404, run("DELETE", path, `{"version":1,"expected_revision":2,"confirm":true}`).Code)
+	read = run("GET", "/maps", "")
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &page))
+	require.Len(t, page.Data.Items, 1)
+	emptyGroup := page.Data.Items[0]
+	require.Zero(t, emptyGroup.AccountID)
+	require.Equal(t, service.ProcurementSourceConclusionBlocked, emptyGroup.Conclusion)
+	require.Equal(t, 200, run("DELETE", fmt.Sprintf("/groups/%d", item.SourceGroupID), fmt.Sprintf(`{"version":1,"expected_revision":%d,"confirm":true}`, emptyGroup.SourceGroupRevision)).Code)
+	// The remaining explicit site is removed only after every group is gone.
+	require.Equal(t, 200, run("DELETE", fmt.Sprintf("/sites/%d", item.SourceSiteID), fmt.Sprintf(`{"version":1,"expected_revision":%d,"confirm":true}`, emptyGroup.SiteRevision+1)).Code)
+	var afterOutbox int64
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM scheduler_outbox`).Scan(&afterOutbox))
+	require.Equal(t, beforeOutbox, afterOutbox, "registry changes must not publish routing updates")
+	var member bool
+	require.NoError(t, db.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_groups WHERE account_id=$1 AND group_id=$2)`, account, group).Scan(&member))
+	require.True(t, member)
+	// Scoped observers receive no private inventory even through the repository.
+	_, err = assertions.Type[service.ProcurementSourceMappingRepository](t, repo).ListProcurementSourceMappings(service.WithObserverScope(t.Context(), []int64{group}), "", "", 1, 20)
+	require.ErrorIs(t, err, service.ErrObserverScope)
+}

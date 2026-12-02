@@ -37,7 +37,7 @@ func TestNewAPIQueryUserAgentPassesGatewayAndPreservesOverrides(t *testing.T) {
 		}, want: "Sub2API-Upstream-Probe/1.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			headers := make(chan http.Header, 4)
+			headers := make(chan http.Header, 8)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				headers <- r.Header.Clone()
 				// Reproduce an upstream gateway accepting the first three queries,
@@ -52,6 +52,8 @@ func TestNewAPIQueryUserAgentPassesGatewayAndPreservesOverrides(t *testing.T) {
 					_, _ = io.WriteString(w, `{"success":true,"data":{"quota_per_unit":500000}}`)
 				case "/api/user/self":
 					_, _ = io.WriteString(w, `{"success":true,"data":{"id":7,"quota":1250000}}`)
+				case "/api/user/self/groups":
+					_, _ = io.WriteString(w, `{"success":true,"data":{"vip":{"ratio":0.5}}}`)
 				case "/api/pricing":
 					_, _ = io.WriteString(w, `{"success":true,"group_ratio":{"vip":0.5}}`)
 				case "/api/token/":
@@ -65,10 +67,10 @@ func TestNewAPIQueryUserAgentPassesGatewayAndPreservesOverrides(t *testing.T) {
 			data, err := svc.fetchNewAPI(context.Background(), &Account{ID: 1, Platform: PlatformKimi, Type: AccountTypeAPIKey, Credentials: tc.credentials}, server.URL, 7, "fixture-system-token")
 			require.NoError(t, err)
 			require.Equal(t, 2.5, data.wallet)
-			require.Equal(t, 0.5, data.ratios["vip"])
+			require.Equal(t, 0.5, data.publicRatios["vip"])
 			require.Len(t, data.tokens, 1)
-			require.Len(t, headers, 4)
-			for i := 0; i < 4; i++ {
+			require.Len(t, headers, 5)
+			for i := 0; i < 5; i++ {
 				h := <-headers
 				require.Equal(t, tc.want, h.Get("User-Agent"))
 				require.Equal(t, "Bearer fixture-system-token", h.Get("Authorization"))

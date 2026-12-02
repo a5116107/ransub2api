@@ -51,3 +51,45 @@ func TestQualityReuseUpdateKeepsTargetIdentityAndForwardsOwnershipOption(t *test
 		})
 	}
 }
+
+func TestToolCallPlanObserverScopeAndEvidenceSanitization(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		observer bool
+		groups   []int64
+		status   int
+	}{
+		{"administrator", false, nil, 200},
+		{"assigned_observer", true, []int64{11}, 200},
+		{"other_group", true, []int64{12}, 403},
+		{"no_grant", true, nil, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &reusePlanRepo{plan: &service.ScheduledTestPlan{ID: 7, AccountID: 42, ModelID: "fixture-model", Enabled: false,
+				MaxResults: 20, CronExpression: "*/30 * * * *", PelicanConfig: &service.PelicanTestConfig{QuestionKind: "tool_call", ParallelCount: 1}}}
+			h := NewScheduledTestHandler(service.NewScheduledTestService(repo, nil))
+			accounts := &AccountHandler{adminService: &stubAdminService{getAccountResult: &service.Account{ID: 42, GroupIDs: []int64{11}}}}
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				if tc.observer {
+					c.Request = c.Request.WithContext(service.WithObserverScope(c.Request.Context(), tc.groups))
+				}
+			})
+			router.Use(accounts.AuthorizeObserver)
+			router.PUT("/api/v1/admin/scheduled-test-plans/:id", h.ObserverGuard(accounts), h.Update)
+			req := httptest.NewRequest("PUT", "/api/v1/admin/scheduled-test-plans/7", strings.NewReader(`{"pelican_config":{"question_kind":"tool_call","parallel_count":1,"tool_call_token_budget":12,"tool_call_result":{"version":1,"status":"pass"}}}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			if tc.status == 403 {
+				require.Nil(t, repo.saved, "out-of-scope requests cannot change or enable a rule")
+				return
+			}
+			require.NotNil(t, repo.saved)
+			require.False(t, repo.saved.Enabled)
+			require.Nil(t, repo.saved.PelicanConfig.ToolCallResult, "configuration cannot inject passing evidence")
+			require.Equal(t, 12, repo.saved.PelicanConfig.ToolCallTokenBudget)
+		})
+	}
+}

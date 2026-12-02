@@ -1,0 +1,439 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
+	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+)
+
+const procurementCatalogLockID int64 = 0x4250535052434154
+
+func loadProcurementCatalog(ctx context.Context, db sqlQueryer) (*domain.ProcurementCatalog, error) {
+	var raw string
+	err := scanSingleRow(ctx, db, `SELECT value FROM settings WHERE key=$1`, []any{service.ProcurementCatalogSettingKey}, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &domain.ProcurementCatalog{Version: 1, Buckets: []domain.ProcurementBucket{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	catalog, err := service.ParseProcurementCatalogCommand([]byte(raw))
+	if err != nil || catalog.Validate() != nil {
+		return nil, service.ErrProcurementCatalogUnavailable
+	}
+	return catalog.WithRevision(catalog.Revision), nil
+}
+
+func (r *channelRepository) ReadProcurementCatalog(ctx context.Context) (*domain.ProcurementCatalog, error) {
+	return loadProcurementCatalog(ctx, r.db)
+}
+
+func (r *channelRepository) SaveProcurementCatalog(ctx context.Context, draft *domain.ProcurementCatalog) (*domain.ProcurementCatalog, error) {
+	if draft.ValidateDraft() != nil || draft.Revision == domain.MaxProcurementPolicyRevision {
+		return nil, service.ErrProcurementCatalogInvalid
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Serialize first creation as well as updates. Never hold this lock during
+	// network calls, probes, or classification reads.
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, procurementCatalogLockID); err != nil {
+		return nil, err
+	}
+	current, err := loadProcurementCatalog(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if current.Revision != draft.Revision {
+		return nil, service.ErrProcurementCatalogConflict
+	}
+	next := draft.WithRevision(draft.Revision + 1)
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value,updated_at) VALUES($1,$2,NOW())
+ ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=EXCLUDED.updated_at`, service.ProcurementCatalogSettingKey, string(raw)); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
+func (r *channelRepository) PreviewProcurementClassification(ctx context.Context, command *service.ProcurementPreviewCommand, pricing ...service.ProcurementComponentPriceEvaluator) (*service.ProcurementClassificationPreview, error) {
+	readStarted := time.Now()
+	if len(pricing) > 1 || len(pricing) == 1 && pricing[0] == nil || command == nil || len(command.Requests) < 1 || len(command.Requests) > 100 || command.ProductGroupID != nil && (*command.ProductGroupID < 1 || *command.ProductGroupID > domain.MaxProcurementPolicyRevision) || command.PolicyDraft != nil && !command.EvaluateCandidate || command.ProfitDraft != nil && command.PolicyDraft == nil {
+		return nil, service.ErrProcurementCatalogInvalid
+	}
+	if command.SaleUserID != nil {
+		if *command.SaleUserID < 1 || *command.SaleUserID > domain.MaxProcurementPolicyRevision || command.ProductGroupID == nil || len(pricing) != 1 {
+			return nil, service.ErrProcurementCatalogInvalid
+		}
+		if err := procurementManagementAccess(ctx, *command.ProductGroupID); err != nil {
+			return nil, err
+		}
+	}
+	if command.ProductGroupID != nil && !command.EvaluateCandidate && procurementManagementAccess(ctx, *command.ProductGroupID) != nil {
+		pricing = nil // Preserve scoped observers' original preview without procurement prices.
+	}
+	if command.SourceMapping != nil {
+		if !command.ValidSourceSelection() {
+			return nil, service.ErrProcurementCatalogInvalid
+		}
+		if err := procurementSourceMappingAccess(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if command.EvaluateCandidate {
+		if command.ProductGroupID == nil {
+			return nil, service.ErrProcurementCatalogInvalid
+		}
+		if err := procurementManagementAccess(ctx, *command.ProductGroupID); err != nil {
+			return nil, err
+		}
+	}
+	requests := command.Requests
+	ids := make([]int64, 0, len(requests))
+	for _, request := range requests {
+		if request.AccountID < 1 {
+			return nil, service.ErrProcurementCatalogInvalid
+		}
+		ids = append(ids, request.AccountID)
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var source *service.ProcurementSourceMapping
+	if command.SourceMapping != nil {
+		source, err = readProcurementSourceMappingInTx(ctx, tx, command.SourceMapping.ID)
+		if err != nil {
+			if errors.Is(err, service.ErrProcurementSourceMappingNotFound) {
+				return nil, service.ErrProcurementSourceMappingConflict
+			}
+			return nil, err
+		}
+	}
+	catalog, err := loadProcurementCatalog(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	// Reuse the original Account projection and group/proxy mapper in this
+	// exact SQL snapshot; no second credential-bearing inventory is persisted.
+	client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+	var product *service.Group
+	var draftPreview *service.ProcurementPolicyDraftPreview
+	if command.ProductGroupID != nil {
+		entity, err := client.Group.Query().Where(dbgroup.IDEQ(*command.ProductGroupID), dbgroup.DeletedAtIsNil()).Only(ctx)
+		if err != nil {
+			return nil, err
+		}
+		product = groupEntityToService(entity)
+		if command.PolicyDraft != nil {
+			raw, err := json.Marshal(command.PolicyDraft)
+			if err != nil {
+				return nil, service.ErrProcurementCatalogInvalid
+			}
+			prepared, _, err := service.PrepareProcurementPolicyUpdate(raw, product.ProcurementPolicy)
+			if err != nil {
+				return nil, err
+			}
+			draftPreview = &service.ProcurementPolicyDraftPreview{Version: 1, BasedOnRevision: command.PolicyDraft.Revision, OtherSettings: "saved_product", ProfitControlEnabled: product.ProfitControlEnabled, Policy: prepared.Clone()}
+			product.ProcurementPolicy = prepared
+			if command.ProfitDraft != nil {
+				profit, err := command.ProfitDraft.Prepared()
+				if err != nil || profit.Platform != product.Platform {
+					return nil, service.ErrProcurementCatalogInvalid
+				}
+				draftPreview.Version, draftPreview.OtherSettings, draftPreview.ProfitDraft = 2, "saved_except_profit", profit
+				draftPreview.ProfitControlEnabled = profit.ProfitControlEnabled
+				product.RateMultiplier, product.ProfitControlEnabled = profit.RateMultiplier, profit.ProfitControlEnabled
+				product.ProfitMinMargin, product.ProfitSafetyBuffer = profit.ProfitMinMargin, profit.ProfitSafetyBuffer
+			}
+		}
+		product.ProcurementSources, _ = loadProcurementSources(ctx, tx, product)
+		if command.SaleUserID != nil {
+			var active bool
+			if err := tx.QueryRowContext(ctx, `SELECT status='active' FROM users WHERE id=$1 AND deleted_at IS NULL`, *command.SaleUserID).Scan(&active); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil, service.ErrProcurementCatalogInvalid
+				}
+				return nil, err
+			}
+			if !active {
+				return nil, service.ErrProcurementCatalogInvalid
+			}
+			rate, err := (&userGroupRateRepository{sql: tx}).GetByUserAndGroup(ctx, *command.SaleUserID, product.ID)
+			if err != nil {
+				return nil, err
+			}
+			if rate != nil {
+				if math.IsNaN(*rate) || math.IsInf(*rate, 0) || *rate < 0 {
+					return nil, service.ErrProcurementCatalogInvalid
+				}
+				product.RateMultiplier = *rate // This group exists only in the read-only SQL snapshot.
+			}
+		}
+	}
+	var priceChannel *service.Channel
+	modelBilling := service.DefaultModelBillingConfig()
+	if product != nil && len(pricing) == 1 {
+		priceChannel = &service.Channel{}
+		var mapping []byte
+		err = tx.QueryRowContext(ctx, `SELECT c.id,c.status,c.billing_model_source,c.model_mapping FROM channels c
+ JOIN channel_groups cg ON cg.channel_id=c.id WHERE cg.group_id=$1 AND c.status='active'`, product.ID).
+			Scan(&priceChannel.ID, &priceChannel.Status, &priceChannel.BillingModelSource, &mapping)
+		if errors.Is(err, sql.ErrNoRows) {
+			priceChannel = nil
+		} else if err != nil {
+			return nil, err
+		} else {
+			priceChannel.GroupIDs = []int64{product.ID}
+			if err = json.Unmarshal(mapping, &priceChannel.ModelMapping); err != nil {
+				return nil, err
+			}
+			priceChannel.ModelPricing, err = listChannelModelPricing(ctx, tx, priceChannel.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var raw sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT value::jsonb->'model_billing' FROM settings WHERE key=$1`, service.SettingKeyOAuthAutoConfig).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if raw.Valid && raw.String != "null" {
+			if err = json.Unmarshal([]byte(raw.String), &modelBilling); err != nil {
+				return nil, err
+			}
+		}
+	}
+	entities, err := observerAccountQuery(ctx, client.Account.Query()).Where(dbaccount.IDIn(ids...), dbaccount.DeletedAtIsNil()).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := newAccountRepositoryWithSQL(client, tx, nil).accountsToService(ctx, entities)
+	if err != nil {
+		return nil, err
+	}
+	// Include both native performance and AI-ops pauses in this same snapshot,
+	// as the original final-turn admission reader does.
+	paused, err := performancePaused(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int64]*service.Account, len(accounts))
+	for i := range accounts {
+		accounts[i].PerformancePaused = paused[accounts[i].ID]
+		byID[accounts[i].ID] = &accounts[i]
+	}
+	quality, err := readQualityScopesInTx(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := &service.ProcurementClassificationPreview{ProcurementCatalogSnapshot: service.ProcurementCatalogSnapshot{Catalog: catalog, Gaps: catalog.Gaps()}, Results: make([]service.ProcurementScopeClassification, 0, len(requests)), PolicyDraft: draftPreview}
+	availability := make(map[int64][]*service.AvailabilityReport, len(accounts))
+	for i := range accounts {
+		account := &accounts[i]
+		prepared := account
+		if account.HasManagedOpenAIConnections() && account.AuthConnectionID == "" {
+			prepared = nil // Inventory cannot certify a connection not selected here.
+		}
+		availability[account.ID], err = readAvailabilityReportsInTx(ctx, tx, "account_id", account.ID, prepared)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var tool *scheduledTestResultRead
+	if source != nil && service.ProcurementToolCallScopeCovered(requests[0].Scope) {
+		var planID, resultID int64
+		// Select the latest attempt, never the last pass. Frozen public model
+		// identity survives later rule edits, which the detail reader invalidates.
+		err = tx.QueryRowContext(ctx, `SELECT p.id,r.id FROM scheduled_test_plans p
+ JOIN scheduled_test_results r ON r.plan_id=p.id
+ WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
+ ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, requests[0].AccountID, service.ToolCallQuestionKind, requests[0].PublicModel).Scan(&planID, &resultID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil {
+			tool, err = readScheduledTestResultInTx(ctx, tx, planID, resultID)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	var traffic *service.ProcurementSourceTrafficObservation
+	if source != nil {
+		var at time.Time
+		if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
+			return nil, err
+		}
+		if service.AssessProcurementSourceObservation(source, *command.SourceMapping, requests[0], at).State == "matching" {
+			traffic = readProcurementSourceTraffic(ctx, tx, source, byID[requests[0].AccountID], requests[0].Scope, at)
+		}
+	}
+	// Expiry is checked at the end of loading, not at transaction start.
+	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&out.ObservedAt); err != nil {
+		return nil, err
+	}
+	qualityRules := quality.assess(out.ObservedAt)
+	for _, request := range requests {
+		result := service.ClassifyProcurementScope(catalog, byID[request.AccountID], request, out.ObservedAt, product, command.EvaluateCandidate)
+		if command.SourceMapping != nil {
+			result.SourceObservation = service.AssessProcurementSourceObservation(source, *command.SourceMapping, request, out.ObservedAt)
+		}
+		if result.SourceObservation == nil || result.SourceObservation.State == "matching" {
+			result.Quality = service.AssessQualityScopeEvidence(byID[request.AccountID], request.Scope, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
+			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
+			if result.SourceObservation != nil {
+				result.Traffic = traffic
+				result.ToolCall = &service.ProcurementToolCallObservation{Version: 1, Status: "scope_not_covered"}
+				if service.ProcurementToolCallScopeCovered(request.Scope) {
+					result.ToolCall.Status = "not_observed"
+					if tool != nil {
+						sample := tool.assess(out.ObservedAt)
+						result.ToolCall = &service.ProcurementToolCallObservation{Version: 1, Status: "historical", PlanID: sample.PlanID, ResultID: sample.ID,
+							StartedAt: &sample.StartedAt, FinishedAt: &sample.FinishedAt, Probe: sample.PelicanConfig.ToolCallResult, Validity: sample.ToolCallValidity}
+					}
+				}
+			}
+		}
+		if result.Product != nil {
+			if command.SourceMapping != nil {
+				result.Product.Version = 3
+				result.Product.SourceObservation = result.SourceObservation
+				result.Product.SourceApproval = service.AssessProcurementSourceGroupApproval(product, source)
+			}
+			if command.SaleUserID != nil {
+				result.Product.PriceBasis, result.Product.SaleUserID = "user_group", command.SaleUserID
+			}
+			if len(pricing) == 1 {
+				result.Product.ComponentPrice = pricing[0](ctx, service.ProcurementComponentPriceInput{
+					Account: byID[request.AccountID], Request: request, Product: product, Channel: priceChannel, ModelBilling: modelBilling,
+					ProductPreview: result.Product, EvaluatedAt: out.ObservedAt, ReadStarted: readStarted,
+				})
+			}
+			result.Product.AssessEvidence(product.ProcurementPolicy, result.Quality, result.Availability, out.ObservedAt)
+		}
+		out.Results = append(out.Results, result)
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// The same CTE supplies the original operations page. Only exact, private
+// current-route selection and the public aggregate projection differ here.
+func readProcurementSourceTraffic(ctx context.Context, tx *sql.Tx, source *service.ProcurementSourceMapping, account *service.Account, scope service.AvailabilityRequestScope, at time.Time) *service.ProcurementSourceTrafficObservation {
+	out := &service.ProcurementSourceTrafficObservation{Version: 1, Status: "scope_not_covered", Source: "retained_physical_transport_attempts",
+		SamplingBasis: "recorded_model_and_options", TrafficSource: "gateway_ingress", SupplierGroupStatus: "not_observed", ModelIdentity: "unknown",
+		WindowFrom: at.Add(-24 * time.Hour).UTC(), WindowUntil: at.UTC()}
+	expected := service.ProcurementSourceTrafficRequest(account, scope)
+	fingerprint, known := service.AvailabilityPreparedRouteFingerprint(account)
+	if expected == nil || !known {
+		return out
+	}
+	out.Model, out.Transport, out.Status = expected.Model, "http", "query_failed"
+	if scope.Protocol == "responses_ws_v2" {
+		out.Transport = "ws_turn"
+	}
+	raw, err := json.Marshal(expected)
+	if err != nil {
+		return out
+	}
+	query := upstreamAttemptsCTEs + `, source_window AS (
+ SELECT GREATEST($1::timestamptz,m.updated_at,g.updated_at,s.updated_at) AS since
+ FROM procurement_supplier_group_accounts m JOIN procurement_supplier_groups g ON g.id=m.source_group_id
+ JOIN procurement_supplier_sites s ON s.id=g.site_id WHERE m.id=$12
+), matching AS (
+ SELECT * FROM attributed WHERE identity_known AND raw_request_confirmed AND traffic_source='gateway_ingress'
+ AND route_fingerprint=$9 AND credential_fingerprint=$10 AND request_scope=$11::jsonb
+ AND started_at>=(SELECT since FROM source_window)
+), stats AS (SELECT ` + upstreamAttemptsAggregate + `,` + upstreamAttemptCacheAggregate + ` raw_cache,
+ ` + upstreamAttemptOutputAggregate + ` output,
+ jsonb_build_object('version',1,'source',CASE $13 WHEN 'ws_turn' THEN 'canonical_physical_ws_turn_generation_start'
+ ELSE 'canonical_physical_http_attempt' END,'first_byte',` + upstreamWaitAggregate("wait_first_byte") + `,
+ 'first_event',` + upstreamWaitAggregate("wait_first_event") + `,'first_reasoning',` + upstreamWaitAggregate("wait_first_reasoning") + `,
+ 'first_text',` + upstreamWaitAggregate("wait_first_text") + `) waits FROM matching)
+ SELECT jsonb_build_object('window_from',(SELECT since FROM source_window),'stats',(SELECT to_jsonb(s) FROM stats s))`
+	section := readUpstreamSection(ctx, tx, query, out.WindowFrom, out.WindowUntil, fmt.Sprintf(`[{"id":%d}]`, account.ID), "", account.ID, int64(0), "", "upstream",
+		hex.EncodeToString(fingerprint[:]), config.UpstreamKeyFingerprint(account.GetCredential("api_key")), string(raw), source.ID, out.Transport)
+	var data struct {
+		From  time.Time       `json:"window_from"`
+		Stats json.RawMessage `json:"stats"`
+	}
+	var count struct {
+		Attempts int64 `json:"attempts"`
+	}
+	if section.Status != "ready" || json.Unmarshal(section.Data, &data) != nil || data.From.IsZero() ||
+		data.From.Before(out.WindowFrom) || data.From.After(out.WindowUntil) || json.Unmarshal(data.Stats, &count) != nil || count.Attempts < 0 {
+		return out
+	}
+	out.WindowFrom, out.Status = data.From, "no_samples"
+	if count.Attempts > 0 {
+		out.Status, out.Stats = "observed", data.Stats
+	}
+	return out
+}
+
+// Caller holds the same read-only snapshot as the product policy. A missing,
+// disabled, foreign or self source invalidates the whole selected authority.
+func loadProcurementSources(ctx context.Context, db sqlQueryer, product *service.Group) (*domain.ProcurementSourceSnapshot, error) {
+	policy := product.ProcurementPolicy
+	if policy == nil || policy.Version < 6 || policy.SourceGroupIDs == nil {
+		return nil, nil
+	}
+	if policy.Validate() != nil {
+		return nil, service.ErrProcurementPolicyInvalid
+	}
+	groups := policy.SourceGroupIDs
+	out := &domain.ProcurementSourceSnapshot{Version: 1, ProductGroupID: product.ID, PolicyRevision: policy.Revision, GroupIDs: append([]int64{}, groups...), AccountIDs: []int64{}}
+	var count int
+	if err := scanSingleRow(ctx, db, `SELECT count(*) FROM groups WHERE id=ANY($1) AND id<>$2 AND deleted_at IS NULL AND status='active' AND platform=$3`, []any{pq.Array(groups), product.ID, product.Platform}, &count); err != nil {
+		return nil, err
+	}
+	if count != len(groups) {
+		return nil, service.ErrProcurementPolicyInvalid
+	}
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT a.id FROM account_groups ag JOIN accounts a ON a.id=ag.account_id WHERE ag.group_id=ANY($1) AND a.deleted_at IS NULL AND a.platform=$2 ORDER BY a.id LIMIT 10001`, pq.Array(groups), product.Platform)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out.AccountIDs = append(out.AccountIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := out.ValidateFor(product.ID, policy); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

@@ -406,9 +406,10 @@ func TestAIOpsPostgresObservationRequiresSameCompleteCohort(t *testing.T) {
 			action.CreatedAt = time.Now().UTC().Add(-3 * time.Minute)
 			action.ObservationStartedAt = time.Now().UTC().Add(-2 * time.Minute)
 			action.ObserveUntil = time.Now().UTC().Add(-time.Second)
-			if kind == "before_propagation" {
+			switch kind {
+			case "before_propagation":
 				action.ObservationStartedAt = time.Now().UTC().Add(-10 * time.Second)
-			} else if kind == "legacy_observation" {
+			case "legacy_observation":
 				action.ObservationStartedAt = time.Time{}
 			}
 			_, err = integrationDB.Exec(`UPDATE ai_ops_actions SET status=$2,data=$3 WHERE id=$1`, action.ID, action.Status, aiOpsJSON(action))
@@ -418,13 +419,14 @@ func TestAIOpsPostgresObservationRequiresSameCompleteCohort(t *testing.T) {
 			require.NoError(t, integrationDB.QueryRow(`SELECT data FROM ai_ops_actions WHERE id=$1`, action.ID).Scan(&raw))
 			var got service.AIOpsAction
 			require.NoError(t, json.Unmarshal(raw, &got))
-			if kind == "matching" {
+			switch kind {
+			case "matching":
 				require.Equal(t, "succeeded", got.Status)
 				require.Equal(t, "post_change_verified", got.ReasonCode)
-			} else if kind == "matching_regression" {
+			case "matching_regression":
 				require.Equal(t, "rolled_back", got.Status)
 				require.Equal(t, "error_rate_regressed", got.ReasonCode)
-			} else {
+			default:
 				require.Equal(t, "inconclusive", got.Status, "non-comparable evidence must not prove success or trigger rollback")
 				reason := "post_change_cohort_changed"
 				if kind == "before_propagation" || kind == "legacy_observation" {

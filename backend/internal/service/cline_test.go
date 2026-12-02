@@ -16,20 +16,6 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// clineTestAccount 只带 api_key：端点与测试模型全部来自 provider profile。
-func clineTestAccount(id int64) *Account {
-	return &Account{
-		ID:          id,
-		Name:        "cline",
-		Platform:    PlatformCline,
-		Type:        AccountTypeAPIKey,
-		Status:      StatusActive,
-		Schedulable: true,
-		Concurrency: 1,
-		Credentials: map[string]any{"api_key": "cline_test_key", "api_protocol": APIProtocolAdaptive},
-	}
-}
-
 // withClinePassSnapshot 模拟用量探测写入的 ClinePass 窗口快照。
 func withClinePassSnapshot(account *Account, extra map[string]any) *Account {
 	account.Extra = map[string]any{"cline_5h_used_percent": 10.0, "cline_weekly_used_percent": 20.0, "cline_monthly_used_percent": 30.0}
@@ -610,13 +596,13 @@ func TestCNProviderBalanceCheckRunOnceProbesClineUsage(t *testing.T) {
 	upstream := newClineAccountUpstream(commandCodeAlphaResponse{status: http.StatusOK, body: clineUsageLimitsBody}, `{"success":true,"data":{"balance":200000}}`)
 	cfg := clineUsageTestConfig()
 	svc := &CNProviderBalanceCheckService{
-		accountRepo:    repo,
+		accountRepo:    cnQueueStoredAccounts{repo, &fakeCNCheckRepo{}},
 		balanceService: NewCNProviderBalanceService(repo, nil, upstream, cfg),
 		quotaService:   NewCNProviderQuotaService(repo, nil, upstream, cfg),
 		cfg:            cfg,
 	}
 
-	svc.runOnce()
+	svc.runOnce(t.Context())
 
 	require.Len(t, upstream.requests, 6, "usage-limits + me + balance for each official account")
 	require.Len(t, repo.extraWrites, 2)
@@ -633,9 +619,9 @@ func TestCNProviderBalanceCheckRunOnceDispatchesAccountProbesByPlatform(t *testi
 	cline := *clineTestAccount(2)
 	repo := &commandCodeCheckRepo{accounts: []Account{commandCode, cline}}
 	prober := &commandCodeBalanceProber{balance: 0.2}
-	svc := &CNProviderBalanceCheckService{accountRepo: repo, quotaService: prober, cfg: clineUsageTestConfig()}
+	svc := &CNProviderBalanceCheckService{accountRepo: cnQueueStoredAccounts{repo, &fakeCNCheckRepo{}}, quotaService: prober, cfg: clineUsageTestConfig()}
 
-	svc.runOnce()
+	svc.runOnce(t.Context())
 
 	require.ElementsMatch(t, []int64{1, 2}, prober.probed)
 	require.Equal(t, []int64{1}, repo.paused)

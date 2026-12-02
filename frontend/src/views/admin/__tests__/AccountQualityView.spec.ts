@@ -3,13 +3,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import AccountQualityView from '../AccountQualityView.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import MonitoringProbePlanBudget from '@/components/admin/account/MonitoringProbePlanBudget.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import * as accountsAPI from '@/api/admin/accounts'
 import scheduledTests from '@/api/admin/scheduledTests'
 import { updateQualityPreset, previewQualityOwnership, restoreQualityOwnership, removeQualityOwnedModel, createQualityPreset, listQualityPresets, type QualityRulePreset, createQualityTemplate, deleteQualityTemplate, listQualityPlans, listQualityOperations, listQualityTemplates, runQualityPlan, updateQualityTemplate, type QualityRuleTemplate } from '@/api/admin/accountQuality'
 import { useAccountQualityStore } from '@/stores/accountQuality'
 import { useAuthStore } from '@/stores/auth'
-import type { ScheduledTestPlan } from '@/types'
+import type { QualityMeasurement, ScheduledTestPlan, ScheduledTestResult } from '@/types'
 import { defaultQualityBPS, qualityRuleFields } from '@/utils/qualityRulePatch'
 vi.mock('@/components/admin/operations/SmartOpsNav.vue', () => ({ default: { template: '<nav />' } }))
 vi.mock('@/stores/auth', async () => {
@@ -28,7 +29,7 @@ vi.mock('@/api/admin/scheduledTests', () => {
 })
 vi.mock('@/api/admin/accounts', () => {
   const accountsAPI = {
-    list: vi.fn().mockResolvedValue({ items: [{ id: 1, name: 'Test account', platform: 'openai', type: 'oauth' }], total: 1 }),
+    getMonitoringProbeBudget: vi.fn(), previewMonitoringProbeCoverage: vi.fn(), list: vi.fn().mockResolvedValue({ items: [{ id: 1, name: 'Test account', platform: 'openai', type: 'oauth' }], total: 1 }),
     getAvailableModels: vi.fn().mockResolvedValue([]),
     getModelReasoning: vi.fn().mockResolvedValue({ supported_reasoning_levels: [], default_reasoning_level: '' }),
     probeOpenAICodexState: vi.fn().mockRejectedValue(new Error('unexpected_account_diagnostic')),
@@ -42,6 +43,36 @@ vi.mock('@/api/admin/groups', () => {
 vi.mock('@/components/account/ModelWhitelistSelector.vue', () => ({ default: { props: ['modelValue'], template: '<div data-testid="model-selector">{{ modelValue.join(",") }}</div>' } }))
 const mountView = () => mount(AccountQualityView, { global: { plugins: [createPinia()], stubs: { Teleport: true, AppLayout: { template: '<main><slot /></main>' } } } })
 describe('quality operations', () => {
+  it('edits the independent quality lifetime without changing availability', async () => {
+    const rule = rules()[0]
+    Object.assign(rule.pelican_config!, { question_kind: 'candy', prompt: 'Return 21', availability: { valid_for_seconds: 120 } })
+    Object.assign(rule.pelican_config!.quality!, { expected_answer: '21', evidence_valid_for_seconds: 3600, judge: { group_id: 9, model_id: 'judge', prompt: 'grade' } })
+    vi.mocked(listQualityPlans).mockResolvedValue([rule])
+    const wrapper = mountView(); await flushPromises()
+    ;(wrapper.vm as any).edit(rule); await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[data-testid="quality-evidence-validity"]').element.value).toBe('3600')
+    await wrapper.get('[data-testid="quality-evidence-validity"]').setValue('7200')
+    await (wrapper.vm as any).save()
+    expect(scheduledTests.update).toHaveBeenCalledWith(1, expect.objectContaining({ pelican_config: expect.objectContaining({
+      availability: { valid_for_seconds: 120 }, quality: expect.objectContaining({ evidence_valid_for_seconds: 7200 }) }) }))
+    wrapper.unmount()
+  })
+  it('rejects a too-short answer lifetime and hides it for account-state probes', async () => {
+    const rule = rules()[0]
+    Object.assign(rule.pelican_config!, { question_kind: 'candy', prompt: 'Return 21' })
+    Object.assign(rule.pelican_config!.quality!, { expected_answer: '21', judge: { group_id: 9, model_id: 'judge', prompt: 'grade' } })
+    vi.mocked(listQualityPlans).mockResolvedValue([rule])
+    const wrapper = mountView(); await flushPromises()
+    ;(wrapper.vm as any).edit(rule); await flushPromises()
+    await wrapper.get('[data-testid="quality-evidence-validity"]').setValue('59')
+    await (wrapper.vm as any).save()
+    expect(scheduledTests.update).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('qualityOps.invalidEvidenceValidity')
+    ;(wrapper.vm as any).form.pelican_config.question_kind = 'state_probe'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="quality-evidence-validity"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('edits and saves availability budgets on an existing quality rule', async () => {
     const rule = rules()[0]
     rule.pelican_config!.question_kind = 'candy'
@@ -80,6 +111,64 @@ describe('quality operations', () => {
   const preset = (): QualityRulePreset => ({ id: 17, name: 'Saved probe', model_id: 'preset-model', cron_expression: '0 * * * *', enabled: false, max_results: 75,
     pelican_config: { question_kind: 'state_probe', test_channel: 'account', prompt: '', reasoning_effort: 'high', parallel_count: 1,
       quality: { action: 'observe_only', expected_answer: '', remove_group_ids: [], auto_restore: false } }, created_at: '', updated_at: '' })
+
+  it('previews the normalized single-rule save payload without saving or running it', async () => {
+    const rule = rules()[0]
+    vi.mocked(listQualityPlans).mockResolvedValue([rule])
+    const wrapper = mountView(); await flushPromises()
+    ;(wrapper.vm as any).edit(rule); await flushPromises()
+    const panel = wrapper.getComponent(MonitoringProbePlanBudget)
+    const draft = panel.props('draft')
+    expect(draft).toMatchObject({ plan_id: 1, account_id: 1, model_id: 'model-1', cron_expression: rule.cron_expression,
+      pelican_config: { question_kind: 'state_probe', prompt: '', parallel_count: 1, model_ids: ['model-1'] } })
+    expect(draft.pelican_config?.quality).not.toHaveProperty('judge')
+    expect(accountsAPI.getMonitoringProbeBudget).not.toHaveBeenCalled()
+    vi.mocked(accountsAPI.getMonitoringProbeBudget).mockResolvedValueOnce({ settings: { revision: 7, enabled: true } } as any)
+    vi.mocked(accountsAPI.previewMonitoringProbeCoverage).mockRejectedValueOnce({ response: { status: 409 } })
+    await panel.get('[data-testid="plan-budget-preview"]').trigger('click'); await flushPromises()
+    expect(accountsAPI.previewMonitoringProbeCoverage).toHaveBeenCalledWith({ revision: 7, enabled: true, plan_draft: draft }, { signal: expect.any(AbortSignal) })
+    expect(panel.get('[data-testid="plan-budget-error"]').text()).toBe('admin.scheduledTests.planBudget.conflict')
+    expect(scheduledTests.update).not.toHaveBeenCalled()
+    expect(scheduledTests.create).not.toHaveBeenCalled()
+    expect(runQualityPlan).not.toHaveBeenCalled()
+    await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
+    const { plan_id: _plan, account_id: _account, ...body } = draft
+    expect(scheduledTests.update).toHaveBeenCalledWith(1, body)
+    wrapper.unmount()
+  })
+
+  it('uses the chosen new account and never previews a template or multiple accounts as one plan', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    vm.newPlan(); await flushPromises()
+    expect(wrapper.findComponent(MonitoringProbePlanBudget).exists()).toBe(false)
+    expect(wrapper.get('[data-testid="quality-budget-scope-hint"]').text()).toBe('admin.scheduledTests.planBudget.singleAccountOnly')
+    vm.accountScope = 'manual'; vm.selectedAccounts = [4]; vm.form.pelican_config.quality.action = 'observe_only'; await flushPromises()
+    expect(wrapper.getComponent(MonitoringProbePlanBudget).props('draft')).toMatchObject({ plan_id: 0, account_id: 4 })
+    vm.selectedAccounts = [4, 5]; await flushPromises()
+    expect(wrapper.findComponent(MonitoringProbePlanBudget).exists()).toBe(false)
+    vm.selectedAccounts = [5]; await flushPromises()
+    expect(wrapper.getComponent(MonitoringProbePlanBudget).props('draft').account_id).toBe(5)
+    vm.form.model_id = ''; await flushPromises()
+    expect(wrapper.findComponent(MonitoringProbePlanBudget).exists()).toBe(false)
+    expect(wrapper.get('[data-testid="quality-budget-invalid"]').text()).toBe('admin.scheduledTests.planBudget.completeDraft')
+    expect(accountsAPI.getMonitoringProbeBudget).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['bulk', 'template', 'preset', 'observer'])('does not advertise a single-plan budget for %s', async kind => {
+    const rule = rules()[0]
+    vi.mocked(listQualityPlans).mockResolvedValue(rules())
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    if (kind === 'bulk') { vm.selectedRuleIds = [1, 2]; vm.editSelectedRules() }
+    if (kind === 'template') vm.editTemplate(groupRule())
+    if (kind === 'preset') vm.saveRuleAsPreset(rule)
+    if (kind === 'observer') { useAuthStore().user!.role = 'observer'; vm.edit(rule) }
+    await flushPromises()
+    expect(wrapper.findComponent(MonitoringProbePlanBudget).exists()).toBe(false)
+    expect(accountsAPI.getMonitoringProbeBudget).not.toHaveBeenCalled()
+    expect(accountsAPI.previewMonitoringProbeCoverage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 
   it('defaults new OAuth cleanup to six rounds and saves a custom limit on a new rule', async () => {
     const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
@@ -1754,6 +1843,308 @@ describe('quality operations', () => {
     expect(vi.mocked(scheduledTests.create).mock.calls.map(([request]) => request.account_id)).toEqual([1, 2, 2])
     wrapper.unmount()
   })
+  const measurementSample = (): QualityMeasurement => ({
+    version: 1, measurement_hash: 'a'.repeat(64), policy_hash: 'b'.repeat(64), rule_version: '2026-11-17T00:00:00Z',
+    requested_model: 'public-model', question_kind: 'random_reasoning', question_version: 'fixture-v1',
+    observed_at: '2026-11-17T01:00:00Z', completed_at: '2026-11-17T01:00:03Z', valid_until: null,
+    scope: { version: 4, model: 'wire-model', protocol: 'responses', stream: false, service_tier: 'priority', reasoning_effort: 'high', capability: 'text' },
+    dimensions: {
+      answer_correctness: { status: 'fail', reason: 'graded_incorrect', score: 0, sample_count: 1 },
+      transport: { status: 'pass', reason: 'completed_response', score: 1, sample_count: 1 },
+      grading: { status: 'pass', reason: 'grading_completed', score: 1, sample_count: 1 },
+      reported_model: { status: 'unknown', reason: 'model_declaration_not_observed', score: null, sample_count: 0 },
+      model_identity: { status: 'unknown', reason: 'independent_baseline_not_observed', score: null, sample_count: 0 },
+    },
+  })
+  const openMeasurement = async (value?: QualityMeasurement, validity?: ScheduledTestResult['quality_measurement_validity'], judgment?: ScheduledTestResult['quality_judgment']) => {
+    const operation = { id: 101, plan_id: 4, account_id: 1, account_name: 'Synthetic account', status: 'failed',
+      error_message: 'answer_mismatch', quality_action: 'inconclusive', passed_count: 0, total_count: 1, result_ids: [101] }
+    vi.mocked(scheduledTests.getResult).mockResolvedValue({ ...operation, response_text: '41', quality_measurement_validity: validity,
+      pelican_config: { quality_measurement: value }, quality_judgment: judgment || { verdict: 'incorrect', reason: 'Different answer' } } as any)
+    const wrapper = mountView(); await flushPromises()
+    await (wrapper.vm as any).operationDetails(operation); await flushPromises()
+    return wrapper
+  }
+  it.each(['match', 'mismatch', 'conflict', 'legacy', 'malformed', 'future'] as const)('separates model declaration %s from verified model identity', async scenario => {
+    const value = measurementSample()
+    if (scenario === 'match') value.dimensions.reported_model = { status: 'pass', reason: 'upstream_model_matches_request', score: 1, sample_count: 1 }
+    if (scenario === 'mismatch') value.dimensions.reported_model = { status: 'fail', reason: 'upstream_model_differs_from_request', score: 0, sample_count: 1 }
+    if (scenario === 'conflict') value.dimensions.reported_model = { status: 'unknown', reason: 'model_declaration_conflict', score: null, sample_count: 0 }
+    if (scenario === 'legacy') delete (value.dimensions as any).reported_model
+    if (scenario === 'malformed') value.dimensions.reported_model = { status: 'pass', reason: 'SYNTHETIC_PRIVATE_DECLARATION', score: 1, sample_count: 1 }
+    if (scenario === 'future') value.version = 99
+    const wrapper = await openMeasurement(value)
+    const declaration = wrapper.get('[data-testid="quality-measurement-reported_model"]')
+    const expected = scenario === 'match' ? 'pass' : scenario === 'mismatch' ? 'fail' : 'unknown'
+    expect(declaration.attributes('data-status')).toBe(expected)
+    expect(declaration.text()).toContain(`qualityOps.measurement.declarationStates.${expected}`)
+    if (scenario === 'mismatch') expect(declaration.get('span').classes()).toContain('text-amber-700')
+    expect(declaration.text()).not.toContain('SYNTHETIC_PRIVATE_DECLARATION')
+    if (scenario === 'legacy') expect(declaration.text()).toContain('qualityOps.measurement.reasons.model_declaration_not_observed')
+    expect(wrapper.get('[data-testid="quality-measurement-model_identity"]').attributes('data-status')).toBe('unknown')
+    expect(wrapper.get('[data-testid="quality-model-declaration-note"]').text()).toBe('qualityOps.measurement.modelDeclarationNote')
+    wrapper.unmount()
+  })
+  it.each(['responded', 'blocked', 'inconclusive'] as const)('separates ordinary grader dependency %s from the answer and model identity', async status => {
+    const dependency = { version: 1, status, reason: status === 'responded' ? 'grading_completed' : status === 'blocked' ? 'all_slots_busy' : 'grading_uncertain',
+      candidate_accounts: 2, slot_checks: status === 'blocked' ? 2 : 1, busy_accounts: status === 'blocked' ? 2 : 0,
+      request_calls: status === 'blocked' ? 0 : 1, failed_calls: 0, budget_deferred_calls: 0,
+      self_grading_excluded: true, rule_removes_grading_group: true, independence: 'not_established' }
+    const wrapper = await openMeasurement(measurementSample(), undefined, { kind: 'llm', verdict: status === 'responded' ? 'incorrect' : 'unknown', reason: 'sample', dependency } as any)
+    const panel = wrapper.get('[data-testid="quality-judge-dependency"]')
+    expect(panel.attributes('data-status')).toBe(status)
+    expect(panel.text()).toContain(`qualityOps.judgeDependency.states.${status}`)
+    expect(panel.text()).toContain('qualityOps.judgeDependency.independence')
+    expect(panel.text()).toContain('qualityOps.judgeDependency.poolRisk')
+    expect(panel.get('[data-testid="judge-candidate-accounts"]').text()).toBe('2')
+    expect(wrapper.get('[data-testid="quality-measurement-answer_correctness"]').attributes('data-status')).toBe('fail')
+    expect(wrapper.get('[data-testid="quality-measurement-model_identity"]').attributes('data-status')).toBe('unknown')
+    wrapper.unmount()
+  })
+  it('does not label a legacy transport success as a passing answer when its grader is unknown', async () => {
+    const operation = { id: 301, plan_id: 4, account_id: 1, account_name: 'Legacy sample', status: 'success',
+      error_message: '', quality_action: 'inconclusive', passed_count: 0, total_count: 1, result_ids: [301] }
+    vi.mocked(scheduledTests.getResult).mockResolvedValue({ ...operation, response_text: '21', pelican_config: { question_kind: 'candy' },
+      quality_judgment: { kind: 'llm', verdict: 'unknown', reason: 'judge_no_available_account' } } as any)
+    const wrapper = mountView(); await flushPromises()
+    await (wrapper.vm as any).operationDetails(operation); await flushPromises()
+    const badge = wrapper.get('[data-testid="quality-result-badge"]')
+    expect(badge.text()).toBe('qualityOps.judgeUnknown')
+    expect(badge.classes()).toContain('tone-neutral')
+    wrapper.unmount()
+  })
+  it.each([null, 0])('does not turn unknown candidate inventory (%s) into zero', async candidates => {
+    const dependency = { version: 1, status: 'blocked', reason: candidates === null ? 'judge_group_unavailable' : 'no_candidates',
+      candidate_accounts: candidates, slot_checks: 0, busy_accounts: 0, request_calls: 0, failed_calls: 0, budget_deferred_calls: 0,
+      self_grading_excluded: true, rule_removes_grading_group: false, independence: 'not_established' }
+    const wrapper = await openMeasurement(undefined, undefined, { kind: 'llm', verdict: 'unknown', reason: 'sample', dependency } as any)
+    expect(wrapper.get('[data-testid="judge-candidate-accounts"]').text()).toBe(candidates === null ? '—' : '0')
+    expect(wrapper.text()).not.toContain('qualityOps.judgeDependency.poolRisk')
+    wrapper.unmount()
+  })
+  it.each(['legacy', 'future', 'invalid-count', 'contradiction', 'forged-independence', 'foreign-reason', 'external'] as const)('keeps %s dependency diagnostics unknown without leaking raw values', async scenario => {
+    const dependency: any = { version: 1, status: 'responded', reason: 'grading_completed', candidate_accounts: 2, slot_checks: 1,
+      busy_accounts: 0, request_calls: 1, failed_calls: 0, budget_deferred_calls: 0,
+      self_grading_excluded: true, rule_removes_grading_group: false, independence: 'not_established' }
+    if (scenario === 'future') dependency.version = 99
+    if (scenario === 'invalid-count') dependency.request_calls = -1
+    if (scenario === 'contradiction') dependency.candidate_accounts = 0
+    if (scenario === 'forged-independence') dependency.independence = 'verified'
+    if (scenario === 'foreign-reason') dependency.reason = 'SYNTHETIC_PRIVATE_REASON'
+    const wrapper = await openMeasurement(undefined, undefined, { kind: scenario === 'external' ? 'jev' : 'llm', verdict: 'incorrect', reason: 'sample', dependency: scenario === 'legacy' ? undefined : dependency } as any)
+    const panel = wrapper.get('[data-testid="quality-judge-dependency"]')
+    expect(panel.attributes('data-status')).toBe('unknown')
+    expect(panel.text()).not.toContain('SYNTHETIC_PRIVATE_REASON')
+    expect(panel.find('[data-testid="judge-candidate-accounts"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('shows independent historical dimensions, real wire scope and no current admission', async () => {
+    const wrapper = await openMeasurement(measurementSample())
+    expect(wrapper.get('[data-testid="quality-measurement-answer_correctness"]').attributes('data-status')).toBe('fail')
+    expect(wrapper.get('[data-testid="quality-measurement-answer_correctness"]').text()).toContain('0/1')
+    for (const dimension of ['transport', 'grading']) {
+      expect(wrapper.get(`[data-testid="quality-measurement-${dimension}"]`).attributes('data-status')).toBe('pass')
+    }
+    expect(wrapper.get('[data-testid="quality-measurement-model_identity"]').attributes('data-status')).toBe('unknown')
+    const panel = wrapper.get('[data-testid="quality-measurement"]')
+    expect(panel.text()).toContain('qualityOps.measurement.currentUnknown')
+    for (const fact of ['public-model', 'wire-model', 'responses', 'priority', 'high', 'text', 'fixture-v1', 'qualityOps.measurement.nonStreaming']) {
+      expect(panel.text()).toContain(fact)
+    }
+    expect(wrapper.text()).toContain('Different answer')
+    wrapper.unmount()
+  })
+  it.each(['within_window', 'expired', 'rule_changed', 'rule_paused', 'assessment_not_observed', 'contradiction'] as const)('shows the database window separately from admission (%s)', async state => {
+    const value = measurementSample()
+    value.valid_for_seconds = 60
+    value.valid_until = '2026-11-17T01:01:00Z'
+    const status = state === 'expired' || state === 'within_window' ? state : 'unknown'
+    const validity = state === 'assessment_not_observed' ? undefined : {
+      status: state === 'contradiction' ? 'within_window' as const : status,
+      reason: state === 'contradiction' ? 'within_window' : state,
+      evaluated_at: state === 'within_window' ? '2026-11-17T01:00:30Z' : '2026-11-17T01:01:00Z',
+    }
+    const wrapper = await openMeasurement(value, validity)
+    const panel = wrapper.get('[data-testid="quality-measurement-validity"]')
+    expect(panel.attributes('data-status')).toBe(status)
+    expect(panel.text()).toContain(`qualityOps.measurement.validityReasons.${state === 'contradiction' ? 'invalid_measurement' : state}`)
+    expect(wrapper.get('[data-testid="quality-measurement-answer_correctness"]').attributes('data-status')).toBe('fail')
+    expect(wrapper.get('[data-testid="quality-measurement-current"]').text()).toBe('qualityOps.measurement.currentUnknown')
+    wrapper.unmount()
+  })
+  it.each([
+    ['latest_complete', 'latest_complete', 2, 2], ['superseded', 'different_claim', 1, 1], ['running', 'round_running', 1, 2],
+    ['incomplete', 'round_incomplete', 1, 2], ['incomplete', 'comparison_pending', 2, 2], ['incomplete', 'lease_expired', 1, 2],
+    ['incomplete', 'round_not_finished', 1, 1], ['unknown', 'round_not_tracked', 1, 1], ['unknown', 'untracked_run', 1, 1],
+    ['unknown', 'rule_changed', 1, 1], ['unknown', 'rule_paused', 1, 1],
+  ] as const)('shows registered-round evidence independently (%s/%s)', async (status, reason, count, expected) => {
+    const wrapper = await openMeasurement(measurementSample(), { status: 'unknown', reason: 'validity_not_declared', evaluated_at: '2026-11-17T01:00:30Z',
+      round: { status, reason, sample_count: count, expected_sample_count: expected } })
+    const panel = wrapper.get('[data-testid="quality-measurement-round"]')
+    expect(panel.attributes('data-status')).toBe(status)
+    expect(panel.text()).toContain(`qualityOps.measurement.roundReasons.${reason}`)
+    expect(wrapper.get('[data-testid="quality-measurement-validity"]').attributes('data-status')).toBe('unknown')
+    expect(wrapper.get('[data-testid="quality-measurement-answer_correctness"]').attributes('data-status')).toBe('fail')
+    expect(wrapper.get('[data-testid="quality-measurement-current"]').text()).toBe('qualityOps.measurement.currentUnknown')
+    wrapper.unmount()
+  })
+  it.each([
+    { status: 'latest_complete', reason: 'latest_complete', sample_count: 0, expected_sample_count: 0 },
+    { status: 'latest_complete', reason: 'latest_complete', sample_count: 1, expected_sample_count: 2 },
+    { status: 'latest_complete', reason: 'latest_complete', sample_count: 1, expected_sample_count: null },
+    { status: 'latest_complete', reason: 'different_claim', sample_count: 1, expected_sample_count: 1 },
+    { status: 'running', reason: 'round_running', sample_count: 0.5, expected_sample_count: 2 },
+    { status: 'latest_complete', reason: 'latest_complete', sample_count: 401, expected_sample_count: 401 },
+    { status: 'future', reason: 'latest_complete', sample_count: 1, expected_sample_count: 1 },
+  ])('keeps malformed round assessments unknown (%j)', async round => {
+    const wrapper = await openMeasurement(measurementSample(), { status: 'unknown', reason: 'validity_not_declared', evaluated_at: '2026-11-17T01:00:30Z', round } as any)
+    const panel = wrapper.get('[data-testid="quality-measurement-round"]')
+    expect(panel.attributes('data-status')).toBe('unknown')
+    expect(panel.text()).toContain('qualityOps.measurement.roundReasons.invalid_round_assessment')
+    wrapper.unmount()
+  })
+  it('keeps a missing round assessment unknown for older servers', async () => {
+    const wrapper = await openMeasurement(measurementSample())
+    expect(wrapper.get('[data-testid="quality-measurement-round"]').attributes('data-status')).toBe('unknown')
+    expect(wrapper.get('[data-testid="quality-measurement-round"]').text()).toContain('qualityOps.measurement.roundReasons.round_assessment_not_observed')
+    wrapper.unmount()
+  })
+  it.each([
+    ['matching', 'route_matches'], ['changed', 'route_changed'], ['changed', 'connection_changed'],
+    ['unavailable', 'account_unavailable'], ['unavailable', 'connection_unavailable'],
+    ['unknown', 'route_not_observed'], ['unknown', 'invalid_route_evidence'],
+  ] as const)('shows configured-route evidence independently (%s/%s)', async (status, reason) => {
+    const wrapper = await openMeasurement(measurementSample(), { status: 'unknown', reason: 'validity_not_declared', evaluated_at: '2026-11-17T01:00:30Z', route: { status, reason } })
+    const panel = wrapper.get('[data-testid="quality-measurement-route"]')
+    expect(panel.attributes('data-status')).toBe(status)
+    expect(panel.text()).toContain(`qualityOps.measurement.routeReasons.${reason}`)
+    expect(wrapper.get('[data-testid="quality-measurement-answer_correctness"]').attributes('data-status')).toBe('fail')
+    expect(wrapper.get('[data-testid="quality-measurement-current"]').text()).toBe('qualityOps.measurement.currentUnknown')
+    wrapper.unmount()
+  })
+  it.each([
+    { status: 'matching', reason: 'route_changed' }, { status: 'matching', reason: 'future-reason' },
+    { status: 'future', reason: 'route_matches' }, { status: null, reason: null },
+  ])('keeps malformed route assessments unknown (%j)', async route => {
+    const wrapper = await openMeasurement(measurementSample(), { status: 'unknown', reason: 'validity_not_declared', evaluated_at: '2026-11-17T01:00:30Z', route } as any)
+    const panel = wrapper.get('[data-testid="quality-measurement-route"]')
+    expect(panel.attributes('data-status')).toBe('unknown')
+    expect(panel.text()).toContain('qualityOps.measurement.routeReasons.invalid_route_assessment')
+    wrapper.unmount()
+  })
+  it('keeps an older server or an invalid read time from asserting a matching route', async () => {
+    let wrapper = await openMeasurement(measurementSample())
+    expect(wrapper.get('[data-testid="quality-measurement-route"]').text()).toContain('qualityOps.measurement.routeReasons.route_assessment_not_observed')
+    wrapper.unmount()
+    wrapper = await openMeasurement(measurementSample(), { status: 'unknown', reason: 'validity_not_declared', evaluated_at: '2026-11-17T00:00:00Z', route: { status: 'matching', reason: 'route_matches' } })
+    expect(wrapper.get('[data-testid="quality-measurement-route"]').attributes('data-status')).toBe('unknown')
+    wrapper.unmount()
+  })
+  it('re-reads measured details instead of reusing an old window assessment', async () => {
+    const value = measurementSample()
+    const wrapper = await openMeasurement(value)
+    const before = vi.mocked(scheduledTests.getResult).mock.calls.length
+    await (wrapper.vm as any).selectResult({ id: 101 }); await flushPromises()
+    expect(vi.mocked(scheduledTests.getResult).mock.calls.length).toBe(before + 1)
+    wrapper.unmount()
+  })
+  it.each([
+    ['unchanged', 'no_new_registered_fault'], ['invalidated', 'business_fault_recorded'],
+    ['unknown', 'fault_not_tracked'], ['unknown', 'invalid_fault_evidence'],
+    ['unknown', 'fault_tracking_not_current'], ['unknown', 'route_not_current'],
+  ] as const)('keeps registered-fault evidence separate from answer correctness (%s/%s)', async (status, reason) => {
+    const wrapper = await openMeasurement(measurementSample(), {
+      status: 'unknown', reason: 'validity_not_declared', evaluated_at: '2026-11-17T01:00:30Z',
+      route: { status: 'matching', reason: 'route_matches' }, fault: { status, reason },
+    })
+    const panel = wrapper.get('[data-testid="quality-measurement-fault"]')
+    expect(panel.attributes('data-status')).toBe(status)
+    expect(panel.text()).toContain(`qualityOps.measurement.faultReasons.${reason}`)
+    expect(wrapper.get('[data-testid="quality-measurement-answer_correctness"]').attributes('data-status')).toBe('fail')
+    expect(wrapper.get('[data-testid="quality-measurement-current"]').text()).toBe('qualityOps.measurement.currentUnknown')
+    wrapper.unmount()
+  })
+  it.each([
+    { status: 'unchanged', reason: 'business_fault_recorded' }, { status: 'invalidated', reason: 'no_new_registered_fault' },
+    { status: 'healthy', reason: 'no_new_registered_fault' }, { status: 'unchanged', reason: 'future-reason' },
+    { status: null, reason: null },
+  ])('keeps malformed fault assessments unknown (%j)', async fault => {
+    const wrapper = await openMeasurement(measurementSample(), {
+      status: 'unknown', reason: 'validity_not_declared', evaluated_at: '2026-11-17T01:00:30Z',
+      route: { status: 'matching', reason: 'route_matches' }, fault,
+    } as any)
+    expect(wrapper.get('[data-testid="quality-measurement-fault"]').attributes('data-status')).toBe('unknown')
+    expect(wrapper.get('[data-testid="quality-measurement-fault"]').text()).toContain('qualityOps.measurement.faultReasons.invalid_fault_assessment')
+    wrapper.unmount()
+  })
+  it.each(['missing', 'old-read-time', 'changed-route', 'unknown-route'])('does not certify fault continuity with %s', async scenario => {
+    const assessment: any = {
+      status: 'unknown', reason: 'validity_not_declared', evaluated_at: '2026-11-17T01:00:30Z',
+      route: { status: 'matching', reason: 'route_matches' }, fault: { status: 'unchanged', reason: 'no_new_registered_fault' },
+    }
+    if (scenario === 'missing') delete assessment.fault
+    if (scenario === 'old-read-time') assessment.evaluated_at = '2026-11-17T00:00:00Z'
+    if (scenario === 'changed-route') assessment.route = { status: 'changed', reason: 'route_changed' }
+    if (scenario === 'unknown-route') delete assessment.route
+    const wrapper = await openMeasurement(measurementSample(), assessment)
+    expect(wrapper.get('[data-testid="quality-measurement-fault"]').attributes('data-status')).toBe('unknown')
+    wrapper.unmount()
+  })
+  it.each(['round', 'route', 'fault'] as const)('keeps inherited object names unknown in %s assessments', async field => {
+    for (const status of ['constructor', '__proto__', 'toString']) {
+      const assessment: any = {
+        status: 'unknown', reason: 'validity_not_declared', evaluated_at: '2026-11-17T01:00:30Z',
+        round: { status: 'latest_complete', reason: 'latest_complete', sample_count: 1, expected_sample_count: 1 },
+        route: { status: 'matching', reason: 'route_matches' },
+        fault: { status: 'unchanged', reason: 'no_new_registered_fault' },
+      }
+      assessment[field].status = status
+      const wrapper = await openMeasurement(measurementSample(), assessment)
+      expect(wrapper.get(`[data-testid="quality-measurement-${field}"]`).attributes('data-status')).toBe('unknown')
+      expect(wrapper.get('[data-testid="quality-measurement-answer_correctness"]').attributes('data-status')).toBe('fail')
+      wrapper.unmount()
+    }
+  })
+  it.each([
+    ['future version', (m: QualityMeasurement) => { m.version = 99 }],
+    ['missing hash', (m: QualityMeasurement) => { m.measurement_hash = '' }],
+    ['bad policy hash', (m: QualityMeasurement) => { m.policy_hash = 'forged' }],
+    ['invalid observation time', (m: QualityMeasurement) => { m.observed_at = 'bad-time' }],
+    ['inverted times', (m: QualityMeasurement) => { m.completed_at = '2026-11-17T00:00:00Z' }],
+    ['missing dimension', (m: QualityMeasurement) => { delete (m.dimensions as any).transport }],
+    ['fractional count', (m: QualityMeasurement) => { m.dimensions.transport.sample_count = 0.5 }],
+    ['infinite score', (m: QualityMeasurement) => { m.dimensions.transport.score = Infinity }],
+    ['contradictory score', (m: QualityMeasurement) => { m.dimensions.transport.score = 0 }],
+    ['contradictory reason', (m: QualityMeasurement) => { m.dimensions.transport.reason = 'request_failed' }],
+    ['foreign reason', (m: QualityMeasurement) => { m.dimensions.transport.reason = 'graded_correct' }],
+    ['untrusted reason', (m: QualityMeasurement) => { m.dimensions.transport.reason = 'SYNTHETIC_PROVIDER_SECRET' }],
+  ])('keeps malformed evidence unknown: %s', async (_name, mutate) => {
+    const value = measurementSample(); mutate(value)
+    const wrapper = await openMeasurement(value)
+    const transport = wrapper.get('[data-testid="quality-measurement-transport"]')
+    expect(transport.attributes('data-status')).toBe('unknown')
+    expect(transport.text()).not.toContain('1/1')
+    expect(transport.text()).toContain('qualityOps.measurement.reasons.invalid_measurement')
+    expect(wrapper.text()).not.toContain('SYNTHETIC_PROVIDER_SECRET')
+    wrapper.unmount()
+  })
+  it('does not turn a supplied model identity pass or expiry into admission', async () => {
+    const value = measurementSample()
+    value.valid_until = '2099-01-01T00:00:00Z'
+    value.dimensions.model_identity = { status: 'pass', reason: 'graded_correct', score: 1, sample_count: 1 }
+    const wrapper = await openMeasurement(value)
+    const identity = wrapper.get('[data-testid="quality-measurement-model_identity"]')
+    expect(identity.attributes('data-status')).toBe('unknown')
+    expect(identity.text()).not.toContain('1/1')
+    expect(wrapper.get('[data-testid="quality-measurement-current"]').text()).toBe('qualityOps.measurement.currentUnknown')
+    wrapper.unmount()
+  })
+  it('leaves old history without measurement evidence unchanged', async () => {
+    const wrapper = await openMeasurement()
+    expect(wrapper.find('[data-testid="quality-measurement"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('41')
+    wrapper.unmount()
+  })
   it.each([false, true])('keeps wrong answers separate from missing shared controls (legacy=%s)', async legacy => {
     const batch = { id: 'synthetic-batch', started_at: '2026-01-01T00:00:00Z', start_deadline: '2026-01-01T00:02:00Z', closes_at: '2026-01-01T00:12:00Z', decision: 'no_passing_peer', peer_accounts: 2, peer_passed: 0, peer_failed: 2, peer_inconclusive: 0, comparison_key: 'synthetic', route: 'synthetic', mapped_model: 'test-model' }
     const cfg = { question_kind: 'random_reasoning', model_id: 'test-model', prompt: 'Synthetic question', reasoning_effort: 'medium', parallel_count: 1, random_question: {id: 'synthetic', family: 'paths', version: 'fixture'}, quality: { action: 'disable_scheduling', expected_answer: '42', auto_restore: false, remove_group_ids: [] }, quality_batch: legacy ? undefined : batch }
@@ -1885,6 +2276,74 @@ describe('quality operations', () => {
     expect(vm.judgmentReason(result)).toBe('qualityOps.jevReasons.credentials_rejected')
     result.quality_judgment.reason = 'SYNTHETIC_PROVIDER_SECRET'
     expect(vm.judgmentReason(result)).toBe('qualityOps.jevReasons.uncertain')
+    wrapper.unmount()
+  })
+  it.each(['not_configured', 'invalid_config', 'input_too_large', 'group_unavailable', 'model_not_allowed', 'accounts_unavailable',
+    'no_available_account', 'capacity_unavailable', 'request_failed', 'invalid_response'])('explains ordinary judge %s without treating it as a wrong answer', async reason => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const result = { status: 'failed', error_message: 'judge_inconclusive', quality_judgment: { verdict: 'unknown', reason: `judge_${reason}` } }
+    expect(vm.judgmentReason(result)).toBe(`qualityOps.llmReasons.${reason}`)
+    expect(vm.resultLabel(result)).toBe('qualityOps.judgeUnknown')
+    expect(vm.resultTone(result)).toBe('tone-neutral')
+    expect(vm.resultTextClass(result)).not.toContain('rose')
+    wrapper.unmount()
+  })
+  it('preserves real wrong answers and request failures while keeping legacy judge errors neutral', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    for (const result of [
+      { status: 'failed', error_message: 'answer_mismatch', quality_judgment: { verdict: 'incorrect', reason: 'Values differ' } },
+      { status: 'failed', error_message: 'API returned 502' },
+    ]) {
+      expect(vm.resultTone(result)).toBe('tone-danger')
+      expect(vm.resultTextClass(result)).toContain('text-rose-600')
+    }
+    expect(vm.judgmentReason({ quality_judgment: { verdict: 'incorrect', reason: 'Values differ' } })).toBe('Values differ')
+    expect(vm.resultTone({ status: 'failed', error_message: 'judge_inconclusive' })).toBe('tone-neutral')
+    expect(vm.resultTone({})).toBe('tone-neutral')
+    wrapper.unmount()
+  })
+  it('warns when a group-removal rule also uses that group for ordinary grading', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    vm.newPlan()
+    vm.form.pelican_config.quality.judge = { group_id: 21, model_id: 'judge', prompt: 'Compare answers' }
+    vm.form.pelican_config.quality.remove_group_ids = [21]
+    await flushPromises()
+    expect(wrapper.get('[data-testid="quality-judge-pool-warning"]').text()).toContain('qualityOps.judgePoolDependencyWarning')
+    vm.form.pelican_config.quality.action = 'isolate_models'; await flushPromises()
+    expect(wrapper.find('[data-testid="quality-judge-pool-warning"]').exists()).toBe(true)
+    vm.form.pelican_config.quality.judge.group_id = 22; await flushPromises()
+    expect(wrapper.find('[data-testid="quality-judge-pool-warning"]').exists()).toBe(false)
+    vm.form.pelican_config.quality.judge.group_id = 21
+    vm.form.pelican_config.quality.action = 'observe_only'; await flushPromises()
+    expect(wrapper.find('[data-testid="quality-judge-pool-warning"]').exists()).toBe(false)
+    vm.form.pelican_config.quality.action = 'remove_groups'
+    vm.form.pelican_config.quality.judge.kind = 'jev'; await flushPromises()
+    expect(wrapper.find('[data-testid="quality-judge-pool-warning"]').exists()).toBe(false)
+    vm.form.pelican_config.quality.judge.kind = 'llm'
+    vm.form.pelican_config.question_kind = 'state_probe'; await flushPromises()
+    expect(wrapper.find('[data-testid="quality-judge-pool-warning"]').exists()).toBe(false)
+    expect(scheduledTests.update).not.toHaveBeenCalled()
+    expect(scheduledTests.create).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it.each([['jev', 'judge_budget_deferred'], ['llm', 'judge_budget_deferred'], ['', 'answer_budget_deferred']])('renders local %s %s with bounded reasons and a separate retry time', async (kind, reason) => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const result = { id: 42, status: 'failed', error_message: 'judge_inconclusive', quality_judgment: { kind, verdict: 'unknown', reason, budget_deferral: { reason: 'request_limit', scope: 'global_day', retry_at: '2026-11-18T00:00:00Z' } } }
+    expect(vm.resultLabel(result)).toBe('qualityOps.judgeBudgetDeferred')
+    expect(vm.resultTone(result)).toBe('tone-neutral')
+    expect(vm.resultTextClass(result)).not.toContain('rose')
+    expect(vm.resultContent(result)).toBe('qualityOps.budgetNoAnswer')
+    expect(vm.resultContent({ ...result, response_text: 'existing answer' })).toBe('existing answer')
+    expect(vm.judgmentReason(result)).toBe('qualityOps.judgeBudgetDeferredHint')
+    expect(vm.judgeBudgetExplanation(result)).toContain('admin.settings.upstreamBillingProbe.budget.request_limit')
+    expect(vm.judgeBudgetExplanation(result)).toContain('admin.settings.upstreamBillingProbe.budget.retryAt')
+    result.quality_judgment.budget_deferral.reason = 'PRIVATE_PROVIDER_DATA'
+    result.quality_judgment.budget_deferral.retry_at = 'PRIVATE_TOKEN'
+    expect(vm.judgeBudgetExplanation(result)).not.toContain('PRIVATE')
+    expect(vm.judgeBudgetExplanation(result)).toContain('qualityOps.judgeBudgetRetryUnknown')
+    expect(vm.judgeBudgetExplanation(result)).toContain('admin.settings.upstreamBillingProbe.budget.budget_unavailable')
+    result.quality_judgment.verdict = 'correct'
+    expect(vm.isJudgeBudgetDeferred(result)).toBe(false)
     wrapper.unmount()
   })
   it('saves a state probe rule without a question, reference answer, judge or parallel runs', async () => {

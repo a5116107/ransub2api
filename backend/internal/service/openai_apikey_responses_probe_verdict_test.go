@@ -46,7 +46,7 @@ func runResponsesProbe(t *testing.T, status int, body string) map[string]any {
 		cfg: &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
 	}
 
-	svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID)
+	require.Nil(t, svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), account.ID))
 
 	select {
 	case updates := <-updateCalls:

@@ -15,5 +15,75 @@ export interface AvailabilityProbe {
 export interface AvailabilityLineModel { model_id: string; status: string; reason: string; observation: AvailabilityProbe | null; decision?: AvailabilityProbe; valid_until?: string }
 export interface AvailabilityLineReport { plan_id: number; account_id: number; configured: boolean; enabled: boolean; evaluated_at: string; models: AvailabilityLineModel[] }
 export interface AvailabilityLineSnapshot { version: number; source: string; reports: AvailabilityLineReport[]; plan_total: number; model_total: number; models_loaded: number; truncated: boolean }
-export interface OperationsSnapshot { availability?: Section<AvailabilityLineSnapshot>; model_tests?: Section<ModelTestSnapshot>; scope: OperationsQuery; queried_at: string; attribution: string; usage: { summary: UpstreamMetrics; rows: OperationsRow[]; total: number; accounts: AccountBasis[]; members: AccountBasis[]; member_total: number; capacity: {accounts: number; schedulable: number; configured_concurrency: number}; catalog: Array<{key: string; name: string; accounts: number}>; catalog_total: number; account_details_limit: number }; quality: Section<Quality & { total: number }>; errors: Section<ErrorLogs> }
+export type UpstreamTrafficSource = 'gateway_ingress' | 'account_connection_test' | 'unknown'
+export interface UpstreamTrafficSummary {
+ version: number; source: string; samples: number; known_samples: number; unknown_samples: number; coverage: number | null
+ rows: Array<{ traffic_source: UpstreamTrafficSource; samples: number }>
+}
+export interface UpstreamRawCacheMetrics {
+ requests: number; observed_requests: number; unknown_requests: number; unattributed_requests: number
+ hit_requests: number; input_tokens: number; read_tokens: number
+ coverage: number | null; request_hit_rate: number | null; token_read_rate: number | null; latest_sample_at: string | null
+}
+export interface UpstreamRawCacheRow extends UpstreamRawCacheMetrics {
+ traffic_source?: UpstreamTrafficSource
+ account_id: number; credential_fingerprint: string | null; route_fingerprint: string | null
+ public_model: string; upstream_model: string | null; service_tier: string | null; reasoning_effort: string | null
+ protocol: string | null; transport: string | null; stream: boolean; upstream_group_status: 'not_observed'
+ waits?: UpstreamWaitSet
+}
+export interface UpstreamWaitMetric { samples: number; unknown_samples: number; mean_ms: number | null; coverage: number | null; latest_sample_at: string | null }
+export interface UpstreamWaitSet {
+ version: number; source: string
+ first_byte: UpstreamWaitMetric; first_event: UpstreamWaitMetric
+ first_reasoning: UpstreamWaitMetric; first_text: UpstreamWaitMetric
+}
+export interface UpstreamRawCache {
+ traffic?: UpstreamTrafficSummary
+ source: string; scope: string; retention_days: number; summary: UpstreamRawCacheMetrics
+ total: number; rows: UpstreamRawCacheRow[]
+}
+export interface UpstreamAttemptMetrics {
+ attempts: number; logical_requests: number; succeeded: number; failed: number; interrupted: number; unknown: number
+ unattributed_attempts: number; outcome_coverage: number | null; confirmed_success_rate: number | null
+ attempts_per_request: number | null; latest_sample_at: string | null
+}
+export interface UpstreamAttemptCacheMetrics {
+ version: number; source: string; attempts: number; observed_attempts: number; unknown_attempts: number
+ hit_attempts: number; input_tokens: number; read_tokens: number; coverage: number | null
+ attempt_hit_rate: number | null; token_read_rate: number | null; latest_sample_at: string | null
+}
+export interface UpstreamOutputDistribution {
+ samples: number; unknown_samples: number; partial_samples: number; coverage: number | null
+ mean_ms: number | null; p95_ms: number | null; max_ms: number | null; partial_max_ms: number | null
+ latest_sample_at: string | null; latest_partial_at: string | null
+}
+export interface UpstreamAttemptOutputMetrics {
+ version: number; source: string; attempts: number
+ max_gap: UpstreamOutputDistribution; tail_wait: UpstreamOutputDistribution
+ rate: { samples: number; unknown_samples: number; coverage: number | null; tokens_per_second: number | null; non_reasoning_tokens: number | null; window_ms: number | null; latest_sample_at: string | null }
+}
+export interface UpstreamAttemptRow extends UpstreamAttemptMetrics {
+ traffic_source?: UpstreamTrafficSource
+ account_id: number; credential_fingerprint: string | null; route_fingerprint: string | null
+ transport: string; protocol: string | null; public_model: string; stream: boolean
+ upstream_model_status: 'observed' | 'not_observed'; upstream_group_status: 'not_observed'
+ upstream_model?: string | null; upstream_protocol?: string | null; service_tier?: string | null
+ reasoning_effort?: string | null; upstream_stream?: boolean | null
+ reasoning_summary?: string | null; encrypted_content?: string | null; text_verbosity?: string | null; capability?: string | null
+ speed?: string | null; thinking_mode?: string | null; thinking_budget_tokens?: number | null
+ thinking_level?: string | null; include_thoughts?: string | null
+ raw_cache?: UpstreamAttemptCacheMetrics
+ output?: UpstreamAttemptOutputMetrics
+ waits?: UpstreamWaitSet
+}
+export interface UpstreamAttempts {
+ traffic?: UpstreamTrafficSummary
+ version: number; source: string; scope: string; retention_days: number
+ summary: UpstreamAttemptMetrics; capture: { traces: number; complete_traces: number; unknown_traces: number; coverage: number | null }
+ request_scope?: { attempts: number; observed_attempts: number; unknown_attempts: number; coverage: number | null }
+ raw_cache?: UpstreamAttemptCacheMetrics
+ total: number; rows: UpstreamAttemptRow[]
+}
+export interface OperationsSnapshot { availability?: Section<AvailabilityLineSnapshot>; model_tests?: Section<ModelTestSnapshot>; scope: OperationsQuery; queried_at: string; attribution: string; usage: { summary: UpstreamMetrics; rows: OperationsRow[]; total: number; accounts: AccountBasis[]; members: AccountBasis[]; member_total: number; capacity: {accounts: number; schedulable: number; configured_concurrency: number}; catalog: Array<{key: string; name: string; accounts: number}>; catalog_total: number; account_details_limit: number }; attempts?: Section<UpstreamAttempts>; raw_cache?: Section<UpstreamRawCache>; quality: Section<Quality & { total: number }>; errors: Section<ErrorLogs> }
 export async function readOperations(params: OperationsQuery, signal?: AbortSignal): Promise<OperationsSnapshot> { return (await apiClient.get<OperationsSnapshot>('/admin/upstream-operations/snapshot',{params,signal})).data }

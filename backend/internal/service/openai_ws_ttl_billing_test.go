@@ -71,7 +71,8 @@ func TestOpenAIWSPassthroughCacheWriteTTLReachesBillingOnce(t *testing.T) {
 		_ = upstream.Close()
 		if !joined {
 			select {
-			case <-done:
+			case err := <-done:
+				require.NoError(t, err)
 			case <-time.After(5 * time.Second):
 				t.Error("TTL proxy did not join during cleanup")
 			}

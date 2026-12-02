@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/channelmonitorhistory"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 	"github.com/lib/pq"
 
 	entsql "entgo.io/ent/dialect/sql"
@@ -38,41 +40,101 @@ func NewChannelMonitorRepository(client *dbent.Client, db *sql.DB) service.Chann
 // ---------- CRUD ----------
 
 func (r *channelMonitorRepository) Create(ctx context.Context, m *service.ChannelMonitor) error {
-	client := clientFromContext(ctx, r.client)
-	builder := client.ChannelMonitor.Create().
-		SetName(m.Name).
-		SetProvider(channelmonitor.Provider(m.Provider)).
-		SetAPIMode(defaultAPIModeRepo(m.APIMode)).
-		SetEndpoint(m.Endpoint).
-		SetAPIKeyEncrypted(m.APIKey). // 调用方传入的已是密文
-		SetPrimaryModel(m.PrimaryModel).
-		SetExtraModels(emptySliceIfNil(m.ExtraModels)).
-		SetGroupName(m.GroupName).
-		SetEnabled(m.Enabled).
-		SetIntervalSeconds(m.IntervalSeconds).
-		SetJitterSeconds(m.JitterSeconds).
-		SetCreatedBy(m.CreatedBy).
-		SetExtraHeaders(channelMonitorHeadersForPersistence(m)).
-		SetBodyOverrideMode(defaultBodyModeRepo(m.BodyOverrideMode)).
-		SetCheckMode(defaultCheckModeRepo(m.CheckMode))
-	if m.TemplateID != nil {
-		builder = builder.SetTemplateID(*m.TemplateID)
-	}
-	if m.AccountID != nil {
-		builder = builder.SetAccountID(*m.AccountID)
-	}
-	if m.BodyOverride != nil {
-		builder = builder.SetBodyOverride(m.BodyOverride)
-	}
+	var created *dbent.ChannelMonitor
+	err := withMonitoringCoverageWrite(ctx, clientFromContext(ctx, r.client), func(client *dbent.Client) error {
+		builder := client.ChannelMonitor.Create().
+			SetName(m.Name).
+			SetProvider(channelmonitor.Provider(m.Provider)).
+			SetAPIMode(defaultAPIModeRepo(m.APIMode)).
+			SetEndpoint(m.Endpoint).
+			SetAPIKeyEncrypted(m.APIKey). // 调用方传入的已是密文
+			SetPrimaryModel(m.PrimaryModel).
+			SetExtraModels(emptySliceIfNil(m.ExtraModels)).
+			SetGroupName(m.GroupName).
+			SetEnabled(m.Enabled).
+			SetIntervalSeconds(m.IntervalSeconds).
+			SetJitterSeconds(m.JitterSeconds).
+			SetCreatedBy(m.CreatedBy).
+			SetExtraHeaders(channelMonitorHeadersForPersistence(m)).
+			SetBodyOverrideMode(defaultBodyModeRepo(m.BodyOverrideMode)).
+			SetCheckMode(defaultCheckModeRepo(m.CheckMode))
+		if m.TemplateID != nil {
+			builder = builder.SetTemplateID(*m.TemplateID)
+		}
+		if m.AccountID != nil {
+			builder = builder.SetAccountID(*m.AccountID)
+		}
+		if m.BodyOverride != nil {
+			builder = builder.SetBodyOverride(m.BodyOverride)
+		}
 
-	created, err := builder.Save(ctx)
-	if err != nil {
+		var err error
+		created, err = builder.Save(ctx)
 		return translatePersistenceError(err, service.ErrChannelMonitorNotFound, nil)
+	}, func(ctx context.Context, tx sqlQueryer) error {
+		return validateMonitoringCoverageActiveWrite(ctx, tx, m.Enabled)
+	})
+	if err != nil {
+		return err
 	}
 	m.ID = created.ID
 	m.CreatedAt = created.CreatedAt
 	m.UpdatedAt = created.UpdatedAt
 	return nil
+}
+
+// Observation-only CAS. Hold the same short lock as coverage configuration,
+// but never reject publishing evidence that reveals an existing shortfall.
+// It does not update cadence, credentials, checked_at or user-visible timestamps.
+func (r *channelMonitorRepository) RecordBudgetCredentialScope(ctx context.Context, expected *service.ChannelMonitor) (bool, error) {
+	if expected == nil || expected.ID <= 0 {
+		return false, nil
+	}
+	value := ""
+	if expected.BudgetCredentialScope != nil {
+		if len(service.ValidatedChannelMonitorBudgetCredentials(expected)) == 0 {
+			return false, nil
+		}
+		raw, err := json.Marshal(expected.BudgetCredentialScope)
+		if err != nil {
+			return false, err
+		}
+		value = string(raw)
+	}
+	headers := make(map[string]string, len(expected.ExtraHeaders))
+	for key, val := range expected.ExtraHeaders {
+		if key != service.ChannelMonitorBudgetCredentialScopeMetadataKey && key != service.ChannelMonitorDuplicateOperationIDMetadataKey {
+			headers[key] = val
+		}
+	}
+	rawHeaders, err := json.Marshal(headers)
+	if err != nil {
+		return false, err
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, monitoringProbeBudgetLockID); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE channel_monitors SET extra_headers=CASE WHEN $1='' THEN extra_headers-$2
+ ELSE jsonb_set(COALESCE(extra_headers,'{}'::jsonb),ARRAY[$2],to_jsonb($1::text)) END
+ WHERE id=$3 AND provider=$4 AND COALESCE(NULLIF(api_mode,''),'chat_completions')=$5 AND api_key_encrypted=$6
+ AND COALESCE(NULLIF(check_mode,''),'probe')=$7
+ AND (COALESCE(extra_headers,'{}'::jsonb)-$2-$8)=$9::jsonb
+ AND COALESCE(extra_headers->>$2,'') IS DISTINCT FROM $1`, value, service.ChannelMonitorBudgetCredentialScopeMetadataKey,
+		expected.ID, expected.Provider, defaultAPIModeRepo(expected.APIMode), expected.APIKey, defaultCheckModeRepo(expected.CheckMode),
+		service.ChannelMonitorDuplicateOperationIDMetadataKey, string(rawHeaders))
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows > 0, tx.Commit()
 }
 
 func (r *channelMonitorRepository) FindByDuplicateOperationID(ctx context.Context, operationID string) (*service.ChannelMonitor, error) {
@@ -100,51 +162,86 @@ func (r *channelMonitorRepository) FindByDuplicateOperationID(ctx context.Contex
 }
 
 func (r *channelMonitorRepository) GetByID(ctx context.Context, id int64) (*service.ChannelMonitor, error) {
-	row, err := r.client.ChannelMonitor.Query().
-		Where(channelmonitor.IDEQ(id)).
-		Only(ctx)
+	// Read the row and its configuration identity from one MVCC snapshot.
+	// updated_at alone does not cover FK or direct configuration writes.
+	var raw []byte
+	var configurationKey string
+	var createdAt, updatedAt time.Time
+	var checkedAt sql.NullTime
+	err := scanSingleRow(ctx, r.client, `SELECT to_jsonb(m)-'created_at'-'updated_at'-'last_checked_at',`+channelMonitorConfigurationKeySQL+`,
+ m.created_at,m.updated_at,m.last_checked_at FROM channel_monitors m WHERE m.id=$1`, []any{id},
+		&raw, &configurationKey, &createdAt, &updatedAt, &checkedAt)
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrChannelMonitorNotFound, nil)
 	}
-	return entToServiceMonitor(row), nil
+	// Ent deliberately excludes ciphertext from its JSON representation. Decode
+	// that one private column explicitly; conversion still uses the same adapter.
+	var stored struct {
+		dbent.ChannelMonitor
+		EncryptedKey string `json:"api_key_encrypted"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil, fmt.Errorf("decode channel monitor snapshot: %w", err)
+	}
+	stored.APIKeyEncrypted = stored.EncryptedKey
+	// Keep the driver's existing timezone/precision representation. JSON would
+	// otherwise replace time.UTC with an anonymous zero-offset Location.
+	stored.CreatedAt, stored.UpdatedAt = createdAt, updatedAt
+	if checkedAt.Valid {
+		stored.LastCheckedAt = &checkedAt.Time
+	}
+	m := entToServiceMonitor(&stored.ChannelMonitor)
+	m.ScheduledConfigurationKey = configurationKey
+	return m, nil
 }
 
 func (r *channelMonitorRepository) Update(ctx context.Context, m *service.ChannelMonitor) error {
-	client := clientFromContext(ctx, r.client)
-	updater := client.ChannelMonitor.UpdateOneID(m.ID).
-		SetName(m.Name).
-		SetProvider(channelmonitor.Provider(m.Provider)).
-		SetAPIMode(defaultAPIModeRepo(m.APIMode)).
-		SetEndpoint(m.Endpoint).
-		SetAPIKeyEncrypted(m.APIKey).
-		SetPrimaryModel(m.PrimaryModel).
-		SetExtraModels(emptySliceIfNil(m.ExtraModels)).
-		SetGroupName(m.GroupName).
-		SetEnabled(m.Enabled).
-		SetIntervalSeconds(m.IntervalSeconds).
-		SetJitterSeconds(m.JitterSeconds).
-		SetExtraHeaders(channelMonitorHeadersForPersistence(m)).
-		SetBodyOverrideMode(defaultBodyModeRepo(m.BodyOverrideMode)).
-		SetCheckMode(defaultCheckModeRepo(m.CheckMode))
-	if m.TemplateID != nil {
-		updater = updater.SetTemplateID(*m.TemplateID)
-	} else {
-		updater = updater.ClearTemplateID()
-	}
-	if m.AccountID != nil {
-		updater = updater.SetAccountID(*m.AccountID)
-	} else {
-		updater = updater.ClearAccountID()
-	}
-	if m.BodyOverride != nil {
-		updater = updater.SetBodyOverride(m.BodyOverride)
-	} else {
-		updater = updater.ClearBodyOverride()
-	}
+	var updated *dbent.ChannelMonitor
+	err := withMonitoringCoverageWrite(ctx, clientFromContext(ctx, r.client), func(client *dbent.Client) error {
+		updater := client.ChannelMonitor.UpdateOneID(m.ID).
+			SetName(m.Name).
+			SetProvider(channelmonitor.Provider(m.Provider)).
+			SetAPIMode(defaultAPIModeRepo(m.APIMode)).
+			SetEndpoint(m.Endpoint).
+			SetAPIKeyEncrypted(m.APIKey).
+			SetPrimaryModel(m.PrimaryModel).
+			SetExtraModels(emptySliceIfNil(m.ExtraModels)).
+			SetGroupName(m.GroupName).
+			SetEnabled(m.Enabled).
+			SetIntervalSeconds(m.IntervalSeconds).
+			SetJitterSeconds(m.JitterSeconds).
+			SetExtraHeaders(channelMonitorHeadersForPersistence(m)).
+			SetBodyOverrideMode(defaultBodyModeRepo(m.BodyOverrideMode)).
+			SetCheckMode(defaultCheckModeRepo(m.CheckMode))
+		if m.TemplateID != nil {
+			updater = updater.SetTemplateID(*m.TemplateID)
+		} else {
+			updater = updater.ClearTemplateID()
+		}
+		if m.AccountID != nil {
+			updater = updater.SetAccountID(*m.AccountID)
+		} else {
+			updater = updater.ClearAccountID()
+		}
+		if m.BodyOverride != nil {
+			updater = updater.SetBodyOverride(m.BodyOverride)
+		} else {
+			updater = updater.ClearBodyOverride()
+		}
 
-	updated, err := updater.Save(ctx)
+		var err error
+		updated, err = updater.Save(ctx)
+		if err != nil {
+			return translatePersistenceError(err, service.ErrChannelMonitorNotFound, nil)
+		}
+		// The configuration trigger advances the generation in this transaction,
+		// preserving its revision while fencing identical and A-to-B-to-A saves.
+		return nil
+	}, func(ctx context.Context, tx sqlQueryer) error {
+		return validateMonitoringCoverageActiveWrite(ctx, tx, m.Enabled)
+	})
 	if err != nil {
-		return translatePersistenceError(err, service.ErrChannelMonitorNotFound, nil)
+		return err
 	}
 	m.UpdatedAt = updated.UpdatedAt
 	return nil
@@ -220,6 +317,60 @@ func (r *channelMonitorRepository) ListEnabled(ctx context.Context) ([]*service.
 	return out, nil
 }
 
+// LoadScheduleSnapshot avoids loading credentials when nothing changed. After
+// a change, the clock, enabled rows and their generations share one SQL snapshot.
+func (r *channelMonitorRepository) LoadScheduleSnapshot(ctx context.Context, known int64) (*service.ChannelMonitorScheduleSnapshot, error) {
+	var revision int64
+	if err := r.db.QueryRowContext(ctx, `SELECT revision FROM channel_monitor_schedule_clock WHERE id=1`).Scan(&revision); err != nil {
+		return nil, fmt.Errorf("read channel monitor schedule revision: %w", err)
+	}
+	if revision == known {
+		return nil, nil
+	}
+	tx, err := r.client.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := scanSingleRow(ctx, tx.Client(), `SELECT revision FROM channel_monitor_schedule_clock WHERE id=1`, nil, &revision); err != nil {
+		return nil, err
+	}
+	rows, err := tx.ChannelMonitor.Query().Where(channelmonitor.EnabledEQ(true)).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := &service.ChannelMonitorScheduleSnapshot{Revision: revision, Monitors: make([]*service.ChannelMonitor, 0, len(rows)),
+		Revisions: make(map[int64]int64, len(rows))}
+	for _, row := range rows {
+		snapshot.Monitors = append(snapshot.Monitors, entToServiceMonitor(row))
+	}
+	result, err := tx.Client().QueryContext(ctx, `SELECT c.monitor_id,c.schedule_revision FROM channel_monitor_probe_claims c
+ JOIN channel_monitors m ON m.id=c.monitor_id WHERE m.enabled`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = result.Close() }()
+	for result.Next() {
+		var id, generation int64
+		if err := result.Scan(&id, &generation); err != nil {
+			return nil, err
+		}
+		snapshot.Revisions[id] = generation
+	}
+	if err := result.Err(); err != nil {
+		return nil, err
+	}
+	if err := result.Close(); err != nil {
+		return nil, err
+	}
+	for _, m := range snapshot.Monitors {
+		if _, ok := snapshot.Revisions[m.ID]; !ok {
+			return nil, fmt.Errorf("channel monitor schedule generation missing for monitor %d", m.ID)
+		}
+	}
+	return snapshot, tx.Commit()
+}
+
 func (r *channelMonitorRepository) MarkChecked(ctx context.Context, id int64, checkedAt time.Time) error {
 	client := clientFromContext(ctx, r.client)
 	if err := client.ChannelMonitor.UpdateOneID(id).
@@ -228,6 +379,141 @@ func (r *channelMonitorRepository) MarkChecked(ctx context.Context, id int64, ch
 		return translatePersistenceError(err, service.ErrChannelMonitorNotFound, nil)
 	}
 	return nil
+}
+
+// Configuration identities exclude observation writes and include future stored
+// fields. Compute them from the row, never a decrypted/normalized projection,
+// without persisting another credential copy.
+const channelMonitorConfigurationKeySQL = `md5(((to_jsonb(m)-'last_checked_at'-'updated_at') ||
+ jsonb_build_object('extra_headers',COALESCE(m.extra_headers,'{}'::jsonb)
+ -'sub2api:budget_credential_scope'-'sub2api:duplicate_operation_id'))::text)`
+
+func (r *channelMonitorRepository) ClaimScheduledCheck(ctx context.Context, expected *service.ChannelMonitor, ttl, delay time.Duration) (*service.ChannelMonitorScheduledClaim, error) {
+	if expected == nil || expected.ID <= 0 || len(expected.ScheduledConfigurationKey) != 32 || ttl <= 0 || delay <= 0 {
+		return nil, fmt.Errorf("invalid channel monitor scheduled claim")
+	}
+	claim := &service.ChannelMonitorScheduledClaim{ID: uuid.NewString()}
+	var remaining float64
+	err := r.db.QueryRowContext(ctx, `WITH current_monitor AS MATERIALIZED (
+ SELECT m.* FROM channel_monitors m WHERE m.id=$1 AND m.enabled AND m.updated_at=$5
+ AND `+channelMonitorConfigurationKeySQL+`=$6 FOR NO KEY UPDATE
+ ) INSERT INTO channel_monitor_probe_claims AS c
+ (monitor_id,configuration_key,lease_id,lease_expires_at,next_due_at)
+ SELECT m.id,`+channelMonitorConfigurationKeySQL+`,$2::uuid,
+ clock_timestamp()+$3*interval '1 second',clock_timestamp()+$4*interval '1 second'
+ FROM current_monitor m
+ ON CONFLICT(monitor_id) DO UPDATE SET configuration_key=EXCLUDED.configuration_key,
+ lease_id=EXCLUDED.lease_id,lease_expires_at=EXCLUDED.lease_expires_at,next_due_at=EXCLUDED.next_due_at
+ WHERE c.configuration_key<>EXCLUDED.configuration_key OR
+ (c.lease_id IS NOT NULL AND c.lease_expires_at<=clock_timestamp()) OR
+ (c.lease_id IS NULL AND c.next_due_at<=clock_timestamp())
+ RETURNING configuration_key,EXTRACT(EPOCH FROM next_due_at-clock_timestamp())`, expected.ID, claim.ID, ttl.Seconds(), delay.Seconds(), expected.UpdatedAt, expected.ScheduledConfigurationKey).
+		Scan(&claim.ConfigurationKey, &remaining)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = r.db.QueryRowContext(ctx, `SELECT GREATEST(0,EXTRACT(EPOCH FROM
+ CASE WHEN c.lease_id IS NOT NULL AND c.lease_expires_at>clock_timestamp()
+ THEN CASE WHEN c.next_due_at>clock_timestamp() THEN LEAST(c.next_due_at,c.lease_expires_at) ELSE c.lease_expires_at END
+ ELSE c.next_due_at END-clock_timestamp())) FROM channel_monitor_probe_claims c JOIN channel_monitors m ON m.id=c.monitor_id
+ WHERE m.id=$1 AND m.enabled AND m.updated_at=$2 AND c.configuration_key=$3
+ AND c.configuration_key=`+channelMonitorConfigurationKeySQL, expected.ID, expected.UpdatedAt, expected.ScheduledConfigurationKey).Scan(&remaining)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		after := time.Duration(remaining * float64(time.Second))
+		if after < time.Millisecond {
+			after = time.Millisecond
+		}
+		return nil, &service.ChannelMonitorScheduledWait{After: after}
+	}
+	if err != nil {
+		return nil, err
+	}
+	claim.NextDelay = time.Duration(remaining * float64(time.Second))
+	if claim.NextDelay < 0 {
+		claim.NextDelay = 0
+	}
+	return claim, nil
+}
+
+func (r *channelMonitorRepository) RenewScheduledCheck(ctx context.Context, id int64, claim *service.ChannelMonitorScheduledClaim, ttl time.Duration) (bool, error) {
+	if claim == nil || ttl <= 0 {
+		return false, fmt.Errorf("invalid channel monitor scheduled renewal")
+	}
+	result, err := r.db.ExecContext(ctx, `UPDATE channel_monitor_probe_claims c
+ SET lease_expires_at=clock_timestamp()+$4*interval '1 second' FROM channel_monitors m
+ WHERE c.monitor_id=$1 AND m.id=c.monitor_id AND m.enabled AND c.lease_id=$2::uuid
+ AND c.configuration_key=$3 AND c.lease_expires_at>clock_timestamp()
+ AND c.configuration_key=`+channelMonitorConfigurationKeySQL, id, claim.ID, claim.ConfigurationKey, ttl.Seconds())
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+func (r *channelMonitorRepository) FinishScheduledCheck(ctx context.Context, id int64, claim *service.ChannelMonitorScheduledClaim, rows []*service.ChannelMonitorHistoryRow) (bool, error) {
+	if claim == nil {
+		return false, fmt.Errorf("missing channel monitor scheduled claim")
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var checkedAt time.Time
+	// Acquire the monitor before its claim, matching claim/configuration writes.
+	// A joining FOR UPDATE can lock the claim first and deadlock a contender.
+	err = scanSingleRow(ctx, tx.Client(), `WITH current_monitor AS MATERIALIZED (
+ SELECT m.* FROM channel_monitors m WHERE m.id=$1 AND m.enabled FOR NO KEY UPDATE
+ ) SELECT clock_timestamp() FROM current_monitor m
+ JOIN channel_monitor_probe_claims c ON m.id=c.monitor_id WHERE c.monitor_id=$1
+ AND c.lease_id=$2::uuid AND c.configuration_key=$3 AND c.lease_expires_at>clock_timestamp()
+ AND c.configuration_key=`+channelMonitorConfigurationKeySQL+` FOR NO KEY UPDATE OF c`,
+		[]any{id, claim.ID, claim.ConfigurationKey}, &checkedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row == nil || row.MonitorID != id {
+			return false, fmt.Errorf("channel monitor history does not belong to scheduled claim")
+		}
+	}
+	txCtx := dbent.NewTxContext(ctx, tx)
+	if err := r.InsertHistoryBatch(txCtx, rows); err != nil {
+		return false, err
+	}
+	if len(rows) > 0 {
+		if err := r.MarkChecked(txCtx, id, checkedAt); err != nil {
+			return false, err
+		}
+	}
+	result, err := tx.Client().ExecContext(ctx, `UPDATE channel_monitor_probe_claims
+ SET lease_id=NULL,lease_expires_at=NULL WHERE monitor_id=$1 AND lease_id=$2::uuid
+ AND lease_expires_at>clock_timestamp()`, id, claim.ID)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil || changed == 0 {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+func (r *channelMonitorRepository) ReleaseScheduledCheck(ctx context.Context, id int64, claim *service.ChannelMonitorScheduledClaim, retry bool) error {
+	if claim == nil {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `UPDATE channel_monitor_probe_claims
+ SET lease_id=NULL,lease_expires_at=NULL,next_due_at=CASE WHEN $3 THEN clock_timestamp() ELSE next_due_at END
+ WHERE monitor_id=$1 AND lease_id=$2::uuid`, id, claim.ID, retry)
+	return err
 }
 
 func (r *channelMonitorRepository) InsertHistoryBatch(ctx context.Context, rows []*service.ChannelMonitorHistoryRow) error {
@@ -769,28 +1055,36 @@ func entToServiceMonitor(row *dbent.ChannelMonitor) *service.ChannelMonitor {
 	}
 	duplicateOperationID := headers[service.ChannelMonitorDuplicateOperationIDMetadataKey]
 	delete(headers, service.ChannelMonitorDuplicateOperationIDMetadataKey)
+	var credentialScope *service.ChannelMonitorBudgetCredentialScope
+	if raw := headers[service.ChannelMonitorBudgetCredentialScopeMetadataKey]; len(raw) <= 4096 && raw != "" {
+		if err := json.Unmarshal([]byte(raw), &credentialScope); err != nil {
+			credentialScope = nil
+		}
+	}
+	delete(headers, service.ChannelMonitorBudgetCredentialScopeMetadataKey)
 	out := &service.ChannelMonitor{
-		ID:                   row.ID,
-		Name:                 row.Name,
-		Provider:             string(row.Provider),
-		APIMode:              defaultAPIModeRepo(row.APIMode),
-		Endpoint:             row.Endpoint,
-		APIKey:               row.APIKeyEncrypted, // 仍为密文，service 层负责解密
-		PrimaryModel:         row.PrimaryModel,
-		ExtraModels:          extras,
-		GroupName:            row.GroupName,
-		Enabled:              row.Enabled,
-		IntervalSeconds:      row.IntervalSeconds,
-		JitterSeconds:        row.JitterSeconds,
-		LastCheckedAt:        row.LastCheckedAt,
-		CreatedBy:            row.CreatedBy,
-		CreatedAt:            row.CreatedAt,
-		UpdatedAt:            row.UpdatedAt,
-		ExtraHeaders:         headers,
-		BodyOverrideMode:     row.BodyOverrideMode,
-		BodyOverride:         row.BodyOverride,
-		CheckMode:            defaultCheckModeRepo(row.CheckMode),
-		DuplicateOperationID: duplicateOperationID,
+		ID:                    row.ID,
+		Name:                  row.Name,
+		Provider:              string(row.Provider),
+		APIMode:               defaultAPIModeRepo(row.APIMode),
+		Endpoint:              row.Endpoint,
+		APIKey:                row.APIKeyEncrypted, // 仍为密文，service 层负责解密
+		PrimaryModel:          row.PrimaryModel,
+		ExtraModels:           extras,
+		GroupName:             row.GroupName,
+		Enabled:               row.Enabled,
+		IntervalSeconds:       row.IntervalSeconds,
+		JitterSeconds:         row.JitterSeconds,
+		LastCheckedAt:         row.LastCheckedAt,
+		CreatedBy:             row.CreatedBy,
+		CreatedAt:             row.CreatedAt,
+		UpdatedAt:             row.UpdatedAt,
+		ExtraHeaders:          headers,
+		BodyOverrideMode:      row.BodyOverrideMode,
+		BodyOverride:          row.BodyOverride,
+		CheckMode:             defaultCheckModeRepo(row.CheckMode),
+		DuplicateOperationID:  duplicateOperationID,
+		BudgetCredentialScope: credentialScope,
 	}
 	if row.TemplateID != nil {
 		id := *row.TemplateID
@@ -809,13 +1103,18 @@ func channelMonitorHeadersForPersistence(m *service.ChannelMonitor) map[string]s
 	}
 	headers := make(map[string]string, len(m.ExtraHeaders)+1)
 	for key, value := range m.ExtraHeaders {
-		if key == service.ChannelMonitorDuplicateOperationIDMetadataKey {
+		if key == service.ChannelMonitorDuplicateOperationIDMetadataKey || key == service.ChannelMonitorBudgetCredentialScopeMetadataKey {
 			continue
 		}
 		headers[key] = value
 	}
 	if operationID := strings.TrimSpace(m.DuplicateOperationID); operationID != "" {
 		headers[service.ChannelMonitorDuplicateOperationIDMetadataKey] = operationID
+	}
+	if len(service.ValidatedChannelMonitorBudgetCredentials(m)) > 0 {
+		if raw, err := json.Marshal(m.BudgetCredentialScope); err == nil {
+			headers[service.ChannelMonitorBudgetCredentialScopeMetadataKey] = string(raw)
+		}
 	}
 	return headers
 }

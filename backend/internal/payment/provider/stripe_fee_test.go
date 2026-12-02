@@ -4,6 +4,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -17,8 +18,15 @@ type stripeFeeBackend struct {
 }
 
 func (b *stripeFeeBackend) Call(_ string, _ string, _ string, params stripe.ParamsContainer, result stripe.LastResponseSetter) error {
-	b.params = params.(*stripe.PaymentIntentCreateParams)
-	intent := result.(*stripe.PaymentIntent)
+	createParams, ok := params.(*stripe.PaymentIntentCreateParams)
+	if !ok || createParams == nil {
+		return fmt.Errorf("unexpected payment intent parameters %T", params)
+	}
+	intent, ok := result.(*stripe.PaymentIntent)
+	if !ok || intent == nil {
+		return fmt.Errorf("unexpected payment intent result %T", result)
+	}
+	b.params = createParams
 	intent.ID, intent.ClientSecret = "pi_fee", "test_secret"
 	return nil
 }

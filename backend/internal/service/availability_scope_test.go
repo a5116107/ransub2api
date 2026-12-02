@@ -23,6 +23,216 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+func TestAvailabilityResponsesOutputNeverBorrowsPlainTextObservation(t *testing.T) {
+	plain := []byte(`{"model":"gpt-fixture","input":"hello"}`)
+	extended := []byte(`{"model":"gpt-fixture","input":"hello","include":["reasoning.encrypted_content"],"reasoning":{"summary":"auto"}}`)
+	request := func(body []byte) *http.Request {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://fixture.invalid/v1/responses", bytes.NewReader(body))
+		require.NoError(t, err)
+		return req
+	}
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	report := availabilityAdmissionPass(account.ID, "gpt-fixture")
+	report.Models[0].Decision.Scope = availabilityScopeForRequest(request(plain), plain)
+	svc := &OpenAIGatewayService{availabilityReader: &availabilityAdmissionRepo{reports: []*AvailabilityReport{report}}}
+	require.NoError(t, svc.admitAvailabilityRequest(t.Context(), request(plain), account))
+	require.ErrorContains(t, svc.admitAvailabilityRequest(t.Context(), request(extended), account), "availability_scope_unconfirmed")
+	scope := availabilityScopeForRequest(request(extended), extended)
+	require.NotNil(t, scope)
+	require.NotEqual(t, report.Models[0].Decision.Scope.Version, scope.Version)
+	report.Models[0].Decision.Scope = scope
+	require.NoError(t, svc.admitAvailabilityRequest(t.Context(), request(extended), account))
+	require.ErrorContains(t, svc.admitAvailabilityRequest(t.Context(), request(plain), account), "availability_scope_unconfirmed")
+	// Emulate an older JSON reader losing the extension fields. Version 3
+	// still prevents its new observation from matching a plain Version 2 send.
+	oldReader := *scope
+	oldReader.ReasoningSummary, oldReader.IncludeEncryptedContent = "", false
+	require.NotEqual(t, oldReader, *availabilityScopeForRequest(request(plain), plain))
+}
+
+func TestAvailabilityTextParallelToolCalls(t *testing.T) {
+	for _, protocol := range []string{"chat_http", "responses_http", "responses_ws_v2"} {
+		path, text := "/v1/chat/completions", `"messages":[{"role":"user","content":"hello"}]`
+		if protocol != "chat_http" {
+			path, text = "/v1/responses", `"input":"hello"`
+		}
+		request := httptest.NewRequest(http.MethodPost, path, nil)
+		if protocol == "responses_ws_v2" {
+			request.Method, request.URL.Scheme = http.MethodGet, "wss"
+			text += `,"type":"response.create"`
+		}
+		base := []byte(`{"model":"gpt-fixture",` + text + `}`)
+		plain := availabilityScopeForRequest(request, base)
+		require.NotNil(t, plain)
+		for _, tc := range []struct {
+			name, options string
+			textOnly      bool
+		}{
+			{"enabled", `"parallel_tool_calls":true`, true},
+			{"disabled", `"parallel_tool_calls":false`, true},
+			{"empty tools", `"parallel_tool_calls":true,"tools":[]`, true},
+			{"no tool choice", `"parallel_tool_calls":false,"tool_choice":"none"`, true},
+			{"string", `"parallel_tool_calls":"true"`, false},
+			{"null", `"parallel_tool_calls":null`, false},
+			{"number", `"parallel_tool_calls":1`, false},
+			{"object", `"parallel_tool_calls":{}`, false},
+			{"array", `"parallel_tool_calls":[]`, false},
+			{"tools", `"parallel_tool_calls":true,"tools":[{"type":"function","function":{"name":"tool"}}]`, false},
+			{"active tool choice", `"parallel_tool_calls":true,"tool_choice":"auto"`, false},
+			{"conflict", `"parallel_tool_calls":true,"parallel_tool_calls":false`, false},
+			{"unknown extension", `"parallel_tool_calls":true,"unknown_capability":true`, false},
+		} {
+			t.Run(protocol+"/"+tc.name, func(t *testing.T) {
+				body := []byte(`{"model":"gpt-fixture",` + text + `,` + tc.options + `}`)
+				scope := availabilityScopeForRequest(request, body)
+				if tc.textOnly {
+					require.Equal(t, plain, scope, "an inert flag must preserve the exact observed text scope")
+				} else {
+					require.Nil(t, scope, "do not grant unobserved tools or malformed flags")
+				}
+			})
+		}
+	}
+}
+
+func TestAvailabilityScopeSharesRecordedResponsesCapability(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/responses", nil)
+	for _, options := range []string{
+		`"input":"hello"`, `"input":[{"role":"user","content":"hello"}]`,
+		`"tools":[],"tool_choice":"none"`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":"required"`,
+		`"input":[{"type":"function_call_output","call_id":"call","output":"text"}]`,
+		`"tools":[{"type":"web_search"}]`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":{"type":"function","name":"other"}`,
+		`"input":[{"role":"user","content":[{"type":"input_image","image_url":"fixture"}]}]`,
+		`"previous_response_id":"opaque"`,
+	} {
+		payload := []byte(`{"model":"gpt-fixture",` + options + `}`)
+		observed := requesttiming.ParseUpstreamRequestMetadata("responses", payload, false)
+		require.NotNil(t, observed)
+		scope := availabilityScopeForRequest(request, payload)
+		if observed.Capability == "unconfirmed" {
+			require.Nil(t, scope, "an unknown visible input/tool shape grants no price or quality scope")
+		} else {
+			require.NotNil(t, scope)
+			require.Equal(t, observed.Capability, scope.Capability, "admission and telemetry consume the same classifier")
+		}
+	}
+}
+
+func TestAvailabilityClientFunctionsKeepIndependentScope(t *testing.T) {
+	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {
+		request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/responses", nil)
+		extra := ""
+		if protocol == "responses_ws_v2" {
+			request.Method, request.URL.Scheme, extra = http.MethodGet, "wss", `,"type":"response.create"`
+		}
+		for _, input := range []string{
+			`"private prompt"`,
+			`[{"type":"function_call","id":"fc_private","call_id":"call_private","name":"private_tool","arguments":"{\"secret\":42}","status":"completed"},{"type":"function_call_output","call_id":"call_private","output":"private result"}]`,
+		} {
+			for _, choice := range []string{`"auto"`, `"required"`, `"none"`, `{"type":"function","name":"private_tool"}`} {
+				body := []byte(`{"model":"gpt-fixture","input":` + input + `,"tools":[{"type":"function","name":"private_tool","description":"private description","parameters":{"type":"object","properties":{}},"strict":true}],"tool_choice":` + choice + `,"parallel_tool_calls":true,"reasoning":{"summary":"auto"},"text":{"verbosity":"high"}` + extra + `}`)
+				t.Run(protocol+"/"+input+"/"+choice, func(t *testing.T) {
+					scope := availabilityScopeForRequest(request, body)
+					require.NotNil(t, scope)
+					require.Equal(t, 5, scope.Version)
+					require.Equal(t, "client_function", scope.Capability)
+					require.True(t, billingApplicabilityScopeShapeKnown(*scope), "administrative and physical scopes must round-trip")
+					raw, err := json.Marshal(scope)
+					require.NoError(t, err)
+					require.NotContains(t, string(raw), "private")
+					plain := availabilityScopeForRequest(request, []byte(`{"model":"gpt-fixture","input":"hello"`+extra+`}`))
+					require.NotEqual(t, scope, plain, "text observations never prove client functions")
+				})
+			}
+		}
+		history := []byte(`{"model":"gpt-fixture","input":[{"type":"function_call_output","call_id":"old_call","output":"old text"}]` + extra + `}`)
+		require.Equal(t, "client_function", availabilityScopeForRequest(request, history).Capability)
+	}
+}
+
+func TestAvailabilityClientFunctionsRejectUnsupportedShapes(t *testing.T) {
+	for _, options := range []string{
+		`"tools":[{"type":"web_search"}]`,
+		`"tools":[{"type":"function","name":"lookup"},{"type":"code_interpreter"}]`,
+		`"tools":[{"type":"function","name":"lookup"},{"type":"function","name":"lookup"}]`,
+		`"tools":[{"type":"function","name":"lookup","unknown":true}]`,
+		`"tools":[{"type":"function","name":"lookup","strict":"true"}]`,
+		`"tools":[{"type":"function","name":"lookup","parameters":[]}]`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":{"type":"function","name":"other"}`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":{"type":"function","name":"lookup","unknown":true}`,
+		`"tools":[{"type":"function","name":"lookup"}],"tool_choice":null`,
+		`"input":[{"type":"function_call_output","call_id":"call","output":[{"type":"input_image","image_url":"private"}]}]`,
+		`"input":[{"type":"function_call","call_id":"call","name":"lookup","arguments":"[]"}]`,
+		`"input":[{"type":"function_call","call_id":"call","name":"lookup","arguments":"{}","status":"in_progress"}]`,
+		`"input":[{"type":"function_call_output","call_id":"","output":"text"}]`,
+		`"input":[{"type":"reasoning","encrypted_content":"private"}]`,
+	} {
+		body := []byte(`{"model":"gpt-fixture",` + options + `}`)
+		require.Nil(t, availabilityScopeForRequest(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), body), options)
+	}
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		require.Nil(t, availabilityScopeForRequest(httptest.NewRequest(http.MethodPost, path, nil), []byte(`{"model":"gpt-fixture","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","name":"lookup"}]}`)))
+	}
+}
+
+func TestAvailabilityResponsesTextVerbosity(t *testing.T) {
+	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		extra := ""
+		if protocol == "responses_ws_v2" {
+			request.Method, request.URL.Scheme, extra = http.MethodGet, "wss", `,"type":"response.create"`
+		}
+		for _, verbosity := range []string{"low", "medium", "high"} {
+			t.Run(protocol+"/"+verbosity, func(t *testing.T) {
+				body := []byte(`{"model":"gpt-fixture","input":"private prompt","text":{"verbosity":"` + verbosity + `"},"parallel_tool_calls":true` + extra + `}`)
+				scope := availabilityScopeForRequest(request, body)
+				require.NotNil(t, scope)
+				raw, err := json.Marshal(scope)
+				require.NoError(t, err)
+				require.Contains(t, string(raw), `"text_verbosity":"`+verbosity+`"`)
+				require.Equal(t, 4, scope.Version, "old readers must not drop the verbosity dimension and borrow plain output evidence")
+				require.True(t, billingApplicabilityScopeShapeKnown(*scope))
+				require.NotContains(t, string(raw), "private prompt")
+			})
+		}
+	}
+	for _, text := range []string{`null`, `"medium"`, `{}`, `{"verbosity":null}`, `{"verbosity":""}`, `{"verbosity":"future"}`, `{"verbosity":"Medium"}`, `{"verbosity":true}`, `{"verbosity":"low","verbosity":"high"}`, `{"verbosity":"medium","format":{"type":"json_schema"}}`, `{"verbosity":"medium","unknown":true}`} {
+		body := []byte(`{"model":"gpt-fixture","input":"hello","text":` + text + `}`)
+		require.Nil(t, availabilityScopeForRequest(httptest.NewRequest(http.MethodPost, "/v1/responses", nil), body), text)
+	}
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		body := []byte(`{"model":"gpt-fixture","messages":[{"role":"user","content":"hello"}],"text":{"verbosity":"medium"}}`)
+		require.Nil(t, availabilityScopeForRequest(httptest.NewRequest(http.MethodPost, path, nil), body))
+	}
+}
+
+func TestAvailabilityResponsesVerbosityNeverBorrowsObservation(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/responses", nil)
+	plain := []byte(`{"model":"gpt-fixture","input":"hi","include":["reasoning.encrypted_content"]}`)
+	extended := []byte(`{"model":"gpt-fixture","input":"hi","include":["reasoning.encrypted_content"],"text":{"verbosity":"medium"}}`)
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	report := availabilityAdmissionPass(account.ID, "gpt-fixture")
+	report.Models[0].Decision.Scope = availabilityScopeForRequest(request, plain)
+	svc := &OpenAIGatewayService{availabilityReader: &availabilityAdmissionRepo{reports: []*AvailabilityReport{report}}}
+	physical := func(payload []byte) *http.Request {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, request.URL.String(), bytes.NewReader(payload))
+		require.NoError(t, err)
+		return req
+	}
+	require.NoError(t, svc.admitAvailabilityRequest(t.Context(), physical(plain), account))
+	require.ErrorContains(t, svc.admitAvailabilityRequest(t.Context(), physical(extended), account), "availability_scope_unconfirmed")
+	scope := availabilityScopeForRequest(request, extended)
+	require.NotNil(t, scope)
+	report.Models[0].Decision.Scope = scope
+	require.NoError(t, svc.admitAvailabilityRequest(t.Context(), physical(extended), account))
+	require.ErrorContains(t, svc.admitAvailabilityRequest(t.Context(), physical(plain), account), "availability_scope_unconfirmed")
+	oldReader := *scope
+	oldReader.TextVerbosity = ""
+	require.NotEqual(t, oldReader, *availabilityScopeForRequest(request, plain), "version 4 must isolate readers which drop verbosity")
+}
+
 func TestAvailabilityMessagesScopeMatchesOnlyObservedCapabilities(t *testing.T) {
 	payload, err := createPelicanClaudePayload("claude-opus-4-6", "probe", "high")
 	require.NoError(t, err)

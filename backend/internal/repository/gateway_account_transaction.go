@@ -53,7 +53,7 @@ func (r *accountRepository) WithinGatewayAccountTransaction(ctx context.Context,
 	if err := lockLiveGroups(txctx, tx.Client(), groups); err != nil {
 		return err
 	}
-	if _, err := lockOAuthDegradationGroupBindings(txctx, tx.Client(), id, groups); err != nil {
+	if _, err := lockAndValidateAccountGroupBindings(txctx, tx.Client(), id, groups); err != nil {
 		return err
 	}
 	account, err := r.GetByID(txctx, id)

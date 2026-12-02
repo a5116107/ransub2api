@@ -58,15 +58,23 @@ func (tx *latencyTx) ExecContext(ctx context.Context, query string, args ...any)
 			return nil, ctx.Err()
 		}
 	}
-	return tx.Tx.(interface {
+	executor, ok := tx.Tx.(interface {
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
-	}).ExecContext(ctx, query, args...)
+	})
+	if !ok {
+		return nil, fmt.Errorf("transaction %T does not support ExecContext", tx.Tx)
+	}
+	return executor.ExecContext(ctx, query, args...)
 }
 
 func (tx *latencyTx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return tx.Tx.(interface {
+	queryer, ok := tx.Tx.(interface {
 		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	}).QueryContext(ctx, query, args...)
+	})
+	if !ok {
+		return nil, fmt.Errorf("transaction %T does not support QueryContext", tx.Tx)
+	}
+	return queryer.QueryContext(ctx, query, args...)
 }
 
 type fixture struct {
@@ -138,7 +146,11 @@ func (f *fixture) publish(ctx context.Context, writer int, ids []int64, before f
 	if err != nil {
 		return err
 	}
-	return f.repo[writer].(service.LatestSchedulerAccountsRepository).WithLatestSchedulerAccounts(ctx, ids, func(accounts []service.Account) error {
+	repo, ok := f.repo[writer].(service.LatestSchedulerAccountsRepository)
+	if !ok {
+		return fmt.Errorf("account repository %T does not support latest snapshots", f.repo[writer])
+	}
+	return repo.WithLatestSchedulerAccounts(ctx, ids, func(accounts []service.Account) error {
 		if before != nil {
 			before()
 		}
@@ -248,8 +260,8 @@ type staleReadRepository struct {
 	entered, release chan struct{}
 }
 
-func (r *staleReadRepository) ListSchedulableByPlatform(ctx context.Context, platform string) ([]service.Account, error) {
-	accounts, err := r.AccountRepository.ListSchedulableByPlatform(ctx, platform)
+func (r *staleReadRepository) ListModelAvailabilityCandidates(ctx context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]service.Account, error) {
+	accounts, err := r.AccountRepository.ListModelAvailabilityCandidates(ctx, groupID, platforms, includeGrouped)
 	close(r.entered)
 	select {
 	case <-r.release:
@@ -269,7 +281,11 @@ func (r *staleReadRepository) ListModelAvailabilityCandidates(ctx context.Contex
 	return accounts, err
 }
 func (r *staleReadRepository) WithLatestSchedulerAccounts(ctx context.Context, ids []int64, publish func([]service.Account) error) error {
-	return r.AccountRepository.(service.LatestSchedulerAccountsRepository).WithLatestSchedulerAccounts(ctx, ids, publish)
+	repo, ok := r.AccountRepository.(service.LatestSchedulerAccountsRepository)
+	if !ok {
+		return fmt.Errorf("account repository %T does not support latest snapshots", r.AccountRepository)
+	}
+	return repo.WithLatestSchedulerAccounts(ctx, ids, publish)
 }
 
 func TestIssue711StaleRebuildCannotRestoreAccount(t *testing.T) {
@@ -336,7 +352,9 @@ func TestIssue711PublicationFailureKeepsActiveAndFencesOldWriter(t *testing.T) {
 	// Actual Redis failure, not an error-returning mock cache.
 	require.NoError(t, f.redis[0].Do(ctx, "CLIENT", "PAUSE", 600, "WRITE").Err())
 	short, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
-	err = f.repo[0].(service.LatestSchedulerAccountsRepository).WithLatestSchedulerAccounts(short, f.ids, func(accounts []service.Account) error {
+	repo, ok := f.repo[0].(service.LatestSchedulerAccountsRepository)
+	require.True(t, ok, "the real account repository must support latest snapshots")
+	err = repo.WithLatestSchedulerAccounts(short, f.ids, func(accounts []service.Account) error {
 		return f.cache[0].SetSnapshot(short, f.bucket, token, accounts)
 	})
 	cancel()

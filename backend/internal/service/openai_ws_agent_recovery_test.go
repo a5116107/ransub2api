@@ -122,6 +122,56 @@ func issue715WSBegin(t *testing.T, manager *openAIWSAgentRecovery, account *Acco
 	return manager.beginSocket(account, []byte(source), []byte(source), "wss://native.example/v1/responses", http.Header{"Authorization": {"Bearer fixture"}}, mode)
 }
 
+func TestIssue715WSOwnerPublishedInsideTerminalDeliveryFence(t *testing.T) {
+	for _, outcome := range []string{"completed", "write_failed", "canceled"} {
+		t.Run(outcome, func(t *testing.T) {
+			svc := &OpenAIGatewayService{cfg: &config.Config{}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			_, c, account := issue715WSManager(t, svc, ctx)
+			c.Set("api_key", &APIKey{ID: 715, UserID: 716, GroupID: int64Ptr(715)})
+			SetOpenAIResponseOwner(c, 716, 715, "")
+			source := `{"model":"gpt-6-astra","service_tier":"priority","input":[]}`
+			ctx = svc.WithOpenAIWSAgentRecovery(ctx, c, []byte(source), "fixture-session", "gpt-6-astra")
+			manager := newOpenAIWSAgentRecovery(svc, ctx, c)
+			defer manager.abort()
+			require.NoError(t, issue715WSBegin(t, manager, account, source, "ctx_pool"))
+			creation := manager.creationScope
+			require.True(t, creation.valid())
+			require.Equal(t, int64(716), manager.request.userID)
+			require.Equal(t, int64(715), manager.request.keyID)
+			account.Credentials = map[string]any{"api_key": "changed-after-send"}
+			finish := manager.finish
+			manager.finish = func(completed bool) {
+				owner, found, err := svc.getOpenAIWSStateStore().GetResponseOwner(t.Context(), 715, "resp_delivery_fence")
+				require.NoError(t, err)
+				require.Equal(t, outcome == "completed", found)
+				if found {
+					require.Equal(t, OpenAIResponseOwner{UserID: 716, APIKeyID: 715, Scope: creation}, owner)
+				}
+				finish(completed)
+			}
+			err := manager.write([]byte(`{"type":"response.completed","response":{"id":"resp_delivery_fence","status":"completed","output":[]}}`), func() error {
+				_, found, err := svc.getOpenAIWSStateStore().GetResponseOwner(t.Context(), 715, "resp_delivery_fence")
+				require.NoError(t, err)
+				require.False(t, found, "unconfirmed writes must not publish continuation ownership")
+				if outcome == "write_failed" {
+					return errors.New("fixture write failure")
+				}
+				if outcome == "canceled" {
+					cancel()
+				}
+				return nil
+			})
+			if outcome == "write_failed" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestIssue715WSActualDeliveryFence(t *testing.T) {
 	item := gjson.Get(issue715OpaqueBody, "input.0").Raw
 	for _, outcome := range []string{"commit", "error", "cancel", "incomplete", "early_only", "eof", "items_then_terminal"} {

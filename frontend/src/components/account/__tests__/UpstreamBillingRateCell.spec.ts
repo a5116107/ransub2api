@@ -59,6 +59,88 @@ const billingData = {
 }
 
 describe('UpstreamBillingRateCell', () => {
+  it('does not display old source-less New API prices as confirmed and keeps read-only projections free of probe actions', () => {
+    const w=mount(UpstreamBillingRateCell,{props:{account:makeAccount({extra:{upstream_billing_probe:{status:'ok',received_at:new Date(Date.now()-1000).toISOString(),fresh_until:new Date(Date.now()+60000).toISOString(),last_attempt_at:'',next_probe_at:'',data:{...billingData,provider:'new_api',object:'new_api.group_billing',billing_scope:'group',public_group_rate_multiplier:0}}}}),now:Date.now(),readOnly:true}})
+    expect(w.get('[data-testid="upstream-price-source"]').text()).toContain('personalUnconfirmed')
+    expect(w.get('[data-testid="upstream-billing-rate"]').text()).not.toContain('0.90x')
+    expect(w.get('[data-testid="upstream-public-quote"]').text()).toContain('publicRatio')
+    expect(w.find('[data-testid="upstream-billing-probe"]').exists()).toBe(false)
+    expect(w.find('[data-testid="upstream-billing-configure"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('shows local budget deferral without changing or refreshing the last supplier evidence', () => {
+    const account = makeAccount({ extra: { upstream_billing_probe_deferral: { reason: 'recovery_reserve', scope: 'global_minute', retry_at: '2026-07-13T01:00:00Z' },
+      upstream_billing_probe: { status: 'ok', last_attempt_at: '2026-07-13T00:00:00Z', received_at: '2026-07-13T00:00:00Z', fresh_until: '2026-07-13T00:30:00Z', next_probe_at: '2026-07-13T00:15:00Z', data: billingData } } })
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account, now: Date.parse('2026-07-13T00:40:00Z') } })
+    expect(wrapper.get('[data-testid="upstream-billing-deferral"]').text()).toContain('recovery_reserve')
+    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).toContain('stale')
+    expect(account.extra!.upstream_billing_probe!.fresh_until).toBe('2026-07-13T00:30:00Z')
+    wrapper.unmount()
+  })
+  const scopeAccount = (conclusion: 'covered' | 'excluded' | 'unknown' | 'conflict' = 'covered'): Account => makeAccount({ extra: {
+    upstream_billing_probe: {
+      status: 'ok', received_at: '2026-07-13T00:00:00Z', fresh_until: '2026-07-13T01:00:00Z',
+      last_attempt_at: '2026-07-13T00:00:00Z', next_probe_at: '2026-07-13T00:30:00Z',
+      data: { ...billingData, rate_applicability: {
+        schema_version: 1, source: 'sub2api.key_billing', source_version: 'fixture-1',
+        observed_at: '2026-07-13T00:00:00Z', expires_at: '2026-07-13T00:40:00Z',
+        entries: [{ model: 'gpt-fixture', protocol: 'responses_http', service_tier: 'priority',
+          reasoning_effort: 'unspecified', context: 'all', group_rate_applies: conclusion === 'covered', conclusion }]
+      } }
+    }
+  } })
+
+  it.each(['covered', 'excluded', 'unknown', 'conflict'] as const)('shows the server %s conclusion with exact scope and provenance', (conclusion) => {
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account: scopeAccount(conclusion), now: Date.parse('2026-07-13T00:30:00Z') } })
+    const scope = wrapper.get('[data-testid="upstream-billing-applicability"]')
+    expect(scope.text()).toContain('sub2api.key_billing,fixture-1')
+    expect(scope.text()).toContain('gpt-fixture')
+    expect(scope.text()).toContain('responses_http · priority · unspecified · all')
+    expect(scope.get('[data-testid="upstream-scope-conclusion"]').text()).toBe(`admin.accounts.upstreamBilling.applicability.${conclusion}`)
+    expect(scope.find('summary').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('expires the declaration at its own boundary, independently of the group rate', async () => {
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account: scopeAccount(), now: Date.parse('2026-07-13T00:39:59Z') } })
+    expect(wrapper.get('[data-testid="upstream-scope-conclusion"]').text()).toContain('.covered')
+    await wrapper.setProps({ now: Date.parse('2026-07-13T00:40:00Z') })
+    expect(wrapper.get('[data-testid="upstream-scope-conclusion"]').text()).toContain('.expired')
+    expect(wrapper.get('[data-testid="upstream-billing-rate"]').text()).not.toContain('.stale')
+    const account = scopeAccount()
+    account.extra!.upstream_billing_probe!.status = 'failed'
+    await wrapper.setProps({ account, now: Date.parse('2026-07-13T00:30:00Z') })
+    expect(wrapper.get('[data-testid="upstream-scope-conclusion"]').text()).toContain('.unavailable')
+    wrapper.unmount()
+  })
+
+  it('shows the fixed-group New API contract source without relabeling native group ratios as verified scopes', async () => {
+    const account = scopeAccount('excluded')
+    account.extra!.upstream_billing_probe!.data!.rate_applicability!.source = 'new_api.pricing'
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account, now: Date.parse('2026-07-13T00:30:00Z') } })
+    expect(wrapper.get('[data-testid="upstream-billing-applicability"]').text()).toContain('new_api.pricing,fixture-1')
+    expect(wrapper.get('[data-testid="upstream-scope-conclusion"]').text()).toContain('.excluded')
+    const native = scopeAccount()
+    delete native.extra!.upstream_billing_probe!.data!.rate_applicability
+    await wrapper.setProps({ account: native })
+    expect(wrapper.get('[data-testid="upstream-scope-missing"]').text()).toContain('.unknown')
+    expect(wrapper.find('[data-testid="upstream-scope-conclusion"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps invalid declarations distinct from suppliers without this capability', async () => {
+    const account = scopeAccount()
+    account.extra!.upstream_billing_probe!.data!.rate_applicability = null
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account, now: Date.parse('2026-07-13T00:30:00Z') } })
+    expect(wrapper.get('[data-testid="upstream-scope-missing"]').text()).toContain('.invalid')
+    const legacy = scopeAccount()
+    delete legacy.extra!.upstream_billing_probe!.data!.rate_applicability
+    await wrapper.setProps({ account: legacy })
+    expect(wrapper.get('[data-testid="upstream-scope-missing"]').text()).toContain('.unknown')
+    wrapper.unmount()
+  })
+
   it('shows every upstream group rate and pauses scalar synchronization', async () => {
     const now = Date.parse('2026-07-13T00:30:00Z')
     const wrapper = mount(UpstreamBillingRateCell, { props: {
@@ -141,7 +223,7 @@ describe('UpstreamBillingRateCell', () => {
   it('converts a New API declaration independently of manually set cost and retains the upstream rate', async () => {
     const wrapper = mount(UpstreamBillingRateCell, { props: {
       account: makeAccount({ extra: { upstream_billing_provider: 'new_api', cost_multiplier_auto_sync: false, cost_multiplier: 0.5, upstream_billing_probe: {
-        status: 'ok', data: { ...billingData, provider: 'new_api', object: 'new_api.group_billing', billing_scope: 'group', peak_rate_enabled: false,
+        status: 'ok', data: { ...billingData, provider: 'new_api', object: 'new_api.group_billing', billing_scope: 'group', group_rate_source: 'user_groups', peak_rate_enabled: false,
           group_rate_multiplier: 0.1214, effective_rate_multiplier: 0.1214, resolved_rate_multiplier: 0.1214 },
         received_at: '2026-07-13T00:00:00Z', fresh_until: '2026-07-14T00:00:00Z',
         last_attempt_at: '', next_probe_at: '', balance: {
@@ -159,6 +241,8 @@ describe('UpstreamBillingRateCell', () => {
     regularAccount.extra.upstream_billing_probe.data.billing_scope = 'token'
     const regular = mount(UpstreamBillingRateCell, { props: { account: regularAccount, now: Date.now() } })
     expect(regular.get('[data-testid="upstream-billing-rate"]').text()).toBe('0.1214x')
+    expect(wrapper.get('[data-testid="upstream-price-source"]').text()).toContain('personalSource')
+    expect(regular.find('[data-testid="upstream-price-source"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="upstream-billing-configure"]').text()).toBe('0.85x')
     await wrapper.get('[data-testid="upstream-billing-configure"]').trigger('click')
     expect(wrapper.emitted('configure')).toHaveLength(1)
@@ -704,6 +788,36 @@ describe('UpstreamBillingRateCell', () => {
 
     await wrapper.setProps({ account: accountWithBalance(balanceSnapshot({ fresh_until: '2026-07-12T23:00:00Z' })) })
     expect(value().text()).toBe('admin.accounts.upstreamBilling.stale')
+  })
+})
+
+
+describe('manual applicability conclusions', () => {
+  it('distinguishes exact output options in supplier and manual conclusions', () => {
+    const now = Date.now()
+    const entry = { model: 'wire-fixture', protocol: 'responses_http', service_tier: 'priority', reasoning_effort: 'high', reasoning_summary: 'auto' as const, include_encrypted_content: true, text_verbosity: 'medium' as const, context: 'all', group_rate_applies: true, conclusion: 'covered' as const }
+    const account = makeAccount({ extra: {
+      upstream_billing_probe: { status: 'ok', fresh_until: new Date(now + 3600000).toISOString(), received_at: new Date(now).toISOString(), data: { ...billingData, rate_applicability: { schema_version: 3, source: 'sub2api.key_billing', source_version: 'output-1', observed_at: new Date(now).toISOString(), expires_at: new Date(now + 3600000).toISOString(), entries: [entry] } } },
+      upstream_billing_manual_applicability: { revision: 'output-1', status: 'active', expires_at: new Date(now + 3600000).toISOString(), entries: [entry] }
+    } })
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account, now } })
+    expect(wrapper.findAll('[data-testid="upstream-scope-summary"]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="upstream-scope-summary"]').every(item => item.text().includes('auto'))).toBe(true)
+    expect(wrapper.findAll('[data-testid="upstream-scope-encrypted"]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="upstream-scope-verbosity"]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="upstream-scope-verbosity"]').every(item => item.text().includes('medium'))).toBe(true)
+  })
+
+  it('shows manual status separately from supplier probes and expires without a refresh', async () => {
+    const now = Date.now()
+    const account = makeAccount({ extra: { upstream_billing_manual_applicability: { revision: 'review-1', status: 'active', source: 'manual.admin', source_version: 'contract-1', reason: 'reviewed', expires_at: new Date(now + 1000).toISOString(), entries: [{ model: 'wire-fixture', protocol: 'responses_http', service_tier: 'unspecified', reasoning_effort: 'unspecified', context: 'all', group_rate_applies: true, conclusion: 'covered' }] } } })
+    const wrapper = mount(UpstreamBillingRateCell, { props: { account, now } })
+    expect(wrapper.get('[data-testid="upstream-manual-status"]').text()).toContain('manualApplicability.active')
+    expect(wrapper.get('[data-testid="upstream-manual-entry"]').text()).toContain('applicability.covered')
+    await wrapper.setProps({ now: now + 1001 })
+    expect(wrapper.get('[data-testid="upstream-manual-status"]').text()).toContain('manualApplicability.expired')
+    expect(wrapper.get('[data-testid="upstream-manual-entry"]').text()).not.toContain('applicability.covered')
+    wrapper.unmount()
   })
 })
 

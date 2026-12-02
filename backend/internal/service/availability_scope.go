@@ -19,22 +19,30 @@ import (
 
 // Version 2 requires upstream identity association as well as address and body
 // evidence. Version 1 observations must be reprobed before they authorize sends.
-const availabilityRequestScopeVersion = 2
+const (
+	availabilityRequestScopeVersion         = 2
+	availabilityResponsesOutputScopeVersion = 3
+	availabilityResponsesTextScopeVersion   = 4
+	availabilityClientFunctionScopeVersion  = 5
+)
 
 // AvailabilityRequestScope describes only observed wire capabilities. It stores
 // no prompt, URL, credential or arbitrary request option. Unknown capabilities
 // are deliberately not inferred from a successful text probe.
 type AvailabilityRequestScope struct {
-	Version         int    `json:"version"`
-	Protocol        string `json:"protocol"`
-	Stream          bool   `json:"stream"`
-	Model           string `json:"model"`
-	ServiceTier     string `json:"service_tier"`
-	ReasoningEffort string `json:"reasoning_effort"`
-	Capability      string `json:"capability"`
-	ThinkingMode    string `json:"thinking_mode,omitempty"`
-	ThinkingBudget  int64  `json:"thinking_budget,omitempty"`
-	ProtocolOptions string `json:"protocol_options,omitempty"`
+	Version                 int    `json:"version"`
+	Protocol                string `json:"protocol"`
+	Stream                  bool   `json:"stream"`
+	Model                   string `json:"model"`
+	ServiceTier             string `json:"service_tier"`
+	ReasoningEffort         string `json:"reasoning_effort"`
+	ReasoningSummary        string `json:"reasoning_summary,omitempty"`
+	IncludeEncryptedContent bool   `json:"include_encrypted_content,omitempty"`
+	TextVerbosity           string `json:"text_verbosity,omitempty"`
+	Capability              string `json:"capability"`
+	ThinkingMode            string `json:"thinking_mode,omitempty"`
+	ThinkingBudget          int64  `json:"thinking_budget,omitempty"`
+	ProtocolOptions         string `json:"protocol_options,omitempty"`
 	// Stored separately inside the repository's private state, never in API or history JSON.
 	ConnectionScope string `json:"-"`
 }
@@ -150,7 +158,7 @@ func availabilityBPSScopeForRequest(request *http.Request, payload []byte) *Avai
 	fields, valid := availabilityJSONObject(gjson.ParseBytes(payload))
 	if !valid || fields["model"].Type != gjson.String || fields["model"].String() != source.scope.Model ||
 		fields["model_selection"].String() != "explicit" || fields["stream"].Type != gjson.True ||
-		fields["store"].Type != gjson.False || !fields["input"].IsArray() || !availabilityTextInput(fields["input"], "responses_http") {
+		fields["store"].Type != gjson.False || !fields["input"].IsArray() || !requesttiming.PlainTextInput(fields["input"], "responses_http") {
 		return nil
 	}
 	if fields["context_management"].Exists() {
@@ -221,79 +229,11 @@ func availabilityOption(value gjson.Result, options ...string) (string, bool) {
 	return "", false
 }
 
-func availabilityTextContent(value gjson.Result, messages bool) bool {
-	if value.Type == gjson.String {
-		return true
-	}
-	if !value.IsArray() {
-		return false
-	}
-	valid := true
-	value.ForEach(func(_, item gjson.Result) bool {
-		fields, ok := availabilityJSONObject(item)
-		if !ok || fields["text"].Type != gjson.String {
-			valid = false
-			return false
-		}
-		if cache, exists := fields["cache_control"]; exists && messages {
-			options, ok := availabilityJSONObject(cache)
-			if !ok || len(options) != 1 || options["type"].Type != gjson.String || options["type"].String() != "ephemeral" {
-				valid = false
-				return false
-			}
-			delete(fields, "cache_control")
-		}
-		if len(fields) != 2 || messages && fields["type"].String() != "text" {
-			valid = false
-			return false
-		}
-		switch fields["type"].String() {
-		case "text", "input_text", "output_text":
-		default:
-			valid = false
-		}
-		return valid
-	})
-	return valid
-}
-
-func availabilityTextInput(value gjson.Result, protocol string) bool {
+func availabilityResponsesReasoningSummary(value gjson.Result) (string, bool) {
 	if !value.Exists() {
-		return protocol != "messages_http"
+		return "", true
 	}
-	if protocol == "responses_http" && value.Type == gjson.String {
-		return true
-	}
-	if !value.IsArray() {
-		return false
-	}
-	valid := true
-	value.ForEach(func(_, item gjson.Result) bool {
-		fields, ok := availabilityJSONObject(item)
-		if !ok || !availabilityTextContent(fields["content"], protocol == "messages_http") {
-			valid = false
-			return false
-		}
-		for name := range fields {
-			if name != "role" && name != "content" && name != "type" {
-				valid = false
-				return false
-			}
-		}
-		if kind := fields["type"]; kind.Exists() && (protocol != "responses_http" || kind.Type != gjson.String || kind.String() != "message") {
-			valid = false
-			return false
-		}
-		switch fields["role"].String() {
-		case "system", "developer":
-			valid = protocol != "messages_http"
-		case "user", "assistant":
-		default:
-			valid = false
-		}
-		return valid
-	})
-	return valid
+	return availabilityOption(value, "none", "auto", "concise", "detailed")
 }
 
 func availabilityScopeForRequest(request *http.Request, payload []byte) *AvailabilityRequestScope {
@@ -361,6 +301,12 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 	if !valid {
 		return nil
 	}
+	if scope.Protocol != "chat_http" {
+		scope.Capability, valid = requesttiming.ResponsesRequestCapability(fields)
+		if !valid {
+			return nil
+		}
+	}
 	for name, value := range fields {
 		switch name {
 		case "type":
@@ -378,11 +324,12 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 				return nil
 			}
 		case "input":
-			if (scope.Protocol != "responses_http" && !websocket) || !availabilityTextInput(value, "responses_http") {
+			// Visible Responses input was checked by the shared classifier.
+			if scope.Protocol != "responses_http" && !websocket {
 				return nil
 			}
 		case "messages":
-			if scope.Protocol != "chat_http" || !availabilityTextInput(value, "chat_http") {
+			if scope.Protocol != "chat_http" || !requesttiming.PlainTextInput(value, "chat_http") {
 				return nil
 			}
 		case "reasoning_effort":
@@ -395,7 +342,7 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 				return nil
 			}
 			for option := range reasoning {
-				if option != "effort" {
+				if option != "effort" && option != "summary" {
 					return nil
 				}
 			}
@@ -403,17 +350,56 @@ func availabilityScopeForRequest(request *http.Request, payload []byte) *Availab
 			if !valid {
 				return nil
 			}
-		case "tools", "include":
-			if !value.IsArray() || len(value.Array()) != 0 {
+			scope.ReasoningSummary, valid = availabilityResponsesReasoningSummary(reasoning["summary"])
+			if !valid {
+				return nil
+			}
+		case "include":
+			if !value.IsArray() {
+				return nil
+			}
+			for _, item := range value.Array() {
+				if scope.Protocol == "chat_http" || scope.IncludeEncryptedContent || item.Type != gjson.String || item.String() != "reasoning.encrypted_content" {
+					return nil
+				}
+				scope.IncludeEncryptedContent = true
+			}
+		case "parallel_tool_calls":
+			// An inert boolean alone does not extend text capability.
+			if value.Type != gjson.True && value.Type != gjson.False {
+				return nil
+			}
+		case "text":
+			text, ok := availabilityJSONObject(value)
+			if scope.Protocol == "chat_http" || !ok || len(text) != 1 {
+				return nil
+			}
+			scope.TextVerbosity, valid = availabilityOption(text["verbosity"], "low", "medium", "high")
+			if !valid || scope.TextVerbosity == "unspecified" {
+				return nil
+			}
+		case "tools":
+			if scope.Protocol == "chat_http" && (!value.IsArray() || len(value.Array()) != 0) {
 				return nil
 			}
 		case "tool_choice":
-			if value.Type != gjson.String || value.String() != "none" {
+			if scope.Protocol == "chat_http" && (value.Type != gjson.String || value.String() != "none") {
 				return nil
 			}
 		default:
 			return nil
 		}
+	}
+	if scope.ReasoningSummary != "" || scope.IncludeEncryptedContent {
+		// Older readers ignore the new JSON fields but compare Version. Never
+		// let their plain-text observations authorize an extended output shape.
+		scope.Version = availabilityResponsesOutputScopeVersion
+	}
+	if scope.TextVerbosity != "" {
+		scope.Version = availabilityResponsesTextScopeVersion
+	}
+	if scope.Capability == "client_function" {
+		scope.Version, scope.Capability = availabilityClientFunctionScopeVersion, "client_function"
 	}
 	return scope
 }
@@ -425,7 +411,7 @@ func availabilityMessagesScope(request *http.Request, fields map[string]gjson.Re
 	scope.Protocol, scope.ReasoningEffort = "messages_http", "unspecified"
 	var valid bool
 	scope.ServiceTier, valid = availabilityOption(fields["service_tier"], "auto", "standard_only")
-	if !valid || !availabilityTextInput(fields["messages"], scope.Protocol) || len(fields["messages"].Array()) == 0 {
+	if !valid || !requesttiming.PlainTextInput(fields["messages"], scope.Protocol) || len(fields["messages"].Array()) == 0 {
 		return nil
 	}
 	options := request.URL.RawQuery
@@ -447,7 +433,7 @@ func availabilityMessagesScope(request *http.Request, fields map[string]gjson.Re
 		switch name {
 		case "model", "messages", "stream", "service_tier", "max_tokens", "temperature", "top_p", "top_k", "metadata", "stop_sequences":
 		case "system":
-			if !availabilityTextContent(value, true) {
+			if !requesttiming.PlainTextContent(value, true) {
 				return nil
 			}
 		case "thinking":
@@ -498,6 +484,8 @@ func availabilityMessagesScope(request *http.Request, fields map[string]gjson.Re
 // A binding remembers only a target and an irreversible grant revision. The
 // actual handshake's credentials are checked at construction, never persisted.
 type availabilityWSBinding struct {
+	route           *QualityRouteEvidence
+	proxy           string
 	target          *url.URL
 	connectionScope string
 	requestHash     [32]byte
@@ -517,7 +505,12 @@ func bindAvailabilityWS(account *Account, target string, headers http.Header) *a
 	if requestHash == ([32]byte{}) {
 		return nil
 	}
-	return &availabilityWSBinding{target: request.URL, connectionScope: scope.ConnectionScope, requestHash: requestHash}
+	proxy := ""
+	if account != nil && account.Proxy != nil {
+		proxy = account.Proxy.URL()
+	}
+	return &availabilityWSBinding{target: request.URL, connectionScope: scope.ConnectionScope, requestHash: requestHash,
+		route: qualityRouteForRequest(account, request, proxy), proxy: proxy}
 }
 
 // coder/websocket uses HTTP(S) on the handshake response. Canonicalize only the
@@ -609,12 +602,12 @@ func availabilityRequestPayload(request *http.Request) ([]byte, bool) {
 	return payload, err == nil && bytes.Equal(payload, replay)
 }
 
-func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming.Trace, account *Account) func(*http.Response) {
+func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming.Trace, account *Account, proxy string) func(*http.Response) {
 	observation, _ := request.Context().Value(availabilityProbeSnapshotKey{}).(*availabilityProbeObservation)
 	if observation == nil || trace.Number() == 0 {
 		return func(*http.Response) {}
 	}
-	observation.scope, observation.scopeAttempt, observation.semanticStatus = nil, trace.Number(), 0
+	observation.scope, observation.scopeAttempt, observation.semanticStatus, observation.route, observation.reportedModel = nil, trace.Number(), 0, nil, nil
 	identity, valid := availabilityRequestIdentity(request)
 	if !valid {
 		return func(*http.Response) {}
@@ -625,6 +618,7 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 		return func(*http.Response) {}
 	}
 	method, host, address := request.Method, request.Host, request.URL.String()
+	route := qualityRouteForRequest(account, request, proxy)
 	return func(response *http.Response) {
 		if response == nil || response.Request == nil {
 			return
@@ -656,6 +650,7 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 		}
 		if err == nil && closeErr == nil && bytes.Equal(sent, payload) && actualScope != nil && *scope == *actualScope {
 			observation.scope = scope
+			observation.route = route
 		}
 	}
 }

@@ -131,6 +131,7 @@ func nextPlanRun(plan *ScheduledTestPlan, now time.Time) (time.Time, error) {
 		cfg.ToolCallResult = nil
 		cfg.QualityHTTPStatus = 0
 		cfg.Quality429Streak = 0
+		cfg.QualityMeasurement = nil
 		cfg.QualityModelOutcomes = nil
 		cfg.QualityModelActions = nil
 		cfg.RandomQuestion = nil

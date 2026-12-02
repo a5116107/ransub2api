@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -197,6 +198,7 @@ type AdminGroup struct {
 	ProfitControlEnabled bool                          `json:"profit_control_enabled"`
 	ProfitMinMargin      float64                       `json:"profit_min_margin"`
 	ProfitSafetyBuffer   float64                       `json:"profit_safety_buffer"`
+	ProcurementPolicy    *service.ProcurementPolicy    `json:"procurement_policy"`
 	ModelPricing         []service.ChannelModelPricing `json:"model_pricing"`
 
 	// 模型路由配置（仅 anthropic 平台使用）
@@ -622,13 +624,14 @@ type BatchUpdateRedeemCodesRequest struct {
 
 // UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段）。
 type UsageLog struct {
-	CustomerCostDetails *service.CustomerCostDetails `json:"customer_cost_details,omitempty"`
-	ID                  int64                        `json:"id"`
-	UserID              int64                        `json:"user_id"`
-	APIKeyID            int64                        `json:"api_key_id"`
-	AccountID           int64                        `json:"account_id"`
-	RequestID           string                       `json:"request_id"`
-	Model               string                       `json:"model"`
+	ContentTiming       *requesttiming.ContentObservation `json:"content_timing,omitempty"`
+	CustomerCostDetails *service.CustomerCostDetails      `json:"customer_cost_details,omitempty"`
+	ID                  int64                             `json:"id"`
+	UserID              int64                             `json:"user_id"`
+	APIKeyID            int64                             `json:"api_key_id"`
+	AccountID           int64                             `json:"account_id"`
+	RequestID           string                            `json:"request_id"`
+	Model               string                            `json:"model"`
 	// ServiceTier records the OpenAI service tier used for billing, e.g. "priority" / "flex".
 	ServiceTier *string `json:"service_tier,omitempty"`
 	// ReasoningEffort is the client-requested effort (mapping-hidden, like Model).

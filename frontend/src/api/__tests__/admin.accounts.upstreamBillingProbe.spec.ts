@@ -17,6 +17,9 @@ import {
   saveNewAPIUpstreamConfig,
   deleteNewAPIUpstreamConfig,
   getUpstreamBillingProbeSettings,
+  getMonitoringProbeBudget,
+  updateMonitoringProbeBudget,
+  previewMonitoringProbeCoverage,
   previewUpstreamGroup,
   probeUpstreamBilling,
   probeUpstreamBillingBatch,
@@ -25,11 +28,46 @@ import {
 } from '@/api/admin/accounts'
 
 describe('admin account upstream billing probe API', () => {
+  it('uses the shared budget endpoints and preserves the CAS revision', async () => {
+    const policy = { enabled: true, revision: 3, requests_per_minute: 90, requests_per_day: 1000, site_requests_per_minute: 50, key_requests_per_minute: 20, concurrency: 4, site_concurrency: 2, key_concurrency: 1, recovery_reserve_percent: 20 }
+    const summary = { settings: policy, minute_used: 10 }
+    get.mockResolvedValueOnce({ data: summary })
+    put.mockResolvedValueOnce({ data: { ...policy, revision: 4 } })
+    await expect(getMonitoringProbeBudget()).resolves.toEqual(summary)
+    await expect(updateMonitoringProbeBudget(policy)).resolves.toEqual({ ...policy, revision: 4 })
+    expect(get).toHaveBeenCalledWith('/admin/accounts/upstream-billing-probe/budget', undefined)
+    expect(put).toHaveBeenCalledWith('/admin/accounts/upstream-billing-probe/budget', policy)
+  })
   beforeEach(() => {
     get.mockReset()
     post.mockReset()
     put.mockReset()
     del.mockReset()
+  })
+
+  it('previews a draft without writing or sending probes', async () => {
+    const policy = { enabled: true, revision: 3 } as Parameters<typeof previewMonitoringProbeCoverage>[0]
+    const result = { can_save: false, blocking_reasons: ['day_capacity'] }
+    post.mockResolvedValueOnce({ data: result })
+    await expect(previewMonitoringProbeCoverage(policy)).resolves.toEqual(result)
+    expect(post).toHaveBeenCalledWith('/admin/accounts/upstream-billing-probe/budget/preview', policy, undefined)
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('forwards optional cancellation and the exact plan draft without writing', async () => {
+    const signal = new AbortController().signal
+    const policy = { enabled: true, revision: 3, plan_draft: {
+      plan_id: 12, account_id: 7, model_id: 'model-a', cron_expression: '0 * * * *', enabled: false, auto_recover: false, max_results: 100
+    } } as Parameters<typeof previewMonitoringProbeCoverage>[0]
+    get.mockResolvedValueOnce({ data: { settings: policy } })
+    post.mockResolvedValueOnce({ data: { can_save: true } })
+    await getMonitoringProbeBudget({ signal })
+    await previewMonitoringProbeCoverage(policy, { signal })
+    expect(get).toHaveBeenCalledWith('/admin/accounts/upstream-billing-probe/budget', { signal })
+    expect(post).toHaveBeenCalledWith('/admin/accounts/upstream-billing-probe/budget/preview', policy, { signal })
+    expect(put).not.toHaveBeenCalled()
+    expect(del).not.toHaveBeenCalled()
+    expect(post).toHaveBeenCalledTimes(1)
   })
 
   it('uses the config endpoints and preserves explicit account and token selections', async () => {

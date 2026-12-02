@@ -322,6 +322,7 @@ func ProvideAccountTestService(
 	openAIGatewayService *OpenAIGatewayService,
 	settingService *SettingService,
 	pluginManager *PluginManager,
+	budgetRepo MonitoringProbeBudgetRepository,
 ) *AccountTestService {
 	service := NewAccountTestService(
 		accountRepo,
@@ -337,6 +338,7 @@ func ProvideAccountTestService(
 	service.SetOpenAIGatewayService(openAIGatewayService)
 	service.SetSettingService(settingService)
 	service.SetPluginManager(pluginManager)
+	service.SetMonitoringBudget(NewMonitoringProbeBudgetService(budgetRepo))
 	if p, ok := httpUpstream.(AstraGatewayRuntimeProvider); ok {
 		p.SetAstraGatewayPreparer(service.prepareAstraGatewaySource)
 	}
@@ -406,12 +408,16 @@ func ProvideCNProviderBalanceCheckService(
 	balanceService *CNProviderBalanceService,
 	quotaService *CNProviderQuotaService,
 	cfg *config.Config,
+	budgetRepo MonitoringProbeBudgetRepository,
+	lockCache LeaderLockCache,
 ) *CNProviderBalanceCheckService {
 	minutes := 10
 	if cfg != nil && cfg.Gateway.CNProviders.BalanceCheckIntervalMinutes > 0 {
 		minutes = cfg.Gateway.CNProviders.BalanceCheckIntervalMinutes
 	}
 	svc := NewCNProviderBalanceCheckService(accountRepo, balanceService, quotaService, cfg, time.Duration(minutes)*time.Minute)
+	svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budgetRepo))
+	svc.SetLeaderLock(lockCache)
 	startBackgroundService(cfg, svc)
 	return svc
 }
@@ -1320,10 +1326,13 @@ func ProvideChannelMonitorService(
 	settingService *SettingService,
 	cfg *config.Config,
 	upstream HTTPUpstream,
+	budgetRepo MonitoringProbeBudgetRepository,
 ) *ChannelMonitorService {
 	svc := NewChannelMonitorService(repo, encryptor)
+	svc.requireScheduledClaims = true
 	svc.SetRuntimeReader(settingService)
 	svc.SetUpstreamKeyAuthority(cfg, upstream)
+	svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budgetRepo))
 	return svc
 }
 

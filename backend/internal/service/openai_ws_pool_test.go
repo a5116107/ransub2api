@@ -20,6 +20,151 @@ import (
 
 type openAIWSAccountRouteCaptureDialer struct{ accountID int64 }
 
+type openAIWSBlockingCloseConn struct {
+	openAIWSFakeConn
+	started   chan struct{}
+	unblocked chan struct{}
+	startOnce sync.Once
+	endOnce   sync.Once
+	softCalls atomic.Int32
+	hardCalls atomic.Int32
+}
+
+func (c *openAIWSBlockingCloseConn) Close() error {
+	c.softCalls.Add(1)
+	c.startOnce.Do(func() { close(c.started) })
+	<-c.unblocked
+	return nil
+}
+
+func (c *openAIWSBlockingCloseConn) CloseNow() error {
+	c.hardCalls.Add(1)
+	c.endOnce.Do(func() { close(c.unblocked) })
+	return nil
+}
+
+func TestOpenAIWSConnAbortInterruptsGracefulClose(t *testing.T) {
+	wire := &openAIWSBlockingCloseConn{started: make(chan struct{}), unblocked: make(chan struct{})}
+	conn := newOpenAIWSConn("abort-graceful", 1, wire, nil)
+	gracefulDone, abortDone := make(chan struct{}), make(chan struct{})
+	defer func() {
+		wire.endOnce.Do(func() { close(wire.unblocked) })
+		for _, done := range []<-chan struct{}{gracefulDone, abortDone} {
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Error("connection close goroutine did not join")
+			}
+		}
+	}()
+	go func() { conn.close(); close(gracefulDone) }()
+	select {
+	case <-wire.started:
+	case <-time.After(time.Second):
+		t.Fatal("graceful close did not reach the peer handshake")
+	}
+	go func() { conn.abort(); close(abortDone) }()
+	select {
+	case <-abortDone:
+	case <-time.After(time.Second):
+		t.Fatal("force close waited for the blocked graceful handshake")
+	}
+	<-gracefulDone
+	for range 3 {
+		conn.abort()
+		conn.close()
+	}
+	require.EqualValues(t, 1, wire.softCalls.Load())
+	require.EqualValues(t, 1, wire.hardCalls.Load(), "concurrent escalation remains idempotent")
+	require.Len(t, conn.leaseCh, 1)
+	require.ErrorIs(t, conn.acquire(t.Context()), errOpenAIWSConnClosed)
+}
+
+func TestOpenAIWSConnLeaseBrokenDoesNotWaitForPeerHandshake(t *testing.T) {
+	wire := &openAIWSBlockingCloseConn{started: make(chan struct{}), unblocked: make(chan struct{})}
+	conn := newOpenAIWSConn("broken-handshake", 1, wire, nil)
+	pool := newOpenAIWSConnPool(&config.Config{})
+	t.Cleanup(pool.Close)
+	ap := pool.ensureAccountPoolLocked(1)
+	ap.mu.Lock()
+	ap.conns[conn.id] = conn
+	ap.mu.Unlock()
+	require.True(t, conn.tryAcquire())
+	lease := &openAIWSConnLease{pool: pool, accountID: 1, conn: conn}
+	done := make(chan struct{})
+	defer func() {
+		wire.endOnce.Do(func() { close(wire.unblocked) })
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("broken lease cleanup did not join")
+		}
+	}()
+	go func() { lease.MarkBroken(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("broken lease waited for an unresponsive peer close handshake")
+	}
+	require.EqualValues(t, 1, wire.hardCalls.Load())
+	require.Zero(t, wire.softCalls.Load())
+	ap.mu.Lock()
+	_, exists := ap.conns[conn.id]
+	ap.mu.Unlock()
+	require.False(t, exists)
+	lease.Release()
+	lease.Release()
+	require.Len(t, conn.leaseCh, 1)
+}
+
+func TestOpenAIWSConnCloseModesRemainIdempotent(t *testing.T) {
+	for _, mode := range []string{"graceful", "force", "concurrent"} {
+		t.Run(mode, func(t *testing.T) {
+			wire := &openAIWSBlockingCloseConn{started: make(chan struct{}), unblocked: make(chan struct{})}
+			conn := newOpenAIWSConn("close-modes", 1, wire, nil)
+			switch mode {
+			case "graceful":
+				wire.endOnce.Do(func() { close(wire.unblocked) })
+				conn.close()
+				conn.close()
+				require.EqualValues(t, 1, wire.softCalls.Load())
+				require.Zero(t, wire.hardCalls.Load())
+			case "force":
+				conn.abort()
+				conn.abort()
+				conn.close()
+				require.Zero(t, wire.softCalls.Load())
+				require.EqualValues(t, 1, wire.hardCalls.Load())
+			case "concurrent":
+				var wg sync.WaitGroup
+				for range 8 {
+					wg.Go(conn.close)
+					wg.Go(conn.abort)
+				}
+				done := make(chan struct{})
+				go func() { wg.Wait(); close(done) }()
+				defer func() {
+					wire.endOnce.Do(func() { close(wire.unblocked) })
+					select {
+					case <-done:
+					case <-time.After(time.Second):
+						t.Error("concurrent close cleanup did not join")
+					}
+				}()
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					t.Fatal("concurrent force close did not interrupt graceful close")
+				}
+				require.LessOrEqual(t, wire.softCalls.Load(), int32(1))
+				require.EqualValues(t, 1, wire.hardCalls.Load())
+			}
+			require.Len(t, conn.leaseCh, 1)
+			require.ErrorIs(t, conn.acquire(t.Context()), errOpenAIWSConnClosed)
+		})
+	}
+}
+
 func (d *openAIWSAccountRouteCaptureDialer) Dial(ctx context.Context, _ string, _ http.Header, _ string) (openAIWSClientConn, int, http.Header, error) {
 	d.accountID = upstreamroute.AccountIDFromContext(ctx)
 	return &openAIWSFakeConn{}, 0, nil, nil
@@ -423,6 +568,7 @@ func TestOpenAIWSConnPool_EnsureTargetIdleAsyncCooldown(t *testing.T) {
 	cfg.Gateway.OpenAIWS.PrewarmCooldownMS = 500
 
 	pool := newOpenAIWSConnPool(cfg)
+	defer pool.Close()
 	dialer := &openAIWSCountingDialer{}
 	pool.setClientDialerForTest(dialer)
 
@@ -454,17 +600,32 @@ func TestOpenAIWSConnPool_EnsureTargetIdleAsyncCooldown(t *testing.T) {
 	require.True(t, ok)
 	require.NotNil(t, ap)
 	ap.mu.Lock()
-	for id := range ap.conns {
+	initialCooldown := ap.prewarmUntil
+	// Control the existing deadline directly: scheduler pauses must not
+	// accidentally expire the cooldown before the rejection is observed.
+	ap.prewarmUntil = time.Now().Add(time.Hour)
+	var removed *openAIWSConn
+	for id, conn := range ap.conns {
+		removed = conn
 		delete(ap.conns, id)
 		break
 	}
 	ap.mu.Unlock()
+	require.False(t, initialCooldown.IsZero(), "prewarming must install a cooldown")
+	require.NotNil(t, removed)
+	removed.close()
 
 	pool.ensureTargetIdleAsync(accountID)
-	time.Sleep(120 * time.Millisecond)
+	ap.mu.Lock()
+	active, creating := ap.prewarmActive, ap.creating
+	ap.mu.Unlock()
 	require.Equal(t, firstDialCount, dialer.DialCount(), "cooldown 窗口内不应再次触发预热")
+	require.False(t, active, "cooldown must reject before launching an async prewarm")
+	require.Zero(t, creating)
 
-	time.Sleep(450 * time.Millisecond)
+	ap.mu.Lock()
+	ap.prewarmUntil = time.Now().Add(-time.Second)
+	ap.mu.Unlock()
 	pool.ensureTargetIdleAsync(accountID)
 	require.Eventually(t, func() bool {
 		return dialer.DialCount() > firstDialCount

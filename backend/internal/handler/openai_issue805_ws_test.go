@@ -382,7 +382,9 @@ func TestIssue805WSNewBOutputWaitsForCrossNodeCommit(t *testing.T) {
 			base := newCache()
 			delivery, ok := base.(issue715WSDeliveryCache)
 			require.True(t, ok)
-			barrier := &issue715WSBarrierCache{GatewayCache: base, issue715WSDeliveryCache: delivery, entered: make(chan struct{}), release: make(chan struct{}), observed: make(chan struct{})}
+			owners, ok := base.(service.OpenAIResponseOwnerCache)
+			require.True(t, ok)
+			barrier := &issue715WSBarrierCache{GatewayCache: base, OpenAIResponseOwnerCache: owners, issue715WSDeliveryCache: delivery, entered: make(chan struct{}), release: make(chan struct{}), observed: make(chan struct{})}
 			var releaseOnce sync.Once
 			release := func() { releaseOnce.Do(func() { close(barrier.release) }) }
 			defer release()
@@ -393,9 +395,11 @@ func TestIssue805WSNewBOutputWaitsForCrossNodeCommit(t *testing.T) {
 			readerBase := newCache()
 			readerDelivery, ok := readerBase.(issue715WSDeliveryCache)
 			require.True(t, ok)
+			readerOwners, ok := readerBase.(service.OpenAIResponseOwnerCache)
+			require.True(t, ok)
 			observed := make(chan struct{})
 			var observeOnce sync.Once
-			reader := &issue805ReadObserver{GatewayCache: readerBase, issue715WSDeliveryCache: readerDelivery, seen: observed, once: &observeOnce}
+			reader := &issue805ReadObserver{GatewayCache: readerBase, OpenAIResponseOwnerCache: readerOwners, issue715WSDeliveryCache: readerDelivery, seen: observed, once: &observeOnce}
 			consumer := issue805WSNode(t, mode, srv.URL, reader, true, true)
 			issue715WSSend(t, producer.clientConn, issue715WSCreate("", true))
 			answer := issue715WSRead(t, producer.clientConn)

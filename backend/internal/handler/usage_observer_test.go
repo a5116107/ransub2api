@@ -17,8 +17,9 @@ import (
 
 type observerUsageRepo struct {
 	userUsageRepoCapture
-	record *service.UsageLog
-
+	record        *service.UsageLog
+	timingCalls   int
+	timingRows    []json.RawMessage
 	optionUserID  int64
 	includeErrors bool
 	modelFilters  usagestats.UsageLogFilters
@@ -32,6 +33,10 @@ func (r *observerUsageRepo) GetModelStatsWithUsageFiltersBySource(_ context.Cont
 
 func (r *observerUsageRepo) GetByID(context.Context, int64) (*service.UsageLog, error) {
 	return r.record, nil
+}
+func (r *observerUsageRepo) RequestTimings(context.Context, int64) ([]json.RawMessage, error) {
+	r.timingCalls++
+	return r.timingRows, nil
 }
 func (r *observerUsageRepo) OwnUsageFilterOptions(_ context.Context, id int64, _, _ string, errors bool) ([]service.UsageFilterOption, error) {
 	r.optionUserID, r.includeErrors = id, errors
@@ -51,6 +56,7 @@ func observerUsageRouter(r *observerUsageRepo, role string) *gin.Engine {
 	router.GET("/usage/dashboard/snapshot-v2", h.DashboardSnapshotV2)
 	router.GET("/usage/filter-options", h.ObserverFilterOptions)
 	router.GET("/usage/:id", h.GetByID)
+	router.GET("/usage/:id/timing", h.ObserverTiming)
 	return router
 }
 func usageGET(router *gin.Engine, path string) *httptest.ResponseRecorder {
@@ -98,6 +104,50 @@ func TestObserverUsageScopeAndProjection(t *testing.T) {
 			require.Equal(t, int64(42), r.groupFilters.UserID)
 		})
 	}
+}
+
+func TestObserverTimingRedactsUpstreamCredential(t *testing.T) {
+	r := &observerUsageRepo{
+		record:     &service.UsageLog{ID: 1, UserID: 42},
+		timingRows: []json.RawMessage{json.RawMessage(`{"trace_id":"own-trace","traffic_source":{"version":1,"source":"account_connection_test","kind":"synthetic"},"future_field":true,"raw_upstream":{"credential_fingerprint":"supplier-private-identity"},"physical_upstream":{"version":1,"complete":true,"attempts":[{"credential_fingerprint":"supplier-private-identity","route_fingerprint":"private-route-identity","raw_cache":{"version":1,"status":"observed","input_tokens":777,"read_tokens":700},"output":{"version":1,"rate":{"source":"private-attempt-output","tokens_per_second":777}}}]},"attempts":[{"kind":"http","upstream_credential":{"status":"observed","fingerprint":"supplier-private-identity"},"upstream_request":{"model":"supplier-private-model"},"cache_usage":{"read_tokens":80},"future_attempt_field":7}]}`)},
+	}
+	w := usageGET(observerUsageRouter(r, service.RoleObserver), "/usage/1/timing")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.NotContains(t, w.Body.String(), "supplier-private-identity")
+	require.NotContains(t, w.Body.String(), "upstream_credential")
+	require.NotContains(t, w.Body.String(), "upstream_request")
+	require.NotContains(t, w.Body.String(), "supplier-private-model")
+	require.NotContains(t, w.Body.String(), "raw_upstream")
+	require.NotContains(t, w.Body.String(), "physical_upstream")
+	require.NotContains(t, w.Body.String(), "traffic_source")
+	require.NotContains(t, w.Body.String(), "private-attempt-output")
+	require.NotContains(t, w.Body.String(), "private-route-identity")
+	require.NotContains(t, w.Body.String(), `"read_tokens":700`, "per-attempt supplier aggregates must not leak into the downstream view")
+	require.Contains(t, w.Body.String(), "own-trace")
+	require.Contains(t, w.Body.String(), `"read_tokens":80`)
+	require.Contains(t, w.Body.String(), `"future_field":true`)
+	require.Contains(t, w.Body.String(), `"future_attempt_field":7`)
+	require.Contains(t, string(r.timingRows[0]), "supplier-private-identity", "projection must not mutate stored admin diagnostics")
+	require.Contains(t, string(r.timingRows[0]), "physical_upstream", "admin projection must remain in stored evidence")
+	require.Contains(t, string(r.timingRows[0]), `"read_tokens":700`)
+	require.Contains(t, string(r.timingRows[0]), "private-attempt-output")
+	require.Contains(t, string(r.timingRows[0]), "traffic_source")
+}
+
+func TestObserverTimingMalformedEvidenceFailsClosed(t *testing.T) {
+	for _, raw := range []string{`null`, `[]`, `{"attempts":{}}`, `{"attempts":["supplier-private-identity"]}`} {
+		r := &observerUsageRepo{record: &service.UsageLog{ID: 1, UserID: 42}, timingRows: []json.RawMessage{json.RawMessage(raw)}}
+		w := usageGET(observerUsageRouter(r, service.RoleObserver), "/usage/1/timing")
+		require.Equal(t, 500, w.Code)
+		require.NotContains(t, w.Body.String(), "supplier-private-identity")
+	}
+}
+
+func TestObserverTimingRejectsNonObserverBeforeReadingEvidence(t *testing.T) {
+	r := &observerUsageRepo{record: &service.UsageLog{ID: 1, UserID: 42}}
+	w := usageGET(observerUsageRouter(r, service.RoleUser), "/usage/1/timing")
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Zero(t, r.timingCalls)
 }
 
 func TestObserverProcurementSnapshotFollowsExistingAccountCostScope(t *testing.T) {

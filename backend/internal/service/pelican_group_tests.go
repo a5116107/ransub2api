@@ -72,23 +72,27 @@ type PelicanGroupTestAttempt struct {
 // PelicanGroupTestResult is one sample. AccountID is the account that gave the final
 // answer (0 when the scheduler found none); only admins see it.
 type PelicanGroupTestResult struct {
-	ID             int64                     `json:"id"`
-	PlanID         int64                     `json:"plan_id"`
-	GroupID        int64                     `json:"group_id"`
-	GroupName      string                    `json:"group_name,omitempty"`
-	AccountID      int64                     `json:"account_id"`
-	AccountName    string                    `json:"account_name"`
-	Attempts       []PelicanGroupTestAttempt `json:"attempts"`
-	Status         string                    `json:"status"`
-	ResponseText   string                    `json:"response_text,omitempty"`
-	ErrorMessage   string                    `json:"error_message"`
-	LatencyMs      int64                     `json:"latency_ms"`
-	CostUSD        *float64                  `json:"cost_usd"`
-	CostIncomplete bool                      `json:"cost_incomplete"`
-	PelicanConfig  *PelicanTestConfig        `json:"pelican_config,omitempty"`
-	StartedAt      time.Time                 `json:"started_at"`
-	FinishedAt     time.Time                 `json:"finished_at"`
-	CreatedAt      time.Time                 `json:"created_at"`
+	BudgetDeferral *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
+	ID             int64                        `json:"id"`
+	PlanID         int64                        `json:"plan_id"`
+	GroupID        int64                        `json:"group_id"`
+	GroupName      string                       `json:"group_name,omitempty"`
+	AccountID      int64                        `json:"account_id"`
+	AccountName    string                       `json:"account_name"`
+	Attempts       []PelicanGroupTestAttempt    `json:"attempts"`
+	Status         string                       `json:"status"`
+	ResponseText   string                       `json:"response_text,omitempty"`
+	ErrorMessage   string                       `json:"error_message"`
+	LatencyMs      int64                        `json:"latency_ms"`
+	CostUSD        *float64                     `json:"cost_usd"`
+	CostIncomplete bool                         `json:"cost_incomplete"`
+	PelicanConfig  *PelicanTestConfig           `json:"pelican_config,omitempty"`
+	StartedAt      time.Time                    `json:"started_at"`
+	FinishedAt     time.Time                    `json:"finished_at"`
+	CreatedAt      time.Time                    `json:"created_at"`
+
+	// Accumulates physical admission across retries, not a persisted verdict.
+	monitoringBudgetAdmitted bool
 }
 
 // PelicanGroupTestPlanInput is what an admin edits; the question is always the HTML drawing kind.
@@ -154,6 +158,8 @@ type PelicanGroupTestService struct {
 	now        func() time.Time
 	// runs tracks background runs so tests can wait for them.
 	runs sync.WaitGroup
+	// One due batch per process; manual runs retain their own persisted lease.
+	dueMu sync.Mutex
 }
 
 func NewPelicanGroupTestService(
@@ -303,16 +309,19 @@ func (s *PelicanGroupTestService) RunNow(ctx context.Context, id int64) error {
 	s.runs.Add(1)
 	go func() {
 		defer s.runs.Done()
-		s.execute(plan, until)
+		s.execute(context.Background(), plan, until)
 	}()
 	return nil
 }
 
-// RunDue runs every due plan; the scheduled-test runner calls it once a minute.
+// RunDue preserves repository due order and stops dispatching after a global
+// budget deferral. Existing samples and lease/result saves are still drained.
 func (s *PelicanGroupTestService) RunDue(ctx context.Context, now time.Time) {
-	if s == nil {
+	if s == nil || ctx.Err() != nil || !s.dueMu.TryLock() {
 		return
 	}
+	defer s.dueMu.Unlock()
+	ctx, _ = withMonitoringProbeDispatchStop(ctx)
 	plans, err := s.repo.ListDue(ctx, now)
 	if err != nil {
 		logger.LegacyPrintf("service.pelican_group_test", "list due plans failed: %v", err)
@@ -320,8 +329,20 @@ func (s *PelicanGroupTestService) RunDue(ctx context.Context, now time.Time) {
 	}
 	sem := make(chan struct{}, pelicanGroupTestMaxRunning)
 	var wg sync.WaitGroup
+	defer wg.Wait()
 	for _, plan := range plans {
-		sem <- struct{}{}
+		if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case sem <- struct{}{}:
+		}
+		if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
+			<-sem
+			return
+		}
 		wg.Add(1)
 		go func(plan *PelicanGroupTestPlan) {
 			defer wg.Done()
@@ -329,10 +350,12 @@ func (s *PelicanGroupTestService) RunDue(ctx context.Context, now time.Time) {
 			s.runScheduled(ctx, plan, now)
 		}(plan)
 	}
-	wg.Wait()
 }
 
 func (s *PelicanGroupTestService) runScheduled(ctx context.Context, plan *PelicanGroupTestPlan, now time.Time) {
+	if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
+		return
+	}
 	defer func() {
 		if recover() != nil {
 			logger.LegacyPrintf("service.pelican_group_test", "plan=%d group=%d panicked", plan.ID, plan.GroupID)
@@ -354,6 +377,9 @@ func (s *PelicanGroupTestService) runScheduled(ctx context.Context, plan *Pelica
 	// The persisted lease keeps ticks and server replicas from running a plan twice and
 	// expires by itself after a crash.
 	until := now.Add(pelicanGroupTestLease).Truncate(time.Microsecond)
+	if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
+		return
+	}
 	claimed, err := s.repo.Claim(ctx, plan, now, until, &next)
 	if err != nil {
 		logger.LegacyPrintf("service.pelican_group_test", "plan=%d claim failed: %v", plan.ID, err)
@@ -362,13 +388,13 @@ func (s *PelicanGroupTestService) runScheduled(ctx context.Context, plan *Pelica
 		return
 	}
 	plan.PelicanConfig = freezePelicanQuestion(plan.PelicanConfig, "scheduled:"+roundTime.UTC().Format(time.RFC3339Nano), nil)
-	s.execute(plan, until)
+	s.execute(withAutomaticMonitoringProbe(ctx), plan, until)
 }
 
-// execute runs the plan's samples and stores them. It owns its contexts: a run started
-// from an admin request must outlive that request.
-func (s *PelicanGroupTestService) execute(plan *PelicanGroupTestPlan, until time.Time) {
-	runCtx, cancel := context.WithTimeout(context.Background(), pelicanGroupTestRunTimeout)
+// execute runs the plan's samples and stores them. Scheduled work retains its
+// runner's lifetime; manual work receives a lifetime independent of the HTTP request.
+func (s *PelicanGroupTestService) execute(ctx context.Context, plan *PelicanGroupTestPlan, until time.Time) {
+	runCtx, cancel := context.WithTimeout(ctx, pelicanGroupTestRunTimeout)
 	defer cancel()
 	results := s.runSamples(runCtx, plan)
 	// Persist with a fresh context so timeout failures are still recorded.
@@ -427,14 +453,19 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 	started := s.now()
 	var costUSD float64
 	priced, attempted, incomplete := false, false, false
+	admitted := false
 	defer func() {
 		if result != nil {
+			result.monitoringBudgetAdmitted = admitted
 			if priced || !attempted {
 				result.CostUSD = &costUSD
 			} else {
 				result.CostUSD = nil
 			}
 			result.CostIncomplete = incomplete || (attempted && !priced)
+			// The original group, V2 and V3 callers all save after this return.
+			// Stop new claims now, without canceling admitted work or storage.
+			stopMonitoringProbeDispatch(ctx, result.BudgetDeferral)
 		}
 	}()
 	defer func() {
@@ -447,6 +478,9 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 	attempts := []PelicanGroupTestAttempt{}
 	var lastSample *ScheduledTestResult
 	for {
+		if ctx.Err() != nil {
+			return s.newResult(plan, started, s.now(), ctx.Err().Error())
+		}
 		route, err := s.router.route(ctx, group, plan.ModelID, excluded)
 		if err != nil {
 			if len(attempts) == 0 {
@@ -460,10 +494,13 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 			return result
 		}
 		var sample *ScheduledTestResult
-		attempted = true
 		usage := &pelicanTestUsageCollector{model: route.account.GetMappedModel(route.model)}
 		func() {
 			defer route.release()
+			if err = ctx.Err(); err != nil {
+				return
+			}
+			attempted = true
 			defer func() {
 				cost, partial := usage.cost(s.billing, route.account)
 				incomplete = incomplete || partial
@@ -474,16 +511,27 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 			}()
 			sample, err = s.runAccount(context.WithValue(ctx, pelicanTestUsageKey{}, usage), route.account.ID, route.model, plan.PelicanConfig)
 		}()
+		if sample != nil {
+			admitted = admitted || sample.monitoringBudgetAdmitted
+		}
 		if err != nil || sample == nil {
 			sample = &ScheduledTestResult{Status: "failed", ErrorMessage: fmt.Sprint(err)}
+			sample.BudgetDeferral = monitoringProbeDeferral(err, s.now())
 			if err == nil {
 				sample.ErrorMessage = "pelican_group_test_empty_result: account test returned no result"
 			}
 		}
-		if ctx.Err() != nil || !pelicanGroupTestRetryable(sample) || len(attempts)+1 >= PelicanGroupTestMaxAttempts {
+		if ctx.Err() != nil && sample.Status == "success" {
+			sample.Status, sample.ErrorMessage = "failed", ctx.Err().Error()
+		}
+		denial := monitoringProbeResultDeferral(sample)
+		if denial != nil || ctx.Err() != nil || !pelicanGroupTestRetryable(sample) || len(attempts)+1 >= PelicanGroupTestMaxAttempts {
 			result = s.newResult(plan, started, s.now(), sample.ErrorMessage)
 			result.Status = sample.Status
 			result.ResponseText = sample.ResponseText
+			if denial != nil {
+				result.Status, result.ErrorMessage, result.BudgetDeferral = "deferred", "", denial
+			}
 			if len(attempts) == 0 {
 				result.LatencyMs = sample.LatencyMs
 			}
@@ -523,7 +571,7 @@ func (s *PelicanGroupTestService) newResult(plan *PelicanGroupTestPlan, started,
 // transient upstream/stream failures to discard partial output and start a fresh answer.
 // This applies only to buffered group tests, not streams already sent to API clients.
 func pelicanGroupTestRetryable(result *ScheduledTestResult) bool {
-	if result.Status != "failed" {
+	if result.Status != "failed" || monitoringProbeResultDeferral(result) != nil {
 		return false
 	}
 	switch result.ErrorMessage {

@@ -81,6 +81,7 @@
             </span>
           </header>
           <p class="mt-3 text-sm text-gray-800 dark:text-gray-100" data-testid="probe-reason">{{ result.reason }}</p>
+          <MonitoringProbeBudgetNotice v-if="result.budget_deferral" :deferral="result.budget_deferral" :title="t('admin.accounts.pelicanTest.probe.budgetPaused')" class="mt-3" data-testid="probe-budget-deferral" />
           <pre v-if="result.detail" class="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md bg-gray-50 p-2 text-xs text-gray-600 dark:bg-dark-900 dark:text-gray-300" data-testid="probe-detail">{{ t('admin.accounts.pelicanTest.probe.detail') }}：{{ result.detail }}</pre>
           <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3 lg:grid-cols-6">
             <div>
@@ -248,7 +249,7 @@
                 <span class="text-sm font-medium text-gray-800 dark:text-gray-100">{{ t('admin.accounts.pelicanTest.output') }} {{ index + 1 }}</span>
               </div>
               <div class="flex items-center gap-1">
-                <span v-if="run.questionKind === TOOL_CALL_QUESTION" class="text-xs text-gray-600 dark:text-gray-300">{{ t(`admin.accounts.pelicanTest.tool.${run.toolCallResult?.status || 'inconclusive'}`) }}</span>
+                <span v-if="run.questionKind === TOOL_CALL_QUESTION" class="text-xs text-gray-600 dark:text-gray-300">{{ t(`admin.accounts.pelicanTest.tool.${toolCallVerdict(run.toolCallResult)}`) }}</span>
                 <span v-else-if="run.verdict" data-testid="run-verdict" class="rounded-full px-2 py-0.5 text-xs font-medium" :class="verdictStyle(run.verdict).badge">{{ verdictLabel(run.verdict) }}</span>
                 <span v-else-if="run.status === 'running'" class="text-xs text-amber-600 dark:text-amber-300">{{ t('admin.accounts.pelicanTest.runningShort') }}</span>
                 <span v-else-if="run.status === 'success'" class="text-xs text-emerald-600 dark:text-emerald-300">{{ t('admin.accounts.pelicanTest.success') }}</span>
@@ -263,7 +264,7 @@
               <div>{{ t('admin.accounts.pelicanTest.generatedAt') }}：{{ run.startedAt ? formatDate(run.startedAt) : '—' }}</div>
               <div>{{ t('admin.accounts.pelicanTest.duration') }}：{{ run.durationMs == null ? '—' : `${(run.durationMs / 1000).toFixed(1)} s` }}</div>
             </div>
-            <ToolCallProbeCard v-if="run.questionKind === TOOL_CALL_QUESTION" class="m-3" :result="run.toolCallResult" :model="run.modelId" />
+            <ToolCallProbeCard v-if="run.questionKind === TOOL_CALL_QUESTION" class="m-3" :result="run.toolCallResult" :model="run.modelId" :validity="run.toolCallValidity" />
             <div v-else-if="run.html" class="aspect-[4/3] bg-white dark:bg-white">
               <iframe :srcdoc="run.html" class="h-full w-full border-0" sandbox="allow-scripts" referrerpolicy="no-referrer" :title="`${t('admin.accounts.pelicanTest.output')} ${index + 1}`"></iframe>
             </div>
@@ -302,7 +303,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { questionPrompt, questionContract, isTextAnswerKind, stateProbeVerdict, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, type IntelligenceQuestion, type StateProbeVerdict } from '@/utils/intelligenceTest'
+import { questionPrompt, questionContract, isTextAnswerKind, stateProbeVerdict, toolCallVerdict, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, type IntelligenceQuestion, type StateProbeVerdict } from '@/utils/intelligenceTest'
 import ToolCallProbeCard from './ToolCallProbeCard.vue'
 import { useI18n } from 'vue-i18n'
 import { extractPelicanHtml as extractHtml } from '@/utils/pelicanHtml'
@@ -326,6 +327,7 @@ import CialloPanel from './CialloPanel.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import ModelTracePanel from './ModelTracePanel.vue'
+import MonitoringProbeBudgetNotice from './MonitoringProbeBudgetNotice.vue'
 
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -333,7 +335,7 @@ const auth = useAuthStore()
 const STORAGE_PREFIX = 'sub2api-pelican-test:'
 const PROBE_CONTROLLER_KEY = 'state-probe'
 const PROBE_RESULT_LIMIT = 5
-const PROBE_FAILURE_KINDS = new Set(['unsupported', 'account_error', 'rate_limited', 'model_unsupported', 'upstream_error', 'network_error', 'stream_error', 'no_ticket', 'cancelled'])
+const PROBE_FAILURE_KINDS = new Set(['unsupported', 'account_error', 'rate_limited', 'model_unsupported', 'upstream_error', 'network_error', 'stream_error', 'no_ticket', 'cancelled', 'monitoring_budget_deferred'])
 
 type TestMode = 'question' | 'probe' | 'modeltrace'
 const testModes: TestMode[] = ['question', 'probe', 'modeltrace']
@@ -341,6 +343,7 @@ const testModes: TestMode[] = ['question', 'probe', 'modeltrace']
 type RunStatus = 'running' | 'success' | 'error'
 interface TestRun {
   toolCallResult?: PelicanTestConfig['tool_call_result']
+  toolCallValidity?: ScheduledTestResult['tool_call_validity']
   questionKind?: PelicanTestConfig['question_kind']
   // 定时探针结果的判定；手动题目测试没有。
   verdict?: StateProbeVerdict
@@ -498,7 +501,10 @@ function verdictStyle(verdict: OpenAICodexStateVerdict) {
 }
 
 function scheduledStatus(result: ScheduledTestResult) {
-  if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) return { label: t(`admin.accounts.pelicanTest.tool.${result.pelican_config.tool_call_result?.status || 'inconclusive'}`), class: result.pelican_config.tool_call_result?.status === 'pass' ? 'text-emerald-600' : result.pelican_config.tool_call_result?.status === 'fail' ? 'text-red-500' : 'text-gray-500' }
+  if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) {
+    const verdict = toolCallVerdict(result.pelican_config.tool_call_result)
+    return { label: t(`admin.accounts.pelicanTest.tool.${verdict}`), class: verdict === 'pass' ? 'text-emerald-600' : verdict === 'fail' ? 'text-red-500' : 'text-gray-500' }
+  }
   const verdict = stateProbeVerdict(result)
   if (verdict === 'healthy') return { label: verdictLabel(verdict), class: 'text-emerald-600' }
   if (verdict === 'degraded') return { label: verdictLabel(verdict), class: 'text-red-500' }
@@ -582,7 +588,7 @@ function previewScheduled(result: ScheduledTestResult) {
   const config = result.pelican_config
   if (config) editSchedule(config, config.model_id || modelId.value)
   const html = isTextAnswerKind(config?.question_kind) ? '' : extractHtml(result.response_text)
-  runs.value = [{ id: `scheduled-${result.id}`, toolCallResult: config?.tool_call_result, questionKind: config?.question_kind || 'pelican', verdict: stateProbeVerdict(result) ?? undefined, status: result.status === 'success' ? 'success' : 'error', output: result.response_text, html, error: result.error_message,
+  runs.value = [{ id: `scheduled-${result.id}`, toolCallResult: config?.tool_call_result, toolCallValidity: result.tool_call_validity, questionKind: config?.question_kind || 'pelican', verdict: stateProbeVerdict(result) ?? undefined, status: result.status === 'success' ? 'success' : 'error', output: result.response_text, html, error: result.error_message,
     source: 'scheduled', startedAt: result.started_at, finishedAt: result.finished_at,
     durationMs: result.latency_ms, modelId: config?.model_id, reasoningEffort: config?.reasoning_effort
   }]

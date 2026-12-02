@@ -158,21 +158,28 @@ type AccountTestService struct {
 	grokTokenProvider         *GrokTokenProvider
 	antigravityGatewayService *AntigravityGatewayService
 	httpUpstream              HTTPUpstream
-	cfg                       *config.Config
-	settingService            *SettingService
-	tlsFPProfileService       *TLSFingerprintProfileService
-	modelMetadataRegistryMu   sync.Mutex
-	modelMetadataRegistry     map[string]modelsDevProvider
-	modelMetadataRegistryAt   time.Time
-	pluginManager             *PluginManager
-	openaiGatewayService      *OpenAIGatewayService
-	bpsProbeMu                sync.Mutex
-	bpsProbeAccounts          map[int64]struct{}
-	stateProbeAccounts        sync.Map
-	modelTraceAccounts        sync.Map
-	cialloAccounts            sync.Map
-	agentIdentityTaskMu       sync.Mutex
-	agentIdentityWS           agentIdentityWSConnectionInvalidator
+	monitoringBudget          *MonitoringProbeBudgetService
+	responsesProbeRuntimeMu   sync.Mutex
+	responsesProbeRuntime     struct {
+		instanceID                    string
+		started, finished, active     int64
+		lastStartedAt, lastFinishedAt time.Time
+	}
+	cfg                     *config.Config
+	settingService          *SettingService
+	tlsFPProfileService     *TLSFingerprintProfileService
+	modelMetadataRegistryMu sync.Mutex
+	modelMetadataRegistry   map[string]modelsDevProvider
+	modelMetadataRegistryAt time.Time
+	pluginManager           *PluginManager
+	openaiGatewayService    *OpenAIGatewayService
+	bpsProbeMu              sync.Mutex
+	bpsProbeAccounts        map[int64]struct{}
+	stateProbeAccounts      sync.Map
+	modelTraceAccounts      sync.Map
+	cialloAccounts          sync.Map
+	agentIdentityTaskMu     sync.Mutex
+	agentIdentityWS         agentIdentityWSConnectionInvalidator
 	// grokWSDialer is optional; realtime account tests use the default OpenAI-style
 	// WS dialer when nil (supports proxy + coder/websocket handshake).
 	grokWSDialer openAIWSClientDialer
@@ -193,6 +200,9 @@ func (s *AccountTestService) SetPluginManager(pluginManager *PluginManager) {
 func (s *AccountTestService) SetOpenAIGatewayService(gateway *OpenAIGatewayService) {
 	if s != nil {
 		s.openaiGatewayService = gateway
+		if gateway != nil {
+			gateway.monitoringBudget = s.monitoringBudget
+		}
 	}
 }
 
@@ -383,11 +393,18 @@ func createTestPayload(modelID string) (map[string]any, error) {
 func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int64, modelID string, prompt string, mode string, opts ...AccountTestOptions) (testErr error) {
 	collector, start := beginAccountConnectionTiming(c)
 	initAccountTestLogger(c, accountID, modelID, mode)
+	requesttiming.ObserveIndependentTurn(c.Request.Context(), collector)
 	ctx := context.WithValue(c.Request.Context(), qualityProbeContextKey{}, true)
 	c.Request = c.Request.WithContext(ctx)
 	// 测试可能在响应头或正文到来前长时间等待；所有协议共用同一段下游保活生命周期。
 	stopKeepalive := startAccountTestSSEKeepalive(c, 10*time.Second)
 	defer func() {
+		if local := monitoringProbeLocalError(c.Request.Context()); local != nil {
+			// Stream adapters can return a cancellation after emitting their
+			// completion event. Always finish the SSE with the local deferral.
+			_ = s.sendErrorAndEnd(c, "Monitoring probe deferred by local budget")
+			testErr = local
+		}
 		// 即使完成事件写入失败，也不能把已断开的请求判成成功测试。
 		if testErr == nil {
 			testErr = c.Request.Context().Err()
@@ -426,6 +443,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if account.gatewayProtocolsPending() {
 		return s.testGatewayAccountConnection(c, account, modelID, prompt, mode, testOpts)
 	}
+	if err := validateUpstreamCacheProbeAccount(ctx, account); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	target, targeted := ctx.Value(availabilityProbeConnectionKey{}).(availabilityProbeConnection)
 	if targeted && (target.accountID != accountID || target.connectionID == "" || !account.IsOpenAI()) {
 		return s.sendErrorAndEnd(c, "Availability probe connection target is invalid")
@@ -455,6 +475,24 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 				return s.sendErrorAndEnd(c, "Availability probe connection changed")
 			}
 		}
+	}
+	if probe, ok := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); ok && probe.accountTest {
+		// Bind after managed credential selection and account reload. Physical
+		// transport still fingerprints the actual outgoing credential.
+		probe.sites = []string{upstreamBillingProbeBaseURL(account)}
+		if account.IsMultiProtocolAPIKey() && account.IsAdaptiveAPIProtocol() {
+			// An adaptive account can use distinct hosts or tenant paths for
+			// each native protocol. Bind only its supported effective bases;
+			// the transport selects the matching site for each physical send.
+			probe.sites = nil
+			for _, protocol := range []string{APIProtocolChatCompletions, APIProtocolAnthropic, APIProtocolResponses} {
+				if account.providerSupportsProtocol(protocol) {
+					probe.sites = append(probe.sites, account.GetCNProtocolBaseURL(protocol))
+				}
+			}
+		}
+		ctx = context.WithValue(ctx, monitoringProbeBudgetKey{}, probe)
+		c.Request = c.Request.WithContext(ctx)
 	}
 	recordQualityBatchRoute(c, account, modelID, account.Platform+":"+account.GetAPIProtocol())
 	if expected, ok := ctx.Value(modelTraceContextKey{}).(modelTraceEnvironment); ok {
@@ -1138,6 +1176,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		payload["tools"] = []any{}
 	}
 	applyModelTracePayload(ctx, payload)
+	applyUpstreamCacheProbePayload(ctx, payload, false)
 	payloadBytes, _ := json.Marshal(payload)
 
 	// Send test_start event once. A task-invalid Agent Identity response may
@@ -1255,6 +1294,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 }
 
 func (s *AccountTestService) recordOpenAIAccountTestUnauthorized(ctx context.Context, account *Account, message string) {
+	if _, observing := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime); observing {
+		return
+	}
 	if isOAuth429Execution(ctx) {
 		return
 	}
@@ -1306,6 +1348,11 @@ func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Contex
 		probeCtx.Request.Header.Set("Session-Id", "account-test-"+uuid.NewString())
 	}
 	result, err := s.openaiGatewayService.Forward(probeCtx.Request.Context(), probeCtx, account, body)
+	if observation, _ := probeCtx.Request.Context().Value(availabilityProbeSnapshotKey{}).(*availabilityProbeObservation); observation != nil && result != nil {
+		// Native WS owns its observer locally; the original forward result is
+		// the common raw-response boundary before client-facing rewrites.
+		observation.reportedModel = &upstreamResponseModelObserver{first: result.UpstreamResponseModel, conflict: result.UpstreamResponseModelConflict}
+	}
 	recordPelicanTestSSE(c.Request.Context(), "openai", model, probe.Body.Bytes())
 	if err != nil {
 		// A single-account test has no other account to fail over to.
@@ -2586,6 +2633,7 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 		payload["reasoning_effort"] = options.reasoningEffort
 	}
 	applyModelTracePayload(ctx, payload)
+	applyUpstreamCacheProbePayload(ctx, payload, true)
 	payloadBytes, _ := json.Marshal(payload)
 	payloadBytes, err := normalizeMistralChatRequest(account, payloadBytes)
 	if err != nil {
@@ -3359,6 +3407,8 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		usage.read(jsonStr)
+		observeUpstreamCacheProbeEvent(c.Request.Context(), []byte(jsonStr), true)
+		observeAvailabilityOpenAIResponse(c.Request.Context(), []byte(jsonStr), "")
 		if jsonStr == "[DONE]" {
 			if modelTraceRequested(c.Request.Context()) && !seenFinish {
 				return s.sendErrorAndEnd(c, "ModelTrace generation ended without a finish reason")
@@ -3448,6 +3498,8 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		usage.read(jsonStr)
+		observeUpstreamCacheProbeEvent(c.Request.Context(), []byte(jsonStr), false)
+		observeAvailabilityOpenAIResponse(c.Request.Context(), []byte(jsonStr), strings.TrimSpace(gjson.Get(jsonStr, "type").String()))
 		if jsonStr == "[DONE]" {
 			if seenCompleted {
 				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
@@ -3684,6 +3736,7 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	} else {
 		s.sendEvent(c, TestEvent{Type: "content", Text: fmt.Sprintf("Calling Codex /responses image tool; driver: %s; image model: %s\n", openAIImagesResponsesMainModelValue(), upstreamModel)})
 	}
+	ctx = withAccountTestMonitoringSite(ctx, "https://chatgpt.com")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(responsesBody))
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create request")
@@ -3730,13 +3783,14 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Image upstream request failed: %s", err.Error()))
 	}
-	defer func() {
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
-		}
-	}()
+	closeBody := sync.OnceFunc(func() { _ = resp.Body.Close() })
+	defer closeBody()
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		closeBody()
+		if local := monitoringProbeLocalError(ctx); local != nil {
+			return local
+		}
 		body = redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, body)
 		message := strings.TrimSpace(extractUpstreamErrorMessage(body))
 		if message == "" {
@@ -3746,6 +3800,10 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	}
 
 	body, err := io.ReadAll(resp.Body)
+	closeBody()
+	if local := monitoringProbeLocalError(ctx); local != nil {
+		return local
+	}
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Failed to read image response: %s", err.Error()))
 	}
@@ -3873,6 +3931,7 @@ func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) er
 // result. Grok recovery evidence is returned for the runner to apply after save.
 func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID int64, modelID string) (*ScheduledTestResult, error) {
 	startedAt := time.Now()
+	ctx = s.monitoringBudget.qualityContext(ctx)
 	recovery := &grokTestRecovery{}
 	ctx = context.WithValue(ctx, grokTestRecoveryContextKey{}, recovery)
 
@@ -3895,7 +3954,7 @@ func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID in
 		}
 	}
 
-	return &ScheduledTestResult{
+	result := &ScheduledTestResult{
 		grokRecovery: recovery,
 		Status:       status,
 		ResponseText: responseText,
@@ -3903,7 +3962,13 @@ func (s *AccountTestService) RunTestBackground(ctx context.Context, accountID in
 		LatencyMs:    finishedAt.Sub(startedAt).Milliseconds(),
 		StartedAt:    startedAt,
 		FinishedAt:   finishedAt,
-	}, nil
+	}
+	if denial := monitoringProbeDeferral(testErr, finishedAt); denial != nil {
+		result.Status = "deferred"
+		result.ErrorMessage = "monitoring_budget_deferred"
+		result.BudgetDeferral = denial
+	}
+	return result, nil
 }
 
 // parseTestSSEOutput extracts response text and error message from captured SSE output.

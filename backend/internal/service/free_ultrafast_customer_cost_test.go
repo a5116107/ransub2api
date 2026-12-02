@@ -41,7 +41,7 @@ func TestFreeUltrafastCustomerCost(t *testing.T) {
 			}
 			in, out, write, read := 10e-6, 50e-6, 12.5e-6, 1e-6
 			group := &Group{ID: 77, Platform: platform, Hydrated: true, RateMultiplier: .6, FreeOpenAIFast: tc.freeFast,
-				ModelPricing: []ChannelModelPricing{{Models: []string{"gpt-5.4"}, BillingMode: BillingModeToken, InputPrice: &in, OutputPrice: &out, CacheWritePrice: &write, CacheReadPrice: &read}}}
+				ModelPricing: []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"gpt-5.4"}, BillingMode: BillingModeToken, InputPrice: &in, OutputPrice: &out, CacheWritePrice: &write, CacheReadPrice: &read}}}
 			require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{"FreeOpenAIUltrafast":%t}`, tc.freeUltra)), group))
 			account := &Account{ID: 3020, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Extra: map[string]any{OpenAIResponseTierBillingEnabledKey: tc.responseBilling}}
 			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
