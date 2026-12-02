@@ -1,12 +1,12 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D7.4-B2.19 verified | src=0bbda3688010; H/local only.
-Win/PG/Linux/build/bench/vet/lint pass; Original28/20/8.
-No CI/push/PR/deploy. Next: C2 text/functions with native ownership.
+D7.4-C2.1 partial | base=be0d310f3; local; Original28/20/8.
+Win/PG/Linux/static verified. Latest UI:498pass after concurrent old-view removal.
+Next: confirm owner of overlapping UI edits; preserve them. No CI/push/PR/deploy.
 <!-- resume:end -->
 ## 目标与入口
-更新：2026-12-02。倍率内多供应商调度，保护质量与缓存，便于同步上游。
+2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
 - 子项不增加原28项；现金价延期。
@@ -46,6 +46,7 @@ No CI/push/PR/deploy. Next: C2 text/functions with native ownership.
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
 | D7 | in_progress | 清册/监测/请求面板已验；资格/路由/接管待验 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |
+| D7.4-C2.1 | in_progress | 后端/PG/双平台/静态已验；UI498过，归属/终稿待协调 |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
 | D7.4-B2.2 | done | 四分项/同快照/v5及峰谷/权限/PG/UI已验；不授予准入 |
@@ -81,18 +82,16 @@ No CI/push/PR/deploy. Next: C2 text/functions with native ownership.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-C2先闭合已支持文本/函数的资格/成员；工具媒体/真实组/缓存域分别待证据。
+C2.1先协调UI重叠改动，再闭合原资格/成员；工具媒体/真实组/缓存域仍待证据。
 ## 外部等待与清理
-
+- 并发UI归属待用户确认：`channelOperations.ts`及中英`channelOps.ts`/`upstreamOps.ts`；未暂存，详DECISIONS。
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
 - D3待生产期限/其他能力/插件计量；原工具范围/来源/可选时效已验。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
 - `backend/tmp/availability-non5xx-regression`旧overlay拒删，根`go test ./...`误编译；正式153包已验。
-- Windowsrepository缺符号链接权限；Linux同例已过，待宿主开放，不skip。
-- d93/gemini-codex 421MB拒删产物待宿主释放，完整路径见DECISIONS，不绕行。
-- 凭据待本机`.codex/secrets/hudy-chatgpt.json`，此前不存在；验过再入group2。
+- Windows符号链接权限待宿主开放；Linux同例已过。
+- d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
+- 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
 - 宿主拒删：`backend/internal/web/dist`、`build/home-experience`29182653B及渲染草稿3507654B；详DECISIONS，用户/宿主释放，不重试。
-- 拒删：`H:/Root/DevCache/tmp/sub2api-tool-monitor`旧52文件/9415331B无活进程，待宿主/用户清理。
-- 拒删：`H:/Root/DevCache/tmp/sub2api-d7.4-source-map/dist`，266文件/9731109B；预览已停，待宿主/用户手动回收。
-- 拒删：`H:/Root/DevCache/tmp/sub2api-go/fee-contract`266文件/9733360B，无消费；宿主/用户回收。
+- 历史拒删：`H:/Root/DevCache/tmp/`下`sub2api-tool-monitor`、`sub2api-d7.4-source-map/dist`、`sub2api-go/fee-contract`/`sub2api-go/source-product`；容量详DECISIONS，宿主/用户释放。

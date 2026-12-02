@@ -262,6 +262,79 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 		require.Equal(t, status, read().Availability.Status)
 		require.Equal(t, "pass", read().Quality.Status, "availability failure does not invent an answer-quality failure")
 	}
+	t.Run("registered source and saved product share one authority snapshot", func(t *testing.T) {
+		var originalExtra string
+		var originalRate, originalSale *float64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT extra::text FROM accounts WHERE id=$1`, plan.AccountID).Scan(&originalExtra))
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT rate_multiplier,group_rate_multiplier FROM accounts WHERE id=$1`, plan.AccountID).Scan(&originalRate, &originalSale))
+		_, err := integrationDB.ExecContext(ctx, `UPDATE accounts SET rate_multiplier=0.5,group_rate_multiplier=1,extra=extra||'{"upstream_billing_probe_enabled":true,"upstream_billing_rate_sync_enabled":true}'::jsonb WHERE id=$1`, plan.AccountID)
+		require.NoError(t, err)
+		var productID, otherGroup int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled,profit_min_margin) VALUES('source product','openai',2,true,0.1) RETURNING id`).Scan(&productID))
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('another source','openai') RETURNING id`).Scan(&otherGroup))
+		defer func() {
+			command.ProductGroupID, command.EvaluateCandidate = nil, false
+			_, _ = integrationDB.ExecContext(context.Background(), `UPDATE accounts SET extra=$2,rate_multiplier=$3,group_rate_multiplier=$4 WHERE id=$1`, plan.AccountID, originalExtra, originalRate, originalSale)
+			_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id IN ($1,$2)`, productID, otherGroup)
+		}()
+		_, err = integrationDB.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, plan.AccountID, otherGroup)
+		require.NoError(t, err)
+		policy := &domain.ProcurementPolicy{Version: 6, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "current_answer", Availability: "current_state", SourceGroupIDs: []int64{groupID}}
+		save := func(sourceID int64) {
+			t.Helper()
+			policy.SourceGroupIDs = []int64{sourceID}
+			raw, err := json.Marshal(policy)
+			require.NoError(t, err)
+			_, err = integrationDB.ExecContext(ctx, `UPDATE groups SET procurement_policy=$2 WHERE id=$1`, productID, string(raw))
+			require.NoError(t, err)
+		}
+		save(groupID)
+		command.ProductGroupID, command.EvaluateCandidate = &productID, true
+		current := read()
+		require.Equal(t, 3, current.Product.Version)
+		require.Equal(t, 6, current.Product.EvaluatedGates.Version)
+		require.Equal(t, "pass", current.Product.EvaluatedGates.State, "%+v", current.Product.EvaluatedGates)
+		require.False(t, current.Product.Candidate.InProduct)
+		require.Equal(t, groupID, current.Product.SourceApproval.LocalGroupID)
+		require.Same(t, current.SourceObservation, current.Product.SourceObservation)
+		save(otherGroup)
+		other := read()
+		require.Equal(t, "pass", other.Product.Candidate.SourceState, "the same account is in another approved group")
+		require.Equal(t, "fail", other.Product.SourceApproval.State, "that does not approve the selected registered group")
+		require.Equal(t, "source_group_failed", other.Product.EvaluatedGates.Reason)
+		save(groupID)
+		require.Equal(t, "pass", read().Product.EvaluatedGates.State)
+		publishAvailability("fail")
+		require.Equal(t, "availability_failed", read().Product.EvaluatedGates.Reason)
+		publishAvailability("pass")
+		require.Equal(t, "pass", read().Product.EvaluatedGates.State)
+		command.SourceMapping.Revision++
+		stale := read()
+		require.Equal(t, "mapping_changed", stale.SourceObservation.State)
+		require.NotEqual(t, "pass", stale.Product.EvaluatedGates.State)
+		command.SourceMapping.Revision--
+		// A concurrent save during the evaluator is visible only to the next
+		// preview. Product, registry and evidence remain one repeatable read.
+		out, err := repo.PreviewProcurementClassification(ctx, command, func(_ context.Context, _ service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+			save(otherGroup)
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, "pass", out.Results[0].Product.SourceApproval.State)
+		require.Equal(t, "fail", read().Product.SourceApproval.State)
+		save(groupID)
+		var before, after string
+		const snapshot = `SELECT jsonb_build_array(a.ctid::text,a.xmin::text,a.extra,a.credentials,g.ctid::text,g.xmin::text,g.procurement_policy,(SELECT jsonb_agg(to_jsonb(ag)) FROM account_groups ag WHERE ag.account_id=a.id),(SELECT count(*) FROM scheduler_outbox),(SELECT count(*) FROM usage_logs))::text FROM accounts a CROSS JOIN groups g WHERE a.id=$1 AND g.id=$2`
+		require.NoError(t, integrationDB.QueryRowContext(ctx, snapshot, plan.AccountID, productID).Scan(&before))
+		for range 3 {
+			require.Equal(t, "pass", read().Product.EvaluatedGates.State)
+		}
+		require.NoError(t, integrationDB.QueryRowContext(ctx, snapshot, plan.AccountID, productID).Scan(&after))
+		require.Equal(t, before, after, "joint reads never renew evidence, add membership, publish or bill")
+		_, err = repo.PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{groupID, productID}), command)
+		require.ErrorIs(t, err, service.ErrObserverScope)
+		require.Equal(t, outboundBaseline, sends.Load())
+	})
 	command.Requests[0].Scope.Stream = !command.Requests[0].Scope.Stream
 	require.Equal(t, "matching", read().SourceObservation.State)
 	require.Equal(t, "unknown", read().Quality.Status, "same account and model do not cover the other stream mode")

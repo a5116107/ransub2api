@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,7 +65,7 @@ func TestProcurementSourceTrafficUsesNativeRequestMetadata(t *testing.T) {
 func sourceObservationFixture(t *testing.T) (*ProcurementSourceMapping, ProcurementSourceObservationSelection, ProfitPreviewRequestScope, time.Time) {
 	t.Helper()
 	row, account, binding, at := procurementEvidenceFixture(t)
-	row.Revision, row.SourceGroupRevision, row.SiteRevision = 2, 3, 4
+	row.Revision, row.SourceGroupRevision, row.SiteRevision, row.LocalGroupID = 2, 3, 4, 43
 	row.Evidence = BuildProcurementSourceEvidence(&row, account, binding, at)
 	selection := ProcurementSourceObservationSelection{ID: row.ID, Revision: row.Revision, GroupRevision: row.SourceGroupRevision, SiteRevision: row.SiteRevision}
 	request := ProfitPreviewRequestScope{AccountID: row.AccountID, PublicModel: "gpt-fixture", Scope: AvailabilityRequestScope{Version: 2, Model: "gpt-fixture", Protocol: "responses_http", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text", Stream: true}}
@@ -97,6 +98,150 @@ func TestProcurementSourceObservationCommandRejectsAmbiguousOrMixedSelection(t *
 	_, err = ParseProcurementPreviewCommand(mustJSONForEvidence(t, map[string]any{"requests": []ProfitPreviewRequestScope{request, request}, "source_mapping": selection}))
 	require.Error(t, err)
 	require.EqualValues(t, row.ID, selection.ID)
+}
+
+func TestProcurementSourceProductSelection(t *testing.T) {
+	_, selection, request, _ := sourceObservationFixture(t)
+	command := map[string]any{"requests": []ProfitPreviewRequestScope{request}, "source_mapping": selection, "product_group_id": 42, "evaluate_candidate": true}
+	parsed, err := ParseProcurementPreviewCommand(mustJSONForEvidence(t, command))
+	require.NoError(t, err, "the same source and product must be checked in the original snapshot")
+	require.EqualValues(t, 42, *parsed.ProductGroupID)
+	require.Equal(t, selection, *parsed.SourceMapping)
+	for _, change := range []func(map[string]any){
+		func(c map[string]any) { c["evaluate_candidate"] = false },
+		func(c map[string]any) { delete(c, "evaluate_candidate") },
+		func(c map[string]any) { delete(c, "product_group_id") },
+		func(c map[string]any) { c["sale_user_id"] = 17 },
+		func(c map[string]any) {
+			c["policy_draft"] = map[string]any{"version": 1, "revision": 0, "min_rate": nil, "max_rate": nil}
+		},
+		func(c map[string]any) {
+			c["profit_draft"] = map[string]any{"version": 1, "platform": "openai", "rate_multiplier": 1, "profit_control_enabled": true, "profit_min_margin": 0.1, "profit_safety_buffer": 0}
+		},
+		func(c map[string]any) { c["requests"] = []ProfitPreviewRequestScope{request, request} },
+	} {
+		other := map[string]any{}
+		for k, v := range command {
+			other[k] = v
+		}
+		change(other)
+		_, err := ParseProcurementPreviewCommand(mustJSONForEvidence(t, other))
+		require.ErrorIs(t, err, ErrProcurementCatalogInvalid)
+	}
+}
+
+func TestProcurementRegisteredSourceProductGates(t *testing.T) {
+	for _, name := range []string{"current", "other approved group", "empty approved groups", "no explicit groups", "missing inventory", "wrong product", "old policy", "missing account", "other platform", "mapping changed", "paused", "expired", "model mismatch", "price failed", "account paused", "missing registration", "missing approval", "expired summary", "old product"} {
+		t.Run(name, func(t *testing.T) {
+			row, selection, request, at := sourceObservationFixture(t)
+			group := &Group{ID: 42, Platform: row.Platform,
+				ProcurementPolicy:  &ProcurementPolicy{Version: 6, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "not_required", Availability: "not_required", SourceGroupIDs: []int64{row.LocalGroupID}},
+				ProcurementSources: &domain.ProcurementSourceSnapshot{Version: 1, ProductGroupID: 42, PolicyRevision: 1, GroupIDs: []int64{row.LocalGroupID}, AccountIDs: []int64{row.AccountID}}}
+			until := at.Add(ProcurementPreviewTTL)
+			product := &ProcurementProductPreview{Version: 3, State: "constraints_passed", PriceClass: ProfitPreviewClassAdmitted, PriceValidUntil: &until,
+				AccountControls: procurementAccountControlsAt(&Account{ID: row.AccountID, Status: StatusActive, Schedulable: true}, row.AccountID, at)}
+			want, approval := "pass", "pass"
+			switch name {
+			case "other approved group":
+				group.ProcurementPolicy.SourceGroupIDs, group.ProcurementSources.GroupIDs = []int64{row.LocalGroupID + 1}, []int64{row.LocalGroupID + 1}
+				want, approval = "fail", "fail"
+			case "empty approved groups":
+				group.ProcurementPolicy.SourceGroupIDs, group.ProcurementSources.GroupIDs = []int64{}, []int64{}
+				want, approval = "fail", "fail"
+			case "no explicit groups":
+				group.ProcurementPolicy.SourceGroupIDs = nil
+				want, approval = "unknown", "unknown"
+			case "missing inventory":
+				group.ProcurementSources = nil
+				want, approval = "unknown", "unknown"
+			case "wrong product":
+				group.ProcurementSources.ProductGroupID++
+				want, approval = "unknown", "unknown"
+			case "old policy":
+				group.ProcurementSources.PolicyRevision++
+				want, approval = "unknown", "unknown"
+			case "missing account":
+				group.ProcurementSources.AccountIDs = []int64{}
+				want, approval = "fail", "fail"
+			case "other platform":
+				group.Platform = PlatformGemini
+				want, approval = "fail", "fail"
+			case "mapping changed":
+				selection.Revision++
+				want = "unknown"
+			case "paused":
+				row.Enabled = false
+				want = "fail"
+			case "expired":
+				row.Evidence.Selection.ExpiresAt = &at
+				want = "unknown"
+			case "model mismatch":
+				request.Scope.Capability, request.Scope.Version = "client_function", 5
+				want = "unknown"
+			case "price failed":
+				product.State, product.PriceClass, want = "blocked", ProfitPreviewClassRejectedThreshold, "fail"
+			case "account paused":
+				product.AccountControls = procurementAccountControlsAt(&Account{ID: row.AccountID, Status: StatusActive}, row.AccountID, at)
+				want = "fail"
+			case "missing registration", "missing approval", "expired summary":
+				want = "unknown"
+			case "old product":
+				product.Version = 2
+			}
+			product.SourceObservation = AssessProcurementSourceObservation(row, selection, request, at)
+			product.SourceApproval = AssessProcurementSourceGroupApproval(group, row)
+			require.Equal(t, approval, product.SourceApproval.State)
+			if name == "missing registration" {
+				product.SourceObservation = nil
+			}
+			if name == "missing approval" {
+				product.SourceApproval = nil
+			}
+			if name == "expired summary" {
+				at = until
+			}
+			product.AssessEvidence(group.ProcurementPolicy, nil, nil, at)
+			out := product.EvaluatedGates
+			require.Equal(t, want, out.State)
+			if name == "old product" {
+				require.Equal(t, 4, out.Version)
+				require.Len(t, out.Gates, 2)
+				return
+			}
+			require.Equal(t, 6, out.Version)
+			require.Len(t, out.Gates, 4)
+			require.Equal(t, "source_registration", out.Gates[2].Key)
+			require.Equal(t, "source_group", out.Gates[3].Key)
+			if name == "current" {
+				require.Equal(t, 4, out.PassedGates)
+				require.Equal(t, until, *out.ValidUntil)
+			}
+		})
+	}
+}
+
+func TestProcurementSourceObservationKeepsCapabilitiesSeparate(t *testing.T) {
+	for _, declared := range []string{"", "text", "client_function"} {
+		for _, capability := range []string{"text", "client_function"} {
+			t.Run(declared+"/"+capability, func(t *testing.T) {
+				row, selection, request, at := sourceObservationFixture(t)
+				for i := range row.Evidence.Models.Entries {
+					row.Evidence.Models.Entries[i].Capability = declared
+				}
+				request.Scope.Capability = capability
+				if capability == "client_function" {
+					request.Scope.Version = 5
+				}
+				want := "matching"
+				if declared != capability && (declared != "" || capability != "text") {
+					want = "scope_unconfirmed"
+				}
+				out := AssessProcurementSourceObservation(row, selection, request, at)
+				require.Equal(t, want, out.State, "a declaration never certifies another capability")
+				require.False(t, out.Dispatchable)
+			})
+		}
+	}
 }
 
 func TestProcurementSourceToolScopeNeverBorrowsTextOrOtherTierSamples(t *testing.T) {

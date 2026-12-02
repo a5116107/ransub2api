@@ -5911,3 +5911,31 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 终稿0bbda368：Windows同unit,integration-tag的计数/4096压力/原真实HTTP矩阵三轮exit0/service2.066s（search-position-terminal-windows.log），最后两个复用位置ID回归及Builder返回值断言均在同源码中运行。Linux同扩大选择器三轮exit0/service9.740s，随后go build -p 1 ./cmd/...及原Anonymous/新Indexed各64/256/1024/4096三轮基准exit0（search-position-linux-final.log）。4096个不同位置各重复两次，基准为12.17–16.40ms/17167592B；64个为266968B，分配随规模线性。旧匿名4096个仍8126464B，输入/事件数量不同，不作两算法同机速度排名或生产TTFS结论；原--rm容器已退出，不留新构建目录/依赖副本。完整原规则lint仍运行，未以Windows/vet/Linux代替它。
 
 - 终稿两包完整原规则lint保持Go1.27.4/golangci-v2.15.0、unit,integration、concurrency2/24m，无fast/diff/规则关闭，search-position-lint-final.log实际exit0/0 issues.；先前4issues/exit1保留，不以“已修正”代替重跑。最终源码始终0bbda368，后续仅更新原设计/STATE/本记录，不重复输入相同的Windows/PG/Linux。B2.19本地子验收done，原28项20done/8partial不变；旧计数漏洞原位替换，不遗留并行实现或新债务标记。源码回退无schema或配置迁移，保留历史账单/检测/成员；回退会重新带入旧重复计量，不自动退款或补扣。
+
+### 2026-12-02 D7.4-C2.1 登记来源 × 销售产品的同快照核对
+
+- 沿唯一H盘工作树`feat/automated-upstream-supply`，base=`be0d310f3`，接续本任务遗留的3个文件改动；只本地实现、验证、提交，不CI/推送/PR/发行/部署。原28项20done/8partial保持，不把C2前置核对当完整资格/自动成员或生产验收。
+- 原`source-product-red.log`实际exit1：组合命令被原解析器拒绝，空/文本声明均误认客户端函数，函数声明也误认文本。原位允许单来源+保存产品且必须candidate；用户售价、未保存草稿、多请求仍拒绝。原只读repeatable-read事务仍拥有来源/版本/账号/策略/批准来源组及证据，所有读取零出站、不续期、不写成员/配置/outbox/用量。
+- 产品新投影v3/门清单v6，复用原价格、账号保护、答题、最新可用与分项成本门，额外核对当前登记和**当前这条**来源组批准；账号在另一批准组不替代当前来源组授权。未登记/过期/版本变化仍未核；明确暂停/来源冲突拒绝，失效撤绿。旧独立来源/产品预演保持原合同，不新增表、资格库或成员writer。
+- 后台原来源模型行可按产品名称检索、可用键盘清除可选产品；复用原读取按钮。原门展示与验证器提取为各一处（两消费者），删除Manager内旧重复实现；切换产品/来源/范围、刷新失败、响应迟到和30秒到期都撤下旧结论。模型身份/缓存域未知保持明确，不将配置门通过称自动供货许可。
+- 首轮新fixture失败保留：`source-product-service.log`的source LocalGroupID未设，修正为43后原Windows/race专项三轮exit0/service2.370s。前端初轮438pass/10fail来自旧测试点击任意首button，新增产品选择器成为首button；改为原读取按钮的稳定testid，原断言保留。五文件最终496pass（API212、来源监测25、Manager210、清册46、i18n3），键盘可清除选项增量的监测/Manager235pass；不是生产加载证据。
+- 新PG fixture的失败原因分别保留于`source-product-postgres.log`/`-final.log`/`-terminal.log`：只保存报价没有启用原probe/sync开关，原价格门正确未核；启用后账号成本仍1且完整文本售价取原生低价结算档，正确拒绝；把账号自身乘数当用户覆盖尝试NULL又触发原NOT NULL。核对`Account.UserGroupRateMultiplier`、迁移241与`saleEnvelope`后，fixture明确使用同步采购0.5、账号销售乘数1，并加入低售价不通过→提高产品售价通过→显式账号零售价拒绝→恢复的原逻辑对照，不改变或放宽生产成本/结算规则。最终PG/静态/Linux/浏览器结果另行追加。
+
+- 真实PG/HTTP同快照三轮终稿`source-product-postgres-verified.log`exit0/repository63.362s：包括另一个批准组不冒充当前来源组、最新可用pass→fail→pass、CAS版本变更、评估期间外部保存只影响下次快照、旧来源读取故障/恢复，反向证明零出站/成员/用量/outbox写入；角色401/403/管理员409及no-store/脱敏同批通过。之后仅强化HTTP的独立函数声明正例，沿原夹具复验，不改生产实现。
+- 终稿UI型检exit0；原vite生产构建1687模块/48.71s/exit0（source-product-build-final.log），保留Browserslist旧资料、既有导入分包/大chunk和Node警告，未改锁或关闭规则。实际Edge构建页中英×390/1440共4视口、28次只读预演、0写入/0检测，产品名选择/键盘清除、5门逐项、明确未关联、30s失效、503失败/恢复、删门伪通过拒绝、来源拒绝及迟到响应撤下全通过，无横溢/意外网络/console错误；结果source-product-browser.json与4截图。读取使用真实PG/HTTP导出的原source及preview，只重基准fixture时钟/名单，非生产证明。
+- 本次独有scratch `H:/Root/DevCache/tmp/sub2api-go/source-product`的预览/Edge已finally退出，18441无监听；266文件/9740557B。规范PowerShell路径检查+Remove-Item在CreateProcess前被宿主策略拒绝，未执行；不换工具/移动绕行，未释放该9.29MiB。交宿主/用户开放后回收，共享Go缓存、日志/最小响应及截图保留。
+- 完整原规则两包lint首轮1issue/exit1为新增能力矩阵条件QF1001；已按De Morgan等价整理，不关规则。终稿Windows扩大/真实函数HTTP/Linux/静态结果仍待回填，不把已通过的前一输入称终稿。
+
+- Windows扩大终稿`go test -race -vet=off -p 1 -parallel 2 -tags unit ./internal/service -run '^TestProcurement' -count=3 -timeout=6m`exit0/service141.199s；原管理员/受限观察员两条注册路由三轮exit0/routes1.259s，随后两包unit,integration `go vet -race -p 1`exit0。Linux同全Procurement三轮exit0/service108.390s，随后`go build -p 1 ./cmd/...`exit0；原Go1.27.4/只读backend模块/共享H缓存/禁网/2核6GiB/--rm，未增加checkout或持久卷。
+- 新加函数正例首次26.816s/exit1是fixture把整个声明升v4却漏掉原文本行的显式capability；原解码器正确拒绝整份声明。已给两行分别显式text/client_function，且用defer恢复内存声明，保留原拒绝及旧读取恢复断言；`source-product-function-postgres-final.log`原真实HTTP/PG/race三轮exit0/repository24.158s。此前63.362s同快照/角色等未变输入结果保留，不重复相同背景。
+- 收尾发现新的前端反例：来源组合读取此前只验candidate字段形状，没有复用Manager对fail/unknown候选与绿色产品状态的一致性检查；原位把同一validCandidate提取到现有scope工具，两消费者，不加另一验证器。新增两反例后API214/监测25/Manager210/清册46与其余i18n2项合计497pass；当前完整语言检查1fail，与本切片无关的并发修改在20:25:42删除95个仍被页面引用的channelOps英文键（中文也有删除，尚未执行到该断言）。保留真实失败，不把先前496pass、旧构建/4视口当最后输入全过。
+- 未知归属的同树未暂存改动：`frontend/src/api/admin/channelOperations.ts`、`frontend/src/i18n/locales/en/channelOps.ts`、`frontend/src/i18n/locales/zh/channelOps.ts`，以及重叠的`frontend/src/i18n/locales/en/upstreamOps.ts`/`zh/upstreamOps.ts`新增workbench文案。当前ref仍feat/automated-upstream-supply，index空；collaboration仅/root，无该写入的内部worker。已立即停重叠文件写入、保留改动，异步问用户是否为另一会话及是否已完成；不恢复/暂存/顺手清理。C2.1后端独立交付可继续，整体前端/干净工作区等待归属协调及缺键修复；责任为该会话/用户确认，释放后在原目录重跑原型检/i18n/build/浏览器，不建副本。
+
+- 同树并发修改继续扩展到删除`frontend/src/components/admin/operations/ChannelOperationsMetrics.vue`、`frontend/src/views/admin/ChannelOperationsView.vue`及其测试，修改`UpstreamAnalytics.vue`、`UpstreamLineCards.vue`/spec和`UpstreamChannelOperationsView.spec.ts`。仍属未知会话的进行中工作，不以删除旧引用即判其重构正确；保持未暂存、不覆盖，C2.1前端的终稿验收/提交继续等待该写入结束与归属确认。
+- 第二轮完整两包原规则lint仅报HTTP fixture首次读取的w随后被覆盖（ineffassign/exit1），服务包QF1001已消失。原位把首次返回值写为`_, result`，恢复后再声明w，不关闭规则；仅该HTTP fixture/race三轮与repository vet/原规则lint按变化输入复验，Windows service/路由及Linux生产构建不为此重复。源码回退无DB迁移或历史账单重算，所有本轮预演均只读。
+
+- 最后HTTP fixture变量整理后，原真实PG/HTTP/race三轮exit0/repository23.391s，随后repository的unit,integration go vet exit0；原首次已通过的63.362s交集/权限和24.158s函数证据仍保留。原规则v2.15.0完整repository复核（unit,integration、concurrency2/24m，无fast/diff/规则关闭）`source-product-repository-lint-terminal.log`最终exit0/`0 issues.`；与最终服务包已清除QF1001的前轮组合覆盖这两包最后输入。7个Go文件序数字节路径NUL+LF SHA256=`fe6cfce8d13400fe5f6c69f605f2d9a19aa4bdea89378bd748e4e6fbd5883d8e`。Go后端/本地API子链已验证，整个C2.1仍有前端归属/终稿集成待协调，不扩大自动准入。
+
+- 对方随后移除旧ChannelOperations页面/组件的引用，输入已变化；只读重验原五文件最终498pass（API214/监测25/Manager210/清册46/i18n3，source-product-concurrent-ui-tests.log）。这是新的证据，撤回“当前仍缺95键”的状态，保留早先失败；不据此推断该重构已结束、全管理旅程通过或其归属已确认。本轮仍只提交独立后端和原计划文档，前端任务保持partial。
+
+- 当前并发树在498项通过后全量`vue-tsc --noEmit`也exit0；它是当前未提交输入的型检，不是重构的全管理旅程/生产证明。前端本轮及未知归属改动全部保留未暂存；单一后台/计划文档提交不夹带它们，不运行CI/推送/PR/部署。

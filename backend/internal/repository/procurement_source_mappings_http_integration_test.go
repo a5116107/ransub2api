@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -251,6 +252,114 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 		require.NoError(t, err)
 		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2::jsonb) WHERE id=$1`, account, string(raw))
 		require.NoError(t, err)
+	})
+	t.Run("saved source product intersection HTTP contract", func(t *testing.T) {
+		var originalExtra string
+		var originalRate, originalSale *float64
+		require.NoError(t, db.QueryRow(`SELECT extra::text FROM accounts WHERE id=$1`, account).Scan(&originalExtra))
+		require.NoError(t, db.QueryRow(`SELECT rate_multiplier,group_rate_multiplier FROM accounts WHERE id=$1`, account).Scan(&originalRate, &originalSale))
+		entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])["entries"])[0])
+		entry["price_reference"] = map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate", "coverage": map[string]string{"context": "all", "cache_retention": "all", "extra_fees": "none"}, "components": map[string]string{"input": "4", "output": "20", "cache_read": "0", "cache_write": "5"}}
+		raw, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET rate_multiplier=0.5,group_rate_multiplier=1,extra=jsonb_set(extra,'{upstream_billing_probe}',$2)||'{"upstream_billing_probe_enabled":true,"upstream_billing_rate_sync_enabled":true}'::jsonb WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		defer func() {
+			delete(entry, "price_reference")
+			_, err = db.Exec(`UPDATE accounts SET extra=$2,rate_multiplier=$3,group_rate_multiplier=$4 WHERE id=$1`, account, originalExtra, originalRate, originalSale)
+			require.NoError(t, err)
+		}()
+		var productID int64
+		require.NoError(t, db.QueryRow(`INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled,profit_min_margin) VALUES('source product HTTP','openai',2,true,0.1) RETURNING id`).Scan(&productID))
+		policy := domain.ProcurementPolicy{Version: 8, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, SourceGroupIDs: []int64{group}, Quality: "not_required", Availability: "not_required", EvidenceTemplate: &domain.ProcurementEvidenceTemplate{Version: 1, Code: "custom"}, TextCost: "required"}
+		raw, err = json.Marshal(policy)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE groups SET procurement_policy=$2 WHERE id=$1`, productID, string(raw))
+		require.NoError(t, err)
+		command := service.ProcurementPreviewCommand{Requests: []service.ProfitPreviewRequestScope{{AccountID: account, PublicModel: "gpt-fixture", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "gpt-fixture", ServiceTier: "priority", ReasoningEffort: "high", Capability: "text", Stream: true}}},
+			SourceMapping: &service.ProcurementSourceObservationSelection{ID: item.ID, Revision: item.Revision, GroupRevision: item.SourceGroupRevision, SiteRevision: item.SiteRevision}, ProductGroupID: &productID, EvaluateCandidate: true}
+		read := func() (*httptest.ResponseRecorder, service.ProcurementScopeClassification) {
+			t.Helper()
+			raw, err := json.Marshal(command)
+			require.NoError(t, err)
+			w := run("POST", "/preview", string(raw))
+			require.Equal(t, 200, w.Code, w.Body.String())
+			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			var envelope struct {
+				Data service.ProcurementClassificationPreview `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
+			require.Len(t, envelope.Data.Results, 1)
+			result := envelope.Data.Results[0]
+			require.Equal(t, 3, result.Product.Version)
+			require.Equal(t, 6, result.Product.EvaluatedGates.Version)
+			require.Equal(t, "not_evaluated", result.Qualification)
+			require.False(t, result.SourceObservation.Dispatchable)
+			require.Equal(t, result.SourceObservation, result.Product.SourceObservation)
+			for _, private := range []string{"do-not-disclose-key", "private-source.example", "credentials", "route_fingerprint", "do-not-disclose-model-extra"} {
+				require.NotContains(t, w.Body.String(), private)
+			}
+			return w, result
+		}
+		_, result := read()
+		require.Equal(t, "fail", result.Product.ComponentPrice.State, "Priority procurement must cover even the native cheaper settlement tier")
+		_, err = db.Exec(`UPDATE groups SET rate_multiplier=4 WHERE id=$1`, productID)
+		require.NoError(t, err)
+		w, result := read()
+		require.Equal(t, "pass", result.Product.EvaluatedGates.State, w.Body.String())
+		require.Equal(t, "pass", result.Product.ComponentPrice.State)
+		require.Equal(t, "0", *result.Product.ComponentPrice.Components[2].Purchase)
+		if destination := os.Getenv("SUB2API_SOURCE_PRODUCT_EVIDENCE"); destination != "" {
+			bundle, err := json.Marshal(map[string]json.RawMessage{"preview": w.Body.Bytes(), "source": run("GET", fmt.Sprintf("/maps/%d", item.ID), "").Body.Bytes()})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(destination, bundle, 0600))
+		}
+		_, err = db.Exec(`UPDATE accounts SET group_rate_multiplier=0 WHERE id=$1`, account)
+		require.NoError(t, err)
+		_, result = read()
+		require.Equal(t, "fail", result.Product.EvaluatedGates.State, "an explicit zero sale override must still veto the otherwise healthy source")
+		_, err = db.Exec(`UPDATE accounts SET group_rate_multiplier=1 WHERE id=$1`, account)
+		require.NoError(t, err)
+		command.Requests[0].Scope.Capability, command.Requests[0].Scope.Version = "client_function", 5
+		_, result = read()
+		require.Equal(t, "scope_unconfirmed", result.SourceObservation.State)
+		require.NotEqual(t, "pass", result.Product.EvaluatedGates.State)
+		declaration := assertions.Type[map[string]any](t, snapshot.Data["rate_applicability"])
+		originalSchema, originalEntries := declaration["schema_version"], declaration["entries"]
+		defer func() {
+			delete(entry, "capability")
+			declaration["schema_version"], declaration["entries"] = originalSchema, originalEntries
+		}()
+		functionEntry := make(map[string]any, len(entry)+1)
+		for key, value := range entry {
+			functionEntry[key] = value
+		}
+		functionEntry["capability"] = "client_function"
+		entry["capability"] = "text"
+		declaration["schema_version"], declaration["entries"] = 4, []any{entry, functionEntry}
+		raw, err = json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		_, result = read()
+		require.Equal(t, "matching", result.SourceObservation.State, "%+v", result.SourceObservation)
+		require.Equal(t, "pass", result.Product.EvaluatedGates.State, "an independently declared client-function scope can pass the same native product gates")
+		declaration["schema_version"], declaration["entries"] = 1, []any{entry}
+		delete(entry, "capability")
+		raw, err = json.Marshal(snapshot)
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe}',$2) WHERE id=$1`, account, string(raw))
+		require.NoError(t, err)
+		command.Requests[0].Scope.Capability, command.Requests[0].Scope.Version = "text", 2
+		command.SourceMapping.Revision++
+		_, result = read()
+		require.Equal(t, "mapping_changed", result.SourceObservation.State)
+		require.NotEqual(t, "pass", result.Product.EvaluatedGates.State)
+		command.SourceMapping.Revision--
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&beforeRead))
+		read()
+		require.NoError(t, db.QueryRow(`SELECT ctid::text||xmin::text||extra::text FROM accounts WHERE id=$1`, account).Scan(&afterRead))
+		require.Equal(t, beforeRead, afterRead)
 	})
 	t.Run("saved source monitoring is exact read only and recovers", func(t *testing.T) {
 		request := service.ProfitPreviewRequestScope{AccountID: account, PublicModel: "gpt-fixture", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "gpt-fixture", ServiceTier: "priority", ReasoningEffort: "high", Capability: "text", Stream: true}}

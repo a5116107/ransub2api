@@ -53,6 +53,14 @@ type ProcurementPreviewCommand struct {
 	SourceMapping     *ProcurementSourceObservationSelection `json:"source_mapping,omitempty"`
 }
 
+// A registered source may be read alone or against one saved product. Drafts
+// and customer overrides are separate simulations, never source authority.
+func (c *ProcurementPreviewCommand) ValidSourceSelection() bool {
+	return c != nil && (c.SourceMapping == nil || c.SourceMapping.Valid() && len(c.Requests) == 1 &&
+		c.SaleUserID == nil && c.PolicyDraft == nil && c.ProfitDraft == nil &&
+		(c.ProductGroupID != nil) == c.EvaluateCandidate)
+}
+
 type ProcurementProfitDraft struct {
 	Version              int     `json:"version"`
 	Platform             string  `json:"platform"`
@@ -94,24 +102,26 @@ type ProcurementCandidatePreview struct {
 }
 
 type ProcurementProductPreview struct {
-	ComponentPrice  *ProcurementComponentPricePreview  `json:"component_price,omitempty"`
-	Candidate       *ProcurementCandidatePreview       `json:"candidate,omitempty"`
-	PriceValidUntil *time.Time                         `json:"price_valid_until"`
-	AccountControls *ProcurementAccountControlsPreview `json:"account_controls"`
-	EvaluatedGates  *ProcurementEvaluatedGatesPreview  `json:"evaluated_gates,omitempty"`
-	AnswerQuality   *ProcurementAnswerQualityPreview   `json:"answer_quality,omitempty"`
-	Availability    *ProcurementAvailabilityPreview    `json:"availability,omitempty"`
-	Version         int                                `json:"version"`
-	GroupID         int64                              `json:"group_id"`
-	PolicyRevision  int64                              `json:"policy_revision"`
-	CatalogRevision *int64                             `json:"catalog_revision,omitempty"`
-	PriceBasis      string                             `json:"price_basis"`
-	SaleUserID      *int64                             `json:"sale_user_id,omitempty"`
-	DefaultD        float64                            `json:"default_d"`
-	Threshold       float64                            `json:"threshold"`
-	State           string                             `json:"state"`
-	PriceClass      string                             `json:"price_class"`
-	Reason          string                             `json:"reason,omitempty"`
+	SourceObservation *ProcurementSourceObservation          `json:"source_observation,omitempty"`
+	SourceApproval    *ProcurementSourceGroupApprovalPreview `json:"source_approval,omitempty"`
+	ComponentPrice    *ProcurementComponentPricePreview      `json:"component_price,omitempty"`
+	Candidate         *ProcurementCandidatePreview           `json:"candidate,omitempty"`
+	PriceValidUntil   *time.Time                             `json:"price_valid_until"`
+	AccountControls   *ProcurementAccountControlsPreview     `json:"account_controls"`
+	EvaluatedGates    *ProcurementEvaluatedGatesPreview      `json:"evaluated_gates,omitempty"`
+	AnswerQuality     *ProcurementAnswerQualityPreview       `json:"answer_quality,omitempty"`
+	Availability      *ProcurementAvailabilityPreview        `json:"availability,omitempty"`
+	Version           int                                    `json:"version"`
+	GroupID           int64                                  `json:"group_id"`
+	PolicyRevision    int64                                  `json:"policy_revision"`
+	CatalogRevision   *int64                                 `json:"catalog_revision,omitempty"`
+	PriceBasis        string                                 `json:"price_basis"`
+	SaleUserID        *int64                                 `json:"sale_user_id,omitempty"`
+	DefaultD          float64                                `json:"default_d"`
+	Threshold         float64                                `json:"threshold"`
+	State             string                                 `json:"state"`
+	PriceClass        string                                 `json:"price_class"`
+	Reason            string                                 `json:"reason,omitempty"`
 }
 
 // Only the explicitly evaluated product constraints are intersected here.
@@ -348,6 +358,32 @@ func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, qu
 			add("component_price", "unknown", "component_price_unavailable", nil)
 		}
 	}
+	if p.Version == 3 {
+		out.Version = 6
+		observation := p.SourceObservation
+		switch {
+		case observation == nil || observation.Version != 1 || !observation.Valid() || observation.Dispatchable:
+			add("source_registration", "unknown", "source_registration_unavailable", nil)
+		case observation.State == "matching" && observation.Reason == "source_scope_matching" && observation.ValidUntil != nil && observation.ValidUntil.After(at):
+			add("source_registration", "pass", "source_registration_passed", observation.ValidUntil)
+		case observation.State == "source_unavailable" && slices.Contains([]string{"mapping_paused", "source_group_paused", "account_deleted", "local_group_deleted", "platform_mismatch", "source_membership_missing", "account_inactive", "local_group_inactive", "route_changed", "source_group_mismatch"}, observation.Reason):
+			until := at.Add(ProcurementPreviewTTL)
+			add("source_registration", "fail", "source_registration_failed", &until)
+		default:
+			add("source_registration", "unknown", "source_registration_unavailable", nil)
+		}
+		approval := p.SourceApproval
+		if approval != nil && approval.Version == 1 && observation != nil && approval.MappingID == observation.ID && approval.LocalGroupID > 0 && (approval.State == "pass" || approval.State == "fail") {
+			until := at.Add(ProcurementPreviewTTL)
+			reason := "source_group_passed"
+			if approval.State == "fail" {
+				reason = "source_group_failed"
+			}
+			add("source_group", approval.State, reason, &until)
+		} else {
+			add("source_group", "unknown", "source_group_unavailable", nil)
+		}
+	}
 	// The explanation and aggregate have one decision source, including every
 	// simultaneous failure/unknown and the original first-failure precedence.
 	out.RequiredGates = len(out.Gates)
@@ -504,7 +540,7 @@ func ParseProcurementPreviewCommand(raw []byte) (*ProcurementPreviewCommand, err
 		requests = append(requests, request)
 	}
 	command.Requests = requests
-	if command.SourceMapping != nil && (len(requests) != 1 || command.ProductGroupID != nil || command.EvaluateCandidate || command.PolicyDraft != nil || command.ProfitDraft != nil) {
+	if !command.ValidSourceSelection() {
 		return nil, ErrProcurementCatalogInvalid
 	}
 	return command, nil

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +72,33 @@ type ProcurementSourceObservation struct {
 	Selection    string     `json:"selection"`
 	ValidUntil   *time.Time `json:"valid_until"`
 	Dispatchable bool       `json:"dispatchable"`
+}
+
+// Approval is for this exact registered group, not another approved group
+// containing the same account. It is still only a read-only product preview.
+type ProcurementSourceGroupApprovalPreview struct {
+	Version      int    `json:"version"`
+	MappingID    int64  `json:"mapping_id"`
+	LocalGroupID int64  `json:"local_group_id"`
+	State        string `json:"state"`
+}
+
+func AssessProcurementSourceGroupApproval(product *Group, source *ProcurementSourceMapping) *ProcurementSourceGroupApprovalPreview {
+	out := &ProcurementSourceGroupApprovalPreview{Version: 1, State: "unknown"}
+	if source == nil {
+		return out
+	}
+	out.MappingID, out.LocalGroupID = source.ID, source.LocalGroupID
+	if product == nil || source.ID < 1 || source.LocalGroupID < 1 || product.ProcurementPolicy == nil ||
+		product.ProcurementSources.ValidateFor(product.ID, product.ProcurementPolicy) != nil {
+		return out
+	}
+	out.State = "fail"
+	if product.Platform == source.Platform && slices.Contains(product.ProcurementPolicy.SourceGroupIDs, source.LocalGroupID) &&
+		slices.Contains(product.ProcurementSources.AccountIDs, source.AccountID) {
+		out.State = "pass"
+	}
+	return out
 }
 
 // A read-only link to a frozen tool sample. Neither a matching route nor a
@@ -176,7 +204,12 @@ func AssessProcurementSourceObservation(row *ProcurementSourceMapping, expected 
 	// by the native monitoring assessors. The price declaration does not imply
 	// either stream mode was observed, nor does an excluded price block reading.
 	for _, entry := range e.Models.Entries {
+		capability := entry.Capability
+		if capability == "" {
+			capability = "text"
+		}
 		if entry.Context != "all" || entry.Model != request.Scope.Model || entry.Protocol != request.Scope.Protocol ||
+			capability != request.Scope.Capability ||
 			entry.ServiceTier != request.Scope.ServiceTier || entry.ReasoningEffort != request.Scope.ReasoningEffort ||
 			entry.ReasoningSummary != request.Scope.ReasoningSummary || entry.TextVerbosity != request.Scope.TextVerbosity ||
 			entry.IncludeEncryptedContent != request.Scope.IncludeEncryptedContent {

@@ -96,7 +96,7 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 		pricing = nil // Preserve scoped observers' original preview without procurement prices.
 	}
 	if command.SourceMapping != nil {
-		if !command.SourceMapping.Valid() || len(command.Requests) != 1 || command.ProductGroupID != nil || command.EvaluateCandidate || command.PolicyDraft != nil || command.ProfitDraft != nil {
+		if !command.ValidSourceSelection() {
 			return nil, service.ErrProcurementCatalogInvalid
 		}
 		if err := procurementSourceMappingAccess(ctx); err != nil {
@@ -320,6 +320,11 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 			}
 		}
 		if result.Product != nil {
+			if command.SourceMapping != nil {
+				result.Product.Version = 3
+				result.Product.SourceObservation = result.SourceObservation
+				result.Product.SourceApproval = service.AssessProcurementSourceGroupApproval(product, source)
+			}
 			if command.SaleUserID != nil {
 				result.Product.PriceBasis, result.Product.SaleUserID = "user_group", command.SaleUserID
 			}
