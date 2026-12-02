@@ -1,11 +1,11 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-R2 HEAD29ac582cb+production3771b9d37; single H tree; no CI; save/push/deploy authorized.
-Conflicts0; local merge delivery ready. UI8348 pass/53 skip; race service5.849s/repo2.002s;
-monitor3x race2.853s; real NewAPI PG71.922s; evidence supply-merge-* in DevCache.
-Linux87包过；owner Win race57.072/25.894s；Linux handler含真实Redis75.752s已过。
-Next Linux39129、末轮lint35418；迁移回退后提交/推送/发布。
+R2 merge3902cf45a; single H tree; no CI; save/push/deploy authorized.
+UI8348 pass/53 skip; Windows owner race57.072/25.894s; Linux owner54.518s/handler75.752s.
+Lint全量/owner0 issues；插件读错修复Win race3.397s过；Linux16600/静态42260待。
+Backup .3已存122380873B，生产未改；SDK夹具待Linux python3，不跳过验证。
+Next 构建.3并四阶段迁移回退；末轮Linux/静态通过后推送统一PR交付。
 Production confirmed2.25.5-ransub.2; C2 members/D seats pending.
 <!-- resume:end -->
 ## 目标与入口

@@ -5994,3 +5994,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 整合前端全量终稿672文件、8348通过/53跳过，527.02s；原规则完整lint终稿 exit0/0 issues。发行工具原Windows43测试因WSL bash路径7错误/NTFS POSIX模式1失败；同一源码WSL原生临时目录43测试exit0，演练工具52测试exit0/2.297s。保留首轮失败，不修改权限断言或使用mock结果冒充真实迁移。
 
 - 歧义夹具修正和明确指针原样保留终稿：Windows三轮race service57.072s/handler25.894s全部exit0；Linux实际Redis8的Issue715/805等完整handler三轮75.752s通过。Linux service此前54.510s仍编译了修改前的旧测试断言，已保留该失败；仅按变化输入复验service与其余首轮失败边界，不重复已匹配的handler。未触发供应商、生产配置或计费写入。
+
+- 本地整合已保存3902cf45a（父29ac582cb/3771b9d37），唯一树、无未决冲突。Linux owner service54.518s三轮通过；补跑首全量余项确认Mistral仅缺容器python3，插件passthrough读错确有双失败终态：显式response.failed后未设failureDelivered，原早交付defer又补一帧。按既有失败路径只增交付标记，不改重试/模型/预算合同，原三类用例作为回归。定时连接保存失败返回false是新既有合同，调整旧assert并保留一次物理调用/claim释放断言，防止把未保存结论当完成恢复。末轮验证保持开放。
+- hk2 .3原位置已完成一致性备份122380873 bytes（库逻辑1258MB）、55MB数据目录与原compose/程序；16账号/3组/2Key/500迁移，生产仍.2/86a1db655且PG/Redis原ID不变。BACK.before.source为准备时3902cf45a；候选后续修复不生成新备份或覆盖原数据。最终副本迁移/回退与发布尚未执行。
+
+- 插件早交付三类读错红测原位修复后，Windows同一完整选择器三轮race service3.397s/exit0，含SDK累积、两种流解析器、元数据/首输出/中断/取消及claim保存失败释放；明确只有一份失败终态、不跨账号重放、仍排空usage。前一轮service/handler含测试的原规则lint也exit0/0 issues。额外尝试tests=false会把50个依赖测试引用的私有符号报unused，不是原仓含测试的验收profile；原失败保留，不删断言或关规则，最终改变的一行继续按原profile复验。

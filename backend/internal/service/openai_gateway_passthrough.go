@@ -2951,6 +2951,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 			source, _ := json.Marshal(gin.H{"error": gin.H{"type": "upstream_error", "code": code, "message": message}})
 			// Close any incomplete SSE frame before the single explicit terminal.
 			if _, writeErr := fmt.Fprint(w, "\n\n"+buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtTracker.Value(), source, message)); writeErr == nil {
+				failureDelivered = true
 				if flushErr := FlushGatewayResponse(w); flushErr != nil {
 					clientDisconnected = true
 				}
