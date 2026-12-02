@@ -5999,3 +5999,12 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - hk2 .3原位置已完成一致性备份122380873 bytes（库逻辑1258MB）、55MB数据目录与原compose/程序；16账号/3组/2Key/500迁移，生产仍.2/86a1db655且PG/Redis原ID不变。BACK.before.source为准备时3902cf45a；候选后续修复不生成新备份或覆盖原数据。最终副本迁移/回退与发布尚未执行。
 
 - 插件早交付三类读错红测原位修复后，Windows同一完整选择器三轮race service3.397s/exit0，含SDK累积、两种流解析器、元数据/首输出/中断/取消及claim保存失败释放；明确只有一份失败终态、不跨账号重放、仍排空usage。前一轮service/handler含测试的原规则lint也exit0/0 issues。额外尝试tests=false会把50个依赖测试引用的私有符号报unused，不是原仓含测试的验收profile；原失败保留，不删断言或关规则，最终改变的一行继续按原profile复验。
+
+- 末轮全部输入闭合：Linux补python3后原三轮插件/读错/取消/SDK/定时claim选择器service0.469s、随后service/handler的go vet与全部cmd构建exit0；原含unit,integration测试profile的最终service lint exit0/0 issues（保留tests=false实验50项）。应用修复提交4eb6f7de1，已推自有feat分支且ls-remote一致；该分支Actions记录为空，未运行CI。
+- 同4eb6f7de1干净源码本机构建2.25.5-ransub.3 Linux amd64制品，vue-tsc -b/Vite58.37s/Go embed/归档verify全部exit0。归档55239238B，SHA25671475f200787456baeb5ff81f26a5e0a90904b6477f6b5489246606df0484be0，frontend临时输出已自动回收；Vite原有大chunk提示保留，未调高阈值掩盖。此为候选包，不等于已发布/生产已加载。按当前AGENTS不自行合并PR；先完成同包副本演练和统一PR，维护者合并后才推进稳定发行/加载/真实业务验收。
+
+- 远程执行阻塞已解除：Paramiko直连/已保存SOCKS均出现认证前banner EOF，原生无认证握手可到达已登记主机；原生短超时认证又超时。改为现有密钥/相同known_hosts的原生OpenSSH直连30秒后实际认证成功。仅原位替换既有sub2api-stable-sync/ops.py执行通道，通过stdin送脚本并保留严格主机校验与keepalive；未复制/输出私钥、改生产认证、换主机或修改全局技能。初始失败单独留证，不据瞬时差异断言sshd或Paramiko存在确定产品缺陷。
+- 最终同包真实生产副本演练exit0/passed=true/production_changed=false：源4eb6f7de1；候选加载SHA3d72a07edad8835c204e5dc1c583353c84e6019015674a75367181937cbac69a；旧版500迁移→候选517→旧程序回退517→再升级517。四阶段均真实启动/登录/16账号/性能API可读，原组/价格/历史账单和业务字段保留；201666条流量事件、543条小时聚合与余额预测/凭据守护/工单表摘要完全一致。是应用串行回退，不宣称清除17条新迁移或旧新严格混流安全。
+- 两次候选的总览model_tests/availability都ready（结论仍按实际证据，不等于全通过），禁用工具检测计划持久化、1024预算和伪造结果/429结论剥离均通过，供应商调用0。仅隔离副本注入不完整上传，实际499/9字节、未选上游、用量0增量；退出后只有一条准确流量审计，原事件与其它历史不变。候选两次ContentModeration优雅停止已观察。7个容器/网络资源finally全部移除，后续原生SSH独立确认同标签剩余0。
+- 演练后生产独立核验exit0：应用/PG/Redis仍原容器ID、均healthy，生产仍2.25.5-ransub.2/86a1db655、加载SHA8933a61e0f8545f2b0e8b38622d2a39541738f59dceff0746ebd1399bb7b6cee、迁移仍500；未切换正式实例或执行生产迁移。原.2程序/数据备份与已验.3候选归档按既有位置保留，前端构建scratch已回收，未新建clone/worktree/stash或运行CI。
+- 已按用户统一交付范围创建唯一整合PR17：https://github.com/a5116107/ransub2api/pull/17（feat→production）；不自行合并。应用源/候选已验证，剩余为维护者审核合并、稳定发行身份确认、排空部署和公网真实业务/唯一结算验收。上游v2.26.1另有既存PR16，本轮未擅自纳入。原全局28项20已验/8部分与C2成员、D席位、付费媒体工具/真实供应商缓存域等验收不变。
