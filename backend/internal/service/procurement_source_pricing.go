@@ -96,6 +96,35 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 		return quote
 	}
 	quote.EffectiveGroupRate = rate
+	comparison := &ProcurementPriceReferenceComparison{Version: 1, State: "not_declared", Components: []ProcurementPriceReferenceComponent{}}
+	quote.ReferenceComparison = comparison
+	reference := entry.PriceReference
+	if reference != nil && reference.Version == 2 {
+		comparison.Version = 2
+		comparison.Coverage = reference.Coverage
+	}
+	pass, fail := "matched", "different"
+	if comparison.Version == 2 {
+		pass, fail = "within_ceiling", "exceeds_ceiling"
+	}
+	switch {
+	case entry.priceReferenceConflict:
+		comparison.State = "conflict"
+	case reference == nil:
+	case reference.Version != 1 && reference.Version != 2:
+		comparison.State = "invalid"
+	default:
+		comparison.State = "not_compared"
+	}
+	if comparison.State == "not_compared" {
+		for _, field := range procurementTextPriceComponents {
+			component := ProcurementPriceReferenceComponent{Code: field.code, State: "not_declared"}
+			if supplier, declared := reference.Components[field.code]; declared {
+				component.SupplierPrice, component.State = &supplier, "catalog_unavailable"
+			}
+			comparison.Components = append(comparison.Components, component)
+		}
+	}
 	if s == nil || s.pricingService == nil {
 		quote.Status = "catalog_unavailable"
 		return quote
@@ -140,27 +169,10 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 		quote.CatalogUpdatedAt = probeTimePtr(s.pricingService.lastUpdated)
 	}
 	quote.Status = "estimated"
-	comparison := &ProcurementPriceReferenceComparison{Version: 1, State: "not_declared", Components: []ProcurementPriceReferenceComponent{}}
-	quote.ReferenceComparison = comparison
-	reference := entry.PriceReference
-	if reference != nil && reference.Version == 2 {
-		comparison.Version = 2
-		comparison.Coverage = reference.Coverage
-	}
-	pass, fail := "matched", "different"
-	if comparison.Version == 2 {
-		pass, fail = "within_ceiling", "exceeds_ceiling"
-	}
-	switch {
-	case entry.priceReferenceConflict:
-		comparison.State = "conflict"
-	case reference == nil:
-	case reference.Version != 1 && reference.Version != 2:
-		comparison.State = "invalid"
-	default:
+	if comparison.State == "not_compared" {
 		comparison.State = pass
 	}
-	for _, field := range procurementTextPriceComponents {
+	for i, field := range procurementTextPriceComponents {
 		component := ProcurementSourceUnitComponent{Code: field.code, Status: "not_declared"}
 		expected, priority := field.catalogPrices(pricing)
 		key := field.catalogKey
@@ -184,7 +196,7 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 		}
 		quote.Components = append(quote.Components, component)
 		if reference != nil && (comparison.State == pass || comparison.State == "partial" || comparison.State == fail) {
-			result := ProcurementPriceReferenceComponent{Code: field.code, State: "not_declared"}
+			result := &comparison.Components[i]
 			supplier, declared := reference.Components[field.code]
 			catalog, compared, valid := upstreamPriceReferenceCompareDecimal(supplier, expected)
 			if component.Status == "estimated" {
@@ -205,7 +217,6 @@ func (s *ChannelService) procurementSourceUnitQuote(row *ProcurementSourceMappin
 			} else if result.State != pass && comparison.State == pass {
 				comparison.State = "partial"
 			}
-			comparison.Components = append(comparison.Components, result)
 		}
 	}
 	return quote

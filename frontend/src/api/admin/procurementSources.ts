@@ -12,7 +12,7 @@ export interface ProcurementSourceUnitQuote {
   components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; status: 'estimated' | 'not_declared' | 'billing_policy_differs'; amount: number | null }>
   pending: Array<'supplier_baseline_unverified' | 'supplier_components_unverified' | 'other_components_unreviewed'>
   reference_comparison?: {
-    version: 1 | 2; state: 'not_declared' | 'invalid' | 'conflict' | 'matched' | 'partial' | 'different' | 'within_ceiling' | 'exceeds_ceiling'
+    version: 1 | 2; state: 'not_declared' | 'not_compared' | 'invalid' | 'conflict' | 'matched' | 'partial' | 'different' | 'within_ceiling' | 'exceeds_ceiling'
     coverage?: { context: 'all'; cache_retention: 'all'; extra_fees: 'none' }
     components: Array<{ code: 'input' | 'output' | 'cache_read' | 'cache_write'; state: 'matched' | 'different' | 'not_declared' | 'catalog_unavailable' | 'within_ceiling' | 'exceeds_ceiling'; supplier_price: string | null; catalog_price: string | null }>
   }
@@ -191,18 +191,25 @@ export function validProcurementUnitQuote(value: unknown): value is ProcurementS
   const codes = ['input', 'output', 'cache_read', 'cache_write']
   if (!value.components.every((v, index) => record(v) && v.code === codes[index] &&
     ['estimated', 'not_declared', 'billing_policy_differs'].includes(String(v.status)) && (v.status === 'estimated' ? number(v.amount) : v.amount === null))) return false
-  if (value.reference_comparison !== undefined && (!computed || !validPriceReferenceComparison(value.reference_comparison, value.components, Number(value.effective_group_rate)))) return false
+  if (value.reference_comparison !== undefined) {
+    const comparable = ['catalog_unavailable', 'model_not_exact', 'provider_mismatch', 'unsupported_scope', 'invalid_catalog'].includes(String(value.status))
+    if ((!computed && !comparable) || !instant(value.expires_at) || !number(value.effective_group_rate) ||
+      !validPriceReferenceComparison(value.reference_comparison, value.components, Number(value.effective_group_rate))) return false
+  }
   return !computed || (value.status === 'estimated' ? value.components.every(v => v.status === 'estimated') : value.components.some(v => v.status !== 'estimated'))
 }
 
 function validPriceReferenceComparison(value: unknown, components: Array<unknown>, rate: number): boolean {
   if (!record(value) || ![1, 2].includes(Number(value.version)) || typeof value.version !== 'number' ||
-    !['not_declared', 'invalid', 'conflict', 'partial', ...(value.version === 1 ? ['matched', 'different'] : ['within_ceiling', 'exceeds_ceiling'])].includes(String(value.state)) ||
+    !['not_declared', 'not_compared', 'invalid', 'conflict', 'partial', ...(value.version === 1 ? ['matched', 'different'] : ['within_ceiling', 'exceeds_ceiling'])].includes(String(value.state)) ||
     Object.keys(value).some(key => !['version', 'state', 'components', ...(value.version === 2 ? ['coverage'] : [])].includes(key)) || !Array.isArray(value.components)) return false
   if (value.version === 2 && (!record(value.coverage) || Object.keys(value.coverage).sort().join(',') !== 'cache_retention,context,extra_fees' ||
     value.coverage.context !== 'all' || value.coverage.cache_retention !== 'all' || value.coverage.extra_fees !== 'none')) return false
   if (['not_declared', 'invalid', 'conflict'].includes(String(value.state))) return value.components.length === 0
   if (value.components.length !== 4) return false
+  const codes = ['input', 'output', 'cache_read', 'cache_write']
+  const unpriced = components.length === 0
+  if ((value.state === 'not_compared') !== unpriced) return false
   const decimal = (v: unknown, supplier: boolean): v is string => typeof v === 'string' && (supplier ? /^(0|[1-9][0-9]{0,8})(\.[0-9]{1,12})?$/ : /^(0|[1-9][0-9]*)(\.[0-9]+)?$/).test(v) && v.length <= 350
   const compare = (left: string, right: string) => {
     const [a, af = ''] = left.split('.'), [b, bf = ''] = right.split('.'), scale = Math.max(af.length, bf.length)
@@ -213,8 +220,13 @@ function validPriceReferenceComparison(value: unknown, components: Array<unknown
   let state: string = pass
   for (let i = 0; i < value.components.length; i++) {
     const c = value.components[i], local = components[i]
-    if (!record(c) || !record(local) || c.code !== local.code || Object.keys(c).some(k => !['code', 'state', 'supplier_price', 'catalog_price'].includes(k)) ||
-      c.supplier_price !== null && !decimal(c.supplier_price, true) || c.catalog_price !== null && (!decimal(c.catalog_price, false) || local.status !== 'estimated')) return false
+    if (!record(c) || c.code !== codes[i] || Object.keys(c).sort().join(',') !== 'catalog_price,code,state,supplier_price' ||
+      c.supplier_price !== null && !decimal(c.supplier_price, true) || c.catalog_price !== null && !decimal(c.catalog_price, false)) return false
+    if (unpriced) {
+      if (c.catalog_price !== null || c.state !== (c.supplier_price === null ? 'not_declared' : 'catalog_unavailable') || value.version === 2 && c.supplier_price === null) return false
+      continue
+    }
+    if (!record(local) || c.code !== local.code) return false
     if (value.version === 2 && c.supplier_price === null) return false
     if ((c.catalog_price !== null) !== (local.status === 'estimated')) return false
     if (c.catalog_price !== null) {
@@ -227,7 +239,7 @@ function validPriceReferenceComparison(value: unknown, components: Array<unknown
     if (expected === fail) state = fail
     else if (expected !== pass && state === pass) state = 'partial'
   }
-  return value.state === state
+  return unpriced ? value.state === 'not_compared' : value.state === state
 }
 
 export function validProcurementSourceEvidence(value: unknown): value is ProcurementSourceEvidence {
@@ -249,7 +261,7 @@ export function validProcurementSourceEvidence(value: unknown): value is Procure
       (e.group_rate_applies === null || typeof e.group_rate_applies === 'boolean') && ['covered', 'excluded', 'unknown', 'conflict', 'expired'].includes(String(e.conclusion)) &&
       (e.reasoning_summary === undefined || ['none', 'auto', 'concise', 'detailed'].includes(String(e.reasoning_summary))) &&
       (e.include_encrypted_content === undefined || typeof e.include_encrypted_content === 'boolean') && (e.text_verbosity === undefined || ['low', 'medium', 'high'].includes(String(e.text_verbosity))) &&
-      (e.unit_quote === undefined || validProcurementUnitQuote(e.unit_quote) && (!['estimated', 'partial'].includes(e.unit_quote.status) || e.conclusion === 'covered' &&
+      (e.unit_quote === undefined || validProcurementUnitQuote(e.unit_quote) && (!['estimated', 'partial'].includes(e.unit_quote.status) && e.unit_quote.reference_comparison === undefined || e.conclusion === 'covered' &&
         e.unit_quote.effective_group_rate === s.effective_group_rate && Date.parse(e.unit_quote.expires_at!) <= Date.parse(m.expires_at as string) &&
         Date.parse(e.unit_quote.expires_at!) <= Date.parse(s.expires_at as string) && Date.parse(e.unit_quote.expires_at!) > Date.parse(value.assessed_at as string))))
 }

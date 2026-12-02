@@ -37,6 +37,8 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	router := gin.New()
 	router.GET("/maps", h.ProcurementSourceMappings)
 	router.GET("/maps/:id", h.ProcurementSourceMappings)
+	noCatalog := admin.NewChannelHandler(service.NewChannelService(repo, nil, nil, nil, nil), nil, nil)
+	router.GET("/maps-no-catalog/:id", noCatalog.ProcurementSourceMappings)
 	router.POST("/maps", h.ProcurementSourceMappings)
 	router.PUT("/maps/:id", h.ProcurementSourceMappings)
 	router.DELETE("/maps/:id", h.ProcurementSourceMappings)
@@ -171,6 +173,32 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 				require.Equal(t, "0", *quote.ReferenceComparison.Components[2].CatalogPrice)
 			}
 			require.NotContains(t, result.Body.String(), "do-not-disclose-price-extra")
+			unpriced := run("GET", fmt.Sprintf("/maps-no-catalog/%d", item.ID), "")
+			require.Equal(t, 200, unpriced.Code, unpriced.Body.String())
+			var withoutCatalog struct {
+				Data service.ProcurementSourceMapping `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(unpriced.Body.Bytes(), &withoutCatalog))
+			unpricedQuote := withoutCatalog.Data.Evidence.Models.Entries[0].UnitQuote
+			require.Equal(t, "catalog_unavailable", unpricedQuote.Status)
+			require.Empty(t, unpricedQuote.Components)
+			require.NotNil(t, unpricedQuote.ReferenceComparison)
+			want := "not_compared"
+			if tc.state == "invalid" {
+				want = "invalid"
+			}
+			require.Equal(t, want, unpricedQuote.ReferenceComparison.State)
+			for _, component := range unpricedQuote.ReferenceComparison.Components {
+				require.Nil(t, component.CatalogPrice, "a declaration alone is never a local sale or comparison price")
+			}
+			require.False(t, withoutCatalog.Data.Dispatchable)
+			require.Equal(t, quote.ExpiresAt, unpricedQuote.ExpiresAt, "missing catalog does not renew source evidence")
+			require.NotContains(t, unpriced.Body.String(), "do-not-disclose-price-extra")
+			if tc.state == "within_ceiling" {
+				if destination := os.Getenv("SUB2API_SOURCE_FEE_FIXTURE"); destination != "" {
+					require.NoError(t, os.WriteFile(destination, unpriced.Body.Bytes(), 0600))
+				}
+			}
 			if tc.state == "within_ceiling" {
 				if destination := os.Getenv("SUB2API_SOURCE_PRICE_FIXTURE"); destination != "" {
 					require.NoError(t, os.WriteFile(destination, result.Body.Bytes(), 0600))

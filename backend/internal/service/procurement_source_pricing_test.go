@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -43,6 +44,121 @@ func TestProcurementSourcePricingUsesExactCatalogAndNativeUnitCalculation(t *tes
 	require.InDelta(t, 1.25, *quote.Components[3].Amount, 1e-12)
 	require.Contains(t, quote.Pending, "supplier_components_unverified")
 	require.Equal(t, "scope_not_covered", row.Evidence.Models.Entries[1].UnitQuote.Status)
+}
+
+func TestProcurementSourcePricingKeepsSupplierContractWithoutLocalCatalog(t *testing.T) {
+	for _, local := range []string{"missing-service", "missing-model", "other-provider", "unsupported-tier", "invalid-catalog"} {
+		for _, contract := range []string{"ceiling", "reference", "zero", "partial", "absent", "invalid", "conflict"} {
+			t.Run(local+"/"+contract, func(t *testing.T) {
+				s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001}}`)
+				entry := &row.Evidence.Models.Entries[0]
+				entry.PriceReference = decodeUpstreamBillingPriceReference(gjson.Parse(priceCeilingFixture))
+				want := "not_compared"
+				switch contract {
+				case "reference", "partial":
+					entry.PriceReference = decodeUpstreamBillingPriceReference(gjson.Parse(priceReferenceFixture))
+					if contract == "partial" {
+						delete(entry.PriceReference.Components, "cache_write")
+					}
+				case "zero":
+					entry.PriceReference.Components["input"] = "0"
+				case "absent":
+					entry.PriceReference, want = nil, "not_declared"
+				case "invalid":
+					entry.PriceReference, want = &upstreamBillingPriceReference{}, "invalid"
+				case "conflict":
+					entry.priceReferenceConflict, want = true, "conflict"
+				}
+				before := mustJSONForEvidence(t, row.Evidence)
+				status := "catalog_unavailable"
+				switch local {
+				case "missing-service":
+					s.pricingService = nil
+				case "missing-model":
+					delete(s.pricingService.pricingData, entry.Model)
+					status = "model_not_exact"
+				case "other-provider":
+					s.pricingService.pricingData[entry.Model].LiteLLMProvider = "anthropic"
+					status = "provider_mismatch"
+				case "unsupported-tier":
+					entry.ServiceTier, status = "future", "unsupported_scope"
+					before = mustJSONForEvidence(t, row.Evidence)
+				case "invalid-catalog":
+					s.pricingService.pricingData[entry.Model].InputCostPerToken = math.NaN()
+					status = "invalid_catalog"
+				}
+				s.AddProcurementSourcePricing(row, time.Now())
+				q := entry.UnitQuote
+				require.Equal(t, status, q.Status)
+				require.Empty(t, q.Components, "no local price may be fabricated")
+				require.NotNil(t, q.ReferenceComparison, "supplier declarations must remain visible independently of local catalog availability")
+				require.Equal(t, want, q.ReferenceComparison.State)
+				if want == "not_compared" {
+					require.Len(t, q.ReferenceComparison.Components, 4)
+					for _, component := range q.ReferenceComparison.Components {
+						require.Nil(t, component.CatalogPrice)
+						if component.Code == "cache_write" && contract == "partial" {
+							require.Nil(t, component.SupplierPrice)
+							require.Equal(t, "not_declared", component.State)
+						} else {
+							require.NotNil(t, component.SupplierPrice)
+							require.Equal(t, "catalog_unavailable", component.State)
+						}
+					}
+					if contract == "zero" {
+						require.Equal(t, "0", *q.ReferenceComparison.Components[0].SupplierPrice)
+					}
+				} else {
+					require.Empty(t, q.ReferenceComparison.Components)
+				}
+				for i := range row.Evidence.Models.Entries {
+					row.Evidence.Models.Entries[i].UnitQuote = nil
+				}
+				require.Equal(t, before, mustJSONForEvidence(t, row.Evidence))
+				require.False(t, row.Dispatchable)
+			})
+		}
+	}
+}
+
+func TestProcurementSourcePricingDeclarationSurvivesCatalogFailureAndRecovery(t *testing.T) {
+	s, row := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025}}`)
+	entry := &row.Evidence.Models.Entries[0]
+	entry.PriceReference = decodeUpstreamBillingPriceReference(gjson.Parse(priceCeilingFixture))
+	catalog := s.pricingService
+	declaration := mustJSONForEvidence(t, entry.PriceReference)
+	deadline := *row.Evidence.Selection.ExpiresAt
+	if row.Evidence.Models.ExpiresAt.Before(deadline) {
+		deadline = *row.Evidence.Models.ExpiresAt
+	}
+	for _, available := range []bool{true, false, true, false} {
+		s.pricingService = nil
+		if available {
+			s.pricingService = catalog
+		}
+		s.AddProcurementSourcePricing(row, time.Now())
+		quote := entry.UnitQuote
+		require.Equal(t, deadline, *quote.ExpiresAt, "catalog recovery must not renew the supplier declaration")
+		require.Equal(t, declaration, mustJSONForEvidence(t, entry.PriceReference))
+		require.False(t, row.Dispatchable, "a received declaration never grants dispatch")
+		if available {
+			require.Equal(t, "estimated", quote.Status)
+			require.Equal(t, "within_ceiling", quote.ReferenceComparison.State)
+			require.Len(t, quote.Components, 4)
+		} else {
+			require.Equal(t, "catalog_unavailable", quote.Status)
+			require.Equal(t, "not_compared", quote.ReferenceComparison.State)
+			require.Empty(t, quote.Components)
+			for _, component := range quote.ReferenceComparison.Components {
+				require.Nil(t, component.CatalogPrice, "never retain a local amount from an earlier successful read")
+			}
+		}
+	}
+	row.Evidence.Selection.ExpiresAt = probeTimePtr(row.Evidence.AssessedAt)
+	s.pricingService = catalog
+	s.AddProcurementSourcePricing(row, time.Now())
+	require.Equal(t, "evidence_expired", entry.UnitQuote.Status)
+	require.Nil(t, entry.UnitQuote.ReferenceComparison, "catalog recovery never revives expired evidence")
 }
 
 func TestProcurementSourcePricingComparesCeilingWithoutCallingItAnExactBaseline(t *testing.T) {

@@ -44,6 +44,55 @@ function toolMonitoringFixture() {
 }
 
 describe('exact saved source monitoring identity', () => {
+  it.each(['catalog_unavailable', 'model_not_exact', 'provider_mismatch', 'unsupported_scope', 'invalid_catalog'].flatMap(status =>
+    ['ceiling', 'reference', 'partial', 'absent', 'invalid', 'conflict'].map(contract => ({ status, contract }))))('keeps supplier $contract separate from unavailable local prices: $status', ({ status, contract }) => {
+    const quote = { version: 1, status, currency: 'USD', unit: 'per_1m_tokens_base_context', baseline_hash: '', catalog_updated_at: null,
+      expires_at: '2026-11-28T00:10:00Z', effective_group_rate: .5, components: [], pending: ['supplier_baseline_unverified', 'supplier_components_unverified', 'other_components_unreviewed'],
+      reference_comparison: { version: 2, state: 'not_compared', coverage: { context: 'all', cache_retention: 'all', extra_fees: 'none' },
+        components: ['input', 'output', 'cache_read', 'cache_write'].map(code => ({ code, state: 'catalog_unavailable', supplier_price: '0', catalog_price: null })) } }
+    const comparison = quote.reference_comparison
+    if (['reference', 'partial', 'absent', 'invalid'].includes(contract)) {
+      comparison.version = 1
+      Reflect.deleteProperty(comparison, 'coverage')
+    }
+    if (contract === 'partial') Object.assign(comparison.components[3]!, { supplier_price: null, state: 'not_declared' })
+    if (['absent', 'invalid', 'conflict'].includes(contract)) {
+      comparison.state = contract === 'absent' ? 'not_declared' : contract
+      comparison.components = []
+    }
+    expect(validProcurementUnitQuote(quote)).toBe(true)
+    const evidence = evidenceFixture()
+    evidence.selection.effective_group_rate = .5
+    Object.assign(evidence.models.entries[0]!, { conclusion: 'covered', group_rate_applies: true, unit_quote: quote })
+    expect(validProcurementSourceEvidence(evidence)).toBe(true)
+    const expired = structuredClone(evidence)
+    expired.models.entries[0]!.unit_quote!.expires_at = expired.assessed_at
+    expect(validProcurementSourceEvidence(expired)).toBe(false)
+    const foreignRate = structuredClone(evidence)
+    foreignRate.models.entries[0]!.unit_quote!.effective_group_rate = .9
+    expect(validProcurementSourceEvidence(foreignRate)).toBe(false)
+    for (const state of ['matched', 'within_ceiling', 'partial']) {
+      const falsePass = structuredClone(quote)
+      falsePass.reference_comparison.state = state
+      expect(validProcurementUnitQuote(falsePass)).toBe(false)
+    }
+    if (comparison.components.length) {
+      for (const property of ['code', 'state', 'supplier_price', 'catalog_price']) {
+        const missing = structuredClone(quote)
+        Reflect.deleteProperty(missing.reference_comparison.components[0]!, property)
+        expect(validProcurementUnitQuote(missing)).toBe(false)
+      }
+      const falsePrice = structuredClone(quote)
+      Object.assign(falsePrice.reference_comparison.components[0]!, { catalog_price: '0', state: 'within_ceiling' })
+      expect(validProcurementUnitQuote(falsePrice)).toBe(false)
+      const repeated = structuredClone(quote)
+      repeated.reference_comparison.components[1]!.code = 'input'
+      expect(validProcurementUnitQuote(repeated)).toBe(false)
+      const privateField = structuredClone(quote)
+      Object.assign(privateField.reference_comparison.components[0]!, { api_key: 'private-fixture' })
+      expect(validProcurementUnitQuote(privateField)).toBe(false)
+    }
+  })
   it('keeps declared function traffic scope separate and does not borrow fixed-template tool samples', async () => {
     const entry = { ...evidenceFixture().models.entries[0]!, capability: 'client_function' as const }
     const command = sourceMonitoringCommand(sourceFixture(), entry, true)

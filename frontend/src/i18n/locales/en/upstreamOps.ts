@@ -49,11 +49,12 @@ export default {
     },
     unitQuote: {
       reference: {
+        feeBoundary: 'This declaration covers only token and cache charges for the listed text/client-function scope. Search, code execution, images, audio, video and storage remain unreviewed.',
         ceilingTitle: 'Supplier charge ceiling check',
         ceilingScope: 'USD per million tokens before the group multiplier. The supplier declares four text component ceilings for every context and cache lifetime, with no extra fees. This only compares base catalog prices with those ceilings; it does not verify charges, sale-price coverage, margin or model identity.',
         title: 'Price reference check', supplier: 'Supplier:', catalog: 'Local:',
         scope: 'USD per million tokens before the group multiplier. Compares this scope’s supplier declaration with the local billing basis; not verification of charges, margin or model identity.',
-        states: { not_declared: 'Supplier component reference not declared', invalid: 'Invalid component declaration', conflict: 'Conflicting declarations for this scope', matched: 'Declared reference matches local billing', partial: 'Some components remain unconfirmed', different: 'Different price references found', within_ceiling: 'Base catalog prices are within declared ceilings', exceeds_ceiling: 'A base catalog price exceeds its declared ceiling' },
+        states: { not_compared: 'Declaration received; local price comparison pending', not_declared: 'Supplier component reference not declared', invalid: 'Invalid component declaration', conflict: 'Conflicting declarations for this scope', matched: 'Declared reference matches local billing', partial: 'Some components remain unconfirmed', different: 'Different price references found', within_ceiling: 'Base catalog prices are within declared ceilings', exceeds_ceiling: 'A base catalog price exceeds its declared ceiling' },
         components: { matched: 'Matches', different: 'Differs', not_declared: 'Not declared by supplier', catalog_unavailable: 'Local billing basis unconfirmed', within_ceiling: 'Within ceiling', exceeds_ceiling: 'Exceeds ceiling' }
       },
       "title": "Component catalog estimate",

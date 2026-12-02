@@ -1,17 +1,15 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D7.4-B2.17 done | Goe5858b7b; single H worktree, local only.
-No-ID counter replaced; 4096 calls 402-412ms/304MB -> 2.3-3.4ms/8.1MB.
-Win3/PG3/Linux3/default/vet/build/lint pass; original timeout retained.
-Original28/20/8; local only, no CI/push/PR/deploy.
+D7.4-B2.18 verified | base=55218ca70; H/local only.
+Win/Linux/PGx3/UI244/4 built views/vet/lint pass; no admission/billing changes.
+Original28/20/8; no CI/push/PR/deploy. Fee units/coverage -> C2 next.
 <!-- resume:end -->
 ## 目标与入口
 更新：2026-12-02。倍率内多供应商调度，保护质量与缓存，便于同步上游。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
 - 子项不增加原28项；现金价延期。
-
 ## 任务进度
 | 任务 | 状态 | 已验证范围 / 剩余验收 |
 | --- | --- | --- |
@@ -23,15 +21,15 @@ Original28/20/8; local only, no CI/push/PR/deploy.
 | D2.4 | done | 探测/New API生效地址一致；6红及修复/三轮见DECISIONS |
 | D3.1 | done | gpt-6.1-sol真实工具两轮/同账号/唯一用量已验；未改自动监测 |
 | D3.2 | done | 工具/预算/历史线路与可选时效UI/PG已验；默认历史，不启用或授予资格 |
-| D3 | in_progress | 原准入/工具、来源监测关联/原因/恢复已验；其他能力/插件计量待核 |
+| D3 | in_progress | 准入/工具和来源监测已验；其他能力/插件计量待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
-| D4.2 | done | 配置失败/空/错组拒绝及恢复；HTTP/WS/免费、默认标签/静态/Linux通过 |
+| D4.2 | done | 配置故障/空/错组拒绝与恢复；HTTP/WS/免费及双平台已验 |
 | M1 | done | 未引用辅助符号及死计数器已删，unused归零 |
 | M2 | done | 历史断言/错误处理/静态修复已验 |
 | M2.1 | done | 全仓/race/静态与PR10生产验收见DECISIONS |
 | M3 | done | WinSock持久故障识别与5轮真实备用链通过，超时/重置不误判 |
-| M4 | done | 三处原子持久化收敛、22项Win修复；双平台/静态通过 |
-| M5 | done | 生产依赖边界保留，兼容测试例外明确；lint及生产负向检查通过 |
+| M4 | done | 三处原子持久化/22项Win修复；双平台已验 |
+| M5 | done | 生产依赖及兼容测试边界已验；lint/负例通过 |
 | M6/M7/M10/M13 | done | 四个无调用假成功/重复入口已删；引用0、回归/vet见DECISIONS |
 | M2.2 | done | 原规则378→0；WS/线路、PG288根例分批/双平台已验 |
 | M2.3 | done | 全160包lint归零；重复测试/旧夹具竞态与真实PG/Redis恢复已验 |
@@ -41,14 +39,14 @@ Original28/20/8; local only, no CI/push/PR/deploy.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
-| D5 | in_progress | D5.3.14文本/函数观测及原统计已验；实际组、缓存域与估计待证据 |
+| D5 | in_progress | D5.3.14文本/函数观测及统计已验；实际组、缓存域与估计待证据 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
-| D7 | in_progress | 来源/报价/监测/工具与请求面板已验；资格/路由/接管待验 |
+| D7 | in_progress | 清册/监测/请求面板已验；资格/路由/接管待验 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |
-| D7.4-A2 | in_progress | 组声明/报价回执/模型档读模型已验；业务选组及产品消费待验 |
+| D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
 | D7.4-B2.2 | done | 四分项/同快照/v5及峰谷/权限/PG/UI已验；不授予准入 |
 | D7.4-B2.3 | done | 档位/区间/派生价源、双平台/PG只读恢复/中英UI已验；计费/准入不变 |
@@ -62,6 +60,7 @@ Original28/20/8; local only, no CI/push/PR/deploy.
 | D7.4-B2.15 | done | 函数scope v5/声明v4、HTTP/三WS/PG/UI/双平台已验 |
 | D7.4-B2.16 | done | 搜索计量/稀疏终态/PG去重扣费、双平台/静态已验 |
 | D7.4-B2.17 | done | 无ID线性计量；基准/18入口/PG/双平台/静态已验 |
+| D7.4-B2.18 | done | 声明/价目分离；35边界/PG三轮/UI244/四视口/双平台及静态已验 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消/零计费拒绝/结算与清理见DECISIONS |
@@ -76,15 +75,12 @@ Original28/20/8; local only, no CI/push/PR/deploy.
 | D9.6 | done | 双平台/回退及生产UI/SSE/结算见DECISIONS |
 | R1 | done | 2.25.5-ransub.2/86a1db655上线，程序/镜像/UI/SSE145188唯一结算一致，开发线保留 |
 | R1.1–R1.7 | done | PR7–14发行/迁移回退/UI/唯一结算；版本见DECISIONS |
-
 ## 工作区与验证约定
 - 唯一H盘工作树；不建副本，origin自有、upstream禁推。
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
-
 ## 下一项工作
 收费工具/媒体合同→C2资格/成员；真实组/缓存域待证据。
-
 ## 外部等待与清理
 
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
@@ -92,9 +88,10 @@ Original28/20/8; local only, no CI/push/PR/deploy.
 - D3待生产期限/其他能力/插件计量；原工具范围/来源/可选时效已验。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
 - `backend/tmp/availability-non5xx-regression`旧overlay拒删，根`go test ./...`误编译；正式153包已验。
-- Windows完整repository缺符号链接权限；Linux同例已过，待宿主开放权限，不改skip。
+- Windowsrepository缺符号链接权限；Linux同例已过，待宿主开放，不skip。
 - d93/gemini-codex 421MB拒删产物待宿主释放，完整路径见DECISIONS，不绕行。
 - 凭据待本机`.codex/secrets/hudy-chatgpt.json`，此前不存在；验过再入group2。
 - 宿主拒删：`backend/internal/web/dist`、`build/home-experience`29182653B及渲染草稿3507654B；详DECISIONS，用户/宿主释放，不重试。
 - 拒删：`H:/Root/DevCache/tmp/sub2api-tool-monitor`旧52文件/9415331B无活进程，待宿主/用户清理。
 - 拒删：`H:/Root/DevCache/tmp/sub2api-d7.4-source-map/dist`，266文件/9731109B；预览已停，待宿主/用户手动回收。
+- 拒删：`H:/Root/DevCache/tmp/sub2api-go/fee-contract`266文件/9733360B，无消费；宿主/用户回收。

@@ -77,6 +77,44 @@ async function draft(w: ReturnType<typeof mount>) {
 }
 
 describe('source registration in the existing operations page', () => {
+  it.each(['catalog_unavailable', 'model_not_exact', 'provider_mismatch', 'unsupported_scope'] as const)('shows the received fee ceiling when local comparison is %s', async status => {
+    const next = pricedPage(), q = next.items[0]!.evidence!.models.entries[0]!.unit_quote!
+    Object.assign(q, { status, components: [], baseline_hash: '', catalog_updated_at: null,
+      reference_comparison: { version: 2, state: 'not_compared', coverage: { context: 'all', cache_retention: 'all', extra_fees: 'none' },
+        components: ['input', 'output', 'cache_read', 'cache_write'].map(code => ({ code, state: 'catalog_unavailable', supplier_price: '0', catalog_price: null })) } })
+    expect(validProcurementUnitQuote(q)).toBe(true)
+    vi.mocked(listProcurementSources).mockResolvedValue(next)
+    const w = await view()
+    const declaration = w.get('[data-testid="source-price-reference"]')
+    expect(declaration.text()).toContain('reference.states.not_compared')
+    expect(declaration.findAll('[data-testid="source-price-reference-component"]')).toHaveLength(4)
+    expect(w.findAll('[data-testid="source-unit-amount"]')).toHaveLength(0)
+    expect(w.get('[data-testid="source-fee-boundary"]').text()).toContain('reference.feeBoundary')
+    expect(w.get('[data-testid="source-conclusion"]').text()).toContain('pending_verification')
+    expect(readProcurementSourceMonitoring).not.toHaveBeenCalled()
+  })
+  it.each(['quote', 'selection', 'models'])('withdraws the unpriced declaration when %s expires and recovers only on reread', async boundary => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    const next = pricedPage(), e = next.items[0]!.evidence!, q = e.models.entries[0]!.unit_quote!
+    Object.assign(q, { status: 'catalog_unavailable', components: [], baseline_hash: '', catalog_updated_at: null,
+      reference_comparison: { version: 2, state: 'not_compared', coverage: { context: 'all', cache_retention: 'all', extra_fees: 'none' },
+        components: ['input', 'output', 'cache_read', 'cache_write'].map(code => ({ code, state: 'catalog_unavailable', supplier_price: '0', catalog_price: null })) } })
+    const deadline = new Date(Date.parse(next.observed_at) + 1000).toISOString()
+    if (boundary === 'quote') q.expires_at = deadline
+    if (boundary === 'selection') e.selection.expires_at = deadline
+    if (boundary === 'models') e.models.expires_at = deadline
+    vi.mocked(listProcurementSources).mockResolvedValue(next)
+    const w = await view()
+    expect(w.findAll('[data-testid="source-price-reference"]')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(w.findAll('[data-testid="source-price-reference"]')).toHaveLength(0)
+    vi.mocked(listProcurementSources).mockRejectedValueOnce({ status: 503 })
+    await w.get('[data-testid="source-refresh"]').trigger('click'); await flushPromises()
+    expect(w.findAll('[data-testid="source-price-reference"]')).toHaveLength(0)
+    vi.mocked(listProcurementSources).mockResolvedValueOnce(pricedPage())
+    await w.get('[data-testid="source-refresh"]').trigger('click'); await flushPromises()
+    expect(w.findAll('[data-testid="source-unit-amount"]')).toHaveLength(4)
+  })
   it.each(['within_ceiling', 'exceeds_ceiling', 'partial', 'conflict'] as const)('labels supplier ceilings separately and never grants supply: %s', state => {
     const next = pricedPage(), q = next.items[0]!.evidence!.models.entries[0]!.unit_quote!, prices = ['2', '10', '0', '2.5']
     q.status = 'estimated'

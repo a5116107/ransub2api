@@ -73,17 +73,18 @@
                               <p>{{ t(p + '.unitQuote.unit') }}</p>
                               <dl class="grid min-w-0 grid-cols-2 gap-3"><div v-for="component in entry.unit_quote.components" :key="component.code" class="min-w-0"><dt>{{ t(p + '.unitQuote.components.' + component.code) }}</dt><dd class="break-words font-medium" data-testid="source-unit-amount">{{ unitAmount(component.amount) }}</dd><dd v-if="component.status !== 'estimated'" class="mt-1 text-gray-500">{{ t(p + '.unitQuote.componentStates.' + component.status) }}</dd></div></dl>
                               <p>{{ t(p + '.unitQuote.groupRate') }} {{ entry.unit_quote.effective_group_rate }}</p>
-                              <details v-if="entry.unit_quote.reference_comparison" data-testid="source-price-reference">
-                                <summary class="cursor-pointer font-medium">{{ t(p + '.unitQuote.reference.' + (entry.unit_quote.reference_comparison.version === 2 ? 'ceilingTitle' : 'title')) }} · {{ t(p + '.unitQuote.reference.states.' + entry.unit_quote.reference_comparison.state) }}</summary>
-                                <p class="mt-2 text-gray-500">{{ t(p + '.unitQuote.reference.' + (entry.unit_quote.reference_comparison.version === 2 ? 'ceilingScope' : 'scope')) }}</p>
-                                <dl class="mt-2 space-y-2"><div v-for="component in entry.unit_quote.reference_comparison.components" :key="component.code" data-testid="source-price-reference-component">
-                                  <dt class="font-medium">{{ t(p + '.unitQuote.components.' + component.code) }} · {{ t(p + '.unitQuote.reference.components.' + component.state) }}</dt>
-                                  <dd class="break-words">{{ t(p + '.unitQuote.reference.supplier') }} {{ component.supplier_price ?? '—' }} · {{ t(p + '.unitQuote.reference.catalog') }} {{ component.catalog_price ?? '—' }}</dd>
-                                </div></dl>
-                              </details>
                               <p v-if="entry.unit_quote.catalog_updated_at" class="text-gray-500">{{ t(p + '.unitQuote.updated') }} {{ formatDateTimeToMinute(entry.unit_quote.catalog_updated_at, locale) }}</p>
                               <details class="text-gray-500"><summary class="cursor-pointer">{{ t(p + '.unitQuote.version') }}</summary><code class="mt-1 block break-all">{{ entry.unit_quote.baseline_hash }}</code></details>
                             </template>
+                            <details v-if="entry.unit_quote.reference_comparison && unitQuoteState(item, entry.unit_quote) !== 'evidence_expired'" data-testid="source-price-reference">
+                              <summary class="cursor-pointer font-medium">{{ t(p + '.unitQuote.reference.' + (entry.unit_quote.reference_comparison.version === 2 ? 'ceilingTitle' : 'title')) }} · {{ t(p + '.unitQuote.reference.states.' + entry.unit_quote.reference_comparison.state) }}</summary>
+                              <p class="mt-2 text-gray-500">{{ t(p + '.unitQuote.reference.' + (entry.unit_quote.reference_comparison.version === 2 ? 'ceilingScope' : 'scope')) }}</p>
+                              <p class="mt-2 text-amber-800 dark:text-amber-300" data-testid="source-fee-boundary">{{ t(p + '.unitQuote.reference.feeBoundary') }}</p>
+                              <dl class="mt-2 space-y-2"><div v-for="component in entry.unit_quote.reference_comparison.components" :key="component.code" data-testid="source-price-reference-component">
+                                <dt class="font-medium">{{ t(p + '.unitQuote.components.' + component.code) }} · {{ t(p + '.unitQuote.reference.components.' + component.state) }}</dt>
+                                <dd class="break-words">{{ t(p + '.unitQuote.reference.supplier') }} {{ component.supplier_price ?? '—' }} · {{ t(p + '.unitQuote.reference.catalog') }} {{ component.catalog_price ?? '—' }}</dd>
+                              </div></dl>
+                            </details>
                           </div>
                         </details>
                         <ProcurementSourceModelMonitoring :item="item" :entry="entry" @refresh="load(snapshot.page, true)" />
@@ -169,7 +170,7 @@ function modelState(item: ProcurementSourceMapping) {
   return models?.status === 'declared' && !currentUntil(models.expires_at) ? 'expired' : models?.status
 }
 function unitQuoteState(item: ProcurementSourceMapping, quote: ProcurementSourceUnitQuote) {
-  return ['estimated', 'partial'].includes(quote.status) &&
+  return (['estimated', 'partial'].includes(quote.status) || quote.reference_comparison !== undefined) &&
     (!currentUntil(quote.expires_at) || !['supplier_declared', 'receipt_confirmed'].includes(selectionState(item) ?? '') || modelState(item) !== 'declared') ? 'evidence_expired' : quote.status
 }
 const unitAmount = (value: number | null) => value === null ? '—' : new Intl.NumberFormat(locale.value, { maximumSignificantDigits: 8 }).format(value)

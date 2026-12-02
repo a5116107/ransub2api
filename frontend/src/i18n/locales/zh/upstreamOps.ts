@@ -49,11 +49,12 @@ export default {
     },
     unitQuote: {
       reference: {
+        feeBoundary: '本声明仅覆盖上列文本／客户端函数的 Token 与缓存费用，不覆盖搜索、代码执行、图片、音频、视频或存储；这些费用仍待核。',
         ceilingTitle: '供应商费用上限对照',
         ceilingScope: '美元／百万 Token，未乘组倍率。供应商声明四个文本分项覆盖所有上下文和缓存时长，且无额外费用；这里只对照基础目录价是否在声明上限内，不核实实际扣费，也不证明产品售价、利润或模型真实性。',
         title: '计价基准对照', supplier: '供应商：', catalog: '本地：',
         scope: '美元／百万 Token，未乘组倍率。仅核对本范围的供应商声明与本地计费基准；不代表已核实扣费、利润或模型真实性。',
-        states: { not_declared: '供应商未声明分项基准', invalid: '分项声明格式异常', conflict: '同范围声明相互冲突', matched: '声明与本地基准已对应', partial: '部分分项待核对', different: '存在不同的计价基准', within_ceiling: '基础目录价在声明上限内', exceeds_ceiling: '基础目录价超过声明上限' },
+        states: { not_compared: '已收到声明，待本地价格对照', not_declared: '供应商未声明分项基准', invalid: '分项声明格式异常', conflict: '同范围声明相互冲突', matched: '声明与本地基准已对应', partial: '部分分项待核对', different: '存在不同的计价基准', within_ceiling: '基础目录价在声明上限内', exceeds_ceiling: '基础目录价超过声明上限' },
         components: { matched: '已对应', different: '不同', not_declared: '供应商未声明', catalog_unavailable: '本地计费基准待确认', within_ceiling: '在声明上限内', exceeds_ceiling: '超过声明上限' }
       },
       "title": "分项目录价测算",
