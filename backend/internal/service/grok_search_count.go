@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -27,11 +28,18 @@ func countGrokNativeSearchCallsInSSEData(data []byte) int {
 }
 
 // One counter belongs to one physical response. Stable IDs deduplicate aliases;
-// two counts track anonymous web/x invocations without retaining synthetic IDs
-// or rescanning earlier completions. The zero value is ready to use.
+// explicit output positions also identify completions before an ID arrives.
+// Two counts track legacy anonymous web/x invocations without synthetic IDs or
+// rescanning earlier completions. The zero value is ready to use.
 type grokNativeSearchCounter struct {
 	seen      map[string]struct{}
+	positions map[uint64]grokNativeSearchPosition
 	anonymous [2]int
+}
+
+type grokNativeSearchPosition struct {
+	kind    int
+	aliases [2]string // call_id and id remain separate when checking conflicts
 }
 
 func (c *grokNativeSearchCounter) add(data []byte) int {
@@ -46,6 +54,16 @@ func (c *grokNativeSearchCounter) add(data []byte) int {
 		return 0
 	}
 	isItemDone := fields["type"].String() == "response.output_item.done"
+	var position uint64
+	positioned := false
+	if index, exists := fields["output_index"]; isItemDone && exists {
+		var err error
+		position, err = strconv.ParseUint(index.Raw, 10, 53)
+		if index.Type != gjson.Number || err != nil {
+			return 0
+		}
+		positioned = true
+	}
 	var output gjson.Result
 	switch fields["type"].String() {
 	case "response.output_item.done":
@@ -68,7 +86,7 @@ func (c *grokNativeSearchCounter) add(data []byte) int {
 	}
 	var ordinals [2]int
 	added := 0
-	consider := func(item gjson.Result) {
+	consider := func(item gjson.Result, position uint64, positioned bool) {
 		values, ok := availabilityJSONObject(item)
 		if !ok || values["type"].Type != gjson.String {
 			return
@@ -89,13 +107,44 @@ func (c *grokNativeSearchCounter) add(data []byte) int {
 		}
 		var aliases [2]string
 		count := 0
-		for _, field := range []string{"call_id", "id"} {
+		for i, field := range []string{"call_id", "id"} {
 			if value := values[field]; value.Type == gjson.String && strings.TrimSpace(value.String()) != "" {
-				aliases[count] = strings.TrimSpace(value.String())
+				aliases[i] = strings.TrimSpace(value.String())
 				count++
 			}
 		}
-		if count == 0 {
+		observed := false
+		if positioned {
+			prior, exists := c.positions[position]
+			shared, conflict := false, prior.kind != kind
+			for i, alias := range aliases {
+				if alias == "" {
+					continue
+				}
+				conflict = conflict || prior.aliases[i] != "" && prior.aliases[i] != alias
+				shared = shared || prior.aliases[0] == alias || prior.aliases[1] == alias
+			}
+			observed = exists && prior.kind == kind && (!conflict || shared)
+			// Only explicit completion events establish positional identity.
+			// A sparse terminal can contain a different call at the same array
+			// offset. Known conflicting IDs/kinds must not hide that charge.
+			if isItemDone && exists && !observed && count == 0 {
+				return
+			}
+			if isItemDone && !exists || observed {
+				if c.positions == nil {
+					c.positions = make(map[uint64]grokNativeSearchPosition)
+				}
+				prior.kind = kind
+				for i, alias := range aliases {
+					if prior.aliases[i] == "" {
+						prior.aliases[i] = alias
+					}
+				}
+				c.positions[position] = prior
+			}
+		}
+		if count == 0 && (!isItemDone || !positioned) && !observed {
 			ordinals[kind]++
 			if isItemDone {
 				c.anonymous[kind]++
@@ -104,28 +153,32 @@ func (c *grokNativeSearchCounter) add(data []byte) int {
 			} else {
 				return
 			}
-		} else {
-			observed := false
+		} else if count > 0 {
 			if c.seen == nil {
 				c.seen = make(map[string]struct{})
 			}
-			for _, alias := range aliases[:count] {
+			for _, alias := range aliases {
+				if alias == "" {
+					continue
+				}
 				_, exists := c.seen[alias]
 				observed = observed || exists
 			}
-			for _, alias := range aliases[:count] {
-				c.seen[alias] = struct{}{}
+			for _, alias := range aliases {
+				if alias != "" {
+					c.seen[alias] = struct{}{}
+				}
 			}
-			if observed {
-				return
-			}
+		}
+		if observed {
+			return
 		}
 		added++
 	}
 	if isItemDone {
-		consider(output)
+		consider(output, position, positioned)
 	} else if output.IsArray() {
-		output.ForEach(func(_, item gjson.Result) bool { consider(item); return true })
+		output.ForEach(func(index, item gjson.Result) bool { consider(item, index.Uint(), true); return true })
 	}
 	return added
 }

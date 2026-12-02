@@ -34,9 +34,15 @@ func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testi
 			http.Error(w, "invalid local fixture", http.StatusBadRequest)
 			return
 		}
+		indexed := strings.HasSuffix(r.Header.Get("X-Fixture-Response"), "_indexed")
 		output := `{"type":"function_call","id":"client-function","call_id":"local","name":"web_search","arguments":"{}"},{"type":"tool_search_call","execution":"client","id":"discovery","arguments":{}},{"type":"web_search_call","execution":"client","id":"client-execution","status":"completed"}`
 		if hosted.Load() {
-			output += `,{"type":"web_search_call","id":"paid","status":"completed"},{"type":"web_search_call","id":"paid","status":"completed"}`
+			output += `,{"type":"web_search_call","id":"paid","status":"completed"}`
+			if indexed {
+				output += `,{"type":"x_search_call","id":"paid-x","status":"completed"}`
+			} else {
+				output += `,{"type":"web_search_call","id":"paid","status":"completed"}`
+			}
 			if strings.HasSuffix(r.Header.Get("X-Fixture-Response"), "_anonymous") {
 				output += `,{"type":"web_search_call"},{"type":"web_search_call"},{"type":"x_search_call"}`
 			}
@@ -55,7 +61,17 @@ func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testi
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"execution\":\"client\",\"id\":\"client-execution\",\"status\":\"completed\"}}\n\n")
 		if hosted.Load() {
-			_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"paid\",\"status\":\"completed\"}}\n\n")
+			if indexed {
+				for i, kind := range []string{"web_search_call", "x_search_call"} {
+					for range 2 {
+						_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"output_index\":%d,\"item\":{\"type\":\"%s\",\"status\":\"completed\"}}\n\n", i+3, kind)
+					}
+				}
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"output_index\":3,\"item\":{\"type\":\"web_search_call\",\"id\":\"paid\",\"call_id\":\"paid-call\",\"status\":\"completed\"}}\n\n")
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"call_id\":\"paid-call\",\"status\":\"completed\"}}\n\n")
+			} else {
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"paid\",\"status\":\"completed\"}}\n\n")
+			}
 			if strings.HasSuffix(r.Header.Get("X-Fixture-Response"), "_anonymous") {
 				for _, kind := range []string{"web_search_call", "web_search_call", "x_search_call"} {
 					_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"%s\"}}\n\n", kind)
@@ -92,8 +108,8 @@ func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testi
 	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
 	t.Cleanup(svc.CloseOpenAIWSPool)
 	expectedTotal := 0.0
-	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse", "json_anonymous", "sse_anonymous", "buffered_anonymous", "chat_anonymous", "messages_anonymous", "chat_sparse_anonymous", "messages_sparse_anonymous", "chat_stream", "messages_stream", "chat_stream_anonymous", "messages_stream_anonymous"} {
-		entryPoint := strings.TrimSuffix(variant, "_anonymous")
+	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse", "json_anonymous", "sse_anonymous", "buffered_anonymous", "chat_anonymous", "messages_anonymous", "chat_sparse_anonymous", "messages_sparse_anonymous", "chat_stream", "messages_stream", "chat_stream_anonymous", "messages_stream_anonymous", "sse_indexed", "buffered_indexed", "chat_indexed", "messages_indexed", "chat_sparse_indexed", "messages_sparse_indexed", "chat_stream_indexed", "messages_stream_indexed"} {
+		entryPoint := strings.TrimSuffix(strings.TrimSuffix(variant, "_anonymous"), "_indexed")
 		clientStream := strings.HasSuffix(entryPoint, "_stream")
 		mode := strings.TrimSuffix(strings.TrimSuffix(entryPoint, "_sparse"), "_stream")
 		for _, paid := range []bool{false, true} {
@@ -141,6 +157,8 @@ func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testi
 					wantCalls = 1
 					if strings.HasSuffix(variant, "_anonymous") {
 						wantCalls = 4
+					} else if strings.HasSuffix(variant, "_indexed") {
+						wantCalls = 2
 					}
 					want += float64(wantCalls) * .002
 				}

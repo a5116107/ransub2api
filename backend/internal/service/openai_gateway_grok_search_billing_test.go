@@ -41,16 +41,22 @@ func (u hostedSearchHTTPUpstream) Do(req *http.Request, _ string, _ int64, _ int
 
 func TestHostedSearchForwardingAndUsageOnlyChargeActualServerCalls(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse", "json_anonymous", "sse_anonymous", "buffered_anonymous", "chat_anonymous", "messages_anonymous", "chat_sparse_anonymous", "messages_sparse_anonymous", "chat_stream", "messages_stream", "chat_stream_anonymous", "messages_stream_anonymous"} {
-		entryPoint := strings.TrimSuffix(variant, "_anonymous")
+	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse", "json_anonymous", "sse_anonymous", "buffered_anonymous", "chat_anonymous", "messages_anonymous", "chat_sparse_anonymous", "messages_sparse_anonymous", "chat_stream", "messages_stream", "chat_stream_anonymous", "messages_stream_anonymous", "sse_indexed", "buffered_indexed", "chat_indexed", "messages_indexed", "chat_sparse_indexed", "messages_sparse_indexed", "chat_stream_indexed", "messages_stream_indexed"} {
+		indexed := strings.HasSuffix(variant, "_indexed")
+		entryPoint := strings.TrimSuffix(strings.TrimSuffix(variant, "_anonymous"), "_indexed")
 		clientStream := strings.HasSuffix(entryPoint, "_stream")
 		mode := strings.TrimSuffix(strings.TrimSuffix(entryPoint, "_sparse"), "_stream")
-		anonymous := entryPoint != variant
+		anonymous := strings.HasSuffix(variant, "_anonymous")
 		for _, hosted := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/hosted=%t", variant, hosted), func(t *testing.T) {
 				output := `{"type":"function_call","id":"item_client_web","name":"web_search","call_id":"client-web","status":"completed","arguments":"{}"},{"type":"custom_tool_call","name":"x_search","call_id":"client-x","input":"query"},{"type":"tool_search_call","execution":"client","id":"discovery","status":"completed","arguments":{}}`
 				if hosted {
-					output += `,{"type":"web_search_call","id":"hosted-web","status":"completed"},{"type":"web_search_call","id":"hosted-web","status":"completed"}`
+					output += `,{"type":"web_search_call","id":"hosted-web","status":"completed"}`
+					if indexed {
+						output += `,{"type":"x_search_call","id":"hosted-x","status":"completed"}`
+					} else {
+						output += `,{"type":"web_search_call","id":"hosted-web","status":"completed"}`
+					}
 					if anonymous {
 						output += `,{"type":"web_search_call"},{"type":"web_search_call"},{"type":"x_search_call"}`
 					}
@@ -76,7 +82,19 @@ func TestHostedSearchForwardingAndUsageOnlyChargeActualServerCalls(t *testing.T)
 					w.Header().Set("Content-Type", "text/event-stream")
 					_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"execution\":\"client\",\"id\":\"client-execution\",\"status\":\"completed\"}}\n\n")
 					if hosted {
-						_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"hosted-web\",\"status\":\"completed\"}}\n\n")
+						if indexed {
+							// The web completion learns an ID later; the x ID arrives
+							// only in the terminal. Both positional events repeat.
+							for i, kind := range []string{"web_search_call", "x_search_call"} {
+								for range 2 {
+									_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"output_index\":%d,\"item\":{\"type\":\"%s\",\"status\":\"completed\"}}\n\n", i+3, kind)
+								}
+							}
+							_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"output_index\":3,\"item\":{\"type\":\"web_search_call\",\"id\":\"hosted-web\",\"call_id\":\"hosted-call\",\"status\":\"completed\"}}\n\n")
+							_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"call_id\":\"hosted-call\",\"status\":\"completed\"}}\n\n")
+						} else {
+							_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"hosted-web\",\"status\":\"completed\"}}\n\n")
+						}
 						if anonymous {
 							for _, kind := range []string{"web_search_call", "web_search_call", "x_search_call"} {
 								_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"%s\"}}\n\n", kind)
@@ -125,6 +143,8 @@ func TestHostedSearchForwardingAndUsageOnlyChargeActualServerCalls(t *testing.T)
 					wantCalls = 1
 					if anonymous {
 						wantCalls = 4
+					} else if indexed {
+						wantCalls = 2
 					}
 				}
 				require.Equal(t, wantCalls, result.SearchCount)

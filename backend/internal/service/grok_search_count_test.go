@@ -114,6 +114,145 @@ func TestCountGrokNativeSearchPhysicalCompletionBoundaries(t *testing.T) {
 	}
 }
 
+func TestCountGrokNativeSearchOutputPositions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		events []string
+		want   []int
+	}{
+		{"repeated anonymous completion", []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","status":"completed"}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","status":"completed"}}`,
+		}, []int{1, 0}},
+		{"terminal supplies identity", []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call"}}`,
+			`{"type":"response.completed","response":{"output":[{"type":"web_search_call","id":"item","call_id":"call"}]}}`,
+			`{"type":"response.done","response":{"output":[{"type":"web_search_call","call_id":"call"}]}}`,
+		}, []int{1, 0, 0}},
+		{"out of order with non search items", []string{
+			`{"type":"response.output_item.done","output_index":3,"item":{"type":"x_search_call"}}`,
+			`{"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call"}}`,
+			`{"type":"response.completed","response":{"output":[{"type":"message"},{"type":"web_search_call","id":"web"},{"type":"function_call","name":"web_search","call_id":"local"},{"type":"x_search_call","id":"x"}]}}`,
+		}, []int{1, 1, 0}},
+		{"completion supplies identity", []string{
+			`{"type":"response.output_item.done","output_index":2,"item":{"type":"web_search_call"}}`,
+			`{"type":"response.output_item.done","output_index":2,"item":{"type":"web_search_call","id":"item","call_id":"call"}}`,
+			`{"type":"response.output_item.done","item":{"type":"web_search_call","call_id":"call"}}`,
+		}, []int{1, 0, 0}},
+		{"explicit positions and legacy anonymous are distinct", []string{
+			`{"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call"}}`,
+			`{"type":"response.output_item.done","item":{"type":"web_search_call"}}`,
+			`{"type":"response.completed","response":{"output":[{"type":"web_search_call"},{"type":"web_search_call"}]}}`,
+		}, []int{1, 1, 0}},
+		{"positions and aliases are distinct", []string{
+			`{"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call","id":"0"}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"x_search_call","id":"1"}}`,
+			`{"type":"response.completed","response":{"output":[{"type":"x_search_call","id":"1"},{"type":"web_search_call","id":"0"}]}}`,
+		}, []int{1, 1, 0}},
+		{"position joins separate identity fields", []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"item"}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","call_id":"call"}}`,
+			`{"type":"response.output_item.done","item":{"type":"web_search_call","call_id":"call"}}`,
+		}, []int{1, 0, 0}},
+		{"sparse terminal has a different stable identity", []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"first"}}`,
+			`{"type":"response.completed","response":{"output":[{"type":"web_search_call","id":"second"}]}}`,
+			`{"type":"response.done","response":{"output":[{"type":"web_search_call","id":"second"}]}}`,
+		}, []int{1, 1, 0}},
+		{"sparse terminal has another tool kind", []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call"}}`,
+			`{"type":"response.completed","response":{"output":[{"type":"x_search_call"}]}}`,
+			`{"type":"response.done","response":{"output":[{"type":"x_search_call"}]}}`,
+		}, []int{1, 1, 0}},
+		{"distinct IDs survive reused completion positions", []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"first"}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"second"}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"second"}}`,
+		}, []int{1, 1, 0}},
+		{"distinct tool IDs survive reused completion positions", []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"web"}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"x_search_call","id":"x"}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"x_search_call","id":"x"}}`,
+		}, []int{1, 1, 0}},
+		{"no payment for client or unfinished position", []string{
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","execution":"client"}}`,
+			`{"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call","status":"in_progress"}}`,
+			`{"type":"response.completed","response":{"output":[{"type":"web_search_call","execution":"client"},{"type":"web_search_call","status":"failed"}]}}`,
+		}, []int{0, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var counter grokNativeSearchCounter
+			for i, event := range tc.events {
+				require.Equal(t, tc.want[i], counter.add([]byte(event)), "event %d", i)
+			}
+			body := "data: " + strings.Join(tc.events, "\n\ndata: ") + "\n\n"
+			want := 0
+			for _, count := range tc.want {
+				want += count
+			}
+			require.Equal(t, want, countGrokNativeSearchCallsFromSSEBody(body))
+		})
+	}
+	for _, index := range []string{`null`, `"0"`, `-1`, `0.5`, `1e0`, `9007199254740992`, `0,"output_index":1`} {
+		t.Run("invalid position "+index, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"type":"response.output_item.done","output_index":%s,"item":{"type":"web_search_call","id":"invalid"}}`, index)
+			require.Zero(t, countGrokNativeSearchCallsInSSEData([]byte(raw)))
+		})
+	}
+}
+
+func TestCountGrokNativeSearchManyIndexedCompletions(t *testing.T) {
+	var counter grokNativeSearchCounter
+	var output strings.Builder
+	_, err := output.WriteString(`{"type":"response.completed","response":{"output":[`)
+	require.NoError(t, err)
+	const calls = 4096
+	for index := range calls {
+		if index > 0 {
+			require.NoError(t, output.WriteByte(','))
+		}
+		kind := "web_search_call"
+		if index%2 == 1 {
+			kind = "x_search_call"
+		}
+		_, err := fmt.Fprintf(&output, `{"type":%q,"id":"item-%d"}`, kind, index)
+		require.NoError(t, err)
+		event := []byte(fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":%q}}`, index, kind))
+		require.Equal(t, 1, counter.add(event))
+		require.Zero(t, counter.add(event), "one output position never adds a second call")
+	}
+	_, err = output.WriteString(`]}}`)
+	require.NoError(t, err)
+	terminal := []byte(output.String())
+	require.Zero(t, counter.add(terminal), "late IDs do not add another 4096 charges")
+	require.Zero(t, counter.add(terminal))
+	require.Equal(t, calls, countGrokNativeSearchCallsInSSEData(terminal), "a new physical response has independent identities")
+}
+
+func BenchmarkGrokNativeSearchIndexedCompletions(b *testing.B) {
+	for _, calls := range []int{64, 256, 1024, 4096} {
+		b.Run(fmt.Sprint(calls), func(b *testing.B) {
+			events := make([][]byte, calls)
+			for index := range calls {
+				events[index] = []byte(fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"web_search_call"}}`, index))
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				var counter grokNativeSearchCounter
+				total := 0
+				for _, event := range events {
+					total += counter.add(event) + counter.add(event)
+				}
+				if total != calls {
+					b.Fatalf("want %d unique calls, got %d", calls, total)
+				}
+			}
+		})
+	}
+}
+
 func TestCountGrokNativeSearchCallsFromJSONBytes(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, 0, countGrokNativeSearchCallsFromJSONBytes(nil))

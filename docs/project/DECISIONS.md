@@ -5886,3 +5886,28 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 初用全局golangci-lint被拒：其构建Go1.26低于本仓1.27.4，exit3（fee-contract-lint.log）。复用原工具链go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config .golangci.yml --build-tags unit,integration --concurrency 2 --timeout 24m ./internal/service ./internal/repository，完整原规则无fast/diff过滤，exit0/0 issues.（fee-contract-lint-final.log）。不是全160包新验收。
 - Linux同最终Go源码：原Go1.27.4、只读backend/模块、共享H盘GOCACHE、禁网/CGO0、2核6GiB/GOMEMLIMIT4GiB，--rm容器sub2api-component-price-check同扩大选择器三轮exit0/service0.239s，随后go build -p 1 ./cmd/... exit0（fee-contract-linux.log）。命令墙钟含首次依赖vet/link，非测试耗时；不称Linux race/PG/全仓证明。9个源码文件按序数字节路径NUL+LF摘要e1b66289a80d7edc3dc1efe2196bd56c8caf5777218716643536282879617bda，新TODO/FIXME/XXX=0，原价格对照不再依赖目录金额块，无并行实现。
 - 本轮scratch H:/Root/DevCache/tmp/sub2api-go/fee-contract已无消费者，266文件/9733360B。规范PowerShell路径校验+Remove-Item在进程创建前被宿主策略拒绝，未执行删除；不换工具/移动绕行。只读再次核实仍保留，交宿主/用户开放后回收，STATE列原路径；不能称释放9.28MiB。截图/红测/最小API行是证据，共享缓存保留。原28项20done/8partial不变，完整收费工具/媒体单位与倍率适用合同、C2/实际组和缓存域、混版与生产观察仍开放。
+
+
+## 2026-12-02：D7.4-B2.19 搜索输出位置去重与终态补ID
+
+- 沿唯一H目录/feat/automated-upstream-supply，base=cd203c238，初始Git/index干净。收费工具/媒体实际采购单位/倍率合同仍开放，先继续可独立验的原计量链；不CI/推送/PR/发布/部署。唯一设计12.1.43先记验收，再改原计数器；没有新服务、账本、schema、配置或并行算法，不扩大工具准入或改变销售单价。
+- 原红测 go test -vet=off -p 1 -parallel 2 -tags unit ./internal/service -run '^TestCountGrokNativeSearchOutputPositions$' -count=1 -timeout=3m exit1/service1.544s；search-position-red.log有10个失败子例：重复匿名完成、终态或完成事件补ID、乱序与非搜索间隔，以及null/字符串/负数/小数/指数/超安全整数位置。重复JSON字段原本就拒绝，不把它称新缺口。
+- 原位用物理响应内的安全整数output_index与id/call_id别名对照；只有明确的完成事件建立位置，终态只核对既有位置，不以稀疏数组建立新位置。已知同字段ID冲突或不同工具类型不把独立搜索合并，两个身份字段分开保留供冲突核对；同一位置补新字段可关联，已知公共别名继续去重。仅Client/server确认的完成搜索可登记位置，坏索引不降级匿名收费；缺索引的旧匿名序号和线性计数保持。状态只活在原reader内，不跨物理请求、重试或会话。
+- 初始简单位置实现的计数专项三轮exit0/1.333s、原HTTP小矩阵三轮exit0/2.223s仅是中间输入；随后额外检查稀疏终态的不同已知ID/类型，原位补冲突边界，并增加4096个不同位置的重复完成+终态补ID及新物理响应隔离。终稿不以中间结果替代。
+- 最终Windows扩大/race三轮沿原选择器 CountGrokNativeSearch/HostedSearch/ForwardGrok/GrokChatResponses/GrokResponseAudit/OpenAICompat/ForwardAsAnthropic/兼容缓冲/原模型与搜索计费/RecordUsage/工具名恢复/取消等：go test -race -vet=off -p 1 -parallel 2 -tags unit ./internal/service -run '^Test(CountGrokNativeSearch|HostedSearch|ForwardGrok|GrokChatResponses|GrokResponseAudit|OpenAICompat|ForwardAsAnthropic|ChatCompletionsBufferedResponses|AnthropicBufferedResponses|HandleAnthropicBuffered|AccountTestService.*Grok|ModelBilling|Calculate(Web)?SearchCost|.*AlphaSearch|RecordUsage|OpenAIRecordUsage|AliasOpenAIOAuthReservedTool|RestoreCodexTool|Availability.*Buffered)' -count=3 -timeout=8m exit0/service15.202s（search-position-final-windows.log）。
+- 最终真实PG/race三轮 go test -race -vet=off -p 1 -parallel 2 -tags integration ./internal/repository -run '^Test(HostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce|UsageBillingQuote|UsageBillingRawQuote|UsageBillingDelivery|UsageBillingQuotaExhaustionAuth|UsageBillingRepositoryApply_Deduplicates)' -count=3 -timeout=6m exit0/repository81.799s（search-position-final-postgres.log）。原HTTP与PG夹具原位从18扩为26种入口/响应变体，各有收费/客户端执行对照；新增8种覆盖SSE/缓冲/Chat/Messages及稀疏和实时流。同一web位置重复两次再补id/call_id、x位置重复两次且终态才补ID，均应2次而非重复数；一次真实POST、两个RecordUsage投递仍一条usage/dedup，余额/Key额度与精确金额一致。旧零搜索、无ID、别名、失败恢复和原报价/舍入/认证缓存合同保留；无历史账单自动退款/补扣。
+- 最终4Go文件按路径排序NUL+LF摘要6ee92eaaa2cb299587be0cc7524c8f39094ce2050b78313dd8452d0c740f265e；gofmt无输出，新TODO/FIXME/XXX=0。没有前端或API字段变化，复用原已验展示，不重建浏览器/依赖树或拒删dist。Linux/基准与两包完整原规则lint尚在运行，不提前算通过。临时PG/Redis按原harness回收；宿主另有既存Testcontainers Created/旧退出对象，归属未核，不清除或声称全宿主容器已清空。
+
+- 执行依赖修正：源码B2.9–B2.15已支持的原生OpenAI文本/客户端函数，不应被收费工具/媒体缺采购单位的局部等待冻结。原13.3执行顺序与STATE下一项改为先做该已支持范围的C2资格/成员本地闭环；对应真实固定组、精确模型/质量身份/高缓存证据依旧逐项拒绝未知，不把子验收改为全部资格通过。收费工具/媒体、其他协议/映射及生产保持原范围/等待，无功能自动启用或现网成员改写。
+
+- 最终复核又发现直接完成事件复用output_index但给出不同已知ID时，简单冲突拒绝会漏算独立搜索；只对无身份的冲突拒计，已知ID继续原别名路径且不覆盖原位置，新增同类/跨类两组回归。前次Linux扩大三轮9.781s/build及基准exit0只匹配6ee92eaa；静态原规则实际发现3处Builder返回值未核及QF1001，保留search-position-lint.log的4项/exit1，已逐处核错和等价条件改写，不关闭规则。输入变动后的终稿需重验，不把前次结果外推。
+
+- 终稿重验中，search-position-complete-postgres.log在启动Ryuk/PG前因Docker Engine状态查询超时失败，repository64.763s/exit1，尚未执行数据库业务断言。失败返回明确Ryuk ID=a3ba54f03a17209cd0c6fed31df3bf61e31afef81883cb79b4e27a6e59497af2；随后只读inspect/logs均确认对象已消失，Docker版本查询立即成功（29.1.3 linux/amd64），并行负载也已下降。保持原镜像/隔离harness/全部断言，未关闭Ryuk或跳过测试，在该已变化的环境条件下复验；不把启动错误说成产品扣费故障或PG通过。
+
+- 最后源码终稿0bbda3688010c7cb7ac7d510a4269279a6249e684aab5c874a8a67ea7e7e60f4包含复用位置/独立ID兼容、两组额外回归及原规则静态整理。Windows扩大三轮15.031s已覆盖功能修正；其后仅等价De Morgan及Builder返回值断言，最后同unit,integration-tag计数+真实HTTP三轮另验，前结果不称输入完全相同。两包最终go vet -race -p 1 -tags unit,integration exit0；真实HostedSearch PG26变体三轮重验exit0/repository22.644s（search-position-postgres-final.log），没有关闭Ryuk/更换数据库或减断言。原其余报价/舍入/失败恢复81.799s保留为未改输入的背景；不把64.763s基础设施失败计通过。终稿Linux/benchmark和完整lint仍运行。
+
+- C2准备的源码核对：AccountGroup原边已含ownership JSONB（349_account_group_ownership.sql），原account_group_bindings.go已有账号/Group锁、事务/outbox及保留现有边的写入，原ownership集成测试覆盖迁移/读回/人工重建不复活程序owner。后续复用这些基础，不新增平行成员表/关系写入器；这只是下一项实施依据，不宣称完整C2资格或自动成员已完成。
+
+- 终稿0bbda368：Windows同unit,integration-tag的计数/4096压力/原真实HTTP矩阵三轮exit0/service2.066s（search-position-terminal-windows.log），最后两个复用位置ID回归及Builder返回值断言均在同源码中运行。Linux同扩大选择器三轮exit0/service9.740s，随后go build -p 1 ./cmd/...及原Anonymous/新Indexed各64/256/1024/4096三轮基准exit0（search-position-linux-final.log）。4096个不同位置各重复两次，基准为12.17–16.40ms/17167592B；64个为266968B，分配随规模线性。旧匿名4096个仍8126464B，输入/事件数量不同，不作两算法同机速度排名或生产TTFS结论；原--rm容器已退出，不留新构建目录/依赖副本。完整原规则lint仍运行，未以Windows/vet/Linux代替它。
+
+- 终稿两包完整原规则lint保持Go1.27.4/golangci-v2.15.0、unit,integration、concurrency2/24m，无fast/diff/规则关闭，search-position-lint-final.log实际exit0/0 issues.；先前4issues/exit1保留，不以“已修正”代替重跑。最终源码始终0bbda368，后续仅更新原设计/STATE/本记录，不重复输入相同的Windows/PG/Linux。B2.19本地子验收done，原28项20done/8partial不变；旧计数漏洞原位替换，不遗留并行实现或新债务标记。源码回退无schema或配置迁移，保留历史账单/检测/成员；回退会重新带入旧重复计量，不自动退款或补扣。

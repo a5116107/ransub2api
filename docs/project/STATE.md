@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D7.4-B2.18 verified | base=55218ca70; H/local only.
-Win/Linux/PGx3/UI244/4 built views/vet/lint pass; no admission/billing changes.
-Original28/20/8; no CI/push/PR/deploy. Fee units/coverage -> C2 next.
+D7.4-B2.19 verified | src=0bbda3688010; H/local only.
+Win/PG/Linux/build/bench/vet/lint pass; Original28/20/8.
+No CI/push/PR/deploy. Next: C2 text/functions with native ownership.
 <!-- resume:end -->
 ## 目标与入口
 更新：2026-12-02。倍率内多供应商调度，保护质量与缓存，便于同步上游。
@@ -16,11 +16,11 @@ Original28/20/8; no CI/push/PR/deploy. Fee units/coverage -> C2 next.
 | D1 | done | 配置/倍率口径/共享Key和补丁边界已记录 |
 | D2 | in_progress | D2.1–D2.4/共享Key/多出站/区域视频账本已验；unknown待关联 |
 | D2.1 | done | 同步新鲜度/峰值域与在线预演同源，30边界/完整回归/CLI已验 |
-| D2.2 | done | New API声明组与唯一路由同组；异组/多组拒绝及恢复、绑定保存、三轮和六包lint通过 |
+| D2.2 | done | New API同组/异组/多组、恢复与绑定保存；三轮/六包lint已验 |
 | D2.3 | done | 统一线路身份/旧证据失效及9平台实际发送前终检已验 |
-| D2.4 | done | 探测/New API生效地址一致；6红及修复/三轮见DECISIONS |
+| D2.4 | done | 生效探测地址同源；红绿三轮见DECISIONS |
 | D3.1 | done | gpt-6.1-sol真实工具两轮/同账号/唯一用量已验；未改自动监测 |
-| D3.2 | done | 工具/预算/历史线路与可选时效UI/PG已验；默认历史，不启用或授予资格 |
+| D3.2 | done | 工具/预算/线路/可选时效已验；默认历史，不授资格 |
 | D3 | in_progress | 准入/工具和来源监测已验；其他能力/插件计量待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
 | D4.2 | done | 配置故障/空/错组拒绝与恢复；HTTP/WS/免费及双平台已验 |
@@ -60,7 +60,8 @@ Original28/20/8; no CI/push/PR/deploy. Fee units/coverage -> C2 next.
 | D7.4-B2.15 | done | 函数scope v5/声明v4、HTTP/三WS/PG/UI/双平台已验 |
 | D7.4-B2.16 | done | 搜索计量/稀疏终态/PG去重扣费、双平台/静态已验 |
 | D7.4-B2.17 | done | 无ID线性计量；基准/18入口/PG/双平台/静态已验 |
-| D7.4-B2.18 | done | 声明/价目分离；35边界/PG三轮/UI244/四视口/双平台及静态已验 |
+| D7.4-B2.18 | done | 声明/缺价分开；35边界/PG/UI与双平台已验 |
+| D7.4-B2.19 | done | 位置/补ID去重；26变体/PG三轮/双平台/基准及静态已验 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消/零计费拒绝/结算与清理见DECISIONS |
@@ -80,7 +81,7 @@ Original28/20/8; no CI/push/PR/deploy. Fee units/coverage -> C2 next.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-收费工具/媒体合同→C2资格/成员；真实组/缓存域待证据。
+C2先闭合已支持文本/函数的资格/成员；工具媒体/真实组/缓存域分别待证据。
 ## 外部等待与清理
 
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
