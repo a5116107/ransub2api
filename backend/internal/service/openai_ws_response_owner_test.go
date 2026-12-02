@@ -89,7 +89,7 @@ func TestWSResponseOwnerNativeIngress(t *testing.T) {
 						c, _ := gin.CreateTestContext(httptest.NewRecorder())
 						c.Request = r
 						user, key, group := userID.Load(), keyID.Load(), groupID.Load()
-						c.Set("api_key", &APIKey{ID: key, UserID: user, GroupID: &group})
+						c.Set("api_key", &APIKey{ID: key, UserID: user, GroupID: &group, AllowLongContext: true})
 						SetOpenAIResponseOwner(c, user, key, gjson.GetBytes(first, "previous_response_id").String())
 						err = svc.ProxyResponsesWebSocketFromClient(ctx, c, conn, account, "creation-fixture", first, nil)
 					}
@@ -123,9 +123,13 @@ func TestWSResponseOwnerNativeIngress(t *testing.T) {
 				}
 				write(client, "gpt-5.1", "", previous)
 				_, first, readErr := client.Read(ctx)
-				if change == "unknown" {
+				if change == "unknown" || change == "identical_model" {
 					require.Error(t, readErr, "unobserved continuation must not reach a provider")
-					require.True(t, IsOpenAITurnAdmissionError(<-results))
+					if change == "unknown" {
+						require.True(t, IsOpenAITurnAdmissionError(<-results))
+					} else {
+						require.Error(t, <-results, "duplicate model fields must be rejected before routing")
+					}
 					require.Empty(t, observations)
 					return
 				}
@@ -201,10 +205,10 @@ func TestWSResponseOwnerNativeIngress(t *testing.T) {
 				if change == "same" || change == "other_key" || change == "http_roundtrip" || change == "new_root" || change == "identical_model" || change == "rebuilt_root" {
 					require.NoError(t, readErr)
 					observation := <-observations
-					if change == "rebuilt_root" && mode != OpenAIWSIngressModePassthrough {
-						require.Empty(t, observation["previous_response_id"], "the validated stateless continuation can become a full create")
-					} else {
-						require.Equal(t, previous, observation["previous_response_id"])
+					require.Equal(t, previous, observation["previous_response_id"], "explicit provider-owned anchors require a verified recovery projection before removal")
+					if change == "rebuilt_root" {
+						require.Equal(t, "use the updated instructions", observation["instructions"])
+						require.Equal(t, "next", observation["input"], "an instruction edit alone is not evidence of complete replay history")
 					}
 					if change == "other_key" {
 						owner, found, err := svc.getOpenAIWSStateStore().GetResponseOwner(ctx, 17, previous)

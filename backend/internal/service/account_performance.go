@@ -56,11 +56,14 @@ func (c PerformanceConfig) Validate() error {
 }
 
 type AccountPerformance struct {
-	UpstreamError      upstreamstats.Evidence `json:"upstream_error"`
-	AccountID          int64                  `json:"account_id"`
-	AvgTPS             *float64               `json:"avg_tps"`
-	DegradationPercent *float64               `json:"degradation_percent"`
-	AvgTTFTMs          *float64               `json:"avg_ttft_ms"`
+	// Display-only cache state. Safety evaluation always reads live SQL evidence.
+	StatisticsStatus    string                 `json:"statistics_status,omitempty"`
+	StatisticsUpdatedAt *time.Time             `json:"statistics_updated_at,omitempty"`
+	UpstreamError       upstreamstats.Evidence `json:"upstream_error"`
+	AccountID           int64                  `json:"account_id"`
+	AvgTPS              *float64               `json:"avg_tps"`
+	DegradationPercent  *float64               `json:"degradation_percent"`
+	AvgTTFTMs           *float64               `json:"avg_ttft_ms"`
 	// Billing-derived per-request mean, not raw upstream Key/model cache evidence.
 	AvgCachePercent *float64          `json:"avg_cache_percent"`
 	CacheSamples    int               `json:"cache_samples"`
@@ -92,6 +95,10 @@ func cloneAccountPerformance(in *AccountPerformance) *AccountPerformance {
 	}
 	out.AvgTPS, out.AvgTTFTMs, out.DegradationPercent = clone(in.AvgTPS), clone(in.AvgTTFTMs), clone(in.DegradationPercent)
 	out.AvgCachePercent = clone(in.AvgCachePercent)
+	if in.StatisticsUpdatedAt != nil {
+		at := *in.StatisticsUpdatedAt
+		out.StatisticsUpdatedAt = &at
+	}
 	out.UpstreamError.Percent = clone(in.UpstreamError.Percent)
 	for _, bounds := range []*PerformanceBounds{&out.Config.TPS, &out.Config.TTFT, &out.Config.Degradation, &out.Config.UpstreamError} {
 		bounds.Min, bounds.Max = clone(bounds.Min), clone(bounds.Max)
@@ -193,6 +200,9 @@ func (s *AccountPerformanceService) Stop() {
 		s.cancel()
 	}
 	s.wg.Wait()
+	if stopper, ok := s.Repo.(interface{ Stop() }); ok {
+		stopper.Stop()
+	}
 }
 func (s *AccountPerformanceService) evaluate(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)

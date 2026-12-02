@@ -41,13 +41,13 @@
                 </button>
                 <NewFeatureBadge
                   v-if="tab.key === 'features'"
-                  :notice-id="NEW_FEATURE_NOTICES.protocolFeatureSwitches"
+                  data-notice="api-key-multi-group" :notice-id="NEW_FEATURE_NOTICES.apiKeyMultiGroupPolicy"
                   :user-id="authStore.user?.id"
                   class="settings-tab-badge"
                 />
                 <NewFeatureBadge
-                  v-if="tab.key === 'email'"
-                  :notice-id="NEW_FEATURE_NOTICES.balanceForecast"
+                  v-if="tab.key === 'features'"
+                  :notice-id="NEW_FEATURE_NOTICES.protocolFeatureSwitches"
                   :user-id="authStore.user?.id"
                   class="settings-tab-badge"
                 />
@@ -60,6 +60,12 @@
                 <NewFeatureBadge
                   v-if="tab.key === 'gateway'"
                   :notice-id="NEW_FEATURE_NOTICES.deepSeekSearch"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
+                  v-if="tab.key === 'gateway'"
+                  :notice-id="NEW_FEATURE_NOTICES.exaSearch"
                   :user-id="authStore.user?.id"
                   class="settings-tab-badge"
                 />
@@ -5546,6 +5552,10 @@
                 v-model="form.openai_409_omit_encrypted_history_enabled"
                 :user-id="authStore.user?.id"
               />
+              <EncryptedHistory400Settings
+                v-model="form.openai_400_omit_encrypted_history_enabled"
+                :user-id="authStore.user?.id"
+              />
 
               <!-- OpenAI Responses 首 token 统计 -->
               <div class="border-b border-gray-100 pb-5 dark:border-dark-700 md:col-span-2">
@@ -6123,6 +6133,7 @@
                   {{ t("admin.settings.webSearchEmulation.title") }}
                 </h2>
                 <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.deepSeekSearch" :user-id="authStore.user?.id" />
+                <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.exaSearch" :user-id="authStore.user?.id" />
               </div>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                 {{ t("admin.settings.webSearchEmulation.description") }}
@@ -6199,6 +6210,7 @@
                           { value: 'brave', label: 'Brave Search' },
                           { value: 'tavily', label: 'Tavily' },
                           { value: 'deepseek', label: 'DeepSeek' },
+                          { value: 'exa', label: 'Exa' },
                         ]"
                         class="w-36"
                         @click.stop
@@ -6206,6 +6218,12 @@
                       <NewFeatureBadge
                         v-if="provider.type === 'deepseek'"
                         :notice-id="NEW_FEATURE_NOTICES.deepSeekSearch"
+                        :user-id="authStore.user?.id"
+                        @click.stop
+                      />
+                      <NewFeatureBadge
+                        v-if="provider.type === 'exa'"
+                        :notice-id="NEW_FEATURE_NOTICES.exaSearch"
                         :user-id="authStore.user?.id"
                         @click.stop
                       />
@@ -7479,6 +7497,19 @@
         <!-- Tab: Features (功能开关) -->
         <div v-show="activeTab === 'features'" class="space-y-6">
         <SmartOpsSidebarSettings v-model="form.smart_ops_hidden_menu_items" />
+        <div class="card" data-testid="api-key-multi-group-settings">
+          <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+            <h2 id="settings-section-api-key-multi-group" tabindex="-1" class="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.settings.features.apiKeyMultiGroup.title') }}
+              <NewFeatureBadge data-notice="api-key-multi-group" :notice-id="NEW_FEATURE_NOTICES.apiKeyMultiGroupPolicy" :user-id="authStore.user?.id" />
+            </h2>
+            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.settings.features.apiKeyMultiGroup.description') }}</p>
+          </div>
+          <div class="flex items-center justify-between gap-4 p-6">
+            <label for="api-key-multi-group-enabled" class="font-medium text-gray-900 dark:text-white">{{ t('admin.settings.features.apiKeyMultiGroup.enabled') }}</label>
+            <Toggle id="api-key-multi-group-enabled" v-model="form.api_key_multi_group_enabled" />
+          </div>
+        </div>
         <div class="card" data-testid="protocol-feature-switches">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
             <h2 class="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-white">
@@ -7844,6 +7875,17 @@
                 </p>
               </div>
               <Toggle v-model="form.model_plaza_require_auth" />
+            </div>
+
+            <ModelPlazaCurrencySettings v-if="form.model_plaza_enabled" v-model="form.model_plaza_currency" />
+            <div v-if="form.model_plaza_enabled">
+              <label for="plaza-exchange-rate" class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300">
+                {{ t('admin.settings.features.modelPlaza.displayExchangeRate') }}
+                <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.modelPlazaCurrency" :user-id="authStore.user?.id" />
+              </label>
+              <p id="plaza-exchange-rate-help" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.features.modelPlaza.displayExchangeRateHint') }}</p>
+              <input id="plaza-exchange-rate" v-model.number="form.model_plaza_usd_to_cny_rate" type="number" min="0.000001" step="any" required
+                aria-describedby="plaza-exchange-rate-help" class="input mt-2 max-w-xs" />
             </div>
 
             <div v-if="form.model_plaza_enabled">
@@ -9610,7 +9652,10 @@
 </template>
 
 <script setup lang="ts">
+import ModelPlazaCurrencySettings from '@/components/settings/ModelPlazaCurrencySettings.vue'
+import { defaultPlazaCurrencySettings } from '@/utils/plazaCurrency'
 import EncryptedHistory409Settings from "@/components/settings/EncryptedHistory409Settings.vue";
+import EncryptedHistory400Settings from "@/components/settings/EncryptedHistory400Settings.vue";
 import { excelBPSImageLimits } from "@/utils/excelBPSImageLimits";
 import { ref, reactive, computed, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
@@ -9911,7 +9956,7 @@ const rectifierForm = reactive({
   enabled: true,
   thinking_signature_enabled: true,
   thinking_budget_enabled: true,
-  apikey_signature_enabled: false,
+  apikey_signature_enabled: true,
   apikey_signature_patterns: [] as string[],
 });
 
@@ -10376,6 +10421,7 @@ type SettingsForm = Omit<
   | "openai_oauth_scheduling_rate_multiplier"
 > & {
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
+  api_key_multi_group_enabled: boolean;
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
   channel_monitor_hide_user_ranking: boolean;
@@ -10660,6 +10706,7 @@ const form = reactive<SettingsForm>({
   grok_default_base_url_mode: "cli",
   grok_video_source_url_enabled: false,
   openai_409_omit_encrypted_history_enabled: false,
+  openai_400_omit_encrypted_history_enabled: false,
   // Identity patch (Claude -> Gemini)
   enable_identity_patch: true,
   identity_patch_prompt: "",
@@ -10740,10 +10787,13 @@ const form = reactive<SettingsForm>({
   available_channels_enabled: false,
   // Subscription feature switch (user sidebar "My Subscriptions" entry)
   subscription_enabled: true,
+  api_key_multi_group_enabled: true,
   // Model Plaza feature switches + description
   model_plaza_enabled: false,
   model_plaza_require_auth: false,
   model_plaza_description: '',
+  model_plaza_usd_to_cny_rate: 7,
+  model_plaza_currency: defaultPlazaCurrencySettings(),
   // Plugin management menu visibility; plugin runtime is unaffected.
   plugin_management_enabled: false,
   // Support tickets (网站工单) switch + form config
@@ -11757,10 +11807,10 @@ async function loadSettings() {
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
-    savedPaymentFeeRate.value = settings.payment_recharge_fee_rate ?? 0;
     settings.balance_forecast_enabled ??= false;
     settings.balance_forecast_threshold_hours ??= 12;
     settings.balance_forecast_max_notifications ??= 3;
+    savedPaymentFeeRate.value = settings.payment_recharge_fee_rate ?? 0;
     settings.payment_load_balance_strategy =
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
@@ -11809,6 +11859,7 @@ async function loadSettings() {
     form.channel_monitor_hide_user_ranking = Boolean(
       settings.channel_monitor_hide_user_ranking
     );
+    form.api_key_multi_group_enabled = settings.api_key_multi_group_enabled !== false;
     form.excel_bps_enabled = settings.excel_bps_enabled !== false;
     form.prism_browser_enabled = Boolean(settings.prism_browser_enabled);
     form.prism_browser_base_url = settings.prism_browser_base_url || "http://127.0.0.1:8319/v1";
@@ -12431,6 +12482,7 @@ async function saveSettings() {
       grok_default_base_url_mode: form.grok_default_base_url_mode,
       grok_video_source_url_enabled: form.grok_video_source_url_enabled,
       openai_409_omit_encrypted_history_enabled: form.openai_409_omit_encrypted_history_enabled,
+      openai_400_omit_encrypted_history_enabled: form.openai_400_omit_encrypted_history_enabled,
       enable_identity_patch: form.enable_identity_patch,
       identity_patch_prompt: form.identity_patch_prompt,
       min_claude_code_version: form.min_claude_code_version,
@@ -12581,10 +12633,13 @@ async function saveSettings() {
       available_channels_enabled: form.available_channels_enabled,
       // Subscription feature switch
       subscription_enabled: form.subscription_enabled,
+      api_key_multi_group_enabled: form.api_key_multi_group_enabled,
       // Model Plaza feature switches + description
       model_plaza_enabled: form.model_plaza_enabled,
       model_plaza_require_auth: form.model_plaza_require_auth,
       model_plaza_description: form.model_plaza_description,
+      model_plaza_usd_to_cny_rate: form.model_plaza_usd_to_cny_rate,
+      model_plaza_currency: form.model_plaza_currency,
       plugin_management_enabled: form.plugin_management_enabled,
       // Support tickets: blank category rows are dropped; the server trims and deduplicates.
       support_ticket_enabled: form.support_ticket_enabled,

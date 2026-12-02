@@ -401,7 +401,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						body = strings.Replace(body, "gpt-fixture", "gpt-next", 1)
 					}
 					if scenario == "tools" {
-						body = strings.TrimSuffix(body, "}") + `,"tools":[{"type":"web_search"}]}`
+						body = `{"type":"response.create","model":"gpt-fixture","input":"fixture","tools":[{"type":"web_search"}]}`
 					}
 					switch scenario {
 					case "history":

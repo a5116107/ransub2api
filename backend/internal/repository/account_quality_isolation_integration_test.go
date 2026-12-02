@@ -58,6 +58,7 @@ func TestQualityIsolationGroupsFollowIndependentModelRecovery(t *testing.T) {
 	// Worker/process restart: ownership and model blocks come from durable state.
 	reloaded, err := f.plans.GetByID(context.Background(), f.plan.ID)
 	require.NoError(t, err)
+	require.NoError(t, f.plans.FinishPelican(context.Background(), f.plan.ID, f.until, time.Now()))
 	f.plan = reloaded
 	require.NoError(t, f.plans.FinishPelican(context.Background(), f.plan.ID, f.until, time.Now()))
 	f.claim() // A restarted worker obtains a fresh execution and route fence.

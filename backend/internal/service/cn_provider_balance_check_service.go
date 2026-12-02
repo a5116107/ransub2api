@@ -314,67 +314,76 @@ func (s *CNProviderBalanceCheckService) runOnce(ctx context.Context) {
 	done := make(chan finished, cnQuotaProbeConcurrency)
 	threshold := s.cfg.Gateway.CNProviders.BalanceThreshold
 	active, nextBalance, nextQuota, paused, cleared := 0, 0, 0, 0, 0
+	activeQuotas := 0
 	balanceBusy, exhausted := false, false
 	for {
-		for !exhausted && runCtx.Err() == nil && active < cnQuotaProbeConcurrency {
-			index := -1
-			if nextQuota < len(quotas) && inTier(quotas[nextQuota]) {
-				index = quotas[nextQuota]
-			}
-			if !balanceBusy && nextBalance < len(balances) && inTier(balances[nextBalance]) &&
-				(index < 0 || balances[nextBalance] < index) {
-				index = balances[nextBalance]
-			}
-			if index < 0 {
-				break
-			}
-			target := targets[index]
-			if target.balance {
-				nextBalance++
-			} else {
-				nextQuota++
-			}
-			claimCtx, cancelClaim := context.WithTimeout(runCtx, 2*time.Second)
-			turn, claimed, claimErr := store.ClaimCNMonitoringTurn(claimCtx, queue.Turns[target.account.ID])
-			cancelClaim()
-			if claimErr != nil {
-				s.observeTurnCoordination(false)
-				exhausted = true
-				log.Print("[CNBalance] persistent scheduling claim failed; dispatch stopped")
-				break
-			}
-			if !claimed {
-				continue // An updated inventory/owner wins; no process-local retry.
-			}
-			if target.balance {
-				balanceBusy = true
-			}
-			active++
-			// Always create job-owned state, even if the caller already carries
-			// this service's policy. Adapters retain it within this job only.
-			jobCtx := withAccountTestMonitoringSite(s.monitoringBudget.qualityContext(runCtx), "")
-			go func() {
-				result := finished{index: index, turn: turn}
-				defer func() {
-					if recover() != nil {
-						log.Printf("[CNBalance] probe account %d panicked", target.account.ID)
-					}
-					local := monitoringProbeLocalError(jobCtx)
-					denial := monitoringProbeDeferral(local, time.Now())
-					result.served = denial == nil && jobCtx.Err() == nil
-					result.served = result.served || monitoringProbeWasAdmitted(jobCtx)
-					if denial != nil {
-						switch denial.Scope {
-						case "key", "key_minute", "site", "site_minute":
-							// Independent credentials/sites may still have capacity.
-						default:
-							result.stop = true
+		// Finish an ordered quota wave before refilling slots. Otherwise a fast
+		// newer target can claim the remaining budget before older goroutines
+		// have reached their physical admission, despite the sorted inventory.
+		// The independent serial balance lane must not block quota progress.
+		if activeQuotas == 0 {
+			for !exhausted && runCtx.Err() == nil && active < cnQuotaProbeConcurrency {
+				index := -1
+				if nextQuota < len(quotas) && inTier(quotas[nextQuota]) {
+					index = quotas[nextQuota]
+				}
+				if !balanceBusy && nextBalance < len(balances) && inTier(balances[nextBalance]) &&
+					(index < 0 || balances[nextBalance] < index) {
+					index = balances[nextBalance]
+				}
+				if index < 0 {
+					break
+				}
+				target := targets[index]
+				if target.balance {
+					nextBalance++
+				} else {
+					nextQuota++
+				}
+				claimCtx, cancelClaim := context.WithTimeout(runCtx, 2*time.Second)
+				turn, claimed, claimErr := store.ClaimCNMonitoringTurn(claimCtx, queue.Turns[target.account.ID])
+				cancelClaim()
+				if claimErr != nil {
+					s.observeTurnCoordination(false)
+					exhausted = true
+					log.Print("[CNBalance] persistent scheduling claim failed; dispatch stopped")
+					break
+				}
+				if !claimed {
+					continue // An updated inventory/owner wins; no process-local retry.
+				}
+				if target.balance {
+					balanceBusy = true
+				} else {
+					activeQuotas++
+				}
+				active++
+				// Always create job-owned state, even if the caller already carries
+				// this service's policy. Adapters retain it within this job only.
+				jobCtx := withAccountTestMonitoringSite(s.monitoringBudget.qualityContext(runCtx), "")
+				go func() {
+					result := finished{index: index, turn: turn}
+					defer func() {
+						if recover() != nil {
+							log.Printf("[CNBalance] probe account %d panicked", target.account.ID)
 						}
-					}
-					done <- result
+						local := monitoringProbeLocalError(jobCtx)
+						denial := monitoringProbeDeferral(local, time.Now())
+						result.served = denial == nil && jobCtx.Err() == nil
+						result.served = result.served || monitoringProbeWasAdmitted(jobCtx)
+						if denial != nil {
+							switch denial.Scope {
+							case "key", "key_minute", "site", "site_minute":
+								// Independent credentials/sites may still have capacity.
+							default:
+								result.stop = true
+							}
+						}
+						done <- result
+					}()
+					result.outcome = target.check(jobCtx, target.account, threshold)
 				}()
-				result.outcome = target.check(jobCtx, target.account, threshold)
-			}()
+			}
 		}
 		if active == 0 {
 			if !exhausted && runCtx.Err() == nil {
@@ -398,6 +407,8 @@ func (s *CNProviderBalanceCheckService) runOnce(ctx context.Context) {
 		target := targets[result.index]
 		if target.balance {
 			balanceBusy = false
+		} else {
+			activeQuotas--
 		}
 		if result.served {
 			// Admission can precede cancellation, so persist the consumed turn

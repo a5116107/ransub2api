@@ -45,7 +45,12 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 		result, err := s.runOpenAICodexStateProbeScheduled(ctx, accountID, model, cfg)
 		if result != nil {
 			snapshot := *cfg
-			snapshot.ModelID = model
+			if result.PelicanConfig != nil {
+				snapshot = *result.PelicanConfig
+			}
+			if snapshot.ModelID == "" {
+				snapshot.ModelID = model
+			}
 			snapshot.AvailabilityResult = &AvailabilityProbeResult{Version: 1, Status: "inconclusive", Reason: "state_probe_not_connectivity", StartedAt: result.StartedAt, FinishedAt: result.FinishedAt}
 			result.PelicanConfig = &snapshot
 		}
@@ -57,6 +62,11 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 		copy.QuestionKind = "candy"
 		cfg = &copy
 
+	}
+	var ciallo *CialloEvidence
+	if cfg.QuestionKind == QualityCialloQuestionKind {
+		ciallo = &CialloEvidence{TemplateVersion: cialloTemplateVersion, JudgeVersion: cialloJudgeVersion}
+		ctx = context.WithValue(ctx, cialloEvidenceKey{}, ciallo)
 	}
 	started := time.Now()
 	observation := &availabilityProbeObservation{}
@@ -94,12 +104,20 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 		output = ""
 		message = pelicanErrHistoryLimit
 	}
+	if ciallo != nil && message == "" && (!ciallo.complete || ciallo.interrupted || ctx.Err() != nil) {
+		message = "ciallo_incomplete"
+	}
 	status := "success"
 	if message != "" {
 		status = "failed"
 	}
 	finished := time.Now()
 	snapshot := *cfg
+	snapshot.Ciallo = ciallo
+	snapshot.QualityHTTPStatus, snapshot.Quality429Streak = 0, 0
+	if cfg.Quality != nil && status == "failed" && ctx.Err() == nil {
+		snapshot.QualityHTTPStatus = c.GetInt("quality_terminal_http_status")
+	}
 	snapshot.ModelID = model
 	snapshot.AvailabilityResult = availability
 	snapshot.ActualPrompt = intelligenceTestPrompt(cfg)
@@ -272,6 +290,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 				cfg := *plan.PelicanConfig
 				samplePlan.ModelID = models[index%len(models)]
 				cfg.ModelID = samplePlan.ModelID
+				cfg.QualityHTTPStatus, cfg.Quality429Streak = 0, 0
 				if randomSamples != nil {
 					cfg = *randomSamples[index/len(models)]
 					cfg.ModelID = samplePlan.ModelID
@@ -300,7 +319,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 				}
 				result := s.runPelicanSample(runCtx, &samplePlan)
 				stopMonitoringProbeDispatch(runCtx, monitoringProbeResultDeferral(result))
-				if plan.PelicanConfig.Quality != nil && !coverageOnly && qualityModelUnsupported(result.ErrorMessage) {
+				if plan.PelicanConfig.Quality != nil && !coverageOnly && result.PelicanConfig != nil && result.PelicanConfig.QualityHTTPStatus != http.StatusTooManyRequests && qualityModelUnsupported(result.ErrorMessage) {
 					unsupported.Store(samplePlan.ModelID, true)
 					persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(runCtx), 3*time.Second)
 					persistErr := s.scheduledSvc.rememberUnsupportedQualityModel(persistCtx, plan.AccountID, samplePlan.ModelID)
@@ -375,6 +394,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		plan.QualityModelOutcomes = qualityPlanModelOutcomes(plan, results)
 	}
 	qualityAction := ""
+	roundSaved := false
 	if plan.PelicanConfig.Quality != nil && !coverageOnly {
 		qualityAction = "inconclusive"
 		freshSignal := true
@@ -383,7 +403,17 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		}
 		if runCtx.Err() == nil && applyTriggeredQuality && freshSignal && (qualityRoundHasResults(results) || plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission) {
 			var actionErr error
-			qualityAction, actionErr = s.planRepo.ApplyQualityOutcome(saveCtx, plan, until, qualityRoundOutcome(results))
+			outcome := qualityRoundOutcome(results)
+			if store, ok := s.planRepo.(Quality429Repository); ok && len(Quality429Models(plan, results)) > 0 {
+				qualityAction, actionErr = store.SaveQuality429Round(saveCtx, plan, until, results, outcome)
+				if actionErr != nil {
+					logger.LegacyPrintf("service.scheduled_test_runner", "quality plan=%d save rate-limit round failed: %v", plan.ID, actionErr)
+					return false
+				}
+				roundSaved = true
+			} else {
+				qualityAction, actionErr = s.planRepo.ApplyQualityOutcome(saveCtx, plan, until, outcome)
+			}
 			if actionErr != nil {
 				qualityAction = "action_error"
 				logger.LegacyPrintf("service.scheduled_test_runner", "quality plan=%d action failed: %v", plan.ID, actionErr)
@@ -398,6 +428,9 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	succeeded := false
 	allSaved := true
 	for _, result := range results {
+		if roundSaved {
+			continue
+		}
 		result.QualityAction = qualityAction
 		if coverageOnly {
 			// Quality history and operations statistics select snapshots containing
@@ -428,10 +461,17 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		if result.Status == "success" {
 			succeeded = true
 		}
-		if err := s.scheduledSvc.SaveResult(saveCtx, plan.ID, plan.MaxResults, result); err != nil {
-			allSaved = false
-			logger.LegacyPrintf("service.scheduled_test_runner", "pelican plan=%d save failed: %v", plan.ID, err)
+		saved, saveErr := s.scheduledSvc.saveResult(saveCtx, plan.ID, plan.MaxResults, result)
+		allSaved = allSaved && saved
+		if saveErr != nil {
+			logger.LegacyPrintf("service.scheduled_test_runner", "pelican plan=%d save failed: %v", plan.ID, saveErr)
 		}
+	}
+	if !allSaved {
+		// Partial history cannot cover a queued signal. Keep the claimed lease:
+		// releasing it would immediately replay probes and quality actions.
+		// Persistence-only recovery after lease expiry needs a durable continuation.
+		return false
 	}
 	if cleanup, ok := s.planRepo.(QualityOAuth401Repository); ok {
 		evidence := &QualityOAuth401Round{}
@@ -449,6 +489,12 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 	if runCtx.Err() == nil && succeeded && plan.AutoRecover && plan.PelicanConfig.Quality == nil && plan.PelicanConfig.Availability == nil && !isBuiltinCandyPlan(plan.PelicanConfig) && !isOpenAICodexStateProbePlan(plan.PelicanConfig) && !isToolCallPlan(plan.PelicanConfig) {
 		s.tryRecoverAccount(saveCtx, plan.AccountID, plan.ID)
 	}
+	if plan.PelicanConfig.Quality != nil && isBuiltinCandyPlan(plan.PelicanConfig) && applyTriggeredQuality &&
+		qualityAction != "stale_run" && qualityAction != "action_error" && qualityAction != "account_deleted" {
+		s.reviewDegradationCandyRound(runCtx, plan, until, results)
+	}
+	finishCtx, finishCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer finishCancel()
 	finished := time.Now()
 	if coverageOnly {
 		finisher, ok := s.planRepo.(interface {
@@ -465,9 +511,9 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 		if nextErr != nil {
 			return false
 		}
-		err = s.planRepo.FinishTriggeredQuality(saveCtx, plan, until, finished, following)
+		err = s.planRepo.FinishTriggeredQuality(finishCtx, plan, until, finished, following)
 	} else {
-		err = s.planRepo.FinishPelican(saveCtx, plan.ID, until, finished)
+		err = s.planRepo.FinishPelican(finishCtx, plan.ID, until, finished)
 	}
 	if err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "pelican plan=%d finish failed: %v", plan.ID, err)
@@ -531,10 +577,10 @@ func (s *ScheduledTestRunnerService) runPelicanSample(ctx context.Context, plan 
 		// Invocation evidence must not replace the scheduler-owned origin.
 		snapshot.TriggerSource = plan.PelicanConfig.TriggerSource
 	}
+	result.PelicanConfig = &snapshot
 	if snapshot.AvailabilityResult == nil {
 		snapshot.AvailabilityResult = availabilityProbeResult(result.StartedAt, result.FinishedAt, nil, false, false, ctx.Err())
 	}
-	result.PelicanConfig = &snapshot
 	availability = snapshot.AvailabilityResult
 	if ctx.Err() != nil {
 		// The adapter may finish concurrently with shutdown. Retain its answer
@@ -555,6 +601,14 @@ func (s *ScheduledTestRunnerService) runPelicanSample(ctx context.Context, plan 
 			judgment = &QualityJudgment{Verdict: "incorrect", Reason: "builtin_candy", AccountID: plan.AccountID}
 			if CandyAnswerCorrect(result.ResponseText) {
 				judgment.Verdict = "correct"
+			}
+		} else if plan.PelicanConfig.QuestionKind == QualityCialloQuestionKind {
+			judgment = &QualityJudgment{Kind: QualityCialloQuestionKind, RulesVersion: cialloJudgeVersion, Verdict: "unknown", Reason: "incomplete"}
+			if evidence := snapshot.Ciallo; evidence != nil && evidence.complete && !evidence.interrupted && strings.TrimSpace(result.ResponseText) != "" {
+				judgment.Verdict, judgment.Reason = "incorrect", "unmatched"
+				if matchedCialloGreeting(result.ResponseText) != "" {
+					judgment.Verdict, judgment.Reason = "correct", "matched"
+				}
 			}
 		} else if s.judgeQuality != nil {
 			judgment = s.judgeQuality(ctx, plan.AccountID, plan.PelicanConfig, result.ResponseText)
@@ -619,6 +673,9 @@ func isBuiltinCandyPlan(cfg *PelicanTestConfig) bool {
 
 // Missing kind preserves HTML validation for saved plans from older versions.
 func intelligenceTestPrompt(cfg *PelicanTestConfig) string {
+	if cfg.QuestionKind == QualityCialloQuestionKind {
+		return QualityCialloQuestionKind
+	}
 	if cfg.Quality != nil {
 		return cfg.Prompt + "\n\n只输出最终答案，不要解释。"
 	}

@@ -102,7 +102,7 @@ func reconcileAstraGroups(ctx context.Context, tx *sql.Tx, id int64, state *astr
 				return false, false, err
 			}
 		} else {
-			if err = lockLiveAccountForGroupBindings(ctx, tx, id); err != nil {
+			if _, err = lockAndValidateAccountGroupBindings(ctx, tx, id, []int64{m.GroupID}); err != nil {
 				return false, false, err
 			}
 			if err = lockLiveGroups(ctx, tx, []int64{m.GroupID}); err != nil {

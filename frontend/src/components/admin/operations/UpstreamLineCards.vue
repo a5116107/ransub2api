@@ -132,7 +132,7 @@ function lineConclusionClass(state: string) {
 const number = (v: number | undefined | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : t('upstreamOps.unknown')
 const percent = (v: number | undefined | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? `${(v * 100).toFixed(2)}%` : t('upstreamOps.unknown')
 const date = (v: string) => Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString() : t('upstreamOps.unknown')
-const billingAccount = (a: AccountBasis) => ({ id: a.id, type: a.type, platform: a.platform, extra: { upstream_billing_probe: a.billing_probe ?? undefined } } as Account)
+const billingAccount = (a: AccountBasis) => ({ id: a.id, type: a.type, platform: a.platform, extra: { upstream_billing_probe: a.billing_probe ?? undefined, upstream_billing_probe_enabled: a.billing_probe_enabled === true, new_api_apply_usd_rate: a.new_api_apply_usd_rate ?? undefined } } as Account)
 const quality = (id: number) => props.snapshot.quality.status === 'ready' ? props.snapshot.quality.data?.rows.find(r => r.account_id === id) : undefined
 const caches = (id: number) => props.snapshot.raw_cache?.status === 'ready' ? props.snapshot.raw_cache.data?.rows.filter(r => r.account_id === id) ?? [] : []
 function firstText(row: UpstreamRawCacheRow) {

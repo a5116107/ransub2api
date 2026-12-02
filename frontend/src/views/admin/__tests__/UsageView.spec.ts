@@ -5,6 +5,8 @@ import { defineComponent, ref } from 'vue'
 import UsageView from '../UsageView.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
+import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
+import { useAppStore } from '@/stores/app'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import { usagePerMinute } from '@/utils/usageRate'
 
@@ -99,15 +101,20 @@ vi.mock('@/api/admin/ops', () => ({
   listErrorLogs,
 }))
 
-vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({
-    cachedPublicSettings: own.settings,
-    showError: vi.fn(),
-    showWarning,
-    showSuccess: vi.fn(),
-    showInfo: vi.fn(),
-  }),
-}))
+vi.mock('@/stores/app', async () => {
+  const { reactive } = await vi.importActual<typeof import('vue')>('vue')
+  // Reactive like the real store, so settings that load later reach computed state.
+  const settings = reactive(own.settings) as Record<string, unknown>
+  return {
+    useAppStore: () => ({
+      cachedPublicSettings: settings,
+      showError: vi.fn(),
+      showWarning,
+      showSuccess: vi.fn(),
+      showInfo: vi.fn(),
+    }),
+  }
+})
 
 vi.mock('@/utils/format', () => ({
   formatReasoningEffort: (value: string | null | undefined) => value ?? '-',
@@ -154,22 +161,6 @@ const UsageTableStub = {
   emits: ['userClick'],
   template: '<div data-test="usage-table"><button class="user-click" @click="$emit(\'userClick\', 2)">user</button></div>',
 }
-const UsageConnectionsStub = { props: ['filters', 'refreshKey'], template: '<div data-test="connection-tab" />' }
-const LatencyObservabilityPanelStub = {
-  props: {
-    startDate: String,
-    endDate: String,
-    model: String,
-    userId: Number,
-    apiKeyId: Number,
-    accountId: Number,
-    groupId: Number,
-    refreshToken: Number,
-    flat: Boolean,
-    hideTitle: Boolean,
-  },
-  template: '<div data-test="latency-tab" />',
-}
 const UserTokenRankingStub = {
   emits: ['select-user'],
   template: '<div data-test="ranking"><button class="pick-user" @click="$emit(\'select-user\', 5, \'rank@test.com\')">pick</button></div>',
@@ -205,7 +196,7 @@ const mountRouteFilteredUsageView = (realDatePicker = false, realCleanupDialog =
     DateRangePicker: !realDatePicker, Icon: true, TokenUsageTrend: true,
     ModelDistributionChart: true, GroupDistributionChart: true,
     EndpointDistributionChart: true, UserTokenRanking: true,
-    LatencyObservabilityPanel: LatencyObservabilityPanelStub,
+
   } },
 })
 
@@ -234,37 +225,6 @@ describe('admin UsageView route filters', () => {
     vi.useRealTimers()
   })
 
-  it('mounts the latency panel only after selecting its tab and passes supported filters', async () => {
-    const wrapper = mountRouteFilteredUsageView()
-    await flushPromises()
-    expect(wrapper.find('[data-test="latency-tab"]').exists()).toBe(false)
-
-    const vm = wrapper.vm as any
-    vm.filters.model = 'gpt-5.6-sol'
-    vm.filters.user_id = 42
-    vm.filters.api_key_id = 8
-    vm.filters.account_id = 7
-    vm.filters.group_id = 3
-    await wrapper.vm.$nextTick()
-
-    const latencyTab = wrapper.findAll('[data-testid="usage-detail-tab"]').find(tab => tab.text() === 'latencyObservability.title')!
-    await latencyTab.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.find('[data-test="latency-tab"]').exists()).toBe(true)
-    expect(wrapper.findComponent(LatencyObservabilityPanelStub).props()).toMatchObject({
-      startDate: expect.any(String),
-      endDate: expect.any(String),
-      model: 'gpt-5.6-sol',
-      userId: 42,
-      apiKeyId: 8,
-      accountId: 7,
-      groupId: 3,
-      flat: true,
-      hideTitle: true,
-    })
-    wrapper.unmount()
-  })
 
   it('gives the RPM/TPM card the range its stats were loaded for, not a newer pending range', async () => {
     const wrapper = mountRouteFilteredUsageView()
@@ -286,6 +246,57 @@ describe('admin UsageView route filters', () => {
     await flushPromises()
     expect(cards().props('rateWindow')).toMatchObject({ start: '2026-11-01', end: '2026-11-07' })
     wrapper.unmount()
+  })
+
+  it('gives the trend tooltip the range and granularity its trend was loaded for, and the server zone once settings load', async () => {
+    // Public settings arrive after the trend.
+    const settings = useAppStore().cachedPublicSettings as Record<string, unknown>
+    try {
+      const wrapper = mountRouteFilteredUsageView()
+      vi.advanceTimersByTime(120)
+      await flushPromises()
+      const trend = () => wrapper.findComponent(TokenUsageTrend)
+      const vm = wrapper.vm as any
+      expect(trend().props('showRate')).toBe(true)
+      expect(trend().props('noticeUserId')).toBe(41)
+      const firstRequest = getSnapshotV2.mock.lastCall![0]
+      const firstRequestContext = {
+        window: { start: firstRequest.start_date, end: firstRequest.end_date, now: expect.any(Number) },
+        granularity: firstRequest.granularity,
+      }
+      expect(trend().props('rateContext')).toEqual({ ...firstRequestContext, serverTimezone: null, serverUTCOffset: null })
+      expect(firstRequest.start_date).toBe(vm.filters.start_date)
+
+      Object.assign(settings, { server_timezone: 'Asia/Shanghai', server_utc_offset: '+08:00' })
+      await flushPromises()
+      expect(getSnapshotV2).toHaveBeenCalledTimes(1)
+      expect(trend().props('rateContext')).toEqual({
+        ...firstRequestContext,
+        serverTimezone: 'Asia/Shanghai',
+        serverUTCOffset: '+08:00',
+      })
+
+      let resolveTrend!: (value: unknown) => void
+      getSnapshotV2.mockReturnValueOnce(new Promise((resolve) => { resolveTrend = resolve }))
+      const previousContext = trend().props('rateContext')
+      vm.onDateRangeChange({ startDate: '2026-11-01', endDate: '2026-11-07', preset: null })
+      await flushPromises()
+      const newerRequest = getSnapshotV2.mock.lastCall![0]
+      expect(newerRequest).toMatchObject({ start_date: '2026-11-01', end_date: '2026-11-07' })
+      expect(trend().props('rateContext')).toEqual(previousContext)
+
+      resolveTrend({ trend: [], models: [], groups: [] })
+      await flushPromises()
+      expect(trend().props('rateContext')).toMatchObject({
+        window: { start: '2026-11-01', end: '2026-11-07' },
+        granularity: newerRequest.granularity,
+        serverTimezone: 'Asia/Shanghai',
+      })
+      wrapper.unmount()
+    } finally {
+      delete settings.server_timezone
+      delete settings.server_utc_offset
+    }
   })
 
   it.each([
@@ -834,8 +845,9 @@ describe('admin UsageView ranking tab', () => {
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
         UserTokenRanking: UserTokenRankingStub,
-        UsageConnections: UsageConnectionsStub, OpsErrorLogTable: true, OpsErrorDetailModal: true,
-        LatencyObservabilityPanel: LatencyObservabilityPanelStub,
+        TrafficPanel: { template: '<div data-test="traffic-preserved" />' },
+        OpsErrorLogTable: true, OpsErrorDetailModal: true,
+
       } },
     })
     vi.advanceTimersByTime(120)
@@ -845,13 +857,15 @@ describe('admin UsageView ranking tab', () => {
     expect(wrapper.find('[data-test="ranking"]').exists()).toBe(false)
 
     const tabs = wrapper.findAll('[data-testid="usage-detail-tab"]')
-    expect(tabs).toHaveLength(6)
-    expect(wrapper.find('[data-test="connection-tab"]').exists()).toBe(false)
-    await tabs[2].trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-test="connection-tab"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="ranking"]').exists()).toBe(false)
+    expect(tabs).toHaveLength(4)
+    expect(tabs.map(tab => tab.text())).toContain('traffic.title')
+    expect(tabs.map(tab => tab.text())).not.toContain('latencyObservability.title')
     await tabs[3].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="traffic-preserved"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="connection-tab"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="ranking"]').exists()).toBe(false)
+    await tabs[2].trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-test="ranking"]').exists()).toBe(true)
 
@@ -956,9 +970,24 @@ describe('observer own usage view', () => {
       UserBalanceHistoryModal: true, Pagination: true, Select: true, DateRangePicker: !realDatePickerAndCards,
       Icon: true, TokenUsageTrend: true, ModelDistributionChart: true, GroupDistributionChart: true,
       EndpointDistributionChart: true, UserTokenRanking: true, OpsErrorLogTable: true, OpsErrorDetailModal: true,
-      LatencyObservabilityPanel: LatencyObservabilityPanelStub,
+
     } },
   })
+  it('shows trend RPM/TPM without the admin new-feature badge', async () => {
+    const wrapper = mountObserver()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+    const trend = wrapper.findComponent(TokenUsageTrend)
+    const request = own.getSnapshotV2.mock.lastCall![0]
+    expect(trend.props('showRate')).toBe(true)
+    expect(trend.props('noticeUserId') ?? null).toBeNull()
+    expect(trend.props('rateContext')).toMatchObject({
+      window: { start: request.start_date, end: request.end_date },
+      granularity: request.granularity,
+    })
+    wrapper.unmount()
+  })
+
   it.each([
     { startDate: '', endDate: '2026-11-05', start: '2026-11-03', end: '2026-11-05', minutes: 4320 },
     { startDate: '2026-11-04', endDate: '', start: '2026-11-04', end: '2026-11-10', minutes: 9030 },
@@ -1187,7 +1216,6 @@ describe('admin UsageView rolling 24 hour requests', () => {
     expect(list.mock.lastCall?.[0]).toMatchObject({ ...range, page: 2 })
     await (wrapper.vm as any).exportToExcel()
     expect(exportList.mock.lastCall?.[0]).toMatchObject(range)
-    expect((wrapper.vm as any).connectionFilters).toMatchObject({ start_time: range.start_date, end_time: range.end_date })
     ;(wrapper.vm as any).switchTab('errors')
     await flushPromises()
     expect(listErrorLogs.mock.lastCall?.[0]).toMatchObject({ start_time: range.start_date, end_time: range.end_date })

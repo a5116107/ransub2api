@@ -8,23 +8,49 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/upstreamstats"
-
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"github.com/redis/go-redis/v9"
 )
 
-type accountPerformanceRepository struct{ db *sql.DB }
-
-func NewAccountPerformanceRepository(db *sql.DB) service.AccountPerformanceRepository {
-	return &accountPerformanceRepository{db: db}
+type accountPerformanceRepository struct {
+	db      *sql.DB
+	display *accountPerformanceDisplayCache
 }
 
-// Strict, completed instrumented requests only. Missing traces/ambiguous traces,
-// unsuccessful streams, media and unknown timings remain NULL, never zero.
-// The trace start is the actual event time, not the asynchronous usage insert.
-// Normalize Z and nanoseconds before jsonpath .datetime(): PostgreSQL 14-16
-// needs an explicit UTC offset; all supported versions accept microseconds.
+func NewAccountPerformanceRepository(db *sql.DB, rdb *redis.Client, cfg *config.Config) service.AccountPerformanceRepository {
+	r := &accountPerformanceRepository{db: db}
+	r.display = newAccountPerformanceDisplayCache(rdb, cfg.Database.DBName, func(ctx context.Context, ids []int64, minutes int, now time.Time) (map[int64]service.AccountPerformance, error) {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err = tx.ExecContext(ctx, `SET LOCAL statement_timeout='4500ms'; SET LOCAL lock_timeout='500ms'; SET LOCAL work_mem='8MB'; SET LOCAL max_parallel_workers_per_gather=0`); err != nil {
+			return nil, err
+		}
+		metrics, err := readAccountPerformanceWindow(ctx, tx, ids, minutes, now, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err = tx.Commit(); err != nil {
+			return nil, err
+		}
+		return metrics, nil
+	})
+	return r
+}
+
+func (r *accountPerformanceRepository) Stop() {
+	if r.display != nil {
+		r.display.stop()
+	}
+}
+
+// Score billed text usage in the selected window. Quality rounds use their
+// own completion evidence; a latency sample does not establish stream success.
 const performanceMetricsSQL = `
 WITH source AS (
  SELECT u.*, t.detail,
@@ -127,6 +153,11 @@ func readAccountPerformance(ctx context.Context, db sqlExecutor, ids []int64, no
 	if err != nil {
 		return nil, err
 	}
+	return readAccountPerformanceWindow(ctx, db, ids, minutes, now, scope)
+}
+
+func readAccountPerformanceWindow(ctx context.Context, db sqlExecutor, ids []int64, minutes int, now time.Time, scope *service.PrioritySchedulingQuery) (map[int64]service.AccountPerformance, error) {
+	out := make(map[int64]service.AccountPerformance, len(ids))
 	since := now.Add(-time.Duration(minutes) * time.Minute)
 	statement := performanceMetricsSQL
 	args := []any{pq.Array(ids), since, now}
@@ -188,7 +219,10 @@ func readAccountPerformance(ctx context.Context, db sqlExecutor, ids []int64, no
 	return out, nil
 }
 func (r *accountPerformanceRepository) Read(ctx context.Context, ids []int64, now time.Time) (map[int64]service.AccountPerformance, error) {
-	return readAccountPerformance(ctx, r.db, ids, now, nil)
+	if r.display == nil {
+		return readAccountPerformance(ctx, r.db, ids, now, nil)
+	}
+	return r.readDisplay(ctx, ids, now)
 }
 func (r *accountPerformanceRepository) EnabledIDs(ctx context.Context) ([]int64, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT m.account_id FROM account_performance_monitors m JOIN accounts a ON a.id=m.account_id WHERE m.config->>'enabled'='true' AND NOT m.paused AND a.deleted_at IS NULL ORDER BY m.account_id`)
@@ -387,4 +421,15 @@ func (r *accountPerformanceRepository) Events(ctx context.Context, id int64) ([]
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func priorityRouteQueryValue(routes map[int64]string) (any, error) {
+	if routes == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(routes)
+	if err != nil {
+		return nil, err
+	}
+	return string(data), nil
 }

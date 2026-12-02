@@ -251,6 +251,7 @@ func TestIssue758HTTPOAuthPreviousResponseCannotPromiseRecovery(t *testing.T) {
 							require.Equal(t, "100", gjson.Get(value, "user").String())
 							require.Equal(t, "99", gjson.Get(value, "key").String())
 							require.Len(t, gjson.Get(value, "scope_hash").String(), 64)
+							require.EqualValues(t, 1, gjson.Get(value, "scope.AccountID").Int())
 						case strings.Contains(key, "http-response-owner:user:"):
 							require.Equal(t, "100", value)
 						case strings.Contains(key, "http-response-owner:key:"):

@@ -34,7 +34,7 @@ func TestUpstreamCredentialPreRequestRetryIsolation(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer retry-timing-fixture")
 	req, outer := requesttiming.StartAttempt(req, 7, 0)
 	calls := 0
-	client := httpClientWithGrokAccessDeniedFallback(&http.Client{Transport: preRequestRoundTripper(func(r *http.Request) (*http.Response, error) {
+	client := httpClientWithUpstreamPolicies(&http.Client{Transport: preRequestRoundTripper(func(r *http.Request) (*http.Response, error) {
 		calls++
 		defer func() { _ = r.Body.Close() }()
 		if calls == 1 {
@@ -45,7 +45,7 @@ func TestUpstreamCredentialPreRequestRetryIsolation(t *testing.T) {
 			return nil, syscall.ECONNRESET
 		}
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
-	})})
+	})}, nil)
 	resp, err := doWithOpenAIPreRequestRetry(client, req, "http://proxy.invalid", service.HTTPUpstreamProfileOpenAI)
 	outer.Response(resp, err)
 	require.NoError(t, err)

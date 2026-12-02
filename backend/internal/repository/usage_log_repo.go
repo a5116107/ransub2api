@@ -139,14 +139,14 @@ func appendUsageLogModelQueryFilter(query string, args []any, model string, sour
 }
 
 type usageLogRepository struct {
-	configuredTimezone
 	connectionOnce  sync.Once
 	connectionQueue chan service.ConnectionTrace
 	timingOnce      sync.Once
 	timingQueue     chan timingWrite
-	client          *dbent.Client
-	sql             sqlExecutor
-	db              *sql.DB
+	configuredTimezone
+	client *dbent.Client
+	sql    sqlExecutor
+	db     *sql.DB
 
 	createBatchOnce     sync.Once
 	createBatchCh       chan usageLogCreateRequest

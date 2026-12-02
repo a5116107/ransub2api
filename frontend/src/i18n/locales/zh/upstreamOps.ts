@@ -603,6 +603,7 @@ export default {
     "unknown": "结论未知"
   }
 },
+  "overviewTitle": "上游总览",
   "currentMembers": "当前账号归属",
   "memberNote": "当前配置成员独立分页，包括窗口内没有请求的账号；可下钻模型。这里只展示配置归属，不声明历史真实去向或模型支持状态。",
   "capacity": "当前配置容量",

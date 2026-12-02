@@ -42,7 +42,11 @@ func restoreQualityGroups(ctx context.Context, tx *sql.Tx, accountID int64, stat
 	// Validate the entire restore before inserting anything. A manual membership
 	// replacement must never be silently claimed as a successful rule restore.
 	diagnostic := qualityRestoreConflict("membership_already_present")
-	if err := lockLiveAccountForGroupBindings(ctx, tx, accountID); err != nil {
+	proposed := make([]int64, 0, len(state.Removed))
+	for _, group := range state.Removed {
+		proposed = append(proposed, group.GroupID)
+	}
+	if _, err := lockAndValidateAccountGroupBindings(ctx, tx, accountID, proposed); err != nil {
 		return false, err
 	}
 	conflict, allPresent := false, len(state.Removed) > 0

@@ -14,6 +14,11 @@ const scheduledTestDefaultMaxWorkers = 10
 
 // ScheduledTestRunnerService periodically scans due test plans and executes them.
 type ScheduledTestRunnerService struct {
+	oauth429Repo   OAuth429Repository
+	oauth429Slots  qualityJudgeSlots
+	oauth429Cancel context.CancelFunc
+	oauth429WG     sync.WaitGroup
+	oauth429Start  sync.Once
 	planRepo       ScheduledTestPlanRepository
 	scheduledSvc   *ScheduledTestService
 	accountTestSvc *AccountTestService
@@ -84,6 +89,7 @@ func (s *ScheduledTestRunnerService) Start() {
 	}
 	s.cancel, s.cron, s.started = cancel, c, true
 	s.startQualityTriggers()
+	s.StartOAuth429Worker()
 	c.Start()
 	logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] started (tick=every minute)")
 }
@@ -101,6 +107,9 @@ func (s *ScheduledTestRunnerService) Stop() {
 		return
 	}
 	s.stopped = true
+	if s.oauth429Cancel != nil {
+		s.oauth429Cancel()
+	}
 	s.stopDone = make(chan struct{})
 	done := s.stopDone
 	if s.cancel != nil {
@@ -116,6 +125,7 @@ func (s *ScheduledTestRunnerService) Stop() {
 	s.lifecycleMu.Unlock()
 	defer close(done)
 	s.triggerWG.Wait()
+	s.oauth429WG.Wait()
 	if cronDone != nil {
 		<-cronDone
 	}
@@ -163,7 +173,8 @@ func (s *ScheduledTestRunnerService) runScheduled(parent context.Context) {
 	}
 	// Group tests run beside the account plans rather than after them.
 	var groupRuns sync.WaitGroup
-	groupRuns.Add(2)
+	groupRuns.Add(3)
+	go func() { defer groupRuns.Done(); s.runDomesticRouteProbes(ctx) }()
 	go func(ctx context.Context) { defer groupRuns.Done(); s.candyMonitor.RunDue(ctx, now) }(ctx)
 	go func(ctx context.Context) {
 		defer groupRuns.Done()
@@ -330,13 +341,20 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	}
 	saveCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
-	if err := s.scheduledSvc.SaveResult(saveCtx, plan.ID, plan.MaxResults, result); err != nil {
+	saved, saveErr := s.scheduledSvc.saveResult(saveCtx, plan.ID, plan.MaxResults, result)
+	if err := saveErr; err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d SaveResult error: %v", plan.ID, err)
 	}
 
+	if !saved {
+		return false
+	}
+	if ctx.Err() == nil && result.Status == "success" {
+		result.grokRecovery.complete(ctx, s.accountTestSvc.accountRepo)
+	}
 	// Auto-recover account if test succeeded and auto_recover is enabled.
 	if ctx.Err() == nil && result.Status == "success" && result.BudgetDeferral == nil && plan.AutoRecover {
-		s.tryRecoverAccount(ctx, plan.AccountID, plan.ID)
+		s.tryRecoverAccount(ctx, plan.AccountID, plan.ID, result.grokRecovery)
 	}
 
 	return true
@@ -368,12 +386,17 @@ func (s *ScheduledTestRunnerService) runAvailabilityCoverage(ctx context.Context
 }
 
 // tryRecoverAccount attempts to recover an account from recoverable runtime state.
-func (s *ScheduledTestRunnerService) tryRecoverAccount(ctx context.Context, accountID int64, planID int64) {
+func (s *ScheduledTestRunnerService) tryRecoverAccount(ctx context.Context, accountID int64, planID int64, grokRecovery ...*grokTestRecovery) {
 	if s.rateLimitSvc == nil {
 		return
 	}
 
-	recovery, err := s.rateLimitSvc.RecoverAccountAfterSuccessfulTest(ctx, accountID)
+	// Grok's observer owns the generation-fenced recovery. Broad recovery here
+	// would clear a newer 429 or an exhausted-200 observation after saving.
+	recovery, err := s.rateLimitSvc.RecoverAccountState(ctx, accountID, AccountRecoveryOptions{
+		preserveGrokScopedBlocks: true,
+		preserveGrokRuntimeState: len(grokRecovery) > 0 && grokRecovery[0] != nil && grokRecovery[0].observed,
+	})
 	if err != nil {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] plan=%d auto-recover failed: %v", planID, err)
 		return

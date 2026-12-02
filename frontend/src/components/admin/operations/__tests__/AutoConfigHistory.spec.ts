@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
+import { createPinia } from 'pinia'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import AutoConfigHistory from '../AutoConfigHistory.vue'
 import { getAutoConfigEvents, type AutoConfigEvent, type AutoConfigEventsPage } from '@/api/admin/autoConfig'
@@ -21,7 +22,7 @@ const event = (id: number, kind: AutoConfigEvent['kind'] = 'concurrency_upgraded
 })
 let wrapper: VueWrapper | undefined
 function render() {
-  wrapper = mount(AutoConfigHistory, { props: { refreshKey: 0 } })
+  wrapper = mount(AutoConfigHistory, { props: { refreshKey: 0 }, global: { plugins: [createPinia()] } })
   return wrapper
 }
 beforeEach(() => {
@@ -31,6 +32,35 @@ beforeEach(() => {
 })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined })
 describe('AutoConfigHistory', () => {
+  it.each([
+    { wrong: 2, limited: undefined, expectedLimited: 0 },
+    { wrong: 1, limited: 1, expectedLimited: 1 },
+    { wrong: 0, limited: 2, expectedLimited: 2 },
+  ])('distinguishes wrong and rate-limited candy confirmations: $wrong / $expectedLimited', async ({ wrong, limited, expectedLimited }) => {
+    const row = event(43, 'degradation_applied')
+    row.details.degradation = {
+      revision: 'confirmed', models: [], threshold_percent: 50, degradation_percent: 60,
+      quality_samples: 10, window_start: 'start', window_end: 'end', concurrency_cap: 6,
+      trigger_reason: 'probe_and_candy_retests',
+      candy_review: { model_id: 'tested-model', incorrect: wrong, rate_limited: limited },
+    }
+    vi.mocked(getAutoConfigEvents).mockResolvedValue({ items: [row], has_more: false })
+    const view = render()
+    await flushPromises()
+    expect(view.text()).toContain(`tested-model 糖果复核 · 答错 ${wrong} 次，答题限流 ${expectedLimited} 次`)
+    expect(view.text()).not.toContain('undefined')
+  })
+
+  it('shows the five actual HTTP rejections as the model restriction reason', async () => {
+    const row = event(42, 'oauth429_review_completed')
+    row.details.oauth429 = { model: 'example', trigger_id: 'fixture', reason: 'five_consecutive_429', model_blocked: true,
+      runs: Array.from({ length: 5 }, (_, i) => ({ id: 'run-' + i, result_id: 'result-' + i, verdict: 'rate_limited' })) }
+    vi.mocked(getAutoConfigEvents).mockResolvedValue({ items: [row], has_more: false })
+    const view = render()
+    await flushPromises()
+    expect(view.text()).toContain('追加测试连续 5 次 429')
+    expect(view.text()).toContain('已限制该模型')
+  })
   it('shows only the applied degradation actions and reads legacy events as concurrency plus models', async () => {
     const legacy = event(13, 'degradation_applied')
     legacy.details.degradation = { revision:'legacy',models:['gpt-6-luna'],threshold_percent:50,degradation_percent:60,quality_samples:10,window_start:'start',window_end:'end',concurrency_cap:6 }

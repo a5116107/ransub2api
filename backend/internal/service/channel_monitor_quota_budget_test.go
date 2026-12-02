@@ -284,7 +284,7 @@ func TestCNProviderBalanceCheckMonitoringBudgetDispatchAndRecovery(t *testing.T)
 					delete(account.Credentials, "base_url")
 					target, err := http.NewRequest(http.MethodGet, kimiQuotaURL(account.GetOpenAIBaseURL()), nil)
 					require.NoError(t, err)
-					path, body = target.URL.Path, `{"limits":[]}`
+					path, body = target.URL.Path, `{"limits":[{"detail":{"limit":100,"remaining":80}}]}`
 				}
 				upstream = &commandCodeAlphaUpstream{responses: map[string]commandCodeAlphaResponse{path: {status: http.StatusOK, body: body}}}
 			} else {
@@ -569,19 +569,30 @@ func TestChannelMonitorQuotaBudgetAntigravityCacheAndPhysicalRequests(t *testing
 		require.NoError(t, err)
 		require.True(t, snapshot.Success)
 	}
-	require.EqualValues(t, 2, sends.Load(), "models and subscription are distinct; cached waiters send nothing")
-	require.Len(t, budget.requests, 3)
-	require.Equal(t, 2, budget.released)
+	require.EqualValues(t, 3, sends.Load(), "models, subscription and quota summary are distinct; cached waiters send nothing")
+	require.Len(t, budget.requests, 4)
+	require.Equal(t, 3, budget.released)
 	for _, request := range budget.requests {
 		require.False(t, request.MeterTokens, "non-generation POST does not fabricate unknown Token usage")
 	}
 	fetcher.cache = make(map[int64]monitorQuotaCacheEntry)
 	usage.cache.antigravityCache.Delete(account.ID)
+	before := sends.Load()
+	budget.denyAt = len(budget.requests) + 3
+	snapshot, err = fetcher.Fetch(t.Context(), account.ID)
+	require.Nil(t, snapshot, "a locally deferred quota summary must not publish a successful probe")
+	require.True(t, IsMonitoringProbeBudgetFailure(err))
+	require.EqualValues(t, before+2, sends.Load(), "the denied summary must not reach the provider")
+	_, cached = usage.cache.antigravityCache.Load(account.ID)
+	require.False(t, cached)
+	require.Empty(t, fetcher.cache)
+	budget.denyAt = 0
+	before = sends.Load()
 	budget.releaseErr = errors.New("fixture settlement failure")
 	snapshot, err = fetcher.Fetch(t.Context(), account.ID)
 	require.Nil(t, snapshot)
 	require.True(t, IsMonitoringProbeBudgetFailure(err))
-	require.EqualValues(t, 3, sends.Load(), "settlement failure after models must stop the subscription follow-up")
+	require.EqualValues(t, before+1, sends.Load(), "settlement failure after models must stop the subscription follow-up")
 	_, cached = usage.cache.antigravityCache.Load(account.ID)
 	require.False(t, cached)
 	require.Empty(t, fetcher.cache)

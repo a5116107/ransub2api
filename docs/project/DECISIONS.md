@@ -5941,3 +5941,56 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 当前并发树在498项通过后全量`vue-tsc --noEmit`也exit0；它是当前未提交输入的型检，不是重构的全管理旅程/生产证明。前端本轮及未知归属改动全部保留未暂存；单一后台/计划文档提交不夹带它们，不运行CI/推送/PR/部署。
 - 用户授权继续推进全局任务、解除并发UI归属阻塞并清理死代码/技术债务：原位合拢`D7.4-C2.1`前端（提取共享`ProcurementEvaluatedGates.vue`与`validCandidate`，删除`ProcurementCatalogManager.vue`重复门渲染/校验）与工作台低心智四阶段流水线导航、五态线路结论徽标重构，彻底移除废弃V1文件（`ChannelOperationsView.vue`、`ChannelOperationsMetrics.vue`、`ChannelOperationsView.spec.ts`）及`channelOperations.ts`未引用旧查询函数和95个冗余`channelOps`中英词条。全仓检索旧符号（`ChannelOperationsView`、`ChannelOperationsMetrics`、`getChannelOperationsOverview`等）残留引用为0，变更目录`TODO/FIXME/XXX`为0。终稿7套Vitest共655项（`procurementSources.spec.ts` 214、`ProcurementSourceModelMonitoring.spec.ts` 25、`ProcurementCatalogManager.spec.ts` 210、`ProcurementSourceInventory.spec.ts` 46、`UpstreamChannelOperationsView.spec.ts` 127、`UpstreamLineCards.spec.ts` 30、`localeKeyCompleteness.spec.ts` 3）全绿，17个前端变更文件ESLint `--max-warnings=0`零告警，`vue-tsc --noEmit` exit 0。`D7.4-C2.1`标记为`done`，同步更新设计文档与`STATE.md`并本地提交收口，保持工作区干净。
 
+
+
+## 2026-11-22 D9.1.9 Codex目标上下文定向稳定热修复
+
+- 最近4小时6次入口400未选上游；独立的4次账号16上游502分列。旧日志无请求正文，不断言全部为同一输入。
+- 生产最小agent.goal_objective/no-call-id请求重现截图400；Codex公开wire快照确认该目标上下文并非真实工具结果。
+- 原Page上下文归一化扩展并原位更名为Agent上下文；目标以JSON引用的不可信数据包装保留，真实call_id/未知形状/重复字段不转换，顺序/大整数/历史保留。
+- 开发主线API-key/OAuth和两种stream路径双轮race256通过；更广续接回归426通过。稳定候选只提升兼容代码及相关测试，不带入开发Grok夹具修正或其他在研能力。
+- 无数据库迁移、账号/分组/预算或代理配置变化。版本2.21.0-ransub.9；构建、发行及生产验收分别留证；不运行CI，原.8及持久数据保留作回退。
+
+### 2026-11-22 D9.1.9 — Goal 上下文热修复上线及首输出保护
+
+- 续接唯一 H 盘工作树及既有 project-state-hub、quality-guard、systematic-debugging、dev-workbench、delivery-ops、server-access。稳定应用源为 de8b86ed8916c012f5421cc00c4fdd97eec8d6f3，开发仍沿 feat/automated-upstream-supply；不把在研自动供应池带入生产，不新建 clone/worktree，不运行 CI。
+- 生产 2026-11-22 16:27–20:27（香港时间）的 4 小时日志分列：6 次入口 invalid_request_error/400 尚未选账号；账号 16 有 4 次、账号 7 有 3 次上游流内 502；另 1 次账号 7 的响应头 504 已切账号 16 恢复并产生唯一成功用量。后者后台记录是已恢复事件，不计作最终请求失败。历史没有原始请求正文，最小 Goal 请求重现相同 400 只证明该兼容缺口，不断言六次历史输入完全相同。
+- 原 Page 上下文实现原位扩为 Agent 并更名，支持 agent.goal_objective 无 call_id 的正式上下文形状。目标以 JSON 引用的不可信数据包装；原真实工具关联、未知形状、重复字段、完整历史及大整数保留。旧实现/符号已删除，非并行实现。开发 Grok 重试夹具按第一笔物理发送后变化账号，不再假定发送前只有一次账号读取；仍断言重试复核和不合格零发送。该夹具修正未提升生产。
+- 复用匹配源码的稳定 handler 双轮 race 256、开发续接 426、准入 95 条父子通过事件，均零 fail/skip；本轮六个源码/测试文件 SHA256 与 source.json 全部一致。另实际执行 production-boundary-final.jsonl：15 顶层/60 含子例通过，handler 1.270s、service 2.446s，零 fail/skip；覆盖 Goal/API-key/OAuth、真实孤立工具拒绝、元数据/心跳不解除首输出保护及输出后失败不重放。first-output-config-regression.jsonl：27 顶层/29 含子例通过，config 2.405s、handler 3.372s、service 11.435s，零 fail/skip；两组有重叠，不相加成独立场景。继承完整 lint 的 0 issues.、格式及构建证据按匹配源码复用。
+- 本机验证包公开为 v2.21.0-ransub.9，制品二进制 SHA256 c8cec584a18135fe373f72b7e247588264206b1aa9360ea4d214f8aa48fa96ff。预构建镜像封装 45022063206 成功，仅 publish-prebuilt-image 执行，其余编译/测试等 job skipped；原 release.yml 已恢复 active。镜像固定摘要 bfea56342282ccd674192ae9c33486cd003a2dd65638d938a657a0605040a7f2，标签/源码/程序三项逐一匹配，不用可变 latest 作为加载证明。
+- 承接既有生产数据副本四阶段：旧版、候选、回退、再次升级全部通过，16 账号/2 分组及 432 条原迁移保持。20:29 实际通过原 Caddy 维护路由排空、干净退出、固定镜像升级和同镜像重建；已删除维护路由。加载哈希与制品一致，原 PG/Redis 容器 ID 和业务配置保持。无 schema 变更，原 .8 程序、数据库及配置回退材料保留。
+- 三次账号 7 的约 901–903 秒 502，经脱敏关联读取保存的上游事件体后均为 `response.failed`，错误 `code=upstream_timeout`、`type=bps_stream_error`；这是 BPS 路径回传的上游终态，不是本服务发起的普通流空闲超时。四次账号 16 的约 42 秒 502 也为上游直接回传的无输出 `response.failed/upstream_error`。这些与六次请求前 Goal 400 分属不同阶段，不能统归一个根因。进入已提交流以后不跨账号重放，避免丢失输出、重复工具执行和采购计费；本次 120/300 秒计时器只覆盖首语义输出前安全切换，不能宣称修复 BPS 已开始输出后的长流终态。
+- 线上已保存的响应头超时 enabled/60 秒覆盖 Compose 默认 20 秒；5 分钟累计 3 次失败、暂停 1 分钟的保护保持。首输出上限此前未在 Compose 显式配置。经用户明确接受首输出前重试可能重复采购计费后，只新增 GATEWAY_OPENAI_FIRST_OUTPUT_TIMEOUT_SECONDS=120 和 GATEWAY_OPENAI_HIGH_EFFORT_FIRST_OUTPUT_TIMEOUT_SECONDS=300。先对比 docker compose config，除这两项外完整配置相同，再于 20:37 排空重建；仍为同一 .9 程序，配置前后账号/分组及 PG/Redis 不变。原逻辑最多一次首输出换线，高推理为 high/xhigh/max；正常输出后的流不受该首输出计时器截断，原 60 秒头等待仍独立生效。
+- 配置备份保存在 hk2:/opt/sub2api/deploy/backups/ransub2api-2.21.0-ransub.9/docker-compose.pre-first-output.yml。撤销两项时恢复该配置并沿相同排空/重建方式激活，保持 .9 与现有持久数据；应用回退另用原 .8 材料。配置回退文件已留存，未将“可回退”冒称已实际回退该项线上配置。
+- 公网真实 HTTPS/认证后台与浏览器 1440/390 核验两次：版本均 .9/latest=.9/has_update=false；判题账号不足显示中性未知，不显示失败通过混淆，零浏览器/网络错误及业务配置写入。带 Goal 无 call_id 的请求分别在 2.812s、2.891s 完整输出、各恰好一个 response.completed 和一条自身 client-request-id 用量；第二次已独立读取运行容器 120/300 环境与相同程序哈希。真实孤立工具结果仍 400。仅证明这些公网场景，未人为触发生产 120/300 秒超时或宣称原 Mac 长历史全部恢复。
+- 最小证据沿 H:/Root/DevCache/evidence/sub2api-production-failover/codex-goal-context：recent-errors-before.json、correlated-upstream-logs.json、stream-failure-analysis.json、recent-recovery.json、pull/deploy/verify/tune.log、public-smoke-before-timeout.json、public-smoke.json 及回归日志。切换配置后的请求错误/成功日志已从生产错误表及 usage 表读取关联复核；没有把最初被拦截的等价只读日志命令当作已执行。原 Mac 旧失败会话恢复仍需真实会话重试证据，归 D9。
+- 线上已退出的 .9 候选程序精确清理 164335776 bytes，回退程序与备份保留。继承 service/data、历史拒删 scratch、可复用 source/依赖/Go 缓存不删除、不纳入提交或藏入 ignore。STATE、唯一设计与开发 VERSION 原位更新；原 28 项 20 done/8 部分不变，未将 D9 或完整供应池计为完成。稳定分支仅补上线文档，不改变发布应用源码；任务交付身份与终稿稳定测试结果另按实际完成追加。
+- 最终原稳定源码目录实际执行同一首输出配置/恢复命令，STABLE_TIMEOUT_TEST_EXIT=0：27 顶层/29 含子例通过，0 fail/skip，config 2.398s、handler 3.359s、service 11.475s。含原配置环境变量加载、高推理 120/300 分流、首输出超时取消、元数据/心跳保护、输出后不重放及至多一次换线；与开发回归重复覆盖，不合计。gofmt、git diff --check、旧 normalizeCodexPageContext/日志符号零引用及 STATE 8132bytes/94行/检查点681bytes检查通过。
+- 20:47:42 新生产请求记录 9643 提供实际切换证据：账号 7 的上游 429 作为可恢复尝试，随后账号 16 完成，同一个 client_request_id 仅有一条 usage（219921 input / 2161 output），耗时 79.034 秒，最终 HTTP 状态 200；两个账号当前均 active 且 schedulable。此例证明限流后可换线和唯一结算，不代表之前的 BPS 长流故障已恢复；失败尝试是否被上游计费仍未知。证据 recent-recovery.json。
+
+
+### 2026-11-28 D8.5：未回传usage取消的双版真实CLI补验
+
+- 当前.1/.2部分usage四取消成功后继续执行依赖就绪的未知usage边界，不将它误列为供应商外部等待。原verify_request_settlement仅接受已观察用量，新增正负两类回归先RED为缺usage_reported参数（2测试/4错误，验证工具缺口而非业务故障）；原位扩展同一断言函数，未报告usage时须usage/claim/quote全0，任一伪造行即失败。已有socket测试同时覆盖两关闭方式×有无usage，不新增并行实现或宽松skip。
+- 原overlap-requests从4取消原位扩为8，未知场景在peer真实恢复且唯一结算后再查原轮ID，并最终核对总量只增4个已报告部分轮+8个恢复轮，共12份usage/claim/quote，防止过早空查放行。原完整18轮/6续接/6拒绝、物理峰值1与无重放边界保持。README与唯一设计同步未知≠0；未在本地计费不代表供应商未发生成本。
+- Windows实际unittest43/2.481s、WSL矩阵43/1.178s均OK/无skip，ruff E9/F63/F7/F82“ All checks passed!”、git diff --check通过。WSL复用原解释器/依赖，仅复制小工具到原生/tmp，finally确认OWNED_WSL_SCRATCH_REMOVED True；未重跑已验证应用构建或执行CI。
+- 新真实CLI再使用同一.1/.2不可变归档及生产已核验.2文件的只读挂载，不重建已回收候选程序。验证工具SHA4d96133ce161b7c413ea4dc8de824375a8cbc264d18c7382511f3fbd689e17d7；r18-unreported-usage-overlap.log实际exit0/passed=true。双方向×normal/abort×有无usage共8取消、8peer恢复；4已报告轮仅input3/output2各唯一结算，4未报告轮input/output/account/group/rate均null、usage/claim/quote均0；槽释放/无成功终态/不重放全部成立。管理/HTTP及四阶段回退重升仍通过，10个ID资源和owned remote根全部回收，生产写入0。
+- 源码差异仅发行验收工具/测试与对应文档，不修改应用、schema或生产配置，也不为其制造.3新发行。原.5/.6仍不兼容、D8区域/后台/全能力与D9历史520验收保持，原28项20done/8部分不改。此次只读取证曾因默认GBK、单行括号及JSON多行包装解析报错，均在实际投影前失败，显式UTF-8/逐行JSON修正后取证成功，不计为业务失败或改变原断言。
+
+### 2026-12-03 R2：生产/研发同目录整合恢复与回归修正
+
+- 沿唯一 H 盘 feat/automated-upstream-supply、HEAD 29ac582cb 和 MERGE_HEAD 3771b9d37 恢复；135冲突入口已解决，未创建checkout/stash/并行实现。用户继续授权保存/推送/发行/生产部署，保持不CI；商城审查转为另一个已授权任务，本轮重新聚焦sub2api，商城未推送或发布。
+- 已保留生产流量/余额预测/凭证守护/工单、自研倍率准入、共享Key、会话/缓存归属和监测预算。补402加性恢复诊断表，不改已应用SQL；500生产迁移记录中当前仍存在的496份按迁移runner的TrimSpace SHA256逐一匹配，4份生产源本就未跟踪，不伪报新缺失。
+- 首轮全量失败原样保留。复合产品价格卡补明确OpenAI厂商（不按模型名猜厂商）；BPS wire省略Fast时不冒充Fast执行，搜索稀疏终态保留真实物理调用数，流中断保留既有response.failed终态；修正相应旧测试。恢复观察员本人诊断路由，普通用户403/异主404，管理员原始诊断不受投影修改。
+- 原CN排序后按空槽即时补位，快任务可在较老goroutine到达预算准入前抢走最后份额；改为限4路的配额波次，独立串行余额lane继续并行，不让余额慢请求冻结配额。Kimi月度是新支持窗口，未知季度仍不算证据。Antigravity新增summary请求补统一预算失败终检，失败不发布/缓存成功结论，业务请求不变。
+- Windows重点race：service5.849s/repository2.002s；监测/预算原完整选择器三轮race2.853s，均exit0。NewAPI真实PG/race71.922s退出0：已知0倍率同步成本0，unknown保持旧成本，售价倍率不改。前端重点396项通过、vue-tsc/8路径ESLint退出0；原全量8154通过/53skip及14失败保留，最终全量复验运行。
+- Linux首全量87包通过；schema只读.entc、工具fixture漏挂载、observer路由缺失和WS终态归属边界失败分别保留，不混同环境错误与业务错误。schema修正验证挂载后43.427s退出0，工具夹具按原仓只读补挂，不复制源码。余WS跨节点交付锁与最终静态/整合复验仍执行；未以现有子验收关闭R2或原28项20done/8部分。
+- 生产只读取证仍2.25.5-ransub.2/86a1db655，镜像9caa3b38、运行程序SHA8933a61e0f85；APP/PG18/Redis8健康。无生产切换、删库、改价或重发旧失败请求。回退/发行工具继续复用原sub2api-stable-sync/ops.py及既有备份布局；最终发布前仍需同包四阶段副本演练与业务验收。
+- 最小证据沿H:/Root/DevCache/evidence/sub2api-quality-evidence/supply-merge-*；共享Go/前端缓存保留。首轮gofmt因backend工作目录与Git根相对路径不符只返回路径错误，未写源码；改用仓库根后实际格式校验通过。首次STATE字节检查8373/103在写入前失败，压缩到8082/99后保存，未丢任务或外部等待。
+
+- 续接终态归属修复保留实际发送时的厂商/线路/模型/服务档快照，在原交付锁内、写入成功且未取消后发布 owner/account，再提交交付证据；新增失败写入/取消/发送后凭据变更回归，单独定向 service1.597s 通过。扩大回归仍按真实结果推进，不据单例关闭 R2。
+- 合并夹具重复嵌入 OpenAIResponseOwnerCache，Go 方法提升产生歧义，两个 wrapper 实际不再实现该可选能力；新增编译期断言得到 ambiguous selector GetResponseOwner 的红测后，删除 delivery 接口内重复嵌入，保留两个 wrapper 的显式转发与断言。不是放宽生产归属检查。旧 native owner 用例要求仅凭 instructions 编辑丢弃明确 response 指针，与当前已保留的身份隔离合同冲突；改断言为指针/当前输入/新指令原样保留，撤销归属后仍拒绝，不改生产策略。
+- Windows 内置 redis-server 实际为3.0.504；独立临时进程实测 TIME 后 SET PX 返回 Write commands not allowed after non deterministic commands，解释该环境下 Issue805 的 store_unavailable，不解释为生产Redis8故障。临时进程/目录已回收，完整真实Redis验证沿 Linux 执行。Windows扩大失败原日志保留，不冒称全绿。
+- 整合前端全量终稿672文件、8348通过/53跳过，527.02s；原规则完整lint终稿 exit0/0 issues。发行工具原Windows43测试因WSL bash路径7错误/NTFS POSIX模式1失败；同一源码WSL原生临时目录43测试exit0，演练工具52测试exit0/2.297s。保留首轮失败，不修改权限断言或使用mock结果冒充真实迁移。
+
+- 歧义夹具修正和明确指针原样保留终稿：Windows三轮race service57.072s/handler25.894s全部exit0；Linux实际Redis8的Issue715/805等完整handler三轮75.752s通过。Linux service此前54.510s仍编译了修改前的旧测试断言，已保留该失败；仅按变化输入复验service与其余首轮失败边界，不重复已匹配的handler。未触发供应商、生产配置或计费写入。

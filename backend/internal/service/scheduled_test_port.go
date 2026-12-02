@@ -13,6 +13,10 @@ type PelicanTestConfig struct {
 	ToolCallEvidenceValidForSeconds int                  `json:"tool_call_evidence_valid_for_seconds,omitempty"`
 	ToolCallResult                  *ToolCallProbeResult `json:"tool_call_result,omitempty"`
 	Availability                    *AvailabilityPolicy  `json:"availability,omitempty"`
+	Ciallo                          *CialloEvidence      `json:"ciallo,omitempty"`
+	// Result-only evidence from the terminal answer request and the round classifier.
+	QualityHTTPStatus int `json:"quality_http_status,omitempty"`
+	Quality429Streak  int `json:"quality_429_streak,omitempty"`
 	// Optional display name stored in the existing configuration JSON.
 	RuleName string `json:"rule_name,omitempty"`
 	// Filled only on saved result snapshots, never used to configure a rule.
@@ -45,6 +49,10 @@ type PelicanTestConfig struct {
 
 // ScheduledTestPlan represents a scheduled test plan domain model.
 type ScheduledTestPlan struct {
+	degradationRetest bool
+	// Populated only from the repository's one-shot manual trigger marker.
+	ManualQualityRun               bool      `json:"-"`
+	ManualQualityRunID             string    `json:"-"`
 	AvailabilityFaultVersion       int64     `json:"-"`
 	AvailabilityAccountFingerprint *[32]byte `json:"-"`
 	// Execution-only target. A pinned grant is never accepted from API JSON.
@@ -59,8 +67,6 @@ type ScheduledTestPlan struct {
 	QualityFaultRound         string            `json:"-"`
 	QualityBatchEvaluated     bool              `json:"-"`
 	QualityBatchModels        map[string]string `json:"-"`
-	// Populated only from the repository's one-shot manual trigger marker.
-	ManualQualityRun bool `json:"-"`
 	// Request-only: importing configuration preserves this target's ownership.
 	PreserveQualityState     bool                      `json:"-"`
 	QualityRestoreDiagnostic *QualityRestoreDiagnostic `json:"-"`
@@ -94,6 +100,9 @@ type ScheduledTestResult struct {
 	// Derived for a detail read; never saved or accepted as rule configuration.
 	QualityMeasurementValidity *QualityMeasurementValidity `json:"quality_measurement_validity,omitempty"`
 	ToolCallValidity           *ToolCallProbeValidity      `json:"tool_call_validity,omitempty"`
+	// Attempt-local Grok recovery evidence; never accepted from or stored in JSON.
+	grokRecovery *grokTestRecovery
+
 	// Runtime-only; set solely from an actual own-credential OAuth HTTP 401.
 	DirectOAuth401        bool `json:"-"`
 	DirectOAuthRevoked401 bool `json:"-"`
@@ -158,6 +167,7 @@ type ScheduledTestResultRepository interface {
 }
 
 type QualityHistoryResult struct {
+	Quality429Streak int `json:"quality_429_streak,omitempty"`
 	PelicanHistoryResult
 	RoundComplete bool    `json:"round_complete"`
 	ExpectedCount *int    `json:"expected_count"`

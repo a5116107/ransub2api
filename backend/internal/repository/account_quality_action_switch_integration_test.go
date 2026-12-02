@@ -74,6 +74,7 @@ func TestQualityIsolationSwitchRestoresLegacyAccountActionAtomically(t *testing.
 			got, err := f.plans.ApplyQualityOutcome(ctx, &stale, f.until, "failed")
 			require.NoError(t, err)
 			require.Equal(t, "stale_run", got)
+			require.NoError(t, f.plans.FinishPelican(ctx, f.plan.ID, f.until, time.Now()))
 			f.plan = updated
 			// A new policy starts a new execution; API reads do not carry the
 			// previous worker's private route fence into a restarted worker.

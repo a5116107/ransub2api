@@ -324,7 +324,7 @@ func (d *monitoringProbeCoverageBillingDemand) addNewAPI(target MonitoringProbeC
 	// real builder to retain additional final credentials, excluding the known
 	// management Authorization header which is represented by the ID group.
 	headers := make(http.Header)
-	applyNewAPIManagementHeaders(headers, &target.Account, target.NewAPIAuthorizationUserID, "")
+	applyNewAPIManagementHeaders(context.Background(), headers, &target.Account, target.NewAPIAuthorizationUserID, "")
 	headers.Del("Authorization")
 	if d.addCredentials(headers, 5, true) {
 		d.credentialTargets++

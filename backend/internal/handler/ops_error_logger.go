@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/serverless"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -1146,11 +1147,30 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		}
 
 		status := c.Writer.Status()
+		if serverless.ForwardClientCanceled(c) {
+			// The primary may not have parsed the body/model before transfer.
+			// Record the local outcome without inventing an upstream response.
+			service.MarkOpsClientCancellation(c, false)
+			logOpsStreamError(c, ops, status)
+			return
+		}
 		// Trust only the forwarding boundary's local marker. The captured SSE
 		// parser cannot distinguish a bridge failure from an upstream failure and
 		// otherwise overwrites real HTTP 200 evidence with a synthetic 502.
-		if marked, ok := service.GetOpsStreamError(c); ok && marked.BridgeFailure != nil {
-			logOpsStreamErrorValue(c, ops, status, marked)
+		if marked, ok := service.GetOpsStreamError(c); ok && (marked.BridgeFailure != nil || marked.TransportFailure != nil || marked.RecoveryFailure != nil || marked.UpstreamWSFailure != nil) {
+			// A trusted final marker must not erase failures from earlier WS turns.
+			logOpsStreamError(c, ops, status)
+			return
+		}
+		// A complete context rejection has already been classified at the
+		// semantic boundary. The captured terminal's generic message cannot
+		// discard its request ownership or SLA exclusion.
+		if marked, ok := service.GetOpsStreamError(c); ok && marked.RequestScoped &&
+			service.IsOpsContextLimitRejection(marked.IntendedStatus, 0, marked.Code+" "+marked.Message) {
+			logOpsStreamError(c, ops, status)
+			if opsStreamErrorsAllRequestScoped(service.GetOpsStreamErrors(c)) {
+				logOpsRecoveredUpstream(c, ops, status)
+			}
 			return
 		}
 		body := w.capturedBytes()
@@ -1305,6 +1325,9 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			}
 		}
 		suppressOpsUpstreamAttributionForClientRejection(entry)
+		if status := c.GetInt(service.OpsContextRejectionStatusKey); status > 0 {
+			entry.UpstreamStatusCode = &status
+		}
 
 		if apiKey != nil {
 			entry.APIKeyID = &apiKey.ID
@@ -1533,8 +1556,39 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 			errorBody = string(payload)
 		}
 	}
+	if failure := streamErr.RecoveryFailure; failure != nil {
+		fields := gin.H{"type": normalizedType, "code": streamErr.Code, "message": streamErr.Message,
+			"protocol": failure.Protocol, "turn": streamErr.Turn, "phase": failure.Phase, "outcome": "failed",
+			"subreason":   service.OpenAIRecoverySubreason(failure.Subreason),
+			"wire_status": wireStatus, "status": streamErr.IntendedStatus}
+		if failure.RequestWritten != nil {
+			fields["request_written"] = *failure.RequestWritten
+		}
+		if failure.Controls != nil {
+			fields["controls"] = failure.Controls
+		}
+		if payload, err := json.Marshal(gin.H{"error": fields}); err == nil {
+			errorBody = string(payload)
+		}
+	}
+	if failure := streamErr.UpstreamWSFailure; failure != nil {
+		fields := gin.H{"type": normalizedType, "code": streamErr.Code, "message": streamErr.Message,
+			"protocol": "websocket", "turn": streamErr.Turn, "phase": failure.Phase,
+			"wire_status": wireStatus, "status": streamErr.IntendedStatus, "execution_state": "unknown"}
+		if failure.CloseCode != 0 {
+			fields["upstream_close_code"] = failure.CloseCode
+		}
+		if payload, err := json.Marshal(gin.H{"error": fields}); err == nil {
+			errorBody = string(payload)
+		}
+	}
 	if streamErr.BridgeFailure != nil {
 		if payload, err := json.Marshal(gin.H{"error": streamErr.BridgeFailure.Details()}); err == nil {
+			errorBody = string(payload)
+		}
+	}
+	if streamErr.TransportFailure != nil {
+		if payload, err := json.Marshal(gin.H{"error": streamErr.TransportFailure.ErrorFields()}); err == nil {
 			errorBody = string(payload)
 		}
 	}
@@ -1637,7 +1691,31 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		}
 		entry.UpstreamErrorMessage, entry.UpstreamErrorDetail = nil, nil
 	}
+	if streamErr.RecoveryFailure != nil {
+		entry.ErrorPhase, entry.ErrorOwner, entry.ErrorSource = "internal", "platform", "gateway"
+		entry.IsBusinessLimited = false
+		entry.UpstreamStatusCode, entry.UpstreamErrorMessage, entry.UpstreamErrorDetail = nil, nil, nil
+		entry.UpstreamErrors = nil
+	}
+	if streamErr.TransportFailure != nil {
+		entry.ErrorPhase, entry.ErrorType = "network", "transport_error"
+		entry.ErrorOwner, entry.ErrorSource, entry.Severity = "provider", "upstream_transport", "error"
+		entry.StatusCode, entry.UpstreamStatusCode = wireStatus, nil
+		entry.IsBusinessLimited = false
+		entry.UpstreamErrorDetail = nil
+	}
+	if streamErr.UpstreamWSFailure != nil && !streamErr.RequestScoped {
+		entry.ErrorPhase, entry.ErrorOwner, entry.ErrorSource = "upstream", "provider", "upstream_transport"
+		entry.IsBusinessLimited = false
+		// A WS business status is not an HTTP response from the provider.
+		entry.UpstreamStatusCode, entry.UpstreamErrorMessage, entry.UpstreamErrorDetail = nil, nil, nil
+		entry.UpstreamErrors = nil
+	}
 	suppressOpsUpstreamAttributionForClientRejection(entry)
+	if streamErr.RequestScoped && streamErr.Code == "context_length_exceeded" && streamErr.UpstreamStatus > 0 {
+		status := streamErr.UpstreamStatus
+		entry.UpstreamStatusCode = &status
+	}
 
 	if apiKey != nil {
 		entry.APIKeyID = &apiKey.ID
@@ -1703,8 +1781,20 @@ func applyOpsStreamErrorSnapshot(entry *service.OpsInsertErrorLogInput, streamEr
 	}
 }
 
+// Only the trusted local marker identifies this final request outcome; an
+// arbitrary upstream error body cannot opt out of account observations.
+func isOpsRequestSizeRejection(c *gin.Context) bool {
+	errType, _ := service.OpsLocalErrorType(c)
+	return service.IsOpsRequestScopedError(c) && errType == "request_too_large"
+}
+
 func shouldSkipFinalOpsFailure(c *gin.Context) bool {
 	if c == nil {
+		return false
+	}
+	// A preceding repair attempt's rule belongs to that attempt, not the final
+	// request-size rejection. Retain its event and SkipMonitoring snapshot.
+	if isOpsRequestSizeRejection(c) {
 		return false
 	}
 	if v, ok := c.Get(service.OpsSkipPassthroughKey); ok {
@@ -2161,6 +2251,8 @@ func inferStreamFailureStatus(_ *gin.Context, parsed parsedOpsError) int {
 		return http.StatusUnauthorized
 	case "invalid_request_error":
 		return http.StatusBadRequest
+	case "request_too_large":
+		return http.StatusRequestEntityTooLarge
 	case "overloaded_error", "service_unavailable_error":
 		return http.StatusServiceUnavailable
 	}
@@ -2213,6 +2305,7 @@ func guessPlatformFromPath(path string) string {
 func isKnownOpsErrorType(t string) bool {
 	switch t {
 	case "invalid_request_error",
+		"request_too_large",
 		"authentication_error",
 		"permission_error",
 		"model_not_found",
@@ -2275,7 +2368,7 @@ func classifyOpsPhase(errType, message, code string) string {
 			return "request"
 		}
 		return "upstream"
-	case service.OpsClientCanceledCode, "invalid_request_error", "permission_error", "forbidden_error", "not_found_error", "model_not_found":
+	case service.OpsClientCanceledCode, "invalid_request_error", "request_too_large", "permission_error", "forbidden_error", "not_found_error", "model_not_found":
 		return "request"
 	case "upstream_error", "overloaded_error":
 		return "upstream"
@@ -2291,7 +2384,7 @@ func classifyOpsPhase(errType, message, code string) string {
 
 func classifyOpsSeverity(errType string, status int) string {
 	switch errType {
-	case service.OpsClientCanceledCode, "invalid_request_error", "authentication_error", "permission_error", "forbidden_error", "not_found_error", "model_not_found", "billing_error", "subscription_error":
+	case service.OpsClientCanceledCode, "invalid_request_error", "request_too_large", "authentication_error", "permission_error", "forbidden_error", "not_found_error", "model_not_found", "billing_error", "subscription_error":
 		return "P3"
 	}
 	if status >= 500 {
@@ -2347,6 +2440,9 @@ func classifyOpsErrorLog(c *gin.Context, errType, message, code string, status i
 }
 
 func classifyOpsIsBusinessLimited(errType, phase, code string, status int, message string, localClientAuthError ...bool) bool {
+	if errType == "request_too_large" && phase == "request" && status == http.StatusRequestEntityTooLarge {
+		return true
+	}
 	if len(localClientAuthError) > 0 && localClientAuthError[0] {
 		return true
 	}

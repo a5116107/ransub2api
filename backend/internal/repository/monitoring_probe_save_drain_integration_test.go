@@ -191,7 +191,7 @@ func testMonitoringProbeSaveDrain(t *testing.T, mode string) {
 			monitor := service.ProvideChannelMonitorV2Service(&queueSaveV2Repository{assertions.Type[service.GroupMonitoringTurnRepository](t, v2), v2, store, gate}, settings, groups)
 			budget.SetGroupProbeQueues(monitor, nil)
 			plans, results := repository.NewScheduledTestPlanRepository(db), repository.NewScheduledTestResultRepository(db)
-			runner := service.ProvideScheduledTestRunnerService(plans, service.NewScheduledTestService(plans, results), tester, nil, cfg, &service.QualityJudgeService{}, nil, groups, monitor)
+			runner := service.ProvideScheduledTestRunnerService(plans, service.NewScheduledTestService(plans, results), tester, nil, cfg, &service.QualityJudgeService{}, nil, groups, monitor, nil)
 			stop = runner.Stop
 		} else {
 			prober := service.NewChannelMonitorV3Prober(&queueSaveV3Repository{assertions.Type[service.GroupMonitoringTurnRepository](t, v3), v3, gate}, groups, settings)

@@ -4,6 +4,9 @@ package repository
 
 import (
 	"encoding/json"
+	"fmt"
+	"github.com/Wei-Shaw/sub2api/migrations"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
@@ -124,4 +127,42 @@ func TestRequestTimingsPostgresWSTurnWaitProjectionIsReadOnly(t *testing.T) {
 			require.Equal(t, before, after)
 		})
 	}
+}
+
+// An installed stable release already ran migration 400. Restoration must be
+// additive and repeatable, and must preserve any diagnostics collected since it.
+func TestRequestDiagnosticsRestoreAfterRetiredStableMigration(t *testing.T) {
+	tx, err := integrationDB.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	schema := "diagnostics_restore_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err = tx.ExecContext(t.Context(), fmt.Sprintf("CREATE SCHEMA %s; SET LOCAL search_path TO %s", schema, schema))
+	require.NoError(t, err)
+	restore, err := migrations.FS.ReadFile("402_restore_request_diagnostics.sql")
+	require.NoError(t, err)
+	retired, err := migrations.FS.ReadFile("400_drop_request_diagnostics.sql")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), string(retired))
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), string(restore))
+	require.NoError(t, err)
+	trace := uuid.NewString()
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO request_timing_details(usage_log_id,trace_id,detail) VALUES(9,$1,'{"version":1,"outcome":"success"}');`, trace)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO request_connection_traces(trace_id,started_at,request_id,client_request_id,user_id,api_key_id,path,stream,detail) VALUES($1,NOW(),'fixture','fixture-client',1,2,'/v1/responses',true,'{"version":1}')`, trace)
+	require.NoError(t, err)
+	var before, after string
+	snapshot := `SELECT jsonb_build_object('timings',(SELECT jsonb_agg(to_jsonb(t)) FROM request_timing_details t),'connections',(SELECT jsonb_agg(to_jsonb(c)) FROM request_connection_traces c))::text`
+	require.NoError(t, tx.QueryRowContext(t.Context(), snapshot).Scan(&before))
+	for range 2 {
+		_, err = tx.ExecContext(t.Context(), string(restore))
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.QueryRowContext(t.Context(), snapshot).Scan(&after))
+	require.JSONEq(t, before, after)
+	var tables, indexes int
+	require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT count(*) FROM information_schema.tables WHERE table_schema=$1`, schema).Scan(&tables))
+	require.Equal(t, 2, tables)
+	require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_indexes WHERE schemaname=$1`, schema).Scan(&indexes))
+	require.Equal(t, 9, indexes)
 }

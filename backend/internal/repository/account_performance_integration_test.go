@@ -3,8 +3,10 @@
 package repository
 
 import (
-	"context"
 	"encoding/json"
+
+	"context"
+
 	"fmt"
 	"strings"
 	"testing"
@@ -15,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAccountPerformancePostgresSchedulingScopeRejectsOldRoutes(t *testing.T) {
+func TestAccountPerformancePostgresSchedulingScopeRequiresCurrentRouteEvidence(t *testing.T) {
 	ctx := t.Context()
 	tx := testEntTx(t)
 	client := tx.Client()
@@ -26,22 +28,12 @@ func TestAccountPerformancePostgresSchedulingScopeRejectsOldRoutes(t *testing.T)
 	group := mustCreateGroup(t, client, &service.Group{Name: id, Platform: service.PlatformOpenAI})
 	usage := newUsageLogRepositoryWithSQL(client, tx)
 	now := time.Now().UTC().Truncate(time.Second)
-	route := strings.Repeat("a", 64)
 	effort := "high"
-	for _, kind := range []string{"match", "old-route", "no-route", "wrong-account", "wrong-model", "wrong-group", "wrong-endpoint", "wrong-effort", "foreign-final-attempt"} {
+	for _, kind := range []string{"match", "wrong-model", "wrong-group", "wrong-endpoint", "wrong-effort"} {
 		duration, ttft := 2000, 500
-		if kind != "match" {
-			ttft = 1900
-		}
-		model, endpoint, observedEffort, fingerprint, accountID := "scope-model", "/v1/responses", effort, route, account.ID
+		model, endpoint, observedEffort := "scope-model", "/v1/responses", effort
 		groupID := &group.ID
 		switch kind {
-		case "old-route":
-			fingerprint = strings.Repeat("b", 64)
-		case "no-route":
-			fingerprint = ""
-		case "wrong-account":
-			accountID++
 		case "wrong-model":
 			model = "other-model"
 		case "wrong-group":
@@ -51,48 +43,56 @@ func TestAccountPerformancePostgresSchedulingScopeRejectsOldRoutes(t *testing.T)
 		case "wrong-effort":
 			observedEffort = "low"
 		}
+		if kind != "match" {
+			ttft = 1900
+		}
 		row := &service.UsageLog{UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID,
 			RequestID: id + kind, Model: model, GroupID: groupID, InboundEndpoint: &endpoint, ReasoningEffort: &observedEffort,
-			OutputTokens: 100, DurationMs: &duration, FirstTokenMs: &ttft, Stream: true, CreatedAt: now.Add(-time.Second)}
+			InputTokens: 10, CacheReadTokens: 90, OutputTokens: 100, DurationMs: &duration, FirstTokenMs: &ttft, Stream: true, CreatedAt: now.Add(-time.Second)}
 		inserted, err := usage.Create(ctx, row)
 		require.NoError(t, err)
 		require.True(t, inserted)
-		attempts := []any{map[string]any{"kind": "http", "account_id": accountID, "route_fingerprint": fingerprint}}
-		if kind == "foreign-final-attempt" {
-			attempts = append(attempts, map[string]any{"kind": "http", "account_id": accountID, "route_fingerprint": strings.Repeat("c", 64)})
-		}
-		detail, err := json.Marshal(map[string]any{"version": 1, "started_at": now.Add(-3 * time.Second).Format(time.RFC3339),
-			"outcome": "success", "status": 200, "body_complete": true, "terminal": "completed",
-			"canceled": false, "truncated": false, "client_disconnect": false, "downstream_error": false, "attempts": attempts})
+		detail, err := json.Marshal(map[string]any{
+			"version": 1, "started_at": now.Add(-time.Second).Format(time.RFC3339Nano),
+			"outcome": "success", "status": 200, "body_complete": true, "canceled": false,
+			"truncated": false, "client_disconnect": false, "downstream_error": false, "terminal": "completed",
+			"attempts": []any{map[string]any{"kind": "http", "account_id": account.ID, "route_fingerprint": strings.Repeat("b", 64)}},
+		})
 		require.NoError(t, err)
-		_, err = tx.ExecContext(ctx, `INSERT INTO request_timing_details(usage_log_id,trace_id,created_at,detail) VALUES($1,$2::uuid,$3,$4::jsonb)`, row.ID, uuid.NewString(), row.CreatedAt, string(detail))
+		_, err = tx.ExecContext(ctx, `INSERT INTO request_timing_details(usage_log_id,trace_id,detail) VALUES($1,$2,$3::jsonb)`, row.ID, uuid.NewString(), string(detail))
 		require.NoError(t, err)
 	}
-	query := service.PrioritySchedulingQuery{AccountIDs: []int64{account.ID}, Model: "scope-model", GroupID: &group.ID,
-		InboundEndpoint: "/v1/responses", ObservationEffort: &effort, UsageUntil: now, UsageSince: now.Add(-time.Hour),
-		AccountRouteFingerprints: map[int64]string{account.ID: route}}
-	signals, err := usage.ReadPrioritySchedulingSignals(ctx, query)
+	global, err := readAccountPerformance(ctx, tx, []int64{account.ID}, now, nil)
 	require.NoError(t, err)
-	metrics := signals[account.ID].Performance
-	require.NotNil(t, metrics)
-	require.Equal(t, 1, metrics.TTFTSamples)
-	require.Equal(t, 1, metrics.TPSSamples)
-	require.Equal(t, 500.0, *metrics.AvgTTFTMs)
-	require.Equal(t, 50.0, *metrics.AvgTPS)
-	require.Nil(t, metrics.UpstreamError.Percent, "unscoped counters must remain unknown")
-	require.Nil(t, metrics.DegradationPercent, "unscoped rounds cannot prove a current route")
-	for _, routes := range []map[int64]string{{}, {account.ID: ""}, {account.ID: strings.Repeat("0", 64)}, {account.ID: strings.Repeat("d", 64)}} {
+	require.Equal(t, 5, global[account.ID].TTFTSamples, "shared metrics use completed physical evidence")
+	require.InDelta(t, 1620, *global[account.ID].AvgTTFTMs, 0.001)
+	query := service.PrioritySchedulingQuery{AccountIDs: []int64{account.ID}, Model: "scope-model", GroupID: &group.ID,
+		InboundEndpoint: "/v1/responses", ObservationEffort: &effort, UsageUntil: now, UsageSince: now.Add(-time.Hour)}
+	for _, routes := range []map[int64]string{{account.ID: strings.Repeat("a", 64)}, {}, {account.ID: ""}, {account.ID: strings.Repeat("0", 64)}} {
 		query.AccountRouteFingerprints = routes
 		got, err := usage.ReadPrioritySchedulingSignals(ctx, query)
-		require.NoError(t, err)
-		require.Nil(t, got[account.ID].Performance.AvgTTFTMs)
-		require.Zero(t, got[account.ID].Performance.TTFTSamples)
+		require.NoError(t, err, "route-specific reads must not borrow a different physical route")
+		metrics := got[account.ID].Performance
+		require.NotNil(t, metrics)
+		require.Nil(t, metrics.AvgTTFTMs)
+		require.Zero(t, metrics.TTFTSamples)
+		require.Nil(t, metrics.AvgTPS)
+		require.Zero(t, metrics.TPSSamples)
+		require.Nil(t, metrics.AvgCachePercent)
+		require.Zero(t, metrics.CacheSamples)
+		require.Nil(t, metrics.UpstreamError.Percent)
+		require.Nil(t, metrics.DegradationPercent)
 	}
+	query.AccountRouteFingerprints = nil
+	scoped, err := usage.ReadPrioritySchedulingSignals(ctx, query)
+	require.NoError(t, err)
+	require.Equal(t, 1, scoped[account.ID].Performance.TTFTSamples, "explicit unscoped-route reads still isolate model/group/endpoint/effort")
+	require.Equal(t, 500.0, *scoped[account.ID].Performance.AvgTTFTMs)
 }
 
 // Uses only the harness's migrated disposable PostgreSQL container. testEntTx
-// rolls back accounts, usage, traces and probes together, even on assertion failure.
-func TestAccountPerformancePostgresWindowAndSuccessfulAverages(t *testing.T) {
+// rolls back accounts, usage and probes together, even on assertion failure.
+func TestAccountPerformanceHasNoVerifiedTimingSamples(t *testing.T) {
 	ctx := context.Background()
 	tx := testEntTx(t)
 	client := tx.Client()

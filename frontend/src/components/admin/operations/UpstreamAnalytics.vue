@@ -1,8 +1,9 @@
 <template>
-  <AppLayout>
+  <component :is="embedded ? 'div' : AppLayout">
     <div class="min-w-0 space-y-5">
-      <header class="flex flex-wrap items-start justify-between gap-3"><div><h1 class="text-2xl font-semibold">{{ t('upstreamOps.title') }}</h1><p class="mt-2 text-sm text-gray-500">{{ t('upstreamOps.description') }}</p></div><button class="btn btn-secondary" data-testid="refresh-operations" :disabled="loading" @click="load">{{ t('upstreamOps.refresh') }}</button></header>
-      <SmartOpsNav />
+      <header class="flex flex-wrap items-start justify-between gap-3"><div><h1 class="text-2xl font-semibold">{{ t('upstreamOps.overviewTitle') }}</h1><p class="mt-2 text-sm text-gray-500">{{ t('upstreamOps.description') }}</p></div><button class="btn btn-secondary" data-testid="refresh-operations" :disabled="loading" @click="load">{{ t('upstreamOps.refresh') }}</button></header>
+      <SmartOpsNav v-if="!embedded" />
+      <slot />
       <section class="card space-y-3 p-4" data-testid="workbench-nav">
         <p class="text-xs leading-5 text-gray-600 dark:text-gray-300">{{ t('upstreamOps.workbench.pipelineBanner') }}</p>
         <div class="flex flex-wrap gap-2" role="tablist" :aria-label="t('upstreamOps.workbench.tabs.label')">
@@ -32,6 +33,7 @@
         </div>
       </dl>
       <section v-if="showSection('inventory')" class="min-w-0 space-y-3" data-testid="workbench-stage-inventory">
+        <slot />
         <div class="px-1"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.inventoryTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.inventoryDesc') }}</p></div>
         <ProcurementSourceInventory />
       </section>
@@ -61,6 +63,7 @@
         </form>
       </template>
       <p v-if="error" role="alert" class="text-red-600">{{ error }}</p><p v-if="loading" role="status">{{ t('upstreamOps.loading') }}</p>
+      <p v-if="editorError" role="alert" class="text-red-600">{{ editorError }}</p><p v-if="editorLoading" role="status">{{ t('common.loading') }}</p>
       <template v-if="snapshot && !error && (showSection('overview') || showSection('diagnostics'))">
         <p class="break-words text-xs text-gray-500" data-testid="applied-scope">{{ snapshot.scope.from }} ≤ t &lt; {{ snapshot.scope.until }} · {{ t('upstreamOps.queried') }} {{ snapshot.queried_at }}</p>
         <template v-if="showSection('overview')">
@@ -189,7 +192,7 @@
       <EditAccountModal v-if="editingAccount" :show="true" :account="editingAccount" :groups="editorGroups" :proxies="editorProxies" @close="closeEditors" @updated="accountSaved" />
       <NewAPIUpstreamConfigDialog v-if="configuringAccount" :show="true" :account="configuringAccount" @close="closeEditors" @saved="accountSaved" />
     </div>
-  </AppLayout>
+  </component>
 </template>
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -212,6 +215,7 @@ import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
 import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
 import UpstreamTrafficSources from './UpstreamTrafficSources.vue'
 import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics, type UpstreamRawCacheMetrics, type UpstreamAttemptRow } from '@/api/admin/upstreamOperations'
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const { t } = useI18n()
 const workbenchTabs = ['all', 'overview', 'inventory', 'products', 'diagnostics'] as const
 type WorkbenchTab = typeof workbenchTabs[number]
@@ -226,8 +230,8 @@ const local = (d: Date) => new Date(d.getTime()-d.getTimezoneOffset()*60000).toI
 const from=ref(local(start)), until=ref(local(at))
 const initial: OperationsQuery = { from:start.toISOString(),until:at.toISOString(),upstream:'',account_id:0,group_id:0,model:'',model_scope:'public',dimension:'upstream',sort:'requests',direction:'desc',page:1,page_size:20 }
 const draft=ref<OperationsQuery>({...initial}), applied=ref<OperationsQuery>({...initial})
-const snapshot=ref<OperationsSnapshot|null>(null), loading=ref(false), error=ref('')
 const readElapsedMs=ref(0)
+const snapshot=ref<OperationsSnapshot|null>(null), loading=ref(false), error=ref('')
 let request=0, alive=true, controller: AbortController|undefined
 const editingAccount=ref<Account|null>(null), configuringAccount=ref<Account|null>(null)
 const editorGroups=ref<AdminGroup[]>([]), editorProxies=ref<Proxy[]>([]), editorLoading=ref(false), editorError=ref('')

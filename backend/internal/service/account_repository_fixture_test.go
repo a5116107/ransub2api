@@ -287,3 +287,7 @@ func (r *openAIAccountTestRepo) ListOAuthRefreshCandidates(context.Context) ([]A
 func (m *mockAccountRepoForGemini) ListOAuthRefreshCandidates(context.Context) ([]Account, error) {
 	return m.ListActive(context.Background())
 }
+
+func (m *mockAccountRepoForGemini) ClearModelRateLimit(ctx context.Context, id int64, scope string) error {
+	return nil
+}

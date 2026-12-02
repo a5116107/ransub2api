@@ -174,6 +174,8 @@ type issue715WSBarrierCache struct {
 	once, readOnce             sync.Once
 }
 
+var _ service.OpenAIResponseOwnerCache = (*issue715WSBarrierCache)(nil)
+
 func (c *issue715WSBarrierCache) FinishOpenAIAgentRecovery(ctx context.Context, key, route, token string, commit bool, ttl time.Duration) error {
 	if commit {
 		c.once.Do(func() {

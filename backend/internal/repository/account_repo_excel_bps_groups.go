@@ -81,6 +81,7 @@ FOR UPDATE`, account.ID, string(credentials), strconv.FormatInt(target, 10))
 	if err != nil || !found {
 		return false, err
 	}
+
 	rows, err = client.QueryContext(ctx, `SELECT group_id FROM account_groups WHERE account_id = $1 ORDER BY group_id FOR UPDATE`, account.ID)
 	if err != nil {
 		return false, err

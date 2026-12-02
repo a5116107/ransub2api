@@ -415,7 +415,7 @@ func runMonitoringGroupProbeNode(t *testing.T, command monitoringBudgetNodeComma
 		runtime := &config.Config{Timezone: cfg.Timezone, Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}
 		runner := service.ProvideScheduledTestRunnerService(plans,
 			service.NewScheduledTestService(NewScheduledTestPlanRepository(db), NewScheduledTestResultRepository(db)), tester, nil,
-			runtime, &service.QualityJudgeService{}, nil, groups, monitor)
+			runtime, &service.QualityJudgeService{}, nil, groups, monitor, nil)
 		defer runner.Stop()
 		runner.Start()
 		select {

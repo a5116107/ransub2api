@@ -5,12 +5,13 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
 func expectAccountGroupBindingsAccount(mock sqlmock.Sqlmock, id int64) {
-	mock.ExpectQuery(`SELECT id FROM accounts.*FOR NO KEY UPDATE`).WithArgs(id).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(id))
+	mock.ExpectQuery(`SELECT COALESCE\(extra,.*FROM accounts.*FOR NO KEY UPDATE`).WithArgs(id).
+		WillReturnRows(sqlmock.NewRows([]string{"extra", "platform", "type"}).AddRow(`{}`, service.PlatformOpenAI, service.AccountTypeAPIKey))
 }
 
 func TestOAuthDegradationAuditDoesNotBlockQualityGroupRestore(t *testing.T) {

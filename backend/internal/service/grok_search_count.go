@@ -4,12 +4,21 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/tidwall/gjson"
 )
 
 // The original counter is shared by Responses, Grok, compatibility adapters and
 // account probes. Client functions and tool discovery never prove a hosted fee.
 func countGrokNativeSearchCallsFromJSONBytes(body []byte) int {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return 0
+	}
+	for _, path := range []string{"response.usage", "usage"} {
+		if n, ok := grokSearchCountFromUsage(gjson.GetBytes(body, path)); ok {
+			return n
+		}
+	}
 	return countGrokNativeSearchCallsInSSEData(body)
 }
 
@@ -18,7 +27,44 @@ func countGrokNativeSearchCallsFromSSEBody(body string) int {
 	total := 0
 	forEachOpenAISSEDataPayload(body, func(data []byte) {
 		total += counter.add(data)
+		total = grokSearchCountWithTerminalUsage(total, data)
 	})
+	return total
+}
+
+// grokSearchCountFromUsage reads xAI's per-class success counts from a usage
+// object. xAI documents these counts as what determines billing for per-call
+// tools (https://docs.x.ai/developers/tools/tool-usage-details#server-side-tool-calls-vs-tool-usage).
+// Only the classes the item counter also counts are read: web_search_calls
+// (web_search_call items), x_search_calls (xs_ custom_tool_call items) and
+// document_search_calls (as_ custom_tool_call items). Other classes and the
+// X Search item counts (x_posts_fetched, x_users_fetched) are not read. ok is
+// false when server_side_tool_usage_details is absent, so callers keep the
+// item count.
+func grokSearchCountFromUsage(usage gjson.Result) (int, bool) {
+	details := usage.Get("server_side_tool_usage_details")
+	if !details.IsObject() {
+		return 0, false
+	}
+	total := details.Get("web_search_calls").Int() +
+		details.Get("x_search_calls").Int() +
+		details.Get("document_search_calls").Int()
+	if total < 0 {
+		total = 0
+	}
+	return int(total), true
+}
+
+// grokSearchCountWithTerminalUsage returns xAI's usage-reported count when data
+// is a terminal stream event carrying server_side_tool_usage_details (the
+// request total per the xAI X Search docs), else keeps the running total.
+func grokSearchCountWithTerminalUsage(total int, data []byte) int {
+	switch strings.TrimSpace(gjson.GetBytes(data, "type").String()) {
+	case "response.completed", "response.incomplete", "response.done":
+		if n, ok := grokSearchCountFromUsage(gjson.GetBytes(data, "response.usage")); ok {
+			return n
+		}
+	}
 	return total
 }
 
@@ -34,7 +80,7 @@ func countGrokNativeSearchCallsInSSEData(data []byte) int {
 type grokNativeSearchCounter struct {
 	seen      map[string]struct{}
 	positions map[uint64]grokNativeSearchPosition
-	anonymous [2]int
+	anonymous [3]int
 }
 
 type grokNativeSearchPosition struct {
@@ -84,7 +130,7 @@ func (c *grokNativeSearchCounter) add(data []byte) int {
 	default:
 		return 0
 	}
-	var ordinals [2]int
+	var ordinals [3]int
 	added := 0
 	consider := func(item gjson.Result, position uint64, positioned bool) {
 		values, ok := availabilityJSONObject(item)
@@ -96,6 +142,19 @@ func (c *grokNativeSearchCounter) add(data []byte) int {
 		case "web_search_call":
 		case "x_search_call":
 			kind = 1
+		case "custom_tool_call":
+			callID := values["call_id"].String()
+			switch {
+			case strings.HasPrefix(callID, "xs_"):
+				kind = 1
+			case strings.HasPrefix(callID, "as_"):
+				kind = 2
+			default:
+				return
+			}
+			if !apicompat.IsServerSideSearchCall("custom_tool_call", callID) {
+				return
+			}
 		default:
 			return
 		}

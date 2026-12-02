@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +119,7 @@ func TestBillingCandidateHTTPMatchesPhysicalWire(t *testing.T) {
 						model = "gpt-fixture"
 					}
 					observed := make(chan *AvailabilityRequestScope, 2)
+					var revoked atomic.Bool
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 						if protocol == "responses_ws_v2" {
 							conn, err := coderws.Accept(w, request, nil)
@@ -130,7 +132,7 @@ func TestBillingCandidateHTTPMatchesPhysicalWire(t *testing.T) {
 							if err != nil {
 								// Final admission can reject a revoked declaration after
 								// the handshake but before any generation frame is sent.
-								if coderws.CloseStatus(err) != coderws.StatusNormalClosure {
+								if !revoked.Load() {
 									t.Errorf("read physical WS request: %v", err)
 								}
 								return
@@ -260,6 +262,7 @@ func TestBillingCandidateHTTPMatchesPhysicalWire(t *testing.T) {
 						t.Fatal("physical upstream did not receive the covered request")
 					}
 					entry["group_rate_applies"] = false
+					revoked.Store(true)
 					_, err = prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, account, at, entry), at)
 					require.NoError(t, err)
 					vetoed, reason = openAIProfitControlVetoReason(ctx, account)

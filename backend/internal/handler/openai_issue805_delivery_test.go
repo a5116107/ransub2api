@@ -55,6 +55,8 @@ type issue805ReadObserver struct {
 	once *sync.Once
 }
 
+var _ service.OpenAIResponseOwnerCache = (*issue805ReadObserver)(nil)
+
 func (c *issue805ReadObserver) GetOpenAIAgentRecovery(ctx context.Context, key string) (string, error) {
 	raw, err := c.issue715WSDeliveryCache.GetOpenAIAgentRecovery(ctx, key)
 	if strings.HasPrefix(raw, "pending:") {

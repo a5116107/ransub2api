@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -69,7 +70,7 @@ func (r *accountRepository) AddToGroup(ctx context.Context, accountID, groupID i
 		if err := lockLiveGroups(ctx, client, []int64{groupID}); err != nil {
 			return nil, err
 		}
-		if err := lockLiveAccountForGroupBindings(ctx, client, accountID); err != nil {
+		if _, err := lockAndValidateAccountGroupBindings(ctx, client, accountID, []int64{groupID}); err != nil {
 			return nil, err
 		}
 		_, err := client.AccountGroup.Create().SetAccountID(accountID).SetGroupID(groupID).SetPriority(priority).Save(ctx)
@@ -97,7 +98,7 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 	if err := service.ValidateObserverGroupBindings(ctx, groupIDs); err != nil {
 		return err
 	}
-	preservePriority := adminaccess.FromContext(ctx) != nil
+	preservePriority := adminaccess.RestrictedFromContext(ctx) != nil
 	if preservePriority && dbent.TxFromContext(ctx) == nil {
 		return fmt.Errorf("受限分组写入需要数据库事务")
 	}
@@ -107,7 +108,7 @@ func (r *accountRepository) BindGroups(ctx context.Context, accountID int64, gro
 				return nil, err
 			}
 		}
-		if err := lockLiveAccountForGroupBindings(ctx, client, accountID); err != nil {
+		if _, err := lockAndValidateAccountGroupBindings(ctx, client, accountID, groupIDs); err != nil {
 			return nil, err
 		}
 		return replaceAccountGroupBindings(ctx, client, accountID, groupIDs, preservePriority)
@@ -200,4 +201,69 @@ func (r *accountRepository) SetGroupAllowedModels(ctx context.Context, accountID
 		}
 		return changed, nil
 	})
+}
+
+func lockAndValidateAccountGroupBindings(ctx context.Context, exec sqlExecutor, accountID int64, proposed []int64) ([]int64, error) {
+	rows, err := exec.QueryContext(ctx, `SELECT COALESCE(extra,'{}'::jsonb), platform, type FROM accounts WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, service.ErrAccountNotFound
+	}
+	var raw []byte
+	var platform, kind string
+	if err := rows.Scan(&raw, &platform, &kind); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return proposed, validateGatewayGroupBindings(ctx, exec, &service.Account{Platform: platform, Type: kind}, proposed)
+}
+
+// Recheck live policy under a shared group lock, including indirect writers
+// (scoped admin, quality and AI moves) that do not call the usual binding API.
+func validateGatewayGroupBindings(ctx context.Context, exec sqlExecutor, a *service.Account, ids []int64) error {
+	if a == nil || (!a.IsGateway() && a.Platform != service.PlatformGateway) || len(ids) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := exec.QueryContext(ctx, `SELECT id,platform,require_oauth_only FROM groups
+		WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text($1::jsonb)) AND deleted_at IS NULL
+		ORDER BY id FOR SHARE`, string(encoded))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	seen := make(map[int64]bool, len(ids))
+	for rows.Next() {
+		var group service.Group
+		if err := rows.Scan(&group.ID, &group.Platform, &group.RequireOAuthOnly); err != nil {
+			return err
+		}
+		if err := service.ValidateGatewayAccountGroup(a, &group); err != nil {
+			return err
+		}
+		seen[group.ID] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			return service.ErrGatewayAccountGroup
+		}
+	}
+	return nil
 }

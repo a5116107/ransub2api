@@ -125,6 +125,9 @@ func TestCNMonitoringPriorityClassifiesOnlyNativeUsableDueObservations(t *testin
 	require.Equal(t, now.Add(-time.Hour+interval), cnMonitoringReviewAt(accountProbeTarget{account: a}, interval, now), "one damaged component does not erase another due observation")
 	a = &Account{Platform: PlatformKimi, Credentials: map[string]any{"account_mode": AccountModeCoding, "base_url": "https://api.kimi.com/coding/v1"},
 		Extra: map[string]any{"kimi_usage_updated_at": now.Add(-time.Hour).Format(time.RFC3339Nano), "kimi_monthly_used_percent": 20.0}}
+	require.Equal(t, now.Add(-time.Hour+interval), cnMonitoringReviewAt(accountProbeTarget{account: a}, interval, now), "Kimi monthly quota is a supported native observation")
+	delete(a.Extra, "kimi_monthly_used_percent")
+	a.Extra["kimi_quarterly_used_percent"] = 20.0
 	require.True(t, cnMonitoringReviewAt(accountProbeTarget{account: a}, interval, now).IsZero(), "unsupported window names must not manufacture native observations")
 }
 

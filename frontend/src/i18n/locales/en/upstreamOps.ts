@@ -603,6 +603,7 @@ export default {
     "unknown": "Unknown conclusion"
   }
 },
+  "overviewTitle": "Upstream overview",
   "currentMembers": "Current account membership",
   "memberNote": "Paged current configuration includes accounts with no requests in the window. Drill into models without claiming historical destinations or model support.",
   "capacity": "Current configured capacity",

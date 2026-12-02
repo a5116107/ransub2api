@@ -47,7 +47,13 @@ func newOpenAIWSTurnTiming(ctx context.Context, account *Account, start time.Tim
 			}
 		}
 		if data, err := json.Marshal(metadata); err == nil {
-			capture.RecordRequest(data)
+			if observation := requesttiming.ParseUpstreamRequestMetadata("responses", data, true); observation != nil {
+				// This path did not inspect the encoded input/tool payload. Never label
+				// a function, image, continuation or opaque input as confirmed plain text.
+				observation.Source = "websocket_generation_metadata"
+				observation.Capability = "unconfirmed"
+				capture.RecordRequestMetadata(observation)
+			}
 		}
 	}
 	requesttiming.ObserveIndependentTurn(ctx, capture.Collector)

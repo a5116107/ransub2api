@@ -116,6 +116,9 @@ type NewAPIToken struct {
 }
 type newAPIData struct {
 	wallet       float64
+	walletUnit   string
+	rawWallet    float64
+	walletRate   float64
 	ratios       map[string]float64
 	publicRatios map[string]float64
 	publicOK     bool
@@ -165,7 +168,7 @@ func (s *UpstreamBillingProbeService) newAPIRequest(ctx context.Context, a *Acco
 	if e != nil {
 		return newAPIError("request_build_failed")
 	}
-	applyNewAPIManagementHeaders(req.Header, a, userID, secret)
+	applyNewAPIManagementHeaders(req.Context(), req.Header, a, userID, secret)
 	var tlsProfile *tlsfingerprint.Profile
 	if s.accountTestService.tlsFPProfileService != nil {
 		tlsProfile = s.accountTestService.tlsFPProfileService.ResolveTLSProfile(a)
@@ -198,8 +201,9 @@ func (s *UpstreamBillingProbeService) newAPIRequest(ctx context.Context, a *Acco
 	return nil
 }
 
-func applyNewAPIManagementHeaders(headers http.Header, a *Account, userID int64, secret string) {
-	a.ApplyHeaderOverrides(headers)
+func applyNewAPIManagementHeaders(ctx context.Context, headers http.Header, a *Account, userID int64, secret string) {
+	headers.Set("User-Agent", "Sub2API-Upstream-Probe/1.0")
+	a.ApplyHeaderOverridesWithContext(withoutHeaderOverrideRequestScope(ctx), headers)
 	for key := range headers {
 		if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "New-Api-User") || strings.EqualFold(key, "Cookie") {
 			delete(headers, key)
@@ -214,10 +218,8 @@ func (s *UpstreamBillingProbeService) fetchNewAPI(ctx context.Context, a *Accoun
 		return nil, ErrNewAPIConfiguration
 	}
 	var status struct {
-		Success bool `json:"success"`
-		Data    struct {
-			QuotaPerUnit *float64 `json:"quota_per_unit"`
-		} `json:"data"`
+		Success bool                 `json:"success"`
+		Data    newAPIWalletSettings `json:"data"`
 	}
 	if e := s.newAPIRequest(ctx, a, site, userID, secret, "GET", "/api/status", &status); e != nil {
 		return nil, e
@@ -243,7 +245,8 @@ func (s *UpstreamBillingProbeService) fetchNewAPI(ctx context.Context, a *Accoun
 	if !newAPIFinite(wallet) || math.Abs(wallet) > 1e12 {
 		return nil, newAPIError("invalid_user_wallet")
 	}
-	result := &newAPIData{wallet: wallet, ratios: map[string]float64{}, publicRatios: map[string]float64{}, tokens: []NewAPIToken{}}
+	amount, currency, exchangeRate := status.Data.displayWallet(wallet)
+	result := &newAPIData{wallet: amount, walletUnit: currency, rawWallet: wallet, walletRate: exchangeRate, ratios: map[string]float64{}, publicRatios: map[string]float64{}, tokens: []NewAPIToken{}}
 	// A missing pricing endpoint does not erase a successfully verified wallet.
 	var pricing json.RawMessage
 	if e := s.newAPIRequest(ctx, a, site, userID, secret, "GET", "/api/pricing", &pricing); e == nil {
@@ -370,8 +373,18 @@ func newAPIFixedGroupRate(t NewAPIToken, d *newAPIData) (float64, bool) {
 	return rate, ok && fixedGroup && validNewAPIGroupRate(t.Group, rate)
 }
 
-func newAPISnapshot(t NewAPIToken, d *newAPIData, interval int, now time.Time) *UpstreamBillingProbeSnapshot {
+func newAPISnapshot(a *Account, t NewAPIToken, d *newAPIData, interval int, now time.Time) *UpstreamBillingProbeSnapshot {
 	fresh := now.Add(2 * time.Duration(interval) * time.Minute)
+	unit := d.walletUnit
+	if unit == "" {
+		unit = "USD"
+	}
+	balance := map[string]any{"is_valid": true, "mode": "unrestricted", "wallet_balance": d.wallet, "remaining": d.wallet, "unit": unit, "source": "new_api"}
+	if d.walletRate > 0 {
+		balance["raw_wallet_balance"] = d.rawWallet
+		balance["raw_unit"] = "USD"
+		balance["display_exchange_rate"] = d.walletRate
+	}
 	snap := &UpstreamBillingProbeSnapshot{
 		Status:        UpstreamBillingProbeStatusUnsupported,
 		LastAttemptAt: now,
@@ -385,10 +398,7 @@ func newAPISnapshot(t NewAPIToken, d *newAPIData, interval int, now time.Time) *
 		Balance: &UpstreamBalanceSnapshot{
 			Status: UpstreamBillingProbeStatusOK, LastAttemptAt: now,
 			ReceivedAt: probeTimePtr(now), FreshUntil: probeTimePtr(fresh),
-			Data: map[string]any{
-				"is_valid": true, "mode": "unrestricted", "wallet_balance": d.wallet,
-				"remaining": d.wallet, "unit": "USD", "source": "new_api",
-			},
+			Data: balance,
 		},
 	}
 	if rate, ok := d.publicRatios[t.Group]; ok {
@@ -405,6 +415,12 @@ func newAPISnapshot(t NewAPIToken, d *newAPIData, interval int, now time.Time) *
 		}
 		snap.Data["peak_rate_enabled"] = false
 		applyNewAPIBillingApplicability(snap.Data, d.pricing, t.Group, rate, now)
+	}
+	if scale := NewAPICostScale(a); NewAPICostSyncEnabled(a) {
+		if cost, ok := NewAPICostToSync(snap, scale); ok {
+			snap.Data["cost_multiplier_scale"] = scale
+			snap.Data["cost_multiplier"] = cost
+		}
 	}
 	return snap
 }

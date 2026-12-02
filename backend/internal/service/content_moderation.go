@@ -154,12 +154,15 @@ func ContentModerationCategories(engine ...string) []string {
 }
 
 type ContentModerationConfig struct {
-	Engine   string                         `json:"engine,omitempty"`
-	TypeSafe *ContentModerationEngineConfig `json:"typesafe,omitempty"`
-	Enabled  bool                           `json:"enabled"`
-	Mode     string                         `json:"mode"`
-	BaseURL  string                         `json:"base_url"`
-	Model    string                         `json:"model"`
+	UpstreamAccountScope    string                              `json:"upstream_account_scope"`
+	UpstreamAccountIDs      []int64                             `json:"upstream_account_ids"`
+	UpstreamAccountBindings map[int64]ModerationUpstreamBinding `json:"upstream_account_bindings,omitempty"`
+	Engine                  string                              `json:"engine,omitempty"`
+	TypeSafe                *ContentModerationEngineConfig      `json:"typesafe,omitempty"`
+	Enabled                 bool                                `json:"enabled"`
+	Mode                    string                              `json:"mode"`
+	BaseURL                 string                              `json:"base_url"`
+	Model                   string                              `json:"model"`
 	// ProxyID 指定审计请求使用的代理服务器（IP管理-代理服务器），nil 表示直连。
 	ProxyID *int64 `json:"proxy_id,omitempty"`
 	APIKey  string `json:"api_key,omitempty"`
@@ -195,6 +198,8 @@ type ContentModerationConfig struct {
 }
 
 type ContentModerationConfigView struct {
+	UpstreamAccountScope           string                                      `json:"upstream_account_scope"`
+	UpstreamAccountIDs             []int64                                     `json:"upstream_account_ids"`
 	Engine                         string                                      `json:"engine"`
 	EngineConfigs                  map[string]*ContentModerationConfigView     `json:"engine_configs,omitempty"`
 	Enabled                        bool                                        `json:"enabled"`
@@ -296,12 +301,14 @@ type ContentModerationTestAuditResult struct {
 }
 
 type UpdateContentModerationConfigInput struct {
-	Engine        *string                                       `json:"engine"`
-	EngineConfigs map[string]UpdateContentModerationEngineInput `json:"engine_configs"`
-	Enabled       *bool                                         `json:"enabled"`
-	Mode          *string                                       `json:"mode"`
-	BaseURL       *string                                       `json:"base_url"`
-	Model         *string                                       `json:"model"`
+	UpstreamAccountScope *string                                       `json:"upstream_account_scope"`
+	UpstreamAccountIDs   *[]int64                                      `json:"upstream_account_ids"`
+	Engine               *string                                       `json:"engine"`
+	EngineConfigs        map[string]UpdateContentModerationEngineInput `json:"engine_configs"`
+	Enabled              *bool                                         `json:"enabled"`
+	Mode                 *string                                       `json:"mode"`
+	BaseURL              *string                                       `json:"base_url"`
+	Model                *string                                       `json:"model"`
 	// ProxyID nil 表示不修改；<=0 表示清除代理（恢复直连）；>0 表示指定代理。
 	ProxyID                        *int64                                       `json:"proxy_id"`
 	APIKey                         *string                                      `json:"api_key"`
@@ -340,8 +347,11 @@ type ContentModerationModelFilter struct {
 }
 
 type ContentModerationCheckInput struct {
+	UpstreamAccount    *Account
+	UpstreamConfig     *ContentModerationConfig // Frozen policy for a selected attempt.
 	moderationVersion  *int64
 	riskControlLogOnly bool // Captured at admission and retained by asynchronous tasks.
+	noBodyRetention    bool
 	RequestID          string
 	UserID             int64
 	UserEmail          string
@@ -538,6 +548,7 @@ type ContentModerationHashCache interface {
 }
 
 type ContentModerationService struct {
+	accountRepo              AccountRepository
 	cyberEvidence            *cyberevidence.Service
 	settingRepo              SettingRepository
 	repo                     ContentModerationRepository
@@ -550,6 +561,14 @@ type ContentModerationService struct {
 	httpClient               *http.Client
 	moderationProxyCache     atomic.Pointer[moderationProxyURLCacheEntry]
 	asyncQueue               chan contentModerationTask
+	asyncQueueMu             sync.RWMutex
+	asyncStopped             atomic.Bool
+	asyncStopOnce            sync.Once
+	asyncStop                chan struct{}
+	asyncDone                chan struct{}
+	asyncCancel              context.CancelFunc
+	cleanupCancel            context.CancelFunc
+	asyncWorkers             sync.WaitGroup
 	workerCount              int
 	configUpdateMu           sync.Mutex
 	apiKeyCursor             atomic.Uint64
@@ -625,8 +644,9 @@ func NewContentModerationService(
 	proxyRepo ProxyRepository,
 	authCacheInvalidator APIKeyAuthCacheInvalidator,
 	emailService *EmailService,
+	accounts ...AccountRepository,
 ) *ContentModerationService {
-	return newContentModerationService(settingRepo, repo, hashCache, groupRepo, userRepo, proxyRepo, authCacheInvalidator, emailService, nil, nil)
+	return newContentModerationService(settingRepo, repo, hashCache, groupRepo, userRepo, proxyRepo, authCacheInvalidator, emailService, nil, nil, accounts...)
 }
 
 func newContentModerationService(
@@ -640,6 +660,7 @@ func newContentModerationService(
 	emailService *EmailService,
 	cfg *config.Config,
 	upstream HTTPUpstream,
+	accounts ...AccountRepository,
 ) *ContentModerationService {
 	svc := &ContentModerationService{
 		settingRepo:          settingRepo,
@@ -653,16 +674,78 @@ func newContentModerationService(
 		httpClient:           servertiming.InstrumentClient(nil),
 		workerCount:          maxContentModerationWorkerCount,
 		asyncQueue:           make(chan contentModerationTask, maxContentModerationQueueSize),
+		asyncStop:            make(chan struct{}),
+		asyncDone:            make(chan struct{}),
 		keyHealth:            make(map[string]*contentModerationKeyHealth),
 	}
 	svc.setUpstreamKeyAuthority(cfg, upstream)
+	if len(accounts) > 0 {
+		svc.accountRepo = accounts[0]
+	}
 	if settingRepo != nil && repo != nil {
+		workerCtx, cancel := context.WithCancel(context.Background())
+		cleanupCtx, cleanupCancel := context.WithCancel(context.Background())
+		svc.asyncCancel, svc.cleanupCancel = cancel, cleanupCancel
 		for i := 0; i < svc.workerCount; i++ {
-			go svc.worker(i)
+			svc.asyncWorkers.Add(1)
+			go func() {
+				defer svc.asyncWorkers.Done()
+				svc.runWorker(workerCtx, i)
+			}()
 		}
-		go svc.cleanupWorker()
+		svc.asyncWorkers.Add(1)
+		go func() {
+			defer svc.asyncWorkers.Done()
+			svc.cleanupWorker(cleanupCtx)
+		}()
 	}
 	return svc
+}
+
+// Stop closes admission before draining queued audit work. A caller deadline
+// cancels active calls; the queue is never closed while a producer can send.
+func (s *ContentModerationService) Stop(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.asyncStopOnce.Do(func() {
+		s.asyncQueueMu.Lock()
+		s.asyncStopped.Store(true)
+		if s.asyncStop != nil {
+			close(s.asyncStop)
+		}
+		if s.asyncQueue != nil {
+			close(s.asyncQueue)
+		}
+		s.asyncQueueMu.Unlock()
+		if s.cleanupCancel != nil {
+			s.cleanupCancel()
+		}
+		if s.asyncDone == nil {
+			s.asyncDone = make(chan struct{})
+		}
+		go func() {
+			s.asyncWorkers.Wait()
+			if s.asyncCancel != nil {
+				s.asyncCancel()
+			}
+			close(s.asyncDone)
+		}()
+	})
+	select {
+	case <-s.asyncDone:
+		return nil
+	default:
+	}
+	select {
+	case <-s.asyncDone:
+		return nil
+	case <-ctx.Done():
+		if s.asyncCancel != nil {
+			s.asyncCancel()
+		}
+		return ctx.Err()
+	}
 }
 
 func (s *ContentModerationService) GetConfig(ctx context.Context) (*ContentModerationConfigView, error) {
@@ -682,6 +765,9 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 	}
 	cfg, err := parseContentModerationConfig(previous)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.updateUpstreamScope(ctx, cfg, input); err != nil {
 		return nil, err
 	}
 	if input.Engine != nil {
@@ -892,6 +978,7 @@ func (s *ContentModerationService) TestAPIKeys(ctx context.Context, input TestCo
 }
 
 func (s *ContentModerationService) Check(ctx context.Context, input ContentModerationCheckInput) (decision *ContentModerationDecision, err error) {
+	input.noBodyRetention = HasRecoveredContextPrivacy(ctx)
 	allow := &ContentModerationDecision{Allowed: true, Action: ContentModerationActionAllow}
 	if s == nil || s.settingRepo == nil || s.repo == nil {
 		slog.Info("content_moderation.skip_unavailable",
@@ -936,6 +1023,9 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		}
 	}()
 	cfg := runtimeSnapshot.config
+	if input.UpstreamConfig != nil {
+		cfg = input.UpstreamConfig
+	}
 	if securityPenaltyOwnsEnforcement(ctx) {
 		cfg = cloneContentModerationConfig(cfg)
 		cfg.AutoBanEnabled = false
@@ -1006,10 +1096,27 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"configured_models", cfg.ModelFilter.Models)
 		return allow, nil
 	}
+	if cfg.UpstreamAccountScope != "" && cfg.UpstreamAccountScope != ModerationUpstreamAll {
+		// Pre-route checks retain prompt/penalty admission but defer content
+		// moderation until a real scheduler selection exists.
+		if input.UpstreamAccount == nil && cfg.UpstreamAccountScope == ModerationUpstreamSelected {
+			return allow, nil
+		}
+		applies, scopeErr := s.UpstreamModerationApplies(ctx, cfg, input)
+		if scopeErr != nil {
+			return moderationUpstreamUnavailable(input, scopeErr), nil
+		}
+		if !applies {
+			return allow, nil
+		}
+	}
 	if cfg.Mode == ContentModerationModePreBlock {
 		if (moderationState == nil || !moderationState.KeywordExempt) && cfg.KeywordBlockingMode != ContentModerationKeywordModeAPIOnly && len(cfg.BlockedKeywords) > 0 {
-			keywordText := extractContentModerationKeywordText(input.Protocol, input.Body)
+			keywordText := extractContentModerationInput(input.Protocol, input.Body, false, input.noBodyRetention).Text
 			if keyword, hit := runtimeSnapshot.matchBlockedKeyword(keywordText); hit {
+				if input.noBodyRetention {
+					keyword = "[Recovered context withheld]"
+				}
 				metricAction := ContentModerationActionKeywordBlock
 				if input.riskControlLogOnly {
 					metricAction = ContentModerationActionAllow
@@ -1051,9 +1158,10 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			return allow, nil
 		}
 	}
-	content := ExtractContentModerationInput(input.Protocol, input.Body)
+	content := extractContentModerationInput(input.Protocol, input.Body, true, input.noBodyRetention)
 	if content.IsEmpty() {
 		slog.Info("content_moderation.skip_empty_input",
+			"request_id", input.RequestID,
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
 			"group_id", contentModerationLogGroupID(input.GroupID),
@@ -1064,6 +1172,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 	}
 	content.Normalize()
 	slog.Info("content_moderation.input_extracted",
+		"request_id", input.RequestID,
 		"user_id", input.UserID,
 		"api_key_id", input.APIKeyID,
 		"group_id", contentModerationLogGroupID(input.GroupID),
@@ -1159,6 +1268,9 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 }
 
 func (s *ContentModerationService) checkSync(ctx context.Context, input ContentModerationCheckInput, cfg *ContentModerationConfig, content ContentModerationInput, hashText string, queueDelay *int, allowBlock bool) *ContentModerationDecision {
+	if input.noBodyRetention {
+		ctx = WithRecoveredContextPrivacy(ctx)
+	}
 	allow := &ContentModerationDecision{Allowed: true, Action: ContentModerationActionAllow}
 	// Observe tasks may wait in the queue while an administrator grants an
 	// exemption. Recheck immediately before sending; never introduce keywords here.
@@ -1287,6 +1399,12 @@ func (s *ContentModerationService) enqueueAsync(input ContentModerationCheckInpu
 	if s == nil || s.asyncQueue == nil {
 		return
 	}
+	s.asyncQueueMu.RLock()
+	defer s.asyncQueueMu.RUnlock()
+	if s.asyncStopped.Load() {
+		s.asyncDropped.Add(1)
+		return
+	}
 	queueSize := defaultContentModerationQueueSize
 	if cfg != nil && cfg.QueueSize > 0 {
 		queueSize = cfg.QueueSize
@@ -1313,6 +1431,12 @@ func (s *ContentModerationService) enqueueAsync(input ContentModerationCheckInpu
 
 func (s *ContentModerationService) enqueueRecord(input ContentModerationCheckInput, cfg *ContentModerationConfig, log *ContentModerationLog, inputHash string, recordHash bool, applySideEffects bool) {
 	if s == nil || s.asyncQueue == nil || log == nil {
+		return
+	}
+	s.asyncQueueMu.RLock()
+	defer s.asyncQueueMu.RUnlock()
+	if s.asyncStopped.Load() {
+		s.asyncDropped.Add(1)
 		return
 	}
 	queueSize := defaultContentModerationQueueSize
@@ -1349,18 +1473,22 @@ func (s *ContentModerationService) enqueueRecord(input ContentModerationCheckInp
 	}
 }
 
-func (s *ContentModerationService) worker(id int) {
-	s.runWorker(context.Background(), id)
-}
-
 func (s *ContentModerationService) runWorker(workerCtx context.Context, id int) {
 	for s.waitForAsyncWork(workerCtx) {
 		ctx, cancel := context.WithTimeout(workerCtx, maxContentModerationTimeoutMS*time.Millisecond+10*time.Second)
 		runtimeSnapshot, err := s.loadRuntimeSnapshot(ctx)
 		if err != nil || runtimeSnapshot == nil || runtimeSnapshot.config == nil || id >= runtimeSnapshot.config.WorkerCount {
 			cancel()
+			var shutdown <-chan struct{}
+			if err == nil && runtimeSnapshot != nil && runtimeSnapshot.config != nil {
+				// Inactive workers own no task. Only config failures retain
+				// their retry delay so shutdown cannot silently drop the queue.
+				shutdown = s.asyncStop
+			}
 			select {
 			case <-workerCtx.Done():
+				return
+			case <-shutdown:
 				return
 			case <-time.After(time.Second):
 			}
@@ -1425,12 +1553,17 @@ func (s *ContentModerationService) waitForAsyncWork(ctx context.Context) bool {
 	if len(s.asyncQueue) > 0 {
 		return true
 	}
+	if s.asyncStopped.Load() {
+		return false
+	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return false
+		case <-s.asyncStop:
+			return len(s.asyncQueue) > 0
 		case <-ticker.C:
 			if len(s.asyncQueue) > 0 {
 				return true
@@ -1599,21 +1732,25 @@ func (s *ContentModerationService) GetStatus(ctx context.Context) (*ContentModer
 	}, nil
 }
 
-func (s *ContentModerationService) cleanupWorker() {
+func (s *ContentModerationService) cleanupWorker(ctx context.Context) {
 	timer := time.NewTimer(contentModerationCleanupDelay)
 	defer timer.Stop()
 	for {
-		<-timer.C
-		s.runCleanupOnce()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		s.runCleanupOnce(ctx)
 		timer.Reset(contentModerationCleanupInterval)
 	}
 }
 
-func (s *ContentModerationService) runCleanupOnce() {
+func (s *ContentModerationService) runCleanupOnce(parent context.Context) {
 	if s == nil || s.repo == nil || s.settingRepo == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), contentModerationCleanupTimeout)
+	ctx, cancel := context.WithTimeout(parent, contentModerationCleanupTimeout)
 	defer cancel()
 	cfg, err := s.loadConfig(ctx)
 	if err != nil {
@@ -1883,7 +2020,11 @@ func (s *ContentModerationService) callModeration(ctx context.Context, cfg *Cont
 			s.finishModerationAPIKeyCall(key, latency, err, cfg.Engine)
 		}
 		if !localFailure {
-			s.markAPIKeyError(key, err.Error(), latency, httpStatus, cfg.Engine)
+			message := err.Error()
+			if HasRecoveredContextPrivacy(ctx) {
+				message = "moderation request failed"
+			}
+			s.markAPIKeyError(key, message, latency, httpStatus, cfg.Engine)
 		}
 		lastErr = err
 		if httpStatus == http.StatusBadRequest || errors.Is(err, ErrUpstreamKeyLease) {
@@ -2042,6 +2183,12 @@ func (s *ContentModerationService) resolveModerationProxyURL(ctx context.Context
 }
 
 func (s *ContentModerationService) buildLog(input ContentModerationCheckInput, cfg *ContentModerationConfig, action string, flagged bool, highestCategory string, highestScore float64, scores map[string]float64, text string, latency *int, queueDelay *int, errText string) *ContentModerationLog {
+	if input.noBodyRetention {
+		text = "[Recovered context withheld]"
+		if errText != "" {
+			errText = "moderation request failed"
+		}
+	}
 	var userID *int64
 	if input.UserID > 0 {
 		userID = &input.UserID
@@ -2345,6 +2492,12 @@ func cloneContentModerationConfig(cfg *ContentModerationConfig) *ContentModerati
 	clone.APIKeys = append([]string(nil), cfg.APIKeys...)
 	clone.APIKeyBaseURLs = cloneModerationKeyURLs(cfg.APIKeyBaseURLs)
 	clone.GroupIDs = append([]int64(nil), cfg.GroupIDs...)
+	clone.UpstreamAccountIDs = append([]int64(nil), cfg.UpstreamAccountIDs...)
+	clone.UpstreamAccountBindings = make(map[int64]ModerationUpstreamBinding, len(cfg.UpstreamAccountBindings))
+	for id, binding := range cfg.UpstreamAccountBindings {
+		binding.GroupIDs = append([]int64(nil), binding.GroupIDs...)
+		clone.UpstreamAccountBindings[id] = binding
+	}
 	clone.BlockedKeywords = append([]string(nil), cfg.BlockedKeywords...)
 	clone.Thresholds = cloneFloatMap(cfg.Thresholds)
 	clone.CategorySettings = maps.Clone(cfg.CategorySettings)
@@ -2431,6 +2584,9 @@ func (cfg *ContentModerationConfig) normalize(engine ...string) {
 	}
 	if cfg.NonHitRetentionDays > maxContentModerationNonHitRetentionDays {
 		cfg.NonHitRetentionDays = maxContentModerationNonHitRetentionDays
+	}
+	if cfg.UpstreamAccountScope == "" {
+		cfg.UpstreamAccountScope = ModerationUpstreamAll
 	}
 	cfg.GroupIDs = normalizeInt64IDs(cfg.GroupIDs)
 	// Persisted flat fields belong to OpenAI, even when TypeSafe is selected.
@@ -2664,6 +2820,8 @@ func (s *ContentModerationService) configView(cfg *ContentModerationConfig) *Con
 		SampleRate:                     cfg.SampleRate,
 		AllGroups:                      cfg.AllGroups,
 		GroupIDs:                       append([]int64(nil), cfg.GroupIDs...),
+		UpstreamAccountScope:           cfg.UpstreamAccountScope,
+		UpstreamAccountIDs:             append([]int64(nil), cfg.UpstreamAccountIDs...),
 		RecordNonHits:                  cfg.RecordNonHits,
 		Thresholds:                     cloneFloatMap(cfg.Thresholds),
 		CategorySettings:               mergeModerationCategorySettings(cfg.Engine, nil, cfg.CategorySettings),

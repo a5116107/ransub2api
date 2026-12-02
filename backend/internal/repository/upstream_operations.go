@@ -11,20 +11,22 @@ import (
 )
 
 type operationsAccount struct {
-	ID             int64           `json:"id"`
-	Name           string          `json:"name"`
-	Key            string          `json:"key"`
-	Attribution    string          `json:"attribution"`
-	UpdatedAt      time.Time       `json:"updated_at"`
-	Deleted        bool            `json:"deleted"`
-	Schedulable    bool            `json:"schedulable"`
-	Concurrency    int             `json:"concurrency"`
-	Status         string          `json:"status"`
-	Platform       string          `json:"platform"`
-	Type           string          `json:"type"`
-	RateMultiplier float64         `json:"rate_multiplier"`
-	CostMultiplier *float64        `json:"cost_multiplier"`
-	BillingProbe   json.RawMessage `json:"billing_probe"`
+	ID                  int64           `json:"id"`
+	Name                string          `json:"name"`
+	Key                 string          `json:"key"`
+	Attribution         string          `json:"attribution"`
+	UpdatedAt           time.Time       `json:"updated_at"`
+	Deleted             bool            `json:"deleted"`
+	Schedulable         bool            `json:"schedulable"`
+	Concurrency         int             `json:"concurrency"`
+	Status              string          `json:"status"`
+	Platform            string          `json:"platform"`
+	Type                string          `json:"type"`
+	RateMultiplier      float64         `json:"rate_multiplier"`
+	CostMultiplier      *float64        `json:"cost_multiplier"`
+	BillingProbe        json.RawMessage `json:"billing_probe"`
+	BillingProbeEnabled bool            `json:"billing_probe_enabled"`
+	NewAPIApplyUSDRate  *bool           `json:"new_api_apply_usd_rate"`
 }
 
 // The projection never includes credentials. Only the selected endpoint fields
@@ -36,15 +38,15 @@ func operationsAccounts(ctx context.Context, tx *sql.Tx, f service.UpstreamOpera
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.name,a.platform,a.type,
  jsonb_build_object('base_url',a.credentials->'base_url','api_base_urls',a.credentials->'api_base_urls','account_mode',a.credentials->'account_mode','api_protocol',a.credentials->'api_protocol','provider_profile',a.credentials->'provider_profile','client_id',a.credentials->'client_id','auth_mode',a.credentials->'auth_mode','openai_auth_mode',a.credentials->'openai_auth_mode'),
- jsonb_build_object('custom_base_url_enabled',a.extra->'custom_base_url_enabled','custom_base_url',a.extra->'custom_base_url','openai_siwc',a.extra->'openai_siwc','openai_prism_browser',a.extra->'openai_prism_browser','openai_excel_bps',a.extra->'openai_excel_bps'),
+ jsonb_build_object('custom_base_url_enabled',a.extra->'custom_base_url_enabled','custom_base_url',a.extra->'custom_base_url','openai_siwc',a.extra->'openai_siwc','openai_prism_browser',a.extra->'openai_prism_browser','openai_excel_bps',a.extra->'openai_excel_bps','upstream_billing_probe_enabled',a.extra->'upstream_billing_probe_enabled','new_api_apply_usd_rate',a.extra->'new_api_apply_usd_rate'),
  a.updated_at,a.deleted_at IS NOT NULL,a.parent_account_id,a.schedulable,a.concurrency,a.status,a.rate_multiplier,a.extra->'cost_multiplier',
- CASE WHEN jsonb_typeof(a.extra->'upstream_billing_probe')='object' THEN jsonb_build_object(
+ CASE WHEN jsonb_array_length(CASE WHEN jsonb_typeof(a.extra->'upstream_billing_probe'->'data'->'groups')='array' THEN a.extra->'upstream_billing_probe'->'data'->'groups' ELSE '[]'::jsonb END)>100 THEN jsonb_build_object('status','unsupported') WHEN jsonb_typeof(a.extra->'upstream_billing_probe')='object' THEN jsonb_build_object(
  'status',a.extra->'upstream_billing_probe'->'status','received_at',a.extra->'upstream_billing_probe'->'received_at','fresh_until',a.extra->'upstream_billing_probe'->'fresh_until',
  'last_attempt_at',a.extra->'upstream_billing_probe'->'last_attempt_at','next_probe_at',a.extra->'upstream_billing_probe'->'next_probe_at',
- 'data',(SELECT jsonb_object_agg(key,value) FROM jsonb_each(CASE WHEN jsonb_typeof(a.extra->'upstream_billing_probe'->'data')='object' THEN a.extra->'upstream_billing_probe'->'data' ELSE '{}'::jsonb END)
- WHERE key IN ('provider','object','schema_version','billing_scope','group','group_rate_source','public_group_rate_multiplier','group_rate_multiplier','user_rate_multiplier','resolved_rate_multiplier','effective_rate_multiplier','peak_rate_enabled','peak_start','peak_end','peak_rate_multiplier','timezone')))
+ 'data',(SELECT COALESCE(jsonb_object_agg(key,value),'{}'::jsonb) FROM jsonb_each(CASE WHEN jsonb_typeof(a.extra->'upstream_billing_probe'->'data')='object' THEN a.extra->'upstream_billing_probe'->'data' ELSE '{}'::jsonb END)
+ WHERE key IN ('provider','object','schema_version','billing_scope','group','group_rate_source','public_group_rate_multiplier','group_rate_multiplier','user_rate_multiplier','resolved_rate_multiplier','effective_rate_multiplier','peak_rate_enabled','peak_start','peak_end','peak_rate_multiplier','timezone','billing_mode')) || jsonb_build_object('groups', (SELECT COALESCE(jsonb_agg(g.safe),'[]'::jsonb) FROM (SELECT (SELECT jsonb_object_agg(key,value) FROM jsonb_each(item) WHERE key IN ('provider','object','schema_version','billing_scope','group','group_rate_source','public_group_rate_multiplier','group_rate_multiplier','user_rate_multiplier','resolved_rate_multiplier','effective_rate_multiplier','peak_rate_enabled','peak_start','peak_end','peak_rate_multiplier','timezone','group_id','group_name','status')) AS safe FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.extra->'upstream_billing_probe'->'data'->'groups')='array' THEN a.extra->'upstream_billing_probe'->'data'->'groups' ELSE '[]'::jsonb END) item WHERE jsonb_typeof(item)='object' LIMIT 100)g)))
  ELSE 'null'::jsonb END
- FROM accounts a WHERE ($3::bigint=0 OR a.id=$3) AND (a.deleted_at IS NULL OR EXISTS(SELECT 1 FROM usage_logs u WHERE u.account_id=a.id AND u.created_at >= $1 AND u.created_at < $2))`, f.From, f.Until, f.AccountID)
+ FROM accounts a WHERE ($3::bigint=0 OR a.id=$3) AND ($4::bool OR a.deleted_at IS NULL OR EXISTS(SELECT 1 FROM usage_logs u WHERE u.account_id=a.id AND u.created_at >= $1 AND u.created_at < $2))`, f.From, f.Until, f.AccountID, f.AccountUsage)
 	if err != nil {
 		return nil, err
 	}
@@ -73,9 +75,14 @@ func operationsAccounts(ctx context.Context, tx *sql.Tx, f service.UpstreamOpera
 		if key == "" {
 			key = "unknown:" + attribution
 		}
+		probeEnabled, _ := a.Extra["upstream_billing_probe_enabled"].(bool)
+		var applyUSD *bool
+		if value, ok := a.Extra["new_api_apply_usd_rate"].(bool); ok {
+			applyUSD = &value
+		}
 		var costValue *float64
 		_ = json.Unmarshal(cost, &costValue)
-		out = append(out, operationsAccount{ID: a.ID, Name: a.Name, Key: key, Attribution: attribution, UpdatedAt: a.UpdatedAt, Deleted: deleted, Schedulable: a.Schedulable, Concurrency: a.Concurrency, Status: a.Status, Platform: a.Platform, Type: a.Type, RateMultiplier: rate, CostMultiplier: costValue, BillingProbe: billing})
+		out = append(out, operationsAccount{ID: a.ID, Name: a.Name, Key: key, Attribution: attribution, UpdatedAt: a.UpdatedAt, Deleted: deleted, Schedulable: a.Schedulable, Concurrency: a.Concurrency, Status: a.Status, Platform: a.Platform, Type: a.Type, RateMultiplier: rate, CostMultiplier: costValue, BillingProbe: billing, BillingProbeEnabled: probeEnabled, NewAPIApplyUSDRate: applyUSD})
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err
@@ -84,7 +91,7 @@ func operationsAccounts(ctx context.Context, tx *sql.Tx, f service.UpstreamOpera
 }
 
 const upstreamOperationsCohort = `accounts_config AS (
- SELECT * FROM jsonb_to_recordset($3::jsonb) AS c(id bigint,name text,key text,attribution text,updated_at timestamptz,deleted boolean,schedulable boolean,concurrency integer,status text,platform text,type text,rate_multiplier numeric,cost_multiplier numeric,billing_probe jsonb)
+ SELECT * FROM jsonb_to_recordset($3::jsonb) AS c(id bigint,name text,key text,attribution text,updated_at timestamptz,deleted boolean,schedulable boolean,concurrency integer,status text,platform text,type text,rate_multiplier numeric,cost_multiplier numeric,billing_probe jsonb,billing_probe_enabled boolean,new_api_apply_usd_rate boolean)
 ), cohort AS (
  SELECT * FROM accounts_config WHERE ($4='' OR key=$4) AND ($5::bigint=0 OR id=$5)
 )`
@@ -171,7 +178,7 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 	if f.Model != "" && f.ModelScope != "upstream" {
 		out.Quality = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Quality uses probe model identity; public/recorded aliases cannot be inferred", QueriedAt: out.QueriedAt}
 	} else {
-		// Reuse canonical complete frozen plan×round×model classification. Only the
+		// Reuse canonical complete frozen plan脳round脳model classification. Only the
 		// account cohort changes; filtering by model still follows round integrity.
 		quality := `WITH ` + upstreamOperationsCohort + `, scoped AS (
           SELECT p.account_id,r.id,r.plan_id,r.status,r.created_at,r.pelican_config,r.quality_round_id,r.quality_action,r.quality_judgment,r.error_message,` + qualityMeasuredModel + ` AS measured_model
@@ -198,6 +205,7 @@ func readUpstreamSection(ctx context.Context, tx *sql.Tx, query string, args ...
 	var raw []byte
 	if err := tx.QueryRowContext(ctx, query, args...).Scan(&raw); err != nil {
 		_, _ = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT operations_section")
+		_, _ = tx.ExecContext(ctx, "RELEASE SAVEPOINT operations_section")
 		return out
 	}
 	if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT operations_section"); err != nil {

@@ -19,7 +19,7 @@ export type StateProbeVerdict = 'healthy' | 'degraded' | 'inconclusive'
 
 // 结果是纯文本（不是 HTML 动画）的题型。
 export function isTextAnswerKind(kind?: string): boolean {
-  return kind === 'candy' || kind === 'random_reasoning' || kind === STATE_PROBE_QUESTION || kind === TOOL_CALL_QUESTION
+  return kind === 'candy' || kind === 'ciallo' || kind === 'random_reasoning' || kind === STATE_PROBE_QUESTION || kind === TOOL_CALL_QUESTION
 }
 
 // History may outlive the result schema. A status string alone is not evidence

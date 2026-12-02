@@ -149,7 +149,9 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetAllowMessagesDispatch(groupIn.AllowMessagesDispatch).
 		SetAllowLive(groupIn.AllowLive).
 		SetForceOpenaiFast(groupIn.ForceOpenAIFast).
+		SetForceOpenaiUltrafast(groupIn.ForceOpenAIUltrafast).
 		SetFreeOpenaiFast(groupIn.FreeOpenAIFast).
+		SetFreeOpenaiUltrafast(groupIn.FreeOpenAIUltrafast).
 		SetRequireOauthOnly(groupIn.RequireOAuthOnly).
 		SetRequirePrivacySet(groupIn.RequirePrivacySet).
 		SetDefaultMappedModel(groupIn.DefaultMappedModel).
@@ -246,7 +248,7 @@ func (r *groupRepository) CreateFromSource(ctx context.Context, groupIn *service
 		 JOIN accounts a ON a.id = ag.account_id
 		 WHERE ag.group_id = $1
 		   AND a.deleted_at IS NULL
-		   AND (NOT $3 OR a.type <> $4)
+		   AND (NOT $3 OR (a.type <> $4 AND a.type <> 'gateway' AND a.platform <> 'gateway'))
 		 ON CONFLICT (account_id, group_id) DO NOTHING`,
 		sourceGroupID,
 		groupIn.ID,
@@ -335,11 +337,53 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 			return service.ErrProcurementPolicyInvalid
 		}
 	}
+	client := r.client
+	var gatewayTx *dbent.Tx
+	if groupIn.RequireOAuthOnly {
+		var err error
+		gatewayTx, err = client.Tx(ctx)
+		if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+			return err
+		}
+		if gatewayTx != nil {
+			defer func() { _ = gatewayTx.Rollback() }()
+			client = gatewayTx.Client()
+		}
+		// Membership writers hold FOR SHARE on this group. Serialize an OAuth
+		// restriction edit with them so neither side can bypass the new policy.
+		rows, err := client.QueryContext(ctx, `SELECT id FROM groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, groupIn.ID)
+		if err != nil {
+			return err
+		}
+		found := rows.Next()
+		rowErr := rows.Err()
+		_ = rows.Close()
+		if rowErr != nil {
+			return rowErr
+		}
+		if !found {
+			return service.ErrGroupNotFound
+		}
+		rows, err = client.QueryContext(ctx, `SELECT 1 FROM account_groups ag JOIN accounts a ON a.id=ag.account_id
+			WHERE ag.group_id=$1 AND a.deleted_at IS NULL AND (a.type='gateway' OR a.platform='gateway') LIMIT 1`, groupIn.ID)
+		if err != nil {
+			return err
+		}
+		hasGateway := rows.Next()
+		rowErr = rows.Err()
+		_ = rows.Close()
+		if rowErr != nil {
+			return rowErr
+		}
+		if hasGateway {
+			return service.ErrGatewayAccountGroup
+		}
+	}
 	modelPricing, err := json.Marshal(groupIn.ModelPricing)
 	if err != nil {
 		return fmt.Errorf("marshal group model pricing: %w", err)
 	}
-	builder := r.client.Group.UpdateOneID(groupIn.ID).
+	builder := client.Group.UpdateOneID(groupIn.ID).
 		SetName(groupIn.Name).
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
@@ -378,7 +422,9 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetAllowMessagesDispatch(groupIn.AllowMessagesDispatch).
 		SetAllowLive(groupIn.AllowLive).
 		SetForceOpenaiFast(groupIn.ForceOpenAIFast).
+		SetForceOpenaiUltrafast(groupIn.ForceOpenAIUltrafast).
 		SetFreeOpenaiFast(groupIn.FreeOpenAIFast).
+		SetFreeOpenaiUltrafast(groupIn.FreeOpenAIUltrafast).
 		SetRequireOauthOnly(groupIn.RequireOAuthOnly).
 		SetRequirePrivacySet(groupIn.RequirePrivacySet).
 		SetDefaultMappedModel(groupIn.DefaultMappedModel).
@@ -519,6 +565,12 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 	groupIn.ProcurementPolicy = updated.ProcurementPolicy.Clone()
 	groupIn.ProcurementPolicyExpectedRevision = nil
 	groupIn.UpdatedAt = updated.UpdatedAt
+	if gatewayTx != nil {
+		if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
+			return err
+		}
+		return gatewayTx.Commit()
+	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group update failed: group=%d err=%v", groupIn.ID, err)
 	}
@@ -1213,7 +1265,7 @@ func (r *groupRepository) BindAccountsToGroup(ctx context.Context, groupID int64
 	accountIDs = uniquePositiveInt64s(accountIDs)
 	sort.Slice(accountIDs, func(i, j int) bool { return accountIDs[i] < accountIDs[j] })
 	for _, id := range accountIDs {
-		if err := lockLiveAccountForGroupBindings(ctx, exec, id); err != nil {
+		if _, err := lockAndValidateAccountGroupBindings(ctx, exec, id, []int64{groupID}); err != nil {
 			return err
 		}
 	}

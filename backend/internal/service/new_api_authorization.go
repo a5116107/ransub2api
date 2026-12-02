@@ -21,9 +21,11 @@ type NewAPIAccountBinding struct {
 	Fingerprint, Group string
 }
 type NewAPIBindingSave struct {
-	Account *Account
-	TokenID int64
-	Group   string
+	Account        *Account
+	TokenID        int64
+	Group          string
+	ApplyUSDRate   *bool
+	CostMultiplier *float64
 }
 type NewAPIAuthorizationRepository interface {
 	GetProfile(context.Context, string, int64) (*NewAPISiteAuthorization, error)
@@ -37,11 +39,16 @@ type NewAPIConfigRequest struct {
 	AccessToken     string           `json:"access_token,omitempty"`
 	AccountIDs      []int64          `json:"account_ids"`
 	TokenSelections map[string]int64 `json:"token_selections,omitempty"`
+	ApplyUSDRate    map[string]bool  `json:"apply_usd_rate,omitempty"`
 }
 type NewAPIConfigAccount struct {
-	AccountID        int64  `json:"account_id"`
-	Name             string `json:"name"`
-	ConfiguredUserID *int64 `json:"configured_user_id,omitempty"`
+	AccountID           int64   `json:"account_id"`
+	Name                string  `json:"name"`
+	ConfiguredUserID    *int64  `json:"configured_user_id,omitempty"`
+	CostMultiplierScale float64 `json:"cost_multiplier_scale"`
+	CNProvider          bool    `json:"cn_provider"`
+	CostAutoSyncEnabled bool    `json:"cost_auto_sync_enabled"`
+	ApplyUSDRate        bool    `json:"apply_usd_rate"`
 }
 type NewAPIConfig struct {
 	AccountID               int64                 `json:"account_id"`
@@ -58,16 +65,21 @@ type NewAPITokenOption struct {
 	MaskedKey string `json:"masked_key"`
 }
 type NewAPIPreviewAccount struct {
-	AccountID    int64               `json:"account_id"`
-	Name         string              `json:"name"`
-	Matched      bool                `json:"matched"`
-	TokenID      *int64              `json:"token_id,omitempty"`
-	Group        string              `json:"group,omitempty"`
-	Rate         *float64            `json:"rate,omitempty"`
-	PublicRate   *float64            `json:"public_rate,omitempty"`
-	RateSource   string              `json:"rate_source"`
-	Error        string              `json:"error,omitempty"`
-	TokenOptions []NewAPITokenOption `json:"token_options"`
+	AccountID           int64               `json:"account_id"`
+	Name                string              `json:"name"`
+	Matched             bool                `json:"matched"`
+	TokenID             *int64              `json:"token_id,omitempty"`
+	Group               string              `json:"group,omitempty"`
+	Rate                *float64            `json:"rate,omitempty"`
+	CostMultiplierScale float64             `json:"cost_multiplier_scale"`
+	CNProvider          bool                `json:"cn_provider"`
+	CostAutoSyncEnabled bool                `json:"cost_auto_sync_enabled"`
+	ApplyUSDRate        bool                `json:"apply_usd_rate"`
+	CostMultiplier      *float64            `json:"cost_multiplier,omitempty"`
+	Error               string              `json:"error,omitempty"`
+	TokenOptions        []NewAPITokenOption `json:"token_options"`
+	PublicRate          *float64            `json:"public_rate,omitempty"`
+	RateSource          string              `json:"rate_source"`
 }
 type NewAPIPreview struct {
 	SiteURL string `json:"site_url"`
@@ -92,7 +104,8 @@ func (s *UpstreamBillingProbeService) newAPIAccount(ctx context.Context, id int6
 	if e != nil {
 		return nil, "", e
 	}
-	if !isUpstreamBillingProbeAccount(a) || a.GetCredential("api_key") == "" {
+	if !isUpstreamBillingProbeAccount(a) || a.GetCredential("api_key") == "" ||
+		(a.IsGateway() && a.GetCredential(GatewayUpstreamKindCredentialKey) != "new_api") {
 		return nil, "", ErrUpstreamBillingProbeAccountInvalid
 	}
 	site, e := NewAPIAccountSite(a)
@@ -107,6 +120,15 @@ func (s *UpstreamBillingProbeService) GetNewAPIConfig(ctx context.Context, id in
 	accounts, e := s.accountRepo.ListAllWithFilters(ctx, "", AccountTypeAPIKey, "", "", 0, "")
 	if e != nil {
 		return nil, e
+	}
+	gateways, e := s.accountRepo.ListAllWithFilters(ctx, PlatformGateway, AccountTypeGateway, "", "", 0, "")
+	if e != nil {
+		return nil, e
+	}
+	for i := range gateways {
+		if gateways[i].IsGateway() && gateways[i].GetCredential(GatewayUpstreamKindCredentialKey) == "new_api" {
+			accounts = append(accounts, gateways[i])
+		}
 	}
 	found := false
 	for i := range accounts {
@@ -123,7 +145,7 @@ func (s *UpstreamBillingProbeService) GetNewAPIConfig(ctx context.Context, id in
 		if e != nil || peerSite != site || peer.GetCredential("api_key") == "" {
 			continue
 		}
-		item := NewAPIConfigAccount{AccountID: peer.ID, Name: peer.Name}
+		item := NewAPIConfigAccount{AccountID: peer.ID, Name: peer.Name, CostMultiplierScale: NewAPICostScale(peer), CNProvider: IsCNProvider(peer.Platform), CostAutoSyncEnabled: peer.CostMultiplierAutoSyncEnabled(), ApplyUSDRate: NewAPIApplyUSDRate(peer)}
 		binding, e := s.newAPIRepo.GetBinding(ctx, peer.ID)
 		if e != nil {
 			return nil, newAPIError("storage_unavailable")
@@ -182,6 +204,18 @@ func (s *UpstreamBillingProbeService) verifyNewAPIConfig(ctx context.Context, id
 	if req.UserID <= 0 || len(req.AccountIDs) == 0 || len(req.AccountIDs) > 100 || len(req.AccessToken) > 8192 {
 		return nil, nil, nil, ErrNewAPIConfiguration
 	}
+	for id := range req.ApplyUSDRate {
+		matched := false
+		for _, accountID := range req.AccountIDs {
+			if id == strconv.FormatInt(accountID, 10) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, nil, nil, ErrNewAPIConfiguration
+		}
+	}
 	profile, e := s.newAPIRepo.GetProfile(ctx, site, req.UserID)
 	if e != nil {
 		return nil, nil, nil, newAPIError("storage_unavailable")
@@ -225,7 +259,13 @@ func (s *UpstreamBillingProbeService) verifyNewAPIConfig(ctx context.Context, id
 			return nil, nil, nil, e
 		}
 		out.Wallet.Amount = data.wallet
-		item := NewAPIPreviewAccount{AccountID: a.ID, Name: a.Name, TokenOptions: []NewAPITokenOption{}}
+		out.Wallet.Unit = data.walletUnit
+		applyUSDRate := NewAPIApplyUSDRate(a)
+		if value, ok := req.ApplyUSDRate[strconv.FormatInt(accountID, 10)]; ok {
+			applyUSDRate = value
+		}
+		scale := newAPICostScaleFor(a, applyUSDRate)
+		item := NewAPIPreviewAccount{AccountID: a.ID, Name: a.Name, TokenOptions: []NewAPITokenOption{}, CostMultiplierScale: scale, CNProvider: IsCNProvider(a.Platform), CostAutoSyncEnabled: a.CostMultiplierAutoSyncEnabled(), ApplyUSDRate: applyUSDRate}
 		matches := matchNewAPITokens(a, data.tokens)
 		selected := req.TokenSelections[strconv.FormatInt(accountID, 10)]
 		var token *NewAPIToken
@@ -269,7 +309,12 @@ func (s *UpstreamBillingProbeService) verifyNewAPIConfig(ctx context.Context, id
 					item.Rate = &r
 					item.RateSource = "user_groups"
 				}
-				bindings = append(bindings, NewAPIBindingSave{Account: a, TokenID: token.ID, Group: token.Group})
+				if a.CostMultiplierAutoSyncEnabled() {
+					if cost, ok := NewAPICostToSync(newAPISnapshot(a, *token, data, 30, s.currentTime().UTC()), scale); ok {
+						item.CostMultiplier = &cost
+					}
+				}
+				bindings = append(bindings, NewAPIBindingSave{Account: a, TokenID: token.ID, Group: token.Group, ApplyUSDRate: &applyUSDRate, CostMultiplier: item.CostMultiplier})
 			}
 		}
 		out.Accounts = append(out.Accounts, item)
@@ -347,7 +392,7 @@ func (s *UpstreamBillingProbeService) probeNewAPIAccount(ctx context.Context, a 
 		if !verified {
 			return s.persistNewAPIFailure(ctx, a, b, interval, now, "new_api_bound_key_not_owned", nil)
 		}
-		snap = newAPISnapshot(*matched, data, interval, s.currentTime().UTC())
+		snap = newAPISnapshot(a, *matched, data, interval, s.currentTime().UTC())
 		if previous := decodeUpstreamBillingProbeSnapshot(a.Extra); previous != nil &&
 			upstreamBillingApplicabilityReplay(previous.Data, snap.Data) {
 			failed := upstreamBillingProbeFailureSnapshot(a, interval, now, 0, "applicability_declaration_replayed", 0)

@@ -26,8 +26,9 @@ func TestOAuthDegradationAuditAllowsOwnedQualityGroupRestore(t *testing.T) {
 	var err error
 	f.plan, err = f.plans.GetByID(t.Context(), f.plan.ID)
 	require.NoError(t, err)
+	require.Equal(t, "stale_run", isolationRound(f, "passed", "passed"), "reloading a plan must not recreate its claimed route evidence")
 	require.NoError(t, f.plans.FinishPelican(t.Context(), f.plan.ID, f.until, time.Now()))
-	f.claim() // A restarted worker obtains a fresh lease and route fence.
+	f.claim()
 	require.Equal(t, "restored", isolationRound(f, "passed", "passed"))
 	require.Nil(t, f.plan.QualityRestoreDiagnostic)
 	require.Equal(t, 1, f.count("SELECT COUNT(*) FROM account_groups WHERE account_id=$1 AND group_id="+qualityIsolationID(closed)))
@@ -119,7 +120,7 @@ func TestOAuthDegradationGroupTransactionFailures(t *testing.T) {
 			})
 			_, err = integrationDB.ExecContext(t.Context(), fmt.Sprintf("CREATE TRIGGER degradation_group_fault BEFORE INSERT ON %s FOR EACH ROW EXECUTE FUNCTION %s()", table, fn))
 			require.NoError(t, err)
-			require.ErrorContains(t, repo.EvaluateOAuthDegradation(t.Context(), a.ID, time.Now()), "degradation group transaction fault")
+			require.ErrorContains(t, evaluateConfirmedProbe(t.Context(), repo, a.ID, time.Now()), "degradation group transaction fault")
 			after, err := repo.GetByID(t.Context(), a.ID)
 			require.NoError(t, err)
 			require.Equal(t, before.GroupIDs, after.GroupIDs, "removed membership must roll back")
@@ -191,7 +192,7 @@ func TestOAuthDegradationGroupBindingEnteredFence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	action, editor := make(chan error, 1), make(chan error, 1)
-	go func() { action <- one.EvaluateOAuthDegradation(ctx, a.ID, time.Now()) }()
+	go func() { action <- evaluateConfirmedProbe(ctx, one, a.ID, time.Now()) }()
 	degradationEntered(t, onePID, "%FROM accounts%FOR UPDATE%", gatePID)
 	go func() { editor <- two.BindGroups(ctx, a.ID, []int64{closed.ID, kept.ID}) }()
 	degradationEntered(t, twoPID, "%FROM accounts%FOR NO KEY UPDATE%", 0)

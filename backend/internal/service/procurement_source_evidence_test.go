@@ -18,7 +18,7 @@ func procurementEvidenceFixture(t *testing.T) (ProcurementSourceMapping, *Accoun
 	a := &Account{ID: 9, Type: AccountTypeAPIKey, Platform: PlatformOpenAI, Credentials: map[string]any{"api_key": "fixture-private-key", "base_url": "https://fixture-private-site.example/v1"}}
 	b := &NewAPIAccountBinding{AccountID: a.ID, TokenID: 3, Group: "vip", Profile: NewAPISiteAuthorization{ID: 7, UserID: 4, Revision: 2, SiteURL: "https://fixture-private-site.example"}, Fingerprint: NewAPIAccountFingerprint(a)}
 	data := &newAPIData{ratios: map[string]float64{"vip": .5}}
-	snap := newAPISnapshot(NewAPIToken{ID: 3, Group: "vip"}, data, 30, at)
+	snap := newAPISnapshot(a, NewAPIToken{ID: 3, Group: "vip"}, data, 30, at)
 	applyNewAPIBillingApplicability(snap.Data, mustJSONForEvidence(t, newAPIPricingApplicabilityFixture(t, at)), "vip", .5, at)
 	a.Extra = map[string]any{UpstreamBillingProbeExtraKey: snap}
 	return row, a, b, at.Add(time.Minute)

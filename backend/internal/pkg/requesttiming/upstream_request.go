@@ -618,6 +618,14 @@ func recordUpstreamRequest(ctx context.Context, observation *UpstreamRequestObse
 // existing socket write, independently for every physical WS generation.
 func (w *WSTurnCapture) RecordRequest(payload []byte) {
 	if w != nil {
-		recordUpstreamRequest(w.ctx, ParseUpstreamRequestMetadata("responses", payload, true))
+		w.RecordRequestMetadata(ParseUpstreamRequestMetadata("responses", payload, true))
+	}
+}
+
+// RecordRequestMetadata accepts an already reduced observation. Callers without
+// the encoded payload must retain their explicit unknown capability and source.
+func (w *WSTurnCapture) RecordRequestMetadata(observation *UpstreamRequestObservation) {
+	if w != nil {
+		recordUpstreamRequest(w.ctx, observation)
 	}
 }
