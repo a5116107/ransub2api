@@ -1,12 +1,12 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-R2 app4eb6f7de1 pushed; single H; no CI; push/deploy authorized.
-UI8348/53skip; Win/Linux/race/vet/lint and .3 package pass.
-PG clone4 stages500->517 pass; 7 resources removed; prod unchanged.
-PR17 awaiting maintainer merge; no self-merge.
-Next Release/provenance -> drain/deploy -> real business/unique settlement.
-Production confirmed2.25.5-ransub.2; C2 members/D seats pending.
+R2 app4eb6f7de1 pushed; one H; no CI; deploy authorized.
+UI8348/53skip; Win/Linux race/vet/lint/build pass.
+PG500->517/rollback/reupgrade pass; fixture7 removed.
+PR17 waits maintainer merge; no self-merge.
+Next Release -> drained deploy -> real business/settlement.
+Prod2.25.5-ransub.2/86a1db655 unchanged; C2/D pending.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
