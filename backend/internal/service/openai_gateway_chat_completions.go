@@ -913,7 +913,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	terminalEventType := ""
 	// Grok chat bridge reuses Responses SSE; count native search tools for surcharge.
 	searchCount := 0
-	streamSearchSeen := make(map[string]struct{})
+	var streamSearchCalls grokNativeSearchCounter
 	countSearch := account != nil && account.IsGrok()
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -961,7 +961,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	processDataLine := func(payload string) bool {
 		payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
 		if countSearch {
-			searchCount += countGrokNativeSearchCallsInSSEDataDedup([]byte(payload), streamSearchSeen)
+			searchCount += streamSearchCalls.add([]byte(payload))
 		}
 
 		var event apicompat.ResponsesStreamEvent

@@ -892,14 +892,11 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	var searchSeen map[string]struct{}
-	if prior.enabled {
-		searchSeen = make(map[string]struct{})
-	}
+	var searchCalls grokNativeSearchCounter
 	recordPrior := func(event *apicompat.ResponsesStreamEvent, payload []byte) {
 		prior.record(event)
 		if prior.enabled {
-			prior.searchCalls += countGrokNativeSearchCallsInSSEDataDedup(payload, searchSeen)
+			prior.searchCalls += searchCalls.add(payload)
 		}
 	}
 
@@ -1085,7 +1082,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	var streamNonFailoverErr error
 	terminalEventType := ""
 	searchCount := 0
-	streamSearchSeen := make(map[string]struct{})
+	var streamSearchCalls grokNativeSearchCounter
 	countSearch := account != nil && account.IsGrok()
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
@@ -1141,7 +1138,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			firstTokenMs = &ms
 		}
 		if countSearch {
-			searchCount += countGrokNativeSearchCallsInSSEDataDedup([]byte(payload), streamSearchSeen)
+			searchCount += streamSearchCalls.add([]byte(payload))
 		}
 
 		var event apicompat.ResponsesStreamEvent

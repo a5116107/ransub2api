@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -148,39 +149,71 @@ func TestCountGrokNativeSearchCallsFromSSEBodyDedups(t *testing.T) {
 	require.Equal(t, 2, countGrokNativeSearchCallsFromSSEBody(sse))
 }
 
-func TestCountGrokNativeSearchCallsInSSEDataDedup_LiveStreamPath(t *testing.T) {
+func TestCountGrokNativeSearchLiveStreamIdentity(t *testing.T) {
 	t.Parallel()
 	// Mirrors the live streaming accumulator: item.done then response.completed
 	// for the same call_id must bill once (regression for ~2× surcharge).
-	seen := make(map[string]struct{})
+	var counter grokNativeSearchCounter
 	done := []byte(`{"type":"response.output_item.done","item":{"type":"web_search_call","id":"ws1","call_id":"c1"}}`)
 	completed := []byte(`{"type":"response.completed","response":{"output":[{"type":"web_search_call","id":"ws1","call_id":"c1"},{"type":"x_search_call","id":"xs1","call_id":"c2"}]}}`)
-	require.Equal(t, 1, countGrokNativeSearchCallsInSSEDataDedup(done, seen))
-	require.Equal(t, 1, countGrokNativeSearchCallsInSSEDataDedup(completed, seen))
+	require.Equal(t, 1, counter.add(done))
+	require.Equal(t, 1, counter.add(completed))
 	// Raw (no-dedup) path still double-counts the same envelope pair.
 	require.Equal(t, 1, countGrokNativeSearchCallsInSSEData(done))
 	require.Equal(t, 2, countGrokNativeSearchCallsInSSEData(completed))
 }
 
-func TestCountGrokNativeSearchCallsInSSEDataDedup_NoIDStillDedups(t *testing.T) {
+func TestCountGrokNativeSearchAnonymousTerminalDedup(t *testing.T) {
 	t.Parallel()
 	// Upstream sometimes omits call_id/id; synthetic keys must still prevent 2×.
-	seen := make(map[string]struct{})
+	var counter grokNativeSearchCounter
 	done := []byte(`{"type":"response.output_item.done","item":{"type":"web_search_call"}}`)
 	completed := []byte(`{"type":"response.completed","response":{"output":[{"type":"web_search_call"}]}}`)
-	require.Equal(t, 1, countGrokNativeSearchCallsInSSEDataDedup(done, seen))
-	require.Equal(t, 0, countGrokNativeSearchCallsInSSEDataDedup(completed, seen))
+	require.Equal(t, 1, counter.add(done))
+	require.Equal(t, 0, counter.add(completed))
 }
 
-func TestCountGrokNativeSearchCallsInSSEDataDedup_MultipleNoIDCalls(t *testing.T) {
+func TestCountGrokNativeSearchMultipleAnonymousCalls(t *testing.T) {
 	t.Parallel()
-	seen := make(map[string]struct{})
+	var counter grokNativeSearchCounter
 	firstDone := []byte(`{"type":"response.output_item.done","item":{"type":"web_search_call"}}`)
 	secondDone := []byte(`{"type":"response.output_item.done","item":{"type":"web_search_call"}}`)
 	completed := []byte(`{"type":"response.completed","response":{"output":[{"type":"web_search_call"},{"type":"web_search_call"}]}}`)
-	require.Equal(t, 1, countGrokNativeSearchCallsInSSEDataDedup(firstDone, seen))
-	require.Equal(t, 1, countGrokNativeSearchCallsInSSEDataDedup(secondDone, seen))
-	require.Equal(t, 0, countGrokNativeSearchCallsInSSEDataDedup(completed, seen))
+	require.Equal(t, 1, counter.add(firstDone))
+	require.Equal(t, 1, counter.add(secondDone))
+	require.Equal(t, 0, counter.add(completed))
+}
+
+func TestCountGrokNativeSearchMixedIdentitiesAndRepeatedTerminals(t *testing.T) {
+	t.Parallel()
+	var counter grokNativeSearchCounter
+	for _, event := range []string{
+		`{"type":"response.output_item.done","item":{"type":"web_search_call"}}`,
+		`{"type":"response.output_item.done","item":{"type":"x_search_call"}}`,
+		`{"type":"response.output_item.done","item":{"type":"web_search_call","id":"synth:web_search_call:1"}}`,
+	} {
+		require.Equal(t, 1, counter.add([]byte(event)))
+	}
+	terminal := []byte(`{"type":"response.completed","response":{"output":[{"type":"web_search_call"},{"type":"x_search_call"},{"type":"web_search_call","id":"synth:web_search_call:1","call_id":"call"},{"type":"web_search_call"},{"type":"x_search_call","execution":"client"}]}}`)
+	require.Equal(t, 1, counter.add(terminal), "only the extra anonymous web call is new")
+	require.Zero(t, counter.add(terminal), "repeated terminal output adds no charge")
+	require.Zero(t, counter.add([]byte(`{"type":"response.output_item.done","item":{"type":"web_search_call","call_id":"call"}}`)))
+	require.Equal(t, 4, countGrokNativeSearchCallsInSSEData(terminal), "a fresh physical response has its own identities and counts")
+}
+
+func TestCountGrokNativeSearchManyAnonymousCalls(t *testing.T) {
+	t.Parallel()
+	const calls = 4096
+	var counter grokNativeSearchCounter
+	event := []byte(`{"type":"response.output_item.done","item":{"type":"web_search_call"}}`)
+	for range calls {
+		require.Equal(t, 1, counter.add(event))
+	}
+	items := strings.Repeat(`{"type":"web_search_call"},`, calls)
+	terminal := []byte(`{"type":"response.done","response":{"output":[` + strings.TrimSuffix(items, ",") + `]}}`)
+	require.Zero(t, counter.add(terminal))
+	require.Zero(t, counter.add(terminal))
+	require.Equal(t, calls, countGrokNativeSearchCallsInSSEData(terminal))
 }
 
 func stringsJoin(lines ...string) string {
@@ -189,4 +222,23 @@ func stringsJoin(lines ...string) string {
 		out += l + "\n\n"
 	}
 	return out
+}
+
+func BenchmarkGrokNativeSearchAnonymousCompletions(b *testing.B) {
+	event := []byte(`{"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed"}}`)
+	for _, calls := range []int{64, 256, 1024, 4096} {
+		b.Run(fmt.Sprintf("calls=%d", calls), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var counter grokNativeSearchCounter
+				got := 0
+				for range calls {
+					got += counter.add(event)
+				}
+				if got != calls {
+					b.Fatalf("completed search count: got %d, want %d", got, calls)
+				}
+			}
+		})
+	}
 }

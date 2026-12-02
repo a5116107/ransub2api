@@ -41,17 +41,23 @@ func (u hostedSearchHTTPUpstream) Do(req *http.Request, _ string, _ int64, _ int
 
 func TestHostedSearchForwardingAndUsageOnlyChargeActualServerCalls(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse"} {
-		mode := strings.TrimSuffix(variant, "_sparse")
+	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse", "json_anonymous", "sse_anonymous", "buffered_anonymous", "chat_anonymous", "messages_anonymous", "chat_sparse_anonymous", "messages_sparse_anonymous", "chat_stream", "messages_stream", "chat_stream_anonymous", "messages_stream_anonymous"} {
+		entryPoint := strings.TrimSuffix(variant, "_anonymous")
+		clientStream := strings.HasSuffix(entryPoint, "_stream")
+		mode := strings.TrimSuffix(strings.TrimSuffix(entryPoint, "_sparse"), "_stream")
+		anonymous := entryPoint != variant
 		for _, hosted := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/hosted=%t", variant, hosted), func(t *testing.T) {
 				output := `{"type":"function_call","id":"item_client_web","name":"web_search","call_id":"client-web","status":"completed","arguments":"{}"},{"type":"custom_tool_call","name":"x_search","call_id":"client-x","input":"query"},{"type":"tool_search_call","execution":"client","id":"discovery","status":"completed","arguments":{}}`
 				if hosted {
 					output += `,{"type":"web_search_call","id":"hosted-web","status":"completed"},{"type":"web_search_call","id":"hosted-web","status":"completed"}`
+					if anonymous {
+						output += `,{"type":"web_search_call"},{"type":"web_search_call"},{"type":"x_search_call"}`
+					}
 				}
 				message := `{"type":"message","id":"msg_fixture","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok"}]}`
 				output += `,{"type":"web_search_call","id":"client-execution","execution":"client","status":"completed"},` + message
-				if variant != mode {
+				if strings.HasSuffix(entryPoint, "_sparse") {
 					output = message
 				}
 				response := `{"id":"resp_hosted_count","object":"response","model":"grok-4.6","status":"completed","output":[` + output + `],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
@@ -71,6 +77,11 @@ func TestHostedSearchForwardingAndUsageOnlyChargeActualServerCalls(t *testing.T)
 					_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"execution\":\"client\",\"id\":\"client-execution\",\"status\":\"completed\"}}\n\n")
 					if hosted {
 						_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"hosted-web\",\"status\":\"completed\"}}\n\n")
+						if anonymous {
+							for _, kind := range []string{"web_search_call", "web_search_call", "x_search_call"} {
+								_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"%s\"}}\n\n", kind)
+							}
+						}
 					}
 					_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\n", response)
 				}))
@@ -89,7 +100,7 @@ func TestHostedSearchForwardingAndUsageOnlyChargeActualServerCalls(t *testing.T)
 				path := "/v1/responses"
 				if mode == "chat" || mode == "messages" {
 					path = "/v1/" + map[string]string{"chat": "chat/completions", "messages": "messages"}[mode]
-					body = `{"model":"grok","messages":[{"role":"user","content":"hi"}],"max_tokens":64,"prompt_cache_key":"search-fixture","stream":false}`
+					body = fmt.Sprintf(`{"model":"grok","messages":[{"role":"user","content":"hi"}],"max_tokens":256,"prompt_cache_key":"search-fixture","stream":%t}`, clientStream)
 				}
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -112,6 +123,9 @@ func TestHostedSearchForwardingAndUsageOnlyChargeActualServerCalls(t *testing.T)
 				wantCalls := 0
 				if hosted {
 					wantCalls = 1
+					if anonymous {
+						wantCalls = 4
+					}
 				}
 				require.Equal(t, wantCalls, result.SearchCount)
 				require.EqualValues(t, 1, calls.Load(), "counting must not probe or retry the provider")

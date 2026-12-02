@@ -37,14 +37,17 @@ func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testi
 		output := `{"type":"function_call","id":"client-function","call_id":"local","name":"web_search","arguments":"{}"},{"type":"tool_search_call","execution":"client","id":"discovery","arguments":{}},{"type":"web_search_call","execution":"client","id":"client-execution","status":"completed"}`
 		if hosted.Load() {
 			output += `,{"type":"web_search_call","id":"paid","status":"completed"},{"type":"web_search_call","id":"paid","status":"completed"}`
+			if strings.HasSuffix(r.Header.Get("X-Fixture-Response"), "_anonymous") {
+				output += `,{"type":"web_search_call"},{"type":"web_search_call"},{"type":"x_search_call"}`
+			}
 		}
 		message := `{"type":"message","id":"msg_fixture","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok"}]}`
 		output += `,` + message
-		if strings.HasSuffix(r.Header.Get("X-Fixture-Response"), "_sparse") {
+		if strings.Contains(r.Header.Get("X-Fixture-Response"), "_sparse") {
 			output = message
 		}
 		response := `{"id":"resp_fixture","object":"response","status":"completed","model":"grok-4.6","output":[` + output + `],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`
-		if r.Header.Get("X-Fixture-Response") == "json" {
+		if strings.TrimSuffix(r.Header.Get("X-Fixture-Response"), "_anonymous") == "json" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, response)
 			return
@@ -53,6 +56,11 @@ func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testi
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"execution\":\"client\",\"id\":\"client-execution\",\"status\":\"completed\"}}\n\n")
 		if hosted.Load() {
 			_, _ = io.WriteString(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"paid\",\"status\":\"completed\"}}\n\n")
+			if strings.HasSuffix(r.Header.Get("X-Fixture-Response"), "_anonymous") {
+				for _, kind := range []string{"web_search_call", "web_search_call", "x_search_call"} {
+					_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"%s\"}}\n\n", kind)
+				}
+			}
 		}
 		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\n", response)
 	}))
@@ -84,8 +92,10 @@ func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testi
 	t.Cleanup(svc.StopOpenAICodexTicketHarvester)
 	t.Cleanup(svc.CloseOpenAIWSPool)
 	expectedTotal := 0.0
-	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse"} {
-		mode := strings.TrimSuffix(variant, "_sparse")
+	for _, variant := range []string{"json", "sse", "buffered", "chat", "messages", "chat_sparse", "messages_sparse", "json_anonymous", "sse_anonymous", "buffered_anonymous", "chat_anonymous", "messages_anonymous", "chat_sparse_anonymous", "messages_sparse_anonymous", "chat_stream", "messages_stream", "chat_stream_anonymous", "messages_stream_anonymous"} {
+		entryPoint := strings.TrimSuffix(variant, "_anonymous")
+		clientStream := strings.HasSuffix(entryPoint, "_stream")
+		mode := strings.TrimSuffix(strings.TrimSuffix(entryPoint, "_sparse"), "_stream")
 		for _, paid := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/hosted=%t", variant, paid), func(t *testing.T) {
 				hosted.Store(paid)
@@ -101,7 +111,7 @@ func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testi
 				path := "/v1/responses"
 				if mode == "chat" || mode == "messages" {
 					path = "/v1/" + map[string]string{"chat": "chat/completions", "messages": "messages"}[mode]
-					body = `{"model":"grok-4.6","messages":[{"role":"user","content":"hi"}],"max_tokens":256,"prompt_cache_key":"source-fixture","stream":false}`
+					body = fmt.Sprintf(`{"model":"grok-4.6","messages":[{"role":"user","content":"hi"}],"max_tokens":256,"prompt_cache_key":"source-fixture","stream":%t}`, clientStream)
 				}
 				selected.Credentials["header_override_enabled"] = true
 				selected.Credentials["header_overrides"] = map[string]any{"X-Fixture-Response": variant}
@@ -128,7 +138,11 @@ func TestHostedSearchHTTPPostgresKeepsClientFunctionsFreeAndSettlesOnce(t *testi
 				require.EqualValues(t, 1, calls.Load()-before)
 				wantCalls, want := 0, .000004
 				if paid {
-					wantCalls, want = 1, want+.002
+					wantCalls = 1
+					if strings.HasSuffix(variant, "_anonymous") {
+						wantCalls = 4
+					}
+					want += float64(wantCalls) * .002
 				}
 				require.Equal(t, wantCalls, result.SearchCount)
 				requestID := uuid.NewString()
