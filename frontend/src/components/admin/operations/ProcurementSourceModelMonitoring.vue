@@ -1,6 +1,11 @@
 <template>
   <section class="min-w-0 space-y-3 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="source-monitoring">
     <div class="flex flex-wrap items-end gap-3">
+      <div class="min-w-0 flex-1 basis-64">
+        <label :for="productInputID" class="mb-1 block text-sm">{{ t(p + '.product') }}</label>
+        <Select :id="productInputID" v-model="productID" :options="productOptions" :aria-label="t(p + '.product')" :placeholder="t(p + '.noProduct')" searchable remote clearable :loading="productsReading" @open="loadProducts('')" @search="loadProducts" />
+        <p v-if="productsError" role="alert" class="mt-1 text-sm text-red-700 dark:text-red-300">{{ t(p + '.productsFailed') }}</p>
+      </div>
       <label class="min-w-0 text-sm">{{ t(p + '.mode') }}
         <select v-model="mode" class="input mt-1 block w-full">
           <option value="stream">{{ t(p + '.stream') }}</option>
@@ -15,6 +20,10 @@
     <template v-else-if="snapshot">
       <p class="break-words text-sm font-medium text-amber-800 dark:text-amber-300" data-testid="source-monitoring-conclusion">{{ t(p + (reason ? '.reasons.' + reason : '.states.' + state)) }}</p>
       <p class="text-xs text-gray-500">{{ t(p + '.readAt') }} {{ formatDateTimeToMinute(snapshot.observed_at, locale) }}</p>
+      <template v-if="snapshot.result.product_procurement">
+        <p class="break-words text-sm font-medium" data-testid="source-product-name">{{ selectedProduct?.name }} · {{ t(p + (snapshot.result.product_procurement.candidate?.in_product ? '.associated' : '.notAssociated')) }}</p>
+        <ProcurementEvaluatedGates :item="snapshot.result" :observed-now="observedNow" />
+      </template>
       <ProcurementScopeObservations v-if="state === 'matching'" :item="snapshot.result" :observed-now="observedNow" :source-valid-until="snapshot.result.source_observation?.valid_until" />
       <section v-if="state === 'matching'" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="source-traffic">
         <h4 class="text-sm font-medium">{{ t(p + '.trafficTitle') }}</h4>
@@ -61,7 +70,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useObservationClock } from '@/composables/useObservationClock'
 import { readProcurementSourceMonitoring, sourceMonitoringCommand, type ProcurementSourceMapping, type ProcurementSourceMonitoring } from '@/api/admin/procurementSources'
@@ -73,13 +82,40 @@ import ToolCallProbeCard from '../account/ToolCallProbeCard.vue'
 import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
 import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
 import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
+import Select from '@/components/common/Select.vue'
+import { list as listGroups } from '@/api/admin/groups'
+import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
 
 const props = defineProps<{ item: ProcurementSourceMapping; entry: UpstreamBillingApplicabilityEntry }>()
 const emit = defineEmits<{ refresh: [] }>()
 const { t, locale } = useI18n(), p = 'upstreamOps.sources.monitoring'
 const { observedNow, observe, clear: clearClock } = useObservationClock()
 const mode = ref('stream'), reading = ref(false), error = ref(''), snapshot = ref<ProcurementSourceMonitoring | null>(null)
-const identity = computed(() => JSON.stringify(sourceMonitoringCommand(props.item, props.entry, mode.value === 'stream')))
+const productID = ref<number | null>(null), products = ref<Array<{ id: number; name: string; platform: string }>>([]), selectedProduct = ref<{ id: number; name: string } | null>(null)
+const productInputID = `source-product-${useId()}`
+const productsReading = ref(false), productsError = ref(false)
+const productOptions = computed(() => {
+  const rows: Array<{ value: number | null; label: string }> = [{ value: null, label: t(p + '.noProduct') }, ...products.value.map(row => ({ value: row.id, label: row.name }))]
+  if (selectedProduct.value && !rows.some(row => row.value === selectedProduct.value!.id)) rows.unshift({ value: selectedProduct.value.id, label: selectedProduct.value.name })
+  return rows
+})
+let productsController: AbortController | undefined
+async function loadProducts(search: string) {
+  productsController?.abort()
+  const request = new AbortController(); productsController = request
+  productsReading.value = true; productsError.value = false
+  try {
+    const next = await listGroups(1, 100, { search, sort_by: 'name', sort_order: 'asc' }, { signal: request.signal })
+    if (!next || !Array.isArray(next.items) || !Number.isSafeInteger(next.total) || next.total < next.items.length || next.items.some(row => !Number.isSafeInteger(row.id) || row.id < 1 || typeof row.name !== 'string' || typeof row.platform !== 'string')) throw new Error('Invalid product list')
+    if (productsController === request && !request.signal.aborted) products.value = next.items.filter(row => row.platform === props.item.platform)
+  } catch {
+    if (productsController === request && !request.signal.aborted) { products.value = []; productsError.value = true }
+  } finally {
+    if (productsController === request) { productsReading.value = false; productsController = undefined }
+  }
+}
+watch(productID, id => { selectedProduct.value = products.value.find(row => row.id === id) ?? (selectedProduct.value?.id === id ? selectedProduct.value : null) }, { flush: 'sync' })
+const identity = computed(() => JSON.stringify(sourceMonitoringCommand(props.item, props.entry, mode.value === 'stream', productID.value ?? undefined)))
 const state = computed(() => {
   const source = snapshot.value?.result.source_observation
   return source?.state === 'matching' && source.valid_until && Date.parse(source.valid_until) <= observedNow.value ? 'expired' : source?.state
@@ -99,7 +135,8 @@ async function read() {
   const request = new AbortController(); controller = request; reading.value = true
   const started = performance.now()
   try {
-    const data = await readProcurementSourceMonitoring(props.item, props.entry, mode.value === 'stream', request.signal)
+    const data = productID.value === null ? await readProcurementSourceMonitoring(props.item, props.entry, mode.value === 'stream', request.signal) :
+      await readProcurementSourceMonitoring(props.item, props.entry, mode.value === 'stream', request.signal, productID.value)
     if (controller === request && !request.signal.aborted) {
       observe(data.observed_at, started)
       snapshot.value = data
@@ -114,5 +151,5 @@ async function read() {
     if (controller === request) { reading.value = false; controller = undefined }
   }
 }
-onBeforeUnmount(clear)
+onBeforeUnmount(() => { clear(); productsController?.abort(); productsController = undefined })
 </script>

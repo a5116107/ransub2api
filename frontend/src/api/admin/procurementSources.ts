@@ -2,7 +2,7 @@ import { apiClient } from '../client'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
-import { validAvailabilityEvidence, validQualityEvidence } from '@/utils/procurementScopeEvidence'
+import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate } from '@/utils/procurementScopeEvidence'
 import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
 
 export interface ProcurementSourceUnitQuote {
@@ -65,24 +65,26 @@ const sourceReasonStates: Record<string, string> = {
   account_scope_mismatch: 'scope_unconfirmed', request_scope_unconfirmed: 'scope_unconfirmed', model_scope_not_declared: 'scope_unconfirmed'
 }
 
-export function sourceMonitoringCommand(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean): ProcurementPreviewCommand {
+export function sourceMonitoringCommand(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean, productID?: number): ProcurementPreviewCommand {
+  if (productID !== undefined && !integer(productID)) throw new Error('Invalid source product selection')
   const scope: ProcurementRequestScope['scope'] = { version: entry.capability === 'client_function' ? 5 : entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
     protocol: entry.protocol, stream, model: entry.model, service_tier: entry.service_tier, reasoning_effort: entry.reasoning_effort, capability: entry.capability ?? 'text',
     ...(entry.reasoning_summary ? { reasoning_summary: entry.reasoning_summary } : {}), ...(entry.include_encrypted_content ? { include_encrypted_content: true } : {}), ...(entry.text_verbosity ? { text_verbosity: entry.text_verbosity } : {}) }
-  return { source_mapping: { id: item.id, revision: item.revision, group_revision: item.source_group_revision, site_revision: item.site_revision }, requests: [{ account_id: item.account_id, public_model: entry.model, scope }] }
+  return { source_mapping: { id: item.id, revision: item.revision, group_revision: item.source_group_revision, site_revision: item.site_revision }, requests: [{ account_id: item.account_id, public_model: entry.model, scope }], ...(productID === undefined ? {} : { product_group_id: productID, evaluate_candidate: true }) }
 }
 
-export async function readProcurementSourceMonitoring(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean, signal?: AbortSignal): Promise<ProcurementSourceMonitoring> {
-  const command = sourceMonitoringCommand(item, entry, stream)
+export async function readProcurementSourceMonitoring(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean, signal?: AbortSignal, productID?: number): Promise<ProcurementSourceMonitoring> {
+  const command = sourceMonitoringCommand(item, entry, stream, productID)
   const read = await previewProcurementScopes(command, signal)
-  if (!read || !instant(read.observed_at) || !Array.isArray(read.results) || read.results.length !== 1) throw new Error('Invalid source monitoring response')
+  if (!read || !instant(read.observed_at) || !Array.isArray(read.results) || read.results.length !== 1 || read.policy_draft !== undefined) throw new Error('Invalid source monitoring response')
   const result = read.results[0]!, source = result.source_observation, expected = command.requests[0]!
   if (!source || source.version !== 1 || source.id !== item.id || source.dispatchable !== false ||
+    Object.keys(source).some(key => !['version', 'id', 'revision', 'group_revision', 'site_revision', 'state', 'reason', 'selection', 'valid_until', 'dispatchable'].includes(key)) ||
     !['matching', 'mapping_changed', 'source_unavailable', 'scope_unconfirmed'].includes(source.state) ||
     ![source.revision, source.group_revision, source.site_revision].every(v => integer(v)) ||
     !['unavailable', 'not_observed', 'failed', 'invalid', 'expired', 'unverified', 'mismatch', 'supplier_declared', 'receipt_confirmed'].includes(source.selection) ||
     source.reason !== undefined && (typeof source.reason !== 'string' || !Object.prototype.hasOwnProperty.call(sourceReasonStates, source.reason) || sourceReasonStates[source.reason] !== source.state) ||
-    result.account_id !== item.account_id || result.public_model !== entry.model || result.qualification !== 'not_evaluated' || result.product_procurement !== undefined ||
+    result.account_id !== item.account_id || result.public_model !== entry.model || result.qualification !== 'not_evaluated' ||
     !record(result.scope) || JSON.stringify(Object.entries(result.scope).sort()) !== JSON.stringify(Object.entries(expected.scope).sort())) throw new Error('Mismatched source monitoring identity')
   const same = source.revision === item.revision && source.group_revision === item.source_group_revision && source.site_revision === item.site_revision
   if ((source.state === 'mapping_changed') === same) throw new Error('Mismatched source monitoring revision')
@@ -92,6 +94,13 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
     if (result.tool_call_observation !== undefined && !validSourceToolObservation(result.tool_call_observation, read.observed_at, expected.scope)) throw new Error('Invalid source tool observation')
     if (result.traffic_observation !== undefined && !validSourceTraffic(result.traffic_observation, read.observed_at, item, expected.scope)) throw new Error('Invalid source traffic observation')
   } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
+  const product = result.product_procurement
+  if (productID === undefined ? product !== undefined : !product || product.version !== 3 || product.group_id !== productID || product.price_basis !== 'group_default' || product.sale_user_id !== undefined ||
+    !integer(product.policy_revision, 0) || !Number.isFinite(product.default_d) || product.default_d < 0 || !Number.isFinite(product.threshold) || product.threshold < 0 ||
+    product.catalog_revision !== undefined && (!integer(product.catalog_revision, 0) || product.catalog_revision !== read.catalog?.revision) ||
+    !['constraints_passed', 'blocked', 'disabled', 'product_inactive', 'not_evaluated'].includes(product.state) || product.state === 'constraints_passed' && product.price_class !== 'admitted' ||
+    !validCandidate(product, true) ||
+    product.source_approval?.local_group_id !== item.local_group_id || product.evaluated_gates?.version !== 6 || !validEvaluatedGates(result, read.observed_at)) throw new Error('Invalid source product intersection')
   return { observed_at: read.observed_at, result }
 }
 

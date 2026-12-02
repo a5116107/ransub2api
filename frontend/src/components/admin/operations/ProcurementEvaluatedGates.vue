@@ -1,0 +1,39 @@
+<template>
+  <section v-if="item.product_procurement" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="product-evaluated-gates">
+    <h4 class="text-sm font-medium">{{ t(`${p}.evaluatedGatesTitle`) }}</h4>
+    <span class="inline-block max-w-full break-words rounded-full px-3 py-1 text-sm" :class="gateBadgeClass(evaluatedGatesState(item))" data-testid="product-evaluated-gates-status">{{ t(`${p}.evaluatedGatesStates.${evaluatedGatesState(item)}`) }}</span>
+    <template v-if="item.product_procurement.evaluated_gates && [3, 4, 5, 6].includes(item.product_procurement.evaluated_gates.version)">
+      <p class="text-sm">{{ t(`${p}.evaluatedGatesCoverage`, { passed: item.product_procurement.evaluated_gates.passed_gates, required: item.product_procurement.evaluated_gates.required_gates }) }}</p>
+      <p class="break-words text-sm">{{ t(`${p}.evaluatedGatesReasons.${evidenceExpired(item.product_procurement.evaluated_gates) ? 'expired' : item.product_procurement.evaluated_gates.reason}`) }}</p>
+      <p class="break-all text-xs">{{ t(`${p}.qualityEvaluatedAt`) }}: {{ item.product_procurement.evaluated_gates.evaluated_at }}</p>
+      <p v-if="item.product_procurement.evaluated_gates.valid_until" class="break-all text-xs">{{ t(`${p}.qualityValidUntil`) }}: {{ item.product_procurement.evaluated_gates.valid_until }}</p>
+    </template>
+    <p v-else class="text-sm">{{ t(`${p}.evaluatedGatesLegacy`) }}</p>
+    <ul v-if="item.product_procurement.evaluated_gates && item.product_procurement.evaluated_gates.version >= 4" class="grid min-w-0 gap-2 sm:grid-cols-2" data-testid="product-evaluated-gate-list" :aria-label="t(`${p}.gateDetailsTitle`)">
+      <li v-for="gate in item.product_procurement.evaluated_gates.gates" :key="gate.key" class="min-w-0 space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="product-evaluated-gate">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-sm font-medium">{{ t(`${p}.gateNames.${gate.key}`) }}</span>
+          <span class="max-w-full break-words rounded-full px-2 py-1 text-xs" :class="gateBadgeClass(evidenceExpired(gate) ? 'unknown' : gate.state)">{{ t(`${p}.gateStates.${evidenceExpired(gate) ? 'unknown' : gate.state}`) }}</span>
+        </div>
+        <p class="break-words text-sm">{{ t(`${p}.evaluatedGatesReasons.${evidenceExpired(gate) ? 'expired' : gate.reason}`) }}</p>
+        <p class="break-all text-xs text-gray-500">{{ t(`${p}.qualityValidUntil`) }}: {{ gate.valid_until ?? t('upstreamOps.unknown') }}</p>
+      </li>
+    </ul>
+    <p v-else-if="item.product_procurement.evaluated_gates?.version === 3" class="text-xs text-gray-500" data-testid="product-gate-details-legacy">{{ t(`${p}.gateDetailsLegacy`) }}</p>
+    <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.evaluatedGatesBoundary`) }}</p>
+  </section>
+</template>
+<script setup lang="ts">
+import { useI18n } from 'vue-i18n'
+import type { ProcurementClassification } from '@/api/admin/procurementCatalog'
+const props = defineProps<{ item: ProcurementClassification; observedNow: number }>()
+const { t } = useI18n(), p = 'upstreamOps.procurement'
+function evidenceExpired(evidence?: { valid_until: string | null }) { return Boolean(evidence?.valid_until && Date.parse(evidence.valid_until) <= props.observedNow) }
+function evaluatedGatesState(item: ProcurementClassification) {
+  const gates = item.product_procurement?.evaluated_gates
+  return gates && [3, 4, 5, 6].includes(gates.version) && !evidenceExpired(gates) ? gates.state : 'unknown'
+}
+function gateBadgeClass(state: string) {
+  return state === 'pass' ? 'bg-green-100 text-green-900 dark:bg-green-900/30 dark:text-green-200' : state === 'fail' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200'
+}
+</script>

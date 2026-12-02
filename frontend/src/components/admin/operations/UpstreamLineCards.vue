@@ -8,7 +8,13 @@
     <article v-for="member in members" :key="member.id" class="card min-w-0 overflow-hidden" data-testid="upstream-line-card" :data-account-id="member.id">
       <header class="flex flex-wrap items-start justify-between gap-3 border-b border-gray-100 p-4 dark:border-dark-600">
         <div class="min-w-0"><h3 class="break-words font-semibold">{{ member.name }} <span class="text-xs font-normal text-gray-500">#{{ member.id }}</span></h3><p class="mt-1 break-all text-xs text-gray-500">{{ member.key }}</p></div>
-        <div class="text-xs"><span class="rounded-md bg-gray-100 px-2 py-1 dark:bg-dark-700">{{ t(member.deleted ? 'upstreamOps.lines.deleted' : member.schedulable === true && member.status === 'active' ? 'upstreamOps.lines.on' : member.schedulable === false ? 'upstreamOps.lines.off' : 'upstreamOps.unknown') }}</span><p class="mt-2 text-gray-500">{{ t('upstreamOps.lines.notCertified') }}</p></div>
+        <div class="text-right text-xs">
+          <div class="flex flex-wrap justify-end gap-2">
+            <span class="rounded-md px-2 py-1 font-medium" :class="lineConclusionClass(lineConclusion(member))" data-testid="line-conclusion-badge">{{ t(`upstreamOps.workbench.lineConclusions.${lineConclusion(member)}`) }}</span>
+            <span class="rounded-md bg-gray-100 px-2 py-1 dark:bg-dark-700">{{ t(member.deleted ? 'upstreamOps.lines.deleted' : member.schedulable === true && member.status === 'active' ? 'upstreamOps.lines.on' : member.schedulable === false ? 'upstreamOps.lines.off' : 'upstreamOps.unknown') }}</span>
+          </div>
+          <p class="mt-2 text-gray-500">{{ t('upstreamOps.lines.notCertified') }}</p>
+        </div>
       </header>
       <dl class="grid min-w-0 gap-5 p-4 sm:grid-cols-2 xl:grid-cols-4">
         <div class="min-w-0"><dt class="mb-2 text-xs text-gray-500">{{ t('upstreamOps.lines.purchaseRate') }}</dt><dd><UpstreamBillingRateCell v-if="member.type === 'apikey'" :account="billingAccount(member)" :now="now" read-only :can-configure="false" /><span v-else>{{ t('upstreamOps.unknown') }}</span><p class="mt-2 text-xs text-gray-500">{{ t('upstreamOps.lines.localRates', { admission: number(member.rate_multiplier), estimate: number(member.cost_multiplier) }) }}</p></dd></div>
@@ -111,6 +117,17 @@ function availabilityReason(report: AvailabilityLineReport, model: AvailabilityL
   const known = ['not_observed', 'rule_changed', 'route_changed', 'new_fault_event', 'connection_not_selected', 'connection_not_observed', 'evidence_version_missing', 'invalid_evidence']
   const reason = state === 'paused' ? 'rule_paused' : state === 'expired' ? 'expired' : known.includes(model.reason) ? model.reason : state === 'pass' || state === 'fail' ? 'latest_decision' : 'unknown'
   return t(`upstreamOps.lines.availability.reasons.${reason}`)
+}
+function lineConclusion(member: AccountBasis) {
+  if (member.deleted) return 'deleted'
+  if (member.schedulable === false) return 'off'
+  const states = availabilityReports(member.id).flatMap(r => r.models.map(m => availabilityState(r, m)))
+  if (states.includes('fail')) return 'fault_isolated'
+  if (member.schedulable === true && member.status === 'active' && states.includes('pass')) return 'ready_observed'
+  return 'observation_pending'
+}
+function lineConclusionClass(state: string) {
+  return state === 'ready_observed' ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300' : state === 'fault_isolated' ? 'bg-red-50 text-red-800 dark:bg-red-900/30 dark:text-red-300' : state === 'observation_pending' ? 'bg-amber-50 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300' : 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-300'
 }
 const number = (v: number | undefined | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : t('upstreamOps.unknown')
 const percent = (v: number | undefined | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? `${(v * 100).toFixed(2)}%` : t('upstreamOps.unknown')

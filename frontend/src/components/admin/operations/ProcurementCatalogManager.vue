@@ -103,29 +103,7 @@
               <p v-if="item.product_procurement.catalog_revision !== undefined" class="text-xs text-gray-500">{{ t(`${p}.revision`, { revision: item.product_procurement.catalog_revision }) }}</p>
               <span class="inline-block max-w-full break-words rounded-full px-3 py-1 text-sm" :class="productPriceState(item) === 'constraints_passed' ? 'bg-green-100 text-green-900 dark:bg-green-900/30 dark:text-green-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200'" data-testid="product-procurement-state">{{ t(`${p}.productStates.${productPriceState(item)}`) }}</span>
               <p class="break-all text-xs" data-testid="product-price-validity">{{ t(`${p}.priceSnapshotBoundary`) }} {{ item.product_procurement.price_valid_until ?? t('upstreamOps.unknown') }}</p>
-              <section class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="product-evaluated-gates">
-                <h4 class="text-sm font-medium">{{ t(`${p}.evaluatedGatesTitle`) }}</h4>
-                <span class="inline-block max-w-full break-words rounded-full px-3 py-1 text-sm" :class="gateBadgeClass(evaluatedGatesState(item))" data-testid="product-evaluated-gates-status">{{ t(`${p}.evaluatedGatesStates.${evaluatedGatesState(item)}`) }}</span>
-                <template v-if="item.product_procurement.evaluated_gates && [3, 4, 5].includes(item.product_procurement.evaluated_gates.version)">
-                  <p class="text-sm">{{ t(`${p}.evaluatedGatesCoverage`, { passed: item.product_procurement.evaluated_gates.passed_gates, required: item.product_procurement.evaluated_gates.required_gates }) }}</p>
-                  <p class="break-words text-sm">{{ t(`${p}.evaluatedGatesReasons.${evidenceExpired(item.product_procurement.evaluated_gates) ? 'expired' : item.product_procurement.evaluated_gates.reason}`) }}</p>
-                  <p class="break-all text-xs">{{ t(`${p}.qualityEvaluatedAt`) }}: {{ item.product_procurement.evaluated_gates.evaluated_at }}</p>
-                  <p v-if="item.product_procurement.evaluated_gates.valid_until" class="break-all text-xs">{{ t(`${p}.qualityValidUntil`) }}: {{ item.product_procurement.evaluated_gates.valid_until }}</p>
-                </template>
-                <p v-else class="text-sm">{{ t(`${p}.evaluatedGatesLegacy`) }}</p>
-                <ul v-if="item.product_procurement.evaluated_gates && item.product_procurement.evaluated_gates.version >= 4" class="grid min-w-0 gap-2 sm:grid-cols-2" data-testid="product-evaluated-gate-list" :aria-label="t(`${p}.gateDetailsTitle`)">
-                  <li v-for="gate in item.product_procurement.evaluated_gates.gates" :key="gate.key" class="min-w-0 space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="product-evaluated-gate">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <span class="text-sm font-medium">{{ t(`${p}.gateNames.${gate.key}`) }}</span>
-                      <span class="max-w-full break-words rounded-full px-2 py-1 text-xs" :class="gateBadgeClass(evidenceExpired(gate) ? 'unknown' : gate.state)">{{ t(`${p}.gateStates.${evidenceExpired(gate) ? 'unknown' : gate.state}`) }}</span>
-                    </div>
-                    <p class="break-words text-sm">{{ t(`${p}.evaluatedGatesReasons.${evidenceExpired(gate) ? 'expired' : gate.reason}`) }}</p>
-                    <p class="break-all text-xs text-gray-500">{{ t(`${p}.qualityValidUntil`) }}: {{ gate.valid_until ?? t('upstreamOps.unknown') }}</p>
-                  </li>
-                </ul>
-                <p v-else-if="item.product_procurement.evaluated_gates?.version === 3" class="text-xs text-gray-500" data-testid="product-gate-details-legacy">{{ t(`${p}.gateDetailsLegacy`) }}</p>
-                <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.evaluatedGatesBoundary`) }}</p>
-              </section>
+              <ProcurementEvaluatedGates :item="item" :observed-now="observedNow" />
               <p class="break-words text-sm" data-testid="product-account-controls">{{ t(`${p}.accountControlsTitle`) }}: {{ t(`${p}.accountControlsStates.${accountControlsState(item)}`) }}</p>
               <p class="break-words text-sm" data-testid="product-account-controls-reason">{{ t(`${p}.accountControlsReasons.${accountControlsReason(item)}`) }}</p>
               <p v-if="item.product_procurement.account_controls?.valid_until" class="break-all text-xs">{{ t(`${p}.qualityValidUntil`) }}: {{ item.product_procurement.account_controls.valid_until }}</p>
@@ -171,13 +149,13 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useObservationClock } from '@/composables/useObservationClock'
-import { readProcurementCatalog, saveProcurementCatalog, previewProcurementScopes, type ProcurementCatalog, type ProcurementCatalogSnapshot, type ProcurementRequestScope, type ProcurementPreview, type ProcurementEvaluatedGate, type ProcurementProfitDraft } from '@/api/admin/procurementCatalog'
+import { readProcurementCatalog, saveProcurementCatalog, previewProcurementScopes, type ProcurementCatalog, type ProcurementCatalogSnapshot, type ProcurementRequestScope, type ProcurementPreview, type ProcurementProfitDraft } from '@/api/admin/procurementCatalog'
 import { validProcurementSnapshot, validateProcurementCatalog } from '@/utils/procurementCatalog'
 import { cloneProcurementPolicy, procurementPolicyCommand, validateProcurementPolicy, validProcurementProfitDraft } from '@/utils/procurementPolicy'
 import type { GroupProcurementPolicy } from '@/types'
-import qualityMessages from '@/i18n/locales/en/upstreamOps'
-import { validAvailabilityEvidence, validQualityEvidence, validProcurementComponentPrice } from '@/utils/procurementScopeEvidence'
+import { validAvailabilityEvidence, validQualityEvidence, validProcurementComponentPrice, validAccountControls, validEvaluatedGates, validPriceSnapshot, validCandidate } from '@/utils/procurementScopeEvidence'
 import ProcurementScopeObservations from './ProcurementScopeObservations.vue'
+import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
 
 const props = withDefaults(defineProps<{ previewOnly?: boolean; productGroupId?: number; policyDraft?: GroupProcurementPolicy | null; profitDraft?: ProcurementProfitDraft; disabled?: boolean }>(), { previewOnly: false, disabled: false })
 const emit = defineEmits<{ policyConflict: [] }>()
@@ -315,14 +293,6 @@ async function preview() {
   }
   finally { if (alive) busy.value = false }
 }
-function validCandidate(product: NonNullable<ProcurementPreview['results'][number]['product_procurement']>, requested: boolean): boolean {
-  const candidate = product.candidate
-  if (!requested) return candidate === undefined
-  if (!candidate || Object.keys(candidate).sort().join(',') !== 'in_product,source_state' || typeof candidate.in_product !== 'boolean' ||
-    !['pass', 'fail', 'unknown'].includes(candidate.source_state) || product.state === 'not_associated') return false
-  if (candidate.source_state === 'unknown') return ['not_evaluated', 'disabled', 'product_inactive'].includes(product.state)
-  return candidate.source_state !== 'fail' || product.state !== 'constraints_passed'
-}
 function candidateSourceState(candidate: { source_state: string }): string {
   return result.value && observedNow.value - Date.parse(result.value.observed_at) < 30000 ? candidate.source_state : 'unknown'
 }
@@ -332,23 +302,6 @@ function evidenceExpired(evidence?: { valid_until: string | null }) {
 }
 function productEvidenceState(gate?: { required: boolean; state: string }, evidence?: { valid_until: string | null }) {
   return gate?.required && evidenceExpired(evidence) ? 'unknown' : gate?.state ?? 'unknown'
-}
-function evaluatedGatesState(item: ProcurementPreview['results'][number]) {
-  const gates = item.product_procurement?.evaluated_gates
-  return gates && [3, 4, 5].includes(gates.version) && !evidenceExpired(gates) ? gates.state : 'unknown'
-}
-function gateBadgeClass(state: string) {
-  return state === 'pass' ? 'bg-green-100 text-green-900 dark:bg-green-900/30 dark:text-green-200' : state === 'fail' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200'
-}
-type ProductPreview = NonNullable<ProcurementPreview['results'][number]['product_procurement']>
-function priceGateState(product: ProductPreview) {
-  return product.state === 'constraints_passed' ? 'pass' : ['product_inactive', 'not_associated'].includes(product.state) || product.state === 'blocked' && ['rejected_threshold', 'rejected_procurement_range', 'rejected_procurement_source', 'rejected_procurement_bucket', 'rejected_account_sale_rate_mismatch'].includes(product.price_class) ? 'fail' : 'unknown'
-}
-function validPriceSnapshot(product: ProductPreview, observedAt: string): boolean {
-  const until = product.price_valid_until
-  if (priceGateState(product) === 'unknown') return until === null
-  return typeof until === 'string' && Number.isFinite(Date.parse(until)) &&
-    Date.parse(until) > Date.parse(observedAt) && Date.parse(until) <= Date.parse(observedAt) + 30000
 }
 function productPriceState(item: ProcurementPreview['results'][number]) {
   const product = item.product_procurement
@@ -364,56 +317,6 @@ function accountControlsState(item: ProcurementPreview['results'][number]) {
 function accountControlsReason(item: ProcurementPreview['results'][number]) {
   const controls = item.product_procurement?.account_controls
   return controls ? evidenceExpired(controls) ? 'expired' : controls.reason : 'not_checked'
-}
-function validAccountControls(controls: NonNullable<ProcurementPreview['results'][number]['product_procurement']>['account_controls'], observedAt: string): boolean {
-  if (!controls || controls.version !== 1 || !['pass', 'fail', 'unknown'].includes(controls.state) ||
-    !Object.prototype.hasOwnProperty.call(qualityMessages.procurement.accountControlsReasons, controls.reason) ||
-    !Number.isFinite(Date.parse(controls.evaluated_at)) || Date.parse(controls.evaluated_at) !== Date.parse(observedAt)) return false
-  if (controls.state === 'unknown') return ['account_unavailable', 'account_state_unconfirmed'].includes(controls.reason) && controls.valid_until === null
-  if (typeof controls.valid_until !== 'string' || !Number.isFinite(Date.parse(controls.valid_until)) ||
-    Date.parse(controls.valid_until) <= Date.parse(observedAt) || Date.parse(controls.valid_until) > Date.parse(observedAt) + 30000) return false
-  return controls.state === 'pass' ? controls.reason === 'account_controls_passed' :
-    ['account_inactive', 'scheduling_disabled', 'performance_paused', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded'].includes(controls.reason)
-}
-function validEvaluatedGates(item: ProcurementPreview['results'][number], observedAt: string): boolean {
-  const product = item.product_procurement, gates = product?.evaluated_gates
-  if (gates === undefined) return product?.component_price === undefined // Legacy responses grant no aggregate pass.
-  if (!gates || ![1, 2, 3, 4, 5].includes(gates.version) || !product?.answer_quality || !product.availability ||
-    !['pass', 'fail', 'unknown'].includes(gates.state) || Date.parse(gates.evaluated_at) !== Date.parse(observedAt)) return false
-  const price = priceGateState(product)
-  const checks: ProcurementEvaluatedGate[] = [{ key: 'price', state: price, reason: `price_constraints_${price === 'pass' ? 'passed' : price === 'fail' ? 'failed' : 'unavailable'}`, valid_until: gates.version >= 3 ? product.price_valid_until ?? null : null }]
-  if (gates.version >= 3 ? !validPriceSnapshot(product, observedAt) : product.price_valid_until !== undefined) return false
-  const controls = product.account_controls
-  if (gates.version >= 2) {
-    if (!validAccountControls(controls, observedAt)) return false
-    checks.push({ key: 'account_controls', state: controls!.state, reason: `account_controls_${controls!.state === 'pass' ? 'passed' : controls!.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: controls!.valid_until })
-  } else if (controls !== undefined) return false // Do not mix contracts or infer the missing check.
-  for (const [gate, evidence, name] of [
-    [product.answer_quality, item.quality_evidence, 'answer_quality'], [product.availability, item.availability_evidence, 'availability']
-  ] as const) {
-    if (gate.required) checks.push({ key: name, state: gate.state, reason: `${name}_${gate.state === 'pass' ? 'passed' : gate.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: ['pass', 'fail'].includes(gate.state) ? evidence?.valid_until ?? null : null })
-  }
-  if ((product.component_price !== undefined) !== (gates.version === 5)) return false
-  if (gates.version === 5) {
-    const cp = product.component_price!
-    if (!validProcurementComponentPrice(cp, observedAt)) return false
-    checks.push({ key: 'component_price', state: cp.state, reason: `component_price_${cp.state === 'pass' ? 'passed' : cp.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: cp.state === 'unknown' ? null : cp.valid_until })
-  }
-  if (gates.version >= 4) {
-    if (!Array.isArray(gates.gates) || gates.gates.length !== checks.length || gates.gates.some((gate, i) => {
-      const expected = checks[i]!
-      return !gate || Object.keys(gate).sort().join(',') !== 'key,reason,state,valid_until' || gate.key !== expected.key || gate.state !== expected.state || gate.reason !== expected.reason ||
-        (expected.valid_until === null ? gate.valid_until !== null : typeof gate.valid_until !== 'string' || Date.parse(gate.valid_until) !== Date.parse(expected.valid_until))
-    })) return false
-  } else if (gates.gates !== undefined) return false
-  // Validate the server's complete explanation, never construct missing v4
-  // gates or replace its expired decision with a partial client-side verdict.
-  const assessed = gates.version >= 4 ? gates.gates! : checks
-  const veto = assessed.find(gate => gate.state === 'fail') ?? assessed.find(gate => gate.state !== 'pass')
-  const deadlines = assessed.flatMap(gate => gate.valid_until === null ? [] : [Date.parse(gate.valid_until)])
-  return gates.state === (veto?.state ?? 'pass') && gates.reason === (veto?.reason ?? 'all_evaluated_gates_passed') &&
-    gates.required_gates === assessed.length && gates.passed_gates === assessed.filter(gate => gate.state === 'pass').length &&
-    (deadlines.length ? typeof gates.valid_until === 'string' && Date.parse(gates.valid_until) === Math.min(...deadlines) : gates.valid_until === null)
 }
 onBeforeUnmount(() => { alive = false; controller.abort() })
 </script>

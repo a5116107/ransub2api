@@ -1,6 +1,7 @@
 export default {
   sources: {
     monitoring: {
+      product: 'Check a sales product (optional)', noProduct: 'Source monitoring only', productsFailed: 'Product list failed to load. Open to retry; a saved selection does not imply approval.', associated: 'Currently associated with the product', notAssociated: 'Not currently associated with the product',
       trafficTitle: 'Recent gateway requests', trafficFirstText: 'First-text wait (mean)', trafficSuccess: 'Upstream attempt success (known outcomes)',
       trafficStates: { observed: 'This source account’s retained samples match its key, route and sent options', no_samples: 'No confirmed matching samples; not treated as zero', scope_not_covered: 'Business observations are not linked for this request scope', query_failed: 'Business observations failed to load; retry. Other test results are retained.', not_linked: 'This server did not return business observations' },
       trafficCounts: '{requests} requests · {attempts} upstream attempts: {succeeded} succeeded / {failed} failed / {interrupted} interrupted / {unknown} unknown',
@@ -449,12 +450,12 @@ export default {
     candidateSourceStates: { pass: 'The account belongs to an explicitly approved source group.', fail: 'The account is outside approved sources, or approved sources are explicitly empty.', unknown: 'Approved sources are unconfirmed or this read has expired. Check configuration and preview again.' },
     evaluatedGatesTitle: 'Intersection of evaluated product gates',
     gateDetailsTitle: 'Conditions and blocking reasons',
-    gateNames: { component_price: 'Text component costs', price: 'Price and approved sources', account_controls: 'Native account controls', answer_quality: 'Current answer quality', availability: 'Latest availability' },
+    gateNames: { source_registration: 'Registered source and model scope', source_group: 'Product approval for this source group', component_price: 'Text component costs', price: 'Price and approved sources', account_controls: 'Native account controls', answer_quality: 'Current answer quality', availability: 'Latest availability' },
     gateStates: { pass: 'Passed at evaluation', fail: 'Not passed', unknown: 'Unconfirmed or expired' },
     gateDetailsLegacy: 'This older response has no per-gate list. Its original summary is retained without inventing individual passes.',
     evaluatedGatesCoverage: 'Passed at evaluation: {passed} / required: {required}',
     evaluatedGatesStates: { pass: 'All configured, evaluated gates passed', fail: 'At least one configured gate rejects', unknown: 'Configured gates unconfirmed' },
-    evaluatedGatesReasons: { component_price_passed: 'Confirmed text components fit within the limit; not complete cost qualification', component_price_failed: 'A declared purchase component exceeds the limit', component_price_unavailable: 'Text component pricing is unconfirmed', all_evaluated_gates_passed: 'Account controls, price and required evidence gates passed at evaluation', account_controls_passed: 'Native account controls passed at evaluation; no capacity is reserved', account_controls_failed: 'Native account controls reject', account_controls_unavailable: 'Account controls unchecked or snapshot expired', price_constraints_passed: 'Price, sources and procurement bucket matched at evaluation; association is shown separately', price_constraints_failed: 'Price, sources, buckets or product membership rejects', price_constraints_unavailable: 'Price gate disabled or not evaluated', answer_quality_passed: 'Current answer gate passed for this scope; model identity is not certified', answer_quality_failed: 'Current answer gate rejects', answer_quality_unavailable: 'Required answer evidence unconfirmed', availability_passed: 'Latest availability passed for this scope', availability_failed: 'Latest availability gate rejects', availability_unavailable: 'Required latest state unconfirmed', expired: 'This gate or evidence required by the summary expired; preview again' },
+    evaluatedGatesReasons: { source_registration_passed: 'The registered source and model scope match with unexpired evidence', source_registration_failed: 'The registered source is paused, changed or mismatched', source_registration_unavailable: 'Registered source or model scope unconfirmed; old evidence is not reused', source_group_passed: 'This product explicitly approves the selected registered source group', source_group_failed: 'This registered source group is not approved for this product', source_group_unavailable: 'Product approval for this registered source group is unconfirmed', component_price_passed: 'Confirmed text components fit within the limit; not complete cost qualification', component_price_failed: 'A declared purchase component exceeds the limit', component_price_unavailable: 'Text component pricing is unconfirmed', all_evaluated_gates_passed: 'Account controls, price and required evidence gates passed at evaluation', account_controls_passed: 'Native account controls passed at evaluation; no capacity is reserved', account_controls_failed: 'Native account controls reject', account_controls_unavailable: 'Account controls unchecked or snapshot expired', price_constraints_passed: 'Price, sources and procurement bucket matched at evaluation; association is shown separately', price_constraints_failed: 'Price, sources, buckets or product membership rejects', price_constraints_unavailable: 'Price gate disabled or not evaluated', answer_quality_passed: 'Current answer gate passed for this scope; model identity is not certified', answer_quality_failed: 'Current answer gate rejects', answer_quality_unavailable: 'Required answer evidence unconfirmed', availability_passed: 'Latest availability passed for this scope', availability_failed: 'Latest availability gate rejects', availability_unavailable: 'Required latest state unconfirmed', expired: 'This gate or evidence required by the summary expired; preview again' },
     priceSnapshotBoundary: 'Price snapshot expires no later than this time; rate, applicability or peak changes can shorten it:',
     evaluatedGatesLegacy: 'This response lacks the current account-controls and price-validity contract. The overall result remains unknown; refresh or update the service.',
     accountControlsTitle: 'Native account controls snapshot',
@@ -752,5 +753,44 @@ export default {
     "unknown": "Insufficient evidence",
     "partial": "Partially observed",
     "observed": "Reports observed"
+  },
+  "workbench": {
+    "pipelineBanner": "Multi-site multi-vendor supply pipeline: 1. Source inventory & rate buckets -> 2. Product pool 4-gate admission preview (Authenticity / Cost / Health / Live Sentinel) -> 3. Active supply line 5-dimension status board -> 4. Physical attempts, raw cache & retained diagnostics",
+    "tabs": {
+      "label": "Workbench perspective",
+      "all": "Full pipeline view",
+      "overview": "1. Active supply & 5D line board",
+      "inventory": "2. Source inventory & rate buckets",
+      "products": "3. Sales product pools & simulation",
+      "diagnostics": "4. Live monitoring & diagnostics"
+    },
+    "kpi": {
+      "sitesTitle": "Discovered sites & configured capacity",
+      "sitesSub": "Schedulable {schedulable} / Accounts {accounts} · Concurrency {concurrency}",
+      "trafficTitle": "Scoped traffic & confirmed attempt rate",
+      "trafficSub": "Usage rows {requests} · Confirmed {rate} · Unattributed {unknown}",
+      "cacheTitle": "Raw token cache read share",
+      "cacheSub": "Request hit share {requestRate} · Coverage {coverage}",
+      "qualityTitle": "Measured quality passes & retained 5xx",
+      "qualitySub": "Passed {passed} / Degraded {degraded} rounds · Retained 5xx {errors5xx}"
+    },
+    "stages": {
+      "inventoryTitle": "Stage 1: Multi-site vendor rate inventory & procurement buckets",
+      "inventoryDesc": "Register upstream supplier sites, vendor fixed-rate groups and component price ceilings into standardized procurement rate buckets.",
+      "productsTitle": "Stage 2: Sales product pool 4-gate admission & multi-product simulation",
+      "productsDesc": "Preview candidate groups passing authenticity, component cost margin, active health probe and live sentinel gates before applying product policies.",
+      "overviewTitle": "Stage 3: Active supply line 5-dimension status board & filters",
+      "overviewDesc": "Inspect each line's purchase rate, quality round outcome, raw cache & first-text wait, availability admission and historical pelican tests on one card.",
+      "diagnosticsTitle": "Stage 4: Physical transport attempts, raw cache & retained error diagnostics",
+      "diagnosticsDesc": "Drill into per-attempt retries, streaming chunk gaps, protocol-specific thinking settings and retained error logs."
+    },
+    "lineConclusions": {
+      "deleted": "Deleted",
+      "off": "Manually paused",
+      "ready_observed": "Active · connectivity verified",
+      "fault_isolated": "Connectivity failed · inspect",
+      "observation_pending": "Active · evidence pending"
+    }
   }
 }
+

@@ -33,6 +33,8 @@ describe('latest availability on the original line card',()=>{
  it('separates the latest inconclusive observation from an existing current decision and frozen wire scope',()=>{
   const w=render(availabilityFixture())
   expect(w.get('[data-testid="line-availability-state"]').text()).toBe('upstreamOps.lines.availability.pass')
+  expect(w.get('[data-account-id="9"] [data-testid="line-conclusion-badge"]').text()).toBe('upstreamOps.workbench.lineConclusions.ready_observed')
+  expect(w.get('[data-account-id="14"] [data-testid="line-conclusion-badge"]').text()).toBe('upstreamOps.workbench.lineConclusions.off')
   expect(w.get('[data-testid="line-availability-model"]').text()).toContain('wire-model')
   expect(w.get('[data-testid="line-availability-model"]').text()).toContain('responses_http')
   expect(w.get('[data-testid="line-availability-model"]').text()).toContain('upstreamOps.lines.availability.unknown')

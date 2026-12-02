@@ -1,6 +1,7 @@
 export default {
   sources: {
     monitoring: {
+      product: '核对销售产品（可选）', noProduct: '仅查看来源监测', productsFailed: '产品列表读取失败，请展开重试；已有选择不作通过依据。', associated: '当前已关联产品', notAssociated: '当前尚未关联产品',
       trafficTitle: '最近网关请求', trafficFirstText: '首文本等待（均值）', trafficSuccess: '上游尝试成功率（已知结果）',
       trafficStates: { observed: '已关联此来源账号的同 Key、线路和发送参数样本', no_samples: '暂无可确认匹配的样本，不按零值判断', scope_not_covered: '当前请求范围尚未关联业务观测', query_failed: '业务观测读取失败，可重读；其他检测结论保留', not_linked: '当前服务尚未返回业务观测' },
       trafficCounts: '{requests} 个请求 · {attempts} 次上游尝试：{succeeded} 成功 / {failed} 失败 / {interrupted} 中断 / {unknown} 未知',
@@ -449,12 +450,12 @@ export default {
     candidateSourceStates: { pass: '账号属于已明确批准的来源分组。', fail: '账号不在批准来源内，或批准来源明确为空。', unknown: '批准来源未确认或本次读取已到期，请核对配置后重新预演。' },
     evaluatedGatesTitle: '已评估配置门交集',
     gateDetailsTitle: '逐项条件与阻断原因',
-    gateNames: { component_price: '文本分项成本', price: '价格与批准来源', account_controls: '账号原生保护', answer_quality: '当前答题质量', availability: '最新可用状态' },
+    gateNames: { source_registration: '登记来源与模型范围', source_group: '该来源组的产品授权', component_price: '文本分项成本', price: '价格与批准来源', account_controls: '账号原生保护', answer_quality: '当前答题质量', availability: '最新可用状态' },
     gateStates: { pass: '核对时通过', fail: '未通过', unknown: '待确认或已到期' },
     gateDetailsLegacy: '旧版响应未提供逐项清单；保留原交集结论，不补造各项通过。',
     evaluatedGatesCoverage: '核对时通过 {passed} / 必需 {required} 项',
     evaluatedGatesStates: { pass: '已配置且已评估的门均通过', fail: '至少一项配置门拒绝', unknown: '配置门待确认' },
-    evaluatedGatesReasons: { component_price_passed: '本次已核文本分项均在保护线内；非完整成本资格', component_price_failed: '至少一项声明采购成本超过保护线', component_price_unavailable: '文本分项价格待核', all_evaluated_gates_passed: '本次核对的账号保护、价格与必需证据门均通过', account_controls_passed: '核对时账号原生保护通过；不代表已取得容量', account_controls_failed: '账号原生保护拒绝', account_controls_unavailable: '账号保护尚未核对或快照已失效', price_constraints_passed: '核对时价格、来源与采购桶满足配置；关联状态另列', price_constraints_failed: '价格、来源、采购桶或产品关联不满足', price_constraints_unavailable: '价格门未启用或未完成核对', answer_quality_passed: '本范围的当前答题门通过；不认证模型身份', answer_quality_failed: '当前答题门拒绝', answer_quality_unavailable: '所需答题证据未确认', availability_passed: '本范围的最新可用状态通过', availability_failed: '最新可用状态门拒绝', availability_unavailable: '所需最新状态未确认', expired: '本项或整体所需证据已到期，请重新预演' },
+    evaluatedGatesReasons: { source_registration_passed: '本次登记来源与模型范围相符，证据仍有效', source_registration_failed: '登记来源暂停、变更或不匹配', source_registration_unavailable: '登记来源或模型范围待核，旧证据不沿用', source_group_passed: '产品明确批准了当前登记来源组', source_group_failed: '当前登记来源组不在此产品的批准范围内', source_group_unavailable: '当前来源组的产品授权待核', component_price_passed: '本次已核文本分项均在保护线内；非完整成本资格', component_price_failed: '至少一项声明采购成本超过保护线', component_price_unavailable: '文本分项价格待核', all_evaluated_gates_passed: '本次核对的账号保护、价格与必需证据门均通过', account_controls_passed: '核对时账号原生保护通过；不代表已取得容量', account_controls_failed: '账号原生保护拒绝', account_controls_unavailable: '账号保护尚未核对或快照已失效', price_constraints_passed: '核对时价格、来源与采购桶满足配置；关联状态另列', price_constraints_failed: '价格、来源、采购桶或产品关联不满足', price_constraints_unavailable: '价格门未启用或未完成核对', answer_quality_passed: '本范围的当前答题门通过；不认证模型身份', answer_quality_failed: '当前答题门拒绝', answer_quality_unavailable: '所需答题证据未确认', availability_passed: '本范围的最新可用状态通过', availability_failed: '最新可用状态门拒绝', availability_unavailable: '所需最新状态未确认', expired: '本项或整体所需证据已到期，请重新预演' },
     priceSnapshotBoundary: '价格快照最迟有效至；倍率、适用声明或高峰边界可提前结束：',
     evaluatedGatesLegacy: '此响应缺少当前账号保护或价格期限合同，整体结论保持未知；请刷新或升级服务。',
     accountControlsTitle: '账号原生保护快照',
@@ -752,5 +753,44 @@ export default {
     "unknown": "证据不足",
     "partial": "部分可观测",
     "observed": "已观测上报"
+  },
+  "workbench": {
+    "pipelineBanner": "百站多厂商多倍率智能供给流水线：① 登记百站货架与采购分桶 → ② 销售产品池四门准入预演（真假 / 成本 / 体检 / 实时） → ③ 在线供货线路五维状态看板 → ④ 底层物理尝试、缓存与留存异常诊断",
+    "tabs": {
+      "label": "工作台视角切换",
+      "all": "全流程工作台",
+      "overview": "① 在线供货与五维看板",
+      "inventory": "② 百站货架与倍率分桶",
+      "products": "③ 销售产品池与沙盘预演",
+      "diagnostics": "④ 实时监测与异常诊断"
+    },
+    "kpi": {
+      "sitesTitle": "已发现上游站点与在线容量",
+      "sitesSub": "在调线路 {schedulable} / 总账号 {accounts} · 配置并发 {concurrency}",
+      "trafficTitle": "范围流量与物理尝试确认率",
+      "trafficSub": "已记用量 {requests} · 物理确认率 {rate} · 未归属 {unknown}",
+      "cacheTitle": "原始 Token 缓存读取占比",
+      "cacheSub": "请求命中率 {requestRate} · 可观测覆盖 {coverage}",
+      "qualityTitle": "实测质量通过与留存 5xx",
+      "qualitySub": "通过 {passed} / 降级 {degraded} 轮 · 留存上游 5xx {errors5xx}"
+    },
+    "stages": {
+      "inventoryTitle": "阶段一：百站多厂商倍率货架与采购档位分桶",
+      "inventoryDesc": "统一登记上游站点、各厂商外部倍率分组与分项价格上限，将不同站点相近倍率的上游组归入标准化采购档位桶。",
+      "productsTitle": "阶段二：下游销售产品池四门准入与跨产品协同预演",
+      "productsDesc": "按“模型真实、分项售价 > 成本、主动体检通过、实时哨兵健康”四道安检门，预演各销售产品池可安心接入的候选分组与变更影响。",
+      "overviewTitle": "阶段三：在线供货线路五维状态看板与快速筛选",
+      "overviewDesc": "一卡看清每条上游线路的采购倍率、答题与身份结论、原始缓存与首字等待、连通性准入及历史鹈鹕作品。",
+      "diagnosticsTitle": "阶段四：底层物理尝试、原始缓存与留存异常深潜",
+      "diagnosticsDesc": "下钻核查逐次物理发送尝试、重试放大、流式分块停顿、多协议推理设置及留存错误日志。"
+    },
+    "lineConclusions": {
+      "deleted": "已删除停用",
+      "off": "已人工停调",
+      "ready_observed": "在线供货 · 连通已验",
+      "fault_isolated": "连通未过 · 待排查",
+      "observation_pending": "在线供货 · 待补齐证据"
+    }
   }
 }
+

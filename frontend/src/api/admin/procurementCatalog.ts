@@ -66,7 +66,9 @@ export interface ProcurementClassification extends ProcurementRequestScope {
   tool_call_observation?: ProcurementToolCallObservation
   traffic_observation?: ProcurementSourceTrafficObservation
   product_procurement?: {
-	component_price?: ProcurementComponentPrice
+    source_observation?: ProcurementSourceObservation
+    source_approval?: { version: 1; mapping_id: number; local_group_id: number; state: 'pass' | 'fail' | 'unknown' }
+    component_price?: ProcurementComponentPrice
     candidate?: { in_product: boolean; source_state: string }
     price_valid_until?: string | null
     account_controls?: { version: number; state: string; reason: string; evaluated_at: string; valid_until: string | null }
@@ -93,7 +95,7 @@ export interface ProcurementSourceObservation extends ProcurementSourceObservati
   version: 1; state: 'matching' | 'mapping_changed' | 'source_unavailable' | 'scope_unconfirmed'; reason?: string; selection: string; valid_until: string | null; dispatchable: false
 }
 export interface ProcurementEvaluatedGate {
-  key: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price'
+  key: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price' | 'source_registration' | 'source_group'
   state: string; reason: string; valid_until: string | null
 }
 export interface AvailabilityScopeEvidence {

@@ -44,6 +44,53 @@ function toolMonitoringFixture() {
 }
 
 describe('exact saved source monitoring identity', () => {
+  it.each(['valid', 'no-product', 'old-product', 'wrong-product', 'wrong-mapping', 'wrong-source-group', 'old-gates', 'missing-gate', 'false-total', 'false-pass', 'extra-gate', 'expired-source', 'private-source', 'inconsistent-evidence', 'user-sale', 'draft', 'false-candidate-fail', 'false-candidate-unknown', 'source-rejected'])('validates the complete registered-source product intersection: %s', async mode => {
+    const item = sourceFixture(), entry = evidenceFixture().models.entries[0]!, data = monitoringFixture(), row = data.results[0]!
+    row.source_observation!.reason = 'source_scope_matching'
+    const until = new Date(Date.parse(data.observed_at) + 30000).toISOString()
+    const product: NonNullable<typeof row.product_procurement> = {
+      version: 3, group_id: 42, policy_revision: 1, price_basis: 'group_default', default_d: 0, threshold: 0, state: 'constraints_passed', price_class: 'admitted',
+      candidate: { in_product: false, source_state: 'pass' }, price_valid_until: until,
+      account_controls: { version: 1, state: 'pass', reason: 'account_controls_passed', evaluated_at: data.observed_at, valid_until: until },
+      answer_quality: { version: 1, required: false, state: 'not_required' }, availability: { version: 1, required: false, state: 'not_required' },
+      source_observation: structuredClone(row.source_observation!), source_approval: { version: 1, mapping_id: item.id, local_group_id: item.local_group_id, state: 'pass' },
+      evaluated_gates: { version: 6, state: 'pass', reason: 'all_evaluated_gates_passed', passed_gates: 4, required_gates: 4, evaluated_at: data.observed_at, valid_until: until, gates: [
+        { key: 'price', state: 'pass', reason: 'price_constraints_passed', valid_until: until },
+        { key: 'account_controls', state: 'pass', reason: 'account_controls_passed', valid_until: until },
+        { key: 'source_registration', state: 'pass', reason: 'source_registration_passed', valid_until: row.source_observation!.valid_until },
+        { key: 'source_group', state: 'pass', reason: 'source_group_passed', valid_until: until }
+      ] }
+    }
+    row.product_procurement = product
+    if (mode === 'no-product') delete row.product_procurement
+    if (mode === 'old-product') product.version = 2
+    if (mode === 'false-candidate-fail') product.candidate!.source_state = 'fail'
+    if (mode === 'false-candidate-unknown') product.candidate!.source_state = 'unknown'
+    if (mode === 'wrong-product') product.group_id++
+    if (mode === 'wrong-mapping') product.source_observation!.id++
+    if (mode === 'wrong-source-group') product.source_approval!.local_group_id++
+    if (mode === 'old-gates') product.evaluated_gates!.version = 5
+    if (mode === 'missing-gate') product.evaluated_gates!.gates!.pop()
+    if (mode === 'false-total') product.evaluated_gates!.passed_gates--
+    if (mode === 'false-pass') product.source_approval!.state = 'fail'
+    if (mode === 'extra-gate') product.evaluated_gates!.gates!.push({ ...product.evaluated_gates!.gates![0]! })
+    if (mode === 'expired-source') row.source_observation!.valid_until = data.observed_at
+    if (mode === 'private-source') Object.assign(product.source_observation!, { api_key: 'private-fixture' })
+    if (mode === 'inconsistent-evidence') product.answer_quality = { version: 1, required: true, state: 'pass' }
+    if (mode === 'user-sale') product.sale_user_id = 17
+    if (mode === 'draft') Object.assign(data, { policy_draft: {} })
+    if (mode === 'source-rejected') {
+      product.source_approval!.state = 'fail'
+      Object.assign(product.evaluated_gates!, { state: 'fail', reason: 'source_group_failed', passed_gates: 3 })
+      Object.assign(product.evaluated_gates!.gates![3]!, { state: 'fail', reason: 'source_group_failed' })
+    }
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = readProcurementSourceMonitoring(item, entry, true, undefined, 42)
+    if (['valid', 'source-rejected'].includes(mode)) await expect(read).resolves.toBeTruthy()
+    else await expect(read).rejects.toThrow()
+    expect(apiClient.post).toHaveBeenCalledWith('/admin/upstream-procurement/preview', expect.objectContaining({ product_group_id: 42, evaluate_candidate: true, source_mapping: expect.objectContaining({ id: item.id }) }), { signal: undefined })
+  })
+
   it.each(['catalog_unavailable', 'model_not_exact', 'provider_mismatch', 'unsupported_scope', 'invalid_catalog'].flatMap(status =>
     ['ceiling', 'reference', 'partial', 'absent', 'invalid', 'conflict'].map(contract => ({ status, contract }))))('keeps supplier $contract separate from unavailable local prices: $status', ({ status, contract }) => {
     const quote = { version: 1, status, currency: 'USD', unit: 'per_1m_tokens_base_context', baseline_hash: '', catalog_updated_at: null,

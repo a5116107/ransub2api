@@ -1,4 +1,4 @@
-import type { AvailabilityScopeEvidence, QualityScopeEvidence, ProcurementComponentPrice } from '@/api/admin/procurementCatalog'
+import type { AvailabilityScopeEvidence, QualityScopeEvidence, ProcurementComponentPrice, ProcurementClassification, ProcurementEvaluatedGate } from '@/api/admin/procurementCatalog'
 import qualityMessages from '@/i18n/locales/en/upstreamOps'
 
 export function validProcurementComponentPrice(value: unknown, observedAt: string): value is ProcurementComponentPrice {
@@ -79,4 +79,91 @@ export function validQualityEvidence(q: QualityScopeEvidence, observedAt: string
   if (q.status === 'fail') return failed && q.reason === 'answer_incorrect'
   if (q.status === 'not_configured') return q.rule_count === 0 && q.other_scope_rules === 0 && q.reason === 'quality_not_configured'
   return !failed && (q.rule_count === 0 || passes < q.rule_count) && ['evidence_not_observed', 'account_unavailable', 'coverage_limit', 'scope_unconfirmed', 'scope_unobserved', 'invalid_rule', 'invalid_sample', 'rule_unconfirmed'].includes(q.reason)
+}
+
+type ProductPreview = NonNullable<ProcurementClassification['product_procurement']>
+function priceGateState(product: ProductPreview) {
+  return product.state === 'constraints_passed' ? 'pass' : ['product_inactive', 'not_associated'].includes(product.state) || product.state === 'blocked' && ['rejected_threshold', 'rejected_procurement_range', 'rejected_procurement_source', 'rejected_procurement_bucket', 'rejected_account_sale_rate_mismatch'].includes(product.price_class) ? 'fail' : 'unknown'
+}
+
+export function validPriceSnapshot(product: ProductPreview, observedAt: string): boolean {
+  const until = product.price_valid_until
+  if (priceGateState(product) === 'unknown') return until === null
+  return typeof until === 'string' && Number.isFinite(Date.parse(until)) &&
+    Date.parse(until) > Date.parse(observedAt) && Date.parse(until) <= Date.parse(observedAt) + 30000
+}
+
+export function validAccountControls(controls: NonNullable<ProcurementClassification['product_procurement']>['account_controls'], observedAt: string): boolean {
+  if (!controls || controls.version !== 1 || !['pass', 'fail', 'unknown'].includes(controls.state) ||
+    !Object.prototype.hasOwnProperty.call(qualityMessages.procurement.accountControlsReasons, controls.reason) ||
+    !Number.isFinite(Date.parse(controls.evaluated_at)) || Date.parse(controls.evaluated_at) !== Date.parse(observedAt)) return false
+  if (controls.state === 'unknown') return ['account_unavailable', 'account_state_unconfirmed'].includes(controls.reason) && controls.valid_until === null
+  if (typeof controls.valid_until !== 'string' || !Number.isFinite(Date.parse(controls.valid_until)) ||
+    Date.parse(controls.valid_until) <= Date.parse(observedAt) || Date.parse(controls.valid_until) > Date.parse(observedAt) + 30000) return false
+  return controls.state === 'pass' ? controls.reason === 'account_controls_passed' :
+    ['account_inactive', 'scheduling_disabled', 'performance_paused', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded'].includes(controls.reason)
+}
+
+export function validEvaluatedGates(item: ProcurementClassification, observedAt: string): boolean {
+  const product = item.product_procurement, gates = product?.evaluated_gates
+  if (gates === undefined) return product?.component_price === undefined // Legacy responses grant no aggregate pass.
+  if (!gates || ![1, 2, 3, 4, 5, 6].includes(gates.version) || !product?.answer_quality || !product.availability ||
+    !['pass', 'fail', 'unknown'].includes(gates.state) || Date.parse(gates.evaluated_at) !== Date.parse(observedAt)) return false
+  if ((gates.version === 6) !== (product.version === 3) || gates.version !== 6 && (product.source_observation !== undefined || product.source_approval !== undefined)) return false
+  const price = priceGateState(product)
+  const checks: ProcurementEvaluatedGate[] = [{ key: 'price', state: price, reason: `price_constraints_${price === 'pass' ? 'passed' : price === 'fail' ? 'failed' : 'unavailable'}`, valid_until: gates.version >= 3 ? product.price_valid_until ?? null : null }]
+  if (gates.version >= 3 ? !validPriceSnapshot(product, observedAt) : product.price_valid_until !== undefined) return false
+  const controls = product.account_controls
+  if (gates.version >= 2) {
+    if (!validAccountControls(controls, observedAt)) return false
+    checks.push({ key: 'account_controls', state: controls!.state, reason: `account_controls_${controls!.state === 'pass' ? 'passed' : controls!.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: controls!.valid_until })
+  } else if (controls !== undefined) return false // Do not mix contracts or infer the missing check.
+  for (const [gate, evidence, name] of [
+    [product.answer_quality, item.quality_evidence, 'answer_quality'], [product.availability, item.availability_evidence, 'availability']
+  ] as const) {
+    if (gate.version !== 1 || typeof gate.required !== 'boolean' || !['not_required', 'pass', 'fail', 'unknown'].includes(gate.state) ||
+      gate.required === (gate.state === 'not_required') || gate.required && gate.state !== 'unknown' && (!evidence || evidence.status !== gate.state)) return false
+    if (gate.required) checks.push({ key: name, state: gate.state, reason: `${name}_${gate.state === 'pass' ? 'passed' : gate.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: ['pass', 'fail'].includes(gate.state) ? evidence?.valid_until ?? null : null })
+  }
+  if (gates.version !== 6 && (product.component_price !== undefined) !== (gates.version === 5)) return false
+  if (product.component_price !== undefined) {
+    const cp = product.component_price!
+    if (!validProcurementComponentPrice(cp, observedAt)) return false
+    checks.push({ key: 'component_price', state: cp.state, reason: `component_price_${cp.state === 'pass' ? 'passed' : cp.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: cp.state === 'unknown' ? null : cp.valid_until })
+  }
+  if (gates.version === 6) {
+    const source = product.source_observation, approval = product.source_approval
+    if (!source || !item.source_observation || JSON.stringify(Object.entries(source).sort()) !== JSON.stringify(Object.entries(item.source_observation).sort()) ||
+      !approval || Object.keys(approval).sort().join(',') !== 'local_group_id,mapping_id,state,version' || approval.version !== 1 || approval.mapping_id !== source.id ||
+      !Number.isSafeInteger(approval.local_group_id) || approval.local_group_id < 1 || !['pass', 'fail', 'unknown'].includes(approval.state)) return false
+    const until = new Date(Date.parse(observedAt) + 30000).toISOString()
+    const state = source.state === 'matching' && source.reason === 'source_scope_matching' && source.valid_until && Date.parse(source.valid_until) > Date.parse(observedAt) ? 'pass' :
+      source.state === 'source_unavailable' && ['mapping_paused', 'source_group_paused', 'account_deleted', 'local_group_deleted', 'platform_mismatch', 'source_membership_missing', 'account_inactive', 'local_group_inactive', 'route_changed', 'source_group_mismatch'].includes(source.reason ?? '') ? 'fail' : 'unknown'
+    checks.push({ key: 'source_registration', state, reason: `source_registration_${state === 'pass' ? 'passed' : state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: state === 'pass' ? source.valid_until : state === 'fail' ? until : null })
+    checks.push({ key: 'source_group', state: approval.state, reason: `source_group_${approval.state === 'pass' ? 'passed' : approval.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: approval.state === 'unknown' ? null : until })
+  }
+  if (gates.version >= 4) {
+    if (!Array.isArray(gates.gates) || gates.gates.length !== checks.length || gates.gates.some((gate, i) => {
+      const expected = checks[i]!
+      return !gate || Object.keys(gate).sort().join(',') !== 'key,reason,state,valid_until' || gate.key !== expected.key || gate.state !== expected.state || gate.reason !== expected.reason ||
+        (expected.valid_until === null ? gate.valid_until !== null : typeof gate.valid_until !== 'string' || Date.parse(gate.valid_until) !== Date.parse(expected.valid_until))
+    })) return false
+  } else if (gates.gates !== undefined) return false
+  // Validate the server's complete explanation, never construct missing v4
+  // gates or replace its expired decision with a partial client-side verdict.
+  const assessed = gates.version >= 4 ? gates.gates! : checks
+  const veto = assessed.find(gate => gate.state === 'fail') ?? assessed.find(gate => gate.state !== 'pass')
+  const deadlines = assessed.flatMap(gate => gate.valid_until === null ? [] : [Date.parse(gate.valid_until)])
+  return gates.state === (veto?.state ?? 'pass') && gates.reason === (veto?.reason ?? 'all_evaluated_gates_passed') &&
+    gates.required_gates === assessed.length && gates.passed_gates === assessed.filter(gate => gate.state === 'pass').length &&
+    (deadlines.length ? typeof gates.valid_until === 'string' && Date.parse(gates.valid_until) === Math.min(...deadlines) : gates.valid_until === null)
+}
+
+export function validCandidate(product: ProductPreview, requested: boolean): boolean {
+  const candidate = product.candidate
+  if (!requested) return candidate === undefined
+  if (!candidate || Object.keys(candidate).sort().join(',') !== 'in_product,source_state' || typeof candidate.in_product !== 'boolean' ||
+    !['pass', 'fail', 'unknown'].includes(candidate.source_state) || product.state === 'not_associated') return false
+  if (candidate.source_state === 'unknown') return ['not_evaluated', 'disabled', 'product_inactive'].includes(product.state)
+  return candidate.source_state !== 'fail' || product.state !== 'constraints_passed'
 }

@@ -6,10 +6,13 @@ import { readProcurementSourceMonitoring, type ProcurementSourceMapping, type Pr
 import { sourceMonitoringCommand } from '@/api/admin/procurementSources'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import { sourceTrafficFixture } from '@/api/admin/__tests__/sourceTraffic.fixture'
+import Select from '@/components/common/Select.vue'
+import { list as listGroups } from '@/api/admin/groups'
 
 vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, te: () => true, locale: ref('en') }) }))
 vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), readProcurementSourceMonitoring: vi.fn() }))
-const item = (): ProcurementSourceMapping => ({ id: 1, account_id: 9, revision: 2, source_group_revision: 3, site_revision: 4 } as ProcurementSourceMapping)
+vi.mock('@/api/admin/groups', () => ({ list: vi.fn() }))
+const item = (): ProcurementSourceMapping => ({ id: 1, account_id: 9, revision: 2, source_group_revision: 3, site_revision: 4, platform: 'openai', local_group_id: 7 } as ProcurementSourceMapping)
 const entry = (): UpstreamBillingApplicabilityEntry => ({ model: 'gpt-fixture', protocol: 'responses_http', service_tier: 'priority', reasoning_effort: 'high', context: 'all', group_rate_applies: false, conclusion: 'excluded' })
 function result(): ProcurementSourceMonitoring {
   const at = new Date().toISOString(), until = new Date(Date.now() + 60000).toISOString()
@@ -26,6 +29,50 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
+  it('selects a named product on demand, withdraws stale responses and clears the optional selection', async () => {
+    const w = view(), select = w.getComponent(Select)
+    expect(listGroups).not.toHaveBeenCalled()
+    vi.mocked(listGroups).mockRejectedValueOnce(new Error('list unavailable'))
+    select.vm.$emit('open'); await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain('productsFailed')
+    vi.mocked(listGroups).mockResolvedValue({ items: [{ id: 42, name: 'OpenAI Stable', platform: 'openai' }, { id: 43, name: 'OpenAI Fast', platform: 'openai' }, { id: 44, name: 'Claude', platform: 'anthropic' }], total: 3 } as Awaited<ReturnType<typeof listGroups>>)
+    select.vm.$emit('search', 'Stable'); await flushPromises()
+    expect(select.props('options')).toEqual([{ value: null, label: 'upstreamOps.sources.monitoring.noProduct' }, { value: 42, label: 'OpenAI Stable' }, { value: 43, label: 'OpenAI Fast' }])
+    expect(listGroups).toHaveBeenLastCalledWith(1, 100, expect.objectContaining({ search: 'Stable' }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    await select.vm.$emit('update:modelValue', 42); await flushPromises()
+    let finish!: (v: ProcurementSourceMonitoring) => void
+    vi.mocked(readProcurementSourceMonitoring).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click')
+    const signal = vi.mocked(readProcurementSourceMonitoring).mock.calls[0]![3]!
+    expect(readProcurementSourceMonitoring).toHaveBeenLastCalledWith(item(), entry(), true, signal, 42)
+    select.vm.$emit('update:modelValue', 43); await flushPromises()
+    expect(signal.aborted).toBe(true)
+    finish(result()); await flushPromises()
+    expect(w.find('[data-testid="source-monitoring-conclusion"]').exists()).toBe(false)
+    select.vm.$emit('update:modelValue', null); await flushPromises()
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(readProcurementSourceMonitoring).toHaveBeenLastCalledWith(item(), entry(), true, expect.any(AbortSignal))
+    expect(w.find('[data-testid="product-evaluated-gates"]').exists()).toBe(false)
+  })
+
+  it('shows the original product gate conclusions and expires them without claiming automatic membership', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let clock = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    const data = result(), at = data.observed_at, until = new Date(Date.parse(at) + 30000).toISOString()
+    data.result.product_procurement = { version: 3, group_id: 42, policy_revision: 1, price_basis: 'group_default', default_d: 1, threshold: .9, state: 'constraints_passed', price_class: 'admitted',
+      candidate: { in_product: false, source_state: 'pass' }, evaluated_gates: { version: 6, state: 'fail', reason: 'source_group_failed', passed_gates: 1, required_gates: 2, evaluated_at: at, valid_until: until,
+        gates: [{ key: 'source_registration', state: 'pass', reason: 'source_registration_passed', valid_until: until }, { key: 'source_group', state: 'fail', reason: 'source_group_failed', valid_until: until }] } }
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain('.fail')
+    expect(w.get('[data-testid="source-product-name"]').text()).toContain('.notAssociated')
+    expect(w.findAll('[data-testid="product-evaluated-gate"]')).toHaveLength(2)
+    clock = 31000; await vi.advanceTimersByTimeAsync(1000)
+    expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain('.unknown')
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(1)
+  })
+
   it('shows function-scope cache observations without promoting fixed-template tool or text evidence', async () => {
     const functions = { ...entry(), capability: 'client_function' as const }
     const data = result()
@@ -178,14 +225,14 @@ describe('source model existing-monitoring read', () => {
   it.each(['mapping_changed', 'source_unavailable', 'scope_unconfirmed'] as const)('shows the source conclusion without borrowing native passes: %s', async state => {
     const data = result(); data.result.source_observation!.state = state
     vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
-    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     expect(w.get('[data-testid="source-monitoring-conclusion"]').text()).toContain(state)
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
   })
   it('withdraws the source result at expiry without starting another read', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] }); vi.setSystemTime(new Date('2026-11-28T01:00:00Z'))
     vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(result())
-    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(true)
     await vi.advanceTimersByTimeAsync(61000)
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
@@ -197,7 +244,7 @@ describe('source model existing-monitoring read', () => {
     let elapsed = 0
     vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
     vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(result())
-    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(true)
     vi.setSystemTime(new Date('2026-11-27T01:00:00Z')); elapsed = 61000
     await vi.advanceTimersByTimeAsync(1000)
@@ -209,7 +256,7 @@ describe('source model existing-monitoring read', () => {
     const data = result()
     vi.setSystemTime(new Date('2026-11-29T01:00:00Z'))
     vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
-    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('pass')
     expect(w.get('[data-testid="availability-scope-status"]').text()).toContain('fail')
   })
@@ -220,7 +267,7 @@ describe('source model existing-monitoring read', () => {
     data.result.quality_evidence!.valid_until = until
     data.result.quality_evidence!.rules[0]!.valid_until = until
     vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
-    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     await vi.advanceTimersByTimeAsync(31000)
     expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('unknown')
     expect(w.get('[data-testid="quality-scope-rules"]').text()).toContain('expired')
@@ -233,7 +280,7 @@ describe('source model existing-monitoring read', () => {
     const data = result()
     let finish!: (data: ProcurementSourceMonitoring) => void
     vi.mocked(readProcurementSourceMonitoring).mockImplementation(() => new Promise(resolve => { finish = resolve }))
-    const w = view(); await w.get('button').trigger('click')
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click')
     await vi.advanceTimersByTimeAsync(61000)
     finish(data); await flushPromises()
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
@@ -244,20 +291,20 @@ describe('source model existing-monitoring read', () => {
     Object.assign(data.result.quality_evidence!, { status: 'not_configured', reason: 'quality_not_configured', rule_count: 0, confirmed_rules: 0, samples: 0, valid_samples: 0, valid_until: null, rules: [] })
     Object.assign(data.result.availability_evidence!, { status: 'not_configured', reason: 'availability_not_configured', rule_count: 0, confirmed_rules: 0, valid_until: null })
     vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
-    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('not_configured')
     expect(w.get('[data-testid="availability-scope-status"]').text()).toContain('not_configured')
   })
   it('clears an old pass during refresh, supports failure/recovery and cancels on unmount', async () => {
-    const w = view(); await w.get('button').trigger('click'); await flushPromises()
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     vi.mocked(readProcurementSourceMonitoring).mockRejectedValueOnce(new Error('fixture failed'))
-    await w.get('button').trigger('click'); await flushPromises()
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(false)
     expect(w.get('[role="alert"]').text()).toContain('failed')
-    await w.get('button').trigger('click'); await flushPromises()
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
     expect(w.find('[data-testid="quality-scope-status"]').exists()).toBe(true)
     vi.mocked(readProcurementSourceMonitoring).mockImplementationOnce(() => new Promise(() => {}))
-    await w.get('button').trigger('click')
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click')
     const signal = vi.mocked(readProcurementSourceMonitoring).mock.calls.at(-1)![3]!
     w.unmount(); expect(signal.aborted).toBe(true)
   })
