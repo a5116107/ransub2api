@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D3.2.13 local_done/base73c3db937; v2 legacy route + quota skip fixed.
+D3.2.13 done/synced26651b152; legacy proof v2 + quota skip fixed.
 Win race1.590/default5.541/PG265.651/Linux0.119/vet/lint pass.
-Next commit/push, no CI/prod; D3.2.12 engine choice pending.
+Next D3.2.12 engine choice; no CI/prod.
 D3.2.12 engine choice / supplier evidence separate.
 <!-- resume:end -->
 ## 目标与入口
@@ -86,7 +86,7 @@ D3.2.12 engine choice / supplier evidence separate.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-D3.2.13已验待提交同步；D3.2.12待选型，身份/供应证据独立。
+D3.2.13已提交同步26651b152；D3.2.12待选型，身份证据独立。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
