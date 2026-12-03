@@ -12,6 +12,49 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAvailabilityReadLegacyFixedGroupProof(t *testing.T) {
+	for _, group := range []string{"none", "fixed", "template", "disabled"} {
+		t.Run(group, func(t *testing.T) {
+			repo, plan := availabilityPostgresPlan(t)
+			if group != "none" {
+				value := "2"
+				if group == "template" {
+					value = "{{user_id}}"
+				}
+				_, err := repo.db.ExecContext(t.Context(), `UPDATE accounts SET credentials=credentials||jsonb_build_object(
+ 'header_override_enabled',$2::boolean,'header_overrides',jsonb_build_object('X-Sub2API-Group-ID',$3::text)) WHERE id=$1`, plan.AccountID, group != "disabled", value)
+				require.NoError(t, err)
+			}
+			until := availabilityPostgresClaim(t, repo, plan)
+			_, err := repo.ApplyAvailabilityOutcomes(t.Context(), plan, until, availabilityPostgresObservation(t, repo, "pass"))
+			require.NoError(t, err)
+			var beforeState, beforeAccount string
+			require.NoError(t, repo.db.QueryRowContext(t.Context(), `SELECT state::text FROM account_availability_states WHERE plan_id=$1`, plan.ID).Scan(&beforeState))
+			require.NoError(t, repo.db.QueryRowContext(t.Context(), `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, plan.AccountID).Scan(&beforeAccount))
+			report, err := repo.ReadAvailability(t.Context(), plan.ID)
+			require.NoError(t, err)
+			want, reason := "pass", "latest_decision"
+			if group == "fixed" || group == "template" {
+				want, reason = "unknown", "evidence_version_missing"
+			}
+			require.Equal(t, want, report.Models[0].Status)
+			require.Equal(t, reason, report.Models[0].Reason)
+			var unchanged bool
+			require.NoError(t, repo.db.QueryRowContext(t.Context(), `SELECT
+ (SELECT state::text=$2 FROM account_availability_states WHERE plan_id=$1)
+ AND (SELECT to_jsonb(a)::text=$4 FROM accounts a WHERE id=$3)`, plan.ID, beforeState, plan.AccountID, beforeAccount).Scan(&unchanged))
+			require.True(t, unchanged, "read-time proof checks do not rewrite history or the account")
+			if group == "template" {
+				_, err = repo.db.ExecContext(t.Context(), `UPDATE account_availability_states SET state=jsonb_set(state,'{decision_route_version}','2') WHERE plan_id=$1`, plan.ID)
+				require.NoError(t, err)
+				report, err = repo.ReadAvailability(t.Context(), plan.ID)
+				require.NoError(t, err)
+				require.Equal(t, "unknown", report.Models[0].Status, "an older v2 headerless capture does not prove a dynamic group")
+			}
+		})
+	}
+}
+
 func TestAvailabilityReadPostgresNon5xxFaultAndRecovery(t *testing.T) {
 	for _, mode := range []string{"enabled", "paused", "removed", "deleted"} {
 		t.Run(mode, func(t *testing.T) {

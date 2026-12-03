@@ -39,6 +39,129 @@ func (u *managedAvailabilityLoopback) Do(req *http.Request, _ string, _ int64, _
 	return u.client.Do(req)
 }
 
+func TestAvailabilityFixedGroupHTTPProbeToGateway(t *testing.T) {
+	f := newConnectionHTTPFixture(t)
+	ctx := t.Context()
+	var sends, invalid atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		if r.URL.Path != "/v1/responses" || r.Header.Get(service.APIKeyGroupHeader) != "42" || r.Header.Get("Authorization") != "Bearer synthetic-http" {
+			invalid.Add(1)
+			http.Error(w, "invalid native fixture", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"21\"}\n\n" +
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"model\":\"target\",\"status\":\"completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n"))
+	}))
+	t.Cleanup(server.Close)
+	account, err := f.accounts.GetByID(ctx, f.accountID)
+	require.NoError(t, err)
+	account.Type, account.Extra = service.AccountTypeAPIKey, map[string]any{"openai_responses_mode": "force_responses"}
+	account.Credentials = map[string]any{"api_key": "synthetic-http", "base_url": server.URL,
+		"header_override_enabled": true, "header_overrides": map[string]any{service.APIKeyGroupHeader: "42"}}
+	require.NoError(t, f.accounts.Update(ctx, account))
+	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
+	upstream := &managedAvailabilityLoopback{client: server.Client()}
+	plans := repository.NewScheduledTestPlanRepository(f.db)
+	gateway := service.NewOpenAIGatewayService(f.accounts, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, service.NewBillingService(cfg, nil), nil, nil, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, service.WithOpenAIAvailabilityReader(plans))
+	t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
+	t.Cleanup(gateway.CloseOpenAIWSPool)
+	tester := service.NewAccountTestService(f.accounts, nil, nil, nil, nil, upstream, cfg, nil)
+	probeCfg := &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "Return 21", ReasoningEffort: "high", ParallelCount: 1,
+		Availability: &service.AvailabilityPolicy{ValidForSeconds: 120}}
+	next := time.Now().UTC().Add(-time.Minute)
+	plan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: account.ID, ModelID: "target", CronExpression: "0 * * * *", Enabled: true,
+		MaxResults: 10, NextRunAt: &next, PelicanConfig: probeCfg})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, plans.Delete(context.Background(), plan.ID)) })
+	publish := func(probe *service.AvailabilityProbeResult) {
+		t.Helper()
+		plan, err = plans.GetByID(ctx, plan.ID)
+		require.NoError(t, err)
+		plan.TriggerSource = "upstream_5xx"
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		until := now.Add(time.Minute)
+		claimed, claimErr := plans.ClaimPelican(ctx, plan, now, until, *plan.NextRunAt)
+		require.NoError(t, claimErr)
+		require.True(t, claimed)
+		require.Eventually(t, func() bool {
+			var dbNow time.Time
+			return f.db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&dbNow) == nil && !dbNow.Before(probe.FinishedAt)
+		}, 2*time.Second, 10*time.Millisecond)
+		action, writeErr := plans.ApplyAvailabilityOutcomes(ctx, plan, until, []service.AvailabilityModelOutcome{{ModelID: plan.ModelID, Probe: probe}})
+		require.NoError(t, writeErr)
+		require.Equal(t, "observed", action)
+		require.NoError(t, plans.FinishPelican(ctx, plan.ID, until, time.Now()))
+	}
+	probe := func() *service.AvailabilityProbeResult {
+		t.Helper()
+		result, probeErr := tester.RunPelicanBackground(ctx, account.ID, plan.ModelID, probeCfg)
+		require.NoError(t, probeErr)
+		require.Equal(t, "pass", result.PelicanConfig.AvailabilityResult.Status, result.ErrorMessage)
+		return result.PelicanConfig.AvailabilityResult
+	}
+	forward := func() error {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		body := `{"model":"target","input":"business fixture","stream":true,"reasoning":{"effort":"high"}}`
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		_, forwardErr := gateway.Forward(ctx, c, account, []byte(body))
+		return forwardErr
+	}
+	require.Error(t, forward())
+	require.Zero(t, sends.Load())
+	var accountBefore, accountAfter string
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, account.ID).Scan(&accountBefore))
+	first := probe()
+	publish(first)
+	report, err := repository.NewScheduledTestPlanRepository(f.db).ReadAvailability(ctx, plan.ID)
+	require.NoError(t, err)
+	require.Equal(t, "pass", report.Models[0].Status)
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, account.ID).Scan(&accountAfter))
+	require.Equal(t, accountBefore, accountAfter, "the probe and read preserve the complete account")
+	raw, err := json.Marshal(report)
+	require.NoError(t, err)
+	for _, private := range []string{"decision_route_version", "identityRoute", "synthetic-http", server.URL} {
+		require.NotContains(t, string(raw), private)
+	}
+	require.NoError(t, forward())
+	require.EqualValues(t, 2, sends.Load())
+	_, err = f.db.ExecContext(ctx, `UPDATE account_availability_states SET state=state-'decision_route_version' WHERE plan_id=$1`, plan.ID)
+	require.NoError(t, err)
+	inconclusive := *first
+	inconclusive.Status, inconclusive.Reason = "inconclusive", "not_observed"
+	publish(&inconclusive)
+	report, err = repository.NewScheduledTestPlanRepository(f.db).ReadAvailability(ctx, plan.ID)
+	require.NoError(t, err)
+	require.Equal(t, "unknown", report.Models[0].Status, "a new inconclusive sample must not promote an old decision")
+	require.Error(t, forward())
+	require.EqualValues(t, 2, sends.Load(), "legacy proof is rejected before physical forwarding")
+	publish(probe())
+	require.NoError(t, forward(), "only a new physical probe restores fixed-group admission")
+	require.EqualValues(t, 4, sends.Load())
+	require.Zero(t, invalid.Load())
+	_, err = f.db.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=clock_timestamp()-interval '1 minute' WHERE id=$1`, plan.ID)
+	require.NoError(t, err)
+	scheduled := service.NewScheduledTestService(plans, repository.NewScheduledTestResultRepository(f.db))
+	runner := service.NewScheduledTestRunnerService(plans, scheduled, tester, nil, cfg)
+	t.Cleanup(runner.Stop)
+	runner.Start()
+	require.Eventually(t, func() bool {
+		var ready bool
+		readErr := f.db.QueryRowContext(ctx, `SELECT running_until IS NULL AND
+ EXISTS(SELECT 1 FROM scheduled_test_results WHERE plan_id=$1) FROM scheduled_test_plans WHERE id=$1`, plan.ID).Scan(&ready)
+		return readErr == nil && ready
+	}, 75*time.Second, 50*time.Millisecond)
+	runner.Stop()
+	var version int
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT (state->>'decision_route_version')::int FROM account_availability_states WHERE plan_id=$1`, plan.ID).Scan(&version))
+	require.Equal(t, service.QualityRouteEvidenceVersion, version, "the original scheduled runner preserves the whole-round physical proof")
+	report, err = repository.NewScheduledTestPlanRepository(f.db).ReadAvailability(ctx, plan.ID)
+	require.NoError(t, err)
+	require.Equal(t, "pass", report.Models[0].Status)
+	require.EqualValues(t, 5, sends.Load())
+}
+
 func TestAvailabilityManagedScheduledWorkerRotatesRealGrants(t *testing.T) {
 	f := newConnectionHTTPFixture(t)
 	ctx := t.Context()
@@ -535,6 +658,7 @@ func TestAvailabilityWSProbeToGatewayWithPostgres(t *testing.T) {
 	var frames atomic.Int32
 	var reject atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "42", r.Header.Get(service.APIKeyGroupHeader))
 		if reject.Load() {
 			http.Error(w, "fixture-unavailable", http.StatusServiceUnavailable)
 			return
@@ -568,7 +692,8 @@ func TestAvailabilityWSProbeToGatewayWithPostgres(t *testing.T) {
 	account, err := f.accounts.GetByID(ctx, f.accountID)
 	require.NoError(t, err)
 	account.Type = service.AccountTypeAPIKey
-	account.Credentials = map[string]any{"api_key": "synthetic-ws", "base_url": server.URL}
+	account.Credentials = map[string]any{"api_key": "synthetic-ws", "base_url": server.URL,
+		"header_override_enabled": true, "header_overrides": map[string]any{service.APIKeyGroupHeader: "42"}}
 	account.Extra = map[string]any{"responses_websockets_v2_enabled": true}
 	require.NoError(t, f.accounts.Update(ctx, account))
 	cfg := &config.Config{}
@@ -643,6 +768,23 @@ func TestAvailabilityWSProbeToGatewayWithPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "pass", report.Models[0].Status)
 	require.Equal(t, "responses_ws_v2", report.Models[0].Decision.Scope.Protocol)
+	var originalState []byte
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT state FROM account_availability_states WHERE plan_id=$1`, plan.ID).Scan(&originalState))
+	_, err = f.db.ExecContext(ctx, `UPDATE account_availability_states SET state=state-'decision_route_version' WHERE plan_id=$1`, plan.ID)
+	require.NoError(t, err)
+	beforeLegacy := frames.Load()
+	require.Error(t, forward(), "a legacy fixed-group pass cannot authorize a native WS frame")
+	require.Equal(t, beforeLegacy, frames.Load())
+	legacy, err := repository.NewScheduledTestPlanRepository(f.db).ReadAvailability(ctx, plan.ID)
+	require.NoError(t, err)
+	require.Equal(t, "unknown", legacy.Models[0].Status)
+	require.Equal(t, "evidence_version_missing", legacy.Models[0].Reason)
+	_, err = f.db.ExecContext(ctx, `UPDATE account_availability_states SET state=$2::jsonb WHERE plan_id=$1`, plan.ID, string(originalState))
+	require.NoError(t, err)
+	restored, err := repository.NewScheduledTestPlanRepository(f.db).ReadAvailability(ctx, plan.ID)
+	require.NoError(t, err)
+	require.Equal(t, "pass", restored.Models[0].Status)
+	require.Equal(t, report.Models[0].ValidUntil, restored.Models[0].ValidUntil, "a read never renews the original decision")
 	reject.Store(true)
 	probeAndPublish("fail", "")
 	before := frames.Load()

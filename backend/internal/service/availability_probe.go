@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
@@ -15,6 +16,7 @@ import (
 // The allowlist excludes trace IDs, credentials, routes and upstream error text.
 type AvailabilityProbeResult struct {
 	route               *QualityRouteEvidence
+	identityRoute       *QualityRouteEvidence
 	reportedModelStatus string
 	Version             int                       `json:"version"`
 	Status              string                    `json:"status"`
@@ -25,6 +27,23 @@ type AvailabilityProbeResult struct {
 	StartedAt           time.Time                 `json:"started_at"`
 	FinishedAt          time.Time                 `json:"finished_at"`
 	Scope               *AvailabilityRequestScope `json:"scope,omitempty"`
+}
+
+// RouteEvidenceVersionFor exposes only a version of the private physical
+// observation. Public JSON cannot supply or restore this forwarding proof.
+func (p *AvailabilityProbeResult) RouteEvidenceVersionFor(accountID int64, fingerprint [32]byte) int {
+	if p == nil || p.Scope == nil || p.identityRoute == nil {
+		return 0
+	}
+	route := p.identityRoute
+	if route.Version != QualityRouteEvidenceVersion || route.AccountID != accountID || route.Fingerprint != hex.EncodeToString(fingerprint[:]) {
+		return 0
+	}
+	connection := AvailabilityConnectionScope(&Account{AuthConnectionID: route.ConnectionID, AuthConnectionRevision: route.ConnectionRevision})
+	if connection != p.Scope.ConnectionScope {
+		return 0
+	}
+	return route.Version
 }
 
 type availabilityProbeSnapshotKey struct{}
@@ -44,6 +63,7 @@ func withAvailabilityProbeConnection(ctx context.Context, accountID int64, conne
 
 type availabilityProbeObservation struct {
 	route          *QualityRouteEvidence
+	identityRoute  *QualityRouteEvidence
 	reportedModel  *upstreamResponseModelObserver
 	snapshot       *requesttiming.Snapshot
 	semanticStatus int
@@ -106,7 +126,7 @@ func beginAvailabilityWSProbe(ctx context.Context, account *Account, target stri
 		return ctx, func(*openAIWSConn, any) {}, func(error) {}
 	}
 	request, trace := requesttiming.StartAttempt(request, account.ID, 0)
-	observation.scope, observation.scopeAttempt, observation.semanticStatus, observation.route, observation.reportedModel = nil, trace.Number(), 0, nil, nil
+	observation.scope, observation.scopeAttempt, observation.semanticStatus, observation.route, observation.identityRoute, observation.reportedModel = nil, trace.Number(), 0, nil, nil, nil
 	ctx = request.Context()
 	sent := false
 	return ctx, func(conn *openAIWSConn, payload any) {
@@ -129,6 +149,7 @@ func beginAvailabilityWSProbe(ctx context.Context, account *Account, target stri
 			observation.scope = binding.scope(account, payload)
 			if observation.scope != nil && binding.route != nil && wire.timezoneProxy == binding.proxy {
 				observation.route = binding.route
+				observation.identityRoute = binding.route
 			}
 		}, func(err error) {
 			if sent {
@@ -177,6 +198,10 @@ func availabilityProbeResult(started, finished time.Time, observation *availabil
 		if observation.route != nil && observation.route.AccountID == last.AccountID && qualityRouteAttemptObserved(snapshot, last, scope.Protocol) {
 			copy := *observation.route
 			result.route = &copy
+		}
+		if observation.identityRoute != nil && observation.identityRoute.AccountID == last.AccountID && qualityRouteAttemptObserved(snapshot, last, scope.Protocol) {
+			copy := *observation.identityRoute
+			result.identityRoute = &copy
 		}
 	}
 	result.HTTPStatus = last.Status

@@ -77,9 +77,9 @@ func qualityRouteFixture(t *testing.T, managed bool) (*service.ScheduledTestPlan
 
 func TestQualityMeasurementRouteGroupProofVersions(t *testing.T) {
 	for _, version := range []int{1, 2} {
-		for _, group := range []string{"none", "fixed", "template", "disabled"} {
+		for _, group := range []string{"none", "fixed", "template", "disabled", "managed"} {
 			t.Run(fmt.Sprintf("v%d/%s", version, group), func(t *testing.T) {
-				plan, sample := qualityRouteFixture(t, false)
+				plan, sample := qualityRouteFixture(t, group == "managed")
 				if group != "none" {
 					value, enabled := "2", true
 					if group == "template" {
@@ -108,7 +108,7 @@ func TestQualityMeasurementRouteGroupProofVersions(t *testing.T) {
 				read, err := NewScheduledTestResultRepository(integrationDB).GetResult(t.Context(), plan.ID, created.ID)
 				require.NoError(t, err)
 				want, reason := "matching", "route_matches"
-				if version == 1 && (group == "fixed" || group == "template") {
+				if group == "template" || version == 1 && group == "fixed" {
 					want, reason = "unknown", "route_not_observed"
 				}
 				require.Equal(t, &service.QualityMeasurementRouteValidity{Status: want, Reason: reason}, read.QualityMeasurementValidity.Route)

@@ -610,7 +610,7 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 	if observation == nil || trace.Number() == 0 {
 		return func(*http.Response) {}
 	}
-	observation.scope, observation.scopeAttempt, observation.semanticStatus, observation.route, observation.reportedModel = nil, trace.Number(), 0, nil, nil
+	observation.scope, observation.scopeAttempt, observation.semanticStatus, observation.route, observation.identityRoute, observation.reportedModel = nil, trace.Number(), 0, nil, nil, nil
 	identity, valid := availabilityRequestIdentity(request)
 	if !valid {
 		return func(*http.Response) {}
@@ -621,9 +621,10 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 		return func(*http.Response) {}
 	}
 	method, host, address := request.Method, request.Host, request.URL.String()
-	route := qualityRouteForRequest(account, request, proxy)
-	if _, cacheProbe := request.Context().Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime); cacheProbe {
-		route = configuredAPIKeyRouteForRequest(account, request, proxy)
+	identityRoute := configuredAPIKeyRouteForRequest(account, request, proxy)
+	route := identityRoute
+	if _, cacheProbe := request.Context().Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime); !cacheProbe && (account == nil || !account.IsOpenAI()) {
+		route = nil // Do not expand quality's supported protocol contract.
 	}
 	return func(response *http.Response) {
 		if response == nil || response.Request == nil {
@@ -657,6 +658,7 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 		if err == nil && closeErr == nil && bytes.Equal(sent, payload) && actualScope != nil && *scope == *actualScope {
 			observation.scope = scope
 			observation.route = route
+			observation.identityRoute = identityRoute
 		}
 	}
 }

@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D3.2.13 done/synced26651b152; legacy proof v2 + quota skip fixed.
-Win race1.590/default5.541/PG265.651/Linux0.119/vet/lint pass.
-Next D3.2.12 engine choice; no CI/prod.
-D3.2.12 engine choice / supplier evidence separate.
+D3.2.14 local_done/base578280f3d; fixed-group availability proof.
+Win55.855/default5.175/PG368.113/Linux47.674/vet/full lint pass.
+Delivery identity: current Git HEAD/tracking; no CI/prod.
+D3.2.12 engine choice and supplier evidence separate.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -20,7 +20,7 @@ D3.2.12 engine choice / supplier evidence separate.
 | D2.2 | done | New API同组/异组/多组、恢复与绑定保存；三轮/六包lint已验 |
 | D2.3/D2.4 | done | 统一线路身份/证据失效、9平台终检及探测地址同源已验 |
 | D3.1 | done | gpt-6.1-sol真实工具两轮/同账号/唯一用量已验；未改自动监测 |
-| D3.2 | in_progress | .13旧组证据/额度退场已验；身份/v6/资格待验 |
+| D3.2 | in_progress | .14可用/质量旧组和模板已验；身份/v6/资格待验 |
 | D3 | in_progress | D3.2.11围栏已验；v6/身份/插件待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
 | D4.2 | done | 配置故障/空/错组拒绝与恢复；HTTP/WS/免费及双平台已验 |
@@ -86,7 +86,7 @@ D3.2.12 engine choice / supplier evidence separate.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-D3.2.13已提交同步26651b152；D3.2.12待选型，身份证据独立。
+D3.2.14本地已验，交付见Git；D3.2.12待选型，身份证据独立。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

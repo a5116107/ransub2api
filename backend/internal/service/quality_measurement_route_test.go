@@ -22,7 +22,7 @@ import (
 )
 
 func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
-	for _, scenario := range []string{"http", "tls-adapter", "managed", "changed-during-send", "wrong-key", "duplicate-auth", "extra-identity", "other-address", "wrong-proxy", "parent", "oauth", "opaque-response", "redirect", "rewritten-body", "synthetic-response", "truncated", "later-opaque-attempt", "later-unwritten-http", "group", "rewritten-group", "removed-group", "added-group", "duplicate-group"} {
+	for _, scenario := range []string{"http", "tls-adapter", "managed", "changed-during-send", "wrong-key", "duplicate-auth", "extra-identity", "other-address", "wrong-proxy", "parent", "oauth", "opaque-response", "redirect", "rewritten-body", "synthetic-response", "truncated", "later-opaque-attempt", "later-unwritten-http", "group", "rewritten-group", "removed-group", "added-group", "duplicate-group", "template-group"} {
 		t.Run(scenario, func(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -69,6 +69,11 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 			}
 			if scenario == "wrong-key" {
 				request.Header.Set("Authorization", "Bearer another-fixture")
+			}
+			if scenario == "template-group" {
+				account.Credentials["header_override_enabled"] = true
+				account.Credentials["header_overrides"] = map[string]any{APIKeyGroupHeader: "{{user_id}}"}
+				originalRoute, _ = AvailabilityPreparedRouteFingerprint(account)
 			}
 			if scenario == "duplicate-auth" {
 				request.Header["authorization"] = []string{"Bearer route-fixture-secret"}
@@ -148,6 +153,7 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 				require.NotNil(t, result.QualityRouteEvidence)
 				require.Equal(t, QualityRouteEvidenceVersion, result.QualityRouteEvidence.Version)
 				require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+				require.Equal(t, QualityRouteEvidenceVersion, probe.RouteEvidenceVersionFor(account.ID, originalRoute))
 				for _, version := range []int{0, 1, QualityRouteEvidenceVersion, QualityRouteEvidenceVersion + 1} {
 					evidence := *result.QualityRouteEvidence
 					evidence.Version = version
@@ -158,6 +164,7 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 				require.Equal(t, originalRoute[:], decoded, "freeze the send configuration, never re-read it after the call")
 			} else {
 				require.Nil(t, result.QualityRouteEvidence)
+				require.Zero(t, probe.RouteEvidenceVersionFor(account.ID, originalRoute))
 			}
 			raw, err := json.Marshal(result)
 			require.NoError(t, err)
@@ -234,6 +241,7 @@ func TestQualityMeasurementRouteManagedSocket(t *testing.T) {
 				require.Equal(t, "private-socket-grant", result.QualityRouteEvidence.ConnectionID)
 				require.EqualValues(t, 7, result.QualityRouteEvidence.ConnectionRevision)
 				require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+				require.Equal(t, QualityRouteEvidenceVersion, cfg.AvailabilityResult.RouteEvidenceVersionFor(account.ID, parent))
 			} else {
 				require.Nil(t, result.QualityRouteEvidence, "a live physical socket cannot repair missing or changed grant ownership")
 			}

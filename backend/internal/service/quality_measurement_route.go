@@ -105,7 +105,7 @@ func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, pr
 	}
 	var expectedIdentity [8]string
 	expectedIdentity[0] = "Bearer " + key
-	if value, ok := account.HeaderOverrideValue(strings.ToLower(APIKeyGroupHeader)); ok {
+	if value, ok := account.GetHeaderOverrides()[strings.ToLower(APIKeyGroupHeader)]; ok {
 		headers := http.Header{APIKeyGroupHeader: {value}}
 		if group, err := ParseAPIKeyRequestGroup(headers); err != nil || group <= 0 {
 			return nil

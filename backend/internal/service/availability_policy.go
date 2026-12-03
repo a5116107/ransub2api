@@ -138,6 +138,8 @@ func availabilityRoundOutcomes(plan *ScheduledTestPlan, results []*ScheduledTest
 		allPass, observed, samples := true, false, 0
 		var scope *AvailabilityRequestScope
 		sameScope := true
+		var route *QualityRouteEvidence
+		sameRoute := true
 		for _, result := range results {
 			if result == nil || result.PelicanConfig == nil || result.PelicanConfig.ModelID != model {
 				continue
@@ -147,9 +149,19 @@ func availabilityRoundOutcomes(plan *ScheduledTestPlan, results []*ScheduledTest
 			if current == nil || current.Version != 1 {
 				allPass = false
 				sameScope = false
+				sameRoute = false
 				continue
 			}
 			observed = true
+			if current.identityRoute == nil || current.identityRoute.Version != QualityRouteEvidenceVersion {
+				sameRoute = false
+			} else if route == nil {
+				copy := *current.identityRoute
+				route = &copy
+			} else if route.AccountID != current.identityRoute.AccountID || route.Fingerprint != current.identityRoute.Fingerprint ||
+				route.ConnectionID != current.identityRoute.ConnectionID || route.ConnectionRevision != current.identityRoute.ConnectionRevision {
+				sameRoute = false
+			}
 			if current.Scope == nil {
 				sameScope = false
 			} else if scope == nil {
@@ -178,6 +190,9 @@ func availabilityRoundOutcomes(plan *ScheduledTestPlan, results []*ScheduledTest
 		// configured sample attests to the same actual request scope as well.
 		if observed && sameScope && samples == plan.PelicanConfig.ParallelCount {
 			probe.Scope = scope
+			if sameRoute {
+				probe.identityRoute = route
+			}
 		}
 		outcomes = append(outcomes, AvailabilityModelOutcome{ModelID: model, Probe: probe})
 	}
