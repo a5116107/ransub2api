@@ -34,7 +34,8 @@
       <h3 id="management-authorization-title" class="font-medium">{{ t(`${p}.authorization.title`) }}</h3>
       <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.authorization.boundary`) }}</p>
       <p v-if="managementState" role="status" data-testid="management-state">{{ t(`${p}.authorization.modes.${managementState.mode}`) }} · {{ t(`${p}.authorization.counts`, { revision: managementState.revision, current: managementState.current_owned, retained: managementState.retained_owned, manual: managementState.manual_memberships }) }}</p>
-      <p v-else class="text-sm">{{ t(`${p}.authorization.unchecked`) }}</p>
+      <p v-if="managementState?.version === 2" class="text-sm" :class="managementState.scope_state === 'invalid' ? 'text-amber-800 dark:text-amber-300' : 'text-gray-600 dark:text-gray-300'" data-testid="management-scope-state">{{ t(`${p}.authorization.scopeStates.${managementState.scope_state}`, { count: managementState.scopes?.length ?? 0 }) }}</p>
+      <p v-if="!managementState" class="text-sm">{{ t(`${p}.authorization.unchecked`) }}</p>
       <p v-if="managementError" role="alert" class="text-sm text-amber-800 dark:text-amber-300" data-testid="management-error">{{ t(`${p}.authorization.${managementError}`) }}</p>
       <p v-if="managementSaved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="management-saved">{{ t(`${p}.authorization.saved`) }}</p>
       <div class="flex flex-wrap items-center gap-2">
@@ -368,7 +369,7 @@ async function managementAction(action: 'read' | 'preview' | 'review' | 'manual'
     } else {
       let written: ProcurementManagementState | undefined
       let refreshImpact = false
-      if (action === 'review' && draft) written = await saveProcurementManagement(id, { version: 1, mode: 'review', expected_revision: draft.state.revision, account_ids: ids, observed_at: draft.observed_at, fingerprint: draft.fingerprint }, signal)
+      if (action === 'review' && draft) written = await saveProcurementManagement(id, { mode: 'review', expected_revision: draft.state.revision, account_ids: ids, observed_at: draft.observed_at, fingerprint: draft.fingerprint, ...(draft.version === 2 ? { version: 2, scopes: draft.scopes! } : { version: 1 }) }, signal)
       if (action === 'manual' && state) written = await saveProcurementManagement(id, { version: 1, mode: 'manual', expected_revision: state.revision }, signal)
       saved = action !== 'read'
       if (saved && alive && generation === managementGeneration) {
@@ -383,7 +384,7 @@ async function managementAction(action: 'read' | 'preview' | 'review' | 'manual'
       if (!validProcurementManagementState(next, id)) throw new Error('invalid review state')
       if (alive && generation === managementGeneration) {
         managementState.value = next; managementPreview.value = null; managementConsent.value = false
-        managementSaved.value = saved && written?.revision === next.revision && written?.mode === next.mode
+        managementSaved.value = saved && written?.revision === next.revision && written?.mode === next.mode && written?.version === next.version && written?.scope_state === next.scope_state && JSON.stringify(written?.scopes) === JSON.stringify(next.scopes)
         if (saved && !managementSaved.value) managementError.value = 'conflict'
         if (managementSaved.value && refreshImpact) await preview()
       }

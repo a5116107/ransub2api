@@ -335,6 +335,7 @@ export default {
     boundary: '本结果仅检查账号级价格、采购范围与来源边界，不认证模型身份、答题质量、高缓存、健康、额度或可用槽位；也不是精确采购成本或用户报价。C 不会替代 U。实际请求仍须经过精确范围与发送前终检。',
     pages: '价格检查账号分页',
     authorization: {
+      scopeStates: { saved: '已保存 {count} 个审核范围；复核时读取最新证据，不代表自动供货。', invalid: '保存的审核范围已损坏；暂停认领，可先切回人工管理。' },
       manual: '回到手动',
       ready: '所选现有关联可确认审核归属；价格、质量和自动执行未因此通过。', blocked: '所选关联存在阻止认领的问题；未执行变更，请按逐项原因处理。',
       choose: '先检查激活影响，再在下方“供应来源与当前关联”中勾选现有关联；审核不会把尚未关联的账号加进产品。',
@@ -347,7 +348,7 @@ export default {
       saved: '已保存并重新读回审核状态；原保护与未选关联保持不变。', conflict: '配置、关联或授权已变化，或预览已过期。选择已保留，请重新预览；未强制覆盖。',
       expired: '预览已过期，请重新预览；选择仍保留。', forbidden: '此操作需要完整管理员权限，未保存任何变更。',
       failed: '审核操作未获得完整结果，请刷新状态核对；所选账号仍保留。', savedReadFailed: '保存已返回成功，但状态读回失败。请刷新核对，暂不显示已生效。',
-      reasons: { membership_missing: '当前关联已不存在；审核不会新增关联。', source_not_approved: '不在明确批准的来源交集中。', inventory_incomplete: '检查覆盖不完整，先处理未知配置。', quality_membership_conflict: '原质量规则持有关联写入或恢复归属，先在原规则入口协调。', quality_unknown: '原质量规则或保存状态未解释，保留原保护。', native_membership_conflict: '403、OAuth、Astra或隔离控制持有关联写入或恢复归属。', native_unknown: '原生控制配置未确认，暂不认领。', ownership_unknown: '当前关系归属版本未确认，未覆盖。' },
+      reasons: { scope_constraints_unconfirmed: '来源、价格或监测证据未通过；重新读取并处理对应项目。', scope_model_not_allowed: '该模型不在当前产品或成员允许范围内。', scope_review_expired: '审核已过期，请重新预演。', membership_missing: '当前关联已不存在；审核不会新增关联。', source_not_approved: '不在明确批准的来源交集中。', inventory_incomplete: '检查覆盖不完整，先处理未知配置。', quality_membership_conflict: '原质量规则持有关联写入或恢复归属，先在原规则入口协调。', quality_unknown: '原质量规则或保存状态未解释，保留原保护。', native_membership_conflict: '403、OAuth、Astra或隔离控制持有关联写入或恢复归属。', native_unknown: '原生控制配置未确认，暂不认领。', ownership_unknown: '当前关系归属版本未确认，未覆盖。' },
       protections: { quality_protection: '原质量保护仍然有效；审核不会解除限制。', judge_dependency: '保留判题依赖；审核不认证独立模型基线。', native_protection: '原生账号保护继续生效。', manual_restriction: '原手动停用或停调保持；认领不会使请求放行。' }
     },
     review: {

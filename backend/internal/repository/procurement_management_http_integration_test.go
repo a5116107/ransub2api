@@ -187,6 +187,43 @@ func TestProcurementManagementAdminHTTP(t *testing.T) {
 		w := run(http.MethodPut, "", "admin", body(p))
 		require.Equal(t, 200, w.Code, w.Body.String())
 		require.Equal(t, 409, run(http.MethodPut, "", "admin", body(p)).Code)
+		for role, code := range map[string]int{"": 401, "user": 403, "observer": 403} {
+			require.Equal(t, code, run(http.MethodGet, "", role, "").Code)
+		}
+		readResponse := run(http.MethodGet, "", "admin", "")
+		require.Equal(t, 200, readResponse.Code)
+		require.Equal(t, "no-store", readResponse.Header().Get("Cache-Control"))
+		var current struct {
+			Data service.ProcurementManagementState `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(readResponse.Body.Bytes(), &current))
+		require.Equal(t, 2, current.Data.Version)
+		require.Equal(t, "saved", current.Data.ScopeState)
+		require.Equal(t, p.Scopes, current.Data.Scopes)
+		implicit := run(http.MethodPost, "/preview", "admin", ids)
+		require.Equal(t, 200, implicit.Code, implicit.Body.String())
+		var inherited struct {
+			Data service.ProcurementManagementPreview `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(implicit.Body.Bytes(), &inherited))
+		require.Equal(t, p.Scopes, inherited.Data.Scopes)
+		require.True(t, inherited.Data.CanConfirm)
+		legacy, err := json.Marshal(service.ProcurementManagementCommand{Version: 1, Mode: "review", ExpectedRevision: current.Data.Revision, AccountIDs: []int64{account}, ObservedAt: inherited.Data.ObservedAt, Fingerprint: inherited.Data.Fingerprint})
+		require.NoError(t, err)
+		require.Equal(t, 409, run(http.MethodPut, "", "admin", string(legacy)).Code)
+		_, err = db.ExecContext(ctx, `UPDATE groups SET procurement_management=jsonb_set(procurement_management,'{scopes}','[{"credentials":"private-http-management-key"}]') WHERE id=$1`, product)
+		require.NoError(t, err)
+		invalid := run(http.MethodGet, "", "admin", "")
+		require.Equal(t, 200, invalid.Code, invalid.Body.String())
+		current.Data = service.ProcurementManagementState{}
+		require.NoError(t, json.Unmarshal(invalid.Body.Bytes(), &current))
+		require.Equal(t, "invalid", current.Data.ScopeState)
+		require.Empty(t, current.Data.Scopes)
+		require.Equal(t, 503, run(http.MethodPost, "/preview", "admin", ids).Code)
+		manual, err := json.Marshal(service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: current.Data.Revision})
+		require.NoError(t, err)
+		cleared := run(http.MethodPut, "", "admin", string(manual))
+		require.Equal(t, 200, cleared.Code, cleared.Body.String())
 		require.Zero(t, outbound.Load(), "membership evidence review must never call the supplier")
 	})
 	_, err = db.ExecContext(ctx, `ALTER TABLE groups DROP CONSTRAINT groups_procurement_management_contract`)

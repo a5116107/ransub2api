@@ -2669,10 +2669,22 @@ C2.1的只读门交集与现有成员审核仍分离；本切片在原management
 
 验收：严格JSON与重复/缺失/越界scope先红后绿；共享原预演实现，真实PG/管理员HTTP完成通过→失效拒绝→重读恢复、零出站/只读预览/唯一认领及并发回滚，原v1审核回归、Win/Linux聚焦race与原规则静态检查。原C2自动成员、身份/缓存真实资格和生产启用仍开放；无schema变更，回退程序保留原关系和数据，新客户端停止发送扩展命令即可。
 
-原API合同：`POST /api/v1/admin/upstream-procurement/products/:id/management/preview` 保留 `{account_ids}`；显式增加 `scopes:[{source_mapping:{id,revision,group_revision,site_revision},request:{account_id,public_model,scope}}]` 时返回version=2、规范化scopes及逐项scope_reviews。总scope数1–100，必须覆盖全部所选账号；空/null/重复/外部账号或客户端伪造结果拒绝。`PUT .../management` 用version=2、mode=review及原expected_revision/observed_at/fingerprint，并原样回传scopes；所有计算和证据由保存事务重读，不接受scope_reviews作为输入。持久管理模式仍是原v1 manual/review，非auto；新响应与配置可向旧应用回退。
+原API合同：`POST /api/v1/admin/upstream-procurement/products/:id/management/preview` 保留 `{account_ids}`；显式增加 `scopes:[{source_mapping:{id,revision,group_revision,site_revision},request:{account_id,public_model,scope}}]` 时返回version=2、规范化scopes及逐项scope_reviews。总scope数1–100，必须覆盖全部所选账号；空/null/重复/外部账号或客户端伪造结果拒绝。`PUT .../management` 用version=2、mode=review及原expected_revision/observed_at/fingerprint，并原样回传scopes；所有计算和证据由保存事务重读，不接受scope_reviews作为输入。命令v2仍只审核现有关联，不代表auto。该切片当时持久化仍为v1；12.1.46进一步保存v2范围后，旧应用不解释该授权，回退前须由新应用显式切manual。
 
 
 本地验收完成：原始源码合同400红测；Windows全Procurement三轮race/service147.894s、原管理/真实来源质量可用/HTTP完整三轮PG418.001s通过。后续强化独立ownership/outbox回滚读回及正常使用时间不制造冲突，最后变化输入的PG三轮147.508s、原规则三包/末轮repository lint 0 issues、Windows/末轮Linux vet与cmd构建均通过；Linux同服务三轮107.860s，原路由权限三轮1.244s。所有命令与失败原因见DECISIONS，8个Go文件终稿摘要ce30a80c738f8597aa022933c4d33dd5c7558171eb527894ef3bc87d3899a9e2。无新检测/调度/成员新增或schema，旧v1保持；C2自动维护及真实完整资格不据此关闭。
+
+#### 12.1.46 审核范围持久化与重启后同源复核（D7.4-C2.3，本地子验收完成）
+
+C2.2的确认只持久化manual/review与修订，范围丢失使原tick后续无法确定管理员审核了哪个登记来源/模型/协议。沿原groups.procurement_management保存显式v2来源scope授权，不增表、资格库或后台worker。v1原人工/审核保持原合同；v2仅review，范围由原严格解析器验证并独立读回，不保存客户端结论或“完整资格”。原已应用350迁移不改，新增约束迁移接受有界v2范围且保留v1/NULL，不更新业务行。
+
+后续预览未另选范围时复用已保存、覆盖当前所选账号的范围；只有显式新scope审核可替换它们。v1 review命令不能把v2降级或丢范围，明确返回冲突；manual作为显式退出通道仍可清除授权且保留关系/其他保护。原模式读取独立于报价/检测/来源可用性；持久scope异常显示invalid、不返回原始内容/伪通过，原修订可用于退出manual。新作用域仍只有配置门核对，实际固定组/身份/缓存缺证据不得因此授予自动供货。
+
+前端沿原ProcurementProductImpact及共用校验器接v2保存范围/损坏结论、同范围复核及携带原scopes的确认；旧v1响应保持，保存后独立读回同时核对版本/修订/模式/范围，不因同修订坏响应显示成功。到期/迟到/失败仍撤旧，不加新入口或伪造scope；model/price/quality/cache全资格仍按原边界。
+
+验收：真实PG确认后重新构造仓储/HTTP独立GET读回scope；当前关源/换价/质量或可用变化后不借旧绿，旧客户端降级拒绝、显式范围替换/部分选择/退出人工和损坏数据恢复、取消/并发/事务回滚均由原入口验证。迁移重复执行、原行身份/关系/账单不变，事务回退与旧应用对v2失败关闭；上线回退前须在新应用明确切manual，保留原历史。Win/Linux聚焦回归及静态检查后提交自有研发线，不CI/PR/部署；C2自动差量和严格资格父项仍开放。
+
+本地子验收完成：原确认丢scope的真实PG红测与坏信封恢复503红测均已修复；原管理/来源质量可用/迁移及组编辑/复制完整三轮PG542.691s，后续坏信封/并发/过期回滚三轮274.851s，最终规范scope/HTTP/恢复三轮143.943s全部通过。Windows全采购三轮domain1.747s/service141.090s、末轮专项1.968s/vet、原完整规则lint及Linux专项/vet/cmd构建均通过。原管理页与API/Manager/i18n共583项通过，追加同修订读回不一致三负例后该文件159项通过（匹配并集586）；型检/ESLint通过。Edge中英390/1440原操作、scope确认及坏范围键盘退出/无横溢全部通过；是本地隔离API夹具，非生产。scope信封/v1兼容、真实PG及数据回退证据见DECISIONS；不会把scope保存认作模型/缓存资格或自动入池。
 
 ## 13. 实施任务、验收与回滚
 

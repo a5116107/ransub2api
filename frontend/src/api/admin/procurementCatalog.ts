@@ -203,20 +203,27 @@ export async function readProcurementCatalog(signal?: AbortSignal): Promise<Proc
   return (await apiClient.get<ProcurementCatalogSnapshot>('/admin/upstream-procurement/catalog', { signal })).data
 }
 
+export interface ProcurementMembershipScopeSelection {
+  source_mapping: { id: number; revision: number; group_revision: number; site_revision: number }
+  request: ProcurementRequestScope
+}
 export interface ProcurementManagementState {
-  version: 1; group_id: number; revision: number; mode: 'manual' | 'review'
+  version: 1 | 2; group_id: number; revision: number; mode: 'manual' | 'review'
   current_owned: number; retained_owned: number; manual_memberships: number
+  scopes?: ProcurementMembershipScopeSelection[]; scope_state?: 'saved' | 'invalid'
 }
 export interface ProcurementMembershipReview {
   account_id: number; account_name: string; ownership: { version: 1; kind: 'procurement'; revision: number } | null
   claimable: boolean; reasons: string[]; protections: string[]
 }
 export interface ProcurementManagementPreview {
-  version: 1; state: ProcurementManagementState; observed_at: string; expires_at: string; fingerprint: string
+  version: 1 | 2; state: ProcurementManagementState; observed_at: string; expires_at: string; fingerprint: string
   can_confirm: boolean; memberships: ProcurementMembershipReview[]; review: ProcurementManagementReview
+  scopes?: ProcurementMembershipScopeSelection[]; scope_reviews?: ProcurementClassification[]
 }
 export type ProcurementManagementCommand = { version: 1; mode: 'manual'; expected_revision: number } |
-  { version: 1; mode: 'review'; expected_revision: number; account_ids: number[]; observed_at: string; fingerprint: string }
+  { version: 1; mode: 'review'; expected_revision: number; account_ids: number[]; observed_at: string; fingerprint: string } |
+  { version: 2; mode: 'review'; expected_revision: number; account_ids: number[]; observed_at: string; fingerprint: string; scopes: ProcurementMembershipScopeSelection[] }
 export async function readProcurementManagement(id: number, signal?: AbortSignal): Promise<ProcurementManagementState> {
   return (await apiClient.get<ProcurementManagementState>(`/admin/upstream-procurement/products/${id}/management`, { signal })).data
 }

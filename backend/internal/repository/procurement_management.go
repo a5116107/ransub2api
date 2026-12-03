@@ -40,11 +40,18 @@ func readProcurementManagement(ctx context.Context, db sqlQueryer, id int64) (*s
 	}
 	out := &service.ProcurementManagementState{Version: 1, GroupID: id, Mode: "manual"}
 	if len(raw) > 0 {
-		var saved domain.ProcurementManagement
-		if json.Unmarshal(raw, &saved) != nil {
+		saved, err := domain.DecodeProcurementManagementAuthority(raw)
+		if err != nil {
 			return nil, service.ErrProcurementManagementUnavailable
 		}
-		out.Revision, out.Mode = saved.Revision, saved.Mode
+		out.Version, out.Revision, out.Mode = saved.Version, saved.Revision, saved.Mode
+		if saved.Version == 2 {
+			selected, err := service.ParseProcurementManagementAuthorization(saved.Scopes)
+			out.ScopeState = "invalid"
+			if err == nil {
+				out.ScopeState, out.Scopes = "saved", selected.Scopes
+			}
+		}
 	}
 	err = scanSingleRow(ctx, db, `SELECT
  count(*) FILTER (WHERE ownership IS NOT NULL AND $3='review' AND ownership->>'revision'=$2),
@@ -93,6 +100,32 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	state, err := readProcurementManagement(ctx, tx, id)
 	if err != nil {
 		return nil, err
+	}
+	// Omission reuses saved authorization, never silently downgrades it to
+	// an unscoped review. Explicit scopes are a new administrator selection.
+	if state.Version == 2 && (len(evidence) == 0 || evidence[0].Scopes == nil) {
+		if state.ScopeState != "saved" {
+			return nil, service.ErrProcurementManagementUnavailable
+		}
+		input := service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{}}
+		if len(evidence) == 1 {
+			input.Pricing = evidence[0].Pricing
+		}
+		for _, scope := range state.Scopes {
+			if slices.Contains(selected, scope.Request.AccountID) {
+				input.Scopes = append(input.Scopes, scope)
+			}
+		}
+		for _, id := range selected {
+			covered := false
+			for _, scope := range input.Scopes {
+				covered = covered || scope.Request.AccountID == id
+			}
+			if !covered {
+				return nil, service.ErrProcurementManagementConflict
+			}
+		}
+		evidence = []service.ProcurementManagementEvidence{input}
 	}
 	group, accounts, review, err := loadProcurementProductReview(ctx, tx, id)
 	if err != nil {
@@ -279,6 +312,10 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 	if current.Revision != command.ExpectedRevision || current.Revision == domain.MaxProcurementPolicyRevision {
 		return nil, service.ErrProcurementManagementConflict
 	}
+	if current.Version == 2 && command.Mode == "review" && command.Version != 2 {
+		return nil, service.ErrProcurementManagementConflict
+	}
+
 	var confirmationDeadline time.Time
 	if command.Mode == "review" {
 		for _, accountID := range slices.Sorted(slices.Values(command.AccountIDs)) {
@@ -322,7 +359,23 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 			return nil, service.ErrProcurementManagementConflict
 		}
 	}
-	raw, err := json.Marshal(domain.ProcurementManagement{Version: 1, Revision: current.Revision + 1, Mode: command.Mode})
+	saved := domain.ProcurementManagement{Version: 1, Revision: current.Revision + 1, Mode: command.Mode}
+	if command.Version == 2 {
+		raw, marshalErr := json.Marshal(command.Scopes)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		selected, parseErr := service.ParseProcurementManagementAuthorization(raw)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		saved.Scopes, err = json.Marshal(selected.Scopes)
+		if err != nil {
+			return nil, err
+		}
+		saved.Version = 2
+	}
+	raw, err := json.Marshal(saved)
 	if err != nil {
 		return nil, err
 	}

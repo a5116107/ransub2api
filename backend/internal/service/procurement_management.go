@@ -21,13 +21,15 @@ var (
 const ProcurementManagementPreviewTTL = 2 * time.Minute
 
 type ProcurementManagementState struct {
-	Version           int    `json:"version"`
-	GroupID           int64  `json:"group_id"`
-	Revision          int64  `json:"revision"`
-	Mode              string `json:"mode"`
-	CurrentOwned      int    `json:"current_owned"`
-	RetainedOwned     int    `json:"retained_owned"`
-	ManualMemberships int    `json:"manual_memberships"`
+	Version           int                                   `json:"version"`
+	GroupID           int64                                 `json:"group_id"`
+	Revision          int64                                 `json:"revision"`
+	Mode              string                                `json:"mode"`
+	CurrentOwned      int                                   `json:"current_owned"`
+	RetainedOwned     int                                   `json:"retained_owned"`
+	ManualMemberships int                                   `json:"manual_memberships"`
+	Scopes            []ProcurementMembershipScopeSelection `json:"scopes,omitempty"`
+	ScopeState        string                                `json:"scope_state,omitempty"`
 }
 
 type ProcurementMembershipReview struct {
@@ -74,7 +76,7 @@ type ProcurementManagementCommand struct {
 	Mode             string                                `json:"mode"`
 	ExpectedRevision int64                                 `json:"expected_revision"`
 	AccountIDs       []int64                               `json:"account_ids,omitempty"`
-	ObservedAt       time.Time                             `json:"observed_at,omitempty"`
+	ObservedAt       time.Time                             `json:"observed_at,omitzero"`
 	Fingerprint      string                                `json:"fingerprint,omitempty"`
 	Scopes           []ProcurementMembershipScopeSelection `json:"scopes,omitempty"`
 }
@@ -191,6 +193,30 @@ func validProcurementManagementScopes(ids []int64, scopes []ProcurementMembershi
 		covered[id] = true
 	}
 	return len(covered) == len(ids)
+}
+
+// Parse saved scope content through the same bounded native command parser.
+// Derive covered account IDs from the stored selection, not current bindings:
+// an ordinary manual removal is not a permanent exclusion or lost authority.
+func ParseProcurementManagementAuthorization(raw []byte) (*ProcurementManagementPreviewCommand, error) {
+	var scopes []ProcurementMembershipScopeSelection
+	if len(raw) > 65536 || json.Unmarshal(raw, &scopes) != nil || len(scopes) < 1 || len(scopes) > 100 {
+		return nil, ErrProcurementManagementInvalid
+	}
+	ids := make([]int64, 0, len(scopes))
+	for _, scope := range scopes {
+		if scope.Request.PublicModel != scope.Request.Scope.Model || !billingApplicabilityScopeShapeKnown(scope.Request.Scope) {
+			return nil, ErrProcurementManagementInvalid
+		}
+		ids = append(ids, scope.Request.AccountID)
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	selected, err := json.Marshal(ids)
+	if err != nil {
+		return nil, ErrProcurementManagementInvalid
+	}
+	return ParseProcurementManagementPreview([]byte(`{"account_ids":` + string(selected) + `,"scopes":` + string(raw) + `}`))
 }
 
 func ParseProcurementManagementCommand(raw []byte) (*ProcurementManagementCommand, error) {

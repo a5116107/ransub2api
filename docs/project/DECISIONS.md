@@ -6045,3 +6045,35 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 最后变化输入实际PG/race三轮repository147.508s/exit0（member-source-review-bookkeeping-final.log），包含正常使用时间更新确认成功与同修订证据更新拒绝、原有模型限制/删源/到期/取消/唯一并发/事务通知失败及独立状态和outbox保全。末轮repository完整原规则lint exit0/0 issues（member-source-review-bookkeeping-lint.log）；此前三包0 issues与Windows三包vet保持匹配范围。
 - 末轮Linux在原已回收容器名原位启动，只按最后repository变更重验：原repo unit,integration go vet与全部cmd构建exit0，输出LINUX_FINAL_REPOSITORY_VET→LINUX_FINAL_BUILD→LINUX_FINAL_OK。原Linux服务107.860s和广PG418.001s等未变范围复用，未制造第二份依赖/源码或另跑CI；--rm退出后确认同标签容器0。最小日志留既有evidence根，Go/前端缓存及必要发行回退保留，两个baseline overlay的任务临时目录已回收。
 - 终稿8个Go文件按序数字节路径NUL+LF SHA256=ce30a80c738f8597aa022933c4d33dd5c7558171eb527894ef3bc87d3899a9e2；新TODO/FIXME/XXX及冲突标记0，git diff --check通过。C2.2本地子验收done，原28项20done/8部分不变；保留C2自动差量、D席位、安全切号及原供应商/真实缓存/生产等待，不将审核写入称为自动供货。仅同步自有研发分支，不创建部分功能PR或修改production/Release/线上。
+
+
+## 2026-12-03 D7.4-C2.3：持久来源scope授权与后续复核
+
+- 基线5fa8162cf、唯一H树/feat；上轮确认后的groups.procurement_management只有v1模式/修订，作用域未保存。新增真实PG断言实际失败：SELECT management->scopes为空，repository10.668s/exit1（member-scope-authority-red.log）。缺口是授权信息丢失，不是数据库未提交或缓存未刷新。
+- 原位扩展原Group JSON授权为有界v2 review/scopes；domain只验存储信封，原service严格来源/request解析器负责内容，读取不信任JSON绿灯。新403只替换原CHECK以接受NULL/v1和有界v2，不改已应用350，不增表或更新业务行。旧应用拒绝v2，必须先由新应用显式切manual再回退，不宣称严格混版。
+- 独立GET保留scope/状态；旧预览未另选时使用已保存范围且重读当前证据，未授权账号不扩入。旧v1 review不能静默降级；显式manual可退出并保留全部关系/保护。损坏范围只显示invalid、不泄露原内容，保留修订可退出manual；普通移除关系仍保留来源授权，不把它当永久排除。
+- 首unit三轮race/service1.302s、真实PG持久专项13.215s、第一批生命周期/HTTP/约束回归29.951s及原migrations包0.525s均exit0；随后增加普通移组、子集、坏scope HTTP恢复和原350→403→事务回退的独立断言，最后输入复验中。首STATE预算检查在写入前因CRLF口径超1B被assert拒绝，缩检查点后8135B以内保存，原任务/等待未丢。
+- 范围仍是scope持久化/复核，无auto模式、调度器、自动成员写入或生产变更；C2后续自动差量、当前实际固定组/身份/缓存和D等父验收继续开放，原28项20done/8partial保持。
+
+- 新HTTP手动退出实际400（member-scope-authority-lifecycle.log），定位为time.Time的omitempty仍编码零值observed_at，与原manual严格三字段合同冲突；原命令字段改为Go1.27支持的omitzero，新增结构体→JSON→原解析器回环。不是放宽原parser。修后原范围/HTTP/迁移三轮PG80.579s通过（member-scope-authority-postgres-final.log），后续原全管理/来源回归及组编辑/复制新增断言执行中。
+- 原生范围/授权合同三轮race1.284s，Windows全Procurement三轮domain1.734s/service148.189s通过；migrations0.525s、Linuxdomain0.027s/service108.263s已验，静态/构建仍等同一live handle。
+- linter初轮proxy.golang.org TLS超时发生在模块工具读取前；复用本机已缓存2.15.0/go1.27.4二进制后，宿主默认go1.25自动工具链在GOSUMDB=off时校验失败，未执行源码检查。随后仅在该命令PATH选已缓存1.27.4、GOTOOLCHAIN=local/GOPROXY=off沿完整原规则四包运行；未改全局配置、安装依赖、关闭规则或重试相同网络失败。
+
+- 真实PG完整原管理/来源质量和可用、scope持久/迁移/权限及最后组编辑/复制三轮race最终repository542.691s/exit0（member-scope-authority-postgres-complete.log）。当前新仓储独立GET与省略scope复核、换价撤绿/停源后版本失效及显式重新授权恢复、子集认领与保留旧owner、普通移组不丢scope、坏scope隐私/退出manual、原350约束→403重复执行→事务恢复旧约束和原行全部通过。
+- 本地缓存2.15.0在显式1.27.4/GOTOOLCHAIN=local的完整原规则四包lint实际0 issues；最后两处新增fixture断言的repository专包按最终输入复核中。原migrations包0.525s、Windows全Procurement域1.734s/服务148.189s、原管理员/受限观察员路由三轮race1.254s保持匹配，四包vet与Linux构建仍等原运行句柄；不重复启动同一作业。
+
+- 第一轮完整静态终稿：四包及repository最后fixture独立复核均0 issues，Windows四包go vet、Linux四包vet/全部cmd构建也exit0（LINUX_SCOPE_AUTHORITY_OK）。进一步按原“坏scope可退出人工”的验收逐项补反例，null范围实测repository11.336s/exit1，Read管理503；此前80.579s/542.691s只覆盖非空数组的坏内容，不冒充已覆盖坏存储信封。
+- 原位将唯一domain解析拆成“支持的权限头”和“完整存储信封校验”：普通ORM/写入仍严格Validate，专门管理读取只用可核对的版本/模式/修订，并让原scope解析器独立返回invalid。没有第二个权限解析器或放行路径；null/空/对象/缺失scope均保留人工退出，未知版本/模式/非法修订及未知字段仍503。新增七类真实损坏及原命令/ORM严格负例，末轮按变化输入回归/静态/Linux复验，不以先前绿覆盖新反例。
+
+- 坏信封修复后，原管理合同/严格ORM与独立权限头三轮race/service1.276s；真实PG原scope生命周期/七类损坏/迁移/HTTP/取消并发过期回滚三轮repository274.851s/exit0（member-scope-authority-recovery-postgres.log）。未知版本/模式/修订仍不作人工退出依据，正常持久化/回读不带坏scope，原关系/outbox保全断言通过。
+- 最终变化输入Windows全Procurement三轮domain1.747s/service141.090s均exit0；四包原规则及Linux差量仍沿原handle等待，原完整PG542.691s与首次Linux全Procurement108.263s作为先前输入的广覆盖保留，不说成最后全量证明。最终7源文件（6Go+403SQL）按序数字节路径NUL+LF摘要407e46e49501ba8cdee618fff44379f6bd8d9bfda9a404dcb262cc5f1628b60d。
+
+- 已保存scope再补规范发送形状检查：历史v1/模型不符/不属于本协议的protocol_options不回显，原API命令解析兼容保留；新增原PG损坏文本隐私对照。最后Strict范围/HTTP/持久化/恢复三轮repository143.943s/exit0；同service三轮1.968s及三包Windows vet退出0，最终两个包完整原规则lint0 issues。之前274.851s原回滚/并发广覆盖按未改输入保留。
+- 现有管理页原validator只接受v1，故原位更新类型/校验与动作：v2读回及逐scope门复核、确认携带相同scope、坏scope保留manual；保存后独立GET核对版本/模式/修订/范围，不新增页面或配置入口。中英补保存/损坏及三个新阻断原因。发现新提示插入改变v-else归属，原位改为明确!managementState，并补已读取状态不再显示unchecked断言。原Impact156/API214/Manager210/i18n3共583项通过，型检与6路径ESLint --max-warnings=0退出0，无依赖/锁变更。
+- 浏览器验证工具首次CJS导入Vite缺named export、第二次进程cwd错误导致Tailwind未读原配置，均为夹具启动失败；改用原ESM入口与frontend cwd。随后真实页面已渲染但用例未展开原product-source-details，原生check因不可见超时；改为点击原summary再选择，不force、不改DOM绕行。失败时Vite/Edge与小脚本finally退出回收，均未更改应用源码解决工具问题。实际四视口/键盘恢复验收另行回填，夹具不是生产证明。
+
+- 本次浏览器终稿实际Edge/原Vue源码与原Tailwind：中英×390/1440四视口全部通过，分别从原下拉选择产品、展开原来源详情、勾成员→预演→同意→v2范围确认/独立读回；注入坏范围后显示明确结论，原按钮键盘Enter退出人工。每视口2次预期本地写请求，无pageerror/意外API、横溢false；四图832014B及member-scope-authority-browser.json保留最小证据，非生产/供应商证明。截图人工检查中文390内容可读，无覆盖或截断。
+- 浏览器临时Vite/Edge/两文件终于原18442退出，根member-scope-authority已回收，端口监听0；Linux --rm最后输出LINUX_STRICT_SCOPE_OK/exit0，任务标签容器0。共享node_modules/.vite/Go缓存复用保留，没有新源码副本、worktree/stash或持久容器。最后追加同修订但版本/范围/状态不同读回不得显示保存成功的3个UI负例，仅变测试，原浏览器/后端输入不重复。
+
+- 终稿最后追加三个同修订读回负例，原Impact文件159项全部通过；与未变API214/Manager210/i18n3合并覆盖586项，不伪称一次全量运行。最终vue-tsc --noEmit及6路径ESLint --max-warnings=0均exit0。13个变化源码（6Go/6前端/403SQL）按序数字节路径NUL+LF摘要fd4fe782146e442ae80b02bf35b45cbf6d4b124c54432d12941050f1fddfd78e。新TODO/FIXME/XXX及冲突标记0，diff检查通过。
+- C2.3本地实现/数据升级与回退/权限和原界面操作验收完成；持久只存作用域授权，不存绿色资格，不新增auto模式、调度器/worker、表或自动成员写入。原28项20done/8部分不变；下一沿原ownership/tick消费有效授权做资格/差量，保留真实来源/模型/缓存、D席位及生产验收。不运行CI或创建局部PR，不改变production、Release、线上及其数据；仅保存并推自有研发分支。

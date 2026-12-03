@@ -4,7 +4,7 @@ import ProcurementProductImpactView from '../ProcurementProductImpact.vue'
 import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import { applyProcurementRecipe, previewProcurementProductImpact, readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementState, type ProcurementManagementPreview, type ProcurementManagementReview, type ProcurementProductImpact, type ProcurementSourceInventory, type ProcurementWriterReview } from '@/api/admin/procurementCatalog'
-import { validProcurementProductImpact, validProcurementManagementPreview } from '@/utils/procurementProductImpact'
+import { validProcurementProductImpact, validProcurementManagementPreview, validProcurementManagementState } from '@/utils/procurementProductImpact'
 import zh from '@/i18n/locales/zh/upstreamOps'
 import en from '@/i18n/locales/en/upstreamOps'
 import { listQualityPresets, type QualityRulePreset } from '@/api/admin/accountQuality'
@@ -62,6 +62,25 @@ const managementPreviewFixture = (): ProcurementManagementPreview => {
   review.writer_review = { ...writerFixture(), membership_conflicts: 0, account_protections: 0, historical_only: 0, unknown: 0, writers: [] }
   return { version: 1, state: managementStateFixture(), observed_at: '2026-11-20T04:30:00Z', expires_at: '2026-11-20T04:32:00Z', fingerprint: 'a'.repeat(64), can_confirm: true,
     memberships: [{ account_id: 9, account_name: 'Current supplier', ownership: null, claimable: true, reasons: [], protections: ['quality_protection', 'judge_dependency'] }], review }
+}
+const scopedManagementPreviewFixture = (): ProcurementManagementPreview => {
+  const value = managementPreviewFixture(), at = value.observed_at, until = '2026-11-20T04:30:30Z'
+  const mapping = { id: 7, revision: 1, group_revision: 2, site_revision: 3 }
+  const scope = { version: 2, protocol: 'responses_http', stream: true, model: 'sol', service_tier: 'unspecified', reasoning_effort: 'unspecified', capability: 'text' }
+  const selection = { source_mapping: mapping, request: { account_id: 9, public_model: 'sol', scope } }
+  const source = { version: 1, ...mapping, state: 'matching' as const, reason: 'source_scope_matching', selection: 'receipt_confirmed', valid_until: '2026-11-20T04:31:00Z', dispatchable: false as const }
+  value.version = 2; value.expires_at = until; value.scopes = [selection]
+  value.state = { ...managementStateFixture(), version: 2, revision: 1, mode: 'review', current_owned: 1, scope_state: 'saved', scopes: [selection] }
+  value.review.mode = 'review'
+  value.scope_reviews = [{ ...selection.request, state: 'not_configured', applicability: 'unknown', rate_source: 'unknown', effective_rate: null, bucket: null, qualification: 'not_evaluated', source_observation: source,
+    product_procurement: { version: 3, group_id: 2, policy_revision: 1, price_basis: 'group_default', default_d: 2, threshold: 1.8, state: 'constraints_passed', price_class: 'admitted', price_valid_until: until,
+      source_observation: source, source_approval: { version: 1, mapping_id: 7, local_group_id: 4, state: 'pass' }, candidate: { in_product: true, source_state: 'pass' },
+      account_controls: { version: 1, state: 'pass', reason: 'account_controls_passed', evaluated_at: at, valid_until: until },
+      answer_quality: { version: 1, required: false, state: 'not_required' }, availability: { version: 1, required: false, state: 'not_required' },
+      evaluated_gates: { version: 6, state: 'pass', reason: 'all_evaluated_gates_passed', passed_gates: 4, required_gates: 4, evaluated_at: at, valid_until: until,
+        gates: ['price', 'account_controls', 'source_registration', 'source_group'].map(key => ({ key, state: 'pass', reason: key === 'price' ? 'price_constraints_passed' : key + '_passed', valid_until: key === 'source_registration' ? source.valid_until : until })) }
+    } }]
+  return value
 }
 async function selectedManagement(w: ReturnType<typeof mount>) {
   const next = fixture(); next.management_review = managementPreviewFixture().review
@@ -430,6 +449,7 @@ describe('explicit review authorization without automatic execution', () => {
     expect(saveProcurementManagement).toHaveBeenCalledWith(2, { version: 1, mode: 'review', expected_revision: 0, account_ids: [9], observed_at: '2026-11-20T04:30:00Z', fingerprint: 'a'.repeat(64) }, expect.any(AbortSignal))
     expect(w.get('[data-testid="management-saved"]').text()).toContain(p + 'authorization.saved')
     expect(w.get('[data-testid="management-state"]').text()).toContain(p + 'authorization.modes.review')
+    expect(w.get('[data-testid="management-authorization"]').text()).not.toContain(p + 'authorization.unchecked')
     expect(w.find('[data-testid="management-preview-result"]').exists()).toBe(false)
   })
   it('preserves selection on 409, clears consent and requires another preview', async () => {
@@ -863,5 +883,76 @@ describe('administrator product price impact in the existing operations journey'
     expect(zh.productImpact.boundary).toContain('C 不会替代 U')
     expect(en.productImpact.boundary).toContain('C never replaces U')
     expect(Object.keys(zh.productImpact.classes).sort()).toEqual(Object.keys(en.productImpact.classes).sort())
+  })
+})
+
+describe('persisted source scope review compatibility', () => {
+  it('validates v2 saved state and its current gate preview without granting qualification', () => {
+    const preview = scopedManagementPreviewFixture()
+    expect(validProcurementManagementState(preview.state, 2)).toBe(true)
+    expect(validProcurementManagementPreview(preview, 2, [9])).toBe(true)
+    expect(preview.scope_reviews![0]!.qualification).toBe('not_evaluated')
+  })
+  it.each(['state-version', 'missing-scopes', 'missing-reviews', 'foreign-account', 'foreign-source', 'duplicate-scope', 'missing-gate', 'forged-green', 'future-assessment', 'extended-expiry', 'wrong-model', 'unknown-capability'])('rejects %s rather than downgrading to unscoped confirmation', kind => {
+    const value = scopedManagementPreviewFixture()
+    if (kind === 'state-version') value.state.version = 1
+    if (kind === 'missing-scopes') delete value.scopes
+    if (kind === 'missing-reviews') delete value.scope_reviews
+    if (kind === 'foreign-account') value.scopes![0]!.request.account_id = 88
+    if (kind === 'foreign-source') value.scope_reviews![0]!.source_observation = { ...value.scope_reviews![0]!.source_observation!, id: 99 }
+    if (kind === 'duplicate-scope') value.scopes!.push(value.scopes![0]!)
+    if (kind === 'missing-gate') value.scope_reviews![0]!.product_procurement!.evaluated_gates!.gates!.pop()
+    if (kind === 'forged-green') value.scope_reviews![0]!.product_procurement!.candidate!.source_state = 'fail'
+    if (kind === 'future-assessment') value.scope_reviews![0]!.product_procurement!.evaluated_gates!.evaluated_at = '2099-01-01T00:00:00Z'
+    if (kind === 'extended-expiry') value.expires_at = '2026-11-20T04:32:00Z'
+    if (kind === 'wrong-model') value.scopes![0]!.request.scope.model = 'other'
+    if (kind === 'unknown-capability') value.scopes![0]!.request.scope.capability = 'image'
+    expect(validProcurementManagementPreview(value, 2, [9])).toBe(false)
+  })
+  it('round-trips inherited scopes and verifies the independent read-back', async () => {
+    const draft = scopedManagementPreviewFixture()
+    vi.mocked(readProcurementManagement).mockResolvedValue(draft.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(draft)
+    const w = view(); await selectedManagement(w)
+    expect(w.get('[data-testid="management-scope-state"]').text()).toContain(p + 'authorization.scopeStates.saved')
+    const saved = { ...draft.state, revision: 2 }
+    vi.mocked(saveProcurementManagement).mockResolvedValue(saved)
+    vi.mocked(readProcurementManagement).mockResolvedValue(saved)
+    await w.get('[data-testid="management-consent"]').setValue(true)
+    await w.get('[data-testid="management-confirm"]').trigger('click'); await flushPromises()
+    expect(saveProcurementManagement).toHaveBeenCalledWith(2, { version: 2, mode: 'review', expected_revision: 1, account_ids: [9], scopes: draft.scopes, observed_at: draft.observed_at, fingerprint: draft.fingerprint }, expect.any(AbortSignal))
+    expect(w.find('[data-testid="management-saved"]').exists()).toBe(true)
+  })
+  it.each(['scope', 'scope-state', 'version'])('does not confirm a same-revision %s mismatch on independent read-back', async kind => {
+    const draft = scopedManagementPreviewFixture()
+    vi.mocked(readProcurementManagement).mockResolvedValue(draft.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(draft)
+    const w = view(); await selectedManagement(w)
+    const written: ProcurementManagementState = { ...draft.state, revision: 2 }, next = structuredClone(written)
+    if (kind === 'scope') next.scopes![0]!.source_mapping.id++
+    if (kind === 'scope-state') { next.scope_state = 'invalid'; delete next.scopes }
+    if (kind === 'version') { next.version = 1; delete next.scopes; delete next.scope_state }
+    vi.mocked(saveProcurementManagement).mockResolvedValue(written); vi.mocked(readProcurementManagement).mockResolvedValue(next)
+    await w.get('[data-testid="management-consent"]').setValue(true)
+    await w.get('[data-testid="management-confirm"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="management-saved"]').exists()).toBe(false)
+    expect(w.get('[data-testid="management-error"]').text()).toContain(p + 'authorization.conflict')
+  })
+  it('keeps damaged scope recovery usable through the original manual action', async () => {
+    const state: ProcurementManagementState = { ...managementStateFixture(), version: 2, revision: 4, mode: 'review', scope_state: 'invalid' }
+    expect(validProcurementManagementState(state, 2)).toBe(true)
+    vi.mocked(readProcurementManagement).mockResolvedValue(state)
+    const w = view(); await choose(w)
+    expect(w.get('[data-testid="management-scope-state"]').text()).toContain(p + 'authorization.scopeStates.invalid')
+    const manual: ProcurementManagementState = { ...managementStateFixture(), revision: 5 }
+    vi.mocked(saveProcurementManagement).mockResolvedValue(manual); vi.mocked(readProcurementManagement).mockResolvedValue(manual)
+    await w.get('[data-testid="management-manual"]').trigger('click'); await flushPromises()
+    expect(saveProcurementManagement).toHaveBeenCalledWith(2, { version: 1, mode: 'manual', expected_revision: 4 }, expect.any(AbortSignal))
+    expect(w.find('[data-testid="management-scope-state"]').exists()).toBe(false)
+    expect(w.find('[data-testid="management-saved"]').exists()).toBe(true)
+  })
+  it.each([zh, en])('includes plain-language saved/invalid scopes and original blocking reasons', messages => {
+    for (const text of Object.values(messages.productImpact.authorization.scopeStates)) expect(text).toBeTypeOf('string')
+    for (const key of ['scope_constraints_unconfirmed', 'scope_model_not_allowed', 'scope_review_expired']) expect(messages.productImpact.authorization.reasons[key as keyof typeof messages.productImpact.authorization.reasons]).toBeTypeOf('string')
   })
 })

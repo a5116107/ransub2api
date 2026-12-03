@@ -81,3 +81,56 @@ func TestProcurementManagementSourceScopeContracts(t *testing.T) {
 		require.ErrorIs(t, err, ErrProcurementManagementInvalid, raw)
 	}
 }
+
+func TestProcurementManagementSavedAuthorization(t *testing.T) {
+	selection := `{"source_mapping":{"id":7,"revision":1,"group_revision":2,"site_revision":3},"request":{"account_id":3,"public_model":"sol","scope":{"version":2,"protocol":"responses_http","stream":true,"model":"sol","service_tier":"unspecified","reasoning_effort":"unspecified","capability":"text"}}}`
+	raw := `[` + selection + `]`
+	parsed, err := ParseProcurementManagementAuthorization([]byte(raw))
+	require.NoError(t, err)
+	require.Equal(t, []int64{3}, parsed.AccountIDs)
+	require.Equal(t, int64(7), parsed.Scopes[0].SourceMapping.ID)
+	saved := `{"version":2,"revision":4,"mode":"review","scopes":` + raw + `}`
+	var envelope domain.ProcurementManagement
+	require.NoError(t, json.Unmarshal([]byte(saved), &envelope))
+	encoded, err := json.Marshal(envelope)
+	require.NoError(t, err)
+	require.JSONEq(t, saved, string(encoded))
+	for _, invalid := range []string{`null`, `[]`, `{}`, `[null]`, `[` + selection + `,` + selection + `]`, strings.Replace(raw, `"id":7`, `"id":7,"id":8`, 1), strings.Replace(raw, `"request":`, `"credentials":"private","request":`, 1)} {
+		_, err := ParseProcurementManagementAuthorization([]byte(invalid))
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid, invalid)
+	}
+	for _, invalid := range []string{strings.Replace(raw, `"version":2`, `"version":1`, 1), strings.Replace(raw, `"model":"sol"`, `"model":"other"`, 1), strings.Replace(raw, `"capability":"text"`, `"capability":"text","protocol_options":"do-not-disclose"`, 1)} {
+		_, err := ParseProcurementManagementAuthorization([]byte(invalid))
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid)
+	}
+	for _, invalid := range []string{strings.Replace(saved, `"version":2`, `"version":1`, 1), strings.Replace(saved, `"review"`, `"manual"`, 1), strings.Replace(saved, raw, `null`, 1), strings.Replace(saved, raw, `[]`, 1), strings.Replace(saved, raw, `{}`, 1), strings.Replace(saved, `"scopes":`, `"scopes":null,"scopes":`, 1), strings.Replace(saved, `"revision":4`, `"revision":0`, 1)} {
+		require.Error(t, json.Unmarshal([]byte(invalid), &domain.ProcurementManagement{}), invalid)
+	}
+}
+
+func TestProcurementManagementManualCommandRoundTrip(t *testing.T) {
+	command := ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: 4}
+	raw, err := json.Marshal(command)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"version":1,"mode":"manual","expected_revision":4}`, string(raw))
+	decoded, err := ParseProcurementManagementCommand(raw)
+	require.NoError(t, err)
+	require.Equal(t, command, *decoded)
+}
+
+func TestProcurementManagementRecoveryAuthorityIsNotScopeValidation(t *testing.T) {
+	for _, field := range []string{`,"scopes":null`, `,"scopes":[]`, `,"scopes":{}`, ``} {
+		raw := []byte(`{"version":2,"revision":4,"mode":"review"` + field + `}`)
+		authority, err := domain.DecodeProcurementManagementAuthority(raw)
+		require.NoError(t, err)
+		require.Equal(t, int64(4), authority.Revision)
+		require.Error(t, authority.Validate(), "recovery header is not valid review authority")
+		require.Error(t, json.Unmarshal(raw, &domain.ProcurementManagement{}), "normal ORM decoding remains strict")
+		_, err = ParseProcurementManagementAuthorization(authority.Scopes)
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid)
+	}
+	for _, raw := range []string{`{"version":3,"revision":4,"mode":"review"}`, `{"version":2,"revision":4,"mode":"automatic"}`, `{"version":2,"revision":0,"mode":"review"}`, `{"version":2,"revision":4,"mode":"review","mode":"manual"}`, `{"version":2,"revision":4,"mode":"review","credentials":"private"}`} {
+		_, err := domain.DecodeProcurementManagementAuthority([]byte(raw))
+		require.Error(t, err)
+	}
+}
