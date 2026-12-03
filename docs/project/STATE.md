@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D3.2.14 local_done/base578280f3d; fixed-group availability proof.
-Win55.855/default5.175/PG368.113/Linux47.674/vet/full lint pass.
-Delivery identity: current Git HEAD/tracking; no CI/prod.
-D3.2.12 engine choice and supplier evidence separate.
+D5.4.6 backend local_done/base05cacf8ad; source9Go=1fd32be8.
+Win race6.556s/PG68.338s/Linux0.101s/vet/full lint0 pass.
+Delivery identity: current Git HEAD/origin branch; no CI/prod.
+Next original schedule UI; D3.2.12 choice/reference separate.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -20,8 +20,7 @@ D3.2.12 engine choice and supplier evidence separate.
 | D2.2 | done | New API同组/异组/多组、恢复与绑定保存；三轮/六包lint已验 |
 | D2.3/D2.4 | done | 统一线路身份/证据失效、9平台终检及探测地址同源已验 |
 | D3.1 | done | gpt-6.1-sol真实工具两轮/同账号/唯一用量已验；未改自动监测 |
-| D3.2 | in_progress | .14可用/质量旧组和模板已验；身份/v6/资格待验 |
-| D3 | in_progress | D3.2.11围栏已验；v6/身份/插件待核 |
+| D3/D3.2 | in_progress | .11–.14线路围栏已验；v6选型/身份/资格/插件待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
 | D4.2 | done | 配置故障/空/错组拒绝与恢复；HTTP/WS/免费及双平台已验 |
 | M1 | done | 未引用辅助符号及死计数器已删，unused归零 |
@@ -39,7 +38,7 @@ D3.2.12 engine choice and supplier evidence separate.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
-| D5 | in_progress | D5.4.5选组头归属已验；实际组/缓存域/存活待证据 |
+| D5 | in_progress | D5.4.6缓存定时后端已验；UI/实际组/缓存域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -77,8 +76,7 @@ D3.2.12 engine choice and supplier evidence separate.
 | D9.4 | done | 11427零记账；保留生产正负例，8离线/9工具/Go回归通过 |
 | D9.5 | done | Gemini profile/终端入口配置；生产CLI两轮成功；不推广自动检测 |
 | D9.6 | done | 双平台/回退及生产UI/SSE/结算见DECISIONS |
-| R1 | done | 2.25.5-ransub.2/86a1db655上线，程序/镜像/UI/SSE145188唯一结算一致，开发线保留 |
-| R1.1–R1.7 | done | PR7–14发行/迁移回退/UI/唯一结算；版本见DECISIONS |
+| R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/唯一结算已验，版本与证据见DECISIONS |
 | R2 | done | [PR17](https://github.com/a5116107/ransub2api/pull/17)已合并；.3精确源/镜像/UI/SSE181483唯一结算已验 |
 | R2.cleanup | partial | 服务器已清；本地668006730B宿主拒删，路径见DECISIONS |
 ## 工作区与验证约定
@@ -86,7 +84,7 @@ D3.2.12 engine choice and supplier evidence separate.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-D3.2.14本地已验，交付见Git；D3.2.12待选型，身份证据独立。
+原缓存计划前端接线；D3.2.12待选型，身份证据独立。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
@@ -97,4 +95,4 @@ D3.2.14本地已验，交付见Git；D3.2.12待选型，身份证据独立。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
 - 宿主拒删：`backend/internal/web/dist`、`build/home-experience`29182653B及渲染草稿3507654B；详DECISIONS，用户/宿主释放，不重试。
-- 历史拒删temp路径与容量见DECISIONS；宿主/用户释放。
+- 历史temp及本轮scheduled-cache-probe空目录见DECISIONS；宿主释放，不重试。

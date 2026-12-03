@@ -3,6 +3,7 @@
 package repository_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,10 +12,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -193,6 +197,106 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			for _, private := range []string{"cache-route-private", server.URL, "CACHE_OK", "Reference 1", "fingerprint"} {
 				require.NotContains(t, string(raw), private)
 			}
+			// Reuse this same real provider/SQL/budget fixture for account
+			// schedules rather than starting another cache execution pipeline.
+			plans := repository.NewScheduledTestPlanRepository(db)
+			results := repository.NewScheduledTestResultRepository(db)
+			scheduled := service.NewScheduledTestService(plans, results)
+			handler := admin.NewScheduledTestHandler(scheduled)
+			router := gin.New()
+			router.POST("/plans", handler.Create)
+			router.PUT("/plans/:id", handler.Update)
+			router.GET("/plans/:id/results/:resultID", handler.GetResult)
+			request := func(method, path string, value any) *httptest.ResponseRecorder {
+				payload, marshalErr := json.Marshal(value)
+				require.NoError(t, marshalErr)
+				req := httptest.NewRequest(method, path, bytes.NewReader(payload))
+				req.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, req)
+				return response
+			}
+			created := request(http.MethodPost, "/plans", map[string]any{"account_id": accountID, "model_id": input.Model,
+				"cron_expression": "0 * * * *", "enabled": false, "max_results": 10,
+				"pelican_config": &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ParallelCount: 1,
+					CacheProbe: &input, CacheProbeResult: &service.UpstreamCacheProbeRun{Status: "completed", Verdict: "hit_observed"}}})
+			require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+			var plan service.ScheduledTestPlan
+			require.NoError(t, json.Unmarshal(created.Body.Bytes(), &plan))
+			require.False(t, plan.Enabled)
+			require.Nil(t, plan.PelicanConfig.CacheProbeResult, "rule writes cannot inject cache evidence")
+			require.EqualValues(t, 6, sends.Load(), "creating a disabled schedule never sends a probe")
+			policy, err = budget.GetSettings(ctx)
+			require.NoError(t, err)
+			policy.TokensPerDay = 1
+			_, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			enabled := request(http.MethodPut, fmt.Sprintf("/plans/%d", plan.ID), map[string]any{"enabled": true})
+			require.Equal(t, http.StatusOK, enabled.Code, enabled.Body.String())
+			runSchedule := func(want int) []*service.ScheduledTestResult {
+				t.Helper()
+				_, updateErr := db.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=clock_timestamp()-interval '1 minute' WHERE id=$1`, plan.ID)
+				require.NoError(t, updateErr)
+				runner := service.NewScheduledTestRunnerService(plans, scheduled, tests, nil, cfg)
+				t.Cleanup(runner.Stop)
+				due, listErr := plans.ListDue(ctx, time.Now())
+				require.NoError(t, listErr)
+				require.Len(t, due, 1)
+				require.True(t, runner.RunQuotaScheduledPlanForTesting(ctx, due[0]), "drive the original claim/executor/finish path without waiting for the next wall-clock minute")
+				runner.Stop()
+				history, readErr := repository.NewScheduledTestResultRepository(db).ListByPlanID(ctx, plan.ID, 10)
+				require.NoError(t, readErr)
+				require.Len(t, history, want)
+				current, readErr := plans.GetByID(ctx, plan.ID)
+				require.NoError(t, readErr)
+				require.Nil(t, current.RunningUntil)
+				require.NotNil(t, current.LastRunAt)
+				return history
+			}
+			history := runSchedule(1)
+			require.NotNil(t, history[0].BudgetDeferral)
+			require.Equal(t, "skipped", history[0].Status)
+			require.Equal(t, "deferred", history[0].PelicanConfig.CacheProbeResult.Status)
+			require.Nil(t, history[0].PelicanConfig.CacheProbeResult.TokenHitRate)
+			require.EqualValues(t, 6, sends.Load(), "the exhausted actual-usage budget stops the first scheduled physical call")
+			policy, err = budget.GetSettings(ctx)
+			require.NoError(t, err)
+			policy.TokensPerDay = 100000
+			_, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			history = runSchedule(2)
+			require.Equal(t, "success", history[0].Status)
+			require.Equal(t, "hit_observed", history[0].PelicanConfig.CacheProbeResult.Verdict)
+			require.InDelta(t, .8, *history[0].PelicanConfig.CacheProbeResult.TokenHitRate, 1e-12)
+			require.Nil(t, history[0].QualityJudgment)
+			require.Empty(t, history[0].QualityAction)
+			require.Empty(t, history[0].ResponseText)
+			detail := request(http.MethodGet, fmt.Sprintf("/plans/%d/results/%d", plan.ID, history[0].ID), nil)
+			require.Equal(t, http.StatusOK, detail.Code, detail.Body.String())
+			var loaded service.ScheduledTestResult
+			require.NoError(t, json.Unmarshal(detail.Body.Bytes(), &loaded))
+			require.Equal(t, "completed", loaded.PelicanConfig.CacheProbeResult.Status)
+			require.Nil(t, loaded.QualityMeasurementValidity)
+			require.Nil(t, loaded.ToolCallValidity)
+			require.EqualValues(t, 9, sends.Load())
+			summary, err = budget.Summary(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, 9, summary.DayUsed)
+			require.EqualValues(t, 18018, summary.DayTokens)
+			require.Zero(t, summary.ActiveRequests)
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountBefore))
+			require.Equal(t, accountAfter, accountBefore, "automatic observation must preserve the entire account row")
+			for _, private := range []string{"cache-route-private", server.URL, "CACHE_OK", "Reference 1", "fingerprint"} {
+				require.NotContains(t, detail.Body.String(), private)
+			}
+			paused := request(http.MethodPut, fmt.Sprintf("/plans/%d", plan.ID), map[string]any{"enabled": false})
+			require.Equal(t, http.StatusOK, paused.Code, paused.Body.String())
+			_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=clock_timestamp()-interval '1 minute' WHERE id=$1`, plan.ID)
+			require.NoError(t, err)
+			due, err := repository.NewScheduledTestPlanRepository(db).ListDue(ctx, time.Now())
+			require.NoError(t, err)
+			require.Empty(t, due, "a paused cache plan remains paused after repository reconstruction")
+			require.EqualValues(t, 9, sends.Load())
 		})
 	}
 	if path := os.Getenv("SUB2API_TEST_CACHE_ROUTE_FIXTURE"); path != "" {

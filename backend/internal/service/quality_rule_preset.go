@@ -30,6 +30,9 @@ func reusableQualityConfig(source *PelicanTestConfig) (*PelicanTestConfig, error
 	if source == nil || source.Quality != nil && source.Quality.Action == QualityActionOpenAITwoFAAdmission {
 		return nil, fmt.Errorf("presets require a configurable quality rule")
 	}
+	if isUpstreamCachePlan(source) {
+		return nil, fmt.Errorf("cache observations use account schedules, not quality presets")
+	}
 	q := source.Quality
 	if q == nil {
 		q = &QualityPolicy{}

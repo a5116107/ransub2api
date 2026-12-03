@@ -7,6 +7,8 @@ import (
 
 // PelicanTestConfig stores intelligence test inputs; a missing kind preserves legacy HTML plans.
 type PelicanTestConfig struct {
+	CacheProbe       *UpstreamCacheProbeInput `json:"cache_probe,omitempty"`
+	CacheProbeResult *UpstreamCacheProbeRun   `json:"cache_probe_result,omitempty"`
 	// Opt-in per-run budget based only on actual upstream usage.
 	ToolCallTokenBudget int `json:"tool_call_token_budget,omitempty"`
 	// Zero preserves historical-only observations; never a dispatch policy.

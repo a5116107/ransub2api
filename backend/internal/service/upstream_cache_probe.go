@@ -43,9 +43,11 @@ func (p UpstreamCacheProbeInput) Validate() error {
 	return nil
 }
 
-// This is a manual observation, not a capability grant. No prompt, credential,
+// This is a synthetic observation, not a capability grant. No prompt, credential,
 // route digest or provider response text crosses this public allowlist.
 type UpstreamCacheProbeRun struct {
+	monitoringBudgetAdmitted bool
+
 	Version            int                          `json:"version"`
 	AccountID          int64                        `json:"account_id"`
 	Settings           UpstreamCacheProbeInput      `json:"settings"`
@@ -81,6 +83,12 @@ type UpstreamCacheProbeRound struct {
 	OutputTokens *int64                          `json:"output_tokens"`
 	FirstTextMS  *float64                        `json:"first_text_ms"`
 	DurationMS   *float64                        `json:"duration_ms"`
+}
+
+func newUpstreamCacheProbeRun(accountID int64, input UpstreamCacheProbeInput, started time.Time) *UpstreamCacheProbeRun {
+	return &UpstreamCacheProbeRun{Version: 1, AccountID: accountID, Settings: input, StartedAt: started, Status: "running", Verdict: "running", Reason: "collecting",
+		Source: "synthetic_upstream_reported_usage", ColdBaseline: "not_observed", RouteContinuity: "not_observed", UpstreamGroup: "not_observed", ModelIdentity: "not_verified", CacheDomain: "not_verified",
+		PlannedWarmRounds: len(input.IntervalsMS), Rounds: make([]UpstreamCacheProbeRound, 0, len(input.IntervalsMS)+1)}
 }
 
 type upstreamCacheProbeKey struct{}
@@ -330,9 +338,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 	for block := 1; block <= input.PrefixBlocks; block++ {
 		prefix += fmt.Sprintf("Reference %d: The observatory keeps a daily ledger of weather, instrument calibration, and maintenance. Each entry records the local date, temperature, wind direction, cloud cover, and the name of the instrument. Reviewers compare measurements against the previous week, mark uncertain observations for another review, and preserve the original values. A missing measurement is recorded as unknown rather than zero. This synthetic reference contains no personal information.\n", block)
 	}
-	run := &UpstreamCacheProbeRun{Version: 1, AccountID: accountID, Settings: input, StartedAt: time.Now().UTC(), Status: "running", Verdict: "running", Reason: "collecting",
-		Source: "synthetic_upstream_reported_usage", ColdBaseline: "not_observed", RouteContinuity: "not_observed", UpstreamGroup: "not_observed", ModelIdentity: "not_verified", CacheDomain: "not_verified",
-		PlannedWarmRounds: len(input.IntervalsMS), Rounds: make([]UpstreamCacheProbeRound, 0, len(input.IntervalsMS)+1)}
+	run := newUpstreamCacheProbeRun(accountID, input, time.Now().UTC())
 	notify := func() {
 		if changed != nil {
 			changed(run)
@@ -364,6 +370,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		c.Request = (&http.Request{Header: make(http.Header)}).WithContext(probeCtx)
 		prompt := prefix + fmt.Sprintf("\nRound %d. Reply with only CACHE_OK. Do not summarize the notes.", index+1)
 		testErr := s.TestPelicanAccountConnection(c, accountID, input.Model, prompt, input.ReasoningEffort)
+		run.monitoringBudgetAdmitted = run.monitoringBudgetAdmitted || monitoringProbeWasAdmitted(c.Request.Context())
 		if probeCtx.Err() == nil {
 			_, _ = runtime.currentAccount(probeCtx)
 		}

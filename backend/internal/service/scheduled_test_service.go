@@ -129,6 +129,7 @@ func nextPlanRun(plan *ScheduledTestPlan, now time.Time) (time.Time, error) {
 		cfg.QualityRestoreDiagnostic = nil
 		cfg.AvailabilityResult = nil
 		cfg.ToolCallResult = nil
+		cfg.CacheProbeResult = nil
 		cfg.QualityHTTPStatus = 0
 		cfg.Quality429Streak = 0
 		cfg.QualityMeasurement = nil
@@ -148,6 +149,9 @@ func nextPlanRun(plan *ScheduledTestPlan, now time.Time) (time.Time, error) {
 		cfg.PelicanQuestion = nil
 		cfg.ActualPrompt = ""
 		if err := validateToolCallPlan(plan); err != nil {
+			return time.Time{}, err
+		}
+		if err := validateUpstreamCachePlan(plan); err != nil {
 			return time.Time{}, err
 		}
 		if err := validatePelicanPromptMode(cfg); err != nil {
@@ -196,7 +200,7 @@ func nextPlanRun(plan *ScheduledTestPlan, now time.Time) (time.Time, error) {
 			plan.ModelID = models[0]
 		}
 		// 探针题型不需要题目文本；其余题型题目必填。
-		if isOpenAICodexStateProbePlan(cfg) || isToolCallPlan(cfg) || cfg.QuestionKind == QualityRandomQuestionKind || cfg.PromptMode == PelicanPromptModeRandom {
+		if isOpenAICodexStateProbePlan(cfg) || isToolCallPlan(cfg) || isUpstreamCachePlan(cfg) || cfg.QuestionKind == QualityRandomQuestionKind || cfg.PromptMode == PelicanPromptModeRandom {
 			if len(cfg.Prompt) > 32000 || strings.TrimSpace(plan.ModelID) == "" || len(plan.ModelID) > 100 {
 				return time.Time{}, fmt.Errorf("probe model is required (maximum 32000/100 bytes)")
 			}
@@ -212,7 +216,7 @@ func nextPlanRun(plan *ScheduledTestPlan, now time.Time) (time.Time, error) {
 		if cfg.Availability != nil && plan.AutoRecover {
 			return time.Time{}, fmt.Errorf("availability tracking cannot use connectivity auto_recover")
 		}
-		if cfg.QuestionKind != "" && cfg.QuestionKind != "pelican" && !isQualityAnswerQuestion(cfg.QuestionKind) && cfg.QuestionKind != OpenAICodexStateProbeQuestionKind && !isToolCallPlan(cfg) {
+		if cfg.QuestionKind != "" && cfg.QuestionKind != "pelican" && !isQualityAnswerQuestion(cfg.QuestionKind) && cfg.QuestionKind != OpenAICodexStateProbeQuestionKind && !isToolCallPlan(cfg) && !isUpstreamCachePlan(cfg) {
 			return time.Time{}, fmt.Errorf("invalid question kind")
 		}
 		// 同一账号同一时刻只允许一次探针，并行只会互相挤掉，直接禁止。
@@ -222,7 +226,7 @@ func nextPlanRun(plan *ScheduledTestPlan, now time.Time) (time.Time, error) {
 		if cfg.ParallelCount < 1 || cfg.ParallelCount > 8 {
 			return time.Time{}, fmt.Errorf("parallel count must be 1–8")
 		}
-		if normalizePelicanReasoningEffort(cfg.ReasoningEffort) == "" {
+		if !isUpstreamCachePlan(cfg) && normalizePelicanReasoningEffort(cfg.ReasoningEffort) == "" {
 			return time.Time{}, fmt.Errorf("invalid reasoning effort")
 		}
 		if plan.MaxResults == 0 {

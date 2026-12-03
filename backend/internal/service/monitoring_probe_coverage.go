@@ -523,6 +523,17 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		samples, judge := int64(1), int64(0)
 		unresolved := false
 		if cfg != nil {
+			if target.Group && isUpstreamCachePlan(cfg) {
+				c.UnresolvedPlans++
+				continue
+			}
+			copy := *cfg
+			prepared := *plan
+			prepared.PelicanConfig = &copy
+			if err := validateUpstreamCachePlan(&prepared); err != nil {
+				c.UnresolvedPlans++
+				continue
+			}
 			parallel := cfg.ParallelCount
 			if target.Group && parallel < 1 {
 				parallel = 1
@@ -581,6 +592,9 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			// Successful tool observations require a second physical call. The
 			// local calculator is free; actual admission can defer either turn.
 			c.MinimumScheduledRequests += count * samples
+		}
+		if isUpstreamCachePlan(cfg) {
+			c.MinimumScheduledRequests += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
 		}
 	}
 	if c.UnresolvedPlans > 0 {
