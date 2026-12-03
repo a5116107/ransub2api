@@ -42,6 +42,196 @@ func TestUpstreamCacheProbeInput(t *testing.T) {
 	}
 }
 
+func TestUpstreamCacheProbeNativeMessages(t *testing.T) {
+	for _, auth := range []string{AnthropicAPIKeyAuthSchemeXAPIKey, AnthropicAPIKeyAuthSchemeAuthorizationBearer} {
+		for _, scenario := range []string{"hit", "miss", "cold-hit", "missing", "invalid", "truncated", "upstream-error", "forbidden", "budget", "changed-key", "changed-auth", "unsupported-effort", "wrong-tier"} {
+			t.Run(auth+"/"+scenario, func(t *testing.T) {
+				var calls atomic.Int32
+				var bodies []map[string]any
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					call := calls.Add(1)
+					require.Equal(t, "/v1/messages?beta=true", r.URL.RequestURI())
+					if auth == AnthropicAPIKeyAuthSchemeXAPIKey {
+						require.Equal(t, "cache-fixture", r.Header.Get("X-Api-Key"))
+						require.Empty(t, r.Header.Get("Authorization"))
+					} else {
+						require.Equal(t, "Bearer cache-fixture", r.Header.Get("Authorization"))
+						require.Empty(t, r.Header.Get("X-Api-Key"))
+					}
+					var payload map[string]any
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+					bodies = append(bodies, payload)
+					require.Equal(t, "claude-sonnet-4-6", payload["model"])
+					require.Equal(t, float64(256), payload["max_tokens"])
+					require.Equal(t, "standard_only", payload["service_tier"])
+					require.NotContains(t, payload, "system")
+					require.NotContains(t, payload, "metadata")
+					if scenario == "upstream-error" || scenario == "forbidden" {
+						status := http.StatusServiceUnavailable
+						if scenario == "forbidden" {
+							status = http.StatusForbidden
+						}
+						http.Error(w, "PRIVATE_SUPPLIER_ERROR", status)
+						return
+					}
+					read, write, uncached := 0, 2000, 0
+					if call > 1 || scenario == "cold-hit" {
+						read, write, uncached = 1600, 0, 400
+						if scenario == "miss" {
+							read, uncached = 0, 2000
+						}
+					}
+					readField := fmt.Sprintf(`,"cache_read_input_tokens":%d`, read)
+					switch scenario {
+					case "missing":
+						readField = ""
+					case "invalid":
+						readField = `,"cache_read_input_tokens":-1`
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":%d%s,\"cache_creation_input_tokens\":%d,\"output_tokens\":0}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"CACHE_OK\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n", uncached, readField, write)
+					if scenario != "truncated" {
+						_, _ = io.WriteString(w, "data: {\"type\":\"message_stop\"}\n\n")
+					}
+				}))
+				t.Cleanup(server.Close)
+				svc, budget := cacheProbeHTTPFixture(server.Client().Do)
+				account := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo).account
+				account.Platform = PlatformAnthropic
+				account.Credentials = map[string]any{"api_key": "cache-fixture", "base_url": server.URL, "model_mapping": map[string]any{"public-model": "claude-sonnet-4-6"}}
+				account.Extra = map[string]any{anthropicAPIKeyAuthSchemeExtraKey: auth}
+				if scenario == "budget" {
+					budget.denyAt, budget.err = 2, &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "key_minute", RetryAt: time.Now().Add(time.Minute)}
+				}
+				input := UpstreamCacheProbeInput{Model: "public-model", IntervalsMS: []int{0, 0}, PrefixBlocks: 16, TimeoutSeconds: 10, ServiceTier: "standard_only", ReasoningEffort: "high"}
+				if scenario == "unsupported-effort" {
+					input.ReasoningEffort = "minimal"
+				}
+				if scenario == "wrong-tier" {
+					input.ServiceTier = "priority"
+				}
+				mutated := false
+				run, err := svc.RunUpstreamCacheProbe(t.Context(), 7, input, func(run *UpstreamCacheProbeRun) {
+					if mutated || len(run.Rounds) != 1 || run.Rounds[0].Status != "completed" {
+						return
+					}
+					mutated = true
+					switch scenario {
+					case "changed-key":
+						account.Credentials["api_key"] = "PRIVATE_CACHE_CHANGED_KEY"
+					case "changed-auth":
+						next := AnthropicAPIKeyAuthSchemeXAPIKey
+						if auth == next {
+							next = AnthropicAPIKeyAuthSchemeAuthorizationBearer
+						}
+						account.Extra[anthropicAPIKeyAuthSchemeExtraKey] = next
+					}
+				})
+				if scenario == "unsupported-effort" || scenario == "wrong-tier" {
+					require.Error(t, err)
+					require.Zero(t, calls.Load())
+					return
+				}
+				require.NoError(t, err)
+				switch scenario {
+				case "hit", "miss", "cold-hit":
+					require.Equal(t, "completed", run.Status)
+					require.EqualValues(t, 3, calls.Load())
+					require.EqualValues(t, 2000, *run.Rounds[0].Cache.InputTokens)
+					require.Equal(t, "messages_http", run.Rounds[0].Scope.Protocol)
+					require.Equal(t, "high", run.Rounds[0].Scope.ReasoningEffort)
+					require.Equal(t, "adaptive", run.Rounds[0].Scope.ThinkingMode)
+					require.Len(t, run.Rounds[0].Scope.ProtocolOptions, 64)
+					content := func(index int) []any {
+						messages := assertions.Type[[]any](t, bodies[index]["messages"])
+						message := assertions.Type[map[string]any](t, messages[0])
+						return assertions.Type[[]any](t, message["content"])
+					}
+					first, second := content(0), content(1)
+					require.Len(t, first, 2)
+					require.Equal(t, first[0], second[0], "only the unchanged synthetic prefix is explicitly cacheable")
+					require.NotEqual(t, first[1], second[1])
+					require.Equal(t, map[string]any{"type": "ephemeral"}, assertions.Type[map[string]any](t, first[0])["cache_control"])
+					require.NotContains(t, assertions.Type[map[string]any](t, first[1]), "cache_control")
+					if scenario == "miss" {
+						require.Zero(t, *run.TokenHitRate)
+					} else {
+						require.InDelta(t, .8, *run.TokenHitRate, 1e-12)
+					}
+					require.Equal(t, []MonitoringProbeTokenUsage{{Tokens: 2002, Reported: true}, {Tokens: 2002, Reported: true}, {Tokens: 2002, Reported: true}}, budget.usages)
+				default:
+					require.Equal(t, "insufficient", run.Verdict)
+					require.Nil(t, run.TokenHitRate)
+					require.EqualValues(t, 1, calls.Load())
+				}
+				require.EqualValues(t, calls.Load(), budget.released)
+				require.Zero(t, assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo).mutations, "manual observation does not disable or recover an account")
+				raw, err := json.Marshal(run)
+				require.NoError(t, err)
+				for _, private := range []string{"cache-fixture", "PRIVATE_", server.URL, "Reference 1", "CACHE_OK", "fingerprint"} {
+					require.NotContains(t, string(raw), private)
+				}
+			})
+		}
+	}
+}
+
+func TestUpstreamCacheProbeMessagesRouteIdentityDoesNotExpandQuality(t *testing.T) {
+	for _, scheme := range []string{AnthropicAPIKeyAuthSchemeXAPIKey, AnthropicAPIKeyAuthSchemeAuthorizationBearer} {
+		for _, change := range []string{"none", "wrong-key", "extra-auth", "duplicate-auth", "project", "target", "query", "proxy", "oauth"} {
+			t.Run(scheme+"/"+change, func(t *testing.T) {
+				account := &Account{ID: 7, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "native-fixture", "base_url": "https://upstream.example.test/tenant"}, Extra: map[string]any{anthropicAPIKeyAuthSchemeExtraKey: scheme}}
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://upstream.example.test/tenant/v1/messages?beta=true", nil)
+				require.NoError(t, err)
+				setAnthropicAPIKeyAuthHeader(request.Header, account, "native-fixture", account.GetBaseURL())
+				proxy := ""
+				switch change {
+				case "wrong-key":
+					request.Header = make(http.Header)
+					setAnthropicAPIKeyAuthHeader(request.Header, account, "other-fixture", account.GetBaseURL())
+				case "extra-auth":
+					request.Header.Set("Authorization", "Bearer native-fixture")
+					request.Header.Set("X-Api-Key", "native-fixture")
+				case "duplicate-auth":
+					key := "x-api-key"
+					if scheme == AnthropicAPIKeyAuthSchemeAuthorizationBearer {
+						key = "authorization"
+					}
+					request.Header[key] = []string{"duplicate-fixture"}
+				case "project":
+					request.Header.Set("OpenAI-Project", "unknown-tenant")
+				case "target":
+					request.URL.Host = "other.example.test"
+					request.Host = request.URL.Host
+				case "query":
+					request.URL.RawQuery = "beta=false"
+				case "proxy":
+					proxy = "http://unconfirmed-proxy.example.test"
+				case "oauth":
+					account.Type = AccountTypeOAuth
+				}
+				require.Nil(t, qualityRouteForRequest(account, request, proxy), "manual native cache evidence is not a new quality protocol grant")
+				if change == "none" {
+					require.NotNil(t, configuredAPIKeyRouteForRequest(account, request, proxy))
+				} else {
+					require.Nil(t, configuredAPIKeyRouteForRequest(account, request, proxy))
+				}
+			})
+		}
+	}
+}
+
+func TestUpstreamCacheProbeMessagesPreservesNormalForbiddenHandling(t *testing.T) {
+	svc, _ := cacheProbeHTTPFixture(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("local fixture forbidden"))}, nil
+	})
+	repo := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo)
+	repo.account.Platform = PlatformAnthropic
+	c, _ := newTestContext()
+	require.Error(t, svc.TestAccountConnection(c, 7, "claude-sonnet-4-6", "", AccountTestModeDefault))
+	require.Equal(t, 1, repo.mutations, "a normal connection test retains its original 403 account handling")
+}
+
 // Exercise the real account test entry point, parsers and HTTP observer. Only
 // the transport and authoritative repository are local fixtures.
 func TestUpstreamCacheProbeHTTP(t *testing.T) {
@@ -220,8 +410,14 @@ func TestUpstreamCacheProbeHTTP(t *testing.T) {
 
 type upstreamCacheProbeRepo struct {
 	AccountRepository
-	account *Account
-	read    func(context.Context) (*Account, error)
+	account   *Account
+	read      func(context.Context) (*Account, error)
+	mutations int
+}
+
+func (r *upstreamCacheProbeRepo) SetError(context.Context, int64, string) error {
+	r.mutations++
+	return nil
 }
 
 func (r *upstreamCacheProbeRepo) GetByID(ctx context.Context, _ int64) (*Account, error) {

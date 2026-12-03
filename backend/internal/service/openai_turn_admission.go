@@ -233,6 +233,13 @@ func AccountRouteFingerprint(a *Account) [32]byte {
 	if source := a.ExcelBPSProxySource(); source != "" {
 		routeExtra[ExcelBPSProxySourceKey] = source
 	}
+	if a.IsAnthropic() {
+		for _, key := range []string{anthropicAPIKeyAuthSchemeExtraKey, anthropicStripClaudeCodeIdentityExtraKey, anthropicMimicClaudeCodeExtraKey} {
+			if value, ok := a.Extra[key]; ok {
+				routeExtra[key] = value
+			}
+		}
+	}
 	proxyURL := ""
 	if a.Proxy != nil {
 		proxyURL = a.Proxy.URL()

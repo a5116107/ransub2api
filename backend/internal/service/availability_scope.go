@@ -619,6 +619,9 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 	}
 	method, host, address := request.Method, request.Host, request.URL.String()
 	route := qualityRouteForRequest(account, request, proxy)
+	if _, cacheProbe := request.Context().Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime); cacheProbe {
+		route = configuredAPIKeyRouteForRequest(account, request, proxy)
+	}
 	return func(response *http.Response) {
 		if response == nil || response.Request == nil {
 			return

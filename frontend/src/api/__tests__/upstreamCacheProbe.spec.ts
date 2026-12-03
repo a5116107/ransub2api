@@ -1,10 +1,27 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readUpstreamCacheProbeRun, runUpstreamCacheProbe, validUpstreamCacheProbeInput, type UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
 
-import { upstreamCacheResult } from './upstreamCacheProbe.fixture'
+import { upstreamCacheResult, upstreamMessagesCacheResult } from './upstreamCacheProbe.fixture'
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 describe('upstream cache probe contract', () => {
+  it('accepts native Messages raw counters and protocol scope without treating input_tokens as the total', () => {
+    const run = upstreamMessagesCacheResult()
+    expect(readUpstreamCacheProbeRun(run)).toEqual(run)
+    expect(validUpstreamCacheProbeInput(run.settings)).toBe(true)
+    expect(run.rounds[0]!.cache!.write_tokens).toBe(2000)
+  })
+  it.each([
+    (r: UpstreamCacheProbeRun) => { r.rounds[1]!.scope!.protocol_options = '' },
+    (r: UpstreamCacheProbeRun) => { r.rounds[1]!.scope!.thinking_mode = 'enabled' },
+    (r: UpstreamCacheProbeRun) => { r.rounds[1]!.cache!.write_tokens = null },
+    (r: UpstreamCacheProbeRun) => { r.rounds[1]!.cache!.source = 'canonical_responses_terminal_usage' },
+    (r: UpstreamCacheProbeRun) => { r.rounds[1]!.scope!.service_tier = 'priority' },
+    (r: UpstreamCacheProbeRun) => { r.rounds[1]!.scope!.protocol_options = 'b'.repeat(64) },
+  ])('rejects malformed or incompatible native Messages evidence %#', mutate => {
+    const run = upstreamMessagesCacheResult(); mutate(run)
+    expect(() => readUpstreamCacheProbeRun(run)).toThrow('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+  })
   it('accepts canonical observations without inventing eligibility or retention', () => {
     const run = upstreamCacheResult()
     expect(readUpstreamCacheProbeRun(run)).toEqual(run)

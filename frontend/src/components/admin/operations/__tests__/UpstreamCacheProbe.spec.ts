@@ -15,10 +15,27 @@ vi.mock('file-saver', () => ({ saveAs: mocks.save }))
 vi.mock('vue-i18n', async original => ({ ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 const wrappers: ReturnType<typeof mount>[] = []
 const render = async () => { const wrapper = mount(UpstreamCacheProbe); wrappers.push(wrapper); await flushPromises(); return wrapper }
-beforeEach(() => { mocks.list.mockReset().mockResolvedValue({ items: [{ id: 7, name: 'Upstream fixture' }] }); mocks.run.mockReset().mockResolvedValue(undefined); mocks.save.mockReset(); mocks.auth = reactive({ isAdmin: true, user: { id: 1 } }) })
+beforeEach(() => { mocks.list.mockReset().mockImplementation((_page, _size, query) => Promise.resolve({ items: query.platform === 'openai' ? [{ id: 7, name: 'Upstream fixture', platform: 'openai' }] : [{ id: 8, name: 'Claude fixture', platform: 'anthropic' }] })); mocks.run.mockReset().mockResolvedValue(undefined); mocks.save.mockReset(); mocks.auth = reactive({ isAdmin: true, user: { id: 1 } }) })
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()) })
 
 describe('upstream cache probe panel', () => {
+  it('loads both native providers and resets incompatible tier and effort choices when switching', async () => {
+    const wrapper = await render()
+    expect(mocks.list).toHaveBeenCalledWith(1, 100, expect.objectContaining({ platform: 'anthropic', type: 'apikey' }), expect.anything())
+    const select = wrapper.get('[data-testid="upstream-cache-account"]')
+    expect(select.text()).toContain('Claude')
+    await select.setValue('7')
+    const selects = wrapper.findAll('select')
+    await selects[1]!.setValue('minimal'); await selects[2]!.setValue('priority')
+    await select.setValue('8')
+    expect(selects[1]!.element.value).toBe(''); expect(selects[2]!.element.value).toBe('')
+    expect(selects[2]!.text()).toContain('standard_only'); expect(selects[2]!.text()).not.toContain('priority')
+    expect(selects[1]!.text()).not.toContain('minimal')
+    await wrapper.get('[data-testid="upstream-cache-model"]').setValue('public-model')
+    await selects[2]!.setValue('standard_only'); await selects[1]!.setValue('high')
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(mocks.run).toHaveBeenCalledWith(8, expect.objectContaining({ reasoning_effort: 'high', service_tier: 'standard_only' }), expect.anything(), expect.anything())
+  })
   it('requires an explicit upstream target and valid intervals, without fetching a downstream key', async () => {
     const wrapper = await render()
     expect(mocks.list).toHaveBeenCalledWith(1, 100, expect.objectContaining({ platform: 'openai', type: 'apikey' }), expect.anything())

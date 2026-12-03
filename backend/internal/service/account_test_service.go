@@ -763,6 +763,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
 	applyModelTracePayload(ctx, payload)
+	applyUpstreamCacheProbePayload(ctx, payload, false)
 	payloadBytes, _ := json.Marshal(payload)
 	if account.IsAnthropicStripClaudeCodeIdentityEnabled() {
 		payloadBytes = stripAnthropicClaudeCodeIdentityFromBody(payloadBytes)
@@ -826,7 +827,8 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
 
 		// 403 表示账号被上游封禁，标记为 error 状态
-		if resp.StatusCode == http.StatusForbidden && !isOAuth429Execution(ctx) && !IsGatewayAccountTest(ctx) {
+		_, cacheProbe := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
+		if resp.StatusCode == http.StatusForbidden && !isOAuth429Execution(ctx) && !IsGatewayAccountTest(ctx) && !cacheProbe {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 
@@ -3325,6 +3327,7 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		usage.read(jsonStr)
+		observeUpstreamCacheProbeEvent(c.Request.Context(), []byte(jsonStr), false)
 		if jsonStr == "[DONE]" {
 			return s.sendErrorAndEnd(c, "Stream ended before message_stop")
 		}

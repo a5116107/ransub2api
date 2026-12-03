@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -19,8 +20,9 @@ import (
 
 func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 	fixtures := map[string]any{}
-	for _, protocol := range []string{"responses", "chat"} {
+	for _, protocol := range []string{"responses", "chat", "messages", "messages-bearer"} {
 		t.Run(protocol, func(t *testing.T) {
+			messages := strings.HasPrefix(protocol, "messages")
 			db, client := repository.UpstreamChannelsTestDatabase(t)
 			ctx := t.Context()
 			var sends, rejected atomic.Int32
@@ -32,7 +34,14 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				if protocol == "chat" {
 					path = "/v1/chat/completions"
 				}
-				if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer cache-route-private-fixture" {
+				validAuth := r.Header.Get("Authorization") == "Bearer cache-route-private-fixture" && r.Header.Get("X-Api-Key") == ""
+				if messages {
+					path = "/v1/messages"
+					if protocol == "messages" {
+						validAuth = r.Header.Get("X-Api-Key") == "cache-route-private-fixture" && r.Header.Get("Authorization") == ""
+					}
+				}
+				if r.URL.Path != path || !validAuth {
 					rejected.Add(1)
 					http.Error(w, "invalid local probe fixture", http.StatusBadRequest)
 					return
@@ -48,7 +57,13 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 					read = 0
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				if protocol == "chat" {
+				if messages {
+					input, write := 400, 0
+					if read == 0 {
+						input, write = 0, 2000
+					}
+					_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":%d,\"cache_read_input_tokens\":%d,\"cache_creation_input_tokens\":%d,\"output_tokens\":0}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"CACHE_OK\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\ndata: {\"type\":\"message_stop\"}\n\n", input, read, write)
+				} else if protocol == "chat" {
 					_, _ = fmt.Fprintf(w, "data: {\"model\":\"wire-model\",\"choices\":[{\"delta\":{\"content\":\"CACHE_OK\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2000,\"prompt_tokens_details\":{\"cached_tokens\":%d},\"completion_tokens\":2,\"total_tokens\":2002}}\n\ndata: [DONE]\n\n", read)
 				} else {
 					_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"wire-model\",\"status\":\"completed\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":%d},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n", read)
@@ -63,8 +78,18 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			account := &service.Account{Name: "cache-route-probe", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
 				Status: service.StatusActive, Schedulable: true, Concurrency: 2, Extra: map[string]any{"openai_responses_mode": mode},
 				Credentials: map[string]any{"base_url": server.URL, "api_key": "cache-route-private-fixture", "model_mapping": map[string]any{"public-model": "wire-model"}}}
+			if messages {
+				account.Platform = service.PlatformAnthropic
+				account.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
+				account.Extra = map[string]any{}
+				if protocol == "messages-bearer" {
+					account.Extra["anthropic_apikey_auth_scheme"] = service.AnthropicAPIKeyAuthSchemeAuthorizationBearer
+				}
+			}
 			require.NoError(t, accounts.Create(ctx, account))
 			accountID = account.ID
+			var accountBefore string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountBefore))
 			cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
 			budget := repository.NewMonitoringProbeBudgetRepository(db)
 			policy := service.DefaultMonitoringProbeBudgetSettings()
@@ -74,6 +99,9 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			tests := service.NewAccountTestService(accounts, nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), cfg, nil)
 			tests.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
 			input := service.UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}
+			if messages {
+				input.ServiceTier = "standard_only"
+			}
 			changed, err := tests.RunUpstreamCacheProbe(ctx, accountID, input, nil)
 			require.NoError(t, err)
 			require.Nil(t, writeError.Load())
@@ -94,6 +122,13 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.Equal(t, "same_configured_route", recovered.RouteContinuity)
 			require.Equal(t, 2, recovered.ObservedWarmRounds)
 			require.InDelta(t, .8, *recovered.TokenHitRate, 1e-12)
+			if messages {
+				require.Equal(t, "messages_http", recovered.Rounds[0].Scope.Protocol)
+				require.Equal(t, "disabled", recovered.Rounds[0].Scope.ThinkingMode)
+				require.Equal(t, "canonical_messages_cumulative_usage", recovered.Rounds[0].Cache.Source)
+				require.EqualValues(t, 2000, *recovered.Rounds[0].Cache.WriteTokens)
+				require.EqualValues(t, 2000, *recovered.Rounds[1].Cache.InputTokens)
+			}
 			require.EqualValues(t, 6, sends.Load())
 			require.Zero(t, rejected.Load())
 			summary, err := budget.Summary(ctx)
@@ -106,6 +141,16 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups`).Scan(&memberships))
 			require.Zero(t, usage)
 			require.Zero(t, memberships)
+			var accountAfter string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountAfter))
+			var changedFields string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(b.key ORDER BY b.key),'[]'::jsonb)::text
+ FROM jsonb_each($1::jsonb) b JOIN jsonb_each($2::jsonb) a USING(key) WHERE a.value IS DISTINCT FROM b.value`, accountBefore, accountAfter).Scan(&changedFields))
+			require.Equal(t, `["ai_ops_revision"]`, changedFields, "only the two explicit fixture key edits advance the native configuration fence")
+			var expectedAccount bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT $2::jsonb = jsonb_set($1::jsonb,'{ai_ops_revision}',
+ to_jsonb(($1::jsonb->>'ai_ops_revision')::bigint+2))`, accountBefore, accountAfter).Scan(&expectedAccount))
+			require.True(t, expectedAccount, "compare the complete account row, including exactly two native revision increments, without disclosing values")
 			fixtures[protocol] = map[string]any{"changed": changed, "recovered": recovered}
 			raw, err := json.Marshal(fixtures[protocol])
 			require.NoError(t, err)

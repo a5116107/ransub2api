@@ -13,3 +13,13 @@ export function upstreamCacheResult(): UpstreamCacheProbeRun {
       output_tokens: 2, first_text_ms: 120, duration_ms: 150 }))
   }
 }
+
+export function upstreamMessagesCacheResult(): UpstreamCacheProbeRun {
+  const run = upstreamCacheResult()
+  run.settings.service_tier = 'standard_only'
+  run.rounds = run.rounds.map((round, index) => ({ ...round,
+    scope: { version: 2, protocol: 'messages_http', model: 'claude-sonnet-4-6', stream: true, service_tier: 'standard_only', reasoning_effort: 'unspecified', capability: 'text', thinking_mode: 'disabled', protocol_options: 'a'.repeat(64) },
+    cache: { ...round.cache!, source: 'canonical_messages_cumulative_usage', scope: 'final_physical_http_messages_cumulative_usage', write_tokens: index ? 0 : 2000 }
+  }))
+  return run
+}

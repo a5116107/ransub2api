@@ -32,7 +32,7 @@ func (p UpstreamCacheProbeInput) Validate() error {
 		len(p.IntervalsMS) < 1 || len(p.IntervalsMS) > 5 || p.PrefixBlocks < 16 || p.PrefixBlocks > 128 ||
 		p.TimeoutSeconds < 10 || p.TimeoutSeconds > 120 ||
 		p.ReasoningEffort == "ultra" || p.ReasoningEffort != "" && normalizePelicanReasoningEffort(p.ReasoningEffort) != p.ReasoningEffort ||
-		p.ServiceTier != "" && p.ServiceTier != "default" && p.ServiceTier != "priority" {
+		p.ServiceTier != "" && p.ServiceTier != "default" && p.ServiceTier != "priority" && p.ServiceTier != "auto" && p.ServiceTier != "standard_only" {
 		return infraerrors.BadRequest("INVALID_UPSTREAM_CACHE_PROBE", "invalid upstream cache probe settings")
 	}
 	for _, interval := range p.IntervalsMS {
@@ -91,6 +91,9 @@ type upstreamCacheProbeRuntime struct {
 	fingerprint   [32]byte
 	expectedScope *AvailabilityRequestScope
 	input         UpstreamCacheProbeInput
+	platform      string
+	prefix        string
+	round         int
 	physical      atomic.Int32
 	reason        string
 }
@@ -134,15 +137,24 @@ func (r *upstreamCacheProbeRuntime) currentAccount(ctx context.Context) (*Accoun
 }
 
 func (s *AccountTestService) upstreamCacheProbeAccount(account *Account, model string) bool {
-	if account == nil || account.ID <= 0 || !account.IsOpenAI() || account.Type != AccountTypeAPIKey ||
+	if account == nil || account.ID <= 0 || (!account.IsOpenAI() && !account.IsAnthropic()) || account.Type != AccountTypeAPIKey ||
 		account.ParentAccountID != nil || account.AuthConnectionID != "" || account.HasManagedOpenAIConnections() ||
 		account.Status != StatusActive || !account.Schedulable || account.GetCredential("api_key") == "" ||
 		account.IsSIWCEnabled() || account.IsCopilotSDKEnabled() || account.IsOpenAIPersonalAccessToken() || account.IsOpenAIPassthroughEnabled() ||
-		account.ProxyID != nil && account.Proxy == nil || s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account) {
+		account.ProxyID != nil && account.Proxy == nil || s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account) ||
+		account.IsAnthropicMimicClaudeCodeEnabled() || account.IsAnthropicStripClaudeCodeIdentityEnabled() {
 		return false
 	}
 	_, err := modelTraceEnvironmentForAccount(account, model)
 	return err == nil && account.IsModelSupported(model)
+}
+
+func upstreamCacheProbeOptionsSupported(account *Account, input UpstreamCacheProbeInput) bool {
+	if account.IsAnthropic() {
+		return (input.ServiceTier == "" || input.ServiceTier == "auto" || input.ServiceTier == "standard_only") &&
+			(input.ReasoningEffort == "" || pelicanClaudeEffort(account.GetMappedModel(input.Model), input.ReasoningEffort) == input.ReasoningEffort)
+	}
+	return input.ServiceTier == "" || input.ServiceTier == "default" || input.ServiceTier == "priority"
 }
 
 // Check again after the original entry point reloads an account, before it can
@@ -173,14 +185,25 @@ func validateUpstreamCacheProbeEgress(request *http.Request, account *Account, p
 	return nil
 }
 
-// Both native HTTP payload builders use this same bounded probe option. All
+// Native HTTP payload builders use this same bounded probe option. All
 // normal account/Pelican tests retain their original payloads.
 func applyUpstreamCacheProbePayload(ctx context.Context, payload map[string]any, chat bool) {
 	runtime, _ := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
 	if runtime == nil {
 		return
 	}
-	if chat {
+	if runtime.platform == PlatformAnthropic {
+		payload["max_tokens"] = 256
+		delete(payload, "system")
+		delete(payload, "metadata")
+		payload["messages"] = []map[string]any{{"role": "user", "content": []map[string]any{
+			{"type": "text", "text": runtime.prefix, "cache_control": map[string]any{"type": "ephemeral"}},
+			{"type": "text", "text": fmt.Sprintf("Round %d. Reply with only CACHE_OK. Do not summarize the notes.", runtime.round)},
+		}}}
+		if runtime.input.ReasoningEffort == "" {
+			payload["thinking"] = map[string]any{"type": "disabled"}
+		}
+	} else if chat {
 		payload["max_completion_tokens"] = 256
 		payload["stream_options"] = map[string]any{"include_usage": true}
 	} else {
@@ -210,12 +233,12 @@ func admitUpstreamCacheProbePhysical(request *http.Request) error {
 	if account.Proxy != nil {
 		proxy = account.Proxy.URL()
 	}
-	route := qualityRouteForRequest(account, request, proxy)
+	route := configuredAPIKeyRouteForRequest(account, request, proxy)
 	payload, confirmed := availabilityRequestPayload(request)
 	scope := availabilityScopeForRequest(request, payload)
 	if !confirmed || route == nil || route.Fingerprint != hex.EncodeToString(runtime.fingerprint[:]) || scope == nil ||
 		scope.Model != account.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != "text" ||
-		(scope.Protocol != "responses_http" && scope.Protocol != "chat_http") ||
+		(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "messages_http") ||
 		runtime.expectedScope != nil && *runtime.expectedScope != *scope {
 		return runtime.stop("scope_or_identity_unconfirmed")
 	}
@@ -257,9 +280,12 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		return nil, err
 	}
 	if account == nil || account.ID != accountID || !s.upstreamCacheProbeAccount(account, strings.TrimSpace(input.Model)) {
-		return nil, infraerrors.BadRequest("UPSTREAM_CACHE_PROBE_UNSUPPORTED", "select a schedulable native OpenAI API key and text model")
+		return nil, infraerrors.BadRequest("UPSTREAM_CACHE_PROBE_UNSUPPORTED", "select a schedulable native OpenAI or Anthropic API key and text model")
 	}
 	input.Model = strings.TrimSpace(input.Model)
+	if !upstreamCacheProbeOptionsSupported(account, input) {
+		return nil, infraerrors.BadRequest("INVALID_UPSTREAM_CACHE_PROBE_OPTIONS", "selected effort or service tier is not supported by this native account and model")
+	}
 	input.IntervalsMS = append([]int(nil), input.IntervalsMS...)
 	fingerprint := AccountRouteFingerprint(account)
 	marker := make([]byte, 24)
@@ -293,7 +319,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		run.Rounds = append(run.Rounds, round)
 		notify()
 		probeCtx, cancel := context.WithTimeout(ctx, time.Duration(input.TimeoutSeconds)*time.Second)
-		runtime := &upstreamCacheProbeRuntime{service: s, accountID: accountID, model: input.Model, fingerprint: fingerprint, input: input, expectedScope: expectedScope}
+		runtime := &upstreamCacheProbeRuntime{service: s, accountID: accountID, model: input.Model, fingerprint: fingerprint, input: input, expectedScope: expectedScope, platform: account.Platform, prefix: prefix, round: index + 1}
 		probeCtx = context.WithValue(probeCtx, upstreamCacheProbeKey{}, runtime)
 		observation := &availabilityProbeObservation{}
 		probeCtx = context.WithValue(probeCtx, availabilityProbeSnapshotKey{}, observation)

@@ -17,7 +17,7 @@ export interface UpstreamCacheProbeRound {
   finished_at: string | null
   status: string
   reason: string
-  scope: null | { version: number; protocol: string; model: string; stream: boolean; service_tier: string; reasoning_effort: string; capability: string }
+  scope: null | { version: number; protocol: string; model: string; stream: boolean; service_tier: string; reasoning_effort: string; capability: string; thinking_mode?: string; protocol_options?: string }
   cache: null | { status: string; source: string; scope: string; input_tokens: number | null; read_tokens: number | null; write_tokens: number | null; read_ratio: number | null; hit: boolean | null }
   output_tokens: number | null
   first_text_ms: number | null
@@ -57,7 +57,7 @@ export function validUpstreamCacheProbeInput(value: UpstreamCacheProbeInput): bo
   return typeof value.model === 'string' && value.model.trim().length > 0 && value.model.length <= 200 && !/[\r\n\0]/.test(value.model) &&
     Array.isArray(value.intervals_ms) && value.intervals_ms.length >= 1 && value.intervals_ms.length <= 5 && value.intervals_ms.every(n => count(n) && n <= 10000) &&
     count(value.prefix_blocks) && value.prefix_blocks >= 16 && value.prefix_blocks <= 128 && count(value.timeout_seconds) && value.timeout_seconds >= 10 && value.timeout_seconds <= 120 &&
-    ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.reasoning_effort) && ['', 'default', 'priority'].includes(value.service_tier)
+    ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.reasoning_effort) && ['', 'default', 'priority', 'auto', 'standard_only'].includes(value.service_tier)
 }
 
 /** Do not display an unsupported/contradictory result as a green cache grant. */
@@ -88,14 +88,22 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
       Date.parse(String(round.started_at)) < Date.parse(String(run.started_at)) ||
       round.finished_at !== null && Date.parse(String(round.finished_at)) < Date.parse(String(round.started_at)) ||
       run.finished_at !== null && Date.parse(String(round.finished_at ?? round.started_at)) > Date.parse(String(run.finished_at))) return reject()
-    if (round.scope !== null && (!keys(scope, 'version protocol model stream service_tier reasoning_effort capability') || scope.version !== 2 || !['responses_http', 'chat_http'].includes(String(scope.protocol)) || !text(scope.model) || !scope.model || scope.stream !== true || scope.capability !== 'text' || !text(scope.service_tier) || !text(scope.reasoning_effort))) return reject()
+    if (round.scope !== null) {
+      const messages = scope.protocol === 'messages_http'
+      if (!keys(scope, 'version protocol model stream service_tier reasoning_effort capability' + (messages ? ' thinking_mode protocol_options' : '')) || scope.version !== 2 || !['responses_http', 'chat_http', 'messages_http'].includes(String(scope.protocol)) || !text(scope.model) || !scope.model || scope.stream !== true || scope.capability !== 'text' || !text(scope.service_tier) || !text(scope.reasoning_effort)) return reject()
+      if (messages && (typeof scope.protocol_options !== 'string' || !/^[a-f0-9]{64}$/.test(scope.protocol_options) ||
+        !['unspecified', 'auto', 'standard_only'].includes(String(scope.service_tier)) ||
+        !['unspecified', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(scope.reasoning_effort)) ||
+        scope.thinking_mode !== undefined && !['disabled', 'adaptive'].includes(String(scope.thinking_mode)) ||
+        scope.reasoning_effort === 'unspecified' && scope.thinking_mode !== 'disabled')) return reject()
+    }
     if (round.cache !== null && (!keys(cache, 'status source scope input_tokens read_tokens write_tokens read_ratio hit') || !text(cache.status) || !text(cache.source) || !text(cache.scope) ||
       !metric(cache.input_tokens) || !metric(cache.read_tokens) || !metric(cache.write_tokens) || !ratio(cache.read_ratio) || cache.hit !== null && typeof cache.hit !== 'boolean')) return reject()
     if (round.status === 'completed') {
-      const protocol = scope.protocol === 'responses_http' ? 'responses_terminal' : 'chat_completions'
+      const protocol = scope.protocol === 'responses_http' ? 'responses_terminal' : scope.protocol === 'messages_http' ? 'messages_cumulative' : 'chat_completions'
       if (!round.finished_at || !scope.model || cache.status !== 'observed' || cache.source !== `canonical_${protocol}_usage` || cache.scope !== `final_physical_http_${protocol}_usage` ||
         !count(cache.input_tokens) || cache.input_tokens === 0 || !count(cache.read_tokens) || cache.read_tokens > cache.input_tokens ||
-        cache.write_tokens !== null && (!count(cache.write_tokens) || cache.write_tokens > cache.input_tokens - cache.read_tokens) ||
+        scope.protocol === 'messages_http' && !count(cache.write_tokens) || cache.write_tokens !== null && (!count(cache.write_tokens) || cache.write_tokens > cache.input_tokens - cache.read_tokens) ||
         cache.hit !== (cache.read_tokens > 0) || typeof cache.read_ratio !== 'number' || Math.abs(cache.read_ratio - cache.read_tokens / cache.input_tokens) > 1e-12) return reject()
       if (index) { observed++; total += cache.input_tokens; read += cache.read_tokens; if (cache.hit) hits++ }
     }

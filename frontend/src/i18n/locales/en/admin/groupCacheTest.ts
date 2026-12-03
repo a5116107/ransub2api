@@ -2,13 +2,13 @@ export default {
   groupCacheTest: {
   upstream: {
     "title": "Upstream key / model cache probe",
-    "description": "Probe one upstream account directly, without downstream routing or a downstream key. Reuse its configured native HTTP protocol; never switch accounts within a run.",
+    "description": "Probe an OpenAI or Claude upstream directly without downstream routing or keys. Keep its native HTTP protocol and account. Claude caches only the synthetic public prefix; thinking is disabled unless an effort is selected.",
     "account": "Upstream account (local ID)",
-    "selectAccount": "Select a native OpenAI API key account",
+    "selectAccount": "Select a native OpenAI / Claude API key account",
     "intervals": "Warm-round gaps (seconds, comma-separated)",
     "prefix": "Public prefix blocks (not token counts)",
     "timeout": "Per-round timeout (seconds)",
-    "search": "Filter accounts (up to 100 results)",
+    "search": "Filter accounts (up to 100 per provider)",
     "limits": "Sends 2–6 potentially billable calls, capped at 256 output tokens each. Gaps of 0–10 seconds start after the preceding round completes. Every physical call uses the existing budget. Failure, missing usage, route change or budget denial stops the run. Processed work may still be charged after cancellation.",
     "coverage": "Warm coverage {observed} / {planned}",
     "requestRate": "Request hit rate",

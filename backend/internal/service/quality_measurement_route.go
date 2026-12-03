@@ -70,8 +70,17 @@ func (e *QualityRouteEvidence) MatchesResult(result *ScheduledTestResult) bool {
 // required by the existing observer before this candidate becomes evidence.
 // OAuth/parent/shadow identities need additional chain proof and stay unknown.
 func qualityRouteForRequest(account *Account, request *http.Request, proxy string) *QualityRouteEvidence {
-	if account == nil || account.ID <= 0 || !account.IsOpenAI() || account.Type != AccountTypeAPIKey || account.ParentAccountID != nil ||
-		request == nil || request.URL == nil || request.URL.User != nil || request.URL.Fragment != "" || request.URL.RawQuery != "" ||
+	if account == nil || !account.IsOpenAI() {
+		return nil // Other quality protocols still need their own evidence contract.
+	}
+	return configuredAPIKeyRouteForRequest(account, request, proxy)
+}
+
+// Fixed native identity proof shared by quality's existing OpenAI path and the
+// manual cache probe. This alone grants neither quality nor dispatch eligibility.
+func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, proxy string) *QualityRouteEvidence {
+	if account == nil || account.ID <= 0 || (!account.IsOpenAI() && !account.IsAnthropic()) || account.Type != AccountTypeAPIKey || account.ParentAccountID != nil ||
+		request == nil || request.URL == nil || request.URL.User != nil || request.URL.Fragment != "" ||
 		(request.Host != "" && !strings.EqualFold(request.Host, request.URL.Host)) ||
 		(account.ProxyID != nil && account.Proxy == nil) {
 		return nil
@@ -85,13 +94,18 @@ func qualityRouteForRequest(account *Account, request *http.Request, proxy strin
 	}
 	identity, valid := availabilityRequestIdentity(request)
 	key := account.GetCredential("api_key")
-	if !valid || key == "" || identity[0] != "Bearer "+key {
+	if !valid || key == "" {
 		return nil
 	}
-	for _, value := range identity[1:] {
-		if value != "" {
-			return nil // No proof that an extra identity header belongs to this key.
-		}
+	var expectedIdentity [7]string
+	expectedIdentity[0] = "Bearer " + key
+	if account.IsAnthropic() {
+		headers := make(http.Header)
+		setAnthropicAPIKeyAuthHeader(headers, account, key, account.GetBaseURL())
+		expectedIdentity[0], expectedIdentity[1] = headers.Get("Authorization"), headers.Get("X-Api-Key")
+	}
+	if identity != expectedIdentity {
+		return nil // Extra or conflicting identity headers cannot attest this key.
 	}
 	address := *request.URL
 	switch address.Scheme {
@@ -107,7 +121,20 @@ func qualityRouteForRequest(account *Account, request *http.Request, proxy strin
 	if strings.HasSuffix(address.Path, "/chat/completions") {
 		endpoint = "/v1/chat/completions"
 	}
-	expected, err := url.Parse(buildOpenAIEndpointURL(account.GetOpenAIBaseURL(), endpoint))
+	expectedURL := buildOpenAIEndpointURL(account.GetOpenAIBaseURL(), endpoint)
+	if account.IsAnthropic() {
+		if request.Method != http.MethodPost || (request.URL.Scheme != "http" && request.URL.Scheme != "https") {
+			return nil
+		}
+		baseURL := account.GetBaseURL()
+		if baseURL == "" {
+			baseURL = "https://api.anthropic.com"
+		}
+		expectedURL = buildAnthropicMessagesURL(baseURL)
+	} else if request.URL.RawQuery != "" {
+		return nil
+	}
+	expected, err := url.Parse(expectedURL)
 	if err != nil || expected.User != nil || expected.Fragment != "" || expected.String() != address.String() {
 		return nil
 	}

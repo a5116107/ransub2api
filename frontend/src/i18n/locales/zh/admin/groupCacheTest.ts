@@ -2,13 +2,13 @@ export default {
   groupCacheTest: {
   upstream: {
     "title": "指定上游 Key / 模型缓存探测",
-    "description": "直接检测一个上游账号的原始缓存回报，不经过下游分组调度，不使用下游 Key。协议沿账号现有 HTTP 配置，过程中不换账号。",
+    "description": "直接检测 OpenAI 或 Claude 上游账号的原始缓存回报，不经过下游分组调度，不使用下游 Key。沿账号原生 HTTP 协议，过程中不换账号；Claude 只缓存同一合成公共前缀，未指定推理时关闭思考。",
     "account": "上游账号（本地 ID）",
-    "selectAccount": "选择原生 OpenAI API Key 账号",
+    "selectAccount": "选择原生 OpenAI / Claude API Key 账号",
     "intervals": "各暖轮间隔（秒，逗号分隔）",
     "prefix": "公共前缀块数（不是 Token 数）",
     "timeout": "单轮超时（秒）",
-    "search": "筛选账号（最多显示 100 条）",
+    "search": "筛选账号（每厂商最多显示 100 条）",
     "limits": "发送 2–6 次可能计费的调用，每轮输出上限 256。间隔从上一轮完成后计时，支持 0–10 秒。每次调用沿原预算计量；失败、缺失 usage、改线或预算不足即停。取消前已处理的调用仍可能计费。",
     "coverage": "暖轮覆盖 {observed} / {planned}",
     "requestRate": "请求命中率",
