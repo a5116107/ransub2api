@@ -25,10 +25,16 @@ type modelTraceRepo struct {
 	AccountRepository
 	account   *Account
 	mutations int
+	read      func() (*Account, error)
 }
 
-func (r *modelTraceRepo) GetByID(context.Context, int64) (*Account, error) { return r.account, nil }
-func (r *modelTraceRepo) SetError(context.Context, int64, string) error    { r.mutations++; return nil }
+func (r *modelTraceRepo) GetByID(context.Context, int64) (*Account, error) {
+	if r.read != nil {
+		return r.read()
+	}
+	return r.account, nil
+}
+func (r *modelTraceRepo) SetError(context.Context, int64, string) error { r.mutations++; return nil }
 
 func modelTraceNativeFixture(protocol string) (*Account, string) {
 	text := strings.Repeat("17,83,247,", 100)
@@ -325,4 +331,245 @@ func TestModelTraceOAuthInstructionsAreRetainedAndOtherRoutesRejected(t *testing
 	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 	require.Error(t, svc.TestModelTraceAccountConnection(c, 77, "gpt-6-astra", ""))
 	require.Empty(t, rec.Body.String(), "busy validation must precede SSE headers")
+}
+
+func TestModelTraceRoundRejectsChangedRouteBeforeNextQuestion(t *testing.T) {
+	account, stream := modelTraceNativeFixture("responses")
+	accounts := &modelTraceRepo{account: account}
+	upstream := &queuedHTTPUpstream{}
+	for range 3 {
+		upstream.responses = append(upstream.responses, newJSONResponse(http.StatusOK, stream))
+	}
+	service := &AccountTestService{accountRepo: accounts, httpUpstream: upstream, cfg: &config.Config{}}
+	c, recorder := newTestContext()
+	calls := 0
+	c.Writer = &modelTraceChangeWriter{ResponseWriter: c.Writer, afterSample: func() {
+		calls++
+		if calls == 1 {
+			account.Credentials["api_key"] = "changed-static-key"
+		}
+	}}
+	require.NoError(t, service.TestModelTraceAccountConnection(c, account.ID, "public-model", ""))
+	result, _ := modelTraceBudgetResult(t, recorder.Body.String())
+	require.Len(t, upstream.requests, 1, "a new static key must not be mixed into the original three-question round")
+	require.Nil(t, result.Analysis, "a changed round must not return a joint model attribution")
+}
+
+func TestModelTraceRoundStopsOnUnconfirmedAccountRead(t *testing.T) {
+	for _, phase := range []string{"read_failed", "missing", "unsupported"} {
+		t.Run(phase, func(t *testing.T) {
+			account, stream := modelTraceNativeFixture("responses")
+			accounts := &modelTraceRepo{account: account}
+			upstream := &queuedHTTPUpstream{}
+			for range 3 {
+				upstream.responses = append(upstream.responses, newJSONResponse(http.StatusOK, stream))
+			}
+			svc := &AccountTestService{accountRepo: accounts, httpUpstream: upstream, cfg: &config.Config{}}
+			c, recorder := newTestContext()
+			emissions := 0
+			c.Writer = &modelTraceChangeWriter{ResponseWriter: c.Writer, afterSample: func() {
+				emissions++
+				if emissions != 1 {
+					return
+				}
+				accounts.read = func() (*Account, error) {
+					accounts.read = nil // The final reload succeeds; it must not revive this round.
+					switch phase {
+					case "read_failed":
+						return nil, errors.New("PRIVATE_MODELTRACE_TRANSIENT_ERROR")
+					case "missing":
+						return nil, nil
+					default:
+						account.Platform = PlatformGemini
+						return account, nil
+					}
+				}
+			}}
+			require.NoError(t, svc.TestModelTraceAccountConnection(c, account.ID, "public-model", ""))
+			result, _ := modelTraceBudgetResult(t, recorder.Body.String())
+			require.Len(t, result.Samples, 2, "a route failure ends the round, not just physical sends")
+			require.Len(t, upstream.requests, 1)
+			require.Nil(t, result.Analysis, "a successful final reload must not revive unconfirmed attribution")
+			reason := "account_unavailable"
+			if phase == "unsupported" {
+				reason = "route_changed"
+			}
+			require.Equal(t, reason, result.Assessment.Reason)
+			require.NotContains(t, recorder.Body.String(), "PRIVATE_MODELTRACE_TRANSIENT_ERROR")
+		})
+	}
+}
+
+type modelTraceChangeWriter struct {
+	gin.ResponseWriter
+	afterSample func()
+}
+
+func (w *modelTraceChangeWriter) Write(data []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(data)
+	if strings.Contains(string(data), `"type":"modeltrace_sample"`) {
+		w.afterSample()
+	}
+	return n, err
+}
+
+func TestModelTraceRoundRouteAndRecoveryVariants(t *testing.T) {
+	for _, protocol := range []string{"responses", "chat_completions", "messages"} {
+		for _, field := range []string{"api_key", "base_url", "model_mapping", "protocol", "proxy"} {
+			t.Run(protocol+"/"+field, func(t *testing.T) {
+				account, stream := modelTraceNativeFixture(protocol)
+				accounts := &modelTraceRepo{account: account}
+				upstream := &queuedHTTPUpstream{}
+				for range 6 {
+					upstream.responses = append(upstream.responses, newJSONResponse(http.StatusOK, stream))
+				}
+				svc := &AccountTestService{accountRepo: accounts, httpUpstream: upstream, cfg: &config.Config{}}
+				c, recorder := newTestContext()
+				changed := false
+				c.Writer = &modelTraceChangeWriter{ResponseWriter: c.Writer, afterSample: func() {
+					if changed {
+						return
+					}
+					changed = true
+					switch field {
+					case "api_key":
+						account.Credentials["api_key"] = "private-changed-static-key"
+					case "base_url":
+						account.Credentials["base_url"] = "https://changed.invalid/tenant"
+					case "model_mapping":
+						account.Credentials["model_mapping"] = map[string]any{"public-model": "other-model"}
+					case "protocol":
+						account.Platform = PlatformGemini
+					case "proxy":
+						id := int64(90)
+						account.ProxyID = &id
+					}
+				}}
+				require.NoError(t, svc.TestModelTraceAccountConnection(c, account.ID, "public-model", ""))
+				result, _ := modelTraceBudgetResult(t, recorder.Body.String())
+				require.Len(t, upstream.requests, 1)
+				require.Nil(t, result.Analysis)
+				require.Equal(t, "insufficient", result.Status)
+				require.Equal(t, "route_changed", result.Assessment.Reason)
+				require.Equal(t, "changed", result.Assessment.RouteContinuity)
+				require.Equal(t, "unknown", result.Assessment.Identity)
+				require.False(t, result.Assessment.Dispatchable)
+				require.NotContains(t, recorder.Body.String(), "private-changed-static-key")
+				require.Zero(t, accounts.mutations)
+				fresh, _ := modelTraceNativeFixture(protocol)
+				accounts.account = fresh
+				c, recorder = newTestContext()
+				require.NoError(t, svc.TestModelTraceAccountConnection(c, fresh.ID, "public-model", ""))
+				recovered, _ := modelTraceBudgetResult(t, recorder.Body.String())
+				require.Equal(t, "complete", recovered.Status)
+				require.Equal(t, "configuration_consistent", recovered.Assessment.RouteContinuity)
+				require.Len(t, upstream.requests, 4, "a new round may use the restored route; no old round is replayed")
+			})
+		}
+	}
+}
+
+func TestModelTraceRoundInnerReloadAndInflightChanges(t *testing.T) {
+	for _, phase := range []string{"inner_reload", "egress_reload", "inner_read_failed", "inner_missing", "egress_read_failed", "egress_missing", "body_close", "last_sample", "final_read_failed"} {
+		t.Run(phase, func(t *testing.T) {
+			account, stream := modelTraceNativeFixture("responses")
+			reads, emissions := 0, 0
+			accounts := &modelTraceRepo{account: account}
+			accounts.read = func() (*Account, error) {
+				reads++
+				if (phase == "inner_read_failed" || phase == "inner_missing") && reads == 3 || (phase == "egress_read_failed" || phase == "egress_missing") && reads == 4 {
+					if strings.HasSuffix(phase, "read_failed") {
+						return nil, errors.New("PRIVATE_MODELTRACE_DATABASE_ERROR")
+					}
+					return nil, nil
+				}
+				if phase == "inner_reload" && reads == 3 || phase == "egress_reload" && reads == 4 {
+					account.Credentials["api_key"] = "private-after-build-key"
+				}
+				if phase == "final_read_failed" && emissions == 3 {
+					return nil, errors.New("PRIVATE_MODELTRACE_DATABASE_ERROR")
+				}
+				return account, nil
+			}
+			upstream := &queuedHTTPUpstream{}
+			for i := range 3 {
+				resp := newJSONResponse(http.StatusOK, stream)
+				if phase == "body_close" && i == 0 {
+					resp.Body = &codexProbeCloseBody{ReadCloser: resp.Body, onClose: func() { account.Credentials["api_key"] = "private-inflight-key" }}
+				}
+				upstream.responses = append(upstream.responses, resp)
+			}
+			svc := &AccountTestService{accountRepo: accounts, httpUpstream: upstream, cfg: &config.Config{}}
+			c, recorder := newTestContext()
+			c.Writer = &modelTraceChangeWriter{ResponseWriter: c.Writer, afterSample: func() {
+				emissions++
+				if phase == "last_sample" && emissions == 3 {
+					account.Credentials["base_url"] = "https://changed.invalid"
+				}
+			}}
+			require.NoError(t, svc.TestModelTraceAccountConnection(c, account.ID, "public-model", ""))
+			result, _ := modelTraceBudgetResult(t, recorder.Body.String())
+			require.Nil(t, result.Analysis)
+			require.Equal(t, "insufficient", result.Status)
+			require.Equal(t, "unknown", result.Assessment.Identity)
+			require.False(t, result.Assessment.Dispatchable)
+			switch phase {
+			case "inner_reload", "egress_reload", "inner_read_failed", "inner_missing", "egress_read_failed", "egress_missing":
+				require.Empty(t, upstream.requests)
+				require.Len(t, result.Samples, 1)
+			case "body_close":
+				require.Len(t, upstream.requests, 1)
+				require.False(t, result.Samples[0].Accepted)
+			case "last_sample", "final_read_failed":
+				require.Len(t, upstream.requests, 3)
+			}
+			require.NotContains(t, recorder.Body.String(), "PRIVATE_MODELTRACE_DATABASE_ERROR")
+			require.NotContains(t, recorder.Body.String(), "private-inflight-key")
+		})
+	}
+}
+
+func TestModelTraceAssessmentNeverCertifiesIdentity(t *testing.T) {
+	for _, name := range []string{"matching", "different", "absent", "partial", "budget", "environment", "disagreement", "no_samples"} {
+		t.Run(name, func(t *testing.T) {
+			round := &modelTraceRound{mappedModel: "gpt-6-astra", environment: modelTraceEnvironment{SystemPrompt: "none"}}
+			result := &ModelTraceResult{Status: "complete", Bank: modeltrace.Metadata{Models: []string{"gpt-6-astra"}}, Analysis: &modeltrace.Analysis{Prediction: "gpt-6-astra", Probability: 1, UsedOutputs: 3}}
+			reason := "closed_set_only"
+			switch name {
+			case "different":
+				result.Analysis.Prediction = "other-model"
+			case "absent":
+				round.mappedModel = "gpt-6.2-astra"
+				reason = "model_not_in_bank"
+			case "partial":
+				result.Analysis.UsedOutputs = 2
+				reason = "samples_incomplete"
+			case "budget":
+				result.BudgetDeferral = &MonitoringProbeBudgetDenial{}
+				reason = "budget_deferred"
+			case "environment":
+				round.environment.SystemPrompt = "required_claude_code"
+				reason = "environment_modified"
+			case "disagreement":
+				result.Disagreement = true
+				reason = "sample_disagreement"
+			case "no_samples":
+				result.Analysis = nil
+				reason = "no_valid_samples"
+			}
+			assessModelTraceResult(result, round)
+			require.Equal(t, reason, result.Assessment.Reason)
+			require.Equal(t, "unconfirmed", result.Assessment.State)
+			require.Equal(t, "unknown", result.Assessment.Identity)
+			require.False(t, result.Assessment.Dispatchable)
+			switch name {
+			case "matching":
+				require.Equal(t, "matching", result.Assessment.CandidateAlignment)
+			case "different":
+				require.Equal(t, "different", result.Assessment.CandidateAlignment)
+			default:
+				require.Equal(t, "not_comparable", result.Assessment.CandidateAlignment)
+			}
+		})
+	}
 }

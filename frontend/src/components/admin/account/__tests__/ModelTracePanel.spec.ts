@@ -135,3 +135,75 @@ describe('ModelTracePanel', () => {
     unsupported.unmount()
   })
 })
+
+
+describe('ModelTrace evidence conclusions', () => {
+  const assessment = { version: 1 as const, state: 'unconfirmed' as const, reason: 'closed_set_only', library_coverage: 'covered' as const,
+    candidate_alignment: 'matching' as const, route_continuity: 'configuration_consistent' as const, identity: 'unknown' as const,
+    dispatchable: false as const, mapped_model: 'gpt-6-astra' }
+  function completed(): ModelTraceResult {
+    return { ...record, bank: { ...record.bank, models: [...record.bank.models] }, status: 'complete', analysis: { ...record.analysis!, used_outputs: 3 }, assessment: { ...assessment } }
+  }
+  it('keeps old browser history explicitly unreviewed', async () => {
+    localStorage.setItem('sub2api-modeltrace-test:42', JSON.stringify([record]))
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.historical')
+    expect(w.find('[data-testid="modeltrace-evidence-scope"]').exists()).toBe(false)
+    w.unmount()
+  })
+  it.each(['matching', 'different'] as const)('shows the %s diagnostic separately from identity qualification', async alignment => {
+    const value = completed(); value.assessment!.candidate_alignment = alignment
+    if (alignment === 'different') value.analysis!.prediction = 'other-model'
+    runModelTrace.mockResolvedValue(value)
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.closed_set_only')
+    expect(w.get('[data-testid="modeltrace-alignment"]').text()).toBe('modelTrace.assessment.alignment.' + alignment)
+    expect(w.get('[data-testid="modeltrace-evidence-scope"]').text()).toContain('modelTrace.assessment.routes.configuration_consistent')
+    w.unmount()
+    const history = mountPanel(); await history.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    expect(history.get('[data-testid="modeltrace-alignment"]').text()).toBe('modelTrace.assessment.alignment.' + alignment)
+    history.unmount()
+  })
+  it('shows a changed route without a merged attribution', async () => {
+    const value = completed(); value.status = 'insufficient'; delete value.analysis
+    Object.assign(value.assessment!, { reason: 'route_changed', route_continuity: 'changed', candidate_alignment: 'not_comparable' })
+    runModelTrace.mockResolvedValue(value)
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.route_changed')
+    expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('modelTrace.prediction')
+    w.unmount()
+  })
+  it('keeps uncovered mapped models unknown instead of equating nearest candidates to identity', async () => {
+    const value = completed(); Object.assign(value.assessment!, { mapped_model: 'new-model', library_coverage: 'not_covered', candidate_alignment: 'not_comparable', reason: 'model_not_in_bank' })
+    runModelTrace.mockResolvedValue(value)
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.model_not_in_bank')
+    expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+    w.unmount()
+  })
+  it.each([
+    { state: 'verified' }, { identity: 'verified' }, { dispatchable: true }, { reason: 'constructor' }, { version: 2 },
+    { route_continuity: 'changed' }, { library_coverage: 'not_covered' }, { candidate_alignment: 'different' },
+    { mapped_model: '' }, { mapped_model: 'not-in-bank' }
+  ])('does not promote malformed or permission-looking assessment %#', mutation => {
+    const value = completed(); Object.assign(value.assessment!, mutation)
+    localStorage.setItem('sub2api-modeltrace-test:42', JSON.stringify([value]))
+    const w = mountPanel(); w.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    return flushPromises().then(() => {
+      expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.invalid')
+      expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+      w.unmount()
+    })
+  })
+  it.each([undefined, null, 'gpt-6-astra', {}])('keeps a malformed reference model list neutral without breaking history %#', async models => {
+    const value = completed()
+    Object.assign(value.bank, { models })
+    localStorage.setItem('sub2api-modeltrace-test:42', JSON.stringify([value]))
+    const w = mountPanel()
+    await w.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.invalid')
+    expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+    w.unmount()
+  })
+})

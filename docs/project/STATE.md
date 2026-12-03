@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C2.4 verified; base e9fda6681. Saved-authority readonly diff.
-PG3 55.992s; UI613/Edge4; Win/Linux/lint0. No CI/deploy.
-Next C2 qualification/auto; real model/cache evidence open.
+D3.2.11 verified/base69a92a818; Win/PG3/UI47/Linux/lint0.
+Task commit/sync authorized; no CI/prod; same worktree.
+Next D3.2.12 engine choice; identity/cache/C2 auto open.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -19,8 +19,8 @@ Next C2 qualification/auto; real model/cache evidence open.
 | D2.2 | done | New API同组/异组/多组、恢复与绑定保存；三轮/六包lint已验 |
 | D2.3/D2.4 | done | 统一线路身份/证据失效、9平台终检及探测地址同源已验 |
 | D3.1 | done | gpt-6.1-sol真实工具两轮/同账号/唯一用量已验；未改自动监测 |
-| D3.2 | done | 工具/预算/线路/可选时效已验；默认历史，不授资格 |
-| D3 | in_progress | 准入/工具和来源监测已验；其他能力/插件计量待核 |
+| D3.2 | in_progress | 工具/预算/线路已验；严格身份/v6及资格待验 |
+| D3 | in_progress | D3.2.11围栏已验；v6/身份/插件待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
 | D4.2 | done | 配置故障/空/错组拒绝与恢复；HTTP/WS/免费及双平台已验 |
 | M1 | done | 未引用辅助符号及死计数器已删，unused归零 |
@@ -85,11 +85,11 @@ Next C2 qualification/auto; real model/cache evidence open.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-C2.4已验；继续资格消费/授权auto，严格模型/缓存与D开放。
+D3.2.11已验；待D3.2.12引擎选择；身份/缓存/C2 auto与D开放。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
-- D3待生产期限/其他能力/插件计量；原工具范围/来源/可选时效已验。
+- D3待用户选指纹引擎、可信身份基线及插件计量；原工具范围已验。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
 - `backend/tmp/availability-non5xx-regression`旧overlay拒删，根`go test ./...`误编译；正式153包已验。
 - Windows符号链接权限待宿主开放；Linux同例已过。

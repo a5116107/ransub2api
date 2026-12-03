@@ -1,4 +1,10 @@
 export default {
+  assessment: {
+    reasons: { historical: '历史记录未包含同轮线路复核；只保留当时诊断，不代表当前资格。', invalid: '结果证据格式不完整，身份保持待核，请重新检测。', route_changed: '本轮账号线路、Key 或模型映射已变化，已停止后续题并撤下合并归因。', route_unconfirmed: '本轮发送线路未能与原配置核对，未合并归因。', account_unavailable: '账号复核未完成，已停止本轮；身份保持待核。', budget_deferred: '检测预算延期；已有回答只作诊断，不授予模型资格。', no_valid_samples: '没有足够的有效回答，身份待核。', samples_incomplete: '不足三份有效回答，仅保留初步指纹倾向，身份待核。', model_not_in_bank: '实际映射模型未收录于当前参考库；最近候选不是该模型的身份结论。', environment_modified: '保留的系统提示词会影响指纹；当前身份待核。', sample_disagreement: '各题指纹倾向不一致，请复核；未据此判定模型混用。', closed_set_only: '本轮仅完成参考库内指纹比较；模型身份和供货资格仍待独立证据。' },
+    coverage: { covered: '声明模型在参考库内', not_covered: '声明模型未被参考库覆盖' },
+    routes: { configuration_consistent: '本轮配置线路一致（非供应商内部线路认证）', changed: '本轮配置线路已变化', unconfirmed: '线路复核待确认' },
+    alignment: { matching: '指纹倾向与声明模型一致 · 仅供参考', different: '指纹倾向与声明模型不同 · 待复核' }
+  },
   tab: 'ModelTrace 指纹',
   intro: '生成三条随机数字挑战，固定同一账号与模型依次请求，再用内置指纹库进行归因。每轮最多三题，不自动补题，会消耗上游额度。',
   limitation: '概率仅表示在当前候选库内更像哪个模型，不是模型真实身份或降智的证明。库外模型也会被归入现有候选；结果不触发自动隔离或恢复。',
@@ -49,8 +55,10 @@ export default {
   saveFailed: '浏览器未能保存历史；当前结果仍可查看。',
   requestFailed: '测试请求失败或连接提前结束，本轮未写入历史。',
   httpError: '请求失败（HTTP {status}）。请检查账号类型、通道及是否已有测试正在运行。',
-  status: { complete: '三题归因结果', partial: '样本不足：初步归因', insufficient: '无有效样本，无法归因' },
+  status: { complete: '三题归因结果', partial: '样本不足：初步归因', insufficient: '归因未完成' },
   errors: {
+    route_changed: '本轮线路或模型已变化，未计入归因',
+    route_unconfirmed: '发送线路待核，未计入归因',
     account_unavailable: '账号不可用',
     unsupported: '不支持此通道',
     output_limit: '输出超过限制',

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -16,6 +18,88 @@ import (
 )
 
 type modelTraceContextKey struct{}
+
+type modelTraceRoundKey struct{}
+
+// A diagnostic round owns one configured route. This private fingerprint is
+// never an API field or an identity verdict about the provider's actual model.
+type modelTraceRound struct {
+	service     *AccountTestService
+	accountID   int64
+	model       string
+	mappedModel string
+	fingerprint [32]byte
+	environment modelTraceEnvironment
+	reason      atomic.Pointer[string]
+}
+
+func (r *modelTraceRound) changed(reason string) error {
+	r.reason.CompareAndSwap(nil, &reason)
+	return errors.New("ModelTrace route changed or is unconfirmed")
+}
+
+func validateModelTraceRoundAccount(ctx context.Context, account *Account) error {
+	round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound)
+	if round == nil {
+		return nil
+	}
+	if round.reason.Load() != nil {
+		return errors.New("ModelTrace round is no longer current")
+	}
+	if account == nil {
+		return round.changed("account_unavailable")
+	}
+	if account.ID != round.accountID || AccountRouteFingerprint(account) != round.fingerprint || account.GetMappedModel(round.model) != round.mappedModel {
+		return round.changed("route_changed")
+	}
+	environment, err := modelTraceEnvironmentForAccount(account, round.model)
+	if err != nil || environment != round.environment {
+		return round.changed("route_changed")
+	}
+	return nil
+}
+
+func validateModelTraceRoundEgress(request *http.Request, account *Account, proxy string) error {
+	round, _ := request.Context().Value(modelTraceRoundKey{}).(*modelTraceRound)
+	if round == nil {
+		return nil
+	}
+	if err := validateModelTraceRoundAccount(request.Context(), account); err != nil {
+		return err
+	}
+	// Check current configuration again at the native HTTP handoff, rather than
+	// trusting the earlier row used to build the request. OAuth refresh remains
+	// the native adapter's responsibility; it is not proof of a fixed API key.
+	current, err := round.service.accountRepo.GetByID(request.Context(), round.accountID)
+	if err != nil || current == nil {
+		return round.changed("account_unavailable")
+	}
+	if err := validateModelTraceRoundAccount(request.Context(), current); err != nil {
+		return err
+	}
+	expectedProxy := ""
+	if current.Proxy != nil {
+		expectedProxy = current.Proxy.URL()
+	}
+	if proxy != expectedProxy {
+		return round.changed("route_unconfirmed")
+	}
+	return nil
+}
+
+// A closed-set ranking is diagnostic evidence, never a verified identity or
+// an automatic-product eligibility grant. Missing dimensions stay explicit.
+type ModelTraceAssessment struct {
+	Version            int    `json:"version"`
+	State              string `json:"state"`
+	Reason             string `json:"reason"`
+	LibraryCoverage    string `json:"library_coverage"`
+	CandidateAlignment string `json:"candidate_alignment"`
+	RouteContinuity    string `json:"route_continuity"`
+	Identity           string `json:"identity"`
+	Dispatchable       bool   `json:"dispatchable"`
+	MappedModel        string `json:"mapped_model"`
+}
 
 type modelTraceEnvironment struct {
 	Protocol     string `json:"protocol"`
@@ -48,6 +132,7 @@ type ModelTraceResult struct {
 	Status          string                       `json:"status"`
 	Disagreement    bool                         `json:"disagreement"`
 	CreatedAt       time.Time                    `json:"created_at"`
+	Assessment      *ModelTraceAssessment        `json:"assessment,omitempty"`
 }
 
 func modelTraceEnvironmentForAccount(account *Account, model string) (modelTraceEnvironment, error) {
@@ -116,9 +201,11 @@ func (s *AccountTestService) TestModelTraceAccountConnection(c *gin.Context, acc
 	if err != nil {
 		return err
 	}
-	if _, err := modelTraceEnvironmentForAccount(account, model); err != nil {
+	environment, err := modelTraceEnvironmentForAccount(account, model)
+	if err != nil {
 		return err
 	}
+	round := &modelTraceRound{service: s, accountID: accountID, model: model, mappedModel: account.GetMappedModel(model), fingerprint: AccountRouteFingerprint(account), environment: environment}
 	if _, loaded := s.modelTraceAccounts.LoadOrStore(accountID, struct{}{}); loaded {
 		return infraerrors.Conflict("MODELTRACE_BUSY", "A ModelTrace test is already running for this account")
 	}
@@ -138,7 +225,8 @@ func (s *AccountTestService) TestModelTraceAccountConnection(c *gin.Context, acc
 	stop := startAccountTestSSEKeepalive(c, 10*time.Second)
 	defer stop()
 	s.sendEvent(c, TestEvent{Type: "modeltrace_start", Data: gin.H{"challenges": challenges, "bank": bank}})
-	err = runModelTraceSamples(c.Request.Context(), challenges, func(ctx context.Context, challenge modeltrace.Challenge) ModelTraceSample {
+	roundCtx := context.WithValue(c.Request.Context(), modelTraceRoundKey{}, round)
+	err = runModelTraceSamples(roundCtx, challenges, func(ctx context.Context, challenge modeltrace.Challenge) ModelTraceSample {
 		return s.runModelTraceSample(ctx, accountID, model, effort, challenge)
 	}, func(sample ModelTraceSample) {
 		result.Samples = append(result.Samples, sample)
@@ -147,7 +235,16 @@ func (s *AccountTestService) TestModelTraceAccountConnection(c *gin.Context, acc
 	if err != nil {
 		return err
 	}
+	// An edit after the last completed sample also invalidates this round's
+	// aggregate. A failed reload never returns the earlier green assumption.
+	current, loadErr := s.accountRepo.GetByID(c.Request.Context(), accountID)
+	if loadErr != nil {
+		_ = round.changed("account_unavailable")
+	} else {
+		_ = validateModelTraceRoundAccount(roundCtx, current)
+	}
 	completeModelTraceResult(&result)
+	assessModelTraceResult(&result, round)
 	s.sendEvent(c, TestEvent{Type: "modeltrace_complete", Data: result, Success: true})
 	return c.Request.Context().Err()
 }
@@ -166,7 +263,7 @@ func runModelTraceSamples(ctx context.Context, challenges []modeltrace.Challenge
 			return err
 		}
 		emit(sample)
-		if sample.BudgetDeferral != nil {
+		if sample.BudgetDeferral != nil || sample.Error == "route_changed" || sample.Error == "route_unconfirmed" || sample.Error == "account_unavailable" {
 			// All questions target the same account. A local refusal or lost
 			// lease ends this round, rather than producing more failed samples.
 			return nil
@@ -210,8 +307,13 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 	sample = ModelTraceSample{Challenge: challenge, StartedAt: started, MinimumNumbers: modeltrace.MinimumNumbers(challenge.ExpectedCount)}
 	defer func() { sample.LatencyMs = time.Since(started).Milliseconds() }()
 	account, err := s.accountRepo.GetByID(ctx, accountID)
-	if err != nil {
+	if err != nil || account == nil {
+		_ = validateModelTraceRoundAccount(ctx, nil)
 		sample.Error = "account_unavailable"
+		return sample
+	}
+	if err := validateModelTraceRoundAccount(ctx, account); err != nil {
+		sample.Error = "route_changed"
 		return sample
 	}
 	environment, err := modelTraceEnvironmentForAccount(account, model)
@@ -229,6 +331,18 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 	c.Request = (&http.Request{Header: make(http.Header)}).WithContext(ctx)
 	err = s.TestPelicanAccountConnection(c, accountID, model, challenge.Prompt, effort)
 	text, message := parsePelicanOutput(w.Body.String())
+	if round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound); round != nil {
+		current, reloadErr := s.accountRepo.GetByID(ctx, accountID)
+		if reloadErr != nil {
+			_ = round.changed("account_unavailable")
+		} else {
+			_ = validateModelTraceRoundAccount(ctx, current)
+		}
+		if reason := round.reason.Load(); reason != nil {
+			sample.Error = *reason
+			return sample
+		}
+	}
 	// SSE adapters intentionally expose only a neutral message. Recover the
 	// request-owned error from the final context, never from provider strings.
 	sample.BudgetDeferral = monitoringProbeDeferral(monitoringProbeLocalError(c.Request.Context()), time.Now())
@@ -268,4 +382,38 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 		}
 	}
 	return sample
+}
+
+func assessModelTraceResult(result *ModelTraceResult, round *modelTraceRound) {
+	assessment := &ModelTraceAssessment{Version: 1, State: "unconfirmed", Reason: "closed_set_only", LibraryCoverage: "not_covered", CandidateAlignment: "not_comparable", RouteContinuity: "configuration_consistent", Identity: "unknown", MappedModel: round.mappedModel}
+	result.Assessment = assessment
+	if slices.Contains(result.Bank.Models, round.mappedModel) {
+		assessment.LibraryCoverage = "covered"
+	}
+	switch {
+	case round.reason.Load() != nil:
+		assessment.Reason = *round.reason.Load()
+		assessment.RouteContinuity = "changed"
+		if assessment.Reason != "route_changed" {
+			assessment.RouteContinuity = "unconfirmed"
+		}
+		result.Analysis, result.Status = nil, "insufficient"
+	case result.BudgetDeferral != nil:
+		assessment.Reason = "budget_deferred"
+	case result.Analysis == nil:
+		assessment.Reason = "no_valid_samples"
+	case result.Analysis.UsedOutputs != 3:
+		assessment.Reason = "samples_incomplete"
+	case assessment.LibraryCoverage != "covered":
+		assessment.Reason = "model_not_in_bank"
+	case round.environment.SystemPrompt != "none":
+		assessment.Reason = "environment_modified"
+	case result.Disagreement:
+		assessment.Reason = "sample_disagreement"
+	default:
+		assessment.CandidateAlignment = "different"
+		if result.Analysis.Prediction == round.mappedModel {
+			assessment.CandidateAlignment = "matching"
+		}
+	}
 }

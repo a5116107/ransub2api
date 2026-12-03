@@ -31,6 +31,9 @@
       <MonitoringProbeBudgetNotice v-if="result.budget_deferral" :deferral="result.budget_deferral" :title="t('modelTrace.budgetPaused')" data-testid="modeltrace-budget-deferral">
         <p>{{ t('modelTrace.budgetRemaining', { count: Math.max(0, 3 - result.samples.length) }) }}</p>
       </MonitoringProbeBudgetNotice>
+      <p role="status" class="text-sm text-amber-700 dark:text-amber-300" data-testid="modeltrace-assessment">{{ t(`modelTrace.assessment.reasons.${assessmentReason}`) }}</p>
+      <p v-if="assessment" class="text-xs text-gray-500" data-testid="modeltrace-evidence-scope">{{ t(`modelTrace.assessment.coverage.${assessment.library_coverage}`) }} · {{ t(`modelTrace.assessment.routes.${assessment.route_continuity}`) }}</p>
+      <p v-if="assessment && assessment.candidate_alignment !== 'not_comparable'" class="text-sm text-gray-800 dark:text-gray-200" data-testid="modeltrace-alignment">{{ t(`modelTrace.assessment.alignment.${assessment.candidate_alignment}`) }}</p>
       <p v-if="result.analysis" class="text-sm text-gray-800 dark:text-gray-200">
         {{ t('modelTrace.prediction') }} <strong>{{ result.analysis.prediction }}</strong> · {{ percent(result.analysis.probability) }}
       </p>
@@ -46,7 +49,7 @@
       <details class="text-xs text-gray-500 dark:text-gray-400">
         <summary class="cursor-pointer">{{ t('modelTrace.bank') }}</summary>
         <p class="mt-2 break-all">{{ result.bank.algorithm }} · {{ result.bank.source_commit }} · SHA256 {{ result.bank.sha256 }}</p>
-        <p class="mt-1">{{ result.bank.models.join(', ') }}</p>
+        <p class="mt-1">{{ bankModels?.join(', ') || '—' }}</p>
       </details>
     </section>
 
@@ -114,6 +117,30 @@ const storageKey = computed(() => `sub2api-modeltrace-test:${props.account.id}`)
 const supported = computed(() => ['openai', 'anthropic'].includes(props.account.platform) && ['apikey', 'oauth', 'setup-token'].includes(props.account.type))
 const effortOptions = computed(() => [{ value: '', label: t('modelTrace.providerDefault') }, ...props.reasoningLevels.map(value => ({ value, label: value }))])
 const percent = (value: number) => `${(value * 100).toFixed(1)}%`
+const bankModels = computed(() => {
+  const models: unknown = result.value?.bank?.models
+  return Array.isArray(models) && models.every(model => typeof model === 'string' && model.length > 0) ? models : null
+})
+
+// Keep historical/malformed evidence neutral. Neither browser storage nor a
+// candidate percentage may manufacture a server-side identity conclusion.
+const assessment = computed(() => {
+  const current = result.value
+  const value = current?.assessment
+  const reasons = ['route_changed', 'route_unconfirmed', 'account_unavailable', 'budget_deferred', 'no_valid_samples', 'samples_incomplete', 'model_not_in_bank', 'environment_modified', 'sample_disagreement', 'closed_set_only']
+  if (!value || !bankModels.value || value.version !== 1 || value.state !== 'unconfirmed' || value.identity !== 'unknown' || value.dispatchable !== false ||
+    !reasons.includes(value.reason) || !['covered', 'not_covered'].includes(value.library_coverage) ||
+    !['configuration_consistent', 'changed', 'unconfirmed'].includes(value.route_continuity) || !['matching', 'different', 'not_comparable'].includes(value.candidate_alignment) ||
+    typeof value.mapped_model !== 'string' || !value.mapped_model || value.mapped_model.length > 200) return null
+  if (value.library_coverage !== (bankModels.value.includes(value.mapped_model) ? 'covered' : 'not_covered') ||
+    value.route_continuity !== 'configuration_consistent' && (current?.analysis || current?.status !== 'insufficient') ||
+    value.library_coverage === 'not_covered' && value.candidate_alignment !== 'not_comparable' ||
+    value.candidate_alignment !== 'not_comparable' && (!current?.analysis || current.status !== 'complete' || current.disagreement || value.reason !== 'closed_set_only') ||
+    value.candidate_alignment === 'matching' && current?.analysis?.prediction !== value.mapped_model ||
+    value.candidate_alignment === 'different' && current?.analysis?.prediction === value.mapped_model) return null
+  return value
+})
+const assessmentReason = computed(() => assessment.value?.reason ?? (result.value?.assessment ? 'invalid' : 'historical'))
 
 function showRecord(record: ModelTraceResult) {
   result.value = record

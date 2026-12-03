@@ -426,6 +426,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	// Get account
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil || account == nil {
+		_ = validateModelTraceRoundAccount(ctx, nil)
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	if probe, _ := ctx.Value(toolCallProbeKey{}).(*ToolCallProbeResult); probe != nil {
@@ -438,6 +439,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		if account.ID != expected.AccountID || !OAuth429RequestModelSupported(account, modelID, expected.Endpoint, expected.CompactModel) || ResolveOAuth429TargetModel(account, modelID, expected.Endpoint, expected.CompactModel) != expected.Model || account.IsCredentialShadow() || account.IsSIWCEnabled() || account.IsExcelBPSEnabled() || account.IsPrismBrowserEnabledForModel(modelID) || isOpenAIImageModel(expected.Model) {
 			return s.sendErrorAndEnd(c, "Independent test target route is unavailable")
 		}
+	}
+	if err := validateModelTraceRoundAccount(ctx, account); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
 	}
 	bindAccountTestPlatform(c, account)
 	if account.gatewayProtocolsPending() {

@@ -1,4 +1,10 @@
 export default {
+  assessment: {
+    reasons: { historical: 'This historical record has no round-route review. It remains a past diagnostic, not current qualification.', invalid: 'Evidence is incomplete or malformed. Identity remains unconfirmed; run a new test.', route_changed: 'The account route, key or model mapping changed. Remaining questions stopped and the joint attribution was withdrawn.', route_unconfirmed: 'The outgoing route could not be checked against the original configuration; no joint attribution is retained.', account_unavailable: 'The account could not be rechecked. This round stopped; identity remains unconfirmed.', budget_deferred: 'Deferred by the probe budget. Earlier answers are diagnostic only, not model qualification.', no_valid_samples: 'No sufficient valid answers; identity remains unconfirmed.', samples_incomplete: 'Fewer than three valid answers. Only a preliminary fingerprint ranking is available.', model_not_in_bank: 'The mapped model is absent from this reference bank. Its nearest candidate is not an identity conclusion.', environment_modified: 'Retained system instructions can affect the fingerprint; identity remains unconfirmed.', sample_disagreement: 'Individual fingerprints disagree. Review the evidence; this is not a model-mixing verdict.', closed_set_only: 'Only a within-bank fingerprint comparison is complete. Identity and supply qualification still need independent evidence.' },
+    coverage: { covered: 'Declared model is in the reference bank', not_covered: 'Declared model is not covered by the bank' },
+    routes: { configuration_consistent: 'Round configuration is consistent (not provider-internal route certification)', changed: 'Round configuration changed', unconfirmed: 'Route review is unconfirmed' },
+    alignment: { matching: 'Fingerprint aligns with the declaration · Reference only', different: 'Fingerprint differs from the declaration · Review required' }
+  },
   tab: 'ModelTrace',
   intro: 'Send three independent randomized number challenges to the same account and model, then analyze them with the embedded fingerprint bank. No replacement questions are sent. Requests consume upstream quota.',
   limitation: 'Probabilities compare only the candidates in this bank. They do not prove model identity or degradation. Unlisted models are still assigned to existing candidates. Results do not trigger isolation or recovery.',
@@ -49,8 +55,10 @@ export default {
   saveFailed: 'Browser history could not be saved. The current result is still available.',
   requestFailed: 'The request failed or disconnected before completion. This round was not saved.',
   httpError: 'Request failed (HTTP {status}). Check account type, route and whether a test is already running.',
-  status: { complete: 'Three-question attribution', partial: 'Insufficient samples: preliminary attribution', insufficient: 'No valid samples for attribution' },
+  status: { complete: 'Three-question attribution', partial: 'Insufficient samples: preliminary attribution', insufficient: 'Attribution not completed' },
   errors: {
+    route_changed: 'Round route or model changed; excluded from attribution',
+    route_unconfirmed: 'Outgoing route unconfirmed; excluded from attribution',
     account_unavailable: 'Account unavailable',
     unsupported: 'Unsupported route',
     output_limit: 'Output limit exceeded',

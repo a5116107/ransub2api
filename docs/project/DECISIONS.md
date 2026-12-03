@@ -6095,3 +6095,24 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 终稿12个源码文件按排序路径NUL+LF字节SHA256=473383886c469414b8033f5919185bec645fcb4f7e7f8c3fb44bc56e3287ee5c；无新TODO/FIXME/XXX或冲突标记，git diff --check通过。原规则两个真实消费者共享范围计算，旧内联重复已替换。工作树原位、无新worktree/源码副本/持久容器或临时脚本；仅原evidence根最小截图/HTTP夹具和日志保留，共用缓存不清。
 
 - 中断恢复仅续取原lint45914及Linux45627句柄：均exit0（service差量0 issues、LINUX_SAVED_REVIEW_FINAL_OK），未重跑完成作业。命令omitempty最后输入的管理员HTTP+真实PG再次独立验11.862s/exit0，确认非空旧审核与新review_saved均原路通过。STATE按CRLF也保持8192字节内。
+
+
+## 2026-12-03 D3.2.11：模型指纹同轮配置线路围栏与参考库覆盖结论
+
+- 基线69a92a818、唯一H树/feat；用户要求搜索开源模型指纹工具，AIGC Radar首次发现后因detail暂不可用以GitHub API核对：ModelTrace09a0ae5009d943aa6cb5dd3c914b83b7e70826ac/MIT、Ikaleio59ce13d1d206f29d980a9c2f8e494d7dee36402a/MIT、HLWY/LGPL2.1、meow/PolyForm Noncommercial。Ikaleio Go SDK默认在线刷新且文档说明不做SHA校验、独立出站；不直接接其Detect绕过现有预算。几项目算法/数据相互借鉴，不把一致结论计作独立证据。ModelTrace新v6有库外拒判，87950B纯Python特征/量化张量引擎与2907636B absolute-dominance-v6-bank与旧格式不兼容，迁移须覆盖算法；Go差分迁移/原始库来源和严格身份仍开放，未引入运行时/新依赖/副本。
+- 原链每题重读账号且只比协议环境，Key/模型改变仍合并；新真实SSE回调红测实际service0.260s/exit1：首题后改Key，期望1次出站却3次。沿原ModelTrace冻结账号/配置路由摘要、映射模型和环境；入口重读、原HTTP交接及响应后/轮次完成再次核对。Key/URL/映射/协议/代理变更停止后续，进行中改变不采纳，整轮撤合并归因；元数据不含私有摘要/Key/URL。OAuth正常凭据刷新沿原route指纹语义，不宣传实际供应商内部线路相同。
+- 原结果增加独立assessment而不改采样完整性status，明确版本/原因/库覆盖/相对声明倾向/配置连续性，以及identity=unknown/dispatchable=false。库未覆盖、部分样本、系统提示词、单题分歧、预算延期和无样本独立待核；即使100%闭集分数也不认证身份，不自动封号/恢复。原页面同源显示；浏览器旧历史无证据显示历史待核，坏字段不补绿，不在前端计算验真资格。
+- 原位15个三协议×Key/URL/映射/协议/代理及恢复、内层重读/HTTP交接/在途Close/最后样本/最终读失败、独立结论边界和原预算/取消/EOF回归三轮race/service3.362s/exit0；原范围扩大ModelTrace/缓存探测/可用scope/质量route/AccountTest/Pelican三轮race/service6.961s通过，保留原回归逻辑，不因符号命中代替实际断言。
+- 新原仓储隔离PostgreSQL+原生HTTP+真实预算三轮repository18.638s/exit0：首物理响应期间实际SQL更换Key，只发1次且无合并；恢复原Key后新轮3题完成、4次总物理请求、实际28 Token/活动槽0、下游usage/成员关系0，供应商和DB错误/私有凭据不泄露。源码结果留modeltrace-round-api.json，只读UI夹具复用，不代表真实供应商或生产。
+- 原Panel/API/i18n同次41项通过，型检/5路径ESLint退出0；之后仅UI库覆盖再与返回bank.models交叉核对并新增反例，最后输入复验中。Linux/rule lint和原浏览器句柄继续运行，未重复启动。无schema/自动成员/新runner/生产写入；C2/v6/持久模型证据/缓存资格与生产父项保持开放。
+
+- 最后前端原Panel35/API4/i18n3同次42项通过；Edge原Vue/Tailwind+真实PG/HTTP结果SSE隔离重放，中英390/1440四视口各4状态、键盘、历史重新打开、无横溢/pageerror，共16请求通过，证据modeltrace-round-browser.json/四图；非生产/供应商验真。截图人工查看390中文可读，明确“仅参考库内比较”“身份待核”和不同于声明的倾向，即使闭集100%也不冒充身份。
+- 新版v6已完成首个实际数值参考而非只读README：仅内存取固定commit的v6_portable.py（SHA256 cf2369603747d69a8b838468bf0d812b9d5e3b4f7b17ad23f366ce863883b3bd）与bank（77e3a4b469ffdd8de4a546cc790cf71b72caf6e3de777ccb82e2ce9d39b697f7），AST进口限制到标准数值模块及原已装numpy；无磁盘源码副本、安装或外部供应商调用。官方推理七场景0.637s：原公开训练样本三题accept gpt-6-astra/Unknown0.0042014992，一题因近亲差距不足reject，两题accept；三题倒序数值完全相等。均匀随机/常数/递增均reject，Unknown分别0.9938584599/0.9999999999/0.9999999386。33,044B精确输入输出与源hash保留modeltrace-v6-portability.json，供后续Go差分移植，不当作新盲测准确率、Go通过或身份认证。
+
+- 续验重新用AIGC Radar检索模型验真/指纹，detail仍返回暂不可用，仅为缺失细节读GitHub原API。四仓当前星数分别ModelTrace2279、lm-detector3311、hlwy910、meow1550；meow元数据NOASSERTION不能代替原LICENSE，实际为PolyForm Noncommercial 1.0。设计12.1.48原位加入适配/许可表，不引入新依赖或第三方出站器。v6差分迁移明确为D3.2.12待实施；原D3.2父项从工具预算旧切片的done改回in_progress，保留已验范围，不改变28项分母或真实身份验收。
+- 同轮故障续审红测service0.242s/exit1：首题后短暂读失败会保留前题归因，空账号会继续第三题，协议变化仍发出后续样本事件。原样本读取先核对冻结线路，读失败/空账号写入同一不可逆轮次状态；末端读恢复不能复活合并结果。进一步沿真实内层TestAccountConnection重读红测0.277s/exit1：瞬时内层错误/空账号后仍继续并合并两题，原内层错误分支复用相同轮次校验撤销；无轮次上下文时普通检测保持原行为。
+- 新前端畸形参考库回归实际4fail/35pass（undefined/null/string/object造成includes/join渲染异常）；原面板同一bankModels核对库覆盖与展示，不补造库/身份。四反例修复后四套47项通过，5路径ESLint及vue-tsc退出0；最后再修夹具bank共享引用并重跑仍47pass/exit0。insufficient标题改为“归因未完成”，不把换线撤分误称“无有效回答”；原有效数据截图/UI行为复用，不外推为生产。
+- 末轮真实PG/原生HTTP/race三轮20.163s/exit0：物理请求计数提前到认证校验之前，含无效Key的任何发送均计数；首次换Key后真实预算1请求/7Token/活动0，恢复后总4请求/28Token/活动0，错误Key发送0、下游usage与成员关系0。原评分包完整race三轮1.488s/exit0，四包go vet退出0。后续仅内层重读两行变化仍按service/race、原静态及Linux变化输入续验；先前PG不作为最后输入再验的替代。
+- 最终代码10路径（排序路径NUL+LF字节）SHA256=b60787cb9784bdc6742ce94afa45ef6dcfac46b9f0fd532ed4f2a6ae0255b3f0，与Git index相同。Windows扩大三轮race/service7.959s、handler/admin1.207s；最后输入真实PG/HTTP/预算三轮repository19.876s，均exit0。四包unit,integration go vet退出0；Go1.27.4/只读原backend与模块/共享缓存/禁网/CGO0/2核6GiB的Linux扩大三轮service2.264s及service vet退出0，输出LINUX_MODELTRACE_FINAL_INPUT_OK；先前同源码最后变化后的全部cmd构建与四包vet输出LINUX_MODELTRACE_ROUND_OK。原最小浏览器证据复用，非生产验证。
+- 静态首轮QF1003已原位改switch；最后四包合并检查在GOMEMLIMIT=4GiB下返回0 issues但超时（linter exit4、go run exit1），不得算成功。拟停止时身份保护发现进程已自行结束，未终止任何进程；改8GiB软预算、并发1、原规则逐包，无fast/diff过滤或抑制：service/repository/handler/admin/modeltrace各0 issues，末尾MODELTRACE_FINAL_LINT_OK/exit0（modeltrace-round-lint-final-split.log）。超时原输出保留，不因恢复成功抹掉失败；不是重复跑全仓160包。
+- 前端终稿四套47pass，5路径ESLint --max-warnings=0及vue-tsc --noEmit均exit0；未改依赖，既有Browserslist过期提示保留。D3.2.11本地子验收done；D3.2父项、D3.2.12引擎选择、独立模型身份/持久证据、缓存及C2自动成员与生产仍开放。无schema迁移，回退应用忽略新增可选assessment；原业务调度/计费/手动状态保持。工作区不增源码副本/持久进程或新容器，旧拒删缓存不重试；当前仅原开发分支提交同步，不CI/合并/发行/部署。

@@ -45,6 +45,18 @@ export interface ModelTraceSample {
   latency_ms: number
 }
 
+export interface ModelTraceAssessment {
+  version: 1
+  state: 'unconfirmed'
+  reason: string
+  library_coverage: 'covered' | 'not_covered'
+  candidate_alignment: 'matching' | 'different' | 'not_comparable'
+  route_continuity: 'configuration_consistent' | 'changed' | 'unconfirmed'
+  identity: 'unknown'
+  dispatchable: false
+  mapped_model: string
+}
+
 export interface ModelTraceResult {
   requested_model: string
   reasoning_effort: string
@@ -55,6 +67,7 @@ export interface ModelTraceResult {
   disagreement: boolean
   created_at: string
   budget_deferral?: MonitoringProbeBudgetDeferral
+  assessment?: ModelTraceAssessment
 }
 
 type ModelTraceEvent =
