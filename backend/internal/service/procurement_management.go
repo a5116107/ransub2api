@@ -48,27 +48,58 @@ type ProcurementMembershipScopeSelection struct {
 }
 
 type ProcurementManagementPreviewCommand struct {
-	AccountIDs []int64                               `json:"account_ids"`
-	Scopes     []ProcurementMembershipScopeSelection `json:"scopes,omitempty"`
+	ReviewSaved bool                                  `json:"review_saved,omitempty"`
+	AccountIDs  []int64                               `json:"account_ids,omitempty"`
+	Scopes      []ProcurementMembershipScopeSelection `json:"scopes,omitempty"`
 }
 
 // Internal options reuse the native price evaluator, not a caller verdict.
 type ProcurementManagementEvidence struct {
-	Scopes  []ProcurementMembershipScopeSelection
-	Pricing ProcurementComponentPriceEvaluator
+	ReviewSaved bool
+	Scopes      []ProcurementMembershipScopeSelection
+	Pricing     ProcurementComponentPriceEvaluator
 }
 
 type ProcurementManagementPreview struct {
-	Version      int                                   `json:"version"`
-	State        *ProcurementManagementState           `json:"state"`
-	ObservedAt   time.Time                             `json:"observed_at"`
-	ExpiresAt    time.Time                             `json:"expires_at"`
-	Fingerprint  string                                `json:"fingerprint"`
-	CanConfirm   bool                                  `json:"can_confirm"`
-	Memberships  []ProcurementMembershipReview         `json:"memberships"`
-	Review       *ProcurementManagementReview          `json:"review"`
-	Scopes       []ProcurementMembershipScopeSelection `json:"scopes,omitempty"`
-	ScopeReviews []ProcurementScopeClassification      `json:"scope_reviews,omitempty"`
+	Version         int                                   `json:"version"`
+	State           *ProcurementManagementState           `json:"state"`
+	ObservedAt      time.Time                             `json:"observed_at"`
+	ExpiresAt       time.Time                             `json:"expires_at"`
+	Fingerprint     string                                `json:"fingerprint"`
+	CanConfirm      bool                                  `json:"can_confirm"`
+	Memberships     []ProcurementMembershipReview         `json:"memberships"`
+	Review          *ProcurementManagementReview          `json:"review"`
+	Scopes          []ProcurementMembershipScopeSelection `json:"scopes,omitempty"`
+	ScopeReviews    []ProcurementScopeClassification      `json:"scope_reviews,omitempty"`
+	Reconciliation  *ProcurementMembershipReconciliation  `json:"reconciliation,omitempty"`
+	ReadCompletedAt time.Time                             `json:"read_completed_at,omitzero"`
+}
+
+// A read-only diff of saved review authority, never a qualification or a write
+// command. All covered gates and native protections remain independently visible.
+type ProcurementMembershipReconciliation struct {
+	Version       int                           `json:"version"`
+	Scope         string                        `json:"scope"`
+	Qualification string                        `json:"qualification"`
+	Dispatchable  bool                          `json:"dispatchable"`
+	CanApply      bool                          `json:"can_apply"`
+	Changes       []ProcurementMembershipChange `json:"changes"`
+}
+
+type ProcurementMembershipChange struct {
+	AccountID       int64                             `json:"account_id"`
+	Operation       string                            `json:"operation"`
+	Reason          string                            `json:"reason"`
+	GateState       string                            `json:"gate_state"`
+	MembershipState string                            `json:"membership_state"`
+	Checks          []ProcurementMembershipScopeCheck `json:"checks"`
+}
+
+type ProcurementMembershipScopeCheck struct {
+	ScopeIndex int                             `json:"scope_index"`
+	State      string                          `json:"state"`
+	Reason     string                          `json:"reason"`
+	Review     *ProcurementScopeClassification `json:"review,omitempty"`
 }
 
 type ProcurementManagementCommand struct {
@@ -113,6 +144,9 @@ func ValidProcurementManagementIDs(ids []int64) bool {
 func ParseProcurementManagementPreview(raw []byte) (*ProcurementManagementPreviewCommand, error) {
 	value := gjson.ParseBytes(raw)
 	fields, valid := procurementUniqueObject(value)
+	if len(raw) <= 65536 && gjson.ValidBytes(raw) && valid && procurementCatalogObject(value, "review_saved") && fields["review_saved"].Type == gjson.True {
+		return &ProcurementManagementPreviewCommand{ReviewSaved: true}, nil
+	}
 	if len(raw) > 65536 || !gjson.ValidBytes(raw) || !valid || len(fields) < 1 || len(fields) > 2 || fields["account_ids"].Raw == "" {
 		return nil, ErrProcurementManagementInvalid
 	}

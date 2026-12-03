@@ -6077,3 +6077,21 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 终稿最后追加三个同修订读回负例，原Impact文件159项全部通过；与未变API214/Manager210/i18n3合并覆盖586项，不伪称一次全量运行。最终vue-tsc --noEmit及6路径ESLint --max-warnings=0均exit0。13个变化源码（6Go/6前端/403SQL）按序数字节路径NUL+LF摘要fd4fe782146e442ae80b02bf35b45cbf6d4b124c54432d12941050f1fddfd78e。新TODO/FIXME/XXX及冲突标记0，diff检查通过。
 - C2.3本地实现/数据升级与回退/权限和原界面操作验收完成；持久只存作用域授权，不存绿色资格，不新增auto模式、调度器/worker、表或自动成员写入。原28项20done/8部分不变；下一沿原ownership/tick消费有效授权做资格/差量，保留真实来源/模型/缓存、D席位及生产验收。不运行CI或创建局部PR，不改变production、Release、线上及其数据；仅保存并推自有研发分支。
+
+
+## 2026-12-03 D7.4-C2.4：已授权成员的当前复核与关联差量预演
+
+- 基线e9fda6681、唯一H树/feat；原管理preview要求客户端选择当前关联，`{"review_saved":true}`原始合同实际400/PROCUREMENT_MANAGEMENT_INVALID（service1.434s/exit1）。沿原入口新增互斥只读命令，从已保存v2 scope导出账号；不接收账号、scope或结论，不扩大到未审核来源。v1/v2审核/确认及manual恢复保留。
+- 原同快照来源/价格/答题/可用/账号控制与模型限制计算抽出给两个真实消费者共用，无第二套资格计算器。v3响应逐账号交集全部授权scope，并独立显示当前关系归属、配置门及关联建议；人工、其他修订和原保护/写入者不接管。普通移组保留授权，缺源返回待核。未知不补绿、依赖故障不返回部分成功；末端PG时钟核对证据与30秒窗口，过期收回建议。
+- 结果明确qualification=not_evaluated、dispatchable=false、can_apply=false/can_confirm=false且fingerprint为空，不产生执行凭据。只是关联配置预演，非严格模型/缓存资格、成员执行或发送授权；无schema/worker/调度器或业务出站。原管理页增加复核按钮及五类计数/卡片，按需展开原门组件；失败/迟到/产品变化/到期撤旧，不展示执行按钮。中英原位更新，无新增依赖或并行页面。
+- 首轮真实PG16.577s仅因新测试把DDL和参数UPDATE放进一个prepared statement失败；拆开后同原SQL合同恢复。真实PG/管理员HTTP21.770s/exit0，覆盖重建仓储、价格失效/恢复、移组补回、人工重加、其他修订、手动保护、取消/坏依赖/缺源和并发快照，所有preview独立比对关系/authority/outbox/配置/用量零写入。
+- 扩大验证Windows全Procurement三轮race/service142.370s/exit0，原管理/授权/迁移及新预演真实PG+HTTP三轮repository517.224s/exit0，三包vet通过。新增模型限额失效/恢复与末端真实SQL过期断言后，最后专项三轮repository55.992s/exit0、repository vet通过；旧广覆盖按未变输入复用，不冒充最后一次全量。首lint发现S1030和8分钟超时，已按原规则改为Body.String()；三包完整lint延长为15分钟沿缓存重验，结果待回填。
+- Linux同源码只读bind、复用Go1.27.4及共享模块/构建cache，禁网CGO0/2核6GiB：全Procurement三轮service107.858s、三包vet及全部cmd构建均exit0，输出LINUX_SAVED_REVIEW_OK。--rm容器及任务标签剩余0；新增末轮测试按变化输入另验，不将静态当Linux PG/race运行。
+- 前端原Impact186/API214/Manager210/i18n3同次613项通过；vue-tsc --noEmit及6路径ESLint --max-warnings=0均exit0。Edge原Vue+Tailwind结合真实PG/HTTP脱敏夹具中英×390/1440四视口通过：四种建议、键盘复核/展开、503撤旧与恢复、到期收起、无写控件且横溢false；36个API/28个只读POST、pageerror0。API时间为隔离UI重放平移，不代表生产。最小证据member-saved-review-api.json/browser.json及四图留原evidence根。
+- 浏览器两次stdin ESM均在模块加载前被Node worker继承--input-type拒绝；改内存node -e动态导入。第一次页面夹具因Pinia尚未激活而未挂载，改先激活原Pinia再动态加载组件后通过；没有改应用绕过。各失败均finally关闭Vite/Edge、18442监听0，无临时文件/源码副本。含Remove-Item的验证启动命令在进程创建前被宿主策略拒绝，未创建scratch；后续仅复用已存在的GOTMPDIR，未换工具尝试删除。
+- 收尾发现命令结构体新review_saved路径仍序列化account_ids:null，新增回环红测实际service0.167s/exit1；仅把原字段改omitempty，非空旧选择不变、原parser仍严格拒绝混合输入。末轮专项/静态待回填。原28项20done/8部分保持；C2自动成员、严格身份/缓存、D调度及生产验收开放。
+
+- 最终三包完整原规则lint实际0 issues/exit0（member-saved-review-lint-final.log）；命令回环修正后的service三轮race1.236s/exit0及service差量完整规则lint0 issues已通过。Linux最后命令合同三轮0.049s、repository unit,integration vet及全部cmd构建exit0，输出LINUX_SAVED_REVIEW_FINAL_OK；任务标签容器0。未变的广回归与浏览器证据复用，不重复启动。
+- 终稿12个源码文件按排序路径NUL+LF字节SHA256=473383886c469414b8033f5919185bec645fcb4f7e7f8c3fb44bc56e3287ee5c；无新TODO/FIXME/XXX或冲突标记，git diff --check通过。原规则两个真实消费者共享范围计算，旧内联重复已替换。工作树原位、无新worktree/源码副本/持久容器或临时脚本；仅原evidence根最小截图/HTTP夹具和日志保留，共用缓存不清。
+
+- 中断恢复仅续取原lint45914及Linux45627句柄：均exit0（service差量0 issues、LINUX_SAVED_REVIEW_FINAL_OK），未重跑完成作业。命令omitempty最后输入的管理员HTTP+真实PG再次独立验11.862s/exit0，确认非空旧审核与新review_saved均原路通过。STATE按CRLF也保持8192字节内。

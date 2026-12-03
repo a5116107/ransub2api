@@ -335,6 +335,15 @@ export default {
     boundary: 'Account-level price, procurement-range and source boundaries only. This certifies neither model identity, answer quality, cache, health, quota nor free slots, and is not exact purchase cost or a user quote. C never replaces U. Actual requests still need exact-scope and final-send checks.',
     pages: 'Price-check account pages',
     authorization: {
+      reconciliation: {
+        refresh: 'Review all saved members', title: 'Membership changes · Not applied',
+        boundary: 'Only saved review authority is checked. These are configuration and ownership suggestions, not full supply qualification. No members, protections, probes or routing are changed; model identity and cache still need independent evidence.',
+        expired: 'This evidence snapshot has expired. Old conclusions are hidden; review again.', details: 'Expand {count} authorized scopes and checks',
+        operations: { retain: 'Suggest keeping link', withdraw: 'Suggest withdrawing owned link', restore: 'Restore candidate · Qualification pending', protected: 'Keep ownership / protection', unconfirmed: 'Evidence pending · Defer' },
+        memberships: { current_revision: 'Owned by current review', other_revision: 'Owned by another revision', manual: 'Manually linked', missing: 'Not currently linked', unknown: 'Ownership unconfirmed' },
+        gates: { pass: 'Covered configuration checks passed', fail: 'Configuration checks failed', unknown: 'Configuration evidence pending' },
+        reasons: { constraints_passed: 'Covered configuration checks passed. This is only a link suggestion, not model, cache or dispatch qualification.', constraints_failed: 'Covered configuration requirements are not met. Expand the check results.', constraints_unconfirmed: 'Evidence is missing or not covered; no executable change is proposed.', ownership_unknown: 'Existing ownership is unconfirmed; keep it unchanged.', native_protection: 'Native, quality or manual protections remain in force.', manual_membership: 'The current link is manually maintained and is not claimed.', other_revision: 'The link belongs to another review revision and is not claimed.', other_writer: 'Another rule owns membership changes or recovery; preserve it.', inventory_unconfirmed: 'Coverage or native rule configuration is unconfirmed; keep it unchanged.', source_changed: 'The saved source is missing or changed; review source authority again.', scope_model_not_allowed: 'The product or member no longer allows this model.', scope_review_expired: 'Evidence expired before the review completed; no old conclusion is retained.' }
+      },
       scopeStates: { saved: '{count} review scopes saved. Review reads current evidence; this is not automatic supply.', invalid: 'Saved review scopes are invalid. Ownership confirmation is paused; return to manual management to recover.' },
       manual: 'Return to manual',
       ready: 'Selected existing memberships can be claimed for review. This does not pass price, quality or automatic-execution checks.', blocked: 'Selected memberships have blockers. No change has run; resolve the reasons shown for each item.',

@@ -3,6 +3,7 @@
 package repository_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -200,6 +201,50 @@ func TestProcurementManagementAdminHTTP(t *testing.T) {
 		require.Equal(t, 2, current.Data.Version)
 		require.Equal(t, "saved", current.Data.ScopeState)
 		require.Equal(t, p.Scopes, current.Data.Scopes)
+		for role, code := range map[string]int{"": 401, "user": 403, "observer": 403} {
+			require.Equal(t, code, run(http.MethodPost, "/preview", role, `{"review_saved":true}`).Code)
+		}
+		reviewFixtures := map[string]json.RawMessage{}
+		reviewSaved := func(name, operation string) {
+			t.Helper()
+			before := snapshotManagementHTTP(t, db, product)
+			response := run(http.MethodPost, "/preview", "admin", `{"review_saved":true}`)
+			require.Equal(t, 200, response.Code, response.Body.String())
+			require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+			var result struct {
+				Data service.ProcurementManagementPreview `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+			require.Equal(t, 3, result.Data.Version)
+			require.False(t, result.Data.CanConfirm)
+			require.Empty(t, result.Data.Fingerprint)
+			require.NotNil(t, result.Data.Reconciliation)
+			require.Len(t, result.Data.Reconciliation.Changes, 1)
+			require.Equal(t, operation, result.Data.Reconciliation.Changes[0].Operation)
+			require.Equal(t, "not_evaluated", result.Data.Reconciliation.Qualification)
+			require.False(t, result.Data.Reconciliation.CanApply)
+			require.False(t, result.Data.Reconciliation.Dispatchable)
+			require.Equal(t, before, snapshotManagementHTTP(t, db, product))
+			require.Equal(t, 400, run(http.MethodPut, "", "admin", response.Body.String()).Code)
+			reviewFixtures[name] = append(json.RawMessage(nil), response.Body.Bytes()...)
+		}
+		reviewSaved("retained", "retain")
+		_, err = db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, product)
+		require.NoError(t, err)
+		reviewSaved("withdrawn", "withdraw")
+		_, err = db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=2 WHERE id=$1`, product)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, account, product)
+		require.NoError(t, err)
+		reviewSaved("restored", "restore")
+		_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, product)
+		require.NoError(t, err)
+		reviewSaved("protected", "protected")
+		if fixturePath := os.Getenv("SUB2API_TEST_MEMBER_REVIEW_FIXTURE"); fixturePath != "" {
+			encoded, err := json.Marshal(reviewFixtures)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(fixturePath, encoded, 0600))
+		}
 		implicit := run(http.MethodPost, "/preview", "admin", ids)
 		require.Equal(t, 200, implicit.Code, implicit.Body.String())
 		var inherited struct {
@@ -232,4 +277,17 @@ func TestProcurementManagementAdminHTTP(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 503, run(http.MethodGet, "", "admin", "").Code)
 	require.Equal(t, 503, run(http.MethodPut, "", "admin", `{"version":1,"mode":"manual","expected_revision":3}`).Code)
+}
+
+func snapshotManagementHTTP(t *testing.T, db *sql.DB, product int64) string {
+	t.Helper()
+	var raw string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT jsonb_build_object(
+ 'product',(SELECT to_jsonb(g) FROM groups g WHERE id=$1),
+ 'accounts',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
+ 'memberships',(SELECT jsonb_agg(to_jsonb(ag) ORDER BY account_id,group_id) FROM account_groups ag),
+ 'outbox',(SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM scheduler_outbox e),
+ 'usage',(SELECT count(*) FROM usage_logs),
+ 'leases',(SELECT count(*) FROM monitoring_probe_budget_leases))::text`, product).Scan(&raw))
+	return raw
 }

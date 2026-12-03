@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C2.3 verified; base5fa8162cf. Saved scopes + manual recovery.
-PG3 143.943s; UI586/browser4; Win/Linux/lint0. No CI/deploy.
-Next C2 qualification/diff; model/cache evidence still open.
+C2.4 verified; base e9fda6681. Saved-authority readonly diff.
+PG3 55.992s; UI613/Edge4; Win/Linux/lint0. No CI/deploy.
+Next C2 qualification/auto; real model/cache evidence open.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -46,7 +46,8 @@ Next C2 qualification/diff; model/cache evidence still open.
 | D7 | in_progress | 清册/监测/请求面板已验；资格/路由/接管待验 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
-| D7.4-C2.3 | done | scope持久/复核/迁移恢复、双平台及原管理页兼容已验；非auto |
+| D7.4-C2.3 | done | scope持久/恢复及双平台已验；非auto |
+| D7.4-C2.4 | done | 授权差量/PG/HTTP/UI/双平台已验；非auto |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
 | D7.4-B2.2 | done | 四分项/同快照/v5及峰谷/权限/PG/UI已验；不授予准入 |
@@ -84,7 +85,7 @@ Next C2 qualification/diff; model/cache evidence still open.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-C2.3已验；沿原ownership/tick消费持久授权补资格/自动差量，严格证据与D继续开放。
+C2.4已验；继续资格消费/授权auto，严格模型/缓存与D开放。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

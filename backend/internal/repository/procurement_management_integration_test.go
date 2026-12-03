@@ -807,3 +807,228 @@ func TestProcurementManagementScopeAuthorizationSubset(t *testing.T) {
 	require.Equal(t, 1, saved.CurrentOwned)
 	require.Equal(t, 1, saved.RetainedOwned)
 }
+
+func (f managementFixture) reviewSnapshot(t *testing.T) string {
+	t.Helper()
+	var raw string
+	require.NoError(t, f.db.QueryRowContext(t.Context(), `SELECT jsonb_build_object(
+ 'management',(SELECT procurement_management FROM groups WHERE id=$1),
+ 'bindings',(SELECT jsonb_agg(to_jsonb(a) ORDER BY account_id,group_id) FROM account_groups a),
+ 'outbox',(SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM scheduler_outbox e),
+ 'sources',(SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM procurement_supplier_group_accounts m))::text`, f.product).Scan(&raw))
+	return raw + f.preserved(t)
+}
+
+func (f managementFixture) reviewSaved(t *testing.T) *service.ProcurementManagementPreview {
+	t.Helper()
+	before := f.reviewSnapshot(t)
+	// A separately constructed repository reads only saved authority.
+	restarted := assertions.Type[*channelRepository](t, NewChannelRepository(f.db))
+	out, err := restarted.PreviewProcurementManagement(t.Context(), f.product, nil, service.ProcurementManagementEvidence{ReviewSaved: true})
+	require.NoError(t, err)
+	require.Equal(t, before, f.reviewSnapshot(t), "saved review must not change ownership, outbox, settings, probes, usage or authority")
+	require.Equal(t, 3, out.Version)
+	require.False(t, out.CanConfirm)
+	require.Empty(t, out.Fingerprint, "read-only differences never issue a write confirmation")
+	require.False(t, out.ReadCompletedAt.Before(out.ObservedAt))
+	require.NotNil(t, out.Reconciliation)
+	require.Equal(t, "saved_review_authority", out.Reconciliation.Scope)
+	require.Equal(t, "not_evaluated", out.Reconciliation.Qualification)
+	require.False(t, out.Reconciliation.CanApply)
+	require.False(t, out.Reconciliation.Dispatchable)
+	require.Equal(t, out.State.Scopes, out.Scopes)
+	require.Len(t, out.Reconciliation.Changes, len(out.Memberships))
+	for _, change := range out.Reconciliation.Changes {
+		require.NotEmpty(t, change.Checks)
+		for _, check := range change.Checks {
+			require.Equal(t, change.AccountID, out.Scopes[check.ScopeIndex].Request.AccountID)
+			if check.Review != nil {
+				require.Equal(t, "not_evaluated", check.Review.Qualification)
+				require.False(t, check.Review.SourceObservation.Dispatchable)
+			}
+		}
+	}
+	return out
+}
+
+func TestProcurementManagementSavedReviewLifecycle(t *testing.T) {
+	f := newManagementFixture(t)
+	ctx := t.Context()
+	_, err := f.repo.PreviewProcurementManagement(ctx, f.product, nil, service.ProcurementManagementEvidence{ReviewSaved: true})
+	require.ErrorIs(t, err, service.ErrProcurementManagementConflict, "manual products must not infer review authority")
+	input := f.sourceScope(t)
+	second := input.Scopes[0]
+	second.Request.Scope.Stream = false
+	input.Scopes = append(input.Scopes, second)
+	preview, err := f.repo.PreviewProcurementManagement(ctx, f.product, []int64{f.ids[0]}, input)
+	require.NoError(t, err)
+	require.True(t, preview.CanConfirm)
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, scopeManagementCommand(preview))
+	require.NoError(t, err)
+	out := f.reviewSaved(t)
+	require.Len(t, out.Reconciliation.Changes, 1)
+	change := out.Reconciliation.Changes[0]
+	require.Equal(t, "retain", change.Operation)
+	require.Equal(t, "pass", change.GateState)
+	require.Equal(t, "current_revision", change.MembershipState)
+	require.Len(t, change.Checks, 2, "all authorized scopes must participate, not only one green sample")
+	_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, f.product)
+	require.NoError(t, err)
+	out = f.reviewSaved(t)
+	require.Equal(t, "withdraw", out.Reconciliation.Changes[0].Operation)
+	require.Equal(t, "fail", out.Reconciliation.Changes[0].GateState)
+	_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=2 WHERE id=$1`, f.product)
+	require.NoError(t, err)
+	require.Equal(t, "retain", f.reviewSaved(t).Reconciliation.Changes[0].Operation)
+	bindings := newAccountRepositoryWithSQL(f.client, f.db, nil)
+	require.NoError(t, bindings.RemoveFromGroup(ctx, f.ids[0], f.product))
+	out = f.reviewSaved(t)
+	require.Equal(t, "restore", out.Reconciliation.Changes[0].Operation)
+	require.Equal(t, "missing", out.Reconciliation.Changes[0].MembershipState)
+	require.Equal(t, preview.Scopes, out.State.Scopes, "ordinary removal must retain saved review authority")
+	require.NoError(t, bindings.AddToGroup(ctx, f.ids[0], f.product, 7))
+	out = f.reviewSaved(t)
+	require.Equal(t, "protected", out.Reconciliation.Changes[0].Operation)
+	require.Equal(t, "manual_membership", out.Reconciliation.Changes[0].Reason)
+	_, err = f.db.ExecContext(ctx, `UPDATE account_groups SET ownership='{"version":1,"kind":"procurement","revision":2}' WHERE account_id=$1 AND group_id=$2`, f.ids[0], f.product)
+	require.NoError(t, err)
+	out = f.reviewSaved(t)
+	require.Equal(t, "protected", out.Reconciliation.Changes[0].Operation)
+	require.Equal(t, "other_revision", out.Reconciliation.Changes[0].Reason)
+	_, err = f.db.ExecContext(ctx, `UPDATE account_groups SET ownership='{"version":1,"kind":"procurement","revision":1}' WHERE account_id=$1 AND group_id=$2;`, f.ids[0], f.product)
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, f.ids[0])
+	require.NoError(t, err)
+	out = f.reviewSaved(t)
+	require.Equal(t, "protected", out.Reconciliation.Changes[0].Operation)
+	require.Contains(t, out.Memberships[0].Protections, "manual_restriction")
+}
+
+func TestProcurementManagementSavedReviewFailureAndRecovery(t *testing.T) {
+	f := newManagementFixture(t)
+	ctx := t.Context()
+	input := f.sourceScope(t)
+	preview, err := f.repo.PreviewProcurementManagement(ctx, f.product, []int64{f.ids[0]}, input)
+	require.NoError(t, err)
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, scopeManagementCommand(preview))
+	require.NoError(t, err)
+	before := f.reviewSnapshot(t)
+	for _, evidence := range []service.ProcurementManagementEvidence{
+		{ReviewSaved: true, Scopes: input.Scopes},
+		{ReviewSaved: true, Scopes: []service.ProcurementMembershipScopeSelection{}},
+	} {
+		_, err := f.repo.PreviewProcurementManagement(ctx, f.product, nil, evidence)
+		require.ErrorIs(t, err, service.ErrProcurementManagementInvalid)
+	}
+	_, err = f.repo.PreviewProcurementManagement(ctx, f.product, []int64{f.ids[0]}, service.ProcurementManagementEvidence{ReviewSaved: true})
+	require.ErrorIs(t, err, service.ErrProcurementManagementInvalid)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = f.repo.PreviewProcurementManagement(cancelled, f.product, nil, service.ProcurementManagementEvidence{ReviewSaved: true})
+	require.Error(t, err)
+	require.Equal(t, before, f.reviewSnapshot(t))
+	_, err = f.db.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES($1,'broken') ON CONFLICT(key) DO UPDATE SET value='broken'`, service.ProcurementCatalogSettingKey)
+	require.NoError(t, err)
+	_, err = f.repo.PreviewProcurementManagement(ctx, f.product, nil, service.ProcurementManagementEvidence{ReviewSaved: true})
+	require.Error(t, err, "a failed dependency must not return a partial green diff")
+	_, err = f.db.ExecContext(ctx, `DELETE FROM settings WHERE key=$1`, service.ProcurementCatalogSettingKey)
+	require.NoError(t, err)
+	require.Equal(t, "retain", f.reviewSaved(t).Reconciliation.Changes[0].Operation)
+	_, err = f.db.ExecContext(ctx, `UPDATE account_groups SET allowed_models='["other-model"]' WHERE account_id=$1 AND group_id=$2`, f.ids[0], f.product)
+	require.NoError(t, err)
+	modelRestricted := f.reviewSaved(t)
+	require.Equal(t, "withdraw", modelRestricted.Reconciliation.Changes[0].Operation)
+	require.Equal(t, "scope_model_not_allowed", modelRestricted.Reconciliation.Changes[0].Checks[0].Reason)
+	_, err = f.db.ExecContext(ctx, `UPDATE account_groups SET allowed_models='["sol"]' WHERE account_id=$1 AND group_id=$2`, f.ids[0], f.product)
+	require.NoError(t, err)
+	require.Equal(t, "retain", f.reviewSaved(t).Reconciliation.Changes[0].Operation)
+	_, err = f.db.ExecContext(ctx, `DELETE FROM procurement_supplier_group_accounts WHERE id=$1`, input.Scopes[0].SourceMapping.ID)
+	require.NoError(t, err)
+	out := f.reviewSaved(t)
+	require.Equal(t, "unconfirmed", out.Reconciliation.Changes[0].Operation)
+	require.Equal(t, "source_changed", out.Reconciliation.Changes[0].Checks[0].Reason)
+	_, err = f.db.ExecContext(ctx, `ALTER TABLE groups DROP CONSTRAINT groups_procurement_management_contract`)
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(ctx, `UPDATE groups SET procurement_management=jsonb_set(procurement_management,'{scopes}','null') WHERE id=$1`, f.product)
+	require.NoError(t, err)
+	_, err = f.repo.PreviewProcurementManagement(ctx, f.product, nil, service.ProcurementManagementEvidence{ReviewSaved: true})
+	require.ErrorIs(t, err, service.ErrProcurementManagementConflict, "invalid authority cannot expand into a product-wide scan")
+}
+
+func TestProcurementManagementSavedReviewSnapshot(t *testing.T) {
+	f := newManagementFixture(t)
+	ctx := t.Context()
+	input := f.sourceScope(t)
+	second := input.Scopes[0]
+	second.Request.Scope.Stream = false
+	input.Scopes = append(input.Scopes, second)
+	p, err := f.repo.PreviewProcurementManagement(ctx, f.product, []int64{f.ids[0]}, input)
+	require.NoError(t, err)
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, scopeManagementCommand(p))
+	require.NoError(t, err)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	// The pricing callback is inside the existing repeatable-read transaction.
+	// Both scopes must see the same Group even after another writer commits.
+	evaluator := func(ctx context.Context, price service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+		once.Do(func() { close(entered); <-release })
+		return nil
+	}
+	type result struct {
+		preview *service.ProcurementManagementPreview
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := f.repo.PreviewProcurementManagement(ctx, f.product, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: evaluator})
+		done <- result{out, err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("native scope evaluation did not enter the price callback")
+	}
+	_, updateErr := f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, f.product)
+	close(release)
+	require.NoError(t, updateErr)
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("snapshot review did not finish")
+	}
+	require.NoError(t, got.err)
+	require.Equal(t, "retain", got.preview.Reconciliation.Changes[0].Operation, "a single response must not mix old and new product prices")
+	require.Len(t, got.preview.Reconciliation.Changes[0].Checks, 2)
+	require.Equal(t, "withdraw", f.reviewSaved(t).Reconciliation.Changes[0].Operation, "a new snapshot must observe the committed price")
+}
+
+func TestProcurementManagementSavedReviewExpiry(t *testing.T) {
+	f := newManagementFixture(t)
+	ctx := t.Context()
+	input := f.sourceScope(t)
+	p, err := f.repo.PreviewProcurementManagement(ctx, f.product, []int64{f.ids[0]}, input)
+	require.NoError(t, err)
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, scopeManagementCommand(p))
+	require.NoError(t, err)
+	before := f.reviewSnapshot(t)
+	tx, err := f.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	var observed time.Time
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT clock_timestamp()-interval '31 seconds'`).Scan(&observed))
+	out, err := buildProcurementManagementPreview(ctx, tx, f.product, nil, observed, service.ProcurementManagementEvidence{ReviewSaved: true})
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	require.False(t, out.ReadCompletedAt.Before(out.ExpiresAt))
+	change := out.Reconciliation.Changes[0]
+	require.Equal(t, "unconfirmed", change.Operation)
+	require.Equal(t, "unknown", change.GateState)
+	require.Equal(t, "scope_review_expired", change.Reason)
+	for _, check := range change.Checks {
+		require.Equal(t, "unknown", check.State)
+		require.Equal(t, "scope_review_expired", check.Reason)
+	}
+	require.Equal(t, before, f.reviewSnapshot(t))
+}

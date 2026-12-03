@@ -4,7 +4,7 @@ import ProcurementProductImpactView from '../ProcurementProductImpact.vue'
 import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import { applyProcurementRecipe, previewProcurementProductImpact, readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementState, type ProcurementManagementPreview, type ProcurementManagementReview, type ProcurementProductImpact, type ProcurementSourceInventory, type ProcurementWriterReview } from '@/api/admin/procurementCatalog'
-import { validProcurementProductImpact, validProcurementManagementPreview, validProcurementManagementState } from '@/utils/procurementProductImpact'
+import { validProcurementProductImpact, validProcurementManagementPreview, validProcurementManagementState, validProcurementManagementReconciliation } from '@/utils/procurementProductImpact'
 import zh from '@/i18n/locales/zh/upstreamOps'
 import en from '@/i18n/locales/en/upstreamOps'
 import { listQualityPresets, type QualityRulePreset } from '@/api/admin/accountQuality'
@@ -80,6 +80,30 @@ const scopedManagementPreviewFixture = (): ProcurementManagementPreview => {
       evaluated_gates: { version: 6, state: 'pass', reason: 'all_evaluated_gates_passed', passed_gates: 4, required_gates: 4, evaluated_at: at, valid_until: until,
         gates: ['price', 'account_controls', 'source_registration', 'source_group'].map(key => ({ key, state: 'pass', reason: key === 'price' ? 'price_constraints_passed' : key + '_passed', valid_until: key === 'source_registration' ? source.valid_until : until })) }
     } }]
+  return value
+}
+const reconciliationFixture = (operation: 'retain' | 'protected' | 'restore' | 'unconfirmed' = 'retain'): ProcurementManagementPreview => {
+  const value = scopedManagementPreviewFixture(), review = value.scope_reviews![0]!
+  value.version = 3; value.can_confirm = false; value.fingerprint = ''; value.read_completed_at = value.observed_at
+  value.memberships[0]!.protections = []
+  value.memberships[0]!.ownership = { version: 1, kind: 'procurement', revision: value.state.revision }
+  value.reconciliation = { version: 1, scope: 'saved_review_authority', qualification: 'not_evaluated', dispatchable: false, can_apply: false,
+    changes: [{ account_id: 9, operation, reason: 'constraints_passed', gate_state: 'pass', membership_state: 'current_revision', checks: [{ scope_index: 0, state: 'pass', reason: 'constraints_passed', review }] }] }
+  delete value.scope_reviews
+  const change = value.reconciliation.changes[0]!
+  if (operation === 'protected') {
+    value.memberships[0]!.ownership = null
+    change.membership_state = 'manual'; change.reason = 'manual_membership'
+  } else if (operation === 'restore') {
+    value.memberships[0]!.ownership = null; value.memberships[0]!.claimable = false; value.memberships[0]!.reasons = ['membership_missing']
+    value.review.source_inventory!.accounts.find(a => a.account_id === 9)!.in_product = false
+    value.review.source_inventory!.unbound_approved_accounts++
+    change.membership_state = 'missing'
+    review.product_procurement!.candidate!.in_product = false
+  } else if (operation === 'unconfirmed') {
+    change.gate_state = 'unknown'; change.reason = 'constraints_unconfirmed'
+    change.checks = [{ scope_index: 0, state: 'unknown', reason: 'source_changed' }]
+  }
   return value
 }
 async function selectedManagement(w: ReturnType<typeof mount>) {
@@ -954,5 +978,79 @@ describe('persisted source scope review compatibility', () => {
   it.each([zh, en])('includes plain-language saved/invalid scopes and original blocking reasons', messages => {
     for (const text of Object.values(messages.productImpact.authorization.scopeStates)) expect(text).toBeTypeOf('string')
     for (const key of ['scope_constraints_unconfirmed', 'scope_model_not_allowed', 'scope_review_expired']) expect(messages.productImpact.authorization.reasons[key as keyof typeof messages.productImpact.authorization.reasons]).toBeTypeOf('string')
+  })
+})
+
+
+describe('saved-authority reconciliation', () => {
+  it.each(['retain', 'restore', 'protected', 'unconfirmed'] as const)('validates the read-only %s conclusion without treating it as qualification', operation => {
+    expect(validProcurementManagementReconciliation(reconciliationFixture(operation), 2)).toBe(true)
+  })
+  it.each([
+    (v: ProcurementManagementPreview) => { Object.assign(v.reconciliation!, { can_apply: true }) },
+    (v: ProcurementManagementPreview) => { Object.assign(v.reconciliation!, { dispatchable: true }) },
+    (v: ProcurementManagementPreview) => { Object.assign(v.reconciliation!, { qualification: 'pass' }) },
+    (v: ProcurementManagementPreview) => { Object.assign(v.reconciliation!.changes, { 0: null }) },
+    (v: ProcurementManagementPreview) => { Object.assign(v.reconciliation!.changes[0]!, { operation: 'protected', reason: 'manual_membership' }) },
+    (v: ProcurementManagementPreview) => { v.can_confirm = true },
+    (v: ProcurementManagementPreview) => { v.fingerprint = 'a'.repeat(64) },
+    (v: ProcurementManagementPreview) => { v.reconciliation!.changes[0]!.account_id = 100 },
+    (v: ProcurementManagementPreview) => { v.reconciliation!.changes[0]!.checks.push(v.reconciliation!.changes[0]!.checks[0]!) },
+    (v: ProcurementManagementPreview) => { v.reconciliation!.changes[0]!.checks = [] },
+    (v: ProcurementManagementPreview) => { v.reconciliation!.changes[0]!.operation = 'restore' },
+    (v: ProcurementManagementPreview) => { v.reconciliation!.changes[0]!.gate_state = 'unknown' },
+    (v: ProcurementManagementPreview) => { v.state.scopes = [] },
+    (v: ProcurementManagementPreview) => { v.read_completed_at = 'invalid' },
+    (v: ProcurementManagementPreview) => { v.reconciliation!.changes[0]!.checks[0]!.reason = 'source_changed' },
+    (v: ProcurementManagementPreview) => { v.reconciliation!.changes[0]!.checks[0]!.review!.source_observation!.revision++ }
+  ])('rejects malformed, unbound or executable-looking response %#', mutate => {
+    const value = reconciliationFixture(); mutate(value)
+    expect(validProcurementManagementReconciliation(value, 2)).toBe(false)
+  })
+  it.each(['retain', 'restore', 'protected', 'unconfirmed'] as const)('shows %s without selecting a current member or exposing a write control', async operation => {
+    const next = reconciliationFixture(operation)
+    vi.mocked(readProcurementManagement).mockResolvedValue(next.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(next)
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    expect(previewProcurementManagement).toHaveBeenLastCalledWith(2, 'saved', expect.any(AbortSignal))
+    expect(w.get('[data-testid="management-reconciliation-operation"]').text()).toContain(p + 'authorization.reconciliation.operations.' + operation)
+    expect(w.get('[data-testid="management-reconciliation-count-' + operation + '"]').text()).toBe('1')
+    expect(w.find('[data-testid="management-confirm"]').exists()).toBe(false)
+    expect(saveProcurementManagement).not.toHaveBeenCalled()
+  })
+  it('removes old conclusions on failed recheck and recovers only from a new response', async () => {
+    const next = reconciliationFixture()
+    vi.mocked(readProcurementManagement).mockResolvedValue(next.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValueOnce(next).mockRejectedValueOnce({ status: 503 }).mockResolvedValueOnce(next)
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="management-reconciliation"]').exists()).toBe(true)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="management-reconciliation"]').exists()).toBe(false)
+    expect(w.find('[data-testid="management-error"]').exists()).toBe(true)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="management-reconciliation"]').exists()).toBe(true)
+  })
+  it('hides expired conclusions instead of retaining a green result', async () => {
+    vi.useFakeTimers()
+    const next = reconciliationFixture()
+    vi.mocked(readProcurementManagement).mockResolvedValue(next.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(next)
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    await vi.advanceTimersByTimeAsync(31000)
+    expect(w.find('[data-testid="management-reconciliation-operation"]').exists()).toBe(false)
+    expect(w.find('[data-testid="management-reconciliation-expired"]').exists()).toBe(true)
+  })
+  it('ignores a late review when the selected product changes', async () => {
+    const next = reconciliationFixture()
+    vi.mocked(readProcurementManagement).mockResolvedValue(next.state)
+    let resolve!: (v: ProcurementManagementPreview) => void
+    vi.mocked(previewProcurementManagement).mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    await choose(w, 3); resolve(next); await flushPromises()
+    expect(w.find('[data-testid="management-reconciliation"]').exists()).toBe(false)
   })
 })

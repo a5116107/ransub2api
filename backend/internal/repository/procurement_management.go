@@ -81,7 +81,11 @@ func (r *channelRepository) PreviewProcurementManagement(ctx context.Context, id
 	if err := procurementManagementAccess(ctx, id); err != nil {
 		return nil, err
 	}
-	if !service.ValidProcurementManagementIDs(ids) || len(evidence) > 1 {
+	if len(evidence) > 1 {
+		return nil, service.ErrProcurementManagementInvalid
+	}
+	reviewSaved := len(evidence) == 1 && evidence[0].ReviewSaved
+	if reviewSaved && (len(ids) != 0 || evidence[0].Scopes != nil) || !reviewSaved && !service.ValidProcurementManagementIDs(ids) {
 		return nil, service.ErrProcurementManagementInvalid
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
@@ -100,6 +104,17 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	state, err := readProcurementManagement(ctx, tx, id)
 	if err != nil {
 		return nil, err
+	}
+	reviewSaved := len(evidence) == 1 && evidence[0].ReviewSaved
+	if reviewSaved {
+		if state.Version != 2 || state.Mode != "review" || state.ScopeState != "saved" {
+			return nil, service.ErrProcurementManagementConflict
+		}
+		for _, scope := range state.Scopes {
+			selected = append(selected, scope.Request.AccountID)
+		}
+		slices.Sort(selected)
+		selected = slices.Compact(selected)
 	}
 	// Omission reuses saved authorization, never silently downgrades it to
 	// an unscoped review. Explicit scopes are a new administrator selection.
@@ -210,6 +225,9 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 		}
 	}
 	out.ObservedAt, out.ExpiresAt = observed, observed.Add(service.ProcurementManagementPreviewTTL)
+	if reviewSaved {
+		return reviewSavedProcurementMemberships(ctx, tx, group, accounts, out, evidence[0].Pricing)
+	}
 	scopeAuthority, err := reviewProcurementManagementScopes(ctx, tx, group, accounts, out, evidence...)
 	if err != nil {
 		return nil, err
@@ -442,20 +460,15 @@ func reviewProcurementManagementScopes(ctx context.Context, tx *sql.Tx, group *s
 	mappingIDs := make([]int64, 0, len(out.Scopes))
 	for _, selection := range out.Scopes {
 		mappingIDs = append(mappingIDs, selection.SourceMapping.ID)
-		command := &service.ProcurementPreviewCommand{EvaluateCandidate: true, ProductGroupID: &group.ID, SourceMapping: &selection.SourceMapping, Requests: []service.ProfitPreviewRequestScope{selection.Request}}
-		result, err := previewProcurementClassificationInTx(ctx, tx, command, time.Now(), false, pricing...)
+		row, err := previewProcurementManagementScope(ctx, tx, group.ID, selection, pricing...)
 		if err != nil {
 			if errors.Is(err, service.ErrProcurementSourceMappingConflict) {
 				return nil, service.ErrProcurementManagementConflict
 			}
 			return nil, err
 		}
-		if len(result.Results) != 1 {
-			return nil, service.ErrProcurementManagementUnavailable
-		}
-		row := result.Results[0]
 		out.ScopeReviews = append(out.ScopeReviews, row)
-		passed := row.Product != nil && row.Product.EvaluatedGates != nil && row.Product.EvaluatedGates.Version == 6 && row.Product.EvaluatedGates.State == "pass" && row.Product.EvaluatedGates.ValidUntil != nil
+		passed, restriction := procurementManagementScopePassed(group, accounts, selection, row)
 		d := decision{}
 		if row.Product != nil {
 			if gates := row.Product.EvaluatedGates; gates != nil {
@@ -474,22 +487,7 @@ func reviewProcurementManagementScopes(ctx context.Context, tx *sql.Tx, group *s
 				d.Components = &value
 			}
 		}
-		if group.ProcurementPolicy != nil && group.ProcurementPolicy.TextCost == "required" && (row.Product == nil || row.Product.ComponentPrice == nil || row.Product.ComponentPrice.Version != 2) {
-			passed = false
-		}
 		decisions = append(decisions, d)
-		restriction := ""
-		if !group.ModelAllowlist.Allows(selection.Request.PublicModel) {
-			restriction = "scope_model_not_allowed"
-		}
-		for i := range accounts {
-			if accounts[i].ID == selection.Request.AccountID && !accounts[i].IsModelAllowedInGroup(&group.ID, selection.Request.PublicModel) {
-				restriction = "scope_model_not_allowed"
-			}
-		}
-		if restriction != "" {
-			passed = false
-		}
 		if !passed {
 			out.CanConfirm = false
 			for i := range out.Memberships {
@@ -530,4 +528,135 @@ func reviewProcurementManagementScopes(ctx context.Context, tx *sql.Tx, group *s
 		Authority json.RawMessage
 		Decisions []decision
 	}{authority, decisions})
+}
+
+// Both confirmation and saved-authority review use the original classification
+// consumer in the caller's SQL snapshot. Neither reads a cached green label.
+func previewProcurementManagementScope(ctx context.Context, tx *sql.Tx, groupID int64, selection service.ProcurementMembershipScopeSelection, pricing ...service.ProcurementComponentPriceEvaluator) (service.ProcurementScopeClassification, error) {
+	command := &service.ProcurementPreviewCommand{EvaluateCandidate: true, ProductGroupID: &groupID, SourceMapping: &selection.SourceMapping, Requests: []service.ProfitPreviewRequestScope{selection.Request}}
+	result, err := previewProcurementClassificationInTx(ctx, tx, command, time.Now(), false, pricing...)
+	if err != nil {
+		return service.ProcurementScopeClassification{}, err
+	}
+	if len(result.Results) != 1 {
+		return service.ProcurementScopeClassification{}, service.ErrProcurementManagementUnavailable
+	}
+	return result.Results[0], nil
+}
+
+func procurementManagementScopePassed(group *service.Group, accounts []service.Account, selection service.ProcurementMembershipScopeSelection, row service.ProcurementScopeClassification) (bool, string) {
+	passed := row.Product != nil && row.Product.EvaluatedGates != nil && row.Product.EvaluatedGates.Version == 6 && row.Product.EvaluatedGates.State == "pass" && row.Product.EvaluatedGates.ValidUntil != nil
+	if group.ProcurementPolicy != nil && group.ProcurementPolicy.TextCost == "required" && (row.Product == nil || row.Product.ComponentPrice == nil || row.Product.ComponentPrice.Version != 2) {
+		passed = false
+	}
+	restriction := ""
+	if !group.ModelAllowlist.Allows(selection.Request.PublicModel) {
+		restriction = "scope_model_not_allowed"
+	}
+	for i := range accounts {
+		if accounts[i].ID == selection.Request.AccountID && !accounts[i].IsModelAllowedInGroup(&group.ID, selection.Request.PublicModel) {
+			restriction = "scope_model_not_allowed"
+		}
+	}
+	return passed && restriction == "", restriction
+}
+
+func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *service.Group, accounts []service.Account, out *service.ProcurementManagementPreview, evaluator service.ProcurementComponentPriceEvaluator) (*service.ProcurementManagementPreview, error) {
+	out.Version, out.CanConfirm = 3, false
+	out.Scopes = out.State.Scopes
+	out.ExpiresAt = out.ObservedAt.Add(service.ProcurementPreviewTTL)
+	out.Reconciliation = &service.ProcurementMembershipReconciliation{Version: 1, Scope: "saved_review_authority", Qualification: "not_evaluated", Changes: []service.ProcurementMembershipChange{}}
+	var pricing []service.ProcurementComponentPriceEvaluator
+	if evaluator != nil {
+		pricing = append(pricing, evaluator)
+	}
+	for _, member := range out.Memberships {
+		change := service.ProcurementMembershipChange{AccountID: member.AccountID, Operation: "unconfirmed", Reason: "constraints_unconfirmed", GateState: "pass", MembershipState: "missing", Checks: []service.ProcurementMembershipScopeCheck{}}
+		for index, selection := range out.Scopes {
+			if selection.Request.AccountID != member.AccountID {
+				continue
+			}
+			check := service.ProcurementMembershipScopeCheck{ScopeIndex: index, State: "unknown", Reason: "constraints_unconfirmed"}
+			row, err := previewProcurementManagementScope(ctx, tx, group.ID, selection, pricing...)
+			if err != nil {
+				if !errors.Is(err, service.ErrProcurementSourceMappingConflict) {
+					return nil, err
+				}
+				check.Reason = "source_changed"
+			} else {
+				check.Review = &row
+				passed, restriction := procurementManagementScopePassed(group, accounts, selection, row)
+				switch {
+				case restriction != "":
+					check.State, check.Reason = "fail", restriction
+				case passed:
+					check.State, check.Reason = "pass", "constraints_passed"
+				case row.Product != nil && row.Product.EvaluatedGates != nil && row.Product.EvaluatedGates.State == "fail":
+					check.State, check.Reason = "fail", "constraints_failed"
+				}
+				if row.Product != nil && row.Product.EvaluatedGates != nil {
+					until := row.Product.EvaluatedGates.ValidUntil
+					if until != nil && until.Before(out.ExpiresAt) {
+						out.ExpiresAt = *until
+					}
+				}
+			}
+			if check.State == "fail" || check.State == "unknown" && change.GateState == "pass" {
+				change.GateState = check.State
+			}
+			change.Checks = append(change.Checks, check)
+		}
+		missing := slices.Contains(member.Reasons, "membership_missing")
+		switch {
+		case slices.Contains(member.Reasons, "ownership_unknown"):
+			change.MembershipState = "unknown"
+		case !missing && member.Ownership == nil:
+			change.MembershipState = "manual"
+		case member.Ownership != nil && member.Ownership.Revision == out.State.Revision:
+			change.MembershipState = "current_revision"
+		case member.Ownership != nil:
+			change.MembershipState = "other_revision"
+		}
+		switch {
+		case change.MembershipState == "unknown":
+			change.Reason = "ownership_unknown"
+		case len(member.Protections) > 0:
+			change.Operation, change.Reason = "protected", "native_protection"
+		case change.MembershipState == "manual":
+			change.Operation, change.Reason = "protected", "manual_membership"
+		case change.MembershipState == "other_revision":
+			change.Operation, change.Reason = "protected", "other_revision"
+		case slices.Contains(member.Reasons, "quality_membership_conflict") || slices.Contains(member.Reasons, "native_membership_conflict"):
+			change.Operation, change.Reason = "protected", "other_writer"
+		case slices.Contains(member.Reasons, "inventory_incomplete") || slices.Contains(member.Reasons, "quality_unknown") || slices.Contains(member.Reasons, "native_unknown"):
+			change.Reason = "inventory_unconfirmed"
+		case change.GateState == "fail" && change.MembershipState == "current_revision":
+			change.Operation, change.Reason = "withdraw", "constraints_failed"
+		case change.GateState == "pass" && change.MembershipState == "current_revision":
+			change.Operation, change.Reason = "retain", "constraints_passed"
+		case change.GateState == "pass" && change.MembershipState == "missing":
+			change.Operation, change.Reason = "restore", "constraints_passed"
+		}
+		out.Reconciliation.Changes = append(out.Reconciliation.Changes, change)
+	}
+	// Recheck at the end, so slow reads cannot return a new retain/restore label
+	// after the oldest evidence or the bounded snapshot has already expired.
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return nil, err
+	}
+	out.ReadCompletedAt = now
+	if now.Before(out.ObservedAt) || !now.Before(out.ExpiresAt) {
+		for i := range out.Reconciliation.Changes {
+			change := &out.Reconciliation.Changes[i]
+			change.GateState = "unknown"
+			if change.Operation != "protected" {
+				change.Operation, change.Reason = "unconfirmed", "scope_review_expired"
+			}
+			for j := range change.Checks {
+				change.Checks[j].State, change.Checks[j].Reason = "unknown", "scope_review_expired"
+			}
+		}
+	}
+	return out, nil
 }

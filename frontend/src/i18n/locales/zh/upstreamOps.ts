@@ -335,6 +335,15 @@ export default {
     boundary: '本结果仅检查账号级价格、采购范围与来源边界，不认证模型身份、答题质量、高缓存、健康、额度或可用槽位；也不是精确采购成本或用户报价。C 不会替代 U。实际请求仍须经过精确范围与发送前终检。',
     pages: '价格检查账号分页',
     authorization: {
+      reconciliation: {
+        refresh: '复核全部已授权成员', title: '关联变化预演 · 尚未执行',
+        boundary: '仅复核已保存授权，以下是配置门与关联归属建议，不是完整供货资格。不会执行增减、解除保护、发起检测或修改调度；模型身份与缓存仍须独立验明。',
+        expired: '本次证据快照已过期，已收起旧结论；请重新复核。', details: '展开 {count} 个授权范围及检查结果',
+        operations: { retain: '拟保留关联', withdraw: '拟撤出本轮关联', restore: '可补回候选 · 待资格', protected: '原归属／保护不改', unconfirmed: '证据待核 · 暂缓' },
+        memberships: { current_revision: '本轮程序归属', other_revision: '其他修订归属', manual: '人工关联', missing: '当前未关联', unknown: '归属未确认' },
+        gates: { pass: '已覆盖配置门通过', fail: '配置门未通过', unknown: '配置证据待核' },
+        reasons: { constraints_passed: '已覆盖配置条件通过；仅为关联建议，模型身份、缓存与实际接流资格未因此通过。', constraints_failed: '已覆盖配置条件明确不满足，请展开检查结果。', constraints_unconfirmed: '证据不足或未覆盖，暂不形成可执行变更。', ownership_unknown: '原关联归属未确认，保持原状。', native_protection: '存在原生、质量或人工保护，继续保留。', manual_membership: '当前关联由人工维护，本次不接管。', other_revision: '关联不属于当前授权修订，本次不接管。', other_writer: '其他规则持有关联写入或恢复权，保留原归属。', inventory_unconfirmed: '检查覆盖或原规则配置未确认，保持原状。', source_changed: '原登记来源已缺失或变化，请重新审核来源。', scope_model_not_allowed: '当前产品或成员不允许该模型。', scope_review_expired: '检查结束时证据已过期，不保留旧结论。' }
+      },
       scopeStates: { saved: '已保存 {count} 个审核范围；复核时读取最新证据，不代表自动供货。', invalid: '保存的审核范围已损坏；暂停认领，可先切回人工管理。' },
       manual: '回到手动',
       ready: '所选现有关联可确认审核归属；价格、质量和自动执行未因此通过。', blocked: '所选关联存在阻止认领的问题；未执行变更，请按逐项原因处理。',

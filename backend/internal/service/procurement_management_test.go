@@ -134,3 +134,26 @@ func TestProcurementManagementRecoveryAuthorityIsNotScopeValidation(t *testing.T
 		require.Error(t, err)
 	}
 }
+
+func TestProcurementManagementSavedReviewPreviewContract(t *testing.T) {
+	command, err := ParseProcurementManagementPreview([]byte(`{"review_saved":true}`))
+	require.NoError(t, err, "saved authorization must be reviewable without selecting current memberships")
+	require.True(t, command.ReviewSaved)
+	require.Empty(t, command.AccountIDs)
+	require.Nil(t, command.Scopes)
+	raw, err := json.Marshal(command)
+	require.NoError(t, err)
+	decoded, err := ParseProcurementManagementPreview(raw)
+	require.NoError(t, err, "the saved-review command must round-trip without an account_ids:null field")
+	require.Equal(t, command, decoded)
+	for _, raw := range []string{
+		`{"review_saved":false}`, `{"review_saved":null}`, `{"review_saved":1}`, `{"review_saved":"true"}`,
+		`{"review_saved":true,"account_ids":[1]}`, `{"review_saved":true,"scopes":[]}`,
+		`{"review_saved":true,"review_saved":true}`, `{"review_saved":true,"future":true}`,
+	} {
+		_, err := ParseProcurementManagementPreview([]byte(raw))
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid, raw)
+	}
+	_, err = ParseProcurementManagementCommand([]byte(`{"version":3,"mode":"review","expected_revision":1,"review_saved":true}`))
+	require.ErrorIs(t, err, ErrProcurementManagementInvalid, "a read-only review is not a write command")
+}
