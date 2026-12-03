@@ -35,7 +35,9 @@ export default {
     },
     "route": {
       "not_observed": "Route continuity unconfirmed",
-      "same_configured_route": "Same configured route verified"
+      "same_configured_route": "Same configured route verified",
+      "changed": "Configuration changed; cache comparison withdrawn",
+      "unconfirmed": "Route recheck incomplete; cache comparison unconfirmed"
     },
     "states": {
       "running": "Probing",
@@ -50,7 +52,7 @@ export default {
       "completed_observations": "All planned rounds have valid same-route observations",
       "usage_observed": "Valid raw usage",
       "usage_not_observed": "Raw cache usage missing or invalid",
-      "route_changed": "Account, credential or route changed; later calls not sent",
+      "route_changed": "Account, credential or route changed; comparison withdrawn",
       "scope_or_identity_unconfirmed": "Final credential, scope or physical send unconfirmed",
       "scope_changed": "Model, protocol or service-tier scope changed",
       "account_unavailable": "Authoritative account read failed",

@@ -97,4 +97,25 @@ describe('upstream cache probe panel', () => {
     await wrapper.get('[data-testid="upstream-cache-account"]').setValue('7')
     expect(wrapper.get('[data-testid="upstream-cache-start"]').attributes('disabled')).toBeUndefined()
   })
+  it.each(['changed', 'unconfirmed'])('preserves a withdrawn %s result across disconnect and late progress', async continuity => {
+    let reject: (error: Error) => void = () => {}, progress: (run: ReturnType<typeof upstreamCacheResult>) => void = () => {}
+    const run = upstreamCacheResult()
+    Object.assign(run, { status: 'stopped', verdict: 'insufficient', reason: continuity === 'changed' ? 'route_changed' : 'account_unavailable', route_continuity: continuity, request_hit_rate: null, token_hit_rate: null })
+    mocks.run.mockImplementation((_id, _input, _signal, changed) => {
+      progress = changed; changed(run)
+      return new Promise((_resolve, fail) => { reject = fail })
+    })
+    const wrapper = await render()
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('7')
+    await wrapper.get('[data-testid="upstream-cache-model"]').setValue('public-model')
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    reject(new Error('fixture disconnected')); await flushPromises()
+    progress(upstreamCacheResult()); await flushPromises()
+    expect(wrapper.get('[data-testid="upstream-cache-verdict"]').text()).toContain('insufficient')
+    expect(wrapper.get('[data-testid="upstream-cache-result"]').text()).toContain('upstream.route.' + continuity)
+    await wrapper.findAll('button').find(b => b.text().endsWith('.export'))!.trigger('click')
+    const blob = mocks.save.mock.calls[0]![0] as Blob
+    const raw = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsText(blob) })
+    expect(readUpstreamCacheProbeRun(JSON.parse(raw)).reason).toBe(run.reason)
+  })
 })

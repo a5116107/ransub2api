@@ -71,10 +71,13 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
     !['running', 'completed', 'unknown', 'failed', 'deferred', 'stopped'].includes(String(run.status)) ||
     !['running', 'insufficient', 'hit_observed', 'no_hit_observed'].includes(String(run.verdict)) || !text(run.reason) ||
     run.source !== 'synthetic_upstream_reported_usage' || run.upstream_group !== 'not_observed' || run.model_identity !== 'not_verified' || run.cache_domain !== 'not_verified' || run.valid_until !== null ||
-    !['not_observed', 'zero_read_observed', 'cold_not_confirmed'].includes(String(run.cold_baseline)) || !['not_observed', 'same_configured_route'].includes(String(run.route_continuity)) ||
+    !['not_observed', 'zero_read_observed', 'cold_not_confirmed'].includes(String(run.cold_baseline)) || !['not_observed', 'same_configured_route', 'changed', 'unconfirmed'].includes(String(run.route_continuity)) ||
     run.planned_warm_rounds !== input.intervals_ms.length || !count(run.observed_warm_rounds) || run.observed_warm_rounds > run.planned_warm_rounds ||
     !ratio(run.request_hit_rate) || !ratio(run.token_hit_rate) || !Array.isArray(run.rounds) || run.rounds.length > input.intervals_ms.length + 1) return reject()
   if ((run.status === 'running') !== (run.finished_at === null) || run.finished_at !== null && Date.parse(String(run.finished_at)) < Date.parse(String(run.started_at))) return reject()
+  const withdrawnRoute = run.route_continuity === 'changed' || run.route_continuity === 'unconfirmed'
+  if (withdrawnRoute && (run.status !== 'stopped' && !(run.route_continuity === 'unconfirmed' && run.status === 'unknown') || run.finished_at === null || run.verdict !== 'insufficient' ||
+    (run.route_continuity === 'changed' ? run.reason !== 'route_changed' : !['account_unavailable', 'scope_or_identity_unconfirmed', 'additional_send_blocked'].includes(String(run.reason))))) return reject()
   let observed = 0, hits = 0, total = 0, read = 0
   for (const [index, value] of run.rounds.entries()) {
     const round = record(value), cache = record(round.cache), scope = record(round.scope)
@@ -103,7 +106,7 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
   if (run.finished_at !== null) {
     const first = record(run.rounds[0]), cache = record(first.cache)
     const cold = first.status !== 'completed' ? 'not_observed' : cache.read_tokens === 0 ? 'zero_read_observed' : 'cold_not_confirmed'
-    if (run.cold_baseline !== cold || run.route_continuity !== (completedScopes.length ? 'same_configured_route' : 'not_observed')) return reject()
+    if (run.cold_baseline !== cold || !withdrawnRoute && run.route_continuity !== (completedScopes.length ? 'same_configured_route' : 'not_observed')) return reject()
   }
   if (run.budget_deferral !== undefined) {
     const budget = record(run.budget_deferral)

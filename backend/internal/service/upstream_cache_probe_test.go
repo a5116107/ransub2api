@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -220,10 +221,174 @@ func TestUpstreamCacheProbeHTTP(t *testing.T) {
 type upstreamCacheProbeRepo struct {
 	AccountRepository
 	account *Account
+	read    func(context.Context) (*Account, error)
 }
 
-func (r *upstreamCacheProbeRepo) GetByID(_ context.Context, _ int64) (*Account, error) {
+func (r *upstreamCacheProbeRepo) GetByID(ctx context.Context, _ int64) (*Account, error) {
+	if r.read != nil {
+		return r.read(ctx)
+	}
 	return r.account, nil
+}
+
+type cacheProbeRouteCloseBody struct {
+	io.ReadCloser
+	change func()
+}
+
+func (b *cacheProbeRouteCloseBody) Close() error {
+	b.change()
+	return b.ReadCloser.Close()
+}
+
+func TestUpstreamCacheProbeFinalRouteEvidence(t *testing.T) {
+	for _, phase := range []string{"response_close", "last_progress"} {
+		for _, field := range []string{"unchanged", "api_key", "base_url", "model_mapping", "proxy", "platform", "disabled", "read_failed", "missing", "read_failed_once", "missing_once", "cancel"} {
+			t.Run(phase+"/"+field, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var sends, sequence atomic.Int32
+				var mutate func()
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					sends.Add(1)
+					read := 0
+					if sequence.Add(1) > 1 {
+						read = 1600
+					}
+					body := fmt.Sprintf("data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"model\":\"public-model\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":%d},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n", read)
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, body)
+				}))
+				t.Cleanup(server.Close)
+				svc, budget := cacheProbeHTTPFixture(func(request *http.Request) (*http.Response, error) {
+					response, err := server.Client().Do(request)
+					if err == nil && phase == "response_close" && sends.Load() == 1 {
+						response.Body = &cacheProbeRouteCloseBody{ReadCloser: response.Body, change: func() { mutate() }}
+					}
+					return response, err
+				})
+				repo := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo)
+				account := repo.account
+				account.Credentials["base_url"] = server.URL
+				original := *account
+				original.Credentials = map[string]any{"api_key": "cache-fixture", "base_url": server.URL}
+				mutate = func() {
+					switch field {
+					case "api_key":
+						account.Credentials["api_key"] = "PRIVATE_CACHE_REPLACED_KEY"
+					case "base_url":
+						account.Credentials["base_url"] = "https://changed.invalid"
+					case "model_mapping":
+						account.Credentials["model_mapping"] = map[string]any{"public-model": "other-model"}
+					case "proxy":
+						id := int64(99)
+						account.ProxyID = &id
+					case "platform":
+						account.Platform = PlatformAnthropic
+					case "disabled":
+						account.Schedulable = false
+					case "read_failed":
+						repo.read = func(context.Context) (*Account, error) { return nil, errors.New("PRIVATE_CACHE_DATABASE_FAILURE") }
+					case "missing":
+						repo.read = func(context.Context) (*Account, error) { return nil, nil }
+					case "read_failed_once", "missing_once":
+						repo.read = func(context.Context) (*Account, error) {
+							repo.read = nil
+							if field == "read_failed_once" {
+								return nil, errors.New("PRIVATE_CACHE_TRANSIENT_FAILURE")
+							}
+							return nil, nil
+						}
+					case "cancel":
+						cancel()
+					}
+				}
+				input := UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}
+				run, err := svc.RunUpstreamCacheProbe(ctx, 7, input, func(run *UpstreamCacheProbeRun) {
+					if phase == "last_progress" && sends.Load() == 3 && run.FinishedAt == nil && len(run.Rounds) == 3 && run.Rounds[2].Status == "completed" {
+						mutate()
+					}
+				})
+				require.NoError(t, err)
+				if field == "unchanged" {
+					require.Equal(t, "completed", run.Status)
+					require.Equal(t, "hit_observed", run.Verdict)
+					return
+				}
+				require.Equal(t, "stopped", run.Status)
+				switch {
+				case field == "cancel":
+					require.Equal(t, "canceled", run.Reason)
+				case strings.HasPrefix(field, "read_failed"), strings.HasPrefix(field, "missing"):
+					require.Equal(t, "account_unavailable", run.Reason)
+					require.Equal(t, "unconfirmed", run.RouteContinuity)
+				default:
+					require.Equal(t, "route_changed", run.Reason)
+					require.Equal(t, "changed", run.RouteContinuity)
+				}
+				require.Equal(t, "insufficient", run.Verdict, "a changed final configuration must not publish a current cache comparison")
+				require.Nil(t, run.RequestHitRate)
+				require.Nil(t, run.TokenHitRate)
+				if phase == "response_close" {
+					require.Len(t, run.Rounds, 1)
+					require.Equal(t, "stopped", run.Rounds[0].Status)
+				} else {
+					require.Equal(t, 2, run.ObservedWarmRounds, "valid raw observations remain historical evidence")
+				}
+				raw, err := json.Marshal(run)
+				require.NoError(t, err)
+				require.NotContains(t, string(raw), "PRIVATE_CACHE_")
+				require.EqualValues(t, sends.Load(), budget.released)
+				repo.account, repo.read = &original, nil
+				sequence.Store(0)
+				recovered, err := svc.RunUpstreamCacheProbe(t.Context(), 7, input, nil)
+				require.NoError(t, err)
+				require.Equal(t, "completed", recovered.Status)
+				require.Equal(t, "same_configured_route", recovered.RouteContinuity)
+				require.Equal(t, "hit_observed", recovered.Verdict)
+				require.EqualValues(t, sends.Load(), budget.released)
+			})
+		}
+	}
+}
+
+func TestUpstreamCacheProbeInnerReadFailureIsSticky(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
+			svc, budget := cacheProbeHTTPFixture(func(*http.Request) (*http.Response, error) {
+				t.Error("no request may follow an unconfirmed native account reload")
+				return nil, errors.New("unexpected local send")
+			})
+			repo := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo)
+			reads := 0
+			var captured *upstreamCacheProbeRuntime
+			repo.read = func(ctx context.Context) (*Account, error) {
+				reads++
+				if reads == 2 {
+					captured, _ = ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
+					repo.read = nil
+					if missing {
+						return nil, nil
+					}
+					return nil, errors.New("PRIVATE_CACHE_INNER_READ_ERROR")
+				}
+				return repo.account, nil
+			}
+			run, err := svc.RunUpstreamCacheProbe(t.Context(), 7, UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0}, TimeoutSeconds: 10}, nil)
+			require.NoError(t, err)
+			require.Equal(t, "account_unavailable", run.Reason)
+			require.Equal(t, "unconfirmed", run.RouteContinuity)
+			require.Equal(t, "stopped", run.Status)
+			require.Len(t, run.Rounds, 1)
+			require.Empty(t, budget.requests)
+			require.NotNil(t, captured)
+			require.Error(t, captured.validateAccount(repo.account), "the restored row cannot revive this round")
+			_, err = captured.currentAccount(t.Context())
+			require.Error(t, err)
+			require.Equal(t, 2, reads)
+			require.NoError(t, validateUpstreamCacheProbeAccount(t.Context(), nil), "normal tests have no probe route state")
+		})
+	}
 }
 
 func commonCacheProbePrefix(a, b string) int {

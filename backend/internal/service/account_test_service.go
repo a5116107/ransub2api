@@ -427,6 +427,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil || account == nil {
 		_ = validateModelTraceRoundAccount(ctx, nil)
+		_ = validateUpstreamCacheProbeAccount(ctx, nil)
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	if probe, _ := ctx.Value(toolCallProbeKey{}).(*ToolCallProbeResult); probe != nil {
@@ -443,12 +444,12 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if err := validateModelTraceRoundAccount(ctx, account); err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}
+	if err := validateUpstreamCacheProbeAccount(ctx, account); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	bindAccountTestPlatform(c, account)
 	if account.gatewayProtocolsPending() {
 		return s.testGatewayAccountConnection(c, account, modelID, prompt, mode, testOpts)
-	}
-	if err := validateUpstreamCacheProbeAccount(ctx, account); err != nil {
-		return s.sendErrorAndEnd(c, err.Error())
 	}
 	target, targeted := ctx.Value(availabilityProbeConnectionKey{}).(availabilityProbeConnection)
 	if targeted && (target.accountID != accountID || target.connectionID == "" || !account.IsOpenAI()) {

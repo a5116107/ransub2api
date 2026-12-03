@@ -66,20 +66,23 @@ async function start() {
   const user = auth.user?.id, target = accountId.value, request = ++runGeneration
   controller = new AbortController(); const signal = controller.signal
   busy.value = true; result.value = null; error.value = ''
+  let accepting = true
   try {
-    await runUpstreamCacheProbe(target, input.value, signal, run => { if (active && request === runGeneration && !signal.aborted && user === auth.user?.id) result.value = run })
+    await runUpstreamCacheProbe(target, input.value, signal, run => { if (accepting && active && request === runGeneration && !signal.aborted && user === auth.user?.id) result.value = run })
   } catch {
     if (active && request === runGeneration && user === auth.user?.id) {
       error.value = t(signal.aborted ? 'admin.groupCacheTest.upstream.stopped' : 'admin.groupCacheTest.upstream.runError')
       invalidateResult(signal.aborted)
     }
   }
-  finally { if (active && request === runGeneration) busy.value = false }
+  finally { accepting = false; if (active && request === runGeneration) busy.value = false }
 }
 function invalidateResult(stopped: boolean) {
   const run = result.value
   if (run) {
-    run.status = stopped ? 'stopped' : 'unknown'; run.verdict = 'insufficient'; run.reason = stopped ? 'canceled' : 'response_not_confirmed'
+    const withdrawnRoute = run.route_continuity === 'changed' || run.route_continuity === 'unconfirmed'
+    run.status = stopped || withdrawnRoute ? 'stopped' : 'unknown'; run.verdict = 'insufficient'
+    if (!withdrawnRoute) run.reason = stopped ? 'canceled' : 'response_not_confirmed'
     run.finished_at = new Date().toISOString(); run.request_hit_rate = null; run.token_hit_rate = null
     run.cold_baseline = run.rounds[0]?.status !== 'completed' ? 'not_observed' : run.rounds[0]?.cache?.read_tokens === 0 ? 'zero_read_observed' : 'cold_not_confirmed'
     for (const round of run.rounds) if (round.status === 'running') { round.status = run.status; round.reason = run.reason; round.finished_at = run.finished_at }

@@ -46,6 +46,37 @@ describe('upstream cache probe contract', () => {
     result.rounds = [{ ...result.rounds[0]!, status: 'unknown', cache: null }]
     expect(readUpstreamCacheProbeRun(result).planned_warm_rounds).toBe(2)
   })
+  it.each(['changed', 'unconfirmed'])('preserves raw observations but accepts a withdrawn %s route comparison', continuity => {
+    const run = upstreamCacheResult()
+    Object.assign(run, { status: 'stopped', verdict: 'insufficient', reason: continuity === 'changed' ? 'route_changed' : 'account_unavailable', route_continuity: continuity, request_hit_rate: null, token_hit_rate: null })
+    expect(readUpstreamCacheProbeRun(run).observed_warm_rounds).toBe(2)
+    run.status = 'completed'; run.verdict = 'hit_observed'; run.request_hit_rate = 1; run.token_hit_rate = .8
+    expect(() => readUpstreamCacheProbeRun(run)).toThrow('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+  })
+  it.each([
+    ['changed', 'account_unavailable'], ['unconfirmed', 'route_changed'], ['unconfirmed', 'completed_observations']
+  ])('rejects contradictory route withdrawal %s / %s', (continuity, reason) => {
+    const run = upstreamCacheResult()
+    Object.assign(run, { status: 'stopped', verdict: 'insufficient', reason, route_continuity: continuity, request_hit_rate: null, token_hit_rate: null })
+    expect(() => readUpstreamCacheProbeRun(run)).toThrow('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+  })
+  it('accepts an incomplete physical route observation without inventing a confirmed route', () => {
+    const run = upstreamCacheResult()
+    Object.assign(run, { status: 'unknown', verdict: 'insufficient', reason: 'scope_or_identity_unconfirmed', route_continuity: 'unconfirmed', request_hit_rate: null, token_hit_rate: null, observed_warm_rounds: 0 })
+    run.rounds = run.rounds.slice(0, 2)
+    Object.assign(run.rounds[1]!, { status: 'unknown', reason: 'scope_or_identity_unconfirmed' })
+    expect(readUpstreamCacheProbeRun(run).route_continuity).toBe('unconfirmed')
+  })
+  it('stops SSE at a withdrawn terminal result instead of accepting a later success', async () => {
+    localStorage.setItem('auth_token', 'admin-fixture')
+    const run = upstreamCacheResult(), progress = vi.fn()
+    Object.assign(run, { status: 'stopped', verdict: 'insufficient', reason: 'route_changed', route_continuity: 'changed', request_hit_rate: null, token_hit_rate: null })
+    const body = [run, upstreamCacheResult()].map(data => 'data: ' + JSON.stringify({ type: 'cache_probe', data }) + '\n\n').join('')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })))
+    await runUpstreamCacheProbe(7, run.settings, new AbortController().signal, progress)
+    expect(progress).toHaveBeenCalledTimes(1)
+    expect(progress).toHaveBeenCalledWith(run)
+  })
   it('accepts running and budget-deferred snapshots without inventing aggregate hit rates', () => {
     const result = upstreamCacheResult()
     Object.assign(result, { status: 'running', verdict: 'running', reason: 'collecting', finished_at: null, observed_warm_rounds: 0, request_hit_rate: null, token_hit_rate: null, cold_baseline: 'not_observed' })

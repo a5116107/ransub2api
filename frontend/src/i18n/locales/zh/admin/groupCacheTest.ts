@@ -35,7 +35,9 @@ export default {
     },
     "route": {
       "not_observed": "同路证据尚未确认",
-      "same_configured_route": "已核对同一配置线路"
+      "same_configured_route": "已核对同一配置线路",
+      "changed": "本轮配置已变化，缓存对比已撤下",
+      "unconfirmed": "线路复核未完成，缓存对比待核"
     },
     "states": {
       "running": "检测中",
@@ -50,7 +52,7 @@ export default {
       "completed_observations": "所有计划轮次已有有效同路观测",
       "usage_observed": "有效原始 usage",
       "usage_not_observed": "原始缓存 usage 缺失或无效",
-      "route_changed": "账号、凭据或线路变更，后续未发送",
+      "route_changed": "账号、凭据或线路已变化，本轮对比已撤下",
       "scope_or_identity_unconfirmed": "最终凭据、范围或物理发送证据未确认",
       "scope_changed": "模型、协议或档位范围变更",
       "account_unavailable": "权威账号读取失败",

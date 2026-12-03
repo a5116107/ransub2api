@@ -97,6 +97,42 @@ type upstreamCacheProbeRuntime struct {
 
 var errUpstreamCacheProbeRoute = errors.New("upstream cache probe route is unsupported or changed")
 
+func (r *upstreamCacheProbeRuntime) stop(reason string) error {
+	if r.reason == "" {
+		r.reason = reason
+	}
+	return errUpstreamCacheProbeRoute
+}
+
+func (r *upstreamCacheProbeRuntime) validateAccount(account *Account) error {
+	if r.reason != "" {
+		return errUpstreamCacheProbeRoute
+	}
+	if account == nil {
+		return r.stop("account_unavailable")
+	}
+	if !r.service.upstreamCacheProbeAccount(account, r.model) || account.ID != r.accountID || AccountRouteFingerprint(account) != r.fingerprint {
+		return r.stop("route_changed")
+	}
+	return nil
+}
+
+// Keep a failed recheck sticky for this round. A later successful repository
+// read must not turn an unconfirmed observation into a current comparison.
+func (r *upstreamCacheProbeRuntime) currentAccount(ctx context.Context) (*Account, error) {
+	if r.reason != "" {
+		return nil, errUpstreamCacheProbeRoute
+	}
+	account, err := r.service.accountRepo.GetByID(ctx, r.accountID)
+	if err != nil {
+		return nil, r.stop("account_unavailable")
+	}
+	if err := r.validateAccount(account); err != nil {
+		return nil, err
+	}
+	return account, nil
+}
+
 func (s *AccountTestService) upstreamCacheProbeAccount(account *Account, model string) bool {
 	if account == nil || account.ID <= 0 || !account.IsOpenAI() || account.Type != AccountTypeAPIKey ||
 		account.ParentAccountID != nil || account.AuthConnectionID != "" || account.HasManagedOpenAIConnections() ||
@@ -116,11 +152,7 @@ func validateUpstreamCacheProbeAccount(ctx context.Context, account *Account) er
 	if runtime == nil {
 		return nil
 	}
-	if !runtime.service.upstreamCacheProbeAccount(account, runtime.model) || account.ID != runtime.accountID || AccountRouteFingerprint(account) != runtime.fingerprint {
-		runtime.reason = "route_changed"
-		return errUpstreamCacheProbeRoute
-	}
-	return nil
+	return runtime.validateAccount(account)
 }
 
 func validateUpstreamCacheProbeEgress(request *http.Request, account *Account, proxy string) error {
@@ -136,8 +168,7 @@ func validateUpstreamCacheProbeEgress(request *http.Request, account *Account, p
 		expectedProxy = account.Proxy.URL()
 	}
 	if proxy != expectedProxy {
-		runtime.reason = "scope_or_identity_unconfirmed"
-		return errUpstreamCacheProbeRoute
+		return runtime.stop("scope_or_identity_unconfirmed")
 	}
 	return nil
 }
@@ -168,15 +199,11 @@ func admitUpstreamCacheProbePhysical(request *http.Request) error {
 		return nil
 	}
 	if err := request.Context().Err(); err != nil {
-		runtime.reason = "canceled"
+		_ = runtime.stop("canceled")
 		return err
 	}
-	account, err := runtime.service.accountRepo.GetByID(request.Context(), runtime.accountID)
+	account, err := runtime.currentAccount(request.Context())
 	if err != nil {
-		runtime.reason = "account_unavailable"
-		return errUpstreamCacheProbeRoute
-	}
-	if err = validateUpstreamCacheProbeAccount(request.Context(), account); err != nil {
 		return err
 	}
 	proxy := ""
@@ -190,12 +217,10 @@ func admitUpstreamCacheProbePhysical(request *http.Request) error {
 		scope.Model != account.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != "text" ||
 		(scope.Protocol != "responses_http" && scope.Protocol != "chat_http") ||
 		runtime.expectedScope != nil && *runtime.expectedScope != *scope {
-		runtime.reason = "scope_or_identity_unconfirmed"
-		return errUpstreamCacheProbeRoute
+		return runtime.stop("scope_or_identity_unconfirmed")
 	}
 	if !runtime.physical.CompareAndSwap(0, 1) {
-		runtime.reason = "additional_send_blocked"
-		return errUpstreamCacheProbeRoute
+		return runtime.stop("additional_send_blocked")
 	}
 	return nil
 }
@@ -279,6 +304,9 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		c.Request = (&http.Request{Header: make(http.Header)}).WithContext(probeCtx)
 		prompt := prefix + fmt.Sprintf("\nRound %d. Reply with only CACHE_OK. Do not summarize the notes.", index+1)
 		testErr := s.TestPelicanAccountConnection(c, accountID, input.Model, prompt, input.ReasoningEffort)
+		if probeCtx.Err() == nil {
+			_, _ = runtime.currentAccount(probeCtx)
+		}
 		finished := time.Now().UTC()
 		output, message := parsePelicanOutput(recorder.Body.String())
 		probe := availabilityProbeResult(round.StartedAt, finished, observation, testErr == nil && message == "" && strings.TrimSpace(output) != "", recorder.overflow, probeCtx.Err())
@@ -337,6 +365,25 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 			run.Status, run.Reason = round.Status, round.Reason
 			break
 		}
+	}
+	// Recheck after the last progress event as well. Publishing three historical
+	// observations does not authorize a comparison for a changed configuration.
+	if run.Status == "running" {
+		finalCtx, cancel := context.WithTimeout(ctx, time.Duration(input.TimeoutSeconds)*time.Second)
+		runtime := &upstreamCacheProbeRuntime{service: s, accountID: accountID, model: input.Model, fingerprint: fingerprint}
+		_, err := runtime.currentAccount(finalCtx)
+		cancel()
+		if ctx.Err() != nil {
+			run.Status, run.Reason = "stopped", "canceled"
+		} else if err != nil {
+			run.Status, run.Reason = "stopped", runtime.reason
+		}
+	}
+	switch run.Reason {
+	case "route_changed":
+		run.RouteContinuity = "changed"
+	case "account_unavailable", "scope_or_identity_unconfirmed", "additional_send_blocked":
+		run.RouteContinuity = "unconfirmed"
 	}
 	finished := time.Now().UTC()
 	run.FinishedAt, run.Verdict = &finished, "insufficient"
