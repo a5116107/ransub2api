@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -43,7 +46,12 @@ func TestProcurementManagementAdminHTTP(t *testing.T) {
 		tokens[role], err = auth.GenerateToken(ctx, user)
 		require.NoError(t, err)
 	}
-	h := admin.NewChannelHandler(service.NewChannelService(repository.NewChannelRepository(db), nil, nil, nil, nil), nil, nil)
+	pricingDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(pricingDir, "model_pricing.json"), []byte(`{"sol":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025,"input_cost_per_token_priority":0.000004,"output_cost_per_token_priority":0.00002,"cache_read_input_token_cost_priority":0,"cache_creation_input_token_cost_priority":0.000005}}`), 0600))
+	pricing := service.NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: pricingDir, UpdateIntervalHours: 24}}, nil)
+	require.NoError(t, pricing.Initialize())
+	t.Cleanup(pricing.Stop)
+	h := admin.NewChannelHandler(service.NewChannelService(repository.NewChannelRepository(db), nil, nil, pricing, nil), nil, nil)
 	router := gin.New()
 	protected := router.Group("/api/v1/admin")
 	protected.Use(gin.HandlerFunc(middleware.NewAdminAuthMiddleware(auth, service.NewUserService(users, nil, nil, nil), nil, nil)))
@@ -125,6 +133,62 @@ func TestProcurementManagementAdminHTTP(t *testing.T) {
 	require.Equal(t, "manual", saved.Data.Mode)
 	require.Zero(t, saved.Data.CurrentOwned)
 	require.Equal(t, 1, saved.Data.RetainedOwned)
+	t.Run("source-bound current evidence and atomic review", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, `DELETE FROM settings WHERE key=$1`, service.ProcurementCatalogSettingKey)
+		require.NoError(t, err)
+		var outbound atomic.Int64
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { outbound.Add(1); w.WriteHeader(500) }))
+		t.Cleanup(upstream.Close)
+		credentials, err := json.Marshal(map[string]any{"api_key": "private-http-management-key", "base_url": upstream.URL})
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=$2 WHERE id=$1`, account, string(credentials))
+		require.NoError(t, err)
+		input := repository.ProcurementManagementSourceScopeTestInput(t, db, product, source, account)
+		draft, err := json.Marshal(service.ProcurementManagementPreviewCommand{AccountIDs: []int64{account}, Scopes: input.Scopes})
+		require.NoError(t, err)
+		for role, code := range map[string]int{"": 401, "user": 403, "observer": 403} {
+			require.Equal(t, code, run(http.MethodPost, "/preview", role, string(draft)).Code)
+		}
+		preview := func() service.ProcurementManagementPreview {
+			t.Helper()
+			w := run(http.MethodPost, "/preview", "admin", string(draft))
+			require.Equal(t, 200, w.Code, w.Body.String())
+			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			var response struct {
+				Data service.ProcurementManagementPreview `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			require.Equal(t, 2, response.Data.Version)
+			return response.Data
+		}
+		p := preview()
+		details, _ := json.Marshal(p)
+		require.True(t, p.CanConfirm, "%s", details)
+		require.Equal(t, "pass", p.ScopeReviews[0].Product.EvaluatedGates.State)
+		require.Equal(t, "not_evaluated", p.ScopeReviews[0].Qualification)
+		require.False(t, p.ScopeReviews[0].SourceObservation.Dispatchable)
+		body := func(p service.ProcurementManagementPreview) string {
+			t.Helper()
+			raw, err := json.Marshal(service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: p.State.Revision, AccountIDs: []int64{account}, Scopes: p.Scopes, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint})
+			require.NoError(t, err)
+			return string(raw)
+		}
+		for role, code := range map[string]int{"": 401, "user": 403, "observer": 403} {
+			require.Equal(t, code, run(http.MethodPut, "", role, body(p)).Code)
+		}
+		_, err = db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, product)
+		require.NoError(t, err)
+		require.Equal(t, 409, run(http.MethodPut, "", "admin", body(p)).Code)
+		require.False(t, preview().CanConfirm)
+		_, err = db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=2 WHERE id=$1`, product)
+		require.NoError(t, err)
+		p = preview()
+		require.True(t, p.CanConfirm)
+		w := run(http.MethodPut, "", "admin", body(p))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.Equal(t, 409, run(http.MethodPut, "", "admin", body(p)).Code)
+		require.Zero(t, outbound.Load(), "membership evidence review must never call the supplier")
+	})
 	_, err = db.ExecContext(ctx, `ALTER TABLE groups DROP CONSTRAINT groups_procurement_management_contract`)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `UPDATE groups SET procurement_management='{"version":2,"mode":"automatic","revision":3}' WHERE id=$1`, product)

@@ -6026,3 +6026,22 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 服务器在干运行/哈希/容器引用与/proc引用检查后，移除当前候选及诊断临时快照173748659B，再移除4个旧候选/提取测试副本622842496B；总文件796591155B。非强制删除无消费者的2.25.4-ransub.6/.7、2.25.5-ransub.1共3镜像。清理阶段磁盘free从5248290816增至7462318080B（+2214027264B≈2.06GiB；不把共享镜像逻辑体积逐项相加冒充物理回收）。正式.3/.2回退、PG/Redis、全部历史数据库备份及业务会话/缓存/额度未清。
 - 本地旧副本已核：8019源文件与.9 Git逐一相同，2不同文档的内容blob也在Git；旧candidate与保留.9归档相同。非链接输出合计668006730B；源内frontend/node_modules为通向主树的共享Junction，预案只移除链接而不触目标。但原生PowerShell边界验证/删除命令整条在CreateProcess前被宿主以blocked by policy拦截，实际删除0；只读复核目标与链接均未改，不换工具/移动重试。等待本机宿主策略/工作区拥有者放行或按原预案手动清理。精确根H:/Root/DevCache/tmp/sub2api-stable-sync/下source、image-context、runtime-image、runtime-image.oci.tar、candidate-sub2api、candidate.index、rehearsal、__pycache__，证据r2-local-cleanup-blocked.json；保留主树共享node_modules、源码Git与.2/.3归档。
 - 清理后原verify首次SSH握手255而非应用检查失败；后续更长握手/无QoS的窄只读核验实际exit0：新程序hash/健康、原PG/Redis身份、.2镜像和backup程序均存在且匹配；服务器只余.3与.2自有镜像，公网health200。此选项成功不据此断言QoS就是网络根因。R2发行/生产验收done，清理单列partial且不丢宿主等待；原全局28项20已验/8部分不变，C2自动成员/D席位及未知采购/供应商真实组/缓存域继续开放。收尾仅同步既有STATE/DECISIONS，不重建同应用或触发测试CI。
+
+
+## 2026-12-03 D7.4-C2.2：来源作用域与成员审核事务
+
+- 沿唯一H盘工作树/feat分支、base acfac9dbf推进；用户恢复全局实施授权，不CI。本次只扩展原management预览/保存的作用域审核，不新增auto模式、成员表、执行器、资格库或生产配置；原28项20done/8partial保持。
+- 原始完整生产源码通过Go overlay重放新增合同用例，实际因PROCUREMENT_MANAGEMENT_INVALID/400失败（member-source-review-original-contract-final.log），没有改主树回退。第一次仅覆盖service的overlay因外部测试导入新repository而编译失败，不算行为红测；两轮overlay均finally回收原5文件/目录，未建checkout或保留二份实现。
+- 原预演的SQL内计算抽出为两个真实消费者共用，保留权限/输入在打开事务前校验；审核只读同快照，保存沿原Serializable/账号锁/差量ownership/outbox。新scope选择绑定准确登记版本、账号/模型/协议/能力；所有所选账号必须覆盖、重复/伪造结论拒绝。旧v1人工/review与返回manual保持。
+- 新预览最长30秒，绑定原始来源/账号/规则/样本行版本及价格结果，而非浮动读取时间；历史正文不重复参与摘要，样本版本有界。保存不续期，写前及真实outbox之后再核时钟，过期/取消/同修订改价或证据/撤销来源/并发均回滚。成员/产品模型限制沿原生匹配，不改allowed_models或其他保护。
+- 首PG失败是新夹具使用历史v1范围/未配置请求固定组选组头；逐项诊断后以原v2文本scope及X-Sub2API-Group-ID绑定42修正。真实HTTP首次成本未核为supplier_reference_missing，补明确四分项price_reference与本地原生价卡后原样通过，未放宽价格门或把未知改绿。夹具时间改用PG时钟，避免已知Win/Docker时差。
+- 原Windows全Procurement三轮race实际service147.894s/exit0；真实PG/HTTP原管理完整回归、来源质量/可用性与新scope三轮repository418.001s/exit0。原规则三包lint首轮仅QF1003一项，原位改tagged switch，最终静态/双平台及最后增量仍待回填，不以首轮或静态代替生产。
+- API仍明确qualification=not_evaluated、模型身份unknown、dispatchable=false；审核仅认领原已有关联，不自动新增/移除销售成员或证明缓存共享。C2自动差量、D主供/热备及原供应商/生产验收保持开放。无schema迁移，回退应用/停止发送扩展命令即可，历史关系/账单/检测证据保留。
+
+- 后续终稿三包原规则lint实际exit0/0 issues；原管理员/受限观察员两路由三轮race/routes1.244s、三包Windows go vet均exit0。真实PG新增scope三轮167.442s，强化失败后独立管理状态/ownership/outbox读回后两条回滚选择器三轮171.766s通过；不是仅以不含ownership的保全快照代替回滚。
+- 首Linux同全Procurement三轮service107.860s，三包vet和全部cmd构建均exit0；同Go1.27.4/只读主树与模块、共享缓存、禁网/CGO0/2核6GiB，--rm容器已退出且同标签剩余0，无新源码副本。
+- 收尾进一步修正账号整行xmin带来的非业务冲突：正常last_used_at/updated_at不参与scope摘要，原账号配置/报价/保护及原样本行版本继续参与。新增真实“预览→正常使用时间更新→确认成功”并保留“同修订报价证据更新→409”对照；末轮PG/静态/Linux仅按变化输入继续复验，先前广覆盖结果按相同输入复用，不重跑未改服务矩阵。
+
+- 最后变化输入实际PG/race三轮repository147.508s/exit0（member-source-review-bookkeeping-final.log），包含正常使用时间更新确认成功与同修订证据更新拒绝、原有模型限制/删源/到期/取消/唯一并发/事务通知失败及独立状态和outbox保全。末轮repository完整原规则lint exit0/0 issues（member-source-review-bookkeeping-lint.log）；此前三包0 issues与Windows三包vet保持匹配范围。
+- 末轮Linux在原已回收容器名原位启动，只按最后repository变更重验：原repo unit,integration go vet与全部cmd构建exit0，输出LINUX_FINAL_REPOSITORY_VET→LINUX_FINAL_BUILD→LINUX_FINAL_OK。原Linux服务107.860s和广PG418.001s等未变范围复用，未制造第二份依赖/源码或另跑CI；--rm退出后确认同标签容器0。最小日志留既有evidence根，Go/前端缓存及必要发行回退保留，两个baseline overlay的任务临时目录已回收。
+- 终稿8个Go文件按序数字节路径NUL+LF SHA256=ce30a80c738f8597aa022933c4d33dd5c7558171eb527894ef3bc87d3899a9e2；新TODO/FIXME/XXX及冲突标记0，git diff --check通过。C2.2本地子验收done，原28项20done/8部分不变；保留C2自动差量、D席位、安全切号及原供应商/真实缓存/生产等待，不将审核写入称为自动供货。仅同步自有研发分支，不创建部分功能PR或修改production/Release/线上。

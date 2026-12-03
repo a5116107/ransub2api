@@ -290,12 +290,12 @@ func (h *ChannelHandler) ProcurementManagement(c *gin.Context) {
 		return
 	}
 	if c.Request.Method == http.MethodPost {
-		ids, err := service.ParseProcurementManagementPreview(raw)
+		command, err := service.ParseProcurementManagementPreview(raw)
 		if err != nil {
 			respondError(err)
 			return
 		}
-		out, err := repo.PreviewProcurementManagement(ctx, id, ids)
+		out, err := repo.PreviewProcurementManagement(ctx, id, command.AccountIDs, service.ProcurementManagementEvidence{Scopes: command.Scopes, Pricing: h.channelService.ProcurementComponentPrice})
 		if err != nil {
 			respondError(err)
 			return
@@ -310,7 +310,7 @@ func (h *ChannelHandler) ProcurementManagement(c *gin.Context) {
 	}
 	middleware.SetAuditAction(c, "admin.upstream_procurement.management")
 	middleware.SetAuditExtra(c, map[string]any{"group_id": id, "mode": command.Mode, "expected_revision": command.ExpectedRevision, "selected_count": len(command.AccountIDs)})
-	out, err := repo.SaveProcurementManagement(ctx, id, command)
+	out, err := repo.SaveProcurementManagement(ctx, id, command, h.channelService.ProcurementComponentPrice)
 	if err != nil {
 		respondError(err)
 		return

@@ -70,11 +70,11 @@ func (r *channelRepository) ReadProcurementManagement(ctx context.Context, id in
 	return out, tx.Commit()
 }
 
-func (r *channelRepository) PreviewProcurementManagement(ctx context.Context, id int64, ids []int64) (*service.ProcurementManagementPreview, error) {
+func (r *channelRepository) PreviewProcurementManagement(ctx context.Context, id int64, ids []int64, evidence ...service.ProcurementManagementEvidence) (*service.ProcurementManagementPreview, error) {
 	if err := procurementManagementAccess(ctx, id); err != nil {
 		return nil, err
 	}
-	if !service.ValidProcurementManagementIDs(ids) {
+	if !service.ValidProcurementManagementIDs(ids) || len(evidence) > 1 {
 		return nil, service.ErrProcurementManagementInvalid
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
@@ -82,14 +82,14 @@ func (r *channelRepository) PreviewProcurementManagement(ctx context.Context, id
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	out, err := buildProcurementManagementPreview(ctx, tx, id, ids, time.Time{})
+	out, err := buildProcurementManagementPreview(ctx, tx, id, ids, time.Time{}, evidence...)
 	if err != nil {
 		return nil, err
 	}
 	return out, tx.Commit()
 }
 
-func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64, selected []int64, observed time.Time) (*service.ProcurementManagementPreview, error) {
+func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64, selected []int64, observed time.Time, evidence ...service.ProcurementManagementEvidence) (*service.ProcurementManagementPreview, error) {
 	state, err := readProcurementManagement(ctx, tx, id)
 	if err != nil {
 		return nil, err
@@ -177,6 +177,10 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 		}
 	}
 	out.ObservedAt, out.ExpiresAt = observed, observed.Add(service.ProcurementManagementPreviewTTL)
+	scopeAuthority, err := reviewProcurementManagementScopes(ctx, tx, group, accounts, out, evidence...)
+	if err != nil {
+		return nil, err
+	}
 
 	// The digest is an optimistic concurrency token, not an authorization token.
 	// Bind expiry, selection and raw saved content, including same-revision edits.
@@ -209,10 +213,28 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	if err != nil {
 		return nil, err
 	}
+	if out.Version == 2 {
+		var now time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return nil, err
+		}
+		if now.Before(out.ObservedAt) || !now.Before(out.ExpiresAt) {
+			out.CanConfirm = false
+			for i := range out.Memberships {
+				out.Memberships[i].Claimable = false
+				out.Memberships[i].Reasons = append(out.Memberships[i].Reasons, "scope_review_expired")
+			}
+		}
+	}
+	// Runtime assessment times are not concurrency versions. Bind selected
+	// scopes, raw persisted evidence and native price/gate outcomes instead.
+	fingerprintPreview := *out
+	fingerprintPreview.ScopeReviews = nil
 	raw, err := json.Marshal(struct {
-		Content json.RawMessage
-		Preview *service.ProcurementManagementPreview
-	}{content, out})
+		Content        json.RawMessage
+		Preview        *service.ProcurementManagementPreview
+		ScopeAuthority json.RawMessage `json:",omitempty"`
+	}{content, &fingerprintPreview, scopeAuthority})
 	if err != nil {
 		return nil, err
 	}
@@ -221,11 +243,11 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	return out, nil
 }
 
-func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id int64, command *service.ProcurementManagementCommand) (out *service.ProcurementManagementState, err error) {
+func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id int64, command *service.ProcurementManagementCommand, pricing ...service.ProcurementComponentPriceEvaluator) (out *service.ProcurementManagementState, err error) {
 	if err := procurementManagementAccess(ctx, id); err != nil {
 		return nil, err
 	}
-	if command == nil || command.Validate() != nil {
+	if command == nil || command.Validate() != nil || len(pricing) > 1 || len(pricing) == 1 && pricing[0] == nil {
 		return nil, service.ErrProcurementManagementInvalid
 	}
 	defer func() {
@@ -257,6 +279,7 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 	if current.Revision != command.ExpectedRevision || current.Revision == domain.MaxProcurementPolicyRevision {
 		return nil, service.ErrProcurementManagementConflict
 	}
+	var confirmationDeadline time.Time
 	if command.Mode == "review" {
 		for _, accountID := range slices.Sorted(slices.Values(command.AccountIDs)) {
 			if err = lockLiveAccountForGroupBindings(ctx, tx, accountID); err != nil {
@@ -266,7 +289,15 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 				return nil, err
 			}
 		}
-		preview, err := buildProcurementManagementPreview(ctx, tx, id, command.AccountIDs, command.ObservedAt)
+		var evidence []service.ProcurementManagementEvidence
+		if command.Version == 2 {
+			input := service.ProcurementManagementEvidence{Scopes: command.Scopes}
+			if len(pricing) == 1 {
+				input.Pricing = pricing[0]
+			}
+			evidence = append(evidence, input)
+		}
+		preview, err := buildProcurementManagementPreview(ctx, tx, id, command.AccountIDs, command.ObservedAt, evidence...)
 		if err != nil {
 			return nil, err
 		}
@@ -277,6 +308,7 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 		if !preview.CanConfirm || preview.Fingerprint != command.Fingerprint || now.Before(preview.ObservedAt) || !now.Before(preview.ExpiresAt) {
 			return nil, service.ErrProcurementManagementConflict
 		}
+		confirmationDeadline = preview.ExpiresAt
 		owner, _ := json.Marshal(domain.AccountGroupOwnership{Version: 1, Kind: "procurement", Revision: current.Revision + 1})
 		result, err := tx.ExecContext(ctx, `UPDATE account_groups SET ownership=$3::jsonb WHERE group_id=$1 AND account_id=ANY($2)`, id, pq.Array(command.AccountIDs), string(owner))
 		if err != nil {
@@ -304,8 +336,145 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 	if err != nil {
 		return nil, err
 	}
+	if command.Version == 2 {
+		var now time.Time
+		if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return nil, err
+		}
+		if now.Before(command.ObservedAt) || !now.Before(confirmationDeadline) {
+			return nil, service.ErrProcurementManagementConflict
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// Source-bound review still claims existing relationships only. It does not
+// certify model identity/cache, create memberships or authorize scheduling.
+func reviewProcurementManagementScopes(ctx context.Context, tx *sql.Tx, group *service.Group, accounts []service.Account, out *service.ProcurementManagementPreview, evidence ...service.ProcurementManagementEvidence) (json.RawMessage, error) {
+	if len(evidence) > 1 {
+		return nil, service.ErrProcurementManagementInvalid
+	}
+	if len(evidence) == 0 || evidence[0].Scopes == nil {
+		return nil, nil
+	}
+	if len(evidence[0].Scopes) == 0 {
+		return nil, service.ErrProcurementManagementInvalid
+	}
+	ids := make([]int64, 0, len(out.Memberships))
+	for _, row := range out.Memberships {
+		ids = append(ids, row.AccountID)
+	}
+	raw, err := json.Marshal(service.ProcurementManagementPreviewCommand{AccountIDs: ids, Scopes: evidence[0].Scopes})
+	if err != nil {
+		return nil, err
+	}
+	prepared, err := service.ParseProcurementManagementPreview(raw)
+	if err != nil {
+		return nil, err
+	}
+	out.Version, out.Scopes = 2, prepared.Scopes
+	out.ExpiresAt = out.ObservedAt.Add(service.ProcurementPreviewTTL)
+	var pricing []service.ProcurementComponentPriceEvaluator
+	if evidence[0].Pricing != nil {
+		pricing = append(pricing, evidence[0].Pricing)
+	}
+	type decision struct {
+		Gates      []service.ProcurementEvaluatedGatePreview
+		Components *service.ProcurementComponentPricePreview
+	}
+	decisions := make([]decision, 0, len(out.Scopes))
+	mappingIDs := make([]int64, 0, len(out.Scopes))
+	for _, selection := range out.Scopes {
+		mappingIDs = append(mappingIDs, selection.SourceMapping.ID)
+		command := &service.ProcurementPreviewCommand{EvaluateCandidate: true, ProductGroupID: &group.ID, SourceMapping: &selection.SourceMapping, Requests: []service.ProfitPreviewRequestScope{selection.Request}}
+		result, err := previewProcurementClassificationInTx(ctx, tx, command, time.Now(), false, pricing...)
+		if err != nil {
+			if errors.Is(err, service.ErrProcurementSourceMappingConflict) {
+				return nil, service.ErrProcurementManagementConflict
+			}
+			return nil, err
+		}
+		if len(result.Results) != 1 {
+			return nil, service.ErrProcurementManagementUnavailable
+		}
+		row := result.Results[0]
+		out.ScopeReviews = append(out.ScopeReviews, row)
+		passed := row.Product != nil && row.Product.EvaluatedGates != nil && row.Product.EvaluatedGates.Version == 6 && row.Product.EvaluatedGates.State == "pass" && row.Product.EvaluatedGates.ValidUntil != nil
+		d := decision{}
+		if row.Product != nil {
+			if gates := row.Product.EvaluatedGates; gates != nil {
+				for _, gate := range gates.Gates {
+					gate.ValidUntil = nil
+					d.Gates = append(d.Gates, gate)
+				}
+				if gates.ValidUntil != nil && gates.ValidUntil.Before(out.ExpiresAt) {
+					out.ExpiresAt = *gates.ValidUntil
+				}
+			}
+			if row.Product.ComponentPrice != nil {
+				value := *row.Product.ComponentPrice
+				value.EvaluatedAt = time.Time{}
+				value.ValidUntil = nil
+				d.Components = &value
+			}
+		}
+		if group.ProcurementPolicy != nil && group.ProcurementPolicy.TextCost == "required" && (row.Product == nil || row.Product.ComponentPrice == nil || row.Product.ComponentPrice.Version != 2) {
+			passed = false
+		}
+		decisions = append(decisions, d)
+		restriction := ""
+		if !group.ModelAllowlist.Allows(selection.Request.PublicModel) {
+			restriction = "scope_model_not_allowed"
+		}
+		for i := range accounts {
+			if accounts[i].ID == selection.Request.AccountID && !accounts[i].IsModelAllowedInGroup(&group.ID, selection.Request.PublicModel) {
+				restriction = "scope_model_not_allowed"
+			}
+		}
+		if restriction != "" {
+			passed = false
+		}
+		if !passed {
+			out.CanConfirm = false
+			for i := range out.Memberships {
+				if out.Memberships[i].AccountID == selection.Request.AccountID {
+					out.Memberships[i].Claimable = false
+					reason := restriction
+					if reason == "" {
+						reason = "scope_constraints_unconfirmed"
+					}
+					if !slices.Contains(out.Memberships[i].Reasons, reason) {
+						out.Memberships[i].Reasons = append(out.Memberships[i].Reasons, reason)
+					}
+				}
+			}
+		}
+	}
+	// Hash original evidence, not a derived green label or an unbounded response
+	// body. Exclude bookkeeping timestamps, not policy/evidence mutations.
+	// The digest remains private and includes same-revision evidence changes.
+	var authority json.RawMessage
+	err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object(
+ 'sources',COALESCE((SELECT jsonb_agg(jsonb_build_array(to_jsonb(m),to_jsonb(g),to_jsonb(s),to_jsonb(lg)) ORDER BY m.id)
+  FROM procurement_supplier_group_accounts m JOIN procurement_supplier_groups g ON g.id=m.source_group_id
+  JOIN procurement_supplier_sites s ON s.id=g.site_id JOIN groups lg ON lg.id=g.local_group_id WHERE m.id=ANY($1)),'[]'::jsonb),
+ 'accounts',COALESCE((SELECT jsonb_agg(jsonb_build_array(a.id,md5((to_jsonb(a)-'last_used_at'-'updated_at')::text),to_jsonb(p),to_jsonb(nb),to_jsonb(np)) ORDER BY a.id)
+  FROM accounts a LEFT JOIN proxies p ON p.id=a.proxy_id LEFT JOIN new_api_account_bindings nb ON nb.account_id=a.id
+  LEFT JOIN new_api_site_authorizations np ON np.id=nb.authorization_id WHERE a.id=ANY($2)),'[]'::jsonb),
+ 'plans',COALESCE((SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM scheduled_test_plans p WHERE account_id=ANY($2)),'[]'::jsonb),
+ 'samples',COALESCE((SELECT jsonb_agg(jsonb_build_array(r.id,r.revision) ORDER BY r.id) FROM
+  (SELECT r.id,r.xmin::text AS revision FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
+   WHERE p.account_id=ANY($2) ORDER BY r.id DESC LIMIT $3) r),'[]'::jsonb),
+ 'availability',COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.plan_id,s.model_id) FROM account_availability_states s
+  JOIN scheduled_test_plans p ON p.id=s.plan_id WHERE p.account_id=ANY($2)),'[]'::jsonb))`, pq.Array(mappingIDs), pq.Array(ids), qualityScopeMaxHistory+1).Scan(&authority)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		Authority json.RawMessage
+		Decisions []decision
+	}{authority, decisions})
 }

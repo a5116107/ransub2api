@@ -2661,6 +2661,19 @@ B2.15/D5.3.14已分开函数能力与观测，但沿原结算链发现`grok_sear
 
 本地子验收已完成：旧解析拒绝及能力串用已复现并修复；原价格/账号/质量/最新状态与登记组授权的同快照、并发更新、零写入、恢复及权限已通过真实PG/HTTP三轮，独立函数声明也经原HTTP链通过。Windows全Procurement/race三轮、Linux三轮/build及两包原规则lint通过。前端提取共享`ProcurementEvaluatedGates.vue`与`validCandidate`并删除Manager重复实现，结合同树工作台四阶段低心智视角收敛、五态线路结论徽标及过时V1渠道页面/组件/死接口与废弃i18n清理（全仓旧符号引用归零），终稿7套测试655项（API214、来源监测25、Manager210、清册46、工作台视图127、线路卡30、i18n3）、ESLint 0 warnings与`vue-tsc --noEmit`全部通过并統一提交。无分树、覆盖回滚或线上变更。
 
+#### 12.1.45 来源作用域绑定的成员审核原子确认（D7.4-C2.2，本地子验收完成）
+
+C2.1的只读门交集与现有成员审核仍分离；本切片在原management预览/保存扩展显式scope选择，不另建端点、成员表、调度器或资格库。旧人工/review合同不变；新版本必须给出所选每个账号的登记来源版本与准确请求scope，只能审核当前已有关联，不新增销售成员。来源/模型、批准组、价格、账号保护、答题及最新可用门沿C2.1同一个SQL快照和计算器读取，保存事务内重新核对；门结果仅约束此次关系认领，不成为完整模型/缓存资格或发送许可。
+
+预览和保存绑定选择、原生关系/配置/规则/证据及最早期限；重读不延长确认窗口。换线、同修订改价/证据、来源撤销、到期、取消、并发或outbox失败均拒绝旧确认并回滚；未知或未通过不认领。只有明确选中的现有关联可更新ownership，不改变账号、价格、检测、allowed_models、用量及其他规则保护。保持原管理员鉴权、no-store和采购隐私；兼容回到manual，不启用auto。
+
+验收：严格JSON与重复/缺失/越界scope先红后绿；共享原预演实现，真实PG/管理员HTTP完成通过→失效拒绝→重读恢复、零出站/只读预览/唯一认领及并发回滚，原v1审核回归、Win/Linux聚焦race与原规则静态检查。原C2自动成员、身份/缓存真实资格和生产启用仍开放；无schema变更，回退程序保留原关系和数据，新客户端停止发送扩展命令即可。
+
+原API合同：`POST /api/v1/admin/upstream-procurement/products/:id/management/preview` 保留 `{account_ids}`；显式增加 `scopes:[{source_mapping:{id,revision,group_revision,site_revision},request:{account_id,public_model,scope}}]` 时返回version=2、规范化scopes及逐项scope_reviews。总scope数1–100，必须覆盖全部所选账号；空/null/重复/外部账号或客户端伪造结果拒绝。`PUT .../management` 用version=2、mode=review及原expected_revision/observed_at/fingerprint，并原样回传scopes；所有计算和证据由保存事务重读，不接受scope_reviews作为输入。持久管理模式仍是原v1 manual/review，非auto；新响应与配置可向旧应用回退。
+
+
+本地验收完成：原始源码合同400红测；Windows全Procurement三轮race/service147.894s、原管理/真实来源质量可用/HTTP完整三轮PG418.001s通过。后续强化独立ownership/outbox回滚读回及正常使用时间不制造冲突，最后变化输入的PG三轮147.508s、原规则三包/末轮repository lint 0 issues、Windows/末轮Linux vet与cmd构建均通过；Linux同服务三轮107.860s，原路由权限三轮1.244s。所有命令与失败原因见DECISIONS，8个Go文件终稿摘要ce30a80c738f8597aa022933c4d33dd5c7558171eb527894ef3bc87d3899a9e2。无新检测/调度/成员新增或schema，旧v1保持；C2自动维护及真实完整资格不据此关闭。
+
 ## 13. 实施任务、验收与回滚
 
 下表统一定义任务、依赖和验收条件，执行进度仅由 STATE.md 维护。

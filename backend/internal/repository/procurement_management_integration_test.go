@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/Wei-Shaw/sub2api/migrations"
@@ -383,4 +384,207 @@ func TestProcurementManagementMigration(t *testing.T) {
 	var columns int
 	require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_attribute WHERE attrelid='groups'::regclass AND attname='procurement_management' AND NOT attisdropped`).Scan(&columns))
 	require.Zero(t, columns)
+}
+
+func (f managementFixture) sourceScope(t *testing.T) service.ProcurementManagementEvidence {
+	t.Helper()
+	ctx := t.Context()
+	var at time.Time
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT clock_timestamp()-interval '1 second'`).Scan(&at))
+	fresh := at.Add(time.Hour)
+	declaration := map[string]any{"schema_version": 1, "source_version": "member-review-v1", "observed_at": at, "expires_at": fresh, "entries": []any{map[string]any{"model": "sol", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true, "price_reference": map[string]any{"version": 1, "currency": "USD", "unit": "per_1m_tokens_before_group_rate", "components": map[string]string{"input": "2", "output": "10", "cache_read": "0", "cache_write": "2.5"}}}}}
+	snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &fresh, Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": "42", "resolved_rate_multiplier": 0.5, "peak_rate_enabled": false, "observed_at": at.Format(time.RFC3339Nano), "rate_applicability": declaration}}
+	raw, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(ctx, `UPDATE accounts SET credentials=credentials||'{"header_override_enabled":true,"header_overrides":{"X-Sub2API-Group-ID":"42"}}'::jsonb,rate_multiplier=0.5,group_rate_multiplier=1,extra=jsonb_build_object('upstream_billing_probe_enabled',true,'upstream_billing_rate_sync_enabled',true,'upstream_billing_probe',$2::jsonb) WHERE id=$1`, f.ids[0], string(raw))
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=2,profit_control_enabled=true,profit_min_margin=0.1 WHERE id=$1`, f.product)
+	require.NoError(t, err)
+	mapping, err := f.repo.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "member-review", SiteName: "Member review", Platform: "openai", ExternalGroupID: "42", LocalGroupID: f.source, AccountID: f.ids[0], Confirm: true})
+	require.NoError(t, err)
+	return service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{{SourceMapping: service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Request: service.ProfitPreviewRequestScope{AccountID: f.ids[0], PublicModel: "sol", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Stream: true, Model: "sol", ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}}}}}
+}
+
+func scopeManagementCommand(p *service.ProcurementManagementPreview) *service.ProcurementManagementCommand {
+	command := managementCommand(p)
+	command.Version, command.Scopes = 2, p.Scopes
+	return command
+}
+
+func TestProcurementManagementSourceScopePostgresLifecycle(t *testing.T) {
+	f := newManagementFixture(t)
+	input := f.sourceScope(t)
+	_, err := f.repo.PreviewProcurementManagement(t.Context(), f.product, []int64{f.ids[0]}, service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{}})
+	require.ErrorIs(t, err, service.ErrProcurementManagementInvalid)
+	before := f.preserved(t)
+	p, err := f.repo.PreviewProcurementManagement(t.Context(), f.product, []int64{f.ids[0]}, input)
+	require.NoError(t, err)
+	details, _ := json.Marshal(p)
+	require.True(t, p.CanConfirm, "%s", details)
+	require.Equal(t, 2, p.Version)
+	require.Len(t, p.ScopeReviews, 1)
+	require.Equal(t, "pass", p.ScopeReviews[0].Product.EvaluatedGates.State)
+	require.Equal(t, "not_evaluated", p.ScopeReviews[0].Qualification)
+	require.False(t, p.ScopeReviews[0].SourceObservation.Dispatchable)
+	require.WithinDuration(t, p.ObservedAt.Add(service.ProcurementPreviewTTL), p.ExpiresAt, time.Millisecond)
+	require.Equal(t, before, f.preserved(t), "scoped preview must remain read-only")
+	_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET last_used_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1`, f.ids[0])
+	require.NoError(t, err)
+	before = f.preserved(t)
+	saved, err := f.repo.SaveProcurementManagement(t.Context(), f.product, scopeManagementCommand(p))
+	require.NoError(t, err)
+	require.Equal(t, 1, saved.CurrentOwned)
+	require.Equal(t, "review", saved.Mode)
+	require.Equal(t, before, f.preserved(t), "only ownership may change, not price, model limits, protection or plans")
+	_, err = f.repo.SaveProcurementManagement(t.Context(), f.product, scopeManagementCommand(p))
+	require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+}
+
+func TestProcurementManagementSourceScopePostgresRejectAndRecover(t *testing.T) {
+	for _, change := range []string{"price", "source_disabled", "source_deleted", "same_revision_evidence", "missing_required_cost", "member_model", "product_model", "other_scope", "outbox", "cancelled", "concurrent", "expiry"} {
+		t.Run(change, func(t *testing.T) {
+			f := newManagementFixture(t)
+			input := f.sourceScope(t)
+			p, err := f.repo.PreviewProcurementManagement(t.Context(), f.product, []int64{f.ids[0]}, input)
+			require.NoError(t, err)
+			require.True(t, p.CanConfirm, "%+v", p.ScopeReviews)
+			command := scopeManagementCommand(p)
+			ctx := t.Context()
+			switch change {
+			case "price":
+				_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, f.product)
+			case "source_disabled":
+				_, err = f.db.ExecContext(ctx, `UPDATE procurement_supplier_group_accounts SET enabled=false WHERE id=$1`, input.Scopes[0].SourceMapping.ID)
+			case "source_deleted":
+				_, err = f.db.ExecContext(ctx, `DELETE FROM procurement_supplier_group_accounts WHERE id=$1`, input.Scopes[0].SourceMapping.ID)
+			case "same_revision_evidence":
+				_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe,scope_review_generation}','2') WHERE id=$1`, f.ids[0])
+			case "missing_required_cost":
+				_, err = f.db.ExecContext(ctx, `UPDATE groups SET procurement_policy=procurement_policy||'{"version":8,"evidence_template":{"version":1,"code":"custom"},"text_cost":"required"}'::jsonb WHERE id=$1`, f.product)
+			case "member_model":
+				_, err = f.db.ExecContext(ctx, `UPDATE account_groups SET allowed_models='["other"]'::jsonb WHERE account_id=$1 AND group_id=$2`, f.ids[0], f.product)
+			case "product_model":
+				_, err = f.db.ExecContext(ctx, `UPDATE groups SET model_allowlist='{"enabled":true,"models":["other"]}'::jsonb WHERE id=$1`, f.product)
+			case "other_scope":
+				command.Scopes = append([]service.ProcurementMembershipScopeSelection{}, command.Scopes...)
+				command.Scopes[0].Request.Scope.Stream = false
+			case "outbox":
+				_, err = f.db.ExecContext(ctx, `CREATE FUNCTION reject_scope_review_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'scope review outbox failed'; END $$; CREATE TRIGGER reject_scope_review_event BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION reject_scope_review_event()`)
+			case "cancelled":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			case "concurrent":
+				var wg sync.WaitGroup
+				results := make(chan error, 2)
+				for range 2 {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						_, err := f.repo.SaveProcurementManagement(ctx, f.product, command)
+						results <- err
+					}()
+				}
+				wg.Wait()
+				close(results)
+				success := 0
+				for err := range results {
+					if err == nil {
+						success++
+					} else {
+						require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+					}
+				}
+				require.Equal(t, 1, success)
+				return
+			case "expiry":
+				tx, txErr := f.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+				require.NoError(t, txErr)
+				p, err = buildProcurementManagementPreview(ctx, tx, f.product, command.AccountIDs, time.Now().Add(-time.Minute), input)
+				require.NoError(t, err)
+				require.NoError(t, tx.Rollback())
+				command = scopeManagementCommand(p)
+			}
+			require.NoError(t, err)
+			before := f.preserved(t)
+			var eventsBefore int64
+			require.NoError(t, f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM scheduler_outbox`).Scan(&eventsBefore))
+			_, err = f.repo.SaveProcurementManagement(ctx, f.product, command)
+			switch change {
+			case "outbox":
+				require.ErrorContains(t, err, "scope review outbox failed")
+			case "cancelled":
+				require.ErrorIs(t, err, context.Canceled)
+			default:
+				require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+			}
+			require.Equal(t, before, f.preserved(t), "rejected confirm must not mutate any existing relationship or protection")
+			state, readErr := f.repo.ReadProcurementManagement(t.Context(), f.product)
+			require.NoError(t, readErr)
+			require.Equal(t, "manual", state.Mode)
+			require.Zero(t, state.Revision)
+			require.Zero(t, state.CurrentOwned)
+			require.Zero(t, state.RetainedOwned)
+			var eventsAfter int64
+			require.NoError(t, f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM scheduler_outbox`).Scan(&eventsAfter))
+			require.Equal(t, eventsBefore, eventsAfter)
+
+			if change == "member_model" || change == "product_model" {
+				p, err = f.repo.PreviewProcurementManagement(t.Context(), f.product, command.AccountIDs, input)
+				require.NoError(t, err)
+				require.False(t, p.CanConfirm)
+				require.Contains(t, p.Memberships[0].Reasons, "scope_model_not_allowed")
+			}
+			switch change {
+			case "price":
+				_, err = f.db.ExecContext(t.Context(), `UPDATE groups SET rate_multiplier=2 WHERE id=$1`, f.product)
+			case "source_disabled":
+				_, err = f.db.ExecContext(t.Context(), `UPDATE procurement_supplier_group_accounts SET enabled=true WHERE id=$1`, input.Scopes[0].SourceMapping.ID)
+			default:
+				return
+			}
+			require.NoError(t, err)
+			p, err = f.repo.PreviewProcurementManagement(t.Context(), f.product, command.AccountIDs, input)
+			require.NoError(t, err)
+			require.True(t, p.CanConfirm)
+			_, err = f.repo.SaveProcurementManagement(t.Context(), f.product, scopeManagementCommand(p))
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestProcurementManagementSourceScopePostgresExpiryDuringWrite(t *testing.T) {
+	f := newManagementFixture(t)
+	input := f.sourceScope(t)
+	ctx := t.Context()
+	tx, err := f.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	var observed time.Time
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT clock_timestamp()-interval '29 seconds'`).Scan(&observed))
+	p, err := buildProcurementManagementPreview(ctx, tx, f.product, []int64{f.ids[0]}, observed, input)
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	require.True(t, p.CanConfirm)
+	_, err = f.db.ExecContext(ctx, `CREATE FUNCTION delay_scope_review_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$; CREATE TRIGGER delay_scope_review_event BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION delay_scope_review_event()`)
+	require.NoError(t, err)
+	before := f.preserved(t)
+	var eventsBefore, eventsAfter int64
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&eventsBefore))
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, scopeManagementCommand(p))
+	require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+	require.Equal(t, before, f.preserved(t), "expiry during the real outbox write must roll back the claimed relationship")
+	state, err := f.repo.ReadProcurementManagement(ctx, f.product)
+	require.NoError(t, err)
+	require.Equal(t, "manual", state.Mode)
+	require.Zero(t, state.Revision)
+	require.Zero(t, state.CurrentOwned)
+	require.Zero(t, state.RetainedOwned)
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&eventsAfter))
+	require.Equal(t, eventsBefore, eventsAfter)
+}
+
+// Test-only bridge exercises the same fixture through the real admin handler.
+func ProcurementManagementSourceScopeTestInput(t *testing.T, db *sql.DB, product, source, account int64) service.ProcurementManagementEvidence {
+	t.Helper()
+	return (managementFixture{db: db, repo: &channelRepository{db: db}, product: product, source: source, ids: []int64{account}}).sourceScope(t)
 }

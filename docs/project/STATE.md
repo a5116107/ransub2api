@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-R2 .3/afbc5f36 live; PR17 merged; UI/SSE181483 settled once.
-Server cleanup +2.06GiB; .2 rollback kept; no test CI.
-Local668006730B deletion rejected; host/manual action, no retry.
-Next original supply acceptance; refs/evidence in DECISIONS.
+C2.2 verified: scoped ownership review/CAS/expiry rollback, no auto.
+PG/race3 147.508s; full147.894s; Linux/vet/build/lint0; baseacfac9dbf.
+Next C2 auto diff via original ownership/tick; D/external proof open.
+R2 .3 live; cleanup668006730B manual; no CI/deploy this slice.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -18,8 +18,7 @@ Next original supply acceptance; refs/evidence in DECISIONS.
 | D2 | in_progress | D2.1–D2.4/共享Key/多出站/区域视频账本已验；unknown待关联 |
 | D2.1 | done | 同步新鲜度/峰值域与在线预演同源，30边界/完整回归/CLI已验 |
 | D2.2 | done | New API同组/异组/多组、恢复与绑定保存；三轮/六包lint已验 |
-| D2.3 | done | 统一线路身份/旧证据失效及9平台实际发送前终检已验 |
-| D2.4 | done | 生效探测地址同源；红绿三轮见DECISIONS |
+| D2.3/D2.4 | done | 统一线路身份/证据失效、9平台终检及探测地址同源已验 |
 | D3.1 | done | gpt-6.1-sol真实工具两轮/同账号/唯一用量已验；未改自动监测 |
 | D3.2 | done | 工具/预算/线路/可选时效已验；默认历史，不授资格 |
 | D3 | in_progress | 准入/工具和来源监测已验；其他能力/插件计量待核 |
@@ -47,7 +46,8 @@ Next original supply acceptance; refs/evidence in DECISIONS.
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
 | D7 | in_progress | 清册/监测/请求面板已验；资格/路由/接管待验 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |
-| D7.4-C2.1 | done | 来源/产品五门、共享UI/V1清理已验；合并后复验中 |
+| D7.4-C2.1 | done | 来源/产品五门及工作台已随.3上线；只读不授完整资格 |
+| D7.4-C2.2 | done | 来源scope审核/CAS/过期回滚、原生模型限制及双平台已验；非auto |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
 | D7.4-B2.2 | done | 四分项/同快照/v5及峰谷/权限/PG/UI已验；不授予准入 |
@@ -85,7 +85,7 @@ Next original supply acceptance; refs/evidence in DECISIONS.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-R2已上线；本地清理待宿主放行。C2/D及原外部证据仍开放。
+C2.2已验；沿原ownership/计划tick补C2自动差量及权威结果，D/外部证据保持开放。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

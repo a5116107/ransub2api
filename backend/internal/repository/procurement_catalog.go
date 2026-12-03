@@ -80,50 +80,75 @@ func (r *channelRepository) SaveProcurementCatalog(ctx context.Context, draft *d
 }
 
 func (r *channelRepository) PreviewProcurementClassification(ctx context.Context, command *service.ProcurementPreviewCommand, pricing ...service.ProcurementComponentPriceEvaluator) (*service.ProcurementClassificationPreview, error) {
-	readStarted := time.Now()
-	if len(pricing) > 1 || len(pricing) == 1 && pricing[0] == nil || command == nil || len(command.Requests) < 1 || len(command.Requests) > 100 || command.ProductGroupID != nil && (*command.ProductGroupID < 1 || *command.ProductGroupID > domain.MaxProcurementPolicyRevision) || command.PolicyDraft != nil && !command.EvaluateCandidate || command.ProfitDraft != nil && command.PolicyDraft == nil {
-		return nil, service.ErrProcurementCatalogInvalid
-	}
-	if command.SaleUserID != nil {
-		if *command.SaleUserID < 1 || *command.SaleUserID > domain.MaxProcurementPolicyRevision || command.ProductGroupID == nil || len(pricing) != 1 {
-			return nil, service.ErrProcurementCatalogInvalid
-		}
-		if err := procurementManagementAccess(ctx, *command.ProductGroupID); err != nil {
-			return nil, err
-		}
-	}
-	if command.ProductGroupID != nil && !command.EvaluateCandidate && procurementManagementAccess(ctx, *command.ProductGroupID) != nil {
-		pricing = nil // Preserve scoped observers' original preview without procurement prices.
-	}
-	if command.SourceMapping != nil {
-		if !command.ValidSourceSelection() {
-			return nil, service.ErrProcurementCatalogInvalid
-		}
-		if err := procurementSourceMappingAccess(ctx); err != nil {
-			return nil, err
-		}
-	}
-	if command.EvaluateCandidate {
-		if command.ProductGroupID == nil {
-			return nil, service.ErrProcurementCatalogInvalid
-		}
-		if err := procurementManagementAccess(ctx, *command.ProductGroupID); err != nil {
-			return nil, err
-		}
-	}
-	requests := command.Requests
-	ids := make([]int64, 0, len(requests))
-	for _, request := range requests {
-		if request.AccountID < 1 {
-			return nil, service.ErrProcurementCatalogInvalid
-		}
-		ids = append(ids, request.AccountID)
+	started := time.Now()
+	if err := validateProcurementClassificationAccess(ctx, command, pricing); err != nil {
+		return nil, err
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	out, err := previewProcurementClassificationInTx(ctx, tx, command, started, true, pricing...)
+	if err != nil {
+		return nil, err
+	}
+	return out, tx.Commit()
+}
+
+// Validate before opening SQL as well as for the transactional consumer.
+func validateProcurementClassificationAccess(ctx context.Context, command *service.ProcurementPreviewCommand, pricing []service.ProcurementComponentPriceEvaluator) error {
+	if len(pricing) > 1 || len(pricing) == 1 && pricing[0] == nil || command == nil || len(command.Requests) < 1 || len(command.Requests) > 100 || command.ProductGroupID != nil && (*command.ProductGroupID < 1 || *command.ProductGroupID > domain.MaxProcurementPolicyRevision) || command.PolicyDraft != nil && !command.EvaluateCandidate || command.ProfitDraft != nil && command.PolicyDraft == nil {
+		return service.ErrProcurementCatalogInvalid
+	}
+	if command.SaleUserID != nil {
+		if *command.SaleUserID < 1 || *command.SaleUserID > domain.MaxProcurementPolicyRevision || command.ProductGroupID == nil || len(pricing) != 1 {
+			return service.ErrProcurementCatalogInvalid
+		}
+		if err := procurementManagementAccess(ctx, *command.ProductGroupID); err != nil {
+			return err
+		}
+	}
+	if command.SourceMapping != nil {
+		if !command.ValidSourceSelection() {
+			return service.ErrProcurementCatalogInvalid
+		}
+		if err := procurementSourceMappingAccess(ctx); err != nil {
+			return err
+		}
+	}
+	if command.EvaluateCandidate {
+		if command.ProductGroupID == nil {
+			return service.ErrProcurementCatalogInvalid
+		}
+		if err := procurementManagementAccess(ctx, *command.ProductGroupID); err != nil {
+			return err
+		}
+	}
+	for _, request := range command.Requests {
+		if request.AccountID < 1 {
+			return service.ErrProcurementCatalogInvalid
+		}
+	}
+	return nil
+}
+
+// Both administrative preview and membership review consume this authority in
+// their caller's snapshot; no nested transaction or saved eligibility store.
+func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, command *service.ProcurementPreviewCommand, readStarted time.Time, includeObservations bool, pricing ...service.ProcurementComponentPriceEvaluator) (*service.ProcurementClassificationPreview, error) {
+	if err := validateProcurementClassificationAccess(ctx, command, pricing); err != nil {
+		return nil, err
+	}
+	if command.ProductGroupID != nil && !command.EvaluateCandidate && procurementManagementAccess(ctx, *command.ProductGroupID) != nil {
+		pricing = nil // Preserve scoped observers' original projection without procurement prices.
+	}
+
+	requests := command.Requests
+	ids := make([]int64, 0, len(requests))
+	for _, request := range requests {
+		ids = append(ids, request.AccountID)
+	}
+	var err error
 	var source *service.ProcurementSourceMapping
 	if command.SourceMapping != nil {
 		source, err = readProcurementSourceMappingInTx(ctx, tx, command.SourceMapping.ID)
@@ -265,7 +290,7 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 		}
 	}
 	var tool *scheduledTestResultRead
-	if source != nil && service.ProcurementToolCallScopeCovered(requests[0].Scope) {
+	if includeObservations && source != nil && service.ProcurementToolCallScopeCovered(requests[0].Scope) {
 		var planID, resultID int64
 		// Select the latest attempt, never the last pass. Frozen public model
 		// identity survives later rule edits, which the detail reader invalidates.
@@ -284,7 +309,7 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 		}
 	}
 	var traffic *service.ProcurementSourceTrafficObservation
-	if source != nil {
+	if includeObservations && source != nil {
 		var at time.Time
 		if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
 			return nil, err
@@ -306,7 +331,7 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 		if result.SourceObservation == nil || result.SourceObservation.State == "matching" {
 			result.Quality = service.AssessQualityScopeEvidence(byID[request.AccountID], request.Scope, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
 			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
-			if result.SourceObservation != nil {
+			if includeObservations && result.SourceObservation != nil {
 				result.Traffic = traffic
 				result.ToolCall = &service.ProcurementToolCallObservation{Version: 1, Status: "scope_not_covered"}
 				if service.ProcurementToolCallScopeCovered(request.Scope) {
@@ -337,9 +362,6 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 			result.Product.AssessEvidence(product.ProcurementPolicy, result.Quality, result.Availability, out.ObservedAt)
 		}
 		out.Results = append(out.Results, result)
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
