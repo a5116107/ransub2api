@@ -10,6 +10,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 )
 
+// QualityRouteEvidenceVersion additionally verifies the final fixed-group
+// selector. Version 1 cannot establish a configured group route.
+const QualityRouteEvidenceVersion = 2
+
 // QualityRouteEvidence is internal forwarding evidence. Only the repository's
 // private result envelope persists it; neither rule JSON nor API results accept
 // or expose account/connection fingerprints. It attests to the selected account
@@ -36,7 +40,7 @@ type QualityMeasurementRouteValidity struct {
 // MatchesResult binds the private observation to this frozen sample, including
 // its original upstream finish time rather than a later grading completion.
 func (e *QualityRouteEvidence) MatchesResult(result *ScheduledTestResult) bool {
-	if e == nil || e.Version != 1 || e.AccountID <= 0 || result == nil || result.PelicanConfig == nil {
+	if e == nil || (e.Version != 1 && e.Version != QualityRouteEvidenceVersion) || e.AccountID <= 0 || result == nil || result.PelicanConfig == nil {
 		return false
 	}
 	if isToolCallPlan(result.PelicanConfig) {
@@ -176,6 +180,6 @@ func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, pr
 	if !valid {
 		return nil
 	}
-	return &QualityRouteEvidence{Version: 1, AccountID: account.ID, Fingerprint: hex.EncodeToString(fingerprint[:]),
+	return &QualityRouteEvidence{Version: QualityRouteEvidenceVersion, AccountID: account.ID, Fingerprint: hex.EncodeToString(fingerprint[:]),
 		ConnectionID: account.AuthConnectionID, ConnectionRevision: account.AuthConnectionRevision}
 }

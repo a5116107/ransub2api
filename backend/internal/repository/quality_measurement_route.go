@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -61,6 +62,22 @@ func readQualityRoute(ctx context.Context, tx *sql.Tx, accountID int64, result *
 	if hex.EncodeToString(fingerprint[:]) != evidence.Fingerprint {
 		out.assessment.Status, out.assessment.Reason = "changed", "route_changed"
 		return out, nil
+	}
+	if evidence.Version == 1 {
+		// Old captures did not compare the final selector. Preserve the answer
+		// and its private envelope without promoting it to a current group proof.
+		var account service.Account
+		var credentials []byte
+		if err = tx.QueryRowContext(ctx, `SELECT platform,type,COALESCE(credentials,'{}'::jsonb)
+ FROM accounts WHERE id=$1 AND deleted_at IS NULL`, accountID).Scan(&account.Platform, &account.Type, &credentials); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(credentials, &account.Credentials); err != nil {
+			return nil, err
+		}
+		if _, configured := account.GetHeaderOverrides()[strings.ToLower(service.APIKeyGroupHeader)]; configured {
+			return out, nil
+		}
 	}
 	managed, err := availabilityAccountManaged(ctx, tx, accountID)
 	if err != nil {

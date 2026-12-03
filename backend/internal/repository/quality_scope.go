@@ -207,6 +207,7 @@ func readQualityScopesInTx(ctx context.Context, tx *sql.Tx, accountIDs []int64) 
 		Account                           int64
 		Fingerprint, Connection, Protocol string
 		Revision                          int64
+		EvidenceVersion                   int
 	}
 	cache := make(map[routeKey]*qualityRouteRead)
 	// Close rows before route reads: both use this same single SQL connection.
@@ -267,7 +268,7 @@ func readQualityScopesInTx(ctx context.Context, tx *sql.Tx, accountIDs []int64) 
 		var route *qualityRouteRead
 		if valid {
 			item.sample.QualityRouteEvidence = &evidence
-			key := routeKey{Account: evidence.AccountID, Fingerprint: evidence.Fingerprint, Connection: evidence.ConnectionID, Revision: evidence.ConnectionRevision, Protocol: item.sample.PelicanConfig.QualityMeasurement.Scope.Protocol}
+			key := routeKey{Account: evidence.AccountID, Fingerprint: evidence.Fingerprint, Connection: evidence.ConnectionID, Revision: evidence.ConnectionRevision, Protocol: item.sample.PelicanConfig.QualityMeasurement.Scope.Protocol, EvidenceVersion: evidence.Version}
 			if cached := cache[key]; cached != nil {
 				clone := *cached
 				clone.observedAt = evidence.ObservedAt

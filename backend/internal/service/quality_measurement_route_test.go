@@ -146,7 +146,13 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 			recordQualityMeasurement(&ScheduledTestPlan{AccountID: account.ID, PelicanConfig: cfg}, result)
 			if scenario == "http" || scenario == "tls-adapter" || scenario == "managed" || scenario == "changed-during-send" || scenario == "group" {
 				require.NotNil(t, result.QualityRouteEvidence)
+				require.Equal(t, QualityRouteEvidenceVersion, result.QualityRouteEvidence.Version)
 				require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+				for _, version := range []int{0, 1, QualityRouteEvidenceVersion, QualityRouteEvidenceVersion + 1} {
+					evidence := *result.QualityRouteEvidence
+					evidence.Version = version
+					require.Equal(t, version == 1 || version == QualityRouteEvidenceVersion, evidence.MatchesResult(result), "proof version %d", version)
+				}
 				decoded, decodeErr := hex.DecodeString(result.QualityRouteEvidence.Fingerprint)
 				require.NoError(t, decodeErr)
 				require.Equal(t, originalRoute[:], decoded, "freeze the send configuration, never re-read it after the call")
@@ -224,6 +230,7 @@ func TestQualityMeasurementRouteManagedSocket(t *testing.T) {
 			recordQualityMeasurement(&ScheduledTestPlan{AccountID: account.ID, PelicanConfig: cfg}, result)
 			if scenario == "bound" {
 				require.NotNil(t, result.QualityRouteEvidence)
+				require.Equal(t, QualityRouteEvidenceVersion, result.QualityRouteEvidence.Version)
 				require.Equal(t, "private-socket-grant", result.QualityRouteEvidence.ConnectionID)
 				require.EqualValues(t, 7, result.QualityRouteEvidence.ConnectionRevision)
 				require.True(t, result.QualityRouteEvidence.MatchesResult(result))

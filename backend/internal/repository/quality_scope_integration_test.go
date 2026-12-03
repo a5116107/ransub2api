@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -17,6 +18,44 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProcurementQualityGroupProofVersionCache(t *testing.T) {
+	for _, first := range []int{1, 2} {
+		t.Run(fmt.Sprintf("first-v%d", first), func(t *testing.T) {
+			plan, sample := procurementQualityFixture(t)
+			_, err := integrationDB.ExecContext(t.Context(), `UPDATE accounts SET credentials=credentials||
+ '{"header_override_enabled":true,"header_overrides":{"X-Sub2API-Group-ID":"2"}}'::jsonb WHERE id=$1`, plan.AccountID)
+			require.NoError(t, err)
+			tx, err := integrationDB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+			require.NoError(t, err)
+			fingerprint, err := accountRouteFingerprint(t.Context(), tx, plan.AccountID, false)
+			require.NoError(t, err)
+			require.NoError(t, tx.Rollback())
+			sample.QualityRouteEvidence.Fingerprint = hex.EncodeToString(fingerprint[:])
+			ids := map[int64]int{}
+			for _, version := range []int{first, 3 - first} {
+				sample.QualityRouteEvidence.Version = version
+				created, createErr := NewScheduledTestResultRepository(integrationDB).Create(t.Context(), sample)
+				require.NoError(t, createErr)
+				ids[created.ID] = version
+			}
+			tx, err = integrationDB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback() }()
+			read, err := readQualityScopesInTx(t.Context(), tx, []int64{plan.AccountID})
+			require.NoError(t, err)
+			require.Len(t, read.rules[plan.ID].routes, 2)
+			for id, version := range ids {
+				want := "matching"
+				if version == 1 {
+					want = "unknown"
+				}
+				require.Equal(t, want, read.rules[plan.ID].routes[id].assessment.Status, "evidence versions must not share cached route authority")
+			}
+			require.NoError(t, tx.Commit())
+		})
+	}
+}
 
 func TestProcurementQualityAdmissionReadsCurrentSQL(t *testing.T) {
 	plan, sample := procurementQualityFixture(t)

@@ -178,6 +178,7 @@ func TestToolCallEvidenceLifetimeFrozenWindow(t *testing.T) {
 			plan := &ScheduledTestPlan{AccountID: 91, ModelID: "fixture-model", UpdatedAt: version, PelicanConfig: &cfg}
 			recordToolCallRoute(plan, result)
 			require.NotNil(t, result.QualityRouteEvidence)
+			require.Equal(t, 1, result.QualityRouteEvidence.Version, "persisting a legacy sample must not promote its proof version")
 			require.True(t, result.QualityRouteEvidence.MatchesResult(result))
 			if seconds == 0 {
 				legacyProbe := `{"scope":{"version":1,"template":"add_numbers_v1","model":"wire-model","protocol":"responses_http","reasoning_effort":"low","stream":true,"max_output_tokens":512},"rule_version":"2026-11-29T00:00:00.123Z","version":1,"status":"pass","reason":"completed","protocol":"responses_http","model":"wire-model","token_budget":1024,"observed_tokens":24,"arguments_verified":true,"result_verified":true,"rounds":[]}`
@@ -481,6 +482,7 @@ func TestToolCallPhysicalScopeAndPrivateBinding(t *testing.T) {
 			require.NotNil(t, result.QualityRouteEvidence)
 			require.True(t, result.QualityRouteEvidence.MatchesResult(result))
 			copy := *result
+			require.Equal(t, QualityRouteEvidenceVersion, result.QualityRouteEvidence.Version)
 			copy.StartedAt, copy.FinishedAt = result.StartedAt.UTC(), result.FinishedAt.UTC()
 			require.True(t, result.QualityRouteEvidence.MatchesResult(&copy), "database timezone normalization preserves the frozen binding")
 			for _, state := range []string{"matching", "paused", "rule_changed", "route_changed", "unknown"} {

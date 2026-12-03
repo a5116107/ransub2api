@@ -6178,3 +6178,15 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 最终工具/头身份聚焦双轮race service1.639s、unit service vet、Linux相同范围双轮service2.327s全部exit0；最终service完整原规则（unit,integration、并发1/12GiB软预算/18分钟边界，无fast/diff或新增抑制）再次0 issues/exit0。与原5404扩大unit、626默认、PG20及三包vet/Linux全部cmd构建分别绑定，不将重叠专项相加。最终生产代码与原PG/默认/浏览器输入未变，只新增三个unit反例，已独立执行；不再重复启动未变的SQL/UI或发行。
 - 八个最终Go路径（排序相对路径NUL+LF内容）SHA256=3b813f31493816fdbf6cc59573082f4f3553462ebf0000ff05cf9b89581d55ee；后续仅原设计/STATE/此历史变化。原9.5.4与任务表标本地done，原28项20done/8进行中保持；D5.4实际供应组/缓存域/存活、D3.2.12引擎/独立身份、C2自动成员、D调度与生产仍开放。按既有授权只提交同步原开发分支，不CI/PR/合并/部署；应用回退会丢失新的头关联保护，不将旧历史追认为已获该证明，保留账单/成员和人工状态。
 - 本轮任务消费者已退出，原Go临时根仅余先前go-build2301834116；55441/56441/18442均无监听，无新二进制/工作树/源码副本/常驻runner。保留原兼容缓存和最小失败/成功证据，未重试历史宿主拒删路径；无新增待办标记/死导出或平行实现。STATE/设计链接、无冲突索引、最终源摘要及diff空白检查在提交前核对。
+
+## 2026-12-04 D3.2.13：固定组质量证据版本与额度跳过退场
+
+- 基线73c3db937，续用唯一H盘工作树/feat/automated-upstream-supply；承接原28项，不新增分母、不启用自动入池、不改生产配置或schema，不CI/PR/合并/发行/部署。继承未提交的同任务修复继续原位核对，未创建源码副本或工作树。
+- 真实PG红测仅以Git基线的两个读取文件作短期Go overlay，不改当前工作区：repository9.907s/exit1，旧固定组/模板v1误报matching，新旧版本正反顺序混用亦失败。新采集私有QualityRouteEvidence为v2，仍接受v1历史封装；当前生效选组覆写的v1只保留历史答题，线路unknown/route_not_observed。无组选组的旧线路保持原语义，不改原配置指纹、会话/异步任务身份或公共DTO，不借此授予模型身份/供应商真实组选路/缓存资格。
+- 原同快照quality scope批读缓存加入证据版本；另仅恢复旧缓存键的独立负例repository9.028s/exit1，first-v1使新证据误降为unknown，first-v2使旧证据误升matching，确认两方向隔离均必要。两个旧源码overlay已在finally删除；日志quality-group-proof-red.log/cache-negative.log保留原evidence根，不留下第二实现。
+- 扩大PG首次33.209s/exit1发现两个不同问题：FinishQuotaSkippedPelican复用含$3的完成标记却只传两参，为真实生产SQL错误，原方法补传finished；新持久化断言放在未做计划封装的手动SaveResult路径，证据0是测试假设错误，断言移至真实定时runner完成后，未为迁就测试增加生产补写。新增实际服务端校验固定组选组42、v2保存后新仓储读回、模拟v1撤当前有效性及恢复原v2、读不发上游/不改整账号。
+- 最终真实PG/管理员HTTP/调度器/预算双轮race：repository265.651s/exit0（quality-group-proof-postgres-final.log）；覆盖质量当前性/轮次/故障/共享完成/采购scope、新旧版本混合、真实工具检测、额度跳过保留401/隔离拥有者与待处理5xx、租约释放/准确完成时刻/保留上次实际执行及下次调度。该证明是隔离夹具，不等于生产或供应商验真。
+- Windows服务专项双轮race1.590s、默认标签原缓存/身份双轮race5.541s均exit0；unit,integration三包vet116.079s和默认两包vet80.968s退出0。服务源码未受后续额度SQL修复影响，按相同输入复用，不重复跑未变的前端/浏览器。Linux与两包完整原规则lint仍沿原3445/83592句柄执行，结果尚待回填。
+- 按用户答复先经AIGC Radar检索、再复核GitHub原仓：ModelTrace仍为09a0ae5009d943aa6cb5dd3c914b83b7e70826ac/MIT；lm-detector MIT、hlwy-ai-checker LGPL-2.1，meow的实际LICENSE为PolyForm Noncommercial 1.0.0（非元数据NOASSERTION）。只参考既有方法，不新增依赖/在线出站器；公开指纹库的相似性、答题能力、独立身份基线仍分开。D3.2.12的引擎选择及真实独立参考不由搜索替代批准，原父验收保持开放。
+- Linux首轮同源码Go1.27.4编译完成后，测试程序被/tmp的默认noexec拦截（permission denied，0.001s/exit1，容器总688.157s），不是产品测试失败；quality-group-proof-linux.log保留。仅将原隔离容器tmpfs改为rw,exec并先实际执行临时脚本验证，继续同一只读主树/禁网/共享缓存/2核6GiB；不复制源码或另建环境缓存。末端仍由原38227句柄取回，不重跑已匹配的Windows/PG/UI证据。
+- 终验原83592退出0：service完整原规则682.516s/repository107.109s各0 issues，无fast/diff过滤或新增抑制；原38227退出0：TMPFS_EXEC_OK，Linux同源码Go1.27.4服务双轮0.119s、三包unit,integration vet及全部cmd构建完成，LINUX_QUALITY_GROUP_PROOF_OK（总566.672s）。成功/环境失败分别保留，不重复已匹配的PG或前端。10个Go终稿路径NUL+LF摘要a8f37f02308ed58afdede152f29f7f789633035527db573d6265b7a1e3aeeca5，与终验来源一致；D3.2.13本地子项done，原28项20done/8进行中保持。D3.2.12已再次以具体源码差异异步确认原位v6/更换/仅研究路线，身份基线和实际供应证据仍独立等待，不用默认选择冒充批准。
