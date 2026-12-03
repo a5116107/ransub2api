@@ -1,10 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C2.2 verified: scoped ownership review/CAS/expiry rollback, no auto.
-PG/race3 147.508s; full147.894s; Linux/vet/build/lint0; baseacfac9dbf.
-Next C2 auto diff via original ownership/tick; D/external proof open.
-R2 .3 live; cleanup668006730B manual; no CI/deploy this slice.
+C2.2 cb5c1a996 verified: scoped review, no auto/CI/deploy.
+PG3 147.508s; Win/Linux/race/vet/lint/build passed.
+Next C2 auto diff via ownership/tick; D/external proof open.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
