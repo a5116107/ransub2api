@@ -99,8 +99,15 @@ func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, pr
 	if !valid || key == "" {
 		return nil
 	}
-	var expectedIdentity [7]string
+	var expectedIdentity [8]string
 	expectedIdentity[0] = "Bearer " + key
+	if value, ok := account.HeaderOverrideValue(strings.ToLower(APIKeyGroupHeader)); ok {
+		headers := http.Header{APIKeyGroupHeader: {value}}
+		if group, err := ParseAPIKeyRequestGroup(headers); err != nil || group <= 0 {
+			return nil
+		}
+		expectedIdentity[7] = value
+	}
 	if account.IsAnthropic() {
 		headers := make(http.Header)
 		setAnthropicAPIKeyAuthHeader(headers, account, key, account.GetBaseURL())

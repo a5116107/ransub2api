@@ -22,7 +22,7 @@ import (
 )
 
 func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
-	for _, scenario := range []string{"http", "tls-adapter", "managed", "changed-during-send", "wrong-key", "duplicate-auth", "extra-identity", "other-address", "wrong-proxy", "parent", "oauth", "opaque-response", "redirect", "rewritten-body", "synthetic-response", "truncated", "later-opaque-attempt", "later-unwritten-http"} {
+	for _, scenario := range []string{"http", "tls-adapter", "managed", "changed-during-send", "wrong-key", "duplicate-auth", "extra-identity", "other-address", "wrong-proxy", "parent", "oauth", "opaque-response", "redirect", "rewritten-body", "synthetic-response", "truncated", "later-opaque-attempt", "later-unwritten-http", "group", "rewritten-group", "removed-group", "added-group", "duplicate-group"} {
 		t.Run(scenario, func(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -61,6 +61,12 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 			request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", bytes.NewReader(payload))
 			require.NoError(t, err)
 			request.Header.Set("Authorization", "Bearer route-fixture-secret")
+			if scenario == "group" || scenario == "rewritten-group" || scenario == "removed-group" || scenario == "duplicate-group" {
+				account.Credentials["header_override_enabled"] = true
+				account.Credentials["header_overrides"] = map[string]any{APIKeyGroupHeader: "2"}
+				originalRoute, _ = AvailabilityPreparedRouteFingerprint(account)
+				request.Header.Set(APIKeyGroupHeader, "2")
+			}
 			if scenario == "wrong-key" {
 				request.Header.Set("Authorization", "Bearer another-fixture")
 			}
@@ -86,6 +92,18 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 					return nil, sendErr
 				}
 				switch scenario {
+				case "rewritten-group", "removed-group", "added-group", "duplicate-group":
+					response.Request = response.Request.Clone(ctx)
+					switch scenario {
+					case "rewritten-group":
+						response.Request.Header.Set(APIKeyGroupHeader, "3")
+					case "removed-group":
+						response.Request.Header.Del(APIKeyGroupHeader)
+					case "added-group":
+						response.Request.Header.Set(APIKeyGroupHeader, "2")
+					case "duplicate-group":
+						response.Request.Header[strings.ToLower(APIKeyGroupHeader)] = []string{"2"}
+					}
 				case "changed-during-send":
 					account.Credentials["api_key"] = "new-fixture-secret"
 				case "opaque-response":
@@ -126,7 +144,7 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 				Quality: &QualityPolicy{Action: QualityActionObserveOnly, ExpectedAnswer: "42"}}
 			result := &ScheduledTestResult{Status: "failed", ErrorMessage: "answer_mismatch", StartedAt: started, FinishedAt: finished, PelicanConfig: cfg}
 			recordQualityMeasurement(&ScheduledTestPlan{AccountID: account.ID, PelicanConfig: cfg}, result)
-			if scenario == "http" || scenario == "tls-adapter" || scenario == "managed" || scenario == "changed-during-send" {
+			if scenario == "http" || scenario == "tls-adapter" || scenario == "managed" || scenario == "changed-during-send" || scenario == "group" {
 				require.NotNil(t, result.QualityRouteEvidence)
 				require.True(t, result.QualityRouteEvidence.MatchesResult(result))
 				decoded, decodeErr := hex.DecodeString(result.QualityRouteEvidence.Fingerprint)

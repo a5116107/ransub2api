@@ -20,9 +20,11 @@ import (
 
 func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 	fixtures := map[string]any{}
-	for _, protocol := range []string{"responses", "chat", "messages", "messages-bearer", "gemini"} {
+	for _, protocol := range []string{"responses", "chat", "messages", "messages-bearer", "gemini", "responses-group", "chat-group", "messages-group", "messages-bearer-group"} {
 		t.Run(protocol, func(t *testing.T) {
-			messages := strings.HasPrefix(protocol, "messages")
+			transport := strings.TrimSuffix(protocol, "-group")
+			pinnedGroup := transport != protocol
+			messages := strings.HasPrefix(transport, "messages")
 			db, client := repository.UpstreamChannelsTestDatabase(t)
 			ctx := t.Context()
 			var sends, rejected atomic.Int32
@@ -31,19 +33,22 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				call := sends.Add(1)
 				path := "/v1/responses"
-				if protocol == "chat" {
+				if transport == "chat" {
 					path = "/v1/chat/completions"
 				}
 				validAuth := r.Header.Get("Authorization") == "Bearer cache-route-private-fixture" && r.Header.Get("X-Api-Key") == ""
 				if messages {
 					path = "/v1/messages"
-					if protocol == "messages" {
+					if transport == "messages" {
 						validAuth = r.Header.Get("X-Api-Key") == "cache-route-private-fixture" && r.Header.Get("Authorization") == ""
 					}
 				}
-				if protocol == "gemini" {
+				if transport == "gemini" {
 					path = "/v1beta/models/gemini-2.5-flash:streamGenerateContent"
 					validAuth = r.Header.Get("X-Goog-Api-Key") == "cache-route-private-fixture" && r.Header.Get("Authorization") == "" && r.Header.Get("X-Api-Key") == "" && r.URL.RawQuery == "alt=sse"
+				}
+				if pinnedGroup && r.Header.Get(service.APIKeyGroupHeader) != "2" {
+					validAuth = false
 				}
 				if r.URL.Path != path || !validAuth {
 					rejected.Add(1)
@@ -51,7 +56,12 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 					return
 				}
 				if call == 3 {
-					_, err := db.ExecContext(r.Context(), `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"cache-route-private-replaced"') WHERE id=$1`, accountID)
+					var err error
+					if pinnedGroup {
+						_, err = db.ExecContext(r.Context(), `UPDATE accounts SET credentials=jsonb_set(credentials,'{header_overrides,X-Sub2API-Group-ID}','"3"') WHERE id=$1`, accountID)
+					} else {
+						_, err = db.ExecContext(r.Context(), `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"cache-route-private-replaced"') WHERE id=$1`, accountID)
+					}
 					if err != nil {
 						writeError.Store(&err)
 					}
@@ -67,9 +77,9 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 						input, write = 0, 2000
 					}
 					_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":%d,\"cache_read_input_tokens\":%d,\"cache_creation_input_tokens\":%d,\"output_tokens\":0}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"CACHE_OK\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\ndata: {\"type\":\"message_stop\"}\n\n", input, read, write)
-				} else if protocol == "gemini" {
+				} else if transport == "gemini" {
 					_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"CACHE_OK\"}]},\"finishReason\":\"STOP\"}]}\n\ndata: {\"usageMetadata\":{\"promptTokenCount\":2000,\"cachedContentTokenCount\":%d,\"candidatesTokenCount\":2,\"totalTokenCount\":2002}}\n\n", read)
-				} else if protocol == "chat" {
+				} else if transport == "chat" {
 					_, _ = fmt.Fprintf(w, "data: {\"model\":\"wire-model\",\"choices\":[{\"delta\":{\"content\":\"CACHE_OK\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2000,\"prompt_tokens_details\":{\"cached_tokens\":%d},\"completion_tokens\":2,\"total_tokens\":2002}}\n\ndata: [DONE]\n\n", read)
 				} else {
 					_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"wire-model\",\"status\":\"completed\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":%d},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n", read)
@@ -77,7 +87,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			mode := "force_responses"
-			if protocol == "chat" {
+			if transport == "chat" {
 				mode = "force_chat_completions"
 			}
 			accounts := repository.NewAccountRepository(client, db, nil)
@@ -88,14 +98,18 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				account.Platform = service.PlatformAnthropic
 				account.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
 				account.Extra = map[string]any{}
-				if protocol == "messages-bearer" {
+				if transport == "messages-bearer" {
 					account.Extra["anthropic_apikey_auth_scheme"] = service.AnthropicAPIKeyAuthSchemeAuthorizationBearer
 				}
 			}
-			if protocol == "gemini" {
+			if transport == "gemini" {
 				account.Platform = service.PlatformGemini
 				account.Credentials["model_mapping"] = map[string]any{"public-model": "gemini-2.5-flash"}
 				account.Extra = map[string]any{}
+			}
+			if pinnedGroup {
+				account.Credentials["header_override_enabled"] = true
+				account.Credentials["header_overrides"] = map[string]any{service.APIKeyGroupHeader: "2"}
 			}
 			require.NoError(t, accounts.Create(ctx, account))
 			accountID = account.ID
@@ -124,7 +138,11 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.Nil(t, changed.TokenHitRate)
 			require.Equal(t, 1, changed.ObservedWarmRounds)
 			require.EqualValues(t, 1600, *changed.Rounds[2].Cache.ReadTokens, "keep the actual reported usage when current attribution is withdrawn")
-			_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"cache-route-private-fixture"') WHERE id=$1`, accountID)
+			if pinnedGroup {
+				_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{header_overrides,X-Sub2API-Group-ID}','"2"') WHERE id=$1`, accountID)
+			} else {
+				_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"cache-route-private-fixture"') WHERE id=$1`, accountID)
+			}
 			require.NoError(t, err)
 			recovered, err := tests.RunUpstreamCacheProbe(ctx, accountID, input, nil)
 			require.NoError(t, err)
@@ -140,7 +158,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				require.EqualValues(t, 2000, *recovered.Rounds[0].Cache.WriteTokens)
 				require.EqualValues(t, 2000, *recovered.Rounds[1].Cache.InputTokens)
 			}
-			if protocol == "gemini" {
+			if transport == "gemini" {
 				require.Equal(t, "gemini_http", recovered.Rounds[0].Scope.Protocol)
 				require.Empty(t, recovered.Rounds[0].Scope.ThinkingMode, "unspecified native thinking is not reported as disabled")
 				require.Equal(t, "canonical_gemini_usage_metadata", recovered.Rounds[0].Cache.Source)
@@ -164,7 +182,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			var changedFields string
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(b.key ORDER BY b.key),'[]'::jsonb)::text
  FROM jsonb_each($1::jsonb) b JOIN jsonb_each($2::jsonb) a USING(key) WHERE a.value IS DISTINCT FROM b.value`, accountBefore, accountAfter).Scan(&changedFields))
-			require.Equal(t, `["ai_ops_revision"]`, changedFields, "only the two explicit fixture key edits advance the native configuration fence")
+			require.Equal(t, `["ai_ops_revision"]`, changedFields, "only the two explicit fixture route edits advance the native configuration fence")
 			var expectedAccount bool
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT $2::jsonb = jsonb_set($1::jsonb,'{ai_ops_revision}',
  to_jsonb(($1::jsonb->>'ai_ops_revision')::bigint+2))`, accountBefore, accountAfter).Scan(&expectedAccount))

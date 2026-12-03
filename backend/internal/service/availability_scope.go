@@ -115,12 +115,12 @@ func availabilitySingleAuthorization(request *http.Request) (string, bool) {
 // Upstream identity is compared only during this request. Values never enter a
 // scope or its persisted option digest; missing credentials remain distinct
 // from empty or ambiguous headers, including differently cased duplicates.
-func availabilityRequestIdentity(request *http.Request) ([7]string, bool) {
-	var identity [7]string
+func availabilityRequestIdentity(request *http.Request) ([8]string, bool) {
+	var identity [8]string
 	if request == nil {
 		return identity, false
 	}
-	for index, name := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Chatgpt-Account-Id", "X-Openai-Account-Id", "OpenAI-Organization", "OpenAI-Project"} {
+	for index, name := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Chatgpt-Account-Id", "X-Openai-Account-Id", "OpenAI-Organization", "OpenAI-Project", APIKeyGroupHeader} {
 		var values []string
 		for key, value := range request.Header {
 			if strings.EqualFold(key, name) {
@@ -128,11 +128,14 @@ func availabilityRequestIdentity(request *http.Request) ([7]string, bool) {
 			}
 		}
 		if len(values) > 1 || len(values) == 1 && values[0] == "" {
-			return [7]string{}, false
+			return [8]string{}, false
 		}
 		if len(values) == 1 {
 			identity[index] = values[0]
 		}
+	}
+	if _, err := ParseAPIKeyRequestGroup(request.Header); err != nil {
+		return [8]string{}, false
 	}
 	return identity, true
 }

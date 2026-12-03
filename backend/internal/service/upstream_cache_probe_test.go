@@ -42,6 +42,161 @@ func TestUpstreamCacheProbeInput(t *testing.T) {
 	}
 }
 
+func TestUpstreamCacheProbeConfiguredGroupSelector(t *testing.T) {
+	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
+		for _, scenario := range []string{"none", "same", "wire-lowercase", "missing", "wrong", "unconfigured", "duplicate", "multi", "invalid", "empty", "template"} {
+			t.Run(platform+"/"+scenario, func(t *testing.T) {
+				account := &Account{ID: 7, Platform: platform, Type: AccountTypeAPIKey, Credentials: map[string]any{
+					"api_key": "group-key-fixture", "base_url": "https://group-fixture.example.test", "header_override_enabled": true,
+					"header_overrides": map[string]any{APIKeyGroupHeader: "2"},
+				}}
+				address := "https://group-fixture.example.test/v1/responses"
+				if platform == PlatformAnthropic {
+					address = "https://group-fixture.example.test/v1/messages?beta=true"
+				}
+				if platform == PlatformGemini {
+					address = "https://group-fixture.example.test/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+				}
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, address, strings.NewReader(`{}`))
+				require.NoError(t, err)
+				switch platform {
+				case PlatformOpenAI:
+					request.Header.Set("Authorization", "Bearer group-key-fixture")
+				case PlatformAnthropic:
+					setAnthropicAPIKeyAuthHeader(request.Header, account, "group-key-fixture", account.GetBaseURL())
+				case PlatformGemini:
+					request.Header.Set("X-Goog-Api-Key", "group-key-fixture")
+				}
+				request.Header.Set(APIKeyGroupHeader, "2")
+				switch scenario {
+				case "none":
+					delete(account.Credentials, "header_overrides")
+					request.Header.Del(APIKeyGroupHeader)
+				case "wire-lowercase":
+					request.Header.Del(APIKeyGroupHeader)
+					request.Header[strings.ToLower(APIKeyGroupHeader)] = []string{"2"}
+				case "missing":
+					request.Header.Del(APIKeyGroupHeader)
+				case "wrong":
+					request.Header.Set(APIKeyGroupHeader, "3")
+				case "unconfigured":
+					delete(account.Credentials, "header_overrides")
+				case "duplicate":
+					request.Header[strings.ToLower(APIKeyGroupHeader)] = []string{"2"}
+				case "multi":
+					request.Header.Add(APIKeyGroupHeader, "3")
+				case "invalid":
+					request.Header.Set(APIKeyGroupHeader, "02")
+				case "empty":
+					request.Header[APIKeyGroupHeader] = []string{""}
+				case "template":
+					account.Credentials["header_overrides"] = map[string]any{APIKeyGroupHeader: "{{user_id}}"}
+				}
+				proof := configuredAPIKeyRouteForRequest(account, request, "")
+				if scenario == "none" || platform == PlatformGemini && scenario == "missing" || platform != PlatformGemini && (scenario == "same" || scenario == "wire-lowercase") {
+					require.NotNil(t, proof)
+				} else {
+					require.Nil(t, proof, "a final wire group must agree with the account's effective static group")
+				}
+			})
+		}
+	}
+}
+
+func TestUpstreamCacheProbeFinalGroupAssociation(t *testing.T) {
+	for _, protocol := range []string{"responses", "chat", "messages", "gemini"} {
+		for _, change := range []string{"valid", "changed", "lost-or-added", "duplicate", "in-place"} {
+			t.Run(protocol+"/"+change, func(t *testing.T) {
+				var sends atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+					count := sends.Add(1)
+					group := "2"
+					if protocol == "gemini" {
+						group = ""
+					}
+					require.Equal(t, group, request.Header.Get(APIKeyGroupHeader))
+					read := 1600
+					if count%3 == 1 {
+						read = 0
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					switch protocol {
+					case "responses":
+						_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":%d},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n", read)
+					case "chat":
+						_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"CACHE_OK\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2000,\"prompt_tokens_details\":{\"cached_tokens\":%d},\"completion_tokens\":2,\"total_tokens\":2002}}\n\ndata: [DONE]\n\n", read)
+					case "messages":
+						_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":%d,\"cache_read_input_tokens\":%d,\"cache_creation_input_tokens\":0,\"output_tokens\":0}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"CACHE_OK\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\ndata: {\"type\":\"message_stop\"}\n\n", 2000-read, read)
+					case "gemini":
+						_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"CACHE_OK\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2000,\"cachedContentTokenCount\":%d,\"candidatesTokenCount\":2,\"thoughtsTokenCount\":0,\"totalTokenCount\":2002}}\n\n", read)
+					}
+				}))
+				t.Cleanup(server.Close)
+				recovering := false
+				svc, budget := cacheProbeHTTPFixture(func(request *http.Request) (*http.Response, error) {
+					response, err := server.Client().Do(request)
+					if err == nil && !recovering && change != "valid" {
+						if change != "in-place" {
+							response.Request = response.Request.Clone(request.Context())
+						}
+						for key := range response.Request.Header {
+							if strings.EqualFold(key, APIKeyGroupHeader) {
+								delete(response.Request.Header, key)
+							}
+						}
+						if change != "lost-or-added" || protocol == "gemini" {
+							response.Request.Header.Set(APIKeyGroupHeader, "3")
+						}
+						if change == "duplicate" {
+							response.Request.Header[strings.ToLower(APIKeyGroupHeader)] = []string{"3"}
+						}
+					}
+					return response, err
+				})
+				repo := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo)
+				account := repo.account
+				account.Credentials["base_url"] = server.URL
+				if protocol != "gemini" {
+					account.Credentials[credKeyHeaderOverrideEnabled] = true
+					account.Credentials[credKeyHeaderOverrides] = map[string]any{APIKeyGroupHeader: "2"}
+				}
+				switch protocol {
+				case "chat":
+					account.Extra["openai_responses_mode"] = "force_chat_completions"
+				case "messages":
+					account.Platform = PlatformAnthropic
+				case "gemini":
+					account.Platform = PlatformGemini
+				}
+				fingerprint := AccountRouteFingerprint(account)
+				input := UpstreamCacheProbeInput{Model: "wire-model", IntervalsMS: []int{0, 0}, PrefixBlocks: 16, TimeoutSeconds: 10}
+				run, err := svc.RunUpstreamCacheProbe(t.Context(), 7, input, nil)
+				require.NoError(t, err)
+				if change == "valid" {
+					require.Equal(t, "completed", run.Status)
+					require.EqualValues(t, 3, sends.Load())
+				} else {
+					require.Equal(t, "insufficient", run.Verdict)
+					require.NotEqual(t, "same_configured_route", run.RouteContinuity)
+					require.Nil(t, run.TokenHitRate)
+					require.EqualValues(t, 1, sends.Load(), "no other group or extra round can fill missing source proof")
+				}
+				recovering = true
+				recovered, err := svc.RunUpstreamCacheProbe(t.Context(), 7, input, nil)
+				require.NoError(t, err)
+				require.Equal(t, "completed", recovered.Status)
+				require.Equal(t, "not_observed", recovered.UpstreamGroup, "a matching header is not a supplier execution receipt")
+				require.EqualValues(t, sends.Load(), budget.released)
+				require.Zero(t, repo.mutations)
+				require.Equal(t, fingerprint, AccountRouteFingerprint(account))
+				raw, err := json.Marshal(recovered)
+				require.NoError(t, err)
+				require.NotContains(t, string(raw), APIKeyGroupHeader)
+			})
+		}
+	}
+}
+
 func TestUpstreamCacheProbeNativeGemini(t *testing.T) {
 	for _, model := range []string{"gemini-2.5-flash", "gemini-3.1-pro-preview"} {
 		for _, scenario := range []string{"hit", "miss", "cold-hit", "missing", "invalid", "trailing-usage", "trailing-missing", "trailing-invalid", "trailing-error", "extra-answer", "truncated", "max-tokens", "thought-only", "upstream-error", "budget", "changed-key", "changed-model", "wrong-tier"} {
