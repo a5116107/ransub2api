@@ -1,10 +1,35 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readUpstreamCacheProbeRun, runUpstreamCacheProbe, validUpstreamCacheProbeInput, type UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
 
-import { upstreamCacheResult, upstreamMessagesCacheResult } from './upstreamCacheProbe.fixture'
+import { upstreamCacheResult, upstreamGeminiCacheResult, upstreamMessagesCacheResult } from './upstreamCacheProbe.fixture'
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 describe('upstream cache probe contract', () => {
+  it.each(['budget', 'level', 'unspecified'])('accepts native Gemini %s without inventing write counts or model identity', mode => {
+    const run = upstreamGeminiCacheResult()
+    for (const round of run.rounds) {
+      if (mode !== 'budget') delete round.scope!.thinking_budget
+      if (mode === 'level') { round.scope!.thinking_mode = 'level'; round.scope!.reasoning_effort = 'low' }
+      if (mode === 'unspecified') delete round.scope!.thinking_mode
+    }
+    expect(readUpstreamCacheProbeRun(run)).toEqual(run)
+    expect(run.rounds[0]!.cache!.write_tokens).toBeNull()
+    expect(run.model_identity).toBe('not_verified')
+  })
+  it.each([
+    (r: UpstreamCacheProbeRun) => { r.rounds[0]!.scope!.protocol_options = '' },
+    (r: UpstreamCacheProbeRun) => { r.rounds[0]!.scope!.service_tier = 'priority' },
+    (r: UpstreamCacheProbeRun) => { r.rounds[0]!.scope!.thinking_budget = -2 },
+    (r: UpstreamCacheProbeRun) => { r.rounds[0]!.scope!.thinking_budget = 1.5 },
+    (r: UpstreamCacheProbeRun) => { r.rounds[0]!.scope!.thinking_mode = 'adaptive' },
+    (r: UpstreamCacheProbeRun) => { r.rounds[0]!.scope!.reasoning_effort = 'low' },
+    (r: UpstreamCacheProbeRun) => { r.rounds[0]!.cache!.write_tokens = 0 },
+    (r: UpstreamCacheProbeRun) => { r.rounds[0]!.cache!.source = 'canonical_responses_terminal_usage' },
+    (r: UpstreamCacheProbeRun) => { r.rounds[1]!.scope!.thinking_budget = 0 },
+  ])('rejects incompatible native Gemini evidence %#', mutate => {
+    const run = upstreamGeminiCacheResult(); mutate(run)
+    expect(() => readUpstreamCacheProbeRun(run)).toThrow('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+  })
   it('accepts native Messages raw counters and protocol scope without treating input_tokens as the total', () => {
     const run = upstreamMessagesCacheResult()
     expect(readUpstreamCacheProbeRun(run)).toEqual(run)

@@ -137,19 +137,35 @@ func (r *upstreamCacheProbeRuntime) currentAccount(ctx context.Context) (*Accoun
 }
 
 func (s *AccountTestService) upstreamCacheProbeAccount(account *Account, model string) bool {
-	if account == nil || account.ID <= 0 || (!account.IsOpenAI() && !account.IsAnthropic()) || account.Type != AccountTypeAPIKey ||
+	if account == nil || account.ID <= 0 || (!account.IsOpenAI() && !account.IsAnthropic() && !account.IsGemini()) || account.Type != AccountTypeAPIKey ||
 		account.ParentAccountID != nil || account.AuthConnectionID != "" || account.HasManagedOpenAIConnections() ||
 		account.Status != StatusActive || !account.Schedulable || account.GetCredential("api_key") == "" ||
+		account.IsSyntheticUITest() || account.IsCredentialShadow() || account.gatewayProtocolsPending() ||
 		account.IsSIWCEnabled() || account.IsCopilotSDKEnabled() || account.IsOpenAIPersonalAccessToken() || account.IsOpenAIPassthroughEnabled() ||
 		account.ProxyID != nil && account.Proxy == nil || s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account) ||
 		account.IsAnthropicMimicClaudeCodeEnabled() || account.IsAnthropicStripClaudeCodeIdentityEnabled() {
 		return false
+	}
+	if account.IsGemini() {
+		mapped := strings.ToLower(account.GetMappedModel(model))
+		for _, kind := range []string{"image", "tts", "embedding", "live", "audio"} {
+			if strings.Contains(mapped, kind) {
+				return false
+			}
+		}
+		return IsSafeGeminiModelPathSegment(account.GetMappedModel(model)) && account.IsModelSupported(model)
 	}
 	_, err := modelTraceEnvironmentForAccount(account, model)
 	return err == nil && account.IsModelSupported(model)
 }
 
 func upstreamCacheProbeOptionsSupported(account *Account, input UpstreamCacheProbeInput) bool {
+	if account.IsGemini() {
+		model := account.GetMappedModel(input.Model)
+		return input.ServiceTier == "" && (input.ReasoningEffort == "" ||
+			geminiThinkingParamForModel(model) != geminiThinkingParamNone && !geminiModelNameCarriesThinkingTier(model) &&
+				(input.ReasoningEffort == "minimal" || input.ReasoningEffort == "low" || input.ReasoningEffort == "medium" || input.ReasoningEffort == "high"))
+	}
 	if account.IsAnthropic() {
 		return (input.ServiceTier == "" || input.ServiceTier == "auto" || input.ServiceTier == "standard_only") &&
 			(input.ReasoningEffort == "" || pelicanClaudeEffort(account.GetMappedModel(input.Model), input.ReasoningEffort) == input.ReasoningEffort)
@@ -192,7 +208,25 @@ func applyUpstreamCacheProbePayload(ctx context.Context, payload map[string]any,
 	if runtime == nil {
 		return
 	}
-	if runtime.platform == PlatformAnthropic {
+	if runtime.platform == PlatformGemini {
+		delete(payload, "systemInstruction")
+		payload["contents"] = []map[string]any{{"role": "user", "parts": []map[string]any{
+			{"text": runtime.prefix},
+			{"text": fmt.Sprintf("Round %d. Reply with only CACHE_OK. Do not summarize the notes.", runtime.round)},
+		}}}
+		config, _ := payload["generationConfig"].(map[string]any)
+		if config == nil {
+			config = make(map[string]any)
+		}
+		maxOutput := 4096
+		if thinking, ok := config["thinkingConfig"].(map[string]any); ok {
+			if budget, ok := thinking["thinkingBudget"].(float64); ok && budget >= 0 {
+				maxOutput = int(budget) + 256
+			}
+		}
+		config["maxOutputTokens"] = maxOutput
+		payload["generationConfig"] = config
+	} else if runtime.platform == PlatformAnthropic {
 		payload["max_tokens"] = 256
 		delete(payload, "system")
 		delete(payload, "metadata")
@@ -238,7 +272,7 @@ func admitUpstreamCacheProbePhysical(request *http.Request) error {
 	scope := availabilityScopeForRequest(request, payload)
 	if !confirmed || route == nil || route.Fingerprint != hex.EncodeToString(runtime.fingerprint[:]) || scope == nil ||
 		scope.Model != account.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != "text" ||
-		(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "messages_http") ||
+		(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "messages_http" && scope.Protocol != "gemini_http") ||
 		runtime.expectedScope != nil && *runtime.expectedScope != *scope {
 		return runtime.stop("scope_or_identity_unconfirmed")
 	}
@@ -280,7 +314,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		return nil, err
 	}
 	if account == nil || account.ID != accountID || !s.upstreamCacheProbeAccount(account, strings.TrimSpace(input.Model)) {
-		return nil, infraerrors.BadRequest("UPSTREAM_CACHE_PROBE_UNSUPPORTED", "select a schedulable native OpenAI or Anthropic API key and text model")
+		return nil, infraerrors.BadRequest("UPSTREAM_CACHE_PROBE_UNSUPPORTED", "select a schedulable native OpenAI, Anthropic or Gemini API key and text model")
 	}
 	input.Model = strings.TrimSpace(input.Model)
 	if !upstreamCacheProbeOptionsSupported(account, input) {

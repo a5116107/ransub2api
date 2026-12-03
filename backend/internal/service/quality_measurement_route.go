@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 )
 
 // QualityRouteEvidence is internal forwarding evidence. Only the repository's
@@ -79,7 +81,7 @@ func qualityRouteForRequest(account *Account, request *http.Request, proxy strin
 // Fixed native identity proof shared by quality's existing OpenAI path and the
 // manual cache probe. This alone grants neither quality nor dispatch eligibility.
 func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, proxy string) *QualityRouteEvidence {
-	if account == nil || account.ID <= 0 || (!account.IsOpenAI() && !account.IsAnthropic()) || account.Type != AccountTypeAPIKey || account.ParentAccountID != nil ||
+	if account == nil || account.ID <= 0 || (!account.IsOpenAI() && !account.IsAnthropic() && !account.IsGemini()) || account.Type != AccountTypeAPIKey || account.ParentAccountID != nil ||
 		request == nil || request.URL == nil || request.URL.User != nil || request.URL.Fragment != "" ||
 		(request.Host != "" && !strings.EqualFold(request.Host, request.URL.Host)) ||
 		(account.ProxyID != nil && account.Proxy == nil) {
@@ -103,6 +105,13 @@ func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, pr
 		headers := make(http.Header)
 		setAnthropicAPIKeyAuthHeader(headers, account, key, account.GetBaseURL())
 		expectedIdentity[0], expectedIdentity[1] = headers.Get("Authorization"), headers.Get("X-Api-Key")
+	} else if account.IsGemini() {
+		expectedIdentity[0], expectedIdentity[2] = "", key
+		for name := range request.Header {
+			if strings.EqualFold(name, "X-Goog-User-Project") || strings.EqualFold(name, "X-Goog-Request-Params") || strings.EqualFold(name, "X-Goog-Api-Version") {
+				return nil // The native API-key builder does not configure these routing headers.
+			}
+		}
 	}
 	if identity != expectedIdentity {
 		return nil // Extra or conflicting identity headers cannot attest this key.
@@ -131,6 +140,24 @@ func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, pr
 			baseURL = "https://api.anthropic.com"
 		}
 		expectedURL = buildAnthropicMessagesURL(baseURL)
+	} else if account.IsGemini() {
+		if request.Method != http.MethodPost || (request.URL.Scheme != "http" && request.URL.Scheme != "https") {
+			return nil
+		}
+		_, modelAction, ok := strings.Cut(address.Path, "/models/")
+		model, valid := strings.CutSuffix(modelAction, ":streamGenerateContent")
+		if !ok || !valid {
+			return nil
+		}
+		baseURL := account.GetCredential("base_url")
+		if baseURL == "" {
+			baseURL = geminicli.AIStudioBaseURL
+		}
+		var err error
+		expectedURL, err = buildGeminiAIStudioModelActionURL(baseURL, model, "streamGenerateContent", true)
+		if err != nil {
+			return nil
+		}
 	} else if request.URL.RawQuery != "" {
 		return nil
 	}

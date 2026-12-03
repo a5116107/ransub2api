@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D5.4.3 verified/base8385efe21; native Claude/cache UI.
-PG3/UI91/Edge8/both-tag Win+Linux/lint0; commit/sync.
-Next D5.4 Gemini/scope evidence; no CI/prod; v6 choice open.
+D5.4.4 verified/base11db4877e; native Gemini/cache UI.
+Win default/unit race2/Linux2/PG2/UI104/Edge8/lint0; no CI/prod.
+Next D5.4 group/domain evidence; D3.2.12 engine choice open.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -38,7 +38,7 @@ Next D5.4 Gemini/scope evidence; no CI/prod; v6 choice open.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
-| D5 | in_progress | D5.4.3原生Claude已验；实际组/缓存域待证据 |
+| D5 | in_progress | D5.4.4三厂商采集已验；实际组/缓存域/存活待证据 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -85,7 +85,7 @@ Next D5.4 Gemini/scope evidence; no CI/prod; v6 choice open.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-D5.4.3已验；继续原生Gemini/范围证据；D3.2.12待选型。
+D5.4.4本地已验；继续实际组/缓存域证据；D3.2.12待选型。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

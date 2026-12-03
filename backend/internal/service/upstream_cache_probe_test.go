@@ -42,6 +42,249 @@ func TestUpstreamCacheProbeInput(t *testing.T) {
 	}
 }
 
+func TestUpstreamCacheProbeNativeGemini(t *testing.T) {
+	for _, model := range []string{"gemini-2.5-flash", "gemini-3.1-pro-preview"} {
+		for _, scenario := range []string{"hit", "miss", "cold-hit", "missing", "invalid", "trailing-usage", "trailing-missing", "trailing-invalid", "trailing-error", "extra-answer", "truncated", "max-tokens", "thought-only", "upstream-error", "budget", "changed-key", "changed-model", "wrong-tier"} {
+			t.Run(model+"/"+scenario, func(t *testing.T) {
+				var calls atomic.Int32
+				var bodies []map[string]any
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					call := calls.Add(1)
+					require.Equal(t, "/v1beta/models/"+model+":streamGenerateContent?alt=sse", r.URL.RequestURI())
+					require.Equal(t, "cache-fixture", r.Header.Get("X-Goog-Api-Key"))
+					require.Empty(t, r.Header.Get("Authorization"))
+					require.Empty(t, r.Header.Get("X-Api-Key"))
+					var payload map[string]any
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+					bodies = append(bodies, payload)
+					require.NotContains(t, payload, "cachedContent")
+					require.NotContains(t, payload, "service_tier")
+					require.NotContains(t, payload, "systemInstruction")
+					config := assertions.Type[map[string]any](t, payload["generationConfig"])
+					thinking := assertions.Type[map[string]any](t, config["thinkingConfig"])
+					if strings.Contains(model, "2.5") {
+						require.Equal(t, float64(1024), thinking["thinkingBudget"])
+						require.Equal(t, float64(1280), config["maxOutputTokens"])
+					} else {
+						require.Equal(t, "low", thinking["thinkingLevel"])
+						require.Equal(t, float64(4096), config["maxOutputTokens"])
+					}
+					if scenario == "upstream-error" {
+						http.Error(w, "PRIVATE_SUPPLIER_ERROR", http.StatusServiceUnavailable)
+						return
+					}
+					read := 0
+					if (call > 1 || scenario == "cold-hit") && scenario != "miss" {
+						read = 1600
+					}
+					readField := fmt.Sprintf(`,"cachedContentTokenCount":%d`, read)
+					switch scenario {
+					case "missing":
+						readField = ""
+					case "invalid":
+						readField = `,"cachedContentTokenCount":-1`
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					thought := scenario == "thought-only"
+					_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"CACHE_OK\",\"thought\":%t}]}}]}\n\n", thought)
+					if scenario == "truncated" {
+						return
+					}
+					finish := "STOP"
+					if scenario == "max-tokens" {
+						finish = "MAX_TOKENS"
+					}
+					usage := fmt.Sprintf(`"usageMetadata":{"promptTokenCount":2000%s,"candidatesTokenCount":2,"thoughtsTokenCount":0,"totalTokenCount":2002}`, readField)
+					if scenario == "trailing-usage" {
+						_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"finishReason\":%q}]}\n\ndata: {%s}\n\n", finish, usage)
+					} else {
+						_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"finishReason\":%q}],%s}\n\n", finish, usage)
+					}
+					switch scenario {
+					case "trailing-missing":
+						_, _ = io.WriteString(w, "data: {\"usageMetadata\":{\"promptTokenCount\":2000,\"candidatesTokenCount\":2,\"totalTokenCount\":2002}}\n\n")
+					case "trailing-invalid":
+						_, _ = io.WriteString(w, "data: {\"usageMetadata\":{\"promptTokenCount\":2000,\"cachedContentTokenCount\":-1}}\n\n")
+					case "trailing-error":
+						_, _ = io.WriteString(w, "data: {\"error\":{\"code\":503,\"message\":\"PRIVATE_TRAILING_FAILURE\"}}\n\n")
+					case "extra-answer":
+						_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"SECOND_ANSWER\"}]},\"finishReason\":\"STOP\"}]}\n\n")
+					}
+				}))
+				t.Cleanup(server.Close)
+				svc, budget := cacheProbeHTTPFixture(server.Client().Do)
+				repo := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo)
+				account := repo.account
+				account.Platform = PlatformGemini
+				account.Credentials = map[string]any{"api_key": "cache-fixture", "base_url": server.URL, "model_mapping": map[string]any{"public-model": model}}
+				account.Extra = map[string]any{}
+				if scenario == "budget" {
+					budget.denyAt, budget.err = 2, &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "key_minute", RetryAt: time.Now().Add(time.Minute)}
+				}
+				input := UpstreamCacheProbeInput{Model: "public-model", IntervalsMS: []int{0, 0}, PrefixBlocks: 16, TimeoutSeconds: 10, ReasoningEffort: "low"}
+				if scenario == "wrong-tier" {
+					input.ServiceTier = "priority"
+				}
+				mutated := false
+				run, err := svc.RunUpstreamCacheProbe(t.Context(), 7, input, func(run *UpstreamCacheProbeRun) {
+					if !mutated && len(run.Rounds) == 1 && run.Rounds[0].Status == "completed" {
+						mutated = true
+						switch scenario {
+						case "changed-key":
+							account.Credentials["api_key"] = "PRIVATE_CHANGED_KEY"
+						case "changed-model":
+							account.Credentials["model_mapping"] = map[string]any{"public-model": "gemini-other"}
+						}
+					}
+				})
+				if scenario == "wrong-tier" {
+					require.Error(t, err)
+					require.Zero(t, calls.Load())
+					return
+				}
+				require.NoError(t, err)
+				switch scenario {
+				case "hit", "miss", "cold-hit", "trailing-usage":
+					require.Equal(t, "completed", run.Status)
+					require.EqualValues(t, 3, calls.Load())
+					scope := run.Rounds[0].Scope
+					require.Equal(t, "gemini_http", scope.Protocol)
+					require.Len(t, scope.ProtocolOptions, 64)
+					if strings.Contains(model, "2.5") {
+						require.Equal(t, "budget", scope.ThinkingMode)
+						require.EqualValues(t, 1024, scope.ThinkingBudget)
+						require.Equal(t, "unspecified", scope.ReasoningEffort)
+					} else {
+						require.Equal(t, "level", scope.ThinkingMode)
+						require.Equal(t, "low", scope.ReasoningEffort)
+					}
+					for _, round := range run.Rounds {
+						require.EqualValues(t, 2000, *round.Cache.InputTokens)
+						require.Nil(t, round.Cache.WriteTokens)
+						require.Equal(t, "canonical_gemini_usage_metadata", round.Cache.Source)
+						require.NotNil(t, round.FirstTextMS)
+					}
+					if scenario == "miss" {
+						require.Zero(t, *run.TokenHitRate)
+					} else {
+						require.InDelta(t, .8, *run.TokenHitRate, 1e-12)
+					}
+					require.Equal(t, []MonitoringProbeTokenUsage{{Tokens: 2002, Reported: true}, {Tokens: 2002, Reported: true}, {Tokens: 2002, Reported: true}}, budget.usages)
+					first, marshalErr := json.Marshal(bodies[0]["contents"])
+					require.NoError(t, marshalErr)
+					second, marshalErr := json.Marshal(bodies[1]["contents"])
+					require.NoError(t, marshalErr)
+					require.Greater(t, commonCacheProbePrefix(string(first), string(second)), 7000)
+				default:
+					require.Equal(t, "insufficient", run.Verdict)
+					require.Nil(t, run.TokenHitRate)
+					require.EqualValues(t, 1, calls.Load())
+				}
+				require.EqualValues(t, calls.Load(), budget.released)
+				require.Zero(t, repo.mutations)
+				raw, err := json.Marshal(run)
+				require.NoError(t, err)
+				for _, private := range []string{"cache-fixture", "PRIVATE_", server.URL, "Reference 1", "CACHE_OK", "fingerprint"} {
+					require.NotContains(t, string(raw), private)
+				}
+			})
+		}
+	}
+}
+
+func TestUpstreamCacheProbeGeminiIdentityDoesNotExpandQuality(t *testing.T) {
+	for _, change := range []string{"none", "wrong-key", "extra-auth", "duplicate-auth", "project", "target", "query", "proxy", "oauth", "method", "model", "second-send"} {
+		t.Run(change, func(t *testing.T) {
+			account := &Account{ID: 7, Platform: PlatformGemini, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+				Credentials: map[string]any{"api_key": "native-fixture", "base_url": "https://upstream.example.test/tenant", "model_mapping": map[string]any{"public-model": "gemini-2.5-flash"}}}
+			runtime := &upstreamCacheProbeRuntime{service: &AccountTestService{accountRepo: &upstreamCacheProbeRepo{account: account}}, accountID: 7, model: "public-model", fingerprint: AccountRouteFingerprint(account)}
+			ctx := context.WithValue(t.Context(), upstreamCacheProbeKey{}, runtime)
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://upstream.example.test/tenant/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"public fixture"}]}]}`))
+			require.NoError(t, err)
+			request.Header.Set("X-Goog-Api-Key", "native-fixture")
+			proxy := ""
+			switch change {
+			case "wrong-key":
+				request.Header.Set("X-Goog-Api-Key", "other-fixture")
+			case "extra-auth":
+				request.Header.Set("Authorization", "Bearer native-fixture")
+			case "duplicate-auth":
+				request.Header["x-goog-api-key"] = []string{"native-fixture"}
+			case "project":
+				request.Header.Set("X-Goog-User-Project", "other-project")
+			case "target":
+				request.URL.Host = "other.example.test"
+				request.Host = request.URL.Host
+			case "query":
+				request.URL.RawQuery = "alt=sse&key=other-key"
+			case "proxy":
+				proxy = "http://unconfirmed-proxy.example.test"
+			case "oauth":
+				account.Type = AccountTypeOAuth
+			case "method":
+				request.Method = http.MethodGet
+			case "model":
+				request.URL.Path = "/tenant/v1beta/models/gemini-other:streamGenerateContent"
+			}
+			require.Nil(t, qualityRouteForRequest(account, request, proxy))
+			switch change {
+			case "none", "second-send":
+				require.NoError(t, admitUpstreamCacheProbePhysical(request))
+				if change == "second-send" {
+					require.Error(t, admitUpstreamCacheProbePhysical(request))
+					require.Equal(t, "additional_send_blocked", runtime.reason)
+				}
+			case "proxy":
+				require.Error(t, validateUpstreamCacheProbeEgress(request, account, proxy))
+			default:
+				require.Error(t, admitUpstreamCacheProbePhysical(request))
+				require.Zero(t, runtime.physical.Load())
+			}
+		})
+	}
+}
+
+func TestUpstreamCacheProbeGeminiUnsupportedOptions(t *testing.T) {
+	for _, scenario := range []string{"oauth", "vertex", "antigravity", "parent", "synthetic", "image", "audio", "embedding", "old-thinking", "tiered-thinking", "unmapped-effort", "service-tier"} {
+		t.Run(scenario, func(t *testing.T) {
+			svc, budget := cacheProbeHTTPFixture(func(*http.Request) (*http.Response, error) {
+				t.Error("unsupported Gemini scope attempted a send")
+				return nil, errors.New("unexpected send")
+			})
+			account := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo).account
+			account.Platform, account.Extra = PlatformGemini, map[string]any{}
+			input := UpstreamCacheProbeInput{Model: "gemini-2.5-flash", IntervalsMS: []int{0}, PrefixBlocks: 16, TimeoutSeconds: 10}
+			switch scenario {
+			case "oauth":
+				account.Type = AccountTypeOAuth
+			case "vertex":
+				account.Type = AccountTypeServiceAccount
+			case "antigravity":
+				account.Platform = PlatformAntigravity
+			case "parent":
+				id := int64(99)
+				account.ParentAccountID = &id
+			case "synthetic":
+				account.Extra["synthetic_ui_test"] = true
+			case "image", "audio", "embedding":
+				input.Model += "-" + scenario
+			case "old-thinking":
+				input.Model, input.ReasoningEffort = "gemini-2.0-flash", "low"
+			case "tiered-thinking":
+				input.Model, input.ReasoningEffort = "gemini-3.1-pro-low", "low"
+			case "unmapped-effort":
+				input.ReasoningEffort = "xhigh"
+			case "service-tier":
+				input.ServiceTier = "standard_only"
+			}
+			run, err := svc.RunUpstreamCacheProbe(t.Context(), 7, input, nil)
+			require.Error(t, err)
+			require.Nil(t, run)
+			require.Empty(t, budget.requests)
+		})
+	}
+}
+
 func TestUpstreamCacheProbeNativeMessages(t *testing.T) {
 	for _, auth := range []string{AnthropicAPIKeyAuthSchemeXAPIKey, AnthropicAPIKeyAuthSchemeAuthorizationBearer} {
 		for _, scenario := range []string{"hit", "miss", "cold-hit", "missing", "invalid", "truncated", "upstream-error", "forbidden", "budget", "changed-key", "changed-auth", "unsupported-effort", "wrong-tier"} {
@@ -438,113 +681,123 @@ func (b *cacheProbeRouteCloseBody) Close() error {
 }
 
 func TestUpstreamCacheProbeFinalRouteEvidence(t *testing.T) {
-	for _, phase := range []string{"response_close", "last_progress"} {
-		for _, field := range []string{"unchanged", "api_key", "base_url", "model_mapping", "proxy", "platform", "disabled", "read_failed", "missing", "read_failed_once", "missing_once", "cancel"} {
-			t.Run(phase+"/"+field, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				var sends, sequence atomic.Int32
-				var mutate func()
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					sends.Add(1)
-					read := 0
-					if sequence.Add(1) > 1 {
-						read = 1600
-					}
-					body := fmt.Sprintf("data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"model\":\"public-model\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":%d},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n", read)
-					w.Header().Set("Content-Type", "text/event-stream")
-					_, _ = io.WriteString(w, body)
-				}))
-				t.Cleanup(server.Close)
-				svc, budget := cacheProbeHTTPFixture(func(request *http.Request) (*http.Response, error) {
-					response, err := server.Client().Do(request)
-					if err == nil && phase == "response_close" && sends.Load() == 1 {
-						response.Body = &cacheProbeRouteCloseBody{ReadCloser: response.Body, change: func() { mutate() }}
-					}
-					return response, err
-				})
-				repo := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo)
-				account := repo.account
-				account.Credentials["base_url"] = server.URL
-				original := *account
-				original.Credentials = map[string]any{"api_key": "cache-fixture", "base_url": server.URL}
-				mutate = func() {
-					switch field {
-					case "api_key":
-						account.Credentials["api_key"] = "PRIVATE_CACHE_REPLACED_KEY"
-					case "base_url":
-						account.Credentials["base_url"] = "https://changed.invalid"
-					case "model_mapping":
-						account.Credentials["model_mapping"] = map[string]any{"public-model": "other-model"}
-					case "proxy":
-						id := int64(99)
-						account.ProxyID = &id
-					case "platform":
-						account.Platform = PlatformAnthropic
-					case "disabled":
-						account.Schedulable = false
-					case "read_failed":
-						repo.read = func(context.Context) (*Account, error) { return nil, errors.New("PRIVATE_CACHE_DATABASE_FAILURE") }
-					case "missing":
-						repo.read = func(context.Context) (*Account, error) { return nil, nil }
-					case "read_failed_once", "missing_once":
-						repo.read = func(context.Context) (*Account, error) {
-							repo.read = nil
-							if field == "read_failed_once" {
-								return nil, errors.New("PRIVATE_CACHE_TRANSIENT_FAILURE")
+	for _, protocol := range []string{"responses", "gemini"} {
+		t.Run(protocol, func(t *testing.T) {
+			for _, phase := range []string{"response_close", "last_progress"} {
+				for _, field := range []string{"unchanged", "api_key", "base_url", "model_mapping", "proxy", "platform", "disabled", "read_failed", "missing", "read_failed_once", "missing_once", "cancel"} {
+					t.Run(phase+"/"+field, func(t *testing.T) {
+						ctx, cancel := context.WithCancel(t.Context())
+						defer cancel()
+						var sends, sequence atomic.Int32
+						var mutate func()
+						server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+							sends.Add(1)
+							read := 0
+							if sequence.Add(1) > 1 {
+								read = 1600
 							}
-							return nil, nil
+							body := fmt.Sprintf("data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"model\":\"public-model\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":%d},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n", read)
+							if protocol == "gemini" {
+								body = fmt.Sprintf("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"CACHE_OK\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2000,\"cachedContentTokenCount\":%d,\"candidatesTokenCount\":2,\"totalTokenCount\":2002}}\n\n", read)
+							}
+							w.Header().Set("Content-Type", "text/event-stream")
+							_, _ = io.WriteString(w, body)
+						}))
+						t.Cleanup(server.Close)
+						svc, budget := cacheProbeHTTPFixture(func(request *http.Request) (*http.Response, error) {
+							response, err := server.Client().Do(request)
+							if err == nil && phase == "response_close" && sends.Load() == 1 {
+								response.Body = &cacheProbeRouteCloseBody{ReadCloser: response.Body, change: func() { mutate() }}
+							}
+							return response, err
+						})
+						repo := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo)
+						account := repo.account
+						account.Credentials["base_url"] = server.URL
+						if protocol == "gemini" {
+							account.Platform = PlatformGemini
 						}
-					case "cancel":
-						cancel()
-					}
+						original := *account
+						original.Credentials = map[string]any{"api_key": "cache-fixture", "base_url": server.URL}
+						mutate = func() {
+							switch field {
+							case "api_key":
+								account.Credentials["api_key"] = "PRIVATE_CACHE_REPLACED_KEY"
+							case "base_url":
+								account.Credentials["base_url"] = "https://changed.invalid"
+							case "model_mapping":
+								account.Credentials["model_mapping"] = map[string]any{"public-model": "other-model"}
+							case "proxy":
+								id := int64(99)
+								account.ProxyID = &id
+							case "platform":
+								account.Platform = PlatformAnthropic
+							case "disabled":
+								account.Schedulable = false
+							case "read_failed":
+								repo.read = func(context.Context) (*Account, error) { return nil, errors.New("PRIVATE_CACHE_DATABASE_FAILURE") }
+							case "missing":
+								repo.read = func(context.Context) (*Account, error) { return nil, nil }
+							case "read_failed_once", "missing_once":
+								repo.read = func(context.Context) (*Account, error) {
+									repo.read = nil
+									if field == "read_failed_once" {
+										return nil, errors.New("PRIVATE_CACHE_TRANSIENT_FAILURE")
+									}
+									return nil, nil
+								}
+							case "cancel":
+								cancel()
+							}
+						}
+						input := UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}
+						run, err := svc.RunUpstreamCacheProbe(ctx, 7, input, func(run *UpstreamCacheProbeRun) {
+							if phase == "last_progress" && sends.Load() == 3 && run.FinishedAt == nil && len(run.Rounds) == 3 && run.Rounds[2].Status == "completed" {
+								mutate()
+							}
+						})
+						require.NoError(t, err)
+						if field == "unchanged" {
+							require.Equal(t, "completed", run.Status)
+							require.Equal(t, "hit_observed", run.Verdict)
+							return
+						}
+						require.Equal(t, "stopped", run.Status)
+						switch {
+						case field == "cancel":
+							require.Equal(t, "canceled", run.Reason)
+						case strings.HasPrefix(field, "read_failed"), strings.HasPrefix(field, "missing"):
+							require.Equal(t, "account_unavailable", run.Reason)
+							require.Equal(t, "unconfirmed", run.RouteContinuity)
+						default:
+							require.Equal(t, "route_changed", run.Reason)
+							require.Equal(t, "changed", run.RouteContinuity)
+						}
+						require.Equal(t, "insufficient", run.Verdict, "a changed final configuration must not publish a current cache comparison")
+						require.Nil(t, run.RequestHitRate)
+						require.Nil(t, run.TokenHitRate)
+						if phase == "response_close" {
+							require.Len(t, run.Rounds, 1)
+							require.Equal(t, "stopped", run.Rounds[0].Status)
+						} else {
+							require.Equal(t, 2, run.ObservedWarmRounds, "valid raw observations remain historical evidence")
+						}
+						raw, err := json.Marshal(run)
+						require.NoError(t, err)
+						require.NotContains(t, string(raw), "PRIVATE_CACHE_")
+						require.EqualValues(t, sends.Load(), budget.released)
+						repo.account, repo.read = &original, nil
+						sequence.Store(0)
+						recovered, err := svc.RunUpstreamCacheProbe(t.Context(), 7, input, nil)
+						require.NoError(t, err)
+						require.Equal(t, "completed", recovered.Status)
+						require.Equal(t, "same_configured_route", recovered.RouteContinuity)
+						require.Equal(t, "hit_observed", recovered.Verdict)
+						require.EqualValues(t, sends.Load(), budget.released)
+					})
 				}
-				input := UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}
-				run, err := svc.RunUpstreamCacheProbe(ctx, 7, input, func(run *UpstreamCacheProbeRun) {
-					if phase == "last_progress" && sends.Load() == 3 && run.FinishedAt == nil && len(run.Rounds) == 3 && run.Rounds[2].Status == "completed" {
-						mutate()
-					}
-				})
-				require.NoError(t, err)
-				if field == "unchanged" {
-					require.Equal(t, "completed", run.Status)
-					require.Equal(t, "hit_observed", run.Verdict)
-					return
-				}
-				require.Equal(t, "stopped", run.Status)
-				switch {
-				case field == "cancel":
-					require.Equal(t, "canceled", run.Reason)
-				case strings.HasPrefix(field, "read_failed"), strings.HasPrefix(field, "missing"):
-					require.Equal(t, "account_unavailable", run.Reason)
-					require.Equal(t, "unconfirmed", run.RouteContinuity)
-				default:
-					require.Equal(t, "route_changed", run.Reason)
-					require.Equal(t, "changed", run.RouteContinuity)
-				}
-				require.Equal(t, "insufficient", run.Verdict, "a changed final configuration must not publish a current cache comparison")
-				require.Nil(t, run.RequestHitRate)
-				require.Nil(t, run.TokenHitRate)
-				if phase == "response_close" {
-					require.Len(t, run.Rounds, 1)
-					require.Equal(t, "stopped", run.Rounds[0].Status)
-				} else {
-					require.Equal(t, 2, run.ObservedWarmRounds, "valid raw observations remain historical evidence")
-				}
-				raw, err := json.Marshal(run)
-				require.NoError(t, err)
-				require.NotContains(t, string(raw), "PRIVATE_CACHE_")
-				require.EqualValues(t, sends.Load(), budget.released)
-				repo.account, repo.read = &original, nil
-				sequence.Store(0)
-				recovered, err := svc.RunUpstreamCacheProbe(t.Context(), 7, input, nil)
-				require.NoError(t, err)
-				require.Equal(t, "completed", recovered.Status)
-				require.Equal(t, "same_configured_route", recovered.RouteContinuity)
-				require.Equal(t, "hit_observed", recovered.Verdict)
-				require.EqualValues(t, sends.Load(), budget.released)
-			})
-		}
+			}
+		})
 	}
 }
 

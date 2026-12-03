@@ -20,7 +20,7 @@ import (
 
 func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 	fixtures := map[string]any{}
-	for _, protocol := range []string{"responses", "chat", "messages", "messages-bearer"} {
+	for _, protocol := range []string{"responses", "chat", "messages", "messages-bearer", "gemini"} {
 		t.Run(protocol, func(t *testing.T) {
 			messages := strings.HasPrefix(protocol, "messages")
 			db, client := repository.UpstreamChannelsTestDatabase(t)
@@ -40,6 +40,10 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 					if protocol == "messages" {
 						validAuth = r.Header.Get("X-Api-Key") == "cache-route-private-fixture" && r.Header.Get("Authorization") == ""
 					}
+				}
+				if protocol == "gemini" {
+					path = "/v1beta/models/gemini-2.5-flash:streamGenerateContent"
+					validAuth = r.Header.Get("X-Goog-Api-Key") == "cache-route-private-fixture" && r.Header.Get("Authorization") == "" && r.Header.Get("X-Api-Key") == "" && r.URL.RawQuery == "alt=sse"
 				}
 				if r.URL.Path != path || !validAuth {
 					rejected.Add(1)
@@ -63,6 +67,8 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 						input, write = 0, 2000
 					}
 					_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":%d,\"cache_read_input_tokens\":%d,\"cache_creation_input_tokens\":%d,\"output_tokens\":0}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"CACHE_OK\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\ndata: {\"type\":\"message_stop\"}\n\n", input, read, write)
+				} else if protocol == "gemini" {
+					_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"CACHE_OK\"}]},\"finishReason\":\"STOP\"}]}\n\ndata: {\"usageMetadata\":{\"promptTokenCount\":2000,\"cachedContentTokenCount\":%d,\"candidatesTokenCount\":2,\"totalTokenCount\":2002}}\n\n", read)
 				} else if protocol == "chat" {
 					_, _ = fmt.Fprintf(w, "data: {\"model\":\"wire-model\",\"choices\":[{\"delta\":{\"content\":\"CACHE_OK\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2000,\"prompt_tokens_details\":{\"cached_tokens\":%d},\"completion_tokens\":2,\"total_tokens\":2002}}\n\ndata: [DONE]\n\n", read)
 				} else {
@@ -85,6 +91,11 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				if protocol == "messages-bearer" {
 					account.Extra["anthropic_apikey_auth_scheme"] = service.AnthropicAPIKeyAuthSchemeAuthorizationBearer
 				}
+			}
+			if protocol == "gemini" {
+				account.Platform = service.PlatformGemini
+				account.Credentials["model_mapping"] = map[string]any{"public-model": "gemini-2.5-flash"}
+				account.Extra = map[string]any{}
 			}
 			require.NoError(t, accounts.Create(ctx, account))
 			accountID = account.ID
@@ -127,6 +138,13 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				require.Equal(t, "disabled", recovered.Rounds[0].Scope.ThinkingMode)
 				require.Equal(t, "canonical_messages_cumulative_usage", recovered.Rounds[0].Cache.Source)
 				require.EqualValues(t, 2000, *recovered.Rounds[0].Cache.WriteTokens)
+				require.EqualValues(t, 2000, *recovered.Rounds[1].Cache.InputTokens)
+			}
+			if protocol == "gemini" {
+				require.Equal(t, "gemini_http", recovered.Rounds[0].Scope.Protocol)
+				require.Empty(t, recovered.Rounds[0].Scope.ThinkingMode, "unspecified native thinking is not reported as disabled")
+				require.Equal(t, "canonical_gemini_usage_metadata", recovered.Rounds[0].Cache.Source)
+				require.Nil(t, recovered.Rounds[0].Cache.WriteTokens)
 				require.EqualValues(t, 2000, *recovered.Rounds[1].Cache.InputTokens)
 			}
 			require.EqualValues(t, 6, sends.Load())

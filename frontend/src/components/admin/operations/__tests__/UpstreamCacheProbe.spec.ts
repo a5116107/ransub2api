@@ -3,7 +3,7 @@ import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UpstreamCacheProbe from '../UpstreamCacheProbe.vue'
 import { readUpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
-import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { upstreamCacheResult, upstreamGeminiCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import zh from '@/i18n/locales/zh/admin/groupCacheTest'
 import en from '@/i18n/locales/en/admin/groupCacheTest'
 
@@ -12,13 +12,30 @@ vi.mock('@/api/admin/accounts', () => ({ list: mocks.list }))
 vi.mock('@/api/admin/upstreamCacheProbe', async original => ({ ...await original<typeof import('@/api/admin/upstreamCacheProbe')>(), runUpstreamCacheProbe: mocks.run }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('file-saver', () => ({ saveAs: mocks.save }))
-vi.mock('vue-i18n', async original => ({ ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
+vi.mock('vue-i18n', async original => ({ ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string, params?: { tokens?: number }) => params?.tokens === undefined ? key : `${key} ${params.tokens}`, te: () => true }) }))
 const wrappers: ReturnType<typeof mount>[] = []
 const render = async () => { const wrapper = mount(UpstreamCacheProbe); wrappers.push(wrapper); await flushPromises(); return wrapper }
-beforeEach(() => { mocks.list.mockReset().mockImplementation((_page, _size, query) => Promise.resolve({ items: query.platform === 'openai' ? [{ id: 7, name: 'Upstream fixture', platform: 'openai' }] : [{ id: 8, name: 'Claude fixture', platform: 'anthropic' }] })); mocks.run.mockReset().mockResolvedValue(undefined); mocks.save.mockReset(); mocks.auth = reactive({ isAdmin: true, user: { id: 1 } }) })
+beforeEach(() => { mocks.list.mockReset().mockImplementation((_page, _size, query) => Promise.resolve({ items: query.platform === 'openai' ? [{ id: 7, name: 'Upstream fixture', platform: 'openai' }] : query.platform === 'anthropic' ? [{ id: 8, name: 'Claude fixture', platform: 'anthropic' }] : [{ id: 9, name: 'Gemini fixture', platform: 'gemini' }] })); mocks.run.mockReset().mockResolvedValue(undefined); mocks.save.mockReset(); mocks.auth = reactive({ isAdmin: true, user: { id: 1 } }) })
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()) })
 
 describe('upstream cache probe panel', () => {
+  it('loads native Gemini and shows the actual budget with no false priority service tier', async () => {
+    const wrapper = await render()
+    expect(mocks.list).toHaveBeenCalledWith(1, 100, expect.objectContaining({ platform: 'gemini', type: 'apikey' }), expect.anything())
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('7')
+    const selects = wrapper.findAll('select')
+    await selects[2]!.setValue('priority')
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('9')
+    expect(selects[2]!.element.value).toBe('')
+    expect(selects[2]!.findAll('option')).toHaveLength(1)
+    expect(selects[1]!.text()).not.toContain('xhigh')
+    await wrapper.get('[data-testid="upstream-cache-model"]').setValue('public-model')
+    mocks.run.mockImplementation(async (_id, _input, _signal, changed) => changed({ ...upstreamGeminiCacheResult(), account_id: 9 }))
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(mocks.run).toHaveBeenCalledWith(9, expect.objectContaining({ service_tier: '' }), expect.anything(), expect.anything())
+    expect(wrapper.get('[data-testid="upstream-cache-result"]').text()).toContain('1024')
+    expect(wrapper.get('[data-testid="upstream-cache-verdict"]').text()).toContain('hit_observed')
+  })
   it('loads both native providers and resets incompatible tier and effort choices when switching', async () => {
     const wrapper = await render()
     expect(mocks.list).toHaveBeenCalledWith(1, 100, expect.objectContaining({ platform: 'anthropic', type: 'apikey' }), expect.anything())

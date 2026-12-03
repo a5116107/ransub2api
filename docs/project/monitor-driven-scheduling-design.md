@@ -1616,6 +1616,16 @@ OpenAI官方说明精确前缀匹配、请求路由及保留策略会影响缓�
 
 默认标签收尾实查出现6条既有unused：CN队列及采购来源的unit-only辅助定义置于默认共享fixture、Linux qdisc解析器在Windows默认构建无消费者。按M2.3既有维护边界原位移动到已有unit测试及Linux/unit解析标签；共享qdisc数据投影仍全平台、Key保持接口索引+句柄的相同配对语义。不删断言/生产Linux功能、不增shim或全局例外，默认与unit两种构建和Linux回归分别验；此清理不增加原分母。
 
+#### 9.5.3 原生Gemini上游缓存探测（D5.4.4，本地已验）
+
+沿原手工AccountTestService/物理预算/请求与用量解析接原生Gemini API Key，复用9.5的cold/warm、逐发及响应后配置围栏。不接OAuth、Vertex/服务账号、Code Assist、Antigravity、插件或协议转换，不扩大原ModelTrace/答题质量资格。逐发核对原AI Studio URL构造器的streamGenerateContent、alt=sse及唯一x-goog-api-key；额外身份、重写端点/查询/代理、映射或平台变更撤证，禁止第二物理发送。
+
+仅探测随机合成公共前缀的隐式缓存，不创建cachedContents对象、租约或TTL结论。原generationConfig映射保留实际thinkingLevel/thinkingBudget，未指定思考不宣称关闭；总输出有界，数字思考预算另留256输出空间，等级/默认总输出4096。Gemini不接受OpenAI/Claude服务档；不支持思考参数的模型不得静默吞掉显式选择。scope展示实际参数而非把UI档位当等价预算。
+
+promptTokenCount已含cachedContentTokenCount，不重复相加；缺缓存字段保持未知而非零，write_tokens保持null而非补零。逐事件采集原GeminiContent及真实usage，须正常STOP且可见文本；缓存观察在STOP后仍检查到流尾，允许最终metadata、拒绝后续错误/额外答案，不以提前成功丢失尾端计数或错误。不得据单轮命中授予模型真实、固定供应组、跨Key共享、存活或自动产品资格。
+
+验收：真实本地HTTP/原请求字节、两代思考与映射、冷暖/显式零/缺失/非法/尾端usage与错误、预算/取消/断流、错身份及换线后撤证与新run恢复；PG实际调用/Token/租约归零、下游usage/成员/人工状态不变；原面板三厂商选择和原始结果读回、严格解析/中英/窄宽浏览器。无schema/新客户端/新依赖/持久runner，回退旧应用把Gemini结果视未知；不CI/生产，原28项及D5.4父验收保持开放。
+
 ## 10. 检测、超时与建议参数
 
 ### 10.1 检测执行
@@ -3030,6 +3040,7 @@ P0表示文本自动供应池必要本地工作或独立生产缺口，P1表示�
 | D5.4.1 / P1（本地done） | 在原AccountTestService/物理出站与原缓存页接指定原生OpenAI API Key同路HTTP探测；依赖D5.3 | 9.5的2–6轮同路/逐发身份与scope、预算/实际usage、缺失/冷基线未知、断流/取消/权限及中英桌面手机结论已验；race10882/默认276、前端97/浏览器8项、静态/嵌入通过，见DECISIONS Attempt110。非供应商实际组/跨Key域/TTL/真实性或严格池资格，不增加原分母 |
 | D5.4.2 / P0（本地done） | 原上游缓存探测响应后/最终发布前配置围栏；依赖D5.4.1 | 9.5.1；最后响应/进度回调换Key、内层及末端读失败/空账号不发布当前同路总比例；Windows扩大三轮race9.967s、真实PG/HTTP/预算三轮26.870s、Linux回归/vet/build、双包原规则lint0、UI83/Edge8组合40请求及恢复/导出已验，见DECISIONS。不新增原分母或授予缓存域/身份资格 |
 | D5.4.3 / P1（本地done） | 在原上游缓存探测接原生Claude Messages API Key；依赖D5.4.2/原Messages usage | 9.5.2；两认证/原始读写scope/前缀/选项、PG3整行恢复及预算42.870s、默认/unit Win+Linux/race/vet/build/lint0、前端91/Edge8组合48请求及原质量边界已验，详DECISIONS。不授实际组/跨Key域/TTL/身份或自动资格；原D5.4保持开放 |
+| D5.4.4 / P1（本地done） | 原上游缓存探测接原生Gemini API Key；依赖D5.4.2/原Gemini scope与usage | 9.5.3；Win默认/unit双轮race、Linux双轮/构建/vet、PG五协议双轮、UI104/Edge8组合32请求及三包完整规则0已验，详DECISIONS；不授实际组/缓存域/TTL/身份或自动资格，不增加原分母 |
 | D6.2 / P0 | 在原选路入口接产品资格、统一性能、健康黏性及合格新会话分配；依赖D4.3/D3.1/D8.1，高缓存严格产品另依赖D5.4 | 普通/黏性/重试/WS均不越硬门，健康不因排名抖动，恢复不抢回；共享Key/故障域容量不重复放大，空池原因明确；高缓存严格产品依D5.4有效能力与D5.3业务覆盖，不因缺证据放宽 |
 | D6.3 / P2 | 在同入口补可证的软迁移；依赖D5.4/D6.2及可信前缀/候选域 | 持续净收益/冷重建成本及强归属安全有实际证据；无证据保持关闭，不能把冷输入上界或独立历史P90差当因果收益；可先验证拒绝/未知边界，不伪造上线收益 |
 | D7.3 / P0（原ID） | 将已有历史徽标扩展到真实质量向量/基线与当前准入；依赖D3.2 | 结论、数值、scope、覆盖、证据等级、版本/期限及未知原因同显；无基线继续身份未知，历史列表兼容；不把既有历史UI判为未实现 |

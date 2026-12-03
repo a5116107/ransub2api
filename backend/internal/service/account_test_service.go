@@ -2943,6 +2943,18 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 	if options, ok := pelicanTestOptionsFromContext(ctx); ok {
 		payload = createPelicanGeminiPayload(testModelID, options.prompt, options.reasoningEffort)
 	}
+	if probe, _ := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime); probe != nil {
+		var native map[string]any
+		if err := json.Unmarshal(payload, &native); err != nil {
+			return s.sendErrorAndEnd(c, "Invalid native Gemini probe payload")
+		}
+		applyUpstreamCacheProbePayload(ctx, native, false)
+		var err error
+		payload, err = json.Marshal(native)
+		if err != nil {
+			return s.sendErrorAndEnd(c, "Invalid native Gemini probe settings")
+		}
+	}
 
 	// Build request based on account type
 	var req *http.Request

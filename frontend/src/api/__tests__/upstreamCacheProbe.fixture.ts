@@ -14,6 +14,15 @@ export function upstreamCacheResult(): UpstreamCacheProbeRun {
   }
 }
 
+export function upstreamGeminiCacheResult(): UpstreamCacheProbeRun {
+  const run = upstreamCacheResult()
+  run.rounds = run.rounds.map(round => ({ ...round,
+    scope: { version: 2, protocol: 'gemini_http', model: 'gemini-2.5-flash', stream: true, service_tier: 'unspecified', reasoning_effort: 'unspecified', capability: 'text', thinking_mode: 'budget', thinking_budget: 1024, protocol_options: 'a'.repeat(64) },
+    cache: { ...round.cache!, source: 'canonical_gemini_usage_metadata', scope: 'final_physical_http_gemini_usage_metadata' }
+  }))
+  return run
+}
+
 export function upstreamMessagesCacheResult(): UpstreamCacheProbeRun {
   const run = upstreamCacheResult()
   run.settings.service_tier = 'standard_only'
