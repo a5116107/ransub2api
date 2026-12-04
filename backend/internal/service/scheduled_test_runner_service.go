@@ -297,7 +297,7 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	claimedPlan, claimedNext := *plan, nextRun
 	claimedPlan.NextRunAt = &claimedNext
 	var retryAt time.Time
-	started := false
+	saved := false
 	defer func() {
 		finished := time.Now()
 		next, err := computeNextRun(plan.CronExpression, finished)
@@ -308,11 +308,11 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 			next = retryAt
 		}
 		var finishedAt *time.Time
-		if started {
+		if saved {
 			finishedAt = &finished
 		} else if plan.NextRunAt != nil {
-			// A local stop may race the claim. No adapter ran, so return the
-			// nominal due round instead of consuming it without a result.
+			// A local stop or failed result write leaves no durable observation.
+			// Release this lease without consuming the nominal due round.
 			next = *plan.NextRunAt
 		}
 		finishCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -324,7 +324,6 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
 		return false
 	}
-	started = true
 	result, err := s.accountTestSvc.RunTestBackground(ctx, plan.AccountID, plan.ModelID)
 	if err != nil {
 		stopMonitoringProbeDispatch(ctx, monitoringProbeDeferral(err, time.Now()))

@@ -4,6 +4,7 @@ package repository_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -349,4 +350,129 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(path, raw, 0600))
 	}
+}
+
+func TestUpstreamCacheProbeWaitsForConnectivityLease(t *testing.T) {
+	db, client := repository.UpstreamChannelsTestDatabase(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var sends, active, maximum atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		number := sends.Add(1)
+		current := active.Add(1)
+		defer active.Add(-1)
+		for old := maximum.Load(); current > old && !maximum.CompareAndSwap(old, current); old = maximum.Load() {
+		}
+		if number == 1 {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\n")
+		read := 0
+		if number > 2 {
+			read = 1600
+		}
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"model\":\"fixture-model\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":%d},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n", read)
+	}))
+	t.Cleanup(server.Close)
+	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
+	accounts := repository.NewAccountRepository(client, db, nil)
+	account := &service.Account{Name: "connectivity-cache-runner", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 2,
+		Credentials: map[string]any{"api_key": "lease-private-fixture", "base_url": server.URL}, Extra: map[string]any{"openai_responses_mode": "force_responses"}}
+	require.NoError(t, accounts.Create(ctx, account))
+	budget := repository.NewMonitoringProbeBudgetRepository(db)
+	policy := service.DefaultMonitoringProbeBudgetSettings()
+	policy.Enabled, policy.RecoveryReservePercent = true, 0
+	_, err := budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	tester := service.NewAccountTestService(accounts, nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), cfg, nil)
+	tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
+	plans := repository.NewScheduledTestPlanRepository(db)
+	results := repository.NewScheduledTestResultRepository(db)
+	scheduled := service.NewScheduledTestService(plans, results)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	due := now.Add(-time.Minute)
+	connectivity, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: account.ID, ModelID: "fixture-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 10, NextRunAt: &due})
+	require.NoError(t, err)
+	cache, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: account.ID, ModelID: "fixture-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 10, NextRunAt: &due,
+		PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: "fixture-model", ParallelCount: 1, CacheProbe: &service.UpstreamCacheProbeInput{Model: "fixture-model", IntervalsMS: []int{0}, PrefixBlocks: 16, TimeoutSeconds: 10}}})
+	require.NoError(t, err)
+	runner := service.NewScheduledTestRunnerService(plans, scheduled, tester, nil, cfg)
+	peer := service.NewScheduledTestRunnerService(repository.NewScheduledTestPlanRepository(db), service.NewScheduledTestService(repository.NewScheduledTestPlanRepository(db), repository.NewScheduledTestResultRepository(db)), tester, nil, cfg)
+	t.Cleanup(runner.Stop)
+	t.Cleanup(peer.Stop)
+	completed := make(chan bool, 1)
+	finished := make(chan struct{})
+	go func() { defer close(finished); completed <- runner.RunQuotaScheduledPlanForTesting(ctx, connectivity) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+		}
+	})
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("connectivity request did not reach local upstream")
+	}
+	var before string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, account.ID).Scan(&before))
+	require.False(t, peer.RunQuotaScheduledPlanForTesting(ctx, cache), "in-flight connectivity prevents the peer cache runner from sending")
+	require.EqualValues(t, 1, sends.Load())
+	history, err := results.ListByPlanID(ctx, cache.ID, 10)
+	require.NoError(t, err)
+	require.Empty(t, history)
+	stillDue, err := plans.GetByID(ctx, cache.ID)
+	require.NoError(t, err)
+	require.Equal(t, due, *stillDue.NextRunAt)
+	require.Nil(t, stillDue.RunningUntil)
+	summary, err := budget.Summary(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, summary.DayUsed)
+	require.EqualValues(t, 1, summary.ActiveRequests)
+	close(release)
+	select {
+	case ok := <-completed:
+		require.True(t, ok)
+	case <-time.After(10 * time.Second):
+		t.Fatal("connectivity did not finish after release")
+	}
+	require.True(t, peer.RunQuotaScheduledPlanForTesting(ctx, stillDue), "same due cache plan resumes after original finish")
+	require.EqualValues(t, 3, sends.Load())
+	require.EqualValues(t, 1, maximum.Load())
+	require.Zero(t, active.Load())
+	history, err = results.ListByPlanID(ctx, cache.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	require.Equal(t, "success", history[0].Status)
+	require.Equal(t, "hit_observed", history[0].PelicanConfig.CacheProbeResult.Verdict)
+	loaded, err := repository.NewScheduledTestResultRepository(db).GetResult(ctx, cache.ID, history[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, "matching", loaded.CacheProbeValidity.Route.Status)
+	summary, err = budget.Summary(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, summary.DayUsed)
+	require.Zero(t, summary.ActiveRequests)
+	connectivityHistory, err := results.ListByPlanID(ctx, connectivity.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, connectivityHistory, 1)
+	require.Equal(t, "success", connectivityHistory[0].Status)
+	var after string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, account.ID).Scan(&after))
+	require.Equal(t, before, after, "lease contention does not mutate account state")
+	var usage int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs WHERE account_id=$1`, account.ID).Scan(&usage))
+	require.Zero(t, usage)
 }

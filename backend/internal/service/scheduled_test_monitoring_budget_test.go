@@ -483,10 +483,13 @@ func TestScheduledConnectivityClaimFinishesAfterSaveFailure(t *testing.T) {
 		return nil, errors.New("fixture result storage unavailable")
 	}}
 	runner := NewScheduledTestRunnerService(plans, NewScheduledTestService(plans, results), tests, nil, nil)
-	require.False(t, runner.runOnePlan(t.Context(), &ScheduledTestPlan{ID: 11, AccountID: 2, ModelID: "test-model", CronExpression: "* * * * *", MaxResults: 20}), "an unsaved result must not grant completion or recovery")
+	due := time.Now().UTC().Add(-time.Minute)
+	require.False(t, runner.runOnePlan(t.Context(), &ScheduledTestPlan{ID: 11, AccountID: 2, ModelID: "test-model", CronExpression: "* * * * *", MaxResults: 20, NextRunAt: &due}), "an unsaved result must not grant completion or recovery")
 	require.Len(t, upstream.requests, 1)
 	require.Equal(t, 1, plans.claims)
 	require.Equal(t, 1, plans.runs, "result storage failure must not leave the real claim active or replay a paid call")
+	require.Nil(t, plans.last, "a result that did not persist must not advance last_run_at")
+	require.Equal(t, due, plans.next, "leave the unrecorded observation due for a later normal tick")
 }
 
 func TestScheduledConnectivityMonitoringBudgetRunnerNoFalseRecovery(t *testing.T) {

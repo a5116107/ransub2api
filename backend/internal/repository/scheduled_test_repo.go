@@ -501,8 +501,10 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
  AND COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0
  AND (rest.state->>'retest_after')::timestamptz>$2)
  AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id = account_id AND deleted_at IS NULL)
+	-- Connectivity and configured probes consume the same account lease. A
+	-- NULL configuration changes execution, not ownership of an active call.
  AND NOT EXISTS (SELECT 1 FROM scheduled_test_plans other WHERE other.account_id = scheduled_test_plans.account_id
- AND other.id <> scheduled_test_plans.id AND other.pelican_config IS NOT NULL AND other.running_until > $2)
+	AND other.id <> scheduled_test_plans.id AND other.running_until > $2)
  RETURNING manual_quality_run,manual_quality_run_id`, plan.ID, now, until, next, plan.UpdatedAt, plan.NextRunAt, plan.TriggerSource == "upstream_5xx", plan.TriggerObservedAt, plan.TriggerSource == service.AvailabilityCoverageSource, plan.ManualQualityRun, plan.ManualQualityRunID).Scan(&manualQualityRun, &manualQualityRunID)
 	claimed := err == nil
 	if err != nil && err != sql.ErrNoRows {
