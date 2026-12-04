@@ -95,10 +95,13 @@ type ScheduledTestPlan struct {
 
 // ScheduledTestResult represents a single test execution result.
 type ScheduledTestResult struct {
-	// Runtime-only queue accounting; never persisted or accepted as evidence.
+	// Runtime-only admission/queue state; never persisted as model evidence.
 	monitoringBudgetAdmitted bool
-	BudgetDeferral           *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
-	QualityRouteEvidence     *QualityRouteEvidence        `json:"-"`
+	// Set only by the native boundary after a recorded local denial and no
+	// physical admission. A default false admission flag is not zero-send proof.
+	monitoringBudgetDeniedBeforeSend bool
+	BudgetDeferral                   *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
+	QualityRouteEvidence             *QualityRouteEvidence        `json:"-"`
 	// Derived for a detail read; never saved or accepted as rule configuration.
 	QualityMeasurementValidity *QualityMeasurementValidity `json:"quality_measurement_validity,omitempty"`
 	ToolCallValidity           *ToolCallProbeValidity      `json:"tool_call_validity,omitempty"`

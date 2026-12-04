@@ -1858,8 +1858,9 @@ func TestQualityMonitoringBudgetPostgresNativeWSAndRestart(t *testing.T) {
 	require.EqualValues(t, 2, usage.UsageReported)
 	require.Zero(t, usage.UsageUnknown)
 	require.Zero(t, usage.UsagePending)
-	// Remove the request-count constraint: the already pooled connection must
-	// still stop at the actual token threshold, without sending another turn.
+	// Remove the request-count constraint. A native connection probe can dial
+	// again; its handshake is a real call even if token admission stops prewarm.
+	// No generation frame may bypass the actual token threshold.
 	policy.RequestsPerDay, policy.TokensPerDay = 30, 4
 	policy, err = budget.SaveSettings(ctx, policy)
 	require.NoError(t, err)
@@ -1869,6 +1870,12 @@ func TestQualityMonitoringBudgetPostgresNativeWSAndRestart(t *testing.T) {
 	require.Equal(t, "token_limit", answer.QualityJudgment.BudgetDeferral.Reason)
 	require.Equal(t, "global_day", answer.QualityJudgment.BudgetDeferral.Scope)
 	require.EqualValues(t, 2, frames.Load(), "a reused WS socket is not exempt from token admission")
+	usage, err = budget.Summary(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, handshakes.Load()+frames.Load(), usage.DayUsed, "count every actual handshake, including a new socket whose prewarm is denied")
+	require.EqualValues(t, 4, usage.DayTokens)
+	require.Zero(t, usage.ActiveRequests)
+	beforeRecovery, beforeRecoveryHandshakes, beforeRecoveryFrames := usage.DayUsed, handshakes.Load(), frames.Load()
 	policy.Enabled = false
 	_, err = budget.SaveSettings(ctx, policy)
 	require.NoError(t, err)
@@ -1877,8 +1884,13 @@ func TestQualityMonitoringBudgetPostgresNativeWSAndRestart(t *testing.T) {
 	require.Equal(t, "success", answer.Status, "%+v", answer)
 	usage, err = budget.Summary(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, 6, usage.DayUsed, "observe-only mode still accounts for all three attempts")
+	require.EqualValues(t, 3, usage.DayUsed-beforeRecovery, "the independent observe-only instance counts its handshake, prewarm and generation")
+	require.EqualValues(t, 1, handshakes.Load()-beforeRecoveryHandshakes)
+	require.EqualValues(t, 2, frames.Load()-beforeRecoveryFrames)
+	require.EqualValues(t, handshakes.Load()+frames.Load(), usage.DayUsed, "the ledger exactly matches physical wire calls, not a guessed pool-reuse count")
+	require.EqualValues(t, 8, usage.DayTokens)
 	require.Zero(t, usage.ActiveRequests)
+	beforeRedirectUsage := usage.DayUsed
 	beforeRedirect := handshakes.Load()
 	redirect.Store(true)
 	answer, err = newServices().RunPelicanBackground(ctx, account.ID, "target", question)
@@ -1889,7 +1901,7 @@ func TestQualityMonitoringBudgetPostgresNativeWSAndRestart(t *testing.T) {
 	usage, err = budget.Summary(ctx)
 	require.NoError(t, err)
 	require.Greater(t, handshakes.Load(), beforeRedirect)
-	require.EqualValues(t, 6+handshakes.Load()-beforeRedirect, usage.DayUsed, "each original WS retry must be counted as another handshake")
+	require.EqualValues(t, beforeRedirectUsage+int64(handshakes.Load()-beforeRedirect), usage.DayUsed, "each original WS retry must be counted as another handshake")
 	require.Zero(t, usage.ActiveRequests)
 }
 

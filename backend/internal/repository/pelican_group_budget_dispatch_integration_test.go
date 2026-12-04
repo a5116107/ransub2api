@@ -3,6 +3,9 @@
 package repository_test
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +18,19 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func newPelicanGroupBudgetHTTPRunner(t *testing.T, db *sql.DB, accounts service.AccountRepository, groups service.GroupRepository, cfg *config.Config, concurrency *service.ConcurrencyService) *service.PelicanGroupTestService {
+	t.Helper()
+	upstream := repository.NewHTTPUpstream(cfg)
+	gateway := service.NewOpenAIGatewayService(accounts, nil, nil, nil, nil, nil, nil,
+		repository.NewGatewayCache(repository.Issue594TestRedis()), cfg, nil, concurrency,
+		service.NewBillingService(cfg, nil), nil, nil, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
+	t.Cleanup(gateway.CloseOpenAIWSPool)
+	tester := service.NewAccountTestService(accounts, nil, nil, nil, nil, upstream, cfg, nil)
+	tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(repository.NewMonitoringProbeBudgetRepository(db)))
+	return service.NewPelicanGroupTestService(repository.NewPelicanGroupTestRepository(db), groups, nil, gateway, concurrency, tester, nil, nil)
+}
 
 func TestPelicanGroupScheduledBudgetHTTPPostgresStopAndRestart(t *testing.T) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
@@ -70,15 +86,7 @@ func TestPelicanGroupScheduledBudgetHTTPPostgresStopAndRestart(t *testing.T) {
 	slots := repository.NewConcurrencyCache(repository.Issue594TestRedis(), 1, 60)
 	concurrency := service.NewConcurrencyService(slots)
 	newRunner := func() *service.PelicanGroupTestService {
-		upstream := repository.NewHTTPUpstream(cfg)
-		gateway := service.NewOpenAIGatewayService(accounts, nil, nil, nil, nil, nil, nil,
-			repository.NewGatewayCache(repository.Issue594TestRedis()), cfg, nil, concurrency,
-			service.NewBillingService(cfg, nil), nil, nil, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
-		t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
-		t.Cleanup(gateway.CloseOpenAIWSPool)
-		tester := service.NewAccountTestService(accounts, nil, nil, nil, nil, upstream, cfg, nil)
-		tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(repository.NewMonitoringProbeBudgetRepository(db)))
-		return service.NewPelicanGroupTestService(repository.NewPelicanGroupTestRepository(db), groups, nil, gateway, concurrency, tester, nil, nil)
+		return newPelicanGroupBudgetHTTPRunner(t, db, accounts, groups, cfg, concurrency)
 	}
 	readDue := func() []*service.PelicanGroupTestPlan {
 		t.Helper()
@@ -159,4 +167,133 @@ func TestPelicanGroupScheduledBudgetHTTPPostgresStopAndRestart(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
 	require.Zero(t, downstream, "monitoring does not become downstream billable usage")
 	t.Logf("native scheduler/HTTP, SQL stop and reconstructed recovery: %d sent, %d deferred; no leaked SQL/Redis leases or downstream usage", successes, deferred)
+}
+
+func TestPelicanGroupLocalBudgetHTTPPostgresFailoverAndRecovery(t *testing.T) {
+	for _, scope := range []string{"key", "site"} {
+		t.Run(scope, func(t *testing.T) {
+			db, client := repository.UpstreamChannelsTestDatabase(t)
+			ctx := t.Context()
+			var firstSends, secondSends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/first/v1/responses":
+					require.Equal(t, "Bearer group-local-first", r.Header.Get("Authorization"))
+					firstSends.Add(1)
+				case "/second/v1/responses":
+					require.Equal(t, "Bearer group-local-second", r.Header.Get("Authorization"))
+					secondSends.Add(1)
+				default:
+					t.Errorf("unexpected group probe route: %s", r.URL.Path)
+					http.Error(w, "invalid fixture route", 400)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"<svg></svg>\"}\n\n"+
+					"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":3,\"total_tokens\":7}}}\n\n")
+			}))
+			t.Cleanup(server.Close)
+			cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
+			cfg.Default.RateMultiplier = 1
+			accounts := repository.NewAccountRepository(client, db, nil)
+			groups := repository.NewGroupRepository(client, db)
+			group := &service.Group{Name: "local-budget-group", Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard}
+			require.NoError(t, groups.Create(ctx, group))
+			ids := make([]int64, 0, 2)
+			before := make(map[int64]string)
+			for i, name := range []string{"first", "second"} {
+				a := &service.Account{Name: "local-budget-" + name, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 20, Priority: i * 10,
+					Credentials: map[string]any{"api_key": "group-local-" + name, "base_url": server.URL + "/" + name + "/v1"}}
+				require.NoError(t, accounts.Create(ctx, a))
+				_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, a.ID, group.ID)
+				require.NoError(t, err)
+				ids = append(ids, a.ID)
+				var row string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, a.ID).Scan(&row))
+				before[a.ID] = row
+			}
+			budget := repository.NewMonitoringProbeBudgetRepository(db)
+			policy := service.DefaultMonitoringProbeBudgetSettings()
+			policy.Enabled, policy.RecoveryReservePercent = true, 0
+			policy.RequestsPerDay, policy.RequestsPerMinute = 10000, 1000
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 100, 100
+			if scope == "key" {
+				policy.KeyRequestsPerMinute = 1
+			} else {
+				policy.SiteRequestsPerMinute = 1
+			}
+			policy, err := budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			lease, err := budget.Acquire(ctx, service.MonitoringProbeBudgetRequest{SiteHash: fmt.Sprintf("%x", sha256.Sum256([]byte(server.URL+"/first"))), KeyHashes: []string{config.UpstreamKeyFingerprint("group-local-first")}})
+			require.NoError(t, err)
+			require.NoError(t, budget.Release(ctx, lease, service.MonitoringProbeTokenUsage{}))
+			plans := repository.NewPelicanGroupTestRepository(db)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			due := now.Add(-time.Minute)
+			plan, err := plans.CreatePlan(ctx, &service.PelicanGroupTestPlan{GroupID: group.ID, ModelID: "gpt-5.4", CronExpression: "*/30 * * * *", Enabled: true, NextRunAt: &due,
+				PelicanConfig: &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw a pelican", ParallelCount: 1, ModelID: "gpt-5.4"}})
+			require.NoError(t, err)
+			slots := repository.NewConcurrencyCache(repository.Issue594TestRedis(), 1, 60)
+			concurrency := service.NewConcurrencyService(slots)
+			run := func() *service.PelicanGroupTestResult {
+				t.Helper()
+				now = now.Add(time.Microsecond)
+				_, err := db.ExecContext(ctx, `UPDATE pelican_group_test_plans SET next_run_at=$1 WHERE id=$2`, now, plan.ID)
+				require.NoError(t, err)
+				newPelicanGroupBudgetHTTPRunner(t, db, accounts, groups, cfg, concurrency).RunDue(ctx, now)
+				saved, err := plans.GetPlan(ctx, plan.ID)
+				require.NoError(t, err)
+				require.Nil(t, saved.RunningUntil)
+				require.NotNil(t, saved.LastRunAt)
+				results, _, err := plans.ListResults(ctx, plan.ID, 0, 10)
+				require.NoError(t, err)
+				require.NotEmpty(t, results)
+				return results[0]
+			}
+			first := run()
+			require.Equal(t, "success", first.Status, "real SQL local denial must leave an independent native group account usable: %s", first.ErrorMessage)
+			require.Equal(t, ids[1], first.AccountID)
+			require.Nil(t, first.BudgetDeferral)
+			require.Empty(t, first.Attempts)
+			require.Zero(t, firstSends.Load())
+			require.EqualValues(t, 1, secondSends.Load())
+			deferred := run()
+			require.Equal(t, "deferred", deferred.Status)
+			require.NotNil(t, deferred.BudgetDeferral)
+			require.Empty(t, deferred.ErrorMessage)
+			require.Empty(t, deferred.Attempts)
+			require.EqualValues(t, 1, secondSends.Load())
+			require.Zero(t, firstSends.Load())
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 2, 2
+			_, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			recovered := run()
+			require.Equal(t, "success", recovered.Status)
+			require.Equal(t, ids[0], recovered.AccountID)
+			require.Nil(t, recovered.BudgetDeferral)
+			require.EqualValues(t, 1, firstSends.Load())
+			require.EqualValues(t, 1, secondSends.Load())
+			history, total, err := plans.ListResults(ctx, plan.ID, 0, 10)
+			require.NoError(t, err)
+			require.EqualValues(t, 3, total)
+			require.Len(t, history, 3)
+			usage, err := budget.Summary(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, 3, usage.DayUsed, "the seed plus two physical sends; no rejected admission is counted")
+			require.EqualValues(t, 14, usage.DayTokens)
+			require.Zero(t, usage.ActiveRequests)
+			require.Zero(t, usage.UsagePending)
+			for _, id := range ids {
+				active, err := slots.GetAccountConcurrency(ctx, id)
+				require.NoError(t, err)
+				require.Zero(t, active)
+				var row string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, id).Scan(&row))
+				require.Equal(t, before[id], row, "local limits never alter supplier health or account configuration")
+			}
+			var downstream int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+			require.Zero(t, downstream)
+		})
+	}
 }

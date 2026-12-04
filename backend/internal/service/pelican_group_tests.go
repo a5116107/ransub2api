@@ -18,16 +18,19 @@ import (
 // configured account model allowlist so unselected models do not enter the showcase.
 
 const (
-	// PelicanGroupTestMaxAttempts bounds the accounts one sample may try, including
-	// transient failures after partial output in this buffered background test.
+	// PelicanGroupTestMaxAttempts bounds supplier request attempts, including
+	// transient failures after partial output, but not proven zero-send refusals.
 	PelicanGroupTestMaxAttempts = 3
-	pelicanGroupTestKeepResults = 100
-	pelicanGroupTestHistoryAge  = 7 * 24 * time.Hour
-	pelicanGroupTestLease       = 15 * time.Minute
-	pelicanGroupTestRunTimeout  = 10 * time.Minute
-	pelicanGroupTestSlotWait    = time.Minute
-	pelicanGroupTestMaxRunning  = 4
-	pelicanGroupTestDefaultCron = "*/30 * * * *"
+	// Zero-send budget rejections have a separate bounded candidate scan; they
+	// do not spend the physical attempt limit or permit an unbounded churn loop.
+	pelicanGroupTestMaxBudgetSkips = 10000
+	pelicanGroupTestKeepResults    = 100
+	pelicanGroupTestHistoryAge     = 7 * 24 * time.Hour
+	pelicanGroupTestLease          = 15 * time.Minute
+	pelicanGroupTestRunTimeout     = 10 * time.Minute
+	pelicanGroupTestSlotWait       = time.Minute
+	pelicanGroupTestMaxRunning     = 4
+	pelicanGroupTestDefaultCron    = "*/30 * * * *"
 )
 
 var (
@@ -477,12 +480,17 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 	excluded := make(map[int64]struct{})
 	attempts := []PelicanGroupTestAttempt{}
 	var lastSample *ScheduledTestResult
+	var lastBudgetDeferred *PelicanGroupTestResult
+	budgetSkips := 0
 	for {
 		if ctx.Err() != nil {
 			return s.newResult(plan, started, s.now(), ctx.Err().Error())
 		}
 		route, err := s.router.route(ctx, group, plan.ModelID, excluded)
 		if err != nil {
+			if lastBudgetDeferred != nil && ctx.Err() == nil {
+				return lastBudgetDeferred
+			}
 			if len(attempts) == 0 {
 				return s.newResult(plan, started, s.now(), fmt.Sprintf("no_available_account: %v", err))
 			}
@@ -493,6 +501,11 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 			result.ResponseText = lastSample.ResponseText
 			return result
 		}
+		if _, repeated := excluded[route.account.ID]; repeated && lastBudgetDeferred != nil {
+			// A broken/stale selector must not retry a rejected account forever.
+			route.release()
+			return lastBudgetDeferred
+		}
 		var sample *ScheduledTestResult
 		usage := &pelicanTestUsageCollector{model: route.account.GetMappedModel(route.model)}
 		func() {
@@ -500,8 +513,11 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 			if err = ctx.Err(); err != nil {
 				return
 			}
-			attempted = true
 			defer func() {
+				if sample != nil && sample.monitoringBudgetDeniedBeforeSend && !sample.monitoringBudgetAdmitted && sample.ResponseText == "" && len(usage.requests) == 0 {
+					return // Confirmed zero-send rejection has no missing usage/cost.
+				}
+				attempted = true
 				cost, partial := usage.cost(s.billing, route.account)
 				incomplete = incomplete || partial
 				if cost != nil {
@@ -511,9 +527,9 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 			}()
 			sample, err = s.runAccount(context.WithValue(ctx, pelicanTestUsageKey{}, usage), route.account.ID, route.model, plan.PelicanConfig)
 		}()
-		if sample != nil {
-			admitted = admitted || sample.monitoringBudgetAdmitted
-		}
+		attemptAdmitted := sample != nil && sample.monitoringBudgetAdmitted
+		deniedBeforeSend := sample != nil && sample.monitoringBudgetDeniedBeforeSend
+		admitted = admitted || attemptAdmitted
 		if err != nil || sample == nil {
 			sample = &ScheduledTestResult{Status: "failed", ErrorMessage: fmt.Sprint(err)}
 			sample.BudgetDeferral = monitoringProbeDeferral(err, s.now())
@@ -525,6 +541,9 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 			sample.Status, sample.ErrorMessage = "failed", ctx.Err().Error()
 		}
 		denial := monitoringProbeResultDeferral(sample)
+		if denial == nil || attemptAdmitted {
+			lastBudgetDeferred = nil
+		}
 		if denial != nil || ctx.Err() != nil || !pelicanGroupTestRetryable(sample) || len(attempts)+1 >= PelicanGroupTestMaxAttempts {
 			result = s.newResult(plan, started, s.now(), sample.ErrorMessage)
 			result.Status = sample.Status
@@ -532,10 +551,24 @@ func (s *PelicanGroupTestService) runSample(ctx context.Context, plan *PelicanGr
 			if denial != nil {
 				result.Status, result.ErrorMessage, result.BudgetDeferral = "deferred", "", denial
 			}
-			if len(attempts) == 0 {
+			if len(attempts) == 0 && budgetSkips == 0 {
 				result.LatencyMs = sample.LatencyMs
 			}
 			result.AccountID, result.AccountName, result.Attempts = route.account.ID, route.account.Name, attempts
+			// Native answer admission failures carry an unknown placeholder,
+			// not an actual grading result. Do not replay partial/graded output.
+			ungraded := sample.QualityJudgment == nil || (sample.QualityJudgment.Kind == "" && sample.QualityJudgment.Verdict == "unknown" && sample.QualityJudgment.Reason == "answer_budget_deferred" && sample.ErrorMessage == "answer_budget_deferred")
+			if denial != nil && deniedBeforeSend && !attemptAdmitted && sample.ResponseText == "" && ungraded && ctx.Err() == nil {
+				switch denial.Scope {
+				case "key", "key_minute", "site", "site_minute":
+					excluded[route.account.ID] = struct{}{}
+					budgetSkips++
+					if budgetSkips < pelicanGroupTestMaxBudgetSkips {
+						lastBudgetDeferred = result
+						continue
+					}
+				}
+			}
 			return result
 		}
 		attempts = append(attempts, PelicanGroupTestAttempt{AccountID: route.account.ID, AccountName: route.account.Name, Error: sample.ErrorMessage})

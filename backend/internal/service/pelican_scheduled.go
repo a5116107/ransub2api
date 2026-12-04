@@ -130,7 +130,9 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 		judgment = &QualityJudgment{Verdict: "unknown", Reason: message, BudgetDeferral: denial}
 		availability.Status, availability.Reason = "inconclusive", "monitoring_budget_deferred"
 	}
-	return &ScheduledTestResult{monitoringBudgetAdmitted: monitoringProbeWasAdmitted(c.Request.Context()), DirectOAuth401: directOAuth401, DirectOAuthRevoked401: directOAuthRevoked401, Status: status, ResponseText: output, ErrorMessage: message, LatencyMs: finished.Sub(started).Milliseconds(), StartedAt: started, FinishedAt: finished, PelicanConfig: &snapshot, QualityJudgment: judgment}, nil
+	admitted := monitoringProbeWasAdmitted(c.Request.Context())
+	deniedBeforeSend := !admitted && monitoringProbeLocalError(c.Request.Context()) != nil
+	return &ScheduledTestResult{monitoringBudgetAdmitted: admitted, monitoringBudgetDeniedBeforeSend: deniedBeforeSend, DirectOAuth401: directOAuth401, DirectOAuthRevoked401: directOAuthRevoked401, Status: status, ResponseText: output, ErrorMessage: message, LatencyMs: finished.Sub(started).Milliseconds(), StartedAt: started, FinishedAt: finished, PelicanConfig: &snapshot, QualityJudgment: judgment}, nil
 }
 
 func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *ScheduledTestPlan) bool {
