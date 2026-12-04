@@ -45,6 +45,9 @@
         <h4 class="font-semibold">{{ t(`${prefix}.capacityTitle`) }}</h4>
         <template v-if="coverage && coverageMatches">
           <p class="mt-2 font-medium" data-testid="probe-budget-capacity-verdict">{{ t(`${prefix}.${coverage.blocking_reasons.length ? 'capacityExceeded' : knownScopesInactive ? 'capacityInactive' : 'capacityPartial'}`) }}</p>
+          <ul v-if="coverage.blocking_reasons.length || coverage.warnings.length" class="mt-2 list-inside list-disc space-y-1" data-testid="probe-budget-capacity-reasons">
+            <li v-for="reason in [...coverage.blocking_reasons, ...coverage.warnings]" :key="reason">{{ capacityReason(reason) }}</li>
+          </ul>
           <dl class="mt-3 grid gap-3 sm:grid-cols-2">
             <div><dt>{{ t(`${prefix}.capacityTargets`) }}</dt><dd class="font-mono">{{ coverage.inventory_complete ? '' : '≥ ' }}{{ coverage.accounts }} / {{ coverage.interval_minutes }} {{ t(`${prefix}.capacityMinutes`) }}</dd></div>
             <div><dt>{{ t(`${prefix}.capacitySweep`) }}</dt><dd class="font-mono">≥ {{ coverage.minimum_requests_per_sweep }}</dd></div>
@@ -185,9 +188,6 @@
             </div>
           </div>
           <MonitoringProbeQueueRuntime :queues="coverage.group_probe_queues" />
-          <ul v-if="coverage.blocking_reasons.length || coverage.warnings.length" class="mt-2 list-inside list-disc space-y-1" data-testid="probe-budget-capacity-reasons">
-            <li v-for="reason in [...coverage.blocking_reasons, ...coverage.warnings]" :key="reason">{{ capacityReason(reason) }}</li>
-          </ul>
           <p v-if="!coverage.enforced" class="mt-2 font-medium">{{ t(`${prefix}.capacityObserve`) }}</p>
           <p v-if="!coverage.inventory_complete" class="mt-2">{{ t(`${prefix}.capacityTruncated`) }}</p>
           <p class="mt-2 text-xs">{{ t(`${prefix}.observedAt`, { value: coverage.observed_at }) }}</p>
@@ -374,7 +374,7 @@ function displayUsage(value: number | undefined) {
 }
 
 function capacityReason(reason: string) {
-  const known = ['runner_capacity', 'minute_capacity', 'day_capacity', 'site_capacity', 'key_capacity', 'billing_scope_unresolved', 'periodic_site_capacity', 'periodic_site_unresolved', 'periodic_key_capacity', 'periodic_key_unresolved', 'runner_no_headroom', 'invalid_interval', 'scheduled_unresolved', 'scheduled_inventory_truncated', 'candy_unresolved', 'candy_inventory_truncated', 'active_unresolved', 'active_inventory_truncated', 'active_quota_unestimated']
+  const known = ['runner_capacity', 'minute_capacity', 'periodic_minute_capacity', 'day_capacity', 'site_capacity', 'key_capacity', 'billing_scope_unresolved', 'periodic_site_capacity', 'periodic_site_unresolved', 'periodic_key_capacity', 'periodic_key_unresolved', 'runner_no_headroom', 'invalid_interval', 'scheduled_unresolved', 'scheduled_inventory_truncated', 'candy_unresolved', 'candy_inventory_truncated', 'active_unresolved', 'active_inventory_truncated', 'active_quota_unestimated']
   return t(`${prefix}.capacityReason.${known.includes(reason) ? reason : 'unknown'}`)
 }
 

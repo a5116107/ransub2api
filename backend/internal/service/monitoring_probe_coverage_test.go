@@ -73,7 +73,7 @@ func TestMonitoringProbeCoverageReserveAndLimits(t *testing.T) {
 	c := CompileMonitoringProbeCoverage(p, UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 5}, coverageAccounts(3), true, nil, true, nil, true, nil, true, time.Now())
 	require.EqualValues(t, 1, c.RegularMinuteCapacity)
 	require.EqualValues(t, 1, c.RegularDayCapacity)
-	require.ElementsMatch(t, []string{"minute_capacity", "day_capacity"}, c.BlockingReasons)
+	require.ElementsMatch(t, []string{"minute_capacity", "periodic_minute_capacity", "day_capacity"}, c.BlockingReasons)
 	for _, interval := range []int{0, -1, 1441} {
 		c = CompileMonitoringProbeCoverage(p, UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: interval}, nil, true, nil, true, nil, true, nil, true, time.Now())
 		require.Contains(t, c.BlockingReasons, "invalid_interval")
@@ -83,6 +83,98 @@ func TestMonitoringProbeCoverageReserveAndLimits(t *testing.T) {
 	p.Enabled, p.TokensPerMinute, p.TokensPerDay = true, 1, 1
 	c = CompileMonitoringProbeCoverage(p, UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 30}, coverageAccounts(1), true, nil, true, nil, true, nil, true, time.Now())
 	require.True(t, c.CanSave)
+}
+
+func TestMonitoringProbeCoveragePeriodicMinuteCombined(t *testing.T) {
+	policy := DefaultMonitoringProbeBudgetSettings()
+	policy.Enabled, policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = true, 2, 100000, 0
+	billing := UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 30}
+	monitors := []ChannelMonitor{{Enabled: true, Provider: MonitorProviderOpenAI,
+		Endpoint: "https://other.invalid/v1", PrimaryModel: "model-a", IntervalSeconds: 60}}
+	compile := func(accounts []MonitoringProbeCoverageAccount, active []ChannelMonitor) *MonitoringProbeCoverage {
+		return CompileMonitoringProbeCoverage(policy, billing, accounts, true, nil, true, nil, true, active, true, time.Now())
+	}
+	require.True(t, compile(coverageAccounts(1), nil).CanSave, "billing alone fits the global minute and day limits")
+	require.True(t, compile(nil, monitors).CanSave, "one V1 monitor exactly fits two physical requests per minute")
+	combined := compile(coverageAccounts(1), monitors)
+	require.EqualValues(t, 2976, combined.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, 100000, combined.RegularDayCapacity)
+	require.False(t, combined.CanSave, "spare daily quota cannot repair insufficient total minute capacity")
+	require.Equal(t, []string{"periodic_minute_capacity"}, combined.BlockingReasons)
+	require.ErrorContains(t, combined.ValidateSave(), "periodic_minute_capacity")
+	policy.RequestsPerMinute = 3
+	require.True(t, compile(coverageAccounts(1), monitors).CanSave)
+	policy.RequestsPerMinute, policy.Enabled = 2, false
+	require.True(t, compile(coverageAccounts(1), monitors).CanSave, "observation and explicit enforcement disable remain repair paths")
+}
+
+func TestMonitoringProbeCoveragePeriodicMinuteScheduled(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	next := now.Add(time.Minute)
+	for _, tc := range []struct {
+		name  string
+		cfg   *PelicanTestConfig
+		group bool
+		calls int64
+	}{
+		{"connectivity", nil, false, 1440},
+		{"parallel answers", &PelicanTestConfig{ParallelCount: 2}, false, 2880},
+		{"multiple models", &PelicanTestConfig{ParallelCount: 1, ModelIDs: []string{"model-a", "model-b"}}, false, 2880},
+		{"llm judge", &PelicanTestConfig{ParallelCount: 1, Quality: &QualityPolicy{Judge: &QualityJudgeConfig{Kind: "llm"}}}, false, 2880},
+		{"jev judge", &PelicanTestConfig{ParallelCount: 1, Quality: &QualityPolicy{Judge: &QualityJudgeConfig{Kind: "jev"}}}, false, 2880},
+		{"state two turns", &PelicanTestConfig{QuestionKind: OpenAICodexStateProbeQuestionKind, ParallelCount: 1}, false, 2880},
+		{"tool two turns", &PelicanTestConfig{QuestionKind: "tool_call", ParallelCount: 1}, false, 2880},
+		{"cache cold and warm rounds", &PelicanTestConfig{QuestionKind: UpstreamCacheQuestionKind, ParallelCount: 1,
+			CacheProbe: &UpstreamCacheProbeInput{Model: "model-a", IntervalsMS: []int{0, 1}, PrefixBlocks: 16, TimeoutSeconds: 10}}, false, 4320},
+		{"group samples", &PelicanTestConfig{ParallelCount: 2}, true, 2880},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := DefaultMonitoringProbeBudgetSettings()
+			policy.Enabled, policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = true, 1, 100000, 0
+			plan := MonitoringProbeCoveragePlan{Group: tc.group, Plan: ScheduledTestPlan{Enabled: true, ModelID: "model-a", CronExpression: "* * * * *", NextRunAt: &next, PelicanConfig: tc.cfg}}
+			compile := func() *MonitoringProbeCoverage {
+				return CompileMonitoringProbeCoverage(policy, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			}
+			view := compile()
+			require.Equal(t, tc.calls, view.MinimumTotalRequestsPerDay)
+			require.Equal(t, tc.calls <= 1440, view.CanSave)
+			if tc.calls > 1440 {
+				require.Equal(t, []string{"periodic_minute_capacity"}, view.BlockingReasons)
+			}
+			policy.RequestsPerMinute = tc.calls / 1440
+			require.True(t, compile().CanSave, "exact aggregate minute capacity must remain valid")
+			policy.RecoveryReservePercent = 50
+			require.Equal(t, tc.calls <= 1440, compile().CanSave, "ordinary demand cannot spend the recovery reserve")
+			policy.Enabled = false
+			require.True(t, compile().CanSave)
+			policy.Enabled, plan.Plan.Enabled = true, false
+			require.True(t, compile().CanSave, "pausing a plan can repair an impossible cadence")
+			plan.Plan.Enabled = true
+			future := view.ScheduleWindowEnd
+			plan.Plan.NextRunAt = &future
+			require.Zero(t, compile().MinimumTotalRequestsPerDay)
+			require.True(t, compile().CanSave, "do not invent work before a future next_run_at")
+		})
+	}
+}
+
+func TestMonitoringProbeCoveragePeriodicMinuteCandy(t *testing.T) {
+	policy := DefaultMonitoringProbeBudgetSettings()
+	policy.Enabled, policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = true, 1, 100000, 0
+	probes := []ChannelMonitorV2CandyProbe{{Enabled: true, GroupID: 1, Model: "model-a", IntervalMinutes: 1}, {Enabled: true, GroupID: 2, Model: "model-b", IntervalMinutes: 1}}
+	compile := func() *MonitoringProbeCoverage {
+		return CompileMonitoringProbeCoverage(policy, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, nil, true, probes, true, nil, true, time.Now())
+	}
+	view := compile()
+	require.EqualValues(t, 2880, view.MinimumCandyRequests)
+	require.False(t, view.CanSave)
+	require.Equal(t, []string{"periodic_minute_capacity"}, view.BlockingReasons)
+	probes[1].Enabled = false
+	require.True(t, compile().CanSave, "one one-minute probe exactly fits one minute request")
+	probes[1].Enabled, probes[1].IntervalMinutes = true, 2
+	require.False(t, compile().CanSave, "a slower second source still consumes the same global minute allowance")
+	policy.RequestsPerMinute = 2
+	require.True(t, compile().CanSave)
 }
 
 func TestMonitoringProbeCoverageBillingSharedScopeLimits(t *testing.T) {

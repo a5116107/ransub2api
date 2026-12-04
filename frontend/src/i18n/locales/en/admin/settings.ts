@@ -701,6 +701,7 @@ export default {
             scheduled_inventory_truncated: 'Plan inventory exceeds the bounded read; uninspected plans are not free.',
             runner_capacity: 'Target count exceeds the theoretical claim capacity of the existing runner for this interval.',
             minute_capacity: 'Minimum sweep calls exceed regular minute capacity across the interval, after recovery reserve.',
+            periodic_minute_capacity: 'Minute request capacity is too low: even a full day of regular allowance cannot fit known checks. Increase the minute limit or reduce check frequency.',
             day_capacity: 'Minimum daily calls exceed regular UTC-day capacity, after recovery reserve.',
             site_capacity: 'Confirmed billing calls sharing a site exceed its per-minute limit × saved interval.',
             key_capacity: 'Confirmed billing calls sharing a credential exceed its per-minute key limit × saved interval.',

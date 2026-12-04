@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -19,6 +20,124 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
+	db, client := repository.UpstreamChannelsTestDatabase(t)
+	ctx := t.Context()
+	var account int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES('minute-http','openai','apikey','{"api_key":"minute-http-private"}') RETURNING id`).Scan(&account))
+	native := service.NewScheduledTestService(repository.NewScheduledTestPlanRepository(db), nil)
+	plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true,
+		MaxResults: 50, PelicanConfig: &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw fixture", ParallelCount: 2, ReasoningEffort: "medium"}})
+	require.NoError(t, err)
+	budget := repository.NewMonitoringProbeBudgetRepository(db)
+	probe := service.NewUpstreamBillingProbeService(nil, nil, nil)
+	probe.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
+	h := &admin.AccountHandler{}
+	h.SetUpstreamBillingProbeService(probe)
+	users := repository.NewUserRepository(client, db)
+	auth := service.NewAuthService(client, users, nil, nil, &config.Config{JWT: config.JWTConfig{Secret: "minute-http-auth-fixture", ExpireHour: 1}}, nil, nil, nil, nil, nil, nil, nil, nil)
+	tokens := map[string]string{}
+	for _, role := range []string{"admin", "observer", "user"} {
+		var id int64
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES($1,'fixture',$2) RETURNING id`, "minute-http-"+role+"@test.invalid", role).Scan(&id))
+		user, readErr := users.GetByID(ctx, id)
+		require.NoError(t, readErr)
+		tokens[role], err = auth.GenerateToken(ctx, user)
+		require.NoError(t, err)
+	}
+	router := gin.New()
+	protected := router.Group("/api/v1/admin")
+	protected.Use(gin.HandlerFunc(middleware.NewAdminAuthMiddleware(auth, service.NewUserService(users, nil, nil, nil), nil, nil)))
+	protected.Use(h.AuthorizeObserver)
+	protected.GET("/accounts/upstream-billing-probe/budget", h.GetMonitoringProbeBudget)
+	protected.PUT("/accounts/upstream-billing-probe/budget", h.UpdateMonitoringProbeBudget)
+	protected.POST("/accounts/upstream-billing-probe/budget/preview", h.PreviewMonitoringProbeCoverage)
+	request := func(role, method, suffix string, payload any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, marshalErr := json.Marshal(payload)
+		require.NoError(t, marshalErr)
+		req := httptest.NewRequest(method, "/api/v1/admin/accounts/upstream-billing-probe/budget"+suffix, strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		if token := tokens[role]; token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		for _, secret := range []string{"minute-http-private", `"credentials":`, `"password_hash":`, "pq:"} {
+			require.NotContains(t, w.Body.String(), secret)
+		}
+		return w
+	}
+	policy := service.DefaultMonitoringProbeBudgetSettings()
+	policy.Enabled, policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = true, 1, 100000, 0
+	for role, status := range map[string]int{"": 401, "user": 403, "observer": 403} {
+		require.Equal(t, status, request(role, http.MethodPost, "/preview", policy).Code)
+	}
+	blocked := request("admin", http.MethodPost, "/preview", policy)
+	require.Equal(t, http.StatusOK, blocked.Code)
+	require.Equal(t, "no-store", blocked.Header().Get("Cache-Control"))
+	var coverage struct {
+		Data service.MonitoringProbeCoverage `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(blocked.Body.Bytes(), &coverage))
+	require.EqualValues(t, 2880, coverage.Data.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, 100000, coverage.Data.RegularDayCapacity)
+	require.Equal(t, []string{"periodic_minute_capacity"}, coverage.Data.BlockingReasons)
+	require.False(t, coverage.Data.CanSave)
+	rejected := request("admin", http.MethodPut, "", policy)
+	require.Equal(t, http.StatusBadRequest, rejected.Code)
+	require.Contains(t, rejected.Body.String(), "MONITORING_PROBE_COVERAGE_IMPOSSIBLE")
+	current, err := budget.GetSettings(ctx)
+	require.NoError(t, err)
+	require.Zero(t, current.Revision)
+	policy.RequestsPerMinute = 2
+	allowed := request("admin", http.MethodPost, "/preview", policy)
+	require.Equal(t, http.StatusOK, allowed.Code)
+	require.NoError(t, json.Unmarshal(allowed.Body.Bytes(), &coverage))
+	require.True(t, coverage.Data.CanSave)
+	require.EqualValues(t, 2, coverage.Data.RegularMinuteCapacity)
+	require.Equal(t, http.StatusOK, request("admin", http.MethodPut, "", policy).Code)
+	saved := request("admin", http.MethodGet, "", nil)
+	require.Equal(t, http.StatusOK, saved.Code)
+	require.Equal(t, "no-store", saved.Header().Get("Cache-Control"))
+	var summary struct {
+		Data service.MonitoringProbeBudgetSummary `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(saved.Body.Bytes(), &summary))
+	require.True(t, summary.Data.Coverage.CanSave)
+	require.EqualValues(t, 2880, summary.Data.Coverage.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, 1, summary.Data.Settings.Revision)
+	require.Equal(t, http.StatusConflict, request("admin", http.MethodPut, "", policy).Code)
+	policy = summary.Data.Settings
+	policy.RequestsPerMinute = 1
+	command := map[string]any{}
+	raw, err := json.Marshal(policy)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &command))
+	command["plan_draft"] = &service.MonitoringProbePlanDraft{PlanID: plan.ID, AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, MaxResults: 50}
+	replacement := request("admin", http.MethodPost, "/preview", command)
+	require.Equal(t, http.StatusOK, replacement.Code)
+	require.NoError(t, json.Unmarshal(replacement.Body.Bytes(), &coverage))
+	require.True(t, coverage.Data.CanSave)
+	require.EqualValues(t, 2880, coverage.Data.PlanChange.CurrentMinimumRequestsPerDay)
+	require.EqualValues(t, -1440, coverage.Data.PlanChange.DeltaMinimumRequestsPerDay)
+	require.EqualValues(t, 1440, coverage.Data.MinimumTotalRequestsPerDay)
+	policy.Enabled = false
+	require.Equal(t, http.StatusOK, request("admin", http.MethodPut, "", policy).Code, "disabling enforcement is an explicit repair")
+	for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
+		var count int
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+		require.Zero(t, count)
+	}
+	var count, parallel int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),max((pelican_config->>'parallel_count')::int) FROM scheduled_test_plans`).Scan(&count, &parallel))
+	require.Equal(t, 1, count)
+	require.Equal(t, 2, parallel, "a replacement preview must not persist the smaller draft")
+	t.Logf("D8_12_HTTP_BLOCKED %s", blocked.Body.Bytes())
+	t.Logf("D8_12_HTTP_ALLOWED %s", allowed.Body.Bytes())
+	t.Logf("D8_12_HTTP_SAVED %s", saved.Body.Bytes())
+}
 
 func TestMonitoringProbeCoverageStateProbeHTTPPostgresRecovery(t *testing.T) {
 	db, _ := repository.UpstreamChannelsTestDatabase(t)

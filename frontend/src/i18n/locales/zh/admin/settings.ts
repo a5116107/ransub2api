@@ -694,6 +694,7 @@ export default {
             scheduled_inventory_truncated: '计划库存超过读取上限；未检查部分不代表零调用。',
             runner_capacity: '目标账号数超过原 runner 在所设周期内的理论领取上限。',
             minute_capacity: '每轮最少调用量超过该周期的普通分钟额度（已扣恢复预留）。',
+            periodic_minute_capacity: '分钟调用额度不足：即使全天用满普通额度，也容纳不下当前已知检测量。请提高分钟额度或放慢检测频率。',
             day_capacity: '目标每日最少调用量超过普通 UTC 日额度（已扣恢复预留）。',
             site_capacity: '倍率每轮已确认的同站点调用下界超过站点分钟额度 × 已保存周期。',
             key_capacity: '倍率每轮已确认的共享凭据调用下界超过 Key 分钟额度 × 已保存周期。',

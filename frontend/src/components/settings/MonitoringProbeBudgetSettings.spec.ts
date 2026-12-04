@@ -709,6 +709,38 @@ describe('Shared physical probe budgets', () => {
     expect(api.updateMonitoringProbeBudget).toHaveBeenCalledWith(expect.objectContaining({ requests_per_day: 48 }))
     wrapper.unmount()
   })
+
+  it.each(['en', 'zh'])('explains insufficient minute capacity even with spare daily quota and preserves recovery in %s', async locale => {
+    const policy = { ...settings(), enabled: true, requests_per_minute: 1, requests_per_day: 100000, recovery_reserve_percent: 0 }
+    const blocked = { ...coverage(), billing_enabled: false, account_plans: 1, group_plans: 0,
+      regular_minute_capacity: 1, regular_day_capacity: 100000, minimum_requests_per_day: 0,
+      scheduled_runs: 1440, scheduled_samples: 1440, minimum_judge_requests: 0,
+      minimum_scheduled_requests: 2880, minimum_total_requests_per_day: 2880, enforced: true, can_save: false,
+      blocking_reasons: ['periodic_minute_capacity'], warnings: [] }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), settings: policy, coverage: blocked })
+    api.previewMonitoringProbeCoverage.mockResolvedValue(blocked)
+    const wrapper = await open(locale)
+    const reasons = wrapper.get('[data-testid="probe-budget-capacity-reasons"]')
+    expect(wrapper.get('[data-testid="probe-budget-capacity-verdict"]').element.nextElementSibling).toBe(reasons.element)
+    expect(wrapper.findAll('[data-testid="probe-budget-capacity-reasons"]')).toHaveLength(1)
+    expect(reasons.text()).toContain(locale === 'zh' ? '分钟调用额度不足' : 'Minute request capacity is too low')
+    expect(reasons.text()).not.toContain('periodic_minute_capacity')
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('2880 / 100000')
+    await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+    await wrapper.get('#probe-budget-requests_per_minute').setValue(2)
+    expect(wrapper.find('[data-testid="probe-budget-capacity-reasons"]').exists()).toBe(false)
+    api.previewMonitoringProbeCoverage.mockResolvedValue({ ...blocked, regular_minute_capacity: 2, can_save: true, blocking_reasons: [] })
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('2880 / 100000')
+    expect(wrapper.find('[data-testid="probe-budget-capacity-reasons"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateMonitoringProbeBudget).toHaveBeenCalledTimes(1)
+    expect(api.updateMonitoringProbeBudget.mock.calls[0]?.[0]).toMatchObject({ requests_per_minute: 2, requests_per_day: 100000 })
+  })
   it('keeps missing legacy schedule data unknown instead of displaying zero', async () => {
     const old = { ...coverage(), account_plans: undefined, group_plans: undefined,
       scheduled_samples: undefined, minimum_judge_requests: undefined, minimum_scheduled_requests: undefined,

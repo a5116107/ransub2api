@@ -347,6 +347,206 @@ func TestMonitoringProbeCoverageCountsScheduledQualityAndGroups(t *testing.T) {
 	}
 }
 
+func TestMonitoringProbeCoveragePeriodicMinutePostgresWrites(t *testing.T) {
+	db, client := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	account, group := coverageScheduleOwners(t, db)
+	settings := NewSettingRepository(client)
+	require.NoError(t, settings.SetMultiple(ctx, map[string]string{service.SettingKeyChannelMonitorEnabled: "true", service.SettingKeyChannelMonitorMode: "v1"}))
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = 3, 100000, 0
+	policy, err := budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	monitor := &service.ChannelMonitor{Name: "minute-v1", Provider: service.MonitorProviderOpenAI,
+		Endpoint: "https://minute.invalid/v1", APIKey: "minute-private-fixture", PrimaryModel: "model-a", IntervalSeconds: 60, Enabled: true}
+	monitors := NewChannelMonitorRepository(client, db)
+	require.NoError(t, monitors.Create(ctx, monitor))
+	native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+	plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, MaxResults: 50})
+	require.NoError(t, err)
+	view, err := budget.PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.EqualValues(t, 4320, view.MinimumTotalRequestsPerDay)
+	require.True(t, view.CanSave, "V1 and one account plan exactly fill three requests per minute across the day")
+	before, err := NewScheduledTestPlanRepository(db).GetByID(ctx, plan.ID)
+	require.NoError(t, err)
+	for _, mutation := range []string{"budget", "account_create", "account_update", "group_create", "v1_update"} {
+		t.Run(mutation, func(t *testing.T) {
+			switch mutation {
+			case "budget":
+				candidate := policy
+				candidate.RequestsPerMinute = 2
+				_, err = budget.SaveSettings(ctx, candidate)
+			case "account_create":
+				_, err = native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-b", CronExpression: "0 * * * *", Enabled: true, MaxResults: 50})
+			case "account_update":
+				candidate := *plan
+				candidate.PelicanConfig = &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw fixture", ParallelCount: 2, ReasoningEffort: "medium"}
+				_, err = native.UpdatePlan(ctx, &candidate)
+			case "group_create":
+				candidate := newPelicanGroupTestPlan(group, true, time.Now().UTC())
+				candidate.CronExpression = "0 * * * *"
+				_, err = NewPelicanGroupTestRepository(db).CreatePlan(ctx, candidate)
+			case "v1_update":
+				candidate := *monitor
+				candidate.ExtraModels = []string{"model-b"}
+				err = monitors.Update(ctx, &candidate)
+			}
+			require.ErrorContains(t, err, "periodic_minute_capacity", "all native writes must consume the original combined compiler")
+			current, readErr := NewScheduledTestPlanRepository(db).GetByID(ctx, plan.ID)
+			require.NoError(t, readErr)
+			require.Equal(t, before, current, "failed edits must roll back rule fields and next_run_at")
+			currentPolicy, readErr := budget.GetSettings(ctx)
+			require.NoError(t, readErr)
+			require.Equal(t, policy, currentPolicy)
+			currentMonitor, readErr := monitors.GetByID(ctx, monitor.ID)
+			require.NoError(t, readErr)
+			require.Empty(t, currentMonitor.ExtraModels)
+			var plans, groupPlans int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM scheduled_test_plans),(SELECT count(*) FROM pelican_group_test_plans)`).Scan(&plans, &groupPlans))
+			require.Equal(t, 1, plans)
+			require.Zero(t, groupPlans)
+		})
+	}
+	plan.Enabled = false
+	_, err = native.UpdatePlan(ctx, plan)
+	require.NoError(t, err, "pausing the account plan frees its original contribution")
+	policy.RequestsPerMinute = 2
+	policy, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err, "two requests per minute exactly fit the remaining V1 monitor")
+	monitor.Enabled = false
+	require.NoError(t, monitors.Update(ctx, monitor))
+	policy.RequestsPerMinute = 1
+	policy, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	plan.Enabled = true
+	_, err = native.UpdatePlan(ctx, plan)
+	require.NoError(t, err)
+	view, err = budget.PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.EqualValues(t, 1440, view.MinimumTotalRequestsPerDay)
+	require.True(t, view.CanSave)
+	for _, table := range []string{"monitoring_probe_budget_leases", "monitoring_probe_budget_counters", "scheduled_test_results", "pelican_group_test_results", "usage_logs"} {
+		var count int
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+		require.Zero(t, count, "previews and configuration recovery do not send or bill probes")
+	}
+}
+
+func TestMonitoringProbeCoveragePeriodicMinuteSerializes(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	account, group := coverageScheduleOwners(t, db)
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = 3, 100000, 0
+	policy, err := budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	plan := coverageAccountPlan(account)
+	plan.CronExpression, plan.PelicanConfig.ParallelCount = "* * * * *", 1
+	_, err = NewScheduledTestPlanRepository(db).Create(ctx, plan)
+	require.NoError(t, err)
+	start, results := make(chan struct{}), make(chan error, 2)
+	var workers sync.WaitGroup
+	workers.Go(func() {
+		<-start
+		candidate := policy
+		candidate.RequestsPerMinute = 1
+		_, saveErr := NewMonitoringProbeBudgetRepository(db).SaveSettings(ctx, candidate)
+		results <- saveErr
+	})
+	workers.Go(func() {
+		<-start
+		candidate := newPelicanGroupTestPlan(group, true, time.Now().UTC())
+		candidate.CronExpression, candidate.PelicanConfig.ParallelCount = "* * * * *", 1
+		_, saveErr := NewPelicanGroupTestRepository(db).CreatePlan(ctx, candidate)
+		results <- saveErr
+	})
+	close(start)
+	workers.Wait()
+	close(results)
+	passed, rejected := 0, 0
+	for result := range results {
+		if result == nil {
+			passed++
+		} else {
+			require.ErrorContains(t, result, "periodic_minute_capacity")
+			rejected++
+		}
+	}
+	require.Equal(t, 1, passed, "the shared short lock must prevent two individually valid edits from combining into an impossible cadence")
+	require.Equal(t, 1, rejected)
+	current, err := budget.GetSettings(ctx)
+	require.NoError(t, err)
+	view, err := budget.PreviewCoverage(ctx, current)
+	require.NoError(t, err)
+	require.True(t, view.CanSave)
+	require.LessOrEqual(t, view.MinimumTotalRequestsPerDay, view.RegularMinuteCapacity*1440)
+}
+
+func TestMonitoringProbeCoveragePeriodicMinuteCandyRollback(t *testing.T) {
+	db, client := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	_, group := coverageScheduleOwners(t, db)
+	settings := NewSettingRepository(client)
+	require.NoError(t, settings.SetMultiple(ctx, map[string]string{service.SettingKeyChannelMonitorEnabled: "true", service.SettingKeyChannelMonitorMode: "v2"}))
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = 1, 100000, 0
+	policy, err := budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	v2 := NewChannelMonitorV2Repository(db)
+	cfg, err := v2.GetConfig(ctx)
+	require.NoError(t, err)
+	version := cfg.Version
+	original := *cfg
+	cfg.Enabled, cfg.Platforms, cfg.GroupIDs = true, []service.ChannelMonitorV2PlatformConfig{{Platform: service.PlatformOpenAI, Enabled: true, Models: []string{"model-a", "model-b"}}}, []int64{group}
+	cfg.CandyProbes = []service.ChannelMonitorV2CandyProbe{{Enabled: true, GroupID: group, Model: "model-a", IntervalMinutes: 1}, {Enabled: true, GroupID: group, Model: "model-b", IntervalMinutes: 1}}
+	_, err = v2.UpdateConfig(ctx, *cfg, cfg.Version)
+	require.ErrorContains(t, err, "periodic_minute_capacity")
+	unchanged, err := v2.GetConfig(ctx)
+	require.NoError(t, err)
+	require.Equal(t, version, unchanged.Version)
+	require.Equal(t, &original, unchanged, "rejected writes must preserve the original factory configuration, including its enabled state")
+	cfg.CandyProbes[1].IntervalMinutes = 2
+	_, err = v2.UpdateConfig(ctx, *cfg, cfg.Version)
+	require.ErrorContains(t, err, "periodic_minute_capacity", "a slower second source still exceeds the combined minute limit")
+	cfg.CandyProbes[1].Enabled = false
+	cfg, err = v2.UpdateConfig(ctx, *cfg, cfg.Version)
+	require.NoError(t, err)
+	view, err := budget.PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.EqualValues(t, 1440, view.MinimumCandyRequests)
+	require.True(t, view.CanSave)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyChannelMonitorEnabled, "false"))
+	cfg.CandyProbes[1].Enabled = true
+	_, err = v2.UpdateConfig(ctx, *cfg, cfg.Version)
+	require.NoError(t, err, "inactive monitoring configuration remains editable")
+	err = settings.SetMultiple(ctx, map[string]string{service.SettingKeyChannelMonitorEnabled: "true", "minute_atomic_marker": "not-committed"})
+	require.ErrorContains(t, err, "periodic_minute_capacity")
+	read, err := settings.GetMultiple(ctx, []string{service.SettingKeyChannelMonitorEnabled, "minute_atomic_marker"})
+	require.NoError(t, err)
+	require.Equal(t, "false", read[service.SettingKeyChannelMonitorEnabled])
+	require.Empty(t, read["minute_atomic_marker"], "batch settings changes must roll back as one transaction")
+	policy.Enabled = false
+	policy, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyChannelMonitorEnabled, "true"))
+	view, err = budget.PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.EqualValues(t, 2160, view.MinimumCandyRequests)
+	require.True(t, view.CanSave, "observation mode does not silently enforce the minute rule")
+	policy.Enabled, policy.RequestsPerMinute = true, 2
+	_, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err, "raising the minute limit restores enforced monitoring")
+	for _, table := range []string{"channel_monitor_v2_candy_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
+		var count int
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+		require.Zero(t, count)
+	}
+}
+
 func TestMonitoringProbeCoverageSerializesV1AndBudget(t *testing.T) {
 	for _, operation := range []string{"create", "update", "enable", "mode", "bulk", "delete_mode", "delete_enabled"} {
 		t.Run(operation, func(t *testing.T) {

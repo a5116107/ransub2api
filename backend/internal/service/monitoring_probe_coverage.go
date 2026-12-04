@@ -292,6 +292,12 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 	}
 	result.MinimumScheduledRequests += result.ScheduledSamples + result.MinimumJudgeRequests
 	result.MinimumTotalRequestsPerDay = result.MinimumRequestsPerDay + result.MinimumScheduledRequests + result.MinimumCandyRequests + result.MinimumActiveRequests
+	// These families share the same ordinary global minute counters. Spare
+	// daily quota cannot fit demand exceeding every minute's combined capacity.
+	// This is still only a whole-day lower bound, not phase/peak or runtime SLA.
+	if policy.Enabled && result.MinimumTotalRequestsPerDay > result.RegularMinuteCapacity*1440 {
+		result.BlockingReasons = append(result.BlockingReasons, "periodic_minute_capacity")
+	}
 	if policy.Enabled && result.MinimumTotalRequestsPerDay > result.RegularDayCapacity {
 		result.BlockingReasons = append(result.BlockingReasons, "day_capacity")
 	}
