@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.9 local_done/basef59f7d2e6; taskGo82e53ad8.
-PG176/353.013; Linux1.358/vet/cmd and full repo lint0 pass.
-Delivery identity Git HEAD/origin; single H tree; no CI/prod.
+D8.10 local_done/basee2d06188d; taskGo7aab7010.
+PG6/33.974 Win296 UI101/Edge48/Linux/vet/lint0 pass.
+Delivery identity Git HEAD/origin; no CI/prod.
 Next D8 scope/fairness; supplier and D3.2.12 remain separate.
 <!-- resume:end -->
 ## 目标与入口
@@ -69,8 +69,8 @@ Next D8 scope/fairness; supplier and D3.2.12 remain separate.
 | D8.3 | done | 双版HTTP容量/取消/零计费拒绝/结算与清理见DECISIONS |
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
-| D8.8 | done | DB时钟/提交围栏；PG/cron100、Win/Linux/vet/lint0已验 |
-| D8.9 | done | FIFO写后超期/零出站/整笔回滚；PG176/Linux/vet/lint0已验 |
+| D8.8/D8.9 | done | 计划及FIFO提交围栏；PG/cron100/Linux/vet/lint0已验 |
+| D8.10 | done | 双发48/47门、并发回滚/恢复；PG/UI/Win/Linux/lint0已验 |
 | D8 | in_progress | 双版/周期/对称租约与持久完成已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |
@@ -97,4 +97,4 @@ D8全scope覆盖/跨通道公平；供应证据及D3.2.12仍待核。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
 - 宿主拒删：`backend/internal/web/dist`、`build/home-experience`29182653B及渲染草稿3507654B；详DECISIONS，用户/宿主释放，不重试。
-- 历史temp及本轮scheduled-cache-probe空目录见DECISIONS；宿主释放，不重试。
+- 历史temp/空目录及本轮7156B浏览器脚本拒删；见DECISIONS，宿主释放，不重试。

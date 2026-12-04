@@ -416,6 +416,61 @@ func TestMonitoringProbeCoverageScheduledModelsSamplesAndJudges(t *testing.T) {
 	require.True(t, CompileMonitoringProbeCoverage(p, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, plans, true, nil, true, nil, true, now).CanSave)
 }
 
+func TestMonitoringProbeCoverageStateProbeRequiresBothShots(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for _, judge := range []string{"none", "llm", "jev"} {
+		t.Run(judge, func(t *testing.T) {
+			plan := coveragePlan(now, false, "0 * * * *", 1, 1, judge)
+			plan.Plan.PelicanConfig.QuestionKind = OpenAICodexStateProbeQuestionKind
+			policy := DefaultMonitoringProbeBudgetSettings()
+			policy.Enabled, policy.RecoveryReservePercent, policy.RequestsPerDay = true, 0, 47
+			compile := func() *MonitoringProbeCoverage {
+				return CompileMonitoringProbeCoverage(policy, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true,
+					[]MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			}
+			c := compile()
+			require.EqualValues(t, 24, c.ScheduledRuns)
+			require.EqualValues(t, 24, c.ScheduledSamples, "two requests still form one observation")
+			require.Zero(t, c.MinimumJudgeRequests, "the state probe never dispatches an LLM/JEV judge")
+			require.EqualValues(t, 48, c.MinimumScheduledRequests, "mint and continuation both require physical calls")
+			require.EqualValues(t, 48, c.MinimumTotalRequestsPerDay)
+			require.Equal(t, []string{"day_capacity"}, c.BlockingReasons)
+			require.ErrorContains(t, c.ValidateSave(), "48 calls/day")
+			require.False(t, c.CanSave)
+			policy.RequestsPerDay = 48
+			require.True(t, compile().CanSave, "the exact declared lower bound is allowed")
+			policy.Enabled, policy.RequestsPerDay = false, 1
+			require.True(t, compile().CanSave, "disabling enforcement is a repair, not free coverage")
+			require.EqualValues(t, 48, compile().MinimumScheduledRequests)
+			plan.Plan.Enabled = false
+			require.Zero(t, compile().MinimumScheduledRequests)
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageStateProbeRejectsImpossibleSamples(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for _, scenario := range []string{"parallel", "models", "group"} {
+		t.Run(scenario, func(t *testing.T) {
+			plan := coveragePlan(now, false, "0 * * * *", 1, 1, "none")
+			plan.Plan.PelicanConfig.QuestionKind = OpenAICodexStateProbeQuestionKind
+			switch scenario {
+			case "parallel":
+				plan.Plan.PelicanConfig.ParallelCount = 2
+			case "models":
+				plan.Plan.PelicanConfig.ModelIDs = []string{"model-a", "model-b"}
+			case "group":
+				plan.Group = true
+			}
+			c := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true,
+				[]MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			require.EqualValues(t, 1, c.UnresolvedPlans)
+			require.Contains(t, c.Warnings, "scheduled_unresolved")
+			require.Zero(t, c.MinimumScheduledRequests, "unsupported inventory is unknown, not executable samples")
+		})
+	}
+}
+
 func TestMonitoringProbeCoverageToolCallNeedsTwoPhysicalRequests(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	draft := &MonitoringProbePlanDraft{AccountID: 42, ModelID: "fixture-model", CronExpression: "*/30 * * * *", Enabled: true, MaxResults: 20,

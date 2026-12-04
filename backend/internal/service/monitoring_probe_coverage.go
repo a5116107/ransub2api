@@ -523,6 +523,10 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		samples, judge := int64(1), int64(0)
 		unresolved := false
 		if cfg != nil {
+			if isOpenAICodexStateProbePlan(cfg) && (target.Group || cfg.ParallelCount != 1 || len(cfg.ModelIDs) > 1) {
+				c.UnresolvedPlans++
+				continue
+			}
 			if target.Group && isUpstreamCachePlan(cfg) {
 				c.UnresolvedPlans++
 				continue
@@ -588,9 +592,10 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		c.ScheduledRuns += count
 		c.ScheduledSamples += count * samples
 		c.MinimumJudgeRequests += count * judge
-		if isToolCallPlan(cfg) {
-			// Successful tool observations require a second physical call. The
-			// local calculator is free; actual admission can defer either turn.
+		if isToolCallPlan(cfg) || isOpenAICodexStateProbePlan(cfg) {
+			// Tools need a result continuation; state probes mint then continue.
+			// Both are one sample with two physical calls, not an extra judge.
+			// Actual admission can defer either turn without creating usage.
 			c.MinimumScheduledRequests += count * samples
 		}
 		if isUpstreamCachePlan(cfg) {

@@ -726,6 +726,144 @@ func coverageScheduleOwners(t *testing.T, db *sql.DB) (int64, int64) {
 	return account, group
 }
 
+func TestMonitoringProbeCoverageStateProbePostgresBoundaryAndRecovery(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	account, _ := coverageScheduleOwners(t, db)
+	_, err := db.ExecContext(ctx, `UPDATE accounts SET type='oauth' WHERE id=$1`, account)
+	require.NoError(t, err)
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerDay = 47
+	policy, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	draft := &service.MonitoringProbePlanDraft{AccountID: account, ModelID: "gpt-6-astra", CronExpression: "0 * * * *", Enabled: true, MaxResults: 20,
+		PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.OpenAICodexStateProbeQuestionKind, ParallelCount: 1, ReasoningEffort: "medium"}}
+	preview, err := budget.PreviewCoverage(ctx, policy, draft)
+	require.NoError(t, err)
+	require.False(t, preview.CanSave)
+	require.EqualValues(t, 24, preview.ScheduledSamples)
+	require.Zero(t, preview.MinimumJudgeRequests)
+	require.EqualValues(t, 48, preview.MinimumScheduledRequests)
+	require.EqualValues(t, 48, preview.PlanChange.DeltaMinimumRequestsPerDay)
+	require.Zero(t, preview.PlanChange.CurrentMinimumRequestsPerDay)
+	native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+	create := func() (*service.ScheduledTestPlan, error) {
+		return native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: draft.ModelID, CronExpression: draft.CronExpression,
+			Enabled: true, MaxResults: 20, PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.OpenAICodexStateProbeQuestionKind, ParallelCount: 1, ReasoningEffort: "medium"}})
+	}
+	_, err = create()
+	require.ErrorContains(t, err, "MONITORING_PROBE_COVERAGE_IMPOSSIBLE")
+	var count int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM scheduled_test_plans`).Scan(&count))
+	require.Zero(t, count, "the rejected insertion must leave no orphan plan")
+	policy.RequestsPerDay = 48
+	policy, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	plan, err := create()
+	require.NoError(t, err)
+	draft.PlanID = plan.ID
+	preview, err = NewMonitoringProbeBudgetRepository(db).PreviewCoverage(ctx, policy, draft)
+	require.NoError(t, err)
+	require.True(t, preview.CanSave)
+	require.EqualValues(t, 48, preview.PlanChange.CurrentMinimumRequestsPerDay)
+	require.Zero(t, preview.PlanChange.DeltaMinimumRequestsPerDay, "replacement is not a second independent plan")
+	row := func() string {
+		var raw string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(p)::text FROM scheduled_test_plans p WHERE id=$1`, plan.ID).Scan(&raw))
+		return raw
+	}
+	before := row()
+	plan.CronExpression, draft.CronExpression = "*/30 * * * *", "*/30 * * * *"
+	preview, err = budget.PreviewCoverage(ctx, policy, draft)
+	require.NoError(t, err)
+	require.False(t, preview.CanSave)
+	require.EqualValues(t, 96, preview.MinimumScheduledRequests)
+	require.EqualValues(t, 48, preview.PlanChange.DeltaMinimumRequestsPerDay)
+	_, err = native.UpdatePlan(ctx, plan)
+	require.ErrorContains(t, err, "MONITORING_PROBE_COVERAGE_IMPOSSIBLE")
+	require.Equal(t, before, row(), "failed cadence edits roll back next_run_at, config and revision together")
+	reduced := policy
+	reduced.RequestsPerDay = 47
+	_, err = budget.SaveSettings(ctx, reduced)
+	require.ErrorContains(t, err, "MONITORING_PROBE_COVERAGE_IMPOSSIBLE")
+	stored, err := budget.GetSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, policy, stored)
+	plan.Enabled = false
+	plan, err = native.UpdatePlan(ctx, plan)
+	require.NoError(t, err, "pausing remains available even with an otherwise unaffordable cadence")
+	reduced.RequestsPerDay = 1
+	policy, err = budget.SaveSettings(ctx, reduced)
+	require.NoError(t, err)
+	policy.RequestsPerDay = 96
+	policy, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	plan.Enabled = true
+	_, err = native.UpdatePlan(ctx, plan)
+	require.NoError(t, err)
+	summary, err := NewMonitoringProbeBudgetRepository(db).Summary(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 96, summary.Coverage.MinimumScheduledRequests)
+	require.True(t, summary.Coverage.CanSave)
+	require.Zero(t, summary.DayUsed, "preview and saving never execute probes or reserve calls")
+	require.Zero(t, summary.DayTokens)
+	require.Zero(t, summary.ActiveRequests)
+	require.Zero(t, summary.UsagePending)
+	for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+		require.Zero(t, count)
+	}
+}
+
+func TestMonitoringProbeCoverageStateProbeSerializesBudgetAndCadence(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	account, _ := coverageScheduleOwners(t, db)
+	native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+	plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "gpt-6-astra", CronExpression: "0 * * * *", Enabled: true,
+		MaxResults: 20, PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.OpenAICodexStateProbeQuestionKind, ParallelCount: 1, ReasoningEffort: "medium"}})
+	require.NoError(t, err)
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerDay = 100
+	policy, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	start, results := make(chan struct{}), make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		policy.RequestsPerDay = 72
+		_, err := budget.SaveSettings(ctx, policy)
+		results <- err
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		plan.CronExpression = "*/30 * * * *"
+		_, err := native.UpdatePlan(ctx, plan)
+		results <- err
+	}()
+	close(start)
+	wg.Wait()
+	close(results)
+	successes := 0
+	for err := range results {
+		if err == nil {
+			successes++
+		} else {
+			require.ErrorContains(t, err, "MONITORING_PROBE_COVERAGE_IMPOSSIBLE")
+		}
+	}
+	require.Equal(t, 1, successes, "the 96-call cadence and 72-call allowance must not commit together")
+	summary, err := budget.Summary(ctx)
+	require.NoError(t, err)
+	require.True(t, summary.Coverage.CanSave)
+	require.LessOrEqual(t, summary.Coverage.MinimumScheduledRequests, summary.Coverage.RegularDayCapacity)
+}
+
 func coverageAccountPlan(account int64) *service.ScheduledTestPlan {
 	now := time.Now().UTC()
 	return &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "0 * * * *", Enabled: true, MaxResults: 100, NextRunAt: &now,

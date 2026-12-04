@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,6 +19,81 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMonitoringProbeCoverageStateProbeHTTPPostgresRecovery(t *testing.T) {
+	db, _ := repository.UpstreamChannelsTestDatabase(t)
+	ctx := t.Context()
+	var account int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status)
+ VALUES('state-coverage-http','openai','oauth','active') RETURNING id`).Scan(&account))
+	native := service.NewScheduledTestService(repository.NewScheduledTestPlanRepository(db), nil)
+	_, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "gpt-6-astra", CronExpression: "0 * * * *", Enabled: true,
+		MaxResults: 20, PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.OpenAICodexStateProbeQuestionKind, ReasoningEffort: "medium", ParallelCount: 1}})
+	require.NoError(t, err)
+	policy := service.DefaultMonitoringProbeBudgetSettings()
+	policy.Enabled, policy.RequestsPerDay, policy.RecoveryReservePercent = true, 47, 0
+	request := func(method, path string, payload any) *httptest.ResponseRecorder {
+		t.Helper()
+		probe := service.NewUpstreamBillingProbeService(nil, nil, nil)
+		probe.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(repository.NewMonitoringProbeBudgetRepository(db)))
+		h := &admin.AccountHandler{}
+		h.SetUpstreamBillingProbeService(probe)
+		r := gin.New()
+		r.POST("/budget/preview", h.PreviewMonitoringProbeCoverage)
+		r.PUT("/budget", h.UpdateMonitoringProbeBudget)
+		r.GET("/budget", h.GetMonitoringProbeBudget)
+		body, err := json.Marshal(payload)
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w
+	}
+	preview := request(http.MethodPost, "/budget/preview", policy)
+	require.Equal(t, http.StatusOK, preview.Code)
+	var envelope struct {
+		Data service.MonitoringProbeCoverage `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &envelope))
+	require.False(t, envelope.Data.CanSave)
+	require.EqualValues(t, 48, envelope.Data.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, 24, envelope.Data.ScheduledSamples)
+	require.Zero(t, envelope.Data.MinimumJudgeRequests)
+	rejected := request(http.MethodPut, "/budget", policy)
+	require.Equal(t, http.StatusBadRequest, rejected.Code)
+	require.Contains(t, rejected.Body.String(), "MONITORING_PROBE_COVERAGE_IMPOSSIBLE")
+	stored, err := repository.NewMonitoringProbeBudgetRepository(db).GetSettings(ctx)
+	require.NoError(t, err)
+	require.Zero(t, stored.Revision)
+	policy.RequestsPerDay = 48
+	allowed := request(http.MethodPost, "/budget/preview", policy)
+	require.Equal(t, http.StatusOK, allowed.Code)
+	require.NoError(t, json.Unmarshal(allowed.Body.Bytes(), &envelope))
+	require.True(t, envelope.Data.CanSave)
+	require.EqualValues(t, 48, envelope.Data.RegularDayCapacity)
+	require.Equal(t, http.StatusOK, request(http.MethodPut, "/budget", policy).Code)
+	read := request(http.MethodGet, "/budget", nil)
+	require.Equal(t, http.StatusOK, read.Code)
+	var summary struct {
+		Data service.MonitoringProbeBudgetSummary `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &summary))
+	require.EqualValues(t, 48, summary.Data.Coverage.MinimumScheduledRequests)
+	require.EqualValues(t, 1, summary.Data.Settings.Revision)
+	require.True(t, summary.Data.Coverage.CanSave)
+	require.Equal(t, http.StatusConflict, request(http.MethodPut, "/budget", policy).Code)
+	for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
+		var count int
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+		require.Zero(t, count, "the configuration path does not send or bill a probe")
+	}
+	if path := os.Getenv("SUB2API_TEST_STATE_COVERAGE_FIXTURE"); path != "" {
+		fixture, err := json.Marshal(map[string]json.RawMessage{"blocked": preview.Body.Bytes(), "allowed": allowed.Body.Bytes(), "saved": read.Body.Bytes()})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, fixture, 0600))
+	}
+}
 
 func TestMonitoringProbeCoverageBillingScopesHTTPPostgresRecovery(t *testing.T) {
 	db, _ := repository.UpstreamChannelsTestDatabase(t)

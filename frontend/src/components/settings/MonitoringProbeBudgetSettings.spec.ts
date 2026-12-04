@@ -604,6 +604,33 @@ describe('Shared physical probe budgets', () => {
     await flushPromises()
     expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
   })
+  it.each(['en', 'zh'])('uses server two-shot state-probe demand rather than treating samples as requests in %s', async locale => {
+    const policy = { ...settings(), enabled: true, requests_per_day: 47, recovery_reserve_percent: 0 }
+    const stateProbe = { ...coverage(), billing_enabled: false, accounts: 0, new_api_accounts: 0, unresolved_accounts: 0,
+      minimum_requests_per_sweep: 0, minimum_requests_per_day: 0, minimum_sweep_batches: 0, regular_day_capacity: 47,
+      account_plans: 1, group_plans: 0, unresolved_plans: 0, scheduled_runs: 24, scheduled_samples: 24,
+      minimum_judge_requests: 0, minimum_scheduled_requests: 48, minimum_total_requests_per_day: 48,
+      enforced: true, can_save: false, blocking_reasons: ['day_capacity'], warnings: [] }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), settings: policy, coverage: stateProbe })
+    api.previewMonitoringProbeCoverage.mockResolvedValue(stateProbe)
+    const wrapper = await open(locale)
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('48 / 47')
+    expect(wrapper.get('[data-testid="probe-budget-scheduled-capacity"]').text()).toContain('24')
+    expect(wrapper.get('[data-testid="probe-budget-capacity-verdict"]').text()).toContain(locale === 'zh' ? '明确超限' : 'shortfall')
+    await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+    await wrapper.get('[id="probe-budget-requests_per_day"]').setValue(48)
+    api.previewMonitoringProbeCoverage.mockResolvedValue({ ...stateProbe, regular_day_capacity: 48, can_save: true, blocking_reasons: [] })
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('48 / 48')
+    await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateMonitoringProbeBudget).toHaveBeenCalledTimes(1)
+    expect(api.updateMonitoringProbeBudget).toHaveBeenCalledWith(expect.objectContaining({ requests_per_day: 48 }))
+    wrapper.unmount()
+  })
   it('keeps missing legacy schedule data unknown instead of displaying zero', async () => {
     const old = { ...coverage(), account_plans: undefined, group_plans: undefined,
       scheduled_samples: undefined, minimum_judge_requests: undefined, minimum_scheduled_requests: undefined,
