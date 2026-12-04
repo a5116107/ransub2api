@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D5.4.9 local_done/base4887354b5; source31=b9866dc9.
-Win2814/PG59.739/UI453/Edge113/Linux72.650/full-lint0 pass.
-Delivery identity: Git HEAD/origin; no CI/prod or second tree.
-Next supplier/cache-domain evidence; D3.2.12 choice still separate.
+D8.6 local_done/base0c54915af; cache/native monitor leases.
+PG twice9.999/vet/full-repository-lint0 pass; production unchanged.
+D5.4.9 synced; delivery identity Git HEAD/origin; no CI/prod.
+Next D8 timely coverage/fairness; supplier/D3.2.12 still separate.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -69,7 +69,7 @@ Next supplier/cache-domain evidence; D3.2.12 choice still separate.
 | D8.3 | done | 双版HTTP容量/取消/零计费拒绝/结算与清理见DECISIONS |
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
-| D8 | in_progress | 双版容量/取消及周期时效预演已验；完整预算/旧版/区域/后台混版待验 |
+| D8 | in_progress | 双版/取消/周期及缓存租约共存已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |
 | D9.3 | done | 生产TCP reset/唯一终态/中英UI/SSE通过；不等于所有旧会话恢复 |
@@ -84,7 +84,7 @@ Next supplier/cache-domain evidence; D3.2.12 choice still separate.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-D5.4实际供应组/缓存域/存活证据；D3.2.12引擎/身份及自动资格仍待核。
+D8监测及时性/全scope预算与公平；真实供应证据及D3.2.12仍待核。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
