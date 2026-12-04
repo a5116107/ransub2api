@@ -6,10 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/stretchr/testify/require"
 )
 
@@ -692,6 +694,90 @@ func TestMonitoringProbeCoverageScheduledUnknownScope(t *testing.T) {
 	require.Zero(t, view.MinimumTotalRequestsPerDay)
 	require.Zero(t, view.PeriodicSites.Sites, "zero in-window calls must not create empty demand buckets")
 	require.Zero(t, view.PeriodicCredentials.CredentialGroups)
+}
+
+func TestMonitoringProbeCoverageJevScope(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for _, scenario := range []string{"shared_site", "single_key", "duplicate_key", "default_site", "per_key_site", "mixed_site", "malformed_url", "unknown_auth", "disabled", "risk_off", "off", "missing", "malformed_config", "wrong_model", "wrong_contract", "future"} {
+		t.Run(scenario, func(t *testing.T) {
+			stored := ContentModerationConfig{Enabled: true, Mode: ContentModerationModeObserve,
+				TypeSafe: &ContentModerationEngineConfig{BaseURL: "https://jev.invalid/tenant/v1", APIKeys: []string{"jev-private-first", "jev-private-second"}}}
+			risk := true
+			wantSite, wantKeys := int64(144), int64(0)
+			switch scenario {
+			case "single_key":
+				stored.TypeSafe.APIKeys = []string{"jev-private-first"}
+				wantKeys = 144
+			case "duplicate_key":
+				stored.TypeSafe.APIKeys = []string{"jev-private-first", " jev-private-first "}
+				wantKeys = 144
+			case "default_site":
+				stored.TypeSafe.BaseURL = ""
+			case "per_key_site":
+				stored.TypeSafe.APIKeyBaseURLs = map[string]string{scopedModerationKeyHash("jev-private-second", ContentModerationEngineTypeSafe): "https://JEV.invalid:443/tenant/v1/systemone"}
+			case "mixed_site":
+				stored.TypeSafe.APIKeyBaseURLs = map[string]string{scopedModerationKeyHash("jev-private-second", ContentModerationEngineTypeSafe): "https://different.invalid/v1"}
+				wantSite = 0
+			case "malformed_url":
+				stored.TypeSafe.BaseURL = "https://jev.invalid?api_key=PRIVATE"
+				wantSite = 0
+			case "unknown_auth":
+				stored.TypeSafe.APIKeys = []string{"malformed key"}
+			case "disabled":
+				stored.Enabled, wantSite = false, 0
+			case "risk_off":
+				risk, wantSite = false, 0
+			case "off":
+				stored.Mode, wantSite = ContentModerationModeOff, 0
+			case "missing":
+				stored.TypeSafe, wantSite = nil, 0
+			case "malformed_config", "wrong_contract":
+				wantSite = 0
+			case "wrong_model":
+				stored.TypeSafe.Model, wantSite = "ordinary-model", 0
+			case "future":
+				wantSite = 0
+			}
+			raw, err := json.Marshal(stored)
+			require.NoError(t, err)
+			if scenario == "malformed_config" {
+				raw = []byte("{")
+			}
+			jev, _ := ParseQualityJevConfig(string(raw), risk)
+			plan := coveragePlan(now, false, "0 * * * *", 2, 3, "jev")
+			plan.Plan.AccountID, plan.JevConfig = 1, jev
+			if scenario == "wrong_contract" {
+				plan.Plan.PelicanConfig.Quality.Judge.GroupID = 99
+			}
+			if scenario == "future" {
+				future := now.Add(4 * 24 * time.Hour)
+				plan.Plan.NextRunAt = &future
+			}
+			view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			require.Equal(t, wantSite, view.PeriodicSites.ScheduledRequestsPerDay)
+			require.Equal(t, wantKeys, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			require.EqualValues(t, 1, view.PeriodicSites.UnresolvedScheduledTargets, "the tested account route is still unknown even when the independent JEV scope is confirmed")
+			if scenario == "future" {
+				require.Zero(t, view.MinimumTotalRequestsPerDay)
+				require.Zero(t, view.PeriodicSites.Sites)
+			} else {
+				require.EqualValues(t, 288, view.MinimumTotalRequestsPerDay)
+			}
+			if scenario == "default_site" {
+				scope := monitoringCoverageJevScope(jev)
+				endpoint, err := typesafe.SystemOneURL("")
+				require.NoError(t, err)
+				site, err := CanonicalNewAPISite(strings.TrimSuffix(endpoint, typesafe.SystemOnePath))
+				require.NoError(t, err)
+				require.Equal(t, site, scope.site)
+			}
+			encoded, err := json.Marshal(view)
+			require.NoError(t, err)
+			for _, secret := range []string{"jev-private", "jev.invalid", config.UpstreamKeyFingerprint("jev-private-first"), "typesafe"} {
+				require.NotContains(t, string(encoded), secret)
+			}
+		})
+	}
 }
 
 func TestMonitoringProbeCoverageJudgeCommonScope(t *testing.T) {

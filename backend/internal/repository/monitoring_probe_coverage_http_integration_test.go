@@ -22,14 +22,15 @@ import (
 )
 
 func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
-	for _, scope := range []string{"minute", "site", "key", "judge_site", "judge_key"} {
+	for _, scope := range []string{"minute", "site", "key", "judge_site", "judge_key", "jev_site", "jev_key"} {
 		t.Run(scope, func(t *testing.T) { testMonitoringProbeCoverageHTTP(t, scope) })
 	}
 }
 
 func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
-	judge := strings.HasPrefix(scope, "judge_")
-	scope = strings.TrimPrefix(scope, "judge_")
+	jev := strings.HasPrefix(scope, "jev_")
+	judge := jev || strings.HasPrefix(scope, "judge_")
+	scope = strings.TrimPrefix(strings.TrimPrefix(scope, "judge_"), "jev_")
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
 	var account int64
@@ -39,15 +40,25 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 	if judge {
 		_, err := db.ExecContext(ctx, `UPDATE accounts SET type='oauth',credentials='{}'::jsonb WHERE id=$1`, account)
 		require.NoError(t, err)
-		var group int64
-		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('HTTP graders','openai','active') RETURNING id`).Scan(&group))
-		_, err = db.ExecContext(ctx, `WITH graders AS (
+		if jev {
+			stored := service.ContentModerationConfig{Enabled: true, Mode: service.ContentModerationModeObserve,
+				TypeSafe: &service.ContentModerationEngineConfig{BaseURL: "https://http-jev.invalid/v1", APIKeys: []string{"minute-http-private-jev"}}}
+			raw, err := json.Marshal(stored)
+			require.NoError(t, err)
+			require.NoError(t, repository.NewSettingRepository(client).SetMultiple(ctx, map[string]string{service.SettingKeyContentModerationConfig: string(raw), service.SettingKeyRiskControlEnabled: "true"}))
+			cfg.QuestionKind = "candy"
+			cfg.Quality = &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "21", Judge: &service.QualityJudgeConfig{Kind: "jev", Prompt: "compare"}}
+		} else {
+			var group int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('HTTP graders','openai','active') RETURNING id`).Scan(&group))
+			_, err = db.ExecContext(ctx, `WITH graders AS (
  INSERT INTO accounts(name,platform,type,credentials) SELECT 'http-grader-'||n,'openai','apikey','{"api_key":"minute-http-private-grader","base_url":"https://http-judge.invalid/v1"}'::jsonb
  FROM generate_series(1,2)n RETURNING id)
  INSERT INTO account_groups(account_id,group_id) SELECT id,$1 FROM graders`, group)
-		require.NoError(t, err)
-		cfg.QuestionKind = "candy"
-		cfg.Quality = &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "21", Judge: &service.QualityJudgeConfig{GroupID: group, ModelID: "grader-model", Prompt: "compare"}}
+			require.NoError(t, err)
+			cfg.QuestionKind = "candy"
+			cfg.Quality = &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "21", Judge: &service.QualityJudgeConfig{GroupID: group, ModelID: "grader-model", Prompt: "compare"}}
+		}
 		callsPerSample = 2
 	}
 	native := service.NewScheduledTestService(repository.NewScheduledTestPlanRepository(db), nil)
@@ -176,9 +187,9 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),max((pelican_config->>'parallel_count')::int) FROM scheduled_test_plans`).Scan(&count, &parallel))
 	require.Equal(t, 1, count)
 	require.Equal(t, 2, parallel, "a replacement preview must not persist the smaller draft")
-	t.Logf("D8_14_HTTP_BLOCKED %s", blocked.Body.Bytes())
-	t.Logf("D8_14_HTTP_ALLOWED %s", allowed.Body.Bytes())
-	t.Logf("D8_14_HTTP_SAVED %s", saved.Body.Bytes())
+	t.Logf("D8_15_HTTP_BLOCKED %s", blocked.Body.Bytes())
+	t.Logf("D8_15_HTTP_ALLOWED %s", allowed.Body.Bytes())
+	t.Logf("D8_15_HTTP_SAVED %s", saved.Body.Bytes())
 }
 
 func TestMonitoringProbeCoverageStateProbeHTTPPostgresRecovery(t *testing.T) {

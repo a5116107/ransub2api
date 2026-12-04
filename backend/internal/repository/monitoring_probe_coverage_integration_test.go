@@ -3,6 +3,7 @@
 package repository
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,211 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMonitoringProbeCoverageJevSharedScopePostgres(t *testing.T) {
+	for _, scope := range []string{"site", "key"} {
+		t.Run(scope, func(t *testing.T) {
+			db, client := newBillingAuditDatabase(t)
+			ctx := t.Context()
+			var account int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('JEV answer','openai','oauth') RETURNING id`).Scan(&account))
+			keys := []string{"jev-private-first", "jev-private-second"}
+			if scope == "key" {
+				keys = []string{"jev-private-first", " jev-private-first "}
+			}
+			moderation := service.ContentModerationConfig{Enabled: true, Mode: service.ContentModerationModeObserve,
+				TypeSafe: &service.ContentModerationEngineConfig{BaseURL: "https://jev-fixture.invalid/tenant/v1", APIKeys: keys}}
+			raw, err := json.Marshal(moderation)
+			require.NoError(t, err)
+			require.NoError(t, NewSettingRepository(client).SetMultiple(ctx, map[string]string{service.SettingKeyContentModerationConfig: string(raw), service.SettingKeyRiskControlEnabled: "true"}))
+			native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+			_, err = native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "answer-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 50,
+				PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "question", ReasoningEffort: "low", ParallelCount: 2,
+					Quality: &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "21", Judge: &service.QualityJudgeConfig{Kind: "jev", Prompt: "compare"}}}})
+			require.NoError(t, err)
+			policy := monitoringBudgetPolicy()
+			policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = 100000, 1000, 0
+			if scope == "site" {
+				policy.SiteRequestsPerMinute = 1
+			} else {
+				policy.KeyRequestsPerMinute = 1
+			}
+			view, err := NewMonitoringProbeBudgetRepository(db).PreviewCoverage(ctx, policy)
+			require.NoError(t, err)
+			require.EqualValues(t, 5760, view.MinimumTotalRequestsPerDay)
+			require.False(t, view.CanSave, "JEV's unavoidable shared site/key demand must not disappear from local capacity")
+			require.Contains(t, view.BlockingReasons, "periodic_"+scope+"_capacity")
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageJevSnapshotPostgres(t *testing.T) {
+	db, client := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	settings := NewSettingRepository(client)
+	stored := service.ContentModerationConfig{Enabled: true, Mode: service.ContentModerationModeObserve,
+		TypeSafe: &service.ContentModerationEngineConfig{BaseURL: "https://snapshot-jev.invalid/v1", APIKeys: []string{"snapshot-jev-first"}}}
+	raw, err := json.Marshal(stored)
+	require.NoError(t, err)
+	require.NoError(t, settings.SetMultiple(ctx, map[string]string{service.SettingKeyContentModerationConfig: string(raw), service.SettingKeyRiskControlEnabled: "true"}))
+	var account int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('Snapshot JEV answer','openai','oauth') RETURNING id`).Scan(&account))
+	_, err = db.ExecContext(ctx, `INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,pelican_config,next_run_at)
+ VALUES($1,'answer-model','* * * * *',true,'{"question_kind":"candy","parallel_count":2,"quality":{"judge":{"kind":"jev","prompt":"compare"}}}',NOW())`, account)
+	require.NoError(t, err)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerDay, policy.RequestsPerMinute, policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute, policy.RecoveryReservePercent = 100000, 1000, 1, 1, 0
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM settings`).Scan(&count))
+	stored.TypeSafe.APIKeys = append(stored.TypeSafe.APIKeys, "snapshot-jev-second")
+	stored.TypeSafe.APIKeyBaseURLs = map[string]string{fmt.Sprintf("%x", sha256.Sum256([]byte("typesafe\x00snapshot-jev-second"))): "https://snapshot-other.invalid/v1"}
+	changed, err := json.Marshal(stored)
+	require.NoError(t, err)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyContentModerationConfig, string(changed)))
+	frozen, err := compileMonitoringProbeCoverage(ctx, tx, policy, nil)
+	require.NoError(t, err)
+	require.False(t, frozen.CanSave)
+	require.EqualValues(t, 2880, frozen.PeriodicSites.ScheduledRequestsPerDay)
+	require.EqualValues(t, 2880, frozen.PeriodicCredentials.ScheduledAttributionsPerDay)
+	require.NoError(t, tx.Commit())
+	current, err := NewMonitoringProbeBudgetRepository(db).PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.True(t, current.CanSave)
+	require.Zero(t, current.PeriodicSites.ScheduledRequestsPerDay)
+	require.Zero(t, current.PeriodicCredentials.ScheduledAttributionsPerDay)
+	require.EqualValues(t, 1, current.PeriodicSites.UnresolvedScheduledTargets)
+}
+
+func TestMonitoringProbeCoverageJevSettingsPostgres(t *testing.T) {
+	for _, method := range []string{"set", "multiple", "cas", "legacy", "risk", "concurrent"} {
+		t.Run(method, func(t *testing.T) {
+			db, client := newBillingAuditDatabase(t)
+			ctx := t.Context()
+			settings := &settingRepository{client: client}
+			var account int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('Jev config answer','openai','oauth') RETURNING id`).Scan(&account))
+			stored := service.ContentModerationConfig{Enabled: true, Mode: service.ContentModerationModeObserve, TypeSafe: &service.ContentModerationEngineConfig{
+				BaseURL: "https://jev-first.invalid/v1", APIKeys: []string{"jev-first-private", "jev-second-private"},
+				APIKeyBaseURLs: map[string]string{fmt.Sprintf("%x", sha256.Sum256([]byte("typesafe\x00jev-second-private"))): "https://jev-second.invalid/v1"}}}
+			if method == "risk" {
+				stored.TypeSafe.APIKeys = stored.TypeSafe.APIKeys[:1]
+			}
+			raw, err := json.Marshal(stored)
+			require.NoError(t, err)
+			risk := "true"
+			if method == "risk" {
+				risk = "false"
+			}
+			require.NoError(t, settings.SetMultiple(ctx, map[string]string{service.SettingKeyContentModerationConfig: string(raw), service.SettingKeyRiskControlEnabled: risk}))
+			native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+			plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, MaxResults: 50,
+				PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "q", ReasoningEffort: "low", ParallelCount: 2,
+					Quality: &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "21", Judge: &service.QualityJudgeConfig{Kind: "jev", Prompt: "compare"}}}})
+			require.NoError(t, err)
+			policy := monitoringBudgetPolicy()
+			policy.RequestsPerDay, policy.RequestsPerMinute, policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute, policy.RecoveryReservePercent = 100000, 1000, 100, 1, 0
+			if method == "concurrent" {
+				policy.KeyRequestsPerMinute = 2
+			}
+			budget := NewMonitoringProbeBudgetRepository(db)
+			policy, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			stored.TypeSafe.APIKeys = stored.TypeSafe.APIKeys[:1]
+			bad, err := json.Marshal(stored)
+			require.NoError(t, err)
+			const reason = "periodic_key_capacity"
+			if method == "concurrent" {
+				policy.KeyRequestsPerMinute = 1
+				start, results := make(chan struct{}), make(chan error, 2)
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() { defer wg.Done(); <-start; _, err := budget.SaveSettings(ctx, policy); results <- err }()
+				go func() {
+					defer wg.Done()
+					<-start
+					results <- settings.CompareAndSetContentModerationConfig(ctx, string(bad), string(raw), nil)
+				}()
+				close(start)
+				wg.Wait()
+				close(results)
+				success := 0
+				for err := range results {
+					if err == nil {
+						success++
+					} else {
+						require.ErrorContains(t, err, reason)
+					}
+				}
+				require.Equal(t, 1, success)
+				policy, err = budget.GetSettings(ctx)
+				require.NoError(t, err)
+				view, err := budget.PreviewCoverage(ctx, policy)
+				require.NoError(t, err)
+				require.True(t, view.CanSave)
+				return
+			}
+			switch method {
+			case "set":
+				err = settings.Set(ctx, service.SettingKeyContentModerationConfig, string(bad))
+			case "multiple":
+				err = settings.SetMultiple(ctx, map[string]string{service.SettingKeyContentModerationConfig: string(bad), "jev-unrelated-fixture": "must-rollback"})
+			case "cas":
+				err = settings.CompareAndSetContentModerationConfig(ctx, string(bad), string(raw), nil)
+			case "legacy":
+				err = settings.SetContentModerationConfig(ctx, string(bad), nil)
+			case "risk":
+				err = settings.Set(ctx, service.SettingKeyRiskControlEnabled, "true")
+			}
+			require.ErrorContains(t, err, reason)
+			current, err := settings.GetValue(ctx, service.SettingKeyContentModerationConfig)
+			require.NoError(t, err)
+			require.Equal(t, string(raw), current, "a refused change must preserve the full settings JSON")
+			currentRisk, err := settings.GetValue(ctx, service.SettingKeyRiskControlEnabled)
+			require.NoError(t, err)
+			require.Equal(t, risk, currentRisk)
+			_, err = settings.GetValue(ctx, "jev-unrelated-fixture")
+			require.ErrorIs(t, err, service.ErrSettingNotFound)
+			if method == "cas" {
+				require.ErrorIs(t, settings.CompareAndSetContentModerationConfig(ctx, string(bad), "stale fixture", nil), service.ErrContentModerationConfigConflict)
+			}
+			if method == "risk" {
+				require.NoError(t, settings.Delete(ctx, service.SettingKeyRiskControlEnabled), "explicitly removing the switch is a repair path")
+			} else {
+				stored.Enabled = false
+				disabled, err := json.Marshal(stored)
+				require.NoError(t, err)
+				require.NoError(t, settings.Set(ctx, service.SettingKeyContentModerationConfig, string(disabled)))
+			}
+			policy.KeyRequestsPerMinute = 2
+			policy, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			stored.Enabled = true
+			good, err := json.Marshal(stored)
+			require.NoError(t, err)
+			require.NoError(t, settings.SetMultiple(ctx, map[string]string{service.SettingKeyContentModerationConfig: string(good), service.SettingKeyRiskControlEnabled: "true"}))
+			view, err := budget.PreviewCoverage(ctx, policy)
+			require.NoError(t, err)
+			require.True(t, view.CanSave)
+			require.EqualValues(t, 2880, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			before := *plan.NextRunAt
+			plan.PelicanConfig.ParallelCount = 3
+			_, err = native.UpdatePlan(ctx, plan)
+			require.ErrorContains(t, err, reason)
+			saved, err := native.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			require.True(t, before.Equal(*saved.NextRunAt))
+			require.Equal(t, 2, saved.PelicanConfig.ParallelCount)
+			for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
+				var count int
+				require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+				require.Zero(t, count)
+			}
+		})
+	}
+}
 
 func TestMonitoringProbeCoverageJudgeSharedScopePostgres(t *testing.T) {
 	for _, scope := range []string{"site", "key"} {

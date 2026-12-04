@@ -425,6 +425,8 @@ func loadMonitoringCoveragePlans(ctx context.Context, tx sqlQueryer) ([]service.
 func loadMonitoringCoverageJudges(ctx context.Context, tx sqlQueryer, plans []service.MonitoringProbeCoveragePlan) error {
 	groups := make(map[int64]*service.MonitoringProbeCoverageJudgeGroup)
 	ids := make([]int64, 0)
+	var jev *service.ContentModerationConfig
+	jevLoaded := false
 	for i := range plans {
 		target := &plans[i]
 		cfg := target.Plan.PelicanConfig
@@ -432,6 +434,18 @@ func loadMonitoringCoverageJudges(ctx context.Context, tx sqlQueryer, plans []se
 			continue
 		}
 		judge := cfg.Quality.Judge
+		if judge.Kind == "jev" {
+			if !jevLoaded {
+				var err error
+				jev, err = loadMonitoringCoverageJev(ctx, tx)
+				if err != nil {
+					return err
+				}
+				jevLoaded = true
+			}
+			target.JevConfig = jev
+			continue
+		}
 		if (judge.Kind != "" && judge.Kind != "llm") || judge.GroupID <= 0 {
 			continue
 		}
@@ -477,6 +491,40 @@ func loadMonitoringCoverageJudges(ctx context.Context, tx sqlQueryer, plans []se
 		count++
 	}
 	return rows.Err()
+}
+
+func loadMonitoringCoverageJev(ctx context.Context, tx sqlQueryer) (*service.ContentModerationConfig, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT key,value FROM settings WHERE key IN ($1,$2)`, service.SettingKeyContentModerationConfig, service.SettingKeyRiskControlEnabled)
+	if err != nil {
+		return nil, err
+	}
+	values := make(map[string]string, 2)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		values[key] = value
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	cfg, _ := service.ParseQualityJevConfig(values[service.SettingKeyContentModerationConfig], values[service.SettingKeyRiskControlEnabled] == "true")
+	return cfg, nil
+}
+
+func validateMonitoringCoverageJevWrite(ctx context.Context, tx sqlQueryer) error {
+	cfg, err := loadMonitoringCoverageJev(ctx, tx)
+	if err != nil || cfg == nil {
+		return err // Explicitly disabling risk/JEV remains a repair path.
+	}
+	var active bool
+	if err := scanSingleRow(ctx, tx, `SELECT EXISTS(SELECT 1 FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id
+ WHERE p.enabled AND a.deleted_at IS NULL AND p.pelican_config#>>'{quality,judge,kind}'='jev')`, nil, &active); err != nil || !active {
+		return err
+	}
+	return validateMonitoringCoveragePlanWrite(ctx, tx, true)
 }
 
 func validateMonitoringCoveragePlanWrite(ctx context.Context, tx sqlQueryer, enabled bool) error {

@@ -125,6 +125,8 @@ describe('scheduled site and credential coverage', () => {
     expect(wrapper.get('[data-testid="periodic-credentials-contributions"]').text()).toContain(locale === 'zh' ? '定时检测（含已确认判题）' : 'scheduled checks (including confirmed graders)')
     expect(wrapper.get('[data-testid="probe-budget-periodic-sites"]').text()).toContain(locale === 'zh' ? '未完全归属计划 2' : '2 incompletely attributed plans')
     expect(wrapper.get('[data-testid="probe-budget-periodic-credentials"]').text()).toContain(locale === 'zh' ? '未完全归属计划 3' : '3 incompletely attributed plans')
+    expect(wrapper.get('[data-testid="probe-budget-periodic-sites"]').text()).toContain(locale === 'zh' ? 'JEV按完整Key池' : 'JEV uses its complete key pool')
+    expect(wrapper.get('[data-testid="probe-budget-periodic-credentials"]').text()).toContain(locale === 'zh' ? '逐Key地址跟随原配置' : 'per-key URLs from the same config')
   })
 
   it('does not present the old billing/V1 scope as scheduled coverage', async () => {

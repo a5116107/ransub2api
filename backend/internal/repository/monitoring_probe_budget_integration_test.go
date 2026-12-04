@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
@@ -1890,6 +1891,83 @@ func TestQualityMonitoringBudgetPostgresNativeWSAndRestart(t *testing.T) {
 	require.Greater(t, handshakes.Load(), beforeRedirect)
 	require.EqualValues(t, 6+handshakes.Load()-beforeRedirect, usage.DayUsed, "each original WS retry must be counted as another handshake")
 	require.Zero(t, usage.ActiveRequests)
+}
+
+func TestQualityJevLocalBudgetFailoverPostgresAndHTTP(t *testing.T) {
+	for _, scope := range []string{"key", "site"} {
+		t.Run(scope, func(t *testing.T) {
+			db, client := newBillingAuditDatabase(t)
+			ctx := t.Context()
+			var calls atomic.Int32
+			var repaired atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				calls.Add(1)
+				if !repaired.Load() {
+					require.Equal(t, "Bearer jev-local-second", req.Header.Get("Authorization"))
+					require.Equal(t, "/second/v1/systemone", req.URL.Path)
+				}
+				_, _ = w.Write([]byte(`{"model":"jev-latest","answers":{"quality":{"type":"choice","choice":"correct","confidence":0.95,"probabilities":{"correct":0.96,"incorrect":0.02,"unknown":0.02}}},"usage":{"input_tokens":3,"output_tokens":2}}`))
+			}))
+			t.Cleanup(server.Close)
+			settings := NewSettingRepository(client)
+			stored := service.ContentModerationConfig{Enabled: true, Mode: service.ContentModerationModeObserve, TypeSafe: &service.ContentModerationEngineConfig{
+				BaseURL: server.URL + "/first/v1", APIKeys: []string{"jev-local-first", "jev-local-second"}, RetryCount: 0, TimeoutMS: 5000,
+				APIKeyBaseURLs: map[string]string{fmt.Sprintf("%x", sha256.Sum256([]byte("typesafe\x00jev-local-second"))): server.URL + "/second/v1"}}}
+			raw, err := json.Marshal(stored)
+			require.NoError(t, err)
+			require.NoError(t, settings.SetMultiple(ctx, map[string]string{service.SettingKeyContentModerationConfig: string(raw), service.SettingKeyRiskControlEnabled: "true"}))
+			cfg := &config.Config{}
+			cfg.Security.URLAllowlist.AllowInsecureHTTP, cfg.Security.URLAllowlist.AllowPrivateHosts = true, true
+			tests := service.NewAccountTestService(nil, nil, nil, nil, nil, nil, cfg, nil)
+			audit := service.NewContentModerationService(settings, nil, nil, nil, nil, nil, nil, nil)
+			budget := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = 100, 100, 0
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 100, 100
+			if scope == "key" {
+				policy.KeyRequestsPerMinute = 1
+			} else {
+				policy.SiteRequestsPerMinute = 1
+			}
+			policy, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			lease, err := budget.Acquire(ctx, service.MonitoringProbeBudgetRequest{SiteHash: fmt.Sprintf("%x", sha256.Sum256([]byte(server.URL+"/first"))), KeyHashes: []string{config.UpstreamKeyFingerprint("jev-local-first")}})
+			require.NoError(t, err)
+			require.NoError(t, budget.Release(ctx, lease, service.MonitoringProbeTokenUsage{}))
+			question := &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "compare fixture", Quality: &service.QualityPolicy{ExpectedAnswer: "21", Judge: &service.QualityJudgeConfig{Kind: "jev", Prompt: "compare values"}}}
+			newJudge := func() *service.QualityJudgeService {
+				return service.NewQualityJudgeService(nil, nil, nil, tests, audit, NewMonitoringProbeBudgetRepository(db))
+			}
+			got := newJudge().Judge(ctx, 1, question, "21")
+			require.Equal(t, "correct", got.Verdict, "a real scoped SQL denial must leave the sole physical attempt for the independent key")
+			require.Nil(t, got.BudgetDeferral)
+			require.EqualValues(t, 1, calls.Load())
+			usage, err := budget.Summary(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, usage.DayUsed, "one seeded request plus one actual send; refused admissions are not billed")
+			require.EqualValues(t, 5, usage.DayTokens)
+			require.Zero(t, usage.ActiveRequests)
+			require.Zero(t, usage.UsagePending)
+			got = newJudge().Judge(ctx, 1, question, "21")
+			require.Equal(t, "judge_budget_deferred", got.Reason)
+			require.NotNil(t, got.BudgetDeferral)
+			require.EqualValues(t, 1, calls.Load(), "both depleted local buckets must stop without a physical request")
+			policy.Enabled = false
+			_, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			repaired.Store(true)
+			got = newJudge().Judge(ctx, 1, question, "21")
+			require.Equal(t, "correct", got.Verdict)
+			require.Nil(t, got.BudgetDeferral)
+			require.EqualValues(t, 2, calls.Load())
+			current, err := settings.GetValue(ctx, service.SettingKeyContentModerationConfig)
+			require.NoError(t, err)
+			require.Equal(t, string(raw), current, "local budget pressure must not edit audit settings")
+			var downstream int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+			require.Zero(t, downstream)
+		})
+	}
 }
 
 func TestQualityJevMonitoringBudgetPostgresAndHTTP(t *testing.T) {

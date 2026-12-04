@@ -10,6 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 )
 
 // Coverage is an optimistic lower bound for configured successful checks, not
@@ -138,6 +139,7 @@ type MonitoringProbeCoveragePlan struct {
 	Group      bool
 	Account    *Account                           `json:"-"`
 	JudgeGroup *MonitoringProbeCoverageJudgeGroup `json:"-"`
+	JevConfig  *ContentModerationConfig           `json:"-"`
 }
 
 // A complete, unfiltered membership superset in the same database snapshot.
@@ -528,6 +530,7 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 	}
 	runs := make(map[cadence]int64)
 	judgeScopes := make(map[monitoringCoverageJudgeScopeKey]*monitoringCoverageJudgeScopeSummary)
+	jevScopes := make(map[*ContentModerationConfig]monitoringCoverageNativeScope)
 	for _, target := range plans {
 		plan, cfg := &target.Plan, target.Plan.PelicanConfig
 		if !plan.Enabled {
@@ -647,6 +650,14 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		}
 		if judge > 0 {
 			judgeSite, judgeKeys, judgeKeysKnown := monitoringCoverageJudgeScope(target, judgeScopes)
+			if cfg.Quality.Judge.Kind == "jev" && cfg.Quality.Judge.GroupID == 0 && cfg.Quality.Judge.ModelID == "" {
+				scope, found := jevScopes[target.JevConfig]
+				if !found {
+					scope = monitoringCoverageJevScope(target.JevConfig)
+					jevScopes[target.JevConfig] = scope
+				}
+				judgeSite, judgeKeys, judgeKeysKnown = scope.site, scope.keys, scope.known
+			}
 			if judgeSite != "" {
 				if count > 0 {
 					sites[judgeSite] += count * judge
@@ -675,6 +686,41 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 	if !c.PlanInventoryComplete {
 		c.Warnings = append(c.Warnings, "scheduled_inventory_truncated")
 	}
+}
+
+func monitoringCoverageJevScope(cfg *ContentModerationConfig) monitoringCoverageNativeScope {
+	if cfg == nil {
+		return monitoringCoverageNativeScope{}
+	}
+	keys := cfg.apiKeys()
+	if len(keys) == 0 {
+		return monitoringCoverageNativeScope{}
+	}
+	var site string
+	for i, key := range keys {
+		endpoint, err := typesafe.SystemOneURL(cfg.keyBaseURL(key))
+		if err != nil {
+			return monitoringCoverageNativeScope{}
+		}
+		candidate, err := CanonicalNewAPISite(strings.TrimSuffix(endpoint, typesafe.SystemOnePath))
+		if err != nil {
+			return monitoringCoverageNativeScope{}
+		}
+		if i == 0 {
+			site = candidate
+		} else if candidate != site {
+			site = ""
+		}
+	}
+	var common []string
+	if len(keys) == 1 {
+		request := &http.Request{Header: http.Header{"Authorization": {"Bearer " + keys[0]}}}
+		common = config.UpstreamCredentialFingerprints(request)
+		if len(common) != 1 || common[0] == config.UnverifiedUpstreamCredential {
+			common = nil
+		}
+	}
+	return monitoringCoverageNativeScope{site: site, keys: common, known: len(common) == 1}
 }
 
 type monitoringCoverageJudgeScopeKey struct {

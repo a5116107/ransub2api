@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.14 local_done/basef52fefbe1; Go da76aede72b7/UI7af6e8f0f90a.
-Win/PG107+concurrency3/UI125/Edge82/Linux/vet/build/lint0 pass.
-Delivery Git HEAD/origin; no CI/PR/prod;20done/8open.
-Next D8 group-answer/JEV scope and cross-channel fairness.
+D8.15 local_done/base5365019e2;12.1.64/DECISIONS.
+Win754/PG141/UI132/Edge82;Linux/vet/build/lint0 pass.
+Next dynamic group scope/fairness;delivery via HEAD/origin.
+Local commit/sync only; no CI/PR/prod;20done/8open.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -69,7 +69,7 @@ Next D8 group-answer/JEV scope and cross-channel fairness.
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
 | D8.8–D8.11 | done | 领取/FIFO围栏、双发覆盖及用量运行观察；PG/UI/双平台/静态已验 |
-| D8.12–D8.14 | done | 合计/定时/判题共同scope；Win/PG/UI/Edge/Linux/vet/build/完整静态0已验 |
+| D8.12–D8.15 | done | 合计/定时/LLM及JEV共同scope、零发送换Key；双平台/PG/UI/静态0已验 |
 | D8 | in_progress | 双版/周期/对称租约与持久完成已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |

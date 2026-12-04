@@ -6411,3 +6411,20 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 资源归属沿原目录：本次脚本全stdin，隔离PG／Redis／Ryuk及浏览器／Vite均退出，编译scratch在消费者退出自动释放；前端构建复用backend/internal/web/dist，保留已记录历史拒删边界和共享Go／模块／Vite缓存，无源码／应用／镜像副本。外部原证据目录仅本项PG摘要、浏览器摘要与两张卡片截图；未清其他项目／旧拒删目标或宣称新磁盘释放。随后仅原开发分支提交同步自有origin，不CI／PR／合并／发行／生产。
 
 - 最终补验原句柄67072输出LINUX_FINAL_CONCURRENT_FIXTURE_VET_OK／exit0，对应新增仓储并发夹具的Linux unit,integration静态输入；无新代码变化。原测试容器、Vite／浏览器、Go／lint消费者已退出，单工作树及任务scope未变，精确路径暂存后提交同步，Git HEAD／origin tip作为最终交付身份。
+
+
+## 2026-12-04 D8.15：JEV 同快照共同归属与局部预算零发送换 Key
+
+- 继承5365019e2及原12.1.64合同／唯一H主树和开发分支，15个未提交路径均为本任务；index无暂存、无冲突或活跃子agent，不建副本。恢复时用户允许Docker／WSL修复，实际Docker29.1.3及Ubuntu已运行可用，故未全局重启或清空数据。沿原进程／缓存验证，只做本地修复／提交同步，不CI／PR／生产。
+- 原真实PG红测repository16.620s／exit1明确复现site和key两种漏报：每日5760次需求中JEV共同局部归属消失而错误CanSave。原实际判题配置与同快照编译现共用ParseQualityJevConfig及SystemOneURL：完整Key池的共同站点与最终凭据分别归集；逐Key地址、官方默认、去重／规范化、混合维度及未知／停用／缺配置不借被测账号，不增加原全局调用下界。原Settings各保存入口与计划／预算共用事务锁和存前门，拒存整笔回滚，明确关闭保留修复通道；无新表／配置／出站。
+- JEV本地明确预算拒绝且未实际准入才跳过本轮同Key或同站点；另选独立Key不消耗原最多3次物理尝试，不冻结供应Key或改审计状态。每轮重读原配置，原URL／代理／认证／预算仍经过；全局／协调／租约结算错误或已准入的同形错误停止，取消／轮换／变更有界，已发或不确定请求不借零发送规则重放。首聚焦fixture缺strings导入编译失败；另same_site夹具误加第四个候选导致正常轮换不同于断言，修正候选集合后保留同站点不再Acquire及独立备用断言，未修改生产轮换规则或弱化断言。
+- 终稿Win原相关unit双轮race退出0：754条pass事件、0fail／skip，service9.438s／repository1.235s；原真实PG／管理员HTTP／FIFO故障恢复398.779s退出0，141条pass、0fail／skip，含共同scope、设置六入口／CAS／并发原子回滚、快照／草稿、拒存调额恢复、权限／隐私和实际JEV loopback HTTP。真实局部拒绝后仅独立候选一发、只记5实际Token／唯一预算、耗尽零发送、修复恢复及0下游账单已验，不是生产供应商证据。
+- 原UI132项／vue-tsc／3路径ESLint退出0；单目录Vite构建47.06s退出0，保留既有Browserslist／动态导入／chunk提示，无新抑制。Edge中英390／1440×明暗8组合82检查通过，32GET／40预演／8保存、8显式503故障撤旧／恢复、旧范围未知／键盘／重读，pageerror和未预期API为0。API边界夹具仅验证原Vue/API/CSS用户交互，不冒充真实供应商或生产；两张最小截图已目视核对，stdin脚本、浏览器与Vite均finally退出，18442无监听。
+- Win两包unit,integration vet及全部cmd构建输出WINDOWS_D8_15_VET_BUILD_OK／exit0；终稿10Go指纹e1d7611a1806／3UI84b3d8ff7080，格式及git diff --check干净，原两文档相对链接0缺失。当前仅完整规则86088及Linux原10739待收尾，后者相关unit双轮service3.253s／repository0.229s已输出成功；未提前标done或部署。原28项20done／8进行中不变，D8完整scope／跨通道公平／严格混版及供应商／身份父验收继续开放。
+
+- 完整service／repository（含子包）unit,integration原规则86088最终输出0 issues／exit0，无fast／diff过滤或规则抑制。补验原分组删除并发保护双轮真实PG10.568s与管理员审核引擎／逐Key地址／本地准入503双轮race1.449s退出0，输出MODERATION_GROUP_CONFIG_COMPATIBILITY_OK；不把模拟设置仓储的handler测试冒称真实PG。源码未再改变，终稿Go／UI指纹保持；当前只余Linux10739最终vet／build，已经观察到原go vet子进程实际推进，未重启等价验证。
+
+- Linux原10739最终输出LINUX_D8_15_TEST_VET_BUILD_OK／exit0：Go1.27.4／Ubuntu WSL／同一H主树及原模块／构建cache／禁网／2并发，相关unit双轮service3.253s／repository0.229s、两包unit,integration vet及全部cmd构建均通过。长时间无输出阶段已核对原vet／compile子进程推进，未重跑整套、创建Linux源码副本或更换镜像。最终静态／Win754／PG141／UI132／Edge82及两平台构建均对应终稿指纹。
+- 原12.1.64／任务行及STATE标D8.15本地done，原28项20done／8进行中保持。无迁移，回退原应用保留计划／预算／计量／审核设置，但恢复原JEV容量漏报及局部预算提前退出风险，不宣称安全混版或生产加载。本轮只按继承授权提交并同步原自有开发分支，不CI／PR／合并／发行／部署；后续继续动态分组候选scope与完整跨通道／多节点公平，不把共同下界外推候选特有维度、严格模型身份或自动入池资格。
+
+- 交付前资源复核：本轮Go编译go-build目录0、活跃Testcontainers0、18442无监听，浏览器／Vite／Windows检查及WSL原命令均退出；旧Created／Exited未知容器和历史宿主拒删边界未动。原web/dist为唯一复用构建输出（已知拒删边界保留），Go／模块／前端依赖为可复用缓存；原evidence目录仅本项unit／PG／browser最小摘要及两张卡片图，无新增脚本、源码／环境／镜像副本，不宣称额外磁盘释放。完整原位diff无冲突或新增TODO／FIXME／XXX，相对链接0缺失；交付身份由最终Git HEAD与自有origin分支tip核对。
