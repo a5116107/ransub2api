@@ -5,11 +5,13 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -436,6 +438,255 @@ func TestMonitoringProbeBudgetSharedWaitCannotResumeAfterLockExpiry(t *testing.T
 			summary, err := repo.Summary(t.Context())
 			require.NoError(t, err)
 			require.EqualValues(t, 1, summary.DayUsed)
+			require.Zero(t, summary.ActiveRequests)
+		})
+	}
+}
+
+func TestMonitoringProbeBudgetSharedWaitRollsBackLateAdmission(t *testing.T) {
+	for _, reason := range []string{"concurrency_limit", "recovery_reserve"} {
+		for _, meter := range []bool{false, true} {
+			t.Run(reason+"/meter="+fmt.Sprint(meter), func(t *testing.T) {
+				db, _ := newBillingAuditDatabase(t)
+				repo := NewMonitoringProbeBudgetRepository(db)
+				policy := monitoringBudgetPolicy()
+				policy.Concurrency = 1
+				if reason == "recovery_reserve" {
+					policy.Concurrency, policy.RecoveryReservePercent = 2, 50
+				}
+				_, err := repo.SaveSettings(t.Context(), policy)
+				require.NoError(t, err)
+				request := service.MonitoringProbeBudgetRequest{SiteHash: "late-fair-site", KeyHashes: []string{"late-fair-key"}, MeterTokens: meter}
+				held, err := repo.Acquire(t.Context(), request)
+				require.NoError(t, err)
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				done := monitoringFairStart(t, repo, ctx, request)
+				require.Eventually(t, func() bool { return monitoringFairWaiters(t, db) == 1 }, time.Second, 5*time.Millisecond)
+				peer := insertMonitoringFairWaiter(t, db, service.MonitoringProbeBudgetRequest{SiteHash: "peer-site", KeyHashes: []string{"peer-key"}}, 10*time.Second)
+				var beforePeer string
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT to_jsonb(w)::text FROM monitoring_probe_budget_waiters w WHERE id=$1`, peer).Scan(&beforePeer))
+				_, err = db.ExecContext(t.Context(), `CREATE SEQUENCE late_fair_write;
+ CREATE FUNCTION late_fair_write() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ PERFORM nextval('late_fair_write');
+ PERFORM pg_sleep(1.1);
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER late_fair_write AFTER INSERT ON monitoring_probe_budget_leases
+ FOR EACH ROW EXECUTE FUNCTION late_fair_write()`)
+				require.NoError(t, err)
+				require.NoError(t, repo.Release(t.Context(), held, service.MonitoringProbeTokenUsage{Tokens: 7, Reported: true}))
+				got := receiveMonitoringFairAdmission(t, done)
+				require.Empty(t, got.id, "a queued caller must not receive ownership after SQL writes outlive its waiting deadline")
+				var denial *service.MonitoringProbeBudgetDenial
+				require.ErrorAs(t, got.err, &denial)
+				require.Equal(t, reason, denial.Reason)
+				require.Equal(t, "global", denial.Scope)
+				var waited bool
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT is_called FROM late_fair_write`).Scan(&waited))
+				require.True(t, waited, "prove expiry happened inside a real lease write, not before a candidate reached admission")
+				var afterPeer string
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT to_jsonb(w)::text FROM monitoring_probe_budget_waiters w WHERE id=$1`, peer).Scan(&afterPeer))
+				require.Equal(t, beforePeer, afterPeer, "a timed-out admission retires only its own ticket")
+				require.Equal(t, 1, monitoringFairWaiters(t, db))
+				summary, err := repo.Summary(t.Context())
+				require.NoError(t, err)
+				require.EqualValues(t, 1, summary.DayUsed, "late claim counters roll back atomically")
+				require.EqualValues(t, 1, summary.DayRegular)
+				require.Zero(t, summary.ActiveRequests)
+				require.Zero(t, summary.UsagePending)
+				if meter {
+					require.EqualValues(t, 7, summary.DayTokens)
+					require.EqualValues(t, 1, summary.UsageReported)
+				} else {
+					require.Zero(t, summary.DayTokens)
+					require.Zero(t, summary.UsageReported)
+				}
+				require.Zero(t, summary.UsageUnknown)
+				_, err = db.ExecContext(t.Context(), `DROP TRIGGER late_fair_write ON monitoring_probe_budget_leases; DROP FUNCTION late_fair_write(); DROP SEQUENCE late_fair_write`)
+				require.NoError(t, err)
+				_, err = db.ExecContext(t.Context(), `DELETE FROM monitoring_probe_budget_waiters WHERE id=$1`, peer)
+				require.NoError(t, err)
+				id, err := repo.Acquire(t.Context(), request)
+				require.NoError(t, err)
+				require.NotEmpty(t, id, "the same source can recover after database latency is removed")
+				require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{Tokens: 3, Reported: true}))
+			})
+		}
+	}
+}
+
+func TestMonitoringProbeBudgetSharedFirstTicketLateWrite(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	repo := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.Concurrency, policy.KeyConcurrency = 2, 1
+	_, err := repo.SaveSettings(t.Context(), policy)
+	require.NoError(t, err)
+	blocked := service.MonitoringProbeBudgetRequest{SiteHash: "blocked-site", KeyHashes: []string{"blocked-key"}}
+	held, err := repo.Acquire(t.Context(), blocked)
+	require.NoError(t, err)
+	peer := insertMonitoringFairWaiter(t, db, blocked, 10*time.Second)
+	_, err = db.ExecContext(t.Context(), `CREATE FUNCTION first_ticket_delay() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_sleep(1.1); RETURN NEW; END $$;
+ CREATE TRIGGER first_ticket_delay AFTER INSERT ON monitoring_probe_budget_leases
+ FOR EACH ROW EXECUTE FUNCTION first_ticket_delay()`)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	request := service.MonitoringProbeBudgetRequest{SiteHash: "independent-site", KeyHashes: []string{"independent-key"}}
+	id, err := repo.Acquire(ctx, request)
+	require.Empty(t, id, "the first transaction can queue and become eligible without a prior denial")
+	var denial *service.MonitoringProbeBudgetDenial
+	require.ErrorAs(t, err, &denial)
+	require.Equal(t, "concurrency_limit", denial.Reason)
+	require.Equal(t, "global", denial.Scope)
+	var remaining string
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id::text FROM monitoring_probe_budget_waiters`).Scan(&remaining))
+	require.Equal(t, peer, remaining)
+	summary, err := repo.Summary(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, summary.DayUsed)
+	require.EqualValues(t, 1, summary.ActiveRequests, "the unrelated blocked source retains its original lease")
+	_, err = db.ExecContext(t.Context(), `DROP TRIGGER first_ticket_delay ON monitoring_probe_budget_leases; DROP FUNCTION first_ticket_delay()`)
+	require.NoError(t, err)
+	id, err = repo.Acquire(t.Context(), request)
+	require.NoError(t, err)
+	require.NotEmpty(t, id, "a locally blocked older source still does not reserve global capacity")
+	require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{}))
+	require.NoError(t, repo.Release(t.Context(), held, service.MonitoringProbeTokenUsage{}))
+}
+
+func TestMonitoringProbeBudgetSharedLateWritePhysicalHTTP(t *testing.T) {
+	for _, path := range []string{"/quota", "/v1/responses"} {
+		t.Run(path, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			repo := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.Concurrency = 1
+			_, err := repo.SaveSettings(t.Context(), policy)
+			require.NoError(t, err)
+			held, err := repo.Acquire(t.Context(), service.MonitoringProbeBudgetRequest{SiteHash: "seed-site", KeyHashes: []string{"seed-key"}})
+			require.NoError(t, err)
+			var sends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				sends.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"status":"completed","usage":{"input_tokens":4,"output_tokens":3,"total_tokens":7}}`)
+			}))
+			t.Cleanup(server.Close)
+			budget := service.NewMonitoringProbeBudgetService(repo)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ctx = budget.Context(ctx, server.URL, false)
+			method := http.MethodGet
+			if path == "/v1/responses" {
+				method = http.MethodPost
+			}
+			req, err := http.NewRequestWithContext(ctx, method, server.URL+path, nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer late-fair-http-fixture")
+			client := service.MonitoringProbeHTTPClient(ctx, server.Client())
+			done := make(chan error, 1)
+			go func() {
+				response, err := client.Do(req)
+				if response != nil {
+					_, _ = io.Copy(io.Discard, response.Body)
+					_ = response.Body.Close()
+				}
+				done <- err
+			}()
+			require.Eventually(t, func() bool { return monitoringFairWaiters(t, db) == 1 }, time.Second, 5*time.Millisecond)
+			_, err = db.ExecContext(t.Context(), `CREATE FUNCTION physical_fair_delay() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_sleep(1.1); RETURN NEW; END $$;
+ CREATE TRIGGER physical_fair_delay AFTER INSERT ON monitoring_probe_budget_leases
+ FOR EACH ROW EXECUTE FUNCTION physical_fair_delay()`)
+			require.NoError(t, err)
+			require.NoError(t, repo.Release(t.Context(), held, service.MonitoringProbeTokenUsage{}))
+			select {
+			case err := <-done:
+				var denial *service.MonitoringProbeBudgetDenial
+				require.ErrorAs(t, err, &denial)
+				require.Equal(t, "concurrency_limit", denial.Reason)
+			case <-ctx.Done():
+				t.Fatal("physical request did not observe the bounded budget rejection")
+			}
+			require.Zero(t, sends.Load(), "a rolled-back late claim grants no physical request")
+			require.Zero(t, monitoringFairWaiters(t, db))
+			summary, err := repo.Summary(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, 1, summary.DayUsed)
+			require.Zero(t, summary.DayTokens)
+			require.Zero(t, summary.UsagePending)
+			require.Zero(t, summary.UsageUnknown)
+			require.Zero(t, summary.ActiveRequests)
+			_, err = db.ExecContext(t.Context(), `DROP TRIGGER physical_fair_delay ON monitoring_probe_budget_leases; DROP FUNCTION physical_fair_delay()`)
+			require.NoError(t, err)
+			ctx = budget.Context(t.Context(), server.URL, false)
+			response, err := client.Do(req.Clone(ctx))
+			require.NoError(t, err)
+			_, err = io.Copy(io.Discard, response.Body)
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			require.EqualValues(t, 1, sends.Load(), "the original caller recovers after the SQL delay is removed")
+			summary, err = repo.Summary(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, 2, summary.DayUsed, "the failed admission was not charged or replayed")
+			require.Zero(t, summary.ActiveRequests)
+			require.Zero(t, summary.UsagePending)
+			require.Zero(t, summary.UsageUnknown)
+			if path == "/v1/responses" {
+				require.EqualValues(t, 7, summary.DayTokens)
+				require.EqualValues(t, 1, summary.UsageReported)
+			} else {
+				require.Zero(t, summary.DayTokens, "management requests do not invent generation usage")
+				require.Zero(t, summary.UsageReported)
+			}
+		})
+	}
+}
+
+func TestMonitoringProbeBudgetSharedInvalidLeaseBeforeCommit(t *testing.T) {
+	for _, state := range []string{"expired", "released"} {
+		t.Run(state, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			repo := NewMonitoringProbeBudgetRepository(db)
+			_, err := repo.SaveSettings(t.Context(), monitoringBudgetPolicy())
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), fmt.Sprintf(`CREATE FUNCTION invalidate_fair_lease() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF TG_ARGV[0]='expired' THEN
+ UPDATE monitoring_probe_budget_leases SET expires_at=clock_timestamp()-interval '1 microsecond' WHERE id=NEW.id;
+ ELSE
+ UPDATE monitoring_probe_budget_leases SET released_at=clock_timestamp() WHERE id=NEW.id;
+ END IF;
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER invalidate_fair_lease AFTER INSERT ON monitoring_probe_budget_leases
+ FOR EACH ROW EXECUTE FUNCTION invalidate_fair_lease('%s')`, state))
+			require.NoError(t, err)
+			request := service.MonitoringProbeBudgetRequest{SiteHash: "invalid-lease-site", KeyHashes: []string{"invalid-lease-key"}, MeterTokens: true}
+			id, err := repo.Acquire(t.Context(), request)
+			require.ErrorIs(t, err, service.ErrMonitoringProbeBudgetLeaseLost)
+			require.Empty(t, id)
+			var counters, leases, waiters int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM monitoring_probe_budget_counters),
+ (SELECT count(*) FROM monitoring_probe_budget_leases),(SELECT count(*) FROM monitoring_probe_budget_waiters)`).Scan(&counters, &leases, &waiters))
+			require.Zero(t, counters, "no request or token allowance is consumed by an invalid grant")
+			require.Zero(t, leases, "the invalid row is rolled back, not retained as fake pending usage")
+			require.Zero(t, waiters)
+			_, err = db.ExecContext(t.Context(), `DROP TRIGGER invalidate_fair_lease ON monitoring_probe_budget_leases; DROP FUNCTION invalidate_fair_lease()`)
+			require.NoError(t, err)
+			id, err = repo.Acquire(t.Context(), request)
+			require.NoError(t, err)
+			require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{Tokens: 7, Reported: true}))
+			summary, err := repo.Summary(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, 1, summary.DayUsed)
+			require.EqualValues(t, 7, summary.DayTokens)
+			require.EqualValues(t, 1, summary.UsageReported)
+			require.Zero(t, summary.UsagePending)
 			require.Zero(t, summary.ActiveRequests)
 		})
 	}

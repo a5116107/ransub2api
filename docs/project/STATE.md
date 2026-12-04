@@ -1,8 +1,8 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.8 local_done/base08219780c; taskGo9bfe2f7d.
-PG70/cache11/cron100; Win/Linux/vet/lint0 verified.
+D8.9 local_done/basef59f7d2e6; taskGo82e53ad8.
+PG176/353.013; Linux1.358/vet/cmd and full repo lint0 pass.
 Delivery identity Git HEAD/origin; single H tree; no CI/prod.
 Next D8 scope/fairness; supplier and D3.2.12 remain separate.
 <!-- resume:end -->
@@ -70,6 +70,7 @@ Next D8 scope/fairness; supplier and D3.2.12 remain separate.
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
 | D8.8 | done | DB时钟/提交围栏；PG/cron100、Win/Linux/vet/lint0已验 |
+| D8.9 | done | FIFO写后超期/零出站/整笔回滚；PG176/Linux/vet/lint0已验 |
 | D8 | in_progress | 双版/周期/对称租约与持久完成已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |

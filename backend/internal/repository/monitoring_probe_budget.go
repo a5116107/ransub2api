@@ -155,6 +155,18 @@ type monitoringBudgetWaiter struct {
 	denial   *service.MonitoringProbeBudgetDenial
 }
 
+func (w *monitoringBudgetWaiter) expired(at time.Time) *service.MonitoringProbeBudgetDenial {
+	if !w.queued || time.Now().Before(w.deadline) {
+		return nil
+	}
+	denial := service.MonitoringProbeBudgetDenial{Reason: "concurrency_limit", Scope: "global"}
+	if w.denial != nil {
+		denial = *w.denial
+	}
+	denial.RetryAt = at.Add(time.Second)
+	return &denial
+}
+
 func (r *monitoringProbeBudgetRepository) Acquire(ctx context.Context, request service.MonitoringProbeBudgetRequest) (string, error) {
 	if request.SiteHash == "" || len(request.SiteHash) > 128 || len(request.KeyHashes) == 0 || len(request.KeyHashes) > 16 {
 		return "", service.ErrMonitoringProbeBudgetUnavailable
@@ -234,10 +246,8 @@ func (r *monitoringProbeBudgetRepository) acquire(ctx context.Context, request s
 	if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return "", err
 	}
-	if waiter.queued && !time.Now().Before(waiter.deadline) {
-		denial := *waiter.denial
-		denial.RetryAt = now.Add(time.Second)
-		return "", &denial
+	if denial := waiter.expired(now); denial != nil {
+		return "", denial
 	}
 	minute := now.UTC().Truncate(time.Minute)
 	day := now.UTC().Truncate(24 * time.Hour)
@@ -329,6 +339,20 @@ func (r *monitoringProbeBudgetRepository) acquire(ctx context.Context, request s
 	if _, err := tx.ExecContext(ctx, `DELETE FROM monitoring_probe_budget_counters WHERE ctid IN
  (SELECT ctid FROM monitoring_probe_budget_counters WHERE bucket_start<$1 ORDER BY bucket_start LIMIT 64)`, day.Add(-48*time.Hour)); err != nil {
 		return "", err
+	}
+	// An eligible FIFO ticket may expire while counters, leases or pruning wait
+	// on SQL. Do not publish that late ownership or charge its partial writes.
+	var checkedAt time.Time
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp(),EXISTS(
+ SELECT 1 FROM monitoring_probe_budget_leases WHERE id=$1 AND released_at IS NULL AND expires_at>clock_timestamp())`, id).Scan(&checkedAt, &active); err != nil {
+		return "", err
+	}
+	if denial := waiter.expired(checkedAt); denial != nil {
+		return "", denial
+	}
+	if !active {
+		return "", service.ErrMonitoringProbeBudgetLeaseLost
 	}
 	if err := tx.Commit(); err != nil {
 		return "", err
