@@ -2,7 +2,7 @@
  * Core Type Definitions for Sub2API Frontend
  */
 import type { MonitoringProbeBudgetDeferral } from './monitoringProbeBudget'
-import type { UpstreamCacheProbeInput, UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
+import type { UpstreamCacheProbeInput, UpstreamCacheProbeRun, UpstreamCacheProbeValidity } from '@/api/admin/upstreamCacheProbe'
 
 // ==================== Common Types ====================
 
@@ -3125,6 +3125,7 @@ export interface ScheduledTestPlan {
 }
 
 export interface ScheduledTestResult {
+  cache_probe_validity?: UpstreamCacheProbeValidity
   tool_call_validity?: {
     version: number; status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string; evaluated_at: string
     freshness?: { status: 'within_window' | 'expired'; valid_for_seconds: number; observed_at: string; expires_at: string }

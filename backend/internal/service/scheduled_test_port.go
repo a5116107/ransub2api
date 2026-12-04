@@ -102,6 +102,7 @@ type ScheduledTestResult struct {
 	// Derived for a detail read; never saved or accepted as rule configuration.
 	QualityMeasurementValidity *QualityMeasurementValidity `json:"quality_measurement_validity,omitempty"`
 	ToolCallValidity           *ToolCallProbeValidity      `json:"tool_call_validity,omitempty"`
+	CacheProbeValidity         *UpstreamCacheProbeValidity `json:"cache_probe_validity,omitempty"`
 	// Attempt-local Grok recovery evidence; never accepted from or stored in JSON.
 	grokRecovery *grokTestRecovery
 

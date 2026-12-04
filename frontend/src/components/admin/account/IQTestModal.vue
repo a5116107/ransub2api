@@ -266,7 +266,7 @@
               <div>{{ t('admin.accounts.pelicanTest.duration') }}：{{ run.durationMs == null ? '—' : `${(run.durationMs / 1000).toFixed(1)} s` }}</div>
             </div>
             <ToolCallProbeCard v-if="run.questionKind === TOOL_CALL_QUESTION" class="m-3" :result="run.toolCallResult" :model="run.modelId" :validity="run.toolCallValidity" />
-            <UpstreamCacheProbeResult v-else-if="run.questionKind === UPSTREAM_CACHE_QUESTION" class="m-3" :value="run.cacheProbeResult" :model="run.modelId" :account-id="account?.id" />
+            <UpstreamCacheProbeResult v-else-if="run.questionKind === UPSTREAM_CACHE_QUESTION" class="m-3" :value="run.cacheProbeResult" :validity="run.cacheProbeValidity" :model="run.modelId" :account-id="account?.id" />
             <div v-else-if="run.html" class="aspect-[4/3] bg-white dark:bg-white">
               <iframe :srcdoc="run.html" class="h-full w-full border-0" sandbox="allow-scripts" referrerpolicy="no-referrer" :title="`${t('admin.accounts.pelicanTest.output')} ${index + 1}`"></iframe>
             </div>
@@ -346,6 +346,7 @@ const testModes: TestMode[] = ['question', 'probe', 'modeltrace']
 type RunStatus = 'running' | 'success' | 'error'
 interface TestRun {
   cacheProbeResult?: PelicanTestConfig['cache_probe_result']
+  cacheProbeValidity?: ScheduledTestResult['cache_probe_validity']
   toolCallResult?: PelicanTestConfig['tool_call_result']
   toolCallValidity?: ScheduledTestResult['tool_call_validity']
   questionKind?: PelicanTestConfig['question_kind']
@@ -593,7 +594,7 @@ function previewScheduled(result: ScheduledTestResult) {
   const config = result.pelican_config
   if (config) editSchedule(config, config.model_id || modelId.value)
   const html = isTextAnswerKind(config?.question_kind) ? '' : extractHtml(result.response_text)
-  runs.value = [{ id: `scheduled-${result.id}`, cacheProbeResult: config?.cache_probe_result, toolCallResult: config?.tool_call_result, toolCallValidity: result.tool_call_validity, questionKind: config?.question_kind || 'pelican', verdict: stateProbeVerdict(result) ?? undefined, status: result.status === 'success' ? 'success' : 'error', output: config?.question_kind === UPSTREAM_CACHE_QUESTION ? '' : result.response_text, html, error: config?.question_kind === UPSTREAM_CACHE_QUESTION ? '' : result.error_message,
+  runs.value = [{ id: `scheduled-${result.id}`, cacheProbeResult: config?.cache_probe_result, cacheProbeValidity: result.cache_probe_validity, toolCallResult: config?.tool_call_result, toolCallValidity: result.tool_call_validity, questionKind: config?.question_kind || 'pelican', verdict: stateProbeVerdict(result) ?? undefined, status: result.status === 'success' ? 'success' : 'error', output: config?.question_kind === UPSTREAM_CACHE_QUESTION ? '' : result.response_text, html, error: config?.question_kind === UPSTREAM_CACHE_QUESTION ? '' : result.error_message,
     source: 'scheduled', startedAt: result.started_at, finishedAt: result.finished_at,
     durationMs: result.latency_ms, modelId: config?.model_id, reasoningEffort: config?.reasoning_effort
   }]

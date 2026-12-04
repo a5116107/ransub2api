@@ -43,6 +43,9 @@ func (e *QualityRouteEvidence) MatchesResult(result *ScheduledTestResult) bool {
 	if e == nil || (e.Version != 1 && e.Version != QualityRouteEvidenceVersion) || e.AccountID <= 0 || result == nil || result.PelicanConfig == nil {
 		return false
 	}
+	if isUpstreamCachePlan(result.PelicanConfig) {
+		return e.matchesCacheProbeResult(result)
+	}
 	if isToolCallPlan(result.PelicanConfig) {
 		p := result.PelicanConfig.ToolCallResult
 		fingerprint, err := hex.DecodeString(e.Fingerprint)

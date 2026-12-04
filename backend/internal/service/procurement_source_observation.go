@@ -114,6 +114,45 @@ type ProcurementToolCallObservation struct {
 	Validity   *ToolCallProbeValidity `json:"validity,omitempty"`
 }
 
+type ProcurementCacheProbeObservation struct {
+	Version     int                         `json:"version"`
+	Status      string                      `json:"status"`
+	ScopeStatus string                      `json:"scope_status"`
+	PlanID      int64                       `json:"plan_id,omitempty"`
+	ResultID    int64                       `json:"result_id,omitempty"`
+	StartedAt   *time.Time                  `json:"started_at,omitempty"`
+	FinishedAt  *time.Time                  `json:"finished_at,omitempty"`
+	Run         *UpstreamCacheProbeRun      `json:"run,omitempty"`
+	Validity    *UpstreamCacheProbeValidity `json:"validity,omitempty"`
+}
+
+func ProcurementCacheProbeScopeStatus(run *UpstreamCacheProbeRun, account *Account, request ProfitPreviewRequestScope) string {
+	if run == nil || account == nil || account.ID != run.AccountID || request.AccountID != run.AccountID || request.PublicModel != run.Settings.Model || request.Scope.Model != request.PublicModel {
+		return "unknown"
+	}
+	expected := request.Scope
+	expected.Version, expected.ConnectionScope, expected.Model = 0, "", account.GetMappedModel(request.PublicModel)
+	seen := false
+	for _, round := range run.Rounds {
+		if round.Scope == nil {
+			continue
+		}
+		if round.Scope.Version != availabilityRequestScopeVersion {
+			return "unknown"
+		}
+		actual := *round.Scope
+		actual.Version, actual.ConnectionScope = 0, ""
+		if actual != expected {
+			return "different"
+		}
+		seen = true
+	}
+	if seen {
+		return "matching"
+	}
+	return "unknown"
+}
+
 func ProcurementToolCallScopeCovered(scope AvailabilityRequestScope) bool {
 	return scope.Capability == "text" && billingApplicabilityScopeShapeKnown(scope) && scope.Protocol == "responses_http" && scope.Stream &&
 		scope.ServiceTier == "unspecified" && scope.ReasoningEffort == "low" && scope.IncludeEncryptedContent &&

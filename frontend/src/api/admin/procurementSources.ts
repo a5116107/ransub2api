@@ -4,6 +4,7 @@ import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementR
 import { previewProcurementScopes } from './procurementCatalog'
 import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate } from '@/utils/procurementScopeEvidence'
 import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
+import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity } from './upstreamCacheProbe'
 
 export interface ProcurementSourceUnitQuote {
   version: 1
@@ -93,7 +94,8 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
       !result.quality_evidence || !validQualityEvidence(result.quality_evidence, read.observed_at) || !result.availability_evidence || !validAvailabilityEvidence(result.availability_evidence, read.observed_at)) throw new Error('Invalid source monitoring evidence')
     if (result.tool_call_observation !== undefined && !validSourceToolObservation(result.tool_call_observation, read.observed_at, expected.scope)) throw new Error('Invalid source tool observation')
     if (result.traffic_observation !== undefined && !validSourceTraffic(result.traffic_observation, read.observed_at, item, expected.scope)) throw new Error('Invalid source traffic observation')
-  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
+    if (result.cache_probe_observation !== undefined && !validSourceCacheObservation(result.cache_probe_observation, read.observed_at, item.account_id, entry.model, expected.scope)) throw new Error('Invalid source cache observation')
+  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined || result.cache_probe_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
   const product = result.product_procurement
   if (productID === undefined ? product !== undefined : !product || product.version !== 3 || product.group_id !== productID || product.price_basis !== 'group_default' || product.sale_user_id !== undefined ||
     !integer(product.policy_revision, 0) || !Number.isFinite(product.default_d) || product.default_d < 0 || !Number.isFinite(product.threshold) || product.threshold < 0 ||
@@ -148,6 +150,27 @@ function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, 
   const r = o.rate
   return record(r) && sampleCounts(r) && sampleAt(r.latest_sample_at, r.samples) && (r.samples === 0 ? r.tokens_per_second === null && r.non_reasoning_tokens === null && r.window_ms === null :
     count(r.non_reasoning_tokens) && r.non_reasoning_tokens > 0 && nonnegative(r.window_ms) && r.window_ms > 0 && ratio(r.tokens_per_second, r.non_reasoning_tokens * 1000, r.window_ms))
+}
+
+function validSourceCacheObservation(value: unknown, observedAt: string, accountID: number, model: string, scope: ProcurementRequestScope['scope']): boolean {
+  if (!record(value) || value.version !== 1 || !['not_observed', 'historical', 'invalid_record'].includes(String(value.status)) || !['matching', 'different', 'unknown'].includes(String(value.scope_status)) ||
+    Object.keys(value).some(key => !['version', 'status', 'scope_status', 'plan_id', 'result_id', 'started_at', 'finished_at', 'run', 'validity'].includes(key))) return false
+  if (value.status !== 'historical') return value.scope_status === 'unknown' && ['plan_id', 'result_id', 'started_at', 'finished_at', 'run', 'validity'].every(key => value[key] === undefined)
+  if (!integer(value.plan_id) || !integer(value.result_id) || !instant(value.started_at) || !instant(value.finished_at) ||
+    Date.parse(value.started_at) > Date.parse(value.finished_at) || Date.parse(value.finished_at) > Date.parse(observedAt) ||
+    !validUpstreamCacheProbeValidity(value.validity, observedAt)) return false
+  try {
+    const run = readUpstreamCacheProbeRun(value.run)
+    if (run.account_id !== accountID || run.settings.model !== model || run.finished_at === null ||
+      Date.parse(run.started_at) < Date.parse(value.started_at) || Date.parse(run.finished_at) > Date.parse(value.finished_at) ||
+      value.validity.route.status === 'matching' && run.status !== 'completed') return false
+    if (value.scope_status === 'matching') {
+      const observed = run.rounds.filter(round => round.scope !== null).map(round => round.scope!)
+      const optionKeys = ['protocol', 'stream', 'service_tier', 'reasoning_effort', 'capability', 'thinking_mode', 'thinking_budget', 'protocol_options', 'reasoning_summary', 'include_encrypted_content', 'text_verbosity'] as const
+      if (!observed.length || observed.some(actual => optionKeys.some(key => (actual[key as keyof typeof actual] ?? (key === 'include_encrypted_content' ? false : key === 'thinking_budget' ? 0 : '')) !== (scope[key as keyof typeof scope] ?? (key === 'include_encrypted_content' ? false : key === 'thinking_budget' ? 0 : ''))))) return false
+    }
+    return true
+  } catch { return false }
 }
 
 function validSourceToolObservation(value: ProcurementToolCallObservation, observedAt: string, scope: ProcurementRequestScope['scope']): boolean {

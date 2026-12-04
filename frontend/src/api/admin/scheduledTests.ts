@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../client'
-import { readUpstreamCacheProbeRun } from './upstreamCacheProbe'
+import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity } from './upstreamCacheProbe'
 import type {
   ScheduledTestPlan,
   ScheduledTestResult,
@@ -25,8 +25,12 @@ function readResult<T extends ScheduledTestResult>(result: T): T {
     } catch {
       // Withdraw this record only; one malformed observation must not hide the
       // other accounts' history. Undefined means missing, null means rejected.
-      return { ...result, pelican_config: { ...config, cache_probe_result: null } }
+      return { ...result, cache_probe_validity: undefined, pelican_config: { ...config, cache_probe_result: null } }
     }
+  }
+  if (result.cache_probe_validity !== undefined && (config?.question_kind !== 'upstream_cache' || !validUpstreamCacheProbeValidity(result.cache_probe_validity) ||
+    result.cache_probe_validity.route.status === 'matching' && config?.cache_probe_result?.status !== 'completed')) {
+    return { ...result, cache_probe_validity: undefined }
   }
   return result
 }

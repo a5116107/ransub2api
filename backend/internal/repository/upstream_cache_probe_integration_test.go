@@ -292,6 +292,37 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			}
 			require.Nil(t, loaded.QualityMeasurementValidity)
 			require.Nil(t, loaded.ToolCallValidity)
+			fixtures[protocol] = map[string]any{"changed": changed, "recovered": recovered, "scheduled": &loaded}
+			require.NotNil(t, loaded.CacheProbeValidity)
+			require.Equal(t, "matching", loaded.CacheProbeValidity.Route.Status, "the runner must persist the actual cache route, not only the public result")
+			var savedConfig string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT pelican_config::text FROM scheduled_test_results WHERE id=$1`, loaded.ID).Scan(&savedConfig))
+			require.Contains(t, savedConfig, "_quality_observed_route")
+			for _, variant := range []string{"legacy", "tampered", "changed"} {
+				switch variant {
+				case "legacy":
+					_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=pelican_config-'_quality_observed_route' WHERE id=$1`, loaded.ID)
+				case "tampered":
+					_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{cache_probe_result,token_hit_rate}','0.99') WHERE id=$1`, loaded.ID)
+				case "changed":
+					_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"changed-after-cache-fixture"') WHERE id=$1`, accountID)
+				}
+				require.NoError(t, err)
+				stale, readErr := repository.NewScheduledTestResultRepository(db).GetResult(ctx, plan.ID, loaded.ID)
+				require.NoError(t, readErr)
+				require.NotEqual(t, "matching", stale.CacheProbeValidity.Route.Status, variant)
+				_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=$2::jsonb WHERE id=$1`, loaded.ID, savedConfig)
+				require.NoError(t, err)
+				if variant == "changed" {
+					_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=($2::jsonb)->'credentials' WHERE id=$1`, accountID, accountAfter)
+					require.NoError(t, err)
+					// Account revisions change only because of these two explicit fixture edits.
+					require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountAfter))
+				}
+				restored, readErr := repository.NewScheduledTestResultRepository(db).GetResult(ctx, plan.ID, loaded.ID)
+				require.NoError(t, readErr)
+				require.Equal(t, "matching", restored.CacheProbeValidity.Route.Status)
+			}
 			require.EqualValues(t, 9, sends.Load())
 			summary, err = budget.Summary(ctx)
 			require.NoError(t, err)

@@ -8,6 +8,7 @@ import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import { sourceTrafficFixture } from '@/api/admin/__tests__/sourceTraffic.fixture'
 import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
+import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 
 vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, te: () => true, locale: ref('en') }) }))
 vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), readProcurementSourceMonitoring: vi.fn() }))
@@ -29,6 +30,19 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
+  it('shows cached synthetic history separately from business hit rate and current source gates', async () => {
+    const data = result(), run = upstreamCacheResult(); run.account_id = 9; run.settings.model = entry().model
+    Object.assign(data.result, { cache_probe_observation: { version: 1, status: 'historical', scope_status: 'different', plan_id: 2, result_id: 3,
+      started_at: run.started_at, finished_at: run.finished_at, run, validity: { version: 1, evaluated_at: data.observed_at, route: { status: 'changed', reason: 'route_changed' } } } })
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValueOnce(data)
+    const w = view(); await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-cache-status"]').text()).toContain('cacheHistorical')
+    expect(w.get('[data-testid="source-cache-scope"]').text()).toContain('different')
+    expect(w.get('[data-testid="source-cache-details"]').find('[data-testid="upstream-cache-result"]').exists()).toBe(true)
+    expect(w.get('[data-testid="upstream-cache-route-validity"]').text()).toContain('route_changed')
+    await w.setProps({ entry: { ...entry(), reasoning_effort: 'low' } })
+    expect(w.find('[data-testid="source-cache-details"]').exists()).toBe(false)
+  })
   it('selects a named product on demand, withdraws stale responses and clears the optional selection', async () => {
     const w = view(), select = w.getComponent(Select)
     expect(listGroups).not.toHaveBeenCalled()

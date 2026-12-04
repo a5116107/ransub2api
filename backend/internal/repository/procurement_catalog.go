@@ -289,23 +289,17 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			return nil, err
 		}
 	}
-	var tool *scheduledTestResultRead
-	if includeObservations && source != nil && service.ProcurementToolCallScopeCovered(requests[0].Scope) {
-		var planID, resultID int64
-		// Select the latest attempt, never the last pass. Frozen public model
-		// identity survives later rule edits, which the detail reader invalidates.
-		err = tx.QueryRowContext(ctx, `SELECT p.id,r.id FROM scheduled_test_plans p
- JOIN scheduled_test_results r ON r.plan_id=p.id
- WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
- ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, requests[0].AccountID, service.ToolCallQuestionKind, requests[0].PublicModel).Scan(&planID, &resultID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if err == nil {
-			tool, err = readScheduledTestResultInTx(ctx, tx, planID, resultID)
+	var tool, cache *scheduledTestResultRead
+	if includeObservations && source != nil {
+		if service.ProcurementToolCallScopeCovered(requests[0].Scope) {
+			tool, err = readProcurementLatestScheduled(ctx, tx, requests[0], service.ToolCallQuestionKind)
 			if err != nil {
 				return nil, err
 			}
+		}
+		cache, err = readProcurementLatestScheduled(ctx, tx, requests[0], service.UpstreamCacheQuestionKind)
+		if err != nil {
+			return nil, err
 		}
 	}
 	var traffic *service.ProcurementSourceTrafficObservation
@@ -333,6 +327,18 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
 			if includeObservations && result.SourceObservation != nil {
 				result.Traffic = traffic
+				result.CacheProbe = &service.ProcurementCacheProbeObservation{Version: 1, Status: "not_observed", ScopeStatus: "unknown"}
+				if cache != nil {
+					sample := cache.assess(out.ObservedAt)
+					result.CacheProbe.Status = "invalid_record"
+					if cfg := sample.PelicanConfig; cfg != nil && cfg.CacheProbeResult != nil && cfg.CacheProbeResult.AccountID == request.AccountID && cfg.CacheProbeResult.Settings.Model == request.PublicModel {
+						result.CacheProbe = &service.ProcurementCacheProbeObservation{Version: 1, Status: "historical",
+							ScopeStatus: service.ProcurementCacheProbeScopeStatus(cfg.CacheProbeResult, byID[request.AccountID], request),
+							PlanID:      sample.PlanID, ResultID: sample.ID, StartedAt: &sample.StartedAt, FinishedAt: &sample.FinishedAt,
+							Run: cfg.CacheProbeResult, Validity: sample.CacheProbeValidity}
+					}
+				}
+
 				result.ToolCall = &service.ProcurementToolCallObservation{Version: 1, Status: "scope_not_covered"}
 				if service.ProcurementToolCallScopeCovered(request.Scope) {
 					result.ToolCall.Status = "not_observed"
@@ -458,4 +464,21 @@ func loadProcurementSources(ctx context.Context, db sqlQueryer, product *service
 		return nil, err
 	}
 	return out, nil
+}
+
+// Share the existing detail reader and its private route checks. Latest means
+// latest attempt, including failure/deferment, not the most recent green sample.
+func readProcurementLatestScheduled(ctx context.Context, tx *sql.Tx, request service.ProfitPreviewRequestScope, kind string) (*scheduledTestResultRead, error) {
+	var planID, resultID int64
+	err := tx.QueryRowContext(ctx, `SELECT p.id,r.id FROM scheduled_test_plans p
+ JOIN scheduled_test_results r ON r.plan_id=p.id
+ WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
+ ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, request.AccountID, kind, request.PublicModel).Scan(&planID, &resultID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return readScheduledTestResultInTx(ctx, tx, planID, resultID)
 }

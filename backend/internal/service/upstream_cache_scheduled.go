@@ -2,11 +2,58 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 )
 
 const UpstreamCacheQuestionKind = "upstream_cache"
+
+// A read-time configuration check, never cache freshness or supply admission.
+type UpstreamCacheProbeValidity struct {
+	Version     int                              `json:"version"`
+	EvaluatedAt time.Time                        `json:"evaluated_at"`
+	Route       *QualityMeasurementRouteValidity `json:"route"`
+}
+
+func upstreamCacheProbeMeasurementHash(result *ScheduledTestResult) string {
+	return qualityMeasurementHash([]any{"upstream-cache-route-v1", result.PelicanConfig.ModelID, result.PelicanConfig.CacheProbe, result.PelicanConfig.CacheProbeResult,
+		qualityMeasurementSQLTime(result.StartedAt).UTC(), qualityMeasurementSQLTime(result.FinishedAt).UTC()})
+}
+
+func (e *QualityRouteEvidence) matchesCacheProbeResult(result *ScheduledTestResult) bool {
+	run := result.PelicanConfig.CacheProbeResult
+	fingerprint, err := hex.DecodeString(e.Fingerprint)
+	if run == nil || result.StartedAt.IsZero() || run.Version != 1 || run.Status != "completed" || result.Status != "success" || run.RouteContinuity != "same_configured_route" ||
+		run.Settings.Validate() != nil || run.AccountID != e.AccountID || run.Settings.Model != result.PelicanConfig.ModelID ||
+		run.PlannedWarmRounds < 1 || len(run.Rounds) != run.PlannedWarmRounds+1 || run.ObservedWarmRounds != run.PlannedWarmRounds ||
+		qualityMeasurementHash(result.PelicanConfig.CacheProbe) != qualityMeasurementHash(&run.Settings) ||
+		run.FinishedAt == nil || run.StartedAt.IsZero() || run.FinishedAt.Before(run.StartedAt) ||
+		qualityMeasurementSQLTime(run.StartedAt).Before(qualityMeasurementSQLTime(result.StartedAt)) || qualityMeasurementSQLTime(*run.FinishedAt).After(qualityMeasurementSQLTime(result.FinishedAt)) ||
+		e.Version != QualityRouteEvidenceVersion || err != nil || len(fingerprint) != 32 || len(e.Fingerprint) != 64 || e.Fingerprint != strings.ToLower(e.Fingerprint) ||
+		e.ConnectionID != "" || e.ConnectionRevision != 0 || e.FaultVersion != nil || e.FaultRound != "" {
+		return false
+	}
+	for _, round := range run.Rounds {
+		if round.Status != "completed" || round.Scope == nil || run.Rounds[0].Scope == nil || *round.Scope != *run.Rounds[0].Scope {
+			return false
+		}
+	}
+	return !e.ObservedAt.IsZero() && qualityMeasurementSQLTime(e.ObservedAt).Equal(qualityMeasurementSQLTime(*run.FinishedAt)) &&
+		e.MeasurementHash == upstreamCacheProbeMeasurementHash(result)
+}
+
+func recordUpstreamCacheRoute(result *ScheduledTestResult) {
+	result.QualityRouteEvidence, result.CacheProbeValidity = nil, nil
+	if run := result.PelicanConfig.CacheProbeResult; run != nil && run.route != nil {
+		evidence := *run.route
+		evidence.MeasurementHash, evidence.ObservedAt = upstreamCacheProbeMeasurementHash(result), *run.FinishedAt
+		if evidence.MatchesResult(result) {
+			result.QualityRouteEvidence = &evidence
+		}
+	}
+}
 
 func isUpstreamCachePlan(cfg *PelicanTestConfig) bool {
 	return cfg != nil && cfg.QuestionKind == UpstreamCacheQuestionKind
@@ -84,6 +131,7 @@ func (s *AccountTestService) runUpstreamCacheBackground(ctx context.Context, acc
 	}
 	finished := time.Now().UTC()
 	result.FinishedAt, result.LatencyMs = finished, finished.Sub(started).Milliseconds()
+	recordUpstreamCacheRoute(result)
 	snapshot.AvailabilityResult = &AvailabilityProbeResult{Version: 1, Status: "inconclusive", Reason: "cache_probe_not_availability", StartedAt: started, FinishedAt: finished}
 	return result, nil
 }

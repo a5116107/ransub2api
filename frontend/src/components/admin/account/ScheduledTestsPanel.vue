@@ -414,7 +414,7 @@
                 </div>
 
                 <ToolCallProbeCard v-if="result.pelican_config?.question_kind === TOOL_CALL_QUESTION" class="mt-2" :result="result.pelican_config.tool_call_result" :model="result.pelican_config.model_id" :validity="result.tool_call_validity" />
-                <UpstreamCacheProbeResult v-if="result.pelican_config?.question_kind === UPSTREAM_CACHE_QUESTION" :value="result.pelican_config.cache_probe_result" :model="result.pelican_config.model_id" :account-id="accountId" />
+                <UpstreamCacheProbeResult v-if="result.pelican_config?.question_kind === UPSTREAM_CACHE_QUESTION" :value="result.pelican_config.cache_probe_result" :validity="result.cache_probe_validity" :model="result.pelican_config.model_id" :account-id="accountId" />
                 <div v-if="pelicanConfig" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                   {{ t('admin.accounts.pelicanTest.sourceScheduled') }} · {{ result.pelican_config?.model_id || '—' }} / {{ result.pelican_config?.reasoning_effort || '—' }}
                 </div>

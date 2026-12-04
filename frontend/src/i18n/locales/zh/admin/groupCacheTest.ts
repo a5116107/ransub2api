@@ -26,6 +26,15 @@ export default {
     "interval": "设置等待",
     "physicalIdle": "实际空闲",
     "physicalAt": "本机 HTTP 开始 / 正文结束",
+    "readRoute": {
+      "route_matches": "读取时配置线路仍一致；不代表当前缓存仍可复用或允许调度。核对时间",
+      "route_changed": "配置线路已变，旧缓存观测不代表当前 Key 或线路。核对时间",
+      "connection_changed": "连接已变，旧缓存观测不代表当前连接。核对时间",
+      "account_unavailable": "账号已不可用，仅保留历史缓存观测。核对时间",
+      "connection_unavailable": "连接已不可用，仅保留历史缓存观测。核对时间",
+      "route_not_observed": "未采集可复核的历史线路证明；只显示当时观测，不判断当前缓存。",
+      "invalid_route_evidence": "历史线路证明不完整或与记录不符，仅保留原观测。核对时间"
+    },
     "reuse": {
       "observed": "本机观测：空闲约 {seconds} 秒后仍有缓存读取（{measured} 次暖轮中 {hits} 次读取）。不是供应商 TTL，也不代表跨 Key 共享。",
       "noHit": "本机已测最长空闲约 {seconds} 秒，本次 {measured} 次暖轮均未读取缓存；这不代表缓存已过期。",

@@ -10,6 +10,19 @@ export interface UpstreamCacheProbeInput {
   reasoning_effort: string
   service_tier: string
 }
+export interface UpstreamCacheProbeValidity {
+  version: 1
+  evaluated_at: string
+  route: { status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string }
+}
+
+export function validUpstreamCacheProbeValidity(value: unknown, observedAt?: string): value is UpstreamCacheProbeValidity {
+  const v = record(value), route = record(v.route)
+  const reasons: Record<string, string[]> = { matching: ['route_matches'], changed: ['route_changed', 'connection_changed'], unavailable: ['account_unavailable', 'connection_unavailable'], unknown: ['route_not_observed', 'invalid_route_evidence'] }
+  return keys(v, 'version evaluated_at route') && v.version === 1 && date(v.evaluated_at) &&
+    (observedAt === undefined || date(observedAt) && Date.parse(String(v.evaluated_at)) <= Date.parse(observedAt)) &&
+    keys(route, 'status reason') && typeof route.status === 'string' && !!reasons[route.status]?.includes(String(route.reason))
+}
 export interface UpstreamCacheProbeRound {
   physical?: { version: number; started_at: string; finished_at: string; idle_ms: number | null }
   index: number

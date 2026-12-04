@@ -6255,3 +6255,18 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 资源：只复用原Go模块/构建缓存、原PG/Redis数据目录与原前端构建目录，不新增镜像或源码副本。Linux tmpfs随专用--rm容器退出回收。历史宿主拒删的H:/Root/DevCache/tmp/sub2api-d7.4-source-map/dist本轮复用后为300文件/10535492B，保留该外部等待，不再请求删除或以移动绕行；原清理总等待不虚减。应用回退保留结果JSON，旧后端忽略新增字段；前后端须同版，旧严格前端遇新后端字段会拒判，不回填或追认旧观测。
 
 - 最终终验：原15513退出0，Linux Go1.27.4终稿双轮service0.803s及三包unit,integration vet通过；原41736退出0，完整service/repository原规则lint输出0 issues，无fast/diff过滤或新增抑制。终稿源码摘要仍4a689fb9，原Win5.955s/1.223s、PG58.627s/UI180/浏览器290/构建证据分别匹配其未变输入。原STATE/12.1.53/任务行原位标D5.4.8本地done，原28项20done/8进行中保持；D3.2.12、实际供应组/缓存域/存活、自动成员/主备及生产仍开放。随后仅按继承授权在原分支本地提交并同步origin，Git HEAD/远程分支是最终交付身份；本轮无CI/PR/合并/发行/部署。
+
+
+## 2026-12-04 D5.4.9：缓存历史线路复核与来源工作台同源关联
+
+- 基线4887354b5，唯一H树/原开发分支继续；前轮.8已同步是实质进展。本轮先在原12.1.54/任务行与STATE存契约，沿原缓存结果和来源工作台闭合观察链，不CI/PR/生产，不新增表/worker/探测调用/依赖或副本。原D3.2.12引擎/真实身份、供应商实际组/缓存域/存活和自动资格保持独立。
+- 原源码只保存当次缓存结论，私有线路未进原结果信封，来源监测只联业务缓存和工具样本。首红测service1.530s：完整HTTP缓存结果QualityRouteEvidence为nil；前端两套246项中7fail/239pass，既不拒他账号/模型/未来读/错线路元数据/矛盾usage/撤销来源的缓存记录，也无工作台结果入口。原位复用QualityRouteEvidence与私有_quality_observed_route，完整缓存运行按公共设置/结果/规范化结果起止绑定hash，只由实际同路全轮冻结；旧/缺证据/篡改不补成matching。原记录器会清理执行器证据，现于同入口只从宿主实际run.route重绑，JSON注入没有该私有路径。
+- 原历史详情和来源预演共享readScheduledTestResultInTx/readQualityRoute，在同SQL快照末端时钟区分matching/changed/unavailable/unknown；复用原账号/固定组/代理/协议指纹，观测年龄和当前缓存资格分开。新增公开cache_probe_validity只含版本/核对时间/状态与原因，不暴露Key/URL/前缀/私有摘要。默认无缓存期限，不产生fresh/TTL或调度许可。原配置门/账单/成员不变；未改普通答题与工具判定。
+- 原来源预演对匹配登记按账号/公共模型选最近保留尝试，不挑最后成功；两种历史读取原位抽为同一SQL/detail helper，不留旧查询副本。cache_probe_observation分历史/未观测/坏记录、独立scope匹配/不同/未知，映射后的真实模型/协议/stream/Fast/effort/能力与输出选项逐项比较。来源撤回/改版不附带旧结论，SQL失败不伪装无记录。原SourceModelMonitoring增加历史区块并复用原UpstreamCacheProbeResult，原定时/IQ详情同组件接读时复核；业务命中率、下游Key和合成上游观测继续分开。
+- 中间验证失败保留：一次Go运行开始后仍在补服务/仓储契约导致编译输入不一致，未认作生产缺陷或成功，后续终验只在输入稳定后启动。扩大Win回归发现CompositeTextCost错组选组预期仍为account_binding_changed，实际早在同物理scope证据撤回时以procurement_text_cost_unavailable零发送拒绝；仅更新过时断言，没有放宽出站。首PG54.271s：原来源夹具在固定组下仍用v1质量证据，且新缓存夹具沿用replyOK=false而收到500；显式新夹具升级v2并设独立健康响应/恢复。第二PG54.293s：源缓存历史/线路已过，后续原Apply-only可用夹具无decision_route_version而按D3.2.14回到unknown；该合成夹具显式写当前私有v2决定版本，真实缓存HTTP/runner证明仍由原生链产生，不冒称手填字段是供应商运行证据。未修改既有严格生产门或将失败改成skip。
+- 最终Windows扩大unit双轮race service102.182s/admin1.219s，2814条pass事件/0fail/skip；最终真实PG原缓存9协议+原来源完整组合双轮59.739s退出0，包含真实HTTP→runner→私有保存→新仓储/管理员GET、legacy/篡改/换Key拒证与恢复、最新延期不回退旧绿、scope/权限/无额外发送和完整原保护。显式测试换Key产生额外两次配置修订，既有整行对照保留相应准确差量；真实HTTP原9调用/18018实际回传Token与活动租约0不变。PG/Redisfinally正常退出。
+- 前端最终10套453pass/0fail；17路径ESLint --max-warnings=0（2.437s）、vue-tsc（53.266s）、复用原构建目录Vite（56.703s）均退出0，保留原Browserslist/动态导入/大chunk提示。原17文件静态证据与最终输入匹配；后续仅仓储测试夹具调整，未重复前端构建。浏览器首轮因独立挂载夹具漏调用原懒加载翻译器导致标签未加载，改夹具调用loadLocaleMessages，不改生产i18n或忽略错误。原生PG输出cache-source-native-preview.json用于真实Edge交互；浏览器/完整lint/Linux仍沿现有句柄终验，结果后续追加。
+
+- 最终原60383退出0：三包unit,integration vet后完整service/repository原规则lint输出0 issues，无fast/diff过滤或新增抑制；原46996退出0：Linux Go1.27.4扩大同范围双轮service72.650s、三包vet及全部cmd构建完成LINUX_CACHE_SOURCE_OK。之后误排的一条额外Linux仓储命令含不存在的overlay且CGO关闭却带race，审查后在复制工具链阶段停止自有容器，未执行该无效检查、不计为验证成功；容器/tmp为任务自有--rm资源，原有效Linux/PG证据未变。
+- 最终真实Edge原63081退出0：中英390/1440×明暗8组合113检查，80次原来源预演API调用及16次初读/独立刷新；历史结论、读取时线路、不同scope、旧证据/旧API/无记录/坏usage、503撤旧和恢复均通过，0错误/外部请求/横溢。第二次浏览器在英文恢复断言处因Cache首字母大小写失败，修测试匹配后复验，未改生产翻译或放宽状态。4张截图及cache-source-ui.json保留最小证据，页面挂载的是当前Source/Result与原CSS/i18n/API，服务端只供本地PG读回夹具，不代表生产已加载或供应商准确性。
+- 最终31个Go/TS/Vue路径NUL+LF摘要b9866dc9e5f40571c21a503f6abe5e8641f91168be5a0aefa6fc90ec3c7b3b27；已验证输入匹配，不因文档变化重复后端/前端。原12.1.54、任务行和STATE标本地done；原28项20done/8进行中不变，D5实际组/缓存域/存活、D3.2.12引擎/身份、C2自动成员/主备与生产仍开放。私有信封不回填旧结果，公开字段只读；旧应用回退会丢失本项读时复核，不宣称严格混版。按继承授权随后只提交同步原自有开发分支，不CI/PR/合并/发行/部署；Git HEAD/origin为交付身份。

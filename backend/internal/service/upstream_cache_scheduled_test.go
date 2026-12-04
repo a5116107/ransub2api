@@ -155,7 +155,22 @@ func TestUpstreamCacheScheduledNativeHTTPAndBudget(t *testing.T) {
 				require.True(t, result.monitoringBudgetAdmitted)
 				require.EqualValues(t, sends.Load(), budget.released)
 				require.Nil(t, result.QualityJudgment)
-				require.Nil(t, result.QualityRouteEvidence)
+				if result.Status == "success" {
+					require.NotNil(t, result.QualityRouteEvidence, "a complete cache sample needs a private persisted route proof")
+					require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+					proof := *result.QualityRouteEvidence
+					data, err := json.Marshal(result)
+					require.NoError(t, err)
+					var copy ScheduledTestResult
+					require.NoError(t, json.Unmarshal(data, &copy))
+					require.True(t, proof.MatchesResult(&copy), "SQL/JSON roundtrip keeps the sample binding")
+					copy.PelicanConfig.CacheProbeResult.Settings.PrefixBlocks++
+					require.False(t, proof.MatchesResult(&copy), "editing public probe settings cannot reuse private proof")
+					recordQualityMeasurement(&ScheduledTestPlan{AccountID: account.ID, ModelID: model, PelicanConfig: cfg}, result)
+					require.NotNil(t, result.QualityRouteEvidence, "the original runner recorder preserves host-captured cache proof")
+				} else {
+					require.Nil(t, result.QualityRouteEvidence)
+				}
 				require.Empty(t, result.QualityAction)
 				require.False(t, retryableQualityAnswer(cfg, result))
 				require.Empty(t, result.ResponseText)

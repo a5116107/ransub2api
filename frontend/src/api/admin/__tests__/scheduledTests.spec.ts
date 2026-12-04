@@ -12,6 +12,22 @@ beforeEach(() => {
   vi.mocked(apiClient.post).mockReset(); vi.mocked(apiClient.put).mockReset()
 })
 
+describe('cache history route metadata', () => {
+  it.each(['valid', 'wrong-reason', 'foreign-kind', 'incomplete-run', 'private-route'])('preserves historical evidence without trusting %s route metadata', async scenario => {
+    const run = upstreamCacheResult()
+    const result = { id: 8, plan_id: 4, pelican_config: { question_kind: 'upstream_cache', model_id: run.settings.model, cache_probe_result: run },
+      cache_probe_validity: { version: 1, evaluated_at: new Date().toISOString(), route: { status: 'matching', reason: 'route_matches' } } }
+    if (scenario === 'wrong-reason') result.cache_probe_validity.route.reason = 'route_changed'
+    if (scenario === 'foreign-kind') result.pelican_config.question_kind = 'pelican'
+    if (scenario === 'incomplete-run') { Object.assign(run, { status: 'stopped', verdict: 'insufficient', reason: 'canceled', request_hit_rate: null, token_hit_rate: null }) }
+    if (scenario === 'private-route') Object.assign(result.cache_probe_validity.route, { fingerprint: 'private' })
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: result })
+    const loaded = await getResult(4, 8)
+    if (scenario === 'valid') expect(loaded.cache_probe_validity).toEqual(result.cache_probe_validity)
+    else expect(loaded.cache_probe_validity).toBeUndefined()
+  })
+})
+
 describe('reusable quality templates API', () => {
   it('persists and reloads configuration through the pure preset endpoint, never the distributing group-rule endpoint', async () => {
     const body = { name: 'Saved probe', model_id: 'test-model', cron_expression: '*/30 * * * *', enabled: true, max_results: 100,

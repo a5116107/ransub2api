@@ -1,10 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defaultUpstreamCacheProbeInput, readUpstreamCacheProbeRun, runUpstreamCacheProbe, validUpstreamCacheProbeInput, validUpstreamCacheScheduleInput, type UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
+import { defaultUpstreamCacheProbeInput, readUpstreamCacheProbeRun, runUpstreamCacheProbe, validUpstreamCacheProbeInput, validUpstreamCacheScheduleInput, validUpstreamCacheProbeValidity, type UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
 
 import { upstreamCacheResult, upstreamCacheReuseResult, upstreamGeminiCacheResult, upstreamMessagesCacheResult } from './upstreamCacheProbe.fixture'
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 describe('upstream cache probe contract', () => {
+  it.each([
+    ['matching', 'route_matches'], ['changed', 'route_changed'], ['changed', 'connection_changed'],
+    ['unavailable', 'account_unavailable'], ['unavailable', 'connection_unavailable'],
+    ['unknown', 'route_not_observed'], ['unknown', 'invalid_route_evidence'],
+  ])('keeps the read-time route %s/%s independent of cache TTL', (status, reason) => {
+    expect(validUpstreamCacheProbeValidity({ version: 1, evaluated_at: '2026-12-04T00:00:00Z', route: { status, reason } }, '2026-12-04T00:00:00Z')).toBe(true)
+  })
+  it.each([null, {}, { version: 2 },
+    { version: 1, evaluated_at: '2026-12-05T00:00:00Z', route: { status: 'matching', reason: 'route_matches' } },
+    { version: 1, evaluated_at: '2026-12-04T00:00:00Z', route: { status: 'matching', reason: 'route_changed' } },
+    { version: 1, evaluated_at: '2026-12-04T00:00:00Z', route: { status: 'matching', reason: 'route_matches', fingerprint: 'private' } },
+    { version: 1, evaluated_at: '2026-12-04T00:00:00Z', route: { status: 'matching', reason: 'route_matches' }, eligible: true },
+  ])('rejects invalid/private or unsupported read-time route metadata %#', value => {
+    expect(validUpstreamCacheProbeValidity(value, '2026-12-04T00:00:00Z')).toBe(false)
+  })
   it('accepts measured adjacent idle evidence without deriving a provider TTL', () => {
     const run = upstreamCacheReuseResult()
     expect(readUpstreamCacheProbeRun(run)).toEqual(run)

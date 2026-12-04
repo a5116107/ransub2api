@@ -359,7 +359,8 @@ func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T)
 				case "wrong-key":
 					key, want = "not-the-wire-key", "procurement_text_cost_unavailable"
 				case "wrong-group":
-					want = "account_binding_changed"
+					// Fixed-group wire evidence is withdrawn before account rebinding.
+					want = "procurement_text_cost_unavailable"
 				case "tools":
 					body, want = strings.TrimSuffix(body, "}")+`,"tools":[{"type":"web_search"}]}`, "procurement_text_cost_unavailable"
 				case "disabled":

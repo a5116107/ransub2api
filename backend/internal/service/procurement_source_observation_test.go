@@ -414,3 +414,63 @@ func TestProcurementSourceObservationNeverReusesChangedExpiredOrPausedEvidence(t
 		})
 	}
 }
+
+func TestProcurementCacheProbeScopeIsHistoricalAndExact(t *testing.T) {
+	for _, scenario := range []string{"same", "mapped-model", "wrong-model", "wrong-account", "wrong-public", "wrong-request-model", "no-account", "no-run", "no-scope", "old-scope", "protocol", "non-stream", "fast", "effort", "capability", "summary", "encrypted", "verbosity", "partial-missing-scope"} {
+		t.Run(scenario, func(t *testing.T) {
+			account := &Account{ID: 7, Credentials: map[string]any{"model_mapping": map[string]any{"public": "wire"}}}
+			scope := AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "wire", Stream: true, ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}
+			request := ProfitPreviewRequestScope{AccountID: 7, PublicModel: "public", Scope: scope}
+			request.Scope.Model = "public"
+			run := &UpstreamCacheProbeRun{AccountID: 7, Settings: UpstreamCacheProbeInput{Model: "public"}, Rounds: []UpstreamCacheProbeRound{{Scope: &scope}}}
+			want := "different"
+			switch scenario {
+			case "same", "mapped-model":
+				want = "matching"
+			case "wrong-model":
+				scope.Model = "other"
+			case "wrong-account":
+				request.AccountID++
+				want = "unknown"
+			case "wrong-public":
+				request.PublicModel = "other"
+				want = "unknown"
+			case "wrong-request-model":
+				request.Scope.Model = "other"
+				want = "unknown"
+			case "no-account":
+				account = nil
+				want = "unknown"
+			case "no-run":
+				run = nil
+				want = "unknown"
+			case "no-scope":
+				run.Rounds = nil
+				want = "unknown"
+			case "old-scope":
+				scope.Version = 1
+				want = "unknown"
+			case "protocol":
+				request.Scope.Protocol = "responses_ws_v2"
+			case "non-stream":
+				request.Scope.Stream = false
+			case "fast":
+				request.Scope.ServiceTier = "priority"
+			case "effort":
+				request.Scope.ReasoningEffort = "high"
+			case "capability":
+				request.Scope.Capability = "client_function"
+			case "summary":
+				request.Scope.ReasoningSummary = "auto"
+			case "encrypted":
+				request.Scope.IncludeEncryptedContent = true
+			case "verbosity":
+				request.Scope.TextVerbosity = "high"
+			case "partial-missing-scope":
+				run.Rounds = append(run.Rounds, UpstreamCacheProbeRound{})
+				want = "matching"
+			}
+			require.Equal(t, want, ProcurementCacheProbeScopeStatus(run, account, request))
+		})
+	}
+}

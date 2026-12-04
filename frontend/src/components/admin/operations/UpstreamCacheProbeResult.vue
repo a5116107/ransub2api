@@ -6,6 +6,7 @@
       <p v-if="result.reuse" class="text-sm" data-testid="upstream-cache-reuse">{{ t('admin.groupCacheTest.upstream.reuse.' + (result.reuse.longest_hit_idle_ms === null ? 'noHit' : 'observed'), { seconds: ((result.reuse.longest_hit_idle_ms ?? result.reuse.longest_tested_idle_ms) / 1000).toFixed(3), measured: result.reuse.measured_warm_rounds, hits: result.reuse.hit_warm_rounds }) }}</p>
       <p v-else class="text-sm" data-testid="upstream-cache-reuse-unknown">{{ t('admin.groupCacheTest.upstream.reuse.unknown') }}</p>
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.groupCacheTest.upstream.boundary') }}</p>
+      <p class="text-sm" data-testid="upstream-cache-route-validity">{{ t('admin.groupCacheTest.upstream.readRoute.' + (validity?.route.reason ?? 'route_not_observed')) }}<span v-if="validity"> · {{ validity.evaluated_at }}</span></p>
       <p v-if="result.status !== 'completed'" role="status" class="text-sm text-amber-700 dark:text-amber-300">{{ t('admin.groupCacheTest.upstream.states.' + result.status) }} · {{ reason(result.reason) }}</p>
       <MonitoringProbeBudgetNotice v-if="result.budget_deferral" :deferral="result.budget_deferral" :title="t('modelTrace.budgetPaused')" data-testid="scheduled-budget-deferral" />
       <div class="overflow-x-auto"><table class="w-full whitespace-nowrap text-left text-sm tabular-nums"><thead><tr><th class="p-2">{{ t('admin.groupCacheTest.round') }}</th><th class="p-2">{{ t('admin.groupCacheTest.upstream.interval') }}</th><th class="p-2">{{ t('admin.groupCacheTest.upstream.physicalIdle') }}</th><th class="p-2">{{ t('admin.groupCacheTest.input') }}</th><th class="p-2">{{ t('admin.groupCacheTest.cacheRead') }}</th><th class="p-2">{{ t('admin.groupCacheTest.cacheWrite') }}</th><th class="p-2">{{ t('admin.groupCacheTest.hitRate') }}</th><th class="p-2">{{ t('admin.groupCacheTest.firstText') }}</th></tr></thead><tbody><tr v-for="round in result.rounds" :key="round.index" class="border-t border-gray-100 dark:border-dark-700"><td class="p-2">{{ round.index }} · {{ t('admin.groupCacheTest.upstream.states.' + round.status) }}</td><td class="p-2">{{ round.interval_ms }} ms</td><td class="p-2">{{ idle(round.physical?.idle_ms) }}</td><td class="p-2">{{ round.cache?.input_tokens ?? '—' }}</td><td class="p-2">{{ round.cache?.read_tokens ?? '—' }}</td><td class="p-2">{{ round.cache?.write_tokens ?? '—' }}</td><td class="p-2">{{ percent(round.cache?.read_ratio ?? null) }}</td><td class="p-2">{{ round.first_text_ms === null ? '—' : round.first_text_ms.toFixed(0) + ' ms' }}</td></tr></tbody></table></div>
@@ -17,10 +18,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { readUpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
+import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity } from '@/api/admin/upstreamCacheProbe'
 import MonitoringProbeBudgetNotice from '../account/MonitoringProbeBudgetNotice.vue'
 
-const props = defineProps<{ value?: unknown; accountId?: number | null; model?: string }>()
+const props = defineProps<{ value?: unknown; accountId?: number | null; model?: string; validity?: unknown }>()
 const { t, te } = useI18n()
 const result = computed(() => {
   if (props.value == null) return null
@@ -31,6 +32,7 @@ const result = computed(() => {
   } catch { return null }
 })
 const verdictClass = computed(() => result.value?.verdict === 'hit_observed' ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300' : result.value?.verdict === 'no_hit_observed' ? 'bg-red-50 text-red-800 dark:bg-red-950/30 dark:text-red-300' : 'bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300')
+const validity = computed(() => validUpstreamCacheProbeValidity(props.validity) && (props.validity.route.status !== 'matching' || result.value?.status === 'completed') ? props.validity : null)
 const percent = (value: number | null) => value === null ? '—' : (value * 100).toFixed(1) + '%'
 const idle = (value: number | null | undefined) => value == null ? '—' : Number(value.toFixed(3)) + ' ms'
 const reason = (code: string) => { const key = 'admin.groupCacheTest.upstream.reasons.' + code; return te(key) ? t(key) : t('admin.groupCacheTest.upstream.reasons.unknown') }

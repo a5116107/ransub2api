@@ -50,6 +50,19 @@
           </details>
         </template>
       </section>
+      <section v-if="state === 'matching'" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="source-cache-history">
+        <h4 class="text-sm font-medium">{{ t(p + '.cacheTitle') }}</h4>
+        <p class="text-sm" data-testid="source-cache-status">{{ t(p + (cache?.status === 'historical' ? '.cacheHistorical' : cache?.status === 'invalid_record' ? '.cacheInvalid' : cache?.status === 'not_observed' ? '.cacheNotObserved' : '.cacheNotLinked')) }}</p>
+        <template v-if="cache?.status === 'historical'">
+          <p class="text-sm" data-testid="source-cache-verdict">{{ t('admin.groupCacheTest.upstream.verdict.' + cache.run?.verdict) }}</p>
+          <p class="text-sm" data-testid="source-cache-scope">{{ t(p + '.cacheScopes.' + cache.scope_status) }}</p>
+          <p class="text-xs text-gray-500">{{ t(p + '.cacheRecord') }} #{{ cache.plan_id }} / #{{ cache.result_id }} · {{ formatDateTimeToMinute(cache.finished_at!, locale) }}</p>
+          <details data-testid="source-cache-details">
+            <summary class="cursor-pointer text-sm">{{ t('upstreamOps.sources.details') }}</summary>
+            <UpstreamCacheProbeResult :value="cache.run" :validity="cache.validity" :account-id="item.account_id" :model="entry.model" />
+          </details>
+        </template>
+      </section>
       <section v-if="state === 'matching' && snapshot.result.tool_call_observation" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600">
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="text-sm font-medium">{{ t(p + '.toolTitle') }}</h4>
@@ -82,6 +95,7 @@ import ToolCallProbeCard from '../account/ToolCallProbeCard.vue'
 import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
 import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
 import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
+import UpstreamCacheProbeResult from './UpstreamCacheProbeResult.vue'
 import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
@@ -122,6 +136,7 @@ const state = computed(() => {
 })
 const reason = computed(() => state.value === 'expired' ? undefined : snapshot.value?.result.source_observation?.reason)
 const tool = computed(() => snapshot.value?.result.tool_call_observation)
+const cache = computed(() => snapshot.value?.result.cache_probe_observation)
 const traffic = computed(() => snapshot.value?.result.traffic_observation)
 const trafficStats = computed(() => traffic.value?.status === 'observed' ? traffic.value.stats : undefined)
 function trafficPercent(n: number | null | undefined) { return n != null && Number.isFinite(n) && n >= 0 && n <= 1 ? `${(n * 100).toFixed(1)}%` : '—' }

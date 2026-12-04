@@ -26,6 +26,15 @@ export default {
     "interval": "Configured wait",
     "physicalIdle": "Measured idle",
     "physicalAt": "Local HTTP start / body end",
+    "readRoute": {
+      "route_matches": "Configuration still matches at read time; not current cache reuse or dispatch permission. Checked at",
+      "route_changed": "Configuration changed. Historical cache observations do not describe the current key/route. Checked at",
+      "connection_changed": "Connection changed. Historical cache observations do not describe the current connection. Checked at",
+      "account_unavailable": "Account unavailable. Cache measurements remain historical only. Checked at",
+      "connection_unavailable": "Connection unavailable. Cache measurements remain historical only. Checked at",
+      "route_not_observed": "No retained route proof to recheck. Historical observations do not establish current cache behavior.",
+      "invalid_route_evidence": "Route evidence is incomplete or inconsistent with this record. Original observations remain historical. Checked at"
+    },
     "reuse": {
       "observed": "Local observation: cache reads after about {seconds} seconds idle ({hits} of {measured} warm calls). Not a supplier TTL or proof of cross-key sharing.",
       "noHit": "Longest measured idle: about {seconds} seconds. None of {measured} warm calls reported cache reads; this does not establish expiry.",

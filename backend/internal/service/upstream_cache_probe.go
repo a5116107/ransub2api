@@ -48,6 +48,7 @@ func (p UpstreamCacheProbeInput) Validate() error {
 // route digest or provider response text crosses this public allowlist.
 type UpstreamCacheProbeRun struct {
 	monitoringBudgetAdmitted bool
+	route                    *QualityRouteEvidence
 
 	Version            int                          `json:"version"`
 	AccountID          int64                        `json:"account_id"`
@@ -456,6 +457,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 	}
 	notify()
 	var expectedScope *AvailabilityRequestScope
+	var observedRoute *QualityRouteEvidence
 	for index := 0; index <= len(input.IntervalsMS); index++ {
 		interval := 0
 		if index > 0 {
@@ -533,6 +535,10 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 			}
 		}
 		if round.Status == "completed" {
+			if observedRoute == nil {
+				copy := *probe.route
+				observedRoute = &copy
+			}
 			round.Physical = upstreamCacheProbePhysicalObservation(observation.snapshot, round.StartedAt, finished)
 			if index > 0 && round.Physical != nil && run.Rounds[index-1].Status == "completed" && run.Rounds[index-1].Scope != nil && *run.Rounds[index-1].Scope == *round.Scope {
 				round.Physical.IdleMS = upstreamCacheProbeIdle(run.Rounds[index-1].Physical, round.Physical)
@@ -601,6 +607,9 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		run.RequestHitRate, run.TokenHitRate = &requestRate, &tokenRate
 	}
 	run.Reuse = upstreamCacheProbeReuse(run)
+	if run.Status == "completed" {
+		run.route = observedRoute
+	}
 	notify()
 	return run, nil
 }

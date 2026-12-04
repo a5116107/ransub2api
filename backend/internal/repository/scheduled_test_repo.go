@@ -722,7 +722,7 @@ func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, result
 		}
 	}
 	var route *qualityRouteRead
-	if out.PelicanConfig != nil && (out.PelicanConfig.QualityMeasurement != nil || out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind) {
+	if out.PelicanConfig != nil && (out.PelicanConfig.QualityMeasurement != nil || out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind || out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind) {
 		route, err = readQualityRoute(ctx, tx, accountID, out, routeJSON)
 		if err != nil {
 			return nil, err
@@ -741,6 +741,9 @@ func (read *scheduledTestResultRead) assess(at time.Time) *service.ScheduledTest
 	}
 	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind {
 		out.ToolCallValidity = service.AssessToolCallProbeValidity(out, read.ruleVersion, read.ruleEnabled, at, read.route.assess(at))
+	}
+	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind {
+		out.CacheProbeValidity = &service.UpstreamCacheProbeValidity{Version: 1, EvaluatedAt: at, Route: read.route.assess(at)}
 	}
 	return out
 }

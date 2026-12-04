@@ -3,6 +3,7 @@ import { apiClient } from '../../client'
 import { sourceMonitoringCommand, readProcurementSourceMonitoring } from '../procurementSources'
 import type { ProcurementPreview } from '../procurementCatalog'
 import { sourceTrafficFixture } from './sourceTraffic.fixture'
+import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { listProcurementSources, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
 
 vi.mock('../../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
@@ -30,6 +31,48 @@ function monitoringFixture(): ProcurementPreview {
     availability_evidence: { version: 1, status: 'not_configured', reason: 'availability_not_configured', evaluated_at: observed, valid_until: null, rule_count: 0, confirmed_rules: 0 }
   }] }
 }
+
+describe('registered-source cache history', () => {
+  it.each(['matching', 'different', 'unknown', 'legacy-route', 'measured-miss', 'deferred', 'not-observed', 'invalid-record'])('keeps %s evidence historical and read-only', async scenario => {
+    const data = monitoringFixture(), entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'unspecified' }, run = upstreamCacheResult()
+    run.account_id = sourceFixture().account_id; run.settings.model = entry.model
+    const at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    run.started_at = run.finished_at = at; run.rounds.forEach(round => { round.started_at = round.finished_at = at })
+    data.results[0]!.scope = sourceMonitoringCommand(sourceFixture(), entry, true).requests[0]!.scope
+    const cache = { version: 1, status: 'historical', scope_status: 'matching', plan_id: 2, result_id: 3, started_at: at, finished_at: at, run,
+      validity: { version: 1, evaluated_at: data.observed_at, route: { status: 'matching', reason: 'route_matches' } } }
+    if (scenario === 'different') cache.scope_status = 'different'
+    if (scenario === 'unknown') { cache.scope_status = 'unknown'; cache.validity.route = { status: 'unknown', reason: 'route_not_observed' } }
+    if (scenario === 'legacy-route') cache.validity.route = { status: 'unknown', reason: 'route_not_observed' }
+    if (scenario === 'measured-miss') { run.rounds.forEach(round => Object.assign(round.cache!, { hit: false, read_tokens: 0, read_ratio: 0 })); Object.assign(run, { verdict: 'no_hit_observed', request_hit_rate: 0, token_hit_rate: 0 }) }
+    if (scenario === 'deferred') { Object.assign(run, { status: 'deferred', reason: 'budget_deferred', verdict: 'insufficient', rounds: [], observed_warm_rounds: 0, route_continuity: 'not_observed', cold_baseline: 'not_observed', request_hit_rate: null, token_hit_rate: null }); cache.scope_status = 'unknown'; cache.validity.route = { status: 'unknown', reason: 'route_not_observed' } }
+    Object.assign(data.results[0]!, { cache_probe_observation: scenario === 'not-observed' || scenario === 'invalid-record' ? { version: 1, status: scenario === 'not-observed' ? 'not_observed' : 'invalid_record', scope_status: 'unknown' } : cache })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = await readProcurementSourceMonitoring(sourceFixture(), entry, true)
+    expect(read.result.qualification).toBe('not_evaluated')
+    expect(read.result.source_observation?.dispatchable).toBe(false)
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+  it.each(['foreign-account', 'foreign-model', 'future-read', 'bad-route', 'inflated-run', 'unconfirmed-source'])('rejects %s without treating retained cache history as current supply', async scenario => {
+    const data = monitoringFixture(), entry = evidenceFixture().models.entries[0]!, run = upstreamCacheResult()
+    run.account_id = sourceFixture().account_id; run.settings.model = entry.model
+    const row = data.results[0]!
+    const cache = { version: 1, status: 'historical', scope_status: 'different', plan_id: 2, result_id: 3, started_at: run.started_at, finished_at: run.finished_at, run,
+      validity: { version: 1, evaluated_at: data.observed_at, route: { status: 'unknown', reason: 'route_not_observed' } } }
+    Object.assign(row, { cache_probe_observation: cache })
+    if (scenario === 'foreign-account') run.account_id++
+    if (scenario === 'foreign-model') run.settings.model = 'different-model'
+    if (scenario === 'future-read') cache.validity.evaluated_at = new Date(Date.parse(data.observed_at) + 10000).toISOString()
+    if (scenario === 'bad-route') cache.validity.route = { status: 'matching', reason: 'route_changed' }
+    if (scenario === 'inflated-run') run.token_hit_rate = .99
+    if (scenario === 'unconfirmed-source') {
+      Object.assign(row.source_observation!, { state: 'source_unavailable', reason: 'mapping_paused', valid_until: null })
+      delete row.quality_evidence; delete row.availability_evidence
+    }
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).rejects.toThrow()
+  })
+})
 
 function toolMonitoringFixture() {
   const entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low', include_encrypted_content: true }
