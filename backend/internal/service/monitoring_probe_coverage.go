@@ -61,6 +61,7 @@ type MonitoringProbeCoverage struct {
 	PeriodicCredentials *MonitoringProbeCoveragePeriodicCredentials `json:"periodic_credentials,omitempty"`
 	CNQuotaCycle        *CNMonitoringRuntime                        `json:"cn_quota_cycle,omitempty"`
 	OllamaUsage         *OllamaMonitoringRuntime                    `json:"ollama_usage,omitempty"`
+	OpenCodeUsage       *UsageMonitoringRuntime                     `json:"opencode_usage,omitempty"`
 	ResponsesCapability *ResponsesCapabilityMonitoringRuntime       `json:"responses_capability,omitempty"`
 	GroupProbeQueues    *MonitoringProbeGroupQueues                 `json:"group_probe_queues,omitempty"`
 }

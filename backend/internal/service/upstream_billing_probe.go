@@ -363,6 +363,7 @@ func ProvideUpstreamBillingProbeService(
 	budgetRepo MonitoringProbeBudgetRepository,
 	cnQuotaCycle *CNProviderBalanceCheckService,
 	ollamaUsage *OllamaCloudUsageService,
+	openCodeUsage *OpenCodeGoUsageService,
 	groupMonitor *ChannelMonitorV2Service,
 	idleProber *ChannelMonitorV3Prober,
 ) *UpstreamBillingProbeService {
@@ -371,6 +372,7 @@ func ProvideUpstreamBillingProbeService(
 	svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budgetRepo))
 	svc.MonitoringBudget().SetCNQuotaCycle(cnQuotaCycle)
 	svc.MonitoringBudget().SetOllamaUsage(ollamaUsage)
+	svc.MonitoringBudget().SetOpenCodeUsage(openCodeUsage)
 	svc.MonitoringBudget().SetResponsesCapability(accountTestService)
 	svc.MonitoringBudget().SetGroupProbeQueues(groupMonitor, idleProber)
 	svc.SetNewAPIAuthorization(newAPIRepo, encryptor, cfg != nil && cfg.Totp.EncryptionKeyConfigured)

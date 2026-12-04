@@ -1,10 +1,11 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.10 local_done/basee2d06188d; taskGo7aab7010.
-PG6/33.974 Win296 UI101/Edge48/Linux/vet/lint0 pass.
-Delivery identity Git HEAD/origin; no CI/prod.
-Next D8 scope/fairness; supplier and D3.2.12 remain separate.
+D8.11 local_done/base035d42bfe; Go07097709/UI32509ebb.
+Win394+age150/PG12/UI116/Edge64/Linux10/vet/build/lint0 pass.
+Docker/WSL restored; no task processes/containers; no CI/PR/prod.
+Delivery identity Git HEAD/origin; next D8 scope/fairness.
+Supplier and D3.2.12 remain separate; original20done/8open.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -30,8 +31,7 @@ Next D8 scope/fairness; supplier and D3.2.12 remain separate.
 | M4 | done | 三处原子持久化/22项Win修复；双平台已验 |
 | M5 | done | 生产依赖及兼容测试边界已验；lint/负例通过 |
 | M6/M7/M10/M13 | done | 四个无调用假成功/重复入口已删；引用0、回归/vet见DECISIONS |
-| M2.2 | done | 原规则378→0；WS/线路、PG288根例分批/双平台已验 |
-| M2.3 | done | 原160包lint已验；默认/unit边界、夹具及PG/Redis恢复已验 |
+| M2.2/M2.3 | done | 原378条/160包静态归零；WS/线路/双平台/PG/Redis及夹具边界已验 |
 | M8 | done | Key真实分页和用量/成本聚合；race/vet已验 |
 | M9 | done | 兑换码状态/类型/面值统计；回归/vet通过 |
 | M11 | done | 用户周期用量聚合；校验/缺依赖拒绝及回归/vet通过 |
@@ -69,8 +69,8 @@ Next D8 scope/fairness; supplier and D3.2.12 remain separate.
 | D8.3 | done | 双版HTTP容量/取消/零计费拒绝/结算与清理见DECISIONS |
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
-| D8.8/D8.9 | done | 计划及FIFO提交围栏；PG/cron100/Linux/vet/lint0已验 |
-| D8.10 | done | 双发48/47门、并发回滚/恢复；PG/UI/Win/Linux/lint0已验 |
+| D8.8/D8.9/D8.10 | done | 计划/FIFO提交围栏及双发48/47门；PG/cron100/UI/Win/Linux/静态已验 |
+| D8.11 | done | 同实例扫描/在途/停止恢复；Win/PG/UI/Edge/Linux/完整静态已验 |
 | D8 | in_progress | 双版/周期/对称租约与持久完成已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |
@@ -85,8 +85,7 @@ Next D8 scope/fairness; supplier and D3.2.12 remain separate.
 - 唯一H盘工作树；不建副本，origin自有、upstream禁推。
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
-## 下一项工作
-D8全scope覆盖/跨通道公平；供应证据及D3.2.12仍待核。
+## 下一项：D8全scope/跨通道公平；供应证据及D3.2.12仍开放
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
@@ -97,4 +96,4 @@ D8全scope覆盖/跨通道公平；供应证据及D3.2.12仍待核。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
 - 宿主拒删：`backend/internal/web/dist`、`build/home-experience`29182653B及渲染草稿3507654B；详DECISIONS，用户/宿主释放，不重试。
-- 历史temp/空目录及本轮7156B浏览器脚本拒删；见DECISIONS，宿主释放，不重试。
+- 历史temp/空目录及7156B浏览器脚本拒删；见DECISIONS，宿主释放，不重试。

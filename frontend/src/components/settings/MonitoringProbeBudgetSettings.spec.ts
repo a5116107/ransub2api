@@ -292,6 +292,84 @@ function responsesRuntime() {
     last_started_at: '2026-11-19T11:59:59Z', last_finished_at: '2026-11-19T11:59:58Z' }
 }
 
+describe('OpenCode runtime observation', () => {
+  it.each(['en', 'zh'])('renders its own observed scan without borrowing Ollama or estimating demand in %s', async locale => {
+    const runtime = { ...ollamaRuntime(), instance_id: 'fixture-opencode', active_refreshes: 1 }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), coverage: { ...coverage(), opencode_usage: runtime } })
+    const wrapper = await open(locale)
+    const panel = wrapper.get('[data-testid="probe-budget-opencode-runtime"]')
+    expect(panel.text()).toContain('fixture-opencode')
+    expect(panel.get('[data-testid="opencode-runtime-state"]').text()).toBe(locale === 'zh' ? '运行中' : 'Running')
+    expect(panel.get('[data-testid="opencode-runtime-scan"]').text()).toContain(locale === 'zh' ? '2 个到期凭据组' : '2 due credential groups')
+    expect(panel.get('[data-testid="opencode-runtime-active"]').text()).toContain(locale === 'zh' ? '不是物理调用数' : 'not physical calls')
+    expect(panel.find('[data-testid="ollama-runtime-queue"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="ollama-runtime-state"]').text()).toBe(locale === 'zh' ? '未知' : 'Unknown')
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('69456 / 80000')
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+    api.previewMonitoringProbeCoverage.mockResolvedValue({ ...coverage(), opencode_usage: runtime })
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="probe-budget-opencode-runtime"]').text()).toContain('fixture-opencode')
+  })
+
+  it.each(['en', 'zh'])('keeps absent, future, wrong-scope and malformed OpenCode observations unknown in %s', async locale => {
+    for (const runtime of [undefined, { ...ollamaRuntime(), version: 2 }, { ...ollamaRuntime(), scope: 'fleet' },
+      { ...ollamaRuntime(), observed_at: 'invalid' }]) {
+      api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), coverage: { ...coverage(), opencode_usage: runtime, ollama_usage: ollamaRuntime() } })
+      const wrapper = await open(locale)
+      const panel = wrapper.get('[data-testid="probe-budget-opencode-runtime"]')
+      expect(panel.get('[data-testid="opencode-runtime-state"]').text()).toBe(locale === 'zh' ? '未知' : 'Unknown')
+      expect(panel.find('[data-testid="opencode-runtime-scan"]').exists()).toBe(false)
+      expect(panel.find('[data-testid="opencode-runtime-active"]').exists()).toBe(false)
+      expect(panel.text()).not.toContain('fixture-ollama')
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['en', 'zh'])('distinguishes completed zero, bounded scan and failed inventory in %s', async locale => {
+    for (const [state, candidates, groups, limited] of [
+      ['observed', 0, 0, false], ['observed', 20, 12, true], ['inventory_unavailable', null, null, null],
+      ['settings_unavailable', null, null, null], ['not_leader', null, null, null], ['coordination_unavailable', null, null, null],
+    ] as const) {
+      const runtime = ollamaRuntime()
+      runtime.last_scan = { ...runtime.last_scan, state, candidates, due_groups: groups, limit_reached: limited }
+      api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), coverage: { ...coverage(), opencode_usage: runtime } })
+      const wrapper = await open(locale)
+      const panel = wrapper.get('[data-testid="probe-budget-opencode-runtime"]')
+      if (state === 'observed') {
+        expect(panel.get('[data-testid="opencode-runtime-scan"]').text()).toContain(locale === 'zh' ? `${candidates} 个候选` : `${candidates} candidates`)
+        if (limited) expect(panel.text()).toContain(locale === 'zh' ? '达到单次上限' : 'Reached the per-scan limit')
+      } else expect(panel.find('[data-testid="opencode-runtime-scan"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  })
+
+  it.each([-1, 1.5, 5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])('does not fabricate in-flight counts from %s', async active => {
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), coverage: { ...coverage(), opencode_usage: { ...ollamaRuntime(), active_refreshes: active } } })
+    const wrapper = await open('en')
+    expect(wrapper.find('[data-testid="opencode-runtime-active"]').exists()).toBe(false)
+  })
+
+  it('withdraws OpenCode runtime on an edited draft and failed refresh, then restores it from the new response', async () => {
+    const response = { ...summary(), coverage: { ...coverage(), opencode_usage: { ...ollamaRuntime(), instance_id: 'opencode-before' } } }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce(response)
+    const wrapper = await open('en')
+    expect(wrapper.get('[data-testid="probe-budget-opencode-runtime"]').text()).toContain('opencode-before')
+    await wrapper.get('#probe-budget-requests_per_day').setValue(100001)
+    expect(wrapper.find('[data-testid="probe-budget-opencode-runtime"]').exists()).toBe(false)
+    api.getMonitoringProbeBudget.mockRejectedValueOnce(new Error('fixture refresh failed'))
+    await wrapper.get('[data-testid="probe-budget-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="probe-budget-opencode-runtime"]').exists()).toBe(false)
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...response, coverage: { ...coverage(), opencode_usage: { ...ollamaRuntime(), instance_id: 'opencode-after', last_scan: null } } })
+    await wrapper.get('[data-testid="probe-budget-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="probe-budget-opencode-runtime"]').text()).toContain('opencode-after')
+    expect(wrapper.find('[data-testid="opencode-runtime-scan"]').exists()).toBe(false)
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+  })
+})
+
 describe('Shared physical probe budgets', () => {
   it.each(['en', 'zh'])('shows Responses event activity without treating exits as passes or call demand in %s', async locale => {
     api.previewMonitoringProbeCoverage.mockResolvedValue({ ...coverage(), responses_capability: responsesRuntime() })

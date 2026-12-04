@@ -144,24 +144,30 @@
               </template>
               <p v-else class="mt-3 text-xs">{{ t(`${prefix}.cnRuntimeUnobserved`) }}</p>
             </div>
-            <div class="mt-4 rounded-lg border border-amber-300 p-3 dark:border-amber-800" data-testid="probe-budget-ollama-runtime">
-              <h5 class="font-semibold">{{ t(`${prefix}.ollamaRuntimeTitle`) }}</h5>
-              <p class="mt-2 text-xs">{{ t(`${prefix}.ollamaRuntimeHint`) }}</p>
+            <div v-for="usage in usageRuntimes" :key="usage.kind" class="mt-4 rounded-lg border border-amber-300 p-3 dark:border-amber-800" :data-testid="`probe-budget-${usage.kind}-runtime`">
+              <h5 class="font-semibold">{{ t(`${prefix}.${usage.kind}RuntimeTitle`) }}</h5>
+              <p class="mt-2 text-xs">{{ t(`${prefix}.${usage.kind}RuntimeHint`) }}</p>
               <dl class="mt-3 grid gap-3 sm:grid-cols-2">
-                <div><dt>{{ t(`${prefix}.cnRuntimeState`) }}</dt><dd class="font-medium" data-testid="ollama-runtime-state">{{ t(`${prefix}.cnRuntimeStates.${ollamaRuntimeState}`) }}</dd></div>
-                <div><dt>{{ t(`${prefix}.ollamaPeriodicState`) }}</dt><dd class="font-medium" data-testid="ollama-periodic-state">{{ t(`${prefix}.ollamaPeriodicStates.${ollamaPeriodicState}`) }}</dd></div>
-                <div class="min-w-0"><dt>{{ t(`${prefix}.cnRuntimeInstance`) }}</dt><dd class="break-all font-mono text-xs">{{ ollamaRuntime?.instance_id || t(`${prefix}.unknownUsage`) }}</dd></div>
-                <div><dt>{{ t(`${prefix}.cnRuntimeObservedAt`) }}</dt><dd class="break-words text-xs">{{ displayWindow(ollamaRuntime?.observed_at) }}</dd></div>
+                <div><dt>{{ t(`${prefix}.cnRuntimeState`) }}</dt><dd class="font-medium" :data-testid="`${usage.kind}-runtime-state`">{{ t(`${prefix}.cnRuntimeStates.${usage.state}`) }}</dd></div>
+                <div><dt>{{ t(`${prefix}.usagePeriodicState`) }}</dt><dd class="font-medium" :data-testid="`${usage.kind}-periodic-state`">{{ t(`${prefix}.ollamaPeriodicStates.${usage.periodicState}`) }}</dd></div>
+                <div class="min-w-0"><dt>{{ t(`${prefix}.cnRuntimeInstance`) }}</dt><dd class="break-all font-mono text-xs">{{ usage.runtime?.instance_id || t(`${prefix}.unknownUsage`) }}</dd></div>
+                <div><dt>{{ t(`${prefix}.cnRuntimeObservedAt`) }}</dt><dd class="break-words text-xs">{{ displayWindow(usage.runtime?.observed_at) }}</dd></div>
               </dl>
-              <p v-if="ollamaQueue" class="mt-3 font-medium" data-testid="ollama-runtime-queue">{{ t(`${prefix}.ollamaQueue`, ollamaQueue) }}</p>
-              <p v-else class="mt-3 text-xs">{{ t(`${prefix}.ollamaQueueUnknown`) }}</p>
-              <p class="mt-3 font-medium" data-testid="ollama-scan-state">{{ t(`${prefix}.ollamaScanStates.${ollamaScanState}`) }}</p>
-              <template v-if="ollamaScan">
-                <p class="mt-1" data-testid="ollama-runtime-scan">{{ t(`${prefix}.ollamaScan`, { candidates: ollamaScan.candidates, groups: ollamaScan.due_groups, limit: ollamaRuntime?.scan_limit }) }}</p>
-                <p v-if="ollamaScan.limit_reached" class="mt-1 font-medium">{{ t(`${prefix}.ollamaScanLimited`) }}</p>
+              <template v-if="usage.kind === 'ollama'">
+                <p v-if="usage.queue" class="mt-3 font-medium" data-testid="ollama-runtime-queue">{{ t(`${prefix}.ollamaQueue`, usage.queue) }}</p>
+                <p v-else class="mt-3 text-xs">{{ t(`${prefix}.ollamaQueueUnknown`) }}</p>
               </template>
-              <p v-if="ollamaLastScan" class="mt-1 text-xs">{{ t(`${prefix}.ollamaScanAt`, { value: ollamaLastScan.observed_at }) }}</p>
-              <p v-if="ollamaCadence" class="mt-1 text-xs">{{ t(`${prefix}.ollamaCadence`, ollamaCadence) }}</p>
+              <template v-else>
+                <p v-if="usage.refreshes !== null" class="mt-3 font-medium" data-testid="opencode-runtime-active">{{ t(`${prefix}.usageActiveRefreshes`, { count: usage.refreshes }) }}</p>
+                <p v-else class="mt-3 text-xs">{{ t(`${prefix}.usageActiveUnknown`) }}</p>
+              </template>
+              <p class="mt-3 font-medium" :data-testid="`${usage.kind}-scan-state`">{{ t(`${prefix}.ollamaScanStates.${usage.scanState}`) }}</p>
+              <template v-if="usage.scan">
+                <p class="mt-1" :data-testid="`${usage.kind}-runtime-scan`">{{ t(`${prefix}.ollamaScan`, { candidates: usage.scan.candidates, groups: usage.scan.due_groups, limit: usage.runtime?.scan_limit }) }}</p>
+                <p v-if="usage.scan.limit_reached" class="mt-1 font-medium">{{ t(`${prefix}.ollamaScanLimited`) }}</p>
+              </template>
+              <p v-if="usage.lastScan" class="mt-1 text-xs">{{ t(`${prefix}.ollamaScanAt`, { value: usage.lastScan.observed_at }) }}</p>
+              <p v-if="usage.cadence" class="mt-1 text-xs">{{ t(`${prefix}.ollamaCadence`, usage.cadence) }}</p>
             </div>
             <div class="mt-4 rounded-lg border border-amber-300 p-3 dark:border-amber-800" data-testid="probe-budget-responses-runtime">
               <h5 class="font-semibold">{{ t(`${prefix}.responsesRuntimeTitle`) }}</h5>
@@ -203,7 +209,7 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
 import Toggle from '@/components/common/Toggle.vue'
 import MonitoringProbeQueueRuntime from './MonitoringProbeQueueRuntime.vue'
-import type { MonitoringProbeBudgetSummary, MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
+import type { MonitoringProbeBudgetSummary, MonitoringProbeCoverage, UsageMonitoringRuntime, OllamaMonitoringRuntime } from '@/types/monitoringProbeBudget'
 
 const { t } = useI18n()
 const prefix = 'admin.settings.upstreamBillingProbe.budget'
@@ -305,43 +311,28 @@ const cnPriority = computed(() => {
     scan.review_targets! + scan.routine_targets! === scan.targets
     ? { review: scan.review_targets!, routine: scan.routine_targets! } : null
 })
-const ollamaRuntime = computed(() => {
-  const runtime = coverage.value?.ollama_usage
-  return runtime?.version === 1 && runtime.scope === 'responding_process' ? runtime : null
-})
-const ollamaRuntimeState = computed(() => {
-  const state = ollamaRuntime.value?.state
-  return state && ['running', 'stopping', 'stopped', 'not_started', 'unavailable'].includes(state) ? state : 'unknown'
-})
-const ollamaPeriodicState = computed(() => {
-  const state = ollamaRuntime.value?.periodic_state
-  return state && ['enabled', 'disabled', 'role_disabled', 'not_started', 'stopping', 'stopped'].includes(state) ? state : 'unknown'
-})
-const ollamaQueue = computed(() => {
-  const r = ollamaRuntime.value
-  return r && [r.pending_rate_limit_probes, r.active_rate_limit_probes, r.active_refreshes].every(value => Number.isSafeInteger(value) && value >= 0) &&
-    r.active_rate_limit_probes <= 1 && r.active_refreshes <= 4
-    ? { pending: r.pending_rate_limit_probes, active: r.active_rate_limit_probes, refreshes: r.active_refreshes } : null
-})
-const ollamaLastScan = computed(() => {
-  const scan = ollamaRuntime.value?.last_scan
-  return scan && Number.isFinite(Date.parse(scan.observed_at)) ? scan : null
-})
-const ollamaScanState = computed(() => {
-  const state = ollamaLastScan.value?.state
-  return state && ['observed', 'disabled', 'not_leader', 'coordination_unavailable', 'settings_unavailable', 'inventory_unavailable'].includes(state) ? state : 'unknown'
-})
-const ollamaScan = computed(() => {
-  const scan = ollamaLastScan.value, limit = ollamaRuntime.value?.scan_limit
-  return scan && ollamaScanState.value === 'observed' && typeof scan.limit_reached === 'boolean' &&
-    [scan.candidates, scan.due_groups, limit].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value >= 0) &&
-    scan.candidates! <= limit! && scan.due_groups! <= scan.candidates! ? scan : null
-})
-const ollamaCadence = computed(() => {
-  const scan = ollamaLastScan.value
-  return scan && [scan.interval_minutes, scan.debounce_minutes].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value > 0) &&
-    scan.debounce_minutes! < scan.interval_minutes! ? { interval: scan.interval_minutes, debounce: scan.debounce_minutes } : null
-})
+// Both activity-driven runners expose the same bounded observation. Neither
+// this presentation nor a successful scan forecasts future physical calls.
+function usageRuntimeView(kind: 'ollama' | 'opencode', raw: UsageMonitoringRuntime | OllamaMonitoringRuntime | null | undefined) {
+  const runtime = raw?.version === 1 && raw.scope === 'responding_process' && Number.isFinite(Date.parse(raw.observed_at)) ? raw : null
+  const state = runtime?.state && ['running', 'stopping', 'stopped', 'not_started', 'unavailable'].includes(runtime.state) ? runtime.state : 'unknown'
+  const periodicState = runtime?.periodic_state && ['enabled', 'disabled', 'role_disabled', 'not_started', 'stopping', 'stopped'].includes(runtime.periodic_state) ? runtime.periodic_state : 'unknown'
+  const refreshes = runtime && Number.isSafeInteger(runtime.active_refreshes) && runtime.active_refreshes >= 0 && runtime.active_refreshes <= 4 ? runtime.active_refreshes : null
+  const queue = runtime && 'pending_rate_limit_probes' in runtime && 'active_rate_limit_probes' in runtime &&
+    [runtime.pending_rate_limit_probes, runtime.active_rate_limit_probes].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value >= 0) &&
+    typeof runtime.active_rate_limit_probes === 'number' && runtime.active_rate_limit_probes <= 1 && refreshes !== null
+    ? { pending: runtime.pending_rate_limit_probes as number, active: runtime.active_rate_limit_probes, refreshes } : null
+  const lastScan = runtime?.last_scan && Number.isFinite(Date.parse(runtime.last_scan.observed_at)) ? runtime.last_scan : null
+  const scanState = lastScan?.state && ['observed', 'disabled', 'not_leader', 'coordination_unavailable', 'settings_unavailable', 'inventory_unavailable'].includes(lastScan.state) ? lastScan.state : 'unknown'
+  const limit = runtime?.scan_limit
+  const scan = lastScan && scanState === 'observed' && typeof lastScan.limit_reached === 'boolean' &&
+    [lastScan.candidates, lastScan.due_groups, limit].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value >= 0) &&
+    limit! > 0 && lastScan.candidates! <= limit! && lastScan.due_groups! <= lastScan.candidates! ? lastScan : null
+  const cadence = lastScan && [lastScan.interval_minutes, lastScan.debounce_minutes].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value > 0) &&
+    lastScan.debounce_minutes! < lastScan.interval_minutes! ? { interval: lastScan.interval_minutes, debounce: lastScan.debounce_minutes } : null
+  return { kind, runtime, state, periodicState, refreshes, queue, lastScan, scanState, scan, cadence }
+}
+const usageRuntimes = computed(() => [usageRuntimeView('ollama', coverage.value?.ollama_usage), usageRuntimeView('opencode', coverage.value?.opencode_usage)])
 const responsesRuntime = computed(() => {
   const runtime = coverage.value?.responses_capability
   return runtime?.version === 1 && runtime.scope === 'responding_process' && Number.isFinite(Date.parse(runtime.observed_at)) ? runtime : null

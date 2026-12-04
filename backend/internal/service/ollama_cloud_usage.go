@@ -390,7 +390,7 @@ type OllamaCloudUsageService struct {
 	stopped      bool
 	drained      bool
 	background   bool
-	lastScan     *OllamaMonitoringScan
+	lastScan     *UsageMonitoringScan
 	cycleMu      sync.Mutex
 	refreshGroup singleflight.Group
 	refreshSlots chan struct{}

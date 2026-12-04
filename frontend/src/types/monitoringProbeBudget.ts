@@ -108,6 +108,7 @@ export interface MonitoringProbeCoverage {
   unestimated_demand_sources?: string[]
   cn_quota_cycle?: CNMonitoringRuntime | null
   ollama_usage?: OllamaMonitoringRuntime | null
+  opencode_usage?: UsageMonitoringRuntime | null
   responses_capability?: ResponsesCapabilityMonitoringRuntime | null
   group_probe_queues?: MonitoringProbeGroupQueues | null
   billing_scopes?: MonitoringProbeCoverageBillingScopes | null
@@ -231,7 +232,7 @@ export interface MonitoringProbeBudgetDeferral {
   retry_at: string
 }
 
-export interface OllamaMonitoringRuntime {
+export interface UsageMonitoringRuntime {
   version: number
   scope: string
   instance_id: string
@@ -240,8 +241,6 @@ export interface OllamaMonitoringRuntime {
   observed_at: string
   scan_interval_seconds: number
   scan_limit: number
-  pending_rate_limit_probes: number
-  active_rate_limit_probes: number
   active_refreshes: number
   last_scan: {
     observed_at: string
@@ -253,4 +252,9 @@ export interface OllamaMonitoringRuntime {
     due_groups: number | null
     limit_reached: boolean | null
   } | null
+}
+
+export interface OllamaMonitoringRuntime extends UsageMonitoringRuntime {
+  pending_rate_limit_probes: number
+  active_rate_limit_probes: number
 }

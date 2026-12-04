@@ -6326,3 +6326,28 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 原36428终验全部exit0：完整service原unit,integration规则lint875.844s、repository192.484s各0 issues，无fast/diff过滤、规则抑制或跳过失败；前置Win两包vet已通过。原77065已exit0：Linux Go1.27.4同一只读树/原工具链及共享cache/禁网/2核6GiB，服务双轮0.070s、两包unit,integration vet和全部cmd构建完成LINUX_D8_10_STATE_COVERAGE_OK（工具总937.860s），--rm容器/tmpfs退出；未新建镜像/源码或重建共享缓存。静态/构建耗时不冒充测试运行时，真实SQL与HTTP由隔离Win PG另证，不当作供应商准确性或生产加载。
 - 最终4个Go路径（排序相对路径NUL+LF内容）摘要7aab7010a2b0e8ab43a8e235cdfcbfd8af1bc2fb13b85ca54965612852a861ac；生产仅原compileSchedules增加合法state的第二发及非法state未知判定，HTTP契约/路由/数据库/预算值/Cron及其他探针不改。前端生产输入未变，因此不重复应用全量构建；只增加原测试，旧客户端沿原调用下界字段消费。应用回退保留数据/设置但会恢复旧少算风险，不宣称严格混版或自动额度变化。原12.1.59/任务行及STATE标D8.10本地done，原28项20done/8进行中和D8完整scope/公平、D3.2.12与供应商证据继续开放。
 - 收尾按精确绝对路径/边界/常规文件/消费者核对构造PowerShell删除本轮浏览器脚本，宿主在命令执行前整体拒绝；未换工具/移动/重试。随后独立只读核对：H:/Root/DevCache/tmp/sub2api-upstream-raw-cache/state-coverage-browser.mjs仍7156B，无node消费者；原18442无监听，Linux/PG/Redis任务容器无残留。该脚本保留等待宿主/用户释放，不称已清理；原Go临时编译文件自动收回，共享scratch仍仅D8.8列明的2个历史文件，其他历史拒删路径/缓存保持。必要原红测/超时/浏览器诊断与成功结果和两截图保留，未宣称额外磁盘回收。最终仅原分支提交并同步自有origin，不CI/PR/合并/发行/部署，Git HEAD/远程tip为交付身份；全局goal保持active。
+
+
+## 2026-12-04 D8.11：OpenCode 同实例用量运行观察
+
+- 继承035d42bfe、原H盘唯一树和开发分支；前轮检索复核未改变引擎，D3.2.12选型与严格身份基线继续分开。原12.1.60/任务行和STATE先保存本次合同，再修改原执行器/共享运行读模型与原预算面板；不CI/PR/生产，不增轮询、出站器、表、预算规则、源码或环境副本。
+- 原管理员预演红测d8.11-red在21.406s/exit1复现缺少opencode_usage。原Ollama运行快照文件原位改名为monitoring_usage_runtime.go，公共字段/扫描复制/寿命归一被两个真实执行器复用；Ollama原JSON及429队列保留。OpenCode只沿原扫描点记录有界候选/去重到期组/失败及停机排空，不以读取触发业务或修改容量。原同实例provider接线已由Wire重新生成，不增加平行实例；共享前端模板取代旧Ollama专用模板，不复制第二套校验/展示。
+- Wire原go run首次因工具专用google/subcommands未在业务go.sum中退出1，现有wire.exe又因自身Go1.26低于仓库Go1.27而退出1；使用既有scratch/wire.mod和仓库工具链执行go run -mod=mod -modfile=... github.com/google/wire/cmd/wire ./cmd/server成功，不改业务go.mod/go.sum或新装工具/缓存。首扩大Go因三个旧provider测试漏补新参数而build fail（handler12条pass不冒充全绿）；所有调用点原位更新后双轮race200.656s/394条pass/0fail/skip/race通过，输入摘要4c26aaac。扫描故障/未知/空/20上限/同Key去重/深复制隐私、取消停止/手动恢复与Ollama兼容均覆盖。
+- 首UI116项中两项失败仅为新测试假定了不存在的“扫描达到上限”文案，原真实提示是“达到单次上限，其余需求未知”；改为原实际用户文案，不改检测预期。最终116/116通过（工具15.563s）、五路径ESLint 3.812s和vue-tsc 66.547s退出0；新卡不借Ollama扫描或429队列，旧节点/未来schema/非法计数不补零，草稿变化或刷新故障撤旧，原总需求不变。
+- 首真实PG命令d8.11-pg在159.844s/exit1止于原Testcontainers PostgreSQL启动等待（ready日志0次/期望2次、72秒deadline），未执行用例且无断言/race失败。不重跑相同启动路径；沿原支持的外部测试服务变量准备独立、回收式PG/Redis，保持原仓库测试harness/迁移/账号及计量断言。当前44516仅属本轮命名fixture；Linux91484与静态81438继续沿原句柄验证，结果取回前不标done。
+
+- 本机Docker在原测试容器启动超时后变为500/EOF；Windows PostgreSQL沿原pg数据目录启动但pg_ctl捕获输出管道被服务子进程继承，调用已就绪却父subprocess不退出。核对PID12264/目录/端口后只终止本轮launcher196260，复用同一已启动PG，不建第二份数据库。后续原外部服务变量+独立Redis实际双轮PG/HTTP181.907s/12条pass/0fail/skip/race通过：4在途扫描20/20且读取不改账号，停止保原账号/已发计量，手动恢复与新实例19组恢复/旧扫描不继承；原BillingScopes/Active/Candy管理员HTTP保存恢复回归通过。原PG/Redis在finally退出0，55441/56441无监听，未接其他项目PostgreSQL。
+- 用户明确允许恢复Docker/WSL后，wsl --shutdown退出0解除Ubuntu磁盘共享冲突；Ubuntu实际运行Linux/Go1.27.4通过。普通Docker重启60秒退出1，报告七个旧Docker进程未退出；核对可执行路径/创建时间后仅停止这些Docker进程、terminate docker-desktop并Hidden启动Docker Desktop。Docker29.1.3恢复，原自动重启容器陆续恢复；单个grok-register-lite起初unhealthy后只读观察恢复healthy，未修改其应用。没有factory reset、注销WSL、移除VHD、容器、镜像或卷。docker服务Start-Service因宿主访问限制退出1，应用层恢复已绕开该服务前提，不篡改系统权限。
+- Docker最初失效导致原Linux91484退出1；Ubuntu可用后尝试同一工具链的WSL验证，启动器环境展开使PATH未指向实际Go，退出127而非产品断言。Docker恢复后原只读主树/工具链/cache/tmpfs方式继续18438，不改变测试预期；未把平台故障冒称通过。完整lint81438仍实际分析，原Windows四包vet249.735s退出0。
+- 浏览器首次原PG日志JSON跨多个Go输出事件，逐行提取遗漏active，fixture尚未启动；合并同Test事件后保留真实sanitized active/recovered回包。首次真实页面因启动cwd在repo根而Tailwind未发现前端配置，style.css500导致空页；移到frontend原cwd，保留失败证据、不改生产CSS。最终Edge64检查，中英390/1440×明暗8组合，32GET/16预演/8显式503、零PUT/意外请求/pageerror/横溢；旧节点未知、非法在途5不显示、草稿撤旧、键盘预演/失败及新实例19组/0在途恢复和重载均通过。两原组件截图已目视核对；浏览器/Vite在finally退出，脚本走stdin无新增scratch。pnpm exec vite build45.531s退出0，复用原web/dist，保留原大chunk/Browserslist提示，不新增抑制或输出副本。
+
+- 最初完整三包lint实际1249.875s/exit4，报告0 issues后仍超时，不记为静态通过；Docker恢复后的Linux334.297s退出137、尚无测试输出，保留为资源/进程终止而非断言。下一验证改为复用原磁盘scratch代替3GiB内存tmpfs、GOMEMLIMIT1536MiB与相同6GiB容器/2核，不增加资源上限；Linux结束后再串行跑有足够期限的完整规则，避免并行重分析与宿主卡顿。后端13路径摘要e7aaaca2/UI5路径32509ebb保持，已匹配Win/PG/UI证据复用。
+
+- 磁盘scratch版Linux174.000s实际运行后发现原TestMonitoringProbeQueueRuntimeDeferralAndRecovery的严格相等断言失败：最早已服务目标移除后，剩余minimum从272126724ns变为272127340ns，本来就应推进。原fake逐目标用time.Now且遍历map，Windows粗时钟常掩盖此差别。测试改为保存原各目标等待时钟、原子记录唯一已服务目标，精确断言其余目标的真实最小值及再次扫描不续年龄；不加时间容差、跳过或改生产调度。原Win394及PG/UI证据生产输入未变可复用，追加Windows30轮race与Linux10轮完整相关组后再取最终结果。
+
+- 精确等待年龄修正后Windows30轮race212.641s/150条pass/0fail/skip/race退出0；Linux同一相关服务/管理入口10轮已通过（service0.773s/admin0.255s），当前继续原unit,integration vet与全部cmd构建。最终完整三包lint采用3GiB Go软内存、2核/单分析器和30分钟限额，不改规则/过滤/抑制；本轮原Linux99661与lint69466仍live，结果未取回前保留D8.11进行中。最终13个Go路径摘要07097709，UI32509ebb未变，PG12/UI116/Edge64/构建与原Win394按生产输入一致复用。
+
+- 最终Linux原99661已exit0：Go1.27.4同一只读主树/禁网/2核6GiB、原磁盘scratch与共享cache，相关服务/管理入口10轮service0.773s/admin0.255s、三包unit,integration vet及全部cmd构建通过LINUX_D8_11_USAGE_RUNTIME_OK；总1042.781s是工具/编译/静态总耗时，不混称测试耗时。容器--rm退出，Go scratch自动回收，生产输入保持57c533e8全树/07097709本项Go；最终完整规则lint69466仍live，不据此提前提交。
+
+- 最终原69466退出0：三包完整unit,integration原规则lint1460.546s/0 issues，未用fast/diff过滤、抑制或跳过失败；原首次超时仍保留。Go13路径07097709/UI5路径32509ebb稳定，最终Win394+30轮150/PG12/UI116/Edge64/Linux10/vet/构建分别匹配其输入，不因文档变更重复检查。原12.1.60/任务行与STATE标D8.11本地done，原28项20done/8进行中保持。回退保留原预算/账号/历史，只失去运行观察，不授予全scope/跨通道公平、严格混版或生产通过。
+- 资源收尾沿精确任务身份：原Docker测试容器--rm退出、PG/Redis端口释放、Vite18442及浏览器退出，Go临时编译/当前lint锁自动回收；原scratch仅保留2个未改历史文件，历史拒删不重试。浏览器脚本经stdin执行，无新增脚本待清；原web/dist复用单一构建路径，保留已记录宿主清理边界。Docker恢复后全部原运行容器无unhealthy，未清其他应用资源；本轮没有额外磁盘回收声明。最终只提交同步原开发分支至自有origin，不CI/PR/合并/发行/部署，Git HEAD/远程tip为交付身份；原全局目标保持active。

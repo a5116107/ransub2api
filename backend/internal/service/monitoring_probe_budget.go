@@ -115,6 +115,7 @@ type MonitoringProbeBudgetService struct {
 	repo                MonitoringProbeBudgetRepository
 	cnQuotaCycle        *CNProviderBalanceCheckService
 	ollamaUsage         *OllamaCloudUsageService
+	openCodeUsage       *OpenCodeGoUsageService
 	responsesCapability *AccountTestService
 	groupMonitor        *ChannelMonitorV2Service
 	idleProber          *ChannelMonitorV3Prober
@@ -133,6 +134,10 @@ func (s *MonitoringProbeBudgetService) SetOllamaUsage(runner *OllamaCloudUsageSe
 	s.ollamaUsage = runner
 }
 
+func (s *MonitoringProbeBudgetService) SetOpenCodeUsage(runner *OpenCodeGoUsageService) {
+	s.openCodeUsage = runner
+}
+
 func (s *MonitoringProbeBudgetService) SetResponsesCapability(tests *AccountTestService) {
 	s.responsesCapability = tests
 }
@@ -148,6 +153,7 @@ func (s *MonitoringProbeBudgetService) runtimeCoverage(coverage *MonitoringProbe
 	view := *coverage
 	view.CNQuotaCycle = s.cnQuotaCycle.MonitoringRuntime()
 	view.OllamaUsage = s.ollamaUsage.MonitoringRuntime()
+	view.OpenCodeUsage = s.openCodeUsage.MonitoringRuntime()
 	view.ResponsesCapability = s.responsesCapability.ResponsesCapabilityRuntime()
 	var candy *ChannelMonitorV2CandyService
 	if s.groupMonitor != nil {

@@ -357,6 +357,9 @@ type OpenCodeGoUsageService struct {
 	mu           sync.Mutex
 	started      bool
 	stopped      bool
+	drained      bool
+	background   bool
+	lastScan     *UsageMonitoringScan
 	cycleMu      sync.Mutex
 	refreshGroup singleflight.Group
 	refreshSlots chan struct{}
@@ -381,6 +384,7 @@ func NewOpenCodeGoUsageService(
 		refreshSlots:   make(chan struct{}, opencodeGoUsageConcurrency),
 		now:            time.Now,
 		instanceID:     uuid.NewString(),
+		background:     true,
 	}
 }
 
@@ -394,6 +398,7 @@ func ProvideOpenCodeGoUsageService(
 	budgetRepo MonitoringProbeBudgetRepository,
 ) *OpenCodeGoUsageService {
 	svc := NewOpenCodeGoUsageService(accountRepo, httpUpstream, settingService)
+	svc.background = cfg.RunsBackgroundJobs()
 	svc.lockCache = lockCache
 	svc.db = db
 	svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budgetRepo))
@@ -431,6 +436,9 @@ func (s *OpenCodeGoUsageService) Stop() {
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
+	s.mu.Lock()
+	s.drained = true
+	s.mu.Unlock()
 }
 
 func (s *OpenCodeGoUsageService) runLoop() {
@@ -633,18 +641,22 @@ func (s *OpenCodeGoUsageService) RunDue(ctx context.Context) error {
 	}
 	settings, err := s.GetSettings(ctx)
 	if err != nil {
+		s.observeMonitoringScan(ctx, "settings_unavailable", nil, 0, 0)
 		return err
 	}
 	if !settings.Enabled {
+		s.observeMonitoringScan(ctx, "disabled", settings, 0, 0)
 		return nil
 	}
 	owner := s.instanceID + ":" + uuid.NewString()
 	lockStarted := time.Now()
 	release, acquired, lockErr := tryAcquireDetectionLeaderLock(ctx, s.lockCache, s.db, opencodeGoUsageLeaderLockKey, owner, opencodeGoUsageLeaderLockTTL)
 	if lockErr != nil {
+		s.observeMonitoringScan(ctx, "coordination_unavailable", settings, 0, 0)
 		return fmt.Errorf("acquire OpenCode Go usage leader lock: %w", lockErr)
 	}
 	if !acquired {
+		s.observeMonitoringScan(ctx, "not_leader", settings, 0, 0)
 		return nil
 	}
 	defer release()
@@ -658,12 +670,14 @@ func (s *OpenCodeGoUsageService) RunDue(ctx context.Context) error {
 
 	writer, ok := s.accountRepo.(openCodeGoUsageRepository)
 	if !ok {
+		s.observeMonitoringScan(ctx, "inventory_unavailable", settings, 0, 0)
 		return ErrOpenCodeGoUsageUnavailable
 	}
 	now := s.currentTime()
 	debounce, maxWait := openCodeGoUsageDurations(settings)
 	accounts, err := writer.ListDueOpenCodeGoUsageAccounts(ctx, now, debounce, maxWait, opencodeGoUsageMaxPerCycle)
 	if err != nil {
+		s.observeMonitoringScan(ctx, "inventory_unavailable", settings, 0, 0)
 		return fmt.Errorf("list due OpenCode Go usage accounts: %w", err)
 	}
 	if err := context.Cause(ctx); err != nil {
@@ -694,6 +708,7 @@ func (s *OpenCodeGoUsageService) RunDue(ctx context.Context) error {
 		targets = append(targets, account)
 		dueTimes[account.ID] = dueAt
 	}
+	s.observeMonitoringScan(ctx, "observed", settings, len(accounts), len(targets))
 	for _, phase := range monitoringUsageProbePhases(targets, dueTimes) {
 		var group errgroup.Group
 		group.SetLimit(opencodeGoUsageConcurrency)

@@ -200,8 +200,9 @@ func TestCNMonitoringRuntimeBudgetProjectionAndProviderWiring(t *testing.T) {
 	coverage := CompileMonitoringProbeCoverage(policy, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, nil, true, nil, true, nil, true, time.Now())
 	repo := &monitoringRuntimeBudgetRepo{coverage: coverage}
 	cn := NewCNProviderBalanceCheckService(nil, nil, nil, &config.Config{}, time.Minute)
+	openCode := newOpenCodeGoUsageTestService(t, &openCodeGoUsageTestRepo{}, &openCodeGoUsageHTTPStub{}, &upstreamBillingProbeSettingRepo{})
 	probe := ProvideUpstreamBillingProbeService(nil, nil, nil, nil, nil,
-		&config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}, nil, nil, repo, cn, nil, nil, nil)
+		&config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}, nil, nil, repo, cn, nil, openCode, nil, nil)
 	t.Cleanup(probe.Stop)
 	preview, err := probe.MonitoringBudget().PreviewCoverage(t.Context(), policy)
 	require.NoError(t, err)
@@ -209,6 +210,8 @@ func TestCNMonitoringRuntimeBudgetProjectionAndProviderWiring(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, cn.MonitoringRuntime().InstanceID, preview.CNQuotaCycle.InstanceID)
 	require.Equal(t, preview.CNQuotaCycle.InstanceID, summary.Coverage.CNQuotaCycle.InstanceID)
+	require.Equal(t, openCode.MonitoringRuntime().InstanceID, preview.OpenCodeUsage.InstanceID)
+	require.Equal(t, preview.OpenCodeUsage.InstanceID, summary.Coverage.OpenCodeUsage.InstanceID)
 	require.Nil(t, repo.coverage.CNQuotaCycle, "projection must not mutate shared repository results")
 	require.Zero(t, preview.MinimumTotalRequestsPerDay, "inventory targets are not physical-call forecasts")
 	require.Contains(t, preview.UnestimatedDemandSources, "account_quota_cycle")
