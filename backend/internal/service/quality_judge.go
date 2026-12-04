@@ -172,29 +172,37 @@ func (s *QualityJudgeService) Judge(ctx context.Context, testedAccount int64, cf
 			continue
 		}
 		dependency.RequestCalls++
-		output, requestErr := func() (string, error) {
+		// Keep this candidate's local admission record after the adapter returns.
+		// A preflight/upload may be admitted before its generation is refused.
+		attemptCtx, cancelAttempt := context.WithTimeout(ctx, 30*time.Second)
+		attemptCtx = s.monitoringBudget.qualityContext(attemptCtx)
+		output, requestErr, zeroSend := func() (string, error, bool) {
+			defer cancelAttempt()
 			if slot.ReleaseFunc != nil {
 				defer slot.ReleaseFunc()
 			}
-			// A slow route must leave time for another candidate within the overall deadline.
-			attemptCtx, cancelAttempt := context.WithTimeout(ctx, 30*time.Second)
-			defer cancelAttempt()
-			attemptCtx = s.monitoringBudget.qualityContext(attemptCtx)
-			return s.request(attemptCtx, account.ID, judge.ModelID, prompt)
+			output, requestErr := s.request(attemptCtx, account.ID, judge.ModelID, prompt)
+			local := monitoringProbeLocalError(attemptCtx)
+			if local != nil {
+				requestErr = local
+			}
+			zeroSend := local != nil && !monitoringProbeWasAdmitted(attemptCtx) && output == "" && attemptCtx.Err() == nil
+			return output, requestErr, zeroSend
 		}()
 		result.AccountID = account.ID
 		if requestErr != nil {
 			if denial := monitoringProbeDeferral(requestErr, time.Now()); denial != nil {
 				dependency.BudgetDeferredCalls++
 				result.Reason, result.BudgetDeferral = "judge_budget_deferred", denial
-				// Site/key limits can leave another independent route usable;
-				// global exhaustion or coordination failure cannot.
+				// Only a recorded zero-send local refusal can leave another
+				// independent route usable. Error shape alone is not evidence.
 				switch denial.Scope {
 				case "key", "key_minute", "site", "site_minute":
-					continue
-				default:
-					return result
+					if zeroSend {
+						continue
+					}
 				}
+				return result
 			}
 			result.BudgetDeferral = nil
 			result.Reason = "judge_request_failed"
@@ -332,6 +340,21 @@ func (s *AccountTestService) runQualityJudgeRequest(ctx context.Context, account
 	w := &pelicanRecorder{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
 	c, _ := gin.CreateTestContext(w)
 	c.Request = (&http.Request{Header: make(http.Header)}).WithContext(ctx)
+	defer func() {
+		// The native Pelican entry owns a fresh local record. Propagate only
+		// this completed adapter call's trusted facts to the grader attempt,
+		// never reuse the record across candidates or delayed background dials.
+		probe, _ := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext)
+		if probe.local == nil {
+			return
+		}
+		if monitoringProbeWasAdmitted(c.Request.Context()) {
+			probe.local.mu.Lock()
+			probe.local.admitted = true
+			probe.local.mu.Unlock()
+		}
+		probe.local.record(monitoringProbeLocalError(c.Request.Context()))
+	}()
 	if err := s.TestPelicanAccountConnection(c, accountID, model, prompt, "medium"); err != nil {
 		return "", err
 	}

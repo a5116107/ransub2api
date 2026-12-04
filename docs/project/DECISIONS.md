@@ -6465,3 +6465,33 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 原12.1.65／任务行及STATE标D8.16本地done，原28项20done／8进行中保持。局部零发送备用、费用／计量、原调度约束与独立进程恢复已验，不代替完整动态组共同归属／跨通道公平／多主机／严格混版、模型身份和实际供应商缓存域。旧应用回退保留计划／结果／预算／费用数据，但失去局部零发送重选和已知零费用保护，旧节点不受新规则保护。沿继承授权只提交同步原自有开发分支，不CI／PR／合并／发行／生产；以最终Git HEAD／origin tip核验交付身份。
 
 - 收尾资源核对：所有本任务Go／lint／WSL消费者退出，原Go编译scratch的go-build目录0、活跃Testcontainers0，无新浏览器／Vite／源码副本／环境／镜像或临时脚本。原最小evidence增加unit／PG／WS-组／Linux四个结构化摘要，保留失败测试块和原日志；共享模块／构建cache及旧回滚材料保留，历史Created/Exited未知容器与宿主拒删目标不动。无新增TODO／FIXME／XXX或冲突标记，原相对链接0缺失；任务源码精确路径暂存，不混入外来变更，不宣称额外磁盘释放。唯一H工作树／无stash，交付后按原分支HEAD／origin核对。
+
+
+## 2026-12-04 D8.17：普通 LLM 判题局部重选的物理准入证明
+
+- 继承efe58ea2c／自有origin同tip，原唯一H工作树／开发分支／index干净。上一轮D8.16实质交付；沿原D8候选scope继续检查，确认动态分组简单模式／复合路由／中性gateway候选不等于普通判题组成员全集，不凭account_groups伪造共同归属。原普通LLM只按局部延期scope继续换号，未检查本轮物理准入或本地记录；先保存12.1.66／原任务行后复现并修该实际安全缺口，不换业务运行模式或添选路器。
+- 首unit四scope×四边界16叶例中12项明确红测（service0.739s／exit1）：已准入、同形错误缺本地记录及部分输出都错误换至备用并返回correct；零发送4项对照通过。新增真实PG／WS握手后局部耗尽与调额重建恢复原23949仍运行，先取原红测结果后改生产。无新schema／设置／永久证明或HTTP字段，只用原每候选预算上下文。
+
+- 真实PG红测原23949 repository13.958s／exit1：key与site两例均在WS握手后生成被局部预算拒绝，却调用独立备用并返回correct。原位保留每候选的budget上下文到适配器返回后，读取原本地错误／admitted／输出决定是否零发送；本地协调错误优先于适配器吞错或返回内容。未扩大账号清单、改变判据／TTL／普通供应商失败重选或JEV路径。原依赖计数fixture补真实本地record，而非仅造同形错误，保留独立成功／历史延期计数断言。
+
+- 第一版仅观察外层attempt记录的修复不充分：unit原71861中真实原生HTTP零发送的key/site两例双轮失败（0.301s），PG原56733双轮WS仍误通过（19.237s）。沿实际调用定位TestPelicanAccountConnection会再次qualityContext，内层物理记录与外层不同；不是预算仓库或期望错误。原runQualityJudgeRequest在同步返回defer内仅汇总本次内层真实admitted／本地error到对应外层attempt，保持各候选／直接调用和延迟后台dial隔离，不全局复用qualityContext或抑制回归。原PG测试同时覆盖HTTP实际零发送独立备用及WS前置握手已发止选，沿相同fixture原位扩展，不换源码副本。
+
+- 终稿原位收尾保留原cancelAttempt的defer与槽释放，读取证明后再取消，异常返回也不遗留30秒上下文；新增虚拟时钟单次30秒到期不换号，以及适配器吞本地error／部分输出／全部局部拒绝／取消边界。终稿4Go指纹118a9ca6fa43，当前原63994／13656仍是中间命令，最终deadline／收尾输入另跑原相关回归；不把中间绿测当终稿证据。
+
+- 撤回前述PG红测的因果解释：检查扩展HTTP版出现1次适配器调用即成功，定位mustCreateAccount把Priority0改50，备用10先被选中；原23949／56733／13656都未按所宣称的“第一账号握手后重选”执行，保留其失败但不当成物理重放证明。unit12个直接边界红测仍有效。将本夹具优先级改为1／11并在测试前断言真实仓储账号顺序，随后用原HEAD的单个quality_judge.go原位重放、finally恢复最终文本来获取正确PG红测，不建副本／worktree／stash、不覆盖其他文件。
+
+- 正确候选优先级／真实仓储顺序断言后，基于原HEAD的原位PG反例91063在repository13.290s／exit1明确复现key与site的已握手重放；两例都实际进入第一账号WS后又调用备用。首基线命令因新增loaded,err与后续:=重复定义在编译期失败，改为赋值再验，未算业务红测。finally输出FINAL_JUDGE_SOURCE_RESTORED且仅恢复本任务quality_judge.go的最终文本；无副本／stash／worktree。先前错候选PG因果解释保持撤回，以本次有效红测作物理证据。终稿已原位启动原unit与四路径WS/HTTP双轮验证，最终原静态／双平台随后验。
+
+- 再次撤回PG91063的“已WS握手后局部耗尽”解释：原21718带物理计数显示handshakes1／frames0／backup1，但Dependency.FailedCalls1／BudgetDeferredCalls0；原测试服务只在availabilityProbeSnapshot存在时走WS，普通判题没有该上下文，实际向WS接收器发送HTTP而被明确拒绝，随后正常备用重试。该测试不能证明预算误重放，原错误前提及失败原样保留，不改生产测试路由迁就夹具。原位替换为原生HTTP适配器的受控多调用夹具：前置GET和真实生成都走同一真实HTTP／SQL／最终Key，每一发送可计数；同时保留普通HTTP零发送备用对照。此夹具验证扩展适配器合同，不冒称当前原生WS判题路径存在；D8普通WS能力观察保持边界。首unit12个错误重选／缺证明／部分输出反例仍成立。
+
+- 多调用HTTP夹具首轮21629仍失败（33.618s）：原适配器实际调用DoWithTLS，即使profile为空，嵌入的原方法绕过仅覆盖Do的前置调用；它同样未构成生产修复失败。夹具现同时覆盖Do及DoWithTLS、同一函数回调原真实方法并保持profile／代理／账号参数，抽取两调用点共享的前置流程，增加实际preflight计数先验断言；原生产代码不因夹具错误再改变。后续只按真实物理结果验证，不凭失败文本直接确认根因。
+
+- 正确多调用HTTP夹具78739双轮真实PG／HTTP repository39.241s／exit0，四种key/site×前置已发/零发送组合及重建调额恢复全部通过：已发前置不请求备用，零发送继续独立候选，账本逐实际GET/POST精确相等、Token5/10、active/pending0、整账号行不变和零下游账单。该夹具通过同一原HTTPUpstream／SQL／原生判题链，非真实供应商或生产WS路径；原JEV/WS回归另验。无新出站策略、schema／设置或公共DTO。
+
+- 原终稿Win10262相关服务／管理员双轮race已exit0，2668条pass事件、0fail／skip（admin1.236s），包含四scope零发送／已准入／缺记录／部分／吞错／取消／全拒绝、单次期限／panic收尾及原质量／预算／调度回归。生产未再改，仅原物理夹具修正；终稿4Go d74409b6ce17，结构化原unit摘要保留最小结果。扩大真实PG／BPS／WS／JEV／共同scope和FIFO恢复双轮已按终稿启动，不拿fixture通过代替生产或严格身份验收。
+
+- 扩大真实PostgreSQL／原生HTTP、WS、BPS、JEV、共同scope与FIFO故障恢复双轮退出0：58条pass事件、0fail／skip，repository179.375s，结果为d8-17-postgres.latest.json；原WS恢复测试确已包含两轮，不额外复跑同输入。Linux原60276最终输出LINUX_D8_17_TEST_VET_BUILD_OK／exit0：同一H主树、Go1.27.4、禁网／2并发／原缓存，相关双轮2668pass／0fail／skip、三包vet和全部cmd构建通过。Windows vet／全部cmd构建亦exit0；没有将这些本地证据当成生产加载或供应商身份。
+- 完整静态首用全局golangci-lint-v2.9.0／Go1.26工具退出3（低于仓库Go1.27.4），未改模块版本或规则。沿既有H:/Root/DevCache/tools/golangci-lint-v2.15.0.exe／Go1.27.4跑三包及子包unit,integration完整规则，终稿原42421退出1，实报errcheck未检查测试类型断言和QF1011冗余接口声明两项；原位改为既有assertions.Type及推导返回接口类型，只改测试，无抑制／diff／fast过滤。生产源码未变，原Win／Linux／PG证据保留；最终测试输入4Go269d2661fc21，原89017补相关unit双轮race及真实PG物理专项，原82792完整规则收尾，未提前标done。
+
+- 测试静态修正后原89017最终exit0：相关unit双轮race/service1.306s、132条pass，物理PG专项repository22.755s／5pass、0fail／skip；原82792三包及子包unit,integration完整原规则最终0 issues／exit0，无过滤／新增抑制。双平台生产源码9a736d5c458d未变，最终4Go269d2661fc21；原Win2668／Linux2668／PG58证据按各输入保留。12.1.66／原任务行及STATE标D8.17本地done，原28项20done／8进行中不变；完整scope／跨通道公平／多节点／严格混版和生产仍开放。
+- 本轮恢复时Docker29.1.3／Ubuntu已启动，保留所有其他容器／镜像／卷与现有Windows数据库；未执行全局restart、reset或清理。原PG／Redis／Ryuk均退出，完整静态退出后自有Go scratch由命令自动清理；共享cache、旧宿主拒删路径与为已批准D3.2.12复用的单个v6参考输入保留，后者为新父任务在读研究材料而非垃圾。无源码副本／新worktree、schema／依赖或前端变化。随后仅沿原自有开发分支提交同步，不CI／PR／合并／发行／生产。

@@ -2493,3 +2493,182 @@ func TestMonitoringProbeBudgetNewAPIPhysicalPaginationRecovery(t *testing.T) {
 	require.EqualValues(t, 11, summary.DayUsed)
 	require.Zero(t, summary.ActiveRequests)
 }
+
+// Exercise a multi-call native transport without changing the production
+// grader's HTTP route. Every fixture preflight and answer uses the real
+// HTTP upstream, shared SQL admission and actual final credentials.
+type qualityGraderPreflightUpstream struct {
+	service.HTTPUpstream
+}
+
+func (u qualityGraderPreflightUpstream) Do(req *http.Request, proxy string, id int64, concurrency int) (*http.Response, error) {
+	return u.do(req, func(req *http.Request) (*http.Response, error) {
+		return u.HTTPUpstream.Do(req, proxy, id, concurrency)
+	})
+}
+
+func (u qualityGraderPreflightUpstream) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, profile *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.do(req, func(req *http.Request) (*http.Response, error) {
+		return u.HTTPUpstream.DoWithTLS(req, proxy, id, concurrency, profile)
+	})
+}
+
+func (u qualityGraderPreflightUpstream) do(req *http.Request, send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
+	if req.Method == http.MethodPost && req.URL.Path == "/first/v1/responses" {
+		preflight := req.Clone(req.Context())
+		endpoint := *req.URL
+		endpoint.Path = "/first/v1/preflight"
+		preflight.URL, preflight.Method, preflight.Body, preflight.GetBody, preflight.ContentLength = &endpoint, http.MethodGet, nil, nil, 0
+		response, err := send(preflight)
+		if err != nil {
+			return response, err
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+	}
+	return send(req)
+}
+
+func TestQualityMonitoringBudgetLLMLocalAdmissionPostgres(t *testing.T) {
+	for _, scenario := range []struct {
+		scope     string
+		preflight bool
+	}{{"key", true}, {"site", true}, {"key", false}, {"site", false}} {
+		scope := scenario.scope
+		t.Run(fmt.Sprintf("%s/preflight=%t", scope, scenario.preflight), func(t *testing.T) {
+			db, client := newBillingAuditDatabase(t)
+			ctx := t.Context()
+			var preflights, answers, backup atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/first/v1/preflight":
+					require.Equal(t, "Bearer llm-local-first", r.Header.Get("Authorization"))
+					require.Equal(t, http.MethodGet, r.Method)
+					preflights.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				case "/first/v1/responses":
+					require.Equal(t, "Bearer llm-local-first", r.Header.Get("Authorization"))
+					answers.Add(1)
+				case "/second/v1/responses":
+					require.Equal(t, "Bearer llm-local-second", r.Header.Get("Authorization"))
+					backup.Add(1)
+				default:
+					t.Errorf("unexpected grader request: %s", r.URL.Path)
+					http.Error(w, "unexpected fixture route", 400)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				reply := `{"verdict":"correct","reason":"fixture equality"}`
+				_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n\n", reply)
+			}))
+			t.Cleanup(server.Close)
+			cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
+			accounts := newAccountRepositoryWithSQL(client, db, nil)
+			var group int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('LLM local proof','openai','active') RETURNING id`).Scan(&group))
+			var firstID, secondID int64
+			for i, name := range []string{"first", "second"} {
+				a := mustCreateAccount(t, client, &service.Account{Name: "llm-local-" + name, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+					Status: service.StatusActive, Schedulable: true, Priority: 1 + i*10,
+					Credentials: map[string]any{"api_key": "llm-local-" + name, "base_url": server.URL + "/" + name + "/v1"}})
+				if i == 0 {
+					firstID = a.ID
+				} else {
+					secondID = a.ID
+				}
+				_, err := db.ExecContext(ctx, `UPDATE accounts SET concurrency=0 WHERE id=$1`, a.ID)
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, a.ID, group)
+				require.NoError(t, err)
+			}
+			loaded, err := accounts.ListSchedulableByGroupID(ctx, group)
+			require.NoError(t, err)
+			require.Len(t, loaded, 2)
+			require.Equal(t, firstID, loaded[0].ID)
+			require.Less(t, loaded[0].Priority, loaded[1].Priority)
+			var before string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id)::text FROM accounts a`).Scan(&before))
+			budget := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = 1000, 1000, 0
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 100, 100
+			if scope == "key" {
+				policy.KeyRequestsPerMinute = 1
+			} else {
+				policy.SiteRequestsPerMinute = 1
+			}
+			policy, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			if !scenario.preflight {
+				lease, err := budget.Acquire(ctx, service.MonitoringProbeBudgetRequest{SiteHash: fmt.Sprintf("%x", sha256.Sum256([]byte(server.URL+"/first"))), KeyHashes: []string{config.UpstreamKeyFingerprint("llm-local-first")}})
+				require.NoError(t, err)
+				require.NoError(t, budget.Release(ctx, lease, service.MonitoringProbeTokenUsage{}))
+			}
+			newJudge := func() *service.QualityJudgeService {
+				upstream := NewHTTPUpstream(cfg)
+				if scenario.preflight {
+					upstream = qualityGraderPreflightUpstream{HTTPUpstream: upstream}
+				}
+				tests := service.NewAccountTestService(accounts, nil, nil, nil, nil, upstream, cfg, nil)
+				tests.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(NewMonitoringProbeBudgetRepository(db)))
+				return service.NewQualityJudgeService(accounts, NewGroupRepository(client, db), service.NewConcurrencyService(nil), tests, nil, NewMonitoringProbeBudgetRepository(db))
+			}
+			question := &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "compare", Quality: &service.QualityPolicy{ExpectedAnswer: "21", Action: service.QualityActionObserveOnly,
+				Judge: &service.QualityJudgeConfig{GroupID: group, ModelID: "target", Prompt: "compare values"}}}
+			blocked := newJudge().Judge(ctx, 999999, question, "21")
+			if scenario.preflight {
+				require.EqualValues(t, 1, preflights.Load(), "the actual native transport must execute the fixture preflight before testing failover")
+				require.Equal(t, "unknown", blocked.Verdict, "an admitted preflight followed by a local generation refusal must not start the independent grader")
+				require.Equal(t, "judge_budget_deferred", blocked.Reason)
+				require.NotNil(t, blocked.BudgetDeferral)
+				require.Equal(t, scope+"_minute", blocked.BudgetDeferral.Scope)
+				require.Equal(t, firstID, blocked.AccountID)
+				require.Equal(t, 1, blocked.Dependency.RequestCalls)
+				require.EqualValues(t, 1, preflights.Load())
+				require.Zero(t, backup.Load())
+			} else {
+				require.Equal(t, "correct", blocked.Verdict, "a proven zero-send HTTP refusal still permits the independent grader")
+				require.Nil(t, blocked.BudgetDeferral)
+				require.Equal(t, secondID, blocked.AccountID)
+				require.Equal(t, 2, blocked.Dependency.RequestCalls)
+				require.EqualValues(t, 1, backup.Load())
+				require.Zero(t, preflights.Load())
+			}
+			require.Zero(t, answers.Load())
+			require.Zero(t, blocked.Dependency.FailedCalls)
+			require.Equal(t, 1, blocked.Dependency.BudgetDeferredCalls)
+			usage, err := budget.Summary(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, 1+backup.Load(), usage.DayUsed)
+			require.Zero(t, usage.ActiveRequests)
+			require.Zero(t, usage.UsagePending)
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 10, 10
+			_, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			recovered := newJudge().Judge(ctx, 999999, question, "21")
+			require.Equal(t, "correct", recovered.Verdict)
+			require.Nil(t, recovered.BudgetDeferral)
+			require.Equal(t, firstID, recovered.AccountID)
+			wantBackup, seed, wantPreflights, tokens := int32(1), int32(1), int32(0), int64(10)
+			if scenario.preflight {
+				wantBackup, seed, wantPreflights, tokens = 0, 0, 2, 5
+			}
+			require.EqualValues(t, wantBackup, backup.Load())
+			require.EqualValues(t, wantPreflights, preflights.Load())
+			require.EqualValues(t, 1, answers.Load())
+			usage, err = budget.Summary(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, seed+preflights.Load()+answers.Load()+backup.Load(), usage.DayUsed)
+			require.EqualValues(t, tokens, usage.DayTokens)
+			require.Zero(t, usage.ActiveRequests)
+			require.Zero(t, usage.UsagePending)
+			var after string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id)::text FROM accounts a`).Scan(&after))
+			require.Equal(t, before, after)
+			var downstream int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+			require.Zero(t, downstream)
+		})
+	}
+}

@@ -415,6 +415,105 @@ func TestQualityMonitoringBudgetAnswerDeferral(t *testing.T) {
 	require.Len(t, repo.requests, 1, "local budget denial must not retry the same answer")
 }
 
+func TestQualityMonitoringBudgetLLMRequiresZeroSendProof(t *testing.T) {
+	for _, scope := range []string{"key", "key_minute", "site", "site_minute"} {
+		for _, mode := range []string{"zero_send", "admitted", "missing_record", "partial", "swallowed", "cancel", "all_local"} {
+			t.Run(scope+"/"+mode, func(t *testing.T) {
+				denial := &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: scope, RetryAt: time.Now().Add(time.Minute)}
+				repo := &monitoringBudgetRepoStub{}
+				judge, cfg, _, slots := judgeFixture()
+				judge.monitoringBudget = NewMonitoringProbeBudgetService(repo)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				calls := 0
+				judge.request = func(ctx context.Context, _ int64, _ string, _ string) (string, error) {
+					calls++
+					if calls > 1 && mode != "all_local" {
+						return `{"verdict":"correct","reason":"independent reply"}`, nil
+					}
+					probe := assertions.Type[monitoringProbeBudgetContext](t, ctx.Value(monitoringProbeBudgetKey{}))
+					if mode != "missing_record" {
+						probe.local.record(denial)
+					}
+					if mode == "admitted" {
+						probe.local.mu.Lock()
+						probe.local.admitted = true
+						probe.local.mu.Unlock()
+					}
+					if mode == "partial" {
+						return "partial grader answer", denial
+					}
+					if mode == "swallowed" {
+						return `{"verdict":"correct","reason":"must not override local failure"}`, nil
+					}
+					if mode == "cancel" {
+						cancel()
+					}
+					return "", denial
+				}
+				got := judge.Judge(ctx, 1, cfg, "21")
+				wantCalls := 1
+				if mode == "zero_send" {
+					wantCalls = 2
+					require.Equal(t, "correct", got.Verdict)
+					require.Nil(t, got.BudgetDeferral)
+				} else {
+					if mode == "all_local" {
+						wantCalls = 2
+					}
+					require.Equal(t, "unknown", got.Verdict, "an already admitted, unproven or partial call must not be replayed on the next grader")
+					require.Equal(t, "judge_budget_deferred", got.Reason)
+					require.Equal(t, denial, got.BudgetDeferral)
+				}
+				require.Equal(t, wantCalls, calls)
+				require.Equal(t, slots.acquired, slots.released)
+				require.Equal(t, wantCalls, got.Dependency.RequestCalls)
+				wantDeferred := 1
+				if mode == "all_local" {
+					wantDeferred = 2
+				}
+				require.Equal(t, wantDeferred, got.Dependency.BudgetDeferredCalls)
+				require.Zero(t, got.Dependency.FailedCalls)
+			})
+		}
+	}
+}
+
+func TestQualityMonitoringBudgetLLMAttemptDeadlineStopsLocalRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		judge, cfg, _, slots := judgeFixture()
+		judge.monitoringBudget = NewMonitoringProbeBudgetService(&monitoringBudgetRepoStub{})
+		calls := 0
+		judge.request = func(ctx context.Context, _ int64, _ string, _ string) (string, error) {
+			calls++
+			<-ctx.Done()
+			denial := &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "key_minute", RetryAt: time.Now().Add(time.Minute)}
+			recordMonitoringProbeLocalError(ctx, denial)
+			return "", denial
+		}
+		got := judge.Judge(t.Context(), 1, cfg, "21")
+		require.Equal(t, "unknown", got.Verdict)
+		require.Equal(t, "judge_budget_deferred", got.Reason)
+		require.NotNil(t, got.BudgetDeferral)
+		require.Equal(t, 1, calls, "an expired attempt must not renew work through a local-looking error")
+		require.Equal(t, slots.acquired, slots.released)
+	})
+}
+
+func TestQualityMonitoringBudgetLLMPanicReleasesAttempt(t *testing.T) {
+	judge, cfg, _, slots := judgeFixture()
+	var attempt context.Context
+	judge.request = func(ctx context.Context, _ int64, _ string, _ string) (string, error) {
+		attempt = ctx
+		panic("fixture grader panic")
+	}
+	require.Panics(t, func() { judge.Judge(t.Context(), 1, cfg, "21") })
+	require.NotNil(t, attempt)
+	require.ErrorIs(t, attempt.Err(), context.Canceled)
+	require.Equal(t, []int64{2}, slots.acquired)
+	require.Equal(t, slots.acquired, slots.released)
+}
+
 func TestQualityMonitoringBudgetLLMCountsAndStopsBeforeGlobalLimit(t *testing.T) {
 	denial := &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "global_day", RetryAt: time.Now().Add(time.Hour)}
 	repo := &monitoringBudgetRepoStub{denyAt: 1, err: denial}
