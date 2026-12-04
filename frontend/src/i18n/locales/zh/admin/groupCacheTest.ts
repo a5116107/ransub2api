@@ -23,7 +23,14 @@ export default {
     "requestRate": "请求命中率",
     "tokenRate": "Token 缓存读取占比",
     "boundary": "来源：合成探测的上游原始 usage。仅为所选配置线路的本次观测；供应商实际组、模型身份、跨 Key 缓存域和存活期限未验证，不授予高缓存调度资格。原下游测试和账单保持独立。",
-    "interval": "本轮等待",
+    "interval": "设置等待",
+    "physicalIdle": "实际空闲",
+    "physicalAt": "本机 HTTP 开始 / 正文结束",
+    "reuse": {
+      "observed": "本机观测：空闲约 {seconds} 秒后仍有缓存读取（{measured} 次暖轮中 {hits} 次读取）。不是供应商 TTL，也不代表跨 Key 共享。",
+      "noHit": "本机已测最长空闲约 {seconds} 秒，本次 {measured} 次暖轮均未读取缓存；这不代表缓存已过期。",
+      "unknown": "实际空闲复用尚未确认：旧记录未采集，或本轮的完整同路时序不足；不使用设置等待时间补算。"
+    },
     "scope": "实际出站范围",
     "source": "原始计数来源 / 状态",
     "observedAt": "实际开始 / 完成",

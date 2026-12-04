@@ -14,6 +14,20 @@ export function upstreamCacheResult(): UpstreamCacheProbeRun {
   }
 }
 
+export function upstreamCacheReuseResult() {
+  const run = upstreamCacheResult()
+  const at = (ms: number) => new Date(Date.UTC(2026, 11, 4) + ms).toISOString()
+  run.started_at = at(0)
+  run.finished_at = at(4500)
+  run.rounds.forEach((round, index) => {
+    const start = [10, 1150, 4300][index]!
+    round.started_at = at(start - 10)
+    round.finished_at = at(start + 140)
+    Object.assign(round, { physical: { version: 1, started_at: at(start), finished_at: at(start + 140), idle_ms: index ? [null, 1000, 3010][index] : null } })
+  })
+  return Object.assign(run, { reuse: { version: 1, measured_warm_rounds: 2, hit_warm_rounds: 2, longest_tested_idle_ms: 3010, longest_hit_idle_ms: 3010 } })
+}
+
 export function upstreamGeminiCacheResult(): UpstreamCacheProbeRun {
   const run = upstreamCacheResult()
   run.rounds = run.rounds.map(round => ({ ...round,

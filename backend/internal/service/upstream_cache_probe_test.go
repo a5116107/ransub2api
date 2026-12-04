@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -750,6 +752,7 @@ func TestUpstreamCacheProbeHTTP(t *testing.T) {
 				switch scenario {
 				case "hit", "miss", "cold-hit":
 					rawResult, _ := json.Marshal(result)
+					require.Contains(t, string(rawResult), `"reuse":`, "completed native HTTP observations need physical idle evidence")
 					require.Equal(t, 3, calls, "%s", rawResult)
 					require.Equal(t, "completed", result.Status)
 					require.Equal(t, 2, result.ObservedWarmRounds)
@@ -764,6 +767,24 @@ func TestUpstreamCacheProbeHTTP(t *testing.T) {
 						cold = "cold_not_confirmed"
 					}
 					require.Equal(t, cold, result.ColdBaseline)
+					require.NotNil(t, result.Reuse)
+					require.Equal(t, 2, result.Reuse.MeasuredWarmRounds)
+					for index, round := range result.Rounds {
+						require.NotNil(t, round.Physical)
+						if index == 0 {
+							require.Nil(t, round.Physical.IdleMS)
+						} else {
+							require.NotNil(t, round.Physical.IdleMS)
+							require.GreaterOrEqual(t, *round.Physical.IdleMS, float64(0))
+						}
+					}
+					if scenario == "miss" {
+						require.Zero(t, result.Reuse.HitWarmRounds)
+						require.Nil(t, result.Reuse.LongestHitIdleMS)
+					} else {
+						require.Equal(t, 2, result.Reuse.HitWarmRounds)
+						require.NotNil(t, result.Reuse.LongestHitIdleMS)
+					}
 				case "missing-usage", "invalid-usage":
 					require.Equal(t, 1, calls)
 					require.Equal(t, "insufficient", result.Verdict)
@@ -784,6 +805,9 @@ func TestUpstreamCacheProbeHTTP(t *testing.T) {
 					require.Nil(t, result.TokenHitRate)
 				}
 				require.Equal(t, calls, budget.released, "all physically admitted calls are settled")
+				if result.Status != "completed" {
+					require.Nil(t, result.Reuse, "partial/changed/canceled observations are not a reuse conclusion")
+				}
 				if scenario == "hit" {
 					require.Equal(t, []MonitoringProbeTokenUsage{{Tokens: 2002, Reported: true}, {Tokens: 2002, Reported: true}, {Tokens: 2002, Reported: true}}, budget.usages)
 					require.Equal(t, bodies[0]["max_output_tokens"], bodies[1]["max_output_tokens"])
@@ -1231,4 +1255,107 @@ func TestUpstreamCacheProbeSSEAndDisconnectStopsWarmRounds(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load())
 	require.Equal(t, 1, budget.released)
 	require.Equal(t, []MonitoringProbeTokenUsage{{Tokens: 2002, Reported: true}}, budget.usages)
+}
+
+func TestUpstreamCacheProbePhysicalBounds(t *testing.T) {
+	base := time.Now()
+	fixture := func() *requesttiming.Snapshot {
+		end := 50.789
+		return &requesttiming.Snapshot{StartedAt: base, Outcome: "success", TotalMS: 60, FinalResponseAttempt: 1,
+			Attempts: []requesttiming.Attempt{{Kind: "egress", Number: 1, AccountID: 7},
+				{Kind: "http", Number: 2, Parent: 1, AccountID: 7, Status: 200, StartMS: 10.125, EndMS: &end, Terminal: "completed",
+					Events: map[string]float64{"request_written": 11, "first_byte": 12}}}}
+	}
+	got := upstreamCacheProbePhysicalObservation(fixture(), base, base.Add(100*time.Millisecond))
+	require.NotNil(t, got)
+	require.Equal(t, base.Add(10125*time.Microsecond).UTC(), got.StartedAt)
+	require.Equal(t, base.Add(50789*time.Microsecond).UTC(), got.FinishedAt)
+	require.Nil(t, got.IdleMS)
+	for name, mutate := range map[string]func(*requesttiming.Snapshot){
+		"zero-clock":         func(s *requesttiming.Snapshot) { s.StartedAt = time.Time{} },
+		"truncated":          func(s *requesttiming.Snapshot) { s.Truncated = true },
+		"canceled":           func(s *requesttiming.Snapshot) { s.Canceled = true },
+		"disconnect":         func(s *requesttiming.Snapshot) { s.ClientDisconnect = true },
+		"failed":             func(s *requesttiming.Snapshot) { s.Outcome = "error" },
+		"total-nan":          func(s *requesttiming.Snapshot) { s.TotalMS = math.NaN() },
+		"total-short":        func(s *requesttiming.Snapshot) { s.TotalMS = 20 },
+		"none":               func(s *requesttiming.Snapshot) { s.Attempts = nil },
+		"two-sends":          func(s *requesttiming.Snapshot) { s.Attempts = append(s.Attempts, s.Attempts[1]) },
+		"two-egress":         func(s *requesttiming.Snapshot) { s.Attempts = append(s.Attempts, s.Attempts[0]) },
+		"no-egress":          func(s *requesttiming.Snapshot) { s.Attempts[0].Kind = "other" },
+		"foreign-parent":     func(s *requesttiming.Snapshot) { s.Attempts[1].Parent = 99 },
+		"foreign-account":    func(s *requesttiming.Snapshot) { s.Attempts[1].AccountID++ },
+		"foreign-final":      func(s *requesttiming.Snapshot) { s.FinalResponseAttempt = 99 },
+		"no-end":             func(s *requesttiming.Snapshot) { s.Attempts[1].EndMS = nil },
+		"error":              func(s *requesttiming.Snapshot) { s.Attempts[1].Error = "transport_error" },
+		"bad-status":         func(s *requesttiming.Snapshot) { s.Attempts[1].Status = 500 },
+		"open-body":          func(s *requesttiming.Snapshot) { s.Attempts[1].Terminal = "" },
+		"negative-start":     func(s *requesttiming.Snapshot) { s.Attempts[1].StartMS = -1 },
+		"nan-start":          func(s *requesttiming.Snapshot) { s.Attempts[1].StartMS = math.NaN() },
+		"infinite-end":       func(s *requesttiming.Snapshot) { *s.Attempts[1].EndMS = math.Inf(1) },
+		"overflow-end":       func(s *requesttiming.Snapshot) { *s.Attempts[1].EndMS = 1e30 },
+		"no-write":           func(s *requesttiming.Snapshot) { delete(s.Attempts[1].Events, "request_written") },
+		"no-byte":            func(s *requesttiming.Snapshot) { delete(s.Attempts[1].Events, "first_byte") },
+		"write-before-start": func(s *requesttiming.Snapshot) { s.Attempts[1].Events["request_written"] = 5 },
+		"byte-before-write":  func(s *requesttiming.Snapshot) { s.Attempts[1].Events["first_byte"] = 5 },
+		"byte-after-end":     func(s *requesttiming.Snapshot) { s.Attempts[1].Events["first_byte"] = 55 },
+		"before-round":       func(s *requesttiming.Snapshot) { s.StartedAt = base.Add(-time.Second) },
+		"after-round":        func(s *requesttiming.Snapshot) { s.StartedAt = base.Add(time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			snapshot := fixture()
+			mutate(snapshot)
+			require.Nil(t, upstreamCacheProbePhysicalObservation(snapshot, base, base.Add(100*time.Millisecond)))
+		})
+	}
+	require.Nil(t, upstreamCacheProbePhysicalObservation(nil, base, base))
+	next := fixture()
+	next.StartedAt = base.Add(300 * time.Millisecond)
+	current := upstreamCacheProbePhysicalObservation(next, base, base.Add(time.Second))
+	require.NotNil(t, current)
+	require.InDelta(t, 259.336, *upstreamCacheProbeIdle(got, current), 1e-6)
+	require.Nil(t, upstreamCacheProbeIdle(current, got), "overlapping/reversed requests stay unknown")
+	require.Nil(t, upstreamCacheProbeIdle(nil, current))
+	current.StartedAt = current.StartedAt.Add(time.Second)
+	require.Nil(t, upstreamCacheProbeIdle(got, current), "monotonic and wall clocks must not silently disagree")
+	current.StartedAt = current.started.UTC()
+	current.started = got.finished
+	current.StartedAt = got.FinishedAt
+	require.Zero(t, *upstreamCacheProbeIdle(got, current), "a measured zero is different from missing evidence")
+}
+
+func TestUpstreamCacheProbeIdleIncludesPreparation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		svc, budget := cacheProbeHTTPFixture(func(req *http.Request) (*http.Response, error) {
+			calls++
+			trace := httptrace.ContextClientTrace(req.Context())
+			trace.WroteRequest(httptrace.WroteRequestInfo{})
+			time.Sleep(7 * time.Millisecond)
+			trace.GotFirstResponseByte()
+			read := 0
+			if calls > 1 {
+				read = 1600
+			}
+			body := fmt.Sprintf("data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":%d},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n", read)
+			return &http.Response{StatusCode: 200, Request: req, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		repo, ok := svc.accountRepo.(*upstreamCacheProbeRepo)
+		require.True(t, ok)
+		repo.read = func(context.Context) (*Account, error) { time.Sleep(25 * time.Millisecond); return repo.account, nil }
+		input := UpstreamCacheProbeInput{Model: "public-model", IntervalsMS: []int{1, 2}, PrefixBlocks: 16, TimeoutSeconds: 10}
+		run, err := svc.RunUpstreamCacheProbe(t.Context(), 7, input, nil)
+		require.NoError(t, err)
+		require.Equal(t, "completed", run.Status)
+		require.NotNil(t, run.Reuse)
+		require.Equal(t, 3, calls)
+		require.Equal(t, 3, budget.released)
+		for _, round := range run.Rounds[1:] {
+			require.NotNil(t, round.Physical)
+			require.NotNil(t, round.Physical.IdleMS)
+			require.Greater(t, *round.Physical.IdleMS, float64(round.IntervalMS+25), "include repository/budget preparation outside the physical request")
+		}
+		require.Greater(t, run.Reuse.LongestTestedIdleMS, float64(2))
+		require.NotNil(t, run.Reuse.LongestHitIdleMS)
+	})
 }

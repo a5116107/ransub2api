@@ -11,6 +11,7 @@ export interface UpstreamCacheProbeInput {
   service_tier: string
 }
 export interface UpstreamCacheProbeRound {
+  physical?: { version: number; started_at: string; finished_at: string; idle_ms: number | null }
   index: number
   interval_ms: number
   started_at: string
@@ -24,6 +25,7 @@ export interface UpstreamCacheProbeRound {
   duration_ms: number | null
 }
 export interface UpstreamCacheProbeRun {
+  reuse?: { version: number; measured_warm_rounds: number; hit_warm_rounds: number; longest_tested_idle_ms: number; longest_hit_idle_ms: number | null }
   version: 1
   account_id: number
   settings: UpstreamCacheProbeInput
@@ -72,7 +74,7 @@ export function validUpstreamCacheScheduleInput(value: UpstreamCacheProbeInput):
 export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun {
   const run = record(value), input = record(run.settings) as unknown as UpstreamCacheProbeInput
   const reject = () => { throw new Error('INVALID_UPSTREAM_CACHE_PROBE_RESULT') }
-  if (!keys(run, 'version account_id settings started_at finished_at status verdict reason source cold_baseline route_continuity upstream_group model_identity cache_domain valid_until planned_warm_rounds observed_warm_rounds request_hit_rate token_hit_rate budget_deferral rounds') ||
+  if (!keys(run, 'version account_id settings started_at finished_at status verdict reason source cold_baseline route_continuity upstream_group model_identity cache_domain valid_until planned_warm_rounds observed_warm_rounds request_hit_rate token_hit_rate budget_deferral rounds reuse') ||
     run.version !== 1 || !count(run.account_id) || run.account_id <= 0 || !validUpstreamCacheProbeInput(input) ||
     !keys(record(run.settings), 'model intervals_ms prefix_blocks timeout_seconds reasoning_effort service_tier') ||
     !date(run.started_at) || run.finished_at !== null && !date(run.finished_at) ||
@@ -89,13 +91,28 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
   let observed = 0, hits = 0, total = 0, read = 0
   for (const [index, value] of run.rounds.entries()) {
     const round = record(value), cache = record(round.cache), scope = record(round.scope)
-    if (!keys(round, 'index interval_ms started_at finished_at status reason scope cache output_tokens first_text_ms duration_ms') || round.index !== index + 1 || round.interval_ms !== (index ? input.intervals_ms[index - 1] : 0) ||
+    if (!keys(round, 'index interval_ms started_at finished_at status reason scope cache output_tokens first_text_ms duration_ms physical') || round.index !== index + 1 || round.interval_ms !== (index ? input.intervals_ms[index - 1] : 0) ||
       !date(round.started_at) || round.finished_at !== null && !date(round.finished_at) ||
       !['running', 'completed', 'unknown', 'failed', 'deferred', 'stopped'].includes(String(round.status)) || !text(round.reason) ||
       round.output_tokens !== null && !count(round.output_tokens) || !metric(round.first_text_ms) || !metric(round.duration_ms) ||
       Date.parse(String(round.started_at)) < Date.parse(String(run.started_at)) ||
       round.finished_at !== null && Date.parse(String(round.finished_at)) < Date.parse(String(round.started_at)) ||
       run.finished_at !== null && Date.parse(String(round.finished_at ?? round.started_at)) > Date.parse(String(run.finished_at))) return reject()
+    if (round.physical !== undefined) {
+      const physical = record(round.physical), previous = record(record(run.rounds[index - 1]).physical)
+      if (!keys(physical, 'version started_at finished_at idle_ms') || physical.version !== 1 || round.status !== 'completed' ||
+        !date(physical.started_at) || !date(physical.finished_at) || !metric(physical.idle_ms) ||
+        Date.parse(String(physical.started_at)) < Date.parse(String(round.started_at)) ||
+        Date.parse(String(physical.finished_at)) < Date.parse(String(physical.started_at)) ||
+        Date.parse(String(physical.finished_at)) > Date.parse(String(round.finished_at)) ||
+        index === 0 && physical.idle_ms !== null) return reject()
+      if (physical.idle_ms !== null) {
+        // Serialized nanosecond timestamps lose sub-ms precision in JS Date.
+        // Check the supplied measurement; never substitute configured waiting.
+        const wallGap = Date.parse(String(physical.started_at)) - Date.parse(String(previous.finished_at))
+        if (!index || previous.version !== 1 || !Number.isFinite(wallGap) || wallGap < 0 || Math.abs(wallGap - Number(physical.idle_ms)) > 2) return reject()
+      }
+    }
     if (round.scope !== null) {
       const messages = scope.protocol === 'messages_http'
       const gemini = scope.protocol === 'gemini_http'
@@ -144,6 +161,19 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
       Math.abs(Number(run.request_hit_rate) - hits / observed) > 1e-12 || Math.abs(Number(run.token_hit_rate) - read / total) > 1e-12 ||
       run.verdict !== (hits ? 'hit_observed' : 'no_hit_observed')) return reject()
   } else if (run.request_hit_rate !== null || run.token_hit_rate !== null || !['running', 'insufficient'].includes(String(run.verdict))) return reject()
+  if (run.reuse !== undefined) {
+    const reuse = record(run.reuse)
+    const warm = run.rounds.slice(1).map(value => record(value))
+    const measured = warm.map(round => record(round.physical).idle_ms)
+    const hitIdle = warm.filter(round => record(round.cache).hit === true).map(round => Number(record(round.physical).idle_ms))
+    if (!keys(reuse, 'version measured_warm_rounds hit_warm_rounds longest_tested_idle_ms longest_hit_idle_ms') || reuse.version !== 1 || run.status !== 'completed' ||
+      run.route_continuity !== 'same_configured_route' || !record(run.rounds[0]).physical ||
+      measured.some(value => value === null || typeof value !== 'number' || !Number.isFinite(value) || value < 0) ||
+      !count(reuse.measured_warm_rounds) || reuse.measured_warm_rounds !== observed || reuse.measured_warm_rounds !== warm.length ||
+      !count(reuse.hit_warm_rounds) || reuse.hit_warm_rounds !== hitIdle.length ||
+      !metric(reuse.longest_tested_idle_ms) || reuse.longest_tested_idle_ms !== Math.max(...measured as number[]) ||
+      !metric(reuse.longest_hit_idle_ms) || reuse.longest_hit_idle_ms !== (hitIdle.length ? Math.max(...hitIdle) : null)) return reject()
+  }
   return value as UpstreamCacheProbeRun
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,10 +69,12 @@ type UpstreamCacheProbeRun struct {
 	RequestHitRate     *float64                     `json:"request_hit_rate"`
 	TokenHitRate       *float64                     `json:"token_hit_rate"`
 	BudgetDeferral     *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
+	Reuse              *UpstreamCacheProbeReuse     `json:"reuse,omitempty"`
 	Rounds             []UpstreamCacheProbeRound    `json:"rounds"`
 }
 
 type UpstreamCacheProbeRound struct {
+	Physical     *UpstreamCacheProbePhysical     `json:"physical,omitempty"`
 	Index        int                             `json:"index"`
 	IntervalMS   int                             `json:"interval_ms"`
 	StartedAt    time.Time                       `json:"started_at"`
@@ -83,6 +86,113 @@ type UpstreamCacheProbeRound struct {
 	OutputTokens *int64                          `json:"output_tokens"`
 	FirstTextMS  *float64                        `json:"first_text_ms"`
 	DurationMS   *float64                        `json:"duration_ms"`
+}
+
+// Local attempt boundaries are not a supplier TTL or evidence of a shared cache.
+type UpstreamCacheProbePhysical struct {
+	started, finished time.Time
+
+	Version    int       `json:"version"`
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at"`
+	IdleMS     *float64  `json:"idle_ms"`
+}
+
+type UpstreamCacheProbeReuse struct {
+	Version             int      `json:"version"`
+	MeasuredWarmRounds  int      `json:"measured_warm_rounds"`
+	HitWarmRounds       int      `json:"hit_warm_rounds"`
+	LongestTestedIdleMS float64  `json:"longest_tested_idle_ms"`
+	LongestHitIdleMS    *float64 `json:"longest_hit_idle_ms"`
+}
+
+func upstreamCacheProbePhysicalObservation(snapshot *requesttiming.Snapshot, started, finished time.Time) *UpstreamCacheProbePhysical {
+	if snapshot == nil || snapshot.StartedAt.IsZero() || snapshot.Truncated || snapshot.Canceled || snapshot.ClientDisconnect || snapshot.Outcome != "success" {
+		return nil
+	}
+	var physical *requesttiming.Attempt
+	var egress *requesttiming.Attempt
+	for index := range snapshot.Attempts {
+		attempt := &snapshot.Attempts[index]
+		if attempt.Kind == "egress" {
+			if egress != nil {
+				return nil
+			}
+			egress = attempt
+		}
+		if attempt.Kind != "http" {
+			continue
+		}
+		if physical != nil {
+			return nil
+		}
+		physical = attempt
+	}
+	if physical == nil || egress == nil || physical.Parent != egress.Number || physical.AccountID != egress.AccountID || snapshot.FinalResponseAttempt != egress.Number ||
+		physical.EndMS == nil || physical.Error != "" || physical.Status < 200 || physical.Status >= 300 || !physical.BodyEOF && physical.Terminal != "completed" {
+		return nil
+	}
+	written, sent := physical.Events["request_written"]
+	firstByte, received := physical.Events["first_byte"]
+	for _, value := range []float64{snapshot.TotalMS, physical.StartMS, written, firstByte, *physical.EndMS} {
+		// Bound conversions to the existing maximum single-round timeout.
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 120000 {
+			return nil
+		}
+	}
+	if !sent || !received || written < physical.StartMS || firstByte < written || *physical.EndMS < firstByte || snapshot.TotalMS < *physical.EndMS {
+		return nil
+	}
+	start := snapshot.StartedAt.Add(time.Duration(physical.StartMS * float64(time.Millisecond)))
+	end := snapshot.StartedAt.Add(time.Duration(*physical.EndMS * float64(time.Millisecond)))
+	if start.Before(started) || end.After(finished) || end.Before(start) {
+		return nil
+	}
+	return &UpstreamCacheProbePhysical{Version: 1, StartedAt: start.UTC(), FinishedAt: end.UTC(), started: start, finished: end}
+}
+
+func upstreamCacheProbeIdle(previous, current *UpstreamCacheProbePhysical) *float64 {
+	if previous == nil || current == nil || previous.finished.IsZero() || current.started.IsZero() {
+		return nil
+	}
+	idle := current.started.Sub(previous.finished)
+	wallIdle := current.StartedAt.Sub(previous.FinishedAt)
+	// Retain the monotonic interval; a wall-clock discontinuity cannot support
+	// a durable, independently readable timestamp comparison.
+	if idle < 0 || wallIdle < 0 || math.Abs(float64(idle-wallIdle)) > float64(time.Millisecond) {
+		return nil
+	}
+	value := float64(idle) / float64(time.Millisecond)
+	return &value
+}
+
+func upstreamCacheProbeReuse(run *UpstreamCacheProbeRun) *UpstreamCacheProbeReuse {
+	if run.Status != "completed" || run.RouteContinuity != "same_configured_route" || run.PlannedWarmRounds < 1 || len(run.Rounds) != run.PlannedWarmRounds+1 {
+		return nil
+	}
+	result := &UpstreamCacheProbeReuse{Version: 1}
+	for index, round := range run.Rounds {
+		if round.Status != "completed" || round.Physical == nil || round.Scope == nil || round.Cache == nil || round.Cache.Hit == nil || *run.Rounds[0].Scope != *round.Scope {
+			return nil
+		}
+		if index == 0 {
+			continue
+		}
+		if round.Physical.IdleMS == nil {
+			return nil
+		}
+		idle := *round.Physical.IdleMS
+		result.MeasuredWarmRounds++
+		result.LongestTestedIdleMS = math.Max(result.LongestTestedIdleMS, idle)
+		if *round.Cache.Hit {
+			result.HitWarmRounds++
+			if result.LongestHitIdleMS == nil || idle > *result.LongestHitIdleMS {
+				value := idle
+				result.LongestHitIdleMS = &value
+			}
+		}
+	}
+	return result
 }
 
 func newUpstreamCacheProbeRun(accountID int64, input UpstreamCacheProbeInput, started time.Time) *UpstreamCacheProbeRun {
@@ -422,6 +532,12 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 				expectedScope = &copy
 			}
 		}
+		if round.Status == "completed" {
+			round.Physical = upstreamCacheProbePhysicalObservation(observation.snapshot, round.StartedAt, finished)
+			if index > 0 && round.Physical != nil && run.Rounds[index-1].Status == "completed" && run.Rounds[index-1].Scope != nil && *run.Rounds[index-1].Scope == *round.Scope {
+				round.Physical.IdleMS = upstreamCacheProbeIdle(run.Rounds[index-1].Physical, round.Physical)
+			}
+		}
 		cancel()
 		run.Rounds[index] = round
 		if index > 0 && round.Status == "completed" {
@@ -484,6 +600,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		requestRate, tokenRate := float64(hits)/float64(run.ObservedWarmRounds), float64(readTokens)/float64(inputTokens)
 		run.RequestHitRate, run.TokenHitRate = &requestRate, &tokenRate
 	}
+	run.Reuse = upstreamCacheProbeReuse(run)
 	notify()
 	return run, nil
 }

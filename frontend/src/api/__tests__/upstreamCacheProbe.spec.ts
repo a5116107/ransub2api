@@ -1,10 +1,60 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultUpstreamCacheProbeInput, readUpstreamCacheProbeRun, runUpstreamCacheProbe, validUpstreamCacheProbeInput, validUpstreamCacheScheduleInput, type UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
 
-import { upstreamCacheResult, upstreamGeminiCacheResult, upstreamMessagesCacheResult } from './upstreamCacheProbe.fixture'
+import { upstreamCacheResult, upstreamCacheReuseResult, upstreamGeminiCacheResult, upstreamMessagesCacheResult } from './upstreamCacheProbe.fixture'
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 describe('upstream cache probe contract', () => {
+  it('accepts measured adjacent idle evidence without deriving a provider TTL', () => {
+    const run = upstreamCacheReuseResult()
+    expect(readUpstreamCacheProbeRun(run)).toEqual(run)
+    expect(readUpstreamCacheProbeRun(upstreamCacheResult()).reuse).toBeUndefined()
+  })
+  it('keeps measured misses and partial timing separate from a provider expiry claim', () => {
+    const run: UpstreamCacheProbeRun = upstreamCacheReuseResult()
+    for (const round of run.rounds) Object.assign(round.cache!, { hit: false, read_tokens: 0, read_ratio: 0 })
+    Object.assign(run, { verdict: 'no_hit_observed', request_hit_rate: 0, token_hit_rate: 0 })
+    Object.assign(run.reuse!, { hit_warm_rounds: 0, longest_hit_idle_ms: null })
+    expect(readUpstreamCacheProbeRun(run).reuse?.longest_hit_idle_ms).toBeNull()
+    delete run.reuse
+    delete run.rounds[0]!.physical
+    run.rounds[1]!.physical!.idle_ms = null
+    expect(readUpstreamCacheProbeRun(run).reuse).toBeUndefined()
+  })
+  it('retains a measured zero idle instead of treating it as missing', () => {
+    const run: UpstreamCacheProbeRun = upstreamCacheReuseResult()
+    run.settings.intervals_ms = [0, 0]
+    for (let index = 1; index < run.rounds.length; index++) {
+      const round = run.rounds[index]!, previous = run.rounds[index - 1]!.physical!
+      round.interval_ms = 0
+      round.started_at = round.physical!.started_at = previous.finished_at
+      round.finished_at = round.physical!.finished_at = new Date(Date.parse(previous.finished_at) + 140).toISOString()
+      round.physical!.idle_ms = 0
+    }
+    Object.assign(run.reuse!, { longest_tested_idle_ms: 0, longest_hit_idle_ms: 0 })
+    expect(readUpstreamCacheProbeRun(run).reuse?.longest_hit_idle_ms).toBe(0)
+  })
+  it.each([
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.reuse.version = 2 },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.reuse.measured_warm_rounds = 1 },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.reuse.hit_warm_rounds = 1 },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.reuse.longest_tested_idle_ms = 4000 },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.reuse.longest_hit_idle_ms = NaN },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { Object.assign(r.reuse, { ttl_seconds: 300 }) },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.rounds[1]!.physical!.idle_ms = -1 },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.rounds[1]!.physical!.idle_ms = 3000 },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.rounds[0]!.physical!.idle_ms = 0 },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.rounds[1]!.physical!.started_at = r.started_at },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.rounds[1]!.physical!.finished_at = r.started_at },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.rounds[1]!.physical!.version = 2 },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { r.rounds[1]!.physical!.idle_ms = null },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { delete r.rounds[0]!.physical },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { delete r.rounds[2]!.physical },
+    (r: ReturnType<typeof upstreamCacheReuseResult>) => { Object.assign(r, { status: 'stopped', verdict: 'insufficient', reason: 'route_changed', route_continuity: 'changed', request_hit_rate: null, token_hit_rate: null }) },
+  ])('rejects inconsistent or inflated physical reuse evidence %#', mutate => {
+    const run = upstreamCacheReuseResult(); mutate(run)
+    expect(() => readUpstreamCacheProbeRun(run)).toThrow('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+  })
   it('keeps manual and schedule default arrays independent', () => {
     const manual = defaultUpstreamCacheProbeInput('manual'), scheduled = defaultUpstreamCacheProbeInput('scheduled')
     manual.intervals_ms[0] = 9999

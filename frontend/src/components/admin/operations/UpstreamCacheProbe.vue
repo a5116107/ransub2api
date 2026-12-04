@@ -75,6 +75,7 @@ function invalidateResult(stopped: boolean) {
     run.status = stopped || withdrawnRoute ? 'stopped' : 'unknown'; run.verdict = 'insufficient'
     if (!withdrawnRoute) run.reason = stopped ? 'canceled' : 'response_not_confirmed'
     run.finished_at = new Date().toISOString(); run.request_hit_rate = null; run.token_hit_rate = null
+    delete run.reuse
     run.cold_baseline = run.rounds[0]?.status !== 'completed' ? 'not_observed' : run.rounds[0]?.cache?.read_tokens === 0 ? 'zero_read_observed' : 'cold_not_confirmed'
     for (const round of run.rounds) if (round.status === 'running') { round.status = run.status; round.reason = run.reason; round.finished_at = run.finished_at }
   }

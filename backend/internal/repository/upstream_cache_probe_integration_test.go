@@ -154,6 +154,10 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.Equal(t, "hit_observed", recovered.Verdict)
 			require.Equal(t, "same_configured_route", recovered.RouteContinuity)
 			require.Equal(t, 2, recovered.ObservedWarmRounds)
+			require.NotNil(t, recovered.Reuse)
+			require.Equal(t, 2, recovered.Reuse.MeasuredWarmRounds)
+			require.Equal(t, 2, recovered.Reuse.HitWarmRounds)
+			require.NotNil(t, recovered.Reuse.LongestHitIdleMS)
 			require.InDelta(t, .8, *recovered.TokenHitRate, 1e-12)
 			if messages {
 				require.Equal(t, "messages_http", recovered.Rounds[0].Scope.Protocol)
@@ -257,6 +261,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.NotNil(t, history[0].BudgetDeferral)
 			require.Equal(t, "skipped", history[0].Status)
 			require.Equal(t, "deferred", history[0].PelicanConfig.CacheProbeResult.Status)
+			require.Nil(t, history[0].PelicanConfig.CacheProbeResult.Reuse)
 			require.Nil(t, history[0].PelicanConfig.CacheProbeResult.TokenHitRate)
 			require.EqualValues(t, 6, sends.Load(), "the exhausted actual-usage budget stops the first scheduled physical call")
 			policy, err = budget.GetSettings(ctx)
@@ -276,6 +281,15 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			var loaded service.ScheduledTestResult
 			require.NoError(t, json.Unmarshal(detail.Body.Bytes(), &loaded))
 			require.Equal(t, "completed", loaded.PelicanConfig.CacheProbeResult.Status)
+			require.NotNil(t, loaded.PelicanConfig.CacheProbeResult.Reuse)
+			require.Equal(t, history[0].PelicanConfig.CacheProbeResult.Reuse, loaded.PelicanConfig.CacheProbeResult.Reuse)
+			for index, round := range loaded.PelicanConfig.CacheProbeResult.Rounds {
+				require.NotNil(t, round.Physical)
+				require.Equal(t, history[0].PelicanConfig.CacheProbeResult.Rounds[index].Physical, round.Physical)
+				if index > 0 {
+					require.NotNil(t, round.Physical.IdleMS)
+				}
+			}
 			require.Nil(t, loaded.QualityMeasurementValidity)
 			require.Nil(t, loaded.ToolCallValidity)
 			require.EqualValues(t, 9, sends.Load())

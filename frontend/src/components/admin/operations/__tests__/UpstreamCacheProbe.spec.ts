@@ -2,9 +2,10 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UpstreamCacheProbe from '../UpstreamCacheProbe.vue'
+import UpstreamCacheProbeResult from '../UpstreamCacheProbeResult.vue'
 import ScheduledTestsPanel from '../../account/ScheduledTestsPanel.vue'
 import { readUpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
-import { upstreamCacheResult, upstreamGeminiCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { upstreamCacheResult, upstreamCacheReuseResult, upstreamGeminiCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import zh from '@/i18n/locales/zh/admin/groupCacheTest'
 import en from '@/i18n/locales/en/admin/groupCacheTest'
 
@@ -20,6 +21,26 @@ beforeEach(() => { mocks.list.mockReset().mockImplementation((_page, _size, quer
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()) })
 
 describe('upstream cache probe panel', () => {
+  it('withdraws the physical reuse conclusion when the SSE transport fails after progress', async () => {
+    mocks.run.mockImplementation(async (_id, _input, _signal, changed) => { changed(upstreamCacheReuseResult()); throw new Error('fixture disconnect') })
+    const wrapper = await render()
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('7')
+    await wrapper.get('[data-testid="upstream-cache-model"]').setValue('public-model')
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(wrapper.get('[data-testid="upstream-cache-verdict"]').text()).toContain('insufficient')
+    expect(wrapper.find('[data-testid="upstream-cache-reuse"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="upstream-cache-invalid"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="upstream-cache-reuse-unknown"]').exists()).toBe(true)
+  })
+  it('distinguishes configured waiting from measured idle and leaves old records unknown', async () => {
+    const wrapper = mount(UpstreamCacheProbeResult, { props: { value: upstreamCacheReuseResult() } }); wrappers.push(wrapper)
+    expect(wrapper.get('[data-testid="upstream-cache-reuse"]').text()).toContain('upstream.reuse.observed')
+    expect(wrapper.get('table').text()).toContain('3010 ms')
+    expect(wrapper.get('table').text()).toContain('3000 ms')
+    await wrapper.setProps({ value: upstreamCacheResult() })
+    expect(wrapper.find('[data-testid="upstream-cache-reuse"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="upstream-cache-reuse-unknown"]').text()).toContain('upstream.reuse.unknown')
+  })
   it('opens the existing scheduler using the selected upstream account and probe inputs, never a downstream key', async () => {
     const wrapper = mount(UpstreamCacheProbe, { global: { stubs: { ScheduledTestsPanel: true } } }); wrappers.push(wrapper); await flushPromises()
     expect(wrapper.get('[data-testid="upstream-cache-schedule"]').attributes('disabled')).toBeDefined()

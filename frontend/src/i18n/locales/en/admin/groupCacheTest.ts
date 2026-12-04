@@ -23,7 +23,14 @@ export default {
     "requestRate": "Request hit rate",
     "tokenRate": "Cached-input token share",
     "boundary": "Source: upstream raw usage from synthetic probes of the selected configured route. Supplier group, model identity, cross-key cache domain and retention remain unverified; results do not grant high-cache eligibility. Downstream tests and billing stay separate.",
-    "interval": "Round gap",
+    "interval": "Configured wait",
+    "physicalIdle": "Measured idle",
+    "physicalAt": "Local HTTP start / body end",
+    "reuse": {
+      "observed": "Local observation: cache reads after about {seconds} seconds idle ({hits} of {measured} warm calls). Not a supplier TTL or proof of cross-key sharing.",
+      "noHit": "Longest measured idle: about {seconds} seconds. None of {measured} warm calls reported cache reads; this does not establish expiry.",
+      "unknown": "Idle reuse is not confirmed: older records lack timing, or this run lacks complete same-route timing. Configured waits are not substituted."
+    },
     "scope": "Actual outbound scope",
     "source": "Raw counter source / status",
     "observedAt": "Actual start / finish",
