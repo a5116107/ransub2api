@@ -247,6 +247,10 @@ func TestScheduledConnectivityClaimAndFinishFences(t *testing.T) {
 				require.Equal(t, manualNext, *after.NextRunAt, "late budget retry must not overwrite an administrator's new schedule")
 				require.Nil(t, after.RunningUntil)
 			case "successor":
+				// Claim ownership follows the database clock, not the future due
+				// time passed by a caller. Expire the actual durable lease first.
+				_, err := db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=clock_timestamp()-interval '1 microsecond' WHERE id=$1`, plan.ID)
+				require.NoError(t, err)
 				successorNow, successorUntil, successorNext := next.Add(time.Minute), next.Add(16*time.Minute), next.Add(time.Hour)
 				claimed, err := plans.ClaimPelican(ctx, loaded, successorNow, successorUntil, successorNext)
 				require.NoError(t, err)

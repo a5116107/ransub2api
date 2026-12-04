@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -11,30 +12,52 @@ import (
 )
 
 func TestPelicanClaimUsesDatabaseLeaseAndSavedVersion(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	repo := NewScheduledTestPlanRepository(db)
-	now := time.Now()
-	until := now.Add(15 * time.Minute)
-	next := now.Add(30 * time.Minute)
-	plan := &service.ScheduledTestPlan{ID: 1, UpdatedAt: now.Add(-time.Hour)}
-	query := `(?s)UPDATE scheduled_test_plans.*enabled = true.*running_until IS NULL.*updated_at = \$5.*deleted_at IS NULL`
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT pg_try_advisory_xact_lock").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
-	mock.ExpectQuery(query).WithArgs(plan.ID, now, until, next, plan.UpdatedAt, nil, false, nil, false, false, "").WillReturnRows(sqlmock.NewRows([]string{"manual_quality_run", "manual_quality_run_id"}).AddRow(false, ""))
-	mock.ExpectCommit()
-	ok, err := repo.ClaimPelican(context.Background(), plan, now, until, next)
-	require.NoError(t, err)
-	require.True(t, ok)
-	mock.ExpectBegin()
-	mock.ExpectQuery("SELECT pg_try_advisory_xact_lock").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
-	mock.ExpectQuery(query).WithArgs(plan.ID, now, until, next, plan.UpdatedAt, nil, false, nil, false, false, "").WillReturnRows(sqlmock.NewRows([]string{"manual_quality_run", "manual_quality_run_id"}))
-	mock.ExpectCommit()
-	ok, err = repo.ClaimPelican(context.Background(), plan, now, until, next)
-	require.NoError(t, err)
-	require.False(t, ok)
-	require.NoError(t, mock.ExpectationsWereMet())
+	for _, scenario := range []string{"valid", "not-candidate", "expired", "clock-read-error", "commit-error"} {
+		t.Run(scenario, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			repo := NewScheduledTestPlanRepository(db)
+			now := time.Now()
+			until, next := now.Add(15*time.Minute), now.Add(30*time.Minute)
+			plan := &service.ScheduledTestPlan{ID: 1, UpdatedAt: now.Add(-time.Hour)}
+			query := `(?s)UPDATE scheduled_test_plans.*enabled = true.*\$3::timestamptz > clock_timestamp\(\).*running_until IS NULL OR running_until <= clock_timestamp\(\).*updated_at = \$5.*deleted_at IS NULL.*other.running_until > clock_timestamp\(\)`
+			mock.ExpectBegin()
+			mock.ExpectQuery("SELECT pg_try_advisory_xact_lock").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+			rows := sqlmock.NewRows([]string{"manual_quality_run", "manual_quality_run_id"})
+			if scenario != "not-candidate" {
+				rows.AddRow(false, "")
+			}
+			mock.ExpectQuery(query).WithArgs(plan.ID, now, until, next, plan.UpdatedAt, nil, false, nil, false, false, "").WillReturnRows(rows)
+			failure := errors.New("claim fixture failure")
+			if scenario != "not-candidate" {
+				check := mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM scheduled_test_plans\s+WHERE id=\$1 AND running_until=\$2 AND running_until>clock_timestamp\(\)\)`).WithArgs(plan.ID, until)
+				if scenario == "clock-read-error" {
+					check.WillReturnError(failure)
+				} else {
+					check.WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(scenario != "expired"))
+				}
+			}
+			switch scenario {
+			case "expired", "clock-read-error":
+				mock.ExpectRollback()
+			case "commit-error":
+				mock.ExpectCommit().WillReturnError(failure)
+			default:
+				mock.ExpectCommit()
+			}
+			ok, err := repo.ClaimPelican(context.Background(), plan, now, until, next)
+			if scenario == "clock-read-error" || scenario == "commit-error" {
+				require.ErrorIs(t, err, failure)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, scenario == "valid", ok)
+			require.Nil(t, plan.QualityAccountFingerprint)
+			require.Nil(t, plan.AvailabilityAccountFingerprint)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 func TestPelicanCleanupIncludesPausedPlansAndBoundsBatch(t *testing.T) {
 	db, mock, err := sqlmock.New()

@@ -496,7 +496,8 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
    AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id=account_id AND type IN ('oauth','apikey'))
    AND ($8::timestamptz IS NULL OR last_run_at IS NULL OR last_run_at < $8 OR pelican_config->'quality'->>'action'='remove_models' OR jsonb_typeof(pelican_config->'availability')='object')))
  AND (NOT $9 OR (jsonb_typeof(pelican_config->'availability')='object' AND next_run_at > clock_timestamp()))
- AND (running_until IS NULL OR running_until < $2) AND updated_at = $5 AND next_run_at = $6
+ AND $3::timestamptz > clock_timestamp()
+ AND (running_until IS NULL OR running_until <= clock_timestamp()) AND updated_at = $5 AND next_run_at = $6
  AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=scheduled_test_plans.id
  AND COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0
  AND (rest.state->>'retest_after')::timestamptz>$2)
@@ -504,7 +505,7 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 	-- Connectivity and configured probes consume the same account lease. A
 	-- NULL configuration changes execution, not ownership of an active call.
  AND NOT EXISTS (SELECT 1 FROM scheduled_test_plans other WHERE other.account_id = scheduled_test_plans.account_id
-	AND other.id <> scheduled_test_plans.id AND other.running_until > $2)
+	AND other.id <> scheduled_test_plans.id AND other.running_until > clock_timestamp())
  RETURNING manual_quality_run,manual_quality_run_id`, plan.ID, now, until, next, plan.UpdatedAt, plan.NextRunAt, plan.TriggerSource == "upstream_5xx", plan.TriggerObservedAt, plan.TriggerSource == service.AvailabilityCoverageSource, plan.ManualQualityRun, plan.ManualQualityRunID).Scan(&manualQualityRun, &manualQualityRunID)
 	claimed := err == nil
 	if err != nil && err != sql.ErrNoRows {
@@ -559,6 +560,18 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 	if claimed && plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil && plan.PelicanConfig.Quality.OAuth401MaxRounds > 0 {
 		if err := claimQualityOAuth401Tx(ctx, tx, plan, until); err != nil {
 			return false, err
+		}
+	}
+	if claimed {
+		// Row/account locks and private claim writes may outlive the requested
+		// lease. Recheck with the database clock before publishing any ownership.
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scheduled_test_plans
+ WHERE id=$1 AND running_until=$2 AND running_until>clock_timestamp())`, plan.ID, until).Scan(&active); err != nil {
+			return false, err
+		}
+		if !active {
+			return false, nil // Roll back the entire claim, including its markers.
 		}
 	}
 	if err := tx.Commit(); err != nil {
