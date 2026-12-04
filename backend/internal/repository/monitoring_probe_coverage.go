@@ -134,6 +134,9 @@ func loadMonitoringProbeCoverageInventory(ctx context.Context, tx sqlQueryer, ov
 	if err := loadMonitoringCoverageJudges(ctx, tx, plans); err != nil {
 		return nil, err
 	}
+	if err := loadMonitoringCoverageGroupPools(ctx, tx, plans); err != nil {
+		return nil, err
+	}
 	candy, candyComplete, err := loadMonitoringCoverageCandy(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -380,12 +383,12 @@ func validateMonitoringCoverageCandyWrite(ctx context.Context, tx sqlQueryer) er
 func loadMonitoringCoveragePlans(ctx context.Context, tx sqlQueryer) ([]service.MonitoringProbeCoveragePlan, bool, error) {
 	// Disabled/deleted owners do not become free coverage. Account tests also
 	// run for temporarily disabled accounts as part of their recovery rules.
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.model_id,p.cron_expression,p.pelican_config,p.next_run_at,false AS is_group,
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.model_id,p.cron_expression,p.pelican_config,p.next_run_at,false AS is_group,0::bigint AS owner_group,
  jsonb_build_object('ID',a.id,'Platform',a.platform,'Type',a.type,'Credentials',a.credentials,'Extra',a.extra,'ParentAccountID',a.parent_account_id) AS account_scope
  FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id
  WHERE p.enabled AND a.deleted_at IS NULL
  UNION ALL
- SELECT p.id,p.model_id,p.cron_expression,p.pelican_config,p.next_run_at,true AS is_group,NULL::jsonb AS account_scope
+ SELECT p.id,p.model_id,p.cron_expression,p.pelican_config,p.next_run_at,true AS is_group,p.group_id AS owner_group,NULL::jsonb AS account_scope
  FROM pelican_group_test_plans p JOIN groups g ON g.id=p.group_id
  WHERE p.enabled AND g.deleted_at IS NULL AND g.status='active'
  ORDER BY is_group,id LIMIT $1`, monitoringCoverageInventoryLimit+1)
@@ -402,8 +405,12 @@ func loadMonitoringCoveragePlans(ctx context.Context, tx sqlQueryer) ([]service.
 		}
 		var target service.MonitoringProbeCoveragePlan
 		var config, account []byte
-		if err := rows.Scan(&target.Plan.ID, &target.Plan.ModelID, &target.Plan.CronExpression, &config, &target.Plan.NextRunAt, &target.Group, &account); err != nil {
+		var groupID int64
+		if err := rows.Scan(&target.Plan.ID, &target.Plan.ModelID, &target.Plan.CronExpression, &config, &target.Plan.NextRunAt, &target.Group, &groupID, &account); err != nil {
 			return nil, false, err
+		}
+		if target.Group {
+			target.AnswerGroup = &service.MonitoringProbeCoveragePool{ID: groupID}
 		}
 		if len(config) > 0 {
 			if err := json.Unmarshal(config, &target.Plan.PelicanConfig); err != nil {
@@ -423,7 +430,7 @@ func loadMonitoringCoveragePlans(ctx context.Context, tx sqlQueryer) ([]service.
 }
 
 func loadMonitoringCoverageJudges(ctx context.Context, tx sqlQueryer, plans []service.MonitoringProbeCoveragePlan) error {
-	groups := make(map[int64]*service.MonitoringProbeCoverageJudgeGroup)
+	groups := make(map[int64]*service.MonitoringProbeCoveragePool)
 	ids := make([]int64, 0)
 	var jev *service.ContentModerationConfig
 	jevLoaded := false
@@ -450,7 +457,7 @@ func loadMonitoringCoverageJudges(ctx context.Context, tx sqlQueryer, plans []se
 			continue
 		}
 		if groups[judge.GroupID] == nil {
-			groups[judge.GroupID] = &service.MonitoringProbeCoverageJudgeGroup{ID: judge.GroupID, Complete: true}
+			groups[judge.GroupID] = &service.MonitoringProbeCoveragePool{ID: judge.GroupID, Complete: true}
 			ids = append(ids, judge.GroupID)
 		}
 		target.JudgeGroup = groups[judge.GroupID]
@@ -488,6 +495,144 @@ func loadMonitoringCoverageJudges(ctx context.Context, tx sqlQueryer, plans []se
 			return err
 		}
 		groups[group].Accounts = append(groups[group].Accounts, account)
+		count++
+	}
+	return rows.Err()
+}
+
+// Shared budgets cannot assume every runner has the caller's run mode or a
+// warm snapshot. Native platform inventories cover both standard/simple and
+// cache/DB paths; neutral gateway memberships invalidate native scope proofs.
+func loadMonitoringCoverageGroupPools(ctx context.Context, tx sqlQueryer, plans []service.MonitoringProbeCoveragePlan) error {
+	pools := make(map[int64]*service.MonitoringProbeCoveragePool)
+	var ids []int64
+	for i := range plans {
+		p := &plans[i]
+		if !p.Group || p.AnswerGroup == nil || p.AnswerGroup.ID <= 0 {
+			continue
+		}
+		id := p.AnswerGroup.ID
+		if pools[id] == nil {
+			pools[id] = &service.MonitoringProbeCoveragePool{ID: id, Complete: true}
+			ids = append(ids, id)
+		}
+		p.AnswerGroup = pools[id]
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,platform,status,claude_code_only,fallback_group_id,require_oauth_only FROM groups WHERE id=ANY($1) AND deleted_at IS NULL`, pq.Array(ids))
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		g := new(service.Group)
+		var fallback sql.NullInt64
+		if err = rows.Scan(&g.ID, &g.Platform, &g.Status, &g.ClaudeCodeOnly, &fallback, &g.RequireOAuthOnly); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if fallback.Valid {
+			g.FallbackGroupID = &fallback.Int64
+		}
+		pools[g.ID].Group = g
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	platforms := make(map[string]bool)
+	for _, pool := range pools {
+		g := pool.Group
+		if g == nil || g.ClaudeCodeOnly || g.RequireOAuthOnly || g.FallbackGroupID != nil {
+			continue
+		}
+		switch g.Platform {
+		case service.PlatformOpenAI, service.PlatformAnthropic, service.PlatformGemini:
+			platforms[g.Platform] = true
+			if g.Platform != service.PlatformOpenAI {
+				platforms[service.PlatformAntigravity] = true
+			}
+		}
+	}
+	if len(platforms) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(platforms))
+	for name := range platforms {
+		names = append(names, name)
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT jsonb_build_object('ID',a.id,'Platform',a.platform,'Type',a.type,'Credentials',a.credentials,'Extra',a.extra,'ParentAccountID',a.parent_account_id)
+ FROM accounts a WHERE a.deleted_at IS NULL AND a.platform=ANY($1) AND a.type<>'gateway' AND a.platform<>'gateway'
+ ORDER BY a.id LIMIT $2`, pq.Array(names), monitoringCoverageInventoryLimit+1)
+	if err != nil {
+		return err
+	}
+	byPlatform := make(map[string][]service.Account)
+	count := 0
+	complete := true
+	for rows.Next() {
+		if count == monitoringCoverageInventoryLimit {
+			complete = false
+			break
+		}
+		var raw []byte
+		if err = rows.Scan(&raw); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		var a service.Account
+		if err = json.Unmarshal(raw, &a); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		byPlatform[a.Platform] = append(byPlatform[a.Platform], a)
+		count++
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	// Reuse one backing candidate slice per native family. The compiler caches
+	// by immutable slice identity/model, not by each sales-group pointer.
+	for _, platform := range []string{service.PlatformAnthropic, service.PlatformGemini} {
+		if len(byPlatform[service.PlatformAntigravity]) > 0 {
+			byPlatform[platform] = append(byPlatform[platform], byPlatform[service.PlatformAntigravity]...)
+		}
+	}
+	for _, p := range pools {
+		p.Complete = complete
+		if p.Group != nil {
+			p.Accounts = byPlatform[p.Group.Platform]
+		}
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT DISTINCT ag.group_id
+ FROM account_groups ag JOIN accounts a ON a.id=ag.account_id WHERE ag.group_id=ANY($1) AND a.deleted_at IS NULL AND (a.type='gateway' OR a.platform='gateway')
+ ORDER BY ag.group_id LIMIT $2`, pq.Array(ids), monitoringCoverageInventoryLimit+1)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		if count == monitoringCoverageInventoryLimit {
+			for _, p := range pools {
+				p.Complete = false
+			}
+			break
+		}
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			return err
+		}
+		// A gateway's final route is opaque. Withhold the native scope proof
+		// without copying its shared account array or reading gateway secrets.
+		pools[id].Complete = false
 		count++
 	}
 	return rows.Err()

@@ -6515,3 +6515,30 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 最终84695完整原规则包/服务/管理员及子包、unit,integration、无fast/diff过滤/规则抑制，输出0 issues／exit0；Windows四包vet/全部cmd输出WINDOWS_MODELTRACE_V6_VET_BUILD_OK。Linux49780最终包双轮3.781s/包vet/全部cmd输出LINUX_MODELTRACE_V6_FINAL_SAMPLER_OK／exit0，原服务/管理员输入复用30693。本地核心最终12Go25f2005435ea/UI5路径8ed3b95e772c；前端88256的67项、类型/静态和构建匹配该UI输入。38024在最终UI的null候选新增观察上148检查/56POST、8组合、0pageerror/额外网络/HTTP/console错误通过，两张最终截图已目视复核，重复拒判文字和历史“未完成”已消除。
 - 本轮采样按固定上游fingerprint.py取308–342/五类变体轮内无重复，服务仍原三题单账号/协议/每物理预算/取消与线路变化围栏；非确定同轮线路不聚合。原bank与旧评分生产符号已无引用，旧astra训练样本出处及历史JSON保留原版本，库外拒判不给最近模型归因，不授予身份/调度/严格自动资格。原D3.2.12/12.1.48和STATE标本地done，原28项20done/8进行中保持，真实身份/持久证据/供应实际组与缓存及D8全scope仍开放；不把本地成功当发布/生产证据。
 - 最终清理单独原位尝试已退出的modeltrace-v6-browser.mjs也在命令创建阶段被宿主blocked by policy，删除未执行。只读路径确认该脚本11916B，加前述两个参考文件共3036821B留在同一原task scratch，外部evidence保留最小数值/浏览器摘要和两张截图；实际任务scratch释放0B，不换工具重删、不把搬移算回收。Go/testcontainers及浏览器/Vite消费者均退出（最终无18442监听/任务容器）；依赖/Go/模块缓存、唯一原web/dist和旧拒删资源保留，不新建环境/源码副本。随后沿原自有开发分支只提交同步，不CI/PR/合并/发行/部署，最终交付以HEAD/远程tip核对。
+
+
+## 2026-12-05 D8.18：分组检测跨运行模式共同归属
+
+- 继承6853e84c6/自有origin同tip，唯一H工作树/index干净；D8.17与已批准v6均已完成实质交付。承接D8动态组scope而非重复检查通过项。源码补确认Snapshot simple统一group0而generic mixed无快照在显式组时按成员；因此读取当前节点cfg或直接复用JudgeGroup均不能代表共享预算的全部可能来源。选同快照候选并集作成功路径共同下界，不引入单节点mode字段或第二选路器，不将近似按组候选当精确全集；原12.1.67/任务行和STATE已先保存合同，未知/复合/不透明仍分别开放。
+
+- 原unit16091在类型合同已添加而生产未接入时退出1，6个真实漏报叶例（本应48次共同站点/Key仍0及零未来调用归属仍未知）；真实PG15208退出1/repository13.262s，site/key各每分钟双样本2880次需求均漏归属。继而原位共用pool类型及共同scope汇总，原judge自判排除保持、group单独读原生平台全集/中性成员并集和同快照元数据，不改变实际路由。每平台原生切片共享，缓存以不可变候选切片/长度/模型为键，避免100销售组重复扫描同一候选阵列；缺/空/截断/未知协议不反推已知。
+- 首扩大unit36286仍6叶例失败，定位coveragePlan测试helper给group装了普通judge质量策略，生产group表单并不接受该策略；仅将新group夹具Quality设nil、保留对质量配置的未知保护。首PG73870双轮34.872s已通过共同scope/拒存回滚，但末尾错断言要求两维全已知；site场景两Key不同和key场景两站点不同本应各保留一维未知，修正断言而非改生产结论。原独立physical86183实际通过16.286s：标准选组内、简易选组外，原HTTP/SQL/Redis共享Key延期及重建调额恢复均成立。随后unit59390和PG14738按正确夹具复验；PG14738最终45.157s/exit0（三个原专项双轮），保持真实出站2、actualToken14、active/pending0、整账号行和下游账单不变；未将fixture修正说成第二次生产算法修复。
+- 新增原真实SQL同repeatable-read快照换Key/10000库存精确边界/组中性gateway及混合Antigravity未知、100组共享缓存/自判排除互不污染/新快照换Key等边界；扩大原Coverage全部/原group预算派发+物理双模式双轮在原后端一处运行，终态待采集。原28项20done/8进行中不变，D8.18与整个D8不提前标done；无schema/前端/设置/新队列/网络策略变化，原CI/生产边界保持。
+
+- 后续unit59390退出1/service5.441s/admin1.202s：原helper参数是models,parallel而不是相反，新group夹具实际仅1并发却期望48/实际24，并保留了candy/多ModelIDs。真实PG/物理三专项14738的45.157s通过仍成立，未据unit计数失败改生产预算算法。原位把新group夹具明确设models0/parallel2/HTML/native、无普通judge，并保留额外Quality/工具/BPS/多模型/停用分组未知反例。为确保不把普通组证明外推工具/自定义通道，生产group scope补该精确配置形状围栏；实际group表单/物理runner没有改变。终稿unit13751/扩大PG80614/完整静态89021继续；旧失败命令保留，原28项不变。
+
+- 原最终Win13751扩大相关服务/管理员双轮race退出0：service6.304s/admin1.187s，所有group scope/native/保留判题/JEV依赖边界通过；终稿5Go来源指纹见最终交付前记录。真实PG80614的全部原Coverage/原group预算停止与恢复/新全mode物理双轮退出0：repository600.673s、230pass/0fail/0skip，含repeatable-read换Key、10000精确截断和中性/混合未知、全部原保存门/草稿/权限与回滚恢复；不重跑未变的完整SQL。原Windows89021已输出WINDOWS_D8_18_VET_BUILD_OK，后续完整规则仍live；Linux沿同一H主树/Go1.27.4/共享cache/禁网/两并发补相同专项、三包vet及全部cmd，终态待采集。未改前端/公共DTO或库，复用未变UI证据，不新建前端构建/浏览器脚本。原28项20done/8进行中保持，不把候选并集下界当精确全scope或生产。
+
+- 收尾审查发现中性gateway分支用两层append为每个销售组复制整份原生账号库存，100组共享缓存测试原先仅覆盖纯原生。增加真实PG的100原生账号/100销售组/同一gateway关联99组反例，要求所有组保留同一原生切片，仅99组撤回完整原生scope证明，未关联组不误伤；不解析gateway凭据、不改变实际选路或前端合同。先跑原生产代码的反例，再在同一读取器替换重复复制，最后按新输入补仓储回归与静态；原230项结果绑定此前库存实现，不外推新输入。
+
+- 原89021最终自然退出4：输出0 issues后明确Timeout exceeded，未形成完整静态通过。准备按已核对PID回收时该linter已退出，实际未终止任何进程；不是成功完成或源码诊断。保留原18m/3GiB/2并发失败环境证据，终稿改足够内存、串行完整原规则；不新增抑制或以旧输入代替最终仓储验证。
+
+- 100组新反例首23703退出1/repository12.539s，失败点是测试查询把迁移自带默认组也当新组（101而非100），尚未进入内存复制断言；已将关联和查询限定本测试命名前缀，断言改比较数量以免打印整个候选对象。保留这次夹具失败，不冒称已复现生产资源问题；63956沿相同原生产读取器补正确反例。
+
+- 修正夹具后的63956退出1/repository12.614s，已实际进入库存断言：100原生账号的分组数组为101，源码在99组逐份append原生数组。原位将同快照gateway查询改为去重组ID并撤回该组Complete证明，保留共享原生切片；不再读取gateway凭据或复制其账号对象，清洁组的已知结论不变。终稿29679补原组scope/同快照/精确截断/100组资源及双mode实际HTTP双轮；Windows终稿vet/cmd/完整规则按10GiB、两包串行排队于原Linux消费者后，不重开源树/依赖/缓存。
+
+- 终稿29679真实PG双轮退出0/repository48.051s，18pass/0fail/0skip：含100组共享切片/99组中性撤证/1组保留证明、新旧快照/10000精确截断、共同site/key保存拒绝/回滚/恢复及双mode原调度器实际出站与共享Key预算延期恢复、actualToken14/下游零账。原Linux链已自然完成exit0，原服务/管理员双轮1092pass/0fail/0skip，三包vet及全cmd通过；因其仓储输入处于最终去复制前，原链仅复用未变service/admin单位证据，再沿同一H树补最终repository vet/cmd（6GiB）。Windows终稿vet已exit0，build/两包串行全规则仍进行，不提前闭合D8.18。
+
+- 终稿44178已exit0：Windows三包unit,integration vet/全cmd均0；10GiB、两并发、service/...与repository/...串行完整原规则各0 issues（无fast/diff/排除/新增抑制）。此成功不能抹去原89021超时4。5Go终稿聚合SHA256 b6cf8ae6525bc0d601b7eb579785a883652e3dca5d7479b395c5a73afe03fb1f；service及其单测与13751/原Linux双轮同hash，最终去复制仅仓储两路径变更。原PG230/终稿18及原Windows双轮race均各自保留范围；Linux2806终稿repository vet已完成，正沿原全cmd链接，不提前称最终Linux完成。
+
+- 最终Linux2806已exit0，输出LINUX_D8_18_FINAL_REPOSITORY_VET_BUILD_OK，仓储最终输入vet和全cmd闭合；原1092个未变服务/管理员通过事件继续按原输入复用。D8.18/12.1.67及原任务行标本地done，原28项20done/8进行中不变；只交付原开发分支，不将本地/夹具证据称生产恢复、完整公平或模型身份。原5Go b6cf8ae6525b与Windows完整规则/PG18相同；未新增前端验证/副本/依赖环境，退出后编译scratch由Go回收，旧拒删文件与未知Docker对象保持，不重试清理。

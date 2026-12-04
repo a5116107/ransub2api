@@ -135,16 +135,18 @@ type MonitoringProbeCoverageAccount struct {
 }
 
 type MonitoringProbeCoveragePlan struct {
-	Plan       ScheduledTestPlan
-	Group      bool
-	Account    *Account                           `json:"-"`
-	JudgeGroup *MonitoringProbeCoverageJudgeGroup `json:"-"`
-	JevConfig  *ContentModerationConfig           `json:"-"`
+	Plan        ScheduledTestPlan
+	Group       bool
+	Account     *Account                     `json:"-"`
+	JudgeGroup  *MonitoringProbeCoveragePool `json:"-"`
+	AnswerGroup *MonitoringProbeCoveragePool `json:"-"`
+	JevConfig   *ContentModerationConfig     `json:"-"`
 }
 
-// A complete, unfiltered membership superset in the same database snapshot.
+// A complete, unfiltered candidate superset in the same database snapshot.
 // Live availability must not turn a temporarily absent route into a guarantee.
-type MonitoringProbeCoverageJudgeGroup struct {
+type MonitoringProbeCoveragePool struct {
+	Group    *Group
 	ID       int64
 	Complete bool
 	Accounts []Account
@@ -529,7 +531,7 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		notBefore  time.Time
 	}
 	runs := make(map[cadence]int64)
-	judgeScopes := make(map[monitoringCoverageJudgeScopeKey]*monitoringCoverageJudgeScopeSummary)
+	poolScopes := make(map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary)
 	jevScopes := make(map[*ContentModerationConfig]monitoringCoverageNativeScope)
 	for _, target := range plans {
 		plan, cfg := &target.Plan, target.Plan.PelicanConfig
@@ -635,6 +637,9 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			calls += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
 		}
 		site, keys, keyKnown := monitoringCoverageScheduledScope(target)
+		if target.Group {
+			site, keys, keyKnown = monitoringCoverageGroupScope(target, poolScopes)
+		}
 		siteKnown := site != ""
 		if site != "" {
 			if calls > 0 {
@@ -649,7 +654,7 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			c.PeriodicCredentials.ScheduledAttributionsPerDay += calls
 		}
 		if judge > 0 {
-			judgeSite, judgeKeys, judgeKeysKnown := monitoringCoverageJudgeScope(target, judgeScopes)
+			judgeSite, judgeKeys, judgeKeysKnown := monitoringCoverageJudgeScope(target, poolScopes)
 			if cfg.Quality.Judge.Kind == "jev" && cfg.Quality.Judge.GroupID == 0 && cfg.Quality.Judge.ModelID == "" {
 				scope, found := jevScopes[target.JevConfig]
 				if !found {
@@ -723,8 +728,9 @@ func monitoringCoverageJevScope(cfg *ContentModerationConfig) monitoringCoverage
 	return monitoringCoverageNativeScope{site: site, keys: common, known: len(common) == 1}
 }
 
-type monitoringCoverageJudgeScopeKey struct {
-	group *MonitoringProbeCoverageJudgeGroup
+type monitoringCoveragePoolScopeKey struct {
+	first *Account
+	count int
 	model string
 }
 
@@ -734,17 +740,16 @@ type monitoringCoverageNativeScope struct {
 	known bool
 }
 
-type monitoringCoverageJudgeScopeSummary struct {
+type monitoringCoveragePoolScopeSummary struct {
 	members           map[int64]monitoringCoverageNativeScope
 	sites, keys       map[string]int
 	first             [2]int64
 	keyCount, unknown int
 }
 
-// Dynamic selection has no per-account forecast. Compile each group/model
-// once, then subtract only the excluded self. This avoids expanding every
-// plan against every member or retaining a second, stale routing snapshot.
-func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoverageJudgeScopeKey]*monitoringCoverageJudgeScopeSummary) (string, []string, bool) {
+// Ordinary graders use their complete group membership and exclude only the
+// tested account. Group answers separately supply the wider all-mode pool.
+func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool) {
 	cfg, group := target.Plan.PelicanConfig, target.JudgeGroup
 	if target.Group || target.Plan.AccountID <= 0 || cfg == nil || cfg.Quality == nil || cfg.Quality.Judge == nil || group == nil || !group.Complete {
 		return "", nil, false
@@ -753,10 +758,36 @@ func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[
 	if (judge.Kind != "" && judge.Kind != "llm") || judge.GroupID <= 0 || judge.GroupID != group.ID || strings.TrimSpace(judge.ModelID) == "" {
 		return "", nil, false
 	}
-	key := monitoringCoverageJudgeScopeKey{group: group, model: judge.ModelID}
+	return monitoringCoveragePoolScope(group, judge.ModelID, target.Plan.AccountID, cache)
+}
+
+func monitoringCoverageGroupScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool) {
+	pool, cfg := target.AnswerGroup, target.Plan.PelicanConfig
+	if !target.Group || pool == nil || pool.Group == nil || pool.ID <= 0 || pool.Group.ID != pool.ID || !pool.Group.IsActive() ||
+		pool.Group.ClaudeCodeOnly || pool.Group.RequireOAuthOnly || pool.Group.FallbackGroupID != nil ||
+		cfg == nil || (cfg.TestChannel != "" && cfg.TestChannel != "native") || cfg.Quality != nil || len(cfg.ModelIDs) != 0 ||
+		(cfg.QuestionKind != "" && cfg.QuestionKind != "pelican") || strings.TrimSpace(target.Plan.ModelID) == "" {
+		return "", nil, false
+	}
+	switch pool.Group.Platform {
+	case PlatformOpenAI, PlatformAnthropic, PlatformGemini:
+	default:
+		return "", nil, false
+	}
+	return monitoringCoveragePoolScope(pool, target.Plan.ModelID, 0, cache)
+}
+
+// A candidate array may be shared by many groups in the same snapshot. Its
+// immutable slice identity avoids O(groups*accounts) rescans; self exclusion
+// remains local to the ordinary grader, never the group answer's pool.
+func monitoringCoveragePoolScope(group *MonitoringProbeCoveragePool, model string, excludedID int64, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool) {
+	if group == nil || !group.Complete || len(group.Accounts) == 0 {
+		return "", nil, false
+	}
+	key := monitoringCoveragePoolScopeKey{first: &group.Accounts[0], count: len(group.Accounts), model: model}
 	summary := cache[key]
 	if summary == nil {
-		summary = &monitoringCoverageJudgeScopeSummary{members: make(map[int64]monitoringCoverageNativeScope), sites: make(map[string]int), keys: make(map[string]int)}
+		summary = &monitoringCoveragePoolScopeSummary{members: make(map[int64]monitoringCoverageNativeScope), sites: make(map[string]int), keys: make(map[string]int)}
 		for _, account := range group.Accounts {
 			if account.ID <= 0 {
 				return "", nil, false
@@ -767,7 +798,7 @@ func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[
 			if len(summary.members) < len(summary.first) {
 				summary.first[len(summary.members)] = account.ID
 			}
-			native := MonitoringProbeCoveragePlan{Account: &account, Plan: ScheduledTestPlan{AccountID: account.ID, ModelID: judge.ModelID}}
+			native := MonitoringProbeCoveragePlan{Account: &account, Plan: ScheduledTestPlan{AccountID: account.ID, ModelID: model}}
 			site, keys, known := monitoringCoverageScheduledScope(native)
 			summary.members[account.ID] = monitoringCoverageNativeScope{site, keys, known}
 			summary.sites[site]++
@@ -784,7 +815,7 @@ func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[
 		}
 	}
 	remaining, keyCount, unknown := len(summary.members), summary.keyCount, summary.unknown
-	excluded, found := summary.members[target.Plan.AccountID]
+	excluded, found := summary.members[excludedID]
 	if found {
 		remaining--
 		keyCount -= len(excluded.keys)
@@ -796,7 +827,7 @@ func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[
 		return "", nil, false
 	}
 	seedID := summary.first[0]
-	if seedID == target.Plan.AccountID {
+	if seedID == excludedID {
 		seedID = summary.first[1]
 	}
 	seed := summary.members[seedID]

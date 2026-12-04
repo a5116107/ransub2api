@@ -5,6 +5,7 @@ package repository_test
 import (
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,133 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPelicanGroupCoverageAllModePoolPhysicalHTTP(t *testing.T) {
+	for _, mode := range []string{config.RunModeStandard, config.RunModeSimple} {
+		t.Run(mode, func(t *testing.T) {
+			db, client := repository.UpstreamChannelsTestDatabase(t)
+			ctx := t.Context()
+			var inGroup, outside, invalid atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/tenant/v1/responses" || r.Header.Get("Authorization") != "Bearer group-mode-shared-key" {
+					invalid.Add(1)
+					http.Error(w, "invalid fixture", 400)
+					return
+				}
+				switch r.Header.Get("x-fixture-account") {
+				case "inside":
+					inGroup.Add(1)
+				case "outside":
+					outside.Add(1)
+				default:
+					invalid.Add(1)
+					http.Error(w, "missing account marker", 400)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"<svg></svg>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":3,\"total_tokens\":7}}}\n\n")
+			}))
+			t.Cleanup(server.Close)
+			cfg := &config.Config{RunMode: mode, Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
+			cfg.Default.RateMultiplier = 1
+			accounts := repository.NewAccountRepository(client, db, nil)
+			groups := repository.NewGroupRepository(client, db)
+			group := &service.Group{Name: "mode-aware group", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
+			require.NoError(t, groups.Create(ctx, group))
+			var insideID, outsideID int64
+			for i, name := range []string{"inside", "outside"} {
+				a := &service.Account{Name: "group-mode-" + name, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 5, Priority: 11 - i*10, Credentials: map[string]any{"api_key": "group-mode-shared-key", "base_url": server.URL + "/tenant/v1", "header_override_enabled": true, "header_overrides": map[string]any{"x-fixture-account": name}}}
+				require.NoError(t, accounts.Create(ctx, a))
+				if i == 0 {
+					insideID = a.ID
+					_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, a.ID, group.ID)
+					require.NoError(t, err)
+				} else {
+					outsideID = a.ID
+				}
+			}
+			var before string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id)::text FROM accounts a`).Scan(&before))
+			budget := repository.NewMonitoringProbeBudgetRepository(db)
+			policy := service.DefaultMonitoringProbeBudgetSettings()
+			policy.Enabled = true
+			policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = 100000, 1000, 0
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 100, 1
+			policy, err := budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			repo := repository.NewPelicanGroupTestRepository(db)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			due := now.Add(-time.Minute)
+			plan, err := repo.CreatePlan(ctx, &service.PelicanGroupTestPlan{GroupID: group.ID, ModelID: "gpt-5.4", CronExpression: "0 * * * *", Enabled: true, NextRunAt: &due, PelicanConfig: &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw a pelican", ParallelCount: 1, ModelID: "gpt-5.4"}})
+			require.NoError(t, err)
+			view, err := budget.PreviewCoverage(ctx, policy)
+			require.NoError(t, err)
+			require.EqualValues(t, 24, view.PeriodicSites.ScheduledRequestsPerDay)
+			require.EqualValues(t, 24, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+			require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			concurrency := service.NewConcurrencyService(repository.NewConcurrencyCache(repository.Issue594TestRedis(), 1, 60))
+			run := func() {
+				t.Helper()
+				newPelicanGroupBudgetHTTPRunner(t, db, accounts, groups, cfg, concurrency).RunDue(ctx, time.Now().UTC())
+			}
+			run()
+			history, total, err := repo.ListResults(ctx, plan.ID, 0, 10)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, total)
+			require.Equal(t, "success", history[0].Status, history[0].ErrorMessage)
+			wantID := insideID
+			if mode == config.RunModeSimple {
+				wantID = outsideID
+			}
+			require.Equal(t, wantID, history[0].AccountID, "the original business scheduler, not the compiler, picks the physical account")
+			setDue := func() {
+				t.Helper()
+				_, err := db.ExecContext(ctx, `UPDATE pelican_group_test_plans SET next_run_at=NOW()-interval '1 minute' WHERE id=$1`, plan.ID)
+				require.NoError(t, err)
+			}
+			setDue()
+			run()
+			history, total, err = repo.ListResults(ctx, plan.ID, 0, 10)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, total)
+			require.Equal(t, "deferred", history[0].Status)
+			require.NotNil(t, history[0].BudgetDeferral)
+			require.Equal(t, "key_minute", history[0].BudgetDeferral.Scope)
+			require.EqualValues(t, 1, inGroup.Load()+outside.Load(), "shared-key pressure cannot leak an extra native request on the other account")
+			policy.KeyRequestsPerMinute = 2
+			_, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			setDue()
+			run()
+			history, total, err = repo.ListResults(ctx, plan.ID, 0, 10)
+			require.NoError(t, err)
+			require.EqualValues(t, 3, total)
+			require.Equal(t, "success", history[0].Status, history[0].ErrorMessage)
+			require.Equal(t, wantID, history[0].AccountID)
+			summary, err := budget.Summary(ctx)
+			require.NoError(t, err)
+			require.EqualValues(t, 2, summary.DayUsed)
+			require.EqualValues(t, 14, summary.DayTokens)
+			require.Zero(t, summary.ActiveRequests)
+			require.Zero(t, summary.UsagePending)
+			require.Zero(t, invalid.Load())
+			stored, err := repo.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			require.Nil(t, stored.RunningUntil)
+			var after string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id)::text FROM accounts a`).Scan(&after))
+			require.Equal(t, before, after)
+			var bills int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&bills))
+			require.Zero(t, bills)
+			raw, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "group-mode-shared-key")
+			require.NotContains(t, string(raw), server.URL)
+		})
+	}
+}
 
 func newPelicanGroupBudgetHTTPRunner(t *testing.T, db *sql.DB, accounts service.AccountRepository, groups service.GroupRepository, cfg *config.Config, concurrency *service.ConcurrencyService) *service.PelicanGroupTestService {
 	t.Helper()

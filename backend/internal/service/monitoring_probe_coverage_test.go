@@ -789,7 +789,7 @@ func TestMonitoringProbeCoverageJudgeCommonScope(t *testing.T) {
 			tested.Credentials["base_url"], tested.Credentials["api_key"] = "https://answer.invalid/v1", "answer-private-key"
 			plan.Account, plan.Plan.AccountID = &tested, tested.ID
 			plan.Plan.PelicanConfig.Quality.Judge.GroupID, plan.Plan.PelicanConfig.Quality.Judge.ModelID = 8, "judge-model"
-			group := &MonitoringProbeCoverageJudgeGroup{ID: 8, Complete: true, Accounts: []Account{coverageAccounts(1)[0].Account, coverageAccounts(1)[0].Account}}
+			group := &MonitoringProbeCoveragePool{ID: 8, Complete: true, Accounts: []Account{coverageAccounts(1)[0].Account, coverageAccounts(1)[0].Account}}
 			for i := range group.Accounts {
 				group.Accounts[i].ID = int64(i + 2)
 				group.Accounts[i].Credentials["base_url"] = "https://judge.invalid/v1"
@@ -855,9 +855,129 @@ func TestMonitoringProbeCoverageJudgeCommonScope(t *testing.T) {
 	}
 }
 
+func TestMonitoringProbeCoverageGroupNativeCommonScope(t *testing.T) {
+	now := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	for _, scenario := range []string{"identical", "site only", "key only", "outside group key", "outside group site", "opaque", "empty", "truncated", "missing", "wrong group", "composite", "cli fallback", "oauth only", "quality config", "tool config", "bps", "extra models", "inactive", "zero runs"} {
+		t.Run(scenario, func(t *testing.T) {
+			plan := coveragePlan(now, true, "0 * * * *", 0, 2, "none")
+			plan.Plan.PelicanConfig.QuestionKind = "pelican"
+			pool := &MonitoringProbeCoveragePool{ID: 8, Group: &Group{ID: 8, Platform: PlatformOpenAI, Status: StatusActive}, Complete: true}
+			for i := range 2 {
+				a := coverageAccounts(1)[0].Account
+				a.ID = int64(i + 1)
+				a.Credentials["base_url"] = "https://group-common.invalid/v1"
+				a.Credentials["api_key"] = "shared-group-private-key"
+				pool.Accounts = append(pool.Accounts, a)
+			}
+			plan.AnswerGroup = pool
+			wantSites, wantKeys, unresolvedSites, unresolvedKeys := int64(48), int64(48), int64(0), int64(0)
+			switch scenario {
+			case "site only", "outside group key":
+				pool.Accounts[1].Credentials["api_key"] = "other-group-private-key"
+				wantKeys, unresolvedKeys = 0, 1
+			case "key only", "outside group site":
+				pool.Accounts[1].Credentials["base_url"] = "https://other-group.invalid/v1"
+				wantSites, unresolvedSites = 0, 1
+			case "opaque":
+				pool.Accounts[1].Type = AccountTypeOAuth
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "empty":
+				pool.Accounts = nil
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "truncated":
+				pool.Complete = false
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "missing":
+				plan.AnswerGroup = nil
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "wrong group":
+				pool.Group.ID++
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "composite":
+				pool.Group.Platform = PlatformComposite
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "cli fallback":
+				pool.Group.ClaudeCodeOnly = true
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "oauth only":
+				pool.Group.RequireOAuthOnly = true
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "quality config":
+				plan.Plan.PelicanConfig.Quality = &QualityPolicy{}
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "tool config":
+				plan.Plan.PelicanConfig.QuestionKind = "tool_call"
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "bps":
+				plan.Plan.PelicanConfig.TestChannel = "bps"
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "extra models":
+				plan.Plan.PelicanConfig.ModelIDs = []string{"other-model"}
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "inactive":
+				pool.Group.Status = StatusDisabled
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "zero runs":
+				future := now.Add(4 * 24 * time.Hour)
+				plan.Plan.NextRunAt = &future
+				wantSites, wantKeys = 0, 0
+			}
+			view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			require.Equal(t, wantSites, view.PeriodicSites.ScheduledRequestsPerDay)
+			require.Equal(t, wantKeys, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			require.Equal(t, unresolvedSites, view.PeriodicSites.UnresolvedScheduledTargets)
+			require.Equal(t, unresolvedKeys, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			require.Equal(t, view.MinimumScheduledRequests, view.MinimumTotalRequestsPerDay, "scope proof must not add group calls or a grader")
+			require.Zero(t, view.MinimumJudgeRequests)
+			encoded, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.NotContains(t, string(encoded), "group-common.invalid")
+			require.NotContains(t, string(encoded), "private-key")
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageGroupSharesImmutableInventoryCache(t *testing.T) {
+	base := coverageAccounts(1)[0].Account
+	base.ID = 1
+	base.Credentials["base_url"] = "https://shared-pool.invalid/v1"
+	accounts := []Account{base}
+	cache := make(map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary)
+	now := time.Now()
+	plan := coveragePlan(now, true, "0 * * * *", 0, 1, "none")
+	plan.Plan.PelicanConfig.QuestionKind = "pelican"
+	for id := int64(1); id <= 100; id++ {
+		plan.AnswerGroup = &MonitoringProbeCoveragePool{ID: id, Group: &Group{ID: id, Platform: PlatformOpenAI, Status: StatusActive}, Complete: true, Accounts: accounts}
+		site, keys, known := monitoringCoverageGroupScope(plan, cache)
+		require.Equal(t, "https://shared-pool.invalid", site)
+		require.Len(t, keys, 1)
+		require.True(t, known)
+	}
+	require.Len(t, cache, 1, "sales group count must not multiply scans of the same all-mode platform inventory")
+	pool := plan.AnswerGroup
+	judge := coveragePlan(now, false, "0 * * * *", 1, 1, "llm")
+	judge.Plan.AccountID = 1
+	judge.Plan.PelicanConfig.Quality.Judge.GroupID = pool.ID
+	judge.Plan.PelicanConfig.Quality.Judge.ModelID = plan.Plan.ModelID
+	judge.JudgeGroup = pool
+	_, _, known := monitoringCoverageJudgeScope(judge, cache)
+	require.False(t, known, "a grader still excludes the tested account even when it shares a cached group inventory")
+	_, _, known = monitoringCoverageGroupScope(plan, cache)
+	require.True(t, known, "grader self exclusion must not mutate the shared group summary")
+	pool.Complete = false
+	_, _, known = monitoringCoverageGroupScope(plan, cache)
+	require.False(t, known, "a cached complete summary must not revive truncated inventory")
+	pool.Complete = true
+	accounts[0].Credentials["api_key"] = "new-private-key"
+	fresh := make(map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary)
+	_, keys, known := monitoringCoverageGroupScope(plan, fresh)
+	require.True(t, known)
+	require.Equal(t, []string{config.UpstreamKeyFingerprint("new-private-key")}, keys, "a new SQL snapshot compiles the new final credential")
+}
+
 func TestMonitoringProbeCoverageJudgeCacheExclusionAndInvalidation(t *testing.T) {
 	now := time.Now()
-	group := &MonitoringProbeCoverageJudgeGroup{ID: 8, Complete: true}
+	group := &MonitoringProbeCoveragePool{ID: 8, Complete: true}
 	plans := make([]MonitoringProbeCoveragePlan, 2)
 	for i := range plans {
 		a := coverageAccounts(1)[0].Account
@@ -888,7 +1008,7 @@ func TestMonitoringProbeCoverageJudgeCacheExclusionAndInvalidation(t *testing.T)
 
 func BenchmarkMonitoringProbeCoverageJudgeSharedInventory(b *testing.B) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	group := &MonitoringProbeCoverageJudgeGroup{ID: 8, Complete: true, Accounts: make([]Account, 10000)}
+	group := &MonitoringProbeCoveragePool{ID: 8, Complete: true, Accounts: make([]Account, 10000)}
 	plans := make([]MonitoringProbeCoveragePlan, len(group.Accounts))
 	for i := range group.Accounts {
 		a := coverageAccounts(1)[0].Account
@@ -952,7 +1072,7 @@ func TestMonitoringProbeCoverageJudgePhysicalFailover(t *testing.T) {
 			require.Equal(t, []int64{2, 3}, slots.acquired)
 			require.Equal(t, slots.acquired, slots.released)
 			require.Len(t, budget.requests, 2)
-			plan := MonitoringProbeCoveragePlan{Plan: ScheduledTestPlan{AccountID: 1, PelicanConfig: cfg}, JudgeGroup: &MonitoringProbeCoverageJudgeGroup{ID: cfg.Quality.Judge.GroupID, Complete: true, Accounts: accounts.accounts}}
+			plan := MonitoringProbeCoveragePlan{Plan: ScheduledTestPlan{AccountID: 1, PelicanConfig: cfg}, JudgeGroup: &MonitoringProbeCoveragePool{ID: cfg.Quality.Judge.GroupID, Complete: true, Accounts: accounts.accounts}}
 			site, keys, _ := monitoringCoverageJudgeScope(plan, nil)
 			for _, attempt := range budget.requests {
 				if site != "" {

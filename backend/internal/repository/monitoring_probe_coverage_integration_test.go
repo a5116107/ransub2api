@@ -328,6 +328,222 @@ func TestMonitoringProbeCoverageJudgeSharedScopePostgres(t *testing.T) {
 	}
 }
 
+func TestMonitoringProbeCoverageGroupSharedScopePostgres(t *testing.T) {
+	for _, scope := range []string{"site", "key"} {
+		t.Run(scope, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			ctx := t.Context()
+			var group int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('Group native scope','openai','active') RETURNING id`).Scan(&group))
+			for i := range 2 {
+				base, key := "https://group-native.invalid/v1", fmt.Sprintf("group-native-key-%d", i)
+				if scope == "key" {
+					base, key = fmt.Sprintf("https://group-native-%d.invalid/v1", i), "group-native-shared-key"
+				}
+				raw, err := json.Marshal(map[string]string{"api_key": key, "base_url": base})
+				require.NoError(t, err)
+				var id int64
+				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES($1,'openai','apikey',$2) RETURNING id`, fmt.Sprintf("group-native-%d", i), string(raw)).Scan(&id))
+				if i == 0 {
+					_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, id, group)
+					require.NoError(t, err)
+				}
+			}
+			budget := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = 100000, 1000, 0
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 100, 100
+			policy, err := budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			repo := NewPelicanGroupTestRepository(db)
+			plan := newPelicanGroupTestPlan(group, true, time.Now().UTC())
+			plan.CronExpression = "* * * * *"
+			plan.PelicanConfig.ParallelCount = 2
+			plan, err = repo.CreatePlan(ctx, plan)
+			require.NoError(t, err)
+			before, err := repo.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			scarce := policy
+			if scope == "site" {
+				scarce.SiteRequestsPerMinute = 1
+			} else {
+				scarce.KeyRequestsPerMinute = 1
+			}
+			view, err := budget.PreviewCoverage(ctx, scarce)
+			require.NoError(t, err)
+			require.EqualValues(t, 2880, view.MinimumTotalRequestsPerDay)
+			if scope == "site" {
+				require.EqualValues(t, 2880, view.PeriodicSites.ScheduledRequestsPerDay)
+			} else {
+				require.EqualValues(t, 2880, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			}
+			require.False(t, view.CanSave, "all native group candidates share the scarce scope, including an account outside its explicit membership")
+			_, err = budget.SaveSettings(ctx, scarce)
+			require.ErrorContains(t, err, "periodic_"+scope+"_capacity")
+			current, err := budget.GetSettings(ctx)
+			require.NoError(t, err)
+			require.Equal(t, policy, current)
+			stored, err := repo.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, stored)
+			plan.PelicanConfig.ParallelCount = 1
+			plan, err = repo.UpdatePlan(ctx, plan)
+			require.NoError(t, err)
+			policy, err = budget.SaveSettings(ctx, scarce)
+			require.NoError(t, err, "one per minute fits the same shared capacity")
+			before, err = repo.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			plan.PelicanConfig.ParallelCount = 2
+			_, err = repo.UpdatePlan(ctx, plan)
+			require.ErrorContains(t, err, "periodic_"+scope+"_capacity")
+			stored, err = repo.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, stored, "rejected edits preserve the original rule and next due time")
+			var unknown int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable) VALUES('Group outside recoverable','openai','oauth','error',false) RETURNING id`).Scan(&unknown))
+			view, err = budget.PreviewCoverage(ctx, policy)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, view.PeriodicSites.UnresolvedScheduledTargets)
+			require.EqualValues(t, 1, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			_, err = db.ExecContext(ctx, `UPDATE accounts SET deleted_at=NOW() WHERE id=$1`, unknown)
+			require.NoError(t, err)
+			view, err = budget.PreviewCoverage(ctx, policy)
+			require.NoError(t, err)
+			require.True(t, view.CanSave)
+			if scope == "site" {
+				require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+				require.EqualValues(t, 1, view.PeriodicCredentials.UnresolvedScheduledTargets, "different final keys remain a separate unresolved dimension")
+			} else {
+				require.EqualValues(t, 1, view.PeriodicSites.UnresolvedScheduledTargets, "different sites remain a separate unresolved dimension")
+				require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			}
+			for _, table := range []string{"monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs", "pelican_group_test_results"} {
+				var count int
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&count))
+				require.Zero(t, count, "coverage compilation must not execute or bill a probe")
+			}
+			encoded, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.NotContains(t, string(encoded), "group-native")
+			require.NotContains(t, string(encoded), "shared-key")
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageGroupSnapshotPostgres(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	var group int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('Group frozen scope','openai','active') RETURNING id`).Scan(&group))
+	_, err := db.ExecContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) SELECT 'group-snapshot-'||n,'openai','apikey','{"api_key":"group-snapshot-shared","base_url":"https://group-snapshot.invalid/v1"}'::jsonb FROM generate_series(1,2)n`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO pelican_group_test_plans(group_id,model_id,cron_expression,enabled,pelican_config,next_run_at) VALUES($1,'gpt-5.4','* * * * *',true,'{"question_kind":"pelican","prompt":"p","parallel_count":2}'::jsonb,NOW())`, group)
+	require.NoError(t, err)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerDay, policy.RequestsPerMinute, policy.KeyRequestsPerMinute, policy.RecoveryReservePercent = 100000, 1000, 1, 0
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM accounts`).Scan(&count))
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"group-snapshot-new"'::jsonb) WHERE name='group-snapshot-2'`)
+	require.NoError(t, err)
+	frozen, err := compileMonitoringProbeCoverage(ctx, tx, policy, nil)
+	require.NoError(t, err)
+	require.False(t, frozen.CanSave)
+	require.EqualValues(t, 2880, frozen.PeriodicCredentials.ScheduledAttributionsPerDay)
+	require.NoError(t, tx.Commit())
+	current, err := NewMonitoringProbeBudgetRepository(db).PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.True(t, current.CanSave)
+	require.Zero(t, current.PeriodicCredentials.ScheduledAttributionsPerDay)
+	require.EqualValues(t, 1, current.PeriodicCredentials.UnresolvedScheduledTargets)
+	require.EqualValues(t, 2880, current.PeriodicSites.ScheduledRequestsPerDay)
+}
+
+func TestMonitoringProbeCoverageGroupInventoryAndOpaquePostgres(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	var group int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('Group bounded scope','openai','active') RETURNING id`).Scan(&group))
+	_, err := db.ExecContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) SELECT 'group-bound-'||n,'openai','apikey','{"api_key":"group-bound-shared","base_url":"https://group-bound.invalid/v1"}'::jsonb FROM generate_series(1,$1)n`, monitoringCoverageInventoryLimit+1)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO pelican_group_test_plans(group_id,model_id,cron_expression,enabled,pelican_config,next_run_at) VALUES($1,'gpt-5.4','0 * * * *',true,'{"question_kind":"pelican","prompt":"p","parallel_count":1}'::jsonb,NOW())`, group)
+	require.NoError(t, err)
+	policy := monitoringBudgetPolicy()
+	budget := NewMonitoringProbeBudgetRepository(db)
+	view, err := budget.PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, view.PeriodicSites.UnresolvedScheduledTargets)
+	require.EqualValues(t, 1, view.PeriodicCredentials.UnresolvedScheduledTargets)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET deleted_at=NOW() WHERE name=$1`, fmt.Sprintf("group-bound-%d", monitoringCoverageInventoryLimit+1))
+	require.NoError(t, err)
+	view, err = budget.PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+	require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+	require.EqualValues(t, 24, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET deleted_at=NOW() WHERE name NOT IN ('group-bound-1','group-bound-2') AND deleted_at IS NULL`)
+	require.NoError(t, err)
+	for _, platform := range []string{service.PlatformGateway, service.PlatformAntigravity} {
+		var id int64
+		kind := service.AccountTypeAPIKey
+		if platform == service.PlatformGateway {
+			kind = service.AccountTypeGateway
+		}
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES($1,$2,$3) RETURNING id`, "group-opaque-"+platform, platform, kind).Scan(&id))
+		if platform == service.PlatformGateway {
+			_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, id, group)
+			require.NoError(t, err)
+		} else {
+			_, err = db.ExecContext(ctx, `UPDATE groups SET platform='anthropic' WHERE id=$1`, group)
+			require.NoError(t, err)
+		}
+		view, err = budget.PreviewCoverage(ctx, policy)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, view.PeriodicSites.UnresolvedScheduledTargets)
+		require.EqualValues(t, 1, view.PeriodicCredentials.UnresolvedScheduledTargets)
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET deleted_at=NOW() WHERE id=$1`, id)
+		require.NoError(t, err)
+	}
+}
+
+func TestMonitoringProbeCoverageGroupOpaquePoolSharesInventoryPostgres(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	_, err := db.ExecContext(ctx, `INSERT INTO accounts(name,platform,type,credentials)
+ SELECT 'group-shared-native-'||n,'openai','apikey','{"api_key":"group-shared-key","base_url":"https://group-shared.invalid/v1"}'::jsonb FROM generate_series(1,100)n`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO groups(name,platform,status) SELECT 'group-shared-'||n,'openai','active' FROM generate_series(1,100)n`)
+	require.NoError(t, err)
+	var neutral int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('group-shared-neutral','gateway','gateway') RETURNING id`).Scan(&neutral))
+	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) SELECT $1,id FROM groups WHERE name LIKE 'group-shared-%' AND name<>'group-shared-100'`, neutral)
+	require.NoError(t, err)
+	rows, err := db.QueryContext(ctx, `SELECT id FROM groups WHERE name LIKE 'group-shared-%' ORDER BY id`)
+	require.NoError(t, err)
+	var plans []service.MonitoringProbeCoveragePlan
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		plans = append(plans, service.MonitoringProbeCoveragePlan{Group: true, AnswerGroup: &service.MonitoringProbeCoveragePool{ID: id}})
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	require.Equal(t, 100, len(plans))
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	require.NoError(t, loadMonitoringCoverageGroupPools(ctx, tx, plans))
+	require.NoError(t, tx.Commit())
+	for i, plan := range plans {
+		pool := plan.AnswerGroup
+		require.Equal(t, 100, len(pool.Accounts), "opaque routes must not copy native inventory per sales group")
+		require.True(t, &plans[0].AnswerGroup.Accounts[0] == &pool.Accounts[0], "all sales groups retain the same immutable native candidate array")
+		require.Equal(t, i == len(plans)-1, pool.Complete, "only groups with an opaque gateway withhold a complete native scope proof")
+	}
+}
+
 func TestMonitoringProbeCoverageJudgeSnapshotPostgres(t *testing.T) {
 	db, _ := newBillingAuditDatabase(t)
 	ctx := t.Context()
