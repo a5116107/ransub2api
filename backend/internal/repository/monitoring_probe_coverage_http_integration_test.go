@@ -22,19 +22,37 @@ import (
 )
 
 func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
-	for _, scope := range []string{"minute", "site", "key"} {
+	for _, scope := range []string{"minute", "site", "key", "judge_site", "judge_key"} {
 		t.Run(scope, func(t *testing.T) { testMonitoringProbeCoverageHTTP(t, scope) })
 	}
 }
 
 func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
+	judge := strings.HasPrefix(scope, "judge_")
+	scope = strings.TrimPrefix(scope, "judge_")
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
 	var account int64
 	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES('minute-http','openai','apikey','{"api_key":"minute-http-private"}') RETURNING id`).Scan(&account))
+	cfg := &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw fixture", ParallelCount: 2, ReasoningEffort: "medium"}
+	callsPerSample := int64(1)
+	if judge {
+		_, err := db.ExecContext(ctx, `UPDATE accounts SET type='oauth',credentials='{}'::jsonb WHERE id=$1`, account)
+		require.NoError(t, err)
+		var group int64
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('HTTP graders','openai','active') RETURNING id`).Scan(&group))
+		_, err = db.ExecContext(ctx, `WITH graders AS (
+ INSERT INTO accounts(name,platform,type,credentials) SELECT 'http-grader-'||n,'openai','apikey','{"api_key":"minute-http-private-grader","base_url":"https://http-judge.invalid/v1"}'::jsonb
+ FROM generate_series(1,2)n RETURNING id)
+ INSERT INTO account_groups(account_id,group_id) SELECT id,$1 FROM graders`, group)
+		require.NoError(t, err)
+		cfg.QuestionKind = "candy"
+		cfg.Quality = &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "21", Judge: &service.QualityJudgeConfig{GroupID: group, ModelID: "grader-model", Prompt: "compare"}}
+		callsPerSample = 2
+	}
 	native := service.NewScheduledTestService(repository.NewScheduledTestPlanRepository(db), nil)
 	plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true,
-		MaxResults: 50, PelicanConfig: &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw fixture", ParallelCount: 2, ReasoningEffort: "medium"}})
+		MaxResults: 50, PelicanConfig: cfg})
 	require.NoError(t, err)
 	budget := repository.NewMonitoringProbeBudgetRepository(db)
 	probe := service.NewUpstreamBillingProbeService(nil, nil, nil)
@@ -99,7 +117,7 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 		Data service.MonitoringProbeCoverage `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(blocked.Body.Bytes(), &coverage))
-	require.EqualValues(t, 2880, coverage.Data.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, 2880*callsPerSample, coverage.Data.MinimumTotalRequestsPerDay)
 	require.EqualValues(t, 100000, coverage.Data.RegularDayCapacity)
 	require.Equal(t, []string{reason}, coverage.Data.BlockingReasons)
 	require.False(t, coverage.Data.CanSave)
@@ -124,7 +142,7 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 	}
 	require.NoError(t, json.Unmarshal(saved.Body.Bytes(), &summary))
 	require.True(t, summary.Data.Coverage.CanSave)
-	require.EqualValues(t, 2880, summary.Data.Coverage.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, 2880*callsPerSample, summary.Data.Coverage.MinimumTotalRequestsPerDay)
 	require.EqualValues(t, 1, summary.Data.Settings.Revision)
 	require.Equal(t, http.StatusConflict, request("admin", http.MethodPut, "", policy).Code)
 	policy = summary.Data.Settings
@@ -133,14 +151,20 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 	raw, err := json.Marshal(policy)
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(raw, &command))
-	command["plan_draft"] = &service.MonitoringProbePlanDraft{PlanID: plan.ID, AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, MaxResults: 50}
+	draft := &service.MonitoringProbePlanDraft{PlanID: plan.ID, AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, MaxResults: 50}
+	if judge {
+		copy := *cfg
+		copy.ParallelCount = 1
+		draft.PelicanConfig = &copy
+	}
+	command["plan_draft"] = draft
 	replacement := request("admin", http.MethodPost, "/preview", command)
 	require.Equal(t, http.StatusOK, replacement.Code)
 	require.NoError(t, json.Unmarshal(replacement.Body.Bytes(), &coverage))
 	require.True(t, coverage.Data.CanSave)
-	require.EqualValues(t, 2880, coverage.Data.PlanChange.CurrentMinimumRequestsPerDay)
-	require.EqualValues(t, -1440, coverage.Data.PlanChange.DeltaMinimumRequestsPerDay)
-	require.EqualValues(t, 1440, coverage.Data.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, 2880*callsPerSample, coverage.Data.PlanChange.CurrentMinimumRequestsPerDay)
+	require.EqualValues(t, -1440*callsPerSample, coverage.Data.PlanChange.DeltaMinimumRequestsPerDay)
+	require.EqualValues(t, 1440*callsPerSample, coverage.Data.MinimumTotalRequestsPerDay)
 	policy.Enabled = false
 	require.Equal(t, http.StatusOK, request("admin", http.MethodPut, "", policy).Code, "disabling enforcement is an explicit repair")
 	for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
@@ -152,9 +176,9 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),max((pelican_config->>'parallel_count')::int) FROM scheduled_test_plans`).Scan(&count, &parallel))
 	require.Equal(t, 1, count)
 	require.Equal(t, 2, parallel, "a replacement preview must not persist the smaller draft")
-	t.Logf("D8_13_HTTP_BLOCKED %s", blocked.Body.Bytes())
-	t.Logf("D8_13_HTTP_ALLOWED %s", allowed.Body.Bytes())
-	t.Logf("D8_13_HTTP_SAVED %s", saved.Body.Bytes())
+	t.Logf("D8_14_HTTP_BLOCKED %s", blocked.Body.Bytes())
+	t.Logf("D8_14_HTTP_ALLOWED %s", allowed.Body.Bytes())
+	t.Logf("D8_14_HTTP_SAVED %s", saved.Body.Bytes())
 }
 
 func TestMonitoringProbeCoverageStateProbeHTTPPostgresRecovery(t *testing.T) {

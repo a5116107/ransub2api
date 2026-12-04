@@ -694,6 +694,199 @@ func TestMonitoringProbeCoverageScheduledUnknownScope(t *testing.T) {
 	require.Zero(t, view.PeriodicCredentials.CredentialGroups)
 }
 
+func TestMonitoringProbeCoverageJudgeCommonScope(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for _, scenario := range []string{"identical", "site only", "key only", "partial key intersection", "unknown candidate", "self exclusion", "self only", "incomplete", "missing group", "wrong group", "jev", "different model", "zero runs"} {
+		t.Run(scenario, func(t *testing.T) {
+			plan := coveragePlan(now, false, "0 * * * *", 2, 3, "llm")
+			tested := coverageAccounts(1)[0].Account
+			tested.Credentials["base_url"], tested.Credentials["api_key"] = "https://answer.invalid/v1", "answer-private-key"
+			plan.Account, plan.Plan.AccountID = &tested, tested.ID
+			plan.Plan.PelicanConfig.Quality.Judge.GroupID, plan.Plan.PelicanConfig.Quality.Judge.ModelID = 8, "judge-model"
+			group := &MonitoringProbeCoverageJudgeGroup{ID: 8, Complete: true, Accounts: []Account{coverageAccounts(1)[0].Account, coverageAccounts(1)[0].Account}}
+			for i := range group.Accounts {
+				group.Accounts[i].ID = int64(i + 2)
+				group.Accounts[i].Credentials["base_url"] = "https://judge.invalid/v1"
+			}
+			plan.JudgeGroup = group
+			wantSites, wantKeys, unresolvedSites, unresolvedKeys := int64(144), int64(144), int64(0), int64(0)
+			switch scenario {
+			case "site only":
+				group.Accounts[1].Credentials["api_key"] = "other-private-key"
+				wantKeys, unresolvedKeys = 0, 1
+			case "key only":
+				group.Accounts[1].Credentials["base_url"] = "https://other-judge.invalid/v1"
+				wantSites, unresolvedSites = 0, 1
+			case "partial key intersection":
+				group.Accounts[1].Credentials["header_override_enabled"] = true
+				group.Accounts[1].Credentials["header_overrides"] = map[string]any{"api-key": "additional-private-key"}
+				unresolvedKeys = 1
+			case "unknown candidate":
+				group.Accounts[1].Type = AccountTypeOAuth
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "self exclusion":
+				group.Accounts = append(group.Accounts, tested)
+			case "self only":
+				group.Accounts = []Account{tested}
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "incomplete":
+				group.Complete = false
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "missing group":
+				plan.JudgeGroup = nil
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "wrong group":
+				group.ID++
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "jev":
+				plan.Plan.PelicanConfig.Quality.Judge.Kind = "jev"
+				wantSites, wantKeys, unresolvedSites, unresolvedKeys = 0, 0, 1, 1
+			case "different model":
+				plan.Plan.PelicanConfig.ModelIDs = []string{"gpt-image-1"}
+				wantSites, wantKeys = 72, 72 // The grader model stays independent.
+				unresolvedSites, unresolvedKeys = 1, 1
+			case "zero runs":
+				future := now.Add(4 * 24 * time.Hour)
+				plan.Plan.NextRunAt = &future
+				wantSites, wantKeys = 0, 0
+			}
+			view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			answerCalls := view.ScheduledSamples
+			if scenario == "different model" {
+				answerCalls = 0
+			}
+			require.Equal(t, answerCalls+wantSites, view.PeriodicSites.ScheduledRequestsPerDay)
+			require.Equal(t, answerCalls+wantKeys, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			require.Equal(t, unresolvedSites, view.PeriodicSites.UnresolvedScheduledTargets)
+			require.Equal(t, unresolvedKeys, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			require.Equal(t, view.ScheduledSamples+view.MinimumJudgeRequests, view.MinimumTotalRequestsPerDay, "scope attribution does not add physical calls")
+			raw, err := json.Marshal(view)
+			require.NoError(t, err)
+			for _, secret := range []string{"judge.invalid", "answer.invalid", "private-key", config.UpstreamKeyFingerprint("private-coverage-fixture")} {
+				require.NotContains(t, string(raw), secret)
+			}
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageJudgeCacheExclusionAndInvalidation(t *testing.T) {
+	now := time.Now()
+	group := &MonitoringProbeCoverageJudgeGroup{ID: 8, Complete: true}
+	plans := make([]MonitoringProbeCoveragePlan, 2)
+	for i := range plans {
+		a := coverageAccounts(1)[0].Account
+		a.ID, a.Credentials["api_key"], a.Credentials["base_url"] = int64(i+1), fmt.Sprintf("private-%d", i), fmt.Sprintf("https://route-%d.invalid/v1", i)
+		group.Accounts = append(group.Accounts, a)
+	}
+	for i := range plans {
+		plans[i] = coveragePlan(now, false, "0 * * * *", 1, 1, "llm")
+		plans[i].Account, plans[i].Plan.AccountID, plans[i].JudgeGroup = &group.Accounts[i], group.Accounts[i].ID, group
+		plans[i].Plan.PelicanConfig.Quality.Judge.GroupID, plans[i].Plan.PelicanConfig.Quality.Judge.ModelID = group.ID, "judge-model"
+	}
+	compile := func() *MonitoringProbeCoverage {
+		return CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, plans, true, nil, true, nil, true, now)
+	}
+	view := compile()
+	require.EqualValues(t, 96, view.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, 48, view.PeriodicSites.MaxRequestsPerDay)
+	require.EqualValues(t, 48, view.PeriodicCredentials.MaxAttributionsPerDay)
+	require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets, "each plan excludes itself, not the first plan's tested account")
+	group.Accounts[1].Type = AccountTypeOAuth
+	view = compile()
+	require.EqualValues(t, 2, view.PeriodicSites.UnresolvedScheduledTargets, "a later compile must not reuse a now-stale native scope")
+	group.Accounts = append(group.Accounts, group.Accounts[0])
+	_, keys, known := monitoringCoverageJudgeScope(plans[0], nil)
+	require.Empty(t, keys, "duplicate/ambiguous candidate identity is not proof")
+	require.False(t, known)
+}
+
+func BenchmarkMonitoringProbeCoverageJudgeSharedInventory(b *testing.B) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	group := &MonitoringProbeCoverageJudgeGroup{ID: 8, Complete: true, Accounts: make([]Account, 10000)}
+	plans := make([]MonitoringProbeCoveragePlan, len(group.Accounts))
+	for i := range group.Accounts {
+		a := coverageAccounts(1)[0].Account
+		a.ID = int64(i + 1)
+		group.Accounts[i] = a
+		plans[i] = coveragePlan(now, false, "0 * * * *", 1, 1, "llm")
+		plans[i].Account, plans[i].Plan.AccountID, plans[i].JudgeGroup = &group.Accounts[i], a.ID, group
+		plans[i].Plan.PelicanConfig.Quality.Judge.GroupID, plans[i].Plan.PelicanConfig.Quality.Judge.ModelID = group.ID, "judge-model"
+	}
+	b.ResetTimer()
+	for n := 0; n < b.N; n++ {
+		view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, plans, true, nil, true, nil, true, now)
+		if view.PeriodicSites.ScheduledRequestsPerDay != 480000 || view.PeriodicSites.UnresolvedScheduledTargets != 0 {
+			b.Fatal("shared membership compilation lost scheduled or grading demand")
+		}
+	}
+}
+
+func TestMonitoringProbeCoverageJudgePhysicalFailover(t *testing.T) {
+	for _, scope := range []string{"site", "key", "additional key"} {
+		t.Run(scope, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"{\\\"verdict\\\":\\\"correct\\\",\\\"reason\\\":\\\"equal\\\"}\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
+			}))
+			t.Cleanup(server.Close)
+			judge, cfg, accounts, slots := judgeFixture()
+			for i := 1; i < 3; i++ {
+				a := coverageAccounts(1)[0].Account
+				a.ID, a.Schedulable, a.Concurrency = int64(i+1), true, 1
+				a.Credentials["base_url"] = server.URL
+				a.Extra["openai_responses_mode"] = "force_responses"
+				switch scope {
+				case "site":
+					a.Credentials["api_key"] = fmt.Sprintf("physical-judge-key-%d", i)
+				case "key":
+					a.Credentials["base_url"] = fmt.Sprintf("%s/tenant-%d/v1", server.URL, i)
+				case "additional key":
+					a.Credentials["api_key"] = fmt.Sprintf("physical-judge-key-%d", i)
+					a.Credentials["header_override_enabled"] = true
+					a.Credentials["header_overrides"] = map[string]any{"api-key": "shared-additional-key"}
+				}
+				accounts.accounts[i] = a
+			}
+			budget := &monitoringBudgetRepoStub{}
+			repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{2: &accounts.accounts[1], 3: &accounts.accounts[2]}}
+			transport := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+				return server.Client().Do(req)
+			}}
+			tests := &AccountTestService{accountRepo: repo, cfg: rawChatCompletionsTestConfig(), httpUpstream: monitoringBudgetHTTP{base: transport}}
+			tests.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+			judge.monitoringBudget, judge.request = NewMonitoringProbeBudgetService(budget), tests.runQualityJudgeRequest
+			result := judge.Judge(t.Context(), 1, cfg, "21")
+			require.Equal(t, "correct", result.Verdict, result.Reason)
+			require.Equal(t, []int64{2, 3}, slots.acquired)
+			require.Equal(t, slots.acquired, slots.released)
+			require.Len(t, budget.requests, 2)
+			plan := MonitoringProbeCoveragePlan{Plan: ScheduledTestPlan{AccountID: 1, PelicanConfig: cfg}, JudgeGroup: &MonitoringProbeCoverageJudgeGroup{ID: cfg.Quality.Judge.GroupID, Complete: true, Accounts: accounts.accounts}}
+			site, keys, _ := monitoringCoverageJudgeScope(plan, nil)
+			for _, attempt := range budget.requests {
+				if site != "" {
+					require.Equal(t, monitoringProbeHash(site), attempt.SiteHash)
+				}
+				for _, key := range keys {
+					require.Contains(t, attempt.KeyHashes, key)
+				}
+			}
+			if scope == "site" {
+				require.NotEmpty(t, site)
+				require.Empty(t, keys)
+			} else {
+				require.Len(t, keys, 1)
+			}
+			require.Equal(t, 2, budget.released)
+		})
+	}
+}
+
 func TestMonitoringProbeCoverageScheduledModelsSamplesAndJudges(t *testing.T) {
 	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	p := DefaultMonitoringProbeBudgetSettings()

@@ -134,9 +134,18 @@ type MonitoringProbeCoverageAccount struct {
 }
 
 type MonitoringProbeCoveragePlan struct {
-	Plan    ScheduledTestPlan
-	Group   bool
-	Account *Account `json:"-"`
+	Plan       ScheduledTestPlan
+	Group      bool
+	Account    *Account                           `json:"-"`
+	JudgeGroup *MonitoringProbeCoverageJudgeGroup `json:"-"`
+}
+
+// A complete, unfiltered membership superset in the same database snapshot.
+// Live availability must not turn a temporarily absent route into a guarantee.
+type MonitoringProbeCoverageJudgeGroup struct {
+	ID       int64
+	Complete bool
+	Accounts []Account
 }
 
 func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billing UpstreamBillingProbeSettings,
@@ -518,6 +527,7 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		notBefore  time.Time
 	}
 	runs := make(map[cadence]int64)
+	judgeScopes := make(map[monitoringCoverageJudgeScopeKey]*monitoringCoverageJudgeScopeSummary)
 	for _, target := range plans {
 		plan, cfg := &target.Plan, target.Plan.PelicanConfig
 		if !plan.Enabled {
@@ -622,14 +632,12 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			calls += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
 		}
 		site, keys, keyKnown := monitoringCoverageScheduledScope(target)
+		siteKnown := site != ""
 		if site != "" {
 			if calls > 0 {
 				sites[site] += calls
 			}
 			c.PeriodicSites.ScheduledRequestsPerDay += calls
-			if judge == 0 {
-				c.PeriodicSites.UnresolvedScheduledTargets--
-			}
 		}
 		for _, key := range keys {
 			if calls > 0 {
@@ -637,7 +645,27 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			}
 			c.PeriodicCredentials.ScheduledAttributionsPerDay += calls
 		}
-		if keyKnown && judge == 0 {
+		if judge > 0 {
+			judgeSite, judgeKeys, judgeKeysKnown := monitoringCoverageJudgeScope(target, judgeScopes)
+			if judgeSite != "" {
+				if count > 0 {
+					sites[judgeSite] += count * judge
+				}
+				c.PeriodicSites.ScheduledRequestsPerDay += count * judge
+			}
+			for _, key := range judgeKeys {
+				if count > 0 {
+					credentials[key] += count * judge
+				}
+				c.PeriodicCredentials.ScheduledAttributionsPerDay += count * judge
+			}
+			siteKnown = siteKnown && judgeSite != ""
+			keyKnown = keyKnown && judgeKeysKnown
+		}
+		if siteKnown {
+			c.PeriodicSites.UnresolvedScheduledTargets--
+		}
+		if keyKnown {
 			c.PeriodicCredentials.UnresolvedScheduledTargets--
 		}
 	}
@@ -647,6 +675,109 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 	if !c.PlanInventoryComplete {
 		c.Warnings = append(c.Warnings, "scheduled_inventory_truncated")
 	}
+}
+
+type monitoringCoverageJudgeScopeKey struct {
+	group *MonitoringProbeCoverageJudgeGroup
+	model string
+}
+
+type monitoringCoverageNativeScope struct {
+	site  string
+	keys  []string
+	known bool
+}
+
+type monitoringCoverageJudgeScopeSummary struct {
+	members           map[int64]monitoringCoverageNativeScope
+	sites, keys       map[string]int
+	first             [2]int64
+	keyCount, unknown int
+}
+
+// Dynamic selection has no per-account forecast. Compile each group/model
+// once, then subtract only the excluded self. This avoids expanding every
+// plan against every member or retaining a second, stale routing snapshot.
+func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoverageJudgeScopeKey]*monitoringCoverageJudgeScopeSummary) (string, []string, bool) {
+	cfg, group := target.Plan.PelicanConfig, target.JudgeGroup
+	if target.Group || target.Plan.AccountID <= 0 || cfg == nil || cfg.Quality == nil || cfg.Quality.Judge == nil || group == nil || !group.Complete {
+		return "", nil, false
+	}
+	judge := cfg.Quality.Judge
+	if (judge.Kind != "" && judge.Kind != "llm") || judge.GroupID <= 0 || judge.GroupID != group.ID || strings.TrimSpace(judge.ModelID) == "" {
+		return "", nil, false
+	}
+	key := monitoringCoverageJudgeScopeKey{group: group, model: judge.ModelID}
+	summary := cache[key]
+	if summary == nil {
+		summary = &monitoringCoverageJudgeScopeSummary{members: make(map[int64]monitoringCoverageNativeScope), sites: make(map[string]int), keys: make(map[string]int)}
+		for _, account := range group.Accounts {
+			if account.ID <= 0 {
+				return "", nil, false
+			}
+			if _, duplicate := summary.members[account.ID]; duplicate {
+				return "", nil, false
+			}
+			if len(summary.members) < len(summary.first) {
+				summary.first[len(summary.members)] = account.ID
+			}
+			native := MonitoringProbeCoveragePlan{Account: &account, Plan: ScheduledTestPlan{AccountID: account.ID, ModelID: judge.ModelID}}
+			site, keys, known := monitoringCoverageScheduledScope(native)
+			summary.members[account.ID] = monitoringCoverageNativeScope{site, keys, known}
+			summary.sites[site]++
+			for _, credential := range keys {
+				summary.keys[credential]++
+			}
+			summary.keyCount += len(keys)
+			if !known {
+				summary.unknown++
+			}
+		}
+		if cache != nil {
+			cache[key] = summary
+		}
+	}
+	remaining, keyCount, unknown := len(summary.members), summary.keyCount, summary.unknown
+	excluded, found := summary.members[target.Plan.AccountID]
+	if found {
+		remaining--
+		keyCount -= len(excluded.keys)
+		if !excluded.known {
+			unknown--
+		}
+	}
+	if remaining == 0 {
+		return "", nil, false
+	}
+	seedID := summary.first[0]
+	if seedID == target.Plan.AccountID {
+		seedID = summary.first[1]
+	}
+	seed := summary.members[seedID]
+	siteCount := summary.sites[seed.site]
+	if found && excluded.site == seed.site {
+		siteCount--
+	}
+	site := seed.site
+	if siteCount != remaining {
+		site = ""
+	}
+	common := make([]string, 0, len(seed.keys))
+	for _, credential := range seed.keys {
+		count := summary.keys[credential]
+		if found {
+			for _, selfKey := range excluded.keys {
+				if selfKey == credential {
+					count--
+					break
+				}
+			}
+		}
+		if count == remaining {
+			common = append(common, credential)
+		}
+	}
+	return site, common, unknown == 0 && len(common) > 0 && keyCount == remaining*len(common)
 }
 
 // Only fixed native API-key routes are compiled. Managed grants, group

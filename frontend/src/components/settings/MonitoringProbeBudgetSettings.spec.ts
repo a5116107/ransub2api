@@ -121,6 +121,8 @@ describe('scheduled site and credential coverage', () => {
     const wrapper = await open(locale)
     expect(wrapper.get('[data-testid="periodic-sites-contributions"]').text()).toContain('96 / 1440 / 1440 / 240')
     expect(wrapper.get('[data-testid="periodic-credentials-contributions"]').text()).toContain('96 / 1440 / 1440 / 240')
+    expect(wrapper.get('[data-testid="periodic-sites-contributions"]').text()).toContain(locale === 'zh' ? '定时检测（含已确认判题）' : 'scheduled checks (including confirmed graders)')
+    expect(wrapper.get('[data-testid="periodic-credentials-contributions"]').text()).toContain(locale === 'zh' ? '定时检测（含已确认判题）' : 'scheduled checks (including confirmed graders)')
     expect(wrapper.get('[data-testid="probe-budget-periodic-sites"]').text()).toContain(locale === 'zh' ? '未完全归属计划 2' : '2 incompletely attributed plans')
     expect(wrapper.get('[data-testid="probe-budget-periodic-credentials"]').text()).toContain(locale === 'zh' ? '未完全归属计划 3' : '3 incompletely attributed plans')
   })

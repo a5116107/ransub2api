@@ -131,6 +131,9 @@ func loadMonitoringProbeCoverageInventory(ctx context.Context, tx sqlQueryer, ov
 	if err != nil {
 		return nil, err
 	}
+	if err := loadMonitoringCoverageJudges(ctx, tx, plans); err != nil {
+		return nil, err
+	}
 	candy, candyComplete, err := loadMonitoringCoverageCandy(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -207,6 +210,9 @@ func compileMonitoringProbeCoverage(ctx context.Context, tx sqlQueryer, settings
 			return nil, err
 		}
 		proposed = append(proposed, service.MonitoringProbeCoveragePlan{Plan: *plan, Account: &account})
+		if err := loadMonitoringCoverageJudges(ctx, tx, proposed[len(proposed)-1:]); err != nil {
+			return nil, err
+		}
 	}
 	result := compile(proposed, plansComplete && len(proposed) <= monitoringCoverageInventoryLimit)
 	result.PlanChange = &service.MonitoringProbePlanChange{Version: 1, PlanID: draft.PlanID, AccountID: draft.AccountID, Enabled: draft.Enabled,
@@ -414,6 +420,63 @@ func loadMonitoringCoveragePlans(ctx context.Context, tx sqlQueryer) ([]service.
 		plans = append(plans, target)
 	}
 	return plans, complete, rows.Err()
+}
+
+func loadMonitoringCoverageJudges(ctx context.Context, tx sqlQueryer, plans []service.MonitoringProbeCoveragePlan) error {
+	groups := make(map[int64]*service.MonitoringProbeCoverageJudgeGroup)
+	ids := make([]int64, 0)
+	for i := range plans {
+		target := &plans[i]
+		cfg := target.Plan.PelicanConfig
+		if target.Group || cfg == nil || cfg.Quality == nil || cfg.Quality.Judge == nil {
+			continue
+		}
+		judge := cfg.Quality.Judge
+		if (judge.Kind != "" && judge.Kind != "llm") || judge.GroupID <= 0 {
+			continue
+		}
+		if groups[judge.GroupID] == nil {
+			groups[judge.GroupID] = &service.MonitoringProbeCoverageJudgeGroup{ID: judge.GroupID, Complete: true}
+			ids = append(ids, judge.GroupID)
+		}
+		target.JudgeGroup = groups[judge.GroupID]
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	// Include paused/unsupported members: they may recover before the next
+	// cycle. A partial inventory can never prove an unavoidable shared scope.
+	rows, err := tx.QueryContext(ctx, `SELECT ag.group_id,jsonb_build_object('ID',a.id,'Platform',a.platform,'Type',a.type,
+ 'Credentials',a.credentials,'Extra',a.extra,'ParentAccountID',a.parent_account_id)
+ FROM account_groups ag JOIN accounts a ON a.id=ag.account_id
+ JOIN groups g ON g.id=ag.group_id
+ WHERE ag.group_id=ANY($1) AND a.deleted_at IS NULL AND g.deleted_at IS NULL
+ ORDER BY ag.group_id,a.id LIMIT $2`, pq.Array(ids), monitoringCoverageInventoryLimit+1)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	count := 0
+	for rows.Next() {
+		if count == monitoringCoverageInventoryLimit {
+			for _, group := range groups {
+				group.Complete = false
+			}
+			break
+		}
+		var group int64
+		var raw []byte
+		if err := rows.Scan(&group, &raw); err != nil {
+			return err
+		}
+		var account service.Account
+		if err := json.Unmarshal(raw, &account); err != nil {
+			return err
+		}
+		groups[group].Accounts = append(groups[group].Accounts, account)
+		count++
+	}
+	return rows.Err()
 }
 
 func validateMonitoringCoveragePlanWrite(ctx context.Context, tx sqlQueryer, enabled bool) error {

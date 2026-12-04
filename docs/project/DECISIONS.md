@@ -6392,3 +6392,22 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - Linux原句柄17719最终exit0：Go1.27.4、Ubuntu WSL、同一H主树／原模块和构建缓存／禁网／2并发，相关unit双轮0.542s、unit,integration vet和全部cmd构建输出LINUX_D8_13_TEST_VET_BUILD_OK。此前较长无输出阶段为跨文件系统加载／编译，已观察到各阶段Go子进程推进，没有重启整机／WSL／Docker或另起源码副本；不把总等待时间混称测试执行时长。Win实际请求交互／race与PG100、UI132／Edge66及完整规则0均匹配最终5Go749a0f2ab5e0／5UI2f7e6ac8202f。
 - D8.13在原12.1.62／原任务行及STATE标本地done，原28项20done／8进行中保持。无迁移／新探测／路由策略，回退原应用保持计划、预算、计量，仅失去此归集／存前保护；未知判题／分组及托管不被补成已知或严格资格。仅同步原自有开发分支，CI工作流仅手动触发、发行push只针对production，本轮不触发任何工作流／PR／合并／生产。
 - 资源分类沿原位置：当前前端构建复用backend/internal/web/dist（既有输出／拒删边界保留），Go／模块及Vite依赖为可复用缓存；原外部证据目录只增加最小PG摘要、浏览器摘要和两张卡片截图。脚本均stdin，无临时源码／应用／镜像副本。隔离PG／Redis／Ryuk、浏览器／Vite及Go消费者已退出，原Go编译scratch自动回收；不删除其他项目、历史拒删路径或共享缓存，也不宣称新磁盘释放。交付身份按Git HEAD与origin分支tip核对。
+
+
+## 2026-12-04 D8.14：动态 LLM 判题的共同站点与凭据下界
+
+- 继承 f52fefbe1／原唯一H工作树和开发分支，原STATE下一项即动态判题／分组scope；前项D8.13已完整提交同步，属于实质进展。先写原设计12.1.63及任务行，再复现局部容量漏报。本轮仅本地开发／提交同步，不CI／PR／生产；不索取新凭据、不改检测选路／预算额度／schema。
+- 首真实PG两项红测明确复现：被测OAuth账号的每日2880次答案＋2880次普通LLM判题，判题组两个API Key账号共享站点或Key，局部RPM1仍错误CanSave。原同快照库存／草稿现有界读取判题组全部未删除成员的超集，不按当前暂停／冷却／模型限制偷缩候选；逐被测账号排除自判后，站点及最终凭据分别取所有成员共同必经的下界。不同候选的特有Key保留未知，JEV／托管／不支持路径及截断不补成已知；原全局物理调用数不增加。
+- 原身份解析复用同一固定原生构造。仅本次编译按组对象／判题模型缓存成员计数，查询时减去各自被测账号，不将第一个计划的排除对象借给其他计划；下一次编译重建缓存，不写组／账号／配置。10000计划×10000成员的原编译入口基准1轮30.3656ms／18580264B，已计480000日调用；不是网络／DB或生产SLA。实际原QualityJudgeService两次loopback发送验证首失败后备用成功，共同site／Key均与真实预算身份对应，账号槽位／预算结算全部释放。
+- Win相关unit双轮race5.602s退出0，含共同站点／Key独立、额外Key交集、未知／自判／错组／截断／JEV、判题模型独立、零窗口、缓存重新编译及三种真实HTTP备用路径。新PG专项15.111s与HTTP判题专项16.797s均退出0；新增快照夹具首次因UNION参数推断成text失败，已显式bigint修正，未放宽生产SQL／断言。最终扩大PG／FIFO／HTTP及完整静态／Linux沿原句柄执行，未提前标done。
+- 后台原贡献行文字改为“定时检测（含已确认判题）”，沿原version2／billing_v1_and_scheduled汇总下界，不增API／卡片／配置，不把旧v2未归集判题当完整覆盖。首UI红测2项确认缺新文案；终稿125项（原面板122＋词条3）／型检／ESLint退出0。Edge中英390／1440×明暗8组合82检查通过，32GET／40预演／8保存，8次显式503，零pageerror／未预期接口；覆盖拒存／修复／重读、未知及旧范围、键盘刷新与失败撤旧。为隔离前端交互的API夹具，不代替真实PG／后台验收；脚本stdin执行，浏览器／Vite finally退出。
+
+- 最终扩大真实PG／管理员HTTP／FIFO故障恢复317.108s退出0，107条pass事件、0fail／skip；包含判题共同站点／Key、暂停成员未知／软删除恢复、同快照成员改Key的repeatable-read隔离、10001成员截断保留未知、五种原HTTP容量／权限／CAS／草稿负差量及零探测零计费。后续只扩展原并发测试为day／judge_key两种，生产及其PG107输入未变，专项三轮／仓储静态和Linux最终检查待原句柄。不把原辅助编辑命令cwd错误后实际跑出的旧版并发用例当新judge_key验收。
+- 终稿UI原单目录Vite构建1m4s退出0，保留既有大chunk提示；前端三路径7af6e8f0f90a输入未变，125项／型检／ESLint与Edge82匹配，截图已目视核对。Windows unit,integration vet／全部cmd构建已输出WINDOWS_D8_14_VET_BUILD_OK。当前仅最终Linux／完整规则及新增并发专项未取结果，不提前标done。
+
+- 最终新增day／judge_key原并发专项三轮30.083s及仓储vet输出JUDGE_CONCURRENT_BUDGET_PLAN_OK／exit0：原预算锁确保两项各自合法的计划扩张／Key缩额只提交一侧，读回重新编译可保存。两包完整unit,integration规则原句柄29742输出0 issues／exit0；随后只扩充上述测试文件，最终完整仓储规则39800再次输出0 issues／exit0，未用diff／fast过滤或抑制。终稿5Go da76aede72b7／3UI7af6e8f0f90a。
+- Linux原句柄93238最终exit0：Go1.27.4／Ubuntu WSL／同一H主树与模块和构建缓存／禁网／2并发，相关unit双轮0.596s，unit,integration vet与全部cmd构建输出LINUX_D8_14_TEST_VET_BUILD_OK。后续仅仓储并发测试改变，沿最终源码补该包Linux vet，不重复生产源码未变的构建／服务测试。Win／PG107／UI125／Edge82及静态输入对应各自范围，不把源码／夹具证明说成生产通过。
+- 原12.1.63／原任务行及STATE标D8.14本地done，原28项20done／8进行中保持。后续沿gatewayPelicanGroupRouter实际复合产品／供应调度候选及JEV原轮换设置继续核对，不将普通判题超集直接用于分组答题或自动准入。无迁移，回退保留计划、预算及计量，失去此判题共同维度保护和新解释；不授予模型真／完整scope或生产资格。
+- 资源归属沿原目录：本次脚本全stdin，隔离PG／Redis／Ryuk及浏览器／Vite均退出，编译scratch在消费者退出自动释放；前端构建复用backend/internal/web/dist，保留已记录历史拒删边界和共享Go／模块／Vite缓存，无源码／应用／镜像副本。外部原证据目录仅本项PG摘要、浏览器摘要与两张卡片截图；未清其他项目／旧拒删目标或宣称新磁盘释放。随后仅原开发分支提交同步自有origin，不CI／PR／合并／发行／生产。
+
+- 最终补验原句柄67072输出LINUX_FINAL_CONCURRENT_FIXTURE_VET_OK／exit0，对应新增仓储并发夹具的Linux unit,integration静态输入；无新代码变化。原测试容器、Vite／浏览器、Go／lint消费者已退出，单工作树及任务scope未变，精确路径暂存后提交同步，Git HEAD／origin tip作为最终交付身份。
