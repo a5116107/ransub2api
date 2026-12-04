@@ -6562,3 +6562,22 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 最终原28875已exit0：Windows三包vet/全cmd成功，两包service/...和repository/...按原完整unit,integration规则串行各0 issues/exit0，未用fast/diff/过滤或新增抑制。最终3Go16d784a62bb2与全部Win1500/PG252/Linux1500证据匹配；D8.19/原12.1.68和任务行标本地done，原28项20done/8进行中保持；分钟突发/全scope/公平/身份/生产不追认为通过。只在原分支提交同步，不CI/PR/发行/生产；下一个已知本地缺口为自适应各协议的实际站点/最终Key归属，继续复用原请求构造与预算，不新设调度器。
 - 收尾只读确认task GOTMPDIR下go-build目录0（原Linux/Windows/测试/lint消费者均退出），Go已自动回收本轮scratch；本轮无新clone/venv/浏览器/前端构建或镜像/持久数据库。最小四份latest证据保留在原外部目录，共享cache保留；历史拒删文件与旧未知Docker对象未重试删除、未移动，不将Git干净等同历史磁盘回收。
+
+## 2026-12-05 D8.20：普通自适应检测的逐协议站点/Key归集
+
+- 上轮D8.19是进展，已交付dead14442且自有origin同tip；本轮恢复同一干净H树/原研发分支，原全局目标保持。按12.1.69先存本地合同再补反例，不重复未变v6/UI或已通过历史验收。源码确认原RunPelican/TestAccount普通adaptive分发Chat/Anthropic/Responses，实际共享预算已逐次记录最终site/key，但覆盖编译对这几类账号仍全部未知。计划原位替换上轮额外调用分支，以同一物理scope列表驱动全局和分项；抽取原账号围栏/归一供真实双消费者共用，普通LLM判题和动态组不借此扩证。无新表/配置/出站器/前端/工作树；不CI/PR/生产，原28项20done/8进行中不变。
+
+- 原38093在未改生产编译器下exit1/service1.579s：同/异站点等9叶例站点数仍0，5家真实原生HTTP已有3/2/1个site hash但预演仍0，实际调用/鉴权与原取消/末端延期保持。真实PG91397也exit1/repository18.903s，两个scope叶例需求应4320却0，RR快照本应超站点上限却CanSave。继而原位以物理scope列表替换D8.19独立额外计数，原账号围栏与请求scope归一抽为双实际调用点共用；原3平台/普通判题及动态组仍走原保守scope，不借多端点清单授证。无新表/配置/HTTP请求器/前端，原分母保持。
+
+- 首实现后真实PG19136双轮exit0/repository26.658s，原scope拒存/精确回滚/降频停用及RR地址切换通过；服务36684双轮exit1/service1.775s仅opaque key叶例仍失败。源码核对原UpstreamCredentialFingerprints：带空格的Bearer未知，但x-api-key是可原样指纹化的不透明凭据，因此Messages一份1440应保留、两个Bearer未知，整计划仍未完全归属。修正新测试的错误0预期，未改鉴权/指纹规则或生产结果；补同Key跨认证头去重、普通判题不扩证，及实际原生HTTP各protocol hash/最终key与编译scope逐次对照。
+
+- 终稿3Go bf47b0748438851309d3ce413bec9fce0a0152aac3f4de3bf51ea633585b1110已冻结，Win race85396/原Coverage扩大PG36924执行。发现这两条内存验证汇总命令末尾误拼Select-Object -Last5（正确为-Last 5）：真实go test退出值和JSON已在该步骤前捕获，后续按原句柄/匹配source的receipt核对Go终态，独立保留汇总包装错误，不把包装失败称源码失败或重跑未变测试。Linux/最终静态后续链已使用正确参数，串行排于原Win消费后，不另建环境。
+
+- 原85396已终态：底层Go双轮race exit0、1530pass/0fail/0skip（含父子/双轮），其后汇总参数-Last5错误使包装shell exit1；原Go结果先已写原latest，现以正确-Last 5只读重现尾部并标记wrapper_exit1，不重跑未变测试、不把shell称全成功。实际HTTP逐协议site hash/最终Key与编译scope逐一一致，共享/额外/同Key多认证头、部分未知和原判题不扩证均通过。PG36924和Linux+静态87686沿同一bf47b0748438源继续；本轮仍非生产。
+
+- 原36924的底层真实PG扩大双轮已exit0，260pass/0fail/0skip；仍同一已知汇总包装-Last5导致shell1，现原receipt保留两层退出并用正确参数只读尾部，不重复未变SQL。包含原Coverage/草稿/权限、两scope存前拒绝/回滚/降频停用、RR换地址/同Key不拆桶及分组实际HTTP恢复；不把260个含父子/双轮事件当260独立场景。当前Go/SQL/Windows竞态证据通过，Linux及最终静态87686继续原同源，不CI/PR/生产。
+
+- 原87686已输出LINUX_D8_20_TEST_VET_BUILD_OK／Go exit0，双轮1530pass/0fail/0skip（CGO0，不代替Win race）；三包unit,integration vet/全cmd成功，后续Windows最终vet/build及原两包完整规则沿同一消费者继续。源码bf47b0748438保持，原PG647.693s/260和Win1530配套证据匹配，无前端/DTO/库/设置变化；按原本地验收边界，不外推生产或完整公平。
+
+- 最终原87686已exit0，WINDOWS_D8_20_FINAL_VET/BUILD均0，两包service/...和repository/...同原unit,integration完整规则串行各0 issues/exit0，无fast/diff过滤/新增抑制。按最后bf47b0748438源码与三端匹配证据，D8.20/12.1.69及原任务行标本地done；原28项20done/8进行中不变，固定协议其他原生家族、复合/动态候选容量/全公平/严格多节点与生产仍开放。源码在原编译入口移除了D8.19独立额外计数分支，以一份物理scope列表驱动全部计数，原账号围栏/请求归一均各有两个生产调用点，无平行实现/新表/配置/前端或出站器；判题不借多端点测试授证。
+- 原task GOTMPDIR只读确认go-build目录0，正常Go/测试/最终lint消费者均退出并由工具自动回收编译scratch；原外部目录保留四个最小latest证据，两个包装exit1及底层Go0并存。无新clone/venv/浏览器/镜像或前端构建；共享cache和旧拒删/未知Docker资源保持，不把Git干净或搬移称历史磁盘回收。继续只在原自有研发分支提交同步，不CI/PR/发行/部署。

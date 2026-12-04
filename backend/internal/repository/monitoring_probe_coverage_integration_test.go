@@ -18,6 +18,114 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMonitoringProbeCoverageAdaptiveProtocolScopesPostgres(t *testing.T) {
+	for _, scope := range []string{"site", "key"} {
+		t.Run(scope, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			ctx := t.Context()
+			bases := map[string]any{service.APIProtocolChatCompletions: "https://adaptive-scope.invalid/tenant/v1", service.APIProtocolAnthropic: "https://adaptive-scope.invalid/tenant/v1", service.APIProtocolResponses: "https://adaptive-scope.invalid/tenant/v1"}
+			if scope == "key" {
+				bases[service.APIProtocolAnthropic], bases[service.APIProtocolResponses] = "https://adaptive-scope.invalid/messages/v1", "https://adaptive-scope.invalid/responses/v1"
+			}
+			credentials, err := json.Marshal(map[string]any{"api_protocol": "adaptive", "api_key": "adaptive-scope-private", "api_base_urls": bases})
+			require.NoError(t, err)
+			var account int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES('adaptive-scope','kimi','apikey',$1) RETURNING id`, string(credentials)).Scan(&account))
+			budget := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.RequestsPerDay, policy.RequestsPerMinute, policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute, policy.RecoveryReservePercent = 100000, 100, 10, 10, 0
+			policy, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+			plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-0", CronExpression: "* * * * *", Enabled: true, MaxResults: 50})
+			require.NoError(t, err)
+			before, err := native.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			scarce := policy
+			if scope == "site" {
+				scarce.SiteRequestsPerMinute = 2
+			} else {
+				scarce.KeyRequestsPerMinute = 2
+			}
+			view, err := budget.PreviewCoverage(ctx, scarce)
+			require.NoError(t, err)
+			require.EqualValues(t, 4320, view.MinimumScheduledRequests)
+			require.EqualValues(t, 4320, view.PeriodicSites.ScheduledRequestsPerDay)
+			require.EqualValues(t, 4320, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+			require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			require.False(t, view.CanSave)
+			_, err = budget.SaveSettings(ctx, scarce)
+			require.ErrorContains(t, err, "periodic_"+scope+"_capacity")
+			current, err := budget.GetSettings(ctx)
+			require.NoError(t, err)
+			require.Equal(t, policy, current)
+			stored, err := native.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, stored)
+			stored.CronExpression = "*/2 * * * *"
+			stored, err = native.UpdatePlan(ctx, stored)
+			require.NoError(t, err)
+			policy, err = budget.SaveSettings(ctx, scarce)
+			require.NoError(t, err, "only the necessary whole-window lower bound is promised, not burst completion")
+			before, err = native.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			stored.CronExpression = "* * * * *"
+			_, err = native.UpdatePlan(ctx, stored)
+			require.ErrorContains(t, err, "periodic_"+scope+"_capacity")
+			stored, err = native.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, stored)
+			stored.Enabled = false
+			_, err = native.UpdatePlan(ctx, stored)
+			require.NoError(t, err)
+			view, err = budget.PreviewCoverage(ctx, policy)
+			require.NoError(t, err)
+			require.True(t, view.CanSave)
+			require.Zero(t, view.MinimumScheduledRequests)
+			for _, table := range []string{"monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "scheduled_test_results", "usage_logs"} {
+				var count int
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&count))
+				require.Zero(t, count)
+			}
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageAdaptiveProtocolSnapshotPostgres(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	var account int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES('adaptive-scope-snapshot','kimi','apikey','{"api_protocol":"adaptive","api_key":"adaptive-snapshot-private","base_url":"https://adaptive-scope.invalid/tenant/v1","api_base_urls":{"anthropic":"https://adaptive-scope.invalid/tenant/v1","responses":"https://adaptive-scope.invalid/tenant/v1"}}'::jsonb) RETURNING id`).Scan(&account))
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerDay, policy.RequestsPerMinute, policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute, policy.RecoveryReservePercent = 100000, 100, 3, 10, 0
+	policy, err := budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+	_, err = native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-0", CronExpression: "* * * * *", Enabled: true, MaxResults: 50})
+	require.NoError(t, err)
+	policy.SiteRequestsPerMinute = 2
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM accounts`).Scan(&count))
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_base_urls,responses}','"https://other-adaptive.invalid/tenant/v1"'::jsonb) WHERE id=$1`, account)
+	require.NoError(t, err)
+	frozen, err := compileMonitoringProbeCoverage(ctx, tx, policy, nil)
+	require.NoError(t, err)
+	require.False(t, frozen.CanSave)
+	require.EqualValues(t, 4320, frozen.PeriodicSites.MaxRequestsPerDay)
+	require.NoError(t, tx.Commit())
+	current, err := budget.PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.True(t, current.CanSave)
+	require.EqualValues(t, 2, current.PeriodicSites.Sites)
+	require.EqualValues(t, 2880, current.PeriodicSites.MaxRequestsPerDay)
+	require.EqualValues(t, 4320, current.PeriodicCredentials.MaxAttributionsPerDay, "a changed endpoint does not create a second shared-key budget")
+}
+
 func TestMonitoringProbeCoverageAdaptiveDemandPostgres(t *testing.T) {
 	for _, provider := range []struct {
 		platform string

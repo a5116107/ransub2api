@@ -1160,6 +1160,86 @@ func TestMonitoringProbeCoverageAdaptivePhysicalDemand(t *testing.T) {
 	}
 }
 
+func TestMonitoringProbeCoverageAdaptiveProtocolScopes(t *testing.T) {
+	now := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	for _, scenario := range []string{"same site", "split tenants", "split origins", "two sites", "extra credential", "duplicate credential", "one invalid site", "missing key", "opaque key", "independent judge", "models and samples", "bps", "tool", "cache"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := coverageAccounts(1)[0].Account
+			a.Platform, a.Credentials["api_protocol"] = PlatformKimi, APIProtocolAdaptive
+			a.Credentials["api_key"] = "adaptive-scope-private"
+			a.Credentials["base_url"] = "https://adaptive-scope.invalid/tenant/v1"
+			bases := map[string]any{APIProtocolChatCompletions: a.Credentials["base_url"], APIProtocolAnthropic: a.Credentials["base_url"], APIProtocolResponses: a.Credentials["base_url"]}
+			a.Credentials["api_base_urls"] = bases
+			plan := coveragePlan(now, false, "* * * * *", 0, 1, "none")
+			plan.Account, plan.Plan.AccountID = &a, a.ID
+			sites, maximum, siteCalls, keyCalls, keys, unresolvedSite, unresolvedKey, global := int64(1), int64(4320), int64(4320), int64(4320), int64(1), int64(0), int64(0), int64(4320)
+			switch scenario {
+			case "split tenants", "models and samples":
+				bases[APIProtocolAnthropic], bases[APIProtocolResponses] = "https://adaptive-scope.invalid/messages/v1", "https://adaptive-scope.invalid/responses/v1"
+				sites, maximum = 3, 1440
+				if scenario == "models and samples" {
+					plan.Plan.PelicanConfig.ModelIDs, plan.Plan.PelicanConfig.ParallelCount = []string{"model-a", "model-b"}, 2
+					maximum, siteCalls, keyCalls, global = 5760, 17280, 17280, 17280
+				}
+			case "split origins":
+				bases[APIProtocolAnthropic], bases[APIProtocolResponses] = "https://adaptive-messages.invalid/tenant/v1", "https://adaptive-responses.invalid/tenant/v1"
+				sites, maximum = 3, 1440
+			case "two sites":
+				bases[APIProtocolResponses] = "https://adaptive-scope.invalid/responses/v1"
+				sites, maximum = 2, 2880
+			case "extra credential", "duplicate credential":
+				a.Credentials["header_override_enabled"] = true
+				a.Credentials["header_overrides"] = map[string]any{"api-key": "adaptive-extra-private", "Authorization": "Bearer blocked-fixture"}
+				keyCalls, keys = 8640, 2
+				if scenario == "duplicate credential" {
+					a.Credentials["header_overrides"] = map[string]any{"api-key": "adaptive-scope-private"}
+					keyCalls, keys = 4320, 1
+				}
+			case "one invalid site":
+				bases[APIProtocolResponses] = "https://invalid.test?api_key=PRIVATE"
+				siteCalls, keyCalls, maximum, unresolvedSite, unresolvedKey = 2880, 2880, 2880, 1, 1
+			case "missing key":
+				delete(a.Credentials, "api_key")
+				sites, maximum, siteCalls, keyCalls, keys, unresolvedSite, unresolvedKey = 0, 0, 0, 0, 0, 1, 1
+			case "opaque key":
+				a.Credentials["api_key"] = "malformed fixture"
+				keyCalls, keys, unresolvedKey = 1440, 1, 1 // Opaque x-api-key remains confirmed; malformed Bearer calls do not.
+			case "independent judge":
+				plan.Plan.PelicanConfig.Quality = &QualityPolicy{Judge: &QualityJudgeConfig{Kind: "llm"}}
+				unresolvedSite, unresolvedKey, global = 1, 1, 5760
+			case "bps", "tool", "cache":
+				sites, maximum, siteCalls, keyCalls, keys, unresolvedSite, unresolvedKey, global = 0, 0, 0, 0, 0, 1, 1, 1440
+				switch scenario {
+				case "bps":
+					plan.Plan.PelicanConfig.TestChannel = "bps"
+				case "tool":
+					plan.Plan.PelicanConfig.QuestionKind, global = ToolCallQuestionKind, 2880
+				case "cache":
+					plan.Plan.PelicanConfig.QuestionKind, global = UpstreamCacheQuestionKind, 4320
+					plan.Plan.PelicanConfig.CacheProbe = &UpstreamCacheProbeInput{Model: "model-0", IntervalsMS: []int{0, 1}, PrefixBlocks: 16, TimeoutSeconds: 10}
+				}
+			}
+			view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			require.Equal(t, global, view.MinimumTotalRequestsPerDay)
+			require.Equal(t, sites, view.PeriodicSites.Sites)
+			require.Equal(t, maximum, view.PeriodicSites.MaxRequestsPerDay)
+			require.Equal(t, siteCalls, view.PeriodicSites.ScheduledRequestsPerDay)
+			require.Equal(t, keys, view.PeriodicCredentials.CredentialGroups)
+			require.Equal(t, keyCalls, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			require.Equal(t, unresolvedSite, view.PeriodicSites.UnresolvedScheduledTargets)
+			require.Equal(t, unresolvedKey, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			site, keySet, known := monitoringCoverageScheduledScope(plan)
+			require.Empty(t, site)
+			require.Empty(t, keySet)
+			require.False(t, known, "a multi-endpoint account test does not prove an ordinary grader's chosen route")
+			data, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.NotContains(t, string(data), "adaptive-scope")
+			require.NotContains(t, string(data), "private")
+		})
+	}
+}
+
 func TestMonitoringProbeCoverageAdaptiveDedicatedExecutors(t *testing.T) {
 	now := time.Now()
 	for _, scenario := range []string{"tool", "cache", "state", "bps", "missing", "wrong account", "shadow", "oauth", "group"} {
@@ -1274,8 +1354,28 @@ func TestMonitoringProbeCoverageAdaptiveNativePhysicalHTTP(t *testing.T) {
 					}
 					plan := coveragePlan(time.Now(), false, "0 * * * *", 0, 1, "none")
 					plan.Account, plan.Plan.AccountID = &a, a.ID
+					scopes := monitoringCoverageAdaptiveScopes(plan)
+					require.Len(t, scopes, provider.shots)
+					for i, scope := range scopes {
+						require.Equal(t, budget.requests[i].SiteHash, monitoringProbeHash(scope.site), "compiled protocol footprint must match the actual final HTTP admission")
+						require.ElementsMatch(t, budget.requests[i].KeyHashes, scope.keys)
+						require.True(t, scope.known)
+					}
 					view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, time.Now())
 					require.EqualValues(t, 24*sent.Load(), view.MinimumScheduledRequests, "coverage must count the original runner's physical native calls")
+					sites, keys := make(map[string]int64), make(map[string]int64)
+					for _, request := range budget.requests {
+						sites[request.SiteHash] += 24
+						for _, key := range request.KeyHashes {
+							keys[key] += 24
+						}
+					}
+					require.EqualValues(t, len(sites), view.PeriodicSites.Sites)
+					require.EqualValues(t, len(keys), view.PeriodicCredentials.CredentialGroups)
+					require.EqualValues(t, 24*provider.shots, view.PeriodicSites.ScheduledRequestsPerDay)
+					require.EqualValues(t, 24*provider.shots, view.PeriodicCredentials.MaxAttributionsPerDay)
+					require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+					require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
 				}
 				if outcome == "last endpoint deferred" {
 					budget.mu.Lock()

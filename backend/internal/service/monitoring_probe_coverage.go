@@ -636,37 +636,37 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			c.MinimumScheduledRequests += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
 			calls += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
 		}
-		if a := target.Account; !target.Group && a != nil && a.ID > 0 && plan.AccountID == a.ID &&
-			a.Type == AccountTypeAPIKey && !a.IsCredentialShadow() && !a.IsSyntheticUITest() &&
-			a.RoutesProtocolByInbound() && a.IsAdaptiveAPIProtocol() &&
-			!isToolCallPlan(cfg) && !isUpstreamCachePlan(cfg) && !isOpenAICodexStateProbePlan(cfg) &&
-			(cfg == nil || cfg.TestChannel == "" || cfg.TestChannel == "native") {
-			// The ordinary adaptive runner tests Chat, then every supported
-			// native endpoint. Dedicated two-turn/cache runners do not fan out,
-			// and the independent grader is not another adaptive answer.
-			for _, protocol := range []string{APIProtocolAnthropic, APIProtocolResponses} {
-				if a.providerSupportsProtocol(protocol) {
-					c.MinimumScheduledRequests += count * samples
-					calls += count * samples
+		answerScopes := monitoringCoverageAdaptiveScopes(target)
+		if len(answerScopes) == 0 {
+			site, keys, known := monitoringCoverageScheduledScope(target)
+			if target.Group {
+				site, keys, known = monitoringCoverageGroupScope(target, poolScopes)
+			}
+			answerScopes = []monitoringCoverageNativeScope{{site, keys, known}}
+		} else {
+			additional := count * samples * int64(len(answerScopes)-1)
+			c.MinimumScheduledRequests += additional
+			calls += additional
+		}
+		// Adaptive answers contribute once per physical protocol. Dedicated
+		// tool/cache runners retain their original repeated single-route count.
+		scopeCalls := calls / int64(len(answerScopes))
+		siteKnown, keyKnown := true, true
+		for _, scope := range answerScopes {
+			if scope.site != "" {
+				if scopeCalls > 0 {
+					sites[scope.site] += scopeCalls
 				}
+				c.PeriodicSites.ScheduledRequestsPerDay += scopeCalls
 			}
-		}
-		site, keys, keyKnown := monitoringCoverageScheduledScope(target)
-		if target.Group {
-			site, keys, keyKnown = monitoringCoverageGroupScope(target, poolScopes)
-		}
-		siteKnown := site != ""
-		if site != "" {
-			if calls > 0 {
-				sites[site] += calls
+			for _, key := range scope.keys {
+				if scopeCalls > 0 {
+					credentials[key] += scopeCalls
+				}
+				c.PeriodicCredentials.ScheduledAttributionsPerDay += scopeCalls
 			}
-			c.PeriodicSites.ScheduledRequestsPerDay += calls
-		}
-		for _, key := range keys {
-			if calls > 0 {
-				credentials[key] += calls
-			}
-			c.PeriodicCredentials.ScheduledAttributionsPerDay += calls
+			siteKnown = siteKnown && scope.site != ""
+			keyKnown = keyKnown && scope.known
 		}
 		if judge > 0 {
 			judgeSite, judgeKeys, judgeKeysKnown := monitoringCoverageJudgeScope(target, poolScopes)
@@ -872,14 +872,13 @@ func monitoringCoveragePoolScope(group *MonitoringProbeCoveragePool, model strin
 	return site, common, unknown == 0 && len(common) > 0 && keyCount == remaining*len(common)
 }
 
-// Only fixed native API-key routes are compiled. Managed grants, group
-// selection and auxiliary judges require independent routing evidence.
-func monitoringCoverageScheduledScope(target MonitoringProbeCoveragePlan) (string, []string, bool) {
+// Both ordinary footprint compilers use the same route/credential boundary.
+func monitoringCoverageScheduledAccount(target MonitoringProbeCoveragePlan) *Account {
 	a, cfg := target.Account, target.Plan.PelicanConfig
 	if target.Group || a == nil || a.ID <= 0 || target.Plan.AccountID != a.ID || a.Type != AccountTypeAPIKey || a.IsCredentialShadow() || a.HasManagedOpenAIConnections() ||
 		a.IsSyntheticUITest() || a.gatewayProtocolsPending() || a.AuthConnectionID != "" ||
 		(cfg != nil && (cfg.TestChannel == "bps" || isOpenAICodexStateProbePlan(cfg))) {
-		return "", nil, false
+		return nil
 	}
 	models := []string{target.Plan.ModelID}
 	if cfg != nil && len(cfg.ModelIDs) > 0 {
@@ -887,8 +886,59 @@ func monitoringCoverageScheduledScope(target MonitoringProbeCoveragePlan) (strin
 	}
 	for _, model := range models {
 		if a.IsExcelBPSEnabledForModel(model) || a.IsPrismBrowserEnabledForModel(model) || isOpenAIImageModel(a.GetMappedModel(model)) {
-			return "", nil, false
+			return nil
 		}
+	}
+	return a
+}
+
+func monitoringCoverageAdaptiveScopes(target MonitoringProbeCoveragePlan) []monitoringCoverageNativeScope {
+	a, cfg := target.Account, target.Plan.PelicanConfig
+	if target.Group || a == nil || a.ID <= 0 || target.Plan.AccountID != a.ID || a.Type != AccountTypeAPIKey ||
+		a.IsCredentialShadow() || a.IsSyntheticUITest() || !a.RoutesProtocolByInbound() || !a.IsAdaptiveAPIProtocol() ||
+		isToolCallPlan(cfg) || isUpstreamCachePlan(cfg) || isOpenAICodexStateProbePlan(cfg) ||
+		(cfg != nil && cfg.TestChannel != "" && cfg.TestChannel != "native") {
+		return nil
+	}
+	protocols := []string{APIProtocolChatCompletions}
+	for _, protocol := range []string{APIProtocolAnthropic, APIProtocolResponses} {
+		if a.providerSupportsProtocol(protocol) {
+			protocols = append(protocols, protocol)
+		}
+	}
+	// Preserve the physical-call lower bound even when attribution is opaque.
+	scopes := make([]monitoringCoverageNativeScope, len(protocols))
+	if monitoringCoverageScheduledAccount(target) == nil {
+		return scopes
+	}
+	key := strings.TrimSpace(a.GetOpenAIProtocolAPIKey())
+	if key == "" {
+		return scopes
+	}
+	for i, protocol := range protocols {
+		base := a.GetOpenAIBaseURL()
+		headers := make(http.Header)
+		if protocol != APIProtocolChatCompletions {
+			base = a.GetCNProtocolBaseURL(protocol)
+		}
+		if protocol == APIProtocolAnthropic {
+			setAnthropicAPIKeyAuthHeader(headers, a, key, base)
+		} else {
+			headers.Set("Authorization", "Bearer "+key)
+		}
+		a.ApplyHeaderOverrides(headers)
+		scopes[i] = monitoringCoverageRequestScope(base, headers)
+	}
+	return scopes
+}
+
+// Only the fixed native families used by ordinary graders are compiled here.
+// Adaptive account tests have a separate physical protocol inventory above;
+// that inventory is not evidence of how an independent grader chooses a route.
+func monitoringCoverageScheduledScope(target MonitoringProbeCoveragePlan) (string, []string, bool) {
+	a := monitoringCoverageScheduledAccount(target)
+	if a == nil {
+		return "", nil, false
 	}
 	base := a.GetCredential("base_url")
 	headers := make(http.Header)
@@ -915,9 +965,14 @@ func monitoringCoverageScheduledScope(target MonitoringProbeCoveragePlan) (strin
 	default:
 		return "", nil, false
 	}
+	scope := monitoringCoverageRequestScope(base, headers)
+	return scope.site, scope.keys, scope.known
+}
+
+func monitoringCoverageRequestScope(base string, headers http.Header) monitoringCoverageNativeScope {
 	site, err := CanonicalNewAPISite(base)
 	if err != nil {
-		return "", nil, false
+		return monitoringCoverageNativeScope{}
 	}
 	keys, known := config.UpstreamCredentialFingerprints(&http.Request{Header: headers}), true
 	confirmed := make([]string, 0, len(keys))
@@ -928,7 +983,7 @@ func monitoringCoverageScheduledScope(target MonitoringProbeCoveragePlan) (strin
 			confirmed = append(confirmed, fingerprint)
 		}
 	}
-	return site, confirmed, known && len(confirmed) > 0
+	return monitoringCoverageNativeScope{site, confirmed, known && len(confirmed) > 0}
 }
 
 func (c *MonitoringProbeCoverage) ValidateSave() error {
