@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../../client'
-import { getResult, listPelicanHistory } from '../scheduledTests'
+import { getResult, listPelicanHistory, listResults } from '../scheduledTests'
+import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { createQualityPreset, listQualityPresets, updateQualityPreset } from '../accountQuality'
 import { configureProcurementSharedMonitoringMaintenance, readProcurementSharedMonitoring, previewProcurementSharedMonitoring, applyProcurementSharedMonitoring } from '../procurementCatalog'
 
@@ -32,6 +33,33 @@ describe('reusable quality templates API', () => {
 })
 
 describe('Pelican history API', () => {
+  it.each(['result', 'list', 'history'])('rejects contradictory cache evidence from the original %s read', async surface => {
+    const run = upstreamCacheResult()
+    run.token_hit_rate = 1
+    const result = { id: 8, plan_id: 4, pelican_config: { question_kind: 'upstream_cache', model_id: run.settings.model, cache_probe: run.settings, cache_probe_result: run } }
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: surface === 'result' ? result : surface === 'list' ? [result] : { items: [result], next_cursor: 0 } })
+    const loaded = await (surface === 'result' ? getResult(4, 8) : surface === 'list' ? listResults(4) : listPelicanHistory())
+    const record = surface === 'result' ? loaded : surface === 'list' ? (loaded as any)[0] : (loaded as any).items[0]
+    expect((record as any).pelican_config.cache_probe_result).toBeNull()
+  })
+  it('keeps cache history bound to its recorded model rather than relabeling it after an edit', async () => {
+    const run = upstreamCacheResult()
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { id: 8, pelican_config: { question_kind: 'upstream_cache', model_id: 'other-model', cache_probe_result: run } } })
+    expect((await getResult(4, 8)).pelican_config?.cache_probe_result).toBeNull()
+  })
+  it('accepts valid cache results and preserves missing historical measurements as missing', async () => {
+    const run = upstreamCacheResult()
+    const result = { id: 8, pelican_config: { question_kind: 'upstream_cache', model_id: run.settings.model, cache_probe: run.settings, cache_probe_result: run } }
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: [result, { id: 7, pelican_config: { question_kind: 'upstream_cache' } }] })
+    expect(await listResults(4)).toEqual([result, { id: 7, pelican_config: { question_kind: 'upstream_cache' } }])
+  })
+  it('withdraws only malformed rows and preserves other accounts in the same history page', async () => {
+    const run = upstreamCacheResult(), valid = { id: 1, account_id: run.account_id, pelican_config: { question_kind: 'upstream_cache', model_id: run.settings.model, cache_probe_result: run } }
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { items: [valid, { ...valid, id: 2, account_id: 99 }], next_cursor: 0 } })
+    const page = await listPelicanHistory()
+    expect(page.items[0]?.pelican_config?.cache_probe_result).toEqual(run)
+    expect(page.items[1]?.pelican_config?.cache_probe_result).toBeNull()
+  })
   it('anchors tool evidence to the start of the actual read, not render or response time', async () => {
     let clock = 100
     const spy = vi.spyOn(performance, 'now').mockImplementation(() => clock)

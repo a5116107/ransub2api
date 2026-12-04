@@ -209,7 +209,7 @@
       </div>
 
       <ScheduledTestsPanel v-if="show && account && activeTab === 'schedule'" :key="account.id" :show="true" embedded
-        :account-id="account.id" :default-model="modelId" :model-options="[{ value: modelId, label: modelId }]"
+        :account-id="account.id" :account-platform="account.platform" :account-type="account.type" :default-model="modelId" :model-options="[{ value: modelId, label: modelId }]"
         :pelican-config="{ question_kind: questionKind, prompt_mode: promptMode, prompt, reasoning_effort: reasoningEffort, parallel_count: Number(parallelCount) }"
         :disabled="running" @preview="previewScheduled" @history="scheduledRecords = $event" />
       <div v-else-if="activeTab === 'history'" class="space-y-2">
@@ -249,7 +249,8 @@
                 <span class="text-sm font-medium text-gray-800 dark:text-gray-100">{{ t('admin.accounts.pelicanTest.output') }} {{ index + 1 }}</span>
               </div>
               <div class="flex items-center gap-1">
-                <span v-if="run.questionKind === TOOL_CALL_QUESTION" class="text-xs text-gray-600 dark:text-gray-300">{{ t(`admin.accounts.pelicanTest.tool.${toolCallVerdict(run.toolCallResult)}`) }}</span>
+                <span v-if="run.questionKind === UPSTREAM_CACHE_QUESTION" class="text-xs text-gray-600 dark:text-gray-300">{{ t('admin.groupCacheTest.upstream.schedule.observation') }}</span>
+                <span v-else-if="run.questionKind === TOOL_CALL_QUESTION" class="text-xs text-gray-600 dark:text-gray-300">{{ t(`admin.accounts.pelicanTest.tool.${toolCallVerdict(run.toolCallResult)}`) }}</span>
                 <span v-else-if="run.verdict" data-testid="run-verdict" class="rounded-full px-2 py-0.5 text-xs font-medium" :class="verdictStyle(run.verdict).badge">{{ verdictLabel(run.verdict) }}</span>
                 <span v-else-if="run.status === 'running'" class="text-xs text-amber-600 dark:text-amber-300">{{ t('admin.accounts.pelicanTest.runningShort') }}</span>
                 <span v-else-if="run.status === 'success'" class="text-xs text-emerald-600 dark:text-emerald-300">{{ t('admin.accounts.pelicanTest.success') }}</span>
@@ -265,10 +266,11 @@
               <div>{{ t('admin.accounts.pelicanTest.duration') }}：{{ run.durationMs == null ? '—' : `${(run.durationMs / 1000).toFixed(1)} s` }}</div>
             </div>
             <ToolCallProbeCard v-if="run.questionKind === TOOL_CALL_QUESTION" class="m-3" :result="run.toolCallResult" :model="run.modelId" :validity="run.toolCallValidity" />
+            <UpstreamCacheProbeResult v-else-if="run.questionKind === UPSTREAM_CACHE_QUESTION" class="m-3" :value="run.cacheProbeResult" :model="run.modelId" :account-id="account?.id" />
             <div v-else-if="run.html" class="aspect-[4/3] bg-white dark:bg-white">
               <iframe :srcdoc="run.html" class="h-full w-full border-0" sandbox="allow-scripts" referrerpolicy="no-referrer" :title="`${t('admin.accounts.pelicanTest.output')} ${index + 1}`"></iframe>
             </div>
-            <pre v-if="run.questionKind !== TOOL_CALL_QUESTION" class="max-h-48 overflow-auto whitespace-pre-wrap break-words border-t border-gray-200 bg-gray-950 p-3 text-xs leading-relaxed text-gray-200 dark:border-dark-600">{{ run.output || run.error || t('admin.accounts.pelicanTest.waiting') }}</pre>
+            <pre v-if="run.questionKind !== TOOL_CALL_QUESTION && run.questionKind !== UPSTREAM_CACHE_QUESTION" class="max-h-48 overflow-auto whitespace-pre-wrap break-words border-t border-gray-200 bg-gray-950 p-3 text-xs leading-relaxed text-gray-200 dark:border-dark-600">{{ run.output || run.error || t('admin.accounts.pelicanTest.waiting') }}</pre>
           </article>
         </div>
       </div>
@@ -303,8 +305,9 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { questionPrompt, questionContract, isTextAnswerKind, stateProbeVerdict, toolCallVerdict, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, type IntelligenceQuestion, type StateProbeVerdict } from '@/utils/intelligenceTest'
+import { questionPrompt, questionContract, isTextAnswerKind, stateProbeVerdict, toolCallVerdict, TOOL_CALL_QUESTION, UPSTREAM_CACHE_QUESTION, type IntelligenceQuestion, type StateProbeVerdict } from '@/utils/intelligenceTest'
 import ToolCallProbeCard from './ToolCallProbeCard.vue'
+import UpstreamCacheProbeResult from '../operations/UpstreamCacheProbeResult.vue'
 import { useI18n } from 'vue-i18n'
 import { extractPelicanHtml as extractHtml } from '@/utils/pelicanHtml'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -342,6 +345,7 @@ const testModes: TestMode[] = ['question', 'probe', 'modeltrace']
 
 type RunStatus = 'running' | 'success' | 'error'
 interface TestRun {
+  cacheProbeResult?: PelicanTestConfig['cache_probe_result']
   toolCallResult?: PelicanTestConfig['tool_call_result']
   toolCallValidity?: ScheduledTestResult['tool_call_validity']
   questionKind?: PelicanTestConfig['question_kind']
@@ -501,6 +505,7 @@ function verdictStyle(verdict: OpenAICodexStateVerdict) {
 }
 
 function scheduledStatus(result: ScheduledTestResult) {
+  if (result.pelican_config?.question_kind === UPSTREAM_CACHE_QUESTION) return { class: 'text-gray-600 dark:text-gray-300', label: t('admin.groupCacheTest.upstream.schedule.observation') }
   if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) {
     const verdict = toolCallVerdict(result.pelican_config.tool_call_result)
     return { label: t(`admin.accounts.pelicanTest.tool.${verdict}`), class: verdict === 'pass' ? 'text-emerald-600' : verdict === 'fail' ? 'text-red-500' : 'text-gray-500' }
@@ -563,10 +568,10 @@ function formatDate(value: string) {
 
 
 function editSchedule(config: PelicanTestConfig, model: string) {
-  if (running.value) return
+  if (running.value || config.question_kind === UPSTREAM_CACHE_QUESTION) return
   modelId.value = model
   // Server-generated questions belong to quality rules, not manual test inputs.
-  if (config.question_kind === STATE_PROBE_QUESTION || config.question_kind === TOOL_CALL_QUESTION || config.question_kind === 'random_reasoning' || config.question_kind === 'ciallo') return
+  if (config.question_kind && config.question_kind !== 'candy' && config.question_kind !== 'pelican') return
   questionKind.value = config.question_kind || 'pelican'
   prompt.value = config.prompt
   promptMode.value = config.prompt_mode || 'custom'
@@ -588,7 +593,7 @@ function previewScheduled(result: ScheduledTestResult) {
   const config = result.pelican_config
   if (config) editSchedule(config, config.model_id || modelId.value)
   const html = isTextAnswerKind(config?.question_kind) ? '' : extractHtml(result.response_text)
-  runs.value = [{ id: `scheduled-${result.id}`, toolCallResult: config?.tool_call_result, toolCallValidity: result.tool_call_validity, questionKind: config?.question_kind || 'pelican', verdict: stateProbeVerdict(result) ?? undefined, status: result.status === 'success' ? 'success' : 'error', output: result.response_text, html, error: result.error_message,
+  runs.value = [{ id: `scheduled-${result.id}`, cacheProbeResult: config?.cache_probe_result, toolCallResult: config?.tool_call_result, toolCallValidity: result.tool_call_validity, questionKind: config?.question_kind || 'pelican', verdict: stateProbeVerdict(result) ?? undefined, status: result.status === 'success' ? 'success' : 'error', output: config?.question_kind === UPSTREAM_CACHE_QUESTION ? '' : result.response_text, html, error: config?.question_kind === UPSTREAM_CACHE_QUESTION ? '' : result.error_message,
     source: 'scheduled', startedAt: result.started_at, finishedAt: result.finished_at,
     durationMs: result.latency_ms, modelId: config?.model_id, reasoningEffort: config?.reasoning_effort
   }]

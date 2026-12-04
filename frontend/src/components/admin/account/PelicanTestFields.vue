@@ -3,6 +3,11 @@
     <label class="block text-xs">{{ t('admin.accounts.pelicanTest.question') }}</label>
     <Select :model-value="modelValue.question_kind || 'pelican'" :options="questionOptions" :aria-label="t('admin.accounts.pelicanTest.question')" @update:model-value="selectQuestion" />
     <p v-if="isProbe" class="text-xs text-gray-500 dark:text-gray-400" data-testid="state-probe-hint">{{ t('admin.accounts.pelicanTest.stateProbeHint') }}</p>
+    <template v-else-if="isCache">
+      <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.groupCacheTest.upstream.schedule.hint') }}</p>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2"><UpstreamCacheProbeFields :model-value="cacheInput" :platform="accountPlatform" :show-model="false" @update:model-value="updateCache" /></div>
+      <p v-if="modelId?.trim() && !validUpstreamCacheScheduleInput(cacheInput)" role="alert" class="text-xs text-amber-700 dark:text-amber-300">{{ t('admin.groupCacheTest.upstream.schedule.invalidInput') }}</p>
+    </template>
     <template v-else-if="isTool">
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.pelicanTest.tool.hint') }}</p>
       <Input :id="budgetId" :model-value="String(modelValue.tool_call_token_budget ?? 1024)" type="number" :label="t('admin.accounts.pelicanTest.tool.budget')" :hint="t('admin.accounts.pelicanTest.tool.budgetHint')" @update:model-value="update('tool_call_token_budget', Number($event))" />
@@ -19,37 +24,50 @@
         <Input :model-value="String(modelValue.parallel_count)" type="number" :label="t('admin.accounts.pelicanTest.parallel')" :hint="t('admin.accounts.pelicanTest.parallelHint')" @update:model-value="update('parallel_count', Number($event))" />
       </div>
     </template>
-    <AvailabilityFields v-if="!isTool" :model-value="modelValue.availability" :supported="!isProbe && modelValue.test_channel !== 'bps'" @update:model-value="updateAvailability" />
+    <AvailabilityFields v-if="!isTool && !isCache" :model-value="modelValue.availability" :supported="!isProbe && modelValue.test_channel !== 'bps'" @update:model-value="updateAvailability" />
   </div>
 </template>
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import PelicanPromptMode from './PelicanPromptMode.vue'
-import { questionPrompt, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, validToolCallEvidenceLifetime } from '@/utils/intelligenceTest'
+import { questionPrompt, STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, UPSTREAM_CACHE_QUESTION, validToolCallEvidenceLifetime } from '@/utils/intelligenceTest'
 import { useI18n } from 'vue-i18n'
 import Input from '@/components/common/Input.vue'
 import Select from '@/components/common/Select.vue'
 import TextArea from '@/components/common/TextArea.vue'
 import AvailabilityFields from './AvailabilityFields.vue'
+import UpstreamCacheProbeFields from '../operations/UpstreamCacheProbeFields.vue'
+import { defaultUpstreamCacheProbeInput, validUpstreamCacheScheduleInput, type UpstreamCacheProbeInput } from '@/api/admin/upstreamCacheProbe'
 import type { AvailabilityPolicy, PelicanTestConfig } from '@/types'
-const props = defineProps<{ modelValue: PelicanTestConfig }>()
+const props = defineProps<{ modelValue: PelicanTestConfig; allowCacheProbe?: boolean; modelId?: string; accountPlatform?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [value: PelicanTestConfig] }>()
 const { t } = useI18n()
 const budgetId = useId(), lifetimeId = useId()
 const isProbe = computed(() => props.modelValue.question_kind === STATE_PROBE_QUESTION)
 const isTool = computed(() => props.modelValue.question_kind === TOOL_CALL_QUESTION)
+const isCache = computed(() => props.modelValue.question_kind === UPSTREAM_CACHE_QUESTION)
+const cacheInput = computed(() => ({ ...defaultUpstreamCacheProbeInput(), ...props.modelValue.cache_probe, model: props.modelId?.trim() ?? props.modelValue.cache_probe?.model ?? '' }))
 const lifetimeInvalid = computed(() => (props.modelValue.tool_call_evidence_valid_for_seconds ?? 0) !== 0 && !validToolCallEvidenceLifetime(props.modelValue.tool_call_evidence_valid_for_seconds))
 const reasoningOptions = computed(() => ['low', 'medium', 'high'].map(value => ({ value, label: t(`admin.accounts.pelicanTest.reasoning${value[0].toUpperCase()}${value.slice(1)}`) })))
 const questionOptions = computed(() => [
   ...['candy', 'pelican'].map(value => ({ value, label: t(`admin.accounts.pelicanTest.${value}Question`) })),
   { value: STATE_PROBE_QUESTION, label: t('admin.accounts.pelicanTest.stateProbeQuestion') },
-  { value: TOOL_CALL_QUESTION, label: t('admin.accounts.pelicanTest.tool.title') }
+  { value: TOOL_CALL_QUESTION, label: t('admin.accounts.pelicanTest.tool.title') },
+  ...(props.allowCacheProbe ? [{ value: UPSTREAM_CACHE_QUESTION, label: t('admin.groupCacheTest.upstream.schedule.title') }] : [])
 ])
 function selectQuestion(value: string | number | boolean | null) {
   const config = { ...props.modelValue }
   delete config.tool_call_token_budget
   delete config.tool_call_evidence_valid_for_seconds
   delete config.tool_call_result
+  delete config.cache_probe
+  delete config.cache_probe_result
+  if (value === UPSTREAM_CACHE_QUESTION) {
+    if (!props.allowCacheProbe) return
+    emit('update:modelValue', { question_kind: UPSTREAM_CACHE_QUESTION, prompt: '', reasoning_effort: '', parallel_count: 1, test_channel: 'account', cache_probe: defaultUpstreamCacheProbeInput(props.modelId?.trim()), ...(config.rule_name ? { rule_name: config.rule_name } : {}) })
+    return
+  }
+  if (isCache.value) config.reasoning_effort = 'medium'
   if (value === TOOL_CALL_QUESTION) {
     emit('update:modelValue', { ...config, prompt_mode: 'custom', question_kind: TOOL_CALL_QUESTION, prompt: '', parallel_count: 1, reasoning_effort: 'low', availability: undefined, quality: undefined, model_ids: undefined, test_channel: 'account', tool_call_token_budget: 1024 })
     return
@@ -67,5 +85,10 @@ function update(key: keyof PelicanTestConfig, value: string | number | boolean |
 }
 function updateAvailability(value: AvailabilityPolicy | undefined) {
   emit('update:modelValue', { ...props.modelValue, availability: value })
+}
+function updateCache(value: UpstreamCacheProbeInput) {
+  const config = { ...props.modelValue, cache_probe: value, reasoning_effort: value.reasoning_effort }
+  delete config.cache_probe_result
+  emit('update:modelValue', config)
 }
 </script>

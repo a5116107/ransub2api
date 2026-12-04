@@ -1,10 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readUpstreamCacheProbeRun, runUpstreamCacheProbe, validUpstreamCacheProbeInput, type UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
+import { defaultUpstreamCacheProbeInput, readUpstreamCacheProbeRun, runUpstreamCacheProbe, validUpstreamCacheProbeInput, validUpstreamCacheScheduleInput, type UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
 
 import { upstreamCacheResult, upstreamGeminiCacheResult, upstreamMessagesCacheResult } from './upstreamCacheProbe.fixture'
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 describe('upstream cache probe contract', () => {
+  it('keeps manual and schedule default arrays independent', () => {
+    const manual = defaultUpstreamCacheProbeInput('manual'), scheduled = defaultUpstreamCacheProbeInput('scheduled')
+    manual.intervals_ms[0] = 9999
+    expect(scheduled.intervals_ms).toEqual([1000, 3000])
+  })
+  it.each([[33, true], [34, false]])('checks scheduled model bytes, not characters: %s', (length, valid) => {
+    const input = defaultUpstreamCacheProbeInput('模'.repeat(length))
+    expect(validUpstreamCacheScheduleInput(input)).toBe(valid)
+    expect(validUpstreamCacheProbeInput(input)).toBe(true)
+  })
+  it.each([[108, true], [109, false]])('checks all scheduled calls and the final read at nine minutes: %s', (seconds, valid) => {
+    const input = { ...defaultUpstreamCacheProbeInput('model'), intervals_ms: [0, 0, 0], timeout_seconds: seconds }
+    expect(validUpstreamCacheScheduleInput(input)).toBe(valid)
+  })
   it.each(['budget', 'level', 'unspecified'])('accepts native Gemini %s without inventing write counts or model identity', mode => {
     const run = upstreamGeminiCacheResult()
     for (const round of run.rounds) {

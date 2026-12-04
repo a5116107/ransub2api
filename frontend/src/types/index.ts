@@ -2,6 +2,7 @@
  * Core Type Definitions for Sub2API Frontend
  */
 import type { MonitoringProbeBudgetDeferral } from './monitoringProbeBudget'
+import type { UpstreamCacheProbeInput, UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
 
 // ==================== Common Types ====================
 
@@ -3038,6 +3039,9 @@ export interface PelicanQuestion {
 }
 
 export interface PelicanTestConfig {
+  cache_probe?: UpstreamCacheProbeInput
+  // Read projection only: null withdraws invalid evidence; absent means no measurement.
+  cache_probe_result?: UpstreamCacheProbeRun | null
   tool_call_token_budget?: number
   tool_call_evidence_valid_for_seconds?: number
   tool_call_result?: ToolCallProbeResult
@@ -3055,7 +3059,7 @@ export interface PelicanTestConfig {
   trigger_source?: string
   availability?: AvailabilityPolicy
   quality?: QualityPolicy
-  question_kind?: 'candy' | 'pelican' | 'state_probe' | 'random_reasoning' | 'ciallo' | 'tool_call'
+  question_kind?: 'candy' | 'pelican' | 'state_probe' | 'random_reasoning' | 'ciallo' | 'tool_call' | 'upstream_cache'
   ciallo?: { template_version: string; judge_version: string; protocol?: string }
   // Result-only identity of a runtime-generated question.
   random_question?: { id: string; family: 'paths' | 'weighted_xor'; version: string }

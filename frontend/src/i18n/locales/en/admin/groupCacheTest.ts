@@ -1,6 +1,14 @@
 export default {
   groupCacheTest: {
   upstream: {
+    "schedule": {
+      "title": "Scheduled upstream cache probe",
+      "hint": "Pin this upstream account and selected model for one initial call and several warm calls. Record cache observations only; do not recover accounts or apply quality penalties. Calls use the existing monitoring budget.",
+      "invalidInput": "Check settings: model up to 100 bytes, 1–5 warm calls, 0–10 second intervals, 16–128 prefix blocks, 10–120 seconds per call; all calls and waits must fit within nine minutes.",
+      "observation": "Cache observation (not a quality verdict)",
+      "notObserved": "No valid cache measurement is stored for this record; it is not a pass.",
+      "invalidResult": "Cache evidence is incomplete, contradictory, or belongs to another account/model. Ratios are withheld."
+    },
     "thinkingBudget": "Thinking budget: {tokens} tokens",
     "title": "Upstream key / model cache probe",
     "description": "Probe an OpenAI, Claude or Gemini upstream directly without downstream routing or keys. Keep its native HTTP protocol and account. Claude caches only the synthetic public prefix; thinking is disabled unless an effort is selected. Gemini observes implicit cache and the actual model-specific thinking budget or level; it creates no explicit cache objects.",
@@ -19,7 +27,6 @@ export default {
     "scope": "Actual outbound scope",
     "source": "Raw counter source / status",
     "observedAt": "Actual start / finish",
-    "budget": "Budget scope {scope} deferred; retry time: {at}",
     "loadError": "Account loading failed. Refresh to retry.",
     "runError": "Probe did not complete. Check supported account types, metering budget and connectivity.",
     "stopped": "Probe stopped; admitted calls still settle through the existing budget.",

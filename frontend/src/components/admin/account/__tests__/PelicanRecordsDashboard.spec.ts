@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import Dashboard from '../PelicanRecordsDashboard.vue'
 import { scheduledTestsAPI as api } from '@/api/admin/scheduledTests'
+import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 vi.mock('@/api/admin/scheduledTests', () => ({ scheduledTestsAPI: { listPelicanHistory: vi.fn(), getResult: vi.fn() } }))
 const account = { id: 42, name: 'Manual account' } as any
@@ -10,6 +11,23 @@ function render(extra = {}) { return mount(Dashboard, { props: { accounts: [], a
 beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); localStorage.clear(); vi.mocked(api.listPelicanHistory).mockResolvedValue({ items: [], next_cursor: 0 }) })
 afterEach(() => { vi.useRealTimers() })
 describe('Pelican record dashboard', () => {
+  it.each(['valid', 'wrong-account', 'missing'])('keeps cache cards and their details structural and neutral: %s', async kind => {
+    const run = upstreamCacheResult(); run.account_id = kind === 'wrong-account' ? 99 : 42
+    const record = { id: 18, plan_id: 4, account_id: 42, account_name: 'Cache account', status: 'success', started_at: run.started_at, response_text: '<html>not evidence</html>',
+      pelican_config: { question_kind: 'upstream_cache', model_id: run.settings.model, cache_probe_result: kind === 'missing' ? undefined : run } }
+    vi.mocked(api.listPelicanHistory).mockResolvedValue({ items: [record] as any, next_cursor: 0 })
+    vi.mocked(api.getResult).mockResolvedValue(record as any)
+    const wrapper = render({ manualRecord: null }); await flushPromises()
+    expect(wrapper.get('[data-testid="record-status"]').text()).toContain('schedule.observation')
+    expect(wrapper.get('[data-testid="record-status"]').classes()).toContain('text-gray-500')
+    await wrapper.get('article button').trigger('click'); await flushPromises()
+    const detail = wrapper.get('[data-testid="record-detail"]')
+    expect(detail.find('iframe').exists()).toBe(false)
+    expect(detail.find('pre').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('not evidence')
+    expect(detail.find(`[data-testid="upstream-cache-${kind === 'valid' ? 'verdict' : kind === 'missing' ? 'missing' : 'invalid'}"]`).exists()).toBe(true)
+    wrapper.unmount()
+  })
   it.each([1, 2])('uses the same tool verdict in history and details for schema %s', async version => {
     const record = { id: 9, plan_id: 4, account_id: 42, account_name: 'Manual account', status: 'success', started_at: '2026-11-29T01:00:00Z', response_text: '<html>untrusted</html>', tool_call_validity: { version: 1, status: 'changed', reason: 'route_changed', evaluated_at: '2026-11-29T01:00:00Z' },
       pelican_config: { question_kind: 'tool_call', model_id: 'fixture-model', tool_call_result: {

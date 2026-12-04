@@ -6,6 +6,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import IQTestModal from '../IQTestModal.vue'
 import TestModelSelect from '../TestModelSelect.vue'
 import { apiClient } from '@/api/client'
+import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 
 const { probeOpenAICodexState, getAvailableModels, getModelReasoning } = vi.hoisted(() => ({
   probeOpenAICodexState: vi.fn(), getAvailableModels: vi.fn(), getModelReasoning: vi.fn()
@@ -74,6 +75,21 @@ function mountModal(account: Record<string, unknown> = {}) {
 }
 
 describe('IQTestModal', () => {
+  it('previews cache history as structured observations without changing manual questions or rendering response HTML', async () => {
+    const wrapper = mountModal({ type: 'apikey' }); await flushPromises()
+    const vm = wrapper.vm as any, question = vm.questionKind, model = vm.modelId
+    const run = upstreamCacheResult(); run.account_id = 42
+    vm.previewScheduled({ id: 19, status: 'success', response_text: '<html>not cache evidence</html>', error_message: 'raw internal code', latency_ms: 100, started_at: run.started_at,
+      pelican_config: { question_kind: 'upstream_cache', model_id: run.settings.model, prompt: '', cache_probe_result: run } })
+    await flushPromises()
+    expect(vm.questionKind).toBe(question)
+    expect(vm.modelId).toBe(model)
+    expect(wrapper.get('[data-testid="upstream-cache-verdict"]').text()).toContain('hit_observed')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.find('pre').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('raw internal code')
+    wrapper.unmount()
+  })
   beforeEach(() => {
     localStorage.clear()
     localStorage.setItem('auth_token', 'test-token')

@@ -2,13 +2,14 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UpstreamCacheProbe from '../UpstreamCacheProbe.vue'
+import ScheduledTestsPanel from '../../account/ScheduledTestsPanel.vue'
 import { readUpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
 import { upstreamCacheResult, upstreamGeminiCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import zh from '@/i18n/locales/zh/admin/groupCacheTest'
 import en from '@/i18n/locales/en/admin/groupCacheTest'
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), run: vi.fn(), save: vi.fn(), auth: { isAdmin: true, user: { id: 1 } } }))
-vi.mock('@/api/admin/accounts', () => ({ list: mocks.list }))
+vi.mock('@/api/admin/accounts', async original => ({ ...await original<typeof import('@/api/admin/accounts')>(), list: mocks.list }))
 vi.mock('@/api/admin/upstreamCacheProbe', async original => ({ ...await original<typeof import('@/api/admin/upstreamCacheProbe')>(), runUpstreamCacheProbe: mocks.run }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('file-saver', () => ({ saveAs: mocks.save }))
@@ -19,6 +20,21 @@ beforeEach(() => { mocks.list.mockReset().mockImplementation((_page, _size, quer
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()) })
 
 describe('upstream cache probe panel', () => {
+  it('opens the existing scheduler using the selected upstream account and probe inputs, never a downstream key', async () => {
+    const wrapper = mount(UpstreamCacheProbe, { global: { stubs: { ScheduledTestsPanel: true } } }); wrappers.push(wrapper); await flushPromises()
+    expect(wrapper.get('[data-testid="upstream-cache-schedule"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('9')
+    await wrapper.get('[data-testid="upstream-cache-model"]').setValue('gemini-public-model')
+    await wrapper.get('[data-testid="upstream-cache-schedule"]').trigger('click')
+    const panel = wrapper.findComponent(ScheduledTestsPanel)
+    expect(panel.props()).toMatchObject({ accountId: 9, accountPlatform: 'gemini', accountType: 'apikey', defaultModel: 'gemini-public-model', pelicanConfig: { question_kind: 'upstream_cache', parallel_count: 1, cache_probe: { model: 'gemini-public-model' } } })
+    expect(mocks.run).not.toHaveBeenCalled()
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('8')
+    expect(wrapper.findComponent(ScheduledTestsPanel).props('accountId')).toBe(8)
+    expect(wrapper.findComponent(ScheduledTestsPanel).props('accountPlatform')).toBe('anthropic')
+    await wrapper.get('[data-testid="upstream-cache-schedule"]').trigger('click')
+    expect(wrapper.findComponent(ScheduledTestsPanel).exists()).toBe(false)
+  })
   it('loads native Gemini and shows the actual budget with no false priority service tier', async () => {
     const wrapper = await render()
     expect(mocks.list).toHaveBeenCalledWith(1, 100, expect.objectContaining({ platform: 'gemini', type: 'apikey' }), expect.anything())

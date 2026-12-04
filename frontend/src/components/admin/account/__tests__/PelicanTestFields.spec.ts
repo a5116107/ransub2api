@@ -12,6 +12,23 @@ function render(modelValue: Record<string, unknown> = config) {
   return mount(PelicanTestFields, { props: { modelValue: modelValue as any }, global: { stubs: { Select: SelectStub, TextArea: true, Input: true } } })
 }
 describe('PelicanTestFields question kinds', () => {
+  it('only offers account cache observations when enabled, and clears inherited action and result settings', async () => {
+    const wrapper = render({ ...config, quality: { action: 'disable_scheduling' }, availability: { valid_for_seconds: 120 }, tool_call_token_budget: 100, actual_prompt: 'old generated content' })
+    await wrapper.setProps({ allowCacheProbe: true, modelId: 'public-model', accountPlatform: 'gemini' } as any)
+    const question = wrapper.findAllComponents(SelectStub)[0]
+    expect(question.props('options').map((o: { value: string }) => o.value)).toContain('upstream_cache')
+    question.vm.$emit('update:modelValue', 'upstream_cache')
+    const next = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as any
+    expect(next).toMatchObject({ question_kind: 'upstream_cache', prompt: '', parallel_count: 1, cache_probe: { model: 'public-model', intervals_ms: [1000, 3000] } })
+    expect(next.quality).toBeUndefined(); expect(next.availability).toBeUndefined(); expect(next.tool_call_token_budget).toBeUndefined(); expect(next.actual_prompt).toBeUndefined()
+    await wrapper.setProps({ modelValue: { ...next, cache_probe_result: { verdict: 'hit_observed' } } })
+    expect(wrapper.find('text-area-stub').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="upstream-cache-intervals"]').exists()).toBe(true)
+    question.vm.$emit('update:modelValue', 'pelican')
+    const ordinary = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as any
+    expect(ordinary).not.toHaveProperty('cache_probe'); expect(ordinary).not.toHaveProperty('cache_probe_result')
+    wrapper.unmount()
+  })
   it('offers an optional lifetime without an implicit default and removes it with the tool kind', async () => {
     const tool = { ...config, question_kind: 'tool_call', parallel_count: 1 }
     const wrapper = render(tool)

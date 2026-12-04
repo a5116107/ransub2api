@@ -1,6 +1,14 @@
 export default {
   groupCacheTest: {
   upstream: {
+    "schedule": {
+      "title": "上游缓存定时检测",
+      "hint": "固定当前上游账号和所选模型，每次检测一次首轮与多次暖轮。只记录缓存观测，不恢复账号或执行质量处罚；费用计入原检测预算。",
+      "invalidInput": "请检查参数：模型最多100字节、暖轮1–5次、间隔0–10秒、前缀16–128块、单轮10–120秒；含全部调用及等待的最长时间须在9分钟内。",
+      "observation": "缓存观测（非质量结论）",
+      "notObserved": "这条记录尚无有效缓存检测结果，不视为通过。",
+      "invalidResult": "记录的缓存证据不完整、相互矛盾或不属于当前账号/模型，暂不展示比例。"
+    },
     "thinkingBudget": "思考预算 {tokens} Token",
     "title": "指定上游 Key / 模型缓存探测",
     "description": "直接检测 OpenAI、Claude 或 Gemini 上游账号的原始缓存回报，不经过下游分组调度，不使用下游 Key。沿账号原生 HTTP 协议，过程中不换账号；Claude 只缓存同一合成公共前缀，未指定推理时关闭思考。Gemini 检测隐式缓存，按模型记录实际思考预算或等级，不创建显式缓存对象。",
@@ -19,7 +27,6 @@ export default {
     "scope": "实际出站范围",
     "source": "原始计数来源 / 状态",
     "observedAt": "实际开始 / 完成",
-    "budget": "预算范围 {scope} 已延期，可重试时间：{at}",
     "loadError": "账号加载失败，请刷新重试。",
     "runError": "本次探测未完成，请核对账号支持范围、计量预算和网络后重新探测。",
     "stopped": "探测已停止；已发生的调用仍按原预算结算。",

@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D5.4.6 backend local_done/base05cacf8ad; source9Go=1fd32be8.
-Win race6.556s/PG68.338s/Linux0.101s/vet/full lint0 pass.
-Delivery identity: current Git HEAD/origin branch; no CI/prod.
-Next original schedule UI; D3.2.12 choice/reference separate.
+D5.4.7 local_done/base27cd7dc3e; source21=cdb4735e.
+267 tests/ESLint21/type/build/browser128 pass; no CI/prod.
+Delivery identity: Git HEAD/origin; next D5.4 domain/lifetime evidence.
+D3.2.12 choice/reference separate; cleanup rejection retained.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -38,7 +38,7 @@ Next original schedule UI; D3.2.12 choice/reference separate.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
-| D5 | in_progress | D5.4.6缓存定时后端已验；UI/实际组/缓存域/存活待验 |
+| D5 | in_progress | D5.4.6/.7缓存定时前后端已验；实际组/缓存域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -84,7 +84,7 @@ Next original schedule UI; D3.2.12 choice/reference separate.
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
 ## 下一项工作
-原缓存计划前端接线；D3.2.12待选型，身份证据独立。
+D5.4跨Key缓存域/存活证据合同；D3.2.12待选型，身份证据独立。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

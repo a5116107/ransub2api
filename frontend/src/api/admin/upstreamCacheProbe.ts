@@ -53,11 +53,19 @@ const ratio = (value: unknown) => value === null || typeof value === 'number' &&
 const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value))
 const text = (value: unknown) => typeof value === 'string' && value.length <= 240
 const keys = (value: Record<string, unknown>, allowed: string) => Object.keys(value).every(key => allowed.split(' ').includes(key))
+export function defaultUpstreamCacheProbeInput(model = ''): UpstreamCacheProbeInput {
+  return { model, prefix_blocks: 48, timeout_seconds: 60, intervals_ms: [1000, 3000], reasoning_effort: '', service_tier: '' }
+}
 export function validUpstreamCacheProbeInput(value: UpstreamCacheProbeInput): boolean {
-  return typeof value.model === 'string' && value.model.trim().length > 0 && value.model.length <= 200 && !/[\r\n\0]/.test(value.model) &&
+  return typeof value.model === 'string' && value.model.trim().length > 0 && new TextEncoder().encode(value.model).length <= 200 && !/[\r\n\0]/.test(value.model) &&
     Array.isArray(value.intervals_ms) && value.intervals_ms.length >= 1 && value.intervals_ms.length <= 5 && value.intervals_ms.every(n => count(n) && n <= 10000) &&
     count(value.prefix_blocks) && value.prefix_blocks >= 16 && value.prefix_blocks <= 128 && count(value.timeout_seconds) && value.timeout_seconds >= 10 && value.timeout_seconds <= 120 &&
     ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.reasoning_effort) && ['', 'default', 'priority', 'auto', 'standard_only'].includes(value.service_tier)
+}
+
+export function validUpstreamCacheScheduleInput(value: UpstreamCacheProbeInput): boolean {
+  return validUpstreamCacheProbeInput(value) && new TextEncoder().encode(value.model).length <= 100 &&
+    (value.intervals_ms.length + 2) * value.timeout_seconds * 1000 + value.intervals_ms.reduce((sum, ms) => sum + ms, 0) <= 540000
 }
 
 /** Do not display an unsupported/contradictory result as a green cache grant. */

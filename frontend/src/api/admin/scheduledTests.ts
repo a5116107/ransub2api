@@ -4,12 +4,32 @@
  */
 
 import { apiClient } from '../client'
+import { readUpstreamCacheProbeRun } from './upstreamCacheProbe'
 import type {
   ScheduledTestPlan,
   ScheduledTestResult,
   CreateScheduledTestPlanRequest,
   UpdateScheduledTestPlanRequest
 } from '@/types'
+
+function readResult<T extends ScheduledTestResult>(result: T): T {
+  const config = result.pelican_config
+  if (config?.cache_probe_result !== undefined) {
+    try {
+      const run = readUpstreamCacheProbeRun(config.cache_probe_result)
+      const account = (result as T & { account_id?: number }).account_id
+      if (config.question_kind !== 'upstream_cache' || config.model_id !== run.settings.model || account !== undefined && account !== run.account_id ||
+        config.cache_probe && Object.keys(run.settings).some(key => JSON.stringify(config.cache_probe?.[key as keyof typeof run.settings]) !== JSON.stringify(run.settings[key as keyof typeof run.settings]))) {
+        throw new Error('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+      }
+    } catch {
+      // Withdraw this record only; one malformed observation must not hide the
+      // other accounts' history. Undefined means missing, null means rejected.
+      return { ...result, pelican_config: { ...config, cache_probe_result: null } }
+    }
+  }
+  return result
+}
 
 /**
  * List all scheduled test plans for an account
@@ -73,14 +93,14 @@ export async function listResults(planId: number, limit?: number, includeContent
       params: { limit, include_content: includeContent }
     }
   )
-  return data ?? []
+  return (data ?? []).map(readResult)
 }
 
 export async function getResult(planId: number, resultId: number): Promise<ScheduledTestResult> {
   const started = performance.now()
   const { data } = await apiClient.get<ScheduledTestResult>(`/admin/scheduled-test-plans/${planId}/results/${resultId}`)
   if (data.tool_call_validity) data.tool_call_validity = { ...data.tool_call_validity, readStarted: started }
-  return data
+  return readResult(data)
 }
 
 export interface PelicanHistoryResult extends ScheduledTestResult {
@@ -90,8 +110,8 @@ export interface PelicanHistoryResult extends ScheduledTestResult {
 // accountId narrows the history to one account; omit it for every account.
 export async function listPelicanHistory(beforeId = 0, accountId?: number): Promise<{ items: PelicanHistoryResult[]; next_cursor: number }> {
   const params = accountId ? { before_id: beforeId, account_id: accountId } : { before_id: beforeId }
-  const { data } = await apiClient.get('/admin/pelican-test-results', { params })
-  return data
+  const { data } = await apiClient.get<{ items: PelicanHistoryResult[]; next_cursor: number }>('/admin/pelican-test-results', { params })
+  return { ...data, items: (data.items ?? []).map(readResult) }
 }
 
 export const scheduledTestsAPI = {
