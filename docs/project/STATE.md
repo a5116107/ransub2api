@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.18 localdone/base6853e84c6;12.1.67;5Go b6cf8ae6525b.
-Win race/PG230+final18;Linux1092/vet/build;full lint0.
-ModelTrace v6 synced;one H tree;delivery via existing feat branch.
-Next D8 exact scope/fairness;no CI/PR/prod;20done/8open.
+D8.19 localdone/base9ff1970d6;3Go16d784a62bb2;12.1.68.
+Win race1500/PG252/Linux1500;both vet/build+full lint0.
+Next D8 adaptive per-protocol site/key;fairness open.
+One H tree;commit/sync;no CI/PR/prod;28=20done/8open.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -69,7 +69,7 @@ Next D8 exact scope/fairness;no CI/PR/prod;20done/8open.
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
 | D8.8–D8.11 | done | 领取/FIFO围栏、双发覆盖及用量运行观察；PG/UI/双平台/静态已验 |
-| D8.12–D8.18 | done | 合计/LLM/JEV/跨模式组scope及零发送重选；双平台/PG/静态0已验 |
+| D8.12–D8.19 | done | 合计/LLM/JEV/组scope/自适应多端点及零发送重选；双平台/PG/静态0 |
 | D8 | in_progress | 双版/周期/对称租约与持久完成已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |

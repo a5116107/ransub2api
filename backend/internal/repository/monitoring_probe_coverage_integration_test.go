@@ -18,6 +18,120 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMonitoringProbeCoverageAdaptiveDemandPostgres(t *testing.T) {
+	for _, provider := range []struct {
+		platform string
+		shots    int64
+	}{{service.PlatformKimi, 3}, {service.PlatformZhipu, 2}} {
+		for _, shape := range []string{"connectivity", "answer"} {
+			t.Run(provider.platform+"/"+shape, func(t *testing.T) {
+				db, _ := newBillingAuditDatabase(t)
+				ctx := t.Context()
+				var account int64
+				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES('adaptive-budget',$1,'apikey','{"api_protocol":"adaptive","api_key":"adaptive-private-fixture","base_url":"https://adaptive.invalid/v1"}'::jsonb) RETURNING id`, provider.platform).Scan(&account))
+				var beforeAccount string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, account).Scan(&beforeAccount))
+				budget := NewMonitoringProbeBudgetRepository(db)
+				policy := monitoringBudgetPolicy()
+				policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = 100000, provider.shots, 0
+				policy, err := budget.SaveSettings(ctx, policy)
+				require.NoError(t, err)
+				native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+				input := &service.ScheduledTestPlan{AccountID: account, ModelID: "model-0", CronExpression: "* * * * *", Enabled: true, MaxResults: 50}
+				if shape == "answer" {
+					input.PelicanConfig = &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw", ReasoningEffort: "low", ParallelCount: 1}
+				}
+				plan, err := native.CreatePlan(ctx, input)
+				require.NoError(t, err)
+				before, err := native.GetPlan(ctx, plan.ID)
+				require.NoError(t, err)
+				scarce := policy
+				scarce.RequestsPerMinute--
+				view, err := budget.PreviewCoverage(ctx, scarce)
+				require.NoError(t, err)
+				require.EqualValues(t, provider.shots*1440, view.MinimumScheduledRequests)
+				require.EqualValues(t, 1440, view.ScheduledSamples)
+				require.False(t, view.CanSave)
+				require.Contains(t, view.BlockingReasons, "periodic_minute_capacity")
+				_, err = budget.SaveSettings(ctx, scarce)
+				require.ErrorContains(t, err, "periodic_minute_capacity")
+				current, err := budget.GetSettings(ctx)
+				require.NoError(t, err)
+				require.Equal(t, policy, current)
+				stored, err := native.GetPlan(ctx, plan.ID)
+				require.NoError(t, err)
+				require.Equal(t, before, stored)
+				duplicate := *before
+				duplicate.ID = 0
+				_, err = native.CreatePlan(ctx, &duplicate)
+				require.ErrorContains(t, err, "periodic_minute_capacity")
+				plan.PelicanConfig = &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw", ReasoningEffort: "low", ParallelCount: 2}
+				_, err = native.UpdatePlan(ctx, plan)
+				require.ErrorContains(t, err, "periodic_minute_capacity")
+				stored, err = native.GetPlan(ctx, plan.ID)
+				require.NoError(t, err)
+				require.Equal(t, before, stored, "rejected edits retain the exact rule, cadence and next due time")
+				stored.CronExpression = "*/2 * * * *"
+				stored, err = native.UpdatePlan(ctx, stored)
+				require.NoError(t, err)
+				policy, err = budget.SaveSettings(ctx, scarce)
+				require.NoError(t, err, "relaxed cadence fits the same whole-window capacity")
+				stored.Enabled = false
+				_, err = native.UpdatePlan(ctx, stored)
+				require.NoError(t, err)
+				policy.RequestsPerMinute = 1
+				policy, err = budget.SaveSettings(ctx, policy)
+				require.NoError(t, err)
+				view, err = budget.PreviewCoverage(ctx, policy)
+				require.NoError(t, err)
+				require.Zero(t, view.MinimumScheduledRequests)
+				var afterAccount string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, account).Scan(&afterAccount))
+				require.Equal(t, beforeAccount, afterAccount)
+				for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
+					var count int
+					require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&count))
+					require.Zero(t, count)
+				}
+			})
+		}
+	}
+}
+
+func TestMonitoringProbeCoverageAdaptiveSnapshotPostgres(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	var account int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES('adaptive-snapshot','kimi','apikey','{"api_protocol":"chat_completions","api_key":"adaptive-snapshot-private"}'::jsonb) RETURNING id`).Scan(&account))
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = 100000, 2, 0
+	policy, err := budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+	_, err = native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-0", CronExpression: "* * * * *", Enabled: true, MaxResults: 50})
+	require.NoError(t, err)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM accounts`).Scan(&count))
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_protocol}','"adaptive"'::jsonb) WHERE id=$1`, account)
+	require.NoError(t, err)
+	frozen, err := compileMonitoringProbeCoverage(ctx, tx, policy, nil)
+	require.NoError(t, err)
+	require.True(t, frozen.CanSave)
+	require.EqualValues(t, 1440, frozen.MinimumScheduledRequests)
+	require.NoError(t, tx.Commit())
+	current, err := budget.PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.False(t, current.CanSave)
+	require.EqualValues(t, 4320, current.MinimumScheduledRequests)
+	unchanged, err := budget.GetSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, policy, unchanged, "account edits do not silently raise budgets or change unrelated CRUD behavior")
+}
+
 func TestMonitoringProbeCoverageJevSharedScopePostgres(t *testing.T) {
 	for _, scope := range []string{"site", "key"} {
 		t.Run(scope, func(t *testing.T) {

@@ -636,6 +636,21 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			c.MinimumScheduledRequests += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
 			calls += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
 		}
+		if a := target.Account; !target.Group && a != nil && a.ID > 0 && plan.AccountID == a.ID &&
+			a.Type == AccountTypeAPIKey && !a.IsCredentialShadow() && !a.IsSyntheticUITest() &&
+			a.RoutesProtocolByInbound() && a.IsAdaptiveAPIProtocol() &&
+			!isToolCallPlan(cfg) && !isUpstreamCachePlan(cfg) && !isOpenAICodexStateProbePlan(cfg) &&
+			(cfg == nil || cfg.TestChannel == "" || cfg.TestChannel == "native") {
+			// The ordinary adaptive runner tests Chat, then every supported
+			// native endpoint. Dedicated two-turn/cache runners do not fan out,
+			// and the independent grader is not another adaptive answer.
+			for _, protocol := range []string{APIProtocolAnthropic, APIProtocolResponses} {
+				if a.providerSupportsProtocol(protocol) {
+					c.MinimumScheduledRequests += count * samples
+					calls += count * samples
+				}
+			}
+		}
 		site, keys, keyKnown := monitoringCoverageScheduledScope(target)
 		if target.Group {
 			site, keys, keyKnown = monitoringCoverageGroupScope(target, poolScopes)

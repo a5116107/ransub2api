@@ -1,12 +1,14 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1090,6 +1092,204 @@ func TestMonitoringProbeCoverageJudgePhysicalFailover(t *testing.T) {
 			}
 			require.Equal(t, 2, budget.released)
 		})
+	}
+}
+
+func TestMonitoringProbeCoverageAdaptivePhysicalDemand(t *testing.T) {
+	now := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	for _, provider := range []struct {
+		platform, mode, protocol string
+		shots                    int64
+	}{
+		{PlatformKimi, AccountModePayG, APIProtocolAdaptive, 3},
+		{PlatformKimi, AccountModeCoding, APIProtocolAdaptive, 3},
+		{PlatformZhipu, AccountModePayG, APIProtocolAdaptive, 2},
+		{PlatformZhipu, AccountModeCoding, APIProtocolAdaptive, 2},
+		{PlatformDeepseek, AccountModePayG, APIProtocolAdaptive, 3},
+		{PlatformMiniMax, AccountModePayG, APIProtocolAdaptive, 3},
+		{PlatformMiniMax, AccountModeCoding, APIProtocolAdaptive, 3},
+		{PlatformQwen, AccountModePayG, APIProtocolAdaptive, 1},
+		{PlatformDeepseek, AccountModePayG, APIProtocolChatCompletions, 1},
+		{PlatformDeepseek, AccountModePayG, APIProtocolResponses, 1},
+		{PlatformDeepseek, AccountModePayG, APIProtocolAnthropic, 1},
+		{PlatformOpenCodeGo, AccountModeGo, APIProtocolAdaptive, 1},
+	} {
+		for _, shape := range []string{"connectivity", "answer", "models and judge"} {
+			t.Run(provider.platform+"/"+provider.mode+"/"+provider.protocol+"/"+shape, func(t *testing.T) {
+				a := coverageAccounts(1)[0].Account
+				a.Platform = provider.platform
+				a.Credentials["api_protocol"], a.Credentials["account_mode"] = provider.protocol, provider.mode
+				plan := coveragePlan(now, false, "* * * * *", 0, 1, "none")
+				plan.Account, plan.Plan.AccountID = &a, a.ID
+				samples, judges := int64(1), int64(0)
+				switch shape {
+				case "connectivity":
+					plan.Plan.PelicanConfig = nil
+				case "models and judge":
+					plan.Plan.PelicanConfig.ModelIDs = []string{"model-a", "model-b"}
+					plan.Plan.PelicanConfig.ParallelCount = 2
+					plan.Plan.PelicanConfig.Quality = &QualityPolicy{Judge: &QualityJudgeConfig{Kind: "llm"}}
+					samples, judges = 4, 4
+				}
+				policy := DefaultMonitoringProbeBudgetSettings()
+				perMinute := samples*provider.shots + judges
+				policy.Enabled, policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = true, 100000, perMinute, 0
+				compile := func() *MonitoringProbeCoverage {
+					return CompileMonitoringProbeCoverage(policy, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+				}
+				view := compile()
+				require.Equal(t, int64(1440)*samples, view.ScheduledSamples)
+				require.Equal(t, int64(1440)*judges, view.MinimumJudgeRequests, "the independent grader is not an adaptive endpoint sample")
+				require.Equal(t, int64(1440)*perMinute, view.MinimumScheduledRequests)
+				require.Equal(t, view.MinimumScheduledRequests, view.MinimumTotalRequestsPerDay)
+				require.True(t, view.CanSave)
+				if perMinute > 1 {
+					policy.RequestsPerMinute--
+					require.Contains(t, compile().BlockingReasons, "periodic_minute_capacity")
+				}
+				policy.RequestsPerMinute = perMinute
+				policy.RequestsPerDay = perMinute*1440 - 1
+				require.Contains(t, compile().BlockingReasons, "day_capacity")
+				policy.Enabled = false
+				require.True(t, compile().CanSave, "explicit budget disable remains a repair path")
+				future := now.Add(4 * 24 * time.Hour)
+				plan.Plan.NextRunAt = &future
+				require.Zero(t, compile().MinimumScheduledRequests)
+			})
+		}
+	}
+}
+
+func TestMonitoringProbeCoverageAdaptiveDedicatedExecutors(t *testing.T) {
+	now := time.Now()
+	for _, scenario := range []string{"tool", "cache", "state", "bps", "missing", "wrong account", "shadow", "oauth", "group"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := coverageAccounts(1)[0].Account
+			a.Platform, a.Credentials["api_protocol"] = PlatformKimi, APIProtocolAdaptive
+			plan := coveragePlan(now, false, "0 * * * *", 0, 1, "none")
+			plan.Account, plan.Plan.AccountID = &a, a.ID
+			want := int64(24)
+			switch scenario {
+			case "tool":
+				plan.Plan.PelicanConfig.QuestionKind, want = ToolCallQuestionKind, 48
+			case "cache":
+				plan.Plan.PelicanConfig.QuestionKind, want = UpstreamCacheQuestionKind, 72
+				plan.Plan.PelicanConfig.CacheProbe = &UpstreamCacheProbeInput{Model: "model-0", IntervalsMS: []int{0, 1}, PrefixBlocks: 16, TimeoutSeconds: 10}
+			case "state":
+				plan.Plan.PelicanConfig.QuestionKind, want = OpenAICodexStateProbeQuestionKind, 48
+			case "bps":
+				plan.Plan.PelicanConfig.TestChannel = "bps"
+			case "missing":
+				plan.Account = nil
+			case "wrong account":
+				plan.Plan.AccountID++
+			case "shadow":
+				parent := int64(99)
+				a.ParentAccountID = &parent
+			case "oauth":
+				a.Type = AccountTypeOAuth
+			case "group":
+				plan.Group = true
+			}
+			view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			require.Equal(t, want, view.MinimumScheduledRequests)
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageAdaptiveNativePhysicalHTTP(t *testing.T) {
+	for _, provider := range []struct {
+		platform string
+		shots    int
+	}{{PlatformKimi, 3}, {PlatformDeepseek, 3}, {PlatformMiniMax, 3}, {PlatformZhipu, 2}, {PlatformQwen, 1}} {
+		for _, outcome := range []string{"success", "last endpoint deferred", "cancelled"} {
+			t.Run(provider.platform+"/"+outcome, func(t *testing.T) {
+				var sent, invalid atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					sent.Add(1)
+					if r.Header.Get("Authorization") != "Bearer adaptive-final-fixture" && r.Header.Get("x-api-key") != "adaptive-final-fixture" {
+						invalid.Add(1)
+						http.Error(w, "fixture authentication mismatch", 400)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					switch {
+					case strings.Contains(r.URL.Path, "/chat/tenant/"):
+						_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"<svg></svg>\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":3,\"total_tokens\":7}}\n\ndata: [DONE]\n\n")
+					case strings.Contains(r.URL.Path, "/messages/tenant/"):
+						_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_adaptive\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"model-0\",\"content\":[],\"usage\":{\"input_tokens\":4,\"output_tokens\":0}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"<svg></svg>\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+					case strings.Contains(r.URL.Path, "/responses/tenant/"):
+						_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"<svg></svg>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":4,\"output_tokens\":3,\"total_tokens\":7}}}\n\n")
+					default:
+						invalid.Add(1)
+						http.Error(w, "fixture route mismatch", 400)
+					}
+				}))
+				t.Cleanup(server.Close)
+				a := coverageAccounts(1)[0].Account
+				a.Platform = provider.platform
+				a.Credentials["api_key"] = "adaptive-final-fixture"
+				a.Credentials["api_protocol"] = APIProtocolAdaptive
+				a.Credentials["base_url"] = server.URL + "/chat/tenant/v1"
+				a.Credentials["api_base_urls"] = map[string]any{APIProtocolAnthropic: server.URL + "/messages/tenant", APIProtocolResponses: server.URL + "/responses/tenant/v1"}
+				a.Credentials["header_override_enabled"] = true
+				a.Credentials["header_overrides"] = map[string]any{"Authorization": "Bearer blocked-fixture"}
+				budget := &monitoringBudgetRepoStub{}
+				if outcome == "last endpoint deferred" {
+					budget.denyAt = provider.shots
+					budget.err = &MonitoringProbeBudgetDenial{Scope: "global_minute", Reason: "request_limit", RetryAt: time.Now().Add(time.Minute)}
+				}
+				transport := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+					return server.Client().Do(req)
+				}}
+				svc := &AccountTestService{accountRepo: &upstreamCacheProbeRepo{account: &a}, cfg: rawChatCompletionsTestConfig(), httpUpstream: monitoringBudgetHTTP{base: transport}}
+				svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if outcome == "cancelled" {
+					cancel()
+				}
+				result, err := svc.RunPelicanBackground(ctx, a.ID, "model-0", &PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw", ParallelCount: 1})
+				require.NoError(t, err)
+				want := provider.shots
+				switch outcome {
+				case "success":
+					require.Equal(t, "success", result.Status, result.ErrorMessage)
+				case "last endpoint deferred":
+					want--
+					require.Equal(t, "failed", result.Status)
+					require.Len(t, budget.requests, provider.shots)
+				case "cancelled":
+					want = 0
+					require.Equal(t, "failed", result.Status)
+				}
+				require.EqualValues(t, want, sent.Load())
+				require.Equal(t, want, budget.released)
+				require.Zero(t, invalid.Load())
+				if outcome == "success" {
+					require.Len(t, budget.requests, provider.shots)
+					for _, request := range budget.requests {
+						require.Equal(t, []string{config.UpstreamKeyFingerprint("adaptive-final-fixture")}, request.KeyHashes)
+						require.False(t, request.Recovery)
+					}
+					plan := coveragePlan(time.Now(), false, "0 * * * *", 0, 1, "none")
+					plan.Account, plan.Plan.AccountID = &a, a.ID
+					view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, time.Now())
+					require.EqualValues(t, 24*sent.Load(), view.MinimumScheduledRequests, "coverage must count the original runner's physical native calls")
+				}
+				if outcome == "last endpoint deferred" {
+					budget.mu.Lock()
+					budget.denyAt, budget.err = 0, nil
+					budget.mu.Unlock()
+					recovered, err := svc.RunPelicanBackground(ctx, a.ID, "model-0", &PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw", ParallelCount: 1})
+					require.NoError(t, err)
+					require.Equal(t, "success", recovered.Status, recovered.ErrorMessage)
+					require.EqualValues(t, want+provider.shots, sent.Load())
+					require.Equal(t, want+provider.shots, budget.released)
+					require.Zero(t, invalid.Load())
+				}
+			})
+		}
 	}
 }
 

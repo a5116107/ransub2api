@@ -6542,3 +6542,23 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 终稿44178已exit0：Windows三包unit,integration vet/全cmd均0；10GiB、两并发、service/...与repository/...串行完整原规则各0 issues（无fast/diff/排除/新增抑制）。此成功不能抹去原89021超时4。5Go终稿聚合SHA256 b6cf8ae6525bc0d601b7eb579785a883652e3dca5d7479b395c5a73afe03fb1f；service及其单测与13751/原Linux双轮同hash，最终去复制仅仓储两路径变更。原PG230/终稿18及原Windows双轮race均各自保留范围；Linux2806终稿repository vet已完成，正沿原全cmd链接，不提前称最终Linux完成。
 
 - 最终Linux2806已exit0，输出LINUX_D8_18_FINAL_REPOSITORY_VET_BUILD_OK，仓储最终输入vet和全cmd闭合；原1092个未变服务/管理员通过事件继续按原输入复用。D8.18/12.1.67及原任务行标本地done，原28项20done/8进行中不变；只交付原开发分支，不将本地/夹具证据称生产恢复、完整公平或模型身份。原5Go b6cf8ae6525b与Windows完整规则/PG18相同；未新增前端验证/副本/依赖环境，退出后编译scratch由Go回收，旧拒删文件与未知Docker对象保持，不重试清理。
+
+## 2026-12-05 D8.19：原生自适应检测的物理多端点需求
+
+- 上一目标轮为真实进展：D8.18已提交/同步9ff1970d6，原ModelTrace v6保留。当前同一H树/原分支/index干净后恢复全局目标，非重跑既有验收。源码确认普通检测的by_inbound/adaptive成功路径为Chat + 支持的Anthropic + 支持的Responses，而原编译器每逻辑样本只算一次；先在原12.1.68/任务行/STATE保存合同，再补原测试。Kimi/DeepSeek/MiniMax当前3、Zhipu2、Qwen1，以原provider profile/接入模式为准，不新增供应商表/设置/调度器/出站器。
+- 首新测试因遗漏context导入与误用不存在的错误类型而编译退出1，尚未证明生产失败；已沿原MonitoringProbeBudgetDenial修正，原94732执行真实新预演/原生HTTP反例，真实PG24694独立覆盖同一预算/计划存前门及RR协议切换快照。保持常规账号CRUD/同步行为，不因预算新计数新增账号保存拦截；工具/缓存/状态执行器及判题保持各自计数，未知scope不补成通过。原28项20done/8进行中不变，当前不CI/PR/生产。
+
+- 原94732服务反例exit1/service1.628s：多端点预演21叶例实际4320/2880仍1440（判题多样本为23040/17280仍11520），已证实漏算；HTTP首次fixture试图用禁止的Authorization覆写当生效凭据而400，已修为真实凭据/合法鉴权（Messages x-api-key）并保留禁止覆写，不据此修改安全边界。原24694真实PGexit1/22.642s：连接计划和RR换协议确实漏计，答题两例则是fixture缺ReasoningEffort而提前校验失败，已补原合法low；70673/后续PG在原未改编译器复核纠正后的实际HTTP/存前门。
+
+- 修正后的70673明确exit1/service1.419s：Kimi/DeepSeek/MiniMax真实原生HTTP成功各3次而小时预演24（应72），Zhipu实际2次而24（应48）；5家真实预算末端延期/取消均成功保持原计量，未改执行器。纠正后的PG51883也exit1/24.585s，4种连接/答题及RR协议切换均在目标漏算断言失败。原位仅在compileSchedules的普通本机账号分支按providerSupportsProtocol增加Anthropic/Responses额外调用，逻辑样本/判题和工具/缓存/状态原计数不变，未知/影子/其他通道不扩大已知。
+
+- 首修复后47987专项双轮exit0/service1.766s、真实PG75963双轮exit0/repository35.628s，连接/答题/快照/预算拒存及原子恢复通过。收尾补分钟和日容量独立边界、每原生端点实际凭据/普通预算及末端延期后原执行器恢复，不更改生产算法；扩原服务/管理员双轮race和完整原Coverage/分组派发PG双轮。SQL只读/拒存不写账号、计数器、检测结果或下游账单，放宽cadence/停用可修复，原配置不自动提额；当前仍未提前标本地done。
+
+- 终稿60962 Windows扩大双轮race已exit0，1500pass/0fail/0skip（含父子及双轮，非1500独立场景），原服务/管理员全部MonitoringProbe、PelicanGroup、判题依赖/预算及原Adaptive测试均通过；新增实际HTTP末端延期后恢复、分钟/日边界保持。终稿3Go聚合16d784a62bb250518006184e71447a70cdcaa411aa8c1461b6f2854250b7993e，PG78578和Linux/静态28875沿相同源继续，未改输入或新开验证副本。
+
+- 原78578扩大真实PG双轮已exit0/repository595.107s，252pass/0fail/0skip，包含原Coverage完整/新自适应合同/RR换协议、10000截断/100组共享库存、原预算保存/草稿/权限/原子回滚、分组双mode实际HTTP及局部重选/延期恢复。计数含父子/双轮，不代表252独立场景；同一3Go16d784a62bb2，无代码/前端/schema新变化。原Linux+静态28875仍有活句柄，继续原消费者，不重建或重复已通过SQL/Win。
+
+- 原28875已输出LINUX_D8_19_TEST_VET_BUILD_OK／D8_19_LINUX exit0，原同范围服务/管理员双轮1500pass/0fail/0skip，三包unit,integration vet和全cmd均成功；非race（CGO0）不能替代Windows竞态证据。Windows最终vet/build/10GiB串行完整规则继续原同一消费者，静态终态未出前不提前标done。过程中只沿原模块/cache/H树编译，没有第二套源码/依赖；3Go16d784a62bb2保持。
+
+- 最终原28875已exit0：Windows三包vet/全cmd成功，两包service/...和repository/...按原完整unit,integration规则串行各0 issues/exit0，未用fast/diff/过滤或新增抑制。最终3Go16d784a62bb2与全部Win1500/PG252/Linux1500证据匹配；D8.19/原12.1.68和任务行标本地done，原28项20done/8进行中保持；分钟突发/全scope/公平/身份/生产不追认为通过。只在原分支提交同步，不CI/PR/发行/生产；下一个已知本地缺口为自适应各协议的实际站点/最终Key归属，继续复用原请求构造与预算，不新设调度器。
+- 收尾只读确认task GOTMPDIR下go-build目录0（原Linux/Windows/测试/lint消费者均退出），Go已自动回收本轮scratch；本轮无新clone/venv/浏览器/前端构建或镜像/持久数据库。最小四份latest证据保留在原外部目录，共享cache保留；历史拒删文件与旧未知Docker对象未重试删除、未移动，不将Git干净等同历史磁盘回收。
