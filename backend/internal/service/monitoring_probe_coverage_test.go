@@ -1240,6 +1240,144 @@ func TestMonitoringProbeCoverageAdaptiveProtocolScopes(t *testing.T) {
 	}
 }
 
+func TestMonitoringProbeCoverageFixedProviderScopes(t *testing.T) {
+	now := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	for _, platform := range []string{PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformQwen, PlatformMistral, PlatformCline} {
+		for _, mode := range []string{AccountModePayG, AccountModeCoding} {
+			for _, protocol := range []string{APIProtocolChatCompletions, APIProtocolResponses, APIProtocolAnthropic, "", "invalid"} {
+				t.Run(platform+"/"+mode+"/"+protocol, func(t *testing.T) {
+					a := coverageAccounts(1)[0].Account
+					a.Platform = platform
+					a.Credentials["api_protocol"], a.Credentials["account_mode"] = protocol, mode
+					a.Credentials["base_url"] = "https://fixed-native.invalid/tenant/v1"
+					a.Credentials["api_base_urls"] = map[string]any{APIProtocolChatCompletions: "https://ignored-chat.invalid/v1", APIProtocolAnthropic: "https://ignored-messages.invalid/v1", APIProtocolResponses: "https://ignored-responses.invalid/v1"}
+					plan := coveragePlan(now, false, "* * * * *", 2, 2, "none")
+					plan.Account, plan.Plan.AccountID = &a, a.ID
+					view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+					require.EqualValues(t, 5760, view.MinimumTotalRequestsPerDay)
+					require.EqualValues(t, 5760, view.PeriodicSites.ScheduledRequestsPerDay)
+					require.EqualValues(t, 5760, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+					require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+					require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+					site, keys, known := monitoringCoverageScheduledScope(plan)
+					require.Equal(t, "https://fixed-native.invalid/tenant", site, "fixed protocols do not consume adaptive api_base_urls")
+					require.Equal(t, []string{config.UpstreamKeyFingerprint("private-coverage-fixture")}, keys)
+					require.True(t, known)
+					future := now.Add(4 * 24 * time.Hour)
+					plan.Plan.NextRunAt = &future
+					view = CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+					require.Zero(t, view.MinimumScheduledRequests)
+					require.Zero(t, view.PeriodicSites.Sites)
+					require.Zero(t, view.PeriodicCredentials.CredentialGroups)
+				})
+			}
+		}
+	}
+}
+
+func TestMonitoringProbeCoverageFixedProviderBoundaries(t *testing.T) {
+	now := time.Now()
+	for _, scenario := range []string{"default chat", "default messages", "default responses", "extra key", "missing key", "invalid base", "shadow", "oauth", "model routed", "adaptive", "unknown channel", "bps", "tool", "cache"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := coverageAccounts(1)[0].Account
+			a.Platform, a.Credentials["api_protocol"] = PlatformKimi, APIProtocolAnthropic
+			plan := coveragePlan(now, false, "0 * * * *", 0, 1, "none")
+			plan.Account, plan.Plan.AccountID = &a, a.ID
+			wantBase, known, keyCount := "https://relay.invalid", true, 1
+			switch scenario {
+			case "default chat", "default messages", "default responses":
+				delete(a.Credentials, "base_url")
+				wantBase = strings.TrimSuffix(DefaultKimiPayGBaseURL, "/v1")
+				a.Credentials["api_protocol"] = APIProtocolChatCompletions
+				switch scenario {
+				case "default messages":
+					a.Credentials["api_protocol"], wantBase = APIProtocolAnthropic, strings.TrimSuffix(DefaultKimiPayGAnthropicBaseURL, "/v1")
+				case "default responses":
+					a.Credentials["api_protocol"] = APIProtocolResponses
+				}
+			case "extra key":
+				a.Credentials["header_override_enabled"] = true
+				a.Credentials["header_overrides"] = map[string]any{"api-key": "fixed-extra-private", "Authorization": "Bearer blocked-fixture"}
+				keyCount = 2
+			case "missing key":
+				delete(a.Credentials, "api_key")
+				known = false
+			case "invalid base":
+				a.Credentials["base_url"], known = "https://invalid.test?api_key=PRIVATE", false
+			case "shadow":
+				a.ParentAccountID, known = &a.ID, false
+			case "oauth":
+				a.Type, known = AccountTypeOAuth, false
+			case "model routed":
+				a.Platform, known = PlatformOpenCodeGo, false
+			case "adaptive":
+				a.Credentials["api_protocol"], known = APIProtocolAdaptive, false
+			case "unknown channel", "bps":
+				plan.Plan.PelicanConfig.TestChannel, known = scenario, false
+			case "tool":
+				plan.Plan.PelicanConfig.QuestionKind, known = ToolCallQuestionKind, false
+			case "cache":
+				plan.Plan.PelicanConfig.QuestionKind, known = UpstreamCacheQuestionKind, false
+			}
+			site, keys, gotKnown := monitoringCoverageScheduledScope(plan)
+			require.Equal(t, known, gotKnown)
+			if known {
+				require.Equal(t, wantBase, site)
+				require.Len(t, keys, keyCount)
+			} else {
+				require.Empty(t, site)
+				require.Empty(t, keys)
+			}
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageFixedJudgeCommonScope(t *testing.T) {
+	now := time.Now()
+	for _, scenario := range []string{"fixed common", "adaptive member", "model routed member", "different key", "self only"} {
+		t.Run(scenario, func(t *testing.T) {
+			plan := coveragePlan(now, false, "0 * * * *", 0, 1, "llm")
+			answer := coverageAccounts(1)[0].Account
+			plan.Account, plan.Plan.AccountID = &answer, answer.ID
+			plan.Plan.PelicanConfig.Quality.Judge.GroupID, plan.Plan.PelicanConfig.Quality.Judge.ModelID = 8, "model-0"
+			pool := &MonitoringProbeCoveragePool{ID: 8, Complete: true, Accounts: []Account{answer}}
+			for i, platform := range []string{PlatformKimi, PlatformDeepseek} {
+				a := coverageAccounts(1)[0].Account
+				a.ID, a.Platform = int64(i+2), platform
+				a.Credentials["api_protocol"], a.Credentials["base_url"], a.Credentials["api_key"] = APIProtocolAnthropic, "https://fixed-judge.invalid/tenant/v1", "fixed-judge-private"
+				pool.Accounts = append(pool.Accounts, a)
+			}
+			plan.JudgeGroup = pool
+			switch scenario {
+			case "adaptive member":
+				pool.Accounts[2].Credentials["api_protocol"] = APIProtocolAdaptive
+			case "model routed member":
+				pool.Accounts[2].Platform = PlatformOpenCodeGo
+			case "different key":
+				pool.Accounts[2].Credentials["api_key"] = "fixed-judge-other-private"
+			case "self only":
+				pool.Accounts = pool.Accounts[:1]
+			}
+			site, keys, known := monitoringCoverageJudgeScope(plan, nil)
+			if scenario == "fixed common" {
+				require.Equal(t, "https://fixed-judge.invalid/tenant", site)
+				require.Equal(t, []string{config.UpstreamKeyFingerprint("fixed-judge-private")}, keys)
+				require.True(t, known)
+			} else {
+				require.False(t, known)
+			}
+			view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			require.EqualValues(t, 48, view.MinimumTotalRequestsPerDay, "a fixed grader remains one independent physical call per sample")
+			if scenario == "fixed common" {
+				require.EqualValues(t, 48, view.PeriodicSites.ScheduledRequestsPerDay)
+				require.EqualValues(t, 48, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+				require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+				require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			}
+		})
+	}
+}
+
 func TestMonitoringProbeCoverageAdaptiveDedicatedExecutors(t *testing.T) {
 	now := time.Now()
 	for _, scenario := range []string{"tool", "cache", "state", "bps", "missing", "wrong account", "shadow", "oauth", "group"} {
@@ -1277,13 +1415,18 @@ func TestMonitoringProbeCoverageAdaptiveDedicatedExecutors(t *testing.T) {
 	}
 }
 
-func TestMonitoringProbeCoverageAdaptiveNativePhysicalHTTP(t *testing.T) {
+func TestMonitoringProbeCoverageNativePhysicalHTTP(t *testing.T) {
 	for _, provider := range []struct {
 		platform string
+		protocol string
 		shots    int
-	}{{PlatformKimi, 3}, {PlatformDeepseek, 3}, {PlatformMiniMax, 3}, {PlatformZhipu, 2}, {PlatformQwen, 1}} {
+	}{
+		{PlatformKimi, APIProtocolAdaptive, 3}, {PlatformDeepseek, APIProtocolAdaptive, 3}, {PlatformMiniMax, APIProtocolAdaptive, 3}, {PlatformZhipu, APIProtocolAdaptive, 2}, {PlatformQwen, APIProtocolAdaptive, 1},
+		{PlatformKimi, APIProtocolAnthropic, 1}, {PlatformZhipu, APIProtocolAnthropic, 1}, {PlatformDeepseek, APIProtocolResponses, 1}, {PlatformMiniMax, APIProtocolResponses, 1},
+		{PlatformQwen, APIProtocolChatCompletions, 1}, {PlatformMistral, APIProtocolChatCompletions, 1}, {PlatformCline, APIProtocolChatCompletions, 1},
+	} {
 		for _, outcome := range []string{"success", "last endpoint deferred", "cancelled"} {
-			t.Run(provider.platform+"/"+outcome, func(t *testing.T) {
+			t.Run(provider.platform+"/"+provider.protocol+"/"+outcome, func(t *testing.T) {
 				var sent, invalid atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					sent.Add(1)
@@ -1309,9 +1452,16 @@ func TestMonitoringProbeCoverageAdaptiveNativePhysicalHTTP(t *testing.T) {
 				a := coverageAccounts(1)[0].Account
 				a.Platform = provider.platform
 				a.Credentials["api_key"] = "adaptive-final-fixture"
-				a.Credentials["api_protocol"] = APIProtocolAdaptive
+				a.Credentials["api_protocol"] = provider.protocol
 				a.Credentials["base_url"] = server.URL + "/chat/tenant/v1"
 				a.Credentials["api_base_urls"] = map[string]any{APIProtocolAnthropic: server.URL + "/messages/tenant", APIProtocolResponses: server.URL + "/responses/tenant/v1"}
+				switch provider.protocol {
+				case APIProtocolAnthropic:
+					a.Credentials["base_url"] = server.URL + "/messages/tenant"
+				case APIProtocolResponses:
+					a.Credentials["base_url"] = server.URL + "/responses/tenant/v1"
+					a.Extra["openai_responses_mode"] = "force_responses"
+				}
 				a.Credentials["header_override_enabled"] = true
 				a.Credentials["header_overrides"] = map[string]any{"Authorization": "Bearer blocked-fixture"}
 				budget := &monitoringBudgetRepoStub{}
@@ -1355,6 +1505,10 @@ func TestMonitoringProbeCoverageAdaptiveNativePhysicalHTTP(t *testing.T) {
 					plan := coveragePlan(time.Now(), false, "0 * * * *", 0, 1, "none")
 					plan.Account, plan.Plan.AccountID = &a, a.ID
 					scopes := monitoringCoverageAdaptiveScopes(plan)
+					if provider.protocol != APIProtocolAdaptive {
+						site, keys, known := monitoringCoverageScheduledScope(plan)
+						scopes = []monitoringCoverageNativeScope{{site, keys, known}}
+					}
 					require.Len(t, scopes, provider.shots)
 					for i, scope := range scopes {
 						require.Equal(t, budget.requests[i].SiteHash, monitoringProbeHash(scope.site), "compiled protocol footprint must match the actual final HTTP admission")
@@ -1376,6 +1530,15 @@ func TestMonitoringProbeCoverageAdaptiveNativePhysicalHTTP(t *testing.T) {
 					require.EqualValues(t, 24*provider.shots, view.PeriodicCredentials.MaxAttributionsPerDay)
 					require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
 					require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+					if provider.protocol != APIProtocolAdaptive {
+						output, err := svc.runQualityJudgeRequest(ctx, a.ID, "model-0", "compare fixture")
+						require.NoError(t, err)
+						require.NotEmpty(t, output)
+						require.EqualValues(t, 2*provider.shots, sent.Load(), "the original fixed-protocol grader uses the same physical route")
+						require.Equal(t, 2*provider.shots, budget.released)
+						require.Equal(t, budget.requests[0].SiteHash, budget.requests[1].SiteHash)
+						require.ElementsMatch(t, budget.requests[0].KeyHashes, budget.requests[1].KeyHashes)
+					}
 				}
 				if outcome == "last endpoint deferred" {
 					budget.mu.Lock()

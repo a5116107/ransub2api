@@ -6581,3 +6581,24 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 最终原87686已exit0，WINDOWS_D8_20_FINAL_VET/BUILD均0，两包service/...和repository/...同原unit,integration完整规则串行各0 issues/exit0，无fast/diff过滤/新增抑制。按最后bf47b0748438源码与三端匹配证据，D8.20/12.1.69及原任务行标本地done；原28项20done/8进行中不变，固定协议其他原生家族、复合/动态候选容量/全公平/严格多节点与生产仍开放。源码在原编译入口移除了D8.19独立额外计数分支，以一份物理scope列表驱动全部计数，原账号围栏/请求归一均各有两个生产调用点，无平行实现/新表/配置/前端或出站器；判题不借多端点测试授证。
 - 原task GOTMPDIR只读确认go-build目录0，正常Go/测试/最终lint消费者均退出并由工具自动回收编译scratch；原外部目录保留四个最小latest证据，两个包装exit1及底层Go0并存。无新clone/venv/浏览器/镜像或前端构建；共享cache和旧拒删/未知Docker资源保持，不把Git干净或搬移称历史磁盘回收。继续只在原自有研发分支提交同步，不CI/PR/发行/部署。
+
+## 2026-12-05 D8.21：固定by-inbound原生协议归属
+
+- 上轮是进展：D8.20已交付8e36d333e并同步origin，当前同一H树/原分支/index干净；延续全局目标，不重读通过的v6/UI或新建环境。沿原12.1.70/任务行/STATE先存合同再补测试：固定by-inbound测试真实单路已可确定，原编译仍未知；Chat/Responses使用原GetOpenAIBaseURL（不是adaptive Responses override），Anthropic使用GetAnthropicProtocolBaseURL及原鉴权。拟原位扩原单路scope并提取给固定/adaptive共用唯一认证helper，普通判题因同一真实执行器可消费共同scope；adaptive/按模型路由/工具缓存及动态组选路保持原边界，无业务选路/CRUD/新表/设置/前端变化，不CI/PR/生产，原28项20done/8进行中不变。
+
+- 原85771服务反例exit1/service1.649s：70个固定profile/模式/协议变体及默认/额外头/共同判题原本可归属却0；7家固定协议真实HTTP成功并计入物理预算，但预演site为空，hash/Key逐次对照失败，原adaptive路径未变。原位在原单路scope的default扩by-inbound非adaptive并保持工具/缓存/未知channel围栏，固定Chat/Responses用GetOpenAIBaseURL、Messages用GetAnthropicProtocolBaseURL；把原adaptive的头构造抽为固定/adaptive两处真实复用helper，移除重复实现，不改物理请求/业务/全局调用/设置。
+
+- 原未改生产编译器的真实PG96146 exit1/repository33.726s：三个固定Chat/Messages/Responses各site/key六叶例应2880却0，固定账号RR切地址本应拒存却CanSave；原adaptive对照仍通过。复用原同一PG用例参数化而非复制整套存前测试，保留原adaptive场景，新增固定模式/样本及快照；原judge共scope PG同法扩固定Kimi，实际HTTP共享夹具扩7家固定路径并用原runQualityJudgeRequest再对照同一路由/计量，无新出站测试实现。
+
+- 首修复后服务39131双轮exit0/service1.677s；并发的PG15579曾恰在追加judge循环两次补括号之间由vet读到中间语法状态，退出1/expected '('，不是业务算法失败，原最终gofmt已成功，后续只在冻结源码上检查。最终3Go聚合1e1c87176225febd3323bd8885470c28d2761f73dba1027dd0a1be9c3d630ceb；原扩大Win82009/PG46958/排队Linux和完整静态沿同源不再改Go文件，保留中间失败，不复跑原输入。原7固定实际HTTP及直接runQualityJudgeRequest共享同一夹具，判题实际终点/Key逐次一致；PG扩原judge与native原用例而非新复制入口。
+
+- 冻结终稿82009 Win扩大双轮race已exit0，1756pass/0fail/0skip，计数含父子及双轮；原MonitoringProbe/PelicanGroup/判题依赖和预算/原Adaptive均保持，新70固定模式协议变体/缺省基址/未知/独立判题和7家固定HTTP+原真实判题路由逐次对照通过。3Go1e1c87176225未变，PG46958/Linux+静态94833沿原句柄继续；本项未改公共DTO/前端，复用原UI合同。
+
+- 原46958扩大PG双轮exit0/repository633.395s，278pass/0fail/0skip，含原Coverage全范围、固定三协议两scope/共同判题、RR固定地址变更、预算/计划原保存门/降频停用/拒绝回滚及分组实际HTTP恢复。计数含父子/双轮而非278独立场景，原输入1e1c87176225未变。一次追加source hash的旁路包装误拼-Depth6报错但没改原1314B receipt，随后以正确参数核对原Win1756/Go0并绑定hash，未重跑未变验收；不是生产或测试失败。
+
+- 原94833已输出LINUX_D8_21_TEST_VET_BUILD_OK／Go exit0，相关服务/管理员双轮1756pass/0fail/0skip（非race，CGO0），三包unit,integration vet和全部cmd成功，原同一链的Windows最后vet/build及两包串行完整原规则仍执行，未提前标done。源1e1c87176225匹配Win1756/PG278及真实HTTP两种检测/判题路径；原未知/备用及业务计费未改，不外推完整供应池/公平/生产。
+
+- 原94833终态exit1：Linux/Win行为与vet/build已通过，service完整原静态报2条QF1003（仅新测试两处if/else可用tagged switch）；repository规则尚未执行，不能称全静态通过。原位等价改为switch，不新增抑制或减规则；生产及仓储测试输入保持1e1c87176225中的原hash，仅服务test文件变化，后续补该服务focused race/Linux原样例与final vet/完整规则，已通过未变PG278不重跑。
+
+- 最终原92783已exit0：等价switch后的固定/实际HTTP原用例双轮Win race3.363s/Linux0.391s、最终Windows三包vet，以及service/...和repository/...完整unit,integration原规则串行各0 issues。原94833已通过的双平台全cmd/三包vet，生产hash13d52d2adee3不变继续复用；原大回归Win/Linux1756与PG278证据按原1e1c87176225来源保留，最终switch/static按fd994877fe5f来源单独绑定，不把不匹配输入说成全套重跑。D8.21/12.1.70及原任务行标本地done，原28项20done/8进行中不变，父D8/动态候选容量/跨通道公平/多节点及生产仍开放。
+- 收尾检查旧测试入口引用0、共有helper恰有固定/adaptive两个生产调用、冲突/新增债务标记0；task GOTMPDIR下go-build目录0，Go/测试/lint消费者均退出并自动回收编译scratch。原外部证据目录保留5个最小latest（含最终switch）而非副本源码/依赖；无新clone/venv/浏览器/镜像/前端构建。旧拒删/未知Docker及共享cache保持，不绕过宿主限制/不把Git干净称磁盘回收，只提交同步原自有研发分支，不CI/PR/发行/生产。

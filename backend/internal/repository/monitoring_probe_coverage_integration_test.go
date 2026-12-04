@@ -18,77 +18,125 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMonitoringProbeCoverageAdaptiveProtocolScopesPostgres(t *testing.T) {
-	for _, scope := range []string{"site", "key"} {
-		t.Run(scope, func(t *testing.T) {
-			db, _ := newBillingAuditDatabase(t)
-			ctx := t.Context()
-			bases := map[string]any{service.APIProtocolChatCompletions: "https://adaptive-scope.invalid/tenant/v1", service.APIProtocolAnthropic: "https://adaptive-scope.invalid/tenant/v1", service.APIProtocolResponses: "https://adaptive-scope.invalid/tenant/v1"}
-			if scope == "key" {
-				bases[service.APIProtocolAnthropic], bases[service.APIProtocolResponses] = "https://adaptive-scope.invalid/messages/v1", "https://adaptive-scope.invalid/responses/v1"
-			}
-			credentials, err := json.Marshal(map[string]any{"api_protocol": "adaptive", "api_key": "adaptive-scope-private", "api_base_urls": bases})
-			require.NoError(t, err)
-			var account int64
-			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES('adaptive-scope','kimi','apikey',$1) RETURNING id`, string(credentials)).Scan(&account))
-			budget := NewMonitoringProbeBudgetRepository(db)
-			policy := monitoringBudgetPolicy()
-			policy.RequestsPerDay, policy.RequestsPerMinute, policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute, policy.RecoveryReservePercent = 100000, 100, 10, 10, 0
-			policy, err = budget.SaveSettings(ctx, policy)
-			require.NoError(t, err)
-			native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
-			plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-0", CronExpression: "* * * * *", Enabled: true, MaxResults: 50})
-			require.NoError(t, err)
-			before, err := native.GetPlan(ctx, plan.ID)
-			require.NoError(t, err)
-			scarce := policy
-			if scope == "site" {
-				scarce.SiteRequestsPerMinute = 2
-			} else {
-				scarce.KeyRequestsPerMinute = 2
-			}
-			view, err := budget.PreviewCoverage(ctx, scarce)
-			require.NoError(t, err)
-			require.EqualValues(t, 4320, view.MinimumScheduledRequests)
-			require.EqualValues(t, 4320, view.PeriodicSites.ScheduledRequestsPerDay)
-			require.EqualValues(t, 4320, view.PeriodicCredentials.ScheduledAttributionsPerDay)
-			require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
-			require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
-			require.False(t, view.CanSave)
-			_, err = budget.SaveSettings(ctx, scarce)
-			require.ErrorContains(t, err, "periodic_"+scope+"_capacity")
-			current, err := budget.GetSettings(ctx)
-			require.NoError(t, err)
-			require.Equal(t, policy, current)
-			stored, err := native.GetPlan(ctx, plan.ID)
-			require.NoError(t, err)
-			require.Equal(t, before, stored)
-			stored.CronExpression = "*/2 * * * *"
-			stored, err = native.UpdatePlan(ctx, stored)
-			require.NoError(t, err)
-			policy, err = budget.SaveSettings(ctx, scarce)
-			require.NoError(t, err, "only the necessary whole-window lower bound is promised, not burst completion")
-			before, err = native.GetPlan(ctx, plan.ID)
-			require.NoError(t, err)
-			stored.CronExpression = "* * * * *"
-			_, err = native.UpdatePlan(ctx, stored)
-			require.ErrorContains(t, err, "periodic_"+scope+"_capacity")
-			stored, err = native.GetPlan(ctx, plan.ID)
-			require.NoError(t, err)
-			require.Equal(t, before, stored)
-			stored.Enabled = false
-			_, err = native.UpdatePlan(ctx, stored)
-			require.NoError(t, err)
-			view, err = budget.PreviewCoverage(ctx, policy)
-			require.NoError(t, err)
-			require.True(t, view.CanSave)
-			require.Zero(t, view.MinimumScheduledRequests)
-			for _, table := range []string{"monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "scheduled_test_results", "usage_logs"} {
-				var count int
-				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&count))
-				require.Zero(t, count)
-			}
-		})
+func TestMonitoringProbeCoverageNativeProtocolScopesPostgres(t *testing.T) {
+	for _, provider := range []struct {
+		platform, protocol string
+		calls              int64
+	}{
+		{service.PlatformKimi, service.APIProtocolAdaptive, 3},
+		{service.PlatformKimi, service.APIProtocolChatCompletions, 2},
+		{service.PlatformZhipu, service.APIProtocolAnthropic, 2},
+		{service.PlatformDeepseek, service.APIProtocolResponses, 2},
+	} {
+		for _, scope := range []string{"site", "key"} {
+			t.Run(provider.platform+"/"+provider.protocol+"/"+scope, func(t *testing.T) {
+				db, _ := newBillingAuditDatabase(t)
+				ctx := t.Context()
+				bases := map[string]any{service.APIProtocolChatCompletions: "https://adaptive-scope.invalid/tenant/v1", service.APIProtocolAnthropic: "https://adaptive-scope.invalid/tenant/v1", service.APIProtocolResponses: "https://adaptive-scope.invalid/tenant/v1"}
+				if scope == "key" {
+					bases[service.APIProtocolAnthropic], bases[service.APIProtocolResponses] = "https://adaptive-scope.invalid/messages/v1", "https://adaptive-scope.invalid/responses/v1"
+				}
+				credentials, err := json.Marshal(map[string]any{"api_protocol": provider.protocol, "base_url": "https://adaptive-scope.invalid/tenant/v1", "api_key": "adaptive-scope-private", "api_base_urls": bases})
+				require.NoError(t, err)
+				var account int64
+				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES('adaptive-scope',$1,'apikey',$2) RETURNING id`, provider.platform, string(credentials)).Scan(&account))
+				budget := NewMonitoringProbeBudgetRepository(db)
+				policy := monitoringBudgetPolicy()
+				policy.RequestsPerDay, policy.RequestsPerMinute, policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute, policy.RecoveryReservePercent = 100000, 100, 10, 10, 0
+				policy, err = budget.SaveSettings(ctx, policy)
+				require.NoError(t, err)
+				native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+				input := &service.ScheduledTestPlan{AccountID: account, ModelID: "model-0", CronExpression: "* * * * *", Enabled: true, MaxResults: 50}
+				if provider.protocol != service.APIProtocolAdaptive {
+					input.PelicanConfig = &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw", ReasoningEffort: "low", ParallelCount: int(provider.calls)}
+				}
+				plan, err := native.CreatePlan(ctx, input)
+				require.NoError(t, err)
+				before, err := native.GetPlan(ctx, plan.ID)
+				require.NoError(t, err)
+				scarce := policy
+				if scope == "site" {
+					scarce.SiteRequestsPerMinute = provider.calls - 1
+				} else {
+					scarce.KeyRequestsPerMinute = provider.calls - 1
+				}
+				view, err := budget.PreviewCoverage(ctx, scarce)
+				require.NoError(t, err)
+				require.EqualValues(t, 1440*provider.calls, view.MinimumScheduledRequests)
+				require.EqualValues(t, 1440*provider.calls, view.PeriodicSites.ScheduledRequestsPerDay)
+				require.EqualValues(t, 1440*provider.calls, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+				require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+				require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+				require.False(t, view.CanSave)
+				_, err = budget.SaveSettings(ctx, scarce)
+				require.ErrorContains(t, err, "periodic_"+scope+"_capacity")
+				current, err := budget.GetSettings(ctx)
+				require.NoError(t, err)
+				require.Equal(t, policy, current)
+				stored, err := native.GetPlan(ctx, plan.ID)
+				require.NoError(t, err)
+				require.Equal(t, before, stored)
+				stored.CronExpression = "*/2 * * * *"
+				stored, err = native.UpdatePlan(ctx, stored)
+				require.NoError(t, err)
+				policy, err = budget.SaveSettings(ctx, scarce)
+				require.NoError(t, err, "only the necessary whole-window lower bound is promised, not burst completion")
+				before, err = native.GetPlan(ctx, plan.ID)
+				require.NoError(t, err)
+				stored.CronExpression = "* * * * *"
+				_, err = native.UpdatePlan(ctx, stored)
+				require.ErrorContains(t, err, "periodic_"+scope+"_capacity")
+				stored, err = native.GetPlan(ctx, plan.ID)
+				require.NoError(t, err)
+				require.Equal(t, before, stored)
+				stored.Enabled = false
+				_, err = native.UpdatePlan(ctx, stored)
+				require.NoError(t, err)
+				view, err = budget.PreviewCoverage(ctx, policy)
+				require.NoError(t, err)
+				require.True(t, view.CanSave)
+				require.Zero(t, view.MinimumScheduledRequests)
+				for _, table := range []string{"monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "scheduled_test_results", "usage_logs"} {
+					var count int
+					require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&count))
+					require.Zero(t, count)
+				}
+			})
+		}
+	}
+}
+
+func TestMonitoringProbeCoverageFixedProtocolSnapshotPostgres(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	_, err := db.ExecContext(ctx, `INSERT INTO accounts(name,platform,type,credentials)
+ SELECT 'fixed-snapshot-'||n,'kimi','apikey','{"api_protocol":"anthropic","api_key":"fixed-snapshot-private","base_url":"https://fixed-snapshot.invalid/tenant/v1"}'::jsonb FROM generate_series(1,2)n`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,next_run_at) SELECT id,'model-0','* * * * *',true,NOW() FROM accounts WHERE name LIKE 'fixed-snapshot-%'`)
+	require.NoError(t, err)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerDay, policy.RequestsPerMinute, policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute, policy.RecoveryReservePercent = 100000, 100, 1, 10, 0
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM accounts`).Scan(&count))
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{base_url}','"https://other-fixed.invalid/tenant/v1"'::jsonb) WHERE name='fixed-snapshot-2'`)
+	require.NoError(t, err)
+	frozen, err := compileMonitoringProbeCoverage(ctx, tx, policy, nil)
+	require.NoError(t, err)
+	require.False(t, frozen.CanSave)
+	require.EqualValues(t, 2880, frozen.PeriodicSites.MaxRequestsPerDay)
+	require.NoError(t, tx.Commit())
+	current, err := NewMonitoringProbeBudgetRepository(db).PreviewCoverage(ctx, policy)
+	require.NoError(t, err)
+	require.True(t, current.CanSave)
+	require.EqualValues(t, 2, current.PeriodicSites.Sites)
+	require.EqualValues(t, 1440, current.PeriodicSites.MaxRequestsPerDay)
+	require.EqualValues(t, 2880, current.PeriodicCredentials.MaxAttributionsPerDay)
+	for _, table := range []string{"monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "scheduled_test_results", "usage_logs"} {
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM `+table).Scan(&count))
+		require.Zero(t, count)
 	}
 }
 
@@ -446,108 +494,111 @@ func TestMonitoringProbeCoverageJevSettingsPostgres(t *testing.T) {
 }
 
 func TestMonitoringProbeCoverageJudgeSharedScopePostgres(t *testing.T) {
-	for _, scope := range []string{"site", "key"} {
-		t.Run(scope, func(t *testing.T) {
-			db, _ := newBillingAuditDatabase(t)
-			ctx := t.Context()
-			var tested, group int64
-			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('Judge tested','openai','oauth') RETURNING id`).Scan(&tested))
-			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('Judge pool','openai','active') RETURNING id`).Scan(&group))
-			for i := 0; i < 2; i++ {
-				base, key := "https://judge-fixture.invalid/v1", fmt.Sprintf("judge-private-key-%d", i)
-				if scope == "key" {
-					base, key = fmt.Sprintf("https://judge-%d.invalid/v1", i), "judge-private-shared-key"
+	for _, platform := range []string{service.PlatformOpenAI, service.PlatformKimi} {
+		for _, scope := range []string{"site", "key"} {
+			t.Run(platform+"/"+scope, func(t *testing.T) {
+				db, _ := newBillingAuditDatabase(t)
+				ctx := t.Context()
+				var tested, group int64
+				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('Judge tested','openai','oauth') RETURNING id`).Scan(&tested))
+				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('Judge pool',$1,'active') RETURNING id`, platform).Scan(&group))
+				for i := 0; i < 2; i++ {
+					base, key := "https://judge-fixture.invalid/v1", fmt.Sprintf("judge-private-key-%d", i)
+					if scope == "key" {
+						base, key = fmt.Sprintf("https://judge-%d.invalid/v1", i), "judge-private-shared-key"
+					}
+					raw, err := json.Marshal(map[string]string{"api_key": key, "base_url": base, "api_protocol": service.APIProtocolAnthropic})
+					require.NoError(t, err)
+					var account int64
+					require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES($1,$2,'apikey',$3) RETURNING id`, fmt.Sprintf("judge-%d", i), platform, string(raw)).Scan(&account))
+					_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, group)
+					require.NoError(t, err)
 				}
-				raw, err := json.Marshal(map[string]string{"api_key": key, "base_url": base})
+				cfg := &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "fixture", ReasoningEffort: "low", ParallelCount: 2,
+					Quality: &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "21", Judge: &service.QualityJudgeConfig{GroupID: group, ModelID: "judge-model", Prompt: "compare"}}}
+				native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+				plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: tested, ModelID: "answer-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 50, PelicanConfig: cfg})
 				require.NoError(t, err)
-				var account int64
-				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES($1,'openai','apikey',$2) RETURNING id`, fmt.Sprintf("judge-%d", i), string(raw)).Scan(&account))
-				_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, group)
+				policy := monitoringBudgetPolicy()
+				policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = 100000, 1000, 0
+				policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 100, 100
+				if scope == "site" {
+					policy.SiteRequestsPerMinute = 1
+				} else {
+					policy.KeyRequestsPerMinute = 1
+				}
+				budget := NewMonitoringProbeBudgetRepository(db)
+				preview, err := budget.PreviewCoverage(ctx, policy)
 				require.NoError(t, err)
-			}
-			cfg := &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "fixture", ReasoningEffort: "low", ParallelCount: 2,
-				Quality: &service.QualityPolicy{Action: service.QualityActionObserveOnly, ExpectedAnswer: "21", Judge: &service.QualityJudgeConfig{GroupID: group, ModelID: "judge-model", Prompt: "compare"}}}
-			native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
-			plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: tested, ModelID: "answer-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 50, PelicanConfig: cfg})
-			require.NoError(t, err)
-			policy := monitoringBudgetPolicy()
-			policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = 100000, 1000, 0
-			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 100, 100
-			if scope == "site" {
-				policy.SiteRequestsPerMinute = 1
-			} else {
-				policy.KeyRequestsPerMinute = 1
-			}
-			budget := NewMonitoringProbeBudgetRepository(db)
-			preview, err := budget.PreviewCoverage(ctx, policy)
-			require.NoError(t, err)
-			require.EqualValues(t, 5760, preview.MinimumTotalRequestsPerDay)
-			require.EqualValues(t, 2880, preview.MinimumJudgeRequests)
-			require.False(t, preview.CanSave, "every possible LLM grader shares this scarce budget, even though the chosen account is dynamic")
-			reason := "periodic_" + scope + "_capacity"
-			require.Contains(t, preview.BlockingReasons, reason)
-			_, err = budget.SaveSettings(ctx, policy)
-			require.ErrorContains(t, err, reason)
-			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 2, 2
-			policy, err = budget.SaveSettings(ctx, policy)
-			require.NoError(t, err)
-			before := *plan.NextRunAt
-			plan.PelicanConfig.ParallelCount = 3
-			_, err = native.UpdatePlan(ctx, plan)
-			require.ErrorContains(t, err, reason)
-			plan, err = native.GetPlan(ctx, plan.ID)
-			require.NoError(t, err)
-			require.Equal(t, 2, plan.PelicanConfig.ParallelCount)
-			require.True(t, before.Equal(*plan.NextRunAt))
-			cfg.ParallelCount = 1
-			draft := &service.MonitoringProbePlanDraft{PlanID: plan.ID, AccountID: tested, ModelID: "answer-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 50, PelicanConfig: cfg}
-			preview, err = budget.PreviewCoverage(ctx, policy, draft)
-			require.NoError(t, err)
-			require.EqualValues(t, -2880, preview.PlanChange.DeltaMinimumRequestsPerDay)
-			if scope == "site" {
-				require.EqualValues(t, 1440, preview.PeriodicSites.ScheduledRequestsPerDay)
-			} else {
-				require.EqualValues(t, 1440, preview.PeriodicCredentials.ScheduledAttributionsPerDay)
-			}
-			// Include an inactive member with unknown credentials. It can recover
-			// before a future cycle and must invalidate a supposed shared route.
-			var unknown int64
-			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable) VALUES('recoverable unknown judge','openai','oauth','error',false) RETURNING id`).Scan(&unknown))
-			_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, unknown, group)
-			require.NoError(t, err)
-			preview, err = budget.PreviewCoverage(ctx, policy)
-			require.NoError(t, err)
-			require.Zero(t, preview.PeriodicSites.ScheduledRequestsPerDay)
-			require.Zero(t, preview.PeriodicCredentials.ScheduledAttributionsPerDay)
-			require.EqualValues(t, 1, preview.PeriodicSites.UnresolvedScheduledTargets)
-			_, err = db.ExecContext(ctx, `UPDATE accounts SET deleted_at=NOW() WHERE id=$1`, unknown)
-			require.NoError(t, err)
-			preview, err = budget.PreviewCoverage(ctx, policy)
-			require.NoError(t, err)
-			require.True(t, preview.CanSave)
-			if scope == "site" {
-				require.EqualValues(t, 2880, preview.PeriodicSites.ScheduledRequestsPerDay)
-			} else {
-				require.EqualValues(t, 2880, preview.PeriodicCredentials.ScheduledAttributionsPerDay)
-			}
-			raw, err := json.Marshal(preview)
-			require.NoError(t, err)
-			for _, private := range []string{"judge-private", "judge-fixture.invalid", config.UpstreamKeyFingerprint("judge-private-shared-key")} {
-				require.NotContains(t, string(raw), private)
-			}
-			plan.Enabled = false
-			_, err = native.UpdatePlan(ctx, plan)
-			require.NoError(t, err)
-			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 1, 1
-			_, err = budget.SaveSettings(ctx, policy)
-			require.NoError(t, err)
-			for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
-				var count int
-				require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
-				require.Zero(t, count)
-			}
-		})
+				require.EqualValues(t, 5760, preview.MinimumTotalRequestsPerDay)
+				require.EqualValues(t, 2880, preview.MinimumJudgeRequests)
+				require.False(t, preview.CanSave, "every possible LLM grader shares this scarce budget, even though the chosen account is dynamic")
+				reason := "periodic_" + scope + "_capacity"
+				require.Contains(t, preview.BlockingReasons, reason)
+				_, err = budget.SaveSettings(ctx, policy)
+				require.ErrorContains(t, err, reason)
+				policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 2, 2
+				policy, err = budget.SaveSettings(ctx, policy)
+				require.NoError(t, err)
+				before := *plan.NextRunAt
+				plan.PelicanConfig.ParallelCount = 3
+				_, err = native.UpdatePlan(ctx, plan)
+				require.ErrorContains(t, err, reason)
+				plan, err = native.GetPlan(ctx, plan.ID)
+				require.NoError(t, err)
+				require.Equal(t, 2, plan.PelicanConfig.ParallelCount)
+				require.True(t, before.Equal(*plan.NextRunAt))
+				cfg.ParallelCount = 1
+				draft := &service.MonitoringProbePlanDraft{PlanID: plan.ID, AccountID: tested, ModelID: "answer-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 50, PelicanConfig: cfg}
+				preview, err = budget.PreviewCoverage(ctx, policy, draft)
+				require.NoError(t, err)
+				require.EqualValues(t, -2880, preview.PlanChange.DeltaMinimumRequestsPerDay)
+				if scope == "site" {
+					require.EqualValues(t, 1440, preview.PeriodicSites.ScheduledRequestsPerDay)
+				} else {
+					require.EqualValues(t, 1440, preview.PeriodicCredentials.ScheduledAttributionsPerDay)
+				}
+				// Include an inactive member with unknown credentials. It can recover
+				// before a future cycle and must invalidate a supposed shared route.
+				var unknown int64
+				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable) VALUES('recoverable unknown judge','openai','oauth','error',false) RETURNING id`).Scan(&unknown))
+				_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, unknown, group)
+				require.NoError(t, err)
+				preview, err = budget.PreviewCoverage(ctx, policy)
+				require.NoError(t, err)
+				require.Zero(t, preview.PeriodicSites.ScheduledRequestsPerDay)
+				require.Zero(t, preview.PeriodicCredentials.ScheduledAttributionsPerDay)
+				require.EqualValues(t, 1, preview.PeriodicSites.UnresolvedScheduledTargets)
+				_, err = db.ExecContext(ctx, `UPDATE accounts SET deleted_at=NOW() WHERE id=$1`, unknown)
+				require.NoError(t, err)
+				preview, err = budget.PreviewCoverage(ctx, policy)
+				require.NoError(t, err)
+				require.True(t, preview.CanSave)
+				if scope == "site" {
+					require.EqualValues(t, 2880, preview.PeriodicSites.ScheduledRequestsPerDay)
+				} else {
+					require.EqualValues(t, 2880, preview.PeriodicCredentials.ScheduledAttributionsPerDay)
+				}
+				raw, err := json.Marshal(preview)
+				require.NoError(t, err)
+				for _, private := range []string{"judge-private", "judge-fixture.invalid", config.UpstreamKeyFingerprint("judge-private-shared-key")} {
+					require.NotContains(t, string(raw), private)
+				}
+				plan.Enabled = false
+				_, err = native.UpdatePlan(ctx, plan)
+				require.NoError(t, err)
+				policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 1, 1
+				_, err = budget.SaveSettings(ctx, policy)
+				require.NoError(t, err)
+				for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
+					var count int
+					require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+					require.Zero(t, count)
+				}
+			})
+		}
 	}
+
 }
 
 func TestMonitoringProbeCoverageGroupSharedScopePostgres(t *testing.T) {

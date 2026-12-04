@@ -911,25 +911,31 @@ func monitoringCoverageAdaptiveScopes(target MonitoringProbeCoveragePlan) []moni
 	if monitoringCoverageScheduledAccount(target) == nil {
 		return scopes
 	}
-	key := strings.TrimSpace(a.GetOpenAIProtocolAPIKey())
-	if key == "" {
-		return scopes
-	}
 	for i, protocol := range protocols {
 		base := a.GetOpenAIBaseURL()
-		headers := make(http.Header)
 		if protocol != APIProtocolChatCompletions {
 			base = a.GetCNProtocolBaseURL(protocol)
 		}
-		if protocol == APIProtocolAnthropic {
-			setAnthropicAPIKeyAuthHeader(headers, a, key, base)
-		} else {
-			headers.Set("Authorization", "Bearer "+key)
-		}
-		a.ApplyHeaderOverrides(headers)
-		scopes[i] = monitoringCoverageRequestScope(base, headers)
+		scopes[i] = monitoringCoverageNativeProtocolScope(a, protocol, base)
 	}
 	return scopes
+}
+
+// The fixed and adaptive native testers share final authentication rules but
+// choose their bases differently. Keep the caller's actual endpoint explicit.
+func monitoringCoverageNativeProtocolScope(a *Account, protocol, base string) monitoringCoverageNativeScope {
+	key := strings.TrimSpace(a.GetOpenAIProtocolAPIKey())
+	if key == "" {
+		return monitoringCoverageNativeScope{}
+	}
+	headers := make(http.Header)
+	if protocol == APIProtocolAnthropic {
+		setAnthropicAPIKeyAuthHeader(headers, a, key, base)
+	} else {
+		headers.Set("Authorization", "Bearer "+key)
+	}
+	a.ApplyHeaderOverrides(headers)
+	return monitoringCoverageRequestScope(base, headers)
 }
 
 // Only the fixed native families used by ordinary graders are compiled here.
@@ -963,7 +969,18 @@ func monitoringCoverageScheduledScope(target MonitoringProbeCoveragePlan) (strin
 		}
 		headers.Set("x-goog-api-key", key)
 	default:
-		return "", nil, false
+		cfg := target.Plan.PelicanConfig
+		if !a.RoutesProtocolByInbound() || a.IsAdaptiveAPIProtocol() || isToolCallPlan(cfg) || isUpstreamCachePlan(cfg) ||
+			(cfg != nil && cfg.TestChannel != "" && cfg.TestChannel != "native") {
+			return "", nil, false
+		}
+		protocol := a.GetAPIProtocol()
+		base = a.GetOpenAIBaseURL()
+		if protocol == APIProtocolAnthropic {
+			base = a.GetAnthropicProtocolBaseURL()
+		}
+		scope := monitoringCoverageNativeProtocolScope(a, protocol, base)
+		return scope.site, scope.keys, scope.known
 	}
 	scope := monitoringCoverageRequestScope(base, headers)
 	return scope.site, scope.keys, scope.known
