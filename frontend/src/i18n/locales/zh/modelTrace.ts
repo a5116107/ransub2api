@@ -1,13 +1,14 @@
 export default {
+  selective: { accept: '指纹参考达标（非身份认证）', reject: '本轮不作归因', nearest: '最接近的参考候选：', unknown: '未收录／不兼容的概率：', noAttribution: '单题未归因', legacy: '旧算法历史记录；未按 v6 重新评分，不代表当前结论。', margins: '领先近亲 {rival} 倍 · 领先未知 {unknown} 倍 · 绝对概率门槛 {floor}' },
   assessment: {
-    reasons: { historical: '历史记录未包含同轮线路复核；只保留当时诊断，不代表当前资格。', invalid: '结果证据格式不完整，身份保持待核，请重新检测。', route_changed: '本轮账号线路、Key 或模型映射已变化，已停止后续题并撤下合并归因。', route_unconfirmed: '本轮发送线路未能与原配置核对，未合并归因。', account_unavailable: '账号复核未完成，已停止本轮；身份保持待核。', budget_deferred: '检测预算延期；已有回答只作诊断，不授予模型资格。', no_valid_samples: '没有足够的有效回答，身份待核。', samples_incomplete: '不足三份有效回答，仅保留初步指纹倾向，身份待核。', model_not_in_bank: '实际映射模型未收录于当前参考库；最近候选不是该模型的身份结论。', environment_modified: '保留的系统提示词会影响指纹；当前身份待核。', sample_disagreement: '各题指纹倾向不一致，请复核；未据此判定模型混用。', closed_set_only: '本轮仅完成参考库内指纹比较；模型身份和供货资格仍待独立证据。' },
+    reasons: { fingerprint_reference_only: '本轮通过指纹参考比较；模型身份和供货资格仍待独立证据。', algorithm_unreviewed: '历史算法尚未按 v6 复核；仅保留当时诊断。', outside_library_or_incompatible: '未形成可靠归因：可能是未收录模型，或系统提示词等环境与参考不兼容。', insufficient_margin_over_rival: '相近候选区分度不足，本轮不作归因。', below_absolute_probability_floor: '候选证据未达到最低门槛，本轮不作归因。', historical: '历史记录未包含同轮线路复核；只保留当时诊断，不代表当前资格。', invalid: '结果证据格式不完整，身份保持待核，请重新检测。', route_changed: '本轮账号线路、Key 或模型映射已变化，已停止后续题并撤下合并归因。', route_unconfirmed: '本轮发送线路未能与原配置核对，未合并归因。', account_unavailable: '账号复核未完成，已停止本轮；身份保持待核。', budget_deferred: '检测预算延期；已有回答只作诊断，不授予模型资格。', no_valid_samples: '没有足够的有效回答，身份待核。', samples_incomplete: '不足三份有效回答，仅保留初步指纹倾向，身份待核。', model_not_in_bank: '实际映射模型未收录于当前参考库；最近候选不是该模型的身份结论。', environment_modified: '保留的系统提示词会影响指纹；当前身份待核。', sample_disagreement: '各题指纹倾向不一致，请复核；未据此判定模型混用。', closed_set_only: '本轮仅完成参考库内指纹比较；模型身份和供货资格仍待独立证据。' },
     coverage: { covered: '声明模型在参考库内', not_covered: '声明模型未被参考库覆盖' },
     routes: { configuration_consistent: '本轮配置线路一致（非供应商内部线路认证）', changed: '本轮配置线路已变化', unconfirmed: '线路复核待确认' },
     alignment: { matching: '指纹倾向与声明模型一致 · 仅供参考', different: '指纹倾向与声明模型不同 · 待复核' }
   },
   tab: 'ModelTrace 指纹',
   intro: '生成三条随机数字挑战，固定同一账号与模型依次请求，再用内置指纹库进行归因。每轮最多三题，不自动补题，会消耗上游额度。',
-  limitation: '概率仅表示在当前候选库内更像哪个模型，不是模型真实身份或降智的证明。库外模型也会被归入现有候选；结果不触发自动隔离或恢复。',
+  limitation: 'v6 会同时评估已收录候选和未收录／不兼容的可能性；证据不足时不作归因。指纹不是模型真实身份或降智的证明，结果不触发自动隔离或恢复。',
   claudeSystemWarning: 'Claude OAuth 会保留上游要求的 Claude Code 系统提示词，可能明显影响指纹；请结合其他证据判断。',
   unsupported: '首版支持 OpenAI / Anthropic 常规文本账号；不支持 Excel/BPS、Prism、Agent Identity、影子账号及服务账号。后端会进一步核对实际通道。',
   model: '请求模型',
@@ -20,7 +21,7 @@ export default {
   cancelled: '测试已停止，未完成的本轮不写入历史。',
   progress: '已完成 {count} / 3 题',
   prediction: '指纹倾向：',
-  families: '模型家族：',
+  families: '库内候选家族：',
   disagreement: '单题归因存在分歧，可能受采样波动或路由差异影响；请查看各题结果，不能据此直接认定混用模型。',
   partialHint: '不足三份有效回答，当前归因仅供初步参考。失败、截断和数字不足的回答未计入。',
   budgetPaused: '本轮因检测预算暂停，并非上游质量失败',
@@ -55,7 +56,7 @@ export default {
   saveFailed: '浏览器未能保存历史；当前结果仍可查看。',
   requestFailed: '测试请求失败或连接提前结束，本轮未写入历史。',
   httpError: '请求失败（HTTP {status}）。请检查账号类型、通道及是否已有测试正在运行。',
-  status: { complete: '三题归因结果', partial: '样本不足：初步归因', insufficient: '归因未完成' },
+  status: { complete: '三题指纹检测完成', partial: '样本不足：初步归因', insufficient: '归因未完成' },
   errors: {
     route_changed: '本轮线路或模型已变化，未计入归因',
     route_unconfirmed: '发送线路待核，未计入归因',

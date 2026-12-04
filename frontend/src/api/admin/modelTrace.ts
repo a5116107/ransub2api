@@ -20,9 +20,21 @@ export interface ModelTraceCandidate {
   model: string
   family: string
   probability: number
+  conditional_probability?: number
 }
 
 export interface ModelTraceAnalysis {
+  // Absent on historical v1 records. Never reinterpret them using v6 gates.
+  algorithm?: string
+  decision?: 'accept' | 'reject'
+  reject_reason?: string
+  top_candidate?: string
+  unknown_probability?: number
+  runner_up_candidate?: string
+  runner_up_probability?: number
+  rival_dominance_ratio?: number
+  unknown_dominance_ratio?: number
+  thresholds?: { tau_abs: number; dom_rival: number; dom_u: number }
   prediction: string
   probability: number
   used_outputs: number

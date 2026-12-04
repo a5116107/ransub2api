@@ -87,7 +87,7 @@ func validateModelTraceRoundEgress(request *http.Request, account *Account, prox
 	return nil
 }
 
-// A closed-set ranking is diagnostic evidence, never a verified identity or
+// A fingerprint ranking is diagnostic evidence, never a verified identity or
 // an automatic-product eligibility grant. Missing dimensions stay explicit.
 type ModelTraceAssessment struct {
 	Version            int    `json:"version"`
@@ -286,7 +286,7 @@ func completeModelTraceResult(result *ModelTraceResult) {
 		}
 		if sample.Accepted {
 			outputs = append(outputs, modeltrace.Output{Text: sample.Text, ExpectedCount: sample.Challenge.ExpectedCount})
-			if sample.Analysis != nil {
+			if sample.Analysis != nil && sample.Analysis.Algorithm == modeltrace.Algorithm && sample.Analysis.Decision == "accept" && sample.Analysis.Prediction != "" {
 				predictions[sample.Analysis.Prediction] = true
 			}
 		}
@@ -385,7 +385,7 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 }
 
 func assessModelTraceResult(result *ModelTraceResult, round *modelTraceRound) {
-	assessment := &ModelTraceAssessment{Version: 1, State: "unconfirmed", Reason: "closed_set_only", LibraryCoverage: "not_covered", CandidateAlignment: "not_comparable", RouteContinuity: "configuration_consistent", Identity: "unknown", MappedModel: round.mappedModel}
+	assessment := &ModelTraceAssessment{Version: 1, State: "unconfirmed", Reason: "fingerprint_reference_only", LibraryCoverage: "not_covered", CandidateAlignment: "not_comparable", RouteContinuity: "configuration_consistent", Identity: "unknown", MappedModel: round.mappedModel}
 	result.Assessment = assessment
 	if slices.Contains(result.Bank.Models, round.mappedModel) {
 		assessment.LibraryCoverage = "covered"
@@ -402,12 +402,22 @@ func assessModelTraceResult(result *ModelTraceResult, round *modelTraceRound) {
 		assessment.Reason = "budget_deferred"
 	case result.Analysis == nil:
 		assessment.Reason = "no_valid_samples"
+	case result.Bank.Algorithm != modeltrace.Algorithm || result.Analysis.Algorithm != modeltrace.Algorithm:
+		assessment.Reason = "algorithm_unreviewed"
 	case result.Analysis.UsedOutputs != 3:
 		assessment.Reason = "samples_incomplete"
 	case assessment.LibraryCoverage != "covered":
 		assessment.Reason = "model_not_in_bank"
 	case round.environment.SystemPrompt != "none":
 		assessment.Reason = "environment_modified"
+	case result.Analysis.Decision != "accept" || result.Analysis.Prediction == "":
+		assessment.Reason = "algorithm_unreviewed"
+		if result.Analysis.Decision == "reject" {
+			switch result.Analysis.RejectReason {
+			case "outside_library_or_incompatible", "insufficient_margin_over_rival", "below_absolute_probability_floor":
+				assessment.Reason = result.Analysis.RejectReason
+			}
+		}
 	case result.Disagreement:
 		assessment.Reason = "sample_disagreement"
 	default:

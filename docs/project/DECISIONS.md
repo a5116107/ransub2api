@@ -6495,3 +6495,23 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 测试静态修正后原89017最终exit0：相关unit双轮race/service1.306s、132条pass，物理PG专项repository22.755s／5pass、0fail／skip；原82792三包及子包unit,integration完整原规则最终0 issues／exit0，无过滤／新增抑制。双平台生产源码9a736d5c458d未变，最终4Go269d2661fc21；原Win2668／Linux2668／PG58证据按各输入保留。12.1.66／原任务行及STATE标D8.17本地done，原28项20done／8进行中不变；完整scope／跨通道公平／多节点／严格混版和生产仍开放。
 - 本轮恢复时Docker29.1.3／Ubuntu已启动，保留所有其他容器／镜像／卷与现有Windows数据库；未执行全局restart、reset或清理。原PG／Redis／Ryuk均退出，完整静态退出后自有Go scratch由命令自动清理；共享cache、旧宿主拒删路径与为已批准D3.2.12复用的单个v6参考输入保留，后者为新父任务在读研究材料而非垃圾。无源码副本／新worktree、schema／依赖或前端变化。随后仅沿原自有开发分支提交同步，不CI／PR／合并／发行／生产。
+
+
+## 2026-12-05 D3.2.12：用户批准原位升级 ModelTrace v6
+
+- 上一项D8.17已提交0f0610fe2并同步自有origin同tip、工作树干净；用户明确选择原位升级ModelTrace v6，选型等待解除，独立身份基线/插件计量不随之关闭。先更新原12.1.48/D3.2.12任务行与STATE再改代码；仍单H工作树/原开发分支，不CI/PR/生产，不加Python线上运行时或独立SDK出站器。AIGC Radar命中xqy2006/ModelTrace/MIT（AIGC Radar · aigcnews.cn）；细节复用09a0ae5和原v6-portability数值材料，GitHub固定树补核bank/engine路径，无新clone。旧研究clone仍停6cd4a8f且未修改，不误当v6；新版原始引擎仅内存/单个任务scratch编码参考，完工回收。
+
+- 原09a0ae5源码/库hash复核后，先建立15类完整数值向量（公开参考一题、固定随机、常数、递增四输入）与原七组packet参考，数据在原modeltrace/testdata，且保留旧astra-reference.json来源6cd4a8f，不改写样本出处。Go原位移植Float64/Float32/Int32/逐行Int8/Int16张量、Taboo/Grammar/Sparse/分布/几何/Markov/Chunk/CDF/Lexical/AR-Fisher和PV/VMF/KRR/PL/近亲修正/选择性拒判；逐层对照及七组全部known/conditional/raw/Unknown和decision/reason通过。旧featureArtifact/投影评分/旧bank已删，线上无Python/NumPy/SDK/新出站器，仅开发参考使用原已装NumPy。MIT改用09a0ae5原许可证；包未扩出原目录。
+- 中间完整旧包测试24464退出1，明确暴露旧18模型/hash及“样本提交等于新bank”的过时断言；修为22模型/新hash且保留旧样本原提交，不将旧失败当生产缺陷或隐藏。原包双轮race2766与服务拒判反例80455、UI相邻30022在跑；服务当前尚未接入v6拒判，不能把核心数值通过说成已完成服务/页面验收。原28项20done/8进行中保持。
+
+- v6服务拒判反例80455明确退出1：三种reject均被旧assessment归为closed_set_only/不同候选；原位接入算法版本和选择性原因后，unknown不记单题分歧、拒判不形成模型不匹配、旧算法不复核。原52431相关服务/管理员双轮race退出0（service40.705s/admin1.191s）。原包2766双轮race10.994s通过；扩大为31个packet（全355值、1050长窗口和22标签固定种子边际合成）后20375双轮race44.760s通过。每组已知/条件/Unknown/原始分数和接受/拒判逐项比较，不把合成输入当真实供应商或独立准确率。
+- 原UI73488初报1失败/62通过，定位总概率与第一候选不一致仍显示参考达标；原位加同一候选/主摘要一致性，87046最终63测试、5路径零警告ESLint和vue-tsc退出0。浏览器首次80279未挂载组件：独立HTTP对照证明Vite在后加middleware前已将路径重写到index（after fixture=false/originalApp=true；configureServer前置 fixture=true）。仅修验证入口，未改业务路由；79459在真实Vue/API/CSS边界夹具上中英390/1440×明暗8组合132检查/48POST、pageerror/额外请求/控制台错误均0，保存重读不额外请求、拒判/缺字段/旧算法/503撤旧与恢复通过，两张截图已目视。目视发现重复拒判文案及3/3历史误标未完成，已原位去重并改“单题未归因”历史标签，34876按新输入重验类型/单测/构建，浏览器随后刷新同路径证据；不冒称生产或真实供应商身份。
+- 既有真实PG预算专项53685双轮退出0：repository29.480s、6pass/0fail，站点/Key共享额度、重建恢复及实际物理计量保持。核对新提交fingerprint.py发现题目空间已改308–342且五类措辞轮内无重复，原位将Challenges同步该固定算法，仍3次无补题/同账号/原预算，MinimumNumbers不变；原包与服务采样专项待最终复验，不将前一采样输入的绿测外推。本次核心完整规则93587仅报一条PV选择权重的QF1003，已等价改tagged switch；84695后续跑完整规则，不加抑制。
+- 用户已授权清理本任务scratch，但宿主在命令创建阶段拒绝Remove-Item（blocked by policy），整条未执行；后续只读确认H:/Root/DevCache/tmp/sub2api-go/modeltrace-v6.reference.b64=117269B及modeltrace-v6.bank.json=2907636B，共3024905B仍在。二者已无消费者且可重建，实际释放0B；不换工具重删或移动绕过，释放方为用户/宿主解除限制。浏览器mjs另属原79459已退出的验证代码，尚待正常收尾，原历史拒删/其他项目缓存与数据均未动。一次债务扫描错误包含base64 bank而误中XXX并打印大行，不是代码债务证据；后续仅扫描Go/TS/Vue的独立标记与冲突，不改bank或隐藏真实检查。
+
+- 最终采样输入92412已退出0：包原metadata/三题唯一性/共享不可变并发三轮race2.746s、原服务全部ModelTrace双轮race43.404s、管理员1.177s，新增采样实际PG预算恢复单轮21.016s通过。先前53685原采样双轮PG29.480s/6pass保留。Linux30693同源原包/服务/管理员双轮5.064s/3.945s/0.311s、四包vet和全部cmd构建已exit0；最终只因官方题目空间发生变化，49780补原包双轮/包vet/全部cmd，不重复未变服务全套。
+- 最终前端88256退出0：新增空/缺失候选与家族等4边界后67项、五路径ESLint --max-warnings=0及vue-tsc零错、唯一原web/dist的Vite构建1m3s通过。保留原Browserslist/动态导入/chunk及child_process警告，未升级依赖或加抑制。真实浏览器第二次42024和最终保护前78945均132检查/48POST/0错误；按null候选新反例扩原同一stdin脚本到38024补最终用户流，动态脚本/Edge/Vite均finally退出。浏览器边界夹具不代替真实供应商模型/生产加载；原设计的严格身份/自动准入仍开放。
+
+- 最终84695完整原规则包/服务/管理员及子包、unit,integration、无fast/diff过滤/规则抑制，输出0 issues／exit0；Windows四包vet/全部cmd输出WINDOWS_MODELTRACE_V6_VET_BUILD_OK。Linux49780最终包双轮3.781s/包vet/全部cmd输出LINUX_MODELTRACE_V6_FINAL_SAMPLER_OK／exit0，原服务/管理员输入复用30693。本地核心最终12Go25f2005435ea/UI5路径8ed3b95e772c；前端88256的67项、类型/静态和构建匹配该UI输入。38024在最终UI的null候选新增观察上148检查/56POST、8组合、0pageerror/额外网络/HTTP/console错误通过，两张最终截图已目视复核，重复拒判文字和历史“未完成”已消除。
+- 本轮采样按固定上游fingerprint.py取308–342/五类变体轮内无重复，服务仍原三题单账号/协议/每物理预算/取消与线路变化围栏；非确定同轮线路不聚合。原bank与旧评分生产符号已无引用，旧astra训练样本出处及历史JSON保留原版本，库外拒判不给最近模型归因，不授予身份/调度/严格自动资格。原D3.2.12/12.1.48和STATE标本地done，原28项20done/8进行中保持，真实身份/持久证据/供应实际组与缓存及D8全scope仍开放；不把本地成功当发布/生产证据。
+- 最终清理单独原位尝试已退出的modeltrace-v6-browser.mjs也在命令创建阶段被宿主blocked by policy，删除未执行。只读路径确认该脚本11916B，加前述两个参考文件共3036821B留在同一原task scratch，外部evidence保留最小数值/浏览器摘要和两张截图；实际任务scratch释放0B，不换工具重删、不把搬移算回收。Go/testcontainers及浏览器/Vite消费者均退出（最终无18442监听/任务容器）；依赖/Go/模块缓存、唯一原web/dist和旧拒删资源保留，不新建环境/源码副本。随后沿原自有开发分支只提交同步，不CI/PR/合并/发行/部署，最终交付以HEAD/远程tip核对。

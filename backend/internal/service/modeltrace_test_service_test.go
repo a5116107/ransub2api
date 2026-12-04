@@ -530,12 +530,15 @@ func TestModelTraceRoundInnerReloadAndInflightChanges(t *testing.T) {
 }
 
 func TestModelTraceAssessmentNeverCertifiesIdentity(t *testing.T) {
-	for _, name := range []string{"matching", "different", "absent", "partial", "budget", "environment", "disagreement", "no_samples"} {
+	for _, name := range []string{"matching", "different", "absent", "partial", "budget", "environment", "disagreement", "no_samples", "historical"} {
 		t.Run(name, func(t *testing.T) {
 			round := &modelTraceRound{mappedModel: "gpt-6-astra", environment: modelTraceEnvironment{SystemPrompt: "none"}}
-			result := &ModelTraceResult{Status: "complete", Bank: modeltrace.Metadata{Models: []string{"gpt-6-astra"}}, Analysis: &modeltrace.Analysis{Prediction: "gpt-6-astra", Probability: 1, UsedOutputs: 3}}
-			reason := "closed_set_only"
+			result := &ModelTraceResult{Status: "complete", Bank: modeltrace.Metadata{Algorithm: modeltrace.Algorithm, Models: []string{"gpt-6-astra"}}, Analysis: &modeltrace.Analysis{Algorithm: modeltrace.Algorithm, Decision: "accept", Prediction: "gpt-6-astra", Probability: 1, UsedOutputs: 3}}
+			reason := "fingerprint_reference_only"
 			switch name {
+			case "historical":
+				result.Analysis.Algorithm = "modeltrace-ordered-block-nuisance-hellinger-v1"
+				reason = "algorithm_unreviewed"
 			case "different":
 				result.Analysis.Prediction = "other-model"
 			case "absent":
@@ -570,6 +573,20 @@ func TestModelTraceAssessmentNeverCertifiesIdentity(t *testing.T) {
 			default:
 				require.Equal(t, "not_comparable", result.Assessment.CandidateAlignment)
 			}
+		})
+	}
+}
+
+func TestModelTraceV6RejectDoesNotBecomeModelMismatch(t *testing.T) {
+	for _, reason := range []string{"outside_library_or_incompatible", "insufficient_margin_over_rival", "below_absolute_probability_floor"} {
+		t.Run(reason, func(t *testing.T) {
+			result := &ModelTraceResult{Status: "complete", Bank: modeltrace.Metadata{Algorithm: modeltrace.Algorithm, Models: []string{"gpt-6-astra"}}, Analysis: &modeltrace.Analysis{Algorithm: modeltrace.Algorithm, Decision: "reject", RejectReason: reason, TopCandidate: "other-model", UsedOutputs: 3}}
+			assessModelTraceResult(result, &modelTraceRound{mappedModel: "gpt-6-astra", environment: modelTraceEnvironment{SystemPrompt: "none"}})
+			require.Equal(t, reason, result.Assessment.Reason)
+			require.Equal(t, "not_comparable", result.Assessment.CandidateAlignment)
+			require.Equal(t, "unknown", result.Assessment.Identity)
+			require.False(t, result.Assessment.Dispatchable)
+			require.Empty(t, result.Analysis.Prediction)
 		})
 	}
 }
