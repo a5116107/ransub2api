@@ -75,9 +75,9 @@
               <p class="mt-2 font-medium" data-testid="periodic-sites-verdict">{{ t(`${prefix}.${periodicSites.over_limit_sites ? 'periodicSitesExceeded' : 'periodicSitesPartial'}`) }}</p>
               <dl class="mt-3 grid gap-3 sm:grid-cols-2">
                 <div data-testid="periodic-sites-capacity"><dt>{{ t(`${prefix}.periodicSitesCapacity`, { sites: periodicSites.sites, exceeded: periodicSites.over_limit_sites }) }}</dt><dd class="font-mono">≥ {{ periodicSites.max_requests_per_day }} / {{ periodicSites.site_day_capacity }}</dd></div>
-                <div data-testid="periodic-sites-contributions"><dt>{{ t(`${prefix}.periodicSitesContributions`) }}</dt><dd class="font-mono">{{ periodicSites.billing_requests_per_day }} / {{ periodicSites.active_model_requests_per_day }} / {{ periodicSites.origin_ping_requests_per_day }}</dd></div>
+                <div data-testid="periodic-sites-contributions"><dt>{{ t(`${prefix}.periodicSitesContributions`) }}</dt><dd class="font-mono">{{ periodicSites.billing_requests_per_day }} / {{ periodicSites.active_model_requests_per_day }} / {{ periodicSites.origin_ping_requests_per_day }} / {{ periodicSites.scheduled_requests_per_day }}</dd></div>
               </dl>
-              <p class="mt-2">{{ t(`${prefix}.periodicSitesUnknown`, { billing: periodicSites.unresolved_billing_targets, active: periodicSites.unresolved_active_targets }) }}</p>
+              <p class="mt-2">{{ t(`${prefix}.periodicSitesUnknown`, { billing: periodicSites.unresolved_billing_targets, active: periodicSites.unresolved_active_targets, scheduled: periodicSites.unresolved_scheduled_targets }) }}</p>
             </template>
             <p v-else class="mt-2 font-medium">{{ t(`${prefix}.periodicSitesUnavailable`) }}</p>
             <p class="mt-2 text-xs">{{ t(`${prefix}.periodicSitesHint`) }}</p>
@@ -88,9 +88,9 @@
               <p class="mt-2 font-medium" data-testid="periodic-credentials-verdict">{{ t(`${prefix}.${periodicCredentials.over_limit_credential_groups ? 'periodicCredentialsExceeded' : 'periodicCredentialsPartial'}`) }}</p>
               <dl class="mt-3 grid gap-3 sm:grid-cols-2">
                 <div data-testid="periodic-credentials-capacity"><dt>{{ t(`${prefix}.periodicCredentialsCapacity`, { groups: periodicCredentials.credential_groups, exceeded: periodicCredentials.over_limit_credential_groups }) }}</dt><dd class="font-mono">≥ {{ periodicCredentials.max_attributions_per_day }} / {{ periodicCredentials.key_day_capacity }}</dd></div>
-                <div data-testid="periodic-credentials-contributions"><dt>{{ t(`${prefix}.periodicCredentialsContributions`) }}</dt><dd class="font-mono">{{ periodicCredentials.billing_attributions_per_day }} / {{ periodicCredentials.active_model_attributions_per_day }} / {{ periodicCredentials.origin_ping_attributions_per_day }}</dd></div>
+                <div data-testid="periodic-credentials-contributions"><dt>{{ t(`${prefix}.periodicCredentialsContributions`) }}</dt><dd class="font-mono">{{ periodicCredentials.billing_attributions_per_day }} / {{ periodicCredentials.active_model_attributions_per_day }} / {{ periodicCredentials.origin_ping_attributions_per_day }} / {{ periodicCredentials.scheduled_attributions_per_day }}</dd></div>
               </dl>
-              <p class="mt-2">{{ t(`${prefix}.periodicCredentialsUnknown`, { management: periodicCredentials.new_api_authorization_groups, billing: periodicCredentials.unresolved_billing_targets, active: periodicCredentials.unresolved_active_targets }) }}</p>
+              <p class="mt-2">{{ t(`${prefix}.periodicCredentialsUnknown`, { management: periodicCredentials.new_api_authorization_groups, billing: periodicCredentials.unresolved_billing_targets, active: periodicCredentials.unresolved_active_targets, scheduled: periodicCredentials.unresolved_scheduled_targets }) }}</p>
             </template>
             <p v-else class="mt-2 font-medium">{{ t(`${prefix}.periodicCredentialsUnavailable`) }}</p>
             <p class="mt-2 text-xs">{{ t(`${prefix}.periodicCredentialsHint`) }}</p>
@@ -252,10 +252,11 @@ const billingScopes = computed(() => {
 })
 const periodicSites = computed(() => {
   const s = coverage.value?.periodic_sites
-  if (!s || s.version !== 1 || s.scope !== 'billing_and_v1') return null
+  if (!s || s.version !== 2 || s.scope !== 'billing_v1_and_scheduled') return null
   const counts = [s.sites, s.billing_requests_per_day, s.active_model_requests_per_day,
     s.origin_ping_requests_per_day, s.max_requests_per_day, s.site_day_capacity,
-    s.over_limit_sites, s.unresolved_billing_targets, s.unresolved_active_targets]
+    s.over_limit_sites, s.unresolved_billing_targets, s.unresolved_active_targets,
+    s.scheduled_requests_per_day, s.unresolved_scheduled_targets]
   if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || s.over_limit_sites > s.sites ||
     (s.sites === 0) !== (s.max_requests_per_day === 0) ||
     (s.over_limit_sites > 0) !== (s.max_requests_per_day > s.site_day_capacity)) return null
@@ -263,10 +264,11 @@ const periodicSites = computed(() => {
 })
 const periodicCredentials = computed(() => {
   const s = coverage.value?.periodic_credentials
-  if (!s || s.version !== 1 || s.scope !== 'billing_and_v1') return null
+  if (!s || s.version !== 2 || s.scope !== 'billing_v1_and_scheduled') return null
   const counts = [s.credential_groups, s.new_api_authorization_groups, s.billing_attributions_per_day,
     s.active_model_attributions_per_day, s.origin_ping_attributions_per_day, s.max_attributions_per_day,
-    s.key_day_capacity, s.over_limit_credential_groups, s.unresolved_billing_targets, s.unresolved_active_targets]
+    s.key_day_capacity, s.over_limit_credential_groups, s.unresolved_billing_targets, s.unresolved_active_targets,
+    s.scheduled_attributions_per_day, s.unresolved_scheduled_targets]
   if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || s.over_limit_credential_groups > s.credential_groups ||
     s.new_api_authorization_groups > s.credential_groups ||
     (s.credential_groups === 0) !== (s.max_attributions_per_day === 0) ||

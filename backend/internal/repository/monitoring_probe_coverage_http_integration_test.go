@@ -22,6 +22,12 @@ import (
 )
 
 func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
+	for _, scope := range []string{"minute", "site", "key"} {
+		t.Run(scope, func(t *testing.T) { testMonitoringProbeCoverageHTTP(t, scope) })
+	}
+}
+
+func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
 	var account int64
@@ -70,7 +76,19 @@ func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
 		return w
 	}
 	policy := service.DefaultMonitoringProbeBudgetSettings()
-	policy.Enabled, policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = true, 1, 100000, 0
+	policy.Enabled, policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = true, 1000, 100000, 0
+	setLimit := func(limit int64) {
+		switch scope {
+		case "minute":
+			policy.RequestsPerMinute = limit
+		case "site":
+			policy.SiteRequestsPerMinute = limit
+		case "key":
+			policy.KeyRequestsPerMinute = limit
+		}
+	}
+	setLimit(1)
+	reason := "periodic_" + scope + "_capacity"
 	for role, status := range map[string]int{"": 401, "user": 403, "observer": 403} {
 		require.Equal(t, status, request(role, http.MethodPost, "/preview", policy).Code)
 	}
@@ -83,7 +101,7 @@ func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
 	require.NoError(t, json.Unmarshal(blocked.Body.Bytes(), &coverage))
 	require.EqualValues(t, 2880, coverage.Data.MinimumTotalRequestsPerDay)
 	require.EqualValues(t, 100000, coverage.Data.RegularDayCapacity)
-	require.Equal(t, []string{"periodic_minute_capacity"}, coverage.Data.BlockingReasons)
+	require.Equal(t, []string{reason}, coverage.Data.BlockingReasons)
 	require.False(t, coverage.Data.CanSave)
 	rejected := request("admin", http.MethodPut, "", policy)
 	require.Equal(t, http.StatusBadRequest, rejected.Code)
@@ -91,12 +109,12 @@ func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
 	current, err := budget.GetSettings(ctx)
 	require.NoError(t, err)
 	require.Zero(t, current.Revision)
-	policy.RequestsPerMinute = 2
+	setLimit(2)
 	allowed := request("admin", http.MethodPost, "/preview", policy)
 	require.Equal(t, http.StatusOK, allowed.Code)
 	require.NoError(t, json.Unmarshal(allowed.Body.Bytes(), &coverage))
 	require.True(t, coverage.Data.CanSave)
-	require.EqualValues(t, 2, coverage.Data.RegularMinuteCapacity)
+	require.EqualValues(t, policy.RequestsPerMinute, coverage.Data.RegularMinuteCapacity)
 	require.Equal(t, http.StatusOK, request("admin", http.MethodPut, "", policy).Code)
 	saved := request("admin", http.MethodGet, "", nil)
 	require.Equal(t, http.StatusOK, saved.Code)
@@ -110,7 +128,7 @@ func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
 	require.EqualValues(t, 1, summary.Data.Settings.Revision)
 	require.Equal(t, http.StatusConflict, request("admin", http.MethodPut, "", policy).Code)
 	policy = summary.Data.Settings
-	policy.RequestsPerMinute = 1
+	setLimit(1)
 	command := map[string]any{}
 	raw, err := json.Marshal(policy)
 	require.NoError(t, err)
@@ -134,9 +152,9 @@ func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),max((pelican_config->>'parallel_count')::int) FROM scheduled_test_plans`).Scan(&count, &parallel))
 	require.Equal(t, 1, count)
 	require.Equal(t, 2, parallel, "a replacement preview must not persist the smaller draft")
-	t.Logf("D8_12_HTTP_BLOCKED %s", blocked.Body.Bytes())
-	t.Logf("D8_12_HTTP_ALLOWED %s", allowed.Body.Bytes())
-	t.Logf("D8_12_HTTP_SAVED %s", saved.Body.Bytes())
+	t.Logf("D8_13_HTTP_BLOCKED %s", blocked.Body.Bytes())
+	t.Logf("D8_13_HTTP_ALLOWED %s", allowed.Body.Bytes())
+	t.Logf("D8_13_HTTP_SAVED %s", saved.Body.Bytes())
 }
 
 func TestMonitoringProbeCoverageStateProbeHTTPPostgresRecovery(t *testing.T) {

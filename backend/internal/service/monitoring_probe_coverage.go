@@ -9,6 +9,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 )
 
 // Coverage is an optimistic lower bound for configured successful checks, not
@@ -69,17 +70,19 @@ type MonitoringProbeCoverage struct {
 // Known periodic demand only. Site minute counters are scaled to a full UTC
 // day, not a new daily allowance or a claim about phase/peak feasibility.
 type MonitoringProbeCoveragePeriodicSites struct {
-	Version                   int    `json:"version"`
-	Scope                     string `json:"scope"`
-	Sites                     int64  `json:"sites"`
-	BillingRequestsPerDay     int64  `json:"billing_requests_per_day"`
-	ActiveModelRequestsPerDay int64  `json:"active_model_requests_per_day"`
-	OriginPingRequestsPerDay  int64  `json:"origin_ping_requests_per_day"`
-	MaxRequestsPerDay         int64  `json:"max_requests_per_day"`
-	SiteDayCapacity           int64  `json:"site_day_capacity"`
-	OverLimitSites            int64  `json:"over_limit_sites"`
-	UnresolvedBillingTargets  int64  `json:"unresolved_billing_targets"`
-	UnresolvedActiveTargets   int64  `json:"unresolved_active_targets"`
+	Version                    int    `json:"version"`
+	Scope                      string `json:"scope"`
+	Sites                      int64  `json:"sites"`
+	BillingRequestsPerDay      int64  `json:"billing_requests_per_day"`
+	ActiveModelRequestsPerDay  int64  `json:"active_model_requests_per_day"`
+	OriginPingRequestsPerDay   int64  `json:"origin_ping_requests_per_day"`
+	ScheduledRequestsPerDay    int64  `json:"scheduled_requests_per_day"`
+	MaxRequestsPerDay          int64  `json:"max_requests_per_day"`
+	SiteDayCapacity            int64  `json:"site_day_capacity"`
+	OverLimitSites             int64  `json:"over_limit_sites"`
+	UnresolvedBillingTargets   int64  `json:"unresolved_billing_targets"`
+	UnresolvedActiveTargets    int64  `json:"unresolved_active_targets"`
+	UnresolvedScheduledTargets int64  `json:"unresolved_scheduled_targets"`
 }
 
 // Attributions are per credential, not extra physical requests or a unique-key
@@ -92,11 +95,13 @@ type MonitoringProbeCoveragePeriodicCredentials struct {
 	BillingAttributionsPerDay     int64  `json:"billing_attributions_per_day"`
 	ActiveModelAttributionsPerDay int64  `json:"active_model_attributions_per_day"`
 	OriginPingAttributionsPerDay  int64  `json:"origin_ping_attributions_per_day"`
+	ScheduledAttributionsPerDay   int64  `json:"scheduled_attributions_per_day"`
 	MaxAttributionsPerDay         int64  `json:"max_attributions_per_day"`
 	KeyDayCapacity                int64  `json:"key_day_capacity"`
 	OverLimitCredentialGroups     int64  `json:"over_limit_credential_groups"`
 	UnresolvedBillingTargets      int64  `json:"unresolved_billing_targets"`
 	UnresolvedActiveTargets       int64  `json:"unresolved_active_targets"`
+	UnresolvedScheduledTargets    int64  `json:"unresolved_scheduled_targets"`
 }
 
 // Each bucket is a confirmed sharing lower bound, not a unique-key census.
@@ -129,8 +134,9 @@ type MonitoringProbeCoverageAccount struct {
 }
 
 type MonitoringProbeCoveragePlan struct {
-	Plan  ScheduledTestPlan
-	Group bool
+	Plan    ScheduledTestPlan
+	Group   bool
+	Account *Account `json:"-"`
 }
 
 func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billing UpstreamBillingProbeSettings,
@@ -234,10 +240,10 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 	periodicSites := make(map[string]int64)
 	periodicKeys := make(map[string]int64)
 	result.PeriodicSites = &MonitoringProbeCoveragePeriodicSites{
-		Version: 1, Scope: "billing_and_v1", SiteDayCapacity: policy.SiteRequestsPerMinute * 1440,
+		Version: 2, Scope: "billing_v1_and_scheduled", SiteDayCapacity: policy.SiteRequestsPerMinute * 1440,
 	}
 	result.PeriodicCredentials = &MonitoringProbeCoveragePeriodicCredentials{
-		Version: 1, Scope: "billing_and_v1", KeyDayCapacity: policy.KeyRequestsPerMinute * 1440,
+		Version: 2, Scope: "billing_v1_and_scheduled", KeyDayCapacity: policy.KeyRequestsPerMinute * 1440,
 	}
 	if billing.Enabled {
 		result.PeriodicSites.UnresolvedBillingTargets = result.Accounts
@@ -257,7 +263,7 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 			}
 		}
 	}
-	result.compileSchedules(plans)
+	result.compileSchedules(plans, periodicSites, periodicKeys)
 	result.compileCandy(candy)
 	result.compileActive(active, periodicSites, periodicKeys)
 	result.PeriodicSites.Sites = int64(len(periodicSites))
@@ -272,7 +278,7 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 	if policy.Enabled && result.PeriodicSites.OverLimitSites > 0 {
 		result.BlockingReasons = append(result.BlockingReasons, "periodic_site_capacity")
 	}
-	if result.PeriodicSites.UnresolvedBillingTargets+result.PeriodicSites.UnresolvedActiveTargets > 0 {
+	if result.PeriodicSites.UnresolvedBillingTargets+result.PeriodicSites.UnresolvedActiveTargets+result.PeriodicSites.UnresolvedScheduledTargets > 0 {
 		result.Warnings = append(result.Warnings, "periodic_site_unresolved")
 	}
 	result.PeriodicCredentials.CredentialGroups = int64(len(periodicKeys))
@@ -287,7 +293,7 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 	if policy.Enabled && result.PeriodicCredentials.OverLimitCredentialGroups > 0 {
 		result.BlockingReasons = append(result.BlockingReasons, "periodic_key_capacity")
 	}
-	if result.PeriodicCredentials.UnresolvedBillingTargets+result.PeriodicCredentials.UnresolvedActiveTargets > 0 {
+	if result.PeriodicCredentials.UnresolvedBillingTargets+result.PeriodicCredentials.UnresolvedActiveTargets+result.PeriodicCredentials.UnresolvedScheduledTargets > 0 {
 		result.Warnings = append(result.Warnings, "periodic_key_unresolved")
 	}
 	result.MinimumScheduledRequests += result.ScheduledSamples + result.MinimumJudgeRequests
@@ -504,7 +510,7 @@ func (c *MonitoringProbeCoverage) compileCandy(probes []ChannelMonitorV2CandyPro
 	}
 }
 
-func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCoveragePlan) {
+func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCoveragePlan, sites, credentials map[string]int64) {
 	// Reuse each cron expansion across accounts/models. Even 10,000 identical
 	// plans expand only once, with at most 1,440 minute slots in this UTC day.
 	type cadence struct {
@@ -522,6 +528,10 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		} else {
 			c.AccountPlans++
 		}
+		// Remove a target from these counts only after every known call has a
+		// confirmed attribution. Missing or dynamic scope is never zero demand.
+		c.PeriodicSites.UnresolvedScheduledTargets++
+		c.PeriodicCredentials.UnresolvedScheduledTargets++
 		if strings.TrimSpace(plan.ModelID) == "" || plan.NextRunAt == nil || plan.NextRunAt.IsZero() ||
 			(cfg != nil && cfg.Quality != nil && cfg.Quality.Action == QualityActionOpenAITwoFAAdmission) {
 			c.UnresolvedPlans++
@@ -599,14 +609,36 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		c.ScheduledRuns += count
 		c.ScheduledSamples += count * samples
 		c.MinimumJudgeRequests += count * judge
+		calls := count * samples
 		if isToolCallPlan(cfg) || isOpenAICodexStateProbePlan(cfg) {
 			// Tools need a result continuation; state probes mint then continue.
 			// Both are one sample with two physical calls, not an extra judge.
 			// Actual admission can defer either turn without creating usage.
 			c.MinimumScheduledRequests += count * samples
+			calls += count * samples
 		}
 		if isUpstreamCachePlan(cfg) {
 			c.MinimumScheduledRequests += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
+			calls += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
+		}
+		site, keys, keyKnown := monitoringCoverageScheduledScope(target)
+		if site != "" {
+			if calls > 0 {
+				sites[site] += calls
+			}
+			c.PeriodicSites.ScheduledRequestsPerDay += calls
+			if judge == 0 {
+				c.PeriodicSites.UnresolvedScheduledTargets--
+			}
+		}
+		for _, key := range keys {
+			if calls > 0 {
+				credentials[key] += calls
+			}
+			c.PeriodicCredentials.ScheduledAttributionsPerDay += calls
+		}
+		if keyKnown && judge == 0 {
+			c.PeriodicCredentials.UnresolvedScheduledTargets--
 		}
 	}
 	if c.UnresolvedPlans > 0 {
@@ -615,6 +647,65 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 	if !c.PlanInventoryComplete {
 		c.Warnings = append(c.Warnings, "scheduled_inventory_truncated")
 	}
+}
+
+// Only fixed native API-key routes are compiled. Managed grants, group
+// selection and auxiliary judges require independent routing evidence.
+func monitoringCoverageScheduledScope(target MonitoringProbeCoveragePlan) (string, []string, bool) {
+	a, cfg := target.Account, target.Plan.PelicanConfig
+	if target.Group || a == nil || a.ID <= 0 || target.Plan.AccountID != a.ID || a.Type != AccountTypeAPIKey || a.IsCredentialShadow() || a.HasManagedOpenAIConnections() ||
+		a.IsSyntheticUITest() || a.gatewayProtocolsPending() || a.AuthConnectionID != "" ||
+		(cfg != nil && (cfg.TestChannel == "bps" || isOpenAICodexStateProbePlan(cfg))) {
+		return "", nil, false
+	}
+	models := []string{target.Plan.ModelID}
+	if cfg != nil && len(cfg.ModelIDs) > 0 {
+		models = cfg.ModelIDs
+	}
+	for _, model := range models {
+		if a.IsExcelBPSEnabledForModel(model) || a.IsPrismBrowserEnabledForModel(model) || isOpenAIImageModel(a.GetMappedModel(model)) {
+			return "", nil, false
+		}
+	}
+	base := a.GetCredential("base_url")
+	headers := make(http.Header)
+	key := a.GetCredential("api_key")
+	if strings.TrimSpace(key) == "" {
+		return "", nil, false
+	}
+	switch a.Platform {
+	case PlatformOpenAI:
+		base = a.GetOpenAIBaseURL()
+		headers.Set("Authorization", "Bearer "+a.GetOpenAIProtocolAPIKey())
+		a.ApplyHeaderOverrides(headers)
+	case PlatformAnthropic:
+		base = a.GetBaseURL()
+		setAnthropicAPIKeyAuthHeader(headers, a, key, base)
+		a.ApplyHeaderOverrides(headers)
+	case PlatformGemini:
+		// The native Gemini test builder deliberately does not apply account
+		// header overrides, unlike Responses, Chat and Messages builders.
+		if base == "" {
+			base = geminicli.AIStudioBaseURL
+		}
+		headers.Set("x-goog-api-key", key)
+	default:
+		return "", nil, false
+	}
+	site, err := CanonicalNewAPISite(base)
+	if err != nil {
+		return "", nil, false
+	}
+	keys, known := config.UpstreamCredentialFingerprints(&http.Request{Header: headers}), true
+	confirmed := make([]string, 0, len(keys))
+	for _, fingerprint := range keys {
+		if fingerprint == config.UnverifiedUpstreamCredential {
+			known = false
+		} else {
+			confirmed = append(confirmed, fingerprint)
+		}
+	}
+	return site, confirmed, known && len(confirmed) > 0
 }
 
 func (c *MonitoringProbeCoverage) ValidateSave() error {

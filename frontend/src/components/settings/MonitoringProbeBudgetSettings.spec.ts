@@ -95,19 +95,45 @@ function billingScopes() {
 }
 
 function periodicSites() {
-  return { version: 1, scope: 'billing_and_v1', sites: 2, billing_requests_per_day: 96,
+  return { version: 2, scope: 'billing_v1_and_scheduled', sites: 2, billing_requests_per_day: 96,
     active_model_requests_per_day: 1440, origin_ping_requests_per_day: 1440,
     max_requests_per_day: 1536, site_day_capacity: 1440, over_limit_sites: 1,
-    unresolved_billing_targets: 0, unresolved_active_targets: 1 }
+    unresolved_billing_targets: 0, unresolved_active_targets: 1, unresolved_scheduled_targets: 0,
+    scheduled_requests_per_day: 0 }
 }
 
 function periodicCredentials() {
-  return { version: 1, scope: 'billing_and_v1', credential_groups: 2, new_api_authorization_groups: 1,
+  return { version: 2, scope: 'billing_v1_and_scheduled', credential_groups: 2, new_api_authorization_groups: 1,
     billing_attributions_per_day: 96, active_model_attributions_per_day: 1440,
     origin_ping_attributions_per_day: 1440, max_attributions_per_day: 2976,
     key_day_capacity: 2880, over_limit_credential_groups: 1,
-    unresolved_billing_targets: 0, unresolved_active_targets: 1 }
+    unresolved_billing_targets: 0, unresolved_active_targets: 1, unresolved_scheduled_targets: 0,
+    scheduled_attributions_per_day: 0 }
 }
+
+describe('scheduled site and credential coverage', () => {
+  it.each(['en', 'zh'])('includes scheduled contributions and unresolved plans in %s', async locale => {
+    api.getMonitoringProbeBudget.mockResolvedValue({ ...summary(), coverage: { ...coverage(),
+      periodic_sites: { ...periodicSites(), version: 2, scope: 'billing_v1_and_scheduled',
+        scheduled_requests_per_day: 240, unresolved_scheduled_targets: 2 },
+      periodic_credentials: { ...periodicCredentials(), version: 2, scope: 'billing_v1_and_scheduled',
+        scheduled_attributions_per_day: 240, unresolved_scheduled_targets: 3 } } })
+    const wrapper = await open(locale)
+    expect(wrapper.get('[data-testid="periodic-sites-contributions"]').text()).toContain('96 / 1440 / 1440 / 240')
+    expect(wrapper.get('[data-testid="periodic-credentials-contributions"]').text()).toContain('96 / 1440 / 1440 / 240')
+    expect(wrapper.get('[data-testid="probe-budget-periodic-sites"]').text()).toContain(locale === 'zh' ? '未完全归属计划 2' : '2 incompletely attributed plans')
+    expect(wrapper.get('[data-testid="probe-budget-periodic-credentials"]').text()).toContain(locale === 'zh' ? '未完全归属计划 3' : '3 incompletely attributed plans')
+  })
+
+  it('does not present the old billing/V1 scope as scheduled coverage', async () => {
+    api.getMonitoringProbeBudget.mockResolvedValue({ ...summary(), coverage: { ...coverage(),
+      periodic_sites: { ...periodicSites(), version: 1, scope: 'billing_and_v1' },
+      periodic_credentials: { ...periodicCredentials(), version: 1, scope: 'billing_and_v1' } } })
+    const wrapper = await open()
+    expect(wrapper.find('[data-testid="periodic-sites-capacity"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="periodic-credentials-capacity"]').exists()).toBe(false)
+  })
+})
 
 describe('periodic shared-credential coverage', () => {
   it.each(['en', 'zh'])('shows safe final-credential lower bounds and conclusions in %s', async locale => {
@@ -115,7 +141,7 @@ describe('periodic shared-credential coverage', () => {
       ...periodicCredentials(), key: 'PRIVATE_KEY', ciphertext: 'PRIVATE_CIPHER', source: 'PRIVATE_FINGERPRINT' } } })
     const wrapper = await open(locale)
     const panel = wrapper.get('[data-testid="probe-budget-periodic-credentials"]')
-    expect(panel.text()).toContain(locale === 'zh' ? '倍率与 V1：共享凭据日下界' : 'Billing and V1: shared-credential daily lower bounds')
+    expect(panel.text()).toContain(locale === 'zh' ? '已知周期检测：共享凭据日下界' : 'Known periodic checks: shared-credential daily lower bounds')
     expect(panel.get('[data-testid="periodic-credentials-verdict"]').text()).toContain(locale === 'zh' ? '已证明存在共享凭据超限' : 'Proven shared-credential shortfall')
     expect(panel.get('[data-testid="periodic-credentials-capacity"]').text()).toContain('2976 / 2880')
     expect(panel.get('[data-testid="periodic-credentials-contributions"]').text()).toContain('96 / 1440 / 1440')
@@ -125,7 +151,8 @@ describe('periodic shared-credential coverage', () => {
     expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toContain('69456')
   })
 
-  it.each([undefined, { ...periodicCredentials(), version: 2 }, { ...periodicCredentials(), scope: 'fleet' },
+  it.each([undefined, { ...periodicCredentials(), version: 3 },
+    { ...periodicCredentials(), scheduled_attributions_per_day: undefined }, { ...periodicCredentials(), unresolved_scheduled_targets: -1 }, { ...periodicCredentials(), scope: 'fleet' },
     { ...periodicCredentials(), credential_groups: -1 }, { ...periodicCredentials(), over_limit_credential_groups: 3 },
     { ...periodicCredentials(), new_api_authorization_groups: 3 }, { ...periodicCredentials(), origin_ping_attributions_per_day: 1.5 },
     { ...periodicCredentials(), max_attributions_per_day: 0 }, { ...periodicCredentials(), over_limit_credential_groups: 0 }])('keeps missing or malformed credential evidence unknown: %j', async credentials => {
@@ -172,7 +199,7 @@ describe('periodic shared-site coverage', () => {
       ...periodicSites(), site: 'PRIVATE_PERIODIC_SITE', key: 'PRIVATE_PERIODIC_KEY' } } })
     const wrapper = await open(locale)
     const panel = wrapper.get('[data-testid="probe-budget-periodic-sites"]')
-    expect(panel.text()).toContain(locale === 'zh' ? '倍率与 V1：共享站点日下界' : 'Billing and V1: shared-site daily lower bounds')
+    expect(panel.text()).toContain(locale === 'zh' ? '已知周期检测：共享站点日下界' : 'Known periodic checks: shared-site daily lower bounds')
     expect(panel.get('[data-testid="periodic-sites-verdict"]').text()).toContain(locale === 'zh' ? '已证明存在共享站点超限' : 'Proven shared-site shortfall')
     expect(panel.get('[data-testid="periodic-sites-capacity"]').text()).toContain('1536 / 1440')
     expect(panel.get('[data-testid="periodic-sites-contributions"]').text()).toContain('96')
@@ -184,7 +211,8 @@ describe('periodic shared-site coverage', () => {
     expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toContain('69456')
   })
 
-  it.each([undefined, { ...periodicSites(), version: 2 }, { ...periodicSites(), scope: 'fleet' },
+  it.each([undefined, { ...periodicSites(), version: 3 },
+    { ...periodicSites(), scheduled_requests_per_day: undefined }, { ...periodicSites(), unresolved_scheduled_targets: -1 }, { ...periodicSites(), scope: 'fleet' },
     { ...periodicSites(), sites: -1 }, { ...periodicSites(), over_limit_sites: 3 },
     { ...periodicSites(), active_model_requests_per_day: 1.5 }])('keeps missing or malformed periodic scope evidence unknown: %j', async sites => {
     api.getMonitoringProbeBudget.mockResolvedValue({ ...summary(), coverage: { ...coverage(), periodic_sites: sites } })

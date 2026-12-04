@@ -3,9 +3,13 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -478,6 +482,216 @@ func coveragePlan(now time.Time, group bool, cron string, models, parallel int, 
 		cfg.Quality = &QualityPolicy{Action: QualityActionObserveOnly, Judge: &QualityJudgeConfig{Kind: judge}}
 	}
 	return MonitoringProbeCoveragePlan{Group: group, Plan: ScheduledTestPlan{Enabled: true, ModelID: "model-0", CronExpression: cron, PelicanConfig: cfg, NextRunAt: &now}}
+}
+
+func TestMonitoringProbeCoverageScheduledSharedScope(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	policy := DefaultMonitoringProbeBudgetSettings()
+	policy.Enabled, policy.RequestsPerMinute, policy.RequestsPerDay, policy.RecoveryReservePercent = true, 1000, 100000, 0
+	policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 1, 1
+	accounts := coverageAccounts(1)
+	plan := coveragePlan(now, false, "* * * * *", 1, 1, "none")
+	plan.Account = &accounts[0].Account
+	plan.Plan.AccountID = accounts[0].Account.ID
+	compile := func(plans []MonitoringProbeCoveragePlan) *MonitoringProbeCoverage {
+		return CompileMonitoringProbeCoverage(policy, UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 30}, accounts, true, plans, true, nil, true, nil, true, now)
+	}
+	view := compile([]MonitoringProbeCoveragePlan{plan})
+	require.False(t, view.CanSave)
+	require.Contains(t, view.BlockingReasons, "periodic_site_capacity")
+	require.Contains(t, view.BlockingReasons, "periodic_key_capacity")
+	require.EqualValues(t, 1536, view.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, 1536, view.PeriodicSites.MaxRequestsPerDay)
+	require.EqualValues(t, 1536, view.PeriodicCredentials.MaxAttributionsPerDay)
+	require.EqualValues(t, 1, view.PeriodicCredentials.CredentialGroups)
+	require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+	require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+	policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 2, 2
+	require.True(t, compile([]MonitoringProbeCoveragePlan{plan}).CanSave)
+	policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute, policy.Enabled = 1, 1, false
+	view = compile([]MonitoringProbeCoveragePlan{plan})
+	require.True(t, view.CanSave)
+	require.EqualValues(t, 1, view.PeriodicSites.OverLimitSites)
+	plan.Plan.Enabled = false
+	require.EqualValues(t, 96, compile([]MonitoringProbeCoveragePlan{plan}).MinimumTotalRequestsPerDay)
+}
+
+func TestMonitoringProbeCoverageScheduledNativeScope(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, platform, base string
+		cfg                  *PelicanTestConfig
+		calls                int64
+	}{
+		{"openai", PlatformOpenAI, "https://relay.invalid/tenant/v1", nil, 24},
+		{"anthropic", PlatformAnthropic, "https://relay.invalid/tenant", nil, 24},
+		{"gemini", PlatformGemini, "https://relay.invalid/v1beta", nil, 24},
+		{"default openai", PlatformOpenAI, "", nil, 24},
+		{"default anthropic", PlatformAnthropic, "", nil, 24},
+		{"default gemini", PlatformGemini, "", nil, 24},
+		{"tools", PlatformOpenAI, "https://relay.invalid/v1", &PelicanTestConfig{QuestionKind: "tool_call", ParallelCount: 1}, 48},
+		{"cache", PlatformOpenAI, "https://relay.invalid/v1", &PelicanTestConfig{QuestionKind: UpstreamCacheQuestionKind, ParallelCount: 1,
+			CacheProbe: &UpstreamCacheProbeInput{Model: "model-a", IntervalsMS: []int{0, 1}, PrefixBlocks: 16, TimeoutSeconds: 10}}, 72},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := coverageAccounts(1)[0].Account
+			account.Platform, account.Credentials["base_url"] = tc.platform, tc.base
+			plan := MonitoringProbeCoveragePlan{Account: &account, Plan: ScheduledTestPlan{Enabled: true, AccountID: account.ID, ModelID: "model-a", CronExpression: "0 * * * *", NextRunAt: &now, PelicanConfig: tc.cfg}}
+			view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			require.Equal(t, tc.calls, view.MinimumTotalRequestsPerDay)
+			require.Equal(t, tc.calls, view.PeriodicSites.ScheduledRequestsPerDay)
+			require.Equal(t, tc.calls, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			require.Zero(t, view.PeriodicSites.UnresolvedScheduledTargets)
+			require.Zero(t, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			raw, err := json.Marshal(view)
+			require.NoError(t, err)
+			for _, secret := range []string{"relay.invalid", "private-coverage-fixture", config.UpstreamKeyFingerprint("private-coverage-fixture")} {
+				require.NotContains(t, string(raw), secret)
+			}
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageScheduledPhysicalAttribution(t *testing.T) {
+	for _, protocol := range []string{"responses", "chat", "messages", "gemini"} {
+		t.Run(protocol, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				switch protocol {
+				case "responses":
+					_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
+				case "chat":
+					_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+				case "messages":
+					_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_scope\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"model-a\",\"content\":[]}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+					_, _ = io.WriteString(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+				case "gemini":
+					_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n")
+				}
+			}))
+			t.Cleanup(server.Close)
+			a := coverageAccounts(1)[0].Account
+			a.Credentials["base_url"] = server.URL + "/tenant/v1"
+			a.Credentials["header_override_enabled"] = true
+			a.Credentials["header_overrides"] = map[string]any{"Authorization": "Bearer blocked-fixture", "api-key": "physical-extra-fixture"}
+			a.Extra["openai_responses_mode"] = "force_responses"
+			switch protocol {
+			case "chat":
+				a.Extra["openai_responses_mode"] = "force_chat_completions"
+			case "messages":
+				a.Platform = PlatformAnthropic
+			case "gemini":
+				a.Platform = PlatformGemini
+			}
+			budget := &monitoringBudgetRepoStub{}
+			transport := &codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+				return server.Client().Do(req)
+			}}
+			svc := &AccountTestService{accountRepo: &upstreamCacheProbeRepo{account: &a}, cfg: rawChatCompletionsTestConfig(), httpUpstream: monitoringBudgetHTTP{base: transport}}
+			svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+			result, err := svc.RunTestBackground(t.Context(), a.ID, "model-a")
+			require.NoError(t, err)
+			require.Equal(t, "success", result.Status, result.ErrorMessage)
+			site, keys, known := monitoringCoverageScheduledScope(MonitoringProbeCoveragePlan{Account: &a, Plan: ScheduledTestPlan{AccountID: a.ID, ModelID: "model-a"}})
+			require.True(t, known)
+			require.Len(t, budget.requests, 1)
+			require.Equal(t, monitoringProbeHash(site), budget.requests[0].SiteHash)
+			require.ElementsMatch(t, keys, budget.requests[0].KeyHashes, "forecast must match actual final native authentication, not the stored default key")
+			require.Equal(t, 1, budget.released)
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageScheduledFinalCredentials(t *testing.T) {
+	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
+		t.Run(platform, func(t *testing.T) {
+			a := coverageAccounts(1)[0].Account
+			a.Platform = platform
+			a.Credentials["header_override_enabled"] = true
+			a.Credentials["header_overrides"] = map[string]any{"Authorization": "Bearer blocked-fixture", "api-key": "additional-fixture"}
+			headers := make(http.Header)
+			switch platform {
+			case PlatformOpenAI:
+				headers.Set("Authorization", "Bearer "+a.GetOpenAIProtocolAPIKey())
+				a.ApplyHeaderOverrides(headers)
+			case PlatformAnthropic:
+				setAnthropicAPIKeyAuthHeader(headers, &a, a.GetCredential("api_key"), a.GetBaseURL())
+				a.ApplyHeaderOverrides(headers)
+			case PlatformGemini:
+				headers.Set("x-goog-api-key", a.GetCredential("api_key"))
+			}
+			_, got, known := monitoringCoverageScheduledScope(MonitoringProbeCoveragePlan{Account: &a, Plan: ScheduledTestPlan{AccountID: a.ID, ModelID: "model-a"}})
+			require.True(t, known)
+			require.ElementsMatch(t, config.UpstreamCredentialFingerprints(&http.Request{Header: headers}), got)
+			if platform == PlatformGemini {
+				require.Equal(t, []string{config.UpstreamKeyFingerprint("private-coverage-fixture")}, got, "Gemini native tests do not apply account header overrides")
+			} else {
+				require.Len(t, got, 2, "both confirmed native and additional final credentials are independently attributed")
+			}
+		})
+	}
+}
+
+func TestMonitoringProbeCoverageScheduledUnknownScope(t *testing.T) {
+	now := time.Now()
+	for _, change := range []string{"group", "missing account", "oauth", "managed", "shadow", "gateway", "unsupported platform", "invalid base", "missing key", "judge", "state", "mismatched account", "opaque auth"} {
+		t.Run(change, func(t *testing.T) {
+			a := coverageAccounts(1)[0].Account
+			plan := coveragePlan(now, false, "0 * * * *", 1, 1, "none")
+			plan.Account = &a
+			plan.Plan.AccountID = a.ID
+			siteUnknown, keyUnknown := int64(1), int64(1)
+			switch change {
+			case "group":
+				plan.Group = true
+			case "missing account":
+				plan.Account = nil
+			case "oauth":
+				a.Type = AccountTypeOAuth
+			case "managed":
+				a.Extra["openai_connections_managed"] = true
+			case "shadow":
+				a.ParentAccountID = &a.ID
+			case "gateway":
+				a.Platform = PlatformGateway
+			case "unsupported platform":
+				a.Platform = PlatformGrok
+			case "invalid base":
+				a.Credentials["base_url"] = "https://invalid.test?api_key=PRIVATE"
+			case "missing key":
+				delete(a.Credentials, "api_key")
+			case "judge":
+				plan.Plan.PelicanConfig.Quality = &QualityPolicy{Judge: &QualityJudgeConfig{Kind: "llm"}}
+			case "mismatched account":
+				plan.Plan.AccountID++
+			case "opaque auth":
+				siteUnknown = 0
+				a.Credentials["api_key"] = "malformed fixture"
+			case "state":
+				plan.Plan.PelicanConfig = &PelicanTestConfig{QuestionKind: OpenAICodexStateProbeQuestionKind, ParallelCount: 1}
+			}
+			view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+			require.Equal(t, siteUnknown, view.PeriodicSites.UnresolvedScheduledTargets)
+			require.Equal(t, keyUnknown, view.PeriodicCredentials.UnresolvedScheduledTargets)
+			if change == "judge" {
+				require.EqualValues(t, 24, view.PeriodicSites.ScheduledRequestsPerDay)
+				require.EqualValues(t, 48, view.MinimumTotalRequestsPerDay, "independent judge calls cannot be attributed to the tested key")
+			} else if change != "opaque auth" {
+				require.Zero(t, view.PeriodicSites.ScheduledRequestsPerDay)
+				require.Zero(t, view.PeriodicCredentials.ScheduledAttributionsPerDay)
+			}
+		})
+	}
+	plan := coveragePlan(now, false, "* * * * *", 1, 1, "none")
+	a := coverageAccounts(1)[0].Account
+	plan.Account = &a
+	plan.Plan.AccountID = a.ID
+	future := now.Add(4 * 24 * time.Hour)
+	plan.Plan.NextRunAt = &future
+	view := CompileMonitoringProbeCoverage(DefaultMonitoringProbeBudgetSettings(), UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, []MonitoringProbeCoveragePlan{plan}, true, nil, true, nil, true, now)
+	require.Zero(t, view.MinimumTotalRequestsPerDay)
+	require.Zero(t, view.PeriodicSites.Sites, "zero in-window calls must not create empty demand buckets")
+	require.Zero(t, view.PeriodicCredentials.CredentialGroups)
 }
 
 func TestMonitoringProbeCoverageScheduledModelsSamplesAndJudges(t *testing.T) {

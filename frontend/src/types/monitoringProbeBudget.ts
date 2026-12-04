@@ -154,12 +154,14 @@ export interface MonitoringProbeCoveragePeriodicCredentials {
   new_api_authorization_groups: number
   billing_attributions_per_day: number
   active_model_attributions_per_day: number
+  scheduled_attributions_per_day: number
   origin_ping_attributions_per_day: number
   max_attributions_per_day: number
   key_day_capacity: number
   over_limit_credential_groups: number
   unresolved_billing_targets: number
   unresolved_active_targets: number
+  unresolved_scheduled_targets: number
 }
 
 export interface MonitoringProbeCoveragePeriodicSites {
@@ -168,12 +170,14 @@ export interface MonitoringProbeCoveragePeriodicSites {
   sites: number
   billing_requests_per_day: number
   active_model_requests_per_day: number
+  scheduled_requests_per_day: number
   origin_ping_requests_per_day: number
   max_requests_per_day: number
   site_day_capacity: number
   over_limit_sites: number
   unresolved_billing_targets: number
   unresolved_active_targets: number
+  unresolved_scheduled_targets: number
 }
 
 export interface MonitoringProbeCoverageBillingScopes {

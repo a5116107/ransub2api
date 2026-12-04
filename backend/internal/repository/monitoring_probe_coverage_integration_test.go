@@ -17,6 +17,77 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMonitoringProbeCoverageScheduledScopePostgres(t *testing.T) {
+	for _, scope := range []string{"site", "key"} {
+		t.Run(scope, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			ctx := t.Context()
+			var account int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials)
+ VALUES('Scheduled scope','openai','apikey','{"api_key":"scheduled-private-key","base_url":"https://scheduled.invalid/tenant/v1"}') RETURNING id`).Scan(&account))
+			native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+			plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, MaxResults: 50,
+				PelicanConfig: &service.PelicanTestConfig{Prompt: "hi", ReasoningEffort: "low", ParallelCount: 2}})
+			require.NoError(t, err)
+			budget := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.RequestsPerDay, policy.RequestsPerMinute, policy.RecoveryReservePercent = 100000, 1000, 0
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 100, 100
+			if scope == "site" {
+				policy.SiteRequestsPerMinute = 1
+			} else {
+				policy.KeyRequestsPerMinute = 1
+			}
+			preview, err := budget.PreviewCoverage(ctx, policy)
+			require.NoError(t, err)
+			require.EqualValues(t, 2880, preview.MinimumTotalRequestsPerDay)
+			require.False(t, preview.CanSave, "fixed-account scheduled demand must share the existing site/key capacity")
+			reason := "periodic_" + scope + "_capacity"
+			require.Contains(t, preview.BlockingReasons, reason)
+			_, err = budget.SaveSettings(ctx, policy)
+			require.ErrorContains(t, err, reason)
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 2, 2
+			policy, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err, "exact equality repairs the shortage without changing the plan")
+			preview, err = budget.PreviewCoverage(ctx, policy)
+			require.NoError(t, err)
+			require.True(t, preview.CanSave)
+			beforeNext := *plan.NextRunAt
+			plan.PelicanConfig.ParallelCount = 3
+			_, err = native.UpdatePlan(ctx, plan)
+			require.ErrorContains(t, err, reason)
+			plan, err = native.GetPlan(ctx, plan.ID)
+			require.NoError(t, err)
+			require.Equal(t, 2, plan.PelicanConfig.ParallelCount)
+			require.True(t, beforeNext.Equal(*plan.NextRunAt), "denied writes must roll back next_run as well as configuration")
+			_, err = native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-b", CronExpression: "* * * * *", Enabled: true, MaxResults: 50})
+			require.ErrorContains(t, err, reason)
+			draft := &service.MonitoringProbePlanDraft{PlanID: plan.ID, AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, MaxResults: 50}
+			preview, err = budget.PreviewCoverage(ctx, policy, draft)
+			require.NoError(t, err)
+			require.EqualValues(t, 1440, preview.PeriodicSites.ScheduledRequestsPerDay)
+			require.EqualValues(t, 1440, preview.PeriodicCredentials.ScheduledAttributionsPerDay)
+			require.EqualValues(t, -1440, preview.PlanChange.DeltaMinimumRequestsPerDay)
+			raw, err := json.Marshal(preview)
+			require.NoError(t, err)
+			for _, secret := range []string{"scheduled.invalid", "scheduled-private-key", config.UpstreamKeyFingerprint("scheduled-private-key")} {
+				require.NotContains(t, string(raw), secret)
+			}
+			plan.Enabled = false
+			_, err = native.UpdatePlan(ctx, plan)
+			require.NoError(t, err)
+			policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute = 1, 1
+			_, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err, "pausing is a repair path")
+			for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
+				var count int
+				require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
+				require.Zero(t, count, "coverage compilation must not probe, reserve or bill")
+			}
+		})
+	}
+}
+
 func TestMonitoringProbePlanDraftSameSnapshotPostgres(t *testing.T) {
 	db, _ := newBillingAuditDatabase(t)
 	ctx := t.Context()

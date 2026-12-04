@@ -196,7 +196,17 @@ func compileMonitoringProbeCoverage(ctx context.Context, tx sqlQueryer, settings
 		}
 	}
 	if plan.Enabled {
-		proposed = append(proposed, service.MonitoringProbeCoveragePlan{Plan: *plan})
+		var raw []byte
+		if err := scanSingleRow(ctx, tx, `SELECT jsonb_build_object('ID',id,'Platform',platform,'Type',type,
+ 'Credentials',credentials,'Extra',extra,'ParentAccountID',parent_account_id)
+ FROM accounts WHERE id=$1 AND deleted_at IS NULL`, []any{draft.AccountID}, &raw); err != nil {
+			return nil, err
+		}
+		var account service.Account
+		if err := json.Unmarshal(raw, &account); err != nil {
+			return nil, err
+		}
+		proposed = append(proposed, service.MonitoringProbeCoveragePlan{Plan: *plan, Account: &account})
 	}
 	result := compile(proposed, plansComplete && len(proposed) <= monitoringCoverageInventoryLimit)
 	result.PlanChange = &service.MonitoringProbePlanChange{Version: 1, PlanID: draft.PlanID, AccountID: draft.AccountID, Enabled: draft.Enabled,
@@ -364,11 +374,12 @@ func validateMonitoringCoverageCandyWrite(ctx context.Context, tx sqlQueryer) er
 func loadMonitoringCoveragePlans(ctx context.Context, tx sqlQueryer) ([]service.MonitoringProbeCoveragePlan, bool, error) {
 	// Disabled/deleted owners do not become free coverage. Account tests also
 	// run for temporarily disabled accounts as part of their recovery rules.
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.model_id,p.cron_expression,p.pelican_config,p.next_run_at,false AS is_group
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.model_id,p.cron_expression,p.pelican_config,p.next_run_at,false AS is_group,
+ jsonb_build_object('ID',a.id,'Platform',a.platform,'Type',a.type,'Credentials',a.credentials,'Extra',a.extra,'ParentAccountID',a.parent_account_id) AS account_scope
  FROM scheduled_test_plans p JOIN accounts a ON a.id=p.account_id
  WHERE p.enabled AND a.deleted_at IS NULL
  UNION ALL
- SELECT p.id,p.model_id,p.cron_expression,p.pelican_config,p.next_run_at,true AS is_group
+ SELECT p.id,p.model_id,p.cron_expression,p.pelican_config,p.next_run_at,true AS is_group,NULL::jsonb AS account_scope
  FROM pelican_group_test_plans p JOIN groups g ON g.id=p.group_id
  WHERE p.enabled AND g.deleted_at IS NULL AND g.status='active'
  ORDER BY is_group,id LIMIT $1`, monitoringCoverageInventoryLimit+1)
@@ -384,14 +395,20 @@ func loadMonitoringCoveragePlans(ctx context.Context, tx sqlQueryer) ([]service.
 			break
 		}
 		var target service.MonitoringProbeCoveragePlan
-		var config []byte
-		if err := rows.Scan(&target.Plan.ID, &target.Plan.ModelID, &target.Plan.CronExpression, &config, &target.Plan.NextRunAt, &target.Group); err != nil {
+		var config, account []byte
+		if err := rows.Scan(&target.Plan.ID, &target.Plan.ModelID, &target.Plan.CronExpression, &config, &target.Plan.NextRunAt, &target.Group, &account); err != nil {
 			return nil, false, err
 		}
 		if len(config) > 0 {
 			if err := json.Unmarshal(config, &target.Plan.PelicanConfig); err != nil {
 				return nil, false, err
 			}
+		}
+		if len(account) > 0 {
+			if err := json.Unmarshal(account, &target.Account); err != nil {
+				return nil, false, err
+			}
+			target.Plan.AccountID = target.Account.ID
 		}
 		target.Plan.Enabled = true
 		plans = append(plans, target)

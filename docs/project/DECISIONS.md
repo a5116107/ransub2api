@@ -6372,3 +6372,23 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 最终31667的真实PG Candy双轮65.375s/2pass与仓储vet4.750s全部exit0；完整仓储规则11299在56.203s输出0 issues/exit0，再独立补跑完整service原规则5.344s同为0 issues/exit0，避免把上一条包含仓储错误的命令当作服务成功命令。终稿4Go路径0b18126f/UI4673f0aa；生产及其已匹配Win352/PG38/Linux输入未变，只移除测试的未用返回对象，保留原失败和终稿专项；UI118/Edge56/构建均匹配终稿。
 - 原12.1.61/任务行及STATE标D8.12本地done，原28项20done/8进行中保持。无新调用/预算额度/Token推测/schema/业务路由，回退保留原计划/预算/计量，只失去本项存前门与原因优先展示。Linux/PG/Redis/浏览器/Vite及lint消费者全部退出，专用Docker/Testcontainers查询无残留，18442无监听，原scratch仅两历史文件；脚本全部stdin，无新源码/构建副本或待清脚本。历史宿主拒删不重试，原web/dist单目录构建复用，未宣称新磁盘释放。随后仅原分支本地提交并同步自有origin，Git HEAD/远程tip为交付身份，不CI/PR/合并/发行/部署；原全局目标继续active。
+
+
+## 2026-12-04 D8.13：定时账号检测的站点与共享 Key 周期归属
+
+- 继承 b5368b2a5／唯一 H 盘工作树与原开发分支，先保存原设计12.1.62合同。本机 Docker 29.1.3 和 Ubuntu WSL 已可用，确认后未全局重启、关停现有容器或改动其他项目数据；本轮仍仅本地修复／提交同步，不CI／PR／发布／生产。
+- 真实 PG 首次新夹具缺 ReasoningEffort，原校验返回 invalid reasoning effort，未构成业务红测；修正夹具后 site/key 两项明确复现：2880 日调用、局部每分钟1次而错误 CanSave。原同快照库存及草稿现在读取最小账号投影，固定原生 OpenAI／Anthropic／Gemini API Key 计划按最终认证和原物理样本下界归集；工具两发、缓存冷暖轮计入，独立判题不借被测账号归属，动态分组／托管／影子／其余协议继续未知。无新表／worker／设置／出站，不增加原全局调用量。
+- 回包升级原 periodic_sites／periodic_credentials 为 version2、billing_v1_and_scheduled，只新增定时贡献及未完全归属计划数。旧前端／旧后端交叉使用时保持未知，不把仅倍率／V1的旧覆盖当新覆盖；后台中英原因同步原位替换，没有第二套面板或计算。内部 Account 投影显式 json:"-"，管理员回包仍不含端点、密钥或指纹。
+- 首 UI 红测3项复现新范围未显示／旧范围误当覆盖。新测试曾因脚本局部字符串替换误改测试变量而编译失败，已原位修正。真实请求交互测试最初漏 Anthropic message_start，且错误假设 Authorization 可被覆写；现用完整原生起始帧，保留原禁止覆写认证头的规则，用允许的 api-key 附加头及畸形原凭据验证多凭据／未知边界，不放宽生产校验。
+- 终稿 Win unit race 相关测试双轮11.436s退出0，含四种原生真实 loopback HTTP与最终预算 SiteHash／KeyHashes逐一核对、额外凭据、不支持／错账号／未来窗口／未知判题、两发及冷暖轮；原首完整 PG 双轮446.415s退出0。随后将 Gemini 默认域字面量改为原 geminicli 常量（值不变），沿最终源码重验完整 PG／管理员 HTTP／FIFO故障恢复，结果待原句柄取得。Windows unit,integration vet 与全部 cmd 构建已输出 WINDOWS_D8_13_VET_BUILD_OK，退出0。
+- 浏览器初两次夹具把 /src/api/index.ts 当 API 拦截，导致首屏超时；捕获失败 URL 后仅将拦截范围改为 /api/v1/，未修改应用或放宽断言。终稿 Edge 中英390／1440×明暗8组合66检查全部通过：32GET／40预演／8保存，8次显式503验证失败撤旧与恢复，零 pageerror／未预期接口；保存重读、旧范围未知及键盘刷新已验。截图仅当前卡片，已目视核对；脚本经 stdin 执行，无新增脚本／源码副本，Vite和浏览器 finally 退出，18442无监听。UI122／API7／词条3共132项、vue-tsc／ESLint均退出0，原单目录 Vite 构建1m2s退出0；既有大chunk／Browserslist／动态导入提示保留，无新增抑制。
+
+- 最终真实 PG／管理员 HTTP／FIFO恢复272.854s退出0：100条pass事件、0fail／skip，含预算与计划并发、全局／站点／Key三种HTTP拒存及调额恢复、创建／更新回滚（含next_run）、草稿负差量／只读／权限／隐私和真实队列故障恢复。原专用 Testcontainers退出无残留。原HTTP日志按事件分块，轻量采集的frames为0，只将pass计数视为本次命令摘要，不把空frames声称已保存HTTP快照；完整HTTP断言实际已运行。终稿5Go指纹749a0f2ab5e0／5UI2f7e6ac8202f；Linux及完整规则仍待原句柄，不提前标done。
+
+- 原完整 service／repository（含子包）unit,integration 规则已输出0 issues／exit0，未用diff／fast过滤、禁用规则或抑制。当前仅 Linux 原句柄17719仍执行；5Go／5UI指纹与Win／PG100／UI132／Edge66相符，未再次修改已验证源码。gofmt与git diff --check均干净，旧 billing_and_v1 在生产前后端实现中为0处，仅保留两条旧回包负例。
+
+- 独立核对后续归属边界：QualityJudgeConfig配置的是GroupID而非固定账号，quality_judge按当前可调度候选选路；JEV在每次尝试重读设置并轮换可用Key及对应base。原计划JSON不证明下一发归属，故本项对其只计原全局调用下界及未完全归属计划，未借被测账号／同站点猜测同Key。后续需从完整候选集合或实际发送证据设计共享约束，仍归原D8父验收。
+
+- Linux原句柄17719最终exit0：Go1.27.4、Ubuntu WSL、同一H主树／原模块和构建缓存／禁网／2并发，相关unit双轮0.542s、unit,integration vet和全部cmd构建输出LINUX_D8_13_TEST_VET_BUILD_OK。此前较长无输出阶段为跨文件系统加载／编译，已观察到各阶段Go子进程推进，没有重启整机／WSL／Docker或另起源码副本；不把总等待时间混称测试执行时长。Win实际请求交互／race与PG100、UI132／Edge66及完整规则0均匹配最终5Go749a0f2ab5e0／5UI2f7e6ac8202f。
+- D8.13在原12.1.62／原任务行及STATE标本地done，原28项20done／8进行中保持。无迁移／新探测／路由策略，回退原应用保持计划、预算、计量，仅失去此归集／存前保护；未知判题／分组及托管不被补成已知或严格资格。仅同步原自有开发分支，CI工作流仅手动触发、发行push只针对production，本轮不触发任何工作流／PR／合并／生产。
+- 资源分类沿原位置：当前前端构建复用backend/internal/web/dist（既有输出／拒删边界保留），Go／模块及Vite依赖为可复用缓存；原外部证据目录只增加最小PG摘要、浏览器摘要和两张卡片截图。脚本均stdin，无临时源码／应用／镜像副本。隔离PG／Redis／Ryuk、浏览器／Vite及Go消费者已退出，原Go编译scratch自动回收；不删除其他项目、历史拒删路径或共享缓存，也不宣称新磁盘释放。交付身份按Git HEAD与origin分支tip核对。
