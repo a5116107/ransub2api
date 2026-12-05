@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.1 verified/aeff8069b+diff;one H tree.
+C1.1 verified+synced/6aa384499;one H tree.
 Win race2910;UI470;PG Win150.320s/Linux162.169s;Edge8x2.
-Next C1.2/C2;commit+push pending;no CI/PR/prod.
+Next C1.2/C2;dev sync only;no CI/PR/prod.
 28=20done/8open;fixtures stopped;all checks exit0.
 <!-- resume:end -->
 ## 目标与入口
