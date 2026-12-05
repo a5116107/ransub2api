@@ -211,6 +211,8 @@ type openAIProfitControlGate struct {
 	procurementGroup   func(context.Context) (*Group, error)
 	qualityReader      QualityScopeEvidenceReader
 	qualityCache       *sync.Map
+	cacheReader        ProcurementCacheScopeEvidenceReader
+	cacheEvidence      *sync.Map
 	availabilityReader AccountAvailabilityReader
 	availabilityCache  *sync.Map
 	textCost           func(context.Context, *Account, *AvailabilityRequestScope) *ProcurementComponentPricePreview
@@ -402,6 +404,8 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 		procurementGroup:   procurementPolicyGroupReader(s.schedulerSnapshot, nil, *groupID),
 		qualityReader:      procurementQualityReader(s.schedulerSnapshot, nil),
 		qualityCache:       &sync.Map{},
+		cacheReader:        procurementCacheReader(s.schedulerSnapshot, nil),
+		cacheEvidence:      &sync.Map{},
 		availabilityReader: procurementAvailabilityReader(s.schedulerSnapshot, s.availabilityReader),
 		availabilityCache:  &sync.Map{},
 		textCost:           procurementTextCostEvaluator(s.channelService, billingGroup, downstream, pricingAt, group.ProfitMinMargin, group.ProfitSafetyBuffer),
@@ -475,6 +479,10 @@ func openAIProfitControlVetoReason(ctx context.Context, account *Account) (bool,
 		return true, reason
 	}
 	if reason := procurementAvailabilityCandidateVetoReason(ctx, account); reason != "" {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
+		return true, reason
+	}
+	if reason := procurementCacheCandidateVetoReason(ctx, account); reason != "" {
 		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
 		return true, reason
 	}
@@ -576,6 +584,8 @@ type openAIProfitControlGroupStats struct {
 	vetoCatalog             atomic.Int64
 	vetoQuality             atomic.Int64
 	vetoQualityUnknown      atomic.Int64
+	vetoCache               atomic.Int64
+	vetoCacheUnknown        atomic.Int64
 	vetoAvailability        atomic.Int64
 	vetoAvailabilityUnknown atomic.Int64
 	refreshFailures         atomic.Int64
@@ -638,6 +648,10 @@ func (o *openAIProfitControlObserver) recordVeto(groupID int64, platform string,
 		s.vetoQuality.Add(1)
 	case "procurement_quality_unavailable", "procurement_model_behavior_unavailable":
 		s.vetoQualityUnknown.Add(1)
+	case "procurement_cache_failed":
+		s.vetoCache.Add(1)
+	case "procurement_cache_unavailable":
+		s.vetoCacheUnknown.Add(1)
 	case "procurement_availability_failed":
 		s.vetoAvailability.Add(1)
 	case "procurement_availability_unavailable":
@@ -691,6 +705,8 @@ func (o *openAIProfitControlObserver) maybeLog(groupID int64, platform string, t
 		"veto_procurement_policy_unavailable_total", s.vetoPolicy.Load(),
 		"veto_procurement_quality_failed_total", s.vetoQuality.Load(),
 		"veto_procurement_quality_unknown_total", s.vetoQualityUnknown.Load(),
+		"veto_procurement_cache_failed_total", s.vetoCache.Load(),
+		"veto_procurement_cache_unknown_total", s.vetoCacheUnknown.Load(),
 		"veto_procurement_availability_failed_total", s.vetoAvailability.Load(),
 		"veto_procurement_availability_unknown_total", s.vetoAvailabilityUnknown.Load(),
 		"veto_text_cost_failed_total", s.vetoTextCost.Load(),

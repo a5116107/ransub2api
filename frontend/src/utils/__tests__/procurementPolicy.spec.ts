@@ -5,6 +5,29 @@ import { applyProcurementEvidenceTemplate, cloneProcurementPolicy, parseProcurem
 const policy = (min_rate: string | null = '0.02', max_rate: string | null = '0.03'): GroupProcurementPolicy =>
   ({ version: 1, revision: 1, min_rate, max_rate })
 
+describe('explicit current cache requirement', () => {
+  const base: GroupProcurementPolicy = { version: 10, revision: 3, min_rate: null, max_rate: null, sources: { account_ids: null }, buckets: { codes: null }, quality: 'current_answer', availability: 'current_state', source_group_ids: [11], evidence_template: { version: 1, code: 'answer_availability' }, text_cost: 'required', model_behavior: 'answer_fingerprint', cache: { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 2 } }
+  it('preserves independent requirements through copying, templates and commands', () => {
+    expect(validateProcurementPolicy(base)).toBeNull()
+    const copy = cloneProcurementPolicy(base)
+    copy.cache!.min_token_hit_rate = 0.9
+    expect(base.cache!.min_token_hit_rate).toBe(0.8)
+    expect(applyProcurementEvidenceTemplate(base, 'custom')).toMatchObject({ version: 10, cache: base.cache, model_behavior: 'answer_fingerprint', quality: 'current_answer', text_cost: 'required' })
+    expect(procurementPolicyCommand(base, cloneProcurementPolicy(base))).toBeUndefined()
+    expect(procurementPolicyCommand(copy, base)?.cache?.min_token_hit_rate).toBe(0.9)
+    expect(validateProcurementPolicy({ ...base, cache: { mode: 'not_required' } })).toBeNull()
+  })
+  it.each([undefined, null, {}, { mode: 'current_probe' }, { mode: 'identity_cache' }, { mode: 'not_required', min_token_hit_rate: null }, { mode: 'current_probe', min_token_hit_rate: 0, min_warm_rounds: 2 }, { mode: 'current_probe', min_token_hit_rate: NaN, min_warm_rounds: 2 }, { mode: 'current_probe', min_token_hit_rate: 1.01, min_warm_rounds: 2 }, { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 0 }, { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 6 }, { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 1.5 }])('rejects incomplete or ambiguous cache requirements: %j', cache => {
+    expect(validateProcurementPolicy({ ...base, cache } as never)).toBe('cacheFormat')
+  })
+  it('rejects version smuggling without changing legacy products', () => {
+    expect(validateProcurementPolicy({ ...base, version: 9 })).toBe('cacheFormat')
+    const old = { ...base, version: 9 }; delete old.cache
+    expect(validateProcurementPolicy(old)).toBeNull()
+    expect(validateProcurementPolicy({ ...base, version: 11 })).toBe('unsupported')
+  })
+})
+
 describe('explicit model behavior requirement', () => {
   const base: GroupProcurementPolicy = { version: 9, revision: 3, min_rate: null, max_rate: null, sources: { account_ids: null }, buckets: { codes: null }, quality: 'current_answer', availability: 'current_state', source_group_ids: [11], evidence_template: { version: 1, code: 'answer_availability' }, text_cost: 'required', model_behavior: 'answer_fingerprint' }
   it('preserves the requirement through templates, copying and command generation', () => {
@@ -124,7 +147,7 @@ describe('approved source-group contract', () => {
   expect(validateProcurementPolicy(missing)).toBe('unsupported')
   for (const ids of [[0], [-1], [2, 2], [Number.MAX_SAFE_INTEGER + 1], Array.from({ length: 65 }, (_, i) => i + 1)]) expect(validateProcurementPolicy({ ...base, source_group_ids: ids })).toBe('sourceGroupFormat')
   expect(validateProcurementPolicy({ ...base, version: 5 })).toBe('sourceGroupFormat')
-  expect(validateProcurementPolicy({ ...base, version: 10 })).toBe('unsupported')
+  expect(validateProcurementPolicy({ ...base, version: 11 })).toBe('unsupported')
  })
 })
 

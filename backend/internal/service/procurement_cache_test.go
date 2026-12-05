@@ -1,0 +1,328 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"errors"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/stretchr/testify/require"
+)
+
+type procurementCacheTestReader func(context.Context, *Account, AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error)
+
+func (f procurementCacheTestReader) ReadProcurementCacheScopeEvidence(ctx context.Context, a *Account, s AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error) {
+	return f(ctx, a, s)
+}
+
+func procurementCachePolicy() *ProcurementPolicy {
+	rate, rounds := .8, 1
+	return &ProcurementPolicy{Version: 10, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "not_required", Availability: "not_required", TextCost: "not_required", ModelBehavior: "not_required", EvidenceTemplate: &domain.ProcurementEvidenceTemplate{Version: 1, Code: "custom"}, Cache: &domain.ProcurementCacheRequirement{Mode: "current_probe", MinTokenHitRate: &rate, MinWarmRounds: &rounds}}
+}
+
+func procurementCacheFixture() (*Account, *ProcurementCacheScopeEvidence) {
+	plan, result, at := cacheEvidenceFixture()
+	result.CacheProbeValidity = AssessUpstreamCacheProbeValidity(result, plan.UpdatedAt, plan.Enabled, at, &QualityMeasurementRouteValidity{Status: "matching", Reason: "route_matches"})
+	account := &Account{ID: plan.AccountID}
+	return account, AssessProcurementCacheScopeEvidence(account, *result.PelicanConfig.CacheProbeResult.Rounds[0].Scope, result, at)
+}
+
+func TestProcurementCacheCurrentExactThreshold(t *testing.T) {
+	for _, scenario := range []string{"pass", "low", "no-hit", "few-rounds", "expired", "superseded", "future-version", "missing-source", "nan", "overflow", "no-deadline", "different-clock", "function", "ws", "off", "old"} {
+		t.Run(scenario, func(t *testing.T) {
+			_, e := procurementCacheFixture()
+			policy, at, want := procurementCachePolicy(), e.EvaluatedAt, "procurement_cache_unavailable"
+			switch scenario {
+			case "pass":
+				want = ""
+			case "low":
+				*e.TokenHitRate, want = .79, "procurement_cache_failed"
+			case "no-hit":
+				*e.TokenHitRate, *e.RequestHitRate, want = 0, 0, "procurement_cache_failed"
+			case "few-rounds":
+				*policy.Cache.MinWarmRounds = 2
+			case "expired":
+				e.ValidUntil = &at
+			case "superseded":
+				e.State, e.Reason = "unknown", "measurement_superseded"
+			case "future-version":
+				e.Version = 2
+			case "missing-source":
+				e.Source = "downstream_key_traffic"
+			case "nan":
+				*e.TokenHitRate = math.NaN()
+			case "overflow":
+				*e.RequestHitRate = 2
+			case "no-deadline":
+				e.ValidUntil = nil
+			case "different-clock":
+				at = at.Add(time.Second)
+			case "function":
+				e.Scope.Capability = "client_function"
+			case "ws":
+				e.Scope.Protocol = "responses_ws_v2"
+			case "off", "old":
+				if scenario == "off" {
+					policy.Cache = &domain.ProcurementCacheRequirement{Mode: "not_required"}
+				} else {
+					policy.Version, policy.Cache = 9, nil
+				}
+				require.Nil(t, ProcurementCache(policy, e, at))
+				return
+			}
+			require.Equal(t, want, procurementCacheReason(policy.Cache, e, at))
+			preview := ProcurementCache(policy, e, at)
+			require.NotNil(t, preview)
+			expected := "unknown"
+			switch want {
+			case "":
+				expected = "pass"
+			case "procurement_cache_failed":
+				expected = "fail"
+			}
+			require.Equal(t, expected, preview.State)
+			*preview.Requirement.MinTokenHitRate = 1
+			require.Equal(t, .8, *policy.Cache.MinTokenHitRate, "preview must not mutate product authority")
+		})
+	}
+}
+
+func TestProcurementCacheCandidateNeverAuthorizesFinalSend(t *testing.T) {
+	for _, scenario := range []string{"new-failure", "other-account", "other-model", "other-tier", "wire-unconfirmed", "nil-scope", "read-error", "slow-read"} {
+		t.Run(scenario, func(t *testing.T) {
+			account, evidence := procurementCacheFixture()
+			gate := &openAIProfitControlGate{procurementPolicy: procurementCachePolicy(), cacheEvidence: &sync.Map{}}
+			calls := 0
+			gate.cacheReader = procurementCacheTestReader(func(context.Context, *Account, AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error) {
+				calls++
+				if calls == 1 {
+					return evidence, nil
+				}
+				copy := *evidence
+				switch scenario {
+				case "new-failure":
+					copy.State = "unknown"
+				case "other-account":
+					copy.AccountID++
+				case "other-model":
+					copy.Scope.Model = "other"
+				case "other-tier":
+					copy.Scope.ServiceTier = "priority"
+				case "read-error":
+					return nil, errors.New("authority offline")
+				case "slow-read":
+					until := copy.EvaluatedAt.Add(time.Millisecond)
+					copy.ValidUntil = &until
+					time.Sleep(3 * time.Millisecond)
+				}
+				return &copy, nil
+			})
+			require.Empty(t, procurementCacheScopeVetoReason(t.Context(), gate, account, &evidence.Scope))
+			require.Empty(t, procurementCacheScopeVetoReason(t.Context(), gate, account, &evidence.Scope))
+			require.Equal(t, 1, calls)
+			ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, gate)
+			ctx = context.WithValue(ctx, procurementActualScopeKey{}, func() *AvailabilityRequestScope {
+				if scenario == "nil-scope" {
+					return nil
+				}
+				return &evidence.Scope
+			})
+			if scenario == "wire-unconfirmed" {
+				ctx = context.WithValue(ctx, procurementQualityWireConfirmedKey{}, func() bool { return false })
+			}
+			require.Equal(t, "procurement_cache_unavailable", procurementCacheCandidateVetoReason(ctx, account))
+		})
+	}
+}
+
+type procurementCacheGroupAuthority struct {
+	GroupRepository
+	ProcurementCacheScopeEvidenceReader
+}
+
+func TestProcurementCachePostSlotAndRegionalAuthority(t *testing.T) {
+	account := billingCandidateAccount(t, 901, billingApplicabilityEntry("responses_http", "priority", true))
+	group := profitControlTestGroup(7, 0, 0)
+	group.ProcurementPolicy = procurementCachePolicy()
+	ctx := billingCandidateContext(t, &OpenAIGatewayService{}, group, `{"model":"gpt-fixture","input":"fixture","stream":true,"service_tier":"priority"}`)
+	gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
+	gate.procurementGroup = func(context.Context) (*Group, error) { return group, nil }
+	state, calls := "current", 0
+	reader := procurementCacheTestReader(func(_ context.Context, a *Account, scope AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error) {
+		calls++
+		_, e := procurementCacheFixture()
+		e.AccountID, e.Scope, e.State = a.ID, scope, state
+		return e, nil
+	})
+	gate.cacheReader, gate.cacheEvidence = reader, &sync.Map{}
+	for _, next := range []string{"current", "unknown", "current"} {
+		state, calls = next, 0
+		_, vetoed, reason := profitControlVetoLatest(ctx, account, nil)
+		require.Equal(t, state != "current", vetoed, reason)
+		require.Equal(t, 1, calls)
+	}
+	repo := &procurementCacheGroupAuthority{ProcurementCacheScopeEvidenceReader: reader}
+	snapshot := &SchedulerSnapshotService{groupRepo: repo, localSnapshotReader: &LocalSchedulerSnapshotStore{}}
+	require.Nil(t, procurementCacheReader(snapshot, repo), "regions do not borrow primary evidence")
+	snapshot.localSnapshotReader = nil
+	require.Same(t, repo, procurementCacheReader(snapshot, nil))
+	require.Same(t, repo, procurementCacheReader(nil, repo))
+}
+
+func TestProcurementCacheBothSchedulersKeepBinding(t *testing.T) {
+	for _, engine := range []string{"true", "false"} {
+		t.Run(engine, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			entry := billingApplicabilityEntry("responses_http", "priority", true)
+			first, second := billingCandidateAccount(t, 901, entry), billingCandidateAccount(t, 902, entry)
+			cache := &stubGatewayCache{sessionBindings: map[string]int64{"cache-sticky": first.ID}}
+			concurrency := &upstreamCostTrackingConcurrencyCache{loadMap: map[int64]*AccountLoadInfo{first.ID: {AccountID: first.ID}, second.ID: {AccountID: second.ID}}}
+			svc := &OpenAIGatewayService{cache: cache, accountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{*first, *second}}, rateLimitService: newOpenAIAdvancedSchedulerRateLimitService(engine), concurrencyService: NewConcurrencyService(concurrency)}
+			group := profitControlTestGroup(7, 0, 0)
+			group.ProcurementPolicy = procurementCachePolicy()
+			for _, state := range []string{"first-low", "first-recovers"} {
+				ctx := billingCandidateContext(t, svc, group, `{"model":"gpt-fixture","input":"fixture","stream":true,"service_tier":"priority"}`)
+				gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
+				gate.cacheReader = procurementCacheTestReader(func(_ context.Context, a *Account, scope AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error) {
+					_, e := procurementCacheFixture()
+					e.AccountID, e.Scope = a.ID, scope
+					if state == "first-low" && a.ID == first.ID {
+						*e.TokenHitRate = .1
+					}
+					return e, nil
+				})
+				for _, session := range []string{"", "cache-sticky"} {
+					selected, _, err := svc.SelectAccountWithScheduler(ctx, &group.ID, "", session, "gpt-fixture", nil, OpenAIUpstreamTransportAny, false)
+					require.NoError(t, err)
+					require.NotNil(t, selected)
+					if state == "first-low" {
+						require.Equal(t, second.ID, selected.Account.ID)
+					}
+					if selected.ReleaseFunc != nil {
+						selected.ReleaseFunc()
+					}
+				}
+				require.Equal(t, first.ID, cache.sessionBindings["cache-sticky"])
+				require.Zero(t, cache.deletedSessions["cache-sticky"])
+			}
+		})
+	}
+}
+
+func TestProcurementCacheNativeGeminiShape(t *testing.T) {
+	for _, settings := range []string{``, `,"generationConfig":{"thinkingConfig":{"thinkingBudget":0}}`, `,"generationConfig":{"thinkingConfig":{"thinkingLevel":"high"}}`} {
+		request := httptest.NewRequest(http.MethodPost, "https://scope.invalid/v1beta/models/gemini-fixture:streamGenerateContent?alt=sse", nil)
+		payload := []byte(`{"contents":[{"role":"user","parts":[{"text":"scope"}]}]` + settings + `}`)
+		scope := availabilityScopeForRequest(request, payload)
+		require.NotNil(t, scope)
+		require.True(t, procurementCacheScopeShapeKnown(*scope))
+		require.False(t, availabilityEvidenceScopeShapeKnown(*scope), "cache shape must not expand answer or price evidence")
+		for _, field := range []string{"tier", "summary", "verbosity", "thinking", "version", "options", "connection"} {
+			other := *scope
+			switch field {
+			case "tier":
+				other.ServiceTier = "priority"
+			case "summary":
+				other.ReasoningSummary = "auto"
+			case "verbosity":
+				other.TextVerbosity = "low"
+			case "thinking":
+				other.ThinkingMode = "adaptive"
+			case "version":
+				other.Version = 3
+			case "options":
+				other.ProtocolOptions = "unknown"
+			case "connection":
+				other.ConnectionScope = "other"
+			}
+			require.False(t, procurementCacheScopeShapeKnown(other), field)
+		}
+	}
+}
+
+func TestProcurementCacheHTTPZeroSendAndRecovery(t *testing.T) {
+	for _, platform := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
+		t.Run(platform, func(t *testing.T) {
+			var sends int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sends++; w.WriteHeader(http.StatusOK) }))
+			defer server.Close()
+			account := billingCandidateAccount(t, 901, billingApplicabilityEntry("responses_http", "priority", true))
+			account.Extra, account.Credentials["base_url"] = map[string]any{}, server.URL
+			account.Platform = platform
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: &turnAdmissionRepo{account: account}}
+			group := profitControlTestGroup(7, 0, 0)
+			group.Platform = platform
+			group.ProcurementPolicy = procurementCachePolicy()
+			gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, threshold: 1, procurementPolicy: group.ProcurementPolicy, procurementGroup: func(context.Context) (*Group, error) { return group, nil }, cacheEvidence: &sync.Map{}}
+			state := "unknown"
+			gate.cacheReader = procurementCacheTestReader(func(_ context.Context, a *Account, s AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error) {
+				require.True(t, procurementCacheScopeShapeKnown(s), "%+v", s)
+				_, e := procurementCacheFixture()
+				e.AccountID, e.Scope, e.State = a.ID, s, state
+				return e, nil
+			})
+			ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, gate)
+			for _, next := range []string{"unknown", "current", "unknown", "current"} {
+				state = next
+				engines := []string{"native"}
+				if platform == PlatformOpenAI {
+					engines = append(engines, "openai")
+				}
+				for _, engine := range engines {
+					before := sends
+					path, body := "/v1/responses", `{"model":"gpt-fixture","input":"fixture","stream":true,"service_tier":"priority"}`
+					if platform == PlatformAnthropic {
+						path, body = strings.TrimPrefix(buildAnthropicMessagesURL(server.URL), server.URL), `{"model":"gpt-fixture","messages":[{"role":"user","content":"fixture"}],"stream":true,"max_tokens":8}`
+					}
+					if platform == PlatformGemini {
+						path, body = "/v1beta/models/gpt-fixture:streamGenerateContent?alt=sse", `{"contents":[{"role":"user","parts":[{"text":"fixture"}]}]}`
+					}
+					req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, strings.NewReader(body))
+					require.NoError(t, err)
+					switch platform {
+					case PlatformAnthropic:
+						req.Header.Set("X-Api-Key", account.GetCredential("api_key"))
+					case PlatformGemini:
+						req.Header.Set("X-Goog-Api-Key", account.GetCredential("api_key"))
+					default:
+						req.Header.Set("Authorization", "Bearer "+account.GetCredential("api_key"))
+					}
+					require.NotNil(t, configuredAPIKeyRouteForRequest(account, req, ""), "physical identity for %s", platform)
+					var guarded *http.Request
+					if engine == "native" {
+						guarded, err = guardGatewayUpstreamRequest(req, account, &gatewayFinalAdmissionRepo{latest: account}, svc.cfg)
+					} else {
+						guarded, err = svc.guardOpenAIProfitRequest(req, account)
+					}
+					if next == "unknown" {
+						var denied *OpenAITurnAdmissionError
+						require.ErrorAs(t, err, &denied)
+						require.Equal(t, "procurement_cache_unavailable", denied.Reason)
+						require.Equal(t, before, sends)
+						continue
+					}
+					require.NoError(t, err)
+					response, sendErr := server.Client().Do(guarded)
+					require.NoError(t, sendErr)
+					require.NoError(t, response.Body.Close())
+				}
+			}
+			expected := 2
+			if platform == PlatformOpenAI {
+				expected = 4
+			}
+			require.Equal(t, expected, sends)
+		})
+	}
+}

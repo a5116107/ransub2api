@@ -911,6 +911,17 @@ describe('administrator product price impact in the existing operations journey'
 })
 
 describe('persisted source scope review compatibility', () => {
+  it.each(['valid', 'missing-gate', 'foreign-account', 'contradiction'])('validates the saved cache requirement in %s scope review', mode => {
+    const value = scopedManagementPreviewFixture(), row = value.scope_reviews![0]!, product = row.product_procurement!, gates = product.evaluated_gates!
+    product.cache = { version: 1, state: 'pass', reason: 'cache_passed', requirement: { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 2 }, evidence: { version: 1, account_id: row.account_id, scope: { ...row.scope }, state: 'current', reason: 'observation_current', source: 'synthetic_upstream_reported_usage', evaluated_at: value.observed_at, valid_until: value.expires_at, plan_id: 5, result_id: 51, warm_rounds: 2, token_hit_rate: 0.8, request_hit_rate: 1 } }
+    gates.version = 10; gates.passed_gates++; gates.required_gates++
+    gates.gates!.push({ key: 'cache', state: 'pass', reason: 'cache_passed', valid_until: value.expires_at })
+    if (mode === 'missing-gate') gates.gates!.pop()
+    if (mode === 'foreign-account') product.cache.evidence!.account_id++
+    if (mode === 'contradiction') product.cache.evidence!.token_hit_rate = 0.1
+    expect(validProcurementManagementPreview(value, 2, [9])).toBe(mode === 'valid')
+  })
+
   it('validates v2 saved state and its current gate preview without granting qualification', () => {
     const preview = scopedManagementPreviewFixture()
     expect(validProcurementManagementState(preview.state, 2)).toBe(true)

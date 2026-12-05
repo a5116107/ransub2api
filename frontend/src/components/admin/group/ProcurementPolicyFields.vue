@@ -27,6 +27,22 @@
       </select>
       <span class="block break-words text-xs text-gray-500">{{ t(`${p}.modelBehaviorHint`) }}</span>
     </label>
+    <div v-if="!unsupported" class="space-y-2">
+      <label :for="`${idPrefix}-cache`" class="input-label">{{ t(`${p}.cacheTitle`) }}</label>
+      <select :id="`${idPrefix}-cache`" class="input" data-testid="procurement-cache" :value="modelValue?.cache?.mode ?? 'not_required'" @change="setCache(($event.target as HTMLSelectElement).value)">
+        <option value="not_required">{{ t(`${p}.cacheOff`) }}</option>
+        <option value="current_probe">{{ t(`${p}.cacheRequired`) }}</option>
+      </select>
+      <div v-if="modelValue?.cache?.mode === 'current_probe'" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label class="block text-sm" :for="`${idPrefix}-cache-rate`">{{ t(`${p}.cacheMinRate`) }}
+          <input :id="`${idPrefix}-cache-rate`" class="input" data-testid="procurement-cache-rate" type="number" min="0.01" max="100" step="0.01" :value="(modelValue.cache.min_token_hit_rate ?? 0) * 100" :aria-invalid="error === 'cacheFormat'" @input="setCacheThreshold('min_token_hit_rate', Number(($event.target as HTMLInputElement).value) / 100)" />
+        </label>
+        <label class="block text-sm" :for="`${idPrefix}-cache-rounds`">{{ t(`${p}.cacheMinRounds`) }}
+          <input :id="`${idPrefix}-cache-rounds`" class="input" data-testid="procurement-cache-rounds" type="number" min="1" max="5" step="1" :value="modelValue.cache.min_warm_rounds" :aria-invalid="error === 'cacheFormat'" @input="setCacheThreshold('min_warm_rounds', Number(($event.target as HTMLInputElement).value))" />
+        </label>
+      </div>
+      <p class="break-words text-xs text-gray-500 dark:text-gray-400">{{ t(`${p}.cacheHint`) }}</p>
+    </div>
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <label :for="`${idPrefix}-min`" class="input-label">{{ t('admin.groups.profitControl.procurement.min') }}</label>
@@ -148,6 +164,7 @@
       <p v-if="latestPolicy !== undefined && !latestError" class="break-words" data-testid="procurement-latest-template">{{ t(`${p}.latestTemplate`) }}: {{ t(`${p}.${latestPolicy?.evidence_template?.code === 'answer_availability' ? 'templateMonitored' : latestPolicy?.evidence_template?.code === 'custom' ? 'templateCustom' : 'templateLegacy'}`) }}</p>
       <p v-if="latestPolicy !== undefined && !latestError" class="break-words" data-testid="procurement-latest-text-cost">{{ t(`${p}.textCostTitle`) }}: {{ t(`${p}.${latestPolicy?.text_cost === 'required' ? 'textCostRequired' : 'textCostOff'}`) }}</p>
       <p v-if="latestPolicy !== undefined && !latestError" class="break-words" data-testid="procurement-latest-model-behavior">{{ t(`${p}.modelBehaviorTitle`) }}: {{ t(`${p}.${latestPolicy?.model_behavior === 'answer_fingerprint' ? 'modelBehaviorRequired' : 'modelBehaviorOff'}`) }}</p>
+      <p v-if="latestPolicy !== undefined && !latestError" class="break-words" data-testid="procurement-latest-cache">{{ t(`${p}.cacheTitle`) }}: {{ t(`${p}.${latestPolicy?.cache?.mode === 'current_probe' ? 'cacheRequired' : 'cacheOff'}`) }}<template v-if="latestPolicy?.cache?.mode === 'current_probe'"> · {{ t(`${p}.cacheMinRate`) }} {{ (latestPolicy.cache.min_token_hit_rate ?? 0) * 100 }}% · {{ t(`${p}.cacheMinRounds`) }} {{ latestPolicy.cache.min_warm_rounds }}</template></p>
       <div class="flex flex-wrap gap-2">
         <button type="button" class="btn btn-secondary text-xs" :disabled="refreshing" @click="emit('refresh')">
           {{ t('admin.groups.profitControl.procurement.reloadLatest') }}
@@ -276,10 +293,26 @@ function setTextCost(value: string) {
 function setModelBehavior(value: string) {
   if (unsupported.value || !['not_required', 'answer_fingerprint'].includes(value)) return
   const next = applyProcurementEvidenceTemplate(draft(), props.modelValue?.evidence_template?.code === 'answer_availability' ? 'answer_availability' : 'custom')
-  next.version = 9
+  next.version = Math.max(9, next.version)
   next.text_cost ??= 'not_required'
   next.model_behavior = value as 'not_required' | 'answer_fingerprint'
   if (value === 'answer_fingerprint') next.quality = 'current_answer'
+  emit('update:modelValue', next)
+}
+
+function setCache(value: string) {
+  if (unsupported.value || !['not_required', 'current_probe'].includes(value)) return
+  const next = applyProcurementEvidenceTemplate(draft(), props.modelValue?.evidence_template?.code === 'answer_availability' ? 'answer_availability' : 'custom')
+  next.version = Math.max(10, next.version)
+  next.text_cost ??= 'not_required'; next.model_behavior ??= 'not_required'
+  next.cache = value === 'current_probe' ? { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 2 } : { mode: 'not_required' }
+  emit('update:modelValue', next)
+}
+
+function setCacheThreshold(field: 'min_token_hit_rate' | 'min_warm_rounds', value: number) {
+  if (unsupported.value || props.modelValue?.cache?.mode !== 'current_probe') return
+  const next = draft()
+  next.cache = { ...next.cache!, [field]: value }
   emit('update:modelValue', next)
 }
 

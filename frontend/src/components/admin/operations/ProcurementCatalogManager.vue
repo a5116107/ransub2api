@@ -257,7 +257,7 @@ async function preview() {
         !simulation.policy || validateProcurementPolicy(simulation.policy) || procurementPolicyCommand(prepared, simulation.policy) !== undefined ||
         Object.keys(simulation.policy).sort().join(',') !== Object.keys(prepared).filter(k => prepared[k as keyof GroupProcurementPolicy] !== undefined).sort().join(',') || projection?.policy_revision !== prepared.revision ||
         profit && (!validProcurementProfitDraft(simulation.profit_draft) || Object.entries(profit).some(([key, value]) => simulation.profit_draft![key as keyof ProcurementProfitDraft] !== value) || simulation.profit_control_enabled !== profit.profit_control_enabled) ||
-        projection.answer_quality?.required !== (prepared.quality === 'current_answer') || projection.availability?.required !== (prepared.availability === 'current_state') || (prepared.model_behavior === 'answer_fingerprint' ? projection.model_behavior?.required !== true || projection.evaluated_gates?.version !== 7 : projection.model_behavior !== undefined || ![4, 5].includes(projection.evaluated_gates?.version ?? 0))) throw new Error('inconsistent policy simulation')
+        projection.answer_quality?.required !== (prepared.quality === 'current_answer') || projection.availability?.required !== (prepared.availability === 'current_state') || (prepared.model_behavior === 'answer_fingerprint' ? projection.model_behavior?.required !== true : projection.model_behavior !== undefined) || (prepared.cache?.mode === 'current_probe' ? !projection.cache || Object.entries(prepared.cache).some(([key, value]) => projection.cache!.requirement[key as keyof typeof prepared.cache] !== value) || projection.evaluated_gates?.version !== (prepared.model_behavior === 'answer_fingerprint' ? 11 : 9) : projection.cache !== undefined || !(prepared.model_behavior === 'answer_fingerprint' ? [7] : [4, 5]).includes(projection.evaluated_gates?.version ?? 0))) throw new Error('inconsistent policy simulation')
     } else if (next.policy_draft !== undefined) throw new Error('unexpected policy simulation')
     if (projection?.component_price !== undefined && !validProcurementComponentPrice(projection.component_price, next.observed_at)) throw new Error('unknown component price')
     if (projection?.component_price && !projection.component_price.basis.startsWith(saleUser === undefined ? 'group_default_' : 'user_group_')) throw new Error('wrong component sale basis')
@@ -305,7 +305,7 @@ function productEvidenceState(gate?: { required: boolean; state: string }, evide
 }
 function productPriceState(item: ProcurementPreview['results'][number]) {
   const product = item.product_procurement
-  if (!product || ![3, 4, 5].includes(product.evaluated_gates?.version ?? 0)) return 'unknown'
+  if (!product || ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(product.evaluated_gates?.version ?? 0)) return 'unknown'
   if (['disabled', 'not_evaluated'].includes(product.state)) return product.state
   if (!product.price_valid_until) return 'unknown'
   return evidenceExpired({ valid_until: product.price_valid_until }) ? 'expired' : product.state

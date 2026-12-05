@@ -1,5 +1,6 @@
 import type { AvailabilityScopeEvidence, QualityScopeEvidence, ProcurementComponentPrice, ProcurementClassification, ProcurementEvaluatedGate } from '@/api/admin/procurementCatalog'
 import qualityMessages from '@/i18n/locales/en/upstreamOps'
+import { validProcurementCacheRequirement } from '@/utils/procurementPolicy'
 
 export function validProcurementComponentPrice(value: unknown, observedAt: string): value is ProcurementComponentPrice {
   const object = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
@@ -136,12 +137,33 @@ export function validAccountControls(controls: NonNullable<ProcurementClassifica
     ['account_inactive', 'scheduling_disabled', 'performance_paused', 'account_expired', 'account_overloaded', 'account_rate_limited', 'account_cooldown', 'account_quota_exceeded'].includes(controls.reason)
 }
 
+function validProductCache(item: ProcurementClassification, observedAt: string): boolean {
+  const cache = item.product_procurement?.cache
+  if (!cache || cache.version !== 1 || !['pass', 'fail', 'unknown'].includes(cache.state) ||
+    !validProcurementCacheRequirement(cache.requirement) || cache.requirement.mode !== 'current_probe' ||
+    cache.reason !== `cache_${cache.state === 'pass' ? 'passed' : cache.state === 'fail' ? 'failed' : 'unavailable'}`) return false
+  const e = cache.evidence
+  if (e === null) return cache.state === 'unknown'
+  if (!e || e.version !== 1 || e.account_id !== item.account_id || e.source !== 'synthetic_upstream_reported_usage' ||
+    !e.scope || JSON.stringify(Object.entries({ ...e.scope, model: item.scope.model }).sort()) !== JSON.stringify(Object.entries(item.scope).sort()) ||
+    Date.parse(e.evaluated_at) !== Date.parse(observedAt) || !['current', 'unknown'].includes(e.state)) return false
+  if (e.state === 'unknown') return cache.state === 'unknown' && e.valid_until === null && e.token_hit_rate === null && e.request_hit_rate === null && e.warm_rounds === 0
+  const ratio = (v: number | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1
+  if (e.reason !== 'observation_current' || !Number.isSafeInteger(e.plan_id) || e.plan_id < 1 || !Number.isSafeInteger(e.result_id) || e.result_id < 1 ||
+    !['responses_http', 'chat_http', 'messages_http', 'gemini_http'].includes(e.scope.protocol) || e.scope.capability !== 'text' || !e.scope.stream ||
+    !Number.isInteger(e.warm_rounds) || e.warm_rounds < 1 || e.warm_rounds > 5 || !ratio(e.token_hit_rate) || !ratio(e.request_hit_rate) ||
+    typeof e.valid_until !== 'string' || !Number.isFinite(Date.parse(e.valid_until)) || Date.parse(e.valid_until) <= Date.parse(observedAt)) return false
+  const expected = e.warm_rounds < cache.requirement.min_warm_rounds! ? 'unknown' : e.token_hit_rate! < cache.requirement.min_token_hit_rate! ? 'fail' : 'pass'
+  return cache.state === expected
+}
+
 export function validEvaluatedGates(item: ProcurementClassification, observedAt: string): boolean {
   const product = item.product_procurement, gates = product?.evaluated_gates
   if (gates === undefined) return product?.component_price === undefined // Legacy responses grant no aggregate pass.
-  if (!gates || ![1, 2, 3, 4, 5, 6, 7, 8].includes(gates.version) || !product?.answer_quality || !product.availability ||
+  if (!gates || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(gates.version) || !product?.answer_quality || !product.availability ||
     !['pass', 'fail', 'unknown'].includes(gates.state) || Date.parse(gates.evaluated_at) !== Date.parse(observedAt)) return false
-  const hasSource = [6, 8].includes(gates.version), hasBehavior = [7, 8].includes(gates.version)
+  const hasSource = [6, 8, 10, 12].includes(gates.version), hasBehavior = [7, 8, 11, 12].includes(gates.version), hasCache = [9, 10, 11, 12].includes(gates.version)
+  if (hasCache !== (product.cache !== undefined)) return false
   if (hasSource !== (product.version === 3) || !hasSource && (product.source_observation !== undefined || product.source_approval !== undefined) || hasBehavior !== (product.model_behavior !== undefined)) return false
   const price = priceGateState(product)
   const checks: ProcurementEvaluatedGate[] = [{ key: 'price', state: price, reason: `price_constraints_${price === 'pass' ? 'passed' : price === 'fail' ? 'failed' : 'unavailable'}`, valid_until: gates.version >= 3 ? product.price_valid_until ?? null : null }]
@@ -158,7 +180,7 @@ export function validEvaluatedGates(item: ProcurementClassification, observedAt:
       gate.required === (gate.state === 'not_required') || gate.required && gate.state !== 'unknown' && (!evidence || evidence.status !== gate.state)) return false
     if (gate.required) checks.push({ key: name, state: gate.state, reason: `${name}_${gate.state === 'pass' ? 'passed' : gate.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: ['pass', 'fail'].includes(gate.state) ? evidence?.valid_until ?? null : null })
   }
-  if (!hasSource && !hasBehavior && (product.component_price !== undefined) !== (gates.version === 5)) return false
+  if (!hasSource && !hasBehavior && !hasCache && (product.component_price !== undefined) !== (gates.version === 5)) return false
   if (product.component_price !== undefined) {
     const cp = product.component_price!
     if (!validProcurementComponentPrice(cp, observedAt)) return false
@@ -182,6 +204,11 @@ export function validEvaluatedGates(item: ProcurementClassification, observedAt:
       source.state === 'source_unavailable' && ['mapping_paused', 'source_group_paused', 'account_deleted', 'local_group_deleted', 'platform_mismatch', 'source_membership_missing', 'account_inactive', 'local_group_inactive', 'route_changed', 'source_group_mismatch'].includes(source.reason ?? '') ? 'fail' : 'unknown'
     checks.push({ key: 'source_registration', state, reason: `source_registration_${state === 'pass' ? 'passed' : state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: state === 'pass' ? source.valid_until : state === 'fail' ? until : null })
     checks.push({ key: 'source_group', state: approval.state, reason: `source_group_${approval.state === 'pass' ? 'passed' : approval.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: approval.state === 'unknown' ? null : until })
+  }
+  if (hasCache) {
+    if (!validProductCache(item, observedAt)) return false
+    const cache = product.cache!
+    checks.push({ key: 'cache', state: cache.state, reason: cache.reason, valid_until: cache.state === 'unknown' ? null : cache.evidence!.valid_until })
   }
   if (gates.version >= 4) {
     if (!Array.isArray(gates.gates) || gates.gates.length !== checks.length || gates.gates.some((gate, i) => {

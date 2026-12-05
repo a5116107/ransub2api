@@ -6605,6 +6605,13 @@ const resolveProcurementConflict = () => {
   if (latest && latest.version >= 8 && editProcurementPolicy.value.version < 8) {
     editProcurementPolicy.value = { ...editProcurementPolicy.value, version: 8, text_cost: latest.text_cost };
   }
+  if (latest && latest.version >= 9 && editProcurementPolicy.value.version < 9) {
+    editProcurementPolicy.value = { ...editProcurementPolicy.value, version: 9, model_behavior: latest.model_behavior,
+      quality: latest.model_behavior === 'answer_fingerprint' ? 'current_answer' : editProcurementPolicy.value.quality };
+  }
+  if (latest && latest.version >= 10 && editProcurementPolicy.value.version < 10) {
+    editProcurementPolicy.value = { ...editProcurementPolicy.value, version: 10, cache: { ...latest.cache! } };
+  }
   editProcurementPolicy.value = { ...editProcurementPolicy.value, revision: latest?.revision ?? 0 };
   editProcurementConflict.value = false;
   latestProcurementPolicy.value = undefined;

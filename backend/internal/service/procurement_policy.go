@@ -11,7 +11,7 @@ import (
 )
 
 var ErrProcurementPolicyConflict = infraerrors.Conflict("GROUP_PROCUREMENT_POLICY_CONFLICT", "procurement policy changed; review the latest policy before saving")
-var ErrProcurementPolicyInvalid = infraerrors.BadRequest("INVALID_GROUP_PROCUREMENT_POLICY", "procurement policy requires a complete supported version, the current revision, an exact nonempty interval, explicit sources/buckets, quality for version 4+, availability for version 5+, explicit source_group_ids for version 6+, a pinned evidence_template for version 7+, explicit text_cost for version 8+ and explicit model_behavior for version 9")
+var ErrProcurementPolicyInvalid = infraerrors.BadRequest("INVALID_GROUP_PROCUREMENT_POLICY", "procurement policy requires a complete supported version, the current revision, an exact nonempty interval, explicit sources/buckets, quality for version 4+, availability for version 5+, explicit source_group_ids for version 6+, a pinned evidence_template for version 7+, explicit text_cost for version 8+ and explicit model_behavior for version 9+ and explicit cache for version 10")
 
 // PrepareProcurementPolicyUpdate validates the original full contract and CAS
 // revision for both native saves and read-only policy simulations. It writes nothing.
@@ -127,6 +127,7 @@ func openAIProfitControlLatestPolicyVetoReason(ctx context.Context, account *Acc
 	}
 	latest := *gate
 	latest.qualityCache = nil
+	latest.cacheEvidence = nil
 	latest.availabilityCache = nil
 	latest.procurementPolicy = group.ProcurementPolicy.Clone()
 	latest.procurementCatalog = group.ProcurementCatalog.Clone()

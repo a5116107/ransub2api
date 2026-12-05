@@ -663,6 +663,12 @@ export interface Group {
   updated_at: string
 }
 
+export interface ProcurementCacheRequirement {
+  mode: 'not_required' | 'current_probe'
+  min_token_hit_rate?: number
+  min_warm_rounds?: number
+}
+
 export interface GroupProcurementPolicy {
   version: number
   revision: number
@@ -684,6 +690,8 @@ export interface GroupProcurementPolicy {
   text_cost?: 'not_required' | 'required'
   // Version 9: behavioral consistency, never provider identity certification.
   model_behavior?: 'not_required' | 'answer_fingerprint'
+  // Version 10: current synthetic observations, separate from customer traffic.
+  cache?: ProcurementCacheRequirement
 }
 
 export interface AdminGroup extends Group {

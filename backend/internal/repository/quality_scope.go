@@ -39,18 +39,9 @@ func (r *groupRepository) readQualityScopeEvidence(ctx context.Context, selected
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
-	entities, err := observerAccountQuery(ctx, client.Account.Query()).Where(dbaccount.IDEQ(selected.ID), dbaccount.DeletedAtIsNil()).All(ctx)
+	account, err := readProcurementEvidenceAccountInTx(ctx, tx, selected)
 	if err != nil {
 		return nil, err
-	}
-	accounts, err := newAccountRepositoryWithSQL(client, tx, nil).accountsToService(ctx, entities)
-	if err != nil {
-		return nil, err
-	}
-	expected, confirmed := service.AvailabilityPreparedRouteFingerprint(selected)
-	if len(accounts) != 1 || !confirmed || service.AccountRouteFingerprint(&accounts[0]) != expected {
-		return nil, errors.New("quality account binding changed")
 	}
 	read, err := readQualityScopesInTx(ctx, tx, []int64{selected.ID})
 	if err != nil {
@@ -58,7 +49,7 @@ func (r *groupRepository) readQualityScopeEvidence(ctx context.Context, selected
 	}
 	var fingerprint *scheduledTestResultRead
 	if behavior {
-		fingerprint, err = readModelBehaviorScopeInTx(ctx, tx, &accounts[0], scope)
+		fingerprint, err = readMonitoringProbeScopeInTx(ctx, tx, account, scope, service.ModelTraceQuestionKind)
 		if err != nil {
 			return nil, err
 		}
@@ -81,14 +72,67 @@ func (r *groupRepository) readQualityScopeEvidence(ctx context.Context, selected
 	if behavior {
 		assess = service.AssessModelBehaviorQualityEvidence
 	}
-	out := assess(&accounts[0], scope, rules[selected.ID], at, read.limited)
+	out := assess(account, scope, rules[selected.ID], at, read.limited)
 	if behavior {
 		var sample *service.ScheduledTestResult
 		if fingerprint != nil {
 			sample = fingerprint.assess(at)
 		}
-		out.ModelBehavior = service.AssessModelBehaviorScopeEvidence(&accounts[0], scope, out, sample, at)
+		out.ModelBehavior = service.AssessModelBehaviorScopeEvidence(account, scope, out, sample, at)
 	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Share current-account/private-route validation with the answer and v6 readers.
+func readProcurementEvidenceAccountInTx(ctx context.Context, tx *sql.Tx, selected *service.Account) (*service.Account, error) {
+	client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+	entities, err := observerAccountQuery(ctx, client.Account.Query()).Where(dbaccount.IDEQ(selected.ID), dbaccount.DeletedAtIsNil()).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := newAccountRepositoryWithSQL(client, tx, nil).accountsToService(ctx, entities)
+	if err != nil {
+		return nil, err
+	}
+	expected, confirmed := service.AvailabilityPreparedRouteFingerprint(selected)
+	if len(accounts) != 1 || !confirmed || service.AccountRouteFingerprint(&accounts[0]) != expected {
+		return nil, errors.New("quality account binding changed")
+	}
+	return &accounts[0], nil
+}
+
+func (r *groupRepository) ReadProcurementCacheScopeEvidence(ctx context.Context, selected *service.Account, scope service.AvailabilityRequestScope) (*service.ProcurementCacheScopeEvidence, error) {
+	db, ok := r.sql.(interface {
+		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+	})
+	if !ok || selected == nil {
+		return nil, errors.New("cache evidence authority unavailable")
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	account, err := readProcurementEvidenceAccountInTx(ctx, tx, selected)
+	if err != nil {
+		return nil, err
+	}
+	read, err := readMonitoringProbeScopeInTx(ctx, tx, account, scope, service.UpstreamCacheQuestionKind)
+	if err != nil {
+		return nil, err
+	}
+	var at time.Time
+	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
+		return nil, err
+	}
+	var sample *service.ScheduledTestResult
+	if read != nil {
+		sample = read.assess(at)
+	}
+	out := service.AssessProcurementCacheScopeEvidence(account, scope, sample, at)
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -98,7 +142,7 @@ func (r *groupRepository) readQualityScopeEvidence(ctx context.Context, selected
 // Resolve public aliases on the current account before selecting the latest
 // physical attempt. Never select the latest green or borrow another wire model.
 // Reuse the original result/route/rule reader rather than duplicating validity.
-func readModelBehaviorScopeInTx(ctx context.Context, tx *sql.Tx, account *service.Account, scope service.AvailabilityRequestScope) (*scheduledTestResultRead, error) {
+func readMonitoringProbeScopeInTx(ctx context.Context, tx *sql.Tx, account *service.Account, scope service.AvailabilityRequestScope, kind string) (*scheduledTestResultRead, error) {
 	if account == nil {
 		return nil, nil
 	}
@@ -107,7 +151,7 @@ func readModelBehaviorScopeInTx(ctx context.Context, tx *sql.Tx, account *servic
  SELECT id,pelican_config->>'model_id' AS model_id,started_at FROM scheduled_test_results
  WHERE plan_id=p.id AND pelican_config->>'question_kind'=$2 ORDER BY started_at DESC,id DESC LIMIT 1
  ) r ON true WHERE p.account_id=$1 AND (p.pelican_config->>'question_kind'=$2 OR r.id IS NOT NULL)
- ORDER BY p.id LIMIT $3`, account.ID, service.ModelTraceQuestionKind, qualityScopeMaxRules+1)
+ ORDER BY p.id LIMIT $3`, account.ID, kind, qualityScopeMaxRules+1)
 	if err != nil {
 		return nil, err
 	}

@@ -200,7 +200,7 @@ func TestProcurementRegisteredSourceProductGates(t *testing.T) {
 			if name == "expired summary" {
 				at = until
 			}
-			product.AssessEvidence(group.ProcurementPolicy, nil, nil, at)
+			product.AssessEvidence(group.ProcurementPolicy, nil, nil, nil, at)
 			out := product.EvaluatedGates
 			require.Equal(t, want, out.State)
 			if name == "old product" {

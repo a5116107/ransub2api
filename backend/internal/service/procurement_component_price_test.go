@@ -1048,7 +1048,7 @@ func TestProcurementComponentPriceCeilingUsesEveryNativeSaleBand(t *testing.T) {
 			}
 			require.NotNil(t, result.ValidUntil)
 			in.ProductPreview.ComponentPrice = result
-			in.ProductPreview.AssessEvidence(nil, nil, nil, in.EvaluatedAt)
+			in.ProductPreview.AssessEvidence(nil, nil, nil, nil, in.EvaluatedAt)
 			if want != "pass" {
 				require.Equal(t, want, in.ProductPreview.EvaluatedGates.State)
 			}
@@ -1241,7 +1241,7 @@ func TestProcurementComponentSummaryIncludesRejectionUnknownAndExpiry(t *testing
 			product := in.ProductPreview
 			product.ComponentPrice = result
 			product.AccountControls = &ProcurementAccountControlsPreview{Version: 1, State: "pass", Reason: "account_controls_passed", EvaluatedAt: in.EvaluatedAt, ValidUntil: in.ProductPreview.PriceValidUntil}
-			product.AssessEvidence(nil, nil, nil, in.EvaluatedAt)
+			product.AssessEvidence(nil, nil, nil, nil, in.EvaluatedAt)
 			gates := product.EvaluatedGates
 			require.Equal(t, 5, gates.Version)
 			require.Len(t, gates.Gates, 3)
@@ -1255,7 +1255,7 @@ func TestProcurementComponentSummaryIncludesRejectionUnknownAndExpiry(t *testing
 				require.Equal(t, "component_price_"+map[string]string{"fail": "failed", "unknown": "unavailable"}[want], gates.Reason)
 			}
 			product.AccountControls.State, product.AccountControls.Reason = "fail", "scheduling_disabled"
-			product.AssessEvidence(nil, nil, nil, in.EvaluatedAt)
+			product.AssessEvidence(nil, nil, nil, nil, in.EvaluatedAt)
 			require.Equal(t, "fail", product.EvaluatedGates.State)
 			require.Equal(t, "account_controls_failed", product.EvaluatedGates.Reason, "the first known failure still wins")
 		})

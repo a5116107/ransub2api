@@ -660,7 +660,14 @@ func procurementManagementScopePassed(group *service.Group, accounts []service.A
 	if group.ProcurementPolicy != nil && group.ProcurementPolicy.ModelBehavior == "answer_fingerprint" {
 		version = 8
 	}
+	cacheRequired := group.ProcurementPolicy != nil && group.ProcurementPolicy.Cache != nil && group.ProcurementPolicy.Cache.Mode == "current_probe"
+	if cacheRequired {
+		version += 4
+	}
 	passed := row.Product != nil && row.Product.EvaluatedGates != nil && row.Product.EvaluatedGates.Version == version && row.Product.EvaluatedGates.State == "pass" && row.Product.EvaluatedGates.ValidUntil != nil
+	if cacheRequired && (row.Product == nil || row.Product.Cache == nil || row.Product.Cache.State != "pass") {
+		passed = false
+	}
 	if group.ProcurementPolicy != nil && group.ProcurementPolicy.TextCost == "required" && (row.Product == nil || row.Product.ComponentPrice == nil || row.Product.ComponentPrice.Version != 2) {
 		passed = false
 	}

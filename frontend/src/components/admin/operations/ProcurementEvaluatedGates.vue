@@ -2,7 +2,7 @@
   <section v-if="item.product_procurement" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="product-evaluated-gates">
     <h4 class="text-sm font-medium">{{ t(`${p}.evaluatedGatesTitle`) }}</h4>
     <span class="inline-block max-w-full break-words rounded-full px-3 py-1 text-sm" :class="gateBadgeClass(evaluatedGatesState(item))" data-testid="product-evaluated-gates-status">{{ t(`${p}.evaluatedGatesStates.${evaluatedGatesState(item)}`) }}</span>
-    <template v-if="item.product_procurement.evaluated_gates && [3, 4, 5, 6, 7, 8].includes(item.product_procurement.evaluated_gates.version)">
+    <template v-if="item.product_procurement.evaluated_gates && [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(item.product_procurement.evaluated_gates.version)">
       <p class="text-sm">{{ t(`${p}.evaluatedGatesCoverage`, { passed: item.product_procurement.evaluated_gates.passed_gates, required: item.product_procurement.evaluated_gates.required_gates }) }}</p>
       <p class="break-words text-sm">{{ t(`${p}.evaluatedGatesReasons.${evidenceExpired(item.product_procurement.evaluated_gates) ? 'expired' : item.product_procurement.evaluated_gates.reason}`) }}</p>
       <p class="break-all text-xs">{{ t(`${p}.qualityEvaluatedAt`) }}: {{ item.product_procurement.evaluated_gates.evaluated_at }}</p>
@@ -16,6 +16,11 @@
           <span class="max-w-full break-words rounded-full px-2 py-1 text-xs" :class="gateBadgeClass(evidenceExpired(gate) ? 'unknown' : gate.state)">{{ t(`${p}.gateStates.${evidenceExpired(gate) ? 'unknown' : gate.state}`) }}</span>
         </div>
         <p class="break-words text-sm">{{ t(`${p}.evaluatedGatesReasons.${evidenceExpired(gate) ? 'expired' : gate.reason}`) }}</p>
+        <template v-if="gate.key === 'cache' && item.product_procurement.cache">
+          <p class="break-words text-xs" data-testid="product-cache-threshold">{{ t(`${p}.cacheThreshold`, { rate: percent(item.product_procurement.cache.requirement.min_token_hit_rate), rounds: item.product_procurement.cache.requirement.min_warm_rounds }) }}</p>
+          <p v-if="item.product_procurement.cache.evidence?.state === 'current'" class="break-words text-xs" data-testid="product-cache-measured">{{ t(`${p}.cacheMeasured`, { rate: percent(item.product_procurement.cache.evidence.token_hit_rate), rounds: item.product_procurement.cache.evidence.warm_rounds }) }}</p>
+          <p class="break-words text-xs text-gray-500">{{ t(`${p}.cacheBoundary`) }}</p>
+        </template>
         <p class="break-all text-xs text-gray-500">{{ t(`${p}.qualityValidUntil`) }}: {{ gate.valid_until ?? t('upstreamOps.unknown') }}</p>
       </li>
     </ul>
@@ -31,8 +36,9 @@ const { t } = useI18n(), p = 'upstreamOps.procurement'
 function evidenceExpired(evidence?: { valid_until: string | null }) { return Boolean(evidence?.valid_until && Date.parse(evidence.valid_until) <= props.observedNow) }
 function evaluatedGatesState(item: ProcurementClassification) {
   const gates = item.product_procurement?.evaluated_gates
-  return gates && [3, 4, 5, 6, 7, 8].includes(gates.version) && !evidenceExpired(gates) ? gates.state : 'unknown'
+  return gates && [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(gates.version) && !evidenceExpired(gates) ? gates.state : 'unknown'
 }
+function percent(value?: number | null) { return typeof value === 'number' ? Math.round(value * 10000) / 100 : t('upstreamOps.unknown') }
 function gateBadgeClass(state: string) {
   return state === 'pass' ? 'bg-green-100 text-green-900 dark:bg-green-900/30 dark:text-green-200' : state === 'fail' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200'
 }

@@ -297,7 +297,20 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			if account != nil {
 				actual.Model = service.AvailabilityModelForAccount(account, request.PublicModel)
 			}
-			behavior[i], err = readModelBehaviorScopeInTx(ctx, tx, account, actual)
+			behavior[i], err = readMonitoringProbeScopeInTx(ctx, tx, account, actual, service.ModelTraceQuestionKind)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	cacheGates := make([]*scheduledTestResultRead, len(requests))
+	if product != nil && product.ProcurementPolicy != nil && product.ProcurementPolicy.Cache != nil && product.ProcurementPolicy.Cache.Mode == "current_probe" {
+		for i, request := range requests {
+			account, actual := byID[request.AccountID], request.Scope
+			if account != nil {
+				actual.Model = service.AvailabilityModelForAccount(account, request.PublicModel)
+			}
+			cacheGates[i], err = readMonitoringProbeScopeInTx(ctx, tx, account, actual, service.UpstreamCacheQuestionKind)
 			if err != nil {
 				return nil, err
 			}
@@ -404,7 +417,15 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 					ProductPreview: result.Product, EvaluatedAt: out.ObservedAt, ReadStarted: readStarted,
 				})
 			}
-			result.Product.AssessEvidence(product.ProcurementPolicy, result.Quality, result.Availability, out.ObservedAt)
+			var cacheEvidence *service.ProcurementCacheScopeEvidence
+			if cacheGates[i] != nil && (result.SourceObservation == nil || result.SourceObservation.State == "matching") {
+				account, actual := byID[request.AccountID], request.Scope
+				if account != nil {
+					actual.Model = service.AvailabilityModelForAccount(account, request.PublicModel)
+				}
+				cacheEvidence = service.AssessProcurementCacheScopeEvidence(account, actual, cacheGates[i].assess(out.ObservedAt), out.ObservedAt)
+			}
+			result.Product.AssessEvidence(product.ProcurementPolicy, result.Quality, result.Availability, cacheEvidence, out.ObservedAt)
 		}
 		out.Results = append(out.Results, result)
 	}

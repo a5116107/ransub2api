@@ -96,7 +96,7 @@ func TestProcurementEvaluatedGatesExplainsAllBlockers(t *testing.T) {
 	availability := &AvailabilityScopeEvidence{Version: 1, Status: "fail", Reason: "availability_not_confirmed", EvaluatedAt: at, ValidUntil: &availabilityUntil, RuleCount: 1}
 	p := &ProcurementProductPreview{State: "blocked", PriceClass: ProfitPreviewClassRejectedThreshold, PriceValidUntil: &priceUntil,
 		AccountControls: procurementAccountControlsAt(&Account{ID: 1, Status: StatusActive, Schedulable: false}, 1, at)}
-	p.AssessEvidence(policy, quality, availability, at)
+	p.AssessEvidence(policy, quality, availability, nil, at)
 	raw, err := json.Marshal(p.EvaluatedGates)
 	require.NoError(t, err)
 	var contract struct {
@@ -141,7 +141,7 @@ func TestProcurementEvaluatedGatesExplainsAllBlockers(t *testing.T) {
 	quality.Status, quality.Reason, quality.ValidUntil = "pass", "all_rules_passed", &qualityUntil
 	quality.RuleCount, quality.ConfirmedRules, quality.Samples, quality.ValidSamples = 1, 1, 1, 1
 	availability.Status, availability.Reason, availability.ConfirmedRules = "pass", "all_rules_passed", 1
-	p.AssessEvidence(policy, quality, availability, at)
+	p.AssessEvidence(policy, quality, availability, nil, at)
 	require.Equal(t, "pass", p.EvaluatedGates.State)
 	require.Equal(t, 4, p.EvaluatedGates.PassedGates)
 }
@@ -176,7 +176,7 @@ func TestProcurementEvaluatedGatesIntersection(t *testing.T) {
 			availability := &AvailabilityScopeEvidence{Version: 1, Status: tc.availability, Reason: "all_rules_passed", EvaluatedAt: at, ValidUntil: &availabilityUntil, RuleCount: 1, ConfirmedRules: 1}
 			projection := &ProcurementProductPreview{State: tc.price, PriceClass: ProfitPreviewClassRejectedThreshold, PriceValidUntil: probeTimePtr(at.Add(ProcurementPreviewTTL)),
 				AccountControls: procurementAccountControlsAt(&Account{ID: 1, Status: StatusActive, Schedulable: true}, 1, at)}
-			projection.AssessEvidence(policy, quality, availability, at)
+			projection.AssessEvidence(policy, quality, availability, nil, at)
 			require.Equal(t, 4, projection.EvaluatedGates.Version)
 			require.Len(t, projection.EvaluatedGates.Gates, tc.required+1)
 			require.Equal(t, "price", projection.EvaluatedGates.Gates[0].Key)
@@ -204,7 +204,7 @@ func TestProcurementEvaluatedGatesExpiryAndNoCertification(t *testing.T) {
 	quality := &QualityScopeEvidence{Version: 1, Status: "pass", Reason: "all_rules_passed", EvaluatedAt: at, ValidUntil: &until, RuleCount: 1, ConfirmedRules: 1, Samples: 1, ValidSamples: 1}
 	p := &ProcurementProductPreview{State: "constraints_passed", PriceValidUntil: probeTimePtr(at.Add(ProcurementPreviewTTL))}
 	p.AccountControls = procurementAccountControlsAt(&Account{ID: 1, Status: StatusActive, Schedulable: true}, 1, at)
-	p.AssessEvidence(policy, quality, nil, at)
+	p.AssessEvidence(policy, quality, nil, nil, at)
 	require.Equal(t, "pass", p.EvaluatedGates.State)
 	*p.EvaluatedGates.ValidUntil = until.Add(time.Hour)
 	require.Equal(t, at.Add(time.Second), *quality.ValidUntil, "projection must not extend source evidence")
@@ -213,23 +213,23 @@ func TestProcurementEvaluatedGatesExpiryAndNoCertification(t *testing.T) {
 	require.Equal(t, at.Add(time.Second), *quality.ValidUntil, "gate explanation cannot mutate source evidence")
 	p.AccountControls = procurementAccountControlsAt(&Account{ID: 1, Status: StatusActive, Schedulable: true}, 1, until)
 	p.PriceValidUntil = probeTimePtr(until.Add(ProcurementPreviewTTL))
-	p.AssessEvidence(policy, quality, nil, until)
+	p.AssessEvidence(policy, quality, nil, nil, until)
 	require.Equal(t, "unknown", p.EvaluatedGates.State)
 	require.Equal(t, "answer_quality_unavailable", p.EvaluatedGates.Reason)
 	require.Nil(t, p.EvaluatedGates.Gates[2].ValidUntil, "expired evidence must not give an unknown gate a new deadline")
 	require.Equal(t, until.Add(ProcurementPreviewTTL), *p.EvaluatedGates.ValidUntil)
 	p.AccountControls = procurementAccountControlsAt(&Account{ID: 1, Status: StatusActive, Schedulable: true}, 1, at)
 	p.PriceValidUntil = probeTimePtr(at.Add(ProcurementPreviewTTL))
-	p.AssessEvidence(policy, nil, nil, at)
+	p.AssessEvidence(policy, nil, nil, nil, at)
 	require.Equal(t, "unknown", p.EvaluatedGates.State)
 	for _, priceClass := range []string{ProfitPreviewClassUnknownCatalog, ProfitPreviewClassUnknownProcurement, ProfitPreviewClassRejectedUpstreamRate, ProfitPreviewClassRejectedInvalidRate, "future_class"} {
 		p.State, p.PriceClass = "blocked", priceClass
-		p.AssessEvidence(nil, nil, nil, at)
+		p.AssessEvidence(nil, nil, nil, nil, at)
 		require.Equal(t, "unknown", p.EvaluatedGates.State, priceClass)
 		require.Equal(t, "price_constraints_unavailable", p.EvaluatedGates.Reason)
 	}
 	var absent *ProcurementProductPreview
-	absent.AssessEvidence(policy, quality, nil, at)
+	absent.AssessEvidence(policy, quality, nil, nil, at)
 }
 
 func TestProcurementCatalogStrictCommand(t *testing.T) {
@@ -398,11 +398,11 @@ func TestProcurementAccountControlsDeadlinesAndUnknown(t *testing.T) {
 		require.Nil(t, unknown.ValidUntil)
 	}
 	p := &ProcurementProductPreview{State: "constraints_passed", PriceValidUntil: probeTimePtr(at.Add(ProcurementPreviewTTL))}
-	p.AssessEvidence(nil, nil, nil, at)
+	p.AssessEvidence(nil, nil, nil, nil, at)
 	require.Equal(t, "unknown", p.EvaluatedGates.State)
 	require.Equal(t, "account_controls_unavailable", p.EvaluatedGates.Reason)
 	p.AccountControls = procurementAccountControlsAt(a, a.ID, at)
-	p.AssessEvidence(nil, nil, nil, at.Add(time.Nanosecond))
+	p.AssessEvidence(nil, nil, nil, nil, at.Add(time.Nanosecond))
 	require.Equal(t, "unknown", p.EvaluatedGates.State, "evidence from a different authority instant must not be reused")
 }
 
@@ -628,7 +628,7 @@ func TestProcurementCandidateUsesApprovedInventoryWithoutGrantingSend(t *testing
 			after, err := json.Marshal([]any{a, group, catalog})
 			require.NoError(t, err)
 			require.Equal(t, string(before), string(after), "candidate projection must not manufacture membership or mutate evidence")
-			result.Product.AssessEvidence(group.ProcurementPolicy, nil, nil, at.Add(ProcurementPreviewTTL))
+			result.Product.AssessEvidence(group.ProcurementPolicy, nil, nil, nil, at.Add(ProcurementPreviewTTL))
 			require.NotEqual(t, "pass", result.Product.EvaluatedGates.State, "old read cannot authorize later admission")
 		})
 	}

@@ -309,7 +309,8 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			}
 			require.Nil(t, loaded.QualityMeasurementValidity)
 			require.Nil(t, loaded.ToolCallValidity)
-			fixtures[protocol] = map[string]any{"changed": changed, "recovered": recovered, "scheduled": &loaded}
+			fixture := map[string]any{"changed": changed, "recovered": recovered, "scheduled": &loaded}
+			fixtures[protocol] = fixture
 			require.NotNil(t, loaded.CacheProbeValidity)
 			var persistedRoute json.RawMessage
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT pelican_config->'_quality_observed_route' FROM scheduled_test_results WHERE id=$1`, loaded.ID).Scan(&persistedRoute))
@@ -323,6 +324,59 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.NotNil(t, loaded.PelicanConfig.CacheProbeResult.RuleVersion)
 			require.Equal(t, loaded.PelicanConfig.CacheProbeResult.Rounds[0].Physical.FinishedAt.Add(2*time.Hour), *loaded.CacheProbeValidity.ValidUntil)
 			require.Nil(t, loaded.PelicanConfig.CacheProbeResult.ValidUntil, "a current measurement is not a supplier cache TTL")
+			cacheReader, supported := repository.NewGroupRepository(client, db).(service.ProcurementCacheScopeEvidenceReader)
+			require.True(t, supported)
+			actualScope := *loaded.PelicanConfig.CacheProbeResult.Rounds[0].Scope
+			var productPolicy service.ProcurementPolicy
+			require.NoError(t, json.Unmarshal([]byte(`{"version":10,"revision":1,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"not_required","availability":"not_required","source_group_ids":null,"evidence_template":{"version":1,"code":"custom"},"text_cost":"not_required","model_behavior":"not_required","cache":{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}}`), &productPolicy))
+			readCache := func() *service.ProcurementCacheScopeEvidence {
+				t.Helper()
+				selected, readErr := accounts.GetByID(ctx, accountID)
+				require.NoError(t, readErr)
+				evidence, readErr := cacheReader.ReadProcurementCacheScopeEvidence(ctx, selected, actualScope)
+				require.NoError(t, readErr)
+				return evidence
+			}
+			measured := readCache()
+			require.Equal(t, "current", measured.State, "%+v", measured)
+			require.Equal(t, loaded.ID, measured.ResultID)
+			require.Equal(t, "pass", service.ProcurementCache(&productPolicy, measured, measured.EvaluatedAt).State)
+			*productPolicy.Cache.MinTokenHitRate = .81
+			require.Equal(t, "fail", service.ProcurementCache(&productPolicy, measured, measured.EvaluatedAt).State)
+			*productPolicy.Cache.MinTokenHitRate = .8
+			selected, readErr := accounts.GetByID(ctx, accountID)
+			require.NoError(t, readErr)
+			wrongScope := actualScope
+			wrongScope.Stream = false
+			wrong, readErr := cacheReader.ReadProcurementCacheScopeEvidence(ctx, selected, wrongScope)
+			require.NoError(t, readErr)
+			require.Equal(t, "unknown", wrong.State)
+			previewService := service.NewChannelService(repository.NewChannelRepository(db), nil, nil, nil, nil)
+			previewRouter := gin.New()
+			previewRouter.POST("/preview", admin.NewChannelHandler(previewService, nil, nil).ProcurementClassificationPreview)
+			var productID int64
+			policyJSON, encodeErr := json.Marshal(productPolicy)
+			require.NoError(t, encodeErr)
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled,procurement_policy) VALUES('cache-product',$1,0.5,true,$2::jsonb) RETURNING id`, account.Platform, string(policyJSON)).Scan(&productID))
+			publicScope := actualScope
+			publicScope.Model = input.Model
+			commandJSON, encodeErr := json.Marshal(service.ProcurementPreviewCommand{ProductGroupID: &productID, Requests: []service.ProfitPreviewRequestScope{{AccountID: accountID, PublicModel: input.Model, Scope: publicScope}}})
+			require.NoError(t, encodeErr)
+			previewResponse := httptest.NewRecorder()
+			previewRouter.ServeHTTP(previewResponse, httptest.NewRequest(http.MethodPost, "/preview", bytes.NewReader(commandJSON)))
+			require.Equal(t, http.StatusOK, previewResponse.Code, previewResponse.Body.String())
+			var preview struct {
+				Data service.ProcurementClassificationPreview `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(previewResponse.Body.Bytes(), &preview))
+			require.Len(t, preview.Data.Results, 1)
+			projected := preview.Data.Results[0].Product
+			require.NotNil(t, projected)
+			require.NotNil(t, projected.Cache)
+			require.Equal(t, "pass", projected.Cache.State, "%+v", projected.Cache)
+			require.Equal(t, measured.ResultID, projected.Cache.Evidence.ResultID)
+			require.Equal(t, "not_evaluated", preview.Data.Results[0].Qualification)
+			fixture["cache_product_preview"] = preview.Data
 			var savedConfig string
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT pelican_config::text FROM scheduled_test_results WHERE id=$1`, loaded.ID).Scan(&savedConfig))
 			require.Contains(t, savedConfig, "_quality_observed_route")
@@ -340,6 +394,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				require.NoError(t, readErr)
 				require.NotEqual(t, "matching", stale.CacheProbeValidity.Route.Status, variant)
 				require.Equal(t, "unknown", stale.CacheProbeValidity.State, variant)
+				require.Equal(t, "unknown", readCache().State, variant)
 				_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=$2::jsonb WHERE id=$1`, loaded.ID, savedConfig)
 				require.NoError(t, err)
 				if variant == "changed" {
@@ -352,6 +407,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				require.NoError(t, readErr)
 				require.Equal(t, "matching", restored.CacheProbeValidity.Route.Status)
 				require.Equal(t, "current", restored.CacheProbeValidity.State)
+				require.Equal(t, "current", readCache().State)
 			}
 			for _, boundary := range []string{"paused", "rule", "running", "new-failure", "new-deferral"} {
 				t.Run("current-evidence/"+boundary, func(t *testing.T) {
@@ -378,6 +434,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 					stale, getErr := results.GetResult(ctx, plan.ID, loaded.ID)
 					require.NoError(t, getErr)
 					require.Equal(t, "unknown", stale.CacheProbeValidity.State)
+					require.Equal(t, "unknown", readCache().State)
 					if newerID > 0 {
 						require.Equal(t, "measurement_superseded", stale.CacheProbeValidity.Reason)
 						_, err = db.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE id=$1`, newerID)
@@ -415,8 +472,10 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 					require.NoError(t, getErr)
 					if boundary == "other-model-failure" {
 						require.Equal(t, "current", observed.CacheProbeValidity.State)
+						require.Equal(t, "current", readCache().State)
 					} else {
 						require.Equal(t, "unknown", observed.CacheProbeValidity.State)
+						require.Equal(t, "unknown", readCache().State)
 						want := "measurement_superseded"
 						if boundary == "same-model-running" {
 							want = "measurement_running"

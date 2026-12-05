@@ -232,7 +232,7 @@ func withProcurementHTTPRequest(request *http.Request, account *Account) *http.R
 		if account != nil && account.Proxy != nil {
 			proxy = account.Proxy.URL()
 		}
-		if account != nil && account.IsAnthropic() {
+		if account != nil && (account.IsAnthropic() || account.IsGemini()) {
 			// This is physical identity association only. The actual scope and
 			// latest product policy are still checked independently at the send.
 			return configuredAPIKeyRouteForRequest(account, request, proxy) != nil

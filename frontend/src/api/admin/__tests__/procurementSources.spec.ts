@@ -181,7 +181,7 @@ function toolMonitoringFixture() {
 }
 
 describe('exact saved source monitoring identity', () => {
-  it.each(['valid', 'no-product', 'old-product', 'wrong-product', 'wrong-mapping', 'wrong-source-group', 'old-gates', 'missing-gate', 'false-total', 'false-pass', 'extra-gate', 'expired-source', 'private-source', 'inconsistent-evidence', 'user-sale', 'draft', 'false-candidate-fail', 'false-candidate-unknown', 'source-rejected'])('validates the complete registered-source product intersection: %s', async mode => {
+  it.each(['valid', 'cache-valid', 'cache-unknown', 'cache-false-pass', 'no-product', 'old-product', 'wrong-product', 'wrong-mapping', 'wrong-source-group', 'old-gates', 'missing-gate', 'false-total', 'false-pass', 'extra-gate', 'expired-source', 'private-source', 'inconsistent-evidence', 'user-sale', 'draft', 'false-candidate-fail', 'false-candidate-unknown', 'source-rejected'])('validates the complete registered-source product intersection: %s', async mode => {
     const item = sourceFixture(), entry = evidenceFixture().models.entries[0]!, data = monitoringFixture(), row = data.results[0]!
     row.source_observation!.reason = 'source_scope_matching'
     const until = new Date(Date.parse(data.observed_at) + 30000).toISOString()
@@ -199,6 +199,14 @@ describe('exact saved source monitoring identity', () => {
       ] }
     }
     row.product_procurement = product
+    if (mode.startsWith('cache-')) {
+      const state = mode === 'cache-unknown' ? 'unknown' : 'pass'
+      product.cache = { version: 1, state, reason: state === 'pass' ? 'cache_passed' : 'cache_unavailable', requirement: { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 2 }, evidence: state === 'unknown' ? null : { version: 1, account_id: row.account_id, scope: { ...row.scope }, state: 'current', reason: 'observation_current', source: 'synthetic_upstream_reported_usage', evaluated_at: data.observed_at, valid_until: until, plan_id: 5, result_id: 51, warm_rounds: 2, token_hit_rate: mode === 'cache-false-pass' ? 0.79 : 0.8, request_hit_rate: 1 } }
+      const gates = product.evaluated_gates!
+      gates.version = 10; gates.required_gates++; if (state === 'pass') gates.passed_gates++
+      gates.gates!.push({ key: 'cache', state, reason: product.cache.reason, valid_until: state === 'unknown' ? null : until })
+      if (state === 'unknown') { gates.state = state; gates.reason = product.cache.reason }
+    }
     if (mode === 'no-product') delete row.product_procurement
     if (mode === 'old-product') product.version = 2
     if (mode === 'false-candidate-fail') product.candidate!.source_state = 'fail'
@@ -223,7 +231,7 @@ describe('exact saved source monitoring identity', () => {
     }
     vi.mocked(apiClient.post).mockResolvedValue({ data })
     const read = readProcurementSourceMonitoring(item, entry, true, undefined, 42)
-    if (['valid', 'source-rejected'].includes(mode)) await expect(read).resolves.toBeTruthy()
+    if (['valid', 'source-rejected', 'cache-valid', 'cache-unknown'].includes(mode)) await expect(read).resolves.toBeTruthy()
     else await expect(read).rejects.toThrow()
     expect(apiClient.post).toHaveBeenCalledWith('/admin/upstream-procurement/preview', expect.objectContaining({ product_group_id: 42, evaluate_candidate: true, source_mapping: expect.objectContaining({ id: item.id }) }), { signal: undefined })
   })

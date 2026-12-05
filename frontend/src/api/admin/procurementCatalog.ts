@@ -2,7 +2,7 @@ import { apiClient } from '../client'
 import type { UpstreamCacheProbeRun, UpstreamCacheProbeValidity } from './upstreamCacheProbe'
 import type { ModelTraceResult, ModelTraceProbeValidity } from './modelTrace'
 import type { MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
-import type { GroupProcurementPolicy, ScheduledTestResult, ToolCallProbeResult } from '@/types'
+import type { GroupProcurementPolicy, ProcurementCacheRequirement, ScheduledTestResult, ToolCallProbeResult } from '@/types'
 import type { UpstreamAttemptMetrics, UpstreamAttemptCacheMetrics, UpstreamAttemptOutputMetrics, UpstreamWaitSet } from './upstreamOperations'
 
 export interface ProcurementSourceTrafficObservation {
@@ -79,10 +79,20 @@ export interface ProcurementClassification extends ProcurementRequestScope {
     evaluated_gates?: { version: number; state: string; reason: string; passed_gates: number; required_gates: number; evaluated_at: string; valid_until: string | null; gates?: ProcurementEvaluatedGate[] }
     answer_quality?: { version: number; required: boolean; state: string }
     model_behavior?: { version: number; required: boolean; state: string }
+    cache?: ProcurementCachePreview
     availability?: { version: number; required: boolean; state: string }
     version: number; group_id: number; policy_revision: number; price_basis: string; sale_user_id?: number; default_d: number; threshold: number
     state: string; price_class: string; reason?: string; catalog_revision?: number
   }
+}
+export interface ProcurementCacheScopeEvidence {
+  version: number; account_id: number; scope: ProcurementRequestScope['scope']; state: string; reason: string
+  source: string; evaluated_at: string; valid_until: string | null; plan_id: number; result_id: number
+  warm_rounds: number; token_hit_rate: number | null; request_hit_rate: number | null
+}
+export interface ProcurementCachePreview {
+  version: number; state: 'pass' | 'fail' | 'unknown'; reason: string
+  requirement: ProcurementCacheRequirement; evidence: ProcurementCacheScopeEvidence | null
 }
 export interface ProcurementComponentPrice {
   version: 1 | 2; state: 'pass' | 'fail' | 'unknown'; reason: string; currency: 'USD'; unit: 'per_1m_tokens'; basis: 'group_default_base_context' | 'group_default_text_charge_envelope' | 'user_group_base_context' | 'user_group_text_charge_envelope'
@@ -110,7 +120,7 @@ export interface ProcurementSourceObservation extends ProcurementSourceObservati
   version: 1; state: 'matching' | 'mapping_changed' | 'source_unavailable' | 'scope_unconfirmed'; reason?: string; selection: string; valid_until: string | null; dispatchable: false
 }
 export interface ProcurementEvaluatedGate {
-  key: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price' | 'source_registration' | 'source_group' | 'model_behavior'
+  key: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price' | 'source_registration' | 'source_group' | 'model_behavior' | 'cache'
   state: string; reason: string; valid_until: string | null
 }
 export interface AvailabilityScopeEvidence {

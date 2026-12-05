@@ -1,4 +1,4 @@
-import type { GroupProcurementPolicy } from '@/types'
+import type { GroupProcurementPolicy, ProcurementCacheRequirement } from '@/types'
 import type { ProcurementProfitDraft } from '@/api/admin/procurementCatalog'
 
 // Wire validation only; native saves and the server remain the price authority.
@@ -20,9 +20,19 @@ export function procurementDecimalUnits(value: string | null): bigint | null {
   return BigInt(whole) * 100000000n + BigInt(fraction.padEnd(8, '0'))
 }
 
-export function validateProcurementPolicy(policy: GroupProcurementPolicy | null): 'unsupported' | 'format' | 'emptyRange' | 'sourceFormat' | 'bucketFormat' | 'qualityFormat' | 'availabilityFormat' | 'sourceGroupFormat' | 'templateFormat' | 'templateSources' | 'textCostFormat' | 'modelBehaviorFormat' | null {
+export function validProcurementCacheRequirement(value: unknown): value is ProcurementCacheRequirement {
+  if (!value || typeof value !== 'object') return false
+  const c = value as ProcurementCacheRequirement
+  if (c.mode === 'not_required') return Object.keys(c).join(',') === 'mode'
+  return c.mode === 'current_probe' && Object.keys(c).sort().join(',') === 'min_token_hit_rate,min_warm_rounds,mode' &&
+    typeof c.min_token_hit_rate === 'number' && Number.isFinite(c.min_token_hit_rate) && c.min_token_hit_rate > 0 && c.min_token_hit_rate <= 1 &&
+    Number.isInteger(c.min_warm_rounds) && c.min_warm_rounds! >= 1 && c.min_warm_rounds! <= 5
+}
+
+export function validateProcurementPolicy(policy: GroupProcurementPolicy | null): 'unsupported' | 'format' | 'emptyRange' | 'sourceFormat' | 'bucketFormat' | 'qualityFormat' | 'availabilityFormat' | 'sourceGroupFormat' | 'templateFormat' | 'templateSources' | 'textCostFormat' | 'modelBehaviorFormat' | 'cacheFormat' | null {
   if (policy === null) return null
-  if (![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(policy.version)) return 'unsupported'
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(policy.version)) return 'unsupported'
+  if (policy.version < 10 ? policy.cache !== undefined : !validProcurementCacheRequirement(policy.cache)) return 'cacheFormat'
   if ((policy.version < 9 ? policy.model_behavior !== undefined : !['not_required', 'answer_fingerprint'].includes(policy.model_behavior ?? '')) ||
     policy.model_behavior === 'answer_fingerprint' && policy.quality !== 'current_answer') return 'modelBehaviorFormat'
   if (policy.version < 8 ? policy.text_cost !== undefined : !['not_required', 'required'].includes(policy.text_cost ?? '')) return 'textCostFormat'
@@ -68,13 +78,14 @@ export function validateProcurementPolicy(policy: GroupProcurementPolicy | null)
 
 export function procurementPolicyCommand(current: GroupProcurementPolicy | null, original: GroupProcurementPolicy | null): GroupProcurementPolicy | undefined {
   if (current?.version === original?.version && current?.revision === original?.revision &&
-    current?.min_rate === original?.min_rate && current?.max_rate === original?.max_rate && current?.model_behavior === original?.model_behavior &&
+    current?.min_rate === original?.min_rate && current?.max_rate === original?.max_rate && current?.model_behavior === original?.model_behavior && JSON.stringify(current?.cache) === JSON.stringify(original?.cache) &&
     JSON.stringify(current?.sources) === JSON.stringify(original?.sources) && JSON.stringify(current?.buckets) === JSON.stringify(original?.buckets) && current?.quality === original?.quality && current?.availability === original?.availability && current?.text_cost === original?.text_cost && JSON.stringify(current?.source_group_ids) === JSON.stringify(original?.source_group_ids) && JSON.stringify(current?.evidence_template) === JSON.stringify(original?.evidence_template)) return undefined
   return current === null ? undefined : cloneProcurementPolicy(current)
 }
 
 export function cloneProcurementPolicy(policy: GroupProcurementPolicy): GroupProcurementPolicy {
   const next = { ...policy }
+  if (policy.cache) next.cache = { ...policy.cache }
   if (policy.evidence_template) next.evidence_template = { ...policy.evidence_template }
   if (Array.isArray(policy.source_group_ids)) next.source_group_ids = [...policy.source_group_ids]
   if (policy.sources) next.sources = { account_ids: policy.sources.account_ids === null ? null : [...policy.sources.account_ids] }

@@ -1,6 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProcurementCatalogManager from '../ProcurementCatalogManager.vue'
+import ProcurementEvaluatedGates from '../ProcurementEvaluatedGates.vue'
 import catalogSource from '../ProcurementCatalogManager.vue?raw'
 import zhOperations from '@/i18n/locales/zh/upstreamOps'
 import enOperations from '@/i18n/locales/en/upstreamOps'
@@ -13,6 +14,42 @@ const fixture = (): ProcurementCatalogSnapshot => ({ catalog: { version: 1, revi
 const wrappers: ReturnType<typeof mount>[] = []
 type View = ReturnType<typeof mount>
 const prefix = 'upstreamOps.procurement.'
+
+describe('same-snapshot cache measurement gate', () => {
+  function cachePreview(state: 'pass' | 'fail' | 'unknown' = 'pass'): ProcurementPreview {
+    const out = behaviorPreview([{ account_id: 7, public_model: 'alias', scope: { version: 2, model: 'alias', protocol: 'responses_http', capability: 'text', stream: true, service_tier: 'unspecified', reasoning_effort: 'low' } }])
+    const row = out.results[0]!, product = row.product_procurement!, gates = product.evaluated_gates!
+    const valid_until = state === 'unknown' ? null : '2026-11-19T00:01:00Z'
+    product.cache = { version: 1, state, reason: `cache_${state === 'pass' ? 'passed' : state === 'fail' ? 'failed' : 'unavailable'}`, requirement: { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 2 }, evidence: state === 'unknown' ? null : { version: 1, account_id: row.account_id, scope: { ...row.scope, model: 'wire-model' }, state: 'current', reason: 'observation_current', source: 'synthetic_upstream_reported_usage', evaluated_at: out.observed_at, valid_until, plan_id: 5, result_id: 51, warm_rounds: 2, token_hit_rate: state === 'pass' ? 0.8 : 0.79, request_hit_rate: 1 } }
+    gates.version = 11; gates.required_gates++; if (state === 'pass') gates.passed_gates++
+    gates.gates!.push({ key: 'cache', state, reason: product.cache.reason, valid_until })
+    if (state !== 'pass') { gates.state = state; gates.reason = product.cache.reason }
+    return out
+  }
+  it.each(['pass', 'fail', 'unknown'] as const)('validates and displays %s without claiming downstream cache quality', async state => {
+    const out = cachePreview(state), row = out.results[0]!
+    expect(validEvaluatedGates(row, out.observed_at)).toBe(true)
+    const w = mount(ProcurementEvaluatedGates, { props: { item: row, observedNow: Date.parse(out.observed_at) } }); wrappers.push(w)
+    expect(w.get('[data-testid="product-cache-threshold"]').exists()).toBe(true)
+    expect(w.find('[data-testid="product-cache-measured"]').exists()).toBe(state !== 'unknown')
+    expect(w.text()).toContain('upstreamOps.procurement.cacheBoundary')
+    await w.setProps({ observedNow: Date.parse(out.observed_at) + 120000 })
+    expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toBe('upstreamOps.procurement.evaluatedGatesStates.unknown')
+  })
+  it.each(['wrong-account', 'wrong-scope', 'wrong-source', 'below-requirement', 'too-few-rounds', 'expired', 'nan', 'missing-gate', 'legacy-version'])('rejects a contradictory cache decision: %s', scenario => {
+    const out = cachePreview(), row = out.results[0]!, p = row.product_procurement!, e = p.cache!.evidence!
+    if (scenario === 'wrong-account') e.account_id++
+    if (scenario === 'wrong-scope') e.scope.service_tier = 'priority'
+    if (scenario === 'wrong-source') e.source = 'downstream_key_traffic'
+    if (scenario === 'below-requirement') e.token_hit_rate = 0.79
+    if (scenario === 'too-few-rounds') e.warm_rounds = 1
+    if (scenario === 'expired') e.valid_until = out.observed_at
+    if (scenario === 'nan') e.token_hit_rate = NaN
+    if (scenario === 'missing-gate') p.evaluated_gates!.gates!.pop()
+    if (scenario === 'legacy-version') p.evaluated_gates!.version = 7
+    expect(validEvaluatedGates(row, out.observed_at)).toBe(false)
+  })
+})
 
 describe('same-snapshot answer and v6 behavior gate', () => {
   it.each(['adaptive', 'enabled'])('reads native Messages behavior without treating it as a price or identity approval (%s)', thinking => {
