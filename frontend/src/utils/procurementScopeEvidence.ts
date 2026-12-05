@@ -82,6 +82,17 @@ export function validQualityEvidence(q: QualityScopeEvidence, observedAt: string
   return !failed && (q.rule_count === 0 || passes < q.rule_count) && ['evidence_not_observed', 'account_unavailable', 'coverage_limit', 'scope_unconfirmed', 'scope_unobserved', 'invalid_rule', 'invalid_sample', 'rule_unconfirmed'].includes(q.reason)
 }
 
+export function validMessagesEvidenceScope(scope: unknown): boolean {
+  if (!scope || typeof scope !== 'object') return false
+  const s = scope as Record<string, unknown>
+  return s.version === 2 && s.capability === 'text' && typeof s.model === 'string' && /^[!-~]{1,200}$/.test(s.model) &&
+    s.protocol === 'messages_http' && typeof s.stream === 'boolean' &&
+    Object.keys(s).every(k => ['version', 'protocol', 'stream', 'model', 'service_tier', 'reasoning_effort', 'capability', 'thinking_mode', 'thinking_budget', 'protocol_options'].includes(k)) &&
+    ['unspecified', 'auto', 'standard_only'].includes(String(s.service_tier)) && ['unspecified', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(s.reasoning_effort)) &&
+    typeof s.protocol_options === 'string' && /^[a-f0-9]{64}$/.test(s.protocol_options) && (s.thinking_mode === undefined || typeof s.thinking_mode === 'string' && ['', 'disabled', 'adaptive', 'enabled'].includes(s.thinking_mode)) &&
+    (s.thinking_mode === 'enabled' ? Number.isSafeInteger(s.thinking_budget) && Number(s.thinking_budget) > 0 : s.thinking_budget === undefined || s.thinking_budget === 0)
+}
+
 export function validModelBehaviorEvidence(q: QualityScopeEvidence, observedAt: string): boolean {
   const b = q?.model_behavior
   if (!b || Object.keys(b).sort().join(',') !== 'account_id,answer_state,evaluated_at,fingerprint_plan_id,fingerprint_result_id,fingerprint_state,model_identity,reason,scope,status,valid_until,version' ||
@@ -91,15 +102,7 @@ export function validModelBehaviorEvidence(q: QualityScopeEvidence, observedAt: 
   if (b.scope === null) return b.account_id === 0 && b.status === 'unknown' && b.reason === 'scope_unconfirmed' && b.answer_state === 'unknown' && b.fingerprint_state === 'unknown' && b.valid_until === null && b.fingerprint_plan_id === 0 && b.fingerprint_result_id === 0
   if (b.account_id < 1 || ![2, 3, 4, 5, 6].includes(b.scope.version) || typeof b.scope.model !== 'string' || !b.scope.model || b.scope.model.length > 200 ||
     typeof b.scope.stream !== 'boolean' || !['responses_http', 'responses_ws_v2', 'chat_http', 'messages_http'].includes(b.scope.protocol) || !b.scope.service_tier || !b.scope.reasoning_effort) return false
-  if (b.scope.protocol === 'messages_http') {
-    const s = b.scope
-    if (s.version !== 2 || s.capability !== 'text' || !/^[!-~]{1,200}$/.test(s.model) ||
-      Object.keys(s).some(k => !['version', 'protocol', 'stream', 'model', 'service_tier', 'reasoning_effort', 'capability', 'thinking_mode', 'thinking_budget', 'protocol_options'].includes(k)) ||
-      !['unspecified', 'auto', 'standard_only'].includes(s.service_tier) || !['unspecified', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(s.reasoning_effort) ||
-      typeof s.protocol_options !== 'string' || !/^[a-f0-9]{64}$/.test(s.protocol_options) ||
-      !['', 'disabled', 'adaptive', 'enabled'].includes(s.thinking_mode ?? '') ||
-      (s.thinking_mode === 'enabled' ? !Number.isSafeInteger(s.thinking_budget) || s.thinking_budget! <= 0 : s.thinking_budget !== undefined && s.thinking_budget !== 0)) return false
-  }
+  if (b.scope.protocol === 'messages_http' && !validMessagesEvidenceScope(b.scope)) return false
   const knownFingerprint = b.fingerprint_state !== 'unknown'
   if (knownFingerprint ? b.fingerprint_plan_id < 1 || b.fingerprint_result_id < 1 : b.fingerprint_plan_id !== 0 || b.fingerprint_result_id !== 0) return false
   if (b.answer_state !== 'unknown' && b.answer_state !== q.status) return false

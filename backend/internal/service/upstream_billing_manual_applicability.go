@@ -76,6 +76,13 @@ func manualApplicabilityBinding(account *Account, rate float64) string {
 
 func manualApplicabilityTarget(account *Account) *http.Request {
 	base := upstreamBillingProbeBaseURL(account)
+	if account.IsAnthropic() {
+		if base == "" {
+			base = "https://api.anthropic.com"
+		}
+		request, _ := http.NewRequest(http.MethodPost, buildAnthropicMessagesURL(base), nil)
+		return request
+	}
 	if base == "" && account.Platform == PlatformOpenAI {
 		base = "https://api.openai.com"
 	}
@@ -146,7 +153,9 @@ func prepareUpstreamBillingManualApplicability(ctx context.Context, account *Acc
 	}
 	version := 1
 	value.Get("entries").ForEach(func(_, entry gjson.Result) bool {
-		if entry.Get("capability").Exists() {
+		if entry.Get("protocol").String() == "messages_http" || entry.Get("thinking_mode").Exists() || entry.Get("thinking_budget").Exists() || entry.Get("protocol_options").Exists() {
+			version = 5
+		} else if version < 4 && entry.Get("capability").Exists() {
 			version = 4
 		} else if version < 3 && entry.Get("text_verbosity").Exists() {
 			version = 3
@@ -162,18 +171,7 @@ func prepareUpstreamBillingManualApplicability(ctx context.Context, account *Acc
 		return ctx, ErrUpstreamBillingManualApplicability
 	}
 	for _, entry := range declaration.Entries {
-		scope := AvailabilityRequestScope{Version: availabilityRequestScopeVersion, Protocol: entry.Protocol,
-			Stream: entry.Protocol == "responses_ws_v2", Model: entry.Model, ServiceTier: entry.ServiceTier, ReasoningEffort: entry.ReasoningEffort,
-			ReasoningSummary: entry.ReasoningSummary, IncludeEncryptedContent: entry.IncludeEncryptedContent, TextVerbosity: entry.TextVerbosity, Capability: entry.capability()}
-		if scope.ReasoningSummary != "" || scope.IncludeEncryptedContent {
-			scope.Version = availabilityResponsesOutputScopeVersion
-		}
-		if scope.TextVerbosity != "" {
-			scope.Version = availabilityResponsesTextScopeVersion
-		}
-		if scope.Capability == "client_function" {
-			scope.Version = availabilityClientFunctionScopeVersion
-		}
+		scope := entry.scope()
 		if !billingApplicabilityScopeShapeKnown(scope) {
 			return ctx, ErrUpstreamBillingManualApplicability
 		}
@@ -287,9 +285,8 @@ func UpstreamBillingManualApplicabilityView(account *Account, at time.Time) map[
 		entry := &entries[i]
 		entry.Conclusion = status
 		if status == "active" {
-			entry.Conclusion = stored.verdict(&AvailabilityRequestScope{Model: entry.Model, Protocol: entry.Protocol,
-				ServiceTier: entry.ServiceTier, ReasoningEffort: entry.ReasoningEffort, ReasoningSummary: entry.ReasoningSummary,
-				IncludeEncryptedContent: entry.IncludeEncryptedContent, TextVerbosity: entry.TextVerbosity, Capability: entry.capability()}, at)
+			scope := entry.scope()
+			entry.Conclusion = stored.verdict(&scope, at)
 		}
 	}
 	return map[string]any{"schema_version": stored.SchemaVersion, "source": "manual.admin", "source_version": stored.SourceVersion, "observed_at": stored.ObservedAt,

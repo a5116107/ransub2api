@@ -305,6 +305,35 @@ func TestProcurementSourceObservationMatchesOnlyCurrentDeclaredScope(t *testing.
 	require.Equal(t, "scope_unconfirmed", AssessProcurementSourceObservation(row, selection, request, at).State)
 }
 
+func TestProcurementSourceObservationNativeDimensionsStaySeparate(t *testing.T) {
+	row, selection, request, at := sourceObservationFixture(t)
+	request.Scope.Protocol, request.Scope.ThinkingMode, request.Scope.ThinkingBudget = "messages_http", "enabled", 2048
+	request.Scope.ProtocolOptions = strings.Repeat("a", 64)
+	entry := &row.Evidence.Models.Entries[0]
+	entry.Protocol, entry.ThinkingMode, entry.ThinkingBudget, entry.ProtocolOptions = request.Scope.Protocol, request.Scope.ThinkingMode, request.Scope.ThinkingBudget, request.Scope.ProtocolOptions
+	row.Evidence.Models.Entries = row.Evidence.Models.Entries[:1]
+	for _, stream := range []bool{false, true} {
+		request.Scope.Stream = stream
+		require.Equal(t, "matching", AssessProcurementSourceObservation(row, selection, request, at).State)
+	}
+	for _, field := range []string{"thinking", "budget", "options", "protocol"} {
+		t.Run(field, func(t *testing.T) {
+			other := request
+			switch field {
+			case "thinking":
+				other.Scope.ThinkingMode, other.Scope.ThinkingBudget = "adaptive", 0
+			case "budget":
+				other.Scope.ThinkingBudget++
+			case "options":
+				other.Scope.ProtocolOptions = strings.Repeat("b", 64)
+			case "protocol":
+				other.Scope.Protocol = "responses_http"
+			}
+			require.Equal(t, "scope_unconfirmed", AssessProcurementSourceObservation(row, selection, other, at).State)
+		})
+	}
+}
+
 func TestProcurementSourceObservationExplainsEachBlockingBoundary(t *testing.T) {
 	t.Run("mapping missing", func(t *testing.T) {
 		_, selected, request, at := sourceObservationFixture(t)

@@ -277,7 +277,7 @@ func recordQualityMeasurement(plan *ScheduledTestPlan, result *ScheduledTestResu
 	m.PolicyHash = qualityMeasurementHash([]any{qualityMeasurementVersion, cfg.Quality, cfg.ModelIDs, cfg.ParallelCount})
 	if probe := qualityMeasurementProbe(result); probe != nil {
 		route := probe.route
-		if route == nil && probe.Scope != nil && probe.Scope.Protocol == "messages_http" && modelBehaviorScopeShapeKnown(*probe.Scope) {
+		if route == nil && probe.Scope != nil && probe.Scope.Protocol == "messages_http" && availabilityEvidenceScopeShapeKnown(*probe.Scope) {
 			// Reuse the already observed native fixed-key binding. Public
 			// history and legacy quality readers cannot supply this proof.
 			route = probe.identityRoute

@@ -461,6 +461,16 @@ export default {
       },
       upstreamBilling: {
         manualApplicability: {
+          thinking: "Thinking mode",
+          thinkingBudget: "Thinking token budget",
+          nativeEdit: "Configure protocol version and Beta options",
+          nativeVersion: "Protocol version (Anthropic-Version)",
+          nativeBeta: "Additional features (Anthropic-Beta, optional)",
+          nativePending: "Protocol options unconfirmed; finish calculation before saving.",
+          nativeBound: "Protocol options bound; existing scope retained. Reconfiguration does not recover the previous headers.",
+          nativeScope: "Thinking: {mode} · Budget: {budget} · Protocol options: {options}",
+          nativeOptionsBound: "Bound",
+          nativeOptionsUnknown: "Unconfirmed",
           revoked: 'Manual attestation revoked · not strict eligibility',
           title: "Time-limited manual rate applicability",
           hint: "Text-model attestation for the current key, route and effective rate only; not model, cache or actual billing proof. Supplier declarations take precedence. Key, route, mapping or rate changes require reconfirmation. Maximum 24 hours; ordinary saves do not renew it. Do not enter credentials.",

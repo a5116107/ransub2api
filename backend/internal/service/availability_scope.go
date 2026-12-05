@@ -662,3 +662,45 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 		}
 	}
 }
+
+// Round-trip detached text metadata through the original native parser. The
+// immutable options digest comes from an actual capture, not reconstructed
+// headers; this function validates shape and grants no route/price authority.
+func availabilityEvidenceScopeShapeKnown(scope AvailabilityRequestScope) bool {
+	if scope.Protocol != "messages_http" {
+		return billingApplicabilityScopeShapeKnown(scope)
+	}
+	options, err := hex.DecodeString(scope.ProtocolOptions)
+	if err != nil || len(options) != 32 || len(scope.ProtocolOptions) != 64 || strings.ToLower(scope.ProtocolOptions) != scope.ProtocolOptions ||
+		scope.ThinkingMode != "enabled" && scope.ThinkingBudget != 0 {
+		return false
+	}
+	body := map[string]any{"model": scope.Model, "stream": scope.Stream, "messages": []any{map[string]any{"role": "user", "content": "scope"}}}
+	if scope.ServiceTier != "unspecified" {
+		body["service_tier"] = scope.ServiceTier
+	}
+	if scope.ReasoningEffort != "unspecified" {
+		body["output_config"] = map[string]any{"effort": scope.ReasoningEffort}
+	}
+	if scope.ThinkingMode != "" {
+		thinking := map[string]any{"type": scope.ThinkingMode}
+		if scope.ThinkingMode == "enabled" {
+			thinking["budget_tokens"] = scope.ThinkingBudget
+		}
+		body["thinking"] = thinking
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return false
+	}
+	request, err := http.NewRequest(http.MethodPost, "https://scope.invalid/v1/messages", nil)
+	if err != nil {
+		return false
+	}
+	parsed := availabilityScopeForRequest(request, payload)
+	if parsed == nil {
+		return false
+	}
+	parsed.ProtocolOptions = scope.ProtocolOptions
+	return *parsed == scope
+}

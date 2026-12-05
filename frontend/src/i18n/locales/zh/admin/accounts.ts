@@ -297,6 +297,16 @@ export default {
       },
       upstreamBilling: {
         manualApplicability: {
+          thinking: "思考模式",
+          thinkingBudget: "思考 Token 预算",
+          nativeEdit: "配置协议版本与 Beta 选项",
+          nativeVersion: "接口版本（Anthropic-Version）",
+          nativeBeta: "附加功能（Anthropic-Beta，可留空）",
+          nativePending: "协议选项待确认；完成计算后再保存。",
+          nativeBound: "协议选项已绑定；沿用现有范围。重新配置不会读取或反推旧协议头。",
+          nativeScope: "思考：{mode} · 预算：{budget} · 协议选项：{options}",
+          nativeOptionsBound: "已绑定",
+          nativeOptionsUnknown: "未确认",
           revoked: '手工声明已撤销 · 不构成严格资格',
           title: "限期手工倍率适用声明",
           hint: "只为当前 Key、线路和有效倍率补充文本模型声明，不是模型验真、缓存或实付价格证明。自动声明优先。Key、线路、映射或倍率变化后需重新确认；最长 24 小时，普通保存不续期。请勿填写密码或令牌。",

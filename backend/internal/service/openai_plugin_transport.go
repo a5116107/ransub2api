@@ -30,15 +30,24 @@ func upstreamBillingRequestTargetConfirmed(account *Account, request *http.Reque
 	base := upstreamBillingProbeBaseURL(account)
 	if base == "" && account.Platform == PlatformOpenAI {
 		base = "https://api.openai.com"
+	} else if base == "" && account.Platform == PlatformAnthropic {
+		base = "https://api.anthropic.com"
 	}
 	// Derive the namespace from the exact probe builder, rather than guessing
 	// that protocol-specific builders preserve the same tenant/version root.
 	probe, err := url.Parse(buildOpenAIEndpointURL(base, "/v1/sub2api/billing"))
 	if err != nil || (probe.Scheme != "http" && probe.Scheme != "https") || probe.Host == "" || probe.User != nil ||
-		!strings.EqualFold(actual.Scheme, probe.Scheme) || !strings.EqualFold(actual.Host, probe.Host) || actual.RawQuery != probe.RawQuery {
+		!strings.EqualFold(actual.Scheme, probe.Scheme) || !strings.EqualFold(actual.Host, probe.Host) {
 		return false
 	}
 	root := strings.TrimSuffix(probe.EscapedPath(), "/sub2api/billing")
+	if actual.RawQuery != probe.RawQuery {
+		// The native Messages builder pins this exact query. Its protocol
+		// headers/query digest is still matched by the explicit v5 declaration.
+		if !account.IsAnthropic() || actual.EscapedPath() != root+"/messages" || probe.RawQuery != "" || actual.RawQuery != "beta=true" {
+			return false
+		}
+	}
 	switch actual.EscapedPath() {
 	case root + "/chat/completions", root + "/responses", root + "/responses/compact", root + "/messages":
 		return true

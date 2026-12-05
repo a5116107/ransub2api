@@ -50,6 +50,44 @@ function monitoringFixture(): ProcurementPreview {
   }] }
 }
 
+describe('native Messages source declarations', () => {
+  it.each(['disabled', 'adaptive', 'enabled'] as const)('carries the exact %s thinking and protocol options to the original preview', async mode => {
+    const evidence = evidenceFixture(), item = sourceFixture()
+    const entry = { ...evidence.models.entries[0]!, protocol: 'messages_http', capability: 'text' as const, reasoning_effort: 'high', service_tier: 'unspecified',
+      thinking_mode: mode, ...(mode === 'enabled' ? { thinking_budget: 2048 } : {}), protocol_options: 'a'.repeat(64) }
+    evidence.models.entries = [entry]
+    expect(validProcurementSourceEvidence(evidence)).toBe(true)
+    for (const stream of [false, true]) {
+      const command = sourceMonitoringCommand(item, entry, stream)
+      expect(command.requests[0]!.scope).toMatchObject({ version: 2, protocol: 'messages_http', stream, thinking_mode: mode, protocol_options: entry.protocol_options })
+      if (mode === 'enabled') expect(command.requests[0]!.scope.thinking_budget).toBe(2048)
+    }
+    const data = monitoringFixture()
+    data.results[0]!.scope = sourceMonitoringCommand(item, entry, true).requests[0]!.scope
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const result = await readProcurementSourceMonitoring(item, entry, true)
+    expect(result.result.scope).toEqual(data.results[0]!.scope)
+    expect(result.result.qualification).toBe('not_evaluated')
+  })
+  it.each([
+    { thinking_mode: null }, { thinking_mode: 'unknown' }, { thinking_budget: 2048 },
+    { protocol_options: 'ABCDEF'.repeat(10) }, { protocol_options: undefined },
+    { capability: 'client_function' }, { reasoning_summary: 'auto' }, { service_tier: 'priority' }
+  ])('rejects an incoherent native declaration: %j', patch => {
+    const evidence = evidenceFixture()
+    evidence.models.entries = [{ ...evidence.models.entries[0]!, protocol: 'messages_http', capability: 'text', service_tier: 'unspecified', protocol_options: 'a'.repeat(64), ...patch } as typeof evidence.models.entries[number]]
+    expect(validProcurementSourceEvidence(evidence)).toBe(false)
+  })
+  it('keeps legacy native declarations unknown, rather than asserting complete scope', () => {
+    const evidence = evidenceFixture()
+    evidence.models.entries[0]!.protocol = 'messages_http'
+    evidence.models.entries[0]!.conclusion = 'unknown'
+    expect(validProcurementSourceEvidence(evidence)).toBe(true)
+    evidence.models.entries[0]!.conclusion = 'covered'
+    expect(validProcurementSourceEvidence(evidence)).toBe(false)
+  })
+})
+
 describe('registered-source behavioral fingerprint history', () => {
   it.each(['matching', 'different', 'not-observed', 'expired', 'unknown'])('reads %s without invoking detection or awarding eligibility', async scenario => {
     const data = monitoringFixture(), entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low' }

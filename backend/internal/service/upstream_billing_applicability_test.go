@@ -18,6 +18,223 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestBillingApplicabilityNativeMessagesExactContract(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Second)
+	req := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages?beta=true", nil)
+	req.Header.Set("Anthropic-Version", "2023-06-01")
+	scope := availabilityScopeForRequest(req, []byte(`{"model":"gpt-fixture","stream":true,"messages":[{"role":"user","content":"fixture"}],"thinking":{"type":"enabled","budget_tokens":2048},"output_config":{"effort":"high"}}`))
+	require.NotNil(t, scope)
+	entry := billingApplicabilityEntry("messages_http", "unspecified", true)
+	entry["capability"], entry["reasoning_effort"], entry["thinking_mode"], entry["thinking_budget"], entry["protocol_options"] = "text", "high", scope.ThinkingMode, scope.ThinkingBudget, scope.ProtocolOptions
+	fixture := billingApplicabilityFixture(at, entry)
+	fixture["schema_version"] = 5
+	decode := func() *upstreamBillingApplicability {
+		raw, err := json.Marshal(fixture)
+		require.NoError(t, err)
+		return decodeUpstreamBillingApplicability(raw, at)
+	}
+	declaration := decode()
+	require.NotNil(t, declaration, "native scopes need an explicit v5 declaration rather than losing their dimensions")
+	require.True(t, billingApplicabilityScopeShapeKnown(*scope))
+	require.Equal(t, "covered", declaration.verdict(scope, at.Add(time.Second)))
+	declaration.setConclusions(at)
+	require.Equal(t, "covered", declaration.Entries[0].Conclusion)
+	for _, name := range []string{"tier", "effort", "thinking", "budget", "headers", "protocol", "model"} {
+		t.Run(name, func(t *testing.T) {
+			other := *scope
+			switch name {
+			case "tier":
+				other.ServiceTier = "standard_only"
+			case "effort":
+				other.ReasoningEffort = "low"
+			case "thinking":
+				other.ThinkingMode, other.ThinkingBudget = "disabled", 0
+			case "budget":
+				other.ThinkingBudget++
+			case "headers":
+				other.ProtocolOptions = strings.Repeat("a", 64)
+			case "protocol":
+				other.Protocol = "responses_http"
+			case "model":
+				other.Model = "other-model"
+			}
+			require.Equal(t, "unknown", declaration.verdict(&other, at.Add(time.Second)))
+		})
+	}
+	for _, version := range []int{1, 2, 3, 4, 6} {
+		fixture["schema_version"] = version
+		require.Nil(t, decode(), "version %d must not drop native dimensions", version)
+	}
+	fixture["schema_version"] = 5
+	for _, name := range []string{"missing_options", "invalid_options", "wrong_capability", "foreign_dimension", "wrong_protocol"} {
+		t.Run(name, func(t *testing.T) {
+			before, _ := json.Marshal(entry)
+			defer func() {
+				require.NoError(t, json.Unmarshal(before, &entry))
+				fixture["entries"] = []map[string]any{entry}
+			}()
+			switch name {
+			case "missing_options":
+				delete(entry, "protocol_options")
+			case "invalid_options":
+				entry["protocol_options"] = "unknown"
+			case "wrong_capability":
+				entry["capability"] = "client_function"
+			case "foreign_dimension":
+				entry["text_verbosity"] = "low"
+			case "wrong_protocol":
+				entry["protocol"] = "responses_http"
+			}
+			fixture["entries"] = []map[string]any{entry}
+			require.Nil(t, decode())
+		})
+	}
+}
+
+func TestBillingApplicabilityNativeMessagesPhysicalHTTP(t *testing.T) {
+	for _, source := range []string{"supplier", "manual"} {
+		t.Run(source, func(t *testing.T) {
+			var sends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				sends.Add(1)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+			at := time.Now().UTC().Add(-time.Second)
+			const body = `{"model":"gpt-fixture","messages":[{"role":"user","content":"fixture"}],"stream":true,"thinking":{"type":"enabled","budget_tokens":2048},"output_config":{"effort":"high"}}`
+			build := func(ctx context.Context, payload string) *http.Request {
+				r, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/messages?beta=true", strings.NewReader(payload))
+				require.NoError(t, err)
+				r.Header.Set("Anthropic-Version", "2023-06-01")
+				r.Header.Set("X-Api-Key", "fixture-key")
+				return r
+			}
+			scope := availabilityScopeForRequest(build(t.Context(), body), []byte(body))
+			require.NotNil(t, scope)
+			entry := billingApplicabilityEntry("messages_http", "unspecified", true)
+			entry["capability"], entry["reasoning_effort"], entry["thinking_mode"], entry["thinking_budget"], entry["protocol_options"] = "text", "high", "enabled", int64(2048), scope.ProtocolOptions
+			fixture := billingApplicabilityFixture(at, entry)
+			fixture["schema_version"] = 5
+			account := billingManualAccount()
+			account.Platform, account.Credentials["base_url"] = PlatformAnthropic, server.URL
+			if source == "supplier" {
+				account = billingApplicabilityAccount(t, at, fixture)
+				account.Platform, account.Credentials["base_url"] = PlatformAnthropic, server.URL
+			} else {
+				_, err := prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, account, at, entry), at)
+				require.NoError(t, err)
+			}
+			account.Status, account.Schedulable, account.GroupIDs = StatusActive, true, []int64{41}
+			repo := &gatewayFinalAdmissionRepo{latest: account}
+			ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: 41, platform: PlatformAnthropic, threshold: 1})
+			for _, scenario := range []string{"pass", "tier", "effort", "thinking", "budget", "headers", "wrong-key", "extra-auth", "duplicate-key", "query", "namespace", "model", "tools", "media", "missing-replay", "pass"} {
+				t.Run(scenario, func(t *testing.T) {
+					payload := body
+					switch scenario {
+					case "tier":
+						payload = strings.Replace(body, `"stream":true`, `"stream":true,"service_tier":"standard_only"`, 1)
+					case "effort":
+						payload = strings.Replace(body, `"high"`, `"low"`, 1)
+					case "thinking":
+						payload = strings.Replace(body, `"type":"enabled","budget_tokens":2048`, `"type":"disabled"`, 1)
+					case "budget":
+						payload = strings.Replace(body, "2048", "2049", 1)
+					case "model":
+						payload = strings.Replace(body, "gpt-fixture", "other-model", 1)
+					case "tools":
+						payload = strings.Replace(body, `"stream":true`, `"stream":true,"tools":[{"name":"fixture","input_schema":{"type":"object"}}]`, 1)
+					case "media":
+						payload = strings.Replace(body, `"content":"fixture"`, `"content":[{"type":"image","source":{"type":"url","url":"https://fixture.invalid/image"}}]`, 1)
+					}
+					req := build(ctx, payload)
+					switch scenario {
+					case "headers":
+						req.Header.Set("Anthropic-Beta", "different-scope")
+					case "wrong-key":
+						req.Header.Set("X-Api-Key", "other-fixture-key")
+					case "extra-auth":
+						req.Header.Set("Authorization", "Bearer fixture-key")
+					case "duplicate-key":
+						req.Header["x-api-key"] = []string{"fixture-key"}
+					case "query":
+						req.URL.RawQuery = "beta=false"
+					case "namespace":
+						req.URL.Path = "/other/v1/messages"
+					case "missing-replay":
+						req.GetBody = nil
+					}
+					before := sends.Load()
+					guarded, err := guardGatewayUpstreamRequest(req, account, repo, nil)
+					if scenario != "pass" {
+						require.True(t, IsOpenAITurnAdmissionError(err), "%s: %v", scenario, err)
+						require.False(t, IsOpenAIInitialAdmissionRejection(err), "final denial does not authorize replay")
+						require.Nil(t, guarded)
+						require.Equal(t, before, sends.Load())
+						return
+					}
+					require.NoError(t, err)
+					response, err := server.Client().Do(guarded)
+					require.NoError(t, err)
+					require.NoError(t, response.Body.Close())
+					require.Equal(t, before+1, sends.Load())
+				})
+			}
+			require.EqualValues(t, 2, sends.Load())
+		})
+	}
+}
+
+func TestBillingApplicabilityNativeMessagesRejectsMalformedDimensions(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Second)
+	for _, mode := range []string{"", "disabled", "adaptive", "enabled"} {
+		for _, field := range []string{"valid", "null-mode", "null-budget", "string-budget", "negative-budget", "fraction-budget", "unknown-mode", "uppercase-options", "short-options", "missing-capability"} {
+			t.Run(mode+"/"+field, func(t *testing.T) {
+				entry := billingApplicabilityEntry("messages_http", "unspecified", true)
+				entry["capability"], entry["protocol_options"] = "text", strings.Repeat("a", 64)
+				if mode != "" {
+					entry["thinking_mode"] = mode
+				}
+				if mode == "enabled" {
+					entry["thinking_budget"] = 2048
+				}
+				switch field {
+				case "null-mode":
+					entry["thinking_mode"] = nil
+				case "null-budget":
+					entry["thinking_budget"] = nil
+				case "string-budget":
+					entry["thinking_budget"] = "2048"
+				case "negative-budget":
+					entry["thinking_budget"] = -1
+				case "fraction-budget":
+					entry["thinking_budget"] = 2048.5
+				case "unknown-mode":
+					entry["thinking_mode"] = "unknown"
+				case "uppercase-options":
+					entry["protocol_options"] = strings.Repeat("A", 64)
+				case "short-options":
+					entry["protocol_options"] = "a"
+				case "missing-capability":
+					delete(entry, "capability")
+				}
+				fixture := billingApplicabilityFixture(at, entry)
+				fixture["schema_version"] = 5
+				raw, err := json.Marshal(fixture)
+				require.NoError(t, err)
+				declaration := decodeUpstreamBillingApplicability(raw, at)
+				if field == "valid" {
+					require.NotNil(t, declaration)
+					declaration.setConclusions(at)
+					require.Equal(t, "covered", declaration.Entries[0].Conclusion)
+				} else {
+					require.Nil(t, declaration)
+				}
+			})
+		}
+	}
+}
+
 func TestBillingApplicabilityClientFunctionsRequireExplicitContract(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Second)
 	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {

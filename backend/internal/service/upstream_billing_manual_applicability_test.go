@@ -21,6 +21,37 @@ func billingManualAccount() *Account {
 		Credentials: map[string]any{"base_url": "https://relay.example", "api_key": "fixture-key"}, Extra: map[string]any{}}
 }
 
+func TestBillingManualApplicabilityNativeMessagesLifecycle(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Second)
+	account := billingManualAccount()
+	account.Platform = PlatformAnthropic
+	req := httptest.NewRequest(http.MethodPost, "https://relay.example/v1/messages?beta=true", nil)
+	req.Header.Set("Anthropic-Version", "2023-06-01")
+	body := []byte(`{"model":"gpt-fixture","messages":[{"role":"user","content":"fixture"}],"stream":true,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}`)
+	scope := availabilityScopeForRequest(req, body)
+	require.NotNil(t, scope)
+	entry := billingApplicabilityEntry("messages_http", "unspecified", true)
+	entry["capability"], entry["reasoning_effort"], entry["thinking_mode"], entry["protocol_options"] = "text", "high", "adaptive", scope.ProtocolOptions
+	_, err := prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, account, at, entry), at)
+	require.NoError(t, err)
+	view := UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))
+	require.Equal(t, "active", view["status"])
+	require.Equal(t, 5, view["schema_version"])
+	entries := assertions.Type[[]upstreamBillingApplicabilityEntry](t, view["entries"])
+	require.Equal(t, "covered", entries[0].Conclusion)
+	require.Equal(t, scope.ProtocolOptions, entries[0].ProtocolOptions)
+	status, reason := upstreamBillingScopeVerdictAt(account, scope, at.Add(time.Second))
+	require.Equal(t, "covered", status)
+	require.Empty(t, reason)
+	require.True(t, upstreamBillingRequestTargetConfirmed(account, req))
+	for _, target := range []string{"https://relay.example/other/v1/messages?beta=true", "https://other.example/v1/messages?beta=true", "https://relay.example/v1/messages?beta=false", "https://relay.example/v1/messages?beta=true&group=2"} {
+		other := httptest.NewRequest(http.MethodPost, target, nil)
+		require.False(t, upstreamBillingRequestTargetConfirmed(account, other))
+	}
+	account.Credentials["api_key"] = "changed-fixture"
+	require.Equal(t, "binding_changed", UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))["status"])
+}
+
 func billingManualCommand(t *testing.T, account *Account, at time.Time, entries ...map[string]any) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"source_version": "manual-fixture-1", "reason": "supplier contract reviewed",

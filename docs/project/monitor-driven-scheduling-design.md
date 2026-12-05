@@ -3134,6 +3134,8 @@ C1.2实施合同：沿原ProcurementPolicy升级显式v9 `model_behavior=not_req
 
 C1.2.2合同与本地子验收（原生Messages已验，原父项继续开放）：复用原availability Messages线缆解析器校验纯文本scope，完整保留service_tier、output effort、thinking模式/预算、stream及Anthropic版本/Beta/查询参数的protocol_options摘要；不从不可逆摘要反建真实请求或凭据。只有v9显式行为门走联合质量投影，旧答题reader及v1–v8保持原边界；原评分、v6样本、规则/线路/时间/最新尝试同源。最终native HTTP每次真实请求核验准确scope，不借Responses/Chat、别的头/档位、工具或媒体证据；价格声明/采购桶及分项成本未知仍待核，不改billing applicability来借用OpenAI倍率声明。原预演/SQL读回和现有证据卡使用相同结论；先红测scope缺口，再以真实PG、HTTP零发送/恢复、规则/映射/头/档位变化及取消/权限、旧产品兼容、UI结论与静态/双平台回归验证。原批准来源/成员范围合同与C2自动资格不因新增native行为scope自动放行。单树同分支本地提交推送，不CI/PR/发行/生产。
 
+C1.2.3合同与本地子验收（原生Messages分组倍率适用性已验，非现金价/完整成本）：沿原rate_applicability显式升级schema v5，精确增加thinking_mode/thinking_budget/protocol_options；旧v1–v4不丢新字段后放行，未知版本拒绝。原声明解析/结论/人工补录CAS及绑定失效/真实HTTP发送门、SQL预演/来源清册共用同一范围；同模型/协议/档位/头摘要只准用当前明确covered，不借Responses、另一thinking/额度、暂停过期或供应商排除，缺证据仍待核。价格只沿原组倍率/利润门，不认证身份、缓存或新增原生分项价格计费。复用已有wire scope形状校验，把原质量专用命名收敛到现有availability范围文件；旧答题reader边界保持。原账户人工声明表单支持原生并显示协议选项来源（后台可读版本/Beta/固定beta查询转摘要，不要求用户手填摘要），来源监测与预演携带同字段，改选择撤旧；管理员必须显式确认当前绑定及期限，不自动续期。原错误/并发/撤销/供应商覆盖优先级、绑定换Key/固定组后撤证保持；原HTTP发送门额外复用既有native Key身份围栏，独立拒绝错Key/额外或重复认证头；来源观测复用完整scope匹配，原答题reader同时保留目标与样本的native opt-in边界。真实SQL/Redis、HTTP零发送/恢复、前后端回归/完整静态/双平台与中英窄屏均已验，命令/失败及范围见DECISIONS；沿同分支提交推送，不CI/PR/发行/生产。上游不回此合同仍允许原有人工补录，不造默认全模型covered；严格缓存、原生分项成本和C2完整auto继续开放。
+
 ## 13. 实施任务、验收与回滚
 
 下表统一定义任务、依赖和验收条件，执行进度仅由 STATE.md 维护。

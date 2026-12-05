@@ -199,7 +199,7 @@ func TestProcurementModelBehaviorNativePreviewAndRedisContract(t *testing.T) {
 			row := view.Results[0]
 			require.Equal(t, "not_evaluated", row.Qualification)
 			if native {
-				require.NotEqual(t, "pass", row.Product.EvaluatedGates.State, "native behavior cannot grant unimplemented native price applicability")
+				require.NotEqual(t, "pass", row.Product.EvaluatedGates.State, "behavior alone cannot supply a missing native price attestation")
 			}
 			require.Equal(t, "pass", row.Quality.Status)
 			require.Equal(t, "pass", row.Quality.ModelBehavior.Status)
@@ -223,6 +223,54 @@ func TestProcurementModelBehaviorNativePreviewAndRedisContract(t *testing.T) {
 			q, err := joint.ReadModelBehaviorScopeEvidence(t.Context(), cached, *answer.PelicanConfig.QualityMeasurement.Scope)
 			require.NoError(t, err)
 			require.Equal(t, "pass", service.ProcurementModelBehavior(authority.ProcurementPolicy, q, q.EvaluatedAt).State)
+			if native {
+				accounts := assertions.Type[service.AdminAccountRepository](t, NewAccountRepository(integrationEntClient, integrationDB, nil))
+				admin := service.NewAdminService(nil, nil, nil, accounts, nil, nil, nil, nil, nil, nil, nil, nil, nil, integrationEntClient, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+				scope := *answer.PelicanConfig.QualityMeasurement.Scope
+				entry := map[string]any{"model": scope.Model, "protocol": scope.Protocol, "service_tier": scope.ServiceTier, "reasoning_effort": scope.ReasoningEffort,
+					"thinking_mode": scope.ThinkingMode, "protocol_options": scope.ProtocolOptions, "capability": "text", "context": "all", "group_rate_applies": true}
+				raw, encodeErr := json.Marshal(map[string]any{"expected_revision": "", "confirm_current_binding": true, "source_version": "native-sql-review", "reason": "native supplier terms reviewed",
+					"expires_at": time.Now().Add(time.Hour), "entries": []any{entry}})
+				require.NoError(t, encodeErr)
+				updated, saveErr := admin.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{ManualRateApplicability: raw})
+				require.NoError(t, saveErr)
+				// Price declarations cover the mapped wire model, not the public
+				// alias that the behavior reader resolves independently above.
+				command.Requests[0].Scope = scope
+				priced, previewErr := reader.PreviewProcurementClassification(t.Context(), command)
+				require.NoError(t, previewErr)
+				require.Equal(t, "not_configured", priced.Results[0].State, "this behavior fixture intentionally has no classification buckets")
+				require.Equal(t, service.ProfitPreviewClassAdmitted, priced.Results[0].Product.PriceClass)
+				require.Equal(t, "constraints_passed", priced.Results[0].Product.State, "the saved product consumes the exact price attestation independently of bucket classification")
+				require.Equal(t, "pass", priced.Results[0].Product.EvaluatedGates.State)
+				require.Equal(t, "pass", priced.Results[0].Quality.ModelBehavior.Status)
+				require.Equal(t, "not_evaluated", priced.Results[0].Qualification, "price plus behavior does not certify cache or full eligibility")
+				for _, dimension := range []string{"thinking", "options"} {
+					other := *command
+					other.Requests = append([]service.ProfitPreviewRequestScope(nil), command.Requests...)
+					if dimension == "thinking" {
+						other.Requests[0].Scope.ThinkingMode = "disabled"
+					} else {
+						other.Requests[0].Scope.ProtocolOptions = strings.Repeat("a", 64)
+					}
+					mismatch, mismatchErr := reader.PreviewProcurementClassification(t.Context(), &other)
+					require.NoError(t, mismatchErr)
+					require.Equal(t, "unknown", mismatch.Results[0].Applicability)
+					require.Equal(t, "profit_upstream_scope_unknown", mismatch.Results[0].Product.Reason)
+					require.NotEqual(t, "pass", mismatch.Results[0].Product.EvaluatedGates.State)
+				}
+				revision := service.UpstreamBillingManualApplicabilityView(updated, time.Now())["revision"]
+				revoke, encodeErr := json.Marshal(map[string]any{"revoke": true, "expected_revision": revision})
+				require.NoError(t, encodeErr)
+				_, saveErr = admin.UpdateAccount(t.Context(), account.ID, &service.UpdateAccountInput{ManualRateApplicability: revoke})
+				require.NoError(t, saveErr)
+				unpriced, previewErr := reader.PreviewProcurementClassification(t.Context(), command)
+				require.NoError(t, previewErr)
+				require.Equal(t, "profit_upstream_scope_not_declared", unpriced.Results[0].Product.Reason)
+				require.Equal(t, "pass", unpriced.Results[0].Quality.ModelBehavior.Status, "revoking a price attestation does not overwrite behavior evidence")
+				require.NotEqual(t, "pass", unpriced.Results[0].Product.EvaluatedGates.State)
+				view = priced
+			}
 			if path := os.Getenv("SUB2API_TEST_MODEL_BEHAVIOR_PREVIEW"); path != "" {
 				raw, encodeErr := json.Marshal(view)
 				require.NoError(t, encodeErr)

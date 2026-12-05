@@ -270,15 +270,7 @@ func AssessProcurementSourceObservation(row *ProcurementSourceMapping, expected 
 	// by the native monitoring assessors. The price declaration does not imply
 	// either stream mode was observed, nor does an excluded price block reading.
 	for _, entry := range e.Models.Entries {
-		capability := entry.Capability
-		if capability == "" {
-			capability = "text"
-		}
-		if entry.Context != "all" || entry.Model != request.Scope.Model || entry.Protocol != request.Scope.Protocol ||
-			capability != request.Scope.Capability ||
-			entry.ServiceTier != request.Scope.ServiceTier || entry.ReasoningEffort != request.Scope.ReasoningEffort ||
-			entry.ReasoningSummary != request.Scope.ReasoningSummary || entry.TextVerbosity != request.Scope.TextVerbosity ||
-			entry.IncludeEncryptedContent != request.Scope.IncludeEncryptedContent {
+		if entry.Context != "all" || !entry.matchesScope(&request.Scope) {
 			continue
 		}
 		out.State = "matching"

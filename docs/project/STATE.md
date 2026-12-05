@@ -1,9 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.2.2 verified;Win/Linux/PG/Redis/UI927/Edge64 done.
-28=20/8;next native pricing/cache/C2;no CI/PR/prod.
-Single H tree;deps freed;旧7743B脚本host拒删.
+C1.2.3 verified;code=d70fe5ef;28=20/8.
+Win4722+2.337s/PG23.392s;LinuxPG9.338s;UI597/Edge96.
+Next C1 cache/native cost -> C2;one H tree/dev branch.
+No CI/PR/prod;old host-denied scratch retained.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -46,7 +47,7 @@ Single H tree;deps freed;旧7743B脚本host拒删.
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
 | D7.4-C1.1 | done | 原定时v6/预算/私有线路/来源与UI已验，非身份认证 |
-| D7.4-C1.2.1/C1.2.2 | done | OpenAI/Messages行为门/双平台/PG/UI已验，非完整资格 |
+| D7.4-C1.2.1–C1.2.3 | done | 行为/原生倍率及Key围栏双平台/PG/UI已验，非完整资格 |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |

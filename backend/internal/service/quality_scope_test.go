@@ -25,6 +25,12 @@ func TestQualityMessagesBehaviorOptInPreservesLegacyReader(t *testing.T) {
 	current := AssessModelBehaviorQualityEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false)
 	require.Equal(t, "pass", current.Status)
 	require.Equal(t, "unknown", current.ModelIdentity)
+	otherProtocol := AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: scope.Model, Stream: true, ServiceTier: "unspecified", ReasoningEffort: "high", Capability: "text"}
+	legacyOther := AssessQualityScopeEvidence(account, otherProtocol, []QualityEvidenceRule{rule}, at, false)
+	require.Zero(t, legacyOther.OtherScopeRules, "the legacy reader must not discard an unsupported native sample as a confirmed other scope")
+	require.Equal(t, 1, legacyOther.RuleCount)
+	currentOther := AssessModelBehaviorQualityEvidence(account, otherProtocol, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, 1, currentOther.OtherScopeRules, "only the opted-in reader can recognize the native sample as a separate scope")
 	for _, name := range []string{"version", "tier", "effort", "budget_without_thinking", "budget_disabled", "budget_missing", "summary", "verbosity", "encrypted", "capability", "connection", "options_missing", "options_uppercase", "options_short", "options_nonhex", "model_space"} {
 		t.Run(name, func(t *testing.T) {
 			other := *scope
@@ -62,14 +68,14 @@ func TestQualityMessagesBehaviorOptInPreservesLegacyReader(t *testing.T) {
 			case "model_space":
 				other.Model = "not a wire model"
 			}
-			require.False(t, modelBehaviorScopeShapeKnown(other))
+			require.False(t, availabilityEvidenceScopeShapeKnown(other))
 			require.Equal(t, "unknown", AssessModelBehaviorQualityEvidence(account, other, []QualityEvidenceRule{rule}, at, false).Status)
 		})
 	}
 	for _, mode := range []string{"", "adaptive", "disabled"} {
 		other := *scope
 		other.ThinkingMode, other.ThinkingBudget = mode, 0
-		require.True(t, modelBehaviorScopeShapeKnown(other))
+		require.True(t, availabilityEvidenceScopeShapeKnown(other))
 		require.Equal(t, "unknown", AssessModelBehaviorQualityEvidence(account, other, []QualityEvidenceRule{rule}, at, false).Status, "a supported but different thinking mode still cannot reuse the observation")
 	}
 }

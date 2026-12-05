@@ -13,17 +13,17 @@
       <div v-for="(entry, index) in entries" :key="index" class="space-y-2 rounded bg-gray-50 p-3 dark:bg-dark-800" data-testid="manual-entry">
         <label class="block text-xs">{{ t(`${prefix}.model`) }}<input v-model="entry.model" class="input mt-1" maxlength="200" data-testid="manual-model" /></label>
         <label class="block text-xs">{{ t(`${prefix}.protocol`) }}
-          <select v-model="entry.protocol" class="input mt-1" data-testid="manual-protocol"><option value="responses_http">Responses HTTP</option><option value="responses_ws_v2">Responses WS v2</option><option value="chat_http">Chat Completions</option></select>
+          <select :value="entry.protocol" class="input mt-1" data-testid="manual-protocol" @change="setProtocol(entry, ($event.target as HTMLSelectElement).value)"><option value="responses_http">Responses HTTP</option><option value="responses_ws_v2">Responses WS v2</option><option value="chat_http">Chat Completions</option><option value="messages_http">Messages</option></select>
         </label>
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <label v-if="entry.protocol !== 'chat_http'" class="block text-xs">{{ t(`${prefix}.capability`) }}
+          <label v-if="responses(entry)" class="block text-xs">{{ t(`${prefix}.capability`) }}
             <select v-model="entry.capability" class="input mt-1" data-testid="manual-capability"><option value="text">{{ t(`${prefix}.capabilityText`) }}</option><option value="client_function">{{ t(`${prefix}.capabilityFunctions`) }}</option></select>
           </label>
-          <p v-if="entry.protocol !== 'chat_http' && entry.capability === 'client_function'" class="input-hint" data-testid="manual-capability-hint">{{ t(`${prefix}.capabilityHint`) }}</p>
+          <p v-if="responses(entry) && entry.capability === 'client_function'" class="input-hint" data-testid="manual-capability-hint">{{ t(`${prefix}.capabilityHint`) }}</p>
           <label class="block text-xs">{{ t(`${prefix}.tier`) }}<input v-model="entry.service_tier" class="input mt-1" data-testid="manual-tier" /></label>
           <label class="block text-xs">{{ t(`${prefix}.effort`) }}<input v-model="entry.reasoning_effort" class="input mt-1" data-testid="manual-effort" /></label>
         </div>
-        <div v-if="entry.protocol !== 'chat_http'" class="space-y-2">
+        <div v-if="responses(entry)" class="space-y-2">
           <label class="block text-xs">{{ t(`${prefix}.summary`) }}
             <select v-model="entry.reasoning_summary" class="input mt-1" data-testid="manual-summary"><option value="">{{ t(`${prefix}.summaryAbsent`) }}</option><option value="none">none</option><option value="auto">auto</option><option value="concise">concise</option><option value="detailed">detailed</option></select>
           </label>
@@ -31,6 +31,17 @@
           <label class="block text-xs">{{ t(`${prefix}.verbosity`) }}
             <select v-model="entry.text_verbosity" class="input mt-1" data-testid="manual-verbosity"><option value="">{{ t(`${prefix}.verbosityAbsent`) }}</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select>
           </label>
+        </div>
+        <div v-if="entry.protocol === 'messages_http'" class="space-y-2" data-testid="manual-messages-options">
+          <label class="block text-xs">{{ t(`${prefix}.thinking`) }}<select v-model="entry.thinking_mode" class="input mt-1" data-testid="manual-thinking"><option value="">{{ t(`${prefix}.summaryAbsent`) }}</option><option value="disabled">disabled</option><option value="adaptive">adaptive</option><option value="enabled">enabled</option></select></label>
+          <label v-if="entry.thinking_mode === 'enabled'" class="block text-xs">{{ t(`${prefix}.thinkingBudget`) }}<input v-model.number="entry.thinking_budget" type="number" min="1" step="1" class="input mt-1" data-testid="manual-thinking-budget" /></label>
+          <label class="flex items-start gap-2 text-xs"><input v-model="entry.nativeEdit" type="checkbox" data-testid="manual-native-edit" @change="entry.nativeEdit && updateNativeOptions(entry)" />{{ t(`${prefix}.nativeEdit`) }}</label>
+          <template v-if="entry.nativeEdit">
+            <label class="block text-xs">{{ t(`${prefix}.nativeVersion`) }}<input v-model="entry.nativeVersion" maxlength="4096" class="input mt-1" data-testid="manual-native-version" @input="updateNativeOptions(entry)" /></label>
+            <label class="block text-xs">{{ t(`${prefix}.nativeBeta`) }}<input v-model="entry.nativeBeta" maxlength="4096" class="input mt-1" data-testid="manual-native-beta" @input="updateNativeOptions(entry)" /></label>
+            <label class="flex items-start gap-2 text-xs"><input v-model="entry.nativeQuery" type="checkbox" data-testid="manual-native-query" @change="updateNativeOptions(entry)" />beta=true</label>
+          </template>
+          <p class="input-hint" data-testid="manual-native-status">{{ t(`${prefix}.${entry.nativePending || !entry.protocol_options ? 'nativePending' : 'nativeBound'}`) }}</p>
         </div>
         <label class="block text-xs">{{ t(`${prefix}.applies`) }}
           <select v-model="entry.group_rate_applies" class="input mt-1" data-testid="manual-applies"><option :value="true">{{ t('admin.accounts.upstreamBilling.applicability.covered') }}</option><option :value="false">{{ t('admin.accounts.upstreamBilling.applicability.excluded') }}</option><option :value="null">{{ t('admin.accounts.upstreamBilling.applicability.unknown') }}</option></select>
@@ -53,11 +64,31 @@ const props = defineProps<{ account: Account; show: boolean }>()
 const { t } = useI18n()
 const prefix = 'admin.accounts.upstreamBilling.manualApplicability'
 const current = ref(props.account.extra?.upstream_billing_manual_applicability)
-type Entry = Omit<UpstreamBillingApplicabilityEntry, 'conclusion' | 'reasoning_summary' | 'text_verbosity' | 'capability'> & { reasoning_summary: NonNullable<UpstreamBillingApplicabilityEntry['reasoning_summary']> | ''; text_verbosity: NonNullable<UpstreamBillingApplicabilityEntry['text_verbosity']> | ''; capability: NonNullable<UpstreamBillingApplicabilityEntry['capability']> }
+type Entry = Omit<UpstreamBillingApplicabilityEntry, 'conclusion' | 'reasoning_summary' | 'text_verbosity' | 'capability' | 'thinking_mode'> & { reasoning_summary: NonNullable<UpstreamBillingApplicabilityEntry['reasoning_summary']> | ''; text_verbosity: NonNullable<UpstreamBillingApplicabilityEntry['text_verbosity']> | ''; capability: NonNullable<UpstreamBillingApplicabilityEntry['capability']>; thinking_mode?: NonNullable<UpstreamBillingApplicabilityEntry['thinking_mode']> | ''; nativeEdit?: boolean; nativeVersion?: string; nativeBeta?: string; nativeQuery?: boolean; nativePending?: boolean; nativeSequence?: number }
 const emptyEntry = (): Entry => ({ model: '', protocol: 'responses_http', service_tier: 'unspecified', reasoning_effort: 'unspecified', context: 'all', group_rate_applies: true, reasoning_summary: '', include_encrypted_content: false, text_verbosity: '', capability: 'text' })
 const editing = ref(false), revoke = ref(false), confirmed = ref(false)
 const version = ref(''), reason = ref(''), expiry = ref('')
 const entries = ref<Entry[]>([emptyEntry()])
+const responses = (entry: { protocol: string }) => ['responses_http', 'responses_ws_v2'].includes(entry.protocol)
+function setProtocol(entry: Entry, protocol: string) {
+  entry.protocol = protocol
+  if (protocol !== 'messages_http') { entry.nativeSequence = (entry.nativeSequence ?? 0) + 1; entry.nativePending = false; return }
+  entry.capability = 'text'; entry.service_tier = 'unspecified'; entry.reasoning_effort = 'unspecified'
+  entry.nativeEdit = true; entry.nativeVersion = '2023-06-01'; entry.nativeBeta = ''; entry.nativeQuery = true
+  void updateNativeOptions(entry)
+}
+async function updateNativeOptions(entry: Entry) {
+  const sequence = (entry.nativeSequence ?? 0) + 1
+  entry.nativeSequence = sequence; entry.nativePending = true; entry.protocol_options = undefined
+  try {
+    const version = entry.nativeVersion ?? '', beta = entry.nativeBeta ?? ''
+    if (version.length > 4096 || beta.length > 4096 || /[\r\n\0]/.test(version + beta)) return
+    const raw = `${entry.nativeQuery ? 'beta=true' : ''}\0${version}\0${beta}`
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))
+    if (entry.nativeSequence === sequence && entry.protocol === 'messages_http') entry.protocol_options = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')
+  } catch { /* Keep the current scope unconfirmed after a local hashing failure. */ }
+  finally { if (entry.nativeSequence === sequence) entry.nativePending = false }
+}
 watch([() => props.account.id, () => props.show], () => {
   // Keep the opened evidence and revision together until the form is reopened.
   // A list refresh must neither discard a draft nor authorize it with a new CAS.
@@ -68,7 +99,7 @@ watch([() => props.account.id, () => props.show], () => {
   const date = new Date(current.value?.expires_at ?? Date.now() + 3600000)
   expiry.value = Number.isFinite(date.getTime()) ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
   entries.value = current.value?.entries?.length
-    ? current.value.entries.map(({ conclusion: _conclusion, ...entry }) => ({ ...entry, reasoning_summary: entry.reasoning_summary ?? '', text_verbosity: entry.text_verbosity ?? '', capability: entry.capability ?? 'text' }))
+    ? current.value.entries.map(({ conclusion: _conclusion, ...entry }) => ({ ...entry, reasoning_summary: entry.reasoning_summary ?? '', text_verbosity: entry.text_verbosity ?? '', capability: entry.capability ?? 'text', nativeVersion: '2023-06-01', nativeBeta: '', nativeQuery: true }))
     : [emptyEntry()]
 }, { immediate: true })
 
@@ -80,13 +111,15 @@ function buildUpdate(): UpstreamBillingManualApplicabilityUpdate | undefined {
   if (!confirmed.value || !version.value.trim() || !reason.value.trim() || !Number.isFinite(duration) || duration <= 0 || duration > 86400000 || entries.value.some(entry => !entry.model.trim())) {
     throw new Error(t(`${prefix}.invalid`))
   }
-  const functions = entries.value.some(entry => entry.protocol !== 'chat_http' && entry.capability === 'client_function')
-  return { expected_revision, confirm_current_binding: true, source_version: version.value.trim(), reason: reason.value.trim(), expires_at: new Date(end).toISOString(), entries: entries.value.map(({ reasoning_summary, include_encrypted_content, text_verbosity, capability, ...entry }) => ({
+  if (entries.value.some(entry => entry.protocol === 'messages_http' && (entry.nativePending || !/^[a-f0-9]{64}$/.test(entry.protocol_options ?? '') || entry.thinking_mode === 'enabled' && (!Number.isSafeInteger(entry.thinking_budget) || entry.thinking_budget! <= 0)))) throw new Error(t(`${prefix}.invalid`))
+  const explicit = entries.value.some(entry => entry.protocol === 'messages_http' || responses(entry) && entry.capability === 'client_function')
+  return { expected_revision, confirm_current_binding: true, source_version: version.value.trim(), reason: reason.value.trim(), expires_at: new Date(end).toISOString(), entries: entries.value.map(({ reasoning_summary, include_encrypted_content, text_verbosity, capability, thinking_mode, thinking_budget, protocol_options, nativeEdit: _edit, nativeVersion: _version, nativeBeta: _beta, nativeQuery: _query, nativePending: _pending, nativeSequence: _sequence, ...entry }) => ({
     ...entry,
-    ...(functions ? { capability: entry.protocol === 'chat_http' ? 'text' as const : capability } : {}),
-    ...(entry.protocol !== 'chat_http' && reasoning_summary ? { reasoning_summary } : {}),
-    ...(entry.protocol !== 'chat_http' && include_encrypted_content ? { include_encrypted_content: true } : {}),
-    ...(entry.protocol !== 'chat_http' && text_verbosity ? { text_verbosity } : {})
+    ...(explicit ? { capability: responses(entry) ? capability : 'text' as const } : {}),
+    ...(responses(entry) && reasoning_summary ? { reasoning_summary } : {}),
+    ...(responses(entry) && include_encrypted_content ? { include_encrypted_content: true } : {}),
+    ...(responses(entry) && text_verbosity ? { text_verbosity } : {}),
+    ...(entry.protocol === 'messages_http' ? { ...(thinking_mode ? { thinking_mode } : {}), ...(thinking_mode === 'enabled' ? { thinking_budget } : {}), protocol_options } : {})
   })) }
 }
 defineExpose({ buildUpdate })

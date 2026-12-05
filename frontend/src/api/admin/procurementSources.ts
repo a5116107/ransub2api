@@ -2,7 +2,7 @@ import { apiClient } from '../client'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
-import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate } from '@/utils/procurementScopeEvidence'
+import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate, validMessagesEvidenceScope } from '@/utils/procurementScopeEvidence'
 import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
 import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity } from './upstreamCacheProbe'
 import { validModelTraceValidity } from './modelTrace'
@@ -71,7 +71,8 @@ export function sourceMonitoringCommand(item: ProcurementSourceMapping, entry: U
   if (productID !== undefined && !integer(productID)) throw new Error('Invalid source product selection')
   const scope: ProcurementRequestScope['scope'] = { version: entry.capability === 'client_function' ? 5 : entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
     protocol: entry.protocol, stream, model: entry.model, service_tier: entry.service_tier, reasoning_effort: entry.reasoning_effort, capability: entry.capability ?? 'text',
-    ...(entry.reasoning_summary ? { reasoning_summary: entry.reasoning_summary } : {}), ...(entry.include_encrypted_content ? { include_encrypted_content: true } : {}), ...(entry.text_verbosity ? { text_verbosity: entry.text_verbosity } : {}) }
+    ...(entry.reasoning_summary ? { reasoning_summary: entry.reasoning_summary } : {}), ...(entry.include_encrypted_content ? { include_encrypted_content: true } : {}), ...(entry.text_verbosity ? { text_verbosity: entry.text_verbosity } : {}),
+    ...(entry.thinking_mode ? { thinking_mode: entry.thinking_mode } : {}), ...(entry.thinking_budget !== undefined ? { thinking_budget: entry.thinking_budget } : {}), ...(entry.protocol_options ? { protocol_options: entry.protocol_options } : {}) }
   return { source_mapping: { id: item.id, revision: item.revision, group_revision: item.source_group_revision, site_revision: item.site_revision }, requests: [{ account_id: item.account_id, public_model: entry.model, scope }], ...(productID === undefined ? {} : { product_group_id: productID, evaluate_candidate: true }) }
 }
 
@@ -307,6 +308,11 @@ export function validProcurementSourceEvidence(value: unknown): value is Procure
     Array.isArray(m.entries) && m.entries.length <= 128 && (m.status === 'declared' ? m.entries.length > 0 : m.entries.length === 0) && m.entries.every(e => record(e) &&
       token(e.model, 200) && token(e.protocol, 64) && token(e.service_tier, 64) && token(e.reasoning_effort, 64) && token(e.context, 64) &&
       (e.capability === undefined || e.capability === 'text' || e.capability === 'client_function' && ['responses_http', 'responses_ws_v2'].includes(String(e.protocol))) &&
+      (e.protocol === 'messages_http' ?
+        (!['covered', 'excluded'].includes(String(e.conclusion)) && e.protocol_options === undefined && e.thinking_mode === undefined && e.thinking_budget === undefined || validMessagesEvidenceScope({ version: 2, protocol: e.protocol, stream: false, model: e.model, capability: e.capability ?? 'text', service_tier: e.service_tier, reasoning_effort: e.reasoning_effort,
+          ...(e.thinking_mode !== undefined ? { thinking_mode: e.thinking_mode } : {}), ...(e.thinking_budget !== undefined ? { thinking_budget: e.thinking_budget } : {}), ...(e.protocol_options !== undefined ? { protocol_options: e.protocol_options } : {}) })) &&
+          e.reasoning_summary === undefined && e.include_encrypted_content === undefined && e.text_verbosity === undefined :
+        e.thinking_mode === undefined && e.thinking_budget === undefined && e.protocol_options === undefined) &&
       (e.group_rate_applies === null || typeof e.group_rate_applies === 'boolean') && ['covered', 'excluded', 'unknown', 'conflict', 'expired'].includes(String(e.conclusion)) &&
       (e.reasoning_summary === undefined || ['none', 'auto', 'concise', 'detailed'].includes(String(e.reasoning_summary))) &&
       (e.include_encrypted_content === undefined || typeof e.include_encrypted_content === 'boolean') && (e.text_verbosity === undefined || ['low', 'medium', 'high'].includes(String(e.text_verbosity))) &&
