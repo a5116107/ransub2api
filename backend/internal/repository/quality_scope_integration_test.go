@@ -9,15 +9,304 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/modeltrace"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
+
+func procurementModelBehaviorFixture(t *testing.T) (*service.ScheduledTestPlan, *service.ScheduledTestResult, *service.ScheduledTestPlan, *service.ScheduledTestResult) {
+	t.Helper()
+	answerPlan, answer := procurementQualityFixture(t)
+	_, err := integrationDB.ExecContext(t.Context(), `UPDATE accounts SET credentials=credentials||$2::jsonb WHERE id=$1`, answerPlan.AccountID,
+		`{"model_mapping":{"fixture-model":"gpt-6-astra","alias-two":"gpt-6-astra"}}`)
+	require.NoError(t, err)
+	scope := answer.PelicanConfig.QualityMeasurement.Scope
+	scope.Model, scope.Stream = "gpt-6-astra", true
+	tx, err := integrationDB.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	route, err := accountRouteFingerprint(t.Context(), tx, answerPlan.AccountID, false)
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+	answer.QualityRouteEvidence.Fingerprint = hex.EncodeToString(route[:])
+	answer.QualityRouteEvidence.Version = service.QualityRouteEvidenceVersion
+	saveProcurementQualityRound(t, answerPlan, answer)
+	cfg := &service.PelicanTestConfig{QuestionKind: service.ModelTraceQuestionKind, ModelID: answerPlan.ModelID, ParallelCount: 1, ReasoningEffort: "unspecified", ModelTrace: &service.ModelTraceProbeSettings{Version: 1, EvidenceValidForSeconds: 3600}}
+	plan, err := NewScheduledTestPlanRepository(integrationDB).Create(t.Context(), &service.ScheduledTestPlan{AccountID: answerPlan.AccountID, ModelID: cfg.ModelID, Enabled: true, CronExpression: "0 * * * *", MaxResults: 20, PelicanConfig: cfg})
+	require.NoError(t, err)
+	bank, err := modeltrace.BankMetadata()
+	require.NoError(t, err)
+	challenges, err := modeltrace.Challenges()
+	require.NoError(t, err)
+	var observed time.Time
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT clock_timestamp()`).Scan(&observed))
+	finished := observed
+	run := &service.ModelTraceResult{RequestedModel: cfg.ModelID, ReasoningEffort: cfg.ReasoningEffort, Bank: bank, Scope: scope, Status: "complete", CreatedAt: observed, ObservedAt: &observed, FinishedAt: &finished, RuleVersion: &plan.UpdatedAt, ValidForSeconds: 3600,
+		Analysis:   &modeltrace.Analysis{Algorithm: modeltrace.Algorithm, Decision: "accept", Prediction: "gpt-6-astra", UsedOutputs: 3},
+		Assessment: &service.ModelTraceAssessment{Version: 1, State: "unconfirmed", Reason: "fingerprint_reference_only", MappedModel: "gpt-6-astra", CandidateAlignment: "matching", LibraryCoverage: "covered", RouteContinuity: "configuration_consistent", Identity: "unknown"}}
+	for _, challenge := range challenges {
+		challenge.Prompt = ""
+		sample := service.ModelTraceSample{Challenge: challenge, Scope: scope, MappedModel: scope.Model, Accepted: true, ParsedNumbers: challenge.ExpectedCount, MinimumNumbers: modeltrace.MinimumNumbers(challenge.ExpectedCount), StartedAt: observed}
+		// The environment type is deliberately private to the native sampler.
+		// Deserialize the same stored projection for this isolated SQL fixture.
+		require.NoError(t, json.Unmarshal([]byte(`{"environment":{"protocol":"responses","system_prompt":"none"}}`), &sample))
+		run.Samples = append(run.Samples, sample)
+	}
+	copy := *cfg
+	copy.ModelTraceResult = run
+	result := &service.ScheduledTestResult{PlanID: plan.ID, Status: "success", StartedAt: observed, FinishedAt: finished, PelicanConfig: &copy,
+		QualityRouteEvidence: &service.QualityRouteEvidence{Version: service.QualityRouteEvidenceVersion, AccountID: plan.AccountID, Fingerprint: hex.EncodeToString(route[:]), ObservedAt: observed}}
+	saveModelBehaviorFingerprint(t, result)
+	return answerPlan, answer, plan, result
+}
+
+func saveModelBehaviorFingerprint(t *testing.T, sample *service.ScheduledTestResult) {
+	t.Helper()
+	if sample.QualityRouteEvidence != nil {
+		raw, err := json.Marshal([]any{"modeltrace-v6-route-v1", sample.PelicanConfig.ModelID, sample.PelicanConfig.ModelTrace, sample.PelicanConfig.ModelTraceResult, sample.StartedAt.UTC(), sample.FinishedAt.UTC()})
+		require.NoError(t, err)
+		sample.QualityRouteEvidence.MeasurementHash = fmt.Sprintf("%x", sha256.Sum256(raw))
+		require.True(t, sample.QualityRouteEvidence.MatchesResult(sample))
+	}
+	created, err := NewScheduledTestResultRepository(integrationDB).Create(t.Context(), sample)
+	require.NoError(t, err)
+	sample.ID = created.ID
+}
+
+func TestProcurementModelBehaviorSnapshotAndCancellation(t *testing.T) {
+	for _, scenario := range []string{"revision", "route", "cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			answerPlan, answer, plan, _ := procurementModelBehaviorFixture(t)
+			selected, err := NewAccountRepository(integrationEntClient, integrationDB, nil).GetByID(t.Context(), answerPlan.AccountID)
+			require.NoError(t, err)
+			db, err := sql.Open("postgres", integrationPostgresDSN)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, db.Close()) }()
+			db.SetMaxOpenConns(1)
+			var pid int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT pg_backend_pid()`).Scan(&pid))
+			writer, err := integrationDB.BeginTx(t.Context(), nil)
+			require.NoError(t, err)
+			defer func() { _ = writer.Rollback() }()
+			_, err = writer.ExecContext(t.Context(), `LOCK TABLE scheduled_test_plans IN ACCESS EXCLUSIVE MODE`)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			scope := *answer.PelicanConfig.QualityMeasurement.Scope
+			reader := assertions.Type[service.ModelBehaviorScopeEvidenceReader](t, NewGroupRepository(integrationEntClient, db))
+			type outcome struct {
+				q   *service.QualityScopeEvidence
+				err error
+			}
+			finished := make(chan outcome, 1)
+			go func() { q, e := reader.ReadModelBehaviorScopeEvidence(ctx, selected, scope); finished <- outcome{q, e} }()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				err := integrationDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock' AND query LIKE '%FROM scheduled_test_plans%')`, pid).Scan(&waiting)
+				return err == nil && waiting
+			}, 5*time.Second, 10*time.Millisecond)
+			if scenario == "cancel" {
+				cancel()
+			} else {
+				query, id := `UPDATE scheduled_test_plans SET updated_at=updated_at+interval '1 second' WHERE id=$1`, plan.ID
+				if scenario == "route" {
+					query, id = `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"changed-during-joint-read"') WHERE id=$1`, selected.ID
+				}
+				_, err = writer.ExecContext(ctx, query, id)
+				require.NoError(t, err)
+				require.NoError(t, writer.Commit())
+			}
+			var result outcome
+			select {
+			case result = <-finished:
+			case <-time.After(5 * time.Second):
+				t.Fatal("joint read did not return after release or cancel")
+			}
+			if scenario == "cancel" {
+				require.Error(t, result.err)
+				require.Nil(t, result.q)
+				require.NoError(t, writer.Rollback())
+			} else {
+				require.NoError(t, result.err)
+				require.Equal(t, "pass", result.q.Status)
+				require.Equal(t, "pass", result.q.ModelBehavior.Status, "answer and fingerprint must use the same pre-change snapshot")
+			}
+			selected, err = NewAccountRepository(integrationEntClient, integrationDB, nil).GetByID(t.Context(), selected.ID)
+			q, readErr := reader.ReadModelBehaviorScopeEvidence(t.Context(), selected, scope)
+			require.NoError(t, err)
+			require.NoError(t, readErr)
+			want := "unknown"
+			if scenario == "cancel" {
+				want = "pass"
+			}
+			require.Equal(t, want, q.ModelBehavior.Status, "the next snapshot must see the change, and canceled pools must recover")
+		})
+	}
+}
+
+func TestProcurementModelBehaviorNativePreviewAndRedisContract(t *testing.T) {
+	answerPlan, answer, _, _ := procurementModelBehaviorFixture(t)
+	policy := &domain.ProcurementPolicy{Version: 9, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "current_answer", Availability: "not_required", EvidenceTemplate: &domain.ProcurementEvidenceTemplate{Version: 1, Code: "custom"}, TextCost: "not_required", ModelBehavior: "answer_fingerprint"}
+	product := &service.Group{Name: "behavior product", Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: .15, ProfitControlEnabled: true, ProcurementPolicy: policy}
+	groups := NewGroupRepository(integrationEntClient, integrationDB)
+	require.NoError(t, groups.Create(t.Context(), product))
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, product.ID)
+	})
+	_, err := integrationDB.ExecContext(t.Context(), `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, answerPlan.AccountID, product.ID)
+	require.NoError(t, err)
+	public := *answer.PelicanConfig.QualityMeasurement.Scope
+	public.Model = answerPlan.ModelID
+	command := &service.ProcurementPreviewCommand{ProductGroupID: &product.ID, Requests: []service.ProfitPreviewRequestScope{{AccountID: answerPlan.AccountID, PublicModel: answerPlan.ModelID, Scope: public}}}
+	reader := assertions.Type[service.ProcurementCatalogRepository](t, NewChannelRepository(integrationDB))
+	view, err := reader.PreviewProcurementClassification(t.Context(), command)
+	require.NoError(t, err)
+	row := view.Results[0]
+	require.Equal(t, "not_evaluated", row.Qualification)
+	require.Equal(t, "pass", row.Quality.Status)
+	require.Equal(t, "pass", row.Quality.ModelBehavior.Status)
+	require.Equal(t, 7, row.Product.EvaluatedGates.Version)
+	require.Equal(t, "pass", row.Product.ModelBehavior.State)
+	require.Equal(t, answer.PelicanConfig.QualityMeasurement.Scope, row.Quality.ModelBehavior.Scope, "preview resolves the same actual model as the send boundary")
+	// Redis stores native account/group IDs, not a second product-policy cache.
+	// Reuse that selected account, then read v9 from its existing SQL authority.
+	account, err := NewAccountRepository(integrationEntClient, integrationDB, nil).GetByID(t.Context(), answerPlan.AccountID)
+	require.NoError(t, err)
+	cache := NewSchedulerCache(testRedis(t))
+	require.NoError(t, cache.SetAccount(t.Context(), account))
+	cached, err := cache.GetAccount(t.Context(), account.ID)
+	require.NoError(t, err)
+	require.Contains(t, cached.GroupIDs, product.ID)
+	authority, err := groups.GetByIDLite(t.Context(), product.ID)
+	require.NoError(t, err)
+	require.Equal(t, "answer_fingerprint", authority.ProcurementPolicy.ModelBehavior)
+	require.Equal(t, 9, authority.ProcurementPolicy.Version)
+	joint := assertions.Type[service.ModelBehaviorScopeEvidenceReader](t, groups)
+	q, err := joint.ReadModelBehaviorScopeEvidence(t.Context(), cached, *answer.PelicanConfig.QualityMeasurement.Scope)
+	require.NoError(t, err)
+	require.Equal(t, "pass", service.ProcurementModelBehavior(authority.ProcurementPolicy, q, q.EvaluatedAt).State)
+	if path := os.Getenv("SUB2API_TEST_MODEL_BEHAVIOR_PREVIEW"); path != "" {
+		raw, encodeErr := json.Marshal(view)
+		require.NoError(t, encodeErr)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+}
+
+func TestProcurementModelBehaviorCurrentSQLAndAliasIsolation(t *testing.T) {
+	answerPlan, answer, plan, fingerprint := procurementModelBehaviorFixture(t)
+	ctx := t.Context()
+	accounts := NewAccountRepository(integrationEntClient, integrationDB, nil)
+	selected, err := accounts.GetByID(ctx, plan.AccountID)
+	require.NoError(t, err)
+	reader := assertions.Type[service.ModelBehaviorScopeEvidenceReader](t, NewGroupRepository(integrationEntClient, integrationDB))
+	scope := *answer.PelicanConfig.QualityMeasurement.Scope
+	read := func(want string) *service.QualityScopeEvidence {
+		t.Helper()
+		q, readErr := reader.ReadModelBehaviorScopeEvidence(ctx, selected, scope)
+		require.NoError(t, readErr)
+		require.NotNil(t, q.ModelBehavior)
+		require.Equal(t, want, q.ModelBehavior.Status, "%s / %s", q.Reason, q.ModelBehavior.Reason)
+		require.Equal(t, "unknown", q.ModelIdentity)
+		require.Equal(t, "unknown", q.ModelBehavior.ModelIdentity)
+		return q
+	}
+	positive := read("pass")
+	require.Equal(t, positive.ValidUntil, positive.ModelBehavior.ValidUntil)
+	for _, column := range []string{"service_tier", "reasoning_effort", "protocol", "stream"} {
+		original := scope
+		switch column {
+		case "service_tier":
+			scope.ServiceTier = "priority"
+		case "reasoning_effort":
+			scope.ReasoningEffort = "high"
+		case "protocol":
+			scope.Protocol = "responses_ws_v2"
+		case "stream":
+			scope.Stream = false
+		}
+		read("unknown")
+		scope = original
+	}
+	for _, table := range []string{"answer", "fingerprint"} {
+		id := plan.ID
+		if table == "answer" {
+			id = answerPlan.ID
+		}
+		_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, id)
+		require.NoError(t, err)
+		read("unknown")
+		_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, id)
+		require.NoError(t, err)
+		read("pass")
+	}
+	_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET updated_at=updated_at+interval '1 second' WHERE id=$1`, plan.ID)
+	require.NoError(t, err)
+	read("unknown")
+	_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET updated_at=$2 WHERE id=$1`, plan.ID, plan.UpdatedAt)
+	require.NoError(t, err)
+	read("pass")
+	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"new-key-fixture"') WHERE id=$1`, plan.AccountID)
+	require.NoError(t, err)
+	_, err = reader.ReadModelBehaviorScopeEvidence(ctx, selected, scope)
+	require.Error(t, err, "the prepared route must be rechecked even when both historical records passed")
+	current, err := accounts.GetByID(ctx, plan.AccountID)
+	require.NoError(t, err)
+	q, err := reader.ReadModelBehaviorScopeEvidence(ctx, current, scope)
+	require.NoError(t, err)
+	require.Equal(t, "unknown", q.ModelBehavior.Status)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"private-route-fixture"') WHERE id=$1`, plan.AccountID)
+	require.NoError(t, err)
+	read("pass")
+	// A newer in-flight alias for the SAME wire model must withdraw the old green.
+	aliasCfg := *plan.PelicanConfig
+	aliasCfg.ModelID = "alias-two"
+	alias, err := NewScheduledTestPlanRepository(integrationDB).Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: "alias-two", Enabled: true, CronExpression: "0 * * * *", MaxResults: 20, PelicanConfig: &aliasCfg})
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=clock_timestamp()+interval '1 minute' WHERE id=$1`, alias.ID)
+	require.NoError(t, err)
+	read("unknown")
+	_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL WHERE id=$1`, alias.ID)
+	require.NoError(t, err)
+	read("pass")
+	failedCfg := aliasCfg
+	var failedAt time.Time
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&failedAt))
+	failure := &service.ScheduledTestResult{PlanID: alias.ID, Status: "failed", ErrorMessage: "local fixture newer failure", StartedAt: failedAt, FinishedAt: failedAt, PelicanConfig: &failedCfg}
+	saveModelBehaviorFingerprint(t, failure)
+	read("unknown")
+	// A new completed observation restores the exact model; no deletion/fallback.
+	var restoredAt time.Time
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&restoredAt))
+	fingerprint.StartedAt = restoredAt
+	fingerprint.FinishedAt = restoredAt
+	run := fingerprint.PelicanConfig.ModelTraceResult
+	observed, finished := fingerprint.StartedAt, fingerprint.FinishedAt
+	run.ObservedAt, run.FinishedAt = &observed, &finished
+	fingerprint.QualityRouteEvidence.ObservedAt = observed
+	saveModelBehaviorFingerprint(t, fingerprint)
+	read("pass")
+	_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{_quality_observed_route,measurement_hash}','"invalid"') WHERE id=$1`, fingerprint.ID)
+	require.NoError(t, err)
+	read("unknown")
+	// Admission never creates probes or mutates account health/usage.
+	var count, usage int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM scheduled_test_results WHERE plan_id=ANY($1::bigint[])`, pq.Array([]int64{plan.ID, alias.ID})).Scan(&count))
+	require.Equal(t, 3, count)
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs WHERE account_id=$1`, plan.AccountID).Scan(&usage))
+	require.Zero(t, usage)
+	if path := os.Getenv("SUB2API_TEST_MODEL_BEHAVIOR_FIXTURE"); path != "" {
+		raw, encodeErr := json.Marshal(positive)
+		require.NoError(t, encodeErr)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+}
 
 func TestProcurementQualityGroupProofVersionCache(t *testing.T) {
 	for _, first := range []int{1, 2} {

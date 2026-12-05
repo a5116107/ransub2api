@@ -1,13 +1,12 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.1 verified+synced/6aa384499;one H tree.
-Win race2910;UI502;PG Win150.320s/Linux162.169s;Edge8x3.
-Next C1.2/C2;dev sync only;no CI/PR/prod.
-28=20done/8open;fixtures stopped;all checks exit0.
+C1.2.1 verified;Win/Linux/PG/Redis/UI/Edge passed.
+28=20/8;next native scopes/cache/C2;no CI/PR/prod.
+Single H tree;task deps freed;7743B host拒删.
 <!-- resume:end -->
 ## 目标与入口
-2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
+倍率内多供应商调度；保护质量/缓存与上游同步。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
 - 子项不增加28项；现金价延期。
@@ -23,7 +22,7 @@ Next C1.2/C2;dev sync only;no CI/PR/prod.
 | D3/D3.2 | in_progress | .11–.14线路围栏已验；v6定时已验；身份/资格/插件待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界，专项和完整回归通过 |
 | D4.2 | done | 配置故障/空/错组拒绝与恢复；HTTP/WS/免费及双平台已验 |
-| M1 | done | 未引用辅助符号及死计数器已删，unused归零 |
+| M1 | done | 死码/unused已清 |
 | M2 | done | 历史断言/错误处理/静态修复已验 |
 | M2.1 | done | 全仓/race/静态与PR10生产验收见DECISIONS |
 | M3 | done | WinSock持久故障识别与5轮真实备用链通过，超时/重置不误判 |
@@ -47,6 +46,7 @@ Next C1.2/C2;dev sync only;no CI/PR/prod.
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
 | D7.4-C1.1 | done | 原定时v6/预算/私有线路/来源与UI已验，非身份认证 |
+| D7.4-C1.2.1 | done | OpenAI行为门/双平台/PG/UI已验，非完整资格 |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
@@ -82,12 +82,12 @@ Next C1.2/C2;dev sync only;no CI/PR/prod.
 | R2 | done | [PR17](https://github.com/a5116107/ransub2api/pull/17)已合并；.3精确源/镜像/UI/SSE181483唯一结算已验 |
 | R2.cleanup | partial | 服务器已清；本地668006730B及v6参考/脚本3036821B宿主拒删，见DECISIONS |
 ## 工作区与验证约定
-- 唯一H盘工作树；不建副本，origin自有、upstream禁推。
-- DECISIONS存证；并发1–2，夹具非生产。
-- C盘effb8271非主线；不增实现/台账。
-## 下一项：C1.2模型行为门/完整资格与C2自动成员
+- 单H树；origin自有、upstream禁推。
+- DECISIONS存证；夹具非生产。
+- C盘非主线；不增实现/台账。
+## 下一项：C1.2原生范围/缓存完整资格、C2自动成员
 ## 外部等待与清理
-- D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
+- D2/D4/A2待接入方补选组回执/unknown关联及模型Fast/附加费报价。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
 - D3指纹v6定时已验；独立身份及插件计量待补，非行为准入的全局阻塞。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
@@ -96,4 +96,4 @@ Next C1.2/C2;dev sync only;no CI/PR/prod.
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
 - 宿主拒删：`backend/internal/web/dist`、`build/home-experience`29182653B及渲染草稿3507654B；详DECISIONS，用户/宿主释放，不重试。
-- 历史temp/空目录及7156B浏览器脚本拒删；见DECISIONS，宿主释放，不重试。
+- 历史temp/7156B与本轮7743B浏览器脚本拒删；见DECISIONS，宿主释放，不重试。

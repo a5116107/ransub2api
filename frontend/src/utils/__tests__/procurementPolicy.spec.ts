@@ -5,6 +5,22 @@ import { applyProcurementEvidenceTemplate, cloneProcurementPolicy, parseProcurem
 const policy = (min_rate: string | null = '0.02', max_rate: string | null = '0.03'): GroupProcurementPolicy =>
   ({ version: 1, revision: 1, min_rate, max_rate })
 
+describe('explicit model behavior requirement', () => {
+  const base: GroupProcurementPolicy = { version: 9, revision: 3, min_rate: null, max_rate: null, sources: { account_ids: null }, buckets: { codes: null }, quality: 'current_answer', availability: 'current_state', source_group_ids: [11], evidence_template: { version: 1, code: 'answer_availability' }, text_cost: 'required', model_behavior: 'answer_fingerprint' }
+  it('preserves the requirement through templates, copying and command generation', () => {
+    expect(validateProcurementPolicy(base)).toBeNull()
+    expect(cloneProcurementPolicy(base)).toEqual(base)
+    expect(applyProcurementEvidenceTemplate(base, 'custom')).toMatchObject({ version: 9, model_behavior: 'answer_fingerprint', quality: 'current_answer', text_cost: 'required' })
+    expect(procurementPolicyCommand({ ...base, model_behavior: 'not_required' }, base)).toMatchObject({ version: 9, model_behavior: 'not_required' })
+    expect(procurementPolicyCommand(base, base)).toBeUndefined()
+  })
+  it('rejects incomplete/unknown modes, old-version smuggling and omitted answers', () => {
+    for (const model_behavior of [undefined, '', null, 'identity_verified']) expect(validateProcurementPolicy({ ...base, model_behavior } as never)).toBe('modelBehaviorFormat')
+    expect(validateProcurementPolicy({ ...base, version: 8 })).toBe('modelBehaviorFormat')
+    expect(validateProcurementPolicy({ ...base, quality: 'not_required' })).toBe('modelBehaviorFormat')
+  })
+})
+
 describe('exact procurement interval commands', () => {
   it('requires an explicit latest-state mode in v5 and detects mode-only edits', () => {
     const base = { ...policy(), version: 5, sources: { account_ids: [901] }, buckets: { codes: ['low'] }, quality: 'current_answer' }
@@ -108,7 +124,7 @@ describe('approved source-group contract', () => {
   expect(validateProcurementPolicy(missing)).toBe('unsupported')
   for (const ids of [[0], [-1], [2, 2], [Number.MAX_SAFE_INTEGER + 1], Array.from({ length: 65 }, (_, i) => i + 1)]) expect(validateProcurementPolicy({ ...base, source_group_ids: ids })).toBe('sourceGroupFormat')
   expect(validateProcurementPolicy({ ...base, version: 5 })).toBe('sourceGroupFormat')
-  expect(validateProcurementPolicy({ ...base, version: 9 })).toBe('unsupported')
+  expect(validateProcurementPolicy({ ...base, version: 10 })).toBe('unsupported')
  })
 })
 

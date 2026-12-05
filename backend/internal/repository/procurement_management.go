@@ -656,7 +656,11 @@ func previewProcurementManagementScope(ctx context.Context, tx *sql.Tx, groupID 
 }
 
 func procurementManagementScopePassed(group *service.Group, accounts []service.Account, selection service.ProcurementMembershipScopeSelection, row service.ProcurementScopeClassification) (bool, string) {
-	passed := row.Product != nil && row.Product.EvaluatedGates != nil && row.Product.EvaluatedGates.Version == 6 && row.Product.EvaluatedGates.State == "pass" && row.Product.EvaluatedGates.ValidUntil != nil
+	version := 6
+	if group.ProcurementPolicy != nil && group.ProcurementPolicy.ModelBehavior == "answer_fingerprint" {
+		version = 8
+	}
+	passed := row.Product != nil && row.Product.EvaluatedGates != nil && row.Product.EvaluatedGates.Version == version && row.Product.EvaluatedGates.State == "pass" && row.Product.EvaluatedGates.ValidUntil != nil
 	if group.ProcurementPolicy != nil && group.ProcurementPolicy.TextCost == "required" && (row.Product == nil || row.Product.ComponentPrice == nil || row.Product.ComponentPrice.Version != 2) {
 		passed = false
 	}

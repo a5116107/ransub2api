@@ -78,6 +78,7 @@ export interface ProcurementClassification extends ProcurementRequestScope {
     account_controls?: { version: number; state: string; reason: string; evaluated_at: string; valid_until: string | null }
     evaluated_gates?: { version: number; state: string; reason: string; passed_gates: number; required_gates: number; evaluated_at: string; valid_until: string | null; gates?: ProcurementEvaluatedGate[] }
     answer_quality?: { version: number; required: boolean; state: string }
+    model_behavior?: { version: number; required: boolean; state: string }
     availability?: { version: number; required: boolean; state: string }
     version: number; group_id: number; policy_revision: number; price_basis: string; sale_user_id?: number; default_d: number; threshold: number
     state: string; price_class: string; reason?: string; catalog_revision?: number
@@ -109,7 +110,7 @@ export interface ProcurementSourceObservation extends ProcurementSourceObservati
   version: 1; state: 'matching' | 'mapping_changed' | 'source_unavailable' | 'scope_unconfirmed'; reason?: string; selection: string; valid_until: string | null; dispatchable: false
 }
 export interface ProcurementEvaluatedGate {
-  key: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price' | 'source_registration' | 'source_group'
+  key: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price' | 'source_registration' | 'source_group' | 'model_behavior'
   state: string; reason: string; valid_until: string | null
 }
 export interface AvailabilityScopeEvidence {
@@ -120,9 +121,16 @@ export interface QualityScopeRuleEvidence {
   plan_id: number; status: string; reason: string; samples: number; valid_samples: number; valid_until: string | null
 }
 export interface QualityScopeEvidence {
+  model_behavior?: ModelBehaviorScopeEvidence
   version: number; status: string; reason: string; model_identity: string; evaluated_at: string; valid_until: string | null
   rule_count: number; confirmed_rules: number; samples: number; valid_samples: number; other_scope_rules: number
   rules: QualityScopeRuleEvidence[]
+}
+export interface ModelBehaviorScopeEvidence {
+  version: number; account_id: number; scope: ProcurementRequestScope['scope'] | null
+  status: string; reason: string; answer_state: string; fingerprint_state: string
+  fingerprint_plan_id: number; fingerprint_result_id: number; model_identity: string
+  evaluated_at: string; valid_until: string | null
 }
 export interface ProcurementPreviewCommand { requests: ProcurementRequestScope[]; product_group_id?: number; sale_user_id?: number; evaluate_candidate?: boolean; policy_draft?: GroupProcurementPolicy; profit_draft?: ProcurementProfitDraft; source_mapping?: ProcurementSourceObservationSelection }
 export interface ProcurementProfitDraft {

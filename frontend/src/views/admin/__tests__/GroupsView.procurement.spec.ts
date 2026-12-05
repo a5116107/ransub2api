@@ -517,6 +517,29 @@ describe('pinned evidence templates in the original Group form',()=>{
  })
 })
 
+describe('model behavior requirement in the original Group form', () => {
+ it('explicitly enables answers plus fingerprints and preserves it on text-cost edits and reopen', async () => {
+  const wrapper = mountView(); await edit(wrapper)
+  expect((wrapper.get('[data-testid="procurement-model-behavior"]').element as HTMLSelectElement).value).toBe('not_required')
+  await wrapper.get('[data-testid="procurement-model-behavior"]').setValue('answer_fingerprint')
+  expect(wrapper.get('#edit-procurement-quality').attributes('disabled')).toBeDefined()
+  await wrapper.get('[data-testid="procurement-text-cost"]').setValue('required'); await submit(wrapper)
+  const saved = mocks.update.mock.calls[0][1].procurement_policy
+  expect(saved).toMatchObject({ version: 9, quality: 'current_answer', model_behavior: 'answer_fingerprint', text_cost: 'required' })
+  const reopened = mountView({ ...base, procurement_policy: saved }); await edit(reopened)
+  expect((reopened.get('[data-testid="procurement-model-behavior"]').element as HTMLSelectElement).value).toBe('answer_fingerprint')
+  await reopened.get('[data-testid="procurement-model-behavior"]').setValue('not_required'); await submit(reopened)
+  expect(mocks.update.mock.calls[1][1].procurement_policy).toEqual({ ...saved, model_behavior: 'not_required' })
+ })
+ it('keeps malformed v9 policies read-only rather than silently turning the requirement off', async () => {
+  const wrapper = mountView({ ...base, procurement_policy: { ...savedPolicy, version: 9, model_behavior: undefined, text_cost: 'not_required' } }); await edit(wrapper)
+  expect(wrapper.find('[data-testid="procurement-model-behavior"]').exists()).toBe(false)
+  expect(wrapper.get('#edit-procurement-max').attributes('disabled')).toBeDefined()
+  await submit(wrapper)
+  expect(mocks.update.mock.calls[0][1]).not.toHaveProperty('procurement_policy')
+ })
+})
+
 describe('explicit pre-send text cost requirement in the original Group form', () => {
  const policy: GroupProcurementPolicy = { ...savedPolicy, version: 8, sources: { account_ids: null }, buckets: { codes: null }, quality: 'not_required', availability: 'not_required', source_group_ids: null, evidence_template: { version: 1, code: 'custom' }, text_cost: 'required' }
  it('defaults to legacy behavior and explicitly saves and reopens the text requirement', async () => {

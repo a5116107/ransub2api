@@ -7,15 +7,260 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/modeltrace"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
+
+func modelBehaviorAdmissionEvidence(account *Account, scope AvailabilityRequestScope, state string) *QualityScopeEvidence {
+	at := time.Now()
+	until := at.Add(time.Minute)
+	q := &QualityScopeEvidence{Version: 1, Status: "pass", Reason: "all_rules_passed", ModelIdentity: "unknown", EvaluatedAt: at, ValidUntil: &until, RuleCount: 1, ConfirmedRules: 1, Samples: 1, ValidSamples: 1}
+	q.ModelBehavior = &ModelBehaviorScopeEvidence{Version: 1, AccountID: account.ID, Scope: &scope, Status: state, Reason: "answer_fingerprint_passed", AnswerState: "pass", FingerprintState: "consistent", FingerprintPlanID: 3, FingerprintResultID: 31, ModelIdentity: "unknown", EvaluatedAt: at, ValidUntil: &until}
+	switch state {
+	case "fail":
+		q.ModelBehavior.Reason, q.ModelBehavior.FingerprintState = "fingerprint_different", "different"
+	case "unknown":
+		q.ModelBehavior.Reason, q.ModelBehavior.FingerprintState, q.ModelBehavior.ValidUntil = "fingerprint_not_confirmed", "unknown", nil
+		q.ModelBehavior.FingerprintPlanID, q.ModelBehavior.FingerprintResultID = 0, 0
+	}
+	return q
+}
+
+func TestProcurementModelBehaviorBothSchedulersPreserveStickyBinding(t *testing.T) {
+	for _, engine := range []string{"true", "false"} {
+		t.Run(engine, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			entry := billingApplicabilityEntry("responses_http", "priority", true)
+			first, second := billingCandidateAccount(t, 901, entry), billingCandidateAccount(t, 902, entry)
+			cache := &stubGatewayCache{sessionBindings: map[string]int64{"behavior-sticky": first.ID}}
+			concurrency := &upstreamCostTrackingConcurrencyCache{loadMap: map[int64]*AccountLoadInfo{first.ID: {AccountID: first.ID}, second.ID: {AccountID: second.ID}}}
+			svc := &OpenAIGatewayService{cache: cache, accountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{*first, *second}}, rateLimitService: newOpenAIAdvancedSchedulerRateLimitService(engine), concurrencyService: NewConcurrencyService(concurrency)}
+			group := profitControlTestGroup(7, 0, 0)
+			group.ProcurementPolicy = modelBehaviorPolicy()
+			group.ProcurementPolicy.SourceGroupIDs = nil
+			for _, state := range []string{"fail", "unknown", "pass"} {
+				ctx := billingCandidateContext(t, svc, group, `{"model":"gpt-fixture","input":"fixture","service_tier":"priority"}`)
+				gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
+				gate.qualityReader = &modelBehaviorTestReader{read: func(_ context.Context, a *Account, scope AvailabilityRequestScope) (*QualityScopeEvidence, error) {
+					current := "pass"
+					if a.ID == first.ID {
+						current = state
+					}
+					return modelBehaviorAdmissionEvidence(a, scope, current), nil
+				}}
+				for _, session := range []string{"", "behavior-sticky"} {
+					selected, _, err := svc.SelectAccountWithScheduler(ctx, &group.ID, "", session, "gpt-fixture", nil, OpenAIUpstreamTransportAny, false)
+					require.NoError(t, err)
+					require.NotNil(t, selected)
+					if state != "pass" {
+						require.Equal(t, second.ID, selected.Account.ID)
+					}
+					if selected.ReleaseFunc != nil {
+						selected.ReleaseFunc()
+					}
+				}
+				require.Equal(t, first.ID, cache.sessionBindings["behavior-sticky"], "an evidence veto must not destroy the original healthy session's cache affinity")
+				require.Zero(t, cache.deletedSessions["behavior-sticky"])
+			}
+		})
+	}
+}
+
+func TestProcurementModelBehaviorFinalHTTPAndWSTurns(t *testing.T) {
+	var sends atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		sends.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	account := billingCandidateAccount(t, 901, billingApplicabilityEntry("responses_http", "priority", true))
+	account.Extra = map[string]any{}
+	account.Credentials["base_url"] = upstream.URL
+	group := profitControlTestGroup(7, 0, 0)
+	group.ProcurementPolicy = modelBehaviorPolicy()
+	group.ProcurementPolicy.SourceGroupIDs = nil
+	gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, threshold: 1, procurementPolicy: procurementAnswerPolicy(), procurementGroup: func(context.Context) (*Group, error) { return group, nil }}
+	state := "pass"
+	reader := &modelBehaviorTestReader{read: func(_ context.Context, a *Account, scope AvailabilityRequestScope) (*QualityScopeEvidence, error) {
+		q := modelBehaviorAdmissionEvidence(a, scope, state)
+		if scope.Protocol == "responses_ws_v2" {
+			q.ModelBehavior.Scope.Protocol = "responses_http"
+		}
+		return q, nil
+	}}
+	gate.qualityReader = reader
+	ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, gate)
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, accountRepo: &turnAdmissionRepo{account: account}}
+	for _, current := range []string{"pass", "fail", "unknown", "pass"} {
+		state = current
+		for _, engine := range []string{"openai", "native"} {
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstream.URL+"/v1/responses", strings.NewReader(`{"model":"gpt-fixture","input":"fixture","service_tier":"priority"}`))
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer "+account.GetCredential("api_key"))
+			var guarded *http.Request
+			if engine == "openai" {
+				guarded, err = svc.guardOpenAIProfitRequest(req, account)
+			} else {
+				guarded, err = guardGatewayUpstreamRequest(req, account, &gatewayFinalAdmissionRepo{latest: account}, svc.cfg)
+			}
+			before := sends.Load()
+			if state != "pass" {
+				var denied *OpenAITurnAdmissionError
+				require.ErrorAs(t, err, &denied)
+				require.Equal(t, "procurement_model_behavior_"+map[string]string{"fail": "failed", "unknown": "unavailable"}[state], denied.Reason)
+				require.Equal(t, before, sends.Load())
+				continue
+			}
+			require.NoError(t, err)
+			response, err := upstream.Client().Do(guarded)
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			require.Equal(t, before+1, sends.Load())
+		}
+	}
+	require.EqualValues(t, 4, sends.Load())
+	require.Zero(t, reader.answerCalls, "actual sends must use the freshly enabled joint policy, not the original answer-only gate")
+	account = billingCandidateAccount(t, 901, billingApplicabilityEntry("responses_ws_v2", "unspecified", true))
+	account.Extra = map[string]any{}
+	binding := svc.bindOpenAIWSHandshake(account, "gpt-fixture", http.Header{"Authorization": []string{"Bearer " + account.GetCredential("api_key")}}, strings.Replace(account.GetOpenAIBaseURL(), "https://", "wss://", 1)+"/v1/responses")
+	frame := []byte(`{"type":"response.create","model":"gpt-fixture","input":"fixture","stream":true}`)
+	wsCtx := context.WithValue(ctx, procurementActualScopeKey{}, func() *AvailabilityRequestScope { return binding.availability.scope(account, frame) })
+	for range 2 {
+		var denied *OpenAITurnAdmissionError
+		require.ErrorAs(t, svc.checkOpenAIWSBinding(wsCtx, account, "gpt-fixture", binding, frame), &denied)
+		require.Equal(t, "procurement_model_behavior_unavailable", denied.Reason, "HTTP fingerprints do not authorize a different WS scope or a later turn")
+	}
+}
+
+type modelBehaviorTestReader struct {
+	answerCalls, jointCalls int
+	read                    procurementQualityTestReader
+}
+
+func (r *modelBehaviorTestReader) ReadQualityScopeEvidence(ctx context.Context, account *Account, scope AvailabilityRequestScope) (*QualityScopeEvidence, error) {
+	r.answerCalls++
+	return r.read(ctx, account, scope)
+}
+
+func (r *modelBehaviorTestReader) ReadModelBehaviorScopeEvidence(ctx context.Context, account *Account, scope AvailabilityRequestScope) (*QualityScopeEvidence, error) {
+	r.jointCalls++
+	return r.read(ctx, account, scope)
+}
+
+func modelBehaviorPolicy() *ProcurementPolicy {
+	return &ProcurementPolicy{Version: 9, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{},
+		Quality: "current_answer", Availability: "not_required", SourceGroupIDs: []int64{11},
+		EvidenceTemplate: &domain.ProcurementEvidenceTemplate{Version: 1, Code: "custom"}, TextCost: "not_required", ModelBehavior: "answer_fingerprint"}
+}
+
+func modelBehaviorFixture(t *testing.T) (*Account, AvailabilityRequestScope, *QualityScopeEvidence, *ScheduledTestResult, time.Time) {
+	t.Helper()
+	plan, result, at := modelTraceScheduledEvidence(t)
+	result.ID, result.PlanID = 31, plan.ID
+	result.ModelTraceValidity = AssessModelTraceProbeValidity(result, plan.UpdatedAt, true, at, &QualityMeasurementRouteValidity{Status: "matching", Reason: "route_matches"})
+	account := &Account{ID: plan.AccountID, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"public-model": "gpt-6-astra"}}}
+	until := at.Add(time.Minute)
+	answer := &QualityScopeEvidence{Version: 1, Status: "pass", Reason: "all_rules_passed", ModelIdentity: "unknown", EvaluatedAt: at, ValidUntil: &until,
+		RuleCount: 1, ConfirmedRules: 1, Samples: 1, ValidSamples: 1}
+	return account, *result.PelicanConfig.ModelTraceResult.Scope, answer, result, at
+}
+
+func TestProcurementModelBehaviorRequiresJointAuthority(t *testing.T) {
+	account, scope, answer, _, at := modelBehaviorFixture(t)
+	policy := modelBehaviorPolicy()
+	require.NoError(t, policy.Validate())
+	gate := &openAIProfitControlGate{procurementPolicy: policy,
+		qualityReader: procurementQualityTestReader(func(context.Context, *Account, AvailabilityRequestScope) (*QualityScopeEvidence, error) {
+			return answer, nil
+		})}
+	require.Equal(t, "procurement_model_behavior_unavailable", procurementQualityScopeVetoReason(t.Context(), gate, account, &scope), "answer-only authority must not silently omit the v9 fingerprint requirement")
+	answer.ModelBehavior = &ModelBehaviorScopeEvidence{Version: 1, AccountID: account.ID, Scope: &scope, Status: "pass", Reason: "answer_fingerprint_passed",
+		AnswerState: "pass", FingerprintState: "consistent", FingerprintPlanID: 3, FingerprintResultID: 31, ModelIdentity: "unknown", EvaluatedAt: at, ValidUntil: answer.ValidUntil}
+	reader := &modelBehaviorTestReader{read: func(context.Context, *Account, AvailabilityRequestScope) (*QualityScopeEvidence, error) {
+		return answer, nil
+	}}
+	gate.qualityReader = reader
+	require.Empty(t, procurementQualityScopeVetoReason(t.Context(), gate, account, &scope))
+	require.Equal(t, 1, reader.jointCalls)
+	require.Zero(t, reader.answerCalls)
+	gate.procurementPolicy.ModelBehavior = "not_required"
+	require.Empty(t, procurementQualityScopeVetoReason(t.Context(), gate, account, &scope))
+	require.Equal(t, 1, reader.answerCalls, "legacy/off mode keeps the existing reader without an extra dependency")
+}
+
+func TestModelBehaviorScopeIntersection(t *testing.T) {
+	for _, name := range []string{"pass", "fingerprint_shorter", "answer_fail", "fingerprint_different", "missing_fingerprint", "missing_answer", "expired_answer", "expired_fingerprint", "scope_tier", "scope_model", "scope_protocol", "scope_stream", "rule_paused", "superseded", "wrong_read", "wrong_identity", "bank_changed"} {
+		t.Run(name, func(t *testing.T) {
+			account, scope, answer, sample, at := modelBehaviorFixture(t)
+			want := "unknown"
+			switch name {
+			case "pass":
+				want = "pass"
+			case "fingerprint_shorter":
+				want = "pass"
+				until := at.Add(2 * time.Hour)
+				answer.ValidUntil = &until
+			case "answer_fail":
+				want = "fail"
+				answer.Status, answer.Reason = "fail", "answer_incorrect"
+			case "fingerprint_different":
+				want = "fail"
+				sample.PelicanConfig.ModelTraceResult.Analysis.Prediction = "different-model"
+				sample.PelicanConfig.ModelTraceResult.Assessment.CandidateAlignment = "different"
+				sample.ModelTraceValidity.State, sample.ModelTraceValidity.Reason = "different", "fingerprint_different"
+			case "missing_fingerprint":
+				sample = nil
+			case "missing_answer":
+				answer = nil
+			case "expired_answer":
+				until := at
+				answer.ValidUntil = &until
+			case "expired_fingerprint":
+				at = *sample.ModelTraceValidity.ValidUntil
+			case "scope_tier":
+				scope.ServiceTier = "priority"
+			case "scope_model":
+				scope.Model = "other-model"
+			case "scope_protocol":
+				scope.Protocol = "responses_ws_v2"
+			case "scope_stream":
+				scope.Stream = false
+			case "rule_paused", "superseded":
+				sample.ModelTraceValidity.State, sample.ModelTraceValidity.Reason = "unknown", name
+			case "wrong_read":
+				sample.ModelTraceValidity.EvaluatedAt = at.Add(time.Second)
+			case "wrong_identity":
+				sample.ModelTraceValidity.Identity = "verified"
+			case "bank_changed":
+				sample.PelicanConfig.ModelTraceResult.Bank.SHA256 = "unreviewed"
+			}
+			out := AssessModelBehaviorScopeEvidence(account, scope, answer, sample, at)
+			require.Equal(t, want, out.Status)
+			require.Equal(t, "unknown", out.ModelIdentity)
+			if want == "pass" {
+				expected := answer.ValidUntil
+				if sample.ModelTraceValidity.ValidUntil.Before(*expected) {
+					expected = sample.ModelTraceValidity.ValidUntil
+				}
+				require.Equal(t, expected, out.ValidUntil)
+			}
+		})
+	}
+}
 
 func modelTraceScheduledConfig(t *testing.T) *PelicanTestConfig {
 	t.Helper()

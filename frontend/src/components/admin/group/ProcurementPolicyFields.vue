@@ -19,6 +19,14 @@
       </select>
       <span class="block break-words text-xs text-gray-500">{{ t(`${p}.textCostHint`) }}</span>
     </label>
+    <label v-if="!unsupported" class="block space-y-1 text-sm">
+      <span>{{ t(`${p}.modelBehaviorTitle`) }}</span>
+      <select class="input" data-testid="procurement-model-behavior" :value="modelValue?.model_behavior ?? 'not_required'" @change="setModelBehavior(($event.target as HTMLSelectElement).value)">
+        <option value="not_required">{{ t(`${p}.modelBehaviorOff`) }}</option>
+        <option value="answer_fingerprint">{{ t(`${p}.modelBehaviorRequired`) }}</option>
+      </select>
+      <span class="block break-words text-xs text-gray-500">{{ t(`${p}.modelBehaviorHint`) }}</span>
+    </label>
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <label :for="`${idPrefix}-min`" class="input-label">{{ t('admin.groups.profitControl.procurement.min') }}</label>
@@ -70,7 +78,7 @@
     </div>
     <div v-if="!unsupported" class="space-y-2">
       <label :for="`${idPrefix}-quality`" class="input-label">{{ t(`${p}.qualityTitle`) }}</label>
-      <select :id="`${idPrefix}-quality`" class="input" :disabled="fixedTemplate" :value="modelValue?.quality ?? 'not_required'" :aria-describedby="`${idPrefix}-quality-hint`" @change="setQuality(($event.target as HTMLSelectElement).value)">
+      <select :id="`${idPrefix}-quality`" class="input" :disabled="fixedTemplate || modelValue?.model_behavior === 'answer_fingerprint'" :value="modelValue?.quality ?? 'not_required'" :aria-describedby="`${idPrefix}-quality-hint`" @change="setQuality(($event.target as HTMLSelectElement).value)">
         <option value="not_required">{{ t(`${p}.qualityOff`) }}</option>
         <option value="current_answer">{{ t(`${p}.qualityRequired`) }}</option>
       </select>
@@ -139,6 +147,7 @@
       <p v-if="latestPolicy !== undefined && !latestError" class="break-words">{{ t(`${p}.sourceGroupsLatest`) }}: {{ Array.isArray(latestPolicy?.source_group_ids) ? latestPolicy.source_group_ids.length ? latestPolicy.source_group_ids.join(', ') : t(`${p}.sourceGroupsEmpty`) : t(`${p}.sourceGroupsOriginal`) }}</p>
       <p v-if="latestPolicy !== undefined && !latestError" class="break-words" data-testid="procurement-latest-template">{{ t(`${p}.latestTemplate`) }}: {{ t(`${p}.${latestPolicy?.evidence_template?.code === 'answer_availability' ? 'templateMonitored' : latestPolicy?.evidence_template?.code === 'custom' ? 'templateCustom' : 'templateLegacy'}`) }}</p>
       <p v-if="latestPolicy !== undefined && !latestError" class="break-words" data-testid="procurement-latest-text-cost">{{ t(`${p}.textCostTitle`) }}: {{ t(`${p}.${latestPolicy?.text_cost === 'required' ? 'textCostRequired' : 'textCostOff'}`) }}</p>
+      <p v-if="latestPolicy !== undefined && !latestError" class="break-words" data-testid="procurement-latest-model-behavior">{{ t(`${p}.modelBehaviorTitle`) }}: {{ t(`${p}.${latestPolicy?.model_behavior === 'answer_fingerprint' ? 'modelBehaviorRequired' : 'modelBehaviorOff'}`) }}</p>
       <div class="flex flex-wrap gap-2">
         <button type="button" class="btn btn-secondary text-xs" :disabled="refreshing" @click="emit('refresh')">
           {{ t('admin.groups.profitControl.procurement.reloadLatest') }}
@@ -181,7 +190,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const p = 'admin.groups.profitControl.procurement'
 const error = computed(() => validateProcurementPolicy(props.modelValue))
-const unsupported = computed(() => error.value === 'unsupported' || error.value === 'templateFormat' || error.value === 'textCostFormat')
+const unsupported = computed(() => error.value === 'unsupported' || error.value === 'templateFormat' || error.value === 'textCostFormat' || error.value === 'modelBehaviorFormat')
 const fixedTemplate = computed(() => props.modelValue?.evidence_template?.version === 1 && props.modelValue.evidence_template.code === 'answer_availability')
 const latestError = computed(() => props.latestPolicy === undefined ? null : validateProcurementPolicy(props.latestPolicy))
 const restrictedSources = computed(() => (props.modelValue?.version ?? 0) >= 2 && Array.isArray(props.modelValue?.sources?.account_ids))
@@ -259,13 +268,23 @@ function setTemplate(value: string) {
 function setTextCost(value: string) {
   if (unsupported.value || !['not_required', 'required'].includes(value)) return
   const next = applyProcurementEvidenceTemplate(draft(), props.modelValue?.evidence_template?.code === 'answer_availability' ? 'answer_availability' : 'custom')
-  next.version = 8
+  next.version = Math.max(8, next.version)
   next.text_cost = value as 'not_required' | 'required'
   emit('update:modelValue', next)
 }
 
+function setModelBehavior(value: string) {
+  if (unsupported.value || !['not_required', 'answer_fingerprint'].includes(value)) return
+  const next = applyProcurementEvidenceTemplate(draft(), props.modelValue?.evidence_template?.code === 'answer_availability' ? 'answer_availability' : 'custom')
+  next.version = 9
+  next.text_cost ??= 'not_required'
+  next.model_behavior = value as 'not_required' | 'answer_fingerprint'
+  if (value === 'answer_fingerprint') next.quality = 'current_answer'
+  emit('update:modelValue', next)
+}
+
 function setQuality(value: string) {
-  if (unsupported.value || fixedTemplate.value) return
+  if (unsupported.value || fixedTemplate.value || props.modelValue?.model_behavior === 'answer_fingerprint') return
   const next = draft()
   next.version = Math.max(4, next.version)
   next.sources ??= { account_ids: null }

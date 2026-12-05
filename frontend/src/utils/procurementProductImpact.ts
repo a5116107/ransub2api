@@ -81,7 +81,7 @@ function validManagementScopeReview(row: ProcurementClassification | undefined, 
     product.price_basis === 'group_default' && product.sale_user_id === undefined && !!at && Number.isFinite(Date.parse(at)) && Date.parse(at) >= Date.parse(observedAt) &&
     !!row.source_observation && row.source_observation.dispatchable === false &&
     ['id', 'revision', 'group_revision', 'site_revision'].every(k => row.source_observation?.[k as keyof typeof row.source_observation] === entry.source_mapping[k as keyof typeof entry.source_mapping]) &&
-    validCandidate(product, true) && validEvaluatedGates(row, at) && product.evaluated_gates?.version === 6 &&
+    validCandidate(product, true) && validEvaluatedGates(row, at) && [6, 8].includes(product.evaluated_gates?.version ?? 0) &&
     (!row.quality_evidence || validQualityEvidence(row.quality_evidence, at)) && (!row.availability_evidence || validAvailabilityEvidence(row.availability_evidence, at))
 }
 

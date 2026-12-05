@@ -289,6 +289,20 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			return nil, err
 		}
 	}
+	behavior := make([]*scheduledTestResultRead, len(requests))
+	if product != nil && product.ProcurementPolicy != nil && product.ProcurementPolicy.ModelBehavior == "answer_fingerprint" {
+		for i, request := range requests {
+			account := byID[request.AccountID]
+			actual := request.Scope
+			if account != nil {
+				actual.Model = service.AvailabilityModelForAccount(account, request.PublicModel)
+			}
+			behavior[i], err = readModelBehaviorScopeInTx(ctx, tx, account, actual)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	var tool, cache, fingerprint *scheduledTestResultRead
 	if includeObservations && source != nil {
 		if service.ProcurementToolCallScopeCovered(requests[0].Scope) {
@@ -321,13 +335,24 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 		return nil, err
 	}
 	qualityRules := quality.assess(out.ObservedAt)
-	for _, request := range requests {
+	for i, request := range requests {
 		result := service.ClassifyProcurementScope(catalog, byID[request.AccountID], request, out.ObservedAt, product, command.EvaluateCandidate)
 		if command.SourceMapping != nil {
 			result.SourceObservation = service.AssessProcurementSourceObservation(source, *command.SourceMapping, request, out.ObservedAt)
 		}
 		if result.SourceObservation == nil || result.SourceObservation.State == "matching" {
-			result.Quality = service.AssessQualityScopeEvidence(byID[request.AccountID], request.Scope, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
+			actual := request.Scope
+			if product != nil && product.ProcurementPolicy != nil && product.ProcurementPolicy.ModelBehavior == "answer_fingerprint" && byID[request.AccountID] != nil {
+				actual.Model = service.AvailabilityModelForAccount(byID[request.AccountID], request.PublicModel)
+			}
+			result.Quality = service.AssessQualityScopeEvidence(byID[request.AccountID], actual, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
+			if product != nil && product.ProcurementPolicy != nil && product.ProcurementPolicy.ModelBehavior == "answer_fingerprint" {
+				var sample *service.ScheduledTestResult
+				if behavior[i] != nil {
+					sample = behavior[i].assess(out.ObservedAt)
+				}
+				result.Quality.ModelBehavior = service.AssessModelBehaviorScopeEvidence(byID[request.AccountID], actual, result.Quality, sample, out.ObservedAt)
+			}
 			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
 			if includeObservations && result.SourceObservation != nil {
 				result.Traffic = traffic

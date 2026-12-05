@@ -54,6 +54,7 @@ export function validAvailabilityEvidence(e: AvailabilityScopeEvidence, observed
   return !['all_rules_passed', 'availability_not_configured'].includes(e.reason) && (e.rule_count === 0 || e.confirmed_rules < e.rule_count)
 }
 export function validQualityEvidence(q: QualityScopeEvidence, observedAt: string): boolean {
+  if (q?.model_behavior !== undefined && !validModelBehaviorEvidence(q, observedAt)) return false
   const count = (n: number, max = 4096) => Number.isSafeInteger(n) && n >= 0 && n <= max
   const knownReason = (reason: string) => typeof reason === 'string' && Object.prototype.hasOwnProperty.call(qualityMessages.procurement.qualityReasons, reason)
   const knownStatus = (status: string) => ['pass', 'fail', 'unknown', 'not_configured'].includes(status)
@@ -79,6 +80,25 @@ export function validQualityEvidence(q: QualityScopeEvidence, observedAt: string
   if (q.status === 'fail') return failed && q.reason === 'answer_incorrect'
   if (q.status === 'not_configured') return q.rule_count === 0 && q.other_scope_rules === 0 && q.reason === 'quality_not_configured'
   return !failed && (q.rule_count === 0 || passes < q.rule_count) && ['evidence_not_observed', 'account_unavailable', 'coverage_limit', 'scope_unconfirmed', 'scope_unobserved', 'invalid_rule', 'invalid_sample', 'rule_unconfirmed'].includes(q.reason)
+}
+
+export function validModelBehaviorEvidence(q: QualityScopeEvidence, observedAt: string): boolean {
+  const b = q?.model_behavior
+  if (!b || Object.keys(b).sort().join(',') !== 'account_id,answer_state,evaluated_at,fingerprint_plan_id,fingerprint_result_id,fingerprint_state,model_identity,reason,scope,status,valid_until,version' ||
+    b.version !== 1 || b.model_identity !== 'unknown' || q.model_identity !== 'unknown' || b.evaluated_at !== q.evaluated_at || Date.parse(b.evaluated_at) !== Date.parse(observedAt) ||
+    !['pass', 'fail', 'unknown'].includes(b.status) || !['pass', 'fail', 'unknown'].includes(b.answer_state) || !['consistent', 'different', 'unknown'].includes(b.fingerprint_state) ||
+    !Number.isSafeInteger(b.account_id) || b.account_id < 0 || !Number.isSafeInteger(b.fingerprint_plan_id) || b.fingerprint_plan_id < 0 || !Number.isSafeInteger(b.fingerprint_result_id) || b.fingerprint_result_id < 0) return false
+  if (b.scope === null) return b.account_id === 0 && b.status === 'unknown' && b.reason === 'scope_unconfirmed' && b.answer_state === 'unknown' && b.fingerprint_state === 'unknown' && b.valid_until === null && b.fingerprint_plan_id === 0 && b.fingerprint_result_id === 0
+  if (b.account_id < 1 || ![2, 3, 4, 5, 6].includes(b.scope.version) || typeof b.scope.model !== 'string' || !b.scope.model || b.scope.model.length > 200 ||
+    typeof b.scope.stream !== 'boolean' || !['responses_http', 'responses_ws_v2', 'chat_http', 'messages_http'].includes(b.scope.protocol) || !b.scope.service_tier || !b.scope.reasoning_effort) return false
+  const knownFingerprint = b.fingerprint_state !== 'unknown'
+  if (knownFingerprint ? b.fingerprint_plan_id < 1 || b.fingerprint_result_id < 1 : b.fingerprint_plan_id !== 0 || b.fingerprint_result_id !== 0) return false
+  if (b.answer_state !== 'unknown' && b.answer_state !== q.status) return false
+  if (b.status === 'unknown') return ['answer_not_confirmed', 'fingerprint_not_confirmed'].includes(b.reason) && b.answer_state !== 'fail' && b.fingerprint_state !== 'different' && b.valid_until === null
+  if (typeof b.valid_until !== 'string' || !Number.isFinite(Date.parse(b.valid_until)) || Date.parse(b.valid_until) <= Date.parse(observedAt)) return false
+  if (b.status === 'pass') return b.reason === 'answer_fingerprint_passed' && b.answer_state === 'pass' && b.fingerprint_state === 'consistent' &&
+    q.status === 'pass' && q.valid_until !== null && Date.parse(b.valid_until) <= Date.parse(q.valid_until)
+  return b.reason === 'answer_incorrect' && b.answer_state === 'fail' || b.reason === 'fingerprint_different' && b.fingerprint_state === 'different'
 }
 
 type ProductPreview = NonNullable<ProcurementClassification['product_procurement']>
@@ -107,9 +127,10 @@ export function validAccountControls(controls: NonNullable<ProcurementClassifica
 export function validEvaluatedGates(item: ProcurementClassification, observedAt: string): boolean {
   const product = item.product_procurement, gates = product?.evaluated_gates
   if (gates === undefined) return product?.component_price === undefined // Legacy responses grant no aggregate pass.
-  if (!gates || ![1, 2, 3, 4, 5, 6].includes(gates.version) || !product?.answer_quality || !product.availability ||
+  if (!gates || ![1, 2, 3, 4, 5, 6, 7, 8].includes(gates.version) || !product?.answer_quality || !product.availability ||
     !['pass', 'fail', 'unknown'].includes(gates.state) || Date.parse(gates.evaluated_at) !== Date.parse(observedAt)) return false
-  if ((gates.version === 6) !== (product.version === 3) || gates.version !== 6 && (product.source_observation !== undefined || product.source_approval !== undefined)) return false
+  const hasSource = [6, 8].includes(gates.version), hasBehavior = [7, 8].includes(gates.version)
+  if (hasSource !== (product.version === 3) || !hasSource && (product.source_observation !== undefined || product.source_approval !== undefined) || hasBehavior !== (product.model_behavior !== undefined)) return false
   const price = priceGateState(product)
   const checks: ProcurementEvaluatedGate[] = [{ key: 'price', state: price, reason: `price_constraints_${price === 'pass' ? 'passed' : price === 'fail' ? 'failed' : 'unavailable'}`, valid_until: gates.version >= 3 ? product.price_valid_until ?? null : null }]
   if (gates.version >= 3 ? !validPriceSnapshot(product, observedAt) : product.price_valid_until !== undefined) return false
@@ -125,13 +146,21 @@ export function validEvaluatedGates(item: ProcurementClassification, observedAt:
       gate.required === (gate.state === 'not_required') || gate.required && gate.state !== 'unknown' && (!evidence || evidence.status !== gate.state)) return false
     if (gate.required) checks.push({ key: name, state: gate.state, reason: `${name}_${gate.state === 'pass' ? 'passed' : gate.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: ['pass', 'fail'].includes(gate.state) ? evidence?.valid_until ?? null : null })
   }
-  if (gates.version !== 6 && (product.component_price !== undefined) !== (gates.version === 5)) return false
+  if (!hasSource && !hasBehavior && (product.component_price !== undefined) !== (gates.version === 5)) return false
   if (product.component_price !== undefined) {
     const cp = product.component_price!
     if (!validProcurementComponentPrice(cp, observedAt)) return false
     checks.push({ key: 'component_price', state: cp.state, reason: `component_price_${cp.state === 'pass' ? 'passed' : cp.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: cp.state === 'unknown' ? null : cp.valid_until })
   }
-  if (gates.version === 6) {
+  if (hasBehavior) {
+    const mode = product.model_behavior!, q = item.quality_evidence, b = q?.model_behavior
+    if (mode.version !== 1 || mode.required !== true || !['pass', 'fail', 'unknown'].includes(mode.state)) return false
+    if (b && (!q || !validModelBehaviorEvidence(q, observedAt) || b.scope && (b.account_id !== item.account_id ||
+      JSON.stringify(Object.entries({ ...b.scope, model: item.scope.model }).sort()) !== JSON.stringify(Object.entries(item.scope).sort())))) return false
+    if (mode.state !== 'unknown' && (!b || b.status !== mode.state)) return false
+    checks.push({ key: 'model_behavior', state: mode.state, reason: `model_behavior_${mode.state === 'pass' ? 'passed' : mode.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: mode.state === 'unknown' ? null : b!.valid_until })
+  }
+  if (hasSource) {
     const source = product.source_observation, approval = product.source_approval
     if (!source || !item.source_observation || JSON.stringify(Object.entries(source).sort()) !== JSON.stringify(Object.entries(item.source_observation).sort()) ||
       !approval || Object.keys(approval).sort().join(',') !== 'local_group_id,mapping_id,state,version' || approval.version !== 1 || approval.mapping_id !== source.id ||

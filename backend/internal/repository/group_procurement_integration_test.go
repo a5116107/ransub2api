@@ -804,7 +804,7 @@ func TestProcurementSourceGroupsPostgresHTTPAuthority(t *testing.T) {
 }
 
 func TestProcurementEvidenceTemplatePostgresHTTP(t *testing.T) {
-	for _, version := range []int{7, 8} {
+	for _, version := range []int{7, 8, 9} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			db, client := repository.UpstreamChannelsTestDatabase(t)
 			ctx := t.Context()
@@ -826,8 +826,11 @@ func TestProcurementEvidenceTemplatePostgresHTTP(t *testing.T) {
 			var sourceID int64
 			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('template approved source','openai') RETURNING id`).Scan(&sourceID))
 			policy := fmt.Sprintf(`{"version":7,"revision":0,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"current_answer","availability":"current_state","source_group_ids":[%d],"evidence_template":{"version":1,"code":"answer_availability"}}`, sourceID)
-			if version == 8 {
-				policy = strings.Replace(policy, `"version":7`, `"version":8,"text_cost":"required"`, 1)
+			if version >= 8 {
+				policy = strings.Replace(policy, `"version":7`, fmt.Sprintf(`"version":%d,"text_cost":"required"`, version), 1)
+			}
+			if version == 9 {
+				policy = strings.Replace(policy, `"version":9`, `"version":9,"model_behavior":"answer_fingerprint"`, 1)
 			}
 			response := run("POST", "/groups", `{"name":"template product","platform":"openai","rate_multiplier":0.15,"profit_control_enabled":true,"procurement_policy":`+policy+`}`)
 			require.Equal(t, 200, response.Code, response.Body.String())
@@ -872,6 +875,7 @@ func TestProcurementEvidenceTemplatePostgresHTTP(t *testing.T) {
 			old.Version = 6
 			old.EvidenceTemplate = nil
 			old.TextCost = ""
+			old.ModelBehavior = ""
 			r := run("PUT", path, `{"procurement_policy":`+encode(old)+`}`)
 			require.Equal(t, 400, r.Code, r.Body.String())
 			r = run("PUT", path, `{"name":"renamed template product"}`)
@@ -936,6 +940,44 @@ func TestProcurementEvidenceTemplatePostgresHTTP(t *testing.T) {
 				r = run("PUT", path, `{"procurement_policy":`+encode(reread)+`}`)
 				require.Equal(t, 200, r.Code, r.Body.String())
 				require.Equal(t, "not_required", read().TextCost)
+			}
+			if version == 9 {
+				require.Equal(t, "answer_fingerprint", restored.ModelBehavior)
+				for _, bad := range []string{
+					strings.Replace(encode(restored), `,"model_behavior":"answer_fingerprint"`, "", 1),
+					strings.Replace(encode(restored), `"model_behavior":"answer_fingerprint"`, `"model_behavior":null`, 1),
+					strings.Replace(encode(restored), "answer_fingerprint", "identity_verified", 1),
+				} {
+					r = run("PUT", path, `{"name":"must-not-write","procurement_policy":`+bad+`}`)
+					require.Equal(t, 400, r.Code, r.Body.String())
+					require.Equal(t, encode(restored), encode(read()))
+				}
+				legacy := restored.Clone()
+				legacy.Version, legacy.ModelBehavior = 8, ""
+				r = run("PUT", path, `{"procurement_policy":`+encode(legacy)+`}`)
+				require.Equal(t, 400, r.Code, r.Body.String(), "older writers must not erase the new gate")
+				off := restored.Clone()
+				off.ModelBehavior = "not_required"
+				codes := make(chan int, 2)
+				var wg sync.WaitGroup
+				for _, body := range []string{encode(restored), encode(off)} {
+					wg.Add(1)
+					go func() { defer wg.Done(); codes <- run("PUT", path, `{"procurement_policy":`+body+`}`).Code }()
+				}
+				wg.Wait()
+				close(codes)
+				var results []int
+				for code := range codes {
+					results = append(results, code)
+				}
+				require.ElementsMatch(t, []int{200, 409}, results)
+				latest := read()
+				require.EqualValues(t, restored.Revision+1, latest.Revision)
+				latest.ModelBehavior = "not_required"
+				r = run("PUT", path, `{"procurement_policy":`+encode(latest)+`}`)
+				require.Equal(t, 200, r.Code, r.Body.String())
+				require.Equal(t, "not_required", read().ModelBehavior)
+				require.Equal(t, "required", read().TextCost)
 			}
 			var plansAfter, relationsAfter int
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM scheduled_test_plans`).Scan(&plansAfter))

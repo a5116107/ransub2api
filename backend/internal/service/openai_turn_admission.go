@@ -50,7 +50,7 @@ func markOpenAIInitialAdmissionError(ctx context.Context, err error) error {
 	case "account_binding_changed", "account_ineligible", "credential_parent_ineligible", "group_membership_changed", "account_runtime_blocked",
 		openAIProfitFilterReasonThreshold, openAIProfitFilterReasonAccountSaleRateMismatch,
 		openAIProfitFilterReasonProcurementRange, openAIProfitFilterReasonProcurementSource, openAIProfitFilterReasonProcurementBucket,
-		"procurement_quality_failed", "procurement_availability_failed", "procurement_text_cost_failed",
+		"procurement_quality_failed", "procurement_model_behavior_failed", "procurement_availability_failed", "procurement_text_cost_failed",
 		"availability_not_confirmed", "availability_rule_paused", "availability_model_unobserved":
 		// Only a positively identified account-local veto permits reselect.
 		// Failed reads, unknown evidence, model/ownership errors stay closed.

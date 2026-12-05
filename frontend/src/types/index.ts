@@ -682,6 +682,8 @@ export interface GroupProcurementPolicy {
   evidence_template?: { version: number; code: string }
   // Version 8 explicitly opts native HTTP text into terminal cost checks.
   text_cost?: 'not_required' | 'required'
+  // Version 9: behavioral consistency, never provider identity certification.
+  model_behavior?: 'not_required' | 'answer_fingerprint'
 }
 
 export interface AdminGroup extends Group {

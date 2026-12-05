@@ -9,6 +9,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProcurementPolicyModelBehaviorCompleteContract(t *testing.T) {
+	const valid = `{"version":9,"revision":1,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"current_answer","availability":"current_state","source_group_ids":[11],"evidence_template":{"version":1,"code":"answer_availability"},"text_cost":"required","model_behavior":"answer_fingerprint"}`
+	for _, mode := range []string{"not_required", "answer_fingerprint"} {
+		raw := strings.Replace(valid, "answer_fingerprint", mode, 1)
+		var policy ProcurementPolicy
+		require.NoError(t, json.Unmarshal([]byte(raw), &policy))
+		require.NoError(t, policy.Validate())
+		encoded, err := json.Marshal(policy.Clone())
+		require.NoError(t, err)
+		require.JSONEq(t, raw, string(encoded))
+	}
+	for name, raw := range map[string]string{
+		"missing":        strings.Replace(valid, `,"model_behavior":"answer_fingerprint"`, "", 1),
+		"null":           strings.Replace(valid, `"model_behavior":"answer_fingerprint"`, `"model_behavior":null`, 1),
+		"unknown":        strings.Replace(valid, "answer_fingerprint", "identity_verified", 1),
+		"old_version":    strings.Replace(valid, `"version":9`, `"version":8`, 1),
+		"future_version": strings.Replace(valid, `"version":9`, `"version":10`, 1),
+		"no_answers":     strings.Replace(valid, `"quality":"current_answer"`, `"quality":"not_required"`, 1),
+		"duplicate":      strings.Replace(valid, `"model_behavior":`, `"model_behavior":"not_required","model_behavior":`, 1),
+		"wrong_case":     strings.Replace(valid, `"model_behavior":`, `"ModelBehavior":`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			original := ProcurementPolicy{Version: 1, Revision: 3}
+			before := original.Clone()
+			require.Error(t, json.Unmarshal([]byte(raw), &original))
+			require.Equal(t, before, &original)
+		})
+	}
+}
+
 func TestProcurementPolicyAvailabilityCompleteContract(t *testing.T) {
 	const valid = `{"version":5,"revision":1,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"current_answer","availability":"current_state"}`
 	for _, mode := range []string{"current_state", "not_required"} {

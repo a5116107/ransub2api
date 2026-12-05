@@ -21,18 +21,86 @@ type QualityScopeRuleEvidence struct {
 // Answer evidence never certifies model identity, cache capability or product
 // admission. Its scope is the actual wire scope, independent of price buckets.
 type QualityScopeEvidence struct {
-	Version         int                        `json:"version"`
-	Status          string                     `json:"status"`
-	Reason          string                     `json:"reason"`
-	ModelIdentity   string                     `json:"model_identity"`
-	EvaluatedAt     time.Time                  `json:"evaluated_at"`
-	ValidUntil      *time.Time                 `json:"valid_until"`
-	RuleCount       int                        `json:"rule_count"`
-	ConfirmedRules  int                        `json:"confirmed_rules"`
-	Samples         int                        `json:"samples"`
-	ValidSamples    int                        `json:"valid_samples"`
-	OtherScopeRules int                        `json:"other_scope_rules"`
-	Rules           []QualityScopeRuleEvidence `json:"rules"`
+	ModelBehavior   *ModelBehaviorScopeEvidence `json:"model_behavior,omitempty"`
+	Version         int                         `json:"version"`
+	Status          string                      `json:"status"`
+	Reason          string                      `json:"reason"`
+	ModelIdentity   string                      `json:"model_identity"`
+	EvaluatedAt     time.Time                   `json:"evaluated_at"`
+	ValidUntil      *time.Time                  `json:"valid_until"`
+	RuleCount       int                         `json:"rule_count"`
+	ConfirmedRules  int                         `json:"confirmed_rules"`
+	Samples         int                         `json:"samples"`
+	ValidSamples    int                         `json:"valid_samples"`
+	OtherScopeRules int                         `json:"other_scope_rules"`
+	Rules           []QualityScopeRuleEvidence  `json:"rules"`
+}
+
+// One same-snapshot behavioral gate, not provider identity or full eligibility.
+// Answer correctness keeps its original independent status and evidence.
+type ModelBehaviorScopeEvidence struct {
+	Version             int                       `json:"version"`
+	AccountID           int64                     `json:"account_id"`
+	Scope               *AvailabilityRequestScope `json:"scope"`
+	Status              string                    `json:"status"`
+	Reason              string                    `json:"reason"`
+	AnswerState         string                    `json:"answer_state"`
+	FingerprintState    string                    `json:"fingerprint_state"`
+	FingerprintPlanID   int64                     `json:"fingerprint_plan_id"`
+	FingerprintResultID int64                     `json:"fingerprint_result_id"`
+	ModelIdentity       string                    `json:"model_identity"`
+	EvaluatedAt         time.Time                 `json:"evaluated_at"`
+	ValidUntil          *time.Time                `json:"valid_until"`
+}
+
+func AssessModelBehaviorScopeEvidence(account *Account, scope AvailabilityRequestScope, answer *QualityScopeEvidence, fingerprint *ScheduledTestResult, at time.Time) *ModelBehaviorScopeEvidence {
+	out := &ModelBehaviorScopeEvidence{Version: 1, Status: "unknown", Reason: "scope_unconfirmed", AnswerState: "unknown", FingerprintState: "unknown", ModelIdentity: "unknown", EvaluatedAt: at}
+	if account == nil || account.ID <= 0 || at.IsZero() || !billingApplicabilityScopeShapeKnown(scope) || scope.ConnectionScope != "" {
+		return out
+	}
+	out.AccountID, out.Scope = account.ID, &scope
+	out.Reason = "answer_not_confirmed"
+	var answerUntil, fingerprintUntil *time.Time
+	if answer != nil && answer.ModelIdentity == "unknown" {
+		switch procurementAnswerQualityReason(answer, at) {
+		case "":
+			out.AnswerState, answerUntil = "pass", answer.ValidUntil
+		case "procurement_quality_failed":
+			if answer.Reason == "answer_incorrect" && answer.ValidSamples > 0 {
+				out.AnswerState, answerUntil = "fail", answer.ValidUntil
+			}
+		}
+	}
+	if fingerprint != nil && fingerprint.ID > 0 && fingerprint.PlanID > 0 && isModelTracePlan(fingerprint.PelicanConfig) {
+		run, valid := fingerprint.PelicanConfig.ModelTraceResult, fingerprint.ModelTraceValidity
+		if modelTraceCompleteScope(run) && run.RuleVersion != nil && valid != nil && valid.Version == 1 && valid.Identity == "unknown" && valid.EvaluatedAt.Equal(at) &&
+			AvailabilityModelForAccount(account, fingerprint.PelicanConfig.ModelID) == scope.Model && *run.Scope == scope {
+			current := AssessModelTraceProbeValidity(fingerprint, *run.RuleVersion, true, at, valid.Route)
+			if (valid.State == "consistent" || valid.State == "different") && current.State == valid.State && current.Reason == valid.Reason &&
+				valid.ValidUntil != nil && current.ValidUntil != nil && valid.ValidUntil.Equal(*current.ValidUntil) {
+				out.FingerprintState, fingerprintUntil = valid.State, valid.ValidUntil
+				out.FingerprintPlanID, out.FingerprintResultID = fingerprint.PlanID, fingerprint.ID
+			}
+		}
+	}
+	switch {
+	case out.AnswerState == "fail":
+		out.Status, out.Reason, out.ValidUntil = "fail", "answer_incorrect", answerUntil
+	case out.FingerprintState == "different":
+		out.Status, out.Reason, out.ValidUntil = "fail", "fingerprint_different", fingerprintUntil
+	case out.AnswerState == "pass" && out.FingerprintState == "consistent":
+		out.Status, out.Reason, out.ValidUntil = "pass", "answer_fingerprint_passed", answerUntil
+		if fingerprintUntil.Before(*answerUntil) {
+			out.ValidUntil = fingerprintUntil
+		}
+	case out.AnswerState == "pass":
+		out.Reason = "fingerprint_not_confirmed"
+	}
+	if out.ValidUntil != nil {
+		until := *out.ValidUntil
+		out.ValidUntil = &until
+	}
+	return out
 }
 
 func AssessQualityScopeEvidence(account *Account, scope AvailabilityRequestScope, rules []QualityEvidenceRule, at time.Time, limited bool) *QualityScopeEvidence {

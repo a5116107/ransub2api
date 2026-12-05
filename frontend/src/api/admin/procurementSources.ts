@@ -104,7 +104,7 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
     product.catalog_revision !== undefined && (!integer(product.catalog_revision, 0) || product.catalog_revision !== read.catalog?.revision) ||
     !['constraints_passed', 'blocked', 'disabled', 'product_inactive', 'not_evaluated'].includes(product.state) || product.state === 'constraints_passed' && product.price_class !== 'admitted' ||
     !validCandidate(product, true) ||
-    product.source_approval?.local_group_id !== item.local_group_id || product.evaluated_gates?.version !== 6 || !validEvaluatedGates(result, read.observed_at)) throw new Error('Invalid source product intersection')
+    product.source_approval?.local_group_id !== item.local_group_id || ![6, 8].includes(product.evaluated_gates?.version ?? 0) || !validEvaluatedGates(result, read.observed_at)) throw new Error('Invalid source product intersection')
   return { observed_at: read.observed_at, result }
 }
 

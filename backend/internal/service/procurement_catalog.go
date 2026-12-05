@@ -112,6 +112,7 @@ type ProcurementProductPreview struct {
 	AccountControls   *ProcurementAccountControlsPreview     `json:"account_controls"`
 	EvaluatedGates    *ProcurementEvaluatedGatesPreview      `json:"evaluated_gates,omitempty"`
 	AnswerQuality     *ProcurementAnswerQualityPreview       `json:"answer_quality,omitempty"`
+	ModelBehavior     *ProcurementAnswerQualityPreview       `json:"model_behavior,omitempty"`
 	Availability      *ProcurementAvailabilityPreview        `json:"availability,omitempty"`
 	Version           int                                    `json:"version"`
 	GroupID           int64                                  `json:"group_id"`
@@ -287,6 +288,7 @@ func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, qu
 		return
 	}
 	p.AnswerQuality = ProcurementAnswerQuality(policy, quality, at)
+	p.ModelBehavior = ProcurementModelBehavior(policy, quality, at)
 	p.Availability = ProcurementAvailability(policy, availability, at)
 	out := &ProcurementEvaluatedGatesPreview{Version: 4, State: "pass", Reason: "all_evaluated_gates_passed", EvaluatedAt: at, Gates: make([]ProcurementEvaluatedGatePreview, 0, 4)}
 	add := func(key, state, reason string, until *time.Time) {
@@ -360,8 +362,25 @@ func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, qu
 			add("component_price", "unknown", "component_price_unavailable", nil)
 		}
 	}
+	if p.ModelBehavior != nil {
+		state, until := p.ModelBehavior.State, (*time.Time)(nil)
+		reason := "model_behavior_unavailable"
+		if state == "pass" || state == "fail" {
+			until = quality.ModelBehavior.ValidUntil
+			if state == "pass" {
+				reason = "model_behavior_passed"
+			} else {
+				reason = "model_behavior_failed"
+			}
+		}
+		out.Version = 7
+		add("model_behavior", state, reason, until)
+	}
 	if p.Version == 3 {
 		out.Version = 6
+		if p.ModelBehavior != nil {
+			out.Version = 8
+		}
 		observation := p.SourceObservation
 		switch {
 		case observation == nil || observation.Version != 1 || !observation.Valid() || observation.Dispatchable:

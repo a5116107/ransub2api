@@ -18,6 +18,16 @@ import (
 // Consume the same complete rule projection as the admin preview, never the
 // preview's caller-facing JSON or a cached account-level green flag.
 func (r *groupRepository) ReadQualityScopeEvidence(ctx context.Context, selected *service.Account, scope service.AvailabilityRequestScope) (*service.QualityScopeEvidence, error) {
+	return r.readQualityScopeEvidence(ctx, selected, scope, false)
+}
+
+// The opt-in product contract reads both proofs in the original SQL snapshot.
+// Existing products retain the answer-only reader and its dependencies.
+func (r *groupRepository) ReadModelBehaviorScopeEvidence(ctx context.Context, selected *service.Account, scope service.AvailabilityRequestScope) (*service.QualityScopeEvidence, error) {
+	return r.readQualityScopeEvidence(ctx, selected, scope, true)
+}
+
+func (r *groupRepository) readQualityScopeEvidence(ctx context.Context, selected *service.Account, scope service.AvailabilityRequestScope, behavior bool) (*service.QualityScopeEvidence, error) {
 	db, ok := r.sql.(interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	})
@@ -46,6 +56,13 @@ func (r *groupRepository) ReadQualityScopeEvidence(ctx context.Context, selected
 	if err != nil {
 		return nil, err
 	}
+	var fingerprint *scheduledTestResultRead
+	if behavior {
+		fingerprint, err = readModelBehaviorScopeInTx(ctx, tx, &accounts[0], scope)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var at time.Time
 	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
 		return nil, err
@@ -61,10 +78,76 @@ func (r *groupRepository) ReadQualityScopeEvidence(ctx context.Context, selected
 		}
 	}
 	out := service.AssessQualityScopeEvidence(&accounts[0], scope, rules[selected.ID], at, read.limited)
+	if behavior {
+		var sample *service.ScheduledTestResult
+		if fingerprint != nil {
+			sample = fingerprint.assess(at)
+		}
+		out.ModelBehavior = service.AssessModelBehaviorScopeEvidence(&accounts[0], scope, out, sample, at)
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// Resolve public aliases on the current account before selecting the latest
+// physical attempt. Never select the latest green or borrow another wire model.
+// Reuse the original result/route/rule reader rather than duplicating validity.
+func readModelBehaviorScopeInTx(ctx context.Context, tx *sql.Tx, account *service.Account, scope service.AvailabilityRequestScope) (*scheduledTestResultRead, error) {
+	if account == nil {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT p.model_id,p.running_until,p.id,r.id,r.model_id,r.started_at
+ FROM scheduled_test_plans p LEFT JOIN LATERAL (
+ SELECT id,pelican_config->>'model_id' AS model_id,started_at FROM scheduled_test_results
+ WHERE plan_id=p.id AND pelican_config->>'question_kind'=$2 ORDER BY started_at DESC,id DESC LIMIT 1
+ ) r ON true WHERE p.account_id=$1 AND (p.pelican_config->>'question_kind'=$2 OR r.id IS NOT NULL)
+ ORDER BY p.id LIMIT $3`, account.ID, service.ModelTraceQuestionKind, qualityScopeMaxRules+1)
+	if err != nil {
+		return nil, err
+	}
+	var planID, resultID int64
+	var newest time.Time
+	var running sql.NullTime
+	count := 0
+	for rows.Next() {
+		var currentModel string
+		var publicModel sql.NullString
+		var lease, started sql.NullTime
+		var id int64
+		var sampleID sql.NullInt64
+		if err = rows.Scan(&currentModel, &lease, &id, &sampleID, &publicModel, &started); err != nil {
+			break
+		}
+		count++
+		if service.AvailabilityModelForAccount(account, currentModel) == scope.Model && lease.Valid && (!running.Valid || lease.Time.After(running.Time)) {
+			running = lease
+		}
+		if sampleID.Valid && publicModel.Valid && started.Valid && service.AvailabilityModelForAccount(account, publicModel.String) == scope.Model &&
+			(resultID == 0 || started.Time.After(newest) || started.Time.Equal(newest) && sampleID.Int64 > resultID) {
+			planID, resultID, newest = id, sampleID.Int64, started.Time
+		}
+	}
+	rowErr := rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if rowErr != nil {
+		return nil, rowErr
+	}
+	if count > qualityScopeMaxRules || resultID == 0 {
+		return nil, nil
+	}
+	read, err := readScheduledTestResultInTx(ctx, tx, planID, resultID)
+	if err != nil {
+		return nil, err
+	}
+	if running.Valid && (!read.modelTraceRunningUntil.Valid || running.Time.After(read.modelTraceRunningUntil.Time)) {
+		read.modelTraceRunningUntil = running
+	}
+	return read, nil
 }
 
 const (

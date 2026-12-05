@@ -20,9 +20,11 @@ export function procurementDecimalUnits(value: string | null): bigint | null {
   return BigInt(whole) * 100000000n + BigInt(fraction.padEnd(8, '0'))
 }
 
-export function validateProcurementPolicy(policy: GroupProcurementPolicy | null): 'unsupported' | 'format' | 'emptyRange' | 'sourceFormat' | 'bucketFormat' | 'qualityFormat' | 'availabilityFormat' | 'sourceGroupFormat' | 'templateFormat' | 'templateSources' | 'textCostFormat' | null {
+export function validateProcurementPolicy(policy: GroupProcurementPolicy | null): 'unsupported' | 'format' | 'emptyRange' | 'sourceFormat' | 'bucketFormat' | 'qualityFormat' | 'availabilityFormat' | 'sourceGroupFormat' | 'templateFormat' | 'templateSources' | 'textCostFormat' | 'modelBehaviorFormat' | null {
   if (policy === null) return null
-  if (![1, 2, 3, 4, 5, 6, 7, 8].includes(policy.version)) return 'unsupported'
+  if (![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(policy.version)) return 'unsupported'
+  if ((policy.version < 9 ? policy.model_behavior !== undefined : !['not_required', 'answer_fingerprint'].includes(policy.model_behavior ?? '')) ||
+    policy.model_behavior === 'answer_fingerprint' && policy.quality !== 'current_answer') return 'modelBehaviorFormat'
   if (policy.version < 8 ? policy.text_cost !== undefined : !['not_required', 'required'].includes(policy.text_cost ?? '')) return 'textCostFormat'
   if (policy.version >= 2 && (!policy.sources || !Object.prototype.hasOwnProperty.call(policy.sources, 'account_ids'))) return 'unsupported'
   if (policy.version === 1 && policy.sources !== undefined) return 'sourceFormat'
@@ -66,7 +68,7 @@ export function validateProcurementPolicy(policy: GroupProcurementPolicy | null)
 
 export function procurementPolicyCommand(current: GroupProcurementPolicy | null, original: GroupProcurementPolicy | null): GroupProcurementPolicy | undefined {
   if (current?.version === original?.version && current?.revision === original?.revision &&
-    current?.min_rate === original?.min_rate && current?.max_rate === original?.max_rate &&
+    current?.min_rate === original?.min_rate && current?.max_rate === original?.max_rate && current?.model_behavior === original?.model_behavior &&
     JSON.stringify(current?.sources) === JSON.stringify(original?.sources) && JSON.stringify(current?.buckets) === JSON.stringify(original?.buckets) && current?.quality === original?.quality && current?.availability === original?.availability && current?.text_cost === original?.text_cost && JSON.stringify(current?.source_group_ids) === JSON.stringify(original?.source_group_ids) && JSON.stringify(current?.evidence_template) === JSON.stringify(original?.evidence_template)) return undefined
   return current === null ? undefined : cloneProcurementPolicy(current)
 }

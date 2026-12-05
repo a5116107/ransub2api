@@ -634,9 +634,9 @@ func (o *openAIProfitControlObserver) recordVeto(groupID int64, platform string,
 		s.vetoBucket.Add(1)
 	case openAIProfitFilterReasonProcurementCatalog:
 		s.vetoCatalog.Add(1)
-	case "procurement_quality_failed":
+	case "procurement_quality_failed", "procurement_model_behavior_failed":
 		s.vetoQuality.Add(1)
-	case "procurement_quality_unavailable":
+	case "procurement_quality_unavailable", "procurement_model_behavior_unavailable":
 		s.vetoQualityUnknown.Add(1)
 	case "procurement_availability_failed":
 		s.vetoAvailability.Add(1)

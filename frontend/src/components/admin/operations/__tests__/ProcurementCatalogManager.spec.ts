@@ -5,7 +5,7 @@ import catalogSource from '../ProcurementCatalogManager.vue?raw'
 import zhOperations from '@/i18n/locales/zh/upstreamOps'
 import enOperations from '@/i18n/locales/en/upstreamOps'
 import { readProcurementCatalog, saveProcurementCatalog, previewProcurementScopes, type ProcurementCatalogSnapshot, type ProcurementPreview, type ProcurementRequestScope, type ProcurementComponentPrice } from '@/api/admin/procurementCatalog'
-import { validProcurementComponentPrice } from '@/utils/procurementScopeEvidence'
+import { validProcurementComponentPrice, validModelBehaviorEvidence, validEvaluatedGates } from '@/utils/procurementScopeEvidence'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/api/admin/procurementCatalog', () => ({ readProcurementCatalog: vi.fn(), saveProcurementCatalog: vi.fn(), previewProcurementScopes: vi.fn() }))
@@ -13,6 +13,79 @@ const fixture = (): ProcurementCatalogSnapshot => ({ catalog: { version: 1, revi
 const wrappers: ReturnType<typeof mount>[] = []
 type View = ReturnType<typeof mount>
 const prefix = 'upstreamOps.procurement.'
+
+describe('same-snapshot answer and v6 behavior gate', () => {
+  it('accepts the source-bound v8 intersection and retains the registered-source and approval gates', () => {
+    const requests: ProcurementRequestScope[] = [{ account_id: 7, public_model: 'alias', scope: { version: 2, model: 'alias', protocol: 'responses_http', capability: 'text', stream: true, service_tier: 'unspecified', reasoning_effort: 'low' } }]
+    const out = behaviorPreview(requests), row = out.results[0]!, product = row.product_procurement!, summary = product.evaluated_gates!
+    row.source_observation = { version: 1, id: 2, revision: 1, group_revision: 1, site_revision: 1, state: 'matching', reason: 'source_scope_matching', selection: 'supplier_declared', valid_until: '2026-11-19T00:00:30Z', dispatchable: false }
+    Object.assign(product, { version: 3, source_observation: { ...row.source_observation }, source_approval: { version: 1, mapping_id: 2, local_group_id: 11, state: 'pass' } })
+    summary.version = 8; summary.required_gates += 2; summary.passed_gates += 2
+    summary.gates!.push({ key: 'source_registration', state: 'pass', reason: 'source_registration_passed', valid_until: '2026-11-19T00:00:30Z' }, { key: 'source_group', state: 'pass', reason: 'source_group_passed', valid_until: '2026-11-19T00:00:30Z' })
+    expect(validEvaluatedGates(row, out.observed_at)).toBe(true)
+    product.source_approval!.state = 'fail'
+    expect(validEvaluatedGates(row, out.observed_at)).toBe(false)
+  })
+  it.each(['different', 'missing', 'scope_unconfirmed'])('retains explicit failure or pending conclusions instead of fabricating a pass (%s)', state => {
+    const requests: ProcurementRequestScope[] = [{ account_id: 7, public_model: 'alias', scope: { version: 2, model: 'alias', protocol: 'responses_http', capability: 'text', stream: true, service_tier: 'unspecified', reasoning_effort: 'low' } }]
+    const out = behaviorPreview(requests), row = out.results[0]!, product = row.product_procurement!, summary = product.evaluated_gates!, q = row.quality_evidence!, b = q.model_behavior!
+    const known = state === 'different'
+    Object.assign(b, { status: known ? 'fail' : 'unknown', reason: known ? 'fingerprint_different' : state === 'missing' ? 'fingerprint_not_confirmed' : 'scope_unconfirmed', fingerprint_state: known ? 'different' : 'unknown', fingerprint_plan_id: known ? 3 : 0, fingerprint_result_id: known ? 31 : 0, valid_until: known ? b.valid_until : null })
+    if (state === 'scope_unconfirmed') Object.assign(b, { scope: null, account_id: 0, answer_state: 'unknown' })
+    product.model_behavior!.state = b.status
+    Object.assign(summary.gates!.at(-1)!, { state: b.status, reason: known ? 'model_behavior_failed' : 'model_behavior_unavailable', valid_until: b.valid_until })
+    Object.assign(summary, { state: b.status, reason: known ? 'model_behavior_failed' : 'model_behavior_unavailable', passed_gates: summary.passed_gates - 1, valid_until: known ? b.valid_until : product.price_valid_until })
+    expect(validModelBehaviorEvidence(q, out.observed_at)).toBe(true)
+    expect(validEvaluatedGates(row, out.observed_at)).toBe(true)
+  })
+  it('shows the joint verdict without relabeling the independent answer or certifying identity, then expires and clears it on error', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))
+    const w = await open(); await setupProbe(w)
+    await w.get('[data-testid="procurement-product"]').setValue('42')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => behaviorPreview(requests))
+    await submitPreview(w); await flushPromises()
+    expect(w.findAll('[data-testid="product-evaluated-gate"]')).toHaveLength(4)
+    expect(w.get('[data-testid="model-behavior-status"]').text()).toContain('.pass')
+    expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('.pass')
+    expect(w.get('[data-testid="model-behavior-evidence"]').text()).toContain('modelBehaviorTitle')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(w.get('[data-testid="model-behavior-status"]').text()).toContain('.unknown')
+    expect(w.get('[data-testid="quality-scope-status"]').text()).toContain('.pass')
+    expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain('.unknown')
+    vi.mocked(previewProcurementScopes).mockRejectedValueOnce(new Error('fixture 503'))
+    await submitPreview(w); await flushPromises()
+    expect(w.find('[data-testid="model-behavior-evidence"]').exists()).toBe(false)
+  })
+  it.each(['version', 'identity', 'read', 'deadline', 'scope', 'account', 'missing', 'contradiction', 'unknown-mode', 'old-contract'])('rejects incoherent behavior evidence rather than showing a green result (%s)', async kind => {
+    const requests: ProcurementRequestScope[] = [{ account_id: 7, public_model: 'alias', scope: { version: 2, model: 'alias', protocol: 'responses_http', capability: 'text', stream: true, service_tier: 'unspecified', reasoning_effort: 'low' } }]
+    const preview = behaviorPreview(requests), row = preview.results[0]!, q = row.quality_evidence!, b = q.model_behavior!
+    expect(validModelBehaviorEvidence(q, preview.observed_at)).toBe(true)
+    expect(validEvaluatedGates(row, preview.observed_at)).toBe(true)
+    if (kind === 'version') b.version++
+    if (kind === 'identity') b.model_identity = 'verified'
+    if (kind === 'read') b.evaluated_at = '2026-11-19T00:00:01Z'
+    if (kind === 'deadline') b.valid_until = '2026-11-19T01:00:00Z'
+    if (kind === 'scope') b.scope!.service_tier = 'priority'
+    if (kind === 'account') b.account_id++
+    if (kind === 'missing') delete q.model_behavior
+    if (kind === 'contradiction') b.fingerprint_state = 'different'
+    if (kind === 'unknown-mode') row.product_procurement!.model_behavior!.required = false
+    if (kind === 'old-contract') row.product_procurement!.evaluated_gates!.version = 4
+    expect(validEvaluatedGates(row, preview.observed_at)).toBe(false)
+  })
+})
+
+function behaviorPreview(requests: ProcurementRequestScope[]): ProcurementPreview {
+  const out = withGateDetails(productPreview(requests, 'pass')), row = out.results[0]!, product = row.product_procurement!, summary = product.evaluated_gates!
+  const until = '2026-11-19T00:00:02Z'
+  row.quality_evidence!.model_behavior = { version: 1, account_id: row.account_id, scope: { ...row.scope, model: 'wire-model' }, status: 'pass', reason: 'answer_fingerprint_passed', answer_state: 'pass', fingerprint_state: 'consistent', fingerprint_plan_id: 3, fingerprint_result_id: 31, model_identity: 'unknown', evaluated_at: out.observed_at, valid_until: until }
+  product.model_behavior = { version: 1, required: true, state: 'pass' }
+  summary.version = 7
+  summary.gates!.push({ key: 'model_behavior', state: 'pass', reason: 'model_behavior_passed', valid_until: until })
+  summary.passed_gates++; summary.required_gates++; summary.valid_until = until
+  return out
+}
 
 describe('policy draft preview inside the existing Group form', () => {
   const policy = () => ({ version: 7, revision: 3, min_rate: null, max_rate: null, sources: { account_ids: null }, buckets: { codes: null }, quality: 'current_answer', availability: 'current_state', source_group_ids: [11], evidence_template: { version: 1, code: 'answer_availability' } })
