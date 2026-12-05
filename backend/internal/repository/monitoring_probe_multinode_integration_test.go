@@ -384,7 +384,8 @@ func runMonitoringGroupProbeNode(t *testing.T, command monitoringBudgetNodeComma
 	defer func() { _ = rdb.Close() }()
 	cfg := &config.Config{Timezone: "UTC", Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
 	cfg.Default.RateMultiplier = 1
-	settings := service.NewSettingService(NewSettingRepository(client), cfg)
+	settingRepo := NewSettingRepository(client)
+	settings := service.NewSettingService(settingRepo, cfg)
 	upstream := NewHTTPUpstream(cfg)
 	native := pr612NativeTransport(t, upstream)
 	defer func() {
@@ -415,9 +416,11 @@ func runMonitoringGroupProbeNode(t *testing.T, command monitoringBudgetNodeComma
 		monitor := service.ProvideChannelMonitorV2Service(NewChannelMonitorV2Repository(db), settings, groups)
 		budget.SetGroupProbeQueues(monitor, nil)
 		runtime := &config.Config{Timezone: cfg.Timezone, Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}
+		scheduled := service.ProvideScheduledTestService(original, NewScheduledTestResultRepository(db), NewQualityRuleTemplateRepository(client, db), tester)
+		moderation := service.NewContentModerationService(settingRepo, nil, nil, nil, nil, nil, nil, nil)
+		judge := service.NewQualityJudgeService(accounts, NewGroupRepository(client, db), concurrency, tester, moderation, NewMonitoringProbeBudgetRepository(db))
 		runner := service.ProvideScheduledTestRunnerService(plans,
-			service.NewScheduledTestService(NewScheduledTestPlanRepository(db), NewScheduledTestResultRepository(db)), tester, nil,
-			runtime, &service.QualityJudgeService{}, nil, groups, monitor, nil)
+			scheduled, tester, nil, runtime, judge, nil, groups, monitor, concurrency)
 		defer runner.Stop()
 		runner.Start()
 		select {
@@ -553,6 +556,17 @@ func receiveMonitoringBudgetReply(t *testing.T, replies <-chan monitoringBudgetN
 	case <-time.After(20 * time.Second):
 		t.Fatal("isolated monitoring node did not return its bounded request result")
 		return monitoringBudgetNodeReply{}
+	}
+}
+
+func waitMonitoringBudgetTime(t *testing.T, at time.Time) {
+	t.Helper()
+	timer := time.NewTimer(max(0, time.Until(at)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-t.Context().Done():
+		require.NoError(t, t.Context().Err())
 	}
 }
 
@@ -807,21 +821,11 @@ func TestMonitoringProbeBudgetNativeChannelsSharedKeyRealWindowRecovery(t *testi
 	m.Endpoint, m.APIKey, m.IntervalSeconds = "https://example.com/tenant/v1", key, 60
 	m.BodyOverrideMode = service.MonitorBodyOverrideModeReplace
 	require.NoError(t, monitors.Create(ctx, m))
-	waitUntil := func(at time.Time) {
-		t.Helper()
-		timer := time.NewTimer(max(0, time.Until(at)))
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			require.NoError(t, ctx.Err())
-		}
-	}
 	boundary := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
 	if time.Until(boundary) < 25*time.Second {
 		boundary = boundary.Add(time.Minute)
 	}
-	waitUntil(boundary.Add(-20 * time.Second))
+	waitMonitoringBudgetTime(t, boundary.Add(-20*time.Second))
 	replies := make(chan monitoringBudgetNodeReply, 4)
 	command := monitoringBudgetNodeCommand{Mode: "billing", DSN: monitoringBudgetNodeDSN(t, db),
 		RedisAddress: options.Addr, RedisDB: options.DB, Requests: 1}
@@ -845,7 +849,7 @@ func TestMonitoringProbeBudgetNativeChannelsSharedKeyRealWindowRecovery(t *testi
 		Path: "/v1/responses", Method: http.MethodPost, Header: http.Header{"X-Api-Key": {key}}, Requests: 1}, replies)
 	require.Equal(t, monitoringBudgetNodeReply{Reason: "request_limit", Scope: "key_minute"}, receiveMonitoringBudgetReply(t, replies))
 	replica.wait()
-	waitUntil(boundary.Add(-5 * time.Second))
+	waitMonitoringBudgetTime(t, boundary.Add(-5*time.Second))
 	command = monitoringBudgetNodeCommand{Mode: "v1", DSN: command.DSN, Site: model.URL,
 		Certificate: model.Certificate().Raw, Requests: 1, TimeoutMillis: 65000}
 	v1 := startMonitoringBudgetNode(t, command, replies)
@@ -1027,21 +1031,11 @@ func TestMonitoringProbeBudgetNativeChannelsGlobalTokenRealWindowRecovery(t *tes
 	m.Endpoint, m.APIKey, m.IntervalSeconds = "https://example.com/tenant/v1", "fixture-global-v1", 60
 	m.BodyOverrideMode = service.MonitorBodyOverrideModeReplace
 	require.NoError(t, monitors.Create(ctx, m))
-	waitUntil := func(at time.Time) {
-		t.Helper()
-		timer := time.NewTimer(max(0, time.Until(at)))
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			require.NoError(t, ctx.Err())
-		}
-	}
 	boundary := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
 	if time.Until(boundary) < 25*time.Second {
 		boundary = boundary.Add(time.Minute)
 	}
-	waitUntil(boundary.Add(-20 * time.Second))
+	waitMonitoringBudgetTime(t, boundary.Add(-20*time.Second))
 	replies := make(chan monitoringBudgetNodeReply, 4)
 	dsn := monitoringBudgetNodeDSN(t, db)
 	v1Command := monitoringBudgetNodeCommand{Mode: "v1", DSN: dsn, Site: v1Upstream.URL,
@@ -1071,7 +1065,7 @@ func TestMonitoringProbeBudgetNativeChannelsGlobalTokenRealWindowRecovery(t *tes
 		RedisDB: options.DB, Requests: 1, Tick: time.Now().UTC()}
 	for round := range 2 {
 		if round == 1 {
-			waitUntil(boundary.Add(150 * time.Millisecond))
+			waitMonitoringBudgetTime(t, boundary.Add(150*time.Millisecond))
 			groupCommand.Tick = time.Now().UTC()
 		}
 		left, right := startMonitoringBudgetNode(t, groupCommand, replies), startMonitoringBudgetNode(t, groupCommand, replies)
