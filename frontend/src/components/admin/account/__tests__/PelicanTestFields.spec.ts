@@ -12,6 +12,21 @@ function render(modelValue: Record<string, unknown> = config) {
   return mount(PelicanTestFields, { props: { modelValue: modelValue as any }, global: { stubs: { Select: SelectStub, TextArea: true, Input: true } } })
 }
 describe('PelicanTestFields question kinds', () => {
+  it('keeps an explicit cache evidence lifetime separate from the physical probe settings and clears old results on edit', async () => {
+    const wrapper = render({ question_kind: 'upstream_cache', prompt: '', parallel_count: 1, reasoning_effort: '', cache_probe_evidence_valid_for_seconds: 120,
+      cache_probe: { model: 'fixture-model', intervals_ms: [1000, 3000], prefix_blocks: 48, timeout_seconds: 60, reasoning_effort: '', service_tier: '' }, cache_probe_result: { status: 'completed' } })
+    const lifetime = wrapper.getComponent('[data-testid="cache-evidence-lifetime"]')
+    expect(lifetime.props('modelValue')).toBe('120')
+    lifetime.vm.$emit('update:modelValue', '3600')
+    const updated = wrapper.emitted('update:modelValue')!.at(-1)![0] as any
+    expect(updated.cache_probe_evidence_valid_for_seconds).toBe(3600)
+    expect(updated.cache_probe.intervals_ms).toEqual([1000, 3000])
+    expect(updated).not.toHaveProperty('cache_probe_result')
+    await wrapper.setProps({ modelValue: updated })
+    wrapper.findAllComponents(SelectStub)[0]!.vm.$emit('update:modelValue', 'candy')
+    expect(wrapper.emitted('update:modelValue')!.at(-1)![0]).not.toHaveProperty('cache_probe_evidence_valid_for_seconds')
+    wrapper.unmount()
+  })
   it('offers v6 only to supported account schedules and removes old actions and evidence', async () => {
     const wrapper = render({ ...config, quality: { action: 'disable_scheduling' }, availability: { valid_for_seconds: 120 }, cache_probe_result: { status: 'completed' } })
     const question = wrapper.findAllComponents(SelectStub)[0]!

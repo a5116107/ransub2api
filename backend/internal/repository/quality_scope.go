@@ -148,8 +148,8 @@ func readModelBehaviorScopeInTx(ctx context.Context, tx *sql.Tx, account *servic
 	if err != nil {
 		return nil, err
 	}
-	if running.Valid && (!read.modelTraceRunningUntil.Valid || running.Time.After(read.modelTraceRunningUntil.Time)) {
-		read.modelTraceRunningUntil = running
+	if running.Valid && (!read.probeRunningUntil.Valid || running.Time.After(read.probeRunningUntil.Time)) {
+		read.probeRunningUntil = running
 	}
 	return read, nil
 }

@@ -1,10 +1,32 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defaultUpstreamCacheProbeInput, readUpstreamCacheProbeRun, runUpstreamCacheProbe, validUpstreamCacheProbeInput, validUpstreamCacheScheduleInput, validUpstreamCacheProbeValidity, type UpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
+import { defaultUpstreamCacheProbeInput, readUpstreamCacheProbeRun, runUpstreamCacheProbe, validUpstreamCacheProbeInput, validUpstreamCacheScheduleInput, validUpstreamCacheProbeValidity, upstreamCacheObservationReason, type UpstreamCacheProbeRun, type UpstreamCacheProbeValidity } from '@/api/admin/upstreamCacheProbe'
 
 import { upstreamCacheResult, upstreamCacheReuseResult, upstreamGeminiCacheResult, upstreamMessagesCacheResult } from './upstreamCacheProbe.fixture'
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 describe('upstream cache probe contract', () => {
+  it('validates v2 observation lifetime without inferring a provider TTL and expires from the cold physical end', () => {
+    const run = upstreamCacheReuseResult()
+    run.rule_version = '2026-12-03T23:00:00Z'; run.valid_for_seconds = 60
+    const validity: UpstreamCacheProbeValidity = { version: 2, state: 'current', reason: 'observation_current', evaluated_at: run.finished_at!, valid_until: new Date(Date.parse(run.rounds[0]!.physical!.finished_at) + 60000).toISOString(), route: { status: 'matching', reason: 'route_matches' } }
+    expect(readUpstreamCacheProbeRun(run)).toEqual(run)
+    expect(validUpstreamCacheProbeValidity(validity)).toBe(true)
+    expect(upstreamCacheObservationReason(run, validity)).toBe('not_reviewed')
+    expect(upstreamCacheObservationReason(run, validity, Date.parse(validity.evaluated_at))).toBe('observation_current')
+    expect(upstreamCacheObservationReason(run, validity, Date.parse(validity.valid_until!))).toBe('measurement_expired')
+    expect(run.valid_until).toBeNull()
+    const later = { ...validity, valid_until: new Date(Date.parse(validity.valid_until!) + 1000).toISOString() }
+    expect(upstreamCacheObservationReason(run, later, Date.parse(validity.evaluated_at))).toBe('not_reviewed')
+    for (const patch of [{ state: 'current', reason: 'measurement_running' }, { valid_until: undefined }, { route: { status: 'changed', reason: 'route_changed' } }, { state: 'unknown', reason: 'rule_changed' }]) {
+      expect(validUpstreamCacheProbeValidity({ ...validity, ...patch })).toBe(false)
+    }
+    expect(validUpstreamCacheProbeValidity({ ...validity, state: 'unknown', reason: 'measurement_expired', evaluated_at: validity.valid_until })).toBe(true)
+    for (const reason of ['historical_only', 'rule_paused', 'rule_changed', 'route_unconfirmed', 'route_changed', 'account_unavailable', 'measurement_unconfirmed', 'measurement_running', 'measurement_superseded']) {
+      const neutral = { ...validity, state: 'unknown', reason, valid_until: undefined }
+      expect(validUpstreamCacheProbeValidity(neutral)).toBe(true)
+      expect(upstreamCacheObservationReason(run, neutral, Date.parse(validity.evaluated_at))).toBe(reason)
+    }
+  })
   it.each([
     ['matching', 'route_matches'], ['changed', 'route_changed'], ['changed', 'connection_changed'],
     ['unavailable', 'account_unavailable'], ['unavailable', 'connection_unavailable'],

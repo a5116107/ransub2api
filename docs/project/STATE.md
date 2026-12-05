@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.2.3 verified;code=d70fe5ef;28=20/8.
-Win4722+2.337s/PG23.392s;LinuxPG9.338s;UI597/Edge96.
-Next C1 cache/native cost -> C2;one H tree/dev branch.
+C1.2.4 verified;code=6d04e04b;28=20/8.
+Win50.110s/PG85.159s;LinuxPG50.267s;UI512/Edge96/build299.
+Next C1 product cache gate/native cost -> C2;one H tree/dev.
 No CI/PR/prod;old host-denied scratch retained.
 <!-- resume:end -->
 ## 目标与入口
@@ -47,7 +47,7 @@ No CI/PR/prod;old host-denied scratch retained.
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
 | D7.4-C1.1 | done | 原定时v6/预算/私有线路/来源与UI已验，非身份认证 |
-| D7.4-C1.2.1–C1.2.3 | done | 行为/原生倍率及Key围栏双平台/PG/UI已验，非完整资格 |
+| D7.4-C1.2.1–C1.2.4 | done | 行为/倍率/缓存当前观测双平台/PG/UI已验，非完整资格 |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
@@ -86,7 +86,7 @@ No CI/PR/prod;old host-denied scratch retained.
 - 单H树；origin自有、upstream禁推。
 - DECISIONS存证；夹具非生产。
 - C盘非主线；不增实现/台账。
-## 下一项：原生价格合同/缓存完整资格、C2自动成员
+## 下一项：产品缓存门/原生分项成本、C2自动成员
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联及模型Fast/附加费报价。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

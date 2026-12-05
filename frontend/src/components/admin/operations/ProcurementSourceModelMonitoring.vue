@@ -55,11 +55,12 @@
         <p class="text-sm" data-testid="source-cache-status">{{ t(p + (cache?.status === 'historical' ? '.cacheHistorical' : cache?.status === 'invalid_record' ? '.cacheInvalid' : cache?.status === 'not_observed' ? '.cacheNotObserved' : '.cacheNotLinked')) }}</p>
         <template v-if="cache?.status === 'historical'">
           <p class="text-sm" data-testid="source-cache-verdict">{{ t('admin.groupCacheTest.upstream.verdict.' + cache.run?.verdict) }}</p>
+          <p class="text-sm" data-testid="source-cache-current-observation">{{ t('admin.groupCacheTest.upstream.current.' + (cache.scope_status === 'matching' ? upstreamCacheObservationReason(cache.run, cache.validity, observedNow) : 'not_reviewed')) }}</p>
           <p class="text-sm" data-testid="source-cache-scope">{{ t(p + '.cacheScopes.' + cache.scope_status) }}</p>
           <p class="text-xs text-gray-500">{{ t(p + '.cacheRecord') }} #{{ cache.plan_id }} / #{{ cache.result_id }} · {{ formatDateTimeToMinute(cache.finished_at!, locale) }}</p>
           <details data-testid="source-cache-details">
             <summary class="cursor-pointer text-sm">{{ t('upstreamOps.sources.details') }}</summary>
-            <UpstreamCacheProbeResult :value="cache.run" :validity="cache.validity" :account-id="item.account_id" :model="entry.model" />
+            <UpstreamCacheProbeResult :value="cache.run" :validity="cache.validity" :account-id="item.account_id" :model="entry.model" :observed-now="observedNow" :scope-status="cache.scope_status" />
           </details>
         </template>
       </section>
@@ -98,6 +99,7 @@ import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
 import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
 import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
 import UpstreamCacheProbeResult from './UpstreamCacheProbeResult.vue'
+import { upstreamCacheObservationReason } from '@/api/admin/upstreamCacheProbe'
 import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'

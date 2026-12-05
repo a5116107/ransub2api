@@ -256,7 +256,7 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 		plans := NewScheduledTestPlanRepository(integrationDB)
 		cachePlan, createErr := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: plan.ModelID, Enabled: false, CronExpression: "*/30 * * * *", MaxResults: 10,
 			PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: plan.ModelID, ParallelCount: 1,
-				CacheProbe: &service.UpstreamCacheProbeInput{Model: plan.ModelID, PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}}})
+				CacheProbeEvidenceValidForSeconds: 7200, CacheProbe: &service.UpstreamCacheProbeInput{Model: plan.ModelID, PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}}})
 		require.NoError(t, createErr)
 		t.Cleanup(func() {
 			_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM scheduled_test_plans WHERE id=$1`, cachePlan.ID)
@@ -313,20 +313,42 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 		require.Equal(t, "success", measurement.Status, "%+v", measurement.PelicanConfig.CacheProbeResult)
 		require.NotNil(t, measurement.QualityRouteEvidence)
 		measurement.PlanID = cachePlan.ID
-		saved, saveErr := NewScheduledTestResultRepository(integrationDB).Create(ctx, measurement)
+		_, saveErr := NewScheduledTestResultRepository(integrationDB).Create(ctx, measurement)
 		require.NoError(t, saveErr)
+		require.Equal(t, "unknown", read().CacheProbe.Validity.State, "a manually saved measurement cannot invent the runner's rule binding")
+		_, saveErr = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=clock_timestamp()-interval '1 minute' WHERE id=$1`, cachePlan.ID)
+		require.NoError(t, saveErr)
+		cachePlan, saveErr = plans.GetByID(ctx, cachePlan.ID)
+		require.NoError(t, saveErr)
+		cacheTesting.Store(true)
+		runner := service.NewScheduledTestRunnerService(plans, service.NewScheduledTestService(plans, NewScheduledTestResultRepository(integrationDB)), tester, nil, cfg)
+		require.True(t, runner.RunQuotaScheduledPlanForTesting(ctx, cachePlan))
+		runner.Stop()
+		cacheTesting.Store(false)
+		history, saveErr := NewScheduledTestResultRepository(integrationDB).ListByPlanID(ctx, cachePlan.ID, 10)
+		require.NoError(t, saveErr)
+		require.Len(t, history, 2)
+		saved := history[0]
+		require.Equal(t, "success", saved.Status)
+		require.Eventually(t, func() bool {
+			var reached bool
+			err := integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()>=$1::timestamptz`, saved.FinishedAt).Scan(&reached)
+			return err == nil && reached
+		}, 2*time.Second, 10*time.Millisecond)
 		baseline := sends.Load()
 		matched := read().CacheProbe
 		require.Equal(t, "historical", matched.Status)
 		require.Equal(t, "matching", matched.ScopeStatus)
 		require.Equal(t, "matching", matched.Validity.Route.Status)
+		require.Equal(t, "current", matched.Validity.State, "%+v", matched.Validity)
+		require.Equal(t, 2, matched.Validity.Version)
 		require.Equal(t, saved.ID, matched.ResultID)
 		require.NotNil(t, matched.Run.Reuse)
 		command.Requests[0].Scope.Stream = false
 		require.Equal(t, "different", read().CacheProbe.ScopeStatus)
 		command.Requests[0].Scope.Stream = true
 		latest := &service.ScheduledTestResult{PlanID: cachePlan.ID, Status: "skipped", StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC()}
-		raw, encodeErr := json.Marshal(measurement.PelicanConfig)
+		raw, encodeErr := json.Marshal(saved.PelicanConfig)
 		require.NoError(t, encodeErr)
 		require.NoError(t, json.Unmarshal(raw, &latest.PelicanConfig))
 		run := latest.PelicanConfig.CacheProbeResult
@@ -340,6 +362,7 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 		require.Equal(t, latest.ID, deferred.ResultID, "do not fall back to the prior green sample")
 		require.Equal(t, "deferred", deferred.Run.Status)
 		require.Equal(t, "unknown", deferred.Validity.Route.Status)
+		require.Equal(t, "unknown", deferred.Validity.State)
 		require.Equal(t, "unknown", deferred.ScopeStatus)
 		_, saveErr = integrationDB.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE id=$1`, latest.ID)
 		require.NoError(t, saveErr)

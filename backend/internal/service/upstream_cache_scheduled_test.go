@@ -13,10 +13,100 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func cacheEvidenceFixture() (*ScheduledTestPlan, *ScheduledTestResult, time.Time) {
+	start := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	revision := start.Add(-time.Hour)
+	input := &UpstreamCacheProbeInput{Model: "fixture-model", IntervalsMS: []int{1000}, PrefixBlocks: 16, TimeoutSeconds: 10}
+	cfg := &PelicanTestConfig{QuestionKind: UpstreamCacheQuestionKind, ModelID: input.Model, CacheProbe: input, ParallelCount: 1, CacheProbeEvidenceValidForSeconds: 60}
+	plan := &ScheduledTestPlan{ID: 1, AccountID: 91, ModelID: input.Model, UpdatedAt: revision, Enabled: true, PelicanConfig: cfg}
+	finished := start.Add(5 * time.Second)
+	run := newUpstreamCacheProbeRun(plan.AccountID, *input, start)
+	run.Status, run.Verdict, run.Reason, run.ColdBaseline, run.RouteContinuity, run.ObservedWarmRounds = "completed", "hit_observed", "completed_observations", "zero_read_observed", "same_configured_route", 1
+	run.FinishedAt, run.RuleVersion, run.ValidForSeconds = &finished, &revision, 60
+	scope := &AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Stream: true, Model: input.Model, Capability: "text", ServiceTier: "unspecified", ReasoningEffort: "unspecified"}
+	for i, read := range []int64{0, 1600} {
+		from, to := start.Add(time.Duration(i*3)*time.Second), start.Add(time.Duration(i*3+1)*time.Second)
+		inputTokens, ratio, hit := int64(2000), float64(read)/2000, read > 0
+		physical := &UpstreamCacheProbePhysical{Version: 1, StartedAt: from, FinishedAt: to}
+		interval := 0
+		if i > 0 {
+			idle := 2000.0
+			physical.IdleMS, interval = &idle, 1000
+		}
+		run.Rounds = append(run.Rounds, UpstreamCacheProbeRound{Index: i + 1, IntervalMS: interval, StartedAt: from, FinishedAt: &to, Status: "completed", Scope: scope, Physical: physical,
+			Cache: &requesttiming.CacheObservation{Status: "observed", Source: "canonical_responses_terminal_usage", Scope: "final_physical_http_responses_terminal_usage", InputTokens: &inputTokens, ReadTokens: &read, ReadRatio: &ratio, Hit: &hit}})
+	}
+	requestRate, tokenRate := 1.0, 0.8
+	run.RequestHitRate, run.TokenHitRate = &requestRate, &tokenRate
+	snapshot := *cfg
+	snapshot.CacheProbeResult = run
+	result := &ScheduledTestResult{ID: 2, PlanID: 1, Status: "success", StartedAt: start, FinishedAt: finished, PelicanConfig: &snapshot}
+	return plan, result, start.Add(6 * time.Second)
+}
+
+func TestUpstreamCacheScheduledCurrentObservationBoundaries(t *testing.T) {
+	for _, scenario := range []string{"current", "sql-precision", "paused", "rule", "route", "expired", "physical", "counter", "scope", "late", "future", "legacy", "missing-rule", "no-hit"} {
+		t.Run(scenario, func(t *testing.T) {
+			plan, result, at := cacheEvidenceFixture()
+			run := result.PelicanConfig.CacheProbeResult
+			route := &QualityMeasurementRouteValidity{Status: "matching", Reason: "route_matches"}
+			want, reason := "unknown", "measurement_unconfirmed"
+			switch scenario {
+			case "current":
+				want, reason = "current", "observation_current"
+			case "sql-precision":
+				end := result.FinishedAt.Add(300 * time.Nanosecond)
+				run.FinishedAt = &end
+				want, reason = "current", "observation_current"
+			case "paused":
+				plan.Enabled, reason = false, "rule_paused"
+			case "rule":
+				plan.UpdatedAt, reason = plan.UpdatedAt.Add(time.Second), "rule_changed"
+			case "route":
+				route.Status, route.Reason, reason = "changed", "route_changed", "route_changed"
+			case "expired":
+				at, reason = run.Rounds[0].Physical.FinishedAt.Add(time.Minute), "measurement_expired"
+			case "physical":
+				run.Rounds[0].Physical = nil
+			case "counter":
+				n := int64(3000)
+				run.Rounds[1].Cache.ReadTokens = &n
+			case "scope":
+				other := *run.Rounds[1].Scope
+				other.ServiceTier = "priority"
+				run.Rounds[1].Scope = &other
+			case "late":
+				result.FinishedAt = at.Add(time.Hour)
+				at, reason = result.FinishedAt, "measurement_expired"
+			case "future":
+				at = result.StartedAt.Add(-time.Second)
+			case "legacy":
+				result.PelicanConfig.CacheProbeEvidenceValidForSeconds, reason = 0, "historical_only"
+			case "missing-rule":
+				run.RuleVersion, reason = nil, "rule_changed"
+			case "no-hit":
+				zero, miss := int64(0), false
+				ratio := 0.0
+				run.Rounds[1].Cache.ReadTokens, run.Rounds[1].Cache.Hit, run.Rounds[1].Cache.ReadRatio = &zero, &miss, &ratio
+				run.TokenHitRate, run.RequestHitRate, run.Verdict, want, reason = &ratio, &ratio, "no_hit_observed", "current", "observation_current"
+			}
+			got := AssessUpstreamCacheProbeValidity(result, plan.UpdatedAt, plan.Enabled, at, route)
+			require.Equal(t, 2, got.Version)
+			require.Equal(t, want, got.State)
+			require.Equal(t, reason, got.Reason)
+			require.Nil(t, run.ValidUntil, "observation lifetime is not cache TTL")
+			if want == "current" || reason == "measurement_expired" {
+				require.Equal(t, run.Rounds[0].Physical.FinishedAt.Add(time.Minute), *got.ValidUntil, "later warm calls and saving must not renew a cold baseline")
+			}
+		})
+	}
+}
 
 func TestUpstreamCacheScheduledPlanConfiguration(t *testing.T) {
 	var cfg PelicanTestConfig
@@ -28,6 +118,25 @@ func TestUpstreamCacheScheduledPlanConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(raw, "cache_probe_result").Exists(), "result injection must be stripped from reusable plans")
 	require.Equal(t, "fixture-model", gjson.GetBytes(raw, "cache_probe.model").String())
+}
+
+func TestUpstreamCacheScheduledEvidenceLifetimeConfiguration(t *testing.T) {
+	for _, seconds := range []int{-1, 0, 1, 59, 60, 7200, 604800, 604801} {
+		plan, _, at := cacheEvidenceFixture()
+		plan.PelicanConfig.CacheProbeEvidenceValidForSeconds = seconds
+		err := validateUpstreamCachePlan(plan)
+		if seconds == 0 || seconds >= 60 && seconds <= 604800 {
+			require.NoError(t, err)
+			plan.CronExpression = "0 * * * *"
+			cadence := AssessMonitoringProbeEvidenceCadence(plan, at)
+			require.Equal(t, seconds, cadence.ValidForSeconds)
+		} else {
+			require.Error(t, err)
+		}
+	}
+	plan, _, _ := cacheEvidenceFixture()
+	plan.PelicanConfig.QuestionKind, plan.PelicanConfig.CacheProbe = "pelican", nil
+	require.Error(t, validateUpstreamCachePlan(plan), "an unrelated rule must not ignore a cache evidence requirement")
 }
 
 func TestUpstreamCacheScheduledRejectsUnsafeConfiguration(t *testing.T) {

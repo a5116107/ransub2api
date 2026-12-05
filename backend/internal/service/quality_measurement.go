@@ -185,9 +185,7 @@ func recordQualityMeasurement(plan *ScheduledTestPlan, result *ScheduledTestResu
 		return
 	}
 	if isUpstreamCachePlan(&cfg) {
-		if plan != nil && isUpstreamCachePlan(plan.PelicanConfig) && cfg.ModelID == plan.ModelID && cfg.CacheProbeResult != nil && cfg.CacheProbeResult.AccountID == plan.AccountID {
-			recordUpstreamCacheRoute(result)
-		}
+		recordUpstreamCacheRoute(plan, result)
 		return
 	}
 	if isToolCallPlan(&cfg) {

@@ -64,7 +64,7 @@ describe('shared scheduled test plans for Pelican', () => {
   })
   it('creates and edits a fixed-account cache plan with the same model in the budget draft and saved settings', async () => {
     const run = upstreamCacheResult()
-    const cache = { prompt: '', reasoning_effort: '', parallel_count: 1, question_kind: 'upstream_cache', cache_probe: { ...run.settings, model: plan.model_id }, cache_probe_result: run }
+    const cache = { prompt: '', reasoning_effort: '', parallel_count: 1, question_kind: 'upstream_cache', cache_probe_evidence_valid_for_seconds: 7200, cache_probe: { ...run.settings, model: plan.model_id }, cache_probe_result: run }
     vi.mocked(scheduledTestsAPI.create).mockResolvedValue(plan as any)
     vi.mocked(scheduledTestsAPI.update).mockResolvedValue(plan as any)
     vi.mocked(scheduledTestsAPI.listByAccount).mockResolvedValue([{ ...plan, auto_recover: false, pelican_config: cache }] as any)
@@ -79,6 +79,7 @@ describe('shared scheduled test plans for Pelican', () => {
     const draft = wrapper.findComponent(MonitoringProbePlanBudget).props('draft')
     expect(draft.model_id).toBe('new-public-model')
     expect(draft.pelican_config?.cache_probe?.model).toBe('new-public-model')
+    expect(draft.pelican_config?.cache_probe_evidence_valid_for_seconds).toBe(7200)
     await vm.handleCreate()
     const created = vi.mocked(scheduledTestsAPI.create).mock.calls.at(-1)?.[0]
     expect(created).toMatchObject({ account_id: 42, model_id: 'new-public-model', auto_recover: false, pelican_config: { question_kind: 'upstream_cache', cache_probe: { model: 'new-public-model' } } })
@@ -89,7 +90,7 @@ describe('shared scheduled test plans for Pelican', () => {
     await flushPromises()
     expect(wrapper.findComponent(MonitoringProbePlanBudget).props('draft').pelican_config?.cache_probe?.model).toBe('edited-public-model')
     await vm.handleEdit()
-    expect(scheduledTestsAPI.update).toHaveBeenLastCalledWith(4, expect.objectContaining({ model_id: 'edited-public-model', auto_recover: false, pelican_config: expect.objectContaining({ cache_probe: expect.objectContaining({ model: 'edited-public-model' }) }) }))
+    expect(scheduledTestsAPI.update).toHaveBeenLastCalledWith(4, expect.objectContaining({ model_id: 'edited-public-model', auto_recover: false, pelican_config: expect.objectContaining({ cache_probe_evidence_valid_for_seconds: 7200, cache_probe: expect.objectContaining({ model: 'edited-public-model' }) }) }))
     wrapper.unmount()
   })
   it.each(['oauth', 'bedrock'])('does not offer or save a native cache plan for unsupported %s accounts', async kind => {
@@ -101,9 +102,10 @@ describe('shared scheduled test plans for Pelican', () => {
     expect(scheduledTestsAPI.create).not.toHaveBeenCalled()
     wrapper.unmount()
   })
-  it.each(['duration', 'model', 'parallel', 'quality', 'availability', 'bps', 'tool-budget'])('blocks an invalid cache plan before saving: %s', async scenario => {
+  it.each(['duration', 'model', 'parallel', 'quality', 'availability', 'bps', 'tool-budget', 'lifetime'])('blocks an invalid cache plan before saving: %s', async scenario => {
     const cache: any = { prompt: '', reasoning_effort: '', parallel_count: 1, question_kind: 'upstream_cache', cache_probe: { ...upstreamCacheResult().settings, model: plan.model_id } }
     if (scenario === 'duration') { cache.cache_probe.timeout_seconds = 120; cache.cache_probe.intervals_ms = [10000, 10000, 10000, 10000, 10000] }
+    if (scenario === 'lifetime') cache.cache_probe_evidence_valid_for_seconds = 59
     if (scenario === 'parallel') cache.parallel_count = 2
     if (scenario === 'quality') cache.quality = { action: 'observe_only' }
     if (scenario === 'availability') cache.availability = { valid_for_seconds: 120 }

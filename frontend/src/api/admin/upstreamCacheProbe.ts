@@ -11,7 +11,11 @@ export interface UpstreamCacheProbeInput {
   service_tier: string
 }
 export interface UpstreamCacheProbeValidity {
-  version: 1
+  readStarted?: number
+  version: 1 | 2
+  state?: 'current' | 'unknown'
+  reason?: string
+  valid_until?: string
   evaluated_at: string
   route: { status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string }
 }
@@ -19,9 +23,26 @@ export interface UpstreamCacheProbeValidity {
 export function validUpstreamCacheProbeValidity(value: unknown, observedAt?: string): value is UpstreamCacheProbeValidity {
   const v = record(value), route = record(v.route)
   const reasons: Record<string, string[]> = { matching: ['route_matches'], changed: ['route_changed', 'connection_changed'], unavailable: ['account_unavailable', 'connection_unavailable'], unknown: ['route_not_observed', 'invalid_route_evidence'] }
-  return keys(v, 'version evaluated_at route') && v.version === 1 && date(v.evaluated_at) &&
+  const common = date(v.evaluated_at) && (v.readStarted === undefined || typeof v.readStarted === 'number' && Number.isFinite(v.readStarted) && v.readStarted >= 0) &&
     (observedAt === undefined || date(observedAt) && Date.parse(String(v.evaluated_at)) <= Date.parse(observedAt)) &&
     keys(route, 'status reason') && typeof route.status === 'string' && !!reasons[route.status]?.includes(String(route.reason))
+  if (!common) return false
+  if (v.version === 1) return keys(v, 'version evaluated_at route readStarted')
+  if (v.version !== 2 || !keys(v, 'version state reason valid_until evaluated_at route readStarted')) return false
+  if (v.state === 'current') return v.reason === 'observation_current' && route.status === 'matching' && date(v.valid_until) && Date.parse(String(v.valid_until)) > Date.parse(String(v.evaluated_at))
+  if (v.state !== 'unknown') return false
+  if (v.reason === 'measurement_expired') return date(v.valid_until) && Date.parse(String(v.valid_until)) <= Date.parse(String(v.evaluated_at))
+  return v.valid_until === undefined && ['measurement_unconfirmed', 'historical_only', 'rule_paused', 'rule_changed', 'route_unconfirmed', 'route_changed', 'account_unavailable', 'measurement_superseded', 'measurement_running'].includes(String(v.reason))
+}
+
+export function upstreamCacheObservationReason(run: UpstreamCacheProbeRun | null | undefined, validity: unknown, observedNow?: number): string {
+  if (!run || !validUpstreamCacheProbeValidity(validity) || validity.version !== 2) return 'not_reviewed'
+  if (validity.state !== 'current') return validity.reason ?? 'not_reviewed'
+  const cold = run.rounds[0]?.physical
+  if (run.status !== 'completed' || !run.rule_version || !run.valid_for_seconds || run.valid_for_seconds < 60 || !cold ||
+    run.rounds.some(round => !round.physical) || !validity.valid_until || !run.finished_at || Date.parse(run.finished_at) > Date.parse(validity.evaluated_at) ||
+    Date.parse(validity.valid_until) !== Date.parse(cold.finished_at) + run.valid_for_seconds * 1000 || observedNow === undefined || observedNow < Date.parse(validity.evaluated_at)) return 'not_reviewed'
+  return observedNow >= Date.parse(validity.valid_until) ? 'measurement_expired' : 'observation_current'
 }
 export interface UpstreamCacheProbeRound {
   physical?: { version: number; started_at: string; finished_at: string; idle_ms: number | null }
@@ -38,6 +59,8 @@ export interface UpstreamCacheProbeRound {
   duration_ms: number | null
 }
 export interface UpstreamCacheProbeRun {
+  rule_version?: string
+  valid_for_seconds?: number
   reuse?: { version: number; measured_warm_rounds: number; hit_warm_rounds: number; longest_tested_idle_ms: number; longest_hit_idle_ms: number | null }
   version: 1
   account_id: number
@@ -87,7 +110,7 @@ export function validUpstreamCacheScheduleInput(value: UpstreamCacheProbeInput):
 export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun {
   const run = record(value), input = record(run.settings) as unknown as UpstreamCacheProbeInput
   const reject = () => { throw new Error('INVALID_UPSTREAM_CACHE_PROBE_RESULT') }
-  if (!keys(run, 'version account_id settings started_at finished_at status verdict reason source cold_baseline route_continuity upstream_group model_identity cache_domain valid_until planned_warm_rounds observed_warm_rounds request_hit_rate token_hit_rate budget_deferral rounds reuse') ||
+  if (!keys(run, 'version account_id settings started_at finished_at status verdict reason source cold_baseline route_continuity upstream_group model_identity cache_domain valid_until planned_warm_rounds observed_warm_rounds request_hit_rate token_hit_rate budget_deferral rounds reuse rule_version valid_for_seconds') ||
     run.version !== 1 || !count(run.account_id) || run.account_id <= 0 || !validUpstreamCacheProbeInput(input) ||
     !keys(record(run.settings), 'model intervals_ms prefix_blocks timeout_seconds reasoning_effort service_tier') ||
     !date(run.started_at) || run.finished_at !== null && !date(run.finished_at) ||
@@ -95,6 +118,7 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
     !['running', 'insufficient', 'hit_observed', 'no_hit_observed'].includes(String(run.verdict)) || !text(run.reason) ||
     run.source !== 'synthetic_upstream_reported_usage' || run.upstream_group !== 'not_observed' || run.model_identity !== 'not_verified' || run.cache_domain !== 'not_verified' || run.valid_until !== null ||
     !['not_observed', 'zero_read_observed', 'cold_not_confirmed'].includes(String(run.cold_baseline)) || !['not_observed', 'same_configured_route', 'changed', 'unconfirmed'].includes(String(run.route_continuity)) ||
+    run.rule_version !== undefined && !date(run.rule_version) || run.valid_for_seconds !== undefined && (!count(run.valid_for_seconds) || run.valid_for_seconds !== 0 && (run.valid_for_seconds < 60 || run.valid_for_seconds > 604800)) ||
     run.planned_warm_rounds !== input.intervals_ms.length || !count(run.observed_warm_rounds) || run.observed_warm_rounds > run.planned_warm_rounds ||
     !ratio(run.request_hit_rate) || !ratio(run.token_hit_rate) || !Array.isArray(run.rounds) || run.rounds.length > input.intervals_ms.length + 1) return reject()
   if ((run.status === 'running') !== (run.finished_at === null) || run.finished_at !== null && Date.parse(String(run.finished_at)) < Date.parse(String(run.started_at))) return reject()

@@ -51,6 +51,8 @@ type UpstreamCacheProbeRun struct {
 	route                    *QualityRouteEvidence
 
 	Version            int                          `json:"version"`
+	RuleVersion        *time.Time                   `json:"rule_version,omitempty"`
+	ValidForSeconds    int                          `json:"valid_for_seconds,omitempty"`
 	AccountID          int64                        `json:"account_id"`
 	Settings           UpstreamCacheProbeInput      `json:"settings"`
 	StartedAt          time.Time                    `json:"started_at"`

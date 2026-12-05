@@ -109,6 +109,7 @@ export async function getResult(planId: number, resultId: number): Promise<Sched
   const { data } = await apiClient.get<ScheduledTestResult>(`/admin/scheduled-test-plans/${planId}/results/${resultId}`)
   if (data.tool_call_validity) data.tool_call_validity = { ...data.tool_call_validity, readStarted: started }
   if (data.modeltrace_validity) data.modeltrace_validity = { ...data.modeltrace_validity, readStarted: started }
+  if (data.cache_probe_validity) data.cache_probe_validity = { ...data.cache_probe_validity, readStarted: started }
   return readResult(data)
 }
 

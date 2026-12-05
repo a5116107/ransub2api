@@ -1,6 +1,7 @@
 <template>
   <section v-if="result" class="mt-5 space-y-3" aria-live="polite" data-testid="upstream-cache-result">
       <h3 class="text-sm font-medium">{{ t('admin.groupCacheTest.upstream.account') }} #{{ result.account_id }} · {{ result.settings.model }}</h3>
+      <p v-if="result.status === 'completed'" class="rounded-lg border p-3 text-sm" :class="currentReason === 'observation_current' ? 'border-emerald-200 text-emerald-800 dark:border-emerald-800 dark:text-emerald-200' : 'border-amber-200 text-amber-800 dark:border-amber-800 dark:text-amber-200'" data-testid="upstream-cache-current-observation">{{ t('admin.groupCacheTest.upstream.current.' + currentReason) }}<span v-if="validity?.valid_until"> · {{ validity.valid_until }}</span></p>
       <div class="flex flex-wrap items-center gap-3 rounded-lg p-4" :class="verdictClass"><strong data-testid="upstream-cache-verdict">{{ t('admin.groupCacheTest.upstream.verdict.' + result.verdict) }}</strong><span class="text-sm">{{ t('admin.groupCacheTest.upstream.coverage', { observed: result.observed_warm_rounds, planned: result.planned_warm_rounds }) }}</span><span class="text-sm">{{ t('admin.groupCacheTest.upstream.requestRate') }} {{ percent(result.request_hit_rate) }} · {{ t('admin.groupCacheTest.upstream.tokenRate') }} {{ percent(result.token_hit_rate) }}</span></div>
       <p class="text-sm">{{ t('admin.groupCacheTest.upstream.cold.' + result.cold_baseline) }} · {{ t('admin.groupCacheTest.upstream.route.' + result.route_continuity) }}</p>
       <p v-if="result.reuse" class="text-sm" data-testid="upstream-cache-reuse">{{ t('admin.groupCacheTest.upstream.reuse.' + (result.reuse.longest_hit_idle_ms === null ? 'noHit' : 'observed'), { seconds: ((result.reuse.longest_hit_idle_ms ?? result.reuse.longest_tested_idle_ms) / 1000).toFixed(3), measured: result.reuse.measured_warm_rounds, hits: result.reuse.hit_warm_rounds }) }}</p>
@@ -16,13 +17,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity } from '@/api/admin/upstreamCacheProbe'
+import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity, upstreamCacheObservationReason } from '@/api/admin/upstreamCacheProbe'
+import { useObservationClock } from '@/composables/useObservationClock'
 import MonitoringProbeBudgetNotice from '../account/MonitoringProbeBudgetNotice.vue'
 
-const props = defineProps<{ value?: unknown; accountId?: number | null; model?: string; validity?: unknown }>()
+const props = defineProps<{ value?: unknown; accountId?: number | null; model?: string; validity?: unknown; observedNow?: number; scopeStatus?: string }>()
 const { t, te } = useI18n()
+const { observedNow: detailNow, observe, clear } = useObservationClock()
+watch(() => props.validity, value => {
+  clear()
+  if (validUpstreamCacheProbeValidity(value) && value.readStarted !== undefined) observe(value.evaluated_at, value.readStarted)
+}, { immediate: true })
 const result = computed(() => {
   if (props.value == null) return null
   try {
@@ -31,7 +38,8 @@ const result = computed(() => {
     return run
   } catch { return null }
 })
-const verdictClass = computed(() => result.value?.verdict === 'hit_observed' ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300' : result.value?.verdict === 'no_hit_observed' ? 'bg-red-50 text-red-800 dark:bg-red-950/30 dark:text-red-300' : 'bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300')
+const currentReason = computed(() => props.scopeStatus !== undefined && props.scopeStatus !== 'matching' ? 'not_reviewed' : upstreamCacheObservationReason(result.value, validity.value, props.observedNow ?? (validity.value?.readStarted !== undefined ? detailNow.value : undefined)))
+const verdictClass = computed(() => currentReason.value !== 'observation_current' ? 'bg-gray-50 text-gray-700 dark:bg-dark-800 dark:text-gray-300' : result.value?.verdict === 'hit_observed' ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300' : result.value?.verdict === 'no_hit_observed' ? 'bg-red-50 text-red-800 dark:bg-red-950/30 dark:text-red-300' : 'bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300')
 const validity = computed(() => validUpstreamCacheProbeValidity(props.validity) && (props.validity.route.status !== 'matching' || result.value?.status === 'completed') ? props.validity : null)
 const percent = (value: number | null) => value === null ? '—' : (value * 100).toFixed(1) + '%'
 const idle = (value: number | null | undefined) => value == null ? '—' : Number(value.toFixed(3)) + ' ms'

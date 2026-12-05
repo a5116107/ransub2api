@@ -624,14 +624,16 @@ const newConfig = computed(() => configForModel(newPelican.value, newModel.value
 const editConfig = computed(() => configForModel(editPelican.value, editModel.value))
 
 function pelicanAvailabilityValid(config: PelicanTestConfig) {
+  if (config.question_kind !== UPSTREAM_CACHE_QUESTION && (config.cache_probe_evidence_valid_for_seconds ?? 0) !== 0) return false
   if (config.question_kind === MODELTRACE_QUESTION) return modelTraceSupported.value && config.modeltrace?.version === 1 && (config.modeltrace.evidence_valid_for_seconds === 0 || validToolCallEvidenceLifetime(config.modeltrace.evidence_valid_for_seconds)) &&
     !config.quality && !config.availability && !config.cache_probe && !config.prompt_mode && config.parallel_count === 1 && !config.model_ids?.length && config.test_channel !== 'bps'
   if (config.modeltrace) return false
   if (config.question_kind === UPSTREAM_CACHE_QUESTION) return cacheSupported.value && !!config.cache_probe && validUpstreamCacheScheduleInput(config.cache_probe) &&
+    ((config.cache_probe_evidence_valid_for_seconds ?? 0) === 0 || validToolCallEvidenceLifetime(config.cache_probe_evidence_valid_for_seconds)) &&
     !config.availability && !config.quality && config.parallel_count === 1 && !config.model_ids?.length && !config.prompt_mode &&
     !config.tool_call_token_budget && !config.tool_call_evidence_valid_for_seconds && config.test_channel !== 'bps'
   if (config.question_kind === TOOL_CALL_QUESTION) return !config.availability && !config.quality && config.parallel_count === 1 && Number.isInteger(config.tool_call_token_budget ?? 1024) && (config.tool_call_token_budget ?? 1024) >= 1 && (config.tool_call_token_budget ?? 1024) <= 1000000 && ((config.tool_call_evidence_valid_for_seconds ?? 0) === 0 || validToolCallEvidenceLifetime(config.tool_call_evidence_valid_for_seconds))
-  if ((config.tool_call_evidence_valid_for_seconds ?? 0) !== 0) return false
+  if ((config.tool_call_evidence_valid_for_seconds ?? 0) !== 0 || (config.cache_probe_evidence_valid_for_seconds ?? 0) !== 0) return false
   return validAvailability(config.availability, config.question_kind !== STATE_PROBE_QUESTION && config.test_channel !== 'bps')
 }
 watch(() => !!newPelican.value.availability, enabled => { if (enabled) newPlan.auto_recover = false }, { flush: 'sync' })

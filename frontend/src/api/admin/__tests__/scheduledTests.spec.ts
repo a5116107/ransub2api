@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../../client'
 import { getResult, listPelicanHistory, listResults } from '../scheduledTests'
-import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { upstreamCacheResult, upstreamCacheReuseResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { createQualityPreset, listQualityPresets, updateQualityPreset } from '../accountQuality'
 import { configureProcurementSharedMonitoringMaintenance, readProcurementSharedMonitoring, previewProcurementSharedMonitoring, applyProcurementSharedMonitoring } from '../procurementCatalog'
 import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
@@ -28,6 +28,19 @@ describe('scheduled fingerprint read projection', () => {
 })
 
 describe('cache history route metadata', () => {
+  it('starts the current cache observation clock at the detail request, while keeping list history unreviewed', async () => {
+    const run = upstreamCacheReuseResult()
+    run.rule_version = '2026-12-03T23:00:00Z'; run.valid_for_seconds = 60
+    const value = { id: 8, plan_id: 4, pelican_config: { question_kind: 'upstream_cache', model_id: run.settings.model, cache_probe_result: run },
+      cache_probe_validity: { version: 2, state: 'current', reason: 'observation_current', evaluated_at: run.finished_at!, valid_until: new Date(Date.parse(run.rounds[0]!.physical!.finished_at) + 60000).toISOString(), route: { status: 'matching', reason: 'route_matches' } } }
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: structuredClone(value) })
+    const loaded = await getResult(4, 8)
+    expect(loaded.cache_probe_validity?.readStarted).toEqual(expect.any(Number))
+    expect(loaded.cache_probe_validity?.state).toBe('current')
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: [structuredClone(value)] })
+    const history = await listResults(4)
+    expect(history[0]!.cache_probe_validity?.readStarted).toBeUndefined()
+  })
   it.each(['valid', 'wrong-reason', 'foreign-kind', 'incomplete-run', 'private-route'])('preserves historical evidence without trusting %s route metadata', async scenario => {
     const run = upstreamCacheResult()
     const result = { id: 8, plan_id: 4, pelican_config: { question_kind: 'upstream_cache', model_id: run.settings.model, cache_probe_result: run },

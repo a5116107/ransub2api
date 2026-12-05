@@ -21,6 +21,27 @@ beforeEach(() => { mocks.list.mockReset().mockImplementation((_page, _size, quer
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()) })
 
 describe('upstream cache probe panel', () => {
+  it('withdraws a current cache conclusion at expiry or on invalid refresh, preserving historical counters', async () => {
+    const run = upstreamCacheReuseResult()
+    run.rule_version = '2026-12-03T23:00:00Z'; run.valid_for_seconds = 60
+    const validity = { version: 2, state: 'current', reason: 'observation_current', evaluated_at: run.finished_at!, valid_until: new Date(Date.parse(run.rounds[0]!.physical!.finished_at) + 60000).toISOString(), route: { status: 'matching', reason: 'route_matches' } }
+    const wrapper = mount(UpstreamCacheProbeResult, { props: { value: run, validity, observedNow: Date.parse(validity.evaluated_at) } }); wrappers.push(wrapper)
+    expect(wrapper.get('[data-testid="upstream-cache-current-observation"]').text()).toContain('observation_current')
+    await wrapper.setProps({ observedNow: Date.parse(validity.valid_until) })
+    expect(wrapper.get('[data-testid="upstream-cache-current-observation"]').text()).toContain('measurement_expired')
+    expect(wrapper.get('[data-testid="upstream-cache-verdict"]').text()).toContain('hit_observed')
+    expect(wrapper.get('[data-testid="upstream-cache-verdict"]').element.parentElement?.className).toContain('bg-gray-50')
+    await wrapper.setProps({ validity: { ...validity, state: 'current', reason: 'measurement_running' } })
+    expect(wrapper.get('[data-testid="upstream-cache-current-observation"]').text()).toContain('not_reviewed')
+    await wrapper.setProps({ validity, observedNow: Date.parse(validity.evaluated_at) })
+    expect(wrapper.get('[data-testid="upstream-cache-current-observation"]').text()).toContain('observation_current')
+    await wrapper.setProps({ scopeStatus: 'different' })
+    expect(wrapper.get('[data-testid="upstream-cache-current-observation"]').text()).toContain('not_reviewed')
+    await wrapper.setProps({ scopeStatus: 'matching' })
+    expect(wrapper.get('[data-testid="upstream-cache-current-observation"]').text()).toContain('observation_current')
+    await wrapper.setProps({ validity: { ...validity, state: 'unknown', reason: 'measurement_running', valid_until: undefined } })
+    expect(wrapper.get('[data-testid="upstream-cache-current-observation"]').text()).toContain('measurement_running')
+  })
   it('withdraws the physical reuse conclusion when the SSE transport fails after progress', async () => {
     mocks.run.mockImplementation(async (_id, _input, _signal, changed) => { changed(upstreamCacheReuseResult()); throw new Error('fixture disconnect') })
     const wrapper = await render()

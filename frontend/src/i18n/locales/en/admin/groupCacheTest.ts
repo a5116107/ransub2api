@@ -1,7 +1,23 @@
 export default {
   groupCacheTest: {
   upstream: {
+    current: {
+      "observation_current": "Observation still current (not cache TTL or dispatch eligibility)",
+      "not_reviewed": "Current observation unconfirmed; history only",
+      "historical_only": "History only; no observation lifetime declared",
+      "rule_paused": "Test rule paused; previous observation is not current",
+      "rule_changed": "Test rule changed; awaiting a new observation",
+      "route_unconfirmed": "Current route unconfirmed; history only",
+      "route_changed": "Key or route changed; awaiting a new observation",
+      "account_unavailable": "Account unavailable; history only",
+      "measurement_unconfirmed": "Observation or physical evidence incomplete",
+      "measurement_expired": "Observation expired; awaiting a new test",
+      "measurement_superseded": "A newer test attempt exists; previous result is history only",
+      "measurement_running": "New test in progress; previous conclusion is not reused"
+},
     "schedule": {
+      "lifetime": "Observation validity (seconds)",
+      "lifetimeHint": "0 keeps history only; 60–604800 seconds checks the current rule, route and latest test. Not cache TTL or high-cache eligibility.",
       "title": "Scheduled upstream cache probe",
       "hint": "Pin this upstream account and selected model for one initial call and several warm calls. Record cache observations only; do not recover accounts or apply quality penalties. Calls use the existing monitoring budget.",
       "invalidInput": "Check settings: model up to 100 bytes, 1–5 warm calls, 0–10 second intervals, 16–128 prefix blocks, 10–120 seconds per call; all calls and waits must fit within nine minutes.",

@@ -6,6 +6,7 @@
     <template v-else-if="isCache">
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.groupCacheTest.upstream.schedule.hint') }}</p>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2"><UpstreamCacheProbeFields :model-value="cacheInput" :platform="accountPlatform" :show-model="false" @update:model-value="updateCache" /></div>
+      <Input :id="lifetimeId" data-testid="cache-evidence-lifetime" :model-value="String(modelValue.cache_probe_evidence_valid_for_seconds ?? 0)" type="number" :label="t('admin.groupCacheTest.upstream.schedule.lifetime')" :hint="t('admin.groupCacheTest.upstream.schedule.lifetimeHint')" :error="cacheLifetimeInvalid ? t('admin.accounts.pelicanTest.tool.lifetimeError') : ''" @update:model-value="updateCacheLifetime(Number($event))" />
       <p v-if="modelId?.trim() && !validUpstreamCacheScheduleInput(cacheInput)" role="alert" class="text-xs text-amber-700 dark:text-amber-300">{{ t('admin.groupCacheTest.upstream.schedule.invalidInput') }}</p>
     </template>
     <template v-else-if="isTool">
@@ -54,6 +55,7 @@ const isTool = computed(() => props.modelValue.question_kind === TOOL_CALL_QUEST
 const isCache = computed(() => props.modelValue.question_kind === UPSTREAM_CACHE_QUESTION)
 const isFingerprint = computed(() => props.modelValue.question_kind === MODELTRACE_QUESTION)
 const fingerprintLifetimeInvalid = computed(() => (props.modelValue.modeltrace?.evidence_valid_for_seconds ?? 0) !== 0 && !validToolCallEvidenceLifetime(props.modelValue.modeltrace?.evidence_valid_for_seconds))
+const cacheLifetimeInvalid = computed(() => (props.modelValue.cache_probe_evidence_valid_for_seconds ?? 0) !== 0 && !validToolCallEvidenceLifetime(props.modelValue.cache_probe_evidence_valid_for_seconds))
 const cacheInput = computed(() => ({ ...defaultUpstreamCacheProbeInput(), ...props.modelValue.cache_probe, model: props.modelId?.trim() ?? props.modelValue.cache_probe?.model ?? '' }))
 const lifetimeInvalid = computed(() => (props.modelValue.tool_call_evidence_valid_for_seconds ?? 0) !== 0 && !validToolCallEvidenceLifetime(props.modelValue.tool_call_evidence_valid_for_seconds))
 const reasoningOptions = computed(() => ['low', 'medium', 'high'].map(value => ({ value, label: t(`admin.accounts.pelicanTest.reasoning${value[0].toUpperCase()}${value.slice(1)}`) })))
@@ -71,6 +73,7 @@ function selectQuestion(value: string | number | boolean | null) {
   delete config.tool_call_result
   delete config.cache_probe
   delete config.cache_probe_result
+  delete config.cache_probe_evidence_valid_for_seconds
   delete config.modeltrace
   delete config.modeltrace_result
   if (value === MODELTRACE_QUESTION) {
@@ -109,6 +112,11 @@ function updateFingerprintLifetime(seconds: number) {
 }
 function updateCache(value: UpstreamCacheProbeInput) {
   const config = { ...props.modelValue, cache_probe: value, reasoning_effort: value.reasoning_effort }
+  delete config.cache_probe_result
+  emit('update:modelValue', config)
+}
+function updateCacheLifetime(seconds: number) {
+  const config = { ...props.modelValue, cache_probe_evidence_valid_for_seconds: seconds }
   delete config.cache_probe_result
   emit('update:modelValue', config)
 }

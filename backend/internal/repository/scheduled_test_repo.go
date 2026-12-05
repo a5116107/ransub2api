@@ -677,14 +677,14 @@ func (r *scheduledTestResultRepository) GetResult(ctx context.Context, planID, r
 }
 
 type scheduledTestResultRead struct {
-	modelTraceLatest       bool
-	modelTraceRunningUntil sql.NullTime
-	result                 *service.ScheduledTestResult
-	ruleVersion            time.Time
-	ruleEnabled            bool
-	round                  qualityMeasurementRoundRead
-	route                  *qualityRouteRead
-	faultVersion           int64
+	probeLatest       bool
+	probeRunningUntil sql.NullTime
+	result            *service.ScheduledTestResult
+	ruleVersion       time.Time
+	ruleEnabled       bool
+	round             qualityMeasurementRoundRead
+	route             *qualityRouteRead
+	faultVersion      int64
 }
 
 // Shared by the original detail endpoint and the source read model. The caller
@@ -739,26 +739,26 @@ func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, result
 		}
 	}
 	var route *qualityRouteRead
-	modelTraceLatest := false
-	var modelTraceRunningUntil sql.NullTime
+	probeLatest := false
+	var probeRunningUntil sql.NullTime
 	if out.PelicanConfig != nil && (out.PelicanConfig.QualityMeasurement != nil || out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind || out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind || out.PelicanConfig.QuestionKind == service.ModelTraceQuestionKind) {
 		route, err = readQualityRoute(ctx, tx, accountID, out, routeJSON)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.ModelTraceQuestionKind {
+	if out.PelicanConfig != nil && (out.PelicanConfig.QuestionKind == service.ModelTraceQuestionKind || out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind) {
 		var latestID int64
 		if err = tx.QueryRowContext(ctx, `SELECT r.id,(SELECT max(active.running_until) FROM scheduled_test_plans active
  WHERE active.account_id=$1 AND active.model_id=$3 AND active.pelican_config->>'question_kind'=$2)
  FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
  WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
- ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, accountID, service.ModelTraceQuestionKind, out.PelicanConfig.ModelID).Scan(&latestID, &modelTraceRunningUntil); err != nil {
+ ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, accountID, out.PelicanConfig.QuestionKind, out.PelicanConfig.ModelID).Scan(&latestID, &probeRunningUntil); err != nil {
 			return nil, err
 		}
-		modelTraceLatest = latestID == out.ID
+		probeLatest = latestID == out.ID
 	}
-	return &scheduledTestResultRead{result: out, ruleVersion: ruleVersion, ruleEnabled: ruleEnabled, round: round, route: route, faultVersion: faultVersion, modelTraceLatest: modelTraceLatest, modelTraceRunningUntil: modelTraceRunningUntil}, nil
+	return &scheduledTestResultRead{result: out, ruleVersion: ruleVersion, ruleEnabled: ruleEnabled, round: round, route: route, faultVersion: faultVersion, probeLatest: probeLatest, probeRunningUntil: probeRunningUntil}, nil
 }
 
 func (read *scheduledTestResultRead) assess(at time.Time) *service.ScheduledTestResult {
@@ -773,13 +773,18 @@ func (read *scheduledTestResultRead) assess(at time.Time) *service.ScheduledTest
 		out.ToolCallValidity = service.AssessToolCallProbeValidity(out, read.ruleVersion, read.ruleEnabled, at, read.route.assess(at))
 	}
 	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind {
-		out.CacheProbeValidity = &service.UpstreamCacheProbeValidity{Version: 1, EvaluatedAt: at, Route: read.route.assess(at)}
+		out.CacheProbeValidity = service.AssessUpstreamCacheProbeValidity(out, read.ruleVersion, read.ruleEnabled, at, read.route.assess(at))
+		if !read.probeLatest {
+			out.CacheProbeValidity.State, out.CacheProbeValidity.Reason, out.CacheProbeValidity.ValidUntil = "unknown", "measurement_superseded", nil
+		} else if read.probeRunningUntil.Valid && at.Before(read.probeRunningUntil.Time) {
+			out.CacheProbeValidity.State, out.CacheProbeValidity.Reason, out.CacheProbeValidity.ValidUntil = "unknown", "measurement_running", nil
+		}
 	}
 	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.ModelTraceQuestionKind {
 		out.ModelTraceValidity = service.AssessModelTraceProbeValidity(out, read.ruleVersion, read.ruleEnabled, at, read.route.assess(at))
-		if !read.modelTraceLatest {
+		if !read.probeLatest {
 			out.ModelTraceValidity.State, out.ModelTraceValidity.Reason, out.ModelTraceValidity.ValidUntil = "unknown", "measurement_superseded", nil
-		} else if read.modelTraceRunningUntil.Valid && at.Before(read.modelTraceRunningUntil.Time) {
+		} else if read.probeRunningUntil.Valid && at.Before(read.probeRunningUntil.Time) {
 			out.ModelTraceValidity.State, out.ModelTraceValidity.Reason, out.ModelTraceValidity.ValidUntil = "unknown", "measurement_running", nil
 		}
 	}

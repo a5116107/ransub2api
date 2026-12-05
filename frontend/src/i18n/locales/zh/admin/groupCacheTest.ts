@@ -1,7 +1,23 @@
 export default {
   groupCacheTest: {
   upstream: {
+    current: {
+      "observation_current": "本次观测仍在有效期内（不是缓存存活或调度资格）",
+      "not_reviewed": "当前观测待核，仅保留历史结果",
+      "historical_only": "仅作历史记录，未声明观测有效期",
+      "rule_paused": "检测规则已暂停，原观测不再作为当前依据",
+      "rule_changed": "检测规则已变化，等待新观测",
+      "route_unconfirmed": "当前线路待核，原观测仅供参考",
+      "route_changed": "Key或线路已变化，等待新观测",
+      "account_unavailable": "账号当前不可用，仅保留历史",
+      "measurement_unconfirmed": "观测或物理证据不完整，当前待核",
+      "measurement_expired": "观测已过期，等待新检测",
+      "measurement_superseded": "已有更新的检测尝试，原结果仅保留为历史",
+      "measurement_running": "新检测进行中，暂不沿用旧结论"
+},
     "schedule": {
+      "lifetime": "观测有效期（秒）",
+      "lifetimeHint": "0仅保留历史；60–604800秒内核对当前规则、线路与最新检测。不代表缓存存活时间或高缓存资格。",
       "title": "上游缓存定时检测",
       "hint": "固定当前上游账号和所选模型，每次检测一次首轮与多次暖轮。只记录缓存观测，不恢复账号或执行质量处罚；费用计入原检测预算。",
       "invalidInput": "请检查参数：模型最多100字节、暖轮1–5次、间隔0–10秒、前缀16–128块、单轮10–120秒；含全部调用及等待的最长时间须在9分钟内。",

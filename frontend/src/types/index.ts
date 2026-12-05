@@ -3048,6 +3048,7 @@ export interface PelicanTestConfig {
   modeltrace?: ModelTraceProbeSettings
   modeltrace_result?: ModelTraceResult | null
   cache_probe?: UpstreamCacheProbeInput
+  cache_probe_evidence_valid_for_seconds?: number
   // Read projection only: null withdraws invalid evidence; absent means no measurement.
   cache_probe_result?: UpstreamCacheProbeRun | null
   tool_call_token_budget?: number

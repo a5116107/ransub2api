@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,6 +59,13 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				if r.URL.Path != path || !validAuth {
 					rejected.Add(1)
 					http.Error(w, "invalid local probe fixture", http.StatusBadRequest)
+					return
+				}
+				// Generation begins only after this fixture has received the
+				// complete long prefix. Returning success before reading it can
+				// legitimately produce an unconfirmed physical write boundary.
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					http.Error(w, "incomplete local probe input", http.StatusBadRequest)
 					return
 				}
 				if call == 3 {
@@ -224,7 +232,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			created := request(http.MethodPost, "/plans", map[string]any{"account_id": accountID, "model_id": input.Model,
 				"cron_expression": "0 * * * *", "enabled": false, "max_results": 10,
 				"pelican_config": &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ParallelCount: 1,
-					CacheProbe: &input, CacheProbeResult: &service.UpstreamCacheProbeRun{Status: "completed", Verdict: "hit_observed"}}})
+					CacheProbe: &input, CacheProbeEvidenceValidForSeconds: 7200, CacheProbeResult: &service.UpstreamCacheProbeRun{Status: "completed", Verdict: "hit_observed"}}})
 			require.Equal(t, http.StatusOK, created.Code, created.Body.String())
 			var plan service.ScheduledTestPlan
 			require.NoError(t, json.Unmarshal(created.Body.Bytes(), &plan))
@@ -277,6 +285,14 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.Nil(t, history[0].QualityJudgment)
 			require.Empty(t, history[0].QualityAction)
 			require.Empty(t, history[0].ResponseText)
+			// Windows captures and Docker's database clock are independent.
+			// Wait for the SQL authority to reach this real capture rather than
+			// altering timestamps or accepting a future observation as current.
+			require.Eventually(t, func() bool {
+				var reached bool
+				err := db.QueryRowContext(ctx, `SELECT clock_timestamp()>=$1::timestamptz`, history[0].FinishedAt).Scan(&reached)
+				return err == nil && reached
+			}, 2*time.Second, 10*time.Millisecond)
 			detail := request(http.MethodGet, fmt.Sprintf("/plans/%d/results/%d", plan.ID, history[0].ID), nil)
 			require.Equal(t, http.StatusOK, detail.Code, detail.Body.String())
 			var loaded service.ScheduledTestResult
@@ -295,7 +311,18 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.Nil(t, loaded.ToolCallValidity)
 			fixtures[protocol] = map[string]any{"changed": changed, "recovered": recovered, "scheduled": &loaded}
 			require.NotNil(t, loaded.CacheProbeValidity)
-			require.Equal(t, "matching", loaded.CacheProbeValidity.Route.Status, "the runner must persist the actual cache route, not only the public result")
+			var persistedRoute json.RawMessage
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT pelican_config->'_quality_observed_route' FROM scheduled_test_results WHERE id=$1`, loaded.ID).Scan(&persistedRoute))
+			var proof service.QualityRouteEvidence
+			require.NoError(t, json.Unmarshal(persistedRoute, &proof))
+			require.Equal(t, "matching", loaded.CacheProbeValidity.Route.Status, "reason=%s; stored proof matches=%v, capture ahead of SQL clock=%v", loaded.CacheProbeValidity.Route.Reason, proof.MatchesResult(&loaded), proof.ObservedAt.After(loaded.CacheProbeValidity.EvaluatedAt))
+			require.Equal(t, 2, loaded.CacheProbeValidity.Version)
+			require.Equal(t, "current", loaded.CacheProbeValidity.State, "%+v; JSON run before SQL start=%v, after SQL finish=%v", loaded.CacheProbeValidity, loaded.PelicanConfig.CacheProbeResult.StartedAt.Before(loaded.StartedAt), loaded.PelicanConfig.CacheProbeResult.FinishedAt.After(loaded.FinishedAt))
+			require.Equal(t, "observation_current", loaded.CacheProbeValidity.Reason)
+			require.Equal(t, 7200, loaded.PelicanConfig.CacheProbeResult.ValidForSeconds)
+			require.NotNil(t, loaded.PelicanConfig.CacheProbeResult.RuleVersion)
+			require.Equal(t, loaded.PelicanConfig.CacheProbeResult.Rounds[0].Physical.FinishedAt.Add(2*time.Hour), *loaded.CacheProbeValidity.ValidUntil)
+			require.Nil(t, loaded.PelicanConfig.CacheProbeResult.ValidUntil, "a current measurement is not a supplier cache TTL")
 			var savedConfig string
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT pelican_config::text FROM scheduled_test_results WHERE id=$1`, loaded.ID).Scan(&savedConfig))
 			require.Contains(t, savedConfig, "_quality_observed_route")
@@ -312,6 +339,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				stale, readErr := repository.NewScheduledTestResultRepository(db).GetResult(ctx, plan.ID, loaded.ID)
 				require.NoError(t, readErr)
 				require.NotEqual(t, "matching", stale.CacheProbeValidity.Route.Status, variant)
+				require.Equal(t, "unknown", stale.CacheProbeValidity.State, variant)
 				_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=$2::jsonb WHERE id=$1`, loaded.ID, savedConfig)
 				require.NoError(t, err)
 				if variant == "changed" {
@@ -323,6 +351,79 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				restored, readErr := repository.NewScheduledTestResultRepository(db).GetResult(ctx, plan.ID, loaded.ID)
 				require.NoError(t, readErr)
 				require.Equal(t, "matching", restored.CacheProbeValidity.Route.Status)
+				require.Equal(t, "current", restored.CacheProbeValidity.State)
+			}
+			for _, boundary := range []string{"paused", "rule", "running", "new-failure", "new-deferral"} {
+				t.Run("current-evidence/"+boundary, func(t *testing.T) {
+					current, getErr := plans.GetByID(ctx, plan.ID)
+					require.NoError(t, getErr)
+					var newerID int64
+					switch boundary {
+					case "paused":
+						_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, plan.ID)
+					case "rule":
+						_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET updated_at=updated_at+interval '1 second' WHERE id=$1`, plan.ID)
+					case "running":
+						_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=clock_timestamp()+interval '1 minute' WHERE id=$1`, plan.ID)
+					default:
+						status := "failed"
+						if boundary == "new-deferral" {
+							status = "skipped"
+						}
+						cfg, encodeErr := json.Marshal(map[string]any{"question_kind": service.UpstreamCacheQuestionKind, "model_id": input.Model})
+						require.NoError(t, encodeErr)
+						err = db.QueryRowContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,pelican_config) VALUES($1,$2,clock_timestamp(),clock_timestamp(),$3::jsonb) RETURNING id`, plan.ID, status, string(cfg)).Scan(&newerID)
+					}
+					require.NoError(t, err)
+					stale, getErr := results.GetResult(ctx, plan.ID, loaded.ID)
+					require.NoError(t, getErr)
+					require.Equal(t, "unknown", stale.CacheProbeValidity.State)
+					if newerID > 0 {
+						require.Equal(t, "measurement_superseded", stale.CacheProbeValidity.Reason)
+						_, err = db.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE id=$1`, newerID)
+						require.NoError(t, err)
+					}
+					_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=$2,updated_at=$3,running_until=NULL WHERE id=$1`, plan.ID, current.Enabled, current.UpdatedAt)
+					require.NoError(t, err)
+					restored, getErr := results.GetResult(ctx, plan.ID, loaded.ID)
+					require.NoError(t, getErr)
+					require.Equal(t, "current", restored.CacheProbeValidity.State)
+				})
+			}
+			for _, boundary := range []string{"same-model-failure", "same-model-running", "other-model-failure"} {
+				t.Run("another-plan/"+boundary, func(t *testing.T) {
+					sibling, getErr := plans.GetByID(ctx, plan.ID)
+					require.NoError(t, getErr)
+					createdSibling, createErr := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: input.Model, CronExpression: "0 * * * *", Enabled: false, MaxResults: 10, PelicanConfig: sibling.PelicanConfig})
+					require.NoError(t, createErr)
+					defer func() {
+						_, _ = db.ExecContext(context.Background(), `DELETE FROM scheduled_test_plans WHERE id=$1`, createdSibling.ID)
+					}()
+					if boundary == "same-model-running" {
+						_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=clock_timestamp()+interval '1 minute' WHERE id=$1`, createdSibling.ID)
+					} else {
+						model := input.Model
+						if boundary == "other-model-failure" {
+							model = "other-model-fixture"
+						}
+						cfg, encodeErr := json.Marshal(map[string]any{"question_kind": service.UpstreamCacheQuestionKind, "model_id": model})
+						require.NoError(t, encodeErr)
+						_, err = db.ExecContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,pelican_config) VALUES($1,'failed',clock_timestamp(),clock_timestamp(),$2::jsonb)`, createdSibling.ID, string(cfg))
+					}
+					require.NoError(t, err)
+					observed, getErr := results.GetResult(ctx, plan.ID, loaded.ID)
+					require.NoError(t, getErr)
+					if boundary == "other-model-failure" {
+						require.Equal(t, "current", observed.CacheProbeValidity.State)
+					} else {
+						require.Equal(t, "unknown", observed.CacheProbeValidity.State)
+						want := "measurement_superseded"
+						if boundary == "same-model-running" {
+							want = "measurement_running"
+						}
+						require.Equal(t, want, observed.CacheProbeValidity.Reason)
+					}
+				})
 			}
 			require.EqualValues(t, 9, sends.Load())
 			summary, err = budget.Summary(ctx)
