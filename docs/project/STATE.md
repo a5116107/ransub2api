@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.33 local_done/basec0e13faaa;12.1.82;one H tree.
-1589967b Winrace1232/PG42;Linux1232/PG21;dualvet/lint0.
-Next C1/C2 exact eligibility+auto members;D8 growth/mixed open.
+C2.5 local_done/base389eff95d;12.1.83;one H tree.
+WinPG689+104s/LinuxPG260s;UI639/Edge100/build299;dualvet/lint0.
+Next C1/C2 exact qualification+auto;D8 growth/mixed remain.
 28=20done/8open;dev sync only;no CI/PR/prod;fixtures gone.
 <!-- resume:end -->
 ## 目标与入口
@@ -47,6 +47,7 @@ Next C1/C2 exact eligibility+auto members;D8 growth/mixed open.
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3 | done | scope持久/恢复及双平台已验；非auto |
 | D7.4-C2.4 | done | 授权差量/PG/HTTP/UI/双平台已验；非auto |
+| D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
 | D7.4-B2.2 | done | 四分项/同快照/v5及峰谷/权限/PG/UI已验；不授予准入 |
@@ -84,7 +85,7 @@ Next C1/C2 exact eligibility+auto members;D8 growth/mixed open.
 - 唯一H盘工作树；不建副本，origin自有、upstream禁推。
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
-## 下一项：D7.4-C1/C2精确资格与自动成员；D8增长/混版保留
+## 下一项：C1/C2精确资格与自动成员；D8增长/混版保留
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

@@ -157,3 +157,43 @@ func TestProcurementManagementSavedReviewPreviewContract(t *testing.T) {
 	_, err = ParseProcurementManagementCommand([]byte(`{"version":3,"mode":"review","expected_revision":1,"review_saved":true}`))
 	require.ErrorIs(t, err, ErrProcurementManagementInvalid, "a read-only review is not a write command")
 }
+
+func TestProcurementManagementSavedReconciliationContract(t *testing.T) {
+	preview := []byte(`{"reconcile_saved":true}`)
+	command, err := ParseProcurementManagementPreview(preview)
+	require.NoError(t, err, "manual delta confirmation must derive its entire selection from saved authority")
+	raw, err := json.Marshal(command)
+	require.NoError(t, err)
+	require.JSONEq(t, string(preview), string(raw))
+	good := `{"version":3,"mode":"reconcile","expected_revision":1,"observed_at":"2026-12-05T01:02:03Z","fingerprint":"` + strings.Repeat("a", 64) + `"}`
+	parsed, err := ParseProcurementManagementCommand([]byte(good))
+	require.NoError(t, err)
+	raw, err = json.Marshal(parsed)
+	require.NoError(t, err)
+	require.JSONEq(t, good, string(raw))
+	for _, invalid := range []string{
+		`{"reconcile_saved":false}`, `{"reconcile_saved":null}`, `{"reconcile_saved":1}`,
+		`{"reconcile_saved":true,"review_saved":true}`, `{"reconcile_saved":true,"account_ids":[1]}`,
+		`{"reconcile_saved":true,"scopes":[]}`, `{"reconcile_saved":true,"reconcile_saved":true}`,
+		`{"reconcile_saved":true,"can_apply":true}`,
+	} {
+		_, err := ParseProcurementManagementPreview([]byte(invalid))
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid, invalid)
+	}
+	for _, invalid := range []string{
+		strings.Replace(good, `"version":3`, `"version":2`, 1),
+		strings.Replace(good, `"mode":"reconcile"`, `"mode":"review"`, 1),
+		strings.Replace(good, `"mode":"reconcile"`, `"mode":"automatic"`, 1),
+		strings.Replace(good, `"expected_revision":1`, `"expected_revision":0`, 1),
+		strings.Replace(good, `"expected_revision":1`, `"expected_revision":null`, 1),
+		strings.Replace(good, `"expected_revision":1`, `"expected_revision":1,"expected_revision":1`, 1),
+		strings.Replace(good, `"observed_at":"2026-12-05T01:02:03Z"`, `"observed_at":null`, 1),
+		strings.Replace(good, strings.Repeat("a", 64), strings.Repeat("g", 64), 1),
+		strings.TrimSuffix(good, "}") + `,"account_ids":[]}`,
+		strings.TrimSuffix(good, "}") + `,"scopes":null}`,
+		strings.TrimSuffix(good, "}") + `,"changes":[{"account_id":1,"operation":"restore"}]}`,
+	} {
+		_, err := ParseProcurementManagementCommand([]byte(invalid))
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid, invalid)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -81,10 +82,10 @@ func (r *channelRepository) PreviewProcurementManagement(ctx context.Context, id
 	if err := procurementManagementAccess(ctx, id); err != nil {
 		return nil, err
 	}
-	if len(evidence) > 1 {
+	if len(evidence) > 1 || len(evidence) == 1 && evidence[0].ReviewSaved && evidence[0].ReconcileSaved {
 		return nil, service.ErrProcurementManagementInvalid
 	}
-	reviewSaved := len(evidence) == 1 && evidence[0].ReviewSaved
+	reviewSaved := len(evidence) == 1 && (evidence[0].ReviewSaved || evidence[0].ReconcileSaved)
 	if reviewSaved && (len(ids) != 0 || evidence[0].Scopes != nil) || !reviewSaved && !service.ValidProcurementManagementIDs(ids) {
 		return nil, service.ErrProcurementManagementInvalid
 	}
@@ -105,7 +106,8 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	if err != nil {
 		return nil, err
 	}
-	reviewSaved := len(evidence) == 1 && evidence[0].ReviewSaved
+	reviewSaved := len(evidence) == 1 && (evidence[0].ReviewSaved || evidence[0].ReconcileSaved)
+	reconcileSaved := len(evidence) == 1 && evidence[0].ReconcileSaved
 	if reviewSaved {
 		if state.Version != 2 || state.Mode != "review" || state.ScopeState != "saved" {
 			return nil, service.ErrProcurementManagementConflict
@@ -225,10 +227,18 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 		}
 	}
 	out.ObservedAt, out.ExpiresAt = observed, observed.Add(service.ProcurementManagementPreviewTTL)
+	var scopeAuthority json.RawMessage
 	if reviewSaved {
-		return reviewSavedProcurementMemberships(ctx, tx, group, accounts, out, evidence[0].Pricing)
+		scopeAuthority, err = reviewSavedProcurementMemberships(ctx, tx, group, accounts, out, evidence[0].Pricing, reconcileSaved)
+		if err != nil {
+			return nil, err
+		}
+		if !reconcileSaved || !out.CanConfirm {
+			return out, nil
+		}
+	} else {
+		scopeAuthority, err = reviewProcurementManagementScopes(ctx, tx, group, accounts, out, evidence...)
 	}
-	scopeAuthority, err := reviewProcurementManagementScopes(ctx, tx, group, accounts, out, evidence...)
 	if err != nil {
 		return nil, err
 	}
@@ -264,23 +274,42 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	if err != nil {
 		return nil, err
 	}
-	if out.Version == 2 {
+	if out.Version >= 2 {
 		var now time.Time
 		if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 			return nil, err
 		}
 		if now.Before(out.ObservedAt) || !now.Before(out.ExpiresAt) {
 			out.CanConfirm = false
+			if out.Reconciliation != nil {
+				out.ReadCompletedAt = now
+				expireProcurementMembershipReconciliation(out)
+			}
 			for i := range out.Memberships {
 				out.Memberships[i].Claimable = false
 				out.Memberships[i].Reasons = append(out.Memberships[i].Reasons, "scope_review_expired")
 			}
 		}
 	}
+	if reconcileSaved && !out.CanConfirm {
+		return out, nil
+	}
 	// Runtime assessment times are not concurrency versions. Bind selected
 	// scopes, raw persisted evidence and native price/gate outcomes instead.
 	fingerprintPreview := *out
 	fingerprintPreview.ScopeReviews = nil
+	fingerprintPreview.ReadCompletedAt = time.Time{}
+	if out.Reconciliation != nil {
+		reconciliation := *out.Reconciliation
+		reconciliation.Changes = slices.Clone(out.Reconciliation.Changes)
+		for i := range reconciliation.Changes {
+			reconciliation.Changes[i].Checks = slices.Clone(reconciliation.Changes[i].Checks)
+			for j := range reconciliation.Changes[i].Checks {
+				reconciliation.Changes[i].Checks[j].Review = nil
+			}
+		}
+		fingerprintPreview.Reconciliation = &reconciliation
+	}
 	raw, err := json.Marshal(struct {
 		Content        json.RawMessage
 		Preview        *service.ProcurementManagementPreview
@@ -330,29 +359,28 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 	if current.Revision != command.ExpectedRevision || current.Revision == domain.MaxProcurementPolicyRevision {
 		return nil, service.ErrProcurementManagementConflict
 	}
-	if current.Version == 2 && command.Mode == "review" && command.Version != 2 {
-		return nil, service.ErrProcurementManagementConflict
-	}
-
 	var confirmationDeadline time.Time
-	if command.Mode == "review" {
-		for _, accountID := range slices.Sorted(slices.Values(command.AccountIDs)) {
-			if err = lockLiveAccountForGroupBindings(ctx, tx, accountID); err != nil {
-				if errors.Is(err, service.ErrAccountNotFound) {
-					return nil, service.ErrProcurementManagementConflict
-				}
+	outboxType, outboxGroupID := service.SchedulerOutboxEventGroupChanged, &id
+	var outboxPayload any
+	if command.Mode == "reconcile" {
+		if current.Version != 2 || current.Mode != "review" || current.ScopeState != "saved" {
+			return nil, service.ErrProcurementManagementConflict
+		}
+		ids := make([]int64, 0, len(current.Scopes))
+		for _, scope := range current.Scopes {
+			ids = append(ids, scope.Request.AccountID)
+		}
+		slices.Sort(ids)
+		for _, accountID := range slices.Compact(ids) {
+			if err = lockLiveAccountForGroupBindings(ctx, tx, accountID); err != nil && !errors.Is(err, service.ErrAccountNotFound) {
 				return nil, err
 			}
 		}
-		var evidence []service.ProcurementManagementEvidence
-		if command.Version == 2 {
-			input := service.ProcurementManagementEvidence{Scopes: command.Scopes}
-			if len(pricing) == 1 {
-				input.Pricing = pricing[0]
-			}
-			evidence = append(evidence, input)
+		input := service.ProcurementManagementEvidence{ReconcileSaved: true}
+		if len(pricing) == 1 {
+			input.Pricing = pricing[0]
 		}
-		preview, err := buildProcurementManagementPreview(ctx, tx, id, command.AccountIDs, command.ObservedAt, evidence...)
+		preview, err := buildProcurementManagementPreview(ctx, tx, id, nil, command.ObservedAt, input)
 		if err != nil {
 			return nil, err
 		}
@@ -363,51 +391,122 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 		if !preview.CanConfirm || preview.Fingerprint != command.Fingerprint || now.Before(preview.ObservedAt) || !now.Before(preview.ExpiresAt) {
 			return nil, service.ErrProcurementManagementConflict
 		}
+		owner, err := json.Marshal(domain.AccountGroupOwnership{Version: 1, Kind: "procurement", Revision: current.Revision})
+		if err != nil {
+			return nil, err
+		}
+		changed := make([]int64, 0, len(preview.Reconciliation.Changes))
+		for _, change := range preview.Reconciliation.Changes {
+			var result sql.Result
+			switch change.Operation {
+			case "withdraw":
+				result, err = tx.ExecContext(ctx, `DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2 AND ownership=$3::jsonb`, change.AccountID, id, string(owner))
+			case "restore":
+				models, marshalErr := json.Marshal(change.RestoreAllowedModels)
+				if marshalErr != nil {
+					return nil, marshalErr
+				}
+				result, err = tx.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id,priority,allowed_models,ownership) VALUES($1,$2,$3,$4::jsonb,$5::jsonb) ON CONFLICT(account_id,group_id) DO NOTHING`, change.AccountID, id, *change.RestorePriority, string(models), string(owner))
+			default:
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			if count != 1 {
+				return nil, service.ErrProcurementManagementConflict
+			}
+			changed = append(changed, change.AccountID)
+		}
 		confirmationDeadline = preview.ExpiresAt
-		owner, _ := json.Marshal(domain.AccountGroupOwnership{Version: 1, Kind: "procurement", Revision: current.Revision + 1})
-		result, err := tx.ExecContext(ctx, `UPDATE account_groups SET ownership=$3::jsonb WHERE group_id=$1 AND account_id=ANY($2)`, id, pq.Array(command.AccountIDs), string(owner))
-		if err != nil {
-			return nil, err
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return nil, err
-		}
-		if count != int64(len(command.AccountIDs)) {
+		// A group-only event does not evict the removed account's cached binding.
+		// Reuse the native bulk event so both account snapshots and old group
+		// buckets are refreshed in one durable notification after commit.
+		outboxType, outboxGroupID = service.SchedulerOutboxEventAccountBulkChanged, nil
+		outboxPayload = map[string]any{"account_ids": changed, "group_ids": []int64{id}}
+	} else {
+		if current.Version == 2 && command.Mode == "review" && command.Version != 2 {
 			return nil, service.ErrProcurementManagementConflict
 		}
-	}
-	saved := domain.ProcurementManagement{Version: 1, Revision: current.Revision + 1, Mode: command.Mode}
-	if command.Version == 2 {
-		raw, marshalErr := json.Marshal(command.Scopes)
-		if marshalErr != nil {
-			return nil, marshalErr
+
+		if command.Mode == "review" {
+			for _, accountID := range slices.Sorted(slices.Values(command.AccountIDs)) {
+				if err = lockLiveAccountForGroupBindings(ctx, tx, accountID); err != nil {
+					if errors.Is(err, service.ErrAccountNotFound) {
+						return nil, service.ErrProcurementManagementConflict
+					}
+					return nil, err
+				}
+			}
+			var evidence []service.ProcurementManagementEvidence
+			if command.Version == 2 {
+				input := service.ProcurementManagementEvidence{Scopes: command.Scopes}
+				if len(pricing) == 1 {
+					input.Pricing = pricing[0]
+				}
+				evidence = append(evidence, input)
+			}
+			preview, err := buildProcurementManagementPreview(ctx, tx, id, command.AccountIDs, command.ObservedAt, evidence...)
+			if err != nil {
+				return nil, err
+			}
+			var now time.Time
+			if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+				return nil, err
+			}
+			if !preview.CanConfirm || preview.Fingerprint != command.Fingerprint || now.Before(preview.ObservedAt) || !now.Before(preview.ExpiresAt) {
+				return nil, service.ErrProcurementManagementConflict
+			}
+			confirmationDeadline = preview.ExpiresAt
+			owner, _ := json.Marshal(domain.AccountGroupOwnership{Version: 1, Kind: "procurement", Revision: current.Revision + 1})
+			result, err := tx.ExecContext(ctx, `UPDATE account_groups SET ownership=$3::jsonb WHERE group_id=$1 AND account_id=ANY($2)`, id, pq.Array(command.AccountIDs), string(owner))
+			if err != nil {
+				return nil, err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			if count != int64(len(command.AccountIDs)) {
+				return nil, service.ErrProcurementManagementConflict
+			}
 		}
-		selected, parseErr := service.ParseProcurementManagementAuthorization(raw)
-		if parseErr != nil {
-			return nil, parseErr
+		saved := domain.ProcurementManagement{Version: 1, Revision: current.Revision + 1, Mode: command.Mode}
+		if command.Version == 2 {
+			raw, marshalErr := json.Marshal(command.Scopes)
+			if marshalErr != nil {
+				return nil, marshalErr
+			}
+			selected, parseErr := service.ParseProcurementManagementAuthorization(raw)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			saved.Scopes, err = json.Marshal(selected.Scopes)
+			if err != nil {
+				return nil, err
+			}
+			saved.Version = 2
 		}
-		saved.Scopes, err = json.Marshal(selected.Scopes)
+		raw, err := json.Marshal(saved)
 		if err != nil {
 			return nil, err
 		}
-		saved.Version = 2
+		if _, err = tx.ExecContext(ctx, `UPDATE groups SET procurement_management=$2::jsonb,updated_at=clock_timestamp() WHERE id=$1`, id, string(raw)); err != nil {
+			return nil, err
+		}
 	}
-	raw, err := json.Marshal(saved)
-	if err != nil {
-		return nil, err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE groups SET procurement_management=$2::jsonb,updated_at=clock_timestamp() WHERE id=$1`, id, string(raw)); err != nil {
-		return nil, err
-	}
-	if err = enqueueSchedulerOutbox(ctx, tx, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+	if err = enqueueSchedulerOutbox(ctx, tx, outboxType, nil, outboxGroupID, outboxPayload); err != nil {
 		return nil, err
 	}
 	out, err = readProcurementManagement(ctx, tx, id)
 	if err != nil {
 		return nil, err
 	}
-	if command.Version == 2 {
+	if command.Version >= 2 {
 		var now time.Time
 		if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 			return nil, err
@@ -452,14 +551,8 @@ func reviewProcurementManagementScopes(ctx context.Context, tx *sql.Tx, group *s
 	if evidence[0].Pricing != nil {
 		pricing = append(pricing, evidence[0].Pricing)
 	}
-	type decision struct {
-		Gates      []service.ProcurementEvaluatedGatePreview
-		Components *service.ProcurementComponentPricePreview
-	}
-	decisions := make([]decision, 0, len(out.Scopes))
-	mappingIDs := make([]int64, 0, len(out.Scopes))
+	reviews := make([]*service.ProcurementScopeClassification, 0, len(out.Scopes))
 	for _, selection := range out.Scopes {
-		mappingIDs = append(mappingIDs, selection.SourceMapping.ID)
 		row, err := previewProcurementManagementScope(ctx, tx, group.ID, selection, pricing...)
 		if err != nil {
 			if errors.Is(err, service.ErrProcurementSourceMappingConflict) {
@@ -468,26 +561,15 @@ func reviewProcurementManagementScopes(ctx context.Context, tx *sql.Tx, group *s
 			return nil, err
 		}
 		out.ScopeReviews = append(out.ScopeReviews, row)
+		reviews = append(reviews, &row)
 		passed, restriction := procurementManagementScopePassed(group, accounts, selection, row)
-		d := decision{}
 		if row.Product != nil {
 			if gates := row.Product.EvaluatedGates; gates != nil {
-				for _, gate := range gates.Gates {
-					gate.ValidUntil = nil
-					d.Gates = append(d.Gates, gate)
-				}
 				if gates.ValidUntil != nil && gates.ValidUntil.Before(out.ExpiresAt) {
 					out.ExpiresAt = *gates.ValidUntil
 				}
 			}
-			if row.Product.ComponentPrice != nil {
-				value := *row.Product.ComponentPrice
-				value.EvaluatedAt = time.Time{}
-				value.ValidUntil = nil
-				d.Components = &value
-			}
 		}
-		decisions = append(decisions, d)
 		if !passed {
 			out.CanConfirm = false
 			for i := range out.Memberships {
@@ -504,11 +586,40 @@ func reviewProcurementManagementScopes(ctx context.Context, tx *sql.Tx, group *s
 			}
 		}
 	}
+	return procurementManagementScopeAuthority(ctx, tx, out.Scopes, reviews)
+}
+
+func procurementManagementScopeAuthority(ctx context.Context, tx *sql.Tx, scopes []service.ProcurementMembershipScopeSelection, reviews []*service.ProcurementScopeClassification) (json.RawMessage, error) {
+	type decision struct {
+		Gates      []service.ProcurementEvaluatedGatePreview
+		Components *service.ProcurementComponentPricePreview
+	}
+	decisions := make([]decision, 0, len(scopes))
+	mappingIDs, ids := make([]int64, 0, len(scopes)), make([]int64, 0, len(scopes))
+	for i, selection := range scopes {
+		mappingIDs = append(mappingIDs, selection.SourceMapping.ID)
+		ids = append(ids, selection.Request.AccountID)
+		d := decision{}
+		if row := reviews[i]; row != nil && row.Product != nil {
+			if gates := row.Product.EvaluatedGates; gates != nil {
+				for _, gate := range gates.Gates {
+					gate.ValidUntil = nil
+					d.Gates = append(d.Gates, gate)
+				}
+			}
+			if row.Product.ComponentPrice != nil {
+				value := *row.Product.ComponentPrice
+				value.EvaluatedAt, value.ValidUntil = time.Time{}, nil
+				d.Components = &value
+			}
+		}
+		decisions = append(decisions, d)
+	}
 	// Hash original evidence, not a derived green label or an unbounded response
 	// body. Exclude bookkeeping timestamps, not policy/evidence mutations.
 	// The digest remains private and includes same-revision evidence changes.
 	var authority json.RawMessage
-	err = tx.QueryRowContext(ctx, `SELECT jsonb_build_object(
+	err := tx.QueryRowContext(ctx, `SELECT jsonb_build_object(
  'sources',COALESCE((SELECT jsonb_agg(jsonb_build_array(to_jsonb(m),to_jsonb(g),to_jsonb(s),to_jsonb(lg)) ORDER BY m.id)
   FROM procurement_supplier_group_accounts m JOIN procurement_supplier_groups g ON g.id=m.source_group_id
   JOIN procurement_supplier_sites s ON s.id=g.site_id JOIN groups lg ON lg.id=g.local_group_id WHERE m.id=ANY($1)),'[]'::jsonb),
@@ -561,8 +672,11 @@ func procurementManagementScopePassed(group *service.Group, accounts []service.A
 	return passed && restriction == "", restriction
 }
 
-func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *service.Group, accounts []service.Account, out *service.ProcurementManagementPreview, evaluator service.ProcurementComponentPriceEvaluator) (*service.ProcurementManagementPreview, error) {
+func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *service.Group, accounts []service.Account, out *service.ProcurementManagementPreview, evaluator service.ProcurementComponentPriceEvaluator, reconcile bool) (json.RawMessage, error) {
 	out.Version, out.CanConfirm = 3, false
+	if reconcile {
+		out.Version = 4
+	}
 	out.Scopes = out.State.Scopes
 	out.ExpiresAt = out.ObservedAt.Add(service.ProcurementPreviewTTL)
 	out.Reconciliation = &service.ProcurementMembershipReconciliation{Version: 1, Scope: "saved_review_authority", Qualification: "not_evaluated", Changes: []service.ProcurementMembershipChange{}}
@@ -570,6 +684,7 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 	if evaluator != nil {
 		pricing = append(pricing, evaluator)
 	}
+	reviews := make([]*service.ProcurementScopeClassification, len(out.Scopes))
 	for _, member := range out.Memberships {
 		change := service.ProcurementMembershipChange{AccountID: member.AccountID, Operation: "unconfirmed", Reason: "constraints_unconfirmed", GateState: "pass", MembershipState: "missing", Checks: []service.ProcurementMembershipScopeCheck{}}
 		for index, selection := range out.Scopes {
@@ -585,6 +700,7 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 				check.Reason = "source_changed"
 			} else {
 				check.Review = &row
+				reviews[index] = &row
 				passed, restriction := procurementManagementScopePassed(group, accounts, selection, row)
 				switch {
 				case restriction != "":
@@ -637,6 +753,24 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 		case change.GateState == "pass" && change.MembershipState == "missing":
 			change.Operation, change.Reason = "restore", "constraints_passed"
 		}
+		if reconcile && change.Operation == "restore" {
+			priority := 50
+			change.RestorePriority = &priority
+			for _, scope := range out.Scopes {
+				if scope.Request.AccountID == member.AccountID {
+					if strings.HasSuffix(scope.Request.PublicModel, "*") {
+						change.Operation, change.Reason = "unconfirmed", "scope_model_not_exact"
+						break
+					}
+					change.RestoreAllowedModels = append(change.RestoreAllowedModels, scope.Request.PublicModel)
+				}
+			}
+			slices.Sort(change.RestoreAllowedModels)
+			change.RestoreAllowedModels = slices.Compact(change.RestoreAllowedModels)
+			if change.Operation != "restore" {
+				change.RestorePriority, change.RestoreAllowedModels = nil, nil
+			}
+		}
 		out.Reconciliation.Changes = append(out.Reconciliation.Changes, change)
 	}
 	// Recheck at the end, so slow reads cannot return a new retain/restore label
@@ -647,16 +781,31 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 	}
 	out.ReadCompletedAt = now
 	if now.Before(out.ObservedAt) || !now.Before(out.ExpiresAt) {
-		for i := range out.Reconciliation.Changes {
-			change := &out.Reconciliation.Changes[i]
-			change.GateState = "unknown"
-			if change.Operation != "protected" {
-				change.Operation, change.Reason = "unconfirmed", "scope_review_expired"
-			}
-			for j := range change.Checks {
-				change.Checks[j].State, change.Checks[j].Reason = "unknown", "scope_review_expired"
-			}
+		expireProcurementMembershipReconciliation(out)
+	}
+	if reconcile && !now.Before(out.ObservedAt) && now.Before(out.ExpiresAt) {
+		for _, change := range out.Reconciliation.Changes {
+			out.CanConfirm = out.CanConfirm || change.Operation == "withdraw" || change.Operation == "restore"
+		}
+		out.Reconciliation.CanApply = out.CanConfirm
+		if out.CanConfirm {
+			return procurementManagementScopeAuthority(ctx, tx, out.Scopes, reviews)
 		}
 	}
-	return out, nil
+	return nil, nil
+}
+
+func expireProcurementMembershipReconciliation(out *service.ProcurementManagementPreview) {
+	out.CanConfirm, out.Reconciliation.CanApply = false, false
+	for i := range out.Reconciliation.Changes {
+		change := &out.Reconciliation.Changes[i]
+		change.GateState = "unknown"
+		change.RestorePriority, change.RestoreAllowedModels = nil, nil
+		if change.Operation != "protected" {
+			change.Operation, change.Reason = "unconfirmed", "scope_review_expired"
+		}
+		for j := range change.Checks {
+			change.Checks[j].State, change.Checks[j].Reason = "unknown", "scope_review_expired"
+		}
+	}
 }

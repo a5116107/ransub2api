@@ -6779,3 +6779,26 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - Linux同源原生PG14 21pass/313.407s、服务双轮1232pass/205.343s和两包vet230.203s均exit0/0fail/skip/drift，CGO0非race。七份最终结果均绑定1589967b；Windows Go包实际service2.596s/repository297.393s，Linux包service0.172s/repository120.696s，其余墙时包含编译/启动，不混作实际业务耗时或SLA。用户原检测期限/手动策略、预算及后台Stop不变。
 - Linux验证/vet容器已--rm消失，网络23bf4da399d9按ID/task及0消费者确认后移除，任务两侧容器/网络均0，已记录Linux匿名卷不存在，未删除任何未知卷。编译scratch目录无新增输出，旧args3551570857和213MB二进制及共享Go缓存/PG数据按原保护保留。本轮只原源码/测试和三份项目文档，无迁移/新UI/独立实现；回退只恢复应用并先排空检测，旧版误判风险不因数据兼容而消失。
 - 12.1.82/D8.33/STATE本地done，原28项20done/8进行中保持；沿自有开发分支提交推送，不CI/PR/发行/生产，不把源修复等同线上加载。下一依赖就绪方向按原设计回D7.4-C1/C2资格交集及自动成员维护；现五门预演not_evaluated/未授权auto仍是明确未完成的真实功能，独立身份/缓存数据缺口仅阻断对应结论，不以此延期全部本地合同或新增第二调度器/状态库。D8其余通道增长与严格混版仍保留。
+
+## 2026-12-05 D7.4-C2.5：已授权关联差量人工确认
+
+- 继承389eff95d/单H树/自有开发分支，初始index和工作树clean；用户本次确认原检测期限内继续排队，D8.30/31该行为及D8.33已在原开发线，不重复实现。当前输入恢复到C2.4的只读差量缺口；只补人工确认、为原auto消费者准备，不把五门或not_evaluated当完整模型/缓存资格。
+- 新合同先红：`go test -tags unit ./internal/service -run '^TestProcurementManagementSavedReconciliationContract$' -count=1` exit1/PROCUREMENT_MANAGEMENT_INVALID，证明旧入口没有确认合同。原位扩management preview/save：reconcile_saved返回v4，短期指纹/预期修订确认使用v3/reconcile；不接受账号/scope/客户端结论。旧review_saved/v3仍无确认凭据；存储保持v2 review原范围/修订，无迁移/worker/第二资格库。
+- 原Save事务复用产品/账号锁和serializable，确认时原scope计算器与原始证据同源重读；显式失败且属本审核修订才撤出，缺关联且所有已授权scope通过才补回；人工、其他修订、原生保护、未知均不动。补回优先级50、allowed_models仅授权精确模型，不恢复未知历史优先级/无限制模型；尾部通配符不转为模型匹配权限。范围、售价、账号开关、检测/历史/账单、其他组均保持，原关系触发器的配置修订正常递增。
+- 首真实PG46.950s/2fail：撤出/恢复/重放及取消/变价/同修订证据/outbox回滚已执行通过；两失败为新夹具把enabled写到无此列的sites，以及未理解原group_changed pending去重的通知数量。原位纠正来源账号表和通知断言，不改生产门/通知去重，不把夹具失败说成事故。后续原生调度源码核查表明仅group_changed不足以保证移出账号的独立Redis快照更新，改复用原account_bulk_changed携带changed IDs及旧产品ID，一次批量事件同时刷新账号/桶，无新事件/消费者。
+- Win PG/race原管理员HTTP+差量专项52.853s exit0；新增并发两确认只能一成功、混合撤出/补回/保护/未知、第二条关系写失败及outbox失败全回滚与实际Redis消费者。首完整221.544s/1fail是缓存测试只等单账号快照就立即读取尚未完成的产品桶；以原outbox watermark等待整个原事件完成后原样核对账号及产品桶，两轮18.734s exit0。没有把瞬间中间态当最终失败，也未增加同步清缓存旁路。
+- 扩大完整258.583s/2fail出现在旧C2.4生命周期及新并发restore的初次scope审核Save返回409，非差量提交/Redis/HTTP失败。未放宽CAS或删除失败；追加原合同稳定性夹具，对同一observed/完整scope重复重读并比较指纹，首RR两轮27.820s exit0。进一步改为与Save相同serializable/产品账号锁，连同原失败用例多轮复验；原两409原因仍待本轮收敛，不先声称完整回归通过。
+- 原管理页最小接线：保留只读复核，增加显式可执行预览、已审核模型范围、独立勾选确认与写后独立GET数量/范围核对；无新页面。坏合同/到期撤旧、写成功但读失败不报生效、不重复提交，中英原入口/权限边界保持。最初UI红测为缺按钮；初绿635/1fail仅Vitest2无toHaveBeenCalledExactlyOnceWith matcher，改为原已有次数+参数两断言，随后639/639及7路径ESLint max-warnings0、vue-tsc noEmit全exit0；Browserslist旧库提示保留，不顺手升级依赖。
+- Edge实际原组件/本地Vite内存入口，使用真实PG管理员HTTP导出的v4及独立保存读回信封，不改DOM/产品码造成功：中文/英文×390/1440，键盘勾选/确认、最小模型/未知与保护边界、预览503撤旧、写成功后GET503不报成功及刷新恢复，共100断言通过，每格两次明确fixture确认写入，无页面异常/未预期API/横溢。截图及约42KB真实合同保存在原evidence/sub2api-v2211-integration/member-reconciliation-*；这是本地夹具用户流，不是生产接流或实际供应商认证。Vite/Edge在finally退出，无脚本源码副本或新树。
+- 系统PATH golangci-lint用Go1.26构建而拒Go1.27.4，exit1，未改Go/规则；复用H:/Root/DevCache/tools/golangci-lint-v2.15.0.exe。首完整三包静态实报两处QF1003，将两处if/else原位改tagged switch后，四包unit,integration完整原规则0 issues/exit0，无fast、diff过滤或nolint。源码冻结后的末轮静态/PG/双平台结果待下文，不用旧阶段结果覆盖尚运行验证。
+- 后续六轮定点138.458s仍保留两失败：一次v3只读复核的SQL结束时刻早于开始时刻；一次未变scope的原门由pass变unknown（并非只有指纹不同）。原位加安全的门名/原因诊断，不打印私有证据；后续十轮RR稳定性86.867s exit0。检查diff纠正测试补丁位置：serializable/锁应加在新稳定性循环，而不是改旧CAS的过期/未来时刻夹具；旧测试恢复原状，新增循环按真实Save的锁/隔离继续验，原通过阶段不冒充该终稿。
+- 独立SQL时钟抽样在Docker PG14与现有Windows原生PG17.10各16000次，均backwards=0/min_delta=0。它不能否定前述一次时间逆序，也不足以认证宿主时钟长期稳定；未调宿主时钟/放宽evidence_invalid、期限或CAS。复用原H:/Root/DevCache/tmp/sub2api-upstream-raw-cache/pg于55441、任务Redis7于56442，经原TestMain的显式DSN入口重验，无overlay/新PG副本。独立Linux用同H源只读挂载、原Go1.27.4/模块/构建缓存与独立PG14网络，CGO0非race；两侧完整验收及退出清理待末项结果。
+- Windows四包vet exit0；Linux原生Go1.27.4 domain双轮0.016s/service双轮72.464s、四包unit/integration vet均exit0，未把编译时间冒充业务耗时。前端全量Vite内存生产构建1852模块/299输出、34.36s exit0，write=false无dist副本。前两次stdin ESM调用的--input-type被checker Worker继承而报ERR_INPUT_TYPE_NOT_ALLOWED，替换为无该参数的node -e后通过；没有改产品构建/降规则，原Browserslist、混合动静态导入与Node shell弃用提示保留。
+
+- Windows原生PG17.10+任务Redis7，原`go test -race -tags integration ./internal/repository -run '^TestProcurementManagement' -count=2 -timeout=15m`完整双轮exit0/repository689.037s；未关闭时间/事务/CAS门。Linux同源旧全范围10分钟限制610.476s超时，堆栈为SavedReviewExpiry夹具重建数据库时ApplyMigrations，未到该用例业务断言；不报完整通过。基于已测单夹具迁移成本，改同PG14/Redis原合同的本轮差量/稳定性/管理员HTTP聚焦范围，保留所有被选用例断言，不改fsync/清库或产品超时；Windows已验的旧完整范围不重复扩耗。
+
+- 终稿14源码/测试LF归一摘要d9471fbb8d390aec421e05a932c1e0be314dd0d9818219cbc0fc3cb2a3fe7788；Windows原生PG/Race对最后修改的原CAS、新serializable稳定性及全部差量专项补验104.922s exit0，完整双轮689.037s按未变行为范围复用。末轮同源四包完整原规则静态再验0 issues/exit0，repository vet exit0；原source范围再核对无新TODO/FIXME/XXX/nolint或调试输出。继承merge状态已结束，当前unmerged index为0，未新建worktree/stash。
+- WinPG55441确认本轮client已退出后smart正常停止，原PG数据/工具/兼容Go与pnpm缓存保留，不重试旧策略拒删。Vite/Edge四视口消费者均已退出，42931不监听；前两次内存构建失败进程的直系node/cmd后代为0，未按进程名清理用户会话。Linux差量专项仍运行时保留PG14/Redis7/原私网两个匿名卷，消费者退出后按ID/label/AutoRemove回收，不在其运行中删除。
+
+- 最终Linux同源PG14/Redis7差量/真实管理员HTTP/serializable稳定性260.714s exit0，CGO0非race；后续repository unit,integration vet exit0，容器5d1e67d6c539自动退出。DB/Redis先于纯静态退出时已无SQL消费者，首网络回收守卫发现仍有1个Linux vet消费者而保留，未强删；消费者退出后按task/0消费者移除网络3696ad967fcb。PG14 efb662433929/Redis c1fc6b79b510按ID/label/AutoRemove正常stop并消失，两个已记录匿名卷均不存在。Win原PG已smart stop，无本任务常驻服务/构建副本；最小正负证据和共享缓存、历史拒删项保留。
+- 12.1.83/C2.5本地子验收done，原STATE保持99行/8192字节内与28项20done/8进行中；.4保持done，不用新增子项抬高分母。仅人工确认、旧只读合同与未核边界保持；无schema/worker/第二写入器/新TODO。统一当前开发分支提交推送（subject含skip ci），不CI/PR/发行/生产；下一项仍是C1/C2完整精确资格和原auto维护接线，严格身份/缓存证据、D8混版/持续增长及生产观察未据此关闭。

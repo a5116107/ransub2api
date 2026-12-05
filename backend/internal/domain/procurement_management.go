@@ -5,8 +5,8 @@ import (
 	"errors"
 )
 
-// ProcurementManagement authorizes review of existing memberships only. It is
-// not the procurement price policy, an eligibility verdict or an auto executor.
+// ProcurementManagement preserves explicit review ownership and scope authority.
+// It is not the price policy, an eligibility verdict or an auto executor.
 // SQL NULL denotes the original manual product, revision zero.
 type ProcurementManagement struct {
 	Version  int             `json:"version"`

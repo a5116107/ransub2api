@@ -12,6 +12,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
@@ -1031,4 +1032,422 @@ func TestProcurementManagementSavedReviewExpiry(t *testing.T) {
 		require.Equal(t, "scope_review_expired", check.Reason)
 	}
 	require.Equal(t, before, f.reviewSnapshot(t))
+}
+
+func (f managementFixture) reconciliationPreview(t *testing.T) *service.ProcurementManagementPreview {
+	t.Helper()
+	before := f.reviewSnapshot(t)
+	out, err := f.repo.PreviewProcurementManagement(t.Context(), f.product, nil, service.ProcurementManagementEvidence{ReconcileSaved: true})
+	require.NoError(t, err)
+	require.Equal(t, before, f.reviewSnapshot(t), "confirmation preview itself must remain read-only")
+	require.Equal(t, 4, out.Version)
+	require.NotNil(t, out.Reconciliation)
+	require.Equal(t, "not_evaluated", out.Reconciliation.Qualification)
+	require.False(t, out.Reconciliation.Dispatchable)
+	require.Equal(t, out.CanConfirm, out.Reconciliation.CanApply)
+	return out
+}
+
+func reconciliationCommand(p *service.ProcurementManagementPreview) *service.ProcurementManagementCommand {
+	return &service.ProcurementManagementCommand{Version: 3, Mode: "reconcile", ExpectedRevision: p.State.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint}
+}
+
+func authorizeManagementScope(t *testing.T, f managementFixture) {
+	t.Helper()
+	input := f.sourceScope(t)
+	p, err := f.repo.PreviewProcurementManagement(t.Context(), f.product, []int64{f.ids[0]}, input)
+	require.NoError(t, err)
+	_, err = f.repo.SaveProcurementManagement(t.Context(), f.product, scopeManagementCommand(p))
+	require.NoError(t, err)
+}
+
+func (f managementFixture) reconciliationPreserved(t *testing.T) string {
+	t.Helper()
+	var raw string
+	require.NoError(t, f.db.QueryRowContext(t.Context(), `SELECT jsonb_build_object(
+ 'product',(SELECT to_jsonb(g) FROM groups g WHERE id=$1),
+ 'accounts',(SELECT jsonb_agg(to_jsonb(a)-'ai_ops_revision' ORDER BY id) FROM accounts a),
+ 'other_memberships',(SELECT jsonb_agg(to_jsonb(g) ORDER BY account_id,group_id) FROM account_groups g WHERE group_id<>$1),
+ 'sources',(SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM procurement_supplier_group_accounts m),
+ 'settings',(SELECT jsonb_agg(to_jsonb(s) ORDER BY key) FROM settings s),
+ 'plans',(SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM scheduled_test_plans p),
+ 'states',(SELECT jsonb_agg(to_jsonb(s) ORDER BY plan_id) FROM account_quality_states s),
+ 'usage',(SELECT count(*) FROM usage_logs),
+ 'leases',(SELECT count(*) FROM monitoring_probe_budget_leases))::text`, f.product).Scan(&raw))
+	return raw
+}
+
+func TestProcurementManagementReconciliationLifecycle(t *testing.T) {
+	f := newManagementFixture(t)
+	ctx := t.Context()
+	_, err := f.repo.PreviewProcurementManagement(ctx, f.product, nil, service.ProcurementManagementEvidence{ReconcileSaved: true})
+	require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+	authorizeManagementScope(t, f)
+	p := f.reconciliationPreview(t)
+	require.False(t, p.CanConfirm, "all-retain reviews must not mint a write confirmation")
+	require.Empty(t, p.Fingerprint)
+	_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, f.product)
+	require.NoError(t, err)
+	p = f.reconciliationPreview(t)
+	require.True(t, p.CanConfirm)
+	require.Equal(t, "withdraw", p.Reconciliation.Changes[0].Operation)
+	_, err = f.db.ExecContext(ctx, `DELETE FROM scheduler_outbox`)
+	require.NoError(t, err)
+	before := f.reconciliationPreserved(t)
+	var events int
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&events))
+	state, err := f.repo.SaveProcurementManagement(ctx, f.product, reconciliationCommand(p))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), state.Revision, "association changes do not replace the saved authorization")
+	require.Zero(t, state.CurrentOwned)
+	require.Equal(t, before, f.reconciliationPreserved(t))
+	var actual int
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&actual))
+	require.Equal(t, events+1, actual)
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, reconciliationCommand(p))
+	require.ErrorIs(t, err, service.ErrProcurementManagementConflict, "old confirmation must not replay")
+	_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=2 WHERE id=$1`, f.product)
+	require.NoError(t, err)
+	// Restarted repository must derive restoration solely from persisted scopes.
+	f.repo = assertions.Type[*channelRepository](t, NewChannelRepository(f.db))
+	p = f.reconciliationPreview(t)
+	require.True(t, p.CanConfirm)
+	change := p.Reconciliation.Changes[0]
+	require.Equal(t, "restore", change.Operation)
+	require.Equal(t, 50, *change.RestorePriority)
+	require.Equal(t, []string{"sol"}, change.RestoreAllowedModels)
+	before = f.reconciliationPreserved(t)
+	state, err = f.repo.SaveProcurementManagement(ctx, f.product, reconciliationCommand(p))
+	require.NoError(t, err)
+	require.Equal(t, 1, state.CurrentOwned)
+	require.Equal(t, p.State.Scopes, state.Scopes)
+	require.Equal(t, before, f.reconciliationPreserved(t))
+	var priority int
+	var models, owner string
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT priority,allowed_models::text,ownership::text FROM account_groups WHERE account_id=$1 AND group_id=$2`, f.ids[0], f.product).Scan(&priority, &models, &owner))
+	require.Equal(t, 50, priority)
+	require.JSONEq(t, `["sol"]`, models, "restoration must never turn a bounded scope into an unrestricted account")
+	require.JSONEq(t, `{"version":1,"kind":"procurement","revision":1}`, owner)
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&actual))
+	require.Equal(t, events+2, actual, "each committed delta emits one native account/bucket refresh event")
+	require.False(t, f.reconciliationPreview(t).CanConfirm)
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, reconciliationCommand(p))
+	require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+}
+
+func TestProcurementManagementConfirmationStability(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			f := newManagementFixture(t)
+			input := f.sourceScope(t)
+			if count == 2 {
+				second := input.Scopes[0]
+				second.Request.Scope.Stream = false
+				input.Scopes = append(input.Scopes, second)
+			}
+			p, err := f.repo.PreviewProcurementManagement(t.Context(), f.product, []int64{f.ids[0]}, input)
+			require.NoError(t, err)
+			for range 24 {
+				tx, err := f.db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelSerializable})
+				require.NoError(t, err)
+				var locked int64
+				require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT id FROM groups WHERE id=$1 FOR NO KEY UPDATE`, f.product).Scan(&locked))
+				require.NoError(t, lockLiveAccountForGroupBindings(t.Context(), tx, f.ids[0]))
+				next, readErr := buildProcurementManagementPreview(t.Context(), tx, f.product, []int64{f.ids[0]}, p.ObservedAt, input)
+				require.NoError(t, tx.Rollback())
+				require.NoError(t, readErr)
+				if p.Fingerprint != next.Fingerprint {
+					for _, row := range next.ScopeReviews {
+						if row.Product != nil && row.Product.EvaluatedGates != nil {
+							t.Logf("changed gates: state=%s reason=%s", row.Product.EvaluatedGates.State, row.Product.EvaluatedGates.Reason)
+							for _, gate := range row.Product.EvaluatedGates.Gates {
+								if gate.State != "pass" {
+									t.Logf("changed gate %s: %s/%s", gate.Key, gate.State, gate.Reason)
+								}
+							}
+						}
+					}
+					a, b := *p, *next
+					a.Fingerprint, b.Fingerprint = "", ""
+					a.ScopeReviews, b.ScopeReviews = nil, nil
+					a.ReadCompletedAt, b.ReadCompletedAt = time.Time{}, time.Time{}
+					original, err := json.Marshal(a)
+					require.NoError(t, err)
+					current, err := json.Marshal(b)
+					require.NoError(t, err)
+					require.JSONEq(t, string(original), string(current), "unchanged read projection must remain stable")
+					require.Equal(t, p.Fingerprint, next.Fingerprint, "unchanged private evidence and gate outcomes must remain stable")
+				}
+			}
+			_, err = f.repo.SaveProcurementManagement(t.Context(), f.product, scopeManagementCommand(p))
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestProcurementManagementReconciliationRejectAndRecover(t *testing.T) {
+	for _, mutation := range []string{"price", "source", "evidence", "manual", "other_revision", "protection", "model", "outbox", "cancel", "expired", "concurrent", "runtime"} {
+		t.Run(mutation, func(t *testing.T) {
+			f := newManagementFixture(t)
+			ctx := t.Context()
+			authorizeManagementScope(t, f)
+			_, err := f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, f.product)
+			require.NoError(t, err)
+			p := f.reconciliationPreview(t)
+			require.True(t, p.CanConfirm)
+			command := reconciliationCommand(p)
+			switch mutation {
+			case "price":
+				_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=2 WHERE id=$1`, f.product)
+			case "source":
+				_, err = f.db.ExecContext(ctx, `UPDATE procurement_supplier_group_accounts SET enabled=false`)
+			case "evidence":
+				_, err = f.db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe,data,resolved_rate_multiplier}','0.6') WHERE id=$1`, f.ids[0])
+			case "manual":
+				_, err = f.db.ExecContext(ctx, `UPDATE account_groups SET ownership=NULL WHERE account_id=$1 AND group_id=$2`, f.ids[0], f.product)
+			case "other_revision":
+				_, err = f.db.ExecContext(ctx, `UPDATE account_groups SET ownership='{"version":1,"kind":"procurement","revision":2}' WHERE account_id=$1 AND group_id=$2`, f.ids[0], f.product)
+			case "protection":
+				_, err = f.db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, f.ids[0])
+			case "model":
+				_, err = f.db.ExecContext(ctx, `UPDATE account_groups SET allowed_models='["other"]' WHERE account_id=$1 AND group_id=$2`, f.ids[0], f.product)
+			case "outbox":
+				_, err = f.db.ExecContext(ctx, `CREATE FUNCTION reject_reconcile_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reconcile outbox failed'; END $$; CREATE TRIGGER reject_reconcile_event BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION reject_reconcile_event()`)
+			case "cancel":
+				cancelled, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx = cancelled
+			case "expired":
+				command.ObservedAt = command.ObservedAt.Add(-time.Minute)
+			case "concurrent":
+				_, err = f.repo.SaveProcurementManagement(ctx, f.product, &service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: 1})
+			case "runtime":
+				_, err = f.db.ExecContext(ctx, `UPDATE accounts SET last_used_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1`, f.ids[0])
+			}
+			require.NoError(t, err)
+			before := f.reviewSnapshot(t)
+			_, err = f.repo.SaveProcurementManagement(ctx, f.product, command)
+			switch mutation {
+			case "runtime":
+				require.NoError(t, err, "ordinary usage bookkeeping must not invalidate a confirmation")
+				return
+			case "outbox":
+				require.ErrorContains(t, err, "reconcile outbox failed")
+			case "cancel":
+				require.ErrorIs(t, err, context.Canceled)
+			default:
+				require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+			}
+			require.Equal(t, before, f.reviewSnapshot(t), "failed confirmation must roll back all memberships, ownership, authority and notifications")
+			if mutation == "outbox" {
+				_, err = f.db.ExecContext(t.Context(), `DROP TRIGGER reject_reconcile_event ON scheduler_outbox; DROP FUNCTION reject_reconcile_event()`)
+				require.NoError(t, err)
+				recovered := f.reconciliationPreview(t)
+				_, err = f.repo.SaveProcurementManagement(t.Context(), f.product, reconciliationCommand(recovered))
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestProcurementManagementReconciliationExpiryDuringWrite(t *testing.T) {
+	f := newManagementFixture(t)
+	ctx := t.Context()
+	authorizeManagementScope(t, f)
+	_, err := f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, f.product)
+	require.NoError(t, err)
+	tx, err := f.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var observed time.Time
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT clock_timestamp()-interval '28 seconds'`).Scan(&observed))
+	p, err := buildProcurementManagementPreview(ctx, tx, f.product, nil, observed, service.ProcurementManagementEvidence{ReconcileSaved: true})
+	require.NoError(t, err)
+	require.True(t, p.CanConfirm)
+	require.NoError(t, tx.Commit())
+	_, err = f.db.ExecContext(ctx, `CREATE FUNCTION delay_reconcile_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(3); RETURN NEW; END $$; CREATE TRIGGER delay_reconcile_event BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION delay_reconcile_event()`)
+	require.NoError(t, err)
+	before := f.reviewSnapshot(t)
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, reconciliationCommand(p))
+	require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+	require.Equal(t, before, f.reviewSnapshot(t), "expiry in the actual notification write must roll back the entire delta")
+}
+
+func TestProcurementManagementReconciliationConcurrent(t *testing.T) {
+	for _, operation := range []string{"withdraw", "restore"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newManagementFixture(t)
+			ctx := t.Context()
+			authorizeManagementScope(t, f)
+			var err error
+			if operation == "withdraw" {
+				_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, f.product)
+			} else {
+				err = newAccountRepositoryWithSQL(f.client, f.db, nil).RemoveFromGroup(ctx, f.ids[0], f.product)
+			}
+			require.NoError(t, err)
+			p := f.reconciliationPreview(t)
+			require.True(t, p.CanConfirm)
+			require.Equal(t, operation, p.Reconciliation.Changes[0].Operation)
+			done := make(chan error, 2)
+			for range 2 {
+				go func() {
+					_, err := f.repo.SaveProcurementManagement(ctx, f.product, reconciliationCommand(p))
+					done <- err
+				}()
+			}
+			successes := 0
+			for range 2 {
+				if err := <-done; err == nil {
+					successes++
+				} else {
+					require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+				}
+			}
+			require.Equal(t, 1, successes, "only one concurrent confirmation may commit")
+			var events int
+			require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox WHERE event_type=$1`, service.SchedulerOutboxEventAccountBulkChanged).Scan(&events))
+			require.Equal(t, 1, events)
+		})
+	}
+}
+
+func TestProcurementManagementReconciliationMixedAtomicDelta(t *testing.T) {
+	for _, scenario := range []string{"protected", "unknown", "second_write_failure", "outbox_failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newManagementFixture(t)
+			ctx := t.Context()
+			input := service.ProcurementManagementEvidence{}
+			for _, id := range f.ids {
+				one := f
+				one.ids = []int64{id}
+				input.Scopes = append(input.Scopes, one.sourceScope(t).Scopes...)
+			}
+			for i := range input.Scopes {
+				mapping, err := f.repo.GetProcurementSourceMapping(ctx, input.Scopes[i].SourceMapping.ID)
+				require.NoError(t, err)
+				input.Scopes[i].SourceMapping = service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}
+			}
+			p, err := f.repo.PreviewProcurementManagement(ctx, f.product, f.ids, input)
+			require.NoError(t, err)
+			require.True(t, p.CanConfirm)
+			_, err = f.repo.SaveProcurementManagement(ctx, f.product, scopeManagementCommand(p))
+			require.NoError(t, err)
+			require.NoError(t, newAccountRepositoryWithSQL(f.client, f.db, nil).RemoveFromGroup(ctx, f.ids[1], f.product))
+			_, err = f.db.ExecContext(ctx, `UPDATE account_groups SET allowed_models='["other"]' WHERE account_id=$1 AND group_id=$2`, f.ids[0], f.product)
+			require.NoError(t, err)
+			if scenario == "unknown" {
+				_, err = f.db.ExecContext(ctx, `UPDATE procurement_supplier_group_accounts SET revision=revision+1 WHERE account_id=$1`, f.ids[2])
+			} else {
+				_, err = f.db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, f.ids[2])
+			}
+			require.NoError(t, err)
+			p = f.reconciliationPreview(t)
+			require.True(t, p.CanConfirm, "unconfirmed or protected accounts must not block independent safe changes")
+			require.Equal(t, "withdraw", p.Reconciliation.Changes[0].Operation)
+			require.Equal(t, "restore", p.Reconciliation.Changes[1].Operation)
+			if scenario == "unknown" {
+				require.Equal(t, "unconfirmed", p.Reconciliation.Changes[2].Operation)
+			} else {
+				require.Equal(t, "protected", p.Reconciliation.Changes[2].Operation)
+			}
+			switch scenario {
+			case "second_write_failure":
+				_, err = f.db.ExecContext(ctx, `CREATE FUNCTION reject_reconcile_member() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reconcile member failed'; END $$; CREATE TRIGGER reject_reconcile_member BEFORE INSERT ON account_groups FOR EACH ROW EXECUTE FUNCTION reject_reconcile_member()`)
+			case "outbox_failure":
+				_, err = f.db.ExecContext(ctx, `CREATE FUNCTION reject_reconcile_batch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reconcile batch failed'; END $$; CREATE TRIGGER reject_reconcile_batch BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION reject_reconcile_batch()`)
+			}
+			require.NoError(t, err)
+			before, preserved := f.reviewSnapshot(t), f.reconciliationPreserved(t)
+			var third string
+			require.NoError(t, f.db.QueryRowContext(ctx, `SELECT to_jsonb(ag)::text FROM account_groups ag WHERE account_id=$1 AND group_id=$2`, f.ids[2], f.product).Scan(&third))
+			_, err = f.repo.SaveProcurementManagement(ctx, f.product, reconciliationCommand(p))
+			if scenario == "second_write_failure" || scenario == "outbox_failure" {
+				require.Error(t, err)
+				require.Equal(t, before, f.reviewSnapshot(t), "second-write and notification failures must roll back the earlier removal too")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, preserved, f.reconciliationPreserved(t))
+			var after string
+			require.NoError(t, f.db.QueryRowContext(ctx, `SELECT to_jsonb(ag)::text FROM account_groups ag WHERE account_id=$1 AND group_id=$2`, f.ids[2], f.product).Scan(&after))
+			require.Equal(t, third, after, "protected/unknown membership metadata must remain byte-for-byte unchanged")
+			var payload string
+			require.NoError(t, f.db.QueryRowContext(ctx, `SELECT payload::text FROM scheduler_outbox WHERE event_type=$1`, service.SchedulerOutboxEventAccountBulkChanged).Scan(&payload))
+			require.JSONEq(t, fmt.Sprintf(`{"account_ids":[%d,%d],"group_ids":[%d]}`, f.ids[0], f.ids[1], f.product), payload)
+		})
+	}
+}
+
+func TestProcurementManagementReconciliationSchedulerPublication(t *testing.T) {
+	f := newManagementFixture(t)
+	ctx := t.Context()
+	authorizeManagementScope(t, f)
+	accounts := newAccountRepositoryWithSQL(f.client, f.db, nil)
+	cache := NewSchedulerCache(testRedis(t))
+	outbox := NewSchedulerOutboxRepository(f.db)
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Gateway.Scheduling.OutboxPollIntervalSeconds = 1
+	cfg.Gateway.Scheduling.FullRebuildIntervalSeconds = 0
+	cfg.Gateway.Scheduling.DbFallbackEnabled = false
+	scheduler := service.NewSchedulerSnapshotService(cache, outbox, accounts, newGroupRepositoryWithSQL(f.client, f.db), cfg)
+	scheduler.Start()
+	t.Cleanup(scheduler.Stop)
+	maxID, err := outbox.MaxID(ctx)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		watermark, err := cache.GetOutboxWatermark(ctx)
+		return err == nil && watermark >= maxID
+	}, 10*time.Second, 50*time.Millisecond)
+	_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, f.product)
+	require.NoError(t, err)
+	p := f.reconciliationPreview(t)
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, reconciliationCommand(p))
+	require.NoError(t, err)
+	withdrawalEvent, err := outbox.MaxID(ctx)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		watermark, err := cache.GetOutboxWatermark(ctx)
+		if err != nil || watermark < withdrawalEvent {
+			return false
+		}
+		account, err := cache.GetAccount(ctx, f.ids[0])
+		if err != nil || account == nil {
+			return false
+		}
+		for _, groupID := range account.GroupIDs {
+			if groupID == f.product {
+				return false
+			}
+		}
+		return true
+	}, 10*time.Second, 50*time.Millisecond, "removed memberships must disappear from the real Redis account snapshot")
+	selected, _, err := scheduler.ListSchedulableAccounts(ctx, &f.product, service.PlatformOpenAI, false)
+	require.NoError(t, err)
+	for _, account := range selected {
+		require.NotEqual(t, f.ids[0], account.ID, "the former product bucket must also exclude the withdrawn account")
+	}
+	_, err = f.db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=2 WHERE id=$1`, f.product)
+	require.NoError(t, err)
+	p = f.reconciliationPreview(t)
+	_, err = f.repo.SaveProcurementManagement(ctx, f.product, reconciliationCommand(p))
+	require.NoError(t, err)
+	restorationEvent, err := outbox.MaxID(ctx)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		watermark, err := cache.GetOutboxWatermark(ctx)
+		if err != nil || watermark < restorationEvent {
+			return false
+		}
+		account, err := cache.GetAccount(ctx, f.ids[0])
+		if err != nil || account == nil {
+			return false
+		}
+		for _, group := range account.AccountGroups {
+			if group.GroupID == f.product {
+				return group.Priority == 50 && len(group.AllowedModels) == 1 && group.AllowedModels[0] == "sol"
+			}
+		}
+		return false
+	}, 10*time.Second, 50*time.Millisecond, "restored memberships and exact model limits must reach the same live scheduler")
 }

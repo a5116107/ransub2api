@@ -87,21 +87,27 @@ function validManagementScopeReview(row: ProcurementClassification | undefined, 
 
 export function validProcurementManagementReconciliation(value: ProcurementManagementPreview, groupID: number): boolean {
   const r = value?.reconciliation, scopes = value?.scopes
-  if (!value || value.version !== 3 || !validProcurementManagementState(value.state, groupID) || value.state.version !== 2 || value.state.scope_state !== 'saved' ||
-    !validManagementScopes(scopes) || JSON.stringify(scopes) !== JSON.stringify(value.state.scopes) || value.can_confirm !== false || value.fingerprint !== '' || value.scope_reviews !== undefined ||
+  if (!value || ![3, 4].includes(value.version) || !validProcurementManagementState(value.state, groupID) || value.state.version !== 2 || value.state.scope_state !== 'saved' ||
+    !validManagementScopes(scopes) || JSON.stringify(scopes) !== JSON.stringify(value.state.scopes) || typeof value.can_confirm !== 'boolean' || value.version === 3 && value.can_confirm ||
+    (value.can_confirm ? !/^[a-f0-9]{64}$/.test(value.fingerprint) : value.fingerprint !== '') || value.scope_reviews !== undefined ||
     !Number.isFinite(Date.parse(value.observed_at)) || !value.read_completed_at || !Number.isFinite(Date.parse(value.read_completed_at)) || Date.parse(value.read_completed_at) < Date.parse(value.observed_at) ||
     !Number.isFinite(Date.parse(value.expires_at)) || Date.parse(value.expires_at) - Date.parse(value.observed_at) > 30000 ||
-    !r || r.version !== 1 || r.scope !== 'saved_review_authority' || r.qualification !== 'not_evaluated' || r.can_apply !== false || r.dispatchable !== false ||
+    !r || r.version !== 1 || r.scope !== 'saved_review_authority' || r.qualification !== 'not_evaluated' || r.can_apply !== value.can_confirm || r.dispatchable !== false ||
     !Array.isArray(r.changes) || !Array.isArray(value.memberships) || !value.review?.source_inventory || !Array.isArray(value.review.source_inventory.accounts) ||
     !validManagementReview(value.review, groupID, value.review.source_inventory.accounts.filter(a => a.in_product).length) || value.review.mode !== 'review') return false
   const ids = [...new Set(scopes!.map(s => s.request.account_id))].sort((a, b) => a - b), seen = new Set<number>()
   if (r.changes.length !== ids.length || value.memberships.length !== ids.length) return false
   const expired = Date.parse(value.read_completed_at) >= Date.parse(value.expires_at)
+  if (value.can_confirm && (expired || Date.parse(value.expires_at) <= Date.parse(value.observed_at) || !r.changes.some(c => ['restore', 'withdraw'].includes(c?.operation)))) return false
   const reasons = ['constraints_passed', 'constraints_failed', 'constraints_unconfirmed', 'scope_model_not_allowed', 'source_changed', 'scope_review_expired']
-  const changeReasons = ['constraints_passed', 'constraints_failed', 'constraints_unconfirmed', 'ownership_unknown', 'native_protection', 'manual_membership', 'other_revision', 'other_writer', 'inventory_unconfirmed', 'scope_review_expired']
+  const changeReasons = ['constraints_passed', 'constraints_failed', 'constraints_unconfirmed', 'ownership_unknown', 'native_protection', 'manual_membership', 'other_revision', 'other_writer', 'inventory_unconfirmed', 'scope_review_expired', 'scope_model_not_exact']
   for (const [index, change] of r.changes.entries()) {
     const member = value.memberships[index]
     if (!change) return false
+    if (value.version === 4 && change.operation === 'restore') {
+      const models = [...new Set(scopes!.filter(s => s.request.account_id === change.account_id).map(s => s.request.public_model))].sort()
+      if (change.restore_priority !== 50 || models.some(m => m.endsWith('*')) || JSON.stringify(change.restore_allowed_models) !== JSON.stringify(models)) return false
+    } else if (change.restore_priority !== undefined || change.restore_allowed_models !== undefined) return false
     const inventory = value.review.source_inventory.accounts.find(a => a.account_id === change.account_id)
     if ( change.account_id !== ids[index] || !member || member.account_id !== change.account_id || typeof member.account_name !== 'string' ||
       typeof member.claimable !== 'boolean' || !Array.isArray(member.reasons) || !Array.isArray(member.protections) ||

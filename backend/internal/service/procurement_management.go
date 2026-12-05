@@ -48,16 +48,18 @@ type ProcurementMembershipScopeSelection struct {
 }
 
 type ProcurementManagementPreviewCommand struct {
-	ReviewSaved bool                                  `json:"review_saved,omitempty"`
-	AccountIDs  []int64                               `json:"account_ids,omitempty"`
-	Scopes      []ProcurementMembershipScopeSelection `json:"scopes,omitempty"`
+	ReviewSaved    bool                                  `json:"review_saved,omitempty"`
+	ReconcileSaved bool                                  `json:"reconcile_saved,omitempty"`
+	AccountIDs     []int64                               `json:"account_ids,omitempty"`
+	Scopes         []ProcurementMembershipScopeSelection `json:"scopes,omitempty"`
 }
 
 // Internal options reuse the native price evaluator, not a caller verdict.
 type ProcurementManagementEvidence struct {
-	ReviewSaved bool
-	Scopes      []ProcurementMembershipScopeSelection
-	Pricing     ProcurementComponentPriceEvaluator
+	ReviewSaved    bool
+	ReconcileSaved bool
+	Scopes         []ProcurementMembershipScopeSelection
+	Pricing        ProcurementComponentPriceEvaluator
 }
 
 type ProcurementManagementPreview struct {
@@ -75,8 +77,8 @@ type ProcurementManagementPreview struct {
 	ReadCompletedAt time.Time                             `json:"read_completed_at,omitzero"`
 }
 
-// A read-only diff of saved review authority, never a qualification or a write
-// command. All covered gates and native protections remain independently visible.
+// A diff of saved review authority, never a qualification or a write command.
+// Only an explicit v4 preview can authorize manual confirmation of its changes.
 type ProcurementMembershipReconciliation struct {
 	Version       int                           `json:"version"`
 	Scope         string                        `json:"scope"`
@@ -87,12 +89,14 @@ type ProcurementMembershipReconciliation struct {
 }
 
 type ProcurementMembershipChange struct {
-	AccountID       int64                             `json:"account_id"`
-	Operation       string                            `json:"operation"`
-	Reason          string                            `json:"reason"`
-	GateState       string                            `json:"gate_state"`
-	MembershipState string                            `json:"membership_state"`
-	Checks          []ProcurementMembershipScopeCheck `json:"checks"`
+	AccountID            int64                             `json:"account_id"`
+	Operation            string                            `json:"operation"`
+	Reason               string                            `json:"reason"`
+	GateState            string                            `json:"gate_state"`
+	MembershipState      string                            `json:"membership_state"`
+	Checks               []ProcurementMembershipScopeCheck `json:"checks"`
+	RestorePriority      *int                              `json:"restore_priority,omitempty"`
+	RestoreAllowedModels []string                          `json:"restore_allowed_models,omitempty"`
 }
 
 type ProcurementMembershipScopeCheck struct {
@@ -146,6 +150,9 @@ func ParseProcurementManagementPreview(raw []byte) (*ProcurementManagementPrevie
 	fields, valid := procurementUniqueObject(value)
 	if len(raw) <= 65536 && gjson.ValidBytes(raw) && valid && procurementCatalogObject(value, "review_saved") && fields["review_saved"].Type == gjson.True {
 		return &ProcurementManagementPreviewCommand{ReviewSaved: true}, nil
+	}
+	if len(raw) <= 65536 && gjson.ValidBytes(raw) && valid && procurementCatalogObject(value, "reconcile_saved") && fields["reconcile_saved"].Type == gjson.True {
+		return &ProcurementManagementPreviewCommand{ReconcileSaved: true}, nil
 	}
 	if len(raw) > 65536 || !gjson.ValidBytes(raw) || !valid || len(fields) < 1 || len(fields) > 2 || fields["account_ids"].Raw == "" {
 		return nil, ErrProcurementManagementInvalid
@@ -255,11 +262,12 @@ func ParseProcurementManagementAuthorization(raw []byte) (*ProcurementManagement
 
 func ParseProcurementManagementCommand(raw []byte) (*ProcurementManagementCommand, error) {
 	var cmd ProcurementManagementCommand
-	if !gjson.ValidBytes(raw) || gjson.GetBytes(raw, "expected_revision").Type != gjson.Number || json.Unmarshal(raw, &cmd) != nil || cmd.Validate() != nil {
+	if len(raw) > 65536 || !gjson.ValidBytes(raw) || gjson.GetBytes(raw, "expected_revision").Type != gjson.Number || json.Unmarshal(raw, &cmd) != nil || cmd.Validate() != nil {
 		return nil, ErrProcurementManagementInvalid
 	}
 	names := []string{"version", "mode", "expected_revision"}
-	if cmd.Mode == "review" {
+	switch cmd.Mode {
+	case "review":
 		names = append(names, "account_ids", "observed_at", "fingerprint")
 		if cmd.Version == 2 {
 			names = append(names, "scopes")
@@ -269,6 +277,8 @@ func ParseProcurementManagementCommand(raw []byte) (*ProcurementManagementComman
 			}
 			cmd.Scopes = scopes
 		}
+	case "reconcile":
+		names = append(names, "observed_at", "fingerprint")
 	}
 	if !procurementCatalogObject(gjson.ParseBytes(raw), names...) {
 		return nil, ErrProcurementManagementInvalid
@@ -278,10 +288,10 @@ func ParseProcurementManagementCommand(raw []byte) (*ProcurementManagementComman
 }
 
 func (c *ProcurementManagementCommand) Validate() error {
-	if c == nil || (c.Version != 1 && c.Version != 2) || c.ExpectedRevision < 0 || c.ExpectedRevision >= domain.MaxProcurementPolicyRevision {
+	if c == nil || (c.Version != 1 && c.Version != 2 && c.Version != 3) || c.ExpectedRevision < 0 || c.ExpectedRevision >= domain.MaxProcurementPolicyRevision {
 		return ErrProcurementManagementInvalid
 	}
-	if c.Version == 1 && c.Scopes != nil || c.Version == 2 && (c.Mode != "review" || !validProcurementManagementScopes(c.AccountIDs, c.Scopes)) {
+	if c.Version == 1 && c.Scopes != nil || c.Version == 2 && (c.Mode != "review" || !validProcurementManagementScopes(c.AccountIDs, c.Scopes)) || c.Version == 3 && (c.Mode != "reconcile" || c.ExpectedRevision < 1 || c.AccountIDs != nil || c.Scopes != nil) {
 		return ErrProcurementManagementInvalid
 	}
 	switch c.Mode {
@@ -293,13 +303,17 @@ func (c *ProcurementManagementCommand) Validate() error {
 		if !ValidProcurementManagementIDs(c.AccountIDs) || c.ObservedAt.IsZero() || len(c.Fingerprint) != 64 {
 			return ErrProcurementManagementInvalid
 		}
-		for _, ch := range c.Fingerprint {
-			if ('0' > ch || ch > '9') && ('a' > ch || ch > 'f') {
-				return ErrProcurementManagementInvalid
-			}
+	case "reconcile":
+		if c.Version != 3 || c.ObservedAt.IsZero() || len(c.Fingerprint) != 64 {
+			return ErrProcurementManagementInvalid
 		}
 	default:
 		return ErrProcurementManagementInvalid
+	}
+	for _, ch := range c.Fingerprint {
+		if ('0' > ch || ch > '9') && ('a' > ch || ch > 'f') {
+			return ErrProcurementManagementInvalid
+		}
 	}
 	return nil
 }

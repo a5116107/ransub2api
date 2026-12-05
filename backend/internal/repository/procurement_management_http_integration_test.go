@@ -240,6 +240,74 @@ func TestProcurementManagementAdminHTTP(t *testing.T) {
 		_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, product)
 		require.NoError(t, err)
 		reviewSaved("protected", "protected")
+		t.Run("manual saved delta confirmation", func(t *testing.T) {
+			for role, code := range map[string]int{"": 401, "user": 403, "observer": 403} {
+				require.Equal(t, code, run(http.MethodPost, "/preview", role, `{"reconcile_saved":true}`).Code)
+			}
+			reconcile := func() service.ProcurementManagementPreview {
+				t.Helper()
+				before := snapshotManagementHTTP(t, db, product)
+				response := run(http.MethodPost, "/preview", "admin", `{"reconcile_saved":true}`)
+				require.Equal(t, 200, response.Code, response.Body.String())
+				require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+				var result struct {
+					Data service.ProcurementManagementPreview `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+				require.Equal(t, 4, result.Data.Version)
+				require.Equal(t, "not_evaluated", result.Data.Reconciliation.Qualification)
+				require.False(t, result.Data.Reconciliation.Dispatchable)
+				require.Equal(t, before, snapshotManagementHTTP(t, db, product))
+				require.NotContains(t, response.Body.String(), "private-http-management-key")
+				reviewFixtures["manual-"+result.Data.Reconciliation.Changes[0].Operation] = append(json.RawMessage(nil), response.Body.Bytes()...)
+				return result.Data
+			}
+			require.False(t, reconcile().CanConfirm, "an existing manual membership must stay protected")
+			_, err = db.ExecContext(ctx, `DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, account, product)
+			require.NoError(t, err)
+			p := reconcile()
+			require.True(t, p.CanConfirm)
+			require.Equal(t, "restore", p.Reconciliation.Changes[0].Operation)
+			confirm := func(p service.ProcurementManagementPreview) string {
+				t.Helper()
+				raw, err := json.Marshal(service.ProcurementManagementCommand{Version: 3, Mode: "reconcile", ExpectedRevision: p.State.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint})
+				require.NoError(t, err)
+				return string(raw)
+			}
+			for role, code := range map[string]int{"": 401, "user": 403, "observer": 403} {
+				require.Equal(t, code, run(http.MethodPut, "", role, confirm(p)).Code)
+			}
+			require.Equal(t, 400, run(http.MethodPut, "", "admin", strings.TrimSuffix(confirm(p), "}")+`,"account_ids":[]}`).Code)
+			applied := run(http.MethodPut, "", "admin", confirm(p))
+			require.Equal(t, 200, applied.Code, applied.Body.String())
+			require.Equal(t, "no-store", applied.Header().Get("Cache-Control"))
+			require.Equal(t, 409, run(http.MethodPut, "", "admin", confirm(p)).Code)
+			read := run(http.MethodGet, "", "admin", "")
+			require.Equal(t, 200, read.Code)
+			reviewFixtures["manual-saved"] = append(json.RawMessage(nil), read.Body.Bytes()...)
+			var saved struct {
+				Data service.ProcurementManagementState `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(read.Body.Bytes(), &saved))
+			require.Equal(t, p.State.Revision, saved.Data.Revision)
+			require.Equal(t, p.State.Scopes, saved.Data.Scopes)
+			require.Equal(t, 1, saved.Data.CurrentOwned)
+			_, err = db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=0.01 WHERE id=$1`, product)
+			require.NoError(t, err)
+			p = reconcile()
+			require.True(t, p.CanConfirm)
+			require.Equal(t, "withdraw", p.Reconciliation.Changes[0].Operation)
+			applied = run(http.MethodPut, "", "admin", confirm(p))
+			require.Equal(t, 200, applied.Code, applied.Body.String())
+			var count int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups WHERE account_id=$1 AND group_id=$2`, account, product).Scan(&count))
+			require.Zero(t, count)
+			require.Zero(t, outbound.Load(), "manual member confirmation only re-reads evidence, never calls the supplier")
+			_, err = db.ExecContext(ctx, `UPDATE groups SET rate_multiplier=2 WHERE id=$1`, product)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, product)
+			require.NoError(t, err)
+		})
 		if fixturePath := os.Getenv("SUB2API_TEST_MEMBER_REVIEW_FIXTURE"); fixturePath != "" {
 			encoded, err := json.Marshal(reviewFixtures)
 			require.NoError(t, err)

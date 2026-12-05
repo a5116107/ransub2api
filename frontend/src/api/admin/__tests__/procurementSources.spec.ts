@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../../client'
 import { sourceMonitoringCommand, readProcurementSourceMonitoring } from '../procurementSources'
 import type { ProcurementPreview } from '../procurementCatalog'
+import { previewProcurementManagement, saveProcurementManagement } from '../procurementCatalog'
 import { sourceTrafficFixture } from './sourceTraffic.fixture'
 import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { listProcurementSources, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
@@ -21,6 +22,22 @@ const quotation = (): UpstreamGroupCatalogView => ({ version: 1, account_id: 9, 
 }, impact: { sources: [], products: [], truncated: false } })
 beforeEach(() => vi.resetAllMocks())
 afterEach(() => vi.restoreAllMocks())
+
+describe('saved-authority manual confirmation transport', () => {
+  it.each(['saved', 'reconcile'] as const)('keeps %s previews distinct on the existing endpoint', async mode => {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { version: mode === 'saved' ? 3 : 4 } })
+    const signal = new AbortController().signal
+    await previewProcurementManagement(2, mode, signal)
+    expect(apiClient.post).toHaveBeenCalledWith('/admin/upstream-procurement/products/2/management/preview', mode === 'saved' ? { review_saved: true } : { reconcile_saved: true }, { signal })
+  })
+  it('sends the short-lived confirmation without submitting account scopes or computed verdicts', async () => {
+    vi.mocked(apiClient.put).mockResolvedValue({ data: { version: 2 } })
+    const signal = new AbortController().signal
+    const command = { version: 3 as const, mode: 'reconcile' as const, expected_revision: 1, observed_at: '2026-12-05T00:00:00Z', fingerprint: 'a'.repeat(64) }
+    await saveProcurementManagement(2, command, signal)
+    expect(apiClient.put).toHaveBeenCalledWith('/admin/upstream-procurement/products/2/management', command, { signal })
+  })
+})
 
 function monitoringFixture(): ProcurementPreview {
   const observed = new Date().toISOString(), until = new Date(Date.now() + 60000).toISOString()

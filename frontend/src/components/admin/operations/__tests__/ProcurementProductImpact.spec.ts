@@ -983,6 +983,65 @@ describe('persisted source scope review compatibility', () => {
 
 
 describe('saved-authority reconciliation', () => {
+	const executable = (): ProcurementManagementPreview => {
+		const value = reconciliationFixture('restore')
+		value.version = 4; value.can_confirm = true; value.fingerprint = 'b'.repeat(64)
+		value.reconciliation!.can_apply = true
+		value.reconciliation!.changes[0]!.restore_priority = 50
+		value.reconciliation!.changes[0]!.restore_allowed_models = ['sol']
+		return value
+	}
+	it('requires explicit consent, sends only the saved-authority confirmation and independently reads back', async () => {
+		const next = executable(), saved = { ...next.state, current_owned: next.state.current_owned + 1 }
+		vi.mocked(readProcurementManagement).mockResolvedValueOnce(next.state).mockResolvedValueOnce(saved)
+		vi.mocked(previewProcurementManagement).mockResolvedValue(next)
+		vi.mocked(saveProcurementManagement).mockResolvedValue(saved)
+		const w = view(); await choose(w)
+		await w.get('[data-testid="management-prepare-reconcile"]').trigger('click'); await flushPromises()
+		expect(previewProcurementManagement).toHaveBeenLastCalledWith(2, 'reconcile', expect.any(AbortSignal))
+		expect(w.get('[data-testid="management-apply-reconcile"]').attributes('disabled')).toBeDefined()
+		await w.get('[data-testid="management-reconcile-consent"]').setValue(true)
+		await w.get('[data-testid="management-apply-reconcile"]').trigger('click'); await flushPromises()
+		expect(saveProcurementManagement).toHaveBeenCalledTimes(1)
+		expect(saveProcurementManagement).toHaveBeenCalledWith(2, { version: 3, mode: 'reconcile', expected_revision: 1, observed_at: next.observed_at, fingerprint: next.fingerprint }, expect.any(AbortSignal))
+		expect(readProcurementManagement).toHaveBeenCalledTimes(2)
+		expect(w.get('[data-testid="management-saved"]').text()).toContain('authorization.reconciliation.saved')
+	})
+	it.each(['fingerprint', 'models', 'priority', 'qualification', 'no-op'] as const)('rejects an invalid executable %s contract', part => {
+		const next = executable()
+		if (part === 'fingerprint') next.fingerprint = ''
+		if (part === 'models') next.reconciliation!.changes[0]!.restore_allowed_models = ['other']
+		if (part === 'priority') next.reconciliation!.changes[0]!.restore_priority = 7
+		if (part === 'qualification') Object.assign(next.reconciliation!, { qualification: 'pass' })
+		if (part === 'no-op') next.reconciliation!.changes[0]!.operation = 'unconfirmed'
+		expect(validProcurementManagementReconciliation(next, 2)).toBe(false)
+	})
+	it('withdraws the confirmation control at expiry and never sends a stale consent', async () => {
+		vi.useFakeTimers()
+		const next = executable()
+		vi.mocked(readProcurementManagement).mockResolvedValue(next.state)
+		vi.mocked(previewProcurementManagement).mockResolvedValue(next)
+		const w = view(); await choose(w)
+		await w.get('[data-testid="management-prepare-reconcile"]').trigger('click'); await flushPromises()
+		await w.get('[data-testid="management-reconcile-consent"]').setValue(true)
+		await vi.advanceTimersByTimeAsync(31000)
+		expect(w.find('[data-testid="management-apply-reconcile"]').exists()).toBe(false)
+		expect(saveProcurementManagement).not.toHaveBeenCalled()
+	})
+	it.each(['failed', 'count-mismatch'] as const)('does not claim success after %s independent read-back', async scenario => {
+		const next = executable(), saved = { ...next.state, current_owned: next.state.current_owned + 1 }
+		vi.mocked(readProcurementManagement).mockResolvedValueOnce(next.state)
+		if (scenario === 'failed') vi.mocked(readProcurementManagement).mockRejectedValueOnce(new Error('read failed'))
+		else vi.mocked(readProcurementManagement).mockResolvedValueOnce(next.state)
+		vi.mocked(previewProcurementManagement).mockResolvedValue(next)
+		vi.mocked(saveProcurementManagement).mockResolvedValue(saved)
+		const w = view(); await choose(w)
+		await w.get('[data-testid="management-prepare-reconcile"]').trigger('click'); await flushPromises()
+		await w.get('[data-testid="management-reconcile-consent"]').setValue(true)
+		await w.get('[data-testid="management-apply-reconcile"]').trigger('click'); await flushPromises()
+		expect(w.find('[data-testid="management-saved"]').exists()).toBe(false)
+		expect(saveProcurementManagement).toHaveBeenCalledTimes(1)
+	})
   it.each(['retain', 'restore', 'protected', 'unconfirmed'] as const)('validates the read-only %s conclusion without treating it as qualification', operation => {
     expect(validProcurementManagementReconciliation(reconciliationFixture(operation), 2)).toBe(true)
   })

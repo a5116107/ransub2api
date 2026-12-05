@@ -37,16 +37,17 @@
       <p v-if="managementState?.version === 2" class="text-sm" :class="managementState.scope_state === 'invalid' ? 'text-amber-800 dark:text-amber-300' : 'text-gray-600 dark:text-gray-300'" data-testid="management-scope-state">{{ t(`${p}.authorization.scopeStates.${managementState.scope_state}`, { count: managementState.scopes?.length ?? 0 }) }}</p>
       <p v-if="!managementState" class="text-sm">{{ t(`${p}.authorization.unchecked`) }}</p>
       <p v-if="managementError" role="alert" class="text-sm text-amber-800 dark:text-amber-300" data-testid="management-error">{{ t(`${p}.authorization.${managementError}`) }}</p>
-      <p v-if="managementSaved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="management-saved">{{ t(`${p}.authorization.saved`) }}</p>
+      <p v-if="managementSaved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="management-saved">{{ t(`${p}.authorization.${managementApplied ? 'reconciliation.saved' : 'saved'}`) }}</p>
       <div class="flex flex-wrap items-center gap-2">
         <button type="button" class="btn btn-secondary" :disabled="managementBusy || recipeBusy" data-testid="management-refresh" @click="managementAction('read')">{{ t(`${p}.authorization.${managementBusy ? 'loading' : 'refresh'}`) }}</button>
         <button type="button" class="btn btn-secondary" :disabled="managementBusy || recipeBusy || !managementState || !selectedMemberships.length" data-testid="management-preview" @click="managementAction('preview')">{{ t(`${p}.authorization.preview`, { count: selectedMemberships.length }) }}</button>
         <button v-if="managementState?.version === 2 && managementState.scope_state === 'saved'" type="button" class="btn btn-secondary" :disabled="managementBusy || recipeBusy" data-testid="management-reconcile" @click="managementAction('reconcile')">{{ t(`${p}.authorization.reconciliation.refresh`) }}</button>
+        <button v-if="managementState?.version === 2 && managementState.scope_state === 'saved'" type="button" class="btn btn-secondary" :disabled="managementBusy || recipeBusy" data-testid="management-prepare-reconcile" @click="managementAction('prepareReconcile')">{{ t(`${p}.authorization.reconciliation.prepare`) }}</button>
         <button v-if="managementState?.mode === 'review'" type="button" class="btn btn-secondary" :disabled="managementBusy || recipeBusy" data-testid="management-manual" @click="managementAction('manual')">{{ t(`${p}.authorization.manual`) }}</button>
       </div>
       <section v-if="managementReconciliation" class="min-w-0 space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-800" aria-labelledby="management-reconciliation-title" data-testid="management-reconciliation">
         <h4 id="management-reconciliation-title" class="font-medium">{{ t(`${p}.authorization.reconciliation.title`) }}</h4>
-        <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.authorization.reconciliation.boundary`) }}</p>
+        <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.authorization.reconciliation.${managementReconciliation.version === 4 ? 'executionBoundary' : 'boundary'}`) }}</p>
         <p v-if="reconciliationExpired" role="status" class="text-sm text-amber-800 dark:text-amber-300" data-testid="management-reconciliation-expired">{{ t(`${p}.authorization.reconciliation.expired`) }}</p>
         <template v-else>
           <dl class="grid min-w-0 grid-cols-2 gap-2 lg:grid-cols-5" data-testid="management-reconciliation-counts">
@@ -63,6 +64,7 @@
               </div>
               <p>{{ t(`${p}.authorization.reconciliation.memberships.${change.membership_state}`) }} · {{ t(`${p}.authorization.reconciliation.gates.${change.gate_state}`) }}</p>
               <p class="break-words">{{ t(`${p}.authorization.reconciliation.reasons.${change.reason}`) }}</p>
+              <p v-if="change.restore_allowed_models" class="break-words" data-testid="management-restore-models">{{ t(`${p}.authorization.reconciliation.restoreModels`, { models: change.restore_allowed_models.join(', ') }) }}</p>
               <details class="min-w-0 space-y-2" data-testid="management-reconciliation-details">
                 <summary class="cursor-pointer">{{ t(`${p}.authorization.reconciliation.details`, { count: change.checks.length }) }}</summary>
                 <p v-for="protection in managementReconciliation.memberships.find(m => m.account_id === change.account_id)?.protections" :key="protection">{{ t(`${p}.authorization.protections.${protection}`) }}</p>
@@ -74,6 +76,14 @@
               </details>
             </li>
           </ul>
+          <template v-if="managementReconciliation.version === 4 && managementReconciliation.can_confirm">
+            <label class="flex min-w-0 items-start gap-2 text-sm">
+              <input v-model="managementConsent" type="checkbox" :disabled="managementBusy || recipeBusy" data-testid="management-reconcile-consent" />
+              <span>{{ t(`${p}.authorization.reconciliation.consent`) }}</span>
+            </label>
+            <button type="button" class="btn btn-primary" :disabled="managementBusy || recipeBusy || !managementConsent" data-testid="management-apply-reconcile" @click="managementAction('applyReconcile')">{{ t(`${p}.authorization.reconciliation.apply`) }}</button>
+          </template>
+          <p v-else-if="managementReconciliation.version === 4" role="status" class="text-sm text-gray-500">{{ t(`${p}.authorization.reconciliation.noChanges`) }}</p>
         </template>
       </section>
       <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.authorization.choose`) }}</p>
@@ -332,7 +342,7 @@ const selected = ref<AdminGroup | null>(null)
 const managementState = ref<ProcurementManagementState | null>(null), managementPreview = ref<ProcurementManagementPreview | null>(null)
 const selectedMemberships = ref<number[]>([]), managementConsent = ref(false), managementBusy = ref(false), managementError = ref(''), managementSaved = ref(false)
 const managementClock = ref(Date.now()), managementReceived = ref(0)
-const managementReconciliation = ref<ProcurementManagementPreview | null>(null), reconciliationDeadline = ref(0), reconciliationReceived = ref(0)
+const managementReconciliation = ref<ProcurementManagementPreview | null>(null), reconciliationDeadline = ref(0), reconciliationReceived = ref(0), managementApplied = ref(false)
 const reconciliationOperations = ['retain', 'withdraw', 'restore', 'protected', 'unconfirmed'] as const
 const reconciliationChanges = computed(() => managementReconciliation.value?.reconciliation?.changes ?? [])
 const reconciliationExpired = computed(() => managementClock.value >= reconciliationDeadline.value)
@@ -387,21 +397,22 @@ watch(productID, () => {
   managementError.value = ''; managementSaved.value = false; managementBusy.value = false
   if (productID.value) void managementAction('read')
 })
-async function managementAction(action: 'read' | 'preview' | 'review' | 'manual' | 'reconcile') {
+async function managementAction(action: 'read' | 'preview' | 'review' | 'manual' | 'reconcile' | 'prepareReconcile' | 'applyReconcile') {
   if (!productID.value || managementBusy.value || recipeBusy.value) return
   const id = productID.value, generation = ++managementGeneration, ids = selectedMemberships.value.slice()
-  const draft = managementPreview.value, state = managementState.value
+  const draft = managementPreview.value, state = managementState.value, reconciliation = managementReconciliation.value
   if (action === 'review' && (!draft?.can_confirm || !managementConsent.value || managementExpired.value)) return
+  if (action === 'applyReconcile' && (!reconciliation || reconciliation.version !== 4 || !reconciliation.can_confirm || !managementConsent.value || reconciliationExpired.value)) return
   if (action === 'manual' && !state) return
   managementController?.abort(); managementController = new AbortController()
   const signal = managementController.signal
-  managementBusy.value = true; managementError.value = ''; managementSaved.value = false; managementReconciliation.value = null
+  managementBusy.value = true; managementError.value = ''; managementSaved.value = false; managementApplied.value = false; managementReconciliation.value = null
   let saved = false
   try {
-    if (action === 'reconcile') {
+    if (action === 'reconcile' || action === 'prepareReconcile') {
       managementPreview.value = null; managementConsent.value = false
-      const started = performance.now(), next = await previewProcurementManagement(id, 'saved', signal)
-      if (!validProcurementManagementReconciliation(next, id)) throw new Error('invalid saved review')
+      const started = performance.now(), next = await previewProcurementManagement(id, action === 'reconcile' ? 'saved' : 'reconcile', signal)
+      if (!validProcurementManagementReconciliation(next, id) || next.version !== (action === 'reconcile' ? 3 : 4)) throw new Error('invalid saved review')
       if (alive && generation === managementGeneration) {
         const serverDuration = Date.parse(next.read_completed_at!) - Date.parse(next.observed_at)
         const deliveryAllowance = Math.max(0, performance.now() - started - serverDuration)
@@ -422,6 +433,7 @@ async function managementAction(action: 'read' | 'preview' | 'review' | 'manual'
       let refreshImpact = false
       if (action === 'review' && draft) written = await saveProcurementManagement(id, { mode: 'review', expected_revision: draft.state.revision, account_ids: ids, observed_at: draft.observed_at, fingerprint: draft.fingerprint, ...(draft.version === 2 ? { version: 2, scopes: draft.scopes! } : { version: 1 }) }, signal)
       if (action === 'manual' && state) written = await saveProcurementManagement(id, { version: 1, mode: 'manual', expected_revision: state.revision }, signal)
+      if (action === 'applyReconcile' && reconciliation) written = await saveProcurementManagement(id, { version: 3, mode: 'reconcile', expected_revision: reconciliation.state.revision, observed_at: reconciliation.observed_at, fingerprint: reconciliation.fingerprint }, signal)
       saved = action !== 'read'
       if (saved && alive && generation === managementGeneration) {
         // A successful write invalidates every pre-save snapshot, including a
@@ -436,6 +448,12 @@ async function managementAction(action: 'read' | 'preview' | 'review' | 'manual'
       if (alive && generation === managementGeneration) {
         managementState.value = next; managementPreview.value = null; managementConsent.value = false
         managementSaved.value = saved && written?.revision === next.revision && written?.mode === next.mode && written?.version === next.version && written?.scope_state === next.scope_state && JSON.stringify(written?.scopes) === JSON.stringify(next.scopes)
+        if (action === 'applyReconcile' && reconciliation) {
+          const changes = reconciliation.reconciliation!.changes
+          const expected = reconciliation.state.current_owned + changes.filter(c => c.operation === 'restore').length - changes.filter(c => c.operation === 'withdraw').length
+          managementSaved.value = managementSaved.value && next.revision === reconciliation.state.revision && JSON.stringify(next.scopes) === JSON.stringify(reconciliation.scopes) && next.current_owned === expected && next.retained_owned === reconciliation.state.retained_owned && next.manual_memberships === reconciliation.state.manual_memberships && written?.current_owned === next.current_owned
+          managementApplied.value = managementSaved.value
+        }
         if (saved && !managementSaved.value) managementError.value = 'conflict'
         if (managementSaved.value && refreshImpact) await preview()
       }
