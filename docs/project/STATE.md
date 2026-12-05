@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.26 local_done/base9a2a2b20d;12.1.75;one H tree.
-Win PG race22/LinuxPG5;vet/lint0;source da3d502c.
-Next D8.2 native multi-channel/global-token recovery.
+D8.27 local_done/base716cb84e1;12.1.76;one H tree.
+Win PG race12/LinuxPG5;vet/lint0;source25561a2b.
+Next D8.2 independent-judge scope/cross-node recovery.
 28=20done/8open;dev sync only;no CI/PR/prod;fixtures gone.
 <!-- resume:end -->
 ## 目标与入口
@@ -69,7 +69,7 @@ Next D8.2 native multi-channel/global-token recovery.
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
 | D8.8–D8.11 | done | 领取/FIFO围栏、双发覆盖及用量运行观察；PG/UI/双平台/静态已验 |
-| D8.12–D8.26 | done | 容量/scope/UTC/顺位及原生双通道周期；双平台/PG/静态0 |
+| D8.12–D8.27 | done | 容量/scope/UTC/顺位及原生Key/Token周期；双平台/PG/静态0 |
 | D8 | in_progress | 双版/周期/对称租约与持久完成已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |

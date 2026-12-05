@@ -6689,3 +6689,13 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 终稿da3d502cb5737f76b79cb21b87fc6596d5fb057b736aa1d64d9ce1056f65bb77冻结：Windows扩大真实PG双轮race22pass/418.719s、仓储vet78.656s/完整原规则143.110s且0 issues均exit0；筛选保留原共享FIFO两态/四硬并发维度/Token耗尽及管理透传/取消未知usage/V1原15秒三周期，新测试两轮均实际跨UTC分钟。新增每个Key桶各2和站点跨scope总4断言通过，0fail/skip/race/drift，不把父子/双轮计数当22独立供应场景。
 - Linux57014原生PG14单轮相关5pass/351.562s、仓储vet89.594s均exit0/0fail/skip/drift，CGO0不代替Win race；同一终稿、同H树/原工具链与cache、私网绑定，两枚--rm容器7cc5a8d24a4e/c1db1a43bd2c按ID+label finally停止且确认移除。Windows原PG55441无客户端后smart停、Redis c503c96c22c0按ID+label停--rm；Go自行回收本轮go-build输出，原旧二进制/args及兼容cache保持，无新源码/依赖/二进制副本。仅原测试V1寿命上限60→90秒（实际本例65秒）及一条原生组合回归，没有生产Go/schema/API/UI/运行周期/配置变更，原合同与失败保留在原evidence目录。
 - 12.1.75/D8.26及STATE原位标本地done，原28项20done/8进行中不变；完整D8.2多通道/全局Token周期与供应/身份/自动产品父验收继续开放。沿唯一H树、原自有研发分支提交推送，不CI/PR/发行/生产，不以本地组合恢复外推生产SLA或全部库存公平。
+
+## 2026-12-05 D8.27：原生生成通道全局Token真实周期停复
+
+- 上轮716cb84e1已提交推送，当前根/ref/index/唯一worktree干净，属于实质进展。沿原D8.2验证缺口，不把共享Key调用数与全局生成Token合并声称完成：先保存12.1.76/原任务行/STATE，再复用原进程测试原生V1/组检测不同Key/站点的全局Token耗尽、结构化延期、真实UTC分钟恢复、副本/重建不重复及原倍率管理读取透传。两窗口各实际7Token，不预估/不改时钟/next_due_at/计数器/运行周期；有实际行为红例才修生产，原28项20done/8进行中及唯一H树/原研发分支、不CI/PR/生产保持。
+
+- 首轮1dc9e96e47df源真实PG/Redis race143.875s/1pass，0fail/skip/race/drift：V1/组检测不同Key/站点各占一个真实UTC Token窗口7、总14；原倍率两管理请求透传，原V1后续周期HEAD可发而生成因新窗口被组使用而延期，原健康与账号整行保持、总6请求/0下游账/0遗留额度及组槽。新进程/组并发领取与重建无重复物理请求，保留组延期结构化global_minute而非上游失败。随后补管理快照实际ok/倍率不变（不止HTTP数）及最终组history唯一两条断言，再冻结双轮扩大原共享Key/全局Token/独立进程取消与FIFO回归。仅本地测试，未发现需改生产的行为故障；PG55441及Redis4c2178cb503d为本轮隔离依赖，结束后停止。
+
+- 终稿25561a2be83521c080442d3d010c70759cfb27da17a27e011f887152841eb84c：Windows真实PG扩大双轮race12pass/542.516s、仓储vet25.516s、完整原规则37.610s/0 issues均exit0、0fail/skip/race/drift。包含原生全局Token/共享Key两种真实分钟停复、跨进程Token拒绝与管理允许/取消未知usage、FIFO两态，父子和重复轮次不当作12独立供应场景；新组累计只有延期+成功两条，V1首轮健康未续，原倍率快照实际ok且倍率未改，六发送/14实际Token/0下游账，未改生产代码。
+- Linux86758原生PG14相关5pass/290.828s、仓储vet77.109s全部exit0/0fail/skip/drift，CGO0非Win race；同H源/原Linux工具链与cache，仅私网绑定的30d249698054/df6abdef166a、label=d8.27-linux，finally按ID+label停止并确认移除。Windows原PG55441无客户端后smart停止、Redis4c2178cb503d按ID+label停--rm；Go本轮临时编译目录自然回收，原旧args/二进制及兼容缓存和PG数据保留。未新建源码/依赖/worker/队列/发行制品或外部参考调用；证据沿原目录，不新建进度台账。
+- 12.1.76/D8.27与STATE原位标本地done，原28项20done/8进行中不变；原D8独立判题scope/跨节点停复及全预算/完整混版、D3严格身份和D7完整产品资格仍开放，不拿两个生成通道实周期外推所有上游或生产SLA。沿唯一H树原自有开发分支提交同步，不CI/PR/发行/生产。

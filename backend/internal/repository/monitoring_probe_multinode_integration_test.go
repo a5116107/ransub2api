@@ -924,3 +924,223 @@ func TestMonitoringProbeBudgetNativeChannelsSharedKeyRealWindowRecovery(t *testi
 	require.Zero(t, unexpected.Load())
 	t.Log("native billing and V1 shared one final Key across different sites and six processes; real minute recovery kept history honest, four physical requests, seven actual tokens, zero downstream bills")
 }
+
+func TestMonitoringProbeBudgetNativeChannelsGlobalTokenRealWindowRecovery(t *testing.T) {
+	db, client := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	options := *integrationRedis.Options()
+	options.DB = 12
+	rdb := redisclient.NewClient(&options)
+	t.Cleanup(func() { _ = rdb.Close() })
+	size, err := rdb.DBSize(ctx).Result()
+	require.NoError(t, err)
+	require.Zero(t, size, "native cross-channel fixture needs its own unused Redis database")
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, rdb.FlushDB(cleanup).Err())
+	})
+	var heads, v1Calls, groupCalls, billingCalls, invalid atomic.Int64
+	groupUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != "/tenant/v1/responses" || req.Header.Get("Authorization") != "Bearer fixture-global-group" {
+			invalid.Add(1)
+			http.Error(w, "unexpected fixture group request", http.StatusBadRequest)
+			return
+		}
+		groupCalls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"<svg></svg>\"}\n\n"+
+			"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":3,\"total_tokens\":7}}}\n\n")
+	}))
+	t.Cleanup(groupUpstream.Close)
+	v1Upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodHead && req.URL.Path == "/" && req.Header.Get("Authorization") == "" {
+			heads.Add(1)
+			return
+		}
+		if req.Method != http.MethodPost || req.URL.Path != "/tenant/v1/chat/completions" || req.Header.Get("Authorization") != "Bearer fixture-global-v1" {
+			invalid.Add(1)
+			http.Error(w, "unexpected fixture V1 request", http.StatusBadRequest)
+			return
+		}
+		v1Calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}`)
+	}))
+	t.Cleanup(v1Upstream.Close)
+	management := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.Header.Get("Authorization") != "Bearer fixture-global-management" {
+			invalid.Add(1)
+			http.Error(w, "unexpected fixture management request", http.StatusBadRequest)
+			return
+		}
+		billingCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/v1/sub2api/billing":
+			_, _ = fmt.Fprintf(w, `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":0.03,"resolved_rate_multiplier":0.03,"peak_rate_enabled":false,"effective_rate_multiplier":0.03,"observed_at":%q}`, time.Now().UTC().Format(time.RFC3339Nano))
+		case "/v1/usage":
+			_, _ = io.WriteString(w, `{"mode":"unrestricted","isValid":true,"remaining":12.34,"unit":"USD","balance":12.34}`)
+		default:
+			invalid.Add(1)
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(management.Close)
+	settings := service.NewSettingService(NewSettingRepository(client), &config.Config{})
+	require.NoError(t, settings.SetUpstreamBillingProbeSettings(ctx, &service.UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 5}))
+	require.NoError(t, NewSettingRepository(client).SetMultiple(ctx, map[string]string{
+		service.SettingKeyChannelMonitorEnabled: "true", service.SettingKeyChannelMonitorMode: "v1"}))
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.TokensPerMinute = 7
+	_, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	accounts := NewAccountRepository(client, db, nil)
+	a := &service.Account{Name: "global-token-group", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Concurrency: 4,
+		Credentials: map[string]any{"api_key": "fixture-global-group", "base_url": groupUpstream.URL + "/tenant/v1"}}
+	require.NoError(t, accounts.Create(ctx, a))
+	groups := NewGroupRepository(client, db)
+	group := &service.Group{Name: "global-token-product", Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
+	require.NoError(t, groups.Create(ctx, group))
+	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, a.ID, group.ID)
+	require.NoError(t, err)
+	var accountBefore string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, a.ID).Scan(&accountBefore))
+	credentials, err := json.Marshal(map[string]string{"api_key": "fixture-global-management", "base_url": management.URL})
+	require.NoError(t, err)
+	var managementID int64
+	err = db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,credentials,extra,rate_multiplier)
+ VALUES('global-token-management','openai','apikey','active',$1::jsonb,
+ '{"upstream_billing_probe_enabled":true,"upstream_billing_rate_sync_enabled":false}'::jsonb,1) RETURNING id`, string(credentials)).Scan(&managementID)
+	require.NoError(t, err)
+	nominal := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	plans := NewPelicanGroupTestRepository(db)
+	plan, err := plans.CreatePlan(ctx, &service.PelicanGroupTestPlan{GroupID: group.ID, ModelID: "model-fixture", Enabled: true,
+		CronExpression: "* * * * *", NextRunAt: &nominal,
+		PelicanConfig: &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw a pelican", ParallelCount: 1, ModelID: "model-fixture"}})
+	require.NoError(t, err)
+	monitors := NewChannelMonitorRepository(client, db)
+	m := v1ConfigSyncMonitor()
+	m.Endpoint, m.APIKey, m.IntervalSeconds = "https://example.com/tenant/v1", "fixture-global-v1", 60
+	m.BodyOverrideMode = service.MonitorBodyOverrideModeReplace
+	require.NoError(t, monitors.Create(ctx, m))
+	waitUntil := func(at time.Time) {
+		t.Helper()
+		timer := time.NewTimer(max(0, time.Until(at)))
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			require.NoError(t, ctx.Err())
+		}
+	}
+	boundary := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
+	if time.Until(boundary) < 25*time.Second {
+		boundary = boundary.Add(time.Minute)
+	}
+	waitUntil(boundary.Add(-20 * time.Second))
+	replies := make(chan monitoringBudgetNodeReply, 4)
+	dsn := monitoringBudgetNodeDSN(t, db)
+	v1Command := monitoringBudgetNodeCommand{Mode: "v1", DSN: dsn, Site: v1Upstream.URL,
+		Certificate: v1Upstream.Certificate().Raw, Requests: 1, TimeoutMillis: 65000}
+	v1 := startMonitoringBudgetNode(t, v1Command, replies)
+	require.Eventually(t, func() bool {
+		history, err := monitors.ListHistory(ctx, m.ID, "", 10)
+		return err == nil && len(history) == 1
+	}, 5*time.Second, 5*time.Millisecond)
+	prior, err := monitors.GetByID(ctx, m.ID)
+	require.NoError(t, err)
+	require.NotNil(t, prior.LastCheckedAt)
+	require.EqualValues(t, 1, v1Calls.Load())
+	// Token exhaustion applies across unrelated credentials/sites, but must
+	// not close the original non-generation management channel.
+	billing := startMonitoringBudgetNode(t, monitoringBudgetNodeCommand{Mode: "billing", DSN: dsn,
+		RedisAddress: options.Addr, RedisDB: options.DB, Requests: 1}, replies)
+	require.NotEqual(t, v1.pid, billing.pid)
+	require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
+	billing.wait()
+	require.EqualValues(t, 2, billingCalls.Load())
+	var managementValid bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT extra#>>'{upstream_billing_probe,status}'='ok' AND rate_multiplier=1
+ FROM accounts WHERE id=$1`, managementID).Scan(&managementValid))
+	require.True(t, managementValid, "Token exhaustion must still permit a complete native billing observation, not just two HTTP sends")
+	groupCommand := monitoringBudgetNodeCommand{Mode: "group", DSN: dsn, RedisAddress: options.Addr,
+		RedisDB: options.DB, Requests: 1, Tick: time.Now().UTC()}
+	for round := range 2 {
+		if round == 1 {
+			waitUntil(boundary.Add(150 * time.Millisecond))
+			groupCommand.Tick = time.Now().UTC()
+		}
+		left, right := startMonitoringBudgetNode(t, groupCommand, replies), startMonitoringBudgetNode(t, groupCommand, replies)
+		require.NotEqual(t, left.pid, right.pid)
+		for range 2 {
+			require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
+		}
+		left.wait()
+		right.wait()
+		var total, deferred, succeeded int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE status='deferred'
+ AND budget_deferral->>'reason'='token_limit' AND budget_deferral->>'scope'='global_minute'),
+ count(*) FILTER(WHERE status='success') FROM pelican_group_test_results WHERE plan_id=$1`, plan.ID).Scan(&total, &deferred, &succeeded))
+		require.Equal(t, round+1, total)
+		require.Equal(t, 1, deferred, "the first local budget denial is preserved, not classified as a supplier failure")
+		require.Equal(t, round, succeeded)
+		require.EqualValues(t, round, groupCalls.Load())
+		clone := startMonitoringBudgetNode(t, groupCommand, replies)
+		clone.wait()
+		require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
+		require.EqualValues(t, round, groupCalls.Load(), "fresh process cannot replay the completed or locally deferred nominal round")
+		probe := startMonitoringBudgetNode(t, monitoringBudgetNodeCommand{DSN: dsn, Site: groupUpstream.URL,
+			Path: "/tenant/v1/responses", Method: http.MethodPost, Requests: 1,
+			Header: http.Header{"Authorization": {"Bearer unrelated-final-fixture"}}}, replies)
+		require.Equal(t, monitoringBudgetNodeReply{Reason: "token_limit", Scope: "global_minute"}, receiveMonitoringBudgetReply(t, replies))
+		probe.wait()
+	}
+	v1.wait()
+	require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
+	require.EqualValues(t, 2, heads.Load(), "the original next V1 cycle may ping without fabricating generated Token usage")
+	require.EqualValues(t, 1, v1Calls.Load(), "the second native channel filled the new global Token window before V1's next generation")
+	history, err := monitors.ListHistory(ctx, m.ID, "", 10)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	current, err := monitors.GetByID(ctx, m.ID)
+	require.NoError(t, err)
+	require.Equal(t, prior.LastCheckedAt, current.LastCheckedAt, "a local global-token deferral never refreshes V1 health")
+	var oldTokens, newTokens, requests, tokens, downstream, leases, pendingPlans int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT
+ (SELECT COALESCE(sum(tokens_used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_minute' AND bucket_start<$1),
+ (SELECT COALESCE(sum(tokens_used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_minute' AND bucket_start>=$1),
+ (SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_day'),
+ (SELECT COALESCE(sum(tokens_used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_day'),
+ (SELECT count(*) FROM usage_logs),
+ (SELECT count(*) FROM monitoring_probe_budget_leases WHERE released_at IS NULL),
+ (SELECT count(*) FROM pelican_group_test_plans WHERE running_until IS NOT NULL)`, boundary).Scan(&oldTokens, &newTokens, &requests, &tokens, &downstream, &leases, &pendingPlans))
+	require.EqualValues(t, 7, oldTokens)
+	require.EqualValues(t, 7, newTokens)
+	require.EqualValues(t, 6, requests, "V1 HEAD/model, two management calls, recovered group model and V1's next HEAD")
+	require.EqualValues(t, 14, tokens)
+	require.Zero(t, downstream)
+	require.Zero(t, leases)
+	require.Zero(t, pendingPlans)
+	var groupResults int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM pelican_group_test_results WHERE plan_id=$1`, plan.ID).Scan(&groupResults))
+	require.Equal(t, 2, groupResults, "overlapping and rebuilt native executors must not add duplicate deferred or successful rounds")
+	summary, err := budget.Summary(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, summary.UsageReported)
+	require.Zero(t, summary.UsageUnknown)
+	require.Zero(t, summary.UsagePending)
+	require.Zero(t, summary.ActiveRequests)
+	require.Zero(t, monitoringFairWaiters(t, db))
+	var accountAfter string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, a.ID).Scan(&accountAfter))
+	require.Equal(t, accountBefore, accountAfter)
+	active, err := NewConcurrencyCache(rdb, 1, 60).GetAccountConcurrency(ctx, a.ID)
+	require.NoError(t, err)
+	require.Zero(t, active)
+	require.Zero(t, invalid.Load())
+	t.Log("native V1/group/billing crossed two real UTC Token windows on independent sites/Keys: six physical requests, fourteen actual tokens, local deferrals never renewed health, no duplicate nominal rounds or downstream charges")
+}
