@@ -61,6 +61,7 @@ type MonitoringProbeCoverage struct {
 	BillingScopes       *MonitoringProbeCoverageBillingScopes       `json:"billing_scopes,omitempty"`
 	PeriodicSites       *MonitoringProbeCoveragePeriodicSites       `json:"periodic_sites,omitempty"`
 	PeriodicCredentials *MonitoringProbeCoveragePeriodicCredentials `json:"periodic_credentials,omitempty"`
+	CandidateCapacity   *MonitoringProbeCandidateCapacity           `json:"candidate_capacity,omitempty"`
 	CNQuotaCycle        *CNMonitoringRuntime                        `json:"cn_quota_cycle,omitempty"`
 	OllamaUsage         *OllamaMonitoringRuntime                    `json:"ollama_usage,omitempty"`
 	OpenCodeUsage       *UsageMonitoringRuntime                     `json:"opencode_usage,omitempty"`
@@ -276,9 +277,11 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 			}
 		}
 	}
-	result.compileSchedules(plans, periodicSites, periodicKeys)
+	var candidates monitoringCandidateDemand
+	result.compileSchedules(plans, periodicSites, periodicKeys, &candidates)
 	result.compileCandy(candy)
 	result.compileActive(active, periodicSites, periodicKeys)
+	candidates.finish(result, policy, periodicSites, periodicKeys)
 	result.PeriodicSites.Sites = int64(len(periodicSites))
 	for _, requests := range periodicSites {
 		if requests > result.PeriodicSites.MaxRequestsPerDay {
@@ -523,7 +526,7 @@ func (c *MonitoringProbeCoverage) compileCandy(probes []ChannelMonitorV2CandyPro
 	}
 }
 
-func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCoveragePlan, sites, credentials map[string]int64) {
+func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCoveragePlan, sites, credentials map[string]int64, candidates *monitoringCandidateDemand) {
 	// Reuse each cron expansion across accounts/models. Even 10,000 identical
 	// plans expand only once, with at most 1,440 minute slots in this UTC day.
 	type cadence struct {
@@ -532,7 +535,11 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 	}
 	runs := make(map[cadence]int64)
 	poolScopes := make(map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary)
-	jevScopes := make(map[*ContentModerationConfig]monitoringCoverageNativeScope)
+	type jevScope struct {
+		scope  monitoringCoverageNativeScope
+		choice *monitoringCoverageChoice
+	}
+	jevScopes := make(map[*ContentModerationConfig]jevScope)
 	for _, target := range plans {
 		plan, cfg := &target.Plan, target.Plan.PelicanConfig
 		if !plan.Enabled {
@@ -637,10 +644,11 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			calls += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
 		}
 		answerScopes := monitoringCoverageAdaptiveScopes(target)
+		var answerChoice *monitoringCoverageChoice
 		if len(answerScopes) == 0 {
 			site, keys, known := monitoringCoverageScheduledScope(target)
 			if target.Group {
-				site, keys, known = monitoringCoverageGroupScope(target, poolScopes)
+				site, keys, known, answerChoice = monitoringCoverageGroupScope(target, poolScopes)
 			}
 			answerScopes = []monitoringCoverageNativeScope{{site, keys, known}}
 		} else {
@@ -667,17 +675,21 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			}
 			siteKnown = siteKnown && scope.site != ""
 			keyKnown = keyKnown && scope.known
+			if target.Group {
+				candidates.add(answerChoice, scopeCalls, scope.site, scope.keys, scope.known)
+			}
 		}
 		if judge > 0 {
-			judgeSite, judgeKeys, judgeKeysKnown := monitoringCoverageJudgeScope(target, poolScopes)
+			judgeSite, judgeKeys, judgeKeysKnown, judgeChoice := monitoringCoverageJudgeScope(target, poolScopes)
 			if cfg.Quality.Judge.Kind == "jev" && cfg.Quality.Judge.GroupID == 0 && cfg.Quality.Judge.ModelID == "" {
 				scope, found := jevScopes[target.JevConfig]
 				if !found {
-					scope = monitoringCoverageJevScope(target.JevConfig)
+					scope.scope, scope.choice = monitoringCoverageJevScope(target.JevConfig)
 					jevScopes[target.JevConfig] = scope
 				}
-				judgeSite, judgeKeys, judgeKeysKnown = scope.site, scope.keys, scope.known
+				judgeSite, judgeKeys, judgeKeysKnown, judgeChoice = scope.scope.site, scope.scope.keys, scope.scope.known, scope.choice
 			}
+			candidates.add(judgeChoice, count*judge, judgeSite, judgeKeys, judgeKeysKnown)
 			if judgeSite != "" {
 				if count > 0 {
 					sites[judgeSite] += count * judge
@@ -708,23 +720,32 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 	}
 }
 
-func monitoringCoverageJevScope(cfg *ContentModerationConfig) monitoringCoverageNativeScope {
+func monitoringCoverageJevScope(cfg *ContentModerationConfig) (monitoringCoverageNativeScope, *monitoringCoverageChoice) {
 	if cfg == nil {
-		return monitoringCoverageNativeScope{}
+		return monitoringCoverageNativeScope{}, nil
 	}
 	keys := cfg.apiKeys()
 	if len(keys) == 0 {
-		return monitoringCoverageNativeScope{}
+		return monitoringCoverageNativeScope{}, nil
 	}
+	summary := &monitoringCoveragePoolScopeSummary{sites: make(map[string]int), keys: make(map[string]int)}
 	var site string
 	for i, key := range keys {
 		endpoint, err := typesafe.SystemOneURL(cfg.keyBaseURL(key))
 		if err != nil {
-			return monitoringCoverageNativeScope{}
+			return monitoringCoverageNativeScope{}, nil
 		}
 		candidate, err := CanonicalNewAPISite(strings.TrimSuffix(endpoint, typesafe.SystemOnePath))
 		if err != nil {
-			return monitoringCoverageNativeScope{}
+			return monitoringCoverageNativeScope{}, nil
+		}
+		summary.sites[candidate]++
+		request := &http.Request{Header: http.Header{"Authorization": {"Bearer " + key}}}
+		fingerprints := config.UpstreamCredentialFingerprints(request)
+		if len(fingerprints) != 1 || fingerprints[0] == config.UnverifiedUpstreamCredential {
+			summary.unknown++
+		} else {
+			summary.keys[fingerprints[0]]++
 		}
 		if i == 0 {
 			site = candidate
@@ -740,7 +761,7 @@ func monitoringCoverageJevScope(cfg *ContentModerationConfig) monitoringCoverage
 			common = nil
 		}
 	}
-	return monitoringCoverageNativeScope{site: site, keys: common, known: len(common) == 1}
+	return monitoringCoverageNativeScope{site: site, keys: common, known: len(common) == 1}, &monitoringCoverageChoice{summary: summary}
 }
 
 type monitoringCoveragePoolScopeKey struct {
@@ -764,30 +785,30 @@ type monitoringCoveragePoolScopeSummary struct {
 
 // Ordinary graders use their complete group membership and exclude only the
 // tested account. Group answers separately supply the wider all-mode pool.
-func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool) {
+func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool, *monitoringCoverageChoice) {
 	cfg, group := target.Plan.PelicanConfig, target.JudgeGroup
 	if target.Group || target.Plan.AccountID <= 0 || cfg == nil || cfg.Quality == nil || cfg.Quality.Judge == nil || group == nil || !group.Complete {
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	judge := cfg.Quality.Judge
 	if (judge.Kind != "" && judge.Kind != "llm") || judge.GroupID <= 0 || judge.GroupID != group.ID || strings.TrimSpace(judge.ModelID) == "" {
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	return monitoringCoveragePoolScope(group, judge.ModelID, target.Plan.AccountID, cache)
 }
 
-func monitoringCoverageGroupScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool) {
+func monitoringCoverageGroupScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool, *monitoringCoverageChoice) {
 	pool, cfg := target.AnswerGroup, target.Plan.PelicanConfig
 	if !target.Group || pool == nil || pool.Group == nil || pool.ID <= 0 || pool.Group.ID != pool.ID || !pool.Group.IsActive() ||
 		pool.Group.ClaudeCodeOnly || pool.Group.RequireOAuthOnly || pool.Group.FallbackGroupID != nil ||
 		cfg == nil || (cfg.TestChannel != "" && cfg.TestChannel != "native") || cfg.Quality != nil || len(cfg.ModelIDs) != 0 ||
 		(cfg.QuestionKind != "" && cfg.QuestionKind != "pelican") || strings.TrimSpace(target.Plan.ModelID) == "" {
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	switch pool.Group.Platform {
 	case PlatformOpenAI, PlatformAnthropic, PlatformGemini:
 	default:
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	return monitoringCoveragePoolScope(pool, target.Plan.ModelID, 0, cache)
 }
@@ -795,9 +816,9 @@ func monitoringCoverageGroupScope(target MonitoringProbeCoveragePlan, cache map[
 // A candidate array may be shared by many groups in the same snapshot. Its
 // immutable slice identity avoids O(groups*accounts) rescans; self exclusion
 // remains local to the ordinary grader, never the group answer's pool.
-func monitoringCoveragePoolScope(group *MonitoringProbeCoveragePool, model string, excludedID int64, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool) {
+func monitoringCoveragePoolScope(group *MonitoringProbeCoveragePool, model string, excludedID int64, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool, *monitoringCoverageChoice) {
 	if group == nil || !group.Complete || len(group.Accounts) == 0 {
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	key := monitoringCoveragePoolScopeKey{first: &group.Accounts[0], count: len(group.Accounts), model: model}
 	summary := cache[key]
@@ -805,10 +826,10 @@ func monitoringCoveragePoolScope(group *MonitoringProbeCoveragePool, model strin
 		summary = &monitoringCoveragePoolScopeSummary{members: make(map[int64]monitoringCoverageNativeScope), sites: make(map[string]int), keys: make(map[string]int)}
 		for _, account := range group.Accounts {
 			if account.ID <= 0 {
-				return "", nil, false
+				return "", nil, false, nil
 			}
 			if _, duplicate := summary.members[account.ID]; duplicate {
-				return "", nil, false
+				return "", nil, false, nil
 			}
 			if len(summary.members) < len(summary.first) {
 				summary.first[len(summary.members)] = account.ID
@@ -839,7 +860,7 @@ func monitoringCoveragePoolScope(group *MonitoringProbeCoveragePool, model strin
 		}
 	}
 	if remaining == 0 {
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	seedID := summary.first[0]
 	if seedID == excludedID {
@@ -869,7 +890,7 @@ func monitoringCoveragePoolScope(group *MonitoringProbeCoveragePool, model strin
 			common = append(common, credential)
 		}
 	}
-	return site, common, unknown == 0 && len(common) > 0 && keyCount == remaining*len(common)
+	return site, common, unknown == 0 && len(common) > 0 && keyCount == remaining*len(common), &monitoringCoverageChoice{summary, excludedID}
 }
 
 // Both ordinary footprint compilers use the same route/credential boundary.

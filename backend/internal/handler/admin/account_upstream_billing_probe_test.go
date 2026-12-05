@@ -21,6 +21,7 @@ import (
 type handlerMonitoringBudgetRepo struct {
 	service.MonitoringProbeBudgetRepository
 	settings service.MonitoringProbeBudgetSettings
+	plans    []service.MonitoringProbeCoveragePlan
 }
 
 type scheduledCoverageDeniedRepo struct{ reusePlanRepo }
@@ -76,7 +77,7 @@ func (r *handlerMonitoringBudgetRepo) PreviewCoverage(_ context.Context, s servi
 	if s.Revision != r.settings.Revision {
 		return nil, service.ErrMonitoringProbeBudgetConflict
 	}
-	return service.CompileMonitoringProbeCoverage(s, service.UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 30}, nil, true, nil, true, nil, true, nil, true, time.Now()), nil
+	return service.CompileMonitoringProbeCoverage(s, service.UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 30}, nil, true, r.plans, true, nil, true, nil, true, time.Now()), nil
 }
 
 func TestAccountHandlerMonitoringProbeCoverage(t *testing.T) {
@@ -146,6 +147,56 @@ func TestAccountHandlerMonitoringProbeCoverage(t *testing.T) {
 	require.Contains(t, wGet.Body.String(), tests.ResponsesCapabilityRuntime().InstanceID)
 	require.Contains(t, wGet.Body.String(), `"last_finished_at":null`)
 	require.EqualValues(t, 0, repo.settings.Revision, "preview is not a settings write")
+	t.Run("candidate capacity uses the original preview and summary contracts", func(t *testing.T) {
+		now := time.Now()
+		pool := &service.MonitoringProbeCoveragePool{ID: 8, Group: &service.Group{ID: 8, Platform: service.PlatformOpenAI, Status: service.StatusActive}, Complete: true,
+			Accounts: []service.Account{
+				{ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://candidate-a.invalid/v1", "api_key": "candidate-private-a"}},
+				{ID: 2, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://candidate-b.invalid/v1", "api_key": "candidate-private-b"}},
+			}}
+		repo.plans = []service.MonitoringProbeCoveragePlan{{Group: true, AnswerGroup: pool, Plan: service.ScheduledTestPlan{
+			Enabled: true, ModelID: "model-a", CronExpression: "* * * * *", NextRunAt: &now,
+			PelicanConfig: &service.PelicanTestConfig{QuestionKind: "pelican", ParallelCount: 3},
+		}}}
+		repo.settings.RequestsPerDay, repo.settings.RequestsPerMinute, repo.settings.SiteRequestsPerMinute, repo.settings.KeyRequestsPerMinute, repo.settings.RecoveryReservePercent = 100000, 100, 1, 1, 0
+		for _, enforce := range []bool{false, true} {
+			repo.settings.Enabled = enforce
+			body, err := json.Marshal(repo.settings)
+			require.NoError(t, err)
+			for _, method := range []string{http.MethodPost, http.MethodGet} {
+				path := "/preview"
+				if method == http.MethodGet {
+					path = "/budget"
+				}
+				req := httptest.NewRequest(method, path, bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, req)
+				require.Equal(t, http.StatusOK, response.Code)
+				require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+				var result struct {
+					Data json.RawMessage `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
+				data := result.Data
+				if method == http.MethodGet {
+					var summary service.MonitoringProbeBudgetSummary
+					require.NoError(t, json.Unmarshal(data, &summary))
+					data, err = json.Marshal(summary.Coverage)
+					require.NoError(t, err)
+				}
+				var coverage service.MonitoringProbeCoverage
+				require.NoError(t, json.Unmarshal(data, &coverage))
+				require.Equal(t, !enforce, coverage.CanSave)
+				require.NotNil(t, coverage.CandidateCapacity)
+				require.Equal(t, "scheduled_choices_v1", coverage.CandidateCapacity.Scope)
+				require.EqualValues(t, 1440, *coverage.CandidateCapacity.SharedKeys.ShortfallRequestsPerDay)
+				require.NotContains(t, response.Body.String(), "candidate-private")
+				require.NotContains(t, response.Body.String(), ".invalid")
+			}
+		}
+		require.Zero(t, repo.settings.Revision, "both preview and summary remain read-only")
+	})
 	h.SetUpstreamBillingProbeService(nil)
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest("POST", "/preview", bytes.NewReader(raw))

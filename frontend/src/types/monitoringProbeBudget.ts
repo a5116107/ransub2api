@@ -114,6 +114,25 @@ export interface MonitoringProbeCoverage {
   billing_scopes?: MonitoringProbeCoverageBillingScopes | null
   periodic_sites?: MonitoringProbeCoveragePeriodicSites | null
   periodic_credentials?: MonitoringProbeCoveragePeriodicCredentials | null
+  candidate_capacity?: MonitoringProbeCandidateCapacity | null
+}
+
+export interface MonitoringProbeCandidateDimension {
+  evaluated_targets: number
+  unresolved_targets: number
+  cohorts: number
+  candidate_buckets: number
+  minimum_requests_per_day: number
+  assignable_requests_per_day: number | null
+  shortfall_requests_per_day: number | null
+  bounded: boolean
+}
+
+export interface MonitoringProbeCandidateCapacity {
+  version: number
+  scope: string
+  sites: MonitoringProbeCandidateDimension
+  shared_keys: MonitoringProbeCandidateDimension
 }
 
 export interface MonitoringProbeGroupQueues {

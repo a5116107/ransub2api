@@ -766,7 +766,7 @@ func TestMonitoringProbeCoverageJevScope(t *testing.T) {
 				require.EqualValues(t, 288, view.MinimumTotalRequestsPerDay)
 			}
 			if scenario == "default_site" {
-				scope := monitoringCoverageJevScope(jev)
+				scope, _ := monitoringCoverageJevScope(jev)
 				endpoint, err := typesafe.SystemOneURL("")
 				require.NoError(t, err)
 				site, err := CanonicalNewAPISite(strings.TrimSuffix(endpoint, typesafe.SystemOnePath))
@@ -939,6 +939,64 @@ func TestMonitoringProbeCoverageGroupNativeCommonScope(t *testing.T) {
 	}
 }
 
+func TestMonitoringProbeCoverageCandidateJointCapacity(t *testing.T) {
+	now := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	for _, scenario := range []string{"shortfall", "fits", "shared credential", "fixed demand", "opaque member", "truncated", "zero runs", "enforcement disabled"} {
+		t.Run(scenario, func(t *testing.T) {
+			plan := coveragePlan(now, true, "* * * * *", 0, 3, "none")
+			plan.Plan.PelicanConfig.QuestionKind = "pelican"
+			pool := &MonitoringProbeCoveragePool{ID: 8, Group: &Group{ID: 8, Platform: PlatformOpenAI, Status: StatusActive}, Complete: true}
+			for i := range 2 {
+				a := coverageAccounts(1)[0].Account
+				a.ID = int64(i + 1)
+				a.Credentials["base_url"], a.Credentials["api_key"] = fmt.Sprintf("https://candidate-%d.invalid/tenant/v1", i), fmt.Sprintf("candidate-key-%d", i)
+				pool.Accounts = append(pool.Accounts, a)
+			}
+			plan.AnswerGroup = pool
+			policy := DefaultMonitoringProbeBudgetSettings()
+			policy.Enabled, policy.RequestsPerDay, policy.RequestsPerMinute, policy.SiteRequestsPerMinute, policy.KeyRequestsPerMinute, policy.RecoveryReservePercent = true, 100000, 100, 1, 1, 0
+			plans := []MonitoringProbeCoveragePlan{plan}
+			wantSave := false
+			switch scenario {
+			case "fits":
+				plan.Plan.PelicanConfig.ParallelCount, wantSave = 2, true
+			case "shared credential":
+				pool.Accounts[1].Credentials["api_key"] = pool.Accounts[0].Credentials["api_key"]
+			case "fixed demand":
+				plan.Plan.PelicanConfig.ParallelCount = 2
+				fixed := coveragePlan(now, false, "* * * * *", 0, 1, "none")
+				fixed.Account, fixed.Plan.AccountID = &pool.Accounts[0], pool.Accounts[0].ID
+				plans = append(plans, fixed)
+			case "opaque member":
+				pool.Accounts[1].Type, wantSave = AccountTypeOAuth, true
+			case "truncated":
+				pool.Complete, wantSave = false, true
+			case "zero runs":
+				future := now.Add(4 * 24 * time.Hour)
+				plan.Plan.NextRunAt, wantSave = &future, true
+			case "enforcement disabled":
+				policy.Enabled, wantSave = false, true
+			}
+			plans[0] = plan
+			view := CompileMonitoringProbeCoverage(policy, UpstreamBillingProbeSettings{IntervalMinutes: 30}, nil, true, plans, true, nil, true, nil, true, now)
+			require.Equal(t, wantSave, view.CanSave, "candidate choices cannot manufacture extra site/key capacity")
+			if scenario == "shortfall" || scenario == "fixed demand" {
+				require.Contains(t, view.BlockingReasons, "candidate_site_capacity")
+				require.Contains(t, view.BlockingReasons, "candidate_key_capacity")
+				require.Zero(t, view.PeriodicSites.OverLimitSites, "the missing proof concerns an entire candidate subset, not one mandatory site")
+				require.Zero(t, view.PeriodicCredentials.OverLimitCredentialGroups)
+			}
+			data, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.NotContains(t, string(data), "candidate-0.invalid")
+			require.NotContains(t, string(data), "candidate-key-")
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal(data, &raw))
+			require.Contains(t, raw, "candidate_capacity")
+		})
+	}
+}
+
 func TestMonitoringProbeCoverageGroupSharesImmutableInventoryCache(t *testing.T) {
 	base := coverageAccounts(1)[0].Account
 	base.ID = 1
@@ -950,7 +1008,7 @@ func TestMonitoringProbeCoverageGroupSharesImmutableInventoryCache(t *testing.T)
 	plan.Plan.PelicanConfig.QuestionKind = "pelican"
 	for id := int64(1); id <= 100; id++ {
 		plan.AnswerGroup = &MonitoringProbeCoveragePool{ID: id, Group: &Group{ID: id, Platform: PlatformOpenAI, Status: StatusActive}, Complete: true, Accounts: accounts}
-		site, keys, known := monitoringCoverageGroupScope(plan, cache)
+		site, keys, known, _ := monitoringCoverageGroupScope(plan, cache)
 		require.Equal(t, "https://shared-pool.invalid", site)
 		require.Len(t, keys, 1)
 		require.True(t, known)
@@ -962,17 +1020,17 @@ func TestMonitoringProbeCoverageGroupSharesImmutableInventoryCache(t *testing.T)
 	judge.Plan.PelicanConfig.Quality.Judge.GroupID = pool.ID
 	judge.Plan.PelicanConfig.Quality.Judge.ModelID = plan.Plan.ModelID
 	judge.JudgeGroup = pool
-	_, _, known := monitoringCoverageJudgeScope(judge, cache)
+	_, _, known, _ := monitoringCoverageJudgeScope(judge, cache)
 	require.False(t, known, "a grader still excludes the tested account even when it shares a cached group inventory")
-	_, _, known = monitoringCoverageGroupScope(plan, cache)
+	_, _, known, _ = monitoringCoverageGroupScope(plan, cache)
 	require.True(t, known, "grader self exclusion must not mutate the shared group summary")
 	pool.Complete = false
-	_, _, known = monitoringCoverageGroupScope(plan, cache)
+	_, _, known, _ = monitoringCoverageGroupScope(plan, cache)
 	require.False(t, known, "a cached complete summary must not revive truncated inventory")
 	pool.Complete = true
 	accounts[0].Credentials["api_key"] = "new-private-key"
 	fresh := make(map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary)
-	_, keys, known := monitoringCoverageGroupScope(plan, fresh)
+	_, keys, known, _ := monitoringCoverageGroupScope(plan, fresh)
 	require.True(t, known)
 	require.Equal(t, []string{config.UpstreamKeyFingerprint("new-private-key")}, keys, "a new SQL snapshot compiles the new final credential")
 }
@@ -1003,7 +1061,7 @@ func TestMonitoringProbeCoverageJudgeCacheExclusionAndInvalidation(t *testing.T)
 	view = compile()
 	require.EqualValues(t, 2, view.PeriodicSites.UnresolvedScheduledTargets, "a later compile must not reuse a now-stale native scope")
 	group.Accounts = append(group.Accounts, group.Accounts[0])
-	_, keys, known := monitoringCoverageJudgeScope(plans[0], nil)
+	_, keys, known, _ := monitoringCoverageJudgeScope(plans[0], nil)
 	require.Empty(t, keys, "duplicate/ambiguous candidate identity is not proof")
 	require.False(t, known)
 }
@@ -1075,7 +1133,7 @@ func TestMonitoringProbeCoverageJudgePhysicalFailover(t *testing.T) {
 			require.Equal(t, slots.acquired, slots.released)
 			require.Len(t, budget.requests, 2)
 			plan := MonitoringProbeCoveragePlan{Plan: ScheduledTestPlan{AccountID: 1, PelicanConfig: cfg}, JudgeGroup: &MonitoringProbeCoveragePool{ID: cfg.Quality.Judge.GroupID, Complete: true, Accounts: accounts.accounts}}
-			site, keys, _ := monitoringCoverageJudgeScope(plan, nil)
+			site, keys, _, _ := monitoringCoverageJudgeScope(plan, nil)
 			for _, attempt := range budget.requests {
 				if site != "" {
 					require.Equal(t, monitoringProbeHash(site), attempt.SiteHash)
@@ -1358,7 +1416,7 @@ func TestMonitoringProbeCoverageFixedJudgeCommonScope(t *testing.T) {
 			case "self only":
 				pool.Accounts = pool.Accounts[:1]
 			}
-			site, keys, known := monitoringCoverageJudgeScope(plan, nil)
+			site, keys, known, _ := monitoringCoverageJudgeScope(plan, nil)
 			if scenario == "fixed common" {
 				require.Equal(t, "https://fixed-judge.invalid/tenant", site)
 				require.Equal(t, []string{config.UpstreamKeyFingerprint("fixed-judge-private")}, keys)

@@ -6602,3 +6602,22 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 最终原92783已exit0：等价switch后的固定/实际HTTP原用例双轮Win race3.363s/Linux0.391s、最终Windows三包vet，以及service/...和repository/...完整unit,integration原规则串行各0 issues。原94833已通过的双平台全cmd/三包vet，生产hash13d52d2adee3不变继续复用；原大回归Win/Linux1756与PG278证据按原1e1c87176225来源保留，最终switch/static按fd994877fe5f来源单独绑定，不把不匹配输入说成全套重跑。D8.21/12.1.70及原任务行标本地done，原28项20done/8进行中不变，父D8/动态候选容量/跨通道公平/多节点及生产仍开放。
 - 收尾检查旧测试入口引用0、共有helper恰有固定/adaptive两个生产调用、冲突/新增债务标记0；task GOTMPDIR下go-build目录0，Go/测试/lint消费者均退出并自动回收编译scratch。原外部证据目录保留5个最小latest（含最终switch）而非副本源码/依赖；无新clone/venv/浏览器/镜像/前端构建。旧拒删/未知Docker及共享cache保持，不绕过宿主限制/不把Git干净称磁盘回收，只提交同步原自有研发分支，不CI/PR/发行/生产。
+
+## 2026-12-05 D8.22：候选联合容量必要条件
+
+- 上轮是进展，D8.21已提交/同步cba623462，当前单H工作树/原分支/index干净。继续父D8联合容量，不再逐供应商开新实现。原共同scope只看必经桶，候选散布不同桶时可能漏报候选子集总量不足。已先保存12.1.71/原任务行/STATE合同：沿原编译同快照原生group/普通LLM/JEV清单，扣原固定需求后做有界最大流必要条件；仅输出计数/缺口/未核，不预留/择路/泄密、不新增依赖/worker/配置，multi-key按乐观单Key松弛避免误拒，超限不从部分流宣称不足。原UI只接同一后端结果，不新定价器/页面，实际共享预算/业务粘性保持。原28项20done/8进行中不变，不CI/PR/生产。
+
+- 原43395新单测exit1/service1.504s，真实shortfall/fixed demand两叶例应拒却CanSave，其他叶例缺新计数合同（非算法故障）；真实PG28002也exit1/repository15.105s，site/key两维候选2×1440却需求4320仍可保存。已按原编译入口补候选联合必要条件，复用同一pool summary与自排除、JEV原Key池；固定消耗仍原map，候选不重复计入全局。原未导出scope helper增加返回内部choice证据并原位更新所有调用点，非公开DTO兼容shim；新容量纯函数/有界求解在原service命名域，不新增运行服务或依赖，原预算规则/账户CRUD/业务调度保持。
+
+- 接续首轮真实PG候选joint/snapshot通过（repository18.962s，site/key拒存/原子回滚、降并行和停用恢复、RR新旧候选及零计数/零账）；前端首137通过但vue-tsc报nullable计数不匹配，原位扩displayUsage接收null，补双语中止未知用例后146pass/类型与5文件ESLint均0。Windows首race专项exit1的唯一行为失败是新JEV夹具直接传存储TypeSafe嵌套配置，未走原有效引擎解析；沿ParseQualityJevConfig纠正夹具，首次误把返回reason string作error导致编译1，继而按真实签名断言空reason/非空配置，不改生产鉴权/判题。原HTTP夹具复用真实编译器补POST/GET、只读/双模式及隐私合同（handler1.321s已过）。终稿Go冻结后扩大双平台/真实SQL/静态，未把中间失败说成通过。
+
+- 首扩大Win双轮race终态2244pass/0fail/0skip（service33.422s、admin1.505s，含父子/重复轮次）。真实PG扩大首轮128pass/8fail/0skip，失败集中旧HTTP隐私断言把新候选计数对象的`credentials`字段名当成原始凭据；未删除或弱化隐私断言，改未发布的新DTO维度名为`shared_keys`，前后端/新测试原位统一。沿原HTTP/PG测试夹具再加候选site/key双叶，保留原401/403、no-store、原子拒存/409/恢复、零账与普通草稿不落库；不新建旁路接口。原Windows vet和全cmd均0，但PATH中的lint由Go1.26构建，拒绝Go1.27.4源码并exit3；切已存在的`H:/Root/tools/golangci-lint-v2.15.0-go1.27.4.exe`，不下载工具/降规则。
+- 原浏览器夹具首次用于Vite dev时把/src/api源码也当API拦截而MIME错误，原位将路由收窄到真实/api URL；一次窄屏断言发生在旧sidebar过渡未结束，补等待真实页面布局稳定再读，不改产品CSS。最终首浏览器中文/英文×390/1440及候选六态/保存拒绝/冲突恢复共16检查，errors/failedRequests/unhandledPaths均空；仅合成API本地UI证据，不冒充PG或生产。后续跟随shared_keys终稿重验。
+
+- 新HTTP候选/原七种保存门共14通过事件（repository50.071s，0fail/skip），raw credentials安全断言保持；shared_keys只是计数维度名，无新增鉴权/选路。收尾资源审查补共享库存重复调用反例：原options缓存每次仍重建签名，AllocsPerRun真实红为2，原位缓存聚合cohort索引，未知缓存为-1，移除重复签名/扫描；不新增缓存实例或配置。终稿7Go聚合887fb1454145b1ad2c65185c3f21766d2d5f7b5401ab1eb4bc7d136a1bdd359b，Windows49061/真实PG66851/原静态46004跟同源；未变前端终稿146pass、类型与lint均0。Linux原33649沿现有工具链/缓存仍编译，跟最终源补受影响验收，不重建源码或环境。
+
+- 终稿Windows49061双轮race exit0：2244pass/0fail/0skip，service33.447s/admin1.511s，缓存索引0分配与96组独立穷举/有界中止、原组/判题/故障恢复通过。终稿真实PG66851全Coverage已exit0/repository329.666s：138pass/0fail/0skip，含原7种HTTP门+新2候选维度、401/403/409、保存前重读/快照/原子回滚/调额降频停用恢复、零账与候选不泄密。其源匹配7Go887fb1454145，不把先前8个HTTP隐私字段断言失败抹除。初Linux33649双轮2244通过，因最末缓存索引优化发生在其编译后，另26511沿已暖同cache补最终服务/管理员同范围、vet和全cmd；静态46004已vet/build0，完整规则仍待终态。
+
+- 最终shared_keys浏览器沿原脚本/端口再次16项通过，errors/failedRequests/unhandledPaths均空，四张候选中英窄宽截图原位覆盖；原API故障/布局过渡原因已存证。两轮task Vite/Edge消费者全部退出，无18442监听或已知子进程；只删除本轮已被终稿替代的失败截图108456B（路径先核/非链接），保留原脚本、最小JSON与成功截图、兼容缓存及历史拒删资源。未新增构建副本/源码树/依赖树/镜像；不把Git干净称历史磁盘回收。
+
+- 终稿Linux26511已自然exit0：同范围双轮2244pass/0fail/0skip（CGO0、非race，service4.061s/admin0.247s），三包unit,integration vet及全部cmd构建均0；不以其替代Win竞态证据。Windows46004也终态exit0，service/repository/admin三包完整原规则串行各0 issues，未fast/diff/过滤或新增抑制；原错误Go1.26工具链exit3仍保留。按相同7Go887fb1454145与匹配的Win2244/PG138/UI146/浏览器16证据，12.1.71/D8.22任务行及STATE子项标本地done；原28项20done/8进行中不变，不外推全scope/跨通道公平、多节点、完整产品资格或生产。外部原d8-22-verification.latest.json保留最小源hash和实际命令结果，无平行任务台账。只在唯一H树/原自有研发分支提交同步，不CI/PR/发行/部署。

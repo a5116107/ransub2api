@@ -95,6 +95,20 @@
             <p v-else class="mt-2 font-medium">{{ t(`${prefix}.periodicCredentialsUnavailable`) }}</p>
             <p class="mt-2 text-xs">{{ t(`${prefix}.periodicCredentialsHint`) }}</p>
           </div>
+          <div class="mt-4 border-t border-amber-300 pt-3 dark:border-amber-800" data-testid="probe-budget-candidate-capacity">
+            <h5 class="font-semibold">{{ t(`${prefix}.candidateCapacityTitle`) }}</h5>
+            <dl v-if="candidateCapacity" class="mt-3 grid gap-3 sm:grid-cols-2">
+              <div v-for="kind in (['sites', 'shared_keys'] as const)" :key="kind">
+                <dt>{{ t(`${prefix}.${kind === 'sites' ? 'candidateSites' : 'candidateCredentials'}`) }}</dt>
+                <dd class="mt-1 font-medium" :data-testid="`candidate-${kind}-verdict`">{{ candidateVerdict(candidateCapacity[kind]) }}</dd>
+                <dd class="mt-1">{{ t(`${prefix}.candidateValuesLabel`) }}</dd>
+                <dd class="font-mono" :data-testid="`candidate-${kind}-values`">{{ candidateCapacity[kind].minimum_requests_per_day }} / {{ displayUsage(candidateCapacity[kind].assignable_requests_per_day) }} / {{ displayUsage(candidateCapacity[kind].shortfall_requests_per_day) }}</dd>
+                <dd class="mt-1 text-xs">{{ t(`${prefix}.candidateCounts`, { evaluated: candidateCapacity[kind].evaluated_targets, unknown: candidateCapacity[kind].unresolved_targets, buckets: candidateCapacity[kind].candidate_buckets }) }}</dd>
+              </div>
+            </dl>
+            <p v-else class="mt-2 font-medium">{{ t(`${prefix}.candidateUnavailable`) }}</p>
+            <p class="mt-2 text-xs">{{ t(`${prefix}.candidateHint`) }}</p>
+          </div>
           <div class="mt-4 border-t border-amber-300 pt-3 dark:border-amber-800" data-testid="probe-budget-scheduled-capacity">
             <h5 class="font-semibold">{{ t(`${prefix}.capacitySchedules`) }}</h5>
             <p class="mt-2">{{ t(`${prefix}.capacityPlanInventory`, { accounts: displayUsage(coverage.account_plans), groups: displayUsage(coverage.group_plans), unknown: displayUsage(coverage.unresolved_plans) }) }}</p>
@@ -209,7 +223,7 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
 import Toggle from '@/components/common/Toggle.vue'
 import MonitoringProbeQueueRuntime from './MonitoringProbeQueueRuntime.vue'
-import type { MonitoringProbeBudgetSummary, MonitoringProbeCoverage, UsageMonitoringRuntime, OllamaMonitoringRuntime } from '@/types/monitoringProbeBudget'
+import type { MonitoringProbeBudgetSummary, MonitoringProbeCoverage, MonitoringProbeCandidateDimension, UsageMonitoringRuntime, OllamaMonitoringRuntime } from '@/types/monitoringProbeBudget'
 
 const { t } = useI18n()
 const prefix = 'admin.settings.upstreamBillingProbe.budget'
@@ -250,6 +264,30 @@ const billingScopes = computed(() => {
     s.over_limit_credential_groups > s.credential_groups || s.new_api_authorization_groups > s.credential_groups) return null
   return s
 })
+const candidateCapacity = computed(() => {
+  const value = coverage.value?.candidate_capacity
+  if (!value || value.version !== 1 || value.scope !== 'scheduled_choices_v1' ||
+    !validCandidateDimension(value.sites) || !validCandidateDimension(value.shared_keys)) return null
+  return value
+})
+function validCandidateDimension(value: MonitoringProbeCandidateDimension | null | undefined): boolean {
+  if (!value || typeof value.bounded !== 'boolean') return false
+  const counts = [value.evaluated_targets, value.unresolved_targets, value.cohorts, value.candidate_buckets, value.minimum_requests_per_day]
+  if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || value.cohorts > value.evaluated_targets ||
+    (value.cohorts === 0) !== (value.evaluated_targets === 0) ||
+    (value.cohorts === 0) !== (value.candidate_buckets === 0) ||
+    (value.cohorts === 0) !== (value.minimum_requests_per_day === 0)) return false
+  const assigned = value.assignable_requests_per_day
+  const shortfall = value.shortfall_requests_per_day
+  if (assigned === null || shortfall === null) return assigned === null && shortfall === null && value.bounded
+  return Number.isSafeInteger(assigned) && assigned >= 0 && Number.isSafeInteger(shortfall) && shortfall >= 0 &&
+    assigned <= value.minimum_requests_per_day && shortfall === value.minimum_requests_per_day - assigned
+}
+function candidateVerdict(value: MonitoringProbeCandidateDimension): string {
+  const suffix = (value.shortfall_requests_per_day ?? 0) > 0 ? 'candidateExceeded'
+    : value.bounded ? 'candidateBounded' : value.unresolved_targets > 0 ? 'candidatePartial' : 'candidateNoShortfall'
+  return t(`${prefix}.${suffix}`)
+}
 const periodicSites = computed(() => {
   const s = coverage.value?.periodic_sites
   if (!s || s.version !== 2 || s.scope !== 'billing_v1_and_scheduled') return null
@@ -371,12 +409,12 @@ const tokenCounters = computed(() => summary.value ? [
   { label: 'minuteTokens', used: summary.value.minute_tokens, limit: summary.value.settings.tokens_per_minute ?? 0 },
   { label: 'dayTokens', used: summary.value.day_tokens, limit: summary.value.settings.tokens_per_day ?? 0 },
 ] : [])
-function displayUsage(value: number | undefined) {
+function displayUsage(value: number | null | undefined) {
   return Number.isSafeInteger(value) && Number(value) >= 0 ? value : t(`${prefix}.unknownUsage`)
 }
 
 function capacityReason(reason: string) {
-  const known = ['runner_capacity', 'minute_capacity', 'periodic_minute_capacity', 'day_capacity', 'site_capacity', 'key_capacity', 'billing_scope_unresolved', 'periodic_site_capacity', 'periodic_site_unresolved', 'periodic_key_capacity', 'periodic_key_unresolved', 'runner_no_headroom', 'invalid_interval', 'scheduled_unresolved', 'scheduled_inventory_truncated', 'candy_unresolved', 'candy_inventory_truncated', 'active_unresolved', 'active_inventory_truncated', 'active_quota_unestimated']
+  const known = ['runner_capacity', 'minute_capacity', 'periodic_minute_capacity', 'day_capacity', 'site_capacity', 'key_capacity', 'billing_scope_unresolved', 'periodic_site_capacity', 'periodic_site_unresolved', 'periodic_key_capacity', 'periodic_key_unresolved', 'candidate_site_capacity', 'candidate_key_capacity', 'candidate_scope_unresolved', 'candidate_capacity_bounded', 'runner_no_headroom', 'invalid_interval', 'scheduled_unresolved', 'scheduled_inventory_truncated', 'candy_unresolved', 'candy_inventory_truncated', 'active_unresolved', 'active_inventory_truncated', 'active_quota_unestimated']
   return t(`${prefix}.capacityReason.${known.includes(reason) ? reason : 'unknown'}`)
 }
 

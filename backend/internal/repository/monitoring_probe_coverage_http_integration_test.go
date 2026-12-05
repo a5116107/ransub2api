@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -22,15 +23,16 @@ import (
 )
 
 func TestMonitoringProbeCoveragePeriodicMinuteHTTPPostgres(t *testing.T) {
-	for _, scope := range []string{"minute", "site", "key", "judge_site", "judge_key", "jev_site", "jev_key"} {
+	for _, scope := range []string{"minute", "site", "key", "judge_site", "judge_key", "jev_site", "jev_key", "candidate_site", "candidate_key"} {
 		t.Run(scope, func(t *testing.T) { testMonitoringProbeCoverageHTTP(t, scope) })
 	}
 }
 
 func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
+	candidate := strings.HasPrefix(scope, "candidate_")
 	jev := strings.HasPrefix(scope, "jev_")
 	judge := jev || strings.HasPrefix(scope, "judge_")
-	scope = strings.TrimPrefix(strings.TrimPrefix(scope, "judge_"), "jev_")
+	scope = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(scope, "candidate_"), "judge_"), "jev_")
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
 	var account int64
@@ -62,9 +64,24 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 		callsPerSample = 2
 	}
 	native := service.NewScheduledTestService(repository.NewScheduledTestPlanRepository(db), nil)
-	plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true,
+	plan, err := native.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: !candidate,
 		MaxResults: 50, PelicanConfig: cfg})
 	require.NoError(t, err)
+	wantCalls := 2880 * callsPerSample
+	if candidate {
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=credentials||'{"base_url":"https://candidate-first.invalid/v1"}'::jsonb WHERE id=$1`, account)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `INSERT INTO accounts(name,platform,type,credentials) VALUES('candidate-second','openai','apikey','{"api_key":"minute-http-private-second","base_url":"https://candidate-second.invalid/v1"}')`)
+		require.NoError(t, err)
+		var group int64
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('HTTP candidate capacity','openai','active') RETURNING id`).Scan(&group))
+		now := time.Now()
+		_, err = repository.NewPelicanGroupTestRepository(db).CreatePlan(ctx, &service.PelicanGroupTestPlan{GroupID: group,
+			ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, NextRunAt: &now,
+			PelicanConfig: &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw fixture", ReasoningEffort: "medium", ParallelCount: 3}})
+		require.NoError(t, err)
+		wantCalls = 4320
+	}
 	budget := repository.NewMonitoringProbeBudgetRepository(db)
 	probe := service.NewUpstreamBillingProbeService(nil, nil, nil)
 	probe.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
@@ -118,6 +135,9 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 	}
 	setLimit(1)
 	reason := "periodic_" + scope + "_capacity"
+	if candidate {
+		reason = "candidate_" + scope + "_capacity"
+	}
 	for role, status := range map[string]int{"": 401, "user": 403, "observer": 403} {
 		require.Equal(t, status, request(role, http.MethodPost, "/preview", policy).Code)
 	}
@@ -128,10 +148,19 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 		Data service.MonitoringProbeCoverage `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(blocked.Body.Bytes(), &coverage))
-	require.EqualValues(t, 2880*callsPerSample, coverage.Data.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, wantCalls, coverage.Data.MinimumTotalRequestsPerDay)
 	require.EqualValues(t, 100000, coverage.Data.RegularDayCapacity)
 	require.Equal(t, []string{reason}, coverage.Data.BlockingReasons)
 	require.False(t, coverage.Data.CanSave)
+	if candidate {
+		require.NotNil(t, coverage.Data.CandidateCapacity)
+		row := coverage.Data.CandidateCapacity.Sites
+		if scope == "key" {
+			row = coverage.Data.CandidateCapacity.SharedKeys
+		}
+		require.EqualValues(t, 2, row.CandidateBuckets)
+		require.EqualValues(t, 1440, *row.ShortfallRequestsPerDay)
+	}
 	rejected := request("admin", http.MethodPut, "", policy)
 	require.Equal(t, http.StatusBadRequest, rejected.Code)
 	require.Contains(t, rejected.Body.String(), "MONITORING_PROBE_COVERAGE_IMPOSSIBLE")
@@ -153,32 +182,34 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 	}
 	require.NoError(t, json.Unmarshal(saved.Body.Bytes(), &summary))
 	require.True(t, summary.Data.Coverage.CanSave)
-	require.EqualValues(t, 2880*callsPerSample, summary.Data.Coverage.MinimumTotalRequestsPerDay)
+	require.EqualValues(t, wantCalls, summary.Data.Coverage.MinimumTotalRequestsPerDay)
 	require.EqualValues(t, 1, summary.Data.Settings.Revision)
 	require.Equal(t, http.StatusConflict, request("admin", http.MethodPut, "", policy).Code)
 	policy = summary.Data.Settings
 	setLimit(1)
-	command := map[string]any{}
-	raw, err := json.Marshal(policy)
-	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(raw, &command))
-	draft := &service.MonitoringProbePlanDraft{PlanID: plan.ID, AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, MaxResults: 50}
-	if judge {
-		copy := *cfg
-		copy.ParallelCount = 1
-		draft.PelicanConfig = &copy
+	if !candidate {
+		command := map[string]any{}
+		raw, err := json.Marshal(policy)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(raw, &command))
+		draft := &service.MonitoringProbePlanDraft{PlanID: plan.ID, AccountID: account, ModelID: "model-a", CronExpression: "* * * * *", Enabled: true, MaxResults: 50}
+		if judge {
+			copy := *cfg
+			copy.ParallelCount = 1
+			draft.PelicanConfig = &copy
+		}
+		command["plan_draft"] = draft
+		replacement := request("admin", http.MethodPost, "/preview", command)
+		require.Equal(t, http.StatusOK, replacement.Code)
+		require.NoError(t, json.Unmarshal(replacement.Body.Bytes(), &coverage))
+		require.True(t, coverage.Data.CanSave)
+		require.EqualValues(t, 2880*callsPerSample, coverage.Data.PlanChange.CurrentMinimumRequestsPerDay)
+		require.EqualValues(t, -1440*callsPerSample, coverage.Data.PlanChange.DeltaMinimumRequestsPerDay)
+		require.EqualValues(t, 1440*callsPerSample, coverage.Data.MinimumTotalRequestsPerDay)
 	}
-	command["plan_draft"] = draft
-	replacement := request("admin", http.MethodPost, "/preview", command)
-	require.Equal(t, http.StatusOK, replacement.Code)
-	require.NoError(t, json.Unmarshal(replacement.Body.Bytes(), &coverage))
-	require.True(t, coverage.Data.CanSave)
-	require.EqualValues(t, 2880*callsPerSample, coverage.Data.PlanChange.CurrentMinimumRequestsPerDay)
-	require.EqualValues(t, -1440*callsPerSample, coverage.Data.PlanChange.DeltaMinimumRequestsPerDay)
-	require.EqualValues(t, 1440*callsPerSample, coverage.Data.MinimumTotalRequestsPerDay)
 	policy.Enabled = false
 	require.Equal(t, http.StatusOK, request("admin", http.MethodPut, "", policy).Code, "disabling enforcement is an explicit repair")
-	for _, table := range []string{"scheduled_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
+	for _, table := range []string{"scheduled_test_results", "pelican_group_test_results", "monitoring_probe_budget_counters", "monitoring_probe_budget_leases", "usage_logs"} {
 		var count int
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count))
 		require.Zero(t, count)
@@ -187,6 +218,11 @@ func testMonitoringProbeCoverageHTTP(t *testing.T, scope string) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),max((pelican_config->>'parallel_count')::int) FROM scheduled_test_plans`).Scan(&count, &parallel))
 	require.Equal(t, 1, count)
 	require.Equal(t, 2, parallel, "a replacement preview must not persist the smaller draft")
+	if candidate {
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*),max((pelican_config->>'parallel_count')::int) FROM pelican_group_test_plans`).Scan(&count, &parallel))
+		require.Equal(t, 1, count)
+		require.Equal(t, 3, parallel, "budget previews and saves do not rewrite candidate plans")
+	}
 	t.Logf("D8_15_HTTP_BLOCKED %s", blocked.Body.Bytes())
 	t.Logf("D8_15_HTTP_ALLOWED %s", allowed.Body.Bytes())
 	t.Logf("D8_15_HTTP_SAVED %s", saved.Body.Bytes())
