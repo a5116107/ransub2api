@@ -6677,3 +6677,15 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 终稿f2dd00726f59674a1ad5df61bed763a950eb4a9b6f23b4ccb82b979d98dd86ff：最终仓储完整原规则81.078s/0 issues、vet6.016s及受影响四分支PG双轮10pass/91.234s全部0/0race/drift；反向只还原新增测试的单处switch后精确等于88fcc039，生产/SQL聚合feb069c0d8b23a9c354a6545645cae6a4d5f42ac2dbc3f3674c55acd5195aeb4不变，不把同源128 PG证据隐藏或算双份。第二次Win测试复用原PG55441/Redis9d694bba40bb，客户端归零后smart停止/按ID停--rm移除。
 - Linux43897终态exit0：服务616/真实PG14关键25pass、两包vet238.609s与保留VCS标记的全cmd构建285.578s均0；PG包含同代/同值另存/ABA/空结果/手工/崩溃/锁前任/20轮配置并发/撤列保存整事务回滚及真实物理顺位。source drift仅上述测试switch，既有测试编译/SQL与最终静态分别保留；非Windows race或生产实证。finally按ID+label停并确认移除eeff48a9d361/8959eba3ada5，无新增源码/依赖/缓存/二进制副本，原共享cache/PG数据及历史保护资源保持。终稿差异/状态预算/链接/新增残留核对后，12.1.74/D8.25/STATE标本地done；原28项20done/8进行中不变，D8.2跨节点多通道周期停复及完整scope/身份供应/C2继续原父验收，只沿唯一H树原研发分支提交推送，不CI/PR/发行/生产。
+
+## 2026-12-05 D8.26：跨通道共享Key真实周期停复
+
+- 上轮9a2a2b20d已提交同步且本轮根/ref/index/唯一worktree干净，属于实际进展。本轮沿原D8.2组合验收先核实际实现：倍率和V1各自周期、物理并发/跨进程Token均已有证据，但缺原生两个runner共享最终Key的真实UTC分钟耗尽→延期不续健康→原周期恢复组合。先保存12.1.75/原任务行/STATE，再复用原进程夹具补组合测试；不先造新队列或修未证实的生产错误。仅测试V1子进程寿命允许一个60秒原周期，不改运行时周期/时钟/预算/业务/生产；原28项20done/8进行中、不CI/PR/生产及原H树自有开发分支保持。
+
+- 首次181.000s和诊断87.375s均1fail，发生在等待已发HEAD的测试预期；源码pingEndpointOrigin明确不发送凭据但以配置的最终Key归集预算，Key已满时HEAD理应零发送。原位纠正测试为领取已完成/下轮已推进且last_observation_revision仍空、HEAD/生成均零发送，不改生产计量或加放行。诊断格式参数在Eventually前求值还保留初值，已删此无效诊断而以持久领取/实际HTTP明确验证；两次失败及其输入/漂移分开保留，不当成生产故障。恢复预计4实际请求（倍率2+恢复HEAD1+生成1）、共享Key两真实分钟桶/总4及7实际Token、0下游账；无系统时钟/SQL计数器/next_due_at修改。
+
+- 纠正合同后867348409803源真实PG/Redis独立进程race单轮170.062s/1pass、0fail/skip/race/drift：倍率两次真实管理用满Key分钟配额，同Key异站V1 HEAD/生成均止发/领取正常完成且历史健康不续；原60秒定时器跨真实UTC恢复一HEAD一模型，副本/重启不重复，4许可/7Token/2Key分钟桶、0待结算/未知/下游账，账号含倍率快照整行不变。随后沿同输入补旧新两个Key桶各2与跨站点scope总4的精确断言，再冻结扩大同因独立进程/原V1周期/物理FIFO双轮，不为绿色扩权或改生产。
+
+- 终稿da3d502cb5737f76b79cb21b87fc6596d5fb057b736aa1d64d9ce1056f65bb77冻结：Windows扩大真实PG双轮race22pass/418.719s、仓储vet78.656s/完整原规则143.110s且0 issues均exit0；筛选保留原共享FIFO两态/四硬并发维度/Token耗尽及管理透传/取消未知usage/V1原15秒三周期，新测试两轮均实际跨UTC分钟。新增每个Key桶各2和站点跨scope总4断言通过，0fail/skip/race/drift，不把父子/双轮计数当22独立供应场景。
+- Linux57014原生PG14单轮相关5pass/351.562s、仓储vet89.594s均exit0/0fail/skip/drift，CGO0不代替Win race；同一终稿、同H树/原工具链与cache、私网绑定，两枚--rm容器7cc5a8d24a4e/c1db1a43bd2c按ID+label finally停止且确认移除。Windows原PG55441无客户端后smart停、Redis c503c96c22c0按ID+label停--rm；Go自行回收本轮go-build输出，原旧二进制/args及兼容cache保持，无新源码/依赖/二进制副本。仅原测试V1寿命上限60→90秒（实际本例65秒）及一条原生组合回归，没有生产Go/schema/API/UI/运行周期/配置变更，原合同与失败保留在原evidence目录。
+- 12.1.75/D8.26及STATE原位标本地done，原28项20done/8进行中不变；完整D8.2多通道/全局Token周期与供应/身份/自动产品父验收继续开放。沿唯一H树、原自有研发分支提交推送，不CI/PR/发行/生产，不以本地组合恢复外推生产SLA或全部库存公平。

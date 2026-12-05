@@ -224,7 +224,7 @@ func runMonitoringCNNode(t *testing.T, command monitoringBudgetNodeCommand, db *
 
 func runMonitoringV1Node(t *testing.T, command monitoringBudgetNodeCommand, db *sql.DB) {
 	t.Helper()
-	require.True(t, command.TimeoutMillis > 0 && command.TimeoutMillis <= 60000)
+	require.True(t, command.TimeoutMillis > 0 && command.TimeoutMillis <= 90000)
 	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 	defer func() { _ = client.Close() }()
 	cfg := &config.Config{}
@@ -729,4 +729,198 @@ func TestMonitoringProbeBudgetIndependentProcessesTokenAndRecovery(t *testing.T)
 	var rows int64
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM usage_logs`).Scan(&rows))
 	require.Zero(t, rows, "monitoring accounting must not create downstream bills")
+}
+
+func TestMonitoringProbeBudgetNativeChannelsSharedKeyRealWindowRecovery(t *testing.T) {
+	db, client := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	options := *integrationRedis.Options()
+	options.DB = 13
+	rdb := redisclient.NewClient(&options)
+	t.Cleanup(func() { _ = rdb.Close() })
+	size, err := rdb.DBSize(ctx).Result()
+	require.NoError(t, err)
+	require.Zero(t, size, "reuse only this isolated fixture's unused Redis database")
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		keys, err := rdb.Keys(cleanup, leaderLockKeyPrefix+"upstream:billing:probe:leader*").Result()
+		require.NoError(t, err)
+		if len(keys) > 0 {
+			require.NoError(t, rdb.Del(cleanup, keys...).Err())
+		}
+	})
+	const key = "fixture-native-periodic-shared"
+	var declarations, balances, heads, generations, unexpected atomic.Int64
+	billing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.Header.Get("Authorization") != "Bearer "+key {
+			unexpected.Add(1)
+			http.Error(w, "unexpected fixture request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case "/v1/sub2api/billing":
+			declarations.Add(1)
+			_, _ = fmt.Fprintf(w, `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":0.03,"resolved_rate_multiplier":0.03,"peak_rate_enabled":false,"effective_rate_multiplier":0.03,"observed_at":%q}`, time.Now().UTC().Format(time.RFC3339Nano))
+		case "/v1/usage":
+			balances.Add(1)
+			_, _ = io.WriteString(w, `{"mode":"unrestricted","isValid":true,"remaining":12.34,"unit":"USD","balance":12.34}`)
+		default:
+			unexpected.Add(1)
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(billing.Close)
+	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodHead && req.URL.Path == "/" && req.Header.Get("Authorization") == "" {
+			heads.Add(1)
+			return
+		}
+		if req.Method != http.MethodPost || req.URL.Path != "/tenant/v1/chat/completions" || req.Header.Get("Authorization") != "Bearer "+key {
+			unexpected.Add(1)
+			http.Error(w, "unexpected fixture generation", http.StatusBadRequest)
+			return
+		}
+		generations.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}`)
+	}))
+	t.Cleanup(model.Close)
+	settings := service.NewSettingService(NewSettingRepository(client), &config.Config{})
+	require.NoError(t, settings.SetUpstreamBillingProbeSettings(ctx, &service.UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 5}))
+	require.NoError(t, NewSettingRepository(client).SetMultiple(ctx, map[string]string{
+		service.SettingKeyChannelMonitorEnabled: "true", service.SettingKeyChannelMonitorMode: "v1"}))
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.KeyRequestsPerMinute = 2
+	_, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	credentials, err := json.Marshal(map[string]string{"api_key": key, "base_url": billing.URL})
+	require.NoError(t, err)
+	var accountID int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,credentials,extra,rate_multiplier)
+ VALUES('native-periodic-billing','openai','apikey','active',$1::jsonb,
+ '{"upstream_billing_probe_enabled":true,"upstream_billing_rate_sync_enabled":false}'::jsonb,1) RETURNING id`, string(credentials)).Scan(&accountID))
+	monitors := NewChannelMonitorRepository(client, db)
+	m := v1ConfigSyncMonitor()
+	m.Endpoint, m.APIKey, m.IntervalSeconds = "https://example.com/tenant/v1", key, 60
+	m.BodyOverrideMode = service.MonitorBodyOverrideModeReplace
+	require.NoError(t, monitors.Create(ctx, m))
+	waitUntil := func(at time.Time) {
+		t.Helper()
+		timer := time.NewTimer(max(0, time.Until(at)))
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			require.NoError(t, ctx.Err())
+		}
+	}
+	boundary := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
+	if time.Until(boundary) < 25*time.Second {
+		boundary = boundary.Add(time.Minute)
+	}
+	waitUntil(boundary.Add(-20 * time.Second))
+	replies := make(chan monitoringBudgetNodeReply, 4)
+	command := monitoringBudgetNodeCommand{Mode: "billing", DSN: monitoringBudgetNodeDSN(t, db),
+		RedisAddress: options.Addr, RedisDB: options.DB, Requests: 1}
+	first := startMonitoringBudgetNode(t, command, replies)
+	require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
+	first.wait()
+	peer := startMonitoringBudgetNode(t, command, replies)
+	require.NotEqual(t, first.pid, peer.pid)
+	require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
+	peer.wait()
+	require.EqualValues(t, 1, declarations.Load())
+	require.EqualValues(t, 1, balances.Load())
+	var accountBefore string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountBefore))
+	var valid bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT extra#>>'{upstream_billing_probe,status}'='ok' AND rate_multiplier=1 FROM accounts WHERE id=$1`, accountID).Scan(&valid))
+	require.True(t, valid, "the first native channel completed its real declaration/balance, without changing the account rate")
+	// A fresh independent physical caller must still see the same completed
+	// key counter, even when its endpoint/header representation differs.
+	replica := startMonitoringBudgetNode(t, monitoringBudgetNodeCommand{DSN: command.DSN, Site: billing.URL,
+		Path: "/v1/responses", Method: http.MethodPost, Header: http.Header{"X-Api-Key": {key}}, Requests: 1}, replies)
+	require.Equal(t, monitoringBudgetNodeReply{Reason: "request_limit", Scope: "key_minute"}, receiveMonitoringBudgetReply(t, replies))
+	replica.wait()
+	waitUntil(boundary.Add(-5 * time.Second))
+	command = monitoringBudgetNodeCommand{Mode: "v1", DSN: command.DSN, Site: model.URL,
+		Certificate: model.Certificate().Raw, Requests: 1, TimeoutMillis: 65000}
+	v1 := startMonitoringBudgetNode(t, command, replies)
+	require.NotEqual(t, first.pid, v1.pid)
+	require.Eventually(t, func() bool {
+		var completed int
+		err := db.QueryRowContext(ctx, `SELECT count(*) FROM channel_monitor_probe_claims WHERE monitor_id=$1 AND lease_id IS NULL
+ AND next_due_at>$2 AND last_observation_revision IS NULL`, m.ID, boundary).Scan(&completed)
+		return err == nil && completed == 1
+	}, 3*time.Second, 5*time.Millisecond, "the deferred original V1 cycle must finish without creating an observation")
+	require.Zero(t, heads.Load(), "the unauthenticated HEAD is still attributed to its configured final Key and must respect its exhausted budget")
+	current, err := monitors.GetByID(ctx, m.ID)
+	require.NoError(t, err)
+	require.Nil(t, current.LastCheckedAt, "a different native channel's shared-Key exhaustion is not a health observation")
+	history, err := monitors.ListHistory(ctx, m.ID, "", 10)
+	require.NoError(t, err)
+	require.Empty(t, history)
+	require.Zero(t, generations.Load(), "deferred V1 generation must not reach its upstream")
+	command.TimeoutMillis = 62000
+	v1Peer := startMonitoringBudgetNode(t, command, replies)
+	require.NotEqual(t, v1.pid, v1Peer.pid)
+	v1.wait()
+	v1Peer.wait()
+	for range 2 {
+		require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
+	}
+	require.False(t, time.Now().UTC().Before(boundary), "recovery must cross a real UTC boundary, not reset a process-local allowance")
+	require.EqualValues(t, 1, heads.Load())
+	require.EqualValues(t, 1, generations.Load(), "one of the original sixty-second timers recovers, without a duplicate peer generation")
+	history, err = monitors.ListHistory(ctx, m.ID, "", 10)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	require.Equal(t, service.MonitorStatusOperational, history[0].Status)
+	current, err = monitors.GetByID(ctx, m.ID)
+	require.NoError(t, err)
+	require.NotNil(t, current.LastCheckedAt)
+	require.False(t, current.LastCheckedAt.Before(boundary))
+	command.TimeoutMillis = 500
+	restarted := startMonitoringBudgetNode(t, command, replies)
+	restarted.wait()
+	require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
+	require.EqualValues(t, 1, heads.Load())
+	require.EqualValues(t, 1, generations.Load(), "a new process keeps the completed native cadence")
+	var requests, tokens, keyRequests, keyWindows int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT
+ (SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_day'),
+ (SELECT COALESCE(sum(tokens_used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_day'),
+ (SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters WHERE dimension='key_minute' AND scope_hash=$1),
+ (SELECT count(*) FROM monitoring_probe_budget_counters WHERE dimension='key_minute' AND scope_hash=$1)`, config.UpstreamKeyFingerprint(key)).Scan(&requests, &tokens, &keyRequests, &keyWindows))
+	require.EqualValues(t, 4, requests, "two billing requests, one recovered V1 HEAD and exactly one model request")
+	require.EqualValues(t, 7, tokens)
+	require.EqualValues(t, 4, keyRequests)
+	require.EqualValues(t, 2, keyWindows)
+	var oldKeyRequests, newKeyRequests, siteRequests, siteScopes int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT
+ COALESCE(sum(used) FILTER (WHERE bucket_start<$2),0),COALESCE(sum(used) FILTER (WHERE bucket_start>=$2),0)
+ FROM monitoring_probe_budget_counters WHERE dimension='key_minute' AND scope_hash=$1`, config.UpstreamKeyFingerprint(key), boundary).Scan(&oldKeyRequests, &newKeyRequests))
+	require.EqualValues(t, 2, oldKeyRequests, "only the first native channel used this Key's original real-minute allowance")
+	require.EqualValues(t, 2, newKeyRequests, "the recovered original HEAD/model pair uses the new real-minute allowance")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(sum(used),0),count(DISTINCT scope_hash)
+ FROM monitoring_probe_budget_counters WHERE dimension='site_minute'`).Scan(&siteRequests, &siteScopes))
+	require.EqualValues(t, 4, siteRequests)
+	require.GreaterOrEqual(t, siteScopes, int64(2), "shared-Key accounting must span the native channels' different site scopes")
+	summary, err := budget.Summary(ctx)
+	require.NoError(t, err)
+	require.Zero(t, summary.ActiveRequests)
+	require.Zero(t, summary.UsagePending)
+	require.Zero(t, summary.UsageUnknown)
+	require.Zero(t, monitoringFairWaiters(t, db))
+	var accountAfter string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountAfter))
+	require.Equal(t, accountBefore, accountAfter, "V1 deferral/recovery must not rewrite the independent billing evidence or account configuration")
+	var downstream int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+	require.Zero(t, downstream)
+	require.Zero(t, unexpected.Load())
+	t.Log("native billing and V1 shared one final Key across different sites and six processes; real minute recovery kept history honest, four physical requests, seven actual tokens, zero downstream bills")
 }
