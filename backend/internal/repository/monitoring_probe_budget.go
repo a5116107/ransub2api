@@ -147,6 +147,13 @@ type monitoringBudgetCounter struct {
 const monitoringBudgetWaitDuration = time.Second
 const monitoringBudgetWaitPoll = 50 * time.Millisecond
 const monitoringBudgetMaxWaiters = 256
+const monitoringBudgetMaxWindowAttempts = 3
+
+var errMonitoringBudgetWindowChanged = errors.New("monitoring probe budget UTC window changed")
+
+func monitoringBudgetSameWindow(before, after time.Time) bool {
+	return before.UTC().Truncate(time.Minute).Equal(after.UTC().Truncate(time.Minute))
+}
 
 type monitoringBudgetWaiter struct {
 	id       string
@@ -193,6 +200,7 @@ func (r *monitoringProbeBudgetRepository) Acquire(ctx context.Context, request s
 		}
 	}()
 	pause := monitoringBudgetWaitPoll
+	windowChanges := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -201,6 +209,13 @@ func (r *monitoringProbeBudgetRepository) Acquire(ctx context.Context, request s
 			return "", waiter.denial
 		}
 		id, err := r.acquire(ctx, request, waiter)
+		if errors.Is(err, errMonitoringBudgetWindowChanged) {
+			windowChanges++
+			if windowChanges >= monitoringBudgetMaxWindowAttempts {
+				return "", service.ErrMonitoringProbeBudgetUnavailable
+			}
+			continue // Only the rolled-back SQL attempt, never a physical request.
+		}
 		var denial *service.MonitoringProbeBudgetDenial
 		if !waiter.queued || !errors.As(err, &denial) || !monitoringBudgetWaitable(denial) {
 			return id, err
@@ -228,6 +243,7 @@ func monitoringBudgetWaitable(denial *service.MonitoringProbeBudgetDenial) bool 
 // Every attempt uses the original short transaction. Waiting never holds its
 // lock, database connection or a speculative request/token reservation.
 func (r *monitoringProbeBudgetRepository) acquire(ctx context.Context, request service.MonitoringProbeBudgetRequest, waiter *monitoringBudgetWaiter) (string, error) {
+	wasQueued := waiter.queued
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -272,18 +288,24 @@ func (r *monitoringProbeBudgetRepository) acquire(ctx context.Context, request s
 			if !denied && !request.Recovery && counter.reserve > 0 && regular >= monitoringBudgetRegularLimit(counter.limit, counter.reserve) {
 				denied, reason = true, "recovery_reserve"
 			}
-			if denied {
-				return "", &service.MonitoringProbeBudgetDenial{Reason: reason, Scope: counter.dimension, RetryAt: counter.end}
-			}
 			// No token pre-reservations: concurrent admitted requests may exceed
 			// the threshold. Management-only calls still obey request limits.
-			if request.MeterTokens && counter.tokenLimit > 0 {
+			if !denied && request.MeterTokens && counter.tokenLimit > 0 {
 				if tokens >= counter.tokenLimit {
-					return "", &service.MonitoringProbeBudgetDenial{Reason: "token_limit", Scope: counter.dimension, RetryAt: counter.end}
+					denied, reason = true, "token_limit"
+				} else if !request.Recovery && counter.reserve > 0 && regularTokens >= monitoringBudgetRegularLimit(counter.tokenLimit, counter.reserve) {
+					denied, reason = true, "recovery_reserve"
 				}
-				if !request.Recovery && counter.reserve > 0 && regularTokens >= monitoringBudgetRegularLimit(counter.tokenLimit, counter.reserve) {
-					return "", &service.MonitoringProbeBudgetDenial{Reason: "recovery_reserve", Scope: counter.dimension, RetryAt: counter.end}
+			}
+			if denied {
+				var checkedAt time.Time
+				if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&checkedAt); err != nil {
+					return "", err
 				}
+				if !monitoringBudgetSameWindow(now, checkedAt) {
+					return "", errMonitoringBudgetWindowChanged
+				}
+				return "", &service.MonitoringProbeBudgetDenial{Reason: reason, Scope: counter.dimension, RetryAt: counter.end}
 			}
 		}
 		denial, err := monitoringBudgetConcurrency(ctx, tx, now, request, settings)
@@ -351,6 +373,12 @@ func (r *monitoringProbeBudgetRepository) acquire(ctx context.Context, request s
 	if denial := waiter.expired(checkedAt); denial != nil {
 		return "", denial
 	}
+	if !monitoringBudgetSameWindow(now, checkedAt) {
+		// The transaction may have registered this ticket. Its rollback also
+		// rolls back that registration, while older committed tickets survive.
+		waiter.queued = wasQueued
+		return "", errMonitoringBudgetWindowChanged
+	}
 	if !active {
 		return "", service.ErrMonitoringProbeBudgetLeaseLost
 	}
@@ -415,72 +443,85 @@ func (r *monitoringProbeBudgetRepository) Release(ctx context.Context, id string
 	if usage.Tokens < 0 || usage.Tokens > 4*(1<<53-1) {
 		return service.ErrMonitoringProbeBudgetUnavailable
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, monitoringProbeBudgetLockID); err != nil {
-		return err
-	}
-	var site string
-	var keys pq.StringArray
-	var recovery, meter bool
-	err = tx.QueryRowContext(ctx, `SELECT site_hash,key_hashes,recovery,meter_tokens FROM monitoring_probe_budget_leases
- WHERE id=$1 AND released_at IS NULL FOR UPDATE`, id).Scan(&site, &keys, &recovery, &meter)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil // Repeated close/settlement must never add usage again.
-	}
-	if err != nil {
-		return err
-	}
-	var now time.Time
-	if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
-		return err
-	}
-	if !meter {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM monitoring_probe_budget_leases WHERE id=$1`, id); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-	regular, reported, unknown := usage.Tokens, int64(0), int64(0)
-	if recovery {
-		regular = 0
-	}
-	if usage.Reported {
-		reported = 1
-	} else {
-		unknown = 1
-	}
-	minute, day := now.UTC().Truncate(time.Minute), now.UTC().Truncate(24*time.Hour)
-	dimensions := []struct {
-		dimension, scope string
-		start            time.Time
-	}{
-		{"global_minute", "", minute}, {"global_day", "", day}, {"site_minute", site, minute},
-	}
-	for _, key := range keys {
-		dimensions = append(dimensions, struct {
-			dimension, scope string
-			start            time.Time
-		}{"key_minute", key, minute})
-	}
-	for _, d := range dimensions {
-		_, err = tx.ExecContext(ctx, `INSERT INTO monitoring_probe_budget_counters
- (dimension,scope_hash,bucket_start,tokens_used,tokens_regular,usage_reported,usage_unknown)
- VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(dimension,scope_hash,bucket_start) DO UPDATE SET
- tokens_used=monitoring_probe_budget_counters.tokens_used+EXCLUDED.tokens_used,
- tokens_regular=monitoring_probe_budget_counters.tokens_regular+EXCLUDED.tokens_regular,
- usage_reported=monitoring_probe_budget_counters.usage_reported+EXCLUDED.usage_reported,
- usage_unknown=monitoring_probe_budget_counters.usage_unknown+EXCLUDED.usage_unknown`,
-			d.dimension, d.scope, d.start, usage.Tokens, regular, reported, unknown)
+	for range monitoringBudgetMaxWindowAttempts {
+		tx, err := r.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, monitoringProbeBudgetLockID); err != nil {
+			return err
+		}
+		var site string
+		var keys pq.StringArray
+		var recovery, meter bool
+		err = tx.QueryRowContext(ctx, `SELECT site_hash,key_hashes,recovery,meter_tokens FROM monitoring_probe_budget_leases
+	 WHERE id=$1 AND released_at IS NULL FOR UPDATE`, id).Scan(&site, &keys, &recovery, &meter)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // Repeated close/settlement must never add usage again.
+		}
+		if err != nil {
+			return err
+		}
+		var now time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return err
+		}
+		if !meter {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM monitoring_probe_budget_leases WHERE id=$1`, id); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
+		regular, reported, unknown := usage.Tokens, int64(0), int64(0)
+		if recovery {
+			regular = 0
+		}
+		if usage.Reported {
+			reported = 1
+		} else {
+			unknown = 1
+		}
+		minute, day := now.UTC().Truncate(time.Minute), now.UTC().Truncate(24*time.Hour)
+		dimensions := []struct {
+			dimension, scope string
+			start            time.Time
+		}{
+			{"global_minute", "", minute}, {"global_day", "", day}, {"site_minute", site, minute},
+		}
+		for _, key := range keys {
+			dimensions = append(dimensions, struct {
+				dimension, scope string
+				start            time.Time
+			}{"key_minute", key, minute})
+		}
+		for _, d := range dimensions {
+			_, err = tx.ExecContext(ctx, `INSERT INTO monitoring_probe_budget_counters
+	 (dimension,scope_hash,bucket_start,tokens_used,tokens_regular,usage_reported,usage_unknown)
+	 VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(dimension,scope_hash,bucket_start) DO UPDATE SET
+	 tokens_used=monitoring_probe_budget_counters.tokens_used+EXCLUDED.tokens_used,
+	 tokens_regular=monitoring_probe_budget_counters.tokens_regular+EXCLUDED.tokens_regular,
+	 usage_reported=monitoring_probe_budget_counters.usage_reported+EXCLUDED.usage_reported,
+	 usage_unknown=monitoring_probe_budget_counters.usage_unknown+EXCLUDED.usage_unknown`,
+				d.dimension, d.scope, d.start, usage.Tokens, regular, reported, unknown)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE monitoring_probe_budget_leases SET released_at=$2,expires_at=$2 WHERE id=$1`, id, now); err != nil {
+			return err
+		}
+		var checkedAt time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&checkedAt); err != nil {
+			return err
+		}
+		if !monitoringBudgetSameWindow(now, checkedAt) {
+			if err := tx.Rollback(); err != nil {
+				return err
+			}
+			continue
+		}
+		return tx.Commit()
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE monitoring_probe_budget_leases SET released_at=$2,expires_at=$2 WHERE id=$1`, id, now); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return service.ErrMonitoringProbeBudgetUnavailable
 }

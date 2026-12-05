@@ -6621,3 +6621,29 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 最终shared_keys浏览器沿原脚本/端口再次16项通过，errors/failedRequests/unhandledPaths均空，四张候选中英窄宽截图原位覆盖；原API故障/布局过渡原因已存证。两轮task Vite/Edge消费者全部退出，无18442监听或已知子进程；只删除本轮已被终稿替代的失败截图108456B（路径先核/非链接），保留原脚本、最小JSON与成功截图、兼容缓存及历史拒删资源。未新增构建副本/源码树/依赖树/镜像；不把Git干净称历史磁盘回收。
 
 - 终稿Linux26511已自然exit0：同范围双轮2244pass/0fail/0skip（CGO0、非race，service4.061s/admin0.247s），三包unit,integration vet及全部cmd构建均0；不以其替代Win竞态证据。Windows46004也终态exit0，service/repository/admin三包完整原规则串行各0 issues，未fast/diff/过滤或新增抑制；原错误Go1.26工具链exit3仍保留。按相同7Go887fb1454145与匹配的Win2244/PG138/UI146/浏览器16证据，12.1.71/D8.22任务行及STATE子项标本地done；原28项20done/8进行中不变，不外推全scope/跨通道公平、多节点、完整产品资格或生产。外部原d8-22-verification.latest.json保留最小源hash和实际命令结果，无平行任务台账。只在唯一H树/原自有研发分支提交同步，不CI/PR/发行/部署。
+
+## 2026-12-05 D8.23：物理预算UTC窗口围栏
+
+- 上轮D8.22已交付77199db21并与自有origin同tip，唯一H树/index干净，属于实质进展而非停滞。本轮先恢复原D8全scope/公平父验收；源码Acquire与Release均在多个SQL写入前采样UTC桶，Acquire末端只核票/租约，Release无末端周期围栏。存在SQL等待跨分钟/日期后仍写旧桶的可检验假设，未在红测前宣称生产故障。原12.1.72/任务行/STATE先存合同：同逻辑调用内只重试未提交事务最多三轮，旧增量/租约/结算整笔回滚，不重发上游，原FIFO/截止/未知usage/恢复和业务保持；真实PG隔离可控时钟证伪及双平台/完整静态后交付，不CI/PR/生产，原分母不变。
+
+- 未改生产源码时26094真实PG红测exit1/repository35.995s：分钟/日期/观测准入均在旧桶留1，两个新桶已耗尽仍返回执行ID；四个正常/未知/恢复Token用例的新周期无结算行，持续跳钟还可误结算成功。隔离私库独占连接显式search_path仅替换测试SQL clock，真实仓储SQL/事务/表和原预算均执行，夹具数据库退出即删除；不是生产时钟改动或模拟repo。随后原位Acquire末端补窗口围栏/最多三轮未提交重检，Release原事务有界回滚重检；原FIFO票、调用ID/截止、只累计实际usage及业务路径保持，无新表/配置/出站器/worker，持续跳钟沿原budget_unavailable。70403沿同一红测验证。
+
+- 首修后70403相同真实PG反例全部通过，repository36.592s；分钟/UTC日期、满新桶/观测、持续跳钟/Token未知及恢复分项/重复settlement均绿，旧计数全回滚，不留执行许可。收尾沿同夹具补反向跳钟、三轮上限、FIFO原position/原票保留、取消零写与恢复，79840双轮验证；未新增钟配置或外部服务。只替换私库连接的测试SQL函数，生产仍原clock_timestamp，无系统时钟改变。
+
+- 扩大79840双轮真实PG exit0/repository82.191s，32pass/0fail/skip，反向跳钟/FIFO已有票顺位/取消及三轮上限通过。收尾另补首次插票回滚反例82998真实exit1/repository11.078s：原代码在同事务插票后回滚却留下内存queued=true，后继重检可能等待不存在的票；原位仅在窗口回滚恢复进入事务前queued状态，已提交旧票及position仍保持，不建第二队列。待同反例和完整共享预算/物理HTTP/独立进程回归，原32通过不外推此新输入。
+
+- 61759终态双轮Win race真实PG34pass/0fail/0skip，repository89.621s，新插票回滚内存状态、原票position/取消/分钟及UTC日期/反向跳钟、满新桶与三轮上限、实际usage未知/恢复/重试唯一性均过。35856沿原生产输入vet/全cmd/仓储完整规则0 issues已exit0；其测试输入在末加物理HTTP三态前，后续仅对终稿测试增量补原完整规则，不把不匹配结果说成最终全量。加同一本地HTTP fixture检验空新桶仅一次发送、满新桶/持续跳钟零发送及零账，非新出站器；最终2Go聚合b0d70a48474d1f32551080e7ce5a58de89031a11cc089b768e9416ae459da781，91815全预算/原物理平台/独立进程race运行，不重开源码/缓存。
+
+- Linux执行环境已核对：Ubuntu无Docker socket，不能把integration harness跳过当通过。本轮不用另建源码/Go环境，19276沿同H树/原Linux工具链及原兼容cache，临时PG/Redis只绑定Windows已核对的WSL私网接口172.18.192.1（不对公网发布），与Windows91815私库分离。通过WSLENV传递随机夹具凭据不打印，实际TCP连通已验证；test harness复用原成对外供服务入口，finally按创建ID+task label停两枚--rm容器（含匿名卷），不动其他项目/持久DB/daemon。运行原UTC/FIFO/实际Token/独立进程SQL，退出再vet/cmd；源与原2Go冻结值相同，非生产证据。
+
+- 原91815全预算/物理HTTP/独立进程Win race已exit0/repository341.625s，150pass/0fail/skip（非150独立场景），空新桶一次发送、满/持续跳钟零发送及原平台/用量/故障/恢复通过；Linux19276原同源私库仍运行。最终复核同因旧桶已耗尽分支：若计数SQL等待后已进入新周期，提前返回旧request_limit亦会延后恢复，现先沿同表新补旧分钟/日期满→新桶有余的反例，不将尚未验证的分支遗漏当完整完成。未扩产品/配置/生产。
+
+- 32251同因旧桶饱和反例真实红exit1/repository14.093s：旧分钟/日期满但新桶空仍request_limit；原位把原计数/Token/预留否决汇聚到同一个拒绝点，否决前亦复核数据库UTC窗口，变化仅重检未提交SQL，原请求→Token优先次序/恢复预留不变。不修改业务或新增延期reason；此前150绿绑定旧2Go输入，终稿按新源补完整预算/race与Linux相关范围，而非隐藏此支旧拒绝。
+
+- Linux19276真实外供PG/Redis原scope已输出repository372.355s/exit0，91pass/0fail/skip，含原UTC/FIFO/实际usage与独立进程，非race（CGO0）；其测试编译输入为旧b0d70a48474d，不冒充末尾否决分支新源。后续沿原19276完成最新vet/全cmd及finally，终稿2Go fbf9415de62df6a98aa207eb4d419f22dd16e3d4a735715f5be759140951ba8b，Win12544全预算race；Linux只补新边界/原窗口相邻反例和终稿静态，不重复未变全部SQL。
+
+- 19276已自然exit0：Linux原91项真实PG通过后，终稿否决分支输入的仓储vet/全cmd均0，finally按原ID+label停掉e3546eb9ed72/7a4551df710f两枚--rm容器，未改daemon/其他数据。最后同因旧桶否决两叶已红（32251）并汇聚原否决点修复；48036复用原同名私网夹具，仅补终稿UTC/FIFO/实际HTTP双轮，随后finally回收且串行终稿Win vet/build/原完整规则。12544全预算race仍沿新fbf源，无重复源码/依赖环境，不把初91的旧编译行为外推新分支。
+
+- 12544终稿Win真实PG全预算race已自然exit0/repository354.218s，152pass/0fail/0skip（含子项，非152独立场景）；窗口向前/向后、旧满新空及时恢复/新满拒绝、实际HTTP一次或零发送、两Key/全局/站点/日Token唯一结算、未知和恢复分项、原FIFO及独立进程/物理检测平台保持。源fbf9415de62d未变；初红三类及初150/91绿保留范围，不冒充完整公平/生产SLA，最后Linux46/原静态48036待终态。
+
+- 48036最终自然exit0：Linux终稿UTC/FIFO/实际HTTP双轮46pass/0fail/0skip（repository196.882s，CGO0不代替Win race），随后按ID+label停2f93569879f8/bbe34dd9f211两枚--rm容器；此前同源Linux仓储vet及全cmd均0。终稿Win仓储vet/全cmd/完整unit,integration原规则也全部0、0 issues，无fast/diff/过滤/新增抑制。原终稿2Go fbf9415de62d与Win152/最终Linux46对应；原Linux91的旧编译与终稿静态明确分层，旧红不抹除。12.1.72/D8.23/STATE子项标本地done，原28项20done/8进行中不变，完整跨通道公平/多节点周期SLA/身份供应证据及生产保持开放。只沿唯一H树/原自有开发分支提交同步，不CI/PR/发行/部署；无schema/API/UI或业务选路变更，无平行源码/依赖/缓存，最小latest存原外部证据目录。

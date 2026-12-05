@@ -165,6 +165,324 @@ func receiveMonitoringFairAdmission(t *testing.T, done <-chan monitoringFairAdmi
 	}
 }
 
+// Only this test's private database/connection shadows the SQL clock. The
+// production repository still executes its real statements and transactions.
+func installMonitoringBudgetWindowClock(t *testing.T, db *sql.DB, day, moving bool) (time.Time, time.Time) {
+	t.Helper()
+	before := time.Date(2026, 12, 5, 10, 17, 59, 900000000, time.UTC)
+	if day {
+		before = time.Date(2026, 12, 5, 23, 59, 59, 900000000, time.UTC)
+	}
+	after := before.Add(200 * time.Millisecond)
+	db.SetMaxOpenConns(1)
+	_, err := db.ExecContext(t.Context(), `CREATE SEQUENCE fixture_budget_window_calls;
+ CREATE TABLE fixture_budget_window_clock(before_at timestamptz,after_at timestamptz,moving boolean)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO fixture_budget_window_clock VALUES($1,$2,$3)`, before, after, moving)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz VOLATILE LANGUAGE SQL AS $$
+ SELECT CASE WHEN moving THEN before_at+nextval('fixture_budget_window_calls')*interval '1 minute'
+ WHEN nextval('fixture_budget_window_calls')=1 THEN before_at ELSE after_at END FROM fixture_budget_window_clock $$;
+ SET search_path=public,pg_catalog`)
+	require.NoError(t, err)
+	var active bool
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT 'clock_timestamp()'::regprocedure::oid='public.clock_timestamp()'::regprocedure::oid`).Scan(&active))
+	require.True(t, active, "the private SQL clock must intercept the real repository queries")
+	return before, after
+}
+
+func TestMonitoringProbeBudgetAdmissionUTCWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		day, full, disabled, moving bool
+	}{
+		{"minute", false, false, false, false},
+		{"day", true, false, false, false},
+		{"minute backward", false, false, false, false},
+		{"day backward", true, false, false, false},
+		{"new minute exhausted", false, true, false, false},
+		{"new day exhausted", true, true, false, false},
+		{"old minute exhausted", false, true, false, false},
+		{"old day exhausted", true, true, false, false},
+		{"observe only", false, false, true, false},
+		{"unstable clock", false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			repo := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.Enabled, policy.RecoveryReservePercent = !tc.disabled, 0
+			if tc.full {
+				if tc.day {
+					policy.RequestsPerDay = 1
+				} else {
+					policy.RequestsPerMinute = 1
+				}
+			}
+			_, err := repo.SaveSettings(t.Context(), policy)
+			require.NoError(t, err)
+			before, after := installMonitoringBudgetWindowClock(t, db, tc.day, tc.moving)
+			oldFull := tc.name == "old minute exhausted" || tc.name == "old day exhausted"
+			if tc.name == "minute backward" || tc.name == "day backward" {
+				before, after = after, before
+				_, err = db.ExecContext(t.Context(), `UPDATE fixture_budget_window_clock SET before_at=$1,after_at=$2`, before, after)
+				require.NoError(t, err)
+			}
+			if tc.full {
+				dimension, bucket := "global_minute", after.Truncate(time.Minute)
+				if tc.day {
+					dimension, bucket = "global_day", after.Truncate(24*time.Hour)
+				}
+				if oldFull {
+					unit := time.Minute
+					if tc.day {
+						unit = 24 * time.Hour
+					}
+					bucket = before.Truncate(unit)
+				}
+				_, err = db.ExecContext(t.Context(), `INSERT INTO monitoring_probe_budget_counters(dimension,scope_hash,bucket_start,used,regular_used) VALUES($1,'',$2,1,1)`, dimension, bucket)
+				require.NoError(t, err)
+			}
+			request := service.MonitoringProbeBudgetRequest{SiteHash: "window-site", KeyHashes: []string{"window-key-1", "window-key-2"}}
+			id, err := repo.Acquire(t.Context(), request)
+			if tc.full && !oldFull || tc.moving {
+				require.Empty(t, id, "a stale window must not issue physical execution authority")
+				if tc.full {
+					var denial *service.MonitoringProbeBudgetDenial
+					require.ErrorAs(t, err, &denial)
+					require.Equal(t, "request_limit", denial.Reason)
+				} else {
+					require.ErrorIs(t, err, service.ErrMonitoringProbeBudgetUnavailable)
+				}
+				var leases, used int64
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM monitoring_probe_budget_leases`).Scan(&leases))
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters`).Scan(&used))
+				require.Zero(t, leases)
+				if tc.full {
+					require.EqualValues(t, 1, used, "only the pre-existing exhausted counter remains")
+				} else {
+					require.Zero(t, used, "all unstable attempts roll back together")
+					var calls int
+					require.NoError(t, db.QueryRowContext(t.Context(), `SELECT last_value FROM fixture_budget_window_calls`).Scan(&calls))
+					require.LessOrEqual(t, calls, 9, "clock changes must not create an unbounded retry loop")
+				}
+			} else {
+				require.NoError(t, err)
+				require.NotEmpty(t, id)
+				for _, scope := range []struct{ dimension, hash string }{{"global_minute", ""}, {"site_minute", request.SiteHash}, {"key_minute", request.KeyHashes[0]}, {"key_minute", request.KeyHashes[1]}} {
+					var old, current int64
+					require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COALESCE(sum(used) FILTER(WHERE bucket_start=$3),0),COALESCE(sum(used) FILTER(WHERE bucket_start=$4),0)
+ FROM monitoring_probe_budget_counters WHERE dimension=$1 AND scope_hash=$2`, scope.dimension, scope.hash, before.Truncate(time.Minute), after.Truncate(time.Minute)).Scan(&old, &current))
+					wantOld := int64(0)
+					if oldFull && !tc.day && scope.dimension == "global_minute" {
+						wantOld = 1
+					}
+					require.Equal(t, wantOld, old, "only pre-existing old-window usage may remain")
+					require.EqualValues(t, 1, current)
+				}
+				require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{}))
+			}
+			require.Zero(t, monitoringFairWaiters(t, db))
+		})
+	}
+}
+
+func TestMonitoringProbeBudgetSettlementUTCWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		day, partial, recovery, moving bool
+	}{
+		{"minute", false, false, false, false}, {"day", true, false, false, false},
+		{"partial usage", false, true, false, false}, {"recovery", false, false, true, false},
+		{"unstable clock and recovery", false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			repo := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			_, err := repo.SaveSettings(t.Context(), policy)
+			require.NoError(t, err)
+			request := service.MonitoringProbeBudgetRequest{SiteHash: "settlement-site", KeyHashes: []string{"settlement-key-1", "settlement-key-2"}, MeterTokens: true, Recovery: tc.recovery}
+			id, err := repo.Acquire(t.Context(), request)
+			require.NoError(t, err)
+			before, after := installMonitoringBudgetWindowClock(t, db, tc.day, tc.moving)
+			usage := service.MonitoringProbeTokenUsage{Tokens: 9, Reported: !tc.partial}
+			err = repo.Release(t.Context(), id, usage)
+			if tc.moving {
+				require.ErrorIs(t, err, service.ErrMonitoringProbeBudgetUnavailable)
+				var pending, tokens int64
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM monitoring_probe_budget_leases WHERE id=$1 AND released_at IS NULL`, id).Scan(&pending))
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COALESCE(sum(tokens_used),0) FROM monitoring_probe_budget_counters`).Scan(&tokens))
+				require.EqualValues(t, 1, pending)
+				require.Zero(t, tokens)
+				var calls int
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT last_value FROM fixture_budget_window_calls`).Scan(&calls))
+				require.Equal(t, 6, calls, "three rolled-back settlement attempts use two SQL clock observations each")
+				_, err = db.ExecContext(t.Context(), `UPDATE fixture_budget_window_clock SET before_at=after_at,moving=false`)
+				require.NoError(t, err)
+				require.NoError(t, repo.Release(t.Context(), id, usage))
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, repo.Release(t.Context(), id, usage), "a repeated settlement stays idempotent across the rollover")
+			for _, scope := range []struct {
+				dimension, hash string
+				unit            time.Duration
+			}{
+				{"global_minute", "", time.Minute}, {"global_day", "", 24 * time.Hour}, {"site_minute", request.SiteHash, time.Minute},
+				{"key_minute", request.KeyHashes[0], time.Minute}, {"key_minute", request.KeyHashes[1], time.Minute},
+			} {
+				var tokens, regular, reported, unknown int64
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT tokens_used,tokens_regular,usage_reported,usage_unknown
+ FROM monitoring_probe_budget_counters WHERE dimension=$1 AND scope_hash=$2 AND bucket_start=$3`, scope.dimension, scope.hash, after.Truncate(scope.unit)).Scan(&tokens, &regular, &reported, &unknown))
+				require.EqualValues(t, 9, tokens)
+				wantRegular := int64(9)
+				if tc.recovery {
+					wantRegular = 0
+				}
+				require.Equal(t, wantRegular, regular)
+				require.Equal(t, int64(1), reported+unknown)
+				require.Equal(t, tc.partial, unknown == 1)
+				if !before.Truncate(scope.unit).Equal(after.Truncate(scope.unit)) {
+					var old int64
+					require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COALESCE(sum(tokens_used),0) FROM monitoring_probe_budget_counters
+ WHERE dimension=$1 AND scope_hash=$2 AND bucket_start=$3`, scope.dimension, scope.hash, before.Truncate(scope.unit)).Scan(&old))
+					require.Zero(t, old)
+				}
+			}
+		})
+	}
+}
+
+func TestMonitoringProbeBudgetUTCWindowPreservesFIFO(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	repo := &monitoringProbeBudgetRepository{db: db}
+	policy := monitoringBudgetPolicy()
+	policy.Concurrency = 1
+	_, err := repo.SaveSettings(t.Context(), policy)
+	require.NoError(t, err)
+	_, after := installMonitoringBudgetWindowClock(t, db, false, false)
+	requests := []service.MonitoringProbeBudgetRequest{
+		{SiteHash: "old-window-site", KeyHashes: []string{"old-window-key"}},
+		{SiteHash: "later-window-site", KeyHashes: []string{"later-window-key"}},
+	}
+	waiters := make([]*monitoringBudgetWaiter, 2)
+	positions := make([]int64, 2)
+	for i, request := range requests {
+		waiters[i] = &monitoringBudgetWaiter{id: uuid.NewString(), queued: true, deadline: time.Now().Add(time.Second)}
+		require.NoError(t, db.QueryRowContext(t.Context(), `INSERT INTO monitoring_probe_budget_waiters(id,site_hash,key_hashes,recovery,meter_tokens,expires_at)
+ VALUES($1,$2,$3,false,false,$4) RETURNING position`, waiters[i].id, request.SiteHash, pq.Array(request.KeyHashes), after.Add(time.Second)).Scan(&positions[i]))
+	}
+	id, err := repo.acquire(t.Context(), requests[0], waiters[0])
+	require.Empty(t, id)
+	require.ErrorIs(t, err, errMonitoringBudgetWindowChanged)
+	for i, waiter := range waiters {
+		var position int64
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT position FROM monitoring_probe_budget_waiters WHERE id=$1`, waiter.id).Scan(&position))
+		require.Equal(t, positions[i], position, "rollback restores the original ticket, not a later FIFO generation")
+	}
+	var used int64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters`).Scan(&used))
+	require.Zero(t, used)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = repo.acquire(canceled, requests[0], waiters[0])
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 2, monitoringFairWaiters(t, db))
+	first, err := repo.acquire(t.Context(), requests[0], waiters[0])
+	require.NoError(t, err)
+	require.Equal(t, waiters[0].id, first)
+	id, err = repo.acquire(t.Context(), requests[1], waiters[1])
+	require.Empty(t, id)
+	var denial *service.MonitoringProbeBudgetDenial
+	require.ErrorAs(t, err, &denial)
+	require.Equal(t, "concurrency_limit", denial.Reason)
+	require.NoError(t, repo.Release(t.Context(), first, service.MonitoringProbeTokenUsage{}))
+	last, err := repo.acquire(t.Context(), requests[1], waiters[1])
+	require.NoError(t, err)
+	require.Equal(t, waiters[1].id, last)
+	require.NoError(t, repo.Release(t.Context(), last, service.MonitoringProbeTokenUsage{}))
+	require.Zero(t, monitoringFairWaiters(t, db))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT used FROM monitoring_probe_budget_counters WHERE dimension='global_minute' AND scope_hash='' AND bucket_start=$1`, after.Truncate(time.Minute)).Scan(&used))
+	require.EqualValues(t, 2, used, "only successful physical ownerships count, not rolled-back or blocked attempts")
+}
+
+func TestMonitoringProbeBudgetUTCWindowRollsBackNewTicket(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	repo := &monitoringProbeBudgetRepository{db: db}
+	policy := monitoringBudgetPolicy()
+	policy.TokensPerDay = 1
+	_, err := repo.SaveSettings(t.Context(), policy)
+	require.NoError(t, err)
+	_, after := installMonitoringBudgetWindowClock(t, db, false, false)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO monitoring_probe_budget_counters(dimension,scope_hash,bucket_start,tokens_used,tokens_regular)
+ VALUES('global_day','',$1,1,1)`, after.Truncate(24*time.Hour))
+	require.NoError(t, err)
+	// An older generation cannot consume more tokens, but management requests
+	// still have independent capacity and may pass this ineligible head.
+	_, err = db.ExecContext(t.Context(), `INSERT INTO monitoring_probe_budget_waiters(id,site_hash,key_hashes,recovery,meter_tokens,expires_at)
+ VALUES($1,'blocked-generation',ARRAY['blocked-key'],false,true,$2)`, uuid.NewString(), after.Add(time.Second))
+	require.NoError(t, err)
+	waiter := &monitoringBudgetWaiter{id: uuid.NewString(), deadline: time.Now().Add(time.Second)}
+	request := service.MonitoringProbeBudgetRequest{SiteHash: "eligible-management", KeyHashes: []string{"management-key"}}
+	id, err := repo.acquire(t.Context(), request, waiter)
+	require.Empty(t, id)
+	require.ErrorIs(t, err, errMonitoringBudgetWindowChanged)
+	require.False(t, waiter.queued, "a rolled-back newly inserted ticket must not remain queued in memory")
+	require.Equal(t, 1, monitoringFairWaiters(t, db), "only the older independent caller remains")
+	id, err = repo.acquire(t.Context(), request, waiter)
+	require.NoError(t, err, "the next attempt must register its own ticket rather than wait for a nonexistent one")
+	require.Equal(t, waiter.id, id)
+	require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{}))
+	require.Equal(t, 1, monitoringFairWaiters(t, db), "do not delete the ineligible peer's pending ticket")
+}
+
+func TestMonitoringProbeBudgetUTCWindowPhysicalHTTP(t *testing.T) {
+	for _, state := range []string{"available", "new window exhausted", "unstable clock"} {
+		t.Run(state, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			repo := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.RequestsPerMinute = 1
+			_, err := repo.SaveSettings(t.Context(), policy)
+			require.NoError(t, err)
+			_, after := installMonitoringBudgetWindowClock(t, db, false, state == "unstable clock")
+			if state == "new window exhausted" {
+				_, err = db.ExecContext(t.Context(), `INSERT INTO monitoring_probe_budget_counters(dimension,scope_hash,bucket_start,used,regular_used)
+ VALUES('global_minute','',$1,1,1)`, after.Truncate(time.Minute))
+				require.NoError(t, err)
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			t.Cleanup(server.Close)
+			ctx := service.NewMonitoringProbeBudgetService(repo).Context(t.Context(), server.URL, false)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/quota", nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer rollover-physical-fixture")
+			response, err := service.MonitoringProbeHTTPClient(ctx, server.Client()).Do(req)
+			if state == "available" {
+				require.NoError(t, err)
+				require.Equal(t, http.StatusNoContent, response.StatusCode)
+				require.NoError(t, response.Body.Close())
+				require.EqualValues(t, 1, calls.Load(), "SQL retries must not duplicate the upstream request")
+			} else {
+				require.Error(t, err)
+				require.Nil(t, response)
+				require.Zero(t, calls.Load(), "a rolled-back old-window permit must never reach transport")
+			}
+			var leases, downstream int64
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM monitoring_probe_budget_leases`).Scan(&leases))
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+			require.Zero(t, leases)
+			require.Zero(t, downstream)
+			require.Zero(t, monitoringFairWaiters(t, db))
+		})
+	}
+}
+
 func insertMonitoringFairWaiter(t *testing.T, db *sql.DB, request service.MonitoringProbeBudgetRequest, expires time.Duration) string {
 	t.Helper()
 	id := uuid.NewString()

@@ -1,8 +1,8 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.22 localdone/basecba623462;7Go887fb1454145;12.1.71.
-Win/Linux2244/PG138/UI146/Edge16;vet/build/full-lint0.
+D8.23 localdone/base77199db21;2Go fbf9415de62d;12.1.72.
+WinPG race152/Linux final46;vet/cmd/full-rules0.
 Next D8 all-scope/fairness;identity/supply evidence open.
 One H tree;commit/sync only;no CI/PR/prod;28=20done/8open.
 <!-- resume:end -->
@@ -69,7 +69,7 @@ One H tree;commit/sync only;no CI/PR/prod;28=20done/8open.
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
 | D8.8–D8.11 | done | 领取/FIFO围栏、双发覆盖及用量运行观察；PG/UI/双平台/静态已验 |
-| D8.12–D8.22 | done | 共同/候选容量、分项scope/零发送重选；双平台/PG/UI及静态0 |
+| D8.12–D8.23 | done | 容量/scope/重选/UTC窗口；双平台/真实PG及静态0 |
 | D8 | in_progress | 双版/周期/对称租约与持久完成已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |
