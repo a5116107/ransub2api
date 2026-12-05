@@ -99,6 +99,12 @@ type MonitoringProbeBudgetRequest struct {
 	Recovery    bool
 	MeterTokens bool
 	Order       MonitoringProbeBudgetOrder `json:"-"`
+	// Only original automatic runners opt into waiting within their existing
+	// request deadline. This is not rule/API input or permission to replay.
+	WaitForSlot bool `json:"-"`
+	// Set by the final successful storage attempt, not by time spent queued.
+	// The transport uses it only to start the existing lease watchdog safely.
+	LeaseStartedAt *time.Time `json:"-"`
 }
 
 // Internal scheduling age, never observation validity or public input.
@@ -547,10 +553,19 @@ func beginMonitoringProbeRequest(parent context.Context, target *url.URL, keys [
 	keys = slices.Compact(keys)
 	started := time.Now()
 	order, _ := parent.Value(monitoringProbeOrderKey{}).(MonitoringProbeBudgetOrder)
-	acquireCtx, cancelAcquire := context.WithTimeout(parent, 2*time.Second)
+	automatic, _ := parent.Value(automaticMonitoringProbeKey{}).(bool)
+	_, deadlineKnown := parent.Deadline()
+	waitForSlot := automatic && deadlineKnown
+	var acquireCtx context.Context
+	var cancelAcquire context.CancelFunc
+	if waitForSlot {
+		acquireCtx, cancelAcquire = context.WithCancel(parent)
+	} else {
+		acquireCtx, cancelAcquire = context.WithTimeout(parent, 2*time.Second)
+	}
 	id, err := probe.service.repo.Acquire(acquireCtx, MonitoringProbeBudgetRequest{
 		SiteHash: monitoringProbeHash(site), KeyHashes: keys, Recovery: probe.recovery, MeterTokens: meterTokens,
-		Order: order,
+		Order: order, WaitForSlot: waitForSlot, LeaseStartedAt: &started,
 	})
 	cancelAcquire()
 	if err != nil {

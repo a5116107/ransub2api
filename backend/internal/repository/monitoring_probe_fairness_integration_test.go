@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -740,6 +741,165 @@ func TestMonitoringProbeBudgetSharedWaitLifecycle(t *testing.T) {
 				expected = 2
 			}
 			require.Equal(t, expected, summary.DayUsed)
+			require.Zero(t, summary.ActiveRequests)
+		})
+	}
+}
+
+func TestMonitoringProbeBudgetSharedLocalConcurrencyWaitAndRecovery(t *testing.T) {
+	for _, scope := range []string{"site", "key"} {
+		for _, action := range []string{"release", "cancel", "wait_exhausted", "native_release", "native_cancel", "native_deadline"} {
+			t.Run(scope+"/"+action, func(t *testing.T) {
+				db, _ := newBillingAuditDatabase(t)
+				repo := NewMonitoringProbeBudgetRepository(db)
+				policy := monitoringBudgetPolicy()
+				if scope == "site" {
+					policy.SiteConcurrency = 1
+				} else {
+					policy.KeyConcurrency = 1
+				}
+				_, err := repo.SaveSettings(t.Context(), policy)
+				require.NoError(t, err)
+				first := service.MonitoringProbeBudgetRequest{SiteHash: "local-held-site", KeyHashes: []string{"local-held-key"}}
+				request := first
+				if scope == "site" {
+					request.KeyHashes = []string{"local-independent-key"}
+				} else {
+					request.SiteHash = "local-independent-site"
+				}
+				held, err := repo.Acquire(t.Context(), first)
+				require.NoError(t, err)
+				ctx, cancel := context.WithCancel(t.Context())
+				if strings.HasPrefix(action, "native_") {
+					cancel()
+					ctx, cancel = context.WithTimeout(t.Context(), 4*time.Second)
+					request.WaitForSlot = true
+					if action == "native_deadline" {
+						cancel()
+						ctx, cancel = context.WithTimeout(t.Context(), 150*time.Millisecond)
+					}
+				}
+				defer cancel()
+				started := time.Now()
+				done := monitoringFairStart(t, NewMonitoringProbeBudgetRepository(db), ctx, request)
+				var early *monitoringFairAdmission
+				require.Eventually(t, func() bool {
+					select {
+					case result := <-done:
+						early = &result
+						return true
+					default:
+						return monitoringFairWaiters(t, db) == 1
+					}
+				}, time.Second, 5*time.Millisecond)
+				require.Nil(t, early, "a transient %s slot must use the original bounded queue, not consume an entire native nominal round", scope)
+				var ticketID string
+				var position int64
+				if strings.HasPrefix(action, "native_") {
+					var lifetime float64
+					require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id::text,position,EXTRACT(EPOCH FROM expires_at-clock_timestamp())
+ FROM monitoring_probe_budget_waiters`).Scan(&ticketID, &position, &lifetime))
+					require.LessOrEqual(t, lifetime, monitoringBudgetAutomaticTicketTTL.Seconds(), "an automatic request's live ticket is short-lived, not its total wait")
+				}
+				// A locally blocked older ticket must not occupy the free global
+				// slots of another independent site/Key.
+				independent, err := repo.Acquire(t.Context(), service.MonitoringProbeBudgetRequest{SiteHash: "other-site", KeyHashes: []string{"other-key"}})
+				require.NoError(t, err)
+				require.NotEmpty(t, independent)
+				require.NoError(t, repo.Release(t.Context(), independent, service.MonitoringProbeTokenUsage{}))
+				switch action {
+				case "release", "native_release":
+					if action == "native_release" {
+						waitMonitoringBudgetTime(t, started.Add(1250*time.Millisecond))
+						select {
+						case <-done:
+							t.Fatal("an automatic probe must retain its turn beyond the manual one-second allowance")
+						default:
+						}
+						var retainedID string
+						var retainedPosition int64
+						var live bool
+						require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id::text,position,expires_at>clock_timestamp()
+ FROM monitoring_probe_budget_waiters`).Scan(&retainedID, &retainedPosition, &live))
+						require.Equal(t, ticketID, retainedID)
+						require.Equal(t, position, retainedPosition, "renewal must preserve its native due age and original position")
+						require.True(t, live)
+					}
+					require.NoError(t, repo.Release(t.Context(), held, service.MonitoringProbeTokenUsage{}))
+				case "cancel", "native_cancel":
+					cancel()
+				}
+				result := receiveMonitoringFairAdmission(t, done)
+				if action == "release" || action == "native_release" {
+					require.NoError(t, result.err)
+					require.NotEmpty(t, result.id)
+					require.NoError(t, repo.Release(t.Context(), result.id, service.MonitoringProbeTokenUsage{}))
+				} else {
+					require.Empty(t, result.id)
+					switch action {
+					case "cancel", "native_cancel":
+						require.ErrorIs(t, result.err, context.Canceled)
+					case "native_deadline":
+						require.ErrorIs(t, result.err, context.DeadlineExceeded)
+					default:
+						var denial *service.MonitoringProbeBudgetDenial
+						require.ErrorAs(t, result.err, &denial)
+						require.Equal(t, "concurrency_limit", denial.Reason)
+						require.Equal(t, scope, denial.Scope)
+					}
+				}
+				require.Less(t, time.Since(started), 2*time.Second, "this fixture releases automatic work within two seconds; manual waits retain their original one-second bound")
+				require.NoError(t, repo.Release(t.Context(), held, service.MonitoringProbeTokenUsage{}))
+				require.Zero(t, monitoringFairWaiters(t, db))
+				summary, err := repo.Summary(t.Context())
+				require.NoError(t, err)
+				expected := int64(2)
+				if action == "release" || action == "native_release" {
+					expected++
+				}
+				require.Equal(t, expected, summary.DayUsed)
+				require.Zero(t, summary.ActiveRequests)
+			})
+		}
+	}
+}
+
+func TestMonitoringProbeBudgetNativeTicketLossDoesNotResurrect(t *testing.T) {
+	for _, loss := range []string{"deleted", "expired"} {
+		t.Run(loss, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			repo := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.SiteConcurrency = 1
+			_, err := repo.SaveSettings(t.Context(), policy)
+			require.NoError(t, err)
+			request := service.MonitoringProbeBudgetRequest{SiteHash: "native-lost-site", KeyHashes: []string{"native-lost-key"}}
+			held, err := repo.Acquire(t.Context(), request)
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			request.WaitForSlot = true
+			done := monitoringFairStart(t, NewMonitoringProbeBudgetRepository(db), ctx, request)
+			require.Eventually(t, func() bool { return monitoringFairWaiters(t, db) == 1 }, time.Second, 5*time.Millisecond)
+			if loss == "deleted" {
+				_, err = db.ExecContext(t.Context(), `DELETE FROM monitoring_probe_budget_waiters`)
+			} else {
+				_, err = db.ExecContext(t.Context(), `UPDATE monitoring_probe_budget_waiters SET expires_at=clock_timestamp()-interval '1 microsecond'`)
+			}
+			require.NoError(t, err)
+			result := receiveMonitoringFairAdmission(t, done)
+			require.Empty(t, result.id)
+			require.ErrorIs(t, result.err, service.ErrMonitoringProbeBudgetUnavailable)
+			require.Zero(t, monitoringFairWaiters(t, db), "lost live ownership must not manufacture a replacement ticket")
+			require.NoError(t, repo.Release(t.Context(), held, service.MonitoringProbeTokenUsage{}))
+			// A new original request is distinct from resurrecting the old owner.
+			fresh, err := repo.Acquire(t.Context(), request)
+			require.NoError(t, err)
+			require.NotEmpty(t, fresh)
+			require.NoError(t, repo.Release(t.Context(), fresh, service.MonitoringProbeTokenUsage{}))
+			summary, err := repo.Summary(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, 2, summary.DayUsed)
 			require.Zero(t, summary.ActiveRequests)
 		})
 	}

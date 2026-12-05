@@ -350,6 +350,7 @@ type monitoringScheduledNodePlans struct {
 	service.ScheduledTestPlanRepository
 	service.QualitySharedBatchRepository
 	finalizations int
+	scanAt        atomic.Int64
 	done          chan struct{}
 	once          sync.Once
 }
@@ -366,6 +367,7 @@ func (r *monitoringScheduledNodePlans) FinalizeQualityBatches(ctx context.Contex
 }
 
 func (r *monitoringScheduledNodePlans) ListDue(ctx context.Context, now time.Time) ([]*service.ScheduledTestPlan, error) {
+	r.scanAt.Store(now.UnixMicro())
 	plans, err := r.ScheduledTestPlanRepository.ListDue(ctx, now)
 	if err == nil && len(plans) == 0 {
 		r.once.Do(func() { close(r.done) })
@@ -428,6 +430,18 @@ func runMonitoringGroupProbeNode(t *testing.T, command monitoringBudgetNodeComma
 		case <-time.After(80 * time.Second):
 			t.Fatal("original scheduled cron did not finish its first real batch")
 		}
+		// The native account finalizer precedes the runner's deferred parallel
+		// group join. Observe that same scan's persisted inventory before Stop;
+		// an early test shutdown must not cancel otherwise healthy group work.
+		scanAt := plans.scanAt.Load()
+		require.Positive(t, scanAt)
+		require.Eventually(t, func() bool {
+			var pending int
+			err := db.QueryRowContext(t.Context(), `SELECT
+ (SELECT count(*) FROM scheduled_test_plans WHERE running_until IS NOT NULL)+
+ (SELECT count(*) FROM pelican_group_test_plans WHERE running_until IS NOT NULL OR enabled AND next_run_at<=$1)`, time.UnixMicro(scanAt)).Scan(&pending)
+			return err == nil && pending == 0
+		}, 20*time.Second, 20*time.Millisecond, "both original native lanes must settle before the test parent stops their cron")
 		if command.Mode == "v2" {
 			// An empty account inventory finishes before the parallel candy batch.
 			// Read the existing runtime projection; do not stop its parent early.

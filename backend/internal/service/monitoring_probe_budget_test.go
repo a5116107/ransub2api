@@ -88,10 +88,65 @@ func TestMonitoringProbeBudgetScheduledOrderUsesOriginalDue(t *testing.T) {
 	}
 }
 
+func TestMonitoringProbeBudgetNativeSlotWaitIsInternalAndDeadlineBound(t *testing.T) {
+	for _, mode := range []string{"business", "manual", "untrusted_header", "automatic_no_deadline", "automatic_parent_deadline", "automatic_long_deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := &monitoringBudgetRepoStub{}
+			ctx := t.Context()
+			var parentDeadline time.Time
+			if mode == "automatic_parent_deadline" || mode == "automatic_long_deadline" {
+				lifetime := 250 * time.Millisecond
+				if mode == "automatic_long_deadline" {
+					lifetime = 90 * time.Second
+				}
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, lifetime)
+				defer cancel()
+				parentDeadline, _ = ctx.Deadline()
+			}
+			if mode != "business" {
+				ctx = NewMonitoringProbeBudgetService(repo).Context(ctx, "https://fixture.invalid", false)
+			}
+			automatic := strings.HasPrefix(mode, "automatic")
+			if automatic {
+				ctx = withAutomaticMonitoringProbe(ctx)
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://fixture.invalid/quota", nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer native-slot-fixture")
+			req.Header.Set("X-Monitoring-Wait-For-Slot", "true")
+			started := time.Now()
+			_, finish, err := BeginMonitoringProbeRequest(req)
+			require.NoError(t, err)
+			if mode == "business" {
+				require.Nil(t, finish)
+				require.Empty(t, repo.requests)
+				return
+			}
+			require.NotNil(t, finish)
+			finish()
+			require.Len(t, repo.requests, 1)
+			require.Equal(t, automatic && !parentDeadline.IsZero(), repo.requests[0].WaitForSlot)
+			if !parentDeadline.IsZero() {
+				require.Equal(t, parentDeadline, repo.deadlines[0], "a native wait must never outlive the original physical request")
+			} else {
+				require.WithinDuration(t, started.Add(2*time.Second), repo.deadlines[0], 100*time.Millisecond)
+			}
+			raw, err := json.Marshal(repo.requests[0])
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "WaitForSlot")
+			var input MonitoringProbeBudgetRequest
+			require.NoError(t, json.Unmarshal([]byte(`{"WaitForSlot":true,"wait_for_slot":true}`), &input))
+			require.False(t, input.WaitForSlot, "JSON cannot opt into the private automatic lifetime")
+		})
+	}
+}
+
 type monitoringBudgetRepoStub struct {
 	MonitoringProbeBudgetRepository
 	mu         sync.Mutex
 	requests   []MonitoringProbeBudgetRequest
+	deadlines  []time.Time
 	denyAt     int
 	err        error
 	acquire    func(MonitoringProbeBudgetRequest, int) (string, error)
@@ -101,15 +156,24 @@ type monitoringBudgetRepoStub struct {
 	releaseErr error
 }
 
-func (r *monitoringBudgetRepoStub) Acquire(_ context.Context, request MonitoringProbeBudgetRequest) (string, error) {
+func (r *monitoringBudgetRepoStub) Acquire(ctx context.Context, request MonitoringProbeBudgetRequest) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.requests = append(r.requests, request)
+	deadline, _ := ctx.Deadline()
+	r.deadlines = append(r.deadlines, deadline)
 	if r.acquire != nil {
-		return r.acquire(request, len(r.requests))
+		id, err := r.acquire(request, len(r.requests))
+		if err == nil && id != "" && request.LeaseStartedAt != nil {
+			*request.LeaseStartedAt = time.Now()
+		}
+		return id, err
 	}
 	if r.denyAt > 0 && len(r.requests) >= r.denyAt {
 		return "", r.err
+	}
+	if request.LeaseStartedAt != nil {
+		*request.LeaseStartedAt = time.Now()
 	}
 	return "fixture-lease", nil
 }
@@ -348,6 +412,27 @@ func TestMonitoringProbeBudgetLeaseLossCancelsTransportAndReleases(t *testing.T)
 			})
 		})
 	}
+}
+
+func TestMonitoringProbeBudgetLongQueueDoesNotAgeNewLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := &monitoringBudgetRepoStub{acquire: func(_ MonitoringProbeBudgetRequest, _ int) (string, error) {
+			time.Sleep(100 * time.Second)
+			return "newly-admitted-after-queue", nil
+		}}
+		ctx, cancel := context.WithTimeout(withAutomaticMonitoringProbe(t.Context()), 5*time.Minute)
+		defer cancel()
+		ctx = NewMonitoringProbeBudgetService(repo).Context(ctx, "https://fixture.invalid", false)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://fixture.invalid/v1/responses", nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer long-queue-fixture")
+		admitted, finish, err := BeginMonitoringProbeRequest(req)
+		require.NoError(t, err)
+		require.NotNil(t, finish)
+		defer finish()
+		synctest.Wait()
+		require.NoError(t, context.Cause(admitted.Context()), "time spent without a lease must not expire the newly acquired physical lease")
+	})
 }
 
 type monitoringBudgetHTTP struct {

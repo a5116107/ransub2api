@@ -145,6 +145,7 @@ type monitoringBudgetCounter struct {
 }
 
 const monitoringBudgetWaitDuration = time.Second
+const monitoringBudgetAutomaticTicketTTL = 5 * time.Second
 const monitoringBudgetWaitPoll = 50 * time.Millisecond
 const monitoringBudgetMaxWaiters = 256
 const monitoringBudgetMaxWindowAttempts = 3
@@ -156,14 +157,26 @@ func monitoringBudgetSameWindow(before, after time.Time) bool {
 }
 
 type monitoringBudgetWaiter struct {
-	id       string
-	deadline time.Time
-	queued   bool
-	denial   *service.MonitoringProbeBudgetDenial
+	id              string
+	deadline        time.Time
+	contextDeadline time.Time
+	liveUntil       time.Time
+	admittedAt      time.Time
+	queued          bool
+	denial          *service.MonitoringProbeBudgetDenial
 }
 
-func (w *monitoringBudgetWaiter) expired(at time.Time) *service.MonitoringProbeBudgetDenial {
-	if !w.queued || time.Now().Before(w.deadline) {
+func (w *monitoringBudgetWaiter) expired(at time.Time) error {
+	if !w.queued {
+		return nil
+	}
+	if !w.contextDeadline.IsZero() && !time.Now().Before(w.contextDeadline) {
+		return context.DeadlineExceeded
+	}
+	if !w.liveUntil.IsZero() && !time.Now().Before(w.liveUntil) {
+		return service.ErrMonitoringProbeBudgetUnavailable
+	}
+	if time.Now().Before(w.deadline) {
 		return nil
 	}
 	denial := service.MonitoringProbeBudgetDenial{Reason: "concurrency_limit", Scope: "global"}
@@ -186,7 +199,15 @@ func (r *monitoringProbeBudgetRepository) Acquire(ctx context.Context, request s
 			return "", service.ErrMonitoringProbeBudgetUnavailable
 		}
 	}
-	waiter := &monitoringBudgetWaiter{id: uuid.NewString(), deadline: time.Now().Add(monitoringBudgetWaitDuration)}
+	waitUntil := time.Now().Add(monitoringBudgetWaitDuration)
+	var contextDeadline time.Time
+	if request.WaitForSlot {
+		if deadline, ok := ctx.Deadline(); ok {
+			waitUntil = deadline
+			contextDeadline = deadline
+		}
+	}
+	waiter := &monitoringBudgetWaiter{id: uuid.NewString(), deadline: waitUntil, contextDeadline: contextDeadline}
 	defer func() {
 		if !waiter.queued {
 			return
@@ -206,9 +227,12 @@ func (r *monitoringProbeBudgetRepository) Acquire(ctx context.Context, request s
 			return "", err
 		}
 		if waiter.queued && !time.Now().Before(waiter.deadline) {
-			return "", waiter.denial
+			return "", waiter.expired(time.Now())
 		}
 		id, err := r.acquire(ctx, request, waiter)
+		if err == nil && id != "" && request.LeaseStartedAt != nil {
+			*request.LeaseStartedAt = waiter.admittedAt
+		}
 		if errors.Is(err, errMonitoringBudgetWindowChanged) {
 			windowChanges++
 			if windowChanges >= monitoringBudgetMaxWindowAttempts {
@@ -223,7 +247,7 @@ func (r *monitoringProbeBudgetRepository) Acquire(ctx context.Context, request s
 		waiter.denial = denial
 		remaining := time.Until(waiter.deadline)
 		if remaining <= 0 {
-			return "", denial
+			return "", waiter.expired(time.Now())
 		}
 		timer := time.NewTimer(min(pause, remaining))
 		pause = min(4*monitoringBudgetWaitPoll, 2*pause)
@@ -237,12 +261,23 @@ func (r *monitoringProbeBudgetRepository) Acquire(ctx context.Context, request s
 }
 
 func monitoringBudgetWaitable(denial *service.MonitoringProbeBudgetDenial) bool {
-	return denial != nil && denial.Scope == "global" && (denial.Reason == "concurrency_limit" || denial.Reason == "recovery_reserve")
+	if denial == nil {
+		return false
+	}
+	switch denial.Scope {
+	case "global":
+		return denial.Reason == "concurrency_limit" || denial.Reason == "recovery_reserve"
+	case "site", "key":
+		return denial.Reason == "concurrency_limit"
+	default:
+		return false
+	}
 }
 
 // Every attempt uses the original short transaction. Waiting never holds its
 // lock, database connection or a speculative request/token reservation.
 func (r *monitoringProbeBudgetRepository) acquire(ctx context.Context, request service.MonitoringProbeBudgetRequest, waiter *monitoringBudgetWaiter) (string, error) {
+	started := time.Now()
 	wasQueued := waiter.queued
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -385,6 +420,7 @@ func (r *monitoringProbeBudgetRepository) acquire(ctx context.Context, request s
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
+	waiter.admittedAt = started
 	waiter.queued = false
 	return id, nil
 }

@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,254 @@ import (
 	redisclient "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
+
+func TestScheduledNativeChannelsHundredBindingsRealCycles(t *testing.T) {
+	const targets, perLane, sites, failures = 100, 50, 4, 20
+	db, client := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	options := *integrationRedis.Options()
+	options.DB = 15
+	rdb := redisclient.NewClient(&options)
+	t.Cleanup(func() { _ = rdb.Close() })
+	size, err := rdb.DBSize(ctx).Result()
+	require.NoError(t, err)
+	require.Zero(t, size, "dual native lanes need an unused isolated Redis DB")
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, rdb.FlushDB(cleanup).Err())
+		size, err := rdb.DBSize(cleanup).Result()
+		require.NoError(t, err)
+		require.Zero(t, size)
+	})
+	var calls [targets]atomic.Int64
+	var siteActive, siteMaximum [sites]atomic.Int64
+	var active, maximum, invalid, metadata atomic.Int64
+	var failing atomic.Bool
+	failing.Store(true)
+	servers := make([]*httptest.Server, sites)
+	for site := range sites {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			index, parseErr := strconv.Atoi(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer fixture-dual-native-"))
+			if parseErr != nil || index < 0 || index >= targets || index%sites != site || r.Method != http.MethodPost || r.URL.Path != "/tenant/v1/responses" {
+				invalid.Add(1)
+				http.Error(w, "unexpected dual-lane fixture request", http.StatusBadRequest)
+				return
+			}
+			var payload struct{ Model string }
+			if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload) != nil || payload.Model != "fixture-model" {
+				invalid.Add(1)
+				http.Error(w, "unexpected dual-lane model", http.StatusBadRequest)
+				return
+			}
+			calls[index].Add(1)
+			current, siteCurrent := active.Add(1), siteActive[site].Add(1)
+			defer active.Add(-1)
+			defer siteActive[site].Add(-1)
+			for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
+			}
+			for previous := siteMaximum[site].Load(); siteCurrent > previous && !siteMaximum[site].CompareAndSwap(previous, siteCurrent); previous = siteMaximum[site].Load() {
+			}
+			// The parallel native group lane is legitimately slower than the
+			// account lane; a test parent must drain both rather than cancel it.
+			delay := 25 * time.Millisecond
+			if index < perLane {
+				delay = 150 * time.Millisecond
+			}
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-r.Context().Done():
+				return
+			}
+			if failing.Load() && index%perLane < failures/2 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":{"message":"fixture supplier unavailable"}}`)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"<svg></svg>\"}\n\n"+
+				"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":3,\"total_tokens\":7}}}\n\n")
+		}))
+		servers[site] = server
+		t.Cleanup(server.Close)
+	}
+	management := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		metadata.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(management.Close)
+	accounts, groups := NewAccountRepository(client, db, nil), NewGroupRepository(client, db)
+	groupPlans := NewPelicanGroupTestRepository(db)
+	accountPlans, accountResults := NewScheduledTestPlanRepository(db), NewScheduledTestResultRepository(db)
+	scheduled := service.NewScheduledTestService(accountPlans, accountResults)
+	var accountIDs, planIDs [targets]int64
+	for index := range targets {
+		a := &service.Account{Name: fmt.Sprintf("dual-native-%03d", index), Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true, Concurrency: 2,
+			Credentials: map[string]any{"api_key": fmt.Sprintf("fixture-dual-native-%d", index), "base_url": servers[index%sites].URL + "/tenant/v1"}}
+		require.NoError(t, accounts.Create(ctx, a))
+		accountIDs[index] = a.ID
+		if index < perLane {
+			group := &service.Group{Name: fmt.Sprintf("dual-native-group-%03d", index), Platform: service.PlatformOpenAI, Status: service.StatusActive,
+				SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
+			require.NoError(t, groups.Create(ctx, group))
+			_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, a.ID, group.ID)
+			require.NoError(t, err)
+			plan, err := groupPlans.CreatePlan(ctx, &service.PelicanGroupTestPlan{GroupID: group.ID, ModelID: "fixture-model", Enabled: true,
+				CronExpression: "* * * * *", PelicanConfig: &service.PelicanTestConfig{QuestionKind: "pelican", Prompt: "draw a pelican", ReasoningEffort: "medium", ParallelCount: 1}})
+			require.NoError(t, err)
+			planIDs[index] = plan.ID
+		} else {
+			plan, err := scheduled.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: a.ID, ModelID: "fixture-model", Enabled: true,
+				CronExpression: "* * * * *", MaxResults: 20})
+			require.NoError(t, err)
+			planIDs[index] = plan.ID
+		}
+	}
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerMinute = targets
+	policy.RequestsPerDay = 200000 // Sustain all hundred bindings every minute for a full day.
+	policy.Concurrency, policy.SiteConcurrency, policy.KeyConcurrency = 8, 2, 1
+	boundary := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
+	if time.Until(boundary) < 12*time.Second {
+		boundary = boundary.Add(time.Minute)
+	}
+	// Align only initial fixture due times before any runner starts. The next
+	// round below is driven solely by the original cron and real UTC clock.
+	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$1;`, boundary)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE pelican_group_test_plans SET next_run_at=$1;`, boundary)
+	require.NoError(t, err)
+	_, err = budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	var accountsBefore, membersBefore string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(a) ORDER BY id)::text FROM accounts a`).Scan(&accountsBefore))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(a) ORDER BY account_id,group_id)::text FROM account_groups a`).Scan(&membersBefore))
+	command := monitoringBudgetNodeCommand{Mode: "scheduled", DSN: monitoringBudgetNodeDSN(t, db), RedisAddress: options.Addr,
+		RedisDB: options.DB, Requests: 1, Tick: time.Now().UTC()}
+	replies := make(chan monitoringBudgetNodeReply, 2)
+	var oldPIDs []int
+	for round := range 2 {
+		at := boundary.Add(time.Duration(round) * time.Minute)
+		waitMonitoringBudgetTime(t, at.Add(-5*time.Second))
+		left, right := startMonitoringBudgetNode(t, command, replies), startMonitoringBudgetNode(t, command, replies)
+		require.NotEqual(t, left.pid, right.pid)
+		for _, pid := range oldPIDs {
+			require.NotEqual(t, pid, left.pid)
+			require.NotEqual(t, pid, right.pid)
+		}
+		oldPIDs = append(oldPIDs, left.pid, right.pid)
+		for _, node := range []monitoringBudgetNode{left, right} {
+			node.wait()
+			require.Equal(t, monitoringBudgetNodeReply{Status: http.StatusOK}, receiveMonitoringBudgetReply(t, replies))
+		}
+		require.True(t, time.Now().UTC().Before(at.Add(time.Minute)), "both native inventories must finish within the feasible real-minute cycle")
+		var groupDiagnostic, accountDiagnostic string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(x)::text,'[]') FROM (
+ SELECT status,substring(error_message from '^[a-z_]+') AS error_code,budget_deferral->>'reason' AS budget_reason,count(*) AS samples
+ FROM pelican_group_test_results GROUP BY 1,2,3) x`).Scan(&groupDiagnostic))
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(x)::text,'[]') FROM (
+ SELECT status,substring(error_message from '^[a-z_]+') AS error_code,count(*) AS samples
+ FROM scheduled_test_results GROUP BY 1,2) x`).Scan(&accountDiagnostic))
+		t.Logf("round %d native result classes: group=%s account=%s", round+1, groupDiagnostic, accountDiagnostic)
+		for index := range targets {
+			require.EqualValues(t, round+1, calls[index].Load(), "binding %d must receive one physical turn in each original nominal round", index)
+			want := "success"
+			if round == 0 && index%perLane < failures/2 {
+				want = "failed"
+			}
+			if index < perLane {
+				history, total, err := groupPlans.ListResults(ctx, planIDs[index], 0, 20)
+				require.NoError(t, err)
+				require.EqualValues(t, round+1, total)
+				require.Len(t, history, round+1)
+				require.Equal(t, want, history[0].Status)
+				require.Nil(t, history[0].BudgetDeferral)
+				require.Equal(t, accountIDs[index], history[0].AccountID)
+				plan, err := groupPlans.GetPlan(ctx, planIDs[index])
+				require.NoError(t, err)
+				require.Nil(t, plan.RunningUntil)
+				require.NotNil(t, plan.LastRunAt)
+				require.NotNil(t, plan.NextRunAt)
+				require.Equal(t, at.Add(time.Minute), *plan.NextRunAt)
+			} else {
+				history, err := accountResults.ListByPlanID(ctx, planIDs[index], 20, true)
+				require.NoError(t, err)
+				require.Len(t, history, round+1)
+				require.Equal(t, want, history[0].Status)
+				require.Nil(t, history[0].BudgetDeferral)
+				plan, err := accountPlans.GetByID(ctx, planIDs[index])
+				require.NoError(t, err)
+				require.Nil(t, plan.RunningUntil)
+				require.NotNil(t, plan.LastRunAt)
+				require.NotNil(t, plan.NextRunAt)
+				require.Equal(t, at.Add(time.Minute), *plan.NextRunAt)
+			}
+		}
+		probe := startMonitoringBudgetNode(t, monitoringBudgetNodeCommand{DSN: command.DSN, Site: management.URL, Method: http.MethodGet,
+			Path: "/metadata", Header: http.Header{"Authorization": {"Bearer fixture-dual-native-metadata"}}, Requests: 1}, replies)
+		require.Equal(t, monitoringBudgetNodeReply{Reason: "request_limit", Scope: "global_minute"}, receiveMonitoringBudgetReply(t, replies))
+		probe.wait()
+		summary, err := budget.Summary(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, targets*(round+1), summary.DayUsed)
+		require.EqualValues(t, (targets*(round+1)-failures)*7, summary.DayTokens)
+		require.EqualValues(t, targets*(round+1)-failures, summary.UsageReported)
+		require.EqualValues(t, failures, summary.UsageUnknown)
+		require.Zero(t, summary.UsagePending)
+		require.Zero(t, summary.ActiveRequests)
+		require.Zero(t, monitoringFairWaiters(t, db))
+		failing.Store(false)
+	}
+	var firstRequests, nextRequests, firstTokens, nextTokens, keyRequests, keyCount, siteRequests, siteCount, bills, claims int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT
+ (SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_minute' AND bucket_start=$1),
+ (SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_minute' AND bucket_start=$1+interval '1 minute'),
+ (SELECT COALESCE(sum(tokens_used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_minute' AND bucket_start=$1),
+ (SELECT COALESCE(sum(tokens_used),0) FROM monitoring_probe_budget_counters WHERE dimension='global_minute' AND bucket_start=$1+interval '1 minute'),
+ (SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters WHERE dimension='key_minute'),
+ (SELECT count(DISTINCT scope_hash) FROM monitoring_probe_budget_counters WHERE dimension='key_minute'),
+ (SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters WHERE dimension='site_minute'),
+ (SELECT count(DISTINCT scope_hash) FROM monitoring_probe_budget_counters WHERE dimension='site_minute'),
+ (SELECT count(*) FROM usage_logs),
+ (SELECT count(*) FROM scheduled_test_plans WHERE running_until IS NOT NULL)+(SELECT count(*) FROM pelican_group_test_plans WHERE running_until IS NOT NULL)`, boundary).Scan(
+		&firstRequests, &nextRequests, &firstTokens, &nextTokens, &keyRequests, &keyCount, &siteRequests, &siteCount, &bills, &claims))
+	require.EqualValues(t, targets, firstRequests)
+	require.EqualValues(t, targets, nextRequests)
+	require.EqualValues(t, 560, firstTokens)
+	require.EqualValues(t, 700, nextTokens)
+	require.EqualValues(t, targets*2, keyRequests)
+	require.EqualValues(t, targets, keyCount)
+	require.EqualValues(t, targets*2, siteRequests)
+	require.EqualValues(t, sites, siteCount)
+	require.Zero(t, bills)
+	require.Zero(t, claims)
+	var accountsAfter, membersAfter string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(a) ORDER BY id)::text FROM accounts a`).Scan(&accountsAfter))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT jsonb_agg(to_jsonb(a) ORDER BY account_id,group_id)::text FROM account_groups a`).Scan(&membersAfter))
+	require.True(t, accountsBefore == accountsAfter, "native checks must preserve account configuration and restrictions")
+	require.True(t, membersBefore == membersAfter, "native checks must preserve original membership")
+	cache := NewConcurrencyCache(rdb, 1, 60)
+	for _, id := range accountIDs {
+		current, err := cache.GetAccountConcurrency(ctx, id)
+		require.NoError(t, err)
+		require.Zero(t, current)
+	}
+	require.Zero(t, active.Load())
+	require.LessOrEqual(t, maximum.Load(), int64(policy.Concurrency))
+	require.Greater(t, maximum.Load(), int64(1))
+	for site := range sites {
+		require.Zero(t, siteActive[site].Load())
+		require.LessOrEqual(t, siteMaximum[site].Load(), int64(policy.SiteConcurrency))
+	}
+	require.Zero(t, invalid.Load())
+	require.Zero(t, metadata.Load())
+	t.Log("100 bindings across two original cron lanes and four sites: two real UTC cycles/reconstructed peers, 200 unique physical requests, twenty supplier failures then recovery, 1260 actual tokens/twenty unknown usages, global quota enforced, original accounts/members preserved and zero downstream bills or active leases/slots")
+}
 
 func TestScheduledQualityIndependentJudgesRealWindowRecovery(t *testing.T) {
 	for _, kind := range []string{"llm", "jev"} {

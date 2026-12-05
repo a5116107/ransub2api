@@ -12,6 +12,32 @@ import (
 
 func monitoringBudgetFairTurn(ctx context.Context, tx *sql.Tx, now time.Time, request service.MonitoringProbeBudgetRequest,
 	settings service.MonitoringProbeBudgetSettings, waiter *monitoringBudgetWaiter, congested bool) (bool, error) {
+	remaining := time.Until(waiter.deadline)
+	if remaining <= 0 {
+		return false, waiter.expired(now)
+	}
+	ticketRemaining := remaining
+	if request.WaitForSlot {
+		// A live automatic request keeps its original deadline and position;
+		// its abandoned ticket still expires within the original short TTL.
+		ticketRemaining = min(remaining, monitoringBudgetAutomaticTicketTTL)
+		liveUntil := time.Now().Add(ticketRemaining)
+		if waiter.queued {
+			result, err := tx.ExecContext(ctx, `UPDATE monitoring_probe_budget_waiters SET expires_at=$2
+ WHERE id=$1 AND expires_at>clock_timestamp()`, waiter.id, now.Add(ticketRemaining))
+			if err != nil {
+				return false, err
+			}
+			updated, err := result.RowsAffected()
+			if err != nil {
+				return false, err
+			}
+			if updated != 1 {
+				return false, service.ErrMonitoringProbeBudgetUnavailable
+			}
+		}
+		waiter.liveUntil = liveUntil
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM monitoring_probe_budget_waiters WHERE id IN
  (SELECT id FROM monitoring_probe_budget_waiters WHERE expires_at<=$1 ORDER BY expires_at LIMIT 128)`, now); err != nil {
 		return false, err
@@ -23,10 +49,6 @@ func monitoringBudgetFairTurn(ctx context.Context, tx *sql.Tx, now time.Time, re
 	}
 	if pending == 0 && !congested {
 		return true, nil
-	}
-	remaining := time.Until(waiter.deadline)
-	if remaining <= 0 {
-		return false, nil
 	}
 	if !waiter.queued && pending < monitoringBudgetMaxWaiters {
 		order := request.Order.ForQueue(now)
@@ -40,13 +62,13 @@ func monitoringBudgetFairTurn(ctx context.Context, tx *sql.Tx, now time.Time, re
 		if _, err := tx.ExecContext(ctx, `INSERT INTO monitoring_probe_budget_waiters
  (id,site_hash,key_hashes,recovery,meter_tokens,expires_at,due_at,review_due_at)
  VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,statement_timestamp()),$8)`, waiter.id,
-			request.SiteHash, pq.Array(request.KeyHashes), request.Recovery, request.MeterTokens, now.Add(remaining), due, review); err != nil {
+			request.SiteHash, pq.Array(request.KeyHashes), request.Recovery, request.MeterTokens, now.Add(ticketRemaining), due, review); err != nil {
 			return false, err
 		}
 		waiter.queued = true
 	}
 	if congested {
-		return false, nil // This request has no global slot; selection cannot admit it.
+		return false, nil // This request lacks a hard slot; selection cannot admit it.
 	}
 	// A locally blocked head cannot reserve global capacity. Evaluate the same
 	// hard counters and reserve constraints for every live candidate in one SQL
