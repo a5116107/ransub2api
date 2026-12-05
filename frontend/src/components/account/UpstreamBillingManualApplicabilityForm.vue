@@ -33,6 +33,7 @@
           </label>
         </div>
         <div v-if="entry.protocol === 'messages_http'" class="space-y-2" data-testid="manual-messages-options">
+          <label class="block text-xs">{{ t(`${prefix}.speed`) }}<select v-model="entry.speed" class="input mt-1" data-testid="manual-speed"><option value="">{{ t(`${prefix}.summaryAbsent`) }}</option><option value="standard">{{ t(`${prefix}.speedStandard`) }}</option><option value="fast">{{ t(`${prefix}.speedFast`) }}</option></select></label>
           <label class="block text-xs">{{ t(`${prefix}.thinking`) }}<select v-model="entry.thinking_mode" class="input mt-1" data-testid="manual-thinking"><option value="">{{ t(`${prefix}.summaryAbsent`) }}</option><option value="disabled">disabled</option><option value="adaptive">adaptive</option><option value="enabled">enabled</option></select></label>
           <label v-if="entry.thinking_mode === 'enabled'" class="block text-xs">{{ t(`${prefix}.thinkingBudget`) }}<input v-model.number="entry.thinking_budget" type="number" min="1" step="1" class="input mt-1" data-testid="manual-thinking-budget" /></label>
           <label class="flex items-start gap-2 text-xs"><input v-model="entry.nativeEdit" type="checkbox" data-testid="manual-native-edit" @change="entry.nativeEdit && updateNativeOptions(entry)" />{{ t(`${prefix}.nativeEdit`) }}</label>
@@ -64,7 +65,7 @@ const props = defineProps<{ account: Account; show: boolean }>()
 const { t } = useI18n()
 const prefix = 'admin.accounts.upstreamBilling.manualApplicability'
 const current = ref(props.account.extra?.upstream_billing_manual_applicability)
-type Entry = Omit<UpstreamBillingApplicabilityEntry, 'conclusion' | 'reasoning_summary' | 'text_verbosity' | 'capability' | 'thinking_mode'> & { reasoning_summary: NonNullable<UpstreamBillingApplicabilityEntry['reasoning_summary']> | ''; text_verbosity: NonNullable<UpstreamBillingApplicabilityEntry['text_verbosity']> | ''; capability: NonNullable<UpstreamBillingApplicabilityEntry['capability']>; thinking_mode?: NonNullable<UpstreamBillingApplicabilityEntry['thinking_mode']> | ''; nativeEdit?: boolean; nativeVersion?: string; nativeBeta?: string; nativeQuery?: boolean; nativePending?: boolean; nativeSequence?: number }
+type Entry = Omit<UpstreamBillingApplicabilityEntry, 'conclusion' | 'reasoning_summary' | 'text_verbosity' | 'capability' | 'thinking_mode' | 'speed'> & { reasoning_summary: NonNullable<UpstreamBillingApplicabilityEntry['reasoning_summary']> | ''; text_verbosity: NonNullable<UpstreamBillingApplicabilityEntry['text_verbosity']> | ''; capability: NonNullable<UpstreamBillingApplicabilityEntry['capability']>; thinking_mode?: NonNullable<UpstreamBillingApplicabilityEntry['thinking_mode']> | ''; speed?: 'standard' | 'fast' | ''; nativeEdit?: boolean; nativeVersion?: string; nativeBeta?: string; nativeQuery?: boolean; nativePending?: boolean; nativeSequence?: number }
 const emptyEntry = (): Entry => ({ model: '', protocol: 'responses_http', service_tier: 'unspecified', reasoning_effort: 'unspecified', context: 'all', group_rate_applies: true, reasoning_summary: '', include_encrypted_content: false, text_verbosity: '', capability: 'text' })
 const editing = ref(false), revoke = ref(false), confirmed = ref(false)
 const version = ref(''), reason = ref(''), expiry = ref('')
@@ -72,7 +73,7 @@ const entries = ref<Entry[]>([emptyEntry()])
 const responses = (entry: { protocol: string }) => ['responses_http', 'responses_ws_v2'].includes(entry.protocol)
 function setProtocol(entry: Entry, protocol: string) {
   entry.protocol = protocol
-  if (protocol !== 'messages_http') { entry.nativeSequence = (entry.nativeSequence ?? 0) + 1; entry.nativePending = false; return }
+  if (protocol !== 'messages_http') { entry.speed = undefined; entry.nativeSequence = (entry.nativeSequence ?? 0) + 1; entry.nativePending = false; return }
   entry.capability = 'text'; entry.service_tier = 'unspecified'; entry.reasoning_effort = 'unspecified'
   entry.nativeEdit = true; entry.nativeVersion = '2023-06-01'; entry.nativeBeta = ''; entry.nativeQuery = true
   void updateNativeOptions(entry)
@@ -113,13 +114,13 @@ function buildUpdate(): UpstreamBillingManualApplicabilityUpdate | undefined {
   }
   if (entries.value.some(entry => entry.protocol === 'messages_http' && (entry.nativePending || !/^[a-f0-9]{64}$/.test(entry.protocol_options ?? '') || entry.thinking_mode === 'enabled' && (!Number.isSafeInteger(entry.thinking_budget) || entry.thinking_budget! <= 0)))) throw new Error(t(`${prefix}.invalid`))
   const explicit = entries.value.some(entry => entry.protocol === 'messages_http' || responses(entry) && entry.capability === 'client_function')
-  return { expected_revision, confirm_current_binding: true, source_version: version.value.trim(), reason: reason.value.trim(), expires_at: new Date(end).toISOString(), entries: entries.value.map(({ reasoning_summary, include_encrypted_content, text_verbosity, capability, thinking_mode, thinking_budget, protocol_options, nativeEdit: _edit, nativeVersion: _version, nativeBeta: _beta, nativeQuery: _query, nativePending: _pending, nativeSequence: _sequence, ...entry }) => ({
+  return { expected_revision, confirm_current_binding: true, source_version: version.value.trim(), reason: reason.value.trim(), expires_at: new Date(end).toISOString(), entries: entries.value.map(({ reasoning_summary, include_encrypted_content, text_verbosity, capability, thinking_mode, thinking_budget, protocol_options, speed, nativeEdit: _edit, nativeVersion: _version, nativeBeta: _beta, nativeQuery: _query, nativePending: _pending, nativeSequence: _sequence, ...entry }) => ({
     ...entry,
     ...(explicit ? { capability: responses(entry) ? capability : 'text' as const } : {}),
     ...(responses(entry) && reasoning_summary ? { reasoning_summary } : {}),
     ...(responses(entry) && include_encrypted_content ? { include_encrypted_content: true } : {}),
     ...(responses(entry) && text_verbosity ? { text_verbosity } : {}),
-    ...(entry.protocol === 'messages_http' ? { ...(thinking_mode ? { thinking_mode } : {}), ...(thinking_mode === 'enabled' ? { thinking_budget } : {}), protocol_options } : {})
+    ...(entry.protocol === 'messages_http' ? { ...(thinking_mode ? { thinking_mode } : {}), ...(thinking_mode === 'enabled' ? { thinking_budget } : {}), ...(speed ? { speed } : {}), protocol_options } : {})
   })) }
 }
 defineExpose({ buildUpdate })

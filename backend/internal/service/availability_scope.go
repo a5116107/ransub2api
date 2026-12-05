@@ -24,6 +24,7 @@ const (
 	availabilityResponsesOutputScopeVersion = 3
 	availabilityResponsesTextScopeVersion   = 4
 	availabilityClientFunctionScopeVersion  = 5
+	availabilityMessagesSpeedScopeVersion   = 6
 )
 
 // AvailabilityRequestScope describes only observed wire capabilities. It stores
@@ -43,6 +44,7 @@ type AvailabilityRequestScope struct {
 	ThinkingMode            string `json:"thinking_mode,omitempty"`
 	ThinkingBudget          int64  `json:"thinking_budget,omitempty"`
 	ProtocolOptions         string `json:"protocol_options,omitempty"`
+	Speed                   string `json:"speed,omitempty"`
 	// Stored separately inside the repository's private state, never in API or history JSON.
 	ConnectionScope string `json:"-"`
 }
@@ -435,6 +437,11 @@ func availabilityMessagesScope(request *http.Request, fields map[string]gjson.Re
 	for name, value := range fields {
 		switch name {
 		case "model", "messages", "stream", "service_tier", "max_tokens", "temperature", "top_p", "top_k", "metadata", "stop_sequences":
+		case "speed":
+			if value.Type != gjson.String || value.String() != "fast" && value.String() != "standard" {
+				return nil
+			}
+			scope.Speed, scope.Version = value.String(), availabilityMessagesSpeedScopeVersion
 		case "system":
 			if !requesttiming.PlainTextContent(value, true) {
 				return nil
@@ -676,6 +683,9 @@ func availabilityEvidenceScopeShapeKnown(scope AvailabilityRequestScope) bool {
 		return false
 	}
 	body := map[string]any{"model": scope.Model, "stream": scope.Stream, "messages": []any{map[string]any{"role": "user", "content": "scope"}}}
+	if scope.Speed != "" {
+		body["speed"] = scope.Speed
+	}
 	if scope.ServiceTier != "unspecified" {
 		body["service_tier"] = scope.ServiceTier
 	}

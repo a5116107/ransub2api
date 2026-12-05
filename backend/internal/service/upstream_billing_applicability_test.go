@@ -18,6 +18,42 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestBillingApplicabilityNativeMessagesSpeedContract(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Second)
+	request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", nil)
+	for _, speed := range []string{"standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-fixture","stream":true,"speed":"` + speed + `","messages":[{"role":"user","content":"scope"}]}`)
+			scope := availabilityScopeForRequest(request, body)
+			require.NotNil(t, scope)
+			entry := billingApplicabilityEntry("messages_http", "unspecified", true)
+			entry["capability"], entry["protocol_options"], entry["speed"] = "text", scope.ProtocolOptions, speed
+			fixture := billingApplicabilityFixture(at, entry)
+			decode := func(version int) *upstreamBillingApplicability {
+				fixture["schema_version"] = version
+				raw, err := json.Marshal(fixture)
+				require.NoError(t, err)
+				return decodeUpstreamBillingApplicability(raw, at)
+			}
+			declaration := decode(6)
+			require.NotNil(t, declaration)
+			require.Equal(t, "covered", declaration.verdict(scope, at))
+			for _, version := range []int{1, 2, 3, 4, 5, 7} {
+				require.Nil(t, decode(version), "version %d must not silently lose speed", version)
+			}
+			plain := availabilityScopeForRequest(request, []byte(`{"model":"gpt-fixture","stream":true,"messages":[{"role":"user","content":"scope"}]}`))
+			require.NotNil(t, plain)
+			require.Equal(t, "unknown", declaration.verdict(plain, at))
+			for _, value := range []any{nil, "", "FAST", true, 1} {
+				entry["speed"] = value
+				require.Nil(t, decode(6), "%v", value)
+			}
+			entry["speed"], entry["protocol"] = speed, "responses_http"
+			require.Nil(t, decode(6), "speed only applies to native Messages")
+		})
+	}
+}
+
 func TestBillingApplicabilityNativeMessagesExactContract(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Second)
 	req := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages?beta=true", nil)
@@ -61,7 +97,7 @@ func TestBillingApplicabilityNativeMessagesExactContract(t *testing.T) {
 			require.Equal(t, "unknown", declaration.verdict(&other, at.Add(time.Second)))
 		})
 	}
-	for _, version := range []int{1, 2, 3, 4, 6} {
+	for _, version := range []int{1, 2, 3, 4, 7} {
 		fixture["schema_version"] = version
 		require.Nil(t, decode(), "version %d must not drop native dimensions", version)
 	}

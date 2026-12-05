@@ -56,7 +56,7 @@ export interface ProcurementRequestScope {
   scope: {
     version: number; protocol: string; stream: boolean; model: string; service_tier: string; reasoning_effort: string; capability: string
     reasoning_summary?: string; include_encrypted_content?: boolean; text_verbosity?: string
-    thinking_mode?: string; thinking_budget?: number; protocol_options?: string
+    thinking_mode?: string; thinking_budget?: number; protocol_options?: string; speed?: 'standard' | 'fast'
   }
 }
 export interface ProcurementClassification extends ProcurementRequestScope {

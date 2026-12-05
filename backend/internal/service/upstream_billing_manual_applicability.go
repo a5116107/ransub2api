@@ -153,7 +153,9 @@ func prepareUpstreamBillingManualApplicability(ctx context.Context, account *Acc
 	}
 	version := 1
 	value.Get("entries").ForEach(func(_, entry gjson.Result) bool {
-		if entry.Get("protocol").String() == "messages_http" || entry.Get("thinking_mode").Exists() || entry.Get("thinking_budget").Exists() || entry.Get("protocol_options").Exists() {
+		if entry.Get("speed").Exists() {
+			version = 6
+		} else if version < 5 && (entry.Get("protocol").String() == "messages_http" || entry.Get("thinking_mode").Exists() || entry.Get("thinking_budget").Exists() || entry.Get("protocol_options").Exists()) {
 			version = 5
 		} else if version < 4 && entry.Get("capability").Exists() {
 			version = 4

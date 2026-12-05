@@ -22,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service/basispoints"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -435,6 +436,34 @@ func TestAvailabilityMessagesScopeMatchesOnlyObservedCapabilities(t *testing.T) 
 	second, err := sjson.SetBytes(first, "thinking.budget_tokens", 4096)
 	require.NoError(t, err)
 	require.NotEqual(t, availabilityScopeForRequest(newRequest(first), first), availabilityScopeForRequest(newRequest(second), second), "different thinking budgets never share evidence")
+}
+
+func TestAvailabilityMessagesSpeedScope(t *testing.T) {
+	base := `{"model":"claude-opus-5","messages":[{"role":"user","content":"scope"}],"stream":true}`
+	parse := func(body string) *AvailabilityRequestScope {
+		request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", strings.NewReader(body))
+		return availabilityScopeForRequest(request, []byte(body))
+	}
+	plain := parse(base)
+	require.NotNil(t, plain)
+	for _, speed := range []string{"standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			body, err := sjson.Set(base, "speed", speed)
+			require.NoError(t, err)
+			scope := parse(body)
+			require.NotNil(t, scope, "explicit native speed must have its own exact scope")
+			require.NotEqual(t, plain, scope, "unspecified speed never grants an explicit speed")
+			require.Greater(t, scope.Version, availabilityClientFunctionScopeVersion, "old readers must reject speed instead of dropping it")
+			require.True(t, availabilityEvidenceScopeShapeKnown(*scope))
+			stored, err := json.Marshal(scope)
+			require.NoError(t, err)
+			require.Equal(t, speed, gjson.GetBytes(stored, "speed").String())
+		})
+	}
+	for _, speed := range []string{`null`, `""`, `"FAST"`, `" fast "`, `"priority"`, `true`, `1`, `{}`} {
+		require.Nil(t, parse(strings.TrimSuffix(base, "}")+`,"speed":`+speed+`}`), speed)
+	}
+	require.Nil(t, parse(strings.TrimSuffix(base, "}")+`,"speed":"fast","speed":"standard"}`))
 }
 
 func TestAvailabilityBPSProbeScopeAndAdmission(t *testing.T) {

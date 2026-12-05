@@ -90,7 +90,7 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		// means no surcharge, not a zero sales price.
 		return channels.ProcurementComponentPrice(ctx, ProcurementComponentPriceInput{Account: account, Product: &group, Channel: channel,
 			Request: ProfitPreviewRequestScope{AccountID: account.ID, PublicModel: public, Scope: *scope}, ProductPreview: projection,
-			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started, settlementTiers: procurementTextSettlementTiers(&group, account, scope.ServiceTier)})
+			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started, settlementTiers: procurementTextSettlementTiers(&group, account, *scope)})
 	}
 }
 
@@ -99,7 +99,11 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 // current rank: custom Fast/Flex prices may invert that rank. This private
 // copy never changes account flags or customer billing. Required management
 // previews and terminal admission consume this same conservative scope.
-func procurementTextSettlementTiers(group *Group, account *Account, requested string) []string {
+func procurementTextSettlementTiers(group *Group, account *Account, scope AvailabilityRequestScope) []string {
+	requested := scope.ServiceTier
+	if scope.Protocol == "messages_http" {
+		requested = optionalStringValue(anthropicSpeedServiceTier(account, scope.Speed, scope.Model))
+	}
 	if requested == "unspecified" {
 		requested = ""
 	}
@@ -108,6 +112,11 @@ func procurementTextSettlementTiers(group *Group, account *Account, requested st
 	var tiers []string
 	for _, observed := range []string{"", "default", "flex", "priority", "scale", OpenAIFastTierUltrafast} {
 		tier := ResolveOpenAIServiceTierBilling(&settlementAccount, requested, observed).Billing
+		if scope.Protocol == "messages_http" {
+			// Native RecordUsage is downgrade-only, not OpenAI's optional
+			// response-tier upgrade contract. Service tier and speed are distinct.
+			tier = ResolveBillingServiceTier(requested, observed).Billing
+		}
 		if groupBillsOpenAIFastAtStandard(&APIKey{Group: group}, account, tier) {
 			tier = ""
 		}
@@ -234,6 +243,9 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if in.Request.Scope.Protocol == "messages_http" && in.Account.IsAnthropicMimicClaudeCodeDeductTokensEnabled() {
 		return unknown("scope_unconfirmed") // Estimated token deductions do not preserve per-component revenue.
 	}
+	if in.Request.Scope.Protocol == "messages_http" && in.Request.Scope.Speed == "fast" && anthropicSpeedServiceTier(in.Account, "fast", in.Request.Scope.Model) == nil {
+		return unknown("scope_unconfirmed") // Parsing speed does not certify the model supports native Fast billing.
+	}
 	if validateModelBillingConfig(in.ModelBilling) != nil {
 		return unknown("billing_configuration_invalid")
 	}
@@ -262,7 +274,7 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 		return unknown("supplier_ceiling_required")
 	}
 	if in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required" && len(in.settlementTiers) == 0 {
-		in.settlementTiers = procurementTextSettlementTiers(in.Product, in.Account, in.Request.Scope.ServiceTier)
+		in.settlementTiers = procurementTextSettlementTiers(in.Product, in.Account, in.Request.Scope)
 	}
 	if reference.Version == 2 {
 		out.Version, out.Basis = 2, strings.TrimSuffix(out.Basis, "base_context")+"text_charge_envelope"
@@ -363,6 +375,9 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 		return unknown("billing_configuration_invalid")
 	}
 	saleTier := in.Request.Scope.ServiceTier
+	if in.Request.Scope.Protocol == "messages_http" {
+		saleTier = optionalStringValue(anthropicSpeedServiceTier(in.Account, in.Request.Scope.Speed, in.Request.Scope.Model))
+	}
 	// Match RecordUsage: Free Fast keeps Priority on the physical supplier
 	// request, but charges this product at Standard. Never change the scope
 	// used above to confirm the supplier's procurement declaration.

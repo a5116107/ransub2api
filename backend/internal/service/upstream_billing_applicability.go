@@ -62,6 +62,7 @@ type upstreamBillingApplicabilityEntry struct {
 	ThinkingMode            string                         `json:"thinking_mode,omitempty"`
 	ThinkingBudget          int64                          `json:"thinking_budget,omitempty"`
 	ProtocolOptions         string                         `json:"protocol_options,omitempty"`
+	Speed                   string                         `json:"speed,omitempty"`
 	Capability              string                         `json:"capability,omitempty"`
 	Context                 string                         `json:"context"`
 	GroupRateApplies        *bool                          `json:"group_rate_applies"`
@@ -73,7 +74,7 @@ func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstr
 	var declaration upstreamBillingApplicability
 	value := gjson.ParseBytes(raw)
 	if !gjson.ValidBytes(raw) || !decodeBillingApplicabilityFields(value, &declaration,
-		"schema_version", "source_version", "observed_at", "expires_at") || (declaration.SchemaVersion < 1 || declaration.SchemaVersion > 5) ||
+		"schema_version", "source_version", "observed_at", "expires_at") || (declaration.SchemaVersion < 1 || declaration.SchemaVersion > 6) ||
 		!billingDeclarationToken(declaration.SourceVersion, 128) || !declaration.ObservedAt.Equal(observedAt) ||
 		!declaration.ExpiresAt.After(observedAt) || declaration.ExpiresAt.Sub(observedAt) > 24*time.Hour {
 		return nil
@@ -84,7 +85,7 @@ func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstr
 	}
 	for _, rawEntry := range entries.Array() {
 		var entry upstreamBillingApplicabilityEntry
-		if !decodeBillingApplicabilityFields(rawEntry, &entry, "model", "protocol", "service_tier", "reasoning_effort", "reasoning_summary", "include_encrypted_content", "text_verbosity", "capability", "context", "group_rate_applies", "thinking_mode", "thinking_budget", "protocol_options") ||
+		if !decodeBillingApplicabilityFields(rawEntry, &entry, "model", "protocol", "service_tier", "reasoning_effort", "reasoning_summary", "include_encrypted_content", "text_verbosity", "capability", "context", "group_rate_applies", "thinking_mode", "thinking_budget", "protocol_options", "speed") ||
 			!billingDeclarationToken(entry.Model, 200) || !billingDeclarationToken(entry.Protocol, 64) ||
 			!billingDeclarationToken(entry.ServiceTier, 64) || !billingDeclarationToken(entry.ReasoningEffort, 64) ||
 			!billingDeclarationToken(entry.Context, 64) {
@@ -101,6 +102,9 @@ func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstr
 		native := rawEntry.Get("thinking_mode").Exists() || rawEntry.Get("thinking_budget").Exists() || rawEntry.Get("protocol_options").Exists()
 		if native && (declaration.SchemaVersion < 5 || entry.Protocol != "messages_http") {
 			return nil // Older contracts must not silently discard native dimensions.
+		}
+		if speed := rawEntry.Get("speed"); speed.Exists() && (declaration.SchemaVersion < 6 || entry.Protocol != "messages_http" || speed.Type != gjson.String || entry.Speed != "fast" && entry.Speed != "standard") {
+			return nil // Old readers must reject the version rather than drop speed.
 		}
 		if declaration.SchemaVersion >= 5 && entry.Protocol == "messages_http" {
 			if mode := rawEntry.Get("thinking_mode"); mode.Exists() && mode.Type != gjson.String {
@@ -205,10 +209,10 @@ func (d *upstreamBillingApplicability) verdict(scope *AvailabilityRequestScope, 
 		return "unknown"
 	}
 	if scope.Protocol == "messages_http" {
-		if d.SchemaVersion < 5 || !availabilityEvidenceScopeShapeKnown(*scope) {
+		if d.SchemaVersion < 5 || scope.Speed != "" && d.SchemaVersion < 6 || !availabilityEvidenceScopeShapeKnown(*scope) {
 			return "unknown"
 		}
-	} else if scope.ThinkingMode != "" || scope.ThinkingBudget != 0 || scope.ProtocolOptions != "" {
+	} else if scope.ThinkingMode != "" || scope.ThinkingBudget != 0 || scope.ProtocolOptions != "" || scope.Speed != "" {
 		return "unknown"
 	}
 	verdict, matched, limitedContext := "unknown", false, false
@@ -244,13 +248,13 @@ func (e upstreamBillingApplicabilityEntry) matchesScope(scope *AvailabilityReque
 	return scope != nil && e.Model == scope.Model && e.Protocol == scope.Protocol && e.ServiceTier == scope.ServiceTier &&
 		e.ReasoningEffort == scope.ReasoningEffort && e.ReasoningSummary == scope.ReasoningSummary &&
 		e.IncludeEncryptedContent == scope.IncludeEncryptedContent && e.TextVerbosity == scope.TextVerbosity && e.capability() == scope.Capability &&
-		e.ThinkingMode == scope.ThinkingMode && e.ThinkingBudget == scope.ThinkingBudget && e.ProtocolOptions == scope.ProtocolOptions
+		e.ThinkingMode == scope.ThinkingMode && e.ThinkingBudget == scope.ThinkingBudget && e.ProtocolOptions == scope.ProtocolOptions && e.Speed == scope.Speed
 }
 
 func (e upstreamBillingApplicabilityEntry) scope() AvailabilityRequestScope {
 	scope := AvailabilityRequestScope{Version: availabilityRequestScopeVersion, Model: e.Model, Protocol: e.Protocol, Stream: e.Protocol == "responses_ws_v2",
 		ServiceTier: e.ServiceTier, ReasoningEffort: e.ReasoningEffort, ReasoningSummary: e.ReasoningSummary, IncludeEncryptedContent: e.IncludeEncryptedContent,
-		TextVerbosity: e.TextVerbosity, Capability: e.capability(), ThinkingMode: e.ThinkingMode, ThinkingBudget: e.ThinkingBudget, ProtocolOptions: e.ProtocolOptions}
+		TextVerbosity: e.TextVerbosity, Capability: e.capability(), ThinkingMode: e.ThinkingMode, ThinkingBudget: e.ThinkingBudget, ProtocolOptions: e.ProtocolOptions, Speed: e.Speed}
 	if scope.ReasoningSummary != "" || scope.IncludeEncryptedContent {
 		scope.Version = availabilityResponsesOutputScopeVersion
 	}
@@ -259,6 +263,9 @@ func (e upstreamBillingApplicabilityEntry) scope() AvailabilityRequestScope {
 	}
 	if scope.Capability == "client_function" {
 		scope.Version = availabilityClientFunctionScopeVersion
+	}
+	if scope.Speed != "" {
+		scope.Version = availabilityMessagesSpeedScopeVersion
 	}
 	return scope
 }

@@ -59,13 +59,21 @@ func newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo UsageLogReposi
 }
 
 func TestRecordUsageMessagesCostGateMatchesNativeBuckets(t *testing.T) {
-	for _, scenario := range []string{"standard", "flex", "force-cache", "force-cache-flex", "cache-5m", "cache-1h", "ttl-override"} {
+	for _, scenario := range []string{"standard", "flex", "force-cache", "force-cache-flex", "cache-5m", "cache-1h", "ttl-override", "fast", "fast-standard", "fast-flex", "fast-cheap", "fast-force-cache", "fast-cache-1h"} {
 		for _, component := range []string{"input", "output", "cache_read", "cache_write"} {
 			t.Run(scenario+"/"+component, func(t *testing.T) {
 				channels, in := procurementMessagesTextFixture(t)
+				fast := strings.HasPrefix(scenario, "fast")
+				if fast {
+					channels, in = procurementMessagesTextFixture(t, "fast")
+				}
+				if scenario == "fast-cheap" {
+					multiplier := .01
+					in.Product.ModelPricing = []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformAnthropic, FastMultiplier: &multiplier}}
+				}
 				ctx := context.WithValue(t.Context(), ctxkey.Group, in.Product)
 				ctx = WithGatewayMessagesSelection(ctx, in.Request.PublicModel)
-				forced := strings.HasPrefix(scenario, "force-cache")
+				forced := strings.Contains(scenario, "force-cache")
 				if forced {
 					ctx = WithForceCacheBilling(ctx)
 				}
@@ -91,7 +99,7 @@ func TestRecordUsageMessagesCostGateMatchesNativeBuckets(t *testing.T) {
 					usage.CacheReadInputTokens = 1000
 				case "cache_write":
 					usage.CacheCreationInputTokens = 1000
-					if scenario == "cache-1h" || scenario == "ttl-override" {
+					if scenario == "cache-1h" || scenario == "fast-cache-1h" || scenario == "ttl-override" {
 						usage.CacheCreation1hTokens = 1000
 					} else if scenario == "cache-5m" {
 						usage.CacheCreation5mTokens = 1000
@@ -102,7 +110,14 @@ func TestRecordUsageMessagesCostGateMatchesNativeBuckets(t *testing.T) {
 				svc.billingService = NewBillingService(nil, channels.pricingService)
 				svc.channelService, svc.resolver = channels, NewModelPricingResolver(channels, svc.billingService)
 				result := &ForwardResult{RequestID: "native-cost-bucket", Model: in.Request.PublicModel, UpstreamModel: in.Request.PublicModel, Usage: usage}
-				if scenario == "flex" || scenario == "force-cache-flex" {
+				if fast {
+					tier := "fast"
+					result.ServiceTier = &tier
+				}
+				if scenario == "fast-standard" {
+					result.UpstreamResponseServiceTier = "standard"
+				}
+				if scenario == "flex" || scenario == "force-cache-flex" || scenario == "fast-flex" {
 					result.UpstreamResponseServiceTier = "flex"
 				}
 				require.NoError(t, svc.RecordUsage(ctx, &RecordUsageInput{Result: result, APIKey: &APIKey{ID: 51, GroupID: &in.Product.ID, Group: in.Product}, User: &User{ID: 61}, Account: in.Account, ForceCacheBilling: forced}))

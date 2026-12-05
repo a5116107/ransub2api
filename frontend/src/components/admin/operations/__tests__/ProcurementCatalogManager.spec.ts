@@ -6,7 +6,7 @@ import catalogSource from '../ProcurementCatalogManager.vue?raw'
 import zhOperations from '@/i18n/locales/zh/upstreamOps'
 import enOperations from '@/i18n/locales/en/upstreamOps'
 import { readProcurementCatalog, saveProcurementCatalog, previewProcurementScopes, type ProcurementCatalogSnapshot, type ProcurementPreview, type ProcurementRequestScope, type ProcurementComponentPrice } from '@/api/admin/procurementCatalog'
-import { validProcurementComponentPrice, validModelBehaviorEvidence, validEvaluatedGates } from '@/utils/procurementScopeEvidence'
+import { validProcurementComponentPrice, validModelBehaviorEvidence, validEvaluatedGates, validMessagesEvidenceScope } from '@/utils/procurementScopeEvidence'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/api/admin/procurementCatalog', () => ({ readProcurementCatalog: vi.fn(), saveProcurementCatalog: vi.fn(), previewProcurementScopes: vi.fn() }))
@@ -52,6 +52,16 @@ describe('same-snapshot cache measurement gate', () => {
 })
 
 describe('same-snapshot answer and v6 behavior gate', () => {
+  it.each(['standard', 'fast'])('keeps explicit %s speed separate from plain Messages evidence', speed => {
+    const scope = { version: 6, model: 'claude-opus-5', protocol: 'messages_http', capability: 'text', stream: true, service_tier: 'standard_only', reasoning_effort: 'high', speed, protocol_options: 'a'.repeat(64) }
+    expect(validMessagesEvidenceScope(scope)).toBe(true)
+    for (const patch of [{ version: 2 }, { speed: undefined }, { speed: '' }, { speed: 'FAST' }, { speed: null }, { protocol: 'responses_http' }]) {
+      expect(validMessagesEvidenceScope({ ...scope, ...patch }), JSON.stringify(patch)).toBe(false)
+    }
+    const plain = { ...scope, version: 2 }
+    delete (plain as Partial<typeof plain>).speed
+    expect(validMessagesEvidenceScope(plain)).toBe(true)
+  })
   it.each(['adaptive', 'enabled'])('reads native Messages behavior without treating it as a price or identity approval (%s)', thinking => {
     const requests: ProcurementRequestScope[] = [{ account_id: 7, public_model: 'public-model', scope: { version: 2, model: 'public-model', protocol: 'messages_http', capability: 'text', stream: true, service_tier: 'standard_only', reasoning_effort: 'high', thinking_mode: thinking, ...(thinking === 'enabled' ? { thinking_budget: 2048 } : {}), protocol_options: 'a'.repeat(64) } }]
     const out = behaviorPreview(requests), row = out.results[0]!, q = row.quality_evidence!, b = q.model_behavior!

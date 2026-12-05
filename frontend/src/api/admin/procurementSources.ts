@@ -69,10 +69,10 @@ const sourceReasonStates: Record<string, string> = {
 
 export function sourceMonitoringCommand(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean, productID?: number): ProcurementPreviewCommand {
   if (productID !== undefined && !integer(productID)) throw new Error('Invalid source product selection')
-  const scope: ProcurementRequestScope['scope'] = { version: entry.capability === 'client_function' ? 5 : entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
+  const scope: ProcurementRequestScope['scope'] = { version: entry.speed ? 6 : entry.capability === 'client_function' ? 5 : entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
     protocol: entry.protocol, stream, model: entry.model, service_tier: entry.service_tier, reasoning_effort: entry.reasoning_effort, capability: entry.capability ?? 'text',
     ...(entry.reasoning_summary ? { reasoning_summary: entry.reasoning_summary } : {}), ...(entry.include_encrypted_content ? { include_encrypted_content: true } : {}), ...(entry.text_verbosity ? { text_verbosity: entry.text_verbosity } : {}),
-    ...(entry.thinking_mode ? { thinking_mode: entry.thinking_mode } : {}), ...(entry.thinking_budget !== undefined ? { thinking_budget: entry.thinking_budget } : {}), ...(entry.protocol_options ? { protocol_options: entry.protocol_options } : {}) }
+    ...(entry.speed ? { speed: entry.speed } : {}), ...(entry.thinking_mode ? { thinking_mode: entry.thinking_mode } : {}), ...(entry.thinking_budget !== undefined ? { thinking_budget: entry.thinking_budget } : {}), ...(entry.protocol_options ? { protocol_options: entry.protocol_options } : {}) }
   return { source_mapping: { id: item.id, revision: item.revision, group_revision: item.source_group_revision, site_revision: item.site_revision }, requests: [{ account_id: item.account_id, public_model: entry.model, scope }], ...(productID === undefined ? {} : { product_group_id: productID, evaluate_candidate: true }) }
 }
 
@@ -169,7 +169,7 @@ function validSourceCacheObservation(value: unknown, observedAt: string, account
       value.validity.route.status === 'matching' && run.status !== 'completed') return false
     if (value.scope_status === 'matching') {
       const observed = run.rounds.filter(round => round.scope !== null).map(round => round.scope!)
-      const optionKeys = ['protocol', 'stream', 'service_tier', 'reasoning_effort', 'capability', 'thinking_mode', 'thinking_budget', 'protocol_options', 'reasoning_summary', 'include_encrypted_content', 'text_verbosity'] as const
+      const optionKeys = ['protocol', 'stream', 'service_tier', 'reasoning_effort', 'capability', 'speed', 'thinking_mode', 'thinking_budget', 'protocol_options', 'reasoning_summary', 'include_encrypted_content', 'text_verbosity'] as const
       if (!observed.length || observed.some(actual => optionKeys.some(key => (actual[key as keyof typeof actual] ?? (key === 'include_encrypted_content' ? false : key === 'thinking_budget' ? 0 : '')) !== (scope[key as keyof typeof scope] ?? (key === 'include_encrypted_content' ? false : key === 'thinking_budget' ? 0 : ''))))) return false
     }
     return true
@@ -185,7 +185,7 @@ function validSourceModelTraceObservation(value: NonNullable<ProcurementClassifi
     !validModelTraceValidity(value.run, value.validity, at)) return false
   if (value.scope_status === 'matching') {
     const actual = value.run.scope
-    const keys = ['protocol', 'stream', 'service_tier', 'reasoning_effort', 'capability', 'thinking_mode', 'thinking_budget', 'protocol_options', 'reasoning_summary', 'include_encrypted_content', 'text_verbosity'] as const
+    const keys = ['protocol', 'stream', 'service_tier', 'reasoning_effort', 'capability', 'speed', 'thinking_mode', 'thinking_budget', 'protocol_options', 'reasoning_summary', 'include_encrypted_content', 'text_verbosity'] as const
     if (!actual || keys.some(k => (actual[k] ?? (k === 'include_encrypted_content' ? false : k === 'thinking_budget' ? 0 : '')) !== (scope[k] ?? (k === 'include_encrypted_content' ? false : k === 'thinking_budget' ? 0 : '')))) return false
   }
   return true
@@ -194,7 +194,7 @@ function validSourceModelTraceObservation(value: NonNullable<ProcurementClassifi
 function validSourceToolObservation(value: ProcurementToolCallObservation, observedAt: string, scope: ProcurementRequestScope['scope']): boolean {
   if (!record(value) || value.version !== 1 || !['historical', 'not_observed', 'scope_not_covered'].includes(value.status)) return false
   const covered = scope.capability === 'text' && scope.protocol === 'responses_http' && scope.stream === true && scope.service_tier === 'unspecified' && scope.reasoning_effort === 'low' && scope.include_encrypted_content === true &&
-    !scope.reasoning_summary && !scope.text_verbosity && !scope.thinking_mode && !scope.thinking_budget && !scope.protocol_options
+    !scope.reasoning_summary && !scope.text_verbosity && !scope.thinking_mode && !scope.thinking_budget && !scope.protocol_options && !scope.speed
   if ((value.status === 'scope_not_covered') === covered) return false
   if (value.status !== 'historical') return Object.keys(value).every(key => ['version', 'status'].includes(key))
   const p = value.probe, v = value.validity
@@ -309,10 +309,10 @@ export function validProcurementSourceEvidence(value: unknown): value is Procure
       token(e.model, 200) && token(e.protocol, 64) && token(e.service_tier, 64) && token(e.reasoning_effort, 64) && token(e.context, 64) &&
       (e.capability === undefined || e.capability === 'text' || e.capability === 'client_function' && ['responses_http', 'responses_ws_v2'].includes(String(e.protocol))) &&
       (e.protocol === 'messages_http' ?
-        (!['covered', 'excluded'].includes(String(e.conclusion)) && e.protocol_options === undefined && e.thinking_mode === undefined && e.thinking_budget === undefined || validMessagesEvidenceScope({ version: 2, protocol: e.protocol, stream: false, model: e.model, capability: e.capability ?? 'text', service_tier: e.service_tier, reasoning_effort: e.reasoning_effort,
+        (!['covered', 'excluded'].includes(String(e.conclusion)) && e.speed === undefined && e.protocol_options === undefined && e.thinking_mode === undefined && e.thinking_budget === undefined || validMessagesEvidenceScope({ version: e.speed === undefined ? 2 : 6, ...(e.speed !== undefined ? { speed: e.speed } : {}), protocol: e.protocol, stream: false, model: e.model, capability: e.capability ?? 'text', service_tier: e.service_tier, reasoning_effort: e.reasoning_effort,
           ...(e.thinking_mode !== undefined ? { thinking_mode: e.thinking_mode } : {}), ...(e.thinking_budget !== undefined ? { thinking_budget: e.thinking_budget } : {}), ...(e.protocol_options !== undefined ? { protocol_options: e.protocol_options } : {}) })) &&
           e.reasoning_summary === undefined && e.include_encrypted_content === undefined && e.text_verbosity === undefined :
-        e.thinking_mode === undefined && e.thinking_budget === undefined && e.protocol_options === undefined) &&
+        e.speed === undefined && e.thinking_mode === undefined && e.thinking_budget === undefined && e.protocol_options === undefined) &&
       (e.group_rate_applies === null || typeof e.group_rate_applies === 'boolean') && ['covered', 'excluded', 'unknown', 'conflict', 'expired'].includes(String(e.conclusion)) &&
       (e.reasoning_summary === undefined || ['none', 'auto', 'concise', 'detailed'].includes(String(e.reasoning_summary))) &&
       (e.include_encrypted_content === undefined || typeof e.include_encrypted_content === 'boolean') && (e.text_verbosity === undefined || ['low', 'medium', 'high'].includes(String(e.text_verbosity))) &&

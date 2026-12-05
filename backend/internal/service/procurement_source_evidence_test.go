@@ -32,29 +32,37 @@ func mustJSONForEvidence(t *testing.T, value any) []byte {
 }
 
 func TestProcurementSourceEvidenceNativeMessagesUsesExactDeclaration(t *testing.T) {
-	row, account, binding, at := procurementEvidenceFixture(t)
-	snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
-	pricing := newAPIPricingApplicabilityFixture(t, *snapshot.ReceivedAt)
-	declaration := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])
-	declaration["schema_version"] = 5
-	entry := billingApplicabilityEntry("messages_http", "unspecified", true)
-	entry["capability"], entry["thinking_mode"], entry["thinking_budget"], entry["protocol_options"] = "text", "enabled", 2048, strings.Repeat("a", 64)
-	declaration["entries"] = []any{entry}
-	applyNewAPIBillingApplicability(snapshot.Data, mustJSONForEvidence(t, pricing), "vip", .5, *snapshot.ReceivedAt)
-	account.Extra[UpstreamBillingProbeExtraKey] = snapshot
-	evidence := BuildProcurementSourceEvidence(&row, account, binding, at)
-	require.Equal(t, "declared", evidence.Models.Status)
-	require.Equal(t, "new_api.pricing", evidence.Models.Source)
-	require.Len(t, evidence.Models.Entries, 1)
-	got := evidence.Models.Entries[0]
-	require.Equal(t, "covered", got.Conclusion)
-	require.Equal(t, "enabled", got.ThinkingMode)
-	require.EqualValues(t, 2048, got.ThinkingBudget)
-	require.Equal(t, entry["protocol_options"], got.ProtocolOptions)
-	declaration["schema_version"] = 4
-	applyNewAPIBillingApplicability(snapshot.Data, mustJSONForEvidence(t, pricing), "vip", .5, *snapshot.ReceivedAt)
-	account.Extra[UpstreamBillingProbeExtraKey] = snapshot
-	require.Equal(t, "invalid", BuildProcurementSourceEvidence(&row, account, binding, at).Models.Status)
+	for _, speed := range []string{"", "standard", "fast"} {
+		t.Run("speed="+speed, func(t *testing.T) {
+			row, account, binding, at := procurementEvidenceFixture(t)
+			snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
+			pricing := newAPIPricingApplicabilityFixture(t, *snapshot.ReceivedAt)
+			declaration := assertions.Type[map[string]any](t, assertions.Type[map[string]any](t, pricing["rate_applicability"])["vip"])
+			declaration["schema_version"] = 5
+			entry := billingApplicabilityEntry("messages_http", "unspecified", true)
+			entry["capability"], entry["thinking_mode"], entry["thinking_budget"], entry["protocol_options"] = "text", "enabled", 2048, strings.Repeat("a", 64)
+			if speed != "" {
+				declaration["schema_version"], entry["speed"] = 6, speed
+			}
+			declaration["entries"] = []any{entry}
+			applyNewAPIBillingApplicability(snapshot.Data, mustJSONForEvidence(t, pricing), "vip", .5, *snapshot.ReceivedAt)
+			account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			evidence := BuildProcurementSourceEvidence(&row, account, binding, at)
+			require.Equal(t, "declared", evidence.Models.Status)
+			require.Equal(t, "new_api.pricing", evidence.Models.Source)
+			require.Len(t, evidence.Models.Entries, 1)
+			got := evidence.Models.Entries[0]
+			require.Equal(t, "covered", got.Conclusion)
+			require.Equal(t, speed, got.Speed)
+			require.Equal(t, "enabled", got.ThinkingMode)
+			require.EqualValues(t, 2048, got.ThinkingBudget)
+			require.Equal(t, entry["protocol_options"], got.ProtocolOptions)
+			declaration["schema_version"] = 4
+			applyNewAPIBillingApplicability(snapshot.Data, mustJSONForEvidence(t, pricing), "vip", .5, *snapshot.ReceivedAt)
+			account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			require.Equal(t, "invalid", BuildProcurementSourceEvidence(&row, account, binding, at).Models.Status)
+		})
+	}
 }
 
 func TestProcurementSourceEvidenceKeepsClientFunctionQuotesSeparate(t *testing.T) {

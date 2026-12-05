@@ -86,9 +86,9 @@ export function validQualityEvidence(q: QualityScopeEvidence, observedAt: string
 export function validMessagesEvidenceScope(scope: unknown): boolean {
   if (!scope || typeof scope !== 'object') return false
   const s = scope as Record<string, unknown>
-  return s.version === 2 && s.capability === 'text' && typeof s.model === 'string' && /^[!-~]{1,200}$/.test(s.model) &&
+  return (s.speed === undefined ? s.version === 2 : s.version === 6 && ['standard', 'fast'].includes(String(s.speed))) && s.capability === 'text' && typeof s.model === 'string' && /^[!-~]{1,200}$/.test(s.model) &&
     s.protocol === 'messages_http' && typeof s.stream === 'boolean' &&
-    Object.keys(s).every(k => ['version', 'protocol', 'stream', 'model', 'service_tier', 'reasoning_effort', 'capability', 'thinking_mode', 'thinking_budget', 'protocol_options'].includes(k)) &&
+    Object.keys(s).every(k => ['version', 'protocol', 'stream', 'model', 'service_tier', 'reasoning_effort', 'capability', 'thinking_mode', 'thinking_budget', 'protocol_options', 'speed'].includes(k)) &&
     ['unspecified', 'auto', 'standard_only'].includes(String(s.service_tier)) && ['unspecified', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(s.reasoning_effort)) &&
     typeof s.protocol_options === 'string' && /^[a-f0-9]{64}$/.test(s.protocol_options) && (s.thinking_mode === undefined || typeof s.thinking_mode === 'string' && ['', 'disabled', 'adaptive', 'enabled'].includes(s.thinking_mode)) &&
     (s.thinking_mode === 'enabled' ? Number.isSafeInteger(s.thinking_budget) && Number(s.thinking_budget) > 0 : s.thinking_budget === undefined || s.thinking_budget === 0)

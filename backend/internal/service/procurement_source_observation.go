@@ -183,7 +183,7 @@ func ProcurementCacheProbeScopeStatus(run *UpstreamCacheProbeRun, account *Accou
 func ProcurementToolCallScopeCovered(scope AvailabilityRequestScope) bool {
 	return scope.Capability == "text" && billingApplicabilityScopeShapeKnown(scope) && scope.Protocol == "responses_http" && scope.Stream &&
 		scope.ServiceTier == "unspecified" && scope.ReasoningEffort == "low" && scope.IncludeEncryptedContent &&
-		scope.ReasoningSummary == "" && scope.TextVerbosity == "" && scope.ThinkingMode == "" && scope.ThinkingBudget == 0 && scope.ProtocolOptions == ""
+		scope.ReasoningSummary == "" && scope.TextVerbosity == "" && scope.ThinkingMode == "" && scope.ThinkingBudget == 0 && scope.ProtocolOptions == "" && scope.Speed == ""
 }
 
 func AssessProcurementSourceObservation(row *ProcurementSourceMapping, expected ProcurementSourceObservationSelection, request ProfitPreviewRequestScope, at time.Time) *ProcurementSourceObservation {

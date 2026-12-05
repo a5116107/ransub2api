@@ -51,6 +51,25 @@ function monitoringFixture(): ProcurementPreview {
 }
 
 describe('native Messages source declarations', () => {
+  it.each(['standard', 'fast'] as const)('preserves explicit %s speed and version in the original monitoring request', async speed => {
+    const evidence = evidenceFixture(), item = sourceFixture()
+    const entry = { ...evidence.models.entries[0]!, protocol: 'messages_http', capability: 'text' as const, service_tier: 'unspecified', speed, protocol_options: 'a'.repeat(64) }
+    evidence.models.entries = [entry]
+    expect(validProcurementSourceEvidence(evidence)).toBe(true)
+    const command = sourceMonitoringCommand(item, entry, true)
+    expect(command.requests[0]!.scope).toMatchObject({ version: 6, speed, service_tier: 'unspecified' })
+    const data = monitoringFixture()
+    data.results[0]!.scope = command.requests[0]!.scope
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const result = await readProcurementSourceMonitoring(item, entry, true)
+    expect(result.result.scope).toEqual(command.requests[0]!.scope)
+    for (const bad of [null, '', 'FAST', 'priority', true]) {
+      evidence.models.entries = [{ ...entry, speed: bad } as typeof entry]
+      expect(validProcurementSourceEvidence(evidence), String(bad)).toBe(false)
+    }
+    evidence.models.entries = [{ ...entry, protocol: 'responses_http' }]
+    expect(validProcurementSourceEvidence(evidence)).toBe(false)
+  })
   it.each(['disabled', 'adaptive', 'enabled'] as const)('carries the exact %s thinking and protocol options to the original preview', async mode => {
     const evidence = evidenceFixture(), item = sourceFixture()
     const entry = { ...evidence.models.entries[0]!, protocol: 'messages_http', capability: 'text' as const, reasoning_effort: 'high', service_tier: 'unspecified',

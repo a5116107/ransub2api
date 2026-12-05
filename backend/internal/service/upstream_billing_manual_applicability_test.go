@@ -60,6 +60,42 @@ func billingManualCommand(t *testing.T, account *Account, at time.Time, entries 
 	return raw
 }
 
+func TestBillingManualApplicabilityMessagesSpeedLifecycle(t *testing.T) {
+	for _, speed := range []string{"standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			at := time.Now().UTC().Add(-time.Second)
+			account := billingManualAccount()
+			account.Platform = PlatformAnthropic
+			request := httptest.NewRequest(http.MethodPost, "https://relay.example/v1/messages", nil)
+			body := []byte(`{"model":"gpt-fixture","stream":true,"speed":"` + speed + `","messages":[{"role":"user","content":"scope"}]}`)
+			scope := availabilityScopeForRequest(request, body)
+			require.NotNil(t, scope)
+			entry := billingApplicabilityEntry("messages_http", "unspecified", true)
+			entry["capability"], entry["speed"], entry["protocol_options"] = "text", speed, scope.ProtocolOptions
+			plain := billingApplicabilityEntry("messages_http", "unspecified", true)
+			plain["capability"], plain["protocol_options"] = "text", scope.ProtocolOptions
+			// A later standard entry must not lower the declaration's version.
+			_, err := prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, account, at, entry, plain), at)
+			require.NoError(t, err)
+			view := UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))
+			require.Equal(t, "active", view["status"])
+			require.Equal(t, 6, view["schema_version"])
+			entries := assertions.Type[[]upstreamBillingApplicabilityEntry](t, view["entries"])
+			require.Equal(t, speed, entries[0].Speed)
+			require.Equal(t, "covered", entries[0].Conclusion)
+			stored := *account
+			raw, err := json.Marshal(account.Extra)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &stored.Extra))
+			status, reason := upstreamBillingScopeVerdictAt(&stored, scope, at.Add(time.Second))
+			require.Equal(t, "covered", status)
+			require.Empty(t, reason)
+			account.Credentials["api_key"] = "rotated-fixture"
+			require.Equal(t, "binding_changed", UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))["status"])
+		})
+	}
+}
+
 func TestBillingManualApplicabilityClientFunctionLifecycle(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Second)
 	account := billingManualAccount()
