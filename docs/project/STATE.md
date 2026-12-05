@@ -1,9 +1,9 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.31 local_done/base36cea6f66;12.1.80;one H tree.
-b8a83bcd WinPG16/LinuxPG14/service2442;vet/lint0.
-Next D8 growing inventory/all-lane/mixed-version.
+D8.32 local_done/base2c41726c1;12.1.81;one H tree.
+8dda4710 Winrace24/LinuxPG14 12pass;dual vet/lint0.
+Next remaining native-lane growth/mixed-version;fixtures gone.
 28=20done/8open;dev sync only;no CI/PR/prod;fixtures gone.
 <!-- resume:end -->
 ## 目标与入口
@@ -69,7 +69,7 @@ Next D8 growing inventory/all-lane/mixed-version.
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
 | D8.8–D8.11 | done | 领取/FIFO围栏、双发覆盖及用量运行观察；PG/UI/双平台/静态已验 |
-| D8.12–D8.31 | done | 容量/scope/UTC/原生100及管理入口原期限排队；双平台/PG/静态0 |
+| D8.12–D8.32 | done | 容量/scope/原期限排队与CN100+40增长恢复；双平台/PG/静态0 |
 | D8 | in_progress | 双版/周期/对称租约与持久完成已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |
@@ -84,7 +84,7 @@ Next D8 growing inventory/all-lane/mixed-version.
 - 唯一H盘工作树；不建副本，origin自有、upstream禁推。
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
-## 下一项：D8全通道/持续新增/混版；身份/供应/C2仍开放
+## 下一项：D8其余原生通道增长/混版；身份/供应/C2仍开放
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

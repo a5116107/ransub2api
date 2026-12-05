@@ -22,6 +22,8 @@ import (
 )
 
 func TestCNProviderIndependentProcessesPreserveQueueAge(t *testing.T) {
+	const original, addedPerWave, waves, failures = 100, 10, 5, 10
+	const total = original + (waves-1)*addedPerWave
 	db, client := newBillingAuditDatabase(t)
 	ctx := t.Context()
 	options := *integrationRedis.Options()
@@ -36,33 +38,54 @@ func TestCNProviderIndependentProcessesPreserveQueueAge(t *testing.T) {
 		defer cancel()
 		require.NoError(t, rdb.FlushDB(cleanup).Err())
 	})
-	var calls [12]atomic.Int64
+	var calls [total]atomic.Int64
+	var invalid, failed atomic.Int64
+	var recovering atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		index, err := strconv.Atoi(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer cn-age-fixture-"))
 		if err != nil || index < 0 || index >= len(calls) || r.Method != http.MethodGet || r.URL.Path != "/tenant/user/balance" {
+			invalid.Add(1)
 			http.Error(w, "invalid fixture request", http.StatusBadRequest)
 			return
 		}
 		calls[index].Add(1)
+		if !recovering.Load() && index < failures {
+			failed.Add(1)
+			http.Error(w, "fixture supplier unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"10"}]}`)
 	}))
 	t.Cleanup(server.Close)
 	accounts := NewAccountRepository(client, db, nil)
-	for i := range calls {
-		require.NoError(t, accounts.Create(ctx, &service.Account{Name: fmt.Sprintf("cn-age-%d", i), Platform: service.PlatformDeepseek,
-			Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1,
-			Credentials: map[string]any{"api_key": fmt.Sprintf("cn-age-fixture-%d", i), "base_url": server.URL + "/tenant", "account_mode": service.AccountModePayG}}))
+	var ids [total]int64
+	var before [total]string
+	create := func(from, to int) {
+		t.Helper()
+		for i := from; i < to; i++ {
+			a := &service.Account{Name: fmt.Sprintf("cn-age-%d", i), Platform: service.PlatformDeepseek,
+				Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1,
+				Credentials: map[string]any{"api_key": fmt.Sprintf("cn-age-fixture-%d", i), "base_url": server.URL + "/tenant", "account_mode": service.AccountModePayG},
+				Extra:       map[string]any{"manual_note": "preserved"}}
+			require.NoError(t, accounts.Create(ctx, a))
+			ids[i] = a.ID
+			// The existing revision trigger also advances on balance extra writes.
+			// Protect actual configuration, not that observation-write metadata.
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT (to_jsonb(a)-'extra'-'updated_at'-'ai_ops_revision')::text FROM accounts a WHERE id=$1`, a.ID).Scan(&before[i]))
+		}
 	}
+	create(0, original)
 	budget := NewMonitoringProbeBudgetRepository(db)
 	policy := monitoringBudgetPolicy()
-	policy.RequestsPerDay = 4
+	policy.RequestsPerDay = 20
 	policy, err = budget.SaveSettings(ctx, policy)
 	require.NoError(t, err)
 	command := monitoringBudgetNodeCommand{Mode: "cn", DSN: monitoringBudgetNodeDSN(t, db), RedisAddress: options.Addr, RedisDB: options.DB, Requests: 1}
 	previousPID := 0
-	for _, capacity := range []int64{4, 8, 12} {
-		if capacity != 4 {
+	run := func(capacity int64) {
+		t.Helper()
+		if policy.RequestsPerDay != capacity {
 			policy.RequestsPerDay = capacity
 			policy, err = budget.SaveSettings(ctx, policy)
 			require.NoError(t, err)
@@ -73,23 +96,75 @@ func TestCNProviderIndependentProcessesPreserveQueueAge(t *testing.T) {
 		previousPID = node.pid
 		require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
 		node.wait()
+		summary, err := budget.Summary(ctx)
+		require.NoError(t, err)
+		require.Equal(t, capacity, summary.DayUsed)
+		require.Zero(t, summary.ActiveRequests)
+		require.Zero(t, summary.UsagePending)
+		require.Zero(t, summary.UsageUnknown)
+		require.Zero(t, summary.DayTokens)
+		require.Zero(t, monitoringFairWaiters(t, db))
+		var physical int64
+		for i := range calls {
+			physical += calls[i].Load()
+		}
+		require.Equal(t, capacity, physical, "the persisted budget must equal real supplier calls, including supplier failures")
+	}
+	for wave := range waves {
+		if wave > 0 {
+			create(original+(wave-1)*addedPerWave, original+wave*addedPerWave)
+		}
+		capacity := int64((wave + 1) * 20)
+		run(capacity)
 		unique := 0
 		for i := range calls {
 			count := calls[i].Load()
 			if count > 0 {
 				unique++
 			}
-			require.LessOrEqual(t, count, int64(1), "a restarted node must preserve account %d's consumed turn", i)
+			require.LessOrEqual(t, count, int64(1), "rebuilding a native node must not repeat the low-ID prefix while old work remains")
+			if i >= original {
+				require.Zero(t, count, "new inventory must not jump ahead of the original unserved age")
+			}
 		}
-		require.EqualValues(t, capacity, unique, "newly restored capacity must serve older unserved peers, not restart the low-ID prefix")
-		summary, err := budget.Summary(ctx)
-		require.NoError(t, err)
-		require.Equal(t, capacity, summary.DayUsed)
-		require.Zero(t, summary.ActiveRequests)
+		require.EqualValues(t, capacity, unique, "restored capacity must advance older unserved bindings even as new inventory arrives")
+	}
+	require.EqualValues(t, failures, failed.Load(), "early supplier failures consumed their turn without starving the rest of the original inventory")
+	var previous [total]int64
+	for i := range calls {
+		previous[i] = calls[i].Load()
+		if i < failures {
+			var observed bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT extra->>'deepseek_balance_updated_at' IS NOT NULL FROM accounts WHERE id=$1`, ids[i]).Scan(&observed))
+			require.False(t, observed, "supplier failure must not manufacture a successful balance observation")
+		}
+	}
+	// New bindings join at their persisted birth age, not before every older
+	// review. With fixed inventory, one full inventory's restored capacity must
+	// serve every age once, even across restarts and prior supplier failures.
+	recovering.Store(true)
+	for capacity := original + 20; capacity <= original+total; capacity += 20 {
+		run(int64(capacity))
+		for i := range calls {
+			require.LessOrEqual(t, calls[i].Load(), previous[i]+1, "new process and required reviews cannot monopolize another full turn")
+		}
+	}
+	for i, id := range ids {
+		require.Equal(t, previous[i]+1, calls[i].Load(), "one full inventory's capacity must cover both original and newly added bindings")
+		var changed string
+		var valid bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT (SELECT COALESCE(jsonb_agg(k ORDER BY k),'[]'::jsonb)::text
+ FROM jsonb_object_keys(to_jsonb(a)-'extra'-'updated_at'-'ai_ops_revision') AS k WHERE to_jsonb(a)->k IS DISTINCT FROM $2::jsonb->k),
+ (extra->>'deepseek_balance')::numeric=10 AND extra->>'manual_note'='preserved' AND extra->>'deepseek_balance_updated_at' IS NOT NULL
+ FROM accounts a WHERE id=$1`, id, before[i]).Scan(&changed, &valid))
+		require.Equal(t, "[]", changed, "monitoring must preserve credentials, manual restrictions and account configuration; report changed field names only")
+		require.True(t, valid, "the original supplier parser and persistence must recover every binding")
 	}
 	var downstream int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
 	require.Zero(t, downstream)
+	require.Zero(t, invalid.Load())
+	t.Log("native CN processes preserved 100 original bindings ahead of forty newly added keys, ten supplier failures never monopolized budget; the next 140 calls covered every original and new binding exactly once after recovery; 240 actual management calls, original account configuration and zero generated tokens/downstream charges/leaked tickets")
 }
 
 func TestCNProviderIndependentProcessesDoNotDuplicateCycle(t *testing.T) {
