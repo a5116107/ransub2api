@@ -15,6 +15,19 @@ type View = ReturnType<typeof mount>
 const prefix = 'upstreamOps.procurement.'
 
 describe('same-snapshot answer and v6 behavior gate', () => {
+  it.each(['adaptive', 'enabled'])('reads native Messages behavior without treating it as a price or identity approval (%s)', thinking => {
+    const requests: ProcurementRequestScope[] = [{ account_id: 7, public_model: 'public-model', scope: { version: 2, model: 'public-model', protocol: 'messages_http', capability: 'text', stream: true, service_tier: 'standard_only', reasoning_effort: 'high', thinking_mode: thinking, ...(thinking === 'enabled' ? { thinking_budget: 2048 } : {}), protocol_options: 'a'.repeat(64) } }]
+    const out = behaviorPreview(requests), row = out.results[0]!, q = row.quality_evidence!, b = q.model_behavior!
+    b.scope!.model = 'claude-sonnet-4-6'
+    expect(validModelBehaviorEvidence(q, out.observed_at)).toBe(true)
+    expect(validEvaluatedGates(row, out.observed_at)).toBe(true)
+    expect(row.qualification).toBe('not_evaluated')
+    for (const patch of [{ version: 3 }, { protocol_options: undefined }, { protocol_options: 'ABCDEF'.repeat(10) }, { service_tier: 'priority' }, { capability: 'client_function' }, { text_verbosity: 'low' }, { reasoning_summary: 'auto' }, { thinking_mode: 'disabled', thinking_budget: 2048 }, { thinking_mode: 'enabled', thinking_budget: 0 }, { thinking_mode: 'enabled', thinking_budget: Number.MAX_SAFE_INTEGER + 1 }]) {
+      const bad = structuredClone(q)
+      Object.assign(bad.model_behavior!.scope!, patch)
+      expect(validModelBehaviorEvidence(bad, out.observed_at), JSON.stringify(patch)).toBe(false)
+    }
+  })
   it('accepts the source-bound v8 intersection and retains the registered-source and approval gates', () => {
     const requests: ProcurementRequestScope[] = [{ account_id: 7, public_model: 'alias', scope: { version: 2, model: 'alias', protocol: 'responses_http', capability: 'text', stream: true, service_tier: 'unspecified', reasoning_effort: 'low' } }]
     const out = behaviorPreview(requests), row = out.results[0]!, product = row.product_procurement!, summary = product.evaluated_gates!

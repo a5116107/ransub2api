@@ -47,7 +47,11 @@ func procurementQualityScopeVetoReason(ctx context.Context, gate *openAIProfitCo
 		normalized.ConnectionScope = ""
 		scope = &normalized
 	}
-	if gate.procurementPolicy.Validate() != nil || account == nil || scope == nil || !billingApplicabilityScopeShapeKnown(*scope) || gate.qualityReader == nil {
+	scopeKnown := billingApplicabilityScopeShapeKnown
+	if gate.procurementPolicy.ModelBehavior == "answer_fingerprint" {
+		scopeKnown = modelBehaviorScopeShapeKnown
+	}
+	if gate.procurementPolicy.Validate() != nil || account == nil || scope == nil || !scopeKnown(*scope) || gate.qualityReader == nil {
 		return "procurement_quality_unavailable"
 	}
 	key := procurementEvidenceCacheKey{AccountID: account.ID, Route: AccountRouteFingerprint(account), Scope: *scope}
@@ -112,7 +116,7 @@ func procurementModelBehaviorReason(evidence *QualityScopeEvidence, at time.Time
 		return "procurement_model_behavior_unavailable"
 	}
 	b := evidence.ModelBehavior
-	if b == nil || b.Version != 1 || b.AccountID <= 0 || b.Scope == nil || !billingApplicabilityScopeShapeKnown(*b.Scope) || b.Scope.ConnectionScope != "" ||
+	if b == nil || b.Version != 1 || b.AccountID <= 0 || b.Scope == nil || !modelBehaviorScopeShapeKnown(*b.Scope) || b.Scope.ConnectionScope != "" ||
 		b.ModelIdentity != "unknown" || !b.EvaluatedAt.Equal(at) || b.ValidUntil == nil || !b.ValidUntil.After(at) {
 		return "procurement_model_behavior_unavailable"
 	}
@@ -229,6 +233,11 @@ func withProcurementHTTPRequest(request *http.Request, account *Account) *http.R
 		proxy := ""
 		if account != nil && account.Proxy != nil {
 			proxy = account.Proxy.URL()
+		}
+		if account != nil && account.IsAnthropic() {
+			// This is physical identity association only. The actual scope and
+			// latest product policy are still checked independently at the send.
+			return configuredAPIKeyRouteForRequest(account, request, proxy) != nil
 		}
 		return qualityRouteForRequest(account, request, proxy) != nil
 	})

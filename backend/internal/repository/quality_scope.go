@@ -77,7 +77,11 @@ func (r *groupRepository) readQualityScopeEvidence(ctx context.Context, selected
 			}
 		}
 	}
-	out := service.AssessQualityScopeEvidence(&accounts[0], scope, rules[selected.ID], at, read.limited)
+	assess := service.AssessQualityScopeEvidence
+	if behavior {
+		assess = service.AssessModelBehaviorQualityEvidence
+	}
+	out := assess(&accounts[0], scope, rules[selected.ID], at, read.limited)
 	if behavior {
 		var sample *service.ScheduledTestResult
 		if fingerprint != nil {

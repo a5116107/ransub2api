@@ -1,11 +1,78 @@
 package service
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestQualityMessagesBehaviorOptInPreservesLegacyReader(t *testing.T) {
+	account, _, rule, at := qualityScopeFixture()
+	account.Platform = PlatformAnthropic
+	account.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
+	request, err := http.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages?beta=true", nil)
+	require.NoError(t, err)
+	request.Header.Set("Anthropic-Version", "2023-06-01")
+	scope := availabilityScopeForRequest(request, []byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"fixture"}],"stream":true,"thinking":{"type":"enabled","budget_tokens":2048},"output_config":{"effort":"high"}}`))
+	require.NotNil(t, scope)
+	rule.Samples[0].PelicanConfig.AvailabilityResult.Scope = scope
+	rule.Samples[0].PelicanConfig.QualityMeasurement.Scope = scope
+	legacy := AssessQualityScopeEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, "unknown", legacy.Status)
+	require.Equal(t, "scope_unconfirmed", legacy.Reason)
+	current := AssessModelBehaviorQualityEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, "pass", current.Status)
+	require.Equal(t, "unknown", current.ModelIdentity)
+	for _, name := range []string{"version", "tier", "effort", "budget_without_thinking", "budget_disabled", "budget_missing", "summary", "verbosity", "encrypted", "capability", "connection", "options_missing", "options_uppercase", "options_short", "options_nonhex", "model_space"} {
+		t.Run(name, func(t *testing.T) {
+			other := *scope
+			switch name {
+			case "version":
+				other.Version++
+			case "tier":
+				other.ServiceTier = "priority"
+			case "effort":
+				other.ReasoningEffort = "none"
+			case "budget_without_thinking":
+				other.ThinkingMode = ""
+			case "budget_disabled":
+				other.ThinkingMode = "disabled"
+			case "budget_missing":
+				other.ThinkingBudget = 0
+			case "summary":
+				other.ReasoningSummary = "auto"
+			case "verbosity":
+				other.TextVerbosity = "low"
+			case "encrypted":
+				other.IncludeEncryptedContent = true
+			case "capability":
+				other.Capability = "client_function"
+			case "connection":
+				other.ConnectionScope = "private-grant"
+			case "options_missing":
+				other.ProtocolOptions = ""
+			case "options_uppercase":
+				other.ProtocolOptions = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"
+			case "options_short":
+				other.ProtocolOptions = "abcdef"
+			case "options_nonhex":
+				other.ProtocolOptions = "not-hexadecimal"
+			case "model_space":
+				other.Model = "not a wire model"
+			}
+			require.False(t, modelBehaviorScopeShapeKnown(other))
+			require.Equal(t, "unknown", AssessModelBehaviorQualityEvidence(account, other, []QualityEvidenceRule{rule}, at, false).Status)
+		})
+	}
+	for _, mode := range []string{"", "adaptive", "disabled"} {
+		other := *scope
+		other.ThinkingMode, other.ThinkingBudget = mode, 0
+		require.True(t, modelBehaviorScopeShapeKnown(other))
+		require.Equal(t, "unknown", AssessModelBehaviorQualityEvidence(account, other, []QualityEvidenceRule{rule}, at, false).Status, "a supported but different thinking mode still cannot reuse the observation")
+	}
+}
 
 func qualityScopeFixture() (*Account, AvailabilityRequestScope, QualityEvidenceRule, time.Time) {
 	plan, sample := qualityMeasurementFixture()

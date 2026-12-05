@@ -345,7 +345,11 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			if product != nil && product.ProcurementPolicy != nil && product.ProcurementPolicy.ModelBehavior == "answer_fingerprint" && byID[request.AccountID] != nil {
 				actual.Model = service.AvailabilityModelForAccount(byID[request.AccountID], request.PublicModel)
 			}
-			result.Quality = service.AssessQualityScopeEvidence(byID[request.AccountID], actual, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
+			assess := service.AssessQualityScopeEvidence
+			if product != nil && product.ProcurementPolicy != nil && product.ProcurementPolicy.ModelBehavior == "answer_fingerprint" {
+				assess = service.AssessModelBehaviorQualityEvidence
+			}
+			result.Quality = assess(byID[request.AccountID], actual, qualityRules[request.AccountID], out.ObservedAt, quality.limited)
 			if product != nil && product.ProcurementPolicy != nil && product.ProcurementPolicy.ModelBehavior == "answer_fingerprint" {
 				var sample *service.ScheduledTestResult
 				if behavior[i] != nil {
@@ -353,7 +357,7 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 				}
 				result.Quality.ModelBehavior = service.AssessModelBehaviorScopeEvidence(byID[request.AccountID], actual, result.Quality, sample, out.ObservedAt)
 			}
-			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
+			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &actual, availability[request.AccountID], out.ObservedAt)
 			if includeObservations && result.SourceObservation != nil {
 				result.Traffic = traffic
 				result.ModelTrace = &service.ProcurementModelTraceObservation{Version: 1, Status: "not_observed", ScopeStatus: "unknown"}

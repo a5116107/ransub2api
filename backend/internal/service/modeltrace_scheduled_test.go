@@ -38,6 +38,139 @@ func modelBehaviorAdmissionEvidence(account *Account, scope AvailabilityRequestS
 	return q
 }
 
+func TestProcurementModelBehaviorNativeMessagesScope(t *testing.T) {
+	account, _, answer, result, at := modelBehaviorFixture(t)
+	account.Platform = PlatformAnthropic
+	account.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
+	request, err := http.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages?beta=true", nil)
+	require.NoError(t, err)
+	request.Header.Set("Anthropic-Version", "2023-06-01")
+	request.Header.Set("Anthropic-Beta", "fixture-options")
+	body := []byte(`{"model":"claude-sonnet-4-6","stream":true,"messages":[{"role":"user","content":"fixture"}],"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}`)
+	scope := availabilityScopeForRequest(request, body)
+	require.NotNil(t, scope)
+	run := result.PelicanConfig.ModelTraceResult
+	run.Scope, run.Assessment.MappedModel, run.Analysis.Prediction = scope, scope.Model, scope.Model
+	for i := range run.Samples {
+		run.Samples[i].Scope, run.Samples[i].MappedModel = scope, scope.Model
+		run.Samples[i].Environment.Protocol = "messages"
+	}
+	result.ModelTraceValidity = AssessModelTraceProbeValidity(result, *run.RuleVersion, true, at, &QualityMeasurementRouteValidity{Status: "matching", Reason: "route_matches"})
+	require.Equal(t, "consistent", result.ModelTraceValidity.State, "the scheduled v6 contract already supports native Messages")
+	out := AssessModelBehaviorScopeEvidence(account, *scope, answer, result, at)
+	require.Equal(t, "pass", out.Status, "native behavior proof must not be checked with the OpenAI-only billing scope grammar")
+	answer.ModelBehavior = out
+	reader := &modelBehaviorTestReader{read: func(context.Context, *Account, AvailabilityRequestScope) (*QualityScopeEvidence, error) {
+		return answer, nil
+	}}
+	gate := &openAIProfitControlGate{procurementPolicy: modelBehaviorPolicy(), qualityReader: reader}
+	require.Empty(t, procurementQualityScopeVetoReason(t.Context(), gate, account, scope))
+	require.Equal(t, 1, reader.jointCalls)
+	for _, name := range []string{"headers", "tier", "effort", "thinking", "budget", "stream", "model", "openai", "missing_options"} {
+		t.Run(name, func(t *testing.T) {
+			other := *scope
+			switch name {
+			case "headers":
+				other.ProtocolOptions = strings.Repeat("a", 64)
+			case "tier":
+				other.ServiceTier = "standard_only"
+			case "effort":
+				other.ReasoningEffort = "low"
+			case "thinking":
+				other.ThinkingMode = "disabled"
+			case "budget":
+				other.ThinkingMode, other.ThinkingBudget = "enabled", 2048
+			case "stream":
+				other.Stream = false
+			case "model":
+				other.Model = "another-model"
+			case "openai":
+				other.Protocol = "responses_http"
+			case "missing_options":
+				other.ProtocolOptions = ""
+			}
+			require.Equal(t, "unknown", AssessModelBehaviorScopeEvidence(account, other, answer, result, at).Status)
+		})
+	}
+}
+
+func TestProcurementModelBehaviorNativeMessagesPhysicalSend(t *testing.T) {
+	var sends atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		sends.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	account := billingCandidateAccount(t, 901, billingApplicabilityEntry("responses_http", "priority", true))
+	account.Platform, account.Extra = PlatformAnthropic, map[string]any{}
+	account.Credentials["base_url"] = upstream.URL
+	account.Credentials["model_mapping"] = map[string]any{"gpt-fixture": "claude-sonnet-4-6"}
+	group := profitControlTestGroup(7, 0, 0)
+	group.Platform, group.ProcurementPolicy = PlatformAnthropic, modelBehaviorPolicy()
+	group.ProcurementPolicy.SourceGroupIDs = nil
+	body := `{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"fixture"}],"stream":true,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}`
+	build := func(ctx context.Context, text string) *http.Request {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, buildAnthropicMessagesURL(upstream.URL), strings.NewReader(text))
+		require.NoError(t, err)
+		setAnthropicAPIKeyAuthHeader(req.Header, account, account.GetCredential("api_key"), upstream.URL)
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+		return req
+	}
+	observed := availabilityScopeForRequest(build(t.Context(), body), []byte(body))
+	require.NotNil(t, observed)
+	state := "pass"
+	reader := &modelBehaviorTestReader{read: func(_ context.Context, a *Account, _ AvailabilityRequestScope) (*QualityScopeEvidence, error) {
+		return modelBehaviorAdmissionEvidence(a, *observed, state), nil
+	}}
+	gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, threshold: 1, procurementPolicy: procurementAnswerPolicy(), qualityReader: reader, procurementGroup: func(context.Context) (*Group, error) { return group, nil }}
+	ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, gate)
+	for _, scenario := range []string{"pass", "missing", "different", "headers", "tier", "thinking", "tools", "media", "wrong-key", "pass"} {
+		state = "pass"
+		text := body
+		switch scenario {
+		case "missing":
+			state = "unknown"
+		case "different":
+			state = "fail"
+		case "tier":
+			text = strings.Replace(body, `"stream":true`, `"stream":true,"service_tier":"standard_only"`, 1)
+		case "thinking":
+			text = strings.Replace(body, `"adaptive"`, `"disabled"`, 1)
+		case "tools":
+			text = strings.Replace(body, `"stream":true`, `"stream":true,"tools":[{"name":"fixture","input_schema":{"type":"object"}}]`, 1)
+		case "media":
+			text = strings.Replace(body, `"content":"fixture"`, `"content":[{"type":"image","source":{"type":"url","url":"https://fixture.invalid/image"}}]`, 1)
+		}
+		req := build(ctx, text)
+		if scenario == "headers" {
+			req.Header.Set("Anthropic-Beta", "different-options")
+		}
+		if scenario == "wrong-key" {
+			req.Header.Set("X-Api-Key", "different-fixture")
+		}
+		before := sends.Load()
+		guarded, err := guardGatewayUpstreamRequest(req, account, &gatewayFinalAdmissionRepo{latest: account}, &config.Config{})
+		if scenario != "pass" {
+			require.True(t, IsOpenAITurnAdmissionError(err), "%s: %v", scenario, err)
+			require.Nil(t, guarded)
+			require.Equal(t, before, sends.Load())
+			continue
+		}
+		require.NoError(t, err)
+		response, err := upstream.Client().Do(guarded)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		require.Equal(t, before+1, sends.Load())
+	}
+	require.EqualValues(t, 2, sends.Load())
+	require.Zero(t, reader.answerCalls, "native sends only use the explicitly enabled joint reader")
+	// Disabling the new gate does not quietly broaden the old answer-only mode.
+	group.ProcurementPolicy.ModelBehavior = "not_required"
+	_, err := guardGatewayUpstreamRequest(build(ctx, body), account, &gatewayFinalAdmissionRepo{latest: account}, &config.Config{})
+	require.True(t, IsOpenAITurnAdmissionError(err))
+}
+
 func TestProcurementModelBehaviorBothSchedulersPreserveStickyBinding(t *testing.T) {
 	for _, engine := range []string{"true", "false"} {
 		t.Run(engine, func(t *testing.T) {

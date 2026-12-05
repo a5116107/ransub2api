@@ -1,6 +1,12 @@
 package service
 
-import "time"
+import (
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+)
 
 // QualityEvidenceRule is request-local input from one authoritative read. It
 // contains the latest registered round, not a caller-supplied passing verdict.
@@ -55,7 +61,7 @@ type ModelBehaviorScopeEvidence struct {
 
 func AssessModelBehaviorScopeEvidence(account *Account, scope AvailabilityRequestScope, answer *QualityScopeEvidence, fingerprint *ScheduledTestResult, at time.Time) *ModelBehaviorScopeEvidence {
 	out := &ModelBehaviorScopeEvidence{Version: 1, Status: "unknown", Reason: "scope_unconfirmed", AnswerState: "unknown", FingerprintState: "unknown", ModelIdentity: "unknown", EvaluatedAt: at}
-	if account == nil || account.ID <= 0 || at.IsZero() || !billingApplicabilityScopeShapeKnown(scope) || scope.ConnectionScope != "" {
+	if account == nil || account.ID <= 0 || at.IsZero() || !modelBehaviorScopeShapeKnown(scope) || scope.ConnectionScope != "" {
 		return out
 	}
 	out.AccountID, out.Scope = account.ID, &scope
@@ -104,6 +110,20 @@ func AssessModelBehaviorScopeEvidence(account *Account, scope AvailabilityReques
 }
 
 func AssessQualityScopeEvidence(account *Account, scope AvailabilityRequestScope, rules []QualityEvidenceRule, at time.Time, limited bool) *QualityScopeEvidence {
+	return assessQualityScopeEvidence(account, scope, rules, at, limited, false)
+}
+
+// Native scope is opt-in through the joint reader; the legacy answer reader
+// keeps its existing protocol boundary. Both use this same quality calculation.
+func AssessModelBehaviorQualityEvidence(account *Account, scope AvailabilityRequestScope, rules []QualityEvidenceRule, at time.Time, limited bool) *QualityScopeEvidence {
+	return assessQualityScopeEvidence(account, scope, rules, at, limited, true)
+}
+
+func assessQualityScopeEvidence(account *Account, scope AvailabilityRequestScope, rules []QualityEvidenceRule, at time.Time, limited, native bool) *QualityScopeEvidence {
+	scopeKnown := billingApplicabilityScopeShapeKnown
+	if native {
+		scopeKnown = modelBehaviorScopeShapeKnown
+	}
 	out := &QualityScopeEvidence{Version: 1, Status: "unknown", Reason: "evidence_not_observed", ModelIdentity: "unknown", EvaluatedAt: at, Rules: []QualityScopeRuleEvidence{}}
 	if account == nil {
 		out.Reason = "account_unavailable"
@@ -113,7 +133,7 @@ func AssessQualityScopeEvidence(account *Account, scope AvailabilityRequestScope
 		out.Reason = "coverage_limit"
 		return out
 	}
-	if at.IsZero() || !billingApplicabilityScopeShapeKnown(scope) {
+	if at.IsZero() || !scopeKnown(scope) {
 		out.Reason = "scope_unconfirmed"
 		return out
 	}
@@ -176,7 +196,7 @@ func AssessQualityScopeEvidence(account *Account, scope AvailabilityRequestScope
 			}
 			relevant++
 			v := sample.QualityMeasurementValidity
-			if m == nil || m.Scope == nil || m.Scope.Model != scope.Model || v == nil || v.Round == nil || v.Round.Status != "latest_complete" || v.Route == nil || v.Route.Status != "matching" || !m.RuleVersion.Equal(p.UpdatedAt) || !billingApplicabilityScopeShapeKnown(*m.Scope) || *m.Scope == scope {
+			if m == nil || m.Scope == nil || m.Scope.Model != scope.Model || v == nil || v.Round == nil || v.Round.Status != "latest_complete" || v.Route == nil || v.Route.Status != "matching" || !m.RuleVersion.Equal(p.UpdatedAt) || !scopeKnown(*m.Scope) || *m.Scope == scope {
 				otherScope = false
 			}
 		}
@@ -229,6 +249,48 @@ func AssessQualityScopeEvidence(account *Account, scope AvailabilityRequestScope
 		}
 	}
 	return out
+}
+
+// Round-trip detached text metadata through the original native parser. The
+// immutable options digest comes from an actual capture, not reconstructed
+// headers; this function validates shape and grants no route/price authority.
+func modelBehaviorScopeShapeKnown(scope AvailabilityRequestScope) bool {
+	if scope.Protocol != "messages_http" {
+		return billingApplicabilityScopeShapeKnown(scope)
+	}
+	options, err := hex.DecodeString(scope.ProtocolOptions)
+	if err != nil || len(options) != 32 || len(scope.ProtocolOptions) != 64 || strings.ToLower(scope.ProtocolOptions) != scope.ProtocolOptions ||
+		scope.ThinkingMode != "enabled" && scope.ThinkingBudget != 0 {
+		return false
+	}
+	body := map[string]any{"model": scope.Model, "stream": scope.Stream, "messages": []any{map[string]any{"role": "user", "content": "scope"}}}
+	if scope.ServiceTier != "unspecified" {
+		body["service_tier"] = scope.ServiceTier
+	}
+	if scope.ReasoningEffort != "unspecified" {
+		body["output_config"] = map[string]any{"effort": scope.ReasoningEffort}
+	}
+	if scope.ThinkingMode != "" {
+		thinking := map[string]any{"type": scope.ThinkingMode}
+		if scope.ThinkingMode == "enabled" {
+			thinking["budget_tokens"] = scope.ThinkingBudget
+		}
+		body["thinking"] = thinking
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return false
+	}
+	request, err := http.NewRequest(http.MethodPost, "https://scope.invalid/v1/messages", nil)
+	if err != nil {
+		return false
+	}
+	parsed := availabilityScopeForRequest(request, payload)
+	if parsed == nil {
+		return false
+	}
+	parsed.ProtocolOptions = scope.ProtocolOptions
+	return *parsed == scope
 }
 
 func qualityScopeSampleVerdict(sample *ScheduledTestResult, plan *ScheduledTestPlan, scope AvailabilityRequestScope, at time.Time) (string, string, *time.Time) {
