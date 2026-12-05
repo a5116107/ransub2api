@@ -125,6 +125,33 @@ func TestCNProviderBalanceCheckRunOnceProbesCodingPlanQuota(t *testing.T) {
 	require.ElementsMatch(t, []int64{1, 2, 4, 5}, prober.probed)
 }
 
+func TestCNProviderBalanceCheckExcludesUntrustedQuotaAuthority(t *testing.T) {
+	repo := &fakeCNCheckRepo{byPlatform: map[string][]Account{}}
+	for i, fixture := range []struct{ platform, base string }{
+		{PlatformKimi, "https://api.kimi.com/coding/v1"},
+		{PlatformZhipu, "https://open.bigmodel.cn/api/coding/paas/v4"},
+		{PlatformMiniMax, "https://api.minimax.io/anthropic"},
+		{PlatformKimi, "https://relay.invalid/api.kimi.com/coding/v1"},
+		{PlatformZhipu, "https://open.bigmodel.cn.relay.invalid/api/coding/paas/v4"},
+		{PlatformMiniMax, "https://relay.invalid/api.minimax.io/anthropic"},
+	} {
+		repo.byPlatform[fixture.platform] = append(repo.byPlatform[fixture.platform], Account{
+			ID: int64(i + 1), Platform: fixture.platform, Type: AccountTypeAPIKey, Status: StatusActive,
+			Credentials: map[string]any{"account_mode": AccountModeCoding, "base_url": fixture.base}})
+	}
+	prober := &fakeCNQuotaProber{}
+	svc := NewCNProviderBalanceCheckService(repo, &CNProviderBalanceService{}, nil, &config.Config{}, 0)
+	svc.quotaService = prober
+	svc.runOnce(t.Context())
+	require.ElementsMatch(t, []int64{1, 2, 3}, prober.probed, "automatic detection must not claim or probe relay keys as official vendor quota")
+	for _, id := range []int64{4, 5, 6} {
+		require.NotContains(t, repo.turns, id)
+	}
+	view := svc.MonitoringRuntime()
+	require.NotNil(t, view.LastScan)
+	require.EqualValues(t, 3, view.LastScan.QuotaTargets)
+}
+
 // runOnceZhipuQuota 在 quotaService 缺失时安全跳过（Start 门控不启动的老部署路径）。
 func TestCNProviderBalanceCheckRunOnceWithoutQuotaService(t *testing.T) {
 	repo := &fakeCNCheckRepo{byPlatform: map[string][]Account{

@@ -80,6 +80,7 @@ func TestCNMonitoringRuntimeTracksOnlyOriginalQueueTargets(t *testing.T) {
 		return a
 	}
 	kimi := account(1, PlatformKimi, true, false)
+	kimi.Credentials["base_url"] = "https://api.kimi.com/coding/v1"
 	payg := account(2, PlatformDeepseek, false, true)
 	pausedPayg := account(3, PlatformDeepseek, false, false)
 	ollama := account(4, PlatformKimi, true, true)

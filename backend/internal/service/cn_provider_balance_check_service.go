@@ -474,7 +474,7 @@ func (s *CNProviderBalanceCheckService) collectProbeTargets(ctx context.Context)
 				check = s.checkCline
 			case platform == PlatformMistral && account.mistralUsageSupported() && s.quotaService != nil:
 				check = s.checkMistral
-			case account.IsCodingPlan() && s.quotaService != nil && (platform == PlatformKimi || platform == PlatformDeepseek || platform == PlatformZhipu || platform == PlatformMiniMax):
+			case account.IsCodingPlan() && account.GetCodingPlanProvider() != "" && s.quotaService != nil && (platform == PlatformKimi || platform == PlatformDeepseek || platform == PlatformZhipu || platform == PlatformMiniMax):
 				check = func(ctx context.Context, a *Account, _ float64) cnBalanceCheckOutcome {
 					s.probeQuota(ctx, a.ID, a.Platform)
 					return cnBalanceNoChange

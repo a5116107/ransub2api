@@ -167,6 +167,124 @@ func TestCNProviderIndependentProcessesPreserveQueueAge(t *testing.T) {
 	t.Log("native CN processes preserved 100 original bindings ahead of forty newly added keys, ten supplier failures never monopolized budget; the next 140 calls covered every original and new binding exactly once after recovery; 240 actual management calls, original account configuration and zero generated tokens/downstream charges/leaked tickets")
 }
 
+func TestCNProviderQuotaAuthorityHTTPPostgresRecovery(t *testing.T) {
+	db, client := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	fixtures := []struct{ platform, base, host, path, body string }{
+		{service.PlatformZhipu, "https://open.bigmodel.cn/api/coding/paas/v4", "open.bigmodel.cn", "/api/monitor/usage/quota/limit", `{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":25}]}}`},
+		{service.PlatformZhipu, "https://API.Z.AI:443/api/coding/paas/v4", "api.z.ai", "/api/monitor/usage/quota/limit", `{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":25}]}}`},
+		{service.PlatformMiniMax, "https://API.MINIMAX.IO:443/anthropic", "api.minimax.io", "/v1/api/openplatform/coding_plan/remains", `{"model_remains":[{"model_name":"general","current_interval_remaining_percent":75}]}`},
+		{service.PlatformMiniMax, "https://api.minimaxi.com/v1", "api.minimaxi.com", "/v1/api/openplatform/coding_plan/remains", `{"model_remains":[{"model_name":"general","current_interval_remaining_percent":75}]}`},
+		{service.PlatformMiniMax, "https://api.minimax.com/v1", "api.minimaxi.com", "/v1/api/openplatform/coding_plan/remains", `{"model_remains":[{"model_name":"general","current_interval_remaining_percent":75}]}`},
+	}
+	var calls [5]atomic.Int64
+	var invalid atomic.Int64
+	upstream := monitoringBudgetTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		index, err := strconv.Atoi(strings.TrimPrefix(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "quota-authority-fixture-"))
+		if err != nil || index < 0 || index >= len(fixtures) {
+			invalid.Add(1)
+			http.Error(w, "invalid local quota credential", http.StatusBadRequest)
+			return
+		}
+		fixture := fixtures[index]
+		auth, query := fmt.Sprintf("Bearer quota-authority-fixture-%d", index), ""
+		if fixture.platform == service.PlatformZhipu {
+			auth, query = fmt.Sprintf("quota-authority-fixture-%d", index), "type=2"
+			if r.Header.Get("bigmodel-organization") != "fixture-org" || r.Header.Get("bigmodel-project") != "fixture-project" {
+				invalid.Add(1)
+			}
+		}
+		if r.Method != http.MethodGet || r.Host != fixture.host || r.URL.Path != fixture.path || r.URL.RawQuery != query || r.Header.Get("Authorization") != auth {
+			invalid.Add(1)
+			http.Error(w, "quota route or headers changed", http.StatusBadRequest)
+			return
+		}
+		calls[index].Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, fixture.body)
+	})
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := monitoringBudgetPolicy()
+	policy.RequestsPerDay = 10
+	_, err := budget.SaveSettings(ctx, policy)
+	require.NoError(t, err)
+	accounts := newAccountRepositoryWithSQL(client, db, nil)
+	svc := service.NewCNProviderQuotaService(accounts, nil, upstream, &config.Config{})
+	quotaBudget := service.NewMonitoringProbeBudgetService(budget)
+	for index, fixture := range fixtures {
+		t.Run(fixture.host+fmt.Sprint(index), func(t *testing.T) {
+			account := &service.Account{Name: fmt.Sprintf("quota-authority-%d", index), Platform: fixture.platform,
+				Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: false, Concurrency: 1,
+				Credentials: map[string]any{"api_key": fmt.Sprintf("quota-authority-fixture-%d", index), "base_url": fixture.base,
+					"account_mode": service.AccountModeCoding, "zhipu_organization": "fixture-org", "zhipu_project": "fixture-project"},
+				Extra: map[string]any{"manual_note": "preserved"}}
+			require.NoError(t, accounts.Create(ctx, account))
+			run := func(byID bool) (*service.CNProviderQuotaProbeResult, error) {
+				t.Helper()
+				callCtx := quotaBudget.Context(t.Context(), "https://"+fixture.host, false)
+				if byID {
+					return svc.QueryUsage(callCtx, account.ID)
+				}
+				current, loadErr := accounts.GetByID(t.Context(), account.ID)
+				require.NoError(t, loadErr)
+				return svc.QueryUsageForAccount(callCtx, current)
+			}
+			result, err := run(true)
+			require.NoError(t, err)
+			require.True(t, result.Success && result.Persisted)
+			require.EqualValues(t, 1, calls[index].Load())
+			before, err := accounts.GetByID(t.Context(), account.ID)
+			require.NoError(t, err)
+			var evidence string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT extra::text FROM accounts WHERE id=$1`, account.ID).Scan(&evidence))
+			beforeBudget, err := budget.Summary(ctx)
+			require.NoError(t, err)
+			for _, base := range []string{"https://" + fixture.host + ".relay.invalid/v1", "https://relay.invalid/" + fixture.host + "/v1", "https://relay.invalid/?host=" + fixture.host, "http://" + fixture.host + "/v1"} {
+				credentials := make(map[string]any, len(before.Credentials))
+				for key, value := range before.Credentials {
+					credentials[key] = value
+				}
+				credentials["base_url"] = base
+				require.NoError(t, accounts.UpdateCredentials(ctx, account.ID, credentials))
+				for _, byID := range []bool{true, false} {
+					_, err := run(byID)
+					require.ErrorContains(t, err, "CN_QUOTA_NOT_CODING_PLAN")
+				}
+				var unchanged bool
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT extra=$2::jsonb AND NOT schedulable FROM accounts WHERE id=$1`, account.ID, evidence).Scan(&unchanged))
+				require.True(t, unchanged, "untrusted quota routing must preserve evidence and manual scheduling restrictions")
+			}
+			require.EqualValues(t, 1, calls[index].Load(), "rejected provider identity must not emit any HTTP")
+			afterBudget, err := budget.Summary(ctx)
+			require.NoError(t, err)
+			require.Equal(t, beforeBudget.DayUsed, afterBudget.DayUsed, "zero-send rejections do not consume quota")
+			require.NoError(t, accounts.UpdateCredentials(ctx, account.ID, before.Credentials))
+			result, err = run(false)
+			require.NoError(t, err)
+			require.True(t, result.Success && result.Persisted)
+			require.EqualValues(t, 2, calls[index].Load())
+			current, err := accounts.GetByID(ctx, account.ID)
+			require.NoError(t, err)
+			require.Equal(t, float64(25), current.Extra[fixture.platform+"_5h_used_percent"])
+			require.Equal(t, "preserved", current.Extra["manual_note"])
+			require.False(t, current.Schedulable)
+		})
+	}
+	summary, err := budget.Summary(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 10, summary.DayUsed)
+	require.Zero(t, summary.ActiveRequests)
+	require.Zero(t, summary.UsagePending)
+	require.Zero(t, summary.UsageUnknown)
+	require.Zero(t, summary.DayTokens)
+	require.Zero(t, monitoringFairWaiters(t, db))
+	require.Zero(t, invalid.Load())
+	var downstream int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+	require.Zero(t, downstream)
+	t.Log("five official quota authorities: 10 actual TLS GETs equal saved budget; 40 rejected ID/loaded relay lookups emitted zero HTTP and preserved evidence/manual restrictions; official recovery kept raw Zhipu authorization/team headers and original 25-percent snapshots")
+}
+
 func TestCNProviderIndependentProcessesDoNotDuplicateCycle(t *testing.T) {
 	db, client := newBillingAuditDatabase(t)
 	ctx := t.Context()

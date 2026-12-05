@@ -158,20 +158,16 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	}
 
 	baseURL := account.GetOpenAIBaseURL()
-	var (
-		targetURL  string
-		authHeader string
-		zhipuOrg   string
-	)
+	matchedProvider, targetURL := cnCodingQuotaTarget(baseURL)
+	if provider != PlatformOpenCodeGo && matchedProvider != provider {
+		return nil, infraerrors.New(http.StatusBadRequest, "CN_QUOTA_NOT_CODING_PLAN", "account has no supported official quota endpoint")
+	}
+	authHeader := "Bearer " + apiKey
+	var zhipuOrg string
 	switch provider {
-	case PlatformKimi:
-		targetURL = kimiQuotaURL(baseURL)
-		authHeader = "Bearer " + apiKey
 	case PlatformOpenCodeGo:
 		targetURL = openCodeGoQuotaURL(baseURL)
-		authHeader = "Bearer " + apiKey
 	case PlatformZhipu:
-		targetURL = zhipuQuotaURL(baseURL)
 		authHeader = apiKey // 智谱额度端点鉴权不加 Bearer 前缀
 		// 团队版 GLM Coding Plan：额度端点需 ?type=2 + 组织/项目请求头，
 		// 否则官方 API 回「当前用户不存在coding plan」。组织 ID 存在即视为
@@ -180,9 +176,6 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		if zhipuOrg != "" {
 			targetURL += "?type=2"
 		}
-	case PlatformMiniMax:
-		targetURL = minimaxQuotaURL(baseURL)
-		authHeader = "Bearer " + apiKey
 	}
 
 	// 探测发起前过出站 URL 安全策略（与网关转发/Grok 探测同一套校验）：
@@ -359,6 +352,9 @@ func validateCodingPlanAccount(account *Account) error {
 	if !account.IsCodingPlan() {
 		return infraerrors.New(http.StatusBadRequest, "CN_QUOTA_NOT_CODING_PLAN", "account is not a coding plan account")
 	}
+	if account.GetCodingPlanProvider() == "" {
+		return infraerrors.New(http.StatusBadRequest, "CN_QUOTA_NOT_CODING_PLAN", "account has no supported official quota endpoint")
+	}
 	return nil
 }
 
@@ -378,11 +374,6 @@ func (s *CNProviderQuotaService) resolveProxyURL(ctx context.Context, account *A
 	return ""
 }
 
-// zhipuQuotaURL 根据 base_url 解析智谱额度端点（与数据面推理域名同主机）。
-func zhipuQuotaURL(baseURL string) string {
-	return zhipuQuotaHost(baseURL) + "/api/monitor/usage/quota/limit"
-}
-
 // kimiQuotaURL 根据 base_url 解析 Kimi For Coding 额度端点。
 // cc-switch query_kimi 固定探测 https://api.kimi.com/coding/v1/usages
 // （实测 /coding/usages 无 /v1 → 404）。coding/v1（CC 协议默认）与
@@ -391,28 +382,6 @@ func zhipuQuotaURL(baseURL string) string {
 func kimiQuotaURL(baseURL string) string {
 	base := strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
 	return base + "/v1/usages"
-}
-
-// minimaxQuotaURL 根据推理域名选择 Token Plan / Coding Plan 额度主机。
-// 官方 FAQ 写 www.minimax.io / www.minimaxi.com，实际以 Bearer Key 打 api.*。
-// 国际站 api.minimax.io；国内站 api.minimaxi.com（含 api.minimax.com 与自定义回落）。
-func minimaxQuotaURL(baseURL string) string {
-	if strings.Contains(strings.ToLower(baseURL), "minimax.io") {
-		return "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
-	}
-	return "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
-}
-
-func zhipuQuotaHost(baseURL string) string {
-	switch u := strings.ToLower(baseURL); {
-	case strings.Contains(u, "bigmodel.cn"):
-		return "https://open.bigmodel.cn"
-	case strings.Contains(u, "z.ai"):
-		return "https://api.z.ai"
-	default:
-		// 国产优先：未知域名回落国内站（与前端 zhipu 预设一致）。
-		return "https://open.bigmodel.cn"
-	}
 }
 
 // parseKimiUsageTiers 解析 Kimi For Coding 的 /usages 响应。
