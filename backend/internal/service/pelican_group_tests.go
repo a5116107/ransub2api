@@ -391,6 +391,7 @@ func (s *PelicanGroupTestService) runScheduled(ctx context.Context, plan *Pelica
 		return
 	}
 	plan.PelicanConfig = freezePelicanQuestion(plan.PelicanConfig, "scheduled:"+roundTime.UTC().Format(time.RFC3339Nano), nil)
+	ctx = withScheduledMonitoringProbeOrder(ctx, &roundTime, plan.LastRunAt, plan.CreatedAt)
 	s.execute(withAutomaticMonitoringProbe(ctx), plan, until)
 }
 

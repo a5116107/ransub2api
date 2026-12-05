@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +17,76 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMonitoringProbeBudgetNativeOrderValidationAndIsolation(t *testing.T) {
+	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	due, review := now.Add(-time.Minute), now.Add(5*time.Minute)
+	for _, tc := range []struct {
+		name string
+		in   MonitoringProbeBudgetOrder
+		want MonitoringProbeBudgetOrder
+	}{
+		{"known review", MonitoringProbeBudgetOrder{due, review}, MonitoringProbeBudgetOrder{due, review}},
+		{"routine age", MonitoringProbeBudgetOrder{DueAt: due}, MonitoringProbeBudgetOrder{DueAt: due}},
+		{"legacy unknown", MonitoringProbeBudgetOrder{}, MonitoringProbeBudgetOrder{}},
+		{"missing due", MonitoringProbeBudgetOrder{ReviewAt: due}, MonitoringProbeBudgetOrder{}},
+		{"future due", MonitoringProbeBudgetOrder{review, due}, MonitoringProbeBudgetOrder{}},
+		{"invalid due", MonitoringProbeBudgetOrder{time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), due}, MonitoringProbeBudgetOrder{}},
+		{"invalid review", MonitoringProbeBudgetOrder{due, time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)}, MonitoringProbeBudgetOrder{DueAt: due}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, tc.in.ForQueue(now))
+		})
+	}
+	for _, shared := range []bool{false, true} {
+		repo := &monitoringBudgetRepoStub{}
+		budget := NewMonitoringProbeBudgetService(repo)
+		ctx := WithMonitoringProbeOrder(t.Context(), due, review)
+		ctx = budget.qualityContext(ctx)
+		if shared {
+			ctx = monitoringProbeSharedContext(ctx)
+		}
+		ctx = withAccountTestMonitoringSite(ctx, "https://fixture.invalid")
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://fixture.invalid/quota", nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer order-fixture")
+		_, finish, err := BeginMonitoringProbeRequest(req)
+		require.NoError(t, err)
+		finish()
+		require.Equal(t, MonitoringProbeBudgetOrder{due, review}, repo.requests[0].Order, "native adapters and detached flights retain their job's scheduling clocks")
+		raw, err := json.Marshal(repo.requests[0])
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "DueAt")
+		require.NotContains(t, string(raw), "ReviewAt")
+	}
+	ctx := WithMonitoringProbeOrder(t.Context(), due, review)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://fixture.invalid/quota", nil)
+	require.NoError(t, err)
+	_, finish, err := BeginMonitoringProbeRequest(req)
+	// A scheduling marker alone never opts business traffic into probe budgets.
+	require.NoError(t, err)
+	require.Nil(t, finish)
+	for _, value := range []string{"required", "2000-01-01T00:00:00Z"} {
+		req.Header.Set("X-Monitoring-Priority", value)
+		req.Header.Set("X-Monitoring-Review-At", value)
+		_, finish, err = BeginMonitoringProbeRequest(req)
+		require.NoError(t, err)
+		require.Nil(t, finish)
+	}
+}
+
+func TestMonitoringProbeBudgetScheduledOrderUsesOriginalDue(t *testing.T) {
+	due := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	last := due.Add(-time.Hour)
+	for _, previous := range []*time.Time{nil, &last} {
+		ctx := withScheduledMonitoringProbeOrder(t.Context(), &due, previous, due.Add(-24*time.Hour))
+		order := assertions.Type[MonitoringProbeBudgetOrder](t, ctx.Value(monitoringProbeOrderKey{}))
+		require.Equal(t, due, order.DueAt)
+		require.Equal(t, previous != nil, !order.ReviewAt.IsZero())
+		cleared := WithMonitoringProbeOrder(ctx, time.Time{}, time.Time{})
+		require.Equal(t, MonitoringProbeBudgetOrder{}, cleared.Value(monitoringProbeOrderKey{}), "extra exploratory connections do not borrow the primary review's urgency")
+	}
+}
 
 type monitoringBudgetRepoStub struct {
 	MonitoringProbeBudgetRepository

@@ -261,6 +261,9 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 		return false
 	}
 	ctx = context.WithValue(withAutomaticMonitoringProbe(ctx), qualityProbeContextKey{}, true)
+	if !plan.ManualQualityRun && plan.TriggerSource != AvailabilityCoverageSource {
+		ctx = withScheduledMonitoringProbeOrder(ctx, plan.NextRunAt, plan.LastRunAt, plan.CreatedAt)
+	}
 	// Background plans do not run under the HTTP recovery middleware.
 	defer func() {
 		if recover() != nil {
@@ -363,6 +366,7 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 // database claim per connection. Configuration edits, competing claims,
 // cancellation and unattributed failures stop the remaining batch.
 func (s *ScheduledTestRunnerService) runAvailabilityCoverage(ctx context.Context, plan *ScheduledTestPlan) {
+	ctx = WithMonitoringProbeOrder(ctx, time.Time{}, time.Time{})
 	if plan.AvailabilityProbeConnectionID == "" || plan.AvailabilityCoverageStop || plan.NextRunAt == nil {
 		return
 	}

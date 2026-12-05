@@ -361,6 +361,11 @@ func (s *CNProviderBalanceCheckService) runOnce(ctx context.Context) {
 				// Always create job-owned state, even if the caller already carries
 				// this service's policy. Adapters retain it within this job only.
 				jobCtx := withAccountTestMonitoringSite(s.monitoringBudget.qualityContext(runCtx), "")
+				due := target.reviewAt
+				if due.IsZero() {
+					due = target.account.CreatedAt
+				}
+				jobCtx = WithMonitoringProbeOrder(jobCtx, due, target.reviewAt)
 				go func() {
 					result := finished{index: index, turn: turn}
 					defer func() {

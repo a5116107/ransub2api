@@ -691,6 +691,12 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 			if s.currentTime().Before(upstreamBillingProbeDueAt(account)) {
 				return nil, nil
 			}
+			priority := upstreamBillingProbePriority(account, s.currentTime())
+			review := time.Time{}
+			if priority.recheck {
+				review = priority.urgentAt
+			}
+			ctx = WithMonitoringProbeOrder(ctx, priority.dueAt, review)
 		}
 		snapshot, probeErr := s.probeLoadedAccount(ctx, account, intervalMinutes)
 		if ctx.Err() != nil {

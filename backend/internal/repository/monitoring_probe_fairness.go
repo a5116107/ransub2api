@@ -17,7 +17,8 @@ func monitoringBudgetFairTurn(ctx context.Context, tx *sql.Tx, now time.Time, re
 		return false, err
 	}
 	var pending int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM monitoring_probe_budget_waiters WHERE expires_at>$1`, now).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM monitoring_probe_budget_waiters WHERE expires_at>$1
+ AND isfinite(due_at) AND (review_due_at IS NULL OR isfinite(review_due_at))`, now).Scan(&pending); err != nil {
 		return false, err
 	}
 	if pending == 0 && !congested {
@@ -28,9 +29,18 @@ func monitoringBudgetFairTurn(ctx context.Context, tx *sql.Tx, now time.Time, re
 		return false, nil
 	}
 	if !waiter.queued && pending < monitoringBudgetMaxWaiters {
+		order := request.Order.ForQueue(now)
+		var due, review any
+		if !order.DueAt.IsZero() {
+			due = order.DueAt
+			if !order.ReviewAt.IsZero() {
+				review = order.ReviewAt
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO monitoring_probe_budget_waiters
- (id,site_hash,key_hashes,recovery,meter_tokens,expires_at) VALUES($1,$2,$3,$4,$5,$6)`, waiter.id,
-			request.SiteHash, pq.Array(request.KeyHashes), request.Recovery, request.MeterTokens, now.Add(remaining)); err != nil {
+ (id,site_hash,key_hashes,recovery,meter_tokens,expires_at,due_at,review_due_at)
+ VALUES($1,$2,$3,$4,$5,$6,COALESCE($7,statement_timestamp()),$8)`, waiter.id,
+			request.SiteHash, pq.Array(request.KeyHashes), request.Recovery, request.MeterTokens, now.Add(remaining), due, review); err != nil {
 			return false, err
 		}
 		waiter.queued = true
@@ -51,6 +61,7 @@ func monitoringBudgetFairTurn(ctx context.Context, tx *sql.Tx, now time.Time, re
  ('site_minute',$12::bigint,$12::bigint,$18::bigint,$18::bigint,$2::timestamptz),
  ('key_minute',$13::bigint,$13::bigint,$19::bigint,$19::bigint,$2::timestamptz))
  SELECT w.id::text FROM monitoring_probe_budget_waiters w WHERE w.expires_at>$1
+ AND isfinite(w.due_at) AND (w.review_due_at IS NULL OR isfinite(w.review_due_at))
  AND (SELECT count(*) FROM active)<$4
  AND (w.recovery OR (SELECT count(*) FROM active WHERE NOT recovery)<$5)
  AND (SELECT count(*) FROM active a WHERE a.site_hash=w.site_hash)<$6
@@ -64,7 +75,7 @@ func monitoringBudgetFairTurn(ctx context.Context, tx *sql.Tx, now time.Time, re
  AND (c.used>=l.capacity OR (NOT w.recovery AND c.regular_used>=l.regular_capacity)
  OR (w.meter_tokens AND l.token_capacity>0 AND
  (c.tokens_used>=l.token_capacity OR (NOT w.recovery AND c.tokens_regular>=l.regular_tokens)))))
- ORDER BY w.position LIMIT 1`, now, now.UTC().Truncate(time.Minute), now.UTC().Truncate(24*time.Hour),
+ ORDER BY w.review_due_at NULLS LAST,w.due_at,w.position LIMIT 1`, now, now.UTC().Truncate(time.Minute), now.UTC().Truncate(24*time.Hour),
 		settings.Concurrency, monitoringBudgetRegularLimit(int64(settings.Concurrency), settings.RecoveryReservePercent),
 		settings.SiteConcurrency, settings.KeyConcurrency, settings.RequestsPerMinute,
 		monitoringBudgetRegularLimit(settings.RequestsPerMinute, settings.RecoveryReservePercent), settings.RequestsPerDay,

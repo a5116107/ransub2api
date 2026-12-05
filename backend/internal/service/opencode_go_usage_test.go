@@ -1167,3 +1167,58 @@ func TestOpenCodeGoUsageRefreshRejectsIneligibleAccount(t *testing.T) {
 	require.True(t, errors.Is(err, ErrOpenCodeGoUsageAccountInvalid))
 	require.Equal(t, int64(0), stub.calls.Load())
 }
+
+func TestOpenCodeGoUsageNativeOrderReachesPhysicalBudget(t *testing.T) {
+	for _, mode := range []string{"first observation", "required review", "manual"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			a := openCodeGoUsageAccount(8832)
+			a.CreatedAt = now.Add(-24 * time.Hour)
+			a.Extra[OpenCodeGoUsageAutoRefreshExtraKey] = true
+			want := MonitoringProbeBudgetOrder{DueAt: a.CreatedAt}
+			if mode == "required review" {
+				fetched, used := now.Add(-time.Hour), now.Add(-30*time.Minute)
+				a.LastUsedAt = &used
+				a.Extra[OpenCodeGoUsageSnapshotExtraKey] = &OpenCodeGoUsageSnapshot{Status: OpenCodeGoUsageStatusOK, FetchedAt: &fetched, LastAttemptAt: fetched}
+				due := now.Add(-45 * time.Minute)
+				want = MonitoringProbeBudgetOrder{DueAt: due, ReviewAt: due}
+			}
+			repo := &openCodeGoUsageTestRepo{accounts: map[int64]*Account{a.ID: a}}
+			budget := &monitoringBudgetRepoStub{}
+			settings := &upstreamBillingProbeSettingRepo{values: map[string]string{SettingKeyOpenCodeGoUsageSettings: `{"enabled":true,"interval_minutes":15}`}}
+			svc := newOpenCodeGoUsageTestService(t, repo, monitoringBudgetHTTP{base: &openCodeGoUsageHTTPStub{body: []byte(openCodeGoUsageFixture)}}, settings)
+			svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+			if mode == "manual" {
+				want = MonitoringProbeBudgetOrder{}
+				_, err := svc.Refresh(t.Context(), a.ID)
+				require.NoError(t, err)
+			} else {
+				require.NoError(t, svc.RunDue(t.Context()))
+			}
+			require.Len(t, budget.requests, 1)
+			require.Equal(t, want, budget.requests[0].Order, "the detached API-key flight retains native clocks; manual refresh is neutral")
+		})
+	}
+}
+
+// Test-only convenience over the production due-clock contract.
+// openCodeGoUsageIsAutoRefreshDue decides whether a configured auto-refresh
+// group should fetch now. groupLastUsedAt must be MAX(last_used_at) across the
+// exact api_key group so shared multi-account groups do not miss activity.
+//
+// Success: a request must be newer than fetched_at; dueAt = min(lastUsed+debounce, fetchedAt+maxWait).
+// Failure: a request must be newer than last_attempt_at; activity due uses the same min formula,
+// then dueAt = max(activityDue, next_refresh_at) so Retry-After / exponential backoff win.
+// Missing or invalid snapshots fail open to a first fetch.
+func openCodeGoUsageIsAutoRefreshDue(
+	snapshot *OpenCodeGoUsageSnapshot,
+	groupLastUsedAt *time.Time,
+	now time.Time,
+	debounce, maxWait time.Duration,
+) bool {
+	dueAt, ok := openCodeGoUsageAutoRefreshDueAt(snapshot, groupLastUsedAt, debounce, maxWait)
+	if !ok {
+		return false
+	}
+	return !now.Before(dueAt)
+}

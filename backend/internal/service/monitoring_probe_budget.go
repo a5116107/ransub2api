@@ -98,6 +98,46 @@ type MonitoringProbeBudgetRequest struct {
 	KeyHashes   []string
 	Recovery    bool
 	MeterTokens bool
+	Order       MonitoringProbeBudgetOrder `json:"-"`
+}
+
+// Internal scheduling age, never observation validity or public input.
+type MonitoringProbeBudgetOrder struct {
+	DueAt    time.Time
+	ReviewAt time.Time
+}
+
+func (o MonitoringProbeBudgetOrder) ForQueue(now time.Time) MonitoringProbeBudgetOrder {
+	o.DueAt, o.ReviewAt = o.DueAt.UTC().Truncate(time.Microsecond), o.ReviewAt.UTC().Truncate(time.Microsecond)
+	if o.DueAt.IsZero() || o.DueAt.Year() < 1 || o.DueAt.Year() > 9999 || o.DueAt.After(now) {
+		return MonitoringProbeBudgetOrder{}
+	}
+	if o.ReviewAt.Year() < 1 || o.ReviewAt.Year() > 9999 {
+		o.ReviewAt = time.Time{}
+	}
+	return o
+}
+
+type monitoringProbeOrderKey struct{}
+
+// WithMonitoringProbeOrder preserves native scheduling clocks across adapters.
+// Only server-owned task code sets this value; it does not enable probe billing
+// and is never reconstructed from a request header, API JSON or provider data.
+func WithMonitoringProbeOrder(ctx context.Context, due, review time.Time) context.Context {
+	return context.WithValue(ctx, monitoringProbeOrderKey{}, MonitoringProbeBudgetOrder{DueAt: due, ReviewAt: review})
+}
+
+// Native account/group schedulers share these persisted clocks. A previous
+// attempt means a required review, not a passing health/identity observation.
+func withScheduledMonitoringProbeOrder(ctx context.Context, next, last *time.Time, created time.Time) context.Context {
+	due, review := created, time.Time{}
+	if next != nil {
+		due = *next
+		if last != nil && !last.IsZero() && last.Year() >= 1 && last.Year() <= 9999 && !last.After(due) {
+			review = due
+		}
+	}
+	return WithMonitoringProbeOrder(ctx, due, review)
 }
 
 type MonitoringProbeBudgetRepository interface {
@@ -264,6 +304,9 @@ func monitoringProbeSharedContext(ctx context.Context) context.Context {
 	shared := context.Background()
 	if probe, ok := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); ok {
 		shared = context.WithValue(WithHTTPUpstreamRedirectsDisabled(shared), monitoringProbeBudgetKey{}, probe)
+	}
+	if order, ok := ctx.Value(monitoringProbeOrderKey{}).(MonitoringProbeBudgetOrder); ok {
+		shared = context.WithValue(shared, monitoringProbeOrderKey{}, order)
 	}
 	return shared
 }
@@ -503,9 +546,11 @@ func beginMonitoringProbeRequest(parent context.Context, target *url.URL, keys [
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	started := time.Now()
+	order, _ := parent.Value(monitoringProbeOrderKey{}).(MonitoringProbeBudgetOrder)
 	acquireCtx, cancelAcquire := context.WithTimeout(parent, 2*time.Second)
 	id, err := probe.service.repo.Acquire(acquireCtx, MonitoringProbeBudgetRequest{
 		SiteHash: monitoringProbeHash(site), KeyHashes: keys, Recovery: probe.recovery, MeterTokens: meterTokens,
+		Order: order,
 	})
 	cancelAcquire()
 	if err != nil {

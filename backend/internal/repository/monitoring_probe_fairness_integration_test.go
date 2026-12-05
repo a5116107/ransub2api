@@ -22,76 +22,90 @@ import (
 )
 
 func TestMonitoringProbeBudgetSharedFIFOIndependentProcessesHTTP(t *testing.T) {
-	db, _ := newBillingAuditDatabase(t)
-	repo := NewMonitoringProbeBudgetRepository(db)
-	policy := monitoringBudgetPolicy()
-	policy.Concurrency = 1
-	_, err := repo.SaveSettings(t.Context(), policy)
-	require.NoError(t, err)
-	seed, err := repo.Acquire(t.Context(), service.MonitoringProbeBudgetRequest{SiteHash: "seed-site", KeyHashes: []string{"seed-key"}})
-	require.NoError(t, err)
-	entered, release := make(chan string, 2), make(chan struct{})
-	unblock := sync.OnceFunc(func() { close(release) })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		entered <- r.URL.Path
-		if r.URL.Path == "/v1/responses" {
-			select {
-			case <-release:
-			case <-r.Context().Done():
-				return
+	for _, nativeReview := range []bool{false, true} {
+		t.Run(fmt.Sprint(nativeReview), func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			repo := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.Concurrency = 1
+			_, err := repo.SaveSettings(t.Context(), policy)
+			require.NoError(t, err)
+			seed, err := repo.Acquire(t.Context(), service.MonitoringProbeBudgetRequest{SiteHash: "seed-site", KeyHashes: []string{"seed-key"}})
+			require.NoError(t, err)
+			entered, release := make(chan string, 2), make(chan struct{})
+			firstPath, lastPath := "/v1/responses", "/quota"
+			if nativeReview {
+				firstPath, lastPath = lastPath, firstPath
 			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"status":"completed","usage":{"input_tokens":4,"output_tokens":3,"total_tokens":7}}`)
-	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(unblock)
-	command := monitoringBudgetNodeCommand{DSN: monitoringBudgetNodeDSN(t, db), Site: server.URL,
-		Path: "/v1/responses", Method: http.MethodPost, Header: http.Header{"Authorization": {"Bearer shared-fair-fixture"}}, Requests: 1, TimeoutMillis: 5000}
-	replies := make(chan monitoringBudgetNodeReply, 2)
-	older := startMonitoringBudgetNode(t, command, replies)
-	require.Eventually(t, func() bool { return monitoringFairWaiters(t, db) == 1 }, time.Second, 5*time.Millisecond)
-	command.Path, command.Method = "/quota", http.MethodGet
-	newer := startMonitoringBudgetNode(t, command, replies)
-	require.NotEqual(t, older.pid, newer.pid)
-	require.Eventually(t, func() bool { return monitoringFairWaiters(t, db) == 2 }, time.Second, 5*time.Millisecond)
-	require.NoError(t, repo.Release(t.Context(), seed, service.MonitoringProbeTokenUsage{}))
-	select {
-	case path := <-entered:
-		require.Equal(t, "/v1/responses", path, "later quota queries cannot steal a slot from the earlier eligible model call")
-	case <-time.After(time.Second):
-		t.Fatal("first independent physical caller did not receive the released slot")
+			unblock := sync.OnceFunc(func() { close(release) })
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				entered <- r.URL.Path
+				if r.URL.Path == firstPath {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"status":"completed","usage":{"input_tokens":4,"output_tokens":3,"total_tokens":7}}`)
+			}))
+			t.Cleanup(server.Close)
+			t.Cleanup(unblock)
+			command := monitoringBudgetNodeCommand{DSN: monitoringBudgetNodeDSN(t, db), Site: server.URL,
+				Path: "/v1/responses", Method: http.MethodPost, Header: http.Header{"Authorization": {"Bearer shared-fair-fixture"}}, Requests: 1, TimeoutMillis: 5000}
+			if nativeReview {
+				command.Order.DueAt = time.Now().Add(-time.Hour)
+			}
+			replies := make(chan monitoringBudgetNodeReply, 2)
+			older := startMonitoringBudgetNode(t, command, replies)
+			require.Eventually(t, func() bool { return monitoringFairWaiters(t, db) == 1 }, time.Second, 5*time.Millisecond)
+			command.Path, command.Method = "/quota", http.MethodGet
+			if nativeReview {
+				command.Order = service.MonitoringProbeBudgetOrder{DueAt: time.Now().Add(-time.Minute), ReviewAt: time.Now().Add(-time.Hour)}
+			}
+			newer := startMonitoringBudgetNode(t, command, replies)
+			require.NotEqual(t, older.pid, newer.pid)
+			require.Eventually(t, func() bool { return monitoringFairWaiters(t, db) == 2 }, time.Second, 5*time.Millisecond)
+			require.NoError(t, repo.Release(t.Context(), seed, service.MonitoringProbeTokenUsage{}))
+			select {
+			case path := <-entered:
+				require.Equal(t, firstPath, path, "native review priority is preserved; unknown requests retain their original FIFO")
+			case <-time.After(time.Second):
+				t.Fatal("first independent physical caller did not receive the released slot")
+			}
+			select {
+			case path := <-entered:
+				t.Fatalf("only one physical request may enter while its predecessor is still active: %s", path)
+			default:
+			}
+			unblock()
+			select {
+			case path := <-entered:
+				require.Equal(t, lastPath, path)
+			case <-time.After(time.Second):
+				t.Fatal("second independent caller did not recover")
+			}
+			older.wait()
+			newer.wait()
+			for range 2 {
+				reply := receiveMonitoringBudgetReply(t, replies)
+				require.Equal(t, http.StatusOK, reply.Status)
+				require.Empty(t, reply.Reason)
+			}
+			require.Zero(t, monitoringFairWaiters(t, db))
+			summary, err := repo.Summary(t.Context())
+			require.NoError(t, err)
+			require.EqualValues(t, 3, summary.DayUsed)
+			require.EqualValues(t, 7, summary.DayTokens)
+			require.EqualValues(t, 1, summary.UsageReported)
+			require.Zero(t, summary.UsagePending)
+			require.Zero(t, summary.ActiveRequests)
+			var downstream int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+			require.Zero(t, downstream)
+		})
 	}
-	select {
-	case path := <-entered:
-		t.Fatalf("only one physical request may enter while its predecessor is still active: %s", path)
-	default:
-	}
-	unblock()
-	select {
-	case path := <-entered:
-		require.Equal(t, "/quota", path)
-	case <-time.After(time.Second):
-		t.Fatal("second independent caller did not recover")
-	}
-	older.wait()
-	newer.wait()
-	for range 2 {
-		reply := receiveMonitoringBudgetReply(t, replies)
-		require.Equal(t, http.StatusOK, reply.Status)
-		require.Empty(t, reply.Reason)
-	}
-	require.Zero(t, monitoringFairWaiters(t, db))
-	summary, err := repo.Summary(t.Context())
-	require.NoError(t, err)
-	require.EqualValues(t, 3, summary.DayUsed)
-	require.EqualValues(t, 7, summary.DayTokens)
-	require.EqualValues(t, 1, summary.UsageReported)
-	require.Zero(t, summary.UsagePending)
-	require.Zero(t, summary.ActiveRequests)
-	var downstream int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM usage_logs`).Scan(&downstream))
-	require.Zero(t, downstream)
 }
 
 func TestMonitoringProbeBudgetSharedWaitDoesNotInterceptBusiness(t *testing.T) {
@@ -529,6 +543,136 @@ func TestMonitoringProbeBudgetSharedFIFOAcrossRepositories(t *testing.T) {
 	require.Zero(t, summary.ActiveRequests)
 }
 
+func TestMonitoringProbeBudgetSharedNativeReviewOrder(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	repo := &monitoringProbeBudgetRepository{db: db}
+	policy := monitoringBudgetPolicy()
+	_, err := repo.SaveSettings(t.Context(), policy)
+	require.NoError(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	requests := []service.MonitoringProbeBudgetRequest{
+		{SiteHash: "exploration", KeyHashes: []string{"explore-key"}, Order: service.MonitoringProbeBudgetOrder{DueAt: now.Add(-time.Hour)}},
+		{SiteHash: "routine-review", KeyHashes: []string{"review-key"}, Order: service.MonitoringProbeBudgetOrder{DueAt: now.Add(-time.Minute), ReviewAt: now.Add(-time.Minute)}},
+		{SiteHash: "urgent-review", KeyHashes: []string{"urgent-key"}, MeterTokens: true, Order: service.MonitoringProbeBudgetOrder{DueAt: now.Add(-time.Second), ReviewAt: now.Add(-time.Hour)}},
+	}
+	waiters := make([]*monitoringBudgetWaiter, len(requests))
+	for i, request := range requests {
+		waiter := &monitoringBudgetWaiter{id: uuid.NewString(), deadline: time.Now().Add(time.Second)}
+		tx, err := db.BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		allowed, err := monitoringBudgetFairTurn(t.Context(), tx, now, request, policy, waiter, true)
+		require.NoError(t, err)
+		require.False(t, allowed)
+		require.NoError(t, tx.Commit())
+		waiters[i] = waiter
+	}
+	// The original SQL FIFO chooses index 0. No amount of per-runner sorting
+	// can fix that lost priority once two independent channels meet here.
+	for _, i := range []int{0, 1} {
+		id, err := repo.acquire(t.Context(), requests[i], waiters[i])
+		require.Empty(t, id, "routine work must not consume the released physical slot before the urgent review")
+		var denial *service.MonitoringProbeBudgetDenial
+		require.ErrorAs(t, err, &denial)
+	}
+	for _, i := range []int{2, 1, 0} {
+		id, err := repo.acquire(t.Context(), requests[i], waiters[i])
+		require.NoError(t, err)
+		require.Equal(t, waiters[i].id, id)
+		require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{Tokens: 7, Reported: true}))
+	}
+	require.Zero(t, monitoringFairWaiters(t, db))
+	summary, err := repo.Summary(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 3, summary.DayUsed)
+	require.EqualValues(t, 7, summary.DayTokens)
+	require.Zero(t, summary.ActiveRequests)
+}
+
+func TestMonitoringProbeBudgetSharedOrderAgeAndUnknown(t *testing.T) {
+	for _, kind := range []string{"due age", "same age FIFO", "unknown FIFO", "future due", "invalid review"} {
+		t.Run(kind, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			repo := &monitoringProbeBudgetRepository{db: db}
+			policy := monitoringBudgetPolicy()
+			_, err := repo.SaveSettings(t.Context(), policy)
+			require.NoError(t, err)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			orders := []service.MonitoringProbeBudgetOrder{{DueAt: now.Add(-time.Minute)}, {DueAt: now.Add(-time.Hour)}}
+			first := 1
+			switch kind {
+			case "same age FIFO":
+				orders[1] = orders[0]
+				first = 0
+			case "unknown FIFO":
+				orders[0], orders[1] = service.MonitoringProbeBudgetOrder{}, service.MonitoringProbeBudgetOrder{}
+				first = 0
+			case "future due":
+				orders[0] = service.MonitoringProbeBudgetOrder{DueAt: now.Add(time.Hour), ReviewAt: now.Add(-time.Hour)}
+			case "invalid review":
+				orders[0].ReviewAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+			}
+			waiters := make([]*monitoringBudgetWaiter, 2)
+			requests := make([]service.MonitoringProbeBudgetRequest, 2)
+			for i, order := range orders {
+				requests[i] = service.MonitoringProbeBudgetRequest{SiteHash: fmt.Sprintf("age-%d", i), KeyHashes: []string{fmt.Sprintf("age-key-%d", i)}, Order: order}
+				waiters[i] = &monitoringBudgetWaiter{id: uuid.NewString(), deadline: time.Now().Add(time.Second)}
+				tx, err := db.BeginTx(t.Context(), nil)
+				require.NoError(t, err)
+				_, err = monitoringBudgetFairTurn(t.Context(), tx, now, requests[i], policy, waiters[i], true)
+				require.NoError(t, err)
+				require.NoError(t, tx.Commit())
+			}
+			for _, i := range []int{first, 1 - first} {
+				id, err := repo.acquire(t.Context(), requests[i], waiters[i])
+				require.NoError(t, err)
+				require.Equal(t, waiters[i].id, id)
+				require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{}))
+			}
+			require.Zero(t, monitoringFairWaiters(t, db))
+		})
+	}
+}
+
+func TestMonitoringProbeBudgetSharedOrderMigrationAndRecovery(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	repo := NewMonitoringProbeBudgetRepository(db)
+	_, err := repo.SaveSettings(t.Context(), monitoringBudgetPolicy())
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `ALTER TABLE monitoring_probe_budget_waiters DROP CONSTRAINT monitoring_probe_waiter_order_finite,
+ DROP COLUMN review_due_at,DROP COLUMN due_at`)
+	require.NoError(t, err)
+	request := service.MonitoringProbeBudgetRequest{SiteHash: "migration-order", KeyHashes: []string{"migration-key"}}
+	id, err := repo.Acquire(t.Context(), request)
+	require.Empty(t, id)
+	require.Error(t, err, "missing coordination schema must not silently fall back")
+	var used int64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COALESCE(sum(used),0) FROM monitoring_probe_budget_counters`).Scan(&used))
+	require.Zero(t, used)
+	first := insertMonitoringFairWaiter(t, db, request, 5*time.Second)
+	second := insertMonitoringFairWaiter(t, db, request, 5*time.Second)
+	ddl, err := os.ReadFile("../../migrations/404_monitoring_probe_waiter_order.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = db.ExecContext(t.Context(), string(ddl))
+		require.NoError(t, err)
+	}
+	var a, b time.Time
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT due_at FROM monitoring_probe_budget_waiters WHERE id=$1`, first).Scan(&a))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT due_at FROM monitoring_probe_budget_waiters WHERE id=$1`, second).Scan(&b))
+	require.Equal(t, a, b, "migration keeps old unknown tickets in their original position order")
+	_, err = db.ExecContext(t.Context(), `UPDATE monitoring_probe_budget_waiters SET review_due_at='infinity' WHERE id=$1`, first)
+	require.Error(t, err, "non-finite review clocks must be rejected by the persisted queue")
+	_, err = db.ExecContext(t.Context(), `UPDATE monitoring_probe_budget_waiters SET due_at='-infinity' WHERE id=$1`, first)
+	require.Error(t, err, "non-finite waiting age must not manufacture an unbeatable priority")
+	require.Equal(t, 2, monitoringFairWaiters(t, db))
+	_, err = db.ExecContext(t.Context(), `DELETE FROM monitoring_probe_budget_waiters WHERE id IN ($1,$2)`, first, second)
+	require.NoError(t, err)
+	id, err = repo.Acquire(t.Context(), request)
+	require.NoError(t, err)
+	require.NoError(t, repo.Release(t.Context(), id, service.MonitoringProbeTokenUsage{}))
+	require.Zero(t, monitoringFairWaiters(t, db))
+}
+
 func TestMonitoringProbeBudgetSharedWaitLifecycle(t *testing.T) {
 	for _, action := range []string{"cancel", "deadline", "wait_exhausted", "policy_off", "rate_changed", "tokens_changed"} {
 		t.Run(action, func(t *testing.T) {
@@ -668,6 +812,8 @@ func TestMonitoringProbeBudgetSharedWaitSkipsIneligibleHead(t *testing.T) {
 				expiry = -time.Second
 			}
 			oldID := insertMonitoringFairWaiter(t, db, head, expiry)
+			_, err = db.ExecContext(t.Context(), `UPDATE monitoring_probe_budget_waiters SET review_due_at=clock_timestamp()-interval '1 hour' WHERE id=$1`, oldID)
+			require.NoError(t, err)
 			id, err := repo.Acquire(t.Context(), candidate)
 			require.NoError(t, err, "an ineligible/expired head must not block a different eligible source")
 			require.NotEmpty(t, id)
@@ -1062,6 +1208,10 @@ func TestMonitoringProbeBudgetSharedWaitMigrationAndBound(t *testing.T) {
 	require.Error(t, err, "enabled admission fails closed when shared scheduling state is unavailable")
 	require.Equal(t, before, accounting(), "dropping the private queue must preserve the original nonempty ledger")
 	_, err = db.ExecContext(ctx, string(ddl))
+	require.NoError(t, err)
+	orderDDL, err := os.ReadFile("../../migrations/404_monitoring_probe_waiter_order.sql")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, string(orderDDL))
 	require.NoError(t, err)
 	id, err = repo.Acquire(ctx, request)
 	require.NoError(t, err)

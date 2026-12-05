@@ -53,6 +53,7 @@ type monitoringBudgetNodeCommand struct {
 	Recovery      bool
 	Tick          time.Time
 	ObserveQueue  bool
+	Order         service.MonitoringProbeBudgetOrder
 }
 
 type monitoringBudgetNodeReply struct {
@@ -126,6 +127,7 @@ func TestMonitoringProbeBudgetProcessNode(t *testing.T) {
 				defer cancel()
 			}
 			ctx = budget.Context(ctx, command.Site, command.Recovery)
+			ctx = service.WithMonitoringProbeOrder(ctx, command.Order.DueAt, command.Order.ReviewAt)
 			reply := monitoringBudgetNodeReply{}
 			req, requestErr := http.NewRequestWithContext(ctx, command.Method, command.Site+command.Path, nil)
 			if requestErr == nil {

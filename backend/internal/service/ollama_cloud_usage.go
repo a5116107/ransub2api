@@ -273,27 +273,6 @@ func ollamaCloudUsageDurations(settings *OllamaCloudUsageSettings) (debounce, ma
 		time.Duration(normalized.IntervalMinutes) * time.Minute
 }
 
-// ollamaCloudUsageIsAutoRefreshDue decides whether a configured auto-refresh
-// group should fetch now. groupLastUsedAt must be MAX(last_used_at) across the
-// exact api_key group so shared multi-platform accounts do not miss activity.
-//
-// Success: a request must be newer than fetched_at; dueAt = min(lastUsed+debounce, fetchedAt+maxWait).
-// Failure: a request must be newer than last_attempt_at; activity due uses the same min formula,
-// then dueAt = max(activityDue, next_refresh_at) so Retry-After / exponential backoff win.
-// Missing or invalid snapshots fail open to a first fetch.
-func ollamaCloudUsageIsAutoRefreshDue(
-	snapshot *OllamaCloudUsageSnapshot,
-	groupLastUsedAt *time.Time,
-	now time.Time,
-	debounce, maxWait time.Duration,
-) bool {
-	dueAt, ok := ollamaCloudUsageAutoRefreshDueAt(snapshot, groupLastUsedAt, debounce, maxWait)
-	if !ok {
-		return false
-	}
-	return !now.Before(dueAt)
-}
-
 func ollamaCloudUsageAutoRefreshDueAt(
 	snapshot *OllamaCloudUsageSnapshot,
 	groupLastUsedAt *time.Time,
@@ -969,9 +948,15 @@ func (s *OllamaCloudUsageService) refreshAccount(ctx context.Context, accountID 
 					groupLastUsed = maxOllamaCloudUsageGroupLastUsed(siblings)
 				}
 			}
-			if !ollamaCloudUsageIsAutoRefreshDue(decodeOllamaCloudUsageSnapshot(account.Extra), groupLastUsed, s.currentTime(), debounce, maxWait) {
+			dueAt, eligible := ollamaCloudUsageAutoRefreshDueAt(decodeOllamaCloudUsageSnapshot(account.Extra), groupLastUsed, debounce, maxWait)
+			if !eligible || s.currentTime().Before(dueAt) {
 				return nil, nil
 			}
+			reviewAt := dueAt
+			if dueAt.IsZero() {
+				dueAt = account.CreatedAt
+			}
+			ctx = WithMonitoringProbeOrder(ctx, dueAt, reviewAt)
 		}
 		return s.refreshLoadedAccount(ctx, account, intervalMinutes)
 	})

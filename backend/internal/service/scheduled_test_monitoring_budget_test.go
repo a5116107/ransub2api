@@ -21,6 +21,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestScheduledRunnerNativeOrderReachesPhysicalBudget(t *testing.T) {
+	for _, review := range []bool{false, true} {
+		t.Run(map[bool]string{false: "first observation", true: "required review"}[review], func(t *testing.T) {
+			due := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+			budget := &monitoringBudgetRepoStub{}
+			tests, _ := qualityBudgetTestService(budget, scheduledBudgetReply())
+			plans, results := &scheduledBudgetPlanRepo{}, &pelicanResults{}
+			runner := NewScheduledTestRunnerService(plans, NewScheduledTestService(plans, results), tests, nil, nil)
+			plan := &ScheduledTestPlan{ID: 11, AccountID: 2, ModelID: "test-model", CronExpression: "* * * * *", MaxResults: 50, NextRunAt: &due}
+			want := MonitoringProbeBudgetOrder{DueAt: due}
+			if review {
+				last := due.Add(-time.Hour)
+				plan.LastRunAt, want.ReviewAt = &last, due
+			}
+			require.True(t, runner.runOnePlan(t.Context(), plan))
+			require.Len(t, budget.requests, 1)
+			require.Equal(t, want, budget.requests[0].Order)
+			require.Len(t, results.results, 1)
+			require.Equal(t, "success", results.results[0].Status)
+		})
+	}
+}
+
 type scheduledLifecyclePlans struct {
 	ScheduledTestPlanRepository
 	list   func(context.Context) ([]*ScheduledTestPlan, error)
