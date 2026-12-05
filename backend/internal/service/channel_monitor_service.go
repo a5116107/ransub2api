@@ -77,6 +77,7 @@ type ChannelMonitorScheduledClaim struct {
 	ID               string
 	ConfigurationKey string
 	NextDelay        time.Duration
+	Order            MonitoringProbeBudgetOrder `json:"-"`
 }
 
 type ChannelMonitorScheduledWait struct{ After time.Duration }
@@ -710,6 +711,7 @@ func (s *ChannelMonitorService) RunCheck(ctx context.Context, id int64) ([]*Chec
 			if err != nil || claim == nil {
 				return nil, err
 			}
+			ctx = WithMonitoringProbeOrder(ctx, claim.Order.DueAt, claim.Order.ReviewAt)
 			recordChannelMonitorSchedule(ctx, claim.NextDelay)
 			var cancel context.CancelCauseFunc
 			ctx, cancel = context.WithCancelCause(ctx)

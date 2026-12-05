@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D8.24 local_done/base3d6e0ab60;12.1.73;one H tree.
-Win race4630/PG140/v6102;LinuxPG38/v6102;lint0.
-Next D8 V1 clocks/full-cycle evidence;28=20done/8open.
-Same dev branch sync only;no CI/PR/prod;fixtures removed.
+D8.25 local_done/base8490d6dda;12.1.74;one H tree.
+Win race4626/PG128;Linux616/PG25;lint0;final f2dd0072.
+Next D8.2 multi-node/cross-channel periodic recovery.
+28=20done/8open;dev sync only;no CI/PR/prod;fixtures gone.
 <!-- resume:end -->
 ## 目标与入口
 2026-12-02：倍率内多供应商调度，保护质量/缓存及上游同步。
@@ -69,7 +69,7 @@ Same dev branch sync only;no CI/PR/prod;fixtures removed.
 | D8.4 | done | .4/.5 CLI双向协议/容量/续接/结算/回退已验 |
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
 | D8.8–D8.11 | done | 领取/FIFO围栏、双发覆盖及用量运行观察；PG/UI/双平台/静态已验 |
-| D8.12–D8.24 | done | 容量/scope/UTC/跨通道顺位；双平台/PG/原规则0，详DECISIONS |
+| D8.12–D8.25 | done | 容量/scope/UTC/跨通道及V1顺位；双平台/PG/原规则0 |
 | D8 | in_progress | 双版/周期/对称租约与持久完成已验；全预算/多节点/混版待验 |
 | D9 | in_progress | .2用量/UI/更新及入口499进度/双ID已验；上游reset分开，520/旧长流待验 |
 | D9.2 | done | 503空池/启用时间关联；线上UI/SSE与终态计时通过；不外推所有会话恢复 |
@@ -84,7 +84,7 @@ Same dev branch sync only;no CI/PR/prod;fixtures removed.
 - 唯一H盘工作树；不建副本，origin自有、upstream禁推。
 - DECISIONS存证；并发1–2，夹具非生产。
 - C盘effb8271非主线；不增实现/台账。
-## 下一项：D8全scope/公平；身份/供应证据与C2仍开放
+## 下一项：D8.2跨节点/通道周期停复；身份/供应证据与C2仍开放
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联/模型Fast及附加费报价；现金价延期。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

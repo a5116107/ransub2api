@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -29,6 +30,7 @@ type scheduledMonitorRepoStub struct {
 	releaseN atomic.Int32
 	retry    atomic.Bool
 	finished bool
+	order    MonitoringProbeBudgetOrder
 }
 
 func (r *scheduledMonitorRepoStub) ClaimScheduledCheck(context.Context, *ChannelMonitor, time.Duration, time.Duration) (*ChannelMonitorScheduledClaim, error) {
@@ -36,7 +38,44 @@ func (r *scheduledMonitorRepoStub) ClaimScheduledCheck(context.Context, *Channel
 	if r.claimErr != nil {
 		return nil, r.claimErr
 	}
-	return &ChannelMonitorScheduledClaim{ID: "fixture-claim", ConfigurationKey: "fixture-config", NextDelay: time.Minute}, nil
+	return &ChannelMonitorScheduledClaim{ID: "fixture-claim", ConfigurationKey: "fixture-config", NextDelay: time.Minute, Order: r.order}, nil
+}
+
+func TestChannelMonitorV1ScheduledOrderReachesPhysicalBudget(t *testing.T) {
+	for _, mode := range []string{"automatic", "manual", "unknown"} {
+		t.Run(mode, func(t *testing.T) {
+			due := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+			order := MonitoringProbeBudgetOrder{DueAt: due, ReviewAt: due}
+			repo := &scheduledMonitorRepoStub{finished: true, order: order}
+			budget := &monitoringBudgetRepoStub{}
+			svc := scheduledMonitorFixture(t, repo, func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":4,"completion_tokens":3}}`))}, nil
+			})
+			svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+			ctx := t.Context()
+			if mode != "manual" {
+				ctx = withAutomaticMonitoringProbe(ctx)
+			}
+			if mode == "unknown" {
+				repo.order, order = MonitoringProbeBudgetOrder{}, MonitoringProbeBudgetOrder{}
+			}
+			if mode == "manual" {
+				order = MonitoringProbeBudgetOrder{}
+			}
+			results, err := svc.RunCheck(ctx, 1)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			require.Equal(t, MonitorStatusOperational, results[0].Status)
+			require.Len(t, budget.requests, 2, "HEAD and the model share the original automatic job's ordering")
+			for _, request := range budget.requests {
+				require.Equal(t, order, request.Order, "only an acquired automatic claim supplies original due/review clocks")
+			}
+			raw, err := json.Marshal(ChannelMonitorScheduledClaim{Order: order})
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "Order")
+			require.NotContains(t, string(raw), "ReviewAt")
+		})
+	}
 }
 
 func (r *scheduledMonitorRepoStub) RenewScheduledCheck(ctx context.Context, _ int64, _ *ChannelMonitorScheduledClaim, _ time.Duration) (bool, error) {
