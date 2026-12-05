@@ -744,7 +744,10 @@ func (s *OpenCodeGoUsageService) refreshAccount(ctx context.Context, accountID i
 	if !valid {
 		return nil, ErrOpenCodeGoUsageAccountInvalid
 	}
-	value, err, _ := s.refreshGroup.Do(key, func() (any, error) {
+	if requireEnabled {
+		ctx = withAutomaticMonitoringProbe(ctx)
+	}
+	value, err, _ := s.refreshGroup.Do(monitoringProbeFlightKey(ctx, key), func() (any, error) {
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}

@@ -1197,6 +1197,7 @@ func TestOpenCodeGoUsageNativeOrderReachesPhysicalBudget(t *testing.T) {
 			}
 			require.Len(t, budget.requests, 1)
 			require.Equal(t, want, budget.requests[0].Order, "the detached API-key flight retains native clocks; manual refresh is neutral")
+			require.Equal(t, mode != "manual", budget.requests[0].WaitForSlot, "the original automatic quota reader waits within its own request deadline")
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,13 +29,26 @@ func TestCNMonitoringPriorityPreservesPhysicalOrderClocks(t *testing.T) {
 			}
 			repo := &fakeCNCheckRepo{byPlatform: map[string][]Account{PlatformKimi: {a}}}
 			svc := NewCNProviderBalanceCheckService(repo, &CNProviderBalanceService{}, nil, &config.Config{}, time.Minute)
+			budget := &monitoringBudgetRepoStub{}
+			svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
 			var got MonitoringProbeBudgetOrder
 			svc.quotaService = cnQueueQuotaProber{query: func(ctx context.Context, _ int64) (*CNProviderQuotaProbeResult, error) {
 				got, _ = ctx.Value(monitoringProbeOrderKey{}).(MonitoringProbeBudgetOrder)
+				shared, cancel := context.WithTimeout(monitoringProbeSharedContext(ctx), 5*time.Second)
+				defer cancel()
+				shared = withAccountTestMonitoringSite(shared, "https://fixture.invalid")
+				req, err := http.NewRequestWithContext(shared, http.MethodGet, "https://fixture.invalid/quota", nil)
+				require.NoError(t, err)
+				req.Header.Set("Authorization", "Bearer cn-native-wait-fixture")
+				_, finish, err := BeginMonitoringProbeRequest(req)
+				require.NoError(t, err)
+				finish()
 				return &CNProviderQuotaProbeResult{Success: true}, nil
 			}}
 			svc.runOnce(t.Context())
 			require.Equal(t, want, got, "the claimed native job retains review urgency or its original creation age")
+			require.Len(t, budget.requests, 1)
+			require.True(t, budget.requests[0].WaitForSlot, "CN native automatic work must keep its waiting policy through the original shared-flight boundary")
 		})
 	}
 }

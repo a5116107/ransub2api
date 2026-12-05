@@ -142,6 +142,130 @@ func TestMonitoringProbeBudgetNativeSlotWaitIsInternalAndDeadlineBound(t *testin
 	}
 }
 
+func TestMonitoringProbeBudgetSharedAutomaticPolicyAndFlightIsolation(t *testing.T) {
+	for _, mode := range []string{"business", "marker_only", "manual", "automatic"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := &monitoringBudgetRepoStub{}
+			caller, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			type unrelatedKey struct{}
+			caller = context.WithValue(caller, unrelatedKey{}, "must not cross into shared provider work")
+			if mode == "manual" || mode == "automatic" {
+				caller = NewMonitoringProbeBudgetService(repo).Context(caller, "https://fixture.invalid", false)
+			}
+			if mode == "automatic" || mode == "marker_only" {
+				caller = withAutomaticMonitoringProbe(caller)
+			}
+			shared := monitoringProbeSharedContext(caller)
+			cancel()
+			require.NoError(t, shared.Err(), "an individual waiter's cancellation must not cancel the shared provider request")
+			require.Nil(t, shared.Value(unrelatedKey{}))
+			_, hasDeadline := shared.Deadline()
+			require.False(t, hasDeadline, "the provider retains its own original bounded request deadline")
+			automatic, _ := shared.Value(automaticMonitoringProbeKey{}).(bool)
+			require.Equal(t, mode == "automatic", automatic)
+			shared, stop := context.WithTimeout(shared, 45*time.Second)
+			defer stop()
+			req, err := http.NewRequestWithContext(shared, http.MethodGet, "https://fixture.invalid/quota", nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer shared-native-wait-fixture")
+			_, finish, err := BeginMonitoringProbeRequest(req)
+			require.NoError(t, err)
+			if mode == "business" || mode == "marker_only" {
+				require.Nil(t, finish)
+				require.Empty(t, repo.requests)
+				return
+			}
+			require.NotNil(t, finish)
+			finish()
+			require.Len(t, repo.requests, 1)
+			require.Equal(t, mode == "automatic", repo.requests[0].WaitForSlot)
+			if mode == "automatic" {
+				manual := NewMonitoringProbeBudgetService(repo).Context(t.Context(), "https://fixture.invalid", false)
+				require.NotEqual(t, monitoringProbeFlightKey(manual, "same-account"), monitoringProbeFlightKey(shared, "same-account"), "manual and automatic flights have different waiting lifetimes")
+			}
+		})
+	}
+}
+
+func TestMonitoringManagementAutomaticAndManualFlightsStayIndependent(t *testing.T) {
+	for _, channel := range []string{"billing", "opencode", "ollama"} {
+		t.Run(channel, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				entered, release := make(chan struct{}, 2), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				gate := func() { entered <- struct{}{}; <-release }
+				budget := &monitoringBudgetRepoStub{}
+				var automatic, manual func(context.Context) error
+				switch channel {
+				case "billing":
+					a := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive,
+						Credentials: map[string]any{"api_key": "flight-wait-fixture", "base_url": "https://example.com"},
+						Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true}}
+					repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{a.ID: a}}
+					svc := newUpstreamBillingProbeTestService(repo, monitoringBudgetHTTP{base: &upstreamBillingProbeHTTPStub{beforeResponse: gate}}, nil)
+					defer svc.Stop()
+					svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+					automatic = func(ctx context.Context) error { _, err := svc.probeScheduledAccount(ctx, a.ID, 5); return err }
+					manual = func(ctx context.Context) error { _, err := svc.ProbeAccount(ctx, a.ID); return err }
+				case "opencode":
+					a := openCodeGoUsageAccount(1)
+					a.Extra[OpenCodeGoUsageAutoRefreshExtraKey] = true
+					repo := &openCodeGoUsageTestRepo{accounts: map[int64]*Account{a.ID: a}}
+					svc := newOpenCodeGoUsageTestService(t, repo, monitoringBudgetHTTP{base: &openCodeGoUsageHTTPStub{body: []byte(openCodeGoUsageFixture), beforeResponse: func(*http.Request) { gate() }}}, &upstreamBillingProbeSettingRepo{})
+					svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+					automatic = func(ctx context.Context) error {
+						_, err := svc.refreshAccount(ctx, a.ID, defaultOpenCodeGoUsageSettings(), true)
+						return err
+					}
+					manual = func(ctx context.Context) error { _, err := svc.Refresh(ctx, a.ID); return err }
+				case "ollama":
+					a := ollamaUsageAccount(1)
+					a.Extra[OllamaCloudUsageSessionExtraKey] = "cipher:wos-session=flight-wait-fixture"
+					a.Extra[OllamaCloudUsageAutoRefreshExtraKey] = true
+					repo := &ollamaUsageTestRepo{upstreamBillingProbeAccountRepo: &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{a.ID: a}}}
+					svc := newOllamaUsageTestService(t, repo, monitoringBudgetHTTP{base: &ollamaUsageHTTPStub{body: ollamaUsageFixture(t), beforeResponse: func(*http.Request) { gate() }}}, &upstreamBillingProbeSettingRepo{}, true)
+					svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+					automatic = func(ctx context.Context) error {
+						_, err := svc.refreshAccount(ctx, a.ID, defaultOllamaCloudUsageSettings(), true)
+						return err
+					}
+					manual = func(ctx context.Context) error { _, err := svc.Refresh(ctx, a.ID); return err }
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				done := make(chan error, 2)
+				go func() { done <- automatic(ctx) }()
+				<-entered
+				go func() { done <- manual(ctx) }()
+				synctest.Wait()
+				select {
+				case <-entered:
+				default:
+					t.Fatal("the manual request must not join an automatic flight with another waiting lifetime")
+				}
+				budget.mu.Lock()
+				var automaticCalls, manualCalls int
+				for _, request := range budget.requests {
+					if request.WaitForSlot {
+						automaticCalls++
+					} else {
+						manualCalls++
+					}
+				}
+				budget.mu.Unlock()
+				require.Equal(t, 1, automaticCalls)
+				require.Equal(t, 1, manualCalls)
+				unblock()
+				for range 2 {
+					require.NoError(t, <-done)
+				}
+			})
+		})
+	}
+}
+
 type monitoringBudgetRepoStub struct {
 	MonitoringProbeBudgetRepository
 	mu         sync.Mutex

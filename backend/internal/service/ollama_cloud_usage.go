@@ -891,7 +891,10 @@ func (s *OllamaCloudUsageService) refreshAccount(ctx context.Context, accountID 
 	if !valid {
 		return nil, ErrOllamaCloudUsageAccountInvalid
 	}
-	value, err, _ := s.refreshGroup.Do(key, func() (any, error) {
+	if requireEnabled {
+		ctx = withAutomaticMonitoringProbe(ctx)
+	}
+	value, err, _ := s.refreshGroup.Do(monitoringProbeFlightKey(ctx, key), func() (any, error) {
 		select {
 		case s.refreshSlots <- struct{}{}:
 			defer func() { <-s.refreshSlots }()

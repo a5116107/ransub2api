@@ -659,12 +659,12 @@ func (s *UpstreamBillingProbeService) probeAccount(ctx context.Context, accountI
 }
 
 func (s *UpstreamBillingProbeService) probeScheduledAccount(ctx context.Context, accountID int64, intervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
-	return s.probeAccountWithMode(ctx, accountID, intervalMinutes, true)
+	return s.probeAccountWithMode(withAutomaticMonitoringProbe(ctx), accountID, intervalMinutes, true)
 }
 
 func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, accountID int64, intervalMinutes int, requireEnabled bool) (*UpstreamBillingProbeSnapshot, error) {
 	key := strconv.FormatInt(accountID, 10)
-	value, err, _ := s.probeGroup.Do(key, func() (any, error) {
+	value, err, _ := s.probeGroup.Do(monitoringProbeFlightKey(ctx, key), func() (any, error) {
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}

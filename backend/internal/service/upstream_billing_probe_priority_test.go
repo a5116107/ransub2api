@@ -41,6 +41,7 @@ func TestUpstreamBillingProbeNativeOrderReachesPhysicalBudget(t *testing.T) {
 			require.Len(t, budget.requests, 2)
 			for _, request := range budget.requests {
 				require.Equal(t, want, request.Order, "declaration and balance calls retain the same original native clocks")
+				require.Equal(t, mode != "manual", request.WaitForSlot, "only native automatic declaration/balance calls retain their own original request deadline")
 			}
 		})
 	}

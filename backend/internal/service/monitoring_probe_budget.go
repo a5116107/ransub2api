@@ -310,6 +310,9 @@ func monitoringProbeSharedContext(ctx context.Context) context.Context {
 	shared := context.Background()
 	if probe, ok := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); ok {
 		shared = context.WithValue(WithHTTPUpstreamRedirectsDisabled(shared), monitoringProbeBudgetKey{}, probe)
+		if automatic, _ := ctx.Value(automaticMonitoringProbeKey{}).(bool); automatic {
+			shared = withAutomaticMonitoringProbe(shared)
+		}
 	}
 	if order, ok := ctx.Value(monitoringProbeOrderKey{}).(MonitoringProbeBudgetOrder); ok {
 		shared = context.WithValue(shared, monitoringProbeOrderKey{}, order)
@@ -319,6 +322,9 @@ func monitoringProbeSharedContext(ctx context.Context) context.Context {
 
 // A monitored request must not join an unmetered manual/admin flight.
 func monitoringProbeFlightKey(ctx context.Context, key string) string {
+	if automatic, _ := ctx.Value(automaticMonitoringProbeKey{}).(bool); automatic {
+		return key + ":monitoring:automatic"
+	}
 	if _, ok := ctx.Value(monitoringProbeBudgetKey{}).(monitoringProbeBudgetContext); ok {
 		return key + ":monitoring"
 	}

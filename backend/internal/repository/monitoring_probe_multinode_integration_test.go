@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
@@ -208,15 +209,28 @@ func runMonitoringCNNode(t *testing.T, command monitoringBudgetNodeCommand, db *
 		}
 	}()
 	accounts := NewAccountRepository(client, db, nil)
-	runner := service.NewCNProviderBalanceCheckService(accounts, service.NewCNProviderBalanceService(accounts, nil, upstream, cfg), nil, cfg, time.Second)
+	interval, lifetime := time.Second, 3200*time.Millisecond
+	if command.TimeoutMillis > 0 {
+		require.LessOrEqual(t, command.TimeoutMillis, 10000)
+		interval, lifetime = 4*time.Second, time.Duration(command.TimeoutMillis)*time.Millisecond
+	}
+	runner := service.NewCNProviderBalanceCheckService(accounts, service.NewCNProviderBalanceService(accounts, nil, upstream, cfg), nil, cfg, interval)
 	runner.SetMonitoringBudget(budget)
 	runner.SetLeaderLock(NewLeaderLockCache(rdb))
 	defer runner.Stop()
 	runner.Start()
-	select {
-	case <-time.After(3200 * time.Millisecond):
-	case <-t.Context().Done():
-		t.Fatal("CN process context expired")
+	if command.TimeoutMillis > 0 {
+		require.Eventually(t, func() bool {
+			var completed int
+			err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM accounts WHERE extra->>'deepseek_balance_updated_at' IS NOT NULL`).Scan(&completed)
+			return err == nil && completed == 1
+		}, lifetime, 10*time.Millisecond, "the first original CN timer must persist its completed balance observation")
+	} else {
+		select {
+		case <-time.After(lifetime):
+		case <-t.Context().Done():
+			t.Fatal("CN process context expired")
+		}
 	}
 	runner.Stop()
 	require.NoError(t, writeMonitoringBudgetNodeReply(os.Stdout, monitoringBudgetNodeReply{Status: http.StatusOK}))
@@ -581,6 +595,164 @@ func waitMonitoringBudgetTime(t *testing.T, at time.Time) {
 	case <-timer.C:
 	case <-t.Context().Done():
 		require.NoError(t, t.Context().Err())
+	}
+}
+
+func TestMonitoringManagementNativeAutomaticWaitAndRecovery(t *testing.T) {
+	for _, channel := range []string{"billing", "cn", "opencode", "ollama"} {
+		t.Run(channel, func(t *testing.T) {
+			db, client := newBillingAuditDatabase(t)
+			ctx := t.Context()
+			options := *integrationRedis.Options()
+			options.DB = 8
+			rdb := redisclient.NewClient(&options)
+			t.Cleanup(func() { _ = rdb.Close() })
+			size, err := rdb.DBSize(ctx).Result()
+			require.NoError(t, err)
+			require.Zero(t, size, "native management fixture needs an unused isolated Redis DB")
+			t.Cleanup(func() {
+				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				require.NoError(t, rdb.FlushDB(cleanup).Err())
+				size, err := rdb.DBSize(cleanup).Result()
+				require.NoError(t, err)
+				require.Zero(t, size)
+			})
+			var calls, invalid atomic.Int64
+			const key = "native-management-wait-fixture"
+			body, err := os.ReadFile("../service/testdata/ollama_settings_usage.html")
+			require.NoError(t, err)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet {
+					invalid.Add(1)
+					http.Error(w, "unexpected native management method", http.StatusBadRequest)
+					return
+				}
+				if channel == "ollama" {
+					if req.URL.Path != "/settings" || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "wos-session="+key {
+						invalid.Add(1)
+						http.Error(w, "unexpected settings identity", http.StatusBadRequest)
+						return
+					}
+					calls.Add(1)
+					w.Header().Set("Content-Type", "text/html")
+					_, _ = w.Write(body)
+					return
+				}
+				if req.Header.Get("Authorization") != "Bearer "+key {
+					invalid.Add(1)
+					http.Error(w, "unexpected management identity", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch req.URL.Path {
+				case "/v1/sub2api/billing":
+					calls.Add(1)
+					_, _ = fmt.Fprintf(w, `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":0.03,"resolved_rate_multiplier":0.03,"peak_rate_enabled":false,"effective_rate_multiplier":0.03,"observed_at":%q}`, time.Now().UTC().Format(time.RFC3339Nano))
+				case "/v1/usage":
+					calls.Add(1)
+					_, _ = io.WriteString(w, `{"mode":"unrestricted","isValid":true,"remaining":12.34,"unit":"USD","balance":12.34}`)
+				case "/tenant/user/balance":
+					calls.Add(1)
+					_, _ = io.WriteString(w, `{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"10"}]}`)
+				case "/zen/go/v1/usage":
+					calls.Add(1)
+					_, _ = io.WriteString(w, `{"usage":{"rolling":{"status":"ok","percent":6},"weekly":{"status":"ok","percent":2},"monthly":{"status":"ok","percent":1}}}`)
+				default:
+					invalid.Add(1)
+					http.NotFound(w, req)
+				}
+			})
+			var server *httptest.Server
+			if channel == "opencode" || channel == "ollama" {
+				server = httptest.NewTLSServer(handler)
+			} else {
+				server = httptest.NewServer(handler)
+			}
+			t.Cleanup(server.Close)
+			settings := NewSettingRepository(client)
+			a := &service.Account{Name: "native-wait-" + channel, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+				Status: service.StatusActive, Schedulable: true, Concurrency: 2,
+				Credentials: map[string]any{"api_key": key, "base_url": server.URL}, Extra: map[string]any{"manual_note": "preserved"}}
+			site, snapshotKey, want := server.URL, "upstream_billing_probe", int64(2)
+			command := monitoringBudgetNodeCommand{Mode: channel, DSN: monitoringBudgetNodeDSN(t, db), RedisAddress: options.Addr,
+				RedisDB: options.DB, Requests: 1, Site: server.URL}
+			switch channel {
+			case "billing":
+				a.Extra["upstream_billing_probe_enabled"] = true
+				a.Extra["upstream_billing_rate_sync_enabled"] = false
+				require.NoError(t, settings.Set(ctx, service.SettingKeyUpstreamBillingProbeSettings, `{"enabled":true,"interval_minutes":5}`))
+			case "cn":
+				a.Platform = service.PlatformDeepseek
+				a.Credentials["base_url"], a.Credentials["account_mode"] = server.URL+"/tenant", service.AccountModePayG
+				// CN's fixed-provider adapter derives its physical site from the
+				// final origin, not the configurable balance endpoint's path.
+				site, snapshotKey, want = server.URL, "", 1
+				command.TimeoutMillis = 10000 // Observe and drain one original four-second timer, not repeated fixture scans.
+			case "opencode":
+				a.Credentials["base_url"] = "https://opencode.ai/zen/go/v1"
+				a.Extra[service.OpenCodeGoUsageAutoRefreshExtraKey] = true
+				site, snapshotKey, want = "https://opencode.ai", service.OpenCodeGoUsageSnapshotExtraKey, 1
+				command.Certificate = server.Certificate().Raw
+				require.NoError(t, settings.Set(ctx, service.SettingKeyOpenCodeGoUsageSettings, `{"enabled":true,"interval_minutes":60,"debounce_minutes":1}`))
+			case "ollama":
+				a.Credentials["base_url"] = "https://ollama.com"
+				a.Extra[service.OllamaCloudUsageSessionExtraKey] = "wos-session=" + key
+				a.Extra[service.OllamaCloudUsageAutoRefreshExtraKey] = true
+				site, snapshotKey, want = "https://ollama.com", service.OllamaCloudUsageSnapshotExtraKey, 1
+				command.Certificate = server.Certificate().Raw
+				require.NoError(t, settings.Set(ctx, service.SettingKeyOllamaCloudUsageSettings, `{"enabled":true,"interval_minutes":60,"debounce_minutes":1}`))
+			}
+			accounts := NewAccountRepository(client, db, nil)
+			require.NoError(t, accounts.Create(ctx, a))
+			var before string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT extra::text FROM accounts WHERE id=$1`, a.ID).Scan(&before))
+			budget := NewMonitoringProbeBudgetRepository(db)
+			policy := monitoringBudgetPolicy()
+			policy.SiteConcurrency = 1
+			_, err = budget.SaveSettings(ctx, policy)
+			require.NoError(t, err)
+			canonical, err := service.CanonicalNewAPISite(site)
+			require.NoError(t, err)
+			held, err := budget.Acquire(ctx, service.MonitoringProbeBudgetRequest{SiteHash: fmt.Sprintf("%x", sha256.Sum256([]byte(canonical))), KeyHashes: []string{"fixture-only-held-key"}})
+			require.NoError(t, err)
+			replies := make(chan monitoringBudgetNodeReply, 1)
+			node := startMonitoringBudgetNode(t, command, replies)
+			require.Eventually(t, func() bool { return monitoringFairWaiters(t, db) == 1 }, 7*time.Second, 5*time.Millisecond, "the original native management entry must reach its shared site slot")
+			waitMonitoringBudgetTime(t, time.Now().Add(1250*time.Millisecond))
+			require.Equal(t, 1, monitoringFairWaiters(t, db), "automatic management work must survive the old one-second queue cutoff")
+			require.Zero(t, calls.Load())
+			var waiting string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT extra::text FROM accounts WHERE id=$1`, a.ID).Scan(&waiting))
+			require.True(t, before == waiting, "waiting must not publish a failure, fresh health or new quota")
+			require.NoError(t, budget.Release(ctx, held, service.MonitoringProbeTokenUsage{}))
+			node.wait()
+			require.Equal(t, http.StatusOK, receiveMonitoringBudgetReply(t, replies).Status)
+			require.Equal(t, want, calls.Load())
+			var valid bool
+			if channel == "cn" {
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT (extra->>'deepseek_balance')::numeric=10 AND extra->>'manual_note'='preserved'
+ AND status='active' AND schedulable FROM accounts WHERE id=$1`, a.ID).Scan(&valid))
+			} else {
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT extra->$2->>'status'='ok' AND extra->>'manual_note'='preserved'
+ AND status='active' AND schedulable FROM accounts WHERE id=$1`, a.ID, snapshotKey).Scan(&valid))
+			}
+			require.True(t, valid, "the original parser and persistence must complete, not merely return HTTP 200")
+			summary, err := budget.Summary(ctx)
+			require.NoError(t, err)
+			require.Equal(t, want+1, summary.DayUsed, "one held fixture admission plus only the native physical requests")
+			require.Zero(t, summary.DayTokens)
+			require.Zero(t, summary.UsageReported)
+			require.Zero(t, summary.UsageUnknown)
+			require.Zero(t, summary.UsagePending)
+			require.Zero(t, summary.ActiveRequests)
+			require.Zero(t, monitoringFairWaiters(t, db))
+			var downstream int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+			require.Zero(t, downstream)
+			require.Zero(t, invalid.Load())
+			t.Log("native automatic management process preserved evidence while waiting beyond one second, completed its original reader after release, retained manual settings and settled only physical management usage")
+		})
 	}
 }
 

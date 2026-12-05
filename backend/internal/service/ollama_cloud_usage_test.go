@@ -1343,6 +1343,7 @@ func TestOllamaCloudUsageNativeOrderReachesPhysicalBudget(t *testing.T) {
 			}
 			require.Len(t, budget.requests, 1)
 			require.Equal(t, want, budget.requests[0].Order, "the detached session flight retains native clocks; manual refresh is neutral")
+			require.Equal(t, mode != "manual", budget.requests[0].WaitForSlot, "automatic session quota reads retain their original deadline without changing manual refresh")
 		})
 	}
 }
