@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,68 @@ func newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo UsageLogReposi
 	svc := newGatewayRecordUsageServiceForTest(usageRepo, userRepo, subRepo)
 	svc.usageBillingRepo = billingRepo
 	return svc
+}
+
+func TestRecordUsageMessagesCostGateMatchesNativeBuckets(t *testing.T) {
+	for _, scenario := range []string{"standard", "flex", "force-cache", "force-cache-flex", "cache-5m", "cache-1h", "ttl-override"} {
+		for _, component := range []string{"input", "output", "cache_read", "cache_write"} {
+			t.Run(scenario+"/"+component, func(t *testing.T) {
+				channels, in := procurementMessagesTextFixture(t)
+				ctx := context.WithValue(t.Context(), ctxkey.Group, in.Product)
+				ctx = WithGatewayMessagesSelection(ctx, in.Request.PublicModel)
+				forced := strings.HasPrefix(scenario, "force-cache")
+				if forced {
+					ctx = WithForceCacheBilling(ctx)
+				}
+				if scenario == "ttl-override" {
+					in.Account.Extra["cache_ttl_override_enabled"], in.Account.Extra["cache_ttl_override_target"] = true, "5m"
+				}
+				quote := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+				require.NotNil(t, quote)
+				var floor *string
+				for _, row := range quote.Components {
+					if row.Code == component {
+						floor = row.Sale
+					}
+				}
+				require.NotNil(t, floor)
+				usage := ClaudeUsage{}
+				switch component {
+				case "input":
+					usage.InputTokens = 1000
+				case "output":
+					usage.OutputTokens = 1000
+				case "cache_read":
+					usage.CacheReadInputTokens = 1000
+				case "cache_write":
+					usage.CacheCreationInputTokens = 1000
+					if scenario == "cache-1h" || scenario == "ttl-override" {
+						usage.CacheCreation1hTokens = 1000
+					} else if scenario == "cache-5m" {
+						usage.CacheCreation5mTokens = 1000
+					}
+				}
+				logs, money := &openAIRecordUsageLogRepoStub{}, &openAIRecordUsageBillingRepoStub{}
+				svc := newGatewayRecordUsageServiceWithBillingRepoForTest(logs, money, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+				svc.billingService = NewBillingService(nil, channels.pricingService)
+				svc.channelService, svc.resolver = channels, NewModelPricingResolver(channels, svc.billingService)
+				result := &ForwardResult{RequestID: "native-cost-bucket", Model: in.Request.PublicModel, UpstreamModel: in.Request.PublicModel, Usage: usage}
+				if scenario == "flex" || scenario == "force-cache-flex" {
+					result.UpstreamResponseServiceTier = "flex"
+				}
+				require.NoError(t, svc.RecordUsage(ctx, &RecordUsageInput{Result: result, APIKey: &APIKey{ID: 51, GroupID: &in.Product.ID, Group: in.Product}, User: &User{ID: 61}, Account: in.Account, ForceCacheBilling: forced}))
+				require.NotNil(t, logs.lastLog)
+				lower, err := strconv.ParseFloat(*floor, 64)
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, logs.lastLog.ActualCost*1000+1e-12, lower, "the cost gate must never assume a larger unit sale than RecordUsage")
+				if forced && component == "input" {
+					require.Zero(t, logs.lastLog.InputTokens)
+					require.Equal(t, 1000, logs.lastLog.CacheReadTokens)
+					require.Zero(t, lower)
+				}
+			})
+		}
+	}
 }
 
 func TestRecordUsageKeepsProviderScopedParentPricing(t *testing.T) {

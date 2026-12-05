@@ -6922,3 +6922,22 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 38份最终Go/TS/Vue路径（排序路径NUL+LF规范化字节）SHA256=6b0d60ce92e05cf4b4c700d108779d23ef3f265fba9bf2a9e927a6cab90a2fc5；后续只同步原三文档，不改变测试输入。新TODO/FIXME/XXX/冲突标记0，旧readModelBehaviorScopeInTx源码引用0；STATE在100行/8192字节内。本地/自有origin以最终Git命令核验，沿唯一H树当前研发分支单笔提交并同步，不CI/PR/合并/发行/生产。原28项20done/8进行中，C1/C2四个剩余验收及对应外部供应证据不虚报完成。
 
 - 实现提交36500c54d5fc5776f0492630d7c733590d8d9b81已推送自有origin/feat/automated-upstream-supply，独立git ls-remote精确相等；提交38份源码/测试摘要与最终验收输入一致。交付时唯一worktree/index/unmerged和工作树干净，任务容器/网络/匿名卷/scratch为零。本次随后仅将已发生的交付事实同步原STATE/DECISIONS，不重跑未变应用、不触发CI/PR/发行/生产；原父C1/C2及全局8项仍按有限剩余验收推进。
+
+## 2026-12-06 C1.2.6：原生Messages标准文本分项成本保护
+
+- 延续ae602def4唯一H树与原开发线，承接C1原生成本父验收；用户要求减少非必要验证，本轮只做与价目/原网关/账单变更相匹配的定向race、vet、改动lint与原前端合同测试。未启动全仓、Linux、生产构建、浏览器或PG/Docker环境，不重跑上一轮未变的配置CAS/SQL/缓存检测/资格门整体验收。
+- 首红 `go test -tags unit ./internal/service -run '^TestProcurementMessagesTextCostNativeSelection$' -count=1 -timeout=3m` exit1：原生selection已经带有模型，但成本闭包只读OpenAI的RequestedPublicModel且限定OpenAI，返回nil。原位扩展原闭包，仅Anthropic API Key原生Messages标准文本可沿原gatewaySelection读取相同可信模型；禁止猜物理/公开别名、Key/渠道/账号映射与response-model计费，无描述符保持待核，旧OpenAI路径不改。复合父售价与子保护仍沿原同平台价格查询，不借另一厂商卡片。
+- 不新增价表/公式、策略字段、schema或出站器。原v5精确模型/协议/thinking/options声明和v2完整费用上限仍必需，原ProcurementComponentPrice/BillingService求全上下文/服务档/全部缓存写入模式的售价下界。原RecordUsage在强制缓存failover时将普通输入转成cache read，本次仅调整报价的输入销售桶为同源cache_read，采购input上限仍保留；不改真实账单/采购倍率/成员或检测。模拟Claude Code身份估算扣Token不守恒，开启该配置的原生成本预演与终检均待核，不报虚假通过。
+- 必要实现边界：标准Messages可用，Fast/speed、收费工具、媒体、映射模型、OAuth/managed以及Gemini完整成本尚未闭合，明确拒绝未核范围；原scope解析不放宽来授予新能力。账户TTL覆盖沿原计费可达模式保守下界，不把一次检测、v6或组倍率当现金利润认证。
+- 初次物理fixture编译失败为引用了不存在的newWireControlledHTTPUpstream，随后复用原availabilityWSHTTPUpstream实际本地socket客户端，未新增shim或第二实现。原生模型描述/价格/当前声明/错范围/模型/父组/降价/过期/取消/扣减/TTL等26场景及原OpenAI边界定向race1.475s通过；真实HTTP合格发送、错Key/强制缓存成本失败/fast/工具/媒体零发送及恢复均通过，不记录为供应商网络故障。
+- 原RecordUsage实际生产函数完成28组（七场景×四分项）对照，非复刻计费公式：standard/flex、强制缓存及其flex、缓存5m/1h/TTL覆盖，门的每百万Token销售下界始终不高于实际账单单位收入；强制输入真实记录为0 input+1000 cache read，下界0，供应商输入成本非零时拒绝，不伪装利润通过。费用门与实际账单专项race1.481s通过。
+- `go test -race -tags unit ./internal/service -run '^(TestProcurement(MessagesTextCost.*|TextCost.*|ComponentPrice.*)|TestRecordUsage(MessagesCostGateMatchesNativeBuckets|KeepsProviderScopedParentPricing))$' -count=1 -timeout=5m` exit0/service2.308s，包含原OpenAI/WS/函数/复合父价/全费用区间与新增Messages，不用count2重复未变输入。随后仅追加mimic预演/终检一致性断言并改一条过时注释，定向单case结果和改动lint见后续；不称其余源码变化。原service unit vet exit0（SERVICE_VET_OK）。
+- 前端仅原产品费用门提示中英两处说明扩展Messages标准文本、强制缓存读取价和估算扣减/Fast未核，不增加页面/控件或依赖。两文件ESLint max-warnings0及原GroupsView/词条完整性45/45通过；不为纯文案声称新增UI流程或重复浏览器/整站构建。
+
+- 审查原neutral gateway协议视图会临时表现为API Key，但其账单仍归原账号，故新Messages范围补拒绝parent与gatewayProtocolSource，不把协议视图当独立直连凭据；最终原生成本边界27项，含mimic预演/终检一致性。缓存读取分项沿原描述符按code查找并缺失拒绝，去掉对数组第3项的脆弱位置依赖，避免后续上游调整分项顺序产生误价。
+- 按用户关闭非必要验证的要求，保留已通过service vet和原必要race/前端合同证据，主动取消额外长耗时golangci `--new-from-rev ae602def4` 扫描（进程166048，exit-1，未报告通过）；该扫描没有产生检查结论。随后取消被最终选择器完整覆盖、且在最后描述符调整前启动的旧定向14412，只保留最终29666原生/旧OpenAI/WS/费用/实际账单联合回归；不把取消当产品失败或追加重试。进程按精确PID/命令/创建时间与父子关系核对，只终止本任务消费者，无系统缓存/其他会话进程变更。
+
+- 上条旧定向14412的取消意图实际未执行：按PID/命令检查时进程已自然退出，SUPERSEDED_TEST_ALREADY_EXITED；原工具读回exit0/service1.343s。它保留为对应中间输入的成功，不称取消或最终输入通过。真正取消的只有额外golangci进程166048，exit-1且无结果；没有终止任何其他项目或最终必要回归。
+- 最终 `go test -p 1 -race -tags unit ./internal/service -run '^(TestProcurement(MessagesTextCost.*|TextCost.*|ComponentPrice.*)|TestRecordUsage(MessagesCostGateMatchesNativeBuckets|KeepsProviderScopedParentPricing))$' -count=1 -timeout=5m` 实际exit0/service2.422s，已含最终parent/neutral view围栏、描述符按code解析、mimic预演一致性、27边界与28组原RecordUsage、HTTP零发送恢复及旧OpenAI/WS/函数/复合父价/全费用区间。没有把取消的静态扫描、未运行的PG/Linux/生产观察计入完成；源码范围无SQL/迁移/依赖改动。
+- 五份最终Go/TS源与词条路径（排序路径NUL+LF字节）SHA256=ddddad7cb9e35154b7464d7e4cfe710736c0313a3273853b63a31cc8cb2fe5c1。最后新增围栏/描述符循环由最终go test默认vet+编译/race和原位审查覆盖；独立完整service vet成功为此前主要价格闭包输入，未把它伪称最后两处小改的再运行。原UI两词条文件ESLint/45测试输入未再变，不重复相同检查；原source/lock/go缓存与唯一H树复用，无新实现副本或TODO/FIXME/XXX。
+- C1.2.6标准Messages本地子项done，父C1仍有Gemini/Fast及映射/附加费、同范围证据和完整资格，C2显式auto未实现；原28项20done/8进行中不改。原设计12.1.85及STATE原位更新，未删除或更名旧验收来抬高完成数；供应商真实回执/缓存域/严格身份仍只限制各自结论。交付仅本地+自有研发分支同步skip ci，不创建PR/发行/生产；应用回退恢复原Messages成本待核状态，账单与配置/成员无迁移或破坏性回滚。

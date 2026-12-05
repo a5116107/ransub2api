@@ -1,11 +1,11 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.2.5 done;code=6b0d60ce;28=20done/8open;one H/dev.
-Win110.442s/PG139.255s/reviewPG273.661s;UI802/Edge105.
-Linux73.764s/PG107.144s/final24.295s/vet/cmd exit0.
-Next native cost/scope -> qualification -> C2 auto.
-Pushed=36500c54d;no CI/PR/prod;task scratch/deps removed.
+C1.2.6 done;code=ddddad7c;28=20done/8open;one H/dev.
+Native/legacy race2.422s;RecordUsage28;UI45/vet passed.
+Next Gemini/Fast cost + scope -> qualification -> C2 auto.
+No CI/PR/prod;optional lint stopped;skip broad unchanged checks.
+Native-cost scratch empty;commit/push next.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -48,7 +48,7 @@ Pushed=36500c54d;no CI/PR/prod;task scratch/deps removed.
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
 | D7.4-C1.1 | done | 原定时v6/预算/私有线路/来源与UI已验，非身份认证 |
-| D7.4-C1.2.1–C1.2.5 | done | 行为/倍率/缓存门及父入口双平台/PG/UI已验；父资格开放 |
+| D7.4-C1.2.1–C1.2.6 | done | 行为/倍率/缓存门、父入口及Messages标准成本已验；父资格开放 |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
@@ -85,7 +85,7 @@ Pushed=36500c54d;no CI/PR/prod;task scratch/deps removed.
 | R2.cleanup | partial | 服务器已清；本地668006730B及v6参考/脚本3036821B宿主拒删，见DECISIONS |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
-## 父项剩余：原生成本/范围证据/完整资格/C2自动（设计12.1.85）
+## 父项剩余：Gemini/Fast成本、范围证据、完整资格、C2自动（设计12.1.85）
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联及模型Fast/附加费报价。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

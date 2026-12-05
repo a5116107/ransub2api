@@ -46,18 +46,33 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		public, known := RequestedPublicModelFromContext(ctx)
+		nativeMessages := account != nil && account.Platform == PlatformAnthropic && scope != nil && scope.Protocol == "messages_http"
+		if nativeMessages && !known {
+			if selection, valid := requestGatewaySelection(ctx, &group.ID, PlatformAnthropic); valid && selection.model == selection.publicModel {
+				public, known = selection.publicModel, true
+			}
+		}
 		// Different model-selection/response pricing contracts require their own
 		// final billing descriptor. Do not infer it from a display alias.
-		if !known || scope == nil || public != scope.Model || account == nil || account.Platform != PlatformOpenAI ||
-			account.Type != AccountTypeAPIKey || (group.Platform != PlatformOpenAI && group.Platform != PlatformComposite) ||
+		if !known || scope == nil || public != scope.Model || account == nil || account.Type != AccountTypeAPIKey {
+			return nil
+		}
+		if nativeMessages {
+			if group.Platform != PlatformAnthropic && group.Platform != PlatformComposite || account.GetMappedModel(public) != public ||
+				account.ParentAccountID != nil || account.gatewayProtocolSource != nil || account.IsAnthropicMimicClaudeCodeDeductTokensEnabled() || !availabilityEvidenceScopeShapeKnown(*scope) {
+				return nil
+			}
+		} else if account.Platform != PlatformOpenAI || (group.Platform != PlatformOpenAI && group.Platform != PlatformComposite) ||
 			(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "responses_ws_v2") {
 			return nil
 		}
 		if mapped := APIKeyMappedModelFromContext(ctx); mapped != "" && mapped != public {
 			return nil
 		}
-		if billed, wire := resolveOpenAIForwardMappedModels(account, public, false); billed != public || wire != public {
-			return nil
+		if !nativeMessages {
+			if billed, wire := resolveOpenAIForwardMappedModels(account, public, false); billed != public || wire != public {
+				return nil
+			}
 		}
 		channel, err := channels.GetChannelForGroup(ctx, group.ID)
 		if err != nil {
@@ -200,12 +215,12 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 		out.Basis = "user_group_base_context"
 	}
 	// A composite parent supplies the sale card, not membership or procurement
-	// authority. Only the terminal's concrete OpenAI descriptor and settlement
+	// authority. Only the terminal's supported native descriptor and settlement
 	// envelope can price it here; the existing administrative preview remains
 	// scoped to concrete products. Keep the parent's ID/platform for native
 	// provider-specific channel lookup instead of borrowing its member's card.
 	compositeText := in.Product != nil && in.Product.Platform == PlatformComposite && in.Account != nil &&
-		in.Account.Platform == PlatformOpenAI && len(in.settlementTiers) > 0
+		(in.Account.Platform == PlatformOpenAI || in.Account.Platform == PlatformAnthropic && in.Request.Scope.Protocol == "messages_http") && len(in.settlementTiers) > 0
 	if in.EvaluatedAt.IsZero() || in.ReadStarted.IsZero() || in.Product == nil || in.Account == nil || in.ProductPreview == nil ||
 		in.Account.ID != in.Request.AccountID || in.ProductPreview.GroupID != in.Product.ID || in.ProductPreview.Version < 1 ||
 		in.Product.Status != StatusActive || (!compositeText && (in.Product.Platform != in.Account.Platform || in.Product.Platform == PlatformComposite)) ||
@@ -215,6 +230,9 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if in.ProductPreview.SaleUserID != nil && (*in.ProductPreview.SaleUserID <= 0 || in.ProductPreview.PriceBasis != "user_group") ||
 		in.ProductPreview.SaleUserID == nil && in.ProductPreview.PriceBasis == "user_group" {
 		return unknown("scope_unconfirmed")
+	}
+	if in.Request.Scope.Protocol == "messages_http" && in.Account.IsAnthropicMimicClaudeCodeDeductTokensEnabled() {
+		return unknown("scope_unconfirmed") // Estimated token deductions do not preserve per-component revenue.
 	}
 	if validateModelBillingConfig(in.ModelBilling) != nil {
 		return unknown("billing_configuration_invalid")
@@ -447,6 +465,21 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 // boundaries. No request text, outbound calls, display-price rounding or new
 // price formula is involved. The returned minimum includes every cache mode.
 func (f procurementTextPriceComponent) saleEnvelope(ctx context.Context, billing *BillingService, resolver *ModelPricingResolver, resolved *ResolvedPricing, original *ModelPricing, catalog *LiteLLMModelPricing, in ProcurementComponentPriceInput, model, tier string, contexts []int, supplier string, upstream, margin float64) (*string, *ProcurementTextPriceWitness) {
+	charged := f
+	if f.code == "input" && in.Request.Scope.Protocol == "messages_http" && IsForceCacheBilling(ctx) {
+		// Native RecordUsage moves ordinary input into the read bucket after a
+		// forced-cache failover. Preserve supplier input cost; only the sale side
+		// must follow that existing billing transformation.
+		for _, component := range procurementTextPriceComponents {
+			if component.code == "cache_read" {
+				charged = component
+				break
+			}
+		}
+		if charged.code != "cache_read" {
+			return nil, nil
+		}
+	}
 	var minimum *big.Rat
 	var witness *ProcurementTextPriceWitness
 	complete := true
@@ -474,7 +507,7 @@ func (f procurementTextPriceComponent) saleEnvelope(ctx context.Context, billing
 			selected = billing.applyModelSpecificPricingPolicyEx(model, selected, resolved.Source == PricingSourceLiteLLM, in.PricingAt)
 			for _, mode := range modes {
 				tokens, count := UsageTokens{}, n
-				switch f.code {
+				switch charged.code {
 				case "input":
 					tokens.InputTokens = n
 				case "output":
@@ -494,7 +527,7 @@ func (f procurementTextPriceComponent) saleEnvelope(ctx context.Context, billing
 						tokens.CacheCreation12hTokens = n
 					}
 				}
-				if !f.retentionDeclared(catalog, original, resolved, selected, model, tier, pricingContext, mode) {
+				if !charged.retentionDeclared(catalog, original, resolved, selected, model, tier, pricingContext, mode) {
 					complete = false
 					continue
 				}
