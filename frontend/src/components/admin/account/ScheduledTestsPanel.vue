@@ -419,7 +419,7 @@
                 <div v-if="pelicanConfig" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                   {{ t('admin.accounts.pelicanTest.sourceScheduled') }} · {{ result.pelican_config?.model_id || '—' }} / {{ result.pelican_config?.reasoning_effort || '—' }}
                 </div>
-                <button v-if="pelicanConfig && result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && result.pelican_config?.question_kind !== MODELTRACE_QUESTION" type="button" class="mt-2 text-xs text-primary-600" :disabled="disabled" @click="previewResult(result)">
+                <button v-if="pelicanConfig && result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION" type="button" class="mt-2 text-xs text-primary-600" :disabled="disabled" @click="previewResult(result)">
                   {{ t('admin.accounts.pelicanTest.preview') }}
                 </button>
                 <MonitoringProbeBudgetNotice v-if="result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && result.pelican_config?.question_kind !== MODELTRACE_QUESTION && resultBudgetDeferral(result)" :deferral="resultBudgetDeferral(result)!" :title="t('modelTrace.budgetPaused')" class="mt-2" data-testid="scheduled-budget-deferral" />

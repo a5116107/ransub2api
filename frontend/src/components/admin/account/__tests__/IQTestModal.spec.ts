@@ -7,6 +7,7 @@ import IQTestModal from '../IQTestModal.vue'
 import TestModelSelect from '../TestModelSelect.vue'
 import { apiClient } from '@/api/client'
 import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
 
 const { probeOpenAICodexState, getAvailableModels, getModelReasoning } = vi.hoisted(() => ({
   probeOpenAICodexState: vi.fn(), getAvailableModels: vi.fn(), getModelReasoning: vi.fn()
@@ -75,6 +76,23 @@ function mountModal(account: Record<string, unknown> = {}) {
 }
 
 describe('IQTestModal', () => {
+  it('previews scheduled v6 through the same neutral, non-identity card without changing manual inputs', async () => {
+    const wrapper = mountModal({ type: 'apikey' }); await flushPromises()
+    const vm = wrapper.vm as any, question = vm.questionKind, model = vm.modelId
+    const { run, validity } = modelTraceScheduledFixture()
+    const result = { id: 19, status: 'success', response_text: '<html>not fingerprint evidence</html>', error_message: 'private-code', latency_ms: 100, started_at: run.observed_at,
+      modeltrace_validity: { ...validity, readStarted: performance.now() }, pelican_config: { question_kind: 'modeltrace', model_id: run.requested_model, prompt: '', modeltrace_result: run } }
+    vm.previewScheduled(result); await flushPromises()
+    expect(vm.questionKind).toBe(question); expect(vm.modelId).toBe(model)
+    expect(vm.scheduledStatus(result)).toEqual({ label: 'modelTrace.schedule.title', class: 'text-gray-500' })
+    expect(wrapper.get('[data-testid="modeltrace-current-verdict"]').text()).toContain('.states.consistent')
+    expect(wrapper.get('[data-testid="modeltrace-non-identity"]').text()).toContain('.nonIdentity')
+    expect(wrapper.find('iframe').exists()).toBe(false); expect(wrapper.find('pre').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('private-code')
+    vm.previewScheduled({ ...result, modeltrace_validity: undefined }); await flushPromises()
+    expect(wrapper.get('[data-testid="modeltrace-current-verdict"]').text()).toContain('.states.unknown')
+    wrapper.unmount()
+  })
   it('previews cache history as structured observations without changing manual questions or rendering response HTML', async () => {
     const wrapper = mountModal({ type: 'apikey' }); await flushPromises()
     const vm = wrapper.vm as any, question = vm.questionKind, model = vm.modelId

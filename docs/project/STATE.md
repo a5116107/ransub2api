@@ -2,7 +2,7 @@
 ## 恢复检查点
 <!-- resume:start -->
 C1.1 verified+synced/6aa384499;one H tree.
-Win race2910;UI470;PG Win150.320s/Linux162.169s;Edge8x2.
+Win race2910;UI502;PG Win150.320s/Linux162.169s;Edge8x3.
 Next C1.2/C2;dev sync only;no CI/PR/prod.
 28=20done/8open;fixtures stopped;all checks exit0.
 <!-- resume:end -->
