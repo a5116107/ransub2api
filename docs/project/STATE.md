@@ -2,10 +2,9 @@
 ## 恢复检查点
 <!-- resume:start -->
 C1.2.6 done;code=ddddad7c;28=20done/8open;one H/dev.
-Native/legacy race2.422s;RecordUsage28;UI45/vet passed.
-Next Gemini/Fast cost + scope -> qualification -> C2 auto.
-No CI/PR/prod;optional lint stopped;skip broad unchanged checks.
-Native-cost scratch empty;commit/push next.
+Race2.422s/RecordUsage28/UI45/vet passed;pushed647096c26.
+Next Gemini/Fast/scope -> full qualification -> C2 auto.
+No CI/PR/prod;optional lint stopped;task scratch removed.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
