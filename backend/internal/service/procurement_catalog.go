@@ -42,6 +42,7 @@ type ProcurementScopeClassification struct {
 	ToolCall          *ProcurementToolCallObservation      `json:"tool_call_observation,omitempty"`
 	Traffic           *ProcurementSourceTrafficObservation `json:"traffic_observation,omitempty"`
 	CacheProbe        *ProcurementCacheProbeObservation    `json:"cache_probe_observation,omitempty"`
+	ModelTrace        *ProcurementModelTraceObservation    `json:"modeltrace_observation,omitempty"`
 }
 
 type ProcurementPreviewCommand struct {

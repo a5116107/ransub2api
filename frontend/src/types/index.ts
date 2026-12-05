@@ -3,6 +3,7 @@
  */
 import type { MonitoringProbeBudgetDeferral } from './monitoringProbeBudget'
 import type { UpstreamCacheProbeInput, UpstreamCacheProbeRun, UpstreamCacheProbeValidity } from '@/api/admin/upstreamCacheProbe'
+import type { ModelTraceProbeSettings, ModelTraceResult, ModelTraceProbeValidity } from '@/api/admin/modelTrace'
 
 // ==================== Common Types ====================
 
@@ -3039,6 +3040,8 @@ export interface PelicanQuestion {
 }
 
 export interface PelicanTestConfig {
+  modeltrace?: ModelTraceProbeSettings
+  modeltrace_result?: ModelTraceResult | null
   cache_probe?: UpstreamCacheProbeInput
   // Read projection only: null withdraws invalid evidence; absent means no measurement.
   cache_probe_result?: UpstreamCacheProbeRun | null
@@ -3059,7 +3062,7 @@ export interface PelicanTestConfig {
   trigger_source?: string
   availability?: AvailabilityPolicy
   quality?: QualityPolicy
-  question_kind?: 'candy' | 'pelican' | 'state_probe' | 'random_reasoning' | 'ciallo' | 'tool_call' | 'upstream_cache'
+  question_kind?: 'candy' | 'pelican' | 'state_probe' | 'random_reasoning' | 'ciallo' | 'tool_call' | 'upstream_cache' | 'modeltrace'
   ciallo?: { template_version: string; judge_version: string; protocol?: string }
   // Result-only identity of a runtime-generated question.
   random_question?: { id: string; family: 'paths' | 'weighted_xor'; version: string }
@@ -3125,6 +3128,7 @@ export interface ScheduledTestPlan {
 }
 
 export interface ScheduledTestResult {
+  modeltrace_validity?: ModelTraceProbeValidity
   cache_probe_validity?: UpstreamCacheProbeValidity
   tool_call_validity?: {
     version: number; status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string; evaluated_at: string

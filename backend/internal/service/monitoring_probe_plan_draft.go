@@ -59,6 +59,9 @@ func AssessMonitoringProbeEvidenceCadence(plan *ScheduledTestPlan, at time.Time)
 	out.CronExpression = plan.CronExpression
 	if cfg := plan.PelicanConfig; cfg != nil {
 		lifetimes := []int{cfg.ToolCallEvidenceValidForSeconds}
+		if isModelTracePlan(cfg) && cfg.ModelTrace != nil {
+			lifetimes = append(lifetimes, cfg.ModelTrace.EvidenceValidForSeconds)
+		}
 		if cfg.Quality != nil {
 			lifetimes = append(lifetimes, cfg.Quality.EvidenceValidForSeconds)
 		}

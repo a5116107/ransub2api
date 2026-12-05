@@ -12,6 +12,23 @@ function render(modelValue: Record<string, unknown> = config) {
   return mount(PelicanTestFields, { props: { modelValue: modelValue as any }, global: { stubs: { Select: SelectStub, TextArea: true, Input: true } } })
 }
 describe('PelicanTestFields question kinds', () => {
+  it('offers v6 only to supported account schedules and removes old actions and evidence', async () => {
+    const wrapper = render({ ...config, quality: { action: 'disable_scheduling' }, availability: { valid_for_seconds: 120 }, cache_probe_result: { status: 'completed' } })
+    const question = wrapper.findAllComponents(SelectStub)[0]!
+    expect(question.props('options').map((o: { value: string }) => o.value)).not.toContain('modeltrace')
+    await wrapper.setProps({ allowModelTrace: true })
+    question.vm.$emit('update:modelValue', 'modeltrace')
+    const next = wrapper.emitted('update:modelValue')!.at(-1)![0] as any
+    expect(next).toEqual({ question_kind: 'modeltrace', prompt: '', reasoning_effort: 'low', parallel_count: 1, test_channel: 'account', modeltrace: { version: 1, evidence_valid_for_seconds: 3600 } })
+    await wrapper.setProps({ modelValue: { ...next, modeltrace_result: { status: 'complete' } } })
+    expect(wrapper.findComponent({ name: 'AvailabilityFields' }).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="modeltrace-evidence-lifetime"]').exists()).toBe(true)
+    question.vm.$emit('update:modelValue', 'candy')
+    const ordinary = wrapper.emitted('update:modelValue')!.at(-1)![0] as any
+    expect(ordinary).not.toHaveProperty('modeltrace')
+    expect(ordinary).not.toHaveProperty('modeltrace_result')
+    wrapper.unmount()
+  })
   it('only offers account cache observations when enabled, and clears inherited action and result settings', async () => {
     const wrapper = render({ ...config, quality: { action: 'disable_scheduling' }, availability: { valid_for_seconds: 120 }, tool_call_token_budget: 100, actual_prompt: 'old generated content' })
     await wrapper.setProps({ allowCacheProbe: true, modelId: 'public-model', accountPlatform: 'gemini' } as any)

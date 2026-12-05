@@ -9,6 +9,7 @@ import { sourceTrafficFixture } from '@/api/admin/__tests__/sourceTraffic.fixtur
 import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
 
 vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, te: () => true, locale: ref('en') }) }))
 vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), readProcurementSourceMonitoring: vi.fn() }))
@@ -30,6 +31,27 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
+  it('shows same-scope v6 separately and withdraws it on refresh failure or selection change', async () => {
+    const data = result(), { run, validity, at } = modelTraceScheduledFixture()
+    const selected = { ...entry(), service_tier: 'unspecified', reasoning_effort: 'low' }
+    data.observed_at = at
+    data.result.source_observation!.valid_until = validity.valid_until
+    data.result.scope = sourceMonitoringCommand(item(), selected, true).requests[0]!.scope
+    run.requested_model = selected.model
+    data.result.modeltrace_observation = { version: 1, status: 'historical', scope_status: 'matching', plan_id: 2, result_id: 3, run, validity, started_at: run.observed_at, finished_at: run.finished_at }
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const w = view(); await w.setProps({ entry: selected })
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="source-modeltrace"]').get('[data-testid="modeltrace-current-verdict"]').text()).toContain('.states.consistent')
+    expect(w.get('[data-testid="modeltrace-non-identity"]').text()).toContain('.nonIdentity')
+    vi.mocked(readProcurementSourceMonitoring).mockRejectedValueOnce(new Error('HTTP 503'))
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="source-modeltrace"]').exists()).toBe(false)
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="source-modeltrace"]').exists()).toBe(true)
+    await w.setProps({ entry: { ...selected, reasoning_effort: 'high' } })
+    expect(w.find('[data-testid="source-modeltrace"]').exists()).toBe(false)
+  })
   it('shows cached synthetic history separately from business hit rate and current source gates', async () => {
     const data = result(), run = upstreamCacheResult(); run.account_id = 9; run.settings.model = entry().model
     Object.assign(data.result, { cache_probe_observation: { version: 1, status: 'historical', scope_status: 'different', plan_id: 2, result_id: 3,

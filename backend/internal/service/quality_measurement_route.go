@@ -46,6 +46,9 @@ func (e *QualityRouteEvidence) MatchesResult(result *ScheduledTestResult) bool {
 	if isUpstreamCachePlan(result.PelicanConfig) {
 		return e.matchesCacheProbeResult(result)
 	}
+	if isModelTracePlan(result.PelicanConfig) {
+		return e.matchesModelTraceResult(result)
+	}
 	if isToolCallPlan(result.PelicanConfig) {
 		p := result.PelicanConfig.ToolCallResult
 		fingerprint, err := hex.DecodeString(e.Fingerprint)

@@ -566,7 +566,7 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 				c.UnresolvedPlans++
 				continue
 			}
-			if target.Group && isUpstreamCachePlan(cfg) {
+			if target.Group && (isUpstreamCachePlan(cfg) || isModelTracePlan(cfg)) {
 				c.UnresolvedPlans++
 				continue
 			}
@@ -574,6 +574,10 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 			prepared := *plan
 			prepared.PelicanConfig = &copy
 			if err := validateUpstreamCachePlan(&prepared); err != nil {
+				c.UnresolvedPlans++
+				continue
+			}
+			if err := validateModelTracePlan(&prepared); err != nil {
 				c.UnresolvedPlans++
 				continue
 			}
@@ -632,6 +636,10 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		c.ScheduledSamples += count * samples
 		c.MinimumJudgeRequests += count * judge
 		calls := count * samples
+		if isModelTracePlan(cfg) {
+			c.MinimumScheduledRequests += 2 * count * samples
+			calls += 2 * count * samples
+		}
 		if isToolCallPlan(cfg) || isOpenAICodexStateProbePlan(cfg) {
 			// Tools need a result continuation; state probes mint then continue.
 			// Both are one sample with two physical calls, not an extra judge.
@@ -917,7 +925,7 @@ func monitoringCoverageAdaptiveScopes(target MonitoringProbeCoveragePlan) []moni
 	a, cfg := target.Account, target.Plan.PelicanConfig
 	if target.Group || a == nil || a.ID <= 0 || target.Plan.AccountID != a.ID || a.Type != AccountTypeAPIKey ||
 		a.IsCredentialShadow() || a.IsSyntheticUITest() || !a.RoutesProtocolByInbound() || !a.IsAdaptiveAPIProtocol() ||
-		isToolCallPlan(cfg) || isUpstreamCachePlan(cfg) || isOpenAICodexStateProbePlan(cfg) ||
+		isToolCallPlan(cfg) || isUpstreamCachePlan(cfg) || isModelTracePlan(cfg) || isOpenAICodexStateProbePlan(cfg) ||
 		(cfg != nil && cfg.TestChannel != "" && cfg.TestChannel != "native") {
 		return nil
 	}
@@ -991,7 +999,7 @@ func monitoringCoverageScheduledScope(target MonitoringProbeCoveragePlan) (strin
 		headers.Set("x-goog-api-key", key)
 	default:
 		cfg := target.Plan.PelicanConfig
-		if !a.RoutesProtocolByInbound() || a.IsAdaptiveAPIProtocol() || isToolCallPlan(cfg) || isUpstreamCachePlan(cfg) ||
+		if !a.RoutesProtocolByInbound() || a.IsAdaptiveAPIProtocol() || isToolCallPlan(cfg) || isUpstreamCachePlan(cfg) || isModelTracePlan(cfg) ||
 			(cfg != nil && cfg.TestChannel != "" && cfg.TestChannel != "native") {
 			return "", nil, false
 		}

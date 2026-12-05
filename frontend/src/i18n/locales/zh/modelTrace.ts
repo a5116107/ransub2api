@@ -1,4 +1,12 @@
 export default {
+  schedule: {
+    title: '定时行为指纹（v6）', hint: '固定同一账号和模型，依次发三题；沿用检测预算，不切号、不自动补题。仅支持原生 OpenAI／Anthropic 固定 API Key 文本线路。',
+    lifetime: '结果有效期（秒）', lifetimeHint: '60–604800 秒；0 表示仅保留历史，不用于当前准入。',
+    nonIdentity: '行为一致性，不是模型身份认证。答题质量、价格、可用性、缓存和人工限制仍需分别达标。',
+    samples: '有效样本 {count} / 3', observedAt: '实际观测：', validUntil: '有效至：', review: '复核当前证据',
+    states: { consistent: '行为指纹一致', different: '行为指纹不一致', unknown: '待核／证据未齐' },
+    reasons: { measurement_running: '新一轮检测正在进行，本条只保留历史。', measurement_superseded: '新一轮尝试已经开始或完成，本条只保留历史。', fingerprint_consistent: '当前线路的 v6 行为指纹与声明模型一致。', fingerprint_different: '当前线路的行为指纹与声明模型不同，请复核。', not_reviewed: '此处仅保留历史；请复核当前规则、线路和有效期。', measurement_unconfirmed: '样本或范围不完整，尚未形成当前一致性结论。', rule_paused: '检测计划已暂停，旧结论不再授予当前资格。', rule_changed: '检测规则已修改，请等待新一轮结果。', route_unconfirmed: '线路证据尚未核对，保留当时诊断。', route_changed: 'Key、固定分组或线路配置已变化，旧证据已失效。', account_unavailable: '账号暂时未能复核。', historical_only: '仅历史记录，未设置当前证据有效期。', measurement_expired: '证据已过期，等待新一轮检测。', fingerprint_bank_changed: '指纹库已更新，等待按当前版本复测。', model_not_in_bank: '声明模型未收录，保持待核。', outside_library_or_incompatible: '可能为库外模型或检测环境不兼容，暂不归因。', insufficient_margin_over_rival: '相近模型难以区分，暂不归因。', below_absolute_probability_floor: '证据未达到最低门槛。', sample_disagreement: '三题结果存在分歧。', environment_modified: '检测环境与参考环境不同。', samples_incomplete: '有效样本不足三份。', scope_different: '本条历史不是当前模型／协议／Fast／推理档的证据。', scope_unconfirmed: '本条历史的请求范围尚未确认。' }
+  },
   selective: { accept: '指纹参考达标（非身份认证）', reject: '本轮不作归因', nearest: '最接近的参考候选：', unknown: '未收录／不兼容的概率：', noAttribution: '单题未归因', legacy: '旧算法历史记录；未按 v6 重新评分，不代表当前结论。', margins: '领先近亲 {rival} 倍 · 领先未知 {unknown} 倍 · 绝对概率门槛 {floor}' },
   assessment: {
     reasons: { fingerprint_reference_only: '本轮通过指纹参考比较；模型身份和供货资格仍待独立证据。', algorithm_unreviewed: '历史算法尚未按 v6 复核；仅保留当时诊断。', outside_library_or_incompatible: '未形成可靠归因：可能是未收录模型，或系统提示词等环境与参考不兼容。', insufficient_margin_over_rival: '相近候选区分度不足，本轮不作归因。', below_absolute_probability_floor: '候选证据未达到最低门槛，本轮不作归因。', historical: '历史记录未包含同轮线路复核；只保留当时诊断，不代表当前资格。', invalid: '结果证据格式不完整，身份保持待核，请重新检测。', route_changed: '本轮账号线路、Key 或模型映射已变化，已停止后续题并撤下合并归因。', route_unconfirmed: '本轮发送线路未能与原配置核对，未合并归因。', account_unavailable: '账号复核未完成，已停止本轮；身份保持待核。', budget_deferred: '检测预算延期；已有回答只作诊断，不授予模型资格。', no_valid_samples: '没有足够的有效回答，身份待核。', samples_incomplete: '不足三份有效回答，仅保留初步指纹倾向，身份待核。', model_not_in_bank: '实际映射模型未收录于当前参考库；最近候选不是该模型的身份结论。', environment_modified: '保留的系统提示词会影响指纹；当前身份待核。', sample_disagreement: '各题指纹倾向不一致，请复核；未据此判定模型混用。', closed_set_only: '本轮仅完成参考库内指纹比较；模型身份和供货资格仍待独立证据。' },

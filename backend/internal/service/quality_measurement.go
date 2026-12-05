@@ -180,6 +180,10 @@ func recordQualityMeasurement(plan *ScheduledTestPlan, result *ScheduledTestResu
 	cfg := *result.PelicanConfig
 	cfg.QualityMeasurement = nil
 	result.PelicanConfig = &cfg
+	if isModelTracePlan(&cfg) {
+		recordModelTraceRuleEvidence(plan, result)
+		return
+	}
 	if isUpstreamCachePlan(&cfg) {
 		if plan != nil && isUpstreamCachePlan(plan.PelicanConfig) && cfg.ModelID == plan.ModelID && cfg.CacheProbeResult != nil && cfg.CacheProbeResult.AccountID == plan.AccountID {
 			recordUpstreamCacheRoute(result)

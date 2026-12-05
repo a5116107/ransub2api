@@ -31,6 +31,8 @@ type modelTraceRound struct {
 	fingerprint [32]byte
 	environment modelTraceEnvironment
 	reason      atomic.Pointer[string]
+	scheduled   bool
+	admitted    atomic.Bool
 }
 
 func (r *modelTraceRound) changed(reason string) error {
@@ -108,6 +110,10 @@ type modelTraceEnvironment struct {
 }
 
 type ModelTraceSample struct {
+	route          *QualityRouteEvidence
+	observedAt     time.Time
+	budgetAdmitted bool
+	Scope          *AvailabilityRequestScope    `json:"scope,omitempty"`
 	BudgetDeferral *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
 	Challenge      modeltrace.Challenge         `json:"challenge"`
 	Text           string                       `json:"text"`
@@ -123,6 +129,13 @@ type ModelTraceSample struct {
 }
 
 type ModelTraceResult struct {
+	route           *QualityRouteEvidence
+	budgetAdmitted  bool
+	RuleVersion     *time.Time                   `json:"rule_version,omitempty"`
+	ValidForSeconds int                          `json:"valid_for_seconds,omitempty"`
+	ObservedAt      *time.Time                   `json:"observed_at,omitempty"`
+	FinishedAt      *time.Time                   `json:"finished_at,omitempty"`
+	Scope           *AvailabilityRequestScope    `json:"scope,omitempty"`
 	BudgetDeferral  *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
 	RequestedModel  string                       `json:"requested_model"`
 	ReasoningEffort string                       `json:"reasoning_effort"`
@@ -197,47 +210,84 @@ func applyModelTracePayload(ctx context.Context, payload map[string]any) {
 // no attribution-driven retries, failover, recovery or scheduling decisions.
 // Validation happens before committing SSE headers so normal HTTP errors work.
 func (s *AccountTestService) TestModelTraceAccountConnection(c *gin.Context, accountID int64, model, effort string) error {
-	account, err := s.accountRepo.GetByID(c.Request.Context(), accountID)
-	if err != nil {
-		return err
-	}
-	environment, err := modelTraceEnvironmentForAccount(account, model)
-	if err != nil {
-		return err
-	}
-	round := &modelTraceRound{service: s, accountID: accountID, model: model, mappedModel: account.GetMappedModel(model), fingerprint: AccountRouteFingerprint(account), environment: environment}
-	if _, loaded := s.modelTraceAccounts.LoadOrStore(accountID, struct{}{}); loaded {
-		return infraerrors.Conflict("MODELTRACE_BUSY", "A ModelTrace test is already running for this account")
-	}
-	defer s.modelTraceAccounts.Delete(accountID)
-	challenges, err := modeltrace.Challenges()
-	if err != nil {
-		return err
-	}
-	bank, err := modeltrace.BankMetadata()
-	if err != nil {
-		return err
-	}
-	result := ModelTraceResult{RequestedModel: model, ReasoningEffort: effort, Bank: bank, CreatedAt: time.Now(), Status: "insufficient"}
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("X-Accel-Buffering", "no")
-	stop := startAccountTestSSEKeepalive(c, 10*time.Second)
-	defer stop()
-	s.sendEvent(c, TestEvent{Type: "modeltrace_start", Data: gin.H{"challenges": challenges, "bank": bank}})
-	roundCtx := context.WithValue(c.Request.Context(), modelTraceRoundKey{}, round)
-	err = runModelTraceSamples(roundCtx, challenges, func(ctx context.Context, challenge modeltrace.Challenge) ModelTraceSample {
-		return s.runModelTraceSample(ctx, accountID, model, effort, challenge)
-	}, func(sample ModelTraceSample) {
-		result.Samples = append(result.Samples, sample)
-		s.sendEvent(c, TestEvent{Type: "modeltrace_sample", Data: sample})
+	var stop func()
+	defer func() {
+		if stop != nil {
+			stop()
+		}
+	}()
+	result, err := s.runModelTraceRound(c.Request.Context(), accountID, model, effort, false, func(event TestEvent) {
+		if stop == nil {
+			c.Header("Content-Type", "text/event-stream")
+			c.Header("Cache-Control", "no-cache")
+			c.Header("X-Accel-Buffering", "no")
+			stop = startAccountTestSSEKeepalive(c, 10*time.Second)
+		}
+		s.sendEvent(c, event)
 	})
 	if err != nil {
 		return err
 	}
+	s.sendEvent(c, TestEvent{Type: "modeltrace_complete", Data: result, Success: true})
+	return c.Request.Context().Err()
+}
+
+// The manual SSE endpoint and native scheduled runner share the same sampler,
+// account fence and v6 analysis. Scheduling does not create another detector.
+func (s *AccountTestService) runModelTraceRound(ctx context.Context, accountID int64, model, effort string, scheduled bool, emit func(TestEvent)) (*ModelTraceResult, error) {
+	account, err := s.accountRepo.GetByID(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	environment, err := modelTraceEnvironmentForAccount(account, model)
+	if err != nil {
+		return nil, err
+	}
+	if scheduled && s.modelTraceScheduledUnsupported(account) {
+		return nil, infraerrors.BadRequest("MODELTRACE_SCHEDULE_UNSUPPORTED", "scheduled ModelTrace requires a native fixed API-key text route")
+	}
+	round := &modelTraceRound{service: s, accountID: accountID, model: model, mappedModel: account.GetMappedModel(model), fingerprint: AccountRouteFingerprint(account), environment: environment, scheduled: scheduled}
+	if _, loaded := s.modelTraceAccounts.LoadOrStore(accountID, struct{}{}); loaded {
+		return nil, infraerrors.Conflict("MODELTRACE_BUSY", "A ModelTrace test is already running for this account")
+	}
+	defer s.modelTraceAccounts.Delete(accountID)
+	challenges, err := modeltrace.Challenges()
+	if err != nil {
+		return nil, err
+	}
+	bank, err := modeltrace.BankMetadata()
+	if err != nil {
+		return nil, err
+	}
+	if scheduled && !slices.Contains(bank.Models, round.mappedModel) {
+		result := &ModelTraceResult{RequestedModel: model, ReasoningEffort: effort, Bank: bank, CreatedAt: time.Now(), Status: "insufficient"}
+		assessModelTraceResult(result, round)
+		result.Assessment.Reason = "model_not_in_bank"
+		return result, nil
+	}
+	result := ModelTraceResult{RequestedModel: model, ReasoningEffort: effort, Bank: bank, CreatedAt: time.Now(), Status: "insufficient"}
+	if emit != nil {
+		emit(TestEvent{Type: "modeltrace_start", Data: gin.H{"challenges": challenges, "bank": bank}})
+	}
+	roundCtx := context.WithValue(ctx, modelTraceRoundKey{}, round)
+	err = runModelTraceSamples(roundCtx, challenges, func(ctx context.Context, challenge modeltrace.Challenge) ModelTraceSample {
+		return s.runModelTraceSample(ctx, accountID, model, effort, challenge)
+	}, func(sample ModelTraceSample) {
+		result.Samples = append(result.Samples, sample)
+		result.budgetAdmitted = result.budgetAdmitted || sample.budgetAdmitted
+		if emit != nil {
+			emit(TestEvent{Type: "modeltrace_sample", Data: sample})
+		}
+	})
+	result.budgetAdmitted = result.budgetAdmitted || round.admitted.Load()
+	if err != nil {
+		completeModelTraceResult(&result)
+		assessModelTraceResult(&result, round)
+		return &result, err
+	}
 	// An edit after the last completed sample also invalidates this round's
 	// aggregate. A failed reload never returns the earlier green assumption.
-	current, loadErr := s.accountRepo.GetByID(c.Request.Context(), accountID)
+	current, loadErr := s.accountRepo.GetByID(ctx, accountID)
 	if loadErr != nil {
 		_ = round.changed("account_unavailable")
 	} else {
@@ -245,8 +295,10 @@ func (s *AccountTestService) TestModelTraceAccountConnection(c *gin.Context, acc
 	}
 	completeModelTraceResult(&result)
 	assessModelTraceResult(&result, round)
-	s.sendEvent(c, TestEvent{Type: "modeltrace_complete", Data: result, Success: true})
-	return c.Request.Context().Err()
+	if scheduled {
+		captureModelTraceScope(&result)
+	}
+	return &result, ctx.Err()
 }
 
 func runModelTraceSamples(ctx context.Context, challenges []modeltrace.Challenge, run func(context.Context, modeltrace.Challenge) ModelTraceSample, emit func(ModelTraceSample)) error {
@@ -322,6 +374,11 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 		return sample
 	}
 	sample.Environment = environment
+	var observation *availabilityProbeObservation
+	if round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound); round != nil && round.scheduled {
+		observation = &availabilityProbeObservation{}
+		ctx = context.WithValue(ctx, availabilityProbeSnapshotKey{}, observation)
+	}
 	ctx = context.WithValue(ctx, modelTraceContextKey{}, environment)
 	ctx = withPelicanTestOptions(ctx, pelicanTestOptions{observeOnly: true})
 	ctx, cancel := context.WithCancel(ctx)
@@ -330,7 +387,20 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 	c, _ := gin.CreateTestContext(w)
 	c.Request = (&http.Request{Header: make(http.Header)}).WithContext(ctx)
 	err = s.TestPelicanAccountConnection(c, accountID, model, challenge.Prompt, effort)
+	finished := time.Now().UTC()
+	sample.budgetAdmitted = monitoringProbeWasAdmitted(c.Request.Context())
+	if round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound); round != nil && sample.budgetAdmitted {
+		round.admitted.Store(true)
+	}
 	text, message := parsePelicanOutput(w.Body.String())
+	if observation != nil {
+		// A prepared header/body is only a candidate. Reuse the native
+		// observer's physical request/response association before retaining it.
+		probe := availabilityProbeResult(started, finished, observation, err == nil && message == "" && strings.TrimSpace(text) != "", w.overflow, ctx.Err())
+		if probe.Status == "pass" && probe.AttemptCount == 1 && probe.Scope != nil && probe.Scope.ConnectionScope == "" && probe.identityRoute != nil {
+			sample.Scope, sample.route, sample.observedAt = probe.Scope, probe.identityRoute, finished
+		}
+	}
 	if round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound); round != nil {
 		current, reloadErr := s.accountRepo.GetByID(ctx, accountID)
 		if reloadErr != nil {

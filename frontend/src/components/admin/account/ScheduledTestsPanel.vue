@@ -104,7 +104,7 @@
               {{ t('admin.scheduledTests.enabled') }}
             </label>
           </div>
-          <div v-if="newPelican.question_kind !== UPSTREAM_CACHE_QUESTION" class="flex items-end">
+          <div v-if="newPelican.question_kind !== UPSTREAM_CACHE_QUESTION && newPelican.question_kind !== MODELTRACE_QUESTION" class="flex items-end">
             <div>
               <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
                 <Toggle v-model="newPlan.auto_recover" :disabled="!!newPelican.availability || newPelican.question_kind === TOOL_CALL_QUESTION" />
@@ -116,7 +116,7 @@
             </div>
           </div>
         </div>
-        <PelicanTestFields v-if="pelicanConfig" v-model="newPelican" :model-id="newModel" :account-platform="accountPlatform" :allow-cache-probe="cacheSupported" class="mt-3" />
+        <PelicanTestFields v-if="pelicanConfig" v-model="newPelican" :model-id="newModel" :account-platform="accountPlatform" :allow-cache-probe="cacheSupported" :allow-model-trace="modelTraceSupported" class="mt-3" />
         <MonitoringProbePlanBudget :draft="{ plan_id: 0, account_id: accountId || 0, ...newPlan, model_id: newModel, auto_recover: newAutoRecover, max_results: Number(newPlan.max_results) || 100, ...(pelicanConfig ? { pelican_config: newConfig } : {}) }" :disabled="disabled || creating" />
         <div class="mt-3 flex justify-end gap-2">
           <button
@@ -329,7 +329,7 @@
                   {{ t('admin.scheduledTests.enabled') }}
                 </label>
               </div>
-              <div v-if="editPelican.question_kind !== UPSTREAM_CACHE_QUESTION" class="flex items-end">
+              <div v-if="editPelican.question_kind !== UPSTREAM_CACHE_QUESTION && editPelican.question_kind !== MODELTRACE_QUESTION" class="flex items-end">
                 <div>
                   <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
                     <Toggle v-model="editForm.auto_recover" :disabled="!!editPelican.availability || editPelican.question_kind === TOOL_CALL_QUESTION" />
@@ -341,7 +341,7 @@
                 </div>
               </div>
             </div>
-            <PelicanTestFields v-if="pelicanConfig" v-model="editPelican" :model-id="editModel" :account-platform="accountPlatform" :allow-cache-probe="cacheSupported" class="mt-3" />
+            <PelicanTestFields v-if="pelicanConfig" v-model="editPelican" :model-id="editModel" :account-platform="accountPlatform" :allow-cache-probe="cacheSupported" :allow-model-trace="modelTraceSupported" class="mt-3" />
             <MonitoringProbePlanBudget :draft="{ plan_id: editingPlanId || 0, account_id: accountId || 0, ...editForm, model_id: editModel, auto_recover: editAutoRecover, max_results: Number(editForm.max_results) || 100, ...(pelicanConfig ? { pelican_config: editConfig } : {}) }" :disabled="disabled || updating" />
             <div class="mt-3 flex justify-end gap-2">
               <button
@@ -385,7 +385,7 @@
             </div>
 
             <!-- Results List -->
-            <div v-else class="max-h-64 space-y-2 overflow-y-auto">
+            <div v-else class="space-y-2" :class="results.some(result => result.pelican_config?.question_kind === MODELTRACE_QUESTION) ? '' : 'max-h-64 overflow-y-auto'">
               <div
                 v-for="result in results"
                 :key="result.id"
@@ -413,17 +413,18 @@
                   </span>
                 </div>
 
+                <ModelTraceScheduledResult v-if="result.pelican_config?.question_kind === MODELTRACE_QUESTION" :result="result.pelican_config.modeltrace_result" :model="result.pelican_config.model_id" :validity="result.modeltrace_validity" :can-refresh="true" :loading="reviewingModelTrace === result.id" @refresh="reviewModelTrace(result)" />
                 <ToolCallProbeCard v-if="result.pelican_config?.question_kind === TOOL_CALL_QUESTION" class="mt-2" :result="result.pelican_config.tool_call_result" :model="result.pelican_config.model_id" :validity="result.tool_call_validity" />
                 <UpstreamCacheProbeResult v-if="result.pelican_config?.question_kind === UPSTREAM_CACHE_QUESTION" :value="result.pelican_config.cache_probe_result" :validity="result.cache_probe_validity" :model="result.pelican_config.model_id" :account-id="accountId" />
                 <div v-if="pelicanConfig" class="mt-2 text-xs text-gray-500 dark:text-gray-400">
                   {{ t('admin.accounts.pelicanTest.sourceScheduled') }} · {{ result.pelican_config?.model_id || '—' }} / {{ result.pelican_config?.reasoning_effort || '—' }}
                 </div>
-                <button v-if="pelicanConfig && result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION" type="button" class="mt-2 text-xs text-primary-600" :disabled="disabled" @click="previewResult(result)">
+                <button v-if="pelicanConfig && result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && result.pelican_config?.question_kind !== MODELTRACE_QUESTION" type="button" class="mt-2 text-xs text-primary-600" :disabled="disabled" @click="previewResult(result)">
                   {{ t('admin.accounts.pelicanTest.preview') }}
                 </button>
-                <MonitoringProbeBudgetNotice v-if="result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && resultBudgetDeferral(result)" :deferral="resultBudgetDeferral(result)!" :title="t('modelTrace.budgetPaused')" class="mt-2" data-testid="scheduled-budget-deferral" />
+                <MonitoringProbeBudgetNotice v-if="result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && result.pelican_config?.question_kind !== MODELTRACE_QUESTION && resultBudgetDeferral(result)" :deferral="resultBudgetDeferral(result)!" :title="t('modelTrace.budgetPaused')" class="mt-2" data-testid="scheduled-budget-deferral" />
                 <!-- Response / Error (collapsible) -->
-                <div v-if="result.error_message && result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && stateProbeVerdict(result) !== 'degraded' && !resultBudgetDeferral(result)" class="mt-2">
+                <div v-if="result.error_message && result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && result.pelican_config?.question_kind !== MODELTRACE_QUESTION && stateProbeVerdict(result) !== 'degraded' && !resultBudgetDeferral(result)" class="mt-2">
                   <div
                     class="cursor-pointer text-xs font-medium text-red-600 dark:text-red-400"
                     @click="toggleResultDetail(result.id)"
@@ -501,9 +502,10 @@ import PelicanTestFields from './PelicanTestFields.vue'
 import MonitoringProbeBudgetNotice from './MonitoringProbeBudgetNotice.vue'
 import MonitoringProbePlanBudget from './MonitoringProbePlanBudget.vue'
 import ToolCallProbeCard from './ToolCallProbeCard.vue'
+import ModelTraceScheduledResult from './ModelTraceScheduledResult.vue'
 import UpstreamCacheProbeResult from '../operations/UpstreamCacheProbeResult.vue'
 import { validUpstreamCacheScheduleInput } from '@/api/admin/upstreamCacheProbe'
-import { STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, UPSTREAM_CACHE_QUESTION, stateProbeVerdict, toolCallVerdict, validToolCallEvidenceLifetime, type StateProbeVerdict } from '@/utils/intelligenceTest'
+import { STATE_PROBE_QUESTION, TOOL_CALL_QUESTION, UPSTREAM_CACHE_QUESTION, MODELTRACE_QUESTION, stateProbeVerdict, toolCallVerdict, validToolCallEvidenceLifetime, type StateProbeVerdict } from '@/utils/intelligenceTest'
 import { validAvailability } from '@/utils/availability'
 import type { PelicanTestConfig, ScheduledTestPlan, ScheduledTestResult } from '@/types'
 
@@ -520,7 +522,7 @@ const probeVerdictClass: Record<StateProbeVerdict, string> = {
 }
 const resultBudgetDeferral = (result: ScheduledTestResult) => result.budget_deferral ?? result.quality_judgment?.budget_deferral
 const statusClass = (result: ScheduledTestResult) => {
-  if (result.pelican_config?.question_kind === UPSTREAM_CACHE_QUESTION) return probeVerdictClass.inconclusive
+  if (result.pelican_config?.question_kind === MODELTRACE_QUESTION || result.pelican_config?.question_kind === UPSTREAM_CACHE_QUESTION) return probeVerdictClass.inconclusive
   if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) {
     const verdict = toolCallVerdict(result.pelican_config.tool_call_result)
     return probeVerdictClass[verdict === 'pass' ? 'healthy' : verdict === 'fail' ? 'degraded' : 'inconclusive']
@@ -533,6 +535,7 @@ const statusClass = (result: ScheduledTestResult) => {
   return 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400'
 }
 const statusLabel = (result: ScheduledTestResult) => {
+  if (result.pelican_config?.question_kind === MODELTRACE_QUESTION) return t('modelTrace.schedule.title')
   if (result.pelican_config?.question_kind === UPSTREAM_CACHE_QUESTION) return t('admin.groupCacheTest.upstream.schedule.observation')
   if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) return t(`admin.accounts.pelicanTest.tool.${toolCallVerdict(result.pelican_config.tool_call_result)}`)
   const verdict = stateProbeVerdict(result)
@@ -560,6 +563,7 @@ const emit = defineEmits<{
   (e: 'preview', result: ScheduledTestResult): void
   (e: 'history', results: ScheduledTestResult[]): void
 }>()
+const modelTraceSupported = computed(() => props.accountType === 'apikey' && ['openai', 'anthropic'].includes(props.accountPlatform ?? ''))
 const cacheSupported = computed(() => props.accountType === 'apikey' && ['openai', 'anthropic', 'gemini'].includes(props.accountPlatform ?? ''))
 
 const configDefaults = (): PelicanTestConfig => ({ prompt: '', reasoning_effort: 'medium', parallel_count: 1, ...props.pelicanConfig })
@@ -605,8 +609,8 @@ const newPlan = reactive({
   auto_recover: false
 })
 
-const newAutoRecover = computed(() => newPelican.value.question_kind === UPSTREAM_CACHE_QUESTION ? false : newPlan.auto_recover)
-const editAutoRecover = computed(() => editPelican.value.question_kind === UPSTREAM_CACHE_QUESTION ? false : editForm.auto_recover)
+const newAutoRecover = computed(() => newPelican.value.question_kind === UPSTREAM_CACHE_QUESTION || newPelican.value.question_kind === MODELTRACE_QUESTION ? false : newPlan.auto_recover)
+const editAutoRecover = computed(() => editPelican.value.question_kind === UPSTREAM_CACHE_QUESTION || editPelican.value.question_kind === MODELTRACE_QUESTION ? false : editForm.auto_recover)
 const newModel = computed(() => newPelican.value.question_kind === UPSTREAM_CACHE_QUESTION ? newPlan.model_id.trim() : newPlan.model_id)
 const editModel = computed(() => editPelican.value.question_kind === UPSTREAM_CACHE_QUESTION ? editForm.model_id.trim() : editForm.model_id)
 function configForModel(config: PelicanTestConfig, model: string): PelicanTestConfig {
@@ -620,6 +624,9 @@ const newConfig = computed(() => configForModel(newPelican.value, newModel.value
 const editConfig = computed(() => configForModel(editPelican.value, editModel.value))
 
 function pelicanAvailabilityValid(config: PelicanTestConfig) {
+  if (config.question_kind === MODELTRACE_QUESTION) return modelTraceSupported.value && config.modeltrace?.version === 1 && (config.modeltrace.evidence_valid_for_seconds === 0 || validToolCallEvidenceLifetime(config.modeltrace.evidence_valid_for_seconds)) &&
+    !config.quality && !config.availability && !config.cache_probe && !config.prompt_mode && config.parallel_count === 1 && !config.model_ids?.length && config.test_channel !== 'bps'
+  if (config.modeltrace) return false
   if (config.question_kind === UPSTREAM_CACHE_QUESTION) return cacheSupported.value && !!config.cache_probe && validUpstreamCacheScheduleInput(config.cache_probe) &&
     !config.availability && !config.quality && config.parallel_count === 1 && !config.model_ids?.length && !config.prompt_mode &&
     !config.tool_call_token_budget && !config.tool_call_evidence_valid_for_seconds && config.test_channel !== 'bps'
@@ -629,8 +636,8 @@ function pelicanAvailabilityValid(config: PelicanTestConfig) {
 }
 watch(() => !!newPelican.value.availability, enabled => { if (enabled) newPlan.auto_recover = false }, { flush: 'sync' })
 watch(() => !!editPelican.value.availability, enabled => { if (enabled) editForm.auto_recover = false }, { flush: 'sync' })
-watch(() => newPelican.value.question_kind, kind => { if (kind === TOOL_CALL_QUESTION || kind === UPSTREAM_CACHE_QUESTION) newPlan.auto_recover = false }, { flush: 'sync' })
-watch(() => editPelican.value.question_kind, kind => { if (kind === TOOL_CALL_QUESTION || kind === UPSTREAM_CACHE_QUESTION) editForm.auto_recover = false }, { flush: 'sync' })
+watch(() => newPelican.value.question_kind, kind => { if (kind === TOOL_CALL_QUESTION || kind === UPSTREAM_CACHE_QUESTION || kind === MODELTRACE_QUESTION) newPlan.auto_recover = false }, { flush: 'sync' })
+watch(() => editPelican.value.question_kind, kind => { if (kind === TOOL_CALL_QUESTION || kind === UPSTREAM_CACHE_QUESTION || kind === MODELTRACE_QUESTION) editForm.auto_recover = false }, { flush: 'sync' })
 
 const resetNewPlan = () => {
   newPlan.model_id = props.defaultModel || ''
@@ -691,6 +698,7 @@ const handleCreate = async () => {
 const handleToggleEnabled = async (plan: ScheduledTestPlan, enabled: boolean) => {
   if (props.disabled) return
   revision++
+  withdrawModelTrace(plan.id)
   try {
     const updated = await scheduledTestsAPI.update(plan.id, { enabled })
     const index = plans.value.findIndex((p) => p.id === plan.id)
@@ -721,6 +729,7 @@ const handleEdit = async () => {
   if (!editingPlanId.value || !editModel.value || !editForm.cron_expression || (props.pelicanConfig && !pelicanAvailabilityValid(editConfig.value))) return
   if (props.disabled || updating.value) return
   revision++
+  withdrawModelTrace(editingPlanId.value)
   updating.value = true
   try {
     const updated = await scheduledTestsAPI.update(editingPlanId.value, {
@@ -802,6 +811,27 @@ const toggleResultDetail = (resultId: number) => {
   } else {
     expandedResultIds.add(resultId)
   }
+}
+const reviewingModelTrace = ref<number | null>(null)
+function withdrawModelTrace(planId?: number) {
+  results.value = results.value.map(row => row.pelican_config?.question_kind === MODELTRACE_QUESTION && (planId === undefined || row.plan_id === planId) ? { ...row, modeltrace_validity: undefined } : row)
+  emit('history', results.value)
+}
+const reviewModelTrace = async (result: ScheduledTestResult) => {
+  if (props.disabled || reviewingModelTrace.value !== null) return
+  const accountId = props.accountId, version = resultsRequestId, configRevision = revision
+  // A refresh failure must withdraw the prior green immediately.
+  withdrawModelTrace(result.plan_id)
+  reviewingModelTrace.value = result.id
+  try {
+    const full = await scheduledTestsAPI.getResult(result.plan_id, result.id)
+    if (alive && props.show && props.accountId === accountId && version === resultsRequestId && configRevision === revision) {
+      results.value = results.value.map(row => row.id === result.id ? full : row)
+      emit('history', results.value)
+    }
+  } catch (error: unknown) {
+    appStore.showError(error instanceof Error ? error.message : t('modelTrace.schedule.reasons.not_reviewed'))
+  } finally { reviewingModelTrace.value = null }
 }
 const previewResult = async (result: ScheduledTestResult) => {
   if (props.disabled) return

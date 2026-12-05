@@ -1,5 +1,6 @@
 import { apiClient } from '../client'
 import type { UpstreamCacheProbeRun, UpstreamCacheProbeValidity } from './upstreamCacheProbe'
+import type { ModelTraceResult, ModelTraceProbeValidity } from './modelTrace'
 import type { MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
 import type { GroupProcurementPolicy, ScheduledTestResult, ToolCallProbeResult } from '@/types'
 import type { UpstreamAttemptMetrics, UpstreamAttemptCacheMetrics, UpstreamAttemptOutputMetrics, UpstreamWaitSet } from './upstreamOperations'
@@ -67,6 +68,7 @@ export interface ProcurementClassification extends ProcurementRequestScope {
   tool_call_observation?: ProcurementToolCallObservation
   traffic_observation?: ProcurementSourceTrafficObservation
   cache_probe_observation?: ProcurementCacheProbeObservation
+  modeltrace_observation?: ProcurementModelTraceObservation
   product_procurement?: {
     source_observation?: ProcurementSourceObservation
     source_approval?: { version: 1; mapping_id: number; local_group_id: number; state: 'pass' | 'fail' | 'unknown' }
@@ -97,6 +99,11 @@ export interface ProcurementCacheProbeObservation {
   version: 1; status: 'not_observed' | 'historical' | 'invalid_record'; scope_status: 'matching' | 'different' | 'unknown'
   plan_id?: number; result_id?: number; started_at?: string; finished_at?: string
   run?: UpstreamCacheProbeRun; validity?: UpstreamCacheProbeValidity
+}
+export interface ProcurementModelTraceObservation {
+  version: 1; status: 'not_observed' | 'historical'; scope_status: 'matching' | 'different' | 'unknown'
+  plan_id?: number; result_id?: number; started_at?: string; finished_at?: string
+  run?: ModelTraceResult; validity?: ModelTraceProbeValidity
 }
 export interface ProcurementSourceObservation extends ProcurementSourceObservationSelection {
   version: 1; state: 'matching' | 'mapping_changed' | 'source_unavailable' | 'scope_unconfirmed'; reason?: string; selection: string; valid_until: string | null; dispatchable: false

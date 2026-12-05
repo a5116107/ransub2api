@@ -7,6 +7,7 @@ import ScheduledTestsPanel from '../ScheduledTestsPanel.vue'
 import MonitoringProbePlanBudget from '../MonitoringProbePlanBudget.vue'
 import { scheduledTestsAPI } from '@/api/admin/scheduledTests'
 import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 vi.mock('@/api/admin/scheduledTests', () => {
@@ -19,6 +20,48 @@ function mountPanel(pelican = true) {
   return mount(ScheduledTestsPanel, { props: { show: true, embedded: pelican, accountId: 42, accountType: 'apikey', accountPlatform: 'openai', modelOptions: [], defaultModel: 'gpt-6-astra', ...(pelican ? { pelicanConfig: config } : {}) }, global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, ConfirmDialog: true, Select: true, Input: true, Toggle: true, Icon: true, HelpTooltip: true, PelicanTestFields: true } } })
 }
 describe('shared scheduled test plans for Pelican', () => {
+  it('saves a v6 account plan without recovery or quality actions', async () => {
+    const wrapper = mountPanel(); await flushPromises()
+    const vm = wrapper.vm as any
+    vm.newPelican = { question_kind: 'modeltrace', prompt: '', parallel_count: 1, reasoning_effort: 'low', modeltrace: { version: 1, evidence_valid_for_seconds: 3600 } }
+    vm.newPlan.auto_recover = true
+    vi.mocked(scheduledTestsAPI.create).mockResolvedValue(plan as any)
+    await vm.handleCreate()
+    expect(scheduledTestsAPI.create).toHaveBeenCalledWith(expect.objectContaining({ auto_recover: false, pelican_config: expect.objectContaining({ question_kind: 'modeltrace' }) }))
+    wrapper.unmount()
+  })
+  it('withdraws a current fingerprint before a failed detail refresh and recovers on retry', async () => {
+    const { run, validity } = modelTraceScheduledFixture()
+    const result = { id: 17, plan_id: 4, status: 'success', modeltrace_validity: validity, pelican_config: { question_kind: 'modeltrace', model_id: 'public-model', modeltrace_result: run } }
+    vi.mocked(scheduledTestsAPI.listByAccount).mockResolvedValue([plan] as any)
+    vi.mocked(scheduledTestsAPI.listResults).mockResolvedValue([result] as any)
+    const wrapper = mountPanel(); await flushPromises()
+    const vm = wrapper.vm as any
+    vi.mocked(scheduledTestsAPI.getResult).mockRejectedValueOnce(new Error('HTTP 503'))
+    await vm.reviewModelTrace(result)
+    expect(vm.results[0].modeltrace_validity).toBeUndefined()
+    expect((wrapper.emitted('history')!.at(-1)![0] as any[])[0].modeltrace_validity).toBeUndefined()
+    vi.mocked(scheduledTestsAPI.getResult).mockResolvedValueOnce(result as any)
+    await vm.reviewModelTrace(result)
+    expect(vm.results[0].modeltrace_validity).toEqual(validity)
+    wrapper.unmount()
+  })
+  it('does not restore an in-flight old conclusion after changing the rule', async () => {
+    const { run, validity } = modelTraceScheduledFixture()
+    const result = { id: 17, plan_id: 4, status: 'success', modeltrace_validity: validity, pelican_config: { question_kind: 'modeltrace', modeltrace_result: run } }
+    vi.mocked(scheduledTestsAPI.listByAccount).mockResolvedValue([plan] as any)
+    vi.mocked(scheduledTestsAPI.listResults).mockResolvedValue([result] as any)
+    const wrapper = mountPanel(); await flushPromises()
+    const vm = wrapper.vm as any
+    let resolve!: (value: unknown) => void
+    vi.mocked(scheduledTestsAPI.getResult).mockImplementationOnce(() => new Promise(r => { resolve = r }) as any)
+    const pending = vm.reviewModelTrace(result)
+    vi.mocked(scheduledTestsAPI.update).mockResolvedValueOnce({ ...plan, enabled: false } as any)
+    await vm.handleToggleEnabled(plan, false)
+    resolve(result); await pending
+    expect(vm.results[0].modeltrace_validity).toBeUndefined()
+    wrapper.unmount()
+  })
   it('creates and edits a fixed-account cache plan with the same model in the budget draft and saved settings', async () => {
     const run = upstreamCacheResult()
     const cache = { prompt: '', reasoning_effort: '', parallel_count: 1, question_kind: 'upstream_cache', cache_probe: { ...run.settings, model: plan.model_id }, cache_probe_result: run }

@@ -1,6 +1,15 @@
 import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import type { MonitoringProbeBudgetDeferral } from '@/types/monitoringProbeBudget'
+import type { ProcurementRequestScope } from './procurementCatalog'
+
+export interface ModelTraceProbeSettings { version: 1; evidence_valid_for_seconds: number }
+export interface ModelTraceProbeValidity {
+  version: number; state: 'consistent' | 'different' | 'unknown'; reason: string; identity: 'unknown'
+  evaluated_at: string; valid_until: string | null
+  route: { status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string }
+  readStarted?: number
+}
 
 export interface ModelTraceChallenge {
   id: string
@@ -43,6 +52,7 @@ export interface ModelTraceAnalysis {
 }
 
 export interface ModelTraceSample {
+  scope?: ProcurementRequestScope['scope']
   challenge: ModelTraceChallenge
   text: string
   mapped_model: string
@@ -70,6 +80,11 @@ export interface ModelTraceAssessment {
 }
 
 export interface ModelTraceResult {
+  rule_version?: string
+  valid_for_seconds?: number
+  observed_at?: string
+  finished_at?: string
+  scope?: ProcurementRequestScope['scope']
   requested_model: string
   reasoning_effort: string
   bank: ModelTraceBank
@@ -80,6 +95,37 @@ export interface ModelTraceResult {
   created_at: string
   budget_deferral?: MonitoringProbeBudgetDeferral
   assessment?: ModelTraceAssessment
+}
+
+const validityReasons: Readonly<Record<string, ModelTraceProbeValidity['state']>> = {
+  fingerprint_consistent: 'consistent', fingerprint_different: 'different', measurement_unconfirmed: 'unknown', measurement_superseded: 'unknown', measurement_running: 'unknown', rule_paused: 'unknown', rule_changed: 'unknown',
+  route_unconfirmed: 'unknown', route_changed: 'unknown', account_unavailable: 'unknown', historical_only: 'unknown', measurement_expired: 'unknown', fingerprint_bank_changed: 'unknown',
+  model_not_in_bank: 'unknown', outside_library_or_incompatible: 'unknown', insufficient_margin_over_rival: 'unknown', below_absolute_probability_floor: 'unknown',
+  sample_disagreement: 'unknown', environment_modified: 'unknown', samples_incomplete: 'unknown'
+}
+
+// This checks the versioned server projection, not a client-side classifier.
+// No status, percentage or historical result grants model identity or admission.
+export function validModelTraceValidity(run: ModelTraceResult | null | undefined, v: ModelTraceProbeValidity | undefined, observedAt?: string): v is ModelTraceProbeValidity {
+  if (!v || v.version !== 1 || v.identity !== 'unknown' || !Object.prototype.hasOwnProperty.call(validityReasons, v.reason) || v.state !== validityReasons[v.reason] ||
+    !Number.isFinite(Date.parse(v.evaluated_at)) || observedAt !== undefined && v.evaluated_at !== observedAt ||
+    !v.route || !['matching', 'changed', 'unavailable', 'unknown'].includes(v.route.status) || typeof v.route.reason !== 'string' ||
+    Object.keys(v.route).some(k => !['status', 'reason'].includes(k)) ||
+    v.valid_until !== null && (typeof v.valid_until !== 'string' || !Number.isFinite(Date.parse(v.valid_until)))) return false
+  if (v.state === 'unknown') return !['fingerprint_consistent', 'fingerprint_different'].includes(v.reason)
+  const a = run?.assessment, scope = run?.scope
+  return !!run && v.route.status === 'matching' && v.route.reason === 'route_matches' && !!scope && scope.capability === 'text' && scope.stream === true &&
+    run.status === 'complete' && run.disagreement === false && !run.budget_deferral && run.bank?.algorithm === 'modeltrace-absolute-dominance-v6' &&
+    run.analysis?.algorithm === run.bank.algorithm && run.analysis.decision === 'accept' && run.analysis.used_outputs === 3 &&
+    !!a && a.version === 1 && a.identity === 'unknown' && a.dispatchable === false && a.route_continuity === 'configuration_consistent' && a.library_coverage === 'covered' &&
+    scope.model === a.mapped_model && Array.isArray(run.bank.models) && run.bank.models.includes(a.mapped_model) &&
+    a.candidate_alignment === (v.state === 'consistent' ? 'matching' : 'different') &&
+    (v.state === 'consistent' ? run.analysis.prediction === a.mapped_model : !!run.analysis.prediction && run.analysis.prediction !== a.mapped_model) &&
+    Array.isArray(run.samples) && run.samples.length === 3 && run.samples.every(s => s?.accepted === true && !s.error && !s.budget_deferral && s.mapped_model === a.mapped_model && s.environment?.system_prompt === 'none' && s.environment.oauth === false) &&
+    Number.isSafeInteger(run.valid_for_seconds) && run.valid_for_seconds! >= 60 && run.valid_for_seconds! <= 604800 && typeof run.rule_version === 'string' && Number.isFinite(Date.parse(run.rule_version)) &&
+    typeof run.observed_at === 'string' && typeof run.finished_at === 'string' && Number.isFinite(Date.parse(run.finished_at)) &&
+    Date.parse(run.observed_at) <= Date.parse(run.finished_at) && Date.parse(run.finished_at) <= Date.parse(v.evaluated_at) &&
+    typeof v.valid_until === 'string' && Date.parse(v.valid_until) === Date.parse(run.observed_at) + run.valid_for_seconds! * 1000 && Date.parse(v.valid_until) > Date.parse(v.evaluated_at)
 }
 
 type ModelTraceEvent =

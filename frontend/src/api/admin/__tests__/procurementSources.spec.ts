@@ -5,6 +5,7 @@ import type { ProcurementPreview } from '../procurementCatalog'
 import { previewProcurementManagement, saveProcurementManagement } from '../procurementCatalog'
 import { sourceTrafficFixture } from './sourceTraffic.fixture'
 import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
 import { listProcurementSources, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
 
 vi.mock('../../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
@@ -48,6 +49,44 @@ function monitoringFixture(): ProcurementPreview {
     availability_evidence: { version: 1, status: 'not_configured', reason: 'availability_not_configured', evaluated_at: observed, valid_until: null, rule_count: 0, confirmed_rules: 0 }
   }] }
 }
+
+describe('registered-source behavioral fingerprint history', () => {
+  it.each(['matching', 'different', 'not-observed', 'expired', 'unknown'])('reads %s without invoking detection or awarding eligibility', async scenario => {
+    const data = monitoringFixture(), entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low' }
+    const { run, validity } = modelTraceScheduledFixture()
+    run.requested_model = entry.model
+    validity.evaluated_at = data.observed_at
+    run.observed_at = run.finished_at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    validity.valid_until = new Date(Date.parse(run.observed_at) + 3600000).toISOString()
+    if (scenario === 'unknown' || scenario === 'expired') { validity.state = 'unknown'; validity.reason = scenario === 'expired' ? 'measurement_expired' : 'measurement_unconfirmed' }
+    if (scenario === 'different') entry.reasoning_effort = 'high'
+    const row = data.results[0]!
+    row.scope = sourceMonitoringCommand(sourceFixture(), entry, true).requests[0]!.scope
+    row.modeltrace_observation = scenario === 'not-observed' ? { version: 1, status: 'not_observed', scope_status: 'unknown' } : {
+      version: 1, status: 'historical', scope_status: scenario === 'different' ? 'different' : 'matching', plan_id: 2, result_id: 3, started_at: run.observed_at, finished_at: run.finished_at, run, validity }
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = await readProcurementSourceMonitoring(sourceFixture(), entry, true)
+    expect(read.result.modeltrace_observation?.status).toBe(scenario === 'not-observed' ? 'not_observed' : 'historical')
+    expect(read.result.qualification).toBe('not_evaluated')
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+  it.each(['scope', 'identity', 'future-version', 'time', 'unconfirmed-source'])('rejects contradictory %s evidence', async scenario => {
+    const data = monitoringFixture(), entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low' }, { run, validity } = modelTraceScheduledFixture()
+    validity.evaluated_at = data.observed_at; run.requested_model = entry.model
+    run.observed_at = run.finished_at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    validity.valid_until = new Date(Date.parse(run.observed_at) + 3600000).toISOString()
+    const row = data.results[0]!
+    row.scope = sourceMonitoringCommand(sourceFixture(), entry, true).requests[0]!.scope
+    row.modeltrace_observation = { version: 1, status: 'historical', scope_status: 'matching', plan_id: 2, result_id: 3, started_at: run.observed_at, finished_at: run.finished_at, run, validity }
+    if (scenario === 'scope') entry.reasoning_effort = 'high'
+    if (scenario === 'identity') Object.assign(validity, { identity: 'verified' })
+    if (scenario === 'future-version') validity.version = 2
+    if (scenario === 'time') validity.evaluated_at = 'invalid'
+    if (scenario === 'unconfirmed-source') Object.assign(row.source_observation!, { state: 'source_unavailable', reason: 'mapping_paused', valid_until: null })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).rejects.toThrow()
+  })
+})
 
 describe('registered-source cache history', () => {
   it.each(['matching', 'different', 'unknown', 'legacy-route', 'measured-miss', 'deferred', 'not-observed', 'invalid-record'])('keeps %s evidence historical and read-only', async scenario => {

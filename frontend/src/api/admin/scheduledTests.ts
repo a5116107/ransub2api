@@ -5,6 +5,7 @@
 
 import { apiClient } from '../client'
 import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity } from './upstreamCacheProbe'
+import { validModelTraceValidity } from './modelTrace'
 import type {
   ScheduledTestPlan,
   ScheduledTestResult,
@@ -13,6 +14,9 @@ import type {
 } from '@/types'
 
 function readResult<T extends ScheduledTestResult>(result: T): T {
+  if (result.modeltrace_validity !== undefined && (result.pelican_config?.question_kind !== 'modeltrace' || !validModelTraceValidity(result.pelican_config.modeltrace_result, result.modeltrace_validity))) {
+    result = { ...result, modeltrace_validity: undefined }
+  }
   const config = result.pelican_config
   if (config?.cache_probe_result !== undefined) {
     try {
@@ -104,6 +108,7 @@ export async function getResult(planId: number, resultId: number): Promise<Sched
   const started = performance.now()
   const { data } = await apiClient.get<ScheduledTestResult>(`/admin/scheduled-test-plans/${planId}/results/${resultId}`)
   if (data.tool_call_validity) data.tool_call_validity = { ...data.tool_call_validity, readStarted: started }
+  if (data.modeltrace_validity) data.modeltrace_validity = { ...data.modeltrace_validity, readStarted: started }
   return readResult(data)
 }
 

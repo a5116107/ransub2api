@@ -126,6 +126,33 @@ type ProcurementCacheProbeObservation struct {
 	Validity    *UpstreamCacheProbeValidity `json:"validity,omitempty"`
 }
 
+// Behavioral consistency stays separate from answer quality and eligibility.
+// A source observation reads the original account/model history; it sends no probe.
+type ProcurementModelTraceObservation struct {
+	Version     int                      `json:"version"`
+	Status      string                   `json:"status"`
+	ScopeStatus string                   `json:"scope_status"`
+	PlanID      int64                    `json:"plan_id,omitempty"`
+	ResultID    int64                    `json:"result_id,omitempty"`
+	StartedAt   *time.Time               `json:"started_at,omitempty"`
+	FinishedAt  *time.Time               `json:"finished_at,omitempty"`
+	Run         *ModelTraceResult        `json:"run,omitempty"`
+	Validity    *ModelTraceProbeValidity `json:"validity,omitempty"`
+}
+
+func ProcurementModelTraceScopeStatus(run *ModelTraceResult, account *Account, request ProfitPreviewRequestScope) string {
+	if !modelTraceCompleteScope(run) || account == nil || account.ID != request.AccountID || run.RequestedModel != request.PublicModel || request.Scope.Model != request.PublicModel {
+		return "unknown"
+	}
+	expected, actual := request.Scope, *run.Scope
+	expected.Model = account.GetMappedModel(request.PublicModel)
+	expected.Version, actual.Version = 0, 0
+	if expected != actual {
+		return "different"
+	}
+	return "matching"
+}
+
 func ProcurementCacheProbeScopeStatus(run *UpstreamCacheProbeRun, account *Account, request ProfitPreviewRequestScope) string {
 	if run == nil || account == nil || account.ID != run.AccountID || request.AccountID != run.AccountID || request.PublicModel != run.Settings.Model || request.Scope.Model != request.PublicModel {
 		return "unknown"

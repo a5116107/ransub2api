@@ -6802,3 +6802,20 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 最终Linux同源PG14/Redis7差量/真实管理员HTTP/serializable稳定性260.714s exit0，CGO0非race；后续repository unit,integration vet exit0，容器5d1e67d6c539自动退出。DB/Redis先于纯静态退出时已无SQL消费者，首网络回收守卫发现仍有1个Linux vet消费者而保留，未强删；消费者退出后按task/0消费者移除网络3696ad967fcb。PG14 efb662433929/Redis c1fc6b79b510按ID/label/AutoRemove正常stop并消失，两个已记录匿名卷均不存在。Win原PG已smart stop，无本任务常驻服务/构建副本；最小正负证据和共享缓存、历史拒删项保留。
 - 12.1.83/C2.5本地子验收done，原STATE保持99行/8192字节内与28项20done/8进行中；.4保持done，不用新增子项抬高分母。仅人工确认、旧只读合同与未核边界保持；无schema/worker/第二写入器/新TODO。统一当前开发分支提交推送（subject含skip ci），不CI/PR/发行/生产；下一项仍是C1/C2完整精确资格和原auto维护接线，严格身份/缓存证据、D8混版/持续增长及生产观察未据此关闭。
+
+## 2026-12-05 C1/C2模型验真准入口径
+
+- 用户明确选择“答题通过＋v6指纹一致，明确标注非身份认证”。自动行为资格不再因缺官方身份证据一概冻结；身份字段仍unknown，不以行为概率代替认证。价格/可用/缓存及原保护继续必经。先补原生定时v6的持久/预算/范围证据生产链，再接C1资格交集和C2 auto；同一分支/功能PR，不新建worker或平行实现。当前唯一H树aeff8069b已与自有origin一致、初始工作区clean；上一轮为有源码/验证/交付的progress，非无进展等待。
+
+## 2026-12-05 C1.1原定时v6行为证据接入与验收
+
+- 承接aeff8069b唯一H树的未提交接线，按用户已确认的“答题通过＋v6一致、非身份认证”完成其前置证据链。原ModelTrace手动SSE与原ScheduledTestPlan/Result共用三题采样/算法/预算/同账号围栏；原runner持久私有route与规则修订，原source只读同事务消费最新记录，无新表/worker/凭据缓存或第二引擎。scope、映射模型、三样本、实际出站及库/算法版本都不能借邻近结果；时效从最早有效物理观测起算。未收录及不透明/不支持路线不消耗三题兜底，手动诊断保持原语义。
+- 新回归先红：缺scope/缺样本/错误模型/环境/未来完成时间等8变体被旧接线误标consistent，首发预算拒绝缺zero-send标记；保留红输出后原位补完整证据校验和原availability物理关联、预算admitted标记，未改评分阈值或用量口径。其后补最新尝试/当前运行中拒旧、原规则/固定组/Key与私有hash复核；新失败不得回找旧绿。用户identity始终unknown、dispatchable仍false。
+- 真实PG首次fixture未执行业务：外部DSN使用postgresql而原隔离建库助手要求postgres；改连接URI协议为原约定，不改产品。次轮实际HTTP已发送后SaveSettings因fixture未带返回revision触发CAS拒绝；改沿原返回policy复用修订，不放宽CAS。随后Win PG/race完成70.387s、加入来源/运行中/旧结果拒绝75.109s，扩大原ModelTrace/工具/缓存/来源回归156.159s均exit0。参考正例91秒与最终三协议150.320s分别通过；最新Linux原生PG14三协议162.169s exit0（CGO0非race），其前136.413s属单场景阶段证据。
+- 最终PG每轮：原自动runner三协议各三次实际HTTP（9次/63实际Token），全部保存/独立读回当前线路；另一个隔离库内预算局部中止、换组停止与公开参考正例总8次/56实际Token。原人工停用、手动备注与来源关系保持、0下游usage；同scope来源读回不发请求，流式变更不借旧、源登记变化/换Key撤旧、修复恢复、进行中/暂停/新失败及篡改hash均中性。公开训练回答只验证链路/算法兼容，非真实供应商盲测或模型认证。JSON不保存回答/题干/凭据/私有route。
+- Windows扩大服务/管理端双轮race：go test -race -json -tags unit ./internal/service ./internal/handler/admin -run '^(TestModelTrace|TestMonitoringProbe(Coverage|Evidence|Plan)|TestProcurement(Source|ModelTrace)|TestQualityMeasurement|TestQualityRoute|TestToolCall|TestUpstreamCache|TestPelican|TestScheduledTest)' -count=2 -timeout=6m，exit0/2910pass/0fail/skip/race、墙时237.281s；原Linux服务/管理端相关双轮4.653s/0.027s exit0，后端四包vet及原完整规则lint 0 issues，未加nolint/过滤规则。新增三协议测试后的仓储静态收口另见后文。使用原缓存、并发2，未运行CI。
+- 前端原账号“定时测试”提供v6及有效期，原预算预演按三物理调用和证据窗口计算；原历史/来源卡统一显示当前一致/不同/待核及明确非身份认证。刷新503、规则编辑/暂停和scope变化先撤旧；晚到的旧请求不能复活新配置的绿色，历史轮询也重新复核当前证据。12文件最终470测试、vue-tsc exit0；23相关TS/Vue完整ESLint零警告（后续4变更路径复核通过）。第一次数组传参经pnpm.cmd被合成单参数、第二次直接Node缺pnpm的parser解析环境，均exit2；沿原pnpm exec显式文件列表通过，未改依赖/规则。
+- Vite write=false完整内存生产构建1854模块/299输出exit0，最终61.480s，无dist副本；保留原Browserslist、动态/静态混合导入及Node shell提示。Edge实际原组件/API客户端，读取PG导出的原合同与来源证据，中英×390/1440×明暗8组合，每格定时10项/来源7项（136检查）、8次明确fixture保存；键盘、有效期59拒绝/3600保存及读回、当前正例、503撤旧/恢复、请求范围变化/无横溢均通过，页面异常及未预期API为0。定时刷新状态用显式合成投影，来源直接用PG导出正例，均非生产；截图/最小日志沿原evidence/sub2api-v2211-integration/modeltrace-scheduled-*与modeltrace-source-*。
+- 最终任务40份源码/测试LF归一SHA256=e1df1471bf2af6d7fb9203e7f46e67cb3c0ef61e7c74b2f772244e2cf2db46a9。原C1.1子验收本地done，28项仍20done/8open；C1.2准确范围模型门与完整资格、缓存要求和C2显式auto仍未交付，不以此指纹接线冒充自动入池。原文档12.1.84原位更新、下一项12.1.85。沿当前开发分支commit/push含skip ci；不PR/发行/生产，无schema变更；回退旧应用前须暂停modeltrace计划，不能让旧runner当HTML题运行。
+- 本轮Win PG55441已确认无其他客户端后smart stop；三依赖容器9d6f15bc243d/9b83569dfccf/d04b87ff8001按ID/task/AutoRemove正常stop，Linux私网73a4324b5ceb无消费者后已移除。Vite/Edge finally已退出，10370B本轮browser脚本已删除；兼容Go/pnpm缓存、原PG数据与最小证据保留，未动他项目及历史拒删项。Linux纯vet/build退出后补最终状态，不把未完成命令报通过。
+- 最终新增三协议fixture后的仓储vet/lint exit0/0 issues；Linux同H源四包unit,integration vet与全部cmd构建exit0，Windows同范围vet/完整lint和全部cmd构建exit0。复用此前服务未变范围，不再重跑2910；Linux不支持race的范围仍未冒充Win race。纯静态消费者均已退出，本轮容器/私网/端口为0，两个已记录Linux匿名卷均不存在。STATE首次按编码前长度检查忽略Windows换行转换、实际检查发现超预算，原位固定LF落盘后实际字节合规，无拆分/第二状态账本。

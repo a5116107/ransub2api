@@ -4,12 +4,27 @@ import { getResult, listPelicanHistory, listResults } from '../scheduledTests'
 import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { createQualityPreset, listQualityPresets, updateQualityPreset } from '../accountQuality'
 import { configureProcurementSharedMonitoringMaintenance, readProcurementSharedMonitoring, previewProcurementSharedMonitoring, applyProcurementSharedMonitoring } from '../procurementCatalog'
+import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
 
 vi.mock('../../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }))
 
 beforeEach(() => {
   vi.mocked(apiClient.get).mockReset().mockResolvedValue({ data: { items: [], next_cursor: 0 } })
   vi.mocked(apiClient.post).mockReset(); vi.mocked(apiClient.put).mockReset()
+})
+
+describe('scheduled fingerprint read projection', () => {
+  it.each(['valid', 'forged-version', 'private-route', 'foreign-kind'])('keeps %s current evidence separate from history', async scenario => {
+    const { run, validity } = modelTraceScheduledFixture()
+    const value = { id: 7, plan_id: 4, status: 'success', pelican_config: { question_kind: scenario === 'foreign-kind' ? 'pelican' : 'modeltrace', model_id: run.requested_model, modeltrace_result: run }, modeltrace_validity: validity }
+    if (scenario === 'forged-version') validity.version = 9
+    if (scenario === 'private-route') Object.assign(validity.route, { fingerprint: 'private' })
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: value })
+    const detail = await getResult(4, 7)
+    expect(detail.pelican_config?.modeltrace_result).toEqual(run)
+    if (scenario === 'valid') expect(detail.modeltrace_validity?.readStarted).toEqual(expect.any(Number))
+    else expect(detail.modeltrace_validity).toBeUndefined()
+  })
 })
 
 describe('cache history route metadata', () => {

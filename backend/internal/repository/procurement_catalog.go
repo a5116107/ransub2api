@@ -289,7 +289,7 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			return nil, err
 		}
 	}
-	var tool, cache *scheduledTestResultRead
+	var tool, cache, fingerprint *scheduledTestResultRead
 	if includeObservations && source != nil {
 		if service.ProcurementToolCallScopeCovered(requests[0].Scope) {
 			tool, err = readProcurementLatestScheduled(ctx, tx, requests[0], service.ToolCallQuestionKind)
@@ -298,6 +298,10 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			}
 		}
 		cache, err = readProcurementLatestScheduled(ctx, tx, requests[0], service.UpstreamCacheQuestionKind)
+		if err != nil {
+			return nil, err
+		}
+		fingerprint, err = readProcurementLatestScheduled(ctx, tx, requests[0], service.ModelTraceQuestionKind)
 		if err != nil {
 			return nil, err
 		}
@@ -327,6 +331,12 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			result.Availability = service.AssessAvailabilityScopeEvidence(byID[request.AccountID], &request.Scope, availability[request.AccountID], out.ObservedAt)
 			if includeObservations && result.SourceObservation != nil {
 				result.Traffic = traffic
+				result.ModelTrace = &service.ProcurementModelTraceObservation{Version: 1, Status: "not_observed", ScopeStatus: "unknown"}
+				if fingerprint != nil {
+					sample := fingerprint.assess(out.ObservedAt)
+					result.ModelTrace = &service.ProcurementModelTraceObservation{Version: 1, Status: "historical", ScopeStatus: service.ProcurementModelTraceScopeStatus(sample.PelicanConfig.ModelTraceResult, byID[request.AccountID], request),
+						PlanID: sample.PlanID, ResultID: sample.ID, StartedAt: &sample.StartedAt, FinishedAt: &sample.FinishedAt, Run: sample.PelicanConfig.ModelTraceResult, Validity: sample.ModelTraceValidity}
+				}
 				result.CacheProbe = &service.ProcurementCacheProbeObservation{Version: 1, Status: "not_observed", ScopeStatus: "unknown"}
 				if cache != nil {
 					sample := cache.assess(out.ObservedAt)

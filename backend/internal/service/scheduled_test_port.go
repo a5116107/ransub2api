@@ -7,6 +7,8 @@ import (
 
 // PelicanTestConfig stores intelligence test inputs; a missing kind preserves legacy HTML plans.
 type PelicanTestConfig struct {
+	ModelTrace       *ModelTraceProbeSettings `json:"modeltrace,omitempty"`
+	ModelTraceResult *ModelTraceResult        `json:"modeltrace_result,omitempty"`
 	CacheProbe       *UpstreamCacheProbeInput `json:"cache_probe,omitempty"`
 	CacheProbeResult *UpstreamCacheProbeRun   `json:"cache_probe_result,omitempty"`
 	// Opt-in per-run budget based only on actual upstream usage.
@@ -106,6 +108,7 @@ type ScheduledTestResult struct {
 	QualityMeasurementValidity *QualityMeasurementValidity `json:"quality_measurement_validity,omitempty"`
 	ToolCallValidity           *ToolCallProbeValidity      `json:"tool_call_validity,omitempty"`
 	CacheProbeValidity         *UpstreamCacheProbeValidity `json:"cache_probe_validity,omitempty"`
+	ModelTraceValidity         *ModelTraceProbeValidity    `json:"modeltrace_validity,omitempty"`
 	// Attempt-local Grok recovery evidence; never accepted from or stored in JSON.
 	grokRecovery *grokTestRecovery
 

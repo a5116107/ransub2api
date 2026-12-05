@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import Dashboard from '../PelicanRecordsDashboard.vue'
 import { scheduledTestsAPI as api } from '@/api/admin/scheduledTests'
 import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
 vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 vi.mock('@/api/admin/scheduledTests', () => ({ scheduledTestsAPI: { listPelicanHistory: vi.fn(), getResult: vi.fn() } }))
 const account = { id: 42, name: 'Manual account' } as any
@@ -11,6 +12,22 @@ function render(extra = {}) { return mount(Dashboard, { props: { accounts: [], a
 beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); localStorage.clear(); vi.mocked(api.listPelicanHistory).mockResolvedValue({ items: [], next_cursor: 0 }) })
 afterEach(() => { vi.useRealTimers() })
 describe('Pelican record dashboard', () => {
+  it('withdraws cached v6 validity on a failed history refresh and reloads on recovery', async () => {
+    const { run, validity } = modelTraceScheduledFixture()
+    const record = { id: 18, plan_id: 4, account_id: 42, account_name: 'Fingerprint account', status: 'success', modeltrace_validity: { ...validity, readStarted: performance.now() },
+      started_at: run.observed_at, pelican_config: { question_kind: 'modeltrace', model_id: run.requested_model, modeltrace_result: run } }
+    vi.mocked(api.listPelicanHistory).mockResolvedValue({ items: [record] as any, next_cursor: 0 })
+    vi.mocked(api.getResult).mockResolvedValue(record as any)
+    const wrapper = render({ manualRecord: null }); await flushPromises()
+    expect(wrapper.get('[data-testid="modeltrace-current-verdict"]').text()).toContain('.states.consistent')
+    vi.mocked(api.listPelicanHistory).mockRejectedValueOnce(new Error('HTTP 503'))
+    vi.mocked(api.getResult).mockRejectedValueOnce(new Error('HTTP 503'))
+    await vi.advanceTimersByTimeAsync(15001); await flushPromises()
+    expect(wrapper.get('[data-testid="modeltrace-current-verdict"]').text()).toContain('.states.unknown')
+    await vi.advanceTimersByTimeAsync(15001); await flushPromises()
+    expect(wrapper.get('[data-testid="modeltrace-current-verdict"]').text()).toContain('.states.consistent')
+    wrapper.unmount()
+  })
   it.each(['valid', 'wrong-account', 'missing'])('keeps cache cards and their details structural and neutral: %s', async kind => {
     const run = upstreamCacheResult(); run.account_id = kind === 'wrong-account' ? 99 : 42
     const record = { id: 18, plan_id: 4, account_id: 42, account_name: 'Cache account', status: 'success', started_at: run.started_at, response_text: '<html>not evidence</html>',
