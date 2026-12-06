@@ -23,6 +23,8 @@ describe('NewFeatureBadge', () => {
 
 
   it.each([
+    ['QQ Connect login', NEW_FEATURE_NOTICES.qqConnectLogin],
+    ['upstream declared rate guard', NEW_FEATURE_NOTICES.upstreamCostGuard],
     ['customer theme presets', NEW_FEATURE_NOTICES.customerThemes],
     ['moderation excluded accounts', NEW_FEATURE_NOTICES.moderationExcludedAccounts],
     ['Codex hidden automatic modes', NEW_FEATURE_NOTICES.codexHiddenAutoModes],
@@ -67,6 +69,7 @@ describe('NewFeatureBadge', () => {
     ['account operations OAuth lifecycle', NEW_FEATURE_NOTICES.accountOpsOAuthLifecycle],
     ['account balance notification', NEW_FEATURE_NOTICES.accountOpsBalanceNotification],
     ['OpenAI cache write TTL', NEW_FEATURE_NOTICES.openaiCacheWriteTTL12h],
+    ['model whitelist sync', NEW_FEATURE_NOTICES.modelWhitelistAutoSync],
     ['EasyPay refund code', NEW_FEATURE_NOTICES.easyPayRefundSuccessCode],
     ['payment provider fees', NEW_FEATURE_NOTICES.paymentProviderFees],
     ['settings save dock', NEW_FEATURE_NOTICES.settingsSaveDock],

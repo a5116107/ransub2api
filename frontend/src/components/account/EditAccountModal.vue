@@ -2118,6 +2118,8 @@
         :type="editingAccount.type"
       />
 
+      <UpstreamCostGuardCard v-if="show && (editingAccount.type === 'apikey' || editingAccount.type === 'gateway')" :account-id="editingAccount.id" :user-id="authStore.user?.id" />
+
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
@@ -2182,6 +2184,13 @@
               @update:model-value="handleUpstreamBillingRateSyncChange"
             />
           </div>
+        </div>
+        <div class="col-span-full rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="model-auto-sync-setting">
+          <div class="flex items-center justify-between gap-2">
+            <span>{{ t('admin.accounts.modelWhitelistAutoSync') }} <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.modelWhitelistAutoSync" :user-id="authStore.user?.id" /></span>
+            <Toggle v-model="modelWhitelistAutoSync" data-testid="model-auto-sync-toggle" :aria-label="t('admin.accounts.modelWhitelistAutoSync')" />
+          </div>
+          <p class="input-hint">{{ t('admin.accounts.modelWhitelistAutoSyncHint') }}</p>
         </div>
         <div>
           <div class="mb-2 flex items-center justify-between gap-1">
@@ -3890,6 +3899,7 @@
 </template>
 
 <script setup lang="ts">
+import UpstreamCostGuardCard from './UpstreamCostGuardCard.vue'
 import { listPlatforms, platformDisplayName } from '@/constants/platformCatalog'
 import { platformAccountDraft } from './accountPlatformChange'
 import QwenPlatformNotice from '@/components/common/QwenPlatformNotice.vue'
@@ -5232,6 +5242,7 @@ function readImagePrices(extra: Record<string, unknown> | undefined | null) {
 const imagePurchasePrices = ref(readImagePrices(undefined))
 const costMultiplier = ref(DEFAULT_ACCOUNT_COST_MULTIPLIER)
 const costMultiplierAutoSync = ref(true)
+const modelWhitelistAutoSync = ref(true)
 
 const form = reactive({
   name: '',
@@ -5385,6 +5396,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   probePenaltyMinimum.value = penalty?.minimum_charge ?? 0.001
   imagePurchasePrices.value = readImagePrices(newAccount.extra)
   costMultiplier.value = readAccountCostMultiplier(newAccount.extra)
+  modelWhitelistAutoSync.value = newAccount.extra?.model_whitelist_auto_sync == null || newAccount.extra.model_whitelist_auto_sync.enabled === true
   costMultiplierAutoSync.value = newAccount.extra?.cost_multiplier_auto_sync !== false
   form.rate_multiplier = newAccount.rate_multiplier ?? 1
   form.group_rate_multiplier = newAccount.group_rate_multiplier ?? 1
@@ -6002,12 +6014,13 @@ const syncAntigravityUpstreamModels = async () => {
   const account = editingAccount.value
   if (!account?.id || isSyncingAntigravityUpstream.value) return
   const syncVersion = antigravityUpstreamSyncVersion
+  const draftSnapshot = JSON.stringify([account.platform, account.type, account.credentials, antigravityModelMappings.value])
   const isCurrentSync = () => syncVersion === antigravityUpstreamSyncVersion && props.show && editingAccount.value === account
 
   isSyncingAntigravityUpstream.value = true
   try {
     const result = await adminAPI.accounts.syncUpstreamModels(account.id)
-    if (!isCurrentSync()) return
+    if (!isCurrentSync() || draftSnapshot !== JSON.stringify([account.platform, account.type, account.credentials, antigravityModelMappings.value])) return
     if (result.discovery_source !== 'upstream') {
       appStore.showWarning(t('admin.accounts.syncUpstreamModelsUnverified'))
       return
@@ -7656,6 +7669,12 @@ const handleSubmit = async () => {
       costExtra.domestic_route_auto_schedule = true
     } else {
       delete costExtra.domestic_route_auto_schedule
+    }
+    const originalModelSync = editingAccount.value.extra?.model_whitelist_auto_sync == null || editingAccount.value.extra.model_whitelist_auto_sync.enabled === true
+    if (modelWhitelistAutoSync.value !== originalModelSync) {
+      costExtra.model_whitelist_auto_sync = { enabled: modelWhitelistAutoSync.value }
+    } else {
+      delete costExtra.model_whitelist_auto_sync
     }
     updatePayload.extra = costExtra
 
