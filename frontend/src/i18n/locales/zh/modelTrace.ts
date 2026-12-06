@@ -1,6 +1,6 @@
 export default {
   schedule: {
-    title: '定时行为指纹（v6）', hint: '固定同一账号和模型，依次发三题；沿用检测预算，不切号、不自动补题。仅支持原生 OpenAI／Anthropic 固定 API Key 文本线路。',
+    title: '定时行为指纹（v6）', hint: '固定同一账号和模型，依次发三题；沿用检测预算，不切号、不自动补题。支持原生 OpenAI／Anthropic／Gemini 固定 API Key 文本线路；当前参考库未收录 Gemini，定时检测会显示待核且不消耗调用。',
     lifetime: '结果有效期（秒）', lifetimeHint: '60–604800 秒；0 表示仅保留历史，不用于当前准入。',
     nonIdentity: '行为一致性，不是模型身份认证。答题质量、价格、可用性、缓存和人工限制仍需分别达标。',
     samples: '有效样本 {count} / 3', observedAt: '实际观测：', validUntil: '有效至：', review: '复核当前证据',
@@ -18,9 +18,9 @@ export default {
   intro: '生成三条随机数字挑战，固定同一账号与模型依次请求，再用内置指纹库进行归因。每轮最多三题，不自动补题，会消耗上游额度。',
   limitation: 'v6 会同时评估已收录候选和未收录／不兼容的可能性；证据不足时不作归因。指纹不是模型真实身份或降智的证明，结果不触发自动隔离或恢复。',
   claudeSystemWarning: 'Claude OAuth 会保留上游要求的 Claude Code 系统提示词，可能明显影响指纹；请结合其他证据判断。',
-  unsupported: '首版支持 OpenAI / Anthropic 常规文本账号；不支持 Excel/BPS、Prism、Agent Identity、影子账号及服务账号。后端会进一步核对实际通道。',
+  unsupported: '支持 OpenAI／Anthropic 常规文本账号和 Gemini 固定 API Key 文本账号；Excel/BPS、Prism、Agent Identity、Gemini OAuth、影子及服务账号不在本检测范围内。后端会进一步核对实际通道。',
   model: '请求模型',
-  modelHint: '支持账号配置的模型别名；每条样本会记录实际映射模型。未收录的模型也可测试，但无法确认其真实身份。',
+  modelHint: '支持账号配置的模型别名；每条样本记录实际映射模型。Gemini 尚未收录，手动测试仅作诊断，不授予指纹一致或供货资格。',
   effort: '思考强度',
   effortHint: '默认沿用上游设置。修改思考强度可能改变指纹分布，历史会记录本次选择。',
   providerDefault: '上游默认',

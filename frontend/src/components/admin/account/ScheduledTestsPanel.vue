@@ -563,7 +563,7 @@ const emit = defineEmits<{
   (e: 'preview', result: ScheduledTestResult): void
   (e: 'history', results: ScheduledTestResult[]): void
 }>()
-const modelTraceSupported = computed(() => props.accountType === 'apikey' && ['openai', 'anthropic'].includes(props.accountPlatform ?? ''))
+const modelTraceSupported = computed(() => props.accountType === 'apikey' && ['openai', 'anthropic', 'gemini'].includes(props.accountPlatform ?? ''))
 const cacheSupported = computed(() => props.accountType === 'apikey' && ['openai', 'anthropic', 'gemini'].includes(props.accountPlatform ?? ''))
 
 const configDefaults = (): PelicanTestConfig => ({ prompt: '', reasoning_effort: 'medium', parallel_count: 1, ...props.pelicanConfig })

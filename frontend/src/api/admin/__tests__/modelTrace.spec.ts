@@ -9,6 +9,15 @@ describe('versioned scheduled behavioral evidence', () => {
     expect(run.assessment?.identity).toBe('unknown')
     expect(run.assessment?.dispatchable).toBe(false)
   })
+  it('keeps a no-call missing-reference conclusion neutral and readable', () => {
+    const { run, validity, at } = modelTraceScheduledFixture()
+    Object.assign(run, { status: 'insufficient', samples: [], scope: undefined, analysis: undefined, observed_at: undefined })
+    Object.assign(run.assessment!, { reason: 'model_not_in_bank', library_coverage: 'not_covered', candidate_alignment: 'not_comparable', mapped_model: 'gemini-3-pro-preview' })
+    Object.assign(validity, { state: 'unknown', reason: 'model_not_in_bank', valid_until: null, route: { status: 'unknown', reason: 'route_not_observed' } })
+    expect(validModelTraceValidity(run, validity, at)).toBe(true)
+    Object.assign(validity, { state: 'consistent', reason: 'fingerprint_consistent' })
+    expect(validModelTraceValidity(run, validity, at)).toBe(false)
+  })
   it.each(['version', 'identity', 'reason', 'expired-green', 'private-route', 'missing-samples', 'other-model', 'changed-route', 'old-algorithm', 'partial', 'future-finish'])('withdraws %s instead of presenting green', scenario => {
     const { run, validity } = modelTraceScheduledFixture()
     if (scenario === 'version') validity.version = 2

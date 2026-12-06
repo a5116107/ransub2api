@@ -2943,11 +2943,12 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 	if options, ok := pelicanTestOptionsFromContext(ctx); ok {
 		payload = createPelicanGeminiPayload(testModelID, options.prompt, options.reasoningEffort)
 	}
-	if probe, _ := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime); probe != nil {
+	if probe, _ := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime); probe != nil || modelTraceRequested(ctx) {
 		var native map[string]any
 		if err := json.Unmarshal(payload, &native); err != nil {
 			return s.sendErrorAndEnd(c, "Invalid native Gemini probe payload")
 		}
+		applyModelTracePayload(ctx, native)
 		applyUpstreamCacheProbePayload(ctx, native, false)
 		var err error
 		payload, err = json.Marshal(native)

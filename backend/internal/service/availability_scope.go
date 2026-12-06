@@ -675,7 +675,7 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 // headers; this function validates shape and grants no route/price authority.
 func availabilityEvidenceScopeShapeKnown(scope AvailabilityRequestScope) bool {
 	if scope.Protocol == "gemini_http" {
-		return false // Pricing/cache support does not expand the original answer/behavior reader.
+		return availabilityGeminiEvidenceScopeShapeKnown(scope)
 	}
 	if scope.Protocol != "messages_http" {
 		return billingApplicabilityScopeShapeKnown(scope)

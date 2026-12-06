@@ -26,6 +26,12 @@ import (
 )
 
 func TestModelTraceRoundPostgresHTTPRouteChangeAndRecovery(t *testing.T) {
+	for _, protocol := range []string{"responses", "generate_content"} {
+		t.Run(protocol, func(t *testing.T) { testModelTraceRoundPostgresHTTPRouteChangeAndRecovery(t, protocol) })
+	}
+}
+
+func testModelTraceRoundPostgresHTTPRouteChangeAndRecovery(t *testing.T, protocol string) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
 	var calls atomic.Int32
@@ -38,7 +44,15 @@ func TestModelTraceRoundPostgresHTTPRouteChangeAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer modeltrace-private-fixture" {
+		valid := r.URL.Path == "/v1/responses" && r.Header.Get("Authorization") == "Bearer modeltrace-private-fixture"
+		if protocol == "generate_content" {
+			valid = r.URL.Path == "/v1beta/models/gemini-3-pro-preview:streamGenerateContent" && r.URL.RawQuery == "alt=sse" && r.Header.Get("X-Goog-Api-Key") == "modeltrace-private-fixture" && r.Header.Get("Authorization") == ""
+			var body map[string]any
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body["systemInstruction"] != nil {
+				valid = false
+			}
+		}
+		if !valid {
 			rejected.Add(1)
 			http.Error(w, "unexpected local fixture request", 400)
 			return
@@ -50,12 +64,20 @@ func TestModelTraceRoundPostgresHTTPRouteChangeAndRecovery(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if protocol == "generate_content" {
+			_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":"+string(encoded)+"}]},\"finishReason\":\"STOP\"}]}\n\ndata: {\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":3,\"totalTokenCount\":7}}\n\n")
+			return
+		}
 		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":"+string(encoded)+"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":3,\"total_tokens\":7}}}\n\n")
 	}))
 	t.Cleanup(server.Close)
 	accounts := repository.NewAccountRepository(client, db, nil)
 	account := &service.Account{Name: "fingerprint-round", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 2,
 		Credentials: map[string]any{"base_url": server.URL, "api_key": "modeltrace-private-fixture", "model_mapping": map[string]any{"public-model": "gpt-6-astra"}}}
+	if protocol == "generate_content" {
+		account.Platform = service.PlatformGemini
+		account.Credentials["model_mapping"] = map[string]any{"public-model": "gemini-3-pro-preview"}
+	}
 	require.NoError(t, accounts.Create(ctx, account))
 	accountID = account.ID
 	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
@@ -116,7 +138,24 @@ func TestModelTraceRoundPostgresHTTPRouteChangeAndRecovery(t *testing.T) {
 	require.Equal(t, "configuration_consistent", recovered.Assessment.RouteContinuity)
 	require.Equal(t, "unknown", recovered.Assessment.Identity)
 	require.False(t, recovered.Assessment.Dispatchable)
-	if fixture := os.Getenv("SUB2API_TEST_MODELTRACE_FIXTURE"); fixture != "" {
+	if protocol == "generate_content" {
+		require.Equal(t, "model_not_in_bank", recovered.Assessment.Reason)
+		require.Equal(t, "not_comparable", recovered.Assessment.CandidateAlignment)
+		require.Equal(t, "not_covered", recovered.Assessment.LibraryCoverage)
+		require.NotNil(t, recovered.Scope, "manual diagnosis retains the actual Gemini wire scope, not an inferred protocol")
+		require.Equal(t, "gemini_http", recovered.Scope.Protocol)
+		require.Equal(t, "gemini-3-pro-preview", recovered.Scope.Model)
+		require.Equal(t, "unspecified", recovered.Scope.ReasoningEffort)
+		for _, sample := range recovered.Samples {
+			require.Equal(t, recovered.Scope, sample.Scope)
+		}
+		if fixture := os.Getenv("SUB2API_TEST_GEMINI_MODELTRACE_MANUAL"); fixture != "" {
+			raw, encodeErr := json.Marshal(map[string]any{"changed": changed, "recovered": recovered})
+			require.NoError(t, encodeErr)
+			require.NoError(t, os.WriteFile(fixture, raw, 0600))
+		}
+	}
+	if fixture := os.Getenv("SUB2API_TEST_MODELTRACE_FIXTURE"); fixture != "" && protocol == "responses" {
 		data, err := json.Marshal(map[string]any{"changed": changed, "recovered": recovered})
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(fixture, data, 0600))
@@ -441,7 +480,7 @@ func TestModelTraceScheduledNativeProtocolsPostgres(t *testing.T) {
 		protocol string
 	}
 	var saved []expected
-	for _, protocol := range []string{"responses_http", "chat_http", "messages_http"} {
+	for _, protocol := range []string{"responses_http", "chat_http", "messages_http", "gemini_http"} {
 		a := &service.Account{Name: protocol, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Concurrency: 1,
 			Credentials: map[string]any{"base_url": server.URL, "api_key": "protocol-fixture", "model_mapping": map[string]any{"public-model": "gpt-6-astra"}}}
 		if protocol == "chat_http" {
@@ -450,6 +489,10 @@ func TestModelTraceScheduledNativeProtocolsPostgres(t *testing.T) {
 		if protocol == "messages_http" {
 			a.Platform = service.PlatformAnthropic
 			a.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
+		}
+		if protocol == "gemini_http" {
+			a.Platform = service.PlatformGemini
+			a.Credentials["model_mapping"] = map[string]any{"public-model": "gemini-3-pro-preview"}
 		}
 		require.NoError(t, accounts.Create(ctx, a))
 		plan, createErr := scheduled.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: a.ID, ModelID: "public-model", Enabled: true, CronExpression: "0 0 1 1 *", MaxResults: 10,
@@ -487,6 +530,24 @@ func TestModelTraceScheduledNativeProtocolsPostgres(t *testing.T) {
 		detail, readErr := repository.NewScheduledTestResultRepository(db).GetResult(ctx, item.plan.ID, history[0].ID)
 		require.NoError(t, readErr)
 		run := detail.PelicanConfig.ModelTraceResult
+		if item.protocol == "gemini_http" {
+			require.Equal(t, "skipped", detail.Status)
+			require.Equal(t, "model_not_in_bank", detail.ErrorMessage)
+			require.Empty(t, run.Samples)
+			require.Nil(t, run.Scope)
+			require.Equal(t, "model_not_in_bank", detail.ModelTraceValidity.Reason)
+			require.Equal(t, "unknown", detail.ModelTraceValidity.State)
+			require.Nil(t, detail.ModelTraceValidity.ValidUntil)
+			if fixture := os.Getenv("SUB2API_TEST_GEMINI_MODELTRACE_SCHEDULED"); fixture != "" {
+				raw, encodeErr := json.Marshal(detail)
+				require.NoError(t, encodeErr)
+				for _, private := range []string{"protocol-fixture", "_quality_observed_route", "measurement_hash"} {
+					require.NotContains(t, string(raw), private)
+				}
+				require.NoError(t, os.WriteFile(fixture, raw, 0600))
+			}
+			continue
+		}
 		require.Equal(t, "complete", run.Status)
 		require.NotNil(t, run.Scope, item.protocol)
 		require.Equal(t, item.protocol, run.Scope.Protocol)

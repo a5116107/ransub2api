@@ -17,6 +17,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/modeltrace"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -51,11 +52,16 @@ func modelTraceNativeFixture(protocol string) (*Account, string) {
 		stream = "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\"}}\n\n" +
 			"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":" + string(encoded) + "}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
 	}
+	if protocol == "generate_content" {
+		account.Platform = PlatformGemini
+		account.Credentials["model_mapping"] = map[string]any{"public-model": "gemini-3-pro-preview"}
+		stream = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":" + string(encoded) + "}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":3,\"totalTokenCount\":7}}\n\n"
+	}
 	return account, stream
 }
 
 func TestModelTraceNativeProtocolsAndThreeQuestionBudget(t *testing.T) {
-	for _, protocol := range []string{"responses", "chat_completions", "messages"} {
+	for _, protocol := range []string{"responses", "chat_completions", "messages", "generate_content"} {
 		t.Run(protocol, func(t *testing.T) {
 			account, stream := modelTraceNativeFixture(protocol)
 			repo := &modelTraceRepo{account: account}
@@ -89,7 +95,15 @@ func TestModelTraceNativeProtocolsAndThreeQuestionBudget(t *testing.T) {
 				require.NoError(t, json.Unmarshal(body, &payload))
 				require.NotContains(t, payload, "system")
 				require.NotContains(t, payload, "instructions")
+				require.NotContains(t, payload, "systemInstruction")
 				require.NotContains(t, payload, "temperature")
+				if protocol == "generate_content" {
+					generation := assertions.Type[map[string]any](t, payload["generationConfig"])
+					require.EqualValues(t, 4096, generation["maxOutputTokens"])
+					require.NotContains(t, generation, "temperature")
+					require.Equal(t, "mock-only", request.Header.Get("X-Goog-Api-Key"))
+					require.Empty(t, request.Header.Get("Authorization"))
+				}
 				require.NotContains(t, string(body), "HTML")
 				require.Equal(t, protocol, completed.Samples[i].Environment.Protocol)
 				require.NotEmpty(t, completed.Samples[i].MappedModel)
@@ -100,8 +114,32 @@ func TestModelTraceNativeProtocolsAndThreeQuestionBudget(t *testing.T) {
 	}
 }
 
+func TestModelTraceGeminiCannotBorrowReviewedForeignModelLabel(t *testing.T) {
+	account, stream := modelTraceNativeFixture("generate_content")
+	account.Credentials["model_mapping"] = map[string]any{"public-model": "gpt-6-astra"}
+	upstream := &queuedHTTPUpstream{}
+	for range 3 {
+		upstream.responses = append(upstream.responses, newJSONResponse(http.StatusOK, stream))
+	}
+	svc := &AccountTestService{accountRepo: &modelTraceRepo{account: account}, httpUpstream: upstream, cfg: &config.Config{}}
+	scheduled, err := svc.RunPelicanBackground(t.Context(), account.ID, "public-model", modelTraceScheduledConfig(t))
+	require.NoError(t, err)
+	require.Empty(t, upstream.requests, "a Google endpoint does not inherit another protocol's reviewed label")
+	require.Equal(t, "skipped", scheduled.Status)
+	require.Equal(t, "model_not_in_bank", scheduled.ErrorMessage)
+	c, recorder := newTestContext()
+	require.NoError(t, svc.TestModelTraceAccountConnection(c, account.ID, "public-model", ""))
+	manual, _ := modelTraceBudgetResult(t, recorder.Body.String())
+	require.Len(t, upstream.requests, 3)
+	require.Equal(t, "not_covered", manual.Assessment.LibraryCoverage)
+	require.Equal(t, "model_not_in_bank", manual.Assessment.Reason)
+	require.Equal(t, "not_comparable", manual.Assessment.CandidateAlignment)
+	require.Equal(t, "unknown", manual.Assessment.Identity)
+	require.False(t, manual.Assessment.Dispatchable)
+}
+
 func TestModelTraceMonitoringBudgetProtocolsRecoveryAndSpoofing(t *testing.T) {
-	for _, protocol := range []string{"responses", "chat_completions", "messages"} {
+	for _, protocol := range []string{"responses", "chat_completions", "messages", "generate_content"} {
 		for _, spoof := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/provider_spoof=%t", protocol, spoof), func(t *testing.T) {
 				account, stream := modelTraceNativeFixture(protocol)
@@ -299,6 +337,82 @@ func TestModelTraceIncompleteAnswersAndRefusalsAreExcluded(t *testing.T) {
 	completeModelTraceResult(&ModelTraceResult{})
 }
 
+func TestModelTraceGeminiCompletionAndTrailingUsage(t *testing.T) {
+	text, err := json.Marshal(strings.Repeat("17,83,247,", 100))
+	require.NoError(t, err)
+	answer := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":" + string(text) + "}]},\"finishReason\":\"STOP\"}]}\n\n"
+	for _, scenario := range []string{"complete", "trailing_usage", "trailing_error", "trailing_candidate", "max_tokens", "bare_eof", "thought_only", "media", "tool", "blocked", "missing_usage"} {
+		t.Run(scenario, func(t *testing.T) {
+			account, _ := modelTraceNativeFixture("generate_content")
+			stream := answer
+			switch scenario {
+			case "complete":
+				stream += "data: {\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":3}}\n\n"
+			case "trailing_usage":
+				stream += "data: {\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":2,\"totalTokenCount\":9}}\n\n"
+			case "trailing_error":
+				stream += "data: {\"error\":{\"code\":503,\"message\":\"PRIVATE_GEMINI_ERROR\"}}\n\n"
+			case "trailing_candidate":
+				stream += answer
+			case "max_tokens":
+				stream = strings.ReplaceAll(answer, "STOP", "MAX_TOKENS")
+			case "bare_eof":
+				stream = strings.ReplaceAll(answer, ",\"finishReason\":\"STOP\"", "")
+			case "thought_only":
+				stream = strings.ReplaceAll(answer, "\"text\":", "\"thought\":true,\"text\":")
+			case "media":
+				stream = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"QUJD\"}}]},\"finishReason\":\"STOP\"}]}\n\n"
+			case "tool":
+				stream = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"fixture\"}}]},\"finishReason\":\"STOP\"}]}\n\n"
+			case "blocked":
+				stream = "data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}\n\n"
+			}
+			upstream := &queuedHTTPUpstream{}
+			for range 3 {
+				response := newJSONResponse(http.StatusOK, stream)
+				response.Header.Set("Content-Type", "text/event-stream")
+				upstream.responses = append(upstream.responses, response)
+			}
+			budget := &monitoringBudgetRepoStub{}
+			svc := &AccountTestService{accountRepo: &modelTraceRepo{account: account}, httpUpstream: monitoringBudgetHTTP{base: upstream}, cfg: &config.Config{}}
+			svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+			c, recorder := newTestContext()
+			require.NoError(t, svc.TestModelTraceAccountConnection(c, account.ID, "public-model", "low"))
+			result, deferred := modelTraceBudgetResult(t, recorder.Body.String())
+			require.Nil(t, deferred)
+			require.Len(t, upstream.requests, 3)
+			require.Len(t, budget.requests, 3)
+			require.Equal(t, 3, budget.released)
+			for _, usage := range budget.usages {
+				switch scenario {
+				case "complete":
+					require.True(t, usage.Reported)
+					require.EqualValues(t, 7, usage.Tokens)
+				case "trailing_usage":
+					require.True(t, usage.Reported)
+					require.EqualValues(t, 9, usage.Tokens)
+				case "missing_usage":
+					require.False(t, usage.Reported, "missing usage stays unknown, never an estimated zero")
+				}
+			}
+			require.NotContains(t, recorder.Body.String(), "PRIVATE_GEMINI_ERROR")
+			complete := scenario == "complete" || scenario == "trailing_usage" || scenario == "missing_usage"
+			for _, sample := range result.Samples {
+				require.Equal(t, complete, sample.Accepted)
+			}
+			if complete {
+				require.Equal(t, "complete", result.Status)
+				require.Equal(t, "model_not_in_bank", result.Assessment.Reason)
+			} else {
+				require.Equal(t, "insufficient", result.Status)
+				require.Nil(t, result.Analysis)
+			}
+			require.Equal(t, "unknown", result.Assessment.Identity)
+			require.False(t, result.Assessment.Dispatchable)
+		})
+	}
+}
+
 func TestModelTraceBareEOFIsNotAnAnthropicCompletion(t *testing.T) {
 	c, rec := newTestContext()
 	ctx := context.WithValue(c.Request.Context(), modelTraceContextKey{}, modelTraceEnvironment{Protocol: "messages"})
@@ -322,7 +436,7 @@ func TestModelTraceOAuthInstructionsAreRetainedAndOtherRoutesRejected(t *testing
 		require.Equal(t, "required", payload["instructions"])
 		require.NotEqual(t, "none", env.SystemPrompt)
 	}
-	_, err := modelTraceEnvironmentForAccount(&Account{Platform: PlatformGemini, Type: AccountTypeAPIKey}, "gemini")
+	_, err := modelTraceEnvironmentForAccount(&Account{Platform: PlatformGemini, Type: AccountTypeOAuth}, "gemini")
 	require.Error(t, err)
 	svc := &AccountTestService{accountRepo: &modelTraceRepo{account: &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}}}
 	svc.modelTraceAccounts.Store(int64(77), struct{}{})

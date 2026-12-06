@@ -150,7 +150,7 @@ type ModelTraceResult struct {
 
 func modelTraceEnvironmentForAccount(account *Account, model string) (modelTraceEnvironment, error) {
 	unsupported := func() (modelTraceEnvironment, error) {
-		return modelTraceEnvironment{}, infraerrors.BadRequest("MODELTRACE_UNSUPPORTED", "ModelTrace supports native OpenAI and Anthropic text accounts only; Excel/BPS, Prism, Agent Identity, shadow and service accounts are not supported")
+		return modelTraceEnvironment{}, infraerrors.BadRequest("MODELTRACE_UNSUPPORTED", "ModelTrace requires a native OpenAI/Anthropic text account or a Gemini fixed API-key text account; Excel/BPS, Prism, Agent Identity, Gemini OAuth, shadow and service routes are outside this diagnostic scope")
 	}
 	if account == nil || account.IsSyntheticUITest() || account.IsCredentialShadow() || account.IsBedrock() || (account.Type != AccountTypeAPIKey && !account.IsOAuth()) {
 		return unsupported()
@@ -174,10 +174,22 @@ func modelTraceEnvironmentForAccount(account *Account, model string) (modelTrace
 		if account.IsOAuth() {
 			environment.SystemPrompt = "required_claude_code"
 		}
+	case PlatformGemini:
+		if account.Type != AccountTypeAPIKey || isImageGenerationModel(account.GetMappedModel(model)) || !IsSafeGeminiModelPathSegment(account.GetMappedModel(model)) {
+			return unsupported()
+		}
+		environment.Protocol = "generate_content"
 	default:
 		return unsupported()
 	}
 	return environment, nil
+}
+
+func modelTraceReferenceCoversRoute(bank modeltrace.Metadata, mapped string, environment modelTraceEnvironment) bool {
+	// Native Google transport cannot borrow a reviewed OpenAI/Claude label by
+	// mapping its public alias to that label. No such Google reference exists
+	// in the current pinned bank; future entries still require a bank review.
+	return slices.Contains(bank.Models, mapped) && (environment.Protocol != "generate_content" || strings.HasPrefix(mapped, "gemini-"))
 }
 
 func modelTraceRequested(ctx context.Context) bool {
@@ -203,6 +215,18 @@ func applyModelTracePayload(ctx context.Context, payload map[string]any) {
 	} else if environment.Protocol == "responses" && !environment.OAuth {
 		delete(payload, "instructions")
 		payload["max_output_tokens"] = 4096
+	} else if environment.Protocol == "generate_content" {
+		delete(payload, "systemInstruction")
+		delete(payload, "toolConfig")
+		generation, ok := payload["generationConfig"].(map[string]any)
+		if !ok {
+			generation = map[string]any{}
+		}
+		delete(generation, "temperature")
+		delete(generation, "topP")
+		delete(generation, "topK")
+		generation["maxOutputTokens"] = 4096
+		payload["generationConfig"] = generation
 	}
 }
 
@@ -259,7 +283,7 @@ func (s *AccountTestService) runModelTraceRound(ctx context.Context, accountID i
 	if err != nil {
 		return nil, err
 	}
-	if scheduled && !slices.Contains(bank.Models, round.mappedModel) {
+	if scheduled && !modelTraceReferenceCoversRoute(bank, round.mappedModel, environment) {
 		result := &ModelTraceResult{RequestedModel: model, ReasoningEffort: effort, Bank: bank, CreatedAt: time.Now(), Status: "insufficient"}
 		assessModelTraceResult(result, round)
 		result.Assessment.Reason = "model_not_in_bank"
@@ -295,9 +319,7 @@ func (s *AccountTestService) runModelTraceRound(ctx context.Context, accountID i
 	}
 	completeModelTraceResult(&result)
 	assessModelTraceResult(&result, round)
-	if scheduled {
-		captureModelTraceScope(&result)
-	}
+	captureModelTraceScope(&result)
 	return &result, ctx.Err()
 }
 
@@ -375,7 +397,7 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 	}
 	sample.Environment = environment
 	var observation *availabilityProbeObservation
-	if round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound); round != nil && round.scheduled {
+	if round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound); round != nil && (round.scheduled || environment.Protocol == "generate_content") {
 		observation = &availabilityProbeObservation{}
 		ctx = context.WithValue(ctx, availabilityProbeSnapshotKey{}, observation)
 	}
@@ -457,7 +479,7 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 func assessModelTraceResult(result *ModelTraceResult, round *modelTraceRound) {
 	assessment := &ModelTraceAssessment{Version: 1, State: "unconfirmed", Reason: "fingerprint_reference_only", LibraryCoverage: "not_covered", CandidateAlignment: "not_comparable", RouteContinuity: "configuration_consistent", Identity: "unknown", MappedModel: round.mappedModel}
 	result.Assessment = assessment
-	if slices.Contains(result.Bank.Models, round.mappedModel) {
+	if modelTraceReferenceCoversRoute(result.Bank, round.mappedModel, round.environment) {
 		assessment.LibraryCoverage = "covered"
 	}
 	switch {

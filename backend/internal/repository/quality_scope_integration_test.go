@@ -26,6 +26,74 @@ func procurementModelBehaviorFixture(t *testing.T, native ...bool) (*service.Sch
 	return procurementModelBehaviorFixtureAt(t, len(native) > 0 && native[0], nil)
 }
 
+func TestProcurementGeminiBehaviorEvidenceReadContract(t *testing.T) {
+	plan, sample := procurementQualityFixture(t)
+	ctx := t.Context()
+	_, err := integrationDB.ExecContext(ctx, `UPDATE accounts SET platform='gemini',credentials=credentials||'{"model_mapping":{"fixture-model":"gemini-3-pro-preview"}}'::jsonb WHERE id=$1`, plan.AccountID)
+	require.NoError(t, err)
+	scope := sample.PelicanConfig.QualityMeasurement.Scope
+	scope.Version, scope.Protocol, scope.Model, scope.Stream = 2, "gemini_http", "gemini-3-pro-preview", true
+	scope.ProtocolOptions = fmt.Sprintf("%x", sha256.Sum256([]byte(`{"path":"/v1beta/models/","query":"alt=sse"}`)))
+	sample.PelicanConfig.AvailabilityResult.Scope = scope
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	route, routeErr := accountRouteFingerprint(ctx, tx, plan.AccountID, false)
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, routeErr)
+	sample.QualityRouteEvidence.Version, sample.QualityRouteEvidence.Fingerprint = service.QualityRouteEvidenceVersion, hex.EncodeToString(route[:])
+	saveProcurementQualityRound(t, plan, sample)
+	accounts := NewAccountRepository(integrationEntClient, integrationDB, nil)
+	account, err := accounts.GetByID(ctx, plan.AccountID)
+	require.NoError(t, err)
+	reader := assertions.Type[*groupRepository](t, NewGroupRepository(integrationEntClient, integrationDB))
+	read := func() *service.QualityScopeEvidence {
+		t.Helper()
+		out, e := reader.ReadModelBehaviorScopeEvidence(ctx, account, *scope)
+		require.NoError(t, e)
+		require.Equal(t, "unknown", out.ModelIdentity)
+		require.NotNil(t, out.ModelBehavior)
+		require.Equal(t, "unknown", out.ModelBehavior.Status, "a graded answer without a Gemini reference is not complete behavioral eligibility")
+		require.Nil(t, out.ModelBehavior.ValidUntil)
+		return out
+	}
+	legacy, err := reader.ReadQualityScopeEvidence(ctx, account, *scope)
+	require.NoError(t, err)
+	require.Equal(t, "scope_unconfirmed", legacy.Reason, "legacy products retain the old protocol boundary")
+	current := read()
+	require.Equal(t, "pass", current.Status, "the opted-in reader consumes the native answer independently")
+	require.Equal(t, "fingerprint_not_confirmed", current.ModelBehavior.Reason)
+	for _, name := range []string{"stream", "options", "model", "thinking"} {
+		t.Run(name, func(t *testing.T) {
+			other := *scope
+			switch name {
+			case "stream":
+				other.Stream = false
+			case "options":
+				other.ProtocolOptions = strings.Repeat("b", 64)
+			case "model":
+				other.Model = "gemini-3-flash-preview"
+			case "thinking":
+				other.ThinkingMode, other.ReasoningEffort = "level", "high"
+			}
+			out, e := reader.ReadModelBehaviorScopeEvidence(ctx, account, other)
+			require.NoError(t, e)
+			require.NotEqual(t, "pass", out.Status)
+			require.Equal(t, "unknown", out.ModelBehavior.Status)
+		})
+	}
+	_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, plan.ID)
+	require.NoError(t, err)
+	require.Equal(t, "unknown", read().Status)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, plan.ID)
+	require.NoError(t, err)
+	require.Equal(t, "pass", read().Status)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"changed-native-key"') WHERE id=$1`, account.ID)
+	require.NoError(t, err)
+	account, err = accounts.GetByID(ctx, account.ID)
+	require.NoError(t, err)
+	require.Equal(t, "unknown", read().Status, "a new key cannot inherit the earlier route's answer")
+}
+
 func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(int64)) (*service.ScheduledTestPlan, *service.ScheduledTestResult, *service.ScheduledTestPlan, *service.ScheduledTestResult) {
 	t.Helper()
 	answerPlan, answer := procurementQualityFixture(t)

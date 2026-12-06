@@ -20,6 +20,17 @@ function mountPanel(pelican = true) {
   return mount(ScheduledTestsPanel, { props: { show: true, embedded: pelican, accountId: 42, accountType: 'apikey', accountPlatform: 'openai', modelOptions: [], defaultModel: 'gpt-6-astra', ...(pelican ? { pelicanConfig: config } : {}) }, global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, ConfirmDialog: true, Select: true, Input: true, Toggle: true, Icon: true, HelpTooltip: true, PelicanTestFields: true } } })
 }
 describe('shared scheduled test plans for Pelican', () => {
+  it('keeps the existing v6 plan editor available for a fixed native Gemini key', async () => {
+    const wrapper = mountPanel(); await flushPromises()
+    await wrapper.setProps({ accountPlatform: 'gemini', defaultModel: 'gemini-3-pro-preview' })
+    const vm = wrapper.vm as any
+    vm.newPlan.model_id = 'gemini-3-pro-preview'
+    vm.newPelican = { question_kind: 'modeltrace', prompt: '', parallel_count: 1, reasoning_effort: 'low', modeltrace: { version: 1, evidence_valid_for_seconds: 3600 } }
+    vi.mocked(scheduledTestsAPI.create).mockResolvedValue(plan as any)
+    await vm.handleCreate()
+    expect(scheduledTestsAPI.create).toHaveBeenCalledWith(expect.objectContaining({ model_id: 'gemini-3-pro-preview', auto_recover: false, pelican_config: expect.objectContaining({ question_kind: 'modeltrace' }) }))
+    wrapper.unmount()
+  })
   it('saves a v6 account plan without recovery or quality actions', async () => {
     const wrapper = mountPanel(); await flushPromises()
     const vm = wrapper.vm as any

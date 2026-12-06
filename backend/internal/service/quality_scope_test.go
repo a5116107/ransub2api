@@ -8,6 +8,45 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestQualityGeminiBehaviorOptInPreservesLegacyReader(t *testing.T) {
+	account, _, rule, at := qualityScopeFixture()
+	account.Platform = PlatformGemini
+	account.Credentials["model_mapping"] = map[string]any{"public-model": "gemini-3-pro-preview"}
+	request, err := http.NewRequest(http.MethodPost, "https://fixture.invalid/v1beta/models/gemini-3-pro-preview:streamGenerateContent?alt=sse", nil)
+	require.NoError(t, err)
+	scope := availabilityScopeForRequest(request, []byte(`{"contents":[{"role":"user","parts":[{"text":"fixture"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"low"}}}`))
+	require.NotNil(t, scope)
+	rule.Samples[0].PelicanConfig.AvailabilityResult.Scope = scope
+	rule.Samples[0].PelicanConfig.QualityMeasurement.Scope = scope
+	legacy := AssessQualityScopeEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, "unknown", legacy.Status)
+	require.Equal(t, "scope_unconfirmed", legacy.Reason)
+	current := AssessModelBehaviorQualityEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, "pass", current.Status, "evidence=%+v rules=%+v mapped=%s", current, current.Rules, AvailabilityModelForAccount(account, rule.Plan.ModelID))
+	require.Equal(t, "unknown", current.ModelIdentity)
+	joint := AssessModelBehaviorScopeEvidence(account, *scope, current, nil, at)
+	require.Equal(t, "unknown", joint.Status)
+	require.Equal(t, "fingerprint_not_confirmed", joint.Reason)
+	for _, name := range []string{"model", "protocol", "stream", "thinking", "options"} {
+		t.Run(name, func(t *testing.T) {
+			other := *scope
+			switch name {
+			case "model":
+				other.Model = "gemini-3-flash-preview"
+			case "protocol":
+				other.Protocol = "responses_http"
+			case "stream":
+				other.Stream = false
+			case "thinking":
+				other.ReasoningEffort = "high"
+			case "options":
+				other.ProtocolOptions = ""
+			}
+			require.NotEqual(t, "pass", AssessModelBehaviorQualityEvidence(account, other, []QualityEvidenceRule{rule}, at, false).Status)
+		})
+	}
+}
+
 func TestQualityMessagesBehaviorOptInPreservesLegacyReader(t *testing.T) {
 	account, _, rule, at := qualityScopeFixture()
 	account.Platform = PlatformAnthropic

@@ -115,7 +115,7 @@ func AssessModelBehaviorQualityEvidence(account *Account, scope AvailabilityRequ
 
 func assessQualityScopeEvidence(account *Account, scope AvailabilityRequestScope, rules []QualityEvidenceRule, at time.Time, limited, native bool) *QualityScopeEvidence {
 	scopeKnown := func(value AvailabilityRequestScope) bool {
-		return (native || value.Protocol != "messages_http") && availabilityEvidenceScopeShapeKnown(value)
+		return (native || value.Protocol != "messages_http" && value.Protocol != "gemini_http") && availabilityEvidenceScopeShapeKnown(value)
 	}
 	out := &QualityScopeEvidence{Version: 1, Status: "unknown", Reason: "evidence_not_observed", ModelIdentity: "unknown", EvaluatedAt: at, Rules: []QualityScopeRuleEvidence{}}
 	if account == nil {

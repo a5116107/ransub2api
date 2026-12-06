@@ -534,6 +534,44 @@ func TestModelTraceScheduledBudgetAndUnsupportedRoutes(t *testing.T) {
 	require.Empty(t, result.PelicanConfig.ModelTraceResult.Samples, "uncovered model schedules do not spend three paid calls")
 }
 
+func TestModelTraceGeminiScheduledReferenceDeferral(t *testing.T) {
+	account, _ := modelTraceNativeFixture("generate_content")
+	accounts := &modelTraceRepo{account: account}
+	upstream := &queuedHTTPUpstream{}
+	budget := &monitoringBudgetRepoStub{}
+	svc := &AccountTestService{accountRepo: accounts, httpUpstream: monitoringBudgetHTTP{base: upstream}, cfg: &config.Config{}}
+	svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+	cfg := modelTraceScheduledConfig(t)
+	result, err := svc.RunPelicanBackground(t.Context(), account.ID, "public-model", cfg)
+	require.NoError(t, err)
+	require.Equal(t, "skipped", result.Status)
+	require.Equal(t, "model_not_in_bank", result.ErrorMessage)
+	require.Empty(t, upstream.requests)
+	require.Empty(t, budget.requests, "a missing reference must not spend or reserve physical quota")
+	require.Zero(t, accounts.mutations)
+	require.Nil(t, result.QualityRouteEvidence)
+	run := result.PelicanConfig.ModelTraceResult
+	require.NotNil(t, run)
+	require.Equal(t, "model_not_in_bank", run.Assessment.Reason)
+	require.Equal(t, "not_covered", run.Assessment.LibraryCoverage)
+	require.Equal(t, "unknown", run.Assessment.Identity)
+	require.False(t, run.Assessment.Dispatchable)
+	require.Empty(t, run.Samples)
+	plan := &ScheduledTestPlan{ID: 9, AccountID: account.ID, ModelID: "public-model", Enabled: true, UpdatedAt: time.Now().Add(-time.Hour), PelicanConfig: cfg}
+	recordModelTraceRuleEvidence(plan, result)
+	valid := AssessModelTraceProbeValidity(result, plan.UpdatedAt, true, result.FinishedAt.Add(time.Second), nil)
+	require.Equal(t, "unknown", valid.State)
+	require.Equal(t, "model_not_in_bank", valid.Reason)
+	require.Nil(t, valid.ValidUntil)
+	require.Equal(t, "unknown", valid.Route.Status)
+	for _, route := range []*QualityMeasurementRouteValidity{{Status: "changed", Reason: "route_changed"}, {Status: "unavailable", Reason: "account_unavailable"}} {
+		current := AssessModelTraceProbeValidity(result, plan.UpdatedAt, true, result.FinishedAt.Add(time.Second), route)
+		require.Equal(t, route.Reason, current.Reason, "a no-call diagnostic must not hide a newer route failure")
+		require.Equal(t, "unknown", current.State)
+		require.Nil(t, current.ValidUntil)
+	}
+}
+
 func TestModelTraceScheduledSourceScopeAndRuleInputs(t *testing.T) {
 	plan, result, _ := modelTraceScheduledEvidence(t)
 	run := result.PelicanConfig.ModelTraceResult

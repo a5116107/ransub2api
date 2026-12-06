@@ -99,11 +99,11 @@ func captureModelTraceScope(result *ModelTraceResult) {
 // additionally requires the private request binding and the current route.
 func modelTraceCompleteScope(run *ModelTraceResult) bool {
 	if run == nil || run.Scope == nil || run.Assessment == nil || run.Assessment.Version != 1 || len(run.Samples) != 3 ||
-		run.Scope.Model != run.Assessment.MappedModel || run.Scope.Version < availabilityRequestScopeVersion || run.Scope.Version > availabilityResponsesTextScopeVersion ||
+		run.Scope.Model != run.Assessment.MappedModel || !availabilityEvidenceScopeShapeKnown(*run.Scope) ||
 		run.Scope.ConnectionScope != "" || run.Scope.Capability != "text" || !run.Scope.Stream || run.Scope.ServiceTier == "" || run.Scope.ReasoningEffort == "" {
 		return false
 	}
-	protocol := map[string]string{"responses_http": "responses", "chat_http": "chat_completions", "messages_http": "messages"}[run.Scope.Protocol]
+	protocol := map[string]string{"responses_http": "responses", "chat_http": "chat_completions", "messages_http": "messages", "gemini_http": "generate_content"}[run.Scope.Protocol]
 	if protocol == "" {
 		return false
 	}
@@ -158,6 +158,8 @@ func (s *AccountTestService) runModelTraceBackground(ctx context.Context, accoun
 		case infraerrors.Reason(err) == "MODELTRACE_SCHEDULE_UNSUPPORTED" || infraerrors.Reason(err) == "MODELTRACE_UNSUPPORTED":
 			result.Status, result.ErrorMessage = "skipped", "modeltrace_route_deferred"
 			run.Assessment.Reason = "unsupported_route"
+		case run.Assessment.Reason == "model_not_in_bank" && len(run.Samples) == 0:
+			result.Status, result.ErrorMessage = "skipped", "model_not_in_bank"
 		case run.Status == "complete":
 			// A complete diagnostic may disagree or be inconclusive. Its
 			// behavioral verdict is read separately; success is not identity.
@@ -226,6 +228,20 @@ func AssessModelTraceProbeValidity(result *ScheduledTestResult, revision time.Ti
 	}
 	if run.RuleVersion == nil || !qualityMeasurementSQLTime(*run.RuleVersion).Equal(qualityMeasurementSQLTime(revision)) {
 		out.Reason = "rule_changed"
+		return out
+	}
+	// An uncovered reference is decided before transport. It has no private
+	// route proof or evidence lifetime, but its neutral reason remains useful.
+	if result.Status == "skipped" && result.ErrorMessage == "model_not_in_bank" && run.Status == "insufficient" &&
+		len(run.Samples) == 0 && run.Scope == nil && run.ObservedAt == nil && run.Analysis == nil &&
+		(route == nil || route.Status == "unknown") &&
+		run.Bank.Algorithm == modeltrace.Algorithm && run.Bank.SHA256 == modeltrace.BankSHA256 && run.Bank.SourceCommit == modeltrace.SourceCommit &&
+		run.Assessment != nil && run.Assessment.Reason == "model_not_in_bank" && run.Assessment.Identity == "unknown" && !run.Assessment.Dispatchable &&
+		(run.Assessment.LibraryCoverage == "not_covered" && run.Assessment.CandidateAlignment == "not_comparable") {
+		out.Reason = "model_not_in_bank"
+		if out.Route == nil {
+			out.Route = &QualityMeasurementRouteValidity{Status: "unknown", Reason: "route_not_observed"}
+		}
 		return out
 	}
 	if route == nil || route.Status != "matching" || route.Reason != "route_matches" {

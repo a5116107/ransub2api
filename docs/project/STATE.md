@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C2.8 local done;basebb5f0f8a1;28=20done/8open.
-Model-local retain/PG/Redis/HTTP/UI and final regression verified.
+C1.2.9 local done;base1af082c6e;28=20done/8open.
+Gemini HTTP/PG/budget/UI verified;missing refs=no calls.
 One H/dev;no CI/PR/release/prod;commit/sync own branch.
-Next full-scope evidence + seats;design12.1.85.
+Next Messages speed/WS/function scope + seats;design12.1.85.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -47,7 +47,7 @@ Next full-scope evidence + seats;design12.1.85.
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
 | D7.4-C1.1 | done | 原定时v6/预算/私有线路/来源与UI已验，非身份认证 |
-| D7.4-C1.2.1–C1.2.8 | done | 行为/倍率/缓存门及原生文本成本已验 |
+| D7.4-C1.2.1–C1.2.9 | done | 行为/倍率/缓存/成本与Gemini诊断已验；库无Gemini待核 |
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.8 | done | 精确账号/来源auto、动态新号/多产品/按模型保留、PG/API/UI及迁移回退已验；未发布 |

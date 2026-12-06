@@ -1,6 +1,6 @@
 export default {
   schedule: {
-    title: 'Scheduled behavior fingerprint (v6)', hint: 'Three sequential challenges on one account and model, using the existing probe budget. No failover or automatic extra questions. Native OpenAI / Anthropic fixed API-key text routes only.',
+    title: 'Scheduled behavior fingerprint (v6)', hint: 'Three sequential challenges on one account and model, using the existing probe budget. No failover or automatic extra questions. Native OpenAI / Anthropic / Gemini fixed API-key text routes. Gemini is not in the current reference bank: scheduled tests remain pending without spending calls.',
     lifetime: 'Evidence lifetime (seconds)', lifetimeHint: '60–604800 seconds; 0 keeps history only, without current eligibility.',
     nonIdentity: 'Behavioral consistency, not model identity certification. Answer quality, price, availability, cache and manual controls must pass independently.',
     samples: '{count} / 3 valid samples', observedAt: 'Observed:', validUntil: 'Valid until:', review: 'Review current evidence',
@@ -18,9 +18,9 @@ export default {
   intro: 'Send three independent randomized number challenges to the same account and model, then analyze them with the embedded fingerprint bank. No replacement questions are sent. Requests consume upstream quota.',
   limitation: 'v6 evaluates enrolled candidates alongside an outside-library or incompatible outcome and abstains when evidence is insufficient. Fingerprints do not certify identity or degradation and do not trigger isolation or recovery.',
   claudeSystemWarning: 'Claude OAuth retains the required Claude Code system prompt, which can substantially affect fingerprints. Corroborate results with other evidence.',
-  unsupported: 'Initially supports native OpenAI / Anthropic text accounts. Excel/BPS, Prism, Agent Identity, shadow and service accounts are unsupported. The server also checks the actual route.',
+  unsupported: 'Supports native OpenAI / Anthropic text accounts and Gemini fixed API-key text accounts. Excel/BPS, Prism, Agent Identity, Gemini OAuth, shadow and service accounts are outside this test scope. The server also checks the actual route.',
   model: 'Requested model',
-  modelHint: 'Configured model aliases are supported; the mapped model is recorded per sample. Unlisted models can be tested, but their actual identity cannot be confirmed.',
+  modelHint: 'Supports account model aliases; each sample records the actual mapped model. Gemini is not yet in the reference bank: manual results are diagnostic, not fingerprint consistency or supply eligibility.',
   effort: 'Reasoning effort',
   effortHint: 'Uses upstream defaults unless selected. Reasoning settings can affect fingerprints; the selection is recorded.',
   providerDefault: 'Upstream default',

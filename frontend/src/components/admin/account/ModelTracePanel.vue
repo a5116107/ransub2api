@@ -122,7 +122,9 @@ const saveFailed = ref(false)
 const history = ref<ModelTraceResult[]>([])
 let controller: AbortController | undefined
 const storageKey = computed(() => `sub2api-modeltrace-test:${props.account.id}`)
-const supported = computed(() => ['openai', 'anthropic'].includes(props.account.platform) && ['apikey', 'oauth', 'setup-token'].includes(props.account.type))
+const supported = computed(() => props.account.platform === 'gemini'
+  ? props.account.type === 'apikey'
+  : ['openai', 'anthropic'].includes(props.account.platform) && ['apikey', 'oauth', 'setup-token'].includes(props.account.type))
 const effortOptions = computed(() => [{ value: '', label: t('modelTrace.providerDefault') }, ...props.reasoningLevels.map(value => ({ value, label: value }))])
 const v6Algorithm = 'modeltrace-absolute-dominance-v6'
 const percent = (value: number) => `${(value * 100).toFixed(1)}%`
@@ -167,7 +169,8 @@ const assessment = computed(() => {
     !reasons.includes(value.reason) || !['covered', 'not_covered'].includes(value.library_coverage) ||
     !['configuration_consistent', 'changed', 'unconfirmed'].includes(value.route_continuity) || !['matching', 'different', 'not_comparable'].includes(value.candidate_alignment) ||
     typeof value.mapped_model !== 'string' || !value.mapped_model || value.mapped_model.length > 200) return null
-  if (value.library_coverage !== (bankModels.value.includes(value.mapped_model) ? 'covered' : 'not_covered') ||
+  const referenceCovered = bankModels.value.includes(value.mapped_model) && (props.account.platform !== 'gemini' || value.mapped_model.startsWith('gemini-'))
+  if (value.library_coverage !== (referenceCovered ? 'covered' : 'not_covered') ||
     value.route_continuity !== 'configuration_consistent' && (current?.analysis || current?.status !== 'insufficient') ||
     value.library_coverage === 'not_covered' && value.candidate_alignment !== 'not_comparable' ||
     value.candidate_alignment !== 'not_comparable' && (!current?.analysis || current.status !== 'complete' || current.disagreement || !['closed_set_only', 'fingerprint_reference_only'].includes(value.reason)) ||

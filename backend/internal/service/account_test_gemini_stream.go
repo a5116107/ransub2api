@@ -19,7 +19,8 @@ import (
 func readGeminiTestStream(ctx context.Context, body io.Reader, observe func(string), emit func(TestEvent)) error {
 	_, answerTest := pelicanTestOptionsFromContext(ctx)
 	_, cacheProbe := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
-	requireComplete := answerTest || ctx.Value(availabilityProbeSnapshotKey{}) != nil || isOAuth429Execution(ctx)
+	fingerprint := modelTraceRequested(ctx)
+	requireComplete := answerTest || fingerprint || ctx.Value(availabilityProbeSnapshotKey{}) != nil || isOAuth429Execution(ctx)
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	var data strings.Builder
@@ -123,6 +124,9 @@ func readGeminiTestStream(ctx context.Context, body io.Reader, observe func(stri
 					}
 				}
 				if inline := partFields["inlineData"]; inline.Exists() {
+					if fingerprint {
+						return errors.New("gemini returned media instead of a fingerprint answer")
+					}
 					mime, data := inline.Get("mimeType"), inline.Get("data")
 					if !inline.IsObject() || mime.Type != gjson.String || data.Type != gjson.String || !strings.HasPrefix(strings.ToLower(mime.String()), "image/") || data.String() == "" {
 						return errors.New("invalid Gemini inline image")
@@ -146,9 +150,9 @@ func readGeminiTestStream(ctx context.Context, body io.Reader, observe func(stri
 				if !output {
 					return errors.New(pelicanErrEmptyOutput)
 				}
-				if cacheProbe {
+				if cacheProbe || fingerprint {
 					completed = true
-					continue // Retain trailing usage/errors before publishing cache evidence.
+					continue // Retain trailing usage/errors before publishing probe evidence.
 				}
 				return ctx.Err()
 			case "MAX_TOKENS":
