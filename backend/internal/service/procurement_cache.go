@@ -2,12 +2,8 @@ package service
 
 import (
 	"context"
-	"encoding/hex"
-	"encoding/json"
 	"math"
-	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -57,7 +53,7 @@ func AssessProcurementCacheScopeEvidence(account *Account, scope AvailabilityReq
 		validity.Route == nil || validity.Route.Status != "matching" || validity.Route.Reason != "route_matches" {
 		return out
 	}
-	if run.AccountID != account.ID || !procurementCacheScopeShapeKnown(scope) || len(run.Rounds) == 0 || run.Rounds[0].Scope == nil {
+	if run.AccountID != account.ID || !billingApplicabilityScopeShapeKnown(scope) || len(run.Rounds) == 0 || run.Rounds[0].Scope == nil {
 		out.Reason = "scope_unconfirmed"
 		return out
 	}
@@ -70,50 +66,6 @@ func AssessProcurementCacheScopeEvidence(account *Account, scope AvailabilityReq
 	out.State, out.Reason, out.ValidUntil = "current", "observation_current", validity.ValidUntil
 	out.WarmRounds, out.TokenHitRate, out.RequestHitRate = run.ObservedWarmRounds, run.TokenHitRate, run.RequestHitRate
 	return out
-}
-
-// Native Google cache observations do not expand the answer/price contracts.
-// Reconstruct only the canonical scope shape; its opaque options digest still
-// requires the repository's current private physical-route proof.
-func procurementCacheScopeShapeKnown(scope AvailabilityRequestScope) bool {
-	if scope.Protocol != "gemini_http" {
-		return availabilityEvidenceScopeShapeKnown(scope)
-	}
-	digest, err := hex.DecodeString(scope.ProtocolOptions)
-	if err != nil || len(digest) != 32 || len(scope.ProtocolOptions) != 64 || strings.ToLower(scope.ProtocolOptions) != scope.ProtocolOptions {
-		return false
-	}
-	body := map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "scope"}}}}}
-	if scope.ThinkingMode != "" {
-		thinking := map[string]any{}
-		switch scope.ThinkingMode {
-		case "level":
-			thinking["thinkingLevel"] = scope.ReasoningEffort
-		case "budget":
-			thinking["thinkingBudget"] = scope.ThinkingBudget
-		default:
-			return false
-		}
-		body["generationConfig"] = map[string]any{"thinkingConfig": thinking}
-	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return false
-	}
-	action := "generateContent"
-	if scope.Stream {
-		action = "streamGenerateContent?alt=sse"
-	}
-	request, err := http.NewRequest(http.MethodPost, "https://scope.invalid/v1beta/models/"+scope.Model+":"+action, nil)
-	if err != nil {
-		return false
-	}
-	parsed := availabilityScopeForRequest(request, payload)
-	if parsed == nil {
-		return false
-	}
-	parsed.ProtocolOptions = scope.ProtocolOptions
-	return *parsed == scope
 }
 
 func procurementCacheReader(snapshot *SchedulerSnapshotService, repo GroupRepository) ProcurementCacheScopeEvidenceReader {
@@ -135,7 +87,7 @@ func procurementCacheRequired(policy *ProcurementPolicy) bool {
 func procurementCacheEvidenceCurrent(e *ProcurementCacheScopeEvidence, at time.Time) bool {
 	return e != nil && e.Version == 1 && e.AccountID > 0 && e.PlanID > 0 && e.ResultID > 0 && e.State == "current" && e.Reason == "observation_current" &&
 		e.Source == "synthetic_upstream_reported_usage" && !at.IsZero() && e.EvaluatedAt.Equal(at) && e.ValidUntil != nil && e.ValidUntil.After(at) &&
-		e.Scope.ConnectionScope == "" && e.Scope.Capability == "text" && e.Scope.Stream && procurementCacheScopeShapeKnown(e.Scope) &&
+		e.Scope.ConnectionScope == "" && e.Scope.Capability == "text" && e.Scope.Stream && billingApplicabilityScopeShapeKnown(e.Scope) &&
 		slices.Contains([]string{"responses_http", "chat_http", "messages_http", "gemini_http"}, e.Scope.Protocol) &&
 		e.WarmRounds >= 1 && e.WarmRounds <= 5 && validProcurementCacheRatio(e.TokenHitRate) && validProcurementCacheRatio(e.RequestHitRate)
 }

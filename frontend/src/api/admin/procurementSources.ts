@@ -2,7 +2,7 @@ import { apiClient } from '../client'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
-import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate, validMessagesEvidenceScope } from '@/utils/procurementScopeEvidence'
+import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate, validMessagesEvidenceScope, validGeminiEvidenceScope } from '@/utils/procurementScopeEvidence'
 import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
 import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity } from './upstreamCacheProbe'
 import { validModelTraceValidity } from './modelTrace'
@@ -308,7 +308,10 @@ export function validProcurementSourceEvidence(value: unknown): value is Procure
     Array.isArray(m.entries) && m.entries.length <= 128 && (m.status === 'declared' ? m.entries.length > 0 : m.entries.length === 0) && m.entries.every(e => record(e) &&
       token(e.model, 200) && token(e.protocol, 64) && token(e.service_tier, 64) && token(e.reasoning_effort, 64) && token(e.context, 64) &&
       (e.capability === undefined || e.capability === 'text' || e.capability === 'client_function' && ['responses_http', 'responses_ws_v2'].includes(String(e.protocol))) &&
-      (e.protocol === 'messages_http' ?
+      (e.protocol === 'gemini_http' ?
+        validGeminiEvidenceScope({ version: 2, protocol: e.protocol, stream: false, model: e.model, capability: e.capability ?? 'text', service_tier: e.service_tier, reasoning_effort: e.reasoning_effort, ...(e.thinking_mode !== undefined ? { thinking_mode: e.thinking_mode } : {}), ...(e.thinking_budget !== undefined ? { thinking_budget: e.thinking_budget } : {}), protocol_options: e.protocol_options }) &&
+          e.speed === undefined && e.reasoning_summary === undefined && e.include_encrypted_content === undefined && e.text_verbosity === undefined :
+        e.protocol === 'messages_http' ?
         (!['covered', 'excluded'].includes(String(e.conclusion)) && e.speed === undefined && e.protocol_options === undefined && e.thinking_mode === undefined && e.thinking_budget === undefined || validMessagesEvidenceScope({ version: e.speed === undefined ? 2 : 6, ...(e.speed !== undefined ? { speed: e.speed } : {}), protocol: e.protocol, stream: false, model: e.model, capability: e.capability ?? 'text', service_tier: e.service_tier, reasoning_effort: e.reasoning_effort,
           ...(e.thinking_mode !== undefined ? { thinking_mode: e.thinking_mode } : {}), ...(e.thinking_budget !== undefined ? { thinking_budget: e.thinking_budget } : {}), ...(e.protocol_options !== undefined ? { protocol_options: e.protocol_options } : {}) })) &&
           e.reasoning_summary === undefined && e.include_encrypted_content === undefined && e.text_verbosity === undefined :

@@ -94,6 +94,19 @@ export function validMessagesEvidenceScope(scope: unknown): boolean {
     (s.thinking_mode === 'enabled' ? Number.isSafeInteger(s.thinking_budget) && Number(s.thinking_budget) > 0 : s.thinking_budget === undefined || s.thinking_budget === 0)
 }
 
+export function validGeminiEvidenceScope(scope: unknown): boolean {
+  if (!scope || typeof scope !== 'object') return false
+  const s = scope as Record<string, unknown>
+  if (s.version !== 2 || s.protocol !== 'gemini_http' || s.capability !== 'text' || typeof s.stream !== 'boolean' ||
+    typeof s.model !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(s.model) || /^\.+$/.test(s.model) || s.service_tier !== 'unspecified' ||
+    typeof s.protocol_options !== 'string' || !/^[a-f0-9]{64}$/.test(s.protocol_options) ||
+    !Object.keys(s).every(k => ['version', 'protocol', 'stream', 'model', 'service_tier', 'reasoning_effort', 'capability', 'thinking_mode', 'thinking_budget', 'protocol_options'].includes(k))) return false
+  if (s.thinking_mode === 'level') return ['minimal', 'low', 'medium', 'high'].includes(String(s.reasoning_effort)) && (s.thinking_budget === undefined || s.thinking_budget === 0)
+  if (s.reasoning_effort !== 'unspecified') return false
+  if (s.thinking_mode === 'budget') return Number.isSafeInteger(s.thinking_budget ?? 0) && Number(s.thinking_budget ?? 0) >= -1
+  return (s.thinking_mode === undefined || s.thinking_mode === '') && (s.thinking_budget === undefined || s.thinking_budget === 0)
+}
+
 export function validModelBehaviorEvidence(q: QualityScopeEvidence, observedAt: string): boolean {
   const b = q?.model_behavior
   if (!b || Object.keys(b).sort().join(',') !== 'account_id,answer_state,evaluated_at,fingerprint_plan_id,fingerprint_result_id,fingerprint_state,model_identity,reason,scope,status,valid_until,version' ||

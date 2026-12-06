@@ -96,6 +96,33 @@ func TestBillingManualApplicabilityMessagesSpeedLifecycle(t *testing.T) {
 	}
 }
 
+func TestBillingManualApplicabilityGeminiLifecycle(t *testing.T) {
+	for _, thinking := range []string{"", `{"thinkingLevel":"high"}`, `{"thinkingBudget":-1}`, `{"thinkingBudget":0}`, `{"thinkingBudget":2048}`} {
+		t.Run(thinking, func(t *testing.T) {
+			_, in, _ := procurementGeminiTextFixture(t, thinking, true)
+			at := time.Now().UTC().Add(-time.Second)
+			account := billingManualAccount()
+			account.Platform = PlatformGemini
+			entry := billingApplicabilityEntry("gemini_http", "unspecified", true)
+			entry["model"], entry["capability"], entry["reasoning_effort"] = in.Request.PublicModel, "text", in.Request.Scope.ReasoningEffort
+			entry["thinking_mode"], entry["thinking_budget"], entry["protocol_options"] = in.Request.Scope.ThinkingMode, in.Request.Scope.ThinkingBudget, in.Request.Scope.ProtocolOptions
+			_, err := prepareUpstreamBillingManualApplicability(t.Context(), account, billingManualCommand(t, account, at, entry), at)
+			require.NoError(t, err)
+			view := UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))
+			require.Equal(t, "active", view["status"])
+			require.Equal(t, 7, view["schema_version"])
+			raw, err := json.Marshal(account.Extra)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &account.Extra))
+			status, reason := upstreamBillingScopeVerdictAt(account, &in.Request.Scope, at.Add(time.Second))
+			require.Equal(t, "covered", status)
+			require.Empty(t, reason)
+			account.Credentials["api_key"] = "rotated-fixture"
+			require.Equal(t, "binding_changed", UpstreamBillingManualApplicabilityView(account, at.Add(time.Second))["status"])
+		})
+	}
+}
+
 func TestBillingManualApplicabilityClientFunctionLifecycle(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Second)
 	account := billingManualAccount()

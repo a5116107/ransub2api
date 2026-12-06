@@ -162,8 +162,8 @@ func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, pr
 			return nil
 		}
 		_, modelAction, ok := strings.Cut(address.Path, "/models/")
-		model, valid := strings.CutSuffix(modelAction, ":streamGenerateContent")
-		if !ok || !valid {
+		model, action, valid := strings.Cut(modelAction, ":")
+		if !ok || !valid || action != "streamGenerateContent" && action != "generateContent" {
 			return nil
 		}
 		baseURL := account.GetCredential("base_url")
@@ -171,7 +171,7 @@ func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, pr
 			baseURL = geminicli.AIStudioBaseURL
 		}
 		var err error
-		expectedURL, err = buildGeminiAIStudioModelActionURL(baseURL, model, "streamGenerateContent", true)
+		expectedURL, err = buildGeminiAIStudioModelActionURL(baseURL, model, action, action == "streamGenerateContent")
 		if err != nil {
 			return nil
 		}

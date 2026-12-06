@@ -674,6 +674,9 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 // immutable options digest comes from an actual capture, not reconstructed
 // headers; this function validates shape and grants no route/price authority.
 func availabilityEvidenceScopeShapeKnown(scope AvailabilityRequestScope) bool {
+	if scope.Protocol == "gemini_http" {
+		return false // Pricing/cache support does not expand the original answer/behavior reader.
+	}
 	if scope.Protocol != "messages_http" {
 		return billingApplicabilityScopeShapeKnown(scope)
 	}

@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,7 +40,7 @@ func TestBillingApplicabilityNativeMessagesSpeedContract(t *testing.T) {
 			declaration := decode(6)
 			require.NotNil(t, declaration)
 			require.Equal(t, "covered", declaration.verdict(scope, at))
-			for _, version := range []int{1, 2, 3, 4, 5, 7} {
+			for _, version := range []int{1, 2, 3, 4, 5, 8} {
 				require.Nil(t, decode(version), "version %d must not silently lose speed", version)
 			}
 			plain := availabilityScopeForRequest(request, []byte(`{"model":"gpt-fixture","stream":true,"messages":[{"role":"user","content":"scope"}]}`))
@@ -51,6 +53,112 @@ func TestBillingApplicabilityNativeMessagesSpeedContract(t *testing.T) {
 			entry["speed"], entry["protocol"] = speed, "responses_http"
 			require.Nil(t, decode(6), "speed only applies to native Messages")
 		})
+	}
+}
+
+func TestBillingApplicabilityGeminiExactContract(t *testing.T) {
+	for _, thinking := range []string{"", `{"thinkingLevel":"high"}`, `{"thinkingBudget":-1}`, `{"thinkingBudget":0}`, `{"thinkingBudget":2048}`} {
+		t.Run(thinking, func(t *testing.T) {
+			_, in, _ := procurementGeminiTextFixture(t, thinking, true)
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			fixture := assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, fixture["entries"])[0])
+			decode := func() *upstreamBillingApplicability {
+				raw, err := json.Marshal(fixture)
+				require.NoError(t, err)
+				return decodeUpstreamBillingApplicability(raw, *snapshot.ReceivedAt)
+			}
+			declaration := decode()
+			require.NotNil(t, declaration)
+			require.True(t, billingApplicabilityScopeShapeKnown(in.Request.Scope))
+			require.False(t, availabilityEvidenceScopeShapeKnown(in.Request.Scope), "pricing must not authorize Gemini answer/identity evidence")
+			require.Equal(t, "covered", declaration.verdict(&in.Request.Scope, in.EvaluatedAt))
+			for _, version := range []int{1, 2, 3, 4, 5, 6, 8} {
+				fixture["schema_version"] = version
+				require.Nil(t, decode(), "old/future version %d must not authorize native Gemini", version)
+			}
+			fixture["schema_version"] = 7
+			for _, field := range []string{"model", "protocol", "options", "thinking", "level", "budget", "speed"} {
+				other := in.Request.Scope
+				switch field {
+				case "model":
+					other.Model = "other-model"
+				case "protocol":
+					other.Protocol = "gemini_internal_http"
+				case "options":
+					other.ProtocolOptions = strings.Repeat("b", 64)
+				case "thinking":
+					other.ThinkingMode = "adaptive"
+				case "level":
+					other.ReasoningEffort = "low"
+				case "budget":
+					other.ThinkingBudget++
+				case "speed":
+					other.Speed = "fast"
+				}
+				require.Equal(t, "unknown", declaration.verdict(&other, in.EvaluatedAt), field)
+			}
+			entry["protocol_options"] = "not-a-digest"
+			require.Nil(t, decode())
+			for _, model := range []string{"../other", "...", "other:model", "other?query", "other%2fmodel", strings.Repeat("x", 129)} {
+				other := in.Request.Scope
+				other.Model = model
+				require.False(t, billingApplicabilityScopeShapeKnown(other), model)
+			}
+		})
+	}
+}
+
+func TestUpstreamBillingGeminiTargetAndIdentity(t *testing.T) {
+	for _, base := range []string{"https://relay.example", "https://relay.example/tenant/v4", ""} {
+		for _, stream := range []bool{false, true} {
+			account := &Account{ID: 9, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "key-fixture", "base_url": base}}
+			resolved := base
+			if resolved == "" {
+				resolved = "https://generativelanguage.googleapis.com"
+			}
+			action := "generateContent"
+			if stream {
+				action = "streamGenerateContent"
+			}
+			address, err := buildGeminiAIStudioModelActionURL(resolved, "gemini-fixture", action, stream)
+			require.NoError(t, err)
+			request := httptest.NewRequest(http.MethodPost, address, nil)
+			request.Header.Set("X-Goog-Api-Key", "key-fixture")
+			require.True(t, upstreamBillingRequestTargetConfirmed(account, request), address)
+			require.NotNil(t, configuredAPIKeyRouteForRequest(account, request, ""), address)
+			for _, variant := range []string{"other-host", "other-base", "extra-query", "count-tokens", "userinfo", "fragment", "wrong-key", "extra-auth", "extra-group", "duplicate-key", "routing-header"} {
+				other := request.Clone(t.Context())
+				switch variant {
+				case "other-host":
+					other.URL.Host, other.Host = "other.example", "other.example"
+				case "other-base":
+					other.URL.Path = "/unobserved" + other.URL.Path
+				case "extra-query":
+					other.URL.RawQuery += "&other=route"
+				case "count-tokens":
+					other.URL.Path = strings.TrimSuffix(other.URL.Path, action) + "countTokens"
+				case "userinfo":
+					other.URL.User = url.User("untrusted")
+				case "fragment":
+					other.URL.Fragment = "other"
+				case "wrong-key":
+					other.Header.Set("X-Goog-Api-Key", "other-key")
+				case "extra-auth":
+					other.Header.Set("Authorization", "Bearer other")
+				case "extra-group":
+					other.Header.Set(APIKeyGroupHeader, "2")
+				case "duplicate-key":
+					other.Header.Add("X-Goog-Api-Key", "key-fixture")
+				case "routing-header":
+					other.Header.Set("X-Goog-User-Project", "other-project")
+				}
+				require.Nil(t, configuredAPIKeyRouteForRequest(account, other, ""), variant)
+				if !strings.Contains(variant, "key") && !slices.Contains([]string{"extra-auth", "extra-group", "routing-header"}, variant) {
+					require.False(t, upstreamBillingRequestTargetConfirmed(account, other), variant)
+				}
+			}
+		}
 	}
 }
 
@@ -97,7 +205,7 @@ func TestBillingApplicabilityNativeMessagesExactContract(t *testing.T) {
 			require.Equal(t, "unknown", declaration.verdict(&other, at.Add(time.Second)))
 		})
 	}
-	for _, version := range []int{1, 2, 3, 4, 7} {
+	for _, version := range []int{1, 2, 3, 4, 8} {
 		fixture["schema_version"] = version
 		require.Nil(t, decode(), "version %d must not drop native dimensions", version)
 	}

@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.2.7 done;src=c71f6a3d;28=20/8;one H/dev.
-Race2.855s+1.312s/UI591+45/tsc/ESLint/Edge2 passed.
-Next Gemini costs -> same-scope evidence -> C1 projection/C2.
-Commit/push skip CI; no PR/prod; source/lock/caches reused.
+C1.2.8 local done;src=a061f41d;28=20/8;one H/dev.
+Race7.800s+1.640s/UI355+279+45/tsc/ESLint/Edge2 passed.
+Next mapped/extra costs + scope evidence -> C1 projection/C2.
+Delivery own branch skip CI;no PR/prod;no new scratch/services.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -47,7 +47,7 @@ Commit/push skip CI; no PR/prod; source/lock/caches reused.
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
 | D7.4-C1.1 | done | 原定时v6/预算/私有线路/来源与UI已验，非身份认证 |
-| D7.4-C1.2.1–C1.2.7 | done | 行为/倍率/缓存门与Messages标准/Fast成本已验；父资格开放 |
+| D7.4-C1.2.1–C1.2.8 | done | 行为/倍率/缓存门及原生文本成本已验；父资格开放 |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
@@ -84,7 +84,7 @@ Commit/push skip CI; no PR/prod; source/lock/caches reused.
 | R2.cleanup | partial | 服务器已清；本地668006730B及v6参考/脚本3036821B宿主拒删，见DECISIONS |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
-## 父项剩余：Gemini成本、范围证据、完整资格与C2自动（设计12.1.85）
+## 父项剩余：映射/附加成本、范围证据、完整资格与C2自动（设计12.1.85）
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联及真实模型/Fast/附加费报价。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
@@ -95,4 +95,4 @@ Commit/push skip CI; no PR/prod; source/lock/caches reused.
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
 - 旧dist/构建/草稿拒删路径与字节详DECISIONS，宿主释放，不重试。
-- 历史temp/7156B与本轮7743B浏览器脚本拒删；见DECISIONS，宿主释放，不重试。
+- 历史temp/7156B与既有7743B浏览器脚本拒删；见DECISIONS，宿主释放，不重试。

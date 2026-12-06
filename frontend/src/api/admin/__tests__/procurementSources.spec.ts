@@ -51,6 +51,23 @@ function monitoringFixture(): ProcurementPreview {
 }
 
 describe('native Messages source declarations', () => {
+  it.each(['', 'level', 'budget'] as const)('carries the exact Gemini %s scope without borrowing other protocols', async mode => {
+    const evidence = evidenceFixture(), item = sourceFixture()
+    const entry = { ...evidence.models.entries[0]!, protocol: 'gemini_http', capability: 'text' as const, service_tier: 'unspecified', reasoning_effort: mode === 'level' ? 'high' : 'unspecified',
+      ...(mode ? { thinking_mode: mode } : {}), ...(mode === 'budget' ? { thinking_budget: -1 } : {}), protocol_options: 'a'.repeat(64) }
+    evidence.models.entries = [entry]
+    expect(validProcurementSourceEvidence(evidence)).toBe(true)
+    const command = sourceMonitoringCommand(item, entry, true)
+    expect(command.requests[0]!.scope).toMatchObject({ version: 2, protocol: 'gemini_http', protocol_options: entry.protocol_options })
+    const data = monitoringFixture()
+    data.results[0]!.scope = command.requests[0]!.scope
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    expect((await readProcurementSourceMonitoring(item, entry, true)).result.scope).toEqual(command.requests[0]!.scope)
+    for (const patch of [{ protocol_options: undefined }, { service_tier: 'priority' }, { speed: 'fast' }, { thinking_mode: 'adaptive' }, { thinking_mode: 'level', thinking_budget: 2 }, { thinking_mode: 'budget', thinking_budget: -2 }, { capability: 'client_function' }, { include_encrypted_content: true }, { model: 'other?model' }, { model: '...' }, { model: 'x'.repeat(129) }]) {
+      evidence.models.entries = [{ ...entry, ...patch } as typeof entry]
+      expect(validProcurementSourceEvidence(evidence), JSON.stringify(patch)).toBe(false)
+    }
+  })
   it.each(['standard', 'fast'] as const)('preserves explicit %s speed and version in the original monitoring request', async speed => {
     const evidence = evidenceFixture(), item = sourceFixture()
     const entry = { ...evidence.models.entries[0]!, protocol: 'messages_http', capability: 'text' as const, service_tier: 'unspecified', speed, protocol_options: 'a'.repeat(64) }

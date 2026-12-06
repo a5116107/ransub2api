@@ -1204,7 +1204,7 @@ export interface UpstreamBillingApplicabilityEntry {
   include_encrypted_content?: boolean
   text_verbosity?: 'low' | 'medium' | 'high'
   capability?: 'text' | 'client_function'
-  thinking_mode?: 'disabled' | 'adaptive' | 'enabled'
+  thinking_mode?: 'disabled' | 'adaptive' | 'enabled' | 'level' | 'budget'
   thinking_budget?: number
   protocol_options?: string
   speed?: 'standard' | 'fast'
@@ -1215,7 +1215,7 @@ export interface UpstreamBillingApplicabilityEntry {
 }
 
 export interface UpstreamBillingApplicability {
-  schema_version: 1 | 2 | 3 | 4 | 5 | 6
+  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7
   source: 'sub2api.key_billing' | 'new_api.pricing'
   source_version: string
   observed_at: string

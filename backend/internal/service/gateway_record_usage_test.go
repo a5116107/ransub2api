@@ -135,6 +135,81 @@ func TestRecordUsageMessagesCostGateMatchesNativeBuckets(t *testing.T) {
 	}
 }
 
+func TestRecordUsageGeminiCostGateMatchesNativeBuckets(t *testing.T) {
+	for _, scenario := range []string{"plain", "level", "budget", "force-cache", "cheap-thinking", "zero-thinking", "context-floor", "ttl-override"} {
+		for _, component := range []string{"input", "output", "cache_read", "cache_write"} {
+			t.Run(scenario+"/"+component, func(t *testing.T) {
+				thinking := ""
+				if scenario == "level" || strings.HasSuffix(scenario, "thinking") {
+					thinking = `{"thinkingLevel":"high"}`
+				}
+				if scenario == "budget" {
+					thinking = `{"thinkingBudget":2048}`
+				}
+				channels, in, _ := procurementGeminiTextFixture(t, thinking, true)
+				if strings.HasSuffix(scenario, "thinking") {
+					factor := .01
+					if scenario == "zero-thinking" {
+						factor = 0
+					}
+					in.Product.ModelPricing = []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformGemini, ReasoningEffortMultipliers: map[string]float64{"high": factor}}}
+				}
+				if scenario == "context-floor" {
+					price := 1e-9
+					in.Product.LongContextPricingEnabled = true
+					channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, ModelPricing: []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformGemini, Intervals: []PricingInterval{{MinTokens: 10, InputPrice: &price}}}}}
+					channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformGemini}))
+				}
+				if scenario == "ttl-override" {
+					in.Account.Extra["cache_ttl_override_enabled"], in.Account.Extra["cache_ttl_override_target"] = true, "5m"
+				}
+				ctx := WithGatewayGeminiSelection(context.WithValue(t.Context(), ctxkey.Group, in.Product), in.Request.PublicModel)
+				forced := scenario == "force-cache"
+				if forced {
+					ctx = WithForceCacheBilling(ctx)
+				}
+				quote := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+				require.NotNil(t, quote)
+				var floor *string
+				for _, row := range quote.Components {
+					if row.Code == component {
+						floor = row.Sale
+					}
+				}
+				require.NotNil(t, floor)
+				usage := ClaudeUsage{}
+				switch component {
+				case "input":
+					usage.InputTokens = 1000
+				case "output":
+					usage.OutputTokens = 1000
+				case "cache_read":
+					usage.CacheReadInputTokens = 1000
+				case "cache_write":
+					usage.CacheCreationInputTokens = 1000
+				}
+				logs, money := &openAIRecordUsageLogRepoStub{}, &openAIRecordUsageBillingRepoStub{}
+				billing := newGatewayRecordUsageServiceWithBillingRepoForTest(logs, money, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+				billing.billingService = NewBillingService(nil, channels.pricingService)
+				billing.channelService, billing.resolver = channels, NewModelPricingResolver(channels, billing.billingService)
+				result := &ForwardResult{RequestID: "gemini-cost-bucket", Model: in.Request.PublicModel, UpstreamModel: in.Request.PublicModel, Usage: usage}
+				if in.Request.Scope.ThinkingMode == "level" {
+					result.ReasoningEffort = &in.Request.Scope.ReasoningEffort
+				}
+				require.NoError(t, billing.RecordUsage(ctx, &RecordUsageInput{Result: result, APIKey: &APIKey{ID: 51, GroupID: &in.Product.ID, Group: in.Product}, User: &User{ID: 61}, Account: in.Account, ForceCacheBilling: forced}))
+				require.NotNil(t, logs.lastLog)
+				lower, err := strconv.ParseFloat(*floor, 64)
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, logs.lastLog.ActualCost*1000+1e-12, lower, "the cost gate must not assume more revenue than the original Gemini bill")
+				if forced && component == "input" {
+					require.Zero(t, logs.lastLog.InputTokens)
+					require.Equal(t, 1000, logs.lastLog.CacheReadTokens)
+				}
+			})
+		}
+	}
+}
+
 func TestRecordUsageKeepsProviderScopedParentPricing(t *testing.T) {
 	for _, engine := range []string{"openai", "native"} {
 		for _, source := range []string{"group", "channel"} {

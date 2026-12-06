@@ -74,7 +74,7 @@ func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstr
 	var declaration upstreamBillingApplicability
 	value := gjson.ParseBytes(raw)
 	if !gjson.ValidBytes(raw) || !decodeBillingApplicabilityFields(value, &declaration,
-		"schema_version", "source_version", "observed_at", "expires_at") || (declaration.SchemaVersion < 1 || declaration.SchemaVersion > 6) ||
+		"schema_version", "source_version", "observed_at", "expires_at") || (declaration.SchemaVersion < 1 || declaration.SchemaVersion > 7) ||
 		!billingDeclarationToken(declaration.SourceVersion, 128) || !declaration.ObservedAt.Equal(observedAt) ||
 		!declaration.ExpiresAt.After(observedAt) || declaration.ExpiresAt.Sub(observedAt) > 24*time.Hour {
 		return nil
@@ -100,20 +100,21 @@ func decodeUpstreamBillingApplicability(raw []byte, observedAt time.Time) *upstr
 			return nil // An old version must never silently discard a capability.
 		}
 		native := rawEntry.Get("thinking_mode").Exists() || rawEntry.Get("thinking_budget").Exists() || rawEntry.Get("protocol_options").Exists()
-		if native && (declaration.SchemaVersion < 5 || entry.Protocol != "messages_http") {
+		gemini := entry.Protocol == "gemini_http"
+		if native && (declaration.SchemaVersion < 5 || entry.Protocol != "messages_http" && !gemini) || gemini && declaration.SchemaVersion < 7 {
 			return nil // Older contracts must not silently discard native dimensions.
 		}
 		if speed := rawEntry.Get("speed"); speed.Exists() && (declaration.SchemaVersion < 6 || entry.Protocol != "messages_http" || speed.Type != gjson.String || entry.Speed != "fast" && entry.Speed != "standard") {
 			return nil // Old readers must reject the version rather than drop speed.
 		}
-		if declaration.SchemaVersion >= 5 && entry.Protocol == "messages_http" {
+		if declaration.SchemaVersion >= 5 && entry.Protocol == "messages_http" || gemini {
 			if mode := rawEntry.Get("thinking_mode"); mode.Exists() && mode.Type != gjson.String {
 				return nil
 			}
 			if budget := rawEntry.Get("thinking_budget"); budget.Exists() && budget.Type != gjson.Number {
 				return nil
 			}
-			if !availabilityEvidenceScopeShapeKnown(entry.scope()) {
+			if !billingApplicabilityScopeShapeKnown(entry.scope()) {
 				return nil
 			}
 		}
@@ -210,6 +211,10 @@ func (d *upstreamBillingApplicability) verdict(scope *AvailabilityRequestScope, 
 	}
 	if scope.Protocol == "messages_http" {
 		if d.SchemaVersion < 5 || scope.Speed != "" && d.SchemaVersion < 6 || !availabilityEvidenceScopeShapeKnown(*scope) {
+			return "unknown"
+		}
+	} else if scope.Protocol == "gemini_http" {
+		if d.SchemaVersion < 7 || !availabilityGeminiEvidenceScopeShapeKnown(*scope) {
 			return "unknown"
 		}
 	} else if scope.ThinkingMode != "" || scope.ThinkingBudget != 0 || scope.ProtocolOptions != "" || scope.Speed != "" {
@@ -359,12 +364,12 @@ func guardUpstreamBillingHTTPApplicability(account *Account, request *http.Reque
 	if confirmed {
 		scope = availabilityScopeForRequest(request, payload)
 	}
-	if scope != nil && scope.Protocol == "messages_http" {
+	if scope != nil && (scope.Protocol == "messages_http" || scope.Protocol == "gemini_http") {
 		proxy := ""
 		if account.Proxy != nil {
 			proxy = account.Proxy.URL()
 		}
-		// A v5 quote belongs to the configured key, not merely to this URL.
+		// A native quote belongs to the configured key, not merely to this URL.
 		// Reuse the native identity fence even when no quality gate is enabled.
 		if configuredAPIKeyRouteForRequest(account, request, proxy) == nil {
 			return denyOpenAITurn("account_binding_changed")
@@ -426,6 +431,9 @@ func stringMapValue(data map[string]any, key string) string {
 // keeping a second list of accepted tier/effort options. This constructs no
 // generation request and supplies no evidence of a real upstream send.
 func billingApplicabilityScopeShapeKnown(scope AvailabilityRequestScope) bool {
+	if scope.Protocol == "gemini_http" {
+		return availabilityGeminiEvidenceScopeShapeKnown(scope)
+	}
 	if scope.Protocol == "messages_http" {
 		return availabilityEvidenceScopeShapeKnown(scope)
 	}

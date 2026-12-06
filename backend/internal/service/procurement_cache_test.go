@@ -226,7 +226,7 @@ func TestProcurementCacheNativeGeminiShape(t *testing.T) {
 		payload := []byte(`{"contents":[{"role":"user","parts":[{"text":"scope"}]}]` + settings + `}`)
 		scope := availabilityScopeForRequest(request, payload)
 		require.NotNil(t, scope)
-		require.True(t, procurementCacheScopeShapeKnown(*scope))
+		require.True(t, billingApplicabilityScopeShapeKnown(*scope))
 		require.False(t, availabilityEvidenceScopeShapeKnown(*scope), "cache shape must not expand answer or price evidence")
 		for _, field := range []string{"tier", "summary", "verbosity", "thinking", "version", "options", "connection"} {
 			other := *scope
@@ -246,7 +246,7 @@ func TestProcurementCacheNativeGeminiShape(t *testing.T) {
 			case "connection":
 				other.ConnectionScope = "other"
 			}
-			require.False(t, procurementCacheScopeShapeKnown(other), field)
+			require.False(t, billingApplicabilityScopeShapeKnown(other), field)
 		}
 	}
 }
@@ -267,7 +267,7 @@ func TestProcurementCacheHTTPZeroSendAndRecovery(t *testing.T) {
 			gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, threshold: 1, procurementPolicy: group.ProcurementPolicy, procurementGroup: func(context.Context) (*Group, error) { return group, nil }, cacheEvidence: &sync.Map{}}
 			state := "unknown"
 			gate.cacheReader = procurementCacheTestReader(func(_ context.Context, a *Account, s AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error) {
-				require.True(t, procurementCacheScopeShapeKnown(s), "%+v", s)
+				require.True(t, billingApplicabilityScopeShapeKnown(s), "%+v", s)
 				_, e := procurementCacheFixture()
 				e.AccountID, e.Scope, e.State = a.ID, s, state
 				return e, nil
