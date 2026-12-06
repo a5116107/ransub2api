@@ -248,3 +248,36 @@ export function validCandidate(product: ProductPreview, requested: boolean): boo
   if (candidate.source_state === 'unknown') return ['not_evaluated', 'disabled', 'product_inactive'].includes(product.state)
   return candidate.source_state !== 'fail' || product.state !== 'constraints_passed'
 }
+
+// This is evidence eligibility for a saved product, not membership or a send
+// lease. Unknown/legacy responses never acquire a client-generated green.
+export function validProcurementQualification(item: ProcurementClassification, observedAt: string): boolean {
+  const e = item.qualification_evidence, product = item.product_procurement
+  if (item.qualification === 'not_evaluated') return e === undefined
+  if (!e || !product || e.version !== 1 || e.state !== item.qualification || !['qualified', 'blocked', 'pending'].includes(e.state) ||
+    e.account_id !== item.account_id || e.group_id !== product.group_id || e.policy_revision !== product.policy_revision ||
+    e.public_model !== item.public_model || e.catalog_revision !== product.catalog_revision || e.model_identity !== 'unknown' || e.dispatchable !== false ||
+    e.evaluated_at !== observedAt || !Number.isFinite(Date.parse(observedAt)) || product.price_basis !== 'group_default' || product.sale_user_id !== undefined ||
+    !e.scope || JSON.stringify(Object.entries(e.scope).sort()) !== JSON.stringify(Object.entries(item.scope).sort()) ||
+    Object.keys(e).some(key => !['version', 'state', 'reason', 'account_id', 'group_id', 'policy_revision', 'catalog_revision', 'public_model', 'source_mapping', 'scope', 'evaluated_at', 'valid_until', 'unmet_gates', 'model_identity', 'dispatchable'].includes(key)) ||
+    !Array.isArray(e.unmet_gates) || new Set(e.unmet_gates).size !== e.unmet_gates.length || !validEvaluatedGates(item, observedAt)) return false
+  const keys = ['price', 'account_controls', 'answer_quality', 'availability', 'component_price', 'model_behavior', 'source_registration', 'source_group', 'cache']
+  if (e.unmet_gates.some(key => ![...keys, 'model_access'].includes(key))) return false
+  if (e.source_mapping !== undefined) {
+    if (!e.source_mapping || !item.source_observation || Object.keys(e.source_mapping).sort().join(',') !== 'group_revision,id,revision,site_revision' ||
+      Object.entries(e.source_mapping).some(([key, value]) => !Number.isSafeInteger(value) || value < 1 || value !== item.source_observation![key as keyof typeof e.source_mapping])) return false
+  }
+  if (e.state !== 'qualified') return e.unmet_gates.length > 0 &&
+    (e.state === 'pending' ? e.valid_until === null && ['scope_unconfirmed', 'evidence_unavailable'].includes(e.reason) :
+      typeof e.valid_until === 'string' && Date.parse(e.valid_until) > Date.parse(observedAt) && Date.parse(e.valid_until) <= Date.parse(observedAt) + 30000 && (
+      e.reason === 'model_not_allowed' && e.unmet_gates.join(',') === 'model_access' || e.reason === 'evidence_failed' &&
+      product.evaluated_gates?.gates?.some(gate => e.unmet_gates.includes(gate.key) && gate.state === 'fail' && gate.valid_until !== null && Date.parse(gate.valid_until) >= Date.parse(e.valid_until!)) === true))
+  const gates = product.evaluated_gates, cp = product.component_price, b = item.quality_evidence?.model_behavior, cache = product.cache?.evidence
+  return e.reason === 'all_supply_evidence_passed' && e.unmet_gates.length === 0 && product.version === 3 && gates?.version === 12 &&
+    gates.state === 'pass' && gates.required_gates === keys.length && gates.passed_gates === keys.length && gates.gates?.map(gate => gate.key).join(',') === keys.join(',') &&
+    typeof e.valid_until === 'string' && Date.parse(e.valid_until) > Date.parse(observedAt) && Date.parse(e.valid_until) <= Date.parse(observedAt) + 30000 &&
+    Date.parse(e.valid_until) === Date.parse(gates.valid_until ?? '') && !!e.source_mapping && item.public_model === item.scope.model &&
+    cp?.version === 2 && cp.reason === 'text_charge_envelope_covered' && cp.billing_model === item.scope.model && !!b?.scope && !!cache &&
+    JSON.stringify(Object.entries(b.scope).sort()) === JSON.stringify(Object.entries(item.scope).sort()) &&
+    JSON.stringify(Object.entries(cache.scope).sort()) === JSON.stringify(Object.entries(item.scope).sort())
+}

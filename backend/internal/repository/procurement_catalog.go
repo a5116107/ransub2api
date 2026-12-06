@@ -427,6 +427,7 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			}
 			result.Product.AssessEvidence(product.ProcurementPolicy, result.Quality, result.Availability, cacheEvidence, out.ObservedAt)
 		}
+		result.AssessQualification(command, product, byID[request.AccountID], out.ObservedAt)
 		out.Results = append(out.Results, result)
 	}
 	return out, nil

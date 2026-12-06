@@ -55,25 +55,11 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		}
 		// Different model-selection/response pricing contracts require their own
 		// final billing descriptor. Do not infer it from a display alias.
-		if !known || scope == nil || public != scope.Model || account == nil || account.Type != AccountTypeAPIKey {
-			return nil
-		}
-		if nativeMessages || nativeGemini {
-			if group.Platform != account.Platform && group.Platform != PlatformComposite || account.GetMappedModel(public) != public ||
-				account.ParentAccountID != nil || account.gatewayProtocolSource != nil || nativeMessages && account.IsAnthropicMimicClaudeCodeDeductTokensEnabled() || !billingApplicabilityScopeShapeKnown(*scope) {
-				return nil
-			}
-		} else if account.Platform != PlatformOpenAI || (group.Platform != PlatformOpenAI && group.Platform != PlatformComposite) ||
-			(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "responses_ws_v2") {
+		if !known || !procurementTextCostScopeSupported(&group, account, public, scope) {
 			return nil
 		}
 		if mapped := APIKeyMappedModelFromContext(ctx); mapped != "" && mapped != public {
 			return nil
-		}
-		if !nativeMessages && !nativeGemini {
-			if billed, wire := resolveOpenAIForwardMappedModels(account, public, false); billed != public || wire != public {
-				return nil
-			}
 		}
 		channel, err := channels.GetChannelForGroup(ctx, group.ID)
 		if err != nil {
@@ -93,6 +79,24 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 			Request: ProfitPreviewRequestScope{AccountID: account.ID, PublicModel: public, Scope: *scope}, ProductPreview: projection,
 			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started, settlementTiers: procurementTextSettlementTiers(&group, account, *scope)})
 	}
+}
+
+// One supported native descriptor for strict administrative prices and final
+// sends. A diagnostic price for a mapped/managed route is not supply evidence.
+func procurementTextCostScopeSupported(group *Group, account *Account, public string, scope *AvailabilityRequestScope) bool {
+	if group == nil || account == nil || scope == nil || public == "" || public != scope.Model || account.Type != AccountTypeAPIKey ||
+		group.Platform != account.Platform && group.Platform != PlatformComposite {
+		return false
+	}
+	if account.Platform == PlatformAnthropic && scope.Protocol == "messages_http" || account.Platform == PlatformGemini && scope.Protocol == "gemini_http" {
+		return account.GetMappedModel(public) == public && account.ParentAccountID == nil && account.gatewayProtocolSource == nil &&
+			(account.Platform != PlatformAnthropic || !account.IsAnthropicMimicClaudeCodeDeductTokensEnabled()) && billingApplicabilityScopeShapeKnown(*scope)
+	}
+	if account.Platform != PlatformOpenAI || !slices.Contains([]string{"responses_http", "chat_http", "responses_ws_v2"}, scope.Protocol) {
+		return false
+	}
+	billed, wire := resolveOpenAIForwardMappedModels(account, public, false)
+	return billed == public && wire == public
 }
 
 // Delayed billing may read a different response-tier/relay setting from
@@ -242,6 +246,11 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	}
 	if in.ProductPreview.SaleUserID != nil && (*in.ProductPreview.SaleUserID <= 0 || in.ProductPreview.PriceBasis != "user_group") ||
 		in.ProductPreview.SaleUserID == nil && in.ProductPreview.PriceBasis == "user_group" {
+		return unknown("scope_unconfirmed")
+	}
+	if in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required" &&
+		(!procurementTextCostScopeSupported(in.Product, in.Account, in.Request.PublicModel, &in.Request.Scope) ||
+			in.Channel != nil && (in.Channel.BillingModelSource == BillingModelSourceResponse || len(in.Channel.ModelMapping) > 0)) {
 		return unknown("scope_unconfirmed")
 	}
 	if in.Request.Scope.Protocol == "gemini_http" && in.Account.Platform != PlatformGemini {

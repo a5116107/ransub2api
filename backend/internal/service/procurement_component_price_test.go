@@ -1257,6 +1257,51 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 	require.Nil(t, procurementTextCostEvaluator(channels, in.Product, .5, time.Time{}, 0, 0))
 }
 
+func TestProcurementTextCostPreviewUsesTerminalScope(t *testing.T) {
+	for _, provider := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
+		for _, mode := range []string{"native", "mapped", "response-billing", "channel-mapping", "oauth", "foreign-protocol"} {
+			t.Run(provider+"/"+mode, func(t *testing.T) {
+				channels, in := procurementTerminalTextFixture(t)
+				if provider == PlatformAnthropic {
+					channels, in = procurementMessagesTextFixture(t)
+				} else if provider == PlatformGemini {
+					channels, in, _ = procurementGeminiTextFixture(t, "", true)
+				}
+				ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, in.Request.PublicModel)
+				switch mode {
+				case "mapped":
+					in.Account.Credentials["model_mapping"] = map[string]any{in.Request.PublicModel: "other-model"}
+				case "response-billing", "channel-mapping":
+					in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceResponse}
+					if mode == "channel-mapping" {
+						in.Channel.BillingModelSource = BillingModelSourceRequested
+						in.Channel.ModelMapping = map[string]map[string]string{provider: {"alias": in.Request.PublicModel}}
+					}
+					channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: provider}))
+				case "oauth":
+					in.Account.Type = AccountTypeOAuth
+				case "foreign-protocol":
+					in.Request.Scope.Protocol = "responses_http"
+					if provider == PlatformOpenAI {
+						in.Request.Scope.Protocol = "gemini_http"
+					}
+				}
+				preview := channels.ProcurementComponentPrice(ctx, in)
+				terminal := procurementTextCostEvaluator(channels, in.Product, in.ProductPreview.DefaultD, in.EvaluatedAt, in.Product.ProfitMinMargin, in.Product.ProfitSafetyBuffer)(ctx, in.Account, &in.Request.Scope)
+				if mode == "native" {
+					require.Equal(t, "pass", preview.State)
+					require.NotNil(t, terminal)
+					require.Equal(t, "pass", terminal.State)
+				} else {
+					require.Equal(t, "unknown", preview.State)
+					require.Equal(t, "scope_unconfirmed", preview.Reason)
+					require.Nil(t, terminal)
+				}
+			})
+		}
+	}
+}
+
 func procurementComponentPriceFixture(t *testing.T) (*ChannelService, ProcurementComponentPriceInput) {
 	t.Helper()
 	s, _ := procurementSourcePricingFixture(t, `{"gpt-fixture":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025,"input_cost_per_token_priority":0.000004,"output_cost_per_token_priority":0.00002,"cache_read_input_token_cost_priority":0,"cache_creation_input_token_cost_priority":0.000005}}`)

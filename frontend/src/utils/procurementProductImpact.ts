@@ -1,6 +1,6 @@
 import type { ProcurementClassification, ProcurementManagementPreview, ProcurementManagementState, ProcurementManagementReview, ProcurementProductImpact, ProcurementWriterReview, ProcurementMonitoringSelection, ProcurementSharedMonitoringPreview, ProcurementSharedMonitoringState, ProcurementMembershipScopeSelection } from '@/api/admin/procurementCatalog'
 import type { QualityRulePreset } from '@/api/admin/accountQuality'
-import { validEvaluatedGates, validCandidate, validAvailabilityEvidence, validQualityEvidence } from '@/utils/procurementScopeEvidence'
+import { validEvaluatedGates, validCandidate, validAvailabilityEvidence, validQualityEvidence, validProcurementQualification } from '@/utils/procurementScopeEvidence'
 import type { MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
 
 const impactPriceClasses = [
@@ -76,7 +76,7 @@ export function validProcurementManagementPreview(value: ProcurementManagementPr
 }
 function validManagementScopeReview(row: ProcurementClassification | undefined, entry: ProcurementMembershipScopeSelection, groupID: number, observedAt: string): boolean {
   const product = row?.product_procurement, at = product?.evaluated_gates?.evaluated_at
-  return !!row && row.account_id === entry.request.account_id && row.public_model === entry.request.public_model && row.qualification === 'not_evaluated' &&
+  return !!row && row.account_id === entry.request.account_id && row.public_model === entry.request.public_model && !!at && validProcurementQualification(row, at) &&
     !!row.scope && JSON.stringify(Object.entries(row.scope).sort()) === JSON.stringify(Object.entries(entry.request.scope).sort()) && !!product && product.version === 3 && product.group_id === groupID &&
     product.price_basis === 'group_default' && product.sale_user_id === undefined && !!at && Number.isFinite(Date.parse(at)) && Date.parse(at) >= Date.parse(observedAt) &&
     !!row.source_observation && row.source_observation.dispatchable === false &&

@@ -2,7 +2,7 @@ import { apiClient } from '../client'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
-import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate, validMessagesEvidenceScope, validGeminiEvidenceScope } from '@/utils/procurementScopeEvidence'
+import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate, validMessagesEvidenceScope, validGeminiEvidenceScope, validProcurementQualification } from '@/utils/procurementScopeEvidence'
 import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
 import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity } from './upstreamCacheProbe'
 import { validModelTraceValidity } from './modelTrace'
@@ -87,7 +87,7 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
     ![source.revision, source.group_revision, source.site_revision].every(v => integer(v)) ||
     !['unavailable', 'not_observed', 'failed', 'invalid', 'expired', 'unverified', 'mismatch', 'supplier_declared', 'receipt_confirmed'].includes(source.selection) ||
     source.reason !== undefined && (typeof source.reason !== 'string' || !Object.prototype.hasOwnProperty.call(sourceReasonStates, source.reason) || sourceReasonStates[source.reason] !== source.state) ||
-    result.account_id !== item.account_id || result.public_model !== entry.model || result.qualification !== 'not_evaluated' ||
+    result.account_id !== item.account_id || result.public_model !== entry.model || !validProcurementQualification(result, read.observed_at) ||
     !record(result.scope) || JSON.stringify(Object.entries(result.scope).sort()) !== JSON.stringify(Object.entries(expected.scope).sort())) throw new Error('Mismatched source monitoring identity')
   const same = source.revision === item.revision && source.group_revision === item.source_group_revision && source.site_revision === item.site_revision
   if ((source.state === 'mapping_changed') === same) throw new Error('Mismatched source monitoring revision')

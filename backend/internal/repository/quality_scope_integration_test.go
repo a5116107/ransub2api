@@ -23,10 +23,14 @@ import (
 )
 
 func procurementModelBehaviorFixture(t *testing.T, native ...bool) (*service.ScheduledTestPlan, *service.ScheduledTestResult, *service.ScheduledTestPlan, *service.ScheduledTestResult) {
+	return procurementModelBehaviorFixtureAt(t, len(native) > 0 && native[0], nil)
+}
+
+func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(int64)) (*service.ScheduledTestPlan, *service.ScheduledTestResult, *service.ScheduledTestPlan, *service.ScheduledTestResult) {
 	t.Helper()
 	answerPlan, answer := procurementQualityFixture(t)
 	wire, protocol := "gpt-6-astra", "responses"
-	if len(native) > 0 && native[0] {
+	if native {
 		wire, protocol = "claude-sonnet-4-6", "messages"
 		_, err := integrationDB.ExecContext(t.Context(), `UPDATE accounts SET platform='anthropic' WHERE id=$1`, answerPlan.AccountID)
 		require.NoError(t, err)
@@ -35,6 +39,9 @@ func procurementModelBehaviorFixture(t *testing.T, native ...bool) (*service.Sch
 	require.NoError(t, err)
 	_, err = integrationDB.ExecContext(t.Context(), `UPDATE accounts SET credentials=credentials||$2::jsonb WHERE id=$1`, answerPlan.AccountID, string(mapping))
 	require.NoError(t, err)
+	if prepare != nil {
+		prepare(answerPlan.AccountID)
+	}
 	scope := answer.PelicanConfig.QualityMeasurement.Scope
 	scope.Model, scope.Stream = wire, true
 	if protocol == "messages" {

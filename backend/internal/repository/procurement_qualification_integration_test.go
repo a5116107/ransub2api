@@ -1,0 +1,113 @@
+//go:build integration
+
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/stretchr/testify/require"
+)
+
+func ProcurementQualificationTestFixture(t *testing.T) (*sql.DB, *dbent.Client, *service.ProcurementPreviewCommand, *service.ChannelService, *atomic.Int64, int64) {
+	t.Helper()
+	ctx := t.Context()
+	var sends atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":1600},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+	plan, answer, fingerprintPlan, _ := procurementModelBehaviorFixtureAt(t, false, func(id int64) {
+		credentials, err := json.Marshal(map[string]any{"base_url": upstream.URL, "header_override_enabled": true,
+			"header_overrides": map[string]string{"X-Sub2API-Group-ID": "42"},
+			"model_mapping":    map[string]string{"fixture-model": "gpt-6-astra", "alias-two": "gpt-6-astra", "gpt-6-astra": "gpt-6-astra"}})
+		require.NoError(t, err)
+		_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET credentials=credentials||$2::jsonb,rate_multiplier=0.02,concurrency=4 WHERE id=$1`, id, string(credentials))
+		require.NoError(t, err)
+	})
+	scope := *answer.PelicanConfig.QualityMeasurement.Scope
+	var at time.Time
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()-interval '1 second'`).Scan(&at))
+	fresh := at.Add(time.Hour)
+	entry := map[string]any{"model": scope.Model, "protocol": scope.Protocol, "service_tier": scope.ServiceTier, "reasoning_effort": scope.ReasoningEffort, "context": "all", "group_rate_applies": true,
+		"price_reference": map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate", "coverage": map[string]string{"context": "all", "cache_retention": "all", "extra_fees": "none"}, "components": map[string]string{"input": "0", "output": "0", "cache_read": "0", "cache_write": "0"}}}
+	snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &fresh, Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": "42", "resolved_rate_multiplier": .02, "peak_rate_enabled": false, "observed_at": at.Format(time.RFC3339Nano),
+		"rate_applicability": map[string]any{"schema_version": 1, "source_version": "qualification-fixture", "observed_at": at, "expires_at": fresh, "entries": []any{entry}}}}
+	raw, err := json.Marshal(map[string]any{service.UpstreamBillingProbeExtraKey: snapshot, service.UpstreamBillingProbeEnabledExtraKey: true, service.UpstreamBillingRateSyncEnabledExtraKey: true})
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET extra=COALESCE(extra,'{}')||$2::jsonb WHERE id=$1`, plan.AccountID, string(raw))
+	require.NoError(t, err)
+	var sourceGroup int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('qualification source','openai') RETURNING id`).Scan(&sourceGroup))
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, sourceGroup)
+	})
+	_, err = integrationDB.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, plan.AccountID, sourceGroup)
+	require.NoError(t, err)
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(integrationDB))
+	mapping, err := repo.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "qualification-source", SiteName: "Qualification source", Platform: "openai", ExternalGroupID: "42", LocalGroupID: sourceGroup, AccountID: plan.AccountID, Confirm: true})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM procurement_supplier_sites WHERE id=$1`, mapping.SourceSiteID)
+	})
+	var policy domain.ProcurementPolicy
+	require.NoError(t, json.Unmarshal([]byte(`{"version":10,"revision":1,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"current_answer","availability":"current_state","source_group_ids":[],"evidence_template":{"version":1,"code":"custom"},"text_cost":"required","model_behavior":"answer_fingerprint","cache":{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}}`), &policy))
+	policy.SourceGroupIDs = []int64{sourceGroup}
+	product := &service.Group{Name: "qualification product", Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: .5, ProfitControlEnabled: true, ProcurementPolicy: &policy}
+	require.NoError(t, NewGroupRepository(integrationEntClient, integrationDB).Create(ctx, product))
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, product.ID)
+	})
+	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true, AllowInsecureHTTP: true}}}
+	plans := NewScheduledTestPlanRepository(integrationDB)
+	due := at.Add(-time.Minute)
+	cachePlan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: scope.Model, Enabled: true, CronExpression: "*/30 * * * *", MaxResults: 10, NextRunAt: &due,
+		PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: scope.Model, ParallelCount: 1, CacheProbeEvidenceValidForSeconds: 7200,
+			CacheProbe: &service.UpstreamCacheProbeInput{Model: scope.Model, PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}}})
+	require.NoError(t, err)
+	tester := service.NewAccountTestService(NewAccountRepository(integrationEntClient, integrationDB, nil), nil, nil, nil, nil, NewHTTPUpstream(cfg), cfg, nil)
+	tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(NewMonitoringProbeBudgetRepository(integrationDB)))
+	runner := service.NewScheduledTestRunnerService(plans, service.NewScheduledTestService(plans, NewScheduledTestResultRepository(integrationDB)), tester, nil, cfg)
+	require.True(t, runner.RunQuotaScheduledPlanForTesting(ctx, cachePlan))
+	runner.Stop()
+	require.EqualValues(t, 3, sends.Load())
+	availabilityPlan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: scope.Model, Enabled: true, CronExpression: "*/5 * * * *", MaxResults: 10, NextRunAt: &due,
+		PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", ModelID: scope.Model, ParallelCount: 1, Availability: &service.AvailabilityPolicy{ValidForSeconds: 3600}}})
+	require.NoError(t, err)
+	var observed time.Time
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&observed))
+	lease := observed.Add(time.Minute)
+	claimed, err := plans.ClaimPelican(ctx, availabilityPlan, observed, lease, observed.Add(time.Hour))
+	require.NoError(t, err)
+	require.True(t, claimed)
+	_, err = plans.ApplyAvailabilityOutcomes(ctx, availabilityPlan, lease, []service.AvailabilityModelOutcome{{ModelID: scope.Model, Probe: &service.AvailabilityProbeResult{Version: 1, Status: "pass", Reason: "completed_response", StartedAt: observed, FinishedAt: observed, AttemptCount: 1, Scope: &scope}}})
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE account_availability_states SET state=jsonb_set(state,'{decision_route_version}',to_jsonb($2::int)) WHERE plan_id=$1`, availabilityPlan.ID, service.QualityRouteEvidenceVersion)
+	require.NoError(t, err)
+	require.NoError(t, plans.FinishPelican(ctx, availabilityPlan.ID, lease, observed))
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "model_pricing.json"), []byte(`{"gpt-6-astra":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0,"cache_creation_input_token_cost":0.0000025}}`), 0600))
+	pricing := service.NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: dir, UpdateIntervalHours: 24}}, nil)
+	require.NoError(t, pricing.Initialize())
+	t.Cleanup(pricing.Stop)
+	channelService := service.NewChannelService(repo, nil, nil, pricing, nil)
+	command := &service.ProcurementPreviewCommand{ProductGroupID: &product.ID, EvaluateCandidate: true, SourceMapping: &service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Requests: []service.ProfitPreviewRequestScope{{AccountID: plan.AccountID, PublicModel: scope.Model, Scope: scope}}}
+	return integrationDB, integrationEntClient, command, channelService, &sends, fingerprintPlan.ID
+}

@@ -62,6 +62,7 @@ export interface ProcurementRequestScope {
 export interface ProcurementClassification extends ProcurementRequestScope {
   state: string; reason?: string; applicability: string; rate_source: string; effective_rate: string | null
   bucket: ProcurementBucket | null; qualification: string
+  qualification_evidence?: ProcurementQualification
   quality_evidence?: QualityScopeEvidence
   availability_evidence?: AvailabilityScopeEvidence
   source_observation?: ProcurementSourceObservation
@@ -84,6 +85,13 @@ export interface ProcurementClassification extends ProcurementRequestScope {
     version: number; group_id: number; policy_revision: number; price_basis: string; sale_user_id?: number; default_d: number; threshold: number
     state: string; price_class: string; reason?: string; catalog_revision?: number
   }
+}
+export interface ProcurementQualification {
+  version: 1; state: 'qualified' | 'blocked' | 'pending'; reason: string
+  account_id: number; group_id: number; policy_revision: number; catalog_revision?: number
+  public_model: string; source_mapping?: ProcurementSourceObservationSelection; scope: ProcurementRequestScope['scope']
+  evaluated_at: string; valid_until: string | null; unmet_gates: Array<ProcurementEvaluatedGate['key'] | 'model_access'>
+  model_identity: 'unknown'; dispatchable: false
 }
 export interface ProcurementCacheScopeEvidence {
   version: number; account_id: number; scope: ProcurementRequestScope['scope']; state: string; reason: string

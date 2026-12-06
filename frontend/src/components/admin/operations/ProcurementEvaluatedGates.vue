@@ -1,5 +1,12 @@
 <template>
   <section v-if="item.product_procurement" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="product-evaluated-gates">
+    <div class="space-y-1 border-b border-gray-200 pb-2 dark:border-dark-600" data-testid="product-qualification">
+      <h4 class="text-sm font-medium">{{ t(`${p}.qualificationTitle`) }}</h4>
+      <span class="inline-block max-w-full break-words rounded-full px-3 py-1 text-sm" :class="gateBadgeClass(qualificationState === 'qualified' ? 'pass' : qualificationState === 'blocked' ? 'fail' : 'unknown')" data-testid="product-qualification-status">{{ t(`${p}.qualificationStates.${qualificationState}`) }}</span>
+      <p class="break-words text-sm" data-testid="product-qualification-reason">{{ t(`${p}.qualificationReasons.${qualificationReason}`) }}</p>
+      <p v-if="unmetGates.length" class="break-words text-xs" data-testid="product-qualification-unmet">{{ t(`${p}.qualificationUnmet`) }} {{ unmetGates.map(key => t(`${p}.gateNames.${key}`)).join(' · ') }}</p>
+      <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.qualificationBoundary`) }}</p>
+    </div>
     <h4 class="text-sm font-medium">{{ t(`${p}.evaluatedGatesTitle`) }}</h4>
     <span class="inline-block max-w-full break-words rounded-full px-3 py-1 text-sm" :class="gateBadgeClass(evaluatedGatesState(item))" data-testid="product-evaluated-gates-status">{{ t(`${p}.evaluatedGatesStates.${evaluatedGatesState(item)}`) }}</span>
     <template v-if="item.product_procurement.evaluated_gates && [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(item.product_procurement.evaluated_gates.version)">
@@ -29,10 +36,16 @@
   </section>
 </template>
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ProcurementClassification } from '@/api/admin/procurementCatalog'
+import { validProcurementQualification } from '@/utils/procurementScopeEvidence'
 const props = defineProps<{ item: ProcurementClassification; observedNow: number }>()
 const { t } = useI18n(), p = 'upstreamOps.procurement'
+const qualificationValid = computed(() => validProcurementQualification(props.item, props.item.qualification_evidence?.evaluated_at ?? ''))
+const qualificationState = computed(() => qualificationValid.value && props.item.qualification_evidence ? evidenceExpired(props.item.qualification_evidence) ? 'pending' : props.item.qualification_evidence.state : 'not_evaluated')
+const qualificationReason = computed(() => qualificationState.value === 'not_evaluated' ? 'not_evaluated' : evidenceExpired(props.item.qualification_evidence) ? 'expired' : props.item.qualification_evidence!.reason)
+const unmetGates = computed(() => qualificationValid.value && !evidenceExpired(props.item.qualification_evidence) ? props.item.qualification_evidence?.unmet_gates ?? [] : [])
 function evidenceExpired(evidence?: { valid_until: string | null }) { return Boolean(evidence?.valid_until && Date.parse(evidence.valid_until) <= props.observedNow) }
 function evaluatedGatesState(item: ProcurementClassification) {
   const gates = item.product_procurement?.evaluated_gates
