@@ -1,7 +1,7 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.2.10 local done;28=20done/8open.
+C1.2.10 done;db0a27f44 origin matched;28=20done/8open.
 Three-speed HTTP/PG isolation+usage+UI verified;source d5ed19f84.
 One H/dev;no CI/PR/release/prod;commit/sync own branch.
 Next WS/functions evidence + source scale/seats;design12.1.85.
