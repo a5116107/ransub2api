@@ -764,6 +764,7 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 	reviews := make([]*service.ProcurementScopeClassification, len(out.Scopes))
 	for _, member := range out.Memberships {
 		change := service.ProcurementMembershipChange{AccountID: member.AccountID, Operation: "unconfirmed", Reason: "constraints_unconfirmed", GateState: "pass", MembershipState: "missing", Checks: []service.ProcurementMembershipScopeCheck{}}
+		modelPassed := map[string]bool{}
 		for index, selection := range out.Scopes {
 			if selection.Request.AccountID != member.AccountID {
 				continue
@@ -801,6 +802,13 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 				change.GateState = check.State
 			}
 			change.Checks = append(change.Checks, check)
+			model := selection.Request.PublicModel
+			passed, seen := modelPassed[model]
+			modelPassed[model] = (!seen || passed) && check.State == "pass" && !strings.Contains(model, "*")
+		}
+		qualifiedModel := false
+		for _, passed := range modelPassed {
+			qualifiedModel = qualifiedModel || passed
 		}
 		if len(change.Checks) == 0 {
 			change.GateState = "unknown"
@@ -829,6 +837,12 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 			change.Operation, change.Reason = "protected", "other_writer"
 		case slices.Contains(member.Reasons, "inventory_incomplete") || slices.Contains(member.Reasons, "quality_unknown") || slices.Contains(member.Reasons, "native_unknown"):
 			change.Reason = "inventory_unconfirmed"
+		case automatic && change.MembershipState == "current_revision" && change.GateState != "pass" && qualifiedModel:
+			// Preserve the existing edge for fully qualified models. Other
+			// models remain blocked by their original final-send scope gates.
+			// No model limit, priority or ownership is expanded or rewritten.
+			change.Operation, change.Reason, change.GateState = "retain", "model_partial_qualified", "partial"
+			out.Reconciliation.Version = 2
 		case change.GateState == "fail" && change.MembershipState == "current_revision":
 			change.Operation, change.Reason = "withdraw", "constraints_failed"
 		case automatic && change.GateState == "unknown" && change.MembershipState == "current_revision":
@@ -841,7 +855,7 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 		if len(change.Checks) == 0 && (change.Operation == "withdraw" || change.Operation == "unconfirmed") {
 			change.Reason = "source_unavailable"
 		}
-		if (reconcile || automatic) && (change.Operation == "restore" || automatic && change.Operation == "retain") {
+		if (reconcile || automatic) && (change.Operation == "restore" || automatic && change.Operation == "retain" && change.GateState != "partial") {
 			priority := 50
 			if change.Operation == "restore" {
 				change.RestorePriority = &priority
@@ -890,6 +904,7 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 
 func expireProcurementMembershipReconciliation(out *service.ProcurementManagementPreview) {
 	out.CanConfirm, out.Reconciliation.CanApply = false, false
+	out.Reconciliation.Version = 1
 	for i := range out.Reconciliation.Changes {
 		change := &out.Reconciliation.Changes[i]
 		change.GateState = "unknown"

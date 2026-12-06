@@ -265,10 +265,10 @@ export interface ProcurementManagementPreview {
   scopes?: ProcurementMembershipScopeSelection[]; scope_reviews?: ProcurementClassification[]
   read_completed_at?: string
   reconciliation?: {
-    version: 1; scope: 'saved_review_authority' | 'saved_auto_authority' | 'approved_source_authority'; qualification: 'not_evaluated'; dispatchable: false; can_apply: boolean
+    version: 1 | 2; scope: 'saved_review_authority' | 'saved_auto_authority' | 'approved_source_authority'; qualification: 'not_evaluated'; dispatchable: false; can_apply: boolean
     changes: Array<{
       account_id: number; operation: 'retain' | 'withdraw' | 'restore' | 'protected' | 'unconfirmed'; reason: string
-      gate_state: 'pass' | 'fail' | 'unknown'; membership_state: 'missing' | 'manual' | 'current_revision' | 'other_revision' | 'unknown'
+      gate_state: 'pass' | 'fail' | 'unknown' | 'partial'; membership_state: 'missing' | 'manual' | 'current_revision' | 'other_revision' | 'unknown'
       checks: Array<{ scope_index: number; state: 'pass' | 'fail' | 'unknown'; reason: string; review?: ProcurementClassification }>
       restore_priority?: number; restore_allowed_models?: string[]
     }>

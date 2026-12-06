@@ -127,6 +127,13 @@ func applyProcurementMembershipChanges(ctx context.Context, tx *sql.Tx, group, r
 			result, err = tx.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id,priority,allowed_models,ownership) VALUES($1,$2,$3,$4::jsonb,$5::jsonb) ON CONFLICT(account_id,group_id) DO NOTHING`, change.AccountID, group, *change.RestorePriority, string(models), string(owner))
 			report.Added++
 		case "retain":
+			if change.GateState == "partial" {
+				if change.Reason != "model_partial_qualified" || len(change.RestoreAllowedModels) > 0 || change.RestorePriority != nil {
+					return nil, nil, service.ErrProcurementManagementConflict
+				}
+				report.Pending++
+				continue
+			}
 			if len(change.RestoreAllowedModels) == 0 {
 				continue
 			}

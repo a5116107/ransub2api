@@ -994,6 +994,52 @@ describe('persisted source scope review compatibility', () => {
 
 
 describe('saved-authority reconciliation', () => {
+  const partialModelPreview = (): ProcurementManagementPreview => {
+    const value=reconciliationFixture('retain'),at=value.observed_at,until=value.expires_at
+    value.state.version=3;value.state.mode='auto';value.review.mode='auto'
+    value.reconciliation!.scope='saved_auto_authority';value.reconciliation!.version=2
+    const change=value.reconciliation!.changes[0]!,row=change.checks[0]!.review!,product=row.product_procurement!
+    const other=structuredClone(row),selection=structuredClone(value.scopes![0]!)
+    other.public_model=other.scope.model=selection.request.public_model=selection.request.scope.model='other-model'
+    value.scopes!.push(selection);value.state.scopes=structuredClone(value.scopes)
+    change.checks.push({scope_index:1,state:'unknown',reason:'constraints_unconfirmed',review:other})
+    row.quality_evidence={version:1,status:'pass',reason:'all_rules_passed',model_identity:'unknown',evaluated_at:at,valid_until:until,rule_count:1,confirmed_rules:1,samples:1,valid_samples:1,other_scope_rules:0,rules:[{plan_id:10,status:'pass',reason:'all_samples_passed',samples:1,valid_samples:1,valid_until:until}],model_behavior:{version:1,account_id:9,scope:{...row.scope},status:'pass',reason:'answer_fingerprint_passed',answer_state:'pass',fingerprint_state:'consistent',fingerprint_plan_id:11,fingerprint_result_id:12,model_identity:'unknown',evaluated_at:at,valid_until:until}}
+    row.availability_evidence={version:1,status:'pass',reason:'all_rules_passed',evaluated_at:at,valid_until:until,rule_count:1,confirmed_rules:1}
+    product.answer_quality={version:1,required:true,state:'pass'};product.availability={version:1,required:true,state:'pass'};product.model_behavior={version:1,required:true,state:'pass'}
+    product.component_price={version:2,state:'pass',reason:'text_charge_envelope_covered',currency:'USD',unit:'per_1m_tokens',basis:'group_default_text_charge_envelope',billing_model:row.scope.model,evaluated_at:at,valid_until:until,coverage:{context_bands:1,cache_modes:['aggregate','5m','1h','30m','12h']},components:(['input','output','cache_read','cache_write'] as const).map(code=>({code,state:'pass',purchase:'0',sale:'1',limit:'1',witness:{context_tokens:code==='output'?0:1,cache_mode:code==='cache_write'?'aggregate':'none'}}))}
+    product.cache={version:1,state:'pass',reason:'cache_passed',requirement:{mode:'current_probe',min_token_hit_rate:.8,min_warm_rounds:2},evidence:{version:1,account_id:9,scope:{...row.scope},state:'current',reason:'observation_current',source:'synthetic_upstream_reported_usage',evaluated_at:at,valid_until:until,plan_id:13,result_id:14,warm_rounds:2,token_hit_rate:.8,request_hit_rate:1}}
+    product.evaluated_gates={version:12,state:'pass',reason:'all_evaluated_gates_passed',passed_gates:9,required_gates:9,evaluated_at:at,valid_until:until,gates:['price','account_controls','answer_quality','availability','component_price','model_behavior','source_registration','source_group','cache'].map(key=>({key,state:'pass',reason:key==='price'?'price_constraints_passed':key+'_passed',valid_until:key==='source_registration'?row.source_observation!.valid_until!:until}))}
+    row.qualification='qualified';row.qualification_evidence={version:1,state:'qualified',reason:'all_supply_evidence_passed',account_id:9,group_id:2,policy_revision:1,public_model:row.public_model,source_mapping:{...value.scopes![0]!.source_mapping},scope:{...row.scope},evaluated_at:at,valid_until:until,unmet_gates:[],model_identity:'unknown',dispatchable:false}
+    change.gate_state='partial';change.reason='model_partial_qualified'
+    return value
+  }
+  it('shows model-local retention without marking the entire account qualified or submitting changes', async () => {
+    const draft=partialModelPreview()
+    expect(validProcurementManagementReconciliation(draft,2)).toBe(true)
+    vi.mocked(readProcurementManagement).mockResolvedValue(draft.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(draft)
+    const w=view();await choose(w)
+    await w.get('[data-testid="management-reconcile"]').trigger('click');await flushPromises()
+    expect(w.get('[data-testid="management-reconciliation-operation"]').text()).toContain('partialTitle')
+    expect(w.get('[data-testid="management-partial-models"]').text()).toContain('sol')
+    expect(w.get('[data-testid="management-partial-models"]').text()).not.toContain('other-model')
+    expect(w.find('[data-testid="management-apply-reconcile"]').exists()).toBe(false)
+    expect(saveProcurementManagement).not.toHaveBeenCalled()
+  })
+  it.each(['old-contract','all-models-pass','same-model','restore','missing-link','manual-link','manual-stop','rewrite-models','unknown-writer','wrong-reason'])('rejects unsafe model-local retention: %s', kind => {
+    const draft=partialModelPreview(),change=draft.reconciliation!.changes[0]!
+    if(kind==='old-contract')draft.reconciliation!.version=1
+    if(kind==='all-models-pass'){change.checks.pop();draft.scopes!.pop();draft.state.scopes=structuredClone(draft.scopes)}
+    if(kind==='same-model') {const s=draft.scopes![1]!;s.request.public_model=s.request.scope.model='sol';s.request.scope.reasoning_effort='high';const r=change.checks[1]!.review!;r.public_model='sol';r.scope={...s.request.scope};draft.state.scopes=structuredClone(draft.scopes)}
+    if(kind==='restore')change.operation='restore'
+    if(kind==='missing-link')change.membership_state='missing'
+    if(kind==='manual-link')draft.memberships[0]!.ownership=null
+    if(kind==='manual-stop')draft.memberships[0]!.protections=['manual_restriction']
+    if(kind==='rewrite-models')change.restore_allowed_models=['sol']
+    if(kind==='unknown-writer')draft.memberships[0]!.reasons=['native_unknown']
+    if(kind==='wrong-reason')change.reason='constraints_passed'
+    expect(validProcurementManagementReconciliation(draft,2)).toBe(false)
+  })
   const autoPreview = (): ProcurementManagementPreview => {
     const value = reconciliationFixture('unconfirmed')
     value.version = 5; value.can_confirm = true; value.fingerprint = 'c'.repeat(64)

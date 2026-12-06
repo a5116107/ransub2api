@@ -40,7 +40,7 @@ func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*
 	plan, answer, fingerprintPlan, _ := procurementModelBehaviorFixtureAt(t, false, func(id int64) {
 		credentials, err := json.Marshal(map[string]any{"base_url": upstream.URL, "header_override_enabled": true,
 			"header_overrides": map[string]string{"X-Sub2API-Group-ID": "42"},
-			"model_mapping":    map[string]string{"fixture-model": "gpt-6-astra", "alias-two": "gpt-6-astra", "gpt-6-astra": "gpt-6-astra"}})
+			"model_mapping":    map[string]string{"fixture-model": "gpt-6-astra", "alias-two": "gpt-6-astra", "gpt-6-astra": "gpt-6-astra", "gpt-6-sol": "gpt-6-sol"}})
 		require.NoError(t, err)
 		_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET credentials=credentials||$2::jsonb,rate_multiplier=0.02,concurrency=4 WHERE id=$1`, id, string(credentials))
 		require.NoError(t, err)
@@ -335,6 +335,125 @@ func TestProcurementApprovedSourcesDoNotExpandSavedAccounts(t *testing.T) {
 	require.Equal(t, 3, state.Version)
 	require.Nil(t, state.ApprovedSourceGroupIDs)
 	require.Len(t, state.Scopes, 1)
+}
+
+func TestProcurementAutomaticMembershipModelLocalRetention(t *testing.T) {
+	for _, mode := range []string{"saved_accounts", "approved_sources"} {
+		for _, scenario := range []string{"one_model_unknown", "one_model_denied", "same_model_scope_unknown", "all_unknown", "missing_link", "manual_link", "other_revision", "manual_stop"} {
+			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				db, _, command, channels, sends, _ := ProcurementQualificationTestFixture(t)
+				ctx, id, account := t.Context(), *command.ProductGroupID, command.Requests[0].AccountID
+				repo := assertions.Type[*channelRepository](t, NewChannelRepository(db))
+				state := enableProcurementSourceDiscoveryFixture(t, repo, channels, command, mode == "approved_sources")
+				// Persist a previously authorized second model whose current
+				// evidence is now absent. Registration is not qualification.
+				second := state.Scopes[0]
+				second.Request.PublicModel = "gpt-6-sol"
+				second.Request.Scope.Model = "gpt-6-sol"
+				if scenario == "same_model_scope_unknown" {
+					second = state.Scopes[0]
+					second.Request.Scope.ReasoningEffort = "high"
+				}
+				scopes := append(state.Scopes, second)
+				if scenario == "all_unknown" {
+					scopes[0].Request.Scope.ReasoningEffort = "high"
+				}
+				raw, err := json.Marshal(scopes)
+				require.NoError(t, err)
+				exec := func(sql string, args ...any) {
+					t.Helper()
+					_, e := db.ExecContext(ctx, sql, args...)
+					require.NoError(t, e)
+				}
+				exec(`UPDATE groups SET procurement_management=jsonb_set(procurement_management,'{scopes}',$2::jsonb) WHERE id=$1`, id, string(raw))
+				exec(`UPDATE account_groups SET allowed_models='["gpt-6-astra","gpt-6-sol"]',priority=23 WHERE account_id=$1 AND group_id=$2`, account, id)
+				if scenario == "one_model_denied" {
+					exec(`UPDATE groups SET model_allowlist='{"enabled":true,"models":["gpt-6-astra"]}' WHERE id=$1`, id)
+				}
+				if scenario == "missing_link" {
+					exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, account, id)
+				}
+				if scenario == "manual_link" {
+					exec(`UPDATE account_groups SET ownership=NULL WHERE account_id=$1 AND group_id=$2`, account, id)
+				}
+				if scenario == "other_revision" {
+					exec(`UPDATE account_groups SET ownership='{"version":1,"kind":"procurement","revision":1}' WHERE account_id=$1 AND group_id=$2`, account, id)
+				}
+				if scenario == "manual_stop" {
+					exec(`UPDATE accounts SET schedulable=false WHERE id=$1`, account)
+				}
+				var before string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(jsonb_build_array(to_jsonb(ag),ctid::text,xmin::text))::text,'[]') FROM account_groups ag WHERE account_id=$1 AND group_id=$2`, account, id).Scan(&before))
+				var cache *schedulerCache
+				if scenario == "one_model_unknown" || scenario == "one_model_denied" {
+					cache = assertions.Type[*schedulerCache](t, NewSchedulerCache(Issue594TestRedis()))
+					cfg := &config.Config{RunMode: config.RunModeStandard}
+					cfg.Gateway.Scheduling.OutboxPollIntervalSeconds = 1
+					cfg.Gateway.Scheduling.FullRebuildIntervalSeconds = 0
+					snapshot := service.NewSchedulerSnapshotService(cache, NewSchedulerOutboxRepository(db), NewAccountRepository(integrationEntClient, db, nil), NewGroupRepository(integrationEntClient, db), cfg)
+					snapshot.Start()
+					t.Cleanup(snapshot.Stop)
+					require.Eventually(t, func() bool {
+						current, e := cache.GetAccount(ctx, account)
+						return e == nil && current != nil && current.IsModelAllowedInGroup(&id, "gpt-6-astra") && current.IsModelAllowedInGroup(&id, "gpt-6-sol")
+					}, 5*time.Second, 50*time.Millisecond, "the real Redis scheduler snapshot must contain the existing multi-model member")
+				}
+				preview, err := repo.PreviewProcurementManagement(ctx, id, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: channels.ProcurementComponentPrice})
+				require.NoError(t, err)
+				change := preview.Reconciliation.Changes[0]
+				switch scenario {
+				case "one_model_unknown", "one_model_denied":
+					require.Equal(t, "retain", change.Operation, "a bad model must not remove another qualified model's existing link")
+					require.Equal(t, "partial", change.GateState)
+					require.Equal(t, "model_partial_qualified", change.Reason)
+					require.Empty(t, change.RestoreAllowedModels)
+				case "same_model_scope_unknown", "all_unknown":
+					require.Equal(t, "withdraw", change.Operation)
+				case "missing_link":
+					require.Equal(t, "unconfirmed", change.Operation)
+				default:
+					require.Equal(t, "protected", change.Operation)
+				}
+				require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+				state, err = repo.ReadProcurementManagement(ctx, id)
+				require.NoError(t, err)
+				require.NotNil(t, state.LastRun)
+				if scenario == "one_model_unknown" || scenario == "one_model_denied" {
+					require.Equal(t, 1, state.CurrentOwned)
+					require.Equal(t, 1, state.LastRun.Pending)
+					require.Zero(t, state.LastRun.Added+state.LastRun.Removed+state.LastRun.Narrowed)
+					current, err := cache.GetAccount(ctx, account)
+					require.NoError(t, err)
+					require.NotNil(t, current)
+					require.True(t, current.IsModelAllowedInGroup(&id, "gpt-6-astra"), "partial maintenance must not evict the healthy model from the scheduler cache")
+					good := *command
+					good.Requests = []service.ProfitPreviewRequestScope{scopes[0].Request}
+					goodView, err := repo.PreviewProcurementClassification(ctx, &good, channels.ProcurementComponentPrice)
+					require.NoError(t, err)
+					require.Equal(t, "qualified", goodView.Results[0].Qualification)
+					bad := *command
+					bad.Requests = []service.ProfitPreviewRequestScope{second.Request}
+					badView, err := repo.PreviewProcurementClassification(ctx, &bad, channels.ProcurementComponentPrice)
+					require.NoError(t, err)
+					require.NotEqual(t, "qualified", badView.Results[0].Qualification)
+				}
+				if scenario == "same_model_scope_unknown" || scenario == "all_unknown" {
+					require.Zero(t, state.CurrentOwned)
+					require.Equal(t, 1, state.LastRun.Removed)
+				} else {
+					var after string
+					require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(jsonb_build_array(to_jsonb(ag),ctid::text,xmin::text))::text,'[]') FROM account_groups ag WHERE account_id=$1 AND group_id=$2`, account, id).Scan(&after))
+					require.Equal(t, before, after, "partial retention must not rewrite model limits, priority, ownership or edge identity")
+				}
+				require.EqualValues(t, 3, sends.Load())
+				if path := os.Getenv("SUB2API_TEST_MODEL_LOCAL_PREVIEW"); path != "" && scenario == "one_model_unknown" && mode == "saved_accounts" {
+					raw, err = json.Marshal(map[string]any{"preview": preview, "state": state})
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(path, raw, 0600))
+				}
+			})
+		}
+	}
 }
 
 func TestProcurementAutomaticPreviewStableAuthority(t *testing.T) {

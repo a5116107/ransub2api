@@ -73,10 +73,11 @@
             <li v-for="change in reconciliationChanges" :key="change.account_id" class="min-w-0 space-y-2 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="management-reconciliation-row">
               <div class="flex flex-wrap items-start justify-between gap-2">
                 <span class="min-w-0 break-words font-medium">{{ managementReconciliation.memberships.find(m => m.account_id === change.account_id)?.account_name || `#${change.account_id}` }} · #{{ change.account_id }}</span>
-                <span class="max-w-full break-words rounded-full px-2 py-1 text-xs" :class="change.operation === 'withdraw' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : ['protected', 'unconfirmed'].includes(change.operation) ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200' : 'bg-blue-100 text-blue-900 dark:bg-blue-900/30 dark:text-blue-200'" data-testid="management-reconciliation-operation">{{ t(`${p}.authorization.reconciliation.${automaticReview ? 'autoOperations' : 'operations'}.${change.operation}`) }}</span>
+                <span class="max-w-full break-words rounded-full px-2 py-1 text-xs" :class="change.operation === 'withdraw' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : change.gate_state === 'partial' || ['protected', 'unconfirmed'].includes(change.operation) ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200' : 'bg-blue-100 text-blue-900 dark:bg-blue-900/30 dark:text-blue-200'" data-testid="management-reconciliation-operation">{{ t(`${p}.authorization.reconciliation.${change.gate_state === 'partial' ? 'partialTitle' : `${automaticReview ? 'autoOperations' : 'operations'}.${change.operation}`}`) }}</span>
               </div>
               <p>{{ t(`${p}.authorization.reconciliation.memberships.${change.membership_state}`) }} · {{ t(`${p}.authorization.reconciliation.${automaticReview ? 'autoGates' : 'gates'}.${change.gate_state}`) }}</p>
               <p class="break-words">{{ t(`${p}.authorization.reconciliation.${automaticReview && change.reason === 'constraints_passed' ? 'autoPassed' : `reasons.${change.reason}`}`) }}</p>
+              <p v-if="change.gate_state === 'partial'" class="break-words text-sm" data-testid="management-partial-models">{{ t(`${p}.authorization.reconciliation.partialModels`, { models: retainedModels(change.checks).join(', ') }) }}</p>
               <p v-if="change.restore_allowed_models" class="break-words" data-testid="management-restore-models">{{ t(`${p}.authorization.reconciliation.restoreModels`, { models: change.restore_allowed_models.join(', ') }) }}</p>
               <details class="min-w-0 space-y-2" data-testid="management-reconciliation-details">
                 <summary class="cursor-pointer">{{ t(`${p}.authorization.reconciliation.details`, { count: change.checks.length }) }}</summary>
@@ -367,6 +368,14 @@ const automaticReview = computed(() => ['saved_auto_authority','approved_source_
 function approvedSourceNames(ids: number[]): string {
   const groups=managementReconciliation.value?.review.source_inventory?.groups ?? result.value?.management_review?.source_inventory?.groups ?? []
   return ids.map(id=>{const group=groups.find(g=>g.id===id);return group?.name ? `${group.name} #${id}` : `#${id}`}).join(', ')
+}
+function retainedModels(checks: NonNullable<ProcurementManagementPreview['reconciliation']>['changes'][number]['checks']): string[] {
+  const models=new Map<string,boolean>()
+  for(const check of checks) {
+    const model=managementReconciliation.value?.scopes?.[check.scope_index]?.request.public_model
+    if(model) models.set(model,(models.get(model) ?? true) && check.state==='pass')
+  }
+  return [...models].filter(([,passed])=>passed).map(([model])=>model).sort()
 }
 const reconciliationExpired = computed(() => managementClock.value >= reconciliationDeadline.value)
 const reconciliationObservedNow = computed(() => Date.parse(managementReconciliation.value?.read_completed_at ?? '') + Math.max(0, managementClock.value - reconciliationReceived.value))

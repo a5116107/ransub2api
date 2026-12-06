@@ -326,14 +326,18 @@ func TestProcurementAutomaticMembershipNativeStartExpiry(t *testing.T) {
 }
 
 func TestProcurementAutomaticMembershipAdminHTTP(t *testing.T) {
-	testProcurementAutomaticMembershipAdminHTTP(t, false)
+	testProcurementAutomaticMembershipAdminHTTP(t, false, false)
 }
 
 func TestProcurementApprovedSourcesAdminHTTP(t *testing.T) {
-	testProcurementAutomaticMembershipAdminHTTP(t, true)
+	testProcurementAutomaticMembershipAdminHTTP(t, true, false)
 }
 
-func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover bool) {
+func TestProcurementModelLocalRetentionAdminHTTP(t *testing.T) {
+	testProcurementAutomaticMembershipAdminHTTP(t, false, true)
+}
+
+func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover, partial bool) {
 	ctx := t.Context()
 	db, client, command, channels, sends, _ := repository.ProcurementQualificationTestFixture(t)
 	id, account := *command.ProductGroupID, command.Requests[0].AccountID
@@ -408,6 +412,17 @@ func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover bool) {
 	require.NoError(t, json.Unmarshal(call("GET", "", "admin", nil, 200), &state))
 	require.Equal(t, "auto", state.Data.Mode)
 	require.Nil(t, state.Data.LastRun)
+	if partial {
+		second := state.Data.Scopes[0]
+		second.Request.PublicModel = "gpt-6-sol"
+		second.Request.Scope.Model = "gpt-6-sol"
+		scopes, err := json.Marshal(append(state.Data.Scopes, second))
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `UPDATE groups SET procurement_management=jsonb_set(procurement_management,'{scopes}',$2::jsonb) WHERE id=$1`, id, string(scopes))
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `UPDATE account_groups SET allowed_models='["gpt-6-astra","gpt-6-sol"]' WHERE account_id=$1 AND group_id=$2`, account, id)
+		require.NoError(t, err)
+	}
 	require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
 	require.NoError(t, json.Unmarshal(call("GET", "", "admin", nil, 200), &state))
 	require.Equal(t, "applied", state.Data.LastRun.State)
@@ -422,6 +437,12 @@ func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover bool) {
 		require.Equal(t, "saved_auto_authority", review.Data.Reconciliation.Scope)
 	}
 	require.False(t, review.Data.CanConfirm)
+	if partial {
+		require.Equal(t, 2, review.Data.Reconciliation.Version)
+		require.Equal(t, "partial", review.Data.Reconciliation.Changes[0].GateState)
+		require.Equal(t, 1, automaticState.CurrentOwned)
+		require.Equal(t, 1, automaticState.LastRun.Pending)
+	}
 	call("POST", "/preview", "admin", map[string]bool{"reconcile_saved": true}, 409)
 	call("PUT", "", "admin", service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: state.Data.Revision}, 200)
 	require.NoError(t, json.Unmarshal(call("GET", "", "admin", nil, 200), &state))
@@ -431,9 +452,12 @@ func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover bool) {
 	if discover {
 		export = os.Getenv("SUB2API_TEST_SOURCE_DISCOVERY_PREVIEW")
 	}
+	if partial {
+		export = os.Getenv("SUB2API_TEST_MODEL_LOCAL_HTTP")
+	}
 	if path := export; path != "" {
 		raw, err := os.ReadFile(path)
-		if discover && os.IsNotExist(err) {
+		if (discover || partial) && os.IsNotExist(err) {
 			raw = []byte(`{}`)
 			err = nil
 		}

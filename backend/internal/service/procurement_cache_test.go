@@ -270,11 +270,19 @@ func TestProcurementCacheHTTPZeroSendAndRecovery(t *testing.T) {
 				require.True(t, billingApplicabilityScopeShapeKnown(s), "%+v", s)
 				_, e := procurementCacheFixture()
 				e.AccountID, e.Scope, e.State = a.ID, s, state
+				// One retained account may supply multiple models. The good
+				// model's cache observation must never authorize another model.
+				if s.Model == "gpt-other" {
+					e.Scope.Model = "gpt-fixture"
+				}
 				return e, nil
 			})
 			ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, gate)
-			for _, next := range []string{"unknown", "current", "unknown", "current"} {
+			for _, next := range []string{"unknown", "current", "other_model", "unknown", "current"} {
 				state = next
+				if next == "other_model" {
+					state = "current"
+				}
 				engines := []string{"native"}
 				if platform == PlatformOpenAI {
 					engines = append(engines, "openai")
@@ -287,6 +295,10 @@ func TestProcurementCacheHTTPZeroSendAndRecovery(t *testing.T) {
 					}
 					if platform == PlatformGemini {
 						path, body = "/v1beta/models/gpt-fixture:streamGenerateContent?alt=sse", `{"contents":[{"role":"user","parts":[{"text":"fixture"}]}]}`
+					}
+					if next == "other_model" {
+						path = strings.ReplaceAll(path, "gpt-fixture", "gpt-other")
+						body = strings.ReplaceAll(body, "gpt-fixture", "gpt-other")
 					}
 					req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, strings.NewReader(body))
 					require.NoError(t, err)
@@ -305,7 +317,7 @@ func TestProcurementCacheHTTPZeroSendAndRecovery(t *testing.T) {
 					} else {
 						guarded, err = svc.guardOpenAIProfitRequest(req, account)
 					}
-					if next == "unknown" {
+					if next == "unknown" || next == "other_model" {
 						var denied *OpenAITurnAdmissionError
 						require.ErrorAs(t, err, &denied)
 						require.Equal(t, "procurement_cache_unavailable", denied.Reason)
