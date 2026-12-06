@@ -29,8 +29,17 @@ type ProcurementMembershipRun struct {
 	Protected int       `json:"protected"`
 }
 
+// Expanded source authority is opt-in. Legacy executors and reports retain
+// their original boundary; the larger envelope never grants eligibility.
+func ProcurementMembershipLimit(version int) int {
+	if version == 5 {
+		return 1000
+	}
+	return 100
+}
+
 func (m ProcurementManagement) validateAuthorityHeader() error {
-	if (m.Version < 1 || m.Version > 4) || m.Revision < 1 || m.Revision > MaxProcurementPolicyRevision ||
+	if (m.Version < 1 || m.Version > 5) || m.Revision < 1 || m.Revision > MaxProcurementPolicyRevision ||
 		m.Version == 1 && (m.Mode != "manual" && m.Mode != "review" || len(m.Scopes) != 0) || m.Version == 2 && m.Mode != "review" ||
 		m.Version >= 3 && m.Mode != "auto" || m.Version < 3 && m.LastRun != nil {
 		return errors.New("invalid procurement management authority")
@@ -48,7 +57,7 @@ func (m ProcurementManagement) Validate() error {
 			return errors.New("invalid management scope envelope")
 		}
 	}
-	if m.Version == 4 {
+	if m.Version >= 4 {
 		if len(m.ApprovedSourceGroupIDs) < 1 || len(m.ApprovedSourceGroupIDs) > 100 {
 			return errors.New("invalid automatic source authority")
 		}
@@ -63,7 +72,8 @@ func (m ProcurementManagement) Validate() error {
 		return errors.New("unexpected automatic source authority")
 	}
 	if r := m.LastRun; r != nil {
-		if r.At.IsZero() || r.State != "applied" && r.State != "failed" || r.Added < 0 || r.Removed < 0 || r.Narrowed < 0 || r.Pending < 0 || r.Protected < 0 || r.Added > 100 || r.Removed > 100 || r.Narrowed > 100 || r.Pending > 100 || r.Protected > 100 || r.Added+r.Removed+r.Narrowed+r.Pending+r.Protected > 100 || r.State == "failed" && r.Added+r.Removed+r.Narrowed+r.Pending+r.Protected != 0 {
+		limit := ProcurementMembershipLimit(m.Version)
+		if r.At.IsZero() || r.State != "applied" && r.State != "failed" || r.Added < 0 || r.Removed < 0 || r.Narrowed < 0 || r.Pending < 0 || r.Protected < 0 || r.Added > limit || r.Removed > limit || r.Narrowed > limit || r.Pending > limit || r.Protected > limit || r.Added+r.Removed+r.Narrowed+r.Pending+r.Protected > limit || r.State == "failed" && r.Added+r.Removed+r.Narrowed+r.Pending+r.Protected != 0 {
 			return errors.New("invalid procurement membership result")
 		}
 	}
@@ -125,7 +135,7 @@ func (m *ProcurementManagement) UnmarshalJSON(raw []byte) error {
 	if _, present := fields["last_run"]; present && (value.Version < 3 || value.LastRun == nil) {
 		return errors.New("invalid procurement membership result")
 	}
-	if _, present := fields["approved_source_group_ids"]; present && value.Version != 4 {
+	if _, present := fields["approved_source_group_ids"]; present && value.Version < 4 {
 		return errors.New("unexpected automatic source authority")
 	}
 	*m = value

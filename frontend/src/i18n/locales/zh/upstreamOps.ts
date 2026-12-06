@@ -358,6 +358,8 @@ export default {
       autoCounts: '补回 {added} · 撤出 {removed} · 收窄模型 {narrowed} · 待核/部分保留 {pending} · 保护不改 {protected}',
       autoStale: '此记录超过两分钟，仅代表上次结果；请刷新核对定时服务。',
       reconciliation: {
+        expandedCapacity: '最多核对 1000 个账号及 1000 个模型／请求组合。超出时整轮暂停，不截取部分账号继续；不会新增检测请求。',
+        pageRange: '第 {page} / {pages} 页 · 共 {total} 个账号', previousPage: '上一页', nextPage: '下一页',
         partialTitle: '部分模型可继续供货', partialModels: '保留当前关联供货的模型：{models}',
         discoveryBoundary: '只从批准来源发现账号并检查已审核的模型范围。新号与缺失关联须完整合格才加入；现有关联部分合格可保留，其余范围仍拦截，全不合格才撤出。不接管其他归属，不新增检测或改价。',
         autoTitle: '自动维护范围核对 · 只读', autoPassed: '本范围完整供货证据齐备；实际请求仍需发送前终检，非模型身份认证。',

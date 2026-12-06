@@ -25,6 +25,12 @@ beforeEach(() => vi.resetAllMocks())
 afterEach(() => vi.restoreAllMocks())
 
 describe('saved-authority manual confirmation transport', () => {
+  it('requests expanded sources explicitly, without widening the legacy request shape', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { version: 7 } })
+    const signal = new AbortController().signal
+    await previewProcurementManagement(2, 'sources', signal)
+    expect(apiClient.post).toHaveBeenCalledWith('/admin/upstream-procurement/products/2/management/preview', { version: 2, prepare_auto: true, discover_sources: true }, { signal })
+  })
   it.each(['saved', 'reconcile'] as const)('keeps %s previews distinct on the existing endpoint', async mode => {
     vi.mocked(apiClient.post).mockResolvedValue({ data: { version: mode === 'saved' ? 3 : 4 } })
     const signal = new AbortController().signal

@@ -126,6 +126,34 @@ func TestProcurementApprovedSourceAuthorityContracts(t *testing.T) {
 	}
 }
 
+func TestProcurementExpandedSourceAuthorityContracts(t *testing.T) {
+	preview := `{"version":2,"prepare_auto":true,"discover_sources":true}`
+	_, err := ParseProcurementManagementPreview([]byte(preview))
+	require.NoError(t, err)
+	command := `{"version":6,"mode":"auto","discover_sources":true,"expected_revision":1,"observed_at":"2026-12-06T01:02:03Z","fingerprint":"` + strings.Repeat("c", 64) + `"}`
+	_, err = ParseProcurementManagementCommand([]byte(command))
+	require.NoError(t, err)
+	for _, bad := range []string{strings.Replace(preview, `"version":2`, `"version":3`, 1), strings.Replace(preview, `"version":2`, `"version":null`, 1), strings.Replace(preview, `"version":2`, `"version":2,"version":2`, 1), `{"version":2,"prepare_auto":true}`, strings.Replace(command, `"discover_sources":true,`, "", 1)} {
+		if strings.Contains(bad, "prepare_auto") {
+			_, err = ParseProcurementManagementPreview([]byte(bad))
+		} else {
+			_, err = ParseProcurementManagementCommand([]byte(bad))
+		}
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid, bad)
+	}
+	saved := domain.ProcurementManagement{Version: 5, Revision: 2, Mode: "auto", Scopes: json.RawMessage(`[{}]`), ApprovedSourceGroupIDs: []int64{2}, LastRun: &domain.ProcurementMembershipRun{State: "applied", At: time.Now(), Pending: 1000}}
+	raw, err := json.Marshal(saved)
+	require.NoError(t, err)
+	var decoded domain.ProcurementManagement
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Equal(t, saved.LastRun.Pending, decoded.LastRun.Pending)
+	saved.LastRun.Added = 1
+	require.Error(t, saved.Validate(), "the total is bounded, not just each counter")
+	saved.LastRun.Added, saved.LastRun.Pending = 0, 101
+	saved.Version = 4
+	require.Error(t, saved.Validate(), "old source authorities keep their original bound")
+}
+
 func TestProcurementManagementSourceScopeContracts(t *testing.T) {
 	scope := `{"version":1,"protocol":"responses_http","stream":true,"model":"sol","service_tier":"unspecified","reasoning_effort":"unspecified","capability":"text"}`
 	selection := `{"source_mapping":{"id":7,"revision":1,"group_revision":2,"site_revision":3},"request":{"account_id":1,"public_model":"sol","scope":` + scope + `}}`

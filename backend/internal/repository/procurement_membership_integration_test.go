@@ -333,11 +333,15 @@ func TestProcurementApprovedSourcesAdminHTTP(t *testing.T) {
 	testProcurementAutomaticMembershipAdminHTTP(t, true, false)
 }
 
+func TestProcurementExpandedSourcesAdminHTTP(t *testing.T) {
+	testProcurementAutomaticMembershipAdminHTTP(t, true, false, true)
+}
+
 func TestProcurementModelLocalRetentionAdminHTTP(t *testing.T) {
 	testProcurementAutomaticMembershipAdminHTTP(t, false, true)
 }
 
-func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover, partial bool) {
+func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover, partial bool, expanded ...bool) {
 	ctx := t.Context()
 	db, client, command, channels, sends, _ := repository.ProcurementQualificationTestFixture(t)
 	id, account := *command.ProductGroupID, command.Requests[0].AccountID
@@ -379,11 +383,15 @@ func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover, partial
 		}
 		return w.Body.Bytes()
 	}
-	prepare := map[string]bool{"prepare_auto": true}
+	prepare := map[string]any{"prepare_auto": true}
 	writeVersion, previewVersion := 4, 5
 	if discover {
 		prepare["discover_sources"] = true
 		writeVersion, previewVersion = 5, 6
+		if len(expanded) == 1 && expanded[0] {
+			prepare["version"] = 2
+			writeVersion, previewVersion = 6, 7
+		}
 	}
 	for role, code := range map[string]int{"": 401, "user": 403, "observer": 403} {
 		call("POST", "/preview", role, prepare, code)
@@ -404,6 +412,11 @@ func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover, partial
 	require.Equal(t, previewVersion, p.Version)
 	require.True(t, p.CanConfirm)
 	auto := service.ProcurementManagementCommand{Version: writeVersion, Mode: "auto", DiscoverSources: discover, ExpectedRevision: p.State.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint}
+	if writeVersion == 6 {
+		legacy := auto
+		legacy.Version = 5
+		call("PUT", "", "admin", legacy, 409)
+	}
 	call("PUT", "", "admin", auto, 200)
 	call("PUT", "", "admin", auto, 409)
 	var state struct {

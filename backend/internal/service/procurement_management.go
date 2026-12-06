@@ -50,6 +50,7 @@ type ProcurementMembershipScopeSelection struct {
 }
 
 type ProcurementManagementPreviewCommand struct {
+	Version         int                                   `json:"version,omitempty"`
 	DiscoverSources bool                                  `json:"discover_sources,omitempty"`
 	PrepareAuto     bool                                  `json:"prepare_auto,omitempty"`
 	ReviewSaved     bool                                  `json:"review_saved,omitempty"`
@@ -60,6 +61,7 @@ type ProcurementManagementPreviewCommand struct {
 
 // Internal options reuse the native price evaluator, not a caller verdict.
 type ProcurementManagementEvidence struct {
+	ExpandedSources bool
 	DiscoverSources bool
 	PrepareAuto     bool
 	ReviewSaved     bool
@@ -170,6 +172,9 @@ func ValidProcurementManagementIDs(ids []int64) bool {
 func ParseProcurementManagementPreview(raw []byte) (*ProcurementManagementPreviewCommand, error) {
 	value := gjson.ParseBytes(raw)
 	fields, valid := procurementUniqueObject(value)
+	if len(raw) <= 65536 && gjson.ValidBytes(raw) && valid && procurementCatalogObject(value, "version", "prepare_auto", "discover_sources") && fields["version"].Type == gjson.Number && fields["version"].Raw == "2" && fields["prepare_auto"].Type == gjson.True && fields["discover_sources"].Type == gjson.True {
+		return &ProcurementManagementPreviewCommand{Version: 2, PrepareAuto: true, DiscoverSources: true}, nil
+	}
 	if len(raw) <= 65536 && gjson.ValidBytes(raw) && valid && procurementCatalogObject(value, "prepare_auto", "discover_sources") && fields["prepare_auto"].Type == gjson.True && fields["discover_sources"].Type == gjson.True {
 		return &ProcurementManagementPreviewCommand{PrepareAuto: true, DiscoverSources: true}, nil
 	}
@@ -307,7 +312,7 @@ func ParseProcurementManagementCommand(raw []byte) (*ProcurementManagementComman
 		}
 	case "reconcile", "auto":
 		names = append(names, "observed_at", "fingerprint")
-		if cmd.Version == 5 {
+		if cmd.Version >= 5 {
 			names = append(names, "discover_sources")
 		}
 	}
@@ -319,10 +324,10 @@ func ParseProcurementManagementCommand(raw []byte) (*ProcurementManagementComman
 }
 
 func (c *ProcurementManagementCommand) Validate() error {
-	if c == nil || (c.Version < 1 || c.Version > 5) || c.ExpectedRevision < 0 || c.ExpectedRevision >= domain.MaxProcurementPolicyRevision {
+	if c == nil || (c.Version < 1 || c.Version > 6) || c.ExpectedRevision < 0 || c.ExpectedRevision >= domain.MaxProcurementPolicyRevision {
 		return ErrProcurementManagementInvalid
 	}
-	if c.DiscoverSources != (c.Version == 5) || c.Version == 5 && (c.Mode != "auto" || c.ExpectedRevision < 1 || c.AccountIDs != nil || c.Scopes != nil) {
+	if c.DiscoverSources != (c.Version >= 5) || c.Version >= 5 && (c.Mode != "auto" || c.ExpectedRevision < 1 || c.AccountIDs != nil || c.Scopes != nil) {
 		return ErrProcurementManagementInvalid
 	}
 	if c.Version == 1 && c.Scopes != nil || c.Version == 2 && (c.Mode != "review" || !validProcurementManagementScopes(c.AccountIDs, c.Scopes)) || c.Version == 3 && (c.Mode != "reconcile" || c.ExpectedRevision < 1 || c.AccountIDs != nil || c.Scopes != nil) || c.Version == 4 && (c.Mode != "auto" || c.ExpectedRevision < 1 || c.AccountIDs != nil || c.Scopes != nil) {
@@ -342,7 +347,7 @@ func (c *ProcurementManagementCommand) Validate() error {
 			return ErrProcurementManagementInvalid
 		}
 	case "auto":
-		if (c.Version != 4 && c.Version != 5) || c.ObservedAt.IsZero() || len(c.Fingerprint) != 64 {
+		if (c.Version < 4 || c.Version > 6) || c.ObservedAt.IsZero() || len(c.Fingerprint) != 64 {
 			return ErrProcurementManagementInvalid
 		}
 	default:

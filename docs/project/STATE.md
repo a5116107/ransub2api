@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.2.10 done;db0a27f44 origin matched;28=20done/8open.
-Three-speed HTTP/PG isolation+usage+UI verified;source d5ed19f84.
-One H/dev;no CI/PR/release/prod;commit/sync own branch.
-Next WS/functions evidence + source scale/seats;design12.1.85.
+C2.9 local done;basee5f799182;28=20done/8open.
+v5 source scale/PG62.258/UI527/Edge verified;design12.1.85.
+One H/dev;commit/sync;no CI/PR/release/prod/media requests.
+Next WS/functions evidence + seats;retain actual supplier waits.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -50,7 +50,7 @@ Next WS/functions evidence + source scale/seats;design12.1.85.
 | D7.4-C1.2.1–C1.2.10 | done | 行为/倍率/缓存/成本、Gemini诊断及三速度已验；WS/函数待核 |
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
-| D7.4-C2.6–C2.8 | done | 精确账号/来源auto、动态新号/多产品/按模型保留、PG/API/UI及迁移回退已验；未发布 |
+| D7.4-C2.6–C2.9 | done | 精确/来源auto、按模型保留、1000上限/分页、双产品及PG/API/回退已验；未发布 |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
 | D7.4-B2.7/B2.8 | done | 请求倍率/用户分项预演、双平台/PG/UI已验；全协议门待接 |

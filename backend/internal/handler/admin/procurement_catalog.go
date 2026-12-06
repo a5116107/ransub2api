@@ -295,7 +295,7 @@ func (h *ChannelHandler) ProcurementManagement(c *gin.Context) {
 			respondError(err)
 			return
 		}
-		out, err := repo.PreviewProcurementManagement(ctx, id, command.AccountIDs, service.ProcurementManagementEvidence{DiscoverSources: command.DiscoverSources, PrepareAuto: command.PrepareAuto, ReviewSaved: command.ReviewSaved, ReconcileSaved: command.ReconcileSaved, Scopes: command.Scopes, Pricing: h.channelService.ProcurementComponentPrice})
+		out, err := repo.PreviewProcurementManagement(ctx, id, command.AccountIDs, service.ProcurementManagementEvidence{ExpandedSources: command.Version == 2, DiscoverSources: command.DiscoverSources, PrepareAuto: command.PrepareAuto, ReviewSaved: command.ReviewSaved, ReconcileSaved: command.ReconcileSaved, Scopes: command.Scopes, Pricing: h.channelService.ProcurementComponentPrice})
 		if err != nil {
 			respondError(err)
 			return

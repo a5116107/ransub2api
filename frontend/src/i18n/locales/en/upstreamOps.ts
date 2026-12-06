@@ -358,6 +358,8 @@ export default {
       autoCounts: 'Restored {added} · Withdrawn {removed} · Models narrowed {narrowed} · Pending/partially retained {pending} · Protected {protected}',
       autoStale: 'This record is over two minutes old and only describes the last attempt. Refresh and check the scheduled service.',
       reconciliation: {
+        expandedCapacity: 'Reviews up to 1000 accounts and 1000 model/request combinations. Overflow pauses the whole pass without truncating accounts or issuing new probes.',
+        pageRange: 'Page {page} / {pages} · {total} accounts', previousPage: 'Previous page', nextPage: 'Next page',
         partialTitle: 'Some models can keep supplying', partialModels: 'Models retaining the current supply link: {models}',
         discoveryBoundary: 'Discover accounts only from approved sources using reviewed model scopes. New or missing links require complete qualification. Existing links may stay for qualified models while other scopes remain blocked; withdraw when none qualify. Do not claim other owners, start probes or change prices.',
         autoTitle: 'Automatic supply scope · Read only', autoPassed: 'Complete supply evidence is current for this scope. Final-send checks still apply; this is not model identity certification.',

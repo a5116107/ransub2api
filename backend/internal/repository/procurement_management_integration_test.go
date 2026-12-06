@@ -786,7 +786,11 @@ func TestProcurementApprovedSourcesMigration(t *testing.T) {
 	testProcurementMembershipMigration(t, true)
 }
 
-func testProcurementMembershipMigration(t *testing.T, discovery bool) {
+func TestProcurementExpandedSourcesMigration(t *testing.T) {
+	testProcurementMembershipMigration(t, true, true)
+}
+
+func testProcurementMembershipMigration(t *testing.T, discovery bool, expanded ...bool) {
 	ctx := t.Context()
 	tx, err := integrationDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
@@ -798,12 +802,20 @@ func testProcurementMembershipMigration(t *testing.T, discovery bool) {
 	if discovery {
 		previousName, currentName = currentName, "407_group_procurement_source_discovery.sql"
 	}
+	scaled := len(expanded) == 1 && expanded[0]
+	if scaled {
+		previousName, currentName = currentName, "408_group_procurement_expanded_sources.sql"
+	}
 	previous, err := migrations.FS.ReadFile(previousName)
 	require.NoError(t, err)
 	_, err = tx.ExecContext(ctx, string(previous))
 	require.NoError(t, err)
 	if discovery {
 		_, err = tx.ExecContext(ctx, `INSERT INTO groups VALUES(4,'{"version":3,"revision":5,"mode":"auto","scopes":[{}]}')`)
+		require.NoError(t, err)
+	}
+	if scaled {
+		_, err = tx.ExecContext(ctx, `INSERT INTO groups VALUES(5,'{"version":4,"revision":6,"mode":"auto","scopes":[{}],"approved_source_group_ids":[7]}')`)
 		require.NoError(t, err)
 	}
 	const snapshot = `SELECT jsonb_agg(jsonb_build_array(id,ctid::text,xmin::text,procurement_management) ORDER BY id)::text FROM groups`
@@ -838,6 +850,9 @@ func testProcurementMembershipMigration(t *testing.T, discovery bool) {
 	active := `{"version":3,"revision":5,"mode":"auto","scopes":[{}]}`
 	if discovery {
 		active = `{"version":4,"revision":5,"mode":"auto","scopes":[{}],"approved_source_group_ids":[7]}`
+	}
+	if scaled {
+		active = `{"version":5,"revision":5,"mode":"auto","scopes":[{}],"approved_source_group_ids":[7]}`
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE groups SET procurement_management=$1::jsonb WHERE id=1`, active)
 	require.NoError(t, err)

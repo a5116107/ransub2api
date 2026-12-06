@@ -37,7 +37,7 @@
       <p v-if="managementState && managementState.version >= 2" class="text-sm" :class="managementState.scope_state === 'invalid' ? 'text-amber-800 dark:text-amber-300' : 'text-gray-600 dark:text-gray-300'" data-testid="management-scope-state">{{ t(`${p}.authorization.scopeStates.${managementState.scope_state}`, { count: managementState.scopes?.length ?? 0 }) }}</p>
       <p v-if="!managementState" class="text-sm">{{ t(`${p}.authorization.unchecked`) }}</p>
       <div v-if="managementState?.mode === 'auto'" class="space-y-1 rounded-lg bg-blue-50 p-3 text-sm dark:bg-blue-900/20" data-testid="management-auto-result">
-        <p>{{ t(`${p}.authorization.${managementState.version === 4 ? 'discoveryScope' : 'autoScope'}`) }}</p>
+        <p>{{ t(`${p}.authorization.${managementState.version >= 4 ? 'discoveryScope' : 'autoScope'}`) }}</p>
         <p v-if="managementState.approved_source_group_ids" class="break-words" data-testid="management-approved-sources">{{ t(`${p}.authorization.discoveryGroups`, { groups: approvedSourceNames(managementState.approved_source_group_ids) }) }}</p>
         <template v-if="managementState.last_run">
           <p>{{ t(`${p}.authorization.autoRun.${managementState.last_run.state}`) }} · {{ formatDateTime(managementState.last_run.at) }}</p>
@@ -61,6 +61,7 @@
         <h4 id="management-reconciliation-title" class="font-medium">{{ t(`${p}.authorization.reconciliation.${automaticReview ? 'autoTitle' : 'title'}`) }}</h4>
         <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.authorization.reconciliation.${managementReconciliation.approved_source_group_ids ? 'discoveryBoundary' : managementReconciliation.version === 5 || managementState?.mode === 'auto' ? 'autoBoundary' : managementReconciliation.version === 4 ? 'executionBoundary' : 'boundary'}`) }}</p>
         <p v-if="managementReconciliation.approved_source_group_ids" class="break-words text-sm" data-testid="management-discovery-groups">{{ t(`${p}.authorization.discoveryGroups`, { groups: approvedSourceNames(managementReconciliation.approved_source_group_ids) }) }}</p>
+        <p v-if="managementReconciliation.version === 7 || managementState?.version === 5" class="text-xs text-gray-500" data-testid="management-expanded-capacity">{{ t(`${p}.authorization.reconciliation.expandedCapacity`) }}</p>
         <p v-if="reconciliationExpired" role="status" class="text-sm text-amber-800 dark:text-amber-300" data-testid="management-reconciliation-expired">{{ t(`${p}.authorization.reconciliation.expired`) }}</p>
         <template v-else>
           <dl class="grid min-w-0 grid-cols-2 gap-2 lg:grid-cols-5" data-testid="management-reconciliation-counts">
@@ -70,7 +71,7 @@
             </div>
           </dl>
           <ul class="min-w-0 space-y-3">
-            <li v-for="change in reconciliationChanges" :key="change.account_id" class="min-w-0 space-y-2 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="management-reconciliation-row">
+            <li v-for="change in visibleReconciliationChanges" :key="change.account_id" class="min-w-0 space-y-2 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="management-reconciliation-row">
               <div class="flex flex-wrap items-start justify-between gap-2">
                 <span class="min-w-0 break-words font-medium">{{ managementReconciliation.memberships.find(m => m.account_id === change.account_id)?.account_name || `#${change.account_id}` }} · #{{ change.account_id }}</span>
                 <span class="max-w-full break-words rounded-full px-2 py-1 text-xs" :class="change.operation === 'withdraw' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : change.gate_state === 'partial' || ['protected', 'unconfirmed'].includes(change.operation) ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200' : 'bg-blue-100 text-blue-900 dark:bg-blue-900/30 dark:text-blue-200'" data-testid="management-reconciliation-operation">{{ t(`${p}.authorization.reconciliation.${change.gate_state === 'partial' ? 'partialTitle' : `${automaticReview ? 'autoOperations' : 'operations'}.${change.operation}`}`) }}</span>
@@ -90,6 +91,11 @@
               </details>
             </li>
           </ul>
+          <nav v-if="reconciliationChanges.length > reconciliationPageSize" class="flex flex-wrap items-center justify-between gap-2" :aria-label="t(`${p}.authorization.reconciliation.pageRange`, { page: reconciliationPage, pages: reconciliationPages, total: reconciliationChanges.length })" data-testid="management-reconciliation-pagination">
+            <button type="button" class="btn btn-secondary" :disabled="reconciliationPage <= 1" data-testid="management-reconciliation-previous" @click="reconciliationPage--">{{ t(`${p}.authorization.reconciliation.previousPage`) }}</button>
+            <span class="text-sm" aria-live="polite">{{ t(`${p}.authorization.reconciliation.pageRange`, { page: reconciliationPage, pages: reconciliationPages, total: reconciliationChanges.length }) }}</span>
+            <button type="button" class="btn btn-secondary" :disabled="reconciliationPage >= reconciliationPages" data-testid="management-reconciliation-next" @click="reconciliationPage++">{{ t(`${p}.authorization.reconciliation.nextPage`) }}</button>
+          </nav>
           <template v-if="managementReconciliation.version === 4 && managementReconciliation.can_confirm">
             <label class="flex min-w-0 items-start gap-2 text-sm">
               <input v-model="managementConsent" type="checkbox" :disabled="managementBusy || recipeBusy" data-testid="management-reconcile-consent" />
@@ -97,8 +103,8 @@
             </label>
             <button type="button" class="btn btn-primary" :disabled="managementBusy || recipeBusy || !managementConsent" data-testid="management-apply-reconcile" @click="managementAction('applyReconcile')">{{ t(`${p}.authorization.reconciliation.apply`) }}</button>
           </template>
-          <template v-else-if="[5,6].includes(managementReconciliation.version) && managementReconciliation.can_confirm">
-            <label class="flex min-w-0 items-start gap-2 text-sm"><input v-model="managementConsent" type="checkbox" :disabled="managementBusy || recipeBusy" data-testid="management-auto-consent" /><span>{{ t(`${p}.authorization.${managementReconciliation.version === 6 ? 'discoveryConsent' : 'autoConsent'}`) }}</span></label>
+          <template v-else-if="[5,6,7].includes(managementReconciliation.version) && managementReconciliation.can_confirm">
+            <label class="flex min-w-0 items-start gap-2 text-sm"><input v-model="managementConsent" type="checkbox" :disabled="managementBusy || recipeBusy" data-testid="management-auto-consent" /><span>{{ t(`${p}.authorization.${managementReconciliation.version >= 6 ? 'discoveryConsent' : 'autoConsent'}`) }}</span></label>
             <button type="button" class="btn btn-primary" :disabled="managementBusy || recipeBusy || !managementConsent" data-testid="management-enable-auto" @click="managementAction('enableAuto')">{{ t(`${p}.authorization.enableAuto`) }}</button>
           </template>
           <p v-else-if="managementReconciliation.version === 4" role="status" class="text-sm text-gray-500">{{ t(`${p}.authorization.reconciliation.noChanges`) }}</p>
@@ -364,6 +370,10 @@ const managementClock = ref(Date.now()), managementReceived = ref(0)
 const managementReconciliation = ref<ProcurementManagementPreview | null>(null), reconciliationDeadline = ref(0), reconciliationReceived = ref(0), managementApplied = ref(false)
 const reconciliationOperations = ['retain', 'withdraw', 'restore', 'protected', 'unconfirmed'] as const
 const reconciliationChanges = computed(() => managementReconciliation.value?.reconciliation?.changes ?? [])
+const reconciliationPage = ref(1), reconciliationPageSize = 20
+const reconciliationPages = computed(() => Math.max(1, Math.ceil(reconciliationChanges.value.length / reconciliationPageSize)))
+const visibleReconciliationChanges = computed(() => reconciliationChanges.value.slice((reconciliationPage.value - 1) * reconciliationPageSize, reconciliationPage.value * reconciliationPageSize))
+watch(managementReconciliation, () => { reconciliationPage.value = 1 })
 const automaticReview = computed(() => ['saved_auto_authority','approved_source_authority'].includes(managementReconciliation.value?.reconciliation?.scope ?? ''))
 function approvedSourceNames(ids: number[]): string {
   const groups=managementReconciliation.value?.review.source_inventory?.groups ?? result.value?.management_review?.source_inventory?.groups ?? []
@@ -435,7 +445,7 @@ async function managementAction(action: 'read' | 'preview' | 'review' | 'manual'
   const draft = managementPreview.value, state = managementState.value, reconciliation = managementReconciliation.value
   if (action === 'review' && (!draft?.can_confirm || !managementConsent.value || managementExpired.value)) return
   if (action === 'applyReconcile' && (!reconciliation || reconciliation.version !== 4 || !reconciliation.can_confirm || !managementConsent.value || reconciliationExpired.value)) return
-  if (action === 'enableAuto' && (!reconciliation || ![5,6].includes(reconciliation.version) || !reconciliation.can_confirm || !managementConsent.value || reconciliationExpired.value)) return
+  if (action === 'enableAuto' && (!reconciliation || ![5,6,7].includes(reconciliation.version) || !reconciliation.can_confirm || !managementConsent.value || reconciliationExpired.value)) return
   if (action === 'manual' && !state) return
   managementController?.abort(); managementController = new AbortController()
   const signal = managementController.signal
@@ -445,7 +455,7 @@ async function managementAction(action: 'read' | 'preview' | 'review' | 'manual'
     if (action === 'reconcile' || action === 'prepareReconcile' || action === 'prepareAuto' || action === 'prepareSources') {
       managementPreview.value = null; managementConsent.value = false
       const started = performance.now(), next = await previewProcurementManagement(id, action === 'reconcile' ? 'saved' : action === 'prepareSources' ? 'sources' : action === 'prepareAuto' ? 'auto' : 'reconcile', signal)
-      if (!validProcurementManagementReconciliation(next, id) || next.version !== (action === 'reconcile' ? 3 : action === 'prepareSources' ? 6 : action === 'prepareAuto' ? 5 : 4)) throw new Error('invalid saved review')
+      if (!validProcurementManagementReconciliation(next, id) || next.version !== (action === 'reconcile' ? 3 : action === 'prepareSources' ? 7 : action === 'prepareAuto' ? 5 : 4)) throw new Error('invalid saved review')
       if (alive && generation === managementGeneration) {
         const serverDuration = Date.parse(next.read_completed_at!) - Date.parse(next.observed_at)
         const deliveryAllowance = Math.max(0, performance.now() - started - serverDuration)
@@ -466,7 +476,7 @@ async function managementAction(action: 'read' | 'preview' | 'review' | 'manual'
       let refreshImpact = false
       if (action === 'review' && draft) written = await saveProcurementManagement(id, { mode: 'review', expected_revision: draft.state.revision, account_ids: ids, observed_at: draft.observed_at, fingerprint: draft.fingerprint, ...(draft.version === 2 ? { version: 2, scopes: draft.scopes! } : { version: 1 }) }, signal)
       if (action === 'manual' && state) written = await saveProcurementManagement(id, { version: 1, mode: 'manual', expected_revision: state.revision }, signal)
-      if (action === 'enableAuto' && reconciliation) written = await saveProcurementManagement(id, { ...(reconciliation.version===6 ? {version:5 as const, discover_sources:true as const} : {version:4 as const}), mode: 'auto', expected_revision: reconciliation.state.revision, observed_at: reconciliation.observed_at, fingerprint: reconciliation.fingerprint }, signal)
+      if (action === 'enableAuto' && reconciliation) written = await saveProcurementManagement(id, { ...(reconciliation.version>=6 ? {version:(reconciliation.version===7 ? 6 : 5) as 5 | 6, discover_sources:true as const} : {version:4 as const}), mode: 'auto', expected_revision: reconciliation.state.revision, observed_at: reconciliation.observed_at, fingerprint: reconciliation.fingerprint }, signal)
       if (action === 'applyReconcile' && reconciliation) written = await saveProcurementManagement(id, { version: 3, mode: 'reconcile', expected_revision: reconciliation.state.revision, observed_at: reconciliation.observed_at, fingerprint: reconciliation.fingerprint }, signal)
       saved = action !== 'read'
       if (saved && alive && generation === managementGeneration) {
@@ -482,7 +492,7 @@ async function managementAction(action: 'read' | 'preview' | 'review' | 'manual'
       if (alive && generation === managementGeneration) {
         managementState.value = next; managementPreview.value = null; managementConsent.value = false
         managementSaved.value = saved && written?.revision === next.revision && written?.mode === next.mode && written?.version === next.version && written?.scope_state === next.scope_state && JSON.stringify(written?.scopes) === JSON.stringify(next.scopes)
-        if (action === 'enableAuto' && reconciliation) managementSaved.value = managementSaved.value && next.mode === 'auto' && next.version === (reconciliation.version===6 ? 4 : 3) && next.revision === reconciliation.state.revision + 1 && JSON.stringify(next.scopes) === JSON.stringify(reconciliation.state.scopes) && JSON.stringify(next.approved_source_group_ids)===JSON.stringify(reconciliation.approved_source_group_ids)
+        if (action === 'enableAuto' && reconciliation) managementSaved.value = managementSaved.value && next.mode === 'auto' && next.version === (reconciliation.version===7 ? 5 : reconciliation.version===6 ? 4 : 3) && next.revision === reconciliation.state.revision + 1 && JSON.stringify(next.scopes) === JSON.stringify(reconciliation.state.scopes) && JSON.stringify(next.approved_source_group_ids)===JSON.stringify(reconciliation.approved_source_group_ids)
         if (action === 'applyReconcile' && reconciliation) {
           const changes = reconciliation.reconciliation!.changes
           const expected = reconciliation.state.current_owned + changes.filter(c => c.operation === 'restore').length - changes.filter(c => c.operation === 'withdraw').length

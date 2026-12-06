@@ -116,7 +116,8 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	reviewSaved := len(evidence) == 1 && (evidence[0].ReviewSaved || evidence[0].ReconcileSaved || evidence[0].PrepareAuto)
 	prepareAuto := len(evidence) == 1 && evidence[0].PrepareAuto
 	automatic := state.Mode == "auto" || prepareAuto
-	discoverSources := state.Version == 4 || len(evidence) == 1 && evidence[0].DiscoverSources
+	discoverSources := state.Version >= 4 || len(evidence) == 1 && evidence[0].DiscoverSources
+	expandedSources := state.Version == 5 || len(evidence) == 1 && evidence[0].ExpandedSources
 	reconcileSaved := len(evidence) == 1 && evidence[0].ReconcileSaved
 	if state.Mode == "auto" && !reviewSaved {
 		return nil, service.ErrProcurementManagementConflict
@@ -175,7 +176,11 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 		if len(out.ApprovedSourceGroupIDs) == 0 || len(out.ApprovedSourceGroupIDs) > 100 {
 			return nil, service.ErrProcurementManagementConflict
 		}
-		out.Scopes, selected, err = discoverProcurementMembershipScopes(ctx, tx, group, state, review, out.ApprovedSourceGroupIDs)
+		version := state.Version
+		if expandedSources {
+			version = 5
+		}
+		out.Scopes, selected, err = discoverProcurementMembershipScopes(ctx, tx, group, state, review, out.ApprovedSourceGroupIDs, domain.ProcurementMembershipLimit(version))
 		if err != nil {
 			return nil, err
 		}
@@ -268,6 +273,9 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 			out.Version, out.CanConfirm = 5, true
 			if discoverSources {
 				out.Version = 6
+				if expandedSources {
+					out.Version = 7
+				}
 			}
 		} else if !reconcileSaved || !out.CanConfirm {
 			return out, nil
@@ -416,7 +424,7 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 				return nil, err
 			}
 		}
-		preview, err := buildProcurementManagementPreview(ctx, tx, id, nil, command.ObservedAt, service.ProcurementManagementEvidence{PrepareAuto: true, DiscoverSources: command.DiscoverSources, Pricing: pricing[0]})
+		preview, err := buildProcurementManagementPreview(ctx, tx, id, nil, command.ObservedAt, service.ProcurementManagementEvidence{ExpandedSources: command.Version == 6, PrepareAuto: true, DiscoverSources: command.DiscoverSources, Pricing: pricing[0]})
 		if err != nil {
 			return nil, err
 		}
@@ -436,6 +444,9 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 		authority := domain.ProcurementManagement{Version: 3, Revision: current.Revision + 1, Mode: "auto", Scopes: rawScopes}
 		if command.DiscoverSources {
 			authority.Version = 4
+			if command.Version == 6 {
+				authority.Version = 5
+			}
 			authority.ApprovedSourceGroupIDs = preview.ApprovedSourceGroupIDs
 		}
 		saved, err := json.Marshal(authority)
@@ -611,7 +622,7 @@ func reviewProcurementManagementScopes(ctx context.Context, tx *sql.Tx, group *s
 	}
 	reviews := make([]*service.ProcurementScopeClassification, 0, len(out.Scopes))
 	for _, selection := range out.Scopes {
-		row, err := previewProcurementManagementScope(ctx, tx, group.ID, selection, pricing...)
+		row, err := previewProcurementManagementScope(ctx, tx, group, selection, pricing...)
 		if err != nil {
 			if errors.Is(err, service.ErrProcurementSourceMappingConflict) {
 				return nil, service.ErrProcurementManagementConflict
@@ -701,9 +712,9 @@ func procurementManagementScopeAuthority(ctx context.Context, tx *sql.Tx, scopes
 
 // Both confirmation and saved-authority review use the original classification
 // consumer in the caller's SQL snapshot. Neither reads a cached green label.
-func previewProcurementManagementScope(ctx context.Context, tx *sql.Tx, groupID int64, selection service.ProcurementMembershipScopeSelection, pricing ...service.ProcurementComponentPriceEvaluator) (service.ProcurementScopeClassification, error) {
-	command := &service.ProcurementPreviewCommand{EvaluateCandidate: true, ProductGroupID: &groupID, SourceMapping: &selection.SourceMapping, Requests: []service.ProfitPreviewRequestScope{selection.Request}}
-	result, err := previewProcurementClassificationInTx(ctx, tx, command, time.Now(), false, pricing...)
+func previewProcurementManagementScope(ctx context.Context, tx *sql.Tx, group *service.Group, selection service.ProcurementMembershipScopeSelection, pricing ...service.ProcurementComponentPriceEvaluator) (service.ProcurementScopeClassification, error) {
+	command := &service.ProcurementPreviewCommand{EvaluateCandidate: true, ProductGroupID: &group.ID, SourceMapping: &selection.SourceMapping, Requests: []service.ProfitPreviewRequestScope{selection.Request}}
+	result, err := previewProcurementClassificationInTx(ctx, tx, command, time.Now(), false, group, pricing...)
 	if err != nil {
 		return service.ProcurementScopeClassification{}, err
 	}
@@ -770,7 +781,7 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 				continue
 			}
 			check := service.ProcurementMembershipScopeCheck{ScopeIndex: index, State: "unknown", Reason: "constraints_unconfirmed"}
-			row, err := previewProcurementManagementScope(ctx, tx, group.ID, selection, pricing...)
+			row, err := previewProcurementManagementScope(ctx, tx, group, selection, pricing...)
 			if err != nil {
 				if !errors.Is(err, service.ErrProcurementSourceMappingConflict) {
 					return nil, err

@@ -89,7 +89,7 @@ func (r *channelRepository) PreviewProcurementClassification(ctx context.Context
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	out, err := previewProcurementClassificationInTx(ctx, tx, command, started, true, pricing...)
+	out, err := previewProcurementClassificationInTx(ctx, tx, command, started, true, nil, pricing...)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func validateProcurementClassificationAccess(ctx context.Context, command *servi
 
 // Both administrative preview and membership review consume this authority in
 // their caller's snapshot; no nested transaction or saved eligibility store.
-func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, command *service.ProcurementPreviewCommand, readStarted time.Time, includeObservations bool, pricing ...service.ProcurementComponentPriceEvaluator) (*service.ProcurementClassificationPreview, error) {
+func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, command *service.ProcurementPreviewCommand, readStarted time.Time, includeObservations bool, prepared *service.Group, pricing ...service.ProcurementComponentPriceEvaluator) (*service.ProcurementClassificationPreview, error) {
 	if err := validateProcurementClassificationAccess(ctx, command, pricing); err != nil {
 		return nil, err
 	}
@@ -159,9 +159,17 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 			return nil, err
 		}
 	}
-	catalog, err := loadProcurementCatalog(ctx, tx)
-	if err != nil {
-		return nil, err
+	var catalog *domain.ProcurementCatalog
+	if prepared != nil {
+		if command.ProductGroupID == nil || prepared.ID != *command.ProductGroupID || command.PolicyDraft != nil || command.ProfitDraft != nil || command.SaleUserID != nil || prepared.ProcurementCatalog == nil {
+			return nil, service.ErrProcurementCatalogInvalid
+		}
+		catalog = prepared.ProcurementCatalog
+	} else {
+		catalog, err = loadProcurementCatalog(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// Reuse the original Account projection and group/proxy mapper in this
 	// exact SQL snapshot; no second credential-bearing inventory is persisted.
@@ -169,11 +177,19 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 	var product *service.Group
 	var draftPreview *service.ProcurementPolicyDraftPreview
 	if command.ProductGroupID != nil {
-		entity, err := client.Group.Query().Where(dbgroup.IDEQ(*command.ProductGroupID), dbgroup.DeletedAtIsNil()).Only(ctx)
-		if err != nil {
-			return nil, err
+		if prepared != nil {
+			// The parent already read this product/catalog/source inventory in
+			// this transaction. Reuse only those immutable inputs, never a gate
+			// verdict, to avoid reloading the whole pool for every single scope.
+			copy := *prepared
+			product = &copy
+		} else {
+			entity, err := client.Group.Query().Where(dbgroup.IDEQ(*command.ProductGroupID), dbgroup.DeletedAtIsNil()).Only(ctx)
+			if err != nil {
+				return nil, err
+			}
+			product = groupEntityToService(entity)
 		}
-		product = groupEntityToService(entity)
 		if command.PolicyDraft != nil {
 			raw, err := json.Marshal(command.PolicyDraft)
 			if err != nil {
@@ -196,7 +212,9 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 				product.ProfitMinMargin, product.ProfitSafetyBuffer = profit.ProfitMinMargin, profit.ProfitSafetyBuffer
 			}
 		}
-		product.ProcurementSources, _ = loadProcurementSources(ctx, tx, product)
+		if prepared == nil {
+			product.ProcurementSources, _ = loadProcurementSources(ctx, tx, product)
+		}
 		if command.SaleUserID != nil {
 			var active bool
 			if err := tx.QueryRowContext(ctx, `SELECT status='active' FROM users WHERE id=$1 AND deleted_at IS NULL`, *command.SaleUserID).Scan(&active); err != nil {

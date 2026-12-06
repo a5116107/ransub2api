@@ -297,23 +297,161 @@ func enableProcurementSourceDiscoveryFixture(t *testing.T, repo *channelReposito
 	source, err := repo.GetProcurementSourceMapping(ctx, command.SourceMapping.ID)
 	require.NoError(t, err)
 	selection := service.ProcurementMembershipScopeSelection{SourceMapping: service.ProcurementSourceObservationSelection{ID: source.ID, Revision: source.Revision, GroupRevision: source.SourceGroupRevision, SiteRevision: source.SiteRevision}, Request: command.Requests[0]}
-	_, err = repo.db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, id)
+	_, err = repo.db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, account, id)
 	require.NoError(t, err)
 	p, err := repo.PreviewProcurementManagement(ctx, id, []int64{account}, service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{selection}, Pricing: channels.ProcurementComponentPrice})
 	require.NoError(t, err)
 	_, err = repo.SaveProcurementManagement(ctx, id, &service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: p.State.Revision, AccountIDs: []int64{account}, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint, Scopes: p.Scopes}, channels.ProcurementComponentPrice)
 	require.NoError(t, err)
 	discover := len(discovery) == 0 || discovery[0]
-	p, err = repo.PreviewProcurementManagement(ctx, id, nil, service.ProcurementManagementEvidence{PrepareAuto: true, DiscoverSources: discover, Pricing: channels.ProcurementComponentPrice})
+	expanded := discover && len(discovery) == 2 && discovery[1]
+	p, err = repo.PreviewProcurementManagement(ctx, id, nil, service.ProcurementManagementEvidence{ExpandedSources: expanded, PrepareAuto: true, DiscoverSources: discover, Pricing: channels.ProcurementComponentPrice})
 	require.NoError(t, err)
 	version, preview := 4, 5
 	if discover {
 		version, preview = 5, 6
+		if expanded {
+			version, preview = 6, 7
+		}
 	}
 	require.Equal(t, preview, p.Version)
 	state, err := repo.SaveProcurementManagement(ctx, id, &service.ProcurementManagementCommand{Version: version, Mode: "auto", DiscoverSources: discover, ExpectedRevision: p.State.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint}, channels.ProcurementComponentPrice)
 	require.NoError(t, err)
 	return state
+}
+
+func TestProcurementExpandedSourceDiscovery(t *testing.T) {
+	db, _, command, channels, sends, _ := ProcurementQualificationTestFixture(t)
+	ctx, product := t.Context(), *command.ProductGroupID
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(db))
+	source, err := repo.GetProcurementSourceMapping(ctx, command.SourceMapping.ID)
+	require.NoError(t, err)
+	var added []int64
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=ANY($1)`, pq.Array(added))
+	})
+	add := func(n int) {
+		t.Helper()
+		rows, e := db.QueryContext(ctx, `WITH added AS (
+ INSERT INTO accounts(name,platform,type,credentials,status,schedulable)
+ SELECT 'expanded pending '||n,'openai','apikey','{}','active',true FROM generate_series(1,$1::int) n RETURNING id
+ ), bindings AS (INSERT INTO account_groups(account_id,group_id) SELECT id,$2 FROM added)
+ INSERT INTO procurement_supplier_group_accounts(source_group_id,site_id,platform,account_id,route_fingerprint)
+ SELECT $3,$4,'openai',id,decode(repeat('00',32),'hex') FROM added RETURNING account_id`, n, source.LocalGroupID, source.SourceGroupID, source.SourceSiteID)
+		require.NoError(t, e)
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			added = append(added, id)
+		}
+		require.NoError(t, errors.Join(rows.Err(), rows.Close()))
+	}
+	add(99)
+	_, _, last, _, lastSends, _ := ProcurementQualificationTestFixture(t, source.LocalGroupID)
+	state := enableProcurementSourceDiscoveryFixture(t, repo, channels, command, true, true)
+	require.Equal(t, 5, state.Version)
+	secondState := enableProcurementSourceDiscoveryFixture(t, repo, channels, last, true, true)
+	require.Equal(t, 5, secondState.Version)
+	tick := func(pending int) *service.ProcurementManagementState {
+		t.Helper()
+		start := time.Now()
+		require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+		result, e := repo.ReadProcurementManagement(ctx, product)
+		require.NoError(t, e)
+		require.NotNil(t, result.LastRun)
+		require.Equal(t, "applied", result.LastRun.State)
+		require.Equal(t, pending, result.LastRun.Pending)
+		require.Equal(t, 2, result.CurrentOwned)
+		t.Logf("expanded accounts=%d elapsed=%s", pending+2, time.Since(start))
+		return result
+	}
+	state = tick(99)
+	secondState, err = repo.ReadProcurementManagement(ctx, *last.ProductGroupID)
+	require.NoError(t, err)
+	require.Equal(t, 2, secondState.CurrentOwned, "one approved source can independently supply both expanded products")
+	require.Equal(t, 99, secondState.LastRun.Pending)
+	_, err = repo.SaveProcurementManagement(ctx, *last.ProductGroupID, &service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: secondState.Revision})
+	require.NoError(t, err)
+	const memberSnapshot = `SELECT jsonb_agg(jsonb_build_array(account_id,ctid::text,xmin::text,ownership,allowed_models,priority) ORDER BY account_id)::text FROM account_groups WHERE group_id=$1`
+	var otherBefore string
+	require.NoError(t, db.QueryRowContext(ctx, memberSnapshot, *last.ProductGroupID).Scan(&otherBefore))
+	var admitted int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups WHERE group_id=$1 AND account_id=$2`, product, last.Requests[0].AccountID).Scan(&admitted))
+	require.Equal(t, 1, admitted, "the qualified account after the old 100-account boundary is not truncated")
+	_, err = db.ExecContext(ctx, `DELETE FROM account_groups WHERE group_id=$1 AND account_id=$2`, product, last.Requests[0].AccountID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `CREATE FUNCTION expanded_source_outbox_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'expanded source outbox failure'; END $$;
+ CREATE TRIGGER expanded_source_outbox_fail BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION expanded_source_outbox_fail()`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DROP TRIGGER IF EXISTS expanded_source_outbox_fail ON scheduler_outbox; DROP FUNCTION IF EXISTS expanded_source_outbox_fail()`)
+	})
+	require.Error(t, channels.ReconcileProcurementMemberships(ctx))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups WHERE group_id=$1 AND account_id=$2`, product, last.Requests[0].AccountID).Scan(&admitted))
+	require.Zero(t, admitted, "the membership insert rolls back with its notification")
+	_, err = db.ExecContext(ctx, `DROP TRIGGER expanded_source_outbox_fail ON scheduler_outbox; DROP FUNCTION expanded_source_outbox_fail()`)
+	require.NoError(t, err)
+	state = tick(99)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, command.Requests[0].AccountID)
+	require.NoError(t, err)
+	require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+	state, err = repo.ReadProcurementManagement(ctx, product)
+	require.NoError(t, err)
+	require.Equal(t, 2, state.CurrentOwned, "manual protection preserves the binding without overriding the administrator")
+	require.Equal(t, 1, state.LastRun.Protected)
+	var schedulable bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT schedulable FROM accounts WHERE id=$1`, command.Requests[0].AccountID).Scan(&schedulable))
+	require.False(t, schedulable, "automatic maintenance never re-enables a manually paused account")
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=true WHERE id=$1`, command.Requests[0].AccountID)
+	require.NoError(t, err)
+	state = tick(99)
+	add(899)
+	state = tick(998)
+	if path := os.Getenv("SUB2API_TEST_EXPANDED_SOURCE_PREVIEW"); path != "" {
+		view, e := repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: channels.ProcurementComponentPrice})
+		require.NoError(t, e)
+		require.Len(t, view.Memberships, 1000)
+		require.Len(t, view.Scopes, 1000)
+		raw, e := json.Marshal(view)
+		require.NoError(t, e)
+		for _, secret := range []string{"cache-probe-private", "_quality_observed_route", "measurement_hash"} {
+			require.NotContains(t, string(raw), secret)
+		}
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+	var before string
+	const members = memberSnapshot
+	require.NoError(t, db.QueryRowContext(ctx, members, product).Scan(&before))
+	var authority string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT procurement_management::text FROM groups WHERE id=$1`, product).Scan(&authority))
+	second := state.Scopes[0]
+	second.Request.PublicModel, second.Request.Scope.Model = "another-text-model", "another-text-model"
+	extra, err := json.Marshal(second)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE groups SET procurement_management=jsonb_set(procurement_management,'{scopes}',(procurement_management->'scopes')||jsonb_build_array($2::jsonb)) WHERE id=$1`, product, string(extra))
+	require.NoError(t, err)
+	require.Error(t, channels.ReconcileProcurementMemberships(ctx), "the account-by-template product has its own bound")
+	var after string
+	require.NoError(t, db.QueryRowContext(ctx, members, product).Scan(&after))
+	require.Equal(t, before, after)
+	_, err = db.ExecContext(ctx, `UPDATE groups SET procurement_management=$2::jsonb WHERE id=$1`, product, authority)
+	require.NoError(t, err)
+	add(1)
+	require.Error(t, channels.ReconcileProcurementMemberships(ctx), "1001 accounts must not cause a partial commit")
+	require.NoError(t, db.QueryRowContext(ctx, members, product).Scan(&after))
+	require.Equal(t, before, after)
+	state, err = repo.ReadProcurementManagement(ctx, product)
+	require.NoError(t, err)
+	require.Equal(t, "failed", state.LastRun.State)
+	require.Equal(t, 2, state.CurrentOwned)
+	var otherAfter string
+	require.NoError(t, db.QueryRowContext(ctx, memberSnapshot, *last.ProductGroupID).Scan(&otherAfter))
+	require.Equal(t, otherBefore, otherAfter, "capacity failures and recovery never rewrite another product's retained bindings")
+	require.EqualValues(t, 3, sends.Load())
+	require.EqualValues(t, 3, lastSends.Load(), "membership maintenance sends no new probes")
+	_, err = repo.SaveProcurementManagement(ctx, product, &service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: state.Revision})
+	require.NoError(t, err)
+	require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
 }
 
 func TestProcurementApprovedSourcesDoNotExpandSavedAccounts(t *testing.T) {

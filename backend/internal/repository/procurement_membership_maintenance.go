@@ -16,7 +16,7 @@ import (
 // Expand only the administrator's frozen source groups and exact request
 // templates. The live approved inventory and registry are read in this same
 // transaction; this is neither a stored qualification nor an account clone.
-func discoverProcurementMembershipScopes(ctx context.Context, tx *sql.Tx, group *service.Group, state *service.ProcurementManagementState, review *service.ProcurementManagementReview, groups []int64) ([]service.ProcurementMembershipScopeSelection, []int64, error) {
+func discoverProcurementMembershipScopes(ctx context.Context, tx *sql.Tx, group *service.Group, state *service.ProcurementManagementState, review *service.ProcurementManagementReview, groups []int64, limit int) ([]service.ProcurementMembershipScopeSelection, []int64, error) {
 	if group.ProcurementPolicy == nil || review.SourceInventory == nil || review.SourceInventory.State != "approved_sources" || !review.InventoryComplete || review.WriterReview == nil || !review.WriterReview.InventoryComplete {
 		return nil, nil, service.ErrProcurementManagementUnavailable
 	}
@@ -30,7 +30,7 @@ func discoverProcurementMembershipScopes(ctx context.Context, tx *sql.Tx, group 
 	// Otherwise a removed source would orphan a previously admitted member.
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT a.account_id FROM account_groups a
 	 WHERE (a.group_id=$1 AND a.ownership->>'revision'=$2 AND a.ownership->>'kind'='procurement')
-	 OR (a.account_id=ANY($3) AND a.group_id=ANY($4) AND a.group_id=ANY($5)) ORDER BY a.account_id LIMIT 101`, group.ID, fmt.Sprint(state.Revision), pq.Array(approved), pq.Array(groups), pq.Array(group.ProcurementPolicy.SourceGroupIDs))
+	 OR (a.account_id=ANY($3) AND a.group_id=ANY($4) AND a.group_id=ANY($5)) ORDER BY a.account_id LIMIT $6`, group.ID, fmt.Sprint(state.Revision), pq.Array(approved), pq.Array(groups), pq.Array(group.ProcurementPolicy.SourceGroupIDs), limit+1)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -46,7 +46,7 @@ func discoverProcurementMembershipScopes(ctx context.Context, tx *sql.Tx, group 
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(ids) > 100 {
+	if len(ids) > limit {
 		return nil, nil, service.ErrProcurementProductImpactTooLarge
 	}
 	rows, err = tx.QueryContext(ctx, `SELECT m.account_id,m.id,m.revision,g.revision,s.revision
@@ -54,7 +54,7 @@ func discoverProcurementMembershipScopes(ctx context.Context, tx *sql.Tx, group 
 	 JOIN procurement_supplier_sites s ON s.id=g.site_id JOIN groups lg ON lg.id=g.local_group_id
 	 WHERE m.enabled AND g.enabled AND lg.deleted_at IS NULL AND lg.status='active' AND m.platform=$1
 	 AND m.account_id=ANY($2) AND m.account_id=ANY($3) AND g.local_group_id=ANY($4) AND g.local_group_id=ANY($5)
-	 ORDER BY m.account_id,m.id LIMIT 101`, group.Platform, pq.Array(ids), pq.Array(approved), pq.Array(groups), pq.Array(group.ProcurementPolicy.SourceGroupIDs))
+	 ORDER BY m.account_id,m.id LIMIT $6`, group.Platform, pq.Array(ids), pq.Array(approved), pq.Array(groups), pq.Array(group.ProcurementPolicy.SourceGroupIDs), limit+1)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -93,7 +93,7 @@ func discoverProcurementMembershipScopes(ctx context.Context, tx *sql.Tx, group 
 		for _, template := range templates {
 			template.AccountID = id
 			scopes = append(scopes, service.ProcurementMembershipScopeSelection{SourceMapping: mappings[id][0], Request: template})
-			if len(scopes) > 100 {
+			if len(scopes) > limit {
 				return nil, nil, service.ErrProcurementProductImpactTooLarge
 			}
 		}
@@ -185,7 +185,7 @@ func (r *channelRepository) ReconcileProcurementMemberships(ctx context.Context,
 	if pricing == nil {
 		return service.ErrProcurementManagementUnavailable
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id,procurement_management::text FROM groups WHERE deleted_at IS NULL AND procurement_management->>'version' IN ('3','4') AND procurement_management->>'mode'='auto' ORDER BY procurement_management#>>'{last_run,at}' NULLS FIRST,id LIMIT 100`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id,procurement_management::text FROM groups WHERE deleted_at IS NULL AND procurement_management->>'version' IN ('3','4','5') AND procurement_management->>'mode'='auto' ORDER BY procurement_management#>>'{last_run,at}' NULLS FIRST,id LIMIT 100`)
 	if err != nil {
 		return err
 	}
@@ -210,7 +210,12 @@ func (r *channelRepository) ReconcileProcurementMemberships(ctx context.Context,
 		if ctx.Err() != nil {
 			return errors.Join(append(failures, ctx.Err())...)
 		}
-		if err := r.reconcileProcurementProduct(ctx, product.id, pricing); err != nil {
+		timeout := 5 * time.Second
+		var header domain.ProcurementManagement
+		if json.Unmarshal([]byte(product.authority), &header) == nil && header.Version == 5 {
+			timeout = 45 * time.Second
+		}
+		if err := r.reconcileProcurementProduct(ctx, product.id, pricing, timeout); err != nil {
 			failures = append(failures, err)
 			// Retain an explicit failed attempt, not stale success. Advancing
 			// failed attempts also lets untouched products reach the next pass.
@@ -226,8 +231,8 @@ func (r *channelRepository) ReconcileProcurementMemberships(ctx context.Context,
 	return errors.Join(failures...)
 }
 
-func (r *channelRepository) reconcileProcurementProduct(parent context.Context, id int64, pricing service.ProcurementComponentPriceEvaluator) error {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+func (r *channelRepository) reconcileProcurementProduct(parent context.Context, id int64, pricing service.ProcurementComponentPriceEvaluator, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
