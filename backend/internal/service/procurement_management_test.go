@@ -88,6 +88,44 @@ func TestProcurementAutomaticAuthorityContracts(t *testing.T) {
 	}
 }
 
+func TestProcurementApprovedSourceAuthorityContracts(t *testing.T) {
+	preview, err := ParseProcurementManagementPreview([]byte(`{"prepare_auto":true,"discover_sources":true}`))
+	require.NoError(t, err)
+	raw, err := json.Marshal(preview)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"prepare_auto":true,"discover_sources":true}`, string(raw))
+	good := `{"version":5,"mode":"auto","discover_sources":true,"expected_revision":1,"observed_at":"2026-12-06T01:02:03Z","fingerprint":"` + strings.Repeat("b", 64) + `"}`
+	command, err := ParseProcurementManagementCommand([]byte(good))
+	require.NoError(t, err)
+	raw, err = json.Marshal(command)
+	require.NoError(t, err)
+	require.JSONEq(t, good, string(raw))
+	for _, value := range []string{`{"discover_sources":true}`, `{"prepare_auto":true,"discover_sources":false}`, `{"prepare_auto":true,"discover_sources":true,"account_ids":[1]}`, `{"prepare_auto":true,"discover_sources":true,"discover_sources":true}`} {
+		_, err := ParseProcurementManagementPreview([]byte(value))
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid)
+	}
+	for _, value := range []string{strings.Replace(good, `"version":5`, `"version":4`, 1), strings.Replace(good, `"discover_sources":true,`, "", 1), strings.Replace(good, `true`, `false`, 1), strings.TrimSuffix(good, "}") + `,"approved_source_group_ids":[2]}`} {
+		_, err := ParseProcurementManagementCommand([]byte(value))
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid)
+	}
+	saved := domain.ProcurementManagement{Version: 4, Revision: 2, Mode: "auto", Scopes: json.RawMessage(`[{}]`)}
+	// The stored dynamic contract must never become valid without frozen groups.
+	require.Error(t, saved.Validate())
+	saved.ApprovedSourceGroupIDs = []int64{2, 7}
+	raw, err = json.Marshal(saved)
+	require.NoError(t, err)
+	var decoded domain.ProcurementManagement
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Equal(t, saved, decoded)
+	for _, groups := range []string{`null`, `[]`, `[2,2]`, `[7,2]`, `[0]`, `["2"]`, `[9007199254740992]`} {
+		broken := strings.Replace(string(raw), `[2,7]`, groups, 1)
+		require.Error(t, json.Unmarshal([]byte(broken), &decoded))
+		header, err := domain.DecodeProcurementManagementAuthority([]byte(broken))
+		require.NoError(t, err)
+		require.Equal(t, int64(2), header.Revision, "corrupt source content still permits explicit manual recovery")
+	}
+}
+
 func TestProcurementManagementSourceScopeContracts(t *testing.T) {
 	scope := `{"version":1,"protocol":"responses_http","stream":true,"model":"sol","service_tier":"unspecified","reasoning_effort":"unspecified","capability":"text"}`
 	selection := `{"source_mapping":{"id":7,"revision":1,"group_revision":2,"site_revision":3},"request":{"account_id":1,"public_model":"sol","scope":` + scope + `}}`

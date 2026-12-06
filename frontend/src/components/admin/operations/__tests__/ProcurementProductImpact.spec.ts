@@ -1000,6 +1000,40 @@ describe('saved-authority reconciliation', () => {
     value.reconciliation!.scope = 'saved_auto_authority'
     return value
   }
+  it('requires separate approved-source consent and reads back frozen sources without replacing templates', async () => {
+    const draft = autoPreview()
+    draft.version=6;draft.approved_source_group_ids=[4]
+    draft.scopes=[];draft.memberships=[];draft.reconciliation!.changes=[]
+    draft.reconciliation!.scope='approved_source_authority'
+    expect(validProcurementManagementReconciliation(draft,2)).toBe(true)
+    delete draft.scopes
+    expect(validProcurementManagementReconciliation(draft,2)).toBe(true)
+    const saved:ProcurementManagementState={...draft.state,version:4,mode:'auto',revision:2,approved_source_group_ids:[4]}
+    expect(validProcurementManagementState(saved,2)).toBe(true)
+    vi.mocked(readProcurementManagement).mockResolvedValueOnce(draft.state).mockResolvedValueOnce(saved)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(draft)
+    vi.mocked(saveProcurementManagement).mockResolvedValue(saved)
+    const w=view();await choose(w)
+    await w.get('[data-testid="management-prepare-sources"]').trigger('click');await flushPromises()
+    expect(previewProcurementManagement).toHaveBeenLastCalledWith(2,'sources',expect.any(AbortSignal))
+    expect(w.get('[data-testid="management-enable-auto"]').attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="management-discovery-groups"]').text()).toContain('discoveryGroups')
+    await w.get('[data-testid="management-auto-consent"]').setValue(true)
+    await w.get('[data-testid="management-enable-auto"]').trigger('click');await flushPromises()
+    expect(saveProcurementManagement).toHaveBeenCalledWith(2,{version:5,mode:'auto',discover_sources:true,expected_revision:1,observed_at:draft.observed_at,fingerprint:draft.fingerprint},expect.any(AbortSignal))
+    expect(w.get('[data-testid="management-approved-sources"]').text()).toContain('discoveryGroups')
+    expect(w.find('[data-testid="management-error"]').exists()).toBe(false)
+  })
+  it.each(['missing-groups','empty-groups','self-group','repeated-groups','new-model','stale-version'])('rejects invalid discovery authority: %s', kind => {
+    const draft=autoPreview();draft.version=6;draft.approved_source_group_ids=[4];draft.reconciliation!.scope='approved_source_authority'
+    if(kind==='missing-groups')delete draft.approved_source_group_ids
+    if(kind==='empty-groups')draft.approved_source_group_ids=[]
+    if(kind==='self-group')draft.approved_source_group_ids=[2]
+    if(kind==='repeated-groups')draft.approved_source_group_ids=[4,4]
+    if(kind==='new-model') {draft.scopes=structuredClone(draft.scopes);draft.scopes![0]!.request.public_model='unreviewed';draft.scopes![0]!.request.scope.model='unreviewed'}
+    if(kind==='stale-version')draft.version=5
+    expect(validProcurementManagementReconciliation(draft,2)).toBe(false)
+  })
   it('requires distinct automatic consent and verifies the saved automatic authority', async () => {
     const draft = autoPreview(), saved: ProcurementManagementState = { ...draft.state, version: 3, mode: 'auto', revision: 2, last_run: { state: 'applied', at: draft.observed_at, added: 0, removed: 0, narrowed: 0, pending: 1, protected: 0 } }
     expect(validProcurementManagementReconciliation(draft, 2)).toBe(true)

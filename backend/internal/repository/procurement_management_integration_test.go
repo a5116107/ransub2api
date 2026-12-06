@@ -779,6 +779,14 @@ func TestProcurementManagementScopeAuthorizationMigration(t *testing.T) {
 }
 
 func TestProcurementAutomaticMembershipMigration(t *testing.T) {
+	testProcurementMembershipMigration(t, false)
+}
+
+func TestProcurementApprovedSourcesMigration(t *testing.T) {
+	testProcurementMembershipMigration(t, true)
+}
+
+func testProcurementMembershipMigration(t *testing.T, discovery bool) {
 	ctx := t.Context()
 	tx, err := integrationDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
@@ -786,14 +794,22 @@ func TestProcurementAutomaticMembershipMigration(t *testing.T) {
 	_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE groups(id BIGINT,procurement_management JSONB) ON COMMIT DROP;
 	 INSERT INTO groups VALUES(1,NULL),(2,'{"version":1,"revision":3,"mode":"review"}'),(3,'{"version":2,"revision":4,"mode":"review","scopes":[{}]}')`)
 	require.NoError(t, err)
-	previous, err := migrations.FS.ReadFile("403_group_procurement_management_scopes.sql")
+	previousName, currentName := "403_group_procurement_management_scopes.sql", "406_group_procurement_automatic_members.sql"
+	if discovery {
+		previousName, currentName = currentName, "407_group_procurement_source_discovery.sql"
+	}
+	previous, err := migrations.FS.ReadFile(previousName)
 	require.NoError(t, err)
 	_, err = tx.ExecContext(ctx, string(previous))
 	require.NoError(t, err)
+	if discovery {
+		_, err = tx.ExecContext(ctx, `INSERT INTO groups VALUES(4,'{"version":3,"revision":5,"mode":"auto","scopes":[{}]}')`)
+		require.NoError(t, err)
+	}
 	const snapshot = `SELECT jsonb_agg(jsonb_build_array(id,ctid::text,xmin::text,procurement_management) ORDER BY id)::text FROM groups`
 	var before, after string
 	require.NoError(t, tx.QueryRowContext(ctx, snapshot).Scan(&before))
-	raw, err := migrations.FS.ReadFile("406_group_procurement_automatic_members.sql")
+	raw, err := migrations.FS.ReadFile(currentName)
 	require.NoError(t, err)
 	for range 2 {
 		_, err = tx.ExecContext(ctx, string(raw))
@@ -809,7 +825,21 @@ func TestProcurementAutomaticMembershipMigration(t *testing.T) {
 		_, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT invalid_auto_contract`)
 		require.NoError(t, err)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE groups SET procurement_management='{"version":3,"revision":5,"mode":"auto","scopes":[{}]}' WHERE id=1`)
+	if discovery {
+		for _, value := range []string{`{"version":4,"revision":5,"mode":"auto","scopes":[{}]}`, `{"version":4,"revision":5,"mode":"auto","scopes":[{}],"approved_source_group_ids":[]}`, `{"version":4,"revision":5,"mode":"auto","scopes":[{}],"approved_source_group_ids":null}`} {
+			_, err = tx.ExecContext(ctx, `SAVEPOINT invalid_discovery`)
+			require.NoError(t, err)
+			_, err = tx.ExecContext(ctx, `UPDATE groups SET procurement_management=$1::jsonb WHERE id=1`, value)
+			require.Error(t, err)
+			_, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT invalid_discovery`)
+			require.NoError(t, err)
+		}
+	}
+	active := `{"version":3,"revision":5,"mode":"auto","scopes":[{}]}`
+	if discovery {
+		active = `{"version":4,"revision":5,"mode":"auto","scopes":[{}],"approved_source_group_ids":[7]}`
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE groups SET procurement_management=$1::jsonb WHERE id=1`, active)
 	require.NoError(t, err)
 	_, err = tx.ExecContext(ctx, `SAVEPOINT old_contract`)
 	require.NoError(t, err)

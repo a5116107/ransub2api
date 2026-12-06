@@ -35,16 +35,23 @@ function validManagementScopes(scopes: ProcurementMembershipScopeSelection[] | u
 }
 
 export function validProcurementManagementState(value: ProcurementManagementState, groupID: number): boolean {
-  if (!value || ![1, 2, 3].includes(value.version) || value.group_id !== groupID ||
+  if (!value || ![1, 2, 3, 4].includes(value.version) || value.group_id !== groupID ||
     ![value.revision, value.current_owned, value.retained_owned, value.manual_memberships].every(count) ||
     !['manual', 'review', 'auto'].includes(value.mode) || value.mode === 'manual' && value.current_owned !== 0 ||
     value.revision === 0 && value.mode !== 'manual') return false
   if (value.last_run !== undefined) {
     const r = value.last_run
-    if (value.version !== 3 || !r || Object.keys(r).sort().join(',') !== 'added,at,narrowed,pending,protected,removed,state' || !['applied', 'failed'].includes(r.state) || !Number.isFinite(Date.parse(r.at)) || ![r.added, r.removed, r.narrowed, r.pending, r.protected].every(count) || r.added+r.removed+r.narrowed+r.pending+r.protected>100 || r.state === 'failed' && r.added+r.removed+r.narrowed+r.pending+r.protected !== 0) return false
+    if (value.version < 3 || !r || Object.keys(r).sort().join(',') !== 'added,at,narrowed,pending,protected,removed,state' || !['applied', 'failed'].includes(r.state) || !Number.isFinite(Date.parse(r.at)) || ![r.added, r.removed, r.narrowed, r.pending, r.protected].every(count) || r.added+r.removed+r.narrowed+r.pending+r.protected>100 || r.state === 'failed' && r.added+r.removed+r.narrowed+r.pending+r.protected !== 0) return false
   }
+  if (value.version === 4 && value.scope_state === 'saved') {
+    if (!validDiscoveryGroups(value.approved_source_group_ids, groupID)) return false
+  } else if (value.approved_source_group_ids !== undefined) return false
   if (value.version === 1) return value.mode !== 'auto' && value.scopes === undefined && value.scope_state === undefined
-  return value.mode === (value.version === 3 ? 'auto' : 'review') && value.revision > 0 && (value.scope_state === 'saved' ? validManagementScopes(value.scopes) : value.scope_state === 'invalid' && value.scopes === undefined)
+  return value.mode === (value.version >= 3 ? 'auto' : 'review') && value.revision > 0 && (value.scope_state === 'saved' ? validManagementScopes(value.scopes) : value.scope_state === 'invalid' && value.scopes === undefined)
+}
+
+function validDiscoveryGroups(ids: number[] | undefined, product: number): boolean {
+  return Array.isArray(ids) && ids.length > 0 && ids.length <= 100 && ids.every((id, i) => count(id) && id > 0 && id !== product && (i === 0 || id > ids[i - 1]!))
 }
 
 export function validProcurementManagementPreview(value: ProcurementManagementPreview, groupID: number, ids: number[]): boolean {
@@ -92,23 +99,35 @@ function validManagementScopeReview(row: ProcurementClassification | undefined, 
 }
 
 export function validProcurementManagementReconciliation(value: ProcurementManagementPreview, groupID: number): boolean {
-  const r = value?.reconciliation, scopes = value?.scopes
-  const automatic = value?.state?.mode === 'auto' || value?.version === 5
-  if (!value || ![3, 4, 5].includes(value.version) || !validProcurementManagementState(value.state, groupID) || value.state.version < 2 || value.state.scope_state !== 'saved' ||
-    value.version === 5 && value.state.mode !== 'review' || value.version === 4 && value.state.mode !== 'review' ||
-    !validManagementScopes(scopes) || JSON.stringify(scopes) !== JSON.stringify(value.state.scopes) || typeof value.can_confirm !== 'boolean' || value.version === 3 && value.can_confirm ||
+  const r = value?.reconciliation
+  const automatic = value?.state?.mode === 'auto' || value?.version === 5 || value?.version === 6
+  const discovery = value?.version === 6 || value?.state?.version === 4
+  const scopes = value?.scopes ?? (discovery ? [] : undefined)
+  if (!value || ![3, 4, 5, 6].includes(value.version) || !validProcurementManagementState(value.state, groupID) || value.state.version < 2 || value.state.scope_state !== 'saved' ||
+    [5,6].includes(value.version) && value.state.mode !== 'review' || value.version === 4 && value.state.mode !== 'review' ||
+    !(discovery && Array.isArray(scopes) && scopes.length === 0 || validManagementScopes(scopes)) || !discovery && JSON.stringify(scopes) !== JSON.stringify(value.state.scopes) || typeof value.can_confirm !== 'boolean' || value.version === 3 && value.can_confirm ||
     (value.can_confirm ? !/^[a-f0-9]{64}$/.test(value.fingerprint) : value.fingerprint !== '') || value.scope_reviews !== undefined ||
     !Number.isFinite(Date.parse(value.observed_at)) || !value.read_completed_at || !Number.isFinite(Date.parse(value.read_completed_at)) || Date.parse(value.read_completed_at) < Date.parse(value.observed_at) ||
     !Number.isFinite(Date.parse(value.expires_at)) || Date.parse(value.expires_at) - Date.parse(value.observed_at) > 30000 ||
-    !r || r.version !== 1 || r.scope !== (automatic ? 'saved_auto_authority' : 'saved_review_authority') || r.qualification !== 'not_evaluated' || r.can_apply !== (value.version === 4 && value.can_confirm) || r.dispatchable !== false ||
+    !r || r.version !== 1 || r.scope !== (discovery ? 'approved_source_authority' : automatic ? 'saved_auto_authority' : 'saved_review_authority') || r.qualification !== 'not_evaluated' || r.can_apply !== (value.version === 4 && value.can_confirm) || r.dispatchable !== false ||
     !Array.isArray(r.changes) || !Array.isArray(value.memberships) || !value.review?.source_inventory || !Array.isArray(value.review.source_inventory.accounts) ||
     !validManagementReview(value.review, groupID, value.review.source_inventory.accounts.filter(a => a.in_product).length) || value.review.mode !== value.state.mode) return false
-  const ids = [...new Set(scopes!.map(s => s.request.account_id))].sort((a, b) => a - b), seen = new Set<number>()
+  if (discovery) {
+    if (!validDiscoveryGroups(value.approved_source_group_ids,groupID) || value.state.version === 4 && JSON.stringify(value.approved_source_group_ids)!==JSON.stringify(value.state.approved_source_group_ids)) return false
+    const key = (s: ProcurementMembershipScopeSelection) => JSON.stringify([s.request.public_model,Object.entries(s.request.scope).sort()])
+    const templates=new Set(value.state.scopes!.map(key))
+    if (scopes!.some(s=>!templates.has(key(s)))) return false
+    for (const id of new Set(scopes!.map(s=>s.request.account_id))) {
+      if (new Set(scopes!.filter(s=>s.request.account_id===id).map(key)).size!==templates.size) return false
+    }
+  } else if (value.approved_source_group_ids !== undefined) return false
+  const ids = discovery ? value.memberships.map(m=>m?.account_id) : [...new Set(scopes!.map(s => s.request.account_id))].sort((a, b) => a - b), seen = new Set<number>()
+  if (discovery && (ids.length>100 || ids.some((id,i)=>!count(id) || id<1 || i>0 && id<=ids[i-1]!) || scopes!.some(s=>!ids.includes(s.request.account_id)))) return false
   if (r.changes.length !== ids.length || value.memberships.length !== ids.length) return false
   const expired = Date.parse(value.read_completed_at) >= Date.parse(value.expires_at)
-  if (value.can_confirm && (expired || Date.parse(value.expires_at) <= Date.parse(value.observed_at) || value.version !== 5 && !r.changes.some(c => ['restore', 'withdraw'].includes(c?.operation)))) return false
+  if (value.can_confirm && (expired || Date.parse(value.expires_at) <= Date.parse(value.observed_at) || ![5,6].includes(value.version) && !r.changes.some(c => ['restore', 'withdraw'].includes(c?.operation)))) return false
   const reasons = ['constraints_passed', 'constraints_failed', 'constraints_unconfirmed', 'scope_model_not_allowed', 'source_changed', 'scope_review_expired']
-  const changeReasons = ['constraints_passed', 'constraints_failed', 'constraints_unconfirmed', 'ownership_unknown', 'native_protection', 'manual_membership', 'other_revision', 'other_writer', 'inventory_unconfirmed', 'scope_review_expired', 'scope_model_not_exact', ...(automatic ? ['qualification_pending'] : [])]
+  const changeReasons = ['constraints_passed', 'constraints_failed', 'constraints_unconfirmed', 'ownership_unknown', 'native_protection', 'manual_membership', 'other_revision', 'other_writer', 'inventory_unconfirmed', 'scope_review_expired', 'scope_model_not_exact', ...(automatic ? ['qualification_pending'] : []), ...(discovery ? ['source_unavailable'] : [])]
   for (const [index, change] of r.changes.entries()) {
     const member = value.memberships[index]
     if (!change) return false
@@ -121,16 +140,18 @@ export function validProcurementManagementReconciliation(value: ProcurementManag
       typeof member.claimable !== 'boolean' || !Array.isArray(member.reasons) || !Array.isArray(member.protections) ||
       member.ownership !== null && (!member.ownership || member.ownership.version !== 1 || member.ownership.kind !== 'procurement' || !count(member.ownership.revision) || !member.ownership.revision) ||
       !['retain', 'withdraw', 'restore', 'protected', 'unconfirmed'].includes(change.operation) || !changeReasons.includes(change.reason) ||
-      !['pass', 'fail', 'unknown'].includes(change.gate_state) || !Array.isArray(change.checks) || !change.checks.length) return false
+      !['pass', 'fail', 'unknown'].includes(change.gate_state) || !Array.isArray(change.checks) || !discovery && !change.checks.length) return false
     const membershipState = member.reasons.includes('ownership_unknown') ? 'unknown' : !inventory?.in_product ? 'missing' : !member.ownership ? 'manual' : member.ownership.revision === value.state.revision ? 'current_revision' : 'other_revision'
     if (change.membership_state !== membershipState) return false
-    let state = 'pass'
+    let state = change.checks.length ? 'pass' : 'unknown'
+    if (!change.checks.length && (!discovery || scopes!.some(s=>s.request.account_id===change.account_id) || !['source_unavailable','native_protection','manual_membership','other_revision','other_writer','ownership_unknown','inventory_unconfirmed','scope_review_expired'].includes(change.reason) || ['restore','retain'].includes(change.operation))) return false
     for (const check of change.checks) {
       if (!check || !count(check.scope_index) || check.scope_index >= scopes!.length || seen.has(check.scope_index) || scopes![check.scope_index]!.request.account_id !== change.account_id ||
         !reasons.includes(check.reason) || check.state !== (check.reason === 'constraints_passed' ? 'pass' : ['constraints_failed', 'scope_model_not_allowed'].includes(check.reason) ? 'fail' : 'unknown') ||
         check.reason === 'scope_review_expired' && !expired || check.reason === 'source_changed' && check.review !== undefined ||
         !check.review && !['source_changed', 'scope_review_expired'].includes(check.reason) || check.review && !validManagementScopeReview(check.review, scopes![check.scope_index]!, groupID, value.observed_at)) return false
       const gates = check.review?.product_procurement?.evaluated_gates
+      if (discovery && check.state==='pass' && !value.approved_source_group_ids!.includes(check.review?.product_procurement?.source_approval?.local_group_id ?? 0)) return false
       if (automatic && check.state === 'pass' && check.review?.qualification !== 'qualified' ||
         check.state === 'pass' && (gates?.state !== 'pass' || !gates.valid_until || Date.parse(gates.valid_until) < Date.parse(value.expires_at)) ||
         check.reason === 'constraints_failed' && gates?.state !== 'fail') return false
@@ -140,7 +161,7 @@ export function validProcurementManagementReconciliation(value: ProcurementManag
     if (change.gate_state !== state || expired && !['protected', 'unconfirmed'].includes(change.operation) ||
       ['retain', 'restore'].includes(change.operation) && (state !== 'pass' || member.protections.length > 0 || change.reason !== 'constraints_passed') ||
       change.operation === 'retain' && membershipState !== 'current_revision' || change.operation === 'restore' && membershipState !== 'missing' ||
-      change.operation === 'withdraw' && (membershipState !== 'current_revision' || (state === 'fail' ? change.reason !== 'constraints_failed' : !automatic || state !== 'unknown' || change.reason !== 'qualification_pending') || member.protections.length > 0) ||
+      change.operation === 'withdraw' && (membershipState !== 'current_revision' || (state === 'fail' ? change.reason !== 'constraints_failed' : !automatic || state !== 'unknown' || !(change.reason === 'qualification_pending' || discovery && !change.checks.length && change.reason === 'source_unavailable')) || member.protections.length > 0) ||
       change.operation === 'protected' && (!['manual_membership', 'other_revision', 'native_protection', 'other_writer'].includes(change.reason) ||
         change.reason === 'manual_membership' && membershipState !== 'manual' || change.reason === 'other_revision' && membershipState !== 'other_revision' ||
         change.reason === 'native_protection' && !member.protections.length || change.reason === 'other_writer' && !member.reasons.some(r => ['quality_membership_conflict', 'native_membership_conflict'].includes(r)))) return false

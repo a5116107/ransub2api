@@ -56,6 +56,7 @@ func readProcurementManagement(ctx context.Context, db sqlQueryer, id int64) (*s
 		var strict domain.ProcurementManagement
 		if json.Unmarshal(raw, &strict) == nil {
 			out.LastRun = strict.LastRun
+			out.ApprovedSourceGroupIDs = strict.ApprovedSourceGroupIDs
 		} else if saved.Version >= 2 {
 			out.ScopeState, out.Scopes = "invalid", nil
 		}
@@ -88,7 +89,7 @@ func (r *channelRepository) PreviewProcurementManagement(ctx context.Context, id
 	if err := procurementManagementAccess(ctx, id); err != nil {
 		return nil, err
 	}
-	if len(evidence) > 1 || len(evidence) == 1 && evidence[0].ReviewSaved && evidence[0].ReconcileSaved {
+	if len(evidence) > 1 || len(evidence) == 1 && (evidence[0].ReviewSaved && evidence[0].ReconcileSaved || evidence[0].PrepareAuto && (evidence[0].ReviewSaved || evidence[0].ReconcileSaved) || evidence[0].DiscoverSources && !evidence[0].PrepareAuto) {
 		return nil, service.ErrProcurementManagementInvalid
 	}
 	reviewSaved := len(evidence) == 1 && (evidence[0].ReviewSaved || evidence[0].ReconcileSaved || evidence[0].PrepareAuto)
@@ -115,6 +116,7 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	reviewSaved := len(evidence) == 1 && (evidence[0].ReviewSaved || evidence[0].ReconcileSaved || evidence[0].PrepareAuto)
 	prepareAuto := len(evidence) == 1 && evidence[0].PrepareAuto
 	automatic := state.Mode == "auto" || prepareAuto
+	discoverSources := state.Version == 4 || len(evidence) == 1 && evidence[0].DiscoverSources
 	reconcileSaved := len(evidence) == 1 && evidence[0].ReconcileSaved
 	if state.Mode == "auto" && !reviewSaved {
 		return nil, service.ErrProcurementManagementConflict
@@ -165,6 +167,19 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 		return nil, service.ErrProcurementManagementConflict
 	}
 	out := &service.ProcurementManagementPreview{Version: 1, State: state, Review: review, CanConfirm: true, Memberships: []service.ProcurementMembershipReview{}}
+	if discoverSources {
+		out.ApprovedSourceGroupIDs = state.ApprovedSourceGroupIDs
+		if prepareAuto {
+			out.ApprovedSourceGroupIDs = slices.Sorted(slices.Values(group.ProcurementPolicy.SourceGroupIDs))
+		}
+		if len(out.ApprovedSourceGroupIDs) == 0 || len(out.ApprovedSourceGroupIDs) > 100 {
+			return nil, service.ErrProcurementManagementConflict
+		}
+		out.Scopes, selected, err = discoverProcurementMembershipScopes(ctx, tx, group, state, review, out.ApprovedSourceGroupIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
 	byID := map[int64]service.ProcurementSourceAccount{}
 	for _, a := range review.SourceInventory.Accounts {
 		byID[a.AccountID] = a
@@ -251,6 +266,9 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 		}
 		if prepareAuto {
 			out.Version, out.CanConfirm = 5, true
+			if discoverSources {
+				out.Version = 6
+			}
 		} else if !reconcileSaved || !out.CanConfirm {
 			return out, nil
 		}
@@ -398,7 +416,7 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 				return nil, err
 			}
 		}
-		preview, err := buildProcurementManagementPreview(ctx, tx, id, nil, command.ObservedAt, service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: pricing[0]})
+		preview, err := buildProcurementManagementPreview(ctx, tx, id, nil, command.ObservedAt, service.ProcurementManagementEvidence{PrepareAuto: true, DiscoverSources: command.DiscoverSources, Pricing: pricing[0]})
 		if err != nil {
 			return nil, err
 		}
@@ -415,7 +433,12 @@ func (r *channelRepository) SaveProcurementManagement(ctx context.Context, id in
 		if err != nil {
 			return nil, err
 		}
-		saved, err := json.Marshal(domain.ProcurementManagement{Version: 3, Revision: current.Revision + 1, Mode: "auto", Scopes: rawScopes})
+		authority := domain.ProcurementManagement{Version: 3, Revision: current.Revision + 1, Mode: "auto", Scopes: rawScopes}
+		if command.DiscoverSources {
+			authority.Version = 4
+			authority.ApprovedSourceGroupIDs = preview.ApprovedSourceGroupIDs
+		}
+		saved, err := json.Marshal(authority)
 		if err != nil {
 			return nil, err
 		}
@@ -723,11 +746,16 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 	if reconcile {
 		out.Version = 4
 	}
-	out.Scopes = out.State.Scopes
+	if out.ApprovedSourceGroupIDs == nil {
+		out.Scopes = out.State.Scopes
+	}
 	out.ExpiresAt = out.ObservedAt.Add(service.ProcurementPreviewTTL)
 	out.Reconciliation = &service.ProcurementMembershipReconciliation{Version: 1, Scope: "saved_review_authority", Qualification: "not_evaluated", Changes: []service.ProcurementMembershipChange{}}
 	if automatic {
 		out.Reconciliation.Scope = "saved_auto_authority"
+	}
+	if out.ApprovedSourceGroupIDs != nil {
+		out.Reconciliation.Scope = "approved_source_authority"
 	}
 	var pricing []service.ProcurementComponentPriceEvaluator
 	if evaluator != nil {
@@ -774,6 +802,9 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 			}
 			change.Checks = append(change.Checks, check)
 		}
+		if len(change.Checks) == 0 {
+			change.GateState = "unknown"
+		}
 		missing := slices.Contains(member.Reasons, "membership_missing")
 		switch {
 		case slices.Contains(member.Reasons, "ownership_unknown"):
@@ -806,6 +837,9 @@ func reviewSavedProcurementMemberships(ctx context.Context, tx *sql.Tx, group *s
 			change.Operation, change.Reason = "retain", "constraints_passed"
 		case change.GateState == "pass" && change.MembershipState == "missing":
 			change.Operation, change.Reason = "restore", "constraints_passed"
+		}
+		if len(change.Checks) == 0 && (change.Operation == "withdraw" || change.Operation == "unconfirmed") {
+			change.Reason = "source_unavailable"
 		}
 		if (reconcile || automatic) && (change.Operation == "restore" || automatic && change.Operation == "retain") {
 			priority := 50

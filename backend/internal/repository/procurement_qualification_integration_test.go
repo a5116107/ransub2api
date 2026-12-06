@@ -6,6 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,10 +22,11 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
 
-func ProcurementQualificationTestFixture(t *testing.T) (*sql.DB, *dbent.Client, *service.ProcurementPreviewCommand, *service.ChannelService, *atomic.Int64, int64) {
+func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*sql.DB, *dbent.Client, *service.ProcurementPreviewCommand, *service.ChannelService, *atomic.Int64, int64) {
 	t.Helper()
 	ctx := t.Context()
 	var sends atomic.Int64
@@ -55,10 +58,14 @@ func ProcurementQualificationTestFixture(t *testing.T) (*sql.DB, *dbent.Client, 
 	_, err = integrationDB.ExecContext(ctx, `UPDATE accounts SET extra=COALESCE(extra,'{}')||$2::jsonb WHERE id=$1`, plan.AccountID, string(raw))
 	require.NoError(t, err)
 	var sourceGroup int64
-	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('qualification source','openai') RETURNING id`).Scan(&sourceGroup))
-	t.Cleanup(func() {
-		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, sourceGroup)
-	})
+	if len(sourceGroups) > 0 {
+		sourceGroup = sourceGroups[0]
+	} else {
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('qualification source','openai') RETURNING id`).Scan(&sourceGroup))
+		t.Cleanup(func() {
+			_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, sourceGroup)
+		})
+	}
 	_, err = integrationDB.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, plan.AccountID, sourceGroup)
 	require.NoError(t, err)
 	repo := assertions.Type[*channelRepository](t, NewChannelRepository(integrationDB))
@@ -70,7 +77,7 @@ func ProcurementQualificationTestFixture(t *testing.T) (*sql.DB, *dbent.Client, 
 	var policy domain.ProcurementPolicy
 	require.NoError(t, json.Unmarshal([]byte(`{"version":10,"revision":1,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"current_answer","availability":"current_state","source_group_ids":[],"evidence_template":{"version":1,"code":"custom"},"text_cost":"required","model_behavior":"answer_fingerprint","cache":{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}}`), &policy))
 	policy.SourceGroupIDs = []int64{sourceGroup}
-	product := &service.Group{Name: "qualification product", Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: .5, ProfitControlEnabled: true, ProcurementPolicy: &policy}
+	product := &service.Group{Name: fmt.Sprint("qualification product ", plan.AccountID), Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: .5, ProfitControlEnabled: true, ProcurementPolicy: &policy}
 	require.NoError(t, NewGroupRepository(integrationEntClient, integrationDB).Create(ctx, product))
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, product.ID)
@@ -88,6 +95,16 @@ func ProcurementQualificationTestFixture(t *testing.T) (*sql.DB, *dbent.Client, 
 	require.True(t, runner.RunQuotaScheduledPlanForTesting(ctx, cachePlan))
 	runner.Stop()
 	require.EqualValues(t, 3, sends.Load())
+	// Real socket measurements use the host clock, while stored evidence is
+	// evaluated on PostgreSQL's clock. Wait for the actual observation rather
+	// than rewriting its timestamps or weakening future-evidence rejection.
+	var databaseNow, physicalFinished time.Time
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp(),max(finished_at) FROM scheduled_test_results WHERE plan_id=$1`, cachePlan.ID).Scan(&databaseNow, &physicalFinished))
+	t.Logf("cache observation database lag=%s", physicalFinished.Sub(databaseNow))
+	require.Eventually(t, func() bool {
+		var now time.Time
+		return integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&now) == nil && !now.Before(physicalFinished)
+	}, 10*time.Second, 50*time.Millisecond, "test database clock must reach the real socket measurement's finish time")
 	availabilityPlan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: scope.Model, Enabled: true, CronExpression: "*/5 * * * *", MaxResults: 10, NextRunAt: &due,
 		PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", ModelID: scope.Model, ParallelCount: 1, Availability: &service.AvailabilityPolicy{ValidForSeconds: 3600}}})
 	require.NoError(t, err)
@@ -109,7 +126,215 @@ func ProcurementQualificationTestFixture(t *testing.T) (*sql.DB, *dbent.Client, 
 	t.Cleanup(pricing.Stop)
 	channelService := service.NewChannelService(repo, nil, nil, pricing, nil)
 	command := &service.ProcurementPreviewCommand{ProductGroupID: &product.ID, EvaluateCandidate: true, SourceMapping: &service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Requests: []service.ProfitPreviewRequestScope{{AccountID: plan.AccountID, PublicModel: scope.Model, Scope: scope}}}
+	var cacheResultID int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT max(id) FROM scheduled_test_results WHERE plan_id=$1`, cachePlan.ID).Scan(&cacheResultID))
+	cacheTx, err := integrationDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	cacheRead, cacheErr := readScheduledTestResultInTx(ctx, cacheTx, cachePlan.ID, cacheResultID)
+	require.NoError(t, cacheTx.Rollback())
+	require.NoError(t, cacheErr)
+	t.Logf("cache route capture status=%s reason=%s", cacheRead.route.assessment.Status, cacheRead.route.assessment.Reason)
+	if cacheRead.route.assessment.Reason == "invalid_route_evidence" {
+		var capture service.QualityRouteEvidence
+		var blob []byte
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT pelican_config->'_quality_observed_route' FROM scheduled_test_results WHERE id=$1`, cacheResultID).Scan(&blob))
+		require.NoError(t, json.Unmarshal(blob, &capture))
+		run := cacheRead.result.PelicanConfig.CacheProbeResult
+		t.Logf("cache private binding matches=%v top-start=%s top-finish=%s run-start=%s run-finish=%s observed=%s", capture.MatchesResult(cacheRead.result), cacheRead.result.StartedAt.Format(time.RFC3339Nano), cacheRead.result.FinishedAt.Format(time.RFC3339Nano), run.StartedAt.Format(time.RFC3339Nano), run.FinishedAt.Format(time.RFC3339Nano), capture.ObservedAt.Format(time.RFC3339Nano))
+	}
 	return integrationDB, integrationEntClient, command, channelService, &sends, fingerprintPlan.ID
+}
+
+func TestProcurementApprovedSourceDiscoveryLifecycle(t *testing.T) {
+	db, _, command, channels, sends, _ := ProcurementQualificationTestFixture(t)
+	ctx, id := t.Context(), *command.ProductGroupID
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(db))
+	source, err := repo.GetProcurementSourceMapping(ctx, command.SourceMapping.ID)
+	require.NoError(t, err)
+	state := enableProcurementSourceDiscoveryFixture(t, repo, channels, command)
+	require.Equal(t, 4, state.Version)
+	require.Equal(t, []int64{source.LocalGroupID}, state.ApprovedSourceGroupIDs)
+	// A later registration updates registry revisions. Dynamic authority follows
+	// the current registration, but exact-account v3 authority would not expand.
+	_, _, second, _, secondSends, secondFingerprint := ProcurementQualificationTestFixture(t, source.LocalGroupID)
+	secondID := second.Requests[0].AccountID
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		_, e := db.ExecContext(ctx, sql, args...)
+		require.NoError(t, e)
+	}
+	tick := func() *service.ProcurementManagementState {
+		t.Helper()
+		require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+		s, e := repo.ReadProcurementManagement(ctx, id)
+		require.NoError(t, e)
+		return s
+	}
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	require.Equal(t, 1, state.LastRun.Added)
+	// The same approved supply may serve two products, each with its own
+	// price boundaries and ownership. One product's rejection cannot steal
+	// or suspend the other product's links.
+	sibling := enableProcurementSourceDiscoveryFixture(t, repo, channels, second)
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	sibling, err = repo.ReadProcurementManagement(ctx, *second.ProductGroupID)
+	require.NoError(t, err)
+	require.Equal(t, 2, sibling.CurrentOwned)
+	exec(`UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{max_rate}','"0.01"') WHERE id=$1`, *second.ProductGroupID)
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	sibling, err = repo.ReadProcurementManagement(ctx, *second.ProductGroupID)
+	require.NoError(t, err)
+	require.Zero(t, sibling.CurrentOwned)
+	exec(`UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{max_rate}','null') WHERE id=$1`, *second.ProductGroupID)
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	sibling, err = repo.ReadProcurementManagement(ctx, *second.ProductGroupID)
+	require.NoError(t, err)
+	require.Equal(t, 2, sibling.CurrentOwned)
+	exec(`UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{max_rate}','"0.01"') WHERE id=$1`, id)
+	exec(`CREATE FUNCTION discovery_outbox_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture notification failure'; END $$`)
+	exec(`CREATE TRIGGER discovery_outbox_failure BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION discovery_outbox_failure()`)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DROP TRIGGER IF EXISTS discovery_outbox_failure ON scheduler_outbox;DROP FUNCTION IF EXISTS discovery_outbox_failure()`)
+	})
+	require.Error(t, channels.ReconcileProcurementMemberships(ctx))
+	failed, err := repo.ReadProcurementManagement(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, 2, failed.CurrentOwned)
+	require.Equal(t, "failed", failed.LastRun.State)
+	exec(`DROP TRIGGER discovery_outbox_failure ON scheduler_outbox;DROP FUNCTION discovery_outbox_failure()`)
+	state = tick()
+	require.Zero(t, state.CurrentOwned)
+	require.Equal(t, 2, state.LastRun.Removed, "a new ratio must remove every owned account that no longer fits")
+	exec(`UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{max_rate}','null') WHERE id=$1`, id)
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	require.Equal(t, 2, state.LastRun.Added)
+	require.Equal(t, 1, len(state.Scopes), "discovery does not mutate the saved model templates into an eligibility cache")
+	var models string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT allowed_models::text FROM account_groups WHERE account_id=$1 AND group_id=$2`, secondID, id).Scan(&models))
+	require.JSONEq(t, `["gpt-6-astra"]`, models)
+	exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, secondID, source.LocalGroupID)
+	state = tick()
+	require.Equal(t, 1, state.CurrentOwned)
+	require.Equal(t, 1, state.LastRun.Removed)
+	exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, secondID, source.LocalGroupID)
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	require.Equal(t, 1, state.LastRun.Added)
+	exec(`UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, secondFingerprint)
+	state = tick()
+	require.Equal(t, 1, state.CurrentOwned)
+	require.Equal(t, 1, state.LastRun.Removed)
+	exec(`UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, secondFingerprint)
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, secondID, id)
+	exec(`UPDATE accounts SET schedulable=false WHERE id=$1`, secondID)
+	state = tick()
+	require.Equal(t, 1, state.CurrentOwned)
+	require.Positive(t, state.LastRun.Protected)
+	exec(`UPDATE accounts SET schedulable=true WHERE id=$1`, secondID)
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	exec(`UPDATE procurement_supplier_group_accounts SET enabled=false WHERE id=$1`, second.SourceMapping.ID)
+	state = tick()
+	require.Equal(t, 1, state.CurrentOwned)
+	require.Equal(t, 1, state.LastRun.Removed)
+	exec(`UPDATE procurement_supplier_group_accounts SET enabled=true WHERE id=$1`, second.SourceMapping.ID)
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	// Overflow is an explicit incomplete pass, never a truncated successful
+	// inventory that silently drops or admits accounts.
+	rows, err := db.QueryContext(ctx, `INSERT INTO accounts(name,platform,type,credentials,status,schedulable)
+	 SELECT 'bounded discovery '||n,'openai','apikey','{}','active',true FROM generate_series(1,100) n RETURNING id`)
+	require.NoError(t, err)
+	overflow := []int64{}
+	for rows.Next() {
+		var candidate int64
+		require.NoError(t, rows.Scan(&candidate))
+		overflow = append(overflow, candidate)
+	}
+	require.NoError(t, errors.Join(rows.Err(), rows.Close()))
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=ANY($1)`, pq.Array(overflow))
+	})
+	exec(`INSERT INTO account_groups(account_id,group_id) SELECT unnest($1::bigint[]),$2`, pq.Array(overflow), source.LocalGroupID)
+	require.Error(t, channels.ReconcileProcurementMemberships(ctx))
+	state, err = repo.ReadProcurementManagement(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "failed", state.LastRun.State)
+	require.Equal(t, 2, state.CurrentOwned)
+	exec(`DELETE FROM accounts WHERE id=ANY($1)`, pq.Array(overflow))
+	state = tick()
+	require.Equal(t, 2, state.CurrentOwned)
+	// A newly approved group is not silently included in the frozen authority.
+	var other int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('not frozen','openai') RETURNING id`).Scan(&other))
+	t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), `DELETE FROM groups WHERE id=$1`, other) })
+	exec(`UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{source_group_ids}',jsonb_build_array($2::bigint,$3::bigint)) WHERE id=$1`, id, source.LocalGroupID, other)
+	exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, secondID, source.LocalGroupID)
+	exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, secondID, other)
+	state = tick()
+	require.Equal(t, 1, state.CurrentOwned)
+	require.Equal(t, []int64{source.LocalGroupID}, state.ApprovedSourceGroupIDs)
+	require.EqualValues(t, 3, sends.Load())
+	require.EqualValues(t, 3, secondSends.Load())
+	_, err = repo.SaveProcurementManagement(ctx, id, &service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: state.Revision})
+	require.NoError(t, err)
+	require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+	state, err = repo.ReadProcurementManagement(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "manual", state.Mode)
+}
+
+func enableProcurementSourceDiscoveryFixture(t *testing.T, repo *channelRepository, channels *service.ChannelService, command *service.ProcurementPreviewCommand, discovery ...bool) *service.ProcurementManagementState {
+	t.Helper()
+	ctx, id, account := t.Context(), *command.ProductGroupID, command.Requests[0].AccountID
+	source, err := repo.GetProcurementSourceMapping(ctx, command.SourceMapping.ID)
+	require.NoError(t, err)
+	selection := service.ProcurementMembershipScopeSelection{SourceMapping: service.ProcurementSourceObservationSelection{ID: source.ID, Revision: source.Revision, GroupRevision: source.SourceGroupRevision, SiteRevision: source.SiteRevision}, Request: command.Requests[0]}
+	_, err = repo.db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, id)
+	require.NoError(t, err)
+	p, err := repo.PreviewProcurementManagement(ctx, id, []int64{account}, service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{selection}, Pricing: channels.ProcurementComponentPrice})
+	require.NoError(t, err)
+	_, err = repo.SaveProcurementManagement(ctx, id, &service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: p.State.Revision, AccountIDs: []int64{account}, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint, Scopes: p.Scopes}, channels.ProcurementComponentPrice)
+	require.NoError(t, err)
+	discover := len(discovery) == 0 || discovery[0]
+	p, err = repo.PreviewProcurementManagement(ctx, id, nil, service.ProcurementManagementEvidence{PrepareAuto: true, DiscoverSources: discover, Pricing: channels.ProcurementComponentPrice})
+	require.NoError(t, err)
+	version, preview := 4, 5
+	if discover {
+		version, preview = 5, 6
+	}
+	require.Equal(t, preview, p.Version)
+	state, err := repo.SaveProcurementManagement(ctx, id, &service.ProcurementManagementCommand{Version: version, Mode: "auto", DiscoverSources: discover, ExpectedRevision: p.State.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint}, channels.ProcurementComponentPrice)
+	require.NoError(t, err)
+	return state
+}
+
+func TestProcurementApprovedSourcesDoNotExpandSavedAccounts(t *testing.T) {
+	db, _, command, channels, _, _ := ProcurementQualificationTestFixture(t)
+	ctx := t.Context()
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(db))
+	source, err := repo.GetProcurementSourceMapping(ctx, command.SourceMapping.ID)
+	require.NoError(t, err)
+	state := enableProcurementSourceDiscoveryFixture(t, repo, channels, command, false)
+	require.Equal(t, 3, state.Version)
+	require.Nil(t, state.ApprovedSourceGroupIDs)
+	_, _, second, _, _, _ := ProcurementQualificationTestFixture(t, source.LocalGroupID)
+	require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+	var found int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups WHERE account_id=$1 AND group_id=$2`, second.Requests[0].AccountID, *command.ProductGroupID).Scan(&found))
+	require.Zero(t, found, "legacy saved-account authorization must not discover a newly approved account")
+	state, err = repo.ReadProcurementManagement(ctx, *command.ProductGroupID)
+	require.NoError(t, err)
+	require.Equal(t, 3, state.Version)
+	require.Nil(t, state.ApprovedSourceGroupIDs)
+	require.Len(t, state.Scopes, 1)
 }
 
 func TestProcurementAutomaticPreviewStableAuthority(t *testing.T) {

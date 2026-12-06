@@ -46,7 +46,8 @@ func newAutomaticMembershipFixture(t *testing.T) automaticMembershipFixture {
 	input := service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}}, Pricing: channels.ProcurementComponentPrice}
 	p, err := f.repo.PreviewProcurementManagement(t.Context(), f.group, []int64{f.account}, input)
 	require.NoError(t, err)
-	require.True(t, p.CanConfirm)
+	diagnostic, _ := json.Marshal(p)
+	require.True(t, p.CanConfirm, string(diagnostic))
 	state, err := f.repo.SaveProcurementManagement(t.Context(), f.group, &service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: p.State.Revision, AccountIDs: []int64{f.account}, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint, Scopes: p.Scopes}, channels.ProcurementComponentPrice)
 	require.NoError(t, err)
 	p, err = f.repo.PreviewProcurementManagement(t.Context(), f.group, nil, service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: channels.ProcurementComponentPrice})
@@ -325,6 +326,14 @@ func TestProcurementAutomaticMembershipNativeStartExpiry(t *testing.T) {
 }
 
 func TestProcurementAutomaticMembershipAdminHTTP(t *testing.T) {
+	testProcurementAutomaticMembershipAdminHTTP(t, false)
+}
+
+func TestProcurementApprovedSourcesAdminHTTP(t *testing.T) {
+	testProcurementAutomaticMembershipAdminHTTP(t, true)
+}
+
+func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover bool) {
 	ctx := t.Context()
 	db, client, command, channels, sends, _ := repository.ProcurementQualificationTestFixture(t)
 	id, account := *command.ProductGroupID, command.Requests[0].AccountID
@@ -366,9 +375,15 @@ func TestProcurementAutomaticMembershipAdminHTTP(t *testing.T) {
 		}
 		return w.Body.Bytes()
 	}
+	prepare := map[string]bool{"prepare_auto": true}
+	writeVersion, previewVersion := 4, 5
+	if discover {
+		prepare["discover_sources"] = true
+		writeVersion, previewVersion = 5, 6
+	}
 	for role, code := range map[string]int{"": 401, "user": 403, "observer": 403} {
-		call("POST", "/preview", role, map[string]bool{"prepare_auto": true}, code)
-		call("PUT", "", role, map[string]any{"version": 4, "mode": "auto", "expected_revision": 1, "observed_at": time.Now(), "fingerprint": strings.Repeat("a", 64)}, code)
+		call("POST", "/preview", role, prepare, code)
+		call("PUT", "", role, service.ProcurementManagementCommand{Version: writeVersion, Mode: "auto", DiscoverSources: discover, ExpectedRevision: 1, ObservedAt: time.Now(), Fingerprint: strings.Repeat("a", 64)}, code)
 	}
 	var initial, approval struct {
 		Data *service.ProcurementManagementPreview `json:"data"`
@@ -380,11 +395,11 @@ func TestProcurementAutomaticMembershipAdminHTTP(t *testing.T) {
 	require.True(t, p.CanConfirm, string(diagnostic))
 	call("PUT", "", "admin", service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: p.State.Revision, AccountIDs: []int64{account}, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint, Scopes: p.Scopes}, 200)
 	call("GET", "", "admin", nil, 200)
-	require.NoError(t, json.Unmarshal(call("POST", "/preview", "admin", map[string]bool{"prepare_auto": true}, 200), &approval))
+	require.NoError(t, json.Unmarshal(call("POST", "/preview", "admin", prepare, 200), &approval))
 	p = approval.Data
-	require.Equal(t, 5, p.Version)
+	require.Equal(t, previewVersion, p.Version)
 	require.True(t, p.CanConfirm)
-	auto := service.ProcurementManagementCommand{Version: 4, Mode: "auto", ExpectedRevision: p.State.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint}
+	auto := service.ProcurementManagementCommand{Version: writeVersion, Mode: "auto", DiscoverSources: discover, ExpectedRevision: p.State.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint}
 	call("PUT", "", "admin", auto, 200)
 	call("PUT", "", "admin", auto, 409)
 	var state struct {
@@ -401,15 +416,27 @@ func TestProcurementAutomaticMembershipAdminHTTP(t *testing.T) {
 		Data *service.ProcurementManagementPreview `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(call("POST", "/preview", "admin", map[string]bool{"review_saved": true}, 200), &review))
-	require.Equal(t, "saved_auto_authority", review.Data.Reconciliation.Scope)
+	if discover {
+		require.Equal(t, "approved_source_authority", review.Data.Reconciliation.Scope)
+	} else {
+		require.Equal(t, "saved_auto_authority", review.Data.Reconciliation.Scope)
+	}
 	require.False(t, review.Data.CanConfirm)
 	call("POST", "/preview", "admin", map[string]bool{"reconcile_saved": true}, 409)
 	call("PUT", "", "admin", service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: state.Data.Revision}, 200)
 	require.NoError(t, json.Unmarshal(call("GET", "", "admin", nil, 200), &state))
 	require.Equal(t, "manual", state.Data.Mode)
 	require.Equal(t, 1, state.Data.RetainedOwned)
-	if path := os.Getenv("SUB2API_TEST_AUTOMATIC_PREVIEW"); path != "" {
+	export := os.Getenv("SUB2API_TEST_AUTOMATIC_PREVIEW")
+	if discover {
+		export = os.Getenv("SUB2API_TEST_SOURCE_DISCOVERY_PREVIEW")
+	}
+	if path := export; path != "" {
 		raw, err := os.ReadFile(path)
+		if discover && os.IsNotExist(err) {
+			raw = []byte(`{}`)
+			err = nil
+		}
 		require.NoError(t, err)
 		var bundle map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(raw, &bundle))

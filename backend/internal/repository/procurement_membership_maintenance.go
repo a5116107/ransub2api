@@ -5,12 +5,101 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
+	"fmt"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
+
+// Expand only the administrator's frozen source groups and exact request
+// templates. The live approved inventory and registry are read in this same
+// transaction; this is neither a stored qualification nor an account clone.
+func discoverProcurementMembershipScopes(ctx context.Context, tx *sql.Tx, group *service.Group, state *service.ProcurementManagementState, review *service.ProcurementManagementReview, groups []int64) ([]service.ProcurementMembershipScopeSelection, []int64, error) {
+	if group.ProcurementPolicy == nil || review.SourceInventory == nil || review.SourceInventory.State != "approved_sources" || !review.InventoryComplete || review.WriterReview == nil || !review.WriterReview.InventoryComplete {
+		return nil, nil, service.ErrProcurementManagementUnavailable
+	}
+	approved := []int64{}
+	for _, a := range review.SourceInventory.Accounts {
+		if a.InApprovedSources != nil && *a.InApprovedSources {
+			approved = append(approved, a.AccountID)
+		}
+	}
+	// Include every currently owned edge, even after its source disappears.
+	// Otherwise a removed source would orphan a previously admitted member.
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT a.account_id FROM account_groups a
+	 WHERE (a.group_id=$1 AND a.ownership->>'revision'=$2 AND a.ownership->>'kind'='procurement')
+	 OR (a.account_id=ANY($3) AND a.group_id=ANY($4) AND a.group_id=ANY($5)) ORDER BY a.account_id LIMIT 101`, group.ID, fmt.Sprint(state.Revision), pq.Array(approved), pq.Array(groups), pq.Array(group.ProcurementPolicy.SourceGroupIDs))
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			break
+		}
+		ids = append(ids, id)
+	}
+	err = errors.Join(err, rows.Err(), rows.Close())
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(ids) > 100 {
+		return nil, nil, service.ErrProcurementProductImpactTooLarge
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT m.account_id,m.id,m.revision,g.revision,s.revision
+	 FROM procurement_supplier_group_accounts m JOIN procurement_supplier_groups g ON g.id=m.source_group_id
+	 JOIN procurement_supplier_sites s ON s.id=g.site_id JOIN groups lg ON lg.id=g.local_group_id
+	 WHERE m.enabled AND g.enabled AND lg.deleted_at IS NULL AND lg.status='active' AND m.platform=$1
+	 AND m.account_id=ANY($2) AND m.account_id=ANY($3) AND g.local_group_id=ANY($4) AND g.local_group_id=ANY($5)
+	 ORDER BY m.account_id,m.id LIMIT 101`, group.Platform, pq.Array(ids), pq.Array(approved), pq.Array(groups), pq.Array(group.ProcurementPolicy.SourceGroupIDs))
+	if err != nil {
+		return nil, nil, err
+	}
+	mappings := map[int64][]service.ProcurementSourceObservationSelection{}
+	for rows.Next() {
+		var id int64
+		var source service.ProcurementSourceObservationSelection
+		if err = rows.Scan(&id, &source.ID, &source.Revision, &source.GroupRevision, &source.SiteRevision); err != nil {
+			break
+		}
+		mappings[id] = append(mappings[id], source)
+	}
+	err = errors.Join(err, rows.Err(), rows.Close())
+	if err != nil {
+		return nil, nil, err
+	}
+	templates := []service.ProfitPreviewRequestScope{}
+	seen := map[string]bool{}
+	for _, selection := range state.Scopes {
+		request := selection.Request
+		request.AccountID = 0
+		raw, e := json.Marshal(request)
+		if e != nil {
+			return nil, nil, e
+		}
+		if !seen[string(raw)] {
+			seen[string(raw)] = true
+			templates = append(templates, request)
+		}
+	}
+	scopes := []service.ProcurementMembershipScopeSelection{}
+	for _, id := range ids {
+		if len(mappings[id]) != 1 {
+			continue
+		}
+		for _, template := range templates {
+			template.AccountID = id
+			scopes = append(scopes, service.ProcurementMembershipScopeSelection{SourceMapping: mappings[id][0], Request: template})
+			if len(scopes) > 100 {
+				return nil, nil, service.ErrProcurementProductImpactTooLarge
+			}
+		}
+	}
+	return scopes, ids, nil
+}
 
 // Both explicit confirmations and the native runner mutate these same edges.
 // Callers hold the product and ordered account locks and own the outbox/commit.
@@ -89,7 +178,7 @@ func (r *channelRepository) ReconcileProcurementMemberships(ctx context.Context,
 	if pricing == nil {
 		return service.ErrProcurementManagementUnavailable
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id,procurement_management::text FROM groups WHERE deleted_at IS NULL AND procurement_management->>'version'='3' AND procurement_management->>'mode'='auto' ORDER BY procurement_management#>>'{last_run,at}' NULLS FIRST,id LIMIT 100`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id,procurement_management::text FROM groups WHERE deleted_at IS NULL AND procurement_management->>'version' IN ('3','4') AND procurement_management->>'mode'='auto' ORDER BY procurement_management#>>'{last_run,at}' NULLS FIRST,id LIMIT 100`)
 	if err != nil {
 		return err
 	}
@@ -153,25 +242,21 @@ func (r *channelRepository) reconcileProcurementProduct(parent context.Context, 
 	if err != nil {
 		return err
 	}
-	if state.Version != 3 || state.Mode != "auto" {
+	if state.Version < 3 || state.Mode != "auto" {
 		return nil
 	}
 	if state.ScopeState != "saved" {
 		return service.ErrProcurementManagementUnavailable
 	}
-	ids := []int64{}
-	for _, selection := range state.Scopes {
-		ids = append(ids, selection.Request.AccountID)
-	}
-	slices.Sort(ids)
-	for _, account := range slices.Compact(ids) {
-		if err = lockLiveAccountForGroupBindings(ctx, tx, account); err != nil && !errors.Is(err, service.ErrAccountNotFound) {
-			return err
-		}
-	}
 	preview, err := buildProcurementManagementPreview(ctx, tx, id, nil, time.Time{}, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: pricing})
 	if err != nil {
 		return err
+	}
+	for _, member := range preview.Memberships {
+		account := member.AccountID
+		if err = lockLiveAccountForGroupBindings(ctx, tx, account); err != nil && !errors.Is(err, service.ErrAccountNotFound) {
+			return err
+		}
 	}
 	changed, report, err := applyProcurementMembershipChanges(ctx, tx, id, state.Revision, preview.Reconciliation.Changes)
 	if err != nil {

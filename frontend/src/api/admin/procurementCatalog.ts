@@ -248,22 +248,24 @@ export interface ProcurementMembershipScopeSelection {
   request: ProcurementRequestScope
 }
 export interface ProcurementManagementState {
-  version: 1 | 2 | 3; group_id: number; revision: number; mode: 'manual' | 'review' | 'auto'
+  version: 1 | 2 | 3 | 4; group_id: number; revision: number; mode: 'manual' | 'review' | 'auto'
   current_owned: number; retained_owned: number; manual_memberships: number
   scopes?: ProcurementMembershipScopeSelection[]; scope_state?: 'saved' | 'invalid'
   last_run?: { state: 'applied' | 'failed'; at: string; added: number; removed: number; narrowed: number; pending: number; protected: number }
+  approved_source_group_ids?: number[]
 }
 export interface ProcurementMembershipReview {
   account_id: number; account_name: string; ownership: { version: 1; kind: 'procurement'; revision: number } | null
   claimable: boolean; reasons: string[]; protections: string[]
 }
 export interface ProcurementManagementPreview {
-  version: 1 | 2 | 3 | 4 | 5; state: ProcurementManagementState; observed_at: string; expires_at: string; fingerprint: string
+  version: 1 | 2 | 3 | 4 | 5 | 6; state: ProcurementManagementState; observed_at: string; expires_at: string; fingerprint: string
+  approved_source_group_ids?: number[]
   can_confirm: boolean; memberships: ProcurementMembershipReview[]; review: ProcurementManagementReview
   scopes?: ProcurementMembershipScopeSelection[]; scope_reviews?: ProcurementClassification[]
   read_completed_at?: string
   reconciliation?: {
-    version: 1; scope: 'saved_review_authority' | 'saved_auto_authority'; qualification: 'not_evaluated'; dispatchable: false; can_apply: boolean
+    version: 1; scope: 'saved_review_authority' | 'saved_auto_authority' | 'approved_source_authority'; qualification: 'not_evaluated'; dispatchable: false; can_apply: boolean
     changes: Array<{
       account_id: number; operation: 'retain' | 'withdraw' | 'restore' | 'protected' | 'unconfirmed'; reason: string
       gate_state: 'pass' | 'fail' | 'unknown'; membership_state: 'missing' | 'manual' | 'current_revision' | 'other_revision' | 'unknown'
@@ -276,12 +278,13 @@ export type ProcurementManagementCommand = { version: 1; mode: 'manual'; expecte
   { version: 1; mode: 'review'; expected_revision: number; account_ids: number[]; observed_at: string; fingerprint: string } |
   { version: 2; mode: 'review'; expected_revision: number; account_ids: number[]; observed_at: string; fingerprint: string; scopes: ProcurementMembershipScopeSelection[] } |
   { version: 3; mode: 'reconcile'; expected_revision: number; observed_at: string; fingerprint: string } |
-  { version: 4; mode: 'auto'; expected_revision: number; observed_at: string; fingerprint: string }
+  { version: 4; mode: 'auto'; expected_revision: number; observed_at: string; fingerprint: string } |
+  { version: 5; mode: 'auto'; discover_sources: true; expected_revision: number; observed_at: string; fingerprint: string }
 export async function readProcurementManagement(id: number, signal?: AbortSignal): Promise<ProcurementManagementState> {
   return (await apiClient.get<ProcurementManagementState>(`/admin/upstream-procurement/products/${id}/management`, { signal })).data
 }
-export async function previewProcurementManagement(id: number, account_ids: number[] | 'saved' | 'reconcile' | 'auto', signal?: AbortSignal, scopes?: ProcurementMembershipScopeSelection[]): Promise<ProcurementManagementPreview> {
-  return (await apiClient.post<ProcurementManagementPreview>(`/admin/upstream-procurement/products/${id}/management/preview`, account_ids === 'saved' ? { review_saved: true } : account_ids === 'reconcile' ? { reconcile_saved: true } : account_ids === 'auto' ? { prepare_auto: true } : { account_ids, ...(scopes ? { scopes } : {}) }, { signal })).data
+export async function previewProcurementManagement(id: number, account_ids: number[] | 'saved' | 'reconcile' | 'auto' | 'sources', signal?: AbortSignal, scopes?: ProcurementMembershipScopeSelection[]): Promise<ProcurementManagementPreview> {
+  return (await apiClient.post<ProcurementManagementPreview>(`/admin/upstream-procurement/products/${id}/management/preview`, account_ids === 'saved' ? { review_saved: true } : account_ids === 'reconcile' ? { reconcile_saved: true } : account_ids === 'sources' ? { prepare_auto: true, discover_sources: true } : account_ids === 'auto' ? { prepare_auto: true } : { account_ids, ...(scopes ? { scopes } : {}) }, { signal })).data
 }
 export async function saveProcurementManagement(id: number, command: ProcurementManagementCommand, signal?: AbortSignal): Promise<ProcurementManagementState> {
   return (await apiClient.put<ProcurementManagementState>(`/admin/upstream-procurement/products/${id}/management`, command, { signal })).data

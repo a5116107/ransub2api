@@ -10,11 +10,12 @@ import (
 // It is not the price policy, an eligibility verdict or an auto executor.
 // SQL NULL denotes the original manual product, revision zero.
 type ProcurementManagement struct {
-	Version  int                       `json:"version"`
-	Revision int64                     `json:"revision"`
-	Mode     string                    `json:"mode"`
-	Scopes   json.RawMessage           `json:"scopes,omitempty"`
-	LastRun  *ProcurementMembershipRun `json:"last_run,omitempty"`
+	Version                int                       `json:"version"`
+	Revision               int64                     `json:"revision"`
+	Mode                   string                    `json:"mode"`
+	Scopes                 json.RawMessage           `json:"scopes,omitempty"`
+	LastRun                *ProcurementMembershipRun `json:"last_run,omitempty"`
+	ApprovedSourceGroupIDs []int64                   `json:"approved_source_group_ids,omitempty"`
 }
 
 // A committed maintenance result, never a reusable eligibility decision.
@@ -29,9 +30,9 @@ type ProcurementMembershipRun struct {
 }
 
 func (m ProcurementManagement) validateAuthorityHeader() error {
-	if (m.Version < 1 || m.Version > 3) || m.Revision < 1 || m.Revision > MaxProcurementPolicyRevision ||
+	if (m.Version < 1 || m.Version > 4) || m.Revision < 1 || m.Revision > MaxProcurementPolicyRevision ||
 		m.Version == 1 && (m.Mode != "manual" && m.Mode != "review" || len(m.Scopes) != 0) || m.Version == 2 && m.Mode != "review" ||
-		m.Version == 3 && m.Mode != "auto" || m.Version != 3 && m.LastRun != nil {
+		m.Version >= 3 && m.Mode != "auto" || m.Version < 3 && m.LastRun != nil {
 		return errors.New("invalid procurement management authority")
 	}
 	return nil
@@ -47,6 +48,20 @@ func (m ProcurementManagement) Validate() error {
 			return errors.New("invalid management scope envelope")
 		}
 	}
+	if m.Version == 4 {
+		if len(m.ApprovedSourceGroupIDs) < 1 || len(m.ApprovedSourceGroupIDs) > 100 {
+			return errors.New("invalid automatic source authority")
+		}
+		var previous int64
+		for _, id := range m.ApprovedSourceGroupIDs {
+			if id <= previous || id > MaxProcurementPolicyRevision {
+				return errors.New("invalid automatic source authority")
+			}
+			previous = id
+		}
+	} else if m.ApprovedSourceGroupIDs != nil {
+		return errors.New("unexpected automatic source authority")
+	}
 	if r := m.LastRun; r != nil {
 		if r.At.IsZero() || r.State != "applied" && r.State != "failed" || r.Added < 0 || r.Removed < 0 || r.Narrowed < 0 || r.Pending < 0 || r.Protected < 0 || r.Added > 100 || r.Removed > 100 || r.Narrowed > 100 || r.Pending > 100 || r.Protected > 100 || r.Added+r.Removed+r.Narrowed+r.Pending+r.Protected > 100 || r.State == "failed" && r.Added+r.Removed+r.Narrowed+r.Pending+r.Protected != 0 {
 			return errors.New("invalid procurement membership result")
@@ -59,12 +74,14 @@ func (m ProcurementManagement) Validate() error {
 // It does not validate or authorize scope content. Recovery readers may expose
 // its revision for an explicit return to manual, never for eligibility.
 func DecodeProcurementManagementAuthority(raw []byte) (ProcurementManagement, error) {
-	fields, err := procurementJSONFields(raw, []string{"version", "revision", "mode"}, "scopes", "last_run")
+	fields, err := procurementJSONFields(raw, []string{"version", "revision", "mode"}, "scopes", "last_run", "approved_source_group_ids")
 	if err != nil {
 		return ProcurementManagement{}, err
 	}
 	lastRun := fields["last_run"]
 	delete(fields, "last_run")
+	sourceGroups := fields["approved_source_group_ids"]
+	delete(fields, "approved_source_group_ids")
 	header, err := json.Marshal(fields)
 	if err != nil {
 		return ProcurementManagement{}, err
@@ -77,6 +94,10 @@ func DecodeProcurementManagementAuthority(raw []byte) (ProcurementManagement, er
 	value := ProcurementManagement(next)
 	if err := value.validateAuthorityHeader(); err != nil {
 		return ProcurementManagement{}, err
+	}
+	if len(sourceGroups) > 0 {
+		// Recovery remains available even when dynamic source content is corrupt.
+		_ = json.Unmarshal(sourceGroups, &value.ApprovedSourceGroupIDs)
 	}
 	// A malformed report must not block the original recovery action. Strict
 	// readers below still reject it instead of inventing a successful run.
@@ -101,8 +122,11 @@ func (m *ProcurementManagement) UnmarshalJSON(raw []byte) error {
 	if err = json.Unmarshal(raw, &fields); err != nil {
 		return err
 	}
-	if _, present := fields["last_run"]; present && (value.Version != 3 || value.LastRun == nil) {
+	if _, present := fields["last_run"]; present && (value.Version < 3 || value.LastRun == nil) {
 		return errors.New("invalid procurement membership result")
+	}
+	if _, present := fields["approved_source_group_ids"]; present && value.Version != 4 {
+		return errors.New("unexpected automatic source authority")
 	}
 	*m = value
 	return nil
