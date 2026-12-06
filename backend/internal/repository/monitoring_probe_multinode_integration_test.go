@@ -436,7 +436,7 @@ func runMonitoringGroupProbeNode(t *testing.T, command monitoringBudgetNodeComma
 		moderation := service.NewContentModerationService(settingRepo, nil, nil, nil, nil, nil, nil, nil)
 		judge := service.NewQualityJudgeService(accounts, NewGroupRepository(client, db), concurrency, tester, moderation, NewMonitoringProbeBudgetRepository(db))
 		runner := service.ProvideScheduledTestRunnerService(plans,
-			scheduled, tester, nil, runtime, judge, nil, groups, monitor, concurrency)
+			scheduled, tester, nil, runtime, judge, nil, groups, monitor, concurrency, nil)
 		defer runner.Stop()
 		runner.Start()
 		select {

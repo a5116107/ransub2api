@@ -778,6 +778,51 @@ func TestProcurementManagementScopeAuthorizationMigration(t *testing.T) {
 	require.Error(t, err, "transaction rollback restores the original v1 CHECK as well as data")
 }
 
+func TestProcurementAutomaticMembershipMigration(t *testing.T) {
+	ctx := t.Context()
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE groups(id BIGINT,procurement_management JSONB) ON COMMIT DROP;
+	 INSERT INTO groups VALUES(1,NULL),(2,'{"version":1,"revision":3,"mode":"review"}'),(3,'{"version":2,"revision":4,"mode":"review","scopes":[{}]}')`)
+	require.NoError(t, err)
+	previous, err := migrations.FS.ReadFile("403_group_procurement_management_scopes.sql")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(previous))
+	require.NoError(t, err)
+	const snapshot = `SELECT jsonb_agg(jsonb_build_array(id,ctid::text,xmin::text,procurement_management) ORDER BY id)::text FROM groups`
+	var before, after string
+	require.NoError(t, tx.QueryRowContext(ctx, snapshot).Scan(&before))
+	raw, err := migrations.FS.ReadFile("406_group_procurement_automatic_members.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = tx.ExecContext(ctx, string(raw))
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.QueryRowContext(ctx, snapshot).Scan(&after))
+	require.Equal(t, before, after, "migration and reapplication preserve legacy rows, including MVCC identity")
+	for _, value := range []string{`{"version":3,"revision":5,"mode":"review","scopes":[{}]}`, `{"version":3,"revision":5,"mode":"auto","scopes":[]}`, `{"version":3,"revision":5,"mode":"auto","scopes":[{}],"dispatchable":true}`} {
+		_, err = tx.ExecContext(ctx, `SAVEPOINT invalid_auto_contract`)
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, `UPDATE groups SET procurement_management=$1::jsonb WHERE id=1`, value)
+		require.Error(t, err, value)
+		_, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT invalid_auto_contract`)
+		require.NoError(t, err)
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE groups SET procurement_management='{"version":3,"revision":5,"mode":"auto","scopes":[{}]}' WHERE id=1`)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `SAVEPOINT old_contract`)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(previous))
+	require.Error(t, err, "the old contract must reject active automatic authority instead of silently discarding it")
+	_, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT old_contract`)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `UPDATE groups SET procurement_management='{"version":1,"revision":6,"mode":"manual"}' WHERE id=1`)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(previous))
+	require.NoError(t, err, "explicit manual recovery permits the old v1/v2 contract")
+}
+
 func TestProcurementManagementScopeAuthorizationSubset(t *testing.T) {
 	f := newManagementFixture(t)
 	ctx := t.Context()

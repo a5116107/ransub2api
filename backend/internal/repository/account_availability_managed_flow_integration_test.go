@@ -201,7 +201,7 @@ func TestAvailabilityManagedScheduledWorkerRotatesRealGrants(t *testing.T) {
 	scheduled := service.NewScheduledTestService(plans, results)
 	queue := qualityqueue.NewRedis(repository.Issue594TestRedis())
 	t.Cleanup(func() { require.NoError(t, queue.Close()) })
-	runner := service.ProvideScheduledTestRunnerService(plans, scheduled, tester, nil, cfg, &service.QualityJudgeService{}, repository.Issue594TestRedis(), nil, &service.ChannelMonitorV2Service{}, nil)
+	runner := service.ProvideScheduledTestRunnerService(plans, scheduled, tester, nil, cfg, &service.QualityJudgeService{}, repository.Issue594TestRedis(), nil, &service.ChannelMonitorV2Service{}, nil, nil)
 	t.Cleanup(runner.Stop)
 	for round := 1; round <= 2; round++ {
 		require.NoError(t, queue.Enqueue(ctx, f.accountID, time.Now()))

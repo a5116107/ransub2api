@@ -30,6 +30,7 @@ type ProcurementManagementState struct {
 	ManualMemberships int                                   `json:"manual_memberships"`
 	Scopes            []ProcurementMembershipScopeSelection `json:"scopes,omitempty"`
 	ScopeState        string                                `json:"scope_state,omitempty"`
+	LastRun           *domain.ProcurementMembershipRun      `json:"last_run,omitempty"`
 }
 
 type ProcurementMembershipReview struct {
@@ -48,6 +49,7 @@ type ProcurementMembershipScopeSelection struct {
 }
 
 type ProcurementManagementPreviewCommand struct {
+	PrepareAuto    bool                                  `json:"prepare_auto,omitempty"`
 	ReviewSaved    bool                                  `json:"review_saved,omitempty"`
 	ReconcileSaved bool                                  `json:"reconcile_saved,omitempty"`
 	AccountIDs     []int64                               `json:"account_ids,omitempty"`
@@ -56,6 +58,7 @@ type ProcurementManagementPreviewCommand struct {
 
 // Internal options reuse the native price evaluator, not a caller verdict.
 type ProcurementManagementEvidence struct {
+	PrepareAuto    bool
 	ReviewSaved    bool
 	ReconcileSaved bool
 	Scopes         []ProcurementMembershipScopeSelection
@@ -77,8 +80,21 @@ type ProcurementManagementPreview struct {
 	ReadCompletedAt time.Time                             `json:"read_completed_at,omitzero"`
 }
 
-// A diff of saved review authority, never a qualification or a write command.
-// Only an explicit v4 preview can authorize manual confirmation of its changes.
+type ProcurementMembershipMaintainer interface {
+	ReconcileProcurementMemberships(context.Context, ProcurementComponentPriceEvaluator) error
+}
+
+func (s *ChannelService) ReconcileProcurementMemberships(ctx context.Context) error {
+	if s != nil {
+		if r, ok := s.repo.(ProcurementMembershipMaintainer); ok {
+			return r.ReconcileProcurementMemberships(ctx, s.ProcurementComponentPrice)
+		}
+	}
+	return ErrProcurementManagementUnavailable
+}
+
+// A diff of saved authority, never a qualification or a write command.
+// A v4 preview confirms manual changes; v5 separately authorizes maintenance.
 type ProcurementMembershipReconciliation struct {
 	Version       int                           `json:"version"`
 	Scope         string                        `json:"scope"`
@@ -148,6 +164,9 @@ func ValidProcurementManagementIDs(ids []int64) bool {
 func ParseProcurementManagementPreview(raw []byte) (*ProcurementManagementPreviewCommand, error) {
 	value := gjson.ParseBytes(raw)
 	fields, valid := procurementUniqueObject(value)
+	if len(raw) <= 65536 && gjson.ValidBytes(raw) && valid && procurementCatalogObject(value, "prepare_auto") && fields["prepare_auto"].Type == gjson.True {
+		return &ProcurementManagementPreviewCommand{PrepareAuto: true}, nil
+	}
 	if len(raw) <= 65536 && gjson.ValidBytes(raw) && valid && procurementCatalogObject(value, "review_saved") && fields["review_saved"].Type == gjson.True {
 		return &ProcurementManagementPreviewCommand{ReviewSaved: true}, nil
 	}
@@ -277,7 +296,7 @@ func ParseProcurementManagementCommand(raw []byte) (*ProcurementManagementComman
 			}
 			cmd.Scopes = scopes
 		}
-	case "reconcile":
+	case "reconcile", "auto":
 		names = append(names, "observed_at", "fingerprint")
 	}
 	if !procurementCatalogObject(gjson.ParseBytes(raw), names...) {
@@ -288,10 +307,10 @@ func ParseProcurementManagementCommand(raw []byte) (*ProcurementManagementComman
 }
 
 func (c *ProcurementManagementCommand) Validate() error {
-	if c == nil || (c.Version != 1 && c.Version != 2 && c.Version != 3) || c.ExpectedRevision < 0 || c.ExpectedRevision >= domain.MaxProcurementPolicyRevision {
+	if c == nil || (c.Version < 1 || c.Version > 4) || c.ExpectedRevision < 0 || c.ExpectedRevision >= domain.MaxProcurementPolicyRevision {
 		return ErrProcurementManagementInvalid
 	}
-	if c.Version == 1 && c.Scopes != nil || c.Version == 2 && (c.Mode != "review" || !validProcurementManagementScopes(c.AccountIDs, c.Scopes)) || c.Version == 3 && (c.Mode != "reconcile" || c.ExpectedRevision < 1 || c.AccountIDs != nil || c.Scopes != nil) {
+	if c.Version == 1 && c.Scopes != nil || c.Version == 2 && (c.Mode != "review" || !validProcurementManagementScopes(c.AccountIDs, c.Scopes)) || c.Version == 3 && (c.Mode != "reconcile" || c.ExpectedRevision < 1 || c.AccountIDs != nil || c.Scopes != nil) || c.Version == 4 && (c.Mode != "auto" || c.ExpectedRevision < 1 || c.AccountIDs != nil || c.Scopes != nil) {
 		return ErrProcurementManagementInvalid
 	}
 	switch c.Mode {
@@ -305,6 +324,10 @@ func (c *ProcurementManagementCommand) Validate() error {
 		}
 	case "reconcile":
 		if c.Version != 3 || c.ObservedAt.IsZero() || len(c.Fingerprint) != 64 {
+			return ErrProcurementManagementInvalid
+		}
+	case "auto":
+		if c.Version != 4 || c.ObservedAt.IsZero() || len(c.Fingerprint) != 64 {
 			return ErrProcurementManagementInvalid
 		}
 	default:

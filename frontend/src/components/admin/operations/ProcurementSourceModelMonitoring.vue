@@ -23,6 +23,21 @@
       <template v-if="snapshot.result.product_procurement">
         <p class="break-words text-sm font-medium" data-testid="source-product-name">{{ selectedProduct?.name }} · {{ t(p + (snapshot.result.product_procurement.candidate?.in_product ? '.associated' : '.notAssociated')) }}</p>
         <ProcurementEvaluatedGates :item="snapshot.result" :observed-now="observedNow" />
+        <details class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="source-scope-authorization">
+          <summary class="cursor-pointer text-sm font-medium">{{ t(p + '.authorizeScope') }}</summary>
+          <p class="text-xs leading-5 text-gray-500">{{ t(p + '.authorizeBoundary') }}</p>
+          <p v-if="!snapshot.result.product_procurement.candidate?.in_product" class="text-sm">{{ t(p + '.associateFirst') }}</p>
+          <button type="button" class="btn btn-secondary" :disabled="scopeBusy || !snapshot.result.product_procurement.candidate?.in_product" data-testid="source-scope-preview" @click="prepareScope">{{ t(p + '.scopePreview') }}</button>
+          <p v-if="scopeError" role="alert" class="text-sm text-amber-800 dark:text-amber-300">{{ t(p + '.' + scopeError) }}</p>
+          <p v-if="scopeSaved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="source-scope-saved">{{ t(p + '.scopeSaved') }}</p>
+          <template v-if="scopeReview">
+            <p class="text-sm">{{ t(p + '.scopeCount', { count: scopeReview.scopes?.length ?? 0 }) }}</p>
+            <p v-if="!scopeReview.can_confirm" class="text-sm">{{ t(p + '.scopeBlocked') }}</p>
+            <label class="flex items-start gap-2 text-sm"><input v-model="scopeConsent" type="checkbox" :disabled="scopeBusy || !scopeReview.can_confirm || scopeExpired" data-testid="source-scope-consent" /><span>{{ t(p + '.scopeConsent') }}</span></label>
+            <button type="button" class="btn btn-primary" :disabled="scopeBusy || !scopeReview.can_confirm || !scopeConsent || scopeExpired" data-testid="source-scope-confirm" @click="saveScope">{{ t(p + '.scopeConfirm') }}</button>
+            <p v-if="scopeExpired" role="status" class="text-sm">{{ t(p + '.scopeExpired') }}</p>
+          </template>
+        </details>
       </template>
       <ProcurementScopeObservations v-if="state === 'matching'" :item="snapshot.result" :observed-now="observedNow" :source-valid-until="snapshot.result.source_observation?.valid_until" />
       <section v-if="state === 'matching'" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="source-traffic">
@@ -103,11 +118,52 @@ import { upstreamCacheObservationReason } from '@/api/admin/upstreamCacheProbe'
 import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
+import { readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementPreview } from '@/api/admin/procurementCatalog'
+import { validProcurementManagementState, validProcurementManagementPreview } from '@/utils/procurementProductImpact'
 
 const props = defineProps<{ item: ProcurementSourceMapping; entry: UpstreamBillingApplicabilityEntry }>()
 const emit = defineEmits<{ refresh: [] }>()
 const { t, locale } = useI18n(), p = 'upstreamOps.sources.monitoring'
 const { observedNow, observe, clear: clearClock } = useObservationClock()
+const scopeClock = useObservationClock()
+const scopeReview = ref<ProcurementManagementPreview | null>(null), scopeBusy = ref(false), scopeConsent = ref(false), scopeError = ref(''), scopeSaved = ref(false)
+let scopeController: AbortController | undefined
+const scopeExpired = computed(() => !!scopeReview.value && Date.parse(scopeReview.value.expires_at) <= scopeClock.observedNow.value)
+function clearScope() { scopeController?.abort(); scopeController = undefined; scopeReview.value = null; scopeBusy.value = false; scopeConsent.value = false; scopeSaved.value = false; scopeError.value = ''; scopeClock.clear() }
+async function prepareScope() {
+  clearScope()
+  const id = productID.value
+  if (!id || !snapshot.value?.result.product_procurement?.candidate?.in_product) return
+  const request = new AbortController(); scopeController = request; scopeBusy.value = true
+  try {
+    const state = await readProcurementManagement(id, request.signal)
+    if (scopeController !== request || request.signal.aborted) return
+    if (!validProcurementManagementState(state, id) || state.mode === 'auto' || state.scope_state === 'invalid') throw new Error('scope authority not editable')
+    const selected = sourceMonitoringCommand(props.item, props.entry, mode.value === 'stream', id)
+    const selection = { source_mapping: selected.source_mapping!, request: selected.requests[0]! }
+    const key = JSON.stringify(Object.entries(selection.request.scope).sort())
+    const scopes = [...(state.scopes ?? []).filter(s => s.request.account_id !== selection.request.account_id || JSON.stringify(Object.entries(s.request.scope).sort()) !== key), selection]
+    const ids = [...new Set(scopes.map(s => s.request.account_id))].sort((a,b) => a-b), started = performance.now()
+    const next = await previewProcurementManagement(id, ids, request.signal, scopes)
+    if (!validProcurementManagementPreview(next, id, ids) || next.version !== 2) throw new Error('scope preview invalid')
+    if (scopeController === request && !request.signal.aborted) { scopeClock.observe(next.observed_at, started); scopeReview.value = next }
+  } catch { if (scopeController === request && !request.signal.aborted) scopeError.value = 'scopeFailed' }
+  finally { if (scopeController === request) { scopeBusy.value = false; scopeController = undefined } }
+}
+async function saveScope() {
+  const id = productID.value, preview = scopeReview.value
+  if (!id || !preview?.can_confirm || !scopeConsent.value || scopeExpired.value || scopeBusy.value) return
+  const request = new AbortController(); scopeController = request; scopeBusy.value = true; scopeError.value = ''
+  try {
+    const written = await saveProcurementManagement(id, { version: 2, mode: 'review', expected_revision: preview.state.revision, account_ids: preview.memberships.map(m => m.account_id), observed_at: preview.observed_at, fingerprint: preview.fingerprint, scopes: preview.scopes! }, request.signal)
+    if (scopeController !== request || request.signal.aborted) return
+    scopeReview.value = null; scopeConsent.value = false
+    const read = await readProcurementManagement(id, request.signal)
+    if (!validProcurementManagementState(written, id) || !validProcurementManagementState(read, id) || read.mode !== 'review' || read.version !== 2 || read.revision !== written.revision || JSON.stringify(read.scopes) !== JSON.stringify(preview.scopes)) throw new Error('unverified scope save')
+    if (scopeController === request && !request.signal.aborted) scopeSaved.value = true
+  } catch { if (scopeController === request && !request.signal.aborted) scopeError.value = 'scopeFailed' }
+  finally { if (scopeController === request) { scopeBusy.value = false; scopeController = undefined } }
+}
 const mode = ref('stream'), reading = ref(false), error = ref(''), snapshot = ref<ProcurementSourceMonitoring | null>(null)
 const productID = ref<number | null>(null), products = ref<Array<{ id: number; name: string; platform: string }>>([]), selectedProduct = ref<{ id: number; name: string } | null>(null)
 const productInputID = `source-product-${useId()}`
@@ -147,7 +203,7 @@ function trafficPercent(n: number | null | undefined) { return n != null && Numb
 function trafficMS(n: number | null | undefined) { return n != null && Number.isFinite(n) && n >= 0 ? `${n.toLocaleString(locale.value, { maximumFractionDigits: 1 })} ms` : '—' }
 const canRefresh = computed(() => !reading.value && (error.value === 'changed' || state.value === 'mapping_changed' || state.value === 'expired' || reason.value === 'model_scope_not_declared' || reason.value === 'mapping_unavailable'))
 let controller: AbortController | undefined
-function clear() { controller?.abort(); controller = undefined; snapshot.value = null; clearClock(); reading.value = false; error.value = '' }
+function clear() { controller?.abort(); controller = undefined; snapshot.value = null; clearClock(); clearScope(); reading.value = false; error.value = '' }
 watch([identity, () => props.item, () => props.entry], clear, { flush: 'sync' })
 async function read() {
   clear()

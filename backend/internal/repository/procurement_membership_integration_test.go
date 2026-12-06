@@ -1,0 +1,439 @@
+//go:build integration
+
+package repository_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+type automaticMembershipFixture struct {
+	db                              *sql.DB
+	client                          *dbent.Client
+	command                         *service.ProcurementPreviewCommand
+	channels                        *service.ChannelService
+	sends                           *atomic.Int64
+	repo                            service.ProcurementManagementRepository
+	group, account, fingerprintPlan int64
+	approval                        *service.ProcurementManagementPreview
+}
+
+func newAutomaticMembershipFixture(t *testing.T) automaticMembershipFixture {
+	t.Helper()
+	db, client, command, channels, sends, fingerprintPlan := repository.ProcurementQualificationTestFixture(t)
+	f := automaticMembershipFixture{db: db, client: client, command: command, channels: channels, sends: sends, fingerprintPlan: fingerprintPlan, repo: assertions.Type[service.ProcurementManagementRepository](t, repository.NewChannelRepository(db)), group: *command.ProductGroupID, account: command.Requests[0].AccountID}
+	_, err := db.ExecContext(t.Context(), `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, f.account, f.group)
+	require.NoError(t, err)
+	input := service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}}, Pricing: channels.ProcurementComponentPrice}
+	p, err := f.repo.PreviewProcurementManagement(t.Context(), f.group, []int64{f.account}, input)
+	require.NoError(t, err)
+	require.True(t, p.CanConfirm)
+	state, err := f.repo.SaveProcurementManagement(t.Context(), f.group, &service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: p.State.Revision, AccountIDs: []int64{f.account}, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint, Scopes: p.Scopes}, channels.ProcurementComponentPrice)
+	require.NoError(t, err)
+	p, err = f.repo.PreviewProcurementManagement(t.Context(), f.group, nil, service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: channels.ProcurementComponentPrice})
+	require.NoError(t, err)
+	_, err = f.repo.SaveProcurementManagement(t.Context(), f.group, &service.ProcurementManagementCommand{Version: 4, Mode: "auto", ExpectedRevision: state.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint}, channels.ProcurementComponentPrice)
+	require.NoError(t, err)
+	f.approval = p
+	return f
+}
+
+func (f automaticMembershipFixture) state(t *testing.T) *service.ProcurementManagementState {
+	t.Helper()
+	s, err := f.repo.ReadProcurementManagement(t.Context(), f.group)
+	require.NoError(t, err)
+	return s
+}
+
+func TestProcurementAutomaticMembershipRollbackAndConcurrency(t *testing.T) {
+	for _, scenario := range []string{"outbox_failure", "concurrent_ticks", "cancel", "deadline", "other_revision", "source_withdrawn", "invalid_report_recovery"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newAutomaticMembershipFixture(t)
+			ctx := t.Context()
+			maintainer := assertions.Type[service.ProcurementMembershipMaintainer](t, repository.NewChannelRepository(f.db))
+			require.NoError(t, maintainer.ReconcileProcurementMemberships(ctx, f.channels.ProcurementComponentPrice))
+			var events int
+			require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&events))
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				_, err := f.db.ExecContext(ctx, sql, args...)
+				require.NoError(t, err)
+			}
+			switch scenario {
+			case "invalid_report_recovery":
+				exec(`UPDATE groups SET procurement_management=jsonb_set(procurement_management,'{last_run}','{"state":3}'::jsonb) WHERE id=$1`, f.group)
+				s := f.state(t)
+				require.Equal(t, "invalid", s.ScopeState)
+				require.Nil(t, s.Scopes)
+				require.Nil(t, s.LastRun)
+				_, err := f.repo.SaveProcurementManagement(ctx, f.group, &service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: s.Revision})
+				require.NoError(t, err)
+				require.Equal(t, "manual", f.state(t).Mode)
+			case "cancel":
+				before := f.state(t).LastRun
+				c, cancel := context.WithCancel(ctx)
+				cancel()
+				require.Error(t, maintainer.ReconcileProcurementMemberships(c, f.channels.ProcurementComponentPrice))
+				require.Equal(t, before, f.state(t).LastRun)
+			case "other_revision":
+				exec(`UPDATE account_groups SET ownership='{"version":1,"kind":"procurement","revision":1}' WHERE account_id=$1 AND group_id=$2`, f.account, f.group)
+				exec(`UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, f.fingerprintPlan)
+				require.NoError(t, maintainer.ReconcileProcurementMemberships(ctx, f.channels.ProcurementComponentPrice))
+				s := f.state(t)
+				require.Equal(t, 1, s.RetainedOwned)
+				require.Equal(t, 1, s.LastRun.Protected)
+			case "source_withdrawn":
+				exec(`UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{source_group_ids}',jsonb_build_array($2::bigint)) WHERE id=$1`, f.group, f.group)
+				require.NoError(t, maintainer.ReconcileProcurementMemberships(ctx, f.channels.ProcurementComponentPrice))
+				s := f.state(t)
+				require.Zero(t, s.CurrentOwned)
+				require.Equal(t, 1, s.LastRun.Removed)
+			case "concurrent_ticks":
+				exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, f.account, f.group)
+				var wg sync.WaitGroup
+				errs := make(chan error, 2)
+				for i := 0; i < 2; i++ {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						errs <- maintainer.ReconcileProcurementMemberships(ctx, f.channels.ProcurementComponentPrice)
+					}()
+				}
+				wg.Wait()
+				close(errs)
+				// Serializable losers may retry on the next original tick; only
+				// one transaction may publish this link and its outbox event.
+				for range errs {
+				}
+				require.Equal(t, 1, f.state(t).CurrentOwned)
+				var after int
+				require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&after))
+				require.Equal(t, events+1, after)
+			case "outbox_failure", "deadline":
+				exec(`DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, f.account, f.group)
+				statement := `RAISE EXCEPTION 'fixture outbox failure';`
+				if scenario == "deadline" {
+					statement = `PERFORM pg_sleep(0.4); RETURN NEW;`
+				}
+				exec(`CREATE FUNCTION membership_outbox_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` + statement + ` END $$`)
+				exec(`CREATE TRIGGER membership_outbox_fault BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION membership_outbox_fault()`)
+				t.Cleanup(func() {
+					_, _ = f.db.ExecContext(context.Background(), `DROP TRIGGER IF EXISTS membership_outbox_fault ON scheduler_outbox; DROP FUNCTION IF EXISTS membership_outbox_fault()`)
+				})
+				price := f.channels.ProcurementComponentPrice
+				if scenario == "deadline" {
+					price = func(ctx context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+						out := f.channels.ProcurementComponentPrice(ctx, in)
+						until := in.EvaluatedAt.Add(200 * time.Millisecond)
+						out.ValidUntil = &until
+						return out
+					}
+				}
+				require.Error(t, maintainer.ReconcileProcurementMemberships(ctx, price))
+				s := f.state(t)
+				require.Zero(t, s.CurrentOwned)
+				require.Equal(t, "failed", s.LastRun.State)
+				require.Zero(t, s.LastRun.Added)
+				var after int
+				require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox`).Scan(&after))
+				require.Equal(t, events, after)
+				exec(`DROP TRIGGER membership_outbox_fault ON scheduler_outbox; DROP FUNCTION membership_outbox_fault()`)
+				require.NoError(t, maintainer.ReconcileProcurementMemberships(ctx, f.channels.ProcurementComponentPrice))
+				require.Equal(t, 1, f.state(t).CurrentOwned)
+			}
+			require.EqualValues(t, 3, f.sends.Load())
+		})
+	}
+}
+
+func TestProcurementAutomaticMembershipLifecycle(t *testing.T) {
+	ctx := t.Context()
+	f := newAutomaticMembershipFixture(t)
+	db, client, command, channels, sends, fingerprintPlan := f.db, f.client, f.command, f.channels, f.sends, f.fingerprintPlan
+	id, account, repo := f.group, f.account, f.repo
+	state := f.state(t)
+	var err error
+	require.Equal(t, "auto", state.Mode)
+	require.Nil(t, state.LastRun)
+	require.Equal(t, 1, state.CurrentOwned)
+	cache := repository.NewSchedulerCache(repository.Issue594TestRedis())
+	outbox := repository.NewSchedulerOutboxRepository(db)
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Gateway.Scheduling.OutboxPollIntervalSeconds = 1
+	cfg.Gateway.Scheduling.FullRebuildIntervalSeconds = 0
+	cfg.Gateway.Scheduling.DbFallbackEnabled = false
+	scheduler := service.NewSchedulerSnapshotService(cache, outbox, repository.NewAccountRepository(client, db, nil), repository.NewGroupRepository(client, db), cfg)
+	scheduler.Start()
+	t.Cleanup(scheduler.Stop)
+	cacheMembership := func(present bool) {
+		t.Helper()
+		event, err := outbox.MaxID(ctx)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			watermark, err := cache.GetOutboxWatermark(ctx)
+			if err != nil || watermark < event {
+				return false
+			}
+			loaded, err := cache.GetAccount(ctx, account)
+			if err != nil || loaded == nil {
+				return false
+			}
+			for _, edge := range loaded.AccountGroups {
+				if edge.GroupID == id {
+					return present && len(edge.AllowedModels) == 1 && edge.AllowedModels[0] == command.Requests[0].PublicModel
+				}
+			}
+			return !present
+		}, 10*time.Second, 50*time.Millisecond, "actual account snapshots must consume the committed automatic-member outbox")
+		// Ownership is transaction authority, not a scheduler-cache field.
+		// Verify it independently rather than widening the cached API model.
+		var owned int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups WHERE account_id=$1 AND group_id=$2 AND ownership=jsonb_build_object('version',1,'kind','procurement','revision',$3::bigint)`, account, id, state.Revision).Scan(&owned))
+		if present {
+			require.Equal(t, 1, owned)
+		} else {
+			require.Zero(t, owned)
+		}
+	}
+	plans := repository.NewScheduledTestPlanRepository(db)
+	runner := service.NewScheduledTestRunnerService(plans, service.NewScheduledTestService(plans, repository.NewScheduledTestResultRepository(db)), &service.AccountTestService{}, nil, nil)
+	t.Cleanup(runner.Stop)
+	tick := func() *service.ProcurementManagementState {
+		t.Helper()
+		runner.RunMembershipMaintenanceForTesting(ctx, channels)
+		s, err := repo.ReadProcurementManagement(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, s.LastRun)
+		require.Equal(t, "applied", s.LastRun.State)
+		require.EqualValues(t, 3, sends.Load())
+		return s
+	}
+	state = tick()
+	require.Equal(t, 1, state.LastRun.Narrowed)
+	cacheMembership(true)
+	if path := os.Getenv("SUB2API_TEST_AUTOMATIC_PREVIEW"); path != "" {
+		catalog := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
+		view, readErr := catalog.PreviewProcurementClassification(ctx, command, channels.ProcurementComponentPrice)
+		require.NoError(t, readErr)
+		sources := assertions.Type[service.ProcurementSourceMappingRepository](t, repository.NewChannelRepository(db))
+		source, readErr := sources.GetProcurementSourceMapping(ctx, command.SourceMapping.ID)
+		require.NoError(t, readErr)
+		autoReview, readErr := repo.PreviewProcurementManagement(ctx, id, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: channels.ProcurementComponentPrice})
+		require.NoError(t, readErr)
+		bundle := map[string]any{"preview": f.approval, "automatic_state": state, "source": source, "monitoring": view, "automatic_review": autoReview}
+		raw, encodeErr := json.Marshal(bundle)
+		require.NoError(t, encodeErr)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+	var models string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT allowed_models::text FROM account_groups WHERE account_id=$1 AND group_id=$2`, account, id).Scan(&models))
+	require.JSONEq(t, `["gpt-6-astra"]`, models)
+	state = tick()
+	require.Zero(t, state.LastRun.Added+state.LastRun.Removed+state.LastRun.Narrowed)
+	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, fingerprintPlan)
+	require.NoError(t, err)
+	state = tick()
+	require.Equal(t, 1, state.LastRun.Removed)
+	require.Zero(t, state.CurrentOwned)
+	cacheMembership(false)
+	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, fingerprintPlan)
+	require.NoError(t, err)
+	state = tick()
+	require.Equal(t, 1, state.LastRun.Added)
+	require.Equal(t, 1, state.CurrentOwned)
+	cacheMembership(true)
+	accounts := repository.NewAccountRepository(client, db, nil)
+	_, err = db.ExecContext(ctx, `DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, account, id)
+	require.NoError(t, err)
+	state = tick()
+	require.Equal(t, 1, state.LastRun.Added, "ordinary removal is not a permanent exclusion")
+	_, err = db.ExecContext(ctx, `DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2;`, account, id)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, account)
+	require.NoError(t, err)
+	state = tick()
+	require.Zero(t, state.LastRun.Added)
+	require.Positive(t, state.LastRun.Protected)
+	require.Zero(t, state.CurrentOwned)
+	current, err := accounts.GetByID(ctx, account)
+	require.NoError(t, err)
+	require.False(t, current.Schedulable)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=true WHERE id=$1`, account)
+	require.NoError(t, err)
+	state = tick()
+	require.Equal(t, 1, state.LastRun.Added)
+	_, err = db.ExecContext(ctx, `UPDATE account_groups SET ownership=NULL WHERE account_id=$1 AND group_id=$2`, account, id)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, fingerprintPlan)
+	require.NoError(t, err)
+	state = tick()
+	require.Positive(t, state.LastRun.Protected)
+	require.Equal(t, 1, state.ManualMemberships)
+	state, err = repo.SaveProcurementManagement(ctx, id, &service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: state.Revision})
+	require.NoError(t, err)
+	require.Equal(t, "manual", state.Mode)
+	runner.RunMembershipMaintenanceForTesting(ctx, channels)
+	state, err = repo.ReadProcurementManagement(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, "manual", state.Mode)
+	require.Equal(t, 1, state.ManualMemberships)
+	require.Nil(t, state.LastRun)
+}
+
+func TestProcurementAutomaticMembershipNativeStartExpiry(t *testing.T) {
+	f := newAutomaticMembershipFixture(t)
+	plans := repository.NewScheduledTestPlanRepository(f.db)
+	runner := service.NewScheduledTestRunnerService(plans, service.NewScheduledTestService(plans, repository.NewScheduledTestResultRepository(f.db)), &service.AccountTestService{}, nil, nil)
+	t.Cleanup(runner.Stop)
+	runner.RunMembershipMaintenanceForTesting(t.Context(), f.channels)
+	before := f.state(t)
+	require.Equal(t, 1, before.CurrentOwned)
+	require.NotNil(t, before.LastRun)
+	// Stored scopes remain authorized, but their latest measurement must no
+	// longer be treated as current when the real minute callback next runs.
+	_, err := f.db.ExecContext(t.Context(), `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, f.fingerprintPlan)
+	require.NoError(t, err)
+	runner.Start()
+	require.Eventually(t, func() bool {
+		s, err := f.repo.ReadProcurementManagement(t.Context(), f.group)
+		return err == nil && s.LastRun != nil && s.LastRun.At.After(before.LastRun.At) && s.CurrentOwned == 0
+	}, 80*time.Second, 200*time.Millisecond, "the original cron Start must execute owned-link withdrawal, not just the helper")
+	runner.Stop()
+	after := f.state(t)
+	require.Equal(t, "applied", after.LastRun.State)
+	require.Equal(t, 1, after.LastRun.Removed)
+	require.EqualValues(t, 3, f.sends.Load())
+}
+
+func TestProcurementAutomaticMembershipAdminHTTP(t *testing.T) {
+	ctx := t.Context()
+	db, client, command, channels, sends, _ := repository.ProcurementQualificationTestFixture(t)
+	id, account := *command.ProductGroupID, command.Requests[0].AccountID
+	_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, id)
+	require.NoError(t, err)
+	users := repository.NewUserRepository(client, db)
+	auth := service.NewAuthService(client, users, nil, nil, &config.Config{JWT: config.JWTConfig{Secret: "automatic-member-local", ExpireHour: 1}}, nil, nil, nil, nil, nil, nil, nil, nil)
+	tokens := map[string]string{}
+	for _, role := range []string{"admin", "user", "observer"} {
+		var uid int64
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES($1,'fixture',$2) RETURNING id`, "auto-member-"+role+"@test.invalid", role).Scan(&uid))
+		t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), `DELETE FROM users WHERE id=$1`, uid) })
+		user, err := users.GetByID(ctx, uid)
+		require.NoError(t, err)
+		tokens[role], err = auth.GenerateToken(ctx, user)
+		require.NoError(t, err)
+	}
+	h := admin.NewChannelHandler(channels, nil, nil)
+	router := gin.New()
+	router.Use(gin.HandlerFunc(middleware.NewAdminAuthMiddleware(auth, service.NewUserService(users, nil, nil, nil), nil, nil)))
+	router.Use((&admin.AccountHandler{}).AuthorizeObserver)
+	router.GET("/products/:id/management", h.ProcurementManagement)
+	router.POST("/products/:id/management/preview", h.ProcurementManagement)
+	router.PUT("/products/:id/management", h.ProcurementManagement)
+	call := func(method, suffix, role string, input any, code int) []byte {
+		t.Helper()
+		raw, err := json.Marshal(input)
+		require.NoError(t, err)
+		req := httptest.NewRequest(method, fmt.Sprintf("/products/%d/management%s", id, suffix), strings.NewReader(string(raw)))
+		req.Header.Set("Authorization", "Bearer "+tokens[role])
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, code, w.Code, w.Body.String())
+		for _, secret := range []string{"credentials", "api_key", "pq:", "private-route-fixture", "measurement_hash"} {
+			require.NotContains(t, w.Body.String(), secret)
+		}
+		if code == 200 {
+			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		}
+		return w.Body.Bytes()
+	}
+	for role, code := range map[string]int{"": 401, "user": 403, "observer": 403} {
+		call("POST", "/preview", role, map[string]bool{"prepare_auto": true}, code)
+		call("PUT", "", role, map[string]any{"version": 4, "mode": "auto", "expected_revision": 1, "observed_at": time.Now(), "fingerprint": strings.Repeat("a", 64)}, code)
+	}
+	var initial, approval struct {
+		Data *service.ProcurementManagementPreview `json:"data"`
+	}
+	selection := []service.ProcurementMembershipScopeSelection{{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}}
+	require.NoError(t, json.Unmarshal(call("POST", "/preview", "admin", map[string]any{"account_ids": []int64{account}, "scopes": selection}, 200), &initial))
+	p := initial.Data
+	diagnostic, _ := json.Marshal(p)
+	require.True(t, p.CanConfirm, string(diagnostic))
+	call("PUT", "", "admin", service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: p.State.Revision, AccountIDs: []int64{account}, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint, Scopes: p.Scopes}, 200)
+	call("GET", "", "admin", nil, 200)
+	require.NoError(t, json.Unmarshal(call("POST", "/preview", "admin", map[string]bool{"prepare_auto": true}, 200), &approval))
+	p = approval.Data
+	require.Equal(t, 5, p.Version)
+	require.True(t, p.CanConfirm)
+	auto := service.ProcurementManagementCommand{Version: 4, Mode: "auto", ExpectedRevision: p.State.Revision, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint}
+	call("PUT", "", "admin", auto, 200)
+	call("PUT", "", "admin", auto, 409)
+	var state struct {
+		Data *service.ProcurementManagementState `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(call("GET", "", "admin", nil, 200), &state))
+	require.Equal(t, "auto", state.Data.Mode)
+	require.Nil(t, state.Data.LastRun)
+	require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+	require.NoError(t, json.Unmarshal(call("GET", "", "admin", nil, 200), &state))
+	require.Equal(t, "applied", state.Data.LastRun.State)
+	automaticState := *state.Data
+	var review struct {
+		Data *service.ProcurementManagementPreview `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(call("POST", "/preview", "admin", map[string]bool{"review_saved": true}, 200), &review))
+	require.Equal(t, "saved_auto_authority", review.Data.Reconciliation.Scope)
+	require.False(t, review.Data.CanConfirm)
+	call("POST", "/preview", "admin", map[string]bool{"reconcile_saved": true}, 409)
+	call("PUT", "", "admin", service.ProcurementManagementCommand{Version: 1, Mode: "manual", ExpectedRevision: state.Data.Revision}, 200)
+	require.NoError(t, json.Unmarshal(call("GET", "", "admin", nil, 200), &state))
+	require.Equal(t, "manual", state.Data.Mode)
+	require.Equal(t, 1, state.Data.RetainedOwned)
+	if path := os.Getenv("SUB2API_TEST_AUTOMATIC_PREVIEW"); path != "" {
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var bundle map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(raw, &bundle))
+		bundle["http_scope_preview"], err = json.Marshal(initial.Data)
+		require.NoError(t, err)
+		bundle["http_auto_preview"], err = json.Marshal(approval.Data)
+		require.NoError(t, err)
+		bundle["preview"], err = json.Marshal(approval.Data)
+		require.NoError(t, err)
+		bundle["automatic_state"], err = json.Marshal(automaticState)
+		require.NoError(t, err)
+		bundle["automatic_review"], err = json.Marshal(review.Data)
+		require.NoError(t, err)
+		source, readErr := assertions.Type[service.ProcurementSourceMappingRepository](t, repository.NewChannelRepository(db)).GetProcurementSourceMapping(ctx, command.SourceMapping.ID)
+		require.NoError(t, readErr)
+		bundle["source"], err = json.Marshal(source)
+		require.NoError(t, err)
+		monitoring, readErr := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db)).PreviewProcurementClassification(ctx, command, channels.ProcurementComponentPrice)
+		require.NoError(t, readErr)
+		bundle["monitoring"], err = json.Marshal(monitoring)
+		require.NoError(t, err)
+		raw, err = json.Marshal(bundle)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+	require.EqualValues(t, 3, sends.Load())
+}

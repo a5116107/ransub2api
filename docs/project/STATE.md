@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.3 local done;base86f367b9c;28=20done/8open.
-One H/dev. Nine gates/PG/API/UI/expiry/recovery verified.
-No CI/PR/prod. Commit/sync own dev branch.
-Next C2 auto + native runner; design12.1.85.
+C2.6 local done;base7e70a1dbe;28=20done/8open.
+PG/Redis/HTTP 3 rounds;native cron/migration/rollback/UI verified.
+One H/dev;no CI/PR/release/prod. Commit/sync own branch.
+Next C2 approved-inventory/full-scope coverage;design12.1.85.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -42,7 +42,7 @@ Next C2 auto + native runner; design12.1.85.
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
-| D7 | in_progress | 来源缓存联动已验；资格已验；auto/席位/接管待验 |
+| D7 | in_progress | 资格/精确范围auto已验；动态来源/席位/接管待验 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
@@ -50,12 +50,9 @@ Next C2 auto + native runner; design12.1.85.
 | D7.4-C1.2.1–C1.2.8 | done | 行为/倍率/缓存门及原生文本成本已验 |
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
+| D7.4-C2.6 | done | 已审核范围auto/原分钟runner、PG/Redis/API/UI及迁移回退已验；未发布 |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
-| D7.4-B2.1 | done | 同scope分项基准/精确对照、原解析/保存/失效及中英UI已验，不授予严格资格 |
-| D7.4-B2.2 | done | 四分项/同快照/v5及峰谷/权限/PG/UI已验；不授予准入 |
-| D7.4-B2.3 | done | 档位/区间/派生价源、双平台/PG只读恢复/中英UI已验；计费/准入不变 |
-| D7.4-B2.4 | done | 全文本费用上限、双模板/CAS/PG/UI已验；不授予准入 |
-| D7.4-B2.5/B2.6 | done | Free Fast及全文本售价下界已验，见DECISIONS |
+| D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
 | D7.4-B2.7/B2.8 | done | 请求倍率/用户分项预演、双平台/PG/UI已验；全协议门待接 |
 | D7.4-B2.9 | done | HTTP/结算下界/异价隔离、双平台/PG/CAS/UI已验；默认关，父项开放 |
 | D7.4-B2.10/B2.11 | done | WS同轮门/账单；HTTP零发送重选；双平台/PG/静态已验 |
@@ -85,7 +82,7 @@ Next C2 auto + native runner; design12.1.85.
 | R2.cleanup | partial | 服务器已清；本地668006730B及v6参考/脚本3036821B宿主拒删，见DECISIONS |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
-## 父项剩余：映射/附加成本、范围证据、C2自动及席位（设计12.1.85）
+## 父项剩余：映射/附加成本、范围证据、动态来源自动维护及席位（设计12.1.85）
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联及真实模型/Fast/附加费报价。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
@@ -97,3 +94,4 @@ Next C2 auto + native runner; design12.1.85.
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
 - 旧dist/构建/草稿拒删路径与字节详DECISIONS，宿主释放，不重试。
 - 历史temp/7156B与既有7743B浏览器脚本拒删；见DECISIONS，宿主释放，不重试。
+- C2.6两份重复诊断log共6726B删除被宿主拦截；路径见DECISIONS，宿主释放。

@@ -32,6 +32,12 @@ func (s *ScheduledTestRunnerService) RunQuotaScheduledPlanForTesting(ctx context
 	return s.runOnePlan(ctx, plan)
 }
 
+// Attach the production maintainer and drive the existing pre-discovery stage.
+func (s *ScheduledTestRunnerService) RunMembershipMaintenanceForTesting(ctx context.Context, channels *ChannelService) {
+	s.membershipMaintenance = channels.ReconcileProcurementMemberships
+	s.reconcileSharedMonitoring(ctx)
+}
+
 func (s *ScheduledTestRunnerService) StartQuotaTriggerWorkerForTesting() {
 	s.startQualityTriggers()
 }

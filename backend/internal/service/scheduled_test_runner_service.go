@@ -27,8 +27,9 @@ type ScheduledTestRunnerService struct {
 	judgeQuality   func(context.Context, int64, *PelicanTestConfig, string) *QualityJudgment
 	runPelican     func(context.Context, int64, string, *PelicanTestConfig) (*ScheduledTestResult, error)
 	// groupTests runs the Pelican group tests on the same tick; nil disables them.
-	groupTests   *PelicanGroupTestService
-	candyMonitor *ChannelMonitorV2CandyService
+	groupTests            *PelicanGroupTestService
+	candyMonitor          *ChannelMonitorV2CandyService
+	membershipMaintenance func(context.Context) error
 
 	qualityTrigger *quality5xxTrigger
 	triggerCancel  context.CancelFunc
@@ -419,6 +420,14 @@ func (s *ScheduledTestRunnerService) tryRecoverAccount(ctx context.Context, acco
 // Maintenance precedes native plan discovery and shares this runner's lifecycle.
 // A failed maintenance pass leaves original plans and ordinary detection intact.
 func (s *ScheduledTestRunnerService) reconcileSharedMonitoring(parent context.Context) {
+	if s.membershipMaintenance != nil {
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+		err := s.membershipMaintenance(ctx)
+		cancel()
+		if err != nil && parent.Err() == nil {
+			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] automatic membership maintenance incomplete; final-send checks remain active")
+		}
+	}
 	if maintainer, ok := s.planRepo.(ProcurementSharedMonitoringMaintainer); ok {
 		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()

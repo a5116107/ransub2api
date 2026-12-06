@@ -10,10 +10,13 @@ import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
+import { readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementPreview } from '@/api/admin/procurementCatalog'
+import { validProcurementManagementState, validProcurementManagementPreview } from '@/utils/procurementProductImpact'
 
 vi.mock('vue-i18n', async original => ({ ...(await original<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, te: () => true, locale: ref('en') }) }))
 vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), readProcurementSourceMonitoring: vi.fn() }))
 vi.mock('@/api/admin/groups', () => ({ list: vi.fn() }))
+vi.mock('@/api/admin/procurementCatalog', async original => ({ ...(await original<typeof import('@/api/admin/procurementCatalog')>()), readProcurementManagement: vi.fn(), previewProcurementManagement: vi.fn(), saveProcurementManagement: vi.fn() }))
 const item = (): ProcurementSourceMapping => ({ id: 1, account_id: 9, revision: 2, source_group_revision: 3, site_revision: 4, platform: 'openai', local_group_id: 7 } as ProcurementSourceMapping)
 const entry = (): UpstreamBillingApplicabilityEntry => ({ model: 'gpt-fixture', protocol: 'responses_http', service_tier: 'priority', reasoning_effort: 'high', context: 'all', group_rate_applies: false, conclusion: 'excluded' })
 function result(): ProcurementSourceMonitoring {
@@ -31,6 +34,38 @@ beforeEach(() => { vi.resetAllMocks(); vi.mocked(readProcurementSourceMonitoring
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('source model existing-monitoring read', () => {
+  it('saves the selected scope with explicit review consent and independently reads it back', async () => {
+    const data = result(), at = data.observed_at, until = new Date(Date.parse(at)+30000).toISOString()
+    data.result.product_procurement = { version: 3, group_id: 42, policy_revision: 1, price_basis: 'group_default', default_d: 1, threshold: .9, state: 'constraints_passed', price_class: 'admitted', candidate: { in_product: true, source_state: 'pass' } }
+    vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
+    const original = { version: 1 as const, group_id: 42, revision: 0, mode: 'manual' as const, current_owned: 0, retained_owned: 0, manual_memberships: 1 }
+    vi.mocked(readProcurementManagement).mockResolvedValue(original)
+    const request = sourceMonitoringCommand(item(),entry(),true,42), selection = { source_mapping: request.source_mapping!, request: request.requests[0]! }
+    const product = { ...data.result.product_procurement!, source_observation: data.result.source_observation, source_approval: { version: 1 as const, mapping_id: item().id, local_group_id: item().local_group_id, state: 'pass' as const }, price_valid_until: until,
+      account_controls: { version: 1, state: 'pass', reason: 'account_controls_passed', evaluated_at: at, valid_until: until }, answer_quality: { version: 1, required: false, state: 'not_required' }, availability: { version: 1, required: false, state: 'not_required' },
+      evaluated_gates: { version: 6, state: 'pass', reason: 'all_evaluated_gates_passed', passed_gates: 4, required_gates: 4, evaluated_at: at, valid_until: until,
+        gates: ['price','account_controls','source_registration','source_group'].map(key => ({ key, state: 'pass', reason: key==='price'?'price_constraints_passed':key+'_passed', valid_until: key==='source_registration'?data.result.source_observation!.valid_until:until })) } }
+    product.source_observation!.reason = 'source_scope_matching'
+    const preview = { version: 2, state: original, observed_at: at, expires_at: until, fingerprint: 'a'.repeat(64), can_confirm: true, memberships: [{ account_id:9, account_name:'Supplier', ownership:null, claimable:true, reasons:[], protections:[] }], scopes:[selection], scope_reviews:[{ ...data.result, product_procurement:product }],
+      review: { version:1,mode:'manual',scope:'current_bindings_and_approved_sources_and_saved_rule_targets',inventory_complete:true,rules_examined:0,conflicting_rules:0,protection_rules:0,unknown_rules:0,judge_dependency_rules:0,rules:[],
+        source_inventory: { version:1,state:'approved_sources',policy_revision:1,approved_accounts:1,unbound_approved_accounts:0,groups:[{id:7,name:'Sources',state:'active'}],accounts:[{account_id:9,name:'Supplier',platform:'openai',status:'active',schedulable:true,in_product:true,in_approved_sources:true}] },
+        writer_review:{version:1,scope:'supply_candidates_and_explicit_writer_targets',inventory_complete:true,accounts_examined:1,membership_conflicts:0,account_protections:0,historical_only:0,unknown:0,writers:[]},budget:{state:'not_enforced',revision:0,minimum_requests_per_day:0,regular_day_capacity:1000,unestimated_sources:0,enforced:false,inventory_complete:true,window_start:'2026-12-06T00:00:00Z',window_end:'2026-12-07T00:00:00Z',reasons:[],warnings:[]} } } as ProcurementManagementPreview
+    // The preview uses the same production validator, not a forged can_confirm.
+    expect(validProcurementManagementPreview(preview,42,[9])).toBe(true)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(preview)
+    const w = view(); w.getComponent(Select).vm.$emit('update:modelValue',42); await flushPromises()
+    await w.get('[data-testid="source-monitoring-read"]').trigger('click');await flushPromises()
+    await w.get('[data-testid="source-scope-preview"]').trigger('click');await flushPromises()
+    expect(previewProcurementManagement).toHaveBeenCalledWith(42,[9],expect.any(AbortSignal),[selection])
+    expect(w.get('[data-testid="source-scope-confirm"]').attributes('disabled')).toBeDefined()
+    const saved = { ...original, version:2 as const,revision:1,mode:'review' as const,current_owned:1,manual_memberships:0,scope_state:'saved' as const,scopes:[selection] }
+    expect(validProcurementManagementState(saved,42)).toBe(true)
+    vi.mocked(saveProcurementManagement).mockResolvedValue(saved);vi.mocked(readProcurementManagement).mockResolvedValue(saved)
+    await w.get('[data-testid="source-scope-consent"]').setValue(true)
+    await w.get('[data-testid="source-scope-confirm"]').trigger('click');await flushPromises()
+    expect(w.get('[data-testid="source-scope-saved"]').text()).toContain('scopeSaved')
+    expect(saveProcurementManagement).toHaveBeenCalledWith(42,expect.objectContaining({version:2,mode:'review',scopes:[selection]}),expect.any(AbortSignal))
+  })
   it('shows same-scope v6 separately and withdraws it on refresh failure or selection change', async () => {
     const data = result(), { run, validity, at } = modelTraceScheduledFixture()
     const selected = { ...entry(), service_tier: 'unspecified', reasoning_effort: 'low' }

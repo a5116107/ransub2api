@@ -111,3 +111,37 @@ func ProcurementQualificationTestFixture(t *testing.T) (*sql.DB, *dbent.Client, 
 	command := &service.ProcurementPreviewCommand{ProductGroupID: &product.ID, EvaluateCandidate: true, SourceMapping: &service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Requests: []service.ProfitPreviewRequestScope{{AccountID: plan.AccountID, PublicModel: scope.Model, Scope: scope}}}
 	return integrationDB, integrationEntClient, command, channelService, &sends, fingerprintPlan.ID
 }
+
+func TestProcurementAutomaticPreviewStableAuthority(t *testing.T) {
+	db, _, command, channels, sends, _ := ProcurementQualificationTestFixture(t)
+	ctx, id, account := t.Context(), *command.ProductGroupID, command.Requests[0].AccountID
+	_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, account, id)
+	require.NoError(t, err)
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(db))
+	input := service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}}, Pricing: channels.ProcurementComponentPrice}
+	p, err := repo.PreviewProcurementManagement(ctx, id, []int64{account}, input)
+	require.NoError(t, err)
+	_, err = repo.SaveProcurementManagement(ctx, id, &service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: p.State.Revision, AccountIDs: []int64{account}, ObservedAt: p.ObservedAt, Fingerprint: p.Fingerprint, Scopes: p.Scopes}, channels.ProcurementComponentPrice)
+	require.NoError(t, err)
+	approval, err := repo.PreviewProcurementManagement(ctx, id, nil, service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: channels.ProcurementComponentPrice})
+	require.NoError(t, err)
+	for i := 0; i < 25; i++ {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		require.NoError(t, err)
+		next, readErr := buildProcurementManagementPreview(ctx, tx, id, nil, approval.ObservedAt, service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: channels.ProcurementComponentPrice})
+		require.NoError(t, tx.Rollback())
+		require.NoError(t, readErr)
+		require.Equal(t, approval.Fingerprint, next.Fingerprint, "unchanged saved evidence must not acquire a different confirmation fingerprint on read %d", i)
+	}
+	// A read may finish after the evidence deadline even though it began in
+	// time. Keep this a valid expired preview, not a malformed confirmation.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	require.NoError(t, err)
+	expired, readErr := buildProcurementManagementPreview(ctx, tx, id, nil, approval.ObservedAt.Add(-time.Minute), service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: channels.ProcurementComponentPrice})
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, readErr)
+	require.Equal(t, 5, expired.Version)
+	require.False(t, expired.CanConfirm)
+	require.Empty(t, expired.Fingerprint, "expired activation previews must not retain a confirmation fingerprint")
+	require.EqualValues(t, 3, sends.Load())
+}

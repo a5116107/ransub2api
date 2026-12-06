@@ -29,7 +29,7 @@ var procurementQualificationGateKeys = []string{"price", "account_controls", "an
 
 // A deliberately complete profile is required. Partial/legacy configurations
 // keep their original review contract; this projection never enables a gate.
-func procurementQualificationConfigured(policy *ProcurementPolicy) bool {
+func ProcurementQualificationConfigured(policy *ProcurementPolicy) bool {
 	return policy != nil && policy.Version >= 10 && policy.Validate() == nil && policy.TextCost == "required" &&
 		policy.Quality == "current_answer" && policy.ModelBehavior == "answer_fingerprint" && policy.Availability == "current_state" &&
 		procurementCacheRequired(policy) && len(policy.SourceGroupIDs) > 0
@@ -40,7 +40,7 @@ func procurementQualificationConfigured(policy *ProcurementPolicy) bool {
 // used; drafts and customer-specific simulations do not become pool authority.
 func (r *ProcurementScopeClassification) AssessQualification(command *ProcurementPreviewCommand, product *Group, account *Account, at time.Time) {
 	r.Qualification, r.QualificationEvidence = "not_evaluated", nil
-	if command == nil || product == nil || !product.ProfitControlEnabled || !procurementQualificationConfigured(product.ProcurementPolicy) ||
+	if command == nil || product == nil || !product.ProfitControlEnabled || !ProcurementQualificationConfigured(product.ProcurementPolicy) ||
 		command.PolicyDraft != nil || command.ProfitDraft != nil || command.SaleUserID != nil {
 		return
 	}

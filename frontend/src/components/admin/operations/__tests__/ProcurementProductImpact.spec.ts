@@ -994,6 +994,68 @@ describe('persisted source scope review compatibility', () => {
 
 
 describe('saved-authority reconciliation', () => {
+  const autoPreview = (): ProcurementManagementPreview => {
+    const value = reconciliationFixture('unconfirmed')
+    value.version = 5; value.can_confirm = true; value.fingerprint = 'c'.repeat(64)
+    value.reconciliation!.scope = 'saved_auto_authority'
+    return value
+  }
+  it('requires distinct automatic consent and verifies the saved automatic authority', async () => {
+    const draft = autoPreview(), saved: ProcurementManagementState = { ...draft.state, version: 3, mode: 'auto', revision: 2, last_run: { state: 'applied', at: draft.observed_at, added: 0, removed: 0, narrowed: 0, pending: 1, protected: 0 } }
+    expect(validProcurementManagementReconciliation(draft, 2)).toBe(true)
+    expect(validProcurementManagementState(saved, 2)).toBe(true)
+    vi.mocked(readProcurementManagement).mockResolvedValueOnce(draft.state).mockResolvedValueOnce(saved)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(draft)
+    vi.mocked(saveProcurementManagement).mockResolvedValue(saved)
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-prepare-auto"]').trigger('click'); await flushPromises()
+    expect(previewProcurementManagement).toHaveBeenLastCalledWith(2, 'auto', expect.any(AbortSignal))
+    expect(w.get('[data-testid="management-enable-auto"]').attributes('disabled')).toBeDefined()
+    await w.get('[data-testid="management-auto-consent"]').setValue(true)
+    await w.get('[data-testid="management-enable-auto"]').trigger('click'); await flushPromises()
+    expect(saveProcurementManagement).toHaveBeenCalledWith(2, { version: 4, mode: 'auto', expected_revision: 1, observed_at: draft.observed_at, fingerprint: draft.fingerprint }, expect.any(AbortSignal))
+    expect(w.get('[data-testid="management-auto-result"]').text()).toContain('authorization.autoRun.applied')
+    expect(w.find('[data-testid="management-prepare-reconcile"]').exists()).toBe(false)
+  })
+  it.each(['mode', 'version', 'unsafe-apply', 'missing-scope', 'missing-fingerprint', 'expired', 'incorrect-pass'])('rejects unsafe automatic preview: %s', kind => {
+    const draft = autoPreview()
+    if (kind === 'mode') draft.state.mode = 'manual'
+    if (kind === 'version') draft.state.version = 1
+    if (kind === 'unsafe-apply') draft.reconciliation!.can_apply = true
+    if (kind === 'missing-scope') delete draft.scopes
+    if (kind === 'missing-fingerprint') draft.fingerprint = ''
+    if (kind === 'expired') draft.read_completed_at = draft.expires_at
+    if (kind === 'incorrect-pass') { draft.reconciliation!.changes[0]!.checks[0]!.state = 'pass'; draft.reconciliation!.changes[0]!.checks[0]!.reason = 'constraints_passed' }
+    expect(validProcurementManagementReconciliation(draft, 2)).toBe(false)
+  })
+  it('renders an expired automatic preview without a generic error or confirmation', async () => {
+    const draft = autoPreview()
+    draft.can_confirm = false; draft.fingerprint = ''; draft.read_completed_at = draft.expires_at
+    for (const change of draft.reconciliation!.changes) {
+      change.operation = 'unconfirmed'; change.gate_state = 'unknown'; change.reason = 'scope_review_expired'
+      for (const check of change.checks) { check.state = 'unknown'; check.reason = 'scope_review_expired' }
+    }
+    expect(validProcurementManagementReconciliation(draft, 2)).toBe(true)
+    vi.mocked(readProcurementManagement).mockResolvedValue(draft.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(draft)
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-prepare-auto"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="management-reconciliation-expired"]').exists()).toBe(true)
+    expect(w.find('[data-testid="management-error"]').exists()).toBe(false)
+    expect(w.find('[data-testid="management-enable-auto"]').exists()).toBe(false)
+    expect(saveProcurementManagement).not.toHaveBeenCalled()
+  })
+  it.each(['failed', 'empty', 'old', 'invalid-count'] as const)('shows %s background status without inventing success', async kind => {
+    const draft = autoPreview(), saved: ProcurementManagementState = { ...draft.state, version: 3, mode: 'auto', last_run: { state: 'failed', at: new Date().toISOString(), added: 0, removed: 0, narrowed: 0, pending: 0, protected: 0 } }
+    if (kind === 'empty') delete saved.last_run
+    if (kind === 'old') saved.last_run!.at = new Date(Date.now()-180000).toISOString()
+    if (kind === 'invalid-count') saved.last_run!.added = 1
+    expect(validProcurementManagementState(saved, 2)).toBe(kind !== 'invalid-count')
+    vi.mocked(readProcurementManagement).mockResolvedValue(saved)
+    const w = view(); await choose(w)
+    if (kind === 'invalid-count') expect(w.find('[data-testid="management-auto-result"]').exists()).toBe(false)
+    else expect(w.get('[data-testid="management-auto-result"]').text()).toContain(kind === 'empty' ? 'authorization.autoWaiting' : kind === 'old' ? 'authorization.autoStale' : 'authorization.autoRun.failed')
+  })
 	const executable = (): ProcurementManagementPreview => {
 		const value = reconciliationFixture('restore')
 		value.version = 4; value.can_confirm = true; value.fingerprint = 'b'.repeat(64)

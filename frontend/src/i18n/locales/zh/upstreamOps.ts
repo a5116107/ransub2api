@@ -1,6 +1,10 @@
 export default {
   sources: {
     monitoring: {
+      authorizeScope: '保存此来源的审核范围', authorizeBoundary: '保存当前账号、登记来源及模型请求方式，并保留该产品已有范围。这里只审核现有关联，不自动加号；保存后可在产品成员管理中预览开启自动维护。',
+      associateFirst: '请先在账号分组中建立本产品关联；审核不会直接新增成员。', scopePreview: '预览加入审核范围', scopeCount: '合并后共 {count} 个精确范围，确认时重新核对。',
+      scopeBlocked: '部分范围未通过或受保护，当前不保存；请查看来源证据或产品成员管理。', scopeConsent: '确认合并本次范围，保留已有范围与人工保护；此操作不启用自动维护。', scopeConfirm: '确认保存审核范围',
+      scopeSaved: '审核范围已保存并独立读回；可到产品成员管理继续开启自动维护。', scopeFailed: '范围未完成核实，请刷新后重试；自动维护中的产品请先停用自动，已有范围不会静默覆盖。', scopeExpired: '预演已到期，请重新读取。',
       product: '核对销售产品（可选）', noProduct: '仅查看来源监测', productsFailed: '产品列表读取失败，请展开重试；已有选择不作通过依据。', associated: '当前已关联产品', notAssociated: '当前尚未关联产品',
       trafficTitle: '最近网关请求', trafficFirstText: '首文本等待（均值）', trafficSuccess: '上游尝试成功率（已知结果）',
       trafficStates: { observed: '已关联此来源账号的同 Key、线路和发送参数样本', no_samples: '暂无可确认匹配的样本，不按零值判断', scope_not_covered: '当前请求范围尚未关联业务观测', query_failed: '业务观测读取失败，可重读；其他检测结论保留', not_linked: '当前服务尚未返回业务观测' },
@@ -342,7 +346,18 @@ export default {
     boundary: '本结果仅检查账号级价格、采购范围与来源边界，不认证模型身份、答题质量、高缓存、健康、额度或可用槽位；也不是精确采购成本或用户报价。C 不会替代 U。实际请求仍须经过精确范围与发送前终检。',
     pages: '价格检查账号分页',
     authorization: {
+      prepareAuto: '预览开启自动维护', enableAuto: '确认开启自动维护',
+      autoConsent: '我确认按下列已审核范围持续维护：未合格撤出受管关联，重新合格补回；人工停用与其他归属保持。',
+      autoScope: '只管理已保存的账号、来源及模型范围；未审核的新账号或新模型不自动接管。',
+      autoWaiting: '已开启，等待原定时服务执行；当前尚无后台执行结果。',
+      autoRun: { applied: '最近一次维护已完成', failed: '最近一次维护失败，关联未提交；实际发送仍受检查保护' },
+      autoCounts: '补回 {added} · 撤出 {removed} · 收窄模型 {narrowed} · 待核 {pending} · 保护不改 {protected}',
+      autoStale: '此记录超过两分钟，仅代表上次结果；请刷新核对定时服务。',
       reconciliation: {
+        autoTitle: '自动维护范围核对 · 只读', autoPassed: '本范围完整供货证据齐备；实际请求仍需发送前终检，非模型身份认证。',
+        autoOperations: { retain: '继续供货', withdraw: '应暂停供货', restore: '合格可补回', protected: '保护不改', unconfirmed: '待核不新增' },
+        autoGates: { pass: '完整供货证据通过', fail: '供货证据未通过', unknown: '证据待核或已到期' },
+        autoBoundary: '以下按完整供货资格核对已授权范围。后台只调整本轮程序归属：缺证据或过期撤出，合格后补回；原人工保护和其他归属不动，不发起付费检测。',
         prepare: '预览可执行调整', apply: '确认调整这些关联',
         executionBoundary: '仅按本次清单人工确认撤出或补回，不开启自动入池。保护项和待核项不动；配置门通过不代表模型身份或高缓存认证。',
         consent: '我已核对清单，同意仅调整可执行关联；补回只开放已审核模型，原有保护保持不变。',
@@ -354,15 +369,15 @@ export default {
         operations: { retain: '拟保留关联', withdraw: '拟撤出本轮关联', restore: '可补回候选 · 待资格', protected: '原归属／保护不改', unconfirmed: '证据待核 · 暂缓' },
         memberships: { current_revision: '本轮程序归属', other_revision: '其他修订归属', manual: '人工关联', missing: '当前未关联', unknown: '归属未确认' },
         gates: { pass: '已覆盖配置门通过', fail: '配置门未通过', unknown: '配置证据待核' },
-        reasons: { constraints_passed: '已覆盖配置条件通过；仅为关联建议，模型身份、缓存与实际接流资格未因此通过。', constraints_failed: '已覆盖配置条件明确不满足，请展开检查结果。', constraints_unconfirmed: '证据不足或未覆盖，暂不形成可执行变更。', ownership_unknown: '原关联归属未确认，保持原状。', native_protection: '存在原生、质量或人工保护，继续保留。', manual_membership: '当前关联由人工维护，本次不接管。', other_revision: '关联不属于当前授权修订，本次不接管。', other_writer: '其他规则持有关联写入或恢复权，保留原归属。', inventory_unconfirmed: '检查覆盖或原规则配置未确认，保持原状。', source_changed: '原登记来源已缺失或变化，请重新审核来源。', scope_model_not_allowed: '当前产品或成员不允许该模型。', scope_model_not_exact: '审核模型不是精确名称，暂不自动转换为模型匹配规则；保持原状。', scope_review_expired: '检查结束时证据已过期，不保留旧结论。' }
+        reasons: { qualification_pending: '完整资格待核或已失效，撤出本轮受管关联；重新合格后补回。', constraints_passed: '已覆盖配置条件通过；仅为关联建议，模型身份、缓存与实际接流资格未因此通过。', constraints_failed: '已覆盖配置条件明确不满足，请展开检查结果。', constraints_unconfirmed: '证据不足或未覆盖，暂不形成可执行变更。', ownership_unknown: '原关联归属未确认，保持原状。', native_protection: '存在原生、质量或人工保护，继续保留。', manual_membership: '当前关联由人工维护，本次不接管。', other_revision: '关联不属于当前授权修订，本次不接管。', other_writer: '其他规则持有关联写入或恢复权，保留原归属。', inventory_unconfirmed: '检查覆盖或原规则配置未确认，保持原状。', source_changed: '原登记来源已缺失或变化，请重新审核来源。', scope_model_not_allowed: '当前产品或成员不允许该模型。', scope_model_not_exact: '审核模型不是精确名称，暂不自动转换为模型匹配规则；保持原状。', scope_review_expired: '检查结束时证据已过期，不保留旧结论。' }
       },
-      scopeStates: { saved: '已保存 {count} 个审核范围；复核时读取最新证据，不代表自动供货。', invalid: '保存的审核范围已损坏；暂停认领，可先切回人工管理。' },
+      scopeStates: { saved: '已保存 {count} 个请求范围；按账号、来源及模型范围重新核对最新证据。', invalid: '保存的审核范围已损坏；暂停认领，可先切回人工管理。' },
       manual: '回到手动',
       ready: '所选现有关联可确认审核归属；价格、质量和自动执行未因此通过。', blocked: '所选关联存在阻止认领的问题；未执行变更，请按逐项原因处理。',
       choose: '先检查激活影响，再在下方“供应来源与当前关联”中勾选现有关联；审核不会把尚未关联的账号加进产品。',
-      title: '审核归属 · 不执行自动调度', boundary: '审核归属只认领现有关联。撤出或补回需另行预览并明确确认；不会修改保护、计划、价格、发起付费检测或开启自动调度。',
+      title: '产品成员管理', boundary: '审核模式只认领明确选择的现有关联，调整需逐次确认。自动维护需另行预览并开启；两种模式均保留人工保护，不修改价格或发起付费检测。',
       unchecked: '审核状态未读取，请刷新；不据价格检查推断已启用。', loading: '正在核对…', refresh: '刷新审核状态', preview: '预览所选 {count} 项',
-      modes: { manual: '手动管理', review: '审核模式 · 非自动执行' }, counts: '修订 {revision} · 本轮认领 {current} · 保留归属 {retained} · 人工关联 {manual}',
+      modes: { auto: '自动维护', manual: '手动管理', review: '审核模式 · 非自动执行' }, counts: '修订 {revision} · 本轮认领 {current} · 保留归属 {retained} · 人工关联 {manual}',
       select: '选择 {name} 的现有关联进行审核', expires: '预览有效至 {time}；确认时重新核对配置与保护。',
       claimable: '可确认审核归属', notClaimable: '存在阻止认领的问题', manualOwner: '当前为人工关联', retainedOwner: '保留的程序归属：修订 {revision}',
       consent: '我确认只认领所选现有关联进行审核；已查看限制，原保护继续生效，这不是开启自动调度。', confirm: '确认审核归属',
@@ -373,6 +388,7 @@ export default {
       protections: { quality_protection: '原质量保护仍然有效；审核不会解除限制。', judge_dependency: '保留判题依赖；审核不认证独立模型基线。', native_protection: '原生账号保护继续生效。', manual_restriction: '原手动停用或停调保持；认领不会使请求放行。' }
     },
     review: {
+      automaticMode: '本产品按已保存范围自动维护成员；完整资格和人工保护仍在每轮复核。',
       reviewMode: '已进入审核模式，仅记录明确认领的现有关联。原规则和账号保护继续生效，未自动新增或撤销关联。',
       title: '交给程序管理前，还需检查什么',
       legacy: '此服务器尚未返回规则与预算检查；本项保持未检查，不据价格通过推断可自动管理。',

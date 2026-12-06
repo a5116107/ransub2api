@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
@@ -44,6 +45,46 @@ func TestProcurementManagementContracts(t *testing.T) {
 	for _, raw := range []string{strings.Replace(good, `[3,1]`, `[1,1]`, 1), strings.Replace(good, strings.Repeat("a", 64), strings.Repeat("g", 64), 1), strings.Replace(good, `"observed_at":"2026-11-20T01:02:03Z"`, `"observed_at":null`, 1), strings.TrimSuffix(good, "}") + `,"future":true}`} {
 		_, err := ParseProcurementManagementCommand([]byte(raw))
 		require.ErrorIs(t, err, ErrProcurementManagementInvalid, raw)
+	}
+}
+
+func TestProcurementAutomaticAuthorityContracts(t *testing.T) {
+	_, err := ParseProcurementManagementPreview([]byte(`{"prepare_auto":true}`))
+	require.NoError(t, err)
+	good := `{"version":4,"mode":"auto","expected_revision":1,"observed_at":"2026-12-06T01:02:03Z","fingerprint":"` + strings.Repeat("a", 64) + `"}`
+	_, err = ParseProcurementManagementCommand([]byte(good))
+	require.NoError(t, err)
+	for _, raw := range []string{strings.Replace(good, `"version":4`, `"version":3`, 1), strings.Replace(good, `"expected_revision":1`, `"expected_revision":0`, 1), strings.TrimSuffix(good, "}") + `,"account_ids":[1]}`, strings.TrimSuffix(good, "}") + `,"scopes":[]}`, `{"prepare_auto":false}`, `{"prepare_auto":true,"review_saved":true}`} {
+		if strings.Contains(raw, "prepare_auto") {
+			_, err = ParseProcurementManagementPreview([]byte(raw))
+		} else {
+			_, err = ParseProcurementManagementCommand([]byte(raw))
+		}
+		require.ErrorIs(t, err, ErrProcurementManagementInvalid, raw)
+	}
+	scopes := json.RawMessage(`[{"source_mapping":{"id":1,"revision":1,"group_revision":1,"site_revision":1},"request":{"account_id":1,"public_model":"sol","scope":{"version":2,"protocol":"responses_http","stream":true,"model":"sol","service_tier":"unspecified","reasoning_effort":"unspecified","capability":"text"}}}]`)
+	saved := domain.ProcurementManagement{Version: 3, Revision: 2, Mode: "auto", Scopes: scopes}
+	raw, err := json.Marshal(saved)
+	require.NoError(t, err)
+	var decoded domain.ProcurementManagement
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Equal(t, saved, decoded)
+	for _, report := range []string{`null`, `{"state":"applied"}`, `{"state":"applied","at":"2026-12-06T00:00:00Z","added":0,"removed":0,"narrowed":0,"pending":0,"protected":0,"unknown":true}`, `{"state":3}`} {
+		bad := strings.TrimSuffix(string(raw), "}") + `,"last_run":` + report + `}`
+		require.Error(t, json.Unmarshal([]byte(bad), &decoded))
+		recovered, err := domain.DecodeProcurementManagementAuthority([]byte(bad))
+		require.NoError(t, err)
+		require.Equal(t, "auto", recovered.Mode)
+		require.Equal(t, int64(2), recovered.Revision)
+	}
+	for _, mutate := range []func(*domain.ProcurementManagement){func(m *domain.ProcurementManagement) { m.Version = 2 }, func(m *domain.ProcurementManagement) { m.Mode = "review" }, func(m *domain.ProcurementManagement) {
+		m.LastRun = &domain.ProcurementMembershipRun{State: "applied", At: time.Now(), Added: 101}
+	}, func(m *domain.ProcurementManagement) {
+		m.LastRun = &domain.ProcurementMembershipRun{State: "failed", At: time.Now(), Added: 1}
+	}} {
+		other := saved
+		mutate(&other)
+		require.Error(t, other.Validate())
 	}
 }
 
