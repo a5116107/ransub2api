@@ -1,5 +1,8 @@
 export default {
   schedule: {
+    speedRouteDeferred: '本轮未调用上游：所选请求速度仅适用于原生 Anthropic 固定 API Key 文本线路。请核对账号类型与通道；这不是质量不达标。',
+    speedConfigInvalid: '本轮未调用上游：请求速度配置冲突或值无效。答题与指纹在“请求速度”设置，缓存检测在缓存参数内设置，请勿重复配置。',
+    speedHint: '仅原生 Anthropic 固定 API Key 可用。未指定、标准和加速分别检测，证据互不借用；加速可能产生更高检测费用。',
     title: '定时行为指纹（v6）', hint: '固定同一账号和模型，依次发三题；沿用检测预算，不切号、不自动补题。支持原生 OpenAI／Anthropic／Gemini 固定 API Key 文本线路；当前参考库未收录 Gemini，定时检测会显示待核且不消耗调用。',
     lifetime: '结果有效期（秒）', lifetimeHint: '60–604800 秒；0 表示仅保留历史，不用于当前准入。',
     nonIdentity: '行为一致性，不是模型身份认证。答题质量、价格、可用性、缓存和人工限制仍需分别达标。',

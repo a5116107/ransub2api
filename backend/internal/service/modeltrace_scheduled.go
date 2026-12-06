@@ -130,6 +130,7 @@ func (s *AccountTestService) runModelTraceBackground(ctx context.Context, accoun
 	} else {
 		ctx, cancel := context.WithTimeout(ctx, 9*time.Minute)
 		defer cancel()
+		ctx = withPelicanTestOptions(ctx, pelicanTestOptions{messagesSpeed: snapshot.MessagesSpeed, observeOnly: true})
 		run, err := s.runModelTraceRound(ctx, accountID, model, snapshot.ReasoningEffort, true, nil)
 		if run == nil {
 			run = &ModelTraceResult{RequestedModel: model, ReasoningEffort: snapshot.ReasoningEffort, CreatedAt: started, Status: "insufficient",
@@ -176,14 +177,19 @@ func (s *AccountTestService) runModelTraceBackground(ctx context.Context, accoun
 }
 
 func modelTraceMeasurementHash(result *ScheduledTestResult) string {
-	return qualityMeasurementHash([]any{"modeltrace-v6-route-v1", result.PelicanConfig.ModelID, result.PelicanConfig.ModelTrace,
-		result.PelicanConfig.ModelTraceResult, qualityMeasurementSQLTime(result.StartedAt).UTC(), qualityMeasurementSQLTime(result.FinishedAt).UTC()})
+	values := []any{"modeltrace-v6-route-v1", result.PelicanConfig.ModelID, result.PelicanConfig.ModelTrace,
+		result.PelicanConfig.ModelTraceResult, qualityMeasurementSQLTime(result.StartedAt).UTC(), qualityMeasurementSQLTime(result.FinishedAt).UTC()}
+	if result.PelicanConfig.MessagesSpeed != "" {
+		values = append(values, result.PelicanConfig.MessagesSpeed)
+	}
+	return qualityMeasurementHash(values)
 }
 
 func (e *QualityRouteEvidence) matchesModelTraceResult(result *ScheduledTestResult) bool {
 	run := result.PelicanConfig.ModelTraceResult
 	fingerprint, err := hex.DecodeString(e.Fingerprint)
 	return modelTraceCompleteScope(run) && result.PelicanConfig.ModelTrace.Validate() == nil && run.RuleVersion != nil && !run.RuleVersion.IsZero() &&
+		run.Scope.Speed == result.PelicanConfig.MessagesSpeed &&
 		run.RequestedModel == result.PelicanConfig.ModelID && run.ReasoningEffort == result.PelicanConfig.ReasoningEffort &&
 		run.ValidForSeconds == result.PelicanConfig.ModelTrace.EvidenceValidForSeconds && run.Status == "complete" && result.Status == "success" &&
 		run.Scope != nil && run.Scope.ConnectionScope == "" && run.ObservedAt != nil && run.FinishedAt != nil &&
@@ -203,6 +209,9 @@ func recordModelTraceRuleEvidence(plan *ScheduledTestPlan, result *ScheduledTest
 	if plan == nil || !isModelTracePlan(plan.PelicanConfig) || plan.UpdatedAt.IsZero() || run.RequestedModel != plan.ModelID ||
 		result.PelicanConfig.ModelID != plan.ModelID || plan.PelicanConfig.ModelTrace.Validate() != nil || result.PelicanConfig.ModelTrace.Validate() != nil ||
 		*plan.PelicanConfig.ModelTrace != *result.PelicanConfig.ModelTrace || run.ValidForSeconds != plan.PelicanConfig.ModelTrace.EvidenceValidForSeconds {
+		return
+	}
+	if plan.PelicanConfig.MessagesSpeed != result.PelicanConfig.MessagesSpeed {
 		return
 	}
 	revision := plan.UpdatedAt
@@ -251,7 +260,7 @@ func AssessModelTraceProbeValidity(result *ScheduledTestResult, revision time.Ti
 		}
 		return out
 	}
-	if !modelTraceCompleteScope(run) || run.RequestedModel != result.PelicanConfig.ModelID || run.ReasoningEffort != result.PelicanConfig.ReasoningEffort ||
+	if !modelTraceCompleteScope(run) || run.Scope.Speed != result.PelicanConfig.MessagesSpeed || run.RequestedModel != result.PelicanConfig.ModelID || run.ReasoningEffort != result.PelicanConfig.ReasoningEffort ||
 		run.ObservedAt == nil || run.FinishedAt == nil || result.StartedAt.IsZero() || result.FinishedAt.IsZero() ||
 		run.ObservedAt.Before(result.StartedAt) || run.FinishedAt.Before(*run.ObservedAt) || at.Before(result.FinishedAt) ||
 		!qualityMeasurementSQLTime(*run.FinishedAt).Equal(qualityMeasurementSQLTime(result.FinishedAt)) ||

@@ -444,7 +444,7 @@ func TestUpstreamCacheProbeGeminiUnsupportedOptions(t *testing.T) {
 
 func TestUpstreamCacheProbeNativeMessages(t *testing.T) {
 	for _, auth := range []string{AnthropicAPIKeyAuthSchemeXAPIKey, AnthropicAPIKeyAuthSchemeAuthorizationBearer} {
-		for _, scenario := range []string{"hit", "miss", "cold-hit", "missing", "invalid", "truncated", "upstream-error", "forbidden", "budget", "changed-key", "changed-auth", "unsupported-effort", "wrong-tier"} {
+		for _, scenario := range []string{"hit", "miss", "cold-hit", "missing", "invalid", "truncated", "upstream-error", "forbidden", "budget", "changed-key", "changed-auth", "unsupported-effort", "wrong-tier", "standard", "fast"} {
 			t.Run(auth+"/"+scenario, func(t *testing.T) {
 				var calls atomic.Int32
 				var bodies []map[string]any
@@ -464,6 +464,9 @@ func TestUpstreamCacheProbeNativeMessages(t *testing.T) {
 					require.Equal(t, "claude-sonnet-4-6", payload["model"])
 					require.Equal(t, float64(256), payload["max_tokens"])
 					require.Equal(t, "standard_only", payload["service_tier"])
+					if scenario == "standard" || scenario == "fast" {
+						require.Equal(t, scenario, payload["speed"])
+					}
 					require.NotContains(t, payload, "system")
 					require.NotContains(t, payload, "metadata")
 					if scenario == "upstream-error" || scenario == "forbidden" {
@@ -504,6 +507,9 @@ func TestUpstreamCacheProbeNativeMessages(t *testing.T) {
 					budget.denyAt, budget.err = 2, &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "key_minute", RetryAt: time.Now().Add(time.Minute)}
 				}
 				input := UpstreamCacheProbeInput{Model: "public-model", IntervalsMS: []int{0, 0}, PrefixBlocks: 16, TimeoutSeconds: 10, ServiceTier: "standard_only", ReasoningEffort: "high"}
+				if scenario == "standard" || scenario == "fast" {
+					input.Speed = scenario
+				}
 				if scenario == "unsupported-effort" {
 					input.ReasoningEffort = "minimal"
 				}
@@ -534,7 +540,7 @@ func TestUpstreamCacheProbeNativeMessages(t *testing.T) {
 				}
 				require.NoError(t, err)
 				switch scenario {
-				case "hit", "miss", "cold-hit":
+				case "hit", "miss", "cold-hit", "standard", "fast":
 					require.Equal(t, "completed", run.Status)
 					require.EqualValues(t, 3, calls.Load())
 					require.EqualValues(t, 2000, *run.Rounds[0].Cache.InputTokens)

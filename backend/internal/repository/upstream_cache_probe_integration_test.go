@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,10 +25,14 @@ import (
 
 func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 	fixtures := map[string]any{}
-	for _, protocol := range []string{"responses", "chat", "messages", "messages-bearer", "gemini", "responses-group", "chat-group", "messages-group", "messages-bearer-group"} {
+	for _, protocol := range []string{"responses", "chat", "messages", "messages-bearer", "gemini", "responses-group", "chat-group", "messages-group", "messages-bearer-group", "messages-standard", "messages-fast"} {
 		t.Run(protocol, func(t *testing.T) {
 			transport := strings.TrimSuffix(protocol, "-group")
 			pinnedGroup := transport != protocol
+			speed := ""
+			if protocol == "messages-standard" || protocol == "messages-fast" {
+				speed, transport = strings.TrimPrefix(protocol, "messages-"), "messages"
+			}
 			messages := strings.HasPrefix(transport, "messages")
 			db, client := repository.UpstreamChannelsTestDatabase(t)
 			ctx := t.Context()
@@ -64,8 +67,14 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				// Generation begins only after this fixture has received the
 				// complete long prefix. Returning success before reading it can
 				// legitimately produce an unconfirmed physical write boundary.
-				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				var payload map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 					http.Error(w, "incomplete local probe input", http.StatusBadRequest)
+					return
+				}
+				if fmt.Sprint(payload["speed"]) != speed && (speed != "" || payload["speed"] != nil) {
+					rejected.Add(1)
+					http.Error(w, "explicit probe speed was not preserved", http.StatusBadRequest)
 					return
 				}
 				if call == 3 {
@@ -136,7 +145,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.NoError(t, err)
 			tests := service.NewAccountTestService(accounts, nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), cfg, nil)
 			tests.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
-			input := service.UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}
+			input := service.UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10, Speed: speed}
 			if messages {
 				input.ServiceTier = "standard_only"
 			}
@@ -447,16 +456,37 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 					require.Equal(t, "current", restored.CacheProbeValidity.State)
 				})
 			}
-			for _, boundary := range []string{"same-model-failure", "same-model-running", "other-model-failure"} {
+			boundaries := []string{"same-model-failure", "same-model-running", "other-model-failure"}
+			if messages {
+				boundaries = append(boundaries, "other-speed-failure", "other-speed-running", "unspecified-speed-failure", "null-speed-running", "invalid-speed-running")
+			}
+			for _, boundary := range boundaries {
 				t.Run("another-plan/"+boundary, func(t *testing.T) {
 					sibling, getErr := plans.GetByID(ctx, plan.ID)
 					require.NoError(t, getErr)
+					otherSpeed := "standard"
+					if speed == otherSpeed {
+						otherSpeed = "fast"
+					}
+					if strings.HasPrefix(boundary, "other-speed-") {
+						sibling.PelicanConfig.CacheProbe.Speed = otherSpeed
+					} else if boundary == "unspecified-speed-failure" {
+						sibling.PelicanConfig.CacheProbe.Speed = ""
+					}
 					createdSibling, createErr := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: input.Model, CronExpression: "0 * * * *", Enabled: false, MaxResults: 10, PelicanConfig: sibling.PelicanConfig})
 					require.NoError(t, createErr)
 					defer func() {
 						_, _ = db.ExecContext(context.Background(), `DELETE FROM scheduled_test_plans WHERE id=$1`, createdSibling.ID)
 					}()
-					if boundary == "same-model-running" {
+					if boundary == "null-speed-running" || boundary == "invalid-speed-running" {
+						value := "null"
+						if boundary == "invalid-speed-running" {
+							value = `"priority"`
+						}
+						_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{cache_probe,speed}',$2::jsonb) WHERE id=$1`, createdSibling.ID, value)
+						require.NoError(t, err)
+					}
+					if strings.HasSuffix(boundary, "-running") {
 						_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=clock_timestamp()+interval '1 minute' WHERE id=$1`, createdSibling.ID)
 					} else {
 						model := input.Model
@@ -470,14 +500,15 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 					require.NoError(t, err)
 					observed, getErr := results.GetResult(ctx, plan.ID, loaded.ID)
 					require.NoError(t, getErr)
-					if boundary == "other-model-failure" {
+					otherScope := boundary == "other-model-failure" || strings.HasPrefix(boundary, "other-speed-") || boundary == "unspecified-speed-failure" && speed != ""
+					if otherScope {
 						require.Equal(t, "current", observed.CacheProbeValidity.State)
 						require.Equal(t, "current", readCache().State)
 					} else {
 						require.Equal(t, "unknown", observed.CacheProbeValidity.State)
 						require.Equal(t, "unknown", readCache().State)
 						want := "measurement_superseded"
-						if boundary == "same-model-running" {
+						if strings.HasSuffix(boundary, "-running") {
 							want = "measurement_running"
 						}
 						require.Equal(t, want, observed.CacheProbeValidity.Reason)
@@ -485,6 +516,23 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				})
 			}
 			require.EqualValues(t, 9, sends.Load())
+			if speed != "" {
+				require.Equal(t, speed, actualScope.Speed)
+				require.Equal(t, 6, actualScope.Version)
+				for _, otherSpeed := range []string{"", "standard", "fast"} {
+					if otherSpeed == speed {
+						continue
+					}
+					otherScope := actualScope
+					otherScope.Speed = otherSpeed
+					if otherSpeed == "" {
+						otherScope.Version = 2
+					}
+					other, readErr := cacheReader.ReadProcurementCacheScopeEvidence(ctx, selected, otherScope)
+					require.NoError(t, readErr)
+					require.NotEqual(t, "current", other.State, "another speed must not borrow this cache observation")
+				}
+			}
 			summary, err = budget.Summary(ctx)
 			require.NoError(t, err)
 			require.EqualValues(t, 9, summary.DayUsed)

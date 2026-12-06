@@ -16,12 +16,15 @@ type AvailabilityModelState struct {
 // AvailabilityReport is derived from one primary-database snapshot. It never
 // contains credentials, route fingerprints or internal event counters.
 type AvailabilityReport struct {
-	PlanID      int64                    `json:"plan_id"`
-	AccountID   int64                    `json:"account_id"`
-	Configured  bool                     `json:"configured"`
-	Enabled     bool                     `json:"enabled"`
-	EvaluatedAt time.Time                `json:"evaluated_at"`
-	Models      []AvailabilityModelState `json:"models"`
+	// Present only when the native rule's Messages speed is known. It selects
+	// an evidence scope, never a provider health or identity conclusion.
+	MessagesSpeed *string                  `json:"messages_speed,omitempty"`
+	PlanID        int64                    `json:"plan_id"`
+	AccountID     int64                    `json:"account_id"`
+	Configured    bool                     `json:"configured"`
+	Enabled       bool                     `json:"enabled"`
+	EvaluatedAt   time.Time                `json:"evaluated_at"`
+	Models        []AvailabilityModelState `json:"models"`
 }
 
 func (s *ScheduledTestService) ReadAvailability(ctx context.Context, planID int64) (*AvailabilityReport, error) {

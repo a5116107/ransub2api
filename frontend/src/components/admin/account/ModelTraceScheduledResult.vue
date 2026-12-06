@@ -4,7 +4,7 @@
       <h4 class="text-sm font-medium">{{ t(p + '.title') }}</h4>
       <span class="rounded-full px-2 py-0.5 text-xs font-medium" :class="tone" role="status" data-testid="modeltrace-current-verdict">{{ t(p + '.states.' + state) }}</span>
     </header>
-    <p class="break-words text-xs text-gray-600 dark:text-gray-300">{{ model || result?.requested_model || '—' }}<template v-if="result?.scope"> → {{ result.scope.model }} · {{ result.scope.protocol }} · {{ result.scope.reasoning_effort }}</template></p>
+    <p class="break-words text-xs text-gray-600 dark:text-gray-300">{{ model || result?.requested_model || '—' }}<template v-if="result?.scope"> → {{ result.scope.model }} · {{ result.scope.protocol }} · {{ result.scope.reasoning_effort }}<span v-if="result.scope.speed"> · {{ result.scope.speed }}</span></template></p>
     <p class="text-xs" data-testid="modeltrace-current-reason">{{ t(p + '.reasons.' + reason) }}</p>
     <p v-if="historicalReason" class="text-xs text-gray-600 dark:text-gray-300" data-testid="modeltrace-historical-reason">{{ historicalReason }}</p>
     <p class="text-xs text-gray-500 dark:text-gray-400">{{ t(p + '.samples', { count: sampleCount }) }}</p>

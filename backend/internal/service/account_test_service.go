@@ -447,6 +447,10 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if err := validateUpstreamCacheProbeAccount(ctx, account); err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}
+	if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.messagesSpeed != "" &&
+		(!validMessagesProbeSpeed(options.messagesSpeed) || !s.nativeMessagesProbeSpeedAccount(account)) {
+		return s.sendErrorAndEnd(c, "Explicit Messages speed requires a native Anthropic fixed API-key text route")
+	}
 	bindAccountTestPlatform(c, account)
 	if account.gatewayProtocolsPending() {
 		return s.testGatewayAccountConnection(c, account, modelID, prompt, mode, testOpts)
@@ -762,6 +766,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
+	if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.messagesSpeed != "" {
+		payload["speed"] = options.messagesSpeed
+	}
 	applyModelTracePayload(ctx, payload)
 	applyUpstreamCacheProbePayload(ctx, payload, false)
 	payloadBytes, _ := json.Marshal(payload)
@@ -795,6 +802,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	} else {
 		req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
+		if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.messagesSpeed == "fast" {
+			req.Header.Set("anthropic-beta", req.Header.Get("anthropic-beta")+","+claude.BetaFastMode)
+		}
 		// Ollama Cloud Anthropic 兼容端点按实际 base_url 强制 Bearer，
 		// 其余保持 extra/default 行为。
 		setAnthropicAPIKeyAuthHeader(req.Header, account, authToken, account.GetBaseURL())
@@ -809,6 +819,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	account.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
+	if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.messagesSpeed == "fast" && !containsBetaToken(req.Header.Get("Anthropic-Beta"), claude.BetaFastMode) {
+		return s.sendErrorAndEnd(c, "Explicit fast probe requires the native fast-mode beta after header overrides")
+	}
 
 	// Get proxy URL
 	proxyURL := ""

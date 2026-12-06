@@ -94,7 +94,7 @@ func TestProcurementGeminiBehaviorEvidenceReadContract(t *testing.T) {
 	require.Equal(t, "unknown", read().Status, "a new key cannot inherit the earlier route's answer")
 }
 
-func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(int64)) (*service.ScheduledTestPlan, *service.ScheduledTestResult, *service.ScheduledTestPlan, *service.ScheduledTestResult) {
+func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(int64), speeds ...string) (*service.ScheduledTestPlan, *service.ScheduledTestResult, *service.ScheduledTestPlan, *service.ScheduledTestResult) {
 	t.Helper()
 	answerPlan, answer := procurementQualityFixture(t)
 	wire, protocol := "gpt-6-astra", "responses"
@@ -115,6 +115,16 @@ func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(i
 	if protocol == "messages" {
 		scope.Protocol, scope.ThinkingMode, scope.ReasoningEffort = "messages_http", "adaptive", "high"
 		scope.ProtocolOptions = fmt.Sprintf("%x", sha256.Sum256([]byte("beta=true\x002023-06-01\x00")))
+		if len(speeds) > 0 && speeds[0] != "" {
+			scope.Speed, scope.Version = speeds[0], 6
+			answerPlan.PelicanConfig.MessagesSpeed, answer.PelicanConfig.MessagesSpeed = speeds[0], speeds[0]
+			values := []any{1, answer.PelicanConfig.Quality, answer.PelicanConfig.ModelIDs, answer.PelicanConfig.ParallelCount, speeds[0]}
+			raw, e := json.Marshal(values)
+			require.NoError(t, e)
+			answer.PelicanConfig.QualityMeasurement.PolicyHash = fmt.Sprintf("%x", sha256.Sum256(raw))
+			_, e = integrationDB.ExecContext(t.Context(), `UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{messages_speed}',to_jsonb($2::text)) WHERE id=$1`, answerPlan.ID, speeds[0])
+			require.NoError(t, e)
+		}
 	}
 	tx, err := integrationDB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
@@ -127,6 +137,7 @@ func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(i
 	cfg := &service.PelicanTestConfig{QuestionKind: service.ModelTraceQuestionKind, ModelID: answerPlan.ModelID, ParallelCount: 1, ReasoningEffort: "unspecified", ModelTrace: &service.ModelTraceProbeSettings{Version: 1, EvidenceValidForSeconds: 3600}}
 	if protocol == "messages" {
 		cfg.ReasoningEffort = scope.ReasoningEffort
+		cfg.MessagesSpeed = scope.Speed
 	}
 	plan, err := NewScheduledTestPlanRepository(integrationDB).Create(t.Context(), &service.ScheduledTestPlan{AccountID: answerPlan.AccountID, ModelID: cfg.ModelID, Enabled: true, CronExpression: "0 * * * *", MaxResults: 20, PelicanConfig: cfg})
 	require.NoError(t, err)
@@ -161,7 +172,11 @@ func procurementModelBehaviorFixtureAt(t *testing.T, native bool, prepare func(i
 func saveModelBehaviorFingerprint(t *testing.T, sample *service.ScheduledTestResult) {
 	t.Helper()
 	if sample.QualityRouteEvidence != nil {
-		raw, err := json.Marshal([]any{"modeltrace-v6-route-v1", sample.PelicanConfig.ModelID, sample.PelicanConfig.ModelTrace, sample.PelicanConfig.ModelTraceResult, sample.StartedAt.UTC(), sample.FinishedAt.UTC()})
+		values := []any{"modeltrace-v6-route-v1", sample.PelicanConfig.ModelID, sample.PelicanConfig.ModelTrace, sample.PelicanConfig.ModelTraceResult, sample.StartedAt.UTC(), sample.FinishedAt.UTC()}
+		if sample.PelicanConfig.MessagesSpeed != "" {
+			values = append(values, sample.PelicanConfig.MessagesSpeed)
+		}
+		raw, err := json.Marshal(values)
 		require.NoError(t, err)
 		sample.QualityRouteEvidence.MeasurementHash = fmt.Sprintf("%x", sha256.Sum256(raw))
 		require.True(t, sample.QualityRouteEvidence.MatchesResult(sample))
@@ -169,6 +184,100 @@ func saveModelBehaviorFingerprint(t *testing.T, sample *service.ScheduledTestRes
 	created, err := NewScheduledTestResultRepository(integrationDB).Create(t.Context(), sample)
 	require.NoError(t, err)
 	sample.ID = created.ID
+}
+
+func TestProcurementMessagesSpeedBehaviorIsolation(t *testing.T) {
+	for _, speed := range []string{"", "standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			answerPlan, answer, fingerprintPlan, fingerprint := procurementModelBehaviorFixtureAt(t, true, nil, speed)
+			ctx := t.Context()
+			account, err := NewAccountRepository(integrationEntClient, integrationDB, nil).GetByID(ctx, answerPlan.AccountID)
+			require.NoError(t, err)
+			reader := assertions.Type[service.ModelBehaviorScopeEvidenceReader](t, NewGroupRepository(integrationEntClient, integrationDB))
+			scope := *answer.PelicanConfig.QualityMeasurement.Scope
+			read := func() *service.QualityScopeEvidence {
+				t.Helper()
+				out, e := reader.ReadModelBehaviorScopeEvidence(ctx, account, scope)
+				require.NoError(t, e)
+				return out
+			}
+			first := read()
+			require.Equal(t, "pass", first.ModelBehavior.Status, "answer=%+v rules=%+v behavior=%+v", first, first.Rules, first.ModelBehavior)
+			for _, otherSpeed := range []string{"", "standard", "fast"} {
+				if otherSpeed == speed {
+					continue
+				}
+				other := scope
+				other.Speed = otherSpeed
+				if otherSpeed == "" {
+					other.Version = 2
+				}
+				out, e := reader.ReadModelBehaviorScopeEvidence(ctx, account, other)
+				require.NoError(t, e)
+				require.NotEqual(t, "pass", out.ModelBehavior.Status)
+			}
+			// A newer other-speed rule and its in-flight round must not revoke
+			// the qualified scope. This is the same account and physical model.
+			otherSpeed := "standard"
+			if speed == otherSpeed {
+				otherSpeed = "fast"
+			}
+			otherConfig := *fingerprintPlan.PelicanConfig
+			otherConfig.MessagesSpeed = otherSpeed
+			other, e := NewScheduledTestPlanRepository(integrationDB).Create(ctx, &service.ScheduledTestPlan{AccountID: account.ID, ModelID: fingerprintPlan.ModelID, CronExpression: "0 * * * *", Enabled: true, MaxResults: 10, PelicanConfig: &otherConfig})
+			require.NoError(t, e)
+			_, e = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=clock_timestamp()+interval '1 minute' WHERE id=$1`, other.ID)
+			require.NoError(t, e)
+			require.Equal(t, "pass", read().ModelBehavior.Status)
+			_, e = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL WHERE id=$1`, other.ID)
+			require.NoError(t, e)
+			copy := *fingerprint
+			cfg := *fingerprint.PelicanConfig
+			cfg.MessagesSpeed = otherSpeed
+			raw, e := json.Marshal(cfg.ModelTraceResult)
+			require.NoError(t, e)
+			var run service.ModelTraceResult
+			require.NoError(t, json.Unmarshal(raw, &run))
+			run.Scope.Speed, run.Scope.Version = otherSpeed, 6
+			for i := range run.Samples {
+				s := *run.Samples[i].Scope
+				s.Speed, s.Version = otherSpeed, 6
+				run.Samples[i].Scope = &s
+			}
+			run.RuleVersion = &other.UpdatedAt
+			cfg.ModelTraceResult = &run
+			copy.ID, copy.PlanID, copy.PelicanConfig = 0, other.ID, &cfg
+			proof := *fingerprint.QualityRouteEvidence
+			copy.QualityRouteEvidence = &proof
+			saveModelBehaviorFingerprint(t, &copy)
+			require.Equal(t, "pass", read().ModelBehavior.Status, "a newer other-speed sample does not supersede this evidence")
+			// An early failure has no frozen speed. Its explicit plan still
+			// targets the other scope, not the legacy unspecified-speed scope.
+			var earlyFailure int64
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,pelican_config)
+ VALUES($1,'failed',clock_timestamp(),clock_timestamp(),jsonb_build_object('question_kind',$2::text,'model_id',$3::text)) RETURNING id`, other.ID, service.ModelTraceQuestionKind, fingerprint.PelicanConfig.ModelID).Scan(&earlyFailure))
+			require.Equal(t, "pass", read().ModelBehavior.Status)
+			_, e = integrationDB.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE id=$1`, earlyFailure)
+			require.NoError(t, e)
+			_, e = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{messages_speed}',to_jsonb($2::text)),running_until=clock_timestamp()+interval '1 minute' WHERE id=$1`, other.ID, speed)
+			require.NoError(t, e)
+			require.NotEqual(t, "pass", read().ModelBehavior.Status, "a same-speed in-flight attempt still retracts the old conclusion")
+			_, e = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{messages_speed}',to_jsonb($2::text)),running_until=NULL WHERE id=$1`, other.ID, otherSpeed)
+			require.NoError(t, e)
+			require.Equal(t, "pass", read().ModelBehavior.Status)
+			_, e = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, fingerprintPlan.ID)
+			require.NoError(t, e)
+			require.NotEqual(t, "pass", read().ModelBehavior.Status)
+			_, e = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, fingerprintPlan.ID)
+			require.NoError(t, e)
+			require.Equal(t, "pass", read().ModelBehavior.Status)
+			_, e = integrationDB.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"speed-key-changed"') WHERE id=$1`, account.ID)
+			require.NoError(t, e)
+			account, e = NewAccountRepository(integrationEntClient, integrationDB, nil).GetByID(ctx, account.ID)
+			require.NoError(t, e)
+			require.NotEqual(t, "pass", read().ModelBehavior.Status)
+		})
+	}
 }
 
 func TestProcurementModelBehaviorSnapshotAndCancellation(t *testing.T) {

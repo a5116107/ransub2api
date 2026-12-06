@@ -9,6 +9,7 @@ export interface UpstreamCacheProbeInput {
   timeout_seconds: number
   reasoning_effort: string
   service_tier: string
+  speed?: '' | 'standard' | 'fast'
 }
 export interface UpstreamCacheProbeValidity {
   readStarted?: number
@@ -52,7 +53,7 @@ export interface UpstreamCacheProbeRound {
   finished_at: string | null
   status: string
   reason: string
-  scope: null | { version: number; protocol: string; model: string; stream: boolean; service_tier: string; reasoning_effort: string; capability: string; thinking_mode?: string; thinking_budget?: number; protocol_options?: string }
+  scope: null | { version: number; protocol: string; model: string; stream: boolean; service_tier: string; reasoning_effort: string; capability: string; thinking_mode?: string; thinking_budget?: number; protocol_options?: string; speed?: 'standard' | 'fast' }
   cache: null | { status: string; source: string; scope: string; input_tokens: number | null; read_tokens: number | null; write_tokens: number | null; read_ratio: number | null; hit: boolean | null }
   output_tokens: number | null
   first_text_ms: number | null
@@ -98,7 +99,8 @@ export function validUpstreamCacheProbeInput(value: UpstreamCacheProbeInput): bo
   return typeof value.model === 'string' && value.model.trim().length > 0 && new TextEncoder().encode(value.model).length <= 200 && !/[\r\n\0]/.test(value.model) &&
     Array.isArray(value.intervals_ms) && value.intervals_ms.length >= 1 && value.intervals_ms.length <= 5 && value.intervals_ms.every(n => count(n) && n <= 10000) &&
     count(value.prefix_blocks) && value.prefix_blocks >= 16 && value.prefix_blocks <= 128 && count(value.timeout_seconds) && value.timeout_seconds >= 10 && value.timeout_seconds <= 120 &&
-    ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.reasoning_effort) && ['', 'default', 'priority', 'auto', 'standard_only'].includes(value.service_tier)
+    ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.reasoning_effort) && ['', 'default', 'priority', 'auto', 'standard_only'].includes(value.service_tier) &&
+    (value.speed === undefined || ['', 'standard', 'fast'].includes(value.speed))
 }
 
 export function validUpstreamCacheScheduleInput(value: UpstreamCacheProbeInput): boolean {
@@ -112,7 +114,7 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
   const reject = () => { throw new Error('INVALID_UPSTREAM_CACHE_PROBE_RESULT') }
   if (!keys(run, 'version account_id settings started_at finished_at status verdict reason source cold_baseline route_continuity upstream_group model_identity cache_domain valid_until planned_warm_rounds observed_warm_rounds request_hit_rate token_hit_rate budget_deferral rounds reuse rule_version valid_for_seconds') ||
     run.version !== 1 || !count(run.account_id) || run.account_id <= 0 || !validUpstreamCacheProbeInput(input) ||
-    !keys(record(run.settings), 'model intervals_ms prefix_blocks timeout_seconds reasoning_effort service_tier') ||
+    !keys(record(run.settings), 'model intervals_ms prefix_blocks timeout_seconds reasoning_effort service_tier speed') ||
     !date(run.started_at) || run.finished_at !== null && !date(run.finished_at) ||
     !['running', 'completed', 'unknown', 'failed', 'deferred', 'stopped'].includes(String(run.status)) ||
     !['running', 'insufficient', 'hit_observed', 'no_hit_observed'].includes(String(run.verdict)) || !text(run.reason) ||
@@ -153,7 +155,8 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
     if (round.scope !== null) {
       const messages = scope.protocol === 'messages_http'
       const gemini = scope.protocol === 'gemini_http'
-      if (!keys(scope, 'version protocol model stream service_tier reasoning_effort capability' + (messages || gemini ? ' thinking_mode protocol_options' : '') + (gemini ? ' thinking_budget' : '')) || scope.version !== 2 || !['responses_http', 'chat_http', 'messages_http', 'gemini_http'].includes(String(scope.protocol)) || !text(scope.model) || !scope.model || scope.stream !== true || scope.capability !== 'text' || !text(scope.service_tier) || !text(scope.reasoning_effort)) return reject()
+      if (!keys(scope, 'version protocol model stream service_tier reasoning_effort capability' + (messages || gemini ? ' thinking_mode protocol_options' : '') + (messages ? ' speed' : '') + (gemini ? ' thinking_budget' : '')) || scope.version !== (messages && scope.speed !== undefined ? 6 : 2) || !['responses_http', 'chat_http', 'messages_http', 'gemini_http'].includes(String(scope.protocol)) || !text(scope.model) || !scope.model || scope.stream !== true || scope.capability !== 'text' || !text(scope.service_tier) || !text(scope.reasoning_effort)) return reject()
+      if (messages ? (scope.speed ?? '') !== (input.speed ?? '') || scope.speed !== undefined && !['standard', 'fast'].includes(String(scope.speed)) : !!input.speed) return reject()
       if (messages && (typeof scope.protocol_options !== 'string' || !/^[a-f0-9]{64}$/.test(scope.protocol_options) ||
         !['unspecified', 'auto', 'standard_only'].includes(String(scope.service_tier)) ||
         !['unspecified', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(scope.reasoning_effort)) ||

@@ -1,5 +1,8 @@
 export default {
   schedule: {
+    speedRouteDeferred: 'No upstream call was made. Explicit speed requires a native Anthropic fixed API-key text route. Check the account type and channel; this is not a quality failure.',
+    speedConfigInvalid: 'No upstream call was made. The speed setting is invalid or conflicting. Use Request speed for answer and fingerprint tests, or the cache settings for cache tests, not both.',
+    speedHint: 'Native Anthropic fixed API keys only. Unspecified, standard and fast are tested separately; evidence is not shared. Fast may increase probe charges.',
     title: 'Scheduled behavior fingerprint (v6)', hint: 'Three sequential challenges on one account and model, using the existing probe budget. No failover or automatic extra questions. Native OpenAI / Anthropic / Gemini fixed API-key text routes. Gemini is not in the current reference bank: scheduled tests remain pending without spending calls.',
     lifetime: 'Evidence lifetime (seconds)', lifetimeHint: '60–604800 seconds; 0 keeps history only, without current eligibility.',
     nonIdentity: 'Behavioral consistency, not model identity certification. Answer quality, price, availability, cache and manual controls must pass independently.',

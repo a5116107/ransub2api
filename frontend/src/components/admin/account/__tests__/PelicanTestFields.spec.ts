@@ -12,6 +12,21 @@ function render(modelValue: Record<string, unknown> = config) {
   return mount(PelicanTestFields, { props: { modelValue: modelValue as any }, global: { stubs: { Select: SelectStub, TextArea: true, Input: true } } })
 }
 describe('PelicanTestFields question kinds', () => {
+  it('edits an explicit native Messages speed without retaining it on unrelated question kinds', async () => {
+    const wrapper = render()
+    await wrapper.setProps({ accountPlatform: 'anthropic' })
+    const speed = wrapper.getComponent('[data-testid="messages-probe-speed"]')
+    speed.vm.$emit('update:modelValue', 'fast')
+    const selected = wrapper.emitted('update:modelValue')!.at(-1)![0] as any
+    expect(selected.messages_speed).toBe('fast')
+    expect(selected.reasoning_effort).toBe('high')
+    await wrapper.setProps({ modelValue: selected })
+    speed.vm.$emit('update:modelValue', '')
+    expect(wrapper.emitted('update:modelValue')!.at(-1)![0]).not.toHaveProperty('messages_speed')
+    wrapper.findAllComponents(SelectStub)[0]!.vm.$emit('update:modelValue', 'tool_call')
+    expect(wrapper.emitted('update:modelValue')!.at(-1)![0]).not.toHaveProperty('messages_speed')
+    wrapper.unmount()
+  })
   it('keeps an explicit cache evidence lifetime separate from the physical probe settings and clears old results on edit', async () => {
     const wrapper = render({ question_kind: 'upstream_cache', prompt: '', parallel_count: 1, reasoning_effort: '', cache_probe_evidence_valid_for_seconds: 120,
       cache_probe: { model: 'fixture-model', intervals_ms: [1000, 3000], prefix_blocks: 48, timeout_seconds: 60, reasoning_effort: '', service_tier: '' }, cache_probe_result: { status: 'completed' } })

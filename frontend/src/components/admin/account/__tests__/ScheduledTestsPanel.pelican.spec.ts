@@ -20,6 +20,45 @@ function mountPanel(pelican = true) {
   return mount(ScheduledTestsPanel, { props: { show: true, embedded: pelican, accountId: 42, accountType: 'apikey', accountPlatform: 'openai', modelOptions: [], defaultModel: 'gpt-6-astra', ...(pelican ? { pelicanConfig: config } : {}) }, global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, ConfirmDialog: true, Select: true, Input: true, Toggle: true, Icon: true, HelpTooltip: true, PelicanTestFields: true } } })
 }
 describe('shared scheduled test plans for Pelican', () => {
+  it.each(['candy', 'modeltrace'].flatMap(kind => ['route_deferred', 'configuration_invalid'].map(reason => [kind, reason])))('explains a %s speed %s without marking the upstream as failed', async (kind, reason) => {
+    const settings = { ...config, question_kind: kind, messages_speed: 'fast', model_id: 'claude-sonnet-4-6' }
+    vi.mocked(scheduledTestsAPI.listByAccount).mockResolvedValue([{ ...plan, pelican_config: settings }] as any)
+    vi.mocked(scheduledTestsAPI.listResults).mockResolvedValue([{ id: 19, plan_id: 4, status: 'skipped', error_message: 'messages_speed_' + reason, pelican_config: settings }] as any)
+    const wrapper = mountPanel(); await flushPromises()
+    const badge = wrapper.get('[data-testid="result-status"]')
+    expect(badge.text()).toBe('admin.scheduledTests.deferred')
+    expect(badge.classes()).not.toContain('text-red-700')
+    expect(wrapper.get('[data-testid="scheduled-speed-deferral"]').text()).toBe('modelTrace.schedule.' + (reason === 'route_deferred' ? 'speedRouteDeferred' : 'speedConfigInvalid'))
+    expect(wrapper.text()).not.toContain('messages_speed_' + reason)
+    expect(wrapper.text()).not.toContain('admin.scheduledTests.errorMessage')
+    wrapper.unmount()
+  })
+  it('does not hide a real upstream failure that resembles a local speed deferral', async () => {
+    const settings = { ...config, question_kind: 'candy', messages_speed: 'fast' }
+    vi.mocked(scheduledTestsAPI.listByAccount).mockResolvedValue([{ ...plan, pelican_config: settings }] as any)
+    vi.mocked(scheduledTestsAPI.listResults).mockResolvedValue([{ id: 19, plan_id: 4, status: 'failed', error_message: 'messages_speed_route_deferred', pelican_config: settings }] as any)
+    const wrapper = mountPanel(); await flushPromises()
+    expect(wrapper.find('[data-testid="scheduled-speed-deferral"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="result-status"]').text()).toBe('admin.scheduledTests.failed')
+    expect(wrapper.text()).toContain('admin.scheduledTests.errorMessage')
+    wrapper.unmount()
+  })
+  it('saves and preserves explicit Messages speed without mixing it with a cache option or another provider', async () => {
+    const wrapper = mountPanel(); await flushPromises()
+    await wrapper.setProps({ accountPlatform: 'anthropic' })
+    const vm = wrapper.vm as any
+    vm.newPlan.model_id = 'claude-sonnet-4-6'
+    vm.newPelican = { question_kind: 'modeltrace', prompt: '', parallel_count: 1, reasoning_effort: 'low', messages_speed: 'fast', modeltrace: { version: 1, evidence_valid_for_seconds: 3600 } }
+    vi.mocked(scheduledTestsAPI.create).mockResolvedValue(plan as any)
+    await vm.handleCreate()
+    expect(scheduledTestsAPI.create).toHaveBeenCalledWith(expect.objectContaining({ pelican_config: expect.objectContaining({ messages_speed: 'fast' }) }))
+    vi.mocked(scheduledTestsAPI.create).mockClear()
+    await wrapper.setProps({ accountPlatform: 'openai' })
+    vm.newPelican = { question_kind: 'modeltrace', prompt: '', parallel_count: 1, reasoning_effort: 'low', messages_speed: 'fast', modeltrace: { version: 1, evidence_valid_for_seconds: 3600 } }
+    await vm.handleCreate()
+    expect(scheduledTestsAPI.create).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
   it('keeps the existing v6 plan editor available for a fixed native Gemini key', async () => {
     const wrapper = mountPanel(); await flushPromises()
     await wrapper.setProps({ accountPlatform: 'gemini', defaultModel: 'gemini-3-pro-preview' })

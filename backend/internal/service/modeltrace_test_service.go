@@ -402,7 +402,9 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 		ctx = context.WithValue(ctx, availabilityProbeSnapshotKey{}, observation)
 	}
 	ctx = context.WithValue(ctx, modelTraceContextKey{}, environment)
-	ctx = withPelicanTestOptions(ctx, pelicanTestOptions{observeOnly: true})
+	options, _ := pelicanTestOptionsFromContext(ctx)
+	options.observeOnly = true
+	ctx = withPelicanTestOptions(ctx, options)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	w := &pelicanRecorder{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}

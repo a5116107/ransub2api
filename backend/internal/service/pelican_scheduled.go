@@ -37,6 +37,26 @@ const (
 
 func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID int64, model string, cfg *PelicanTestConfig) (*ScheduledTestResult, error) {
 	ctx = context.WithValue(ctx, qualityProbeContextKey{}, true)
+	if cfg != nil && cfg.MessagesSpeed != "" {
+		started := time.Now().UTC()
+		reason := "messages_speed_configuration_invalid"
+		if validateMessagesProbeConfig(cfg) == nil && s.accountRepo != nil {
+			account, err := s.accountRepo.GetByID(ctx, accountID)
+			if err == nil && s.nativeMessagesProbeSpeedAccount(account) {
+				reason = ""
+			} else {
+				reason = "messages_speed_route_deferred"
+			}
+		}
+		if reason != "" {
+			finished := time.Now().UTC()
+			snapshot := *cfg
+			snapshot.ModelID = model
+			snapshot.ModelTraceResult, snapshot.CacheProbeResult, snapshot.QualityMeasurement = nil, nil, nil
+			snapshot.AvailabilityResult = &AvailabilityProbeResult{Version: 1, Status: "inconclusive", Reason: reason, StartedAt: started, FinishedAt: finished}
+			return &ScheduledTestResult{Status: "skipped", ErrorMessage: reason, StartedAt: started, FinishedAt: finished, PelicanConfig: &snapshot}, nil
+		}
+	}
 	if isModelTracePlan(cfg) {
 		return s.runModelTraceBackground(ctx, accountID, model, cfg)
 	}
@@ -84,6 +104,7 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 		nativeOAuthTransport:  &nativeOAuthTransport,
 		qualityBatch:          cfg.QualityBatch,
 		testChannel:           cfg.TestChannel,
+		messagesSpeed:         cfg.MessagesSpeed,
 		observeOnly:           cfg.Quality != nil && cfg.Quality.Action == QualityActionObserveOnly,
 	})
 	ctx, cancel := context.WithCancel(ctx)

@@ -137,6 +137,20 @@ describe('upstream cache probe contract', () => {
     expect(validUpstreamCacheProbeInput(run.settings)).toBe(true)
     expect(run.rounds[0]!.cache!.write_tokens).toBe(2000)
   })
+  it.each(['standard', 'fast'] as const)('keeps %s cache evidence separate from unspecified and other speeds', speed => {
+    const run = upstreamMessagesCacheResult()
+    run.settings.speed = speed
+    run.rounds.forEach(round => { Object.assign(round.scope!, { version: 6, speed }) })
+    expect(readUpstreamCacheProbeRun(run)).toEqual(run)
+    const mismatch = structuredClone(run)
+    mismatch.settings.speed = speed === 'fast' ? 'standard' : 'fast'
+    expect(() => readUpstreamCacheProbeRun(mismatch)).toThrow('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+    const oldVersion = structuredClone(run)
+    oldVersion.rounds.forEach(round => { round.scope!.version = 2 })
+    expect(() => readUpstreamCacheProbeRun(oldVersion)).toThrow('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+    delete run.settings.speed
+    expect(() => readUpstreamCacheProbeRun(run)).toThrow('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+  })
   it.each([
     (r: UpstreamCacheProbeRun) => { r.rounds[1]!.scope!.protocol_options = '' },
     (r: UpstreamCacheProbeRun) => { r.rounds[1]!.scope!.thinking_mode = 'enabled' },

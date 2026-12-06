@@ -5,7 +5,7 @@ import UpstreamCacheProbe from '../UpstreamCacheProbe.vue'
 import UpstreamCacheProbeResult from '../UpstreamCacheProbeResult.vue'
 import ScheduledTestsPanel from '../../account/ScheduledTestsPanel.vue'
 import { readUpstreamCacheProbeRun } from '@/api/admin/upstreamCacheProbe'
-import { upstreamCacheResult, upstreamCacheReuseResult, upstreamGeminiCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { upstreamCacheResult, upstreamCacheReuseResult, upstreamGeminiCacheResult, upstreamMessagesCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import zh from '@/i18n/locales/zh/admin/groupCacheTest'
 import en from '@/i18n/locales/en/admin/groupCacheTest'
 
@@ -21,6 +21,25 @@ beforeEach(() => { mocks.list.mockReset().mockImplementation((_page, _size, quer
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()) })
 
 describe('upstream cache probe panel', () => {
+  it('carries an explicit Messages speed into manual and scheduled inputs and clears it on a provider change', async () => {
+    const wrapper = mount(UpstreamCacheProbe, { global: { stubs: { ScheduledTestsPanel: true } } }); wrappers.push(wrapper); await flushPromises()
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('8')
+    await wrapper.get('[data-testid="upstream-cache-model"]').setValue('public-model')
+    await wrapper.get('[data-testid="upstream-cache-speed"]').setValue('fast')
+    await wrapper.get('[data-testid="upstream-cache-schedule"]').trigger('click')
+    expect(wrapper.findComponent(ScheduledTestsPanel).props('pelicanConfig')).toMatchObject({ cache_probe: { speed: 'fast' } })
+    const result = upstreamMessagesCacheResult()
+    result.account_id = 8; result.settings.speed = 'fast'
+    result.rounds.forEach(round => Object.assign(round.scope!, { version: 6, speed: 'fast' }))
+    mocks.run.mockImplementation(async (_id, _input, _signal, changed) => changed(result))
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(mocks.run).toHaveBeenCalledWith(8, expect.objectContaining({ speed: 'fast' }), expect.anything(), expect.anything())
+    expect(wrapper.get('[data-testid="upstream-cache-result-speed"]').text()).toContain('fast')
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('7')
+    expect(wrapper.find('[data-testid="upstream-cache-speed"]').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(mocks.run.mock.calls.at(-1)![1]).not.toHaveProperty('speed')
+  })
   it('withdraws a current cache conclusion at expiry or on invalid refresh, preserving historical counters', async () => {
     const run = upstreamCacheReuseResult()
     run.rule_version = '2026-12-03T23:00:00Z'; run.valid_for_seconds = 60

@@ -662,6 +662,78 @@ func TestModelTraceScheduledNativePlan(t *testing.T) {
 	require.False(t, snapshot.Config.Result.Assessment.Dispatchable)
 }
 
+func TestModelTraceMessagesSpeedSelection(t *testing.T) {
+	for _, speed := range []string{"standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			cfg := modelTraceScheduledConfig(t)
+			require.NoError(t, json.Unmarshal([]byte(`{"messages_speed":"`+speed+`"}`), cfg))
+			account, stream := modelTraceNativeFixture("messages")
+			upstream := &queuedHTTPUpstream{}
+			for range 3 {
+				upstream.responses = append(upstream.responses, newJSONResponse(http.StatusOK, stream))
+			}
+			svc := &AccountTestService{accountRepo: &modelTraceRepo{account: account}, httpUpstream: upstream, cfg: &config.Config{}}
+			result, err := svc.RunPelicanBackground(t.Context(), account.ID, "public-model", cfg)
+			require.NoError(t, err)
+			require.Equal(t, "complete", result.PelicanConfig.ModelTraceResult.Status)
+			require.Len(t, upstream.requests, 3)
+			for _, request := range upstream.requests {
+				var payload map[string]any
+				require.NoError(t, json.NewDecoder(request.Body).Decode(&payload))
+				require.Equal(t, speed, payload["speed"], "a selected speed must survive the original sampler and native payload")
+			}
+		})
+	}
+}
+
+func TestMessagesSpeedDetectionDefersUnsupportedRoutes(t *testing.T) {
+	for _, kind := range []string{"modeltrace", "candy"} {
+		for _, scenario := range []string{"openai", "gemini", "oauth", "parent", "mimic", "managed", "bad_speed", "bps"} {
+			t.Run(kind+"/"+scenario, func(t *testing.T) {
+				cfg := modelTraceScheduledConfig(t)
+				cfg.MessagesSpeed = "fast"
+				cfg.QuestionKind, cfg.Prompt = kind, "bounded question"
+				if kind == "candy" {
+					cfg.ModelTrace = nil
+				}
+				account, _ := modelTraceNativeFixture("messages")
+				switch scenario {
+				case "openai":
+					account.Platform = PlatformOpenAI
+				case "gemini":
+					account.Platform = PlatformGemini
+				case "oauth":
+					account.Type = AccountTypeOAuth
+				case "parent":
+					id := int64(99)
+					account.ParentAccountID = &id
+				case "mimic":
+					account.Extra = map[string]any{"anthropic_mimic_claude_code": true}
+				case "managed":
+					account.AuthConnectionID = "private-grant"
+				case "bad_speed":
+					cfg.MessagesSpeed = "FAST"
+				case "bps":
+					cfg.TestChannel = "bps"
+				}
+				upstream := &queuedHTTPUpstream{}
+				budget := &monitoringBudgetRepoStub{}
+				svc := &AccountTestService{accountRepo: &modelTraceRepo{account: account}, httpUpstream: monitoringBudgetHTTP{base: upstream}, cfg: &config.Config{}}
+				svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+				result, err := svc.RunPelicanBackground(t.Context(), account.ID, "public-model", cfg)
+				require.NoError(t, err)
+				require.Equal(t, "skipped", result.Status)
+				require.Contains(t, result.ErrorMessage, "messages_speed_")
+				require.Empty(t, upstream.requests)
+				require.Empty(t, budget.requests)
+				require.Nil(t, result.QualityRouteEvidence)
+				require.Nil(t, result.QualityJudgment)
+				require.Equal(t, "inconclusive", result.PelicanConfig.AvailabilityResult.Status)
+			})
+		}
+	}
+}
+
 func TestModelTraceScheduledPinnedReferenceBehavior(t *testing.T) {
 	raw, err := os.ReadFile("../pkg/modeltrace/testdata/astra-reference.json")
 	require.NoError(t, err)

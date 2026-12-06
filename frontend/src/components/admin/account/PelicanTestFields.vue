@@ -31,6 +31,11 @@
         <Input :model-value="String(modelValue.parallel_count)" type="number" :label="t('admin.accounts.pelicanTest.parallel')" :hint="t('admin.accounts.pelicanTest.parallelHint')" @update:model-value="update('parallel_count', Number($event))" />
       </div>
     </template>
+    <div v-if="!isTool && !isCache && !isProbe && modelValue.question_kind !== 'ciallo' && modelValue.test_channel !== 'bps' && (accountPlatform === 'anthropic' || modelValue.messages_speed)">
+      <label class="mb-1 block text-xs">{{ t('admin.accounts.upstreamBilling.manualApplicability.speed') }}</label>
+      <Select :model-value="modelValue.messages_speed ?? ''" :options="speedOptions" :aria-label="t('admin.accounts.upstreamBilling.manualApplicability.speed')" data-testid="messages-probe-speed" @update:model-value="update('messages_speed', $event)" />
+      <p class="mt-1 text-xs text-gray-500">{{ t('modelTrace.schedule.speedHint') }}</p>
+    </div>
     <AvailabilityFields v-if="!isTool && !isCache && !isFingerprint" :model-value="modelValue.availability" :supported="!isProbe && modelValue.test_channel !== 'bps'" @update:model-value="updateAvailability" />
   </div>
 </template>
@@ -59,6 +64,7 @@ const cacheLifetimeInvalid = computed(() => (props.modelValue.cache_probe_eviden
 const cacheInput = computed(() => ({ ...defaultUpstreamCacheProbeInput(), ...props.modelValue.cache_probe, model: props.modelId?.trim() ?? props.modelValue.cache_probe?.model ?? '' }))
 const lifetimeInvalid = computed(() => (props.modelValue.tool_call_evidence_valid_for_seconds ?? 0) !== 0 && !validToolCallEvidenceLifetime(props.modelValue.tool_call_evidence_valid_for_seconds))
 const reasoningOptions = computed(() => ['low', 'medium', 'high'].map(value => ({ value, label: t(`admin.accounts.pelicanTest.reasoning${value[0].toUpperCase()}${value.slice(1)}`) })))
+const speedOptions = computed(() => [{ value: '', label: t('admin.groupCacheTest.unspecified') }, { value: 'standard', label: t('admin.accounts.upstreamBilling.manualApplicability.speedStandard') }, { value: 'fast', label: t('admin.accounts.upstreamBilling.manualApplicability.speedFast') }])
 const questionOptions = computed(() => [
   ...['candy', 'pelican'].map(value => ({ value, label: t(`admin.accounts.pelicanTest.${value}Question`) })),
   { value: STATE_PROBE_QUESTION, label: t('admin.accounts.pelicanTest.stateProbeQuestion') },
@@ -76,6 +82,7 @@ function selectQuestion(value: string | number | boolean | null) {
   delete config.cache_probe_evidence_valid_for_seconds
   delete config.modeltrace
   delete config.modeltrace_result
+  delete config.messages_speed
   if (value === MODELTRACE_QUESTION) {
     if (!props.allowModelTrace) return
     emit('update:modelValue', { question_kind: MODELTRACE_QUESTION, prompt: '', reasoning_effort: 'low', parallel_count: 1, test_channel: 'account', modeltrace: { version: 1, evidence_valid_for_seconds: 3600 }, ...(config.rule_name ? { rule_name: config.rule_name } : {}) })
@@ -100,7 +107,13 @@ function selectQuestion(value: string | number | boolean | null) {
   emit('update:modelValue', { ...config, prompt_mode: 'custom', question_kind: value, prompt: questionPrompt(value) })
 }
 function update(key: keyof PelicanTestConfig, value: string | number | boolean | null) {
-  emit('update:modelValue', { ...props.modelValue, [key]: value })
+  const config = { ...props.modelValue, [key]: value }
+  if (key === 'messages_speed') {
+    if (value === '') delete config.messages_speed
+    delete config.modeltrace_result
+    delete config.quality_measurement
+  }
+  emit('update:modelValue', config)
 }
 function updateAvailability(value: AvailabilityPolicy | undefined) {
   emit('update:modelValue', { ...props.modelValue, availability: value })

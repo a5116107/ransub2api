@@ -165,6 +165,10 @@ func assessQualityScopeEvidence(account *Account, scope AvailabilityRequestScope
 		if !target {
 			continue
 		}
+		if native && scope.Protocol == "messages_http" && validMessagesProbeSpeed(p.PelicanConfig.MessagesSpeed) && p.PelicanConfig.MessagesSpeed != scope.Speed {
+			out.OtherScopeRules++
+			continue
+		}
 		r := QualityScopeRuleEvidence{PlanID: p.ID, Status: "unknown", Reason: "evidence_not_observed"}
 		otherModel := func(sample *ScheduledTestResult) bool {
 			if sample == nil || sample.PelicanConfig == nil || sample.PelicanConfig.QualityMeasurement == nil {

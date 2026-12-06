@@ -149,6 +149,9 @@ func nextPlanRun(plan *ScheduledTestPlan, now time.Time) (time.Time, error) {
 		cfg.QualityBatch = nil
 		cfg.PelicanQuestion = nil
 		cfg.ActualPrompt = ""
+		if err := validateMessagesProbeConfig(cfg); err != nil {
+			return time.Time{}, err
+		}
 		if err := validateToolCallPlan(plan); err != nil {
 			return time.Time{}, err
 		}

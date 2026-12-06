@@ -121,6 +121,10 @@ func readAvailabilityReportsInTx(ctx context.Context, tx *sql.Tx, column string,
 			}
 		}
 		plan.report.Configured = plan.config != nil && plan.config.Availability != nil
+		if plan.config != nil && (plan.config.MessagesSpeed != "" || prepared != nil && prepared.IsAnthropic() && prepared.Type == service.AccountTypeAPIKey) {
+			speed := plan.config.MessagesSpeed
+			plan.report.MessagesSpeed = &speed
+		}
 		if plan.report.Configured {
 			if err = readAvailabilityModels(ctx, tx, plan, prepared); err != nil {
 				return nil, err

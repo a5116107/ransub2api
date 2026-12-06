@@ -1,10 +1,14 @@
 package service
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
 
@@ -116,6 +120,78 @@ func TestQualityMessagesBehaviorOptInPreservesLegacyReader(t *testing.T) {
 		other.ThinkingMode, other.ThinkingBudget = mode, 0
 		require.True(t, availabilityEvidenceScopeShapeKnown(other))
 		require.Equal(t, "unknown", AssessModelBehaviorQualityEvidence(account, other, []QualityEvidenceRule{rule}, at, false).Status, "a supported but different thinking mode still cannot reuse the observation")
+	}
+}
+
+func TestQualityMessagesSpeedRulesAreIndependent(t *testing.T) {
+	account, _, rule, at := qualityScopeFixture()
+	account.Platform = PlatformAnthropic
+	account.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
+	request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", nil)
+	request.Header.Set("Anthropic-Version", "2023-06-01")
+	scope := availabilityScopeForRequest(request, []byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"sample"}],"stream":true,"speed":"fast"}`))
+	require.NotNil(t, scope)
+	rule.Plan.PelicanConfig.MessagesSpeed = "fast"
+	rule.Samples[0].PelicanConfig.MessagesSpeed = "fast"
+	rule.Samples[0].PelicanConfig.AvailabilityResult.Scope, rule.Samples[0].PelicanConfig.QualityMeasurement.Scope = scope, scope
+	rule.Samples[0].PelicanConfig.QualityMeasurement.PolicyHash = qualityMeasurementPolicyHash(rule.Samples[0].PelicanConfig)
+	other := rule
+	otherPlan := *rule.Plan
+	otherConfig := *otherPlan.PelicanConfig
+	otherConfig.MessagesSpeed = "standard"
+	otherPlan.ID, otherPlan.PelicanConfig = otherPlan.ID+1, &otherConfig
+	other.Plan, other.Samples = &otherPlan, nil
+	actual := AssessModelBehaviorQualityEvidence(account, *scope, []QualityEvidenceRule{rule, other}, at, false)
+	require.Equal(t, "pass", actual.Status)
+	require.Equal(t, 1, actual.OtherScopeRules)
+	require.Equal(t, 1, actual.RuleCount)
+	legacy := qualityMeasurementHash([]any{qualityMeasurementVersion, otherConfig.Quality, otherConfig.ModelIDs, otherConfig.ParallelCount})
+	otherConfig.MessagesSpeed = ""
+	require.Equal(t, legacy, qualityMeasurementPolicyHash(&otherConfig), "omitted speed preserves the historical policy hash byte-for-byte")
+	rule.Samples[0].PelicanConfig.MessagesSpeed = "standard"
+	require.NotEqual(t, "pass", AssessModelBehaviorQualityEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false).Status)
+}
+
+func TestMessagesSpeedQualityPhysicalHTTP(t *testing.T) {
+	for _, speed := range []string{"standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var body map[string]any
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				require.Equal(t, speed, body["speed"])
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":4}}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"21\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n")
+			}))
+			t.Cleanup(server.Close)
+			svc, budget := cacheProbeHTTPFixture(server.Client().Do)
+			account := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo).account
+			account.Platform = PlatformAnthropic
+			account.Credentials = map[string]any{"api_key": "speed-fixture", "base_url": server.URL, "model_mapping": map[string]any{"public-model": "claude-sonnet-4-6"}}
+			cfg := &PelicanTestConfig{QuestionKind: "candy", Prompt: "bounded question", ReasoningEffort: "high", ParallelCount: 1, MessagesSpeed: speed}
+			result, err := svc.RunPelicanBackground(t.Context(), account.ID, "public-model", cfg)
+			require.NoError(t, err)
+			require.Equal(t, "success", result.Status)
+			require.Equal(t, 1, calls)
+			require.Equal(t, speed, result.PelicanConfig.AvailabilityResult.Scope.Speed)
+			require.Equal(t, 6, result.PelicanConfig.AvailabilityResult.Scope.Version)
+			require.Len(t, budget.usages, 1)
+			require.EqualValues(t, 7, budget.usages[0].Tokens)
+			require.True(t, budget.usages[0].Reported)
+			// Grading is unchanged: reuse its existing isolated known-grader
+			// fixture, while the transport/usage/private binding above is real.
+			plan, graded := qualityMeasurementFixture()
+			cfg.Quality = plan.PelicanConfig.Quality
+			cfg.Quality.EvidenceValidForSeconds = 300
+			plan.PelicanConfig, plan.AccountID = result.PelicanConfig, account.ID
+			result.PelicanConfig.Quality, result.QualityJudgment = cfg.Quality, graded.QualityJudgment
+			recordQualityMeasurement(plan, result)
+			require.NotNil(t, result.QualityRouteEvidence)
+			require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+			valid := AssessQualityMeasurementValidity(result, plan.UpdatedAt, true, result.FinishedAt.Add(time.Second))
+			require.Equal(t, "within_window", valid.Status)
+		})
 	}
 }
 

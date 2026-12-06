@@ -466,6 +466,17 @@ func TestModelTraceScheduledNativeProtocolsPostgres(t *testing.T) {
 		case "/v1/chat/completions":
 			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n", text)
 		case "/v1/messages":
+			var body map[string]any
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				invalid.Add(1)
+				http.Error(w, "invalid local request body", http.StatusBadRequest)
+				return
+			}
+			if speed, exists := body["speed"]; exists && speed != "standard" && speed != "fast" {
+				invalid.Add(1)
+				http.Error(w, "invalid local speed", http.StatusBadRequest)
+				return
+			}
 			_, _ = fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":4}}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":%s}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n", text)
 		default:
 			invalid.Add(1)
@@ -480,25 +491,41 @@ func TestModelTraceScheduledNativeProtocolsPostgres(t *testing.T) {
 		protocol string
 	}
 	var saved []expected
-	for _, protocol := range []string{"responses_http", "chat_http", "messages_http", "gemini_http"} {
+	var messagesAccount int64
+	for _, protocol := range []string{"responses_http", "chat_http", "messages_http", "gemini_http", "messages_standard", "messages_fast"} {
+		speed := ""
 		a := &service.Account{Name: protocol, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Concurrency: 1,
 			Credentials: map[string]any{"base_url": server.URL, "api_key": "protocol-fixture", "model_mapping": map[string]any{"public-model": "gpt-6-astra"}}}
 		if protocol == "chat_http" {
 			a.Extra = map[string]any{"openai_responses_supported": false}
 		}
-		if protocol == "messages_http" {
+		if strings.HasPrefix(protocol, "messages_") {
 			a.Platform = service.PlatformAnthropic
 			a.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
+			if protocol != "messages_http" {
+				speed = strings.TrimPrefix(protocol, "messages_")
+			}
 		}
 		if protocol == "gemini_http" {
 			a.Platform = service.PlatformGemini
 			a.Credentials["model_mapping"] = map[string]any{"public-model": "gemini-3-pro-preview"}
 		}
 		require.NoError(t, accounts.Create(ctx, a))
+		if protocol == "messages_http" {
+			messagesAccount = a.ID
+		}
 		plan, createErr := scheduled.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: a.ID, ModelID: "public-model", Enabled: true, CronExpression: "0 0 1 1 *", MaxResults: 10,
-			PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.ModelTraceQuestionKind, ParallelCount: 1, ReasoningEffort: "low", ModelTrace: &service.ModelTraceProbeSettings{Version: 1, EvidenceValidForSeconds: 3600}}})
+			PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.ModelTraceQuestionKind, ParallelCount: 1, ReasoningEffort: "low", MessagesSpeed: speed, ModelTrace: &service.ModelTraceProbeSettings{Version: 1, EvidenceValidForSeconds: 3600}}})
 		require.NoError(t, createErr)
 		saved = append(saved, expected{plan, protocol})
+		_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=now()-interval '1 minute' WHERE id=$1`, plan.ID)
+		require.NoError(t, err)
+	}
+	for _, speed := range []string{"", "standard", "fast"} {
+		plan, createErr := scheduled.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: messagesAccount, ModelID: "public-model", Enabled: true, CronExpression: "0 0 1 1 *", MaxResults: 10,
+			PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "bounded question", ParallelCount: 1, ReasoningEffort: "low", MessagesSpeed: speed, Availability: &service.AvailabilityPolicy{ValidForSeconds: 3600}}})
+		require.NoError(t, createErr)
+		saved = append(saved, expected{plan, "availability_" + speed})
 		_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=now()-interval '1 minute' WHERE id=$1`, plan.ID)
 		require.NoError(t, err)
 	}
@@ -512,16 +539,18 @@ func TestModelTraceScheduledNativeProtocolsPostgres(t *testing.T) {
 	tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
 	runner := service.NewScheduledTestRunnerService(plans, scheduled, tester, nil, cfg)
 	t.Cleanup(runner.Stop)
-	runner.Start()
-	require.Eventually(t, func() bool {
-		for _, item := range saved {
-			current, loadErr := plans.GetByID(ctx, item.plan.ID)
-			if loadErr != nil || current.LastRunAt == nil || current.RunningUntil != nil {
-				return false
-			}
-		}
-		return true
-	}, 90*time.Second, 50*time.Millisecond)
+	for _, item := range saved {
+		// The native same-account lease deliberately skips concurrent due
+		// plans. Drive the original claim/execute/finish sequentially rather
+		// than waiting three wall-clock minutes for this isolated fixture.
+		due, loadErr := plans.GetByID(ctx, item.plan.ID)
+		require.NoError(t, loadErr)
+		require.True(t, runner.RunQuotaScheduledPlanForTesting(ctx, due), "original claim for %s", item.protocol)
+		current, loadErr := plans.GetByID(ctx, item.plan.ID)
+		require.NoError(t, loadErr)
+		require.NotNil(t, current.LastRunAt)
+		require.Nil(t, current.RunningUntil)
+	}
 	runner.Stop()
 	for _, item := range saved {
 		history, readErr := results.ListByPlanID(ctx, item.plan.ID, 10)
@@ -529,6 +558,11 @@ func TestModelTraceScheduledNativeProtocolsPostgres(t *testing.T) {
 		require.Len(t, history, 1)
 		detail, readErr := repository.NewScheduledTestResultRepository(db).GetResult(ctx, item.plan.ID, history[0].ID)
 		require.NoError(t, readErr)
+		if strings.HasPrefix(item.protocol, "availability_") {
+			require.Equal(t, "success", detail.Status)
+			require.Equal(t, strings.TrimPrefix(item.protocol, "availability_"), detail.PelicanConfig.AvailabilityResult.Scope.Speed)
+			continue
+		}
 		run := detail.PelicanConfig.ModelTraceResult
 		if item.protocol == "gemini_http" {
 			require.Equal(t, "skipped", detail.Status)
@@ -550,16 +584,53 @@ func TestModelTraceScheduledNativeProtocolsPostgres(t *testing.T) {
 		}
 		require.Equal(t, "complete", run.Status)
 		require.NotNil(t, run.Scope, item.protocol)
-		require.Equal(t, item.protocol, run.Scope.Protocol)
+		if item.protocol == "messages_standard" || item.protocol == "messages_fast" {
+			require.Equal(t, "messages_http", run.Scope.Protocol)
+			require.Equal(t, strings.TrimPrefix(item.protocol, "messages_"), run.Scope.Speed)
+			require.Equal(t, 6, run.Scope.Version)
+			require.Equal(t, run.Scope.Speed, detail.PelicanConfig.MessagesSpeed)
+			if fixture := os.Getenv("SUB2API_TEST_MESSAGES_SPEED_FINGERPRINT"); fixture != "" && item.protocol == "messages_fast" {
+				raw, encodeErr := json.Marshal(detail)
+				require.NoError(t, encodeErr)
+				require.NoError(t, os.WriteFile(fixture, raw, 0600))
+			}
+		} else {
+			require.Equal(t, item.protocol, run.Scope.Protocol)
+		}
 		require.Equal(t, "matching", detail.ModelTraceValidity.Route.Status)
 		require.Equal(t, "unknown", detail.ModelTraceValidity.Identity)
 		require.Equal(t, "unknown", detail.ModelTraceValidity.State)
 	}
-	require.EqualValues(t, 9, calls.Load())
+	require.EqualValues(t, 18, calls.Load())
 	require.Zero(t, invalid.Load())
 	summary, err := budget.Summary(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, 9, summary.DayUsed)
-	require.EqualValues(t, 63, summary.DayTokens)
+	require.EqualValues(t, 18, summary.DayUsed)
+	require.EqualValues(t, 126, summary.DayTokens)
 	require.Zero(t, summary.ActiveRequests)
+	account, err := accounts.GetByID(ctx, messagesAccount)
+	require.NoError(t, err)
+	var reports []*service.AvailabilityReport
+	require.Eventually(t, func() bool {
+		reports, err = plans.ReadAccountAvailability(ctx, account)
+		if err != nil {
+			return false
+		}
+		for _, report := range reports {
+			if report.Configured && (len(report.Models) == 0 || report.Models[0].Status != "pass") {
+				return false
+			}
+		}
+		return true
+	}, 10*time.Second, 50*time.Millisecond)
+	for _, report := range reports {
+		if !report.Configured {
+			continue
+		}
+		require.NotNil(t, report.MessagesSpeed)
+		scope := report.Models[0].Decision.Scope
+		evidence := service.AssessAvailabilityScopeEvidence(account, scope, reports, report.EvaluatedAt)
+		require.Equal(t, "pass", evidence.Status)
+		require.Equal(t, 1, evidence.RuleCount, "the three speed plans must remain independent on the same account")
+	}
 }

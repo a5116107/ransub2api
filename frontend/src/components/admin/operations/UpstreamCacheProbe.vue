@@ -82,7 +82,7 @@ function invalidateResult(stopped: boolean) {
 }
 function stop() { controller?.abort() }
 function download() { if (result.value) saveAs(new Blob([JSON.stringify(result.value, null, 2)], { type: 'application/json' }), 'upstream-cache-probe.json') }
-watch(platform, () => { settings.value.service_tier = ''; settings.value.reasoning_effort = '' })
+watch(platform, () => { settings.value.service_tier = ''; settings.value.reasoning_effort = ''; delete settings.value.speed })
 watch(() => auth.user?.id, () => { generation++; runGeneration++; controller?.abort(); loadController?.abort(); busy.value = false; showSchedule.value = false; error.value = ''; accounts.value = []; result.value = null; accountId.value = null; if (active && auth.isAdmin) void loadAccounts() })
 onMounted(() => { if (auth.isAdmin) void loadAccounts() })
 onBeforeUnmount(() => { active = false; generation++; runGeneration++; controller?.abort(); loadController?.abort() })

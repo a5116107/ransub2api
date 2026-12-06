@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // --- Plan Repository ---
@@ -748,12 +749,27 @@ func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, result
 		}
 	}
 	if out.PelicanConfig != nil && (out.PelicanConfig.QuestionKind == service.ModelTraceQuestionKind || out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind) {
+		speed, nativeMessages := out.PelicanConfig.MessagesSpeed, out.PelicanConfig.MessagesSpeed != ""
+		path := []string{"messages_speed"}
+		if cfg := out.PelicanConfig; cfg.QuestionKind == service.UpstreamCacheQuestionKind && cfg.CacheProbe != nil {
+			speed, path = cfg.CacheProbe.Speed, []string{"cache_probe", "speed"}
+			if run := cfg.CacheProbeResult; run != nil && len(run.Rounds) > 0 && run.Rounds[0].Scope != nil {
+				nativeMessages = run.Rounds[0].Scope.Protocol == "messages_http"
+			}
+		} else if run := cfg.ModelTraceResult; run != nil && run.Scope != nil {
+			nativeMessages = run.Scope.Protocol == "messages_http"
+		}
+		// Failures may precede a full result snapshot. Resolve an omitted
+		// selector from that plan instead of treating it as unspecified speed;
+		// explicit invalid JSON values remain conservative across all scopes.
 		var latestID int64
 		if err = tx.QueryRowContext(ctx, `SELECT r.id,(SELECT max(active.running_until) FROM scheduled_test_plans active
- WHERE active.account_id=$1 AND active.model_id=$3 AND active.pelican_config->>'question_kind'=$2)
+ WHERE active.account_id=$1 AND active.model_id=$3 AND active.pelican_config->>'question_kind'=$2
+ AND (NOT $4 OR COALESCE(active.pelican_config#>>$6,'')=$5 OR COALESCE(active.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(active.pelican_config#>$6)<>'string'))
  FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
  WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
- ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, accountID, out.PelicanConfig.QuestionKind, out.PelicanConfig.ModelID).Scan(&latestID, &probeRunningUntil); err != nil {
+ AND (NOT $4 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'')=$5 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(COALESCE(r.pelican_config#>$6,p.pelican_config#>$6))<>'string')
+ ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, accountID, out.PelicanConfig.QuestionKind, out.PelicanConfig.ModelID, nativeMessages, speed, pq.Array(path)).Scan(&latestID, &probeRunningUntil); err != nil {
 			return nil, err
 		}
 		probeLatest = latestID == out.ID

@@ -41,7 +41,7 @@ func (e *QualityRouteEvidence) matchesCacheProbeResult(result *ScheduledTestResu
 		return false
 	}
 	for _, round := range run.Rounds {
-		if round.Status != "completed" || round.Scope == nil || run.Rounds[0].Scope == nil || *round.Scope != *run.Rounds[0].Scope {
+		if round.Status != "completed" || round.Scope == nil || run.Rounds[0].Scope == nil || *round.Scope != *run.Rounds[0].Scope || round.Scope.Speed != run.Settings.Speed {
 			return false
 		}
 	}
@@ -93,6 +93,7 @@ func validateUpstreamCachePlan(plan *ScheduledTestPlan) error {
 		return nil
 	}
 	if cfg.CacheProbe == nil || cfg.Quality != nil || cfg.Availability != nil || plan.AutoRecover || cfg.TestChannel == "bps" ||
+		cfg.MessagesSpeed != "" ||
 		cfg.ParallelCount != 1 || len(cfg.ModelIDs) != 0 || cfg.PromptMode != "" || cfg.ToolCallTokenBudget != 0 || cfg.ToolCallEvidenceValidForSeconds != 0 ||
 		cfg.CacheProbeEvidenceValidForSeconds != 0 && !validMeasurementEvidenceLifetime(cfg.CacheProbeEvidenceValidForSeconds) {
 		return fmt.Errorf("upstream-cache plans require one model, one sample and no quality, availability or recovery actions")

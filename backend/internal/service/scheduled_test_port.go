@@ -7,6 +7,8 @@ import (
 
 // PelicanTestConfig stores intelligence test inputs; a missing kind preserves legacy HTML plans.
 type PelicanTestConfig struct {
+	// Explicit native Messages speed; omission preserves the original request.
+	MessagesSpeed                     string                   `json:"messages_speed,omitempty"`
 	ModelTrace                        *ModelTraceProbeSettings `json:"modeltrace,omitempty"`
 	ModelTraceResult                  *ModelTraceResult        `json:"modeltrace_result,omitempty"`
 	CacheProbe                        *UpstreamCacheProbeInput `json:"cache_probe,omitempty"`

@@ -3054,6 +3054,7 @@ export interface PelicanQuestion {
 }
 
 export interface PelicanTestConfig {
+  messages_speed?: '' | 'standard' | 'fast'
   modeltrace?: ModelTraceProbeSettings
   modeltrace_result?: ModelTraceResult | null
   cache_probe?: UpstreamCacheProbeInput

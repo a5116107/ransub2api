@@ -466,6 +466,33 @@ func TestAvailabilityMessagesSpeedScope(t *testing.T) {
 	require.Nil(t, parse(strings.TrimSuffix(base, "}")+`,"speed":"fast","speed":"standard"}`))
 }
 
+func TestAvailabilityMessagesSpeedRulesDoNotRevokeEachOther(t *testing.T) {
+	account := &Account{ID: 901, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+	for _, speed := range []string{"standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", nil)
+			scope := availabilityScopeForRequest(request, []byte(`{"model":"target","messages":[{"role":"user","content":"probe"}],"stream":true,"speed":"`+speed+`"}`))
+			require.NotNil(t, scope)
+			good := availabilityAdmissionPass(account.ID, "target")
+			good.MessagesSpeed, good.Models[0].Decision.Scope = &speed, scope
+			otherSpeed := "standard"
+			if speed == otherSpeed {
+				otherSpeed = "fast"
+			}
+			other := availabilityAdmissionPass(account.ID, "target")
+			other.MessagesSpeed, other.Enabled = &otherSpeed, false
+			at := good.EvaluatedAt.Add(time.Second)
+			out := AssessAvailabilityScopeEvidence(account, scope, []*AvailabilityReport{good, other}, at)
+			require.Equal(t, "pass", out.Status)
+			require.Equal(t, 1, out.RuleCount)
+			other.MessagesSpeed = &speed
+			require.Equal(t, "unknown", AssessAvailabilityScopeEvidence(account, scope, []*AvailabilityReport{good, other}, at).Status, "a paused rule of this speed still denies the request")
+			other.MessagesSpeed = nil
+			require.Equal(t, "unknown", AssessAvailabilityScopeEvidence(account, scope, []*AvailabilityReport{good, other}, at).Status, "an old or unbound report does not become unrelated evidence")
+		})
+	}
+}
+
 func TestAvailabilityBPSProbeScopeAndAdmission(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 	account := excelAccount()

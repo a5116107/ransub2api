@@ -26,6 +26,7 @@ type UpstreamCacheProbeInput struct {
 	TimeoutSeconds  int    `json:"timeout_seconds"`
 	ReasoningEffort string `json:"reasoning_effort"`
 	ServiceTier     string `json:"service_tier"`
+	Speed           string `json:"speed,omitempty"`
 }
 
 func (p UpstreamCacheProbeInput) Validate() error {
@@ -33,7 +34,7 @@ func (p UpstreamCacheProbeInput) Validate() error {
 		len(p.IntervalsMS) < 1 || len(p.IntervalsMS) > 5 || p.PrefixBlocks < 16 || p.PrefixBlocks > 128 ||
 		p.TimeoutSeconds < 10 || p.TimeoutSeconds > 120 ||
 		p.ReasoningEffort == "ultra" || p.ReasoningEffort != "" && normalizePelicanReasoningEffort(p.ReasoningEffort) != p.ReasoningEffort ||
-		p.ServiceTier != "" && p.ServiceTier != "default" && p.ServiceTier != "priority" && p.ServiceTier != "auto" && p.ServiceTier != "standard_only" {
+		p.ServiceTier != "" && p.ServiceTier != "default" && p.ServiceTier != "priority" && p.ServiceTier != "auto" && p.ServiceTier != "standard_only" || !validMessagesProbeSpeed(p.Speed) {
 		return infraerrors.BadRequest("INVALID_UPSTREAM_CACHE_PROBE", "invalid upstream cache probe settings")
 	}
 	for _, interval := range p.IntervalsMS {
@@ -281,6 +282,9 @@ func (s *AccountTestService) upstreamCacheProbeAccount(account *Account, model s
 }
 
 func upstreamCacheProbeOptionsSupported(account *Account, input UpstreamCacheProbeInput) bool {
+	if input.Speed != "" && !account.IsAnthropic() {
+		return false
+	}
 	if account.IsGemini() {
 		model := account.GetMappedModel(input.Model)
 		return input.ServiceTier == "" && (input.ReasoningEffort == "" ||
@@ -392,7 +396,7 @@ func admitUpstreamCacheProbePhysical(request *http.Request) error {
 	payload, confirmed := availabilityRequestPayload(request)
 	scope := availabilityScopeForRequest(request, payload)
 	if !confirmed || route == nil || route.Fingerprint != hex.EncodeToString(runtime.fingerprint[:]) || scope == nil ||
-		scope.Model != account.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != "text" ||
+		scope.Model != account.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != "text" || scope.Speed != runtime.input.Speed ||
 		(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "messages_http" && scope.Protocol != "gemini_http") ||
 		runtime.expectedScope != nil && *runtime.expectedScope != *scope {
 		return runtime.stop("scope_or_identity_unconfirmed")
@@ -478,7 +482,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		observation := &availabilityProbeObservation{}
 		probeCtx = context.WithValue(probeCtx, availabilityProbeSnapshotKey{}, observation)
 		probeCtx = context.WithValue(probeCtx, pelicanTestUsageKey{}, &pelicanTestUsageCollector{})
-		probeCtx = withPelicanTestOptions(probeCtx, pelicanTestOptions{observeOnly: true})
+		probeCtx = withPelicanTestOptions(probeCtx, pelicanTestOptions{observeOnly: true, messagesSpeed: input.Speed})
 		recorder := &pelicanRecorder{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = (&http.Request{Header: make(http.Header)}).WithContext(probeCtx)
@@ -522,7 +526,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 			run.BudgetDeferral = denial
 		case testErr != nil || probe.Status != "pass":
 			round.Status, round.Reason = "failed", probe.Reason
-		case probe.AttemptCount != 1 || runtime.physical.Load() != 1 || probe.route == nil || probe.route.Fingerprint != hex.EncodeToString(fingerprint[:]) || round.Scope == nil:
+		case probe.AttemptCount != 1 || runtime.physical.Load() != 1 || probe.route == nil || probe.route.Fingerprint != hex.EncodeToString(fingerprint[:]) || round.Scope == nil || round.Scope.Speed != input.Speed:
 			round.Reason = "scope_or_identity_unconfirmed"
 		case expectedScope != nil && *expectedScope != *round.Scope:
 			round.Reason = "scope_changed"

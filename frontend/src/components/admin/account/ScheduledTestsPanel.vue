@@ -423,8 +423,9 @@
                   {{ t('admin.accounts.pelicanTest.preview') }}
                 </button>
                 <MonitoringProbeBudgetNotice v-if="result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && result.pelican_config?.question_kind !== MODELTRACE_QUESTION && resultBudgetDeferral(result)" :deferral="resultBudgetDeferral(result)!" :title="t('modelTrace.budgetPaused')" class="mt-2" data-testid="scheduled-budget-deferral" />
+                <p v-if="resultSpeedDeferral(result)" class="mt-2 text-xs text-amber-800 dark:text-amber-200" role="status" data-testid="scheduled-speed-deferral">{{ resultSpeedDeferral(result) }}</p>
                 <!-- Response / Error (collapsible) -->
-                <div v-if="result.error_message && result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && result.pelican_config?.question_kind !== MODELTRACE_QUESTION && stateProbeVerdict(result) !== 'degraded' && !resultBudgetDeferral(result)" class="mt-2">
+                <div v-if="result.error_message && result.pelican_config?.question_kind !== UPSTREAM_CACHE_QUESTION && result.pelican_config?.question_kind !== MODELTRACE_QUESTION && stateProbeVerdict(result) !== 'degraded' && !resultBudgetDeferral(result) && !resultSpeedDeferral(result)" class="mt-2">
                   <div
                     class="cursor-pointer text-xs font-medium text-red-600 dark:text-red-400"
                     @click="toggleResultDetail(result.id)"
@@ -521,7 +522,14 @@ const probeVerdictClass: Record<StateProbeVerdict, string> = {
   inconclusive: 'bg-gray-100 text-gray-600 dark:bg-dark-600 dark:text-gray-300'
 }
 const resultBudgetDeferral = (result: ScheduledTestResult) => result.budget_deferral ?? result.quality_judgment?.budget_deferral
+const resultSpeedDeferral = (result: ScheduledTestResult) => {
+  if (result.status !== 'skipped' || !result.pelican_config?.messages_speed) return ''
+  if (result.error_message === 'messages_speed_route_deferred') return t('modelTrace.schedule.speedRouteDeferred')
+  if (result.error_message === 'messages_speed_configuration_invalid') return t('modelTrace.schedule.speedConfigInvalid')
+  return ''
+}
 const statusClass = (result: ScheduledTestResult) => {
+  if (resultSpeedDeferral(result)) return probeVerdictClass.inconclusive
   if (result.pelican_config?.question_kind === MODELTRACE_QUESTION || result.pelican_config?.question_kind === UPSTREAM_CACHE_QUESTION) return probeVerdictClass.inconclusive
   if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) {
     const verdict = toolCallVerdict(result.pelican_config.tool_call_result)
@@ -535,6 +543,7 @@ const statusClass = (result: ScheduledTestResult) => {
   return 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-400'
 }
 const statusLabel = (result: ScheduledTestResult) => {
+  if (resultSpeedDeferral(result)) return t('admin.scheduledTests.deferred')
   if (result.pelican_config?.question_kind === MODELTRACE_QUESTION) return t('modelTrace.schedule.title')
   if (result.pelican_config?.question_kind === UPSTREAM_CACHE_QUESTION) return t('admin.groupCacheTest.upstream.schedule.observation')
   if (result.pelican_config?.question_kind === TOOL_CALL_QUESTION) return t(`admin.accounts.pelicanTest.tool.${toolCallVerdict(result.pelican_config.tool_call_result)}`)
@@ -624,6 +633,8 @@ const newConfig = computed(() => configForModel(newPelican.value, newModel.value
 const editConfig = computed(() => configForModel(editPelican.value, editModel.value))
 
 function pelicanAvailabilityValid(config: PelicanTestConfig) {
+  if (config.messages_speed && (!['standard', 'fast'].includes(config.messages_speed) || props.accountPlatform !== 'anthropic' || props.accountType !== 'apikey' || config.test_channel === 'bps' || [UPSTREAM_CACHE_QUESTION, TOOL_CALL_QUESTION, STATE_PROBE_QUESTION, 'ciallo'].includes(config.question_kind ?? ''))) return false
+  if (config.cache_probe?.speed && (props.accountPlatform !== 'anthropic' || props.accountType !== 'apikey')) return false
   if (config.question_kind !== UPSTREAM_CACHE_QUESTION && (config.cache_probe_evidence_valid_for_seconds ?? 0) !== 0) return false
   if (config.question_kind === MODELTRACE_QUESTION) return modelTraceSupported.value && config.modeltrace?.version === 1 && (config.modeltrace.evidence_valid_for_seconds === 0 || validToolCallEvidenceLifetime(config.modeltrace.evidence_valid_for_seconds)) &&
     !config.quality && !config.availability && !config.cache_probe && !config.prompt_mode && config.parallel_count === 1 && !config.model_ids?.length && config.test_channel !== 'bps'

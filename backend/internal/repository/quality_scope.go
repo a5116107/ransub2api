@@ -146,7 +146,7 @@ func readMonitoringProbeScopeInTx(ctx context.Context, tx *sql.Tx, account *serv
 	if account == nil {
 		return nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT p.model_id,p.running_until,p.id,r.id,r.model_id,r.started_at
+	rows, err := tx.QueryContext(ctx, `SELECT p.model_id,p.running_until,p.id,r.id,r.model_id,r.started_at,p.pelican_config
  FROM scheduled_test_plans p LEFT JOIN LATERAL (
  SELECT id,pelican_config->>'model_id' AS model_id,started_at FROM scheduled_test_results
  WHERE plan_id=p.id AND pelican_config->>'question_kind'=$2 ORDER BY started_at DESC,id DESC LIMIT 1
@@ -165,10 +165,28 @@ func readMonitoringProbeScopeInTx(ctx context.Context, tx *sql.Tx, account *serv
 		var lease, started sql.NullTime
 		var id int64
 		var sampleID sql.NullInt64
-		if err = rows.Scan(&currentModel, &lease, &id, &sampleID, &publicModel, &started); err != nil {
+		var rawConfig []byte
+		if err = rows.Scan(&currentModel, &lease, &id, &sampleID, &publicModel, &started, &rawConfig); err != nil {
 			break
 		}
 		count++
+		// Explicit native speed plans target separate wire scopes. A newer
+		// standard round must not supersede a current fast round (or reverse).
+		// Malformed/changed-kind rules retain the original conservative fence.
+		if scope.Protocol == "messages_http" {
+			var cfg service.PelicanTestConfig
+			if json.Unmarshal(rawConfig, &cfg) == nil && cfg.QuestionKind == kind {
+				speed, known := "", false
+				if kind == service.ModelTraceQuestionKind && cfg.ModelTrace != nil && cfg.ModelTrace.Validate() == nil {
+					speed, known = cfg.MessagesSpeed, true
+				} else if kind == service.UpstreamCacheQuestionKind && cfg.CacheProbe != nil && cfg.CacheProbe.Validate() == nil && cfg.MessagesSpeed == "" {
+					speed, known = cfg.CacheProbe.Speed, true
+				}
+				if known && (speed == "" || speed == "standard" || speed == "fast") && speed != scope.Speed {
+					continue
+				}
+			}
+		}
 		if service.AvailabilityModelForAccount(account, currentModel) == scope.Model && lease.Valid && (!running.Valid || lease.Time.After(running.Time)) {
 			running = lease
 		}

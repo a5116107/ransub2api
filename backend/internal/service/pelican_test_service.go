@@ -25,6 +25,7 @@ type pelicanTestOptions struct {
 	qualityBatch          *QualityBatchEvidence
 	prompt                string
 	reasoningEffort       string
+	messagesSpeed         string
 	testChannel           string
 	observeOnly           bool
 }
@@ -37,6 +38,28 @@ func withPelicanTestOptions(ctx context.Context, options pelicanTestOptions) con
 func pelicanTestOptionsFromContext(ctx context.Context) (pelicanTestOptions, bool) {
 	options, ok := ctx.Value(pelicanTestContextKey{}).(pelicanTestOptions)
 	return options, ok
+}
+
+func validMessagesProbeSpeed(speed string) bool {
+	return speed == "" || speed == "standard" || speed == "fast"
+}
+
+func validateMessagesProbeConfig(cfg *PelicanTestConfig) error {
+	if cfg == nil || cfg.MessagesSpeed == "" {
+		return nil
+	}
+	if !validMessagesProbeSpeed(cfg.MessagesSpeed) || isUpstreamCachePlan(cfg) || isToolCallPlan(cfg) || isOpenAICodexStateProbePlan(cfg) ||
+		cfg.QuestionKind == QualityCialloQuestionKind || cfg.TestChannel == "bps" {
+		return fmt.Errorf("messages_speed requires standard or fast on a native answer or ModelTrace plan; cache plans use cache_probe.speed")
+	}
+	return nil
+}
+
+func (s *AccountTestService) nativeMessagesProbeSpeedAccount(account *Account) bool {
+	return account != nil && account.IsAnthropic() && account.Type == AccountTypeAPIKey && account.ParentAccountID == nil &&
+		account.AuthConnectionID == "" && !account.HasManagedOpenAIConnections() && !account.RoutesProtocolByInbound() && !account.gatewayProtocolsPending() &&
+		!account.IsSyntheticUITest() && !account.IsCredentialShadow() && !account.IsAnthropicMimicClaudeCodeEnabled() && !account.IsAnthropicStripClaudeCodeIdentityEnabled() &&
+		(s.pluginManager == nil || !s.pluginManager.ShouldRouteOpenAIOAuth(account))
 }
 
 // Record the chosen test path and mapped target, never credentials or URLs.
