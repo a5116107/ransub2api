@@ -295,7 +295,13 @@ func (h *ChannelHandler) ProcurementManagement(c *gin.Context) {
 			respondError(err)
 			return
 		}
-		out, err := repo.PreviewProcurementManagement(ctx, id, command.AccountIDs, service.ProcurementManagementEvidence{ExpandedSources: command.Version == 2, DiscoverSources: command.DiscoverSources, PrepareAuto: command.PrepareAuto, ReviewSaved: command.ReviewSaved, ReconcileSaved: command.ReconcileSaved, Scopes: command.Scopes, Pricing: h.channelService.ProcurementComponentPrice})
+		evidence := service.ProcurementManagementEvidence{ExpandedSources: command.Version == 2, DiscoverSources: command.DiscoverSources, PrepareAuto: command.PrepareAuto, ReviewSaved: command.ReviewSaved, ReconcileSaved: command.ReconcileSaved, Scopes: command.Scopes, Pricing: h.channelService.ProcurementComponentPrice}
+		if command.ReviewSaved {
+			evidence.ObserveKeyCapacity = func(ctx context.Context, accounts []service.Account) map[int64]service.UpstreamKeyCapacity {
+				return service.ObserveAccountUpstreamKeyCapacity(ctx, h.keyCapacityReader, accounts)
+			}
+		}
+		out, err := repo.PreviewProcurementManagement(ctx, id, command.AccountIDs, evidence)
 		if err != nil {
 			respondError(err)
 			return

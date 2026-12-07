@@ -64,6 +64,13 @@
         <p v-if="managementReconciliation.version === 7 || managementState?.version === 5" class="text-xs text-gray-500" data-testid="management-expanded-capacity">{{ t(`${p}.authorization.reconciliation.expandedCapacity`) }}</p>
         <p v-if="reconciliationExpired" role="status" class="text-sm text-amber-800 dark:text-amber-300" data-testid="management-reconciliation-expired">{{ t(`${p}.authorization.reconciliation.expired`) }}</p>
         <template v-else>
+          <section v-if="managementReconciliation.current_supply" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="management-current-supply">
+            <h5 class="font-medium">{{ t(`${p}.authorization.supply.title`) }}</h5>
+            <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.policy`) }}</p>
+            <p v-if="currentSupply?.state === 'observed'" data-testid="management-current-supply-summary" class="text-sm">{{ t(`${p}.authorization.supply.summary`, { qualified: currentSupply.scopes.filter(s => s.state === 'qualified_member').length, total: currentSupply.scopes.length }) }}</p>
+            <p v-else role="status" class="text-sm text-amber-800 dark:text-amber-300">{{ t(`${p}.authorization.supply.unavailable`) }}</p>
+            <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.boundary`) }}</p>
+          </section>
           <dl class="grid min-w-0 grid-cols-2 gap-2 lg:grid-cols-5" data-testid="management-reconciliation-counts">
             <div v-for="operation in reconciliationOperations" :key="operation" class="min-w-0 rounded-lg border border-gray-200 p-2 dark:border-dark-600">
               <dt class="break-words text-xs text-gray-500">{{ t(`${p}.authorization.reconciliation.${automaticReview ? 'autoOperations' : 'operations'}.${operation}`) }}</dt>
@@ -85,6 +92,11 @@
                 <p v-for="protection in managementReconciliation.memberships.find(m => m.account_id === change.account_id)?.protections" :key="protection">{{ t(`${p}.authorization.protections.${protection}`) }}</p>
                 <div v-for="check in change.checks" :key="check.scope_index" class="min-w-0 space-y-2 border-t border-gray-200 pt-2 dark:border-dark-600" data-testid="management-reconciliation-check">
                   <p class="break-words font-medium">{{ managementReconciliation.scopes?.[check.scope_index]?.request.public_model }} · {{ t(`${p}.authorization.reconciliation.gates.${check.state}`) }}</p>
+                  <div v-if="currentSupplyByScope.get(check.scope_index)" class="space-y-1" data-testid="management-current-supply-scope">
+                    <p class="font-medium" :class="currentSupplyByScope.get(check.scope_index)!.state === 'evidence_failed' ? 'text-red-700 dark:text-red-300' : 'text-gray-700 dark:text-gray-300'">{{ t(`${p}.authorization.supply.states.${currentSupplyByScope.get(check.scope_index)!.state}`) }}</p>
+                    <p class="break-words text-xs text-gray-500 dark:text-gray-400">{{ managementReconciliation.scopes?.[check.scope_index]?.request.scope.protocol }} · {{ managementReconciliation.scopes?.[check.scope_index]?.request.scope.service_tier }} · {{ managementReconciliation.scopes?.[check.scope_index]?.request.scope.reasoning_effort }}</p>
+                    <p class="text-xs text-gray-500 dark:text-gray-400" data-testid="management-current-supply-capacity">{{ upstreamKeyCapacityLabel(currentSupplyByScope.get(check.scope_index)!.upstream_key_capacity, t) }}</p>
+                  </div>
                   <p>{{ t(`${p}.authorization.reconciliation.reasons.${check.reason}`) }}</p>
                   <ProcurementEvaluatedGates v-if="check.review" :item="check.review" :observed-now="reconciliationObservedNow" />
                 </div>
@@ -336,7 +348,8 @@ import { list as listGroups } from '@/api/admin/groups'
 import { listQualityPresets, type QualityRulePreset } from '@/api/admin/accountQuality'
 import { applyProcurementRecipe, previewProcurementProductImpact, readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementPreview, type ProcurementManagementState, type ProcurementProductImpact, type ProcurementRecipeApplication } from '@/api/admin/procurementCatalog'
 import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
-import { validProcurementProductImpact, validProcurementManagementState, validProcurementManagementPreview, validProcurementManagementReconciliation, observationRecipePreset } from '@/utils/procurementProductImpact'
+import { validProcurementProductImpact, validProcurementManagementState, validProcurementManagementPreview, validProcurementManagementReconciliation, validProcurementSupplyObservation, observationRecipePreset } from '@/utils/procurementProductImpact'
+import { upstreamKeyCapacityLabel } from '@/utils/upstreamKeyCapacity'
 import type { AdminGroup } from '@/types'
 import { formatDateTime } from '@/utils/format'
 
@@ -389,6 +402,8 @@ function retainedModels(checks: NonNullable<ProcurementManagementPreview['reconc
 }
 const reconciliationExpired = computed(() => managementClock.value >= reconciliationDeadline.value)
 const reconciliationObservedNow = computed(() => Date.parse(managementReconciliation.value?.read_completed_at ?? '') + Math.max(0, managementClock.value - reconciliationReceived.value))
+const currentSupply = computed(() => managementReconciliation.value && validProcurementSupplyObservation(managementReconciliation.value) ? managementReconciliation.value.current_supply : null)
+const currentSupplyByScope = computed(() => new Map(currentSupply.value?.state === 'observed' ? currentSupply.value.scopes.map(row => [row.scope_index, row]) : []))
 
 const recipeBusy = ref(false), recipeConsent = ref(false), recipeError = ref(''), recipeSaved = ref(0), recipeDeadline = ref(0)
 let recipeGeneration = 0, recipeController: AbortController | undefined

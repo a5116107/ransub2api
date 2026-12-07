@@ -359,3 +359,107 @@ func snapshotManagementHTTP(t *testing.T, db *sql.DB, product int64) string {
  'leases',(SELECT count(*) FROM monitoring_probe_budget_leases))::text`, product).Scan(&raw))
 	return raw
 }
+
+func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
+	db, client, command, channels, sends, _ := repository.ProcurementQualificationTestFixture(t)
+	ctx, product, accountID := t.Context(), *command.ProductGroupID, command.Requests[0].AccountID
+	repo, err := channels.ProcurementManagementRepository()
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, accountID, product)
+	require.NoError(t, err)
+	selection := service.ProcurementMembershipScopeSelection{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}
+	approval, err := repo.PreviewProcurementManagement(ctx, product, []int64{accountID}, service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{selection}, Pricing: channels.ProcurementComponentPrice})
+	require.NoError(t, err)
+	_, err = repo.SaveProcurementManagement(ctx, product, &service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: approval.State.Revision, AccountIDs: []int64{accountID}, ObservedAt: approval.ObservedAt, Fingerprint: approval.Fingerprint, Scopes: approval.Scopes}, channels.ProcurementComponentPrice)
+	require.NoError(t, err)
+	approval, err = repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: channels.ProcurementComponentPrice})
+	require.NoError(t, err)
+	state, err := repo.SaveProcurementManagement(ctx, product, &service.ProcurementManagementCommand{Version: 4, Mode: "auto", ExpectedRevision: approval.State.Revision, ObservedAt: approval.ObservedAt, Fingerprint: approval.Fingerprint}, channels.ProcurementComponentPrice)
+	require.NoError(t, err)
+	integrationRedis := repository.Issue594TestRedis()
+	const upstreamKeyPolicyKey, upstreamKeySlotKeyPrefix = "concurrency:upstream_key:policy", "concurrency:upstream_key:slots:"
+	const memberSnapshot = `SELECT jsonb_agg(jsonb_build_array(account_id,ctid::text,xmin::text,ownership,allowed_models,priority) ORDER BY account_id)::text FROM account_groups WHERE group_id=$1`
+	require.Equal(t, "auto", state.Mode)
+	account, err := repository.NewAccountRepository(client, db, nil).GetByID(ctx, accountID)
+	require.NoError(t, err)
+	fp := config.UpstreamKeyFingerprint(account.GetCredential("api_key"))
+	cfg := &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}
+	cfg.Gateway.UpstreamKeyConcurrency = config.UpstreamKeyConcurrencyConfig{Revision: 1, Limits: map[string]int{fp: 2}}
+	transport := repository.ProvideHTTPUpstream(cfg, nil, integrationRedis, nil)
+	_, release, err := transport.(service.UpstreamKeyConcurrency).AcquireUpstreamKeySlots(ctx, []string{fp})
+	require.NoError(t, err)
+	require.NotNil(t, release)
+	defer release()
+	policyBefore := integrationRedis.HGetAll(ctx, upstreamKeyPolicyKey).Val()
+	beforeSlots := integrationRedis.ZRangeWithScores(ctx, upstreamKeySlotKeyPrefix+fp, 0, -1).Val()
+	var before string
+	require.NoError(t, db.QueryRowContext(ctx, memberSnapshot, product).Scan(&before))
+	h := admin.ProvideMatureChannelHandler(channels, nil, nil, nil, cfg, transport)
+	router := gin.New()
+	router.POST("/management/:id", h.ProcurementManagement)
+	read := func() *service.ProcurementManagementPreview {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/management/%d", product), strings.NewReader(`{"review_saved":true}`)))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		for _, secret := range []string{account.GetCredential("api_key"), fp, "_quality_observed_route", "measurement_hash"} {
+			require.NotContains(t, rec.Body.String(), secret)
+		}
+		var envelope struct {
+			Data service.ProcurementManagementPreview `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
+		view := &envelope.Data
+		require.NotNil(t, view.CurrentSupply)
+		require.Equal(t, "observed", view.CurrentSupply.State)
+		require.Equal(t, "session_affinity_native_allocation", view.CurrentSupply.SelectionPolicy)
+		require.False(t, view.CurrentSupply.Dispatchable)
+		require.Len(t, view.CurrentSupply.Scopes, 1)
+		require.Equal(t, view.ReadCompletedAt, view.CurrentSupply.ReadCompletedAt)
+		return view
+	}
+	first := read()
+	row := first.CurrentSupply.Scopes[0]
+	require.Equal(t, "qualified_member", row.State)
+	require.Equal(t, "available", row.UpstreamKeyCapacity.State)
+	require.EqualValues(t, 1, *row.UpstreamKeyCapacity.InUse)
+	require.Equal(t, policyBefore, integrationRedis.HGetAll(ctx, upstreamKeyPolicyKey).Val())
+	require.Equal(t, beforeSlots, integrationRedis.ZRangeWithScores(ctx, upstreamKeySlotKeyPrefix+fp, 0, -1).Val())
+	_, secondRelease, err := transport.(service.UpstreamKeyConcurrency).AcquireUpstreamKeySlots(ctx, []string{fp})
+	require.NoError(t, err)
+	defer secondRelease()
+	full := read().CurrentSupply.Scopes[0]
+	require.Equal(t, "qualified_member", full.State)
+	require.Equal(t, "full", full.UpstreamKeyCapacity.State)
+	secondRelease()
+	require.Equal(t, "available", read().CurrentSupply.Scopes[0].UpstreamKeyCapacity.State)
+	var after string
+	require.NoError(t, db.QueryRowContext(ctx, memberSnapshot, product).Scan(&after))
+	require.Equal(t, before, after)
+	_, err = db.ExecContext(ctx, `DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, accountID, product)
+	require.NoError(t, err)
+	missing := read().CurrentSupply.Scopes[0]
+	require.Equal(t, "awaiting_membership", missing.State, "qualified evidence alone never manufactures membership")
+	require.Nil(t, missing.UpstreamKeyCapacity)
+	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, accountID, product)
+	require.NoError(t, err)
+	manual := read().CurrentSupply.Scopes[0]
+	require.Equal(t, "manual", manual.MembershipState)
+	require.Equal(t, "qualified_member", manual.State, "manual ownership protects writes, not a second scheduling veto")
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, accountID)
+	require.NoError(t, err)
+	require.NotEqual(t, "qualified_member", read().CurrentSupply.Scopes[0].State)
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=true WHERE id=$1`, accountID)
+	require.NoError(t, err)
+	require.Equal(t, "qualified_member", read().CurrentSupply.Scopes[0].State)
+	view, err := repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: channels.ProcurementComponentPrice})
+	require.NoError(t, err)
+	require.Nil(t, view.CurrentSupply, "automatic-maintenance reads do not join volatile capacity")
+	require.EqualValues(t, 3, sends.Load(), "supply observations send no probes or business requests")
+	if path := os.Getenv("SUB2API_TEST_CURRENT_SUPPLY_PREVIEW"); path != "" {
+		raw, err := json.Marshal(read())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+}

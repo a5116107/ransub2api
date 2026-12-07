@@ -89,8 +89,16 @@ func cloneUpstreamKeyCapacity(e UpstreamKeyCapacity) UpstreamKeyCapacity {
 // Both routing and read-only analysis use this observation. An optional read
 // failure stays unknown; the mandatory final transport admission never changes.
 func (s *OpenAIGatewayService) readUpstreamKeyCapacity(ctx context.Context, accounts []Account) map[int64]upstreamKeyCapacityEntry {
+	if s == nil {
+		return nil
+	}
+	reader, _ := s.httpUpstream.(UpstreamKeyCapacityReader)
+	return readAccountUpstreamKeyCapacity(ctx, reader, accounts)
+}
+
+func readAccountUpstreamKeyCapacity(ctx context.Context, reader UpstreamKeyCapacityReader, accounts []Account) map[int64]upstreamKeyCapacityEntry {
 	out := make(map[int64]upstreamKeyCapacityEntry, len(accounts))
-	if s == nil || len(accounts) > 1000 {
+	if len(accounts) > 1000 {
 		return out
 	}
 	fingerprints := make([]string, 0, len(accounts))
@@ -120,7 +128,7 @@ func (s *OpenAIGatewayService) readUpstreamKeyCapacity(ctx context.Context, acco
 	var rows map[string]UpstreamKeyCapacity
 	readCtx, cancel := context.WithTimeout(ctx, upstreamKeyCapacityReadTimeout)
 	defer cancel()
-	if reader, ok := s.httpUpstream.(UpstreamKeyCapacityReader); ok && readCtx.Err() == nil {
+	if reader != nil && readCtx.Err() == nil {
 		values, err := reader.ReadUpstreamKeyCapacity(readCtx, fingerprints)
 		if err == nil && readCtx.Err() == nil {
 			rows = values
@@ -141,7 +149,17 @@ func (s *OpenAIGatewayService) readUpstreamKeyCapacity(ctx context.Context, acco
 }
 
 func (s *OpenAIGatewayService) priorityUpstreamKeyCapacity(ctx context.Context, accounts []Account) map[int64]UpstreamKeyCapacity {
-	rows := s.readUpstreamKeyCapacity(ctx, accounts)
+	var reader UpstreamKeyCapacityReader
+	if s != nil {
+		reader, _ = s.httpUpstream.(UpstreamKeyCapacityReader)
+	}
+	return ObserveAccountUpstreamKeyCapacity(ctx, reader, accounts)
+}
+
+// ObserveAccountUpstreamKeyCapacity shares the native read-only observation
+// with product administration. It neither hydrates accounts nor changes gates.
+func ObserveAccountUpstreamKeyCapacity(ctx context.Context, reader UpstreamKeyCapacityReader, accounts []Account) map[int64]UpstreamKeyCapacity {
+	rows := readAccountUpstreamKeyCapacity(ctx, reader, accounts)
 	out := make(map[int64]UpstreamKeyCapacity, len(rows))
 	for id, row := range rows {
 		out[id] = row.capacity

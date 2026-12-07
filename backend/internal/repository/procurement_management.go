@@ -108,7 +108,7 @@ func (r *channelRepository) PreviewProcurementManagement(ctx context.Context, id
 	return out, tx.Commit()
 }
 
-func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64, selected []int64, observed time.Time, evidence ...service.ProcurementManagementEvidence) (*service.ProcurementManagementPreview, error) {
+func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64, selected []int64, observed time.Time, evidence ...service.ProcurementManagementEvidence) (out *service.ProcurementManagementPreview, resultErr error) {
 	state, err := readProcurementManagement(ctx, tx, id)
 	if err != nil {
 		return nil, err
@@ -119,6 +119,10 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	discoverSources := state.Version >= 4 || len(evidence) == 1 && evidence[0].DiscoverSources
 	expandedSources := state.Version == 5 || len(evidence) == 1 && evidence[0].ExpandedSources
 	reconcileSaved := len(evidence) == 1 && evidence[0].ReconcileSaved
+	var observeKeyCapacity func(context.Context, []service.Account) map[int64]service.UpstreamKeyCapacity
+	if len(evidence) == 1 && evidence[0].ReviewSaved {
+		observeKeyCapacity = evidence[0].ObserveKeyCapacity
+	}
 	if state.Mode == "auto" && !reviewSaved {
 		return nil, service.ErrProcurementManagementConflict
 	}
@@ -167,7 +171,27 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	if prepareAuto && (!group.ProfitControlEnabled || !service.ProcurementQualificationConfigured(group.ProcurementPolicy) || group.Status != service.StatusActive) {
 		return nil, service.ErrProcurementManagementConflict
 	}
-	out := &service.ProcurementManagementPreview{Version: 1, State: state, Review: review, CanConfirm: true, Memberships: []service.ProcurementMembershipReview{}}
+	// Only the explicit administrator read joins Key occupancy. Confirmation
+	// digests and the automatic membership writer never consume volatile load.
+	if observeKeyCapacity != nil {
+		defer func() {
+			if resultErr != nil || out == nil {
+				return
+			}
+			capacity := observeKeyCapacity(ctx, accounts)
+			var completed time.Time
+			if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&completed); err != nil {
+				out, resultErr = nil, err
+				return
+			}
+			out.ReadCompletedAt = completed
+			if out.Reconciliation != nil && (completed.Before(out.ObservedAt) || !completed.Before(out.ExpiresAt)) {
+				expireProcurementMembershipReconciliation(out)
+			}
+			out.ObserveCurrentSupply(group, accounts, capacity)
+		}()
+	}
+	out = &service.ProcurementManagementPreview{Version: 1, State: state, Review: review, CanConfirm: true, Memberships: []service.ProcurementMembershipReview{}}
 	if discoverSources {
 		out.ApprovedSourceGroupIDs = state.ApprovedSourceGroupIDs
 		if prepareAuto {

@@ -228,3 +228,127 @@ func TestProcurementQualificationFailurePrecedesUnknownAndExpires(t *testing.T) 
 	require.Equal(t, "pending", row.Qualification)
 	require.Nil(t, row.QualificationEvidence.ValidUntil)
 }
+
+func procurementSupplyFixture(t *testing.T) (*ProcurementManagementPreview, *Group, []Account, map[int64]UpstreamKeyCapacity) {
+	t.Helper()
+	command, product, account, row, at := procurementQualificationFixture(t)
+	row.AssessQualification(command, product, account, at)
+	require.Equal(t, "qualified", row.Qualification)
+	selection := ProcurementMembershipScopeSelection{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}
+	out := &ProcurementManagementPreview{Version: 3, State: &ProcurementManagementState{Version: 3, GroupID: product.ID, Revision: 5, Mode: "auto", ScopeState: "saved"},
+		ObservedAt: at, ReadCompletedAt: at.Add(time.Millisecond), ExpiresAt: *row.QualificationEvidence.ValidUntil, Scopes: []ProcurementMembershipScopeSelection{selection},
+		Reconciliation: &ProcurementMembershipReconciliation{Version: 1, Scope: "saved_auto_authority", Changes: []ProcurementMembershipChange{{AccountID: account.ID, MembershipState: "current_revision", Operation: "retain", GateState: "pass",
+			Checks: []ProcurementMembershipScopeCheck{{ScopeIndex: 0, State: "pass", Review: &row}}}}}}
+	return out, product, []Account{*account}, map[int64]UpstreamKeyCapacity{account.ID: capacityFixture(4, 1)}
+}
+
+func TestProcurementCurrentSupplySeparatesQualificationMembershipAndCapacity(t *testing.T) {
+	for _, scenario := range []string{"qualified", "manual", "other_revision", "missing", "unknown-owner", "full", "no-capacity", "bad-capacity", "blocked", "pending", "no-review"} {
+		t.Run(scenario, func(t *testing.T) {
+			out, product, accounts, capacity := procurementSupplyFixture(t)
+			change := &out.Reconciliation.Changes[0]
+			review := change.Checks[0].Review
+			want := "qualified_member"
+			switch scenario {
+			case "manual", "other_revision":
+				change.MembershipState, change.Operation = scenario, "protected"
+			case "missing":
+				change.MembershipState, change.Operation = "missing", "restore"
+				accounts, want = nil, "awaiting_membership"
+			case "unknown-owner":
+				change.MembershipState, want = "unknown", "unconfirmed"
+			case "full":
+				capacity[accounts[0].ID] = capacityFixture(4, 4)
+			case "no-capacity":
+				capacity = nil
+			case "bad-capacity":
+				value := capacity[accounts[0].ID]
+				value.Remaining = new(int64(4))
+				capacity[accounts[0].ID] = value
+			case "blocked":
+				review.Qualification, review.QualificationEvidence.State, want = "blocked", "blocked", "evidence_failed"
+			case "pending":
+				review.Qualification, review.QualificationEvidence.State, review.QualificationEvidence.ValidUntil, want = "pending", "pending", nil, "evidence_pending"
+			case "no-review":
+				change.Checks[0].Review, want = nil, "evidence_pending"
+			}
+			before, err := json.Marshal(out)
+			require.NoError(t, err)
+			out.ObserveCurrentSupply(product, accounts, capacity)
+			observation := out.CurrentSupply
+			require.NotNil(t, observation)
+			require.Equal(t, "observed", observation.State)
+			require.Equal(t, "session_affinity_native_allocation", observation.SelectionPolicy)
+			require.False(t, observation.Dispatchable)
+			require.Len(t, observation.Scopes, 1)
+			got := observation.Scopes[0]
+			require.Equal(t, want, got.State)
+			if scenario == "full" {
+				require.Equal(t, "full", got.UpstreamKeyCapacity.State, "a full Key never rewrites the qualification verdict")
+			}
+			if scenario == "no-capacity" || scenario == "bad-capacity" || scenario == "missing" {
+				require.Nil(t, got.UpstreamKeyCapacity)
+			}
+			if got.UpstreamKeyCapacity != nil {
+				*got.UpstreamKeyCapacity.Remaining = 100
+				require.NotEqualValues(t, 100, *capacity[got.AccountID].Remaining)
+			}
+			out.CurrentSupply = nil
+			after, err := json.Marshal(out)
+			require.NoError(t, err)
+			require.Equal(t, string(before), string(after), "observing never changes membership actions, proofs or a confirmation token")
+		})
+	}
+}
+
+func TestProcurementCurrentSupplyRejectsExpiredAndDifferentScope(t *testing.T) {
+	for _, scenario := range []string{"expired", "backwards-clock", "future-evidence", "expired-evidence", "policy", "product", "account", "public-model", "protocol", "effort", "mapping", "dispatchable", "duplicate-check", "missing-check", "duplicate-account", "missing-member"} {
+		t.Run(scenario, func(t *testing.T) {
+			out, product, accounts, capacity := procurementSupplyFixture(t)
+			e := out.Reconciliation.Changes[0].Checks[0].Review.QualificationEvidence
+			switch scenario {
+			case "expired":
+				out.ReadCompletedAt = out.ExpiresAt
+			case "backwards-clock":
+				out.ReadCompletedAt = out.ObservedAt.Add(-time.Second)
+			case "future-evidence":
+				e.EvaluatedAt = out.ReadCompletedAt.Add(time.Second)
+			case "expired-evidence":
+				e.ValidUntil = &out.ReadCompletedAt
+			case "policy":
+				e.PolicyRevision++
+			case "product":
+				e.GroupID++
+			case "account":
+				e.AccountID++
+			case "public-model":
+				out.Scopes[0].Request.PublicModel = "other-model"
+			case "protocol":
+				out.Scopes[0].Request.Scope.Protocol = "responses_ws"
+			case "effort":
+				out.Scopes[0].Request.Scope.ReasoningEffort = "high"
+			case "mapping":
+				out.Scopes[0].SourceMapping.Revision++
+			case "dispatchable":
+				e.Dispatchable = true
+			case "duplicate-check":
+				change := &out.Reconciliation.Changes[0]
+				change.Checks = append(change.Checks, change.Checks[0])
+			case "missing-check":
+				out.Reconciliation.Changes[0].Checks = nil
+			case "duplicate-account":
+				accounts = append(accounts, accounts[0])
+			case "missing-member":
+				accounts = nil
+			}
+			out.ObserveCurrentSupply(product, accounts, capacity)
+			require.NotNil(t, out.CurrentSupply)
+			for _, scope := range out.CurrentSupply.Scopes {
+				require.NotEqual(t, "qualified_member", scope.State)
+			}
+			if scenario == "expired" {
+				require.Equal(t, "expired", out.CurrentSupply.State)
+			}
+		})
+	}
+}

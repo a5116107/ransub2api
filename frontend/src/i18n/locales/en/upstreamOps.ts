@@ -346,6 +346,14 @@ export default {
     boundary: 'Account-level price, procurement-range and source boundaries only. This certifies neither model identity, answer quality, cache, health, quota nor free slots, and is not exact purchase cost or a user quote. C never replaces U. Actual requests still need exact-scope and final-send checks.',
     pages: 'Price-check account pages',
     authorization: {
+      supply: {
+        title: 'Current supply check',
+        policy: 'Healthy sessions keep their upstream. New sessions retain native allocation; no single product-wide primary is forced.',
+        summary: '{qualified} of {total} approved request scopes have current qualification and are in the pool.',
+        boundary: 'Checked per model and request mode, not account count or total available concurrency. Matching shared Key numbers share one ceiling. Occupancy is a separate observation; sends are checked again. No configured ceiling does not mean unlimited capacity.',
+        unavailable: 'Current supply is unconfirmed. Refresh to check; saved management settings remain unchanged.',
+        states: { qualified_member: 'Qualified · In pool', awaiting_membership: 'Qualified · Awaiting membership', evidence_failed: 'Checks failed for this scope', evidence_pending: 'Evidence missing or expired for this scope', unconfirmed: 'Scope or ownership unconfirmed' },
+      },
       prepareSources: 'Preview approved-source enrollment',
       discoveryScope: 'New accounts in approved sources may join only after every check passes. Only reviewed models and request settings are used.',
       discoveryGroups: 'Approved source groups: {groups}. New source groups require confirmation again.',

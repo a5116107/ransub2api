@@ -1,4 +1,5 @@
 import { apiClient } from '../client'
+import type { UpstreamKeyCapacity } from './priorityScheduling'
 import type { UpstreamCacheProbeRun, UpstreamCacheProbeValidity } from './upstreamCacheProbe'
 import type { ModelTraceResult, ModelTraceProbeValidity } from './modelTrace'
 import type { MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
@@ -259,6 +260,7 @@ export interface ProcurementMembershipReview {
   claimable: boolean; reasons: string[]; protections: string[]
 }
 export interface ProcurementManagementPreview {
+  current_supply?: ProcurementSupplyObservation
   version: 1 | 2 | 3 | 4 | 5 | 6 | 7; state: ProcurementManagementState; observed_at: string; expires_at: string; fingerprint: string
   approved_source_group_ids?: number[]
   can_confirm: boolean; memberships: ProcurementMembershipReview[]; review: ProcurementManagementReview
@@ -273,6 +275,17 @@ export interface ProcurementManagementPreview {
       restore_priority?: number; restore_allowed_models?: string[]
     }>
   }
+}
+export interface ProcurementSupplyObservation {
+  version: 1; state: 'observed' | 'expired' | 'unavailable'; source: 'saved_product_scope'
+  selection_policy: 'session_affinity_native_allocation'; dispatchable: false
+  group_id: number; management_revision: number; policy_revision: number
+  observed_at: string; read_completed_at: string; expires_at: string
+  scopes: Array<{
+    account_id: number; scope_index: number; membership_state: string
+    state: 'qualified_member' | 'awaiting_membership' | 'evidence_failed' | 'evidence_pending' | 'unconfirmed'
+    reason: string; upstream_key_capacity?: UpstreamKeyCapacity
+  }>
 }
 export type ProcurementManagementCommand = { version: 1; mode: 'manual'; expected_revision: number } |
   { version: 1; mode: 'review'; expected_revision: number; account_ids: number[]; observed_at: string; fingerprint: string } |

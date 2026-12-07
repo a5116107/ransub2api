@@ -346,6 +346,14 @@ export default {
     boundary: '本结果仅检查账号级价格、采购范围与来源边界，不认证模型身份、答题质量、高缓存、健康、额度或可用槽位；也不是精确采购成本或用户报价。C 不会替代 U。实际请求仍须经过精确范围与发送前终检。',
     pages: '价格检查账号分页',
     authorization: {
+      supply: {
+        title: '本次供给检查',
+        policy: '健康会话继续使用原上游；新会话按现有调度分配，不强制固定一个主供。',
+        summary: '{total} 个已审核请求范围中，{qualified} 个资格达标且已入池。',
+        boundary: '按模型和请求方式分别核对，不是账号数或可用总并发。共享 Key 编号相同只算一份上限；占用是独立观察，发送前仍会复核，未设上限不代表无限容量。',
+        unavailable: '当前供给待核，请刷新检查；原管理配置保持不变。',
+        states: { qualified_member: '资格达标 · 已入池', awaiting_membership: '资格达标 · 等待入池', evidence_failed: '本范围检测未通过', evidence_pending: '本范围证据待齐或已到期', unconfirmed: '范围或归属待核' },
+      },
       prepareSources: '预览自动接纳批准来源',
       discoveryScope: '批准来源中的新账号可自动加入，但仍须逐项合格；只用已审核的模型和请求方式。',
       discoveryGroups: '本次批准来源组：{groups}；新增来源组需重新确认。',

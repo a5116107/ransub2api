@@ -133,3 +133,121 @@ func (r *ProcurementScopeClassification) AssessQualification(command *Procuremen
 	until := *gates.ValidUntil
 	e.ValidUntil = &until
 }
+
+// Current supply describes saved scope evidence and actual membership, not a
+// global primary, a slot reservation or permission to send. Session ownership
+// and new-session allocation remain with the native scheduler.
+type ProcurementSupplyObservation struct {
+	Version            int                      `json:"version"`
+	State              string                   `json:"state"`
+	Source             string                   `json:"source"`
+	SelectionPolicy    string                   `json:"selection_policy"`
+	GroupID            int64                    `json:"group_id"`
+	ManagementRevision int64                    `json:"management_revision"`
+	PolicyRevision     int64                    `json:"policy_revision"`
+	ObservedAt         time.Time                `json:"observed_at"`
+	ReadCompletedAt    time.Time                `json:"read_completed_at"`
+	ExpiresAt          time.Time                `json:"expires_at"`
+	Dispatchable       bool                     `json:"dispatchable"`
+	Scopes             []ProcurementSupplyScope `json:"scopes"`
+}
+
+type ProcurementSupplyScope struct {
+	AccountID           int64                `json:"account_id"`
+	ScopeIndex          int                  `json:"scope_index"`
+	State               string               `json:"state"`
+	Reason              string               `json:"reason"`
+	MembershipState     string               `json:"membership_state"`
+	UpstreamKeyCapacity *UpstreamKeyCapacity `json:"upstream_key_capacity,omitempty"`
+}
+
+// Called inside the original SQL snapshot after its final authority clock read.
+// Key occupancy has its own Redis observation time and is never merged into the
+// evidence verdict or the member-maintenance/confirmation concurrency token.
+func (r *ProcurementManagementPreview) ObserveCurrentSupply(product *Group, accounts []Account, capacity map[int64]UpstreamKeyCapacity) {
+	if r == nil {
+		return
+	}
+	r.CurrentSupply = nil
+	if product == nil || product.ProcurementPolicy == nil || r.State == nil || r.State.GroupID != product.ID ||
+		r.Version != 3 || r.State.Version < 2 || r.State.ScopeState != "saved" || r.Reconciliation == nil ||
+		len(r.Scopes) > 1000 || len(accounts) > 1000 {
+		return
+	}
+	out := &ProcurementSupplyObservation{Version: 1, State: "unavailable", Source: "saved_product_scope", SelectionPolicy: "session_affinity_native_allocation",
+		GroupID: product.ID, ManagementRevision: r.State.Revision, PolicyRevision: product.ProcurementPolicy.Revision,
+		ObservedAt: r.ObservedAt, ReadCompletedAt: r.ReadCompletedAt, ExpiresAt: r.ExpiresAt, Scopes: []ProcurementSupplyScope{}}
+	r.CurrentSupply = out
+	if r.ObservedAt.IsZero() || r.ReadCompletedAt.IsZero() || r.ReadCompletedAt.Before(r.ObservedAt) {
+		return
+	}
+	if !r.ExpiresAt.After(r.ReadCompletedAt) {
+		out.State = "expired"
+		return
+	}
+	members := make(map[int64]*Account, len(accounts))
+	for i := range accounts {
+		a := &accounts[i]
+		if a.ID <= 0 || members[a.ID] != nil {
+			return
+		}
+		members[a.ID] = a
+	}
+	seen := make(map[int]bool, len(r.Scopes))
+	rows := make([]ProcurementSupplyScope, 0, len(r.Scopes))
+	for _, change := range r.Reconciliation.Changes {
+		for _, check := range change.Checks {
+			if check.ScopeIndex < 0 || check.ScopeIndex >= len(r.Scopes) || seen[check.ScopeIndex] {
+				return
+			}
+			selection := r.Scopes[check.ScopeIndex]
+			if selection.Request.AccountID != change.AccountID {
+				return
+			}
+			seen[check.ScopeIndex] = true
+			row := ProcurementSupplyScope{AccountID: change.AccountID, ScopeIndex: check.ScopeIndex,
+				MembershipState: change.MembershipState, State: "evidence_pending", Reason: "evidence_unavailable"}
+			if value, ok := capacity[change.AccountID]; ok && members[change.AccountID] != nil && validUpstreamKeyCapacity(value) {
+				owned := cloneUpstreamKeyCapacity(value)
+				row.UpstreamKeyCapacity = &owned
+			}
+			review := check.Review
+			if review != nil && review.QualificationEvidence != nil {
+				e := review.QualificationEvidence
+				scope := review.Scope
+				scope.ConnectionScope = ""
+				if e.Version != 1 || e.Dispatchable || e.AccountID != change.AccountID || e.GroupID != product.ID ||
+					e.PolicyRevision != product.ProcurementPolicy.Revision || e.PublicModel != selection.Request.PublicModel ||
+					e.Scope != scope || scope != selection.Request.Scope || e.SourceMapping == nil || *e.SourceMapping != selection.SourceMapping ||
+					e.EvaluatedAt.IsZero() || e.EvaluatedAt.After(r.ReadCompletedAt) || review.AccountID != change.AccountID ||
+					review.PublicModel != selection.Request.PublicModel || review.Qualification != e.State {
+					row.State, row.Reason = "unconfirmed", "scope_unconfirmed"
+				} else if e.ValidUntil != nil && e.ValidUntil.After(r.ReadCompletedAt) {
+					switch e.State {
+					case "blocked":
+						row.State, row.Reason = "evidence_failed", "evidence_failed"
+					case "qualified":
+						switch change.MembershipState {
+						case "missing":
+							row.State, row.Reason = "awaiting_membership", "membership_missing"
+						case "current_revision", "manual", "other_revision":
+							if members[change.AccountID] != nil {
+								row.State, row.Reason = "qualified_member", "qualified_and_in_product"
+							}
+						default:
+							row.State, row.Reason = "unconfirmed", "ownership_unknown"
+						}
+					}
+				} else if e.ValidUntil != nil {
+					row.Reason = "evidence_expired"
+				}
+			}
+			rows = append(rows, row)
+		}
+	}
+	if len(seen) != len(r.Scopes) {
+		return
+	}
+	slices.SortFunc(rows, func(a, b ProcurementSupplyScope) int { return a.ScopeIndex - b.ScopeIndex })
+	out.State, out.Scopes = "observed", rows
+}

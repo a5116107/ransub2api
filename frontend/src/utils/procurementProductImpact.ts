@@ -98,6 +98,40 @@ function validManagementScopeReview(row: ProcurementClassification | undefined, 
     (!row.quality_evidence || validQualityEvidence(row.quality_evidence, at)) && (!row.availability_evidence || validAvailabilityEvidence(row.availability_evidence, at))
 }
 
+// Optional current-supply data must agree with its original scope evidence.
+// Failure hides only this observation, never a saved form or membership action.
+export function validProcurementSupplyObservation(value: ProcurementManagementPreview): boolean {
+  const supply = value.current_supply
+  if (!supply || value.version !== 3 || supply.version !== 1 || supply.source !== 'saved_product_scope' ||
+    supply.selection_policy !== 'session_affinity_native_allocation' || supply.dispatchable !== false ||
+    supply.group_id !== value.state.group_id || supply.management_revision !== value.state.revision || !count(supply.policy_revision) ||
+    supply.observed_at !== value.observed_at || supply.read_completed_at !== value.read_completed_at || supply.expires_at !== value.expires_at ||
+    !Array.isArray(supply.scopes) || supply.scopes.length > 1000 || !['observed', 'expired', 'unavailable'].includes(supply.state)) return false
+  if (supply.state !== 'observed') return supply.scopes.length === 0
+  const completed = Date.parse(supply.read_completed_at)
+  if (!Number.isFinite(completed) || completed < Date.parse(supply.observed_at) || !(completed < Date.parse(supply.expires_at)) ||
+    supply.scopes.length !== value.scopes?.length) return false
+  const seen = new Set<number>()
+  for (const row of supply.scopes) {
+    if (!row || !count(row.scope_index) || seen.has(row.scope_index) || value.scopes?.[row.scope_index]?.request.account_id !== row.account_id ||
+      !['qualified_member', 'awaiting_membership', 'evidence_failed', 'evidence_pending', 'unconfirmed'].includes(row.state)) return false
+    seen.add(row.scope_index)
+    const change = value.reconciliation?.changes.find(c => c.account_id === row.account_id)
+    const check = change?.checks.find(c => c.scope_index === row.scope_index), review = check?.review, evidence = review?.qualification_evidence
+    if (!change || !check || row.membership_state !== change.membership_state) return false
+    if (['qualified_member', 'awaiting_membership', 'evidence_failed'].includes(row.state)) {
+      if (!review || !evidence || evidence.policy_revision !== supply.policy_revision || !validProcurementQualification(review, evidence.evaluated_at) ||
+        !(Date.parse(evidence.evaluated_at) <= completed) || !evidence.valid_until || !(completed < Date.parse(evidence.valid_until))) return false
+      if (row.state === 'evidence_failed') {
+        if (evidence.state !== 'blocked' || row.reason !== 'evidence_failed') return false
+      } else if (evidence.state !== 'qualified' || row.state === 'awaiting_membership' && (row.membership_state !== 'missing' || row.reason !== 'membership_missing') ||
+        row.state === 'qualified_member' && (!['current_revision', 'manual', 'other_revision'].includes(row.membership_state) || row.reason !== 'qualified_and_in_product' ||
+          !value.review.source_inventory?.accounts.some(a => a.account_id === row.account_id && a.in_product))) return false
+    }
+  }
+  return true
+}
+
 export function validProcurementManagementReconciliation(value: ProcurementManagementPreview, groupID: number): boolean {
   const r = value?.reconciliation
   const automatic = value?.state?.mode === 'auto' || [5, 6, 7].includes(value?.version)

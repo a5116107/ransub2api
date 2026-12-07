@@ -61,16 +61,18 @@ type ProcurementManagementPreviewCommand struct {
 
 // Internal options reuse the native price evaluator, not a caller verdict.
 type ProcurementManagementEvidence struct {
-	ExpandedSources bool
-	DiscoverSources bool
-	PrepareAuto     bool
-	ReviewSaved     bool
-	ReconcileSaved  bool
-	Scopes          []ProcurementMembershipScopeSelection
-	Pricing         ProcurementComponentPriceEvaluator
+	ObserveKeyCapacity func(context.Context, []Account) map[int64]UpstreamKeyCapacity
+	ExpandedSources    bool
+	DiscoverSources    bool
+	PrepareAuto        bool
+	ReviewSaved        bool
+	ReconcileSaved     bool
+	Scopes             []ProcurementMembershipScopeSelection
+	Pricing            ProcurementComponentPriceEvaluator
 }
 
 type ProcurementManagementPreview struct {
+	CurrentSupply          *ProcurementSupplyObservation         `json:"current_supply,omitempty"`
 	Version                int                                   `json:"version"`
 	State                  *ProcurementManagementState           `json:"state"`
 	ObservedAt             time.Time                             `json:"observed_at"`
