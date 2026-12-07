@@ -10,6 +10,65 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProcurementCacheSourceMessagesSpeedScope(t *testing.T) {
+	for _, speed := range []string{"", "standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			account := &Account{ID: 7, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"public": "claude-sonnet-4-6"}}}
+			scope := AvailabilityRequestScope{Version: availabilityRequestScopeVersion, Protocol: "messages_http", Model: "claude-sonnet-4-6", Stream: true, Capability: "text", ServiceTier: "standard_only", ReasoningEffort: "unspecified", ThinkingMode: "disabled", ProtocolOptions: strings.Repeat("a", 64), Speed: speed}
+			if speed != "" {
+				scope.Version = availabilityMessagesSpeedScopeVersion
+			}
+			run := &UpstreamCacheProbeRun{AccountID: 7, Settings: UpstreamCacheProbeInput{Model: "public", Speed: speed}, Rounds: []UpstreamCacheProbeRound{{Scope: &scope}}}
+			request := ProfitPreviewRequestScope{AccountID: 7, PublicModel: "public", Scope: scope}
+			request.Scope.Model = "public"
+			require.Equal(t, "matching", ProcurementCacheProbeScopeStatus(run, account, request))
+			for _, otherSpeed := range []string{"", "standard", "fast"} {
+				if otherSpeed == speed {
+					continue
+				}
+				other := request
+				other.Scope.Speed = otherSpeed
+				other.Scope.Version = availabilityRequestScopeVersion
+				if otherSpeed != "" {
+					other.Scope.Version = availabilityMessagesSpeedScopeVersion
+				}
+				require.Equal(t, "different", ProcurementCacheProbeScopeStatus(run, account, other))
+			}
+			for _, variant := range []string{"version-speed", "unknown-speed", "protocol", "options", "thinking", "capability"} {
+				t.Run(variant, func(t *testing.T) {
+					bad := scope
+					switch variant {
+					case "version-speed":
+						bad.Version = availabilityMessagesSpeedScopeVersion
+						if speed != "" {
+							bad.Version = availabilityRequestScopeVersion
+						}
+					case "unknown-speed":
+						bad.Speed = "unknown"
+					case "protocol":
+						bad.Protocol = "responses_http"
+					case "options":
+						bad.ProtocolOptions = ""
+					case "thinking":
+						bad.ThinkingBudget = 2048
+					case "capability":
+						bad.Capability = "client_function"
+					}
+					// Matching malformed metadata is still not a known scope.
+					badRequest := request
+					badRequest.Scope = bad
+					badRequest.Scope.Model = request.PublicModel
+					badRun := *run
+					badRun.Rounds = []UpstreamCacheProbeRound{{Scope: &bad}}
+					require.Equal(t, "unknown", ProcurementCacheProbeScopeStatus(&badRun, account, badRequest))
+				})
+			}
+			scope.Version = 7
+			require.Equal(t, "unknown", ProcurementCacheProbeScopeStatus(run, account, request))
+		})
+	}
+}
+
 func TestProcurementSourceTrafficUsesNativeRequestMetadata(t *testing.T) {
 	a := &Account{ID: 9, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture-key", "model_mapping": map[string]any{"public-model": "wire-model"}}}
 	scope := AvailabilityRequestScope{Version: 4, Model: "public-model", Protocol: "responses_http", Capability: "text", Stream: true,

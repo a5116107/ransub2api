@@ -4,7 +4,7 @@ import { sourceMonitoringCommand, readProcurementSourceMonitoring } from '../pro
 import type { ProcurementPreview } from '../procurementCatalog'
 import { previewProcurementManagement, saveProcurementManagement } from '../procurementCatalog'
 import { sourceTrafficFixture } from './sourceTraffic.fixture'
-import { upstreamCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { upstreamCacheResult, upstreamMessagesCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
 import { listProcurementSources, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
 
@@ -169,6 +169,32 @@ describe('registered-source behavioral fingerprint history', () => {
 })
 
 describe('registered-source cache history', () => {
+  it.each(['standard', 'fast'] as const)('reads current %s cache evidence without borrowing a different speed', async speed => {
+    const data = monitoringFixture(), item = sourceFixture(), run = upstreamMessagesCacheResult()
+    const entry = { ...evidenceFixture().models.entries[0]!, protocol: 'messages_http', capability: 'text' as const,
+      service_tier: 'standard_only', reasoning_effort: 'unspecified', thinking_mode: 'disabled', protocol_options: 'a'.repeat(64), speed }
+    const at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    run.account_id = item.account_id; run.settings.model = entry.model; run.settings.speed = speed
+    run.started_at = run.finished_at = at
+    run.rounds.forEach(round => {
+      round.started_at = round.finished_at = at
+      Object.assign(round.scope!, { version: 6, speed })
+    })
+    data.results[0]!.scope = sourceMonitoringCommand(item, entry, true).requests[0]!.scope
+    Object.assign(data.results[0]!, { cache_probe_observation: { version: 1, status: 'historical', scope_status: 'matching', plan_id: 2, result_id: 3,
+      started_at: at, finished_at: at, run, validity: { version: 1, evaluated_at: data.observed_at, route: { status: 'matching', reason: 'route_matches' } } } })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = await readProcurementSourceMonitoring(item, entry, true)
+    expect(read.result.cache_probe_observation?.scope_status).toBe('matching')
+    expect(read.result.cache_probe_observation?.run?.token_hit_rate).toBe(.8)
+    expect(read.result.qualification).toBe('not_evaluated')
+    expect(read.result.source_observation?.dispatchable).toBe(false)
+    for (const wrongSpeed of ['', speed === 'standard' ? 'fast' : 'standard']) {
+      run.rounds.forEach(round => Object.assign(round.scope!, { version: wrongSpeed ? 6 : 2, speed: wrongSpeed || undefined }))
+      run.settings.speed = wrongSpeed || undefined
+      await expect(readProcurementSourceMonitoring(item, entry, true)).rejects.toThrow('Invalid source cache observation')
+    }
+  })
   it.each(['matching', 'different', 'unknown', 'legacy-route', 'measured-miss', 'deferred', 'not-observed', 'invalid-record'])('keeps %s evidence historical and read-only', async scenario => {
     const data = monitoringFixture(), entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'unspecified' }, run = upstreamCacheResult()
     run.account_id = sourceFixture().account_id; run.settings.model = entry.model

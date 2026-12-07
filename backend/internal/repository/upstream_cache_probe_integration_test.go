@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -33,6 +34,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			speed := ""
 			if protocol == "messages-standard" || protocol == "messages-fast" {
 				speed, transport = strings.TrimPrefix(protocol, "messages-"), "messages"
+				pinnedGroup = true
 			}
 			messages := strings.HasPrefix(transport, "messages")
 			db, client := repository.UpstreamChannelsTestDatabase(t)
@@ -186,6 +188,23 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			}
 			require.NoError(t, accounts.Create(ctx, account))
 			accountID = account.ID
+			var sourceMapping *service.ProcurementSourceMapping
+			if speed != "" {
+				var sourceGroup int64
+				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('speed-cache-source','anthropic') RETURNING id`).Scan(&sourceGroup))
+				_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, accountID, sourceGroup)
+				require.NoError(t, err)
+				at, fresh := time.Now().UTC().Add(-time.Second), time.Now().UTC().Add(time.Hour)
+				snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &fresh,
+					Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": "2", "resolved_rate_multiplier": .5, "peak_rate_enabled": false, "observed_at": at.Format(time.RFC3339Nano)}}
+				raw, err := json.Marshal(snapshot)
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(COALESCE(extra,'{}'),'{upstream_billing_probe}',$2) WHERE id=$1`, accountID, string(raw))
+				require.NoError(t, err)
+				sources := repository.NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
+				sourceMapping, err = sources.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "speed-cache-source", SiteName: "Speed cache source", Platform: "anthropic", ExternalGroupID: "2", LocalGroupID: sourceGroup, AccountID: accountID, Confirm: true})
+				require.NoError(t, err)
+			}
 			var accountBefore string
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountBefore))
 			cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
@@ -270,7 +289,11 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&usage))
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups`).Scan(&memberships))
 			require.Zero(t, usage)
-			require.Zero(t, memberships)
+			if sourceMapping != nil {
+				require.Equal(t, 1, memberships)
+			} else {
+				require.Zero(t, memberships)
+			}
 			var accountAfter string
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountAfter))
 			var changedFields string
@@ -418,6 +441,37 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.Equal(t, "current", measured.State, "%+v", measured)
 			require.Equal(t, loaded.ID, measured.ResultID)
 			require.Equal(t, "pass", service.ProcurementCache(&productPolicy, measured, measured.EvaluatedAt).State)
+			if sourceMapping != nil {
+				var storedSnapshot string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT extra->'upstream_billing_probe' FROM accounts WHERE id=$1`, accountID).Scan(&storedSnapshot))
+				var snapshot service.UpstreamBillingProbeSnapshot
+				require.NoError(t, json.Unmarshal([]byte(storedSnapshot), &snapshot))
+				declaration := map[string]any{"schema_version": 6, "source_version": "speed-cache-source", "observed_at": snapshot.LastAttemptAt, "expires_at": snapshot.FreshUntil,
+					"entries": []any{map[string]any{"model": input.Model, "protocol": actualScope.Protocol, "capability": "text", "context": "all", "group_rate_applies": true,
+						"service_tier": actualScope.ServiceTier, "reasoning_effort": actualScope.ReasoningEffort, "thinking_mode": actualScope.ThinkingMode, "protocol_options": actualScope.ProtocolOptions, "speed": speed}}}
+				raw, err := json.Marshal(declaration)
+				require.NoError(t, err)
+				_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe,data,rate_applicability}',$2::jsonb) WHERE id=$1`, accountID, string(raw))
+				require.NoError(t, err)
+				// This explicit fixture declaration is not a diagnostic mutation.
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountAfter))
+				requestScope := actualScope
+				requestScope.Model = input.Model
+				command := &service.ProcurementPreviewCommand{SourceMapping: &service.ProcurementSourceObservationSelection{ID: sourceMapping.ID, Revision: sourceMapping.Revision, GroupRevision: sourceMapping.SourceGroupRevision, SiteRevision: sourceMapping.SiteRevision},
+					Requests: []service.ProfitPreviewRequestScope{{AccountID: accountID, PublicModel: input.Model, Scope: requestScope}}}
+				preview := repository.NewChannelRepository(db).(service.ProcurementCatalogRepository)
+				before := sends.Load()
+				view, err := preview.PreviewProcurementClassification(ctx, command)
+				require.NoError(t, err)
+				require.Len(t, view.Results, 1)
+				observation := view.Results[0].CacheProbe
+				require.NotNil(t, observation)
+				require.Equal(t, "matching", observation.ScopeStatus)
+				require.Equal(t, loaded.ID, observation.ResultID)
+				require.Equal(t, "current", observation.Validity.State)
+				fixture["registered_source"] = view
+				require.Equal(t, before, sends.Load(), "source and product reads must not trigger new probes")
+			}
 			*productPolicy.Cache.MinTokenHitRate = .81
 			require.Equal(t, "fail", service.ProcurementCache(&productPolicy, measured, measured.EvaluatedAt).State)
 			*productPolicy.Cache.MinTokenHitRate = .8
@@ -441,7 +495,12 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,rate_multiplier,profit_control_enabled,procurement_policy) VALUES('cache-product',$1,0.5,true,$2::jsonb) RETURNING id`, account.Platform, string(policyJSON)).Scan(&productID))
 			publicScope := actualScope
 			publicScope.Model = input.Model
-			commandJSON, encodeErr := json.Marshal(service.ProcurementPreviewCommand{ProductGroupID: &productID, Requests: []service.ProfitPreviewRequestScope{{AccountID: accountID, PublicModel: input.Model, Scope: publicScope}}})
+			previewCommand := service.ProcurementPreviewCommand{ProductGroupID: &productID, Requests: []service.ProfitPreviewRequestScope{{AccountID: accountID, PublicModel: input.Model, Scope: publicScope}}}
+			if sourceMapping != nil {
+				previewCommand.EvaluateCandidate = true
+				previewCommand.SourceMapping = &service.ProcurementSourceObservationSelection{ID: sourceMapping.ID, Revision: sourceMapping.Revision, GroupRevision: sourceMapping.SourceGroupRevision, SiteRevision: sourceMapping.SiteRevision}
+			}
+			commandJSON, encodeErr := json.Marshal(previewCommand)
 			require.NoError(t, encodeErr)
 			previewResponse := httptest.NewRecorder()
 			previewRouter.ServeHTTP(previewResponse, httptest.NewRequest(http.MethodPost, "/preview", bytes.NewReader(commandJSON)))
@@ -457,6 +516,15 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.Equal(t, "pass", projected.Cache.State, "%+v", projected.Cache)
 			require.Equal(t, measured.ResultID, projected.Cache.Evidence.ResultID)
 			require.Equal(t, "not_evaluated", preview.Data.Results[0].Qualification)
+			if sourceMapping != nil {
+				result := preview.Data.Results[0]
+				require.Equal(t, "matching", result.SourceObservation.State)
+				require.False(t, result.SourceObservation.Dispatchable)
+				require.Equal(t, "matching", result.CacheProbe.ScopeStatus)
+				require.Equal(t, projected.Cache.Evidence.ResultID, result.CacheProbe.ResultID)
+				require.Equal(t, preview.Data.ObservedAt, result.CacheProbe.Validity.EvaluatedAt)
+				require.Equal(t, "current", result.CacheProbe.Validity.State)
+			}
 			fixture["cache_product_preview"] = preview.Data
 			var savedConfig string
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT pelican_config::text FROM scheduled_test_results WHERE id=$1`, loaded.ID).Scan(&savedConfig))
