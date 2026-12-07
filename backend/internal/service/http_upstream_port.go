@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -53,6 +54,25 @@ func IsUpstreamKeyAdmissionFailure(err error) bool {
 // A nil release means no configured credential consumed capacity.
 type UpstreamKeyConcurrency interface {
 	AcquireUpstreamKeySlots(context.Context, []string) (context.Context, func(), error)
+}
+
+// An observation of the existing shared authority, never a reservation or a
+// promise of supplier capacity. Fingerprints are private map keys, not JSON.
+type UpstreamKeyCapacity struct {
+	Pool       int        `json:"pool,omitempty"` // response-local alias group, not a key/cache identity
+	Version    int        `json:"version"`
+	State      string     `json:"state"`
+	Reason     string     `json:"reason"`
+	Source     string     `json:"source"`
+	Revision   int64      `json:"revision"`
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
+	Limit      *int64     `json:"limit,omitempty"`
+	InUse      *int64     `json:"in_use,omitempty"`
+	Remaining  *int64     `json:"remaining,omitempty"`
+}
+
+type UpstreamKeyCapacityReader interface {
+	ReadUpstreamKeyCapacity(context.Context, []string) (map[string]UpstreamKeyCapacity, error)
 }
 
 // The caller must not rely on a custom authority recognizing the marker.

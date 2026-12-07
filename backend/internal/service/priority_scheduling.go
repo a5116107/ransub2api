@@ -357,6 +357,7 @@ type PrioritySchedulingSignalReader interface {
 }
 
 type PrioritySchedulingScore struct {
+	UpstreamKeyCapacity *UpstreamKeyCapacity `json:"upstream_key_capacity,omitempty"`
 	PriorityErrorEvidence
 	ErrorPenalty        float64    `json:"error_penalty"`
 	BaseScore           float64    `json:"base_score"`

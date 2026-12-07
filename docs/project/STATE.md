@@ -1,12 +1,12 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D6.2.2/.3本地verified；base13d7e9a3f；28=20done/8open。
+D6.2.4本地verified；basec4d6d637f；28=20done/8open。
 唯一H开发树提交同步；不CI/PR/发行/生产/媒体请求。
-观察顺序svc2.267s/admin1.248s；Chat接管svc1.695s/HTTP1.618s；vet均0。
-Chat沿原绑定/终检/成功CAS；旧Responses/加密保持。前端仅观察API类型。
-下一：同产品/精确scope九门资格＋成员/共享容量的持续席位，再E/D8。
-旧观察不当实时准入；其他协议不借绿，原强归属/人工保持。
+共享Key同权威只读容量/原候选/API/原表直观结果已验；非完整席位。
+下一：同产品/精确scope九门与成员权合成持续席位，再接E/D8。
+四包race、真实Redis5/HTTP、UI51/类型/lint/vet0；详DECISIONS。
+同Key去重、unknown/最终门/黏性/强归属保持；无schema/worker/副本。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -42,7 +42,7 @@ Chat沿原绑定/终检/成功CAS；旧Responses/加密保持。前端仅观察A
 | D5 | in_progress | D5.4.6–.13缓存/WS/函数定义已验；工具往返/实际组/域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | Responses/Chat流式HTTP高缓存保留/成功接管已验；其他协议/席位及可证软迁移待验 |
-| D6.2.1/D6.2.3 | done | Responses/Chat健康保留/失败不改/成功CAS不抢回、真实HTTP与回归已验；未发布 |
+| D6.2.1/D6.2.3/D6.2.4 | done | 文本健康接管、共享Key只读容量/满额避让与原管理页已验；未发布 |
 | D6.2.2 | done | 后端原生顺序/观察角色、重算隔离/并发/截断与管理HTTP已验；非持续席位/前端界面 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |

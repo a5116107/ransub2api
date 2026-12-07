@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -43,7 +44,7 @@ func (r *selectionObservationSettings) Set(_ context.Context, key, value string)
 	r.raw = value
 	return nil
 }
-func (r *selectionObservationSettings) GetValues(context.Context, []string) (map[string]string, error) {
+func (r *selectionObservationSettings) GetMultiple(context.Context, []string) (map[string]string, error) {
 	return map[string]string{}, nil
 }
 
@@ -61,6 +62,9 @@ func (r *selectionObservationAccounts) GetByID(_ context.Context, id int64) (*se
 	return nil, errors.New("fixture account absent")
 }
 func (r *selectionObservationAccounts) ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]service.Account, error) {
+	return slices.Clone(r.accounts), nil
+}
+func (r *selectionObservationAccounts) ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]service.Account, error) {
 	return slices.Clone(r.accounts), nil
 }
 
@@ -139,4 +143,64 @@ func TestPrioritySelectionObservationNativeSchedulerToAdminHTTP(t *testing.T) {
 	defer slots.mu.Unlock()
 	require.Equal(t, []int64{101, 102}, slots.attempts)
 	require.Equal(t, 1, slots.releases, "reading the admin snapshot must not acquire any additional slot")
+}
+
+type selectionCapacityHistory struct{ service.UsageLogRepository }
+
+func (*selectionCapacityHistory) ReadPrioritySchedulingSignals(_ context.Context, q service.PrioritySchedulingQuery) (map[int64]service.PrioritySchedulingSignal, error) {
+	out := make(map[int64]service.PrioritySchedulingSignal, len(q.AccountIDs))
+	for _, id := range q.AccountIDs {
+		out[id] = service.PrioritySchedulingSignal{}
+	}
+	return out, nil
+}
+
+type selectionCapacityUpstream struct {
+	service.HTTPUpstream
+	reads int
+}
+
+func (r *selectionCapacityUpstream) ReadUpstreamKeyCapacity(_ context.Context, ids []string) (map[string]service.UpstreamKeyCapacity, error) {
+	r.reads++
+	row := service.UpstreamKeyCapacity{Version: 1, State: "full", Reason: "capacity_full", Source: "redis", Revision: 1, ObservedAt: new(time.Now()), Limit: new(int64(1)), InUse: new(int64(1)), Remaining: new(int64(0))}
+	return map[string]service.UpstreamKeyCapacity{ids[0]: row}, nil
+}
+
+func TestUpstreamKeyCapacityAnalysisAdminHTTPIsReadOnlyAndPrivate(t *testing.T) {
+	accounts := &selectionObservationAccounts{}
+	for _, id := range []int64{101, 102} {
+		accounts.accounts = append(accounts.accounts, service.Account{ID: id, Name: "fixture", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 2, GroupIDs: []int64{7}, Credentials: map[string]any{"api_key": "private-key-fixture", "base_url": "https://private-fixture.invalid"}})
+	}
+	upstream := &selectionCapacityUpstream{}
+	settings := service.NewSettingService(&selectionObservationSettings{}, nil)
+	policy := service.DefaultPrioritySchedulingConfig()
+	require.NoError(t, settings.SavePrioritySchedulingConfig(t.Context(), &policy))
+	gateway := service.NewOpenAIGatewayService(accounts, nil, &selectionCapacityHistory{}, nil, nil, nil, nil, nil, &config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}, nil, nil, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, settings, nil)
+	t.Cleanup(gateway.CloseOpenAIWSPool)
+	t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
+	h := &AccountHandler{openAIGatewayService: gateway}
+	router := gin.New()
+	router.GET("/admin/priority-scheduling/analysis", h.PrioritySchedulingAnalysis)
+	for range 2 {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/priority-scheduling/analysis?model=fixture&group_id=7&minutes=60&upstream_key_capacity=available", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		data := gjson.Parse(rec.Body.String()).Get("data.snapshot")
+		rows := data.Get("candidates").Array()
+		require.Len(t, rows, 2)
+		for _, row := range rows {
+			require.Equal(t, "full", row.Get("upstream_key_capacity.state").String())
+			require.EqualValues(t, 1, row.Get("upstream_key_capacity.in_use").Int())
+			require.EqualValues(t, 0, row.Get("upstream_key_capacity.remaining").Int())
+			require.Equal(t, gjson.Null, row.Get("load_percent").Type)
+		}
+		require.Positive(t, rows[0].Get("upstream_key_capacity.pool").Int())
+		require.Equal(t, rows[0].Get("upstream_key_capacity.pool").Int(), rows[1].Get("upstream_key_capacity.pool").Int())
+		require.False(t, data.Get("selection_observation").Exists())
+		require.NotContains(t, rec.Body.String(), "private-key-fixture")
+		require.NotContains(t, rec.Body.String(), "private-fixture.invalid")
+		require.NotContains(t, rec.Body.String(), config.UpstreamKeyFingerprint("private-key-fixture"))
+		require.Nil(t, gateway.PrioritySchedulingSnapshot(), "an analysis GET must not install a routing observation")
+	}
+	require.Equal(t, 2, upstream.reads, "each completed read observes fresh capacity rather than a completed-result cache")
 }

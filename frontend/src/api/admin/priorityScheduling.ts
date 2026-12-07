@@ -31,7 +31,20 @@ export interface PrioritySchedulingConfig {
   cache_weight?: number
 }
 export type PriorityHistoryStatus = 'ready' | 'stale' | 'partial' | 'loading' | 'error' | 'unavailable' | 'limited'
+export interface UpstreamKeyCapacity {
+  pool?: number // Local to this response; equal values share one Key ceiling.
+  version: 1
+  state: 'unknown' | 'not_limited' | 'available' | 'full'
+  reason: string
+  source: 'unknown' | 'configuration' | 'redis' | 'regional'
+  revision: number
+  observed_at?: string
+  limit?: number
+  in_use?: number
+  remaining?: number
+}
 export interface PriorityCandidate {
+  upstream_key_capacity?: UpstreamKeyCapacity
   performance?: AccountPerformance
   error_rate?: number | null
   upstream_error_rate?: number
