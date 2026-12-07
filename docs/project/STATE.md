@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D5.4.12 verified;base8ec81aeda;28=20done/8open.
-Source speed PG86.516s/vet0;UI292 retained;design12.1.85.
+D5.4.13 verified;basebf69c7614;28=20done/8open.
+Function-cache svc4.893s/fence1.580s/PG36.540s/UI430/Edge2.
 One H/dev;commit/sync;no CI/PR/release/prod/media requests.
-Next C1 client-function evidence/qualification;D5.4.11 synced.
+Next supported-text primary/standby;function behavior pending;design12.1.85.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -37,7 +37,7 @@ Next C1 client-function evidence/qualification;D5.4.11 synced.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
-| D5 | in_progress | D5.4.6–.12缓存/WS/来源速度已验；函数/实际组/域/存活待验 |
+| D5 | in_progress | D5.4.6–.13缓存/WS/函数定义已验；工具往返/实际组/域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |

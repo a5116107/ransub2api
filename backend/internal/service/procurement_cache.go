@@ -87,7 +87,7 @@ func procurementCacheRequired(policy *ProcurementPolicy) bool {
 func procurementCacheEvidenceCurrent(e *ProcurementCacheScopeEvidence, at time.Time) bool {
 	return e != nil && e.Version == 1 && e.AccountID > 0 && e.PlanID > 0 && e.ResultID > 0 && e.State == "current" && e.Reason == "observation_current" &&
 		e.Source == "synthetic_upstream_reported_usage" && !at.IsZero() && e.EvaluatedAt.Equal(at) && e.ValidUntil != nil && e.ValidUntil.After(at) &&
-		e.Scope.ConnectionScope == "" && e.Scope.Capability == "text" && e.Scope.Stream && billingApplicabilityScopeShapeKnown(e.Scope) &&
+		e.Scope.ConnectionScope == "" && e.Scope.Stream && upstreamCacheProbeScopeKnown(e.Scope) &&
 		slices.Contains([]string{"responses_http", "responses_ws_v2", "chat_http", "messages_http", "gemini_http"}, e.Scope.Protocol) &&
 		e.WarmRounds >= 1 && e.WarmRounds <= 5 && validProcurementCacheRatio(e.TokenHitRate) && validProcurementCacheRatio(e.RequestHitRate)
 }

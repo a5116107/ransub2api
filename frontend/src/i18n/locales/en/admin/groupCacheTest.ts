@@ -1,6 +1,10 @@
 export default {
   groupCacheTest: {
   upstream: {
+    capability: 'Request to measure',
+    capabilityText: 'Text-only request',
+    capabilityFunction: 'Request with client function definitions',
+    functionBoundary: 'Measures cache with a fixed function definition only. Executes no tools and does not certify tool round trips or model identity. Native OpenAI Responses HTTP / WS only.',
     current: {
       "observation_current": "Observation still current (not cache TTL or dispatch eligibility)",
       "not_reviewed": "Current observation unconfirmed; history only",

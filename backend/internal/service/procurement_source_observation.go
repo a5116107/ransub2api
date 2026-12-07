@@ -164,8 +164,7 @@ func ProcurementCacheProbeScopeStatus(run *UpstreamCacheProbeRun, account *Accou
 		if round.Scope == nil {
 			continue
 		}
-		if (round.Scope.Version != availabilityRequestScopeVersion && round.Scope.Version != availabilityMessagesSpeedScopeVersion) ||
-			round.Scope.Capability != "text" || !billingApplicabilityScopeShapeKnown(*round.Scope) {
+		if !upstreamCacheProbeScopeKnown(*round.Scope) {
 			return "unknown"
 		}
 		actual := *round.Scope

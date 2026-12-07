@@ -12,8 +12,8 @@ function render(modelValue: Record<string, unknown> = config) {
   return mount(PelicanTestFields, { props: { modelValue: modelValue as any }, global: { stubs: { Select: SelectStub, TextArea: true, Input: true } } })
 }
 describe('PelicanTestFields question kinds', () => {
-  it.each([undefined, 0, 2] as const)('preserves cache plan version %s when editing old settings', async version => {
-    const cache_probe = { model: 'fixture-model', version, intervals_ms: [1000, 3000], prefix_blocks: 48, timeout_seconds: 60, reasoning_effort: '', service_tier: '' }
+  it.each([undefined, 0, 2, 3] as const)('preserves cache plan version %s when editing old settings', async version => {
+    const cache_probe = { model: 'fixture-model', version, ...(version === 3 ? { capability: 'client_function' } : {}), intervals_ms: [1000, 3000], prefix_blocks: 48, timeout_seconds: 60, reasoning_effort: '', service_tier: '' }
     const wrapper = render({ question_kind: 'upstream_cache', prompt: '', reasoning_effort: '', parallel_count: 1, cache_probe })
     const fields = wrapper.findComponent({ name: 'UpstreamCacheProbeFields' })
     expect(fields.props('modelValue').version).toBe(version)

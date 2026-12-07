@@ -27,10 +27,12 @@ import (
 
 func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 	fixtures := map[string]any{}
-	for _, protocol := range []string{"responses", "ws", "chat", "messages", "messages-bearer", "gemini", "responses-group", "chat-group", "messages-group", "messages-bearer-group", "messages-standard", "messages-fast"} {
+	for _, protocol := range []string{"responses", "ws", "chat", "messages", "messages-bearer", "gemini", "responses-group", "chat-group", "messages-group", "messages-bearer-group", "messages-standard", "messages-fast", "responses-function-group", "ws-function"} {
 		t.Run(protocol, func(t *testing.T) {
 			transport := strings.TrimSuffix(protocol, "-group")
 			pinnedGroup := transport != protocol
+			functions := strings.HasSuffix(transport, "-function")
+			transport = strings.TrimSuffix(transport, "-function")
 			speed := ""
 			if protocol == "messages-standard" || protocol == "messages-fast" {
 				speed, transport = strings.TrimPrefix(protocol, "messages-"), "messages"
@@ -66,7 +68,11 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 							rejected.Add(1)
 							return
 						}
-						for _, key := range []string{"instructions", "tools", "temperature", "previous_response_id", "generate"} {
+						if functions {
+							require.Equal(t, "none", payload["tool_choice"])
+							require.Len(t, payload["tools"], 1)
+						}
+						for _, key := range []string{"instructions", "temperature", "previous_response_id", "generate"} {
 							if _, ok := payload[key]; ok {
 								rejected.Add(1)
 								return
@@ -189,9 +195,9 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.NoError(t, accounts.Create(ctx, account))
 			accountID = account.ID
 			var sourceMapping *service.ProcurementSourceMapping
-			if speed != "" {
+			if speed != "" || functions && pinnedGroup {
 				var sourceGroup int64
-				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('speed-cache-source','anthropic') RETURNING id`).Scan(&sourceGroup))
+				require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('speed-cache-source',$1) RETURNING id`, account.Platform).Scan(&sourceGroup))
 				_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, accountID, sourceGroup)
 				require.NoError(t, err)
 				at, fresh := time.Now().UTC().Add(-time.Second), time.Now().UTC().Add(time.Hour)
@@ -202,7 +208,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(COALESCE(extra,'{}'),'{upstream_billing_probe}',$2) WHERE id=$1`, accountID, string(raw))
 				require.NoError(t, err)
 				sources := repository.NewChannelRepository(db).(service.ProcurementSourceMappingRepository)
-				sourceMapping, err = sources.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "speed-cache-source", SiteName: "Speed cache source", Platform: "anthropic", ExternalGroupID: "2", LocalGroupID: sourceGroup, AccountID: accountID, Confirm: true})
+				sourceMapping, err = sources.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "speed-cache-source", SiteName: "Speed cache source", Platform: account.Platform, ExternalGroupID: "2", LocalGroupID: sourceGroup, AccountID: accountID, Confirm: true})
 				require.NoError(t, err)
 			}
 			var accountBefore string
@@ -232,6 +238,9 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			input := service.UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10, Speed: speed}
 			if transport == "ws" {
 				input.Version = 2
+			}
+			if functions {
+				input.Version, input.Capability = 3, "client_function"
 			}
 			if messages {
 				input.ServiceTier = "standard_only"
@@ -446,9 +455,11 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				require.NoError(t, db.QueryRowContext(ctx, `SELECT extra->'upstream_billing_probe' FROM accounts WHERE id=$1`, accountID).Scan(&storedSnapshot))
 				var snapshot service.UpstreamBillingProbeSnapshot
 				require.NoError(t, json.Unmarshal([]byte(storedSnapshot), &snapshot))
-				declaration := map[string]any{"schema_version": 6, "source_version": "speed-cache-source", "observed_at": snapshot.LastAttemptAt, "expires_at": snapshot.FreshUntil,
-					"entries": []any{map[string]any{"model": input.Model, "protocol": actualScope.Protocol, "capability": "text", "context": "all", "group_rate_applies": true,
-						"service_tier": actualScope.ServiceTier, "reasoning_effort": actualScope.ReasoningEffort, "thinking_mode": actualScope.ThinkingMode, "protocol_options": actualScope.ProtocolOptions, "speed": speed}}}
+				entry := map[string]any{"model": input.Model, "protocol": actualScope.Protocol, "capability": actualScope.Capability, "context": "all", "group_rate_applies": true, "service_tier": actualScope.ServiceTier, "reasoning_effort": actualScope.ReasoningEffort}
+				if speed != "" {
+					entry["speed"], entry["thinking_mode"], entry["protocol_options"] = speed, actualScope.ThinkingMode, actualScope.ProtocolOptions
+				}
+				declaration := map[string]any{"schema_version": 6, "source_version": "speed-cache-source", "observed_at": snapshot.LastAttemptAt, "expires_at": snapshot.FreshUntil, "entries": []any{entry}}
 				raw, err := json.Marshal(declaration)
 				require.NoError(t, err)
 				_, err = db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe,data,rate_applicability}',$2::jsonb) WHERE id=$1`, accountID, string(raw))
@@ -597,6 +608,9 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				})
 			}
 			boundaries := []string{"same-model-failure", "same-model-running", "other-model-failure"}
+			if transport == "responses" || transport == "ws" {
+				boundaries = append(boundaries, "other-capability-failure", "other-capability-running", "invalid-capability-running")
+			}
 			if messages {
 				boundaries = append(boundaries, "other-speed-failure", "other-speed-running", "unspecified-speed-failure", "null-speed-running", "invalid-speed-running")
 			}
@@ -604,6 +618,13 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 				t.Run("another-plan/"+boundary, func(t *testing.T) {
 					sibling, getErr := plans.GetByID(ctx, plan.ID)
 					require.NoError(t, getErr)
+					if strings.HasPrefix(boundary, "other-capability-") {
+						if functions {
+							sibling.PelicanConfig.CacheProbe.Version, sibling.PelicanConfig.CacheProbe.Capability = 2, ""
+						} else {
+							sibling.PelicanConfig.CacheProbe.Version, sibling.PelicanConfig.CacheProbe.Capability = 3, "client_function"
+						}
+					}
 					otherSpeed := "standard"
 					if speed == otherSpeed {
 						otherSpeed = "fast"
@@ -618,6 +639,10 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 					defer func() {
 						_, _ = db.ExecContext(context.Background(), `DELETE FROM scheduled_test_plans WHERE id=$1`, createdSibling.ID)
 					}()
+					if boundary == "invalid-capability-running" {
+						_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{cache_probe,capability}','null'::jsonb) WHERE id=$1`, createdSibling.ID)
+						require.NoError(t, err)
+					}
 					if boundary == "null-speed-running" || boundary == "invalid-speed-running" {
 						value := "null"
 						if boundary == "invalid-speed-running" {
@@ -640,7 +665,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 					require.NoError(t, err)
 					observed, getErr := results.GetResult(ctx, plan.ID, loaded.ID)
 					require.NoError(t, getErr)
-					otherScope := boundary == "other-model-failure" || strings.HasPrefix(boundary, "other-speed-") || boundary == "unspecified-speed-failure" && speed != ""
+					otherScope := strings.HasPrefix(boundary, "other-capability-") || boundary == "other-model-failure" || strings.HasPrefix(boundary, "other-speed-") || boundary == "unspecified-speed-failure" && speed != ""
 					if otherScope {
 						require.Equal(t, "current", observed.CacheProbeValidity.State)
 						require.Equal(t, "current", readCache().State)

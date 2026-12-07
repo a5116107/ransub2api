@@ -21,6 +21,25 @@ beforeEach(() => { mocks.list.mockReset().mockImplementation((_page, _size, quer
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()) })
 
 describe('upstream cache probe panel', () => {
+  it('saves explicit function cache scope, displays its limits and clears it when switching provider', async () => {
+    const wrapper = mount(UpstreamCacheProbe, { global: { stubs: { ScheduledTestsPanel: true } } }); wrappers.push(wrapper); await flushPromises()
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('7')
+    await wrapper.get('[data-testid="upstream-cache-model"]').setValue('public-model')
+    await wrapper.get('[data-testid="upstream-cache-capability"]').setValue('client_function')
+    await wrapper.get('[data-testid="upstream-cache-schedule"]').trigger('click')
+    expect(wrapper.findComponent(ScheduledTestsPanel).props('pelicanConfig')).toMatchObject({ cache_probe: { version: 3, capability: 'client_function' } })
+    const run = upstreamCacheResult(); run.settings.version = 3; run.settings.capability = 'client_function'
+    run.rounds.forEach(round => Object.assign(round.scope!, { version: 5, capability: 'client_function' }))
+    mocks.run.mockImplementation(async (_id, _input, _signal, changed) => changed(run))
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(mocks.run).toHaveBeenCalledWith(7, expect.objectContaining({ version: 3, capability: 'client_function' }), expect.anything(), expect.anything())
+    expect(wrapper.get('[data-testid="cache-probe-function-boundary"]').text()).toContain('functionBoundary')
+    await wrapper.get('[data-testid="upstream-cache-account"]').setValue('8')
+    expect(wrapper.find('[data-testid="upstream-cache-capability"]').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(mocks.run.mock.calls.at(-1)![1]).not.toHaveProperty('capability')
+    expect(mocks.run.mock.calls.at(-1)![1].version).toBe(2)
+  })
   it('shows the actual native WS route without borrowing HTTP counters', () => {
     const run = upstreamCacheReuseResult()
     run.settings.version = 2
@@ -108,7 +127,7 @@ describe('upstream cache probe panel', () => {
     const wrapper = await render()
     expect(mocks.list).toHaveBeenCalledWith(1, 100, expect.objectContaining({ platform: 'gemini', type: 'apikey' }), expect.anything())
     await wrapper.get('[data-testid="upstream-cache-account"]').setValue('7')
-    const selects = wrapper.findAll('select')
+    const selects = [wrapper.get('[data-testid="upstream-cache-account"]'), wrapper.get('[data-testid="upstream-cache-effort"]'), wrapper.get('[data-testid="upstream-cache-tier"]')]
     await selects[2]!.setValue('priority')
     await wrapper.get('[data-testid="upstream-cache-account"]').setValue('9')
     expect(selects[2]!.element.value).toBe('')
@@ -127,7 +146,7 @@ describe('upstream cache probe panel', () => {
     const select = wrapper.get('[data-testid="upstream-cache-account"]')
     expect(select.text()).toContain('Claude')
     await select.setValue('7')
-    const selects = wrapper.findAll('select')
+    const selects = [wrapper.get('[data-testid="upstream-cache-account"]'), wrapper.get('[data-testid="upstream-cache-effort"]'), wrapper.get('[data-testid="upstream-cache-tier"]')]
     await selects[1]!.setValue('minimal'); await selects[2]!.setValue('priority')
     await select.setValue('8')
     expect(selects[1]!.element.value).toBe(''); expect(selects[2]!.element.value).toBe('')

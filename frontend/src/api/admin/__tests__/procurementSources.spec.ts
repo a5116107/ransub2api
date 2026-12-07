@@ -249,8 +249,9 @@ function toolMonitoringFixture() {
 }
 
 describe('exact saved source monitoring identity', () => {
-  it.each(['valid', 'cache-valid', 'cache-unknown', 'cache-false-pass', 'no-product', 'old-product', 'wrong-product', 'wrong-mapping', 'wrong-source-group', 'old-gates', 'missing-gate', 'false-total', 'false-pass', 'extra-gate', 'expired-source', 'private-source', 'inconsistent-evidence', 'user-sale', 'draft', 'false-candidate-fail', 'false-candidate-unknown', 'source-rejected'])('validates the complete registered-source product intersection: %s', async mode => {
+  it.each(['valid', 'cache-valid', 'cache-function-http', 'cache-function-ws', 'cache-unknown', 'cache-false-pass', 'no-product', 'old-product', 'wrong-product', 'wrong-mapping', 'wrong-source-group', 'old-gates', 'missing-gate', 'false-total', 'false-pass', 'extra-gate', 'expired-source', 'private-source', 'inconsistent-evidence', 'user-sale', 'draft', 'false-candidate-fail', 'false-candidate-unknown', 'source-rejected'])('validates the complete registered-source product intersection: %s', async mode => {
     const item = sourceFixture(), entry = evidenceFixture().models.entries[0]!, data = monitoringFixture(), row = data.results[0]!
+    if (mode.startsWith('cache-function-')) { entry.capability = 'client_function'; entry.protocol = mode.endsWith('-ws') ? 'responses_ws_v2' : 'responses_http'; row.scope = sourceMonitoringCommand(item, entry, true).requests[0]!.scope }
     row.source_observation!.reason = 'source_scope_matching'
     const until = new Date(Date.parse(data.observed_at) + 30000).toISOString()
     const product: NonNullable<typeof row.product_procurement> = {
@@ -299,7 +300,7 @@ describe('exact saved source monitoring identity', () => {
     }
     vi.mocked(apiClient.post).mockResolvedValue({ data })
     const read = readProcurementSourceMonitoring(item, entry, true, undefined, 42)
-    if (['valid', 'source-rejected', 'cache-valid', 'cache-unknown'].includes(mode)) await expect(read).resolves.toBeTruthy()
+    if (['valid', 'source-rejected', 'cache-valid', 'cache-function-http', 'cache-function-ws', 'cache-unknown'].includes(mode)) await expect(read).resolves.toBeTruthy()
     else await expect(read).rejects.toThrow()
     expect(apiClient.post).toHaveBeenCalledWith('/admin/upstream-procurement/preview', expect.objectContaining({ product_group_id: 42, evaluate_candidate: true, source_mapping: expect.objectContaining({ id: item.id }) }), { signal: undefined })
   })

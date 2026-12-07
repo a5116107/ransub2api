@@ -26,8 +26,10 @@ import (
 )
 
 func TestUpstreamCacheProbeNativeWS(t *testing.T) {
-	for _, scenario := range []string{"hit", "miss", "options", "legacy", "missing_usage", "invalid_usage", "partial", "bad_terminal", "failed", "handshake_failed", "budget_handshake", "budget_generation", "key_changed", "transport_changed", "prewarm", "canceled"} {
-		t.Run(scenario, func(t *testing.T) {
+	for _, testCase := range []string{"hit", "functions", "miss", "options", "legacy", "missing_usage", "invalid_usage", "partial", "bad_terminal", "failed", "handshake_failed", "budget_handshake", "budget_generation", "key_changed", "transport_changed", "prewarm", "canceled", "function-failed", "function-budget_generation", "function-missing_usage", "function-canceled", "function-key_changed"} {
+		t.Run(testCase, func(t *testing.T) {
+			scenario := strings.TrimPrefix(testCase, "function-")
+			functions := scenario != testCase || scenario == "functions"
 			var sends, handshakes, httpSends atomic.Int32
 			var bodies []string
 			ctx, cancel := context.WithCancel(t.Context())
@@ -64,7 +66,10 @@ func TestUpstreamCacheProbeNativeWS(t *testing.T) {
 						require.Equal(t, "priority", payload["service_tier"])
 						require.Equal(t, "low", assertions.Type[map[string]any](t, payload["reasoning"])["effort"])
 					}
-					for _, key := range []string{"instructions", "tools", "temperature", "previous_response_id", "generate"} {
+					if functions {
+						require.True(t, upstreamCacheProbeFunctionPayload(raw))
+					}
+					for _, key := range []string{"instructions", "temperature", "previous_response_id", "generate"} {
 						require.NotContains(t, payload, key)
 					}
 					if mutate != nil && n == 1 {
@@ -133,6 +138,9 @@ func TestUpstreamCacheProbeNativeWS(t *testing.T) {
 			if scenario == "options" {
 				input.ReasoningEffort, input.ServiceTier = "low", "priority"
 			}
+			if functions {
+				input.Version, input.Capability = 3, "client_function"
+			}
 			if scenario == "legacy" {
 				input.Version = 0
 			}
@@ -145,12 +153,13 @@ func TestUpstreamCacheProbeNativeWS(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			if scenario == "hit" || scenario == "miss" || scenario == "prewarm" || scenario == "options" {
+			if scenario == "hit" || scenario == "miss" || scenario == "prewarm" || scenario == "options" || scenario == "functions" {
 				require.Equal(t, "completed", run.Status, "reason=%s rounds=%+v", run.Reason, run.Rounds)
 				require.EqualValues(t, 3, sends.Load())
 				require.Greater(t, commonCacheProbePrefix(bodies[0], bodies[1]), 7000)
 				require.NotNil(t, run.Reuse)
 				require.Equal(t, "responses_ws_v2", run.Rounds[0].Scope.Protocol)
+				require.Equal(t, input.capability(), run.Rounds[0].Scope.Capability)
 				require.Equal(t, "physical_websocket_turn_responses_terminal_usage", run.Rounds[0].Cache.Scope)
 				for _, round := range run.Rounds {
 					require.NotNil(t, round.Physical)
@@ -183,8 +192,10 @@ func TestUpstreamCacheProbeNativeWS(t *testing.T) {
 }
 
 func TestUpstreamCacheProbeWSFinalPhysicalFence(t *testing.T) {
-	for _, scenario := range []string{"valid", "prepared", "legacy", "wrong-key", "wrong-model", "wrong-tier", "wrong-effort", "max-output", "instructions", "tools", "temperature", "generate", "second-send", "account-missing", "canceled"} {
-		t.Run(scenario, func(t *testing.T) {
+	for _, testCase := range []string{"valid", "prepared", "legacy", "wrong-key", "wrong-model", "wrong-tier", "wrong-effort", "max-output", "instructions", "tools", "temperature", "generate", "second-send", "account-missing", "canceled", "function-valid", "function-choice", "function-schema", "function-removed", "function-second-send"} {
+		t.Run(testCase, func(t *testing.T) {
+			scenario := strings.TrimPrefix(testCase, "function-")
+			functions := scenario != testCase
 			account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
 				Credentials: map[string]any{"api_key": "cache-fixture", "base_url": "https://cache-fixture.invalid", "model_mapping": map[string]any{"public-model": "wire-model"}},
 				Extra:       map[string]any{"responses_websockets_v2_enabled": true}}
@@ -200,7 +211,17 @@ func TestUpstreamCacheProbeWSFinalPhysicalFence(t *testing.T) {
 			}
 			binding := gateway.bindOpenAIWSHandshake(account, "wire-model", header, "wss://cache-fixture.invalid/v1/responses")
 			payload := map[string]any{"type": "response.create", "model": "wire-model", "input": "synthetic prefix", "max_output_tokens": 256}
+			if functions {
+				runtime.input.Version, runtime.input.Capability = 3, "client_function"
+				applyUpstreamCacheProbePayload(ctx, payload, false)
+			}
 			switch scenario {
+			case "choice":
+				payload["tool_choice"] = "auto"
+			case "schema":
+				payload["tools"] = json.RawMessage(`[{"type":"function","name":"other","parameters":{"type":"object"}}]`)
+			case "removed":
+				delete(payload, "tools")
 			case "legacy":
 				runtime.input.Version = 0
 			case "wrong-model":
@@ -292,6 +313,44 @@ func TestUpstreamCacheProbeInput(t *testing.T) {
 		input := valid
 		change(&input)
 		require.Error(t, input.Validate())
+	}
+}
+
+func TestUpstreamCacheProbeFunctionContract(t *testing.T) {
+	input := UpstreamCacheProbeInput{Version: 3, Capability: "client_function", Model: "public-model", IntervalsMS: []int{0}, PrefixBlocks: 16, TimeoutSeconds: 10}
+	require.NoError(t, input.Validate())
+	for _, version := range []int{0, 1, 2, 4} {
+		bad := input
+		bad.Version = version
+		require.Error(t, bad.Validate())
+	}
+	for _, capability := range []string{"", "text", "unknown"} {
+		bad := input
+		bad.Capability = capability
+		require.Error(t, bad.Validate())
+	}
+	for _, scenario := range []string{"valid", "choice", "parallel", "schema", "removed", "service_tool"} {
+		t.Run(scenario, func(t *testing.T) {
+			runtime := &upstreamCacheProbeRuntime{input: input, platform: PlatformOpenAI}
+			ctx := context.WithValue(t.Context(), upstreamCacheProbeKey{}, runtime)
+			payload := map[string]any{"model": "wire", "stream": true, "input": "public"}
+			applyUpstreamCacheProbePayload(ctx, payload, false)
+			switch scenario {
+			case "choice":
+				payload["tool_choice"] = "auto"
+			case "parallel":
+				payload["parallel_tool_calls"] = true
+			case "schema":
+				payload["tools"] = json.RawMessage(`[{"type":"function","name":"different","parameters":{"type":"object"}}]`)
+			case "removed":
+				delete(payload, "tools")
+			case "service_tool":
+				payload["tools"] = json.RawMessage(`[{"type":"web_search"}]`)
+			}
+			raw, err := json.Marshal(payload)
+			require.NoError(t, err)
+			require.Equal(t, scenario == "valid", upstreamCacheProbeFunctionPayload(raw))
+		})
 	}
 }
 
@@ -893,7 +952,7 @@ func TestUpstreamCacheProbeMessagesPreservesNormalForbiddenHandling(t *testing.T
 // the transport and authoritative repository are local fixtures.
 func TestUpstreamCacheProbeHTTP(t *testing.T) {
 	for _, protocol := range []string{"responses", "chat"} {
-		for _, scenario := range []string{"hit", "miss", "missing-usage", "invalid-usage", "cold-hit", "disconnect", "warm-disconnect", "warm-missing-usage", "warm-invalid-usage", "incomplete", "missing-terminal", "changed-key", "changed-route", "changed-model", "changed-protocol", "disabled", "budget", "settlement", "cancel", "wrong-identity"} {
+		for _, scenario := range []string{"hit", "functions", "miss", "missing-usage", "invalid-usage", "cold-hit", "disconnect", "warm-disconnect", "warm-missing-usage", "warm-invalid-usage", "incomplete", "missing-terminal", "changed-key", "changed-route", "changed-model", "changed-protocol", "disabled", "budget", "settlement", "cancel", "wrong-identity"} {
 			t.Run(protocol+"/"+scenario, func(t *testing.T) {
 				calls := 0
 				var bodies []map[string]any
@@ -904,6 +963,11 @@ func TestUpstreamCacheProbeHTTP(t *testing.T) {
 					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 					bodies = append(bodies, body)
 					require.Equal(t, "wire-model", body["model"])
+					if scenario == "functions" {
+						raw, e := json.Marshal(body)
+						require.NoError(t, e)
+						require.True(t, upstreamCacheProbeFunctionPayload(raw))
+					}
 					require.Equal(t, "priority", body["service_tier"])
 					read := 0
 					if scenario == "cold-hit" || calls > 1 && scenario != "miss" {
@@ -977,6 +1041,15 @@ func TestUpstreamCacheProbeHTTP(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				input := UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10, ServiceTier: "priority", ReasoningEffort: "low"}
+				if scenario == "functions" {
+					input.Version, input.Capability = 3, "client_function"
+					if protocol == "chat" {
+						_, err := svc.RunUpstreamCacheProbe(ctx, account.ID, input, nil)
+						require.Error(t, err)
+						require.Zero(t, calls)
+						return
+					}
+				}
 				mutated := false
 				result, err := svc.RunUpstreamCacheProbe(ctx, account.ID, input, func(run *UpstreamCacheProbeRun) {
 					if mutated || len(run.Rounds) == 0 || run.Rounds[0].Status == "running" {
@@ -1007,7 +1080,7 @@ func TestUpstreamCacheProbeHTTP(t *testing.T) {
 				require.Equal(t, "not_verified", result.CacheDomain)
 				require.Nil(t, result.ValidUntil)
 				switch scenario {
-				case "hit", "miss", "cold-hit":
+				case "hit", "functions", "miss", "cold-hit":
 					rawResult, _ := json.Marshal(result)
 					require.Contains(t, string(rawResult), `"reuse":`, "completed native HTTP observations need physical idle evidence")
 					require.Equal(t, 3, calls, "%s", rawResult)

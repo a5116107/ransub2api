@@ -693,6 +693,11 @@ type scheduledTestResultRead struct {
 // remain candidates so a malformed newer attempt cannot uncover an old pass.
 const monitoringProbeResultSpeedPredicate = `(NOT $4 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'')=$5 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(COALESCE(r.pelican_config#>$6,p.pelican_config#>$6))<>'string')`
 
+// An existing frozen input with no capability is legacy text. Only an early
+// result without any frozen input may inherit the owning plan's selector.
+const monitoringProbeResultCacheConfig = `(CASE WHEN r.pelican_config?'cache_probe' THEN r.pelican_config->'cache_probe' ELSE p.pelican_config->'cache_probe' END)`
+const monitoringProbeResultCapabilityPredicate = `(NOT $7 OR COALESCE(NULLIF(` + monitoringProbeResultCacheConfig + `->>'capability',''),'text')=$8 OR COALESCE(NULLIF(` + monitoringProbeResultCacheConfig + `->>'capability',''),'text') NOT IN ('text','client_function') OR jsonb_typeof(` + monitoringProbeResultCacheConfig + `)<>'object' OR jsonb_typeof(` + monitoringProbeResultCacheConfig + `->'capability')<>'string')`
+
 // Shared by the original detail endpoint and the source read model. The caller
 // owns the read-only snapshot and evaluates after its final authoritative read.
 func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, resultID int64) (*scheduledTestResultRead, error) {
@@ -754,6 +759,10 @@ func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, result
 		}
 	}
 	if out.PelicanConfig != nil && (out.PelicanConfig.QuestionKind == service.ModelTraceQuestionKind || out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind) {
+		capability, cache := "text", out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind && out.PelicanConfig.CacheProbe != nil
+		if cache && out.PelicanConfig.CacheProbe != nil && out.PelicanConfig.CacheProbe.Capability != "" {
+			capability = out.PelicanConfig.CacheProbe.Capability
+		}
 		speed, nativeMessages := out.PelicanConfig.MessagesSpeed, out.PelicanConfig.MessagesSpeed != ""
 		path := []string{"messages_speed"}
 		if cfg := out.PelicanConfig; cfg.QuestionKind == service.UpstreamCacheQuestionKind && cfg.CacheProbe != nil {
@@ -770,11 +779,13 @@ func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, result
 		var latestID int64
 		if err = tx.QueryRowContext(ctx, `SELECT r.id,(SELECT max(active.running_until) FROM scheduled_test_plans active
  WHERE active.account_id=$1 AND active.model_id=$3 AND active.pelican_config->>'question_kind'=$2
- AND (NOT $4 OR COALESCE(active.pelican_config#>>$6,'')=$5 OR COALESCE(active.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(active.pelican_config#>$6)<>'string'))
+ AND (NOT $4 OR COALESCE(active.pelican_config#>>$6,'')=$5 OR COALESCE(active.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(active.pelican_config#>$6)<>'string')
+ AND (NOT $7 OR COALESCE(NULLIF(active.pelican_config#>>'{cache_probe,capability}',''),'text')=$8 OR COALESCE(NULLIF(active.pelican_config#>>'{cache_probe,capability}',''),'text') NOT IN ('text','client_function') OR jsonb_typeof(active.pelican_config#>'{cache_probe,capability}')<>'string'))
  FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
  WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
  AND `+monitoringProbeResultSpeedPredicate+`
- ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, accountID, out.PelicanConfig.QuestionKind, out.PelicanConfig.ModelID, nativeMessages, speed, pq.Array(path)).Scan(&latestID, &probeRunningUntil); err != nil {
+ AND `+monitoringProbeResultCapabilityPredicate+`
+ ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, accountID, out.PelicanConfig.QuestionKind, out.PelicanConfig.ModelID, nativeMessages, speed, pq.Array(path), cache, capability).Scan(&latestID, &probeRunningUntil); err != nil {
 			return nil, err
 		}
 		probeLatest = latestID == out.ID

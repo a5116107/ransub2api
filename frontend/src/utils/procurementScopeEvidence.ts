@@ -163,7 +163,8 @@ function validProductCache(item: ProcurementClassification, observedAt: string):
   if (e.state === 'unknown') return cache.state === 'unknown' && e.valid_until === null && e.token_hit_rate === null && e.request_hit_rate === null && e.warm_rounds === 0
   const ratio = (v: number | null) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1
   if (e.reason !== 'observation_current' || !Number.isSafeInteger(e.plan_id) || e.plan_id < 1 || !Number.isSafeInteger(e.result_id) || e.result_id < 1 ||
-    !['responses_http', 'chat_http', 'messages_http', 'gemini_http'].includes(e.scope.protocol) || e.scope.capability !== 'text' || !e.scope.stream ||
+    !['responses_http', 'responses_ws_v2', 'chat_http', 'messages_http', 'gemini_http'].includes(e.scope.protocol) ||
+    !(e.scope.capability === 'text' || e.scope.capability === 'client_function' && e.scope.version === 5 && ['responses_http', 'responses_ws_v2'].includes(e.scope.protocol)) || !e.scope.stream ||
     !Number.isInteger(e.warm_rounds) || e.warm_rounds < 1 || e.warm_rounds > 5 || !ratio(e.token_hit_rate) || !ratio(e.request_hit_rate) ||
     typeof e.valid_until !== 'string' || !Number.isFinite(Date.parse(e.valid_until)) || Date.parse(e.valid_until) <= Date.parse(observedAt)) return false
   const expected = e.warm_rounds < cache.requirement.min_warm_rounds! ? 'unknown' : e.token_hit_rate! < cache.requirement.min_token_hit_rate! ? 'fail' : 'pass'

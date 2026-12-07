@@ -554,11 +554,13 @@ func readProcurementLatestScheduled(ctx context.Context, tx *sql.Tx, request ser
 	if kind == service.UpstreamCacheQuestionKind {
 		path = []string{"cache_probe", "speed"}
 	}
+	capability := request.Scope.Capability
 	err := tx.QueryRowContext(ctx, `SELECT p.id,r.id FROM scheduled_test_plans p
  JOIN scheduled_test_results r ON r.plan_id=p.id
  WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
  AND `+monitoringProbeResultSpeedPredicate+`
- ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, request.AccountID, kind, request.PublicModel, nativeMessages, request.Scope.Speed, pq.Array(path)).Scan(&planID, &resultID)
+ AND `+monitoringProbeResultCapabilityPredicate+`
+ ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, request.AccountID, kind, request.PublicModel, nativeMessages, request.Scope.Speed, pq.Array(path), kind == service.UpstreamCacheQuestionKind, capability).Scan(&planID, &resultID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

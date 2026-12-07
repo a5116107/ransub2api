@@ -170,6 +170,18 @@ func readMonitoringProbeScopeInTx(ctx context.Context, tx *sql.Tx, account *serv
 			break
 		}
 		count++
+		if kind == service.UpstreamCacheQuestionKind {
+			var cfg service.PelicanTestConfig
+			if json.Unmarshal(rawConfig, &cfg) == nil && cfg.QuestionKind == kind && cfg.CacheProbe != nil && cfg.CacheProbe.Validate() == nil {
+				capability := cfg.CacheProbe.Capability
+				if capability == "" {
+					capability = "text"
+				}
+				if capability != scope.Capability {
+					continue
+				}
+			}
+		}
 		// Explicit native speed plans target separate wire scopes. A newer
 		// standard round must not supersede a current fast round (or reverse).
 		// Malformed/changed-kind rules retain the original conservative fence.

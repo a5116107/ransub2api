@@ -51,7 +51,7 @@ func cacheEvidenceFixture() (*ScheduledTestPlan, *ScheduledTestResult, time.Time
 }
 
 func TestUpstreamCacheScheduledCurrentObservationBoundaries(t *testing.T) {
-	for _, scenario := range []string{"current", "ws", "legacy-ws", "http-usage-ws", "sql-precision", "paused", "rule", "route", "expired", "physical", "counter", "scope", "late", "future", "legacy", "missing-rule", "no-hit"} {
+	for _, scenario := range []string{"current", "functions", "function-text", "ws", "legacy-ws", "http-usage-ws", "sql-precision", "paused", "rule", "route", "expired", "physical", "counter", "scope", "late", "future", "legacy", "missing-rule", "no-hit"} {
 		t.Run(scenario, func(t *testing.T) {
 			plan, result, at := cacheEvidenceFixture()
 			run := result.PelicanConfig.CacheProbeResult
@@ -60,6 +60,15 @@ func TestUpstreamCacheScheduledCurrentObservationBoundaries(t *testing.T) {
 			switch scenario {
 			case "current":
 				want, reason = "current", "observation_current"
+			case "functions", "function-text":
+				run.Settings.Version, run.Settings.Capability = 3, "client_function"
+				result.PelicanConfig.CacheProbe.Version, result.PelicanConfig.CacheProbe.Capability = 3, "client_function"
+				if scenario == "functions" {
+					for _, round := range run.Rounds {
+						round.Scope.Version, round.Scope.Capability = 5, "client_function"
+					}
+					want, reason = "current", "observation_current"
+				}
 			case "ws", "legacy-ws", "http-usage-ws":
 				run.Settings.Version = 2
 				result.PelicanConfig.CacheProbe.Version = 2

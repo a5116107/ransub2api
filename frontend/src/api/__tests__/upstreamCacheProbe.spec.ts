@@ -5,6 +5,23 @@ import { upstreamCacheResult, upstreamCacheReuseResult, upstreamGeminiCacheResul
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 describe('upstream cache probe contract', () => {
+  it.each(['responses_http', 'responses_ws_v2'])('keeps %s function-definition cache evidence separate from text', protocol => {
+    const run = upstreamCacheReuseResult()
+    run.settings.version = 3; run.settings.capability = 'client_function'
+    for (const round of run.rounds) {
+      Object.assign(round.scope!, { version: 5, capability: 'client_function', protocol })
+      if (protocol === 'responses_ws_v2') round.cache!.scope = 'physical_websocket_turn_responses_terminal_usage'
+    }
+    expect(readUpstreamCacheProbeRun(run)).toEqual(run)
+    run.settings.version = 2
+    expect(() => readUpstreamCacheProbeRun(run)).toThrow()
+    run.settings.version = 3
+    run.rounds[1]!.scope!.capability = 'text'
+    expect(() => readUpstreamCacheProbeRun(run)).toThrow()
+    run.rounds[1]!.scope!.capability = 'client_function'
+    run.rounds[1]!.scope!.protocol = 'chat_http'
+    expect(() => readUpstreamCacheProbeRun(run)).toThrow()
+  })
   it.each(['valid', 'legacy', 'http-usage', 'unknown-version'])('requires independent WS usage and an explicit new plan: %s', scenario => {
     const run = upstreamCacheReuseResult()
     run.settings.version = 2

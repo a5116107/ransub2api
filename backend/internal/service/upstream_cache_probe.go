@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 type UpstreamCacheProbeInput struct {
 	Version         int    `json:"version,omitempty"`
+	Capability      string `json:"capability,omitempty"`
 	Model           string `json:"model"`
 	IntervalsMS     []int  `json:"intervals_ms"`
 	PrefixBlocks    int    `json:"prefix_blocks"`
@@ -32,7 +34,7 @@ type UpstreamCacheProbeInput struct {
 }
 
 func (p UpstreamCacheProbeInput) Validate() error {
-	if p.Version != 0 && p.Version != 2 || strings.TrimSpace(p.Model) == "" || len(p.Model) > 200 || strings.ContainsAny(p.Model, "\r\n\x00") ||
+	if (p.Version != 0 && p.Version != 2 && p.Version != 3) || (p.Version == 3) != (p.Capability == "client_function") || p.Capability != "" && p.Capability != "client_function" || p.Capability != "" && p.Speed != "" || strings.TrimSpace(p.Model) == "" || len(p.Model) > 200 || strings.ContainsAny(p.Model, "\r\n\x00") ||
 		len(p.IntervalsMS) < 1 || len(p.IntervalsMS) > 5 || p.PrefixBlocks < 16 || p.PrefixBlocks > 128 ||
 		p.TimeoutSeconds < 10 || p.TimeoutSeconds > 120 ||
 		p.ReasoningEffort == "ultra" || p.ReasoningEffort != "" && normalizePelicanReasoningEffort(p.ReasoningEffort) != p.ReasoningEffort ||
@@ -45,6 +47,21 @@ func (p UpstreamCacheProbeInput) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (p UpstreamCacheProbeInput) capability() string {
+	if p.Capability == "client_function" {
+		return p.Capability
+	}
+	return "text"
+}
+
+// The fixed descriptor is only a cache-prefix fixture; no tool is executed.
+const upstreamCacheFunctionDefinition = `[{"type":"function","name":"cache_probe_note","description":"Return a public reference note.","strict":true,"parameters":{"type":"object","properties":{"note":{"type":"string"}},"required":["note"],"additionalProperties":false}}]`
+
+func upstreamCacheProbeScopeKnown(scope AvailabilityRequestScope) bool {
+	return ((scope.Capability == "text" && (scope.Version == availabilityRequestScopeVersion || scope.Version == availabilityMessagesSpeedScopeVersion)) ||
+		(scope.Capability == "client_function" && scope.Version == availabilityClientFunctionScopeVersion && (scope.Protocol == "responses_http" || scope.Protocol == "responses_ws_v2"))) && billingApplicabilityScopeShapeKnown(scope)
 }
 
 // This is a synthetic observation, not a capability grant. No prompt, credential,
@@ -307,6 +324,12 @@ func (s *AccountTestService) upstreamCacheProbeAccount(account *Account, model s
 }
 
 func upstreamCacheProbeOptionsSupported(account *Account, input UpstreamCacheProbeInput) bool {
+	if input.Capability == "client_function" {
+		environment, err := modelTraceEnvironmentForAccount(account, input.Model)
+		if !account.IsOpenAI() || err != nil || environment.Protocol != "responses" {
+			return false
+		}
+	}
 	if input.Speed != "" && !account.IsAnthropic() {
 		return false
 	}
@@ -404,6 +427,17 @@ func applyUpstreamCacheProbePayload(ctx context.Context, payload map[string]any,
 	if runtime.input.ServiceTier != "" {
 		payload["service_tier"] = runtime.input.ServiceTier
 	}
+	if runtime.input.Capability == "client_function" {
+		payload["tools"] = json.RawMessage(upstreamCacheFunctionDefinition)
+		payload["tool_choice"], payload["parallel_tool_calls"] = "none", false
+	}
+}
+
+func upstreamCacheProbeFunctionPayload(payload []byte) bool {
+	var actual, expected any
+	return json.Unmarshal([]byte(gjson.GetBytes(payload, "tools").Raw), &actual) == nil && json.Unmarshal([]byte(upstreamCacheFunctionDefinition), &expected) == nil &&
+		reflect.DeepEqual(actual, expected) && gjson.GetBytes(payload, "tool_choice").String() == "none" &&
+		gjson.GetBytes(payload, "parallel_tool_calls").Type == gjson.False
 }
 
 // This is called by the existing physical monitoring-budget hook, so a TLS
@@ -432,7 +466,8 @@ func admitUpstreamCacheProbePhysical(request *http.Request) error {
 	payload, confirmed := availabilityRequestPayload(request)
 	scope := availabilityScopeForRequest(request, payload)
 	if !confirmed || route == nil || route.Fingerprint != hex.EncodeToString(runtime.fingerprint[:]) || scope == nil ||
-		scope.Model != account.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != "text" || scope.Speed != runtime.input.Speed ||
+		scope.Model != account.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != runtime.input.capability() || scope.Speed != runtime.input.Speed ||
+		runtime.input.Capability == "client_function" && !upstreamCacheProbeFunctionPayload(payload) ||
 		(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "messages_http" && scope.Protocol != "gemini_http") ||
 		runtime.expectedScope != nil && *runtime.expectedScope != *scope {
 		return runtime.stop("scope_or_identity_unconfirmed")
@@ -458,7 +493,7 @@ func admitUpstreamCacheProbeWS(ctx context.Context, account *Account, binding *o
 	if err != nil {
 		return err
 	}
-	if !runtime.nativeWS || runtime.input.Version != 2 || binding == nil || binding.availability == nil || binding.availability.route == nil {
+	if !runtime.nativeWS || runtime.input.Version < 2 || binding == nil || binding.availability == nil || binding.availability.route == nil {
 		return runtime.stop("scope_or_identity_unconfirmed")
 	}
 	scope := binding.availability.scope(account, value)
@@ -470,7 +505,7 @@ func admitUpstreamCacheProbeWS(ctx context.Context, account *Account, binding *o
 	if effort == "" {
 		effort = "unspecified"
 	}
-	if scope == nil || scope.Protocol != "responses_ws_v2" || scope.Model != current.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != "text" || scope.ConnectionScope != "" ||
+	if scope == nil || scope.Protocol != "responses_ws_v2" || scope.Model != current.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != runtime.input.capability() || scope.ConnectionScope != "" ||
 		scope.ServiceTier != tier || scope.ReasoningEffort != effort || scope.Speed != "" ||
 		route.AccountID != runtime.accountID || route.Fingerprint != hex.EncodeToString(runtime.fingerprint[:]) || runtime.expectedScope != nil && *runtime.expectedScope != *scope {
 		return runtime.stop("scope_or_identity_unconfirmed")
@@ -485,10 +520,16 @@ func admitUpstreamCacheProbeWS(ctx context.Context, account *Account, binding *o
 	if err != nil || json.Unmarshal(raw, &fields) != nil || string(fields["max_output_tokens"]) != "256" {
 		return runtime.stop("scope_or_identity_unconfirmed")
 	}
-	for _, key := range []string{"instructions", "tools", "tool_choice", "temperature", "previous_response_id", "generate"} {
+	if runtime.input.Capability == "client_function" && !upstreamCacheProbeFunctionPayload(raw) {
+		return runtime.stop("scope_or_identity_unconfirmed")
+	}
+	for _, key := range []string{"instructions", "temperature", "previous_response_id", "generate"} {
 		if _, exists := fields[key]; exists {
 			return runtime.stop("scope_or_identity_unconfirmed")
 		}
+	}
+	if runtime.input.Capability == "" && (fields["tools"] != nil || fields["tool_choice"] != nil) {
+		return runtime.stop("scope_or_identity_unconfirmed")
 	}
 	if !runtime.physical.CompareAndSwap(0, 1) {
 		return runtime.stop("additional_send_blocked")
@@ -531,7 +572,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		return nil, infraerrors.BadRequest("UPSTREAM_CACHE_PROBE_UNSUPPORTED", "select a schedulable native OpenAI, Anthropic or Gemini API key and text model")
 	}
 	nativeWS := s.usesNativeResponsesWS(account)
-	if nativeWS && input.Version != 2 {
+	if nativeWS && input.Version < 2 {
 		return nil, infraerrors.BadRequest("UPSTREAM_CACHE_PROBE_UNSUPPORTED", "native WebSocket cache measurement requires an explicit version 2 plan")
 	}
 	input.Model = strings.TrimSpace(input.Model)
@@ -636,7 +677,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 			run.BudgetDeferral = denial
 		case testErr != nil || probe.Status != "pass":
 			round.Status, round.Reason = "failed", probe.Reason
-		case probe.AttemptCount != 1 || runtime.physical.Load() != 1 || nativeWS && runtime.wsCaptures.Load() != 1 || probe.route == nil || probe.route.Fingerprint != hex.EncodeToString(fingerprint[:]) || round.Scope == nil || round.Scope.Speed != input.Speed:
+		case probe.AttemptCount != 1 || runtime.physical.Load() != 1 || nativeWS && runtime.wsCaptures.Load() != 1 || probe.route == nil || probe.route.Fingerprint != hex.EncodeToString(fingerprint[:]) || round.Scope == nil || round.Scope.Speed != input.Speed || round.Scope.Capability != input.capability():
 			round.Reason = "scope_or_identity_unconfirmed"
 		case expectedScope != nil && *expectedScope != *round.Scope:
 			round.Reason = "scope_changed"

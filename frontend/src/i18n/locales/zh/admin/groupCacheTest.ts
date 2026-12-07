@@ -1,6 +1,10 @@
 export default {
   groupCacheTest: {
   upstream: {
+    capability: '检测哪种请求',
+    capabilityText: '纯文本请求',
+    capabilityFunction: '带客户端函数定义的请求',
+    functionBoundary: '只检测携带固定函数定义时的缓存；不执行工具，不代表工具往返通过或模型验真通过。仅支持原生 OpenAI Responses HTTP／WS。',
     current: {
       "observation_current": "本次观测仍在有效期内（不是缓存存活或调度资格）",
       "not_reviewed": "当前观测待核，仅保留历史结果",
