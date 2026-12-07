@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.2.11 verified;base415dd7b47;28=20done/8open.
+C1.2.11 done/synced191fe9bf2;28=20done/8open.
 WSv2 race30.958s/PG103.758s/UI103+Edge2;design12.1.85.
 One H/dev;commit/sync;no CI/PR/release/prod/media requests.
-Next client-function/WS-cache scope;full qualification/seats open.
+Next D5 WS-cache wire/usage/idle proof;functions/qualification/seats open.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
