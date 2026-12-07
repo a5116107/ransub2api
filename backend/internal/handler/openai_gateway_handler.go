@@ -1040,7 +1040,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	pricingCtx = h.gatewayService.WithUpstreamBillingCandidateRequest(pricingCtx, c.Request, forwardBody)
 	c.Request = c.Request.WithContext(service.WithOpenAIEncryptedReasoningAffinity(pricingCtx, body))
-	c.Request = c.Request.WithContext(h.gatewayService.WithOpenAIEncryptedSessionBinding(c.Request.Context(), apiKey.GroupID, sessionHash))
+	c.Request = c.Request.WithContext(h.gatewayService.WithOpenAISessionBinding(c.Request.Context(), apiKey.GroupID, sessionHash))
 	c.Request = c.Request.WithContext(h.gatewayService.WithOpenAIAgentMessageRecovery(c.Request.Context(), c, body, sessionHash, forwardModel))
 	applyReadableRebuild := func(next context.Context, clean []byte) error {
 		// Keep the channel model mapping, but detach provider state atomically
@@ -1490,8 +1490,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		if err == nil && result != nil && !result.ClientDisconnect && openAIForwardSucceededForScheduling(result) {
-			if bindErr := h.gatewayService.BindOpenAIEncryptedSessionAfterSuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID); bindErr != nil {
-				reqLog.Warn("openai.bind_encrypted_session_after_success_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
+			if bindErr := h.gatewayService.BindOpenAISessionAfterSuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID); bindErr != nil {
+				reqLog.Warn("openai.bind_session_after_success_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
 			}
 		}
 		if result != nil {

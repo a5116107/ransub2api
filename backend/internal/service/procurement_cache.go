@@ -84,6 +84,20 @@ func procurementCacheRequired(policy *ProcurementPolicy) bool {
 	return policy != nil && policy.Cache != nil && policy.Cache.Mode == "current_probe"
 }
 
+// Cache-required products retain healthy affinity independently of the optional
+// global scoring policy. This is an ingress preference, never evidence or send
+// permission; the existing account, scope and post-slot gates remain mandatory.
+func procurementPreservesSession(ctx context.Context, groupID *int64) bool {
+	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	if groupID == nil || gate == nil || gate.configUnavailable || gate.groupID != *groupID || gate.platform != PlatformOpenAI ||
+		gate.procurementPolicy == nil || gate.procurementPolicy.Validate() != nil || !procurementCacheRequired(gate.procurementPolicy) {
+		return false
+	}
+	candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+	return candidate.policyKnown && candidate.scope != nil && candidate.scope.Protocol == "responses_http" &&
+		candidate.scope.Capability == "text" && candidate.scope.Stream && billingApplicabilityScopeShapeKnown(*candidate.scope)
+}
+
 func procurementCacheEvidenceCurrent(e *ProcurementCacheScopeEvidence, at time.Time) bool {
 	return e != nil && e.Version == 1 && e.AccountID > 0 && e.PlanID > 0 && e.ResultID > 0 && e.State == "current" && e.Reason == "observation_current" &&
 		e.Source == "synthetic_upstream_reported_usage" && !at.IsZero() && e.EvaluatedAt.Equal(at) && e.ValidUntil != nil && e.ValidUntil.After(at) &&

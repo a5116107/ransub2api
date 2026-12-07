@@ -381,3 +381,116 @@ func TestProcurementCacheHTTPZeroSendAndRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestProcurementSessionBindingScope(t *testing.T) {
+	for _, scenario := range []string{"cache-text", "disabled", "legacy", "invalid", "unknown-config", "wrong-group", "other-platform", "no-scope", "unknown-policy", "unary", "chat", "ws", "function", "opaque-history", "provider-pointer", "file", "unknown-version"} {
+		t.Run(scenario, func(t *testing.T) {
+			groupID := int64(7)
+			cache := &schedulerTestGatewayCache{}
+			svc := &OpenAIGatewayService{cache: cache}
+			group := profitControlTestGroup(groupID, 0, 0)
+			group.ProcurementPolicy = procurementCachePolicy()
+			ctx := billingCandidateContext(t, svc, group, `{"model":"gpt-fixture","input":"fixture","stream":true}`)
+			gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
+			candidate := assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
+			switch scenario {
+			case "disabled":
+				gate.procurementPolicy.Cache = &domain.ProcurementCacheRequirement{Mode: "not_required"}
+			case "legacy":
+				gate.procurementPolicy.Version, gate.procurementPolicy.Cache = 9, nil
+			case "invalid":
+				gate.procurementPolicy.Revision = 0
+			case "unknown-config":
+				gate.configUnavailable = true
+			case "wrong-group":
+				groupID++
+			case "other-platform":
+				gate.platform = PlatformGemini
+			case "no-scope":
+				candidate.scope = nil
+			case "unknown-policy":
+				candidate.policyKnown = false
+			case "unary":
+				candidate.scope.Stream = false
+			case "chat":
+				candidate.scope.Protocol = "chat_http"
+			case "ws":
+				candidate.scope.Protocol = "responses_ws_v2"
+			case "function":
+				candidate.scope.Capability = "client_function"
+			case "unknown-version":
+				candidate.scope.Version = 999
+			case "opaque-history", "provider-pointer", "file":
+				input := `{"model":"gpt-fixture","stream":true,"input":[{"type":"reasoning","encrypted_content":"fixture"}]}`
+				if scenario == "provider-pointer" {
+					input = `{"model":"gpt-fixture","stream":true,"previous_response_id":"resp_fixture","input":"continue"}`
+				}
+				if scenario == "file" {
+					input = `{"model":"gpt-fixture","stream":true,"input":[{"role":"user","content":[{"type":"input_file","file_id":"file_fixture"}]}]}`
+				}
+				ctx = svc.WithUpstreamBillingCandidateRequest(ctx, httptest.NewRequest(http.MethodPost, "/v1/responses", nil), []byte(input))
+				candidate = assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
+			}
+			ctx = context.WithValue(ctx, upstreamBillingCandidateKey{}, candidate)
+			require.Equal(t, scenario == "cache-text", procurementPreservesSession(ctx, &groupID))
+			ctx = svc.WithOpenAISessionBinding(ctx, &groupID, "cache-product")
+			require.Equal(t, scenario == "cache-text", openAISessionBindingDeferred(ctx, &groupID, "cache-product"))
+			require.False(t, procurementPreservesSession(ctx, nil))
+			require.Empty(t, cache.sessionBindings)
+		})
+	}
+}
+
+func TestProcurementSessionBindingSuccessAndRaces(t *testing.T) {
+	for _, scenario := range []string{"new", "takeover", "failed", "canceled", "newer-success", "no-longer-cache", "wrong-group", "unknown-owner"} {
+		t.Run(scenario, func(t *testing.T) {
+			groupID := int64(7)
+			const session = "cache-takeover"
+			cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{"openai:" + session: 1}}
+			if scenario == "new" {
+				delete(cache.sessionBindings, "openai:"+session)
+			}
+			svc := &OpenAIGatewayService{cache: cache}
+			group := profitControlTestGroup(groupID, 0, 0)
+			group.ProcurementPolicy = procurementCachePolicy()
+			ctx := billingCandidateContext(t, svc, group, `{"model":"gpt-fixture","stream":true,"input":"fixture"}`)
+			ctx = svc.WithOpenAISessionBinding(ctx, &groupID, session)
+			original := cache.sessionBindings["openai:"+session]
+			require.True(t, openAISessionBindingDeferred(ctx, &groupID, session))
+			require.NoError(t, svc.bindOpenAIStickySessionDuringSelection(ctx, &groupID, session, 2))
+			require.NoError(t, svc.BindStickySessionAfterProfitAdmission(ctx, &groupID, session, 2))
+			require.NoError(t, svc.deleteStickySessionAccountID(ctx, &groupID, session))
+			require.Equal(t, original, cache.sessionBindings["openai:"+session], "selection and admission remain provisional")
+			if scenario == "failed" {
+				return
+			}
+			want := int64(2)
+			switch scenario {
+			case "canceled":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+				want = 1
+			case "newer-success":
+				cache.sessionBindings["openai:"+session] = 3
+				want = 3
+			case "no-longer-cache":
+				gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
+				gate.procurementPolicy.Cache = &domain.ProcurementCacheRequirement{Mode: "not_required"}
+				want = 1
+			case "wrong-group":
+				groupID++
+				want = 1
+			case "unknown-owner":
+				openAIStickyBindingSnapshotFromContext(ctx, &groupID, session).known = false
+				want = 1
+			}
+			retry := withOpenAIStickyBindingSnapshot(ctx, &groupID, session, 3, true)
+			if scenario != "wrong-group" {
+				require.Same(t, openAIStickyBindingSnapshotFromContext(ctx, &groupID, session), openAIStickyBindingSnapshotFromContext(retry, &groupID, session))
+			}
+			require.NoError(t, svc.BindOpenAISessionAfterSuccess(ctx, &groupID, session, 2))
+			require.Equal(t, want, cache.sessionBindings["openai:"+session])
+		})
+	}
+}

@@ -1,10 +1,12 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D5.4.13 verified;basebf69c7614;28=20done/8open.
-Function-cache svc4.893s/fence1.580s/PG36.540s/UI430/Edge2.
-One H/dev;commit/sync;no CI/PR/release/prod/media requests.
-Next supported-text primary/standby;function behavior pending;design12.1.85.
+D6.2.1本地verified；basebdbce9379；28=20done/8open。
+唯一H开发树提交同步；不CI/PR/发行/生产/媒体请求。
+原生流式HTTP缓存产品健康保留/完整成功CAS接管已验。
+service1.422s；HTTP1.667s/Redis1.302s；过期夹具修正整组1.305s；三包vet0。
+下一：原候选/资格/性能链的主供热备权威快照与其他协议，随后E/D8组合。
+原强归属/九门/人工/共享容量不放宽；无新schema/worker/副本。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -39,7 +41,8 @@ Next supported-text primary/standby;function behavior pending;design12.1.85.
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
 | D5 | in_progress | D5.4.6–.13缓存/WS/函数定义已验；工具往返/实际组/域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
-| D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
+| D6 | in_progress | 原生流式HTTP高缓存自动保留/完整成功接管已验；其他协议/席位及可证软迁移待验 |
+| D6.2.1 | done | 健康保留/失败不改/成功CAS不抢回、真实HTTP及相关回归已验；未发布 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
 | D7 | in_progress | 资格/来源auto/按模型保留已验；全scope/席位/接管待验 |
@@ -53,16 +56,7 @@ Next supported-text primary/standby;function behavior pending;design12.1.85.
 | D7.4-C2.6–C2.9 | done | 精确/来源auto、按模型保留、1000上限/分页、双产品及PG/API/回退已验；未发布 |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
-| D7.4-B2.7/B2.8 | done | 请求倍率/用户分项预演、双平台/PG/UI已验；全协议门待接 |
-| D7.4-B2.9 | done | HTTP/结算下界/异价隔离、双平台/PG/CAS/UI已验；默认关，父项开放 |
-| D7.4-B2.10/B2.11 | done | WS同轮门/账单；HTTP零发送重选；双平台/PG/静态已验 |
-| D7.4-B2.12 | done | 三链逐轮模型/文本成本；48变体、双平台/PG/静态/UI已验 |
-| D7.4-B2.13/B2.14 | done | 父价/厂商卡/后台/额度/预留/展示；双平台/PG/静态已验 |
-| D7.4-B2.15 | done | 函数scope v5/声明v4、HTTP/三WS/PG/UI/双平台已验 |
-| D7.4-B2.16 | done | 搜索计量/稀疏终态/PG去重扣费、双平台/静态已验 |
-| D7.4-B2.17 | done | 无ID线性计量；基准/18入口/PG/双平台/静态已验 |
-| D7.4-B2.18 | done | 声明/缺价分开；35边界/PG/UI与双平台已验 |
-| D7.4-B2.19 | done | 位置/补ID去重；26变体/PG三轮/双平台/基准及静态已验 |
+| D7.4-B2.7–B2.19 | done | 请求/用户/父售价、HTTP/WS分项及工具计费/声明边界已验；双平台/PG/UI/去重/回退详DECISIONS，完整映射/附加费父项开放 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消/零计费拒绝/结算与清理见DECISIONS |
@@ -82,7 +76,7 @@ Next supported-text primary/standby;function behavior pending;design12.1.85.
 | R2.cleanup | partial | 服务器已清；本地668006730B及v6参考/脚本3036821B宿主拒删，见DECISIONS |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
-## 父项剩余：映射/附加成本、全scope证据与组合及席位（设计12.1.85）
+## 父项剩余：映射/附加成本、全scope证据、席位与异常归并/组合（设计12.1.85）
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联及真实模型/Fast/附加费报价。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
