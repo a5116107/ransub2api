@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"github.com/tidwall/gjson"
 	"math"
 	"testing"
 	"time"
@@ -202,6 +203,15 @@ func TestPriorityOAuthStandbyUsesActualRankAndSlotFallback(t *testing.T) {
 	scheduler.recordPrioritySnapshot(req, cfg, order, time.Now())
 	snapshot := gateway.PrioritySchedulingSnapshot()
 	require.Equal(t, "oauth_quota_priority", snapshot.SelectionPolicy)
+	wire, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	observation := gjson.GetBytes(wire, "selection_observation")
+	require.True(t, observation.Exists(), "the real OAuth-adjusted order must remain observable")
+	require.Equal(t, int64(1), observation.Get("candidates.0.account_id").Int())
+	require.Equal(t, int64(2), observation.Get("candidates.1.account_id").Int())
+	require.Equal(t, "primary_candidate", observation.Get("candidates.0.role").String())
+	require.Equal(t, "standby_candidate", observation.Get("candidates.1.role").String())
+	require.False(t, observation.Get("dispatchable").Bool())
 	for _, row := range snapshot.Candidates {
 		if row.AccountID == 2 {
 			require.Equal(t, "standby", row.OAuthQuotaRole)

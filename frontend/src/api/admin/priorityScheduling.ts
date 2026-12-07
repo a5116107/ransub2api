@@ -87,7 +87,23 @@ export interface PriorityCandidate {
   quality_passed: number
   quality_samples: number
 }
+export interface PrioritySelectionObservation {
+  version: 1
+  source: 'native_selection_order'
+  state: 'observed'
+  observed_at: string
+  total_candidates: number
+  truncated: boolean
+  dispatchable: false
+  candidates: {
+    account_id: number
+    account_name: string
+    rank: number
+    role: 'primary_candidate' | 'standby_candidate' | 'limited_candidate'
+  }[]
+}
 export interface PrioritySnapshot {
+  selection_observation?: PrioritySelectionObservation
   performance_source?: string
   latency_percentile?: number
   latency_measurement?: string
