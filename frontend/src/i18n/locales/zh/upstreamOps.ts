@@ -347,6 +347,18 @@ export default {
     pages: '价格检查账号分页',
     authorization: {
       supply: {
+        issues: {
+          title: '本次需要处理',
+          boundary: '只汇总当前产品已保存范围的问题，不是全站异常清单。检查不会启动检测、调整成员或改变原有调度；原人工保护与发送前校验保持。',
+          unavailable: '问题汇总待核。请刷新检查；旧后台或资料不完整不代表全部正常。',
+          empty: '本次已核对范围没有上述待处理项；实际接单仍需发送前校验。',
+          noScopes: '本次没有可核对的已保存请求范围，请先核对批准来源和产品范围。',
+          impact: '涉及 {scopes} 个请求范围 · {accounts} 个账号 · {models} 个模型；不是独立备用数或可用并发。',
+          inspect: '查看涉及范围与核验依据',
+          states: { failed: '未通过', pending: '待核实', attention: '需要处理' },
+          kinds: { price: '采购倍率需要复核', account_controls: '账号使用限制需要处理', answer_quality: '答题质量需要复核', availability: '最新可用状态需要复核', component_price: '模型成本保障需要复核', model_behavior: '模型行为一致性需要复核', source_registration: '来源登记需要复核', source_group: '批准来源需要复核', cache: '本范围缓存证据需要复核', model_access: '模型访问范围未获批准', membership_missing: '合格来源尚未入池', scope_unconfirmed: '请求范围或关系归属待核', evidence_unavailable: '供给证据尚未齐备', evidence_expired: '供给证据已到期', key_capacity_full: '共享 Key 当前已满', key_capacity_unknown: '共享 Key 当前占用待核' },
+          actions: { price: '核对当前固定组报价、采购区间和售价边界。', account_controls: '查看账号停用、限流或其他原有保护；不要直接绕过。', answer_quality: '查看本模型的最新答题结论与有效期；缺证据时先核对检测配置。', availability: '核对本范围最近一次可用检查及恢复情况，不用累计可用率替代。', component_price: '核对本模型、服务档和缓存分项的费用覆盖，倍率门通过不代表成本已核。', model_behavior: '查看本范围答题与指纹结论；行为一致性不是模型身份认证。', source_registration: '核对站点、固定组、凭据线路的登记及当前版本。', source_group: '核对来源组是否仍被当前产品批准、来源账号是否仍在该组。', cache: '查看同模型、同线路、同请求方式的缓存样本、覆盖与有效期。', model_access: '核对产品与账号允许的模型，不借其他模型的通过结论。', membership_missing: '复核管理方式与现有关联；本次只读检查不会把账号加入产品。', scope_unconfirmed: '打开原范围核对来源版本和归属，重新复核后再决定调整。', evidence_unavailable: '查看缺失的检查项；本次不会自动启动付费检测。', evidence_expired: '刷新本次复核并检查原监测计划，旧结论不延续。', key_capacity_full: '等待占用释放并重新检查；同 Key 多个账号共用一份上限，资格本身不因此失效。', key_capacity_unknown: '核对共享限额读取与配置；未知不是零占用，也不授予发送许可。' },
+        },
         title: '本次供给检查',
         policy: '健康会话继续使用原上游；新会话按现有调度分配，不强制固定一个主供。',
         summary: '{total} 个已审核请求范围中，{qualified} 个资格达标且已入池。',

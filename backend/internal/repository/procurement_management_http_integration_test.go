@@ -421,6 +421,8 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	}
 	first := read()
 	row := first.CurrentSupply.Scopes[0]
+	require.NotNil(t, first.CurrentSupply.Issues)
+	require.Empty(t, first.CurrentSupply.Issues)
 	require.Equal(t, "qualified_member", row.State)
 	require.Equal(t, "available", row.UpstreamKeyCapacity.State)
 	require.EqualValues(t, 1, *row.UpstreamKeyCapacity.InUse)
@@ -429,9 +431,11 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	_, secondRelease, err := transport.(service.UpstreamKeyConcurrency).AcquireUpstreamKeySlots(ctx, []string{fp})
 	require.NoError(t, err)
 	defer secondRelease()
-	full := read().CurrentSupply.Scopes[0]
+	fullPreview := read()
+	full := fullPreview.CurrentSupply.Scopes[0]
 	require.Equal(t, "qualified_member", full.State)
 	require.Equal(t, "full", full.UpstreamKeyCapacity.State)
+	require.Equal(t, []service.ProcurementSupplyIssue{{Kind: "key_capacity_full", State: "attention", ScopeIndices: []int{0}}}, fullPreview.CurrentSupply.Issues)
 	secondRelease()
 	require.Equal(t, "available", read().CurrentSupply.Scopes[0].UpstreamKeyCapacity.State)
 	var after string
@@ -439,9 +443,11 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.Equal(t, before, after)
 	_, err = db.ExecContext(ctx, `DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, accountID, product)
 	require.NoError(t, err)
-	missing := read().CurrentSupply.Scopes[0]
+	missingPreview := read()
+	missing := missingPreview.CurrentSupply.Scopes[0]
 	require.Equal(t, "awaiting_membership", missing.State, "qualified evidence alone never manufactures membership")
 	require.Nil(t, missing.UpstreamKeyCapacity)
+	require.Equal(t, []service.ProcurementSupplyIssue{{Kind: "membership_missing", State: "attention", ScopeIndices: []int{0}}}, missingPreview.CurrentSupply.Issues)
 	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, accountID, product)
 	require.NoError(t, err)
 	manual := read().CurrentSupply.Scopes[0]
@@ -449,16 +455,24 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.Equal(t, "qualified_member", manual.State, "manual ownership protects writes, not a second scheduling veto")
 	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, accountID)
 	require.NoError(t, err)
-	require.NotEqual(t, "qualified_member", read().CurrentSupply.Scopes[0].State)
+	paused := read()
+	require.NotEqual(t, "qualified_member", paused.CurrentSupply.Scopes[0].State)
+	require.Contains(t, paused.CurrentSupply.Issues, service.ProcurementSupplyIssue{Kind: "account_controls", State: "failed", ScopeIndices: []int{0}})
 	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=true WHERE id=$1`, accountID)
 	require.NoError(t, err)
 	require.Equal(t, "qualified_member", read().CurrentSupply.Scopes[0].State)
+	require.Empty(t, read().CurrentSupply.Issues)
 	view, err := repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: channels.ProcurementComponentPrice})
 	require.NoError(t, err)
 	require.Nil(t, view.CurrentSupply, "automatic-maintenance reads do not join volatile capacity")
 	require.EqualValues(t, 3, sends.Load(), "supply observations send no probes or business requests")
 	if path := os.Getenv("SUB2API_TEST_CURRENT_SUPPLY_PREVIEW"); path != "" {
 		raw, err := json.Marshal(read())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+	if path := os.Getenv("SUB2API_TEST_SUPPLY_ISSUES_PREVIEW"); path != "" {
+		raw, err := json.Marshal(fullPreview)
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(path, raw, 0600))
 	}

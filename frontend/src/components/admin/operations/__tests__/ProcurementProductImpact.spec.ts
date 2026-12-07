@@ -4,7 +4,7 @@ import ProcurementProductImpactView from '../ProcurementProductImpact.vue'
 import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import { applyProcurementRecipe, previewProcurementProductImpact, readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementState, type ProcurementManagementPreview, type ProcurementManagementReview, type ProcurementProductImpact, type ProcurementSourceInventory, type ProcurementWriterReview } from '@/api/admin/procurementCatalog'
-import { validProcurementProductImpact, validProcurementManagementPreview, validProcurementManagementState, validProcurementManagementReconciliation, validProcurementSupplyObservation } from '@/utils/procurementProductImpact'
+import { validProcurementProductImpact, validProcurementManagementPreview, validProcurementManagementState, validProcurementManagementReconciliation, validProcurementSupplyObservation, validProcurementSupplyIssues } from '@/utils/procurementProductImpact'
 import zh from '@/i18n/locales/zh/upstreamOps'
 import en from '@/i18n/locales/en/upstreamOps'
 import { listQualityPresets, type QualityRulePreset } from '@/api/admin/accountQuality'
@@ -1035,6 +1035,97 @@ describe('saved-authority reconciliation', () => {
         upstream_key_capacity: { version: 1, state: 'full', reason: 'capacity_full', source: 'redis', revision: 1, observed_at: value.observed_at, pool: 1, limit: 2, in_use: 2, remaining: 0 } })) }
     return value
   }
+  it('groups current supply issues and opens the original scope evidence without writing', async () => {
+    const value = currentSupplyPreview()
+    value.current_supply!.issues = [
+      { kind: 'key_capacity_full', state: 'attention', scope_indices: [0] },
+      { kind: 'evidence_unavailable', state: 'pending', scope_indices: [1] }
+    ]
+    vi.mocked(readProcurementManagement).mockResolvedValue(value.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(value)
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    const rows = w.findAll('[data-testid="supply-issue"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.text()).toContain('issues.kinds.key_capacity_full')
+    expect(rows[1]!.text()).toContain('issues.impact {"scopes":1,"accounts":1,"models":1}')
+    await rows[1]!.get('button').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="management-reconciliation-details"]').attributes('open')).toBeDefined()
+    expect(saveProcurementManagement).not.toHaveBeenCalled()
+  })
+  it('distinguishes missing, malformed and current empty issue lists without losing the saved controls', async () => {
+    const value = currentSupplyPreview()
+    vi.mocked(readProcurementManagement).mockResolvedValue(value.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(value)
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="supply-issues-unavailable"]').exists()).toBe(true)
+    value.current_supply!.issues = [{ kind: 'cache', state: 'failed', scope_indices: [999] }]
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="supply-issues-unavailable"]').exists()).toBe(true)
+    expect(w.find('[data-testid="supply-issues-empty"]').exists()).toBe(false)
+    expect(w.get('[data-testid="management-reconcile"]').exists()).toBe(true)
+    expect(saveProcurementManagement).not.toHaveBeenCalled()
+  })
+  it.each(['absent', 'null', 'kind', 'state', 'duplicate', 'bad-index', 'duplicate-index', 'unsorted', 'missing-scope', 'wrong-scope-state', 'hidden-pending', 'hidden-full', 'expired', 'bad-supply', 'bad-capacity', 'wrong-capacity'])('keeps incomplete issue data unconfirmed: %s', kind => {
+    const value = currentSupplyPreview(), supply = value.current_supply!
+    supply.issues = [{ kind: 'key_capacity_full', state: 'attention', scope_indices: [0] }, { kind: 'evidence_unavailable', state: 'pending', scope_indices: [1] }]
+    expect(validProcurementSupplyIssues(value)).toBe(true)
+    if (kind === 'absent') delete supply.issues
+    if (kind === 'null') supply.issues = null
+    if (kind === 'kind') supply.issues![0]!.kind = 'future_reason' as 'cache'
+    if (kind === 'state') supply.issues![0]!.state = 'failed'
+    if (kind === 'duplicate') supply.issues!.push(structuredClone(supply.issues![0]!))
+    if (kind === 'bad-index') supply.issues![1]!.scope_indices = [-1]
+    if (kind === 'duplicate-index') supply.issues![1]!.scope_indices = [1, 1]
+    if (kind === 'unsorted') supply.issues![1]!.scope_indices = [1, 0]
+    if (kind === 'missing-scope') supply.issues![1]!.scope_indices = [999]
+    if (kind === 'wrong-scope-state') supply.issues![0]!.scope_indices = [1]
+    if (kind === 'hidden-pending') supply.issues!.pop()
+    if (kind === 'hidden-full') supply.issues!.shift()
+    if (kind === 'expired') supply.state = 'expired'
+    if (kind === 'bad-supply') supply.policy_revision++
+    if (kind === 'bad-capacity') supply.scopes[0]!.upstream_key_capacity!.remaining = 1
+    if (kind === 'wrong-capacity') Object.assign(supply.scopes[0]!.upstream_key_capacity!, { state: 'available', reason: 'capacity_observed', in_use: 1, remaining: 1 })
+    expect(validProcurementSupplyIssues(value)).toBe(false)
+    expect(validProcurementManagementReconciliation(value, 2)).toBe(true)
+  })
+  it('shows a current empty result only for fully covered scopes without an outstanding capacity issue', async () => {
+    const value = currentSupplyPreview(), supply = value.current_supply!
+    value.scopes!.pop(); value.state.scopes = structuredClone(value.scopes)
+    value.reconciliation!.changes[0]!.checks.pop(); supply.scopes.pop()
+    value.reconciliation!.version = 1
+    Object.assign(value.reconciliation!.changes[0]!, { gate_state: 'pass', reason: 'constraints_passed', restore_allowed_models: ['sol'] })
+    Object.assign(supply.scopes[0]!.upstream_key_capacity!, { state: 'available', reason: 'capacity_observed', in_use: 1, remaining: 1 })
+    supply.issues = []
+    expect(validProcurementManagementReconciliation(value, 2)).toBe(true)
+    expect(validProcurementSupplyIssues(value)).toBe(true)
+    vi.mocked(readProcurementManagement).mockResolvedValue(value.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(value)
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="supply-issues-empty"]').text()).toContain('issues.empty')
+    expect(saveProcurementManagement).not.toHaveBeenCalled()
+  })
+  it('locates an affected scope on another account page and withdraws issues on refresh failure', async () => {
+    const value = expandedPreview(25, true)
+    value.current_supply = { ...currentSupplyPreview().current_supply!, management_revision: value.state.revision,
+      observed_at: value.observed_at, read_completed_at: value.read_completed_at!, expires_at: value.expires_at,
+      scopes: value.scopes!.map((s, index) => ({ account_id: s.request.account_id, scope_index: index, membership_state: 'current_revision', state: 'evidence_pending', reason: 'evidence_unavailable' })),
+      issues: [{ kind: 'evidence_unavailable', state: 'pending', scope_indices: Array.from({ length: 24 }, (_, i) => i) }, { kind: 'cache', state: 'pending', scope_indices: [24] }] }
+    expect(validProcurementManagementReconciliation(value, 2)).toBe(true)
+    vi.mocked(readProcurementManagement).mockResolvedValue(value.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(value)
+    const w = view(); await choose(w)
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    await w.findAll('[data-testid="supply-issue"]')[1]!.get('button').trigger('click'); await flushPromises()
+    expect(w.findAll('[data-testid="management-reconciliation-row"]')).toHaveLength(5)
+    expect(w.get('[data-supply-scope="24"]').element.closest('details')!.open).toBe(true)
+    vi.mocked(previewProcurementManagement).mockRejectedValueOnce(Error('read unavailable'))
+    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="supply-issues"]').exists()).toBe(false)
+    expect(saveProcurementManagement).not.toHaveBeenCalled()
+  })
   it('separates qualified membership and shared Key capacity without assigning a product primary or writing', async () => {
     const value = currentSupplyPreview()
     expect(validProcurementManagementReconciliation(value, 2)).toBe(true)

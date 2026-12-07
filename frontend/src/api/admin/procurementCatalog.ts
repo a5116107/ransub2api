@@ -286,6 +286,14 @@ export interface ProcurementSupplyObservation {
     state: 'qualified_member' | 'awaiting_membership' | 'evidence_failed' | 'evidence_pending' | 'unconfirmed'
     reason: string; upstream_key_capacity?: UpstreamKeyCapacity
   }>
+  issues?: ProcurementSupplyIssue[] | null
+}
+export interface ProcurementSupplyIssue {
+  kind: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price' | 'model_behavior' |
+    'source_registration' | 'source_group' | 'cache' | 'model_access' | 'membership_missing' | 'scope_unconfirmed' |
+    'evidence_unavailable' | 'evidence_expired' | 'key_capacity_full' | 'key_capacity_unknown'
+  state: 'failed' | 'pending' | 'attention'
+  scope_indices: number[]
 }
 export type ProcurementManagementCommand = { version: 1; mode: 'manual'; expected_revision: number } |
   { version: 1; mode: 'review'; expected_revision: number; account_ids: number[]; observed_at: string; fingerprint: string } |

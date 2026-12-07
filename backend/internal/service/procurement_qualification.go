@@ -2,6 +2,7 @@ package service
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -150,6 +151,15 @@ type ProcurementSupplyObservation struct {
 	ExpiresAt          time.Time                `json:"expires_at"`
 	Dispatchable       bool                     `json:"dispatchable"`
 	Scopes             []ProcurementSupplyScope `json:"scopes"`
+	Issues             []ProcurementSupplyIssue `json:"issues"`
+}
+
+// Reasons are grouped only inside this product's already validated snapshot.
+// Scope references are not independent accounts, Key pools or capacity units.
+type ProcurementSupplyIssue struct {
+	Kind         string `json:"kind"`
+	State        string `json:"state"`
+	ScopeIndices []int  `json:"scope_indices"`
 }
 
 type ProcurementSupplyScope struct {
@@ -194,6 +204,7 @@ func (r *ProcurementManagementPreview) ObserveCurrentSupply(product *Group, acco
 		members[a.ID] = a
 	}
 	seen := make(map[int]bool, len(r.Scopes))
+	checks := make(map[int]ProcurementMembershipScopeCheck, len(r.Scopes))
 	rows := make([]ProcurementSupplyScope, 0, len(r.Scopes))
 	for _, change := range r.Reconciliation.Changes {
 		for _, check := range change.Checks {
@@ -205,6 +216,7 @@ func (r *ProcurementManagementPreview) ObserveCurrentSupply(product *Group, acco
 				return
 			}
 			seen[check.ScopeIndex] = true
+			checks[check.ScopeIndex] = check
 			row := ProcurementSupplyScope{AccountID: change.AccountID, ScopeIndex: check.ScopeIndex,
 				MembershipState: change.MembershipState, State: "evidence_pending", Reason: "evidence_unavailable"}
 			if value, ok := capacity[change.AccountID]; ok && members[change.AccountID] != nil && validUpstreamKeyCapacity(value) {
@@ -250,4 +262,69 @@ func (r *ProcurementManagementPreview) ObserveCurrentSupply(product *Group, acco
 	}
 	slices.SortFunc(rows, func(a, b ProcurementSupplyScope) int { return a.ScopeIndex - b.ScopeIndex })
 	out.State, out.Scopes = "observed", rows
+	out.Issues = []ProcurementSupplyIssue{}
+	groups := make(map[string]int)
+	add := func(kind, state string, index int) {
+		key := state + ":" + kind
+		if existing, ok := groups[key]; ok {
+			indices := &out.Issues[existing].ScopeIndices
+			if len(*indices) == 0 || (*indices)[len(*indices)-1] != index {
+				*indices = append(*indices, index)
+			}
+			return
+		}
+		groups[key] = len(out.Issues)
+		out.Issues = append(out.Issues, ProcurementSupplyIssue{Kind: kind, State: state, ScopeIndices: []int{index}})
+	}
+	for _, row := range rows {
+		switch row.State {
+		case "qualified_member":
+			if row.UpstreamKeyCapacity == nil || row.UpstreamKeyCapacity.State == "unknown" {
+				add("key_capacity_unknown", "pending", row.ScopeIndex)
+			} else if row.UpstreamKeyCapacity.State == "full" {
+				add("key_capacity_full", "attention", row.ScopeIndex)
+			}
+		case "awaiting_membership":
+			add("membership_missing", "attention", row.ScopeIndex)
+		case "unconfirmed":
+			add("scope_unconfirmed", "pending", row.ScopeIndex)
+		default:
+			if row.Reason == "evidence_expired" {
+				add("evidence_expired", "pending", row.ScopeIndex)
+				continue
+			}
+			review, explained := checks[row.ScopeIndex].Review, false
+			if review != nil && review.QualificationEvidence != nil {
+				for _, key := range review.QualificationEvidence.UnmetGates {
+					if !slices.Contains(procurementQualificationGateKeys, key) && key != "model_access" {
+						continue
+					}
+					state := "pending"
+					if row.State == "evidence_failed" {
+						if key == "model_access" && review.QualificationEvidence.Reason == "model_not_allowed" {
+							state = "failed"
+						} else if p := review.Product; p != nil && p.EvaluatedGates != nil && p.EvaluatedGates.EvaluatedAt.Equal(review.QualificationEvidence.EvaluatedAt) {
+							for _, gate := range p.EvaluatedGates.Gates {
+								if gate.Key == key && gate.State == "fail" && gate.ValidUntil != nil && gate.ValidUntil.After(out.ReadCompletedAt) {
+									state = "failed"
+								}
+							}
+						}
+					}
+					add(key, state, row.ScopeIndex)
+					explained = true
+				}
+			}
+			if !explained {
+				add("evidence_unavailable", "pending", row.ScopeIndex)
+			}
+		}
+	}
+	severity := map[string]int{"failed": 0, "attention": 1, "pending": 2}
+	slices.SortFunc(out.Issues, func(a, b ProcurementSupplyIssue) int {
+		if delta := severity[a.State] - severity[b.State]; delta != 0 {
+			return delta
+		}
+		return strings.Compare(a.Kind, b.Kind)
+	})
 }

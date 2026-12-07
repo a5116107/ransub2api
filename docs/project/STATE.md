@@ -1,11 +1,11 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D6.2.5本地verified；base43af4bee6；28=20done/8open。
+D7.4-E1本地verified；base3a2e6b591；28=20done/8open。
 唯一H开发树提交同步；不CI/PR/发行/生产/媒体请求。
 会话主供/原新客分流已确认；原复核同scope供给/UI/API/PG已验。
-三包race、PG17/Redis7/原权限确认、UI272/类型/lint/vet/cmd通过。
-下一：D7.4-E异常归并/三步启用与D8组合；其他协议接管独立补齐。
+问题归并race/PG17/Redis7/原权限确认、UI292/类型/lint/vet通过。
+下一：跨产品异常/三步启用及D8组合；其他协议接管独立补齐。
 资格/关系/容量分列，末端撤过期；无固定主供/新状态库/自动写。
 <!-- resume:end -->
 ## 目标与入口
@@ -44,10 +44,10 @@ D6.2.5本地verified；base43af4bee6；28=20done/8open。
 | D6 | in_progress | Responses/Chat流式HTTP高缓存保留/成功接管已验；其他协议及可证软迁移待验 |
 | D6.2.1/D6.2.3/D6.2.4 | done | 文本健康接管、共享Key只读容量/满额避让与原管理页已验；未发布 |
 | D6.2.2 | done | 后端原生顺序/观察角色、重算隔离/并发/截断与管理HTTP已验；非持续席位/前端界面 |
-| D6.2.5 | done | 同scope九门/成员/Key供给、原复核UI/API及PG/Redis已验；非生产 |
+| D6.2.5/D7.4-E1 | done | 同scope供给/问题归并、分页定位及原UI/API/PG/Redis已验；非全站/生产 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
-| D7 | in_progress | 资格/auto/当前供给视图已验；全scope/异常归并/三步启用待验 |
+| D7 | in_progress | 资格/auto/供给及同产品问题归并已验；全scope/跨产品异常/三步启用待验 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
@@ -78,7 +78,7 @@ D6.2.5本地verified；base43af4bee6；28=20done/8open。
 | R2.cleanup | partial | 服务器已清；本地668006730B及v6参考/脚本3036821B宿主拒删，见DECISIONS |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
-## 父项剩余：映射/附加成本、全scope证据、其他协议与异常归并/组合（设计12.1.85）
+## 父项剩余：映射/成本、全scope、其他协议、跨产品异常/组合（设计12.1.85）
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联及真实模型/Fast/附加费报价。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。

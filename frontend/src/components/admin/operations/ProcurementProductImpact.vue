@@ -1,5 +1,5 @@
 <template>
-  <section class="card min-w-0 space-y-4 p-4" aria-labelledby="product-impact-title" data-testid="product-impact">
+  <section ref="supplyReviewRoot" class="card min-w-0 space-y-4 p-4" aria-labelledby="product-impact-title" data-testid="product-impact">
     <header>
       <h2 id="product-impact-title" class="font-semibold">{{ t(`${p}.title`) }}</h2>
       <p class="mt-1 text-sm leading-6 text-gray-500">{{ t(`${p}.intro`) }}</p>
@@ -70,6 +70,23 @@
             <p v-if="currentSupply?.state === 'observed'" data-testid="management-current-supply-summary" class="text-sm">{{ t(`${p}.authorization.supply.summary`, { qualified: currentSupply.scopes.filter(s => s.state === 'qualified_member').length, total: currentSupply.scopes.length }) }}</p>
             <p v-else role="status" class="text-sm text-amber-800 dark:text-amber-300">{{ t(`${p}.authorization.supply.unavailable`) }}</p>
             <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.boundary`) }}</p>
+            <section class="min-w-0 space-y-3 border-t border-gray-200 pt-3 dark:border-dark-600" aria-labelledby="supply-issues-title" data-testid="supply-issues">
+              <h6 id="supply-issues-title" class="font-medium">{{ t(`${p}.authorization.supply.issues.title`) }}</h6>
+              <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.issues.boundary`) }}</p>
+              <p v-if="!supplyIssues" role="status" class="text-sm text-amber-800 dark:text-amber-300" data-testid="supply-issues-unavailable">{{ t(`${p}.authorization.supply.issues.unavailable`) }}</p>
+              <p v-else-if="!supplyIssues.length" role="status" class="text-sm" data-testid="supply-issues-empty">{{ t(`${p}.authorization.supply.issues.${currentSupply?.scopes.length ? 'empty' : 'noScopes'}`) }}</p>
+              <ul v-else class="grid min-w-0 gap-3 lg:grid-cols-2">
+                <li v-for="issue in supplyIssues" :key="`${issue.kind}:${issue.state}`" class="min-w-0 space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="supply-issue">
+                  <div class="flex flex-wrap items-start justify-between gap-2">
+                    <p class="min-w-0 break-words text-sm font-medium">{{ t(`${p}.authorization.supply.issues.kinds.${issue.kind}`) }}</p>
+                    <span class="rounded-full px-2 py-1 text-xs" :class="issue.state === 'failed' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200'">{{ t(`${p}.authorization.supply.issues.states.${issue.state}`) }}</span>
+                  </div>
+                  <p class="text-xs leading-5 text-gray-600 dark:text-gray-300">{{ t(`${p}.authorization.supply.issues.impact`, supplyIssueImpact(issue)) }}</p>
+                  <p class="text-sm leading-6">{{ t(`${p}.authorization.supply.issues.actions.${issue.kind}`) }}</p>
+                  <button type="button" class="text-sm text-primary-600 underline dark:text-primary-400" @click="openSupplyIssue(issue)">{{ t(`${p}.authorization.supply.issues.inspect`) }}</button>
+                </li>
+              </ul>
+            </section>
           </section>
           <dl class="grid min-w-0 grid-cols-2 gap-2 lg:grid-cols-5" data-testid="management-reconciliation-counts">
             <div v-for="operation in reconciliationOperations" :key="operation" class="min-w-0 rounded-lg border border-gray-200 p-2 dark:border-dark-600">
@@ -90,7 +107,7 @@
               <details class="min-w-0 space-y-2" data-testid="management-reconciliation-details">
                 <summary class="cursor-pointer">{{ t(`${p}.authorization.reconciliation.details`, { count: change.checks.length }) }}</summary>
                 <p v-for="protection in managementReconciliation.memberships.find(m => m.account_id === change.account_id)?.protections" :key="protection">{{ t(`${p}.authorization.protections.${protection}`) }}</p>
-                <div v-for="check in change.checks" :key="check.scope_index" class="min-w-0 space-y-2 border-t border-gray-200 pt-2 dark:border-dark-600" data-testid="management-reconciliation-check">
+                <div v-for="check in change.checks" :key="check.scope_index" :data-supply-scope="check.scope_index" tabindex="-1" class="min-w-0 space-y-2 border-t border-gray-200 pt-2 dark:border-dark-600" data-testid="management-reconciliation-check">
                   <p class="break-words font-medium">{{ managementReconciliation.scopes?.[check.scope_index]?.request.public_model }} · {{ t(`${p}.authorization.reconciliation.gates.${check.state}`) }}</p>
                   <div v-if="currentSupplyByScope.get(check.scope_index)" class="space-y-1" data-testid="management-current-supply-scope">
                     <p class="font-medium" :class="currentSupplyByScope.get(check.scope_index)!.state === 'evidence_failed' ? 'text-red-700 dark:text-red-300' : 'text-gray-700 dark:text-gray-300'">{{ t(`${p}.authorization.supply.states.${currentSupplyByScope.get(check.scope_index)!.state}`) }}</p>
@@ -340,15 +357,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import ProcurementSharedMonitoringPreview from './ProcurementSharedMonitoringPreview.vue'
 import { list as listGroups } from '@/api/admin/groups'
 import { listQualityPresets, type QualityRulePreset } from '@/api/admin/accountQuality'
-import { applyProcurementRecipe, previewProcurementProductImpact, readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementPreview, type ProcurementManagementState, type ProcurementProductImpact, type ProcurementRecipeApplication } from '@/api/admin/procurementCatalog'
+import { applyProcurementRecipe, previewProcurementProductImpact, readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementPreview, type ProcurementManagementState, type ProcurementProductImpact, type ProcurementRecipeApplication, type ProcurementSupplyIssue } from '@/api/admin/procurementCatalog'
 import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
-import { validProcurementProductImpact, validProcurementManagementState, validProcurementManagementPreview, validProcurementManagementReconciliation, validProcurementSupplyObservation, observationRecipePreset } from '@/utils/procurementProductImpact'
+import { validProcurementProductImpact, validProcurementManagementState, validProcurementManagementPreview, validProcurementManagementReconciliation, validProcurementSupplyObservation, validProcurementSupplyIssues, observationRecipePreset } from '@/utils/procurementProductImpact'
 import { upstreamKeyCapacityLabel } from '@/utils/upstreamKeyCapacity'
 import type { AdminGroup } from '@/types'
 import { formatDateTime } from '@/utils/format'
@@ -404,6 +421,26 @@ const reconciliationExpired = computed(() => managementClock.value >= reconcilia
 const reconciliationObservedNow = computed(() => Date.parse(managementReconciliation.value?.read_completed_at ?? '') + Math.max(0, managementClock.value - reconciliationReceived.value))
 const currentSupply = computed(() => managementReconciliation.value && validProcurementSupplyObservation(managementReconciliation.value) ? managementReconciliation.value.current_supply : null)
 const currentSupplyByScope = computed(() => new Map(currentSupply.value?.state === 'observed' ? currentSupply.value.scopes.map(row => [row.scope_index, row]) : []))
+const supplyReviewRoot = ref<HTMLElement | null>(null)
+const supplyIssues = computed(() => !reconciliationExpired.value && managementReconciliation.value && validProcurementSupplyIssues(managementReconciliation.value) ? currentSupply.value?.issues : null)
+function supplyIssueImpact(issue: ProcurementSupplyIssue) {
+  const requests = issue.scope_indices.map(index => managementReconciliation.value!.scopes![index]!.request)
+  return { scopes: requests.length, accounts: new Set(requests.map(r => r.account_id)).size, models: new Set(requests.map(r => r.public_model)).size }
+}
+async function openSupplyIssue(issue: ProcurementSupplyIssue) {
+  const snapshot = managementReconciliation.value, scopeIndex = issue.scope_indices[0]!
+  if (!snapshot || reconciliationExpired.value) return
+  const row = reconciliationChanges.value.findIndex(c => c.checks.some(check => check.scope_index === scopeIndex))
+  if (row < 0) return
+  reconciliationPage.value = Math.floor(row / reconciliationPageSize) + 1
+  await nextTick()
+  if (snapshot !== managementReconciliation.value || reconciliationExpired.value) return
+  const target = supplyReviewRoot.value?.querySelector<HTMLElement>(`[data-supply-scope="${scopeIndex}"]`)
+  const details = target?.closest('details')
+  if (details) details.open = true
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView?.({ block: 'nearest' })
+}
 
 const recipeBusy = ref(false), recipeConsent = ref(false), recipeError = ref(''), recipeSaved = ref(0), recipeDeadline = ref(0)
 let recipeGeneration = 0, recipeController: AbortController | undefined

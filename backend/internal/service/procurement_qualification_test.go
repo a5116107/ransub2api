@@ -352,3 +352,81 @@ func TestProcurementCurrentSupplyRejectsExpiredAndDifferentScope(t *testing.T) {
 		})
 	}
 }
+
+func TestProcurementCurrentSupplyIssuesGroupOnlyCurrentScope(t *testing.T) {
+	for _, scenario := range []string{"gates", "full", "missing", "unknown-capacity", "wrong-scope", "expired-evidence", "model-access", "missing-review", "expired", "clear"} {
+		t.Run(scenario, func(t *testing.T) {
+			out, product, accounts, capacity := procurementSupplyFixture(t)
+			change := &out.Reconciliation.Changes[0]
+			original := change.Checks[0].Review
+			selection := out.Scopes[0]
+			selection.Request.PublicModel, selection.Request.Scope.Model = "second-model", "second-model"
+			out.Scopes = append(out.Scopes, selection)
+			raw, err := json.Marshal(original)
+			require.NoError(t, err)
+			var second ProcurementScopeClassification
+			require.NoError(t, json.Unmarshal(raw, &second))
+			second.PublicModel, second.Scope = selection.Request.PublicModel, selection.Request.Scope
+			second.QualificationEvidence.PublicModel, second.QualificationEvidence.Scope = second.PublicModel, second.Scope
+			change.Checks = append(change.Checks, ProcurementMembershipScopeCheck{ScopeIndex: 1, State: "pass", Review: &second})
+			want := `[]`
+			switch scenario {
+			case "gates":
+				for _, check := range change.Checks {
+					r := check.Review
+					r.Qualification, r.QualificationEvidence.State = "blocked", "blocked"
+					r.QualificationEvidence.UnmetGates = []string{"cache", "availability"}
+					for i := range r.Product.EvaluatedGates.Gates {
+						g := &r.Product.EvaluatedGates.Gates[i]
+						if g.Key == "cache" {
+							g.State = "fail"
+						}
+						if g.Key == "availability" {
+							g.State, g.ValidUntil = "unknown", nil
+						}
+					}
+				}
+				want = `[{"kind":"cache","state":"failed","scope_indices":[0,1]},{"kind":"availability","state":"pending","scope_indices":[0,1]}]`
+			case "full":
+				capacity[accounts[0].ID] = capacityFixture(4, 4)
+				want = `[{"kind":"key_capacity_full","state":"attention","scope_indices":[0,1]}]`
+			case "missing":
+				change.MembershipState, accounts = "missing", nil
+				want = `[{"kind":"membership_missing","state":"attention","scope_indices":[0,1]}]`
+			case "unknown-capacity":
+				capacity = nil
+				want = `[{"kind":"key_capacity_unknown","state":"pending","scope_indices":[0,1]}]`
+			case "wrong-scope":
+				original.QualificationEvidence.Scope.Protocol = "responses_ws_v2"
+				original.QualificationEvidence.UnmetGates = []string{"cache"}
+				want = `[{"kind":"scope_unconfirmed","state":"pending","scope_indices":[0]}]`
+			case "expired-evidence":
+				original.QualificationEvidence.ValidUntil = &out.ReadCompletedAt
+				want = `[{"kind":"evidence_expired","state":"pending","scope_indices":[0]}]`
+			case "model-access":
+				original.Qualification, original.QualificationEvidence.State = "blocked", "blocked"
+				original.QualificationEvidence.Reason, original.QualificationEvidence.UnmetGates = "model_not_allowed", []string{"model_access"}
+				want = `[{"kind":"model_access","state":"failed","scope_indices":[0]}]`
+			case "missing-review":
+				change.Checks[0].Review = nil
+				want = `[{"kind":"evidence_unavailable","state":"pending","scope_indices":[0]}]`
+			case "expired":
+				out.ReadCompletedAt = out.ExpiresAt
+				want = `null`
+			}
+			before, err := json.Marshal(out)
+			require.NoError(t, err)
+			out.ObserveCurrentSupply(product, accounts, capacity)
+			raw, err = json.Marshal(out.CurrentSupply)
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(raw, &fields))
+			require.Contains(t, fields, "issues", "old backends must remain distinguishable from a current empty result")
+			require.JSONEq(t, want, string(fields["issues"]))
+			out.CurrentSupply = nil
+			after, err := json.Marshal(out)
+			require.NoError(t, err)
+			require.Equal(t, string(before), string(after), "issues never change the original writer or confirmation")
+		})
+	}
+}
