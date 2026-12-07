@@ -62,7 +62,7 @@ const isCache = computed(() => props.modelValue.question_kind === UPSTREAM_CACHE
 const isFingerprint = computed(() => props.modelValue.question_kind === MODELTRACE_QUESTION)
 const fingerprintLifetimeInvalid = computed(() => (props.modelValue.modeltrace?.evidence_valid_for_seconds ?? 0) !== 0 && !validToolCallEvidenceLifetime(props.modelValue.modeltrace?.evidence_valid_for_seconds))
 const cacheLifetimeInvalid = computed(() => (props.modelValue.cache_probe_evidence_valid_for_seconds ?? 0) !== 0 && !validToolCallEvidenceLifetime(props.modelValue.cache_probe_evidence_valid_for_seconds))
-const cacheInput = computed(() => ({ ...defaultUpstreamCacheProbeInput(), ...props.modelValue.cache_probe, model: props.modelId?.trim() ?? props.modelValue.cache_probe?.model ?? '' }))
+const cacheInput = computed(() => ({ ...defaultUpstreamCacheProbeInput(), ...props.modelValue.cache_probe, version: props.modelValue.cache_probe ? props.modelValue.cache_probe.version : 2 as const, model: props.modelId?.trim() ?? props.modelValue.cache_probe?.model ?? '' }))
 const lifetimeInvalid = computed(() => (props.modelValue.tool_call_evidence_valid_for_seconds ?? 0) !== 0 && !validToolCallEvidenceLifetime(props.modelValue.tool_call_evidence_valid_for_seconds))
 const reasoningOptions = computed(() => ['low', 'medium', 'high'].map(value => ({ value, label: t(`admin.accounts.pelicanTest.reasoning${value[0].toUpperCase()}${value.slice(1)}`) })))
 const speedOptions = computed(() => [{ value: '', label: t('admin.groupCacheTest.unspecified') }, { value: 'standard', label: t('admin.accounts.upstreamBilling.manualApplicability.speedStandard') }, { value: 'fast', label: t('admin.accounts.upstreamBilling.manualApplicability.speedFast') }])

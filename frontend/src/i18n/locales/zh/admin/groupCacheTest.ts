@@ -27,7 +27,7 @@ export default {
     },
     "thinkingBudget": "思考预算 {tokens} Token",
     "title": "指定上游 Key / 模型缓存探测",
-    "description": "直接检测 OpenAI、Claude 或 Gemini 上游账号的原始缓存回报，不经过下游分组调度，不使用下游 Key。沿账号原生 HTTP 协议，过程中不换账号；Claude 只缓存同一合成公共前缀，未指定推理时关闭思考。Gemini 检测隐式缓存，按模型记录实际思考预算或等级，不创建显式缓存对象。",
+    "description": "直接检测指定 OpenAI、Claude 或 Gemini 上游，不经过下游分组或 Key。新版计划沿账号当前 HTTP 或原生 WebSocket，冷暖轮次保持同一账号且不重发；旧计划不自动升级。Claude 只缓存合成公开前缀；Gemini 观察隐式缓存，不创建显式缓存对象。",
     "account": "上游账号（本地 ID）",
     "selectAccount": "选择原生 OpenAI / Claude / Gemini API Key 账号",
     "intervals": "各暖轮间隔（秒，逗号分隔）",
@@ -88,6 +88,7 @@ export default {
       "stopped": "已停止"
     },
     "reasons": {
+      "unsupported_route": "检测已延期：旧计划仅支持 HTTP，或当前账号不在原生缓存检测范围。业务配置不变。",
       "collecting": "正在采集",
       "completed_observations": "所有计划轮次已有有效同路观测",
       "usage_observed": "有效原始 usage",

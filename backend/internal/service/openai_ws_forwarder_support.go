@@ -34,7 +34,7 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 	if s == nil {
 		return nil
 	}
-	if modelTraceRequested(ctx) {
+	if singleAttemptAccountProbe(ctx) {
 		return nil // Sampling never adds a generate=false prewarm round.
 	}
 	if lease == nil || account == nil {

@@ -16,10 +16,52 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 type procurementCacheTestReader func(context.Context, *Account, AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error)
+
+func TestProcurementCacheNativeWSZeroSendAndRecovery(t *testing.T) {
+	server, _, frames := qualityBudgetWSServer(t)
+	_, gateway, account := availabilityWSTestServices(t, server)
+	rate := .5
+	account.RateMultiplier = &rate
+	group := profitControlTestGroup(7, 0, 0)
+	group.ProcurementPolicy = procurementCachePolicy()
+	for _, state := range []string{"unknown", "current", "http_evidence", "expired", "current"} {
+		gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, threshold: 1, procurementPolicy: group.ProcurementPolicy,
+			procurementGroup: func(context.Context) (*Group, error) { return group, nil }, cacheEvidence: &sync.Map{}}
+		gate.cacheReader = procurementCacheTestReader(func(_ context.Context, a *Account, scope AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error) {
+			_, e := procurementCacheFixture()
+			e.AccountID, e.Scope = a.ID, scope
+			if state == "unknown" {
+				e.State = "unknown"
+			}
+			if state == "http_evidence" {
+				e.Scope.Protocol = "responses_http"
+			}
+			if state == "expired" {
+				e.ValidUntil = &e.EvaluatedAt
+			}
+			return e, nil
+		})
+		ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, gate)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
+		before := frames.Load()
+		result, err := gateway.Forward(ctx, c, account, []byte(`{"model":"target","input":"local cache gate acceptance","stream":true}`))
+		if state == "current" {
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, before+1, frames.Load())
+		} else {
+			require.Error(t, err)
+			require.Equal(t, before, frames.Load(), "unconfirmed or HTTP cache evidence sends no WS generation")
+		}
+	}
+	require.EqualValues(t, 2, frames.Load())
+}
 
 func (f procurementCacheTestReader) ReadProcurementCacheScopeEvidence(ctx context.Context, a *Account, s AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error) {
 	return f(ctx, a, s)
@@ -71,6 +113,7 @@ func TestProcurementCacheCurrentExactThreshold(t *testing.T) {
 				e.Scope.Capability = "client_function"
 			case "ws":
 				e.Scope.Protocol = "responses_ws_v2"
+				want = ""
 			case "off", "old":
 				if scenario == "off" {
 					policy.Cache = &domain.ProcurementCacheRequirement{Mode: "not_required"}
@@ -227,7 +270,7 @@ func TestProcurementCacheNativeGeminiShape(t *testing.T) {
 		scope := availabilityScopeForRequest(request, payload)
 		require.NotNil(t, scope)
 		require.True(t, billingApplicabilityScopeShapeKnown(*scope))
-		require.False(t, availabilityEvidenceScopeShapeKnown(*scope), "cache shape must not expand answer or price evidence")
+		require.True(t, availabilityEvidenceScopeShapeKnown(*scope), "the shared native Gemini wire shape is known; legacy answer readers still require the explicit behavior opt-in")
 		for _, field := range []string{"tier", "summary", "verbosity", "thinking", "version", "options", "connection"} {
 			other := *scope
 			switch field {

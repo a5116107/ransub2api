@@ -629,6 +629,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		ctx = budgetParentCtx
 	}()
 	sendRequest := func(value any) error {
+		if err := admitUpstreamCacheProbeWS(ctx, account, lease.conn.turnBinding, value); err != nil {
+			return err
+		}
 		if err := validateModelTraceWSRequest(ctx, account, lease.conn.turnBinding, value); err != nil {
 			return err
 		}

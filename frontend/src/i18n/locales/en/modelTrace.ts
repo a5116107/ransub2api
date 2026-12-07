@@ -1,5 +1,9 @@
 export default {
   schedule: {
+    cacheWSResult: 'Actual measurement: native WebSocket route.',
+    cacheHTTPResult: 'Actual measurement: HTTP route.',
+    cacheTransportHint: 'Tests cache on the configured HTTP or native WebSocket route with independent rounds, no prewarm or replay. Results describe this route’s reported cache usage, not cross-account sharing or a cache lifetime promise.',
+    cacheLegacyHint: 'Legacy plans retain their HTTP scope; editing settings does not upgrade them. Create a new plan after switching the account to WebSocket. HTTP results never stand in for WebSocket evidence.',
     transportHint: 'New plans test the configured HTTP or native WebSocket route with three independent questions, no prewarm, replay, or evidence borrowed from another transport. Legacy plans keep their behavior; editing the lifetime does not upgrade them.',
     speedRouteDeferred: 'No upstream call was made. Explicit speed requires a native Anthropic fixed API-key text route. Check the account type and channel; this is not a quality failure.',
     speedConfigInvalid: 'No upstream call was made. The speed setting is invalid or conflicting. Use Request speed for answer and fingerprint tests, or the cache settings for cache tests, not both.',

@@ -12,6 +12,15 @@ function render(modelValue: Record<string, unknown> = config) {
   return mount(PelicanTestFields, { props: { modelValue: modelValue as any }, global: { stubs: { Select: SelectStub, TextArea: true, Input: true } } })
 }
 describe('PelicanTestFields question kinds', () => {
+  it.each([undefined, 0, 2] as const)('preserves cache plan version %s when editing old settings', async version => {
+    const cache_probe = { model: 'fixture-model', version, intervals_ms: [1000, 3000], prefix_blocks: 48, timeout_seconds: 60, reasoning_effort: '', service_tier: '' }
+    const wrapper = render({ question_kind: 'upstream_cache', prompt: '', reasoning_effort: '', parallel_count: 1, cache_probe })
+    const fields = wrapper.findComponent({ name: 'UpstreamCacheProbeFields' })
+    expect(fields.props('modelValue').version).toBe(version)
+    fields.vm.$emit('update:modelValue', { ...fields.props('modelValue'), prefix_blocks: 64 })
+    expect((wrapper.emitted('update:modelValue')!.at(-1)![0] as any).cache_probe.version).toBe(version)
+    wrapper.unmount()
+  })
   it.each([1, 2] as const)('preserves v%s when editing the fingerprint lifetime', async version => {
     const wrapper = render({ question_kind: 'modeltrace', prompt: '', reasoning_effort: 'low', parallel_count: 1,
       modeltrace: { version, evidence_valid_for_seconds: 3600 }, modeltrace_result: { status: 'complete' } })

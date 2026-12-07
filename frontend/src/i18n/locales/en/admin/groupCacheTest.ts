@@ -27,7 +27,7 @@ export default {
     },
     "thinkingBudget": "Thinking budget: {tokens} tokens",
     "title": "Upstream key / model cache probe",
-    "description": "Probe an OpenAI, Claude or Gemini upstream directly without downstream routing or keys. Keep its native HTTP protocol and account. Claude caches only the synthetic public prefix; thinking is disabled unless an effort is selected. Gemini observes implicit cache and the actual model-specific thinking budget or level; it creates no explicit cache objects.",
+    "description": "Measure an OpenAI, Claude or Gemini upstream directly, without downstream groups or keys. New plans follow the configured HTTP or native WebSocket route, retaining one account without replay; legacy plans are not upgraded. Claude caches only a synthetic public prefix. Gemini observes implicit cache without creating cache objects.",
     "account": "Upstream account (local ID)",
     "selectAccount": "Select a native OpenAI / Claude / Gemini API key account",
     "intervals": "Warm-round gaps (seconds, comma-separated)",
@@ -88,6 +88,7 @@ export default {
       "stopped": "Stopped"
     },
     "reasons": {
+      "unsupported_route": "Measurement deferred: this legacy plan is HTTP-only, or the account is outside native cache measurement scope. Business settings are unchanged.",
       "collecting": "Collecting observations",
       "completed_observations": "All planned rounds have valid same-route observations",
       "usage_observed": "Valid raw usage",

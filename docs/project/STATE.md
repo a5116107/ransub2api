@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C1.2.11 done/synced191fe9bf2;28=20done/8open.
-WSv2 race30.958s/PG103.758s/UI103+Edge2;design12.1.85.
+D5.4.10 verified;basec068ea441;28=20done/8open.
+WS-cache race39.830s/PG25.123s/UI204+Edge2;design12.1.85.
 One H/dev;commit/sync;no CI/PR/release/prod/media requests.
-Next D5 WS-cache wire/usage/idle proof;functions/qualification/seats open.
+Next function-scope/qualification/seats;legacy preserved.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -37,7 +37,7 @@ Next D5 WS-cache wire/usage/idle proof;functions/qualification/seats open.
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
-| D5 | in_progress | D5.4.6–.9缓存/空闲/历史线路已验；实际组/域/存活待验 |
+| D5 | in_progress | D5.4.6–.10缓存/WS/空闲/历史线路已验；实际组/域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 会话保留/硬准入已验；软迁移待可信前缀、缓存域及净收益证据 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -47,7 +47,7 @@ Next D5 WS-cache wire/usage/idle proof;functions/qualification/seats open.
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
 | D7.4-C1.1 | done | 原定时v6/预算/私有线路/来源与UI已验，非身份认证 |
-| D7.4-C1.2.1–C1.2.11 | done | 行为/倍率/缓存/成本、三速度及WS指纹已验；函数/WS缓存待核 |
+| D7.4-C1.2.1–C1.2.11 | done | 行为/倍率/缓存/成本、三速度及WS指纹/缓存已验；函数待核 |
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.9 | done | 精确/来源auto、按模型保留、1000上限/分页、双产品及PG/API/回退已验；未发布 |

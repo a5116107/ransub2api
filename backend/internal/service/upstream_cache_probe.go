@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -20,6 +21,7 @@ import (
 )
 
 type UpstreamCacheProbeInput struct {
+	Version         int    `json:"version,omitempty"`
 	Model           string `json:"model"`
 	IntervalsMS     []int  `json:"intervals_ms"`
 	PrefixBlocks    int    `json:"prefix_blocks"`
@@ -30,7 +32,7 @@ type UpstreamCacheProbeInput struct {
 }
 
 func (p UpstreamCacheProbeInput) Validate() error {
-	if strings.TrimSpace(p.Model) == "" || len(p.Model) > 200 || strings.ContainsAny(p.Model, "\r\n\x00") ||
+	if p.Version != 0 && p.Version != 2 || strings.TrimSpace(p.Model) == "" || len(p.Model) > 200 || strings.ContainsAny(p.Model, "\r\n\x00") ||
 		len(p.IntervalsMS) < 1 || len(p.IntervalsMS) > 5 || p.PrefixBlocks < 16 || p.PrefixBlocks > 128 ||
 		p.TimeoutSeconds < 10 || p.TimeoutSeconds > 120 ||
 		p.ReasoningEffort == "ultra" || p.ReasoningEffort != "" && normalizePelicanReasoningEffort(p.ReasoningEffort) != p.ReasoningEffort ||
@@ -116,8 +118,16 @@ func upstreamCacheProbePhysicalObservation(snapshot *requesttiming.Snapshot, sta
 	}
 	var physical *requesttiming.Attempt
 	var egress *requesttiming.Attempt
+	websocket := snapshot.TTFTMode == "ws_turn"
 	for index := range snapshot.Attempts {
 		attempt := &snapshot.Attempts[index]
+		if websocket {
+			if len(snapshot.Attempts) != 1 || attempt.Kind != "ws_turn" || attempt.Terminal != "completed" {
+				return nil
+			}
+			physical = attempt
+			continue
+		}
 		if attempt.Kind == "egress" {
 			if egress != nil {
 				return nil
@@ -132,23 +142,35 @@ func upstreamCacheProbePhysicalObservation(snapshot *requesttiming.Snapshot, sta
 		}
 		physical = attempt
 	}
-	if physical == nil || egress == nil || physical.Parent != egress.Number || physical.AccountID != egress.AccountID || snapshot.FinalResponseAttempt != egress.Number ||
-		physical.EndMS == nil || physical.Error != "" || physical.Status < 200 || physical.Status >= 300 || !physical.BodyEOF && physical.Terminal != "completed" {
+	if physical == nil || physical.EndMS == nil || physical.Error != "" || !websocket && (egress == nil || physical.Parent != egress.Number || physical.AccountID != egress.AccountID || snapshot.FinalResponseAttempt != egress.Number ||
+		physical.Status < 200 || physical.Status >= 300 || !physical.BodyEOF && physical.Terminal != "completed") {
 		return nil
 	}
 	written, sent := physical.Events["request_written"]
 	firstByte, received := physical.Events["first_byte"]
-	for _, value := range []float64{snapshot.TotalMS, physical.StartMS, written, firstByte, *physical.EndMS} {
+	endOffset := *physical.EndMS
+	if websocket {
+		// The native turn starts immediately before its one physical write;
+		// typed upstream/terminal events are not HTTP first-byte evidence.
+		written, sent = physical.StartMS, true
+		firstByte, received = physical.Events["first_upstream_event"]
+		var terminal bool
+		endOffset, terminal = physical.Events["terminal"]
+		if !terminal || endOffset > *physical.EndMS {
+			return nil
+		}
+	}
+	for _, value := range []float64{snapshot.TotalMS, physical.StartMS, written, firstByte, endOffset, *physical.EndMS} {
 		// Bound conversions to the existing maximum single-round timeout.
 		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 120000 {
 			return nil
 		}
 	}
-	if !sent || !received || written < physical.StartMS || firstByte < written || *physical.EndMS < firstByte || snapshot.TotalMS < *physical.EndMS {
+	if !sent || !received || written < physical.StartMS || firstByte < written || endOffset < firstByte || snapshot.TotalMS < *physical.EndMS {
 		return nil
 	}
 	start := snapshot.StartedAt.Add(time.Duration(physical.StartMS * float64(time.Millisecond)))
-	end := snapshot.StartedAt.Add(time.Duration(*physical.EndMS * float64(time.Millisecond)))
+	end := snapshot.StartedAt.Add(time.Duration(endOffset * float64(time.Millisecond)))
 	if start.Before(started) || end.After(finished) || end.Before(start) {
 		return nil
 	}
@@ -217,6 +239,9 @@ type upstreamCacheProbeRuntime struct {
 	prefix        string
 	round         int
 	physical      atomic.Int32
+	nativeWS      bool
+	wsCaptures    atomic.Int32
+	wsSnapshot    atomic.Pointer[requesttiming.Snapshot]
 	reason        string
 }
 
@@ -236,7 +261,7 @@ func (r *upstreamCacheProbeRuntime) validateAccount(account *Account) error {
 	if account == nil {
 		return r.stop("account_unavailable")
 	}
-	if !r.service.upstreamCacheProbeAccount(account, r.model) || account.ID != r.accountID || AccountRouteFingerprint(account) != r.fingerprint {
+	if !r.service.upstreamCacheProbeAccount(account, r.model) || account.ID != r.accountID || AccountRouteFingerprint(account) != r.fingerprint || r.nativeWS != r.service.usesNativeResponsesWS(account) {
 		return r.stop("route_changed")
 	}
 	return nil
@@ -367,6 +392,14 @@ func applyUpstreamCacheProbePayload(ctx context.Context, payload map[string]any,
 		payload["stream_options"] = map[string]any{"include_usage": true}
 	} else {
 		payload["max_output_tokens"] = 256
+		if runtime.nativeWS {
+			for _, key := range []string{"instructions", "tools", "tool_choice", "temperature", "previous_response_id"} {
+				delete(payload, key)
+			}
+			if runtime.input.ReasoningEffort == "" {
+				delete(payload, "reasoning")
+			}
+		}
 	}
 	if runtime.input.ServiceTier != "" {
 		payload["service_tier"] = runtime.input.ServiceTier
@@ -379,6 +412,9 @@ func admitUpstreamCacheProbePhysical(request *http.Request) error {
 	runtime, _ := request.Context().Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
 	if runtime == nil {
 		return nil
+	}
+	if runtime.nativeWS {
+		return runtime.stop("scope_or_identity_unconfirmed")
 	}
 	if err := request.Context().Err(); err != nil {
 		_ = runtime.stop("canceled")
@@ -400,6 +436,59 @@ func admitUpstreamCacheProbePhysical(request *http.Request) error {
 		(scope.Protocol != "responses_http" && scope.Protocol != "chat_http" && scope.Protocol != "messages_http" && scope.Protocol != "gemini_http") ||
 		runtime.expectedScope != nil && *runtime.expectedScope != *scope {
 		return runtime.stop("scope_or_identity_unconfirmed")
+	}
+	if !runtime.physical.CompareAndSwap(0, 1) {
+		return runtime.stop("additional_send_blocked")
+	}
+	return nil
+}
+
+// A cache round is one generation on the immutable, independently verified
+// socket. Handshake admission remains owned by the existing budget hook.
+func admitUpstreamCacheProbeWS(ctx context.Context, account *Account, binding *openAIWSTurnBinding, value any) error {
+	runtime, _ := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
+	if runtime == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		_ = runtime.stop("canceled")
+		return err
+	}
+	current, err := runtime.currentAccount(ctx)
+	if err != nil {
+		return err
+	}
+	if !runtime.nativeWS || runtime.input.Version != 2 || binding == nil || binding.availability == nil || binding.availability.route == nil {
+		return runtime.stop("scope_or_identity_unconfirmed")
+	}
+	scope := binding.availability.scope(account, value)
+	route := binding.availability.route
+	tier, effort := runtime.input.ServiceTier, runtime.input.ReasoningEffort
+	if tier == "" {
+		tier = "unspecified"
+	}
+	if effort == "" {
+		effort = "unspecified"
+	}
+	if scope == nil || scope.Protocol != "responses_ws_v2" || scope.Model != current.GetMappedModel(runtime.model) || !scope.Stream || scope.Capability != "text" || scope.ConnectionScope != "" ||
+		scope.ServiceTier != tier || scope.ReasoningEffort != effort || scope.Speed != "" ||
+		route.AccountID != runtime.accountID || route.Fingerprint != hex.EncodeToString(runtime.fingerprint[:]) || runtime.expectedScope != nil && *runtime.expectedScope != *scope {
+		return runtime.stop("scope_or_identity_unconfirmed")
+	}
+	var raw []byte
+	if prepared, ok := value.(openAIWSPreparedJSON); ok {
+		raw = prepared
+	} else {
+		raw, err = json.Marshal(value)
+	}
+	var fields map[string]json.RawMessage
+	if err != nil || json.Unmarshal(raw, &fields) != nil || string(fields["max_output_tokens"]) != "256" {
+		return runtime.stop("scope_or_identity_unconfirmed")
+	}
+	for _, key := range []string{"instructions", "tools", "tool_choice", "temperature", "previous_response_id", "generate"} {
+		if _, exists := fields[key]; exists {
+			return runtime.stop("scope_or_identity_unconfirmed")
+		}
 	}
 	if !runtime.physical.CompareAndSwap(0, 1) {
 		return runtime.stop("additional_send_blocked")
@@ -441,6 +530,10 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 	if account == nil || account.ID != accountID || !s.upstreamCacheProbeAccount(account, strings.TrimSpace(input.Model)) {
 		return nil, infraerrors.BadRequest("UPSTREAM_CACHE_PROBE_UNSUPPORTED", "select a schedulable native OpenAI, Anthropic or Gemini API key and text model")
 	}
+	nativeWS := s.usesNativeResponsesWS(account)
+	if nativeWS && input.Version != 2 {
+		return nil, infraerrors.BadRequest("UPSTREAM_CACHE_PROBE_UNSUPPORTED", "native WebSocket cache measurement requires an explicit version 2 plan")
+	}
 	input.Model = strings.TrimSpace(input.Model)
 	if !upstreamCacheProbeOptionsSupported(account, input) {
 		return nil, infraerrors.BadRequest("INVALID_UPSTREAM_CACHE_PROBE_OPTIONS", "selected effort or service tier is not supported by this native account and model")
@@ -477,7 +570,19 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		run.Rounds = append(run.Rounds, round)
 		notify()
 		probeCtx, cancel := context.WithTimeout(ctx, time.Duration(input.TimeoutSeconds)*time.Second)
-		runtime := &upstreamCacheProbeRuntime{service: s, accountID: accountID, model: input.Model, fingerprint: fingerprint, input: input, expectedScope: expectedScope, platform: account.Platform, prefix: prefix, round: index + 1}
+		runtime := &upstreamCacheProbeRuntime{service: s, accountID: accountID, model: input.Model, fingerprint: fingerprint, input: input, expectedScope: expectedScope, platform: account.Platform, prefix: prefix, round: index + 1, nativeWS: nativeWS}
+		if nativeWS {
+			parent := probeCtx
+			probeCtx = requesttiming.WithIndependentTurnObserver(probeCtx, func(collector *requesttiming.Collector) {
+				requesttiming.ObserveIndependentTurn(parent, collector)
+				collector.WhenFinished(func(snapshot requesttiming.Snapshot) {
+					if snapshot.TTFTMode == "ws_turn" {
+						runtime.wsCaptures.Add(1)
+						runtime.wsSnapshot.Store(&snapshot)
+					}
+				})
+			})
+		}
 		probeCtx = context.WithValue(probeCtx, upstreamCacheProbeKey{}, runtime)
 		observation := &availabilityProbeObservation{}
 		probeCtx = context.WithValue(probeCtx, availabilityProbeSnapshotKey{}, observation)
@@ -497,20 +602,25 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 		probe := availabilityProbeResult(round.StartedAt, finished, observation, testErr == nil && message == "" && strings.TrimSpace(output) != "", recorder.overflow, probeCtx.Err())
 		round.FinishedAt, round.Scope = &finished, probe.Scope
 		round.Status, round.Reason = "unknown", "usage_not_observed"
-		if observation.snapshot != nil {
-			snapshot := *observation.snapshot
+		rawSnapshot := observation.snapshot
+		if nativeWS {
+			rawSnapshot = runtime.wsSnapshot.Load()
+		}
+		if rawSnapshot != nil {
+			snapshot := *rawSnapshot
 			content := requesttiming.DeriveContentObservation(snapshot)
 			round.Cache = &content.Cache
 			round.FirstTextMS = content.VisibleTextFirstMS
 			round.DurationMS = &snapshot.TotalMS
 			for _, attempt := range snapshot.Attempts {
-				if attempt.Kind == "http" && attempt.OutputUsage != nil && attempt.OutputUsage.Status == "observed" && (attempt.OutputUsage.Protocol == "" || attempt.OutputUsage.Final) {
+				if (attempt.Kind == "http" && !nativeWS || attempt.Kind == "ws_turn" && nativeWS) && attempt.OutputUsage != nil && attempt.OutputUsage.Status == "observed" && (attempt.OutputUsage.Protocol == "" || attempt.OutputUsage.Final) {
 					value := attempt.OutputUsage.OutputTokens
 					round.OutputTokens = &value
 				}
 			}
 		}
 		denial := monitoringProbeDeferral(testErr, finished)
+		physical := upstreamCacheProbePhysicalObservation(rawSnapshot, round.StartedAt, finished)
 		if denial == nil {
 			denial = monitoringProbeDeferral(monitoringProbeLocalError(c.Request.Context()), finished)
 		}
@@ -526,12 +636,14 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 			run.BudgetDeferral = denial
 		case testErr != nil || probe.Status != "pass":
 			round.Status, round.Reason = "failed", probe.Reason
-		case probe.AttemptCount != 1 || runtime.physical.Load() != 1 || probe.route == nil || probe.route.Fingerprint != hex.EncodeToString(fingerprint[:]) || round.Scope == nil || round.Scope.Speed != input.Speed:
+		case probe.AttemptCount != 1 || runtime.physical.Load() != 1 || nativeWS && runtime.wsCaptures.Load() != 1 || probe.route == nil || probe.route.Fingerprint != hex.EncodeToString(fingerprint[:]) || round.Scope == nil || round.Scope.Speed != input.Speed:
 			round.Reason = "scope_or_identity_unconfirmed"
 		case expectedScope != nil && *expectedScope != *round.Scope:
 			round.Reason = "scope_changed"
 		case round.Cache == nil || round.Cache.Status != "observed" || round.Cache.ReadRatio == nil:
 			round.Reason = "usage_not_observed"
+		case nativeWS && physical == nil:
+			round.Reason = "scope_or_identity_unconfirmed"
 		default:
 			round.Status, round.Reason = "completed", "usage_observed"
 			run.RouteContinuity = "same_configured_route"
@@ -545,7 +657,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 				copy := *probe.route
 				observedRoute = &copy
 			}
-			round.Physical = upstreamCacheProbePhysicalObservation(observation.snapshot, round.StartedAt, finished)
+			round.Physical = physical
 			if index > 0 && round.Physical != nil && run.Rounds[index-1].Status == "completed" && run.Rounds[index-1].Scope != nil && *run.Rounds[index-1].Scope == *round.Scope {
 				round.Physical.IdleMS = upstreamCacheProbeIdle(run.Rounds[index-1].Physical, round.Physical)
 			}
@@ -565,7 +677,7 @@ func (s *AccountTestService) RunUpstreamCacheProbe(ctx context.Context, accountI
 	// observations does not authorize a comparison for a changed configuration.
 	if run.Status == "running" {
 		finalCtx, cancel := context.WithTimeout(ctx, time.Duration(input.TimeoutSeconds)*time.Second)
-		runtime := &upstreamCacheProbeRuntime{service: s, accountID: accountID, model: input.Model, fingerprint: fingerprint}
+		runtime := &upstreamCacheProbeRuntime{service: s, accountID: accountID, model: input.Model, fingerprint: fingerprint, nativeWS: nativeWS}
 		_, err := runtime.currentAccount(finalCtx)
 		cancel()
 		if ctx.Err() != nil {

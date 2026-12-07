@@ -57,7 +57,7 @@ func validateModelTraceRoundAccount(ctx context.Context, account *Account) error
 	if account.ID != round.accountID || AccountRouteFingerprint(account) != round.fingerprint || account.GetMappedModel(round.model) != round.mappedModel {
 		return round.changed("route_changed")
 	}
-	if round.nativeWS != round.service.modelTraceUsesWS(account) {
+	if round.nativeWS != round.service.usesNativeResponsesWS(account) {
 		return round.changed("route_changed")
 	}
 	environment, err := modelTraceEnvironmentForAccount(account, round.model)
@@ -65,11 +65,6 @@ func validateModelTraceRoundAccount(ctx context.Context, account *Account) error
 		return round.changed("route_changed")
 	}
 	return nil
-}
-
-func (s *AccountTestService) modelTraceUsesWS(account *Account) bool {
-	return account != nil && account.Type == AccountTypeAPIKey && account.IsOpenAI() && s.openaiGatewayService != nil &&
-		s.openaiGatewayService.getOpenAIWSProtocolResolver().Resolve(account).Transport == OpenAIUpstreamTransportResponsesWebsocketV2
 }
 
 // Run at the native frame handoff before the generation budget/slot is taken.
@@ -327,7 +322,7 @@ func (s *AccountTestService) runModelTraceRound(ctx context.Context, accountID i
 	if scheduled && s.modelTraceScheduledUnsupported(account, settings) {
 		return nil, infraerrors.BadRequest("MODELTRACE_SCHEDULE_UNSUPPORTED", "scheduled ModelTrace requires a native fixed API-key text route")
 	}
-	round := &modelTraceRound{service: s, accountID: accountID, model: model, mappedModel: account.GetMappedModel(model), fingerprint: AccountRouteFingerprint(account), environment: environment, scheduled: scheduled, nativeWS: s.modelTraceUsesWS(account), stopOnError: scheduled && settings.Version == 2}
+	round := &modelTraceRound{service: s, accountID: accountID, model: model, mappedModel: account.GetMappedModel(model), fingerprint: AccountRouteFingerprint(account), environment: environment, scheduled: scheduled, nativeWS: s.usesNativeResponsesWS(account), stopOnError: scheduled && settings.Version == 2}
 	if _, loaded := s.modelTraceAccounts.LoadOrStore(accountID, struct{}{}); loaded {
 		return nil, infraerrors.Conflict("MODELTRACE_BUSY", "A ModelTrace test is already running for this account")
 	}

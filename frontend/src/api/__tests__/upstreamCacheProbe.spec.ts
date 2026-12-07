@@ -5,6 +5,19 @@ import { upstreamCacheResult, upstreamCacheReuseResult, upstreamGeminiCacheResul
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 describe('upstream cache probe contract', () => {
+  it.each(['valid', 'legacy', 'http-usage', 'unknown-version'])('requires independent WS usage and an explicit new plan: %s', scenario => {
+    const run = upstreamCacheReuseResult()
+    run.settings.version = 2
+    for (const round of run.rounds) {
+      round.scope!.protocol = 'responses_ws_v2'
+      round.cache!.scope = 'physical_websocket_turn_responses_terminal_usage'
+    }
+    if (scenario === 'legacy') delete run.settings.version
+    if (scenario === 'http-usage') run.rounds[1]!.cache!.scope = 'final_physical_http_responses_terminal_usage'
+    if (scenario === 'unknown-version') (run.settings as any).version = 3
+    if (scenario === 'valid') expect(readUpstreamCacheProbeRun(run)).toEqual(run)
+    else expect(() => readUpstreamCacheProbeRun(run)).toThrow('INVALID_UPSTREAM_CACHE_PROBE_RESULT')
+  })
   it('validates v2 observation lifetime without inferring a provider TTL and expires from the cold physical end', () => {
     const run = upstreamCacheReuseResult()
     run.rule_version = '2026-12-03T23:00:00Z'; run.valid_for_seconds = 60

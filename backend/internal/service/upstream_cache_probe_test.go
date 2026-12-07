@@ -20,14 +20,265 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUpstreamCacheProbeNativeWS(t *testing.T) {
+	for _, scenario := range []string{"hit", "miss", "options", "legacy", "missing_usage", "invalid_usage", "partial", "bad_terminal", "failed", "handshake_failed", "budget_handshake", "budget_generation", "key_changed", "transport_changed", "prewarm", "canceled"} {
+		t.Run(scenario, func(t *testing.T) {
+			var sends, handshakes, httpSends atomic.Int32
+			var bodies []string
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var mutate func()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					httpSends.Add(1)
+					http.Error(w, "unexpected fallback", 400)
+					return
+				}
+				handshakes.Add(1)
+				if scenario == "handshake_failed" {
+					http.Error(w, "local handshake failure", 502)
+					return
+				}
+				conn, err := coderws.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.CloseNow() }()
+				for {
+					_, raw, err := conn.Read(r.Context())
+					if err != nil {
+						return
+					}
+					n := sends.Add(1)
+					bodies = append(bodies, string(raw))
+					var payload map[string]any
+					require.NoError(t, json.Unmarshal(raw, &payload))
+					require.Equal(t, "response.create", payload["type"])
+					require.EqualValues(t, 256, payload["max_output_tokens"])
+					if scenario == "options" {
+						require.Equal(t, "priority", payload["service_tier"])
+						require.Equal(t, "low", assertions.Type[map[string]any](t, payload["reasoning"])["effort"])
+					}
+					for _, key := range []string{"instructions", "tools", "temperature", "previous_response_id", "generate"} {
+						require.NotContains(t, payload, key)
+					}
+					if mutate != nil && n == 1 {
+						mutate()
+					}
+					if scenario == "failed" {
+						_ = conn.Write(r.Context(), coderws.MessageText, []byte(`{"type":"error","error":{"type":"server_error","code":"server_error","message":"local failure"}}`))
+						return
+					}
+					if conn.Write(r.Context(), coderws.MessageText, []byte(`{"type":"response.output_text.delta","delta":"CACHE_OK"}`)) != nil {
+						return
+					}
+					status, event := "completed", "response.completed"
+					if scenario == "partial" {
+						status, event = "incomplete", "response.incomplete"
+					} else if scenario == "bad_terminal" {
+						status = "incomplete"
+					}
+					cached := 0
+					if n > 1 && scenario != "miss" {
+						cached = 1600
+					}
+					usage := fmt.Sprintf(`,"usage":{"input_tokens":2000,"input_tokens_details":{"cached_tokens":%d},"output_tokens":2,"output_tokens_details":{"reasoning_tokens":0}}`, cached)
+					if scenario == "missing_usage" {
+						usage = ""
+					}
+					if scenario == "invalid_usage" {
+						usage = `,"usage":{"input_tokens":2000,"input_tokens_details":{"cached_tokens":-1},"output_tokens":2}`
+					}
+					terminal := fmt.Sprintf(`{"type":%q,"response":{"id":"resp_cache_%d","status":%q,"model":"wire-model"%s}}`, event, n, status, usage)
+					if conn.Write(r.Context(), coderws.MessageText, []byte(terminal)) != nil {
+						return
+					}
+				}
+			}))
+			t.Cleanup(server.Close)
+			svc, gateway, account := availabilityWSTestServices(t, server)
+			account.Credentials["model_mapping"] = map[string]any{"public-model": "wire-model"}
+			gateway.cfg.Gateway.OpenAIWS.PrewarmGenerateEnabled = scenario == "prewarm"
+			if scenario == "key_changed" || scenario == "transport_changed" {
+				var current atomic.Pointer[Account]
+				current.Store(account)
+				svc.accountRepo = &modelTraceRepo{read: func() (*Account, error) { return current.Load(), nil }}
+				mutate = func() {
+					changed := *account
+					changed.Credentials = map[string]any{"api_key": "changed", "base_url": server.URL, "model_mapping": map[string]any{"public-model": "wire-model"}}
+					if scenario == "transport_changed" {
+						changed = *account
+						changed.Extra = map[string]any{"responses_websockets_v2_enabled": false}
+					}
+					current.Store(&changed)
+				}
+			} else if scenario == "canceled" {
+				mutate = cancel
+			}
+			budget := &monitoringBudgetRepoStub{}
+			if scenario == "budget_handshake" || scenario == "budget_generation" {
+				budget.denyAt = 1
+				if scenario == "budget_generation" {
+					budget.denyAt = 2
+				}
+				budget.err = &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "global_day", RetryAt: time.Now().Add(time.Hour)}
+			}
+			svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+			input := UpstreamCacheProbeInput{Version: 2, Model: "public-model", IntervalsMS: []int{0, 1}, PrefixBlocks: 16, TimeoutSeconds: 10}
+			if scenario == "options" {
+				input.ReasoningEffort, input.ServiceTier = "low", "priority"
+			}
+			if scenario == "legacy" {
+				input.Version = 0
+			}
+			run, err := svc.RunUpstreamCacheProbe(ctx, account.ID, input, nil)
+			require.Zero(t, httpSends.Load())
+			if scenario == "legacy" {
+				require.Error(t, err)
+				require.Zero(t, sends.Load())
+				require.Zero(t, handshakes.Load())
+				return
+			}
+			require.NoError(t, err)
+			if scenario == "hit" || scenario == "miss" || scenario == "prewarm" || scenario == "options" {
+				require.Equal(t, "completed", run.Status, "reason=%s rounds=%+v", run.Reason, run.Rounds)
+				require.EqualValues(t, 3, sends.Load())
+				require.Greater(t, commonCacheProbePrefix(bodies[0], bodies[1]), 7000)
+				require.NotNil(t, run.Reuse)
+				require.Equal(t, "responses_ws_v2", run.Rounds[0].Scope.Protocol)
+				require.Equal(t, "physical_websocket_turn_responses_terminal_usage", run.Rounds[0].Cache.Scope)
+				for _, round := range run.Rounds {
+					require.NotNil(t, round.Physical)
+					require.NotNil(t, round.OutputTokens)
+					require.EqualValues(t, 2, *round.OutputTokens)
+				}
+				if scenario == "miss" {
+					require.InDelta(t, 0, *run.TokenHitRate, 1e-12)
+				} else {
+					require.InDelta(t, .8, *run.TokenHitRate, 1e-12)
+				}
+				var tokens int64
+				for _, usage := range budget.usages {
+					tokens += usage.Tokens
+				}
+				require.EqualValues(t, 6006, tokens)
+			} else {
+				require.NotEqual(t, "completed", run.Status)
+				require.Nil(t, run.TokenHitRate)
+				require.LessOrEqual(t, sends.Load(), int32(1))
+				require.LessOrEqual(t, handshakes.Load(), int32(1))
+			}
+			acquired := len(budget.requests)
+			if budget.denyAt > 0 {
+				acquired--
+			}
+			require.Equal(t, acquired, budget.released)
+		})
+	}
+}
+
+func TestUpstreamCacheProbeWSFinalPhysicalFence(t *testing.T) {
+	for _, scenario := range []string{"valid", "prepared", "legacy", "wrong-key", "wrong-model", "wrong-tier", "wrong-effort", "max-output", "instructions", "tools", "temperature", "generate", "second-send", "account-missing", "canceled"} {
+		t.Run(scenario, func(t *testing.T) {
+			account := &Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+				Credentials: map[string]any{"api_key": "cache-fixture", "base_url": "https://cache-fixture.invalid", "model_mapping": map[string]any{"public-model": "wire-model"}},
+				Extra:       map[string]any{"responses_websockets_v2_enabled": true}}
+			gateway := &OpenAIGatewayService{cfg: newOpenAIWSExecutionScopeTestConfig()}
+			repo := &upstreamCacheProbeRepo{account: account}
+			runtime := &upstreamCacheProbeRuntime{service: &AccountTestService{accountRepo: repo, openaiGatewayService: gateway}, accountID: account.ID, model: "public-model", fingerprint: AccountRouteFingerprint(account), nativeWS: true,
+				input: UpstreamCacheProbeInput{Version: 2}}
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), upstreamCacheProbeKey{}, runtime))
+			defer cancel()
+			header := http.Header{"Authorization": {"Bearer cache-fixture"}}
+			if scenario == "wrong-key" {
+				header.Set("Authorization", "Bearer another-fixture")
+			}
+			binding := gateway.bindOpenAIWSHandshake(account, "wire-model", header, "wss://cache-fixture.invalid/v1/responses")
+			payload := map[string]any{"type": "response.create", "model": "wire-model", "input": "synthetic prefix", "max_output_tokens": 256}
+			switch scenario {
+			case "legacy":
+				runtime.input.Version = 0
+			case "wrong-model":
+				payload["model"] = "another-model"
+			case "wrong-tier":
+				payload["service_tier"] = "priority"
+			case "wrong-effort":
+				payload["reasoning"] = map[string]any{"effort": "low"}
+			case "max-output":
+				payload["max_output_tokens"] = 4096
+			case "instructions", "tools", "temperature", "generate":
+				payload[scenario] = "unexpected"
+			case "account-missing":
+				repo.account = nil
+			case "canceled":
+				cancel()
+			}
+			var wire any = payload
+			if scenario == "prepared" {
+				raw, err := json.Marshal(payload)
+				require.NoError(t, err)
+				wire = openAIWSPreparedJSON(raw)
+			}
+			err := admitUpstreamCacheProbeWS(ctx, account, binding, wire)
+			if scenario == "valid" || scenario == "prepared" || scenario == "second-send" {
+				require.NoError(t, err)
+				require.EqualValues(t, 1, runtime.physical.Load())
+				if scenario == "second-send" {
+					require.Error(t, admitUpstreamCacheProbeWS(ctx, account, binding, wire))
+				}
+			} else {
+				require.Error(t, err)
+				require.Zero(t, runtime.physical.Load(), "invalid payloads consume no generation allowance")
+			}
+			require.NoError(t, admitUpstreamCacheProbeWS(t.Context(), account, nil, wire), "ordinary requests retain the original behavior")
+		})
+	}
+}
+
+func TestUpstreamCacheProbeWSPhysicalBounds(t *testing.T) {
+	for _, scenario := range []string{"valid", "extra-attempt", "no-terminal", "no-upstream", "failed", "canceled", "late-terminal", "nan"} {
+		t.Run(scenario, func(t *testing.T) {
+			base, end := time.Now(), 50.0
+			snapshot := &requesttiming.Snapshot{TTFTMode: "ws_turn", StartedAt: base, TotalMS: 60, Outcome: "success", Attempts: []requesttiming.Attempt{{Kind: "ws_turn", Terminal: "completed", Number: 1, EndMS: &end, Events: map[string]float64{"first_upstream_event": 10, "terminal": 40}}}}
+			switch scenario {
+			case "extra-attempt":
+				snapshot.Attempts = append(snapshot.Attempts, snapshot.Attempts[0])
+			case "no-terminal":
+				delete(snapshot.Attempts[0].Events, "terminal")
+			case "no-upstream":
+				delete(snapshot.Attempts[0].Events, "first_upstream_event")
+			case "failed":
+				snapshot.Attempts[0].Terminal = "failed"
+			case "canceled":
+				snapshot.Canceled = true
+			case "late-terminal":
+				snapshot.Attempts[0].Events["terminal"] = 51
+			case "nan":
+				snapshot.Attempts[0].Events["terminal"] = math.NaN()
+			}
+			physical := upstreamCacheProbePhysicalObservation(snapshot, base, base.Add(time.Second))
+			if scenario == "valid" {
+				require.NotNil(t, physical)
+				require.Equal(t, base.UTC(), physical.StartedAt)
+				require.Equal(t, base.Add(40*time.Millisecond).UTC(), physical.FinishedAt)
+			} else {
+				require.Nil(t, physical)
+			}
+		})
+	}
+}
 
 func TestUpstreamCacheProbeInput(t *testing.T) {
 	valid := UpstreamCacheProbeInput{Model: "public-model", IntervalsMS: []int{0, 1}, PrefixBlocks: 16, TimeoutSeconds: 10}
 	require.NoError(t, valid.Validate())
 	for _, change := range []func(*UpstreamCacheProbeInput){
+		func(p *UpstreamCacheProbeInput) { p.Version = 1 },
+		func(p *UpstreamCacheProbeInput) { p.Version = 3 },
 		func(p *UpstreamCacheProbeInput) { p.Model = "" },
 		func(p *UpstreamCacheProbeInput) { p.IntervalsMS = nil },
 		func(p *UpstreamCacheProbeInput) { p.IntervalsMS = []int{-1} },

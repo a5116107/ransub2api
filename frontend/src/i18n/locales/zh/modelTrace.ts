@@ -1,5 +1,9 @@
 export default {
   schedule: {
+    cacheWSResult: '本次实际检测：原生 WebSocket 线路。',
+    cacheHTTPResult: '本次实际检测：HTTP 线路。',
+    cacheTransportHint: '按账号当前 HTTP 或原生 WebSocket 检测缓存，每轮独立，不预热、不重发。结果只代表该线路回传的缓存用量，不是跨账号共享或缓存存活承诺。',
+    cacheLegacyHint: '旧版计划保留 HTTP 范围，修改参数不会自动升级。若账号已切到 WebSocket，请新建检测计划；旧计划不会用 HTTP 结果代替。',
     transportHint: '新版计划按账号当前配置检测 HTTP 或原生 WebSocket，三题独立，不预热、不重发、不借另一传输的结果。旧版计划保持原行为，修改有效期不会自动升级。',
     speedRouteDeferred: '本轮未调用上游：所选请求速度仅适用于原生 Anthropic 固定 API Key 文本线路。请核对账号类型与通道；这不是质量不达标。',
     speedConfigInvalid: '本轮未调用上游：请求速度配置冲突或值无效。答题与指纹在“请求速度”设置，缓存检测在缓存参数内设置，请勿重复配置。',

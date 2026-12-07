@@ -3,6 +3,7 @@ import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { consumeSSE } from '@/api/groupCacheTest'
 
 export interface UpstreamCacheProbeInput {
+  version?: 0 | 2
   model: string
   intervals_ms: number[]
   prefix_blocks: number
@@ -93,10 +94,10 @@ const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Da
 const text = (value: unknown) => typeof value === 'string' && value.length <= 240
 const keys = (value: Record<string, unknown>, allowed: string) => Object.keys(value).every(key => allowed.split(' ').includes(key))
 export function defaultUpstreamCacheProbeInput(model = ''): UpstreamCacheProbeInput {
-  return { model, prefix_blocks: 48, timeout_seconds: 60, intervals_ms: [1000, 3000], reasoning_effort: '', service_tier: '' }
+  return { version: 2, model, prefix_blocks: 48, timeout_seconds: 60, intervals_ms: [1000, 3000], reasoning_effort: '', service_tier: '' }
 }
 export function validUpstreamCacheProbeInput(value: UpstreamCacheProbeInput): boolean {
-  return typeof value.model === 'string' && value.model.trim().length > 0 && new TextEncoder().encode(value.model).length <= 200 && !/[\r\n\0]/.test(value.model) &&
+  return (value.version === undefined || value.version === 0 || value.version === 2) && typeof value.model === 'string' && value.model.trim().length > 0 && new TextEncoder().encode(value.model).length <= 200 && !/[\r\n\0]/.test(value.model) &&
     Array.isArray(value.intervals_ms) && value.intervals_ms.length >= 1 && value.intervals_ms.length <= 5 && value.intervals_ms.every(n => count(n) && n <= 10000) &&
     count(value.prefix_blocks) && value.prefix_blocks >= 16 && value.prefix_blocks <= 128 && count(value.timeout_seconds) && value.timeout_seconds >= 10 && value.timeout_seconds <= 120 &&
     ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value.reasoning_effort) && ['', 'default', 'priority', 'auto', 'standard_only'].includes(value.service_tier) &&
@@ -114,7 +115,7 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
   const reject = () => { throw new Error('INVALID_UPSTREAM_CACHE_PROBE_RESULT') }
   if (!keys(run, 'version account_id settings started_at finished_at status verdict reason source cold_baseline route_continuity upstream_group model_identity cache_domain valid_until planned_warm_rounds observed_warm_rounds request_hit_rate token_hit_rate budget_deferral rounds reuse rule_version valid_for_seconds') ||
     run.version !== 1 || !count(run.account_id) || run.account_id <= 0 || !validUpstreamCacheProbeInput(input) ||
-    !keys(record(run.settings), 'model intervals_ms prefix_blocks timeout_seconds reasoning_effort service_tier speed') ||
+    !keys(record(run.settings), 'version model intervals_ms prefix_blocks timeout_seconds reasoning_effort service_tier speed') ||
     !date(run.started_at) || run.finished_at !== null && !date(run.finished_at) ||
     !['running', 'completed', 'unknown', 'failed', 'deferred', 'stopped'].includes(String(run.status)) ||
     !['running', 'insufficient', 'hit_observed', 'no_hit_observed'].includes(String(run.verdict)) || !text(run.reason) ||
@@ -155,7 +156,7 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
     if (round.scope !== null) {
       const messages = scope.protocol === 'messages_http'
       const gemini = scope.protocol === 'gemini_http'
-      if (!keys(scope, 'version protocol model stream service_tier reasoning_effort capability' + (messages || gemini ? ' thinking_mode protocol_options' : '') + (messages ? ' speed' : '') + (gemini ? ' thinking_budget' : '')) || scope.version !== (messages && scope.speed !== undefined ? 6 : 2) || !['responses_http', 'chat_http', 'messages_http', 'gemini_http'].includes(String(scope.protocol)) || !text(scope.model) || !scope.model || scope.stream !== true || scope.capability !== 'text' || !text(scope.service_tier) || !text(scope.reasoning_effort)) return reject()
+      if (!keys(scope, 'version protocol model stream service_tier reasoning_effort capability' + (messages || gemini ? ' thinking_mode protocol_options' : '') + (messages ? ' speed' : '') + (gemini ? ' thinking_budget' : '')) || scope.version !== (messages && scope.speed !== undefined ? 6 : 2) || !['responses_http', 'responses_ws_v2', 'chat_http', 'messages_http', 'gemini_http'].includes(String(scope.protocol)) || scope.protocol === 'responses_ws_v2' && input.version !== 2 || !text(scope.model) || !scope.model || scope.stream !== true || scope.capability !== 'text' || !text(scope.service_tier) || !text(scope.reasoning_effort)) return reject()
       if (messages ? (scope.speed ?? '') !== (input.speed ?? '') || scope.speed !== undefined && !['standard', 'fast'].includes(String(scope.speed)) : !!input.speed) return reject()
       if (messages && (typeof scope.protocol_options !== 'string' || !/^[a-f0-9]{64}$/.test(scope.protocol_options) ||
         !['unspecified', 'auto', 'standard_only'].includes(String(scope.service_tier)) ||
@@ -174,8 +175,9 @@ export function readUpstreamCacheProbeRun(value: unknown): UpstreamCacheProbeRun
     if (round.cache !== null && (!keys(cache, 'status source scope input_tokens read_tokens write_tokens read_ratio hit') || !text(cache.status) || !text(cache.source) || !text(cache.scope) ||
       !metric(cache.input_tokens) || !metric(cache.read_tokens) || !metric(cache.write_tokens) || !ratio(cache.read_ratio) || cache.hit !== null && typeof cache.hit !== 'boolean')) return reject()
     if (round.status === 'completed') {
-      const protocol = scope.protocol === 'responses_http' ? 'responses_terminal_usage' : scope.protocol === 'messages_http' ? 'messages_cumulative_usage' : scope.protocol === 'gemini_http' ? 'gemini_usage_metadata' : 'chat_completions_usage'
-      if (!round.finished_at || !scope.model || cache.status !== 'observed' || cache.source !== `canonical_${protocol}` || cache.scope !== `final_physical_http_${protocol}` ||
+      const protocol = ['responses_http', 'responses_ws_v2'].includes(String(scope.protocol)) ? 'responses_terminal_usage' : scope.protocol === 'messages_http' ? 'messages_cumulative_usage' : scope.protocol === 'gemini_http' ? 'gemini_usage_metadata' : 'chat_completions_usage'
+      const observationScope = scope.protocol === 'responses_ws_v2' ? 'physical_websocket_turn_responses_terminal_usage' : `final_physical_http_${protocol}`
+      if (!round.finished_at || !scope.model || cache.status !== 'observed' || cache.source !== `canonical_${protocol}` || cache.scope !== observationScope ||
         !count(cache.input_tokens) || cache.input_tokens === 0 || !count(cache.read_tokens) || cache.read_tokens > cache.input_tokens ||
         scope.protocol === 'messages_http' && !count(cache.write_tokens) || cache.write_tokens !== null && (!count(cache.write_tokens) || cache.write_tokens > cache.input_tokens - cache.read_tokens) ||
         scope.protocol === 'gemini_http' && cache.write_tokens !== null ||

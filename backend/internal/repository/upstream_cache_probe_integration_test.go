@@ -19,13 +19,14 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 	fixtures := map[string]any{}
-	for _, protocol := range []string{"responses", "chat", "messages", "messages-bearer", "gemini", "responses-group", "chat-group", "messages-group", "messages-bearer-group", "messages-standard", "messages-fast"} {
+	for _, protocol := range []string{"responses", "ws", "chat", "messages", "messages-bearer", "gemini", "responses-group", "chat-group", "messages-group", "messages-bearer-group", "messages-standard", "messages-fast"} {
 		t.Run(protocol, func(t *testing.T) {
 			transport := strings.TrimSuffix(protocol, "-group")
 			pinnedGroup := transport != protocol
@@ -36,10 +37,57 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			messages := strings.HasPrefix(transport, "messages")
 			db, client := repository.UpstreamChannelsTestDatabase(t)
 			ctx := t.Context()
-			var sends, rejected atomic.Int32
+			var sends, rejected, handshakes atomic.Int32
 			var writeError atomic.Pointer[error]
 			var accountID int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if transport == "ws" {
+					if r.Method != http.MethodGet || r.URL.Path != "/v1/responses" || r.Header.Get("Authorization") != "Bearer cache-route-private-fixture" {
+						rejected.Add(1)
+						http.Error(w, "invalid native WS cache fixture", 400)
+						return
+					}
+					handshakes.Add(1)
+					conn, err := coderws.Accept(w, r, nil)
+					if err != nil {
+						return
+					}
+					defer func() { _ = conn.CloseNow() }()
+					for {
+						_, raw, err := conn.Read(r.Context())
+						if err != nil {
+							return
+						}
+						call := sends.Add(1)
+						var payload map[string]any
+						if json.Unmarshal(raw, &payload) != nil || payload["type"] != "response.create" || payload["model"] != "wire-model" || payload["max_output_tokens"] != float64(256) {
+							rejected.Add(1)
+							return
+						}
+						for _, key := range []string{"instructions", "tools", "temperature", "previous_response_id", "generate"} {
+							if _, ok := payload[key]; ok {
+								rejected.Add(1)
+								return
+							}
+						}
+						if call == 3 {
+							if _, err := db.ExecContext(r.Context(), `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"cache-route-private-replaced"') WHERE id=$1`, accountID); err != nil {
+								writeError.Store(&err)
+							}
+						}
+						read := 1600
+						if (call-1)%3 == 0 {
+							read = 0
+						}
+						if conn.Write(r.Context(), coderws.MessageText, []byte(`{"type":"response.output_text.delta","delta":"CACHE_OK"}`)) != nil {
+							return
+						}
+						terminal := fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_cache_%d","model":"wire-model","status":"completed","usage":{"input_tokens":2000,"input_tokens_details":{"cached_tokens":%d},"output_tokens":2}}}`, call, read)
+						if conn.Write(r.Context(), coderws.MessageText, []byte(terminal)) != nil {
+							return
+						}
+					}
+				}
 				call := sends.Add(1)
 				path := "/v1/responses"
 				if transport == "chat" {
@@ -116,6 +164,9 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			account := &service.Account{Name: "cache-route-probe", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
 				Status: service.StatusActive, Schedulable: true, Concurrency: 2, Extra: map[string]any{"openai_responses_mode": mode},
 				Credentials: map[string]any{"base_url": server.URL, "api_key": "cache-route-private-fixture", "model_mapping": map[string]any{"public-model": "wire-model"}}}
+			if transport == "ws" {
+				account.Extra["responses_websockets_v2_enabled"] = true
+			}
 			if messages {
 				account.Platform = service.PlatformAnthropic
 				account.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
@@ -143,9 +194,26 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			policy.Enabled, policy.RecoveryReservePercent = true, 0
 			_, err := budget.SaveSettings(ctx, policy)
 			require.NoError(t, err)
-			tests := service.NewAccountTestService(accounts, nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), cfg, nil)
+			upstream := repository.NewHTTPUpstream(cfg)
+			tests := service.NewAccountTestService(accounts, nil, nil, nil, nil, upstream, cfg, nil)
+			if transport == "ws" {
+				cfg.Gateway.OpenAIWS.Enabled = true
+				cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+				cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+				cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+				cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+				cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 5
+				cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+				gateway := service.NewOpenAIGatewayService(accounts, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
+				t.Cleanup(gateway.CloseOpenAIWSPool)
+				t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
+				tests.SetOpenAIGatewayService(gateway)
+			}
 			tests.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
 			input := service.UpstreamCacheProbeInput{Model: "public-model", PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10, Speed: speed}
+			if transport == "ws" {
+				input.Version = 2
+			}
 			if messages {
 				input.ServiceTier = "standard_only"
 			}
@@ -195,7 +263,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			require.Zero(t, rejected.Load())
 			summary, err := budget.Summary(ctx)
 			require.NoError(t, err)
-			require.EqualValues(t, 6, summary.DayUsed)
+			require.EqualValues(t, 6+handshakes.Load(), summary.DayUsed)
 			require.EqualValues(t, 12012, summary.DayTokens)
 			require.Zero(t, summary.ActiveRequests)
 			var usage, memberships int
@@ -356,7 +424,11 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			selected, readErr := accounts.GetByID(ctx, accountID)
 			require.NoError(t, readErr)
 			wrongScope := actualScope
-			wrongScope.Stream = false
+			if transport == "ws" {
+				wrongScope.Protocol = "responses_http"
+			} else {
+				wrongScope.Stream = false
+			}
 			wrong, readErr := cacheReader.ReadProcurementCacheScopeEvidence(ctx, selected, wrongScope)
 			require.NoError(t, readErr)
 			require.Equal(t, "unknown", wrong.State)
@@ -535,7 +607,7 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 			}
 			summary, err = budget.Summary(ctx)
 			require.NoError(t, err)
-			require.EqualValues(t, 9, summary.DayUsed)
+			require.EqualValues(t, 9+handshakes.Load(), summary.DayUsed)
 			require.EqualValues(t, 18018, summary.DayTokens)
 			require.Zero(t, summary.ActiveRequests)
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, accountID).Scan(&accountBefore))

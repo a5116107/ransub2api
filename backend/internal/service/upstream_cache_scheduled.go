@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
 const UpstreamCacheQuestionKind = "upstream_cache"
@@ -41,7 +43,7 @@ func (e *QualityRouteEvidence) matchesCacheProbeResult(result *ScheduledTestResu
 		return false
 	}
 	for _, round := range run.Rounds {
-		if round.Status != "completed" || round.Scope == nil || run.Rounds[0].Scope == nil || *round.Scope != *run.Rounds[0].Scope || round.Scope.Speed != run.Settings.Speed {
+		if round.Status != "completed" || round.Scope == nil || run.Rounds[0].Scope == nil || *round.Scope != *run.Rounds[0].Scope || round.Scope.Speed != run.Settings.Speed || round.Scope.Protocol == "responses_ws_v2" && run.Settings.Version != 2 {
 			return false
 		}
 	}
@@ -141,6 +143,8 @@ func (s *AccountTestService) runUpstreamCacheBackground(ctx context.Context, acc
 				run.Reason = "canceled"
 			} else if denial := monitoringProbeDeferral(err, finished); denial != nil {
 				run.Status, run.Reason, run.BudgetDeferral = "deferred", "budget_deferred", denial
+			} else if infraerrors.Reason(err) == "UPSTREAM_CACHE_PROBE_UNSUPPORTED" {
+				run.Status, run.Reason = "deferred", "unsupported_route"
 			}
 		}
 		snapshot.CacheProbeResult = run
@@ -211,8 +215,15 @@ func AssessUpstreamCacheProbeValidity(result *ScheduledTestResult, revision time
 			math.IsNaN(*cache.ReadRatio) || math.Abs(*cache.ReadRatio-float64(*cache.ReadTokens)/float64(*cache.InputTokens)) > 1e-9 {
 			return out
 		}
-		protocol := map[string]string{"responses_http": "responses_terminal_usage", "chat_http": "chat_completions_usage", "messages_http": "messages_cumulative_usage", "gemini_http": "gemini_usage_metadata"}[round.Scope.Protocol]
-		if protocol == "" || cache.Source != "canonical_"+protocol || cache.Scope != "final_physical_http_"+protocol ||
+		protocol := map[string]string{"responses_http": "responses_terminal_usage", "responses_ws_v2": "responses_terminal_usage", "chat_http": "chat_completions_usage", "messages_http": "messages_cumulative_usage", "gemini_http": "gemini_usage_metadata"}[round.Scope.Protocol]
+		observationScope := "final_physical_http_" + protocol
+		if round.Scope.Protocol == "responses_ws_v2" {
+			if run.Settings.Version != 2 {
+				return out
+			}
+			observationScope = "physical_websocket_turn_responses_terminal_usage"
+		}
+		if protocol == "" || cache.Source != "canonical_"+protocol || cache.Scope != observationScope ||
 			round.Scope.Capability != "text" || !round.Scope.Stream || round.Scope.Model == "" ||
 			round.Scope.Protocol == "messages_http" && cache.WriteTokens == nil || round.Scope.Protocol == "gemini_http" && cache.WriteTokens != nil {
 			return out

@@ -1,5 +1,6 @@
 <template>
   <div class="contents">
+    <p class="text-xs text-gray-500 dark:text-gray-400 sm:col-span-2" data-testid="cache-probe-transport-hint">{{ t(modelValue.version === 2 ? 'modelTrace.schedule.cacheTransportHint' : 'modelTrace.schedule.cacheLegacyHint') }}</p>
     <label v-if="showModel" class="text-sm"><span>{{ t('admin.groupCacheTest.model') }}</span><input :value="modelValue.model" class="input mt-1" :maxlength="maxModelLength" required data-testid="upstream-cache-model" @input="update('model', ($event.target as HTMLInputElement).value)" /></label>
     <label class="text-sm"><span>{{ t('admin.groupCacheTest.upstream.intervals') }}</span><input v-model="intervalText" class="input mt-1" placeholder="1, 3" required data-testid="upstream-cache-intervals" @input="updateIntervals" /></label>
     <label class="text-sm"><span>{{ t('admin.groupCacheTest.upstream.prefix') }}</span><input :value="modelValue.prefix_blocks" class="input mt-1" type="number" min="16" max="128" required data-testid="upstream-cache-prefix" @input="update('prefix_blocks', Number(($event.target as HTMLInputElement).value))" /></label>

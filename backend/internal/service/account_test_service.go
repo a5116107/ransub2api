@@ -1335,6 +1335,16 @@ func (s *AccountTestService) testExcelBPSAccountConnection(c *gin.Context, accou
 	return s.testResponsesGatewayAccountConnection(c, account, modelID, prompt)
 }
 
+func (s *AccountTestService) usesNativeResponsesWS(account *Account) bool {
+	return account != nil && account.Type == AccountTypeAPIKey && account.IsOpenAI() && s.openaiGatewayService != nil &&
+		s.openaiGatewayService.getOpenAIWSProtocolResolver().Resolve(account).Transport == OpenAIUpstreamTransportResponsesWebsocketV2
+}
+
+func singleAttemptAccountProbe(ctx context.Context) bool {
+	_, cache := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
+	return cache || modelTraceRequested(ctx)
+}
+
 func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Context, account *Account, modelID, prompt string) error {
 	model := strings.TrimSpace(modelID)
 	if model == "" {
@@ -1353,15 +1363,16 @@ func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Contex
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create Excel BPS test payload")
 	}
-	if modelTraceRequested(c.Request.Context()) {
+	if singleAttemptAccountProbe(c.Request.Context()) {
 		var payload map[string]any
 		if err := json.Unmarshal(body, &payload); err != nil {
-			return s.sendErrorAndEnd(c, "Failed to create ModelTrace WebSocket payload")
+			return s.sendErrorAndEnd(c, "Failed to create diagnostic WebSocket payload")
 		}
 		applyModelTracePayload(c.Request.Context(), payload)
+		applyUpstreamCacheProbePayload(c.Request.Context(), payload, false)
 		body, err = json.Marshal(payload)
 		if err != nil {
-			return s.sendErrorAndEnd(c, "Failed to create ModelTrace WebSocket payload")
+			return s.sendErrorAndEnd(c, "Failed to create diagnostic WebSocket payload")
 		}
 	}
 
@@ -1425,10 +1436,10 @@ func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Contex
 				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 			}
 		case "response.completed":
-			if modelTraceRequested(c.Request.Context()) {
+			if singleAttemptAccountProbe(c.Request.Context()) {
 				response, ok := event["response"].(map[string]any)
 				if !ok || response["status"] != "completed" || response["error"] != nil || response["incomplete_details"] != nil {
-					return s.sendErrorAndEnd(c, "ModelTrace WebSocket generation did not finish normally")
+					return s.sendErrorAndEnd(c, "Diagnostic WebSocket generation did not finish normally")
 				}
 			}
 			completed = true

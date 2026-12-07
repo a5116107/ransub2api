@@ -438,7 +438,7 @@ func TestModelTraceOAuthInstructionsAreRetainedAndOtherRoutesRejected(t *testing
 		account.Extra = map[string]any{"responses_websockets_v2_enabled": true}
 		cfg := newOpenAIWSExecutionScopeTestConfig()
 		svc := &AccountTestService{openaiGatewayService: &OpenAIGatewayService{cfg: cfg}}
-		require.False(t, svc.modelTraceUsesWS(account), "manual OAuth diagnostics retain their original HTTP adapter and required instructions")
+		require.False(t, svc.usesNativeResponsesWS(account), "manual OAuth diagnostics retain their original HTTP adapter and required instructions")
 	}
 	_, err := modelTraceEnvironmentForAccount(&Account{Platform: PlatformGemini, Type: AccountTypeOAuth}, "gemini")
 	require.Error(t, err)

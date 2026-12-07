@@ -21,6 +21,14 @@ beforeEach(() => { mocks.list.mockReset().mockImplementation((_page, _size, quer
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()) })
 
 describe('upstream cache probe panel', () => {
+  it('shows the actual native WS route without borrowing HTTP counters', () => {
+    const run = upstreamCacheReuseResult()
+    run.settings.version = 2
+    for (const round of run.rounds) { round.scope!.protocol = 'responses_ws_v2'; round.cache!.scope = 'physical_websocket_turn_responses_terminal_usage' }
+    const wrapper = mount(UpstreamCacheProbeResult, { props: { value: run } }); wrappers.push(wrapper)
+    expect(wrapper.get('[data-testid="cache-probe-actual-transport"]').text()).toBe('modelTrace.schedule.cacheWSResult')
+    expect(wrapper.find('[data-testid="upstream-cache-invalid"]').exists()).toBe(false)
+  })
   it('carries an explicit Messages speed into manual and scheduled inputs and clears it on a provider change', async () => {
     const wrapper = mount(UpstreamCacheProbe, { global: { stubs: { ScheduledTestsPanel: true } } }); wrappers.push(wrapper); await flushPromises()
     await wrapper.get('[data-testid="upstream-cache-account"]').setValue('8')
