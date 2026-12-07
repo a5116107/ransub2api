@@ -166,6 +166,20 @@ export function validProcurementSupplyIssues(value: ProcurementManagementPreview
     ['available', 'not_limited'].includes(upstreamKeyCapacityState(s.upstream_key_capacity)) || covered.has(s.scope_index))
 }
 
+export function procurementSupplyIssueImpact(value: ProcurementManagementPreview, indices: number[]) {
+  const requests = indices.map(index => value.scopes![index]!.request)
+  return { scopes: requests.length, accounts: new Set(requests.map(r => r.account_id)).size, models: new Set(requests.map(r => r.public_model)).size }
+}
+
+// Preserve the original read allowance: time spent waiting outside the server
+// snapshot reduces its remaining lifetime. Receiving a result never renews it.
+export function procurementSupplyReviewDeadline(value: ProcurementManagementPreview, elapsedMs: number, receivedAt: number): number {
+  const completed = Date.parse(value.read_completed_at ?? ''), observed = Date.parse(value.observed_at)
+  const expiry = Date.parse(value.expires_at)
+  if (![completed, observed, expiry, elapsedMs, receivedAt].every(Number.isFinite) || elapsedMs < 0 || completed < observed) return receivedAt
+  return receivedAt + Math.max(0, expiry - completed - Math.max(0, elapsedMs - (completed - observed)))
+}
+
 export function validProcurementManagementReconciliation(value: ProcurementManagementPreview, groupID: number): boolean {
   const r = value?.reconciliation
   const automatic = value?.state?.mode === 'auto' || [5, 6, 7].includes(value?.version)

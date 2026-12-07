@@ -365,12 +365,13 @@ import { list as listGroups } from '@/api/admin/groups'
 import { listQualityPresets, type QualityRulePreset } from '@/api/admin/accountQuality'
 import { applyProcurementRecipe, previewProcurementProductImpact, readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementPreview, type ProcurementManagementState, type ProcurementProductImpact, type ProcurementRecipeApplication, type ProcurementSupplyIssue } from '@/api/admin/procurementCatalog'
 import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
-import { validProcurementProductImpact, validProcurementManagementState, validProcurementManagementPreview, validProcurementManagementReconciliation, validProcurementSupplyObservation, validProcurementSupplyIssues, observationRecipePreset } from '@/utils/procurementProductImpact'
+import { validProcurementProductImpact, validProcurementManagementState, validProcurementManagementPreview, validProcurementManagementReconciliation, validProcurementSupplyObservation, validProcurementSupplyIssues, procurementSupplyIssueImpact, procurementSupplyReviewDeadline, observationRecipePreset } from '@/utils/procurementProductImpact'
 import { upstreamKeyCapacityLabel } from '@/utils/upstreamKeyCapacity'
 import type { AdminGroup } from '@/types'
 import { formatDateTime } from '@/utils/format'
 
 const { t } = useI18n(), p = 'upstreamOps.productImpact'
+const props = defineProps<{ initialProduct?: AdminGroup | null }>()
 const productID = ref<number | null>(null), products = ref<AdminGroup[]>([]), productsTotal = ref(0)
 const loadedProducts = ref(false), productsBusy = ref(false), productsError = ref(false)
 const presetID = ref<number | null>(null), presets = ref<QualityRulePreset[]>([]), presetsBusy = ref(false), presetsError = ref(false), presetsLoaded = ref(false)
@@ -424,8 +425,7 @@ const currentSupplyByScope = computed(() => new Map(currentSupply.value?.state =
 const supplyReviewRoot = ref<HTMLElement | null>(null)
 const supplyIssues = computed(() => !reconciliationExpired.value && managementReconciliation.value && validProcurementSupplyIssues(managementReconciliation.value) ? currentSupply.value?.issues : null)
 function supplyIssueImpact(issue: ProcurementSupplyIssue) {
-  const requests = issue.scope_indices.map(index => managementReconciliation.value!.scopes![index]!.request)
-  return { scopes: requests.length, accounts: new Set(requests.map(r => r.account_id)).size, models: new Set(requests.map(r => r.public_model)).size }
+  return procurementSupplyIssueImpact(managementReconciliation.value!, issue.scope_indices)
 }
 async function openSupplyIssue(issue: ProcurementSupplyIssue) {
   const snapshot = managementReconciliation.value, scopeIndex = issue.scope_indices[0]!
@@ -509,10 +509,8 @@ async function managementAction(action: 'read' | 'preview' | 'review' | 'manual'
       const started = performance.now(), next = await previewProcurementManagement(id, action === 'reconcile' ? 'saved' : action === 'prepareSources' ? 'sources' : action === 'prepareAuto' ? 'auto' : 'reconcile', signal)
       if (!validProcurementManagementReconciliation(next, id) || next.version !== (action === 'reconcile' ? 3 : action === 'prepareSources' ? 7 : action === 'prepareAuto' ? 5 : 4)) throw new Error('invalid saved review')
       if (alive && generation === managementGeneration) {
-        const serverDuration = Date.parse(next.read_completed_at!) - Date.parse(next.observed_at)
-        const deliveryAllowance = Math.max(0, performance.now() - started - serverDuration)
         reconciliationReceived.value = Date.now()
-        reconciliationDeadline.value = reconciliationReceived.value + Math.max(0, Date.parse(next.expires_at) - Date.parse(next.read_completed_at!) - deliveryAllowance)
+        reconciliationDeadline.value = procurementSupplyReviewDeadline(next, performance.now() - started, reconciliationReceived.value)
         managementReconciliation.value = next; managementState.value = next.state; managementClock.value = Date.now()
       }
     } else if (action === 'preview') {
@@ -660,5 +658,8 @@ async function preview() {
     }
   } finally { if (alive && generation === previewGeneration) busy.value = false }
 }
+watch(() => props.initialProduct, product => {
+  if (product) { productID.value = product.id; selected.value = product }
+}, { immediate: true })
 onBeforeUnmount(() => { alive = false; productsController?.abort(); previewController?.abort(); presetsController?.abort() })
 </script>

@@ -127,6 +127,16 @@ beforeEach(() => {
   vi.mocked(previewProcurementManagement).mockResolvedValue(managementPreviewFixture())
   vi.mocked(listQualityPresets).mockResolvedValue([])
 })
+it('opens an existing product passed by the issue overview without publishing, probing or trusting its old review', async () => {
+  const w = mount(ProcurementProductImpactView, { props: { initialProduct: product(2) as never } }); wrappers.push(w)
+  await flushPromises()
+  expect(w.getComponent(Select).props('modelValue')).toBe(2)
+  expect(w.get('#impact-product').text()).toContain('Sales 2')
+  expect(readProcurementManagement).toHaveBeenCalledWith(2, expect.any(AbortSignal))
+  expect(previewProcurementManagement).not.toHaveBeenCalled()
+  expect(previewProcurementProductImpact).not.toHaveBeenCalled()
+  expect(saveProcurementManagement).not.toHaveBeenCalled()
+})
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers() })
 
 const presetFixture = (): QualityRulePreset => ({ id: 7, name: 'Observe two models', model_id: 'model-a', cron_expression: '0 * * * *', enabled: true, max_results: 100,

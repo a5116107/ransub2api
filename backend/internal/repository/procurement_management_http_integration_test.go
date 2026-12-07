@@ -365,17 +365,29 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	ctx, product, accountID := t.Context(), *command.ProductGroupID, command.Requests[0].AccountID
 	repo, err := channels.ProcurementManagementRepository()
 	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, accountID, product)
-	require.NoError(t, err)
 	selection := service.ProcurementMembershipScopeSelection{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}
-	approval, err := repo.PreviewProcurementManagement(ctx, product, []int64{accountID}, service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{selection}, Pricing: channels.ProcurementComponentPrice})
+	activate := func(product int64) *service.ProcurementManagementState {
+		t.Helper()
+		_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, accountID, product)
+		require.NoError(t, err)
+		approval, err := repo.PreviewProcurementManagement(ctx, product, []int64{accountID}, service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{selection}, Pricing: channels.ProcurementComponentPrice})
+		require.NoError(t, err)
+		_, err = repo.SaveProcurementManagement(ctx, product, &service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: approval.State.Revision, AccountIDs: []int64{accountID}, ObservedAt: approval.ObservedAt, Fingerprint: approval.Fingerprint, Scopes: approval.Scopes}, channels.ProcurementComponentPrice)
+		require.NoError(t, err)
+		approval, err = repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: channels.ProcurementComponentPrice})
+		require.NoError(t, err)
+		state, err := repo.SaveProcurementManagement(ctx, product, &service.ProcurementManagementCommand{Version: 4, Mode: "auto", ExpectedRevision: approval.State.Revision, ObservedAt: approval.ObservedAt, Fingerprint: approval.Fingerprint}, channels.ProcurementComponentPrice)
+		require.NoError(t, err)
+		return state
+	}
+	state := activate(product)
+	groups := repository.NewGroupRepository(client, db)
+	originalProduct, err := groups.GetByID(ctx, product)
 	require.NoError(t, err)
-	_, err = repo.SaveProcurementManagement(ctx, product, &service.ProcurementManagementCommand{Version: 2, Mode: "review", ExpectedRevision: approval.State.Revision, AccountIDs: []int64{accountID}, ObservedAt: approval.ObservedAt, Fingerprint: approval.Fingerprint, Scopes: approval.Scopes}, channels.ProcurementComponentPrice)
-	require.NoError(t, err)
-	approval, err = repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{PrepareAuto: true, Pricing: channels.ProcurementComponentPrice})
-	require.NoError(t, err)
-	state, err := repo.SaveProcurementManagement(ctx, product, &service.ProcurementManagementCommand{Version: 4, Mode: "auto", ExpectedRevision: approval.State.Revision, ObservedAt: approval.ObservedAt, Fingerprint: approval.Fingerprint}, channels.ProcurementComponentPrice)
-	require.NoError(t, err)
+	secondProduct := &service.Group{Name: "Shared supply product", Platform: originalProduct.Platform, Status: service.StatusActive, RateMultiplier: originalProduct.RateMultiplier,
+		ProfitControlEnabled: true, ProcurementPolicy: originalProduct.ProcurementPolicy}
+	require.NoError(t, groups.Create(ctx, secondProduct))
+	secondState := activate(secondProduct.ID)
 	integrationRedis := repository.Issue594TestRedis()
 	const upstreamKeyPolicyKey, upstreamKeySlotKeyPrefix = "concurrency:upstream_key:policy", "concurrency:upstream_key:slots:"
 	const memberSnapshot = `SELECT jsonb_agg(jsonb_build_array(account_id,ctid::text,xmin::text,ownership,allowed_models,priority) ORDER BY account_id)::text FROM account_groups WHERE group_id=$1`
@@ -397,10 +409,14 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	h := admin.ProvideMatureChannelHandler(channels, nil, nil, nil, cfg, transport)
 	router := gin.New()
 	router.POST("/management/:id", h.ProcurementManagement)
-	read := func() *service.ProcurementManagementPreview {
+	read := func(ids ...int64) *service.ProcurementManagementPreview {
 		t.Helper()
+		id := product
+		if len(ids) > 0 {
+			id = ids[0]
+		}
 		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/management/%d", product), strings.NewReader(`{"review_saved":true}`)))
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/management/%d", id), strings.NewReader(`{"review_saved":true}`)))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 		for _, secret := range []string{account.GetCredential("api_key"), fp, "_quality_observed_route", "measurement_hash"} {
@@ -436,6 +452,10 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.Equal(t, "qualified_member", full.State)
 	require.Equal(t, "full", full.UpstreamKeyCapacity.State)
 	require.Equal(t, []service.ProcurementSupplyIssue{{Kind: "key_capacity_full", State: "attention", ScopeIndices: []int{0}}}, fullPreview.CurrentSupply.Issues)
+	secondFull := read(secondProduct.ID)
+	require.Equal(t, fullPreview.CurrentSupply.Issues, secondFull.CurrentSupply.Issues)
+	require.Equal(t, fullPreview.CurrentSupply.Scopes[0].AccountID, secondFull.CurrentSupply.Scopes[0].AccountID)
+	require.EqualValues(t, 2, *secondFull.CurrentSupply.Scopes[0].UpstreamKeyCapacity.InUse, "two products observe one shared pool, not two independent capacities")
 	secondRelease()
 	require.Equal(t, "available", read().CurrentSupply.Scopes[0].UpstreamKeyCapacity.State)
 	var after string
@@ -473,6 +493,16 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	}
 	if path := os.Getenv("SUB2API_TEST_SUPPLY_ISSUES_PREVIEW"); path != "" {
 		raw, err := json.Marshal(fullPreview)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+	if path := os.Getenv("SUB2API_TEST_SUPPLY_INBOX_PREVIEW"); path != "" {
+		raw, err := json.Marshal(map[string]any{
+			"products": []map[string]any{{"id": product, "name": originalProduct.Name, "platform": originalProduct.Platform, "status": originalProduct.Status},
+				{"id": secondProduct.ID, "name": secondProduct.Name, "platform": secondProduct.Platform, "status": secondProduct.Status}},
+			"states":  map[int64]*service.ProcurementManagementState{product: state, secondProduct.ID: secondState},
+			"reviews": map[int64]*service.ProcurementManagementPreview{product: fullPreview, secondProduct.ID: secondFull},
+		})
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(path, raw, 0600))
 	}

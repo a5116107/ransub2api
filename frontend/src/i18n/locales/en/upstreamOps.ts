@@ -831,6 +831,19 @@ export default {
     "partial": "Partially observed",
     "observed": "Reports observed"
   },
+  supplyInbox: {
+    title: 'Needs attention · Across products',
+    boundary: 'Up to 20 sales products per page. Explicit checks only review saved scopes, with no probes or configuration changes. Products are read and expire independently. Grouped reasons do not combine capacity or establish a simultaneous site-wide health verdict.',
+    search: 'Find products by name', searchAction: 'Find products', loading: 'Reading products…', listFailed: 'Product read failed; previous results were withdrawn. Search again.',
+    check: 'Review products on this page', checking: 'Reviewing this page…', cancel: 'Stop this review', noProducts: 'No matching products.',
+    summary: '{total} products on this page · {checked} with current complete results · {issues} issue categories',
+    impact: '{products} products · {scopes} product request scopes · {accounts} accounts · {models} models; not independent backups or total concurrency.',
+    inspect: 'Inspect product: {product}', coverage: 'Inspect coverage and unconfirmed products', time: 'Product read completed at {at}. Check again on the product page before acting.',
+    noIssues: 'No listed issues in saved scopes reviewed on this page. This is not site-wide health; requests still need final-send checks.',
+    incomplete: 'Some products remain unmanaged, unchecked, expired or incomplete. This does not mean everything is healthy. Expand coverage for details.',
+    pagination: 'Issue product pages', page: 'Page {page} / {pages} · {total} products; current page only',
+    states: { unchecked: 'Not checked', queued: 'Waiting for this review', checking: 'Reading saved scopes', ready: 'Result current · Final-send checks remain', manual: 'Unmanaged · Existing manual control retained', scope_missing: 'Saved scopes missing or invalid · Inspect product', inactive: 'Product inactive · Supply not checked', unavailable: 'Summary unconfirmed · Older backend or incomplete data', failed: 'Read failed or permission changed · No current result', timeout: 'Review deadline reached · Check incomplete', cancelled: 'Review stopped · Check again', expired: 'Product result expired · Check again', no_scopes: 'No approved request scopes · Supply is not confirmed' },
+  },
   "workbench": {
     "pipelineBanner": "Multi-site multi-vendor supply pipeline: 1. Source inventory & rate buckets -> 2. Product pool 4-gate admission preview (Authenticity / Cost / Health / Live Sentinel) -> 3. Active supply line 5-dimension status board -> 4. Physical attempts, raw cache & retained diagnostics",
     "tabs": {
@@ -839,6 +852,7 @@ export default {
       "overview": "1. Active supply & 5D line board",
       "inventory": "2. Source inventory & rate buckets",
       "products": "3. Sales product pools & simulation",
+      "issues": "Needs attention",
       "diagnostics": "4. Live monitoring & diagnostics"
     },
     "kpi": {

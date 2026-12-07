@@ -831,6 +831,19 @@ export default {
     "partial": "部分可观测",
     "observed": "已观测上报"
   },
+  supplyInbox: {
+    title: '待处理 · 按产品归并',
+    boundary: '每页最多 20 个销售产品，点击后只复核已保存范围，不启动检测或修改配置。各产品独立读取、独立到期；同一原因合并展示，不合并上游容量，也不代表全站同时无异常。',
+    search: '按产品名称查找', searchAction: '查找产品', loading: '正在读取产品…', listFailed: '产品读取失败，旧结果已撤回。请重新查找。',
+    check: '复核本页产品', checking: '正在复核本页…', cancel: '停止本次复核', noProducts: '没有匹配的产品。',
+    summary: '本页 {total} 个产品 · {checked} 个有当前完整结果 · {issues} 类待处理问题',
+    impact: '涉及 {products} 个产品 · {scopes} 个产品请求范围 · {accounts} 个账号 · {models} 个模型；不是独立备用或总并发。',
+    inspect: '查看产品：{product}', coverage: '查看本页覆盖与待核产品', time: '该产品读取完成于 {at}；处理前请在产品页重新复核。',
+    noIssues: '本页已核对的保存范围暂无上述问题。不是全站结论，实际接单仍须发送前校验。',
+    incomplete: '本页仍有未托管、未核对、已到期或读取未完成的产品，不代表全部正常。展开覆盖情况查看。',
+    pagination: '待处理产品分页', page: '第 {page} / {pages} 页 · 共 {total} 个产品；只汇总当前页',
+    states: { unchecked: '尚未复核', queued: '等待本次复核', checking: '正在读取已保存范围', ready: '本次结果有效 · 仍需发送前校验', manual: '未托管 · 保持原人工管理', scope_missing: '已审核范围缺失或损坏 · 需在产品页核对', inactive: '产品已停用 · 未执行供给复核', unavailable: '汇总待核 · 旧后台或结果不完整', failed: '读取失败或权限已变化 · 未取得当前结论', timeout: '本轮期限已到 · 尚未核对完成', cancelled: '本轮已停止 · 需重新复核', expired: '本产品结果已到期 · 需重新复核', no_scopes: '没有已审核请求范围 · 不代表供给正常' },
+  },
   "workbench": {
     "pipelineBanner": "百站多厂商多倍率智能供给流水线：① 登记百站货架与采购分桶 → ② 销售产品池四门准入预演（真假 / 成本 / 体检 / 实时） → ③ 在线供货线路五维状态看板 → ④ 底层物理尝试、缓存与留存异常诊断",
     "tabs": {
@@ -839,6 +852,7 @@ export default {
       "overview": "① 在线供货与五维看板",
       "inventory": "② 百站货架与倍率分桶",
       "products": "③ 销售产品池与沙盘预演",
+      "issues": "待处理",
       "diagnostics": "④ 实时监测与异常诊断"
     },
     "kpi": {

@@ -39,9 +39,10 @@
       </section>
       <section v-if="showSection('products')" class="min-w-0 space-y-4" data-testid="workbench-stage-products">
         <div class="px-1"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.productsTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.productsDesc') }}</p></div>
-        <ProcurementProductImpact />
+        <ProcurementProductImpact :initial-product="inspectedProduct" />
         <ProcurementCatalogManager />
       </section>
+      <ProcurementSupplyIssues v-if="showSection('issues')" @inspect="inspectProduct" />
       <template v-if="showSection('overview') || showSection('diagnostics')">
         <div class="px-1">
           <h2 class="text-base font-semibold">{{ t(showSection('overview') ? 'upstreamOps.workbench.stages.overviewTitle' : 'upstreamOps.workbench.stages.diagnosticsTitle') }}</h2>
@@ -195,7 +196,7 @@
   </component>
 </template>
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import SmartOpsNav from './SmartOpsNav.vue'
@@ -209,6 +210,7 @@ const NewAPIUpstreamConfigDialog = defineAsyncComponent(() => import('@/componen
 import ProcurementCatalogManager from './ProcurementCatalogManager.vue'
 import ProcurementSourceInventory from './ProcurementSourceInventory.vue'
 import ProcurementProductImpact from './ProcurementProductImpact.vue'
+import ProcurementSupplyIssues from './ProcurementSupplyIssues.vue'
 import QualityRoundAssessment from './QualityRoundAssessment.vue'
 import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
 import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
@@ -217,9 +219,18 @@ import UpstreamTrafficSources from './UpstreamTrafficSources.vue'
 import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics, type UpstreamRawCacheMetrics, type UpstreamAttemptRow } from '@/api/admin/upstreamOperations'
 withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const { t } = useI18n()
-const workbenchTabs = ['all', 'overview', 'inventory', 'products', 'diagnostics'] as const
+const workbenchTabs = ['all', 'overview', 'inventory', 'products', 'issues', 'diagnostics'] as const
 type WorkbenchTab = typeof workbenchTabs[number]
 const activeTab = ref<WorkbenchTab>('all')
+const inspectedProduct = ref<AdminGroup | null>(null)
+async function inspectProduct(product: AdminGroup) {
+  inspectedProduct.value = product; activeTab.value = 'products'
+  await nextTick()
+  const heading = document.getElementById('product-impact-title')
+  heading?.setAttribute('tabindex', '-1')
+  heading?.focus({ preventScroll: true })
+  heading?.scrollIntoView?.({ block: 'start' })
+}
 const showSection = (section: Exclude<WorkbenchTab, 'all'>) => activeTab.value === 'all' || activeTab.value === section
 const attemptKeys = ['attempts', 'logical_requests', 'succeeded', 'failed', 'interrupted', 'unknown'] as const
 const validAttempts = computed(() => snapshot.value?.attempts?.data?.version === 1 && snapshot.value?.attempts?.data?.source === 'retained_physical_transport_attempts')
