@@ -688,6 +688,11 @@ type scheduledTestResultRead struct {
 	faultVersion      int64
 }
 
+// Source history and current-evidence readers share the same frozen-speed
+// selector. Omitted values may use the owning plan; explicit unknown values
+// remain candidates so a malformed newer attempt cannot uncover an old pass.
+const monitoringProbeResultSpeedPredicate = `(NOT $4 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'')=$5 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(COALESCE(r.pelican_config#>$6,p.pelican_config#>$6))<>'string')`
+
 // Shared by the original detail endpoint and the source read model. The caller
 // owns the read-only snapshot and evaluates after its final authoritative read.
 func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, resultID int64) (*scheduledTestResultRead, error) {
@@ -768,7 +773,7 @@ func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, result
  AND (NOT $4 OR COALESCE(active.pelican_config#>>$6,'')=$5 OR COALESCE(active.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(active.pelican_config#>$6)<>'string'))
  FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
  WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
- AND (NOT $4 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'')=$5 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(COALESCE(r.pelican_config#>$6,p.pelican_config#>$6))<>'string')
+ AND `+monitoringProbeResultSpeedPredicate+`
  ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, accountID, out.PelicanConfig.QuestionKind, out.PelicanConfig.ModelID, nativeMessages, speed, pq.Array(path)).Scan(&latestID, &probeRunningUntil); err != nil {
 			return nil, err
 		}

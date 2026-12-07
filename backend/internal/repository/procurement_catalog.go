@@ -549,10 +549,16 @@ func loadProcurementSources(ctx context.Context, db sqlQueryer, product *service
 // latest attempt, including failure/deferment, not the most recent green sample.
 func readProcurementLatestScheduled(ctx context.Context, tx *sql.Tx, request service.ProfitPreviewRequestScope, kind string) (*scheduledTestResultRead, error) {
 	var planID, resultID int64
+	nativeMessages := request.Scope.Protocol == "messages_http" && (kind == service.UpstreamCacheQuestionKind || kind == service.ModelTraceQuestionKind)
+	path := []string{"messages_speed"}
+	if kind == service.UpstreamCacheQuestionKind {
+		path = []string{"cache_probe", "speed"}
+	}
 	err := tx.QueryRowContext(ctx, `SELECT p.id,r.id FROM scheduled_test_plans p
  JOIN scheduled_test_results r ON r.plan_id=p.id
  WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
- ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, request.AccountID, kind, request.PublicModel).Scan(&planID, &resultID)
+ AND `+monitoringProbeResultSpeedPredicate+`
+ ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, request.AccountID, kind, request.PublicModel, nativeMessages, request.Scope.Speed, pq.Array(path)).Scan(&planID, &resultID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -203,6 +203,19 @@ func TestProcurementMessagesSpeedBehaviorIsolation(t *testing.T) {
 			}
 			first := read()
 			require.Equal(t, "pass", first.ModelBehavior.Status, "answer=%+v rules=%+v behavior=%+v", first, first.Rules, first.ModelBehavior)
+			readSource := func() *service.ScheduledTestResult {
+				t.Helper()
+				tx, e := integrationDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+				require.NoError(t, e)
+				defer func() { _ = tx.Rollback() }()
+				request := service.ProfitPreviewRequestScope{AccountID: account.ID, PublicModel: fingerprint.PelicanConfig.ModelID, Scope: scope}
+				sample, e := readProcurementLatestScheduled(ctx, tx, request, service.ModelTraceQuestionKind)
+				require.NoError(t, e)
+				require.NotNil(t, sample)
+				return sample.assess(time.Now().UTC())
+			}
+			require.Equal(t, fingerprint.ID, readSource().ID)
+			require.Equal(t, "consistent", readSource().ModelTraceValidity.State)
 			for _, otherSpeed := range []string{"", "standard", "fast"} {
 				if otherSpeed == speed {
 					continue
@@ -251,17 +264,20 @@ func TestProcurementMessagesSpeedBehaviorIsolation(t *testing.T) {
 			copy.QualityRouteEvidence = &proof
 			saveModelBehaviorFingerprint(t, &copy)
 			require.Equal(t, "pass", read().ModelBehavior.Status, "a newer other-speed sample does not supersede this evidence")
+			require.Equal(t, fingerprint.ID, readSource().ID, "source history selects the same speed as the product gate")
 			// An early failure has no frozen speed. Its explicit plan still
 			// targets the other scope, not the legacy unspecified-speed scope.
 			var earlyFailure int64
 			require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,pelican_config)
  VALUES($1,'failed',clock_timestamp(),clock_timestamp(),jsonb_build_object('question_kind',$2::text,'model_id',$3::text)) RETURNING id`, other.ID, service.ModelTraceQuestionKind, fingerprint.PelicanConfig.ModelID).Scan(&earlyFailure))
 			require.Equal(t, "pass", read().ModelBehavior.Status)
+			require.Equal(t, fingerprint.ID, readSource().ID, "an early other-speed failure is classified by its owning plan")
 			_, e = integrationDB.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE id=$1`, earlyFailure)
 			require.NoError(t, e)
 			_, e = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{messages_speed}',to_jsonb($2::text)),running_until=clock_timestamp()+interval '1 minute' WHERE id=$1`, other.ID, speed)
 			require.NoError(t, e)
 			require.NotEqual(t, "pass", read().ModelBehavior.Status, "a same-speed in-flight attempt still retracts the old conclusion")
+			require.Equal(t, "unknown", readSource().ModelTraceValidity.State)
 			_, e = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{messages_speed}',to_jsonb($2::text)),running_until=NULL WHERE id=$1`, other.ID, otherSpeed)
 			require.NoError(t, e)
 			require.Equal(t, "pass", read().ModelBehavior.Status)
@@ -271,11 +287,13 @@ func TestProcurementMessagesSpeedBehaviorIsolation(t *testing.T) {
 			_, e = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, fingerprintPlan.ID)
 			require.NoError(t, e)
 			require.Equal(t, "pass", read().ModelBehavior.Status)
+			require.Equal(t, "consistent", readSource().ModelTraceValidity.State)
 			_, e = integrationDB.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"speed-key-changed"') WHERE id=$1`, account.ID)
 			require.NoError(t, e)
 			account, e = NewAccountRepository(integrationEntClient, integrationDB, nil).GetByID(ctx, account.ID)
 			require.NoError(t, e)
 			require.NotEqual(t, "pass", read().ModelBehavior.Status)
+			require.Equal(t, "unknown", readSource().ModelTraceValidity.State)
 		})
 	}
 }

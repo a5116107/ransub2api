@@ -653,6 +653,33 @@ func TestUpstreamCacheProbePostgresHTTPFinalRouteChange(t *testing.T) {
 						}
 						require.Equal(t, want, observed.CacheProbeValidity.Reason)
 					}
+					if sourceMapping != nil {
+						before := sends.Load()
+						response := httptest.NewRecorder()
+						previewRouter.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/preview", bytes.NewReader(commandJSON)))
+						require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+						var view struct {
+							Data service.ProcurementClassificationPreview `json:"data"`
+						}
+						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &view))
+						require.Len(t, view.Data.Results, 1)
+						result := view.Data.Results[0]
+						require.Equal(t, "matching", result.SourceObservation.State)
+						if otherScope {
+							require.Equal(t, "historical", result.CacheProbe.Status)
+							require.Equal(t, loaded.ID, result.CacheProbe.ResultID, "another speed must not replace this source observation")
+							require.Equal(t, "matching", result.CacheProbe.ScopeStatus)
+							require.Equal(t, "current", result.CacheProbe.Validity.State)
+							require.Equal(t, "pass", result.Product.Cache.State)
+							require.Equal(t, result.CacheProbe.ResultID, result.Product.Cache.Evidence.ResultID)
+						} else {
+							require.NotEqual(t, "pass", result.Product.Cache.State)
+							if result.CacheProbe.Validity != nil {
+								require.NotEqual(t, "current", result.CacheProbe.Validity.State)
+							}
+						}
+						require.Equal(t, before, sends.Load(), "reading scope-specific evidence does not execute a probe")
+					}
 				})
 			}
 			require.EqualValues(t, 9, sends.Load())
