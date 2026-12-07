@@ -383,7 +383,7 @@ func TestProcurementCacheHTTPZeroSendAndRecovery(t *testing.T) {
 }
 
 func TestProcurementSessionBindingScope(t *testing.T) {
-	for _, scenario := range []string{"cache-text", "disabled", "legacy", "invalid", "unknown-config", "wrong-group", "other-platform", "no-scope", "unknown-policy", "unary", "chat", "ws", "function", "opaque-history", "provider-pointer", "file", "unknown-version"} {
+	for _, scenario := range []string{"cache-text", "disabled", "legacy", "invalid", "unknown-config", "wrong-group", "other-platform", "no-scope", "unknown-policy", "unary", "chat-text", "chat-tools", "chat-file", "ws", "function", "opaque-history", "provider-pointer", "file", "unknown-version"} {
 		t.Run(scenario, func(t *testing.T) {
 			groupID := int64(7)
 			cache := &schedulerTestGatewayCache{}
@@ -412,8 +412,16 @@ func TestProcurementSessionBindingScope(t *testing.T) {
 				candidate.policyKnown = false
 			case "unary":
 				candidate.scope.Stream = false
-			case "chat":
-				candidate.scope.Protocol = "chat_http"
+			case "chat-text", "chat-tools", "chat-file":
+				body := `{"model":"gpt-fixture","stream":true,"messages":[{"role":"user","content":"fixture"}]}`
+				if scenario == "chat-tools" {
+					body = `{"model":"gpt-fixture","stream":true,"messages":[{"role":"user","content":"fixture"}],"tools":[{"type":"function","function":{"name":"fixture","parameters":{"type":"object"}}}]}`
+				}
+				if scenario == "chat-file" {
+					body = `{"model":"gpt-fixture","stream":true,"messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"file_fixture"}}]}]}`
+				}
+				ctx = svc.WithUpstreamBillingCandidateRequest(ctx, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), []byte(body))
+				candidate = assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 			case "ws":
 				candidate.scope.Protocol = "responses_ws_v2"
 			case "function":
@@ -432,9 +440,9 @@ func TestProcurementSessionBindingScope(t *testing.T) {
 				candidate = assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 			}
 			ctx = context.WithValue(ctx, upstreamBillingCandidateKey{}, candidate)
-			require.Equal(t, scenario == "cache-text", procurementPreservesSession(ctx, &groupID))
+			require.Equal(t, scenario == "cache-text" || scenario == "chat-text", procurementPreservesSession(ctx, &groupID))
 			ctx = svc.WithOpenAISessionBinding(ctx, &groupID, "cache-product")
-			require.Equal(t, scenario == "cache-text", openAISessionBindingDeferred(ctx, &groupID, "cache-product"))
+			require.Equal(t, scenario == "cache-text" || scenario == "chat-text", openAISessionBindingDeferred(ctx, &groupID, "cache-product"))
 			require.False(t, procurementPreservesSession(ctx, nil))
 			require.Empty(t, cache.sessionBindings)
 		})

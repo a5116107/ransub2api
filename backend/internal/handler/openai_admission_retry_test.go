@@ -688,8 +688,9 @@ func (r *procurementSessionGroupRepo) ReadProcurementCacheScopeEvidence(_ contex
 
 func TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover(t *testing.T) {
 	for _, outcome := range []string{"completed", "rejected", "partial-failed", "truncated"} {
-		for _, passthrough := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/passthrough=%t", outcome, passthrough), func(t *testing.T) {
+		for _, route := range []string{"responses_standard", "responses_passthrough", "chat_raw"} {
+			passthrough, chat := route == "responses_passthrough", route == "chat_raw"
+			t.Run(fmt.Sprintf("%s/%s", outcome, route), func(t *testing.T) {
 				cache := &encryptedHTTPBindingCache{}
 				var stage atomic.Int32
 				var mu sync.Mutex
@@ -697,6 +698,9 @@ func TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover(t *testing.T) {
 				var expected map[string]int64
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 					_, _ = io.Copy(io.Discard, req.Body)
+					if chat {
+						require.Equal(t, "/v1/chat/completions", req.URL.Path)
+					}
 					var id int64
 					_, _ = fmt.Sscanf(req.Header.Get("Authorization"), "Bearer fixture-key-%d", &id)
 					mu.Lock()
@@ -718,6 +722,17 @@ func TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover(t *testing.T) {
 						return
 					}
 					w.Header().Set("Content-Type", "text/event-stream")
+					if chat {
+						if stage.Load() == 1 && outcome != "completed" {
+							_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl_partial\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial answer\"},\"finish_reason\":null}]}\n\n")
+							if outcome == "partial-failed" {
+								_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"fixture stream failure\",\"type\":\"server_error\"}}\n\n")
+							}
+							return
+						}
+						_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl_cache_takeover\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"cache complete\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\ndata: [DONE]\n\n")
+						return
+					}
 					if stage.Load() == 1 && outcome != "completed" {
 						_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial answer\"}\n\n")
 						if outcome == "partial-failed" {
@@ -746,6 +761,9 @@ func TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover(t *testing.T) {
 					a.Type, a.RateMultiplier = service.AccountTypeAPIKey, &rate
 					a.Credentials = map[string]any{"api_key": fmt.Sprintf("fixture-key-%d", a.ID), "base_url": server.URL}
 					a.Extra = map[string]any{"openai_responses_supported": true, "openai_passthrough": passthrough}
+					if chat {
+						a.Extra["openai_responses_mode"] = "force_chat_completions"
+					}
 				}
 				run := func(session string) *httptest.ResponseRecorder {
 					mu.Lock()
@@ -756,12 +774,24 @@ func TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover(t *testing.T) {
 					key, _ := c.Get(string(middleware.ContextKeyAPIKey))
 					assertions.Type[*service.APIKey](t, key).Group = group
 					body := `{"model":"gpt-6-astra","stream":true,"input":"public plain fixture"}`
+					if chat {
+						body = `{"model":"gpt-6-astra","stream":true,"messages":[{"role":"user","content":"public plain fixture"}]}`
+						c.Request.URL.Path = "/v1/chat/completions"
+					}
 					c.Request.Header.Set("session_id", session)
 					c.Request.Body, c.Request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
-					h.Responses(c)
+					if chat {
+						h.ChatCompletions(c)
+					} else {
+						h.Responses(c)
+					}
 					return rec
 				}
-				require.Contains(t, run("cache-affinity").Body.String(), "resp_bps_failover")
+				completedID := "resp_bps_failover"
+				if chat {
+					completedID = "chatcmpl_cache_takeover"
+				}
+				require.Contains(t, run("cache-affinity").Body.String(), completedID)
 				initial := cache.snapshot()
 				require.Len(t, initial, 1)
 				for _, id := range initial {
@@ -772,16 +802,16 @@ func TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover(t *testing.T) {
 				want := int64(1)
 				if outcome == "completed" {
 					want = 2
-					require.Contains(t, reply.Body.String(), "resp_bps_failover")
+					require.Contains(t, reply.Body.String(), completedID)
 				} else {
-					require.NotContains(t, reply.Body.String(), "resp_bps_failover")
+					require.NotContains(t, reply.Body.String(), completedID)
 				}
 				for key := range initial {
 					require.Equal(t, want, cache.snapshot()[key])
 				}
 				stage.Store(2)
-				require.Contains(t, run("cache-affinity").Body.String(), "resp_bps_failover")
-				require.Contains(t, run("brand-new-cache-session").Body.String(), "resp_bps_failover")
+				require.Contains(t, run("cache-affinity").Body.String(), completedID)
+				require.Contains(t, run("brand-new-cache-session").Body.String(), completedID)
 				mu.Lock()
 				got := append([]int64(nil), calls...)
 				mu.Unlock()
