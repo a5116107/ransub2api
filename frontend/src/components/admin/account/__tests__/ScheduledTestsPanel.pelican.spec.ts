@@ -70,14 +70,14 @@ describe('shared scheduled test plans for Pelican', () => {
     expect(scheduledTestsAPI.create).toHaveBeenCalledWith(expect.objectContaining({ model_id: 'gemini-3-pro-preview', auto_recover: false, pelican_config: expect.objectContaining({ question_kind: 'modeltrace' }) }))
     wrapper.unmount()
   })
-  it('saves a v6 account plan without recovery or quality actions', async () => {
+  it.each([1, 2])('saves a v%s fingerprint account plan without recovery or quality actions', async version => {
     const wrapper = mountPanel(); await flushPromises()
     const vm = wrapper.vm as any
-    vm.newPelican = { question_kind: 'modeltrace', prompt: '', parallel_count: 1, reasoning_effort: 'low', modeltrace: { version: 1, evidence_valid_for_seconds: 3600 } }
+    vm.newPelican = { question_kind: 'modeltrace', prompt: '', parallel_count: 1, reasoning_effort: 'low', modeltrace: { version, evidence_valid_for_seconds: 3600 } }
     vm.newPlan.auto_recover = true
     vi.mocked(scheduledTestsAPI.create).mockResolvedValue(plan as any)
     await vm.handleCreate()
-    expect(scheduledTestsAPI.create).toHaveBeenCalledWith(expect.objectContaining({ auto_recover: false, pelican_config: expect.objectContaining({ question_kind: 'modeltrace' }) }))
+    expect(scheduledTestsAPI.create).toHaveBeenCalledWith(expect.objectContaining({ auto_recover: false, pelican_config: expect.objectContaining({ question_kind: 'modeltrace', modeltrace: { version, evidence_valid_for_seconds: 3600 } }) }))
     wrapper.unmount()
   })
   it('withdraws a current fingerprint before a failed detail refresh and recovers on retry', async () => {

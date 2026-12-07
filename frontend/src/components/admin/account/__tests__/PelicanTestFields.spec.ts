@@ -12,6 +12,16 @@ function render(modelValue: Record<string, unknown> = config) {
   return mount(PelicanTestFields, { props: { modelValue: modelValue as any }, global: { stubs: { Select: SelectStub, TextArea: true, Input: true } } })
 }
 describe('PelicanTestFields question kinds', () => {
+  it.each([1, 2] as const)('preserves v%s when editing the fingerprint lifetime', async version => {
+    const wrapper = render({ question_kind: 'modeltrace', prompt: '', reasoning_effort: 'low', parallel_count: 1,
+      modeltrace: { version, evidence_valid_for_seconds: 3600 }, modeltrace_result: { status: 'complete' } })
+    wrapper.getComponent('[data-testid="modeltrace-evidence-lifetime"]').vm.$emit('update:modelValue', '120')
+    const updated = wrapper.emitted('update:modelValue')!.at(-1)![0] as any
+    expect(updated.modeltrace).toEqual({ version, evidence_valid_for_seconds: 120 })
+    expect(updated).not.toHaveProperty('modeltrace_result')
+    expect(wrapper.get('[data-testid="modeltrace-transport-hint"]').text()).toBe('modelTrace.schedule.transportHint')
+    wrapper.unmount()
+  })
   it('edits an explicit native Messages speed without retaining it on unrelated question kinds', async () => {
     const wrapper = render()
     await wrapper.setProps({ accountPlatform: 'anthropic' })
@@ -49,7 +59,7 @@ describe('PelicanTestFields question kinds', () => {
     await wrapper.setProps({ allowModelTrace: true })
     question.vm.$emit('update:modelValue', 'modeltrace')
     const next = wrapper.emitted('update:modelValue')!.at(-1)![0] as any
-    expect(next).toEqual({ question_kind: 'modeltrace', prompt: '', reasoning_effort: 'low', parallel_count: 1, test_channel: 'account', modeltrace: { version: 1, evidence_valid_for_seconds: 3600 } })
+    expect(next).toEqual({ question_kind: 'modeltrace', prompt: '', reasoning_effort: 'low', parallel_count: 1, test_channel: 'account', modeltrace: { version: 2, evidence_valid_for_seconds: 3600 } })
     await wrapper.setProps({ modelValue: { ...next, modeltrace_result: { status: 'complete' } } })
     expect(wrapper.findComponent({ name: 'AvailabilityFields' }).exists()).toBe(false)
     expect(wrapper.find('[data-testid="modeltrace-evidence-lifetime"]').exists()).toBe(true)

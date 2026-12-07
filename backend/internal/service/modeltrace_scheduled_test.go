@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,8 +21,198 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/modeltrace"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 )
+
+func TestModelTraceScheduledNativeWS(t *testing.T) {
+	for _, scenario := range []string{"complete", "prewarm_enabled", "legacy", "failed", "partial", "bad_terminal", "handshake_failed", "key_changed", "transport_changed", "global_transport_changed", "canceled", "budget_handshake", "budget_generation"} {
+		t.Run(scenario, func(t *testing.T) {
+			var frames, handshakes, httpSends atomic.Int32
+			var mutate func()
+			text, err := json.Marshal(strings.Repeat("17,83,247,", 110))
+			require.NoError(t, err)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					httpSends.Add(1)
+					http.Error(w, "not a websocket probe", http.StatusBadRequest)
+					return
+				}
+				handshakes.Add(1)
+				if scenario == "handshake_failed" {
+					http.Error(w, "local handshake failure", http.StatusBadGateway)
+					return
+				}
+				conn, e := coderws.Accept(w, r, nil)
+				if e != nil {
+					return
+				}
+				defer func() { _ = conn.CloseNow() }()
+				for {
+					_, raw, e := conn.Read(r.Context())
+					if e != nil {
+						return
+					}
+					var payload map[string]any
+					if json.Unmarshal(raw, &payload) != nil {
+						return
+					}
+					n := frames.Add(1)
+					require.Equal(t, "response.create", payload["type"])
+					require.Equal(t, "gpt-6-astra", payload["model"])
+					require.EqualValues(t, 4096, payload["max_output_tokens"])
+					for _, forbidden := range []string{"instructions", "tools", "tool_choice", "temperature", "previous_response_id", "generate"} {
+						require.NotContains(t, payload, forbidden)
+					}
+					if mutate != nil && n == 1 {
+						mutate()
+					}
+					if scenario == "failed" {
+						_ = conn.Write(r.Context(), coderws.MessageText, []byte(`{"type":"error","error":{"type":"server_error","code":"server_error","message":"local modeltrace failure"}}`))
+						return
+					}
+					if e = conn.Write(r.Context(), coderws.MessageText, []byte(`{"type":"response.output_text.delta","delta":`+string(text)+`}`)); e != nil {
+						return
+					}
+					status, event := "completed", "response.completed"
+					if scenario == "partial" {
+						status, event = "incomplete", "response.incomplete"
+					} else if scenario == "bad_terminal" {
+						status = "incomplete"
+					}
+					terminal := fmt.Sprintf(`{"type":%q,"response":{"id":"resp_mt_%d","status":%q,"model":"gpt-6-astra","usage":{"input_tokens":4,"output_tokens":3}}}`, event, n, status)
+					if e = conn.Write(r.Context(), coderws.MessageText, []byte(terminal)); e != nil {
+						return
+					}
+				}
+			}))
+			t.Cleanup(server.Close)
+			tests, gateway, account := availabilityWSTestServices(t, server)
+			account.Credentials["model_mapping"] = map[string]any{"public-model": "gpt-6-astra", "gpt-6-astra": "wrong-double-map"}
+			if scenario == "key_changed" || scenario == "transport_changed" {
+				changed := *account
+				changed.Credentials, changed.Extra = maps.Clone(account.Credentials), maps.Clone(account.Extra)
+				if scenario == "key_changed" {
+					changed.Credentials["api_key"] = "changed-after-first"
+				} else {
+					changed.Extra["responses_websockets_v2_enabled"] = false
+				}
+				var current atomic.Pointer[Account]
+				current.Store(account)
+				tests.accountRepo = &modelTraceRepo{read: func() (*Account, error) { return current.Load(), nil }}
+				mutate = func() { current.Store(&changed) }
+			}
+			gateway.cfg.Gateway.OpenAIWS.PrewarmGenerateEnabled = scenario == "prewarm_enabled"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if scenario == "canceled" {
+				mutate = cancel
+			} else if scenario == "global_transport_changed" {
+				mutate = func() { gateway.cfg.Gateway.OpenAIWS.Enabled = false }
+			}
+			budget := &monitoringBudgetRepoStub{err: &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "global_day", RetryAt: time.Now().Add(time.Hour)}}
+			if scenario == "budget_handshake" {
+				budget.denyAt = 1
+			} else if scenario == "budget_generation" {
+				budget.denyAt = 2
+			}
+			tests.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+			cfg := modelTraceScheduledConfig(t)
+			cfg.ModelTrace.Version = 2
+			if scenario == "legacy" {
+				cfg.ModelTrace.Version = 1
+			}
+			result, e := tests.RunPelicanBackground(ctx, account.ID, "public-model", cfg)
+			require.NoError(t, e)
+			require.Zero(t, httpSends.Load(), "native WS diagnostics never fall back to HTTP")
+			run := result.PelicanConfig.ModelTraceResult
+			if scenario == "complete" || scenario == "prewarm_enabled" {
+				var errors []string
+				for _, sample := range run.Samples {
+					errors = append(errors, sample.Error)
+				}
+				require.Equal(t, "success", result.Status, "reason=%s samples=%v frames=%d", result.ErrorMessage, errors, frames.Load())
+				require.EqualValues(t, 3, frames.Load())
+				require.True(t, modelTraceCompleteScope(run))
+				require.Equal(t, "responses_ws_v2", run.Scope.Protocol)
+				plan := &ScheduledTestPlan{AccountID: account.ID, ModelID: "public-model", UpdatedAt: result.StartedAt.Add(-time.Second), PelicanConfig: cfg}
+				recordModelTraceRuleEvidence(plan, result)
+				require.NotNil(t, result.QualityRouteEvidence)
+				require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+			} else {
+				require.LessOrEqual(t, frames.Load(), int32(1), "no retry or replacement challenge on failure")
+				require.LessOrEqual(t, handshakes.Load(), int32(1), "failed samples never redial")
+				require.Nil(t, result.QualityRouteEvidence)
+				if scenario == "legacy" || strings.HasPrefix(scenario, "budget_") {
+					require.Zero(t, frames.Load())
+				}
+				if scenario == "legacy" || scenario == "budget_handshake" {
+					require.Zero(t, handshakes.Load())
+				}
+			}
+			var tokens int64
+			for _, usage := range budget.usages {
+				tokens += usage.Tokens
+			}
+			if scenario == "complete" || scenario == "prewarm_enabled" {
+				require.EqualValues(t, 21, tokens)
+			}
+			acquired := len(budget.requests)
+			if budget.denyAt > 0 {
+				acquired--
+			}
+			require.Equal(t, acquired, budget.released)
+		})
+	}
+}
+
+func TestModelTraceWSRequestEnvironmentFence(t *testing.T) {
+	for _, scenario := range []string{"valid", "prepared", "binding_missing", "instructions", "tools", "tool_choice", "temperature", "previous_response_id", "generate", "max_output_tokens", "model", "key_changed", "account_missing"} {
+		t.Run(scenario, func(t *testing.T) {
+			account := &Account{ID: 901, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "fixture", "base_url": "https://fixture.invalid"}, Extra: map[string]any{"responses_websockets_v2_enabled": true}}
+			gateway := &OpenAIGatewayService{cfg: newOpenAIWSExecutionScopeTestConfig()}
+			repo := &modelTraceRepo{account: account}
+			svc := &AccountTestService{accountRepo: repo, openaiGatewayService: gateway}
+			environment, err := modelTraceEnvironmentForAccount(account, "gpt-6-astra")
+			require.NoError(t, err)
+			round := &modelTraceRound{service: svc, accountID: account.ID, model: "gpt-6-astra", mappedModel: "gpt-6-astra", fingerprint: AccountRouteFingerprint(account), environment: environment, nativeWS: true}
+			ctx := context.WithValue(t.Context(), modelTraceRoundKey{}, round)
+			binding := gateway.bindOpenAIWSHandshake(account, round.model, http.Header{"Authorization": {"Bearer fixture"}}, "wss://fixture.invalid/v1/responses")
+			payload := map[string]any{"type": "response.create", "model": round.model, "input": "independent sample", "max_output_tokens": 4096}
+			switch scenario {
+			case "valid", "prepared":
+			case "binding_missing":
+				binding = nil
+			case "model":
+				payload["model"] = "another-model"
+			case "key_changed":
+				changed := *account
+				changed.Credentials = maps.Clone(account.Credentials)
+				changed.Credentials["api_key"] = "replaced-fixture"
+				repo.account = &changed
+			case "account_missing":
+				repo.account = nil
+			default:
+				payload[scenario] = 1
+			}
+			var wire any = payload
+			if scenario == "prepared" {
+				raw, err := json.Marshal(payload)
+				require.NoError(t, err)
+				wire = openAIWSPreparedJSON(raw)
+			}
+			err = validateModelTraceWSRequest(ctx, account, binding, wire)
+			if scenario == "valid" || scenario == "prepared" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				require.NotNil(t, round.reason.Load())
+			}
+			require.NoError(t, validateModelTraceWSRequest(t.Context(), account, nil, wire), "ordinary gateway requests retain their existing behavior")
+		})
+	}
+}
 
 func modelBehaviorAdmissionEvidence(account *Account, scope AvailabilityRequestScope, state string) *QualityScopeEvidence {
 	at := time.Now()
@@ -454,7 +645,7 @@ func TestModelTraceScheduledPrivateEvidenceAndFreshness(t *testing.T) {
 }
 
 func TestModelTraceScheduledCannotPromoteMalformedOrStaleEvidence(t *testing.T) {
-	for _, name := range []string{"scope_missing", "scope_model", "scope_unknown", "future_finish", "samples_missing", "sample_failed", "sample_model", "sample_environment", "rule_paused", "rule_changed", "bank_changed", "disagreement", "deferred", "historical_only", "analysis_incomplete", "identity_claim", "route_changed"} {
+	for _, name := range []string{"scope_missing", "scope_model", "scope_unknown", "settings_missing", "legacy_ws", "future_finish", "samples_missing", "sample_failed", "sample_model", "sample_environment", "rule_paused", "rule_changed", "bank_changed", "disagreement", "deferred", "historical_only", "analysis_incomplete", "identity_claim", "route_changed"} {
 		t.Run(name, func(t *testing.T) {
 			plan, result, now := modelTraceScheduledEvidence(t)
 			run := result.PelicanConfig.ModelTraceResult
@@ -466,6 +657,13 @@ func TestModelTraceScheduledCannotPromoteMalformedOrStaleEvidence(t *testing.T) 
 				run.Scope.Model = "other-model"
 			case "scope_unknown":
 				run.Scope.Capability = "unknown"
+			case "settings_missing":
+				result.PelicanConfig.ModelTrace = nil
+			case "legacy_ws":
+				run.Scope.Protocol = "responses_ws_v2"
+				for i := range run.Samples {
+					run.Samples[i].Scope.Protocol = "responses_ws_v2"
+				}
 			case "future_finish":
 				now = result.FinishedAt.Add(-time.Nanosecond)
 			case "samples_missing":
@@ -622,7 +820,7 @@ func TestModelTraceScheduledSourceScopeAndRuleInputs(t *testing.T) {
 			case "no_settings":
 				copy.PelicanConfig.ModelTrace = nil
 			case "version":
-				copy.PelicanConfig.ModelTrace.Version = 2
+				copy.PelicanConfig.ModelTrace.Version = 3
 			case "ttl":
 				copy.PelicanConfig.ModelTrace.EvidenceValidForSeconds = 59
 			}

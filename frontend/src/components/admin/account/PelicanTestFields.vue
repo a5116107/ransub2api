@@ -17,6 +17,7 @@
     <template v-else-if="isFingerprint">
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('modelTrace.schedule.hint') }}</p>
       <Input :id="lifetimeId" data-testid="modeltrace-evidence-lifetime" :model-value="String(modelValue.modeltrace?.evidence_valid_for_seconds ?? 0)" type="number" :label="t('modelTrace.schedule.lifetime')" :hint="t('modelTrace.schedule.lifetimeHint')" :error="fingerprintLifetimeInvalid ? t('admin.accounts.pelicanTest.tool.lifetimeError') : ''" @update:model-value="updateFingerprintLifetime(Number($event))" />
+      <p class="text-xs text-gray-500" data-testid="modeltrace-transport-hint">{{ t('modelTrace.schedule.transportHint') }}</p>
       <label class="block text-xs">{{ t('modelTrace.effort') }}</label>
       <Select :model-value="modelValue.reasoning_effort" :options="reasoningOptions" :aria-label="t('modelTrace.effort')" @update:model-value="update('reasoning_effort', $event)" />
     </template>
@@ -85,7 +86,7 @@ function selectQuestion(value: string | number | boolean | null) {
   delete config.messages_speed
   if (value === MODELTRACE_QUESTION) {
     if (!props.allowModelTrace) return
-    emit('update:modelValue', { question_kind: MODELTRACE_QUESTION, prompt: '', reasoning_effort: 'low', parallel_count: 1, test_channel: 'account', modeltrace: { version: 1, evidence_valid_for_seconds: 3600 }, ...(config.rule_name ? { rule_name: config.rule_name } : {}) })
+    emit('update:modelValue', { question_kind: MODELTRACE_QUESTION, prompt: '', reasoning_effort: 'low', parallel_count: 1, test_channel: 'account', modeltrace: { version: 2, evidence_valid_for_seconds: 3600 }, ...(config.rule_name ? { rule_name: config.rule_name } : {}) })
     return
   }
   if (value === UPSTREAM_CACHE_QUESTION) {
@@ -119,7 +120,7 @@ function updateAvailability(value: AvailabilityPolicy | undefined) {
   emit('update:modelValue', { ...props.modelValue, availability: value })
 }
 function updateFingerprintLifetime(seconds: number) {
-  const config = { ...props.modelValue, modeltrace: { version: 1 as const, evidence_valid_for_seconds: seconds } }
+  const config = { ...props.modelValue, modeltrace: { version: props.modelValue.modeltrace?.version ?? 2, evidence_valid_for_seconds: seconds } }
   delete config.modeltrace_result
   emit('update:modelValue', config)
 }

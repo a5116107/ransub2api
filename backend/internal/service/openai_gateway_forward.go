@@ -1099,7 +1099,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			hasPreviousResponseID,
 		)
 		maxAttempts := openAIWSReconnectRetryLimit + 1
-		if isControlledExperiment(ctx) {
+		if isControlledExperiment(ctx) || modelTraceRequested(ctx) {
 			maxAttempts = 1
 		}
 		wsAttempts := 0
@@ -1219,6 +1219,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			if IsOpenAITurnAdmissionError(wsErr) {
 				return nil, wsErr
+			}
+			if modelTraceRequested(ctx) {
+				break // A fingerprint sample is one physical attempt, not a replay.
 			}
 			streamRejectedEncryptedContent := takeOpenAIStreamInvalidEncryptedContent(c)
 			if (c != nil && c.Writer != nil && c.Writer.Written()) || accelerateHTTPSSE {
@@ -1340,7 +1343,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			return nil, wsErr
 		}
 		fallbackReason := ""
-		if accelerateHTTPSSE && !isControlledExperiment(ctx) {
+		if accelerateHTTPSSE && !isControlledExperiment(ctx) && !modelTraceRequested(ctx) {
 			fallbackReason = openAIWSSSEFallbackReason(ctx, c, wsErr)
 		}
 		if fallbackReason == "" {

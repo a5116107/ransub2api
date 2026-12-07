@@ -178,6 +178,20 @@ func availabilityProbeResult(started, finished time.Time, observation *availabil
 	for i := range snapshot.Attempts {
 		attempt := &snapshot.Attempts[i]
 		if attempt.Kind == "egress" {
+			// Native WS records a logical response wrapper plus its concrete
+			// probe attempt. Count the latter once, not both as a replay.
+			logicalWS := false
+			if attempt.Route.Upstream == "websocket" {
+				for _, child := range snapshot.Attempts {
+					if child.Kind == "egress" && child.Parent == attempt.Number && child.AccountID == attempt.AccountID {
+						logicalWS = true
+						break
+					}
+				}
+			}
+			if logicalWS {
+				continue
+			}
 			result.AttemptCount++
 			last = attempt
 		}

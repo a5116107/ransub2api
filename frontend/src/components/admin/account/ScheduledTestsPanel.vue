@@ -636,7 +636,7 @@ function pelicanAvailabilityValid(config: PelicanTestConfig) {
   if (config.messages_speed && (!['standard', 'fast'].includes(config.messages_speed) || props.accountPlatform !== 'anthropic' || props.accountType !== 'apikey' || config.test_channel === 'bps' || [UPSTREAM_CACHE_QUESTION, TOOL_CALL_QUESTION, STATE_PROBE_QUESTION, 'ciallo'].includes(config.question_kind ?? ''))) return false
   if (config.cache_probe?.speed && (props.accountPlatform !== 'anthropic' || props.accountType !== 'apikey')) return false
   if (config.question_kind !== UPSTREAM_CACHE_QUESTION && (config.cache_probe_evidence_valid_for_seconds ?? 0) !== 0) return false
-  if (config.question_kind === MODELTRACE_QUESTION) return modelTraceSupported.value && config.modeltrace?.version === 1 && (config.modeltrace.evidence_valid_for_seconds === 0 || validToolCallEvidenceLifetime(config.modeltrace.evidence_valid_for_seconds)) &&
+  if (config.question_kind === MODELTRACE_QUESTION) return modelTraceSupported.value && !!config.modeltrace && [1, 2].includes(config.modeltrace.version) && (config.modeltrace.evidence_valid_for_seconds === 0 || validToolCallEvidenceLifetime(config.modeltrace.evidence_valid_for_seconds)) &&
     !config.quality && !config.availability && !config.cache_probe && !config.prompt_mode && config.parallel_count === 1 && !config.model_ids?.length && config.test_channel !== 'bps'
   if (config.modeltrace) return false
   if (config.question_kind === UPSTREAM_CACHE_QUESTION) return cacheSupported.value && !!config.cache_probe && validUpstreamCacheScheduleInput(config.cache_probe) &&

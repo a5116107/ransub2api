@@ -1,10 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-C2.9 done;f09be18e1 origin matched;28=20done/8open.
-v5 source scale/PG62.258/UI527/Edge verified;design12.1.85.
+C1.2.11 verified;base415dd7b47;28=20done/8open.
+WSv2 race30.958s/PG103.758s/UI103+Edge2;design12.1.85.
 One H/dev;commit/sync;no CI/PR/release/prod/media requests.
-Next WS/functions evidence + seats;retain actual supplier waits.
+Next client-function/WS-cache scope;full qualification/seats open.
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -47,7 +47,7 @@ Next WS/functions evidence + seats;retain actual supplier waits.
 | D7.4-C2.1/C2.2 | done | 五门及工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
 | D7.4-C1.1 | done | 原定时v6/预算/私有线路/来源与UI已验，非身份认证 |
-| D7.4-C1.2.1–C1.2.10 | done | 行为/倍率/缓存/成本、Gemini诊断及三速度已验；WS/函数待核 |
+| D7.4-C1.2.1–C1.2.11 | done | 行为/倍率/缓存/成本、三速度及WS指纹已验；函数/WS缓存待核 |
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.9 | done | 精确/来源auto、按模型保留、1000上限/分页、双产品及PG/API/回退已验；未发布 |

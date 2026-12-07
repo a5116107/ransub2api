@@ -20,8 +20,8 @@ type ModelTraceProbeSettings struct {
 }
 
 func (s *ModelTraceProbeSettings) Validate() error {
-	if s == nil || s.Version != 1 || s.EvidenceValidForSeconds != 0 && !validMeasurementEvidenceLifetime(s.EvidenceValidForSeconds) {
-		return fmt.Errorf("ModelTrace requires version 1 and an evidence lifetime of 0 or 60–604800 seconds")
+	if s == nil || (s.Version != 1 && s.Version != 2) || s.EvidenceValidForSeconds != 0 && !validMeasurementEvidenceLifetime(s.EvidenceValidForSeconds) {
+		return fmt.Errorf("ModelTrace requires version 1 or 2 and an evidence lifetime of 0 or 60–604800 seconds")
 	}
 	return nil
 }
@@ -60,14 +60,14 @@ func validateModelTracePlan(plan *ScheduledTestPlan) error {
 	return nil
 }
 
-func (s *AccountTestService) modelTraceScheduledUnsupported(a *Account) bool {
+func (s *AccountTestService) modelTraceScheduledUnsupported(a *Account, settings *ModelTraceProbeSettings) bool {
 	if a == nil || a.Type != AccountTypeAPIKey || a.ParentAccountID != nil || a.AuthConnectionID != "" || a.HasManagedOpenAIConnections() || a.RoutesProtocolByInbound() {
 		return true
 	}
 	if s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(a) {
 		return true
 	}
-	return a.Platform == PlatformOpenAI && s.openaiGatewayService != nil &&
+	return (settings == nil || settings.Version != 2) && a.Platform == PlatformOpenAI && s.openaiGatewayService != nil &&
 		s.openaiGatewayService.getOpenAIWSProtocolResolver().Resolve(a).Transport == OpenAIUpstreamTransportResponsesWebsocketV2
 }
 
@@ -103,7 +103,7 @@ func modelTraceCompleteScope(run *ModelTraceResult) bool {
 		run.Scope.ConnectionScope != "" || run.Scope.Capability != "text" || !run.Scope.Stream || run.Scope.ServiceTier == "" || run.Scope.ReasoningEffort == "" {
 		return false
 	}
-	protocol := map[string]string{"responses_http": "responses", "chat_http": "chat_completions", "messages_http": "messages", "gemini_http": "generate_content"}[run.Scope.Protocol]
+	protocol := map[string]string{"responses_http": "responses", "responses_ws_v2": "responses", "chat_http": "chat_completions", "messages_http": "messages", "gemini_http": "generate_content"}[run.Scope.Protocol]
 	if protocol == "" {
 		return false
 	}
@@ -131,7 +131,7 @@ func (s *AccountTestService) runModelTraceBackground(ctx context.Context, accoun
 		ctx, cancel := context.WithTimeout(ctx, 9*time.Minute)
 		defer cancel()
 		ctx = withPelicanTestOptions(ctx, pelicanTestOptions{messagesSpeed: snapshot.MessagesSpeed, observeOnly: true})
-		run, err := s.runModelTraceRound(ctx, accountID, model, snapshot.ReasoningEffort, true, nil)
+		run, err := s.runModelTraceRound(ctx, accountID, model, snapshot.ReasoningEffort, snapshot.ModelTrace, nil)
 		if run == nil {
 			run = &ModelTraceResult{RequestedModel: model, ReasoningEffort: snapshot.ReasoningEffort, CreatedAt: started, Status: "insufficient",
 				Assessment: &ModelTraceAssessment{Version: 1, State: "unconfirmed", Reason: "route_unconfirmed", LibraryCoverage: "not_covered", CandidateAlignment: "not_comparable", RouteContinuity: "unconfirmed", Identity: "unknown"}}
@@ -189,6 +189,7 @@ func (e *QualityRouteEvidence) matchesModelTraceResult(result *ScheduledTestResu
 	run := result.PelicanConfig.ModelTraceResult
 	fingerprint, err := hex.DecodeString(e.Fingerprint)
 	return modelTraceCompleteScope(run) && result.PelicanConfig.ModelTrace.Validate() == nil && run.RuleVersion != nil && !run.RuleVersion.IsZero() &&
+		(run.Scope.Protocol != "responses_ws_v2" || result.PelicanConfig.ModelTrace.Version == 2) &&
 		run.Scope.Speed == result.PelicanConfig.MessagesSpeed &&
 		run.RequestedModel == result.PelicanConfig.ModelID && run.ReasoningEffort == result.PelicanConfig.ReasoningEffort &&
 		run.ValidForSeconds == result.PelicanConfig.ModelTrace.EvidenceValidForSeconds && run.Status == "complete" && result.Status == "success" &&
@@ -260,11 +261,11 @@ func AssessModelTraceProbeValidity(result *ScheduledTestResult, revision time.Ti
 		}
 		return out
 	}
-	if !modelTraceCompleteScope(run) || run.Scope.Speed != result.PelicanConfig.MessagesSpeed || run.RequestedModel != result.PelicanConfig.ModelID || run.ReasoningEffort != result.PelicanConfig.ReasoningEffort ||
+	if result.PelicanConfig.ModelTrace.Validate() != nil || !modelTraceCompleteScope(run) || run.Scope.Protocol == "responses_ws_v2" && result.PelicanConfig.ModelTrace.Version != 2 || run.Scope.Speed != result.PelicanConfig.MessagesSpeed || run.RequestedModel != result.PelicanConfig.ModelID || run.ReasoningEffort != result.PelicanConfig.ReasoningEffort ||
 		run.ObservedAt == nil || run.FinishedAt == nil || result.StartedAt.IsZero() || result.FinishedAt.IsZero() ||
 		run.ObservedAt.Before(result.StartedAt) || run.FinishedAt.Before(*run.ObservedAt) || at.Before(result.FinishedAt) ||
 		!qualityMeasurementSQLTime(*run.FinishedAt).Equal(qualityMeasurementSQLTime(result.FinishedAt)) ||
-		result.PelicanConfig.ModelTrace.Validate() != nil || run.ValidForSeconds != result.PelicanConfig.ModelTrace.EvidenceValidForSeconds {
+		run.ValidForSeconds != result.PelicanConfig.ModelTrace.EvidenceValidForSeconds {
 		return out
 	}
 	if run.ValidForSeconds == 0 {

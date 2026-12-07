@@ -1,5 +1,6 @@
 export default {
   schedule: {
+    transportHint: '新版计划按账号当前配置检测 HTTP 或原生 WebSocket，三题独立，不预热、不重发、不借另一传输的结果。旧版计划保持原行为，修改有效期不会自动升级。',
     speedRouteDeferred: '本轮未调用上游：所选请求速度仅适用于原生 Anthropic 固定 API Key 文本线路。请核对账号类型与通道；这不是质量不达标。',
     speedConfigInvalid: '本轮未调用上游：请求速度配置冲突或值无效。答题与指纹在“请求速度”设置，缓存检测在缓存参数内设置，请勿重复配置。',
     speedHint: '仅原生 Anthropic 固定 API Key 可用。未指定、标准和加速分别检测，证据互不借用；加速可能产生更高检测费用。',

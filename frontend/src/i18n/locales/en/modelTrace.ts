@@ -1,5 +1,6 @@
 export default {
   schedule: {
+    transportHint: 'New plans test the configured HTTP or native WebSocket route with three independent questions, no prewarm, replay, or evidence borrowed from another transport. Legacy plans keep their behavior; editing the lifetime does not upgrade them.',
     speedRouteDeferred: 'No upstream call was made. Explicit speed requires a native Anthropic fixed API-key text route. Check the account type and channel; this is not a quality failure.',
     speedConfigInvalid: 'No upstream call was made. The speed setting is invalid or conflicting. Use Request speed for answer and fingerprint tests, or the cache settings for cache tests, not both.',
     speedHint: 'Native Anthropic fixed API keys only. Unspecified, standard and fast are tested separately; evidence is not shared. Fast may increase probe charges.',

@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -173,9 +174,16 @@ func testModelTraceRoundPostgresHTTPRouteChangeAndRecovery(t *testing.T, protoco
 }
 
 func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) {
+	for _, protocol := range []string{"responses_http", "responses_ws_v2"} {
+		t.Run(protocol, func(t *testing.T) { testModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t, protocol) })
+	}
+}
+
+func testModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T, protocol string) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	ctx := t.Context()
 	var calls, invalid atomic.Int32
+	var handshakes atomic.Int32
 	var changeGroup atomic.Bool
 	var referenceMode atomic.Bool
 	var referenceCalls atomic.Int32
@@ -187,37 +195,88 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	require.NoError(t, json.Unmarshal(rawReference, &reference))
 	var accountID int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
 		if r.URL.Path != "/tenant/v1/responses" || r.Header.Get("Authorization") != "Bearer scheduled-fingerprint-fixture" || r.Header.Get(service.APIKeyGroupHeader) != "42" {
 			invalid.Add(1)
 			http.Error(w, "invalid local fixture request", http.StatusBadRequest)
 			return
 		}
-		if changeGroup.CompareAndSwap(true, false) {
-			_, err := db.ExecContext(r.Context(), `UPDATE accounts SET credentials=jsonb_set(credentials,'{header_overrides,X-Sub2API-Group-ID}','"43"') WHERE id=$1`, accountID)
-			if err != nil {
-				invalid.Add(1)
+		respond := func() (string, bool) {
+			calls.Add(1)
+			if changeGroup.CompareAndSwap(true, false) {
+				_, err := db.ExecContext(r.Context(), `UPDATE accounts SET credentials=jsonb_set(credentials,'{header_overrides,X-Sub2API-Group-ID}','"43"') WHERE id=$1`, accountID)
+				if err != nil {
+					invalid.Add(1)
+				}
 			}
+			answer := strings.Repeat("17,83,247,", 100)
+			if referenceMode.Load() {
+				index := int(referenceCalls.Add(1)) - 1
+				if index >= len(reference.Outputs) {
+					invalid.Add(1)
+					return "", false
+				}
+				answer = reference.Outputs[index].Text
+			}
+			text, _ := json.Marshal(answer)
+			return string(text), true
 		}
-		answer := strings.Repeat("17,83,247,", 100)
-		if referenceMode.Load() {
-			index := int(referenceCalls.Add(1)) - 1
-			if index >= len(reference.Outputs) {
+		if protocol == "responses_ws_v2" {
+			if r.Method != http.MethodGet {
 				invalid.Add(1)
-				http.Error(w, "extra reference request", http.StatusBadRequest)
+				http.Error(w, "unexpected HTTP fallback", http.StatusBadRequest)
 				return
 			}
-			answer = reference.Outputs[index].Text
+			handshakes.Add(1)
+			conn, err := coderws.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+			for {
+				_, raw, err := conn.Read(r.Context())
+				if err != nil {
+					return
+				}
+				var payload map[string]any
+				if json.Unmarshal(raw, &payload) != nil || payload["type"] != "response.create" || payload["model"] != "gpt-6-astra" || payload["max_output_tokens"] != float64(4096) {
+					invalid.Add(1)
+					return
+				}
+				for _, key := range []string{"instructions", "tools", "tool_choice", "temperature", "previous_response_id", "generate"} {
+					if _, exists := payload[key]; exists {
+						invalid.Add(1)
+						return
+					}
+				}
+				text, ok := respond()
+				if !ok {
+					return
+				}
+				if err = conn.Write(r.Context(), coderws.MessageText, []byte(`{"type":"response.output_text.delta","delta":`+text+`}`)); err != nil {
+					return
+				}
+				terminal := fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_mt_%d","status":"completed","model":"gpt-6-astra","usage":{"input_tokens":4,"output_tokens":3}}}`, calls.Load())
+				if err = conn.Write(r.Context(), coderws.MessageText, []byte(terminal)); err != nil {
+					return
+				}
+			}
 		}
-		text, _ := json.Marshal(answer)
+		text, ok := respond()
+		if !ok {
+			http.Error(w, "extra reference request", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":%s}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":3,\"total_tokens\":7}}}\n\n", text)
 	}))
 	t.Cleanup(server.Close)
 	accounts := repository.NewAccountRepository(client, db, nil)
-	account := &service.Account{Name: "scheduled-fingerprint", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: false, Concurrency: 2,
+	account := &service.Account{Name: "scheduled-fingerprint", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: protocol == "responses_ws_v2", Concurrency: 2,
 		Credentials: map[string]any{"base_url": server.URL + "/tenant", "api_key": "scheduled-fingerprint-fixture", "model_mapping": map[string]any{"public-model": "gpt-6-astra"}, "header_override_enabled": true, "header_overrides": map[string]any{service.APIKeyGroupHeader: "42"}},
 		Extra:       map[string]any{"manual_note": "preserve me"}}
+	if protocol == "responses_ws_v2" {
+		account.Extra["responses_websockets_v2_enabled"] = true
+	}
 	require.NoError(t, accounts.Create(ctx, account))
 	accountID = account.ID
 	row := func() string {
@@ -233,7 +292,7 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	require.NoError(t, err)
 	quoteAt, fresh := time.Now().UTC().Add(-time.Second), time.Now().UTC().Add(time.Hour)
 	declaration := map[string]any{"schema_version": 1, "source_version": "fingerprint-fixture", "observed_at": quoteAt, "expires_at": fresh,
-		"entries": []any{map[string]any{"model": "public-model", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "low", "context": "all", "group_rate_applies": true}}}
+		"entries": []any{map[string]any{"model": "public-model", "protocol": protocol, "service_tier": "unspecified", "reasoning_effort": "low", "context": "all", "group_rate_applies": true}}}
 	snapshot := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: quoteAt, ReceivedAt: &quoteAt, FreshUntil: &fresh,
 		Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "selected_group_id": "42", "resolved_rate_multiplier": 0.5, "peak_rate_enabled": false, "observed_at": quoteAt.Format(time.RFC3339Nano), "rate_applicability": declaration}}
 	raw, err := json.Marshal(snapshot)
@@ -246,7 +305,7 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	mapping, err := sources.CreateProcurementSourceMapping(ctx, domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "fingerprint-source", SiteName: "Fingerprint source", Platform: "openai", ExternalGroupID: "42", LocalGroupID: sourceGroup, AccountID: accountID, Confirm: true})
 	require.NoError(t, err)
 	command := &service.ProcurementPreviewCommand{SourceMapping: &service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision},
-		Requests: []service.ProfitPreviewRequestScope{{AccountID: accountID, PublicModel: "public-model", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "public-model", Stream: true, Capability: "text", ServiceTier: "unspecified", ReasoningEffort: "low"}}}}
+		Requests: []service.ProfitPreviewRequestScope{{AccountID: accountID, PublicModel: "public-model", Scope: service.AvailabilityRequestScope{Version: 2, Protocol: protocol, Model: "public-model", Stream: true, Capability: "text", ServiceTier: "unspecified", ReasoningEffort: "low"}}}}
 	readSource := func() *service.ProcurementModelTraceObservation {
 		t.Helper()
 		view, readErr := preview.PreviewProcurementClassification(ctx, command)
@@ -258,13 +317,28 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	require.Equal(t, "not_observed", readSource().Status)
 	before := row()
 	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 5
+	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
 	budget := repository.NewMonitoringProbeBudgetRepository(db)
 	policy := service.DefaultMonitoringProbeBudgetSettings()
 	policy.Enabled, policy.RecoveryReservePercent, policy.TokensPerDay = true, 0, 1
 	policy, err = budget.SaveSettings(ctx, policy)
 	require.NoError(t, err)
 	newTester := func() *service.AccountTestService {
-		tests := service.NewAccountTestService(repository.NewAccountRepository(client, db, nil), nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), cfg, nil)
+		accounts := repository.NewAccountRepository(client, db, nil)
+		upstream := repository.NewHTTPUpstream(cfg)
+		tests := service.NewAccountTestService(accounts, nil, nil, nil, nil, upstream, cfg, nil)
+		if protocol == "responses_ws_v2" {
+			gateway := service.NewOpenAIGatewayService(accounts, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
+			t.Cleanup(gateway.CloseOpenAIWSPool)
+			t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
+			tests.SetOpenAIGatewayService(gateway)
+		}
 		tests.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(repository.NewMonitoringProbeBudgetRepository(db)))
 		return tests
 	}
@@ -291,6 +365,9 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	input := map[string]any{"account_id": accountID, "model_id": "public-model", "enabled": false, "cron_expression": "0 0 1 1 *", "max_results": 20,
 		"pelican_config": &service.PelicanTestConfig{QuestionKind: service.ModelTraceQuestionKind, ParallelCount: 1, ReasoningEffort: "low", ModelTrace: &service.ModelTraceProbeSettings{Version: 1, EvidenceValidForSeconds: 3600},
 			ModelTraceResult: &service.ModelTraceResult{Status: "complete"}}}
+	if protocol == "responses_ws_v2" {
+		input["pelican_config"].(*service.PelicanTestConfig).ModelTrace.Version = 2
+	}
 	created := request(http.MethodPost, "/plans", input)
 	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
 	var plan service.ScheduledTestPlan
@@ -299,7 +376,7 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	require.Zero(t, calls.Load())
 	first, err := newTester().RunPelicanBackground(ctx, accountID, plan.ModelID, plan.PelicanConfig)
 	require.NoError(t, err)
-	require.Equal(t, "skipped", first.Status)
+	require.Equal(t, "skipped", first.Status, "%s: %+v", first.ErrorMessage, first.PelicanConfig.ModelTraceResult.Assessment)
 	require.NotNil(t, first.BudgetDeferral)
 	require.EqualValues(t, 1, calls.Load(), "actual usage may overshoot, but remaining challenges stop")
 	require.NoError(t, scheduled.SaveResult(ctx, plan.ID, 20, first))
@@ -324,6 +401,7 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	last := history[0]
 	require.Equal(t, "complete", last.PelicanConfig.ModelTraceResult.Status)
 	require.NotNil(t, last.PelicanConfig.ModelTraceResult.Scope)
+	require.Equal(t, protocol, last.PelicanConfig.ModelTraceResult.Scope.Protocol)
 	var proof int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE((pelican_config->'_quality_observed_route'->>'version')::int,0) FROM scheduled_test_results WHERE id=$1`, last.ID).Scan(&proof))
 	require.Equal(t, service.QualityRouteEvidenceVersion, proof)
@@ -361,7 +439,7 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL WHERE id=$1`, plan.ID)
 	require.NoError(t, err)
 	require.Empty(t, detail.PelicanConfig.ModelTraceResult.Samples[0].Text)
-	require.Equal(t, before, row(), "diagnostics never recover a manually paused account")
+	require.Equal(t, before, row(), "diagnostics preserve the original account scheduling state")
 	_, err = db.ExecContext(ctx, `UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"replaced-fixture"') WHERE id=$1`, accountID)
 	require.NoError(t, err)
 	require.Equal(t, "changed", read().ModelTraceValidity.Route.Status)
@@ -428,7 +506,7 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	require.Zero(t, invalid.Load())
 	summary, err := budget.Summary(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, 8, summary.DayUsed)
+	require.EqualValues(t, 8+handshakes.Load(), summary.DayUsed)
 	require.EqualValues(t, 56, summary.DayTokens)
 	require.Zero(t, summary.ActiveRequests)
 	require.Zero(t, summary.UsagePending)
@@ -437,7 +515,22 @@ func TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery(t *testing.T) 
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups`).Scan(&memberships))
 	require.Zero(t, usage)
 	require.Equal(t, 1, memberships, "detection preserves the original source relationship")
+	if protocol == "responses_ws_v2" {
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, accountID)
+		require.NoError(t, err)
+		pausedRow, sent := row(), calls.Load()
+		blocked, err := newTester().RunPelicanBackground(ctx, accountID, plan.ModelID, plan.PelicanConfig)
+		require.NoError(t, err)
+		require.NotEqual(t, "success", blocked.Status, "native diagnostics must not bypass the gateway's manual pause")
+		require.Equal(t, sent, calls.Load(), "a manually paused native route sends no generation")
+		require.Equal(t, pausedRow, row(), "a diagnostic cannot recover a manual pause")
+		_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=true WHERE id=$1`, accountID)
+		require.NoError(t, err)
+	}
 	if path := os.Getenv("SUB2API_TEST_MODELTRACE_SCHEDULED_FIXTURE"); path != "" {
+		if protocol == "responses_ws_v2" {
+			path = strings.TrimSuffix(path, ".json") + "-ws.json"
+		}
 		view, readErr := preview.PreviewProcurementClassification(ctx, command)
 		require.NoError(t, readErr)
 		raw, encodeErr := json.Marshal(map[string]any{"detail": detail, "plan": plan, "source": view, "mapping": mapping, "command": command})

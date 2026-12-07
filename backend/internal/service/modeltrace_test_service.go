@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -32,6 +33,8 @@ type modelTraceRound struct {
 	environment modelTraceEnvironment
 	reason      atomic.Pointer[string]
 	scheduled   bool
+	nativeWS    bool
+	stopOnError bool
 	admitted    atomic.Bool
 }
 
@@ -54,9 +57,62 @@ func validateModelTraceRoundAccount(ctx context.Context, account *Account) error
 	if account.ID != round.accountID || AccountRouteFingerprint(account) != round.fingerprint || account.GetMappedModel(round.model) != round.mappedModel {
 		return round.changed("route_changed")
 	}
+	if round.nativeWS != round.service.modelTraceUsesWS(account) {
+		return round.changed("route_changed")
+	}
 	environment, err := modelTraceEnvironmentForAccount(account, round.model)
 	if err != nil || environment != round.environment {
 		return round.changed("route_changed")
+	}
+	return nil
+}
+
+func (s *AccountTestService) modelTraceUsesWS(account *Account) bool {
+	return account != nil && account.Type == AccountTypeAPIKey && account.IsOpenAI() && s.openaiGatewayService != nil &&
+		s.openaiGatewayService.getOpenAIWSProtocolResolver().Resolve(account).Transport == OpenAIUpstreamTransportResponsesWebsocketV2
+}
+
+// Run at the native frame handoff before the generation budget/slot is taken.
+// Reuse the original handshake identity and scope parser, not a prepared green.
+func validateModelTraceWSRequest(ctx context.Context, account *Account, binding *openAIWSTurnBinding, payload any) error {
+	round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound)
+	if round == nil {
+		return nil
+	}
+	if !round.nativeWS || binding == nil || binding.availability == nil {
+		return round.changed("route_unconfirmed")
+	}
+	current, err := round.service.accountRepo.GetByID(ctx, round.accountID)
+	if err != nil || current == nil {
+		return round.changed("account_unavailable")
+	}
+	if err = validateModelTraceRoundAccount(ctx, current); err != nil {
+		return err
+	}
+	scope := binding.availability.scope(account, payload)
+	route := binding.availability.route
+	if scope == nil || scope.Protocol != "responses_ws_v2" || scope.Model != round.mappedModel || scope.Capability != "text" || scope.ConnectionScope != "" ||
+		route == nil || route.AccountID != round.accountID || route.Fingerprint != hex.EncodeToString(round.fingerprint[:]) {
+		return round.changed("route_unconfirmed")
+	}
+	var raw []byte
+	switch value := payload.(type) {
+	case openAIWSPreparedJSON:
+		raw = value
+	default:
+		raw, err = json.Marshal(payload)
+		if err != nil {
+			return round.changed("route_unconfirmed")
+		}
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || string(fields["max_output_tokens"]) != "4096" {
+		return round.changed("environment_modified")
+	}
+	for _, key := range []string{"instructions", "tools", "tool_choice", "temperature", "previous_response_id", "generate"} {
+		if _, exists := fields[key]; exists {
+			return round.changed("environment_modified")
+		}
 	}
 	return nil
 }
@@ -240,7 +296,7 @@ func (s *AccountTestService) TestModelTraceAccountConnection(c *gin.Context, acc
 			stop()
 		}
 	}()
-	result, err := s.runModelTraceRound(c.Request.Context(), accountID, model, effort, false, func(event TestEvent) {
+	result, err := s.runModelTraceRound(c.Request.Context(), accountID, model, effort, nil, func(event TestEvent) {
 		if stop == nil {
 			c.Header("Content-Type", "text/event-stream")
 			c.Header("Cache-Control", "no-cache")
@@ -258,7 +314,8 @@ func (s *AccountTestService) TestModelTraceAccountConnection(c *gin.Context, acc
 
 // The manual SSE endpoint and native scheduled runner share the same sampler,
 // account fence and v6 analysis. Scheduling does not create another detector.
-func (s *AccountTestService) runModelTraceRound(ctx context.Context, accountID int64, model, effort string, scheduled bool, emit func(TestEvent)) (*ModelTraceResult, error) {
+func (s *AccountTestService) runModelTraceRound(ctx context.Context, accountID int64, model, effort string, settings *ModelTraceProbeSettings, emit func(TestEvent)) (*ModelTraceResult, error) {
+	scheduled := settings != nil
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return nil, err
@@ -267,10 +324,10 @@ func (s *AccountTestService) runModelTraceRound(ctx context.Context, accountID i
 	if err != nil {
 		return nil, err
 	}
-	if scheduled && s.modelTraceScheduledUnsupported(account) {
+	if scheduled && s.modelTraceScheduledUnsupported(account, settings) {
 		return nil, infraerrors.BadRequest("MODELTRACE_SCHEDULE_UNSUPPORTED", "scheduled ModelTrace requires a native fixed API-key text route")
 	}
-	round := &modelTraceRound{service: s, accountID: accountID, model: model, mappedModel: account.GetMappedModel(model), fingerprint: AccountRouteFingerprint(account), environment: environment, scheduled: scheduled}
+	round := &modelTraceRound{service: s, accountID: accountID, model: model, mappedModel: account.GetMappedModel(model), fingerprint: AccountRouteFingerprint(account), environment: environment, scheduled: scheduled, nativeWS: s.modelTraceUsesWS(account), stopOnError: scheduled && settings.Version == 2}
 	if _, loaded := s.modelTraceAccounts.LoadOrStore(accountID, struct{}{}); loaded {
 		return nil, infraerrors.Conflict("MODELTRACE_BUSY", "A ModelTrace test is already running for this account")
 	}
@@ -337,6 +394,9 @@ func runModelTraceSamples(ctx context.Context, challenges []modeltrace.Challenge
 			return err
 		}
 		emit(sample)
+		if round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound); round != nil && round.stopOnError && !sample.Accepted {
+			return nil
+		}
 		if sample.BudgetDeferral != nil || sample.Error == "route_changed" || sample.Error == "route_unconfirmed" || sample.Error == "account_unavailable" {
 			// All questions target the same account. A local refusal or lost
 			// lease ends this round, rather than producing more failed samples.
@@ -397,7 +457,7 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 	}
 	sample.Environment = environment
 	var observation *availabilityProbeObservation
-	if round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound); round != nil && (round.scheduled || environment.Protocol == "generate_content") {
+	if round, _ := ctx.Value(modelTraceRoundKey{}).(*modelTraceRound); round != nil && (round.scheduled || round.nativeWS || environment.Protocol == "generate_content") {
 		observation = &availabilityProbeObservation{}
 		ctx = context.WithValue(ctx, availabilityProbeSnapshotKey{}, observation)
 	}
@@ -434,6 +494,10 @@ func (s *AccountTestService) runModelTraceSample(ctx context.Context, accountID 
 		}
 		if reason := round.reason.Load(); reason != nil {
 			sample.Error = *reason
+			return sample
+		}
+		if round.nativeWS && (sample.Scope == nil || sample.Scope.Protocol != "responses_ws_v2") && err == nil && message == "" {
+			sample.Error = "route_unconfirmed"
 			return sample
 		}
 	}

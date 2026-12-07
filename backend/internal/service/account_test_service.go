@@ -1353,6 +1353,17 @@ func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Contex
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create Excel BPS test payload")
 	}
+	if modelTraceRequested(c.Request.Context()) {
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return s.sendErrorAndEnd(c, "Failed to create ModelTrace WebSocket payload")
+		}
+		applyModelTracePayload(c.Request.Context(), payload)
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return s.sendErrorAndEnd(c, "Failed to create ModelTrace WebSocket payload")
+		}
+	}
 
 	probe := httptest.NewRecorder()
 	probeCtx, _ := gin.CreateTestContext(probe)
@@ -1414,6 +1425,12 @@ func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Contex
 				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 			}
 		case "response.completed":
+			if modelTraceRequested(c.Request.Context()) {
+				response, ok := event["response"].(map[string]any)
+				if !ok || response["status"] != "completed" || response["error"] != nil || response["incomplete_details"] != nil {
+					return s.sendErrorAndEnd(c, "ModelTrace WebSocket generation did not finish normally")
+				}
+			}
 			completed = true
 		}
 	}

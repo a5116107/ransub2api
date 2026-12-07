@@ -3,7 +3,7 @@ import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import type { MonitoringProbeBudgetDeferral } from '@/types/monitoringProbeBudget'
 import type { ProcurementRequestScope } from './procurementCatalog'
 
-export interface ModelTraceProbeSettings { version: 1; evidence_valid_for_seconds: number }
+export interface ModelTraceProbeSettings { version: 1 | 2; evidence_valid_for_seconds: number }
 export interface ModelTraceProbeValidity {
   version: number; state: 'consistent' | 'different' | 'unknown'; reason: string; identity: 'unknown'
   evaluated_at: string; valid_until: string | null
