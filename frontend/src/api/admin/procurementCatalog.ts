@@ -287,6 +287,12 @@ export interface ProcurementSupplyObservation {
     reason: string; upstream_key_capacity?: UpstreamKeyCapacity
   }>
   issues?: ProcurementSupplyIssue[] | null
+  lines?: ProcurementSupplyLines
+}
+// Independent lines are deduplicated server-side by route identity; the
+// identity itself never leaves the backend.
+export interface ProcurementSupplyLines {
+  qualified_members: number; distinct_lines: number; unknown_identity: number
 }
 export interface ProcurementSupplyIssue {
   kind: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price' | 'model_behavior' |

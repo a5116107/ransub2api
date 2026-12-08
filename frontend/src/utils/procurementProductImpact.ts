@@ -160,6 +160,12 @@ export function validProcurementSupplyIssues(value: ProcurementManagementPreview
       covered.add(scopeIndex)
     }
   }
+  // Line counts must agree with the same snapshot's qualified members; an
+  // older backend without them stays valid and shows lines as unconfirmed.
+  const lines = supply.lines, qualified = new Set(supply.scopes.filter(s => s.state === 'qualified_member').map(s => s.account_id)).size
+  if (lines !== undefined && (!lines || !count(lines.qualified_members) || !count(lines.distinct_lines) || !count(lines.unknown_identity) ||
+    lines.qualified_members !== qualified || lines.distinct_lines + lines.unknown_identity > qualified ||
+    qualified > 0 && lines.distinct_lines + lines.unknown_identity === 0)) return false
   // An empty array must not hide known outstanding scopes. Old/invalid data
   // stays unconfirmed without disabling the original management controls.
   return supply.scopes.every(s => s.state === 'qualified_member' &&

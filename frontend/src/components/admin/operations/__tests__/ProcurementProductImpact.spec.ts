@@ -1100,6 +1100,28 @@ describe('saved-authority reconciliation', () => {
     expect(validProcurementSupplyIssues(value)).toBe(false)
     expect(validProcurementManagementReconciliation(value, 2)).toBe(true)
   })
+  it.each([[1, 1, 0], [1, 0, 1]])('accepts line counts that agree with qualified members: %i/%i/%i', (qualified_members, distinct_lines, unknown_identity) => {
+    const value = currentSupplyPreview(), supply = value.current_supply!
+    supply.issues = [{ kind: 'key_capacity_full', state: 'attention', scope_indices: [0] }, { kind: 'evidence_unavailable', state: 'pending', scope_indices: [1] }]
+    expect(validProcurementSupplyIssues(value)).toBe(true)
+    supply.lines = { qualified_members, distinct_lines, unknown_identity }
+    expect(validProcurementSupplyIssues(value)).toBe(true)
+  })
+  it.each(['null', 'members-mismatch', 'over-count', 'zero-lines', 'negative', 'fraction', 'missing-field'])('keeps inconsistent line counts unconfirmed: %s', kind => {
+    const value = currentSupplyPreview(), supply = value.current_supply!
+    supply.issues = [{ kind: 'key_capacity_full', state: 'attention', scope_indices: [0] }, { kind: 'evidence_unavailable', state: 'pending', scope_indices: [1] }]
+    supply.lines = { qualified_members: 1, distinct_lines: 1, unknown_identity: 0 }
+    expect(validProcurementSupplyIssues(value)).toBe(true)
+    if (kind === 'null') supply.lines = null as unknown as typeof supply.lines
+    if (kind === 'members-mismatch') supply.lines!.qualified_members = 2
+    if (kind === 'over-count') supply.lines!.unknown_identity = 1
+    if (kind === 'zero-lines') supply.lines!.distinct_lines = 0
+    if (kind === 'negative') supply.lines!.unknown_identity = -1
+    if (kind === 'fraction') supply.lines!.distinct_lines = 0.5
+    if (kind === 'missing-field') delete (supply.lines as Partial<typeof supply.lines>)!.distinct_lines
+    expect(validProcurementSupplyIssues(value)).toBe(false)
+    expect(validProcurementManagementReconciliation(value, 2)).toBe(true)
+  })
   it('shows a current empty result only for fully covered scopes without an outstanding capacity issue', async () => {
     const value = currentSupplyPreview(), supply = value.current_supply!
     value.scopes!.pop(); value.state.scopes = structuredClone(value.scopes)
