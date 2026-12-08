@@ -362,6 +362,8 @@ export default {
         title: 'Current supply check',
         policy: 'Healthy sessions keep their upstream. New sessions retain native allocation; no single product-wide primary is forced.',
         summary: '{qualified} of {total} approved request scopes have current qualification and are in the pool.',
+        lines: '{qualified_members} qualified accounts map to {distinct_lines} configured routes; {unknown_identity} route identities are unconfirmed. Different configurations on one Key may share capacity or a failure domain; this is not an independent backup count, same-model availability or remaining concurrency.',
+        linesUnavailable: 'Route summary is unconfirmed; an older backend or incomplete data does not mean there are no routes.',
         boundary: 'Checked per model and request mode, not account count or total available concurrency. Matching shared Key numbers share one ceiling. Occupancy is a separate observation; sends are checked again. No configured ceiling does not mean unlimited capacity.',
         unavailable: 'Current supply is unconfirmed. Refresh to check; saved management settings remain unchanged.',
         states: { qualified_member: 'Qualified · In pool', awaiting_membership: 'Qualified · Awaiting membership', evidence_failed: 'Checks failed for this scope', evidence_pending: 'Evidence missing or expired for this scope', unconfirmed: 'Scope or ownership unconfirmed' },
