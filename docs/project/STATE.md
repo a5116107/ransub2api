@@ -1,11 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-F3.1 done/97ae8125d；WS跨轮绑定修复6933af647；F3.2代码8018288c6已推origin。
-授权：保留另一会话提交一起同步；不CI/PR/发行/生产/媒体请求。
-F3.2 vitest43文件/1144测、vue-tsc 0、改动17文件eslint 0(NODE_PATH)；pnpm lint:check本机解析器未提升退出2。
-F3.2浏览器：4旧路由→view=configuration+panel/query/hash及管理员守卫已验；登录后工作台验收待管理员本地登录。
-下一：登录后F3.2中英/窄屏/键盘/失败，其余协议/D8。28=20done/8open。
+R3：用户授权推送/发行/部署；仅sub2api原H树，不混goccode。
+Release已暂停，无在途发行；线上.3健康，原生SSH可用。
+base13a401077；production是祖先，102提交/6迁移。下一构建.4→副本回退→同步/部署/UI。
+不CI/媒体/新上游；保留PG/Redis/配置/.3回退；28=20done/8open，F3.2登录后待验。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -41,7 +40,7 @@ F3.2浏览器：4旧路由→view=configuration+panel/query/hash及管理员守�
 | D5 | in_progress | D5.4.6–.13缓存/WS/函数定义已验；工具往返/实际组/域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | Responses/Chat/Messages/Gemini文本HTTP接管已验；WS等其余协议/可证软迁移待验 |
-| D6.2.1/.3/.4/.6/.7 | done | 文本接管/Key容量已验；Messages14组、Gemini16组HTTP/CAS及三包race/vet/默认编译通过；未发布 |
+| D6.2.1/.3/.4/.6/.7 | done | 文本接管/Key容量、Messages/Gemini HTTP/CAS、race/vet/默认编译已验；未发布 |
 | D6.2.2 | done | 后端原生顺序/观察角色、重算隔离/并发/截断与管理HTTP已验；非持续席位/前端界面 |
 | D6.2.5/E1/E1.1 | done | 同scope供给/跨产品分页归并、原产品复核及UI/API/PG/Redis已验；非生产 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -58,8 +57,8 @@ F3.2浏览器：4旧路由→view=configuration+panel/query/hash及管理员守�
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-F0 | blocked | 待只读通道；例为示意 |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
-| D7.4-F2 | done | 原工作台三屏/倍率到期撤证/唯一面板及窄屏已修；468单测/类型/lint、Edge中英明暗窄宽八旅程与拒绝/恢复通过，非生产 |
-| D7.4-F3 | in_progress | F3.1菜单单源已验；F3.2配置/账号运维并入工作台、旧路由重定向保留query/hash/panel/权限，单测/类型/lint已验(8018288c6)；浏览器4旧路由重定向/守卫已验，登录后工作台验收待管理员登录 |
+| D7.4-F2 | done | 三屏/窄屏及撤证恢复已验；468测试、类型/lint和Edge八旅程，非生产 |
+| D7.4-F3 | in_progress | F3.1已验；F3.2代码/重定向/权限已验；真实登录后中英/窄屏/键盘/失败待R3核验 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
 | D7.4-B2.7–B2.19 | done | HTTP/WS分项、本人/父售价与工具计费边界已验，详DECISIONS；完整映射/附加费仍开放 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |

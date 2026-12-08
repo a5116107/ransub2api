@@ -7339,3 +7339,11 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 8018288c6：F3.2 ChannelConfiguration/AccountOperations迁入operations，旧路由重定向upstream-overview?view=configuration并保留query/hash/panel/管理员守卫，删除嵌套UpstreamAnalytics。vitest 43/1144、vue-tsc 0、改动17文件eslint 0。
 - 阻塞：本机pnpm未将vue-eslint-parser提升到顶层，lint:check退出2；属依赖安装环境，未改.npmrc/未重装。浏览器验收未做，F3保持in_progress。
 - F3.2浏览器(本地vite 5179,未登录)：account-ops/channel-config/upstream-channels/profit-operations均重定向upstream-overview?view=configuration，panel=accounts/无/channels/profit，query与hash保留，管理员守卫拦截至/login。登录后中英/窄屏/键盘/失败待管理员本地登录，未使用凭据、未绕守卫。
+
+
+## 2026-12-08 R3：纠正项目目录并执行版本同步
+
+- 用户确认5179对应sub2api后要求推送/发行/部署，替换旧不生产限制；唯一H:/Root/jiaoben/01_AI接口与网关/sub2api，origin=a5116107/ransub2api、upstream=ranxi2001/sub2api。前会话误处理的sub2api-goccode不是本项目，不混入其提交。
+- HEAD13a401077=origin/feat，单树/index/未合并项干净；fetch后production/acfac9dbf是祖先（0/102），331文件、六份403–408新增迁移。PR16/v2.27.5冲突不属本次采用范围，保留当前2.25.5自研基线。
+- hk2原生验证known_hosts/key登录成功，生产.3/PG18/Redis8健康；首paramiko Timeout opening channel改用既有原生SSH后成功。Release已disabled且无在途发行，编译/安全/CLA继续disabled，完成后恢复Release；生产数据/缓存/配置/.3回退和其他项目资源保护。
+- 原STATE8506B已超预算，两次写入前断言均拒绝、文件未变；按实际字节预算压缩重复已验F2/F3描述（原证据沿DECISIONS），保留全部任务ID/状态/开放验收后更新，不新建台账。
