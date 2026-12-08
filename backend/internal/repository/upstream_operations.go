@@ -90,6 +90,17 @@ func operationsAccounts(ctx context.Context, tx *sql.Tx, f service.UpstreamOpera
 	return json.Marshal(out)
 }
 
+// Extract the retained JSON object once. Repeated field operators otherwise
+// detoast the same large diagnostic document for every validation/aggregate.
+// JSONB columns preserve value types; non-objects remain unknown. The caller
+// separately retains the truncated-key presence check (null is not absence).
+// The expression is a fixed repository identifier, never request input.
+func upstreamTimingDetailRecord(expression string) string {
+	return `jsonb_to_record(CASE WHEN jsonb_typeof(` + expression + `)='object' THEN ` + expression + ` ELSE '{}'::jsonb END)
+ AS j(version jsonb,traffic_source jsonb,attempts jsonb,latency jsonb,total_ms jsonb,truncated jsonb,
+ ttft_mode jsonb,status jsonb,final_response_attempt jsonb,physical_upstream jsonb,raw_upstream jsonb,raw_cache jsonb)`
+}
+
 const upstreamOperationsCohort = `accounts_config AS (
  SELECT * FROM jsonb_to_recordset($3::jsonb) AS c(id bigint,name text,key text,attribution text,updated_at timestamptz,deleted boolean,schedulable boolean,concurrency integer,status text,platform text,type text,rate_multiplier numeric,cost_multiplier numeric,billing_probe jsonb,billing_probe_enabled boolean,new_api_apply_usd_rate boolean)
 ), cohort AS (

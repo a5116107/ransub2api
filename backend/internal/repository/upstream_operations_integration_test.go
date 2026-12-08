@@ -132,6 +132,26 @@ func TestUpstreamOperationsJITSettingStaysInsideSnapshot(t *testing.T) {
 	require.Equal(t, "on", jit, "snapshot settings must not leak into the next pooled business query")
 }
 
+func TestUpstreamOperationsDiagnosticRecordRetainsTypesAndPresence(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"numeric", `{"version":1,"attempts":[],"truncated":false}`, `{"version":1,"attempts":[],"truncated":false,"has_truncated":true}`},
+		{"wrong_types", `{"version":"1","attempts":{},"truncated":null}`, `{"version":"1","attempts":{},"truncated":null,"has_truncated":true}`},
+		{"absent", `{}`, `{"version":null,"attempts":null,"truncated":null,"has_truncated":false}`},
+		{"null", `null`, `{"version":null,"attempts":null,"truncated":null,"has_truncated":false}`},
+		{"array", `["truncated"]`, `{"version":null,"attempts":null,"truncated":null,"has_truncated":true}`},
+		{"scalar", `42`, `{"version":null,"attempts":null,"truncated":null,"has_truncated":false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw []byte
+			err := integrationDB.QueryRowContext(t.Context(), `SELECT jsonb_build_object(
+ 'version',j.version,'attempts',j.attempts,'truncated',j.truncated,'has_truncated',src.detail ? 'truncated')
+ FROM (SELECT $1::jsonb AS detail) src CROSS JOIN LATERAL `+upstreamTimingDetailRecord("src.detail"), tc.input).Scan(&raw)
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(raw))
+		})
+	}
+}
+
 func TestUpstreamOperationsLineCardsPriceAndFrozenPelicanModels(t *testing.T) {
 	f := newChannelOperationsFixture(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)

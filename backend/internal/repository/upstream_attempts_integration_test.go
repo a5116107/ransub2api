@@ -33,7 +33,8 @@ func TestUpstreamAttemptsOutputThousandsRemainWithinReadBudget(t *testing.T) {
 	t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE api_key_id=$1`, f.key) })
 	_, err = integrationDB.Exec(`INSERT INTO request_connection_traces
  (trace_id,started_at,request_id,client_request_id,user_id,api_key_id,account_id,group_id,model,path,stream,detail,source)
- SELECT md5($1||n::text)::uuid,$2,$1||n::text,'',$3,$4,$5,$6,'public-waits','/v1/responses',true,$7::jsonb,'application'
+ SELECT md5($1||n::text)::uuid,$2,$1||n::text,'',$3,$4,$5,$6,'public-waits','/v1/responses',true,
+ jsonb_set($7::jsonb,'{ignored_diagnostic_blob}',to_jsonb(repeat(md5(n::text),512))),'application'
  FROM generate_series(1,4000) n`, prefix, now, f.user, f.key, f.account, f.group, raw)
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

@@ -7358,3 +7358,14 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - JIT对照实测25.203s/500→24.714s/200，只关闭JIT仍近期限；空窗口70.57ms通过，排除“仅规划本身固定耗时”。新增4000完整文本尝试真实PG回归先在4秒语句预算失败（4.57s），三层cache_samples/output_fields/output_validity物化后3.393s、组合重跑3.340s通过，保留原JSON/账号/Key/模型/协议/完整性判断，不缩小窗口或删除坏记录。原只读可重复快照内SET LOCAL jit=off；提交和回滚均不影响后续池化业务连接，真实PG SHOW jit读回on及配置失败回滚已验。
 - 组合命令：go test -vet=off -p 1 -tags integration ./internal/repository -run '^Test(UpstreamAttempts.*|UpstreamOperations.*|UpstreamRaw.*|.*RawCache.*)$' -count=1 -timeout=4m -v，exit0/repository58.326s，44主项/382含子例；包括原生文本、物理尝试与管理HTTP的真实本地传输，无真实供应商或媒体请求。新红例excerpt与最终日志在既有sub2api-quality-evidence/r3-query-*，不以这些本地结果称线上已恢复。单树/暂存为空，保留原DEV_GUIDE本地隔离修正，本次不接入goccode的8080。
 - go vet -p 1 -tags integration ./internal/repository exit0/R3_QUERY_REGRESSION_VET_OK；gofmt/diff检查通过。未增加schema、worker、依赖、配置开关或平行实现。
+
+
+## 2026-12-09 — R3剩余500的真实数据定位与单次JSON读取
+
+- 首次修复9d37d6951已推自有研发线，.4源码与实际本地程序4442f4990468cb4079d353e4314ebd6203d3f7b39fcab76863e1b4fbf5b83e05匹配；但随后完整生产副本仍500，只有旧程序基线完成，不将44项本地通过算发布通过。副本容器/网络全部回收，原生产未切，PR18保持草稿。
+- 在生产原数据上只读逐SQL定位：SET LOCAL jit=off后物理尝试超过10秒，缓存约7.334秒；EXPLAIN显示大诊断JSON被逐字段反复解压与中间重复携带。宽/窄CTE、规范字段拷贝与局部窗口等实验未独立解决，不采用这些平行变体。最终原位复用jsonb_to_record一次提取JSONB字段，只有两个原统计reader共用；非对象保持未知、原truncated键存在性单独保留，所有倍率/归属/模型/完整性与计费公式不变，无schema/新端点/配置状态。
+- 真实只读EXPLAIN：约3500请求，typed版本物理尝试4.153秒、缓存4.437秒；随后同一REPEATABLE READ只读快照依次执行S1旧SQL和typed新SQL，两个完整JSON结果逐值相同：attempts哈希8ddedcdcb1da52b6608b41373f9144eb0024d047f21653f6d64917b42c572d6c，raw_cache哈希d406bfa0e6b698b792a3d6c6af17d6a04b94910607030eaf5dcf08d97df323f3。无生产写入、供应商或媒体请求；该SQL检查不等于新应用已上线。实际结果在既有r3-query-equivalence.json及supply-production-profile.log。
+- 原4000文本尝试回归增加每条16KiB无关诊断字段，原4秒预算不放宽，typed读取1.108秒通过；追加数字/字符串/缺失/显式null/数组/标量六类真实PG类型和键存在性断言。原命令的45主项/389含子例exit0/repository70.164s；r3-record-regression.log保留完整最终输出，旧红例仍保留。
+- 本地独立PG/Redis与应用18179已健康，真实登录成功、旧账号深链保持query/hash进入新配置工作台；管理API因首次ADMIN_COMPLIANCE_ACK_REQUIRED返回423。合规电子承诺由用户本人在页面处理，未代签或修改数据库绕过；登录后完整F3.2仍开放。5179后台启动的原宿主拒绝不改工具重试，打包入口18179可用。
+- 本轮image-context递归清理在CreateProcess前被宿主策略拒绝；实际保留H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.4/image-context，7文件/176980156B，owner宿主维护者，释放条件为放行原路径清理；未换工具删除/移动。原临时前端dist和PG/Redis测试资源由生产者正常退出清理，运行中的本地数据、镜像和.3回退保护。
+- go vet -p 1 -tags integration ./internal/repository exit0/R3_RECORD_REGRESSION_VET_OK；临时SQL导出测试已从原文件移除，新增TODO/FIXME/XXX为0，原位两个reader使用同一投影。
