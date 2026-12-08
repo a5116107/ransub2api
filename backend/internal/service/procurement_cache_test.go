@@ -685,3 +685,27 @@ func TestProcurementSessionBindingSuccessAndRaces(t *testing.T) {
 		})
 	}
 }
+
+// A WS connection keeps one deferred context across turns. Each completed
+// takeover must advance the observed owner, or later turns silently lose CAS.
+func TestProcurementSessionBindingAdvancesAcrossTurns(t *testing.T) {
+	groupID := int64(7)
+	const session = "cache-ws-turns"
+	cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{"openai:" + session: 1}}
+	svc := &OpenAIGatewayService{cache: cache}
+	group := profitControlTestGroup(groupID, 0, 0)
+	group.ProcurementPolicy = procurementCachePolicy()
+	ctx := billingCandidateContext(t, svc, group, `{"model":"gpt-fixture","stream":true,"input":"fixture"}`)
+	ctx = svc.WithOpenAISessionBinding(ctx, &groupID, session)
+	require.True(t, openAISessionBindingDeferred(ctx, &groupID, session))
+
+	require.NoError(t, svc.BindOpenAISessionAfterSuccess(ctx, &groupID, session, 2))
+	require.Equal(t, int64(2), cache.sessionBindings["openai:"+session], "turn 1 takeover")
+	require.NoError(t, svc.BindOpenAISessionAfterSuccess(ctx, &groupID, session, 3))
+	require.Equal(t, int64(3), cache.sessionBindings["openai:"+session], "turn 2 takeover on the same connection")
+
+	// A newer owner written elsewhere still wins over a stale connection.
+	cache.sessionBindings["openai:"+session] = 9
+	require.NoError(t, svc.BindOpenAISessionAfterSuccess(ctx, &groupID, session, 4))
+	require.Equal(t, int64(9), cache.sessionBindings["openai:"+session])
+}

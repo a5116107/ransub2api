@@ -3616,6 +3616,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = service.WithOpenAIWSTurnBillingModel(ctx, reqModel, service.MapAPIKeyModel(apiKey, reqModel), channelMappingWS)
 	wsPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
 	ctx = service.WithOpenAIEncryptedReasoningAffinity(wsPricingCtx, firstMessage)
+	// Like HTTP: selection/admission stay provisional; each successful turn
+	// commits the binding in AfterTurn against this connection's snapshot.
+	ctx = h.gatewayService.WithOpenAISessionBinding(ctx, apiKey.GroupID, sessionHash)
 
 	for {
 		candidateMaxEffort, candidateEffortMappings, candidateOverLimit, _ := openAIReasoningEffortPolicyForRequest(c, apiKey)
@@ -4246,6 +4249,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				if turnErr == nil && !cyberBlocked {
 					h.gatewayService.ObserveGroupAntiDistillationUsage(ctx, turnBillingAPIKey, account, result, turnStart, cyberBlockBody)
+				}
+				if turnErr == nil && !cyberBlocked && ctx.Err() == nil && !result.ClientDisconnect && openAIForwardSucceededForScheduling(result) {
+					if bindErr := h.gatewayService.BindOpenAISessionAfterSuccess(ctx, apiKey.GroupID, sessionHash, account.ID); bindErr != nil {
+						reqLog.Warn("openai.websocket_session_bind_failed", zap.Int64("account_id", account.ID), zap.Int("turn", turn), zap.Error(bindErr))
+					}
 				}
 				h.submitOpenAIUsageRecordTask(turnRecordCtx, result, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
