@@ -440,6 +440,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.NotNil(t, first.CurrentSupply.Issues)
 	require.Empty(t, first.CurrentSupply.Issues)
 	require.Equal(t, "qualified_member", row.State)
+	require.Equal(t, &service.ProcurementSupplyLines{QualifiedMembers: 1, DistinctLines: 1}, first.CurrentSupply.Lines)
 	require.Equal(t, "available", row.UpstreamKeyCapacity.State)
 	require.EqualValues(t, 1, *row.UpstreamKeyCapacity.InUse)
 	require.Equal(t, policyBefore, integrationRedis.HGetAll(ctx, upstreamKeyPolicyKey).Val())
@@ -467,6 +468,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	missing := missingPreview.CurrentSupply.Scopes[0]
 	require.Equal(t, "awaiting_membership", missing.State, "qualified evidence alone never manufactures membership")
 	require.Nil(t, missing.UpstreamKeyCapacity)
+	require.Equal(t, &service.ProcurementSupplyLines{}, missingPreview.CurrentSupply.Lines, "lines count only current members")
 	require.Equal(t, []service.ProcurementSupplyIssue{{Kind: "membership_missing", State: "attention", ScopeIndices: []int{0}}}, missingPreview.CurrentSupply.Issues)
 	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, accountID, product)
 	require.NoError(t, err)

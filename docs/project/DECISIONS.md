@@ -7253,3 +7253,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - Edge原UpstreamAnalytics/新待处理/原ProductImpact与Select/CSS，消费实际PG两产品管理回包（仅测试时钟平移日期）和额外18个人工产品分页fixture。中英×1440明色/390暗色，原工作台→归并问题→正确产品→独立复核、键盘焦点、21产品两页/搜索、manual/503/旧合同/空列表/列表失败恢复、到期撤回与零横溢通过；物理观察同时管理读数最大2，页面错误和意外API动作0（supply-inbox-browser-final.log）。只对无关库存/目录/线路/导航子面板做fixture边界，不修改实际业务DOM或伪造成功；原运维snapshot及所有management调用走实际前端API函数的拦截回包。不是生产登录、完整路由/供应商SLA或用户端验收。
 - 浏览器先后修正三处验证脚本：先误等默认折叠覆盖明细可见，改为实际点开summary；503恢复后先对仍disabled的复核按钮发Enter，改为等其自然可用；最后发现原运维snapshot是实际HTTP请求而不是虚拟模块替换，按真实路径补隔离fixture。四矩阵业务已通过后最后一处引发意外请求断言失败，不把该轮当总通过；终稿全流程exit0/SUPPLY_INBOX_BROWSER_OK，未改生产代码规避。4截图已目视核对。脚本经stdin，Vite/Edge在finally退出，无新增脚本/源码副本/dist/依赖环境。
 - 本轮9个TS/Vue路径（含两新增文件）及1个Go夹具共10个路径的排序NUL+LF内容SHA256：1774e3b243aea7aa0c461a33bbdd4570d0caf283a896f71b0d3cff473ecc9265；实际路径集合由git差量及两新增文件生成。最小证据沿H:/Root/DevCache/evidence/sub2api-billing-applicability，PG回包22085B，4截图与必要日志保留。原TestMain回收本轮PG/Redis（ee231edcfc71/ddb41d6c207b终检不存在），共享Go/Node/镜像cache保留；历史拒删资源不重试、不全局prune。文档/剩余清单原位更新，未增加原分母；三步启用/全scope预算与混版/其他协议/真实来源报价缓存域/身份插件/旧长流仍开放，非所有父项done。
+
+## 2026-12-08 D7.4-F1 线路汇总
+- ObserveCurrentSupply新增只读lines{qualified_members,distinct_lines,unknown_identity}：仅qualified_member按账号去重，AccountRouteFingerprint仅进程内去重不出响应；零指纹计unknown。无新状态存储/写入/固定主供应商。
+- 证据（隔离worktree仅含F1两文件，已回收）：gofmt/vet空；go test -tags unit Procurement.*(Supply|Qualification) ok 1.597s；-tags integration TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP PASS 1.83s（ok 16.852s，PG/Redis容器已终止），断言1成员=1线路、删成员后归零、响应无凭据/指纹。
+- 既有问题：upstream_cache_probe_test.go缺//go:build unit却引用modelTraceRepo，无标签测试编译失败；主树并行任务未提交procurement_cache.go/gateway_handler.go当前编译失败，未改动、未暂存，归原负责人。

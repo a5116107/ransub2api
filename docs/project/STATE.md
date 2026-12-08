@@ -5,7 +5,7 @@ D7.4-E1.1本地verified；base3ed669751；28=20done/8open。
 唯一H开发树提交同步；不CI/PR/发行/生产/媒体请求。
 会话主供/原新客分流已确认；原复核同scope供给/UI/API/PG已验。
 跨产品PG17/Redis7/原权限确认、UI418/类型/lint/浏览器通过。
-下一：D7.4-F1线路汇总API；F0待通道；D8组合。
+下一：D7.4-F2三屏；F0待通道；D8组合。
 资格/关系/容量分列，末端撤过期；无固定主供/新状态库/自动写。
 <!-- resume:end -->
 ## 目标与入口
@@ -58,7 +58,7 @@ D7.4-E1.1本地verified；base3ed669751；28=20done/8open。
 | D7.4-C2.6–C2.9 | done | 精确/来源auto、按模型保留、1000上限/分页、双产品及PG/API/回退已验；未发布 |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-F0 | blocked | 待只读通道；例为示意 |
-| D7.4-F1 | open | 线路汇总API复用ObserveCurrentSupply；PG/API测 |
+| D7.4-F1 | done | lines汇总；单测/PG/Redis/HTTP已验 |
 | D7.4-F2 | open | 供给中心三屏；依F1，类型/lint/浏览器 |
 | D7.4-F3 | open | 旧入口重定向后删；依F2 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |

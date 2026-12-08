@@ -152,6 +152,16 @@ type ProcurementSupplyObservation struct {
 	Dispatchable       bool                     `json:"dispatchable"`
 	Scopes             []ProcurementSupplyScope `json:"scopes"`
 	Issues             []ProcurementSupplyIssue `json:"issues"`
+	Lines              *ProcurementSupplyLines  `json:"lines,omitempty"`
+}
+
+// Counts only. Route identity derives from credentials and proxy settings, so
+// the fingerprint stays an in-memory key and is never serialized or logged.
+// Distinct lines are backups by upstream route, not reserved capacity.
+type ProcurementSupplyLines struct {
+	QualifiedMembers int `json:"qualified_members"`
+	DistinctLines    int `json:"distinct_lines"`
+	UnknownIdentity  int `json:"unknown_identity"`
 }
 
 // Reasons are grouped only inside this product's already validated snapshot.
@@ -263,6 +273,21 @@ func (r *ProcurementManagementPreview) ObserveCurrentSupply(product *Group, acco
 	slices.SortFunc(rows, func(a, b ProcurementSupplyScope) int { return a.ScopeIndex - b.ScopeIndex })
 	out.State, out.Scopes = "observed", rows
 	out.Issues = []ProcurementSupplyIssue{}
+	lines, routes, counted := &ProcurementSupplyLines{}, make(map[[32]byte]struct{}), make(map[int64]bool)
+	for _, row := range rows {
+		if row.State != "qualified_member" || counted[row.AccountID] {
+			continue
+		}
+		counted[row.AccountID] = true
+		lines.QualifiedMembers++
+		if fp := AccountRouteFingerprint(members[row.AccountID]); fp == ([32]byte{}) {
+			lines.UnknownIdentity++
+		} else {
+			routes[fp] = struct{}{}
+		}
+	}
+	lines.DistinctLines = len(routes)
+	out.Lines = lines
 	groups := make(map[string]int)
 	add := func(kind, state string, index int) {
 		key := state + ":" + kind
