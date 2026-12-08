@@ -1155,25 +1155,6 @@ describe('saved-authority reconciliation', () => {
     supply.lines = { qualified_members: 1, distinct_lines: 1, unknown_identity: 0 }
     expect(validProcurementSupplyObservation(value)).toBe(false)
   })
-  it('shows configured line counts only from the validated snapshot and never as backups or writes', async () => {
-    const value = currentSupplyPreview(), supply = value.current_supply!
-    supply.issues = [{ kind: 'key_capacity_full', state: 'attention', scope_indices: [0] }, { kind: 'evidence_unavailable', state: 'pending', scope_indices: [1] }]
-    vi.mocked(readProcurementManagement).mockResolvedValue(value.state)
-    vi.mocked(previewProcurementManagement).mockResolvedValue(value)
-    const w = view(); await choose(w)
-    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
-    expect(w.find('[data-testid="management-current-supply-lines"]').exists()).toBe(false)
-    expect(w.get('[data-testid="management-current-supply-lines-unavailable"]').text()).toContain('supply.linesUnavailable')
-    const counted = structuredClone(value); counted.current_supply!.lines = { qualified_members: 1, distinct_lines: 1, unknown_identity: 0 }
-    vi.mocked(previewProcurementManagement).mockResolvedValueOnce(counted)
-    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
-    expect(w.get('[data-testid="management-current-supply-lines"]').text()).toContain('supply.lines {"qualified_members":1,"distinct_lines":1,"unknown_identity":0}')
-    const inflated = structuredClone(value); inflated.current_supply!.lines = { qualified_members: 2, distinct_lines: 2, unknown_identity: 0 }
-    vi.mocked(previewProcurementManagement).mockResolvedValueOnce(inflated)
-    await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()
-    expect(w.find('[data-testid="management-current-supply-lines"]').exists()).toBe(false)
-    expect(saveProcurementManagement).not.toHaveBeenCalled()
-  })
   it('shows a current empty result only for fully covered scopes without an outstanding capacity issue', async () => {
     const value = currentSupplyPreview(), supply = value.current_supply!
     value.scopes!.pop(); value.state.scopes = structuredClone(value.scopes)

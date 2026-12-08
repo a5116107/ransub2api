@@ -1,12 +1,11 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D6.2.6本地verified；base5504347a3；28=20done/8open。
-单H树；不CI/PR/发行/生产/模型及媒体请求。
-Messages成功CAS；失败/取消/读失败/晚到不改绑；三包race/vet已验。
-默认WS文本测试构建已修；保留F0–F3，F1计配置而非独立备用。
-下一：F2三屏/F3收口、D8组合；其他协议接管。
-F0待只读通道；资格/成员/Key容量分列。
+D6.2.6/F1合同本地verified；28=20done/8open。
+修复源基线5cee92fde；不CI/PR/发行/生产/模型请求。
+Messages三包race/vet；默认WS、前端298/类型/lint通过。
+并行UI四文件仅本地保留，详DECISIONS；推送须固定SHA。
+下一F2/F3、D8组合及其他协议；F0待只读通道。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。

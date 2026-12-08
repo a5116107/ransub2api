@@ -7280,3 +7280,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 新增前端合同初只在validProcurementSupplyIssues检查lines，直接validProcurementSupplyObservation会接受坏计数；且部分身份未知时未拒绝“仍有已知成员但零条已知路线”。先红`pnpm exec vitest run src/components/admin/operations/__tests__/ProcurementProductImpact.spec.ts -t 'line counts'`：9fail/2pass/270未选，保留为复现而非全量成功。校验原位移到原供给观察入口，问题列表复用，不留平行实现；检查同快照去重成员、计数守恒、已知至少一条线路、过期/不可读不得携旧计数，旧后台缺lines继续未知。坏可选观察不禁用原保存/人工接管操作；不自行重算资格、不新增页面/路由或配置状态。
 - `pnpm exec vitest run src/components/admin/operations/__tests__/ProcurementProductImpact.spec.ts src/components/admin/operations/__tests__/ProcurementSupplyIssues.spec.ts` exit0/298pass（281+17）；`pnpm exec vue-tsc --noEmit`与3个变更TS文件ESLint --max-warnings=0均exit0/SUPPLY_LINES_CONTRACT_TYPES_LINT_OK。没有UI模板/布局/文案变化，不跑非必要浏览器/发行构建或CI；原Browserslist过期提示保留，不另改依赖。最小输出复用原evidence目录supply-lines-review-final.log与supply-lines-contract-final.log。无迁移/新依赖/容器/副本或遗留runner，原共享缓存及历史拒删路径保留；应用回退忽略可选lines，原存储/硬门保持。全局仍20done/8进行中，生产未发布。
 - 整合交付身份补充：已确认的前端初稿另提交为5504347a3；保留该提交并在其后修复，不覆写历史。最终7个Go及3个TS存活源码的排序路径NUL+LF内容SHA256=1e6ca502076708e3c927fb282b484111ced97ab588a76a45b265b3821242bb84，测试/类型/lint对应此工作内容；后续仅文档更新，不重复未变验证。
+
+
+## 2026-12-08 — 并行UI本地保留与固定SHA推送纠正
+
+- 用户确认ProcurementProductImpact.vue及中英upstreamOps.ts三份新增展示/翻译只保留本地，不纳入本轮同步。5cee92fde已保存并验证后端/合同修复；推送窗口另一会话另提交5ce482503（上述三文件及ProcurementProductImpact.spec.ts的19行展示测试），浮动HEAD推送把它带到远程。实际推送exit0/远程5ce482503已核对，生产/发行未动；这是本次交付范围偏差，不视作已按用户范围同步。
+- 首次准备前向撤回时工作区又出现上述三文件的14行新改动，clean-tree预检查在任何改动前停止，未运行revert、未覆盖数据。纠正改用只将这四文件的Git暂存区取为5cee92fde版本，再正常前向提交；不改它们的工作区、不强推或重写/删除原提交。原UI及后续本地编辑全部保留，归原负责人继续；不将它们称作本轮已完成或工作区干净。发布树只回到已验证的修复源，原28项20done/8open及F2/F3保持。
+- 后续推送固定完整提交SHA而非HEAD/浮动分支；推送前用原验证源哈希核对暂存Go/TS、提交后核对该提交树，再核对实际远程分支。Git索引锁不保证另一会话不推进HEAD或写工作文件；共享工作区有新改动时只保护/说明，不制造干净，也不重复运行未变验证。

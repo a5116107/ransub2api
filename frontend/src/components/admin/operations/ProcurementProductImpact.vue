@@ -69,8 +69,6 @@
             <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.policy`) }}</p>
             <p v-if="currentSupply?.state === 'observed'" data-testid="management-current-supply-summary" class="text-sm">{{ t(`${p}.authorization.supply.summary`, { qualified: currentSupply.scopes.filter(s => s.state === 'qualified_member').length, total: currentSupply.scopes.length }) }}</p>
             <p v-else role="status" class="text-sm text-amber-800 dark:text-amber-300">{{ t(`${p}.authorization.supply.unavailable`) }}</p>
-            <p v-if="supplyLines" class="text-sm" data-testid="management-current-supply-lines">{{ t(`${p}.authorization.supply.lines`, { ...supplyLines }) }}</p>
-            <p v-else-if="currentSupply?.state === 'observed'" role="status" class="text-sm text-amber-800 dark:text-amber-300" data-testid="management-current-supply-lines-unavailable">{{ t(`${p}.authorization.supply.linesUnavailable`) }}</p>
             <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.boundary`) }}</p>
             <section class="min-w-0 space-y-3 border-t border-gray-200 pt-3 dark:border-dark-600" aria-labelledby="supply-issues-title" data-testid="supply-issues">
               <h6 id="supply-issues-title" class="font-medium">{{ t(`${p}.authorization.supply.issues.title`) }}</h6>
@@ -426,8 +424,6 @@ const currentSupply = computed(() => managementReconciliation.value && validProc
 const currentSupplyByScope = computed(() => new Map(currentSupply.value?.state === 'observed' ? currentSupply.value.scopes.map(row => [row.scope_index, row]) : []))
 const supplyReviewRoot = ref<HTMLElement | null>(null)
 const supplyIssues = computed(() => !reconciliationExpired.value && managementReconciliation.value && validProcurementSupplyIssues(managementReconciliation.value) ? currentSupply.value?.issues : null)
-// Line counts are trusted only from the same validated, unexpired snapshot.
-const supplyLines = computed(() => supplyIssues.value ? currentSupply.value?.lines ?? null : null)
 function supplyIssueImpact(issue: ProcurementSupplyIssue) {
   return procurementSupplyIssueImpact(managementReconciliation.value!, issue.scope_indices)
 }
