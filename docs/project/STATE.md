@@ -4,7 +4,7 @@
 D6.2.6/F1合同本地verified；28=20done/8open。
 修复源基线5cee92fde；不CI/PR/发行/生产/模型请求。
 Messages三包race/vet；默认WS、前端298/类型/lint通过。
-并行UI四文件仅本地保留，详DECISIONS；推送须固定SHA。
+F2线路卡/分组表经用户授权提交推送；浏览器未验。
 下一F2/F3、D8组合及其他协议；F0待只读通道。
 <!-- resume:end -->
 ## 目标与入口
@@ -58,7 +58,7 @@ Messages三包race/vet；默认WS、前端298/类型/lint通过。
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-F0 | blocked | 待只读通道；例为示意 |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
-| D7.4-F2 | open | 供给中心三屏；依F1，类型/lint/浏览器 |
+| D7.4-F2 | in_progress | 线路卡/分组表283单测/tsc/lint已验；第三屏/浏览器待验 |
 | D7.4-F3 | open | 旧入口重定向后删；依F2 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
 | D7.4-B2.7–B2.19 | done | 请求/用户/父售价、HTTP/WS分项及工具计费/声明边界已验；双平台/PG/UI/去重/回退详DECISIONS，完整映射/附加费父项开放 |

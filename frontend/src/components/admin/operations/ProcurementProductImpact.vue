@@ -67,8 +67,27 @@
           <section v-if="managementReconciliation.current_supply" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="management-current-supply">
             <h5 class="font-medium">{{ t(`${p}.authorization.supply.title`) }}</h5>
             <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.policy`) }}</p>
+            <dl v-if="supplyLines && currentSupply?.state === 'observed'" class="grid min-w-0 grid-cols-2 gap-2 lg:grid-cols-5" data-testid="supply-line-card">
+              <div v-for="[key, value] in supplyLineCard" :key="key" class="min-w-0 rounded-lg border border-gray-200 p-2 dark:border-dark-600">
+                <dt class="break-words text-xs text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.card.${key}`) }}</dt>
+                <dd class="break-words text-lg font-semibold tabular-nums" :data-testid="`supply-line-card-${key}`">{{ value ?? t(`${p}.authorization.supply.card.pending`) }}</dd>
+              </div>
+            </dl>
+            <table v-if="supplyIssues && supplyScopeRows.length" class="block w-full min-w-0 overflow-x-auto text-sm md:table" data-testid="supply-scope-table">
+              <caption class="text-left font-medium">{{ t(`${p}.authorization.supply.table.title`) }}</caption>
+              <thead class="sr-only md:not-sr-only"><tr><th scope="col" class="text-left">{{ t(`${p}.authorization.supply.table.scope`) }}</th><th scope="col" class="text-left">{{ t(`${p}.authorization.supply.table.state`) }}</th><th scope="col" class="text-left">{{ t(`${p}.authorization.supply.table.action`) }}</th></tr></thead>
+              <tbody>
+                <tr v-for="row in supplyScopeRows" :key="row.scope_index" class="border-t border-gray-200 dark:border-dark-600" data-testid="supply-scope-row">
+                  <td class="break-words py-1 pr-2">{{ row.model || t('upstreamOps.unknown') }} · {{ row.account }}</td>
+                  <td class="break-words py-1 pr-2" :class="row.state === 'evidence_failed' ? 'text-red-700 dark:text-red-300' : ''">{{ t(`${p}.authorization.supply.states.${row.state}`) }}</td>
+                  <td class="py-1"><button type="button" class="text-primary-600 underline dark:text-primary-400" @click="openSupplyIssue({ kind: 'scope_unconfirmed', state: 'pending', scope_indices: [row.scope_index] })">{{ t(`${p}.authorization.supply.issues.inspect`) }}</button></td>
+                </tr>
+              </tbody>
+            </table>
             <p v-if="currentSupply?.state === 'observed'" data-testid="management-current-supply-summary" class="text-sm">{{ t(`${p}.authorization.supply.summary`, { qualified: currentSupply.scopes.filter(s => s.state === 'qualified_member').length, total: currentSupply.scopes.length }) }}</p>
             <p v-else role="status" class="text-sm text-amber-800 dark:text-amber-300">{{ t(`${p}.authorization.supply.unavailable`) }}</p>
+            <p v-if="supplyLines" class="text-sm" data-testid="management-current-supply-lines">{{ t(`${p}.authorization.supply.lines`, { ...supplyLines }) }}</p>
+            <p v-else-if="currentSupply?.state === 'observed'" role="status" class="text-sm text-amber-800 dark:text-amber-300" data-testid="management-current-supply-lines-unavailable">{{ t(`${p}.authorization.supply.linesUnavailable`) }}</p>
             <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.boundary`) }}</p>
             <section class="min-w-0 space-y-3 border-t border-gray-200 pt-3 dark:border-dark-600" aria-labelledby="supply-issues-title" data-testid="supply-issues">
               <h6 id="supply-issues-title" class="font-medium">{{ t(`${p}.authorization.supply.issues.title`) }}</h6>
@@ -424,6 +443,20 @@ const currentSupply = computed(() => managementReconciliation.value && validProc
 const currentSupplyByScope = computed(() => new Map(currentSupply.value?.state === 'observed' ? currentSupply.value.scopes.map(row => [row.scope_index, row]) : []))
 const supplyReviewRoot = ref<HTMLElement | null>(null)
 const supplyIssues = computed(() => !reconciliationExpired.value && managementReconciliation.value && validProcurementSupplyIssues(managementReconciliation.value) ? currentSupply.value?.issues : null)
+// Line counts are trusted only from the same validated, unexpired snapshot.
+const supplyLines = computed(() => supplyIssues.value ? currentSupply.value?.lines ?? null : null)
+// Independent backups and margin have no authoritative source yet: render as pending, never derive them from route counts.
+const supplyLineCard = computed((): Array<[string, number | null]> => {
+  const lines = supplyLines.value
+  if (!lines) return []
+  return [['qualified', lines.qualified_members], ['configured', lines.distinct_lines], ['needsAttention', supplyIssues.value?.length ?? 0], ['backups', null], ['margin', null]]
+})
+const supplyScopeRows = computed(() => {
+  const snapshot = managementReconciliation.value
+  if (!snapshot || !supplyIssues.value || currentSupply.value?.state !== 'observed') return []
+  return currentSupply.value.scopes.map(row => ({ scope_index: row.scope_index, state: row.state, model: snapshot.scopes?.[row.scope_index]?.request.public_model,
+    account: `${snapshot.memberships.find(m => m.account_id === row.account_id)?.account_name || ''} #${row.account_id}`.trim() }))
+})
 function supplyIssueImpact(issue: ProcurementSupplyIssue) {
   return procurementSupplyIssueImpact(managementReconciliation.value!, issue.scope_indices)
 }
