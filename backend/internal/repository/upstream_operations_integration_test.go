@@ -114,6 +114,24 @@ func TestUpstreamOperationsIdleAccountsDiscoveredWithoutAnyModelChannel(t *testi
 	require.Equal(t, 1, data.MemberTotal)
 }
 
+func TestUpstreamOperationsJITSettingStaysInsideSnapshot(t *testing.T) {
+	db, err := sql.Open("postgres", integrationDSN)
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	_, err = db.ExecContext(t.Context(), "SET jit=on")
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	q := service.UpstreamOperationsFilter{From: now.Add(-time.Hour), Until: now,
+		Dimension: "upstream", ModelScope: "public", Sort: "requests", Direction: "desc", Page: 1, PageSize: 20}
+	out, err := (&channelRepository{db: db}).ReadUpstreamOperations(t.Context(), q)
+	require.NoError(t, err)
+	require.Equal(t, "ready", out.Attempts.Status)
+	var jit string
+	require.NoError(t, db.QueryRowContext(t.Context(), "SHOW jit").Scan(&jit))
+	require.Equal(t, "on", jit, "snapshot settings must not leak into the next pooled business query")
+}
+
 func TestUpstreamOperationsLineCardsPriceAndFrozenPelicanModels(t *testing.T) {
 	f := newChannelOperationsFixture(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)

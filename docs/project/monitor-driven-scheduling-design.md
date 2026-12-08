@@ -3844,5 +3844,5 @@ D5.3.14终稿四包完整原规则检查报出378项（errcheck304、staticcheck
 
 - 唯一H:/Root/jiaoben/01_AI接口与网关/sub2api，用户fork=a5116107/ransub2api，不混入sub2api-goccode。13a401077保留production/acfac9dbf全部历史，102提交/331文件、六份403–408迁移纳入同一版本；PR16/v2.27.5冲突另行保留，不顺带采用新上游。
 - 验收：本地/自有远端研发与production同源；Release/镜像/实际程序version/source/hash一致；生产隔离副本升级→旧程序回退→新程序复升保留配置和账单；正式切换排空旧节点，原PG18/Redis8/挂载不变；F3.2真实登录配置/账号工作台可用。
-- 顺序：暂时暂停Release→原位构建2.25.5-ransub.4→原工具备份/隔离预演→快进同步production/研发（不强推/不自行合并PR）→发布已验产物→维护排空/切换/验收→恢复Release→只清已释放scratch。保留.3程序/镜像及数据回退材料。
+- 顺序：暂停Release→修复已复现的工作台统计500→原位构建2.25.5-ransub.4→原工具备份/隔离预演→统一PR审核（不强推/不自行合并PR），合并后同步production/研发→发布已验产物→维护排空/切换/验收→恢复Release→只清已释放scratch。保留.3程序/镜像及数据回退材料。
 - 不CI/媒体请求；必要本机构建/迁移回退预演保留。原manual/review、预算/监测开关不自动开启；原28项20done/8open和供应商/全scope验收不借发布关闭。

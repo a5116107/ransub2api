@@ -50,7 +50,10 @@ var upstreamAttemptOutputAggregate = `jsonb_build_object('version',1,'source','c
  'non_reasoning_tokens',sum(output_tokens),'window_ms',sum(output_window),
  'latest_sample_at',max(created_at) FILTER (WHERE output_tokens IS NOT NULL)))`
 
-var upstreamAttemptOutputCTEs = `, output_fields AS (
+// These stages reuse the same validated JSON values in many aggregates. Keep
+// each stage evaluated once per attempt rather than inlining nested validation
+// expressions into every output metric and group key.
+var upstreamAttemptOutputCTEs = `, output_fields AS MATERIALIZED (
  SELECT c.*,item->'output'->'text_stream' AS output_stream,item->'output'->'rate' AS output_rate,
  raw_attempt->'text_stream' AS raw_stream,raw_attempt->'output_usage' AS raw_output,
  ` + upstreamOutputNumber("detail->'total_ms'") + ` total_ms,
@@ -78,7 +81,7 @@ var upstreamAttemptOutputCTEs = `, output_fields AS (
    AND n->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$',false)
    OR ` + upstreamOutputNumber("n->'number'") + `>` + upstreamOutputNumber("item->'number'") + `)
  ) next_send ON item->>'transport'='http'
-), output_validity AS (
+), output_validity AS MATERIALIZED (
  SELECT *,COALESCE(identity_known AND request_scope_known AND raw_attempt IS NOT NULL
  AND jsonb_typeof(item->'account_id')='number' AND item->'output'->'version'='1'::jsonb
  AND request_scope->'stream'='true'::jsonb
@@ -300,7 +303,7 @@ var upstreamAttemptsCTEs = `WITH ` + upstreamOperationsCohort + `, retained AS (
  FROM wait_candidates
 ), cache_candidates AS (
  SELECT *,item->'raw_cache' AS cache FROM wait_samples
-), cache_samples AS (
+), cache_samples AS MATERIALIZED (
  SELECT *,COALESCE(identity_known AND request_scope_known AND raw_attempt IS NOT NULL
   AND jsonb_typeof(item->'account_id')='number'
   AND item->>'protocol'=CASE request_scope->>'protocol' WHEN 'responses_compact' THEN 'responses'

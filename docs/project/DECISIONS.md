@@ -7347,3 +7347,14 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - HEAD13a401077=origin/feat，单树/index/未合并项干净；fetch后production/acfac9dbf是祖先（0/102），331文件、六份403–408新增迁移。PR16/v2.27.5冲突不属本次采用范围，保留当前2.25.5自研基线。
 - hk2原生验证known_hosts/key登录成功，生产.3/PG18/Redis8健康；首paramiko Timeout opening channel改用既有原生SSH后成功。Release已disabled且无在途发行，编译/安全/CLA继续disabled，完成后恢复Release；生产数据/缓存/配置/.3回退和其他项目资源保护。
 - 原STATE8506B已超预算，两次写入前断言均拒绝、文件未变；按实际字节预算压缩重复已验F2/F3描述（原证据沿DECISIONS），保留全部任务ID/状态/开放验收后更新，不新建台账。
+
+
+## 2026-12-09 — R3第三轮失败与线上只读定位
+
+- 2.25.5-ransub.4/9d7774c57第三轮副本在ANALYZE/两路恢复后仍在upstream-operations/snapshot约25秒返回500，只有restored_baseline完成；四个容器/网络均按ID回收，原备份/.3程序与生产PG/Redis不变。旧exec39026已结束，不把检查点中的句柄当活动任务。
+- 原生SSH有间歇握手超时，改用已登记SOCKS路由并继续严格核验原主机密钥后读回证据。只读调用当前线上.3同接口得到HTTP500/25.379秒；该查询源码相对production无差异，不把问题归为新增六份迁移或已修复。进行隔离副本JIT开关差分定位，未放宽25秒期限或改变生产数据库参数。
+- 用户明确选择本项目独立本地数据；ransub2api-local的PG18/Redis8已健康，Git忽略的Compose覆盖和5179→18179代理已配；应用镜像与Vite未启动，不把配置存在称为本地预览可用。原28项20done/8open保持，R3发布与F3.2登录后验收仍开放。
+
+- JIT对照实测25.203s/500→24.714s/200，只关闭JIT仍近期限；空窗口70.57ms通过，排除“仅规划本身固定耗时”。新增4000完整文本尝试真实PG回归先在4秒语句预算失败（4.57s），三层cache_samples/output_fields/output_validity物化后3.393s、组合重跑3.340s通过，保留原JSON/账号/Key/模型/协议/完整性判断，不缩小窗口或删除坏记录。原只读可重复快照内SET LOCAL jit=off；提交和回滚均不影响后续池化业务连接，真实PG SHOW jit读回on及配置失败回滚已验。
+- 组合命令：go test -vet=off -p 1 -tags integration ./internal/repository -run '^Test(UpstreamAttempts.*|UpstreamOperations.*|UpstreamRaw.*|.*RawCache.*)$' -count=1 -timeout=4m -v，exit0/repository58.326s，44主项/382含子例；包括原生文本、物理尝试与管理HTTP的真实本地传输，无真实供应商或媒体请求。新红例excerpt与最终日志在既有sub2api-quality-evidence/r3-query-*，不以这些本地结果称线上已恢复。单树/暂存为空，保留原DEV_GUIDE本地隔离修正，本次不接入goccode的8080。
+- go vet -p 1 -tags integration ./internal/repository exit0/R3_QUERY_REGRESSION_VET_OK；gofmt/diff检查通过。未增加schema、worker、依赖、配置开关或平行实现。

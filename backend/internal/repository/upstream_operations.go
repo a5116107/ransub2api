@@ -133,6 +133,12 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Large diagnostic expressions cross PostgreSQL's JIT cost thresholds even
+	// for small result pages. Compilation must not consume this bounded read or
+	// change settings on pooled connections used by business requests.
+	if _, err = tx.ExecContext(ctx, "SET LOCAL jit=off"); err != nil {
+		return nil, fmt.Errorf("configure upstream operations read: %w", err)
+	}
 	raw, err := operationsAccounts(ctx, tx, f)
 	if err != nil {
 		return nil, err
