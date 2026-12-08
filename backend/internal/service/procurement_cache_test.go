@@ -82,9 +82,9 @@ func TestAnthropicCacheAffinityCandidateRequiresNativeTextStream(t *testing.T) {
 		request.Header.Set("Anthropic-Version", "2023-06-01")
 		group := &Group{ID: groupID, Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true}
 		base := WithGatewayMessagesSelection(context.WithValue(t.Context(), ctxkey.Group, group), "claude-sonnet-4-5")
-		ctx := WithAnthropicMessagesCacheAffinityCandidate(base, &groupID, request, []byte(body))
+		ctx := WithNativeTextCacheAffinityCandidate(base, &groupID, request, []byte(body))
 		ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
-		return ctx, deferAnthropicCacheSessionBinding(ctx, &groupID, account)
+		return ctx, deferNativeTextCacheSessionBinding(ctx, &groupID, account)
 	}
 	for _, tc := range []struct {
 		name string
@@ -105,7 +105,7 @@ func TestAnthropicCacheAffinityCandidateRequiresNativeTextStream(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, got := testCandidate(tc.body)
 			if tc.name == "text streaming" {
-				candidate, ok := ctx.Value(anthropicMessagesCacheAffinityCandidateKey{}).(anthropicMessagesCacheAffinityCandidate)
+				candidate, ok := ctx.Value(nativeTextCacheAffinityCandidateKey{}).(nativeTextCacheAffinityCandidate)
 				require.True(t, ok)
 				require.True(t, candidate.supported)
 			}
@@ -115,95 +115,143 @@ func TestAnthropicCacheAffinityCandidateRequiresNativeTextStream(t *testing.T) {
 	}
 }
 
-type anthropicCacheBindingCAS struct {
+func TestGeminiCacheAffinityCandidateRequiresNativeTextStream(t *testing.T) {
+	group := &Group{ID: 7, Platform: PlatformGemini, Status: StatusActive, Hydrated: true}
+	const body = `{"contents":[{"role":"user","parts":[{"text":"fixture"}]}]}`
+	const path = "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+	for _, tc := range []struct {
+		name, payload, path string
+		want                bool
+	}{
+		{"text", body, path, true},
+		{"text-history", `{"contents":[{"role":"user","parts":[{"text":"fixture"}]},{"role":"model","parts":[{"text":"prior"}]},{"role":"user","parts":[{"text":"continue"}]}]}`, path, true},
+		{"system", `{"contents":[{"parts":[{"text":"fixture"}]}],"systemInstruction":{"parts":[{"text":"system"}]}}`, path, true},
+		{"thinking", `{"contents":[{"parts":[{"text":"fixture"}]}],"generationConfig":{"thinkingConfig":{"thinkingBudget":1024}}}`, path, true},
+		{"unary", body, "/v1beta/models/gemini-2.5-flash:generateContent", false},
+		{"tokens", body, "/v1beta/models/gemini-2.5-flash:countTokens", false},
+		{"internal", body, "/v1internal:streamGenerateContent?alt=sse", false},
+		{"extra-query", body, path + "&unknown=true", false},
+		{"no-sse", body, strings.TrimSuffix(path, "?alt=sse"), false},
+		{"tool-field", `{"contents":[{"parts":[{"text":"fixture"}]}],"tools":[]}`, path, false},
+		{"tool-config", `{"contents":[{"parts":[{"text":"fixture"}]}],"toolConfig":{"functionCallingConfig":{"mode":"NONE"}}}`, path, false},
+		{"tool-result", `{"contents":[{"parts":[{"functionResponse":{"name":"fixture","response":{}}}]}]}`, path, false},
+		{"signature", `{"contents":[{"parts":[{"text":"fixture","thoughtSignature":"opaque"}]}]}`, path, false},
+		{"file", `{"contents":[{"parts":[{"fileData":{"fileUri":"files/fixture"}}]}]}`, path, false},
+		{"cached-content", `{"contents":[{"parts":[{"text":"fixture"}]}],"cachedContent":"cachedContents/fixture"}`, path, false},
+		{"unknown-option", `{"contents":[{"parts":[{"text":"fixture"}]}],"future":true}`, path, false},
+		{"malformed", `{`, path, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := WithGatewayGeminiSelection(context.WithValue(t.Context(), ctxkey.Group, group), "gemini-2.5-flash")
+			request := httptest.NewRequest(http.MethodPost, tc.path, nil)
+			ctx = WithNativeTextCacheAffinityCandidate(ctx, &group.ID, request, []byte(tc.payload))
+			ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: group.ID, platform: PlatformGemini, procurementPolicy: procurementCachePolicy()})
+			require.Equal(t, tc.want, deferNativeTextCacheSessionBinding(ctx, &group.ID, &Account{ID: 72, Platform: PlatformGemini, Type: AccountTypeAPIKey}))
+			require.False(t, procurementPreservesSession(ctx, &group.ID), "native Gemini cannot grant OpenAI binding or score privileges")
+		})
+	}
+}
+
+type nativeTextCacheBindingCAS struct {
 	*stubGatewayCache
 	swaps []SessionAccountBindingSwap
 	err   error
 }
 
-func (c *anthropicCacheBindingCAS) CompareAndSwapSessionAccountID(_ context.Context, _ int64, swap SessionAccountBindingSwap) (bool, error) {
+func (c *nativeTextCacheBindingCAS) CompareAndSwapSessionAccountID(_ context.Context, _ int64, swap SessionAccountBindingSwap) (bool, error) {
 	c.swaps = append(c.swaps, swap)
 	return c.err == nil, c.err
 }
 
-func TestAnthropicCacheSessionBindingPoliciesAndCAS(t *testing.T) {
-	for _, scenario := range []string{"new", "takeover", "canceled", "read-only-cache", "write-failed", "negative-owner", "no-cache", "off", "invalid-policy", "unknown-config", "no-gate", "wrong-group", "wrong-platform", "oauth", "parent", "other-account-platform", "no-route-authority", "unknown-request", "other-protocol"} {
-		t.Run(scenario, func(t *testing.T) {
-			group := profitControlTestGroup(7, 1, 0)
-			group.Platform, group.ProcurementPolicy = PlatformAnthropic, procurementCachePolicy()
-			gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, procurementPolicy: group.ProcurementPolicy}
-			base := WithGatewayMessagesSelection(context.WithValue(t.Context(), ctxkey.Group, group), "claude-fixture")
-			request := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-			body := []byte(`{"model":"claude-fixture","stream":true,"messages":[{"role":"user","content":"fixture"}]}`)
-			if scenario == "no-route-authority" {
-				base = t.Context()
-			}
-			ctx := WithAnthropicMessagesCacheAffinityCandidate(base, &group.ID, request, body)
-			if scenario == "unknown-request" || scenario == "other-protocol" {
-				if scenario == "other-protocol" {
-					request.URL.Path = "/v1/chat/completions"
-				} else {
-					body = []byte(`{"model":"claude-fixture","stream":true,"future":true}`)
+func TestNativeTextCacheSessionBindingPoliciesAndCAS(t *testing.T) {
+	for _, platform := range []string{PlatformAnthropic, PlatformGemini} {
+		for _, scenario := range []string{"new", "takeover", "canceled", "read-only-cache", "write-failed", "negative-owner", "no-cache", "off", "invalid-policy", "unknown-config", "no-gate", "wrong-group", "wrong-platform", "oauth", "parent", "other-account-platform", "no-route-authority", "unknown-request", "other-protocol", "managed-credential", "service-account"} {
+			t.Run(platform+"/"+scenario, func(t *testing.T) {
+				group := profitControlTestGroup(7, 1, 0)
+				group.Platform, group.ProcurementPolicy = platform, procurementCachePolicy()
+				gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, procurementPolicy: group.ProcurementPolicy}
+				base := WithGatewayMessagesSelection(context.WithValue(t.Context(), ctxkey.Group, group), "claude-fixture")
+				request := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				body := []byte(`{"model":"claude-fixture","stream":true,"messages":[{"role":"user","content":"fixture"}]}`)
+				if platform == PlatformGemini {
+					base = WithGatewayGeminiSelection(context.WithValue(t.Context(), ctxkey.Group, group), "gemini-fixture")
+					request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-fixture:streamGenerateContent?alt=sse", nil)
+					body = []byte(`{"contents":[{"role":"user","parts":[{"text":"fixture"}]}]}`)
 				}
-				ctx = WithAnthropicMessagesCacheAffinityCandidate(ctx, &group.ID, request, body)
-			}
-			ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
-			account := &Account{ID: 72, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
-			cache := &anthropicCacheBindingCAS{stubGatewayCache: &stubGatewayCache{}}
-			svc := &GatewayService{cache: cache}
-			expectedAccountID := int64(71)
-			groupID := group.ID
-			wantSwap, wantErr := false, false
-			switch scenario {
-			case "new", "takeover":
-				wantSwap = true
-				if scenario == "new" {
-					expectedAccountID = 0
+				if scenario == "no-route-authority" {
+					base = t.Context()
 				}
-			case "canceled":
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithCancel(ctx)
-				cancel()
-				wantErr = true
-			case "read-only-cache":
-				svc.cache = cache.stubGatewayCache
-				wantErr = true
-			case "write-failed":
-				cache.err, wantSwap, wantErr = errors.New("synthetic CAS failure"), true, true
-			case "negative-owner":
-				expectedAccountID = -1
-			case "no-cache":
-				svc.cache = nil
-			case "off":
-				gate.procurementPolicy.Cache = &domain.ProcurementCacheRequirement{Mode: "not_required"}
-			case "invalid-policy":
-				gate.procurementPolicy.Revision = 0
-			case "unknown-config":
-				gate.configUnavailable = true
-			case "no-gate":
-				ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil))
-			case "wrong-group":
-				groupID++
-			case "wrong-platform":
-				gate.platform = PlatformOpenAI
-			case "oauth":
-				account.Type = AccountTypeOAuth
-			case "parent":
-				parentID := int64(90)
-				account.ParentAccountID = &parentID
-			case "other-account-platform":
-				account.Platform = PlatformGemini
-			}
-			applied, err := svc.CommitAnthropicCacheSessionBinding(ctx, &groupID, "native-session", expectedAccountID, account)
-			require.Equal(t, wantErr, err != nil)
-			require.Equal(t, wantSwap && !wantErr, applied)
-			if !wantSwap {
-				require.Empty(t, cache.swaps)
-				return
-			}
-			require.Equal(t, []SessionAccountBindingSwap{{SessionHash: "native-session", ExpectedAccountID: expectedAccountID, AccountID: account.ID, TTL: stickySessionTTL}}, cache.swaps,
-				"native Messages reuses the exact single-key CAS, never OpenAI prefixes or a fresh owner read")
-		})
+				ctx := WithNativeTextCacheAffinityCandidate(base, &group.ID, request, body)
+				if scenario == "unknown-request" || scenario == "other-protocol" {
+					if scenario == "other-protocol" {
+						request.URL.Path = "/v1/chat/completions"
+					} else {
+						body = []byte(`{"model":"claude-fixture","stream":true,"future":true}`)
+					}
+					ctx = WithNativeTextCacheAffinityCandidate(ctx, &group.ID, request, body)
+				}
+				ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+				account := &Account{ID: 72, Platform: platform, Type: AccountTypeAPIKey}
+				cache := &nativeTextCacheBindingCAS{stubGatewayCache: &stubGatewayCache{}}
+				svc := &GatewayService{cache: cache}
+				expectedAccountID := int64(71)
+				groupID := group.ID
+				wantSwap, wantErr := false, false
+				switch scenario {
+				case "new", "takeover":
+					wantSwap = true
+					if scenario == "new" {
+						expectedAccountID = 0
+					}
+				case "canceled":
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithCancel(ctx)
+					cancel()
+					wantErr = true
+				case "read-only-cache":
+					svc.cache = cache.stubGatewayCache
+					wantErr = true
+				case "write-failed":
+					cache.err, wantSwap, wantErr = errors.New("synthetic CAS failure"), true, true
+				case "negative-owner":
+					expectedAccountID = -1
+				case "no-cache":
+					svc.cache = nil
+				case "off":
+					gate.procurementPolicy.Cache = &domain.ProcurementCacheRequirement{Mode: "not_required"}
+				case "invalid-policy":
+					gate.procurementPolicy.Revision = 0
+				case "unknown-config":
+					gate.configUnavailable = true
+				case "no-gate":
+					ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil))
+				case "wrong-group":
+					groupID++
+				case "wrong-platform":
+					gate.platform = PlatformOpenAI
+				case "oauth":
+					account.Type = AccountTypeOAuth
+				case "parent":
+					parentID := int64(90)
+					account.ParentAccountID = &parentID
+				case "other-account-platform":
+					account.Platform = PlatformOpenAI
+				case "managed-credential":
+					account.AuthConnectionID = "managed-fixture"
+				case "service-account":
+					account.Type = AccountTypeServiceAccount
+				}
+				applied, err := svc.CommitNativeTextCacheSessionBinding(ctx, &groupID, "native-session", expectedAccountID, account)
+				require.Equal(t, wantErr, err != nil)
+				require.Equal(t, wantSwap && !wantErr, applied)
+				if !wantSwap {
+					require.Empty(t, cache.swaps)
+					return
+				}
+				require.Equal(t, []SessionAccountBindingSwap{{SessionHash: "native-session", ExpectedAccountID: expectedAccountID, AccountID: account.ID, TTL: stickySessionTTL}}, cache.swaps,
+					"native text reuses the exact single-key CAS, never OpenAI prefixes or a fresh owner read")
+			})
+		}
 	}
 }
 

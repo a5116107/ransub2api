@@ -322,7 +322,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		sessionKey = "gemini:" + sessionHash
 	}
 	if platform == service.PlatformAnthropic {
-		cacheAffinityCtx := service.WithAnthropicMessagesCacheAffinityCandidate(c.Request.Context(), apiKey.GroupID, c.Request, body)
+		cacheAffinityCtx := service.WithNativeTextCacheAffinityCandidate(c.Request.Context(), apiKey.GroupID, c.Request, body)
 		c.Request = c.Request.WithContext(cacheAffinityCtx)
 	}
 
@@ -844,7 +844,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			account = latest
 			selection.Account = latest
-			deferCacheSessionBinding := h.gatewayService.DeferAnthropicCacheSessionBinding(admissionCtx, currentAPIKey.GroupID, account)
+			deferCacheSessionBinding := h.gatewayService.DeferNativeTextCacheSessionBinding(admissionCtx, currentAPIKey.GroupID, account)
 			// 记录本请求注册过会话槽的账号（profit 准入后账号已定）
 			sessionSlotAccounts[account.ID] = account
 			// 缓存产品的原生文本流须完整成功后再改绑；其他等待路径保持原
@@ -1203,7 +1203,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if deferCacheSessionBinding {
 				if sessionKey != "" && sessionBindingKnown && reqStream && result != nil && result.Stream && !result.ClientDisconnect && c.Request.Context().Err() == nil {
 					bindCtx, cancelBind := context.WithTimeout(admissionCtx, 5*time.Second)
-					updated, bindErr := h.gatewayService.CommitAnthropicCacheSessionBinding(bindCtx, currentAPIKey.GroupID, sessionKey, sessionBoundAccountID, account)
+					updated, bindErr := h.gatewayService.CommitNativeTextCacheSessionBinding(bindCtx, currentAPIKey.GroupID, sessionKey, sessionBoundAccountID, account)
 					cancelBind()
 					if bindErr != nil {
 						reqLog.Warn("gateway.commit_anthropic_cache_session_binding_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))

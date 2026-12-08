@@ -1,11 +1,10 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D6.2.6/F1合同本地verified；28=20done/8open。
-修复源基线5cee92fde；不CI/PR/发行/生产/模型请求。
-Messages三包race/vet；默认WS、前端298/类型/lint通过。
-F2线路卡/分组表经用户授权提交推送；浏览器未验。
-下一F2/F3、D8组合及其他协议；F0待只读通道。
+D6.2.7本地verified；base7ac296854，源3114d24d。
+授权：开发分支固定SHA同步；不CI/PR/发行/生产/模型请求。
+三包race/vet、默认编译通过；16组Gemini/14组Messages HTTP已验。
+下一：F2旅程/F3旧入口、其余协议及D8组合；28=20done/8open。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -40,8 +39,8 @@ F2线路卡/分组表经用户授权提交推送；浏览器未验。
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
 | D5 | in_progress | D5.4.6–.13缓存/WS/函数定义已验；工具往返/实际组/域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
-| D6 | in_progress | Responses/Chat/Messages文本HTTP成功接管已验；其他协议/可证软迁移待验 |
-| D6.2.1/.3/.4/.6 | done | 文本健康接管、Key容量/避让已验；Messages原生/透传14组HTTP/CAS已验；未发布 |
+| D6 | in_progress | Responses/Chat/Messages/Gemini文本HTTP接管已验；WS等其余协议/可证软迁移待验 |
+| D6.2.1/.3/.4/.6/.7 | done | 文本接管/Key容量已验；Messages14组、Gemini16组HTTP/CAS及三包race/vet/默认编译通过；未发布 |
 | D6.2.2 | done | 后端原生顺序/观察角色、重算隔离/并发/截断与管理HTTP已验；非持续席位/前端界面 |
 | D6.2.5/E1/E1.1 | done | 同scope供给/跨产品分页归并、原产品复核及UI/API/PG/Redis已验；非生产 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -58,10 +57,10 @@ F2线路卡/分组表经用户授权提交推送；浏览器未验。
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-F0 | blocked | 待只读通道；例为示意 |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
-| D7.4-F2 | in_progress | 线路卡/分组表/第三屏站点折叠+厂商×声明倍率格(未知不推算)及“有问题”筛选48单测/tsc/lint已验；可上架/不赚钱缺权威源禁用；浏览器中英窄宽/键盘待验 |
+| D7.4-F2 | in_progress | 线路卡/倍率清册及问题筛选48单测/tsc/lint已验；未知不推算，无权威源的筛选禁用；浏览器中英窄宽/键盘待验 |
 | D7.4-F3 | open | 旧入口重定向后删；依F2 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
-| D7.4-B2.7–B2.19 | done | 请求/用户/父售价、HTTP/WS分项及工具计费/声明边界已验；双平台/PG/UI/去重/回退详DECISIONS，完整映射/附加费父项开放 |
+| D7.4-B2.7–B2.19 | done | HTTP/WS分项、本人/父售价与工具计费边界已验，详DECISIONS；完整映射/附加费仍开放 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消/零计费拒绝/结算与清理见DECISIONS |
@@ -91,6 +90,4 @@ F2线路卡/分组表经用户授权提交推送；浏览器未验。
 - Windows符号链接权限待宿主开放；Linux同例已过。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
-- 旧dist/构建/草稿拒删路径与字节详DECISIONS，宿主释放，不重试。
-- 历史temp/7156B与既有7743B浏览器脚本拒删；见DECISIONS，宿主释放，不重试。
-- C2.6/C2.7四log20029B及C1.2.10六图1021402B宿主拒删；路径见DECISIONS，宿主释放。
+- 宿主拒删：旧dist/构建/草稿、temp7156B/浏览器脚本7743B、C2.6/C2.7日志20029B及C1.2.10图1021402B；详DECISIONS，待宿主释放，不重试。

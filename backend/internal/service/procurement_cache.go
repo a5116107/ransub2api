@@ -12,36 +12,44 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-type anthropicMessagesCacheAffinityCandidateKey struct{}
+type nativeTextCacheAffinityCandidateKey struct{}
 
-type anthropicMessagesCacheAffinityCandidate struct {
+type nativeTextCacheAffinityCandidate struct {
 	groupID   int64
+	platform  string
 	supported bool
 }
 
-// WithAnthropicMessagesCacheAffinityCandidate keeps only the original group and
+// WithNativeTextCacheAffinityCandidate keeps only the original group, platform and
 // a text-stream classification, not prompts or predicted upstream options. The
 // final send gate still derives scope from the physical upstream request.
-func WithAnthropicMessagesCacheAffinityCandidate(ctx context.Context, groupID *int64, request *http.Request, payload []byte) context.Context {
-	candidate := anthropicMessagesCacheAffinityCandidate{}
-	if _, authorized := requestGatewaySelection(ctx, groupID, PlatformAnthropic); authorized {
-		candidate.groupID = *groupID
-		fields, valid := availabilityJSONObject(gjson.ParseBytes(payload))
-		if valid && !fields["tools"].Exists() && !fields["tool_choice"].Exists() {
-			scope := availabilityScopeForRequest(request, payload)
-			candidate.supported = scope != nil && scope.Protocol == "messages_http" && scope.Capability == "text" && scope.Stream && upstreamCacheProbeScopeKnown(*scope)
+func WithNativeTextCacheAffinityCandidate(ctx context.Context, groupID *int64, request *http.Request, payload []byte) context.Context {
+	candidate := nativeTextCacheAffinityCandidate{}
+	fields, valid := availabilityJSONObject(gjson.ParseBytes(payload))
+	if valid && !fields["tools"].Exists() && !fields["tool_choice"].Exists() && !fields["toolConfig"].Exists() && !fields["cachedContent"].Exists() {
+		scope := availabilityScopeForRequest(request, payload)
+		if scope != nil && scope.Capability == "text" && scope.Stream && upstreamCacheProbeScopeKnown(*scope) {
+			switch scope.Protocol {
+			case "messages_http":
+				candidate.platform = PlatformAnthropic
+			case "gemini_http":
+				candidate.platform = PlatformGemini
+			}
+			if _, authorized := requestGatewaySelection(ctx, groupID, candidate.platform); authorized && candidate.platform != "" {
+				candidate.groupID, candidate.supported = *groupID, true
+			}
 		}
 	}
-	return context.WithValue(ctx, anthropicMessagesCacheAffinityCandidateKey{}, candidate)
+	return context.WithValue(ctx, nativeTextCacheAffinityCandidateKey{}, candidate)
 }
 
-func deferAnthropicCacheSessionBinding(ctx context.Context, groupID *int64, account *Account) bool {
+func deferNativeTextCacheSessionBinding(ctx context.Context, groupID *int64, account *Account) bool {
 	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
-	candidate, ok := ctx.Value(anthropicMessagesCacheAffinityCandidateKey{}).(anthropicMessagesCacheAffinityCandidate)
+	candidate, ok := ctx.Value(nativeTextCacheAffinityCandidateKey{}).(nativeTextCacheAffinityCandidate)
 	return ok && candidate.supported && groupID != nil && candidate.groupID == *groupID &&
-		gate != nil && !gate.configUnavailable && gate.groupID == *groupID && gate.platform == PlatformAnthropic &&
-		account != nil && account.ID > 0 && account.Platform == PlatformAnthropic && account.Type == AccountTypeAPIKey &&
-		!account.IsShadow() && !account.HasManagedOpenAIConnections() &&
+		gate != nil && !gate.configUnavailable && gate.groupID == *groupID && gate.platform == candidate.platform &&
+		account != nil && account.ID > 0 && account.Platform == candidate.platform && account.Type == AccountTypeAPIKey &&
+		!account.IsShadow() && account.AuthConnectionID == "" && !account.HasManagedOpenAIConnections() && !account.gatewayProtocolsPending() &&
 		gate.procurementPolicy != nil && gate.procurementPolicy.Validate() == nil && procurementCacheRequired(gate.procurementPolicy)
 }
 
@@ -134,18 +142,18 @@ func procurementPreservesSession(ctx context.Context, groupID *int64) bool {
 		candidate.scope.Capability == "text" && candidate.scope.Stream && billingApplicabilityScopeShapeKnown(*candidate.scope)
 }
 
-// DeferAnthropicCacheSessionBinding prevents a candidate from replacing a
-// healthy cache-product binding before its native Messages request completes.
-func (s *GatewayService) DeferAnthropicCacheSessionBinding(ctx context.Context, groupID *int64, account *Account) bool {
-	return deferAnthropicCacheSessionBinding(ctx, groupID, account)
+// DeferNativeTextCacheSessionBinding prevents a candidate from replacing a
+// cache-product binding before its native Messages or Gemini request completes.
+func (s *GatewayService) DeferNativeTextCacheSessionBinding(ctx context.Context, groupID *int64, account *Account) bool {
+	return deferNativeTextCacheSessionBinding(ctx, groupID, account)
 }
 
-// CommitAnthropicCacheSessionBinding publishes a successful text-stream
+// CommitNativeTextCacheSessionBinding publishes a successful text-stream
 // takeover only while the request-start binding remains current. Production
 // Redis implements the atomic swap; caches without that capability keep the
 // prior binding rather than accepting a racy read-then-write fallback.
-func (s *GatewayService) CommitAnthropicCacheSessionBinding(ctx context.Context, groupID *int64, sessionHash string, expectedAccountID int64, account *Account) (bool, error) {
-	if !deferAnthropicCacheSessionBinding(ctx, groupID, account) {
+func (s *GatewayService) CommitNativeTextCacheSessionBinding(ctx context.Context, groupID *int64, sessionHash string, expectedAccountID int64, account *Account) (bool, error) {
+	if !deferNativeTextCacheSessionBinding(ctx, groupID, account) {
 		return false, nil
 	}
 	if sessionHash == "" || expectedAccountID < 0 || s == nil || s.cache == nil {

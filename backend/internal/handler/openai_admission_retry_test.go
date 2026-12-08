@@ -678,9 +678,15 @@ func TestOpenAIInitialAdmissionCannotReplayContinuationOrOutput(t *testing.T) {
 
 // This fixture supplies only saved cache evidence. Real HTTP forwarding,
 // scheduler/admission, terminal classification and session binding are native.
-type procurementSessionGroupRepo struct{ fakeGroupRepo }
+type procurementSessionGroupRepo struct {
+	fakeGroupRepo
+	cacheUnavailable atomic.Bool
+}
 
 func (r *procurementSessionGroupRepo) ReadProcurementCacheScopeEvidence(_ context.Context, account *service.Account, scope service.AvailabilityRequestScope) (*service.ProcurementCacheScopeEvidence, error) {
+	if r.cacheUnavailable.Load() {
+		return nil, errors.New("synthetic saved cache evidence unavailable")
+	}
 	at, rate := time.Now(), .9
 	until := at.Add(time.Minute)
 	return &service.ProcurementCacheScopeEvidence{Version: 1, AccountID: account.ID, Scope: scope, State: "current", Reason: "observation_current", Source: "synthetic_upstream_reported_usage", EvaluatedAt: at, ValidUntil: &until, PlanID: 1, ResultID: 1, WarmRounds: 2, TokenHitRate: &rate, RequestHitRate: &rate}, nil
@@ -752,7 +758,7 @@ func TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover(t *testing.T) {
 				repo := &initialAdmissionRepo{cache: cache}
 				transport := &config.Config{}
 				transport.Security.URLAllowlist.AllowPrivateHosts, transport.Security.URLAllowlist.AllowInsecureHTTP = true, true
-				h := newInitialAdmissionHandler(t, repo, testutil.NewRealHTTPUpstream(transport), &procurementSessionGroupRepo{fakeGroupRepo{group: group}})
+				h := newInitialAdmissionHandler(t, repo, testutil.NewRealHTTPUpstream(transport), &procurementSessionGroupRepo{fakeGroupRepo: fakeGroupRepo{group: group}})
 				h.cfg.Security = transport.Security
 				repo.slots.accountSeq = []bool{true, true, true, true, true, true, true, true}
 				for i := range repo.accounts {

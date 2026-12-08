@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
@@ -412,6 +413,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		googleError(c, http.StatusBadRequest, "Request body is empty")
 		return
 	}
+	// Classify the original payload before cache rewriting or signature cleaning.
+	// Neither transformation may turn an opaque history into a text-only grant.
+	c.Request = c.Request.WithContext(service.WithNativeTextCacheAffinityCandidate(c.Request.Context(), apiKey.GroupID, c.Request, body))
 
 	setOpsRequestContext(c, modelName, stream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(stream, false)))
@@ -505,8 +509,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 
 	// 查询粘性会话绑定的账号 ID（用于检测账号切换）
 	var sessionBoundAccountID int64
+	sessionBindingKnown := true
 	if sessionKey != "" {
-		sessionBoundAccountID, _ = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), apiKey.GroupID, sessionKey)
+		var bindingErr error
+		sessionBoundAccountID, bindingErr = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), apiKey.GroupID, sessionKey)
+		sessionBindingKnown = bindingErr == nil || errors.Is(bindingErr, service.ErrStickySessionNotFound)
 		if sessionBoundAccountID > 0 {
 			prefetchedGroupID := int64(0)
 			if apiKey.GroupID != nil {
@@ -516,6 +523,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			c.Request = c.Request.WithContext(ctx)
 		}
 	}
+	// Signature cleanup below mutates sessionBoundAccountID between attempts;
+	// an atomic takeover must still compare with the request-start observation.
+	initialSessionKey, initialBoundAccountID := sessionKey, sessionBoundAccountID
 
 	// === Gemini 内容摘要会话 Fallback 逻辑 ===
 	// 当原有会话标识无效时（sessionBoundAccountID == 0），尝试基于内容摘要链匹配
@@ -761,6 +771,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		}
 		account = latest
 		selection.Account = latest
+		deferCacheSessionBinding := matchedDigestChain == "" && h.gatewayService.DeferNativeTextCacheSessionBinding(admissionCtx, apiKey.GroupID, account)
 		if cachedContentBinding != nil {
 			// The public alias can stay unchanged while an account's mapping,
 			// Vertex project or location changes. Cached content belongs to the
@@ -777,7 +788,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		}
 		// 等待路径保持既有 eager 绑定（无门时 helper 直接绑定）；调度器已抢槽
 		// 的直达路径无门时由选号内部绑定，这里只在门下补准入后绑定。
-		if selection.ProfitGateActive() || !selection.Acquired {
+		if (selection.ProfitGateActive() || !selection.Acquired) && !deferCacheSessionBinding {
 			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, sessionKey, account.ID); err != nil {
 				reqLog.Warn("gemini.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
@@ -853,8 +864,22 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		userAgent := c.GetHeader("User-Agent")
 		clientIP := ip.GetClientIP(c)
 
-		// 保存 Gemini 内容摘要会话（用于 Fallback 匹配）
-		if useDigestFallback && geminiDigestChain != "" && geminiPrefixHash != "" {
+		// Complete native text streams alone can publish cache-product takeover.
+		// Incomplete/error streams retain their actual usage and wire behavior.
+		saveDigestSession := !deferCacheSessionBinding
+		if deferCacheSessionBinding && sessionKey != "" && sessionKey == initialSessionKey && sessionBindingKnown &&
+			result != nil && result.Stream && result.NativeTextComplete && !result.ClientDisconnect && c.Request.Context().Err() == nil {
+			bindCtx, cancelBind := context.WithTimeout(admissionCtx, 5*time.Second)
+			updated, bindErr := h.gatewayService.CommitNativeTextCacheSessionBinding(bindCtx, apiKey.GroupID, sessionKey, initialBoundAccountID, account)
+			cancelBind()
+			if bindErr != nil {
+				reqLog.Warn("gemini.commit_cache_session_binding_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
+			}
+			saveDigestSession = updated
+		}
+
+		// Do not publish a stale digest hint after failed/unknown/canceled CAS.
+		if saveDigestSession && useDigestFallback && geminiDigestChain != "" && geminiPrefixHash != "" {
 			if err := h.gatewayService.SaveGeminiSession(
 				c.Request.Context(),
 				derefGroupID(apiKey.GroupID),
