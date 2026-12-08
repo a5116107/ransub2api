@@ -1174,6 +1174,8 @@ describe('saved-authority reconciliation', () => {
     expect(w.get('[data-testid="supply-line-card-needsAttention"]').text()).toBe('2')
     expect(w.get('[data-testid="supply-line-card-backups"]').text()).toContain('supply.card.pending')
     expect(w.get('[data-testid="supply-line-card-margin"]').text()).toContain('supply.card.pending')
+    expect(w.get('[data-testid="supply-line-card-margin"]').classes()).toContain('text-sm')
+    expect(w.get('[data-testid="supply-line-card-qualified"]').classes()).toContain('text-lg')
     const inflated = structuredClone(value); inflated.current_supply!.lines = { qualified_members: 2, distinct_lines: 2, unknown_identity: 0 }
     vi.mocked(previewProcurementManagement).mockResolvedValueOnce(inflated)
     await w.get('[data-testid="management-reconcile"]').trigger('click'); await flushPromises()

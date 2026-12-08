@@ -70,11 +70,11 @@
             <dl v-if="supplyLines && currentSupply?.state === 'observed'" class="grid min-w-0 grid-cols-2 gap-2 lg:grid-cols-5" data-testid="supply-line-card">
               <div v-for="[key, value] in supplyLineCard" :key="key" class="min-w-0 rounded-lg border border-gray-200 p-2 dark:border-dark-600">
                 <dt class="break-words text-xs text-gray-500 dark:text-gray-400">{{ t(`${p}.authorization.supply.card.${key}`) }}</dt>
-                <dd class="break-words text-lg font-semibold tabular-nums" :data-testid="`supply-line-card-${key}`">{{ value ?? t(`${p}.authorization.supply.card.pending`) }}</dd>
+                <dd class="break-words" :class="value === null ? 'text-sm font-medium' : 'text-lg font-semibold tabular-nums'" :data-testid="`supply-line-card-${key}`">{{ value ?? t(`${p}.authorization.supply.card.pending`) }}</dd>
               </div>
             </dl>
             <table v-if="supplyIssues && supplyScopeRows.length" class="block w-full min-w-0 overflow-x-auto text-sm md:table" data-testid="supply-scope-table">
-              <caption class="text-left font-medium">{{ t(`${p}.authorization.supply.table.title`) }}</caption>
+              <caption class="mb-2 block w-full text-left font-medium md:table-caption">{{ t(`${p}.authorization.supply.table.title`) }}</caption>
               <thead class="sr-only md:not-sr-only"><tr><th scope="col" class="text-left">{{ t(`${p}.authorization.supply.table.scope`) }}</th><th scope="col" class="text-left">{{ t(`${p}.authorization.supply.table.state`) }}</th><th scope="col" class="text-left">{{ t(`${p}.authorization.supply.table.action`) }}</th></tr></thead>
               <tbody>
                 <tr v-for="row in supplyScopeRows" :key="row.scope_index" class="border-t border-gray-200 dark:border-dark-600" data-testid="supply-scope-row">

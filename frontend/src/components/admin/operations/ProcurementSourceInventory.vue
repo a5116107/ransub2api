@@ -41,6 +41,7 @@
       <template v-if="snapshot && !reading && !error">
         <p class="text-xs text-gray-500">{{ t(p + '.observed') }} {{ snapshot.observed_at }} · {{ t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</p>
         <p v-if="!snapshot.items.length" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500">{{ t(p + '.empty') }}</p>
+        <p v-else-if="!sites.length" role="status" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500" data-testid="source-filter-empty">{{ t(p + '.matrix.noProblems') }}</p>
         <details v-for="site in sites" :key="site.id" class="min-w-0 rounded-lg border border-gray-200 dark:border-dark-600" data-testid="source-site">
           <summary class="cursor-pointer break-words px-4 py-3 font-medium">{{ site.name }} <span class="text-xs font-normal text-gray-500">{{ site.code }}</span></summary>
           <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 border-t px-4 py-3 dark:border-dark-600" open>
@@ -226,7 +227,7 @@ const accountOptions = computed(() => accounts.value.map(row => ({ value: row.id
 // Rate cells use only the server-declared group rate from current, valid selection evidence; anything else is unknown.
 function groupRate(item: ProcurementSourceMapping): number | null {
   const s = item.evidence?.selection, r = s?.effective_group_rate
-  return s && ['supplier_declared', 'receipt_confirmed'].includes(s.status) && typeof r === 'number' && Number.isFinite(r) && r >= 0 ? r : null
+  return s && ['supplier_declared', 'receipt_confirmed'].includes(selectionState(item) ?? '') && typeof r === 'number' && Number.isFinite(r) && r >= 0 ? r : null
 }
 const sites = computed(() => {
   type Group = { id: number; name: string; externalID: string; localName: string; items: ProcurementSourceMapping[] }
