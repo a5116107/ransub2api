@@ -77,7 +77,7 @@ D6.2.7本地verified；base7ac296854，源3114d24d。
 | D9.6 | done | 双平台/回退及生产UI/SSE/结算见DECISIONS |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/唯一结算已验，版本与证据见DECISIONS |
 | R2 | done | [PR17](https://github.com/a5116107/ransub2api/pull/17)已合并；.3精确源/镜像/UI/SSE181483唯一结算已验 |
-| R2.cleanup | partial | 服务器已清；本地668006730B及v6参考/脚本3036821B宿主拒删，见DECISIONS |
+| R2.cleanup | partial | 服务器已清；历史668006730B及v6/脚本3036821B、本轮日志27514B宿主拒删，详DECISIONS；待宿主释放 |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
 ## 父项剩余：映射/成本、全scope、其他协议、三步启用/组合（设计12.1.85）
