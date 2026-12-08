@@ -7306,3 +7306,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 修复已提交e923b977748f8892821c92f155db5efc29e8faa9，父7ac296854；索引及提交前10个Go源哈希与最终race/vet/build源一致，未带入任何前端或其他目录改动。Git默认Schannel首次推送exit128/server closed abruptly (missing close_notify)；随后仅命令级`git -c http.sslBackend=openssl -c http.version=HTTP/1.1 push origin e923b977748f8892821c92f155db5efc29e8faa9:refs/heads/feat/automated-upstream-supply`成功，Git ls-remote读回又遇unexpected eof，改用独立GitHub REST `gh api repos/a5116107/ransub2api/git/ref/heads/feat/automated-upstream-supply --jq .object.sha` exit0，返回相同e923b977748f8892821c92f155db5efc29e8faa9；未关闭TLS证书验证或改全局Git配置，不推production/upstream，不触发CI/PR/发行/生产。
 - 上条“只保留原红例/最终绿输出”是清理目标而非已执行结果：组合命令因包含删除被宿主在CreateProcess前拦截，整个命令未运行，之后只独立继续授权的Git同步，未换工具重试删除。实际保留H:/Root/DevCache/evidence/sub2api-billing-applicability/cache-gemini-affinity-first.log 458B、cache-gemini-affinity-focused.log 27056B，共27514B，归宿主清理维护者释放；空vet日志未生成。必要原红例2316B/最终绿输出177B和共享cache保留。STATE原清理项已同步真实状态；没有将Git干净当作磁盘已回收。源码无变化，不重跑同源验证。
+
+## 2026-12-08 — D7.4-F2 线路卡/倍率清册浏览器验收（本地夹具，未发布）
+
+- 本地Vite(configFile:false,127.0.0.1:18443)只挂真实ProcurementSourceInventory.vue、style.css及中英upstreamOps；无头Edge，所有/api/v1/**由夹具返回。zh/en x 1440/390四组全部exit0：站点默认折叠、键盘Enter展开、0.5倍率格含采购组名、无倍率格显示倍率未知/Rate unknown、listable/unprofitable两筛选disabled、键盘Space开启问题筛选后仅剩Supplier B/C且aria-pressed=true、全部恢复3站点；每组列表读取1次，默认/问题筛选横向溢出均0；pageerror/console error 0、未覆盖接口0、非GET请求0。
+- 首轮失败为夹具错误而非组件缺陷：models.status=declared却entries为空，validProcurementSourceEvidence按合同拒收整页并显示读取失败、不显示旧结论；改为合法not_declared后通过，同时在真实浏览器确认该拒收路径生效。
+- 结果H:/Root/DevCache/evidence/sub2api-billing-applicability/f2-matrix-browser-result.json及8张f2-matrix-*截图；首轮失败f2-matrix-browser-failure.json保留为复现。脚本在仓库外H:/Root/DevCache/scratch/f2-matrix-browser.mjs；Vite/浏览器均finally关闭，无生产/DB/容器/模型请求，无源码改动。仅浅色主题，深色未验；F3旧入口仍开放。
