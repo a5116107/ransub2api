@@ -311,6 +311,25 @@ describe('source registration in the existing operations page', () => {
     expect(w.findAll('[data-testid="source-personal-rate"]')).toHaveLength(1)
     expect(w.get('[data-testid="source-personal-rate"]').text()).toBe('—')
   })
+  it('filters the site matrix to problem rows and keeps unsourced views disabled', async () => {
+    const blocked = { ...row(), id: 2, site_id: 5, site_code: 'supplier-b', site_name: 'Supplier B', conclusion: 'blocked' as const }
+    const review = { ...row(), id: 3, site_id: 6, site_code: 'supplier-c', site_name: 'Supplier C', conclusion: 'review_required' as const }
+    vi.mocked(listProcurementSources).mockResolvedValue({ ...page(), total: 3, items: [row(), blocked, review] })
+    const w = await view()
+    const all = w.get('[data-testid="source-filter-all"]'), problem = w.get('[data-testid="source-filter-problem"]')
+    expect(all.attributes('aria-pressed')).toBe('true')
+    expect(w.text()).toContain('Supplier A')
+    await problem.trigger('click')
+    expect(problem.attributes('aria-pressed')).toBe('true')
+    expect(all.attributes('aria-pressed')).toBe('false')
+    expect(w.text()).not.toContain('Supplier A')
+    expect(w.text()).toContain('Supplier B')
+    expect(w.text()).toContain('Supplier C')
+    for (const kind of ['listable', 'unprofitable']) expect(w.get(`[data-testid="source-filter-${kind}"]`).attributes('disabled')).toBeDefined()
+    await all.trigger('click')
+    expect(w.text()).toContain('Supplier A')
+    expect(vi.mocked(listProcurementSources)).toHaveBeenCalledTimes(1)
+  })
   it('does not read hidden inventory or issue a probe on mount', () => {
     const w = mount(Inventory); wrappers.push(w)
     expect(listProcurementSources).not.toHaveBeenCalled()

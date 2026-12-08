@@ -9,6 +9,12 @@
         <button type="submit" class="btn btn-secondary" :disabled="reading || saving" data-testid="source-refresh">{{ t(p + '.read') }}</button>
         <button type="button" class="btn btn-primary" :disabled="saving" @click="toggleForm">{{ t(p + '.register') }}</button>
       </form>
+      <fieldset v-if="snapshot && !reading && !error" class="flex flex-wrap gap-2 text-sm" data-testid="source-matrix-filter">
+        <legend class="sr-only">{{ t(p + '.matrix.filter') }}</legend>
+        <button type="button" class="btn" :class="matrixFilter === 'all' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'all'" data-testid="source-filter-all" @click="matrixFilter = 'all'">{{ t(p + '.all') }}</button>
+        <button type="button" class="btn" :class="matrixFilter === 'problem' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'problem'" data-testid="source-filter-problem" @click="matrixFilter = 'problem'">{{ t(p + '.matrix.problem') }}</button>
+        <button v-for="kind in ['listable', 'unprofitable']" :key="kind" type="button" class="btn btn-secondary" disabled :data-testid="`source-filter-${kind}`">{{ t(p + '.matrix.' + kind) }} · {{ t(p + '.matrix.pending') }}</button>
+      </fieldset>
       <p v-if="reading" role="status">{{ t(p + '.loading') }}</p>
       <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t(p + '.' + error) }}</p>
       <p v-if="saved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="source-saved">{{ t(p + '.saved') }} · {{ saved.site_name }} / {{ saved.external_group_name || saved.external_group_id }} / {{ saved.account_name }}</p>
@@ -176,6 +182,8 @@ function unitQuoteState(item: ProcurementSourceMapping, quote: ProcurementSource
 }
 const unitAmount = (value: number | null) => value === null ? '—' : new Intl.NumberFormat(locale.value, { maximumSignificantDigits: 8 }).format(value)
 const search = ref(''), filterPlatform = ref(''), snapshot = ref<ProcurementSourcePage | null>(null)
+// Only "problem" is derivable from the current snapshot; listable/margin have no authoritative source yet.
+const matrixFilter = ref<'all' | 'problem'>('all')
 const reading = ref(false), saving = ref(false), showForm = ref(false), consent = ref(false), uncertain = ref(false), error = ref(''), optionsError = ref(false)
 const saved = ref<ProcurementSourceMapping | null>(null)
 const draft = reactive({ site_code: '', site_name: '', platform: 'openai', external_group_id: '', external_group_name: '', local_group_id: 0, account_id: 0 })
@@ -216,6 +224,7 @@ const sites = computed(() => {
   type Group = { id: number; name: string; externalID: string; localName: string; items: ProcurementSourceMapping[] }
   const out: Array<{ id: number; code: string; name: string; vendors: Array<{ platform: string; groups: Group[] }> }> = []
   for (const item of snapshot.value?.items ?? []) {
+    if (matrixFilter.value === 'problem' && !['blocked', 'review_required'].includes(item.conclusion)) continue
     let site = out.find(row => row.id === item.site_id)
     if (!site) { site = { id: item.site_id, code: item.site_code, name: item.site_name, vendors: [] }; out.push(site) }
     let vendor = site.vendors.find(row => row.platform === item.platform)
