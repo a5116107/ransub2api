@@ -330,6 +330,23 @@ describe('source registration in the existing operations page', () => {
     expect(w.text()).toContain('Supplier A')
     expect(vi.mocked(listProcurementSources)).toHaveBeenCalledTimes(1)
   })
+  it('collapses sites by default and buckets groups by declared rate, never inferring unknown rates', async () => {
+    const priced = pricedPage().items[0]!
+    const bare = { ...row(), id: 2, source_group_id: 4, external_group_id: 'remote-0043', external_group_name: 'Purchase B' }
+    const mismatch = { ...pricedPage().items[0]!, id: 3, source_group_id: 5, external_group_name: 'Purchase C' }
+    mismatch.evidence = { ...mismatch.evidence!, selection: { ...mismatch.evidence!.selection, status: 'mismatch' } }
+    vi.mocked(listProcurementSources).mockResolvedValue({ ...page(), total: 3, items: [bare, priced, mismatch] })
+    const w = await view()
+    const site = w.get('[data-testid="source-site"]')
+    expect((site.element as HTMLDetailsElement).open).toBe(false)
+    const cells = w.findAll('[data-testid="source-rate-cell"]')
+    expect(cells).toHaveLength(2)
+    expect(cells[0]!.text()).toContain('upstreamOps.sources.matrix.rate 0.5')
+    expect(cells[0]!.text()).toContain('Purchase A')
+    expect(cells[1]!.text()).toContain('upstreamOps.sources.matrix.rateUnknown · 2')
+    expect(cells[1]!.text()).toContain('Purchase B')
+    expect(cells[1]!.text()).toContain('Purchase C')
+  })
   it('does not read hidden inventory or issue a probe on mount', () => {
     const w = mount(Inventory); wrappers.push(w)
     expect(listProcurementSources).not.toHaveBeenCalled()

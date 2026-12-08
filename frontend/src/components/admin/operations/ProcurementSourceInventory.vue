@@ -41,11 +41,13 @@
       <template v-if="snapshot && !reading && !error">
         <p class="text-xs text-gray-500">{{ t(p + '.observed') }} {{ snapshot.observed_at }} · {{ t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</p>
         <p v-if="!snapshot.items.length" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500">{{ t(p + '.empty') }}</p>
-        <div v-for="site in sites" :key="site.id" class="min-w-0 rounded-lg border border-gray-200 dark:border-dark-600">
-          <h3 class="break-words border-b px-4 py-3 font-medium dark:border-dark-600">{{ site.name }} <span class="text-xs font-normal text-gray-500">{{ site.code }}</span></h3>
-          <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 px-4 py-3" open>
+        <details v-for="site in sites" :key="site.id" class="min-w-0 rounded-lg border border-gray-200 dark:border-dark-600" data-testid="source-site">
+          <summary class="cursor-pointer break-words px-4 py-3 font-medium">{{ site.name }} <span class="text-xs font-normal text-gray-500">{{ site.code }}</span></summary>
+          <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 border-t px-4 py-3 dark:border-dark-600" open>
             <summary class="cursor-pointer text-sm font-medium">{{ platformLabel(vendor.platform) }}</summary>
-            <div v-for="group in vendor.groups" :key="group.id" class="mt-3 min-w-0 space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-800" data-testid="source-group">
+            <section v-for="cell in vendor.cells" :key="String(cell.rate)" class="mt-3 min-w-0" data-testid="source-rate-cell">
+            <h4 class="text-xs font-medium text-gray-600 dark:text-gray-300">{{ cell.rate === null ? t(p + '.matrix.rateUnknown') : t(p + '.matrix.rate') + ' ' + cell.rate }} · {{ cell.groups.length }}</h4>
+            <div v-for="group in cell.groups" :key="group.id" class="mt-3 min-w-0 space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-800" data-testid="source-group">
               <div><h4 class="break-words font-medium">{{ group.name || group.externalID }}</h4><p class="break-all text-xs text-gray-500">{{ t(p + '.externalID') }} {{ group.externalID }} · {{ t(p + '.localGroup') }} {{ group.localName }}</p></div>
               <article v-for="item in group.items" :key="item.id" class="min-w-0 space-y-2 rounded-lg bg-white p-3 dark:bg-dark-700" data-testid="source-row">
                 <div class="flex flex-wrap items-start justify-between gap-2"><span class="break-words text-sm font-medium">{{ item.account_name || t(p + '.noAccount') }}</span><span :class="statusClass(item)" class="rounded-full px-2 py-1 text-xs font-medium" data-testid="source-conclusion">{{ t(p + '.states.' + item.conclusion) }}</span></div>
@@ -135,8 +137,9 @@
                 </div>
               </article>
             </div>
+            </section>
           </details>
-        </div>
+        </details>
         <nav class="flex flex-wrap items-center gap-3" :aria-label="t(p + '.pagination')">
           <button class="btn btn-secondary" :disabled="reading || saving || snapshot.page <= 1" data-testid="source-previous" @click="load(snapshot.page - 1)">{{ t('upstreamOps.previous') }}</button>
           <span class="text-sm">{{ t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</span>
@@ -220,17 +223,26 @@ watch(() => draft.local_group_id, () => { draft.account_id = 0; accounts.value =
 watch(draft, () => { consent.value = false; saved.value = null })
 const groupOptions = computed(() => groups.value.map(row => ({ value: row.id, label: row.name })))
 const accountOptions = computed(() => accounts.value.map(row => ({ value: row.id, label: row.name })))
+// Rate cells use only the server-declared group rate from current, valid selection evidence; anything else is unknown.
+function groupRate(item: ProcurementSourceMapping): number | null {
+  const s = item.evidence?.selection, r = s?.effective_group_rate
+  return s && ['supplier_declared', 'receipt_confirmed'].includes(s.status) && typeof r === 'number' && Number.isFinite(r) && r >= 0 ? r : null
+}
 const sites = computed(() => {
   type Group = { id: number; name: string; externalID: string; localName: string; items: ProcurementSourceMapping[] }
-  const out: Array<{ id: number; code: string; name: string; vendors: Array<{ platform: string; groups: Group[] }> }> = []
+  type Cell = { rate: number | null; groups: Group[] }
+  const out: Array<{ id: number; code: string; name: string; vendors: Array<{ platform: string; cells: Cell[] }> }> = []
   for (const item of snapshot.value?.items ?? []) {
     if (matrixFilter.value === 'problem' && !['blocked', 'review_required'].includes(item.conclusion)) continue
     let site = out.find(row => row.id === item.site_id)
     if (!site) { site = { id: item.site_id, code: item.site_code, name: item.site_name, vendors: [] }; out.push(site) }
     let vendor = site.vendors.find(row => row.platform === item.platform)
-    if (!vendor) { vendor = { platform: item.platform, groups: [] }; site.vendors.push(vendor) }
-    let group = vendor.groups.find(row => row.id === item.source_group_id)
-    if (!group) { group = { id: item.source_group_id, name: item.external_group_name, externalID: item.external_group_id, localName: item.local_group_name, items: [] }; vendor.groups.push(group) }
+    if (!vendor) { vendor = { platform: item.platform, cells: [] }; site.vendors.push(vendor) }
+    const rate = groupRate(item)
+    let cell = vendor.cells.find(row => row.rate === rate)
+    if (!cell) { cell = { rate, groups: [] }; vendor.cells.push(cell); vendor.cells.sort((a, b) => a.rate === null ? 1 : b.rate === null ? -1 : a.rate - b.rate) }
+    let group = cell.groups.find(row => row.id === item.source_group_id)
+    if (!group) { group = { id: item.source_group_id, name: item.external_group_name, externalID: item.external_group_id, localName: item.local_group_name, items: [] }; cell.groups.push(group) }
     group.items.push(item)
   }
   return out

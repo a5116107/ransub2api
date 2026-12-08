@@ -188,7 +188,7 @@ export default {
     noAccount: '尚无账号映射', details: '展开依据', route: '账号线路', fixedGroup: '请求固定组选路', unverified: '待核实', openAccount: '管理原账号',
     pause: '暂停此登记', resume: '恢复此登记', remove: '移除此映射', confirmTitle: '确认修改来源登记',
     confirmAction: '此操作只修改来源登记，不删除原账号、不改变原分组关系或业务调度。移除后重新登记仍需核验。',
-    matrix: { filter: '站点矩阵筛选', problem: '有问题', listable: '可上架', unprofitable: '不赚钱', pending: '待核' },
+    matrix: { filter: '站点矩阵筛选', problem: '有问题', listable: '可上架', unprofitable: '不赚钱', pending: '待核', rate: '倍率', rateUnknown: '倍率未知' },
     states: { pending_verification: '待核验 · 未接管', paused: '登记已暂停', blocked: '需要处理 · 未接管', review_required: '线路已变化 · 请重核' },
     routes: { current: '与登记时一致', changed: '与登记时不同', unknown: '尚未确认' },
     reasons: {

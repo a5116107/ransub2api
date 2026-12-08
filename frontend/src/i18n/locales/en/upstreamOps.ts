@@ -188,7 +188,7 @@ export default {
     noAccount: 'No account mapped', details: 'Show evidence', route: 'Account route', fixedGroup: 'Request-level fixed-group selection', unverified: 'Unverified', openAccount: 'Manage original account',
     pause: 'Pause declaration', resume: 'Resume declaration', remove: 'Remove mapping', confirmTitle: 'Confirm declaration change',
     confirmAction: 'Only the source declaration changes. The original account, group memberships and business routing are preserved. Registering it again still requires verification.',
-    matrix: { filter: 'Site matrix filter', problem: 'Has problems', listable: 'Ready to list', unprofitable: 'Unprofitable', pending: 'Pending' },
+    matrix: { filter: 'Site matrix filter', problem: 'Has problems', listable: 'Ready to list', unprofitable: 'Unprofitable', pending: 'Pending', rate: 'Rate', rateUnknown: 'Rate unknown' },
     states: { pending_verification: 'Unverified · Not managed', paused: 'Declaration paused', blocked: 'Needs attention · Not managed', review_required: 'Route changed · Review required' },
     routes: { current: 'Matches registration', changed: 'Changed since registration', unknown: 'Not confirmed' },
     reasons: {
