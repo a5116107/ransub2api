@@ -4,6 +4,7 @@
  * browser; use a new ID to announce the feature again in a later release.
  */
 export const NEW_FEATURE_NOTICES = {
+  oauthChannelScheduling: 'oauth-channel-pool-scheduling-20261207',
   qqConnectLogin: 'qq-connect-login-initial-announcement',
   modelWhitelistAutoSync: 'model-whitelist-auto-sync-20261206',
   upstreamCostGuard: 'upstream-declared-rate-guard-20261206',
@@ -139,4 +140,5 @@ export const NEW_FEATURE_NOTICES = {
   resendEmailProvider: 'resend-transactional-email-provider-v1',
   ipRiskManagedWhitelist: 'ip-risk-managed-whitelist-v1',
   ipRiskAccessRecords: 'ip-risk-access-records-tab-v1',
+  nativeCNPlatforms: 'native-mimo-doubao-hunyuan-platforms-v1',
 } as const
