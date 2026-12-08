@@ -858,7 +858,8 @@ export default {
       "inventory": "2. Source inventory & rate buckets",
       "products": "3. Sales product pools & simulation",
       "issues": "Needs attention",
-      "diagnostics": "4. Live monitoring & diagnostics"
+      "diagnostics": "4. Live monitoring & diagnostics",
+      "configuration": "Source & earnings settings"
     },
     "kpi": {
       "sitesTitle": "Discovered sites & configured capacity",

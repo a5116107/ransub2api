@@ -2168,6 +2168,8 @@ F2本轮收口合同：原工作台三屏按原管理API只读使用，修复插
 
 F3.1导航一致性合同（本地完成，未发布）：沿原smartOpsMenu.ts统一15个现存入口的路径/翻译/notice，原AppSidebar与SmartOpsNav直接消费，删除各自平行清单；设置补上原已可见的上游总览和AI运维，全部显示/隐藏不遗漏，默认隐藏路径不改，旧/未来路径及空数组原样保存兼容。角色、request-capture/AI及simple模式边界保持，不将隐藏菜单当权限，不改变原业务路由或开启检测。原管理HTTP设置保存/独立读取、旧客户端省略/空数组、前端40项/类型/lint及中英×角色×开关八浏览器已验。F3旧页仍含优先调度参数、质量计划/作品、缓存手测和渠道目录/利润管理等独有动作，待原工作台等价承接并保留查询/哈希/角色后逐一删页，不把本菜单修复算作已删除旧页。
 
+F3.2渠道配置承接合同（进行中）：原上游工作台新增按需“来源与收益配置”视角，原ChannelConfigView内容原位迁至同operations目录，保留原收益筛选/渠道与账号规则/目录/供应连接、确认和保存读回行为；删除旧页及已无生产路由的ProfitOperationsView包装，账号规则与筛选解析同域迁入，不建立第二工作台。旧channel-config/channel-operations/upstream-channels/profit-operations/account-ops均直接重定向原upstream-overview的view=configuration，保留原query/hash/指定panel与管理员权限；浏览器返回/前进/重载恢复视角及筛选。普通总览不挂载配置，原配置嵌套UpstreamAnalytics移除以防递归，读写API与调度/检测/计费不变。验收沿原源单测/类型/lint及本地真实组件API读回、中英窄宽/键盘/失败与迟到结果，禁止CI/生产/媒体或真实模型请求。F3其余独有功能仍保留父项开放。
+
 #### 12.1.3 三步配置，不再跨页凑参数
 
 ```mermaid

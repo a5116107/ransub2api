@@ -858,7 +858,8 @@ export default {
       "inventory": "② 百站货架与倍率分桶",
       "products": "③ 销售产品池与沙盘预演",
       "issues": "待处理",
-      "diagnostics": "④ 实时监测与异常诊断"
+      "diagnostics": "④ 实时监测与异常诊断",
+      "configuration": "来源与收益配置"
     },
     "kpi": {
       "sitesTitle": "已发现上游站点与在线容量",

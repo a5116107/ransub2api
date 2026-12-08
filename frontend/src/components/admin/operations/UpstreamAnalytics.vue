@@ -1,15 +1,15 @@
 <template>
   <component :is="embedded ? 'div' : AppLayout">
     <div class="min-w-0 space-y-5">
-      <header class="flex flex-wrap items-start justify-between gap-3"><div><h1 class="text-2xl font-semibold">{{ t('upstreamOps.overviewTitle') }}</h1><p class="mt-2 text-sm text-gray-500">{{ t('upstreamOps.description') }}</p></div><button class="btn btn-secondary" data-testid="refresh-operations" :disabled="loading" @click="load">{{ t('upstreamOps.refresh') }}</button></header>
+      <header class="flex flex-wrap items-start justify-between gap-3"><div><h1 class="text-2xl font-semibold">{{ t('upstreamOps.overviewTitle') }}</h1><p class="mt-2 text-sm text-gray-500">{{ t('upstreamOps.description') }}</p></div><button v-if="activeTab !== 'configuration'" class="btn btn-secondary" data-testid="refresh-operations" :disabled="loading" @click="load">{{ t('upstreamOps.refresh') }}</button></header>
       <SmartOpsNav v-if="!embedded" />
       <section class="card space-y-3 p-4" data-testid="workbench-nav">
         <p class="text-xs leading-5 text-gray-600 dark:text-gray-300">{{ t('upstreamOps.workbench.pipelineBanner') }}</p>
         <div class="flex flex-wrap gap-2" role="tablist" :aria-label="t('upstreamOps.workbench.tabs.label')">
-          <button v-for="tab in workbenchTabs" :key="tab" type="button" role="tab" :aria-selected="activeTab === tab" :data-testid="`workbench-tab-${tab}`" class="btn text-xs" :class="activeTab === tab ? 'btn-primary' : 'btn-secondary'" @click="activeTab = tab">{{ t(`upstreamOps.workbench.tabs.${tab}`) }}</button>
+          <button v-for="tab in workbenchTabs" :key="tab" type="button" role="tab" :aria-selected="activeTab === tab" :data-testid="`workbench-tab-${tab}`" class="btn text-xs" :class="activeTab === tab ? 'btn-primary' : 'btn-secondary'" @click="selectView(tab)">{{ t(`upstreamOps.workbench.tabs.${tab}`) }}</button>
         </div>
       </section>
-      <dl v-if="snapshot && !error" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="workbench-overview">
+      <dl v-if="activeTab !== 'configuration' && snapshot && !error" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="workbench-overview">
         <div class="card space-y-1 p-4" data-testid="workbench-kpi-sites">
           <dt class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.sitesTitle') }}</dt>
           <dd class="text-2xl font-semibold tabular-nums">{{ number(snapshot.usage.catalog_total ?? snapshot.usage.catalog?.length ?? 0, 0) }}</dd>
@@ -42,6 +42,7 @@
         <ProcurementCatalogManager />
       </section>
       <ProcurementSupplyIssues v-if="showSection('issues')" @inspect="inspectProduct" />
+      <ChannelConfiguration v-if="activeTab === 'configuration'" />
       <template v-if="showSection('overview') || showSection('diagnostics')">
         <div class="px-1">
           <h2 class="text-base font-semibold">{{ t(showSection('overview') ? 'upstreamOps.workbench.stages.overviewTitle' : 'upstreamOps.workbench.stages.diagnosticsTitle') }}</h2>
@@ -195,7 +196,9 @@
   </component>
 </template>
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
+import { UPSTREAM_WORKBENCH_PATH, upstreamWorkbenchViews, upstreamWorkbenchView, type UpstreamWorkbenchView } from '@/router/upstreamWorkbench'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import SmartOpsNav from './SmartOpsNav.vue'
@@ -206,6 +209,7 @@ import * as proxiesAPI from '@/api/admin/proxies'
 import type { Account, AdminGroup, Proxy } from '@/types'
 const EditAccountModal = defineAsyncComponent(() => import('@/components/account/EditAccountModal.vue'))
 const NewAPIUpstreamConfigDialog = defineAsyncComponent(() => import('@/components/account/NewAPIUpstreamConfigDialog.vue'))
+const ChannelConfiguration = defineAsyncComponent(() => import('./ChannelConfiguration.vue').then(module => module.default))
 import ProcurementCatalogManager from './ProcurementCatalogManager.vue'
 import ProcurementSourceInventory from './ProcurementSourceInventory.vue'
 import ProcurementProductImpact from './ProcurementProductImpact.vue'
@@ -218,19 +222,28 @@ import UpstreamTrafficSources from './UpstreamTrafficSources.vue'
 import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics, type UpstreamRawCacheMetrics, type UpstreamAttemptRow } from '@/api/admin/upstreamOperations'
 withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const { t } = useI18n()
-const workbenchTabs = ['all', 'overview', 'inventory', 'products', 'issues', 'diagnostics'] as const
-type WorkbenchTab = typeof workbenchTabs[number]
-const activeTab = ref<WorkbenchTab>('all')
+const workbenchTabs = upstreamWorkbenchViews
+const route = inject(routeLocationKey, undefined), router = inject(routerKey, undefined)
+const activeTab = ref<UpstreamWorkbenchView>(route?.path === UPSTREAM_WORKBENCH_PATH ? upstreamWorkbenchView(route.query.view) : 'all')
+watch(() => route?.query.view, view => {
+  if (route?.path === UPSTREAM_WORKBENCH_PATH) activeTab.value = upstreamWorkbenchView(view)
+})
+function selectView(view: UpstreamWorkbenchView) {
+  activeTab.value = view
+  if (route?.path === UPSTREAM_WORKBENCH_PATH && router) {
+    void router.push({ path: route.path, query: { ...route.query, view: view === 'all' ? undefined : view }, hash: route.hash })
+  }
+}
 const inspectedProduct = ref<AdminGroup | null>(null)
 async function inspectProduct(product: AdminGroup) {
-  inspectedProduct.value = product; activeTab.value = 'products'
+  inspectedProduct.value = product; selectView('products')
   await nextTick()
   const heading = document.getElementById('product-impact-title')
   heading?.setAttribute('tabindex', '-1')
   heading?.focus({ preventScroll: true })
   heading?.scrollIntoView?.({ block: 'start' })
 }
-const showSection = (section: Exclude<WorkbenchTab, 'all'>) => activeTab.value === 'all' || activeTab.value === section
+const showSection = (section: Exclude<UpstreamWorkbenchView, 'all' | 'configuration'>) => activeTab.value === 'all' || activeTab.value === section
 const attemptKeys = ['attempts', 'logical_requests', 'succeeded', 'failed', 'interrupted', 'unknown'] as const
 const validAttempts = computed(() => snapshot.value?.attempts?.data?.version === 1 && snapshot.value?.attempts?.data?.source === 'retained_physical_transport_attempts')
 const amountKeys = ['requests'] as const
@@ -302,6 +315,10 @@ function drill(row:OperationsRow){if(applied.value.dimension==='upstream'){appli
 function selectUpstream(key:string){applied.value={...applied.value,upstream:key,account_id:0,dimension:'account',page:1};draft.value={...applied.value};void load()}
 function selectAccount(id:number){applied.value={...applied.value,account_id:id,dimension:'model',page:1};draft.value={...applied.value};void load()}
 function overview(){applied.value={...applied.value,upstream:'',account_id:0,dimension:'upstream',page:1};draft.value={...applied.value};void load()}
-onMounted(load)
+watch(activeTab, view => {
+ if (view === 'configuration') { request++; controller?.abort(); loading.value=false; error.value=''; closeEditors() }
+ else if (!snapshot.value && !loading.value) void load()
+})
+onMounted(() => { if (activeTab.value !== 'configuration') void load() })
 onBeforeUnmount(()=>{alive=false;request++;editorRequest++;controller?.abort();editingAccount.value=null;configuringAccount.value=null})
 </script>

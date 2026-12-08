@@ -248,6 +248,7 @@ import { getCustomMenuLabel } from '@/utils/customMenu'
 import { filterSmartOpsSidebar } from '@/utils/smartOpsSidebar'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { SMART_OPS_MENU_ITEMS } from '@/constants/smartOpsMenu'
+import { isWorkbenchMenuActive, UPSTREAM_WORKBENCH_PATH } from '@/router/upstreamWorkbench'
 
 interface NavItem {
   path: string
@@ -1039,6 +1040,7 @@ function navBadgeText(item: NavItem): string {
 }
 
 function isActive(path: string): boolean {
+  if (route.path === UPSTREAM_WORKBENCH_PATH && [UPSTREAM_WORKBENCH_PATH, '/admin/channel-config'].includes(path)) return isWorkbenchMenuActive(path, route)
   return route.path === path || route.path.startsWith(path + '/')
 }
 
