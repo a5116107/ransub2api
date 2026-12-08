@@ -7338,3 +7338,4 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 6933af647：WS连接上下文启用延迟绑定，AfterTurn成功后CAS写入并推进快照owner；1→2→3接管及外部新owner(9)优先测试通过；service/handler unit与race、vet、gofmt通过。
 - 8018288c6：F3.2 ChannelConfiguration/AccountOperations迁入operations，旧路由重定向upstream-overview?view=configuration并保留query/hash/panel/管理员守卫，删除嵌套UpstreamAnalytics。vitest 43/1144、vue-tsc 0、改动17文件eslint 0。
 - 阻塞：本机pnpm未将vue-eslint-parser提升到顶层，lint:check退出2；属依赖安装环境，未改.npmrc/未重装。浏览器验收未做，F3保持in_progress。
+- F3.2浏览器(本地vite 5179,未登录)：account-ops/channel-config/upstream-channels/profit-operations均重定向upstream-overview?view=configuration，panel=accounts/无/channels/profit，query与hash保留，管理员守卫拦截至/login。登录后中英/窄屏/键盘/失败待管理员本地登录，未使用凭据、未绕守卫。

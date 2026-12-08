@@ -4,7 +4,8 @@
 F3.1 done/97ae8125d；WS跨轮绑定修复6933af647；F3.2代码8018288c6已推origin。
 授权：保留另一会话提交一起同步；不CI/PR/发行/生产/媒体请求。
 F3.2 vitest43文件/1144测、vue-tsc 0、改动17文件eslint 0(NODE_PATH)；pnpm lint:check本机解析器未提升退出2。
-下一：F3.2浏览器验收(中英/窄屏/键盘/失败)，其余协议/D8。28=20done/8open。
+F3.2浏览器：4旧路由→view=configuration+panel/query/hash及管理员守卫已验；登录后工作台验收待管理员本地登录。
+下一：登录后F3.2中英/窄屏/键盘/失败，其余协议/D8。28=20done/8open。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -58,7 +59,7 @@ F3.2 vitest43文件/1144测、vue-tsc 0、改动17文件eslint 0(NODE_PATH)；pn
 | D7.4-F0 | blocked | 待只读通道；例为示意 |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
 | D7.4-F2 | done | 原工作台三屏/倍率到期撤证/唯一面板及窄屏已修；468单测/类型/lint、Edge中英明暗窄宽八旅程与拒绝/恢复通过，非生产 |
-| D7.4-F3 | in_progress | F3.1菜单单源已验；F3.2配置/账号运维并入工作台、旧路由重定向保留query/hash/panel/权限，单测/类型/lint已验(8018288c6)；浏览器验收待做 |
+| D7.4-F3 | in_progress | F3.1菜单单源已验；F3.2配置/账号运维并入工作台、旧路由重定向保留query/hash/panel/权限，单测/类型/lint已验(8018288c6)；浏览器4旧路由重定向/守卫已验，登录后工作台验收待管理员登录 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
 | D7.4-B2.7–B2.19 | done | HTTP/WS分项、本人/父售价与工具计费边界已验，详DECISIONS；完整映射/附加费仍开放 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
