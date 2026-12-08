@@ -247,6 +247,7 @@ import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { getCustomMenuLabel } from '@/utils/customMenu'
 import { filterSmartOpsSidebar } from '@/utils/smartOpsSidebar'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
+import { SMART_OPS_MENU_ITEMS } from '@/constants/smartOpsMenu'
 
 interface NavItem {
   path: string
@@ -867,6 +868,24 @@ const customMenuItemsForAdmin = computed(() => {
 })
 
 // Admin navigation items
+const smartOpsIcons: Record<string, typeof SmartOpsIcon> = {
+  '/admin/lottery': GiftIcon,
+  '/admin/auto-config': AccountOpsIcon,
+  '/admin/priority-scheduling': AccountOpsIcon,
+  '/admin/qqbot/overview': AccountOpsIcon,
+  '/admin/upstream-overview': SignalIcon,
+  '/admin/channel-config': PriceTagIcon,
+  '/admin/account-quality': QualityOpsIcon,
+  '/admin/controlled-experiments': QualityOpsIcon,
+  '/admin/token-guard': TokenGuardIcon,
+  '/admin/token-guard-v2': CredentialOpsIcon,
+  '/admin/pelican-tests': PelicanTestsIcon,
+  '/admin/group-cache-tests': QualityOpsIcon,
+  '/admin/request-captures': RequestCaptureIcon,
+  '/admin/ai-ops': SmartOpsIcon,
+  '/admin/harvest-flow': FlowIcon,
+}
+
 const adminNavItems = computed((): NavItem[] => {
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
@@ -887,23 +906,11 @@ const adminNavItems = computed((): NavItem[] => {
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
-    { path: '/admin/smart-ops', label: t('accountOps.smartTitle'), icon: SmartOpsIcon, expandOnly: true, children: [
-      { path: '/admin/lottery', label: t('lottery.adminTitle'), icon: GiftIcon, hideInSimpleMode: true },
-      { path: '/admin/auto-config', label: t('autoConfig.title'), icon: AccountOpsIcon, noticeId: NEW_FEATURE_NOTICES.oauthInitialModelSelection },
-      { path: '/admin/priority-scheduling', label: t('priorityScheduling.title'), icon: AccountOpsIcon },
-      { path: '/admin/qqbot/overview', label: t('qqbot.title'), icon: AccountOpsIcon, noticeId: NEW_FEATURE_NOTICES.qqCommunity },
-      { path: '/admin/upstream-overview', label: t('upstreamOps.overviewTitle'), icon: SignalIcon },
-      { path: '/admin/channel-config', label: t('channelConfig.title'), icon: PriceTagIcon, noticeId: NEW_FEATURE_NOTICES.channelConfig },
-      { path: '/admin/account-quality', label: t('qualityOps.title'), icon: QualityOpsIcon, noticeId: NEW_FEATURE_NOTICES.qualityRetestRest },
-      { path: '/admin/controlled-experiments', label: t('controlledExperiments.title'), icon: QualityOpsIcon },
-      { path: '/admin/token-guard', label: t('tokenGuard.title'), icon: TokenGuardIcon },
-      { path: '/admin/token-guard-v2', label: t('tokenGuardV2.title'), icon: CredentialOpsIcon },
-      { path: '/admin/pelican-tests', label: t('pelicanTests.title'), icon: PelicanTestsIcon },
-      { path: '/admin/group-cache-tests', label: t('admin.groupCacheTest.title'), icon: QualityOpsIcon },
-      { path: '/admin/request-captures', label: t('admin.requestCapture.title'), icon: RequestCaptureIcon, featureFlag: () => adminSettingsStore.requestCaptureEnabled },
-      { path: '/admin/ai-ops', label: t('aiOps.title'), icon: SmartOpsIcon, noticeId: NEW_FEATURE_NOTICES.aiOpsCodex, featureFlag: () => authStore.isAdmin },
-      { path: '/admin/harvest-flow', label: t('nav.harvestFlow'), icon: FlowIcon },
-    ] },
+    { path: '/admin/smart-ops', label: t('accountOps.smartTitle'), icon: SmartOpsIcon, expandOnly: true, children: SMART_OPS_MENU_ITEMS.map(item => ({
+      path: item.path, label: t(item.label), icon: smartOpsIcons[item.path] ?? SmartOpsIcon, noticeId: item.noticeId,
+      hideInSimpleMode: item.path === '/admin/lottery',
+      featureFlag: item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled : item.path === '/admin/ai-ops' ? () => authStore.isAdmin : undefined,
+    })) },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
     { path: '/admin/support-tickets', label: t('nav.supportTickets'), icon: SupportTicketInboxIcon, featureFlag: flagSupportTickets, badge: () => supportTicketStore.adminPending },

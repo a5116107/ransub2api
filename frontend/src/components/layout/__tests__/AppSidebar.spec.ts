@@ -3,11 +3,18 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
+import { SMART_OPS_MENU_ITEMS } from '@/constants/smartOpsMenu'
 
 const componentPath = resolve(dirname(fileURLToPath(import.meta.url)), '../AppSidebar.vue')
 const componentSource = readFileSync(componentPath, 'utf8')
 const stylePath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../style.css')
 const styleSource = readFileSync(stylePath, 'utf8')
+
+describe('single smart operations menu definition', () => {
+  it('renders the same menu definitions used by settings and the workspace navigation', () => {
+    expect(componentSource).toContain('SMART_OPS_MENU_ITEMS.map')
+  })
+})
 
 describe('AppSidebar custom SVG styles', () => {
   it('does not override uploaded SVG fill or stroke colors', () => {
@@ -82,22 +89,22 @@ describe('AppSidebar subscription feature flag', () => {
 })
 
 describe('AppSidebar smart operations group', () => {
-  const smartOpsBlock = componentSource.match(/path: '\/admin\/smart-ops'[\s\S]*?\n {4}\] \},/)?.[0] ?? ''
-  const pathsIn = (source: string) => [...source.matchAll(/path: '([^']+)'/g)].map(match => match[1])
+  const smartOpsBlock = componentSource.match(/path: '\/admin\/smart-ops'[\s\S]*?\n {4}\}\)\) \},/)?.[0] ?? ''
 
   it('keeps request capture and retains the approved guard and harvest pages', () => {
     expect(smartOpsBlock).not.toBe('')
-    expect(smartOpsBlock).toMatch(/path: '\/admin\/request-captures'[^\n]*featureFlag: \(\) => adminSettingsStore\.requestCaptureEnabled/)
-    expect(smartOpsBlock).toContain("path: '/admin/harvest-flow'")
-    expect(smartOpsBlock).toContain("path: '/admin/token-guard'")
-    // Each entry is declared once, so neither is still a top-level item.
-    expect(componentSource.match(/path: '\/admin\/request-captures'/g)).toHaveLength(1)
-    expect(componentSource.match(/path: '\/admin\/harvest-flow'/g)).toHaveLength(1)
+    expect(smartOpsBlock).toContain("item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled")
+    expect(smartOpsBlock).toContain("item.path === '/admin/ai-ops' ? () => authStore.isAdmin")
+    expect(SMART_OPS_MENU_ITEMS.map(item => item.path)).toContain('/admin/harvest-flow')
+    expect(SMART_OPS_MENU_ITEMS.map(item => item.path)).toContain('/admin/token-guard')
+    expect(componentSource).not.toMatch(/path: '\/admin\/(request-captures|harvest-flow)'/)
   })
 
   it('keeps the group in the same order as the 智能运维 tab bar', () => {
     const navSource = readFileSync(resolve(dirname(componentPath), '../admin/operations/SmartOpsNav.vue'), 'utf8')
-    expect(pathsIn(smartOpsBlock).slice(1)).toEqual(pathsIn(navSource))
+    expect(smartOpsBlock).toContain('SMART_OPS_MENU_ITEMS.map')
+    expect(navSource).toContain('SMART_OPS_MENU_ITEMS.filter')
+    expect(new Set(SMART_OPS_MENU_ITEMS.map(item => item.path)).size).toBe(SMART_OPS_MENU_ITEMS.length)
   })
 })
 

@@ -4,9 +4,9 @@ import "encoding/json"
 
 const SettingKeySmartOpsHiddenMenuItems = "smart_ops_hidden_menu_items"
 
-// New installations show auto config, priority scheduling, channel configuration,
-// quality operations, credential operations v2 and pelican tests. Keep this list
-// aligned with frontend/src/constants/smartOpsMenu.ts.
+// Keep default hidden paths aligned with frontend/src/constants/smartOpsMenu.ts.
+// Other entries, including the supply workbench and admin AI operations, remain
+// visible subject to their existing role and feature gates.
 func defaultSmartOpsHiddenMenuItems() []string {
 	return []string{
 		"/admin/lottery",
