@@ -4,6 +4,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -283,6 +284,11 @@ func TestProcurementCurrentSupplySeparatesQualificationMembershipAndCapacity(t *
 			require.Len(t, observation.Scopes, 1)
 			got := observation.Scopes[0]
 			require.Equal(t, want, got.State)
+			wantLines := &ProcurementSupplyLines{}
+			if want == "qualified_member" {
+				wantLines.QualifiedMembers, wantLines.DistinctLines = 1, 1
+			}
+			require.Equal(t, wantLines, observation.Lines, "qualification counts never multiply by capacity or depend on writer ownership")
 			if scenario == "full" {
 				require.Equal(t, "full", got.UpstreamKeyCapacity.State, "a full Key never rewrites the qualification verdict")
 			}
@@ -346,9 +352,74 @@ func TestProcurementCurrentSupplyRejectsExpiredAndDifferentScope(t *testing.T) {
 			for _, scope := range out.CurrentSupply.Scopes {
 				require.NotEqual(t, "qualified_member", scope.State)
 			}
+			if out.CurrentSupply.State == "observed" {
+				require.Equal(t, &ProcurementSupplyLines{}, out.CurrentSupply.Lines)
+			} else {
+				require.Nil(t, out.CurrentSupply.Lines, "expired or invalid reads must not retain old counts")
+			}
 			if scenario == "expired" {
 				require.Equal(t, "expired", out.CurrentSupply.State)
 			}
+		})
+	}
+}
+
+func TestProcurementCurrentSupplyLinesDeduplicateConfiguredRoutes(t *testing.T) {
+	for _, scenario := range []string{"same-config", "different-key", "same-key-different-group"} {
+		t.Run(scenario, func(t *testing.T) {
+			out, product, accounts, capacity := procurementSupplyFixture(t)
+			accounts[0].Credentials = map[string]any{"api_key": "fixture-route-secret-A", "base_url": "https://route.invalid"}
+			other := accounts[0]
+			other.ID++
+			if scenario == "different-key" {
+				other.Credentials = map[string]any{"api_key": "fixture-route-secret-B", "base_url": "https://route.invalid"}
+			} else if scenario == "same-key-different-group" {
+				other.Credentials = map[string]any{"api_key": "fixture-route-secret-A", "base_url": "https://route.invalid",
+					"header_overrides": map[string]any{"X-Sub2API-Group-ID": "99"}}
+			}
+			accounts = append(accounts, other)
+			cloneReview := func() *ProcurementScopeClassification {
+				raw, err := json.Marshal(out.Reconciliation.Changes[0].Checks[0].Review)
+				require.NoError(t, err)
+				var clone ProcurementScopeClassification
+				require.NoError(t, json.Unmarshal(raw, &clone))
+				return &clone
+			}
+			// A second approved model on the same account is not another line.
+			secondModel := out.Scopes[0]
+			secondModel.Request.PublicModel, secondModel.Request.Scope.Model = "second-model", "second-model"
+			secondReview := cloneReview()
+			secondReview.PublicModel, secondReview.Scope = secondModel.Request.PublicModel, secondModel.Request.Scope
+			secondReview.QualificationEvidence.PublicModel, secondReview.QualificationEvidence.Scope = secondReview.PublicModel, secondReview.Scope
+			out.Scopes = append(out.Scopes, secondModel)
+			out.Reconciliation.Changes[0].Checks = append(out.Reconciliation.Changes[0].Checks, ProcurementMembershipScopeCheck{ScopeIndex: 1, State: "pass", Review: secondReview})
+			// A duplicate account may have independent membership, but an identical
+			// static Key/route is still one configuration, not another backup.
+			secondAccount := out.Scopes[0]
+			secondAccount.Request.AccountID = other.ID
+			otherReview := cloneReview()
+			otherReview.AccountID, otherReview.QualificationEvidence.AccountID = other.ID, other.ID
+			out.Scopes = append(out.Scopes, secondAccount)
+			out.Reconciliation.Changes = append(out.Reconciliation.Changes, ProcurementMembershipChange{AccountID: other.ID, MembershipState: "manual", Operation: "protected", GateState: "pass",
+				Checks: []ProcurementMembershipScopeCheck{{ScopeIndex: 2, State: "pass", Review: otherReview}}})
+			before, err := json.Marshal(out)
+			require.NoError(t, err)
+			out.ObserveCurrentSupply(product, accounts, capacity)
+			wantDistinct := 1
+			if scenario != "same-config" {
+				wantDistinct = 2
+			}
+			require.Equal(t, &ProcurementSupplyLines{QualifiedMembers: 2, DistinctLines: wantDistinct}, out.CurrentSupply.Lines)
+			require.False(t, out.CurrentSupply.Dispatchable)
+			raw, err := json.Marshal(out.CurrentSupply)
+			require.NoError(t, err)
+			for _, private := range []string{"fixture-route-secret-A", "fixture-route-secret-B", "https://route.invalid", fmt.Sprintf("%x", AccountRouteFingerprint(&accounts[0]))} {
+				require.NotContains(t, string(raw), private, "only counts, never route identities, enter the response")
+			}
+			out.CurrentSupply = nil
+			after, err := json.Marshal(out)
+			require.NoError(t, err)
+			require.Equal(t, string(before), string(after), "line observation never changes writer actions or qualification evidence")
 		})
 	}
 }

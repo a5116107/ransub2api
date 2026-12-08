@@ -157,7 +157,8 @@ type ProcurementSupplyObservation struct {
 
 // Counts only. Route identity derives from credentials and proxy settings, so
 // the fingerprint stays an in-memory key and is never serialized or logged.
-// Distinct lines are backups by upstream route, not reserved capacity.
+// Distinct configurations do not prove independent providers, cache domains,
+// per-model backups or free capacity.
 type ProcurementSupplyLines struct {
 	QualifiedMembers int `json:"qualified_members"`
 	DistinctLines    int `json:"distinct_lines"`

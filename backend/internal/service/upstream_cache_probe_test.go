@@ -112,7 +112,7 @@ func TestUpstreamCacheProbeNativeWS(t *testing.T) {
 			if scenario == "key_changed" || scenario == "transport_changed" {
 				var current atomic.Pointer[Account]
 				current.Store(account)
-				svc.accountRepo = &modelTraceRepo{read: func() (*Account, error) { return current.Load(), nil }}
+				svc.accountRepo = &upstreamCacheProbeRepo{read: func(context.Context) (*Account, error) { return current.Load(), nil }}
 				mutate = func() {
 					changed := *account
 					changed.Credentials = map[string]any{"api_key": "changed", "base_url": server.URL, "model_mapping": map[string]any{"public-model": "wire-model"}}

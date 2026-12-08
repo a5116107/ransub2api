@@ -2,12 +2,48 @@ package service
 
 import (
 	"context"
+	"errors"
 	"math"
+	"net/http"
 	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/tidwall/gjson"
 )
+
+type anthropicMessagesCacheAffinityCandidateKey struct{}
+
+type anthropicMessagesCacheAffinityCandidate struct {
+	groupID   int64
+	supported bool
+}
+
+// WithAnthropicMessagesCacheAffinityCandidate keeps only the original group and
+// a text-stream classification, not prompts or predicted upstream options. The
+// final send gate still derives scope from the physical upstream request.
+func WithAnthropicMessagesCacheAffinityCandidate(ctx context.Context, groupID *int64, request *http.Request, payload []byte) context.Context {
+	candidate := anthropicMessagesCacheAffinityCandidate{}
+	if _, authorized := requestGatewaySelection(ctx, groupID, PlatformAnthropic); authorized {
+		candidate.groupID = *groupID
+		fields, valid := availabilityJSONObject(gjson.ParseBytes(payload))
+		if valid && !fields["tools"].Exists() && !fields["tool_choice"].Exists() {
+			scope := availabilityScopeForRequest(request, payload)
+			candidate.supported = scope != nil && scope.Protocol == "messages_http" && scope.Capability == "text" && scope.Stream && upstreamCacheProbeScopeKnown(*scope)
+		}
+	}
+	return context.WithValue(ctx, anthropicMessagesCacheAffinityCandidateKey{}, candidate)
+}
+
+func deferAnthropicCacheSessionBinding(ctx context.Context, groupID *int64, account *Account) bool {
+	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+	candidate, ok := ctx.Value(anthropicMessagesCacheAffinityCandidateKey{}).(anthropicMessagesCacheAffinityCandidate)
+	return ok && candidate.supported && groupID != nil && candidate.groupID == *groupID &&
+		gate != nil && !gate.configUnavailable && gate.groupID == *groupID && gate.platform == PlatformAnthropic &&
+		account != nil && account.ID > 0 && account.Platform == PlatformAnthropic && account.Type == AccountTypeAPIKey &&
+		!account.IsShadow() && !account.HasManagedOpenAIConnections() &&
+		gate.procurementPolicy != nil && gate.procurementPolicy.Validate() == nil && procurementCacheRequired(gate.procurementPolicy)
+}
 
 // Only the original evidence authority may project a current observation.
 // Regions without that authority remain unconfirmed; they never query primary.
@@ -96,6 +132,37 @@ func procurementPreservesSession(ctx context.Context, groupID *int64) bool {
 	candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
 	return candidate.policyKnown && candidate.scope != nil && slices.Contains([]string{"responses_http", "chat_http"}, candidate.scope.Protocol) &&
 		candidate.scope.Capability == "text" && candidate.scope.Stream && billingApplicabilityScopeShapeKnown(*candidate.scope)
+}
+
+// DeferAnthropicCacheSessionBinding prevents a candidate from replacing a
+// healthy cache-product binding before its native Messages request completes.
+func (s *GatewayService) DeferAnthropicCacheSessionBinding(ctx context.Context, groupID *int64, account *Account) bool {
+	return deferAnthropicCacheSessionBinding(ctx, groupID, account)
+}
+
+// CommitAnthropicCacheSessionBinding publishes a successful text-stream
+// takeover only while the request-start binding remains current. Production
+// Redis implements the atomic swap; caches without that capability keep the
+// prior binding rather than accepting a racy read-then-write fallback.
+func (s *GatewayService) CommitAnthropicCacheSessionBinding(ctx context.Context, groupID *int64, sessionHash string, expectedAccountID int64, account *Account) (bool, error) {
+	if !deferAnthropicCacheSessionBinding(ctx, groupID, account) {
+		return false, nil
+	}
+	if sessionHash == "" || expectedAccountID < 0 || s == nil || s.cache == nil {
+		return false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	cache, ok := s.cache.(interface {
+		CompareAndSwapSessionAccountID(context.Context, int64, SessionAccountBindingSwap) (bool, error)
+	})
+	if !ok {
+		return false, errors.New("gateway cache does not support atomic session account swaps")
+	}
+	return cache.CompareAndSwapSessionAccountID(ctx, derefGroupID(groupID), SessionAccountBindingSwap{
+		SessionHash: sessionHash, ExpectedAccountID: expectedAccountID, AccountID: account.ID, TTL: stickySessionTTL,
+	})
 }
 
 func procurementCacheEvidenceCurrent(e *ProcurementCacheScopeEvidence, at time.Time) bool {

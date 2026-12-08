@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -70,6 +71,140 @@ func (f procurementCacheTestReader) ReadProcurementCacheScopeEvidence(ctx contex
 func procurementCachePolicy() *ProcurementPolicy {
 	rate, rounds := .8, 1
 	return &ProcurementPolicy{Version: 10, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "not_required", Availability: "not_required", TextCost: "not_required", ModelBehavior: "not_required", EvidenceTemplate: &domain.ProcurementEvidenceTemplate{Version: 1, Code: "custom"}, Cache: &domain.ProcurementCacheRequirement{Mode: "current_probe", MinTokenHitRate: &rate, MinWarmRounds: &rounds}}
+}
+
+func TestAnthropicCacheAffinityCandidateRequiresNativeTextStream(t *testing.T) {
+	groupID := int64(7)
+	account := &Account{ID: 71, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+	gate := &openAIProfitControlGate{groupID: groupID, platform: PlatformAnthropic, procurementPolicy: procurementCachePolicy()}
+	testCandidate := func(body string) (context.Context, bool) {
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+		request.Header.Set("Anthropic-Version", "2023-06-01")
+		group := &Group{ID: groupID, Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true}
+		base := WithGatewayMessagesSelection(context.WithValue(t.Context(), ctxkey.Group, group), "claude-sonnet-4-5")
+		ctx := WithAnthropicMessagesCacheAffinityCandidate(base, &groupID, request, []byte(body))
+		ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+		return ctx, deferAnthropicCacheSessionBinding(ctx, &groupID, account)
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{name: "text streaming", body: `{"model":"claude-sonnet-4-5","stream":true,"max_tokens":16,"messages":[{"role":"user","content":"fixture"}]}`, want: true},
+		{name: "standard speed", body: `{"model":"claude-sonnet-4-5","stream":true,"speed":"standard","messages":[{"role":"user","content":"fixture"}]}`, want: true},
+		{name: "fast speed", body: `{"model":"claude-opus-4-6","stream":true,"speed":"fast","messages":[{"role":"user","content":"fixture"}]}`, want: true},
+		{name: "visible text history", body: `{"model":"claude-sonnet-4-5","stream":true,"messages":[{"role":"user","content":"fixture"},{"role":"assistant","content":"prior answer"},{"role":"user","content":"continue"}]}`, want: true},
+		{name: "nonstream", body: `{"model":"claude-sonnet-4-5","stream":false,"max_tokens":16,"messages":[{"role":"user","content":"fixture"}]}`},
+		{name: "tool field", body: `{"model":"claude-sonnet-4-5","stream":true,"max_tokens":16,"tools":[],"messages":[{"role":"user","content":"fixture"}]}`},
+		{name: "tool choice", body: `{"model":"claude-sonnet-4-5","stream":true,"max_tokens":16,"tool_choice":{"type":"none"},"messages":[{"role":"user","content":"fixture"}]}`},
+		{name: "file input", body: `{"model":"claude-sonnet-4-5","stream":true,"max_tokens":16,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"fixture"}}]}]}`},
+		{name: "opaque history", body: `{"model":"claude-sonnet-4-5","stream":true,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"private","signature":"opaque"}]},{"role":"user","content":"continue"}]}`},
+		{name: "unknown request option", body: `{"model":"claude-sonnet-4-5","stream":true,"max_tokens":16,"future_option":true,"messages":[{"role":"user","content":"fixture"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, got := testCandidate(tc.body)
+			if tc.name == "text streaming" {
+				candidate, ok := ctx.Value(anthropicMessagesCacheAffinityCandidateKey{}).(anthropicMessagesCacheAffinityCandidate)
+				require.True(t, ok)
+				require.True(t, candidate.supported)
+			}
+			require.Equal(t, tc.want, got)
+			require.False(t, procurementPreservesSession(ctx, &groupID), "native Messages never grants OpenAI binding or scoring behavior")
+		})
+	}
+}
+
+type anthropicCacheBindingCAS struct {
+	*stubGatewayCache
+	swaps []SessionAccountBindingSwap
+	err   error
+}
+
+func (c *anthropicCacheBindingCAS) CompareAndSwapSessionAccountID(_ context.Context, _ int64, swap SessionAccountBindingSwap) (bool, error) {
+	c.swaps = append(c.swaps, swap)
+	return c.err == nil, c.err
+}
+
+func TestAnthropicCacheSessionBindingPoliciesAndCAS(t *testing.T) {
+	for _, scenario := range []string{"new", "takeover", "canceled", "read-only-cache", "write-failed", "negative-owner", "no-cache", "off", "invalid-policy", "unknown-config", "no-gate", "wrong-group", "wrong-platform", "oauth", "parent", "other-account-platform", "no-route-authority", "unknown-request", "other-protocol"} {
+		t.Run(scenario, func(t *testing.T) {
+			group := profitControlTestGroup(7, 1, 0)
+			group.Platform, group.ProcurementPolicy = PlatformAnthropic, procurementCachePolicy()
+			gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, procurementPolicy: group.ProcurementPolicy}
+			base := WithGatewayMessagesSelection(context.WithValue(t.Context(), ctxkey.Group, group), "claude-fixture")
+			request := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			body := []byte(`{"model":"claude-fixture","stream":true,"messages":[{"role":"user","content":"fixture"}]}`)
+			if scenario == "no-route-authority" {
+				base = t.Context()
+			}
+			ctx := WithAnthropicMessagesCacheAffinityCandidate(base, &group.ID, request, body)
+			if scenario == "unknown-request" || scenario == "other-protocol" {
+				if scenario == "other-protocol" {
+					request.URL.Path = "/v1/chat/completions"
+				} else {
+					body = []byte(`{"model":"claude-fixture","stream":true,"future":true}`)
+				}
+				ctx = WithAnthropicMessagesCacheAffinityCandidate(ctx, &group.ID, request, body)
+			}
+			ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+			account := &Account{ID: 72, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+			cache := &anthropicCacheBindingCAS{stubGatewayCache: &stubGatewayCache{}}
+			svc := &GatewayService{cache: cache}
+			expectedAccountID := int64(71)
+			groupID := group.ID
+			wantSwap, wantErr := false, false
+			switch scenario {
+			case "new", "takeover":
+				wantSwap = true
+				if scenario == "new" {
+					expectedAccountID = 0
+				}
+			case "canceled":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+				wantErr = true
+			case "read-only-cache":
+				svc.cache = cache.stubGatewayCache
+				wantErr = true
+			case "write-failed":
+				cache.err, wantSwap, wantErr = errors.New("synthetic CAS failure"), true, true
+			case "negative-owner":
+				expectedAccountID = -1
+			case "no-cache":
+				svc.cache = nil
+			case "off":
+				gate.procurementPolicy.Cache = &domain.ProcurementCacheRequirement{Mode: "not_required"}
+			case "invalid-policy":
+				gate.procurementPolicy.Revision = 0
+			case "unknown-config":
+				gate.configUnavailable = true
+			case "no-gate":
+				ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil))
+			case "wrong-group":
+				groupID++
+			case "wrong-platform":
+				gate.platform = PlatformOpenAI
+			case "oauth":
+				account.Type = AccountTypeOAuth
+			case "parent":
+				parentID := int64(90)
+				account.ParentAccountID = &parentID
+			case "other-account-platform":
+				account.Platform = PlatformGemini
+			}
+			applied, err := svc.CommitAnthropicCacheSessionBinding(ctx, &groupID, "native-session", expectedAccountID, account)
+			require.Equal(t, wantErr, err != nil)
+			require.Equal(t, wantSwap && !wantErr, applied)
+			if !wantSwap {
+				require.Empty(t, cache.swaps)
+				return
+			}
+			require.Equal(t, []SessionAccountBindingSwap{{SessionHash: "native-session", ExpectedAccountID: expectedAccountID, AccountID: account.ID, TTL: stickySessionTTL}}, cache.swaps,
+				"native Messages reuses the exact single-key CAS, never OpenAI prefixes or a fresh owner read")
+		})
+	}
 }
 
 func procurementCacheFixture() (*Account, *ProcurementCacheScopeEvidence) {

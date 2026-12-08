@@ -108,7 +108,7 @@ export function validProcurementSupplyObservation(value: ProcurementManagementPr
     supply.group_id !== value.state.group_id || supply.management_revision !== value.state.revision || !count(supply.policy_revision) ||
     supply.observed_at !== value.observed_at || supply.read_completed_at !== value.read_completed_at || supply.expires_at !== value.expires_at ||
     !Array.isArray(supply.scopes) || supply.scopes.length > 1000 || !['observed', 'expired', 'unavailable'].includes(supply.state)) return false
-  if (supply.state !== 'observed') return supply.scopes.length === 0
+  if (supply.state !== 'observed') return supply.scopes.length === 0 && supply.lines === undefined
   const completed = Date.parse(supply.read_completed_at)
   if (!Number.isFinite(completed) || completed < Date.parse(supply.observed_at) || !(completed < Date.parse(supply.expires_at)) ||
     supply.scopes.length !== value.scopes?.length) return false
@@ -130,6 +130,13 @@ export function validProcurementSupplyObservation(value: ProcurementManagementPr
           !value.review.source_inventory?.accounts.some(a => a.account_id === row.account_id && a.in_product))) return false
     }
   }
+  // Validate optional line counts at the observation boundary, not only when
+  // the caller also asks for issues. Missing data on older backends stays unknown.
+  const lines = supply.lines
+  const qualified = new Set(supply.scopes.filter(s => s.state === 'qualified_member').map(s => s.account_id)).size
+  if (lines !== undefined && (!lines || !count(lines.qualified_members) || !count(lines.distinct_lines) || !count(lines.unknown_identity) ||
+    lines.qualified_members !== qualified || lines.distinct_lines + lines.unknown_identity > qualified ||
+    qualified > lines.unknown_identity && lines.distinct_lines === 0)) return false
   return true
 }
 
@@ -160,12 +167,6 @@ export function validProcurementSupplyIssues(value: ProcurementManagementPreview
       covered.add(scopeIndex)
     }
   }
-  // Line counts must agree with the same snapshot's qualified members; an
-  // older backend without them stays valid and shows lines as unconfirmed.
-  const lines = supply.lines, qualified = new Set(supply.scopes.filter(s => s.state === 'qualified_member').map(s => s.account_id)).size
-  if (lines !== undefined && (!lines || !count(lines.qualified_members) || !count(lines.distinct_lines) || !count(lines.unknown_identity) ||
-    lines.qualified_members !== qualified || lines.distinct_lines + lines.unknown_identity > qualified ||
-    qualified > 0 && lines.distinct_lines + lines.unknown_identity === 0)) return false
   // An empty array must not hide known outstanding scopes. Old/invalid data
   // stays unconfirmed without disabling the original management controls.
   return supply.scopes.every(s => s.state === 'qualified_member' &&

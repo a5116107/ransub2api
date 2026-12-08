@@ -1,12 +1,12 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-D7.4-E1.1本地verified；base3ed669751；28=20done/8open。
-唯一H开发树提交同步；不CI/PR/发行/生产/媒体请求。
-会话主供/原新客分流已确认；原复核同scope供给/UI/API/PG已验。
-跨产品PG17/Redis7/原权限确认、UI418/类型/lint/浏览器通过。
-下一：D7.4-F2三屏；F0待通道；D8组合。
-资格/关系/容量分列，末端撤过期；无固定主供/新状态库/自动写。
+D6.2.6本地verified；base5504347a3；28=20done/8open。
+单H树；不CI/PR/发行/生产/模型及媒体请求。
+Messages成功CAS；失败/取消/读失败/晚到不改绑；三包race/vet已验。
+默认WS文本测试构建已修；保留F0–F3，F1计配置而非独立备用。
+下一：F2三屏/F3收口、D8组合；其他协议接管。
+F0待只读通道；资格/成员/Key容量分列。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -41,8 +41,8 @@ D7.4-E1.1本地verified；base3ed669751；28=20done/8open。
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
 | D5 | in_progress | D5.4.6–.13缓存/WS/函数定义已验；工具往返/实际组/域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
-| D6 | in_progress | Responses/Chat流式HTTP高缓存保留/成功接管已验；其他协议及可证软迁移待验 |
-| D6.2.1/D6.2.3/D6.2.4 | done | 文本健康接管、共享Key只读容量/满额避让与原管理页已验；未发布 |
+| D6 | in_progress | Responses/Chat/Messages文本HTTP成功接管已验；其他协议/可证软迁移待验 |
+| D6.2.1/.3/.4/.6 | done | 文本健康接管、Key容量/避让已验；Messages原生/透传14组HTTP/CAS已验；未发布 |
 | D6.2.2 | done | 后端原生顺序/观察角色、重算隔离/并发/截断与管理HTTP已验；非持续席位/前端界面 |
 | D6.2.5/E1/E1.1 | done | 同scope供给/跨产品分页归并、原产品复核及UI/API/PG/Redis已验；非生产 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -58,7 +58,7 @@ D7.4-E1.1本地verified；base3ed669751；28=20done/8open。
 | D7.4-C2.6–C2.9 | done | 精确/来源auto、按模型保留、1000上限/分页、双产品及PG/API/回退已验；未发布 |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-F0 | blocked | 待只读通道；例为示意 |
-| D7.4-F1 | done | lines汇总；单测/PG/Redis/HTTP已验 |
+| D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
 | D7.4-F2 | open | 供给中心三屏；依F1，类型/lint/浏览器 |
 | D7.4-F3 | open | 旧入口重定向后删；依F2 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |

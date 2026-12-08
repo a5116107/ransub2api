@@ -1105,6 +1105,7 @@ describe('saved-authority reconciliation', () => {
     supply.issues = [{ kind: 'key_capacity_full', state: 'attention', scope_indices: [0] }, { kind: 'evidence_unavailable', state: 'pending', scope_indices: [1] }]
     expect(validProcurementSupplyIssues(value)).toBe(true)
     supply.lines = { qualified_members, distinct_lines, unknown_identity }
+    expect(validProcurementSupplyObservation(value)).toBe(true)
     expect(validProcurementSupplyIssues(value)).toBe(true)
   })
   it.each(['null', 'members-mismatch', 'over-count', 'zero-lines', 'negative', 'fraction', 'missing-field'])('keeps inconsistent line counts unconfirmed: %s', kind => {
@@ -1119,8 +1120,40 @@ describe('saved-authority reconciliation', () => {
     if (kind === 'negative') supply.lines!.unknown_identity = -1
     if (kind === 'fraction') supply.lines!.distinct_lines = 0.5
     if (kind === 'missing-field') delete (supply.lines as Partial<typeof supply.lines>)!.distinct_lines
+    expect(validProcurementSupplyObservation(value)).toBe(false)
     expect(validProcurementSupplyIssues(value)).toBe(false)
     expect(validProcurementManagementReconciliation(value, 2)).toBe(true)
+  })
+  it('rejects line counts that omit known routes when some identities are unknown', () => {
+    const value = currentSupplyPreview(), supply = value.current_supply!
+    const scope = structuredClone(value.scopes![0]!)
+    scope.request.account_id = 10
+    value.scopes!.push(scope)
+    const change = structuredClone(value.reconciliation!.changes[0]!)
+    change.account_id = 10
+    change.checks = [change.checks[0]!]
+    change.checks[0]!.scope_index = 2
+    const review = change.checks[0]!.review!
+    review.account_id = review.qualification_evidence!.account_id = 10
+    review.quality_evidence!.model_behavior!.account_id = 10
+    review.product_procurement!.cache!.evidence!.account_id = 10
+    value.reconciliation!.changes.push(change)
+    value.review.source_inventory!.accounts.push({ ...value.review.source_inventory!.accounts[0]!, account_id: 10 })
+    supply.scopes.push({ ...structuredClone(supply.scopes[0]!), account_id: 10, scope_index: 2 })
+    supply.issues = [{ kind: 'key_capacity_full', state: 'attention', scope_indices: [0, 2] }, { kind: 'evidence_unavailable', state: 'pending', scope_indices: [1] }]
+    supply.lines = { qualified_members: 2, distinct_lines: 1, unknown_identity: 1 }
+    expect(validProcurementSupplyObservation(value)).toBe(true)
+    expect(validProcurementSupplyIssues(value)).toBe(true)
+    supply.lines.distinct_lines = 0
+    expect(validProcurementSupplyObservation(value)).toBe(false)
+    expect(validProcurementSupplyIssues(value)).toBe(false)
+  })
+  it('rejects old line counts on an expired supply snapshot', () => {
+    const value = currentSupplyPreview(), supply = value.current_supply!
+    supply.state = 'expired'; supply.scopes = []
+    expect(validProcurementSupplyObservation(value)).toBe(true)
+    supply.lines = { qualified_members: 1, distinct_lines: 1, unknown_identity: 0 }
+    expect(validProcurementSupplyObservation(value)).toBe(false)
   })
   it('shows a current empty result only for fully covered scopes without an outstanding capacity issue', async () => {
     const value = currentSupplyPreview(), supply = value.current_supply!

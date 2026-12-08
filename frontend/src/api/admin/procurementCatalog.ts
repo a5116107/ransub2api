@@ -289,10 +289,12 @@ export interface ProcurementSupplyObservation {
   issues?: ProcurementSupplyIssue[] | null
   lines?: ProcurementSupplyLines
 }
-// Independent lines are deduplicated server-side by route identity; the
-// identity itself never leaves the backend.
+// Configured routes only, not independent providers, cache domains or capacity.
+// Route identities are deduplicated server-side and never leave the backend.
 export interface ProcurementSupplyLines {
-  qualified_members: number; distinct_lines: number; unknown_identity: number
+  qualified_members: number
+  distinct_lines: number
+  unknown_identity: number
 }
 export interface ProcurementSupplyIssue {
   kind: 'price' | 'account_controls' | 'answer_quality' | 'availability' | 'component_price' | 'model_behavior' |
