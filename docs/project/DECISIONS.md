@@ -7333,3 +7333,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 原服务归一化及实际Gin管理设置保存/读取夹具新增两个漏项往返，保留重复去重、未来路径、旧客户端省略、显式[]与默认。go test -vet=off -p 1 -tags unit ./internal/service ./internal/handler/admin -run '^(TestParseSmartOpsHiddenMenuItems|TestSmartOpsSidebarSettingsRoundTripAndOmission)$' -count=1 -timeout=90s exit0/service1.571s/admin7.492s，supply-f3-menu-api.log；go vet -p 1 -tags unit ./internal/service ./internal/handler/admin exit0/SUPPLY_F3_MENU_VET_OK。仅测试和注释变化，无需重建生产或schema迁移。
 - Edge真实AppSidebar/SmartOpsNav/SmartOpsSidebarSettings与原style/i18n/Pinia，Vite内存入口、原已知权限和开关状态fixture，不发线上请求/不伪造后端保存。中英×管理员/观察员×捕获开关八场景exit0：15设置/默认8、键盘单独隐藏工作台、全部隐藏不留AI/总览且其他菜单保留、全部显示仍尊重捕获开关、工具栏不被侧栏偏好越权、原渠道链接active状态/通知及中英宽窄无溢出；每组0API/0页面错误，输出supply-f3-menu-browser.log/SUPPLY_F3_MENU_BROWSER_OK，两张最终设置截图已目视。后端HTTP持久往返和前端状态交互分别验证，不把fixture当生产登录或跨会话持久设置验收。
 - 9个TS/Vue/Go存活源码排序路径NUL+LF内容SHA256=98db41b3419049149890fbee630e90948477a7ab1f2136d10331c5527f278e36；原位F3合同/STATE同步，未增加28父项分母。脚本stdin、Vite/Edge finally退出，复用依赖/缓存/证据，无新源码目录/脚本/容器/构建副本。F3父项仍开放：优先调度参数、质量计划/作品、缓存手测和渠道利润配置尚未被三屏等价承接，须保留深链/角色后再逐页删除；不因仅有只读结果就删除操作能力。媒体/真实模型/CI/生产均未执行，其他协议/三步启用/全scope和预算混版各自保留。
+
+## 2026-12-08 WS跨轮绑定与F3.2
+- 6933af647：WS连接上下文启用延迟绑定，AfterTurn成功后CAS写入并推进快照owner；1→2→3接管及外部新owner(9)优先测试通过；service/handler unit与race、vet、gofmt通过。
+- 8018288c6：F3.2 ChannelConfiguration/AccountOperations迁入operations，旧路由重定向upstream-overview?view=configuration并保留query/hash/panel/管理员守卫，删除嵌套UpstreamAnalytics。vitest 43/1144、vue-tsc 0、改动17文件eslint 0。
+- 阻塞：本机pnpm未将vue-eslint-parser提升到顶层，lint:check退出2；属依赖安装环境，未改.npmrc/未重装。浏览器验收未做，F3保持in_progress。
