@@ -7369,3 +7369,12 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 本地独立PG/Redis与应用18179已健康，真实登录成功、旧账号深链保持query/hash进入新配置工作台；管理API因首次ADMIN_COMPLIANCE_ACK_REQUIRED返回423。合规电子承诺由用户本人在页面处理，未代签或修改数据库绕过；登录后完整F3.2仍开放。5179后台启动的原宿主拒绝不改工具重试，打包入口18179可用。
 - 本轮image-context递归清理在CreateProcess前被宿主策略拒绝；实际保留H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.4/image-context，7文件/176980156B，owner宿主维护者，释放条件为放行原路径清理；未换工具删除/移动。原临时前端dist和PG/Redis测试资源由生产者正常退出清理，运行中的本地数据、镜像和.3回退保护。
 - go vet -p 1 -tags integration ./internal/repository exit0/R3_RECORD_REGRESSION_VET_OK；临时SQL导出测试已从原文件移除，新增TODO/FIXME/XXX为0，原位两个reader使用同一投影。
+
+
+## 2026-12-09 — R3候选副本四阶段完成与外部验收边界
+
+- 应用源308b90c5968403eefb86a1de6989f77b344d9dc3，候选2.25.5-ransub.4归档SHA256=1eab7dee69597d42344dac656663accabb52cb613b835db8f603bc943763de0e，实际程序SHA256=c611fef6f3a23b091f106c8c1466687a413e143ba7c825b7e77e019e55b56ea0。原发行工具四阶段隔离生产副本最终exit0/passed=true：restored_baseline迁移517→candidate迁移523→rollback旧程序迁移523→candidate_again迁移523；17账号、3分组、配置/原开关及历史账单保留，11类保留表行数与摘要一致。首次及复升工作台6个区块均ready、17.445/13.211秒；并非已经切换生产。
+- 两次候选真实管理API保存禁用检测计划并剥离伪造结果/429字段，supplier_calls=0；内部上传半包仅记录499/9字节，无上游选择/新增账单，小时流量单增且原事件不变。正常退出验证ContentModerationService先于Redis/Evidence；7个副本容器/网络全部按归属回收。最终完整输出沿sub2api-quality-evidence/supply-production-rehearse.log，未运行CI/媒体模型或真实供应商检测。
+- 本地独立18179已运行相同source/version/binary，PG/Redis容器及挂载未换，真实管理员登录成功；管理API423/ADMIN_COMPLIANCE_ACK_REQUIRED由用户本人完成首次合规电子确认后解除。未代签、改表、注入存储或绕守卫。旧账号深链保留query/hash进入工作台已见，确认后的中英/窄屏/键盘/恢复仍待验；5179未启动，不把代理配置称实际可用服务。
+- 统一PR18仍草稿、mergeable；生产acfac9dbf08da0bfa07c6eadb2cb434c80d6217b及公开最新Release v2.25.5-ransub.3未变。Release工作流已恢复active；现production应用与已发行.3无差异，未手动触发发行或测试CI。PR须维护者审核合并，不自合并；合并后才能完成固定源发行、排空切换和线上F3.2。原28项20done/8open保持。
+- 一次性JIT/逐SQL实验分支已从原本机交付helper移除，诊断SQL导出2文件140089B已删除；保留最终新旧全等、回归、构建和副本证据。新本地镜像改从原Dockerfile/发行归档以内存tar打包，未再生成目录副本；前端构建scratch为0。历史宿主拒删image-context 7文件/176980156B原位保留、未换工具重试，归宿主维护者放行清理；生产.3镜像/程序/数据回退材料保护。
