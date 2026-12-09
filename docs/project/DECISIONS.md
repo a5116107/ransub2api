@@ -7378,3 +7378,16 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 本地独立18179已运行相同source/version/binary，PG/Redis容器及挂载未换，真实管理员登录成功；管理API423/ADMIN_COMPLIANCE_ACK_REQUIRED由用户本人完成首次合规电子确认后解除。未代签、改表、注入存储或绕守卫。旧账号深链保留query/hash进入工作台已见，确认后的中英/窄屏/键盘/恢复仍待验；5179未启动，不把代理配置称实际可用服务。
 - 统一PR18仍草稿、mergeable；生产acfac9dbf08da0bfa07c6eadb2cb434c80d6217b及公开最新Release v2.25.5-ransub.3未变。Release工作流已恢复active；现production应用与已发行.3无差异，未手动触发发行或测试CI。PR须维护者审核合并，不自合并；合并后才能完成固定源发行、排空切换和线上F3.2。原28项20done/8open保持。
 - 一次性JIT/逐SQL实验分支已从原本机交付helper移除，诊断SQL导出2文件140089B已删除；保留最终新旧全等、回归、构建和副本证据。新本地镜像改从原Dockerfile/发行归档以内存tar打包，未再生成目录副本；前端构建scratch为0。历史宿主拒删image-context 7文件/176980156B原位保留、未换工具重试，归宿主维护者放行清理；生产.3镜像/程序/数据回退材料保护。
+
+
+## 2026-12-09 — P0生产503/502关联与当前业务恢复验证
+
+- 用户截图14:27–14:33并报告生产不可用，按已授权线上故障修复优先处理，不继续推进未审核PR18。单H树f4ab00a25开工干净、单工作树；线上仍原.3镜像17f1b99e8a6c、APP/PG18/Redis8全部healthy，未OOM/重启。健康200不是业务恢复证据。
+- 实际关联22447/request f3337a55-040f-4ad6-aa26-c818aff3cb89/client 1f0ece2a-7e9d-4bc0-9bb4-980395273667：14:33:47余额DB检查pq取消产生503，不是余额不足；14:34:02一次成功将计费熔断失败数从1清零，未证明熔断长期卡死。22442上游9返回无可用模型渠道500，22441/22445/22446为14/9的502，22444上游自身返回502/admission文案与22449本地准入503分开；不把相同文案当同一原因。日志明确9/14头等待超时、5分钟3次1分钟冷却及实际账号切换。
+- 现场负载26–36/8vCPU；两秒/proc/stat差量CPU steal65.1%（各核57.6–73.7%），CPU压力约64%，内存无压力/尚有约5GiB可用，Redis PONG/无连接拒绝或驱逐，PG26连接/非连接耗尽，未见长期锁阻塞。系统自动更新正在运行；只按/proc PID+启动ticks核定其worker和子进程降nice到19、IO idle，未停升级/改服务/重启/改数据库/禁用计费。首轮短命子进程在读取前退出，部分父进程已降优先级；第二轮原位处理FileNotFound并逐项落盘记录成功，不把首轮异常当全部完成。原nice0恢复记录位于hk2:/opt/sub2api/deploy/backups/production-dec09-resource-priority.json，IO首次修改前的值未完整落盘，当前idle，进程退出即释放；如需提前恢复IO默认，由主机维护者核对；CPU steal来自虚拟机宿主调度，优先级不保证消除外部争用，需云服务商恢复vCPU可用性。
+- 只3个active且schedulable（9/11/14），9/14同上游站点；其余账号停调或error，未擅自恢复/扩大组或取消质量/成本/Key门，不把17账号视为17份合格容量。实际15:19:27发起首条普通文本，日志15:19:47从11切9、15:20:04完整200，首字客户端32.265s；client 4f5720b1-cea1-4c8b-bde6-785c3c701b73有usage/claim/quote各1，证明该次切号与唯一结算，不证明全旧会话可迁移。
+- 公网第一轮从服务器直接HTTPS返回403、零模型完成，与应用内部请求区分；沿已有Windows SOCKS入口重验（不改Cloudflare规则）：真实登录及/admin/usage、/admin/accounts均200（1.469s/1.016s），连续两条gpt-6.1-sol纯文本/低推理/最大64输出均200/有文本/response.completed，首字9.156/9.328s，完整36.734/14.953s。同一Session_id，两次结算账号均11；client caff2047-e86d-4fa9-bb23-51035ef7128c与68ed51cf-adf8-41d3-b65c-6c5f2ac8eb9b各usage/claim/quote=1，没有重复扣账。保留首次服务器403失败，不以其冒称公网仍坏；不以公网两次通过外推长期SLA或全部上游健康。
+- 上述文本请求为本次生产恢复验收的必要实际调用，未做媒体/自动全量检测/CI；余额/定价/账号开关/组/共享Key/数据库数据未人为改写，仅产生实际请求的正常计费。本轮未定位到需要修改源码的确定缺陷，不为资源和供应商故障制造猜测性补丁，未发布.4或自合并PR18。原28项20done/8open、R3及本地18179合规本人确认各自保留，当前P0只闭合已观测的请求和管理API可用范围。
+- 最小脱敏证据沿H:/Root/DevCache/evidence/sub2api-quality-evidence/production-dec09-*：resource-before/trace/correlated、priority、business-before、public-final和post-state。凭据只在进程内，未写入记录/提交；所有本轮验证进程按finally退出，没有本轮源码副本/容器或浏览器长期进程。真实宿主CPU争用持续时，owner为云服务商/服务器管理者；释放条件为宿主恢复足够vCPU执行时间并复核实际业务延迟，不能把升版本/重启/开启停调账号代替该条件。
+
+- 15:45最终独立采样：CPU steal仍59.6%，load1/load5/load15为13.94/14.46/17.41（较现场35.90下降不证明仅由优先级改变导致）；APP/PG/Redis仍原镜像healthy、重启0，未以资源缓解掩盖残留风险。公网结果断言实际输出PUBLIC_2_TURNS_COMPLETE_SINGLE_SETTLEMENT_STICKY_OK；文档diff检查通过，原STATE8144B/94行，现场根因/外部释放条件已保存。
