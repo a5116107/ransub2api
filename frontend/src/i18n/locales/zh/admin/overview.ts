@@ -949,6 +949,8 @@ export default {
         rpmLimit: '每分钟请求数 (RPM)',
         rpmLimitPlaceholder: '0 表示不限制',
         rpmLimitHint: '每用户在本分组每分钟最大请求数，0 = 不限制；一旦设置即接管该用户的限流（覆盖用户级 rpm_limit）',
+        requiredSection: '售卖必填',
+        advancedSection: '高级设置',
         blockSubagents: '禁止子代理',
         blockSubagentsHint: '拒绝带子代理或父线程标识的员工请求（包括自动审查等子代理）。主线程、后台测试和质量运维不受影响；客户端删除这些标识后无法可靠识别。',
         codexCLIOnly: '仅允许 Codex 客户端',

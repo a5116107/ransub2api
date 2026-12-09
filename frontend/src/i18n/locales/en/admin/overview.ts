@@ -967,6 +967,8 @@ export default {
         rpmLimit: 'Requests Per Minute (RPM)',
         rpmLimitPlaceholder: '0 = unlimited',
         rpmLimitHint: 'Max requests per minute for each user in this group; 0 = unlimited. Once set, it takes over per-user rate limiting in this group (overrides the user-level rpm_limit fallback).',
+        requiredSection: 'Required for sale',
+        advancedSection: 'Advanced settings',
         blockSubagents: 'Block subagents',
         blockSubagentsHint: 'Reject employee requests with subagent or parent-thread markers, including automatic review agents. Main threads, admin tests and quality judging remain available. Clients that remove all markers cannot be reliably identified.',
         codexCLIOnly: 'Codex clients only',

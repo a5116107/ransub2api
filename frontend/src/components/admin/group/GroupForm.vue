@@ -157,6 +157,7 @@ const submitCustomEntry = () => {
   }
 };
 
+const showAdvanced = ref(false);
 const reasoningEffortPolicyRef = ref<InstanceType<typeof ReasoningEffortPolicyFields> | null>(null);
 defineExpose({
   validate: () => reasoningEffortPolicyRef.value?.validate?.() ?? true,
@@ -170,6 +171,7 @@ defineExpose({
 
 <template>
   <div class="space-y-5">
+        <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ t("admin.groups.form.requiredSection") }}</h3>
         <div>
           <GroupI18nField
             v-model="form.name"
@@ -206,95 +208,6 @@ defineExpose({
           <p class="input-hint">{{ t(mode === 'create' ? "admin.groups.platformHint" : "admin.groups.platformNotEditable") }}</p>
           <QwenPlatformNotice v-if="mode === 'create' || form.platform === 'qwen'" :user-id="authStore.user?.id" />
         </div>
-        <!-- 从分组复制账号 -->
-        <div v-if="!authStore.isSimpleMode && copyAccountsGroupOptions.length > 0">
-          <div class="mb-1.5 flex items-center gap-1">
-            <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
-              {{ t("admin.groups.copyAccounts.title") }}
-            </label>
-            <div class="group relative inline-flex">
-              <Icon
-                name="questionCircle"
-                size="sm"
-                :stroke-width="2"
-                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
-              />
-              <div
-                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
-              >
-                <div
-                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
-                >
-                  <p class="text-xs leading-relaxed text-gray-300">
-                    {{ t(mode === 'create' ? "admin.groups.copyAccounts.tooltip" : "admin.groups.copyAccounts.tooltipEdit") }}
-                  </p>
-                  <div
-                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
-                  ></div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <!-- 已选分组标签 -->
-          <div
-            v-if="form.copy_accounts_from_group_ids.length > 0"
-            class="flex flex-wrap gap-1.5 mb-2"
-          >
-            <span
-              v-for="groupId in form.copy_accounts_from_group_ids"
-              :key="groupId"
-              class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
-            >
-              {{
-                copyAccountsGroupOptions.find((o) => o.value === groupId)
-                  ?.label || `#${groupId}`
-              }}
-              <button
-                type="button"
-                @click="
-                  form.copy_accounts_from_group_ids =
-                    form.copy_accounts_from_group_ids.filter(
-                      (id) => id !== groupId,
-                    )
-                "
-                class="ml-0.5 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
-              >
-                <Icon name="x" size="xs" />
-              </button>
-            </span>
-          </div>
-          <!-- 分组选择下拉 -->
-          <select
-            class="input"
-            @change="
-              (e) => {
-                const val = Number((e.target as HTMLSelectElement).value);
-                if (
-                  val &&
-                  !form.copy_accounts_from_group_ids.includes(val)
-                ) {
-                  form.copy_accounts_from_group_ids.push(val);
-                }
-                (e.target as HTMLSelectElement).value = '';
-              }
-            "
-          >
-            <option value="">
-              {{ t("admin.groups.copyAccounts.selectPlaceholder") }}
-            </option>
-            <option
-              v-for="opt in copyAccountsGroupOptions"
-              :key="opt.value"
-              :value="opt.value"
-              :disabled="
-                form.copy_accounts_from_group_ids.includes(opt.value)
-              "
-            >
-              {{ opt.label }}
-            </option>
-          </select>
-          <p class="input-hint">{{ t(mode === 'create' ? "admin.groups.copyAccounts.hint" : "admin.groups.copyAccounts.hintEdit") }}</p>
-        </div>
         <template v-if="!authStore.isSimpleMode">
         <div>
           <label class="input-label">{{
@@ -311,77 +224,6 @@ defineExpose({
           />
           <p v-if="mode === 'create'" class="input-hint">{{ t("admin.groups.rateMultiplierHint") }}</p>
         </div>
-        <div>
-          <label class="input-label">{{ t("admin.groups.form.rpmLimit") }}</label>
-          <input
-            v-model.number="form.rpm_limit"
-            type="number"
-            min="0"
-            step="1"
-            class="input"
-            :placeholder="t('admin.groups.form.rpmLimitPlaceholder')"
-          />
-          <p class="input-hint">{{ t("admin.groups.form.rpmLimitHint") }}</p>
-        </div>
-        <GroupAntiDistillationSettings
-          v-if="mode === 'edit' && form.platform === 'openai' && groupId != null"
-          :group-id="groupId"
-          :user-id="authStore.user?.id"
-          :active="active"
-        />
-        <div v-else-if="mode === 'create' && form.platform === 'openai'" class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
-          <div class="flex flex-wrap items-center gap-2">
-            <h4 class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ t("admin.groups.antiDistillation.title") }}</h4>
-            <NewFeatureBadge
-              v-if="authStore.user?.id != null"
-              :notice-id="NEW_FEATURE_NOTICES.groupAntiDistillation"
-              :user-id="authStore.user?.id"
-            />
-          </div>
-          <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.groups.antiDistillation.createHint") }}</p>
-        </div>
-        <div class="flex items-start justify-between gap-4">
-          <div>
-            <label class="input-label">{{ t("admin.groups.form.codexCLIOnly") }}</label>
-            <p class="input-hint">{{ t("admin.groups.form.codexCLIOnlyHint") }}</p>
-          </div>
-          <Toggle
-            :data-testid="`${mode}-codex-cli-only`"
-            :aria-label="t('admin.groups.form.codexCLIOnly')"
-            v-model="form.codex_cli_only"
-          />
-        </div>
-        <div class="flex items-start justify-between gap-4">
-          <div>
-            <label class="input-label">{{ t("admin.groups.form.blockSubagents") }}</label>
-            <p class="input-hint">{{ t("admin.groups.form.blockSubagentsHint") }}</p>
-          </div>
-          <Toggle
-            :data-testid="`${mode}-block-subagents`"
-            :aria-label="t('admin.groups.form.blockSubagents')"
-            v-model="form.block_subagents"
-          />
-        </div>
-        <div class="flex items-start justify-between gap-4">
-          <div>
-            <label class="input-label">{{ t("admin.groups.form.streamOnly") }}</label>
-            <p class="input-hint">{{ t("admin.groups.form.streamOnlyHint") }}</p>
-          </div>
-          <Toggle
-            :data-testid="`${mode}-stream-only`"
-            :aria-label="t('admin.groups.form.streamOnly')"
-            v-model="form.stream_only"
-          />
-        </div>
-        <ReasoningEffortPolicyFields
-          v-if="supportsReasoningEffortPolicyPlatform(form.platform)"
-          ref="reasoningEffortPolicyRef"
-          :id-prefix="`${mode}-group-reasoning`"
-          :platform="form.platform"
-          v-model:max-effort="form.max_reasoning_effort"
-          v-model:over-limit="form.max_reasoning_effort_over_limit"
-          v-model:mappings="form.reasoning_effort_mappings"
-        />
         <div
           v-if="form.subscription_type !== 'subscription'"
           :data-tour="mode === 'create' ? 'group-form-exclusive' : undefined"
@@ -508,7 +350,178 @@ defineExpose({
             </div>
           </div>
         </div>
-
+        </template>
+        <div v-if="!authStore.isSimpleMode" class="border-t pt-4" :data-testid="`${mode}-advanced-section`">
+          <button
+            type="button"
+            class="flex w-full items-center justify-between text-sm font-semibold text-gray-900 dark:text-gray-100"
+            :aria-expanded="showAdvanced"
+            @click="showAdvanced = !showAdvanced"
+          >
+            <span>{{ t("admin.groups.form.advancedSection") }}</span>
+            <Icon :name="showAdvanced ? 'chevronUp' : 'chevronDown'" size="sm" />
+          </button>
+          <div v-show="showAdvanced" class="mt-4 space-y-5">
+        <!-- 从分组复制账号 -->
+        <div v-if="!authStore.isSimpleMode && copyAccountsGroupOptions.length > 0">
+          <div class="mb-1.5 flex items-center gap-1">
+            <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+              {{ t("admin.groups.copyAccounts.title") }}
+            </label>
+            <div class="group relative inline-flex">
+              <Icon
+                name="questionCircle"
+                size="sm"
+                :stroke-width="2"
+                class="cursor-help text-gray-400 transition-colors hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400"
+              />
+              <div
+                class="pointer-events-none absolute bottom-full left-0 z-50 mb-2 w-72 opacity-0 transition-all duration-200 group-hover:pointer-events-auto group-hover:opacity-100"
+              >
+                <div
+                  class="rounded-lg bg-gray-900 p-3 text-white shadow-lg dark:bg-gray-800"
+                >
+                  <p class="text-xs leading-relaxed text-gray-300">
+                    {{ t(mode === 'create' ? "admin.groups.copyAccounts.tooltip" : "admin.groups.copyAccounts.tooltipEdit") }}
+                  </p>
+                  <div
+                    class="absolute -bottom-1.5 left-3 h-3 w-3 rotate-45 bg-gray-900 dark:bg-gray-800"
+                  ></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <!-- 已选分组标签 -->
+          <div
+            v-if="form.copy_accounts_from_group_ids.length > 0"
+            class="flex flex-wrap gap-1.5 mb-2"
+          >
+            <span
+              v-for="groupId in form.copy_accounts_from_group_ids"
+              :key="groupId"
+              class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2.5 py-1 text-xs font-medium text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+            >
+              {{
+                copyAccountsGroupOptions.find((o) => o.value === groupId)
+                  ?.label || `#${groupId}`
+              }}
+              <button
+                type="button"
+                @click="
+                  form.copy_accounts_from_group_ids =
+                    form.copy_accounts_from_group_ids.filter(
+                      (id) => id !== groupId,
+                    )
+                "
+                class="ml-0.5 text-primary-500 hover:text-primary-700 dark:hover:text-primary-200"
+              >
+                <Icon name="x" size="xs" />
+              </button>
+            </span>
+          </div>
+          <!-- 分组选择下拉 -->
+          <select
+            class="input"
+            @change="
+              (e) => {
+                const val = Number((e.target as HTMLSelectElement).value);
+                if (
+                  val &&
+                  !form.copy_accounts_from_group_ids.includes(val)
+                ) {
+                  form.copy_accounts_from_group_ids.push(val);
+                }
+                (e.target as HTMLSelectElement).value = '';
+              }
+            "
+          >
+            <option value="">
+              {{ t("admin.groups.copyAccounts.selectPlaceholder") }}
+            </option>
+            <option
+              v-for="opt in copyAccountsGroupOptions"
+              :key="opt.value"
+              :value="opt.value"
+              :disabled="
+                form.copy_accounts_from_group_ids.includes(opt.value)
+              "
+            >
+              {{ opt.label }}
+            </option>
+          </select>
+          <p class="input-hint">{{ t(mode === 'create' ? "admin.groups.copyAccounts.hint" : "admin.groups.copyAccounts.hintEdit") }}</p>
+        </div>
+        <div>
+          <label class="input-label">{{ t("admin.groups.form.rpmLimit") }}</label>
+          <input
+            v-model.number="form.rpm_limit"
+            type="number"
+            min="0"
+            step="1"
+            class="input"
+            :placeholder="t('admin.groups.form.rpmLimitPlaceholder')"
+          />
+          <p class="input-hint">{{ t("admin.groups.form.rpmLimitHint") }}</p>
+        </div>
+        <GroupAntiDistillationSettings
+          v-if="mode === 'edit' && form.platform === 'openai' && groupId != null"
+          :group-id="groupId"
+          :user-id="authStore.user?.id"
+          :active="active"
+        />
+        <div v-else-if="mode === 'create' && form.platform === 'openai'" class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
+          <div class="flex flex-wrap items-center gap-2">
+            <h4 class="text-sm font-medium text-gray-900 dark:text-gray-100">{{ t("admin.groups.antiDistillation.title") }}</h4>
+            <NewFeatureBadge
+              v-if="authStore.user?.id != null"
+              :notice-id="NEW_FEATURE_NOTICES.groupAntiDistillation"
+              :user-id="authStore.user?.id"
+            />
+          </div>
+          <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.groups.antiDistillation.createHint") }}</p>
+        </div>
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <label class="input-label">{{ t("admin.groups.form.codexCLIOnly") }}</label>
+            <p class="input-hint">{{ t("admin.groups.form.codexCLIOnlyHint") }}</p>
+          </div>
+          <Toggle
+            :data-testid="`${mode}-codex-cli-only`"
+            :aria-label="t('admin.groups.form.codexCLIOnly')"
+            v-model="form.codex_cli_only"
+          />
+        </div>
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <label class="input-label">{{ t("admin.groups.form.blockSubagents") }}</label>
+            <p class="input-hint">{{ t("admin.groups.form.blockSubagentsHint") }}</p>
+          </div>
+          <Toggle
+            :data-testid="`${mode}-block-subagents`"
+            :aria-label="t('admin.groups.form.blockSubagents')"
+            v-model="form.block_subagents"
+          />
+        </div>
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <label class="input-label">{{ t("admin.groups.form.streamOnly") }}</label>
+            <p class="input-hint">{{ t("admin.groups.form.streamOnlyHint") }}</p>
+          </div>
+          <Toggle
+            :data-testid="`${mode}-stream-only`"
+            :aria-label="t('admin.groups.form.streamOnly')"
+            v-model="form.stream_only"
+          />
+        </div>
+        <ReasoningEffortPolicyFields
+          v-if="supportsReasoningEffortPolicyPlatform(form.platform)"
+          ref="reasoningEffortPolicyRef"
+          :id-prefix="`${mode}-group-reasoning`"
+          :platform="form.platform"
+          v-model:max-effort="form.max_reasoning_effort"
+          v-model:over-limit="form.max_reasoning_effort_over_limit"
+          v-model:mappings="form.reasoning_effort_mappings"
+        />
         <div class="border-t pt-4">
           <div class="mb-3 flex items-center justify-between gap-3">
             <div>
@@ -1880,6 +1893,7 @@ defineExpose({
             {{ t("admin.groups.modelRouting.addRule") }}
           </button>
         </div>
-        </template>
+          </div>
+        </div>
   </div>
 </template>
