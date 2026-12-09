@@ -7440,3 +7440,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 测试修正（仅新测试文件）：夹具直接构造 `config.Config`，`LoadBatchEnabled` 为 false，现设为生产默认 true（config.go 默认 `gateway.scheduling.load_batch_enabled=true`）；共享假 repo 补空实现 `SetRateLimited`，修复 429 兜底冷却 panic。
 - 生效边界：`load_batch_enabled=false` 走旧非批量选号路径，不做线路分区，不在 T3 范围；Claude 路径不对观察中账号降权（仅 OpenAI 调度器路径降权）。
 - 仍需另行授权/未覆盖：OpenAI OAuth 429 先同账号重试不经线路排序；单线路灰度启用与生产部署。
+
+## 2026-12-09 — T4：暂留 upstream-overview 重定向链（沿用 F3.2）
+
+- 决定：本期不删除 `router/upstreamWorkbench.ts` 中 `view=configuration` 重定向链及 `UPSTREAM_WORKBENCH_PATH`，菜单（`smartOpsMenu.ts`、`AppSidebar.vue`）与相关路由/导航测试保持不变。
+- 理由：F3.2 约定新页覆盖旧页全部能力前保留重定向；当前供给总览与抽屉（26ef1f88a、f602aa38d）尚未覆盖渠道配置的账号、利润面板入口，且浏览器验收未跑。
+- 解除条件：新总览覆盖 configuration 视图的 accounts/profit 面板，且浏览器走查通过后，原地删除重定向链、改写 4 处硬编码链接，grep 旧路径只剩历史记录。
+- 回滚：无代码改动，无需回滚。
