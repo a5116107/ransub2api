@@ -46,7 +46,7 @@ func (u *lineFailoverUpstream) calls() []int64 {
 	return append([]int64(nil), u.ids...)
 }
 
-func newLineFailoverHandler(t *testing.T, upstream service.HTTPUpstream, enabled bool) *OpenAIGatewayHandler {
+func newLineFailoverHandler(t *testing.T, upstream service.HTTPUpstream, enabled, profitVeto bool) *OpenAIGatewayHandler {
 	t.Helper()
 	groupID := int64(3131)
 	repo := &initialAdmissionRepo{cache: &encryptedHTTPBindingCache{}}
@@ -66,6 +66,18 @@ func newLineFailoverHandler(t *testing.T, upstream service.HTTPUpstream, enabled
 	group := &service.Group{ID: groupID, Platform: service.PlatformOpenAI, Status: service.StatusActive, Hydrated: true,
 		ProcurementSources: &domain.ProcurementSourceSnapshot{Version: 1, ProductGroupID: groupID, PolicyRevision: 4, GroupIDs: []int64{2, 3}, AccountIDs: []int64{10, 11, 12},
 			AccountSourceGroups: map[int64][]int64{10: {2}, 11: {3}, 12: {2}}}}
+	if profitVeto {
+		// Admission ceiling is 0.5*(1-0.1-0.1)=0.4: same-source 12 costs 0.6 and
+		// must be vetoed before any upstream call, so failover falls to 11.
+		group.RateMultiplier, group.ProfitControlEnabled, group.ProfitMinMargin, group.ProfitSafetyBuffer = .5, true, .1, .1
+		for i := range repo.accounts {
+			rate := .1
+			if repo.accounts[i].ID == 12 {
+				rate = .6
+			}
+			repo.accounts[i].RateMultiplier = &rate
+		}
+	}
 	require.NoError(t, json.Unmarshal([]byte(`{"version":6,"revision":4,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"not_required","availability":"not_required","source_group_ids":[2,3]}`), &group.ProcurementPolicy))
 
 	cfg := &config.Config{RunMode: config.RunModeSimple}
@@ -113,7 +125,7 @@ func TestOpenAIResponsesLineFailoverSwitchesWithinSourceLine(t *testing.T) {
 		}{{true, []int64{10, 12}}, {false, []int64{10, 11}}} {
 			t.Run(fmt.Sprintf("%s/enabled=%t", name, tc.enabled), func(t *testing.T) {
 				upstream := &lineFailoverUpstream{fail: fail}
-				h := newLineFailoverHandler(t, upstream, tc.enabled)
+				h := newLineFailoverHandler(t, upstream, tc.enabled, false)
 				c, rec := newExcelBPSFailoverTestContext(context.Background(), false)
 				h.Responses(c)
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -121,4 +133,21 @@ func TestOpenAIResponsesLineFailoverSwitchesWithinSourceLine(t *testing.T) {
 			})
 		}
 	}
+}
+
+// T3 acceptance: line ordering never bypasses the profit gate. Same-source 12
+// is over the admission ceiling, so it is vetoed without an upstream call and
+// the switch lands on 11.
+func TestOpenAIResponsesLineFailoverRespectsProfitVeto(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	enableGrokMediaValidationTestScheduler(t)
+	upstream := &lineFailoverUpstream{fail: func() (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"error":{"code":"server_error","message":"fixture upstream unavailable"}}`))}, nil
+	}}
+	h := newLineFailoverHandler(t, upstream, true, true)
+	c, rec := newExcelBPSFailoverTestContext(context.Background(), false)
+	h.Responses(c)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []int64{10, 11}, upstream.calls(), "vetoed same-source account must not reach upstream")
 }
