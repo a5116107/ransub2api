@@ -59,7 +59,8 @@ R3/PR18待审核，生产仍.3；28=20/8。
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
 | D7.4-F2 | done | 三屏/窄屏/撤证恢复及测试/lint/Edge已验，非生产 |
 | D7.4-F3 | in_progress | F3.1/F3.2代码已验；真实登录中英/窄屏/键盘/失败待R3 |
-| L-T1/L-T2 | done | 线路只读派生、五状态+supply/overview；单测/vet过；无迁移 |
+| L-T1/T2 | done | 只读线路/五状态overview；单测vet；无迁移 |
+| L-T4 | partial | 总览抽屉已交；跳转留F3.2；lint浏览器待 |
 | L-T3 | done | 双路径故障/否决/粘性及缓存计费已验；灰度/部署待授权 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
 | D7.4-B2.7–B2.19 | done | HTTP/WS分项/售价/工具计费边界已验；映射/附加费开放 |
@@ -93,5 +94,5 @@ R3/PR18待审核，生产仍.3；28=20/8。
 - Windows符号链接待宿主开放；Linux已过。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
-- 宿主拒删：旧dist/构建/草稿、temp/浏览器脚本、C2.6/C2.7日志及C1.2.10图；详DECISIONS，待宿主释放，不重试。
+- 宿主拒删旧dist/构建/草稿/temp/脚本/C2.6/7日志/C1.2.10图；详DECISIONS，不重试。
 - handler真实Redis测试需≥6，本机3.0.504，HEAD同败，待宿主升级。
