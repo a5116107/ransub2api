@@ -60,7 +60,7 @@ R3/PR18待审核，生产仍.3；28=20/8。
 | D7.4-F2 | done | 三屏/窄屏/撤证恢复及测试/lint/Edge已验，非生产 |
 | D7.4-F3 | in_progress | F3.1/F3.2代码已验；真实登录中英/窄屏/键盘/失败待R3 |
 | L-T1/L-T2 | done | 线路只读派生、五状态+supply/overview；单测/vet过；无迁移 |
-| L-T3 | partial | 开关内同源切号顺序/4切号点，单测/回归过；降权/故障例/Claude待做 |
+| L-T3 | partial | 同源顺序/降权/故障例过；Claude/缓存计费待做 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
 | D7.4-B2.7–B2.19 | done | HTTP/WS分项/售价/工具计费边界已验；映射/附加费开放 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
