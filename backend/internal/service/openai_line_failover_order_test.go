@@ -147,22 +147,22 @@ func TestOpenAILineFailoverResolveDisabledOrNoPrevious(t *testing.T) {
 		t.Fatalf("without previous account: got %+v, want nil", got)
 	}
 	off := &OpenAIGatewayService{cfg: &config.Config{}}
-	ctx := WithOpenAILineFailoverPreviousAccount(context.Background(), 1)
+	ctx := WithLineFailoverPreviousAccount(context.Background(), 1)
 	if got := off.resolveLineFailoverOrder(ctx, &listed, PlatformOpenAI, ""); got != nil {
 		t.Fatalf("switch off: got %+v, want nil", got)
 	}
 }
 
-func TestOpenAILineFailoverPreviousAccountContext(t *testing.T) {
-	if got := openAILineFailoverPreviousAccountFromContext(context.Background()); got != 0 {
+func TestLineFailoverPreviousAccountContext(t *testing.T) {
+	if got := lineFailoverPreviousAccountFromContext(context.Background()); got != 0 {
 		t.Fatalf("empty ctx = %d", got)
 	}
-	ctx := WithOpenAILineFailoverPreviousAccount(context.Background(), 42)
-	if got := openAILineFailoverPreviousAccountFromContext(ctx); got != 42 {
+	ctx := WithLineFailoverPreviousAccount(context.Background(), 42)
+	if got := lineFailoverPreviousAccountFromContext(ctx); got != 42 {
 		t.Fatalf("ctx = %d, want 42", got)
 	}
-	ctx = WithOpenAILineFailoverPreviousAccount(ctx, 0)
-	if got := openAILineFailoverPreviousAccountFromContext(ctx); got != 0 {
+	ctx = WithLineFailoverPreviousAccount(ctx, 0)
+	if got := lineFailoverPreviousAccountFromContext(ctx); got != 0 {
 		t.Fatalf("cleared ctx = %d, want 0", got)
 	}
 }
@@ -188,7 +188,7 @@ func TestOpenAILineFailoverResolveFromSnapshot(t *testing.T) {
 		return &domain.ProcurementSourceSnapshot{Version: 1, ProductGroupID: 7, PolicyRevision: 4, GroupIDs: []int64{2, 3}, AccountIDs: []int64{10, 11, 12},
 			AccountSourceGroups: map[int64][]int64{10: {2}, 11: {3}, 12: {2, 3}}}
 	}
-	ctx := WithOpenAILineFailoverPreviousAccount(context.Background(), 10)
+	ctx := WithLineFailoverPreviousAccount(context.Background(), 10)
 
 	o := lineFailoverResolveService(t, valid(), nil, nil).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, "")
 	if o == nil {
@@ -198,7 +198,7 @@ func TestOpenAILineFailoverResolveFromSnapshot(t *testing.T) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
 
-	unknown := WithOpenAILineFailoverPreviousAccount(context.Background(), 99)
+	unknown := WithLineFailoverPreviousAccount(context.Background(), 99)
 	if got := lineFailoverResolveService(t, valid(), nil, nil).resolveLineFailoverOrder(unknown, &groupID, PlatformOpenAI, ""); got != nil {
 		t.Fatalf("unmapped previous account: got %+v, want nil", got)
 	}
@@ -226,7 +226,7 @@ func TestOpenAILineFailoverSelectPrefersSameSourceAfterFailure(t *testing.T) {
 		AccountSourceGroups: map[int64][]int64{10: {2}, 11: {3}, 12: {2}}}
 	groupID := int64(7)
 	failed := map[int64]struct{}{10: {}}
-	ctx := WithOpenAILineFailoverPreviousAccount(context.Background(), 10)
+	ctx := WithLineFailoverPreviousAccount(context.Background(), 10)
 
 	for _, tc := range []struct {
 		name    string
@@ -275,7 +275,7 @@ func TestOpenAILineFailoverSelectHonorsProfitVeto(t *testing.T) {
 	sources := &domain.ProcurementSourceSnapshot{Version: 1, ProductGroupID: 7, PolicyRevision: 4, GroupIDs: []int64{2, 3}, AccountIDs: []int64{10, 11, 12},
 		AccountSourceGroups: map[int64][]int64{10: {2}, 11: {3}, 12: {2}}}
 	groupID := int64(7)
-	ctx := WithOpenAILineFailoverPreviousAccount(profitControlTestCtx(profitControlTestGroup(7, 0.5, 0)), 10)
+	ctx := WithLineFailoverPreviousAccount(profitControlTestCtx(profitControlTestGroup(7, 0.5, 0)), 10)
 
 	snap := &openAISnapshotCacheStub{accountsByID: map[int64]*Account{}}
 	for i := range accounts {
@@ -298,5 +298,31 @@ func TestOpenAILineFailoverSelectHonorsProfitVeto(t *testing.T) {
 	}
 	if selection.ReleaseFunc != nil {
 		selection.ReleaseFunc()
+	}
+}
+
+func TestLineFailoverPartitionLoadsAndAccounts(t *testing.T) {
+	o := &openAILineFailoverOrder{previousGroups: []int64{2}, accountGroups: map[int64][]int64{11: {3}, 12: {2}, 13: {2}}}
+	acc := func(id int64) *Account { return &Account{ID: id} }
+	loads := []accountWithLoad{{account: acc(11)}, {account: acc(12)}, {account: acc(13)}}
+	phases := o.partitionLoads(loads)
+	if len(phases) != 2 || len(phases[0]) != 2 || phases[0][0].account.ID != 12 || phases[0][1].account.ID != 13 || phases[1][0].account.ID != 11 {
+		t.Fatalf("unexpected phases: %+v", phases)
+	}
+	got := o.partitionAccounts([]*Account{acc(11), acc(12), acc(13)})
+	if got[0].ID != 12 || got[1].ID != 13 || got[2].ID != 11 {
+		t.Fatalf("unexpected order: %d %d %d", got[0].ID, got[1].ID, got[2].ID)
+	}
+}
+
+func TestLineFailoverPartitionNilKeepsOrder(t *testing.T) {
+	var o *openAILineFailoverOrder
+	loads := []accountWithLoad{{account: &Account{ID: 1}}, {account: &Account{ID: 2}}}
+	if phases := o.partitionLoads(loads); len(phases) != 1 || len(phases[0]) != 2 {
+		t.Fatalf("nil order must keep one phase: %+v", phases)
+	}
+	accs := []*Account{{ID: 1}, {ID: 2}}
+	if got := o.partitionAccounts(accs); got[0].ID != 1 || got[1].ID != 2 {
+		t.Fatalf("nil order must keep order")
 	}
 }

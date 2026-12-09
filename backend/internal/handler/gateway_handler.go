@@ -546,6 +546,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
 					case FailoverContinue:
+						c.Request = c.Request.WithContext(service.WithLineFailoverPreviousAccount(c.Request.Context(), account.ID))
 						continue
 					case FailoverExhausted:
 						h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformGemini, streamStarted)
@@ -1145,6 +1146,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						// 本次尝试已确定性失败，立即释放该账号的会话注册
 						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 						delete(sessionSlotAccounts, account.ID)
+						c.Request = c.Request.WithContext(service.WithLineFailoverPreviousAccount(c.Request.Context(), account.ID))
 						continue
 					case FailoverExhausted:
 						h.handleFailoverExhausted(c, fs.LastFailoverErr, account.Platform, streamStarted)

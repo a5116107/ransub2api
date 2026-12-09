@@ -13,22 +13,22 @@ import (
 // no candidate is added or removed. Disabled unless the product group is listed
 // in gateway.openai_scheduler.line_failover_order_group_ids.
 
-type openAILineFailoverPreviousAccountKey struct{}
+type lineFailoverPreviousAccountKey struct{}
 
-// WithOpenAILineFailoverPreviousAccount records the account whose upstream
-// attempt just failed over. Non-positive IDs clear the hint.
-func WithOpenAILineFailoverPreviousAccount(ctx context.Context, accountID int64) context.Context {
+// WithLineFailoverPreviousAccount records the account whose upstream attempt
+// just failed over (OpenAI and Claude paths). Non-positive IDs clear the hint.
+func WithLineFailoverPreviousAccount(ctx context.Context, accountID int64) context.Context {
 	if ctx == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, openAILineFailoverPreviousAccountKey{}, accountID)
+	return context.WithValue(ctx, lineFailoverPreviousAccountKey{}, accountID)
 }
 
-func openAILineFailoverPreviousAccountFromContext(ctx context.Context) int64 {
+func lineFailoverPreviousAccountFromContext(ctx context.Context) int64 {
 	if ctx == nil {
 		return 0
 	}
-	id, _ := ctx.Value(openAILineFailoverPreviousAccountKey{}).(int64)
+	id, _ := ctx.Value(lineFailoverPreviousAccountKey{}).(int64)
 	return id
 }
 
@@ -49,12 +49,18 @@ func (s *OpenAIGatewayService) resolveLineFailoverOrder(ctx context.Context, gro
 	if !s.lineFailoverOrderEnabled(groupID, platform, imageCapability) {
 		return nil
 	}
-	previous := openAILineFailoverPreviousAccountFromContext(ctx)
+	return resolveLineFailoverOrderFromSnapshot(ctx, s.schedulerSnapshot, *groupID)
+}
+
+// resolveLineFailoverOrderFromSnapshot resolves the failed account's approved
+// source groups for a product group; shared by the OpenAI and Claude paths.
+func resolveLineFailoverOrderFromSnapshot(ctx context.Context, snapshot *SchedulerSnapshotService, groupID int64) *openAILineFailoverOrder {
+	previous := lineFailoverPreviousAccountFromContext(ctx)
 	if previous <= 0 {
 		return nil
 	}
-	// Same reader as the OpenAI profit gate: snapshot only, no repository fallback.
-	read := procurementPolicyGroupReader(s.schedulerSnapshot, nil, *groupID)
+	// Same reader as the profit gate: snapshot only, no repository fallback.
+	read := procurementPolicyGroupReader(snapshot, nil, groupID)
 	if read == nil {
 		return nil
 	}
@@ -98,6 +104,52 @@ func (o *openAILineFailoverOrder) split(order []openAIAccountCandidateScore, dem
 		}
 	}
 	return same, other, len(same) > 0 && len(other) > 0
+}
+
+// resolveGatewayLineFailoverOrder is the Claude/Gemini load-aware counterpart,
+// gated by gateway.scheduling.line_failover_order_group_ids.
+func (s *GatewayService) resolveGatewayLineFailoverOrder(ctx context.Context, groupID *int64) *openAILineFailoverOrder {
+	if s == nil || s.cfg == nil || groupID == nil || !slices.Contains(s.cfg.Gateway.Scheduling.LineFailoverOrderGroupIDs, *groupID) {
+		return nil
+	}
+	return resolveLineFailoverOrderFromSnapshot(ctx, s.schedulerSnapshot, *groupID)
+}
+
+// partitionLoads returns the load-aware selection phases: same-source first,
+// then the rest. A single phase keeps the current behavior.
+func (o *openAILineFailoverOrder) partitionLoads(loads []accountWithLoad) [][]accountWithLoad {
+	if o == nil {
+		return [][]accountWithLoad{loads}
+	}
+	var same, other []accountWithLoad
+	for _, l := range loads {
+		if l.account != nil && o.sharesSource(l.account.ID) {
+			same = append(same, l)
+		} else {
+			other = append(other, l)
+		}
+	}
+	if len(same) == 0 || len(other) == 0 {
+		return [][]accountWithLoad{loads}
+	}
+	return [][]accountWithLoad{same, other}
+}
+
+// partitionAccounts stably moves same-source accounts ahead of the rest.
+func (o *openAILineFailoverOrder) partitionAccounts(accounts []*Account) []*Account {
+	if o == nil {
+		return accounts
+	}
+	same := make([]*Account, 0, len(accounts))
+	other := make([]*Account, 0, len(accounts))
+	for _, acc := range accounts {
+		if acc != nil && o.sharesSource(acc.ID) {
+			same = append(same, acc)
+		} else {
+			other = append(other, acc)
+		}
+	}
+	return append(same, other...)
 }
 
 // apply stably moves same-source candidates ahead of the rest.
