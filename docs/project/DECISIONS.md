@@ -7399,3 +7399,14 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 发现 104,857,582 字节的旧日志已从目录删除但仍被生产进程 FD 4 持有；同名 `.gz` 文件完整，解压后 SHA-256 与该句柄完全一致（`de18aa507422d24c038d4af68f8dd2a0d969c06eb25c6c37031cab8cec36eb90`）。只截断该已删除重复句柄，保留 gzip 归档及当前日志；FD 的 O_APPEND 标志保持，未停止或重启服务，实际可用空间增加 `104,861,696` 字节。
 - 清理前后 `df` 可用空间由 `6,149,738,496` 增至 `7,403,200,512` 字节（观察增加 `1,253,462,016` 字节；Docker 共享层与同期业务写入使其不等于候选文件逻辑大小之和）。Docker image reclaimable 从 `1.048GB` 变为 `661.8MB`；不对保留的 `.2` 回退镜像、通用 Python 镜像或 PG/Redis 活跃镜像运行 prune。
 - 验收：6 个容器 ID 未变、全部 healthy；Sub2API `/health` 为 200；当前 `.3` 镜像与 `.2` 回退镜像仍在；gzip 归档完整。数据库转储/历史恢复目录（约 20GB）、PG/Redis 数据、系统更新与 apt/journal 缓存均未修改；数据库备份没有明确保留/轮替策略，继续保留。宿主拒绝清理的 H 盘历史证据仍按原记录等待宿主释放。
+
+## 2026-12-09 — T3 线路内切号顺序（OpenAI/Qwen，配置开关）
+
+- 只对配置项 `gateway.openai_scheduler.line_failover_order_group_ids` 列出的产品分组生效，名单为空即保持原行为。名单最多 100 个，且只能是正 ID。图片请求和非 OpenAI/Qwen 平台不生效。回滚方式：清空这份名单即可，不需要迁移，也不新建表或 ID。
+- 规则：真实切号后，handler 把失败账号写入请求 context。共有 4 处切号点：Responses 和 Chat Completions 两条 HTTP 选号循环、WS 切号、WS 未发送轮次。未发送轮次中保留原账号的情况不写入。下一轮选号只做一次稳定分区：与失败账号共享已批准来源分组的候选排在前面，其余候选排在后面，两个分区内部原有的粘性、优先级、BPS、compact 和溢出顺序都不变，候选不增不减。来源分组数据只读调度快照（与 OpenAI 利润门用同一个读取函数，不回退到数据库），快照无效时不调整顺序。
+- 不改的部分：错误分类、切号上限、利润门、粘性键（沿用现有分组身份）。
+- 证据：
+  - `go build ./internal/... ./cmd/...`、`go vet` 均通过。
+  - `go test ./internal/service/ -run 'LineFailover|OpenAIAccountScheduler'` 通过，覆盖稳定分区、无操作的情况、开关判断和 context 读写。
+  - `go test ./internal/handler/ -run 'OpenAI|Failover'` 通过。
+- 仍未完成：观察中的分组降权；5xx、429、超时、利润否决的端到端切号用例；Claude 路径。灰度在单条线路上启用需要另行配置；生产部署需要另行授权。

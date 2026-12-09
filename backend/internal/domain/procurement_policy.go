@@ -466,6 +466,10 @@ type ProcurementSourceSnapshot struct {
 	PolicyRevision int64   `json:"policy_revision"`
 	GroupIDs       []int64 `json:"group_ids"`
 	AccountIDs     []int64 `json:"account_ids"`
+	// AccountSourceGroups maps an approved account to the sorted source groups
+	// that contain it. Local-only (never serialized) so the regional contract is
+	// unchanged; nil means unavailable and disables same-source failover order.
+	AccountSourceGroups map[int64][]int64 `json:"-"`
 }
 
 func (s *ProcurementSourceSnapshot) UnmarshalJSON(raw []byte) error {
@@ -487,6 +491,12 @@ func (s *ProcurementSourceSnapshot) Clone() *ProcurementSourceSnapshot {
 	}
 	next := *s
 	next.GroupIDs, next.AccountIDs = slices.Clone(s.GroupIDs), slices.Clone(s.AccountIDs)
+	if s.AccountSourceGroups != nil {
+		next.AccountSourceGroups = make(map[int64][]int64, len(s.AccountSourceGroups))
+		for id, groups := range s.AccountSourceGroups {
+			next.AccountSourceGroups[id] = slices.Clone(groups)
+		}
+	}
 	return &next
 }
 
@@ -504,6 +514,16 @@ func (s *ProcurementSourceSnapshot) ValidateFor(groupID int64, p *ProcurementPol
 	for i, id := range s.AccountIDs {
 		if id < 1 || id > MaxProcurementPolicyRevision || i > 0 && id <= s.AccountIDs[i-1] {
 			return errors.New("invalid procurement source members")
+		}
+	}
+	for id, groups := range s.AccountSourceGroups {
+		if _, ok := slices.BinarySearch(s.AccountIDs, id); !ok || len(groups) == 0 {
+			return errors.New("invalid procurement source membership map")
+		}
+		for i, g := range groups {
+			if !slices.Contains(s.GroupIDs, g) || i > 0 && g <= groups[i-1] {
+				return errors.New("invalid procurement source membership map")
+			}
 		}
 	}
 	return nil

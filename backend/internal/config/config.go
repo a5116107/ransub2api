@@ -1695,6 +1695,9 @@ type GatewayOpenAISchedulerConfig struct {
 	// StrictSessionAffinityGroupIDs pins text sessions in these groups to one
 	// account for the sticky TTL, including failures and capacity pressure.
 	StrictSessionAffinityGroupIDs []int64 `mapstructure:"strict_session_affinity_group_ids"`
+	// LineFailoverOrderGroupIDs enables line-scoped failover ordering (same
+	// source group first) for these product groups. Empty keeps current order.
+	LineFailoverOrderGroupIDs []int64 `mapstructure:"line_failover_order_group_ids"`
 	// StickyEscapeEnabled: 是否允许 session_hash sticky 在账号健康度劣化时临时逃逸
 	StickyEscapeEnabled bool `mapstructure:"sticky_escape_enabled"`
 	// StickyEscapeTTFTMs: TTFT EWMA 超过该阈值时跳过 sticky
@@ -4083,6 +4086,14 @@ func (c *Config) Validate() error {
 	for _, id := range c.Gateway.OpenAIScheduler.StrictSessionAffinityGroupIDs {
 		if id <= 0 {
 			return fmt.Errorf("gateway.openai_scheduler.strict_session_affinity_group_ids must contain positive IDs")
+		}
+	}
+	if len(c.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs) > 100 {
+		return fmt.Errorf("gateway.openai_scheduler.line_failover_order_group_ids supports at most 100 groups")
+	}
+	for _, id := range c.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs {
+		if id <= 0 {
+			return fmt.Errorf("gateway.openai_scheduler.line_failover_order_group_ids must contain positive IDs")
 		}
 	}
 	if c.Gateway.OpenAIScheduler.StickyEscapeTTFTMs <= 0 {

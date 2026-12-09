@@ -2665,6 +2665,11 @@ func TestValidateConfig_OpenAIWSRules(t *testing.T) {
 			wantErr: "gateway.openai_scheduler.strict_session_affinity_group_ids",
 		},
 		{
+			name:    "line failover order group IDs must be positive",
+			mutate:  func(c *Config) { c.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs = []int64{0} },
+			wantErr: "gateway.openai_scheduler.line_failover_order_group_ids",
+		},
+		{
 			name:    "sticky_escape_error_rate 不能小于 0",
 			mutate:  func(c *Config) { c.Gateway.OpenAIScheduler.StickyEscapeErrorRate = -0.1 },
 			wantErr: "gateway.openai_scheduler.sticky_escape_error_rate",

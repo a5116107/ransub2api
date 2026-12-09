@@ -1,0 +1,130 @@
+package service
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+)
+
+func lineFailoverCandidates(ids ...int64) []openAIAccountCandidateScore {
+	out := make([]openAIAccountCandidateScore, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, openAIAccountCandidateScore{account: &Account{ID: id}})
+	}
+	return out
+}
+
+func lineFailoverIDs(order []openAIAccountCandidateScore) []int64 {
+	ids := make([]int64, 0, len(order))
+	for _, c := range order {
+		if c.account == nil {
+			ids = append(ids, 0)
+			continue
+		}
+		ids = append(ids, c.account.ID)
+	}
+	return ids
+}
+
+func TestOpenAILineFailoverOrderApplyStablePartition(t *testing.T) {
+	o := &openAILineFailoverOrder{
+		previousGroups: []int64{10, 20},
+		accountGroups: map[int64][]int64{
+			1: {10},
+			2: {30},
+			3: {5, 20},
+			4: {30},
+			5: {10},
+		},
+	}
+	in := lineFailoverCandidates(2, 1, 4, 3, 6, 5)
+	in = append(in, openAIAccountCandidateScore{})
+	got := lineFailoverIDs(o.apply(in))
+	want := []int64{1, 3, 5, 2, 4, 6, 0}
+	if !slices.Equal(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+}
+
+func TestOpenAILineFailoverOrderApplyNoop(t *testing.T) {
+	o := &openAILineFailoverOrder{previousGroups: []int64{10}, accountGroups: map[int64][]int64{1: {10}, 2: {10}}}
+	cases := map[string]struct {
+		order *openAILineFailoverOrder
+		in    []int64
+	}{
+		"nil order": {nil, []int64{3, 1, 2}},
+		"single":    {o, []int64{1}},
+		"all same":  {o, []int64{2, 1}},
+		"none same": {o, []int64{4, 3}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := lineFailoverIDs(tc.order.apply(lineFailoverCandidates(tc.in...)))
+			if !slices.Equal(got, tc.in) {
+				t.Fatalf("order = %v, want unchanged %v", got, tc.in)
+			}
+		})
+	}
+}
+
+func TestOpenAILineFailoverOrderEnabledGate(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs = []int64{7}
+	svc := &OpenAIGatewayService{cfg: cfg}
+	listed, unlisted := int64(7), int64(8)
+	cases := []struct {
+		name     string
+		svc      *OpenAIGatewayService
+		group    *int64
+		platform string
+		image    OpenAIImagesCapability
+		want     bool
+	}{
+		{"listed openai", svc, &listed, PlatformOpenAI, "", true},
+		{"listed qwen", svc, &listed, PlatformQwen, "", true},
+		{"unlisted", svc, &unlisted, PlatformOpenAI, "", false},
+		{"nil group", svc, nil, PlatformOpenAI, "", false},
+		{"other platform", svc, &listed, PlatformAnthropic, "", false},
+		{"image request", svc, &listed, PlatformOpenAI, OpenAIImagesCapability("image"), false},
+		{"nil cfg", &OpenAIGatewayService{}, &listed, PlatformOpenAI, "", false},
+		{"empty list", &OpenAIGatewayService{cfg: &config.Config{}}, &listed, PlatformOpenAI, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.svc.lineFailoverOrderEnabled(tc.group, tc.platform, tc.image); got != tc.want {
+				t.Fatalf("enabled = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenAILineFailoverResolveDisabledOrNoPrevious(t *testing.T) {
+	listed := int64(7)
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs = []int64{7}
+	svc := &OpenAIGatewayService{cfg: cfg}
+	if got := svc.resolveLineFailoverOrder(context.Background(), &listed, PlatformOpenAI, ""); got != nil {
+		t.Fatalf("without previous account: got %+v, want nil", got)
+	}
+	off := &OpenAIGatewayService{cfg: &config.Config{}}
+	ctx := WithOpenAILineFailoverPreviousAccount(context.Background(), 1)
+	if got := off.resolveLineFailoverOrder(ctx, &listed, PlatformOpenAI, ""); got != nil {
+		t.Fatalf("switch off: got %+v, want nil", got)
+	}
+}
+
+func TestOpenAILineFailoverPreviousAccountContext(t *testing.T) {
+	if got := openAILineFailoverPreviousAccountFromContext(context.Background()); got != 0 {
+		t.Fatalf("empty ctx = %d", got)
+	}
+	ctx := WithOpenAILineFailoverPreviousAccount(context.Background(), 42)
+	if got := openAILineFailoverPreviousAccountFromContext(ctx); got != 42 {
+		t.Fatalf("ctx = %d, want 42", got)
+	}
+	ctx = WithOpenAILineFailoverPreviousAccount(ctx, 0)
+	if got := openAILineFailoverPreviousAccountFromContext(ctx); got != 0 {
+		t.Fatalf("cleared ctx = %d, want 0", got)
+	}
+}

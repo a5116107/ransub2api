@@ -105,6 +105,8 @@ type OpenAIAccountScheduleRequest struct {
 	// and compact_model_mapping; native remote compaction v2 leaves it false.
 	RequireCompact bool
 	ExcludedIDs    map[int64]struct{}
+	// lineFailoverOrder is nil unless line-scoped failover ordering applies.
+	lineFailoverOrder *openAILineFailoverOrder
 }
 
 type OpenAIAccountScheduleDecision struct {
@@ -1513,7 +1515,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	return plan
 }
 
-func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
+func (s *defaultOpenAIAccountScheduler) buildOpenAIRankedSelectionOrder(
 	req OpenAIAccountScheduleRequest,
 	plan openAIAccountLoadPlan,
 ) []openAIAccountCandidateScore {
@@ -3190,6 +3192,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		RequiredImageCapability: requiredImageCapability,
 		RequireCompact:          requireCompact,
 		ExcludedIDs:             excludedIDs,
+		lineFailoverOrder:       s.resolveLineFailoverOrder(ctx, groupID, platform, requiredImageCapability),
 	})
 }
 

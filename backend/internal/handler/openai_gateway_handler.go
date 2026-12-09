@@ -1434,7 +1434,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					c.Request = c.Request.WithContext(service.WithOpenAISameAccountRetry(c.Request.Context(), 0, nil))
+					c.Request = c.Request.WithContext(service.WithOpenAILineFailoverPreviousAccount(service.WithOpenAISameAccountRetry(c.Request.Context(), 0, nil), account.ID))
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
@@ -2089,7 +2089,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					c.Request = c.Request.WithContext(service.WithOpenAISameAccountRetry(c.Request.Context(), 0, nil))
+					c.Request = c.Request.WithContext(service.WithOpenAILineFailoverPreviousAccount(service.WithOpenAISameAccountRetry(c.Request.Context(), 0, nil), account.ID))
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
@@ -3574,7 +3574,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
-		ctx = service.WithOpenAISameAccountRetry(ctx, 0, nil)
+		ctx = service.WithOpenAILineFailoverPreviousAccount(service.WithOpenAISameAccountRetry(ctx, 0, nil), account.ID)
 		c.Request = c.Request.WithContext(ctx)
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		failedAccountIDs[account.ID] = struct{}{}
@@ -4417,6 +4417,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				wsAttemptMessage, previousResponseID, previousResponseCanMove = clean, "", true
 				if !service.OpenAIWSUnsentTurnKeepsAccount(err) {
 					failedAccountIDs[account.ID] = struct{}{}
+					ctx = service.WithOpenAILineFailoverPreviousAccount(ctx, account.ID)
 				}
 				switchCount++
 				h.gatewayService.RecordOpenAIAccountSwitch()
