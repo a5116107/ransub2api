@@ -78,13 +78,14 @@ func (o *openAILineFailoverOrder) sharesSource(accountID int64) bool {
 	return false
 }
 
-// apply stably moves same-source candidates ahead of the rest.
-func (o *openAILineFailoverOrder) apply(order []openAIAccountCandidateScore) []openAIAccountCandidateScore {
+// split stably partitions candidates into same-source and other; ok is false
+// when the order is disabled or either side would be empty.
+func (o *openAILineFailoverOrder) split(order []openAIAccountCandidateScore) (same, other []openAIAccountCandidateScore, ok bool) {
 	if o == nil || len(order) < 2 {
-		return order
+		return nil, nil, false
 	}
-	same := make([]openAIAccountCandidateScore, 0, len(order))
-	other := make([]openAIAccountCandidateScore, 0, len(order))
+	same = make([]openAIAccountCandidateScore, 0, len(order))
+	other = make([]openAIAccountCandidateScore, 0, len(order))
 	for _, c := range order {
 		if c.account != nil && o.sharesSource(c.account.ID) {
 			same = append(same, c)
@@ -92,12 +93,28 @@ func (o *openAILineFailoverOrder) apply(order []openAIAccountCandidateScore) []o
 			other = append(other, c)
 		}
 	}
-	if len(same) == 0 || len(other) == 0 {
+	return same, other, len(same) > 0 && len(other) > 0
+}
+
+// apply stably moves same-source candidates ahead of the rest.
+func (o *openAILineFailoverOrder) apply(order []openAIAccountCandidateScore) []openAIAccountCandidateScore {
+	same, other, ok := o.split(order)
+	if !ok {
 		return order
 	}
 	return append(same, other...)
 }
 
+// buildOpenAISelectionOrder partitions candidates before ranking so top-K
+// truncation cannot drop same-source accounts; each partition keeps the full
+// ranked ordering (BPS, compact, priority, weighted, sticky).
 func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(req OpenAIAccountScheduleRequest, plan openAIAccountLoadPlan) []openAIAccountCandidateScore {
-	return req.lineFailoverOrder.apply(s.buildOpenAIRankedSelectionOrder(req, plan))
+	same, other, ok := req.lineFailoverOrder.split(plan.candidates)
+	if !ok {
+		return s.buildOpenAIRankedSelectionOrder(req, plan)
+	}
+	first, rest := plan, plan
+	first.candidates, first.staleSnapshotCompactRetry = same, nil
+	rest.candidates = other
+	return append(s.buildOpenAIRankedSelectionOrder(req, first), s.buildOpenAIRankedSelectionOrder(req, rest)...)
 }
