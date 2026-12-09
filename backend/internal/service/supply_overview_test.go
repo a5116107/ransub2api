@@ -145,7 +145,8 @@ func TestBuildSupplyOverviewNeverPromotesUnconfirmedMembership(t *testing.T) {
 
 func TestBuildSupplyOverviewReadsSavedReconciliationScopes(t *testing.T) {
 	at := time.Now()
-	later := at.Add(time.Minute)
+	// Outside the observing window so all-passed evidence stays sellable.
+	later := at.Add(2 * SupplyObservingWindow)
 	groups := []Group{supplyLineTestGroup(1, PlatformOpenAI, strp("0.05"), strp("0.1"), 11)}
 	passed := supplyOverviewScope(101, supplyStateGates(&later, "pass"))
 	preview := &ProcurementManagementPreview{Version: 3,
