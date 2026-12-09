@@ -77,7 +77,7 @@ R3/PR18待审核，生产仍.3；28=20/8。
 | D9.6 | done | 双平台/回退及生产UI/SSE/结算见DECISIONS |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/唯一结算已验，版本与证据见DECISIONS |
 | R2 | done | [PR17](https://github.com/a5116107/ransub2api/pull/17)已合并；.3精确源/镜像/UI/SSE181483唯一结算已验 |
-| R2.cleanup | partial | 服务器已清；历史668006730B及v6/脚本3036821B、本轮日志27514B宿主拒删，详DECISIONS；待宿主释放 |
+| R2.cleanup | partial | 12/9远端可用空间增1.25GB；.3/.2/6容器健康；104.9MB删除日志已回收，历史H盘拒删待释放；详DECISIONS |
 | R3 | in_progress | 候选四阶段/回退已验；待18179本人确认及PR18维护者合并，再发行部署 |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。

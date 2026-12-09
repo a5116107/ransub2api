@@ -7391,3 +7391,11 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 最小脱敏证据沿H:/Root/DevCache/evidence/sub2api-quality-evidence/production-dec09-*：resource-before/trace/correlated、priority、business-before、public-final和post-state。凭据只在进程内，未写入记录/提交；所有本轮验证进程按finally退出，没有本轮源码副本/容器或浏览器长期进程。真实宿主CPU争用持续时，owner为云服务商/服务器管理者；释放条件为宿主恢复足够vCPU执行时间并复核实际业务延迟，不能把升版本/重启/开启停调账号代替该条件。
 
 - 15:45最终独立采样：CPU steal仍59.6%，load1/load5/load15为13.94/14.46/17.41（较现场35.90下降不证明仅由优先级改变导致）；APP/PG/Redis仍原镜像healthy、重启0，未以资源缓解掩盖残留风险。公网结果断言实际输出PUBLIC_2_TURNS_COMPLETE_SINGLE_SETTLEMENT_STICKY_OK；文档diff检查通过，原STATE8144B/94行，现场根因/外部释放条件已保存。
+
+## 2026-12-09 — 远端过期产物清理
+
+- 目标为已登记 hk2 主机的 Sub2API 生产部署；操作前根盘可用 6,149,738,496 字节。删除 `.4` 预演目录中已被较新候选替代的两个普通程序文件（各 176,705,696 字节，合计 353,411,392 字节）；保留 `candidate-308b90c59684.sub2api`、预演/查询证据、数据库备份及部署配置。
+- 按既有“当前版＋上一稳定回退版”保留策略，移除无运行容器、无活动部署配置引用的旧 `sub2api-local:rollback-5eb89ca-f046622`（image ID `946763c26a45177696216b4342356d9f0aca01eae43cb4cfd05880c807298b60`）和 `ghcr.io/ranxi2001/sub2api:2.19.1`（`bd2837286db11bd63fe316ef4718c5e0809b73f836b7d4562194d93a57d14066`）。保留当前 `.3` 镜像 `17f1b99e8a6cf02550db80144793e8f8e5a8d1041acff4c8ed7a4250281e24f1`、`.2` 回退镜像 `9caa3b38ab792f39c8d98f9cb80157c3f921b6a5d2ab90bc449514cbea14ded1`、当前程序和回退程序；回退程序 SHA-256 `8933a61e0f8545f2b0e8b38622d2a39541738f59dceff0746ebd1399bb7b6cee` 与 `.3` 备份中的 `sub2api.previous` 一致。
+- 发现 104,857,582 字节的旧日志已从目录删除但仍被生产进程 FD 4 持有；同名 `.gz` 文件完整，解压后 SHA-256 与该句柄完全一致（`de18aa507422d24c038d4af68f8dd2a0d969c06eb25c6c37031cab8cec36eb90`）。只截断该已删除重复句柄，保留 gzip 归档及当前日志；FD 的 O_APPEND 标志保持，未停止或重启服务，实际可用空间增加 `104,861,696` 字节。
+- 清理前后 `df` 可用空间由 `6,149,738,496` 增至 `7,403,200,512` 字节（观察增加 `1,253,462,016` 字节；Docker 共享层与同期业务写入使其不等于候选文件逻辑大小之和）。Docker image reclaimable 从 `1.048GB` 变为 `661.8MB`；不对保留的 `.2` 回退镜像、通用 Python 镜像或 PG/Redis 活跃镜像运行 prune。
+- 验收：6 个容器 ID 未变、全部 healthy；Sub2API `/health` 为 200；当前 `.3` 镜像与 `.2` 回退镜像仍在；gzip 归档完整。数据库转储/历史恢复目录（约 20GB）、PG/Redis 数据、系统更新与 apt/journal 缓存均未修改；数据库备份没有明确保留/轮替策略，继续保留。宿主拒绝清理的 H 盘历史证据仍按原记录等待宿主释放。
