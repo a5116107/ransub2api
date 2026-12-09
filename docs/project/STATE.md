@@ -57,11 +57,12 @@ R3/PR18待审核，生产仍.3；28=20/8。
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-F0 | blocked | 待只读通道；例为示意 |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
-| D7.4-F2 | done | 三屏/窄屏及撤证恢复已验；468测试、类型/lint和Edge八旅程，非生产 |
-| D7.4-F3 | in_progress | F3.1已验；F3.2代码/重定向/权限已验；真实登录后中英/窄屏/键盘/失败待R3核验 |
-| L-T1 | done | 线路只读派生 supply_line.go：厂商+区间/边界/无区间/空来源/非法策略单测、vet、正式包编译通过；无迁移、无调用方 |
+| D7.4-F2 | done | 三屏/窄屏/撤证恢复及测试/lint/Edge已验，非生产 |
+| D7.4-F3 | in_progress | F3.1/F3.2代码已验；真实登录中英/窄屏/键盘/失败待R3 |
+| L-T1 | done | 线路只读派生；区间/边界/空来源/非法策略单测、vet通过；无迁移 |
+| L-T2 | done | 五状态+supply/overview；单测/vet/编译过；无迁移 |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
-| D7.4-B2.7–B2.19 | done | HTTP/WS分项、本人/父售价与工具计费边界已验，详DECISIONS；完整映射/附加费仍开放 |
+| D7.4-B2.7–B2.19 | done | HTTP/WS分项/售价/工具计费边界已验；映射/附加费开放 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
 | D8.3 | done | 双版HTTP容量/取消/零计费拒绝/结算与清理见DECISIONS |
@@ -78,7 +79,7 @@ R3/PR18待审核，生产仍.3；28=20/8。
 | D9.6 | done | 双平台/回退及生产UI/SSE/结算见DECISIONS |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/唯一结算已验，版本与证据见DECISIONS |
 | R2 | done | [PR17](https://github.com/a5116107/ransub2api/pull/17)已合并；.3精确源/镜像/UI/SSE181483唯一结算已验 |
-| R2.cleanup | partial | 12/9远端可用空间增1.25GB；.3/.2/6容器健康；104.9MB删除日志已回收，历史H盘拒删待释放；详DECISIONS |
+| R2.cleanup | partial | 12/9远端增1.25GB，容器健康；历史H盘拒删待释放；详DECISIONS |
 | R3 | in_progress | 候选四阶段/回退已验；待18179本人确认及PR18维护者合并，再发行部署 |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
@@ -86,10 +87,11 @@ R3/PR18待审核，生产仍.3；28=20/8。
 ## 外部等待与清理
 - D2/D4/A2待接入方补选组回执/unknown关联及真实模型/Fast/附加费报价。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
-- D3指纹v6定时已验；独立身份及插件计量待补，非行为准入的全局阻塞。
+- D3独立身份/插件计量待补，非全局阻塞。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
-- `backend/tmp/availability-non5xx-regression`旧overlay拒删，根`go test ./...`误编译；正式153包已验。
-- Windows符号链接权限待宿主开放；Linux同例已过。
+- `backend/tmp/availability-non5xx-regression`拒删，根`go test ./...`误编译。
+- Windows符号链接待宿主开放；Linux已过。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
-- 宿主拒删：旧dist/构建/草稿、temp7156B/浏览器脚本7743B、C2.6/C2.7日志20029B及C1.2.10图1021402B；详DECISIONS，待宿主释放，不重试。
+- 宿主拒删：旧dist/构建/草稿、temp/浏览器脚本、C2.6/C2.7日志及C1.2.10图；详DECISIONS，待宿主释放，不重试。
+- handler真实Redis测试需≥6，本机3.0.504，HEAD同败，待宿主升级。

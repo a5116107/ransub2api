@@ -22,7 +22,7 @@ func procurementManagementAccess(ctx context.Context, id int64) error {
 	if id < 1 || id > domain.MaxProcurementPolicyRevision {
 		return service.ErrProcurementManagementInvalid
 	}
-	if _, scoped := service.ObserverGroupIDs(ctx); scoped || adminaccess.FromContext(ctx) != nil {
+	if _, scoped := service.ObserverGroupIDs(ctx); scoped || adminaccess.RestrictedFromContext(ctx) != nil {
 		return service.ErrObserverScope
 	}
 	return nil
@@ -749,14 +749,8 @@ func previewProcurementManagementScope(ctx context.Context, tx *sql.Tx, group *s
 }
 
 func procurementManagementScopePassed(group *service.Group, accounts []service.Account, selection service.ProcurementMembershipScopeSelection, row service.ProcurementScopeClassification) (bool, string) {
-	version := 6
-	if group.ProcurementPolicy != nil && group.ProcurementPolicy.ModelBehavior == "answer_fingerprint" {
-		version = 8
-	}
+	version := service.ProcurementEvaluatedGatesVersion(group.ProcurementPolicy)
 	cacheRequired := group.ProcurementPolicy != nil && group.ProcurementPolicy.Cache != nil && group.ProcurementPolicy.Cache.Mode == "current_probe"
-	if cacheRequired {
-		version += 4
-	}
 	passed := row.Product != nil && row.Product.EvaluatedGates != nil && row.Product.EvaluatedGates.Version == version && row.Product.EvaluatedGates.State == "pass" && row.Product.EvaluatedGates.ValidUntil != nil
 	if cacheRequired && (row.Product == nil || row.Product.Cache == nil || row.Product.Cache.State != "pass") {
 		passed = false
