@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
 func lineFailoverCandidates(ids ...int64) []openAIAccountCandidateScore {
@@ -126,5 +128,48 @@ func TestOpenAILineFailoverPreviousAccountContext(t *testing.T) {
 	ctx = WithOpenAILineFailoverPreviousAccount(ctx, 0)
 	if got := openAILineFailoverPreviousAccountFromContext(ctx); got != 0 {
 		t.Fatalf("cleared ctx = %d, want 0", got)
+	}
+}
+
+func lineFailoverResolveService(t *testing.T, sources *domain.ProcurementSourceSnapshot) *OpenAIGatewayService {
+	t.Helper()
+	group := &Group{ID: 7, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, ProcurementSources: sources}
+	if err := json.Unmarshal([]byte(`{"version":6,"revision":4,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"not_required","availability":"not_required","source_group_ids":[2,3]}`), &group.ProcurementPolicy); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs = []int64{7}
+	return &OpenAIGatewayService{cfg: cfg, schedulerSnapshot: NewSchedulerSnapshotService(nil, nil, nil, profitControlGroupRepo{group: group}, nil)}
+}
+
+func TestOpenAILineFailoverResolveFromSnapshot(t *testing.T) {
+	groupID := int64(7)
+	valid := func() *domain.ProcurementSourceSnapshot {
+		return &domain.ProcurementSourceSnapshot{Version: 1, ProductGroupID: 7, PolicyRevision: 4, GroupIDs: []int64{2, 3}, AccountIDs: []int64{10, 11, 12},
+			AccountSourceGroups: map[int64][]int64{10: {2}, 11: {3}, 12: {2, 3}}}
+	}
+	ctx := WithOpenAILineFailoverPreviousAccount(context.Background(), 10)
+
+	o := lineFailoverResolveService(t, valid()).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, "")
+	if o == nil {
+		t.Fatal("valid snapshot: want order, got nil")
+	}
+	if got, want := lineFailoverIDs(o.apply(lineFailoverCandidates(11, 12, 99, 10))), []int64{12, 10, 11, 99}; !slices.Equal(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+
+	unknown := WithOpenAILineFailoverPreviousAccount(context.Background(), 99)
+	if got := lineFailoverResolveService(t, valid()).resolveLineFailoverOrder(unknown, &groupID, PlatformOpenAI, ""); got != nil {
+		t.Fatalf("unmapped previous account: got %+v, want nil", got)
+	}
+	broken := valid()
+	broken.AccountSourceGroups[10] = []int64{9}
+	if got := lineFailoverResolveService(t, broken).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, ""); got != nil {
+		t.Fatalf("invalid map: got %+v, want nil", got)
+	}
+	legacy := valid()
+	legacy.AccountSourceGroups = nil
+	if got := lineFailoverResolveService(t, legacy).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, ""); got != nil {
+		t.Fatalf("missing map: got %+v, want nil", got)
 	}
 }
