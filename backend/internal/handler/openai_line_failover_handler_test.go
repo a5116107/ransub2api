@@ -151,3 +151,22 @@ func TestOpenAIResponsesLineFailoverRespectsProfitVeto(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, []int64{10, 11}, upstream.calls(), "vetoed same-source account must not reach upstream")
 }
+
+// T3 acceptance: the same-source replacement keeps the session. Without the
+// sticky binding the second request would go to 10 or 11 by priority, not 12.
+func TestOpenAIResponsesLineFailoverKeepsStickyWithinLine(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	enableGrokMediaValidationTestScheduler(t)
+	upstream := &lineFailoverUpstream{fail: func() (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{"Content-Type": {"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"error":{"code":"server_error","message":"fixture upstream unavailable"}}`))}, nil
+	}}
+	h := newLineFailoverHandler(t, upstream, true, false)
+	for i := 0; i < 2; i++ {
+		c, rec := newExcelBPSFailoverTestContext(context.Background(), false)
+		c.Request.Header.Set("session_id", "line-failover-sticky-fixture")
+		h.Responses(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	}
+	require.Equal(t, []int64{10, 12, 12}, upstream.calls(), "second request must stay on the same-source replacement")
+}
