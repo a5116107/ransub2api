@@ -888,6 +888,27 @@ export default {
       "fault_isolated": "连通未过 · 待排查",
       "observation_pending": "在线供货 · 待补齐证据"
     }
+  },
+  "supply": {
+    "title": "供给总览",
+    "description": "按厂商 → 线路 → 上游分组展示能不能卖。",
+    "states": { "pending": "待检测", "verifying": "验证中", "sellable": "可售", "observing": "观察中", "disabled": "停用" },
+    "line": "{platform} · {range}",
+    "unbounded": "不限区间",
+    "invalid": "区间配置无效",
+    "noSources": "未批准来源",
+    "empty": "暂无上游分组",
+    "failed": "以下产品读取失败：{ids}",
+    "loadFailed": "供给总览读取失败",
+    "product": "产品",
+    "account": "账号",
+    "model": "模型",
+    "rate": "成本倍率",
+    "validUntil": "证据有效至",
+    "reason": "为什么是这个状态",
+    "noReason": "证据齐全",
+    "drawerTitle": "上游分组 #{account}",
+    "observedAt": "读取于 {at}"
   }
 }
 

@@ -31,6 +31,28 @@
           <p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.qualitySub', { passed: number(snapshot.quality?.status === 'ready' ? snapshot.quality.data?.summary?.passed : null, 0), degraded: number(snapshot.quality?.status === 'ready' ? snapshot.quality.data?.summary?.degraded : null, 0), errors5xx: number(snapshot.errors?.status === 'ready' ? snapshot.errors.data?.upstream_5xx : null, 0) }) }}</p>
         </div>
       </dl>
+      <section v-if="showSection('overview')" class="card space-y-3 p-4" data-testid="supply-overview">
+        <div class="flex flex-wrap items-start justify-between gap-2"><div><h2 class="font-semibold">{{ t('upstreamOps.supply.title') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.supply.description') }}</p></div><p v-if="supply" class="text-xs text-gray-500">{{ t('upstreamOps.supply.observedAt', { at: supply.observed_at }) }}</p></div>
+        <p v-if="supplyError" role="alert" class="text-sm text-red-600">{{ supplyError }}</p>
+        <template v-else-if="supply">
+          <dl class="grid grid-cols-2 gap-3 sm:grid-cols-5" data-testid="supply-counts"><div v-for="s in SUPPLY_STATES" :key="s"><dt class="text-xs text-gray-500">{{ t(`upstreamOps.supply.states.${s}`) }}</dt><dd class="text-xl font-semibold tabular-nums" :data-testid="`supply-count-${s}`">{{ supply.counts[s] ?? 0 }}</dd></div></dl>
+          <p v-if="supply.failed_product_ids?.length" role="alert" class="text-xs text-amber-700" data-testid="supply-failed">{{ t('upstreamOps.supply.failed', { ids: supply.failed_product_ids.join(', ') }) }}</p>
+          <p v-if="!supply.lines.length" class="text-sm text-gray-500">{{ t('upstreamOps.supply.empty') }}</p>
+          <div v-for="(line, li) in supply.lines" :key="li" class="space-y-2" data-testid="supply-line">
+            <h3 class="text-sm font-medium">{{ t('upstreamOps.supply.line', { platform: line.platform, range: lineRange(line) }) }}<span v-if="line.no_sources" class="ml-2 text-xs text-amber-700">{{ t('upstreamOps.supply.noSources') }}</span></h3>
+            <ul class="divide-y text-sm dark:divide-dark-700"><li v-for="row in line.rows" :key="`${row.product_id}-${row.account_id}-${row.public_model}`"><button type="button" class="flex w-full flex-wrap gap-3 p-2 text-left hover:bg-gray-50 dark:hover:bg-dark-800" data-testid="supply-row" @click="supplyRow = row"><span :data-testid="`supply-state-${row.state}`" class="font-medium">{{ t(`upstreamOps.supply.states.${row.state}`) }}</span><span>#{{ row.account_id }}</span><span>{{ row.public_model }}</span><span class="tabular-nums">{{ row.effective_rate ?? t('upstreamOps.unknown') }}</span></button></li></ul>
+          </div>
+        </template>
+      </section>
+      <BaseDialog :show="!!supplyRow" placement="right" width="normal" :close-on-click-outside="true" :title="supplyRow ? t('upstreamOps.supply.drawerTitle', { account: supplyRow.account_id }) : ''" @close="supplyRow = null">
+        <dl v-if="supplyRow" class="space-y-2 text-sm" data-testid="supply-drawer">
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.reason') }}</dt><dd>{{ t(`upstreamOps.supply.states.${supplyRow.state}`) }} · {{ supplyRow.reason ?? t('upstreamOps.supply.noReason') }}</dd></div>
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.product') }}</dt><dd>#{{ supplyRow.product_id }}</dd></div>
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.model') }}</dt><dd>{{ supplyRow.public_model }}</dd></div>
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.rate') }}</dt><dd>{{ supplyRow.effective_rate ?? t('upstreamOps.unknown') }}</dd></div>
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.validUntil') }}</dt><dd>{{ supplyRow.valid_until ?? t('upstreamOps.unknown') }}</dd></div>
+        </dl>
+      </BaseDialog>
       <section v-if="showSection('inventory')" class="min-w-0 space-y-3" data-testid="workbench-stage-inventory">
         <slot />
         <div class="px-1"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.inventoryTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.inventoryDesc') }}</p></div>
@@ -219,6 +241,8 @@ import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
 import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
 import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
 import UpstreamTrafficSources from './UpstreamTrafficSources.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import { SUPPLY_STATES, getSupplyOverview, type SupplyOverview, type SupplyOverviewLine, type SupplyOverviewRow } from '@/api/admin/supplyOverview'
 import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics, type UpstreamRawCacheMetrics, type UpstreamAttemptRow } from '@/api/admin/upstreamOperations'
 withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const { t } = useI18n()
@@ -302,7 +326,16 @@ function validRequestScope(row: UpstreamAttemptRow) {
  return ['unspecified','disabled','adaptive'].includes(row.thinking_mode ?? '') && row.thinking_budget_tokens == null
 }
 function formatMetric(m:UpstreamMetrics,key:typeof amountKeys[number]) {return number(m[key],0)}
+const supply=ref<SupplyOverview|null>(null), supplyError=ref(''), supplyRow=ref<SupplyOverviewRow|null>(null)
+let supplyRequest=0
+async function loadSupply(){
+ const id=++supplyRequest;supplyError.value=''
+ try{const next=await getSupplyOverview();if(alive&&id===supplyRequest)supply.value=next}
+ catch{if(alive&&id===supplyRequest){supply.value=null;supplyError.value=t('upstreamOps.supply.loadFailed')}}
+}
+function lineRange(line:SupplyOverviewLine){if(line.invalid)return t('upstreamOps.supply.invalid');if(line.unbounded)return t('upstreamOps.supply.unbounded');return `${line.min_rate ?? '0'}–${line.max_rate ?? '∞'}`}
 async function load() {
+ void loadSupply()
  const id=++request, started=performance.now(); controller?.abort(); controller=new AbortController(); loading.value=true; error.value=''; snapshot.value=null
  try { const next=await readOperations({...applied.value},controller.signal); if(alive && request===id) { readElapsedMs.value=Math.max(0,performance.now()-started); snapshot.value=next } }
  catch { if(alive && request===id) error.value=t('upstreamOps.queryFailed') }

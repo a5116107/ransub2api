@@ -888,6 +888,27 @@ export default {
       "fault_isolated": "Connectivity failed · inspect",
       "observation_pending": "Active · evidence pending"
     }
+  },
+  "supply": {
+    "title": "Supply overview",
+    "description": "Whether each upstream group can be sold, by vendor → line → group.",
+    "states": { "pending": "Pending", "verifying": "Verifying", "sellable": "Sellable", "observing": "Observing", "disabled": "Disabled" },
+    "line": "{platform} · {range}",
+    "unbounded": "Any range",
+    "invalid": "Invalid range",
+    "noSources": "No approved sources",
+    "empty": "No upstream groups",
+    "failed": "Failed to read products: {ids}",
+    "loadFailed": "Failed to read supply overview",
+    "product": "Product",
+    "account": "Account",
+    "model": "Model",
+    "rate": "Cost rate",
+    "validUntil": "Evidence valid until",
+    "reason": "Why this state",
+    "noReason": "Evidence complete",
+    "drawerTitle": "Upstream group #{account}",
+    "observedAt": "Read at {at}"
   }
 }
 
