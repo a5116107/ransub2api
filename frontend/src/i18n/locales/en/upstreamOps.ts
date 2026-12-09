@@ -183,6 +183,7 @@ export default {
     siteName: 'Supplier name', siteCode: 'Stable supplier code', siteCodeHelp: 'Lowercase letters, digits, hyphens or underscores. Reuse the same code for the same supplier; enter no URL or secret.',
     externalName: 'Upstream purchase-group name', externalID: 'Upstream purchase-group ID', localGroup: 'Local source group', account: 'Existing account in this group', choose: 'Search by name',
     optionsFailed: 'Groups or accounts could not be read. Reopen the selector to retry.', optionsScope: 'Only matching-provider local groups and their existing accounts are listed, up to 100 per search. Refine by name. No keys are copied and no accounts or groups are created.',
+    wizard: { step1: 'Step 1: Site and account', step2: 'Step 2: Choose upstream group', step3: 'Step 3: Assign local group', upstreamGroup: 'Upstream group (from this account\'s group catalog)', mixedRisk: 'Adding this account to the group carries a mixed-channel risk. Confirm to add it.' },
     consent: 'I have checked this relationship and am saving a declaration only. It grants no automatic-supply eligibility before fixed-group selection is verified.',
     observed: 'Read at', updated: 'Declaration updated', page: 'Page {page} · {total} source mappings', pagination: 'Source mapping pagination',
     noAccount: 'No account mapped', details: 'Show evidence', route: 'Account route', fixedGroup: 'Request-level fixed-group selection', unverified: 'Unverified', openAccount: 'Manage original account',

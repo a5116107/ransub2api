@@ -20,21 +20,31 @@
       <p v-if="saved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="source-saved">{{ t(p + '.saved') }} · {{ saved.site_name }} / {{ saved.external_group_name || saved.external_group_id }} / {{ saved.account_name }}</p>
       <form v-if="showForm" class="space-y-4 rounded-lg border border-gray-200 p-4 dark:border-dark-600" data-testid="source-form" @submit.prevent="save">
         <h3 class="font-medium">{{ t(p + '.register') }}</h3>
-        <div class="grid min-w-0 gap-3 sm:grid-cols-2">
+        <fieldset class="grid min-w-0 gap-3 sm:grid-cols-2" data-testid="source-step-account">
+          <legend class="mb-2 text-sm font-medium">{{ t(p + '.wizard.step1') }}</legend>
           <label class="text-sm">{{ t(p + '.siteName') }}<input v-model="draft.site_name" class="input mt-1 w-full" maxlength="100" required :disabled="saving" data-testid="source-site-name" /></label>
           <label class="text-sm">{{ t(p + '.siteCode') }}<input v-model="draft.site_code" class="input mt-1 w-full" pattern="[a-z0-9][a-z0-9_-]{0,63}" maxlength="64" required :disabled="saving" data-testid="source-site-code" /><span class="mt-1 block text-xs text-gray-500">{{ t(p + '.siteCodeHelp') }}</span></label>
-          <label class="text-sm">{{ t(p + '.externalName') }}<input v-model="draft.external_group_name" class="input mt-1 w-full" maxlength="100" :disabled="saving" /></label>
-          <label class="text-sm">{{ t(p + '.externalID') }}<input v-model="draft.external_group_id" class="input mt-1 w-full" maxlength="256" required :disabled="saving" data-testid="source-external-id" /></label>
           <label class="text-sm">{{ t(p + '.platform') }}<select v-model="draft.platform" class="input mt-1 w-full" :disabled="saving" data-testid="source-platform"><option v-for="option in CONCRETE_PLATFORM_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
-          <div class="min-w-0"><label for="source-local-group" class="mb-1 block text-sm">{{ t(p + '.localGroup') }}</label>
-            <Select id="source-local-group" v-model="draft.local_group_id" :options="groupOptions" :aria-label="t(p + '.localGroup')" :placeholder="t(p + '.choose')" remote searchable :loading="groupsLoading" :disabled="saving" @open="loadGroups('')" @search="loadGroups" />
+          <div class="min-w-0"><label for="source-account" class="mb-1 block text-sm">{{ t(p + '.account') }}</label>
+            <Select id="source-account" v-model="draft.account_id" :options="accountOptions" :aria-label="t(p + '.account')" :placeholder="t(p + '.choose')" remote searchable :loading="accountsLoading" :disabled="saving" @open="loadAccounts('')" @search="loadAccounts" />
           </div>
-          <div class="min-w-0 sm:col-span-2"><label for="source-account" class="mb-1 block text-sm">{{ t(p + '.account') }}</label>
-            <Select id="source-account" v-model="draft.account_id" :options="accountOptions" :aria-label="t(p + '.account')" :placeholder="t(p + '.choose')" remote searchable :loading="accountsLoading" :disabled="saving || !draft.local_group_id" @open="loadAccounts('')" @search="loadAccounts" />
-          </div>
-        </div>
+        </fieldset>
+        <fieldset v-if="draft.account_id" class="grid min-w-0 gap-3 sm:grid-cols-2" data-testid="source-step-upstream">
+          <legend class="mb-2 text-sm font-medium">{{ t(p + '.wizard.step2') }}</legend>
+          <p v-if="quoteReading[draft.account_id]" role="status" class="text-sm sm:col-span-2">{{ t('common.loading') }}</p>
+          <p v-else-if="quoteErrors[draft.account_id]" role="alert" class="text-sm text-red-600 sm:col-span-2 dark:text-red-400">{{ t(p + '.catalog.failed') }}</p>
+          <label v-else-if="quotes[draft.account_id]?.catalog.groups.length" class="text-sm sm:col-span-2">{{ t(p + '.wizard.upstreamGroup') }}<select :value="draft.external_group_id" class="input mt-1 w-full" :disabled="saving" data-testid="source-upstream-group" @change="pickUpstreamGroup(($event.target as HTMLSelectElement).value)"><option value="">{{ t(p + '.choose') }}</option><option v-for="row in quotes[draft.account_id]!.catalog.groups" :key="row.id" :value="row.id">{{ row.name || row.id }} · {{ quoteRate(row.personal_rate) }}</option></select></label>
+          <label class="text-sm">{{ t(p + '.externalID') }}<input v-model="draft.external_group_id" class="input mt-1 w-full" maxlength="256" required :disabled="saving" data-testid="source-external-id" /></label>
+          <label class="text-sm">{{ t(p + '.externalName') }}<input v-model="draft.external_group_name" class="input mt-1 w-full" maxlength="100" :disabled="saving" /></label>
+        </fieldset>
+        <fieldset v-if="draft.external_group_id" class="min-w-0" data-testid="source-step-line">
+          <legend class="mb-2 text-sm font-medium">{{ t(p + '.wizard.step3') }}</legend>
+          <label for="source-local-group" class="mb-1 block text-sm">{{ t(p + '.localGroup') }}</label>
+          <Select id="source-local-group" v-model="draft.local_group_id" :options="groupOptions" :aria-label="t(p + '.localGroup')" :placeholder="t(p + '.choose')" remote searchable :loading="groupsLoading" :disabled="saving" @open="loadGroups('')" @search="loadGroups" />
+        </fieldset>
         <p v-if="optionsError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t(p + '.optionsFailed') }}</p>
         <p class="text-xs text-gray-500">{{ t(p + '.optionsScope') }}</p>
+        <label v-if="mixedRisk" class="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-300"><input v-model="mixedRiskConfirmed" type="checkbox" class="mt-1" :disabled="saving" data-testid="source-mixed-risk" /><span>{{ mixedRisk }}</span></label>
         <label class="flex items-start gap-2 text-sm"><input v-model="consent" type="checkbox" class="mt-1" :disabled="saving" data-testid="source-consent" /><span>{{ t(p + '.consent') }}</span></label>
         <div class="flex flex-wrap gap-2"><button type="submit" class="btn btn-primary" data-testid="source-save" :disabled="saving || reading || uncertain || !consent || !draft.account_id || !draft.local_group_id">{{ t(p + (saving ? '.saving' : '.save')) }}</button><button type="button" class="btn btn-secondary" :disabled="saving" @click="showForm = false">{{ t('common.cancel') }}</button></div>
       </form>
@@ -161,7 +171,7 @@ import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { useObservationClock } from '@/composables/useObservationClock'
 import { list as listGroups } from '@/api/admin/groups'
-import { list as listAccounts } from '@/api/admin/accounts'
+import { list as listAccounts, getById as getAccount, update as updateAccount, checkMixedChannelRisk } from '@/api/admin/accounts'
 import {
   listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog,
   type ProcurementSourceMapping, type ProcurementSourcePage, type CreateProcurementSourceMapping, type UpstreamGroupCatalogView, type ProcurementSourceUnitQuote
@@ -189,7 +199,7 @@ const search = ref(''), filterPlatform = ref(''), snapshot = ref<ProcurementSour
 // Only "problem" is derivable from the current snapshot; listable/margin have no authoritative source yet.
 const matrixFilter = ref<'all' | 'problem'>('all')
 const reading = ref(false), saving = ref(false), showForm = ref(false), consent = ref(false), uncertain = ref(false), error = ref(''), optionsError = ref(false)
-const saved = ref<ProcurementSourceMapping | null>(null)
+const saved = ref<ProcurementSourceMapping | null>(null), mixedRisk = ref(''), mixedRiskConfirmed = ref(false)
 const draft = reactive({ site_code: '', site_name: '', platform: 'openai', external_group_id: '', external_group_name: '', local_group_id: 0, account_id: 0 })
 const groups = ref<AdminGroup[]>([]), accounts = ref<AccountListItem[]>([]), groupsLoading = ref(false), accountsLoading = ref(false)
 const pending = ref<{ item: ProcurementSourceMapping; kind: 'remove' | 'toggle' } | null>(null)
@@ -219,9 +229,25 @@ const visibleQuotes = (id: number) => filteredQuotes(id).slice(((quotePages[id] 
 function clearSourceDetails() { quoteControllers.forEach(controller => controller.abort()); quoteControllers.clear(); for (const state of [quotes, quoteErrors, quoteReading, quotePages, quoteSearch, modelPages, modelSearch]) for (const key of Object.keys(state)) delete state[Number(key)] }
 let alive = true, hasOpened = false, generation = 0, groupsGeneration = 0, accountsGeneration = 0
 let controller: AbortController | undefined, groupsController: AbortController | undefined, accountsController: AbortController | undefined
-watch(() => draft.platform, () => { draft.local_group_id = 0; groups.value = []; groupsController?.abort(); groupsGeneration++ })
-watch(() => draft.local_group_id, () => { draft.account_id = 0; accounts.value = []; accountsController?.abort(); accountsGeneration++ })
-watch(draft, () => { consent.value = false; saved.value = null })
+watch(() => draft.platform, () => { draft.local_group_id = 0; draft.account_id = 0; groups.value = []; accounts.value = []; groupsController?.abort(); groupsGeneration++; accountsController?.abort(); accountsGeneration++ })
+watch(() => draft.account_id, id => { draft.external_group_id = ''; draft.external_group_name = ''; if (id) void readQuote(id) })
+function pickUpstreamGroup(id: string) {
+  const quote = quotes[draft.account_id]?.catalog.groups.find(row => row.id === id)
+  draft.external_group_id = quote?.id ?? ''; draft.external_group_name = quote?.name ?? ''
+}
+watch(draft, () => { consent.value = false; saved.value = null; mixedRisk.value = ''; mixedRiskConfirmed.value = false })
+async function ensureMembership(): Promise<boolean> {
+  const account = await getAccount(draft.account_id), current = account.group_ids ?? []
+  if (current.includes(draft.local_group_id)) return true
+  const group_ids = [...current, draft.local_group_id]
+  if (!mixedRiskConfirmed.value) {
+    const risk = await checkMixedChannelRisk({ platform: draft.platform, group_ids, account_id: draft.account_id })
+    if (risk.has_risk) { mixedRisk.value = risk.message || t(p + '.wizard.mixedRisk'); return false }
+  }
+  await updateAccount(draft.account_id, { group_ids, confirm_mixed_channel_risk: mixedRiskConfirmed.value || undefined })
+  if (!(await getAccount(draft.account_id)).group_ids?.includes(draft.local_group_id)) throw new Error('Membership not confirmed')
+  return true
+}
 const groupOptions = computed(() => groups.value.map(row => ({ value: row.id, label: row.name })))
 const accountOptions = computed(() => accounts.value.map(row => ({ value: row.id, label: row.name })))
 // Rate cells use only the server-declared group rate from current, valid selection evidence; anything else is unknown.
@@ -287,11 +313,10 @@ async function loadGroups(query: string) {
   finally { if (alive && seq === groupsGeneration) groupsLoading.value = false }
 }
 async function loadAccounts(query: string) {
-  if (!draft.local_group_id) return
-  const seq = ++accountsGeneration, platform = draft.platform, group = draft.local_group_id
+  const seq = ++accountsGeneration, platform = draft.platform
   accountsController?.abort(); accountsController = new AbortController(); accountsLoading.value = true; optionsError.value = false
   try {
-    const next = await listAccounts(1, 100, { platform, group: String(group), search: query, lite: 'true' }, { signal: accountsController.signal })
+    const next = await listAccounts(1, 100, { platform, search: query, lite: 'true' }, { signal: accountsController.signal })
     if (!next || !Array.isArray(next.items) || next.items.some(row => !Number.isSafeInteger(row.id) || row.id < 1 || row.platform !== platform || typeof row.name !== 'string')) throw new Error('Invalid accounts')
     if (alive && seq === accountsGeneration) accounts.value = next.items
   } catch { if (alive && seq === accountsGeneration) optionsError.value = true }
@@ -302,6 +327,7 @@ async function save() {
   saving.value = true; saved.value = null; error.value = ''
   const command: CreateProcurementSourceMapping = { version: 1, ...draft, confirm: true }
   try {
+    if (!await ensureMembership()) return
     const written = await createProcurementSource(command)
     const read = await getProcurementSource(written.id)
     if (read.revision !== written.revision || read.site_code !== command.site_code || read.external_group_id !== command.external_group_id || read.account_id !== command.account_id || read.local_group_id !== command.local_group_id || read.platform !== command.platform) throw new Error('Saved state changed')

@@ -183,6 +183,7 @@ export default {
     siteName: '供应商名称', siteCode: '供应商固定标识', siteCodeHelp: '小写字母、数字、短横线或下划线；同一供应商始终使用同一标识，不填写网址或密钥。',
     externalName: '上游采购组名称', externalID: '上游采购组标识', localGroup: '本地来源分组', account: '该分组内的现有账号', choose: '按名称搜索选择',
     optionsFailed: '分组或账号读取失败；重新打开选择框可重试。', optionsScope: '仅显示同厂商的来源分组及其现有账号，每次最多100项；继续输入名称可缩小范围。不复制密钥，也不自动创建账号或分组。',
+    wizard: { step1: '第 1 步：站点与账号', step2: '第 2 步：选择上游分组', step3: '第 3 步：归入本地分组', upstreamGroup: '上游分组（来自该账号的分组目录）', mixedRisk: '该账号加入此分组存在混合渠道风险，确认后才会加入分组。' },
     consent: '我已核对来源关系，仅保存登记；固定组选路未核实前，不将此登记当作自动供货资格。',
     observed: '本次读取时间', updated: '登记更新时间', page: '第 {page} 页 · 共 {total} 条来源映射', pagination: '来源映射分页',
     noAccount: '尚无账号映射', details: '展开依据', route: '账号线路', fixedGroup: '请求固定组选路', unverified: '待核实', openAccount: '管理原账号',
