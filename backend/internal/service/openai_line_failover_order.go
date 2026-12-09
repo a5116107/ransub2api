@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"slices"
+	"time"
 )
 
 // Line-scoped failover ordering (T3). After a real upstream failover, accounts
@@ -80,14 +81,17 @@ func (o *openAILineFailoverOrder) sharesSource(accountID int64) bool {
 
 // split stably partitions candidates into same-source and other; ok is false
 // when the order is disabled or either side would be empty.
-func (o *openAILineFailoverOrder) split(order []openAIAccountCandidateScore) (same, other []openAIAccountCandidateScore, ok bool) {
+// split stably partitions candidates into same-source and the rest. A
+// same-source account matched by demote (degraded, e.g. sticky-escape error
+// rate or TTFT) joins the rest: it stays a candidate but loses line priority.
+func (o *openAILineFailoverOrder) split(order []openAIAccountCandidateScore, demote func(accountID int64) bool) (same, other []openAIAccountCandidateScore, ok bool) {
 	if o == nil || len(order) < 2 {
 		return nil, nil, false
 	}
 	same = make([]openAIAccountCandidateScore, 0, len(order))
 	other = make([]openAIAccountCandidateScore, 0, len(order))
 	for _, c := range order {
-		if c.account != nil && o.sharesSource(c.account.ID) {
+		if c.account != nil && o.sharesSource(c.account.ID) && (demote == nil || !demote(c.account.ID)) {
 			same = append(same, c)
 		} else {
 			other = append(other, c)
@@ -98,7 +102,7 @@ func (o *openAILineFailoverOrder) split(order []openAIAccountCandidateScore) (sa
 
 // apply stably moves same-source candidates ahead of the rest.
 func (o *openAILineFailoverOrder) apply(order []openAIAccountCandidateScore) []openAIAccountCandidateScore {
-	same, other, ok := o.split(order)
+	same, other, ok := o.split(order, nil)
 	if !ok {
 		return order
 	}
@@ -109,7 +113,11 @@ func (o *openAILineFailoverOrder) apply(order []openAIAccountCandidateScore) []o
 // truncation cannot drop same-source accounts; each partition keeps the full
 // ranked ordering (BPS, compact, priority, weighted, sticky).
 func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(req OpenAIAccountScheduleRequest, plan openAIAccountLoadPlan) []openAIAccountCandidateScore {
-	same, other, ok := req.lineFailoverOrder.split(plan.candidates)
+	now, escapeCfg := time.Now(), s.service.openAIStickyEscapeConfig()
+	same, other, ok := req.lineFailoverOrder.split(plan.candidates, func(accountID int64) bool {
+		_, _, _, degraded := s.shouldEscapeStickyAccountAt(accountID, now, escapeCfg)
+		return degraded
+	})
 	if !ok {
 		return s.buildOpenAIRankedSelectionOrder(req, plan)
 	}

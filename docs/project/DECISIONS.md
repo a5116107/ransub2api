@@ -7416,3 +7416,14 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 生效边界：线路内切号排序只在高级调度（`isOpenAIAdvancedSchedulerEnabled`）或优先级调度路径下生效。两者都关闭时，`getOpenAIAccountScheduler` 返回 nil，请求走旧的选号路径，不经过 `buildOpenAISelectionOrder`，顺序与原来一致。旧路径刻意不改，以保持“清空名单即回滚”；灰度启用的线路必须同时开启高级调度或优先级调度。
 - 新证据：`go test ./internal/service/ -run 'LineFailover' -count=1` 通过，共 7 个测试（提交 47f9d42c0、b326826a5）。`TestOpenAILineFailoverResolveFromSnapshot` 覆盖快照正向路径、未映射的失败账号、不合法的映射和缺失的映射。`TestOpenAILineFailoverSelectPrefersSameSourceAfterFailure` 经 `SelectAccountWithScheduler` 端到端验证：账号 10 失败并被排除后，开关打开时选中同来源的 12（尽管 11 优先级更高），开关关闭时选中 11。
 - 仍未完成：按 5xx、429、超时、利润否决分别构造的切号用例（粘性保留、利润门否决）；观察中分组降权；Claude 路径。
+
+## 2026-12-09 — T3 补充：观察中账号降权与 handler 端到端用例
+
+- 降权规则：开关打开时，`buildOpenAISelectionOrder` 在分区前用现有的粘性逃逸判定 `shouldEscapeStickyAccountAt`（同一套错误率和首字延迟阈值，默认错误率 0.5、首字延迟 15000ms，开关 `sticky_escape_*`）检查每个同来源账号。命中的账号归入异来源分区，与其他候选按原有分数排序。它只失去线路优先，不会被移出候选。`apply` 不传判定函数，行为不变。没有新增配置、表或 ID。开关关闭，或逃逸判定被禁用、没有统计数据时，顺序与原来一致。回滚方式仍是清空 `line_failover_order_group_ids`。
+- 取舍：在此之前，同来源分区整体排在前面，一个劣化的同来源账号仍会排在健康的异来源账号之前，降权只在分区内部起作用。现在劣化账号会让出线路优先。
+- 证据：
+  - `go vet -tags unit ./internal/service/` 与 gofmt 均干净。
+  - `TestBuildOpenAISelectionOrderDemotesDegradedSameSource`：12 连续失败 2 次时顺序为 `[12,13,11]`；连续失败 4 次（EWMA 约 0.59，超过 0.5）时为 `[13,11,12]`，12 仍留在候选里。
+  - `go test -tags unit ./internal/service/ -run 'Scheduler|SelectionOrder|LineFailover|Sticky' -count=1` 结果为 `ok 10.997s`。
+  - handler 端到端用例（提交 68beacbb0、5a60bdf8d、b24ca9151）：`go test -tags unit ./internal/handler/ -run TestOpenAIResponsesLineFailover -count=1` 结果为 `ok 1.767s`。覆盖 5xx、429、超时三种情况下的同线路切换（开关打开时调用顺序为 `[10,12]`，关闭时为 `[10,11]`）、利润门否决（调用顺序为 `[10,11]`，阈值 0.4）、粘性保留（调用顺序为 `[10,12,12]`）。
+- 仍未完成：优先级调度路径（`applyPriorityScheduling`）的打分不读错误率，分区前的降权对它同样生效，但分区内部不会降权；Claude 路径（`SelectAccountWithLoadAwareness`）；缓存计费是否回退还没有专门核对。在单条线路上灰度启用、以及生产部署，都需要另行授权。

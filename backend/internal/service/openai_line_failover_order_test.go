@@ -30,6 +30,42 @@ func lineFailoverIDs(order []openAIAccountCandidateScore) []int64 {
 	return ids
 }
 
+// T3 observation: a degraded same-source account loses line priority but stays
+// a candidate; healthy same-source accounts keep it.
+func TestBuildOpenAISelectionOrderDemotesDegradedSameSource(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failures int
+		want     []int64
+	}{
+		"healthy":     {failures: 2, want: []int64{12, 13, 11}},
+		"12 degraded": {failures: 4, want: []int64{13, 11, 12}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stats := newOpenAIAccountRuntimeStats()
+			for i := 0; i < tc.failures; i++ {
+				stats.report(12, false, nil)
+			}
+			scheduler := &defaultOpenAIAccountScheduler{stats: stats}
+			req := OpenAIAccountScheduleRequest{lineFailoverOrder: &openAILineFailoverOrder{
+				previousGroups: []int64{2},
+				accountGroups:  map[int64][]int64{11: {3}, 12: {2}, 13: {2}},
+			}}
+			got := lineFailoverIDs(scheduler.buildOpenAISelectionOrder(req, openAIAccountLoadPlan{
+				candidates: []openAIAccountCandidateScore{
+					{account: &Account{ID: 11}, loadInfo: &AccountLoadInfo{}, score: 3},
+					{account: &Account{ID: 12}, loadInfo: &AccountLoadInfo{}, score: 2},
+					{account: &Account{ID: 13}, loadInfo: &AccountLoadInfo{}, score: 1},
+				},
+				topK:                    1,
+				includeOverflowFallback: true,
+			}))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("order = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestOpenAILineFailoverOrderApplyStablePartition(t *testing.T) {
 	o := &openAILineFailoverOrder{
 		previousGroups: []int64{10, 20},
