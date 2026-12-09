@@ -7410,3 +7410,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
   - `go test ./internal/service/ -run 'LineFailover|OpenAIAccountScheduler'` 通过，覆盖稳定分区、无操作的情况、开关判断和 context 读写。
   - `go test ./internal/handler/ -run 'OpenAI|Failover'` 通过。
 - 仍未完成：观察中的分组降权；5xx、429、超时、利润否决的端到端切号用例；Claude 路径。灰度在单条线路上启用需要另行配置；生产部署需要另行授权。
+
+## 2026-12-09 — T3 补充：线路排序的生效边界与端到端证据
+
+- 生效边界：线路内切号排序只在高级调度（`isOpenAIAdvancedSchedulerEnabled`）或优先级调度路径下生效。两者都关闭时，`getOpenAIAccountScheduler` 返回 nil，请求走旧的选号路径，不经过 `buildOpenAISelectionOrder`，顺序与原来一致。旧路径刻意不改，以保持“清空名单即回滚”；灰度启用的线路必须同时开启高级调度或优先级调度。
+- 新证据：`go test ./internal/service/ -run 'LineFailover' -count=1` 通过，共 7 个测试（提交 47f9d42c0、b326826a5）。`TestOpenAILineFailoverResolveFromSnapshot` 覆盖快照正向路径、未映射的失败账号、不合法的映射和缺失的映射。`TestOpenAILineFailoverSelectPrefersSameSourceAfterFailure` 经 `SelectAccountWithScheduler` 端到端验证：账号 10 失败并被排除后，开关打开时选中同来源的 12（尽管 11 优先级更高），开关关闭时选中 11。
+- 仍未完成：按 5xx、429、超时、利润否决分别构造的切号用例（粘性保留、利润门否决）；观察中分组降权；Claude 路径。
