@@ -7427,3 +7427,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
   - `go test -tags unit ./internal/service/ -run 'Scheduler|SelectionOrder|LineFailover|Sticky' -count=1` 结果为 `ok 10.997s`。
   - handler 端到端用例（提交 68beacbb0、5a60bdf8d、b24ca9151）：`go test -tags unit ./internal/handler/ -run TestOpenAIResponsesLineFailover -count=1` 结果为 `ok 1.767s`。覆盖 5xx、429、超时三种情况下的同线路切换（开关打开时调用顺序为 `[10,12]`，关闭时为 `[10,11]`）、利润门否决（调用顺序为 `[10,11]`，阈值 0.4）、粘性保留（调用顺序为 `[10,12,12]`）。
 - 仍未完成：优先级调度路径（`applyPriorityScheduling`）的打分不读错误率，分区前的降权对它同样生效，但分区内部不会降权；Claude 路径（`SelectAccountWithLoadAwareness`）；缓存计费是否回退还没有专门核对。在单条线路上灰度启用、以及生产部署，都需要另行授权。
+
+## 2026-12-09 — T3 补充：Claude/Gemini 负载感知路径开关与验收复核
+
+- 新增开关 `gateway.scheduling.line_failover_order_group_ids`（默认空，最多 100 个正 ID，有校验测试）。`SelectAccountWithLoadAwareness` 用 `resolveGatewayLineFailoverOrder` 把同来源候选先跑一轮原有分层过滤，再跑其余；兜底排队同样分段。原有过滤逻辑和错误分类不变，名单为空时只有一轮。Claude `Messages` 两个切号点写入上一个失败账号；OpenAI 的 `WithOpenAILineFailoverPreviousAccount` 原地改名为 `WithLineFailoverPreviousAccount`，4 处调用都已更新，grep 旧名字为 0。回滚：清空名单。
+- 证据：service `ok 8.959s`，config `ok 2.783s`，`go vet` 干净；`go test -tags unit ./internal/handler/ -run LineFailover -count=1 -v` 结果为 `ok 1.692s`：5xx/429/超时 × 开关开/关共 6 个子用例、利润否决、粘性保留全部 PASS。handler 整包只有 `TestEncryptedHistoryQuotaFailoverPreservesContinuation` 失败（12 个子用例），基线 c2e85c9f5 上同样失败；`openai_gateway_scheduling.go:1719` 的 panic 被 recover 接住，基线上也有，不属于 T3，未修。
+- 仍未完成：Claude 路径端到端用例；缓存计费是否回退的专门核对；OpenAI OAuth 429 先走同账号重试，不经过线路排序。在单条线路上灰度启用和生产部署都需要另行授权。
