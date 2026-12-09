@@ -131,7 +131,7 @@ func TestOpenAILineFailoverPreviousAccountContext(t *testing.T) {
 	}
 }
 
-func lineFailoverResolveService(t *testing.T, sources *domain.ProcurementSourceSnapshot) *OpenAIGatewayService {
+func lineFailoverResolveService(t *testing.T, sources *domain.ProcurementSourceSnapshot, cache SchedulerCache) *OpenAIGatewayService {
 	t.Helper()
 	group := &Group{ID: 7, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, ProcurementSources: sources}
 	if err := json.Unmarshal([]byte(`{"version":6,"revision":4,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"not_required","availability":"not_required","source_group_ids":[2,3]}`), &group.ProcurementPolicy); err != nil {
@@ -139,7 +139,7 @@ func lineFailoverResolveService(t *testing.T, sources *domain.ProcurementSourceS
 	}
 	cfg := &config.Config{}
 	cfg.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs = []int64{7}
-	return &OpenAIGatewayService{cfg: cfg, schedulerSnapshot: NewSchedulerSnapshotService(nil, nil, nil, profitControlGroupRepo{group: group}, nil)}
+	return &OpenAIGatewayService{cfg: cfg, schedulerSnapshot: NewSchedulerSnapshotService(cache, nil, nil, profitControlGroupRepo{group: group}, nil)}
 }
 
 func TestOpenAILineFailoverResolveFromSnapshot(t *testing.T) {
@@ -150,7 +150,7 @@ func TestOpenAILineFailoverResolveFromSnapshot(t *testing.T) {
 	}
 	ctx := WithOpenAILineFailoverPreviousAccount(context.Background(), 10)
 
-	o := lineFailoverResolveService(t, valid()).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, "")
+	o := lineFailoverResolveService(t, valid(), nil).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, "")
 	if o == nil {
 		t.Fatal("valid snapshot: want order, got nil")
 	}
@@ -159,17 +159,65 @@ func TestOpenAILineFailoverResolveFromSnapshot(t *testing.T) {
 	}
 
 	unknown := WithOpenAILineFailoverPreviousAccount(context.Background(), 99)
-	if got := lineFailoverResolveService(t, valid()).resolveLineFailoverOrder(unknown, &groupID, PlatformOpenAI, ""); got != nil {
+	if got := lineFailoverResolveService(t, valid(), nil).resolveLineFailoverOrder(unknown, &groupID, PlatformOpenAI, ""); got != nil {
 		t.Fatalf("unmapped previous account: got %+v, want nil", got)
 	}
 	broken := valid()
 	broken.AccountSourceGroups[10] = []int64{9}
-	if got := lineFailoverResolveService(t, broken).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, ""); got != nil {
+	if got := lineFailoverResolveService(t, broken, nil).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, ""); got != nil {
 		t.Fatalf("invalid map: got %+v, want nil", got)
 	}
 	legacy := valid()
 	legacy.AccountSourceGroups = nil
-	if got := lineFailoverResolveService(t, legacy).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, ""); got != nil {
+	if got := lineFailoverResolveService(t, legacy, nil).resolveLineFailoverOrder(ctx, &groupID, PlatformOpenAI, ""); got != nil {
 		t.Fatalf("missing map: got %+v, want nil", got)
+	}
+}
+
+func TestOpenAILineFailoverSelectPrefersSameSourceAfterFailure(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+
+	newAccount := func(id int64, priority int) Account {
+		return Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, Priority: priority, GroupIDs: []int64{7}}
+	}
+	accounts := []Account{newAccount(10, 0), newAccount(11, 0), newAccount(12, 5)}
+	sources := &domain.ProcurementSourceSnapshot{Version: 1, ProductGroupID: 7, PolicyRevision: 4, GroupIDs: []int64{2, 3}, AccountIDs: []int64{10, 11, 12},
+		AccountSourceGroups: map[int64][]int64{10: {2}, 11: {3}, 12: {2}}}
+	groupID := int64(7)
+	failed := map[int64]struct{}{10: {}}
+	ctx := WithOpenAILineFailoverPreviousAccount(context.Background(), 10)
+
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		want    int64
+	}{{"line order on", true, 12}, {"line order off", false, 11}} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := &openAISnapshotCacheStub{accountsByID: map[int64]*Account{}}
+			for i := range accounts {
+				a := accounts[i]
+				snap.snapshotAccounts = append(snap.snapshotAccounts, &a)
+				snap.accountsByID[a.ID] = &a
+			}
+			svc := lineFailoverResolveService(t, sources, snap)
+			if !tc.enabled {
+				svc.cfg.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs = nil
+			}
+			svc.accountRepo = schedulerTestOpenAIAccountRepo{accounts: accounts}
+			svc.cache = &schedulerTestGatewayCache{}
+			svc.rateLimitService = newOpenAIAdvancedSchedulerRateLimitService("true")
+			svc.concurrencyService = NewConcurrencyService(schedulerTestConcurrencyCache{})
+			selection, _, err := svc.SelectAccountWithScheduler(ctx, &groupID, "", "", "gpt-test", failed, OpenAIUpstreamTransportAny, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if selection.Account.ID != tc.want {
+				t.Fatalf("selected %d, want %d", selection.Account.ID, tc.want)
+			}
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+		})
 	}
 }
