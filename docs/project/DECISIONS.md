@@ -7503,3 +7503,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 用户明确确认已阅读并同意当前部署运营承诺并授权。5179 管理员会话的 `/api/v1/admin/compliance` 返回 HTTP 200、当前版本 `v2026.06.10`、`required=false` 且已有确认记录；本次只读取布尔状态/版本，不读取或记录账号、IP、UA。管理员工作台、五视角/深链及只读产品复核已在隔离本地环境验证。
 - `UpstreamAnalytics.vue` 将延迟对比、物理尝试、缓存、质量和错误诊断放入默认关闭的原生 `<details>`，保留原有卡片和操作。回归用例先对旧 `section` 按预期失败，再对 `DETAILS` 的默认关闭/点击展开通过；目标 Vitest 文件 4/4、受影响 ESLint、`vue-tsc --noEmit` 通过。浏览器打开状态 `false`，点击后 `true`。
 - `.dockerignore` 排除嵌套生成的 web/dist 与 backend/tmp；Dockerfile Node 堆从 1536MB 调至 4096MB，分别针对本次 Docker 构建上下文含临时数据及此前镜像构建 OOM。当前待用新提交构建并加载隔离本地镜像，保留 PostgreSQL/Redis 与挂载数据；未运行 CI、未发起模型/媒体请求、未触碰生产。
+
+## 2026-12-10 — PR18 6f1be28ed 本地镜像加载完成
+
+- `docker build --progress plain --build-arg COMMIT=6f1be28ed -t ransub2api-local:pr18-6f1be28ed -f deploy/Dockerfile .` 成功；实际构建上下文 735.78KB。镜像内 i18n 检查3/3、Vue/前端构建、Go release 编译通过。
+- `ransub2api-local-app` 已运行新镜像且 healthy；原本地 PostgreSQL/Redis 容器仍 healthy、数据挂载未变；`/health` 返回 `{"status":"ok"}`。授权管理员会话供给总览 API 返回200、0线路、`dispatchable=false`，符合本地无供应源的空态，不含模型调用。
+- 浏览器确认工作台诊断初始关闭、点击展开；镜像内 `UpstreamChannelOperationsView` 静态资源 HTTP 200，包含 `operations-diagnostics` 与 details 标记。旧回退镜像仍保留，本地忽略配置指向6f镜像；生产仍为`.3`，PR18待维护者审核。本轮未运行CI、模型/媒体请求或生产操作。
