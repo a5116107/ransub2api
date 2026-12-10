@@ -7513,6 +7513,6 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 ## 2026-12-11 — D7.4-E2 普通/管理员 Group DTO 隔离回归
 
-- 为既有 DTO 映射测试补上采购策略隔离断言：普通与浅层 Group JSON 不含 `procurement_policy`/内部 `model_pricing`，管理员 DTO 仍保留获批 `source_group_ids`。仅测试改动，不改变运行时权限或响应。
-- 验证：`go test ./internal/handler/dto -run '^TestGroupFromServiceKeepsProcurementPolicyAdminOnly$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/handler/dto 2.166s`；`git diff --check` 通过。未运行 CI、媒体或模型请求。
+- 为既有 DTO 映射测试补上采购策略隔离断言：普通、浅层 Group 和 API Key 嵌套 Group JSON 不含 `procurement_policy`/内部 `model_pricing`，管理员 DTO 仍保留获批 `source_group_ids`。仅测试改动，不改变运行时权限或响应。
+- 验证：`go test ./internal/handler/dto -run '^TestGroupFromServiceKeepsProcurementPolicyAdminOnly$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/handler/dto 2.019s`；`git diff --check` 通过。未运行 CI、媒体或模型请求。
 - 边界：这闭合本次 DTO 隔离回归，不关闭 D7.4-E2 的供应 usage/错误用户侧契约和三步完整流程；父项总数仍 20/28 done、8/28 in progress。

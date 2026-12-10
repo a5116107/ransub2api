@@ -103,6 +103,21 @@ func TestGroupFromServiceKeepsProcurementPolicyAdminOnly(t *testing.T) {
 		}
 	}
 
+	apiKey := marshalToMap(t, APIKeyFromService(&service.APIKey{
+		ID:    1,
+		Group: procurementControlServiceGroup(),
+	}))
+	apiKeyGroup, ok := apiKey["group"].(map[string]any)
+	if !ok {
+		t.Fatal("API key response must retain its customer-facing group")
+	}
+	if _, ok := apiKeyGroup["procurement_policy"]; ok {
+		t.Error("API key response must not expose procurement policy or source group IDs")
+	}
+	if _, ok := apiKeyGroup["model_pricing"]; ok {
+		t.Error("API key response must not expose internal model pricing")
+	}
+
 	admin := marshalToMap(t, GroupFromServiceAdmin(procurementControlServiceGroup()))
 	policy, ok := admin["procurement_policy"].(map[string]any)
 	if !ok {
