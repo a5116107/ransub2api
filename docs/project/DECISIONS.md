@@ -7447,3 +7447,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 理由：F3.2 约定新页覆盖旧页全部能力前保留重定向；当前供给总览与抽屉（26ef1f88a、f602aa38d）尚未覆盖渠道配置的账号、利润面板入口，且浏览器验收未跑。
 - 解除条件：新总览覆盖 configuration 视图的 accounts/profit 面板，且浏览器走查通过后，原地删除重定向链、改写 4 处硬编码链接，grep 旧路径只剩历史记录。
 - 回滚：无代码改动，无需回滚。
+
+## 2026-12-10 — D6.2.8：Responses WebSocket 文本缓存会话接管
+
+- 根因：WS 失败尝试会消费 cyber 回调中的正文快照；备用账号虽用仍在 `wsAttemptMessage` 中的当前帧成功完成 turn，成功回调却按已清空正文重建候选，因而把缓存产品会话当成普通受利润门保护的粘性会话，旧 owner 留存。
+- 修复：启用 WS 文本缓存的延迟绑定；完整 turn 成功后，如该次重试为 ingress 的首帧且回调正文已消费，就从同一重试持有的 `wsAttemptMessage` 重建范围。其他 turn 不回退旧帧。沿用现有原始 owner snapshot 与 Redis CAS，拒绝、部分输出、截断、未知 owner、并发新胜者和旧主供恢复规则不变。
+- 验证：`TestProcurementWSFailoverCommitsOnlyCompleteTakeover` 的 `ctx_pool`/`http_bridge` × 完整/拒绝/部分失败/截断/并发新胜者共10项 PASS；`TestProcurementPolicyPhysicalWSTurnRevisionAndRecovery` 资格变化及恢复20项 PASS；`TestEncryptedHistoryQuotaFailoverPreservesContinuation` 12项 PASS；会话范围/候选范围 service 定向回归 PASS；`go vet -tags unit ./internal/service ./internal/handler` 和 `git diff --check` 通过。真实本地 handler、合成上游与隔离 Redis 5.0.14.1，不访问真实模型。
+- 发布边界：本地代码与计划记录已闭合；尚未推送本次提交或发布。PR18 仍需自有仓库维护者审核合并，生产版本保持原状态；不运行 CI，不做媒体请求。

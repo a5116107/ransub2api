@@ -13,7 +13,7 @@ type openAIEncryptedReasoningAffinityKey struct{}
 
 type openAISessionBindingKey struct{}
 
-// WithOpenAISessionBinding keeps HTTP history and cache-product affinity
+// WithOpenAISessionBinding keeps HTTP/WS history and cache-product affinity
 // provisional until the complete response succeeds. Selection and slot
 // admission share the original observation so a rejected route cannot pin the next
 // request, nor can a slow completion overwrite a newer successful binding.
@@ -34,8 +34,8 @@ func openAISessionBindingDeferred(ctx context.Context, groupID *int64, sessionHa
 	return ctx.Value(openAISessionBindingKey{}) == true && openAIStickyBindingSnapshotFromContext(ctx, groupID, sessionHash) != nil
 }
 
-// BindOpenAISessionAfterSuccess is only called after a complete HTTP
-// response, never on admission, partial output, rejection or cancellation.
+// BindOpenAISessionAfterSuccess is only called after a complete HTTP response
+// or WS turn, never on admission, partial output, rejection or cancellation.
 // Profit-control and compare-and-swap rules remain the binding authority.
 func (s *OpenAIGatewayService) BindOpenAISessionAfterSuccess(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
 	if !openAISessionBindingDeferred(ctx, groupID, sessionHash) || ctx.Err() != nil {

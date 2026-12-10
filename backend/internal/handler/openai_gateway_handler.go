@@ -3616,10 +3616,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = service.WithOpenAIWSTurnBillingModel(ctx, reqModel, service.MapAPIKeyModel(apiKey, reqModel), channelMappingWS)
 	wsPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
 	ctx = service.WithOpenAIEncryptedReasoningAffinity(wsPricingCtx, firstMessage)
-	// Like HTTP: selection/admission stay provisional; each successful turn
-	// commits the binding in AfterTurn against this connection's snapshot.
-	ctx = h.gatewayService.WithOpenAISessionBinding(ctx, apiKey.GroupID, sessionHash)
-
 	for {
 		candidateMaxEffort, candidateEffortMappings, candidateOverLimit, _ := openAIReasoningEffortPolicyForRequest(c, apiKey)
 		candidateForcedEffort := ""
@@ -3630,6 +3626,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffort: candidateMaxEffort, ReasoningEffortMappings: candidateEffortMappings,
 			MaxReasoningEffortOverLimit: candidateOverLimit, ForcedReasoningEffort: candidateForcedEffort,
 		})
+		// Cache-product affinity needs the first frame's scope before freezing
+		// the owner. Keep that original observation across selection retries.
+		ctx = h.gatewayService.WithOpenAISessionBinding(ctx, apiKey.GroupID, sessionHash)
 		if !service.OpenAIWSIngressCanFailover(ctx, c) {
 			return
 		}
@@ -4251,7 +4250,24 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					h.gatewayService.ObserveGroupAntiDistillationUsage(ctx, turnBillingAPIKey, account, result, turnStart, cyberBlockBody)
 				}
 				if turnErr == nil && !cyberBlocked && ctx.Err() == nil && !result.ClientDisconnect && openAIForwardSucceededForScheduling(result) {
-					if bindErr := h.gatewayService.BindOpenAISessionAfterSuccess(ctx, apiKey.GroupID, sessionHash, account.ID); bindErr != nil {
+					// Selection metadata was cleared before physical sends. Rebuild
+					// only this completed turn's text classification using its admitted
+					// price; a later tool/pointer turn cannot borrow the first scope.
+					bindingCtx, bindErr := turnPricing.forSend(turn, ctx)
+					if bindErr == nil {
+						bindingBody := cyberBlockBody
+						if len(bindingBody) == 0 && turn == 1 {
+							// A failed physical attempt consumes the cyber callback's
+							// payload snapshot. Account failover still owns the exact
+							// current frame in wsAttemptMessage; use only that retry
+							// frame, never a prior turn's scope.
+							bindingBody = wsAttemptMessage
+						}
+						bindingCtx = service.WithOpenAIEncryptedReasoningAffinity(bindingCtx, bindingBody)
+						bindingCtx = h.gatewayService.WithUpstreamBillingWSCandidateRequest(bindingCtx, c.Request, bindingBody, turnUpstreamModel, nil)
+						bindErr = h.gatewayService.BindOpenAISessionAfterSuccess(bindingCtx, apiKey.GroupID, sessionHash, account.ID)
+					}
+					if bindErr != nil {
 						reqLog.Warn("openai.websocket_session_bind_failed", zap.Int64("account_id", account.ID), zap.Int("turn", turn), zap.Error(bindErr))
 					}
 				}

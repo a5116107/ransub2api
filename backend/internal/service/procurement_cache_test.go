@@ -623,9 +623,9 @@ func TestProcurementSessionBindingScope(t *testing.T) {
 				candidate = assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 			}
 			ctx = context.WithValue(ctx, upstreamBillingCandidateKey{}, candidate)
-			require.Equal(t, scenario == "cache-text" || scenario == "chat-text", procurementPreservesSession(ctx, &groupID))
+			require.Equal(t, scenario == "cache-text" || scenario == "chat-text" || scenario == "ws", procurementPreservesSession(ctx, &groupID))
 			ctx = svc.WithOpenAISessionBinding(ctx, &groupID, "cache-product")
-			require.Equal(t, scenario == "cache-text" || scenario == "chat-text", openAISessionBindingDeferred(ctx, &groupID, "cache-product"))
+			require.Equal(t, scenario == "cache-text" || scenario == "chat-text" || scenario == "ws", openAISessionBindingDeferred(ctx, &groupID, "cache-product"))
 			require.False(t, procurementPreservesSession(ctx, nil))
 			require.Empty(t, cache.sessionBindings)
 		})

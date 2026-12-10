@@ -138,7 +138,7 @@ func procurementPreservesSession(ctx context.Context, groupID *int64) bool {
 		return false
 	}
 	candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
-	return candidate.policyKnown && candidate.scope != nil && slices.Contains([]string{"responses_http", "chat_http"}, candidate.scope.Protocol) &&
+	return candidate.policyKnown && candidate.scope != nil && slices.Contains([]string{"responses_http", "responses_ws_v2", "chat_http"}, candidate.scope.Protocol) &&
 		candidate.scope.Capability == "text" && candidate.scope.Stream && billingApplicabilityScopeShapeKnown(*candidate.scope)
 }
 

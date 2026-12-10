@@ -39,10 +39,11 @@ R3/PR18待审核，生产仍.3；28=20/8。
 | D4 | in_progress | 文本/客户端函数HTTP/WS及父价已验；收费工具/媒体/映射待核 |
 | D5 | in_progress | D5.4.6–.13缓存/WS/函数定义已验；工具往返/实际组/域/存活待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
-| D6 | in_progress | Responses/Chat/Messages/Gemini文本HTTP接管已验；WS等其余协议/可证软迁移待验 |
-| D6.2.1/.3/.4/.6/.7 | done | 文本接管/Key容量、Messages/Gemini HTTP/CAS、race/vet/默认编译已验；未发布 |
-| D6.2.2 | done | 后端原生顺序/观察角色、重算隔离/并发/截断与管理HTTP已验；非持续席位/前端界面 |
-| D6.2.5/E1/E1.1 | done | 同scope供给/跨产品分页归并、原产品复核及UI/API/PG/Redis已验；非生产 |
+| D6 | in_progress | Responses/Chat/Messages/Gemini HTTP及WS文本接管已验；其他协议/软迁移待验 |
+| D6.2.1/.3/.4/.6/.7 | done | HTTP文本接管/Key容量、Messages/Gemini CAS、race/vet已验；未发布 |
+| D6.2.8 | done | WS接管10项/资格20项、加密历史12项、service/handler vet；未发布 |
+| D6.2.2 | done | 调度顺序/观察角色、隔离/并发/截断与管理HTTP已验；非持续席位/UI |
+| D6.2.5/E1/E1.1 | done | 同scope供给/跨产品分页/原产品复核及UI/API/PG/Redis已验；非生产 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
 | D7 | in_progress | 资格/auto/供给/跨产品分页问题已验；全scope/三步启用及组合待验 |
@@ -53,16 +54,16 @@ R3/PR18待审核，生产仍.3；28=20/8。
 | D7.4-C1.2.1–C1.2.11 | done | 行为/倍率/缓存/成本、三速度及WS指纹/缓存已验；函数待核 |
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
-| D7.4-C2.6–C2.9 | done | 精确/来源auto、按模型保留、1000上限/分页、双产品及PG/API/回退已验；未发布 |
+| D7.4-C2.6–C2.9 | done | 来源auto/按模型保留、1000上限/分页、双产品PG/API/回退已验 |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
 | D7.4-F0 | blocked | 待只读通道；例为示意 |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
 | D7.4-F2 | done | 三屏/窄屏/撤证恢复及测试/lint/Edge已验，非生产 |
 | D7.4-F3 | in_progress | F3.1/F3.2代码已验；真实登录中英/窄屏/键盘/失败待R3 |
-| L-T1–T3 | done | 线路/五状态overview无迁移；调度故障/否决/粘性/缓存计费已验；灰度部署待授权 |
+| L-T1–T3 | done | 线路/overview无迁移；故障/否决/粘性/缓存计费已验；灰度待授权 |
 | L-T4 | partial | 总览抽屉已交；lint浏览器待 |
-| L-T5 | partial | 表单合并/拆分及来源登记3步向导(目录选组/入组回读/混合风险确认)已验:spec54/全量8925/tsc/lint；浏览器走通至可售待 |
-| D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限/Free Fast/售价下界及PG/UI已验；不独立授予准入，详DECISIONS |
+| L-T5 | partial | 来源登记三步向导已验；浏览器走到可售待验，详DECISIONS |
+| D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限、Free Fast及售价下界PG/UI已验；不独立授准入 |
 | D7.4-B2.7–B2.19 | done | HTTP/WS分项/售价/工具计费边界已验；映射/附加费开放 |
 | D8.1 | done | SIGTERM后台重启；Linux红→三轮绿/13项与vet/lint；生产同镜像重建已验 |
 | D8.2 | done | .1/.2管理并发及旧.9丢配置拒绝已验；84工具回归通过，非完整混版 |
@@ -79,7 +80,7 @@ R3/PR18待审核，生产仍.3；28=20/8。
 | D9.5 | done | Gemini profile/终端入口配置；生产CLI两轮成功；不推广自动检测 |
 | D9.6 | done | 双平台/回退及生产UI/SSE/结算见DECISIONS |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/唯一结算已验，版本与证据见DECISIONS |
-| R2 | done | [PR17](https://github.com/a5116107/ransub2api/pull/17)已合并；.3精确源/镜像/UI/SSE181483唯一结算已验 |
+| R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
 | R2.cleanup | partial | 12/9远端增1.25GB，容器健康；历史H盘拒删待释放；详DECISIONS |
 | R3 | in_progress | 候选四阶段/回退已验；待18179本人确认及PR18维护者合并，再发行部署 |
 ## 工作区与验证约定
@@ -95,4 +96,4 @@ R3/PR18待审核，生产仍.3；28=20/8。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
 - 宿主拒删旧dist/构建/草稿/temp/脚本/C2.6/7日志/C1.2.10图；详DECISIONS，不重试。
-- handler真实Redis测试需≥6，本机3.0.504，HEAD同败，待宿主升级。
+- D6.2.8隔离Redis 5.0.14.1 handler回归通过；系统默认3.0.504不适配该夹具。
