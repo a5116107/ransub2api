@@ -7509,3 +7509,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - `docker build --progress plain --build-arg COMMIT=6f1be28ed -t ransub2api-local:pr18-6f1be28ed -f deploy/Dockerfile .` 成功；实际构建上下文 735.78KB。镜像内 i18n 检查3/3、Vue/前端构建、Go release 编译通过。
 - `ransub2api-local-app` 已运行新镜像且 healthy；原本地 PostgreSQL/Redis 容器仍 healthy、数据挂载未变；`/health` 返回 `{"status":"ok"}`。授权管理员会话供给总览 API 返回200、0线路、`dispatchable=false`，符合本地无供应源的空态，不含模型调用。
 - 浏览器确认工作台诊断初始关闭、点击展开；镜像内 `UpstreamChannelOperationsView` 静态资源 HTTP 200，包含 `operations-diagnostics` 与 details 标记。旧回退镜像仍保留，本地忽略配置指向6f镜像；生产仍为`.3`，PR18待维护者审核。本轮未运行CI、模型/媒体请求或生产操作。
+
+
+## 2026-12-11 — D7.4-E2 普通/管理员 Group DTO 隔离回归
+
+- 为既有 DTO 映射测试补上采购策略隔离断言：普通与浅层 Group JSON 不含 `procurement_policy`/内部 `model_pricing`，管理员 DTO 仍保留获批 `source_group_ids`。仅测试改动，不改变运行时权限或响应。
+- 验证：`go test ./internal/handler/dto -run '^TestGroupFromServiceKeepsProcurementPolicyAdminOnly$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/handler/dto 2.166s`；`git diff --check` 通过。未运行 CI、媒体或模型请求。
+- 边界：这闭合本次 DTO 隔离回归，不关闭 D7.4-E2 的供应 usage/错误用户侧契约和三步完整流程；父项总数仍 20/28 done、8/28 in progress。
