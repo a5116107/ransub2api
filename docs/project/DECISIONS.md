@@ -7461,3 +7461,4 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - Sub2API 与 codex-proxy-rs 共 6 个容器均 healthy；Docker 显示 7 个镜像、6 个在用，约 472.5 MB 可回收。空间目标已达成，因此没有执行 prune、删除日志或触碰镜像。`/opt/sub2api/deploy/backups` 约 15.26 GB，未找到已批准的备份轮替策略，继续保留；`/var/log` 约 345 MB（含约 314 MB journal），当前没有为达到目标而清理它们的需要。
 - R2.cleanup 的远端空间验收现为 done。另有本地 H 盘 `H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.4/image-context` 7 文件/176,980,156 字节此前被宿主拒绝清理；它不在远端根盘，按原 owner 与解除条件保留，不通过其他工具重试。
 - 本次远端检查没有写入、删除、重启或部署；未运行 CI、媒体模型请求。D6.2.8 已由 `94cd67b93`、`986d0dcef` 推送至自有研发分支；PR18 仍为草稿并等待维护者审核，生产仍为 `.3`。
+- 统计口径：`R2.cleanup` 是 R2 下的空间验收子项，不增加原 28 项父任务分母；其余父任务仍为 20/28 完成、8/28 进行中。
