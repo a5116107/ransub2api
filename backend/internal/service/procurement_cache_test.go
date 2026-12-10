@@ -566,7 +566,7 @@ func TestProcurementCacheHTTPZeroSendAndRecovery(t *testing.T) {
 }
 
 func TestProcurementSessionBindingScope(t *testing.T) {
-	for _, scenario := range []string{"cache-text", "disabled", "legacy", "invalid", "unknown-config", "wrong-group", "other-platform", "no-scope", "unknown-policy", "unary", "chat-text", "chat-tools", "chat-file", "ws", "function", "opaque-history", "provider-pointer", "file", "unknown-version"} {
+	for _, scenario := range []string{"cache-text", "disabled", "legacy", "invalid", "unknown-config", "wrong-group", "other-platform", "no-scope", "unknown-policy", "unary", "chat-text", "chat-tools", "chat-file", "ws", "ws-tools", "ws-file", "ws-provider-pointer", "function", "opaque-history", "provider-pointer", "file", "unknown-version"} {
 		t.Run(scenario, func(t *testing.T) {
 			groupID := int64(7)
 			cache := &schedulerTestGatewayCache{}
@@ -605,8 +605,22 @@ func TestProcurementSessionBindingScope(t *testing.T) {
 				}
 				ctx = svc.WithUpstreamBillingCandidateRequest(ctx, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), []byte(body))
 				candidate = assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
-			case "ws":
-				candidate.scope.Protocol = "responses_ws_v2"
+			case "ws", "ws-tools", "ws-file", "ws-provider-pointer":
+				body := `{"type":"response.create","model":"gpt-fixture","input":"fixture","stream":true}`
+				switch scenario {
+				case "ws-tools":
+					body = `{"type":"response.create","model":"gpt-fixture","input":"fixture","stream":true,"tools":[{"type":"function","name":"fixture","parameters":{"type":"object","properties":{}}}]}`
+				case "ws-file":
+					body = `{"type":"response.create","model":"gpt-fixture","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_file","file_id":"file_fixture"}]}]}`
+				case "ws-provider-pointer":
+					body = `{"type":"response.create","model":"gpt-fixture","stream":true,"previous_response_id":"resp_fixture","input":"continue"}`
+				}
+				request := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+				request.Header.Set("Upgrade", "websocket")
+				svc.cfg = &config.Config{}
+				svc.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+				ctx = svc.WithUpstreamBillingWSCandidateRequest(ctx, request, []byte(body), "gpt-fixture", nil)
+				candidate = assertions.Type[upstreamBillingCandidate](t, ctx.Value(upstreamBillingCandidateKey{}))
 			case "function":
 				candidate.scope.Capability = "client_function"
 			case "unknown-version":
