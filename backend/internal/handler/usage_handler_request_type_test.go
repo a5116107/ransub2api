@@ -446,3 +446,14 @@ func TestUserUsageSnapshotRejectsInvalidIncludeFlags(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, rec.Code, query)
 	}
 }
+
+func TestUserUsageListHidesUpstreamAccountID(t *testing.T) {
+	repo := &userUsageRepoCapture{listRows: []service.UsageLog{{ID: 9, UserID: 42, APIKeyID: 4, AccountID: 777, RequestedModel: "public-model"}}}
+	router := newUserUsageRequestTypeTestRouter(repo)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage", nil))
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "public-model")
+	require.NotContains(t, rec.Body.String(), `"account_id"`)
+}

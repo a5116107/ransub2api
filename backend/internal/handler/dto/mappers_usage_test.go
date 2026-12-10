@@ -340,3 +340,16 @@ func TestUsageLogFromService_PreservesHistoricalMissingImageSize(t *testing.T) {
 func f64Ptr(value float64) *float64 {
 	return &value
 }
+
+func TestUsageLogAccountIDIsAdminOnly(t *testing.T) {
+	t.Parallel()
+
+	log := &service.UsageLog{ID: 1, AccountID: 42}
+	user, err := json.Marshal(UsageLogFromService(log))
+	require.NoError(t, err)
+	require.NotContains(t, string(user), `"account_id"`)
+
+	admin, err := json.Marshal(UsageLogFromServiceAdmin(log))
+	require.NoError(t, err)
+	require.Contains(t, string(admin), `"account_id":42`)
+}

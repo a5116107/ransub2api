@@ -7516,3 +7516,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 为既有 DTO 映射测试补上采购策略隔离断言：普通、浅层 Group 和 API Key 嵌套 Group JSON 不含 `procurement_policy`/内部 `model_pricing`，管理员 DTO 仍保留获批 `source_group_ids`。仅测试改动，不改变运行时权限或响应。
 - 验证：`go test ./internal/handler/dto -run '^TestGroupFromServiceKeepsProcurementPolicyAdminOnly$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/handler/dto 2.019s`；`git diff --check` 通过。未运行 CI、媒体或模型请求。
 - 边界：这闭合本次 DTO 隔离回归，不关闭 D7.4-E2 的供应 usage/错误用户侧契约和三步完整流程；父项总数仍 20/28 done、8/28 in progress。
+
+
+## 2026-12-11 — D7.4-E2 用户 usage 隐藏上游账号 ID
+
+- 根因：共享 `UsageLog` DTO 将内部 `AccountID` 发给普通用户；用户接口与管理员接口复用 `usageLogFromServiceUser`，但用户端不需要此线路标识。按现有 E2 销售产品隔离合同，将该字段移至 `AdminUsageLog` 并仅由管理员映射填充，保留管理员 usage 查询和筛选。前端 `UsageLog` 不再声明该字段，`AdminUsageLog` 保留为可选：既有缓存连续性诊断把缺失值归一为 `null`，原资格判定因此仍显示未知，不把缺少线路身份误作同账号。
+- 回归先失败：新 DTO 及 `/usage` HTTP 用例分别观察到 `account_id:42` 与 `account_id:777` 泄露；修复后通过。命令：`go test ./internal/handler/dto ./internal/handler -run '^(TestUsageLogAccountIDIsAdminOnly|TestUserUsageListHidesUpstreamAccountID)$' -count=1`（两包 `ok`，2.051s / 1.608s）；`go test -tags unit ./internal/handler/admin -run '^TestScopedAdminUsageListDoesNotGrantNestedResourceRead$' -count=1`（`ok`，1.532s）；`pnpm exec vitest run src/api/__tests__/groupCacheTest.spec.ts`（31/31）；`pnpm exec vue-tsc --noEmit` 通过。
+- 边界：普通 usage 隐藏内部账号 ID；管理员 usage 继续包含且管理员响应测试断言 `account_id=11`。缓存诊断收到缺省账号时记为未知，既有用户缓存统计/账单不改义。此项不关闭用户错误详情正文审查、按个人 Key/产品/模型的完整 E2 usage 面板或三步流程；原28项仍20/28完成、8/28进行中。未运行CI、媒体/模型请求、生产操作。
