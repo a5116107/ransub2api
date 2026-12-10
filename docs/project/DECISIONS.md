@@ -7482,3 +7482,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 推送进度记录提交 `cdac4da5e` 后，PR18 于 `2026-12-10T10:05:14Z` 仍为 OPEN 草稿、无审核决定；GitHub 的 `mergeable` 暂显示 `UNKNOWN`，等待其重算。
 - 近 7 天请求/检测聚合未取得：`hk2` 的 direct 与 socks5 两次连接均在 SSH channel open 阶段超时，远程 SQL 未执行；jump 路由没有登记跳板。停止重复尝试，待 SSH 通道恢复后再按状态表的有限聚合口径查询。
 - 本轮未运行 CI、未发起任何媒体或模型请求、未修改远端数据。原 28 项仍为 20 done / 8 in progress；本次只刷新生产运行状态与外部等待证据，不调整父项完成数。
+
+## 2026-12-10 — L-T4 上游总览抽屉验收推进
+
+- 本地 `frontend` 对 `UpstreamAnalytics.vue`、`ProcurementSupplyIssues.vue`、`UpstreamChannelOperationsView.vue` 执行 ESLint 通过。`UpstreamAnalyticsSupply.spec.ts`、`ProcurementSupplyIssues.spec.ts`、`UpstreamChannelOperationsView.spec.ts` 共 3 个文件、148 项用例全部通过；未运行 CI。
+- `agent-browser` 在隔离会话打开 `http://127.0.0.1:5179/admin/upstream-overview` 后显示登录页，未取得管理员会话；未填入凭据、未伪造登录状态，随后关闭本会话。总览抽屉实际交互仍待管理员登录验收，此结果只证明本地组件/页面用例，不证明生产加载。

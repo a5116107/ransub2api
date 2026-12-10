@@ -60,7 +60,7 @@ R3/12-10 PR18 OPEN草稿/无审核；mergeable重算；生产.3；聚合SSH超�
 | D7.4-F2 | done | 三屏/窄屏/撤证恢复及测试/lint/Edge已验，非生产 |
 | D7.4-F3 | in_progress | 5179登录深链已验；本人合规确认后完成管理员视图验收 |
 | L-T1–T3 | done | 线路/overview无迁移；故障/否决/粘性/缓存计费已验；灰度待授权 |
-| L-T4 | partial | 总览抽屉已交；lint浏览器待 |
+| L-T4 | partial | 抽屉lint/148项过；5179登录待验收 |
 | L-T5 | partial | 来源登记三步向导已验；浏览器走到可售待验，详DECISIONS |
 | D7.4-B2.1–B2.6 | done | 分项/峰谷/费用上限、Free Fast及售价下界PG/UI已验；不独立授准入 |
 | D7.4-B2.7–B2.19 | done | HTTP/WS分项/售价/工具计费边界已验；映射/附加费开放 |
