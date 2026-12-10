@@ -7487,3 +7487,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 本地 `frontend` 对 `UpstreamAnalytics.vue`、`ProcurementSupplyIssues.vue`、`UpstreamChannelOperationsView.vue` 执行 ESLint 通过。`UpstreamAnalyticsSupply.spec.ts`、`ProcurementSupplyIssues.spec.ts`、`UpstreamChannelOperationsView.spec.ts` 共 3 个文件、148 项用例全部通过；未运行 CI。
 - `agent-browser` 在隔离会话打开 `http://127.0.0.1:5179/admin/upstream-overview` 后显示登录页，未取得管理员会话；未填入凭据、未伪造登录状态，随后关闭本会话。总览抽屉实际交互仍待管理员登录验收，此结果只证明本地组件/页面用例，不证明生产加载。
+
+## 2026-12-10 — PR18 合并冲突状态复核
+
+- GitHub 读取显示 PR18 为 OPEN 草稿，审核决定为空，`mergeable=MERGEABLE`，当前 head 为 `ebf62e772`。合并冲突检查通过；这不代表已完成独立审核、合并或生产发布，生产仍为 `.3`。未运行 CI。
