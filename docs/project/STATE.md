@@ -58,7 +58,7 @@ R3/PR18待审核；生产仍.3；原28=20/8。
 | D7.4-F0 | done | hk2 12/10：.3、supplier_sites=0；详DECISIONS |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
 | D7.4-F2 | done | 三屏/窄屏/撤证恢复及测试/lint/Edge已验，非生产 |
-| D7.4-F3 | in_progress | F3.1/F3.2代码已验；真实登录中英/窄屏/键盘/失败待R3 |
+| D7.4-F3 | in_progress | 5179登录深链已验；本人合规确认后完成管理员视图验收 |
 | L-T1–T3 | done | 线路/overview无迁移；故障/否决/粘性/缓存计费已验；灰度待授权 |
 | L-T4 | partial | 总览抽屉已交；lint浏览器待 |
 | L-T5 | partial | 来源登记三步向导已验；浏览器走到可售待验，详DECISIONS |
