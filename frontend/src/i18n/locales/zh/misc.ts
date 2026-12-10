@@ -19,6 +19,16 @@ export default {
 
   // Version Badge
   version: {
+    checkingStatus: '正在核对安装状态…',
+    checkStatus: '核对状态',
+    pendingRestart: '服务待重启',
+    outcomeUnknown: '安装结果未知',
+    unknownHint: '请求可能仍在执行，请先核对状态。若服务端无法确认结果，请管理员核查服务后再操作。',
+    restartAccepted: '重启请求已受理，尚未确认服务重启成功。请刷新页面核对。',
+    restartUnknown: '重启结果未知，请先核查服务，勿重复发送重启请求。',
+    restartFailed: '重启请求失败：',
+    reloadPage: '刷新页面',
+
     currentVersion: '当前版本',
     latestVersion: '最新版本',
     upToDate: '已是最新版本',
@@ -311,6 +321,24 @@ export default {
 
   // Payment System
   payment: {
+    uidTransferHelp: {
+      open: '查看{method}充值说明',
+      prepare: '在对应交易所 App 注册或登录，按平台要求完成账户验证，并确保有足够的可用 USDT。',
+      order: '先在本站选择充值金额和对应的 UID 转账方式，提交订单后查看付款页的收款 UID、完整 USDT 金额及付款截止时间。',
+      confirm: '在订单有效期内支付完整金额（包括小数），不要直接按充值的美元额度转账。付款后返回付款页等待自动确认，也可点击“检查到账”；未到账时请勿重复付款。',
+      download: '交易所 App 下载 / 注册',
+      close: '我知道了',
+      binance: {
+        title: '如何使用币安 UID 转账充值',
+        transfer: '打开币安 App → Pay / 支付 → 发送，输入付款页显示的 Binance UID，选择 USDT。若付款页提供收款码，也可用币安 App 扫码；建议填写页面提供的转账备注。',
+        download: '币安下载 / 注册',
+      },
+      okx: {
+        title: '如何使用 OKX UID 转账充值',
+        transfer: '打开 OKX App → 提币 → 内部转账，选择 UID，输入付款页显示的 OKX UID，并选择 USDT。请使用 OKX 内部转账。',
+        download: 'OKX 下载 / 注册',
+      },
+    },
     binancePay: {
       backToDashboard: '返回主页',
       paidHelp: '已付款但未到账', claimHint: '如果付款未自动确认，可填写币安转账详情中的订单号。无需重复付款。', receiptId: '币安订单号', claim: '核验这笔付款',
