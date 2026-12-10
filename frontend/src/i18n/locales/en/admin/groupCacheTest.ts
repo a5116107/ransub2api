@@ -160,7 +160,7 @@ export default {
   "affinityRequested": "This test requested a stable session; quality, availability and rate limits still apply.",
   "affinityUnknown": "This history does not establish whether session affinity was requested.",
   "repeatCompletion": "Complete repeats {complete} / planned {expected}; the baseline is reported separately.",
-  "conclusionHint": "This assesses reports for this downstream key only. Account continuity does not prove a shared cache domain. Results do not certify upstream key authenticity, procurement cache rates or high-cache admission. Missing reports stay unknown; billing cache buckets follow billing rules.",
+  "conclusionHint": "This assesses reports for this downstream key only. Account continuity does not prove a shared cache domain. Results do not certify upstream key authenticity, supply cache rates or high-cache admission. Missing reports stay unknown; billing cache buckets follow billing rules.",
   "verdict": {"running": "Testing", "failed": "Request failed", "stopped": "Stopped", "insufficient": "Insufficient evidence", "partial": "Incomplete reports", "hit": "Cache reuse observed", "miss": "No cache reuse observed"},
   "affinityState": {"same_account": "Same linked account", "changed_account": "Account changed during test", "unknown": "Insufficient ownership evidence"},
   "reconcile": "Check bills",

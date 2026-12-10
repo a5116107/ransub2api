@@ -160,7 +160,7 @@ export default {
   "affinityRequested": "本次探测请求了固定会话；质量、可用与倍率限制仍生效。",
   "affinityUnknown": "历史记录未确认是否请求固定会话。",
   "repeatCompletion": "完整重复轮次 {complete} / 计划 {expected}；首轮基线单列，不计入重复统计。",
-  "conclusionHint": "结论只描述此下游 Key 的接口报告。同账号不证明缓存域一致；结果不作为上游 Key 验真、真实采购缓存率或高缓存准入证明。缺少报告保持未知，账单缓存另按计费规则解释。",
+  "conclusionHint": "结论只描述此下游 Key 的接口报告。同账号不证明缓存域一致；结果不作为上游 Key 验真、真实供给缓存率或高缓存准入证明。缺少报告保持未知，账单缓存另按计费规则解释。",
   "verdict": {"running": "检测中", "failed": "请求失败", "stopped": "已停止", "insufficient": "证据不足", "partial": "报告不完整", "hit": "已观测缓存复用", "miss": "未观测缓存复用"},
   "affinityState": {"same_account": "关联账号一致", "changed_account": "检测中发生账号切换", "unknown": "归属证据不足"},
   "reconcile": "核对账单",

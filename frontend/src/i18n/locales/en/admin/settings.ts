@@ -1740,7 +1740,7 @@ export default {
       },
       cache_rate_to_users: {
         label: 'Show users their own cache statistics',
-        description: 'The user usage page separately shows raw cache experience and billed cache shares for their own keys and downstream groups. Exports remain billing-based. Missing raw observations stay unknown; upstream keys and procurement metrics stay private. Off by default.',
+        description: 'The user usage page separately shows raw cache experience and billed cache shares for their own keys and downstream groups. Exports remain billing-based. Missing raw observations stay unknown; upstream keys and supply metrics stay private. Off by default.',
       },
       upstream_response_model_to_users: {
         label: 'Show users the actual upstream response model',

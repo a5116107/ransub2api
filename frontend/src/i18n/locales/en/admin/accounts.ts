@@ -567,7 +567,7 @@ export default {
         costConversion: 'Purchase cost conversion',
         costConversionHint: 'USD conversion is enabled by default: CN platforms ×1, other platforms ×7. Uncheck to use the upstream ratio ×1 as purchase cost. Customer prices are unchanged.',
         applyUSDRate: 'Apply USD conversion',
-        requestPlatformFactor: 'Procurement cost is converted for each request’s target platform',
+        requestPlatformFactor: 'Supply cost is converted for each request’s target platform',
         costPlatformFactor: 'Platform conversion ×{factor}',
         costPreview: 'Purchase cost multiplier: {rate} × {scale} = {cost}',
         costSyncPaused: 'Cost sync is disabled for this account; manual cost is preserved. Enable it in the account editor.',
