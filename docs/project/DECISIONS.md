@@ -7460,5 +7460,11 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 对已登记 `hk2` 主机执行只读盘点。当前根盘 `/dev/vda1` 总量 41,429,692,416 字节、已用 28,110,397,440 字节、可用 13,302,517,760 字节（约 12.39 GiB），已超过原定至少 12 GB 空间目标。相较 12/9 清理后的 7,403,200,512 字节有明显变化，但本次只读核查，变化来源不明，不归因于本次操作。
 - Sub2API 与 codex-proxy-rs 共 6 个容器均 healthy；Docker 显示 7 个镜像、6 个在用，约 472.5 MB 可回收。空间目标已达成，因此没有执行 prune、删除日志或触碰镜像。`/opt/sub2api/deploy/backups` 约 15.26 GB，未找到已批准的备份轮替策略，继续保留；`/var/log` 约 345 MB（含约 314 MB journal），当前没有为达到目标而清理它们的需要。
 - R2.cleanup 的远端空间验收现为 done。另有本地 H 盘 `H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.4/image-context` 7 文件/176,980,156 字节此前被宿主拒绝清理；它不在远端根盘，按原 owner 与解除条件保留，不通过其他工具重试。
+
+## 2026-12-10 — D7.4-F0 生产只读实例盘点
+
+- 使用已登记 `hk2` 连接做只读检查，没有读取环境变量、凭据或请求正文，也没有改动服务/数据。生产应用镜像为 `ghcr.io/a5116107/ransub2api:2.25.5-ransub.3`，PostgreSQL 18、Redis 8 容器 healthy；根盘可用 13,293,088,768 字节。
+- 生产 `accounts` 聚合为 OpenAI active 14、error 4；未删除组状态 active 3。确认 `procurement_supplier_sites`、`procurement_supplier_groups`、`procurement_supplier_group_accounts` 表及 `groups.procurement_policy`、`groups.procurement_management` 列存在。直接只读 SQL `SELECT count(*) FROM procurement_supplier_sites` 返回 `0`；迁移357要求 supplier group 外键关联 site、账号映射外键关联 supplier group，因此生产没有可关联的来源组或账号映射。此处只证明当前没有已登记供应来源，不证明模型、倍率、缓存或质量合格。
+- 后续较大聚合在 SSH channel 建立阶段超时，未执行查询；不报告未读到的产品策略/模型结论。按 F0“生产只读实例核对”接受当前真实空库存作为结果，F0 标记完成；D7.4、A2及原28项总数保持进行中。要演示真实供给需由管理员先登记实际站点/固定组/账号并产生对应证据，再完成产品与业务请求关联验收。
 - 本次远端检查没有写入、删除、重启或部署；未运行 CI、媒体模型请求。D6.2.8 已由 `94cd67b93`、`986d0dcef` 推送至自有研发分支；PR18 仍为草稿并等待维护者审核，生产仍为 `.3`。
 - 统计口径：`R2.cleanup` 是 R2 下的空间验收子项，不增加原 28 项父任务分母；其余父任务仍为 20/28 完成、8/28 进行中。
