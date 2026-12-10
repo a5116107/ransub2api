@@ -288,6 +288,7 @@ export default {
   // Payment System
   payment: {
     binancePay: {
+      backToDashboard: 'Back to dashboard',
       paidHelp: 'Paid but not credited', claimHint: 'Enter the order ID from your Binance transfer details if payment was not confirmed automatically. Do not pay again.', receiptId: 'Binance order ID', claim: 'Verify this payment',
 
       reference: 'Transfer reference (optional, recommended)',
@@ -302,6 +303,46 @@ export default {
       scan: 'Scan with the Binance app to pay', openApp: 'Open Binance to pay',
       openOrder: 'Payment details',
     },
+    okxPay: {
+      manualCheck: 'Already transferred? Check your payment manually. Do not pay again.',
+      orderType: 'Order type',
+      subscription: 'Subscription purchase',
+      footerHint: 'Check the recipient and USDT amount before confirming',
+      closedHint: 'This order has ended. Do not send more funds. If you already paid, check the payment status.',
+      successHint: 'Payment confirmed. Your order is complete.',
+      processingHint: 'Payment received. Your order is being completed. Do not pay again.',
+      processing: 'Completing your order',
+      expiredTitle: 'Order expired',
+      checking: 'Checking payment…',
+      autoCheck: 'Checks every 10 seconds. Do not send a second payment.',
+      transferHint: 'Select UID, paste the recipient, then enter the full amount shown in your order.',
+      transferPath: 'Assets → Withdraw → Withdraw crypto → USDT → OKX users',
+      transferTitle: 'Complete the transfer in OKX',
+      deadlineHint: 'Complete your transfer before the timer ends',
+      timeLeft: 'Time left to pay',
+      copyUid: 'Copy UID',
+      copyRecipient: 'Copy the recipient',
+      transferMethod: 'OKX UID internal transfer',
+      method: 'Payment method',
+      copyAmount: 'Copy amount',
+      orderAmount: 'Order payment amount',
+      orderSummary: 'Order summary',
+      orderNumber: 'Order #{id}',
+      navigation: 'Payment navigation',
+      subtitle: 'USDT · Exchange internal transfer',
+
+      title: 'Pay with OKX', receiver: 'Recipient OKX UID', amount: 'Pay this exact amount', credited: 'Account credit',
+      instructions: 'Open OKX → Withdraw → Internal transfer, select UID and send the exact USDT amount shown below.',
+      amountNote: 'Use an exchange internal transfer only. Do not use OKX Pay or an on-chain withdrawal. Include every decimal digit.',
+      quoteNotice: 'Pay the exact USDT amount shown after checkout; a small cent adjustment may distinguish concurrent orders.',
+      waiting: 'Awaiting payment', success: 'Credited', expired: 'This order has expired. Do not pay now. If you already paid, check the payment status.',
+      error: 'Unable to check payment right now. Please try again.', invalid: 'No payable OKX order found.',
+      check: 'I have transferred · Check payment', copy: 'Copy', copied: 'Copied', copyError: 'Could not copy. Please select and copy manually.', back: 'Back to top-up', expires: 'Pay before',
+
+      home: 'Back to dashboard',
+      openOrder: 'Payment details',
+    },
+
     cryptoCheckout: {
       networkDelayed: 'Payment confirmation is delayed',
       networkDelayHint: 'The payment network is unavailable. We are retrying and checking earlier transfers. Please wait before sending funds. If you have already paid, do not pay again; the order will update after confirmation.',
@@ -337,6 +378,7 @@ export default {
     createOrder: 'Confirm Payment',
     methods: {
       binance_pay: 'Binance UID transfer',
+      okx_pay: 'OKX UID transfer',
       bepusdt: 'BEpusdt Crypto',
       usdt: {
         trc20: 'USDT (TRC20)', erc20: 'USDT (ERC20)', bep20: 'USDT (BEP20)',
