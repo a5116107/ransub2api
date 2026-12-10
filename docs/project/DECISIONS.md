@@ -7474,3 +7474,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 复用 `.env.development.local` 中 `VITE_DEV_PROXY_TARGET=http://127.0.0.1:18179`；本地 `ransub2api-local-app` 使用独立 PostgreSQL 18/Redis 8 容器，不连生产或8080。Vite 配置只将 `/api`、`/v1`、`/setup` 转发到该目标。
 - 在唯一H工作区的 `frontend` 启动 `pnpm dev -- --host 127.0.0.1 --port 5179 --strictPort`，Vite 5.4.21启动约1.0秒。隔离浏览器打开登录页，标题为“Sub2API - AI API Gateway”；给定的 `/admin/upstream-overview` 深链 query/hash 保留于 `redirect`，页面错误检查无输出。经5179请求 `/api/v1/admin/usage/stats` 返回401，证明请求到达本地受保护API；未发送凭据或读取管理数据。
 - 浏览器会话已关闭；Vite预览继续运行于 `127.0.0.1:5179` 供本地使用。完整管理员登录/工作台验收仍待本人在真实登录流程完成 `ADMIN_COMPLIANCE_ACK_REQUIRED` 确认；不绕过守卫。未运行CI或模型请求。
+
+## 2026-12-10 — 生产闭合条件复核
+
+- 只读复核 `hk2`：生产仍运行 `2.25.5-ransub.3`；Sub2API、PostgreSQL 18、Redis 8 及另一项目的三个容器共 6 个均为 healthy，Sub2API `/health` 返回 200。生产数据库计数为供应站点/供应组/账号映射均 0、账号 18、销售组 3；现有账号尚无获批的自动供应来源，不能据此验真、倍率、缓存或自动入池。
+- GitHub PR18 截至 `2026-12-10T09:39:44Z` 仍为 OPEN 草稿，`MERGEABLE`，无审核决定；生产版本保持 `.3`。本轮没有合并、发布或修改生产配置。
+- 近 7 天请求/检测聚合未取得：`hk2` 的 direct 与 socks5 两次连接均在 SSH channel open 阶段超时，远程 SQL 未执行；jump 路由没有登记跳板。停止重复尝试，待 SSH 通道恢复后再按状态表的有限聚合口径查询。
+- 本轮未运行 CI、未发起任何媒体或模型请求、未修改远端数据。原 28 项仍为 20 done / 8 in progress；本次只刷新生产运行状态与外部等待证据，不调整父项完成数。

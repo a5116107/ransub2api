@@ -2,8 +2,8 @@
 ## 恢复检查点
 <!-- resume:start -->
 P0/12-9两次公网200完整/唯一结算；余额SQL超时503与上游错误并存，CPU steal65%待云商。
-F0/12-10 hk2只读：.3，supplier_sites=0；14 active/4 error/3 groups。
-R3/PR18待审核；生产仍.3；原28=20/8。
+F0/12-10 hk2只读：.3健康/6容器健康/HTTP200；来源表=0；14 active/4 error/3 groups。
+R3/12-10 PR18 OPEN草稿/可合并/无审核；生产.3；聚合SSH超时未执行；原28=20/8。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -55,7 +55,7 @@ R3/PR18待审核；生产仍.3；原28=20/8。
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.9 | done | 来源auto/按模型保留、1000上限/分页、双产品PG/API/回退已验 |
 | D7.4-A2 | in_progress | 组声明/回执/模型读模型已验；业务选组和产品消费待验 |
-| D7.4-F0 | done | hk2 12/10：.3、supplier_sites=0；详DECISIONS |
+| D7.4-F0 | done | hk2 12/10：.3、6容器健康、HTTP200、来源表=0；详DECISIONS |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
 | D7.4-F2 | done | 三屏/窄屏/撤证恢复及测试/lint/Edge已验，非生产 |
 | D7.4-F3 | in_progress | 5179登录深链已验；本人合规确认后完成管理员视图验收 |
@@ -81,7 +81,7 @@ R3/PR18待审核；生产仍.3；原28=20/8。
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/唯一结算已验，版本与证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
 | R2.cleanup | done | 12/10远端可用13.30GB(12.39GiB)，6容器健康；详DECISIONS |
-| R3 | in_progress | 候选/回退已验；待18179确认及PR18维护者合并后发行 |
+| R3 | in_progress | 候选/回退已验；待18179本人确认及PR18维护者审核合并后发行 |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
 ## 父项剩余：映射/成本、全scope、其他协议、三步启用/组合（设计12.1.85）
