@@ -69,3 +69,17 @@ describe('supply overview section', () => {
     w.unmount()
   })
 })
+
+describe('diagnostic disclosure', () => {
+  beforeEach(() => { vi.mocked(readOperations).mockResolvedValue(snapshot); vi.mocked(getSupplyOverview).mockResolvedValue(overview) })
+
+  it('keeps detailed diagnostics collapsed until requested', async () => {
+    const w = mountView(); await flushPromises()
+    const diagnostics = w.get('[data-testid="operations-diagnostics"]')
+    expect(diagnostics.element.tagName).toBe('DETAILS')
+    expect((diagnostics.element as HTMLDetailsElement).open).toBe(false)
+    await diagnostics.get('summary').trigger('click')
+    expect((diagnostics.element as HTMLDetailsElement).open).toBe(true)
+    w.unmount()
+  })
+})
