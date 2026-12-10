@@ -4,13 +4,13 @@
 P0/12-9当前业务实测恢复：公网2次200完整/单结算/同号11，管理API200。
 余额SQL超时503/上游错误并存；系统更新降优先级，无重启/计费变更。
 宿主CPU steal65%风险待云商；未外推长期稳定。
-R3/PR18待审核，生产仍.3；28=20/8。
+R3/PR18待审核，生产仍.3；28=21/7。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
 - [唯一设计与任务定义](monitor-driven-scheduling-design.md)
 - [追加式决策与验证历史](DECISIONS.md)
-- 原28项20done/8进行中；现金价延期。
+- 原28项21done/7进行中；现金价延期。
 ## 任务进度
 | 任务 | 状态 | 已验证范围 / 剩余验收 |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ R3/PR18待审核，生产仍.3；28=20/8。
 | D9.6 | done | 双平台/回退及生产UI/SSE/结算见DECISIONS |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/唯一结算已验，版本与证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
-| R2.cleanup | partial | 12/9远端增1.25GB，容器健康；历史H盘拒删待释放；详DECISIONS |
+| R2.cleanup | done | 12/10远端可用13.30GB(12.39GiB)，6容器健康；详DECISIONS |
 | R3 | in_progress | 候选四阶段/回退已验；待18179本人确认及PR18维护者合并，再发行部署 |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
@@ -95,5 +95,5 @@ R3/PR18待审核，生产仍.3；28=20/8。
 - Windows符号链接待宿主开放；Linux已过。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
-- 宿主拒删旧dist/构建/草稿/temp/脚本/C2.6/7日志/C1.2.10图；详DECISIONS，不重试。
+- 宿主拒删旧dist/build/temp/脚本/日志/C2.6/7/C1.2.10及image-context(176980156B)；详DECISIONS，不重试。
 - D6.2.8隔离Redis 5.0.14.1 handler回归通过；系统默认3.0.504不适配该夹具。

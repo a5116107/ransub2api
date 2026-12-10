@@ -7454,3 +7454,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 修复：启用 WS 文本缓存的延迟绑定；完整 turn 成功后，如该次重试为 ingress 的首帧且回调正文已消费，就从同一重试持有的 `wsAttemptMessage` 重建范围。其他 turn 不回退旧帧。沿用现有原始 owner snapshot 与 Redis CAS，拒绝、部分输出、截断、未知 owner、并发新胜者和旧主供恢复规则不变。
 - 验证：`TestProcurementWSFailoverCommitsOnlyCompleteTakeover` 的 `ctx_pool`/`http_bridge` × 完整/拒绝/部分失败/截断/并发新胜者共10项 PASS；`TestProcurementPolicyPhysicalWSTurnRevisionAndRecovery` 资格变化及恢复20项 PASS；`TestEncryptedHistoryQuotaFailoverPreservesContinuation` 12项 PASS；`TestProcurementSessionBindingScope` 以实际WS候选入口验证纯文本通过、工具/文件/provider pointer不授予缓存接管 PASS；`go vet -tags unit ./internal/service ./internal/handler` 和 `git diff --check` 通过。真实本地 handler、合成上游与隔离 Redis 5.0.14.1，不访问真实模型。
 - 发布边界：本地代码与计划记录已闭合；尚未推送本次提交或发布。PR18 仍需自有仓库维护者审核合并，生产版本保持原状态；不运行 CI，不做媒体请求。
+
+## 2026-12-10 — R2.cleanup 远端空间目标复核达成
+
+- 对已登记 `hk2` 主机执行只读盘点。当前根盘 `/dev/vda1` 总量 41,429,692,416 字节、已用 28,110,397,440 字节、可用 13,302,517,760 字节（约 12.39 GiB），已超过原定至少 12 GB 空间目标。相较 12/9 清理后的 7,403,200,512 字节有明显变化，但本次只读核查，变化来源不明，不归因于本次操作。
+- Sub2API 与 codex-proxy-rs 共 6 个容器均 healthy；Docker 显示 7 个镜像、6 个在用，约 472.5 MB 可回收。空间目标已达成，因此没有执行 prune、删除日志或触碰镜像。`/opt/sub2api/deploy/backups` 约 15.26 GB，未找到已批准的备份轮替策略，继续保留；`/var/log` 约 345 MB（含约 314 MB journal），当前没有为达到目标而清理它们的需要。
+- R2.cleanup 的远端空间验收现为 done。另有本地 H 盘 `H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.4/image-context` 7 文件/176,980,156 字节此前被宿主拒绝清理；它不在远端根盘，按原 owner 与解除条件保留，不通过其他工具重试。
+- 本次远端检查没有写入、删除、重启或部署；未运行 CI、媒体模型请求。D6.2.8 已由 `94cd67b93`、`986d0dcef` 推送至自有研发分支；PR18 仍为草稿并等待维护者审核，生产仍为 `.3`。
