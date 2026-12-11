@@ -135,6 +135,36 @@ var upstreamOperationsAggregate = `count(*) AS requests,
  percentile_cont(.9) WITHIN GROUP(ORDER BY measured_duration) AS duration_p90_ms,
  max(created_at) AS latest_sample_at,min(config_updated_at) AS oldest_config_updated_at,max(config_updated_at) AS latest_config_updated_at` + queueInclusiveOperationsAggregate("measured_duration")
 
+// Source usage is grouped by the account that actually owns each usage log,
+// the request-time requested/upstream model fields, and the recorded tier.
+// Account labels are current metadata; usage_logs does not snapshot supplier
+// site/group mappings, so this read must never infer historical mappings.
+var upstreamOperationsSourceUsage = upstreamOperationsBase + `, buckets AS (
+ SELECT account_id,account_name AS account_current_name,
+  NULLIF(BTRIM(requested_model),'') AS requested_model,NULLIF(BTRIM(upstream_model),'') AS upstream_model,
+  NULLIF(BTRIM(service_tier),'') AS service_tier,
+  count(*) AS requests,
+  COALESCE(sum(input_tokens),0) AS input_tokens,
+  COALESCE(sum(output_tokens),0) AS output_tokens,
+  COALESCE(sum(cache_creation_tokens),0) AS cache_creation_tokens,
+  COALESCE(sum(cache_read_tokens),0) AS cache_read_tokens,
+  count(*) FILTER(WHERE requested_model IS NULL OR BTRIM(requested_model)='') AS unknown_requested_model_requests,
+  count(*) FILTER(WHERE upstream_model IS NULL OR BTRIM(upstream_model)='') AS unknown_upstream_model_requests,
+  count(*) FILTER(WHERE service_tier IS NULL OR BTRIM(service_tier)='') AS unknown_service_tier_requests,
+  max(created_at) AS latest_sample_at
+ FROM priced
+ GROUP BY account_id,account_name,NULLIF(BTRIM(requested_model),''),NULLIF(BTRIM(upstream_model),''),NULLIF(BTRIM(service_tier),'')
+)
+ SELECT jsonb_build_object('version',1,
+  'source','usage_logs.request_time_account_requested_model_upstream_model_service_tier',
+  'account_name_scope','current_account_metadata_not_request_time_snapshot',
+  'supplier_mapping_scope','not_recorded_in_usage_logs; no_historical_inference',
+  'request_scope','usage_log_records_not_successful_delivery_count',
+  'total',(SELECT count(*) FROM buckets),
+  'rows',COALESCE((SELECT jsonb_agg(to_jsonb(b)) FROM (
+   SELECT * FROM buckets ORDER BY requests DESC,account_id,requested_model,upstream_model NULLS LAST,service_tier NULLS LAST LIMIT $9 OFFSET $10
+  )b),'[]'::jsonb))`
+
 func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f service.UpstreamOperationsFilter) (*service.UpstreamOperationsSnapshot, error) {
 	if err := service.ValidateUpstreamOperationsFilter(f); err != nil {
 		return nil, err
@@ -180,6 +210,7 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 	if err = tx.QueryRowContext(ctx, query, args...).Scan(&out.Usage); err != nil {
 		return nil, fmt.Errorf("read upstream usage: %w", err)
 	}
+	out.SourceUsage = readUpstreamSection(ctx, tx, upstreamOperationsSourceUsage, args...)
 	out.Errors = readUpstreamSection(ctx, tx, upstreamOperationsErrors, args[:8]...)
 	out.RawCache = readUpstreamSection(ctx, tx, upstreamOperationsRawCache, args...)
 	if f.Model != "" && f.ModelScope != "public" {

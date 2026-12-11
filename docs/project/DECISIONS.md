@@ -7535,3 +7535,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 沿现有用户 `/usage/dashboard/*` 与 `usage_logs` 建立分页读口 `/api/v1/usage/dashboard/product-models`。固定认证用户并复用本人 Key 归属校验、时间/请求/模型过滤；按请求时 `api_key_id`、`group_id`、公开请求模型和实际记录的服务档位分组，返回用户扣费及输入/输出/缓存用量。Key/产品当前名称通过 LEFT JOIN 展示，历史只保留请求时ID、名称取当前值；已删除/缺名返回 null，不从现行配置猜补，不返回账号、供应来源、采购成本、上游缓存或其他用户数据。保留与既有用户模型统计相同的行纳入语义；`usage_logs` 没有成功布尔值，零费用不能可靠地当成失败。观察员对该下游视图返回403。
 - 验证：`go test -tags unit ./internal/handler -run '^(TestUserProductModelUsageIsScopedAndProjectsOnlyDownstreamDimensions|TestObserverCannotReadUserProductModelUsageView|TestUserUsageDashboardModelsOmitsAccountCost|TestUserUsageSnapshotUsesScopedFilters)$' -count=1`、`go test -tags unit ./internal/repository -run '^TestUsageLogRepositoryGetUserProductModelUsageUsesUserScopedDownstreamDimensions$' -count=1`、`go test -tags unit ./internal/server/routes -run '^TestAPIKeyUsageSortSharesHeavyUserBucket$' -count=1` 均通过；仓储 SQL mock 固定用户/Key/产品/模型过滤、零费用行语义、未知档位、分页与返回字段。未运行CI、媒体/模型请求或生产操作。
 - 边界：本地后端接口和用户/观察员隔离已闭合；前端用量面板、管理员来源×模型/档位用量、三步流程及生产加载仍未验，D7.4-E2保持partial，父项仍28项中20完成、8进行中。
+
+## 2026-12-11 — D7.4-E2.1 管理员来源用量读口
+
+- 原管理员 `/upstream-operations/snapshot` 增加 `source_usage` 独立段，在同一只读快照按使用记录中的账号 ID、请求模型、实际记录的上游模型和服务档位分页聚合；提供请求记录数、输入/输出/缓存 Token、未知值记录数和最近样本时间。未知字段保持 `null`，不从计费模型或当前配置补历史；账号名是当前标签，采购站点/外部组未按请求留存，明确不作历史映射推断。`raw_cache` 继续保留其物理尝试分母，独立呈现缓存报告。
+- 保留管理员认证及只读快照，设置 `Cache-Control: no-store`；没有新增路由、迁移、费用计算或调度行为。查询失败只影响 `source_usage` 状态段。一次集成包编译发现既有 HTTP/2 peer reset fixture 还访问已删除的用户详情 `UpstreamStatusCode` 字段；按已确认的用户脱敏契约改为验证 JSON 不含该上游状态字段，未恢复敏感 DTO。
+- 验证：`go test -tags integration ./internal/repository -run '^TestUpstreamOperationsSourceUsageGroupsRequestTimeModelAndTier$' -count=1` → `ok`（14.352s，隔离 PostgreSQL/Redis fixture）；`go test -tags unit ./internal/handler/admin ./internal/server/routes -run '^(TestUpstreamOperationsHTTP|TestProfitOperationsRoutes)' -count=1` → 两包 `ok`（1.846s / 1.861s）；`go vet -tags unit ./internal/repository ./internal/handler/admin` 与 `git diff --check` → exit 0。未运行 CI、媒体/模型请求或生产操作。
+- 边界：仅完成管理员来源用量后端读口；管理台展示、产品三步流程、请求时采购站点/外部组映射及全 D7.4-E2 验收仍开放，父进度仍28项中20完成、8进行中。

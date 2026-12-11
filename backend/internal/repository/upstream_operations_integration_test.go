@@ -57,6 +57,95 @@ func TestUpstreamOperationsHalfOpenPagingGroupsAndPathIsolation(t *testing.T) {
 	require.Equal(t, 0.0, assertions.Type[map[string]any](t, empty["summary"])["requests"])
 }
 
+func TestUpstreamOperationsSourceUsageGroupsRequestTimeModelAndTier(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for i, row := range []struct {
+		recorded, requested, upstream string
+		tier                          any
+		input, output                 int
+	}{
+		{recorded: "public-model", requested: "public-model", upstream: "provider-model", tier: "priority", input: 7, output: 3},
+		{recorded: "public-model", requested: "public-model", upstream: "provider-model", tier: "priority", input: 5, output: 2},
+		{recorded: "public-model", requested: "public-model", upstream: "provider-model", tier: nil, input: 4, output: 1},
+		{recorded: "legacy-model", upstream: "", tier: "", input: 2, output: 1},
+	} {
+		_, err := integrationDB.Exec(`INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,requested_model,upstream_model,service_tier,input_tokens,output_tokens,group_id,created_at)
+			 VALUES($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12)`, f.user, f.key, f.account, fmt.Sprintf("source-usage-%d-%d", f.account, i), row.recorded, row.requested, row.upstream, row.tier, row.input, row.output, f.group, now.Add(time.Duration(i)*time.Second))
+		require.NoError(t, err)
+	}
+	_, err := integrationDB.Exec(`INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,requested_model,upstream_model,service_tier,group_id,created_at)
+	 VALUES($1,$2,$3,$4,'outside-model','outside-model','outside-upstream','standard',$5,$6)`, f.user, f.key, f.outsider,
+		fmt.Sprintf("source-usage-outside-%d", f.account), f.group, now)
+	require.NoError(t, err)
+	q := service.UpstreamOperationsFilter{From: now.Add(-time.Hour), Until: now.Add(time.Minute), AccountID: f.account, GroupID: f.group,
+		Dimension: "account", ModelScope: "public", Sort: "requests", Direction: "desc", Page: 1, PageSize: 1}
+	out, err := f.repo.ReadUpstreamOperations(context.Background(), q)
+	require.NoError(t, err)
+	require.Equal(t, "ready", out.SourceUsage.Status)
+	var data struct {
+		Version              int
+		Source               string
+		SupplierMappingScope string `json:"supplier_mapping_scope"`
+		RequestScope         string `json:"request_scope"`
+		Total                int
+		Rows                 []struct {
+			AccountID                     int64   `json:"account_id"`
+			RequestedModel                *string `json:"requested_model"`
+			UpstreamModel                 *string `json:"upstream_model"`
+			ServiceTier                   *string `json:"service_tier"`
+			Requests                      int     `json:"requests"`
+			InputTokens                   int     `json:"input_tokens"`
+			OutputTokens                  int     `json:"output_tokens"`
+			UnknownRequestedModelRequests int     `json:"unknown_requested_model_requests"`
+			UnknownUpstreamModelRequests  int     `json:"unknown_upstream_model_requests"`
+			UnknownServiceTierRequests    int     `json:"unknown_service_tier_requests"`
+		}
+	}
+	require.NoError(t, json.Unmarshal(out.SourceUsage.Data, &data))
+	require.Equal(t, 1, data.Version)
+	require.Equal(t, 3, data.Total, "total counts all account/model/tier buckets")
+	require.Equal(t, "not_recorded_in_usage_logs; no_historical_inference", data.SupplierMappingScope)
+	require.Equal(t, "usage_log_records_not_successful_delivery_count", data.RequestScope)
+	require.Len(t, data.Rows, 1)
+	require.Equal(t, f.account, data.Rows[0].AccountID)
+	require.NotNil(t, data.Rows[0].RequestedModel)
+	require.Equal(t, "public-model", *data.Rows[0].RequestedModel)
+	require.Equal(t, "provider-model", *data.Rows[0].UpstreamModel)
+	require.Equal(t, "priority", *data.Rows[0].ServiceTier)
+	require.Equal(t, 2, data.Rows[0].Requests)
+	require.Equal(t, 12, data.Rows[0].InputTokens)
+	require.Equal(t, 5, data.Rows[0].OutputTokens)
+	q.Page = 2
+	out, err = f.repo.ReadUpstreamOperations(context.Background(), q)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(out.SourceUsage.Data, &data))
+	require.Len(t, data.Rows, 1, "page offset must select the next bucket")
+	require.Equal(t, "public-model", *data.Rows[0].RequestedModel)
+	require.Nil(t, data.Rows[0].ServiceTier, "an absent service tier remains unknown")
+	q.PageSize, q.Page = 10, 1
+	out, err = f.repo.ReadUpstreamOperations(context.Background(), q)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(out.SourceUsage.Data, &data))
+	require.Equal(t, 3, data.Total)
+	require.Len(t, data.Rows, 3)
+	unknownRequestedModel := false
+	for i := range data.Rows {
+		row := data.Rows[i]
+		if row.RequestedModel == nil {
+			unknownRequestedModel = true
+			require.Nil(t, row.UpstreamModel)
+			require.Nil(t, row.ServiceTier)
+			require.Equal(t, 1, row.UnknownRequestedModelRequests)
+			require.Equal(t, 1, row.UnknownUpstreamModelRequests)
+			require.Equal(t, 1, row.UnknownServiceTierRequests)
+		}
+	}
+	require.True(t, unknownRequestedModel, "missing request model must not be reconstructed from billing model")
+	require.NotContains(t, string(out.SourceUsage.Data), "api_key_id")
+	require.NotContains(t, string(out.SourceUsage.Data), "user_id")
+}
+
 func TestUpstreamOperationsQualityRetainsCompleteFrozenRoundBoundary(t *testing.T) {
 	f := newChannelOperationsFixture(t)
 	now := time.Now().UTC().Truncate(time.Second)
