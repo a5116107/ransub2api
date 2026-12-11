@@ -7560,3 +7560,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 新本地应用镜像运行 `2.25.5-ransub.4 (ae6fc78c2)`，沿既有数据挂载，PostgreSQL/Redis 容器身份和启动时间未变。通过实际管理员页面读取原 `/admin/upstream-operations/snapshot`：HTTP 200、`source_usage` 存在且 `ready`，最近24小时 `total=0`/`rows=0`；页面显示“此筛选范围暂无来源用量记录”，不是旧服务缺字段或查询失败。该窗口没有样本，不证明有上游来源用量数据；生产版本保持原状态。
 - 390px检查发现已自动开启的 Driver.js 新手引导页脚让页面滚动宽度达475px。根因是进度/快捷键与两个不换行按钮被CSS固定在同一行。沿现有 `onboarding.css` 在480px断点使用纵向页脚、缩窄间距；Vite实浏览器HMR重测390px/320px，`documentElement.scrollWidth`分别等于视口390/320，页脚按钮均在弹层内，页面错误为0。未改变导览步骤或业务操作。
 - 管理员合规接口已返回版本`v2026.06.10`且该管理员已有确认记录；未重复提交。未运行CI、未发起媒体/模型请求、未触碰生产。E2.2本地新后端/页面联调与缺字段兼容已闭合；产品三步流程仍待，D7.4-E2保持partial、全局28项20完成8进行中。
+
+## 2026-12-11 — M15 用量日志 SQL 列投影统一
+
+- 原因：单条、批量、best-effort 插入与读取 SQL 各自重复维护同一份70列顺序，字段调整需同步改多处。把8份重复清单及读取投影改为复用 `usageLogInsertColumnsSQL`；参数类型表和 `prepareUsageLogInsert().args` 顺序保持原契约，未改列、参数、schema 或业务行为。重复70列清单计数由8降为0，共享投影引用11处。
+- 验证：`gofmt`退出0；聚焦 `go test -tags unit ./internal/repository -run '^(TestUsageLogStaticInsertShape_PlaceholdersMatchArgTypes|TestUsageLogInsertProjectionIsSharedAcrossQueries|TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring|TestUsageLogInsertQueries_IncludeSessionID|TestBuildUsageLogBatchInsertQuery_UsesConflictDoNothing|TestBuildUsageLogBestEffortInsertQuery_IncludesRequestedModelColumn|TestExecUsageLogInsertNoResult_PersistsRequestedModel|TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/repository 1.526s`；`git diff --check`退出0。
+- 范围：本地后端代码健康切片；未运行CI、媒体/模型请求或生产操作。全局28项仍20完成、8进行中。

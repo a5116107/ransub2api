@@ -3306,6 +3306,7 @@ D6.2.7实施合同（原生Gemini文本流缓存会话接管，本地完成，�
 | M11 | 用户用量接入既有Repository聚合 | 原用户API与UsageLogRepository契约 | 周期校验及缺依赖失败关闭，移除mock零值，service/admin回归及server编译/vet通过 |
 | M12 | 代理与realtime统计移除固定零值/假成功 | 原兼容路由与实际数据能力核对 | 不返回虚假100%健康，未支持兼容入口明确501，admin回归与vet通过 |
 | M13 | 删除无调用的重复分组统计入口 | 分组统计调用链核对 | `GroupService.GetStats`第二入口及调用为零，group handler回归与service编译/vet通过 |
+| M15 | 统一用量日志写入与读取列投影 | 用量日志持久化 SQL | 4条写入路径及其 CTE/SELECT 的8份70列清单统一为一个有序定义；参数类型/列数、批量查询形状和原入口回归通过，不改字段、参数或业务行为 |
 
 关键验收：
 
