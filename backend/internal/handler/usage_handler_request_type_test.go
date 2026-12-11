@@ -17,15 +17,21 @@ import (
 
 type userUsageRepoCapture struct {
 	service.UsageLogRepository
-	listParams   pagination.PaginationParams
-	listFilters  usagestats.UsageLogFilters
-	statsFilters usagestats.UsageLogFilters
-	trendFilters usagestats.UsageLogFilters
-	groupFilters usagestats.UsageLogFilters
-	listRows     []service.UsageLog
-	stats        *usagestats.UsageStats
-	modelStats   []usagestats.ModelStat
-	groupStats   []usagestats.GroupStat
+	listParams          pagination.PaginationParams
+	listFilters         usagestats.UsageLogFilters
+	statsFilters        usagestats.UsageLogFilters
+	trendFilters        usagestats.UsageLogFilters
+	groupFilters        usagestats.UsageLogFilters
+	productUsageUserID  int64
+	productUsageFilters usagestats.UsageLogFilters
+	productUsageLimit   int
+	productUsageOffset  int
+	productUsageItems   []usagestats.ProductModelUsageStat
+	productUsageTotal   int64
+	listRows            []service.UsageLog
+	stats               *usagestats.UsageStats
+	modelStats          []usagestats.ModelStat
+	groupStats          []usagestats.GroupStat
 }
 
 func (s *userUsageRepoCapture) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters usagestats.UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
@@ -78,6 +84,12 @@ func (s *userUsageRepoCapture) GetGroupStatsWithFilters(ctx context.Context, sta
 	return s.groupStats, nil
 }
 
+func (s *userUsageRepoCapture) GetUserProductModelUsage(_ context.Context, filters usagestats.UsageLogFilters, start, end time.Time, limit, offset int) ([]usagestats.ProductModelUsageStat, int64, error) {
+	s.productUsageUserID, s.productUsageFilters = filters.UserID, filters
+	s.productUsageLimit, s.productUsageOffset = limit, offset
+	return s.productUsageItems, s.productUsageTotal, nil
+}
+
 func newUserUsageRequestTypeTestRouter(repo *userUsageRepoCapture) *gin.Engine {
 	return newUserUsageRequestTypeTestRouterWithSettings(repo, nil)
 }
@@ -85,7 +97,9 @@ func newUserUsageRequestTypeTestRouter(repo *userUsageRepoCapture) *gin.Engine {
 func newUserUsageRequestTypeTestRouterWithSettings(repo *userUsageRepoCapture, settings *service.SettingService) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	usageSvc := service.NewUsageService(repo, nil, nil, nil)
-	handler := NewUsageHandler(usageSvc, nil, nil, settings)
+	keyRepo := &dailyUsageAPIKeyRepoStub{keys: map[int64]*service.APIKey{7: {ID: 7, UserID: 42}, 8: {ID: 8, UserID: 99}}}
+	keyService := service.NewAPIKeyService(keyRepo, nil, nil, nil, nil, nil, nil)
+	handler := NewUsageHandler(usageSvc, keyService, nil, settings)
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 42})
@@ -94,6 +108,7 @@ func newUserUsageRequestTypeTestRouterWithSettings(repo *userUsageRepoCapture, s
 	router.GET("/usage", handler.List)
 	router.GET("/usage/stats", handler.Stats)
 	router.GET("/usage/dashboard/models", handler.DashboardModels)
+	router.GET("/usage/dashboard/product-models", handler.ProductModelUsage)
 	router.GET("/usage/dashboard/snapshot-v2", handler.DashboardSnapshotV2)
 	return router
 }
@@ -445,6 +460,41 @@ func TestUserUsageSnapshotRejectsInvalidIncludeFlags(t *testing.T) {
 
 		require.Equal(t, http.StatusBadRequest, rec.Code, query)
 	}
+}
+
+func TestUserProductModelUsageIsScopedAndProjectsOnlyDownstreamDimensions(t *testing.T) {
+	serviceTier := "fast"
+	keyName, productName := "my key", "my product"
+	productID := int64(11)
+	repo := &userUsageRepoCapture{
+		productUsageItems: []usagestats.ProductModelUsageStat{{APIKeyID: 7, APIKeyName: &keyName, ProductID: &productID, ProductName: &productName, Model: "public-model", ServiceTier: &serviceTier, Requests: 2, TotalTokens: 30, UserCost: 0.08}},
+		productUsageTotal: 1,
+	}
+	router := newUserUsageRequestTypeTestRouter(repo)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/usage/dashboard/product-models?api_key_id=7&group_id=11&start_date=2026-03-01&end_date=2026-03-02&page=2&page_size=5", nil))
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, int64(42), repo.productUsageUserID)
+	require.Equal(t, int64(7), repo.productUsageFilters.APIKeyID)
+	require.Equal(t, int64(11), repo.productUsageFilters.GroupID)
+	require.Equal(t, 5, repo.productUsageLimit)
+	require.Equal(t, 5, repo.productUsageOffset)
+	require.Contains(t, rec.Body.String(), `"model":"public-model"`)
+	require.Contains(t, rec.Body.String(), `"service_tier":"fast"`)
+	require.Contains(t, rec.Body.String(), `"user_cost":0.08`)
+	require.NotContains(t, rec.Body.String(), "account_id")
+	require.NotContains(t, rec.Body.String(), "upstream")
+	require.NotContains(t, rec.Body.String(), "procurement")
+	require.NotContains(t, rec.Body.String(), "account_cost")
+}
+
+func TestUserProductModelUsageRejectsAnotherUsersAPIKey(t *testing.T) {
+	repo := &userUsageRepoCapture{}
+	w := httptest.NewRecorder()
+	newUserUsageRequestTypeTestRouter(repo).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/usage/dashboard/product-models?api_key_id=8&start_date=2026-03-01&end_date=2026-03-02", nil))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Zero(t, repo.productUsageUserID)
 }
 
 func TestUserUsageListHidesUpstreamAccountID(t *testing.T) {

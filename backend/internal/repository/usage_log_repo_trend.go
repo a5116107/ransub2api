@@ -473,6 +473,105 @@ func (r *usageLogRepository) GetModelStatsWithUsageFiltersBySource(ctx context.C
 	return r.getModelStatsWithFiltersBySource(ctx, startTime, endTime, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType, source, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.Platform, filters.ModelFilterSource)
 }
 
+// GetUserProductModelUsage returns downstream usage grouped only by the
+// authenticated user's API key, recorded sales product, requested model and
+// explicitly reported service tier. It intentionally excludes upstream
+// account/source identity and procurement cost.
+func (r *usageLogRepository) GetUserProductModelUsage(ctx context.Context, filters UsageLogFilters, startTime, endTime time.Time, limit, offset int) (items []usagestats.ProductModelUsageStat, total int64, err error) {
+	conditions := []string{"ul.user_id = $1", "ul.created_at >= $2", "ul.created_at < $3"}
+	args := []any{filters.UserID, startTime, endTime}
+	if filters.APIKeyID > 0 {
+		conditions = append(conditions, fmt.Sprintf("ul.api_key_id = $%d", len(args)+1))
+		args = append(args, filters.APIKeyID)
+	}
+	if filters.GroupID > 0 {
+		conditions = append(conditions, fmt.Sprintf("ul.group_id = $%d", len(args)+1))
+		args = append(args, filters.GroupID)
+	}
+	platformConditions, args := appendUsageLogPlatformCondition(nil, args, filters.Platform, "ul.")
+	conditions = append(conditions, platformConditions...)
+	modelExpr := resolveModelDimensionExpressionWithAlias(usagestats.ModelSourceRequested, "ul")
+	if filters.ModelFilterSource != "" {
+		conditions, args = appendUsageLogModelWhereConditionWithAlias(conditions, args, filters.Model, filters.ModelFilterSource, "ul")
+	} else {
+		conditions, args = appendRawUsageLogModelWhereConditionWithAlias(conditions, args, filters.Model, "ul")
+	}
+	conditions, args = appendRequestTypeOrStreamWhereConditionWithAlias(conditions, args, filters.RequestType, filters.Stream, "ul")
+	conditions, args = appendNativeCompactionV2WhereCondition(conditions, args, filters.NativeCompactionV2, "ul")
+	if filters.BillingType != nil {
+		conditions = append(conditions, fmt.Sprintf("ul.billing_type = $%d", len(args)+1))
+		args = append(args, int16(*filters.BillingType))
+	}
+	conditions, args = appendUsageLogBillingModeWhereConditionWithAlias(conditions, args, filters.BillingMode, "ul")
+	where := strings.Join(conditions, " AND ")
+	totalQuery := fmt.Sprintf(`SELECT COUNT(*) FROM (
+		SELECT ul.api_key_id, ul.group_id, %s AS model, NULLIF(BTRIM(ul.service_tier), '') AS service_tier
+		FROM usage_logs ul WHERE %s
+		GROUP BY ul.api_key_id, ul.group_id, %s, NULLIF(BTRIM(ul.service_tier), '')
+	) usage_buckets`, modelExpr, where, modelExpr)
+	if err := scanSingleRow(ctx, r.sql, totalQuery, args, &total); err != nil {
+		return nil, 0, err
+	}
+
+	queryArgs := append(append([]any(nil), args...), limit, offset)
+	query := fmt.Sprintf(`
+		SELECT ul.api_key_id, NULLIF(k.name, ''), ul.group_id, NULLIF(g.name, ''),
+		       %s AS model, NULLIF(BTRIM(ul.service_tier), '') AS service_tier,
+		       COUNT(*) AS requests,
+		       COALESCE(SUM(ul.input_tokens), 0),
+		       COALESCE(SUM(ul.output_tokens), 0),
+		       COALESCE(SUM(ul.cache_creation_tokens), 0),
+		       COALESCE(SUM(ul.cache_read_tokens), 0),
+		       COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0),
+		       COALESCE(SUM(ul.actual_cost), 0) AS user_cost
+		FROM usage_logs ul
+		LEFT JOIN api_keys k ON k.id = ul.api_key_id
+		LEFT JOIN groups g ON g.id = ul.group_id
+		WHERE %s
+		GROUP BY ul.api_key_id, k.name, ul.group_id, g.name, %s, NULLIF(BTRIM(ul.service_tier), '')
+		ORDER BY user_cost DESC, ul.api_key_id, ul.group_id NULLS LAST, model, service_tier NULLS LAST
+		LIMIT $%d OFFSET $%d`, modelExpr, where, modelExpr, len(queryArgs)-1, len(queryArgs))
+	rows, err := r.sql.QueryContext(ctx, query, queryArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+			items = nil
+		}
+	}()
+
+	items = make([]usagestats.ProductModelUsageStat, 0)
+	for rows.Next() {
+		var item usagestats.ProductModelUsageStat
+		var keyName, productName, serviceTier sql.NullString
+		var productIDValue sql.NullInt64
+		if err := rows.Scan(&item.APIKeyID, &keyName, &productIDValue, &productName, &item.Model, &serviceTier,
+			&item.Requests, &item.InputTokens, &item.OutputTokens, &item.CacheCreationTokens,
+			&item.CacheReadTokens, &item.TotalTokens, &item.UserCost); err != nil {
+			return nil, 0, err
+		}
+		if keyName.Valid {
+			item.APIKeyName = &keyName.String
+		}
+		if productIDValue.Valid {
+			item.ProductID = &productIDValue.Int64
+		}
+		if productName.Valid {
+			item.ProductName = &productName.String
+		}
+		if serviceTier.Valid {
+			item.ServiceTier = &serviceTier.String
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
 func (r *usageLogRepository) getModelStatsWithFiltersBySource(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, source string, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool, platform, modelFilterSource string) (results []ModelStat, err error) {
 	modelExpr := resolveModelDimensionExpression(source)
 

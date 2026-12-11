@@ -106,6 +106,26 @@ type ModelStat struct {
 	AccountCost         float64 `json:"account_cost"` // 账号成本
 }
 
+// ProductModelUsageStat is the user-facing usage breakdown for one owned API
+// key, sales product, requested model and explicitly reported service tier.
+// A nil product or tier is historical/unknown data, not inferred from current
+// account or key configuration.
+type ProductModelUsageStat struct {
+	APIKeyID            int64   `json:"api_key_id"`
+	APIKeyName          *string `json:"api_key_name"`
+	ProductID           *int64  `json:"product_id"`
+	ProductName         *string `json:"product_name"`
+	Model               string  `json:"model"`
+	ServiceTier         *string `json:"service_tier"`
+	Requests            int64   `json:"requests"`
+	InputTokens         int64   `json:"input_tokens"`
+	OutputTokens        int64   `json:"output_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	CacheReadTokens     int64   `json:"cache_read_tokens"`
+	TotalTokens         int64   `json:"total_tokens"`
+	UserCost            float64 `json:"user_cost"`
+}
+
 // EndpointStat represents usage statistics for a single request endpoint.
 type EndpointStat struct {
 	Endpoint    string  `json:"endpoint"`
