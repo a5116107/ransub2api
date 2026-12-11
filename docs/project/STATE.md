@@ -4,7 +4,7 @@
 P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 F0/12-10：hk2 prod.3/6健康/200；源0；账号14活4错/组3。
 F3/12-10：本地5179管理台/合规/诊断验；非生产。
-12-11 E2请求编号已验；实际供货组待证。20/28。
+12-12 E2：Sub2API供货组本地已验；待实单/New API。R3待含409候选演练/审核。20/28。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -37,7 +37,7 @@ F3/12-10：本地5179管理台/合规/诊断验；非生产。
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
 | M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
 | D4 | in_progress | 文本/函数HTTP/WS父价已验；工具/媒体/映射待核 |
-| D5 | in_progress | D5.4.6–.13缓存/WS/函数定义已验；工具往返/实际组/域/存活待验 |
+| D5 | in_progress | D5.4.6–.13已验；工具往返/真实供货组/缓存域待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 已验Responses/Chat/Messages/Gemini文本HTTP/WS；其他协议/软迁移待验 |
 | D6.2.1/.3/.4/.6/.7 | done | HTTP文本接管/Key容量、Messages/Gemini CAS、race/vet已验；未发布 |
@@ -55,7 +55,7 @@ F3/12-10：本地5179管理台/合规/诊断验；非生产。
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.9 | done | 来源auto/按模型保留、上限分页、双产品PG/API/回退已验 |
-| D7.4-E2 | partial | 用量/三步/请求编号已验；实际供货组与生产待验 |
+| D7.4-E2 | partial | Sub2API供货组/回退本地已验；真实账单、New API组与生产待验 |
 | D7.4-A2 | in_progress | 固定组选路/组内切号/目录已验。供应商实证与产品消费待验 |
 | D7.4-F0 | done | hk2 12/10：.3、6容器健康、HTTP200、来源表=0；详DECISIONS |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
@@ -83,7 +83,7 @@ F3/12-10：本地5179管理台/合规/诊断验；非生产。
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算已验，证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
 | R2.cleanup | done | 12/10远端可用13.30GB(12.39GiB)，6容器健康；详DECISIONS |
-| R3 | in_progress | 候选/回退已验；待PR18维护者审核合并后发行 |
+| R3 | in_progress | 旧候选回退已验；含409候选待重演及PR18审核 |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
 ## 父项剩余：映射/成本、全scope、其他协议、联合验收与生产（设计12.1.85）
@@ -96,5 +96,4 @@ F3/12-10：本地5179管理台/合规/诊断验；非生产。
 - Windows符号链接待宿主开放；Linux已过。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
-- 宿主拒删旧临时资源及本轮`frontend/tmp/e2-user-usage`(3543726B)；详DECISIONS，不重试，待宿主释放。
-- D6.2.8隔离Redis 5.0.14.1 handler回归通过；系统默认3.0.504不适配该夹具。
+- 宿主拒删旧资源及`frontend/tmp/e2-user-usage`(3543726B)；详DECISIONS，待宿主释放。

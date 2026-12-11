@@ -19,6 +19,7 @@ type Span struct {
 	Attempt int     `json:"attempt,omitempty"`
 }
 type Attempt struct {
+	providerReceipt    *providerReceipt
 	UpstreamRequest    *UpstreamRequestObservation    `json:"upstream_request,omitempty"`
 	UpstreamCredential *UpstreamCredentialObservation `json:"upstream_credential,omitempty"`
 	OutputUsage        *OutputUsage                   `json:"output_usage,omitempty"`

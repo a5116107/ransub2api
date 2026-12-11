@@ -5,15 +5,79 @@ package repository
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/Wei-Shaw/sub2api/migrations"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRequestTimingsPostgresKeepsProviderReceiptOutOfLegacyDetail(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	repo := newUsageLogRepositoryWithSQL(integrationEntClient, integrationDB)
+	log := &service.UsageLog{UserID: f.user, APIKeyID: f.key, AccountID: f.account,
+		Model: "wire-model", RequestID: uuid.NewString()}
+	_, err := repo.Create(t.Context(), log)
+	require.NoError(t, err)
+
+	collector := requesttiming.New(time.Now(), 0)
+	req, err := http.NewRequestWithContext(requesttiming.With(t.Context(), collector), http.MethodPost,
+		"https://supplier-fixture.invalid/v1/responses", strings.NewReader(`{"model":"wire-model"}`))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer fixture-credential")
+	req, _ = requesttiming.StartAttempt(req, f.account, 0)
+	req, trace := requesttiming.StartTransport(req)
+	transport := &accountResponseTransport{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		_, err := io.Copy(io.Discard, r.Body)
+		require.NoError(t, err)
+		require.NoError(t, r.Body.Close())
+		resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}
+		resp.Header.Set(service.ProviderUsageIDHeader, "fixture-request")
+		return resp, nil
+	})}
+	resp, err := transport.RoundTrip(req)
+	require.NoError(t, err)
+	trace.Response(resp, nil)
+	_, err = io.Copy(io.Discard, resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	collector.Finish(http.StatusOK, false)
+	var data requesttiming.Snapshot
+	collector.WhenFinished(func(s requesttiming.Snapshot) { data = s })
+	receipt := requesttiming.DeriveProviderUsageReceipt(data)
+	require.NotNil(t, receipt)
+	require.Equal(t, providerProfitDigest("https://supplier-fixture.invalid"), receipt.OriginHash)
+	require.Equal(t, config.UpstreamKeyFingerprint("fixture-credential"), receipt.CredentialFingerprint)
+	require.Equal(t, providerProfitDigest("fixture-request"), receipt.RequestHash)
+	require.NoError(t, repo.writeTiming(t.Context(), timingWrite{requestID: log.RequestID, apiKeyID: f.key, data: data}))
+
+	// The old app reads and upserts only detail; its observer must never see
+	// these reconciliation fields, and its writer must not erase them.
+	var detail string
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT detail::text FROM request_timing_details WHERE usage_log_id=$1`, log.ID).Scan(&detail))
+	require.NotContains(t, detail, "provider_usage_receipt")
+	require.NotContains(t, detail, receipt.RequestHash)
+	_, err = integrationDB.ExecContext(t.Context(), `INSERT INTO request_timing_details(usage_log_id,trace_id,detail)
+	 VALUES($1,$2,$3::jsonb) ON CONFLICT (usage_log_id,trace_id) DO UPDATE SET detail=EXCLUDED.detail`, log.ID, data.TraceID, detail)
+	require.NoError(t, err)
+	var stored []byte
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(),
+		`SELECT provider_usage_receipt FROM request_timing_details WHERE usage_log_id=$1`, log.ID).Scan(&stored))
+	var actual requesttiming.ProviderUsageReceipt
+	require.NoError(t, json.Unmarshal(stored, &actual))
+	require.Equal(t, *receipt, actual)
+	rows, err := repo.RequestTimings(t.Context(), log.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NotContains(t, string(rows[0]), "provider_usage_receipt")
+}
 
 func TestRequestTimingsPostgresPhysicalWaitProjectionIsReadOnly(t *testing.T) {
 	f := newChannelOperationsFixture(t)

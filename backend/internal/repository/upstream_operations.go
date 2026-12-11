@@ -135,14 +135,31 @@ var upstreamOperationsAggregate = `count(*) AS requests,
  percentile_cont(.9) WITHIN GROUP(ORDER BY measured_duration) AS duration_p90_ms,
  max(created_at) AS latest_sample_at,min(config_updated_at) AS oldest_config_updated_at,max(config_updated_at) AS latest_config_updated_at` + queueInclusiveOperationsAggregate("measured_duration")
 
-// Source usage is grouped by the account that actually owns each usage log,
-// the request-time requested/upstream model fields, and the recorded tier.
-// Account labels are current metadata; usage_logs does not snapshot supplier
-// site/group mappings, so this read must never infer historical mappings.
-var upstreamOperationsSourceUsage = upstreamOperationsBase + `, buckets AS (
+// Only a reconciled receipt can identify a supplier's request-time group.
+// The current provider name is a label, not evidence of historical identity.
+var upstreamOperationsSourceUsage = upstreamOperationsBase + `, sources AS (
+ SELECT u.*, verdict.status AS supplier_group_status,
+   CASE WHEN verdict.status='verified' THEN c.origin_hash END AS supplier_site_ref,
+   CASE WHEN verdict.status='verified' THEN c.provider_id END AS supplier_provider_id,
+   CASE WHEN verdict.status='verified' THEN c.upstream_group_id END AS supplier_group_id
+ FROM priced u LEFT JOIN provider_profit_charges c
+ ON c.usage_log_id=u.id AND c.account_id=u.account_id AND c.local_created_at=u.created_at
+ LEFT JOIN LATERAL (` + providerProfitUsageTraceSQL + `
+ ) wire ON c.upstream_group_id IS NOT NULL AND NOT c.upstream_group_conflict
+ CROSS JOIN LATERAL (
+   SELECT CASE WHEN c.upstream_group_conflict OR wire.n>1 THEN 'conflict'
+               WHEN wire.n=1 AND wire.fresh AND c.upstream_group_trace_id=wire.trace_id
+                AND wire.value->>'account_id'=c.account_id::text
+                AND wire.value->>'origin_hash'=c.origin_hash
+                AND wire.value->>'request_hash'=c.upstream_request_id_hash
+                AND wire.value->>'model_hash'=c.upstream_group_model_hash THEN 'verified'
+               ELSE 'pending' END AS status
+ ) verdict
+), buckets AS (
  SELECT account_id,account_name AS account_current_name,
   NULLIF(BTRIM(requested_model),'') AS requested_model,NULLIF(BTRIM(upstream_model),'') AS upstream_model,
   NULLIF(BTRIM(service_tier),'') AS service_tier,
+  supplier_group_status,supplier_site_ref,supplier_provider_id,supplier_group_id,
   count(*) AS requests,
   COALESCE(sum(input_tokens),0) AS input_tokens,
   COALESCE(sum(output_tokens),0) AS output_tokens,
@@ -152,18 +169,27 @@ var upstreamOperationsSourceUsage = upstreamOperationsBase + `, buckets AS (
   count(*) FILTER(WHERE upstream_model IS NULL OR BTRIM(upstream_model)='') AS unknown_upstream_model_requests,
   count(*) FILTER(WHERE service_tier IS NULL OR BTRIM(service_tier)='') AS unknown_service_tier_requests,
   max(created_at) AS latest_sample_at
- FROM priced
- GROUP BY account_id,account_name,NULLIF(BTRIM(requested_model),''),NULLIF(BTRIM(upstream_model),''),NULLIF(BTRIM(service_tier),'')
+ FROM sources
+ GROUP BY account_id,account_name,NULLIF(BTRIM(requested_model),''),NULLIF(BTRIM(upstream_model),''),NULLIF(BTRIM(service_tier),''),
+          supplier_group_status,supplier_site_ref,supplier_provider_id,supplier_group_id
+), page AS (
+ SELECT * FROM buckets
+ ORDER BY requests DESC,account_id,requested_model NULLS LAST,upstream_model NULLS LAST,service_tier NULLS LAST,
+          supplier_group_status,supplier_provider_id,supplier_site_ref,supplier_group_id
+ LIMIT $9 OFFSET $10
 )
- SELECT jsonb_build_object('version',1,
+ SELECT jsonb_build_object('version',2,
   'source','usage_logs.request_time_account_requested_model_upstream_model_service_tier',
   'account_name_scope','current_account_metadata_not_request_time_snapshot',
-  'supplier_mapping_scope','not_recorded_in_usage_logs; no_historical_inference',
+  'supplier_mapping_scope','reconciled_sub2api_usage_receipts_only',
   'request_scope','usage_log_records_not_successful_delivery_count',
   'total',(SELECT count(*) FROM buckets),
-  'rows',COALESCE((SELECT jsonb_agg(to_jsonb(b)) FROM (
-   SELECT * FROM buckets ORDER BY requests DESC,account_id,requested_model,upstream_model NULLS LAST,service_tier NULLS LAST LIMIT $9 OFFSET $10
-  )b),'[]'::jsonb))`
+  'rows',COALESCE((SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object(
+    'supplier_current_name',p.name,'supplier_provider_id',b.supplier_provider_id::text,'supplier_group_id',b.supplier_group_id::text)
+    ORDER BY b.requests DESC,b.account_id,b.requested_model NULLS LAST,b.upstream_model NULLS LAST,b.service_tier NULLS LAST,
+             b.supplier_group_status,b.supplier_provider_id,b.supplier_site_ref,b.supplier_group_id)
+   FROM page b LEFT JOIN mature_providers p ON p.id=b.supplier_provider_id
+     AND provider_profit_origin(p.base_url)=b.supplier_site_ref),'[]'::jsonb))`
 
 func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f service.UpstreamOperationsFilter) (*service.UpstreamOperationsSnapshot, error) {
 	if err := service.ValidateUpstreamOperationsFilter(f); err != nil {

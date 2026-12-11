@@ -51,7 +51,7 @@ func UpstreamRequestIDFromHeaders(account *Account, h http.Header) string {
 		values := h.Values(name)
 		// Reject duplicates, including values folded by a proxy. Keep exact IDs
 		// for reconciliation and reject any possible truncated prefix.
-		if len(values) != 1 || !utf8.ValidString(values[0]) || !ProviderProfitRequestIDUsable(values[0]) {
+		if len(values) != 1 || !ProviderProfitRequestIDUsable(values[0]) {
 			return ""
 		}
 		return values[0]

@@ -238,7 +238,7 @@ func TestProviderProfitReportUsesChannelTodaySpend(t *testing.T) {
 	f.exec(`UPDATE mature_providers SET metrics='{"today_spend":60,"total_spend":90,"currency":"USD"}',observed_at=$2 WHERE id=$1`, f.pid, at)
 	read := func(q service.UpstreamOperationsFilter) (map[string]json.RawMessage, map[string]map[string]json.RawMessage) {
 		t.Helper()
-		queryNow := time.Now()
+		queryNow := f.now()
 		dayStart, dayEnd := service.ProfitConsumptionDay(queryNow)
 		if q.From.Equal(dayStart) && !q.Until.Equal(dayEnd) {
 			q.Until = queryNow
@@ -288,7 +288,7 @@ func TestProviderProfitReportUsesChannelTodaySpend(t *testing.T) {
 			require.JSONEq(t, v, string(data[k]), k)
 		}
 	}
-	today := service.UpstreamOperationsFilter{From: start, Until: time.Now()}
+	today := service.UpstreamOperationsFilter{From: start, Until: f.now()}
 	if !today.Until.After(at) {
 		today.Until = at.Add(time.Millisecond)
 	}
@@ -342,7 +342,8 @@ func TestProviderProfitReportUsesChannelTodaySpend(t *testing.T) {
 	other := f.id(`INSERT INTO upstream_channels(name,code) VALUES('Manual only','manual-only') RETURNING id`)
 	f.exec(`INSERT INTO upstream_channel_bindings(account_id,channel_id,revision) VALUES($1,$2,1)`, manual, other)
 	f.usageWithIncome(manual, nil, f.now(), 20)
-	snap, err := f.r.ReadProfitOperations(context.Background(), service.UpstreamOperationsFilter{From: start, Until: time.Now(), Dimension: "upstream", ModelScope: "public", Sort: "upstream_cost", Direction: "desc", Page: 1, PageSize: 20})
+	// Filter DB timestamps by the same clock, including on a Docker host.
+	snap, err := f.r.ReadProfitOperations(context.Background(), service.UpstreamOperationsFilter{From: start, Until: f.now(), Dimension: "upstream", ModelScope: "public", Sort: "upstream_cost", Direction: "desc", Page: 1, PageSize: 20})
 	require.NoError(t, err)
 	var ordered struct {
 		Summary map[string]json.RawMessage   `json:"summary"`

@@ -88,6 +88,9 @@ export interface UpstreamAttempts {
 export interface UpstreamSourceUsageRow {
  account_id: number; account_current_name: string | null
  requested_model: string | null; upstream_model: string | null; service_tier: string | null
+ supplier_group_status?: 'verified' | 'pending' | 'conflict'
+ supplier_site_ref?: string | null; supplier_provider_id?: string | null
+ supplier_group_id?: string | null; supplier_current_name?: string | null
  requests: number; input_tokens: number; output_tokens: number
  cache_creation_tokens: number; cache_read_tokens: number
  unknown_requested_model_requests: number; unknown_upstream_model_requests: number; unknown_service_tier_requests: number

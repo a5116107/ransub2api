@@ -103,9 +103,9 @@ func TestUpstreamOperationsSourceUsageGroupsRequestTimeModelAndTier(t *testing.T
 		}
 	}
 	require.NoError(t, json.Unmarshal(out.SourceUsage.Data, &data))
-	require.Equal(t, 1, data.Version)
+	require.Equal(t, 2, data.Version)
 	require.Equal(t, 3, data.Total, "total counts all account/model/tier buckets")
-	require.Equal(t, "not_recorded_in_usage_logs; no_historical_inference", data.SupplierMappingScope)
+	require.Equal(t, "reconciled_sub2api_usage_receipts_only", data.SupplierMappingScope)
 	require.Equal(t, "usage_log_records_not_successful_delivery_count", data.RequestScope)
 	require.Len(t, data.Rows, 1)
 	require.Equal(t, f.account, data.Rows[0].AccountID)

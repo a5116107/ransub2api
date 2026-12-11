@@ -45,7 +45,7 @@ func TestTimingWriteReplacesUntrustedCacheMigrationProjection(t *testing.T) {
 	want.RawUpstream = &upstream
 	raw, err := json.Marshal(want)
 	require.NoError(t, err)
-	mock.ExpectExec("INSERT INTO request_timing_details").WithArgs(s.TraceID, string(raw), "client:migration", int64(8)).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO request_timing_details").WithArgs(s.TraceID, string(raw), "client:migration", int64(8), nil).WillReturnResult(sqlmock.NewResult(0, 1))
 	repo := newUsageLogRepositoryWithSQL(nil, db)
 	require.NoError(t, repo.writeTiming(t.Context(), timingWrite{requestID: "client:migration", apiKeyID: 8, data: s}))
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -59,7 +59,7 @@ func TestTimingWriteJoinsBillingIdentityAndKeepsDistinctTraces(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	repo := newUsageLogRepositoryWithSQL(nil, db)
 	for _, traceID := range []string{"00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"} {
-		mock.ExpectExec("INSERT INTO request_timing_details").WithArgs(traceID, sqlmock.AnyArg(), "client:repeat", int64(8)).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("INSERT INTO request_timing_details").WithArgs(traceID, sqlmock.AnyArg(), "client:repeat", int64(8), nil).WillReturnResult(sqlmock.NewResult(0, 1))
 		if err := repo.writeTiming(context.Background(), timingWrite{requestID: "client:repeat", apiKeyID: 8, data: requesttiming.Snapshot{TraceID: traceID}}); err != nil {
 			t.Fatal(err)
 		}

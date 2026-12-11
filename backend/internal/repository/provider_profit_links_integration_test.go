@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
@@ -76,6 +77,50 @@ func TestProviderProfitLinkUpgradeBackfillsOnlyObservedOwnership(t *testing.T) {
 	var plan string
 	require.NoError(t, tx.QueryRow(`EXPLAIN (FORMAT JSON) SELECT * FROM accounts a LEFT JOIN LATERAL provider_profit_account_at(a.id,statement_timestamp()) h ON true`).Scan(&plan))
 	require.NotContains(t, plan, `"Function Name": "provider_profit_account_at"`, "the report lookup must inline, not invoke a function once per usage row")
+
+	migrate("384_provider_profit_charges.sql")
+	legacyInsert := `INSERT INTO provider_profit_charges(usage_log_id,provider_id,account_id,channel_id,identity_from,origin_hash,
+		  upstream_usage_id,upstream_user_id,key_id,upstream_request_id_hash,local_created_at,upstream_created_at,amount)
+		 SELECT $1::bigint,1,2,channel_id,identity_from,provider_profit_origin('https://fixture.invalid'),
+		  $1::bigint,4,3,lpad(($1::bigint)::text,64,'0'),statement_timestamp(),statement_timestamp(),1.003
+		 FROM provider_profit_links WHERE provider_id=1`
+	writeLegacy := func(id int64) {
+		t.Helper()
+		_, err := tx.Exec(legacyInsert, id)
+		require.NoError(t, err)
+	}
+	oldProjection := func() string {
+		t.Helper()
+		var value string
+		require.NoError(t, tx.QueryRow(`SELECT (to_jsonb(c)-ARRAY['upstream_group_id','upstream_group_model_hash','upstream_group_trace_id','upstream_group_conflict'])::text
+		 FROM provider_profit_charges c WHERE usage_log_id=1`).Scan(&value))
+		return value
+	}
+	writeLegacy(1)
+	frozen := oldProjection()
+	migrate("402_restore_request_diagnostics.sql")
+	migrate("409_provider_profit_upstream_group.sql")
+	require.Equal(t, frozen, oldProjection())
+	var fingerprint string
+	require.NoError(t, tx.QueryRow(`SELECT credential_fingerprint FROM provider_profit_account_source_history WHERE account_id=2 AND effective_until IS NULL`).Scan(&fingerprint))
+	require.Equal(t, config.UpstreamKeyFingerprint("fixture"), fingerprint)
+	require.NoError(t, tx.QueryRow(`SELECT count(*) FROM provider_profit_account_source_history WHERE credential_fingerprint IS NOT NULL
+		 AND (effective_until IS NOT NULL OR identity_from IS NULL)`).Scan(&n))
+	require.Zero(t, n, "no digest backfill into closed or unresolved identity intervals")
+	writeLegacy(2)
+	require.NoError(t, tx.QueryRow(`SELECT count(*) FROM provider_profit_charges WHERE upstream_group_id IS NULL AND NOT upstream_group_conflict`).Scan(&n))
+	require.Equal(t, 2, n, "migration and legacy writer must not manufacture a group")
+	run(`UPDATE provider_profit_charges
+		 SET upstream_group_id=12,upstream_group_model_hash=repeat('a',64),upstream_group_trace_id='d5afd990-08aa-42e9-9466-7450f9a1f44b'
+		 WHERE usage_log_id=1`)
+	require.Equal(t, frozen, oldProjection(), "the former read contract does not depend on the new evidence")
+	run(`UPDATE provider_profit_charges SET settled_amount=1.002 WHERE usage_log_id=1`)
+	require.NoError(t, tx.QueryRow(`SELECT count(*) FROM provider_profit_charges WHERE usage_log_id=1 AND upstream_group_id=12
+		 AND amount=1.003 AND settled_amount=1.002 AND evidence_kind='settled_debit'`).Scan(&n))
+	require.Equal(t, 1, n, "rolling back the application and replaying the legacy fill does not erase evidence")
+	run(`UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"rotated-fixture"') WHERE id=2`)
+	require.NoError(t, tx.QueryRow(`SELECT count(*) FROM provider_profit_account_source_history WHERE account_id=2 AND effective_until IS NULL`).Scan(&n))
+	require.Zero(t, n, "changing a credential alone cannot reopen its provenance interval")
 }
 
 func TestProviderProfitLinkCASAndHistoricalAttribution(t *testing.T) {

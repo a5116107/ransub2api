@@ -103,10 +103,20 @@
               <table class="w-full min-w-[920px] text-left text-sm" data-testid="source-usage-table">
                 <caption class="sr-only">{{ t('upstreamOps.sourceUsage.table') }}</caption>
                 <thead><tr class="border-b text-xs text-gray-500 dark:border-dark-700">
-                  <th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.account') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.public') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.upstreamModel') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.tier') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.requests') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.input') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.output') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.cacheRead') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.cacheWrite') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.latest') }}</th>
+                  <th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.account') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.supplierGroup') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.public') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.upstreamModel') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.tier') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.requests') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.input') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.output') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.cacheRead') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.cacheWrite') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.latest') }}</th>
                 </tr></thead>
                 <tbody><tr v-for="row in snapshot.source_usage.data.rows" :key="sourceUsageKey(row)" class="border-t align-top dark:border-dark-700" data-testid="source-usage-row">
-                  <td class="max-w-48 break-words p-2">{{ row.account_current_name || `#${row.account_id}` }} <span class="text-xs text-gray-500">#{{ row.account_id }}</span></td>
+                  <td class="max-w-48 break-words p-2">{{ row.account_current_name || '' }} <span class="text-xs text-gray-500">#{{ row.account_id }}</span></td>
+                  <td class="max-w-44 break-words p-2" data-testid="source-usage-supplier-group">
+                    <template v-if="row.supplier_group_status === 'verified' && row.supplier_group_id && row.supplier_site_ref && row.supplier_provider_id">
+                      {{ t('upstreamOps.sourceUsage.groupNumber', { id: row.supplier_group_id }) }}
+                      <span class="block text-xs text-gray-500">{{ row.supplier_current_name
+                        ? t('upstreamOps.sourceUsage.siteName', { name: row.supplier_current_name, id: row.supplier_provider_id })
+                        : t('upstreamOps.sourceUsage.historicalSite', { id: row.supplier_provider_id, ref: row.supplier_site_ref.slice(0, 12) }) }}</span>
+                    </template>
+                    <span v-else-if="row.supplier_group_status === 'conflict'" class="text-red-600 dark:text-red-400">{{ t('upstreamOps.sourceUsage.groupConflict') }}</span>
+                    <span v-else class="text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.groupPending') }}</span>
+                  </td>
                   <td class="max-w-40 break-words p-2">{{ row.requested_model ?? t('upstreamOps.unknown') }}<span v-if="row.unknown_requested_model_requests" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unknownRows', { count: number(row.unknown_requested_model_requests, 0) }) }}</span></td>
                   <td class="max-w-40 break-words p-2">{{ row.upstream_model ?? t('upstreamOps.unknown') }}<span v-if="row.unknown_upstream_model_requests" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unknownRows', { count: number(row.unknown_upstream_model_requests, 0) }) }}</span></td>
                   <td class="break-words p-2">{{ row.service_tier ?? t('upstreamOps.unknown') }}<span v-if="row.unknown_service_tier_requests" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unknownRows', { count: number(row.unknown_service_tier_requests, 0) }) }}</span></td>
@@ -355,7 +365,7 @@ function validRequestScope(row: UpstreamAttemptRow) {
  return ['unspecified','disabled','adaptive'].includes(row.thinking_mode ?? '') && row.thinking_budget_tokens == null
 }
 function formatMetric(m:UpstreamMetrics,key:typeof amountKeys[number]) {return number(m[key],0)}
-function sourceUsageKey(row: UpstreamSourceUsageRow) { return JSON.stringify([row.account_id, row.requested_model, row.upstream_model, row.service_tier]) }
+function sourceUsageKey(row: UpstreamSourceUsageRow) { return JSON.stringify([row.account_id, row.requested_model, row.upstream_model, row.service_tier, row.supplier_group_status, row.supplier_provider_id, row.supplier_site_ref, row.supplier_group_id]) }
 function sourceUsageTotal() { return snapshot.value?.source_usage?.data?.total ?? 0 }
 function hasSourceUsageRows() { return (snapshot.value?.source_usage?.data?.rows?.length ?? 0) > 0 }
 const supply=ref<SupplyOverview|null>(null), supplyError=ref(''), supplyRow=ref<SupplyOverviewRow|null>(null)

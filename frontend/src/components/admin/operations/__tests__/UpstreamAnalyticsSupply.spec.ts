@@ -91,6 +91,7 @@ describe('admin source usage section', () => {
     expect(section.text()).toContain('Current source #103')
     expect(section.text()).toContain('upstreamOps.unknown')
     expect(section.text()).toContain('upstreamOps.sourceUsage.unknownRows')
+    expect(w.get('[data-testid="source-usage-supplier-group"]').text()).toBe('upstreamOps.sourceUsage.groupPending')
     expect(section.text()).toContain('200')
     expect(section.text()).toContain('30')
     expect(section.text()).toContain('upstreamOps.sourceUsage.scope')
@@ -101,6 +102,31 @@ describe('admin source usage section', () => {
     await w.get('[data-testid="operations-next"]').trigger('click')
     await flushPromises()
     expect(vi.mocked(readOperations)).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }), expect.anything())
+    w.unmount()
+  })
+
+  it('qualifies group numbers by site, and never renders stale conflicting group IDs', async () => {
+    const row = { account_id: 103, account_current_name: null, requested_model: 'public-model', upstream_model: 'wire-model', service_tier: null,
+      requests: 1, input_tokens: 20, output_tokens: 8, cache_creation_tokens: 0, cache_read_tokens: 0,
+      unknown_requested_model_requests: 0, unknown_upstream_model_requests: 0, unknown_service_tier_requests: 1,
+      latest_sample_at: null, supplier_group_id: '9007199254740993' }
+    const data = { version: 2, source: 'usage_logs', account_name_scope: 'current_account_metadata_not_request_time_snapshot',
+      supplier_mapping_scope: 'reconciled_sub2api_usage_receipts_only', request_scope: 'usage_log_records_not_successful_delivery_count',
+      total: 4, rows: [
+        { ...row, supplier_group_status: 'verified' as const, supplier_provider_id: '3', supplier_site_ref: 'a'.repeat(64), supplier_current_name: 'Current supplier' },
+        { ...row, supplier_group_status: 'verified' as const, supplier_provider_id: '3', supplier_site_ref: 'b'.repeat(64), supplier_current_name: null },
+        { ...row, supplier_group_status: 'conflict' as const, supplier_provider_id: '3', supplier_site_ref: 'c'.repeat(64), supplier_current_name: 'Do not show' },
+        { ...row, supplier_group_status: 'verified' as const, supplier_site_ref: null }
+      ] }
+    vi.mocked(readOperations).mockResolvedValue({ ...snapshot, source_usage: { status: 'ready', queried_at: '2026-12-11T00:00:00Z', data } })
+    const w = mountView(); await flushPromises()
+    const groups = w.findAll('[data-testid="source-usage-supplier-group"]')
+    expect(groups.map(el => el.text())).toEqual([
+      expect.stringMatching(/groupNumber .*9007199254740993.*siteName .*Current supplier/),
+      expect.stringMatching(/groupNumber .*9007199254740993.*historicalSite .*bbbbbbbbbbbb/),
+      'upstreamOps.sourceUsage.groupConflict',
+      'upstreamOps.sourceUsage.groupPending'
+    ])
     w.unmount()
   })
 

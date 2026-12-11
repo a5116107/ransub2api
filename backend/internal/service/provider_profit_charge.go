@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const ProviderProfitClockSkew = 5 * time.Minute
@@ -12,7 +13,7 @@ const ProviderProfitClockSkew = 5 * time.Minute
 // A legacy local ID cut at 128 bytes could lose up to three more bytes
 // when backing up to a valid UTF-8 boundary. Never match a possible prefix.
 func ProviderProfitRequestIDUsable(id string) bool {
-	return id != "" && len(id) < 125 && !strings.ContainsRune(id, ',') && strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+	return id != "" && len(id) < 125 && utf8.ValidString(id) && !strings.ContainsRune(id, ',') && strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
 
 type ProviderProfitWindow struct {
@@ -43,6 +44,13 @@ type ProviderProfitRemoteCharge struct {
 	CreatedAt     time.Time
 	Amount        string
 	SettledAmount *string
+	// Optional request-time values from the upstream user's usage row, not
+	// from the current API key, group configuration, or nested DTOs.
+	ReportedGroupID int64
+	RequestedModel  string
+	// A duplicate is evidence against attribution, never a charge. Only
+	// UserID, KeyID and RequestID are set on these rows.
+	Ambiguous bool
 }
 
 // Counts are LOCAL candidate usage rows in [from,until), including identical

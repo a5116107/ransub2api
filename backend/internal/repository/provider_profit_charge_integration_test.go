@@ -7,10 +7,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -139,9 +143,257 @@ func TestProviderProfitChargesRequireUniqueImportedEvidence(t *testing.T) {
 	f.counts(service.ProviderProfitWindow{From: at, Until: at.Add(time.Nanosecond)}, 2, 9, rows...)
 }
 
+func TestProviderProfitSupplierGroupRequiresMatchingTransportAndRetainedEvidence(t *testing.T) {
+	f := newProfitChargeFixture(t)
+	alias := f.imported(f.provider(), 11)
+	start := f.now()
+	at := f.now()
+	window := service.ProviderProfitWindow{From: at, Until: at.Add(time.Hour)}
+	const groupID int64 = 9007199254740993
+	origin := providerProfitDigest(profitChargeBase)
+	keyHash := config.UpstreamKeyFingerprint("fixture-only")
+	require.Equal(t, origin, f.snapshot("SELECT provider_profit_origin('https://PROFIT-FIXTURE.invalid.:443/')"))
+	require.Equal(t, keyHash, f.snapshot("SELECT DISTINCT credential_fingerprint FROM provider_profit_account_source_history WHERE effective_until IS NULL"))
+
+	makeReceipt := func(request, site string, sent time.Time) requesttiming.ProviderUsageReceipt {
+		return requesttiming.ProviderUsageReceipt{AccountID: f.account, SentAtUS: sent.UnixMicro(), OriginHash: site,
+			RequestHash: providerProfitDigest(request), CredentialFingerprint: keyHash, ModelHash: providerProfitDigest("wire-model")}
+	}
+	saveReceipt := func(id int64, receipt requesttiming.ProviderUsageReceipt) {
+		t.Helper()
+		raw, err := json.Marshal(receipt)
+		require.NoError(t, err)
+		f.exec("INSERT INTO request_timing_details (usage_log_id,trace_id,detail,provider_usage_receipt) VALUES ($1,$2,'{}',$3::jsonb)", id, uuid.NewString(), string(raw))
+	}
+
+	type example struct {
+		name, status string
+		patch        func(*requesttiming.ProviderUsageReceipt, *service.ProviderProfitRemoteCharge)
+		absent, tied bool
+	}
+	cases := []example{
+		{name: "verified", status: "verified"},
+		{name: "late-duplicate-trace", status: "verified"},
+		{name: "late-duplicate-bill", status: "verified"},
+		{name: "late-local-alias", status: "verified"},
+		{name: "expired-trace", status: "verified"},
+		{name: "correction-group-and-amount", status: "verified"},
+		{name: "correction-model-and-debit", status: "verified"},
+		{name: "correction-amount-only", status: "verified"},
+		{name: "wrong-account", status: "pending", patch: func(r *requesttiming.ProviderUsageReceipt, _ *service.ProviderProfitRemoteCharge) { r.AccountID++ }},
+		{name: "wrong-site", status: "pending", patch: func(r *requesttiming.ProviderUsageReceipt, _ *service.ProviderProfitRemoteCharge) {
+			r.OriginHash = providerProfitDigest("https://another.invalid")
+		}},
+		{name: "wrong-credential", status: "pending", patch: func(r *requesttiming.ProviderUsageReceipt, _ *service.ProviderProfitRemoteCharge) {
+			r.CredentialFingerprint = config.UpstreamKeyFingerprint("another-key")
+		}},
+		{name: "wrong-request", status: "pending", patch: func(r *requesttiming.ProviderUsageReceipt, _ *service.ProviderProfitRemoteCharge) {
+			r.RequestHash = providerProfitDigest("other-request")
+		}},
+		{name: "old-binding", status: "pending", patch: func(r *requesttiming.ProviderUsageReceipt, _ *service.ProviderProfitRemoteCharge) {
+			r.SentAtUS = f.epoch.Add(-time.Microsecond).UnixMicro()
+		}},
+		{name: "after-usage", status: "pending", patch: func(r *requesttiming.ProviderUsageReceipt, _ *service.ProviderProfitRemoteCharge) {
+			r.SentAtUS = at.Add(time.Microsecond).UnixMicro()
+		}},
+		{name: "wrong-model", status: "conflict", patch: func(r *requesttiming.ProviderUsageReceipt, _ *service.ProviderProfitRemoteCharge) {
+			r.ModelHash = providerProfitDigest("other-model")
+		}},
+		{name: "no-group", status: "pending", patch: func(_ *requesttiming.ProviderUsageReceipt, r *service.ProviderProfitRemoteCharge) {
+			r.ReportedGroupID = 0
+		}},
+		{name: "no-trace", status: "pending", absent: true},
+		{name: "duplicate-trace", status: "conflict", tied: true},
+	}
+	ids := make(map[string]int64, len(cases))
+	bills := make([]service.ProviderProfitRemoteCharge, 0, len(cases))
+	for i, tc := range cases {
+		id := f.usage(f.account, tc.name, at)
+		ids[tc.name] = id
+		// Give each row a distinct public model for inspecting the API verdict.
+		f.exec("UPDATE usage_logs SET requested_model=$2 WHERE id=$1", id, tc.name)
+		bill := profitRemote(int64(i+1), 11, tc.name, at)
+		bill.RequestedModel, bill.ReportedGroupID = "wire-model", groupID
+		receipt := makeReceipt(tc.name, origin, start)
+		if tc.patch != nil {
+			tc.patch(&receipt, &bill)
+		}
+		if !tc.absent {
+			saveReceipt(id, receipt)
+		}
+		if tc.tied {
+			f.exec("INSERT INTO request_timing_details (usage_log_id,trace_id,detail) VALUES ($1,$2,'{}')", id, uuid.NewString())
+		}
+		bills = append(bills, bill)
+	}
+	count := len(cases)
+	f.counts(window, count, 0, bills...)
+	for _, tc := range cases {
+		var group sql.NullInt64
+		var conflict bool
+		require.NoError(t, f.db.QueryRow("SELECT upstream_group_id,upstream_group_conflict FROM provider_profit_charges WHERE usage_log_id=$1", ids[tc.name]).Scan(&group, &conflict), tc.name)
+		require.Equal(t, tc.status == "conflict", conflict, tc.name)
+		require.Equal(t, tc.status == "verified", group.Valid, tc.name)
+		if group.Valid {
+			require.Equal(t, groupID, group.Int64)
+		}
+	}
+
+	// Duplicate logs discovered after a proof must not keep advertising it.
+	f.exec("INSERT INTO request_timing_details (usage_log_id,trace_id,detail) VALUES ($1,$2,'{}')", ids["late-duplicate-trace"], uuid.NewString())
+	f.exec("UPDATE request_timing_details SET created_at=statement_timestamp()-interval '31 days' WHERE usage_log_id=$1", ids["expired-trace"])
+	f.usage(alias, "late-local-alias", at)
+	for i := range bills {
+		if bills[i].RequestID == "late-duplicate-bill" {
+			bills[i] = service.ProviderProfitRemoteCharge{UserID: bills[i].UserID, KeyID: bills[i].KeyID, RequestID: bills[i].RequestID, Ambiguous: true}
+		}
+	}
+	f.counts(window, count-2, 2, bills...)
+	debit := "0.00007813"
+	settled := bills[0]
+	settled.SettledAmount = &debit
+	f.counts(window, 1, count-1, settled)
+	changed := settled
+	changed.ReportedGroupID++
+	f.counts(window, 1, count-1, changed)
+	f.counts(window, 1, count-1, settled)
+	var frozen int64
+	var amount, paid string
+	require.NoError(t, f.db.QueryRow("SELECT upstream_group_id,amount::text,settled_amount::text FROM provider_profit_charges WHERE usage_log_id=$1", ids["verified"]).Scan(&frozen, &amount, &paid))
+	require.Equal(t, groupID, frozen)
+	require.Equal(t, bills[0].Amount, amount)
+	require.Equal(t, debit, paid)
+	_, err := f.db.Exec("UPDATE provider_profit_charges SET upstream_group_conflict=false WHERE usage_log_id=$1", ids["verified"])
+	require.ErrorContains(t, err, "immutable")
+
+	// An adjustment may disqualify an immutable charge as a monetary match
+	// without making its request-time group contradiction disappear.
+	for _, bill := range bills {
+		settled := bill
+		settled.SettledAmount = &debit
+		correction := settled
+		wantConflict := true
+		switch bill.RequestID {
+		case "correction-group-and-amount":
+			correction.ReportedGroupID++
+			correction.Amount = "0.5"
+		case "correction-model-and-debit":
+			correction.RequestedModel = "corrected-model"
+			newDebit := "0.5"
+			correction.SettledAmount = &newDebit
+		case "correction-amount-only":
+			correction.Amount = "0.5"
+			wantConflict = false
+		default:
+			continue
+		}
+		f.counts(window, 1, count-1, settled)
+		before := f.snapshot("SELECT synced_at::text FROM provider_profit_sync_runs")
+		out, err := f.sync(window, correction)
+		require.ErrorIs(t, err, service.ErrMatureProviderConflict)
+		require.Zero(t, out)
+		require.Equal(t, before, f.snapshot("SELECT synced_at::text FROM provider_profit_sync_runs"))
+		var conflict bool
+		require.NoError(t, f.db.QueryRow("SELECT upstream_group_id,amount::text,settled_amount::text,upstream_group_conflict FROM provider_profit_charges WHERE usage_log_id=$1", ids[bill.RequestID]).Scan(&frozen, &amount, &paid, &conflict))
+		require.Equal(t, groupID, frozen)
+		require.Equal(t, bill.Amount, amount)
+		require.Equal(t, debit, paid)
+		require.Equal(t, wantConflict, conflict, bill.RequestID)
+	}
+
+	// The async timing writer may arrive after the first bill sync.
+	saveReceipt(ids["no-trace"], makeReceipt("no-trace", origin, start))
+	f.counts(window, count-2, 2, bills...)
+
+	// The same numeric group at a different site is a separate bucket even
+	// after a single local account has been reassigned.
+	const siteB = "https://second-fixture.invalid"
+	pid := f.id("INSERT INTO mature_providers(name,site_type,base_url) VALUES ('Other fixture','sub2api',$1) RETURNING id", siteB)
+	f.exec(`UPDATE accounts SET extra=jsonb_build_object('provider_binding',jsonb_build_object('provider_id',$2::bigint,'key_id','11','provider_revision',1)),
+		credentials=jsonb_set(credentials,'{base_url}',to_jsonb($3::text)) WHERE id=$1`, f.account, pid, siteB)
+	epoch, err := f.r.ProviderProfitIdentityFrom(t.Context(), pid)
+	require.NoError(t, err)
+	startB, atB := f.now(), f.now()
+	for _, setup := range []struct {
+		remote  service.ProviderProfitRemoteCharge
+		hash    string
+		owner   int64
+		epoch   time.Time
+		started time.Time
+		base    string
+	}{
+		{profitRemote(101, 11, "same-group-site-a", at), origin, f.pid, f.epoch, start, profitChargeBase},
+		{profitRemote(101, 11, "same-group-site-b", atB), providerProfitDigest(siteB), pid, epoch, startB, siteB},
+	} {
+		id := f.usage(f.account, setup.remote.RequestID, setup.remote.CreatedAt)
+		f.exec("UPDATE usage_logs SET requested_model='same-public-model' WHERE id=$1", id)
+		saveReceipt(id, makeReceipt(setup.remote.RequestID, setup.hash, setup.started))
+		setup.remote.RequestedModel, setup.remote.ReportedGroupID = "wire-model", groupID
+		out, err := f.r.ReconcileProviderProfitCharges(t.Context(), setup.owner, setup.epoch, setup.base, window, []service.ProviderProfitRemoteCharge{setup.remote})
+		require.NoError(t, err)
+		require.Equal(t, 1, out.Matched)
+	}
+
+	filter := service.UpstreamOperationsFilter{From: window.From, Until: f.now(), AccountID: f.account,
+		Dimension: "account", ModelScope: "public", Sort: "requests", Direction: "desc", Page: 1, PageSize: 1}
+	verdicts := map[string]string{}
+	sites := map[string]string{}
+	for {
+		out, err := f.r.ReadUpstreamOperations(t.Context(), filter)
+		require.NoError(t, err)
+		require.Equal(t, "ready", out.SourceUsage.Status)
+		var data struct {
+			Total int
+			Rows  []struct {
+				Model  string  `json:"requested_model"`
+				Status string  `json:"supplier_group_status"`
+				Group  *string `json:"supplier_group_id"`
+				Site   *string `json:"supplier_site_ref"`
+			}
+		}
+		raw := string(out.SourceUsage.Data)
+		for _, private := range []string{"fixture-only", keyHash, "upstream_group_trace_id", "provider_usage_receipt", "request_hash", "api_key_id", "user_id"} {
+			require.NotContains(t, raw, private)
+		}
+		require.NoError(t, json.Unmarshal(out.SourceUsage.Data, &data))
+		require.Len(t, data.Rows, 1)
+		row := data.Rows[0]
+		if row.Model == "same-public-model" {
+			if row.Status == "verified" {
+				require.NotNil(t, row.Site)
+				sites[*row.Site] = row.Status
+			}
+		} else {
+			require.NotContains(t, verdicts, row.Model, "pagination returned a duplicate")
+			verdicts[row.Model] = row.Status
+		}
+		if row.Status == "verified" {
+			require.NotNil(t, row.Group)
+			require.Equal(t, strconv.FormatInt(groupID, 10), *row.Group)
+		} else {
+			require.Nil(t, row.Group)
+			require.Nil(t, row.Site)
+		}
+		if filter.Page == data.Total {
+			break
+		}
+		filter.Page++
+	}
+	require.Equal(t, map[string]string{origin: "verified", providerProfitDigest(siteB): "verified"}, sites)
+	require.Equal(t, "pending", verdicts["expired-trace"])
+	require.Equal(t, "verified", verdicts["no-trace"])
+	require.Equal(t, "verified", verdicts["correction-amount-only"])
+	for _, name := range []string{"verified", "late-duplicate-trace", "late-duplicate-bill", "late-local-alias", "correction-group-and-amount", "correction-model-and-debit"} {
+		require.Equal(t, "conflict", verdicts[name], name)
+	}
+	f.exec("DELETE FROM request_timing_details WHERE usage_log_id=$1 AND provider_usage_receipt IS NULL", ids["late-duplicate-trace"])
+	require.EqualValues(t, 1, f.id("SELECT count(*) FROM provider_profit_charges WHERE usage_log_id=$1 AND upstream_group_conflict", ids["late-duplicate-trace"]))
+}
+
 func TestProviderProfitChargesLargeWindowAtomicReplay(t *testing.T) {
 	f := newProfitChargeFixture(t)
 	const total = 5207
+	start := f.now()
 	at := f.now()
 	w := service.ProviderProfitWindow{From: at, Until: at.Add(time.Hour)}
 	f.exec(`INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,upstream_request_id,model,actual_cost,total_cost,created_at)
@@ -157,23 +409,43 @@ func TestProviderProfitChargesLargeWindowAtomicReplay(t *testing.T) {
 	f.usage(f.account, remote[0].RequestID, at.Add(time.Minute*20))
 	f.usage(f.account, remote[1].RequestID, w.Until)
 	f.usage(f.account, nil, at)
-	last := &remote[total-1]
+	early, late, last := &remote[2], &remote[total-2], &remote[total-1]
+	for _, bill := range []*service.ProviderProfitRemoteCharge{early, late} {
+		bill.ReportedGroupID, bill.RequestedModel = 11, "fixture-model"
+		receipt, err := json.Marshal(requesttiming.ProviderUsageReceipt{
+			AccountID: f.account, SentAtUS: start.UnixMicro(), OriginHash: providerProfitDigest(profitChargeBase),
+			RequestHash: providerProfitDigest(bill.RequestID), CredentialFingerprint: config.UpstreamKeyFingerprint("fixture-only"),
+			ModelHash: providerProfitDigest(bill.RequestedModel),
+		})
+		require.NoError(t, err)
+		f.exec(`INSERT INTO request_timing_details(usage_log_id,trace_id,detail,provider_usage_receipt)
+			SELECT id,$2,'{}',$3::jsonb FROM usage_logs WHERE upstream_request_id=$1`, bill.RequestID, uuid.NewString(), string(receipt))
+	}
 	const matched, unmatched = total - 2, 4
-	// Freeze one good early match and the last. The full bill then promotes
-	// the first and inserts thousands of new rows before the last conflicts.
-	f.counts(w, 2, total, remote[2], *last)
+	// The first batch promotes a debit and detects a group contradiction.
+	// A later batch must roll back only the financial work, not the withdrawal.
+	f.counts(w, 3, total-1, *early, *late, *last)
+	require.EqualValues(t, 2, f.id("SELECT count(*) FROM provider_profit_charges WHERE upstream_group_id=11"))
 	debit := "0.1"
-	remote[2].SettledAmount = &debit
+	early.SettledAmount = &debit
+	early.ReportedGroupID++
 	last.Amount = "9"
-	out, err := f.sync(w, remote...)
-	require.ErrorIs(t, err, service.ErrMatureProviderConflict)
-	require.Zero(t, out)
-	require.EqualValues(t, 2, f.id(`SELECT count(*) FROM provider_profit_charges`))
-	require.Zero(t, f.id(`SELECT count(settled_amount) FROM provider_profit_charges`))
-	require.EqualValues(t, 1, f.id(`SELECT count(*) FROM provider_profit_sync_runs`))
-	require.EqualValues(t, 2, f.id(`SELECT matched FROM provider_profit_sync_runs`))
-
-	last.Amount = "0.125"
+	for _, bill := range []*service.ProviderProfitRemoteCharge{early, late} {
+		out, err := f.sync(w, remote...)
+		require.ErrorIs(t, err, service.ErrMatureProviderConflict)
+		require.Zero(t, out)
+		require.EqualValues(t, 3, f.id(`SELECT count(*) FROM provider_profit_charges`))
+		require.Zero(t, f.id(`SELECT count(settled_amount) FROM provider_profit_charges`))
+		require.EqualValues(t, 1, f.id(`SELECT count(*) FROM provider_profit_sync_runs`))
+		require.EqualValues(t, 3, f.id(`SELECT matched FROM provider_profit_sync_runs`))
+		require.EqualValues(t, 1, f.id(`SELECT count(*) FROM provider_profit_charges WHERE upstream_usage_id=$1 AND upstream_group_conflict`, bill.UsageID))
+		// For the second pass the bill conflicts first; the group correction
+		// in the last batch must still be processed.
+		last.Amount = "0.125"
+		early.Amount = "9"
+		late.ReportedGroupID = 12
+	}
+	early.Amount = "0.125"
 	for range 2 {
 		f.counts(w, matched, unmatched, remote...)
 		require.EqualValues(t, matched, f.id(`SELECT count(*) FROM provider_profit_charges`))
