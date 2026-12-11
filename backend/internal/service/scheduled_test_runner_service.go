@@ -421,7 +421,9 @@ func (s *ScheduledTestRunnerService) tryRecoverAccount(ctx context.Context, acco
 // A failed maintenance pass leaves original plans and ordinary detection intact.
 func (s *ScheduledTestRunnerService) reconcileSharedMonitoring(parent context.Context) {
 	if s.membershipMaintenance != nil {
-		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+		// Procurement v5 may need 45s for one product; reserve five seconds
+		// for the repository to persist a failed attempt and advance the queue.
+		ctx, cancel := context.WithTimeout(parent, 50*time.Second)
 		err := s.membershipMaintenance(ctx)
 		cancel()
 		if err != nil && parent.Err() == nil {

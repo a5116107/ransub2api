@@ -7629,3 +7629,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 使用已登记 SSH 主机的 socks5 路由执行只读核对。`sub2api` 容器使用 `ghcr.io/a5116107/ransub2api:2.25.5-ransub.3`，容器状态 healthy；运行 `/app/sub2api -version` 返回 `2.25.5-ransub.3 (commit: afbc5f36b40ce1554455b4f543124084897cb55a, built: 2026-12-02T22:28:58Z)`。同机 PostgreSQL 18 与 Redis 8 容器也显示 healthy。
 - 该结果核实当前生产镜像、实际二进制源码标识和容器健康；不替代管理员用户流程、真实请求结算或 PR18 发布验收。PR18 仍为 production 目标分支上的开放草稿、无审核结论。本轮未写入生产、不触发模型请求。
+
+## 2026-12-12 — D7.4-C2.9 v5 自动成员协调期限
+
+- PR18 只读审查发现 v5 单产品可运行45秒，但 `ScheduledTestRunnerService.reconcileSharedMonitoring` 的外层15秒期限会先取消成员协调；取消后存储层无法写失败的 `last_run`，同一最旧产品会阻挡本轮其余队列。
+- 仅把原成员维护调用期限调整为50秒，为45秒单产品截止后留下5秒记录失败并推进队列；共享监测期限仍为15秒，旧模式5秒产品预算未变。
+- TDD行为红测：`go test -p 1 -tags unit ./internal/service -run '^TestScheduledRunnerAutomaticMaintenanceDeadlineDoesNotSkipDetection$' -count=1` 预期50秒、实际15秒，失败；实现后同命令通过（service 3.011s）。连同共享监测15秒、维护顺序的三个邻接测试通过（service 1.554s）。`git diff --check` 通过；未运行CI，未改生产，未发模型/媒体请求。

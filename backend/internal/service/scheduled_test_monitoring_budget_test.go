@@ -121,12 +121,21 @@ func TestScheduledRunnerSharedMaintenanceBoundedAndCanceled(t *testing.T) {
 func TestScheduledRunnerAutomaticMaintenanceDeadlineDoesNotSkipDetection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var memberCtx, sharedCtx context.Context
+		var memberBudget time.Duration
 		plans := &scheduledMaintenancePlans{reconcile: func(ctx context.Context) error { sharedCtx = ctx; return nil }}
-		runner := &ScheduledTestRunnerService{planRepo: plans, membershipMaintenance: func(ctx context.Context) error { memberCtx = ctx; <-ctx.Done(); return ctx.Err() }}
+		runner := &ScheduledTestRunnerService{planRepo: plans, membershipMaintenance: func(ctx context.Context) error {
+			memberCtx = ctx
+			if deadline, ok := ctx.Deadline(); ok {
+				memberBudget = time.Until(deadline)
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}}
 		done := make(chan struct{})
 		go func() { defer close(done); runner.reconcileSharedMonitoring(t.Context()) }()
-		time.Sleep(16 * time.Second)
+		time.Sleep(51 * time.Second)
 		<-done
+		require.Equal(t, 50*time.Second, memberBudget)
 		require.ErrorIs(t, memberCtx.Err(), context.DeadlineExceeded)
 		require.NotNil(t, sharedCtx)
 		ctx, cancel := context.WithCancel(t.Context())
