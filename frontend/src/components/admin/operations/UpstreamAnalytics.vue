@@ -93,13 +93,36 @@
           <section class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.discovery') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.discoveryNote') }}</p><div class="flex flex-wrap gap-2"><button v-for="c in snapshot.usage.catalog" :key="c.key" class="btn btn-secondary max-w-full break-all" @click="selectUpstream(c.key)">{{ c.name }} · {{ c.accounts }}</button></div><p class="text-xs">{{ applied.page }} · {{ snapshot.usage.catalog_total }}</p></section>
           <section v-if="applied.upstream || applied.account_id" class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.currentMembers') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.memberNote') }}</p><div class="flex flex-wrap gap-2"><button v-for="a in snapshot.usage.members" :key="a.id" class="btn btn-secondary" data-testid="member-drill" @click="selectAccount(a.id)">{{ a.name }} #{{ a.id }}</button></div><p class="text-xs">{{ applied.page }} · {{ snapshot.usage.member_total }}</p></section>
           <section class="card p-4" data-testid="upstream-summary"><h2>{{ t('upstreamOps.summary') }}</h2><p>{{ t('upstreamOps.requests') }} {{ snapshot.usage.summary.requests }} · {{ t('upstreamOps.unknownUpstream') }} {{ snapshot.usage.summary.unknown_upstream_requests }}</p></section>
+          <section class="card min-w-0 space-y-3 p-4" data-testid="upstream-source-usage" aria-labelledby="upstream-source-usage-title">
+            <div class="flex flex-wrap items-center justify-between gap-2"><h2 id="upstream-source-usage-title" class="font-semibold">{{ t('upstreamOps.sourceUsage.title') }}</h2><span v-if="snapshot.source_usage?.data" class="text-xs text-gray-500">{{ t('upstreamOps.sourceUsage.total', { count: number(snapshot.source_usage.data.total, 0) }) }}</span></div>
+            <p class="text-xs leading-5 text-gray-500">{{ t('upstreamOps.sourceUsage.scope') }}</p>
+            <p v-if="!snapshot.source_usage" role="status" class="text-sm text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unavailable') }}</p>
+            <p v-else-if="snapshot.source_usage.status !== 'ready' || !snapshot.source_usage.data" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t('upstreamOps.queryFailed') }}</p>
+            <p v-else-if="!snapshot.source_usage.data.rows.length" class="text-sm text-gray-500" data-testid="source-usage-empty">{{ t('upstreamOps.sourceUsage.empty') }}</p>
+            <div v-else class="overflow-x-auto" tabindex="0" :aria-label="t('upstreamOps.sourceUsage.table')">
+              <table class="w-full min-w-[920px] text-left text-sm" data-testid="source-usage-table">
+                <caption class="sr-only">{{ t('upstreamOps.sourceUsage.table') }}</caption>
+                <thead><tr class="border-b text-xs text-gray-500 dark:border-dark-700">
+                  <th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.account') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.public') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.upstreamModel') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.tier') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.requests') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.input') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.output') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.cacheRead') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.cacheWrite') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.latest') }}</th>
+                </tr></thead>
+                <tbody><tr v-for="row in snapshot.source_usage.data.rows" :key="sourceUsageKey(row)" class="border-t align-top dark:border-dark-700" data-testid="source-usage-row">
+                  <td class="max-w-48 break-words p-2">{{ row.account_current_name || `#${row.account_id}` }} <span class="text-xs text-gray-500">#{{ row.account_id }}</span></td>
+                  <td class="max-w-40 break-words p-2">{{ row.requested_model ?? t('upstreamOps.unknown') }}<span v-if="row.unknown_requested_model_requests" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unknownRows', { count: number(row.unknown_requested_model_requests, 0) }) }}</span></td>
+                  <td class="max-w-40 break-words p-2">{{ row.upstream_model ?? t('upstreamOps.unknown') }}<span v-if="row.unknown_upstream_model_requests" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unknownRows', { count: number(row.unknown_upstream_model_requests, 0) }) }}</span></td>
+                  <td class="break-words p-2">{{ row.service_tier ?? t('upstreamOps.unknown') }}<span v-if="row.unknown_service_tier_requests" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unknownRows', { count: number(row.unknown_service_tier_requests, 0) }) }}</span></td>
+                  <td class="p-2 tabular-nums">{{ number(row.requests, 0) }}</td><td class="p-2 tabular-nums">{{ number(row.input_tokens, 0) }}</td><td class="p-2 tabular-nums">{{ number(row.output_tokens, 0) }}</td><td class="p-2 tabular-nums">{{ number(row.cache_read_tokens, 0) }}</td><td class="p-2 tabular-nums">{{ number(row.cache_creation_tokens, 0) }}</td><td class="max-w-40 break-words p-2 text-xs text-gray-500">{{ row.latest_sample_at ?? t('upstreamOps.unknown') }}</td>
+                </tr></tbody>
+              </table>
+            </div>
+            <p v-if="snapshot.source_usage?.data?.rows.length" class="text-xs text-gray-500" data-testid="source-usage-pagination">{{ t('upstreamOps.sourceUsage.page', { page: applied.page, total: number(sourceUsageTotal(), 0) }) }}</p>
+          </section>
           <UpstreamLineCards :snapshot="snapshot" :read-elapsed-ms="readElapsedMs" @select="selectAccount" @edit="openAccountEditor" @configure="openPriceAuthorization" />
           <section v-if="snapshot.usage.capacity" class="card space-y-2 p-4"><h2 class="font-semibold">{{ t('upstreamOps.capacity') }}</h2><p>{{ t('upstreamOps.account') }} {{ snapshot.usage.capacity.accounts }} · {{ t('upstreamOps.schedulable') }} {{ snapshot.usage.capacity.schedulable }} · {{ t('upstreamOps.concurrency') }} {{ snapshot.usage.capacity.configured_concurrency }}</p><p class="text-xs text-gray-500">{{ t('upstreamOps.capacityNote') }}</p></section>
         </template>
         <nav class="flex flex-wrap items-center gap-3" :aria-label="t('upstreamOps.lines.pagination')" data-testid="operations-pagination">
           <button class="btn btn-secondary" data-testid="operations-previous" :disabled="loading || applied.page <= 1" @click="page(-1)">{{ t('upstreamOps.previous') }}</button>
           <span class="text-sm">{{ t('upstreamOps.lines.page', { page: applied.page, total: snapshot.usage.member_total ?? 0 }) }}</span>
-          <button class="btn btn-secondary" data-testid="operations-next" :disabled="loading || applied.page * applied.page_size >= Math.max(snapshot.usage.member_total || 0, snapshot.usage.total, snapshot.usage.catalog_total || 0, snapshot.quality.data?.total || 0, snapshot.raw_cache?.data?.total || 0, snapshot.attempts?.data?.total || 0)" @click="page(1)">{{ t('upstreamOps.next') }}</button>
+          <button class="btn btn-secondary" data-testid="operations-next" :disabled="loading || applied.page * applied.page_size >= Math.max(snapshot.usage.member_total || 0, snapshot.usage.total, snapshot.usage.catalog_total || 0, snapshot.source_usage?.data?.total || 0, snapshot.quality.data?.total || 0, snapshot.raw_cache?.data?.total || 0, snapshot.attempts?.data?.total || 0)" @click="page(1)">{{ t('upstreamOps.next') }}</button>
         </nav>
         <template v-if="showSection('diagnostics')">
           <details class="card space-y-4 p-4" data-testid="operations-diagnostics">
@@ -249,7 +272,7 @@ import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
 import UpstreamTrafficSources from './UpstreamTrafficSources.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { SUPPLY_STATES, getSupplyOverview, type SupplyOverview, type SupplyOverviewLine, type SupplyOverviewRow } from '@/api/admin/supplyOverview'
-import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics, type UpstreamRawCacheMetrics, type UpstreamAttemptRow } from '@/api/admin/upstreamOperations'
+import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics, type UpstreamRawCacheMetrics, type UpstreamAttemptRow, type UpstreamSourceUsageRow } from '@/api/admin/upstreamOperations'
 withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const { t } = useI18n()
 const workbenchTabs = upstreamWorkbenchViews
@@ -332,6 +355,8 @@ function validRequestScope(row: UpstreamAttemptRow) {
  return ['unspecified','disabled','adaptive'].includes(row.thinking_mode ?? '') && row.thinking_budget_tokens == null
 }
 function formatMetric(m:UpstreamMetrics,key:typeof amountKeys[number]) {return number(m[key],0)}
+function sourceUsageKey(row: UpstreamSourceUsageRow) { return JSON.stringify([row.account_id, row.requested_model, row.upstream_model, row.service_tier]) }
+function sourceUsageTotal() { return snapshot.value?.source_usage?.data?.total ?? 0 }
 const supply=ref<SupplyOverview|null>(null), supplyError=ref(''), supplyRow=ref<SupplyOverviewRow|null>(null)
 let supplyRequest=0
 async function loadSupply(){

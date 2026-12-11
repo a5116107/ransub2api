@@ -7542,3 +7542,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 保留管理员认证及只读快照，设置 `Cache-Control: no-store`；没有新增路由、迁移、费用计算或调度行为。查询失败只影响 `source_usage` 状态段。一次集成包编译发现既有 HTTP/2 peer reset fixture 还访问已删除的用户详情 `UpstreamStatusCode` 字段；按已确认的用户脱敏契约改为验证 JSON 不含该上游状态字段，未恢复敏感 DTO。
 - 验证：`go test -tags integration ./internal/repository -run '^TestUpstreamOperationsSourceUsageGroupsRequestTimeModelAndTier$' -count=1` → `ok`（14.352s，隔离 PostgreSQL/Redis fixture）；`go test -tags unit ./internal/handler/admin ./internal/server/routes -run '^(TestUpstreamOperationsHTTP|TestProfitOperationsRoutes)' -count=1` → 两包 `ok`（1.846s / 1.861s）；`go vet -tags unit ./internal/repository ./internal/handler/admin` 与 `git diff --check` → exit 0。未运行 CI、媒体/模型请求或生产操作。
 - 边界：仅完成管理员来源用量后端读口；管理台展示、产品三步流程、请求时采购站点/外部组映射及全 D7.4-E2 验收仍开放，父进度仍28项中20完成、8进行中。
+
+## 2026-12-11 — D7.4-E2.2 管理员来源用量工作台
+
+- 在原 `UpstreamAnalytics.vue` 经营总览展示 `/upstream-operations/snapshot` 的 `source_usage`：按账号、请求/上游模型和档位显示请求记录、输入/输出及记录的缓存 Token；未知维度显式标出，查询失败独立显示，旧后端缺字段时不伪装为零。分页复用同一快照页码。说明请求记录不等于成功送达、账号名称不是历史快照，缓存命中率仍由原始缓存物理尝试段单独提供；未从缓存Token推导命中率或供应组归属。
+- 验证：`pnpm exec vitest run src/components/admin/operations/__tests__/UpstreamAnalyticsSupply.spec.ts` → 6/6；`pnpm exec vue-tsc --noEmit` → exit 0；针对 API 类型、工作台、测试和双语文案的 ESLint `--max-warnings=0` → exit 0。`agent-browser` 登录隔离 Vite 页面并查看管理工作台；390px 下 `document.documentElement.scrollWidth=390`、视口宽390，控制台/页面错误为空。当前连接的本地服务版本为 `ransub2api-local:pr18-6f1be28ed`，没有 `source_usage` 字段，浏览器展示“当前服务版本未提供来源用量明细”；有效数据行由组件用例验证，未称为实时端到端。
+- Vite 临时进程及浏览器会话已关闭；原本地容器保持运行。未跑CI、未触碰生产、未发起媒体/模型请求。管理员来源表代码已补，生产版本与本地后端新字段的联合加载待PR审核合并/更新；产品三步流程及整个 E2 保持partial。

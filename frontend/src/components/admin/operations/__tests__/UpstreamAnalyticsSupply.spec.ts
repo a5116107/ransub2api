@@ -18,7 +18,7 @@ vi.mock('../ProcurementProductImpact.vue', () => ({ default: { template: '<secti
 vi.mock('../ProcurementSupplyIssues.vue', () => ({ default: { template: '<section />' } }))
 vi.mock('vue-i18n', async importOriginal => ({ ...(await importOriginal<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string, values?: Record<string, unknown>) => values ? `${key} ${JSON.stringify(values)}` : key }) }))
 
-const snapshot = { scope: {}, usage: { summary: {}, rows: [], accounts: [], members: [], total: 0, catalog: [] }, quality: { status: 'unsupported_scope' }, errors: { status: 'query_failed' } } as unknown as OperationsSnapshot
+const snapshot = { scope: {}, usage: { summary: {}, rows: [], accounts: [], members: [], total: 0, catalog: [] }, source_usage: { status: 'ready', data: { version: 1, source: 'usage_logs', total: 0, rows: [] }, queried_at: '2026-12-11T00:00:00Z' }, quality: { status: 'unsupported_scope' }, errors: { status: 'query_failed' } } as unknown as OperationsSnapshot
 const overview: SupplyOverview = {
   dispatchable: false,
   observed_at: '2026-12-09T10:00:00Z',
@@ -65,6 +65,53 @@ describe('supply overview section', () => {
     const section = w.get('[data-testid="supply-overview"]')
     expect(section.text()).toContain('upstreamOps.supply.loadFailed')
     expect(section.text()).not.toContain('private')
+    expect(w.find('[data-testid="workbench-overview"]').exists()).toBe(true)
+    w.unmount()
+  })
+})
+
+describe('admin source usage section', () => {
+  beforeEach(() => { vi.mocked(getSupplyOverview).mockResolvedValue(overview) })
+
+  it('shows request-time source/model/tier records and shares snapshot pagination', async () => {
+    vi.mocked(readOperations).mockResolvedValue({ ...snapshot, source_usage: {
+      status: 'ready', queried_at: '2026-12-11T00:00:00Z', data: {
+        version: 1, source: 'usage_logs', account_name_scope: 'current_account_metadata_not_request_time_snapshot',
+        supplier_mapping_scope: 'not_recorded_in_usage_logs; no_historical_inference',
+        request_scope: 'usage_log_records_not_successful_delivery_count', total: 25,
+        rows: [{ account_id: 103, account_current_name: 'Current source', requested_model: null, upstream_model: null, service_tier: null,
+          requests: 2, input_tokens: 200, output_tokens: 80, cache_creation_tokens: 5, cache_read_tokens: 30,
+          unknown_requested_model_requests: 2, unknown_upstream_model_requests: 2, unknown_service_tier_requests: 2,
+          latest_sample_at: '2026-12-10T23:00:00Z' }]
+      }
+    } } as unknown as OperationsSnapshot)
+    const w = mountView(); await flushPromises()
+    const section = w.get('[data-testid="upstream-source-usage"]')
+    expect(section.text()).toContain('upstreamOps.sourceUsage.title')
+    expect(section.text()).toContain('Current source #103')
+    expect(section.text()).toContain('upstreamOps.unknown')
+    expect(section.text()).toContain('upstreamOps.sourceUsage.unknownRows')
+    expect(section.text()).toContain('200')
+    expect(section.text()).toContain('30')
+    expect(section.text()).toContain('upstreamOps.sourceUsage.scope')
+    expect(w.get('[data-testid="source-usage-pagination"]').text()).toContain('upstreamOps.sourceUsage.page')
+    expect(w.get('[data-testid="source-usage-table"]').element.parentElement?.getAttribute('tabindex')).toBe('0')
+    expect(w.get('[data-testid="source-usage-table"]').element.parentElement?.getAttribute('aria-label')).toBe('upstreamOps.sourceUsage.table')
+    expect(w.get('[data-testid="operations-next"]').attributes('disabled')).toBeUndefined()
+    await w.get('[data-testid="operations-next"]').trigger('click')
+    await flushPromises()
+    expect(vi.mocked(readOperations)).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }), expect.anything())
+    w.unmount()
+  })
+
+  it('keeps a source-usage query failure separate from other overview data', async () => {
+    vi.mocked(readOperations).mockResolvedValue({ ...snapshot, source_usage: {
+      status: 'query_failed', error: 'private database detail', data: null, queried_at: '2026-12-11T00:00:00Z'
+    } } as unknown as OperationsSnapshot)
+    const w = mountView(); await flushPromises()
+    const section = w.get('[data-testid="upstream-source-usage"]')
+    expect(section.text()).toContain('upstreamOps.queryFailed')
+    expect(section.text()).not.toContain('private database detail')
     expect(w.find('[data-testid="workbench-overview"]').exists()).toBe(true)
     w.unmount()
   })

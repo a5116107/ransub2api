@@ -837,6 +837,18 @@ export default {
     "partial": "Partially observed",
     "observed": "Reports observed"
   },
+  sourceUsage: {
+    title: 'Source usage · Account / model / tier',
+    total: '{count} scopes',
+    page: 'Page {page} · {total} source scopes',
+    scope: 'Grouped by the account, requested model, recorded upstream model and tier in each usage record. Account names use current configuration; supplier sites and external groups were not snapshotted per request. Usage records are not confirmed deliveries. Cache hit rates are shown separately in the upstream raw-cache section below.',
+    unavailable: 'This server version does not provide source usage details.',
+    empty: 'No source usage records in this filter range.',
+    table: 'Upstream usage by account, model and service tier',
+    account: 'Source account', tier: 'Service tier', input: 'Input tokens', output: 'Output tokens',
+    cacheRead: 'Recorded cache-read tokens', cacheWrite: 'Recorded cache-write tokens', latest: 'Latest record',
+    unknownRows: 'Unknown records: {count}'
+  },
   supplyInbox: {
     title: 'Needs attention · Across products',
     boundary: 'Up to 20 sales products per page. Explicit checks only review saved scopes, with no probes or configuration changes. Products are read and expire independently. Grouped reasons do not combine capacity or establish a simultaneous site-wide health verdict.',

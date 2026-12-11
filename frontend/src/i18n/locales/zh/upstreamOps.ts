@@ -837,6 +837,18 @@ export default {
     "partial": "部分可观测",
     "observed": "已观测上报"
   },
+  sourceUsage: {
+    title: '来源用量 · 按账号 / 模型 / 档位',
+    total: '共 {count} 个范围',
+    page: '第 {page} 页 · 共 {total} 个来源范围',
+    scope: '按请求记录中的账号、请求模型、实际上游模型和服务档位汇总。账号名取当前配置；历史供应站点／外部分组没有按请求留存。请求记录不等于成功送达。缓存命中率查看下方“上游原始缓存观测”，与本表分开统计。',
+    unavailable: '当前服务版本未提供来源用量明细。',
+    empty: '此筛选范围暂无来源用量记录。',
+    table: '上游账号、模型和服务档位的用量明细',
+    account: '来源账号', tier: '服务档位', input: '输入 Token', output: '输出 Token',
+    cacheRead: '记录的缓存读取 Token', cacheWrite: '记录的缓存写入 Token', latest: '最近记录',
+    unknownRows: '未知记录：{count}'
+  },
   supplyInbox: {
     title: '待处理 · 按产品归并',
     boundary: '每页最多 20 个销售产品，点击后只复核已保存范围，不启动检测或修改配置。各产品独立读取、独立到期；同一原因合并展示，不合并上游容量，也不代表全站同时无异常。',
