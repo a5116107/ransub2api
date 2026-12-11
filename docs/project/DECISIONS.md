@@ -7588,3 +7588,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 回归先复现两类问题。保存精确范围时上一轮供货结论仍可见，且保存期间还能触发产品复核。范围保存开始即撤回旧结论并锁定相关操作，独立读回匹配后才恢复确定状态，失败或取消保留待核。
 - 最终局部检查五套 Vitest 共 639/639，vue-tsc --noEmit 与九文件 ESLint 均退出 0。来源查询和管理接口的 PostgreSQL 集成回归通过。原临时 overlay 的 TestLT5GuidedProductBrowser 运行真实管理接口及 PostgreSQL 17、Redis 7，仓储包 38.570s 通过。Edge 71 项断言、页面错误 0，覆盖两种语言、窄宽、键盘、供货与满额、停调撤回和恢复、503 重试、选择隔离及保存和读回悬挂。实际模式写入 review → auto → manual，独立数据库读回 revision=3、retained=1、owned=0，出站次数仅有证据初始化的三次本地夹具调用。
 - L-T5 本地闭合。D7.4-E2 余下请求时来源归属和生产加载，D7、D8 保留组合验收。原总任务 20/28 完成、8 项开放。PR18 目标 production，提交前核对为 OPEN 草稿、MERGEABLE、暂无审核决定。
+
+## 2026-12-11 — D8 报价切档与成员恢复
+
+- 隔离 PostgreSQL 17 和 Redis 7 验证同一批准来源的 B1/B2 两个产品。报价从 0.025 变为 0.042 后，B1 在协调前即失去接流资格，协调后成员从 1 变为 0。以较早账号快照写回旧报价被拒绝，数据库和调度缓存均保留 0.042。B2 在指纹计划失效时仍待核，恢复证据后才显示合格。
+- 降回 0.025 时，仅有报价不足以恢复成员。重新取得精确模型声明后，原协调器将 B1 成员恢复到 1。原缓存观测复用，夹具出站总数保持 3。测试容器在退出时回收。
+- 仓储竞态回归中，TestProcurementApprovedSourceDiscoveryLifecycle 和 TestProcurementApprovedSourceDiscoveryQuoteTransition 通过，仓储包 ok 26.832s。发送前复核的 service 为 ok 1.531s，handler 为 ok 1.037s。本次闭合报价切档的本地验收。D8 组合验收与实际生产来源继续开放，合计 20/28 完成。

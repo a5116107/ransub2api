@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -289,6 +290,154 @@ func TestProcurementApprovedSourceDiscoveryLifecycle(t *testing.T) {
 	state, err = repo.ReadProcurementManagement(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, "manual", state.Mode)
+}
+
+func TestProcurementApprovedSourceDiscoveryQuoteTransition(t *testing.T) {
+	db, client, low, channels, sends, fingerprintPlan := ProcurementQualificationTestFixture(t)
+	ctx := t.Context()
+	accountID, lowID := low.Requests[0].AccountID, *low.ProductGroupID
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(db))
+	cache := NewSchedulerCache(Issue594TestRedis())
+	accounts := assertions.Type[*accountRepository](t, NewAccountRepository(client, db, cache))
+	groups := NewGroupRepository(client, db)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+
+	current, err := repo.ReadProcurementCatalog(ctx)
+	require.NoError(t, err)
+	bound := func(s string) *string { return &s }
+	_, err = repo.SaveProcurementCatalog(ctx, &domain.ProcurementCatalog{Version: 1, Revision: current.Revision, Buckets: []domain.ProcurementBucket{
+		{Code: "b1", Name: "B1", MinRate: bound("0.02"), MaxRate: bound("0.03")},
+		{Code: "b2", Name: "B2", MinRate: bound("0.03"), MaxRate: bound("0.05")},
+	}})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		const key = service.ProcurementCatalogSettingKey
+		if current.Revision == 0 {
+			_, err := db.ExecContext(context.Background(), "DELETE FROM settings WHERE key=$1", key)
+			require.NoError(t, err)
+			return
+		}
+		before, err := json.Marshal(current)
+		require.NoError(t, err)
+		_, err = db.ExecContext(context.Background(), "UPDATE settings SET value=$2 WHERE key=$1", key, string(before))
+		require.NoError(t, err)
+	})
+
+	exec("UPDATE groups SET procurement_policy=jsonb_set(procurement_policy,'{buckets}', '{\"codes\":[\"b1\"]}') WHERE id=$1", lowID)
+	lowProduct, err := groups.GetByID(ctx, lowID)
+	require.NoError(t, err)
+	highPolicy := lowProduct.ProcurementPolicy.Clone()
+	highPolicy.Buckets = &domain.ProcurementBuckets{Codes: []string{"b2"}}
+	highProduct := &service.Group{Name: "qualification next bracket", Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: 0.5, ProfitControlEnabled: true, ProcurementPolicy: highPolicy}
+	require.NoError(t, groups.Create(ctx, highProduct))
+	t.Cleanup(func() {
+		_, err := db.ExecContext(context.Background(), "DELETE FROM groups WHERE id=$1", highProduct.ID)
+		require.NoError(t, err)
+	})
+	high := *low
+	high.ProductGroupID = &highProduct.ID
+
+	load := func() *service.Account {
+		t.Helper()
+		account, err := accounts.GetByID(ctx, accountID)
+		require.NoError(t, err)
+		return account
+	}
+	baseline := service.BuildUpstreamBillingRateSnapshotItems([]service.Account{*load()})[0].Snapshot
+	require.NotNil(t, baseline)
+	snapshot := func(rate float64, scoped bool) *service.UpstreamBillingProbeSnapshot {
+		t.Helper()
+		var at time.Time
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&at))
+		fresh := at.Add(time.Hour)
+		// Use the original exact-model declaration and change only the quote
+		// and its observation clock. A quote without that declaration is valid
+		// billing evidence, but not permission to serve the model.
+		quote := *baseline
+		quote.Data = maps.Clone(baseline.Data)
+		quote.Status, quote.LastAttemptAt = service.UpstreamBillingProbeStatusOK, at
+		quote.ReceivedAt, quote.FreshUntil, quote.SyncedRateMultiplier = &at, &fresh, &rate
+		quote.Data["resolved_rate_multiplier"], quote.Data["observed_at"] = rate, at.Format(time.RFC3339Nano)
+		if scoped {
+			declaration := maps.Clone(assertions.Type[map[string]any](t, baseline.Data["rate_applicability"]))
+			declaration["observed_at"], declaration["expires_at"] = at, fresh
+			quote.Data["rate_applicability"] = declaration
+		} else {
+			delete(quote.Data, "rate_applicability")
+		}
+		return &quote
+	}
+	write := func(account *service.Account, quote *service.UpstreamBillingProbeSnapshot) {
+		t.Helper()
+		require.NoError(t, accounts.UpdateUpstreamBillingProbeSnapshot(ctx, account, quote, quote.SyncedRateMultiplier, service.BillingGroupInfo{}))
+	}
+	check := func(cmd *service.ProcurementPreviewCommand, bucket string, qualification string) service.ProcurementScopeClassification {
+		t.Helper()
+		result, err := repo.PreviewProcurementClassification(ctx, cmd, channels.ProcurementComponentPrice)
+		require.NoError(t, err)
+		require.Len(t, result.Results, 1)
+		row := result.Results[0]
+		if bucket != "" {
+			require.NotNil(t, row.Bucket)
+			require.Equal(t, bucket, row.Bucket.Code)
+		}
+		require.Equal(t, qualification, row.Qualification, "classification=%s/%s, evidence=%+v", row.State, row.Reason, row.QualificationEvidence)
+		return row
+	}
+	tick := func(owned, added, removed int) {
+		t.Helper()
+		require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+		state, err := repo.ReadProcurementManagement(ctx, lowID)
+		require.NoError(t, err)
+		require.Equal(t, owned, state.CurrentOwned)
+		require.NotNil(t, state.LastRun)
+		require.Equal(t, added, state.LastRun.Added)
+		require.Equal(t, removed, state.LastRun.Removed)
+		var members int
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM account_groups WHERE account_id=$1 AND group_id=$2", accountID, lowID).Scan(&members))
+		require.Equal(t, owned, members)
+	}
+
+	start := load()
+	lowQuote := snapshot(.025, true)
+	write(start, lowQuote)
+	check(low, "b1", "qualified")
+	check(&high, "b1", "blocked")
+	require.Equal(t, 1, enableProcurementSourceDiscoveryFixture(t, repo, channels, low).CurrentOwned)
+
+	lateProbe := load()
+	lateQuote := snapshot(.025, true)
+	write(load(), snapshot(.042, true))
+	check(low, "b2", "blocked") // The price gate closes before the maintenance pass.
+	require.ErrorIs(t, accounts.UpdateUpstreamBillingProbeSnapshot(ctx, lateProbe, lateQuote, lateQuote.SyncedRateMultiplier, service.BillingGroupInfo{}), service.ErrUpstreamBillingProbeIdentityChanged)
+	cached, err := cache.GetAccount(ctx, accountID)
+	require.NoError(t, err)
+	require.NotNil(t, cached)
+	require.Equal(t, .042, cached.BillingRateMultiplier())
+	require.Equal(t, .042, load().BillingRateMultiplier())
+	tick(0, 0, 1)
+	t.Log("0.025 -> 0.042: B1 blocked before maintenance and removed; late 0.025 rejected in PostgreSQL and Redis")
+
+	exec("UPDATE scheduled_test_plans SET enabled=false WHERE id=$1", fingerprintPlan)
+	require.Contains(t, check(&high, "b2", "pending").QualificationEvidence.UnmetGates, "model_behavior")
+	exec("UPDATE scheduled_test_plans SET enabled=true WHERE id=$1", fingerprintPlan)
+	check(&high, "b2", "qualified")
+
+	write(load(), snapshot(.025, false))
+	noScope, err := repo.PreviewProcurementClassification(ctx, low, channels.ProcurementComponentPrice)
+	require.NoError(t, err)
+	require.Len(t, noScope.Results, 1)
+	require.NotEqual(t, "qualified", noScope.Results[0].Qualification)
+	tick(0, 0, 0)
+	write(load(), snapshot(.025, true))
+	check(low, "b1", "qualified")
+	tick(1, 1, 0)
+	require.EqualValues(t, 3, sends.Load(), "price-only changes must reuse the independent cache observation")
+	t.Log("0.042 -> 0.025: no readmission without the exact-model declaration; verified quote restored one B1 member")
 }
 
 func enableProcurementSourceDiscoveryFixture(t *testing.T, repo *channelRepository, channels *service.ChannelService, command *service.ProcurementPreviewCommand, discovery ...bool) *service.ProcurementManagementState {
