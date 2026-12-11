@@ -115,6 +115,17 @@ describe('admin source usage section', () => {
     expect(w.find('[data-testid="workbench-overview"]').exists()).toBe(true)
     w.unmount()
   })
+
+  it('treats a missing source-usage section as unavailable on older services', async () => {
+    vi.mocked(readOperations).mockResolvedValue({ ...snapshot, source_usage: undefined } as unknown as OperationsSnapshot)
+    const w = mountView(); await flushPromises()
+    const section = w.get('[data-testid="upstream-source-usage"]')
+    expect(section.text()).toContain('upstreamOps.sourceUsage.unavailable')
+    expect(section.find('[data-testid="source-usage-pagination"]').exists()).toBe(false)
+    expect(section.find('[data-testid="source-usage-table"]').exists()).toBe(false)
+    expect(w.find('[data-testid="workbench-overview"]').exists()).toBe(true)
+    w.unmount()
+  })
 })
 
 describe('diagnostic disclosure', () => {

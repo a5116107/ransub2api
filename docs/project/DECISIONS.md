@@ -7548,3 +7548,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 在原 `UpstreamAnalytics.vue` 经营总览展示 `/upstream-operations/snapshot` 的 `source_usage`：按账号、请求/上游模型和档位显示请求记录、输入/输出及记录的缓存 Token；未知维度显式标出，查询失败独立显示，旧后端缺字段时不伪装为零。分页复用同一快照页码。说明请求记录不等于成功送达、账号名称不是历史快照，缓存命中率仍由原始缓存物理尝试段单独提供；未从缓存Token推导命中率或供应组归属。
 - 验证：`pnpm exec vitest run src/components/admin/operations/__tests__/UpstreamAnalyticsSupply.spec.ts` → 6/6；`pnpm exec vue-tsc --noEmit` → exit 0；针对 API 类型、工作台、测试和双语文案的 ESLint `--max-warnings=0` → exit 0。`agent-browser` 登录隔离 Vite 页面并查看管理工作台；390px 下 `document.documentElement.scrollWidth=390`、视口宽390，控制台/页面错误为空。当前连接的本地服务版本为 `ransub2api-local:pr18-6f1be28ed`，没有 `source_usage` 字段，浏览器展示“当前服务版本未提供来源用量明细”；有效数据行由组件用例验证，未称为实时端到端。
 - Vite 临时进程及浏览器会话已关闭；原本地容器保持运行。未跑CI、未触碰生产、未发起媒体/模型请求。管理员来源表代码已补，生产版本与本地后端新字段的联合加载待PR审核合并/更新；产品三步流程及整个 E2 保持partial。
+
+## 2026-12-11 — D7.4-E2.2 旧服务来源用量字段兼容
+
+- 根因：管理员快照中的 `source_usage` 是可选段，旧服务会省略；模板分页条件直接读取该可选段，导致 `vue-tsc --noEmit` 报 `source_usage`/`data` 可能为空。分页显示条件改由组件脚本中的空值安全 helper 判定；缺字段继续显示“当前服务版本未提供来源用量明细”，不渲染分页或伪报零记录。
+- 回归与验证：旧服务省略字段时仍显示兼容状态、隐藏表格和分页，其他工作台数据保留。`pnpm exec vitest run src/components/admin/operations/__tests__/UpstreamAnalyticsSupply.spec.ts` → 7/7；`pnpm exec vue-tsc --noEmit` → exit 0；两处变更文件 ESLint `--max-warnings=0` → exit 0；`git diff --check` → exit 0。未运行 CI、媒体/模型请求或生产操作。
+- 范围：修复 E2.2 的旧服务空值兼容和类型检查缺口；产品三步流程、新后端版本加载及端到端联调仍待验，D7.4-E2 保持 partial，父进度仍28项中20完成、8进行中。

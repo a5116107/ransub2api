@@ -114,7 +114,7 @@
                 </tr></tbody>
               </table>
             </div>
-            <p v-if="snapshot.source_usage?.data?.rows.length" class="text-xs text-gray-500" data-testid="source-usage-pagination">{{ t('upstreamOps.sourceUsage.page', { page: applied.page, total: number(sourceUsageTotal(), 0) }) }}</p>
+            <p v-if="hasSourceUsageRows()" class="text-xs text-gray-500" data-testid="source-usage-pagination">{{ t('upstreamOps.sourceUsage.page', { page: applied.page, total: number(sourceUsageTotal(), 0) }) }}</p>
           </section>
           <UpstreamLineCards :snapshot="snapshot" :read-elapsed-ms="readElapsedMs" @select="selectAccount" @edit="openAccountEditor" @configure="openPriceAuthorization" />
           <section v-if="snapshot.usage.capacity" class="card space-y-2 p-4"><h2 class="font-semibold">{{ t('upstreamOps.capacity') }}</h2><p>{{ t('upstreamOps.account') }} {{ snapshot.usage.capacity.accounts }} · {{ t('upstreamOps.schedulable') }} {{ snapshot.usage.capacity.schedulable }} · {{ t('upstreamOps.concurrency') }} {{ snapshot.usage.capacity.configured_concurrency }}</p><p class="text-xs text-gray-500">{{ t('upstreamOps.capacityNote') }}</p></section>
@@ -357,6 +357,7 @@ function validRequestScope(row: UpstreamAttemptRow) {
 function formatMetric(m:UpstreamMetrics,key:typeof amountKeys[number]) {return number(m[key],0)}
 function sourceUsageKey(row: UpstreamSourceUsageRow) { return JSON.stringify([row.account_id, row.requested_model, row.upstream_model, row.service_tier]) }
 function sourceUsageTotal() { return snapshot.value?.source_usage?.data?.total ?? 0 }
+function hasSourceUsageRows() { return (snapshot.value?.source_usage?.data?.rows?.length ?? 0) > 0 }
 const supply=ref<SupplyOverview|null>(null), supplyError=ref(''), supplyRow=ref<SupplyOverviewRow|null>(null)
 let supplyRequest=0
 async function loadSupply(){
