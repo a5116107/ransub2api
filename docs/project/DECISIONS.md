@@ -7566,3 +7566,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 原因：单条、批量、best-effort 插入与读取 SQL 各自重复维护同一份70列顺序，字段调整需同步改多处。把8份重复清单及读取投影改为复用 `usageLogInsertColumnsSQL`；参数类型表和 `prepareUsageLogInsert().args` 顺序保持原契约，未改列、参数、schema 或业务行为。重复70列清单计数由8降为0，共享投影引用11处。
 - 验证：`gofmt`退出0；聚焦 `go test -tags unit ./internal/repository -run '^(TestUsageLogStaticInsertShape_PlaceholdersMatchArgTypes|TestUsageLogInsertProjectionIsSharedAcrossQueries|TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring|TestUsageLogInsertQueries_IncludeSessionID|TestBuildUsageLogBatchInsertQuery_UsesConflictDoNothing|TestBuildUsageLogBestEffortInsertQuery_IncludesRequestedModelColumn|TestExecUsageLogInsertNoResult_PersistsRequestedModel|TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/repository 1.526s`；`git diff --check`退出0。
 - 范围：本地后端代码健康切片；未运行CI、媒体/模型请求或生产操作。全局28项仍20完成、8进行中。
+
+## 2026-12-11 — D7.4-E2 用户 Key × 产品 × 模型/档位用量面板
+
+- 在现有用户“使用记录”页增加按需“产品用量”视角，调用 `/api/v1/usage/dashboard/product-models`。接口固定当前登录用户，按请求时 API Key、销售产品、公开请求模型和记录的服务档位聚合；只返回当前 Key/产品标签、请求与 Token 统计及用户扣费，不返回上游账号、供应组、采购成本、上游缓存或其他用户数据。缺失 Key/产品/档位显示未知，缓存 Token 不被推导为命中率。
+- 面板复用已有时间、Key、产品和模型筛选及分页；进入视角才读取，切换/卸载会取消请求并丢弃旧响应；错误态清空旧结果，刷新可恢复；横向表格可键盘聚焦，支持中英、明暗主题与窄屏横向滚动。
+- 验证：`pnpm exec vitest run src/views/user/__tests__/UsageView.spec.ts src/api/__tests__/usage.apiKeysRange.spec.ts src/i18n/__tests__/localeKeyCompleteness.spec.ts` → 3 个文件、51 项通过；`pnpm exec vue-tsc --noEmit` → 0 errors；`git diff --check` → 0。真实隔离 PostgreSQL/Redis 数据写入 26 个个人聚合分桶后，浏览器 HTTP 200、分页 26/20+6、重复记录汇总 2 次/340 Token/$0.52、外部 Key 查询 403、503 重试后恢复；未知档位保留，其他用户和上游字段未返回。已安装 Playwright 实测 1440/390/320 像素、中英及明暗主题、键盘筛选/表格聚焦，页面错误 0、滚动宽度等于视口；末轮语言主题使用独立响应样本，真实数据库证据单列，数据库夹具已删除。
+- 边界：管理员来源×模型/档位读口与工作台已在本地闭合，但完整 D7.4-E2 的三步产品流程、请求时采购站点/外部组映射、生产版本加载仍未验；不运行 CI、媒体/真实模型请求或生产操作，父进度保持 28 项中 20 完成、8 进行中。浏览器/临时 Vite 已退出；本轮 `frontend/tmp/e2-user-usage` 15 张截图共 3,543,726 字节删除被宿主策略拒绝（blocked by policy），原位保留且不换工具重试。
