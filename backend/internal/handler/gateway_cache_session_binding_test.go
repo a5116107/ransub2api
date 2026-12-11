@@ -120,7 +120,7 @@ func (r *gatewayCacheAffinityAccountRepo) SetModelRateLimit(context.Context, int
 	return nil
 }
 
-func newGatewayCacheAffinityHandler(t *testing.T, cache service.GatewayCache, group *service.Group, accounts []*service.Account) (*GatewayHandler, *gatewayCacheAffinitySlots, *procurementSessionGroupRepo) {
+func newGatewayCacheAffinityHandler(t *testing.T, cache service.GatewayCache, group *service.Group, accounts []*service.Account, usageRepo service.UsageLogRepository) (*GatewayHandler, *gatewayCacheAffinitySlots, *procurementSessionGroupRepo) {
 	t.Helper()
 	groupRepo := &procurementSessionGroupRepo{fakeGroupRepo: fakeGroupRepo{group: group}}
 	accountByID := make(map[int64]*service.Account, len(accounts))
@@ -136,8 +136,9 @@ func newGatewayCacheAffinityHandler(t *testing.T, cache service.GatewayCache, gr
 	concurrency := service.NewConcurrencyService(slots)
 	upstream := testutil.NewRealHTTPUpstream(cfg)
 	gateway := service.NewGatewayService(
-		accountRepo, groupRepo, nil, nil, nil, nil, nil, cache, cfg, snapshot,
-		concurrency, nil, rateLimits, nil, nil, upstream, nil, nil, nil, nil, service.NewDigestSessionStore(),
+		accountRepo, groupRepo, usageRepo, nil, nil, nil, nil, cache, cfg, snapshot,
+		concurrency, service.NewBillingService(cfg, nil), rateLimits, nil, nil, upstream,
+		&service.DeferredService{}, nil, nil, nil, service.NewDigestSessionStore(),
 		service.NewSettingService(&anthropic413ReviewSettings{}, cfg), nil, nil, nil, nil, nil, nil,
 	)
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
@@ -242,7 +243,7 @@ func TestAnthropicCacheProductCommitsOnlyCompleteFailoverTakeover(t *testing.T) 
 					}
 					accounts = append(accounts, account)
 				}
-				handler, slots, _ := newGatewayCacheAffinityHandler(t, cache, group, accounts)
+				handler, slots, _ := newGatewayCacheAffinityHandler(t, cache, group, accounts, nil)
 				gw := handler.gatewayService
 				router := gin.New()
 				router.POST("/v1/messages", func(c *gin.Context) {
@@ -447,7 +448,7 @@ func TestGeminiCacheProductCommitsOnlyCompleteFailoverTakeover(t *testing.T) {
 					Credentials: map[string]any{"api_key": fmt.Sprintf("fixture-key-%d", id), "base_url": provider.URL},
 					GroupIDs:    []int64{groupID}, AccountGroups: []service.AccountGroup{{AccountID: id, GroupID: groupID}}})
 			}
-			handler, slots, evidenceRepo := newGatewayCacheAffinityHandler(t, cache, group, accounts)
+			handler, slots, evidenceRepo := newGatewayCacheAffinityHandler(t, cache, group, accounts, nil)
 			router := gin.New()
 			router.POST("/v1beta/models/*modelAction", func(c *gin.Context) {
 				key := &service.APIKey{ID: 4141, UserID: 4142, GroupID: &groupID, Group: group, Status: service.StatusActive, User: &service.User{ID: 4142, Balance: 100, Concurrency: 10}}

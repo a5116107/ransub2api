@@ -951,11 +951,11 @@ export default {
       apiKeyPlaceholder: 'sk-ant-api03-...',
       apiKeyHint: 'Your Claude Console API Key',
       upstreamRequestIdHeader: 'Upstream ID',
-      upstreamRequestIdHeaderPlaceholder: 'Leave empty to record nothing',
+      upstreamRequestIdHeaderPlaceholder: 'Leave empty to use defaults',
       upstreamRequestIdHeaderHelp: {
-        intro: 'Name of the response header in which the direct upstream declares its request ID. The value is recorded in the "Upstream ID" column of the usage log; leave empty to record nothing.',
+        intro: 'Record the direct upstream request ID for usage reconciliation. Enter a response header name to override the defaults. Imported or authorized New API keys use the New API receipt header automatically. Imported Sub2API keys and API keys without a provider binding default to the Sub2API receipt header. Other accounts may specify a header.',
         examplesTitle: 'Common values',
-        sub2apiNote: 'Matches the request ID column of its usage log',
+        sub2apiNote: 'Matches the usage request ID on compatible Sub2API versions',
         official: '{platform} official API'
       },
       // OpenAI specific hints

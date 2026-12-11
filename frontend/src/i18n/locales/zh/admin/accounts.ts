@@ -1073,11 +1073,11 @@ export default {
       apiKeyPlaceholder: 'sk-ant-api03-...',
       apiKeyHint: '您的 Claude Console API Key',
       upstreamRequestIdHeader: '上游ID',
-      upstreamRequestIdHeaderPlaceholder: '留空不记录',
+      upstreamRequestIdHeaderPlaceholder: '留空使用默认规则',
       upstreamRequestIdHeaderHelp: {
-        intro: '填写直接上游在响应头中声明请求标识的头名，记录到用量明细的“上游ID”列；留空则不记录。',
+        intro: '记录直接上游的请求编号，用于核对用量。可填写响应头名覆盖默认规则。导入或授权绑定的 New API Key 自动读取其专用编号。导入的 Sub2API Key 和未绑定供应商的 API Key 默认读取 Sub2API 专用编号。其他账号按需填写。',
         examplesTitle: '常见取值',
-        sub2apiNote: '对应对方用量明细的请求ID列',
+        sub2apiNote: '对应新版 Sub2API 的用量请求编号',
         official: '{platform} 官方 API'
       },
       // OpenAI specific hints

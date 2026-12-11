@@ -10,7 +10,7 @@ import (
 )
 
 // AccountExtraUpstreamRequestIDHeader 是账户 extra 中的键，值为直接上游声明请求标识的响应头名。
-// 未指定时不记录上游请求标识。
+// 未指定时使用已识别站点的专用标识头。
 const AccountExtraUpstreamRequestIDHeader = "upstream_request_id_header"
 
 // ProviderUsageIDHeader advertises a correlation key for ordinary HTTP usage, not
@@ -21,59 +21,54 @@ func ClientUsageRequestID(id string) string { return "client:" + strings.TrimSpa
 
 const (
 	maxUpstreamRequestIDHeaderNameLen = 64
+	newAPIRequestIDHeader             = "X-Oneapi-Request-Id"
 	// maxUsageUpstreamRequestIDLen 与 usage_logs.upstream_request_id VARCHAR(128) 对齐。
 	maxUsageUpstreamRequestIDLen = 128
 )
 
-// UpstreamRequestIDHeaderName 返回账户指定的上游请求标识头名，未指定时为空串。
-func UpstreamRequestIDHeaderName(account *Account) string {
-	if account == nil {
-		return ""
-	}
-	return strings.TrimSpace(account.GetExtraString(AccountExtraUpstreamRequestIDHeader))
-}
-
-// UpstreamRequestIDFromHeaders 从直接上游的响应头解析请求标识。
-// 只读账户指定的头；账户未指定头名时恒为空串。
+// UpstreamRequestIDFromHeaders reads the direct upstream's configured or
+// site-specific response header. The identifier is only a lookup key.
 func UpstreamRequestIDFromHeaders(account *Account, h http.Header) string {
-	if len(h) == 0 {
+	if account == nil || len(h) == 0 {
 		return ""
 	}
-	name := UpstreamRequestIDHeaderName(account)
+	name := strings.TrimSpace(account.GetExtraString(AccountExtraUpstreamRequestIDHeader))
+	var defaultHeader string
+	if account.Type == AccountTypeAPIKey {
+		rawBinding, bound := account.Extra["provider_binding"]
+		binding, _ := rawBinding.(map[string]any)
+		switch {
+		case account.Extra[UpstreamBillingProviderExtraKey] == "new_api" || binding["site_type"] == "newapi":
+			defaultHeader = newAPIRequestIDHeader
+		case binding["site_type"] == "sub2api" || !bound:
+			defaultHeader = ProviderUsageIDHeader
+		}
+	}
+	if defaultHeader != "" {
+		if name == "" {
+			name = defaultHeader
+		}
+		values := h.Values(name)
+		// Reject duplicates, including values folded by a proxy. Keep exact IDs
+		// for reconciliation and reject any possible truncated prefix.
+		if len(values) != 1 || !utf8.ValidString(values[0]) || !ProviderProfitRequestIDUsable(values[0]) {
+			return ""
+		}
+		return values[0]
+	}
 	if name == "" {
 		return ""
 	}
 	return strings.TrimSpace(h.Get(name))
 }
 
-// usageUpstreamRequestIDPtr 生成落库到 usage_logs.upstream_request_id 的值。
-// WS 轮次没有 HTTP 响应头，保持 nil；超长时截断到列宽而不是让整条用量行失败。
+// usageUpstreamRequestIDPtr builds the existing usage-log field. WebSocket
+// turns have their own identifiers and omit the HTTP receipt.
 func usageUpstreamRequestIDPtr(account *Account, h http.Header, wsMode bool) *string {
 	if wsMode {
 		return nil
 	}
 	id := UpstreamRequestIDFromHeaders(account, h)
-	if account != nil && account.Type == AccountTypeAPIKey {
-		rawBinding, bound := account.Extra["provider_binding"]
-		binding, _ := rawBinding.(map[string]any)
-		if binding["site_type"] == "sub2api" || !bound {
-			// A configured header remains authoritative. Otherwise accept ONLY a
-			// direct Sub2API's dedicated identifier, never a vendor's trace ID.
-			name := UpstreamRequestIDHeaderName(account)
-			if name == "" {
-				name = ProviderUsageIDHeader
-			}
-			values := h.Values(name)
-			if len(values) != 1 {
-				return nil
-			}
-			id = values[0]
-			// A proxy may fold two field lines into a comma-separated value.
-			if !ProviderProfitRequestIDUsable(id) {
-				return nil
-			}
-		}
-	}
 	if id == "" {
 		return nil
 	}

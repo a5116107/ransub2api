@@ -39,6 +39,7 @@ type gatewayLineFailoverFixture struct {
 	handler *GatewayHandler
 	router  *gin.Engine
 	group   *service.Group
+	usage   chan *service.UsageLog
 	mu      sync.Mutex
 	ids     []int64
 }
@@ -52,7 +53,7 @@ func (f *gatewayLineFailoverFixture) calls() []int64 {
 func newGatewayLineFailoverFixture(t *testing.T, failMode string, enabled, profitVeto bool) *gatewayLineFailoverFixture {
 	t.Helper()
 	groupID := gatewayLineFailoverGroupID
-	f := &gatewayLineFailoverFixture{}
+	f := &gatewayLineFailoverFixture{usage: make(chan *service.UsageLog, 8)}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var accountID int64
 		_, _ = fmt.Sscanf(r.Header.Get("X-Api-Key"), "fixture-key-%d", &accountID)
@@ -60,6 +61,7 @@ func newGatewayLineFailoverFixture(t *testing.T, failMode string, enabled, profi
 		f.mu.Lock()
 		f.ids = append(f.ids, accountID)
 		f.mu.Unlock()
+		w.Header().Set("X-Oneapi-Request-Id", fmt.Sprintf("oneapi-attempt-%d", accountID))
 		if accountID == 10 {
 			switch failMode {
 			case "5xx":
@@ -110,10 +112,11 @@ func newGatewayLineFailoverFixture(t *testing.T, failMode string, enabled, profi
 			ID: a.id, Name: "synthetic-line-failover", Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
 			Status: service.StatusActive, Schedulable: true, Concurrency: 10, Priority: a.prio, RateMultiplier: &rate,
 			Credentials: map[string]any{"api_key": fmt.Sprintf("fixture-key-%d", a.id), "base_url": provider.URL},
+			Extra:       map[string]any{"provider_binding": map[string]any{"site_type": "newapi"}},
 			GroupIDs:    []int64{groupID}, AccountGroups: []service.AccountGroup{{AccountID: a.id, GroupID: groupID}},
 		})
 	}
-	h, _, _ := newGatewayCacheAffinityHandler(t, cache, group, accounts)
+	h, _, _ := newGatewayCacheAffinityHandler(t, cache, group, accounts, &openAIWSUsageHandlerUsageLogRepoStub{created: f.usage})
 	h.maxAccountSwitches = 2
 	// Production default (gateway.scheduling.load_batch_enabled=true); the
 	// legacy non-batch branch is outside T3 line ordering.
@@ -173,6 +176,15 @@ func TestGatewayMessagesLineFailoverSwitchesWithinSourceLine(t *testing.T) {
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 				require.Contains(t, rec.Body.String(), `"type":"message_stop"`)
 				require.Equal(t, tc.want, f.calls())
+				require.Len(t, f.usage, 1)
+				usage := <-f.usage
+				selectedAccount := tc.want[len(tc.want)-1]
+				require.Equal(t, selectedAccount, usage.AccountID)
+				require.NotNil(t, usage.UpstreamRequestID)
+				require.Equal(t, fmt.Sprintf("oneapi-attempt-%d", selectedAccount), *usage.UpstreamRequestID)
+				require.NotEqual(t, *usage.UpstreamRequestID, usage.RequestID)
+				require.Equal(t, 12, usage.InputTokens)
+				require.Equal(t, 2, usage.OutputTokens)
 			})
 		}
 	}
