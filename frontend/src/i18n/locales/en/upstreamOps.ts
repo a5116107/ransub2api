@@ -280,6 +280,23 @@ export default {
     boundary: 'Preview is read-only. Explicit confirmation atomically saves shared participation and native plans; conflicts or budget excess roll back the batch. Existing manual, template and old paused rules are never claimed. Saving makes no upstream calls or product-membership changes; the original executor runs enabled plans. Continuous maintenance requires separate explicit opt-in. Compatibility does not establish model identity, cache quality or automatic product eligibility.'
   },
   productImpact: {
+    workflow: {
+      product: '1. Choose a sales product', sources: '2. Review approved sources and models', supply: '3. Check current supply',
+      vendor: 'Provider', saleRate: 'Configured sale multiplier', protection: 'Margin protection', configuredPrices: 'Configured model and tier prices',
+      priceTiers: 'Fast {fast} · Ultrafast {ultrafast} · Flex {flex}',
+      readSources: 'View approved sources', sourceGroup: 'Approved source group', chooseSourceGroup: 'Choose a source group to review',
+      editGroups: 'Review approved sources in Groups', checkSupply: 'Check current supply', advanced: 'Costs, monitoring plans, and routing details', previewRecipe: 'Preview monitoring demand',
+      checkingSupply: 'Checking saved model scopes and current supply…',
+      noSavedScopes: 'No model review scopes are saved. Review approved sources and models before checking supply.',
+      invalidScopes: 'The saved model scopes are invalid. Review the current sources and models again.',
+      supplyUnconfirmed: 'Current supply evidence is incomplete. Review the unconfirmed model scopes.',
+      supplyReadFailed: 'The current supply check failed. The previous conclusion has been cleared. Check again.',
+      supplyExpired: 'The last supply check has expired. Check again.',
+      available: 'At least one in-pool model scope passed this check with no observed shared Key capacity block. Review other scopes separately.',
+      supplyFull: 'Shared Keys for the in-pool scopes that passed are currently full. Check again later.',
+      awaitingMembership: 'A source passed the checks but is not in the pool. Review its membership.',
+      noQualifiedSupply: 'No in-pool model scopes qualified in this check. Review the failed checks below.'
+    },
     recipe: {
       application: {
         title: 'First observation-plan distribution', ready: 'Ready for one-time additions. Sources, preset and budget will be checked again before saving.',

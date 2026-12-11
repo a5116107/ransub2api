@@ -63,12 +63,13 @@ type ProcurementSourceMapping struct {
 }
 
 type ProcurementSourceMappingPage struct {
-	Version    int                        `json:"version"`
-	ObservedAt time.Time                  `json:"observed_at"`
-	Items      []ProcurementSourceMapping `json:"items"`
-	Total      int64                      `json:"total"`
-	Page       int                        `json:"page"`
-	PageSize   int                        `json:"page_size"`
+	Version      int                        `json:"version"`
+	ObservedAt   time.Time                  `json:"observed_at"`
+	Items        []ProcurementSourceMapping `json:"items"`
+	Total        int64                      `json:"total"`
+	Page         int                        `json:"page"`
+	PageSize     int                        `json:"page_size"`
+	LocalGroupID int64                      `json:"local_group_id,omitempty"`
 }
 
 type ProcurementSourceGroupState struct {
@@ -85,7 +86,7 @@ type ProcurementSourceSiteState struct {
 }
 
 type ProcurementSourceMappingRepository interface {
-	ListProcurementSourceMappings(context.Context, string, string, int, int) (*ProcurementSourceMappingPage, error)
+	ListProcurementSourceMappings(context.Context, string, string, int, int, int64) (*ProcurementSourceMappingPage, error)
 	GetProcurementSourceMapping(context.Context, int64) (*ProcurementSourceMapping, error)
 	CreateProcurementSourceMapping(context.Context, domain.ProcurementSourceMappingCommand) (*ProcurementSourceMapping, error)
 	RenameProcurementSourceSite(context.Context, int64, domain.ProcurementSupplierSiteRenameCommand) (*ProcurementSourceSiteState, error)

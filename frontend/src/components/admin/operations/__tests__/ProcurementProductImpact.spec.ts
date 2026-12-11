@@ -1,8 +1,10 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProcurementProductImpactView from '../ProcurementProductImpact.vue'
+import ProcurementSourceInventoryView from '../ProcurementSourceInventory.vue'
 import Select from '@/components/common/Select.vue'
 import { list as listGroups } from '@/api/admin/groups'
+import { listProcurementSources } from '@/api/admin/procurementSources'
 import { applyProcurementRecipe, previewProcurementProductImpact, readProcurementManagement, previewProcurementManagement, saveProcurementManagement, type ProcurementManagementState, type ProcurementManagementPreview, type ProcurementManagementReview, type ProcurementProductImpact, type ProcurementSourceInventory, type ProcurementWriterReview } from '@/api/admin/procurementCatalog'
 import { validProcurementProductImpact, validProcurementManagementPreview, validProcurementManagementState, validProcurementManagementReconciliation, validProcurementSupplyObservation, validProcurementSupplyIssues } from '@/utils/procurementProductImpact'
 import zh from '@/i18n/locales/zh/upstreamOps'
@@ -14,6 +16,7 @@ import type { MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
 vi.mock('vue-i18n', async importOriginal => ({ ...(await importOriginal<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string, values?: Record<string, unknown>) => `${key}${values ? ' ' + JSON.stringify(values) : ''}` }) }))
 vi.mock('@/api/admin/groups', () => ({ list: vi.fn() }))
 vi.mock('@/api/admin/accountQuality', () => ({ listQualityPresets: vi.fn() }))
+vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), listProcurementSources: vi.fn() }))
 vi.mock('@/api/admin/procurementCatalog', () => ({ applyProcurementRecipe: vi.fn(), previewProcurementProductImpact: vi.fn(), readProcurementManagement: vi.fn(), previewProcurementManagement: vi.fn(), saveProcurementManagement: vi.fn() }))
 const p = 'upstreamOps.productImpact.'
 const wrappers: ReturnType<typeof mount>[] = []
@@ -118,7 +121,9 @@ async function choose(w: ReturnType<typeof mount>, id = 2) {
   w.getComponent(Select).vm.$emit('open'); await flushPromises()
   w.getComponent(Select).vm.$emit('update:modelValue', id); await flushPromises()
 }
-async function preview(w: ReturnType<typeof mount>) { await w.get('form').trigger('submit'); await flushPromises() }
+async function preview(w: ReturnType<typeof mount>) { await w.get('[data-testid="product-step-select"] form').trigger('submit'); await flushPromises() }
+const recipeButton = '[data-testid="product-recipe-preview"]'
+async function previewRecipe(w: ReturnType<typeof mount>) { await w.get(recipeButton).trigger('click'); await flushPromises() }
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(listGroups).mockResolvedValue({ items: [product()], total: 1 } as never)
@@ -126,6 +131,8 @@ beforeEach(() => {
   vi.mocked(readProcurementManagement).mockResolvedValue(managementStateFixture())
   vi.mocked(previewProcurementManagement).mockResolvedValue(managementPreviewFixture())
   vi.mocked(listQualityPresets).mockResolvedValue([])
+  vi.mocked(listProcurementSources).mockImplementation(async ({ local_group_id }) =>
+    ({ version: 1, observed_at: new Date().toISOString(), total: 0, items: [], page: 1, page_size: 20, local_group_id }))
 })
 it('opens an existing product passed by the issue overview without publishing, probing or trusting its old review', async () => {
   const w = mount(ProcurementProductImpactView, { props: { initialProduct: product(2) as never } }); wrappers.push(w)
@@ -137,6 +144,71 @@ it('opens an existing product passed by the issue overview without publishing, p
   expect(previewProcurementProductImpact).not.toHaveBeenCalled()
   expect(saveProcurementManagement).not.toHaveBeenCalled()
 })
+
+it('guides an existing product through approved sources before checking supply, without starting detection or saving', async () => {
+  const next = fixture()
+  next.management_review = managementPreviewFixture().review
+  vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)
+  const w = view()
+
+  expect(w.get('[data-testid="product-step-select"]').find('#impact-product').exists()).toBe(true)
+  expect(w.find('[data-testid="product-source-inventory"]').exists()).toBe(false)
+  await choose(w)
+  expect(w.find('[data-testid="product-sources-next"]').exists()).toBe(false)
+  await preview(w)
+
+  const sources = w.get('[data-testid="product-source-inventory"]')
+  const supply = w.get('[data-testid="management-authorization"]')
+  expect(sources.text()).toContain('Approved supply group')
+  expect(sources.element.compareDocumentPosition(supply.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(w.find('[data-testid="product-monitoring-recipe"]').exists()).toBe(false)
+  await sources.get('[data-testid="product-sources-next"]').trigger('click'); await flushPromises()
+  expect(supply.get('[data-testid="product-supply-conclusion"]').text()).toContain('workflow.noSavedScopes')
+  expect((supply.get('details').element as HTMLDetailsElement).open).toBe(true)
+  expect(previewProcurementManagement).not.toHaveBeenCalled()
+  expect(saveProcurementManagement).not.toHaveBeenCalled()
+  expect(applyProcurementRecipe).not.toHaveBeenCalled()
+})
+
+it('checks the saved product scopes from the guided path and keeps all saves separate', async () => {
+  const next = fixture(), saved = reconciliationFixture()
+  next.management_review = managementPreviewFixture().review
+  vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)
+  vi.mocked(readProcurementManagement).mockResolvedValue(saved.state)
+  vi.mocked(previewProcurementManagement).mockResolvedValue(saved)
+  const w = view(); await choose(w); await preview(w)
+  expect(previewProcurementManagement).not.toHaveBeenCalled()
+  await w.get('[data-testid="product-sources-next"]').trigger('click'); await flushPromises()
+  expect(previewProcurementManagement).toHaveBeenCalledWith(2, 'saved', expect.any(AbortSignal))
+  expect(w.get('[data-testid="management-reconciliation"]').text()).toContain('authorization.reconciliation.title')
+  expect(w.find('[data-testid="management-enable-auto"]').exists()).toBe(false)
+  expect(saveProcurementManagement).not.toHaveBeenCalled()
+})
+
+it('opens the existing source inventory only for active approved groups of the selected product', async () => {
+  const next = fixture()
+  next.management_review = managementPreviewFixture().review
+  next.management_review.source_inventory!.groups.push({ id: 12, name: 'Second approved group', state: 'active' })
+  vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)
+  vi.mocked(listGroups).mockResolvedValue({ items: [product(), product(3)], total: 2 } as never)
+  const w = view(); await choose(w); await preview(w)
+  const select = w.get<HTMLSelectElement>('[data-testid="product-source-group-select"]')
+  expect([...select.element.options].map(option => option.value)).toEqual(['', '8', '12'])
+  expect(listProcurementSources).not.toHaveBeenCalled()
+  await select.setValue('8'); await flushPromises()
+  expect(listProcurementSources).toHaveBeenLastCalledWith({ search: '', platform: 'openai', page: 1, page_size: 20, local_group_id: 8 }, expect.any(AbortSignal))
+  expect(w.getComponent(ProcurementSourceInventoryView).props('scope')).toMatchObject({ groupID: 8, product: { id: 2 } })
+  await select.setValue('12'); await flushPromises()
+  expect(listProcurementSources).toHaveBeenLastCalledWith(expect.objectContaining({ local_group_id: 12 }), expect.any(AbortSignal))
+  await select.setValue(''); await flushPromises()
+  expect(w.findComponent(ProcurementSourceInventoryView).exists()).toBe(false)
+  expect(listProcurementSources).toHaveBeenCalledTimes(2)
+  await select.setValue('8'); await flushPromises()
+  w.getComponent(Select).vm.$emit('update:modelValue', 3); await flushPromises()
+  expect(w.findComponent(ProcurementSourceInventoryView).exists()).toBe(false)
+  expect(saveProcurementManagement).not.toHaveBeenCalled()
+})
+
 afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers() })
 
 const presetFixture = (): QualityRulePreset => ({ id: 7, name: 'Observe two models', model_id: 'model-a', cron_expression: '0 * * * *', enabled: true, max_results: 100,
@@ -171,7 +243,7 @@ describe('read-only product monitoring recipe', () => {
     next.monitoring_recipe!.demand!.coverage.unestimated_demand_sources = []
     next.monitoring_recipe!.distribution_review = { state: 'conflict', examined_accounts: 2, conflicts: [{ account_id: 9, plan_id: 18, enabled }] }
     vi.mocked(listQualityPresets).mockResolvedValue([presetFixture()]); vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)
-    const w = view(); await choose(w); await selectRecipe(w); await preview(w)
+    const w = view(); await choose(w); await selectRecipe(w); await previewRecipe(w)
     expect(w.get('[data-testid="recipe-conclusion"]').text()).toContain(p + 'recipe.states.lower_bound_fits')
     expect(w.get('[data-testid="recipe-distribution-conclusion"]').text()).toContain(p + 'recipe.distribution.states.conflict')
     expect(w.get('[data-testid="recipe-distribution-conflict"]').text()).toContain('Supplier 9')
@@ -184,7 +256,7 @@ describe('read-only product monitoring recipe', () => {
     const next = state === 'legacy' ? recipeFixture() : reviewedRecipeFixture()
     if (state === 'unknown') next.monitoring_recipe!.distribution_review = { state: 'unknown', examined_accounts: 0, conflicts: [] }
     vi.mocked(listQualityPresets).mockResolvedValue([presetFixture()]); vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)
-    const w = view(); await choose(w); await selectRecipe(w); await preview(w)
+    const w = view(); await choose(w); await selectRecipe(w); await previewRecipe(w)
     expect(w.get('[data-testid="recipe-distribution-conclusion"]').text()).toContain(p + `recipe.distribution.states.${state}`)
     expect(w.findAll('[data-testid="recipe-distribution-conflict"]')).toHaveLength(0)
   })
@@ -206,10 +278,10 @@ describe('read-only product monitoring recipe', () => {
     }
     const bad = reviewedRecipeFixture(); delete bad.monitoring_recipe!.distribution_review
     vi.mocked(listQualityPresets).mockResolvedValue([presetFixture()]); vi.mocked(previewProcurementProductImpact).mockResolvedValueOnce(bad).mockResolvedValue(reviewedRecipeFixture())
-    const w = view(); await choose(w); await selectRecipe(w); await preview(w)
+    const w = view(); await choose(w); await selectRecipe(w); await previewRecipe(w)
     expect(w.get('[data-testid="product-impact-error"]').text()).toContain(p + 'failed')
     expect((w.get('#impact-preset').element as HTMLSelectElement).value).toBe('7')
-    await preview(w)
+    await previewRecipe(w)
     expect(w.get('[data-testid="recipe-distribution-conclusion"]').text()).toContain(p + 'recipe.distribution.states.ready')
   })
   it('keeps empty or unknown approved inventory unreviewed instead of inventing ready', async () => {
@@ -243,14 +315,14 @@ describe('read-only product monitoring recipe', () => {
     recipe.accounts = 23; recipe.demand!.additional_plans = 23
     recipe.distribution_review = { state: 'conflict', examined_accounts: 23, conflicts: source.accounts.filter(a => a.account_id >= 100).map(a => ({ account_id: a.account_id, plan_id: a.account_id + 100, enabled: false })) }
     vi.mocked(listQualityPresets).mockResolvedValue([presetFixture()]); vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)
-    const w = view(); await choose(w); await selectRecipe(w); await preview(w)
+    const w = view(); await choose(w); await selectRecipe(w); await previewRecipe(w)
     expect(w.findAll('[data-testid="recipe-distribution-conflict"]')).toHaveLength(20)
     const navigation = w.get('[data-testid="recipe-distribution"] nav')
     expect(navigation.text()).toContain('1 / 2')
     await navigation.findAll('button')[1].trigger('click')
     expect(w.findAll('[data-testid="recipe-distribution-conflict"]')).toHaveLength(1)
     expect(w.get('[data-testid="recipe-distribution-conflict"]').text()).toContain('Approved 120')
-    await preview(w)
+    await previewRecipe(w)
     expect(w.get('[data-testid="recipe-distribution"] nav').text()).toContain('1 / 2')
   })
   it('loads presets lazily, excludes action/state/BPS/disabled rules, and never writes or displays private questions', async () => {
@@ -264,7 +336,7 @@ describe('read-only product monitoring recipe', () => {
     expect(listQualityPresets).not.toHaveBeenCalled()
     await selectRecipe(w)
     expect(w.findAll('#impact-preset option')).toHaveLength(2)
-    await preview(w)
+    await previewRecipe(w)
     expect(previewProcurementProductImpact).toHaveBeenLastCalledWith(2, expect.any(AbortSignal), 7)
     expect(w.get('[data-testid="recipe-current"]').text()).toBe('3000')
     expect(w.get('[data-testid="recipe-delta"]').text()).toBe('+384')
@@ -279,7 +351,7 @@ describe('read-only product monitoring recipe', () => {
     const w = view(); await choose(w); await selectRecipe(w)
     let release!: (value: ProcurementProductImpact) => void
     vi.mocked(previewProcurementProductImpact).mockReturnValueOnce(new Promise(resolve => { release = resolve }))
-    await w.get('form').trigger('submit'); await w.get('#impact-preset option').setSelected()
+    await w.get(recipeButton).trigger('click'); await w.get('#impact-preset option').setSelected()
     release(recipeFixture()); await flushPromises()
     expect(w.find('[data-testid="product-impact-result"]').exists()).toBe(false)
     vi.mocked(previewProcurementProductImpact).mockResolvedValue(fixture())
@@ -292,18 +364,18 @@ describe('read-only product monitoring recipe', () => {
     expect(w.text()).toContain(p + 'recipe.loadFailed')
     await w.get('#impact-preset').trigger('focus'); await flushPromises(); await w.get('#impact-preset').setValue('7')
     vi.mocked(previewProcurementProductImpact).mockRejectedValueOnce({ status: 503 }).mockResolvedValue(recipeFixture())
-    await preview(w); expect(w.get('[data-testid="product-impact-error"]').text()).toContain(p + 'failed')
+    await previewRecipe(w); expect(w.get('[data-testid="product-impact-error"]').text()).toContain(p + 'failed')
     expect((w.get('#impact-preset').element as HTMLSelectElement).value).toBe('7')
-    await preview(w); expect(w.find('[data-testid="product-monitoring-recipe"]').exists()).toBe(true)
+    await previewRecipe(w); expect(w.find('[data-testid="product-monitoring-recipe"]').exists()).toBe(true)
     vi.mocked(previewProcurementProductImpact).mockRejectedValue({ status: 400, reason: 'PROCUREMENT_MONITORING_RECIPE_INVALID' })
-    await preview(w); expect(w.get('[data-testid="product-impact-error"]').text()).toContain(p + 'recipe.invalid')
+    await previewRecipe(w); expect(w.get('[data-testid="product-impact-error"]').text()).toContain(p + 'recipe.invalid')
   })
   it.each(['not_enforced', 'insufficient', 'lower_bound_fits'])('displays the %s capacity conclusion without a qualification badge', async state => {
     const next = recipeFixture(), c = next.monitoring_recipe!.demand!.coverage
     c.enforced = state !== 'not_enforced'; c.can_save = state !== 'insufficient'; c.blocking_reasons = state === 'insufficient' ? ['day_capacity'] : []
     c.unestimated_demand_sources = []
     vi.mocked(listQualityPresets).mockResolvedValue([presetFixture()]); vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)
-    const w = view(); await choose(w); await selectRecipe(w); await preview(w)
+    const w = view(); await choose(w); await selectRecipe(w); await previewRecipe(w)
     expect(w.get('[data-testid="recipe-conclusion"]').text()).toContain(p + `recipe.states.${state}`)
   })
   it('rejects missing, future, mismatched or contradictory recipe results rather than falling back to saved-only counts', () => {
@@ -344,7 +416,7 @@ async function applicationView() {
   vi.mocked(listQualityPresets).mockResolvedValue([presetFixture()])
   vi.mocked(previewProcurementProductImpact).mockResolvedValue(applicableRecipeFixture())
   const w = view(); await choose(w)
-  await w.get('#impact-preset').trigger('focus'); await flushPromises(); await w.get('#impact-preset').setValue('7'); await preview(w)
+  await w.get('#impact-preset').trigger('focus'); await flushPromises(); await w.get('#impact-preset').setValue('7'); await previewRecipe(w)
   return w
 }
 async function confirmRecipe(w: ReturnType<typeof mount>) {
@@ -380,7 +452,7 @@ describe('explicit first monitoring-plan distribution', () => {
       if (state === 'insufficient') { r.demand!.coverage.can_save = false; r.demand!.coverage.blocking_reasons = ['day_capacity'] }
       if (state === 'unknown') r.distribution_review = { state: 'unknown', examined_accounts: 0, conflicts: [] }
     }
-    const w = await applicationView(); vi.mocked(previewProcurementProductImpact).mockResolvedValue(next); await preview(w)
+    const w = await applicationView(); vi.mocked(previewProcurementProductImpact).mockResolvedValue(next); await previewRecipe(w)
     expect(w.find('[data-testid="recipe-consent"]').exists()).toBe(false)
     expect(applyProcurementRecipe).not.toHaveBeenCalled()
   })
@@ -393,11 +465,11 @@ describe('explicit first monitoring-plan distribution', () => {
     expect(w.text()).toContain(p + 'recipe.application.expired')
     await w.get('[data-testid="recipe-confirm"]').trigger('click'); await flushPromises()
     expect(applyProcurementRecipe).not.toHaveBeenCalled()
-    await preview(w)
+    await previewRecipe(w)
     expect(w.get<HTMLInputElement>('[data-testid="recipe-consent"]').element.checked).toBe(false)
     let finish!: (v: ProcurementProductImpact) => void
     vi.mocked(previewProcurementProductImpact).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-    await w.get('form').trigger('submit'); await vi.advanceTimersByTimeAsync(121000)
+    await w.get(recipeButton).trigger('click'); await vi.advanceTimersByTimeAsync(121000)
     finish(applicableRecipeFixture()); await flushPromises()
     expect(w.get('[data-testid="recipe-confirm"]').attributes('disabled')).toBeDefined()
   })
@@ -409,7 +481,7 @@ describe('explicit first monitoring-plan distribution', () => {
     expect(w.find('[data-testid="recipe-consent"]').exists()).toBe(false)
     expect((w.get('#impact-preset').element as HTMLSelectElement).value).toBe('7')
     expect(applyProcurementRecipe).toHaveBeenCalledTimes(1)
-    await preview(w)
+    await previewRecipe(w)
     expect(w.get<HTMLInputElement>('[data-testid="recipe-consent"]').element.checked).toBe(false)
   })
   it.each(['read_failure', 'missing_plan', 'paused_plan', 'different_plan', 'malformed_write'])('reports the saved result as unverified after %s', async fault => {
@@ -693,6 +765,8 @@ describe('administrator product price impact in the existing operations journey'
     const w = view(); await choose(w); await preview(w)
     expect(w.get('[data-testid="product-source-inventory"]').text()).toContain(p + 'review.sources.states.' + state)
     expect(w.find('[data-testid="product-source-counts"]').exists()).toBe(false)
+    expect(w.find('[data-testid="product-source-group-select"]').exists()).toBe(false)
+    expect(listProcurementSources).not.toHaveBeenCalled()
   })
   it('leaves source inventory unchecked on the previous management-review response', async () => {
     const next = fixture(); next.management_review = reviewFixture(); vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)
@@ -1045,6 +1119,34 @@ describe('saved-authority reconciliation', () => {
         upstream_key_capacity: { version: 1, state: 'full', reason: 'capacity_full', source: 'redis', revision: 1, observed_at: value.observed_at, pool: 1, limit: 2, in_use: 2, remaining: 0 } })) }
     return value
   }
+  it('suspends old supply as soon as a scope save starts, until the new authority is confirmed', async () => {
+    const impact = fixture(), value = currentSupplyPreview(), capacity = value.current_supply!.scopes[0]!.upstream_key_capacity!
+    impact.management_review = managementPreviewFixture().review
+    Object.assign(capacity, { state: 'available', reason: 'capacity_observed', in_use: 1, remaining: 1 })
+    vi.mocked(previewProcurementProductImpact).mockResolvedValue(impact)
+    vi.mocked(readProcurementManagement).mockResolvedValue(value.state)
+    vi.mocked(previewProcurementManagement).mockResolvedValue(value)
+    const w = view(); await choose(w); await preview(w)
+    await w.get('[data-testid="product-source-group-select"]').setValue('8'); await flushPromises()
+    const next = w.get('[data-testid="product-sources-next"]')
+    await next.trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="product-supply-conclusion"]').text()).toContain('workflow.available')
+    const inventory = w.getComponent(ProcurementSourceInventoryView)
+
+    inventory.vm.$emit('scopeChanged', 2, 'saving'); await flushPromises()
+    expect(next.attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="product-supply-conclusion"]').text()).toContain('workflow.checkingSupply')
+    expect(w.find('[data-testid="management-current-supply"]').exists()).toBe(false)
+    await next.trigger('click'); await flushPromises()
+    expect(previewProcurementManagement).toHaveBeenCalledTimes(1)
+
+    inventory.vm.$emit('scopeChanged', 2, null); await flushPromises()
+    expect(next.attributes('disabled')).toBeUndefined()
+    expect(w.get('[data-testid="product-supply-conclusion"]').text()).toContain('workflow.supplyUnconfirmed')
+    expect(w.find('[data-testid="management-current-supply"]').exists()).toBe(false)
+    await next.trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="product-supply-conclusion"]').text()).toContain('workflow.available')
+  })
   it('groups current supply issues and opens the original scope evidence without writing', async () => {
     const value = currentSupplyPreview()
     value.current_supply!.issues = [

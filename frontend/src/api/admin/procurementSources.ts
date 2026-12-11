@@ -48,6 +48,7 @@ export interface ProcurementSourceMapping {
 }
 export interface ProcurementSourcePage {
   version: 1; observed_at: string; items: ProcurementSourceMapping[]; total: number; page: number; page_size: number
+  local_group_id?: number
 }
 export interface CreateProcurementSourceMapping {
   version: 1; site_code: string; site_name: string; platform: string
@@ -363,14 +364,18 @@ export function validProcurementSourceMapping(value: unknown): value is Procurem
 }
 export function validProcurementSourcePage(value: unknown): value is ProcurementSourcePage {
   return record(value) && value.version === 1 && instant(value.observed_at) && integer(value.page) &&
+    (value.local_group_id === undefined || integer(value.local_group_id)) &&
     integer(value.page_size) && value.page_size <= 100 && integer(value.total, 0) && Array.isArray(value.items) &&
     value.items.length <= value.page_size && value.items.every(validProcurementSourceMapping) && value.total >= value.items.length
 }
 
 const base = '/admin/upstream-procurement/source-mappings'
-export async function listProcurementSources(params: { search: string; platform: string; page: number; page_size: number }, signal?: AbortSignal): Promise<ProcurementSourcePage> {
+export async function listProcurementSources(params: { search: string; platform: string; page: number; page_size: number; local_group_id?: number }, signal?: AbortSignal): Promise<ProcurementSourcePage> {
+  if (params.local_group_id !== undefined && !integer(params.local_group_id)) throw new Error('Invalid source group filter')
   const { data } = await apiClient.get<unknown>(base, { params, signal })
-  if (!validProcurementSourcePage(data) || data.page !== params.page || data.page_size !== params.page_size) throw new Error('Invalid source inventory response')
+  if (!validProcurementSourcePage(data) || data.page !== params.page || data.page_size !== params.page_size ||
+    data.local_group_id !== params.local_group_id ||
+    params.local_group_id !== undefined && data.items.some(item => item.local_group_id !== params.local_group_id || !!params.platform && item.platform !== params.platform)) throw new Error('Invalid source inventory response')
   return data
 }
 export async function getProcurementSource(id: number): Promise<ProcurementSourceMapping> {

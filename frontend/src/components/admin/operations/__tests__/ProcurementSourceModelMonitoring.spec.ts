@@ -36,7 +36,8 @@ afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.useRealTimers
 describe('source model existing-monitoring read', () => {
   it('saves the selected scope with explicit review consent and independently reads it back', async () => {
     const data = result(), at = data.observed_at, until = new Date(Date.parse(at)+30000).toISOString()
-    data.result.product_procurement = { version: 3, group_id: 42, policy_revision: 1, price_basis: 'group_default', default_d: 1, threshold: .9, state: 'constraints_passed', price_class: 'admitted', candidate: { in_product: true, source_state: 'pass' } }
+    data.result.product_procurement = { version: 3, group_id: 42, policy_revision: 1, price_basis: 'group_default', default_d: 1, threshold: .9, state: 'constraints_passed', price_class: 'admitted',
+      candidate: { in_product: true, source_state: 'pass' }, source_approval: { version: 1, mapping_id: item().id, local_group_id: item().local_group_id, state: 'pass' } }
     vi.mocked(readProcurementSourceMonitoring).mockResolvedValue(data)
     const original = { version: 1 as const, group_id: 42, revision: 0, mode: 'manual' as const, current_owned: 0, retained_owned: 0, manual_memberships: 1 }
     vi.mocked(readProcurementManagement).mockResolvedValue(original)
@@ -53,18 +54,28 @@ describe('source model existing-monitoring read', () => {
     // The preview uses the same production validator, not a forged can_confirm.
     expect(validProcurementManagementPreview(preview,42,[9])).toBe(true)
     vi.mocked(previewProcurementManagement).mockResolvedValue(preview)
-    const w = view(); w.getComponent(Select).vm.$emit('update:modelValue',42); await flushPromises()
+    const w = mount(Monitoring, { props: { item: item(), entry: entry(), product: { id: 42, name: 'Stable sales', platform: 'openai' } } }); wrappers.push(w)
+    expect(w.findComponent(Select).exists()).toBe(false)
+    expect(readProcurementSourceMonitoring).not.toHaveBeenCalled()
     await w.get('[data-testid="source-monitoring-read"]').trigger('click');await flushPromises()
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledWith(item(), entry(), true, expect.any(AbortSignal), 42)
     await w.get('[data-testid="source-scope-preview"]').trigger('click');await flushPromises()
     expect(previewProcurementManagement).toHaveBeenCalledWith(42,[9],expect.any(AbortSignal),[selection])
     expect(w.get('[data-testid="source-scope-confirm"]').attributes('disabled')).toBeDefined()
     const saved = { ...original, version:2 as const,revision:1,mode:'review' as const,current_owned:1,manual_memberships:0,scope_state:'saved' as const,scopes:[selection] }
     expect(validProcurementManagementState(saved,42)).toBe(true)
-    vi.mocked(saveProcurementManagement).mockResolvedValue(saved);vi.mocked(readProcurementManagement).mockResolvedValue(saved)
+    let resolveSave: (state: typeof saved) => void = () => {}
+    vi.mocked(saveProcurementManagement).mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve }))
+    vi.mocked(readProcurementManagement).mockResolvedValue(saved)
     await w.get('[data-testid="source-scope-consent"]').setValue(true)
+    expect(saveProcurementManagement).not.toHaveBeenCalled()
     await w.get('[data-testid="source-scope-confirm"]').trigger('click');await flushPromises()
+    expect(w.emitted('scopeChanged')).toEqual([[42, 'saving']])
+    expect(w.find('[data-testid="source-scope-saved"]').exists()).toBe(false)
+    resolveSave(saved); await flushPromises()
     expect(w.get('[data-testid="source-scope-saved"]').text()).toContain('scopeSaved')
     expect(saveProcurementManagement).toHaveBeenCalledWith(42,expect.objectContaining({version:2,mode:'review',scopes:[selection]}),expect.any(AbortSignal))
+    expect(w.emitted('scopeChanged')).toEqual([[42, 'saving'], [42, saved]])
   })
   it('shows same-scope v6 separately and withdraws it on refresh failure or selection change', async () => {
     const data = result(), { run, validity, at } = modelTraceScheduledFixture()

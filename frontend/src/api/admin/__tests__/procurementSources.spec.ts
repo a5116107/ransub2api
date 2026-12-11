@@ -663,6 +663,20 @@ describe('administrator-only source declaration contract', () => {
     expect((await listProcurementSources(params, signal)).items[0]?.external_group_id).toBe('9007199254740993')
     expect(apiClient.get).toHaveBeenCalledWith('/admin/upstream-procurement/source-mappings', { params, signal })
   })
+  it('requires the requested local group receipt even for an empty source page', async () => {
+    const params = { search: '', platform: 'openai', page: 1, page_size: 20, local_group_id: 7 }
+    const empty = { ...page(), items: [], total: 0 }
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: empty })
+      .mockResolvedValueOnce({ data: { ...empty, local_group_id: 8 } })
+      .mockResolvedValueOnce({ data: { ...page(), local_group_id: 7, items: [{ ...sourceFixture(), local_group_id: 8 }] } })
+      .mockResolvedValueOnce({ data: { ...page(), local_group_id: 7 } })
+      .mockResolvedValueOnce({ data: { ...empty, local_group_id: 7 } })
+    for (let i = 0; i < 3; i++) await expect(listProcurementSources(params)).rejects.toThrow()
+    expect((await listProcurementSources(params)).items).toHaveLength(1)
+    expect((await listProcurementSources(params)).items).toHaveLength(0)
+    await expect(listProcurementSources({ ...params, local_group_id: 0 })).rejects.toThrow()
+    expect(apiClient.get).toHaveBeenCalledTimes(5)
+  })
   it.each(['future', 'missing', 'dispatchable', 'verified', 'unsafe-id', 'numeric-external', 'invalid-date', 'unknown-status', 'missing-reasons'])('rejects incompatible or false green responses: %s', async mode => {
     const next = page()
     if (mode === 'future') next.version = 2

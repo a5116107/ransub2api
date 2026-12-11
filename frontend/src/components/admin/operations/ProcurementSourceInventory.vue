@@ -1,15 +1,15 @@
 <template>
-  <details class="card min-w-0 p-4" data-testid="source-inventory" @toggle="opened">
-    <summary class="cursor-pointer font-semibold">{{ t(p + '.title') }} <span class="ml-2 text-xs font-normal text-gray-500">{{ t(p + '.subtitle') }}</span></summary>
+  <details :open="!!scope" class="min-w-0" :class="scope ? 'rounded-lg border border-gray-200 p-3 dark:border-dark-600' : 'card p-4'" data-testid="source-inventory" @toggle="opened">
+    <summary class="cursor-pointer font-semibold">{{ t(p + '.title') }} <span v-if="!scope" class="ml-2 text-xs font-normal text-gray-500">{{ t(p + '.subtitle') }}</span></summary>
     <div class="mt-4 space-y-4">
       <p class="rounded-lg bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:bg-amber-900/20 dark:text-amber-200">{{ t(p + '.scope') }}</p>
       <form class="grid grid-cols-2 items-end gap-3 lg:grid-cols-6" @submit.prevent="load(1, true)">
         <label class="col-span-2 min-w-0 text-sm lg:col-span-3">{{ t(p + '.search') }}<input v-model="search" class="input mt-1 w-full" maxlength="200" :disabled="saving" data-testid="source-search" /></label>
-        <label class="col-span-2 min-w-0 text-sm lg:col-span-1">{{ t(p + '.platform') }}<select v-model="filterPlatform" class="input mt-1 w-full" :disabled="saving"><option value="">{{ t(p + '.all') }}</option><option v-for="option in CONCRETE_PLATFORM_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
+        <label v-if="!scope" class="col-span-2 min-w-0 text-sm lg:col-span-1">{{ t(p + '.platform') }}<select v-model="filterPlatform" class="input mt-1 w-full" :disabled="saving"><option value="">{{ t(p + '.all') }}</option><option v-for="option in CONCRETE_PLATFORM_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
         <button type="submit" class="btn btn-secondary" :disabled="reading || saving" data-testid="source-refresh">{{ t(p + '.read') }}</button>
-        <button type="button" class="btn btn-primary" :disabled="saving" @click="toggleForm">{{ t(p + '.register') }}</button>
+        <button v-if="!scope" type="button" class="btn btn-primary" :disabled="saving" @click="toggleForm">{{ t(p + '.register') }}</button>
       </form>
-      <fieldset v-if="snapshot && !reading && !error" class="flex flex-wrap gap-2 text-sm" data-testid="source-matrix-filter">
+      <fieldset v-if="!scope && snapshot && !reading && !error" class="flex flex-wrap gap-2 text-sm" data-testid="source-matrix-filter">
         <legend class="sr-only">{{ t(p + '.matrix.filter') }}</legend>
         <button type="button" class="btn" :class="matrixFilter === 'all' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'all'" data-testid="source-filter-all" @click="matrixFilter = 'all'">{{ t(p + '.all') }}</button>
         <button type="button" class="btn" :class="matrixFilter === 'problem' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'problem'" data-testid="source-filter-problem" @click="matrixFilter = 'problem'">{{ t(p + '.matrix.problem') }}</button>
@@ -52,7 +52,7 @@
         <p class="text-xs text-gray-500">{{ t(p + '.observed') }} {{ snapshot.observed_at }} · {{ t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</p>
         <p v-if="!snapshot.items.length" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500">{{ t(p + '.empty') }}</p>
         <p v-else-if="!sites.length" role="status" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500" data-testid="source-filter-empty">{{ t(p + '.matrix.noProblems') }}</p>
-        <details v-for="site in sites" :key="site.id" class="min-w-0 rounded-lg border border-gray-200 dark:border-dark-600" data-testid="source-site">
+        <details v-for="site in sites" :key="site.id" :open="!!scope && sites.length === 1" class="min-w-0 rounded-lg border border-gray-200 dark:border-dark-600" data-testid="source-site">
           <summary class="cursor-pointer break-words px-4 py-3 font-medium">{{ site.name }} <span class="text-xs font-normal text-gray-500">{{ site.code }}</span></summary>
           <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 border-t px-4 py-3 dark:border-dark-600" open>
             <summary class="cursor-pointer text-sm font-medium">{{ platformLabel(vendor.platform) }}</summary>
@@ -70,7 +70,7 @@
                   <div v-for="code in item.reasons.slice(1)" :key="code"><dd>{{ reason(code) }}</dd></div>
                   <div><dt class="inline">{{ t(p + '.updated') }}：</dt><dd class="inline">{{ item.updated_at }}</dd></div>
                 </dl></details>
-                <details v-if="item.evidence" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="source-model-evidence">
+                <details v-if="item.evidence" :open="!!scope && snapshot.items.length === 1" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="source-model-evidence">
                   <summary class="cursor-pointer font-medium">{{ t(p + '.evidence.modelsTitle') }} · {{ t(p + '.evidence.modelStates.' + modelState(item)) }}</summary>
                   <div class="mt-3 min-w-0 space-y-3">
                     <p class="text-xs text-gray-500">{{ t(p + '.evidence.scope') }}</p>
@@ -107,7 +107,8 @@
                             </details>
                           </div>
                         </details>
-                        <ProcurementSourceModelMonitoring :item="item" :entry="entry" @refresh="load(snapshot.page, true)" />
+                        <ProcurementSourceModelMonitoring :item="item" :entry="entry" :product="scope?.product" :scope-locked="scopeLocked"
+                          @refresh="load(snapshot.page, true)" @scope-changed="(id, state) => emit('scopeChanged', id, state)" />
                       </article>
                       <p v-if="!filteredModels(item).length" class="text-xs text-gray-500">{{ t(p + '.evidence.noMatch') }}</p>
                       <nav v-if="filteredModels(item).length > 10" class="flex flex-wrap items-center gap-2" :aria-label="t(p + '.evidence.pagination')"><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) <= 1" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) - 1">{{ t('upstreamOps.previous') }}</button><span>{{ modelPages[item.id] ?? 1 }} / {{ Math.ceil(filteredModels(item).length / 10) }}</span><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) * 10 >= filteredModels(item).length" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) + 1">{{ t('upstreamOps.next') }}</button></nav>
@@ -115,7 +116,7 @@
                     <p v-else class="text-xs text-amber-800 dark:text-amber-300">{{ t(p + '.evidence.noCurrentScopes') }}</p>
                   </div>
                 </details>
-                <details v-if="item.account_id && !item.account_deleted" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" :data-testid="`source-quote-${item.account_id}`" @toggle="quoteOpened($event, item.account_id)">
+                <details v-if="!scope && item.account_id && !item.account_deleted" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" :data-testid="`source-quote-${item.account_id}`" @toggle="quoteOpened($event, item.account_id)">
                   <summary class="cursor-pointer font-medium">{{ t(p + '.catalog.title') }}</summary>
                   <div class="mt-3 min-w-0 space-y-3">
                     <button type="button" class="btn btn-secondary" :disabled="quoteReading[item.account_id]" data-testid="source-quote-refresh" @click="readQuote(item.account_id)">{{ t(p + '.catalog.read') }}</button>
@@ -141,7 +142,7 @@
                     </template>
                   </div>
                 </details>
-                <div v-if="item.id" class="flex flex-wrap gap-3 text-xs">
+                <div v-if="!scope && item.id" class="flex flex-wrap gap-3 text-xs">
                   <a href="/admin/accounts" class="text-primary-700 underline dark:text-primary-300">{{ t(p + '.openAccount') }}</a>
                   <button type="button" :disabled="saving || uncertain" class="text-primary-700 underline disabled:opacity-50 dark:text-primary-300" @click="pending = { item, kind: 'toggle' }">{{ t(p + (item.enabled ? '.pause' : '.resume')) }}</button>
                   <button type="button" :disabled="saving || uncertain" class="text-red-600 underline disabled:opacity-50 dark:text-red-400" @click="pending = { item, kind: 'remove' }">{{ t(p + '.remove') }}</button>
@@ -178,8 +179,11 @@ import {
 } from '@/api/admin/procurementSources'
 import type { AccountListItem, AdminGroup, GroupPlatform } from '@/types'
 import ProcurementSourceModelMonitoring from './ProcurementSourceModelMonitoring.vue'
+import type { ProcurementManagementState } from '@/api/admin/procurementCatalog'
 
 const { t, locale } = useI18n(), p = 'upstreamOps.sources'
+const { scope, scopeLocked } = defineProps<{ scope?: { product: Pick<AdminGroup, 'id' | 'name' | 'platform'>; groupID: number }; scopeLocked?: boolean }>()
+const emit = defineEmits<{ scopeChanged: [productID: number, state: ProcurementManagementState | 'saving' | null] }>()
 const { observedNow, observe, clear: clearClock } = useObservationClock()
 const currentUntil = (until: string | null | undefined) => typeof until === 'string' && Date.parse(until) > observedNow.value
 function selectionState(item: ProcurementSourceMapping) {
@@ -289,7 +293,7 @@ async function load(page = 1, explicit = false): Promise<boolean> {
   reading.value = true; error.value = ''; snapshot.value = null
   const started = performance.now()
   try {
-    const next = await listProcurementSources({ search: search.value, platform: filterPlatform.value, page, page_size: 20 }, controller.signal)
+    const next = await listProcurementSources({ search: search.value, platform: scope?.product.platform ?? filterPlatform.value, page, page_size: 20, ...(scope ? { local_group_id: scope.groupID } : {}) }, controller.signal)
     if (!alive || seq !== generation) return false
     observe(next.observed_at, started)
     snapshot.value = next
@@ -301,6 +305,10 @@ async function load(page = 1, explicit = false): Promise<boolean> {
 function opened(event: Event) {
   if ((event.currentTarget as HTMLDetailsElement).open && !hasOpened) { hasOpened = true; void load() }
 }
+watch([() => scope?.product.id, () => scope?.product.platform, () => scope?.groupID], () => {
+  if (!scope) return
+  hasOpened = true; search.value = ''; void load()
+}, { immediate: true })
 function toggleForm() { showForm.value = !showForm.value; if (showForm.value && !groups.value.length) void loadGroups('') }
 async function loadGroups(query: string) {
   const seq = ++groupsGeneration, platform = draft.platform

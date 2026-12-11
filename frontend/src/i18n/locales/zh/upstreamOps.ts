@@ -280,6 +280,23 @@ export default {
     boundary: '预演只读；明确确认才原子保存共享参与及原计划，超预算或冲突整批回滚。已有手工、模板及旧暂停观察计划不接管。保存不调用上游、不改变产品关联或人工停调；计划由原执行器按周期运行。持续维护须单独明确开启；相容不等于模型真实、缓存合格或自动产品资格。'
   },
   productImpact: {
+    workflow: {
+      product: '1. 选择销售产品', sources: '2. 核对批准来源和模型', supply: '3. 查看当前供货结论',
+      vendor: '厂商', saleRate: '已配置销售倍率', protection: '利润保护', configuredPrices: '已配置的模型和档位价格',
+      priceTiers: '快档 {fast} · 超快档 {ultrafast} · 弹性档 {flex}',
+      readSources: '查看批准来源', sourceGroup: '批准的来源组', chooseSourceGroup: '选择要核对的来源组',
+      editGroups: '前往分组管理核对批准来源', checkSupply: '核对当前供货', advanced: '成本、检测计划与调度详情', previewRecipe: '预演检测需求',
+      checkingSupply: '正在核对已保存的模型范围和供货状态…',
+      noSavedScopes: '尚未保存模型审核范围，当前供货待核。请先核对已批准的来源和模型。',
+      invalidScopes: '已保存的模型范围失效，当前供货待核。请检查来源和模型后重新审核。',
+      supplyUnconfirmed: '当前供货证据不完整，请查看待核的模型范围。',
+      supplyReadFailed: '当前供货读取失败，旧结论已撤回。请重新核对。',
+      supplyExpired: '上次供货结论已过期，请重新核对。',
+      available: '本次至少一个已入池的模型范围通过检查，未发现共享 Key 容量阻塞。其他范围请分别核对。',
+      supplyFull: '通过检查的已入池范围共用的 Key 当前已满。请稍后核对。',
+      awaitingMembership: '有来源通过检查，但尚未入池。请核对成员关联。',
+      noQualifiedSupply: '本次核对暂无合格且已入池的模型范围。请查看具体未通过的项目。'
+    },
     recipe: {
       application: {
         title: '首次下发观察计划', ready: '可确认一次性新增；写入前仍会重新核对来源、预设和预算。',
