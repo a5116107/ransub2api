@@ -7554,3 +7554,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 根因：管理员快照中的 `source_usage` 是可选段，旧服务会省略；模板分页条件直接读取该可选段，导致 `vue-tsc --noEmit` 报 `source_usage`/`data` 可能为空。分页显示条件改由组件脚本中的空值安全 helper 判定；缺字段继续显示“当前服务版本未提供来源用量明细”，不渲染分页或伪报零记录。
 - 回归与验证：旧服务省略字段时仍显示兼容状态、隐藏表格和分页，其他工作台数据保留。`pnpm exec vitest run src/components/admin/operations/__tests__/UpstreamAnalyticsSupply.spec.ts` → 7/7；`pnpm exec vue-tsc --noEmit` → exit 0；两处变更文件 ESLint `--max-warnings=0` → exit 0；`git diff --check` → exit 0。未运行 CI、媒体/模型请求或生产操作。
 - 范围：修复 E2.2 的旧服务空值兼容和类型检查缺口；产品三步流程、新后端版本加载及端到端联调仍待验，D7.4-E2 保持 partial，父进度仍28项中20完成、8进行中。
+
+## 2026-12-11 — D7.4-E2.2 本地新后端联调与引导窄屏修复
+
+- 新本地应用镜像运行 `2.25.5-ransub.4 (ae6fc78c2)`，沿既有数据挂载，PostgreSQL/Redis 容器身份和启动时间未变。通过实际管理员页面读取原 `/admin/upstream-operations/snapshot`：HTTP 200、`source_usage` 存在且 `ready`，最近24小时 `total=0`/`rows=0`；页面显示“此筛选范围暂无来源用量记录”，不是旧服务缺字段或查询失败。该窗口没有样本，不证明有上游来源用量数据；生产版本保持原状态。
+- 390px检查发现已自动开启的 Driver.js 新手引导页脚让页面滚动宽度达475px。根因是进度/快捷键与两个不换行按钮被CSS固定在同一行。沿现有 `onboarding.css` 在480px断点使用纵向页脚、缩窄间距；Vite实浏览器HMR重测390px/320px，`documentElement.scrollWidth`分别等于视口390/320，页脚按钮均在弹层内，页面错误为0。未改变导览步骤或业务操作。
+- 管理员合规接口已返回版本`v2026.06.10`且该管理员已有确认记录；未重复提交。未运行CI、未发起媒体/模型请求、未触碰生产。E2.2本地新后端/页面联调与缺字段兼容已闭合；产品三步流程仍待，D7.4-E2保持partial、全局28项20完成8进行中。
