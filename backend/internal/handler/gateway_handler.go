@@ -366,6 +366,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
 					return
 				}
+				if h.writePinnedClaudeCodeRestriction(c, err, streamStarted) {
+					return
+				}
 				if len(fs.FailedAccountIDs) == 0 {
 					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, service.PlatformGemini)
 					if !cls.ModelNotFound {
@@ -655,7 +658,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	currentAPIKey := apiKey
 	currentSubscription := subscription
 	var fallbackGroupID *int64
-	if apiKey.Group != nil {
+	if _, pinned := middleware2.PinnedAPIKeyGroup(c); !pinned && apiKey.Group != nil {
 		fallbackGroupID = apiKey.Group.FallbackGroupIDOnInvalidRequest
 	}
 	fallbackUsed := false
@@ -703,6 +706,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
+					return
+				}
+				if h.writePinnedClaudeCodeRestriction(c, err, streamStarted) {
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
@@ -2306,6 +2312,9 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	account, err := h.gatewayService.SelectAccountForModel(c.Request.Context(), apiKey.GroupID, sessionHash, parsedReq.Model)
 	if err != nil {
 		reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
+		if h.writePinnedClaudeCodeRestriction(c, err, false) {
+			return
+		}
 		cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, parsedReq.Model, parsedReq.Model, service.PlatformAnthropic)
 		if !cls.ModelNotFound {
 			markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -2323,6 +2332,17 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 		return
 	}
+}
+
+// Explicitly selected groups have no cross-group recovery; report a policy
+// denial rather than a capacity outage without changing the legacy path.
+func (h *GatewayHandler) writePinnedClaudeCodeRestriction(c *gin.Context, err error, streamStarted bool) bool {
+	if _, pinned := middleware2.PinnedAPIKeyGroup(c); !pinned || !errors.Is(err, service.ErrClaudeCodeOnly) {
+		return false
+	}
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ErrClaudeCodeOnly.Error(), streamStarted)
+	return true
 }
 
 // InterceptType 表示请求拦截类型

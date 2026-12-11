@@ -156,21 +156,37 @@ func TestIssue1081RealRoutingAndTransportRoundTrip(t *testing.T) {
 			r := gin.New()
 			RegisterGatewayRoutes(r, h, middleware.NewAPIKeyAuthMiddleware(keys, nil, cfg), keys, nil, nil, nil, nil, cfg)
 			// ConfigureAPIKeyGroupRouting installed the real GatewayService prober.
-			for i, enabled := range []bool{false, true, false} {
-				policy.enabled = enabled
+			for _, tc := range []struct {
+				enabled bool
+				pin     string
+				want    int64
+			}{
+				{want: 101},
+				{enabled: true, want: 102},
+				{enabled: true, pin: "1", want: 101},
+				{enabled: true, pin: "2", want: 102},
+				{pin: "2"},
+				{want: 101},
+			} {
+				policy.enabled = tc.enabled
+				attempts := len(upstream.accounts)
 				body := `{"model":"fixture-model","input":"fixture","messages":[{"role":"user","content":"fixture"}],"max_tokens":32,"stream":false}`
 				req := httptest.NewRequest("POST", path, strings.NewReader(body))
 				req.Header.Set("Authorization", "Bearer fixture-key")
 				req.Header.Set("Content-Type", "application/json")
+				if tc.pin != "" {
+					req.Header.Set(service.APIKeyGroupHeader, tc.pin)
+				}
 				w := httptest.NewRecorder()
 				r.ServeHTTP(w, req)
-				require.Equal(t, 200, w.Code, w.Body.String())
-				require.Len(t, upstream.accounts, i+1, "one real transport invocation per request")
-				expected := int64(101)
-				if enabled {
-					expected = 102
+				if tc.want == 0 {
+					require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+					require.Len(t, upstream.accounts, attempts, "a revoked binding must not send")
+					continue
 				}
-				require.Equal(t, expected, upstream.accounts[i])
+				require.Equal(t, 200, w.Code, w.Body.String())
+				require.Len(t, upstream.accounts, attempts+1, "one real transport invocation per request")
+				require.Equal(t, tc.want, upstream.accounts[attempts])
 			}
 			require.Equal(t, []int64{1, 2}, f.key.GroupIDs)
 		})

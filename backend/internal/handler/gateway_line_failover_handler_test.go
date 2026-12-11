@@ -134,7 +134,7 @@ func newGatewayLineFailoverFixture(t *testing.T, failMode string, enabled, profi
 	return f
 }
 
-func (f *gatewayLineFailoverFixture) send(t *testing.T, session string) *httptest.ResponseRecorder {
+func (f *gatewayLineFailoverFixture) send(t *testing.T, session string, pinned bool) *httptest.ResponseRecorder {
 	t.Helper()
 	metadata := service.FormatMetadataUserID(strings.Repeat("a", 64), "", session, "2.1.78")
 	body := fmt.Sprintf(`{"model":"claude-sonnet-4-5","metadata":{"user_id":%q},"max_tokens":16,"stream":true,"messages":[{"role":"user","content":"synthetic-line-failover"}]}`, metadata)
@@ -144,7 +144,11 @@ func (f *gatewayLineFailoverFixture) send(t *testing.T, session string) *httptes
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	req.Header.Set("X-Api-Key", "downstream-fixture")
 	rec := httptest.NewRecorder()
-	f.router.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), ctxkey.Group, f.group)))
+	ctx := context.WithValue(req.Context(), ctxkey.Group, f.group)
+	if pinned {
+		ctx = context.WithValue(ctx, ctxkey.PinnedAPIKeyGroupID, f.group.ID)
+	}
+	f.router.ServeHTTP(rec, req.WithContext(ctx))
 	return rec
 }
 
@@ -156,11 +160,16 @@ func TestGatewayMessagesLineFailoverSwitchesWithinSourceLine(t *testing.T) {
 	for _, mode := range []string{"5xx", "429", "conn-reset"} {
 		for _, tc := range []struct {
 			enabled bool
+			pin     bool
 			want    []int64
-		}{{true, []int64{10, 12}}, {false, []int64{10, 11}}} {
-			t.Run(fmt.Sprintf("%s/enabled=%t", mode, tc.enabled), func(t *testing.T) {
+		}{
+			{enabled: true, want: []int64{10, 12}},
+			{enabled: true, pin: true, want: []int64{10, 12}},
+			{want: []int64{10, 11}},
+		} {
+			t.Run(fmt.Sprintf("%s/enabled=%t/pin=%t", mode, tc.enabled, tc.pin), func(t *testing.T) {
 				f := newGatewayLineFailoverFixture(t, mode, tc.enabled, false)
-				rec := f.send(t, "line-failover-"+mode)
+				rec := f.send(t, "line-failover-"+mode, tc.pin)
 				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 				require.Contains(t, rec.Body.String(), `"type":"message_stop"`)
 				require.Equal(t, tc.want, f.calls())
@@ -173,7 +182,7 @@ func TestGatewayMessagesLineFailoverSwitchesWithinSourceLine(t *testing.T) {
 func TestGatewayMessagesLineFailoverRespectsProfitVeto(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	f := newGatewayLineFailoverFixture(t, "5xx", true, true)
-	rec := f.send(t, "line-failover-veto")
+	rec := f.send(t, "line-failover-veto", false)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, []int64{10, 11}, f.calls(), "vetoed same-source account must not reach upstream")
 }
@@ -183,7 +192,7 @@ func TestGatewayMessagesLineFailoverKeepsStickyWithinLine(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	f := newGatewayLineFailoverFixture(t, "5xx", true, false)
 	for i := 0; i < 2; i++ {
-		rec := f.send(t, "line-failover-sticky")
+		rec := f.send(t, "line-failover-sticky", false)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	}
 	require.Equal(t, []int64{10, 12, 12}, f.calls(), "second request must stay on the same-source replacement")

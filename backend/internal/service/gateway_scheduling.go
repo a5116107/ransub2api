@@ -934,6 +934,10 @@ func (s *GatewayService) routingAccountIDsForRequest(ctx context.Context, groupI
 }
 
 func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64) (*Group, *int64, error) {
+	pinnedGroupID, _ := ctx.Value(ctxkey.PinnedAPIKeyGroupID).(int64)
+	if pinnedGroupID > 0 && derefGroupID(groupID) != pinnedGroupID {
+		return nil, nil, ErrGroupNotAllowed
+	}
 	if groupID == nil {
 		return nil, nil, nil
 	}
@@ -955,7 +959,7 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 			return group, &currentID, nil
 		}
 
-		if group.FallbackGroupID == nil {
+		if pinnedGroupID > 0 || group.FallbackGroupID == nil {
 			return nil, nil, ErrClaudeCodeOnly
 		}
 		currentID = *group.FallbackGroupID
@@ -964,8 +968,8 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 
 // checkClaudeCodeRestriction 检查分组的 Claude Code 客户端限制
 // 如果分组启用了 claude_code_only 且请求不是来自 Claude Code 客户端：
-//   - 有降级分组：返回降级分组的 ID
-//   - 无降级分组：返回 ErrClaudeCodeOnly 错误
+//   - 未固定且有降级分组：返回降级分组的 ID
+//   - 请求已固定或没有降级分组：返回 ErrClaudeCodeOnly 错误
 func (s *GatewayService) checkClaudeCodeRestriction(ctx context.Context, groupID *int64) (*Group, *int64, error) {
 	if groupID == nil {
 		return nil, groupID, nil
