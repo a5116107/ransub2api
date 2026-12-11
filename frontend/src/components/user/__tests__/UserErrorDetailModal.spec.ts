@@ -67,4 +67,11 @@ describe('user error detail requests', () => {
     expect(wrapper.text()).toContain('usage.errors.detail.loadFailed')
     expect(wrapper.find('.animate-spin').exists()).toBe(false)
   })
+
+  it('never renders upstream HTTP status even when an old API response includes it', async () => {
+    getDetail.mockResolvedValueOnce({ ...detail('current-model'), upstream_status_code: 503 })
+    const wrapper = await open(); await flushPromises()
+    expect(wrapper.text()).not.toContain('usage.errors.detail.upstreamStatus')
+    expect(wrapper.text()).not.toContain('503')
+  })
 })
