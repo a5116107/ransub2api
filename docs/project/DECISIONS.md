@@ -7635,3 +7635,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - PR18 只读审查发现 v5 单产品可运行45秒，但 `ScheduledTestRunnerService.reconcileSharedMonitoring` 的外层15秒期限会先取消成员协调；取消后存储层无法写失败的 `last_run`，同一最旧产品会阻挡本轮其余队列。
 - 仅把原成员维护调用期限调整为50秒，为45秒单产品截止后留下5秒记录失败并推进队列；共享监测期限仍为15秒，旧模式5秒产品预算未变。
 - TDD行为红测：`go test -p 1 -tags unit ./internal/service -run '^TestScheduledRunnerAutomaticMaintenanceDeadlineDoesNotSkipDetection$' -count=1` 预期50秒、实际15秒，失败；实现后同命令通过（service 3.011s）。连同共享监测15秒、维护顺序的三个邻接测试通过（service 1.554s）。`git diff --check` 通过；未运行CI，未改生产，未发模型/媒体请求。
+
+### 2026-12-12 — C2.9 runner 超时后仍进入普通检测清单
+
+- 将现有超时回归从单测维护函数扩展到完整 `runScheduled` 路径：维护到 50 秒期限后，断言共享维护继续执行，随后普通 `ListDue` 清单仍被读取；这覆盖了原用例没有实际验证的“检测队列未被维护超时跳过”结论。仅改服务测试和原状态/设计文档，不改运行时代码、生产配置或调用量。
+- 验证：`go test -p 1 -tags unit ./internal/service -run '^(TestScheduledRunnerSharedMaintenanceBeforeInventory|TestScheduledRunnerSharedMaintenanceBoundedAndCanceled|TestScheduledRunnerAutomaticMaintenanceDeadlineDoesNotSkipDetection)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 1.426s`；`gofmt` 与 `git diff --check` 通过。未运行CI或模型/媒体请求。D7.4-C2.9 原完成状态保持，父进度仍为20/28。

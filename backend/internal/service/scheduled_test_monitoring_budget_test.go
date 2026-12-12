@@ -122,22 +122,38 @@ func TestScheduledRunnerAutomaticMaintenanceDeadlineDoesNotSkipDetection(t *test
 	synctest.Test(t, func(t *testing.T) {
 		var memberCtx, sharedCtx context.Context
 		var memberBudget time.Duration
-		plans := &scheduledMaintenancePlans{reconcile: func(ctx context.Context) error { sharedCtx = ctx; return nil }}
-		runner := &ScheduledTestRunnerService{planRepo: plans, membershipMaintenance: func(ctx context.Context) error {
+		var order []string
+		plans := &scheduledMaintenancePlans{
+			scheduledLifecyclePlans: &scheduledLifecyclePlans{list: func(context.Context) ([]*ScheduledTestPlan, error) {
+				order = append(order, "inventory")
+				return nil, nil
+			}},
+			reconcile: func(ctx context.Context) error {
+				sharedCtx = ctx
+				order = append(order, "shared")
+				return nil
+			},
+		}
+		runner := NewScheduledTestRunnerService(plans,
+			NewScheduledTestService(plans, &scheduledLifecycleResults{}), &AccountTestService{}, nil, nil)
+		runner.membershipMaintenance = func(ctx context.Context) error {
 			memberCtx = ctx
+			order = append(order, "members")
 			if deadline, ok := ctx.Deadline(); ok {
 				memberBudget = time.Until(deadline)
 			}
 			<-ctx.Done()
 			return ctx.Err()
-		}}
+		}
 		done := make(chan struct{})
-		go func() { defer close(done); runner.reconcileSharedMonitoring(t.Context()) }()
-		time.Sleep(51 * time.Second)
+		go func() { defer close(done); runner.runScheduled(t.Context()) }()
+		time.Sleep(61 * time.Second)
 		<-done
 		require.Equal(t, 50*time.Second, memberBudget)
 		require.ErrorIs(t, memberCtx.Err(), context.DeadlineExceeded)
 		require.NotNil(t, sharedCtx)
+		require.Equal(t, []string{"members", "shared", "inventory"}, order,
+			"a timed-out membership pass must still allow the ordinary detection inventory")
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		runner.reconcileSharedMonitoring(ctx)
