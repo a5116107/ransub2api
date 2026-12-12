@@ -7719,3 +7719,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 按已记录的失败运行身份复核容器 `096356fe6d886150f7c2029792270b140bbd8d4bdc40321c7a0b1321a8c2550e`：Testcontainers Go标签、创建时间 `2026-12-12T12:36:20Z`、状态 `created`（从未启动），镜像 `postgres:18.1-alpine3.23`。其匿名卷 `48543d7be89fff2ccada9629b02e1b20ecf65736a6215efff0d63c798bbc2d8a` 仅被此容器引用，Docker报告0B；没有业务数据或运行消费者。
 - 仅执行 `docker rm -v 096356fe6d886150f7c2029792270b140bbd8d4bdc40321c7a0b1321a8c2550e`；退出0。随后 `docker inspect` 与 `docker volume inspect` 均确认对象不存在。其他测试容器、镜像、共享缓存及运行服务未触碰；本次Docker记录可回收容器/卷空间为0B。Temp集成EXE仍受宿主删除拒绝保护，未尝试绕过。
+
+## 2026-12-12 — D7.4-E2.1 管理员HTTP供应组正向读回
+
+- 补充一个外部包隔离集成测试，沿真实 handler → 管理 service → PostgreSQL 查询路径建立供应商请求收据/账单与本地销售组，断言管理员快照只返回收据核对出的供应组号；超出 JS 安全整数范围的ID仍为精确字符串，不能输出本地销售组号或凭据。测试仅造隔离数据，不改运行代码、生产数据或发模型/媒体请求。
+- 验证：`go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup$' -count=1 -timeout=5m` → `ok github.com/Wei-Shaw/sub2api/internal/repository 11.488s`；`gofmt`、`git diff --check`退出0。TestMain/Testcontainers正常回收本次容器；盘点未发现本次新增容器，之前创建的其他任务容器未触碰。
+- 今生产公网只读 `/health`、`/login`均200。`hk2`直连检查报 `Timeout opening channel`；已登记 `grass` 主机身份检查通过，但 `hk2` 保存记录的 `jump_alias` 为空，按server-access既定流程不能从普通主机清单自动挑跳板；显式jump调用返回 `Expected one registered host for ''; found 0`。没有再改主机凭据/路由或执行生产SQL。版本、409迁移和来源站点/组当前数据仍待为hk2配置经确认的跳板映射后只读核验；此前生产SQL只能作为历史快照。
