@@ -3,8 +3,7 @@
 <!-- resume:start -->
 P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 F0/12-12：上次SSH核为.3；今公网health/login=200，hk2版本/DB待SSH。
-F3/12-10：5179管理员台/诊断验收；非生产。
-12-12：C1.2函数隔离/D4渠道文本价验；20/28；PR18待审、生产.3。
+12-12：20/28；E2.1 go test integration -run TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup → pass 11.735s；PR18草稿；hk2跳板待映射。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -26,7 +25,7 @@ F3/12-10：5179管理员台/诊断验收；非生产。
 | M1/M15 | done | 死码清理；用量日志8份70列清单归一，聚焦回归通过 |
 | M2 | done | 历史断言/错误处理/静态修复已验 |
 | M2.1 | done | 全仓/race/静态与PR10生产验收见DECISIONS |
-| M3 | done | WinSock持久故障识别与5轮真实备用链通过，超时/重置不误判 |
+| M3 | done | WinSock备用链5轮通过；超时/重置不误判 |
 | M4 | done | 三处原子持久化/22项Win修复；双平台已验 |
 | M5 | done | 生产依赖及兼容测试边界已验；lint/负例通过 |
 | M6/M7/M10/M13 | done | 4个假成功/重复入口删；引用0，回归/vet见DECISIONS |
@@ -35,7 +34,7 @@ F3/12-10：5179管理员台/诊断验收；非生产。
 | M9 | done | 兑换码状态/类型/面值统计；回归/vet通过 |
 | M11 | done | 用户周期用量聚合；校验/缺依赖拒绝及回归/vet通过 |
 | M12 | done | 代理/realtime假零值与假成功已删；未支持路由501，回归/vet通过 |
-| M14 | done | 9旧镜像回收+8.04GiB；.7/.6/容器/回滚/数据不变，健康200 |
+| M14 | done | 旧镜像回收8.04GiB；数据未变，回滚/健康见DECISIONS |
 | D4 | in_progress | 文本/映射成本已验；账号/响应/WS/工具/媒体待核 |
 | D5 | in_progress | D5.4.6–.13已验；工具往返/供货组/缓存域待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
@@ -55,7 +54,7 @@ F3/12-10：5179管理员台/诊断验收；非生产。
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.9 | done | 来源auto、分页、回退；v5期限/队列推进已验 |
-| D7.4-E2 | partial | 上次SQL无409/来源记录；7d 23,528条/8账号；PG读模型+管理员HTTP隔离集成过；生产SSH待路由 |
+| D7.4-E2 | partial | 7d 23,528/8账号；PG读模型+HTTP双态隔离集成过；生产待hk2跳板映射 |
 | D7.4-A2 | in_progress | 固定组选路/组内切号/目录已验。供应商实证与产品消费待验 |
 | D7.4-F0 | done | hk2 12/10：.3、6容器健康、HTTP200、来源表=0；详DECISIONS |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |

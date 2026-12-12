@@ -7725,3 +7725,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 补充一个外部包隔离集成测试，沿真实 handler → 管理 service → PostgreSQL 查询路径建立供应商请求收据/账单与本地销售组，断言管理员快照只返回收据核对出的供应组号；超出 JS 安全整数范围的ID仍为精确字符串，不能输出本地销售组号或凭据。测试仅造隔离数据，不改运行代码、生产数据或发模型/媒体请求。
 - 验证：`go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup$' -count=1 -timeout=5m` → `ok github.com/Wei-Shaw/sub2api/internal/repository 11.488s`；`gofmt`、`git diff --check`退出0。TestMain/Testcontainers正常回收本次容器；盘点未发现本次新增容器，之前创建的其他任务容器未触碰。
 - 今生产公网只读 `/health`、`/login`均200。`hk2`直连检查报 `Timeout opening channel`；已登记 `grass` 主机身份检查通过，但 `hk2` 保存记录的 `jump_alias` 为空，按server-access既定流程不能从普通主机清单自动挑跳板；显式jump调用返回 `Expected one registered host for ''; found 0`。没有再改主机凭据/路由或执行生产SQL。版本、409迁移和来源站点/组当前数据仍待为hk2配置经确认的跳板映射后只读核验；此前生产SQL只能作为历史快照。
+
+## 2026-12-12 — D7.4-E2.1 管理员HTTP verified/pending 双态读回
+
+- 将上述外部包隔离集成用例扩展为两条同账号请求：第一条有最终上游成功收据和供应商账单，返回精确字符串组号 `9007199254740993`；第二条缺少可信收据，HTTP状态为 `pending` 且 `supplier_group_id` 为空。两条本地账单都不能把下游销售 `usage_logs.group_id` 当成上游组证据；响应不泄露 fixture 凭据。首轮新增夹具运行暴露利润对账计数预期遗漏一条 unmatched 请求，调整为 `Matched=1, Unmatched=1` 后最终通过。
+- 最终验证：`go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup$' -count=1 -timeout=5m` → `ok github.com/Wei-Shaw/sub2api/internal/repository 11.735s`；`gofmt`、`git diff --check`退出0。Docker Testcontainers 本次正常回收；按 `docker ps -a --filter label=org.testcontainers` 检查没有本轮容器，列出的均为更早日期的容器。未运行CI、未发模型/媒体请求、未写生产。
+- 生产通路状态未变：只读读取本机已登记的 `hk2` 连接记录，`preferred_route=direct`、`jump_alias` 为空，最后验证时间为 2026-12-12 17:53:44；不自动选择 `grass` 或其他主机为跳板。PR #18 在 `a5116107/ransub2api` 仍为 OPEN draft、无审核结论。本地管理员HTTP双态验收已完成；D7.4-E2整体仍partial，等待已确认的hk2跳板映射后再读生产版本、迁移与真实来源组映射。

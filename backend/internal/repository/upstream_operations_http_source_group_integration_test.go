@@ -36,7 +36,7 @@ func TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup(t *testin
 	require.NoError(t, err)
 
 	const providerKeyID int64 = 11
-	var accountID, userID, apiKeyID, localSalesGroupID, usageID int64
+	var accountID, userID, apiKeyID, localSalesGroupID, usageID, pendingUsageID int64
 	require.NoError(t, db.QueryRow(`INSERT INTO accounts(name,type,platform,extra,credentials)
 		SELECT $2,'apikey','openai',jsonb_build_object('provider_binding',jsonb_build_object('provider_id',$1::bigint,'key_id',$3::text,'provider_revision',p.revision)),
 		jsonb_build_object('base_url',rtrim(p.base_url,'/'),'api_key','fixture-only') FROM mature_providers p WHERE p.id=$1 RETURNING id`, providerID, "source-http-account-"+uuid.NewString(), fmt.Sprint(providerKeyID)).Scan(&accountID))
@@ -50,6 +50,8 @@ func TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup(t *testin
 	const requestID = "source-http-request"
 	require.NoError(t, db.QueryRow(`INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,upstream_request_id,model,requested_model,upstream_model,service_tier,input_tokens,output_tokens,actual_cost,total_cost,group_id,created_at)
 		VALUES($1,$2,$3,'local-source-http-bill',$4,'public-model','public-model','wire-model','priority',7,3,1,2,$5,$6) RETURNING id`, userID, apiKeyID, accountID, requestID, localSalesGroupID, at).Scan(&usageID))
+	require.NoError(t, db.QueryRow(`INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,upstream_request_id,model,requested_model,upstream_model,service_tier,input_tokens,output_tokens,actual_cost,total_cost,group_id,created_at)
+		VALUES($1,$2,$3,'local-source-http-pending','source-http-pending','public-model','public-model','wire-model','priority',7,3,1,2,$4,$5) RETURNING id`, userID, apiKeyID, accountID, localSalesGroupID, at.Add(time.Second)).Scan(&pendingUsageID))
 
 	keyFingerprint := config.UpstreamKeyFingerprint("fixture-only")
 	modelDigest := sha256.Sum256([]byte("wire-model"))
@@ -72,7 +74,7 @@ func TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup(t *testin
 		CreatedAt: at, Amount: "0.01", ReportedGroupID: supplierGroupID, RequestedModel: "wire-model",
 	}})
 	require.NoError(t, err)
-	require.Equal(t, service.ProviderProfitSyncResult{Matched: 1}, synced)
+	require.Equal(t, service.ProviderProfitSyncResult{Matched: 1, Unmatched: 1}, synced)
 
 	handler := admin.NewChannelHandler(service.NewChannelService(channelRepo, nil, nil, nil, nil), nil, nil)
 	router := gin.New()
@@ -100,10 +102,24 @@ func TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup(t *testin
 	}
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	require.Equal(t, "ready", body.Data.SourceUsage.Status)
-	require.Len(t, body.Data.SourceUsage.Data.Rows, 1)
-	row := body.Data.SourceUsage.Data.Rows[0]
-	require.Equal(t, "verified", row.SupplierGroupStatus)
-	require.NotNil(t, row.SupplierGroupID)
-	require.Equal(t, fmt.Sprint(supplierGroupID), *row.SupplierGroupID)
-	require.Equal(t, 1, row.Requests)
+	require.Len(t, body.Data.SourceUsage.Data.Rows, 2)
+	verified, pending := false, false
+	for _, row := range body.Data.SourceUsage.Data.Rows {
+		switch row.SupplierGroupStatus {
+		case "verified":
+			require.NotNil(t, row.SupplierGroupID)
+			require.Equal(t, fmt.Sprint(supplierGroupID), *row.SupplierGroupID)
+			require.Equal(t, 1, row.Requests)
+			verified = true
+		case "pending":
+			require.Nil(t, row.SupplierGroupID)
+			require.Equal(t, 1, row.Requests)
+			pending = true
+		default:
+			t.Fatalf("unexpected supplier-group status %q", row.SupplierGroupStatus)
+		}
+	}
+	require.True(t, verified)
+	require.True(t, pending)
+	require.NotZero(t, pendingUsageID)
 }
