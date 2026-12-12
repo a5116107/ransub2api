@@ -7714,3 +7714,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 当前公网只读 GET `/health`=200（0.476489s）、`/login`=200（0.293797s）。这只证明入口可响应，不能证明版本、迁移或已登录业务流程。
 - 当前 `hk2` SSH 续核：直连被重置，SOCKS 路由在 SSH banner 断开；jump 路由因未登记跳板而没有执行。此次未取得生产SQL结果。上一条成功SQL仍是唯一生产数据库证据（当时409未应用、来源站点/组/成员表为空），不推断为当前状态；生产版本及供应组映射需等 SSH 通路恢复后再核。PR18审核/合并与发布仍未执行。
 - 临时编译产物仍在 `C:\Users\Administrator\AppData\Local\Temp\sub2api-upstream-operations-integration.test.exe`；本次只读核验大小226100736字节，之前记录的226101760字节为旧快照。宿主此前拒绝删除，遵守拒绝且不改用其他方式绕过。D7.4-E2整体仍partial：读模型集成已过，真实生产上游组关联尚未验收。
+
+## 2026-12-12 — 回收 D7.4-E2 失败运行的 Testcontainers 残留
+
+- 按已记录的失败运行身份复核容器 `096356fe6d886150f7c2029792270b140bbd8d4bdc40321c7a0b1321a8c2550e`：Testcontainers Go标签、创建时间 `2026-12-12T12:36:20Z`、状态 `created`（从未启动），镜像 `postgres:18.1-alpine3.23`。其匿名卷 `48543d7be89fff2ccada9629b02e1b20ecf65736a6215efff0d63c798bbc2d8a` 仅被此容器引用，Docker报告0B；没有业务数据或运行消费者。
+- 仅执行 `docker rm -v 096356fe6d886150f7c2029792270b140bbd8d4bdc40321c7a0b1321a8c2550e`；退出0。随后 `docker inspect` 与 `docker volume inspect` 均确认对象不存在。其他测试容器、镜像、共享缓存及运行服务未触碰；本次Docker记录可回收容器/卷空间为0B。Temp集成EXE仍受宿主删除拒绝保护，未尝试绕过。

@@ -96,4 +96,4 @@ F3/12-10：5179管理员台/诊断验收；非生产。
 - Windows符号链接待宿主开放；Linux已过。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
-- 宿主拒删旧资源、`frontend/tmp/e2-user-usage`(3543726B)及Temp集成EXE；详DECISIONS，待宿主释放。
+- 本轮Testcontainers残留容器/匿名卷已清；`frontend/tmp/e2-user-usage`(3543726B)及Temp集成EXE仍待宿主释放，详DECISIONS。
