@@ -1,24 +1,68 @@
 export default {
   groupCacheTest: {
   upstream: {
+    capability: '检测哪种请求',
+    capabilityText: '纯文本请求',
+    capabilityFunction: '带客户端函数定义的请求',
+    functionBoundary: '只检测携带固定函数定义时的缓存；不执行工具，不代表工具往返通过或模型验真通过。仅支持原生 OpenAI Responses HTTP／WS。',
+    current: {
+      "observation_current": "本次观测仍在有效期内（不是缓存存活或调度资格）",
+      "not_reviewed": "当前观测待核，仅保留历史结果",
+      "historical_only": "仅作历史记录，未声明观测有效期",
+      "rule_paused": "检测规则已暂停，原观测不再作为当前依据",
+      "rule_changed": "检测规则已变化，等待新观测",
+      "route_unconfirmed": "当前线路待核，原观测仅供参考",
+      "route_changed": "Key或线路已变化，等待新观测",
+      "account_unavailable": "账号当前不可用，仅保留历史",
+      "measurement_unconfirmed": "观测或物理证据不完整，当前待核",
+      "measurement_expired": "观测已过期，等待新检测",
+      "measurement_superseded": "已有更新的检测尝试，原结果仅保留为历史",
+      "measurement_running": "新检测进行中，暂不沿用旧结论"
+},
+    "schedule": {
+      "lifetime": "观测有效期（秒）",
+      "lifetimeHint": "0仅保留历史；60–604800秒内核对当前规则、线路与最新检测。不代表缓存存活时间或高缓存资格。",
+      "title": "上游缓存定时检测",
+      "hint": "固定当前上游账号和所选模型，每次检测一次首轮与多次暖轮。只记录缓存观测，不恢复账号或执行质量处罚；费用计入原检测预算。",
+      "invalidInput": "请检查参数：模型最多100字节、暖轮1–5次、间隔0–10秒、前缀16–128块、单轮10–120秒；含全部调用及等待的最长时间须在9分钟内。",
+      "observation": "缓存观测（非质量结论）",
+      "notObserved": "这条记录尚无有效缓存检测结果，不视为通过。",
+      "invalidResult": "记录的缓存证据不完整、相互矛盾或不属于当前账号/模型，暂不展示比例。"
+    },
+    "thinkingBudget": "思考预算 {tokens} Token",
     "title": "指定上游 Key / 模型缓存探测",
-    "description": "直接检测一个上游账号的原始缓存回报，不经过下游分组调度，不使用下游 Key。协议沿账号现有 HTTP 配置，过程中不换账号。",
+    "description": "直接检测指定 OpenAI、Claude 或 Gemini 上游，不经过下游分组或 Key。新版计划沿账号当前 HTTP 或原生 WebSocket，冷暖轮次保持同一账号且不重发；旧计划不自动升级。Claude 只缓存合成公开前缀；Gemini 观察隐式缓存，不创建显式缓存对象。",
     "account": "上游账号（本地 ID）",
-    "selectAccount": "选择原生 OpenAI API Key 账号",
+    "selectAccount": "选择原生 OpenAI / Claude / Gemini API Key 账号",
     "intervals": "各暖轮间隔（秒，逗号分隔）",
     "prefix": "公共前缀块数（不是 Token 数）",
     "timeout": "单轮超时（秒）",
-    "search": "筛选账号（最多显示 100 条）",
-    "limits": "发送 2–6 次可能计费的调用，每轮输出上限 256。间隔从上一轮完成后计时，支持 0–10 秒。每次调用沿原预算计量；失败、缺失 usage、改线或预算不足即停。取消前已处理的调用仍可能计费。",
+    "search": "筛选账号（每厂商最多显示 100 条）",
+    "limits": "发送 2–6 次可能计费的调用，OpenAI/Claude 每轮输出上限 256；Gemini 思考与输出共享上限，数值思考预算加 256，其他为 4096。间隔从上一轮完成后计时，支持 0–10 秒。每次调用沿原预算计量；失败、缺失 usage、改线或预算不足即停。取消前已处理的调用仍可能计费。",
     "coverage": "暖轮覆盖 {observed} / {planned}",
     "requestRate": "请求命中率",
     "tokenRate": "Token 缓存读取占比",
     "boundary": "来源：合成探测的上游原始 usage。仅为所选配置线路的本次观测；供应商实际组、模型身份、跨 Key 缓存域和存活期限未验证，不授予高缓存调度资格。原下游测试和账单保持独立。",
-    "interval": "本轮等待",
+    "interval": "设置等待",
+    "physicalIdle": "实际空闲",
+    "physicalAt": "本机 HTTP 开始 / 正文结束",
+    "readRoute": {
+      "route_matches": "读取时配置线路仍一致；不代表当前缓存仍可复用或允许调度。核对时间",
+      "route_changed": "配置线路已变，旧缓存观测不代表当前 Key 或线路。核对时间",
+      "connection_changed": "连接已变，旧缓存观测不代表当前连接。核对时间",
+      "account_unavailable": "账号已不可用，仅保留历史缓存观测。核对时间",
+      "connection_unavailable": "连接已不可用，仅保留历史缓存观测。核对时间",
+      "route_not_observed": "未采集可复核的历史线路证明；只显示当时观测，不判断当前缓存。",
+      "invalid_route_evidence": "历史线路证明不完整或与记录不符，仅保留原观测。核对时间"
+    },
+    "reuse": {
+      "observed": "本机观测：空闲约 {seconds} 秒后仍有缓存读取（{measured} 次暖轮中 {hits} 次读取）。不是供应商 TTL，也不代表跨 Key 共享。",
+      "noHit": "本机已测最长空闲约 {seconds} 秒，本次 {measured} 次暖轮均未读取缓存；这不代表缓存已过期。",
+      "unknown": "实际空闲复用尚未确认：旧记录未采集，或本轮的完整同路时序不足；不使用设置等待时间补算。"
+    },
     "scope": "实际出站范围",
     "source": "原始计数来源 / 状态",
     "observedAt": "实际开始 / 完成",
-    "budget": "预算范围 {scope} 已延期，可重试时间：{at}",
     "loadError": "账号加载失败，请刷新重试。",
     "runError": "本次探测未完成，请核对账号支持范围、计量预算和网络后重新探测。",
     "stopped": "探测已停止；已发生的调用仍按原预算结算。",
@@ -35,7 +79,9 @@ export default {
     },
     "route": {
       "not_observed": "同路证据尚未确认",
-      "same_configured_route": "已核对同一配置线路"
+      "same_configured_route": "已核对同一配置线路",
+      "changed": "本轮配置已变化，缓存对比已撤下",
+      "unconfirmed": "线路复核未完成，缓存对比待核"
     },
     "states": {
       "running": "检测中",
@@ -46,11 +92,12 @@ export default {
       "stopped": "已停止"
     },
     "reasons": {
+      "unsupported_route": "检测已延期：旧计划仅支持 HTTP，或当前账号不在原生缓存检测范围。业务配置不变。",
       "collecting": "正在采集",
       "completed_observations": "所有计划轮次已有有效同路观测",
       "usage_observed": "有效原始 usage",
       "usage_not_observed": "原始缓存 usage 缺失或无效",
-      "route_changed": "账号、凭据或线路变更，后续未发送",
+      "route_changed": "账号、凭据或线路已变化，本轮对比已撤下",
       "scope_or_identity_unconfirmed": "最终凭据、范围或物理发送证据未确认",
       "scope_changed": "模型、协议或档位范围变更",
       "account_unavailable": "权威账号读取失败",
@@ -113,7 +160,7 @@ export default {
   "affinityRequested": "本次探测请求了固定会话；质量、可用与倍率限制仍生效。",
   "affinityUnknown": "历史记录未确认是否请求固定会话。",
   "repeatCompletion": "完整重复轮次 {complete} / 计划 {expected}；首轮基线单列，不计入重复统计。",
-  "conclusionHint": "结论只描述此下游 Key 的接口报告。同账号不证明缓存域一致；结果不作为上游 Key 验真、真实采购缓存率或高缓存准入证明。缺少报告保持未知，账单缓存另按计费规则解释。",
+  "conclusionHint": "结论只描述此下游 Key 的接口报告。同账号不证明缓存域一致；结果不作为上游 Key 验真、真实供给缓存率或高缓存准入证明。缺少报告保持未知，账单缓存另按计费规则解释。",
   "verdict": {"running": "检测中", "failed": "请求失败", "stopped": "已停止", "insufficient": "证据不足", "partial": "报告不完整", "hit": "已观测缓存复用", "miss": "未观测缓存复用"},
   "affinityState": {"same_account": "关联账号一致", "changed_account": "检测中发生账号切换", "unknown": "归属证据不足"},
   "reconcile": "核对账单",

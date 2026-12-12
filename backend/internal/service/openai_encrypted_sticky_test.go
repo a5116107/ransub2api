@@ -29,7 +29,7 @@ func TestEncryptedHTTPLegacySelectionWaitsForSuccessfulHistoryAcceptance(t *test
 					require.NoError(t, svc.setStickySessionAccountID(t.Context(), &groupID, session, want, time.Hour))
 				}
 				ctx := WithOpenAIEncryptedReasoningAffinity(t.Context(), []byte(`{"input":[{"type":"reasoning","encrypted_content":"fixture-history"}]}`))
-				ctx = svc.WithOpenAIEncryptedSessionBinding(ctx, &groupID, session)
+				ctx = svc.WithOpenAISessionBinding(ctx, &groupID, session)
 				selection, err := svc.SelectAccountWithLoadAwareness(ctx, &groupID, session, "gpt-5.1", map[int64]struct{}{38101: {}})
 				require.NoError(t, err)
 				require.NotNil(t, selection)
@@ -38,7 +38,7 @@ func TestEncryptedHTTPLegacySelectionWaitsForSuccessfulHistoryAcceptance(t *test
 				require.Equal(t, want, cache.sessionBindings["openai:"+session], "selection must not commit a replacement before its response succeeds")
 				require.NoError(t, svc.BindStickySessionAfterProfitAdmission(ctx, &groupID, session, selection.Account.ID))
 				require.Equal(t, want, cache.sessionBindings["openai:"+session])
-				require.NoError(t, svc.BindOpenAIEncryptedSessionAfterSuccess(ctx, &groupID, session, selection.Account.ID))
+				require.NoError(t, svc.BindOpenAISessionAfterSuccess(ctx, &groupID, session, selection.Account.ID))
 				require.Equal(t, selection.Account.ID, cache.sessionBindings["openai:"+session])
 			})
 		}
@@ -53,7 +53,7 @@ func TestEncryptedHTTPBindingWaitsForSuccessfulHistoryAcceptance(t *testing.T) {
 				delete(f.cache.sessionBindings, "openai:rebind-session")
 			}
 			ctx := WithOpenAIEncryptedReasoningAffinity(t.Context(), []byte(`{"input":[{"type":"reasoning","encrypted_content":"synthetic-history"}]}`))
-			ctx = f.service.WithOpenAIEncryptedSessionBinding(ctx, f.request.GroupID, f.request.SessionHash)
+			ctx = f.service.WithOpenAISessionBinding(ctx, f.request.GroupID, f.request.SessionHash)
 			f.request.EncryptedReasoning = true
 			selected, _, err := f.scheduler.Select(ctx, f.request)
 			require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestEncryptedHTTPBindingWaitsForSuccessfulHistoryAcceptance(t *testing.T) {
 			require.Equal(t, want, f.cache.sessionBindings["openai:rebind-session"], "selection does not prove the replacement accepts the encrypted history")
 			require.NoError(t, f.service.BindStickySessionAfterProfitAdmission(ctx, f.request.GroupID, f.request.SessionHash, selected.Account.ID))
 			require.Equal(t, want, f.cache.sessionBindings["openai:rebind-session"], "slot admission is not a successful response either")
-			require.NoError(t, f.service.BindOpenAIEncryptedSessionAfterSuccess(ctx, f.request.GroupID, f.request.SessionHash, selected.Account.ID))
+			require.NoError(t, f.service.BindOpenAISessionAfterSuccess(ctx, f.request.GroupID, f.request.SessionHash, selected.Account.ID))
 			require.Equal(t, selected.Account.ID, f.cache.sessionBindings["openai:rebind-session"], "only successful acceptance commits the replacement")
 		})
 	}
@@ -81,7 +81,7 @@ func TestEncryptedHTTPBindingKeepsOriginalObservationAcrossRetries(t *testing.T)
 			if state == "profit-gate" {
 				ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: *f.request.GroupID, platform: PlatformOpenAI, threshold: .5})
 			}
-			ctx = f.service.WithOpenAIEncryptedSessionBinding(ctx, f.request.GroupID, f.request.SessionHash)
+			ctx = f.service.WithOpenAISessionBinding(ctx, f.request.GroupID, f.request.SessionHash)
 			require.NoError(t, f.service.deleteStickySessionAccountID(ctx, f.request.GroupID, f.request.SessionHash))
 			require.Equal(t, int64(947101), f.cache.sessionBindings["openai:rebind-session"], "temporary ineligibility must not erase history affinity")
 			if state == "newer-success" {
@@ -100,7 +100,7 @@ func TestEncryptedHTTPBindingKeepsOriginalObservationAcrossRetries(t *testing.T)
 				ctx, cancel = context.WithCancel(ctx)
 				cancel()
 			}
-			require.NoError(t, f.service.BindOpenAIEncryptedSessionAfterSuccess(ctx, f.request.GroupID, f.request.SessionHash, 947102))
+			require.NoError(t, f.service.BindOpenAISessionAfterSuccess(ctx, f.request.GroupID, f.request.SessionHash, 947102))
 			want := int64(947102)
 			if state == "newer-success" {
 				want = 947103
@@ -116,11 +116,11 @@ func TestEncryptedHTTPBindingKeepsOriginalObservationAcrossRetries(t *testing.T)
 func TestEncryptedHTTPBindingDoesNotChangeOtherSessionsOrPlainRequests(t *testing.T) {
 	f := newStickyEscapeRebindFixture()
 	ctx := WithOpenAIEncryptedReasoningAffinity(t.Context(), []byte(`{"input":"plaintext"}`))
-	ctx = f.service.WithOpenAIEncryptedSessionBinding(ctx, f.request.GroupID, f.request.SessionHash)
+	ctx = f.service.WithOpenAISessionBinding(ctx, f.request.GroupID, f.request.SessionHash)
 	require.NoError(t, f.service.BindStickySessionAfterProfitAdmission(ctx, f.request.GroupID, f.request.SessionHash, 947102))
 	require.Equal(t, int64(947102), f.cache.sessionBindings["openai:rebind-session"], "ordinary requests retain the original eager binding")
 	ctx = WithOpenAIEncryptedReasoningAffinity(t.Context(), []byte(`{"input":[{"type":"reasoning","encrypted_content":"synthetic"}]}`))
-	ctx = f.service.WithOpenAIEncryptedSessionBinding(ctx, f.request.GroupID, f.request.SessionHash)
+	ctx = f.service.WithOpenAISessionBinding(ctx, f.request.GroupID, f.request.SessionHash)
 	require.NoError(t, f.service.BindStickySessionAfterProfitAdmission(ctx, f.request.GroupID, "different-session", 947103))
 	require.Equal(t, int64(947103), f.cache.sessionBindings["openai:different-session"])
 }

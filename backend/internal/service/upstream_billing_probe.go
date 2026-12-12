@@ -363,6 +363,7 @@ func ProvideUpstreamBillingProbeService(
 	budgetRepo MonitoringProbeBudgetRepository,
 	cnQuotaCycle *CNProviderBalanceCheckService,
 	ollamaUsage *OllamaCloudUsageService,
+	openCodeUsage *OpenCodeGoUsageService,
 	groupMonitor *ChannelMonitorV2Service,
 	idleProber *ChannelMonitorV3Prober,
 ) *UpstreamBillingProbeService {
@@ -371,6 +372,7 @@ func ProvideUpstreamBillingProbeService(
 	svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budgetRepo))
 	svc.MonitoringBudget().SetCNQuotaCycle(cnQuotaCycle)
 	svc.MonitoringBudget().SetOllamaUsage(ollamaUsage)
+	svc.MonitoringBudget().SetOpenCodeUsage(openCodeUsage)
 	svc.MonitoringBudget().SetResponsesCapability(accountTestService)
 	svc.MonitoringBudget().SetGroupProbeQueues(groupMonitor, idleProber)
 	svc.SetNewAPIAuthorization(newAPIRepo, encryptor, cfg != nil && cfg.Totp.EncryptionKeyConfigured)
@@ -657,12 +659,12 @@ func (s *UpstreamBillingProbeService) probeAccount(ctx context.Context, accountI
 }
 
 func (s *UpstreamBillingProbeService) probeScheduledAccount(ctx context.Context, accountID int64, intervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
-	return s.probeAccountWithMode(ctx, accountID, intervalMinutes, true)
+	return s.probeAccountWithMode(withAutomaticMonitoringProbe(ctx), accountID, intervalMinutes, true)
 }
 
 func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, accountID int64, intervalMinutes int, requireEnabled bool) (*UpstreamBillingProbeSnapshot, error) {
 	key := strconv.FormatInt(accountID, 10)
-	value, err, _ := s.probeGroup.Do(key, func() (any, error) {
+	value, err, _ := s.probeGroup.Do(monitoringProbeFlightKey(ctx, key), func() (any, error) {
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
@@ -689,6 +691,12 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 			if s.currentTime().Before(upstreamBillingProbeDueAt(account)) {
 				return nil, nil
 			}
+			priority := upstreamBillingProbePriority(account, s.currentTime())
+			review := time.Time{}
+			if priority.recheck {
+				review = priority.urgentAt
+			}
+			ctx = WithMonitoringProbeOrder(ctx, priority.dueAt, review)
 		}
 		snapshot, probeErr := s.probeLoadedAccount(ctx, account, intervalMinutes)
 		if ctx.Err() != nil {

@@ -23,3 +23,13 @@ frontend with the existing frontend build commands, then build the server
 from `backend` with `go build -tags embed ./cmd/server`. Keep the local
 `backend/third_party/glebarez-go-sqlite` adapter in source distributions: it reuses
 Sub2API's modernc SQLite driver to avoid duplicate SQL driver registration.
+
+
+## ModelTrace v6
+
+The offline fingerprint implementation in `backend/internal/pkg/modeltrace` is
+ported from xqy2006/ModelTrace, commit
+`09a0ae5009d943aa6cb5dd3c914b83b7e70826ac`, under the MIT License.
+Copyright (c) 2026 xqy2006. The original license is retained at
+`backend/internal/pkg/modeltrace/LICENSE`; the pinned bank, source hashes and
+reference-fixture provenance are documented in that package's README.

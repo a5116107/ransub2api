@@ -23,6 +23,27 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+func TestAvailabilityWSProbeCountsPhysicalAttempts(t *testing.T) {
+	for _, children := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("children_%d", children), func(t *testing.T) {
+			now := time.Now()
+			attempts := []requesttiming.Attempt{{Kind: "egress", Number: 1, AccountID: 901}}
+			attempts[0].Route.Upstream = "websocket"
+			for i := 0; i < children; i++ {
+				attempts = append(attempts, requesttiming.Attempt{Kind: "egress", Number: i + 2, Parent: 1, AccountID: 901, Status: http.StatusSwitchingProtocols})
+			}
+			observation := &availabilityProbeObservation{snapshot: &requesttiming.Snapshot{Outcome: "success", Attempts: attempts}}
+			want := children
+			if want == 0 {
+				want = 1
+			}
+			require.Equal(t, want, availabilityProbeResult(now, now, observation, true, false, nil).AttemptCount)
+			observation.snapshot.Attempts = append(attempts, requesttiming.Attempt{Kind: "egress", Number: children + 2, AccountID: 901, Status: http.StatusOK})
+			require.Equal(t, want+1, availabilityProbeResult(now, now, observation, true, false, nil).AttemptCount, "a real HTTP fallback remains an additional attempt")
+		})
+	}
+}
+
 func TestAvailabilityWSProbeUsesConfiguredTransport(t *testing.T) {
 	var httpSends, wsSends atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +93,7 @@ func TestAvailabilityWSProbeUsesConfiguredTransport(t *testing.T) {
 	require.Zero(t, httpSends.Load(), "an ordinary HTTP pass is not WebSocket evidence")
 	probe := result.PelicanConfig.AvailabilityResult
 	require.Equal(t, "pass", probe.Status)
+	require.Equal(t, 1, probe.AttemptCount, "the logical WS wrapper is not a second physical attempt")
 	result.PelicanConfig.Quality = &QualityPolicy{Action: QualityActionObserveOnly, ExpectedAnswer: "42"}
 	recordQualityMeasurement(&ScheduledTestPlan{AccountID: account.ID, PelicanConfig: result.PelicanConfig}, result)
 	require.Equal(t, "pass", result.PelicanConfig.QualityMeasurement.Dimensions["reported_model"].Status)
@@ -190,7 +212,7 @@ func TestAvailabilityWSAdmissionScopeAndGrantRevision(t *testing.T) {
 }
 
 func TestAvailabilityWSProbeRequiresBoundPhysicalHandshake(t *testing.T) {
-	for _, name := range []string{"same", "same_api_key", "added_api_key", "changed_api_key", "missing_api_key", "duplicate_api_key", "empty_api_key", "initial_duplicate_api_key", "same_account", "added_account", "changed_account", "missing_account", "duplicate_account", "empty_account", "initial_duplicate_account", "redirect", "credential_rewrite", "host_rewrite", "missing_auth", "opaque_transport", "custom_dialer"} {
+	for _, name := range []string{"same", "same_api_key", "added_api_key", "changed_api_key", "missing_api_key", "duplicate_api_key", "empty_api_key", "initial_duplicate_api_key", "same_account", "added_account", "changed_account", "missing_account", "duplicate_account", "empty_account", "initial_duplicate_account", "redirect", "credential_rewrite", "host_rewrite", "missing_auth", "opaque_transport", "custom_dialer", "same_group", "changed_group", "missing_group", "added_group", "duplicate_group", "initial_duplicate_group", "invalid_group"} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if name == "redirect" && r.URL.Path == "/v1/responses" {
@@ -211,6 +233,12 @@ func TestAvailabilityWSProbeRequiresBoundPhysicalHandshake(t *testing.T) {
 				AuthConnectionID: "connection-a", AuthConnectionRevision: 7, Credentials: map[string]any{"api_key": "fixture"}}
 			target := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/responses"
 			headers := http.Header{"Authorization": {"Bearer fixture"}}
+			if name == "same_group" || name == "changed_group" || name == "missing_group" || name == "initial_duplicate_group" {
+				headers.Set(APIKeyGroupHeader, "2")
+			}
+			if name == "initial_duplicate_group" {
+				headers[strings.ToLower(APIKeyGroupHeader)] = []string{"2"}
+			}
 			if name == "same_api_key" || name == "changed_api_key" || name == "missing_api_key" || name == "initial_duplicate_api_key" {
 				headers.Set("X-Api-Key", "fixture-key")
 			}
@@ -233,6 +261,14 @@ func TestAvailabilityWSProbeRequiresBoundPhysicalHandshake(t *testing.T) {
 				wireHeaders.Del("Authorization")
 			}
 			switch name {
+			case "added_group", "changed_group":
+				wireHeaders.Set(APIKeyGroupHeader, "3")
+			case "missing_group":
+				wireHeaders.Del(APIKeyGroupHeader)
+			case "duplicate_group":
+				wireHeaders[APIKeyGroupHeader] = []string{"2", "2"}
+			case "invalid_group":
+				wireHeaders.Set(APIKeyGroupHeader, "02")
 			case "added_api_key", "changed_api_key":
 				wireHeaders.Set("X-Api-Key", "other-fixture-key")
 			case "missing_api_key":
@@ -295,7 +331,7 @@ func TestAvailabilityWSProbeRequiresBoundPhysicalHandshake(t *testing.T) {
 			collector.WhenFinished(func(s requesttiming.Snapshot) { observation.snapshot = &s })
 			collector.Finish(http.StatusOK, false)
 			result := availabilityProbeResult(started, time.Now(), observation, true, false, nil)
-			if name == "same" || name == "same_api_key" || name == "same_account" {
+			if name == "same" || name == "same_api_key" || name == "same_account" || name == "same_group" {
 				require.Equal(t, "pass", result.Status)
 				require.NotEmpty(t, result.Scope.ConnectionScope)
 			} else {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -1064,7 +1065,8 @@ func TestOpenAIGatewayServiceRecordUsage_PrefersClientRequestIDOverUpstreamReque
 	ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "openai-client-stable-123")
 	err := svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
 		Result: &OpenAIForwardResult{
-			RequestID: "upstream-openai-volatile-456",
+			RequestID:       "upstream-openai-volatile-456",
+			UpstreamHeaders: http.Header{"X-Oneapi-Request-Id": {"oneapi-final-receipt-456"}},
 			Usage: OpenAIUsage{
 				InputTokens:  8,
 				OutputTokens: 4,
@@ -1074,7 +1076,7 @@ func TestOpenAIGatewayServiceRecordUsage_PrefersClientRequestIDOverUpstreamReque
 		},
 		APIKey:  &APIKey{ID: 10049},
 		User:    &User{ID: 20049},
-		Account: &Account{ID: 30049},
+		Account: &Account{ID: 30049, Type: AccountTypeAPIKey, Extra: map[string]any{"provider_binding": map[string]any{"site_type": "newapi"}}},
 	})
 
 	require.NoError(t, err)
@@ -1082,6 +1084,7 @@ func TestOpenAIGatewayServiceRecordUsage_PrefersClientRequestIDOverUpstreamReque
 	require.Equal(t, "client:openai-client-stable-123", billingRepo.lastCmd.RequestID)
 	require.NotNil(t, usageRepo.lastLog)
 	require.Equal(t, "client:openai-client-stable-123", usageRepo.lastLog.RequestID)
+	require.Equal(t, new("oneapi-final-receipt-456"), usageRepo.lastLog.UpstreamRequestID)
 }
 
 func TestOpenAIGatewayServiceRecordUsage_WSModePrefersUpstreamRequestIDOverClientRequestID(t *testing.T) {
@@ -1094,8 +1097,9 @@ func TestOpenAIGatewayServiceRecordUsage_WSModePrefersUpstreamRequestIDOverClien
 	ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "openai-ws-connection-123")
 	err := svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
 		Result: &OpenAIForwardResult{
-			RequestID:    "resp_openai_ws_turn_456",
-			OpenAIWSMode: true,
+			RequestID:       "resp_openai_ws_turn_456",
+			UpstreamHeaders: http.Header{"X-Oneapi-Request-Id": {"oneapi-ws-handshake"}},
+			OpenAIWSMode:    true,
 			Usage: OpenAIUsage{
 				InputTokens:  8,
 				OutputTokens: 4,
@@ -1105,7 +1109,7 @@ func TestOpenAIGatewayServiceRecordUsage_WSModePrefersUpstreamRequestIDOverClien
 		},
 		APIKey:  &APIKey{ID: 10050},
 		User:    &User{ID: 20050},
-		Account: &Account{ID: 30050},
+		Account: &Account{ID: 30050, Type: AccountTypeAPIKey, Extra: map[string]any{"provider_binding": map[string]any{"site_type": "newapi"}}},
 	})
 
 	require.NoError(t, err)
@@ -1113,6 +1117,7 @@ func TestOpenAIGatewayServiceRecordUsage_WSModePrefersUpstreamRequestIDOverClien
 	require.Equal(t, "resp_openai_ws_turn_456", billingRepo.lastCmd.RequestID)
 	require.NotNil(t, usageRepo.lastLog)
 	require.Equal(t, "resp_openai_ws_turn_456", usageRepo.lastLog.RequestID)
+	require.Nil(t, usageRepo.lastLog.UpstreamRequestID)
 }
 
 func TestOpenAIGatewayServiceRecordUsage_GeneratesRequestIDWhenAllSourcesMissing(t *testing.T) {

@@ -7,6 +7,13 @@ import (
 
 // PelicanTestConfig stores intelligence test inputs; a missing kind preserves legacy HTML plans.
 type PelicanTestConfig struct {
+	// Explicit native Messages speed; omission preserves the original request.
+	MessagesSpeed                     string                   `json:"messages_speed,omitempty"`
+	ModelTrace                        *ModelTraceProbeSettings `json:"modeltrace,omitempty"`
+	ModelTraceResult                  *ModelTraceResult        `json:"modeltrace_result,omitempty"`
+	CacheProbe                        *UpstreamCacheProbeInput `json:"cache_probe,omitempty"`
+	CacheProbeResult                  *UpstreamCacheProbeRun   `json:"cache_probe_result,omitempty"`
+	CacheProbeEvidenceValidForSeconds int                      `json:"cache_probe_evidence_valid_for_seconds,omitempty"`
 	// Opt-in per-run budget based only on actual upstream usage.
 	ToolCallTokenBudget int `json:"tool_call_token_budget,omitempty"`
 	// Zero preserves historical-only observations; never a dispatch policy.
@@ -93,13 +100,18 @@ type ScheduledTestPlan struct {
 
 // ScheduledTestResult represents a single test execution result.
 type ScheduledTestResult struct {
-	// Runtime-only queue accounting; never persisted or accepted as evidence.
+	// Runtime-only admission/queue state; never persisted as model evidence.
 	monitoringBudgetAdmitted bool
-	BudgetDeferral           *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
-	QualityRouteEvidence     *QualityRouteEvidence        `json:"-"`
+	// Set only by the native boundary after a recorded local denial and no
+	// physical admission. A default false admission flag is not zero-send proof.
+	monitoringBudgetDeniedBeforeSend bool
+	BudgetDeferral                   *MonitoringProbeBudgetDenial `json:"budget_deferral,omitempty"`
+	QualityRouteEvidence             *QualityRouteEvidence        `json:"-"`
 	// Derived for a detail read; never saved or accepted as rule configuration.
 	QualityMeasurementValidity *QualityMeasurementValidity `json:"quality_measurement_validity,omitempty"`
 	ToolCallValidity           *ToolCallProbeValidity      `json:"tool_call_validity,omitempty"`
+	CacheProbeValidity         *UpstreamCacheProbeValidity `json:"cache_probe_validity,omitempty"`
+	ModelTraceValidity         *ModelTraceProbeValidity    `json:"modeltrace_validity,omitempty"`
 	// Attempt-local Grok recovery evidence; never accepted from or stored in JSON.
 	grokRecovery *grokTestRecovery
 

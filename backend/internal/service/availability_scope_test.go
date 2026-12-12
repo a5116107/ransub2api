@@ -5,6 +5,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,8 +22,131 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service/basispoints"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
+
+func TestAvailabilityRoundFixedGroupPrivateProof(t *testing.T) {
+	fingerprint := sha256.Sum256([]byte("availability-group-route"))
+	for _, scenario := range []string{"same", "missing", "missing_sample", "old", "future", "other_account", "other_route", "other_connection", "other_revision", "other_scope", "public_json"} {
+		t.Run(scenario, func(t *testing.T) {
+			plan := pelicanPlan()
+			plan.PelicanConfig.ParallelCount = 2
+			first := availabilityAdmissionPass(plan.AccountID, plan.ModelID).Models[0].Decision
+			first.identityRoute = &QualityRouteEvidence{Version: QualityRouteEvidenceVersion, AccountID: plan.AccountID, Fingerprint: hex.EncodeToString(fingerprint[:])}
+			second := *first
+			secondRoute, secondScope := *first.identityRoute, *first.Scope
+			second.identityRoute, second.Scope = &secondRoute, &secondScope
+			switch scenario {
+			case "missing":
+				second.identityRoute = nil
+			case "old":
+				secondRoute.Version = 1
+			case "future":
+				secondRoute.Version++
+			case "other_account":
+				secondRoute.AccountID++
+			case "other_route":
+				secondRoute.Fingerprint = strings.Repeat("a", 64)
+			case "other_connection":
+				secondRoute.ConnectionID, secondRoute.ConnectionRevision = "other-grant", 1
+			case "other_revision":
+				secondRoute.ConnectionRevision++
+			case "other_scope":
+				secondScope.Model = "other-model"
+			case "public_json":
+				raw, err := json.Marshal(second)
+				require.NoError(t, err)
+				require.NotContains(t, string(raw), first.identityRoute.Fingerprint)
+				var decoded AvailabilityProbeResult
+				require.NoError(t, json.Unmarshal(raw, &decoded))
+				second = decoded
+			}
+			results := []*ScheduledTestResult{{PelicanConfig: &PelicanTestConfig{ModelID: plan.ModelID, AvailabilityResult: first}}}
+			if scenario != "missing_sample" {
+				results = append(results, &ScheduledTestResult{PelicanConfig: &PelicanTestConfig{ModelID: plan.ModelID, AvailabilityResult: &second}})
+			}
+			probe := availabilityRoundOutcomes(plan, results)[0].Probe
+			want := 0
+			if scenario == "same" {
+				want = QualityRouteEvidenceVersion
+			}
+			require.Equal(t, want, probe.RouteEvidenceVersionFor(plan.AccountID, fingerprint))
+			require.Zero(t, probe.RouteEvidenceVersionFor(plan.AccountID+1, fingerprint))
+			require.Zero(t, probe.RouteEvidenceVersionFor(plan.AccountID, [32]byte{}))
+		})
+	}
+}
+
+func TestAvailabilityNativePrivateGroupProof(t *testing.T) {
+	for _, transport := range []string{"messages", "messages-bearer", "gemini"} {
+		scenarios := []string{"same", "wrong_group", "missing_group", "rewritten_group", "duplicate_group"}
+		if transport == "gemini" {
+			scenarios = []string{"same", "unexpected_group"}
+		}
+		for _, scenario := range scenarios {
+			t.Run(transport+"/"+scenario, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
+				t.Cleanup(server.Close)
+				account := &Account{ID: 91, Platform: PlatformAnthropic, Type: AccountTypeAPIKey,
+					Credentials: map[string]any{"api_key": "availability-native-fixture", "base_url": server.URL,
+						"header_override_enabled": true, "header_overrides": map[string]any{APIKeyGroupHeader: "2"}}}
+				path, payload := "/v1/messages?beta=true", `{"model":"claude-sonnet-4-6","stream":true,"max_tokens":256,"messages":[{"role":"user","content":"fixture"}]}`
+				switch transport {
+				case "messages-bearer":
+					account.Extra = map[string]any{"anthropic_apikey_auth_scheme": AnthropicAPIKeyAuthSchemeAuthorizationBearer}
+				case "gemini":
+					account.Platform = PlatformGemini
+					path, payload = "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", `{"contents":[{"role":"user","parts":[{"text":"fixture"}]}],"generationConfig":{}}`
+				}
+				fingerprint, valid := AvailabilityPreparedRouteFingerprint(account)
+				require.True(t, valid)
+				started := time.Now()
+				observation := &availabilityProbeObservation{}
+				collector := requesttiming.New(started, 0)
+				collector.WhenFinished(func(snapshot requesttiming.Snapshot) { observation.snapshot = &snapshot })
+				ctx := context.WithValue(requesttiming.With(t.Context(), collector), availabilityProbeSnapshotKey{}, observation)
+				request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, strings.NewReader(payload))
+				require.NoError(t, err)
+				if transport == "gemini" {
+					request.Header.Set("X-Goog-Api-Key", account.GetCredential("api_key"))
+				} else {
+					setAnthropicAPIKeyAuthHeader(request.Header, account, account.GetCredential("api_key"), server.URL)
+					request.Header.Set(APIKeyGroupHeader, "2")
+				}
+				switch scenario {
+				case "wrong_group", "unexpected_group":
+					request.Header.Set(APIKeyGroupHeader, "3")
+				case "missing_group":
+					request.Header.Del(APIKeyGroupHeader)
+				case "duplicate_group":
+					request.Header.Add(APIKeyGroupHeader, "2")
+				}
+				upstream := timedAccountTestUpstream(&bpsTestUpstream{send: func(req *http.Request, _ string) (*http.Response, error) {
+					response, sendErr := server.Client().Do(req)
+					if response != nil && scenario == "rewritten_group" {
+						response.Request.Header.Set(APIKeyGroupHeader, "3")
+					}
+					return response, sendErr
+				}}, account)
+				response, err := upstream.Do(request, "", account.ID, 1)
+				require.NoError(t, err)
+				_, err = io.ReadAll(response.Body)
+				require.NoError(t, err)
+				require.NoError(t, response.Body.Close())
+				requesttiming.Outcome(ctx, "success", false)
+				collector.Finish(http.StatusOK, false)
+				probe := availabilityProbeResult(started, time.Now(), observation, true, false, nil)
+				want := 0
+				if scenario == "same" {
+					want = QualityRouteEvidenceVersion
+				}
+				require.Equal(t, want, probe.RouteEvidenceVersionFor(account.ID, fingerprint))
+				require.Nil(t, probe.route, "availability does not expand quality's native protocol support")
+			})
+		}
+	}
+}
 
 func TestAvailabilityResponsesOutputNeverBorrowsPlainTextObservation(t *testing.T) {
 	plain := []byte(`{"model":"gpt-fixture","input":"hello"}`)
@@ -311,6 +436,61 @@ func TestAvailabilityMessagesScopeMatchesOnlyObservedCapabilities(t *testing.T) 
 	second, err := sjson.SetBytes(first, "thinking.budget_tokens", 4096)
 	require.NoError(t, err)
 	require.NotEqual(t, availabilityScopeForRequest(newRequest(first), first), availabilityScopeForRequest(newRequest(second), second), "different thinking budgets never share evidence")
+}
+
+func TestAvailabilityMessagesSpeedScope(t *testing.T) {
+	base := `{"model":"claude-opus-5","messages":[{"role":"user","content":"scope"}],"stream":true}`
+	parse := func(body string) *AvailabilityRequestScope {
+		request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", strings.NewReader(body))
+		return availabilityScopeForRequest(request, []byte(body))
+	}
+	plain := parse(base)
+	require.NotNil(t, plain)
+	for _, speed := range []string{"standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			body, err := sjson.Set(base, "speed", speed)
+			require.NoError(t, err)
+			scope := parse(body)
+			require.NotNil(t, scope, "explicit native speed must have its own exact scope")
+			require.NotEqual(t, plain, scope, "unspecified speed never grants an explicit speed")
+			require.Greater(t, scope.Version, availabilityClientFunctionScopeVersion, "old readers must reject speed instead of dropping it")
+			require.True(t, availabilityEvidenceScopeShapeKnown(*scope))
+			stored, err := json.Marshal(scope)
+			require.NoError(t, err)
+			require.Equal(t, speed, gjson.GetBytes(stored, "speed").String())
+		})
+	}
+	for _, speed := range []string{`null`, `""`, `"FAST"`, `" fast "`, `"priority"`, `true`, `1`, `{}`} {
+		require.Nil(t, parse(strings.TrimSuffix(base, "}")+`,"speed":`+speed+`}`), speed)
+	}
+	require.Nil(t, parse(strings.TrimSuffix(base, "}")+`,"speed":"fast","speed":"standard"}`))
+}
+
+func TestAvailabilityMessagesSpeedRulesDoNotRevokeEachOther(t *testing.T) {
+	account := &Account{ID: 901, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+	for _, speed := range []string{"standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", nil)
+			scope := availabilityScopeForRequest(request, []byte(`{"model":"target","messages":[{"role":"user","content":"probe"}],"stream":true,"speed":"`+speed+`"}`))
+			require.NotNil(t, scope)
+			good := availabilityAdmissionPass(account.ID, "target")
+			good.MessagesSpeed, good.Models[0].Decision.Scope = &speed, scope
+			otherSpeed := "standard"
+			if speed == otherSpeed {
+				otherSpeed = "fast"
+			}
+			other := availabilityAdmissionPass(account.ID, "target")
+			other.MessagesSpeed, other.Enabled = &otherSpeed, false
+			at := good.EvaluatedAt.Add(time.Second)
+			out := AssessAvailabilityScopeEvidence(account, scope, []*AvailabilityReport{good, other}, at)
+			require.Equal(t, "pass", out.Status)
+			require.Equal(t, 1, out.RuleCount)
+			other.MessagesSpeed = &speed
+			require.Equal(t, "unknown", AssessAvailabilityScopeEvidence(account, scope, []*AvailabilityReport{good, other}, at).Status, "a paused rule of this speed still denies the request")
+			other.MessagesSpeed = nil
+			require.Equal(t, "unknown", AssessAvailabilityScopeEvidence(account, scope, []*AvailabilityReport{good, other}, at).Status, "an old or unbound report does not become unrelated evidence")
+		})
+	}
 }
 
 func TestAvailabilityBPSProbeScopeAndAdmission(t *testing.T) {

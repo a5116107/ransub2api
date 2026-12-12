@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '../../client'
 import { sourceMonitoringCommand, readProcurementSourceMonitoring } from '../procurementSources'
 import type { ProcurementPreview } from '../procurementCatalog'
+import { previewProcurementManagement, saveProcurementManagement } from '../procurementCatalog'
 import { sourceTrafficFixture } from './sourceTraffic.fixture'
+import { upstreamCacheResult, upstreamMessagesCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
+import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
 import { listProcurementSources, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
 
 vi.mock('../../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
@@ -21,6 +24,28 @@ const quotation = (): UpstreamGroupCatalogView => ({ version: 1, account_id: 9, 
 beforeEach(() => vi.resetAllMocks())
 afterEach(() => vi.restoreAllMocks())
 
+describe('saved-authority manual confirmation transport', () => {
+  it('requests expanded sources explicitly, without widening the legacy request shape', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { version: 7 } })
+    const signal = new AbortController().signal
+    await previewProcurementManagement(2, 'sources', signal)
+    expect(apiClient.post).toHaveBeenCalledWith('/admin/upstream-procurement/products/2/management/preview', { version: 2, prepare_auto: true, discover_sources: true }, { signal })
+  })
+  it.each(['saved', 'reconcile'] as const)('keeps %s previews distinct on the existing endpoint', async mode => {
+    vi.mocked(apiClient.post).mockResolvedValue({ data: { version: mode === 'saved' ? 3 : 4 } })
+    const signal = new AbortController().signal
+    await previewProcurementManagement(2, mode, signal)
+    expect(apiClient.post).toHaveBeenCalledWith('/admin/upstream-procurement/products/2/management/preview', mode === 'saved' ? { review_saved: true } : { reconcile_saved: true }, { signal })
+  })
+  it('sends the short-lived confirmation without submitting account scopes or computed verdicts', async () => {
+    vi.mocked(apiClient.put).mockResolvedValue({ data: { version: 2 } })
+    const signal = new AbortController().signal
+    const command = { version: 3 as const, mode: 'reconcile' as const, expected_revision: 1, observed_at: '2026-12-05T00:00:00Z', fingerprint: 'a'.repeat(64) }
+    await saveProcurementManagement(2, command, signal)
+    expect(apiClient.put).toHaveBeenCalledWith('/admin/upstream-procurement/products/2/management', command, { signal })
+  })
+})
+
 function monitoringFixture(): ProcurementPreview {
   const observed = new Date().toISOString(), until = new Date(Date.now() + 60000).toISOString()
   const command = sourceMonitoringCommand(sourceFixture(), evidenceFixture().models.entries[0]!, true)
@@ -30,6 +55,186 @@ function monitoringFixture(): ProcurementPreview {
     availability_evidence: { version: 1, status: 'not_configured', reason: 'availability_not_configured', evaluated_at: observed, valid_until: null, rule_count: 0, confirmed_rules: 0 }
   }] }
 }
+
+describe('native Messages source declarations', () => {
+  it.each(['', 'level', 'budget'] as const)('carries the exact Gemini %s scope without borrowing other protocols', async mode => {
+    const evidence = evidenceFixture(), item = sourceFixture()
+    const entry = { ...evidence.models.entries[0]!, protocol: 'gemini_http', capability: 'text' as const, service_tier: 'unspecified', reasoning_effort: mode === 'level' ? 'high' : 'unspecified',
+      ...(mode ? { thinking_mode: mode } : {}), ...(mode === 'budget' ? { thinking_budget: -1 } : {}), protocol_options: 'a'.repeat(64) }
+    evidence.models.entries = [entry]
+    expect(validProcurementSourceEvidence(evidence)).toBe(true)
+    const command = sourceMonitoringCommand(item, entry, true)
+    expect(command.requests[0]!.scope).toMatchObject({ version: 2, protocol: 'gemini_http', protocol_options: entry.protocol_options })
+    const data = monitoringFixture()
+    data.results[0]!.scope = command.requests[0]!.scope
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    expect((await readProcurementSourceMonitoring(item, entry, true)).result.scope).toEqual(command.requests[0]!.scope)
+    for (const patch of [{ protocol_options: undefined }, { service_tier: 'priority' }, { speed: 'fast' }, { thinking_mode: 'adaptive' }, { thinking_mode: 'level', thinking_budget: 2 }, { thinking_mode: 'budget', thinking_budget: -2 }, { capability: 'client_function' }, { include_encrypted_content: true }, { model: 'other?model' }, { model: '...' }, { model: 'x'.repeat(129) }]) {
+      evidence.models.entries = [{ ...entry, ...patch } as typeof entry]
+      expect(validProcurementSourceEvidence(evidence), JSON.stringify(patch)).toBe(false)
+    }
+  })
+  it.each(['standard', 'fast'] as const)('preserves explicit %s speed and version in the original monitoring request', async speed => {
+    const evidence = evidenceFixture(), item = sourceFixture()
+    const entry = { ...evidence.models.entries[0]!, protocol: 'messages_http', capability: 'text' as const, service_tier: 'unspecified', speed, protocol_options: 'a'.repeat(64) }
+    evidence.models.entries = [entry]
+    expect(validProcurementSourceEvidence(evidence)).toBe(true)
+    const command = sourceMonitoringCommand(item, entry, true)
+    expect(command.requests[0]!.scope).toMatchObject({ version: 6, speed, service_tier: 'unspecified' })
+    const data = monitoringFixture()
+    data.results[0]!.scope = command.requests[0]!.scope
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const result = await readProcurementSourceMonitoring(item, entry, true)
+    expect(result.result.scope).toEqual(command.requests[0]!.scope)
+    for (const bad of [null, '', 'FAST', 'priority', true]) {
+      evidence.models.entries = [{ ...entry, speed: bad } as typeof entry]
+      expect(validProcurementSourceEvidence(evidence), String(bad)).toBe(false)
+    }
+    evidence.models.entries = [{ ...entry, protocol: 'responses_http' }]
+    expect(validProcurementSourceEvidence(evidence)).toBe(false)
+  })
+  it.each(['disabled', 'adaptive', 'enabled'] as const)('carries the exact %s thinking and protocol options to the original preview', async mode => {
+    const evidence = evidenceFixture(), item = sourceFixture()
+    const entry = { ...evidence.models.entries[0]!, protocol: 'messages_http', capability: 'text' as const, reasoning_effort: 'high', service_tier: 'unspecified',
+      thinking_mode: mode, ...(mode === 'enabled' ? { thinking_budget: 2048 } : {}), protocol_options: 'a'.repeat(64) }
+    evidence.models.entries = [entry]
+    expect(validProcurementSourceEvidence(evidence)).toBe(true)
+    for (const stream of [false, true]) {
+      const command = sourceMonitoringCommand(item, entry, stream)
+      expect(command.requests[0]!.scope).toMatchObject({ version: 2, protocol: 'messages_http', stream, thinking_mode: mode, protocol_options: entry.protocol_options })
+      if (mode === 'enabled') expect(command.requests[0]!.scope.thinking_budget).toBe(2048)
+    }
+    const data = monitoringFixture()
+    data.results[0]!.scope = sourceMonitoringCommand(item, entry, true).requests[0]!.scope
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const result = await readProcurementSourceMonitoring(item, entry, true)
+    expect(result.result.scope).toEqual(data.results[0]!.scope)
+    expect(result.result.qualification).toBe('not_evaluated')
+  })
+  it.each([
+    { thinking_mode: null }, { thinking_mode: 'unknown' }, { thinking_budget: 2048 },
+    { protocol_options: 'ABCDEF'.repeat(10) }, { protocol_options: undefined },
+    { capability: 'client_function' }, { reasoning_summary: 'auto' }, { service_tier: 'priority' }
+  ])('rejects an incoherent native declaration: %j', patch => {
+    const evidence = evidenceFixture()
+    evidence.models.entries = [{ ...evidence.models.entries[0]!, protocol: 'messages_http', capability: 'text', service_tier: 'unspecified', protocol_options: 'a'.repeat(64), ...patch } as typeof evidence.models.entries[number]]
+    expect(validProcurementSourceEvidence(evidence)).toBe(false)
+  })
+  it('keeps legacy native declarations unknown, rather than asserting complete scope', () => {
+    const evidence = evidenceFixture()
+    evidence.models.entries[0]!.protocol = 'messages_http'
+    evidence.models.entries[0]!.conclusion = 'unknown'
+    expect(validProcurementSourceEvidence(evidence)).toBe(true)
+    evidence.models.entries[0]!.conclusion = 'covered'
+    expect(validProcurementSourceEvidence(evidence)).toBe(false)
+  })
+})
+
+describe('registered-source behavioral fingerprint history', () => {
+  it.each(['matching', 'different', 'not-observed', 'expired', 'unknown'])('reads %s without invoking detection or awarding eligibility', async scenario => {
+    const data = monitoringFixture(), entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low' }
+    const { run, validity } = modelTraceScheduledFixture()
+    run.requested_model = entry.model
+    validity.evaluated_at = data.observed_at
+    run.observed_at = run.finished_at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    validity.valid_until = new Date(Date.parse(run.observed_at) + 3600000).toISOString()
+    if (scenario === 'unknown' || scenario === 'expired') { validity.state = 'unknown'; validity.reason = scenario === 'expired' ? 'measurement_expired' : 'measurement_unconfirmed' }
+    if (scenario === 'different') entry.reasoning_effort = 'high'
+    const row = data.results[0]!
+    row.scope = sourceMonitoringCommand(sourceFixture(), entry, true).requests[0]!.scope
+    row.modeltrace_observation = scenario === 'not-observed' ? { version: 1, status: 'not_observed', scope_status: 'unknown' } : {
+      version: 1, status: 'historical', scope_status: scenario === 'different' ? 'different' : 'matching', plan_id: 2, result_id: 3, started_at: run.observed_at, finished_at: run.finished_at, run, validity }
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = await readProcurementSourceMonitoring(sourceFixture(), entry, true)
+    expect(read.result.modeltrace_observation?.status).toBe(scenario === 'not-observed' ? 'not_observed' : 'historical')
+    expect(read.result.qualification).toBe('not_evaluated')
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+  it.each(['scope', 'identity', 'future-version', 'time', 'unconfirmed-source'])('rejects contradictory %s evidence', async scenario => {
+    const data = monitoringFixture(), entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low' }, { run, validity } = modelTraceScheduledFixture()
+    validity.evaluated_at = data.observed_at; run.requested_model = entry.model
+    run.observed_at = run.finished_at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    validity.valid_until = new Date(Date.parse(run.observed_at) + 3600000).toISOString()
+    const row = data.results[0]!
+    row.scope = sourceMonitoringCommand(sourceFixture(), entry, true).requests[0]!.scope
+    row.modeltrace_observation = { version: 1, status: 'historical', scope_status: 'matching', plan_id: 2, result_id: 3, started_at: run.observed_at, finished_at: run.finished_at, run, validity }
+    if (scenario === 'scope') entry.reasoning_effort = 'high'
+    if (scenario === 'identity') Object.assign(validity, { identity: 'verified' })
+    if (scenario === 'future-version') validity.version = 2
+    if (scenario === 'time') validity.evaluated_at = 'invalid'
+    if (scenario === 'unconfirmed-source') Object.assign(row.source_observation!, { state: 'source_unavailable', reason: 'mapping_paused', valid_until: null })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).rejects.toThrow()
+  })
+})
+
+describe('registered-source cache history', () => {
+  it.each(['standard', 'fast'] as const)('reads current %s cache evidence without borrowing a different speed', async speed => {
+    const data = monitoringFixture(), item = sourceFixture(), run = upstreamMessagesCacheResult()
+    const entry = { ...evidenceFixture().models.entries[0]!, protocol: 'messages_http', capability: 'text' as const,
+      service_tier: 'standard_only', reasoning_effort: 'unspecified', thinking_mode: 'disabled', protocol_options: 'a'.repeat(64), speed }
+    const at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    run.account_id = item.account_id; run.settings.model = entry.model; run.settings.speed = speed
+    run.started_at = run.finished_at = at
+    run.rounds.forEach(round => {
+      round.started_at = round.finished_at = at
+      Object.assign(round.scope!, { version: 6, speed })
+    })
+    data.results[0]!.scope = sourceMonitoringCommand(item, entry, true).requests[0]!.scope
+    Object.assign(data.results[0]!, { cache_probe_observation: { version: 1, status: 'historical', scope_status: 'matching', plan_id: 2, result_id: 3,
+      started_at: at, finished_at: at, run, validity: { version: 1, evaluated_at: data.observed_at, route: { status: 'matching', reason: 'route_matches' } } } })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = await readProcurementSourceMonitoring(item, entry, true)
+    expect(read.result.cache_probe_observation?.scope_status).toBe('matching')
+    expect(read.result.cache_probe_observation?.run?.token_hit_rate).toBe(.8)
+    expect(read.result.qualification).toBe('not_evaluated')
+    expect(read.result.source_observation?.dispatchable).toBe(false)
+    for (const wrongSpeed of ['', speed === 'standard' ? 'fast' : 'standard']) {
+      run.rounds.forEach(round => Object.assign(round.scope!, { version: wrongSpeed ? 6 : 2, speed: wrongSpeed || undefined }))
+      run.settings.speed = wrongSpeed || undefined
+      await expect(readProcurementSourceMonitoring(item, entry, true)).rejects.toThrow('Invalid source cache observation')
+    }
+  })
+  it.each(['matching', 'different', 'unknown', 'legacy-route', 'measured-miss', 'deferred', 'not-observed', 'invalid-record'])('keeps %s evidence historical and read-only', async scenario => {
+    const data = monitoringFixture(), entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'unspecified' }, run = upstreamCacheResult()
+    run.account_id = sourceFixture().account_id; run.settings.model = entry.model
+    const at = new Date(Date.parse(data.observed_at) - 1000).toISOString()
+    run.started_at = run.finished_at = at; run.rounds.forEach(round => { round.started_at = round.finished_at = at })
+    data.results[0]!.scope = sourceMonitoringCommand(sourceFixture(), entry, true).requests[0]!.scope
+    const cache = { version: 1, status: 'historical', scope_status: 'matching', plan_id: 2, result_id: 3, started_at: at, finished_at: at, run,
+      validity: { version: 1, evaluated_at: data.observed_at, route: { status: 'matching', reason: 'route_matches' } } }
+    if (scenario === 'different') cache.scope_status = 'different'
+    if (scenario === 'unknown') { cache.scope_status = 'unknown'; cache.validity.route = { status: 'unknown', reason: 'route_not_observed' } }
+    if (scenario === 'legacy-route') cache.validity.route = { status: 'unknown', reason: 'route_not_observed' }
+    if (scenario === 'measured-miss') { run.rounds.forEach(round => Object.assign(round.cache!, { hit: false, read_tokens: 0, read_ratio: 0 })); Object.assign(run, { verdict: 'no_hit_observed', request_hit_rate: 0, token_hit_rate: 0 }) }
+    if (scenario === 'deferred') { Object.assign(run, { status: 'deferred', reason: 'budget_deferred', verdict: 'insufficient', rounds: [], observed_warm_rounds: 0, route_continuity: 'not_observed', cold_baseline: 'not_observed', request_hit_rate: null, token_hit_rate: null }); cache.scope_status = 'unknown'; cache.validity.route = { status: 'unknown', reason: 'route_not_observed' } }
+    Object.assign(data.results[0]!, { cache_probe_observation: scenario === 'not-observed' || scenario === 'invalid-record' ? { version: 1, status: scenario === 'not-observed' ? 'not_observed' : 'invalid_record', scope_status: 'unknown' } : cache })
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    const read = await readProcurementSourceMonitoring(sourceFixture(), entry, true)
+    expect(read.result.qualification).toBe('not_evaluated')
+    expect(read.result.source_observation?.dispatchable).toBe(false)
+    expect(apiClient.post).toHaveBeenCalledTimes(1)
+  })
+  it.each(['foreign-account', 'foreign-model', 'future-read', 'bad-route', 'inflated-run', 'unconfirmed-source'])('rejects %s without treating retained cache history as current supply', async scenario => {
+    const data = monitoringFixture(), entry = evidenceFixture().models.entries[0]!, run = upstreamCacheResult()
+    run.account_id = sourceFixture().account_id; run.settings.model = entry.model
+    const row = data.results[0]!
+    const cache = { version: 1, status: 'historical', scope_status: 'different', plan_id: 2, result_id: 3, started_at: run.started_at, finished_at: run.finished_at, run,
+      validity: { version: 1, evaluated_at: data.observed_at, route: { status: 'unknown', reason: 'route_not_observed' } } }
+    Object.assign(row, { cache_probe_observation: cache })
+    if (scenario === 'foreign-account') run.account_id++
+    if (scenario === 'foreign-model') run.settings.model = 'different-model'
+    if (scenario === 'future-read') cache.validity.evaluated_at = new Date(Date.parse(data.observed_at) + 10000).toISOString()
+    if (scenario === 'bad-route') cache.validity.route = { status: 'matching', reason: 'route_changed' }
+    if (scenario === 'inflated-run') run.token_hit_rate = .99
+    if (scenario === 'unconfirmed-source') {
+      Object.assign(row.source_observation!, { state: 'source_unavailable', reason: 'mapping_paused', valid_until: null })
+      delete row.quality_evidence; delete row.availability_evidence
+    }
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), entry, true)).rejects.toThrow()
+  })
+})
 
 function toolMonitoringFixture() {
   const entry = { ...evidenceFixture().models.entries[0]!, service_tier: 'unspecified', reasoning_effort: 'low', include_encrypted_content: true }
@@ -44,8 +249,9 @@ function toolMonitoringFixture() {
 }
 
 describe('exact saved source monitoring identity', () => {
-  it.each(['valid', 'no-product', 'old-product', 'wrong-product', 'wrong-mapping', 'wrong-source-group', 'old-gates', 'missing-gate', 'false-total', 'false-pass', 'extra-gate', 'expired-source', 'private-source', 'inconsistent-evidence', 'user-sale', 'draft', 'false-candidate-fail', 'false-candidate-unknown', 'source-rejected'])('validates the complete registered-source product intersection: %s', async mode => {
+  it.each(['valid', 'cache-valid', 'cache-function-http', 'cache-function-ws', 'cache-unknown', 'cache-false-pass', 'no-product', 'old-product', 'wrong-product', 'wrong-mapping', 'wrong-source-group', 'old-gates', 'missing-gate', 'false-total', 'false-pass', 'extra-gate', 'expired-source', 'private-source', 'inconsistent-evidence', 'user-sale', 'draft', 'false-candidate-fail', 'false-candidate-unknown', 'source-rejected'])('validates the complete registered-source product intersection: %s', async mode => {
     const item = sourceFixture(), entry = evidenceFixture().models.entries[0]!, data = monitoringFixture(), row = data.results[0]!
+    if (mode.startsWith('cache-function-')) { entry.capability = 'client_function'; entry.protocol = mode.endsWith('-ws') ? 'responses_ws_v2' : 'responses_http'; row.scope = sourceMonitoringCommand(item, entry, true).requests[0]!.scope }
     row.source_observation!.reason = 'source_scope_matching'
     const until = new Date(Date.parse(data.observed_at) + 30000).toISOString()
     const product: NonNullable<typeof row.product_procurement> = {
@@ -62,6 +268,14 @@ describe('exact saved source monitoring identity', () => {
       ] }
     }
     row.product_procurement = product
+    if (mode.startsWith('cache-')) {
+      const state = mode === 'cache-unknown' ? 'unknown' : 'pass'
+      product.cache = { version: 1, state, reason: state === 'pass' ? 'cache_passed' : 'cache_unavailable', requirement: { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 2 }, evidence: state === 'unknown' ? null : { version: 1, account_id: row.account_id, scope: { ...row.scope }, state: 'current', reason: 'observation_current', source: 'synthetic_upstream_reported_usage', evaluated_at: data.observed_at, valid_until: until, plan_id: 5, result_id: 51, warm_rounds: 2, token_hit_rate: mode === 'cache-false-pass' ? 0.79 : 0.8, request_hit_rate: 1 } }
+      const gates = product.evaluated_gates!
+      gates.version = 10; gates.required_gates++; if (state === 'pass') gates.passed_gates++
+      gates.gates!.push({ key: 'cache', state, reason: product.cache.reason, valid_until: state === 'unknown' ? null : until })
+      if (state === 'unknown') { gates.state = state; gates.reason = product.cache.reason }
+    }
     if (mode === 'no-product') delete row.product_procurement
     if (mode === 'old-product') product.version = 2
     if (mode === 'false-candidate-fail') product.candidate!.source_state = 'fail'
@@ -86,7 +300,7 @@ describe('exact saved source monitoring identity', () => {
     }
     vi.mocked(apiClient.post).mockResolvedValue({ data })
     const read = readProcurementSourceMonitoring(item, entry, true, undefined, 42)
-    if (['valid', 'source-rejected'].includes(mode)) await expect(read).resolves.toBeTruthy()
+    if (['valid', 'source-rejected', 'cache-valid', 'cache-function-http', 'cache-function-ws', 'cache-unknown'].includes(mode)) await expect(read).resolves.toBeTruthy()
     else await expect(read).rejects.toThrow()
     expect(apiClient.post).toHaveBeenCalledWith('/admin/upstream-procurement/preview', expect.objectContaining({ product_group_id: 42, evaluate_candidate: true, source_mapping: expect.objectContaining({ id: item.id }) }), { signal: undefined })
   })
@@ -448,6 +662,20 @@ describe('administrator-only source declaration contract', () => {
     const params = { search: 'Supplier A', platform: 'openai', page: 1, page_size: 20 }
     expect((await listProcurementSources(params, signal)).items[0]?.external_group_id).toBe('9007199254740993')
     expect(apiClient.get).toHaveBeenCalledWith('/admin/upstream-procurement/source-mappings', { params, signal })
+  })
+  it('requires the requested local group receipt even for an empty source page', async () => {
+    const params = { search: '', platform: 'openai', page: 1, page_size: 20, local_group_id: 7 }
+    const empty = { ...page(), items: [], total: 0 }
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: empty })
+      .mockResolvedValueOnce({ data: { ...empty, local_group_id: 8 } })
+      .mockResolvedValueOnce({ data: { ...page(), local_group_id: 7, items: [{ ...sourceFixture(), local_group_id: 8 }] } })
+      .mockResolvedValueOnce({ data: { ...page(), local_group_id: 7 } })
+      .mockResolvedValueOnce({ data: { ...empty, local_group_id: 7 } })
+    for (let i = 0; i < 3; i++) await expect(listProcurementSources(params)).rejects.toThrow()
+    expect((await listProcurementSources(params)).items).toHaveLength(1)
+    expect((await listProcurementSources(params)).items).toHaveLength(0)
+    await expect(listProcurementSources({ ...params, local_group_id: 0 })).rejects.toThrow()
+    expect(apiClient.get).toHaveBeenCalledTimes(5)
   })
   it.each(['future', 'missing', 'dispatchable', 'verified', 'unsafe-id', 'numeric-external', 'invalid-date', 'unknown-status', 'missing-reasons'])('rejects incompatible or false green responses: %s', async mode => {
     const next = page()

@@ -29,7 +29,7 @@ const sourceMappingFrom = ` FROM procurement_supplier_groups g
  LEFT JOIN new_api_account_bindings nb ON nb.account_id=a.id
  LEFT JOIN new_api_site_authorizations np ON np.id=nb.authorization_id`
 
-const sourceMappingFilter = `($1='' OR s.code ILIKE '%'||$1||'%' OR s.name ILIKE '%'||$1||'%' OR g.external_group_id ILIKE '%'||$1||'%' OR g.external_group_name ILIKE '%'||$1||'%' OR a.name ILIKE '%'||$1||'%' OR lg.name ILIKE '%'||$1||'%') AND ($2='' OR g.platform=$2)`
+const sourceMappingFilter = `($1='' OR s.code ILIKE '%'||$1||'%' OR s.name ILIKE '%'||$1||'%' OR g.external_group_id ILIKE '%'||$1||'%' OR g.external_group_name ILIKE '%'||$1||'%' OR a.name ILIKE '%'||$1||'%' OR lg.name ILIKE '%'||$1||'%') AND ($2='' OR g.platform=$2) AND ($3::bigint=0 OR g.local_group_id=$3)`
 
 type sourceMappingRow struct {
 	item    service.ProcurementSourceMapping
@@ -92,11 +92,11 @@ func assessProcurementSourceMapping(ctx context.Context, tx *sql.Tx, row *source
 	return nil
 }
 
-func (r *channelRepository) ListProcurementSourceMappings(ctx context.Context, search, platform string, page, size int) (*service.ProcurementSourceMappingPage, error) {
+func (r *channelRepository) ListProcurementSourceMappings(ctx context.Context, search, platform string, page, size int, localGroupID int64) (*service.ProcurementSourceMappingPage, error) {
 	if err := procurementSourceMappingAccess(ctx); err != nil {
 		return nil, err
 	}
-	if page < 1 || page > 1_000_000 || size < 1 || size > 100 || len(search) > 200 || platform != "" && !domain.IsConcretePlatform(platform) {
+	if localGroupID < 0 || page < 1 || page > 1_000_000 || size < 1 || size > 100 || len(search) > 200 || platform != "" && !domain.IsConcretePlatform(platform) {
 		return nil, service.ErrProcurementSourceMappingInvalid
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
@@ -104,12 +104,12 @@ func (r *channelRepository) ListProcurementSourceMappings(ctx context.Context, s
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	out := &service.ProcurementSourceMappingPage{Version: 1, Items: []service.ProcurementSourceMapping{}, Page: page, PageSize: size}
-	if err := tx.QueryRowContext(ctx, `SELECT count(*)`+sourceMappingFrom+` WHERE `+sourceMappingFilter, search, platform).Scan(&out.Total); err != nil {
+	out := &service.ProcurementSourceMappingPage{Version: 1, Items: []service.ProcurementSourceMapping{}, Page: page, PageSize: size, LocalGroupID: localGroupID}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*)`+sourceMappingFrom+` WHERE `+sourceMappingFilter, search, platform, localGroupID).Scan(&out.Total); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+sourceMappingColumns+sourceMappingFrom+` WHERE `+sourceMappingFilter+`
- ORDER BY s.code,g.platform,g.external_group_id,g.id,COALESCE(a.id,0) LIMIT $3 OFFSET $4`, search, platform, size, (page-1)*size)
+ ORDER BY s.code,g.platform,g.external_group_id,g.id,COALESCE(a.id,0) LIMIT $4 OFFSET $5`, search, platform, localGroupID, size, (page-1)*size)
 	if err != nil {
 		return nil, err
 	}

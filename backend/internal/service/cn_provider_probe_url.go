@@ -11,11 +11,38 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
+
+// The account capability check and the actual quota request must agree about
+// which configured HTTPS authority owns the credential. An operator allowlist
+// authorizes egress, not reassignment of a relay key to an official provider.
+func cnCodingQuotaTarget(baseURL string) (provider, target string) {
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Opaque != "" ||
+		parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(baseURL, "#") {
+		return "", ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(parsed.Host), ":443")
+	switch host {
+	case "api.kimi.com", "api.kimi.ai":
+		switch parsed.EscapedPath() {
+		case "/coding", "/coding/", "/coding/v1", "/coding/v1/":
+			return PlatformKimi, kimiQuotaURL(baseURL)
+		}
+	case "open.bigmodel.cn", "api.z.ai":
+		return PlatformZhipu, "https://" + host + "/api/monitor/usage/quota/limit"
+	case "api.minimax.io":
+		return PlatformMiniMax, "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"
+	case "api.minimaxi.com", "api.minimax.com":
+		return PlatformMiniMax, "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"
+	}
+	return "", ""
+}
 
 // cnValidateProbeURL 按全局出站 URL 安全策略校验探测端点，返回规范化 URL。
 // 白名单开启时强制 UpstreamHosts（阻断私网与未列名主机）；关闭时仅做格式

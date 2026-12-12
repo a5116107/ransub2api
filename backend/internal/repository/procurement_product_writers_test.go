@@ -6,11 +6,40 @@ import (
 	"database/sql"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProcurementCacheManagementRequiresCurrentGate(t *testing.T) {
+	for _, behavior := range []bool{false, true} {
+		policy := &domain.ProcurementPolicy{Version: 10, Cache: &domain.ProcurementCacheRequirement{Mode: "current_probe"}}
+		version := 10
+		if behavior {
+			policy.ModelBehavior, version = "answer_fingerprint", 12
+		}
+		group := &service.Group{ID: 7, ProcurementPolicy: policy}
+		selection := service.ProcurementMembershipScopeSelection{Request: service.ProfitPreviewRequestScope{AccountID: 1, PublicModel: "fixture"}}
+		until := time.Now().Add(time.Minute)
+		row := service.ProcurementScopeClassification{Product: &service.ProcurementProductPreview{
+			Cache: &service.ProcurementCachePreview{State: "pass"}, EvaluatedGates: &service.ProcurementEvaluatedGatesPreview{Version: version, State: "pass", ValidUntil: &until},
+		}}
+		passed, reason := procurementManagementScopePassed(group, nil, selection, row)
+		require.True(t, passed, "version=%d reason=%s", version, reason)
+		for _, state := range []string{"unknown", "fail"} {
+			row.Product.Cache.State = state
+			passed, _ = procurementManagementScopePassed(group, nil, selection, row)
+			require.False(t, passed, "an aggregate label must not omit the configured cache requirement")
+		}
+		row.Product.Cache.State = "pass"
+		row.Product.EvaluatedGates.Version = version - 4
+		passed, _ = procurementManagementScopePassed(group, nil, selection, row)
+		require.False(t, passed, "an older non-cache gate contract cannot confirm new scope ownership")
+	}
+}
 
 func TestProcurementWriterNativeControls(t *testing.T) {
 	account := func() service.Account {

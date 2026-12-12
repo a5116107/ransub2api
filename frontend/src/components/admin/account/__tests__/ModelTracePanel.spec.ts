@@ -26,7 +26,65 @@ function mountPanel(account = {}) {
   }, global: { stubs: { TestModelSelect: true, Select: true } } })
 }
 
+function v6Record(): ModelTraceResult {
+  return { ...record, status: 'complete', bank: { ...record.bank, algorithm: 'modeltrace-absolute-dominance-v6', models: ['gpt-6-astra', 'other-model'] },
+    analysis: { algorithm: 'modeltrace-absolute-dominance-v6', decision: 'accept', prediction: 'gpt-6-astra', top_candidate: 'gpt-6-astra', probability: 0.8, used_outputs: 3,
+      unknown_probability: 0.1, runner_up_candidate: 'other-model', runner_up_probability: 0.1, rival_dominance_ratio: 8, unknown_dominance_ratio: 8,
+      thresholds: { tau_abs: 0.46, dom_rival: 1.65, dom_u: 1.4 }, candidates: [{ model: 'gpt-6-astra', family: 'gpt', probability: 0.8 }, { model: 'other-model', family: 'gpt', probability: 0.1 }],
+      families: [{ model: '', family: 'gpt', probability: 0.9 }] },
+    assessment: { version: 1, state: 'unconfirmed', reason: 'fingerprint_reference_only', library_coverage: 'covered', candidate_alignment: 'matching',
+      route_continuity: 'configuration_consistent', identity: 'unknown', dispatchable: false, mapped_model: 'gpt-6-astra' } }
+}
+
 beforeEach(() => { localStorage.clear(); runModelTrace.mockReset() })
+
+describe('ModelTrace v6 selective attribution', () => {
+  it('shows joint known and unknown evidence without certifying identity, and restores unchanged history', async () => {
+    const value = v6Record(); runModelTrace.mockResolvedValue(value)
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-selective-decision"]').text()).toBe('modelTrace.selective.accept')
+    expect(w.get('[data-testid="modeltrace-unknown-probability"]').text()).toContain('10.0%')
+    expect(w.get('[data-testid="modeltrace-alignment"]').text()).toContain('modelTrace.assessment.alignment.matching')
+    expect(w.find('[data-testid="modeltrace-legacy-algorithm"]').exists()).toBe(false)
+    w.unmount()
+    const restored = mountPanel(); await restored.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    expect(restored.get('[data-testid="modeltrace-unknown-probability"]').text()).toContain('10.0%')
+    expect(runModelTrace).toHaveBeenCalledTimes(1); restored.unmount()
+  })
+  it.each(['outside_library_or_incompatible', 'insufficient_margin_over_rival', 'below_absolute_probability_floor'])('shows %s as abstention, not mismatch or success', async reason => {
+    const value = v6Record(); Object.assign(value.analysis!, { decision: 'reject', prediction: '', reject_reason: reason })
+    Object.assign(value.assessment!, { reason, candidate_alignment: 'not_comparable' })
+    runModelTrace.mockResolvedValue(value)
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-selective-decision"]').text()).toBe('modelTrace.selective.reject')
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.' + reason)
+    expect(w.find('[data-testid="modeltrace-selective-reason"]').exists()).toBe(false)
+    expect(w.get('[data-testid="modeltrace-history-record"]').text()).toContain('modelTrace.selective.noAttribution')
+    expect(w.get('[data-testid="modeltrace-top-candidate"]').text()).toContain('modelTrace.selective.nearest')
+    expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('modelTrace.selective.accept'); w.unmount()
+  })
+  it.each([
+    { unknown_probability: undefined }, { unknown_probability: -1 }, { probability: Number.NaN }, { probability: 0.2 },
+    { runner_up_probability: Number.POSITIVE_INFINITY }, { top_candidate: 'unlisted' }, { runner_up_candidate: '' },
+    { prediction: '' }, { decision: 'future' }, { thresholds: undefined }, { reject_reason: 'constructor' },
+    { candidates: [null, null] }, { candidates: [] }, { families: undefined }, { families: [null] }
+  ])('keeps incomplete v6 data neutral without applying old scoring %#', async mutation => {
+    const value = v6Record(); Object.assign(value.analysis!, mutation); runModelTrace.mockResolvedValue(value)
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.invalid')
+    expect(w.find('[data-testid="modeltrace-selective-decision"]').exists()).toBe(false)
+    expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+    expect(w.find('[data-testid="modeltrace-legacy-algorithm"]').exists()).toBe(false); w.unmount()
+  })
+  it('retains the old algorithm label and original stored score instead of reclassifying history', async () => {
+    localStorage.setItem('sub2api-modeltrace-test:42', JSON.stringify([record]))
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    expect(w.get('[data-testid="modeltrace-legacy-algorithm"]').text()).toBe('modelTrace.selective.legacy')
+    expect(w.find('[data-testid="modeltrace-selective-decision"]').exists()).toBe(false)
+    expect(w.text()).toContain('90.0%'); expect(runModelTrace).not.toHaveBeenCalled(); w.unmount()
+  })
+})
 
 describe('ModelTracePanel', () => {
   it.each([
@@ -130,8 +188,99 @@ describe('ModelTracePanel', () => {
     const claude = mountPanel({ platform: 'anthropic', type: 'oauth' })
     expect(claude.find('[data-testid="modeltrace-system-warning"]').exists()).toBe(true)
     claude.unmount()
-    const unsupported = mountPanel({ platform: 'gemini' })
+    const unsupported = mountPanel({ platform: 'gemini', type: 'oauth' })
     expect((unsupported.get('[data-testid="modeltrace-start"]').element as HTMLButtonElement).disabled).toBe(true)
     unsupported.unmount()
+  })
+
+  it('allows a native Gemini key diagnostic while retaining the non-identity explanation', async () => {
+    const wrapper = mountPanel({ platform: 'gemini', type: 'apikey' })
+    expect((wrapper.get('[data-testid="modeltrace-start"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect(wrapper.text()).toContain('modelTrace.limitation')
+    await wrapper.get('[data-testid="modeltrace-start"]').trigger('click')
+    expect(runModelTrace).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+
+describe('ModelTrace evidence conclusions', () => {
+  const assessment = { version: 1 as const, state: 'unconfirmed' as const, reason: 'closed_set_only', library_coverage: 'covered' as const,
+    candidate_alignment: 'matching' as const, route_continuity: 'configuration_consistent' as const, identity: 'unknown' as const,
+    dispatchable: false as const, mapped_model: 'gpt-6-astra' }
+  function completed(): ModelTraceResult {
+    return { ...record, bank: { ...record.bank, models: [...record.bank.models] }, status: 'complete', analysis: { ...record.analysis!, used_outputs: 3 }, assessment: { ...assessment } }
+  }
+  it('keeps old browser history explicitly unreviewed', async () => {
+    localStorage.setItem('sub2api-modeltrace-test:42', JSON.stringify([record]))
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.historical')
+    expect(w.find('[data-testid="modeltrace-evidence-scope"]').exists()).toBe(false)
+    w.unmount()
+  })
+  it.each(['matching', 'different'] as const)('shows the %s diagnostic separately from identity qualification', async alignment => {
+    const value = completed(); value.assessment!.candidate_alignment = alignment
+    if (alignment === 'different') value.analysis!.prediction = 'other-model'
+    runModelTrace.mockResolvedValue(value)
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.closed_set_only')
+    expect(w.get('[data-testid="modeltrace-alignment"]').text()).toBe('modelTrace.assessment.alignment.' + alignment)
+    expect(w.get('[data-testid="modeltrace-evidence-scope"]').text()).toContain('modelTrace.assessment.routes.configuration_consistent')
+    w.unmount()
+    const history = mountPanel(); await history.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    expect(history.get('[data-testid="modeltrace-alignment"]').text()).toBe('modelTrace.assessment.alignment.' + alignment)
+    history.unmount()
+  })
+  it('shows a changed route without a merged attribution', async () => {
+    const value = completed(); value.status = 'insufficient'; delete value.analysis
+    Object.assign(value.assessment!, { reason: 'route_changed', route_continuity: 'changed', candidate_alignment: 'not_comparable' })
+    runModelTrace.mockResolvedValue(value)
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.route_changed')
+    expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('modelTrace.prediction')
+    w.unmount()
+  })
+  it('keeps uncovered mapped models unknown instead of equating nearest candidates to identity', async () => {
+    const value = completed(); Object.assign(value.assessment!, { mapped_model: 'new-model', library_coverage: 'not_covered', candidate_alignment: 'not_comparable', reason: 'model_not_in_bank' })
+    runModelTrace.mockResolvedValue(value)
+    const w = mountPanel(); await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.model_not_in_bank')
+    expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+    w.unmount()
+  })
+  it('does not give a Gemini route the coverage of a reviewed foreign-model label', async () => {
+    const value = completed()
+    Object.assign(value.assessment!, { library_coverage: 'not_covered', candidate_alignment: 'not_comparable', reason: 'model_not_in_bank' })
+    runModelTrace.mockResolvedValue(value)
+    const w = mountPanel({ platform: 'gemini', type: 'apikey' })
+    await w.get('[data-testid="modeltrace-start"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.model_not_in_bank')
+    expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+    w.unmount()
+  })
+  it.each([
+    { state: 'verified' }, { identity: 'verified' }, { dispatchable: true }, { reason: 'constructor' }, { version: 2 },
+    { route_continuity: 'changed' }, { library_coverage: 'not_covered' }, { candidate_alignment: 'different' },
+    { mapped_model: '' }, { mapped_model: 'not-in-bank' }
+  ])('does not promote malformed or permission-looking assessment %#', mutation => {
+    const value = completed(); Object.assign(value.assessment!, mutation)
+    localStorage.setItem('sub2api-modeltrace-test:42', JSON.stringify([value]))
+    const w = mountPanel(); w.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    return flushPromises().then(() => {
+      expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.invalid')
+      expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+      w.unmount()
+    })
+  })
+  it.each([undefined, null, 'gpt-6-astra', {}])('keeps a malformed reference model list neutral without breaking history %#', async models => {
+    const value = completed()
+    Object.assign(value.bank, { models })
+    localStorage.setItem('sub2api-modeltrace-test:42', JSON.stringify([value]))
+    const w = mountPanel()
+    await w.get('[data-testid="modeltrace-history-record"]').trigger('click')
+    expect(w.get('[data-testid="modeltrace-assessment"]').text()).toBe('modelTrace.assessment.reasons.invalid')
+    expect(w.find('[data-testid="modeltrace-alignment"]').exists()).toBe(false)
+    w.unmount()
   })
 })

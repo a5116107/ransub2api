@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/tidwall/gjson"
 )
 
@@ -17,11 +18,14 @@ import (
 // answer availability, and an SSE sentinel or thought text never completes it.
 func readGeminiTestStream(ctx context.Context, body io.Reader, observe func(string), emit func(TestEvent)) error {
 	_, answerTest := pelicanTestOptionsFromContext(ctx)
-	requireComplete := answerTest || ctx.Value(availabilityProbeSnapshotKey{}) != nil || isOAuth429Execution(ctx)
+	_, cacheProbe := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
+	fingerprint := modelTraceRequested(ctx)
+	requireComplete := answerTest || fingerprint || ctx.Value(availabilityProbeSnapshotKey{}) != nil || isOAuth429Execution(ctx)
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	var data strings.Builder
 	output := false
+	completed := false
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -49,6 +53,9 @@ func readGeminiTestStream(ctx context.Context, body io.Reader, observe func(stri
 		if observe != nil {
 			observe(raw)
 		}
+		if cacheProbe {
+			requesttiming.GeminiContent(ctx, []byte(raw), true)
+		}
 		if !gjson.Valid(raw) {
 			return errors.New("gemini stream ended without a valid completion event")
 		}
@@ -73,6 +80,9 @@ func readGeminiTestStream(ctx context.Context, body io.Reader, observe func(stri
 		}
 		if !fields["candidates"].Exists() {
 			continue // Usage and metadata events do not complete an answer.
+		}
+		if completed {
+			return errors.New("gemini returned another candidate after completion")
 		}
 		candidates := fields["candidates"]
 		if !candidates.IsArray() || len(candidates.Array()) != 1 {
@@ -114,6 +124,9 @@ func readGeminiTestStream(ctx context.Context, body io.Reader, observe func(stri
 					}
 				}
 				if inline := partFields["inlineData"]; inline.Exists() {
+					if fingerprint {
+						return errors.New("gemini returned media instead of a fingerprint answer")
+					}
 					mime, data := inline.Get("mimeType"), inline.Get("data")
 					if !inline.IsObject() || mime.Type != gjson.String || data.Type != gjson.String || !strings.HasPrefix(strings.ToLower(mime.String()), "image/") || data.String() == "" {
 						return errors.New("invalid Gemini inline image")
@@ -137,6 +150,10 @@ func readGeminiTestStream(ctx context.Context, body io.Reader, observe func(stri
 				if !output {
 					return errors.New(pelicanErrEmptyOutput)
 				}
+				if cacheProbe || fingerprint {
+					completed = true
+					continue // Retain trailing usage/errors before publishing probe evidence.
+				}
 				return ctx.Err()
 			case "MAX_TOKENS":
 				if !requireComplete && output {
@@ -151,6 +168,9 @@ func readGeminiTestStream(ctx context.Context, body io.Reader, observe func(stri
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("gemini stream read error: %w", err)
+	}
+	if completed && data.Len() == 0 {
+		return ctx.Err()
 	}
 	return errors.New("stream ended before Gemini completion")
 }

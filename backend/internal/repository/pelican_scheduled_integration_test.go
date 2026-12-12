@@ -471,6 +471,66 @@ func TestPelicanSchedulePersistenceLeaseAndRetention(t *testing.T) {
 	require.Len(t, saved, 1, "do not expire connectivity history")
 }
 
+func TestScheduledAccountLeaseIncludesConnectivity(t *testing.T) {
+	for _, holderKind := range []string{"connectivity", "candy", "cache"} {
+		for _, candidateKind := range []string{"connectivity", "candy", "cache"} {
+			t.Run(holderKind+"/"+candidateKind, func(t *testing.T) {
+				ctx := t.Context()
+				var accountID int64
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status) VALUES('account-lease-fixture','openai','apikey','active') RETURNING id`).Scan(&accountID))
+				t.Cleanup(func() {
+					_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=$1`, accountID)
+				})
+				plans := NewScheduledTestPlanRepository(integrationDB)
+				now := time.Now().UTC().Truncate(time.Microsecond)
+				until, next, due := now.Add(time.Minute), now.Add(time.Hour), now.Add(-time.Minute)
+				create := func(account int64, kind string) *service.ScheduledTestPlan {
+					t.Helper()
+					var cfg *service.PelicanTestConfig
+					switch kind {
+					case "candy":
+						cfg = &service.PelicanTestConfig{QuestionKind: "candy", ModelID: "fixture-model", Prompt: "42", ParallelCount: 1}
+					case "cache":
+						cfg = &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: "fixture-model", ParallelCount: 1,
+							CacheProbe: &service.UpstreamCacheProbeInput{Model: "fixture-model", IntervalsMS: []int{0}, PrefixBlocks: 16, TimeoutSeconds: 10}}
+					}
+					plan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "fixture-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 10, NextRunAt: &due, PelicanConfig: cfg})
+					require.NoError(t, err)
+					return plan
+				}
+				holder, candidate := create(accountID, holderKind), create(accountID, candidateKind)
+				claimed, err := plans.ClaimPelican(ctx, holder, now, until, next)
+				require.NoError(t, err)
+				require.True(t, claimed)
+				peer := NewScheduledTestPlanRepository(integrationDB)
+				claimed, err = peer.ClaimPelican(ctx, candidate, now, until, next)
+				require.NoError(t, err)
+				require.False(t, claimed, "every active same-account plan lease must block another claim, including NULL configuration")
+				_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, holder.ID)
+				require.NoError(t, err)
+				claimed, err = peer.ClaimPelican(ctx, candidate, now, until, next)
+				require.NoError(t, err)
+				require.False(t, claimed, "pausing a running plan does not release its in-flight account lease")
+				var otherAccount int64
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status) VALUES('independent-lease-fixture','openai','apikey','active') RETURNING id`).Scan(&otherAccount))
+				t.Cleanup(func() {
+					_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=$1`, otherAccount)
+				})
+				independent := create(otherAccount, candidateKind)
+				claimed, err = peer.ClaimPelican(ctx, independent, now, until, next)
+				require.NoError(t, err)
+				require.True(t, claimed, "unrelated accounts keep their independent parallelism")
+				require.NoError(t, peer.FinishPelican(ctx, independent.ID, until, now))
+				require.NoError(t, plans.FinishPelican(ctx, holder.ID, until, now))
+				claimed, err = peer.ClaimPelican(ctx, candidate, now, until, next)
+				require.NoError(t, err)
+				require.True(t, claimed, "explicit release restores the original due candidate")
+				require.NoError(t, peer.FinishPelican(ctx, candidate.ID, until, now))
+			})
+		}
+	}
+}
+
 func TestPelicanHistoryReturnsEveryRetainedOutputAcrossAccounts(t *testing.T) {
 	ctx := context.Background()
 	plans := NewScheduledTestPlanRepository(integrationDB)
@@ -550,4 +610,307 @@ func TestPelicanHistoryReturnsEveryRetainedOutputAcrossAccounts(t *testing.T) {
 	}
 	require.ElementsMatch(t, ids, actual)
 	require.Equal(t, 1, failed)
+}
+
+func TestScheduledConnectivityLeaseExpiryAndLateCompletion(t *testing.T) {
+	ctx := t.Context()
+	var accountID int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status) VALUES('expired-connectivity-lease','openai','apikey','active') RETURNING id`).Scan(&accountID))
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=$1`, accountID)
+	})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	due, oldUntil, until, next := now.Add(-time.Minute), now.Add(-time.Microsecond), now.Add(time.Minute), now.Add(time.Hour)
+	plans := NewScheduledTestPlanRepository(integrationDB)
+	plan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: "fixture-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 10, NextRunAt: &due})
+	require.NoError(t, err)
+	_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=$2 WHERE id=$1`, plan.ID, oldUntil)
+	require.NoError(t, err)
+	claimed, err := plans.ClaimPelican(ctx, plan, now, until, next)
+	require.NoError(t, err)
+	require.True(t, claimed, "an expired connectivity lease is recoverable")
+	peer := NewScheduledTestPlanRepository(integrationDB)
+	old := *plan
+	old.NextRunAt = &next
+	require.NoError(t, peer.FinishConnectivity(ctx, &old, oldUntil, &now, due))
+	stored, err := peer.GetByID(ctx, plan.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stored.RunningUntil)
+	require.Equal(t, until, *stored.RunningUntil, "an old finisher cannot release the successor")
+	require.Equal(t, next, *stored.NextRunAt)
+	require.Nil(t, stored.LastRunAt)
+	require.NoError(t, peer.FinishConnectivity(ctx, &old, until, &now, next))
+	stored, err = peer.GetByID(ctx, plan.ID)
+	require.NoError(t, err)
+	require.Nil(t, stored.RunningUntil)
+	require.Equal(t, now, *stored.LastRunAt)
+}
+
+func TestScheduledMixedAccountLeaseConcurrentClaims(t *testing.T) {
+	for _, first := range []string{"connectivity", "candy", "cache"} {
+		t.Run(first, func(t *testing.T) {
+			ctx := t.Context()
+			var accountID int64
+			require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status) VALUES('competing-account-lease','openai','apikey','active') RETURNING id`).Scan(&accountID))
+			t.Cleanup(func() {
+				_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=$1`, accountID)
+			})
+			plans := NewScheduledTestPlanRepository(integrationDB)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			until, next, due := now.Add(time.Minute), now.Add(time.Hour), now.Add(-time.Minute)
+			var config *service.PelicanTestConfig
+			if first == "candy" {
+				config = &service.PelicanTestConfig{QuestionKind: "candy", ModelID: "fixture-model", Prompt: "42", ParallelCount: 1}
+			}
+			if first == "cache" {
+				config = &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: "fixture-model", ParallelCount: 1, CacheProbe: &service.UpstreamCacheProbeInput{Model: "fixture-model", IntervalsMS: []int{0}, PrefixBlocks: 16, TimeoutSeconds: 10}}
+			}
+			a, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: "fixture-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 10, NextRunAt: &due, PelicanConfig: config})
+			require.NoError(t, err)
+			b, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: "fixture-model", CronExpression: "* * * * *", Enabled: true, MaxResults: 10, NextRunAt: &due})
+			require.NoError(t, err)
+			type outcome struct {
+				claimed bool
+				err     error
+			}
+			start, outcomes := make(chan struct{}), make(chan outcome, 2)
+			for _, plan := range []*service.ScheduledTestPlan{a, b} {
+				go func(p *service.ScheduledTestPlan) {
+					<-start
+					ok, err := NewScheduledTestPlanRepository(integrationDB).ClaimPelican(ctx, p, now, until, next)
+					outcomes <- outcome{ok, err}
+				}(plan)
+			}
+			close(start)
+			winners := 0
+			for range 2 {
+				result := <-outcomes
+				require.NoError(t, result.err)
+				if result.claimed {
+					winners++
+				}
+			}
+			require.Equal(t, 1, winners, "simultaneous claims for any same-account plan must elect only one holder")
+			for _, plan := range []*service.ScheduledTestPlan{a, b} {
+				require.NoError(t, plans.FinishPelican(ctx, plan.ID, until, now))
+			}
+		})
+	}
+}
+
+func TestScheduledClaimUsesDatabaseLeaseClock(t *testing.T) {
+	for _, kind := range []string{"connectivity", "candy", "cache"} {
+		for _, scenario := range []string{"expired-target", "fast-clock-active-peer", "fast-clock-active-self", "slow-clock-expired-self", "slow-clock-expired-peer"} {
+			t.Run(kind+"/"+scenario, func(t *testing.T) {
+				ctx := t.Context()
+				var accountID int64
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status) VALUES('claim-clock-fixture','openai','apikey','active') RETURNING id`).Scan(&accountID))
+				t.Cleanup(func() {
+					_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=$1`, accountID)
+				})
+				plans := NewScheduledTestPlanRepository(integrationDB)
+				var at time.Time
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at))
+				due, caller, until, next := at.Add(-time.Hour), at, at.Add(time.Minute), at.Add(time.Hour)
+				var cfg *service.PelicanTestConfig
+				switch kind {
+				case "candy":
+					cfg = &service.PelicanTestConfig{QuestionKind: "candy", ModelID: "fixture-model", Prompt: "42", ParallelCount: 1}
+				case "cache":
+					cfg = &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: "fixture-model", ParallelCount: 1, CacheProbe: &service.UpstreamCacheProbeInput{Model: "fixture-model", IntervalsMS: []int{0}, PrefixBlocks: 16, TimeoutSeconds: 10}}
+				}
+				plan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: "fixture-model", Enabled: true, CronExpression: "* * * * *", MaxResults: 10, NextRunAt: &due, PelicanConfig: cfg})
+				require.NoError(t, err)
+				want := false
+				switch scenario {
+				case "expired-target":
+					until = at.Add(-time.Microsecond)
+				case "fast-clock-active-peer":
+					caller = at.Add(2 * time.Minute)
+					until = caller.Add(time.Minute)
+					peer, createErr := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: "fixture-model", Enabled: true, CronExpression: "* * * * *", MaxResults: 10, NextRunAt: &due})
+					require.NoError(t, createErr)
+					_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=$2 WHERE id=$1`, peer.ID, at.Add(time.Minute))
+					require.NoError(t, err)
+				case "slow-clock-expired-self":
+					caller = at.Add(-2 * time.Minute)
+					want = true
+					_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=$2 WHERE id=$1`, plan.ID, at.Add(-time.Microsecond))
+					require.NoError(t, err)
+				case "fast-clock-active-self":
+					caller = at.Add(2 * time.Minute)
+					until = caller.Add(time.Minute)
+					_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=$2 WHERE id=$1`, plan.ID, at.Add(time.Minute))
+					require.NoError(t, err)
+				case "slow-clock-expired-peer":
+					caller = at.Add(-2 * time.Minute)
+					want = true
+					peer, createErr := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: "fixture-model", Enabled: true, CronExpression: "* * * * *", MaxResults: 10, NextRunAt: &due})
+					require.NoError(t, createErr)
+					_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=$2 WHERE id=$1`, peer.ID, at.Add(-time.Microsecond))
+					require.NoError(t, err)
+				}
+				var before string
+				require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT to_jsonb(p)::text FROM scheduled_test_plans p WHERE id=$1`, plan.ID).Scan(&before))
+				claimed, err := plans.ClaimPelican(ctx, plan, caller, until, next)
+				require.NoError(t, err)
+				require.Equal(t, want, claimed, "lease validity comes from the database, not the worker wall clock")
+				if !want {
+					var after string
+					require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT to_jsonb(p)::text FROM scheduled_test_plans p WHERE id=$1`, plan.ID).Scan(&after))
+					require.Equal(t, before, after, "denied claims retain the complete saved plan")
+				}
+			})
+		}
+	}
+}
+
+func TestScheduledClaimRollsBackWhenWriteExceedsLease(t *testing.T) {
+	for _, kind := range []string{"connectivity", "quality", "cache", "oauth401"} {
+		t.Run(kind, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			ctx := t.Context()
+			var accountID int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status) VALUES('late-claim-fixture','openai','apikey','active') RETURNING id`).Scan(&accountID))
+			var at time.Time
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at))
+			due, next := at.Add(-time.Minute), at.Add(time.Hour)
+			var cfg *service.PelicanTestConfig
+			switch kind {
+			case "quality":
+				cfg = &service.PelicanTestConfig{QuestionKind: "candy", ModelID: "fixture-model", Prompt: "42", ParallelCount: 1, Quality: &service.QualityPolicy{Action: service.QualityActionObserveOnly}}
+			case "cache":
+				cfg = &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: "fixture-model", ParallelCount: 1, CacheProbe: &service.UpstreamCacheProbeInput{Model: "fixture-model", IntervalsMS: []int{0}, PrefixBlocks: 16, TimeoutSeconds: 10}}
+			case "oauth401":
+				_, err := db.ExecContext(ctx, `UPDATE accounts SET type='oauth' WHERE id=$1`, accountID)
+				require.NoError(t, err)
+				cfg = &service.PelicanTestConfig{QuestionKind: "candy", ModelID: "fixture-model", Prompt: "42", ParallelCount: 1,
+					Quality: &service.QualityPolicy{Action: service.QualityActionObserveOnly, OAuth401MaxRounds: 3}}
+			}
+			plans := NewScheduledTestPlanRepository(db)
+			plan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: "fixture-model", Enabled: true, CronExpression: "* * * * *", MaxResults: 10, NextRunAt: &due, PelicanConfig: cfg})
+			require.NoError(t, err)
+			if kind == "quality" {
+				_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET pelican_config=pelican_config || '{"_manual_quality_run":true,"_manual_quality_run_id":"claim-rollback-fixture"}'::jsonb WHERE id=$1`, plan.ID)
+				require.NoError(t, err)
+				plan.ManualQualityRun, plan.ManualQualityRunID = true, "claim-rollback-fixture"
+			}
+			_, err = db.ExecContext(ctx, `CREATE SEQUENCE scheduled_claim_wait;
+ CREATE FUNCTION scheduled_claim_expire() RETURNS trigger LANGUAGE plpgsql AS $$
+ DECLARE remaining double precision;
+ BEGIN
+ IF NEW.running_until IS NOT NULL THEN
+ PERFORM nextval('scheduled_claim_wait');
+ remaining := extract(epoch FROM (NEW.running_until-clock_timestamp()));
+ PERFORM pg_sleep(GREATEST(remaining,0)+0.02);
+ END IF;
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER scheduled_claim_wait BEFORE UPDATE ON scheduled_test_plans FOR EACH ROW EXECUTE FUNCTION scheduled_claim_expire()`)
+			require.NoError(t, err)
+			var before string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(p)::text FROM scheduled_test_plans p WHERE id=$1`, plan.ID).Scan(&before))
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at))
+			claimed, err := plans.ClaimPelican(ctx, plan, at, at.Add(250*time.Millisecond), next)
+			require.NoError(t, err)
+			require.False(t, claimed, "a real SQL write that outlives its lease must not publish a claim")
+			var waited bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT is_called FROM scheduled_claim_wait`).Scan(&waited))
+			require.True(t, waited, "prove the mutation crossed the database deadline")
+			var after string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(p)::text FROM scheduled_test_plans p WHERE id=$1`, plan.ID).Scan(&after))
+			require.Equal(t, before, after, "rollback includes next_run_at, lease, round counter and private quality marker")
+			var streaks int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM quality_oauth_401_streaks WHERE plan_id=$1`, plan.ID).Scan(&streaks))
+			require.Zero(t, streaks, "private OAuth claim writes must roll back with the expired lease")
+			_, err = db.ExecContext(ctx, `DROP TRIGGER scheduled_claim_wait ON scheduled_test_plans;DROP FUNCTION scheduled_claim_expire();DROP SEQUENCE scheduled_claim_wait`)
+			require.NoError(t, err)
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at))
+			claimed, err = plans.ClaimPelican(ctx, plan, at, at.Add(time.Minute), next)
+			require.NoError(t, err)
+			require.True(t, claimed, "a new valid claim succeeds after the database delay is removed")
+		})
+	}
+}
+
+func TestScheduledClaimRejectsLeaseExpiredWhileLocked(t *testing.T) {
+	for _, lockedRow := range []string{"plan", "account"} {
+		t.Run(lockedRow, func(t *testing.T) {
+			db, _ := newBillingAuditDatabase(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			defer cancel()
+			var accountID int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status) VALUES('claim-lock-fixture','openai','apikey','active') RETURNING id`).Scan(&accountID))
+			var at time.Time
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at))
+			due, next := at.Add(-time.Minute), at.Add(time.Hour)
+			var cfg *service.PelicanTestConfig
+			if lockedRow == "account" {
+				cfg = &service.PelicanTestConfig{QuestionKind: "candy", ModelID: "fixture-model", Prompt: "42", ParallelCount: 1,
+					Quality: &service.QualityPolicy{Action: service.QualityActionIsolateModels, ExpectedAnswer: "42"}}
+			}
+			plans := NewScheduledTestPlanRepository(db)
+			plan, err := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: accountID, ModelID: "fixture-model", Enabled: true, CronExpression: "* * * * *", MaxResults: 10, NextRunAt: &due, PelicanConfig: cfg})
+			require.NoError(t, err)
+			var before, after string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(p)::text FROM scheduled_test_plans p WHERE id=$1`, plan.ID).Scan(&before))
+			blocker, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { _ = blocker.Rollback() }()
+			query, id := `SELECT id FROM scheduled_test_plans WHERE id=$1 FOR UPDATE`, plan.ID
+			if lockedRow == "account" {
+				query, id = `SELECT id FROM accounts WHERE id=$1 FOR UPDATE`, accountID
+			}
+			var lockedID int64
+			require.NoError(t, blocker.QueryRowContext(ctx, query, id).Scan(&lockedID))
+			require.Equal(t, id, lockedID)
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at))
+			until := at.Add(250 * time.Millisecond)
+			type outcome struct {
+				claimed bool
+				err     error
+			}
+			result, done := make(chan outcome, 1), make(chan struct{})
+			go func() {
+				defer close(done)
+				claimed, err := plans.ClaimPelican(ctx, plan, at, until, next)
+				result <- outcome{claimed, err}
+			}()
+			t.Cleanup(func() {
+				cancel()
+				_ = blocker.Rollback()
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					t.Error("claim did not exit after releasing its task-owned lock")
+				}
+			})
+			require.Eventually(t, func() bool {
+				var waiting bool
+				err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+ WHERE datname=current_database() AND wait_event_type='Lock')`).Scan(&waiting)
+				return err == nil && waiting
+			}, time.Second, 5*time.Millisecond, "prove a real SQL lock wait rather than simulating caller time")
+			_, err = db.ExecContext(ctx, `SELECT pg_sleep(GREATEST(extract(epoch FROM ($1::timestamptz-clock_timestamp())),0)+0.02)`, until)
+			require.NoError(t, err)
+			require.NoError(t, blocker.Rollback())
+			select {
+			case got := <-result:
+				require.NoError(t, got.err)
+				require.False(t, got.claimed)
+			case <-ctx.Done():
+				t.Fatal("claim did not resume after the database lock was released")
+			}
+			require.Nil(t, plan.QualityAccountFingerprint, "expired claims must not publish private route grants")
+			require.Nil(t, plan.AvailabilityAccountFingerprint)
+			require.Nil(t, plan.QualityFaultVersion)
+			require.Empty(t, plan.QualityFaultRound)
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT to_jsonb(p)::text FROM scheduled_test_plans p WHERE id=$1`, plan.ID).Scan(&after))
+			require.Equal(t, before, after)
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at))
+			claimed, err := plans.ClaimPelican(ctx, plan, at, at.Add(time.Minute), next)
+			require.NoError(t, err)
+			require.True(t, claimed, "the original due plan remains recoverable")
+		})
+	}
 }

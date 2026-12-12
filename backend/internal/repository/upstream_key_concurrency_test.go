@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -472,23 +473,8 @@ func TestUpstreamKeyUnknownAuthorizationFailsClosed(t *testing.T) {
 }
 
 func TestUpstreamKeyRealRedisAtomicCompetition(t *testing.T) {
-	binary, err := exec.LookPath("redis-server")
-	if err != nil {
-		t.Skip("redis-server is required for this isolated adapter check")
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	address := listener.Addr().String()
-	_, port, err := net.SplitHostPort(address)
-	require.NoError(t, err)
-	require.NoError(t, listener.Close())
-	cmd := exec.Command(binary, "--bind", "127.0.0.1", "--port", port, "--dir", t.TempDir(), "--save", "", "--appendonly", "yes", "--appendfsync", "always", "--no-appendfsync-on-rewrite", "no", "--maxmemory-policy", "noeviction")
-	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-	require.NoError(t, cmd.Start())
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1, DialTimeout: 200 * time.Millisecond})
-	t.Cleanup(func() { require.NoError(t, client.Close()) })
-	require.Eventually(t, func() bool { return client.Ping(t.Context()).Err() == nil }, 3*time.Second, 10*time.Millisecond)
+	client := isolatedUpstreamKeyRedis(t)
+	address := client.Options().Addr
 	testUpstreamKeyCompetition(t, client)
 	rawClient := redis.NewClient(&redis.Options{Addr: address, DB: 3})
 	t.Cleanup(func() { require.NoError(t, rawClient.Close()) })
@@ -511,6 +497,29 @@ func TestUpstreamKeyRealRedisAtomicCompetition(t *testing.T) {
 	searchClient := redis.NewClient(&redis.Options{Addr: address, DB: 7})
 	t.Cleanup(func() { require.NoError(t, searchClient.Close()) })
 	testWebSearchSharesKeyCapacity(t, searchClient)
+}
+
+// One disposable server per test; no shared development or production keys.
+func isolatedUpstreamKeyRedis(t *testing.T) *redis.Client {
+	t.Helper()
+	binary, err := exec.LookPath("redis-server")
+	if err != nil {
+		t.Skip("redis-server is required for this isolated adapter check")
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	_, port, err := net.SplitHostPort(address)
+	require.NoError(t, err)
+	require.NoError(t, listener.Close())
+	cmd := exec.Command(binary, "--bind", "127.0.0.1", "--port", port, "--dir", t.TempDir(), "--save", "", "--appendonly", "yes", "--appendfsync", "always", "--no-appendfsync-on-rewrite", "no", "--maxmemory-policy", "noeviction")
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	client := redis.NewClient(&redis.Options{Addr: address, MaxRetries: -1, DialTimeout: 200 * time.Millisecond})
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	require.Eventually(t, func() bool { return client.Ping(t.Context()).Err() == nil }, 3*time.Second, 10*time.Millisecond)
+	return client
 }
 
 func testWebSearchSharesKeyCapacity(t *testing.T, client *redis.Client) {
@@ -721,4 +730,121 @@ func testUpstreamKeyRawAuthorizationIsSharedAcrossHTTPRequests(t *testing.T, cli
 	require.NoError(t, err)
 	require.NoError(t, next.Body.Close())
 	require.EqualValues(t, 2, sends.Load())
+}
+
+func TestUpstreamKeyCapacityReadOnlyContract(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	transport := newHTTPUpstream(upstreamKeyTestConfig(1, 2), nil, client, nil)
+	reader, ok := transport.(interface {
+		ReadUpstreamKeyCapacity(context.Context, []string) (map[string]service.UpstreamKeyCapacity, error)
+	})
+	require.True(t, ok, "the native capacity authority must offer a non-acquiring read")
+	fp := config.UpstreamKeyFingerprint("supplier-fixture")
+	capacity, err := reader.ReadUpstreamKeyCapacity(t.Context(), []string{fp, fp})
+	require.NoError(t, err)
+	require.Len(t, capacity, 1)
+	require.Equal(t, "unknown", capacity[fp].State)
+	require.Empty(t, server.Keys(), "reading cannot publish a missing policy")
+}
+
+func TestUpstreamKeyCapacityReadOnlyCountsAndPolicy(t *testing.T) {
+	for _, decorated := range []bool{false, true} {
+		t.Run(fmt.Sprint(decorated), func(t *testing.T) {
+			server := miniredis.RunT(t)
+			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			t.Cleanup(func() { _ = client.Close() })
+			testUpstreamKeyCapacityReadOnlyCountsAndPolicy(t, client, decorated)
+		})
+	}
+}
+
+func testUpstreamKeyCapacityReadOnlyCountsAndPolicy(t *testing.T, client *redis.Client, decorated bool) {
+	t.Helper()
+	cfg := upstreamKeyTestConfig(4, 2)
+	cfg.Gateway.CodexGatewayPin.Enabled = decorated
+	transport := newHTTPUpstream(cfg, nil, client, nil)
+	reader, ok := transport.(service.UpstreamKeyCapacityReader)
+	require.True(t, ok)
+	fp := config.UpstreamKeyFingerprint("supplier-fixture")
+	other := config.UpstreamKeyFingerprint("independent-fixture")
+	_, release, err := transport.(service.UpstreamKeyConcurrency).AcquireUpstreamKeySlots(t.Context(), []string{fp})
+	require.NoError(t, err)
+	require.NotNil(t, release)
+	defer release()
+	key := upstreamKeySlotKeyPrefix + fp
+	clock, err := client.Time(t.Context()).Result()
+	require.NoError(t, err)
+	require.NoError(t, client.ZAdd(t.Context(), key, redis.Z{Score: float64(clock.Add(-upstreamKeyLeaseTTL - time.Second).UnixMilli()), Member: "expired-fixture"}, redis.Z{Score: math.Inf(1), Member: "permanent-fixture"}).Err())
+	before, err := client.ZRangeWithScores(t.Context(), key, 0, -1).Result()
+	require.NoError(t, err)
+	ttl := client.PTTL(t.Context(), key).Val()
+	policy := client.HGetAll(t.Context(), upstreamKeyPolicyKey).Val()
+	rows, err := reader.ReadUpstreamKeyCapacity(t.Context(), []string{fp, fp, other})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, "full", rows[fp].State)
+	require.EqualValues(t, 2, *rows[fp].InUse)
+	require.EqualValues(t, 0, *rows[fp].Remaining)
+	require.EqualValues(t, 4, rows[fp].Revision)
+	require.NotNil(t, rows[fp].ObservedAt)
+	require.Equal(t, "not_limited", rows[other].State)
+	require.Nil(t, rows[other].Remaining)
+	after, err := client.ZRangeWithScores(t.Context(), key, 0, -1).Result()
+	require.NoError(t, err)
+	require.Equal(t, before, after, "expired and persistent members must remain byte-for-byte untouched")
+	afterTTL := client.PTTL(t.Context(), key).Val()
+	require.LessOrEqual(t, afterTTL, ttl, "observations never extend the lease key expiry")
+	require.GreaterOrEqual(t, afterTTL, ttl-2*time.Second)
+	require.Equal(t, policy, client.HGetAll(t.Context(), upstreamKeyPolicyKey).Val())
+	require.NoError(t, client.ZRem(t.Context(), key, "permanent-fixture").Err())
+	rows, err = reader.ReadUpstreamKeyCapacity(t.Context(), []string{fp})
+	require.NoError(t, err)
+	require.Equal(t, "available", rows[fp].State)
+	require.EqualValues(t, 1, *rows[fp].Remaining)
+	for _, mutation := range []map[string]any{{"revision": "5"}, {"revision": "4", "digest": "conflicting-fixture"}, {"revision": "3"}} {
+		require.NoError(t, client.HSet(t.Context(), upstreamKeyPolicyKey, mutation).Err())
+		rows, err = reader.ReadUpstreamKeyCapacity(t.Context(), []string{fp})
+		require.NoError(t, err)
+		require.Equal(t, "unknown", rows[fp].State)
+		require.Nil(t, rows[fp].Remaining)
+		require.Equal(t, fmt.Sprint(mutation["revision"]), client.HGet(t.Context(), upstreamKeyPolicyKey, "revision").Val())
+	}
+}
+
+func TestUpstreamKeyCapacityReadFailuresAreNeutral(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	fp := config.UpstreamKeyFingerprint("supplier-fixture")
+	transport := newHTTPUpstream(upstreamKeyTestConfig(1, 1), nil, client, nil)
+	reader := transport.(service.UpstreamKeyCapacityReader)
+	for _, ids := range [][]string{{config.UnverifiedUpstreamCredential}, {"UPPER"}, {strings.Repeat("a", 62)}, make([]string, 1001)} {
+		rows, err := reader.ReadUpstreamKeyCapacity(t.Context(), ids)
+		require.ErrorIs(t, err, service.ErrUpstreamKeyPolicy)
+		require.Nil(t, rows)
+		require.Empty(t, server.Keys())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := reader.ReadUpstreamKeyCapacity(ctx, []string{fp})
+	require.ErrorIs(t, err, service.ErrUpstreamKeyPolicy)
+	require.Empty(t, server.Keys())
+	require.NoError(t, client.Set(t.Context(), upstreamKeyPolicyKey, "wrongtype-fixture", 0).Err())
+	_, err = reader.ReadUpstreamKeyCapacity(t.Context(), []string{fp})
+	require.ErrorIs(t, err, service.ErrUpstreamKeyPolicy)
+	require.Equal(t, "wrongtype-fixture", client.Get(t.Context(), upstreamKeyPolicyKey).Val())
+	disabled := newHTTPUpstream(&config.Config{}, nil, nil, nil).(service.UpstreamKeyCapacityReader)
+	rows, err := disabled.ReadUpstreamKeyCapacity(t.Context(), []string{fp})
+	require.NoError(t, err)
+	require.Equal(t, "not_limited", rows[fp].State)
+	require.Equal(t, "configuration", rows[fp].Source)
+	require.Nil(t, rows[fp].Remaining)
+	regional := &httpUpstreamService{upstreamKeyLimiter: &upstreamKeyLimiter{regional: &regionalConcurrencyCache{}, policy: upstreamKeyTestConfig(1, 1).Gateway.UpstreamKeyConcurrency}}
+	rows, err = regional.ReadUpstreamKeyCapacity(t.Context(), []string{fp})
+	require.NoError(t, err)
+	require.Equal(t, "unknown", rows[fp].State)
+	require.Equal(t, "regional", rows[fp].Source)
+	require.Nil(t, rows[fp].Remaining)
 }

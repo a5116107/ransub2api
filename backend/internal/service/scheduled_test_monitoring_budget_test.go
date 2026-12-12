@@ -21,6 +21,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestScheduledRunnerNativeOrderReachesPhysicalBudget(t *testing.T) {
+	for _, review := range []bool{false, true} {
+		t.Run(map[bool]string{false: "first observation", true: "required review"}[review], func(t *testing.T) {
+			due := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+			budget := &monitoringBudgetRepoStub{}
+			tests, _ := qualityBudgetTestService(budget, scheduledBudgetReply())
+			plans, results := &scheduledBudgetPlanRepo{}, &pelicanResults{}
+			runner := NewScheduledTestRunnerService(plans, NewScheduledTestService(plans, results), tests, nil, nil)
+			plan := &ScheduledTestPlan{ID: 11, AccountID: 2, ModelID: "test-model", CronExpression: "* * * * *", MaxResults: 50, NextRunAt: &due}
+			want := MonitoringProbeBudgetOrder{DueAt: due}
+			if review {
+				last := due.Add(-time.Hour)
+				plan.LastRunAt, want.ReviewAt = &last, due
+			}
+			require.True(t, runner.runOnePlan(t.Context(), plan))
+			require.Len(t, budget.requests, 1)
+			require.Equal(t, want, budget.requests[0].Order)
+			require.Len(t, results.results, 1)
+			require.Equal(t, "success", results.results[0].Status)
+		})
+	}
+}
+
 type scheduledLifecyclePlans struct {
 	ScheduledTestPlanRepository
 	list   func(context.Context) ([]*ScheduledTestPlan, error)
@@ -65,11 +88,12 @@ func TestScheduledRunnerSharedMaintenanceBeforeInventory(t *testing.T) {
 			return nil, nil
 		}}, reconcile: func(context.Context) error { order = append(order, "maintenance"); return nil }}
 		runner := NewScheduledTestRunnerService(plans, NewScheduledTestService(plans, &scheduledLifecycleResults{}), &AccountTestService{}, nil, nil)
+		runner.membershipMaintenance = func(context.Context) error { order = append(order, "members"); return nil }
 		done := make(chan struct{})
 		go func() { defer close(done); runner.runScheduled(t.Context()) }()
 		time.Sleep(11 * time.Second)
 		<-done
-		require.Equal(t, []string{"maintenance", "inventory"}, order)
+		require.Equal(t, []string{"members", "maintenance", "inventory"}, order)
 	})
 }
 
@@ -91,6 +115,49 @@ func TestScheduledRunnerSharedMaintenanceBoundedAndCanceled(t *testing.T) {
 		cancel()
 		runner.reconcileSharedMonitoring(ctx)
 		require.ErrorIs(t, reached.Err(), context.Canceled)
+	})
+}
+
+func TestScheduledRunnerAutomaticMaintenanceDeadlineDoesNotSkipDetection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var memberCtx, sharedCtx context.Context
+		var memberBudget time.Duration
+		var order []string
+		plans := &scheduledMaintenancePlans{
+			scheduledLifecyclePlans: &scheduledLifecyclePlans{list: func(context.Context) ([]*ScheduledTestPlan, error) {
+				order = append(order, "inventory")
+				return nil, nil
+			}},
+			reconcile: func(ctx context.Context) error {
+				sharedCtx = ctx
+				order = append(order, "shared")
+				return nil
+			},
+		}
+		runner := NewScheduledTestRunnerService(plans,
+			NewScheduledTestService(plans, &scheduledLifecycleResults{}), &AccountTestService{}, nil, nil)
+		runner.membershipMaintenance = func(ctx context.Context) error {
+			memberCtx = ctx
+			order = append(order, "members")
+			if deadline, ok := ctx.Deadline(); ok {
+				memberBudget = time.Until(deadline)
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); runner.runScheduled(t.Context()) }()
+		time.Sleep(61 * time.Second)
+		<-done
+		require.Equal(t, 50*time.Second, memberBudget)
+		require.ErrorIs(t, memberCtx.Err(), context.DeadlineExceeded)
+		require.NotNil(t, sharedCtx)
+		require.Equal(t, []string{"members", "shared", "inventory"}, order,
+			"a timed-out membership pass must still allow the ordinary detection inventory")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		runner.reconcileSharedMonitoring(ctx)
+		require.ErrorIs(t, memberCtx.Err(), context.Canceled)
 	})
 }
 
@@ -483,10 +550,13 @@ func TestScheduledConnectivityClaimFinishesAfterSaveFailure(t *testing.T) {
 		return nil, errors.New("fixture result storage unavailable")
 	}}
 	runner := NewScheduledTestRunnerService(plans, NewScheduledTestService(plans, results), tests, nil, nil)
-	require.False(t, runner.runOnePlan(t.Context(), &ScheduledTestPlan{ID: 11, AccountID: 2, ModelID: "test-model", CronExpression: "* * * * *", MaxResults: 20}), "an unsaved result must not grant completion or recovery")
+	due := time.Now().UTC().Add(-time.Minute)
+	require.False(t, runner.runOnePlan(t.Context(), &ScheduledTestPlan{ID: 11, AccountID: 2, ModelID: "test-model", CronExpression: "* * * * *", MaxResults: 20, NextRunAt: &due}), "an unsaved result must not grant completion or recovery")
 	require.Len(t, upstream.requests, 1)
 	require.Equal(t, 1, plans.claims)
 	require.Equal(t, 1, plans.runs, "result storage failure must not leave the real claim active or replay a paid call")
+	require.Nil(t, plans.last, "a result that did not persist must not advance last_run_at")
+	require.Equal(t, due, plans.next, "leave the unrecorded observation due for a later normal tick")
 }
 
 func TestScheduledConnectivityMonitoringBudgetRunnerNoFalseRecovery(t *testing.T) {

@@ -34,6 +34,9 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 	if s == nil {
 		return nil
 	}
+	if singleAttemptAccountProbe(ctx) {
+		return nil // Sampling never adds a generate=false prewarm round.
+	}
 	if lease == nil || account == nil {
 		logOpenAIWSModeInfo("prewarm_skip reason=invalid_state has_lease=%v has_account=%v", lease != nil, account != nil)
 		return nil

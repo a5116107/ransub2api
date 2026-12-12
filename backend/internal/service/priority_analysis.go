@@ -68,14 +68,15 @@ func (s *OpenAIGatewayService) PriorityAnalysis(ctx context.Context, q PriorityA
 	release()
 	released = true
 	return s.priorityAnalysis.read(ctx, key, func(work context.Context) (*PriorityAnalysis, error) {
-		return ReadPriorityAnalysis(work, s.accountRepo, s.usageLogRepo, cfg, q)
+		return ReadPriorityAnalysis(work, s.accountRepo, s.usageLogRepo, cfg, q, s.priorityUpstreamKeyCapacity)
 	})
 }
 
 // ReadPriorityAnalysis only uses repository reads and locally owned scores. It
 // never changes latestInput, routing history caches, sticky bindings or Redis
-// leases. Capacity remains unknown rather than invoking lease-cleaning readers.
-func ReadPriorityAnalysis(ctx context.Context, accounts AccountRepository, usage UsageLogRepository, cfg PrioritySchedulingConfig, q PriorityAnalysisQuery) (*PriorityAnalysis, error) {
+// leases. Only an explicitly supplied read-only key authority may contribute
+// shared-key occupancy; account-local load remains unknown.
+func ReadPriorityAnalysis(ctx context.Context, accounts AccountRepository, usage UsageLogRepository, cfg PrioritySchedulingConfig, q PriorityAnalysisQuery, capacityReaders ...func(context.Context, []Account) map[int64]UpstreamKeyCapacity) (*PriorityAnalysis, error) {
 	q.Model = strings.TrimSpace(q.Model)
 	if q.Model == "" || len(q.Model) > 200 || q.Minutes < 5 || q.Minutes > 1440 || (q.GroupID != nil && *q.GroupID <= 0) {
 		return nil, ErrPriorityAnalysisScope
@@ -130,6 +131,10 @@ func ReadPriorityAnalysis(ctx context.Context, accounts AccountRepository, usage
 	}
 	snapshot := &PrioritySchedulingSnapshot{At: now, EvaluatedAt: now, Model: q.Model, GroupID: q.GroupID, Mode: cfg.Mode, SelectionPolicy: "read_only_analysis", PerformanceSource: "account_performance", ConfigRevision: revision, WindowMinutes: q.Minutes, MinSamples: cfg.MinSamples, LatencyPercentile: cfg.LatencyPercentile, LatencyMeasurement: cfg.LatencyMeasurement, LatencyPenaltyMode: cfg.LatencyPenaltyMode, HistoryReady: true, HistoryStatus: "ready", HistoryObservedAt: &now, HistoryWindowEnd: &now, Candidates: make([]PrioritySchedulingScore, 0, len(ids))}
 	series := &PriorityLatencySeries{ConfigRevision: revision, TargetTTFTMs: cfg.TargetTTFTMs, At: now, Model: q.Model, GroupID: q.GroupID, BucketMinutes: 5, LatencyPercentile: cfg.LatencyPercentile, LatencyMeasurement: cfg.LatencyMeasurement, Accounts: make([]PriorityLatencyAccountSeries, 0, len(ids))}
+	capacity := map[int64]UpstreamKeyCapacity{}
+	if len(capacityReaders) == 1 && capacityReaders[0] != nil {
+		capacity = capacityReaders[0](ctx, selected)
+	}
 	for i := range selected {
 		a := &selected[i]
 		item := openAIAccountCandidateScore{account: a}
@@ -139,6 +144,10 @@ func ReadPriorityAnalysis(ctx context.Context, accounts AccountRepository, usage
 		}
 		score := applyPriorityCandidate(cfg, &item, signal, now)
 		score.HistoryStatus = "ready"
+		if value, exists := capacity[a.ID]; exists {
+			owned := cloneUpstreamKeyCapacity(value)
+			score.UpstreamKeyCapacity = &owned
+		}
 		score.CapacityBand = priorityCapacityBand(item)
 		score.SelectionWeight = prioritySelectionWeight(item, now)
 		score.BoundGroups = priorityAccountGroupCount(a)

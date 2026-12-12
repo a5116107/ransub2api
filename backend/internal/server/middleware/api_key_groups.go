@@ -15,12 +15,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const pinnedAPIKeyGroupContextKey = "api_key.pinned_group_id"
+func setPinnedAPIKeyGroup(c *gin.Context, id int64) {
+	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.PinnedAPIKeyGroupID, id))
+}
 
 func PinnedAPIKeyGroup(c *gin.Context) (int64, bool) {
-	value, ok := c.Get(pinnedAPIKeyGroupContextKey)
-	id, valid := value.(int64)
-	return id, ok && valid && id > 0
+	id, ok := c.Request.Context().Value(ctxkey.PinnedAPIKeyGroupID).(int64)
+	return id, ok && id > 0
 }
 
 func isMultiGroupBillingInfoRequest(c *gin.Context, key *service.APIKey) bool {
@@ -74,8 +75,9 @@ func ModelListingClientPolicy(settings *service.SettingService, auth APIKeyAuthM
 	})
 }
 
-// Only the ordinary collection uses a union. Explicit model selection, model
-// retrieval and Codex manifests retain their existing request-group semantics.
+// Only the ordinary collection uses the read-only catalog path: an explicit
+// group scopes it to one group; otherwise it is a union. Explicit model
+// selection, retrieval and Codex manifests retain their normal routing paths.
 func isMultiGroupModelListing(c *gin.Context, key *service.APIKey) bool {
 	return key != nil && len(key.ConfiguredGroupIDs()) > 1 && c.Request.Method == http.MethodGet &&
 		(c.Request.URL.Path == "/v1/models" || c.Request.URL.Path == "/models") &&
@@ -123,7 +125,7 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 			if key.GroupID == nil || *key.GroupID != requestedGroupID {
 				return rejectAPIKeyRequestGroup(c, google, service.ErrGroupNotAllowed)
 			}
-			c.Set(pinnedAPIKeyGroupContextKey, requestedGroupID)
+			setPinnedAPIKeyGroup(c, requestedGroupID)
 		}
 		return key, nil
 	}
@@ -139,7 +141,7 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 			if pinErr != nil {
 				return rejectAPIKeyRequestGroup(c, google, pinErr)
 			}
-			c.Set(pinnedAPIKeyGroupContextKey, requestedGroupID)
+			setPinnedAPIKeyGroup(c, requestedGroupID)
 			return selected, nil
 		}
 	}
@@ -242,10 +244,13 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 	}
 	ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, key.UserID)
 	if isMultiGroupModelListing(c, key) {
-		groups, err := keys.ModelListingGroups(ctx, key, accepts)
+		groups, err := keys.ModelListingGroups(ctx, key, requestedGroupID, accepts)
 		if err != nil {
 			AbortWithError(c, infraerrors.Code(err), "MODEL_LISTING_UNAVAILABLE", "Model listing authorization is unavailable")
 			return nil, err
+		}
+		if requestedGroupID != 0 {
+			setPinnedAPIKeyGroup(c, requestedGroupID)
 		}
 		c.Set(modelListingGroupsKey, groups)
 		if key.ConcurrencyLimit > 0 {
@@ -258,7 +263,7 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 					!latest.User.IsActive() || !latest.IsActive() || latest.IsExpired() || latest.IsQuotaExhausted() {
 					return nil, infraerrors.Forbidden("MODEL_LISTING_UNAVAILABLE", "Model listing authorization changed")
 				}
-				return keys.ModelListingGroups(ctx, latest, accepts)
+				return keys.ModelListingGroups(ctx, latest, requestedGroupID, accepts)
 			}))
 		}
 		SetOpsFallbackAPIKey(c, groups[0])
@@ -272,7 +277,7 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 		return rejectAPIKeyRequestGroup(c, google, err)
 	}
 	if requestedGroupID != 0 {
-		c.Set(pinnedAPIKeyGroupContextKey, requestedGroupID)
+		setPinnedAPIKeyGroup(c, requestedGroupID)
 	}
 	SetOpsFallbackAPIKey(c, selected)
 	return selected, nil

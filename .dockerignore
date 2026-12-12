@@ -31,6 +31,11 @@ Thumbs.db
 # Build artifacts
 dist/
 build/
+# Keep nested generated runtime/test output out of the root build context.
+# The Dockerfile recreates frontend dist in frontend-builder and copies it into
+# the backend stage; backend/tmp contains verification scratch only.
+backend/internal/web/dist/
+backend/tmp/
 
 # Node modules (will be installed in container)
 frontend/node_modules/

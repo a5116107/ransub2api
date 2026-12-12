@@ -18,6 +18,16 @@ import (
 // Consume the same complete rule projection as the admin preview, never the
 // preview's caller-facing JSON or a cached account-level green flag.
 func (r *groupRepository) ReadQualityScopeEvidence(ctx context.Context, selected *service.Account, scope service.AvailabilityRequestScope) (*service.QualityScopeEvidence, error) {
+	return r.readQualityScopeEvidence(ctx, selected, scope, false)
+}
+
+// The opt-in product contract reads both proofs in the original SQL snapshot.
+// Existing products retain the answer-only reader and its dependencies.
+func (r *groupRepository) ReadModelBehaviorScopeEvidence(ctx context.Context, selected *service.Account, scope service.AvailabilityRequestScope) (*service.QualityScopeEvidence, error) {
+	return r.readQualityScopeEvidence(ctx, selected, scope, true)
+}
+
+func (r *groupRepository) readQualityScopeEvidence(ctx context.Context, selected *service.Account, scope service.AvailabilityRequestScope, behavior bool) (*service.QualityScopeEvidence, error) {
 	db, ok := r.sql.(interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	})
@@ -29,22 +39,20 @@ func (r *groupRepository) ReadQualityScopeEvidence(ctx context.Context, selected
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
-	entities, err := observerAccountQuery(ctx, client.Account.Query()).Where(dbaccount.IDEQ(selected.ID), dbaccount.DeletedAtIsNil()).All(ctx)
+	account, err := readProcurementEvidenceAccountInTx(ctx, tx, selected)
 	if err != nil {
 		return nil, err
-	}
-	accounts, err := newAccountRepositoryWithSQL(client, tx, nil).accountsToService(ctx, entities)
-	if err != nil {
-		return nil, err
-	}
-	expected, confirmed := service.AvailabilityPreparedRouteFingerprint(selected)
-	if len(accounts) != 1 || !confirmed || service.AccountRouteFingerprint(&accounts[0]) != expected {
-		return nil, errors.New("quality account binding changed")
 	}
 	read, err := readQualityScopesInTx(ctx, tx, []int64{selected.ID})
 	if err != nil {
 		return nil, err
+	}
+	var fingerprint *scheduledTestResultRead
+	if behavior {
+		fingerprint, err = readMonitoringProbeScopeInTx(ctx, tx, account, scope, service.ModelTraceQuestionKind)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var at time.Time
 	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
@@ -60,11 +68,164 @@ func (r *groupRepository) ReadQualityScopeEvidence(ctx context.Context, selected
 			}
 		}
 	}
-	out := service.AssessQualityScopeEvidence(&accounts[0], scope, rules[selected.ID], at, read.limited)
+	assess := service.AssessQualityScopeEvidence
+	if behavior {
+		assess = service.AssessModelBehaviorQualityEvidence
+	}
+	out := assess(account, scope, rules[selected.ID], at, read.limited)
+	if behavior {
+		var sample *service.ScheduledTestResult
+		if fingerprint != nil {
+			sample = fingerprint.assess(at)
+		}
+		out.ModelBehavior = service.AssessModelBehaviorScopeEvidence(account, scope, out, sample, at)
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// Share current-account/private-route validation with the answer and v6 readers.
+func readProcurementEvidenceAccountInTx(ctx context.Context, tx *sql.Tx, selected *service.Account) (*service.Account, error) {
+	client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+	entities, err := observerAccountQuery(ctx, client.Account.Query()).Where(dbaccount.IDEQ(selected.ID), dbaccount.DeletedAtIsNil()).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := newAccountRepositoryWithSQL(client, tx, nil).accountsToService(ctx, entities)
+	if err != nil {
+		return nil, err
+	}
+	expected, confirmed := service.AvailabilityPreparedRouteFingerprint(selected)
+	if len(accounts) != 1 || !confirmed || service.AccountRouteFingerprint(&accounts[0]) != expected {
+		return nil, errors.New("quality account binding changed")
+	}
+	return &accounts[0], nil
+}
+
+func (r *groupRepository) ReadProcurementCacheScopeEvidence(ctx context.Context, selected *service.Account, scope service.AvailabilityRequestScope) (*service.ProcurementCacheScopeEvidence, error) {
+	db, ok := r.sql.(interface {
+		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+	})
+	if !ok || selected == nil {
+		return nil, errors.New("cache evidence authority unavailable")
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	account, err := readProcurementEvidenceAccountInTx(ctx, tx, selected)
+	if err != nil {
+		return nil, err
+	}
+	read, err := readMonitoringProbeScopeInTx(ctx, tx, account, scope, service.UpstreamCacheQuestionKind)
+	if err != nil {
+		return nil, err
+	}
+	var at time.Time
+	if err = tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&at); err != nil {
+		return nil, err
+	}
+	var sample *service.ScheduledTestResult
+	if read != nil {
+		sample = read.assess(at)
+	}
+	out := service.AssessProcurementCacheScopeEvidence(account, scope, sample, at)
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Resolve public aliases on the current account before selecting the latest
+// physical attempt. Never select the latest green or borrow another wire model.
+// Reuse the original result/route/rule reader rather than duplicating validity.
+func readMonitoringProbeScopeInTx(ctx context.Context, tx *sql.Tx, account *service.Account, scope service.AvailabilityRequestScope, kind string) (*scheduledTestResultRead, error) {
+	if account == nil {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT p.model_id,p.running_until,p.id,r.id,r.model_id,r.started_at,p.pelican_config
+ FROM scheduled_test_plans p LEFT JOIN LATERAL (
+ SELECT id,pelican_config->>'model_id' AS model_id,started_at FROM scheduled_test_results
+ WHERE plan_id=p.id AND pelican_config->>'question_kind'=$2 ORDER BY started_at DESC,id DESC LIMIT 1
+ ) r ON true WHERE p.account_id=$1 AND (p.pelican_config->>'question_kind'=$2 OR r.id IS NOT NULL)
+ ORDER BY p.id LIMIT $3`, account.ID, kind, qualityScopeMaxRules+1)
+	if err != nil {
+		return nil, err
+	}
+	var planID, resultID int64
+	var newest time.Time
+	var running sql.NullTime
+	count := 0
+	for rows.Next() {
+		var currentModel string
+		var publicModel sql.NullString
+		var lease, started sql.NullTime
+		var id int64
+		var sampleID sql.NullInt64
+		var rawConfig []byte
+		if err = rows.Scan(&currentModel, &lease, &id, &sampleID, &publicModel, &started, &rawConfig); err != nil {
+			break
+		}
+		count++
+		if kind == service.UpstreamCacheQuestionKind {
+			var cfg service.PelicanTestConfig
+			if json.Unmarshal(rawConfig, &cfg) == nil && cfg.QuestionKind == kind && cfg.CacheProbe != nil && cfg.CacheProbe.Validate() == nil {
+				capability := cfg.CacheProbe.Capability
+				if capability == "" {
+					capability = "text"
+				}
+				if capability != scope.Capability {
+					continue
+				}
+			}
+		}
+		// Explicit native speed plans target separate wire scopes. A newer
+		// standard round must not supersede a current fast round (or reverse).
+		// Malformed/changed-kind rules retain the original conservative fence.
+		if scope.Protocol == "messages_http" {
+			var cfg service.PelicanTestConfig
+			if json.Unmarshal(rawConfig, &cfg) == nil && cfg.QuestionKind == kind {
+				speed, known := "", false
+				if kind == service.ModelTraceQuestionKind && cfg.ModelTrace != nil && cfg.ModelTrace.Validate() == nil {
+					speed, known = cfg.MessagesSpeed, true
+				} else if kind == service.UpstreamCacheQuestionKind && cfg.CacheProbe != nil && cfg.CacheProbe.Validate() == nil && cfg.MessagesSpeed == "" {
+					speed, known = cfg.CacheProbe.Speed, true
+				}
+				if known && (speed == "" || speed == "standard" || speed == "fast") && speed != scope.Speed {
+					continue
+				}
+			}
+		}
+		if service.AvailabilityModelForAccount(account, currentModel) == scope.Model && lease.Valid && (!running.Valid || lease.Time.After(running.Time)) {
+			running = lease
+		}
+		if sampleID.Valid && publicModel.Valid && started.Valid && service.AvailabilityModelForAccount(account, publicModel.String) == scope.Model &&
+			(resultID == 0 || started.Time.After(newest) || started.Time.Equal(newest) && sampleID.Int64 > resultID) {
+			planID, resultID, newest = id, sampleID.Int64, started.Time
+		}
+	}
+	rowErr := rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	if rowErr != nil {
+		return nil, rowErr
+	}
+	if count > qualityScopeMaxRules || resultID == 0 {
+		return nil, nil
+	}
+	read, err := readScheduledTestResultInTx(ctx, tx, planID, resultID)
+	if err != nil {
+		return nil, err
+	}
+	if running.Valid && (!read.probeRunningUntil.Valid || running.Time.After(read.probeRunningUntil.Time)) {
+		read.probeRunningUntil = running
+	}
+	return read, nil
 }
 
 const (
@@ -207,6 +368,7 @@ func readQualityScopesInTx(ctx context.Context, tx *sql.Tx, accountIDs []int64) 
 		Account                           int64
 		Fingerprint, Connection, Protocol string
 		Revision                          int64
+		EvidenceVersion                   int
 	}
 	cache := make(map[routeKey]*qualityRouteRead)
 	// Close rows before route reads: both use this same single SQL connection.
@@ -267,7 +429,7 @@ func readQualityScopesInTx(ctx context.Context, tx *sql.Tx, accountIDs []int64) 
 		var route *qualityRouteRead
 		if valid {
 			item.sample.QualityRouteEvidence = &evidence
-			key := routeKey{Account: evidence.AccountID, Fingerprint: evidence.Fingerprint, Connection: evidence.ConnectionID, Revision: evidence.ConnectionRevision, Protocol: item.sample.PelicanConfig.QualityMeasurement.Scope.Protocol}
+			key := routeKey{Account: evidence.AccountID, Fingerprint: evidence.Fingerprint, Connection: evidence.ConnectionID, Revision: evidence.ConnectionRevision, Protocol: item.sample.PelicanConfig.QualityMeasurement.Scope.Protocol, EvidenceVersion: evidence.Version}
 			if cached := cache[key]; cached != nil {
 				clone := *cached
 				clone.observedAt = evidence.ObservedAt

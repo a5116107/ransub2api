@@ -12,6 +12,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUpstreamBillingProbeNativeOrderReachesPhysicalBudget(t *testing.T) {
+	for _, mode := range []string{"first observation", "required review", "manual"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			a := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive,
+				CreatedAt: now.Add(-24 * time.Hour), Credentials: map[string]any{"api_key": "order-fixture", "base_url": "https://example.com"},
+				Extra: map[string]any{UpstreamBillingProbeEnabledExtraKey: true}}
+			want := MonitoringProbeBudgetOrder{DueAt: a.CreatedAt}
+			if mode == "required review" {
+				due, fresh := now.Add(-time.Minute), now.Add(time.Minute)
+				a.Extra[UpstreamBillingProbeExtraKey] = &UpstreamBillingProbeSnapshot{Status: UpstreamBillingProbeStatusOK,
+					NextProbeAt: due, ReceivedAt: probeTimePtr(now.Add(-time.Hour)), FreshUntil: &fresh}
+				want = MonitoringProbeBudgetOrder{DueAt: due, ReviewAt: fresh}
+			}
+			repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{1: a}}
+			budget := &monitoringBudgetRepoStub{}
+			svc := newUpstreamBillingProbeTestService(repo, monitoringBudgetHTTP{base: &upstreamBillingProbeHTTPStub{}}, nil)
+			svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+			var err error
+			if mode == "manual" {
+				want = MonitoringProbeBudgetOrder{}
+				_, err = svc.ProbeAccount(t.Context(), 1)
+			} else {
+				_, err = svc.probeScheduledAccount(t.Context(), 1, 5)
+			}
+			require.NoError(t, err)
+			require.Len(t, budget.requests, 2)
+			for _, request := range budget.requests {
+				require.Equal(t, want, request.Order, "declaration and balance calls retain the same original native clocks")
+				require.Equal(t, mode != "manual", request.WaitForSlot, "only native automatic declaration/balance calls retain their own original request deadline")
+			}
+		})
+	}
+}
+
 func TestUpstreamBillingProbePrioritizesRechecksAndEvidenceDeadlines(t *testing.T) {
 	now := time.Date(2026, time.November, 24, 12, 0, 0, 123456000, time.UTC)
 	for _, scenario := range []string{"failure_before_exploration", "refresh_before_exploration", "earliest_evidence_deadline"} {

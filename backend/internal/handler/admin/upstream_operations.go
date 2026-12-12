@@ -9,6 +9,7 @@ import (
 
 // UpstreamOperations reads upstream URL operations without model-pricing channels.
 func (h *ChannelHandler) UpstreamOperations(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	account, e1 := operationsInt(c, "account_id", 0)
 	group, e2 := operationsInt(c, "group_id", 0)
 	page, e3 := operationsInt(c, "page", 1)

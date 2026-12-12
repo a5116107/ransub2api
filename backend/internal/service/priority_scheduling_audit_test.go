@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/upstreamstats"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -320,4 +323,149 @@ func TestPriorityBreakEvenRoundingIsNotLoss(t *testing.T) {
 	score = scorePriorityCandidate(c, item, signal, time.Now())
 	require.Less(t, *score.Profit, 0.0)
 	require.Contains(t, score.Reasons, "historical_loss", "real small losses must remain visible")
+}
+
+func TestPrioritySelectionObservationFollowsWeightedNativeOrder(t *testing.T) {
+	cfg := DefaultPrioritySchedulingConfig()
+	cfg.Enabled = true
+	g := priorityGateway(cfg, &priorityReaderStub{})
+	scheduler := &defaultOpenAIAccountScheduler{service: g}
+	group := int64(7)
+	seen := map[int64]bool{}
+	for i := 0; i < 32; i++ {
+		pool := []openAIAccountCandidateScore{priorityCandidate(11, .1, 0), priorityCandidate(12, .1, 0), priorityCandidate(13, .1, 0)}
+		for j := range pool {
+			pool[j].score = 450
+			pool[j].account.Credentials = map[string]any{"api_key": "hidden-observation-key"}
+		}
+		pool[2].priorityUnhealthy = true
+		req := OpenAIAccountScheduleRequest{Platform: PlatformOpenAI, GroupID: &group, RequestedModel: "wire-model", HistoryModel: "public-model", SessionHash: fmt.Sprint(i), UseUpstreamTokenCost: true}
+		order := buildPrioritySelectionOrder(pool, req)
+		seen[order[0].account.ID] = true
+		at := time.Now()
+		scheduler.recordPrioritySnapshot(req, cfg, order, at)
+		snapshot := g.PrioritySchedulingSnapshot()
+		observation := snapshot.SelectionObservation
+		require.NotNil(t, observation)
+		require.Equal(t, at, observation.ObservedAt)
+		require.Equal(t, snapshot.At, observation.ObservedAt)
+		require.Equal(t, "public-model", snapshot.Model)
+		require.Equal(t, group, *snapshot.GroupID)
+		require.False(t, observation.Dispatchable)
+		require.Equal(t, 3, observation.TotalCandidates)
+		require.False(t, observation.Truncated)
+		for j, row := range observation.Candidates {
+			require.Equal(t, order[j].account.ID, row.AccountID)
+			require.Equal(t, j+1, row.Rank)
+		}
+		require.Equal(t, "primary_candidate", observation.Candidates[0].Role)
+		require.Equal(t, "standby_candidate", observation.Candidates[1].Role)
+		require.Equal(t, "limited_candidate", observation.Candidates[2].Role)
+		wire, err := json.Marshal(snapshot)
+		require.NoError(t, err)
+		require.NotContains(t, string(wire), "hidden-observation-key")
+		require.NotContains(t, string(wire), "session_hash")
+	}
+	require.Len(t, seen, 2, "the observation must follow both outcomes of the existing weighted race, not account-ID sorting")
+}
+
+func TestPrioritySelectionObservationBoundsEmptyAndInvalidInputs(t *testing.T) {
+	cfg := DefaultPrioritySchedulingConfig()
+	g := priorityGateway(cfg, &priorityReaderStub{})
+	scheduler := &defaultOpenAIAccountScheduler{service: g}
+	req := OpenAIAccountScheduleRequest{RequestedModel: "fixture"}
+	for _, count := range []int{0, 1, 100, 101, 1001} {
+		pool := make([]openAIAccountCandidateScore, count)
+		for i := range pool {
+			pool[i] = priorityCandidate(int64(5000-i), .1, 0)
+			pool[i].score = 450
+		}
+		scheduler.recordPrioritySnapshot(req, cfg, pool, time.Now())
+		o := g.PrioritySchedulingSnapshot().SelectionObservation
+		require.NotNil(t, o)
+		require.Equal(t, count, o.TotalCandidates)
+		require.Equal(t, count > 100, o.Truncated)
+		require.Len(t, o.Candidates, min(count, 100))
+		require.NotNil(t, o.Candidates)
+		if count > 0 {
+			require.EqualValues(t, 5000, o.Candidates[0].AccountID)
+			require.Equal(t, "primary_candidate", o.Candidates[0].Role)
+			require.Equal(t, min(count, 100), o.Candidates[len(o.Candidates)-1].Rank)
+		}
+	}
+	original := g.PrioritySchedulingSnapshot().SelectionObservation
+	for _, bad := range [][]openAIAccountCandidateScore{{{}}, {priorityCandidate(0, .1, 0)}, {priorityCandidate(1, .1, 0), priorityCandidate(1, .1, 0)}} {
+		require.NotPanics(t, func() { scheduler.recordPrioritySnapshot(req, cfg, bad, time.Now()) })
+		require.Equal(t, original, g.PrioritySchedulingSnapshot().SelectionObservation, "invalid native identities cannot overwrite the last real observation")
+	}
+	for _, at := range []time.Time{{}, time.Now().Add(time.Hour)} {
+		scheduler.recordPrioritySnapshot(req, cfg, nil, at)
+		require.Equal(t, original, g.PrioritySchedulingSnapshot().SelectionObservation)
+	}
+}
+
+func TestPrioritySelectionObservationOwnsHistoricalFactThroughRefresh(t *testing.T) {
+	cfg := DefaultPrioritySchedulingConfig()
+	cfg.Enabled = true
+	reader := &priorityReaderStub{signal: map[int64]PrioritySchedulingSignal{1: withAccountPerformanceFixture(PrioritySchedulingSignal{Samples: 9, P90TTFTMs: 100, QualitySamples: 9, QualityPassed: 9})}}
+	g := priorityGateway(cfg, reader)
+	scheduler := &defaultOpenAIAccountScheduler{service: g}
+	req := OpenAIAccountScheduleRequest{RequestedModel: "fixture"}
+	pool := []openAIAccountCandidateScore{priorityCandidate(1, .1, 0)}
+	require.Eventually(t, func() bool { return g.priorityHistory(req, cfg, pool).ready() }, time.Second, time.Millisecond)
+	at := time.Now().Add(-time.Hour)
+	scheduler.recordPrioritySnapshot(req, cfg, pool, at)
+	first := g.PrioritySchedulingSnapshot()
+	frozen := *first.SelectionObservation
+	frozen.Candidates = append([]PrioritySelectionCandidate(nil), frozen.Candidates...)
+	first.SelectionObservation.Candidates[0].Role = "forged"
+	first.SelectionObservation.Dispatchable = true
+	pool[0].account.Name = "mutated"
+	require.Equal(t, &frozen, g.PrioritySchedulingSnapshot().SelectionObservation)
+	reader.mu.Lock()
+	reader.signal[1] = withAccountPerformanceFixture(PrioritySchedulingSignal{Samples: 9, P90TTFTMs: 30000, QualitySamples: 9, QualityPassed: 9})
+	reader.mu.Unlock()
+	result, err := g.RecomputePriorityScheduling(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, &frozen, result.Before.SelectionObservation)
+	require.Equal(t, &frozen, result.After.SelectionObservation)
+	require.Equal(t, at, result.After.At)
+	require.Contains(t, result.After.Candidates[0].Reasons, "latency_above_target", "new diagnostic scores must not relabel the old attempt")
+	analysis, err := ReadPriorityAnalysis(t.Context(), &analysisAccounts{accounts: []Account{{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}}}, &analysisHistory{}, cfg, PriorityAnalysisQuery{Model: "fixture", Minutes: 60})
+	require.NoError(t, err)
+	require.Nil(t, analysis.Snapshot.SelectionObservation)
+	old := newPrioritySnapshotInput(req, cfg, pool, time.Now())
+	require.Nil(t, g.prioritySchedulingSnapshot(old).SelectionObservation, "legacy scoring inputs do not fabricate native observations")
+}
+
+func TestPrioritySelectionObservationConcurrentAndRestrictedPools(t *testing.T) {
+	cfg := DefaultPrioritySchedulingConfig()
+	g := priorityGateway(cfg, &priorityReaderStub{})
+	scheduler := &defaultOpenAIAccountScheduler{service: g}
+	base := time.Now().Add(-time.Hour)
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			req := OpenAIAccountScheduleRequest{RequestedModel: fmt.Sprintf("model-%d", i)}
+			pool := []openAIAccountCandidateScore{priorityCandidate(int64(i+1), .1, 0)}
+			scheduler.recordPrioritySnapshot(req, cfg, pool, base.Add(time.Duration(i)*time.Second))
+		}(i)
+	}
+	wg.Wait()
+	snapshot := g.PrioritySchedulingSnapshot()
+	require.Equal(t, "model-31", snapshot.Model)
+	require.EqualValues(t, 32, snapshot.SelectionObservation.Candidates[0].AccountID)
+	require.Equal(t, base.Add(31*time.Second), snapshot.SelectionObservation.ObservedAt)
+	pool := []openAIAccountCandidateScore{priorityCandidate(1, .1, 0), priorityCandidate(2, .1, 0), priorityCandidate(3, .1, 0)}
+	pool[0].priorityUnhealthy = true
+	pool[1].priorityLatencyPenalty = true
+	pool[2].priorityLatencyRecovery = true
+	scheduler.recordPrioritySnapshot(OpenAIAccountScheduleRequest{RequestedModel: "all-limited"}, cfg, pool, time.Now())
+	for _, row := range g.PrioritySchedulingSnapshot().SelectionObservation.Candidates {
+		require.Equal(t, "limited_candidate", row.Role)
+	}
+	scheduler.recordPrioritySnapshot(OpenAIAccountScheduleRequest{RequestedModel: "empty"}, cfg, nil, time.Now())
+	require.Empty(t, g.PrioritySchedulingSnapshot().SelectionObservation.Candidates)
 }

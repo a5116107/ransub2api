@@ -195,11 +195,14 @@ func (f *unionFixture) router(t *testing.T, forced string, openAI *service.OpenA
 	})
 	return r
 }
-func unionRequest(r *gin.Engine, method, path string) *httptest.ResponseRecorder {
+func unionRequest(r *gin.Engine, method, path string, groupSelectors ...string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(method, path, strings.NewReader(`{"model":"shared-model"}`))
 	req.Header.Set("Authorization", "Bearer synthetic-union-key")
 	req.Header.Set("Content-Type", "application/json")
+	for _, selector := range groupSelectors {
+		req.Header.Add(service.APIKeyGroupHeader, selector)
+	}
 	r.ServeHTTP(w, req)
 	return w
 }
@@ -230,6 +233,52 @@ func TestMultiGroupModelsUnionTextAndCheapImage(t *testing.T) {
 	require.Zero(t, f.probe.calls, "catalog must not select a scheduling/billing group")
 	require.Equal(t, int64(1), *f.key.GroupID)
 	require.Empty(t, f.key.User.UserGroupDeniedModels)
+}
+
+func TestMultiGroupModelsUnionExplicitHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		selectors []string
+		change    func(*unionFixture)
+		wantIDs   []string
+		status    int
+	}{
+		{name: "primary despite cheaper extra", selectors: []string{"1"}, wantIDs: []string{"shared-model", "text-model"}, status: 200},
+		{name: "extra only", selectors: []string{"2"}, wantIDs: []string{"image-model", "shared-model"}, status: 200},
+		{name: "does not consult unselected group entitlement", selectors: []string{"2"}, change: func(f *unionFixture) {
+			f.key.User.Balance = 0
+			f.groups.groups[1].SubscriptionType = service.SubscriptionTypeSubscription
+			f.subs.err = errors.New("unselected subscription unavailable")
+		}, wantIDs: []string{"image-model", "shared-model"}, status: 200},
+		{name: "disabled selected group", selectors: []string{"2"}, change: func(f *unionFixture) {
+			f.groups.groups[2].Status = service.StatusDisabled
+		}, status: 403},
+		{name: "revoked selected group", selectors: []string{"2"}, change: func(f *unionFixture) {
+			f.groups.groups[2].IsExclusive = true
+		}, status: 403},
+		{name: "unbound", selectors: []string{"99"}, status: 403},
+		{name: "duplicate", selectors: []string{"2", "1"}, status: 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUnionFixture()
+			if tc.change != nil {
+				tc.change(f)
+			}
+			r := f.router(t, "", nil, nil)
+			for _, path := range []string{"/v1/models", "/models"} {
+				w := unionRequest(r, http.MethodGet, path, tc.selectors...)
+				require.Equal(t, tc.status, w.Code, w.Body.String())
+				if tc.status == http.StatusOK {
+					require.Equal(t, tc.wantIDs, unionIDs(t, w))
+				} else {
+					require.NotContains(t, w.Body.String(), `"data"`)
+				}
+			}
+			require.Zero(t, f.probe.calls, "listing a fixed group must not reserve or probe scheduling capacity")
+			require.Equal(t, int64(1), *f.key.GroupID)
+			require.Equal(t, []int64{1, 2}, f.key.GroupIDs)
+		})
+	}
 }
 
 func TestMultiGroupModelsUnionPermissionsAndDeny(t *testing.T) {
@@ -535,9 +584,15 @@ func TestMultiGroupModelsUnionKeyExpiryAndQuota(t *testing.T) {
 	}
 }
 
-func TestMultiGroupModelsUnionRefreshesNonRepresentativeGroupAfterQueue(t *testing.T) {
-	for _, change := range []string{"unbind", "disable", "deny"} {
-		t.Run(change, func(t *testing.T) {
+func TestMultiGroupModelsUnionRefreshesPermissionsAfterQueue(t *testing.T) {
+	for _, tc := range []struct {
+		change string
+		pin    []string
+	}{
+		{change: "unbind"}, {change: "disable"}, {change: "deny"},
+		{change: "unbind", pin: []string{"2"}}, {change: "disable", pin: []string{"2"}}, {change: "deny", pin: []string{"2"}},
+	} {
+		t.Run(tc.change+"/pin="+strings.Join(tc.pin, ","), func(t *testing.T) {
 			f := newUnionFixture()
 			f.key.ConcurrencyLimit = 1
 			cache := testutil.NewRedisConcurrencyCache(t)
@@ -550,12 +605,12 @@ func TestMultiGroupModelsUnionRefreshesNonRepresentativeGroupAfterQueue(t *testi
 			require.NoError(t, keyCache.TrackAPIKeySlot(context.Background(), f.key.ID, "holder"))
 			r := f.router(t, "", nil, nil)
 			done := make(chan *httptest.ResponseRecorder, 1)
-			go func() { done <- unionRequest(r, http.MethodGet, "/v1/models") }()
+			go func() { done <- unionRequest(r, http.MethodGet, "/v1/models", tc.pin...) }()
 			require.Eventually(t, func() bool {
 				_, waiting, err := queueCache.GetAPIKeyQueueStats(context.Background(), f.key.ID)
 				return err == nil && waiting == 1
 			}, 2*time.Second, time.Millisecond)
-			switch change {
+			switch tc.change {
 			case "unbind":
 				f.keyRepo.mu.Lock()
 				latest := *f.keyRepo.key
@@ -576,7 +631,14 @@ func TestMultiGroupModelsUnionRefreshesNonRepresentativeGroupAfterQueue(t *testi
 			require.NoError(t, keyCache.ReleaseAPIKeySlot(context.Background(), f.key.ID, "holder"))
 			select {
 			case w := <-done:
-				require.Equal(t, []string{"shared-model", "text-model"}, unionIDs(t, w), "queued discovery must not reuse the non-representative group's stale permissions")
+				if len(tc.pin) == 0 {
+					require.Equal(t, []string{"shared-model", "text-model"}, unionIDs(t, w), "queued union must not reuse the other group's stale permissions")
+				} else if tc.change == "deny" {
+					require.Empty(t, unionIDs(t, w), "queued fixed group must use the current deny list")
+				} else {
+					require.GreaterOrEqual(t, w.Code, http.StatusBadRequest, "queued fixed group must not fall back: %s", w.Body.String())
+					require.NotContains(t, w.Body.String(), `"data"`)
+				}
 			case <-time.After(4 * time.Second):
 				t.Fatal("queued discovery did not finish")
 			}

@@ -105,6 +105,8 @@ type OpenAIAccountScheduleRequest struct {
 	// and compact_model_mapping; native remote compaction v2 leaves it false.
 	RequireCompact bool
 	ExcludedIDs    map[int64]struct{}
+	// lineFailoverOrder is nil unless line-scoped failover ordering applies.
+	lineFailoverOrder *openAILineFailoverOrder
 }
 
 type OpenAIAccountScheduleDecision struct {
@@ -478,7 +480,7 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	if s != nil && s.service != nil && s.service.openAIGroupRequiresPrivacySet(ctx, req.GroupID) {
 		req.RequirePrivacySet = true
 	}
-	if s.service.preservesPrioritySession(req) && strings.TrimSpace(req.PreviousResponseID) == "" {
+	if s.service.preservesEligibleSession(ctx, req) && strings.TrimSpace(req.PreviousResponseID) == "" {
 		// Resolve the existing session before the weighted race. A missing
 		// binding still falls through to the same new-session allocation.
 		req.StickyWeighted = false
@@ -913,8 +915,9 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	}
 	// A sticky binding created before BPS was enabled may still point at a
 	// native account. Do not let that old binding bypass the explicit BPS route
-	// while an eligible BPS account is available for this model.
-	if !openAIAgentRecoveryBound(ctx) && req.Platform == PlatformOpenAI && strings.TrimSpace(req.RequestedModel) != "" && !account.IsExcelBPSEnabledForModel(req.RequestedModel) && !s.service.balancesPriorityProtocols(req) {
+	// while an eligible BPS account is available for this model. Explicit cache
+	// products retain the healthy route after the same hard eligibility checks.
+	if !openAIAgentRecoveryBound(ctx) && !procurementPreservesSession(ctx, req.GroupID) && req.Platform == PlatformOpenAI && strings.TrimSpace(req.RequestedModel) != "" && !account.IsExcelBPSEnabledForModel(req.RequestedModel) && !s.service.balancesPriorityProtocols(req) {
 		if candidates, listErr := s.service.listSchedulableAccountsForRequest(ctx, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.ExcludedIDs); listErr == nil {
 			for i := range candidates {
 				if candidates[i].ID != account.ID && candidates[i].IsExcelBPSEnabledForModel(req.RequestedModel) {
@@ -952,7 +955,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		clearBinding()
 		return nil, false, nil
 	}
-	if !req.PreserveStickyBinding && !s.service.preservesPrioritySession(req) && s.service.openAICodexTicketShouldYieldSticky(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.ExcludedIDs) {
+	if !req.PreserveStickyBinding && !s.service.preservesEligibleSession(ctx, req) && s.service.openAICodexTicketShouldYieldSticky(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.ExcludedIDs) {
 		clearBinding()
 		return nil, false, nil
 	}
@@ -964,8 +967,9 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	}
 	// Ordinary affinity is a preference. A current measured latency penalty
 	// must enter the same scored pool as a freely routed request, independently
-	// of the optional EWMA/capacity escape setting. Ownership paths stay pinned.
-	if !req.StrictSessionAffinity && s.shouldYieldPriorityLatencySticky(req, account) {
+	// of the optional EWMA/capacity escape setting. Explicit healthy-session
+	// protection and ownership paths stay pinned.
+	if !req.StrictSessionAffinity && s.shouldYieldPriorityLatencySticky(ctx, req, account) {
 		return nil, true, nil
 	}
 	escapeCfg := s.service.openAIStickyEscapeConfig()
@@ -973,7 +977,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		slog.Info("sticky_escape_triggered", "account_id", accountID, "reason", "priority_capacity_imbalance")
 		return nil, true, nil
 	}
-	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyForRequest(req, account, escapeCfg); shouldEscape && !req.DisableStickyEscape && !req.EncryptedReasoning {
+	if reason, errorRate, ttft, shouldEscape := s.shouldEscapeStickyForRequest(ctx, req, account, escapeCfg); shouldEscape && !req.DisableStickyEscape && !req.EncryptedReasoning {
 		slog.Info("sticky_escape_triggered",
 			"account_id", accountID,
 			"reason", reason,
@@ -1001,7 +1005,7 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	cfg := s.service.schedulingConfig()
 	// WaitPlan.MaxConcurrency 使用 Concurrency（非 EffectiveLoadFactor），因为 WaitPlan 控制的是 Redis 实际并发槽位等待。
 	if s.service.concurrencyService != nil {
-		if escapeCfg.enabled && !req.DisableStickyEscape && !s.service.preservesPrioritySession(req) && acquireErr == nil && result != nil && !result.Acquired {
+		if escapeCfg.enabled && !req.DisableStickyEscape && !s.service.preservesEligibleSession(ctx, req) && acquireErr == nil && result != nil && !result.Acquired {
 			errorRate, ttft, _ := s.stats.snapshot(accountID)
 			slog.Info("sticky_escape_triggered",
 				"account_id", accountID,
@@ -1511,7 +1515,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 	return plan
 }
 
-func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
+func (s *defaultOpenAIAccountScheduler) buildOpenAIRankedSelectionOrder(
 	req OpenAIAccountScheduleRequest,
 	plan openAIAccountLoadPlan,
 ) []openAIAccountCandidateScore {
@@ -1866,7 +1870,7 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 		}
 		// Primary scored candidates have already been tried. Do not reintroduce
 		// a measured slow ordinary affinity through this separate shortcut.
-		if s.shouldYieldPriorityLatencySticky(req, account) {
+		if s.shouldYieldPriorityLatencySticky(ctx, req, account) {
 			continue
 		}
 		result, acquireErr := s.service.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
@@ -1979,6 +1983,7 @@ func (s *defaultOpenAIAccountScheduler) loadOpenAIEligibleAccounts(ctx context.C
 		}
 		accounts = modelFiltered
 	}
+	ctx, accounts = s.service.withUpstreamKeyCapacity(ctx, accounts, req)
 	prefetchedRPMCtx, rpmErr := s.service.withOpenAIRPMPrefetch(ctx, accounts)
 	if rpmErr != nil {
 		return ctx, nil, nil, openAISelectionFilterStats{}, rpmErr
@@ -2490,6 +2495,9 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	// 分组利润控制：不合格账号在候选过滤与抢槽后终检阶段即被排除，
 	// 排序/评分/粘性/熔断只在合格账号之间工作；named reason 进入 filter stats。
 	if vetoed, reason := openAIProfitControlVetoReason(ctx, account); vetoed {
+		return false, reason
+	}
+	if reason := upstreamKeyCapacityVetoReason(ctx, account); reason != "" {
 		return false, reason
 	}
 	return true, ""
@@ -3184,6 +3192,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		RequiredImageCapability: requiredImageCapability,
 		RequireCompact:          requireCompact,
 		ExcludedIDs:             excludedIDs,
+		lineFailoverOrder:       s.resolveLineFailoverOrder(ctx, groupID, platform, requiredImageCapability),
 	})
 }
 

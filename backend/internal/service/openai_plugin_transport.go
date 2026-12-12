@@ -6,9 +6,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-
-	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 )
 
 func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
@@ -30,15 +31,38 @@ func upstreamBillingRequestTargetConfirmed(account *Account, request *http.Reque
 	base := upstreamBillingProbeBaseURL(account)
 	if base == "" && account.Platform == PlatformOpenAI {
 		base = "https://api.openai.com"
+	} else if base == "" && account.Platform == PlatformAnthropic {
+		base = "https://api.anthropic.com"
+	} else if base == "" && account.IsGemini() {
+		base = geminicli.AIStudioBaseURL
 	}
 	// Derive the namespace from the exact probe builder, rather than guessing
 	// that protocol-specific builders preserve the same tenant/version root.
 	probe, err := url.Parse(buildOpenAIEndpointURL(base, "/v1/sub2api/billing"))
 	if err != nil || (probe.Scheme != "http" && probe.Scheme != "https") || probe.Host == "" || probe.User != nil ||
-		!strings.EqualFold(actual.Scheme, probe.Scheme) || !strings.EqualFold(actual.Host, probe.Host) || actual.RawQuery != probe.RawQuery {
+		!strings.EqualFold(actual.Scheme, probe.Scheme) || !strings.EqualFold(actual.Host, probe.Host) {
 		return false
 	}
 	root := strings.TrimSuffix(probe.EscapedPath(), "/sub2api/billing")
+	if account.IsGemini() {
+		// The existing Google builder appends v1beta independently of the
+		// billing probe's v1 suffix. Match that exact tenant/base and action.
+		_, modelAction, ok := strings.Cut(actual.Path, "/models/")
+		model, action, valid := strings.Cut(modelAction, ":")
+		if !ok || !valid || actual.RawPath != "" || probe.RawQuery != "" || action != "generateContent" && action != "streamGenerateContent" {
+			return false
+		}
+		address, err := buildGeminiAIStudioModelActionURL(base, model, action, action == "streamGenerateContent")
+		expected, parseErr := url.Parse(address)
+		return err == nil && parseErr == nil && expected.EscapedPath() == actual.EscapedPath() && expected.RawQuery == actual.RawQuery
+	}
+	if actual.RawQuery != probe.RawQuery {
+		// The native Messages builder pins this exact query. Its protocol
+		// headers/query digest is still matched by the explicit v5 declaration.
+		if !account.IsAnthropic() || actual.EscapedPath() != root+"/messages" || probe.RawQuery != "" || actual.RawQuery != "beta=true" {
+			return false
+		}
+	}
 	switch actual.EscapedPath() {
 	case root + "/chat/completions", root + "/responses", root + "/responses/compact", root + "/messages":
 		return true

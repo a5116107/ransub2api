@@ -90,6 +90,17 @@ func operationsAccounts(ctx context.Context, tx *sql.Tx, f service.UpstreamOpera
 	return json.Marshal(out)
 }
 
+// Extract the retained JSON object once. Repeated field operators otherwise
+// detoast the same large diagnostic document for every validation/aggregate.
+// JSONB columns preserve value types; non-objects remain unknown. The caller
+// separately retains the truncated-key presence check (null is not absence).
+// The expression is a fixed repository identifier, never request input.
+func upstreamTimingDetailRecord(expression string) string {
+	return `jsonb_to_record(CASE WHEN jsonb_typeof(` + expression + `)='object' THEN ` + expression + ` ELSE '{}'::jsonb END)
+ AS j(version jsonb,traffic_source jsonb,attempts jsonb,latency jsonb,total_ms jsonb,truncated jsonb,
+ ttft_mode jsonb,status jsonb,final_response_attempt jsonb,physical_upstream jsonb,raw_upstream jsonb,raw_cache jsonb)`
+}
+
 const upstreamOperationsCohort = `accounts_config AS (
  SELECT * FROM jsonb_to_recordset($3::jsonb) AS c(id bigint,name text,key text,attribution text,updated_at timestamptz,deleted boolean,schedulable boolean,concurrency integer,status text,platform text,type text,rate_multiplier numeric,cost_multiplier numeric,billing_probe jsonb,billing_probe_enabled boolean,new_api_apply_usd_rate boolean)
 ), cohort AS (
@@ -124,6 +135,62 @@ var upstreamOperationsAggregate = `count(*) AS requests,
  percentile_cont(.9) WITHIN GROUP(ORDER BY measured_duration) AS duration_p90_ms,
  max(created_at) AS latest_sample_at,min(config_updated_at) AS oldest_config_updated_at,max(config_updated_at) AS latest_config_updated_at` + queueInclusiveOperationsAggregate("measured_duration")
 
+// Only a reconciled receipt can identify a supplier's request-time group.
+// The current provider name is a label, not evidence of historical identity.
+var upstreamOperationsSourceUsage = upstreamOperationsBase + `, sources AS (
+ SELECT u.*, verdict.status AS supplier_group_status,
+   CASE WHEN verdict.status='verified' THEN c.origin_hash END AS supplier_site_ref,
+   CASE WHEN verdict.status='verified' THEN c.provider_id END AS supplier_provider_id,
+   CASE WHEN verdict.status='verified' THEN c.upstream_group_id END AS supplier_group_id
+ FROM priced u LEFT JOIN provider_profit_charges c
+ ON c.usage_log_id=u.id AND c.account_id=u.account_id AND c.local_created_at=u.created_at
+ LEFT JOIN LATERAL (` + providerProfitUsageTraceSQL + `
+ ) wire ON c.upstream_group_id IS NOT NULL AND NOT c.upstream_group_conflict
+ CROSS JOIN LATERAL (
+   SELECT CASE WHEN c.upstream_group_conflict OR wire.n>1 THEN 'conflict'
+               WHEN wire.n=1 AND wire.fresh AND c.upstream_group_trace_id=wire.trace_id
+                AND wire.value->>'account_id'=c.account_id::text
+                AND wire.value->>'origin_hash'=c.origin_hash
+                AND wire.value->>'request_hash'=c.upstream_request_id_hash
+                AND wire.value->>'model_hash'=c.upstream_group_model_hash THEN 'verified'
+               ELSE 'pending' END AS status
+ ) verdict
+), buckets AS (
+ SELECT account_id,account_name AS account_current_name,
+  NULLIF(BTRIM(requested_model),'') AS requested_model,NULLIF(BTRIM(upstream_model),'') AS upstream_model,
+  NULLIF(BTRIM(service_tier),'') AS service_tier,
+  supplier_group_status,supplier_site_ref,supplier_provider_id,supplier_group_id,
+  count(*) AS requests,
+  COALESCE(sum(input_tokens),0) AS input_tokens,
+  COALESCE(sum(output_tokens),0) AS output_tokens,
+  COALESCE(sum(cache_creation_tokens),0) AS cache_creation_tokens,
+  COALESCE(sum(cache_read_tokens),0) AS cache_read_tokens,
+  count(*) FILTER(WHERE requested_model IS NULL OR BTRIM(requested_model)='') AS unknown_requested_model_requests,
+  count(*) FILTER(WHERE upstream_model IS NULL OR BTRIM(upstream_model)='') AS unknown_upstream_model_requests,
+  count(*) FILTER(WHERE service_tier IS NULL OR BTRIM(service_tier)='') AS unknown_service_tier_requests,
+  max(created_at) AS latest_sample_at
+ FROM sources
+ GROUP BY account_id,account_name,NULLIF(BTRIM(requested_model),''),NULLIF(BTRIM(upstream_model),''),NULLIF(BTRIM(service_tier),''),
+          supplier_group_status,supplier_site_ref,supplier_provider_id,supplier_group_id
+), page AS (
+ SELECT * FROM buckets
+ ORDER BY requests DESC,account_id,requested_model NULLS LAST,upstream_model NULLS LAST,service_tier NULLS LAST,
+          supplier_group_status,supplier_provider_id,supplier_site_ref,supplier_group_id
+ LIMIT $9 OFFSET $10
+)
+ SELECT jsonb_build_object('version',2,
+  'source','usage_logs.request_time_account_requested_model_upstream_model_service_tier',
+  'account_name_scope','current_account_metadata_not_request_time_snapshot',
+  'supplier_mapping_scope','reconciled_sub2api_usage_receipts_only',
+  'request_scope','usage_log_records_not_successful_delivery_count',
+  'total',(SELECT count(*) FROM buckets),
+  'rows',COALESCE((SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object(
+    'supplier_current_name',p.name,'supplier_provider_id',b.supplier_provider_id::text,'supplier_group_id',b.supplier_group_id::text)
+    ORDER BY b.requests DESC,b.account_id,b.requested_model NULLS LAST,b.upstream_model NULLS LAST,b.service_tier NULLS LAST,
+             b.supplier_group_status,b.supplier_provider_id,b.supplier_site_ref,b.supplier_group_id)
+   FROM page b LEFT JOIN mature_providers p ON p.id=b.supplier_provider_id
+     AND provider_profit_origin(p.base_url)=b.supplier_site_ref),'[]'::jsonb))`
+
 func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f service.UpstreamOperationsFilter) (*service.UpstreamOperationsSnapshot, error) {
 	if err := service.ValidateUpstreamOperationsFilter(f); err != nil {
 		return nil, err
@@ -133,6 +200,12 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Large diagnostic expressions cross PostgreSQL's JIT cost thresholds even
+	// for small result pages. Compilation must not consume this bounded read or
+	// change settings on pooled connections used by business requests.
+	if _, err = tx.ExecContext(ctx, "SET LOCAL jit=off"); err != nil {
+		return nil, fmt.Errorf("configure upstream operations read: %w", err)
+	}
 	raw, err := operationsAccounts(ctx, tx, f)
 	if err != nil {
 		return nil, err
@@ -163,6 +236,7 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 	if err = tx.QueryRowContext(ctx, query, args...).Scan(&out.Usage); err != nil {
 		return nil, fmt.Errorf("read upstream usage: %w", err)
 	}
+	out.SourceUsage = readUpstreamSection(ctx, tx, upstreamOperationsSourceUsage, args...)
 	out.Errors = readUpstreamSection(ctx, tx, upstreamOperationsErrors, args[:8]...)
 	out.RawCache = readUpstreamSection(ctx, tx, upstreamOperationsRawCache, args...)
 	if f.Model != "" && f.ModelScope != "public" {

@@ -49,7 +49,8 @@ const cadence = computed(() => {
   const v = result.value?.plan_change?.evidence_cadence, cfg = props.draft.pelican_config
   if (!v || v.version !== 1 || v.basis !== 'scheduled_starts' || v.cron_expression !== props.draft.cron_expression ||
     v.window_start !== result.value?.observed_at || !Number.isFinite(Date.parse(v.window_start)) || Date.parse(v.window_end) - Date.parse(v.window_start) !== 86400000) return null
-  const seconds = [cfg?.tool_call_evidence_valid_for_seconds ?? 0, cfg?.quality?.evidence_valid_for_seconds ?? 0, cfg?.availability?.valid_for_seconds ?? 0]
+  const seconds = [cfg?.tool_call_evidence_valid_for_seconds ?? 0, cfg?.quality?.evidence_valid_for_seconds ?? 0, cfg?.availability?.valid_for_seconds ?? 0,
+    cfg?.question_kind === 'modeltrace' ? cfg.modeltrace?.evidence_valid_for_seconds ?? 0 : 0]
   if (seconds.some(s => !Number.isSafeInteger(s) || s < 0)) return null
   const declared = seconds.filter(s => s > 0), shortest = declared.length ? Math.min(...declared) : 0
   if (v.valid_for_seconds !== shortest) return null

@@ -64,10 +64,11 @@
           <p v-if="snapshot.latency_fallback" role="status" class="mb-3 text-sm text-amber-600" data-testid="priority-latency-fallback">{{ t('priorityScheduling.latencyFallback') }}</p>
           <p class="mb-3 text-xs text-gray-500">{{ t('priorityScheduling.performanceSource') }} · {{ t('priorityScheduling.window_minutes') }}: {{ snapshot.window_minutes ?? '—' }} · {{ t('priorityScheduling.configRevision') }}: {{ snapshot.config_revision ?? '—' }}<template v-if="snapshot.history_window_end"> · {{ t('priorityScheduling.windowEnd') }}: {{ new Date(snapshot.history_window_end).toLocaleString() }}</template></p>
           <p data-testid="candidate-status" :role="snapshotError ? 'alert' : 'status'" class="reading-status mb-3 text-xs" :class="snapshotError ? 'text-red-600' : 'text-gray-500'">{{ t(snapshotError ? 'priorityScheduling.reading.stale' : refreshing ? 'priorityScheduling.reading.refreshing' : 'priorityScheduling.filters.updated') }}</p>
+          <p v-if="isHistoricalAnalysis && candidateRows.some(row => row.upstream_key_capacity)" data-testid="shared-key-hint" class="mb-3 text-xs text-gray-500">{{ t('priorityScheduling.sharedKey.hint') }}</p>
           <div class="mb-3 flex flex-wrap items-center justify-between gap-3"><span class="text-sm font-medium">{{ t('priorityScheduling.account') }} ({{ candidateRows.length }})</span><label class="flex items-center gap-2 text-sm sm:hidden">{{ t('priorityScheduling.reading.pageSize') }}<select v-model.number="candidatePageSize" class="input" data-testid="candidate-mobile-size"><option v-for="size in pageSizeOptions" :key="size" :value="size">{{ size }}</option></select></label></div>
           <div v-if="candidateRows.length" data-testid="priority-candidate-scroll" class="overflow-x-auto">
           <DataTable :key="displayScope(snapshot)" data-testid="candidate-table" data-reading-scroll="candidates" class="reading-table candidate-table" :columns="candidateColumns" :data="candidatePageRows" row-key="account_id">
-            <template #cell-account="{ row }"><div class="account-cell" :data-reading-account="row.account_id"><strong class="font-medium" :title="row.account_name">{{ row.account_name }}</strong><small class="block text-gray-400">#{{ row.account_id }}</small></div></template>
+            <template #cell-account="{ row }"><div class="account-cell" :data-reading-account="row.account_id"><strong class="font-medium" :title="row.account_name">{{ row.account_name }}</strong><small class="block text-gray-400">#{{ row.account_id }}</small><small v-if="isHistoricalAnalysis && row.upstream_key_capacity" data-testid="upstream-key-capacity" class="mt-1 block text-gray-500">{{ sharedKeyCapacityLabel(row) }}</small></div></template>
             <template #cell-tier="{ row }"><div><span :class="candidateTier(row) === 'eligible' ? 'text-emerald-600' : ['degraded', 'recovery'].includes(candidateTier(row)) ? 'text-amber-600' : 'text-gray-500'">{{ candidateTierLabel(row) }}</span></div></template>
             <template #cell-priority="{ row }"><div>{{ row.priority }}</div></template>
             <template #cell-score="{ row }"><div>{{ row.score.toFixed(1) }}</div></template>
@@ -174,6 +175,7 @@ import AccountPerformanceCell from '@/components/account/AccountPerformanceCell.
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { performanceWindowMinutes } from '@/types/accountPerformance'
+import { upstreamKeyCapacityLabel } from '@/utils/upstreamKeyCapacity'
 import { getAll as getGroups } from '@/api/admin/groups'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { getConfiguredTablePageSizeOptions } from '@/utils/tablePreferences'
@@ -191,6 +193,9 @@ const isHistoricalAnalysis = computed(() => snapshot.value?.selection_policy ===
 function candidateTier(row: PriorityCandidate) { return row.tier }
 function candidateTierLabel(row: PriorityCandidate) {
   return t(`priorityScheduling.${isHistoricalAnalysis.value ? 'analysis' : 'tiers'}.${candidateTier(row)}`)
+}
+function sharedKeyCapacityLabel(row: PriorityCandidate) {
+  return upstreamKeyCapacityLabel(row.upstream_key_capacity, t, !!snapshotError.value)
 }
 const selectedModel = ref(''), selectedGroup = ref(0)
 const catalogLoading = ref(false), catalogError = ref(false)

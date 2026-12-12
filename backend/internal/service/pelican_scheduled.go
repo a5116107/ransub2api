@@ -37,6 +37,32 @@ const (
 
 func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID int64, model string, cfg *PelicanTestConfig) (*ScheduledTestResult, error) {
 	ctx = context.WithValue(ctx, qualityProbeContextKey{}, true)
+	if cfg != nil && cfg.MessagesSpeed != "" {
+		started := time.Now().UTC()
+		reason := "messages_speed_configuration_invalid"
+		if validateMessagesProbeConfig(cfg) == nil && s.accountRepo != nil {
+			account, err := s.accountRepo.GetByID(ctx, accountID)
+			if err == nil && s.nativeMessagesProbeSpeedAccount(account) {
+				reason = ""
+			} else {
+				reason = "messages_speed_route_deferred"
+			}
+		}
+		if reason != "" {
+			finished := time.Now().UTC()
+			snapshot := *cfg
+			snapshot.ModelID = model
+			snapshot.ModelTraceResult, snapshot.CacheProbeResult, snapshot.QualityMeasurement = nil, nil, nil
+			snapshot.AvailabilityResult = &AvailabilityProbeResult{Version: 1, Status: "inconclusive", Reason: reason, StartedAt: started, FinishedAt: finished}
+			return &ScheduledTestResult{Status: "skipped", ErrorMessage: reason, StartedAt: started, FinishedAt: finished, PelicanConfig: &snapshot}, nil
+		}
+	}
+	if isModelTracePlan(cfg) {
+		return s.runModelTraceBackground(ctx, accountID, model, cfg)
+	}
+	if isUpstreamCachePlan(cfg) {
+		return s.runUpstreamCacheBackground(ctx, accountID, model, cfg)
+	}
 	if isToolCallPlan(cfg) {
 		return s.runToolCallBackground(ctx, accountID, model, cfg)
 	}
@@ -78,6 +104,7 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 		nativeOAuthTransport:  &nativeOAuthTransport,
 		qualityBatch:          cfg.QualityBatch,
 		testChannel:           cfg.TestChannel,
+		messagesSpeed:         cfg.MessagesSpeed,
 		observeOnly:           cfg.Quality != nil && cfg.Quality.Action == QualityActionObserveOnly,
 	})
 	ctx, cancel := context.WithCancel(ctx)
@@ -127,7 +154,9 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 		judgment = &QualityJudgment{Verdict: "unknown", Reason: message, BudgetDeferral: denial}
 		availability.Status, availability.Reason = "inconclusive", "monitoring_budget_deferred"
 	}
-	return &ScheduledTestResult{monitoringBudgetAdmitted: monitoringProbeWasAdmitted(c.Request.Context()), DirectOAuth401: directOAuth401, DirectOAuthRevoked401: directOAuthRevoked401, Status: status, ResponseText: output, ErrorMessage: message, LatencyMs: finished.Sub(started).Milliseconds(), StartedAt: started, FinishedAt: finished, PelicanConfig: &snapshot, QualityJudgment: judgment}, nil
+	admitted := monitoringProbeWasAdmitted(c.Request.Context())
+	deniedBeforeSend := !admitted && monitoringProbeLocalError(c.Request.Context()) != nil
+	return &ScheduledTestResult{monitoringBudgetAdmitted: admitted, monitoringBudgetDeniedBeforeSend: deniedBeforeSend, DirectOAuth401: directOAuth401, DirectOAuthRevoked401: directOAuthRevoked401, Status: status, ResponseText: output, ErrorMessage: message, LatencyMs: finished.Sub(started).Milliseconds(), StartedAt: started, FinishedAt: finished, PelicanConfig: &snapshot, QualityJudgment: judgment}, nil
 }
 
 func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *ScheduledTestPlan) bool {
@@ -486,7 +515,7 @@ func (s *ScheduledTestRunnerService) runPelicanPlan(ctx context.Context, plan *S
 			return true // Native deletion cascaded results; do not write them again.
 		}
 	}
-	if runCtx.Err() == nil && succeeded && plan.AutoRecover && plan.PelicanConfig.Quality == nil && plan.PelicanConfig.Availability == nil && !isBuiltinCandyPlan(plan.PelicanConfig) && !isOpenAICodexStateProbePlan(plan.PelicanConfig) && !isToolCallPlan(plan.PelicanConfig) {
+	if runCtx.Err() == nil && succeeded && plan.AutoRecover && plan.PelicanConfig.Quality == nil && plan.PelicanConfig.Availability == nil && !isBuiltinCandyPlan(plan.PelicanConfig) && !isOpenAICodexStateProbePlan(plan.PelicanConfig) && !isToolCallPlan(plan.PelicanConfig) && !isUpstreamCachePlan(plan.PelicanConfig) && !isModelTracePlan(plan.PelicanConfig) {
 		s.tryRecoverAccount(saveCtx, plan.AccountID, plan.ID)
 	}
 	if plan.PelicanConfig.Quality != nil && isBuiltinCandyPlan(plan.PelicanConfig) && applyTriggeredQuality &&

@@ -119,9 +119,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	// Claude Code only restriction: /v1/responses is never a Claude Code
 	// endpoint. With a fallback group the request continues and account selection
-	// (checkClaudeCodeRestriction) schedules it in the fallback group; without one
-	// it is rejected here.
-	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && apiKey.Group.FallbackGroupID == nil {
+	// (checkClaudeCodeRestriction) schedules it there only for unpinned requests.
+	_, pinnedGroup := middleware2.PinnedAPIKeyGroup(c)
+	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && (pinnedGroup || apiKey.Group.FallbackGroupID == nil) {
 		h.responsesErrorResponse(c, http.StatusForbidden, "permission_error",
 			"This group is restricted to Claude Code clients (/v1/messages only)")
 		return

@@ -1,11 +1,199 @@
 package service
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
+
+func TestQualityGeminiBehaviorOptInPreservesLegacyReader(t *testing.T) {
+	account, _, rule, at := qualityScopeFixture()
+	account.Platform = PlatformGemini
+	account.Credentials["model_mapping"] = map[string]any{"public-model": "gemini-3-pro-preview"}
+	request, err := http.NewRequest(http.MethodPost, "https://fixture.invalid/v1beta/models/gemini-3-pro-preview:streamGenerateContent?alt=sse", nil)
+	require.NoError(t, err)
+	scope := availabilityScopeForRequest(request, []byte(`{"contents":[{"role":"user","parts":[{"text":"fixture"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"low"}}}`))
+	require.NotNil(t, scope)
+	rule.Samples[0].PelicanConfig.AvailabilityResult.Scope = scope
+	rule.Samples[0].PelicanConfig.QualityMeasurement.Scope = scope
+	legacy := AssessQualityScopeEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, "unknown", legacy.Status)
+	require.Equal(t, "scope_unconfirmed", legacy.Reason)
+	current := AssessModelBehaviorQualityEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, "pass", current.Status, "evidence=%+v rules=%+v mapped=%s", current, current.Rules, AvailabilityModelForAccount(account, rule.Plan.ModelID))
+	require.Equal(t, "unknown", current.ModelIdentity)
+	joint := AssessModelBehaviorScopeEvidence(account, *scope, current, nil, at)
+	require.Equal(t, "unknown", joint.Status)
+	require.Equal(t, "fingerprint_not_confirmed", joint.Reason)
+	for _, name := range []string{"model", "protocol", "stream", "thinking", "options"} {
+		t.Run(name, func(t *testing.T) {
+			other := *scope
+			switch name {
+			case "model":
+				other.Model = "gemini-3-flash-preview"
+			case "protocol":
+				other.Protocol = "responses_http"
+			case "stream":
+				other.Stream = false
+			case "thinking":
+				other.ReasoningEffort = "high"
+			case "options":
+				other.ProtocolOptions = ""
+			}
+			require.NotEqual(t, "pass", AssessModelBehaviorQualityEvidence(account, other, []QualityEvidenceRule{rule}, at, false).Status)
+		})
+	}
+}
+
+func TestQualityMessagesBehaviorOptInPreservesLegacyReader(t *testing.T) {
+	account, _, rule, at := qualityScopeFixture()
+	account.Platform = PlatformAnthropic
+	account.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
+	request, err := http.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages?beta=true", nil)
+	require.NoError(t, err)
+	request.Header.Set("Anthropic-Version", "2023-06-01")
+	scope := availabilityScopeForRequest(request, []byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"fixture"}],"stream":true,"thinking":{"type":"enabled","budget_tokens":2048},"output_config":{"effort":"high"}}`))
+	require.NotNil(t, scope)
+	rule.Samples[0].PelicanConfig.AvailabilityResult.Scope = scope
+	rule.Samples[0].PelicanConfig.QualityMeasurement.Scope = scope
+	legacy := AssessQualityScopeEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, "unknown", legacy.Status)
+	require.Equal(t, "scope_unconfirmed", legacy.Reason)
+	current := AssessModelBehaviorQualityEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, "pass", current.Status)
+	require.Equal(t, "unknown", current.ModelIdentity)
+	otherProtocol := AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: scope.Model, Stream: true, ServiceTier: "unspecified", ReasoningEffort: "high", Capability: "text"}
+	legacyOther := AssessQualityScopeEvidence(account, otherProtocol, []QualityEvidenceRule{rule}, at, false)
+	require.Zero(t, legacyOther.OtherScopeRules, "the legacy reader must not discard an unsupported native sample as a confirmed other scope")
+	require.Equal(t, 1, legacyOther.RuleCount)
+	currentOther := AssessModelBehaviorQualityEvidence(account, otherProtocol, []QualityEvidenceRule{rule}, at, false)
+	require.Equal(t, 1, currentOther.OtherScopeRules, "only the opted-in reader can recognize the native sample as a separate scope")
+	for _, name := range []string{"version", "tier", "effort", "budget_without_thinking", "budget_disabled", "budget_missing", "summary", "verbosity", "encrypted", "capability", "connection", "options_missing", "options_uppercase", "options_short", "options_nonhex", "model_space"} {
+		t.Run(name, func(t *testing.T) {
+			other := *scope
+			switch name {
+			case "version":
+				other.Version++
+			case "tier":
+				other.ServiceTier = "priority"
+			case "effort":
+				other.ReasoningEffort = "none"
+			case "budget_without_thinking":
+				other.ThinkingMode = ""
+			case "budget_disabled":
+				other.ThinkingMode = "disabled"
+			case "budget_missing":
+				other.ThinkingBudget = 0
+			case "summary":
+				other.ReasoningSummary = "auto"
+			case "verbosity":
+				other.TextVerbosity = "low"
+			case "encrypted":
+				other.IncludeEncryptedContent = true
+			case "capability":
+				other.Capability = "client_function"
+			case "connection":
+				other.ConnectionScope = "private-grant"
+			case "options_missing":
+				other.ProtocolOptions = ""
+			case "options_uppercase":
+				other.ProtocolOptions = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"
+			case "options_short":
+				other.ProtocolOptions = "abcdef"
+			case "options_nonhex":
+				other.ProtocolOptions = "not-hexadecimal"
+			case "model_space":
+				other.Model = "not a wire model"
+			}
+			require.False(t, availabilityEvidenceScopeShapeKnown(other))
+			require.Equal(t, "unknown", AssessModelBehaviorQualityEvidence(account, other, []QualityEvidenceRule{rule}, at, false).Status)
+		})
+	}
+	for _, mode := range []string{"", "adaptive", "disabled"} {
+		other := *scope
+		other.ThinkingMode, other.ThinkingBudget = mode, 0
+		require.True(t, availabilityEvidenceScopeShapeKnown(other))
+		require.Equal(t, "unknown", AssessModelBehaviorQualityEvidence(account, other, []QualityEvidenceRule{rule}, at, false).Status, "a supported but different thinking mode still cannot reuse the observation")
+	}
+}
+
+func TestQualityMessagesSpeedRulesAreIndependent(t *testing.T) {
+	account, _, rule, at := qualityScopeFixture()
+	account.Platform = PlatformAnthropic
+	account.Credentials["model_mapping"] = map[string]any{"public-model": "claude-sonnet-4-6"}
+	request := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", nil)
+	request.Header.Set("Anthropic-Version", "2023-06-01")
+	scope := availabilityScopeForRequest(request, []byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"sample"}],"stream":true,"speed":"fast"}`))
+	require.NotNil(t, scope)
+	rule.Plan.PelicanConfig.MessagesSpeed = "fast"
+	rule.Samples[0].PelicanConfig.MessagesSpeed = "fast"
+	rule.Samples[0].PelicanConfig.AvailabilityResult.Scope, rule.Samples[0].PelicanConfig.QualityMeasurement.Scope = scope, scope
+	rule.Samples[0].PelicanConfig.QualityMeasurement.PolicyHash = qualityMeasurementPolicyHash(rule.Samples[0].PelicanConfig)
+	other := rule
+	otherPlan := *rule.Plan
+	otherConfig := *otherPlan.PelicanConfig
+	otherConfig.MessagesSpeed = "standard"
+	otherPlan.ID, otherPlan.PelicanConfig = otherPlan.ID+1, &otherConfig
+	other.Plan, other.Samples = &otherPlan, nil
+	actual := AssessModelBehaviorQualityEvidence(account, *scope, []QualityEvidenceRule{rule, other}, at, false)
+	require.Equal(t, "pass", actual.Status)
+	require.Equal(t, 1, actual.OtherScopeRules)
+	require.Equal(t, 1, actual.RuleCount)
+	legacy := qualityMeasurementHash([]any{qualityMeasurementVersion, otherConfig.Quality, otherConfig.ModelIDs, otherConfig.ParallelCount})
+	otherConfig.MessagesSpeed = ""
+	require.Equal(t, legacy, qualityMeasurementPolicyHash(&otherConfig), "omitted speed preserves the historical policy hash byte-for-byte")
+	rule.Samples[0].PelicanConfig.MessagesSpeed = "standard"
+	require.NotEqual(t, "pass", AssessModelBehaviorQualityEvidence(account, *scope, []QualityEvidenceRule{rule}, at, false).Status)
+}
+
+func TestMessagesSpeedQualityPhysicalHTTP(t *testing.T) {
+	for _, speed := range []string{"standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var body map[string]any
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				require.Equal(t, speed, body["speed"])
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"usage\":{\"input_tokens\":4}}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"21\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n")
+			}))
+			t.Cleanup(server.Close)
+			svc, budget := cacheProbeHTTPFixture(server.Client().Do)
+			account := assertions.Type[*upstreamCacheProbeRepo](t, svc.accountRepo).account
+			account.Platform = PlatformAnthropic
+			account.Credentials = map[string]any{"api_key": "speed-fixture", "base_url": server.URL, "model_mapping": map[string]any{"public-model": "claude-sonnet-4-6"}}
+			cfg := &PelicanTestConfig{QuestionKind: "candy", Prompt: "bounded question", ReasoningEffort: "high", ParallelCount: 1, MessagesSpeed: speed}
+			result, err := svc.RunPelicanBackground(t.Context(), account.ID, "public-model", cfg)
+			require.NoError(t, err)
+			require.Equal(t, "success", result.Status)
+			require.Equal(t, 1, calls)
+			require.Equal(t, speed, result.PelicanConfig.AvailabilityResult.Scope.Speed)
+			require.Equal(t, 6, result.PelicanConfig.AvailabilityResult.Scope.Version)
+			require.Len(t, budget.usages, 1)
+			require.EqualValues(t, 7, budget.usages[0].Tokens)
+			require.True(t, budget.usages[0].Reported)
+			// Grading is unchanged: reuse its existing isolated known-grader
+			// fixture, while the transport/usage/private binding above is real.
+			plan, graded := qualityMeasurementFixture()
+			cfg.Quality = plan.PelicanConfig.Quality
+			cfg.Quality.EvidenceValidForSeconds = 300
+			plan.PelicanConfig, plan.AccountID = result.PelicanConfig, account.ID
+			result.PelicanConfig.Quality, result.QualityJudgment = cfg.Quality, graded.QualityJudgment
+			recordQualityMeasurement(plan, result)
+			require.NotNil(t, result.QualityRouteEvidence)
+			require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+			valid := AssessQualityMeasurementValidity(result, plan.UpdatedAt, true, result.FinishedAt.Add(time.Second))
+			require.Equal(t, "within_window", valid.Status)
+		})
+	}
+}
 
 func qualityScopeFixture() (*Account, AvailabilityRequestScope, QualityEvidenceRule, time.Time) {
 	plan, sample := qualityMeasurementFixture()

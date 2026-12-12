@@ -426,6 +426,8 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	// Get account
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil || account == nil {
+		_ = validateModelTraceRoundAccount(ctx, nil)
+		_ = validateUpstreamCacheProbeAccount(ctx, nil)
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
 	if probe, _ := ctx.Value(toolCallProbeKey{}).(*ToolCallProbeResult); probe != nil {
@@ -439,12 +441,19 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 			return s.sendErrorAndEnd(c, "Independent test target route is unavailable")
 		}
 	}
-	bindAccountTestPlatform(c, account)
-	if account.gatewayProtocolsPending() {
-		return s.testGatewayAccountConnection(c, account, modelID, prompt, mode, testOpts)
+	if err := validateModelTraceRoundAccount(ctx, account); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
 	}
 	if err := validateUpstreamCacheProbeAccount(ctx, account); err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
+	}
+	if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.messagesSpeed != "" &&
+		(!validMessagesProbeSpeed(options.messagesSpeed) || !s.nativeMessagesProbeSpeedAccount(account)) {
+		return s.sendErrorAndEnd(c, "Explicit Messages speed requires a native Anthropic fixed API-key text route")
+	}
+	bindAccountTestPlatform(c, account)
+	if account.gatewayProtocolsPending() {
+		return s.testGatewayAccountConnection(c, account, modelID, prompt, mode, testOpts)
 	}
 	target, targeted := ctx.Value(availabilityProbeConnectionKey{}).(availabilityProbeConnection)
 	if targeted && (target.accountID != accountID || target.connectionID == "" || !account.IsOpenAI()) {
@@ -757,7 +766,11 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
+	if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.messagesSpeed != "" {
+		payload["speed"] = options.messagesSpeed
+	}
 	applyModelTracePayload(ctx, payload)
+	applyUpstreamCacheProbePayload(ctx, payload, false)
 	payloadBytes, _ := json.Marshal(payload)
 	if account.IsAnthropicStripClaudeCodeIdentityEnabled() {
 		payloadBytes = stripAnthropicClaudeCodeIdentityFromBody(payloadBytes)
@@ -789,6 +802,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	} else {
 		req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
+		if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.messagesSpeed == "fast" {
+			req.Header.Set("anthropic-beta", req.Header.Get("anthropic-beta")+","+claude.BetaFastMode)
+		}
 		// Ollama Cloud Anthropic 兼容端点按实际 base_url 强制 Bearer，
 		// 其余保持 extra/default 行为。
 		setAnthropicAPIKeyAuthHeader(req.Header, account, authToken, account.GetBaseURL())
@@ -803,6 +819,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	account.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
+	if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.messagesSpeed == "fast" && !containsBetaToken(req.Header.Get("Anthropic-Beta"), claude.BetaFastMode) {
+		return s.sendErrorAndEnd(c, "Explicit fast probe requires the native fast-mode beta after header overrides")
+	}
 
 	// Get proxy URL
 	proxyURL := ""
@@ -821,7 +840,8 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
 
 		// 403 表示账号被上游封禁，标记为 error 状态
-		if resp.StatusCode == http.StatusForbidden && !isOAuth429Execution(ctx) && !IsGatewayAccountTest(ctx) {
+		_, cacheProbe := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
+		if resp.StatusCode == http.StatusForbidden && !isOAuth429Execution(ctx) && !IsGatewayAccountTest(ctx) && !cacheProbe {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 
@@ -1315,6 +1335,16 @@ func (s *AccountTestService) testExcelBPSAccountConnection(c *gin.Context, accou
 	return s.testResponsesGatewayAccountConnection(c, account, modelID, prompt)
 }
 
+func (s *AccountTestService) usesNativeResponsesWS(account *Account) bool {
+	return account != nil && account.Type == AccountTypeAPIKey && account.IsOpenAI() && s.openaiGatewayService != nil &&
+		s.openaiGatewayService.getOpenAIWSProtocolResolver().Resolve(account).Transport == OpenAIUpstreamTransportResponsesWebsocketV2
+}
+
+func singleAttemptAccountProbe(ctx context.Context) bool {
+	_, cache := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime)
+	return cache || modelTraceRequested(ctx)
+}
+
 func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Context, account *Account, modelID, prompt string) error {
 	model := strings.TrimSpace(modelID)
 	if model == "" {
@@ -1332,6 +1362,18 @@ func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Contex
 	body, err := buildExcelBPSAccountTestBody(model, prompt, effort)
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create Excel BPS test payload")
+	}
+	if singleAttemptAccountProbe(c.Request.Context()) {
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return s.sendErrorAndEnd(c, "Failed to create diagnostic WebSocket payload")
+		}
+		applyModelTracePayload(c.Request.Context(), payload)
+		applyUpstreamCacheProbePayload(c.Request.Context(), payload, false)
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return s.sendErrorAndEnd(c, "Failed to create diagnostic WebSocket payload")
+		}
 	}
 
 	probe := httptest.NewRecorder()
@@ -1394,6 +1436,12 @@ func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Contex
 				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 			}
 		case "response.completed":
+			if singleAttemptAccountProbe(c.Request.Context()) {
+				response, ok := event["response"].(map[string]any)
+				if !ok || response["status"] != "completed" || response["error"] != nil || response["incomplete_details"] != nil {
+					return s.sendErrorAndEnd(c, "Diagnostic WebSocket generation did not finish normally")
+				}
+			}
 			completed = true
 		}
 	}
@@ -2936,6 +2984,19 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 	if options, ok := pelicanTestOptionsFromContext(ctx); ok {
 		payload = createPelicanGeminiPayload(testModelID, options.prompt, options.reasoningEffort)
 	}
+	if probe, _ := ctx.Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime); probe != nil || modelTraceRequested(ctx) {
+		var native map[string]any
+		if err := json.Unmarshal(payload, &native); err != nil {
+			return s.sendErrorAndEnd(c, "Invalid native Gemini probe payload")
+		}
+		applyModelTracePayload(ctx, native)
+		applyUpstreamCacheProbePayload(ctx, native, false)
+		var err error
+		payload, err = json.Marshal(native)
+		if err != nil {
+			return s.sendErrorAndEnd(c, "Invalid native Gemini probe settings")
+		}
+	}
 
 	// Build request based on account type
 	var req *http.Request
@@ -3320,6 +3381,7 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		usage.read(jsonStr)
+		observeUpstreamCacheProbeEvent(c.Request.Context(), []byte(jsonStr), false)
 		if jsonStr == "[DONE]" {
 			return s.sendErrorAndEnd(c, "Stream ended before message_stop")
 		}

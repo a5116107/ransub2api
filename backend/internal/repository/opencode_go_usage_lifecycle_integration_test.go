@@ -430,6 +430,9 @@ func TestOpenCodeGoUsageLifecycleHTTPPostgresCancelAndRecovery(t *testing.T) {
 				return runner
 			}
 			runner := newRunner()
+			viewBudget := service.NewMonitoringProbeBudgetService(budget)
+			viewBudget.SetOpenCodeUsage(runner)
+			require.Nil(t, runner.MonitoringRuntime().LastScan)
 			done := make(chan error, 1)
 			if entry == "background" {
 				runner.Start()
@@ -443,6 +446,26 @@ func TestOpenCodeGoUsageLifecycleHTTPPostgresCancelAndRecovery(t *testing.T) {
 					t.Fatal("original OpenCode runner did not enter four physical requests")
 				}
 			}
+			view, err := viewBudget.Summary(ctx)
+			require.NoError(t, err)
+			runtime := view.Coverage.OpenCodeUsage
+			require.Equal(t, runner.MonitoringRuntime().InstanceID, runtime.InstanceID)
+			require.EqualValues(t, 4, runtime.ActiveRefreshes)
+			require.Equal(t, "observed", runtime.LastScan.State)
+			require.EqualValues(t, 20, *runtime.LastScan.Candidates)
+			require.EqualValues(t, 20, *runtime.LastScan.DueGroups)
+			require.True(t, *runtime.LastScan.LimitReached)
+			require.Contains(t, view.Coverage.UnestimatedDemandSources, "opencode_usage")
+			require.Zero(t, view.Coverage.MinimumTotalRequestsPerDay, "observed tasks must not enter future demand")
+			for id, before := range rows {
+				var after string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT row_to_json(a)::text FROM accounts a WHERE id=$1`, id).Scan(&after))
+				require.Equal(t, before, after, "reading active observations must not update the source accounts")
+			}
+			encoded, err := json.Marshal(view)
+			require.NoError(t, err)
+			require.NotContains(t, string(encoded), "fixture-inference")
+			t.Logf("D8_11_RUNTIME_ACTIVE %s", encoded)
 			stopped := make(chan struct{})
 			go func() { runner.Stop(); close(stopped) }()
 			select {
@@ -455,6 +478,8 @@ func TestOpenCodeGoUsageLifecycleHTTPPostgresCancelAndRecovery(t *testing.T) {
 			}
 			require.Eventually(t, func() bool { return canceled.Load() == 4 }, 5*time.Second, 5*time.Millisecond)
 			require.EqualValues(t, 4, calls.Load(), "retired queued work must not send")
+			require.Equal(t, "stopped", runner.MonitoringRuntime().State)
+			require.Zero(t, runner.MonitoringRuntime().ActiveRefreshes)
 			require.ErrorIs(t, runner.RunDue(ctx), context.Canceled)
 			for id, before := range rows {
 				var after string
@@ -470,7 +495,20 @@ func TestOpenCodeGoUsageLifecycleHTTPPostgresCancelAndRecovery(t *testing.T) {
 			state, err := runner.Refresh(ctx, first)
 			require.NoError(t, err, "manual refresh retains its caller lifetime after automatic shutdown")
 			require.Equal(t, service.OpenCodeGoUsageStatusOK, state.Snapshot.Status)
-			require.NoError(t, newRunner().RunDue(ctx))
+			rebuilt := newRunner()
+			require.Nil(t, rebuilt.MonitoringRuntime().LastScan, "a new instance must not inherit an old scan")
+			require.NotEqual(t, runtime.InstanceID, rebuilt.MonitoringRuntime().InstanceID)
+			require.NoError(t, rebuilt.RunDue(ctx))
+			require.EqualValues(t, 19, *rebuilt.MonitoringRuntime().LastScan.Candidates)
+			require.EqualValues(t, 19, *rebuilt.MonitoringRuntime().LastScan.DueGroups)
+			require.False(t, *rebuilt.MonitoringRuntime().LastScan.LimitReached)
+			require.Zero(t, rebuilt.MonitoringRuntime().ActiveRefreshes)
+			viewBudget.SetOpenCodeUsage(rebuilt)
+			recovered, err := viewBudget.Summary(ctx)
+			require.NoError(t, err)
+			encoded, err = json.Marshal(recovered)
+			require.NoError(t, err)
+			t.Logf("D8_11_RUNTIME_RECOVERED %s", encoded)
 			require.EqualValues(t, 24, calls.Load(), "only the remaining nineteen due accounts recover automatically")
 			var fresh, failed, usage int64
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT

@@ -51,6 +51,13 @@ describe('group cache request contract', () => {
     }
     expect(first.model).toBe(repeat.model)
   })
+  it('keeps cache affinity unknown when a customer usage row omits the supplier account ID', () => {
+    const row = usageLog()
+    delete (row as Partial<AdminUsageLog>).account_id
+    const bill = billFromUsage(row)
+    expect(bill.accountId).toBeNull()
+  })
+
   it('normalizes input buckets without double-counting cached tokens', () => {
     const raw = parseCacheUsage('responses', { input_tokens: 1000, output_tokens: 2, input_tokens_details: { cached_tokens: 800, cache_write_tokens: 100 } })
     const bill = billFromUsage(usageLog())

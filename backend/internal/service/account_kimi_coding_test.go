@@ -81,3 +81,41 @@ func TestGetCodingPlanProvider_UnrelatedProvidersUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func cnQuotaUntrustedBases(host string) []string {
+	return []string{
+		"https://" + host + ".relay.invalid/v1",
+		"https://other-" + host + "/v1",
+		"https://relay.invalid/" + host + "/v1",
+		"https://relay.invalid/?host=" + host,
+		"https://relay.invalid/#" + host,
+		"https://" + host + "@relay.invalid/v1",
+		"https://user@" + host + "/v1",
+		"https://" + host + ":8443/v1",
+		"https://" + host + ":/v1",
+		"https://" + host + "/v1?",
+		"https://" + host + "/v1?target=other",
+		"https://" + host + "/v1#",
+		"https://" + host + "/v1#other",
+		"http://" + host + "/v1",
+		"//" + host + "/v1",
+		"ftp://" + host + "/v1",
+		"https://" + host + "/%zz",
+	}
+}
+
+func TestGetCodingPlanProvider_QuotaAuthorityIsExact(t *testing.T) {
+	for _, fixture := range []struct{ platform, host string }{
+		{PlatformZhipu, "open.bigmodel.cn"}, {PlatformZhipu, "api.z.ai"},
+		{PlatformMiniMax, "api.minimax.io"}, {PlatformMiniMax, "api.minimaxi.com"}, {PlatformMiniMax, "api.minimax.com"},
+	} {
+		for _, base := range cnQuotaUntrustedBases(fixture.host) {
+			t.Run(base, func(t *testing.T) {
+				account := &Account{ID: 1, Platform: fixture.platform, Type: AccountTypeAPIKey,
+					Credentials: map[string]any{"account_mode": AccountModeCoding, "base_url": base}}
+				require.Empty(t, account.GetCodingPlanProvider(), "only the configured official HTTPS authority may authorize a quota credential")
+				require.ErrorIs(t, monitorAccountQuotaCapability(account), ErrChannelMonitorAccountNotSupportable)
+			})
+		}
+	}
+}

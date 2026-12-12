@@ -617,6 +617,28 @@ func (h *UsageHandler) DashboardModels(c *gin.Context) {
 	})
 }
 
+// ProductModelUsage returns the authenticated user's downstream usage grouped
+// by their API key, sales product, requested model and known service tier.
+// It does not expose upstream identity or procurement costs.
+// GET /api/v1/usage/dashboard/product-models
+func (h *UsageHandler) ProductModelUsage(c *gin.Context) {
+	if isObserverUsageRequest(c) {
+		response.Forbidden(c, "Observer role cannot access the user sales-product usage view")
+		return
+	}
+	parsed, ok := h.parseUserUsageFilters(c, true)
+	if !ok {
+		return
+	}
+	page, pageSize := response.ParsePagination(c)
+	items, total, err := h.usageService.GetUserProductModelUsage(c.Request.Context(), parsed.Filters, parsed.StartTime, parsed.EndTime, pageSize, (page-1)*pageSize)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Paginated(c, items, total, page, pageSize)
+}
+
 // DashboardSnapshotV2 returns usage-page chart data scoped to the current user.
 // GET /api/v1/usage/dashboard/snapshot-v2
 func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {

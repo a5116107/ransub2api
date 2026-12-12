@@ -108,6 +108,40 @@ func TestCNProviderQuotaService_RejectsSpoofedKimiURL(t *testing.T) {
 	require.Zero(t, upstream.calls)
 }
 
+func TestCNProviderQuotaService_RejectsUntrustedQuotaAuthority(t *testing.T) {
+	for _, fixture := range []struct{ platform, host string }{
+		{PlatformZhipu, "open.bigmodel.cn"}, {PlatformZhipu, "api.z.ai"},
+		{PlatformMiniMax, "api.minimax.io"}, {PlatformMiniMax, "api.minimaxi.com"}, {PlatformMiniMax, "api.minimax.com"},
+	} {
+		for _, base := range cnQuotaUntrustedBases(fixture.host) {
+			for _, byID := range []bool{false, true} {
+				name := "loaded/"
+				if byID {
+					name = "id/"
+				}
+				t.Run(name+base, func(t *testing.T) {
+					account := &Account{ID: 1, Platform: fixture.platform, Type: AccountTypeAPIKey,
+						Credentials: map[string]any{"api_key": "untrusted-route-fixture", "account_mode": AccountModeCoding, "base_url": base},
+						Extra:       map[string]any{"manual_note": "preserved"}}
+					repo := &kimiQuotaTestRepo{fakeCNProbeAccountRepo: fakeCNProbeAccountRepo{account: account}}
+					upstream := &recordingHTTPUpstream{}
+					// Permissive operator policy must not grant vendor identity.
+					svc := NewCNProviderQuotaService(repo, nil, upstream, &config.Config{})
+					var err error
+					if byID {
+						_, err = svc.QueryUsage(t.Context(), account.ID)
+					} else {
+						_, err = svc.QueryUsageForAccount(t.Context(), account)
+					}
+					requireReason(t, err, "CN_QUOTA_NOT_CODING_PLAN")
+					require.Zero(t, upstream.calls, "never send a relay credential to an inferred official endpoint")
+					require.Nil(t, repo.updates, "rejected inventory must not overwrite saved evidence")
+				})
+			}
+		}
+	}
+}
+
 type kimiQuotaTestRepo struct {
 	fakeCNProbeAccountRepo
 	updates map[string]any
@@ -121,15 +155,50 @@ func (r *kimiQuotaTestRepo) UpdateExtra(ctx context.Context, id int64, updates m
 type kimiQuotaTestUpstream struct {
 	recordingHTTPUpstream
 	request *http.Request
+	body    string
 }
 
 func (u *kimiQuotaTestUpstream) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
 	u.calls++
 	u.request = req
+	body := u.body
+	if body == "" {
+		body = `{"limits":[{"detail":{"limit":100,"remaining":75}}],"usage":{"limit":1000,"remaining":800}}`
+	}
 	return &http.Response{
 		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader(`{"limits":[{"detail":{"limit":100,"remaining":75}}],"usage":{"limit":1000,"remaining":800}}`)),
+		Body:       io.NopCloser(strings.NewReader(body)),
 	}, nil
+}
+
+func TestCNProviderQuotaService_OfficialQuotaAuthority(t *testing.T) {
+	for _, fixture := range []struct{ platform, base, target, body string }{
+		{PlatformZhipu, "https://open.bigmodel.cn/api/coding/paas/v4", "https://open.bigmodel.cn/api/monitor/usage/quota/limit", `{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":25}]}}`},
+		{PlatformZhipu, "https://API.Z.AI:443/api/coding/paas/v4", "https://api.z.ai/api/monitor/usage/quota/limit", `{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":25}]}}`},
+		{PlatformMiniMax, "https://API.MINIMAX.IO:443/anthropic", "https://api.minimax.io/v1/api/openplatform/coding_plan/remains", `{"base_resp":{"status_code":0},"model_remains":[{"model_name":"general","current_interval_remaining_percent":75}]}`},
+		{PlatformMiniMax, "https://api.minimaxi.com/v1", "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains", `{"model_remains":[{"model_name":"general","current_interval_remaining_percent":75}]}`},
+		{PlatformMiniMax, "https://api.minimax.com/v1", "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains", `{"model_remains":[{"model_name":"general","current_interval_remaining_percent":75}]}`},
+	} {
+		t.Run(fixture.base, func(t *testing.T) {
+			account := &Account{ID: 1, Platform: fixture.platform, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "quota-authority-fixture", "account_mode": AccountModeCoding, "base_url": fixture.base}}
+			repo := &kimiQuotaTestRepo{fakeCNProbeAccountRepo: fakeCNProbeAccountRepo{account: account}}
+			upstream := &kimiQuotaTestUpstream{body: fixture.body}
+			svc := NewCNProviderQuotaService(repo, nil, upstream, &config.Config{})
+			result, err := svc.QueryUsage(t.Context(), account.ID)
+			require.NoError(t, err)
+			require.True(t, result.Success && result.Persisted)
+			require.Equal(t, fixture.platform, result.Provider)
+			require.Equal(t, float64(25), repo.updates[fixture.platform+"_5h_used_percent"])
+			require.Equal(t, fixture.target, upstream.request.URL.String())
+			auth := "Bearer quota-authority-fixture"
+			if fixture.platform == PlatformZhipu {
+				auth = "quota-authority-fixture"
+			}
+			require.Equal(t, auth, upstream.request.Header.Get("Authorization"))
+			require.Equal(t, 1, upstream.calls)
+		})
+	}
 }
 
 func TestCNProviderQuotaService_KimiOfficialHosts(t *testing.T) {

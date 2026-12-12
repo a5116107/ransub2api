@@ -31,7 +31,7 @@ const examples = computed<HeaderExample[]>(() => {
   if (props.type === 'apikey') {
     items.push({
       label: 'sub2api',
-      header: 'X-Client-Request-ID',
+      header: 'X-Sub2api-Usage-Id',
       note: t('admin.accounts.upstreamRequestIdHeaderHelp.sub2apiNote')
     })
     items.push({ label: 'new-api / one-api', header: 'X-Oneapi-Request-Id' })

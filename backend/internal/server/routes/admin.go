@@ -1146,6 +1146,7 @@ func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	admin.POST("/upstream-procurement/products/:id/monitoring-recipe", h.Admin.Channel.ApplyProcurementRecipe)
 	admin.GET("/upstream-procurement/products/:id/management", h.Admin.Channel.ProcurementManagement)
 	admin.POST("/upstream-procurement/products/:id/management/preview", h.Admin.Channel.ProcurementManagement)
+	admin.GET("/supply/overview", h.Admin.Channel.SupplyOverview)
 	admin.PUT("/upstream-procurement/products/:id/management", h.Admin.Channel.ProcurementManagement)
 	channels := admin.Group("/channels")
 	{

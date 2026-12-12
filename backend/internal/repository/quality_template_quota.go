@@ -52,7 +52,7 @@ func (r *scheduledTestPlanRepository) FinishQuotaSkippedPelican(ctx context.Cont
 	// No probe ran: last_run_at must still describe the last executed round.
 	// Advancing it here would discard an earlier queued upstream 5xx signal.
 	if _, err = tx.ExecContext(ctx, `UPDATE scheduled_test_plans SET running_until=NULL,pelican_config=`+finishQualityRoundMarker+`
- WHERE id=$1 AND running_until=$2`, plan.ID, until); err != nil {
+ WHERE id=$1 AND running_until=$2`, plan.ID, until, finished); err != nil {
 		return err
 	}
 	return tx.Commit()

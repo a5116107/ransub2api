@@ -5,6 +5,7 @@ package repository_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -83,6 +84,27 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	require.Contains(t, read.Body.String(), `"version":1`)
 	require.Contains(t, read.Body.String(), `"conclusion":"pending_verification"`)
 	require.Contains(t, read.Body.String(), `"external_group_id":"9007199254740993"`)
+	require.NotContains(t, read.Body.String(), `"page_size":20,"local_group_id"`)
+	for _, localGroupID := range []int64{group, group + 1} {
+		scoped := run("GET", fmt.Sprintf("/maps?search=HTTP&platform=openai&local_group_id=%d", localGroupID), "")
+		require.Equal(t, http.StatusOK, scoped.Code, scoped.Body.String())
+		var page struct {
+			Data service.ProcurementSourceMappingPage `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(scoped.Body.Bytes(), &page))
+		require.Equal(t, localGroupID, page.Data.LocalGroupID)
+		if localGroupID == group {
+			require.EqualValues(t, 1, page.Data.Total)
+			require.Len(t, page.Data.Items, 1)
+			require.Equal(t, item.ID, page.Data.Items[0].ID)
+		} else {
+			require.Zero(t, page.Data.Total)
+			require.Empty(t, page.Data.Items)
+		}
+	}
+	for _, query := range []string{"local_group_id=", "local_group_id=0", "local_group_id=-1", "local_group_id=abc", "local_group_id=1&local_group_id=2"} {
+		require.Equal(t, http.StatusBadRequest, run("GET", "/maps?"+query, "").Code, query)
+	}
 	require.Equal(t, "not_observed", item.Evidence.Selection.Status)
 	// The same exact external ID is confirmed by a call-key billing receipt,
 	// not by the unrelated local source Group's numeric ID or a visible list.
@@ -534,6 +556,6 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	require.NoError(t, db.QueryRow(`SELECT EXISTS(SELECT 1 FROM account_groups WHERE account_id=$1 AND group_id=$2)`, account, group).Scan(&member))
 	require.True(t, member)
 	// Scoped observers receive no private inventory even through the repository.
-	_, err = assertions.Type[service.ProcurementSourceMappingRepository](t, repo).ListProcurementSourceMappings(service.WithObserverScope(t.Context(), []int64{group}), "", "", 1, 20)
+	_, err = assertions.Type[service.ProcurementSourceMappingRepository](t, repo).ListProcurementSourceMappings(service.WithObserverScope(t.Context(), []int64{group}), "", "", 1, 20, 0)
 	require.ErrorIs(t, err, service.ErrObserverScope)
 }

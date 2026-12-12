@@ -11,6 +11,186 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPelicanGroupLocalBudgetUsesIndependentAccount(t *testing.T) {
+	for _, scope := range []string{"key", "key_minute", "site", "site_minute"} {
+		t.Run(scope, func(t *testing.T) {
+			router := &groupTestRouterFake{}
+			for id := range int64(101) {
+				router.steps = append(router.steps, routeStep{account: account(id+1, "budget-candidate")})
+			}
+			calls := 0
+			clock := groupTestNow
+			repo := newGroupTestRepoFake()
+			svc, showcase := newGroupTestService(repo, router, func(_ context.Context, id int64, _ string, _ *PelicanTestConfig) (*ScheduledTestResult, error) {
+				calls++
+				clock = clock.Add(time.Second)
+				if id <= 100 {
+					return groupLocalBudgetResult(scope), nil
+				}
+				return &ScheduledTestResult{Status: "success", ResponseText: "<svg></svg>", monitoringBudgetAdmitted: true}, nil
+			})
+			svc.now = func() time.Time { return clock }
+			svc.execute(t.Context(), groupTestPlan(1), groupTestNow)
+			require.Len(t, repo.results, 1)
+			result := repo.results[0]
+			require.Equal(t, "success", result.Status, "a zero-send local budget rejection must leave the independent group route usable")
+			require.EqualValues(t, 101, result.AccountID)
+			require.Nil(t, result.BudgetDeferral)
+			require.Empty(t, result.Attempts, "budget rejections are not failed supplier attempts")
+			require.True(t, result.monitoringBudgetAdmitted)
+			require.Equal(t, 101, calls)
+			require.EqualValues(t, 101000, result.LatencyMs, "elapsed latency includes zero-send selection and the final answer")
+			require.Len(t, router.released, calls)
+			require.Len(t, router.excluded[100], 100)
+			require.Len(t, showcase.published, 1)
+		})
+	}
+}
+
+func groupLocalBudgetResult(scope string) *ScheduledTestResult {
+	return &ScheduledTestResult{Status: "failed", ErrorMessage: "answer_budget_deferred", monitoringBudgetDeniedBeforeSend: true,
+		QualityJudgment: &QualityJudgment{Verdict: "unknown", Reason: "answer_budget_deferred", BudgetDeferral: &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: scope, RetryAt: groupTestNow.Add(time.Minute)}}}
+}
+
+func TestPelicanGroupLocalBudgetBoundaries(t *testing.T) {
+	for _, mode := range []string{"all_local", "missing_proof", "admitted", "partial", "graded", "judge_unknown", "global", "system", "unknown_scope", "cancel", "after_failure", "after_failure_exhausted", "paid_cap", "direct", "typed_without_proof"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			router := &groupTestRouterFake{}
+			for id := int64(11); id <= 15; id++ {
+				router.steps = append(router.steps, routeStep{account: account(id, "group-budget-boundary")})
+			}
+			if mode == "all_local" || mode == "after_failure_exhausted" {
+				router.steps = router.steps[:3]
+			}
+			calls := 0
+			svc, showcase := newGroupTestService(newGroupTestRepoFake(), router, func(_ context.Context, id int64, _ string, _ *PelicanTestConfig) (*ScheduledTestResult, error) {
+				calls++
+				if ((mode == "after_failure" || mode == "after_failure_exhausted") && id == 11) || (mode == "paid_cap" && id != 11) {
+					return &ScheduledTestResult{Status: "failed", ErrorMessage: "API returned 503", monitoringBudgetAdmitted: true}, nil
+				}
+				if mode == "after_failure" && id == 13 || mode == "direct" && id == 12 {
+					return &ScheduledTestResult{Status: "success", ResponseText: "<svg></svg>", monitoringBudgetAdmitted: true}, nil
+				}
+				result := groupLocalBudgetResult("key_minute")
+				switch mode {
+				case "missing_proof":
+					result.monitoringBudgetDeniedBeforeSend = false
+				case "admitted":
+					result.monitoringBudgetAdmitted = true
+				case "partial":
+					result.ResponseText = "partial answer"
+				case "graded":
+					result.QualityJudgment.Kind = "llm"
+				case "judge_unknown":
+					result.QualityJudgment.Reason = "judge_budget_deferred"
+				case "global", "system", "unknown_scope":
+					result.QualityJudgment.BudgetDeferral.Scope = mode
+				case "cancel":
+					cancel()
+				case "direct":
+					result.BudgetDeferral, result.QualityJudgment = result.QualityJudgment.BudgetDeferral, nil
+				case "typed_without_proof":
+					return nil, errors.Join(errors.New("fixture typed refusal without native admission evidence"), result.QualityJudgment.BudgetDeferral)
+				}
+				return result, nil
+			})
+			result := svc.runSample(ctx, groupTestPlan(1), &Group{ID: 4, Status: StatusActive})
+			wantCalls, wantAttempts, wantID, wantStatus := 1, 0, int64(11), "deferred"
+			switch mode {
+			case "all_local", "after_failure_exhausted":
+				wantCalls, wantID = 3, 13
+				if mode == "after_failure_exhausted" {
+					wantAttempts = 1
+				}
+			case "after_failure":
+				wantCalls, wantAttempts, wantID, wantStatus = 3, 1, 13, "success"
+			case "paid_cap":
+				wantCalls, wantAttempts, wantID, wantStatus = 4, 2, 14, "failed"
+			case "direct":
+				wantCalls, wantID, wantStatus = 2, 12, "success"
+			}
+			require.Equal(t, wantCalls, calls)
+			require.Equal(t, wantID, result.AccountID)
+			require.Equal(t, wantStatus, result.Status)
+			require.Len(t, result.Attempts, wantAttempts)
+			require.Len(t, router.released, calls)
+			if wantStatus == "deferred" {
+				require.NotNil(t, result.BudgetDeferral)
+				require.Empty(t, result.ErrorMessage)
+			} else {
+				require.Nil(t, result.BudgetDeferral, "a prior zero-send deferral never overwrites a later actual outcome")
+			}
+			if mode == "all_local" {
+				require.NotNil(t, result.CostUSD, "native zero-send proof means known zero cost, not missing supplier usage")
+				require.Zero(t, *result.CostUSD)
+				require.False(t, result.CostIncomplete)
+			}
+			if wantAttempts > 0 {
+				wantPrior := int64(11)
+				if mode == "paid_cap" {
+					wantPrior = 12
+				}
+				require.Equal(t, wantPrior, result.Attempts[0].AccountID)
+			}
+			require.Empty(t, showcase.published, "runSample alone never publishes or stores speculative outcomes")
+		})
+	}
+}
+
+type groupBudgetScanRouter struct {
+	repeat          bool
+	calls, released int
+}
+
+func (r *groupBudgetScanRouter) route(_ context.Context, _ *Group, model string, _ map[int64]struct{}) (*pelicanGroupRoute, error) {
+	r.calls++
+	id := int64(r.calls)
+	if r.repeat {
+		id = 1
+	}
+	return &pelicanGroupRoute{account: account(id, "bounded-budget-scan"), model: model, release: func() { r.released++ }}, nil
+}
+
+func TestPelicanGroupLocalBudgetScanIsBounded(t *testing.T) {
+	for _, repeat := range []bool{false, true} {
+		t.Run(strconv.FormatBool(repeat), func(t *testing.T) {
+			router := &groupBudgetScanRouter{repeat: repeat}
+			calls := 0
+			svc, _ := newGroupTestService(newGroupTestRepoFake(), router, func(context.Context, int64, string, *PelicanTestConfig) (*ScheduledTestResult, error) {
+				calls++
+				return groupLocalBudgetResult("site_minute"), nil
+			})
+			result := svc.runSample(t.Context(), groupTestPlan(1), &Group{ID: 4})
+			require.Equal(t, "deferred", result.Status)
+			require.NotNil(t, result.BudgetDeferral)
+			require.Empty(t, result.Attempts)
+			require.False(t, result.monitoringBudgetAdmitted)
+			if repeat {
+				require.Equal(t, 1, calls, "a repeated excluded route is released without another account call")
+				require.Equal(t, 2, router.calls)
+				require.EqualValues(t, 1, result.AccountID)
+			} else {
+				require.Equal(t, pelicanGroupTestMaxBudgetSkips, calls)
+				require.Equal(t, calls, router.calls)
+				require.EqualValues(t, calls, result.AccountID)
+			}
+			require.Equal(t, router.calls, router.released)
+		})
+	}
+}
+
+func TestPelicanGroupLocalBudgetProofIsRuntimeOnly(t *testing.T) {
+	raw, err := json.Marshal(groupLocalBudgetResult("key_minute"))
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "DeniedBeforeSend")
+	require.NotContains(t, string(raw), "denied_before_send")
+	var result ScheduledTestResult
+	require.NoError(t, json.Unmarshal([]byte(`{"monitoringBudgetDeniedBeforeSend":true,"monitoring_budget_denied_before_send":true}`), &result))
+	require.False(t, result.monitoringBudgetDeniedBeforeSend, "saved or client-supplied JSON never certifies a zero-send retry")
+}
+
 func TestPelicanGroupMonitoringBudgetDeferralStopsFailover(t *testing.T) {
 	for _, mode := range []string{"answer", "scheduled", "typed_denial", "coordinator", "lease_lost", "after_supplier_failure", "after_partial_answer"} {
 		t.Run(mode, func(t *testing.T) {

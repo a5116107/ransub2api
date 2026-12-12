@@ -45,6 +45,9 @@
         <h4 class="font-semibold">{{ t(`${prefix}.capacityTitle`) }}</h4>
         <template v-if="coverage && coverageMatches">
           <p class="mt-2 font-medium" data-testid="probe-budget-capacity-verdict">{{ t(`${prefix}.${coverage.blocking_reasons.length ? 'capacityExceeded' : knownScopesInactive ? 'capacityInactive' : 'capacityPartial'}`) }}</p>
+          <ul v-if="coverage.blocking_reasons.length || coverage.warnings.length" class="mt-2 list-inside list-disc space-y-1" data-testid="probe-budget-capacity-reasons">
+            <li v-for="reason in [...coverage.blocking_reasons, ...coverage.warnings]" :key="reason">{{ capacityReason(reason) }}</li>
+          </ul>
           <dl class="mt-3 grid gap-3 sm:grid-cols-2">
             <div><dt>{{ t(`${prefix}.capacityTargets`) }}</dt><dd class="font-mono">{{ coverage.inventory_complete ? '' : '≥ ' }}{{ coverage.accounts }} / {{ coverage.interval_minutes }} {{ t(`${prefix}.capacityMinutes`) }}</dd></div>
             <div><dt>{{ t(`${prefix}.capacitySweep`) }}</dt><dd class="font-mono">≥ {{ coverage.minimum_requests_per_sweep }}</dd></div>
@@ -72,9 +75,9 @@
               <p class="mt-2 font-medium" data-testid="periodic-sites-verdict">{{ t(`${prefix}.${periodicSites.over_limit_sites ? 'periodicSitesExceeded' : 'periodicSitesPartial'}`) }}</p>
               <dl class="mt-3 grid gap-3 sm:grid-cols-2">
                 <div data-testid="periodic-sites-capacity"><dt>{{ t(`${prefix}.periodicSitesCapacity`, { sites: periodicSites.sites, exceeded: periodicSites.over_limit_sites }) }}</dt><dd class="font-mono">≥ {{ periodicSites.max_requests_per_day }} / {{ periodicSites.site_day_capacity }}</dd></div>
-                <div data-testid="periodic-sites-contributions"><dt>{{ t(`${prefix}.periodicSitesContributions`) }}</dt><dd class="font-mono">{{ periodicSites.billing_requests_per_day }} / {{ periodicSites.active_model_requests_per_day }} / {{ periodicSites.origin_ping_requests_per_day }}</dd></div>
+                <div data-testid="periodic-sites-contributions"><dt>{{ t(`${prefix}.periodicSitesContributions`) }}</dt><dd class="font-mono">{{ periodicSites.billing_requests_per_day }} / {{ periodicSites.active_model_requests_per_day }} / {{ periodicSites.origin_ping_requests_per_day }} / {{ periodicSites.scheduled_requests_per_day }}</dd></div>
               </dl>
-              <p class="mt-2">{{ t(`${prefix}.periodicSitesUnknown`, { billing: periodicSites.unresolved_billing_targets, active: periodicSites.unresolved_active_targets }) }}</p>
+              <p class="mt-2">{{ t(`${prefix}.periodicSitesUnknown`, { billing: periodicSites.unresolved_billing_targets, active: periodicSites.unresolved_active_targets, scheduled: periodicSites.unresolved_scheduled_targets }) }}</p>
             </template>
             <p v-else class="mt-2 font-medium">{{ t(`${prefix}.periodicSitesUnavailable`) }}</p>
             <p class="mt-2 text-xs">{{ t(`${prefix}.periodicSitesHint`) }}</p>
@@ -85,12 +88,26 @@
               <p class="mt-2 font-medium" data-testid="periodic-credentials-verdict">{{ t(`${prefix}.${periodicCredentials.over_limit_credential_groups ? 'periodicCredentialsExceeded' : 'periodicCredentialsPartial'}`) }}</p>
               <dl class="mt-3 grid gap-3 sm:grid-cols-2">
                 <div data-testid="periodic-credentials-capacity"><dt>{{ t(`${prefix}.periodicCredentialsCapacity`, { groups: periodicCredentials.credential_groups, exceeded: periodicCredentials.over_limit_credential_groups }) }}</dt><dd class="font-mono">≥ {{ periodicCredentials.max_attributions_per_day }} / {{ periodicCredentials.key_day_capacity }}</dd></div>
-                <div data-testid="periodic-credentials-contributions"><dt>{{ t(`${prefix}.periodicCredentialsContributions`) }}</dt><dd class="font-mono">{{ periodicCredentials.billing_attributions_per_day }} / {{ periodicCredentials.active_model_attributions_per_day }} / {{ periodicCredentials.origin_ping_attributions_per_day }}</dd></div>
+                <div data-testid="periodic-credentials-contributions"><dt>{{ t(`${prefix}.periodicCredentialsContributions`) }}</dt><dd class="font-mono">{{ periodicCredentials.billing_attributions_per_day }} / {{ periodicCredentials.active_model_attributions_per_day }} / {{ periodicCredentials.origin_ping_attributions_per_day }} / {{ periodicCredentials.scheduled_attributions_per_day }}</dd></div>
               </dl>
-              <p class="mt-2">{{ t(`${prefix}.periodicCredentialsUnknown`, { management: periodicCredentials.new_api_authorization_groups, billing: periodicCredentials.unresolved_billing_targets, active: periodicCredentials.unresolved_active_targets }) }}</p>
+              <p class="mt-2">{{ t(`${prefix}.periodicCredentialsUnknown`, { management: periodicCredentials.new_api_authorization_groups, billing: periodicCredentials.unresolved_billing_targets, active: periodicCredentials.unresolved_active_targets, scheduled: periodicCredentials.unresolved_scheduled_targets }) }}</p>
             </template>
             <p v-else class="mt-2 font-medium">{{ t(`${prefix}.periodicCredentialsUnavailable`) }}</p>
             <p class="mt-2 text-xs">{{ t(`${prefix}.periodicCredentialsHint`) }}</p>
+          </div>
+          <div class="mt-4 border-t border-amber-300 pt-3 dark:border-amber-800" data-testid="probe-budget-candidate-capacity">
+            <h5 class="font-semibold">{{ t(`${prefix}.candidateCapacityTitle`) }}</h5>
+            <dl v-if="candidateCapacity" class="mt-3 grid gap-3 sm:grid-cols-2">
+              <div v-for="kind in (['sites', 'shared_keys'] as const)" :key="kind">
+                <dt>{{ t(`${prefix}.${kind === 'sites' ? 'candidateSites' : 'candidateCredentials'}`) }}</dt>
+                <dd class="mt-1 font-medium" :data-testid="`candidate-${kind}-verdict`">{{ candidateVerdict(candidateCapacity[kind]) }}</dd>
+                <dd class="mt-1">{{ t(`${prefix}.candidateValuesLabel`) }}</dd>
+                <dd class="font-mono" :data-testid="`candidate-${kind}-values`">{{ candidateCapacity[kind].minimum_requests_per_day }} / {{ displayUsage(candidateCapacity[kind].assignable_requests_per_day) }} / {{ displayUsage(candidateCapacity[kind].shortfall_requests_per_day) }}</dd>
+                <dd class="mt-1 text-xs">{{ t(`${prefix}.candidateCounts`, { evaluated: candidateCapacity[kind].evaluated_targets, unknown: candidateCapacity[kind].unresolved_targets, buckets: candidateCapacity[kind].candidate_buckets }) }}</dd>
+              </div>
+            </dl>
+            <p v-else class="mt-2 font-medium">{{ t(`${prefix}.candidateUnavailable`) }}</p>
+            <p class="mt-2 text-xs">{{ t(`${prefix}.candidateHint`) }}</p>
           </div>
           <div class="mt-4 border-t border-amber-300 pt-3 dark:border-amber-800" data-testid="probe-budget-scheduled-capacity">
             <h5 class="font-semibold">{{ t(`${prefix}.capacitySchedules`) }}</h5>
@@ -144,24 +161,30 @@
               </template>
               <p v-else class="mt-3 text-xs">{{ t(`${prefix}.cnRuntimeUnobserved`) }}</p>
             </div>
-            <div class="mt-4 rounded-lg border border-amber-300 p-3 dark:border-amber-800" data-testid="probe-budget-ollama-runtime">
-              <h5 class="font-semibold">{{ t(`${prefix}.ollamaRuntimeTitle`) }}</h5>
-              <p class="mt-2 text-xs">{{ t(`${prefix}.ollamaRuntimeHint`) }}</p>
+            <div v-for="usage in usageRuntimes" :key="usage.kind" class="mt-4 rounded-lg border border-amber-300 p-3 dark:border-amber-800" :data-testid="`probe-budget-${usage.kind}-runtime`">
+              <h5 class="font-semibold">{{ t(`${prefix}.${usage.kind}RuntimeTitle`) }}</h5>
+              <p class="mt-2 text-xs">{{ t(`${prefix}.${usage.kind}RuntimeHint`) }}</p>
               <dl class="mt-3 grid gap-3 sm:grid-cols-2">
-                <div><dt>{{ t(`${prefix}.cnRuntimeState`) }}</dt><dd class="font-medium" data-testid="ollama-runtime-state">{{ t(`${prefix}.cnRuntimeStates.${ollamaRuntimeState}`) }}</dd></div>
-                <div><dt>{{ t(`${prefix}.ollamaPeriodicState`) }}</dt><dd class="font-medium" data-testid="ollama-periodic-state">{{ t(`${prefix}.ollamaPeriodicStates.${ollamaPeriodicState}`) }}</dd></div>
-                <div class="min-w-0"><dt>{{ t(`${prefix}.cnRuntimeInstance`) }}</dt><dd class="break-all font-mono text-xs">{{ ollamaRuntime?.instance_id || t(`${prefix}.unknownUsage`) }}</dd></div>
-                <div><dt>{{ t(`${prefix}.cnRuntimeObservedAt`) }}</dt><dd class="break-words text-xs">{{ displayWindow(ollamaRuntime?.observed_at) }}</dd></div>
+                <div><dt>{{ t(`${prefix}.cnRuntimeState`) }}</dt><dd class="font-medium" :data-testid="`${usage.kind}-runtime-state`">{{ t(`${prefix}.cnRuntimeStates.${usage.state}`) }}</dd></div>
+                <div><dt>{{ t(`${prefix}.usagePeriodicState`) }}</dt><dd class="font-medium" :data-testid="`${usage.kind}-periodic-state`">{{ t(`${prefix}.ollamaPeriodicStates.${usage.periodicState}`) }}</dd></div>
+                <div class="min-w-0"><dt>{{ t(`${prefix}.cnRuntimeInstance`) }}</dt><dd class="break-all font-mono text-xs">{{ usage.runtime?.instance_id || t(`${prefix}.unknownUsage`) }}</dd></div>
+                <div><dt>{{ t(`${prefix}.cnRuntimeObservedAt`) }}</dt><dd class="break-words text-xs">{{ displayWindow(usage.runtime?.observed_at) }}</dd></div>
               </dl>
-              <p v-if="ollamaQueue" class="mt-3 font-medium" data-testid="ollama-runtime-queue">{{ t(`${prefix}.ollamaQueue`, ollamaQueue) }}</p>
-              <p v-else class="mt-3 text-xs">{{ t(`${prefix}.ollamaQueueUnknown`) }}</p>
-              <p class="mt-3 font-medium" data-testid="ollama-scan-state">{{ t(`${prefix}.ollamaScanStates.${ollamaScanState}`) }}</p>
-              <template v-if="ollamaScan">
-                <p class="mt-1" data-testid="ollama-runtime-scan">{{ t(`${prefix}.ollamaScan`, { candidates: ollamaScan.candidates, groups: ollamaScan.due_groups, limit: ollamaRuntime?.scan_limit }) }}</p>
-                <p v-if="ollamaScan.limit_reached" class="mt-1 font-medium">{{ t(`${prefix}.ollamaScanLimited`) }}</p>
+              <template v-if="usage.kind === 'ollama'">
+                <p v-if="usage.queue" class="mt-3 font-medium" data-testid="ollama-runtime-queue">{{ t(`${prefix}.ollamaQueue`, usage.queue) }}</p>
+                <p v-else class="mt-3 text-xs">{{ t(`${prefix}.ollamaQueueUnknown`) }}</p>
               </template>
-              <p v-if="ollamaLastScan" class="mt-1 text-xs">{{ t(`${prefix}.ollamaScanAt`, { value: ollamaLastScan.observed_at }) }}</p>
-              <p v-if="ollamaCadence" class="mt-1 text-xs">{{ t(`${prefix}.ollamaCadence`, ollamaCadence) }}</p>
+              <template v-else>
+                <p v-if="usage.refreshes !== null" class="mt-3 font-medium" data-testid="opencode-runtime-active">{{ t(`${prefix}.usageActiveRefreshes`, { count: usage.refreshes }) }}</p>
+                <p v-else class="mt-3 text-xs">{{ t(`${prefix}.usageActiveUnknown`) }}</p>
+              </template>
+              <p class="mt-3 font-medium" :data-testid="`${usage.kind}-scan-state`">{{ t(`${prefix}.ollamaScanStates.${usage.scanState}`) }}</p>
+              <template v-if="usage.scan">
+                <p class="mt-1" :data-testid="`${usage.kind}-runtime-scan`">{{ t(`${prefix}.ollamaScan`, { candidates: usage.scan.candidates, groups: usage.scan.due_groups, limit: usage.runtime?.scan_limit }) }}</p>
+                <p v-if="usage.scan.limit_reached" class="mt-1 font-medium">{{ t(`${prefix}.ollamaScanLimited`) }}</p>
+              </template>
+              <p v-if="usage.lastScan" class="mt-1 text-xs">{{ t(`${prefix}.ollamaScanAt`, { value: usage.lastScan.observed_at }) }}</p>
+              <p v-if="usage.cadence" class="mt-1 text-xs">{{ t(`${prefix}.ollamaCadence`, usage.cadence) }}</p>
             </div>
             <div class="mt-4 rounded-lg border border-amber-300 p-3 dark:border-amber-800" data-testid="probe-budget-responses-runtime">
               <h5 class="font-semibold">{{ t(`${prefix}.responsesRuntimeTitle`) }}</h5>
@@ -179,9 +202,6 @@
             </div>
           </div>
           <MonitoringProbeQueueRuntime :queues="coverage.group_probe_queues" />
-          <ul v-if="coverage.blocking_reasons.length || coverage.warnings.length" class="mt-2 list-inside list-disc space-y-1" data-testid="probe-budget-capacity-reasons">
-            <li v-for="reason in [...coverage.blocking_reasons, ...coverage.warnings]" :key="reason">{{ capacityReason(reason) }}</li>
-          </ul>
           <p v-if="!coverage.enforced" class="mt-2 font-medium">{{ t(`${prefix}.capacityObserve`) }}</p>
           <p v-if="!coverage.inventory_complete" class="mt-2">{{ t(`${prefix}.capacityTruncated`) }}</p>
           <p class="mt-2 text-xs">{{ t(`${prefix}.observedAt`, { value: coverage.observed_at }) }}</p>
@@ -203,7 +223,7 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
 import Toggle from '@/components/common/Toggle.vue'
 import MonitoringProbeQueueRuntime from './MonitoringProbeQueueRuntime.vue'
-import type { MonitoringProbeBudgetSummary, MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
+import type { MonitoringProbeBudgetSummary, MonitoringProbeCoverage, MonitoringProbeCandidateDimension, UsageMonitoringRuntime, OllamaMonitoringRuntime } from '@/types/monitoringProbeBudget'
 
 const { t } = useI18n()
 const prefix = 'admin.settings.upstreamBillingProbe.budget'
@@ -244,12 +264,37 @@ const billingScopes = computed(() => {
     s.over_limit_credential_groups > s.credential_groups || s.new_api_authorization_groups > s.credential_groups) return null
   return s
 })
+const candidateCapacity = computed(() => {
+  const value = coverage.value?.candidate_capacity
+  if (!value || value.version !== 1 || value.scope !== 'scheduled_choices_v1' ||
+    !validCandidateDimension(value.sites) || !validCandidateDimension(value.shared_keys)) return null
+  return value
+})
+function validCandidateDimension(value: MonitoringProbeCandidateDimension | null | undefined): boolean {
+  if (!value || typeof value.bounded !== 'boolean') return false
+  const counts = [value.evaluated_targets, value.unresolved_targets, value.cohorts, value.candidate_buckets, value.minimum_requests_per_day]
+  if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || value.cohorts > value.evaluated_targets ||
+    (value.cohorts === 0) !== (value.evaluated_targets === 0) ||
+    (value.cohorts === 0) !== (value.candidate_buckets === 0) ||
+    (value.cohorts === 0) !== (value.minimum_requests_per_day === 0)) return false
+  const assigned = value.assignable_requests_per_day
+  const shortfall = value.shortfall_requests_per_day
+  if (assigned === null || shortfall === null) return assigned === null && shortfall === null && value.bounded
+  return Number.isSafeInteger(assigned) && assigned >= 0 && Number.isSafeInteger(shortfall) && shortfall >= 0 &&
+    assigned <= value.minimum_requests_per_day && shortfall === value.minimum_requests_per_day - assigned
+}
+function candidateVerdict(value: MonitoringProbeCandidateDimension): string {
+  const suffix = (value.shortfall_requests_per_day ?? 0) > 0 ? 'candidateExceeded'
+    : value.bounded ? 'candidateBounded' : value.unresolved_targets > 0 ? 'candidatePartial' : 'candidateNoShortfall'
+  return t(`${prefix}.${suffix}`)
+}
 const periodicSites = computed(() => {
   const s = coverage.value?.periodic_sites
-  if (!s || s.version !== 1 || s.scope !== 'billing_and_v1') return null
+  if (!s || s.version !== 2 || s.scope !== 'billing_v1_and_scheduled') return null
   const counts = [s.sites, s.billing_requests_per_day, s.active_model_requests_per_day,
     s.origin_ping_requests_per_day, s.max_requests_per_day, s.site_day_capacity,
-    s.over_limit_sites, s.unresolved_billing_targets, s.unresolved_active_targets]
+    s.over_limit_sites, s.unresolved_billing_targets, s.unresolved_active_targets,
+    s.scheduled_requests_per_day, s.unresolved_scheduled_targets]
   if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || s.over_limit_sites > s.sites ||
     (s.sites === 0) !== (s.max_requests_per_day === 0) ||
     (s.over_limit_sites > 0) !== (s.max_requests_per_day > s.site_day_capacity)) return null
@@ -257,10 +302,11 @@ const periodicSites = computed(() => {
 })
 const periodicCredentials = computed(() => {
   const s = coverage.value?.periodic_credentials
-  if (!s || s.version !== 1 || s.scope !== 'billing_and_v1') return null
+  if (!s || s.version !== 2 || s.scope !== 'billing_v1_and_scheduled') return null
   const counts = [s.credential_groups, s.new_api_authorization_groups, s.billing_attributions_per_day,
     s.active_model_attributions_per_day, s.origin_ping_attributions_per_day, s.max_attributions_per_day,
-    s.key_day_capacity, s.over_limit_credential_groups, s.unresolved_billing_targets, s.unresolved_active_targets]
+    s.key_day_capacity, s.over_limit_credential_groups, s.unresolved_billing_targets, s.unresolved_active_targets,
+    s.scheduled_attributions_per_day, s.unresolved_scheduled_targets]
   if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || s.over_limit_credential_groups > s.credential_groups ||
     s.new_api_authorization_groups > s.credential_groups ||
     (s.credential_groups === 0) !== (s.max_attributions_per_day === 0) ||
@@ -305,43 +351,28 @@ const cnPriority = computed(() => {
     scan.review_targets! + scan.routine_targets! === scan.targets
     ? { review: scan.review_targets!, routine: scan.routine_targets! } : null
 })
-const ollamaRuntime = computed(() => {
-  const runtime = coverage.value?.ollama_usage
-  return runtime?.version === 1 && runtime.scope === 'responding_process' ? runtime : null
-})
-const ollamaRuntimeState = computed(() => {
-  const state = ollamaRuntime.value?.state
-  return state && ['running', 'stopping', 'stopped', 'not_started', 'unavailable'].includes(state) ? state : 'unknown'
-})
-const ollamaPeriodicState = computed(() => {
-  const state = ollamaRuntime.value?.periodic_state
-  return state && ['enabled', 'disabled', 'role_disabled', 'not_started', 'stopping', 'stopped'].includes(state) ? state : 'unknown'
-})
-const ollamaQueue = computed(() => {
-  const r = ollamaRuntime.value
-  return r && [r.pending_rate_limit_probes, r.active_rate_limit_probes, r.active_refreshes].every(value => Number.isSafeInteger(value) && value >= 0) &&
-    r.active_rate_limit_probes <= 1 && r.active_refreshes <= 4
-    ? { pending: r.pending_rate_limit_probes, active: r.active_rate_limit_probes, refreshes: r.active_refreshes } : null
-})
-const ollamaLastScan = computed(() => {
-  const scan = ollamaRuntime.value?.last_scan
-  return scan && Number.isFinite(Date.parse(scan.observed_at)) ? scan : null
-})
-const ollamaScanState = computed(() => {
-  const state = ollamaLastScan.value?.state
-  return state && ['observed', 'disabled', 'not_leader', 'coordination_unavailable', 'settings_unavailable', 'inventory_unavailable'].includes(state) ? state : 'unknown'
-})
-const ollamaScan = computed(() => {
-  const scan = ollamaLastScan.value, limit = ollamaRuntime.value?.scan_limit
-  return scan && ollamaScanState.value === 'observed' && typeof scan.limit_reached === 'boolean' &&
-    [scan.candidates, scan.due_groups, limit].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value >= 0) &&
-    scan.candidates! <= limit! && scan.due_groups! <= scan.candidates! ? scan : null
-})
-const ollamaCadence = computed(() => {
-  const scan = ollamaLastScan.value
-  return scan && [scan.interval_minutes, scan.debounce_minutes].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value > 0) &&
-    scan.debounce_minutes! < scan.interval_minutes! ? { interval: scan.interval_minutes, debounce: scan.debounce_minutes } : null
-})
+// Both activity-driven runners expose the same bounded observation. Neither
+// this presentation nor a successful scan forecasts future physical calls.
+function usageRuntimeView(kind: 'ollama' | 'opencode', raw: UsageMonitoringRuntime | OllamaMonitoringRuntime | null | undefined) {
+  const runtime = raw?.version === 1 && raw.scope === 'responding_process' && Number.isFinite(Date.parse(raw.observed_at)) ? raw : null
+  const state = runtime?.state && ['running', 'stopping', 'stopped', 'not_started', 'unavailable'].includes(runtime.state) ? runtime.state : 'unknown'
+  const periodicState = runtime?.periodic_state && ['enabled', 'disabled', 'role_disabled', 'not_started', 'stopping', 'stopped'].includes(runtime.periodic_state) ? runtime.periodic_state : 'unknown'
+  const refreshes = runtime && Number.isSafeInteger(runtime.active_refreshes) && runtime.active_refreshes >= 0 && runtime.active_refreshes <= 4 ? runtime.active_refreshes : null
+  const queue = runtime && 'pending_rate_limit_probes' in runtime && 'active_rate_limit_probes' in runtime &&
+    [runtime.pending_rate_limit_probes, runtime.active_rate_limit_probes].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value >= 0) &&
+    typeof runtime.active_rate_limit_probes === 'number' && runtime.active_rate_limit_probes <= 1 && refreshes !== null
+    ? { pending: runtime.pending_rate_limit_probes as number, active: runtime.active_rate_limit_probes, refreshes } : null
+  const lastScan = runtime?.last_scan && Number.isFinite(Date.parse(runtime.last_scan.observed_at)) ? runtime.last_scan : null
+  const scanState = lastScan?.state && ['observed', 'disabled', 'not_leader', 'coordination_unavailable', 'settings_unavailable', 'inventory_unavailable'].includes(lastScan.state) ? lastScan.state : 'unknown'
+  const limit = runtime?.scan_limit
+  const scan = lastScan && scanState === 'observed' && typeof lastScan.limit_reached === 'boolean' &&
+    [lastScan.candidates, lastScan.due_groups, limit].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value >= 0) &&
+    limit! > 0 && lastScan.candidates! <= limit! && lastScan.due_groups! <= lastScan.candidates! ? lastScan : null
+  const cadence = lastScan && [lastScan.interval_minutes, lastScan.debounce_minutes].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value > 0) &&
+    lastScan.debounce_minutes! < lastScan.interval_minutes! ? { interval: lastScan.interval_minutes, debounce: lastScan.debounce_minutes } : null
+  return { kind, runtime, state, periodicState, refreshes, queue, lastScan, scanState, scan, cadence }
+}
+const usageRuntimes = computed(() => [usageRuntimeView('ollama', coverage.value?.ollama_usage), usageRuntimeView('opencode', coverage.value?.opencode_usage)])
 const responsesRuntime = computed(() => {
   const runtime = coverage.value?.responses_capability
   return runtime?.version === 1 && runtime.scope === 'responding_process' && Number.isFinite(Date.parse(runtime.observed_at)) ? runtime : null
@@ -378,12 +409,12 @@ const tokenCounters = computed(() => summary.value ? [
   { label: 'minuteTokens', used: summary.value.minute_tokens, limit: summary.value.settings.tokens_per_minute ?? 0 },
   { label: 'dayTokens', used: summary.value.day_tokens, limit: summary.value.settings.tokens_per_day ?? 0 },
 ] : [])
-function displayUsage(value: number | undefined) {
+function displayUsage(value: number | null | undefined) {
   return Number.isSafeInteger(value) && Number(value) >= 0 ? value : t(`${prefix}.unknownUsage`)
 }
 
 function capacityReason(reason: string) {
-  const known = ['runner_capacity', 'minute_capacity', 'day_capacity', 'site_capacity', 'key_capacity', 'billing_scope_unresolved', 'periodic_site_capacity', 'periodic_site_unresolved', 'periodic_key_capacity', 'periodic_key_unresolved', 'runner_no_headroom', 'invalid_interval', 'scheduled_unresolved', 'scheduled_inventory_truncated', 'candy_unresolved', 'candy_inventory_truncated', 'active_unresolved', 'active_inventory_truncated', 'active_quota_unestimated']
+  const known = ['runner_capacity', 'minute_capacity', 'periodic_minute_capacity', 'day_capacity', 'site_capacity', 'key_capacity', 'billing_scope_unresolved', 'periodic_site_capacity', 'periodic_site_unresolved', 'periodic_key_capacity', 'periodic_key_unresolved', 'candidate_site_capacity', 'candidate_key_capacity', 'candidate_scope_unresolved', 'candidate_capacity_bounded', 'runner_no_headroom', 'invalid_interval', 'scheduled_unresolved', 'scheduled_inventory_truncated', 'candy_unresolved', 'candy_inventory_truncated', 'active_unresolved', 'active_inventory_truncated', 'active_quota_unestimated']
   return t(`${prefix}.capacityReason.${known.includes(reason) ? reason : 'unknown'}`)
 }
 

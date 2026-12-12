@@ -153,7 +153,7 @@ import { readProcurementCatalog, saveProcurementCatalog, previewProcurementScope
 import { validProcurementSnapshot, validateProcurementCatalog } from '@/utils/procurementCatalog'
 import { cloneProcurementPolicy, procurementPolicyCommand, validateProcurementPolicy, validProcurementProfitDraft } from '@/utils/procurementPolicy'
 import type { GroupProcurementPolicy } from '@/types'
-import { validAvailabilityEvidence, validQualityEvidence, validProcurementComponentPrice, validAccountControls, validEvaluatedGates, validPriceSnapshot, validCandidate } from '@/utils/procurementScopeEvidence'
+import { validAvailabilityEvidence, validQualityEvidence, validProcurementComponentPrice, validAccountControls, validEvaluatedGates, validPriceSnapshot, validCandidate, validProcurementQualification } from '@/utils/procurementScopeEvidence'
 import ProcurementScopeObservations from './ProcurementScopeObservations.vue'
 import ProcurementEvaluatedGates from './ProcurementEvaluatedGates.vue'
 
@@ -248,7 +248,7 @@ async function preview() {
     const next = await previewProcurementScopes({ requests: [request], ...(product === undefined ? {} : { product_group_id: product }), ...(saleUser === undefined ? {} : { sale_user_id: saleUser }), ...(evaluateCandidate ? { evaluate_candidate: true } : {}), ...(draft ? { policy_draft: draft } : {}), ...(profit ? { profit_draft: profit } : {}) }, controller.signal)
     if (!validProcurementSnapshot(next) || next.catalog.revision !== saved.value.catalog.revision || !Number.isFinite(Date.parse(next.observed_at)) || !Array.isArray(next.results) || next.results.length !== 1 ||
       next.results[0]?.account_id !== request.account_id || next.results[0]?.public_model !== request.public_model || !next.results[0]?.scope ||
-      !Object.entries(request.scope).every(([key, value]) => next.results[0]!.scope[key as keyof ProcurementRequestScope['scope']] === value) || next.results[0]?.qualification !== 'not_evaluated') throw new Error('unknown preview response')
+      !Object.entries(request.scope).every(([key, value]) => next.results[0]!.scope[key as keyof ProcurementRequestScope['scope']] === value) || !validProcurementQualification(next.results[0]!, next.observed_at)) throw new Error('unknown preview response')
     const projection = next.results[0]!.product_procurement
     if (draft) {
       const simulation = next.policy_draft, prepared = { ...draft, revision: draft.revision + 1 }
@@ -257,7 +257,7 @@ async function preview() {
         !simulation.policy || validateProcurementPolicy(simulation.policy) || procurementPolicyCommand(prepared, simulation.policy) !== undefined ||
         Object.keys(simulation.policy).sort().join(',') !== Object.keys(prepared).filter(k => prepared[k as keyof GroupProcurementPolicy] !== undefined).sort().join(',') || projection?.policy_revision !== prepared.revision ||
         profit && (!validProcurementProfitDraft(simulation.profit_draft) || Object.entries(profit).some(([key, value]) => simulation.profit_draft![key as keyof ProcurementProfitDraft] !== value) || simulation.profit_control_enabled !== profit.profit_control_enabled) ||
-        projection.answer_quality?.required !== (prepared.quality === 'current_answer') || projection.availability?.required !== (prepared.availability === 'current_state') || ![4, 5].includes(projection.evaluated_gates?.version ?? 0)) throw new Error('inconsistent policy simulation')
+        projection.answer_quality?.required !== (prepared.quality === 'current_answer') || projection.availability?.required !== (prepared.availability === 'current_state') || (prepared.model_behavior === 'answer_fingerprint' ? projection.model_behavior?.required !== true : projection.model_behavior !== undefined) || (prepared.cache?.mode === 'current_probe' ? !projection.cache || Object.entries(prepared.cache).some(([key, value]) => projection.cache!.requirement[key as keyof typeof prepared.cache] !== value) || projection.evaluated_gates?.version !== (prepared.model_behavior === 'answer_fingerprint' ? 11 : 9) : projection.cache !== undefined || !(prepared.model_behavior === 'answer_fingerprint' ? [7] : [4, 5]).includes(projection.evaluated_gates?.version ?? 0))) throw new Error('inconsistent policy simulation')
     } else if (next.policy_draft !== undefined) throw new Error('unexpected policy simulation')
     if (projection?.component_price !== undefined && !validProcurementComponentPrice(projection.component_price, next.observed_at)) throw new Error('unknown component price')
     if (projection?.component_price && !projection.component_price.basis.startsWith(saleUser === undefined ? 'group_default_' : 'user_group_')) throw new Error('wrong component sale basis')
@@ -305,7 +305,7 @@ function productEvidenceState(gate?: { required: boolean; state: string }, evide
 }
 function productPriceState(item: ProcurementPreview['results'][number]) {
   const product = item.product_procurement
-  if (!product || ![3, 4, 5].includes(product.evaluated_gates?.version ?? 0)) return 'unknown'
+  if (!product || ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(product.evaluated_gates?.version ?? 0)) return 'unknown'
   if (['disabled', 'not_evaluated'].includes(product.state)) return product.state
   if (!product.price_valid_until) return 'unknown'
   return evidenceExpired({ valid_until: product.price_valid_until }) ? 'expired' : product.state

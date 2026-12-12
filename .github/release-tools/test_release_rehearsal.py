@@ -140,6 +140,26 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertEqual(docker.call_args.args[:3], ('exec', '-i', 'd' * 64))
         self.assertEqual(run.app, 'c' * 64)
 
+    def test_read_historical_bill_returns_the_unique_admin_usage_record(self):
+        run = rehearsal.Rehearsal(self.args)
+        request_id = 'r3-history-fixture'
+        record = {'id': 17, 'request_id': request_id, 'model': 'r3-history-model',
+                  'input_tokens': 123, 'output_tokens': 45, 'total_cost': 2.5, 'actual_cost': 1.25}
+        with patch.object(run, 'api', return_value={'items': [record], 'total': 1}) as api:
+            self.assertEqual(run.read_historical_bill('synthetic-token', request_id), record)
+        api.assert_called_once_with('GET',
+            '/api/v1/admin/usage?request_id=r3-history-fixture&exact_total=true', token='synthetic-token')
+
+    def test_read_historical_bill_rejects_missing_or_duplicate_records(self):
+        run = rehearsal.Rehearsal(self.args)
+        request_id = 'r3-history-fixture'
+        record = {'id': 17, 'request_id': request_id, 'model': 'r3-history-model',
+                  'input_tokens': 123, 'output_tokens': 45, 'total_cost': 2.5, 'actual_cost': 1.25}
+        for items in ([], [record, dict(record, id=18)]):
+            with self.subTest(count=len(items)), patch.object(run, 'api', return_value={'items': items, 'total': len(items)}):
+                with self.assertRaisesRegex(RuntimeError, 'not uniquely visible'):
+                    run.read_historical_bill('synthetic-token', request_id)
+
     def test_peer_start_preserves_primary_and_checks_its_own_binary(self):
         run = rehearsal.Rehearsal(self.args)
         run.app = 'c' * 64
@@ -384,13 +404,14 @@ class ReleaseRehearsalTest(unittest.TestCase):
         scenarios = ((None, None), ('stale-context', 'candidate accepted a stale authentication policy'),
                      ('lost-limit', 'authentication lost the shared key limit'),
                      ('unstable-version', 'auth snapshot version is unstable'),
-                     ('billable-usage', 'read-only probes generated billable usage'),
+                      ('billable-usage', 'read-only probes changed the historical billing row count'),
                      ('lost-key-save', 'mixed legacy key save was lost'),
                      ('lost-account-save', 'mixed legacy account save was lost'))
         for failure, message in scenarios:
             with self.subTest(failure=failure):
                 run = rehearsal.Rehearsal(self.args)
                 run.app, run.db, run.redis = 'candidate-node', 'shared-db', 'shared-redis'
+                run.result['historical_bill'] = {'row_count': 0}
                 ceiling = 0
                 cache_reads = 0
                 key_name = None

@@ -149,10 +149,18 @@ func TestIssue817QuotaSkipPreserves401AndOwnership(t *testing.T) {
 	current, err := f.plans.GetByID(ctx, f.plan.ID)
 	require.NoError(t, err)
 	require.NotNil(t, current.RunningUntil)
-	require.NoError(t, repo.FinishQuotaSkippedPelican(ctx, f.plan, f.until, time.Now()))
+	lastRun, nextRun := current.LastRunAt, current.NextRunAt
+	finished := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, repo.FinishQuotaSkippedPelican(ctx, f.plan, f.until, finished))
 	current, err = f.plans.GetByID(ctx, f.plan.ID)
 	require.NoError(t, err)
 	require.Nil(t, current.RunningUntil)
+	require.Equal(t, lastRun, current.LastRunAt, "an unexecuted skip is not a completed probe")
+	require.Equal(t, nextRun, current.NextRunAt, "the next scheduled run remains unchanged")
+	var completed time.Time
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT (pelican_config->'_quality_latest_round'->>'completed_at')::timestamptz
+ FROM scheduled_test_plans WHERE id=$1`, f.plan.ID).Scan(&completed))
+	require.Equal(t, finished, completed.UTC(), "the current claim is finalized with the supplied finish time")
 	require.Equal(t, 1, oauth401Failures(t, f))
 	var after []byte
 	require.NoError(t, integrationDB.QueryRow(`SELECT COALESCE((SELECT state FROM account_quality_states WHERE plan_id=$1),'{}'::jsonb)`, f.plan.ID).Scan(&after))

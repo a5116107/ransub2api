@@ -211,6 +211,8 @@ type openAIProfitControlGate struct {
 	procurementGroup   func(context.Context) (*Group, error)
 	qualityReader      QualityScopeEvidenceReader
 	qualityCache       *sync.Map
+	cacheReader        ProcurementCacheScopeEvidenceReader
+	cacheEvidence      *sync.Map
 	availabilityReader AccountAvailabilityReader
 	availabilityCache  *sync.Map
 	textCost           func(context.Context, *Account, *AvailabilityRequestScope) *ProcurementComponentPricePreview
@@ -402,6 +404,8 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 		procurementGroup:   procurementPolicyGroupReader(s.schedulerSnapshot, nil, *groupID),
 		qualityReader:      procurementQualityReader(s.schedulerSnapshot, nil),
 		qualityCache:       &sync.Map{},
+		cacheReader:        procurementCacheReader(s.schedulerSnapshot, nil),
+		cacheEvidence:      &sync.Map{},
 		availabilityReader: procurementAvailabilityReader(s.schedulerSnapshot, s.availabilityReader),
 		availabilityCache:  &sync.Map{},
 		textCost:           procurementTextCostEvaluator(s.channelService, billingGroup, downstream, pricingAt, group.ProfitMinMargin, group.ProfitSafetyBuffer),
@@ -478,6 +482,10 @@ func openAIProfitControlVetoReason(ctx context.Context, account *Account) (bool,
 		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
 		return true, reason
 	}
+	if reason := procurementCacheCandidateVetoReason(ctx, account); reason != "" {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
+		return true, reason
+	}
 	if reason := upstreamBillingCandidateVetoReason(ctx, account, attemptAt); reason != "" {
 		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, reason)
 		return true, reason
@@ -512,7 +520,7 @@ func (s *OpenAIGatewayService) ProfitControlVetoLatest(ctx context.Context, sele
 // only after the terminal post-slot check. HTTP encrypted-history affinity
 // waits further, until a complete successful response accepts that history.
 func (s *OpenAIGatewayService) bindOpenAIStickySessionDuringSelection(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
-	if gatewayProfitControlGateActive(ctx) || preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIEncryptedSessionBindingDeferred(ctx, groupID, sessionHash) {
+	if gatewayProfitControlGateActive(ctx) || preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAISessionBindingDeferred(ctx, groupID, sessionHash) {
 		return nil
 	}
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
@@ -520,13 +528,14 @@ func (s *OpenAIGatewayService) bindOpenAIStickySessionDuringSelection(ctx contex
 
 // BindStickySessionAfterProfitAdmission records the terminally admitted
 // account. Without a profit gate it preserves the pre-existing eager binding
-// behavior at the handler bind points, except provisional HTTP encrypted-history
-// requests. With a gate it never overwrites a
+// behavior at the handler bind points, except provisional HTTP history or
+// cache-product requests. Those bind only at complete success. Other gated
+// requests never overwrite a
 // different binding that already exists, so a temporarily ineligible account
 // remains sticky and becomes eligible again automatically after its rate
 // recovers.
 func (s *OpenAIGatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
-	if openAIEncryptedSessionBindingDeferred(ctx, groupID, sessionHash) {
+	if openAISessionBindingDeferred(ctx, groupID, sessionHash) {
 		return nil
 	}
 	return s.bindOpenAIStickySessionAfterAdmission(ctx, groupID, sessionHash, accountID)
@@ -576,6 +585,8 @@ type openAIProfitControlGroupStats struct {
 	vetoCatalog             atomic.Int64
 	vetoQuality             atomic.Int64
 	vetoQualityUnknown      atomic.Int64
+	vetoCache               atomic.Int64
+	vetoCacheUnknown        atomic.Int64
 	vetoAvailability        atomic.Int64
 	vetoAvailabilityUnknown atomic.Int64
 	refreshFailures         atomic.Int64
@@ -634,10 +645,14 @@ func (o *openAIProfitControlObserver) recordVeto(groupID int64, platform string,
 		s.vetoBucket.Add(1)
 	case openAIProfitFilterReasonProcurementCatalog:
 		s.vetoCatalog.Add(1)
-	case "procurement_quality_failed":
+	case "procurement_quality_failed", "procurement_model_behavior_failed":
 		s.vetoQuality.Add(1)
-	case "procurement_quality_unavailable":
+	case "procurement_quality_unavailable", "procurement_model_behavior_unavailable":
 		s.vetoQualityUnknown.Add(1)
+	case "procurement_cache_failed":
+		s.vetoCache.Add(1)
+	case "procurement_cache_unavailable":
+		s.vetoCacheUnknown.Add(1)
 	case "procurement_availability_failed":
 		s.vetoAvailability.Add(1)
 	case "procurement_availability_unavailable":
@@ -691,6 +706,8 @@ func (o *openAIProfitControlObserver) maybeLog(groupID int64, platform string, t
 		"veto_procurement_policy_unavailable_total", s.vetoPolicy.Load(),
 		"veto_procurement_quality_failed_total", s.vetoQuality.Load(),
 		"veto_procurement_quality_unknown_total", s.vetoQualityUnknown.Load(),
+		"veto_procurement_cache_failed_total", s.vetoCache.Load(),
+		"veto_procurement_cache_unknown_total", s.vetoCacheUnknown.Load(),
 		"veto_procurement_availability_failed_total", s.vetoAvailability.Load(),
 		"veto_procurement_availability_unknown_total", s.vetoAvailabilityUnknown.Load(),
 		"veto_text_cost_failed_total", s.vetoTextCost.Load(),

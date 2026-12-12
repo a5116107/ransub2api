@@ -67,3 +67,29 @@ func TestObserverUsageErrorsScopeAndVisibility(t *testing.T) {
 		})
 	}
 }
+
+func TestUserUsageErrorDetailProjectsUpstreamEvidence(t *testing.T) {
+	owner := int64(42)
+	repo := &observerErrorRepo{detail: service.OpsErrorLogDetail{
+		OpsErrorLog: service.OpsErrorLog{ID: 8, UserID: &owner, Phase: "upstream", Type: "api_error", Owner: "provider", Source: "upstream_http", Message: "private provider detail"},
+		ErrorBody:   `{"error":{"type":"server_error","code":"upstream_failed","message":"private provider detail","account_id":777,"base_url":"https://private.invalid"}}`,
+	}}
+	settings := service.NewSettingService(&settingHandlerPublicRepoStub{values: map[string]string{service.SettingKeyAllowUserViewErrorRequests: "true"}}, nil)
+	ops := service.NewOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewUsageHandler(nil, nil, ops, settings)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: owner})
+		c.Set(string(middleware.ContextKeyUserRole), service.RoleUser)
+	})
+	router.GET("/usage/errors/:id", h.GetErrorDetail)
+
+	w := usageGET(router, "/usage/errors/8")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "server_error")
+	require.Contains(t, w.Body.String(), "upstream_failed")
+	require.Contains(t, w.Body.String(), "The service could not complete the request.")
+	for _, private := range []string{"private provider", "account_id", "private.invalid", "777"} {
+		require.NotContains(t, w.Body.String(), private)
+	}
+}

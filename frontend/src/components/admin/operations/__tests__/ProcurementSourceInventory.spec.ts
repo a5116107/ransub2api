@@ -4,12 +4,12 @@ import { defineComponent, ref } from 'vue'
 import Inventory from '../ProcurementSourceInventory.vue'
 import { listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, readProcurementSourceMonitoring, sourceMonitoringCommand, validProcurementUnitQuote, type ProcurementSourceMapping, type ProcurementSourcePage, type UpstreamGroupCatalogView } from '@/api/admin/procurementSources'
 import { list as listGroups } from '@/api/admin/groups'
-import { list as listAccounts } from '@/api/admin/accounts'
+import { list as listAccounts, getById as getAccount, update as updateAccount, checkMixedChannelRisk } from '@/api/admin/accounts'
 
 vi.mock('vue-i18n', async importOriginal => ({ ...(await importOriginal<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, locale: ref('en') }) }))
 vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), listProcurementSources: vi.fn(), createProcurementSource: vi.fn(), getProcurementSource: vi.fn(), setProcurementSourceEnabled: vi.fn(), deleteProcurementSource: vi.fn(), getUpstreamGroupCatalog: vi.fn(), readProcurementSourceMonitoring: vi.fn() }))
 vi.mock('@/api/admin/groups', () => ({ list: vi.fn() }))
-vi.mock('@/api/admin/accounts', () => ({ list: vi.fn() }))
+vi.mock('@/api/admin/accounts', () => ({ list: vi.fn(), getById: vi.fn(), update: vi.fn(), checkMixedChannelRisk: vi.fn() }))
 const row = (): ProcurementSourceMapping => ({
   id: 1, site_id: 2, site_code: 'supplier-a', site_name: 'Supplier A', site_revision: 2, platform: 'openai',
   source_group_id: 3, source_group_enabled: true, source_group_revision: 2, external_group_id: 'remote-0042', external_group_name: 'Purchase A',
@@ -56,6 +56,9 @@ beforeEach(() => {
   vi.mocked(getProcurementSource).mockResolvedValue(row())
   vi.mocked(listGroups).mockResolvedValue({ items: [{ id: 7, name: 'Local source', platform: 'openai' }], total: 1 } as never)
   vi.mocked(listAccounts).mockResolvedValue({ items: [{ id: 9, name: 'Route A', platform: 'openai' }], total: 1 } as never)
+  vi.mocked(getAccount).mockResolvedValue({ id: 9, group_ids: [7] } as never)
+  vi.mocked(updateAccount).mockResolvedValue({ id: 9, group_ids: [3, 7] } as never)
+  vi.mocked(checkMixedChannelRisk).mockResolvedValue({ has_risk: false } as never)
 })
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.restoreAllMocks(); vi.useRealTimers() })
 async function view() {
@@ -69,10 +72,10 @@ async function draft(w: ReturnType<typeof mount>) {
   await w.findAll('button').find(button => button.text() === 'upstreamOps.sources.register')!.trigger('click'); await flushPromises()
   await w.get('[data-testid="source-site-name"]').setValue('Supplier A')
   await w.get('[data-testid="source-site-code"]').setValue('supplier-a')
-  await w.get('[data-testid="source-external-id"]').setValue('remote-0042')
-  await w.get('#source-local-group').setValue('7')
   await w.get('#source-account').trigger('focus'); await flushPromises()
   await w.get('#source-account').setValue('9'); await flushPromises()
+  await w.get('[data-testid="source-external-id"]').setValue('remote-0042')
+  await w.get('#source-local-group').setValue('7'); await flushPromises()
   await w.get('[data-testid="source-consent"]').setValue(true)
 }
 
@@ -311,6 +314,77 @@ describe('source registration in the existing operations page', () => {
     expect(w.findAll('[data-testid="source-personal-rate"]')).toHaveLength(1)
     expect(w.get('[data-testid="source-personal-rate"]').text()).toBe('—')
   })
+  it('filters the site matrix to problem rows and keeps unsourced views disabled', async () => {
+    const blocked = { ...row(), id: 2, site_id: 5, site_code: 'supplier-b', site_name: 'Supplier B', conclusion: 'blocked' as const }
+    const review = { ...row(), id: 3, site_id: 6, site_code: 'supplier-c', site_name: 'Supplier C', conclusion: 'review_required' as const }
+    vi.mocked(listProcurementSources).mockResolvedValue({ ...page(), total: 3, items: [row(), blocked, review] })
+    const w = await view()
+    const all = w.get('[data-testid="source-filter-all"]'), problem = w.get('[data-testid="source-filter-problem"]')
+    expect(all.attributes('aria-pressed')).toBe('true')
+    expect(w.text()).toContain('Supplier A')
+    await problem.trigger('click')
+    expect(problem.attributes('aria-pressed')).toBe('true')
+    expect(all.attributes('aria-pressed')).toBe('false')
+    expect(w.text()).not.toContain('Supplier A')
+    expect(w.text()).toContain('Supplier B')
+    expect(w.text()).toContain('Supplier C')
+    for (const kind of ['listable', 'unprofitable']) expect(w.get(`[data-testid="source-filter-${kind}"]`).attributes('disabled')).toBeDefined()
+    await all.trigger('click')
+    expect(w.text()).toContain('Supplier A')
+    expect(vi.mocked(listProcurementSources)).toHaveBeenCalledTimes(1)
+  })
+  it('collapses sites by default and buckets groups by declared rate, never inferring unknown rates', async () => {
+    const priced = pricedPage().items[0]!
+    const bare = { ...row(), id: 2, source_group_id: 4, external_group_id: 'remote-0043', external_group_name: 'Purchase B' }
+    const mismatch = { ...pricedPage().items[0]!, id: 3, source_group_id: 5, external_group_name: 'Purchase C' }
+    mismatch.evidence = { ...mismatch.evidence!, selection: { ...mismatch.evidence!.selection, status: 'mismatch' } }
+    vi.mocked(listProcurementSources).mockResolvedValue({ ...page(), total: 3, items: [bare, priced, mismatch] })
+    const w = await view()
+    const site = w.get('[data-testid="source-site"]')
+    expect((site.element as HTMLDetailsElement).open).toBe(false)
+    const cells = w.findAll('[data-testid="source-rate-cell"]')
+    expect(cells).toHaveLength(2)
+    expect(cells[0]!.text()).toContain('upstreamOps.sources.matrix.rate 0.5')
+    expect(cells[0]!.text()).toContain('Purchase A')
+    expect(cells[1]!.text()).toContain('upstreamOps.sources.matrix.rateUnknown · 2')
+    expect(cells[1]!.text()).toContain('Purchase B')
+    expect(cells[1]!.text()).toContain('Purchase C')
+  })
+  it('withdraws the declared rate cell at selection expiry without polling or a wall-clock renewal', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    const next = pricedPage()
+    next.items[0]!.evidence!.selection.expires_at = new Date(Date.parse(next.observed_at) + 2000).toISOString()
+    vi.setSystemTime(Date.parse(next.observed_at))
+    vi.mocked(listProcurementSources).mockResolvedValue(next)
+    const w = await view()
+    expect(w.get('[data-testid="source-rate-cell"] h4').text()).toContain('matrix.rate 0.5')
+    vi.setSystemTime(Date.parse(next.observed_at) - 86400000)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(w.get('[data-testid="source-rate-cell"] h4').text()).toContain('matrix.rateUnknown')
+    expect(listProcurementSources).toHaveBeenCalledTimes(1)
+    w.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  it('never revives a declared rate whose expiry was spent reading the inventory', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    const next = pricedPage()
+    next.items[0]!.evidence!.selection.expires_at = new Date(Date.parse(next.observed_at) + 1000).toISOString()
+    let deliver!: (value: ProcurementSourcePage) => void
+    vi.mocked(listProcurementSources).mockImplementationOnce(() => new Promise(resolve => { deliver = resolve }))
+    const w = await view()
+    await vi.advanceTimersByTimeAsync(2000)
+    deliver(next); await flushPromises()
+    expect(w.get('[data-testid="source-rate-cell"] h4').text()).toContain('matrix.rateUnknown')
+  })
+  it('explains an empty problem filter instead of displaying an empty site matrix', async () => {
+    const w = await view()
+    await w.get('[data-testid="source-filter-problem"]').trigger('click')
+    expect(w.findAll('[data-testid="source-site"]')).toHaveLength(0)
+    expect(w.get('[data-testid="source-filter-empty"]').text()).toContain('matrix.noProblems')
+    await w.get('[data-testid="source-filter-all"]').trigger('click')
+    expect(w.find('[data-testid="source-filter-empty"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="source-site"]')).toHaveLength(1)
+  })
   it('does not read hidden inventory or issue a probe on mount', () => {
     const w = mount(Inventory); wrappers.push(w)
     expect(listProcurementSources).not.toHaveBeenCalled()
@@ -326,7 +400,9 @@ describe('source registration in the existing operations page', () => {
   })
   it('saves an explicit mapping, checks a separate GET, then refreshes the inventory', async () => {
     const w = await view(); await draft(w)
-    expect(listAccounts).toHaveBeenCalledWith(1, 100, expect.objectContaining({ group: '7', platform: 'openai' }), expect.anything())
+    expect(listAccounts).toHaveBeenCalledWith(1, 100, expect.objectContaining({ platform: 'openai' }), expect.anything())
+    expect(vi.mocked(listAccounts).mock.calls[0]![2]).not.toHaveProperty('group')
+    expect(updateAccount).not.toHaveBeenCalled()
     await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
     expect(createProcurementSource).toHaveBeenCalledWith(expect.objectContaining({ site_code: 'supplier-a', external_group_id: 'remote-0042', local_group_id: 7, account_id: 9, confirm: true }))
     expect(getProcurementSource).toHaveBeenCalledWith(1)
@@ -345,6 +421,39 @@ describe('source registration in the existing operations page', () => {
     expect(createProcurementSource).toHaveBeenCalledTimes(1)
     await w.get('[data-testid="source-refresh"]').trigger('click'); await flushPromises()
     expect(createProcurementSource).toHaveBeenCalledTimes(1)
+  })
+  it('wizard fills the external group from the account catalog', async () => {
+    vi.mocked(getUpstreamGroupCatalog).mockResolvedValue(quotation())
+    const w = await view()
+    await w.findAll('button').find(button => button.text() === 'upstreamOps.sources.register')!.trigger('click'); await flushPromises()
+    await w.get('#source-account').trigger('focus'); await flushPromises()
+    await w.get('#source-account').setValue('9'); await flushPromises()
+    expect(getUpstreamGroupCatalog).toHaveBeenCalledWith(9, expect.any(AbortSignal))
+    await w.get('[data-testid="source-upstream-group"]').setValue('vip'); await flushPromises()
+    expect((w.get('[data-testid="source-external-id"]').element as HTMLInputElement).value).toBe('vip')
+    expect(w.find('#source-local-group').exists()).toBe(true)
+  })
+  it('adds the account to the local group and confirms it before creating the mapping', async () => {
+    vi.mocked(getAccount).mockResolvedValueOnce({ id: 9, group_ids: [3] } as never).mockResolvedValueOnce({ id: 9, group_ids: [3, 7] } as never)
+    const w = await view(); await draft(w)
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
+    expect(updateAccount).toHaveBeenCalledWith(9, expect.objectContaining({ group_ids: [3, 7] }))
+    expect(vi.mocked(updateAccount).mock.invocationCallOrder[0]!).toBeLessThan(vi.mocked(createProcurementSource).mock.invocationCallOrder[0]!)
+    expect(w.get('[data-testid="source-saved"]').exists()).toBe(true)
+  })
+  it('stops on unconfirmed membership and on mixed-channel risk until confirmed', async () => {
+    vi.mocked(getAccount).mockResolvedValue({ id: 9, group_ids: [3] } as never)
+    vi.mocked(checkMixedChannelRisk).mockResolvedValue({ has_risk: true, message: 'mixed risk' } as never)
+    const w = await view(); await draft(w)
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
+    expect(updateAccount).not.toHaveBeenCalled()
+    expect(createProcurementSource).not.toHaveBeenCalled()
+    expect(w.text()).toContain('mixed risk')
+    await w.get('[data-testid="source-mixed-risk"]').setValue(true)
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
+    expect(updateAccount).toHaveBeenCalledWith(9, expect.objectContaining({ confirm_mixed_channel_risk: true }))
+    expect(createProcurementSource).not.toHaveBeenCalled()
+    expect(w.text()).toContain('saveUnconfirmed')
   })
   it('handles 409 without discarding or replaying the draft', async () => {
     const w = await view(); await draft(w)

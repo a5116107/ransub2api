@@ -114,11 +114,11 @@ func priorityRequestAttemptKey(req OpenAIAccountScheduleRequest, account *Accoun
 
 // A miss schedules a bounded asynchronous read, so sessions consisting only of
 // sticky requests also acquire evidence. Missing evidence never means slow.
-func (s *defaultOpenAIAccountScheduler) shouldYieldPriorityLatencySticky(req OpenAIAccountScheduleRequest, account *Account) bool {
+func (s *defaultOpenAIAccountScheduler) shouldYieldPriorityLatencySticky(ctx context.Context, req OpenAIAccountScheduleRequest, account *Account) bool {
 	if s == nil || s.service == nil || account == nil || req.DisableStickyEscape || req.PreserveStickyBinding || req.EncryptedReasoning || req.GuardianParentAccountID > 0 || strings.TrimSpace(req.PreviousResponseID) != "" || req.Platform != PlatformOpenAI || !req.UseUpstreamTokenCost || req.RequiredImageCapability != "" {
 		return false
 	}
-	if s.service.preservesPrioritySession(req) {
+	if s.service.preservesEligibleSession(ctx, req) {
 		return false
 	}
 	cfg := s.service.prioritySchedulingRuntimeConfig()
@@ -141,9 +141,12 @@ func (s *defaultOpenAIAccountScheduler) shouldYieldPriorityLatencySticky(req Ope
 // Preserve affinity while migration benefit and cache-rebuild cost are unknown.
 // This is not an ownership or eligibility grant: all hard gates and the existing
 // bounded concurrency wait remain authoritative.
-func (s *OpenAIGatewayService) preservesPrioritySession(req OpenAIAccountScheduleRequest) bool {
+func (s *OpenAIGatewayService) preservesEligibleSession(ctx context.Context, req OpenAIAccountScheduleRequest) bool {
 	if s == nil || req.Platform != PlatformOpenAI || !req.UseUpstreamTokenCost || req.RequiredImageCapability != "" {
 		return false
+	}
+	if procurementPreservesSession(ctx, req.GroupID) {
+		return true
 	}
 	cfg := s.prioritySchedulingRuntimeConfig()
 	return cfg.PreserveSessionAffinity && priorityApplies(cfg, req)

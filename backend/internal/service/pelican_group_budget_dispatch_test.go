@@ -13,6 +13,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPelicanGroupScheduledPreservesPhysicalOrderClocks(t *testing.T) {
+	for _, review := range []bool{false, true} {
+		t.Run(fmt.Sprint(review), func(t *testing.T) {
+			due := groupTestNow.Add(-time.Minute)
+			var got MonitoringProbeBudgetOrder
+			svc, repo, _, _ := groupBudgetDispatchFixture(1, func(ctx context.Context, _ int64, _ string, _ *PelicanTestConfig) (*ScheduledTestResult, error) {
+				got, _ = ctx.Value(monitoringProbeOrderKey{}).(MonitoringProbeBudgetOrder)
+				return &ScheduledTestResult{Status: "success", ResponseText: "21"}, nil
+			})
+			plan := repo.plans[1]
+			plan.NextRunAt, plan.LastRunAt = &due, nil
+			want := MonitoringProbeBudgetOrder{DueAt: due}
+			if review {
+				last := due.Add(-time.Hour)
+				plan.LastRunAt, want.ReviewAt = &last, due
+			}
+			svc.RunDue(t.Context(), groupTestNow)
+			require.Len(t, repo.claims, 1)
+			require.Equal(t, want, got, "advancing the claim schedule must not replace the round's original due time")
+		})
+	}
+}
+
 func groupBudgetDispatchFixture(count int, run monitorV3AccountRun) (*PelicanGroupTestService, *groupTestRepoFake, *groupTestRouterFake, *showcaseRepoStub) {
 	repo := newGroupTestRepoFake()
 	router := &groupTestRouterFake{}

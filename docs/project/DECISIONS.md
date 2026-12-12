@@ -6026,3 +6026,1702 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 服务器在干运行/哈希/容器引用与/proc引用检查后，移除当前候选及诊断临时快照173748659B，再移除4个旧候选/提取测试副本622842496B；总文件796591155B。非强制删除无消费者的2.25.4-ransub.6/.7、2.25.5-ransub.1共3镜像。清理阶段磁盘free从5248290816增至7462318080B（+2214027264B≈2.06GiB；不把共享镜像逻辑体积逐项相加冒充物理回收）。正式.3/.2回退、PG/Redis、全部历史数据库备份及业务会话/缓存/额度未清。
 - 本地旧副本已核：8019源文件与.9 Git逐一相同，2不同文档的内容blob也在Git；旧candidate与保留.9归档相同。非链接输出合计668006730B；源内frontend/node_modules为通向主树的共享Junction，预案只移除链接而不触目标。但原生PowerShell边界验证/删除命令整条在CreateProcess前被宿主以blocked by policy拦截，实际删除0；只读复核目标与链接均未改，不换工具/移动重试。等待本机宿主策略/工作区拥有者放行或按原预案手动清理。精确根H:/Root/DevCache/tmp/sub2api-stable-sync/下source、image-context、runtime-image、runtime-image.oci.tar、candidate-sub2api、candidate.index、rehearsal、__pycache__，证据r2-local-cleanup-blocked.json；保留主树共享node_modules、源码Git与.2/.3归档。
 - 清理后原verify首次SSH握手255而非应用检查失败；后续更长握手/无QoS的窄只读核验实际exit0：新程序hash/健康、原PG/Redis身份、.2镜像和backup程序均存在且匹配；服务器只余.3与.2自有镜像，公网health200。此选项成功不据此断言QoS就是网络根因。R2发行/生产验收done，清理单列partial且不丢宿主等待；原全局28项20已验/8部分不变，C2自动成员/D席位及未知采购/供应商真实组/缓存域继续开放。收尾仅同步既有STATE/DECISIONS，不重建同应用或触发测试CI。
+
+
+## 2026-12-03 D7.4-C2.2：来源作用域与成员审核事务
+
+- 沿唯一H盘工作树/feat分支、base acfac9dbf推进；用户恢复全局实施授权，不CI。本次只扩展原management预览/保存的作用域审核，不新增auto模式、成员表、执行器、资格库或生产配置；原28项20done/8partial保持。
+- 原始完整生产源码通过Go overlay重放新增合同用例，实际因PROCUREMENT_MANAGEMENT_INVALID/400失败（member-source-review-original-contract-final.log），没有改主树回退。第一次仅覆盖service的overlay因外部测试导入新repository而编译失败，不算行为红测；两轮overlay均finally回收原5文件/目录，未建checkout或保留二份实现。
+- 原预演的SQL内计算抽出为两个真实消费者共用，保留权限/输入在打开事务前校验；审核只读同快照，保存沿原Serializable/账号锁/差量ownership/outbox。新scope选择绑定准确登记版本、账号/模型/协议/能力；所有所选账号必须覆盖、重复/伪造结论拒绝。旧v1人工/review与返回manual保持。
+- 新预览最长30秒，绑定原始来源/账号/规则/样本行版本及价格结果，而非浮动读取时间；历史正文不重复参与摘要，样本版本有界。保存不续期，写前及真实outbox之后再核时钟，过期/取消/同修订改价或证据/撤销来源/并发均回滚。成员/产品模型限制沿原生匹配，不改allowed_models或其他保护。
+- 首PG失败是新夹具使用历史v1范围/未配置请求固定组选组头；逐项诊断后以原v2文本scope及X-Sub2API-Group-ID绑定42修正。真实HTTP首次成本未核为supplier_reference_missing，补明确四分项price_reference与本地原生价卡后原样通过，未放宽价格门或把未知改绿。夹具时间改用PG时钟，避免已知Win/Docker时差。
+- 原Windows全Procurement三轮race实际service147.894s/exit0；真实PG/HTTP原管理完整回归、来源质量/可用性与新scope三轮repository418.001s/exit0。原规则三包lint首轮仅QF1003一项，原位改tagged switch，最终静态/双平台及最后增量仍待回填，不以首轮或静态代替生产。
+- API仍明确qualification=not_evaluated、模型身份unknown、dispatchable=false；审核仅认领原已有关联，不自动新增/移除销售成员或证明缓存共享。C2自动差量、D主供/热备及原供应商/生产验收保持开放。无schema迁移，回退应用/停止发送扩展命令即可，历史关系/账单/检测证据保留。
+
+- 后续终稿三包原规则lint实际exit0/0 issues；原管理员/受限观察员两路由三轮race/routes1.244s、三包Windows go vet均exit0。真实PG新增scope三轮167.442s，强化失败后独立管理状态/ownership/outbox读回后两条回滚选择器三轮171.766s通过；不是仅以不含ownership的保全快照代替回滚。
+- 首Linux同全Procurement三轮service107.860s，三包vet和全部cmd构建均exit0；同Go1.27.4/只读主树与模块、共享缓存、禁网/CGO0/2核6GiB，--rm容器已退出且同标签剩余0，无新源码副本。
+- 收尾进一步修正账号整行xmin带来的非业务冲突：正常last_used_at/updated_at不参与scope摘要，原账号配置/报价/保护及原样本行版本继续参与。新增真实“预览→正常使用时间更新→确认成功”并保留“同修订报价证据更新→409”对照；末轮PG/静态/Linux仅按变化输入继续复验，先前广覆盖结果按相同输入复用，不重跑未改服务矩阵。
+
+- 最后变化输入实际PG/race三轮repository147.508s/exit0（member-source-review-bookkeeping-final.log），包含正常使用时间更新确认成功与同修订证据更新拒绝、原有模型限制/删源/到期/取消/唯一并发/事务通知失败及独立状态和outbox保全。末轮repository完整原规则lint exit0/0 issues（member-source-review-bookkeeping-lint.log）；此前三包0 issues与Windows三包vet保持匹配范围。
+- 末轮Linux在原已回收容器名原位启动，只按最后repository变更重验：原repo unit,integration go vet与全部cmd构建exit0，输出LINUX_FINAL_REPOSITORY_VET→LINUX_FINAL_BUILD→LINUX_FINAL_OK。原Linux服务107.860s和广PG418.001s等未变范围复用，未制造第二份依赖/源码或另跑CI；--rm退出后确认同标签容器0。最小日志留既有evidence根，Go/前端缓存及必要发行回退保留，两个baseline overlay的任务临时目录已回收。
+- 终稿8个Go文件按序数字节路径NUL+LF SHA256=ce30a80c738f8597aa022933c4d33dd5c7558171eb527894ef3bc87d3899a9e2；新TODO/FIXME/XXX及冲突标记0，git diff --check通过。C2.2本地子验收done，原28项20done/8部分不变；保留C2自动差量、D席位、安全切号及原供应商/真实缓存/生产等待，不将审核写入称为自动供货。仅同步自有研发分支，不创建部分功能PR或修改production/Release/线上。
+
+
+## 2026-12-03 D7.4-C2.3：持久来源scope授权与后续复核
+
+- 基线5fa8162cf、唯一H树/feat；上轮确认后的groups.procurement_management只有v1模式/修订，作用域未保存。新增真实PG断言实际失败：SELECT management->scopes为空，repository10.668s/exit1（member-scope-authority-red.log）。缺口是授权信息丢失，不是数据库未提交或缓存未刷新。
+- 原位扩展原Group JSON授权为有界v2 review/scopes；domain只验存储信封，原service严格来源/request解析器负责内容，读取不信任JSON绿灯。新403只替换原CHECK以接受NULL/v1和有界v2，不改已应用350，不增表或更新业务行。旧应用拒绝v2，必须先由新应用显式切manual再回退，不宣称严格混版。
+- 独立GET保留scope/状态；旧预览未另选时使用已保存范围且重读当前证据，未授权账号不扩入。旧v1 review不能静默降级；显式manual可退出并保留全部关系/保护。损坏范围只显示invalid、不泄露原内容，保留修订可退出manual；普通移除关系仍保留来源授权，不把它当永久排除。
+- 首unit三轮race/service1.302s、真实PG持久专项13.215s、第一批生命周期/HTTP/约束回归29.951s及原migrations包0.525s均exit0；随后增加普通移组、子集、坏scope HTTP恢复和原350→403→事务回退的独立断言，最后输入复验中。首STATE预算检查在写入前因CRLF口径超1B被assert拒绝，缩检查点后8135B以内保存，原任务/等待未丢。
+- 范围仍是scope持久化/复核，无auto模式、调度器、自动成员写入或生产变更；C2后续自动差量、当前实际固定组/身份/缓存和D等父验收继续开放，原28项20done/8partial保持。
+
+- 新HTTP手动退出实际400（member-scope-authority-lifecycle.log），定位为time.Time的omitempty仍编码零值observed_at，与原manual严格三字段合同冲突；原命令字段改为Go1.27支持的omitzero，新增结构体→JSON→原解析器回环。不是放宽原parser。修后原范围/HTTP/迁移三轮PG80.579s通过（member-scope-authority-postgres-final.log），后续原全管理/来源回归及组编辑/复制新增断言执行中。
+- 原生范围/授权合同三轮race1.284s，Windows全Procurement三轮domain1.734s/service148.189s通过；migrations0.525s、Linuxdomain0.027s/service108.263s已验，静态/构建仍等同一live handle。
+- linter初轮proxy.golang.org TLS超时发生在模块工具读取前；复用本机已缓存2.15.0/go1.27.4二进制后，宿主默认go1.25自动工具链在GOSUMDB=off时校验失败，未执行源码检查。随后仅在该命令PATH选已缓存1.27.4、GOTOOLCHAIN=local/GOPROXY=off沿完整原规则四包运行；未改全局配置、安装依赖、关闭规则或重试相同网络失败。
+
+- 真实PG完整原管理/来源质量和可用、scope持久/迁移/权限及最后组编辑/复制三轮race最终repository542.691s/exit0（member-scope-authority-postgres-complete.log）。当前新仓储独立GET与省略scope复核、换价撤绿/停源后版本失效及显式重新授权恢复、子集认领与保留旧owner、普通移组不丢scope、坏scope隐私/退出manual、原350约束→403重复执行→事务恢复旧约束和原行全部通过。
+- 本地缓存2.15.0在显式1.27.4/GOTOOLCHAIN=local的完整原规则四包lint实际0 issues；最后两处新增fixture断言的repository专包按最终输入复核中。原migrations包0.525s、Windows全Procurement域1.734s/服务148.189s、原管理员/受限观察员路由三轮race1.254s保持匹配，四包vet与Linux构建仍等原运行句柄；不重复启动同一作业。
+
+- 第一轮完整静态终稿：四包及repository最后fixture独立复核均0 issues，Windows四包go vet、Linux四包vet/全部cmd构建也exit0（LINUX_SCOPE_AUTHORITY_OK）。进一步按原“坏scope可退出人工”的验收逐项补反例，null范围实测repository11.336s/exit1，Read管理503；此前80.579s/542.691s只覆盖非空数组的坏内容，不冒充已覆盖坏存储信封。
+- 原位将唯一domain解析拆成“支持的权限头”和“完整存储信封校验”：普通ORM/写入仍严格Validate，专门管理读取只用可核对的版本/模式/修订，并让原scope解析器独立返回invalid。没有第二个权限解析器或放行路径；null/空/对象/缺失scope均保留人工退出，未知版本/模式/非法修订及未知字段仍503。新增七类真实损坏及原命令/ORM严格负例，末轮按变化输入回归/静态/Linux复验，不以先前绿覆盖新反例。
+
+- 坏信封修复后，原管理合同/严格ORM与独立权限头三轮race/service1.276s；真实PG原scope生命周期/七类损坏/迁移/HTTP/取消并发过期回滚三轮repository274.851s/exit0（member-scope-authority-recovery-postgres.log）。未知版本/模式/修订仍不作人工退出依据，正常持久化/回读不带坏scope，原关系/outbox保全断言通过。
+- 最终变化输入Windows全Procurement三轮domain1.747s/service141.090s均exit0；四包原规则及Linux差量仍沿原handle等待，原完整PG542.691s与首次Linux全Procurement108.263s作为先前输入的广覆盖保留，不说成最后全量证明。最终7源文件（6Go+403SQL）按序数字节路径NUL+LF摘要407e46e49501ba8cdee618fff44379f6bd8d9bfda9a404dcb262cc5f1628b60d。
+
+- 已保存scope再补规范发送形状检查：历史v1/模型不符/不属于本协议的protocol_options不回显，原API命令解析兼容保留；新增原PG损坏文本隐私对照。最后Strict范围/HTTP/持久化/恢复三轮repository143.943s/exit0；同service三轮1.968s及三包Windows vet退出0，最终两个包完整原规则lint0 issues。之前274.851s原回滚/并发广覆盖按未改输入保留。
+- 现有管理页原validator只接受v1，故原位更新类型/校验与动作：v2读回及逐scope门复核、确认携带相同scope、坏scope保留manual；保存后独立GET核对版本/模式/修订/范围，不新增页面或配置入口。中英补保存/损坏及三个新阻断原因。发现新提示插入改变v-else归属，原位改为明确!managementState，并补已读取状态不再显示unchecked断言。原Impact156/API214/Manager210/i18n3共583项通过，型检与6路径ESLint --max-warnings=0退出0，无依赖/锁变更。
+- 浏览器验证工具首次CJS导入Vite缺named export、第二次进程cwd错误导致Tailwind未读原配置，均为夹具启动失败；改用原ESM入口与frontend cwd。随后真实页面已渲染但用例未展开原product-source-details，原生check因不可见超时；改为点击原summary再选择，不force、不改DOM绕行。失败时Vite/Edge与小脚本finally退出回收，均未更改应用源码解决工具问题。实际四视口/键盘恢复验收另行回填，夹具不是生产证明。
+
+- 本次浏览器终稿实际Edge/原Vue源码与原Tailwind：中英×390/1440四视口全部通过，分别从原下拉选择产品、展开原来源详情、勾成员→预演→同意→v2范围确认/独立读回；注入坏范围后显示明确结论，原按钮键盘Enter退出人工。每视口2次预期本地写请求，无pageerror/意外API、横溢false；四图832014B及member-scope-authority-browser.json保留最小证据，非生产/供应商证明。截图人工检查中文390内容可读，无覆盖或截断。
+- 浏览器临时Vite/Edge/两文件终于原18442退出，根member-scope-authority已回收，端口监听0；Linux --rm最后输出LINUX_STRICT_SCOPE_OK/exit0，任务标签容器0。共享node_modules/.vite/Go缓存复用保留，没有新源码副本、worktree/stash或持久容器。最后追加同修订但版本/范围/状态不同读回不得显示保存成功的3个UI负例，仅变测试，原浏览器/后端输入不重复。
+
+- 终稿最后追加三个同修订读回负例，原Impact文件159项全部通过；与未变API214/Manager210/i18n3合并覆盖586项，不伪称一次全量运行。最终vue-tsc --noEmit及6路径ESLint --max-warnings=0均exit0。13个变化源码（6Go/6前端/403SQL）按序数字节路径NUL+LF摘要fd4fe782146e442ae80b02bf35b45cbf6d4b124c54432d12941050f1fddfd78e。新TODO/FIXME/XXX及冲突标记0，diff检查通过。
+- C2.3本地实现/数据升级与回退/权限和原界面操作验收完成；持久只存作用域授权，不存绿色资格，不新增auto模式、调度器/worker、表或自动成员写入。原28项20done/8部分不变；下一沿原ownership/tick消费有效授权做资格/差量，保留真实来源/模型/缓存、D席位及生产验收。不运行CI或创建局部PR，不改变production、Release、线上及其数据；仅保存并推自有研发分支。
+
+
+## 2026-12-03 D7.4-C2.4：已授权成员的当前复核与关联差量预演
+
+- 基线e9fda6681、唯一H树/feat；原管理preview要求客户端选择当前关联，`{"review_saved":true}`原始合同实际400/PROCUREMENT_MANAGEMENT_INVALID（service1.434s/exit1）。沿原入口新增互斥只读命令，从已保存v2 scope导出账号；不接收账号、scope或结论，不扩大到未审核来源。v1/v2审核/确认及manual恢复保留。
+- 原同快照来源/价格/答题/可用/账号控制与模型限制计算抽出给两个真实消费者共用，无第二套资格计算器。v3响应逐账号交集全部授权scope，并独立显示当前关系归属、配置门及关联建议；人工、其他修订和原保护/写入者不接管。普通移组保留授权，缺源返回待核。未知不补绿、依赖故障不返回部分成功；末端PG时钟核对证据与30秒窗口，过期收回建议。
+- 结果明确qualification=not_evaluated、dispatchable=false、can_apply=false/can_confirm=false且fingerprint为空，不产生执行凭据。只是关联配置预演，非严格模型/缓存资格、成员执行或发送授权；无schema/worker/调度器或业务出站。原管理页增加复核按钮及五类计数/卡片，按需展开原门组件；失败/迟到/产品变化/到期撤旧，不展示执行按钮。中英原位更新，无新增依赖或并行页面。
+- 首轮真实PG16.577s仅因新测试把DDL和参数UPDATE放进一个prepared statement失败；拆开后同原SQL合同恢复。真实PG/管理员HTTP21.770s/exit0，覆盖重建仓储、价格失效/恢复、移组补回、人工重加、其他修订、手动保护、取消/坏依赖/缺源和并发快照，所有preview独立比对关系/authority/outbox/配置/用量零写入。
+- 扩大验证Windows全Procurement三轮race/service142.370s/exit0，原管理/授权/迁移及新预演真实PG+HTTP三轮repository517.224s/exit0，三包vet通过。新增模型限额失效/恢复与末端真实SQL过期断言后，最后专项三轮repository55.992s/exit0、repository vet通过；旧广覆盖按未变输入复用，不冒充最后一次全量。首lint发现S1030和8分钟超时，已按原规则改为Body.String()；三包完整lint延长为15分钟沿缓存重验，结果待回填。
+- Linux同源码只读bind、复用Go1.27.4及共享模块/构建cache，禁网CGO0/2核6GiB：全Procurement三轮service107.858s、三包vet及全部cmd构建均exit0，输出LINUX_SAVED_REVIEW_OK。--rm容器及任务标签剩余0；新增末轮测试按变化输入另验，不将静态当Linux PG/race运行。
+- 前端原Impact186/API214/Manager210/i18n3同次613项通过；vue-tsc --noEmit及6路径ESLint --max-warnings=0均exit0。Edge原Vue+Tailwind结合真实PG/HTTP脱敏夹具中英×390/1440四视口通过：四种建议、键盘复核/展开、503撤旧与恢复、到期收起、无写控件且横溢false；36个API/28个只读POST、pageerror0。API时间为隔离UI重放平移，不代表生产。最小证据member-saved-review-api.json/browser.json及四图留原evidence根。
+- 浏览器两次stdin ESM均在模块加载前被Node worker继承--input-type拒绝；改内存node -e动态导入。第一次页面夹具因Pinia尚未激活而未挂载，改先激活原Pinia再动态加载组件后通过；没有改应用绕过。各失败均finally关闭Vite/Edge、18442监听0，无临时文件/源码副本。含Remove-Item的验证启动命令在进程创建前被宿主策略拒绝，未创建scratch；后续仅复用已存在的GOTMPDIR，未换工具尝试删除。
+- 收尾发现命令结构体新review_saved路径仍序列化account_ids:null，新增回环红测实际service0.167s/exit1；仅把原字段改omitempty，非空旧选择不变、原parser仍严格拒绝混合输入。末轮专项/静态待回填。原28项20done/8部分保持；C2自动成员、严格身份/缓存、D调度及生产验收开放。
+
+- 最终三包完整原规则lint实际0 issues/exit0（member-saved-review-lint-final.log）；命令回环修正后的service三轮race1.236s/exit0及service差量完整规则lint0 issues已通过。Linux最后命令合同三轮0.049s、repository unit,integration vet及全部cmd构建exit0，输出LINUX_SAVED_REVIEW_FINAL_OK；任务标签容器0。未变的广回归与浏览器证据复用，不重复启动。
+- 终稿12个源码文件按排序路径NUL+LF字节SHA256=473383886c469414b8033f5919185bec645fcb4f7e7f8c3fb44bc56e3287ee5c；无新TODO/FIXME/XXX或冲突标记，git diff --check通过。原规则两个真实消费者共享范围计算，旧内联重复已替换。工作树原位、无新worktree/源码副本/持久容器或临时脚本；仅原evidence根最小截图/HTTP夹具和日志保留，共用缓存不清。
+
+- 中断恢复仅续取原lint45914及Linux45627句柄：均exit0（service差量0 issues、LINUX_SAVED_REVIEW_FINAL_OK），未重跑完成作业。命令omitempty最后输入的管理员HTTP+真实PG再次独立验11.862s/exit0，确认非空旧审核与新review_saved均原路通过。STATE按CRLF也保持8192字节内。
+
+
+## 2026-12-03 D3.2.11：模型指纹同轮配置线路围栏与参考库覆盖结论
+
+- 基线69a92a818、唯一H树/feat；用户要求搜索开源模型指纹工具，AIGC Radar首次发现后因detail暂不可用以GitHub API核对：ModelTrace09a0ae5009d943aa6cb5dd3c914b83b7e70826ac/MIT、Ikaleio59ce13d1d206f29d980a9c2f8e494d7dee36402a/MIT、HLWY/LGPL2.1、meow/PolyForm Noncommercial。Ikaleio Go SDK默认在线刷新且文档说明不做SHA校验、独立出站；不直接接其Detect绕过现有预算。几项目算法/数据相互借鉴，不把一致结论计作独立证据。ModelTrace新v6有库外拒判，87950B纯Python特征/量化张量引擎与2907636B absolute-dominance-v6-bank与旧格式不兼容，迁移须覆盖算法；Go差分迁移/原始库来源和严格身份仍开放，未引入运行时/新依赖/副本。
+- 原链每题重读账号且只比协议环境，Key/模型改变仍合并；新真实SSE回调红测实际service0.260s/exit1：首题后改Key，期望1次出站却3次。沿原ModelTrace冻结账号/配置路由摘要、映射模型和环境；入口重读、原HTTP交接及响应后/轮次完成再次核对。Key/URL/映射/协议/代理变更停止后续，进行中改变不采纳，整轮撤合并归因；元数据不含私有摘要/Key/URL。OAuth正常凭据刷新沿原route指纹语义，不宣传实际供应商内部线路相同。
+- 原结果增加独立assessment而不改采样完整性status，明确版本/原因/库覆盖/相对声明倾向/配置连续性，以及identity=unknown/dispatchable=false。库未覆盖、部分样本、系统提示词、单题分歧、预算延期和无样本独立待核；即使100%闭集分数也不认证身份，不自动封号/恢复。原页面同源显示；浏览器旧历史无证据显示历史待核，坏字段不补绿，不在前端计算验真资格。
+- 原位15个三协议×Key/URL/映射/协议/代理及恢复、内层重读/HTTP交接/在途Close/最后样本/最终读失败、独立结论边界和原预算/取消/EOF回归三轮race/service3.362s/exit0；原范围扩大ModelTrace/缓存探测/可用scope/质量route/AccountTest/Pelican三轮race/service6.961s通过，保留原回归逻辑，不因符号命中代替实际断言。
+- 新原仓储隔离PostgreSQL+原生HTTP+真实预算三轮repository18.638s/exit0：首物理响应期间实际SQL更换Key，只发1次且无合并；恢复原Key后新轮3题完成、4次总物理请求、实际28 Token/活动槽0、下游usage/成员关系0，供应商和DB错误/私有凭据不泄露。源码结果留modeltrace-round-api.json，只读UI夹具复用，不代表真实供应商或生产。
+- 原Panel/API/i18n同次41项通过，型检/5路径ESLint退出0；之后仅UI库覆盖再与返回bank.models交叉核对并新增反例，最后输入复验中。Linux/rule lint和原浏览器句柄继续运行，未重复启动。无schema/自动成员/新runner/生产写入；C2/v6/持久模型证据/缓存资格与生产父项保持开放。
+
+- 最后前端原Panel35/API4/i18n3同次42项通过；Edge原Vue/Tailwind+真实PG/HTTP结果SSE隔离重放，中英390/1440四视口各4状态、键盘、历史重新打开、无横溢/pageerror，共16请求通过，证据modeltrace-round-browser.json/四图；非生产/供应商验真。截图人工查看390中文可读，明确“仅参考库内比较”“身份待核”和不同于声明的倾向，即使闭集100%也不冒充身份。
+- 新版v6已完成首个实际数值参考而非只读README：仅内存取固定commit的v6_portable.py（SHA256 cf2369603747d69a8b838468bf0d812b9d5e3b4f7b17ad23f366ce863883b3bd）与bank（77e3a4b469ffdd8de4a546cc790cf71b72caf6e3de777ccb82e2ce9d39b697f7），AST进口限制到标准数值模块及原已装numpy；无磁盘源码副本、安装或外部供应商调用。官方推理七场景0.637s：原公开训练样本三题accept gpt-6-astra/Unknown0.0042014992，一题因近亲差距不足reject，两题accept；三题倒序数值完全相等。均匀随机/常数/递增均reject，Unknown分别0.9938584599/0.9999999999/0.9999999386。33,044B精确输入输出与源hash保留modeltrace-v6-portability.json，供后续Go差分移植，不当作新盲测准确率、Go通过或身份认证。
+
+- 续验重新用AIGC Radar检索模型验真/指纹，detail仍返回暂不可用，仅为缺失细节读GitHub原API。四仓当前星数分别ModelTrace2279、lm-detector3311、hlwy910、meow1550；meow元数据NOASSERTION不能代替原LICENSE，实际为PolyForm Noncommercial 1.0。设计12.1.48原位加入适配/许可表，不引入新依赖或第三方出站器。v6差分迁移明确为D3.2.12待实施；原D3.2父项从工具预算旧切片的done改回in_progress，保留已验范围，不改变28项分母或真实身份验收。
+- 同轮故障续审红测service0.242s/exit1：首题后短暂读失败会保留前题归因，空账号会继续第三题，协议变化仍发出后续样本事件。原样本读取先核对冻结线路，读失败/空账号写入同一不可逆轮次状态；末端读恢复不能复活合并结果。进一步沿真实内层TestAccountConnection重读红测0.277s/exit1：瞬时内层错误/空账号后仍继续并合并两题，原内层错误分支复用相同轮次校验撤销；无轮次上下文时普通检测保持原行为。
+- 新前端畸形参考库回归实际4fail/35pass（undefined/null/string/object造成includes/join渲染异常）；原面板同一bankModels核对库覆盖与展示，不补造库/身份。四反例修复后四套47项通过，5路径ESLint及vue-tsc退出0；最后再修夹具bank共享引用并重跑仍47pass/exit0。insufficient标题改为“归因未完成”，不把换线撤分误称“无有效回答”；原有效数据截图/UI行为复用，不外推为生产。
+- 末轮真实PG/原生HTTP/race三轮20.163s/exit0：物理请求计数提前到认证校验之前，含无效Key的任何发送均计数；首次换Key后真实预算1请求/7Token/活动0，恢复后总4请求/28Token/活动0，错误Key发送0、下游usage与成员关系0。原评分包完整race三轮1.488s/exit0，四包go vet退出0。后续仅内层重读两行变化仍按service/race、原静态及Linux变化输入续验；先前PG不作为最后输入再验的替代。
+- 最终代码10路径（排序路径NUL+LF字节）SHA256=b60787cb9784bdc6742ce94afa45ef6dcfac46b9f0fd532ed4f2a6ae0255b3f0，与Git index相同。Windows扩大三轮race/service7.959s、handler/admin1.207s；最后输入真实PG/HTTP/预算三轮repository19.876s，均exit0。四包unit,integration go vet退出0；Go1.27.4/只读原backend与模块/共享缓存/禁网/CGO0/2核6GiB的Linux扩大三轮service2.264s及service vet退出0，输出LINUX_MODELTRACE_FINAL_INPUT_OK；先前同源码最后变化后的全部cmd构建与四包vet输出LINUX_MODELTRACE_ROUND_OK。原最小浏览器证据复用，非生产验证。
+- 静态首轮QF1003已原位改switch；最后四包合并检查在GOMEMLIMIT=4GiB下返回0 issues但超时（linter exit4、go run exit1），不得算成功。拟停止时身份保护发现进程已自行结束，未终止任何进程；改8GiB软预算、并发1、原规则逐包，无fast/diff过滤或抑制：service/repository/handler/admin/modeltrace各0 issues，末尾MODELTRACE_FINAL_LINT_OK/exit0（modeltrace-round-lint-final-split.log）。超时原输出保留，不因恢复成功抹掉失败；不是重复跑全仓160包。
+- 前端终稿四套47pass，5路径ESLint --max-warnings=0及vue-tsc --noEmit均exit0；未改依赖，既有Browserslist过期提示保留。D3.2.11本地子验收done；D3.2父项、D3.2.12引擎选择、独立模型身份/持久证据、缓存及C2自动成员与生产仍开放。无schema迁移，回退应用忽略新增可选assessment；原业务调度/计费/手动状态保持。工作区不增源码副本/持久进程或新容器，旧拒删缓存不重试；当前仅原开发分支提交同步，不CI/合并/发行/部署。
+
+## 2026-12-03 D5.4.2：缓存探测响应后与轮末配置围栏
+
+- 基线cc0c6adf5、原H盘唯一工作树/开发分支，承接原28项及源驱动全局目标；上一轮为实质修复/提交同步，不是无进展轮次。D3.2.12引擎选择仅约束评分器替换，不阻断原缓存探测的本地缺口。本轮不启用auto、不写生产配置、迁移或下游计费，不CI/另建PR。
+- 原RunUpstreamCacheProbe仅发送前核对配置，最后进度回调后换Key仍可返回hit_observed。最初纯响应夹具没有真实request_written/first_byte，正常对照亦为unknown，0.189s/0.193s失败不计作产品缺陷证明；静态核对qualityRouteAttemptObserved后改为原HTTP构造+真实本地HTTP并保留正常对照。真实红测service0.210s/exit1，unchanged通过而last_progress/api_key实际hit_observed，预期insufficient；日志cache-route-final-red-physical-http.log保留。
+- 原runtime集中不可逆stop原因、账号校验和权威读取，物理准入、响应后和轮末复用同一检查。内层读失败/空账号在原TestAccountConnection留停止状态，检查前置到其它协议入口之前；普通测试无probe上下文时行为不变。终检在原单轮时长内有界，取消/超时保留原分类；换Key/URL/模型/代理/平台/停用和瞬时读取失败都不由后续恢复读复活。每轮原始usage/输出/等待及实际预算结算仍保留，当前合并率撤下；changed与unconfirmed分别说明配置已变及读取待核，不授缓存域/模型身份/调度资格。
+- API新增两个负向线路状态，旧成功/预算/取消合同保持；新状态必须已结束且insufficient、原因匹配、无总比例；配置变化只能stopped，物理归属待核可保留原unknown，矛盾成功拒绝。旧浏览器不识别时沿原错误处理保持中性，回退不删数据。UI红测2fail/7pass复现请求失败后迟到回调重现hit_observed；原请求回调在finally停止接收，已知负向原因不被泛化网络错误抹掉，安全导出保持同一结论。原API红测2fail/34pass保留；含下游原缓存API四套82pass、六路径ESLint与vue-tsc均exit0，后续仅新增unknown反例按变化输入复验，未改依赖或新增视觉组件。
+- Windows最终扩大三轮race/service9.967s/exit0，包括Responses/Chat旧矩阵、24个关闭/最后进度变体、瞬时内层错误/空账号的不可逆状态及ModelTrace/质量/正常AccountTest回归。真实PG/HTTP/预算三轮repository26.870s/exit0，两个协议各在第三响应内实际SQL换Key；只发原3次并保留第三份原始缓存1600，配置结论撤回、总率null，恢复新run后再发3次成功。各协议总6请求/12012实际Token/活动0/错误凭据发送0、usage_logs与account_groups0；纯测试文件后续增加反例，PG生产输入未变，匹配证据复用。
+- Edge加载原Vue/API/Tailwind及真实PG脱敏changed/recovered结果、显式unconfirmed/矛盾夹具；中英×390/1440×浅深色8组合、40条只读生成回放请求通过：键盘选择/启动、原三轮保留、撤总率、对比失效/恢复、安全导出、坏结果拒绝、无横溢/页面错误/额外API。该replay不是新供应商请求或生产，cache-route-final-browser.json及4张最小截图留原evidence根；内存虚拟入口、Edge/Vite均finally退出，无源码/环境副本。末端Linux/原规则lint仍续取原句柄，结果待回填；不能用这些本地事实关闭真实组/缓存域/TTL或D5父项。
+- 末轮补齐原物理归属unknown的兼容反例：它可保持unknown/unconfirmed且无总比例，而配置changed必须stopped；前端原四套83pass、六路径ESLint --max-warnings=0、vue-tsc均exit0。浏览器对应changed/unconfirmed/矛盾/恢复输入未变，复用8组合40请求证据，不重新创建环境。人工查看390中文截图可读，第三轮保留1600原始读取但标已停止，总比例撤下，不把历史单轮80%当当前总命中率。
+- Linux相同只读主树/Go1.27.4/禁网/共享cache/CGO0/2核6GiB扩大三轮service2.550s、service/repository vet和全部cmd构建exit0，输出LINUX_CACHE_ROUTE_FINAL_OK。Windows两包unit,integration vet退出0；原规则golangci-lint v2.15.0逐包、并发1、18分钟界限、8GiB软预算，无fast/diff过滤或新增抑制，service与repository各0 issues，CACHE_ROUTE_FINAL_VET_LINT_OK/exit0。等待期间原任务句柄确认为live，不因观察超时重复启动，任务容器退出后回收。
+- 终稿10个Go/TS/Vue路径（排序路径NUL+LF字节）SHA256=bf0b6e88c9af2d39a3327592a5c144d4e934effad8efa83721e6c25191d0f47d；测试/静态与提交前源身份匹配。D5.4.2本地子验收done，原28项20done/8进行中保持；D5.4实际组/跨Key域/多间隔存活及其余协议、严格身份、C2自动/主备与完整生产仍开放，D3.2.12用户引擎选择继续独立等待。本轮不CI/合并/发行/部署；仅验证后提交同步原开发分支，历史拒删资源不绕行，原账单/手动状态不变。
+
+## 2026-12-04 D5.4.3：原生Claude Messages的同路缓存证据
+
+- 基线8385efe21，唯一H树/原开发分支；前轮D5.4.2已提交同步且无遗留资源。当前目标为原D5.4多厂商协议采集，不将D3.2.12引擎选择扩成全局阻塞；在原9.5.2/任务表先保存契约后编码，不CI/生产或另建PR。
+- 首红测service0.198s/exit1证实原输入不接受Messages的standard_only，无物理出站；API红测1fail/47pass证实原解析器拒绝Messages结果。沿原AccountTestService/HTTP/预算/计时/原缓存面板接原生Claude API Key，未新增网络客户端/库或runner。原qualityRouteForRequest保留OpenAI入口限制，原文件共用configuredAPIKeyRouteForRequest的固定Key/精确端点/代理证明，只有缓存observer明确选用；原生X-API-Key及配置Bearer按原setAnthropicAPIKeyAuthHeader核对，beta查询也使用原URL构造，双重/重复/其它身份、错地址/代理和OAuth拒绝。Anthropic认证/身份配置进入同一AccountRouteFingerprint，仅对该厂商追加，改配置撤旧证据；未扩大质量/严格产品资格。
+- 每个run只把随机公共合成长前缀标记ephemeral，轮号位于未缓存的后一内容块；不带系统身份/metadata，max_tokens256，默认thinking=disabled，显式effort须原模型目录真实支持。ServiceTier保留Anthropic的auto/standard_only，OpenAI只接受default/priority，不偷换Fast。Messages解析复用原canonical_messages_cumulative_usage，原input_tokens为非缓存分项，总输入以原解析器合并读取/创建后计算；冷轮0非缓存+2000写入仍显示2000总输入，暖轮400+1600读取显示80%，真实写入与读取同时保留。缺分项/非法计数/无message_stop/流内失败中性停止，原已发送调用预算保持。
+- 连带修复原Claude403连接测试会写Account错误的副作用：仅本cache runtime上下文阻止SetError，不改其它普通/质量连接测试；正向反例确认普通TestAccountConnection的403仍调用原SetError一次。多厂商fixture保留正常/错认证与质量路由未知断言，不借手工缓存观测恢复账号。PowerShell内嵌双引号编辑首次解析失败、未执行写入，改为单引号here-string后仅原表追加缓存写入列；不生成临时脚本。
+- 三协议原HTTP/两种Claude认证各13场景（命中/未命中/冷基线/缺分项/非法/断流/503/403/预算/换Key/换认证/不支持effort/错档）、18个身份反例及普通403/原质量与ModelTrace扩大三轮race，service10.598s、handler/admin1.213s/exit0。终稿Go文件gofmt后按同范围再验，不以早期1.362s代替最终扩大覆盖。真实PG/HTTP/预算三轮repository45.230s/exit0，沿原测试扩展两种Messages认证，不新复制夹具：每协议第三响应实际SQL换Key撤结论，恢复新run完成，总6请求/12012实际Token/活动0/错误认证0、下游usage和关联0；新增Messages确认默认disabled/原始缓存写入/总输入及不泄密，cache-messages-api.json留原根。
+- 前端原四套91pass（API48/Panel10/下游API30/i18n3）、七路径ESLint --max-warnings=0及vue-tsc退出0。原同一账号选择器分别读取两厂商各100条并标厂商；一侧失败清空选择，不把部分清册冒充完整可选；切厂商重置不兼容effort/tier。原解析器接Messages的protocol_options/thinking范围与原累计usage来源，写计数缺失、错协议/档/推理/范围及矛盾成功拒绝；不把OpenAI计费字段当Messages缓存。
+- Edge原Vue/API/Tailwind与上述真实PG结果隔离重放，中英×390/1440×浅深色8组合48请求通过：先OpenAI原路径，再切Claude/清不兼容配置、命中/写入列/安全导出、换线/待核、畸形拒绝和恢复，键盘可用、pageerror/未知API/横溢0。截图人工查看中文390可读，冷轮2000写入与暖轮1600读取分列。cache-messages-browser.json/四图留原evidence；原pinia/Vue虚拟入口只在内存，Edge/Vite均finally退出。非生产或实际供应商身份/缓存域/存活证明。末轮Linux/原规则静态继续取原句柄，未重复启动；完整D5/自动成员/身份/生产验收保持。
+- 收尾增加真实PG整账号JSON独立前后读回：仅测试流程显式更换并恢复Key，最后整行必须与检测前相同，不只看usage/关系或SetError桩。比较只返回布尔，不将原账号JSON写入日志/结果。生产代码、输出DTO和前端未改；按新测试输入复验PG，原浏览器等不重复启动。
+- 上述整行“必须完全相同”的测试假设被实际PG46.675s/exit1否定；只打印变化列名的单协议因果实验10.999s/exit1确定唯一差异ai_ops_revision。原333_ai_ops_control_plane.sql明确credentials修改触发OLD+1；本夹具主动换Key/恢复两次，预期应是原完整行仅该版本+2。原位按完整JSON构造精确期望，并同时断言仅此列变化，不排除/重置版本、不放宽人工状态；此为夹具预期修正，不改生产触发器或探测代码。两次失败及变化列证据保留；不同于先前403的真实探测副作用。
+- 修正后真实PG整行/版本/HTTP/预算三轮repository42.870s/exit0，随后repository unit,integration go vet退出0，输出CACHE_MESSAGES_ACCOUNT_INVARIANT_OK。静态首轮实际5条测试诊断（3个未核对类型断言、2个QF1003），原位复用assertions.Type与switch，无放宽规则/抑制；变化测试输入原生Messages/身份/普通403三轮race4.670s/exit0，先前未变生产代码的扩大Win10.598s/Linux2.539s/浏览器8组合48请求及UI91项证据分别保留，原规则完整复验继续原句柄69691。
+- 后续完整规则又显出一个同类first[1]断言（首轮同类诊断上限未一次列全）；已原位改assertions.Type，未改规则。最终unit,integration原生专项三轮race4.625s；service/repository/handler-admin按原完整规则逐包、并发1/12GiB软预算/18分钟界限，无fast/diff过滤或新抑制，均0 issues、CACHE_MESSAGES_FINAL_LINT_OK/exit0。实际输出留cache-messages-lint-final.log，旧负例留cache-messages-lint-test-assertion-negative.log。
+- 默认标签检查发现新403反例误用了unit标签的newJSONResponse辅助；按文件标签源码证据在原用例改为标准http.Response，不移动全局辅助或加shim。末次只改测试构造、生产/DTO/浏览器不变；默认标签原缓存全部三轮race/service3.797s、service go vet均exit0，输出CACHE_MESSAGES_DEFAULT_TAG_OK。unit三包lint与default最后输入分开记录，继续完整default service原规则检查，不把旧输入静态当新输入证明。
+- 默认完整lint实际6条既有unused（cnQueueStoredAccounts/seedCNQueueAges、采购来源两个辅助、Windows上的qdisc ifindex/解析器），cache-messages-default-lint-final.log保留。源码调用方证实前四者仅在既有unit测试消费，原定义移动到已存在的channel_monitor_quota_budget_test.go/procurement_policy_test.go；共享默认fixture保留其余真实默认消费者。Linux qdisc解析原文件加linux||unit标签，跨平台快照与配对Key移到已有ops_network.go，Key使用相同顺序的[接口索引,句柄]二元组，不编译无消费者的Windows默认解析器。不删测试/重复实现、不加包级抑制，6个定义均单一；原Issue605增加多接口/句柄独立及重复root拒绝回归。此项是原M2.3标签债务清理，不增加原任务分母。
+- 标签清理后Windows默认三轮race/service16.933s、unit,integration扩大（缓存/CN队列/采购/Cline/Mistral/CommandCode/区域/Issue605）三轮race152.037s及两标签service vet均exit0；Linux默认同范围三轮1.650s、unit扩大112.738s已exit0，vet/build仍在原52673句柄。最终21路径源摘要b2e6dd280f3b06e3fead3a4d0920063ac0ebd861a357de67d719dfc7e347b811，三方接口/数据库/UI输入未改，不再重复原PG和浏览器。完整两标签lint48340仍在执行，尚未据此宣称done。
+- 最终原52673退出0：Linux两标签service vet及全部cmd构建通过，输出LINUX_CACHE_MESSAGES_TAGS_OK。原48340退出0：service完整default及unit,integration规则各0 issues，输出CACHE_MESSAGES_TAGS_LINT_OK；无fast/diff/告警抑制、无第三次重复启动未变输入。前述三包unit lint0、最后PG42.870s/账户完整行、前端91/Edge8×48的输入未变，分别复用，不把检查范围混为全仓/供应商或生产。
+- D5.4.3子验收本地done并按既有授权提交同步开发线；21个Go/TS/Vue终稿LF摘要b2e6dd280f3b06e3fead3a4d0920063ac0ebd861a357de67d719dfc7e347b811，与index/测试来源核对。默认标签原M2.3六条技术债收敛，无新实现副本/依赖/数据库表/常驻runner；原28项20done/8进行中不变。Gemini/其它原生scope、实际组/缓存域/存活、严格身份、自动成员及生产验收保留，不将观察命中率当资格。回退应用不识别Messages输出时保持未知；保留账单/成员/人工设置，不触发迁移Down。本轮不CI/合并/发行/部署，旧拒删资源不绕行。
+
+## 2026-12-04 D5.4.4：原生Gemini的同路缓存证据
+
+- 基线11db4877e、唯一H树/feat/automated-upstream-supply；先在原9.5.3/任务行写契约再编码。用户再次要求GitHub模型验真参考，本轮AIGC Radar检索与已有12.1.48源码/许可证审计复用；detail暂不可用，不将元数据NOASSERTION覆盖meow的非商业LICENSE，不引入新引擎/运行时或依赖。原D3.2.12引擎选择和独立身份仍待核，不扩大为原生缓存观察的阻塞。
+- 首Go红测真实exit1/service1.497s，原入口以UPSTREAM_CACHE_PROBE_UNSUPPORTED拒绝Gemini，零物理发送；前端首红测4fail/67pass，三类Gemini结果及账号清册未接。沿原RunUpstreamCacheProbe/AccountTestService/固定Key路由校验/HTTP预算与原面板接原生Gemini，不建新客户端、入口、表、worker或业务调度器。实际AI Studio模型URL/alt=sse、唯一x-goog-api-key及模型/代理/配置指纹逐发核对；额外身份/路由头、换Key/映射/地址/平台、第二物理发送拒绝，不扩大qualityRouteForRequest/ModelTrace的OpenAI或原生文本质量边界。
+- 合成公共长前缀与轮号分离，只测隐式缓存；不创建cachedContents或假TTL。原模型映射保留2.5思考预算与3.x等级，数值预算+256或总4096输出上限，不把未指定说成关闭、priority说成Gemini档位。模型无法承接显式思考/档位时零发送拒绝；实际scope及预算在原诊断展开。promptTokenCount已含缓存读取，缺cachedContentTokenCount保留未知、写量null而非零，真实usage与原预算唯一结算。
+- 缓存观察专用读流此前STOP立即返回，会丢失尾端usage/错误；现在沿原readGeminiTestStream在正常STOP后消费到EOF，接原GeminiContent。metadata可晚于STOP，但尾部错误/非法缓存计数/重复答案/未终态/仅思考/断流均不发总命中结论；普通连接/质量解析原语义保留。36个双代思考×场景、12个最终身份与12个不支持范围，加原末端围栏矩阵扩为Responses/Gemini两协议；关闭响应/最后进度变更、瞬时读取失败及新run恢复保留原断言，无凭据/正文/私有指纹出现在输出。
+- Windows unit扩大双轮race service8.344s/admin1.177s、默认双轮service4.560s及service默认vet退出0。完整原规则首次只报新测试QF1003一项，原位将change条件改为tagged switch，不抑制规则。修正后unit扩大双轮race/service7.081s退出0；只变测试样式，生产/PG/API/浏览器输入不变，其对应证据复用。最终完整静态与default复验仍取原句柄，不据此先宣称通过。
+- 真实PG/HTTP预算首轮因既有仅替换TestMain连接的overlay未保留integrationDSN而build-fail；核对原harness定义后，在原overlay补同一DSN变量，不改仓库生产/测试逻辑或新增副本。终稿五协议（Responses/Chat/两Messages认证/Gemini）双轮race repository29.799s/exit0、12条含父子pass、0fail/skip。每协议第三响应中实际SQL换Key，保留真实原始缓存、撤总率，显式恢复Key后新run完成；每个隔离流程6次请求/12012实际Token/活动租约0、错认证0、下游usage与account_groups为0。整行账号仅夹具两次换Key导致原ai_ops_revision+2，其余完全一致。cache-gemini-api.json保留原真实结果，测试PG/Redis在finally退出。
+- 前端最终四套104pass（API60/Panel11/下游API30/i18n3），七路径ESLint --max-warnings=0及vue-tsc --noEmit均exit0。清册同一原选择器接三厂商，各100条；切换清不兼容选项，Gemini只显示可用档位，原始缓存/实际思考预算与新结果解析同源；错来源/写量/思考scope/换线总率拒绝。原几套测试中首轮“1024”失败来自i18n桩不插值，修正桩后通过，未改业务结果。
+- Edge/Vite直接编译原Vue/API/CSS，使用上述真实PG结果在本地API边界重放（非生产/真实供应商），中英×390/1440×浅深8组合32请求通过：三厂商切换、命中/换线撤总率/非法写量拒绝/恢复、安全导出回读和键盘展开，pageerror/console error/未知API/横向溢出均0。cache-gemini-browser.json与四图留原evidence，中文390人工目检可读；原始每轮缓存与总率分别保留，撤总率不抹历史单轮。原本地账号/API边界只在内存，浏览器/server在finally关闭；无额外源码/构建输出副本。
+- Linux交叉service与全部cmd构建、unit service vet退出0。首次带手工具名二进制及清理的脚本被宿主整体拒绝，未执行且cache-gemini-linux.test不存在，未重试该删除；改用不含删除的正常Go构建/测试缓存。首test -exec的WSL默认shell因正则括号参数转义而启动失败（非Go断言失败），以独立参数传递实验定位后仅改--exec直传，复用原Go临时输出并由Go自动回收；最终Linux同范围双轮service1.186s/exit0，cache-gemini-linux.log留证，无新工具链/克隆/测试二进制留存。
+- 最终完整原规则三包（service/repository/handler-admin）未加fast/diff/告警抑制，12GiB软预算/并发1，golangci-lint v2.15/Go1.27.4输出0 issues、exit0；初轮QF1003负例保留。最终默认标签扩大双轮race/service4.454s及service vet均exit0，输出CACHE_GEMINI_DEFAULT_OK；Linux最终双轮service1.186s/交叉cmd构建与unit vet保持。原PG29.799s、UI104与Edge8×32的输入未变，不重复启动昂贵验证。
+- 原真实PG结果单独回读确认Gemini input/read/write为2000/0/null、2000/1600/null、2000/1600/null；output_tokens保留null。原因是该夹具只报告candidatesTokenCount、未报告thoughtsTokenCount，原output_rate.go明确两项都报告后才给完整输出数，不能把缺失思考量补0；这与已报告totalTokenCount可计入实际预算是不同口径，不据此修改原输出统计或制造已知值。原缓存读比例80%和预算12012分别有真实证据。
+- 最终13个Go/TS/Vue输入（排序相对路径NUL+LF内容）SHA256=f16486eb1082c108764ae77daf773ef17b2abed6e72b40e8ef50ecda13b97732；后续只改原设计/STATE/此历史，不改变验证输入。原9.5.3和任务表原位标记D5.4.4本地done，原28项20done/8进行中不变；D5父项的实际组/跨Key域/多间隔存活、D3.2.12/身份、C2自动成员和完整生产仍开放。不CI/新建PR/合并/发行/部署，交付按既有授权提交同步原开发分支。
+- 本轮Go/Edge/Vite/PG/Redis消费者均已退出，55441/56441/18442无监听，原Go临时根只剩先前go-build2301834116，当前运行生成的build目录均由Go回收；明确命名的被拒脚本二进制始终不存在。保留兼容Go/Node缓存、最小日志/PG安全结果/浏览器证据；不增副本/工作树/常驻服务，不重试历史宿主拒删资源，不清理未知或活动资源，无新增待办标记或临时兼容层。
+
+## 2026-12-04 D5.4.5：最终固定组选组头与观测归属
+
+- 基线6a1e67e92，唯一H树/原开发分支；上轮D5.4.4已提交同步，是实质进展，不是无进展等待。本轮沿全局目标先检查依赖就绪缺口，再在原9.5.4/任务行保存契约；D3.2.12选择仍独立等待，不冻结其他后端工作。不CI/PR/合并/发行/生产或新增工作树。
+- 源码证实原配置指纹包含header_overrides，但availabilityRequestIdentity只取七种认证/租户头，漏掉X-Sub2API-Group-ID；配置与最终请求、原HTTP响应/WS握手关联均可能漏检不同组选组。首红测service1.590s/exit1共30个失败叶例：29个固定组缺失/改写/额外/重复/非法等真实否证，另1个Gemini缺头用例的期望过强。原Gemini不支持该覆写，缺头仍是正常原生线路，不能因为库里存着无效覆写就拒普通无头身份；按原真实支持范围修正此预期，不将其当生产修复。原失败完整保留cache-group-identity-red.log。
+- 原位将唯一身份读取器扩为八维并复用ParseAPIKeyRequestGroup；配置线路证明只接受账号生效静态头与实际头一致，动态模板不冒认固定组。HTTP观测/WS握手哈希/工具及缓存沿同一实现，不另建组身份库或调度器，不新增DTO/schema/状态字段。当前Key/目标已核对但最终选组头丢失/改写/增加/重复时撤scope/route证明；正常无头及正确静态组选组保持。匹配头仅说明本次配置/请求关联，不代表供应商实际执行组/倍率/模型或缓存域。
+- 原工具探测在Do后才读取发送头，与返回Request共享头映射时会把被改写的两份新值当一致。沿原runOpenAIToolCallProbe在Do前冻结同一八维身份；完整原请求/Body/Key及预算管线不改。原生真实HTTP、改写/删除/重复和真正原地头改写均覆盖；服务首次工具remove_group失败来自夹具Header.Del只删canonical名而原转发器使用wire casing，未实际删除。按不区分大小写删测试头后单次与双轮均通过，未放宽生产检查或删除断言。原Key/代理/配置后检及账单语义保留。
+- 扩大原缓存服务测试四协议×五变体，真实HTTP发送原组后修改返回Request（含原地改写），非同组来源不能补齐暖轮，总率保持null；恢复新run完成，真实预算全部释放，账号配置指纹/人工状态不变。正向结果仍upstream_group=not_observed，不把头匹配变成供应商回执。原WS物理握手新增7个组头变体；原质量观测/工具测试扩展而非另起实现；默认/unit标签共用的直接配置检验覆盖三厂商×11场景。
+- 当前生产实现的扩大Windows unit双轮race服务65.205s/admin1.189s，5404条含父子及重复pass、0fail/skip；默认同类双轮race service5.417s、626pass/0fail/skip与默认service vet退出0。Linux相同扩大范围双轮service50.925s、unit vet及全部cmd构建退出0；完整service/repository原规则lint（无fast/diff或新增抑制）输出0 issues，unit,integration三包vet退出0。后续仅工具测试追加3个负例，不变生产/SQL/UI输入分开复用，终稿补验另记，不将旧源码身份宣称新测试已跑。
+- 真实PG复用原TestMain连接overlay/PG55441/Redis56441，将原不变行/HTTP/预算测试扩至9协议路径（原5类+Responses/Chat/Messages两认证静态组），双轮repository47.173s/exit0，20条含父子pass、0fail/skip。四个新增路径每个隔离流程6次真实本地调用/12012实际Token/活动租约0，第三响应中SQL把选组头2改3时撤总率，显式恢复2后新run完成；服务端逐请求验证收到2。账号整行只有夹具两次显式配置修改产生ai_ops_revision+2，原下游usage/account_groups/错认证均0；不造供应商真实分组结论，原数据/人工状态/唯一预算保持。缓存API原安全输出留cache-group-identity-api.json，PG/Redis finally退出。
+- 前端源码和DTO形状未改，不重复构建/浏览器：按未变输入复用D5.4.4的UI104/型检/ESLint及Edge8组合32请求。另真实运行现有TypeScript解析器（仅在内存转译，不新增构建副本），读取本轮PG的18份changed/recovered原始结果全部接受，9份把upstream_group冒改receipt_confirmed的假绿全部拒绝；源代码parser未删校验/降级字段，不把后台上游结果混入下游本人Key。原浏览器不冒称本轮生产或真实供应商验收。
+- 收尾代码审查另提出“工具Request地址/方法/Host也可能同对象误比”的假设；在当前实现仅追加三个原地变更的实际HTTP反例，未改生产，命令service1.456s/exit0已全部按原比较正确撤证。假设被运行证据否定，不增加无用冻结逻辑/兼容层；三个用例保留为回归。最初文档更新脚本误从backend找docs而FileNotFound，未写文件；纠正到原仓根后原位修正文案和STATE，不添加副本。仅测试变化再做工具/身份聚焦race、原规则static和Linux，未重复原PG/UI昂贵检查。
+- 最终工具/头身份聚焦双轮race service1.639s、unit service vet、Linux相同范围双轮service2.327s全部exit0；最终service完整原规则（unit,integration、并发1/12GiB软预算/18分钟边界，无fast/diff或新增抑制）再次0 issues/exit0。与原5404扩大unit、626默认、PG20及三包vet/Linux全部cmd构建分别绑定，不将重叠专项相加。最终生产代码与原PG/默认/浏览器输入未变，只新增三个unit反例，已独立执行；不再重复启动未变的SQL/UI或发行。
+- 八个最终Go路径（排序相对路径NUL+LF内容）SHA256=3b813f31493816fdbf6cc59573082f4f3553462ebf0000ff05cf9b89581d55ee；后续仅原设计/STATE/此历史变化。原9.5.4与任务表标本地done，原28项20done/8进行中保持；D5.4实际供应组/缓存域/存活、D3.2.12引擎/独立身份、C2自动成员、D调度与生产仍开放。按既有授权只提交同步原开发分支，不CI/PR/合并/部署；应用回退会丢失新的头关联保护，不将旧历史追认为已获该证明，保留账单/成员和人工状态。
+- 本轮任务消费者已退出，原Go临时根仅余先前go-build2301834116；55441/56441/18442均无监听，无新二进制/工作树/源码副本/常驻runner。保留原兼容缓存和最小失败/成功证据，未重试历史宿主拒删路径；无新增待办标记/死导出或平行实现。STATE/设计链接、无冲突索引、最终源摘要及diff空白检查在提交前核对。
+
+## 2026-12-04 D3.2.13：固定组质量证据版本与额度跳过退场
+
+- 基线73c3db937，续用唯一H盘工作树/feat/automated-upstream-supply；承接原28项，不新增分母、不启用自动入池、不改生产配置或schema，不CI/PR/合并/发行/部署。继承未提交的同任务修复继续原位核对，未创建源码副本或工作树。
+- 真实PG红测仅以Git基线的两个读取文件作短期Go overlay，不改当前工作区：repository9.907s/exit1，旧固定组/模板v1误报matching，新旧版本正反顺序混用亦失败。新采集私有QualityRouteEvidence为v2，仍接受v1历史封装；当前生效选组覆写的v1只保留历史答题，线路unknown/route_not_observed。无组选组的旧线路保持原语义，不改原配置指纹、会话/异步任务身份或公共DTO，不借此授予模型身份/供应商真实组选路/缓存资格。
+- 原同快照quality scope批读缓存加入证据版本；另仅恢复旧缓存键的独立负例repository9.028s/exit1，first-v1使新证据误降为unknown，first-v2使旧证据误升matching，确认两方向隔离均必要。两个旧源码overlay已在finally删除；日志quality-group-proof-red.log/cache-negative.log保留原evidence根，不留下第二实现。
+- 扩大PG首次33.209s/exit1发现两个不同问题：FinishQuotaSkippedPelican复用含$3的完成标记却只传两参，为真实生产SQL错误，原方法补传finished；新持久化断言放在未做计划封装的手动SaveResult路径，证据0是测试假设错误，断言移至真实定时runner完成后，未为迁就测试增加生产补写。新增实际服务端校验固定组选组42、v2保存后新仓储读回、模拟v1撤当前有效性及恢复原v2、读不发上游/不改整账号。
+- 最终真实PG/管理员HTTP/调度器/预算双轮race：repository265.651s/exit0（quality-group-proof-postgres-final.log）；覆盖质量当前性/轮次/故障/共享完成/采购scope、新旧版本混合、真实工具检测、额度跳过保留401/隔离拥有者与待处理5xx、租约释放/准确完成时刻/保留上次实际执行及下次调度。该证明是隔离夹具，不等于生产或供应商验真。
+- Windows服务专项双轮race1.590s、默认标签原缓存/身份双轮race5.541s均exit0；unit,integration三包vet116.079s和默认两包vet80.968s退出0。服务源码未受后续额度SQL修复影响，按相同输入复用，不重复跑未变的前端/浏览器。Linux与两包完整原规则lint仍沿原3445/83592句柄执行，结果尚待回填。
+- 按用户答复先经AIGC Radar检索、再复核GitHub原仓：ModelTrace仍为09a0ae5009d943aa6cb5dd3c914b83b7e70826ac/MIT；lm-detector MIT、hlwy-ai-checker LGPL-2.1，meow的实际LICENSE为PolyForm Noncommercial 1.0.0（非元数据NOASSERTION）。只参考既有方法，不新增依赖/在线出站器；公开指纹库的相似性、答题能力、独立身份基线仍分开。D3.2.12的引擎选择及真实独立参考不由搜索替代批准，原父验收保持开放。
+- Linux首轮同源码Go1.27.4编译完成后，测试程序被/tmp的默认noexec拦截（permission denied，0.001s/exit1，容器总688.157s），不是产品测试失败；quality-group-proof-linux.log保留。仅将原隔离容器tmpfs改为rw,exec并先实际执行临时脚本验证，继续同一只读主树/禁网/共享缓存/2核6GiB；不复制源码或另建环境缓存。末端仍由原38227句柄取回，不重跑已匹配的Windows/PG/UI证据。
+- 终验原83592退出0：service完整原规则682.516s/repository107.109s各0 issues，无fast/diff过滤或新增抑制；原38227退出0：TMPFS_EXEC_OK，Linux同源码Go1.27.4服务双轮0.119s、三包unit,integration vet及全部cmd构建完成，LINUX_QUALITY_GROUP_PROOF_OK（总566.672s）。成功/环境失败分别保留，不重复已匹配的PG或前端。10个Go终稿路径NUL+LF摘要a8f37f02308ed58afdede152f29f7f789633035527db573d6265b7a1e3aeeca5，与终验来源一致；D3.2.13本地子项done，原28项20done/8进行中保持。D3.2.12已再次以具体源码差异异步确认原位v6/更换/仅研究路线，身份基线和实际供应证据仍独立等待，不用默认选择冒充批准。
+- 代码交付26651b1522698dac1447a77d8e40dcf796c847aa已推送origin/feat/automated-upstream-supply，git ls-remote与本地HEAD逐字匹配，git status为空、worktree仅原H盘一处。当前任务独占scratch为空后已按精确绝对路径删除，隔离Linux与PG/Redis消费者及容器均退出；不清兼容缓存/历史拒删数据。交付不包含CI、PR合并、发行或部署，生产版本不由本轮源码提交推断。
+
+## 2026-12-04 D3.2.14：固定组最新可用状态的升级边界
+
+- 基线578280f3d，原H盘唯一工作树/开发分支，前轮D3.2.13已实质修复并同步，不是无进展等待。沿全局目标续核原可用性放行链，D3.2.12选型只阻断引擎切换，不阻断本缺口；先在原12.1.50/任务行保存契约，再原位实施，不CI/生产/新PR或工作树。
+- 源码证实account_availability_states旧记录没有最终选组证明版本，配置指纹和fault_version相同即仍可pass。真实PG红测repository9.237s/exit1，fixed/template两项原本pass、预期unknown；普通无头与覆写停用对照保持。日志availability-group-proof-red.log在原evidence根，不将旧历史改成检测失败。
+- 原HTTP/WS观测追加私有identityRoute，复用既有配置/真实返回请求/八维头及物理发送校验；普通质量的非OpenAI协议仍无质量线路证明。整轮只有全部配置样本范围/账号/路线/凭据修订一致、版本当前才传递私有证明，JSON和缺样本/混合轮次不能补全；不新增出站器或第二评分/采集器。
+- 原availability state内用同一私有决定结构封装公共AvailabilityState与decision_route_version，托管connection各自保留；原单凭据提升、游标/裁剪和故障版本保持。只在决定更新时复制本次证明，延期不替旧决定续版本或期限。固定组选组当前读取缺/旧/未知版本返回evidence_version_missing，普通无组仍原语义；私有字段不进入公共报告。质量旧证据与可用状态读取复用同快照的有效组选组配置读取器，替换原重复查询而非加平行判断。
+- 首修Windows专项双轮race/service5.702s，真实PG旧状态/legacy提升/原质量版本与混合缓存双轮race/repository10.162s均exit0。随后只增加非OpenAI原生物理正反例、固定组managed HTTP/WS真实出站/持久化/旧证据零发送拒绝，生产实现未变；扩大回归与静态沿原23336/76414句柄执行，未据初轮宣称完整验收。
+- 扩大Windows首轮service54.984s/exit1只有两个Messages正向反例失败（各双轮），并非现有业务回归；源码核对原buildAnthropicMessagesURL固定追加?beta=true，而新夹具误用无query地址，证据构造器正确拒绝了错端点。仅修正夹具为原生地址，未放宽生产端点/身份校验；availability-group-proof-service-expanded.log保留。同时原定时worker真实轮转夹具接入固定组42并断言两个grant均持久化v2/pass，覆盖整轮汇总而非仅手动Apply。
+- 最后同源码Windows扩大双轮race/service56.070s、默认标签缓存/身份5.608s退出0；unit,integration三包vet307.235s退出0。真实PG扩大与默认vet/完整lint仍在原76644/76414句柄，尚未标完整done；生产代码未受最后两处纯夹具变更影响，不把库外/模型身份或供应商组选路当作已验。
+- 扩大真实PG首轮repository204.998s/exit1仅两个新增managed夹具失败（双轮）；原托管准备器明确删除父header_overrides并固定官方端点，因此假设managed能发送父组选组42被源码/真实HTTP否定。撤销该错误夹具要求，不修改托管安全边界；原有效配置读取器补读extra并沿HasManagedOpenAIConnections排除不生效的父头，避免历史API-Key父形态误认。原质量v1/v2读取矩阵新增managed对照，保留其本来合法语义。
+- 新增真正原生API Key固定组HTTP的真实probe→PG→重建仓储→业务入口回归：初始未知零发送、私有v2保存后放行、删旧版本后即使有新带证明的inconclusive也不升级旧决定/不出站、只有新物理probe恢复；逐请求核对42/凭据，整个probe/读期间账号整行不变，公共报告不含私有证明。原WS同样验证升级前状态零帧拒绝/读未知/恢复不续期限；managed实际HTTP及原定时worker分别核对每grant的v2，不冒称供应商固定组。
+- 上述原生HTTP/WS、managed worker/转发和质量版本矩阵双轮race/repository29.720s/exit0（availability-group-proof-native-recovery.log）。生产实现仅共用配置读取器增加真实managed判断，服务生产输入未变；最终扩大PG/vet及Linux续原47573，完整service/repository lint续原76414，当前未宣称父验收或线上通过。终稿14个Go路径NUL+LF摘要f02faf6b8be827d56cb260ea553cc391e825f49984af1600b50dfc63b2dbee56。
+- 上述完整PG/HTTP/WS/预算/质量双轮race/repository245.545s、三包vet157.109s均exit0。静态首轮仅新增Messages夹具if/else的QF1003，原位改tagged switch；未动生产条件或规则。该纯测试改动后的原生/整轮私有证明专项双轮race/service1.237s通过，原56.070s扩大服务生产输入与其余测试保持，Linux和最终lint继续原句柄。
+- 收尾结构审查确认：managed准备器永远清理父选组覆写，所以先前新增的managed分支组选组版本判断不可达，凭据版本包装也没有生产消费者。已删除这个判断和availabilityStoredDecision包装/每凭据版本写入，恢复原connections映射和两个既有夹具原样（它们不再进入diff）；只在原非托管latest state保留被真实固定组读取消费的决定版本。托管凭据仍由原ConnectionScope/版本/故障契约隔离，不制造额外账本或新权利。该修正取代本节早先“每grant保存新版本”的实现假设，不抹掉对应失败/成功实验。
+- 原生固定组HTTP夹具末端新增原定时runner真实Claim→RunPelican→整轮汇总→Apply→保存/Finish，确认不是只有手动Apply才有证明。最终缩减实现的扩大PG沿77641复验；服务生产/测试在删除仓储包装时均未改，已有匹配的服务与原生回归分别复用。最终静态84180与Linux47573仍live，不按观察超时重启。
+- 删除无消费者包装后的扩大真实PG/race/repository353.125s已exit0，原定时runner的真实固定组证明保存也通过；原Linux同源码服务46.710s/vet/全部cmd构建exit0，两包完整原规则service662.781s/repository203.422s各0 issues。上述为后续模板补丁之前的对应输入，不冒称最终模板输入。
+- 最后固定组反例实际否定“v2永远足够”的假设：GetHeaderOverrideValue会跳过动态模板，探测上下文无user_id时不发组头，却能退回无头v2证明。真实HTTP红测service1.473s/exit1及真实PG9.692s/exit1分别证明新捕获、v2质量读取及v2可用读取三处误认；原失败日志template-red-service/postgres保留，不把构造器失败伪装成供应商模型错误。
+- 原构造器改为检查生效覆写表的原值，沿原ParseAPIKeyRequestGroup只认可静态正整数，模板不被当未配置；共用SQL读取器替换为accountGroupSelector，区分未配置、静态ID和动态/非法，质量所有版本与可用决定同源拒绝动态旧证明。managed仍按原准备器忽略父头，不改原转发/模板展开/账单或用户限制。旧accountHasGroupSelector与availabilityStoredDecision在源码均0引用；不新增平行校验器、版本账本或数据表。
+- 模板终稿13个Go路径NUL+LF摘要815fdf6713ddbfe3a135e7a184667576f278f332579a9d33521c1d8abf5ef339；35271跑同范围扩大Win/PG/race及独立两标签vet后接原只读禁网Linux，53777沿原完整两包规则静态。Go行为测试显式-vet=off，仅将已有独立go vet与测试职责分开，未跳过/过滤vet或lint。当前均为真实live句柄，待最终结果再标done/提交同步。
+- 模板终稿原35271已全部exit0：Windows扩大双轮race/service55.855s、真实PG/HTTP/WS/定时runner/预算/采购质量双轮race/repository368.113s，三包unit,integration vet200.922s及默认两包vet51.688s。Linux同只读主树/Go1.27.4/禁网/原共享cache/CGO0/2核6GiB扩大双轮service47.674s、三包vet和全部cmd构建通过，输出LINUX_AVAILABILITY_STATIC_GROUP_OK/总619.984s。原生产代码/DTO未改，前端已有evidence_version_missing的中英词条和UpstreamLineCards白名单，不新增UI/重复浏览器环境，未把本轮称生产加载。
+- 最后默认标签相同范围race续98431，完整原规则lint续53777，均绑定13路径最终摘要815fdf6713ddbfe3a135e7a184667576f278f332579a9d33521c1d8abf5ef339。当前只剩验收取回与提交同步，不新增审计范围；回退旧应用会丢失固定组版本保护，因此不把新旧应用混流当已验证，原数据/账号/关系/账单不做Down或回填。
+- 终验原53777退出0：service/repository完整unit,integration原规则各0 issues（611.687s/156.047s），无fast/diff过滤或抑制；原98431默认标签双轮race/service5.175s退出0。与35271最终Win55.855s/PG368.113s/两标签vet/Linux47.674s绑定相同生产输入及最终13路径摘要；先前失败/夹具修正和中间输入成功各自保留，不混称最终全仓。D3.2.14本地子项done，原28项20done/8进行中不变。最终交付仅原分支本地提交+origin同步，不CI/PR/合并/发行/部署；D3.2.12选型、严格身份、实际组选路/缓存域与C2自动等父验收保持开放。
+- 终稿交付前核对13个Go路径摘要不变、index无未知暂存或冲突，仍原H盘唯一工作树。所有本轮消费者及隔离容器退出，任务独占scratch原位为空后按精确绝对路径删除；未清兼容缓存或历史拒删目录。按既有授权以单笔任务修复提交同步自有开发分支，当前Git HEAD/远程分支为最终交付身份，保留原28项及未验外部条件。
+
+## 2026-12-04 D5.4.6：原计划执行上游缓存检测（后端）
+
+- 基线05cacf8ad，续用原H盘唯一工作树/开发分支，前轮.14已实质修复同步，非无进展等待。D3.2.12引擎选择不阻断缓存检测的计划能力；AIGC Radar搜索返回通用观测平台，未采用任何新平台/库/出站器。先在原12.1.51/任务行保存后端契约后编码，不CI/PR/生产、不开新目录或工作树。
+- 原源码只有手动RunUpstreamCacheProbe，原计划不识别题型、原覆盖器每次仅算一次调用。首红测service1.475s/exit1：保存需要prompt而拒缓存计划，冷+两暖24轮应72调用却仅24。新upstream_cache题型复用原cfg/runner/claim/10分钟边界/结果JSON，cache_probe与cache_probe_result分别作为输入/结果；只准单账号/模型/单样本，无质量/最新可用/自动恢复/BPS/随机题/多模型/工具预算。保存清除注入结果，质量预设拒绝误用，覆盖器按所有冷暖调用计最低需求并保留原独立Token口径。
+- 原探测器内部只增加真实已准入的运行时标记和两处共用的原结果构造器，不序列化该标记。计划适配器用九分钟父期限约束初始读取/整轮/末端读取，配置按每次timeout+等待+末端读计算同一九分钟界限；输出只保存原安全DTO，无prompt/返回正文/凭据/路线摘要。测得miss也是完成检测，不被描述为高缓存合格；预发送配置/依赖/账号/取消失败有中性结构化结果或明确配置错误，不能授予可用性/质量、恢复人工状态或触发质量重试。
+- 首专项双轮race/service1.635s退出0；随后扩大新增测试编译因误用不存在的QualityActionDisableScheduling失败（4.906s），仅换原已有动作字符串。下一扩大service5.124s失败仅为新断言int(1)与实际int64(1)类型不同，原位改EqualValues，未修改生产计数。最初09协议全矩阵重复等每分钟cron会跨18个分钟边界，非产品失败；保留真实tick07:06/07:07/07:08记录后验证身份终止该任务测试（repository423.355s/exit1），改用已有integration-only RunQuotaScheduledPlanForTesting桥直接驱动原ListDue/claim/executor/save/finish，不添加测试shim或伪造执行/时间。该证据与实际cron等待范围分开，不将中止算通过。
+- 一次意外重复的默认go检查未继承任务资源限制，已按确认的父/子PID身份停止，原36088退出1保留；不反复运行等价检查。该次C盘go-build3626868143的b001/_testmain.go明确含本次新增Scheduled缓存用例和原service包，确认为本任务残留，消费者退出后精确回收；不据年龄清其他go-build。其余验证均用原H盘task scratch和共享缓存、并发1–2/内存限额。
+- 当前终稿9个Go路径NUL+LF摘要af794940dbef4c41e1085fabe039a08f3e55682d465d6267f8f14ea8545e89b4；49159继续原扩大unit/真实PG双轮，之后取静态/Linux。后端完成不等于前端便捷配置/历史面板已接入，不授实际供应组/缓存域/存活/模型或自动池资格，原28项与父验收保持。
+- 续取原49159已全部退出0：`go test -vet=off -tags=unit -race -p=1 ./internal/service -run='^(TestUpstreamCache|TestToolCall|TestPelicanPlanValidation|TestMonitoringProbeCoverage|TestAvailabilityRound)' -count=2 -timeout=6m`服务6.224s；真实PG九协议/认证/组选组变体、同原Claim/RunPelican/结果/Finish双轮race仓储62.282s。每轮独立数据库经原migration初始化并由Cleanup关闭/删除；含耗尽零发送延期、提高实际Token预算后恢复、JSON结果读取、重建仓储/runner与暂停后不再出站，非生产/供应商准确率。其后仅把DTO的过时manual注释改为synthetic，无行为变更；9路径终稿摘要2c504075d0f43b0359946417364af69d75a3d8b0497d145ca864bbc57f3fe0c1。原7259完整两包lint及独立vet、73589只读禁网Linux、54282原调度/预设/质量/默认标签回归分别续验，不重跑已匹配的PG。
+- 用户继续要求搜索模型指纹项目；本次AIGC Radar返回lm-detector/meow，detail仍报暂不可用。复用12.1.48的固定源码/许可证审查及已有v6数值样本，不重复下载/新建实现；再次异步明确询问原位v6、替换离线评分或仅研究三种路线。未将“搜索参考项目”的回答冒充引擎切换或独立参考授权，D3.2.12及真实身份仍分别保留。
+- detail缺失事实以GitHub原API定点补核：ModelTrace2279星/MIT/HEAD仍09a0ae5009d943aa6cb5dd3c914b83b7e70826ac；lm-detector3329星/MIT/HEAD变为e2d7592151c2d0002c5c942dba35400dcd950701。比较前次59ce13d仅两提交增加MiniMax M4/OpenRouter数据/参考库/数据文档，无Go SDK算法或请求器变更；原12.1.48就地补充该事实，不新建研究副本或改引擎。
+- 原54282已退出0：原调度/HTML及随机题/质量预设与模板/状态探针兼容双轮race服务2.040s，默认标签扩大双轮race6.216s。原7259完整service规则首验657.843s退出1，仅两处QF1003（缓存结果状态分支与新测试场景分支）；原位改tagged switch，无规则抑制/过滤或行为改动。9路径终稿摘要1fd32be8298e5888ad1c31b2f6ff1c7d380591fe7dd2e03ae7ab1a1844582d52，最终静态/vet续29188；前次回归仍标对应旧语法输入，最终缓存分支专项另复验，Linux73589继续原容器不复制环境。
+- 终稿分支复验原17888：扩大unit双轮race服务6.556s、九协议/认证/选组变体真实PG/HTTP/预算与原计划恢复双轮race仓储68.338s均exit0；原73589只读主树/禁网/Go1.27.4 Linux扩大测试0.871s、三包vet及全部cmd构建exit0，总765.844s。该Linux任务跨过两处等价switch整理，保留其覆盖边界；原17888随后用同缓存/同镜像/同只读主树做终稿定向Linux测试与cmd构建，不再重复PG或已匹配兼容回归。原计划原位补充无迁移回退暂停和原面板接线边界，143个本地链接核对通过，无新依赖或重复解析器。
+- 原29188终验全部exit0：service完整unit,integration原规则654.000s/repository73.625s各0 issues，三包独立vet39.984s及默认两包vet53.016s通过；无fast/diff过滤/新增抑制。原17888终稿Linux双轮服务0.101s/全部cmd构建退出0（LINUX_SCHEDULED_CACHE_FINAL_OK，总244.109s），9路径摘要与最终本地输入仍为1fd32be8。原12.1.51/任务行及STATE将D5.4.6后端标本地已验，原28项20done/8进行中保持，前端配置/历史接线、供应商实际组/域/存活、严格身份、自动池及生产不据此关闭。
+- 回收本轮H:/Root/DevCache/tmp/sub2api-upstream-raw-cache/scheduled-cache-probe时，宿主在执行前拦截整条Remove-Item命令；未换工具/移动/重试。随后只读核对该目录已由Go/静态进程自动清空：0文件、0逻辑字节，无本轮Go/lint消费者；仅保留空目录等待宿主/用户释放，未宣称删除或释放磁盘。两轮同名隔离Linux容器均--rm退出，名称查询无结果；共享模块/编译缓存、其它服务/镜像/历史拒删资源保持。最终仅提交同步原自有开发分支，不CI/PR/合并/发行/部署。
+
+## 2026-12-04 D5.4.7：原缓存面板与定时历史的产品入口
+
+- 基线27cd7dc3e，沿唯一H树/原开发分支继续全局任务；上轮D5.4.6后端已提交同步，是实质进展。先在原12.1.52/任务行保存本次界面契约，再原位实施；前轮已加载的状态/开发/质量/交付/资源指导复用，本轮补读UI和真实浏览器指导。AIGC Radar界面参考搜索无匹配，沿既有组件/样式，不增加依赖、页面或运行时。D3.2.12引擎选择与独立身份仍分开，不扩大为本项阻塞。
+- 首红测原91371：三个文件46用例中17fail/29pass（23.12s），实证缓存题型未展示、auto_recover未封闭、预算/保存模型不一致、无效时间等仍发送、缓存历史误报普通成功、API未拒坏证据。新建/编辑沿原ScheduledTestsPanel和预算预演，单账号/模型/单样本，UTF-8模型100字节与全部冷暖调用/等待/最终读九分钟同源校验；禁质量/可用/恢复/BPS/多模型/工具预算。新旧题型切换清理不适用参数/旧结果，保存/预算使用同一快照；旧未支持账号不提供原生缓存新建选项。
+- 原手动UpstreamCacheProbe的参数/结果物理抽出为UpstreamCacheProbeFields/Result，旧渲染与解析副本删除；手动和定时及IQ/记录总览共用原严格解析器与组件，默认输入数组互不共享。缓存入口直接打开既有定时面板；模型/账号/参数矛盾只将本条结果投影null并撤下比例，不阻塞其他账号历史，缺失保留undefined。外层只标“缓存观测”，不是质量成功/健康恢复；缺usage/延期/坏数/错账号不补绿，历史不执行响应HTML或修改手动题目/模型。预算提示统一到原Notice，移除两条失去消费者的旧budget词条；未改任何后端/调度/账单/数据库。
+- 过程失败分别保留：根目录误调用pnpm无package，纠正cwd；早期型检有旧STATE_PROBE常量未使用和v-if缩窄后的冗余判断，原位删除；引入原定时组件后手动页测试的整模块mock缺default，先修mock为partial。补验原下游缓存父页仍因定时面板拉入整个admin API集合失败，改面板直接引用原scheduledTestsAPI并原位更新两套mock的命名/default出口，未加shim或改业务。父页8、原面板32/4和手动12共56测试通过；另原创建/编辑BPS/代理三套44通过。UTF-8打印包装因GBK终端输出符号抛错时当时的213项测试已通过、日志已落盘；修包装编码并从未执行的静态/型检/构建续跑，没有把打印失败当测试失败或冒称后续已验。
+- 最终21个TS/Vue路径（相对路径排序NUL+LF内容）摘要cdb4735ec35406e2acf560b2e0bef257d71d9843c87194e59a85f3c9e8391fd6，原34741终验已得16套267pass/0fail（20.17s）、21文件ESLint --max-warnings=0退出0；独立vue-tsc与复用原构建目录后续仍live，未重复后端D5.4.6的Win/PG/Linux已匹配证据。
+- 真Edge载入当前源组件/原CSS/原i18n与Pinia，原API仅用本地HTTP夹具，无生产请求；中英390/1440×明暗8组合128检查已过，0console/pageerror/失败请求/未处理路由，含键盘预算、九分钟拒绝、创建/编辑/暂停、重新加载独立GET、miss/缺失/延期/坏数/错账号/API错误后恢复、原缓存页接原面板及无横向溢出。新增线路标签对比度浅色4.83/深色5.76，四张稳定截图留最小证据；早期cron标签因tooltip参与可访问名称导致exact匹配超时，只修用例选择器，不伪造页面值。每次Vite/Edge由finally关闭，18442最终无监听；无临时源码文件，复用同根浏览器验证脚本/结果和构建，不建立第二工作树/实现或新容器。浏览器保存读回只证明本地夹具交互，不代替原PG执行/生产验收。
+- 最终34741全部exit0：16套267测试（20.17s，含下游缓存父页及创建/编辑BPS/代理原场景）、21文件ESLint --max-warnings=0（2.140s）、独立vue-tsc --noEmit（51.203s）、原目录vite build（53.21s）；保留原Browserslist过期、混用动态/静态导入与大chunk提示，未新建抑制/依赖。最终摘要仍cdb4735e，原37031在同一最终生产输入上浏览器128再验通过，0异常。全局原28项20done/8进行中保持，仅原D5.4.7本地子验收done；D5.4实际组/跨Key缓存域/存活、D3.2.12选型/独立身份、自动成员/主备与生产继续开放。原STATE/设计原位更新，随后按既有授权只提交同步自有开发分支；Git HEAD/远程分支是交付身份，不CI/PR/合并/发行/部署。
+
+
+## 2026-12-04 D5.4.8：缓存复用的实际物理空闲证据
+
+- 基线fe222638d，复用唯一H树和原开发分支；原12.1.53/任务行已先保存契约。按继承授权只做原位实现、验证及本地提交/自有origin同步，不CI/PR/生产或另建工作树。模型指纹搜索经AIGC Radar再次命中lm-detector/meow；详情服务暂不可用，复用12.1.48已审源码/许可证，不为重试再下载。原位ModelTrace v6选型与可信身份基线仍分开待定，不把公开指纹、答题或缓存命中当作严格身份。
+- 首红测：真实Responses正常命中仍无reuse字段，Go1.513s退出1；前端95项中2fail/93pass，新增合法时序被旧解析器拒绝且无对应结果区。原AccountTestService仅保存配置等待和整轮开始/结束，准备/预算/正文收尾都可能改变真实空闲。沿原物理HTTP快照提取唯一egress关联的单次HTTP开始与正文结束；要求终态/EOF、实际写入/首字节、有限有序偏移及完整本轮范围，拒绝截断/错误/多发送/外来父级等。用保留的单调时间差计算相邻实际空闲，墙钟冲突撤证；公开只保留UTC时间/数值，不含前缀/Key/地址/私有摘要，不引入新采集器、schema或调度资格。
+- 原每轮增加可选physical v1；终态完整同scope/配置线路且全部时序齐全才产reuse v1，分别保存已测/命中暖轮数、最长已测空闲及最长命中空闲。零值是实测值，缺失保持未知；整轮取消、延期、变更不留复用汇总。每次读取可能刷新缓存，最长相邻空闲不是从首轮累计的TTL下界，miss也不是期限上界；不推断供应商实际组、跨Key共享或模型真实。原调用数/预算/账单/准入不变。
+- 原共享解析器核验可选字段版本、时间范围/相邻关系、计数/极值和命中状态，JS Date仅对序列化精度留2ms核对容差，不用配置等待补值。手动/定时历史及原总览沿同一Result展示设置等待、实际空闲、物理边界与中英大白话结论；旧记录保留未采集。审查发现SSE失败投影原来只撤比例，现同步删除reuse，并新增终态进度后断线回归；无第二套结果渲染或缓存统计。
+- 最终Windows双轮race：service5.955s/admin1.223s，三包unit,integration vet退出0；前轮5.566s/1.211s同时保留。真实PG沿原仓储/HTTP/预算/定时claim→执行→保存→Finish→新仓储和管理员GET读回，两轮9协议58.627s退出0；新增复用/时间字段完整回环、延期无汇总、恢复/暂停不多发送、整账号/下游usage/成员不变，原夹具9调用/18018自报Token和活动租约0仍成立。PG首次启动包装被后台子进程继承stdout管道挂住，仅终止确认归属的包装进程并停止同一夹具；改文件日志句柄/finally后启动及测试完成，PG/Redis均正常停止，不把该环境等待计作源码成功或绕行生产。
+- 前端最终8套180pass/0fail，8路径ESLint --max-warnings=0、vue-tsc --noEmit均退出0；原目录Vite1852模块/65s构建退出0，保留既有Browserslist/动态导入/大chunk提示。Edge消费本轮PG原始结果，三协议×中英×390/1440×明暗24组合290检查、48次独立HTTP初读/刷新通过，错误/外部请求/横溢为0；含旧/部分/miss/改线/坏汇总与物理边界展开。首次浏览器终检因夹具漏favicon产生404，补data图标后同矩阵复验，未改生产资源或过滤错误。最小证据沿sub2api-billing-applicability/cache-idle-{pg-api,ui}.json及4截图；Vite/Edge均finally退出，非生产供应商准确率或加载验收。
+- 初轮Linux Go1.27.4双轮service0.937s、三包vet及全部cmd构建退出0。完整原规则lint发现新增测试未检查类型断言且达12分钟限额，退出1；终稿补comma-ok/require.True后最终Windows race/vet已过，未改生产/SQL/前端输入，已匹配的PG/UI/构建不重复。终稿11路径NUL+LF摘要4a689fb9d5bd32ff949dda1178e1f024c46e4ad91b85ac9ea1115e7b613a69c7；6个生产路径摘要f6d06332d763666053d825a050e90ed6238062f70b7cf029f3c65c6c30e8b3a4。最终Linux复验15513及完整原规则lint41736仍执行，结果后续追加，不冒称当前全部终验通过。
+- 资源：只复用原Go模块/构建缓存、原PG/Redis数据目录与原前端构建目录，不新增镜像或源码副本。Linux tmpfs随专用--rm容器退出回收。历史宿主拒删的H:/Root/DevCache/tmp/sub2api-d7.4-source-map/dist本轮复用后为300文件/10535492B，保留该外部等待，不再请求删除或以移动绕行；原清理总等待不虚减。应用回退保留结果JSON，旧后端忽略新增字段；前后端须同版，旧严格前端遇新后端字段会拒判，不回填或追认旧观测。
+
+- 最终终验：原15513退出0，Linux Go1.27.4终稿双轮service0.803s及三包unit,integration vet通过；原41736退出0，完整service/repository原规则lint输出0 issues，无fast/diff过滤或新增抑制。终稿源码摘要仍4a689fb9，原Win5.955s/1.223s、PG58.627s/UI180/浏览器290/构建证据分别匹配其未变输入。原STATE/12.1.53/任务行原位标D5.4.8本地done，原28项20done/8进行中保持；D3.2.12、实际供应组/缓存域/存活、自动成员/主备及生产仍开放。随后仅按继承授权在原分支本地提交并同步origin，Git HEAD/远程分支是最终交付身份；本轮无CI/PR/合并/发行/部署。
+
+
+## 2026-12-04 D5.4.9：缓存历史线路复核与来源工作台同源关联
+
+- 基线4887354b5，唯一H树/原开发分支继续；前轮.8已同步是实质进展。本轮先在原12.1.54/任务行与STATE存契约，沿原缓存结果和来源工作台闭合观察链，不CI/PR/生产，不新增表/worker/探测调用/依赖或副本。原D3.2.12引擎/真实身份、供应商实际组/缓存域/存活和自动资格保持独立。
+- 原源码只保存当次缓存结论，私有线路未进原结果信封，来源监测只联业务缓存和工具样本。首红测service1.530s：完整HTTP缓存结果QualityRouteEvidence为nil；前端两套246项中7fail/239pass，既不拒他账号/模型/未来读/错线路元数据/矛盾usage/撤销来源的缓存记录，也无工作台结果入口。原位复用QualityRouteEvidence与私有_quality_observed_route，完整缓存运行按公共设置/结果/规范化结果起止绑定hash，只由实际同路全轮冻结；旧/缺证据/篡改不补成matching。原记录器会清理执行器证据，现于同入口只从宿主实际run.route重绑，JSON注入没有该私有路径。
+- 原历史详情和来源预演共享readScheduledTestResultInTx/readQualityRoute，在同SQL快照末端时钟区分matching/changed/unavailable/unknown；复用原账号/固定组/代理/协议指纹，观测年龄和当前缓存资格分开。新增公开cache_probe_validity只含版本/核对时间/状态与原因，不暴露Key/URL/前缀/私有摘要。默认无缓存期限，不产生fresh/TTL或调度许可。原配置门/账单/成员不变；未改普通答题与工具判定。
+- 原来源预演对匹配登记按账号/公共模型选最近保留尝试，不挑最后成功；两种历史读取原位抽为同一SQL/detail helper，不留旧查询副本。cache_probe_observation分历史/未观测/坏记录、独立scope匹配/不同/未知，映射后的真实模型/协议/stream/Fast/effort/能力与输出选项逐项比较。来源撤回/改版不附带旧结论，SQL失败不伪装无记录。原SourceModelMonitoring增加历史区块并复用原UpstreamCacheProbeResult，原定时/IQ详情同组件接读时复核；业务命中率、下游Key和合成上游观测继续分开。
+- 中间验证失败保留：一次Go运行开始后仍在补服务/仓储契约导致编译输入不一致，未认作生产缺陷或成功，后续终验只在输入稳定后启动。扩大Win回归发现CompositeTextCost错组选组预期仍为account_binding_changed，实际早在同物理scope证据撤回时以procurement_text_cost_unavailable零发送拒绝；仅更新过时断言，没有放宽出站。首PG54.271s：原来源夹具在固定组下仍用v1质量证据，且新缓存夹具沿用replyOK=false而收到500；显式新夹具升级v2并设独立健康响应/恢复。第二PG54.293s：源缓存历史/线路已过，后续原Apply-only可用夹具无decision_route_version而按D3.2.14回到unknown；该合成夹具显式写当前私有v2决定版本，真实缓存HTTP/runner证明仍由原生链产生，不冒称手填字段是供应商运行证据。未修改既有严格生产门或将失败改成skip。
+- 最终Windows扩大unit双轮race service102.182s/admin1.219s，2814条pass事件/0fail/skip；最终真实PG原缓存9协议+原来源完整组合双轮59.739s退出0，包含真实HTTP→runner→私有保存→新仓储/管理员GET、legacy/篡改/换Key拒证与恢复、最新延期不回退旧绿、scope/权限/无额外发送和完整原保护。显式测试换Key产生额外两次配置修订，既有整行对照保留相应准确差量；真实HTTP原9调用/18018实际回传Token与活动租约0不变。PG/Redisfinally正常退出。
+- 前端最终10套453pass/0fail；17路径ESLint --max-warnings=0（2.437s）、vue-tsc（53.266s）、复用原构建目录Vite（56.703s）均退出0，保留原Browserslist/动态导入/大chunk提示。原17文件静态证据与最终输入匹配；后续仅仓储测试夹具调整，未重复前端构建。浏览器首轮因独立挂载夹具漏调用原懒加载翻译器导致标签未加载，改夹具调用loadLocaleMessages，不改生产i18n或忽略错误。原生PG输出cache-source-native-preview.json用于真实Edge交互；浏览器/完整lint/Linux仍沿现有句柄终验，结果后续追加。
+
+- 最终原60383退出0：三包unit,integration vet后完整service/repository原规则lint输出0 issues，无fast/diff过滤或新增抑制；原46996退出0：Linux Go1.27.4扩大同范围双轮service72.650s、三包vet及全部cmd构建完成LINUX_CACHE_SOURCE_OK。之后误排的一条额外Linux仓储命令含不存在的overlay且CGO关闭却带race，审查后在复制工具链阶段停止自有容器，未执行该无效检查、不计为验证成功；容器/tmp为任务自有--rm资源，原有效Linux/PG证据未变。
+- 最终真实Edge原63081退出0：中英390/1440×明暗8组合113检查，80次原来源预演API调用及16次初读/独立刷新；历史结论、读取时线路、不同scope、旧证据/旧API/无记录/坏usage、503撤旧和恢复均通过，0错误/外部请求/横溢。第二次浏览器在英文恢复断言处因Cache首字母大小写失败，修测试匹配后复验，未改生产翻译或放宽状态。4张截图及cache-source-ui.json保留最小证据，页面挂载的是当前Source/Result与原CSS/i18n/API，服务端只供本地PG读回夹具，不代表生产已加载或供应商准确性。
+- 最终31个Go/TS/Vue路径NUL+LF摘要b9866dc9e5f40571c21a503f6abe5e8641f91168be5a0aefa6fc90ec3c7b3b27；已验证输入匹配，不因文档变化重复后端/前端。原12.1.54、任务行和STATE标本地done；原28项20done/8进行中不变，D5实际组/缓存域/存活、D3.2.12引擎/身份、C2自动成员/主备与生产仍开放。私有信封不回填旧结果，公开字段只读；旧应用回退会丢失本项读时复核，不宣称严格混版。按继承授权随后只提交同步原自有开发分支，不CI/PR/合并/发行/部署；Git HEAD/origin为交付身份。
+
+
+## 2026-12-04 D8.6：缓存与其他原生监测同账号租约共存
+
+- 基线0c54915af，唯一H树/原开发分支；D5.4.9已提交同步，非无进展等待。源码核对否定“所有原生计划只能一条”的假设：258索引只限制quality策略，缓存可并存；不为错误假设改表或加平行调度器。先在原12.1.55/任务行及STATE保存本地验收范围，只扩原PG测试与原文档，不CI/PR/生产。
+- 原来源HTTP/PG夹具在已有质量规则之外创建原生candy与缓存计划，两个独立仓储实例轮流ClaimPelican：原生持有时缓存拒领，原生显式完成后缓存可领；缓存持有时原生拒领，缓存完成后原生恢复。纯领取/释放对上游发送计数不变；之后继续原真实缓存三调用、私有证明保存/读回、最新延期不回退旧绿、范围/来源变更与其余原质量/可用/产品预演全过程。只增加原测试41行，无运行逻辑/配置/数据库schema变化，没有新worker、复制目录或临时shim。
+- 原35702退出0：完整来源流程双轮race repository9.999s；PG/Redis正常finally停止。原89722退出0：仓储unit,integration vet与完整原规则lint输出0 issues，无fast/diff过滤或新增抑制。原D5.4.9其余原生9协议PG59.739s、Win2814/Linux/前端453与Edge113按未变输入分别复用，不冒称本轮重跑或实际多节点分区/故障过期/生产公平。此新增测试不证明所有周期都能满足时效或不存在饥饿，原D8父验收继续开放。
+- 最终仅一个Go测试路径NUL+LF摘要0a75459cb6ef6d6b2c6e544de533cd7faad7bddbdbf81ef2a5eb0e998ab2b7e3；原STATE/设计标D8.6本地done，原28项20done/8进行中保持。下一依赖就绪方向为原D8的监测及时性/全scope覆盖及公平性；供应商实际分组/缓存域、D3.2.12选型/严格身份和生产仍分开。任务无新镜像/构建副本，原PG/Redis及Go缓存复用；运行端点与数据不触生产，按既有授权只提交同步原自有开发分支。
+
+
+## 2026-12-04 D8.7：连通性租约对称互斥与结果持久完成
+
+- 基线058911b7c，唯一H树/原开发分支继续；D8.6已提交同步是实质进展，先核原STATE/计划而非重建台账。源码发现ClaimPelican虽然按账号持原事务锁，但持久租约排除要求other.pelican_config非NULL，普通连通性持有者不阻止任何候选，反向却阻止。原12.1.56/任务行先保存合同，首真实PG红测repository0.452s/exit1：connectivity→connectivity/candy/cache三个分支错误放行，6个其他组合通过。只移除原SQL的配置筛选并解释同账号所有计划共享租约，不增表/锁/worker/参数或改变别的账号并行。
+- 新原仓储测试核对9组合、两个实例同时争用、其他账号独立、暂停不等于在途完成、过期恢复及旧Connectivity完成不释放后继。原实际AccountTestService/runner+HTTP/PG测试保持第一连通性调用在途，另一实例的缓存计划零发送/零历史/不增加预算且原到期不变；释放后同一缓存计划2次冷暖调用完成，总调用3/最大在途1，账单和整账号行不变，原私有缓存线路读回matching。首聚焦编译因新测试漏context导入退出1，修导入再验，未把构建失败当成功。定向三轮race10.397s/48条pass、0fail/skip；中间扩大原9协议/来源/质量PG双轮69.625s/138条pass保留。
+- 扩大原连通性回归暴露既有Issue817保存失败分支：Create失败后LastRunAt仍推进，PG27.810s/22pass/4fail；新增原服务断言首红0.211s，实际finished非nil。原因是原runOnePlan的defer看adapter已启动而不是结果已保存，不是新租约SQL造成或需放宽旧验收。原位改为同一saveResult返回的saved ACK决定完成；未保存只释放当前租约/保留原due，已保存后prune失败仍完成，管理员/后继者CAS和预算延期保持。原PG用例追加稍后正常执行成功→唯一结果/完成时间/账号恢复，明确不在失败调用里重放，不退款或认定未发送。
+- 原service/repository unit双轮race终验service11.186s/repository1.237s退出0。完整相关PG终验双轮97.501s/164条pass、0fail/skip，含原质量/最新状态/连通性保存ACK/编辑/取消/后继者、原9协议及来源缓存组合；PG/Redisfinally正常退出。中间完整仓储静态发现新增测试if链可用switch（QF1003），按原规则原位修写法后待最终完整service/repository静态；不加规则抑制。前轮Linux原repo回归0.025s/vet/cmd构建已过，但发生在runner保存修复前，仅作中间输入证据，终稿Linux另跑，不冒称已验证未执行的输入。
+- 最终6个Go路径（相对路径排序NUL+LF内容）摘要e34810992c321cff4f813bcddb57b25977f3711e04433f33f7271f93829a0c15；生产只变原ClaimPelican与原runner收尾，前端/HTTP协议/迁移/设置/价格未变，原D5.4.9 UI453/Edge113按未变输入复用，不重复构建或假称生产已加载。原100Key/两独立进程/真实分钟cron与重建正在沿92942执行，原完整静态14076仍live；终稿Linux及结果后续追加。交付沿原分支本地提交/自有origin，不CI/PR/生产；旧版仍有原不对称和假完成，回退保留数据但恢复风险，严格混版及D8其余公平/周期/全scope、供应商证据/身份父验收保持开放。
+
+- 原92942已退出0：既有100 Key两独立进程/真实分钟cron与10秒错峰、重建回归repository109.051s；实际100个唯一SQL领取、100物理调用，20供应商失败/80成功、560实际Token/20未知usage，0下游账单，重建未重复。纯本机独立进程/隔离PG/Redis和本地HTTP，不冒称跨主机/Redis切主/全通道公平或生产。原终稿Windows与PG164项已过，前端/迁移输入未改；最终Linux50611和完整静态14076仍live，待原句柄结果，不重启等价检查。
+
+- 最终原14076退出0：service/repository完整unit,integration原规则lint输出0 issues，前置两包vet已过；没有fast/diff过滤、新增抑制或跳过失败。原50611退出0：Linux Go1.27.4终稿服务/仓储双轮1.407s/0.036s、两包unit,integration vet和全部cmd构建完成LINUX_FINAL_ACCOUNT_LEASE_ACK_OK，容器--rm回收私有tmpfs。本轮无前端/迁移/业务发送协议变更，不重复未变UI或开发构建；6路径摘要仍e3481099，最终Win/PG/真实cron/Linux/静态分别匹配输入。
+- 原12.1.56/任务行及STATE标D8.7本地done，原28项20done/8进行中保持；全scope预算/跨通道公平、多主机/严格混版、供应商实际组/缓存域与D3.2.12/身份仍分别开放。读时历史与当次探测不冒称生产加载，原独立生产版本/数据/账号/设置不变。本次无新镜像/模块缓存/工作树/源码副本，原PG/Redis与Go缓存复用；任务消费者均已退出，历史宿主拒删等待不重试、不减总量。按继承授权随后只在原分支本地提交并同步自有origin，最终Git HEAD/远程分支为交付身份，不CI/PR/合并/发行/部署。应用回退保留原计划/结果/预算，但恢复旧连通性叠发与假完成风险；旧应用不受本项修复，不宣称安全混版。
+
+## 2026-12-04 D8.8：原领取的数据库租约时钟与提交围栏
+
+- 基线08219780c，恢复原H盘唯一树/开发分支与既有未提交的12.1.57合同、PG反例，index无外来暂存或冲突；无活跃子agent。首条PowerShell命令因未引号的unit,integration标签在解析期退出1，没有启动测试；补参数引号后沿原scheduled-coverage-runner/共享缓存执行，不改原测试harness。真实PG首红83.844s/exit1，12个叶子反例均复现：连通性/candy/cache的过期目标、快时钟绕过兄弟持有者、慢时钟卡过期自己，以及三种真实SQL写入超过租约仍领取成功。日志scheduled-coverage-d8.8-red.log保留，非模拟时钟证明。
+- 原ClaimPelican SQL以clock_timestamp判断自己/同账号其他计划的租约，写前拒绝已过期until；Cron due、rest、人工/5xx/coverage、规则CAS和next_run仍沿原参数/含义。原事务所有账号锁/私有领取处理之后、Commit之前重新查持有者与数据库期限；失败走原Rollback，next_run/quality轮次/手动请求/质量标记及OAuth401私有写入不部分发布，运行时线路凭据仍仅在成功Commit后给出。不加时钟/锁服务、表、迁移、依赖、worker或平行实现，不把最后一次复核冒称消除了网络提交窗口、所有墙钟漂移或跨主机周期SLA。
+- 修复后的扩大首轮93.672s/54pass/4fail，失败仅为新增account锁夹具选observe_only，而原设计只给按模型操作的质量策略锁账号，未产生所断言的SQL锁等待；改夹具为原isolate_models，不扩大生产锁范围或改预期。终稿聚焦双轮race98.203s/60pass/0fail/skip，含15个快慢时钟组合、计划/账号真实锁等待、4种真实超期写入（包含OAuth401写入回滚）和5种提交/时钟失败单测；原完整仓储unit,integration规则lint82.297s/0 issues。最终后端输入摘要3ce378a5；扩大PG28231/Linux31694仍按原句柄执行，未先标done。
+- 用户再次要求搜索开源模型指纹项目；先AIGC Radar检索，再在detail暂不可用时用GitHub原API补核：ModelTrace2279星/MIT、lm-detector3347星/MIT，meow许可证仍为Other（既有原文审查是PolyForm Noncommercial 1.0）。复用12.1.48选型/源码与差分材料，不下载副本或接新出站器；异步提供原位升级v6/替换离线评分/只研究三选项，选择待定。公开指纹参考不授予独立可信身份、当前质量或自动资格，D3.2.12与D8.8独立推进。
+- 扩大PG原28231在492.734s/exit1结束：61个顶层测试分别完成双轮pass（可用/托管grant/质量/来源/HTTP/WS），缓存与Stop/预算各完成一轮；successor旧夹具两轮失败，且整包8分钟限额在第二轮Stop真实cron等待48秒时触发。保留521条pass、4条fail与超时栈，不将整包称通过。原夹具以future caller time模拟租约到期的前提已被本项合同淘汰，改为SQL真实expire durable lease，旧持有者不释放后继者断言保留；最终只补验该变化及未完整缓存/Stop/预算/本项PG，复用已完成且生产输入未变的61项双轮证据。
+- Linux首轮332.281s因768MiB tmpfs构建空间不足退出1；第二轮140.781s编译成功后因tmpfs默认noexec而启动测试permission denied。均非产品失败，容器--rm及tmpfs已退出回收。第三轮明确以3GiB exec tmpfs、2GiB Go内存限额和同一只读源码/原工具链/共享cache验证，原44166仍live；不重建镜像或复制工具链。原服务runner双轮race20.312s/110pass/0fail/skip，生产输入同3ce378a5。
+- 原42587在415.235s/exit1结束，仅6分钟整包限额；核心3类数据库时钟/真实锁/超期写入、改后的successor、Stop与连通性预算六个顶层均双轮pass，缓存两项各一轮pass，79通过事件/无断言fail；超时时是第二轮缓存chat-group运行3秒，非死锁证据。把真实cron的长等待与短边界测试拆成有界命令，下一97115只补核心+新夹具、缓存缺失轮及100Key真实分钟cron；不第三次运行同一超时整包，不丢掉两次超时或伪装全量绿。原44166已exit0：Linux Go1.27.4双轮仓储0.026s、unit,integration vet和全部cmd构建通过LINUX_D8_8_LEASE_CLOCK_OK；--rm容器已退出。最终输入312ed02c（只多了旧测试的真实expire四行，生产实现未变），静态最终2344继续。
+- 原97115最终全部exit0：核心+successor双轮race仓储68.506s/70条pass事件，原缓存9协议/选组仓储40.390s/11条pass事件，100Key两独立进程真实分钟cron128.845s/100唯一领取/100物理调用、20供应商失败80成功、560实际Token/20未知usage、下游账单0，重建不重复。此前已经完整通过的61项可用/质量/来源等顶层双轮及Stop/预算双轮按未变生产输入复用；保留其容器级组合超时为exit1，不将它们冒称完整命令成功。原2344最终unit,integration vet48.703s、默认vet47.235s、完整仓储原规则lint51.640s/0 issues均exit0，无fast/diff过滤或新增抑制。真实服务runner双轮race1.427s/110pass；这些包耗时与工具总耗时分别记录，不混称。
+- 最终四个Go路径（相对路径排序NUL+LF内容）摘要9bfe2f7d2a0f78b3f8c8682618bd7898fcdfcf29e32f1d5e0e4b8446524df278；仅原仓储领取生产逻辑变化，前端/迁移/预算/账单/Cron/配置未改。旧实例回退保留数据但恢复旧租约风险，不标严格混版通过。原12.1.57/任务行与STATE标D8.8本地子项done，原28项20done/8进行中保持；D3.2.12引擎选择/严格身份、供应商实际组/缓存域与全scope/公平/生产仍分别开放。随后沿继承授权只在原分支提交并同步自有origin，不CI/PR/合并/发行/部署，Git HEAD/远程tip为最终交付身份。
+- 原Go/PG/Redis/Linux消费者均已退出，专用Linux容器与测试PG/Redis无残留，任务临时编译文件由Go收回；原共享scratch仅剩两个本轮未改的历史文件args3551570857（102894B，11月19日）及sub2api-budget-linux（213260543B，11月17日），未以年龄删除或重试历史宿主拒删目录。兼容模块/构建缓存保持复用，无新源码/镜像副本；本轮未宣称额外磁盘释放。交付前diff检查、STATE预算及本地设计链接核对，结果随最终核对，不重复已匹配行为测试。
+
+## 2026-12-04 D8.9：共享FIFO的写后等待期限与原子回滚
+
+- 继承全局原目标继续，前轮f59f7d2e6已提交同步且工作树干净，是实质进展；未把D8.8子项成功等同原28项完成。唯一H树/原开发分支、index空、无额外工作树，D3.2.12选择仍独立等待。本轮先在原12.1.58/任务行/STATE保存共享预算公平队列的剩余边界，不CI/PR/生产或引入新组件。
+- 真实PG首红scheduled-coverage-d8.9-red.log：76.938s/exit1，普通/恢复预留×生成/管理4个叶子均因超期后仍返回实际租约UUID而失败（5条fail事件含父项），0race。原预算FIFO只在事务前半段复核一秒等待窗，删本票/写计数和租约/清理耗时不受提交前复核；真实AFTER INSERT触发器pg_sleep(1.1)证明不是未获得名额或mock时钟造成。
+- 原monitoring_probe_budget.go统一两处expired判断；保留已知原global denial并用数据库读取时钟计算retry_at，首次排队同事务取得名额、尚无先前denial时使用原global/concurrency_limit中性结构。所有计数/租约/清理之后、Commit前核对单调等待deadline及新租约的数据库实际期限；失败沿原Rollback，外层只清理自己UUID的票，其他候选与已发调用不被取消/退款。不更改一秒排队/二秒准入/两分钟租约、FIFO资格、恢复预留、计数桶、额度、UI或业务请求，没有另一套调度/计量实现。
+- 当前原12905正在真实PG双轮race聚焦：4种旧denial、首次排队无denial且跳过局部受限前项、实际管理GET/生成POST的零出站与解除SQL延迟后的恢复；输入稳定后才启动。后续沿原独立进程HTTP/FIFO、硬限额/Token/结算和Win/Linux/完整静态，实际命令结果取回后再标done。D8全scope需求编译、跨周期覆盖/公平、生产与供应商证据保持开放。
+- 原12905聚焦双轮race仓储62.943s/18条pass、0fail/skip/race；随后新增租约提交前失效（实际SQL强制expired/released）和恢复计量断言，生产输入未改。终稿原51904真实PG扩大双轮race仓储353.013s/176条pass、0fail/skip/race已exit0：含独立进程HTTP/FIFO、局部受限队首跳过、跨仓储等待/取消/期限、满队列、并发/恢复预留/实际Token限额/未知/去重/结算回滚与分页恢复。实际物理GET/POST超期零发送，失败不扣调用或造unknown，恢复后仅1发送/模型实际7Token，管理GET仍0生成Token；整笔回滚不改他人票/原已发租约。原75761两标签vet34.250s、完整仓储原规则lint60.078s/0 issues均exit0，无fast/diff过滤/新增抑制。
+- 原18991已exit0：同一只读主树/Go1.27.4/禁网/2核6GiB，原服务预算/质量/插件/缓存相关双轮1.358s，仓储unit,integration和默认vet、全部cmd构建通过LINUX_D8_9_FIFO_COMMIT_OK；只复用原Linux工具链/缓存与--rm exec tmpfs，不建镜像/副本/新运行服务。该Linux证据编译并vet真实改动生产路径，真实SQL/网络行为由Windows隔离PG验证，不冒称Linux生产或跨主机故障。
+- 终稿两Go路径（排序相对路径NUL+LF内容）摘要82e53ad8aeab10592d816e19c9e804fe81629d7ec9474f1b2b6f75a9708554fe；原12.1.58/任务行与STATE标D8.9本地子项done，原28项20done/8进行中保持。无前端/schema/配置/额度/Cron/业务路由变化，不重新跑未变UI；最后一次期限查询不消除后续网络Commit窗口，也不替代完整全scope/跨周期公平或生产SLA。回退保留原计量/设置/票表，但恢复旧超期放行缺口，新旧应用混用仍非严格通过。
+- 消费者已退出；本轮专用Linux及原PG/Redis容器查询无残留，任务Go临时编译产物自动回收，原scratch仍仅2个历史文件，与D8.8清单一致，未删除/搬移历史拒删路径。最终只在原分支本地提交并同步自有origin，不CI/PR/合并/发行/部署；Git HEAD/远程tip为最终交付身份。完整全局目标保持active，下一可执行范围沿原D8覆盖编译/公平性，不把子项验收当全局完成。
+
+## 2026-12-04 D8.10：门票探针双发覆盖编译与保存边界
+
+- 继承e2d06188d/原H盘唯一树/开发分支，前轮D8.9已提交同步是实质进展，index无未知暂存或冲突。先核原覆盖编译/执行器/任务定义后选择有真实消费者的缺口：state_probe物理运行固定打票+续接两次，原compileSchedules只计1样本1调用且已排除LLM/JEV判题，所有存前路径因此少算一半。原12.1.59/任务行与STATE先保存合同，不CI/PR/生产，不新建模块/出站器/预算器/实现副本。
+- 首红scheduled-coverage-d8.10-red.log：Go服务272.344s工具总耗时/exit1，6个叶子反例失败（含父项8条fail事件），含none/LLM/JEV均实际24而应48、非法并发/多模型/组题型被误当可执行；无race或源码漂移。原位在编译器明确非法旧state配置无法估算，合格state与已知工具共用“第二次调用”的原增量分支，仍1样本/2调用/0额外判题，不改运行判据、题目、额度、实际usage或自动准入。
+- 首PG新夹具148.578s/exit1，4条fail事件来自遗漏原必填reasoning_effort，分别在草稿/原CreatePlan已拒绝，尚未触达预算边界；只把新夹具填为medium，不放宽原验证。终稿服务双轮race1.574s/296条pass/0fail/skip/race，覆盖原编译/草稿/门票/工具/缓存配置。扩大PG374.016s/exit1仅5分钟组合限额，35个顶层各至少一轮通过，其中原真实门票HTTP/共享Key/重建计量等12项双轮通过，102pass/无断言fail，超时时第二轮Candy配置回滚子例刚运行3秒；保留超时/日志，不称整包绿。缩为本项3个顶层双轮补验，原11964退出0：真实PG/race仓储33.974s/6pass，含47拒插/48保存、替换96/增量48、规则/next_run/预算修订回滚、暂停与调额恢复、并发72预算/96频率只允许一侧成功、原管理员HTTP的预演/保存/独立GET/CAS及零出站/零用量。Windows两包unit,integration vet367.844s退出0；静态与Linux仍沿原36428/77065待取，不重复已匹配回归。
+- 前端生产文件/样式/翻译未改；仅扩原MonitoringProbeBudgetSettings.spec测试同一服务器计数，24样本不重算成24请求、47阻止PUT、48预演后允许保存。101/101用例（26.12s工具报告）、该文件ESLint --max-warnings=0及vue-tsc --noEmit均退出0。浏览器首失败因测试route '**/api/**'误拦截Vite的/src/api/index.ts并在documentElement尚为空时设置dark，导致空页而非生产问题；保留ui-failure.json，修fixture为/api/v1/和挂载时应用主题，不改生产源码或屏蔽真实源错误。最终真实Edge载入当前原组件/CSS/i18n，中英390/1440×明暗8组合48检查、24次GET/32次预演、8次显式503恢复、零PUT/未预期请求/页面错误/横溢；使用真实PG/API白名单原回包的本地重放，非生产或浏览器直写PG。两截图与state-probe-coverage-ui.json沿原证据目录，原Vite/浏览器finally均已退出，脚本仅任务scratch，无源码副本/依赖/新UI计算器。
+- 原36428终验全部exit0：完整service原unit,integration规则lint875.844s、repository192.484s各0 issues，无fast/diff过滤、规则抑制或跳过失败；前置Win两包vet已通过。原77065已exit0：Linux Go1.27.4同一只读树/原工具链及共享cache/禁网/2核6GiB，服务双轮0.070s、两包unit,integration vet和全部cmd构建完成LINUX_D8_10_STATE_COVERAGE_OK（工具总937.860s），--rm容器/tmpfs退出；未新建镜像/源码或重建共享缓存。静态/构建耗时不冒充测试运行时，真实SQL与HTTP由隔离Win PG另证，不当作供应商准确性或生产加载。
+- 最终4个Go路径（排序相对路径NUL+LF内容）摘要7aab7010a2b0e8ab43a8e235cdfcbfd8af1bc2fb13b85ca54965612852a861ac；生产仅原compileSchedules增加合法state的第二发及非法state未知判定，HTTP契约/路由/数据库/预算值/Cron及其他探针不改。前端生产输入未变，因此不重复应用全量构建；只增加原测试，旧客户端沿原调用下界字段消费。应用回退保留数据/设置但会恢复旧少算风险，不宣称严格混版或自动额度变化。原12.1.59/任务行及STATE标D8.10本地done，原28项20done/8进行中和D8完整scope/公平、D3.2.12与供应商证据继续开放。
+- 收尾按精确绝对路径/边界/常规文件/消费者核对构造PowerShell删除本轮浏览器脚本，宿主在命令执行前整体拒绝；未换工具/移动/重试。随后独立只读核对：H:/Root/DevCache/tmp/sub2api-upstream-raw-cache/state-coverage-browser.mjs仍7156B，无node消费者；原18442无监听，Linux/PG/Redis任务容器无残留。该脚本保留等待宿主/用户释放，不称已清理；原Go临时编译文件自动收回，共享scratch仍仅D8.8列明的2个历史文件，其他历史拒删路径/缓存保持。必要原红测/超时/浏览器诊断与成功结果和两截图保留，未宣称额外磁盘回收。最终仅原分支提交并同步自有origin，不CI/PR/合并/发行/部署，Git HEAD/远程tip为交付身份；全局goal保持active。
+
+
+## 2026-12-04 D8.11：OpenCode 同实例用量运行观察
+
+- 继承035d42bfe、原H盘唯一树和开发分支；前轮检索复核未改变引擎，D3.2.12选型与严格身份基线继续分开。原12.1.60/任务行和STATE先保存本次合同，再修改原执行器/共享运行读模型与原预算面板；不CI/PR/生产，不增轮询、出站器、表、预算规则、源码或环境副本。
+- 原管理员预演红测d8.11-red在21.406s/exit1复现缺少opencode_usage。原Ollama运行快照文件原位改名为monitoring_usage_runtime.go，公共字段/扫描复制/寿命归一被两个真实执行器复用；Ollama原JSON及429队列保留。OpenCode只沿原扫描点记录有界候选/去重到期组/失败及停机排空，不以读取触发业务或修改容量。原同实例provider接线已由Wire重新生成，不增加平行实例；共享前端模板取代旧Ollama专用模板，不复制第二套校验/展示。
+- Wire原go run首次因工具专用google/subcommands未在业务go.sum中退出1，现有wire.exe又因自身Go1.26低于仓库Go1.27而退出1；使用既有scratch/wire.mod和仓库工具链执行go run -mod=mod -modfile=... github.com/google/wire/cmd/wire ./cmd/server成功，不改业务go.mod/go.sum或新装工具/缓存。首扩大Go因三个旧provider测试漏补新参数而build fail（handler12条pass不冒充全绿）；所有调用点原位更新后双轮race200.656s/394条pass/0fail/skip/race通过，输入摘要4c26aaac。扫描故障/未知/空/20上限/同Key去重/深复制隐私、取消停止/手动恢复与Ollama兼容均覆盖。
+- 首UI116项中两项失败仅为新测试假定了不存在的“扫描达到上限”文案，原真实提示是“达到单次上限，其余需求未知”；改为原实际用户文案，不改检测预期。最终116/116通过（工具15.563s）、五路径ESLint 3.812s和vue-tsc 66.547s退出0；新卡不借Ollama扫描或429队列，旧节点/未来schema/非法计数不补零，草稿变化或刷新故障撤旧，原总需求不变。
+- 首真实PG命令d8.11-pg在159.844s/exit1止于原Testcontainers PostgreSQL启动等待（ready日志0次/期望2次、72秒deadline），未执行用例且无断言/race失败。不重跑相同启动路径；沿原支持的外部测试服务变量准备独立、回收式PG/Redis，保持原仓库测试harness/迁移/账号及计量断言。当前44516仅属本轮命名fixture；Linux91484与静态81438继续沿原句柄验证，结果取回前不标done。
+
+- 本机Docker在原测试容器启动超时后变为500/EOF；Windows PostgreSQL沿原pg数据目录启动但pg_ctl捕获输出管道被服务子进程继承，调用已就绪却父subprocess不退出。核对PID12264/目录/端口后只终止本轮launcher196260，复用同一已启动PG，不建第二份数据库。后续原外部服务变量+独立Redis实际双轮PG/HTTP181.907s/12条pass/0fail/skip/race通过：4在途扫描20/20且读取不改账号，停止保原账号/已发计量，手动恢复与新实例19组恢复/旧扫描不继承；原BillingScopes/Active/Candy管理员HTTP保存恢复回归通过。原PG/Redis在finally退出0，55441/56441无监听，未接其他项目PostgreSQL。
+- 用户明确允许恢复Docker/WSL后，wsl --shutdown退出0解除Ubuntu磁盘共享冲突；Ubuntu实际运行Linux/Go1.27.4通过。普通Docker重启60秒退出1，报告七个旧Docker进程未退出；核对可执行路径/创建时间后仅停止这些Docker进程、terminate docker-desktop并Hidden启动Docker Desktop。Docker29.1.3恢复，原自动重启容器陆续恢复；单个grok-register-lite起初unhealthy后只读观察恢复healthy，未修改其应用。没有factory reset、注销WSL、移除VHD、容器、镜像或卷。docker服务Start-Service因宿主访问限制退出1，应用层恢复已绕开该服务前提，不篡改系统权限。
+- Docker最初失效导致原Linux91484退出1；Ubuntu可用后尝试同一工具链的WSL验证，启动器环境展开使PATH未指向实际Go，退出127而非产品断言。Docker恢复后原只读主树/工具链/cache/tmpfs方式继续18438，不改变测试预期；未把平台故障冒称通过。完整lint81438仍实际分析，原Windows四包vet249.735s退出0。
+- 浏览器首次原PG日志JSON跨多个Go输出事件，逐行提取遗漏active，fixture尚未启动；合并同Test事件后保留真实sanitized active/recovered回包。首次真实页面因启动cwd在repo根而Tailwind未发现前端配置，style.css500导致空页；移到frontend原cwd，保留失败证据、不改生产CSS。最终Edge64检查，中英390/1440×明暗8组合，32GET/16预演/8显式503、零PUT/意外请求/pageerror/横溢；旧节点未知、非法在途5不显示、草稿撤旧、键盘预演/失败及新实例19组/0在途恢复和重载均通过。两原组件截图已目视核对；浏览器/Vite在finally退出，脚本走stdin无新增scratch。pnpm exec vite build45.531s退出0，复用原web/dist，保留原大chunk/Browserslist提示，不新增抑制或输出副本。
+
+- 最初完整三包lint实际1249.875s/exit4，报告0 issues后仍超时，不记为静态通过；Docker恢复后的Linux334.297s退出137、尚无测试输出，保留为资源/进程终止而非断言。下一验证改为复用原磁盘scratch代替3GiB内存tmpfs、GOMEMLIMIT1536MiB与相同6GiB容器/2核，不增加资源上限；Linux结束后再串行跑有足够期限的完整规则，避免并行重分析与宿主卡顿。后端13路径摘要e7aaaca2/UI5路径32509ebb保持，已匹配Win/PG/UI证据复用。
+
+- 磁盘scratch版Linux174.000s实际运行后发现原TestMonitoringProbeQueueRuntimeDeferralAndRecovery的严格相等断言失败：最早已服务目标移除后，剩余minimum从272126724ns变为272127340ns，本来就应推进。原fake逐目标用time.Now且遍历map，Windows粗时钟常掩盖此差别。测试改为保存原各目标等待时钟、原子记录唯一已服务目标，精确断言其余目标的真实最小值及再次扫描不续年龄；不加时间容差、跳过或改生产调度。原Win394及PG/UI证据生产输入未变可复用，追加Windows30轮race与Linux10轮完整相关组后再取最终结果。
+
+- 精确等待年龄修正后Windows30轮race212.641s/150条pass/0fail/skip/race退出0；Linux同一相关服务/管理入口10轮已通过（service0.773s/admin0.255s），当前继续原unit,integration vet与全部cmd构建。最终完整三包lint采用3GiB Go软内存、2核/单分析器和30分钟限额，不改规则/过滤/抑制；本轮原Linux99661与lint69466仍live，结果未取回前保留D8.11进行中。最终13个Go路径摘要07097709，UI32509ebb未变，PG12/UI116/Edge64/构建与原Win394按生产输入一致复用。
+
+- 最终Linux原99661已exit0：Go1.27.4同一只读主树/禁网/2核6GiB、原磁盘scratch与共享cache，相关服务/管理入口10轮service0.773s/admin0.255s、三包unit,integration vet及全部cmd构建通过LINUX_D8_11_USAGE_RUNTIME_OK；总1042.781s是工具/编译/静态总耗时，不混称测试耗时。容器--rm退出，Go scratch自动回收，生产输入保持57c533e8全树/07097709本项Go；最终完整规则lint69466仍live，不据此提前提交。
+
+- 最终原69466退出0：三包完整unit,integration原规则lint1460.546s/0 issues，未用fast/diff过滤、抑制或跳过失败；原首次超时仍保留。Go13路径07097709/UI5路径32509ebb稳定，最终Win394+30轮150/PG12/UI116/Edge64/Linux10/vet/构建分别匹配其输入，不因文档变更重复检查。原12.1.60/任务行与STATE标D8.11本地done，原28项20done/8进行中保持。回退保留原预算/账号/历史，只失去运行观察，不授予全scope/跨通道公平、严格混版或生产通过。
+- 资源收尾沿精确任务身份：原Docker测试容器--rm退出、PG/Redis端口释放、Vite18442及浏览器退出，Go临时编译/当前lint锁自动回收；原scratch仅保留2个未改历史文件，历史拒删不重试。浏览器脚本经stdin执行，无新增脚本待清；原web/dist复用单一构建路径，保留已记录宿主清理边界。Docker恢复后全部原运行容器无unhealthy，未清其他应用资源；本轮没有额外磁盘回收声明。最终只提交同步原开发分支至自有origin，不CI/PR/合并/发行/部署，Git HEAD/远程tip为交付身份；原全局目标保持active。
+
+
+## 2026-12-04 D8.12：已编译周期调用的合计分钟容量下界
+
+- 继承1f73a8e59/原唯一H树与原开发分支，前项D8.11已提交同步是实质进展。本项先在原12.1.61/任务行/STATE保存合同，再复现全编译范围的分钟总容量缺口；不CI/PR/生产，不新建执行器、设置、API/表或源码副本。
+- 首红d8.12-red153.297s/exit1：8个叶子反例加父项共10fail，普通连通边界1pass；V1+倍率2976日调用/RPM2、账号并发/多模型/LLM/JEV/门票两发/工具两发/分组及双糖果均错误CanSave。运行中只补了独立repository测试导致全树drift=true，实际受测service生产和测试输入未变；原日志保留，不将漂移标成匹配终稿。原编译器合计处增加同一regular_minute_capacity×1440检查，未知需求/Token/恢复预留实际计量和原站点/Key/日门不变。
+- 新UI测试首轮118项中两项失败是新夹具仅给初始GET阻止结论、却保留默认preview允许，而保存原合同始终先重新预演；精确修正新夹具使每次预演回当前容量，保留原保存重读语义，不修改生产流程以迁就测试。只添加新原因中英解释/原已知枚举，无视觉改动，不新增布局/模板或前端预测器。
+
+- 首PG10.343s/exit1是新增夹具把V2的PlatformConfig结构切片误写成string切片，未进入数据库；改为原结构后扩大双轮129.890s的36pass/2fail仅因新测试假设工厂配置Enabled=false，实际迁移默认true，失败写入已正确回滚。改为完整原配置独立读回对照，不修改迁移/默认开关/放宽断言。终稿扩大真实PG/管理员HTTP双轮163.250s/38pass/0fail/skip/race退出0：单日分钟×1440边界、账号/分组/V1各增改回滚、糖果启用/配置/批量设置原子回滚、预算/计划并发仅一侧成功、草稿替换负差量/只读、三角色权限/无凭据回包、观察/暂停及调额恢复，零检测历史/计量/用户账单。
+- 补冷/暖缓存链后终稿Win双轮race130.969s/352pass/0fail/skip/race退出0；生产仍仅原编译合计处6行，没有新增执行器或预算消耗。旧分钟/日容量同时不足的既有断言现保留全部正确原因，不省略新门。前端最初48项浏览器已通过，目视发现原原因列表埋在长诊断页底部；模板检索无匹配，原ul原位移至容量结论后并删除旧位置、无新增样式/重复结果。新增单一列表/DOM相邻回归；终稿UI118项/ESLint/型检通过（24.313/25.344/32.312s），最终浏览器56项及构建结果沿原live句柄待取。原始UI夹具失配失败保留，不用旧快照代替保存前重新预演。
+
+- 原7213完整lint1041.704s/exit7明确捕获了已修复的旧V2夹具类型错误（虽然尾部有0 issues也不记通过）。沿固定终稿4Go路径49817203重跑原完整规则9130，不复用错误输入的绿字；无新抑制/fast/diff过滤。Win原67533已完成最终352条race通过及三包vet179.125s，现转同一只读Linux工具链/共享磁盘scratch验证。终稿UI4673f0aa的118项/型检/ESLint均通过，原vite单目录构建41.375s退出0。
+- 最终浏览器首截图clip把文档坐标交给视口裁剪导致outside image，应用断言和pageerror当时均正常；保留失败，改为原原因元素直接截图，不改DOM/样式/测试期望。沿原52168以当前源码继续56检查，脚本stdin不增scratch，结果未取回前不标最终Edge通过。早期48检查只对应原因未前置的旧输入，不冒充最终布局验收。
+
+- 原52168最终退出0：Edge中英390/1440×明暗8组合56检查、24GET/32预演/8显式503、零PUT/未预期请求/pageerror/横溢；同时验证唯一原因列表紧跟结论、分钟1阻止与2恢复、日额度100000不变、保存前重读与失败撤旧和重载。两张原原因元素截图已目视核对，源码/样式未在浏览器篡改；原Vite/浏览器finally退出，18442无监听。终稿前端构建41.375s完成，保留原大chunk和Browserslist提示，不新增抑制。STATE99行/8128B、检查点位于首2048B、原两文档相对链接0缺失、新增TODO/FIXME/XXX为0；当前只剩最终Linux67533和完整规则9130，未提前标done或发布。
+
+- 原67533 Linux最终1012.454s/exit0：Go1.27.4同一只读主树/禁网/2核6GiB、原磁盘scratch/共享cache，相关服务0.470s/管理员0.249s双轮、三包unit,integration vet和全部cmd构建通过LINUX_D8_12_PERIODIC_MINUTE_OK。总耗时是编译/静态/构建组合，不混称测试耗时。专用容器--rm退出，Go临时编译文件自动回收，原scratch回到两历史文件。
+- 原9130完整规则934.406s/exit1，唯一问题是新增Candy回滚夹具在停止检测后接收了不再使用的cfg返回值SA4006；按实际调用改为忽略返回对象、保留错误检查，不加抑制或修改生产。终稿生产/前端及其Linux/Win352/PG38/UI118/Edge56证据未变；另以31667补验该变化的真实PG双轮与仓储vet，11299重跑完整仓储原规则。先前原静态命令失败继续保留，不把“其他无问题”冒称该命令成功。
+
+- 最终31667的真实PG Candy双轮65.375s/2pass与仓储vet4.750s全部exit0；完整仓储规则11299在56.203s输出0 issues/exit0，再独立补跑完整service原规则5.344s同为0 issues/exit0，避免把上一条包含仓储错误的命令当作服务成功命令。终稿4Go路径0b18126f/UI4673f0aa；生产及其已匹配Win352/PG38/Linux输入未变，只移除测试的未用返回对象，保留原失败和终稿专项；UI118/Edge56/构建均匹配终稿。
+- 原12.1.61/任务行及STATE标D8.12本地done，原28项20done/8进行中保持。无新调用/预算额度/Token推测/schema/业务路由，回退保留原计划/预算/计量，只失去本项存前门与原因优先展示。Linux/PG/Redis/浏览器/Vite及lint消费者全部退出，专用Docker/Testcontainers查询无残留，18442无监听，原scratch仅两历史文件；脚本全部stdin，无新源码/构建副本或待清脚本。历史宿主拒删不重试，原web/dist单目录构建复用，未宣称新磁盘释放。随后仅原分支本地提交并同步自有origin，Git HEAD/远程tip为交付身份，不CI/PR/合并/发行/部署；原全局目标继续active。
+
+
+## 2026-12-04 D8.13：定时账号检测的站点与共享 Key 周期归属
+
+- 继承 b5368b2a5／唯一 H 盘工作树与原开发分支，先保存原设计12.1.62合同。本机 Docker 29.1.3 和 Ubuntu WSL 已可用，确认后未全局重启、关停现有容器或改动其他项目数据；本轮仍仅本地修复／提交同步，不CI／PR／发布／生产。
+- 真实 PG 首次新夹具缺 ReasoningEffort，原校验返回 invalid reasoning effort，未构成业务红测；修正夹具后 site/key 两项明确复现：2880 日调用、局部每分钟1次而错误 CanSave。原同快照库存及草稿现在读取最小账号投影，固定原生 OpenAI／Anthropic／Gemini API Key 计划按最终认证和原物理样本下界归集；工具两发、缓存冷暖轮计入，独立判题不借被测账号归属，动态分组／托管／影子／其余协议继续未知。无新表／worker／设置／出站，不增加原全局调用量。
+- 回包升级原 periodic_sites／periodic_credentials 为 version2、billing_v1_and_scheduled，只新增定时贡献及未完全归属计划数。旧前端／旧后端交叉使用时保持未知，不把仅倍率／V1的旧覆盖当新覆盖；后台中英原因同步原位替换，没有第二套面板或计算。内部 Account 投影显式 json:"-"，管理员回包仍不含端点、密钥或指纹。
+- 首 UI 红测3项复现新范围未显示／旧范围误当覆盖。新测试曾因脚本局部字符串替换误改测试变量而编译失败，已原位修正。真实请求交互测试最初漏 Anthropic message_start，且错误假设 Authorization 可被覆写；现用完整原生起始帧，保留原禁止覆写认证头的规则，用允许的 api-key 附加头及畸形原凭据验证多凭据／未知边界，不放宽生产校验。
+- 终稿 Win unit race 相关测试双轮11.436s退出0，含四种原生真实 loopback HTTP与最终预算 SiteHash／KeyHashes逐一核对、额外凭据、不支持／错账号／未来窗口／未知判题、两发及冷暖轮；原首完整 PG 双轮446.415s退出0。随后将 Gemini 默认域字面量改为原 geminicli 常量（值不变），沿最终源码重验完整 PG／管理员 HTTP／FIFO故障恢复，结果待原句柄取得。Windows unit,integration vet 与全部 cmd 构建已输出 WINDOWS_D8_13_VET_BUILD_OK，退出0。
+- 浏览器初两次夹具把 /src/api/index.ts 当 API 拦截，导致首屏超时；捕获失败 URL 后仅将拦截范围改为 /api/v1/，未修改应用或放宽断言。终稿 Edge 中英390／1440×明暗8组合66检查全部通过：32GET／40预演／8保存，8次显式503验证失败撤旧与恢复，零 pageerror／未预期接口；保存重读、旧范围未知及键盘刷新已验。截图仅当前卡片，已目视核对；脚本经 stdin 执行，无新增脚本／源码副本，Vite和浏览器 finally 退出，18442无监听。UI122／API7／词条3共132项、vue-tsc／ESLint均退出0，原单目录 Vite 构建1m2s退出0；既有大chunk／Browserslist／动态导入提示保留，无新增抑制。
+
+- 最终真实 PG／管理员 HTTP／FIFO恢复272.854s退出0：100条pass事件、0fail／skip，含预算与计划并发、全局／站点／Key三种HTTP拒存及调额恢复、创建／更新回滚（含next_run）、草稿负差量／只读／权限／隐私和真实队列故障恢复。原专用 Testcontainers退出无残留。原HTTP日志按事件分块，轻量采集的frames为0，只将pass计数视为本次命令摘要，不把空frames声称已保存HTTP快照；完整HTTP断言实际已运行。终稿5Go指纹749a0f2ab5e0／5UI2f7e6ac8202f；Linux及完整规则仍待原句柄，不提前标done。
+
+- 原完整 service／repository（含子包）unit,integration 规则已输出0 issues／exit0，未用diff／fast过滤、禁用规则或抑制。当前仅 Linux 原句柄17719仍执行；5Go／5UI指纹与Win／PG100／UI132／Edge66相符，未再次修改已验证源码。gofmt与git diff --check均干净，旧 billing_and_v1 在生产前后端实现中为0处，仅保留两条旧回包负例。
+
+- 独立核对后续归属边界：QualityJudgeConfig配置的是GroupID而非固定账号，quality_judge按当前可调度候选选路；JEV在每次尝试重读设置并轮换可用Key及对应base。原计划JSON不证明下一发归属，故本项对其只计原全局调用下界及未完全归属计划，未借被测账号／同站点猜测同Key。后续需从完整候选集合或实际发送证据设计共享约束，仍归原D8父验收。
+
+- Linux原句柄17719最终exit0：Go1.27.4、Ubuntu WSL、同一H主树／原模块和构建缓存／禁网／2并发，相关unit双轮0.542s、unit,integration vet和全部cmd构建输出LINUX_D8_13_TEST_VET_BUILD_OK。此前较长无输出阶段为跨文件系统加载／编译，已观察到各阶段Go子进程推进，没有重启整机／WSL／Docker或另起源码副本；不把总等待时间混称测试执行时长。Win实际请求交互／race与PG100、UI132／Edge66及完整规则0均匹配最终5Go749a0f2ab5e0／5UI2f7e6ac8202f。
+- D8.13在原12.1.62／原任务行及STATE标本地done，原28项20done／8进行中保持。无迁移／新探测／路由策略，回退原应用保持计划、预算、计量，仅失去此归集／存前保护；未知判题／分组及托管不被补成已知或严格资格。仅同步原自有开发分支，CI工作流仅手动触发、发行push只针对production，本轮不触发任何工作流／PR／合并／生产。
+- 资源分类沿原位置：当前前端构建复用backend/internal/web/dist（既有输出／拒删边界保留），Go／模块及Vite依赖为可复用缓存；原外部证据目录只增加最小PG摘要、浏览器摘要和两张卡片截图。脚本均stdin，无临时源码／应用／镜像副本。隔离PG／Redis／Ryuk、浏览器／Vite及Go消费者已退出，原Go编译scratch自动回收；不删除其他项目、历史拒删路径或共享缓存，也不宣称新磁盘释放。交付身份按Git HEAD与origin分支tip核对。
+
+
+## 2026-12-04 D8.14：动态 LLM 判题的共同站点与凭据下界
+
+- 继承 f52fefbe1／原唯一H工作树和开发分支，原STATE下一项即动态判题／分组scope；前项D8.13已完整提交同步，属于实质进展。先写原设计12.1.63及任务行，再复现局部容量漏报。本轮仅本地开发／提交同步，不CI／PR／生产；不索取新凭据、不改检测选路／预算额度／schema。
+- 首真实PG两项红测明确复现：被测OAuth账号的每日2880次答案＋2880次普通LLM判题，判题组两个API Key账号共享站点或Key，局部RPM1仍错误CanSave。原同快照库存／草稿现有界读取判题组全部未删除成员的超集，不按当前暂停／冷却／模型限制偷缩候选；逐被测账号排除自判后，站点及最终凭据分别取所有成员共同必经的下界。不同候选的特有Key保留未知，JEV／托管／不支持路径及截断不补成已知；原全局物理调用数不增加。
+- 原身份解析复用同一固定原生构造。仅本次编译按组对象／判题模型缓存成员计数，查询时减去各自被测账号，不将第一个计划的排除对象借给其他计划；下一次编译重建缓存，不写组／账号／配置。10000计划×10000成员的原编译入口基准1轮30.3656ms／18580264B，已计480000日调用；不是网络／DB或生产SLA。实际原QualityJudgeService两次loopback发送验证首失败后备用成功，共同site／Key均与真实预算身份对应，账号槽位／预算结算全部释放。
+- Win相关unit双轮race5.602s退出0，含共同站点／Key独立、额外Key交集、未知／自判／错组／截断／JEV、判题模型独立、零窗口、缓存重新编译及三种真实HTTP备用路径。新PG专项15.111s与HTTP判题专项16.797s均退出0；新增快照夹具首次因UNION参数推断成text失败，已显式bigint修正，未放宽生产SQL／断言。最终扩大PG／FIFO／HTTP及完整静态／Linux沿原句柄执行，未提前标done。
+- 后台原贡献行文字改为“定时检测（含已确认判题）”，沿原version2／billing_v1_and_scheduled汇总下界，不增API／卡片／配置，不把旧v2未归集判题当完整覆盖。首UI红测2项确认缺新文案；终稿125项（原面板122＋词条3）／型检／ESLint退出0。Edge中英390／1440×明暗8组合82检查通过，32GET／40预演／8保存，8次显式503，零pageerror／未预期接口；覆盖拒存／修复／重读、未知及旧范围、键盘刷新与失败撤旧。为隔离前端交互的API夹具，不代替真实PG／后台验收；脚本stdin执行，浏览器／Vite finally退出。
+
+- 最终扩大真实PG／管理员HTTP／FIFO故障恢复317.108s退出0，107条pass事件、0fail／skip；包含判题共同站点／Key、暂停成员未知／软删除恢复、同快照成员改Key的repeatable-read隔离、10001成员截断保留未知、五种原HTTP容量／权限／CAS／草稿负差量及零探测零计费。后续只扩展原并发测试为day／judge_key两种，生产及其PG107输入未变，专项三轮／仓储静态和Linux最终检查待原句柄。不把原辅助编辑命令cwd错误后实际跑出的旧版并发用例当新judge_key验收。
+- 终稿UI原单目录Vite构建1m4s退出0，保留既有大chunk提示；前端三路径7af6e8f0f90a输入未变，125项／型检／ESLint与Edge82匹配，截图已目视核对。Windows unit,integration vet／全部cmd构建已输出WINDOWS_D8_14_VET_BUILD_OK。当前仅最终Linux／完整规则及新增并发专项未取结果，不提前标done。
+
+- 最终新增day／judge_key原并发专项三轮30.083s及仓储vet输出JUDGE_CONCURRENT_BUDGET_PLAN_OK／exit0：原预算锁确保两项各自合法的计划扩张／Key缩额只提交一侧，读回重新编译可保存。两包完整unit,integration规则原句柄29742输出0 issues／exit0；随后只扩充上述测试文件，最终完整仓储规则39800再次输出0 issues／exit0，未用diff／fast过滤或抑制。终稿5Go da76aede72b7／3UI7af6e8f0f90a。
+- Linux原句柄93238最终exit0：Go1.27.4／Ubuntu WSL／同一H主树与模块和构建缓存／禁网／2并发，相关unit双轮0.596s，unit,integration vet与全部cmd构建输出LINUX_D8_14_TEST_VET_BUILD_OK。后续仅仓储并发测试改变，沿最终源码补该包Linux vet，不重复生产源码未变的构建／服务测试。Win／PG107／UI125／Edge82及静态输入对应各自范围，不把源码／夹具证明说成生产通过。
+- 原12.1.63／原任务行及STATE标D8.14本地done，原28项20done／8进行中保持。后续沿gatewayPelicanGroupRouter实际复合产品／供应调度候选及JEV原轮换设置继续核对，不将普通判题超集直接用于分组答题或自动准入。无迁移，回退保留计划、预算及计量，失去此判题共同维度保护和新解释；不授予模型真／完整scope或生产资格。
+- 资源归属沿原目录：本次脚本全stdin，隔离PG／Redis／Ryuk及浏览器／Vite均退出，编译scratch在消费者退出自动释放；前端构建复用backend/internal/web/dist，保留已记录历史拒删边界和共享Go／模块／Vite缓存，无源码／应用／镜像副本。外部原证据目录仅本项PG摘要、浏览器摘要与两张卡片截图；未清其他项目／旧拒删目标或宣称新磁盘释放。随后仅原开发分支提交同步自有origin，不CI／PR／合并／发行／生产。
+
+- 最终补验原句柄67072输出LINUX_FINAL_CONCURRENT_FIXTURE_VET_OK／exit0，对应新增仓储并发夹具的Linux unit,integration静态输入；无新代码变化。原测试容器、Vite／浏览器、Go／lint消费者已退出，单工作树及任务scope未变，精确路径暂存后提交同步，Git HEAD／origin tip作为最终交付身份。
+
+
+## 2026-12-04 D8.15：JEV 同快照共同归属与局部预算零发送换 Key
+
+- 继承5365019e2及原12.1.64合同／唯一H主树和开发分支，15个未提交路径均为本任务；index无暂存、无冲突或活跃子agent，不建副本。恢复时用户允许Docker／WSL修复，实际Docker29.1.3及Ubuntu已运行可用，故未全局重启或清空数据。沿原进程／缓存验证，只做本地修复／提交同步，不CI／PR／生产。
+- 原真实PG红测repository16.620s／exit1明确复现site和key两种漏报：每日5760次需求中JEV共同局部归属消失而错误CanSave。原实际判题配置与同快照编译现共用ParseQualityJevConfig及SystemOneURL：完整Key池的共同站点与最终凭据分别归集；逐Key地址、官方默认、去重／规范化、混合维度及未知／停用／缺配置不借被测账号，不增加原全局调用下界。原Settings各保存入口与计划／预算共用事务锁和存前门，拒存整笔回滚，明确关闭保留修复通道；无新表／配置／出站。
+- JEV本地明确预算拒绝且未实际准入才跳过本轮同Key或同站点；另选独立Key不消耗原最多3次物理尝试，不冻结供应Key或改审计状态。每轮重读原配置，原URL／代理／认证／预算仍经过；全局／协调／租约结算错误或已准入的同形错误停止，取消／轮换／变更有界，已发或不确定请求不借零发送规则重放。首聚焦fixture缺strings导入编译失败；另same_site夹具误加第四个候选导致正常轮换不同于断言，修正候选集合后保留同站点不再Acquire及独立备用断言，未修改生产轮换规则或弱化断言。
+- 终稿Win原相关unit双轮race退出0：754条pass事件、0fail／skip，service9.438s／repository1.235s；原真实PG／管理员HTTP／FIFO故障恢复398.779s退出0，141条pass、0fail／skip，含共同scope、设置六入口／CAS／并发原子回滚、快照／草稿、拒存调额恢复、权限／隐私和实际JEV loopback HTTP。真实局部拒绝后仅独立候选一发、只记5实际Token／唯一预算、耗尽零发送、修复恢复及0下游账单已验，不是生产供应商证据。
+- 原UI132项／vue-tsc／3路径ESLint退出0；单目录Vite构建47.06s退出0，保留既有Browserslist／动态导入／chunk提示，无新抑制。Edge中英390／1440×明暗8组合82检查通过，32GET／40预演／8保存、8显式503故障撤旧／恢复、旧范围未知／键盘／重读，pageerror和未预期API为0。API边界夹具仅验证原Vue/API/CSS用户交互，不冒充真实供应商或生产；两张最小截图已目视核对，stdin脚本、浏览器与Vite均finally退出，18442无监听。
+- Win两包unit,integration vet及全部cmd构建输出WINDOWS_D8_15_VET_BUILD_OK／exit0；终稿10Go指纹e1d7611a1806／3UI84b3d8ff7080，格式及git diff --check干净，原两文档相对链接0缺失。当前仅完整规则86088及Linux原10739待收尾，后者相关unit双轮service3.253s／repository0.229s已输出成功；未提前标done或部署。原28项20done／8进行中不变，D8完整scope／跨通道公平／严格混版及供应商／身份父验收继续开放。
+
+- 完整service／repository（含子包）unit,integration原规则86088最终输出0 issues／exit0，无fast／diff过滤或规则抑制。补验原分组删除并发保护双轮真实PG10.568s与管理员审核引擎／逐Key地址／本地准入503双轮race1.449s退出0，输出MODERATION_GROUP_CONFIG_COMPATIBILITY_OK；不把模拟设置仓储的handler测试冒称真实PG。源码未再改变，终稿Go／UI指纹保持；当前只余Linux10739最终vet／build，已经观察到原go vet子进程实际推进，未重启等价验证。
+
+- Linux原10739最终输出LINUX_D8_15_TEST_VET_BUILD_OK／exit0：Go1.27.4／Ubuntu WSL／同一H主树及原模块／构建cache／禁网／2并发，相关unit双轮service3.253s／repository0.229s、两包unit,integration vet及全部cmd构建均通过。长时间无输出阶段已核对原vet／compile子进程推进，未重跑整套、创建Linux源码副本或更换镜像。最终静态／Win754／PG141／UI132／Edge82及两平台构建均对应终稿指纹。
+- 原12.1.64／任务行及STATE标D8.15本地done，原28项20done／8进行中保持。无迁移，回退原应用保留计划／预算／计量／审核设置，但恢复原JEV容量漏报及局部预算提前退出风险，不宣称安全混版或生产加载。本轮只按继承授权提交并同步原自有开发分支，不CI／PR／合并／发行／部署；后续继续动态分组候选scope与完整跨通道／多节点公平，不把共同下界外推候选特有维度、严格模型身份或自动入池资格。
+
+- 交付前资源复核：本轮Go编译go-build目录0、活跃Testcontainers0、18442无监听，浏览器／Vite／Windows检查及WSL原命令均退出；旧Created／Exited未知容器和历史宿主拒删边界未动。原web/dist为唯一复用构建输出（已知拒删边界保留），Go／模块／前端依赖为可复用缓存；原evidence目录仅本项unit／PG／browser最小摘要及两张卡片图，无新增脚本、源码／环境／镜像副本，不宣称额外磁盘释放。完整原位diff无冲突或新增TODO／FIXME／XXX，相对链接0缺失；交付身份由最终Git HEAD与自有origin分支tip核对。
+
+
+## 2026-12-04 D8.16：分组后台检测的局部预算零发送重选
+
+- 上一轮D8.15已实质交付2c0902a23／origin同tip，唯一H主树、开发分支和index干净；沿原D8动态分组／公平验收继续。源码发现runSample对任何预算延期均提前返回；普通LLM／JEV已处理独立来源，但分组后台缓冲样本尚未处理。先保存12.1.65合同和任务行，不引入业务流重放、另一个调度器、设置／schema或源码副本。
+- 首unit四种局部scope全部明确红测，service1.443s／exit1：100个零发送候选后独立可用第101个仍返回deferred。真实PG／Redis／原网关／原生HTTP红测repository15.500s／exit1，Key与站点两例同样错误延期，实际备用一发断言未通过；不是构建或夹具错误。原生生产者以QualityJudgment的answer_budget_deferred unknown包裹本地预算错误，不是实际判题；不能用默认false的已准入标记或纯文字推断零发送。
+- 原ScheduledTestResult仅增加本次原生本地错误窗口写入的私有零发送证明，默认缺失不放行；它不序列化、不存历史、不授予模型证据。runSample只在明确局部范围、原生证明、无实际准入／部分答案／真实判题／取消时排除本轮账号并继续原调度器；拒绝不占三次物理尝试，全部局部拒绝保留结构化延期与原失败历史。独立拒绝扫描10000有界／重复路由释放退出，全局／租约／协调／结算及已发后不确定结果停止。原组／模型／利润／资格／并发选路继续由原gateway负责。
+- 当前聚焦Win29133与真实PG3931仍沿原句柄执行；后续补拒绝／未知／部分及判题／物理上限／取消／扫描边界与原多进程回归，不提前标done。原28项20done／8进行中和D8完整候选归属／跨通道公平／多主机／严格混版及生产继续开放。
+
+- 初聚焦unit双轮race1.223s通过，扩大原相关Win双轮race10.671s／1472条pass、0fail／skip；真实PG专项Key和site已完成独立备用／耗尽／重建调额恢复。中间真实扩大命令243.297s／exit1，11pass／2fail（含包级fail）；原轻量采集只保留末尾，丢失早先失败测试名，不将此命令当通过。沿终稿变化补跑时保留逐测试名／失败块，继续定位而非假称原失败已排除。
+- 中间PG双轮19.979s失败的判流原因已静态定位：新loopback夹具的response.completed多一个右花括号，独立JSON解析给出Extra data；原位修为有效终态，四条SSE均解析通过，保持原严格判流而非放宽产品。原漏备用红测仍独立成立。原helper在新增第二调用点后抽取复用，未复制应用／出站器。
+- 补审发现原cost收尾把明确零发送的候选记成未知费用，新增all_local反例1.771s／exit1（CostUSD意外nil）。仅在本次私有零发送证明／未准入／无输出／usage收集器空时保留已知零，不计为缺失usage；实际发送或不确定边界仍按原成本收集。跨零发送候选后的耗时改记原总elapsed，不拿最后一条耗时冒充全过程。终稿因此再验相关Win／PG／Linux／静态；原先构建只作中间证据。
+
+- 最终5Go路径指纹95e4dc766614（排序路径NUL＋LF内容）；Win5332／PG52093在该输入启动，采集同时保留失败测试名和断言块，避免中间轻量tail丢失原因。Linux原7352在cost反例写入／生产修复前已开始编译，service3.450s失败、handler0.321s通过，整条exit1；它不构成终稿生产证据，原46463以终稿固定输入重验并结构化保留失败。此前Windows vet/build亦是cost修复前输入，仅作中间证据，终稿另补原范围。
+
+- 终稿扩大PG203.382s／exit1已保留精确失败：新组Key／site及重建恢复、100计划独立进程、V2/V3轮转、原历史隔离和定时耗尽恢复均通过，唯一失败TestQualityMonitoringBudgetPostgresNativeWSAndRestart预期6、实际7。独立诊断命令repository13.634s／exit1证实token拒绝时真实handshakes=2／frames=2，账本calls=4／tokens=4／active=0；旧夹具误假设原生连接探测必复用首socket。未改生产WS／放宽预算，原位改断言为每次真实握手＋生成帧与账本严格相等，恢复相对增加1握手＋2帧／3calls、实际Token8和redirect每握手唯一计量；保留generation耗尽零帧、独立实例全局耗尽零握手、重建／redirect隔离和槽回收。此前中间失败保留，不把修夹具冒称修了生产WS重复调用。
+
+- 最终相关Win原5332双轮race11.295s／1472条pass事件、0fail／skip退出0，包含新增已知零费／全elapsed、100候选及10000有界、私有证明拒绝JSON、部分／判题／全局／租约／物理三次边界。生产三路径未再修改；后续仅原WS仓储夹具改变。原完整规则13497输出0 issues但随后timeout／exit4，明确不是成功；该输入还早于最终费用修复。已在原进程结束后沿同一完整规则、warm cache与GOMAXPROCS1／30分钟上限补验，未禁规则／跳过或设diff过滤。Linux原46463仍是终稿生产输入，正在编译推进，新的WS夹具另需该包vet。
+
+- 最终原12643修正原WS物理计量断言后，真实PG／Redis／原生WS与组HTTP重建恢复三轮repository53.419s／exit0，12条pass事件／0fail／skip；严格核对每真实握手／预热／生成帧及实际Token，不把已拒绝生成的前置握手漏账。生产输入未改，复用原52093已完成的11项组／100计划独立进程／V2/V3／历史及耗尽恢复证据，整条52093 exit1仍保留，不改成整包通过。最终6Go指纹e5f11504941d；尚余Linux46463／完整规则72709及终稿Windows vet/build。
+
+- 收尾仅改原MaxAttempts注释为“supplier request attempts／不含已证零发送拒绝”，删除旧“最多可尝试三个账号”的失效描述；无执行代码变化，原Win1472／PG11与最终WS/组12三轮证据保持对应行为，不重复相同回归。6Go总源码指纹随后按最终文本重算，vet／构建和原完整规则继续原句柄收尾。
+
+- 最终Windows原44494输出WINDOWS_D8_16_FINAL_VET_BUILD_OK／exit0：service／repository／admin三包unit,integration vet及全部cmd构建完成；行为输入与Win1472／PG组11／WS/组12一致，最终仅原注释文本更正。6Go最终文本指纹b111a5771db0，前端、schema和实际探测规则未变，不重复未变UI检查；原Linux46463及完整规则72709仍live，不提前交付或标done。
+
+- 最终Linux原46463输出LINUX_D8_16_FINAL_TEST_VET_BUILD_OK／exit0：Go1.27.4／Ubuntu WSL／同一只读H源与模块／Go cache／禁网／1并发，相关服务及管理员双轮1512条pass事件、0fail／skip，三包unit,integration vet与全部cmd构建通过（admin0.307s）。较长总耗时为跨盘加载／编译／vet／build，不作请求／单测SLA；无新源码／环境副本。真实PG／Redis／原网关／HTTP／WS均已结束清理，当前仅原完整规则72709在途，未把前次timeout后的0 issues当成功。
+
+- 原完整规则72709长期CPU推进但working set约4.31GiB／private4.34GiB贴近4GiB软限制，宿主尚余11.49GiB可用，尚无新诊断；内存压力为本次待验证原因，不能据此推广所有lint慢的原因。明确影响范围后，仅核对PID196276／完整命令／2026-12-04T22:14:07.6992400+08:00／无子进程，停止本任务该消费者（原句柄exit-1，非通过）；首身份检查因秒级时间未含毫秒不匹配而无操作，随后按同一秒区间与命令核对，未终止别的进程。原完整规则／同一cache改6GiB／2并发沿36468验证，不禁规则、不分diff或跳过失败；最终其余Win／Linux／PG证据不重复。历史宿主拒删／其他项目／共享cache不动。
+
+- 6GiB合并规则36468仍贴近软限（working set6.48GiB／private6.51GiB），未得到终态诊断；不把它称通过或据单次内存样本确认根因。为降低同时驻留的分析图，仅按PID304548／命令／2026-12-04T22:34:33所在秒／无子进程核对并停止原消费者，改原全部service/...和repository/...先后串行执行完整unit,integration规则，原并集覆盖与规则完全保留，不用fast、diff、新抑制或排除文件。Win／Linux／真实PG行为证据不重跑，应用源码及最终b111a5771db0指纹不变。
+
+- 串行service原13156仍working set6.36GiB／private6.40GiB贴6GiB限，宿主可用8.4GiB，说明“只拆包即可解决”未获证实。核对PID95688／service完整命令／同一创建秒／无子进程后停止，原句柄exit-1；将同一串行完整规则原位改10GiB／2并发（终止旧进程释放约6GiB后保留宿主余量）沿65270执行，不另开并行重型进程、规则／检查并集不变。此处记录为验证环境调优，非源码失败或通过，最终行为和输入不变。
+
+- 最终原65270退出0：相同完整unit,integration规则先service/...后repository/...串行执行，二者分别输出0 issues、FULL_RULES_SERVICE_OK与FULL_RULES_REPOSITORY_OK；10GiB／2并发使完整检查最终闭合，未缩小两包并集或规则／新增抑制。原4GiB超时、6GiB及拆包中止均保留，不因最终通过否认成本或把一次观测外推通用内存要求。行为与最终6Go b111a5771db0匹配；无前端／schema变化，复用原未变UI证据，不伪造本轮生产或供应商实际调用。
+- 原12.1.65／任务行及STATE标D8.16本地done，原28项20done／8进行中保持。局部零发送备用、费用／计量、原调度约束与独立进程恢复已验，不代替完整动态组共同归属／跨通道公平／多主机／严格混版、模型身份和实际供应商缓存域。旧应用回退保留计划／结果／预算／费用数据，但失去局部零发送重选和已知零费用保护，旧节点不受新规则保护。沿继承授权只提交同步原自有开发分支，不CI／PR／合并／发行／生产；以最终Git HEAD／origin tip核验交付身份。
+
+- 收尾资源核对：所有本任务Go／lint／WSL消费者退出，原Go编译scratch的go-build目录0、活跃Testcontainers0，无新浏览器／Vite／源码副本／环境／镜像或临时脚本。原最小evidence增加unit／PG／WS-组／Linux四个结构化摘要，保留失败测试块和原日志；共享模块／构建cache及旧回滚材料保留，历史Created/Exited未知容器与宿主拒删目标不动。无新增TODO／FIXME／XXX或冲突标记，原相对链接0缺失；任务源码精确路径暂存，不混入外来变更，不宣称额外磁盘释放。唯一H工作树／无stash，交付后按原分支HEAD／origin核对。
+
+
+## 2026-12-04 D8.17：普通 LLM 判题局部重选的物理准入证明
+
+- 继承efe58ea2c／自有origin同tip，原唯一H工作树／开发分支／index干净。上一轮D8.16实质交付；沿原D8候选scope继续检查，确认动态分组简单模式／复合路由／中性gateway候选不等于普通判题组成员全集，不凭account_groups伪造共同归属。原普通LLM只按局部延期scope继续换号，未检查本轮物理准入或本地记录；先保存12.1.66／原任务行后复现并修该实际安全缺口，不换业务运行模式或添选路器。
+- 首unit四scope×四边界16叶例中12项明确红测（service0.739s／exit1）：已准入、同形错误缺本地记录及部分输出都错误换至备用并返回correct；零发送4项对照通过。新增真实PG／WS握手后局部耗尽与调额重建恢复原23949仍运行，先取原红测结果后改生产。无新schema／设置／永久证明或HTTP字段，只用原每候选预算上下文。
+
+- 真实PG红测原23949 repository13.958s／exit1：key与site两例均在WS握手后生成被局部预算拒绝，却调用独立备用并返回correct。原位保留每候选的budget上下文到适配器返回后，读取原本地错误／admitted／输出决定是否零发送；本地协调错误优先于适配器吞错或返回内容。未扩大账号清单、改变判据／TTL／普通供应商失败重选或JEV路径。原依赖计数fixture补真实本地record，而非仅造同形错误，保留独立成功／历史延期计数断言。
+
+- 第一版仅观察外层attempt记录的修复不充分：unit原71861中真实原生HTTP零发送的key/site两例双轮失败（0.301s），PG原56733双轮WS仍误通过（19.237s）。沿实际调用定位TestPelicanAccountConnection会再次qualityContext，内层物理记录与外层不同；不是预算仓库或期望错误。原runQualityJudgeRequest在同步返回defer内仅汇总本次内层真实admitted／本地error到对应外层attempt，保持各候选／直接调用和延迟后台dial隔离，不全局复用qualityContext或抑制回归。原PG测试同时覆盖HTTP实际零发送独立备用及WS前置握手已发止选，沿相同fixture原位扩展，不换源码副本。
+
+- 终稿原位收尾保留原cancelAttempt的defer与槽释放，读取证明后再取消，异常返回也不遗留30秒上下文；新增虚拟时钟单次30秒到期不换号，以及适配器吞本地error／部分输出／全部局部拒绝／取消边界。终稿4Go指纹118a9ca6fa43，当前原63994／13656仍是中间命令，最终deadline／收尾输入另跑原相关回归；不把中间绿测当终稿证据。
+
+- 撤回前述PG红测的因果解释：检查扩展HTTP版出现1次适配器调用即成功，定位mustCreateAccount把Priority0改50，备用10先被选中；原23949／56733／13656都未按所宣称的“第一账号握手后重选”执行，保留其失败但不当成物理重放证明。unit12个直接边界红测仍有效。将本夹具优先级改为1／11并在测试前断言真实仓储账号顺序，随后用原HEAD的单个quality_judge.go原位重放、finally恢复最终文本来获取正确PG红测，不建副本／worktree／stash、不覆盖其他文件。
+
+- 正确候选优先级／真实仓储顺序断言后，基于原HEAD的原位PG反例91063在repository13.290s／exit1明确复现key与site的已握手重放；两例都实际进入第一账号WS后又调用备用。首基线命令因新增loaded,err与后续:=重复定义在编译期失败，改为赋值再验，未算业务红测。finally输出FINAL_JUDGE_SOURCE_RESTORED且仅恢复本任务quality_judge.go的最终文本；无副本／stash／worktree。先前错候选PG因果解释保持撤回，以本次有效红测作物理证据。终稿已原位启动原unit与四路径WS/HTTP双轮验证，最终原静态／双平台随后验。
+
+- 再次撤回PG91063的“已WS握手后局部耗尽”解释：原21718带物理计数显示handshakes1／frames0／backup1，但Dependency.FailedCalls1／BudgetDeferredCalls0；原测试服务只在availabilityProbeSnapshot存在时走WS，普通判题没有该上下文，实际向WS接收器发送HTTP而被明确拒绝，随后正常备用重试。该测试不能证明预算误重放，原错误前提及失败原样保留，不改生产测试路由迁就夹具。原位替换为原生HTTP适配器的受控多调用夹具：前置GET和真实生成都走同一真实HTTP／SQL／最终Key，每一发送可计数；同时保留普通HTTP零发送备用对照。此夹具验证扩展适配器合同，不冒称当前原生WS判题路径存在；D8普通WS能力观察保持边界。首unit12个错误重选／缺证明／部分输出反例仍成立。
+
+- 多调用HTTP夹具首轮21629仍失败（33.618s）：原适配器实际调用DoWithTLS，即使profile为空，嵌入的原方法绕过仅覆盖Do的前置调用；它同样未构成生产修复失败。夹具现同时覆盖Do及DoWithTLS、同一函数回调原真实方法并保持profile／代理／账号参数，抽取两调用点共享的前置流程，增加实际preflight计数先验断言；原生产代码不因夹具错误再改变。后续只按真实物理结果验证，不凭失败文本直接确认根因。
+
+- 正确多调用HTTP夹具78739双轮真实PG／HTTP repository39.241s／exit0，四种key/site×前置已发/零发送组合及重建调额恢复全部通过：已发前置不请求备用，零发送继续独立候选，账本逐实际GET/POST精确相等、Token5/10、active/pending0、整账号行不变和零下游账单。该夹具通过同一原HTTPUpstream／SQL／原生判题链，非真实供应商或生产WS路径；原JEV/WS回归另验。无新出站策略、schema／设置或公共DTO。
+
+- 原终稿Win10262相关服务／管理员双轮race已exit0，2668条pass事件、0fail／skip（admin1.236s），包含四scope零发送／已准入／缺记录／部分／吞错／取消／全拒绝、单次期限／panic收尾及原质量／预算／调度回归。生产未再改，仅原物理夹具修正；终稿4Go d74409b6ce17，结构化原unit摘要保留最小结果。扩大真实PG／BPS／WS／JEV／共同scope和FIFO恢复双轮已按终稿启动，不拿fixture通过代替生产或严格身份验收。
+
+- 扩大真实PostgreSQL／原生HTTP、WS、BPS、JEV、共同scope与FIFO故障恢复双轮退出0：58条pass事件、0fail／skip，repository179.375s，结果为d8-17-postgres.latest.json；原WS恢复测试确已包含两轮，不额外复跑同输入。Linux原60276最终输出LINUX_D8_17_TEST_VET_BUILD_OK／exit0：同一H主树、Go1.27.4、禁网／2并发／原缓存，相关双轮2668pass／0fail／skip、三包vet和全部cmd构建通过。Windows vet／全部cmd构建亦exit0；没有将这些本地证据当成生产加载或供应商身份。
+- 完整静态首用全局golangci-lint-v2.9.0／Go1.26工具退出3（低于仓库Go1.27.4），未改模块版本或规则。沿既有H:/Root/DevCache/tools/golangci-lint-v2.15.0.exe／Go1.27.4跑三包及子包unit,integration完整规则，终稿原42421退出1，实报errcheck未检查测试类型断言和QF1011冗余接口声明两项；原位改为既有assertions.Type及推导返回接口类型，只改测试，无抑制／diff／fast过滤。生产源码未变，原Win／Linux／PG证据保留；最终测试输入4Go269d2661fc21，原89017补相关unit双轮race及真实PG物理专项，原82792完整规则收尾，未提前标done。
+
+- 测试静态修正后原89017最终exit0：相关unit双轮race/service1.306s、132条pass，物理PG专项repository22.755s／5pass、0fail／skip；原82792三包及子包unit,integration完整原规则最终0 issues／exit0，无过滤／新增抑制。双平台生产源码9a736d5c458d未变，最终4Go269d2661fc21；原Win2668／Linux2668／PG58证据按各输入保留。12.1.66／原任务行及STATE标D8.17本地done，原28项20done／8进行中不变；完整scope／跨通道公平／多节点／严格混版和生产仍开放。
+- 本轮恢复时Docker29.1.3／Ubuntu已启动，保留所有其他容器／镜像／卷与现有Windows数据库；未执行全局restart、reset或清理。原PG／Redis／Ryuk均退出，完整静态退出后自有Go scratch由命令自动清理；共享cache、旧宿主拒删路径与为已批准D3.2.12复用的单个v6参考输入保留，后者为新父任务在读研究材料而非垃圾。无源码副本／新worktree、schema／依赖或前端变化。随后仅沿原自有开发分支提交同步，不CI／PR／合并／发行／生产。
+
+
+## 2026-12-05 D3.2.12：用户批准原位升级 ModelTrace v6
+
+- 上一项D8.17已提交0f0610fe2并同步自有origin同tip、工作树干净；用户明确选择原位升级ModelTrace v6，选型等待解除，独立身份基线/插件计量不随之关闭。先更新原12.1.48/D3.2.12任务行与STATE再改代码；仍单H工作树/原开发分支，不CI/PR/生产，不加Python线上运行时或独立SDK出站器。AIGC Radar命中xqy2006/ModelTrace/MIT（AIGC Radar · aigcnews.cn）；细节复用09a0ae5和原v6-portability数值材料，GitHub固定树补核bank/engine路径，无新clone。旧研究clone仍停6cd4a8f且未修改，不误当v6；新版原始引擎仅内存/单个任务scratch编码参考，完工回收。
+
+- 原09a0ae5源码/库hash复核后，先建立15类完整数值向量（公开参考一题、固定随机、常数、递增四输入）与原七组packet参考，数据在原modeltrace/testdata，且保留旧astra-reference.json来源6cd4a8f，不改写样本出处。Go原位移植Float64/Float32/Int32/逐行Int8/Int16张量、Taboo/Grammar/Sparse/分布/几何/Markov/Chunk/CDF/Lexical/AR-Fisher和PV/VMF/KRR/PL/近亲修正/选择性拒判；逐层对照及七组全部known/conditional/raw/Unknown和decision/reason通过。旧featureArtifact/投影评分/旧bank已删，线上无Python/NumPy/SDK/新出站器，仅开发参考使用原已装NumPy。MIT改用09a0ae5原许可证；包未扩出原目录。
+- 中间完整旧包测试24464退出1，明确暴露旧18模型/hash及“样本提交等于新bank”的过时断言；修为22模型/新hash且保留旧样本原提交，不将旧失败当生产缺陷或隐藏。原包双轮race2766与服务拒判反例80455、UI相邻30022在跑；服务当前尚未接入v6拒判，不能把核心数值通过说成已完成服务/页面验收。原28项20done/8进行中保持。
+
+- v6服务拒判反例80455明确退出1：三种reject均被旧assessment归为closed_set_only/不同候选；原位接入算法版本和选择性原因后，unknown不记单题分歧、拒判不形成模型不匹配、旧算法不复核。原52431相关服务/管理员双轮race退出0（service40.705s/admin1.191s）。原包2766双轮race10.994s通过；扩大为31个packet（全355值、1050长窗口和22标签固定种子边际合成）后20375双轮race44.760s通过。每组已知/条件/Unknown/原始分数和接受/拒判逐项比较，不把合成输入当真实供应商或独立准确率。
+- 原UI73488初报1失败/62通过，定位总概率与第一候选不一致仍显示参考达标；原位加同一候选/主摘要一致性，87046最终63测试、5路径零警告ESLint和vue-tsc退出0。浏览器首次80279未挂载组件：独立HTTP对照证明Vite在后加middleware前已将路径重写到index（after fixture=false/originalApp=true；configureServer前置 fixture=true）。仅修验证入口，未改业务路由；79459在真实Vue/API/CSS边界夹具上中英390/1440×明暗8组合132检查/48POST、pageerror/额外请求/控制台错误均0，保存重读不额外请求、拒判/缺字段/旧算法/503撤旧与恢复通过，两张截图已目视。目视发现重复拒判文案及3/3历史误标未完成，已原位去重并改“单题未归因”历史标签，34876按新输入重验类型/单测/构建，浏览器随后刷新同路径证据；不冒称生产或真实供应商身份。
+- 既有真实PG预算专项53685双轮退出0：repository29.480s、6pass/0fail，站点/Key共享额度、重建恢复及实际物理计量保持。核对新提交fingerprint.py发现题目空间已改308–342且五类措辞轮内无重复，原位将Challenges同步该固定算法，仍3次无补题/同账号/原预算，MinimumNumbers不变；原包与服务采样专项待最终复验，不将前一采样输入的绿测外推。本次核心完整规则93587仅报一条PV选择权重的QF1003，已等价改tagged switch；84695后续跑完整规则，不加抑制。
+- 用户已授权清理本任务scratch，但宿主在命令创建阶段拒绝Remove-Item（blocked by policy），整条未执行；后续只读确认H:/Root/DevCache/tmp/sub2api-go/modeltrace-v6.reference.b64=117269B及modeltrace-v6.bank.json=2907636B，共3024905B仍在。二者已无消费者且可重建，实际释放0B；不换工具重删或移动绕过，释放方为用户/宿主解除限制。浏览器mjs另属原79459已退出的验证代码，尚待正常收尾，原历史拒删/其他项目缓存与数据均未动。一次债务扫描错误包含base64 bank而误中XXX并打印大行，不是代码债务证据；后续仅扫描Go/TS/Vue的独立标记与冲突，不改bank或隐藏真实检查。
+
+- 最终采样输入92412已退出0：包原metadata/三题唯一性/共享不可变并发三轮race2.746s、原服务全部ModelTrace双轮race43.404s、管理员1.177s，新增采样实际PG预算恢复单轮21.016s通过。先前53685原采样双轮PG29.480s/6pass保留。Linux30693同源原包/服务/管理员双轮5.064s/3.945s/0.311s、四包vet和全部cmd构建已exit0；最终只因官方题目空间发生变化，49780补原包双轮/包vet/全部cmd，不重复未变服务全套。
+- 最终前端88256退出0：新增空/缺失候选与家族等4边界后67项、五路径ESLint --max-warnings=0及vue-tsc零错、唯一原web/dist的Vite构建1m3s通过。保留原Browserslist/动态导入/chunk及child_process警告，未升级依赖或加抑制。真实浏览器第二次42024和最终保护前78945均132检查/48POST/0错误；按null候选新反例扩原同一stdin脚本到38024补最终用户流，动态脚本/Edge/Vite均finally退出。浏览器边界夹具不代替真实供应商模型/生产加载；原设计的严格身份/自动准入仍开放。
+
+- 最终84695完整原规则包/服务/管理员及子包、unit,integration、无fast/diff过滤/规则抑制，输出0 issues／exit0；Windows四包vet/全部cmd输出WINDOWS_MODELTRACE_V6_VET_BUILD_OK。Linux49780最终包双轮3.781s/包vet/全部cmd输出LINUX_MODELTRACE_V6_FINAL_SAMPLER_OK／exit0，原服务/管理员输入复用30693。本地核心最终12Go25f2005435ea/UI5路径8ed3b95e772c；前端88256的67项、类型/静态和构建匹配该UI输入。38024在最终UI的null候选新增观察上148检查/56POST、8组合、0pageerror/额外网络/HTTP/console错误通过，两张最终截图已目视复核，重复拒判文字和历史“未完成”已消除。
+- 本轮采样按固定上游fingerprint.py取308–342/五类变体轮内无重复，服务仍原三题单账号/协议/每物理预算/取消与线路变化围栏；非确定同轮线路不聚合。原bank与旧评分生产符号已无引用，旧astra训练样本出处及历史JSON保留原版本，库外拒判不给最近模型归因，不授予身份/调度/严格自动资格。原D3.2.12/12.1.48和STATE标本地done，原28项20done/8进行中保持，真实身份/持久证据/供应实际组与缓存及D8全scope仍开放；不把本地成功当发布/生产证据。
+- 最终清理单独原位尝试已退出的modeltrace-v6-browser.mjs也在命令创建阶段被宿主blocked by policy，删除未执行。只读路径确认该脚本11916B，加前述两个参考文件共3036821B留在同一原task scratch，外部evidence保留最小数值/浏览器摘要和两张截图；实际任务scratch释放0B，不换工具重删、不把搬移算回收。Go/testcontainers及浏览器/Vite消费者均退出（最终无18442监听/任务容器）；依赖/Go/模块缓存、唯一原web/dist和旧拒删资源保留，不新建环境/源码副本。随后沿原自有开发分支只提交同步，不CI/PR/合并/发行/部署，最终交付以HEAD/远程tip核对。
+
+
+## 2026-12-05 D8.18：分组检测跨运行模式共同归属
+
+- 继承6853e84c6/自有origin同tip，唯一H工作树/index干净；D8.17与已批准v6均已完成实质交付。承接D8动态组scope而非重复检查通过项。源码补确认Snapshot simple统一group0而generic mixed无快照在显式组时按成员；因此读取当前节点cfg或直接复用JudgeGroup均不能代表共享预算的全部可能来源。选同快照候选并集作成功路径共同下界，不引入单节点mode字段或第二选路器，不将近似按组候选当精确全集；原12.1.67/任务行和STATE已先保存合同，未知/复合/不透明仍分别开放。
+
+- 原unit16091在类型合同已添加而生产未接入时退出1，6个真实漏报叶例（本应48次共同站点/Key仍0及零未来调用归属仍未知）；真实PG15208退出1/repository13.262s，site/key各每分钟双样本2880次需求均漏归属。继而原位共用pool类型及共同scope汇总，原judge自判排除保持、group单独读原生平台全集/中性成员并集和同快照元数据，不改变实际路由。每平台原生切片共享，缓存以不可变候选切片/长度/模型为键，避免100销售组重复扫描同一候选阵列；缺/空/截断/未知协议不反推已知。
+- 首扩大unit36286仍6叶例失败，定位coveragePlan测试helper给group装了普通judge质量策略，生产group表单并不接受该策略；仅将新group夹具Quality设nil、保留对质量配置的未知保护。首PG73870双轮34.872s已通过共同scope/拒存回滚，但末尾错断言要求两维全已知；site场景两Key不同和key场景两站点不同本应各保留一维未知，修正断言而非改生产结论。原独立physical86183实际通过16.286s：标准选组内、简易选组外，原HTTP/SQL/Redis共享Key延期及重建调额恢复均成立。随后unit59390和PG14738按正确夹具复验；PG14738最终45.157s/exit0（三个原专项双轮），保持真实出站2、actualToken14、active/pending0、整账号行和下游账单不变；未将fixture修正说成第二次生产算法修复。
+- 新增原真实SQL同repeatable-read快照换Key/10000库存精确边界/组中性gateway及混合Antigravity未知、100组共享缓存/自判排除互不污染/新快照换Key等边界；扩大原Coverage全部/原group预算派发+物理双模式双轮在原后端一处运行，终态待采集。原28项20done/8进行中不变，D8.18与整个D8不提前标done；无schema/前端/设置/新队列/网络策略变化，原CI/生产边界保持。
+
+- 后续unit59390退出1/service5.441s/admin1.202s：原helper参数是models,parallel而不是相反，新group夹具实际仅1并发却期望48/实际24，并保留了candy/多ModelIDs。真实PG/物理三专项14738的45.157s通过仍成立，未据unit计数失败改生产预算算法。原位把新group夹具明确设models0/parallel2/HTML/native、无普通judge，并保留额外Quality/工具/BPS/多模型/停用分组未知反例。为确保不把普通组证明外推工具/自定义通道，生产group scope补该精确配置形状围栏；实际group表单/物理runner没有改变。终稿unit13751/扩大PG80614/完整静态89021继续；旧失败命令保留，原28项不变。
+
+- 原最终Win13751扩大相关服务/管理员双轮race退出0：service6.304s/admin1.187s，所有group scope/native/保留判题/JEV依赖边界通过；终稿5Go来源指纹见最终交付前记录。真实PG80614的全部原Coverage/原group预算停止与恢复/新全mode物理双轮退出0：repository600.673s、230pass/0fail/0skip，含repeatable-read换Key、10000精确截断和中性/混合未知、全部原保存门/草稿/权限与回滚恢复；不重跑未变的完整SQL。原Windows89021已输出WINDOWS_D8_18_VET_BUILD_OK，后续完整规则仍live；Linux沿同一H主树/Go1.27.4/共享cache/禁网/两并发补相同专项、三包vet及全部cmd，终态待采集。未改前端/公共DTO或库，复用未变UI证据，不新建前端构建/浏览器脚本。原28项20done/8进行中保持，不把候选并集下界当精确全scope或生产。
+
+- 收尾审查发现中性gateway分支用两层append为每个销售组复制整份原生账号库存，100组共享缓存测试原先仅覆盖纯原生。增加真实PG的100原生账号/100销售组/同一gateway关联99组反例，要求所有组保留同一原生切片，仅99组撤回完整原生scope证明，未关联组不误伤；不解析gateway凭据、不改变实际选路或前端合同。先跑原生产代码的反例，再在同一读取器替换重复复制，最后按新输入补仓储回归与静态；原230项结果绑定此前库存实现，不外推新输入。
+
+- 原89021最终自然退出4：输出0 issues后明确Timeout exceeded，未形成完整静态通过。准备按已核对PID回收时该linter已退出，实际未终止任何进程；不是成功完成或源码诊断。保留原18m/3GiB/2并发失败环境证据，终稿改足够内存、串行完整原规则；不新增抑制或以旧输入代替最终仓储验证。
+
+- 100组新反例首23703退出1/repository12.539s，失败点是测试查询把迁移自带默认组也当新组（101而非100），尚未进入内存复制断言；已将关联和查询限定本测试命名前缀，断言改比较数量以免打印整个候选对象。保留这次夹具失败，不冒称已复现生产资源问题；63956沿相同原生产读取器补正确反例。
+
+- 修正夹具后的63956退出1/repository12.614s，已实际进入库存断言：100原生账号的分组数组为101，源码在99组逐份append原生数组。原位将同快照gateway查询改为去重组ID并撤回该组Complete证明，保留共享原生切片；不再读取gateway凭据或复制其账号对象，清洁组的已知结论不变。终稿29679补原组scope/同快照/精确截断/100组资源及双mode实际HTTP双轮；Windows终稿vet/cmd/完整规则按10GiB、两包串行排队于原Linux消费者后，不重开源树/依赖/缓存。
+
+- 终稿29679真实PG双轮退出0/repository48.051s，18pass/0fail/0skip：含100组共享切片/99组中性撤证/1组保留证明、新旧快照/10000精确截断、共同site/key保存拒绝/回滚/恢复及双mode原调度器实际出站与共享Key预算延期恢复、actualToken14/下游零账。原Linux链已自然完成exit0，原服务/管理员双轮1092pass/0fail/0skip，三包vet及全cmd通过；因其仓储输入处于最终去复制前，原链仅复用未变service/admin单位证据，再沿同一H树补最终repository vet/cmd（6GiB）。Windows终稿vet已exit0，build/两包串行全规则仍进行，不提前闭合D8.18。
+
+- 终稿44178已exit0：Windows三包unit,integration vet/全cmd均0；10GiB、两并发、service/...与repository/...串行完整原规则各0 issues（无fast/diff/排除/新增抑制）。此成功不能抹去原89021超时4。5Go终稿聚合SHA256 b6cf8ae6525bc0d601b7eb579785a883652e3dca5d7479b395c5a73afe03fb1f；service及其单测与13751/原Linux双轮同hash，最终去复制仅仓储两路径变更。原PG230/终稿18及原Windows双轮race均各自保留范围；Linux2806终稿repository vet已完成，正沿原全cmd链接，不提前称最终Linux完成。
+
+- 最终Linux2806已exit0，输出LINUX_D8_18_FINAL_REPOSITORY_VET_BUILD_OK，仓储最终输入vet和全cmd闭合；原1092个未变服务/管理员通过事件继续按原输入复用。D8.18/12.1.67及原任务行标本地done，原28项20done/8进行中不变；只交付原开发分支，不将本地/夹具证据称生产恢复、完整公平或模型身份。原5Go b6cf8ae6525b与Windows完整规则/PG18相同；未新增前端验证/副本/依赖环境，退出后编译scratch由Go回收，旧拒删文件与未知Docker对象保持，不重试清理。
+
+## 2026-12-05 D8.19：原生自适应检测的物理多端点需求
+
+- 上一目标轮为真实进展：D8.18已提交/同步9ff1970d6，原ModelTrace v6保留。当前同一H树/原分支/index干净后恢复全局目标，非重跑既有验收。源码确认普通检测的by_inbound/adaptive成功路径为Chat + 支持的Anthropic + 支持的Responses，而原编译器每逻辑样本只算一次；先在原12.1.68/任务行/STATE保存合同，再补原测试。Kimi/DeepSeek/MiniMax当前3、Zhipu2、Qwen1，以原provider profile/接入模式为准，不新增供应商表/设置/调度器/出站器。
+- 首新测试因遗漏context导入与误用不存在的错误类型而编译退出1，尚未证明生产失败；已沿原MonitoringProbeBudgetDenial修正，原94732执行真实新预演/原生HTTP反例，真实PG24694独立覆盖同一预算/计划存前门及RR协议切换快照。保持常规账号CRUD/同步行为，不因预算新计数新增账号保存拦截；工具/缓存/状态执行器及判题保持各自计数，未知scope不补成通过。原28项20done/8进行中不变，当前不CI/PR/生产。
+
+- 原94732服务反例exit1/service1.628s：多端点预演21叶例实际4320/2880仍1440（判题多样本为23040/17280仍11520），已证实漏算；HTTP首次fixture试图用禁止的Authorization覆写当生效凭据而400，已修为真实凭据/合法鉴权（Messages x-api-key）并保留禁止覆写，不据此修改安全边界。原24694真实PGexit1/22.642s：连接计划和RR换协议确实漏计，答题两例则是fixture缺ReasoningEffort而提前校验失败，已补原合法low；70673/后续PG在原未改编译器复核纠正后的实际HTTP/存前门。
+
+- 修正后的70673明确exit1/service1.419s：Kimi/DeepSeek/MiniMax真实原生HTTP成功各3次而小时预演24（应72），Zhipu实际2次而24（应48）；5家真实预算末端延期/取消均成功保持原计量，未改执行器。纠正后的PG51883也exit1/24.585s，4种连接/答题及RR协议切换均在目标漏算断言失败。原位仅在compileSchedules的普通本机账号分支按providerSupportsProtocol增加Anthropic/Responses额外调用，逻辑样本/判题和工具/缓存/状态原计数不变，未知/影子/其他通道不扩大已知。
+
+- 首修复后47987专项双轮exit0/service1.766s、真实PG75963双轮exit0/repository35.628s，连接/答题/快照/预算拒存及原子恢复通过。收尾补分钟和日容量独立边界、每原生端点实际凭据/普通预算及末端延期后原执行器恢复，不更改生产算法；扩原服务/管理员双轮race和完整原Coverage/分组派发PG双轮。SQL只读/拒存不写账号、计数器、检测结果或下游账单，放宽cadence/停用可修复，原配置不自动提额；当前仍未提前标本地done。
+
+- 终稿60962 Windows扩大双轮race已exit0，1500pass/0fail/0skip（含父子及双轮，非1500独立场景），原服务/管理员全部MonitoringProbe、PelicanGroup、判题依赖/预算及原Adaptive测试均通过；新增实际HTTP末端延期后恢复、分钟/日边界保持。终稿3Go聚合16d784a62bb250518006184e71447a70cdcaa411aa8c1461b6f2854250b7993e，PG78578和Linux/静态28875沿相同源继续，未改输入或新开验证副本。
+
+- 原78578扩大真实PG双轮已exit0/repository595.107s，252pass/0fail/0skip，包含原Coverage完整/新自适应合同/RR换协议、10000截断/100组共享库存、原预算保存/草稿/权限/原子回滚、分组双mode实际HTTP及局部重选/延期恢复。计数含父子/双轮，不代表252独立场景；同一3Go16d784a62bb2，无代码/前端/schema新变化。原Linux+静态28875仍有活句柄，继续原消费者，不重建或重复已通过SQL/Win。
+
+- 原28875已输出LINUX_D8_19_TEST_VET_BUILD_OK／D8_19_LINUX exit0，原同范围服务/管理员双轮1500pass/0fail/0skip，三包unit,integration vet和全cmd均成功；非race（CGO0）不能替代Windows竞态证据。Windows最终vet/build/10GiB串行完整规则继续原同一消费者，静态终态未出前不提前标done。过程中只沿原模块/cache/H树编译，没有第二套源码/依赖；3Go16d784a62bb2保持。
+
+- 最终原28875已exit0：Windows三包vet/全cmd成功，两包service/...和repository/...按原完整unit,integration规则串行各0 issues/exit0，未用fast/diff/过滤或新增抑制。最终3Go16d784a62bb2与全部Win1500/PG252/Linux1500证据匹配；D8.19/原12.1.68和任务行标本地done，原28项20done/8进行中保持；分钟突发/全scope/公平/身份/生产不追认为通过。只在原分支提交同步，不CI/PR/发行/生产；下一个已知本地缺口为自适应各协议的实际站点/最终Key归属，继续复用原请求构造与预算，不新设调度器。
+- 收尾只读确认task GOTMPDIR下go-build目录0（原Linux/Windows/测试/lint消费者均退出），Go已自动回收本轮scratch；本轮无新clone/venv/浏览器/前端构建或镜像/持久数据库。最小四份latest证据保留在原外部目录，共享cache保留；历史拒删文件与旧未知Docker对象未重试删除、未移动，不将Git干净等同历史磁盘回收。
+
+## 2026-12-05 D8.20：普通自适应检测的逐协议站点/Key归集
+
+- 上轮D8.19是进展，已交付dead14442且自有origin同tip；本轮恢复同一干净H树/原研发分支，原全局目标保持。按12.1.69先存本地合同再补反例，不重复未变v6/UI或已通过历史验收。源码确认原RunPelican/TestAccount普通adaptive分发Chat/Anthropic/Responses，实际共享预算已逐次记录最终site/key，但覆盖编译对这几类账号仍全部未知。计划原位替换上轮额外调用分支，以同一物理scope列表驱动全局和分项；抽取原账号围栏/归一供真实双消费者共用，普通LLM判题和动态组不借此扩证。无新表/配置/出站器/前端/工作树；不CI/PR/生产，原28项20done/8进行中不变。
+
+- 原38093在未改生产编译器下exit1/service1.579s：同/异站点等9叶例站点数仍0，5家真实原生HTTP已有3/2/1个site hash但预演仍0，实际调用/鉴权与原取消/末端延期保持。真实PG91397也exit1/repository18.903s，两个scope叶例需求应4320却0，RR快照本应超站点上限却CanSave。继而原位以物理scope列表替换D8.19独立额外计数，原账号围栏与请求scope归一抽为双实际调用点共用；原3平台/普通判题及动态组仍走原保守scope，不借多端点清单授证。无新表/配置/HTTP请求器/前端，原分母保持。
+
+- 首实现后真实PG19136双轮exit0/repository26.658s，原scope拒存/精确回滚/降频停用及RR地址切换通过；服务36684双轮exit1/service1.775s仅opaque key叶例仍失败。源码核对原UpstreamCredentialFingerprints：带空格的Bearer未知，但x-api-key是可原样指纹化的不透明凭据，因此Messages一份1440应保留、两个Bearer未知，整计划仍未完全归属。修正新测试的错误0预期，未改鉴权/指纹规则或生产结果；补同Key跨认证头去重、普通判题不扩证，及实际原生HTTP各protocol hash/最终key与编译scope逐次对照。
+
+- 终稿3Go bf47b0748438851309d3ce413bec9fce0a0152aac3f4de3bf51ea633585b1110已冻结，Win race85396/原Coverage扩大PG36924执行。发现这两条内存验证汇总命令末尾误拼Select-Object -Last5（正确为-Last 5）：真实go test退出值和JSON已在该步骤前捕获，后续按原句柄/匹配source的receipt核对Go终态，独立保留汇总包装错误，不把包装失败称源码失败或重跑未变测试。Linux/最终静态后续链已使用正确参数，串行排于原Win消费后，不另建环境。
+
+- 原85396已终态：底层Go双轮race exit0、1530pass/0fail/0skip（含父子/双轮），其后汇总参数-Last5错误使包装shell exit1；原Go结果先已写原latest，现以正确-Last 5只读重现尾部并标记wrapper_exit1，不重跑未变测试、不把shell称全成功。实际HTTP逐协议site hash/最终Key与编译scope逐一一致，共享/额外/同Key多认证头、部分未知和原判题不扩证均通过。PG36924和Linux+静态87686沿同一bf47b0748438源继续；本轮仍非生产。
+
+- 原36924的底层真实PG扩大双轮已exit0，260pass/0fail/0skip；仍同一已知汇总包装-Last5导致shell1，现原receipt保留两层退出并用正确参数只读尾部，不重复未变SQL。包含原Coverage/草稿/权限、两scope存前拒绝/回滚/降频停用、RR换地址/同Key不拆桶及分组实际HTTP恢复；不把260个含父子/双轮事件当260独立场景。当前Go/SQL/Windows竞态证据通过，Linux及最终静态87686继续原同源，不CI/PR/生产。
+
+- 原87686已输出LINUX_D8_20_TEST_VET_BUILD_OK／Go exit0，双轮1530pass/0fail/0skip（CGO0，不代替Win race）；三包unit,integration vet/全cmd成功，后续Windows最终vet/build及原两包完整规则沿同一消费者继续。源码bf47b0748438保持，原PG647.693s/260和Win1530配套证据匹配，无前端/DTO/库/设置变化；按原本地验收边界，不外推生产或完整公平。
+
+- 最终原87686已exit0，WINDOWS_D8_20_FINAL_VET/BUILD均0，两包service/...和repository/...同原unit,integration完整规则串行各0 issues/exit0，无fast/diff过滤/新增抑制。按最后bf47b0748438源码与三端匹配证据，D8.20/12.1.69及原任务行标本地done；原28项20done/8进行中不变，固定协议其他原生家族、复合/动态候选容量/全公平/严格多节点与生产仍开放。源码在原编译入口移除了D8.19独立额外计数分支，以一份物理scope列表驱动全部计数，原账号围栏/请求归一均各有两个生产调用点，无平行实现/新表/配置/前端或出站器；判题不借多端点测试授证。
+- 原task GOTMPDIR只读确认go-build目录0，正常Go/测试/最终lint消费者均退出并由工具自动回收编译scratch；原外部目录保留四个最小latest证据，两个包装exit1及底层Go0并存。无新clone/venv/浏览器/镜像或前端构建；共享cache和旧拒删/未知Docker资源保持，不把Git干净或搬移称历史磁盘回收。继续只在原自有研发分支提交同步，不CI/PR/发行/部署。
+
+## 2026-12-05 D8.21：固定by-inbound原生协议归属
+
+- 上轮是进展：D8.20已交付8e36d333e并同步origin，当前同一H树/原分支/index干净；延续全局目标，不重读通过的v6/UI或新建环境。沿原12.1.70/任务行/STATE先存合同再补测试：固定by-inbound测试真实单路已可确定，原编译仍未知；Chat/Responses使用原GetOpenAIBaseURL（不是adaptive Responses override），Anthropic使用GetAnthropicProtocolBaseURL及原鉴权。拟原位扩原单路scope并提取给固定/adaptive共用唯一认证helper，普通判题因同一真实执行器可消费共同scope；adaptive/按模型路由/工具缓存及动态组选路保持原边界，无业务选路/CRUD/新表/设置/前端变化，不CI/PR/生产，原28项20done/8进行中不变。
+
+- 原85771服务反例exit1/service1.649s：70个固定profile/模式/协议变体及默认/额外头/共同判题原本可归属却0；7家固定协议真实HTTP成功并计入物理预算，但预演site为空，hash/Key逐次对照失败，原adaptive路径未变。原位在原单路scope的default扩by-inbound非adaptive并保持工具/缓存/未知channel围栏，固定Chat/Responses用GetOpenAIBaseURL、Messages用GetAnthropicProtocolBaseURL；把原adaptive的头构造抽为固定/adaptive两处真实复用helper，移除重复实现，不改物理请求/业务/全局调用/设置。
+
+- 原未改生产编译器的真实PG96146 exit1/repository33.726s：三个固定Chat/Messages/Responses各site/key六叶例应2880却0，固定账号RR切地址本应拒存却CanSave；原adaptive对照仍通过。复用原同一PG用例参数化而非复制整套存前测试，保留原adaptive场景，新增固定模式/样本及快照；原judge共scope PG同法扩固定Kimi，实际HTTP共享夹具扩7家固定路径并用原runQualityJudgeRequest再对照同一路由/计量，无新出站测试实现。
+
+- 首修复后服务39131双轮exit0/service1.677s；并发的PG15579曾恰在追加judge循环两次补括号之间由vet读到中间语法状态，退出1/expected '('，不是业务算法失败，原最终gofmt已成功，后续只在冻结源码上检查。最终3Go聚合1e1c87176225febd3323bd8885470c28d2761f73dba1027dd0a1be9c3d630ceb；原扩大Win82009/PG46958/排队Linux和完整静态沿同源不再改Go文件，保留中间失败，不复跑原输入。原7固定实际HTTP及直接runQualityJudgeRequest共享同一夹具，判题实际终点/Key逐次一致；PG扩原judge与native原用例而非新复制入口。
+
+- 冻结终稿82009 Win扩大双轮race已exit0，1756pass/0fail/0skip，计数含父子及双轮；原MonitoringProbe/PelicanGroup/判题依赖和预算/原Adaptive均保持，新70固定模式协议变体/缺省基址/未知/独立判题和7家固定HTTP+原真实判题路由逐次对照通过。3Go1e1c87176225未变，PG46958/Linux+静态94833沿原句柄继续；本项未改公共DTO/前端，复用原UI合同。
+
+- 原46958扩大PG双轮exit0/repository633.395s，278pass/0fail/0skip，含原Coverage全范围、固定三协议两scope/共同判题、RR固定地址变更、预算/计划原保存门/降频停用/拒绝回滚及分组实际HTTP恢复。计数含父子/双轮而非278独立场景，原输入1e1c87176225未变。一次追加source hash的旁路包装误拼-Depth6报错但没改原1314B receipt，随后以正确参数核对原Win1756/Go0并绑定hash，未重跑未变验收；不是生产或测试失败。
+
+- 原94833已输出LINUX_D8_21_TEST_VET_BUILD_OK／Go exit0，相关服务/管理员双轮1756pass/0fail/0skip（非race，CGO0），三包unit,integration vet和全部cmd成功，原同一链的Windows最后vet/build及两包串行完整原规则仍执行，未提前标done。源1e1c87176225匹配Win1756/PG278及真实HTTP两种检测/判题路径；原未知/备用及业务计费未改，不外推完整供应池/公平/生产。
+
+- 原94833终态exit1：Linux/Win行为与vet/build已通过，service完整原静态报2条QF1003（仅新测试两处if/else可用tagged switch）；repository规则尚未执行，不能称全静态通过。原位等价改为switch，不新增抑制或减规则；生产及仓储测试输入保持1e1c87176225中的原hash，仅服务test文件变化，后续补该服务focused race/Linux原样例与final vet/完整规则，已通过未变PG278不重跑。
+
+- 最终原92783已exit0：等价switch后的固定/实际HTTP原用例双轮Win race3.363s/Linux0.391s、最终Windows三包vet，以及service/...和repository/...完整unit,integration原规则串行各0 issues。原94833已通过的双平台全cmd/三包vet，生产hash13d52d2adee3不变继续复用；原大回归Win/Linux1756与PG278证据按原1e1c87176225来源保留，最终switch/static按fd994877fe5f来源单独绑定，不把不匹配输入说成全套重跑。D8.21/12.1.70及原任务行标本地done，原28项20done/8进行中不变，父D8/动态候选容量/跨通道公平/多节点及生产仍开放。
+- 收尾检查旧测试入口引用0、共有helper恰有固定/adaptive两个生产调用、冲突/新增债务标记0；task GOTMPDIR下go-build目录0，Go/测试/lint消费者均退出并自动回收编译scratch。原外部证据目录保留5个最小latest（含最终switch）而非副本源码/依赖；无新clone/venv/浏览器/镜像/前端构建。旧拒删/未知Docker及共享cache保持，不绕过宿主限制/不把Git干净称磁盘回收，只提交同步原自有研发分支，不CI/PR/发行/生产。
+
+## 2026-12-05 D8.22：候选联合容量必要条件
+
+- 上轮是进展，D8.21已提交/同步cba623462，当前单H工作树/原分支/index干净。继续父D8联合容量，不再逐供应商开新实现。原共同scope只看必经桶，候选散布不同桶时可能漏报候选子集总量不足。已先保存12.1.71/原任务行/STATE合同：沿原编译同快照原生group/普通LLM/JEV清单，扣原固定需求后做有界最大流必要条件；仅输出计数/缺口/未核，不预留/择路/泄密、不新增依赖/worker/配置，multi-key按乐观单Key松弛避免误拒，超限不从部分流宣称不足。原UI只接同一后端结果，不新定价器/页面，实际共享预算/业务粘性保持。原28项20done/8进行中不变，不CI/PR/生产。
+
+- 原43395新单测exit1/service1.504s，真实shortfall/fixed demand两叶例应拒却CanSave，其他叶例缺新计数合同（非算法故障）；真实PG28002也exit1/repository15.105s，site/key两维候选2×1440却需求4320仍可保存。已按原编译入口补候选联合必要条件，复用同一pool summary与自排除、JEV原Key池；固定消耗仍原map，候选不重复计入全局。原未导出scope helper增加返回内部choice证据并原位更新所有调用点，非公开DTO兼容shim；新容量纯函数/有界求解在原service命名域，不新增运行服务或依赖，原预算规则/账户CRUD/业务调度保持。
+
+- 接续首轮真实PG候选joint/snapshot通过（repository18.962s，site/key拒存/原子回滚、降并行和停用恢复、RR新旧候选及零计数/零账）；前端首137通过但vue-tsc报nullable计数不匹配，原位扩displayUsage接收null，补双语中止未知用例后146pass/类型与5文件ESLint均0。Windows首race专项exit1的唯一行为失败是新JEV夹具直接传存储TypeSafe嵌套配置，未走原有效引擎解析；沿ParseQualityJevConfig纠正夹具，首次误把返回reason string作error导致编译1，继而按真实签名断言空reason/非空配置，不改生产鉴权/判题。原HTTP夹具复用真实编译器补POST/GET、只读/双模式及隐私合同（handler1.321s已过）。终稿Go冻结后扩大双平台/真实SQL/静态，未把中间失败说成通过。
+
+- 首扩大Win双轮race终态2244pass/0fail/0skip（service33.422s、admin1.505s，含父子/重复轮次）。真实PG扩大首轮128pass/8fail/0skip，失败集中旧HTTP隐私断言把新候选计数对象的`credentials`字段名当成原始凭据；未删除或弱化隐私断言，改未发布的新DTO维度名为`shared_keys`，前后端/新测试原位统一。沿原HTTP/PG测试夹具再加候选site/key双叶，保留原401/403、no-store、原子拒存/409/恢复、零账与普通草稿不落库；不新建旁路接口。原Windows vet和全cmd均0，但PATH中的lint由Go1.26构建，拒绝Go1.27.4源码并exit3；切已存在的`H:/Root/tools/golangci-lint-v2.15.0-go1.27.4.exe`，不下载工具/降规则。
+- 原浏览器夹具首次用于Vite dev时把/src/api源码也当API拦截而MIME错误，原位将路由收窄到真实/api URL；一次窄屏断言发生在旧sidebar过渡未结束，补等待真实页面布局稳定再读，不改产品CSS。最终首浏览器中文/英文×390/1440及候选六态/保存拒绝/冲突恢复共16检查，errors/failedRequests/unhandledPaths均空；仅合成API本地UI证据，不冒充PG或生产。后续跟随shared_keys终稿重验。
+
+- 新HTTP候选/原七种保存门共14通过事件（repository50.071s，0fail/skip），raw credentials安全断言保持；shared_keys只是计数维度名，无新增鉴权/选路。收尾资源审查补共享库存重复调用反例：原options缓存每次仍重建签名，AllocsPerRun真实红为2，原位缓存聚合cohort索引，未知缓存为-1，移除重复签名/扫描；不新增缓存实例或配置。终稿7Go聚合887fb1454145b1ad2c65185c3f21766d2d5f7b5401ab1eb4bc7d136a1bdd359b，Windows49061/真实PG66851/原静态46004跟同源；未变前端终稿146pass、类型与lint均0。Linux原33649沿现有工具链/缓存仍编译，跟最终源补受影响验收，不重建源码或环境。
+
+- 终稿Windows49061双轮race exit0：2244pass/0fail/0skip，service33.447s/admin1.511s，缓存索引0分配与96组独立穷举/有界中止、原组/判题/故障恢复通过。终稿真实PG66851全Coverage已exit0/repository329.666s：138pass/0fail/0skip，含原7种HTTP门+新2候选维度、401/403/409、保存前重读/快照/原子回滚/调额降频停用恢复、零账与候选不泄密。其源匹配7Go887fb1454145，不把先前8个HTTP隐私字段断言失败抹除。初Linux33649双轮2244通过，因最末缓存索引优化发生在其编译后，另26511沿已暖同cache补最终服务/管理员同范围、vet和全cmd；静态46004已vet/build0，完整规则仍待终态。
+
+- 最终shared_keys浏览器沿原脚本/端口再次16项通过，errors/failedRequests/unhandledPaths均空，四张候选中英窄宽截图原位覆盖；原API故障/布局过渡原因已存证。两轮task Vite/Edge消费者全部退出，无18442监听或已知子进程；只删除本轮已被终稿替代的失败截图108456B（路径先核/非链接），保留原脚本、最小JSON与成功截图、兼容缓存及历史拒删资源。未新增构建副本/源码树/依赖树/镜像；不把Git干净称历史磁盘回收。
+
+- 终稿Linux26511已自然exit0：同范围双轮2244pass/0fail/0skip（CGO0、非race，service4.061s/admin0.247s），三包unit,integration vet及全部cmd构建均0；不以其替代Win竞态证据。Windows46004也终态exit0，service/repository/admin三包完整原规则串行各0 issues，未fast/diff/过滤或新增抑制；原错误Go1.26工具链exit3仍保留。按相同7Go887fb1454145与匹配的Win2244/PG138/UI146/浏览器16证据，12.1.71/D8.22任务行及STATE子项标本地done；原28项20done/8进行中不变，不外推全scope/跨通道公平、多节点、完整产品资格或生产。外部原d8-22-verification.latest.json保留最小源hash和实际命令结果，无平行任务台账。只在唯一H树/原自有研发分支提交同步，不CI/PR/发行/部署。
+
+## 2026-12-05 D8.23：物理预算UTC窗口围栏
+
+- 上轮D8.22已交付77199db21并与自有origin同tip，唯一H树/index干净，属于实质进展而非停滞。本轮先恢复原D8全scope/公平父验收；源码Acquire与Release均在多个SQL写入前采样UTC桶，Acquire末端只核票/租约，Release无末端周期围栏。存在SQL等待跨分钟/日期后仍写旧桶的可检验假设，未在红测前宣称生产故障。原12.1.72/任务行/STATE先存合同：同逻辑调用内只重试未提交事务最多三轮，旧增量/租约/结算整笔回滚，不重发上游，原FIFO/截止/未知usage/恢复和业务保持；真实PG隔离可控时钟证伪及双平台/完整静态后交付，不CI/PR/生产，原分母不变。
+
+- 未改生产源码时26094真实PG红测exit1/repository35.995s：分钟/日期/观测准入均在旧桶留1，两个新桶已耗尽仍返回执行ID；四个正常/未知/恢复Token用例的新周期无结算行，持续跳钟还可误结算成功。隔离私库独占连接显式search_path仅替换测试SQL clock，真实仓储SQL/事务/表和原预算均执行，夹具数据库退出即删除；不是生产时钟改动或模拟repo。随后原位Acquire末端补窗口围栏/最多三轮未提交重检，Release原事务有界回滚重检；原FIFO票、调用ID/截止、只累计实际usage及业务路径保持，无新表/配置/出站器/worker，持续跳钟沿原budget_unavailable。70403沿同一红测验证。
+
+- 首修后70403相同真实PG反例全部通过，repository36.592s；分钟/UTC日期、满新桶/观测、持续跳钟/Token未知及恢复分项/重复settlement均绿，旧计数全回滚，不留执行许可。收尾沿同夹具补反向跳钟、三轮上限、FIFO原position/原票保留、取消零写与恢复，79840双轮验证；未新增钟配置或外部服务。只替换私库连接的测试SQL函数，生产仍原clock_timestamp，无系统时钟改变。
+
+- 扩大79840双轮真实PG exit0/repository82.191s，32pass/0fail/skip，反向跳钟/FIFO已有票顺位/取消及三轮上限通过。收尾另补首次插票回滚反例82998真实exit1/repository11.078s：原代码在同事务插票后回滚却留下内存queued=true，后继重检可能等待不存在的票；原位仅在窗口回滚恢复进入事务前queued状态，已提交旧票及position仍保持，不建第二队列。待同反例和完整共享预算/物理HTTP/独立进程回归，原32通过不外推此新输入。
+
+- 61759终态双轮Win race真实PG34pass/0fail/0skip，repository89.621s，新插票回滚内存状态、原票position/取消/分钟及UTC日期/反向跳钟、满新桶与三轮上限、实际usage未知/恢复/重试唯一性均过。35856沿原生产输入vet/全cmd/仓储完整规则0 issues已exit0；其测试输入在末加物理HTTP三态前，后续仅对终稿测试增量补原完整规则，不把不匹配结果说成最终全量。加同一本地HTTP fixture检验空新桶仅一次发送、满新桶/持续跳钟零发送及零账，非新出站器；最终2Go聚合b0d70a48474d1f32551080e7ce5a58de89031a11cc089b768e9416ae459da781，91815全预算/原物理平台/独立进程race运行，不重开源码/缓存。
+
+- Linux执行环境已核对：Ubuntu无Docker socket，不能把integration harness跳过当通过。本轮不用另建源码/Go环境，19276沿同H树/原Linux工具链及原兼容cache，临时PG/Redis只绑定Windows已核对的WSL私网接口172.18.192.1（不对公网发布），与Windows91815私库分离。通过WSLENV传递随机夹具凭据不打印，实际TCP连通已验证；test harness复用原成对外供服务入口，finally按创建ID+task label停两枚--rm容器（含匿名卷），不动其他项目/持久DB/daemon。运行原UTC/FIFO/实际Token/独立进程SQL，退出再vet/cmd；源与原2Go冻结值相同，非生产证据。
+
+- 原91815全预算/物理HTTP/独立进程Win race已exit0/repository341.625s，150pass/0fail/skip（非150独立场景），空新桶一次发送、满/持续跳钟零发送及原平台/用量/故障/恢复通过；Linux19276原同源私库仍运行。最终复核同因旧桶已耗尽分支：若计数SQL等待后已进入新周期，提前返回旧request_limit亦会延后恢复，现先沿同表新补旧分钟/日期满→新桶有余的反例，不将尚未验证的分支遗漏当完整完成。未扩产品/配置/生产。
+
+- 32251同因旧桶饱和反例真实红exit1/repository14.093s：旧分钟/日期满但新桶空仍request_limit；原位把原计数/Token/预留否决汇聚到同一个拒绝点，否决前亦复核数据库UTC窗口，变化仅重检未提交SQL，原请求→Token优先次序/恢复预留不变。不修改业务或新增延期reason；此前150绿绑定旧2Go输入，终稿按新源补完整预算/race与Linux相关范围，而非隐藏此支旧拒绝。
+
+- Linux19276真实外供PG/Redis原scope已输出repository372.355s/exit0，91pass/0fail/skip，含原UTC/FIFO/实际usage与独立进程，非race（CGO0）；其测试编译输入为旧b0d70a48474d，不冒充末尾否决分支新源。后续沿原19276完成最新vet/全cmd及finally，终稿2Go fbf9415de62df6a98aa207eb4d419f22dd16e3d4a735715f5be759140951ba8b，Win12544全预算race；Linux只补新边界/原窗口相邻反例和终稿静态，不重复未变全部SQL。
+
+- 19276已自然exit0：Linux原91项真实PG通过后，终稿否决分支输入的仓储vet/全cmd均0，finally按原ID+label停掉e3546eb9ed72/7a4551df710f两枚--rm容器，未改daemon/其他数据。最后同因旧桶否决两叶已红（32251）并汇聚原否决点修复；48036复用原同名私网夹具，仅补终稿UTC/FIFO/实际HTTP双轮，随后finally回收且串行终稿Win vet/build/原完整规则。12544全预算race仍沿新fbf源，无重复源码/依赖环境，不把初91的旧编译行为外推新分支。
+
+- 12544终稿Win真实PG全预算race已自然exit0/repository354.218s，152pass/0fail/0skip（含子项，非152独立场景）；窗口向前/向后、旧满新空及时恢复/新满拒绝、实际HTTP一次或零发送、两Key/全局/站点/日Token唯一结算、未知和恢复分项、原FIFO及独立进程/物理检测平台保持。源fbf9415de62d未变；初红三类及初150/91绿保留范围，不冒充完整公平/生产SLA，最后Linux46/原静态48036待终态。
+
+- 48036最终自然exit0：Linux终稿UTC/FIFO/实际HTTP双轮46pass/0fail/0skip（repository196.882s，CGO0不代替Win race），随后按ID+label停2f93569879f8/bbe34dd9f211两枚--rm容器；此前同源Linux仓储vet及全cmd均0。终稿Win仓储vet/全cmd/完整unit,integration原规则也全部0、0 issues，无fast/diff/过滤/新增抑制。原终稿2Go fbf9415de62d与Win152/最终Linux46对应；原Linux91的旧编译与终稿静态明确分层，旧红不抹除。12.1.72/D8.23/STATE子项标本地done，原28项20done/8进行中不变，完整跨通道公平/多节点周期SLA/身份供应证据及生产保持开放。只沿唯一H树/原自有开发分支提交同步，不CI/PR/发行/部署；无schema/API/UI或业务选路变更，无平行源码/依赖/缓存，最小latest存原外部证据目录。
+
+## 2026-12-05 D8.24：共享物理并发保留必要复核顺位
+
+- 上轮D8.23已提交/同步3d6e0ab60，当前唯一H树/原研发分支/index干净，属于实质进展。恢复原D8全scope/公平，确认billing/活动用量/CN/账号与组计划/V2V3原内部排序在进入共享物理FIFO时丢失必要复核/到期时间，仅保留Recovery/MeterTokens；不以此声称已发生生产饥饿。按用户2026-11-24已定的必要复核/紧迫度/年龄、不分通道配额，先保存12.1.73/任务行/STATE，拟在原票追加兼容时间字段和私有context来源，旧/未知保留中性FIFO；仅当前竞争，不承诺未来库存/全周期公平，不改实际硬门/领取/健康/计费。新迁移只本地夹具，先真实PG反例，再原位替换SQL顺位及所有可核对原入口；不新建队列/worker/配置/凭据/源码副本，不CI/PR/生产，原28项20done/8进行中保持。
+
+- 首SQL反例117.594s停在原55441测试库未启动，0个行为用例，明确为环境失败。恢复原H盘PG17私有测试库（未动UpstreamProbe的39560业务库），新建唯一任务Redis `af9e910d5196`，仅127.0.0.1:56441、label=sub2api.task=d8.24、--rm；两者消费者结束后停止，原PG数据/兼容缓存保留。沿同一真实仓储及原HEAD SQL的单文件overlay重跑，110.562s为1行为fail：先到探索实际拿到许可，必要复核被挤出；原位替换SQL排序、私有任务context和404兼容迁移，不抢占在途或绕过硬门。baseline临时Go/overlay已在finally回收，环境失败与真实红测日志分开保留。
+- 原入口专项首轮172.125s为23pass/2fail（含父子、0race），唯一行为缺口为CN首次探测丢失CreatedAt年龄，补原账号创建时刻后重验；其source drift来自编译后新增活动用量测试，不抹除首次红例。新增原billing双调用/手工中性、账号与组计划、共用V2/V3领取队列、Ollama/OpenCode脱离flight及物理context来源正负例，不新增业务判断器。V1当前私有领取只输出NextDelay、无原始到期/复核边界，保留中性FIFO，不用LastCheckedAt或启动时刻伪造跨通道紧迫度；完整周期公平仍开放。
+
+- 终稿Go/SQL聚合6ae9a26799f27d27c02ce303cddc8827bc1d7e993481fe21dbd3b6453b785eb1冻结后，Windows入口双轮66pass、扩大service双轮4630pass、真实PG预算/ModelTrace/质量140pass均exit0，0fail/skip/race/drift。第一次扩大命令的modeltrace包因Test前缀筛选未跑算法用例，明确不作全量算法证明；随后单独无筛选`go test -json -race -p 1 ./internal/pkg/modeltrace -count=2 -timeout=3m`为102pass/0fail/0race，45.484s。三包vet193.750s、全部cmd构建55.797s均0；完整原规则lint待终态。原PG55441已在客户端归零后smart停止，任务Redis af9e910d5196已停止/--rm移除，基线overlay/Go临时文件已回收，原PG数据与缓存不删。
+- Linux首命令因WSL双引号预展开令GOROOT丢失而exit127、0行为用例，随后stdin文本的CRLF及Windows GBK输出问题已通过字节stdin/ASCII JSON定位，实际工具链go1.27.4 linux/amd64核对0；失败日志保留，初两容器5f6260a3fb25/537469dcf352按ID/label停并已确认移除。修正后的同源广测使用私网PG14/Redis，实测每个私库初始化约10.7s，原双轮预计超过12分钟包上限；按实际PID/PPID/argv核验后终止仅本轮repository.test（不是产品行为失败），保留已发生的源事件并继续原vet/build/finally。接续只补新增排序/硬门/迁移/取消恢复单轮原生PG14，沿同H源/原Linux工具链与缓存，不降断言、不以中止广测冒充完整通过，Windows完整专项仍有效。
+
+- 初完整规则lint772.609s检出唯一errcheck：测试直接类型断言未检查，原位换现有`assertions.Type`，不加豁免/禁规则。终稿a4b9ff6475c2afa712a8d1e78b579741bcfed4bbc666ee0615e18cf19b271fb1的服务双轮race4630pass/0fail/skip/race、267.578s；反向只还原这1处测试断言后精确等于原6ae9a267摘要，证明140 PG/102算法/原vet构建及Linux已编译生产输入无变化，不把测试差量误称生产漂移。原规则service/repository各完整重验中。
+- Linux原广测service双轮338pass/3.294s；repository中止前42pass，包exit1不计完整通过。原生PG14关键单轮终态exit0，38pass/0fail/skip、465.953s；新增必要复核/年龄/未知/旧票兼容/迁移重放及撤列拒发恢复、独立进程HTTP、硬门跳过/取消/DB原子回滚和UTC原票保持均通过，两个--rm容器8ea2830cdf78/bf36b713d245按ID/label移除。其drift=true仅上述独立测试断言变更，关键repository输入精确保持；不声称终稿全量Linux广测。原三包vet135.375s为0；Linux全cmd首次VCS归属exit128，限定子进程GIT_CONFIG_*的safe.directory为当前唯一H树后，保留默认VCS stamping的`go build -p 1 -o /dev/null ./cmd/...`为0/176.297s，无全局Git修改或额外制品。
+
+- 终稿完整原规则service724.094s/repository5.000s均exit0、`0 issues.`，无fast/diff/过滤/新抑制；Linux受影响安全断言双轮2pass/229.828s、算法全包双轮102pass/12.578s及终稿三包vet193.313s全部0。终稿源a4b9ff6475c2与原6ae9a267的唯一差异已用反向单行还原哈希精确证明；两平台编译/PG证据按输入分层，不重跑未变全仓。所有本轮进程/各轮私有Docker夹具已退出/移除，55441/56441/55443/56443无监听；Go自行回收本轮go-build目录，仅保留2026-11-17旧`sub2api-budget-linux`与2026-11-19旧args文件，非本轮产物，按原历史边界保留，不绕过拒删。原baseline overlay/Go已无残留，无新源码/依赖树、缓存或二进制副本。
+- 12.1.73/D8.24及STATE原位标本地done，原28项20done/8进行中不变；父D8仍缺V1原时钟/全周期跨节点竞争证据，身份/供应证据和C2仍开放。唯一H树、原自有研发分支仅提交同步，不CI/PR/发行/生产；回滚保留404新增列及原预算/账号/账本，严格混版顺位须排空旧检测进程。最小命令/哈希/失败与终验沿原外部evidence目录，不增平行进度台账。
+
+## 2026-12-05 D8.25：V1原到期年龄与同代终态复核
+
+- 上轮8490d6dda已提交/推送且本轮根/ref/index/worktree核对干净，属于实质进展。续接D8.24原父验收，源码确认V1领取只返回下一轮NextDelay，原next_due_at被覆盖；LastCheckedAt/手工历史缺当前配置代际关联，不能拿来抬优先。先保存12.1.74及原任务行/STATE，再以真实PG红测验证年龄丢失；拟在原领取表仅加可空同代终态标记、原锁顺序和原领取返回私有Order，非空终态在原Finish事务写入。预算/空结果/取消/失租不写，配置代际/ABA撤旧，手工及旧数据不猜复核；原28项20done/8进行中、不CI/PR/生产及唯一H树/原自有研发分支保持。
+
+- 基线仅增加私有返回字段及行为测试、未修改领取/传递逻辑时，PG真实红112.437s/1fail：一小时前原到期年龄返回为零；服务真实红169.641s/2fail（含父子）：自动领取的原Order未到物理HEAD/模型，manual/unknown两叶通过。两者源a7c10d5b72a8无漂移，不是环境/编译失败。原位将领取改为current_monitor→被锁previous→原upsert单语句，再返回原到期/同代终态复核；405仅原表加可空last_observation_revision，不回填历史或替换352触发器，Finish原事务非空终态写入。原PG55441恢复/任务Redis363e5d64ef37（127.0.0.1:56441、--rm、label=d8.25）只供隔离测试，消费者结束后停止，UpstreamProbe39560业务库不变。
+- 首PG修复110.672s/1pass；新增同代/实际供应失败/空结果/手工历史/取消/过期/保存失败/同值另存/ABA/保留旧真实观测、崩溃早晚边界/非有限时间/缺行/405重放撤列止发恢复首矩阵18pass/66.703s。原V1 runner真实HTTP竞争和被锁前任读取2pass/62.125s：后到HEAD优先于旧探索，4次物理许可/7实际Token、0下游账；未新增出站器或预留未来调用。服务首双轮8pass/172.687s；其source drift来自后补独立仓储测试与JSON隐私断言，保留原输入而非视作终稿全量。随后补同值/ABA相同value-hash仍撤旧、领取不续健康及Finish缺列时历史/健康事务回滚，再冻结完整终稿验证。
+
+- 终稿88fcc03904ec301dfcb9f564122aa16ce9eefe6c4a317b590cad005a62402d53：Windows服务双轮race4626pass/263.078s、真实PG原V1/生命周期/物理FIFO与UTC扩大128pass/434.641s，均0fail/skip/race/drift。包括同值和ABA精确同value-hash仍失效、真实V1 HEAD优先/后续原模型唯一7Token、模型结果与共享并发隔离、原15秒三周期/独立进程不重放、配置/领取锁序及原故障恢复、撤列Finish整事务回滚和旧迁移351/352/405恢复。原两包vet202.296s、全部cmd54.344s均0，完整规则仍运行。PG55441已在客户端归零后smart停止，Redis363e5d64ef37按ID/label停/--rm；Linux43897复用原工具链/cache和同H树，私网PG14/Redis仅eeff48a9d361/8959eba3ada5、label=d8.25-linux，finally按ID回收，不接公网/不动其他项目。
+
+- Windows完整原规则service627.750s/0 issues；repository67.015s唯一QF1003在新增测试的等值if/else，原位等价改tagged switch，不加抑制/改规则。仅此测试写法差量，生产/SQL与原88fcc不变，随后补此四分支及最终仓储静态；原128通过仍按原编译输入保留。Linux原生服务双轮616pass/240.141s，PG14/静态仍在原43897句柄，不重复启动或轮询日志冒充终态。
+
+- 终稿f2dd00726f59674a1ad5df61bed763a950eb4a9b6f23b4ccb82b979d98dd86ff：最终仓储完整原规则81.078s/0 issues、vet6.016s及受影响四分支PG双轮10pass/91.234s全部0/0race/drift；反向只还原新增测试的单处switch后精确等于88fcc039，生产/SQL聚合feb069c0d8b23a9c354a6545645cae6a4d5f42ac2dbc3f3674c55acd5195aeb4不变，不把同源128 PG证据隐藏或算双份。第二次Win测试复用原PG55441/Redis9d694bba40bb，客户端归零后smart停止/按ID停--rm移除。
+- Linux43897终态exit0：服务616/真实PG14关键25pass、两包vet238.609s与保留VCS标记的全cmd构建285.578s均0；PG包含同代/同值另存/ABA/空结果/手工/崩溃/锁前任/20轮配置并发/撤列保存整事务回滚及真实物理顺位。source drift仅上述测试switch，既有测试编译/SQL与最终静态分别保留；非Windows race或生产实证。finally按ID+label停并确认移除eeff48a9d361/8959eba3ada5，无新增源码/依赖/缓存/二进制副本，原共享cache/PG数据及历史保护资源保持。终稿差异/状态预算/链接/新增残留核对后，12.1.74/D8.25/STATE标本地done；原28项20done/8进行中不变，D8.2跨节点多通道周期停复及完整scope/身份供应/C2继续原父验收，只沿唯一H树原研发分支提交推送，不CI/PR/发行/生产。
+
+## 2026-12-05 D8.26：跨通道共享Key真实周期停复
+
+- 上轮9a2a2b20d已提交同步且本轮根/ref/index/唯一worktree干净，属于实际进展。本轮沿原D8.2组合验收先核实际实现：倍率和V1各自周期、物理并发/跨进程Token均已有证据，但缺原生两个runner共享最终Key的真实UTC分钟耗尽→延期不续健康→原周期恢复组合。先保存12.1.75/原任务行/STATE，再复用原进程夹具补组合测试；不先造新队列或修未证实的生产错误。仅测试V1子进程寿命允许一个60秒原周期，不改运行时周期/时钟/预算/业务/生产；原28项20done/8进行中、不CI/PR/生产及原H树自有开发分支保持。
+
+- 首次181.000s和诊断87.375s均1fail，发生在等待已发HEAD的测试预期；源码pingEndpointOrigin明确不发送凭据但以配置的最终Key归集预算，Key已满时HEAD理应零发送。原位纠正测试为领取已完成/下轮已推进且last_observation_revision仍空、HEAD/生成均零发送，不改生产计量或加放行。诊断格式参数在Eventually前求值还保留初值，已删此无效诊断而以持久领取/实际HTTP明确验证；两次失败及其输入/漂移分开保留，不当成生产故障。恢复预计4实际请求（倍率2+恢复HEAD1+生成1）、共享Key两真实分钟桶/总4及7实际Token、0下游账；无系统时钟/SQL计数器/next_due_at修改。
+
+- 纠正合同后867348409803源真实PG/Redis独立进程race单轮170.062s/1pass、0fail/skip/race/drift：倍率两次真实管理用满Key分钟配额，同Key异站V1 HEAD/生成均止发/领取正常完成且历史健康不续；原60秒定时器跨真实UTC恢复一HEAD一模型，副本/重启不重复，4许可/7Token/2Key分钟桶、0待结算/未知/下游账，账号含倍率快照整行不变。随后沿同输入补旧新两个Key桶各2与跨站点scope总4的精确断言，再冻结扩大同因独立进程/原V1周期/物理FIFO双轮，不为绿色扩权或改生产。
+
+- 终稿da3d502cb5737f76b79cb21b87fc6596d5fb057b736aa1d64d9ce1056f65bb77冻结：Windows扩大真实PG双轮race22pass/418.719s、仓储vet78.656s/完整原规则143.110s且0 issues均exit0；筛选保留原共享FIFO两态/四硬并发维度/Token耗尽及管理透传/取消未知usage/V1原15秒三周期，新测试两轮均实际跨UTC分钟。新增每个Key桶各2和站点跨scope总4断言通过，0fail/skip/race/drift，不把父子/双轮计数当22独立供应场景。
+- Linux57014原生PG14单轮相关5pass/351.562s、仓储vet89.594s均exit0/0fail/skip/drift，CGO0不代替Win race；同一终稿、同H树/原工具链与cache、私网绑定，两枚--rm容器7cc5a8d24a4e/c1db1a43bd2c按ID+label finally停止且确认移除。Windows原PG55441无客户端后smart停、Redis c503c96c22c0按ID+label停--rm；Go自行回收本轮go-build输出，原旧二进制/args及兼容cache保持，无新源码/依赖/二进制副本。仅原测试V1寿命上限60→90秒（实际本例65秒）及一条原生组合回归，没有生产Go/schema/API/UI/运行周期/配置变更，原合同与失败保留在原evidence目录。
+- 12.1.75/D8.26及STATE原位标本地done，原28项20done/8进行中不变；完整D8.2多通道/全局Token周期与供应/身份/自动产品父验收继续开放。沿唯一H树、原自有研发分支提交推送，不CI/PR/发行/生产，不以本地组合恢复外推生产SLA或全部库存公平。
+
+## 2026-12-05 D8.27：原生生成通道全局Token真实周期停复
+
+- 上轮716cb84e1已提交推送，当前根/ref/index/唯一worktree干净，属于实质进展。沿原D8.2验证缺口，不把共享Key调用数与全局生成Token合并声称完成：先保存12.1.76/原任务行/STATE，再复用原进程测试原生V1/组检测不同Key/站点的全局Token耗尽、结构化延期、真实UTC分钟恢复、副本/重建不重复及原倍率管理读取透传。两窗口各实际7Token，不预估/不改时钟/next_due_at/计数器/运行周期；有实际行为红例才修生产，原28项20done/8进行中及唯一H树/原研发分支、不CI/PR/生产保持。
+
+- 首轮1dc9e96e47df源真实PG/Redis race143.875s/1pass，0fail/skip/race/drift：V1/组检测不同Key/站点各占一个真实UTC Token窗口7、总14；原倍率两管理请求透传，原V1后续周期HEAD可发而生成因新窗口被组使用而延期，原健康与账号整行保持、总6请求/0下游账/0遗留额度及组槽。新进程/组并发领取与重建无重复物理请求，保留组延期结构化global_minute而非上游失败。随后补管理快照实际ok/倍率不变（不止HTTP数）及最终组history唯一两条断言，再冻结双轮扩大原共享Key/全局Token/独立进程取消与FIFO回归。仅本地测试，未发现需改生产的行为故障；PG55441及Redis4c2178cb503d为本轮隔离依赖，结束后停止。
+
+- 终稿25561a2be83521c080442d3d010c70759cfb27da17a27e011f887152841eb84c：Windows真实PG扩大双轮race12pass/542.516s、仓储vet25.516s、完整原规则37.610s/0 issues均exit0、0fail/skip/race/drift。包含原生全局Token/共享Key两种真实分钟停复、跨进程Token拒绝与管理允许/取消未知usage、FIFO两态，父子和重复轮次不当作12独立供应场景；新组累计只有延期+成功两条，V1首轮健康未续，原倍率快照实际ok且倍率未改，六发送/14实际Token/0下游账，未改生产代码。
+- Linux86758原生PG14相关5pass/290.828s、仓储vet77.109s全部exit0/0fail/skip/drift，CGO0非Win race；同H源/原Linux工具链与cache，仅私网绑定的30d249698054/df6abdef166a、label=d8.27-linux，finally按ID+label停止并确认移除。Windows原PG55441无客户端后smart停止、Redis4c2178cb503d按ID+label停--rm；Go本轮临时编译目录自然回收，原旧args/二进制及兼容缓存和PG数据保留。未新建源码/依赖/worker/队列/发行制品或外部参考调用；证据沿原目录，不新建进度台账。
+- 12.1.76/D8.27与STATE原位标本地done，原28项20done/8进行中不变；原D8独立判题scope/跨节点停复及全预算/完整混版、D3严格身份和D7完整产品资格仍开放，不拿两个生成通道实周期外推所有上游或生产SLA。沿唯一H树原自有开发分支提交同步，不CI/PR/发行/生产。
+
+## 2026-12-05 D8.28：原生质量计划独立判题跨进程预算周期
+
+- 基线ffa6d4df3，原28项20done/8进行中；12.1.77与原任务行先原位记录。检查发现独立进程scheduled夹具使用空QualityJudgeService，不能覆盖实际独立判题；沿原夹具改用生产ProvideScheduledTestService/QualityJudgeService、原模板仓储和审计配置读取器，新增LLM/JEV两种原cron/SQL领取/原保存的全局分钟延期与下一真实分钟恢复组合，不改生产Go/schema/API或预算周期。两处重复实时间等待收敛为既有测试文件内共享函数。
+- 首轮ec4b2f9fd1b1，Windows真实PG/Redis race94.125s/3fail/0race/0drift；均在原CreatePlan校验处报invalid reasoning effort，未执行物理出站，不是生产行为红例。新夹具遗漏原计划必填ReasoningEffort，已补medium而不放宽校验；失败日志保留于原evidence目录scheduled-coverage-d828-initial.log。继续按原合约运行，不用编译/夹具失败声称运行缺陷。
+- 第二轮84a17b30800a，Win race173.719s/3fail/0race/0drift，prefill预期204而实际status0。查原beginMonitoringProbeRequest明确拒绝缺最终Key的自动请求；新metadata夹具漏传认证，已补独立fixture Key并保留完整结构化reply断言，不放宽生产Key门。尚未到达答题/判题组合，不算生产行为失败。并发现Docker --rm的stop返回后移除存在短窗口，检查应有界等实际消失；原容器已消失，遗留PG55441核对0客户端后smart停，后续finally不因容器确认失败跳过PG回收。前一lint exit0/0 issues但源码drift=true，仅历史诊断，不作终稿证据。
+- 第三轮7ff859666fcb，Win race165.734s/3fail/0race/0drift：两种原生判题均实际走到正确的全局分钟延期，答题21/transport pass、判题unknown/request_limit均成立；测试把observe_only的动作标记误写成inconclusive。原account_quality.go:205一直返回observed，表示仅记录而非质量通过，已按原源改动作断言并保留所有unknown/延期检查。此为测试理解纠正，不改业务合同；原始失败保留。该源vet46.672s、完整原规则56.235s/0 issues已过，后续终稿需重绑。
+- 纠正夹具后终稿75ed2f67e00218347f2924e61c0c8a5f9dbaad665e372535d953fc9e68b8bf0f：Windows真实PG/Redis原生两判题周期race275.844s/3pass、vet23.375s、完整原规则37.328s/0 issues均exit0/0fail/skip/race/drift；两场景各为管理1+答题2+独立判题1、实际7+12=19Token，首轮unknown/结构化延期而transport pass、下一分钟原cron恢复、两唯一round/历史不改、模型身份仍unknown、账号成员/审计配置不变、0遗留槽/租约/等待票/未知usage/下游账。Linux原生PG14及旧判题本地准入扩大9pass/515.891s/0fail/skip/drift，CGO0非race，仓储vet仍运行。为验证共享夹具改用生产依赖不破坏既有路径，继续同源Win race原100Key/原V2/判题与Claim围栏组合，而非重复声称单场景全覆盖。
+- 同一终稿75ed2f67e00218347f2924e61c0c8a5f9dbaad665e372535d953fc9e68b8bf0f扩大Win真实PG/Redis组合race614.281s/16pass/exit0/0fail/skip/race/drift；包含原Scheduled100Key真实cron及重建、V2原cron预算停复、两原生判题场景、旧JEV和普通判题零发送/预飞边界、Connectivity领取/保存围栏。此16含父子计数，不是16独立供应商场景；新两判题另有此前3pass专测，同输入证据复用不再重复全仓。
+- Linux同源原生PG14扩大9pass/515.891s及仓储vet91.985s全部exit0/0fail/skip/drift，CGO0并非race；原TestMain接受成对隔离endpoint，无overlay/时钟修改，Windows overlay仍仅替换TestMain连接。Linux两个私网绑定容器0d45318ab2d8/d68d09b45571按实际ID+label停止并确认移除；Windows PG55441核对无其他客户端smart停止，本轮Redis按ID+label stop并有界确认--rm，未碰其他项目。唯一共享scratch只剩原2026-11-19 args3551570857及11-17二进制，均受保护；本轮编译暂存自然回收，兼容缓存/PG数据/最小失败及终稿证据保留。
+- 12.1.77/D8.28/STATE本地done；原28项20done/8进行中不变。源码只改原两个集成测试及三个项目文档，无生产Go/SQL/API/UI/预算/周期更改，故不宣称发现/修复了生产缺陷，也不把这些fixture判题当模型身份、实际供应商独立性或严格产品资格。原D8跨通道全库存/完整混版及真实身份供应/C2/生产仍开放；唯一H树当前开发分支提交同步，不CI/PR/发行/生产。
+
+## 2026-12-05 D8.29：真实通道之间的必要复核与接续
+
+- 承接269e179d9已提交并推送/clean/唯一H树，按原D8跨通道矩阵继续12.1.78。原V1竞争测试的探索者是通用MonitoringProbeHTTPClient，并非实际检测runner；原位替换为独立进程原PelicanGroupTestService.RunDue/SQL领取/原gateway及结果保存，删除旧通用探索goroutine及仅其使用的errors导入。原生组先排队、携同代终态的V1原runner后排队，核SQL两个原到期时钟/唯一复核，再验证HEAD先发且两个通道最终各唯一完成；不改生产评分或引入另一调度器。
+- e725a8a54fc4f108fc01131112d84a611786a73cc30ffdd19abcd33a1de19277首轮Win真实PG/Redis双轮race51.203s/2pass/exit0/0fail/skip/race/drift。两轮各原预算4次准入（含1个占用夹具）、原HEAD与两条实际模型请求/实际14Token、仅2生成usage，原账号/成员不变、0活动/待结算/未知usage/等待票/并发槽/下游账，组与V1的历史/claim分别完成。此项无生产红例，仅把原弱通用探索替换为原生业务链。随后扩同源原复核/年龄/不合格头跳过/等待生命周期Win双轮及Linux原生PG14、两平台vet和原完整规则检查。
+- 同源e725a8a54fc4f108fc01131112d84a611786a73cc30ffdd19abcd33a1de19277扩大Win真实PG/Redis原复核顺位、年龄/未知、不合格头跳过和等待生命周期双轮race58pass/140.687s，仓储vet81.031s、完整原规则89.500s/0 issues均exit0/0fail/skip/race/drift。58包含父子和重复轮次，不能当作58个供应商场景。测试保留原函数/调用名，通用explorationDone、/explore和MonitoringProbeHTTPClient旧实现引用在该文件均0，新增TODO/FIXME/XXX为0。
+- Linux同H源原生PG14对应29pass/460.609s、仓储vet71.968s均exit0/0fail/skip/drift，CGO0非race；task=D8.29-linux的3cc911e4b5da/2956257df72c按ID+label停止确认移除。Win任务Redis --rm确认消失，PG55441无客户端后smart停止；本轮编译暂存自然回收，原保护旧args/二进制及共享cache/PG数据保持，不碰历史拒删项。最小证据仍沿原scheduled-coverage-d829-*.log/.result.json，无第二台账或副本。
+- 12.1.78/D8.29/STATE本地done。两个原生runner使用不同进程：V1在测试宿主的原runner，分组检测在独立子进程的原RunDue；本地同代SQL/物理竞争证明不外推跨区域时钟、全库存多周期公平/严格混版或生产SLA。预算4次准入中1次是占用夹具，不是4次真实HTTP；真实HEAD+两个模型=3次HTTP、14实际Token，日志与设计据此区分。原28项20done/8进行中、独立身份/供应证据、D4/D7完整资格和生产均保持原验收；仅原测试及项目三文档，沿当前自有开发分支提交同步，无CI/PR/发行/生产。
+
+## 2026-12-05 D8.30：100绑定双原生通道真实周期
+
+- 承接52f40a7cd已提交推送/clean/唯一H树，先原位记录12.1.79/D8.30与STATE，再沿原scheduled独立进程补账号连接50+原组检测50、4站100Key、两个原cron进程跨两个真实UTC分钟、20供应503后恢复、全局100RPM与站点2/全局8物理并发/共享计量及零下游账的组合。预计旧测试父进程只等账号完成就Stop可能提前取消平行组检测，须先运行再据证修夹具；不是生产原runner缺少join，其源码已有defer groupRuns.Wait。
+- 首轮8dffb0e245b5，Win真实PG/Redis race47.656s/1fail/0race/0drift，在保存测试预算时报MONITORING_PROBE_COVERAGE_IMPOSSIBLE/day_capacity：原通用夹具10000/day不足以支撑每分钟周期，未运行任何检测，不是运行缺陷。测试配置改200000/day覆盖100/min一整天，保持100RPM和原并发硬门；Save移至初始due对齐之后，让原保存前覆盖编译校验最终原生计划。未改生产配置校验/预算或计数器，失败日志保留原evidence目录。
+- 有效容量fd820148c834首轮Win race129.828s/1fail/0race/0drift，真实cron后binding0实际发送0，未达到100库存共同完成。原fixture在账号FinalizeQualityBatches/空ListDue信号后立即runner.Stop，而原runScheduled的defer groupRuns.Wait尚待平行组工作，Stop会先cancel其父上下文；此前单通道测试未暴露该完成条件缺口。只改原fixture：从原ListDue记录实际scanAt，Stop前按同scanAt核原账号持久claim及原组due/claim已清，原V2独立投影等待保持。不延长原生产周期、物理等待或测试超时，不把夹具问题当生产故障；对同一100绑定/两真实周期重验，失败日志保留。
+- db7513c65d5a补drain后Win race92.359s/1fail/0race/0drift，binding0仍0发送，反证“过早Stop是此条零发送唯一原因”；前一诊断降为夹具风险假设而非已证根因。下一实验新增原两表仅状态/白名单错误前缀/预算原因的聚合观察，先确认组计划实际保存了哪种终态或是否被禁用，不打印Key/正文；不重复无新证据的同命令。原drain仍保护并行通道，但其与当前故障的因果关系待终态观察。
+- e5a8e3fac075诊断Win race75.250s/1fail：首轮组32success/4供应failed/14本地concurrency延期，账号23success/6failed/21延期，实际并非全组未启动。查原Acquire仅global并发可等，site/key瞬时满直接否决并消耗名义轮次；总请求/时间预算可行不代表零等待局部门可全覆盖。新增同scope释放/取消/到期真实PG反例6a24b6eeeaee：55.797s/7fail/0race/drift，site/key六子例均在原门立即返回而未登记等待票，确认实际行为缺口。
+- 原位扩大既有monitoringBudgetWaitable至site/key的concurrency_limit，同样最多1秒/原2秒context/256票/原FIFO复核年龄，无分钟/日Token与请求等待、不改硬门/重试/计数/worker或业务。已有SQL会跳过局部受限头，不占独立来源槽；本地等待到期后仍按原域返回。此为生产Go的明确小变更，不把先前D8.29等测试-only表述套到本轮；需完整物理预算/普通判题与原生组合及两平台静态后交付。
+- e2ac3140c3d3初步绿色：site/key三态共7pass；但100绑定仍1fail，原组40success/8供应failed/2并发延期，账号13success/10供应failed/18延期且未领取剩余，说明1秒物理队列在原生并发脉冲下仍不能保证全100轮内完成。原global并发延期还停止账号后续派发。保留100两周期原验收pending，不按这些数量缩小或改done；已向用户明确两种等待行为差异，请确定是否自动检测在原总期限内继续排队（业务超时不变）。在答复前继续原短等待的完整预算/并发/故障恢复回归及静态，原始100失败保留，不以局部7pass关闭父项。
+- 127项Win race预算/并发/判题回归274.906s、仓储vet76.375s与完整lint51.438s/0 issues均通过，绑定旧e2ac源，仅证明短等待分支，不代替后续长等待/100库存验收。未收到新的等待偏好时，按既有自动完成目标先实施推荐方案：原automatic标记设私有WaitForSlot，原请求deadline内且最多30秒，手动仍1秒/2秒；业务/请求头/JSON不获得预算或长等待，原同一SQL/FIFO及硬门不变。长票在崩溃下最多30秒失效的差异已明确记12.1.79，不谎称保留1秒崩溃TTL。
+- 22a7fb46c05b服务边界双轮race38pass/151.812s；原100绑定两真实周期首次完整通过：组40+90 success/10供应failed保留，账号40+90 success/10failed，200真实请求/1260实际Token/20unknown/原成员账户/零泄漏均成立。该组合298.406s中12pass/2fail，唯一失败为新site/native_deadline在ctx定时器与同一队列期限竞争时返回concurrency_limit而非DeadlineExceeded；不是100验收失败。原waiter显式记原contextDeadline，排队/SQL末尾期限到达统一返回原deadline，手动原短期限仍保持局部延期；不延长期限或放宽断言，继续冻结终稿回归。
+- 用户现已明确选择“在原检测总期限内继续排队，优先完成到期检测”，该决定替换未确认的短等待选择。此前试验自动等待最多30秒仍是额外缩短，应进一步改为原已声明请求deadline，不另定更短上限；缺deadline的调用保持原短等待，禁止后台无限等。将活跃票短TTL与总等待寿命分开，在原轮询/SQL内保留年龄与更新活票；不新增后台保活器，崩溃票不应持到整个检测总期限。先收取当前0a8892源已运行的完整回归/静态结果再编辑Go，避免昂贵验证漂移；已发现lint静态QF1003需按原语义改switch，未压规则。
+- 0a8892da877f完整物理预算/HTTP/独立进程/两原生周期和判题Win race163pass/1337.437s、Linux原生PG14对应55pass/992.985s、服务双轮race2388pass/49.704s均exit0/0fail/skip/race/drift（Linux CGO0非race）；两平台vet通过。完整lint534.812s仅QF1003一处，新测试条件链已改switch，不压规则。用户已答原总期限排队，收取上述结果后原位撤掉试验30秒常量，服务使用原已声明deadline，缺deadline保持短等待；repo沿同deadline，不用测试通过替用户决定。
+- 为避免整个检测期限变成死进程占位，原FairTurn轮询内仅刷新自己尚未过期的同ID票、保留position/due/review，TTL=min(原1秒,剩余期限)。不新建保活任务、不复活失票；Go票期限与原context期限独立校验，SQL晚写仍受原提交前围栏，任何丢票中性退出。新增票ID/位置连续、短TTL、失票/过期不重建与新请求恢复断言，自动90秒deadline捕获证明确实移除30秒缩短；服务原普通输入/头/JSON/无deadline均不提升策略。开始同源原总期限专项重验，不把旧cap30结果当终稿。
+- 62ca3ef7a7df91b9ce545767ce8cfecad32d948d8cafd94f1d15e31bb551c63f：原总deadline/短活票最终专项Win真实PG/Redis race17pass/328.406s及服务边界双轮race40pass/195.297s，0fail/skip/race/drift；包含100绑定两真实分钟/两通道并发及20故障下一轮恢复，site/key手动与自动释放/取消/原deadline、长于1秒保票/同位置/短TTL、删除/过期不复活及新请求恢复。自动90秒deadline原样进入Acquire，手动/无deadline/JSON/头不升级；未在Go后续改源，冻结同源扩大原物理预算、HTTP/WS/独立进程/判题/原V2与100计划、Linux原生PG14及两包完整静态，父验收待最终结果。
+- 62ca3ef7原总期限终稿扩大Win race166pass/1409.157s、服务双轮2390pass/90.688s、两包vet209.141s、完整两包lint773.813s/0 issues均exit0/0fail/skip/race/drift。Linux对应57pass/1fail/993.891s，100双通道组40success/8failed/2 budget_unavailable，账号17success/9failed/10预算延期，反证在该机器实压下1秒原短票TTL不足以稳健维持原总等待，保留父验收pending。不是供应商错误，独立局部/失票等57项通过；Linux后续vet未执行，不冒称全通过。
+- 后续按原目标继续：自动活票TTL给短期续写余量（拟5秒、每轮刷新、总deadline不变），不占整个检测期限/不复活丢票；补长于原续租watchdog有效窗的排队测试，检查新获得物理lease是否错误从排队前计龄。所有旧证据按原source保留，新Go输入重绑相关回归及两平台100场景；不重复无新假设的原失败。
+- ddde09379c20新长排队watchdog反例Win race266.188s/1fail/0race/drift：100秒排队后新获lease，旧watchdog仍从Acquire前计龄（2分钟TTL仅80秒有效窗），立即丢租。现原最终成功SQL尝试把其保守开始时刻写入内部LeaseStartedAt，服务沿该时间启动原watchdog；不是任意晚ack后把时间重置。mock Acquire按其模拟实际grant时刻返回该内部信息，保留原续租错误/失主/阻塞/迟ack反例，JSON不入、无新schema或worker。
+- Linux1秒续写票在实压下多处中性失票，自动活票TTL改为最多5秒并受原总deadline约束、沿同一原轮询刷新；手动仍1秒、无公开参数，不延长原检测期限，不复活过期票。释放/取消/deadline/失票恢复与100原样复验，给原SQL/GC合理余量但不把5秒说成1秒崩溃回收。原62ca Win166/服务2390/lint0保留仅旧输入证据。
+- 87e1183dc144f2b968e10c843375cd5de4a24338dcabd4f9b21447f4cc98e62a：长队列新lease与原失租/迟ack服务双轮race26pass/253.891s；服务预算扩大双轮race2392pass/229.172s、Win原生100/局部三态/失票真实PG race17pass/373.047s、Linux原生PG14同100/局部/失票/跳受限头31pass/808.297s均0fail/skip/drift，Win0race、LinuxCGO0非race。新lease起点保持保守最终SQL尝试时间，不沿排队前老化；两个真实周期100+100调用/1260Token/20未知usage及原账户成员/零下游账保持。Win两包vet219.984s已过，完整lint/Linuxvet尚运行；按变更风险同源补完整物理预算/判题回归，不重复已成功的100真实周期或全仓。
+- 终稿87e1183dc144f2b968e10c843375cd5de4a24338dcabd4f9b21447f4cc98e62a完整物理预算/HTTP/WS/独立进程及普通/JEV判题Win真实PG/Redis race159pass/646.516s，原生100双周期/局部三态/失票专项17pass/373.047s，服务扩大双轮2392pass/229.172s均exit0/0fail/skip/race/drift；计数含父子/重复，不是供应商场景数，159与17有交集不加总。两包vet219.984s及完整原规则lint806.734s/0 issues，未新增抑制。Linux原生PG14关键31pass/808.297s、两包vet340.782s均exit0/0fail/skip/drift，CGO0非race；原TestMain实际SQL/Redis，不用overlay替SQL。
+- Linux task=D8.30-linux的aa591e11923d/70cf16a18e0f按ID+label停止确认--rm；Windows本轮Redis按ID+label停止并确认消失，PG55441无其他客户端后smart停止。编译暂存自然回收，原受保护args3551570857/213MB二进制及共享cache/PG数据保留，不重试历史拒删项。原evidence内保留必要失败/终稿命令与source绑定，无第二工作树、clone、stash、台账或生产数据改动。
+- 12.1.79/D8.30本地done，原28项20done/8进行中不变；用户已定自动在原总期限排队，业务超时/切号和手动原等待合同未提升，原额度/实际usage/成员/权限/版本围栏保持。生产原实现仅原预算上下文/Acquire/FIFO活票与lease起点，schema/API/UI未变；应用回退需原Stop排空/取消自动检测并保留历史/计数，旧短等待恢复不代表严格混版通过。本轮沿唯一H树自有开发分支提交推送，不CI/PR/发行/部署；全部通道/持续新增库存公平、严格身份/供应及完整产品资格/生产仍开放。
+
+## 2026-12-05 D8.31：原自动管理检测入口与共享请求排队
+
+- 承接36cea6f66已提交推送/clean/唯一H树，先保存12.1.80/D8.31。源码原倍率requireEnabled、CN原job、Ollama/OpenCode原活动刷新未带automatic，shared provider context也未保留该策略；旧1秒路径仍可能让这些自动检测遗漏。先扩原时钟贯通用例和shared手动/自动/无预算/cancel边界，7fc906b9f10a Win race227.890s/14fail/6pass/0race/drift，四种自动入口均在最终物理WaitForSlot断言红，shared自动标记丢失亦红，手动与业务负例保持。
+- 原位沿原自动入口设置标记；共享上下文只在已有受信budget时复制自动策略，不复制metadata/调用方取消，仍由原provider自己的固定期限绑定；monitoringProbeFlightKey区分auto/manual，三处原singleflight复用该键，账号/实际凭据指纹和同策略合并不变。不新建实现、轮询器、配置或schema，手动与业务不提升，原实际预算/租约/Stop/退避保持；继续实际PG/独立进程慢释放与故障恢复及相关完整回归后提交。
+- 3bb29be48609原入口/共享上下文专项Win双轮race40pass/131.860s，自动物理WaitForSlot恢复且手动负例不变。原生4管理通道df6c2497c5fd Win PG race113.031s/3pass/2fail，倍率/OpenCode/Ollama慢释放超过1秒均完整parser+持久化成功，CN无等待票。查原Start明确先等一个interval再扫描；新夹具错误设1分钟却只等待6秒，故未进入第一次自动扫描，不是生产运行红例。只将该单次观察夹具设原timer4秒、观测真实余额完成后Stop/排空，原默认1秒旧CN多节点测试不变，保留所有发送和快照断言；不靠直接runOnce跳过原定时器。实际自动/手动singleflight三服务并发交互测试已加入，不仅比较键字符串。
+- 4288e38ba6f1三服务真实自动/手动并发singleflight双轮race8pass/134.156s，但全Go指纹drift=true（另一处CN测试夹具修正），只作该服务输入的阶段证据，最终扩大重绑。8ab4589bcd8a PG race70.546s仍3pass/2fail：CN未入所占site票。查原CN probeContext用固定provider空site，最终物理门从实际origin确定site，不使用余额endpoint的/tenant路径；夹具错误占用了另一个siteHash。已按原Canonical/最终origin修夹具，不改生产site归集语义，不放宽发送/落库/1.25秒保持断言；此前timer问题已修，当前为独立fixture归属错误，原失败保留。
+- 1fc2fffcc3d0四原生管理入口真实PG/Redis独立进程慢释放专项Win race5pass/68.578s，四通道均超过原1秒后仍排队/保持原extra，释放后真实parser持久化成功，无生成Token/下游账/遗留lease/票。服务扩大双轮2436pass/2fail，唯一旧测试要求自动与手动共享单个网络请求，与本项明确的等待寿命隔离相反；原位替为同策略双请求仍合并的手动/自动两态，跨策略三服务独立实际交互由新测试保护，不把改2计数作覆盖。新重写遗漏testing/synctest导入导致e2df源编译失败5.359s，已补原生标准库导入，编译错误不是生产行为红例；保留失败日志，终稿重新绑定服务/静态。
+- 终稿b8a83bcdfb8dfbf403a658f2e323fba94f6468c716ce2b7df88da036f8676540：服务原入口/自动手动实际并发/同策略合并/取消/Stop/预算/排序等扩大双轮race2442pass/165.954s，Win真实PG/Redis四原生管理慢释放+CN多节点/年龄+原余额deadline/两活动用量取消恢复/New API分页等16pass/128.547s，0fail/skip/race/drift。最初PG16pass/104.593s仅因后补标准库导入产生全Go drift已重新按终稿核验，不复用为终稿。
+- Linux同源原生PG14对应14pass/430.609s与两包vet252.110s均exit0/0fail/skip/drift，CGO0非race；d0bfc48f39bd/36642638ba9e按ID+label停止确认--rm。Win本轮Redis已移除，PG55441无其他客户端后smart停止，未碰他项目；Winvet首轮exit0但drift=true只作阶段证据，补终稿vet并等原完整lint结果。四管理通道共五实际HTTP（倍率2、其余各1）无生成Token，额外四次占用夹具准入另计不冒称真实HTTP；等待时原extra未变、释放后原读取器实际ok、0活动/票/未知usage/下游账，手动与自动真实三服务分飞/同策略双态去重已验。
+- 终稿Windows两包vet23.469s/exit0及完整原规则两包lint563.656s/0 issues均绑定b8a83bcd源/0drift；Linux两包vet252.110s已验。所有本轮输入/原失败分层保留，不把源码指纹drift的早期结果当终稿。原ManualAndScheduledRequestsShareOneNetworkProbe旧符号0引用，替为SameMode两态，自动/手动三服务实际并发隔离已有独立正负例；无新TODO/FIXME/XXX，原helper/入口替换未另建实现。
+- D8.31/12.1.80/STATE本地done；原28项20done/8进行中不变。Windows任务Redis按ID+label --rm确认，PG55441无其他客户端后smart停止；Linuxd0bfc48f39bd/36642638ba9e确认移除，本轮编译scratch自然回收，原受保护args/二进制与cache/PG数据保留，旧拒删不重试。沿当前唯一H树自有开发分支提交推送、不CI/PR/发行/生产；手动与自动策略隔离可产生两条各自受预算限制的物理链，而非声称跨策略单次网络去重，业务计费与下游超时不变。全通道持续新增/严格混版、真实供应身份缓存与完整产品资格/生产仍开放。
+
+## 2026-12-05 D8.32：原生CN增长库存的有界预算覆盖
+
+- 恢复2c41726c1上的同一H树与前一会话未提交的D8.32测试/原规划；不新建实现/副本。沿用户已定的原检测总期限排队与到期优先，测试扩至100原账号、每批10个共40新增、10个供应503、独立进程重建与累计20次预算增量；本轮只改原测试及三份项目文档，不改生产调度、schema/API/UI或业务超时。
+- 首轮fc896af3真实PG/Redis Win race109.734s/1fail/0race/drift，前100次覆盖原100通过，预算140时旧账号第二次检测反证了“新账号首次发送必须先于所有旧复检”的测试假设。源码Sync以SQL born序号为新任务年龄、按served主序排队，旧的较早到期复检可以先于晚加入任务，这是既有规则，不据此改生产算法。原位改用固定库存后的140次恢复窗口：每个原/新增账号恰获一次机会，任何账号不得在窗口内重复；前100次旧未服务不被新增抢占的断言保留。不是减小库存/预算覆盖，也不外推无限新增时的生产SLA。
+- 885ca1b3真实PG/Redis Win race108.641s中240次发送/恢复覆盖均已通过，但账户全字段保护失败；ba54c85e诊断重验111.672s/1fail只输出变更字段名，实际唯一为ai_ops_revision。原333迁移触发器对余额extra写入也递增该元数据，凭据/账号手动配置不因该序号变化而被改写。只从比较中显式排除extra、updated_at及此已证元数据，保留其他所有列及manual_note和原余额读回检查；不静默删除断言、打印凭据或修改触发器。阶段仓储vet32.391s通过仅属885ca输入，终稿仍需重绑。
+- 终稿验证使用原TestMain的SUB2API_TEST_POSTGRES_DSN/REDIS_URL入口，不再依赖旧overlay；Win复用任务PG55441与独立Redis fd059920969a，Linux原生PG14 30fa37240b1f/Redis3a08f8c0b1e6/netf64596a6d1ff及只读挂载同H源，复用原Linux Go1.27.4/模块与Go缓存，临时容器--rm。原失败与结果沿既有scheduled-coverage-d832-*证据目录保存，无第二任务台账；全部验证与资源排空前保持active，原28项20done/8进行中及D8父项不改done。
+- 终稿8dda4710ee949f346aaed18a5a732f2a56cdfc11268f840f89c98ad6d03d3e57：原TestMain Windows PG17/Redis扩大双轮race24pass/361.047s（Go包283.405s）、Linux原生PG14/Redis12pass/315.922s（Go包114.205s），0fail/skip/drift，Win0race，LinuxCGO0非race。每轮增长场景240实际管理HTTP：初始100均先于40新增得到机会，10供应503不造成功结果，随后140次恢复额度全140各服务一次；原SQL已用等于实际调用，原配置/凭据/手动备注保持、全140余额10、0生成Token/下游账/待结算/未知usage/活动lease/等待票。计数含父子及重复轮次，不把24/12当独立供应商数量。
+- 同源Windows仓储vet72.219s、Linux仓储vet87.204s及完整原规则仓储lint117.515s/0 issues均exit0/0drift，无规则压制；五份结果同源，无需重复未变的服务2442或全仓。早期两次假设被实测否定后均原位修测试，生产Go未改，不编造生产调度故障/修复。原3.2秒fixture寿命在双平台实测已覆盖所需批次，不为测试额外改生产时间或新增完成接口。
+- Win fd059920969a、Linux30fa37240b1f/3a08f8c0b1e6三个依赖容器按ID+task核验后停止，两个匿名卷72a180064514/8a89425b6692已消失；只读同源验证及vet容器均--rm，独立网f64596a6d1ff无消费者后移除。两平台image_upgrade_%数据库计数为0，WinPG55441无其他客户端后smart停止，未触碰他项目。编译scratch自然回收，原args3551570857/213MB旧二进制及兼容缓存/PG数据保持，旧拒删不重试；最小正负证据沿原目录保存。
+- 12.1.81/D8.32/STATE本地done，原28项20done/8进行中保持；只原测试和三份项目文档、单H树/原分支，无新TODO/FIXME/XXX或第二实现。沿自有开发分支提交推送，no CI/PR/发行/生产；D8其余原生通道增长/严格混版、可信身份/供应证据与完整产品资格及生产验收仍开放。
+
+## 2026-12-05 D8.33：官方额度来源归属与零误发
+
+- 承接c0e13faaa的单H树clean/自有开发分支；原D8.32表残留“全140各两次”已按12.1.81及真实240次计数原位校正，不重做已验输入。检查其余CN原生额度前，确认GetCodingPlanProvider对智谱/MiniMax以URL子串判官方来源，后续zhipuQuotaHost/minimaxQuotaURL会回落固定官方额度地址；这是同源凭据错误归属和检测来源缺口，不是普通网络故障或模型验真失败。
+- 先扩原账号和额度ID/ForAccount入口：5官方主机×17个不可信authority/URL变体，Win race红测8f8a0c03 127.578s/257fail/0race/0drift（含父用例），原服务确实到达recordingHTTPUpstream但错误reason不符。未连接供应商、使用样本Key；非语法/环境错误冒作生产红例。原Kimi精确主机/路径规则已有，原自定义中转不查官方额度规则已有，沿现边界修同源遗漏，不授新资格或改业务发包。
+- 原位用cnCodingQuotaTarget同时负责账号能力识别和最终额度URL，精确HTTPS主机/显式443/大小写兼容，Kimi保留原四路径，智谱国内/国际和MiniMax旧国内别名保持；原旧子串/默认回落helper删除而非并行。原ID/ForAccount在singleflight前拒绝不受支持来源，原自动库存也不认领它，原创建期能力检查同源。初轮服务绿e49c98f9 418pass/123.188s/0fail/skip/race/drift；该结果是服务阶段证据，后补PG输入后最终扩大重绑。
+- 新PG夹具cc2a58b5首次40.000s编译失败：NewAccountRepository返回的接口不暴露UpdateCredentials，真实SQL未启动。原位改用现有newAccountRepositoryWithSQL具体仓储，不加接口/shim/新副本。只本地TLS验证，不查官方；继续原预算HTTP→SQL失败恢复、两平台及完整相关静态。当前Win任务Redis97b9a3f6cba3/PG55441待全部消费者退出后释放，原28项20done/8进行中及D8父验收保持。
+- 458549c6服务扩大双轮race1232pass/10.765s/0fail/skip/race/drift；同输入PG50.000s/6fail在首请求因夹具显式给空site、原Context不赋予合法站点而拒发（0已用），不是生产回归。改原fixture为真实最终官方origin后14d91fbb PG40.688s/6fail，已实际完成5次合法TLS，唯一阻断是mustCreateAccount助手会把Schedulable=false强制设true，违背新用例的手工停调基线。原位改用现有accounts.Create保留false，不放宽断言、不改生产安全门或通用fixture行为。
+- 1589967b实际TLS/PG/race专项6pass/46.922s/0fail/skip/race/drift：五官方来源各两次实际GET=10已用；每账号四种假来源×ID/直传两入口=40次拒绝，0物理HTTP/预算消耗/旧证据改写，恢复原官方凭据后25%窗口正确持久化。原手动停调与manual_note保持、原智谱raw Authorization/type=2/团队头保留、0生成Token/下游账/活动租约/等待票/待结算/未知usage；该TLS为本地固定传输，不冒充真实官方证据。终稿已冻结，继续扩大原CN队列与监测相关回归/两平台完整静态，原阶段失败原样保留。
+- 同源1589967b最终Windows服务双轮race1232pass/11.188s、真实PG/Redis原CN库存/顺位/CAS/慢释放/恢复及原管理入口/New API等扩大双轮42pass/304.407s，0fail/skip/race/drift；两包vet155.625s及完整原规则lint452.203s/0 issues均exit0/0drift。Linux原生PG14同范围21pass/313.407s/0fail/skip/drift，CGO0非race，继续服务/双包vet。四旧helper在backend Go中0引用，未新增TODO/FIXME/XXX或第二实现；不为本地检测修复重跑不相关全仓/制作新副本。
+- WinPG55441原私有测试库计数0且无其他客户端后smart停止，97b9a3f6cba3按ID/task/AutoRemove核验后停止；Linux6c1a6af1dedb/61021717cf55依赖也已按ID/task停止。两次docker stop紧邻的即时匿名卷检查仍可见删除中的卷，不能把该瞬间当永久泄漏或直接强删；后续Win设立分钟内剩余卷0、Linux已记录9e56a2e9610a卷不存在，容器均消失，原数据/他项目保护。Linux原生服务容器及网络仍由本轮持有，全部验证后释放；编译scratch自然回收，原受保护args/旧二进制和共享缓存保持。
+- Linux同源原生PG14 21pass/313.407s、服务双轮1232pass/205.343s和两包vet230.203s均exit0/0fail/skip/drift，CGO0非race。七份最终结果均绑定1589967b；Windows Go包实际service2.596s/repository297.393s，Linux包service0.172s/repository120.696s，其余墙时包含编译/启动，不混作实际业务耗时或SLA。用户原检测期限/手动策略、预算及后台Stop不变。
+- Linux验证/vet容器已--rm消失，网络23bf4da399d9按ID/task及0消费者确认后移除，任务两侧容器/网络均0，已记录Linux匿名卷不存在，未删除任何未知卷。编译scratch目录无新增输出，旧args3551570857和213MB二进制及共享Go缓存/PG数据按原保护保留。本轮只原源码/测试和三份项目文档，无迁移/新UI/独立实现；回退只恢复应用并先排空检测，旧版误判风险不因数据兼容而消失。
+- 12.1.82/D8.33/STATE本地done，原28项20done/8进行中保持；沿自有开发分支提交推送，不CI/PR/发行/生产，不把源修复等同线上加载。下一依赖就绪方向按原设计回D7.4-C1/C2资格交集及自动成员维护；现五门预演not_evaluated/未授权auto仍是明确未完成的真实功能，独立身份/缓存数据缺口仅阻断对应结论，不以此延期全部本地合同或新增第二调度器/状态库。D8其余通道增长与严格混版仍保留。
+
+## 2026-12-05 D7.4-C2.5：已授权关联差量人工确认
+
+- 继承389eff95d/单H树/自有开发分支，初始index和工作树clean；用户本次确认原检测期限内继续排队，D8.30/31该行为及D8.33已在原开发线，不重复实现。当前输入恢复到C2.4的只读差量缺口；只补人工确认、为原auto消费者准备，不把五门或not_evaluated当完整模型/缓存资格。
+- 新合同先红：`go test -tags unit ./internal/service -run '^TestProcurementManagementSavedReconciliationContract$' -count=1` exit1/PROCUREMENT_MANAGEMENT_INVALID，证明旧入口没有确认合同。原位扩management preview/save：reconcile_saved返回v4，短期指纹/预期修订确认使用v3/reconcile；不接受账号/scope/客户端结论。旧review_saved/v3仍无确认凭据；存储保持v2 review原范围/修订，无迁移/worker/第二资格库。
+- 原Save事务复用产品/账号锁和serializable，确认时原scope计算器与原始证据同源重读；显式失败且属本审核修订才撤出，缺关联且所有已授权scope通过才补回；人工、其他修订、原生保护、未知均不动。补回优先级50、allowed_models仅授权精确模型，不恢复未知历史优先级/无限制模型；尾部通配符不转为模型匹配权限。范围、售价、账号开关、检测/历史/账单、其他组均保持，原关系触发器的配置修订正常递增。
+- 首真实PG46.950s/2fail：撤出/恢复/重放及取消/变价/同修订证据/outbox回滚已执行通过；两失败为新夹具把enabled写到无此列的sites，以及未理解原group_changed pending去重的通知数量。原位纠正来源账号表和通知断言，不改生产门/通知去重，不把夹具失败说成事故。后续原生调度源码核查表明仅group_changed不足以保证移出账号的独立Redis快照更新，改复用原account_bulk_changed携带changed IDs及旧产品ID，一次批量事件同时刷新账号/桶，无新事件/消费者。
+- Win PG/race原管理员HTTP+差量专项52.853s exit0；新增并发两确认只能一成功、混合撤出/补回/保护/未知、第二条关系写失败及outbox失败全回滚与实际Redis消费者。首完整221.544s/1fail是缓存测试只等单账号快照就立即读取尚未完成的产品桶；以原outbox watermark等待整个原事件完成后原样核对账号及产品桶，两轮18.734s exit0。没有把瞬间中间态当最终失败，也未增加同步清缓存旁路。
+- 扩大完整258.583s/2fail出现在旧C2.4生命周期及新并发restore的初次scope审核Save返回409，非差量提交/Redis/HTTP失败。未放宽CAS或删除失败；追加原合同稳定性夹具，对同一observed/完整scope重复重读并比较指纹，首RR两轮27.820s exit0。进一步改为与Save相同serializable/产品账号锁，连同原失败用例多轮复验；原两409原因仍待本轮收敛，不先声称完整回归通过。
+- 原管理页最小接线：保留只读复核，增加显式可执行预览、已审核模型范围、独立勾选确认与写后独立GET数量/范围核对；无新页面。坏合同/到期撤旧、写成功但读失败不报生效、不重复提交，中英原入口/权限边界保持。最初UI红测为缺按钮；初绿635/1fail仅Vitest2无toHaveBeenCalledExactlyOnceWith matcher，改为原已有次数+参数两断言，随后639/639及7路径ESLint max-warnings0、vue-tsc noEmit全exit0；Browserslist旧库提示保留，不顺手升级依赖。
+- Edge实际原组件/本地Vite内存入口，使用真实PG管理员HTTP导出的v4及独立保存读回信封，不改DOM/产品码造成功：中文/英文×390/1440，键盘勾选/确认、最小模型/未知与保护边界、预览503撤旧、写成功后GET503不报成功及刷新恢复，共100断言通过，每格两次明确fixture确认写入，无页面异常/未预期API/横溢。截图及约42KB真实合同保存在原evidence/sub2api-v2211-integration/member-reconciliation-*；这是本地夹具用户流，不是生产接流或实际供应商认证。Vite/Edge在finally退出，无脚本源码副本或新树。
+- 系统PATH golangci-lint用Go1.26构建而拒Go1.27.4，exit1，未改Go/规则；复用H:/Root/DevCache/tools/golangci-lint-v2.15.0.exe。首完整三包静态实报两处QF1003，将两处if/else原位改tagged switch后，四包unit,integration完整原规则0 issues/exit0，无fast、diff过滤或nolint。源码冻结后的末轮静态/PG/双平台结果待下文，不用旧阶段结果覆盖尚运行验证。
+- 后续六轮定点138.458s仍保留两失败：一次v3只读复核的SQL结束时刻早于开始时刻；一次未变scope的原门由pass变unknown（并非只有指纹不同）。原位加安全的门名/原因诊断，不打印私有证据；后续十轮RR稳定性86.867s exit0。检查diff纠正测试补丁位置：serializable/锁应加在新稳定性循环，而不是改旧CAS的过期/未来时刻夹具；旧测试恢复原状，新增循环按真实Save的锁/隔离继续验，原通过阶段不冒充该终稿。
+- 独立SQL时钟抽样在Docker PG14与现有Windows原生PG17.10各16000次，均backwards=0/min_delta=0。它不能否定前述一次时间逆序，也不足以认证宿主时钟长期稳定；未调宿主时钟/放宽evidence_invalid、期限或CAS。复用原H:/Root/DevCache/tmp/sub2api-upstream-raw-cache/pg于55441、任务Redis7于56442，经原TestMain的显式DSN入口重验，无overlay/新PG副本。独立Linux用同H源只读挂载、原Go1.27.4/模块/构建缓存与独立PG14网络，CGO0非race；两侧完整验收及退出清理待末项结果。
+- Windows四包vet exit0；Linux原生Go1.27.4 domain双轮0.016s/service双轮72.464s、四包unit/integration vet均exit0，未把编译时间冒充业务耗时。前端全量Vite内存生产构建1852模块/299输出、34.36s exit0，write=false无dist副本。前两次stdin ESM调用的--input-type被checker Worker继承而报ERR_INPUT_TYPE_NOT_ALLOWED，替换为无该参数的node -e后通过；没有改产品构建/降规则，原Browserslist、混合动静态导入与Node shell弃用提示保留。
+
+- Windows原生PG17.10+任务Redis7，原`go test -race -tags integration ./internal/repository -run '^TestProcurementManagement' -count=2 -timeout=15m`完整双轮exit0/repository689.037s；未关闭时间/事务/CAS门。Linux同源旧全范围10分钟限制610.476s超时，堆栈为SavedReviewExpiry夹具重建数据库时ApplyMigrations，未到该用例业务断言；不报完整通过。基于已测单夹具迁移成本，改同PG14/Redis原合同的本轮差量/稳定性/管理员HTTP聚焦范围，保留所有被选用例断言，不改fsync/清库或产品超时；Windows已验的旧完整范围不重复扩耗。
+
+- 终稿14源码/测试LF归一摘要d9471fbb8d390aec421e05a932c1e0be314dd0d9818219cbc0fc3cb2a3fe7788；Windows原生PG/Race对最后修改的原CAS、新serializable稳定性及全部差量专项补验104.922s exit0，完整双轮689.037s按未变行为范围复用。末轮同源四包完整原规则静态再验0 issues/exit0，repository vet exit0；原source范围再核对无新TODO/FIXME/XXX/nolint或调试输出。继承merge状态已结束，当前unmerged index为0，未新建worktree/stash。
+- WinPG55441确认本轮client已退出后smart正常停止，原PG数据/工具/兼容Go与pnpm缓存保留，不重试旧策略拒删。Vite/Edge四视口消费者均已退出，42931不监听；前两次内存构建失败进程的直系node/cmd后代为0，未按进程名清理用户会话。Linux差量专项仍运行时保留PG14/Redis7/原私网两个匿名卷，消费者退出后按ID/label/AutoRemove回收，不在其运行中删除。
+
+- 最终Linux同源PG14/Redis7差量/真实管理员HTTP/serializable稳定性260.714s exit0，CGO0非race；后续repository unit,integration vet exit0，容器5d1e67d6c539自动退出。DB/Redis先于纯静态退出时已无SQL消费者，首网络回收守卫发现仍有1个Linux vet消费者而保留，未强删；消费者退出后按task/0消费者移除网络3696ad967fcb。PG14 efb662433929/Redis c1fc6b79b510按ID/label/AutoRemove正常stop并消失，两个已记录匿名卷均不存在。Win原PG已smart stop，无本任务常驻服务/构建副本；最小正负证据和共享缓存、历史拒删项保留。
+- 12.1.83/C2.5本地子验收done，原STATE保持99行/8192字节内与28项20done/8进行中；.4保持done，不用新增子项抬高分母。仅人工确认、旧只读合同与未核边界保持；无schema/worker/第二写入器/新TODO。统一当前开发分支提交推送（subject含skip ci），不CI/PR/发行/生产；下一项仍是C1/C2完整精确资格和原auto维护接线，严格身份/缓存证据、D8混版/持续增长及生产观察未据此关闭。
+
+## 2026-12-05 C1/C2模型验真准入口径
+
+- 用户明确选择“答题通过＋v6指纹一致，明确标注非身份认证”。自动行为资格不再因缺官方身份证据一概冻结；身份字段仍unknown，不以行为概率代替认证。价格/可用/缓存及原保护继续必经。先补原生定时v6的持久/预算/范围证据生产链，再接C1资格交集和C2 auto；同一分支/功能PR，不新建worker或平行实现。当前唯一H树aeff8069b已与自有origin一致、初始工作区clean；上一轮为有源码/验证/交付的progress，非无进展等待。
+
+## 2026-12-05 C1.1原定时v6行为证据接入与验收
+
+- 承接aeff8069b唯一H树的未提交接线，按用户已确认的“答题通过＋v6一致、非身份认证”完成其前置证据链。原ModelTrace手动SSE与原ScheduledTestPlan/Result共用三题采样/算法/预算/同账号围栏；原runner持久私有route与规则修订，原source只读同事务消费最新记录，无新表/worker/凭据缓存或第二引擎。scope、映射模型、三样本、实际出站及库/算法版本都不能借邻近结果；时效从最早有效物理观测起算。未收录及不透明/不支持路线不消耗三题兜底，手动诊断保持原语义。
+- 新回归先红：缺scope/缺样本/错误模型/环境/未来完成时间等8变体被旧接线误标consistent，首发预算拒绝缺zero-send标记；保留红输出后原位补完整证据校验和原availability物理关联、预算admitted标记，未改评分阈值或用量口径。其后补最新尝试/当前运行中拒旧、原规则/固定组/Key与私有hash复核；新失败不得回找旧绿。用户identity始终unknown、dispatchable仍false。
+- 真实PG首次fixture未执行业务：外部DSN使用postgresql而原隔离建库助手要求postgres；改连接URI协议为原约定，不改产品。次轮实际HTTP已发送后SaveSettings因fixture未带返回revision触发CAS拒绝；改沿原返回policy复用修订，不放宽CAS。随后Win PG/race完成70.387s、加入来源/运行中/旧结果拒绝75.109s，扩大原ModelTrace/工具/缓存/来源回归156.159s均exit0。参考正例91秒与最终三协议150.320s分别通过；最新Linux原生PG14三协议162.169s exit0（CGO0非race），其前136.413s属单场景阶段证据。
+- 最终PG每轮：原自动runner三协议各三次实际HTTP（9次/63实际Token），全部保存/独立读回当前线路；另一个隔离库内预算局部中止、换组停止与公开参考正例总8次/56实际Token。原人工停用、手动备注与来源关系保持、0下游usage；同scope来源读回不发请求，流式变更不借旧、源登记变化/换Key撤旧、修复恢复、进行中/暂停/新失败及篡改hash均中性。公开训练回答只验证链路/算法兼容，非真实供应商盲测或模型认证。JSON不保存回答/题干/凭据/私有route。
+- Windows扩大服务/管理端双轮race：go test -race -json -tags unit ./internal/service ./internal/handler/admin -run '^(TestModelTrace|TestMonitoringProbe(Coverage|Evidence|Plan)|TestProcurement(Source|ModelTrace)|TestQualityMeasurement|TestQualityRoute|TestToolCall|TestUpstreamCache|TestPelican|TestScheduledTest)' -count=2 -timeout=6m，exit0/2910pass/0fail/skip/race、墙时237.281s；原Linux服务/管理端相关双轮4.653s/0.027s exit0，后端四包vet及原完整规则lint 0 issues，未加nolint/过滤规则。新增三协议测试后的仓储静态收口另见后文。使用原缓存、并发2，未运行CI。
+- 前端原账号“定时测试”提供v6及有效期，原预算预演按三物理调用和证据窗口计算；原历史/来源卡统一显示当前一致/不同/待核及明确非身份认证。刷新503、规则编辑/暂停和scope变化先撤旧；晚到的旧请求不能复活新配置的绿色，历史轮询也重新复核当前证据。12文件最终470测试、vue-tsc exit0；23相关TS/Vue完整ESLint零警告（后续4变更路径复核通过）。第一次数组传参经pnpm.cmd被合成单参数、第二次直接Node缺pnpm的parser解析环境，均exit2；沿原pnpm exec显式文件列表通过，未改依赖/规则。
+- Vite write=false完整内存生产构建1854模块/299输出exit0，最终61.480s，无dist副本；保留原Browserslist、动态/静态混合导入及Node shell提示。Edge实际原组件/API客户端，读取PG导出的原合同与来源证据，中英×390/1440×明暗8组合，每格定时10项/来源7项（136检查）、8次明确fixture保存；键盘、有效期59拒绝/3600保存及读回、当前正例、503撤旧/恢复、请求范围变化/无横溢均通过，页面异常及未预期API为0。定时刷新状态用显式合成投影，来源直接用PG导出正例，均非生产；截图/最小日志沿原evidence/sub2api-v2211-integration/modeltrace-scheduled-*与modeltrace-source-*。
+- 最终任务40份源码/测试LF归一SHA256=e1df1471bf2af6d7fb9203e7f46e67cb3c0ef61e7c74b2f772244e2cf2db46a9。原C1.1子验收本地done，28项仍20done/8open；C1.2准确范围模型门与完整资格、缓存要求和C2显式auto仍未交付，不以此指纹接线冒充自动入池。原文档12.1.84原位更新、下一项12.1.85。沿当前开发分支commit/push含skip ci；不PR/发行/生产，无schema变更；回退旧应用前须暂停modeltrace计划，不能让旧runner当HTML题运行。
+- 本轮Win PG55441已确认无其他客户端后smart stop；三依赖容器9d6f15bc243d/9b83569dfccf/d04b87ff8001按ID/task/AutoRemove正常stop，Linux私网73a4324b5ceb无消费者后已移除。Vite/Edge finally已退出，10370B本轮browser脚本已删除；兼容Go/pnpm缓存、原PG数据与最小证据保留，未动他项目及历史拒删项。Linux纯vet/build退出后补最终状态，不把未完成命令报通过。
+- 最终新增三协议fixture后的仓储vet/lint exit0/0 issues；Linux同H源四包unit,integration vet与全部cmd构建exit0，Windows同范围vet/完整lint和全部cmd构建exit0。复用此前服务未变范围，不再重跑2910；Linux不支持race的范围仍未冒充Win race。纯静态消费者均已退出，本轮容器/私网/端口为0，两个已记录Linux匿名卷均不存在。STATE首次按编码前长度检查忽略Windows换行转换、实际检查发现超预算，原位固定LF落盘后实际字节合规，无拆分/第二状态账本。
+- 实现提交6aa38449964b4a6e2a091ad502a74c30ff04aec8已推送自有origin的feat/automated-upstream-supply，独立git ls-remote精确相等；唯一worktree、index/unmerged及工作树当时均干净。仅开发线同步，无CI/PR/发行/部署；随后只同步本状态记录，不重跑未变代码。C1.2/C2及原父验收继续开放。
+- C1.1真实入口复核追加：原IQTestModal的定时历史预览仍按普通HTML/成功状态处理新kind，沿原预览出口复用ModelTraceScheduledResult，状态中性、清除原body/error、保留原手动题目/模型；原定时列表“查看测试结果”调用原详情API后进入该预览，不建另一弹窗或手工DOM旁路。3源码/测试LF归一SHA256=f856d9552c07e69031630cc5c4f444f5d2d55852bf9eea432ca0342d351be7ff；新增定向正例/缺证据撤绿与原31项IQ回归通过。
+- 最终前端14文件502/502，增量6文件93/93、ESLint零警告和vue-tsc exit0；完整内存生产构建299输出/58.531s exit0，无dist副本，后端未改变不重复PG/2910。真实IQ Modal→定时测试→键盘“查看测试结果”→原详情→同一结论卡，Edge中英/明暗/390/1440共8组合56检查/8独立详情读回，非身份提示、无原错误/HTML/横溢、pageerror/未预期API0。两次浏览器fixture把英文按钮猜为Scheduled Tests和Schedule而超时；原源码en/admin/accounts.ts:2213实际为Scheduled tests，按准确大小写修选择器后8组通过，未改应用文案。截图/modeltrace-iq-*与浏览器结果沿原证据目录；Vite/Edge finally退出，复用的本轮browser脚本再次删除，端口42931无监听。C1/C2父验收保持开放。
+
+## 2026-12-05 C1.2：显式答题＋v6行为准入门（非模型身份认证）
+
+- 承接05bb4ed17唯一H工作树及6份本任务未提交草稿，用户已选择“答题通过＋v6指纹一致，明确标注非身份认证”。v9原生ProcurementPolicy显式model_behavior=not_required|answer_fingerprint，开启必须current_answer；v1–v8与v9关闭模式不增加指纹读取依赖。旧客户端省略策略保留原字段，同修订旧版本/未知/null/重复字段拒绝，CAS并发只一成功。不建第二资格表/worker/调度器。
+- 先红：`go test -tags unit ./internal/domain ./internal/service -run '^(TestProcurementPolicyModelBehaviorCompleteContract|TestProcurementModelBehaviorRequiresJointAuthority|TestModelBehaviorScopeIntersection)$' -count=1 -timeout=3m` exit1，answer-only reader对已开启v9返回空拒绝原因。原位在原质量门加可选联合reader，真实同事务读取当前账号/答题轮次及v6最新尝试，以数据库结束时钟判定交集；原预演/实际HTTP发送与每轮WS终检消费，发送时不借选号缓存。缺证据/范围不符/过期均待核；已确认不一致仅账号局部拒绝，零发送初次故障才可沿原机制重选，不改账号健康或手动状态。
+- 公共模型别名按当前账号映射为wire模型；同wire别名的新失败或运行中撤旧绿，不借不同协议/stream/Fast/推理/函数scope。沿原定时详情/私有route校验复用当前规则、库与hash，证据交集取较早期限。原答题status/identity分开；QualityScopeEvidence.model_behavior只增加联合结论。原配置门清单版本7（无来源）/8（带来源），原6等合同继续可读，资格仍not_evaluated，不以行为通过代替价格、成本、可用或完整缓存资格。
+- Win首PG/race扩测39.031s exit1：新夹具直接仓储Create误传draft revision0；改为持久revision1后41.351s仍exit1，夹具误以为原Redis账号快照保存完整Group。按原实际设计核对Redis的GroupIDs→SQL产品权威→联合读取，不向Redis加第二策略副本。随后`go test -race -tags integration ./internal/repository -run '^TestProcurementModelBehavior' -count=2 -timeout=5m` exit0/repository4.762s；同快照并发改规则/Key、取消与连接池恢复、别名新失败/运行中、规则暂停/改版及恢复、私有hash篡改拒绝、零下游usage和Redis真实读回均通过。v9原管理员HTTP保存/重读、旧客户端、坏字段、CAS与关闭恢复在前两轮实际已通过，失败没有抹除。
+- `go test -race -tags unit ./internal/domain ./internal/service ./internal/handler/admin -run '^(TestProcurement|TestQualityScope|TestModelBehavior|TestOpenAIInitialAdmission|TestGatewayProfitControl|TestOpenAIProfitControl)' -count=2 -timeout=6m` exit0：domain1.707s/service91.516s/admin1.353s。两套调度器对失败/待核选择同池备用且不删原黏性，native/OpenAI真实本地HTTP拒绝零发送与恢复，HTTP证据不借WS且每轮重读、已发送/恢复/取消不授重放许可均通过。这些是本地夹具路径，不代表生产供应商恢复。
+- 前端原Group表单新增一个“答题通过＋v6指纹一致”选项，自动保留答题门；文本成本/模板/复制/冲突读回不降版本或丢字段。原共享门列表及证据卡显示通过/未通过/待核、较早期限和非身份认证。先红3项为旧validator不识v9/缺UI，原位接线后十文件921/921、ESLint17路径零警告通过；新增无scope中性投影审查后原组件224/224、两路径ESLint/vue-tsc exit0，旧未变918范围复用。旧future-version夹具9原位改为10，不放宽未知版本。
+- Edge原组件+真实API客户端+PG独立导出的原预演JSON，中文/英文×390/1440×明暗8组合88检查，键盘选择/保存后独立GET/重载、答题不被联合门覆盖、非身份提示和无横溢通过；每格1次fixture写/3次GET，pageerror/未预期API0。首浏览器fixture在documentElement出现前改classList，所有组合实际交互通过但16页面异常，未报成功；改为DOMContentLoaded后8组通过。第一次改脚本因Python默认GBK读UTF-8失败，按UTF-8明确读取再改，不修改产品规避。截图/最小JSON沿H:/Root/DevCache/evidence/sub2api-v2211-integration/model-behavior-*；仅本地fixture，不是线上保存或供应商盲测。
+- 原四包unit,integration全规则golangci第一次8m timeout虽输出0 issues仍exit1，未算通过；改串行/15m复用已编译缓存后0 issues/exit0，随后四包vet与全部cmd build均exit0，无过滤/nolint/改规则。Vite完整write=false生产构建1854模块/299输出、38.87s exit0，无dist副本；Browserslist/混合导入/Node原提示保留。最后前端pending分支验证改变后补验见后文，不借先前build证明修改后输入。
+- Linux第一次Go1.27.4同H源只读挂载，3GiB cgroup内编译service被Killed/exit1；只有domain0.014s完成，不报Linux全通过。释放Windows编译后宿主free17.5GiB，Docker总23.4GiB；改-p1/GOMAXPROCS1/GOMEMLIMIT6GiB/cgroup9GiB原缓存重验，不降低测试/工具链、不加源码副本。终态及依赖清理待下文。当前D7.4-C1.2仅原OpenAI scope形状的行为准入子项；Messages虽已有定时v6证据，原质量门尚未支持完整原生scope，维持待核，不冒称全厂商通过。C1完整资格/缓存门和C2自动成员仍开放，28=20done/8open不变。
+
+- 终稿前端仅中性scope分支及来源v8投影新增边界：原组件225/225、两路径ESLint max-warnings0及vue-tsc exit0，其他700项未变范围复用前述十文件921结果；全内存生产构建终稿299输出/34.597s exit0。源码/测试32文件LF归一SHA256=1036e882371bebb5fe0da3ae81ef46317c97c472a5909258a9dd1e9e0c89550a。浏览器/Vite finally已退出、42931无监听；本轮scratch H:/Root/DevCache/tmp/sub2api-upstream-raw-cache/model-behavior-browser.mjs 7743B在Remove-Item入口被宿主策略拒绝，未换工具重删/移动，保留给宿主释放；最小截图/合同/共享缓存继续保留。
+
+- Linux复验第一条PG -run写成带尾锚点及括号内斜线，Go1.27.4原testing/match.go保持括号内斜线为正则，实际输出0.151s [no tests to run]；该输出不计PG验证。随即同容器/缓存/DB执行修正的前缀模式`-run "^(TestProcurementModelBehavior|TestProcurementEvidenceTemplatePostgresHTTP)" -count=1`，保留所有选中断言。原Linux服务双轮71.778s/admin0.030s/domain0.024s已真实通过；PG/vet/build终态随后记录。
+
+- Linux真实PG修正范围32.181s exit0（原3条行为门及v7/v8/v9 HTTP/CAS均执行），同H源Go1.27.4/CGO0非race，不代替Windows race。最终纯vet/build不再访问SQL；数据库活动客户端0后，已按捕获ID/label/AutoRemove正常停止PG d39a6f2b0c4c与Redis920160a3fb66，两个已捕获匿名卷最终均不存在，未使用volume prune。Linux静态消费者a19a1779e8f6仍保留私网，退出后再移除。
+
+- 最终Linux同源四包unit,integration vet和全部cmd build均exit0，服务/管理端71.778s/0.030s及真实PG32.181s结果有效；原CGO0不是race。唯一静态容器a19a1779e8f6正常AutoRemove退出，确认本任务0容器后私网c700c20fcf2e的task标签/0消费者核对并移除；PG/Redis两个匿名卷均已自动消失。保留兼容缓存/原PG数据/最小证据；只有上述7743B脚本宿主拒删，没有工作区源码副本或本任务常驻进程。C1.2.1本地OpenAI行为准入子验收done；Messages原生范围、完整缓存资格、C2自动协调和原全局八父项继续开放。终稿32份源码/测试hash1036e882371bebb5fe0da3ae81ef46317c97c472a5909258a9dd1e9e0c89550a；同一开发分支commit/push并skip ci，不PR/发行/生产。
+
+## 2026-12-05 C1.2.2：原生Messages行为证据生产与准入消费
+
+- 前一轮为progress：88d8e2616已独立核对本地/自有origin精确相等，单H树、初始工作区clean。继续原12.1.85/C1.2，不改目标或原28项分母。核查两处真实缺口：原答题范围使用OpenAI-only billing语法，withProcurementHTTPRequest只认可qualityRouteForRequest的OpenAI证明；原探测采集器其实已持有Native Messages的私有identityRoute，未消费成答题质量证据。原位复用该证明与同一质量算法，不开放qualityRouteForRequest的旧边界、不借缓存题型或JSON恢复私有证明。
+- 先红`go test -tags unit ./internal/service -run '^TestProcurementModelBehaviorNativeMessagesScope$' -count=1 -timeout=3m` exit1：原v6已consistent但联合门为unknown。新scope predicate以原Messages wire parser复核脱敏文本元数据，完整对比service tier、output effort、thinking/预算、stream及版本/Beta/查询摘要；不逆算真实头或请求、不发探测。只有v9显式联合reader用原算法的native scope分支，旧reader/v1–v8仍保留未知；证据生产只在原答题运行将已有私有identityRoute绑定到原measurement，不回填旧记录、不改产品/账号开关或关系。
+- 原HTTP终检native关联复用configuredAPIKeyRouteForRequest，实际body与协议头仍由原parser逐发重读；错Key/地址/参数、工具/媒体或头变化零发送拒绝，不授予事后重放。原v9预演/联合SQL同源native判定；可用性也使用与发送门同一实际映射scope，旧未启用产品仍是其原scope。未改upstream_billing_applicability/profit_preview或价格声明，不因行为达标推断原生倍率适用性或完整资格。
+- Win原服务/管理端扩大双轮race：`go test -race -tags unit ./internal/service ./internal/handler/admin -run '^(TestProcurement|TestModelBehavior|TestModelTrace|TestQuality(Measurement|Scope|Messages|Reported)|TestGatewayProfitControl|TestOpenAIProfitControl|TestUpstreamCache)' -count=2 -timeout=6m` exit0，service138.871s/admin1.202s。原physical HTTP测试加Messages正例/错Key/额外身份/重写/公共JSON失证，证明同一真实本地出站观测生产链；旧缓存及OpenAI/managed/WS边界继续通过。原生终检真实HTTP只发两次正例；缺证据/不一致/头/档位/thinking/工具/媒体/错Key均拒绝，关闭新门仍不扩大旧答题reader。
+- SQL原生命周期/快照取消/预演与Redis夹具按OpenAI与Messages两协议复用，不另复制流程。首PG/race13.172s exit1：新增native原始scope已经high，旧负例又赋值high，实际未变却期望unknown；按真实差分改为low，未改产品拒绝逻辑。随后原`go test -race -tags integration ./internal/repository -run '^TestProcurementModelBehavior' -count=2 -timeout=6m` exit0/repository6.856s。覆盖暂停/改规则/换Key/映射、同wire别名新失败/运行中、thinking/头摘要、同快照并发与取消恢复、篡改私有hash、Redis ID→SQL权威、旧reader未知及零下游usage；原生当前行为pass但价格/整体unknown且qualification=not_evaluated。
+- 前端原联合证据验证器补Messages严格形状（原v2、纯文本、native档位、thinking预算、64位小写头摘要，拒OpenAI混入维度/不安全整数）；原共享结果卡无需新页面或原始摘要输入。10文件927/927、vue-tsc noEmit、两路径ESLint max-warnings0退出0；内存生产构建write=false 299输出/63.747s exit0，不增dist。Browserslist、Node shell及原fixture 503日志保持，不把已知提示或模拟错误报产品失败。
+- Edge直接原共享组件与现有i18n/验证器，消费真实PG导出的native预演JSON：中文/英文×390/1440×明暗8组合64检查，行为通过与价格待核并列、非身份认证、键盘展开/到期撤绿与恢复、窄屏无横溢均通过，pageerror/未预期API0。首fixture把“配置门待确认”猜成“待核/未确认”而assert失败；读取实际词条后以各语言明确pass/unknown状态映射复核，未改产品文案。仅组件/本地快照证据，不是前端新原生销售向导、生产或供应商盲测。只留两张截图和最小JSON，脚本用stdin执行，无新增scratch文件；Vite/Edge finally退出。证据沿model-behavior-native-*。
+- 终稿11份源码/测试LF归一SHA256=98a1b1b62661173e8a6deb8d3ee0e89a092460a38e4ca16487f0ab6779db20d4。Win原完整规则静态/vet/build和Linux同源验证运行中；Linux用已证9GiB/-p1/GOMEMLIMIT6GiB及兼容缓存，无新副本、编译环境或降工具链。最终输出/依赖释放见后文；不提前报告未完成命令通过。
+
+- 最终Windows原三包unit,integration完整规则golangci输出0 issues并exit0，随后三包vet、全部cmd build均exit0；原unit扩大双轮race证据138.871s/1.202s按未变服务源复用。Linux同H源/Go1.27.4/CGO0：服务双轮76.919s/admin0.030s、原OpenAI+Messages SQL/Redis/并发/取消双轮3.029s exit0；随后三包vet与全部cmd build均exit0。CGO0非race，不代替Win race。Go编译时间不列为业务耗时；沿原缓存，无副本/放宽规则或抹除失败。
+- 最终源码/测试11文件LF归一摘要98a1b1b62661173e8a6deb8d3ee0e89a092460a38e4ca16487f0ab6779db20d4；原组件227与十文件927、类型/ESLint及write=false 299输出63.747s均对应此输入。PG/Redis活动客户端0、SQL消费者结束后按task/捕获ID6d42f58733eb与fc2804340cd8正常stop/AutoRemove；匿名卷f938b9b7…与96c2ed96…最终均不存在。Linux静态消费者随后正常AutoRemove退出，私网87425a0dc989 task标签/0消费者核对后移除；本任务容器/私网0，无本轮scratch脚本，旧7743B拒删保持。
+- C1.2.2本地子验收done；原生Messages行为达标不等于价格适用/缓存能力/模型身份或完整qualification。原生报价合同、严格缓存门、C2自动协调、混版/回退和生产仍是原父验收，原28=20done/8open不变。原STATE/12.1.85更新，不加新台账、worker/数据库或并行算法；同原开发分支提交推送，subject含skip ci，不PR/发行/生产。
+
+## 2026-12-06 C1.2.3：原生Messages分组倍率适用性与发送凭据围栏
+
+- 延续09f74b126/feat/automated-upstream-supply唯一H工作树及上轮21份本任务草稿。用户已确认答题通过＋ModelTrace v6一致仅作行为准入、非身份认证；本项不重设该决定，不增加现金价算法、模型身份、缓存资格、自动成员或数据库表。原28项仍20done/8open，C1/C2与生产父验收不因本地子项自动关闭。
+- 沿原rate_applicability升级显式schema v5，精确保留thinking_mode、thinking_budget、protocol_options。旧v1–v4不接收新维度，未知版本拒绝；v5要求显式capability，Messages仅支持原生文本、明确思考模式/正整数预算及64位小写协议摘要，其他模型/档位/推理/协议/头/工具/媒体不借声明。原24小时、上下文未知、供应商排除/过期优先、CAS与绑定失效语义保持。原声明/人工回读共用entry.scope()，消除三处手工范围重建；质量专用形状函数移入原availability文件并重命名，旧符号源引用归零，原答题reader仍明确拒绝未开启的native范围。
+- 先红复现来源观测三个错误匹配：thinking、预算、协议摘要改变后旧代码仍matching；原位改为复用发送门的entry.matchesScope，保留stream独立观测与非调度结论。又以40组合复现6个null模式/预算被当作缺省的后端错误，前端null模式红测亦复现；按真实JSON类型拒绝，不通过修改期望或制造默认值绕过。有效范围、旧声明未知及原OpenAI/WS函数边界保留。
+- 进一步独立复现：未启用质量门时，实际发送使用另一把Key，供应商/人工两类声明均返回nil放行。原HTTP适用性门复用configuredAPIKeyRouteForRequest，核对原生最终身份；不依赖可选质量门，不增加探测、第二身份算法或计费。错Key、额外Authorization及重复大小写Key头均必须零发送拒绝；末端拒绝不授予已发送请求重放许可。非声明的旧线路兼容边界保持。
+- 终稿25份源码/测试LF归一SHA256=4f25e7d9038a2c0a398405c51b464959ba1edb691ce19df7d7c708f52883a58f。Windows扩大双轮race：go test -race -json -tags unit ./internal/service ./internal/handler/admin -run '^(TestBilling|TestUpstreamBillingApplicability|TestProcurement|TestQualityScope|TestQualityMessages|TestQualityMeasurement|TestModelBehavior|TestGatewayProfitControl|TestOpenAIProfitControl)' -count=2 -timeout=7m，exit0；service118.692s/admin1.355s，4722个父子/双轮pass事件、0fail/skip，不是4722个独立场景。包含原生供应商/人工真实本地HTTP、scope与身份拒发/恢复、旧quality reader、两套调度器及原WS/采购边界。之前的180事件定向结果被此终稿扩大验证覆盖，未重复视为新增任务。
+- 真实PostgreSQL/Redis双轮：go test -race -tags integration ./internal/repository -run '^(TestManualApplicability|TestProcurementModelBehavior|TestProcurementSourceMappingHTTP)' -count=2 -timeout=7m，exit0/repository23.392s。原人工生命周期原位扩展Messages，验证保存/独立读回v5字段、陈旧CAS/撤销ABA/绑定变更及普通extra不能伪造；原v9快照以准确wire模型消费人工报价，价格＋行为可同时通过，thinking/头变化撤证、撤销价格不篡改行为，qualification仍not_evaluated。包含原来源HTTP/权限/失败恢复，未写下游usage。先前一次编译失败因夹具返回基础AccountRepository而非Admin接口，按既有断言修复；随后两轮错误期望把无采购桶的分类unknown当成原生价格失效，核对源码确认桶分类与产品门独立，保留not_configured并直接验证真实产品constraints_passed/完整门交集，未修改产品以迎合夹具。
+- 前端原账号限期声明表单增加Messages、thinking/预算及可读版本/Beta/固定beta查询选项，由浏览器计算摘要；不要求管理员填写摘要，不恢复或上传原始头、题干、Key。重新打开保留已有摘要，改协议不携带另一协议字段；异步摘要晚到不能覆盖新选项，未完成/失败或非正安全整数预算禁止保存。原倍率卡/来源清册显示可读范围和“已绑定/待核”，来源监测命令与联合证据验证器同源传递新字段；没有第二表单或新页面。
+- 实际七个前端文件597/597：procurementSources253、人工表单11、倍率卡30、来源监测27、清册46、原门组件227、i18n3。vue-tsc --noEmit和10个相关TS/Vue的ESLint --max-warnings=0均exit0。完整原Vite配置的write=false构建1854模块/299输出、60.244s exit0，不增dist副本。两次stdin构建因Node的--input-type传入checker Worker而失败，改为node -e调用同一原构建API后通过，未改构建配置/依赖或放宽检查；原Browserslist、混合导入与Node提示保持。
+- Edge原表单/倍率卡＋原API客户端，本地fixture中文/英文×390/1440×明暗8组合通过，16次fixture写及24次独立读回、键盘展开/勾选、保存/重载保留协议摘要、0预算拒绝且原数据不改、无横溢及无页面异常/未预期请求。两张截图和最小JSON沿native-rate-*；这是实际组件/本地接口证据，非生产保存或浏览器直连PG。初始fixture缺Vite HTML转换、随后运行时模板未编译导致找不到表单，按观察改为transformIndexHtml与Vue渲染函数，不修改产品；最终8组均通过。浏览器/Vite finally退出，未写新的scratch脚本。
+- 清理等价scope谓词分支后，Go编译发现一处遗漏的旧局部函数引用，按真实调用修复；终稿质量专项双轮race1.942s及随后4722扩大回归通过，未保留shim。第一次三包完整规则golangci输出0 issues但15m超时/exit4，不记通过；终稿扩为25m、沿原规则和缓存复验，结果待下文。Linux同H源/Go1.27.4/CGO0的扩大双轮service73.580s/admin0.023s、三包vet与全部cmd build exit0，总墙时845.984s（非业务耗时）；该广测启动早于最终Key围栏，最终Key/形状专项与cmd构建沿同缓存补验中，不将早一阶段冒充终稿或Linux race。
+- 无schema迁移；原应用回退遇v5应继续拒绝未知，不得降成v4而丢字段放行，受控线路须按版本能力暂停或撤销声明。人工确认不自动续期，原生分项成本、严格缓存资格、C2自动协调、混版/回退与供应商/生产实证继续开放。开发线提交推送带skip ci；本项不建PR、不发行、不部署、不触碰其他项目容器或共享/回滚镜像。最后静态、Linux终稿及交付/资源退出证据随后追加。
+
+- 收口审查另补原答题reader的跨协议负例，实测legacy reader把原生样本错误计作OtherScopeRules=1（红），可能从旧规则分母排除。原位把native opt-in同时作用于目标scope与样本scope，保留旧reader原覆盖语义，显式行为reader仍可正确识别另一native范围；两处调用使用同一局部谓词，无并行算法。最终质量专项、静态与Linux定向按修改后源码补验，之前4722仅用于未变范围，不冒称此新负例已覆盖。
+
+- 最终旧reader跨协议修复后Windows质量/行为/原生倍率范围双轮race 2.337s exit0；未变4722范围复用，前述4f25e7d9是中间输入，终稿25文件LF归一SHA256=d70fe5efd51db471eba70cac5e5be3042b9def7d12ebdeda8155ed57684ad2a2。Linux终稿原生质量/倍率专项双轮0.087s、真实PG18/Redis8生命周期/联合预演/来源HTTP双轮9.338s、三包vet与全部cmd build均exit0，整体墙时746.610s主要为编译；CGO0非race。沿同H源只读挂载/原共享缓存，没有源码副本或新依赖环境；临时内网仅连接本任务PG与Redis，无生产连接。
+- Linux最后容器/网络按task及捕获ID正常释放：PG ccefc8c20eb1、Redis2047ab7af049 stop exit0，私网e729c6860824核对0消费者后remove exit0；两个数据路径均tmpfs、匿名卷留存0，runner AutoRemove退出。未触碰其他项目资源。浏览器终稿按实际EditAccountModal的upstream_billing_manual_applicability字段调用原API客户端，8组合/16写24读再次通过、pageerror及未预期请求0，原入口可见于账号编辑中所有非影子API-Key账号。前一fixture字段名仅属于模拟端，未作为HTTP管理员保存的证明；后端保存另由真实PG原AdminService验证。
+- 4722源事件日志7151769B压成native-rate-service.log.gz 284141B，解压SHA256一致后仅删除原任务日志，最小截图/合同JSON与共享缓存保留。Vite/浏览器stdin脚本无新增文件，未重试任何历史宿主拒删路径；旧范围形状函数源码引用0、git diff --check通过。完整静态61742在中间输入0 issues/vet/build exit0；最终跨协议修复后另沿原三包完整规则79403复验中，不把中间静态冒充终稿。
+
+- 最终Windows原三包unit,integration完整规则golangci 79403输出0 issues并exit0，随后同源三包vet及全部cmd build均exit0；未增加nolint、未过滤规则或用超时0 issues冒充通过。终稿代码/测试hash仍d70fe5efd51db471eba70cac5e5be3042b9def7d12ebdeda8155ed57684ad2a2，UI/597/96检查/write=false299输出对应未变前端，源码/运行环境证据分别保留。原C1.2.3本地子验收done，28=20/8保持；本地/自有远端开发线交付，不含PR、发行或生产。最终Git与远端身份由交付命令核对，不用任务勾选代替发布证据。
+
+## 2026-12-06 C1.2.4：当前缓存观测的规则／轮次／期限权威
+
+- 从c4ce65f70干净唯一H树恢复，先在原12.1.85写合同再实现；不改变原28项20done/8open，不新增资格数据库、调度器、探测worker或现金价算法。本项补C1完整缓存准入的证据依赖，不把上游自报一次hit或本地夹具当作真实高缓存资格、缓存TTL、跨Key共享或模型身份。
+- 原定时配置新增cache_probe_evidence_valid_for_seconds，0/缺省仅历史，60–604800秒显式窗口；非缓存规则不接受此要求。原runner在质量记录出口冻结RuleVersion与期限到原run，纳入既有private measurement hash，旧记录不补造新证明。run.valid_until继续null；读时v2 validity有当前/待核、原因与观测期限，原v1 route投影继续可读。窗口从首个真实cold HTTP完成计，不借warm、保存或读回续期；计数、协议来源/范围、冷暖结构、物理边界和私有绑定均核对，慢保存可让新结果直接过期。
+- 原定时详情及来源共用原repeatable-read和末端SQL时钟，复用v6最新尝试查询并将只供v6命名收敛为probeLatest/probeRunningUntil；不平行再写一套查询。相同账号/配置模型的新失败、延期、另一个规则的新尝试或运行中均撤旧绿，不回找较早成功；不同模型失败不污染。原v6读取/联合行为准入仍沿原规则。暂停/改规则/Key/固定组/私有hash篡改和原来源登记变化拒用当前证据，恢复后可重新参考；这些只读不生成额外上游调用或下游usage。
+- 首红UI缺少有效期控件，原位补入PelicanTestFields及原定时列表保存/预算草稿；题型切换删除新要求和旧run，普通历史没有默认开启当前资格。原cadence预演使用该窗口，物理调用/Token预算仍按原冷暖轮次，不增加调用。原详情、IQ预览、来源清册/监测共用原结果卡；当前/历史与scope不同分开，不同来源范围展开详情也不显示当前绿。到期/刷新坏合同/新轮次撤旧并保持原数值；旧有效期0与缺读时权威的记录为历史灰色，不丢历史hit/miss。
+- 后端初期13边界回归通过；真实九种Responses/Chat/Messages/Bearer/Gemini/静态组选组PG测试发现部分JSON纳秒边界与SQL微秒边界不等，增加300ns独立负例实测红，再复用既有qualityMeasurementSQLTime规范化SQL比较，不放宽内部物理时间/预算或改写捕获。首PG37.984s exit1与随后含原ModelTrace广测401.277s exit1保留，后者仅Responses偶发route unknown，其他广测分支已执行；两次差异化诊断chat/Messages15.413s与Responses三轮19.434s通过。核对既有readQualityRoute硬拒绝未来捕获，最终夹具在真实SQL时钟达到捕获时刻后再读（<=2秒），不改产品时钟/证据，服务未来观测单测仍拒绝。
+- Windows扩大unit双轮race：go test -race -tags unit ./internal/service ./internal/handler/admin -run '^Test(UpstreamCache|ModelTrace|QualityScope|ModelBehavior|MonitoringProbeEvidenceCadence|MonitoringProbePlanDraft|Procurement.*(Cache|ModelBehavior))' -count=2 -timeout=7m，exit0/service50.110s/admin1.203s。包含当前/过期/暂停/修订/物理/计数/范围/未来/无hit/旧记录/迟保存，以及原真实HTTP/预算/取消/线路/工具边界；无hit也可为当前观测，但不代表高缓存通过。
+- SQL最终原九协议完整生命周期连续三轮101.660s exit0；补同账号另一规则失败/运行中与不同模型隔离后双轮73.101s exit0。原手动调试记录未冻结规则保持unknown；原来源read模型改由原runner真实执行后读取当前v2，同一来源范围、非流式差异、新延期不借旧绿、失效/恢复、零新增出站双轮26.834s exit0。源规则/账号整体保护、实际usage及旧共享租约断言保持。源测试的新代码没有调用第二执行器，保留原RunPelicanBackground的历史兼容独立断言。
+- 原前端11文件511/511通过；补scope详情围栏及保存/预算草稿有效期后受影响3文件78/78，未变范围复用，共512。vue-tsc noEmit与14相关TS/Vue完整ESLint max-warnings0退出0；原Vite write=false构建1854模块/299输出57.618s exit0，最后scope改动后的终稿内存构建另验中，不借前一输入证明最终。无新增依赖、dist、源码副本或临时shim；原Browserslist/混合导入/Node提示保持。
+- Edge原Fields/Result＋原scheduled API客户端，消费真实PG导出JSON：中文/英文×390/1440×明暗8组合，59秒拦截、3600保存/独立读回/重载、期满灰色保留历史、进行中撤旧与恢复、键盘及无横溢通过，8写24读且pageerror0。首轮80检查；补同scope详情围栏后沿同一stdin脚本增为96检查复验中，不生成另一个脚本或台账。按钮“推进夹具时钟/新尝试”仅本地fixture控制，非产品后台新按钮；这不是生产读写或缓存供应商认证。
+- 完整规则静态92694（原三包unit,integration，未加fast-only/过滤/nolint）已输出0 issues，vet和全部cmd构建exit0；之后仅补测试/来源scope UI边界，终稿64864同原完整规则复验中。Linux同H源只读/原Go1.27.4及兼容缓存、独立PG18/Redis8私网验证20857运行中，真实终态及清理待下文；不提前报告通过。原宿主拒删文件不重试，所有新browser脚本均stdin，Vite/Edge finally退出；共享缓存和最小JSON/两截图保留。
+
+- 补来源原runner闭环后原三包完整静态64864发现夹具saved变量被覆盖的ineffassign，exit1而非通过；去掉无用赋值、保留两次真实保存和独立读回行为，终稿原规则复验中。受影响来源PG双轮26.834s实际已通过；这一等价变量删除不重复跑全部九协议73.101s。最终scope隔离UI8组合96检查/8写24读通过，前端无再改输入；终稿write=false构建1854模块/299输出59.669s exit0。
+
+- 最终Windows原三包89538完整规则0 issues/vet/cmd构建exit0。Linux首次20857服务4.847s/admin0.027s已过，但PG42.461s在旧Chat夹具的Reuse=nil处exit1（首次发生在原新证据消费之前），未计Linux通过；检查发现成功响应在未消费长输入前即发回，合法早响应缺物理写完边界而原硬门保持unknown。只改fixture先读完请求再生成，不放宽物理顺序或测试断言；沿原容器/缓存进行Linux终稿6401。修改后Windows完整九协议＋原来源真实runner双轮85.159s exit0，仓储完整规则23791输出0 issues/vet退出0；其余源码未变范围复用原三包完整检查。Linux首次PG/Redis7465d41c28ce/c043e8f427c4与5703e99ea3d1私网已按ID/标签清理、0卷留存，故障日志保留。
+
+- 终稿24份源码/测试LF归一SHA256=6d04e04b3e286c1df3660da46bd4a1315389c7340c94ebe9bb232f0dd88ad3c7。Linux同H源/Go1.27.4/CGO0扩大双轮service4.608s/admin0.028s、真实PG18/Redis8（九协议、联合v6与原来源runner）双轮50.267s，以及三包vet与全部cmd build均exit0，总墙时616.344s（主要编译时间）。同一原生硬门未放宽，CGO0不是Linux race；Windows原50.110s/race与夹具补全后的PG85.159s/race分别证明对应范围。最终Windows三包完整规则89538为0 issues并vet/cmd build exit0；之后仅旧fixture先消费输入的改动，仓储全规则23791输出0 issues/vet通过，输入相应回归已重新执行。
+- Linux终稿runner正常AutoRemove退出，PG7d964bb1ab1c、Redis00f73033068d均按捕获ID/任务标签stop exit0；dd6ec0592499内网核对0消费者后移除，匿名卷留存0。首轮失败资源也已释放。Vite/Edge均finally结束，42931无残留服务；新浏览器/Linux脚本使用stdin，未生成文件或源码副本。旧宿主拒删项不再尝试，原Go/pnpm及镜像共享缓存和最小证据保留。
+- 最后前端scope显示与有效期保存修改后，受影响3文件78/78、vue-tsc和全14路径ESLint max-warnings0通过；复用未变原11文件511范围，唯一用例并集512。终稿原Vite内存生产构建write=false，1854模块/299输出59.669s exit0，未写dist。PG独立投影确认source historical scope matching + validity current/observation_current，但qualification仍not_evaluated；Edge中英/明暗390/1440八组96检查、8fixture写24独立读回、0页面异常通过。模型/原生分项成本、高缓存资格消费、C2自动成员、D8混版/回退与D9生产仍开放；本次只沿唯一研发分支提交推送，skip ci，不建PR/发行/生产。
+
+## 2026-12-06 C1.2.5：产品缓存实测门与父任务入口收敛
+
+- 承接c15bda34f唯一H树和原研发分支；用户再次要求尽可能闭合父任务，沿原C1/C2验收推进，不新增PR、生产配置、schema、探测worker或资格库，不CI。v10显式cache关闭或current_probe，开启需(0,1] Token命中率与1–5轮暖请求；UI的80%/2轮仅为编辑初值，旧v1–v9不加要求，普通旧客户端省略策略保留原门。完整合同、深复制、拒绝null/重复/未来/不完整、真实产品HTTP保存与并发CAS只一成功已验证。
+- 缓存门消费同SQL权威的最新实际映射模型观测，复用原private route/hash/规则与期限，不回找旧绿；同账号另规则的新失败/延期/运行中撤旧，其他模型隔离。原v6最新尝试函数原位收敛为通用probe读取，当前账号/线路校验复用原函数；没有第二结果表或凭据缓存。候选只做请求内复用，抢槽与实际HTTP/WS每轮强制新读；期限按权威剩余时长扣完整读取耗时，不借宿主时钟偏移或慢保存续期。
+- 当前完整观测少于要求暖轮次为待核；有效实测低于阈值为本产品局部失败，可沿原零发送安全重选边界换号。缺权威/过期/范围不符仍待核，不变更账号健康、人工停用或费用；两套原调度器保留旧会话绑定。原生HTTP限定Responses/Chat/Messages/Gemini精确scope；现有探测不产生WS或函数scope，严格门不借HTTP证明放行它们。Gemini新增的缓存scope形状校验和Key身份关联不扩大旧答题/价格/模型身份合同。
+- 沿父任务补通原预演、来源监测、影响预演、保存审核及确认入口：共享门9/10/11/12与原6/8保持明确版本边界，后台只读门卡显示门槛/实测值/轮次/期限，缓存实测与下游Key真实业务命中率分开。旧范围草稿遇新v9/v10配置，显式复核后继承新增保护；已经明确编辑的缓存草稿保留自身阈值，仅更新revision，避免静默替换管理员意图。资格仍not_evaluated，auto模式未启用。
+- 首红域合同拒绝未知cache；原位补完整合同后通过。首PG78.259s发现Gemini当前记录被答题专用shape误判，随后独立缓存形状修复，不放宽旧答题合同；九协议/固定组、定时runner→PG/Redis→原管理接口→产品预演与当前/失效/恢复双轮139.255s通过。Native Messages物理测试首次失败为夹具漏原builder固定beta=true查询，独立identity断言定位后只修夹具使用原URL builder，未放宽身份校验。
+- Windows扩大原domain/service/admin双轮race最终1.854s/110.442s/1.189s exit0；新增同Key候选缓存撤销、慢读、错范围、阈值/暖轮、原生HTTP零发送/恢复、两调度粘性与区域不回源均通过。父任务旧审核只识6/8已通过新增红测复现；原位支持10/12并要求缓存门pass，仓储unit双轮race1.220s通过。实际PG并发CAS/旧写入保持与原生命周期结果各自保留，不称生产验收。
+- 前端扩大7文件802/802通过，包含来源与产品管理真实合同消费者；先前374范围保留但不代替新增入口。Edge实际源组件+真实PG导出JSON，中英×390/1440×明暗8组合105检查、16本地fixture写/24读、独立会话读回、过期/新尝试撤旧和恢复、键盘/无横溢/pageerror0；这不是生产管理端写入。两张最小截图和JSON/log沿H盘既有evidence/product-cache-gate保存，未复制源码/依赖。
+- 首浏览器CSS失败因fixture进程cwd非frontend而Tailwind配置未加载，改到原frontend工作目录后通过；不改产品CSS。Node stdin --input-type被Vite worker继承导致两次构建失败，清空execArgv属性未解决，改为无该启动参数的node -e，内存write=false构建1854模块/299输出37.41s exit0；随后父入口变更的最终构建/静态继续执行。完整规则首轮3处errcheck/staticcheck均为新测试，原位去不检类型断言/改tagged switch，不加抑制。Linux同源工具链/原共享缓存及本轮隔离PG/Redis仍验中，终态和清理见后文，不提前计done。
+
+- 原管理SQL生命周期扩大回归最终 `go test -race -tags unit,integration ./internal/repository -run '^TestProcurement(Management(Cache.*|SourceScopePostgres.*|Reconciliation.*|SavedReview.*)|CacheManagementRequiresCurrentGate)$' -count=1 -timeout=7m` exit0/273.661s，覆盖原来源scope、只读差量、真实确认/撤出/恢复/并发及故障保留，不据此称自动执行已实现。窗口内的新审核门正负例unit双轮1.220s也有效；没有提升原auto权限。
+- Linux首次完整终验最终exit0：domain0.012s/service73.764s/admin0.029s、九协议真实PG/Redis及相关质量双轮107.144s、四包unit,integration vet/全部cmd build通过（CGO0非race）。之后父审核/测试及未来版本夹具变化按原H源/兼容缓存另做终稿定向验，非重复全PG。Windows四包完整规则终稿0 issues/vet/cmd build通过，随后只新增父审核8行及unit用例的domain/repository完整规则再验0 issues/vet exit0；无fast-only、diff过滤或新增抑制。
+- 前端最终19路径完整ESLint max-warnings0/vue-tsc exit0；父入口终稿内存构建write=false 1854模块/299输出51.26s exit0。之后只收敛中英文案：明确WS/函数无对应缓存实测时待核暂停、删去旧“四门=真实模型认证”的误导描述，区分已评估缓存实测与未评估完整资格。受影响组件与词条三文件441/441、四词条文件ESLint通过，未变用例复用原802并集，不重复整体构建或声称所有生产范围已支持。
+- 本轮PG5230078fa069/Redis54533fcedf52核对任务label/AutoRemove、原DB零客户端后按捕获ID stop exit0；PG匿名卷e3e8fb...消失，Redis异步AutoRemove已确认。首次Linux私网5c1a1a...正常disconnect/rm；42931浏览器服务finally关闭、无监听。Windows task scratch绝对路径/无链接/为空已核对并Remove-Item，SCRATCH_EXISTS=False；Linux最后定向runner待自然--rm后零任务资源核验。保留兼容Go/pnpm/镜像缓存、最小证据，不再碰旧宿主拒删项或其他项目容器。
+- 原C1.2.5完成标准收敛为可配置缓存实测门及其原入口闭环，父C1/C2没有改分母或改done。原12.1.85原位写明有限剩余四项及责任/完成条件：原生分项成本、WS/工具范围证据、完整资格投影、原runner的显式auto成员维护。它们是尚未实现的本地合同，不用独立身份/供应商缓存域等外部证据当通用阻塞；真实供应/严格身份/跨Key存活只约束各自声明。本轮交付仍限当前开发分支commit/push skip ci，不新建PR/发行/生产。
+
+- 最终Linux原输入定向验证88940实际exit0：domain0.012s/service24.295s/repository0.040s，四包unit,integration vet及全部cmd build通过，LINUX_FINAL_INPUT_OK。该次覆盖最终父审核与新增测试，未重复未变的九协议PG107.144s范围。最后runner eb55d6ad637a正常AutoRemove退出，当前sub2api-c125标签0容器、原PG匿名卷0、任务网络0和scratch不存在；无本任务常驻进程或源码副本。此前失败/中间结果仍按各自输入记录，未把失败改为通过。
+- 38份最终Go/TS/Vue路径（排序路径NUL+LF规范化字节）SHA256=6b0d60ce92e05cf4b4c700d108779d23ef3f265fba9bf2a9e927a6cab90a2fc5；后续只同步原三文档，不改变测试输入。新TODO/FIXME/XXX/冲突标记0，旧readModelBehaviorScopeInTx源码引用0；STATE在100行/8192字节内。本地/自有origin以最终Git命令核验，沿唯一H树当前研发分支单笔提交并同步，不CI/PR/合并/发行/生产。原28项20done/8进行中，C1/C2四个剩余验收及对应外部供应证据不虚报完成。
+
+- 实现提交36500c54d5fc5776f0492630d7c733590d8d9b81已推送自有origin/feat/automated-upstream-supply，独立git ls-remote精确相等；提交38份源码/测试摘要与最终验收输入一致。交付时唯一worktree/index/unmerged和工作树干净，任务容器/网络/匿名卷/scratch为零。本次随后仅将已发生的交付事实同步原STATE/DECISIONS，不重跑未变应用、不触发CI/PR/发行/生产；原父C1/C2及全局8项仍按有限剩余验收推进。
+
+## 2026-12-06 C1.2.6：原生Messages标准文本分项成本保护
+
+- 延续ae602def4唯一H树与原开发线，承接C1原生成本父验收；用户要求减少非必要验证，本轮只做与价目/原网关/账单变更相匹配的定向race、vet、改动lint与原前端合同测试。未启动全仓、Linux、生产构建、浏览器或PG/Docker环境，不重跑上一轮未变的配置CAS/SQL/缓存检测/资格门整体验收。
+- 首红 `go test -tags unit ./internal/service -run '^TestProcurementMessagesTextCostNativeSelection$' -count=1 -timeout=3m` exit1：原生selection已经带有模型，但成本闭包只读OpenAI的RequestedPublicModel且限定OpenAI，返回nil。原位扩展原闭包，仅Anthropic API Key原生Messages标准文本可沿原gatewaySelection读取相同可信模型；禁止猜物理/公开别名、Key/渠道/账号映射与response-model计费，无描述符保持待核，旧OpenAI路径不改。复合父售价与子保护仍沿原同平台价格查询，不借另一厂商卡片。
+- 不新增价表/公式、策略字段、schema或出站器。原v5精确模型/协议/thinking/options声明和v2完整费用上限仍必需，原ProcurementComponentPrice/BillingService求全上下文/服务档/全部缓存写入模式的售价下界。原RecordUsage在强制缓存failover时将普通输入转成cache read，本次仅调整报价的输入销售桶为同源cache_read，采购input上限仍保留；不改真实账单/采购倍率/成员或检测。模拟Claude Code身份估算扣Token不守恒，开启该配置的原生成本预演与终检均待核，不报虚假通过。
+- 必要实现边界：标准Messages可用，Fast/speed、收费工具、媒体、映射模型、OAuth/managed以及Gemini完整成本尚未闭合，明确拒绝未核范围；原scope解析不放宽来授予新能力。账户TTL覆盖沿原计费可达模式保守下界，不把一次检测、v6或组倍率当现金利润认证。
+- 初次物理fixture编译失败为引用了不存在的newWireControlledHTTPUpstream，随后复用原availabilityWSHTTPUpstream实际本地socket客户端，未新增shim或第二实现。原生模型描述/价格/当前声明/错范围/模型/父组/降价/过期/取消/扣减/TTL等26场景及原OpenAI边界定向race1.475s通过；真实HTTP合格发送、错Key/强制缓存成本失败/fast/工具/媒体零发送及恢复均通过，不记录为供应商网络故障。
+- 原RecordUsage实际生产函数完成28组（七场景×四分项）对照，非复刻计费公式：standard/flex、强制缓存及其flex、缓存5m/1h/TTL覆盖，门的每百万Token销售下界始终不高于实际账单单位收入；强制输入真实记录为0 input+1000 cache read，下界0，供应商输入成本非零时拒绝，不伪装利润通过。费用门与实际账单专项race1.481s通过。
+- `go test -race -tags unit ./internal/service -run '^(TestProcurement(MessagesTextCost.*|TextCost.*|ComponentPrice.*)|TestRecordUsage(MessagesCostGateMatchesNativeBuckets|KeepsProviderScopedParentPricing))$' -count=1 -timeout=5m` exit0/service2.308s，包含原OpenAI/WS/函数/复合父价/全费用区间与新增Messages，不用count2重复未变输入。随后仅追加mimic预演/终检一致性断言并改一条过时注释，定向单case结果和改动lint见后续；不称其余源码变化。原service unit vet exit0（SERVICE_VET_OK）。
+- 前端仅原产品费用门提示中英两处说明扩展Messages标准文本、强制缓存读取价和估算扣减/Fast未核，不增加页面/控件或依赖。两文件ESLint max-warnings0及原GroupsView/词条完整性45/45通过；不为纯文案声称新增UI流程或重复浏览器/整站构建。
+
+- 审查原neutral gateway协议视图会临时表现为API Key，但其账单仍归原账号，故新Messages范围补拒绝parent与gatewayProtocolSource，不把协议视图当独立直连凭据；最终原生成本边界27项，含mimic预演/终检一致性。缓存读取分项沿原描述符按code查找并缺失拒绝，去掉对数组第3项的脆弱位置依赖，避免后续上游调整分项顺序产生误价。
+- 按用户关闭非必要验证的要求，保留已通过service vet和原必要race/前端合同证据，主动取消额外长耗时golangci `--new-from-rev ae602def4` 扫描（进程166048，exit-1，未报告通过）；该扫描没有产生检查结论。随后取消被最终选择器完整覆盖、且在最后描述符调整前启动的旧定向14412，只保留最终29666原生/旧OpenAI/WS/费用/实际账单联合回归；不把取消当产品失败或追加重试。进程按精确PID/命令/创建时间与父子关系核对，只终止本任务消费者，无系统缓存/其他会话进程变更。
+
+- 上条旧定向14412的取消意图实际未执行：按PID/命令检查时进程已自然退出，SUPERSEDED_TEST_ALREADY_EXITED；原工具读回exit0/service1.343s。它保留为对应中间输入的成功，不称取消或最终输入通过。真正取消的只有额外golangci进程166048，exit-1且无结果；没有终止任何其他项目或最终必要回归。
+- 最终 `go test -p 1 -race -tags unit ./internal/service -run '^(TestProcurement(MessagesTextCost.*|TextCost.*|ComponentPrice.*)|TestRecordUsage(MessagesCostGateMatchesNativeBuckets|KeepsProviderScopedParentPricing))$' -count=1 -timeout=5m` 实际exit0/service2.422s，已含最终parent/neutral view围栏、描述符按code解析、mimic预演一致性、27边界与28组原RecordUsage、HTTP零发送恢复及旧OpenAI/WS/函数/复合父价/全费用区间。没有把取消的静态扫描、未运行的PG/Linux/生产观察计入完成；源码范围无SQL/迁移/依赖改动。
+- 五份最终Go/TS源与词条路径（排序路径NUL+LF字节）SHA256=ddddad7cb9e35154b7464d7e4cfe710736c0313a3273853b63a31cc8cb2fe5c1。最后新增围栏/描述符循环由最终go test默认vet+编译/race和原位审查覆盖；独立完整service vet成功为此前主要价格闭包输入，未把它伪称最后两处小改的再运行。原UI两词条文件ESLint/45测试输入未再变，不重复相同检查；原source/lock/go缓存与唯一H树复用，无新实现副本或TODO/FIXME/XXX。
+- C1.2.6标准Messages本地子项done，父C1仍有Gemini/Fast及映射/附加费、同范围证据和完整资格，C2显式auto未实现；原28项20done/8进行中不改。原设计12.1.85及STATE原位更新，未删除或更名旧验收来抬高完成数；供应商真实回执/缓存域/严格身份仍只限制各自结论。交付仅本地+自有研发分支同步skip ci，不创建PR/发行/生产；应用回退恢复原Messages成本待核状态，账单与配置/成员无迁移或破坏性回滚。
+
+- 实现提交647096c264cff06cab2a2393ecc844e214ee366b已同步自有origin/feat/automated-upstream-supply，独立ls-remote精确相等，五份源码最终摘要ddddad7c...与验证一致。单H工作树与index/unmerged/工作树交付时干净。最后的较长STATE草稿触发8192字节断言，未写入；已改为紧凑交付检查点，不改变既有验收或正文任务。随后仅同步原STATE/此交付事实，不重新验证未变源码，不CI/PR/发行/生产。
+- 所有本轮Go/检查消费者已退出；H:/Root/DevCache/tmp/sub2api-native-text-cost绝对路径与无链接/空目录核对后原位Remove-Item，SCRATCH_EXISTS=False。无新容器/网络/卷/本地服务、dist或浏览器profile；保留兼容缓存与最小原失败/结果日志，不触碰历史拒删或其他项目资源。原28项20done/8进行中和父C1/C2剩余范围未冒充完成。
+
+## 2026-12-06 C1.2.7：原生Messages显式速度与Fast文本成本
+
+- 从84270ffde干净唯一H树/feat/automated-upstream-supply继续C1成本父验收；先原位补设计12.1.85合同，再改原scope/声明/价格闭包与原管理表单。原28项20done/8进行中保持；没有新资格表、检测器、价表、路由、源码/依赖副本或数据库迁移。交付沿自有origin研发分支commit/push skip ci，不CI/PR/合并/发行/生产。
+- 首次红测 `go test -p 1 -tags unit ./internal/service -run '^TestAvailabilityMessagesSpeedScope$' -count=1 -timeout=3m` exit1：standard/fast均返回nil；一次同输入重复启动同样失败，不算两个场景。原AvailabilityRequestScope增加可选speed，仅明确standard/fast产生范围v6，与无速度v2、service_tier、模型、thinking及protocol_options独立；空/null/大小写/空白/未知值与冲突重复拒绝。原range round-trip保留版本及全部维度，旧观察不补造新资格。
+- 原rate_applicability原位支持schema v6；speed字段只允许Messages/v6，v1–v5带speed拒绝，未来v7拒绝，标准旧v5继续可读。匹配、结论、来源嵌入、原候选元数据detach及人工CAS保存/JSON读回同源保留速度；混合人工条目的后续普通Messages不能把版本从6降成5。Key变化仍撤销证明，原供应商优先级/期限/手动保护不变。
+- 成本继续复用原anthropicSpeedServiceTier、ResolveBillingServiceTier、BillingService和RecordUsage。原生Messages不把service_tier当Fast收入，Fast支持沿原模型能力判定，不支持模型仍scope_unconfirmed；全上下文/缓存写入/强制缓存与所有可达降档（含标准、Flex）求销售下界，也覆盖显式Fast倍率0或低于标准的倒挂价。供应商必须有同速度v2完整费用上限，不借普通报价。账单与售价/成员/粘性/人工状态均未改，映射/工具/媒体/Gemini及同速度行为/缓存证据仍保留原待核边界。
+- 中间测试编译失败是新增夹具使用了不存在的InputCostPerTokenFlex，改为真实FlexMultiplier；随后一处复合产品预演比较与已有“具体产品管理预演”边界冲突，保留边界并只比较相同支持范围。长上下文负例首次得到pass，源码证实原group token card明确丢弃Intervals而不是计费缺陷；改用真实渠道阶梯并保留原平价卡规则，终稿验证低价段正确拒绝。未放宽断言或改变原计费来凑通过。
+- 必要联合回归 `go test -p 1 -race -tags unit ./internal/service -run '^(TestAvailabilityMessages.*|TestBilling(Applicability.*|ManualApplicability.*)|TestProcurement(MessagesTextCost.*|TextCost.*|ComponentPrice.*|SourceEvidenceNativeMessages.*)|TestRecordUsage(MessagesCostGateMatchesNativeBuckets|KeepsProviderScopedParentPricing))$' -count=1 -timeout=5m` exit0/service2.855s。含16种速度报价边界、原生/旧OpenAI/WS/函数/父售价/粘性与52组真实RecordUsage分项对照；不同Fast响应档位与便宜Fast、强制缓存/写入计数下，门的单位销售下界不高于原账单收入。
+- 最后仅补独立合法错速度（不靠重复字段）真实HTTP零发送负例及原New API来源的标准/fast保留循环， `go test -p 1 -race -tags unit ./internal/service -run '^(TestProcurementMessagesTextCostPhysicalHTTPRecovery|TestProcurementSourceEvidenceNativeMessagesUsesExactDeclaration)$' -count=1 -timeout=3m` exit0/service1.312s；复用未变主实现2.855s，不重复全范围。三种速度的最终原生HTTP真实socket合格2发送、错Key/错速度/强制缓存/超价/工具/媒体拒绝均零新增发送，原报价恢复后再次成功。
+- 原六前端文件591/591通过（人工表单13、来源258、范围门241、倍率卡30、清册46、词条3）；14变更TS/Vue/词条ESLint max-warnings0和vue-tsc --noEmit退出0。最后费用提示两词条ESLint通过，原GroupsView.procurement42＋词条3共45/45；其stderr中的fixture_save_unavailable是已有错误恢复正向用例，不是测试失败。未变既有UI/配置SQL不重复广验，无新依赖或dist构建。
+- 原表单只加“请求速度（与服务档位分开）”下拉；未指定不默认Fast/标准，保存/重开保留，换协议移除，不借本地表单签发质量/身份资格。原倍率卡/来源清册与预演请求显示并保留速度，缓存/指纹来源对照新增speed不误匹配。Edge中文390明/英文1440暗两组合，原组件/样式/i18n＋原accounts API客户端→本地HTTP夹具2写6读、刷新和独立页面读回、键盘选择、换协议撤字段、无横溢及pageerror/未预期外网0；不是真实数据库或生产保存。截图与最小JSON复用H:/Root/DevCache/evidence/sub2api-billing-applicability/messages-speed-*。
+- 首轮浏览器夹具没指向原Tailwind配置，CSS报错；修正后仍没出现表单，诊断显示Vite SPA fallback先加载了原登录页（不是产品认证故障）。将夹具middleware放在fallback前、明确原Tailwind路径后两组合通过，未改产品认证/样式或安装依赖。全部脚本stdin、Vite/Edge finally关闭，未产生脚本副本或源码快照；Go默认已回收本轮go-build临时目录，兼容缓存保留，不触碰历史拒删或其他项目资源。
+- 最终26份Go/TS/Vue源与词条（排序路径NUL＋LF规范化字节）SHA256=c71f6a3d54c464689f2f1bb6102d73cc0fbbe13344e8c572e298c8f364e50f94；git diff --check通过、新TODO/FIXME/XXX/冲突标记0。go test已做默认编译/vet与race，用户减验要求下未追加全仓/Linux/PG/Docker/构建或长golangci。C1.2.7本地子项done；原C1完整资格及C2仍开放，显式速度的定时行为/缓存生产还未实现，不能借无速度旧绿。应用回退须先停用新范围声明/受控线路，不能将v6降成v5丢speed放行；账单、数据/成员无迁移。
+
+## 2026-12-06 C1.2.8：Gemini原生纯文本精确倍率与成本
+
+- 从d7d13c6e8干净唯一H树/feat/automated-upstream-supply恢复，原位补12.1.85合同后实现；沿原RecordUsage/BillingService、最终HTTP和原缓存范围解析器，没有第二套价格/调度/探测实现、schema迁移或依赖副本。原28项20done/8进行中不变，交付仅自有研发线本地提交/推送skip ci，不PR/合并/发行/生产。
+- 首红 `go test -p 1 -tags unit ./internal/service -run '^TestProcurementGeminiTextCostNativeSelection$' -count=1 -timeout=3m` exit1/service1.724s，10个普通/流式×无/等级/自动/0/固定预算范围的原闭包均nil。现沿原WithGatewayGeminiSelection读取可信同模型描述，禁止Key/账号/渠道映射、response-model、父/网关协议视图、OAuth/Vertex及内部封装；同厂商/复合父销售沿原计价与子保护，未改账单、售价或会话绑定。
+- 原rate_applicability升级v7，明确gemini_http、thinking模式/预算/等级及protocol_options；v1–v6不得丢字段解释为覆盖，未来v8拒绝，旧OpenAI/Messages合同保留。原供应商解码/结论/人工CAS与JSON读回、Key变更撤证、来源清册与预演共享同一范围，人工混合条目不降低版本。旧v7未来版本负例原位调整为v8，不删除未知版本保护。
+- 将已有Gemini缓存范围重建移至原availability_scope_gemini.go，原缓存和费用/倍率共用其shape；原procurementCacheScopeShapeKnown包装及无用imports已删，源码引用0。复用原模型路径允许清单，拒绝结构性字符、点片段和>128模型。审查发现非Messages答题reader原先委托billing shape，新加Gemini可能误扩旧质量边界，显式保留其Gemini拒绝并测试：计价/缓存shape可知不等于答题/v6或身份准入。
+- 原Gemini URL builder精确复核自定义租户根和generateContent/streamGenerateContent；原configuredAPIKeyRouteForRequest补普通请求，其Key/多认证/重复头/路由头/组选组/代理围栏不变。原生Gemini本就不支持自定义组选组头，不在本项顺带开启；仅使用固定Key原选组合同。绑定与声明校验不放行同主机不同根、额外查询、countTokens或内部封装。
+- Gemini原生ForwardResult不设置服务档结算，复用原标准收费与明确thinking effort；不把检测等级或OpenAI Fast当新增收入。采购仍需v2所有上下文/缓存档位/无额外费用上限，销售下界复用原BillingService；强制缓存时输入销售桶随原RecordUsage变为cache_read，供应商input采购不变。原本地价格0、便宜thinking、缺分项、长期上下文低价和价格上涨均按实际语义核对，不引入现金成本。跨厂商原生预演单独拒绝，不让另一个厂商价表提供Gemini通过结论。
+- 中间夹具先使用错误的费用unit=per_1m_tokens，原解析正确返回supplier_reference_invalid；改用原合同per_1m_tokens_upper_bound_before_group_rate后通过，未改产品放宽解析。zero-thinking初测预期fail而原计费把非正effort倍率当未配置，原位更正语义并用实际RecordUsage对照；显式销售0和很便宜的正倍率拒绝仍保留。一次辅助改写脚本因backend工作目录重复前缀报FileNotFound，随后在唯一根修正，未创建副本或当成功证据。
+- 原生专项（范围/v7/人工/URL身份/28价格边界、ForwardNative及32账单分项）race1.692s exit0。扩大必要回归 `go test -p 1 -race -tags unit ./internal/service -run '^(TestProcurement(GeminiTextCost.*|MessagesTextCost.*|TextCost.*|ComponentPrice.*|Cache.*|SourceEvidenceNative.*)|TestBilling(Applicability.*|ManualApplicability.*)|TestUpstreamBilling(RequestTarget.*|Gemini.*)|TestRecordUsage(GeminiCostGateMatchesNativeBuckets|MessagesCostGateMatchesNativeBuckets|KeepsProviderScopedParentPricing))$' -count=1 -timeout=5m` exit0/service7.800s；含原旧OpenAI/WS/Messages/函数/费用/来源/缓存及真实账单，无PG或上游真实供应凭据。
+- 最后仅加原路径允许清单与跨厂商预演围栏/回归后， `go test -p 1 -race -tags unit ./internal/service -run '^(TestProcurement(GeminiTextCost.*|CacheNativeGeminiShape)|TestBillingApplicabilityGeminiExactContract|TestRecordUsageGeminiCostGateMatchesNativeBuckets)$' -count=1 -timeout=3m` exit0/service1.640s；未重跑未变7.800s其他范围。真实ForwardNative本地socket普通/流式各合格2发送，强制缓存、错thinking、显式cachedContent、工具、媒体和费用上涨均零发送，报价恢复后再次成功。32组原RecordUsage（8场景×4分项）证明报价销售下界不高于原账单收入，预算0/自动与reasoning、上下文、TTL及强制缓存保留各自语义。
+- 原人工表单增Gemini协议、流式/普通、思考等级/预算（-1/0/正数）选项；沿原异步hash防晚到和原CAS，浏览器根据当前账号地址和可读字段生成原options摘要，不要求手填hash。旧保存摘要不重算，只有显式重配置才改变；切协议移除原生字段，缺证据或非法预算拒存。新表单仅声明精确倍率适用，不补造完整费用上限或检测通过；工具/媒体/显式缓存对象和额外输出选项由独立供应商合同覆盖，本表单不冒认支持。
+- 前端五相关文件355/355通过；vue-tsc --noEmit及10变更路径ESLint max-warnings0退出0。最后模型路径校验与负例后表单/API/词条三文件279/279及两路径ESLint exit0；类型未变，未重复全站检查。原产品提示中英增加Gemini范围，两词条ESLint和GroupsView/词条45/45通过，stderr的fixture_save_unavailable仍为原恢复用例。没有新页面/组件/依赖或dist构建。
+- Edge复用原stdin/Vite/虚拟入口＋原Tailwind/表单/样式/i18n与accounts API客户端，本地HTTP中文390明的流式high、英文1440暗的普通budget0两组合：2写6读、刷新/独立页读回、键盘、-2拒绝后0恢复、协议切换及摘要独立对照通过，pageerror/外网0、无横溢。最小JSON和两截图复用H:/Root/DevCache/evidence/sub2api-billing-applicability/gemini-cost-*，它们不是数据库/生产或真实供应商的证明；后续仅收紧非法模型路径，正常夹具/布局输入不变，沿该证据复用。
+- 26份最终Go/TS/Vue源与词条（排序路径NUL＋LF规范化字节）SHA256=a061f41df92982c563a32161f793f6eb2b9df8287fe70a8ce8be6cc0097555ae；git diff --check通过，新TODO/FIXME/XXX/冲突标记0。必要go test已编译/默认vet/race，不追加长golangci、全仓、Linux、PG/Docker或生产验证。Vite/Edge finally关闭，本轮Go消费者退出后新go-build scratch为0；无新常驻服务、容器/网络/卷、脚本/源码副本，保留共享缓存与最小证据，不重试历史拒删或清他人资源。
+- C1.2.8本地子项done，原设计/STATE原位更新；C1剩余模型映射/附加费用、原生Gemini联合行为/显式Messages速度及WS/函数同范围证据、完整资格投影与C2显式auto不虚报完成。供应商真实组选组/报价、缓存共享域/存活和严格身份仅限制各自结论。回退旧应用前先停用新声明的受控线路，不把v7降成旧版丢Gemini维度放行；原账单/数据/成员无迁移。提交与自有远端的精确身份以交付Git核验为准。
+
+
+## 2026-12-06 — D7.4-C1.3 完整供货证据资格投影（本地完成）
+
+- 承接86f367b9c同一H盘开发树和已有C1.3未提交改动，不碰goccode或商城，不另建checkout/stash/资格表/派生缓存/worker。原28项20done/8进行中不变；本子项完成不等于C2自动成员、席位、完整厂商范围或生产完成。
+- 原ProcurementScopeClassification在同一read-only repeatable-read读取完成、使用DB authority clock后汇总价格/账号保护/答题/最新可用/完整文本费用/v6行为/登记来源/来源授权/缓存九门。只有已保存v10、原利润保护开启、全部证据门明确要求且非空批准来源才评估；旧策略/缺配置、草稿和客户专价不借绿。缺证据/不支持/过期为pending，当前明确失败优先blocked，九门同账号/公开与实际模型/请求scope/政策和来源修订齐备才qualified。原模型白名单及成员模型限制仍生效。
+- JSON只读qualification_evidence v1绑定原目录/策略/来源修订与scope；合格取九门最早期限、明确失败最多30秒且受原期限约束，前端两类到期均撤旧为待核。model_identity仍unknown、dispatchable恒false；不创建关联、改价/人工开关、占并发、换号或外发。报价诊断不提升为范围支持，原最终价门的模型/协议/原生条件提成同一predicate供严格预演和资格复用；无另一价格算法。旧base-context v1和映射/托管/跨协议诊断不授严格资格。
+- 原来源API、管理审核、采购预演的三处qualification固定值校验原位替换为同一共享校验；原结果卡直出合格/不合格/待核/未评估、具体缺门及最短期限，中英文区分产品默认售价、上游合成缓存实测与下游Key业务统计。撤掉旧文案里“全部资格永远未评估”的过时结论；九门明细与原人工review/reconcile执行合同保留，未开启auto。
+- 必要服务验证：原联合 `go test -p 1 -race -tags unit ./internal/service -run '^(TestProcurement(Qualification.*|TextCost.*|GeminiTextCost.*|MessagesTextCost.*|ComponentPrice.*|Cache.*)|TestRecordUsage(GeminiCostGateMatchesNativeBuckets|MessagesCostGateMatchesNativeBuckets|KeepsProviderScopedParentPricing))$' -count=1 -timeout=5m` exit0/service3.583s；原生预演/终检18种支持/映射/跨协议/计价边界与资格定向race1.633s通过。末次增加利润开关及失败优先/期限用例后 `go test -p 1 -race -tags unit ./internal/service -run '^TestProcurementQualification' -count=1 -timeout=3m` exit0/service1.559s。覆盖正常与缺项、目录/来源/账号/模型范围不一致、过期/未来时钟、重复门、旧成本、暂停/失败与恢复、九项独立最短期限和无账号修改；未重复未变的全仓/长静态检查。
+- 真实PG/Redis：原管理员HTTP/原SQL读取/原缓存runner三次本地socket请求，随后资格读取零新出站，配置ctid/xmin、成员、计划/历史/usage保持；匿名401/user及observer403/admin正常，Cache-Control:no-store。停调blocked、暂停指纹/改source修订/公共别名pending、原利润开关关闭not_evaluated，各自恢复qualified。并发账号写入只影响下一快照，取消后正常读取，仍无产品成员或下游usage。前次13.680s通过；三项联合（资格、原生行为/Redis、原分项价HTTP）race19.448s通过；终稿 `go test -race -tags integration ./internal/repository -run '^TestProcurement(QualificationPostgresHTTPReadOnly|ManagementSourceScopePostgresLifecycle)$' -count=1 -timeout=5m` exit0/repository17.496s。答题/v6/可用性为原持久化夹具，缓存经真实本地HTTP与runner捕获；不代表真实供应商身份/生产加载。
+- 前置失败保留：同包测试引入admin经setup形成import cycle，改成原同包fixture＋外部原HTTP测试消费；移除随后无用strings。两次新夹具使用默认未来NextRunAt，原claim正确拒绝，按原到期合同设置显式due而未改生产runner。初始snapshot未启用原倍率同步故price未声明，显式开启夹具原两开关后九门通过。一次race的TestMain在Docker mapped-port初始化64.768s超时、测试未执行；确认精确容器已由原生命周期回收及daemon恢复响应后，后续19.448s/17.496s均实际通过，无Docker重启/全局prune/跨项目改动。
+- 前端 `pnpm exec vitest run` 原CatalogManager/Sources API/ProductImpact/SourceModelMonitoring四文件749/749通过；末次null来源保护后 `...ProcurementCatalogManager.spec.ts -t 'complete supply evidence qualification'` 22PASS/241按过滤未运行，独立新增1项，非声称重跑整套。词条完整性3/3；vue-tsc --noEmit及九改动路径ESLint --max-warnings=0均exit0，末次两路径/词条lint亦0。最后guard是null来源的同型拒绝，不重跑未变的全仓或生产构建。
+- Edge原Vue结果卡＋共享validator/时钟/真实样式与中英文词条消费PG管理员导出：zh/en×390/1440×light/dark八组、56读取，四态/合格和失败两种到期撤旧、503/坏响应清旧与恢复、键盘和无横溢、0pageerror/外网通过；最终文案窄屏再验。首次虚拟入口用runtime-only Vue的字符串template导致按钮不存在，按测试边界加载带compiler的同版本Vue后真实渲染通过，未改应用依赖。最小JSON/截图沿H:/Root/DevCache/evidence/sub2api-billing-applicability/qualification-*，无新浏览器脚本或dist。
+- 终稿18源码路径NUL＋LF规范化字节SHA256=2ca00afb49d7b11ab26a69ad3e6d81ff29350e1241e8b4364e829e8f18efb78b；git diff --check通过，新TODO/FIXME/XXX/冲突标记0。Go/浏览器消费者已退出，t.TempDir与本轮go-build目录已消失，Testcontainers自身容器已回收；仅旧12月4日未知go-build和历史拒删资源原封保留，不重试。共享编译/模块/.vite缓存保留；本次没有大型构建、镜像副本或常驻服务，不将Git干净宣称为额外磁盘回收。
+- 无schema/配置数据迁移；回退使用原支持v10的前后端，原后端回到not_evaluated，已有报价/探测/账单/关系保留。新UI兼容旧响应；旧UI固定值校验会拒绝新资格，发布需前后端配套并刷新管理页，非“旧UI自动认识新结论”。仅原开发分支自有origin提交同步、skip ci，不PR/发行/生产；原单整合PR及生产验收仍开放。下一ready依赖为C2显式auto授权和原runner唯一成员写入，模型映射/附加费用、原生Gemini联合行为/显式Messages速度/WS及函数同scope证据仍属原有限剩余。
+
+## 2026-12-06 — D7.4-C2.6 已审核范围自动成员维护（本地完成，未发布）
+
+- 承接7e70a1dbe及原未提交改动，在唯一H盘开发树原位完成。只授予管理员已保存的账号＋登记来源修订＋精确模型/请求范围（上限100项）；当前完整v10保护和批准来源仍需有效。新增v3 auto授权与开启前v5预览/独立确认，不自动扩权到新账号或模型，不把行为一致性当身份认证。
+- 复用原分钟runner、ChannelService定价、九门同快照预演、serializable事务、产品/有序账号锁、关联ownership和持久outbox；人工确认与自动维护共用一个差量写入helper。缺证据/失败/过期撤出当前修订关联，恢复合格补回，普通移出可补回；模型范围仅收窄，人工停调/关联/旧修订/原质量与其他writer保持，不改账号状态、售价、下游Key统计或在途流。最后执行报告不等于资格缓存。
+- 原来源页新增保存审核范围和独立读回，产品成员管理增加明确开启/停止入口、完整差量/保护项、最近执行/等待/失败/超两分钟提示。停止回manual保留关系。移除自动模式下仍写“不代表自动供货”的过时范围提示；无新页面、依赖、worker、资格表或第二写入器。
+- 修复真实编译阻塞：缓存AccountGroup没有Ownership，不能借新增公开字段掩盖测试错误；改为分别读取Redis成员/模型与SQL当前修订归属。末次还复现过期v5预览仍带确认指纹的红测，原位将prepareAuto与人工reconcile共用过期撤凭据分支；对应前端明确展示过期而不是通用错误，无确认/写入。
+- 必要服务验证：`go test -p 1 -race -tags unit ./internal/service -run '^(TestProcurementManagement.*|TestScheduledRunner(SharedMaintenance.*|AutomaticMaintenance.*))$' -count=1 -timeout=3m` exit0，1.212s。`go test -p 1 -tags unit ./cmd/server ./internal/handler/admin -run '^TestProcurementManagement' -count=1 -timeout=3m`两包exit0，仅编译/无匹配测试，不冒充真实主程序部署。
+- 真实PG/Redis组合：自动生命周期/管理员HTTP/并发回滚、原来源生命周期/资格只读及25次稳定读六函数三轮race exit0，78.493s；覆盖唯一新增/通知、取消保留、outbox/期限失败全量回滚、来源撤销、其他修订、坏报告manual恢复、普通移出后补回和人工保护。Redis原快照消费者实际读取提交后的模型收窄/撤出/补回；各夹具仅原三个本地缓存socket请求，管理和维护零新增探测，无供应商出站。原`Start`真实分钟回调撤出exit0，71.209s，不仅调用helper。
+- 迁移/人工协调回归：`go test -p 1 -race -tags integration ./internal/repository -run '^TestProcurement(AutomaticMembershipMigration|Management(Migration|ScopeAuthorizationMigration|Reconciliation.*|ConfirmationStability))$' -count=1 -timeout=3m -v`十函数exit0，91.417s。406重复应用不改旧行ctid/xmin/JSON，错误v3拒绝；活跃auto下403旧约束失败，明确manual后恢复旧约束成功。旧应用回退仍须先停auto并排空runner，禁止降版本静默丢授权。
+- 最终过期回归：`go test -p 1 -race -tags integration ./internal/repository -run '^TestProcurement(AutomaticPreviewStableAuthority|AutomaticMembershipAdminHTTP)$' -count=1 -timeout=2m -v` exit0，13.172s；此前同到期用例明确红在“指纹应为空”。首轮组合曾在cancel夹具的开启确认遇一次409；取消尚未开始，未认定取消实现错误。定向12.060s、25读13.561s及上述三轮均通过；保留该观察，不宣称已确认其根因或无限重试。
+- 前端五相关文件累计767个不同用例通过（ProductImpact最终212、SourceMonitoring28、CatalogManager263、Sources API261、词条3）；中途214项及最终212项是重跑子集，不重复累计。vue-tsc --noEmit、八变更路径ESLint --max-warnings=0和末次词条/新用例lint均exit0。未运行CI、全仓、Linux或生产构建。
+- Edge原来源/产品组件＋原样式/i18n/API客户端消费PG管理员导出，中英×390/1440×明暗八组均通过：审核范围保存/独立读回、单独同意、开启、最后执行结果、manual停止、到期撤旧、503恢复、键盘、无横溢，pageerror/外网0。浏览器写入是可变本地API夹具；真实SQL保存和权限由上述管理员HTTP组合验证，不用UI夹具代替生产。首次剩余两组因两个Select菜单同名选择器冲突，收窄到精确可访问名称后完成；原组件未为测试另加实现。最终中英文范围文案又复核四组，复用其余行为证据。最小证据仍在H:/Root/DevCache/evidence/sub2api-billing-applicability/automatic-membership-*。
+- 本次31个Go/SQL/TS/Vue路径按排序路径NUL＋LF规范化字节SHA256：8af29c9ff0f7ed140263c1f436e2ada98ebb880cb5646975971b9551b34a91a7。gofmt、git diff --check与新增TODO/FIXME/XXX/冲突标记检查通过。浏览器/Vite在finally退出，集成t.TempDir/Testcontainers自行回收；保留共享Go/模块/.vite缓存及最小失败/验收证据，不清他人容器、镜像和历史拒删项。无新checkout、源码备份、常驻服务或浏览器脚本。
+- 原28项仍20done/8进行中；C2.6子项已完成不等于完整C2。余项为批准来源完整库存自动发现/授权范围、多账号多产品及全协议证据；C1模型映射/附加费用、Gemini联合行为/显式Messages速度/WS/函数同范围证据、席位与父项生产验收继续保留。仅按既有授权提交并同步自有开发分支（skip ci），不PR/发行/生产；STATE和设计12.1.85原位更新，不另建任务账本。
+- 本轮资源终检：日志中21个任务容器前缀均无存留，Automatic测试临时目录0。仅清理两份已被三轮回归覆盖的正向诊断log时，exec在启动前被宿主策略拒绝，未执行删除，也未换工具重试。保留H:/Root/DevCache/evidence/sub2api-billing-applicability/automatic-membership-cancel.log（3462B）与automatic-membership-authority.log（3264B），共6726B；宿主解除对应删除限制后可回收，不影响源码提交或测试结果。STATE同步此清理等待，不虚报释放。
+
+## 2026-12-06 — D7.4-C2.7 批准来源动态接纳（本地完成，未发布）
+
+- 在ad866bf68唯一H盘工作树原位扩展；原28项20done/8进行中不变。原v3已审核账号模式保留原边界，新增显式v4 auto来源授权：冻结开启时批准来源组ID和已审核模型/完整请求模板；未来账号仅从冻结来源与当前批准来源交集发现，并必须有当前唯一登记、完整九门和原人工/其他writer保护。新来源组、模型或档位不自动扩权，普通/专用账号不按全站扫描接管。Model identity仍unknown，不把答题＋v6当身份证明。
+- 复用原management预演/确认、原group JSON、来源登记、同SQL快照、serializable、按账号顺序锁和原分钟runner。原写入helper同时服务精确账号、来源发现及人工确认；不增加worker、资格表、缓存或并行调度器。新候选逐账号构造真实当前登记scope，缺登记/撤出来源/证据未知或失败时不新增，当前修订自有成员撤出，恢复后补回；人工状态/关联/旧修订与其他规则不接管。发现包含所有当前自有成员，避免来源消失留下孤儿关联。原粘性、共享并发、在途流及发送前终检未改。
+- 授权/命令严格区分：v6预览与v5 discover_sources确认只在原review且完整v10保护时执行，客户端不自填权威来源组；指纹绑定当前库存、登记/规则/报价与原JSON。保存后v4 scope仍是模板，不把动态展开或资格持久化。原100账号/展开scope边界超过时整产品明确失败且零成员提交，不截断宣称完整；后续大库存规模化仍属父项。当前产品可容纳100范围不是已验证100上游性能。
+- 原产品卡增加“预览自动接纳批准来源”和单独同意，显示来源名称/ID、冻结边界、最近执行/等待/失败、动态只读差量；保存后独立GET核对模板及来源组。新范围空库存因omitempty省略scopes时也明确按空处理，不误判坏响应。旧精确账号模式、停止到manual和原界面保留，未加新页面/依赖。完整模型模板集合由前端同一validator核对，不接受伪造额外模型或漏项放行。
+- 迁移407仅扩原JSON CHECK为v4来源模式，v1/v2/v3旧行与成员不重写；重复应用保持ctid/xmin/内容。活跃v4回退到406检查失败，明确manual后旧检查可恢复。部署/回退须前后端配套、停止新模式并排空runner；不得让旧节点忽略新授权，也未进行生产迁移。
+- 红测：新preview/command在原解析器返回PROCUREMENT_MANAGEMENT_INVALID，补齐严格命令后`go test -p 1 -race -tags unit ./internal/service -run '^TestProcurement(ApprovedSourceAuthorityContracts|AutomaticAuthorityContracts|Management.*)$' -count=1 -timeout=2m` exit0/service1.183s。覆盖显式同意/版本/重复与未知字段、冻结组缺失/错类型/重复/无序/越界和损坏内容的manual恢复。`go test -p 1 -tags unit ./cmd/server ./internal/handler/admin -run '^TestProcurementManagement' -count=1 -timeout=2m`两包exit0（1.525s/1.575s，无匹配测试，仅编译，不是生产加载）。
+- PG/Redis/管理员HTTP：`go test -p 1 -race -tags integration ./internal/repository -run '^TestProcurement(ApprovedSourceDiscoveryLifecycle|ApprovedSourcesAdminHTTP|ApprovedSourcesMigration|AutomaticMembership(RollbackAndConcurrency|Lifecycle|AdminHTTP)|AutomaticPreviewStableAuthority)$' -count=2 -timeout=4m -v` exit0，68.584s。旧模式的回滚/并发/取消/Redis通知/稳定指纹和新增API均真实执行。管理员匿名401/user及observer403，重放409、no-store、独立读回/执行报告/停止和隐私检查均通过；真实socket缓存仍每夹具3次，管理与维护零新增探测。
+- 最后扩充双账号×双产品后，`go test -p 1 -race -tags integration ./internal/repository -run '^TestProcurement(ApprovedSourceDiscoveryLifecycle|ApprovedSourcesDoNotExpandSavedAccounts|ApprovedSourcesAdminHTTP|ApprovedSourcesMigration)$' -count=1 -timeout=3m -v` exit0，25.523s；四项分别10.06s/2.52s/1.79s/0.03s。覆盖来源新号加入、来源出组/恢复、登记停用/恢复、检测暂停/恢复、倍率越界双撤/恢复双补、人工停调不加回、同一供应同时服务两个产品且价格门/ownership互不影响、原outbox故障保持两条关联/原子回滚、超过100库存失败且两产品不截断写、先停auto再回退及v3不扩权。首个扩充版同双产品原子夹具也通过68.744s；不是重复累计场景。
+- 前置失败保留：多账号夹具复用固定产品名称触发groups_name_unique_active，按真实账号ID给夹具命名，未放宽生产唯一性；两次夹具代码增补出现exec未声明/删除后account未使用，编译报错后原位修正。真实缓存样本曾route_unconfirmed并连带scope_constraints_unconfirmed/409；独立PG对照实际记录数据库落后物理完成30–801ms，也有提前的负差，保留时钟偏移证据。夹具只等待DB时钟越过真实完成（上限10秒），不改测量/私有hash/生产未来证据拒绝；后续双轮与终稿实际通过。未完整证明早前每次route_unconfirmed/409的根因，未靠忽略错误/重试写入或放宽门来消失失败。
+- 前端必要验证：原ProductImpact/SourceMonitoring/Sources API/词条四文件511个不同用例通过（219/28/261/3）；最终ProductImpact219是子集重跑不累计。vue-tsc --noEmit及六变更路径ESLint --max-warnings=0退出0，最后空scope保护/原组件/新增用例三路径lint与类型同样0。无需重跑未变全仓、Linux、生产构建或CI。
+- Edge原ProductImpact、原API客户端/样式/i18n消费真实PG管理员HTTP导出，zh/en×390/1440×明暗八组PASS，pageerror/外网0、无横溢；单独同意、失败后恢复、到期撤凭据、写后独立读回/刷新、来源名称、空库存及manual停止均通过。API写入是可变本地夹具，SQL持久和权限由上面的真实HTTP组合验证，不代替生产。第一次Vite冷启动page.goto load等候30秒超时，保留失败并在同一缓存用DOM就绪/有界90秒/真实控件检查后八组完成，finally关闭。最小JSON/截图/真实HTTP导出复用H:/Root/DevCache/evidence/sub2api-billing-applicability/source-discovery-*；没有生成浏览器脚本、dist、checkout或源码副本。
+- 16个Go/SQL/TS/Vue源按排序路径NUL＋LF规范化字节SHA256：afdde09edc7074279d1c3f284bcddfc06235e51f1ac2e4bffb1af1c0fef9c9aa。gofmt、git diff --check、新增TODO/FIXME/XXX/冲突检查通过。共享Go/模块/.vite缓存保留；测试资源按原t.Cleanup/Testcontainers/finally回收，未清其他项目进程/容器/镜像。重复source-discovery-binding.log(4057B)与source-discovery-isolation.log(9246B)共13303B的精确删除在exec启动前被宿主拦截，未换工具重试；连同前项6726B，STATE现记四文件20029B等待宿主释放，不虚报回收。
+- C2.7子项完成，不关闭完整协议/请求scope、原100展开边界以上规模化、主供/热备席位和父项生产验收。来源登记/检测规则仍沿既有显式管理，不自动新建未知报价/证据。STATE及唯一设计12.1.85原位更新，下一ready为未覆盖scope证据与席位；仅提交并同步自有开发分支skip ci，不PR/发行/生产。
+
+## 2026-12-06 — D7.4-C2.8 多模型账号局部保留（本地完成，未发布）
+
+- 承接bb5f0f8a1唯一H盘工作树，原28项20done/8进行中保持。源码确认原自动维护将账号所有已审核scope做AND交集：一模型未知/失败即删整个账号产品关联，导致另一完全合格模型也失去接流。原设计要求某模型异常只影响对应范围，故本轮原位修复，不新建调度器、资格库、worker、迁移或恢复白名单。
+- 仅原auto模式、当前授权修订自有的现有成员生效：按精确公开模型聚合该模型所有已保存scope，某模型全部scope明确qualified且当前成员模型限制允许，才可使现有关联局部保留；其他模型仍走原最终scope门拒绝。相同模型不同档位/协议不借绿。全部模型未知/失败仍撤出；缺失成员/新账号仍要求原完整交集，不局部新增或补回；人工停用/关联、旧修订及其他writer保护保持。
+- 只读reconciliation明确v2＋gate_state=partial＋reason=model_partial_qualified；无部分项的合同仍v1，到期统一撤旧v1/unconfirmed，不让旧客户端误当整账号通过。部分保留复用原retain分支，不写模型白名单、优先级、ownership或成员行，最后实际执行pending计数包含部分保留。原管理员复核、产品组件和共享validator同步解释：黄色“部分模型可继续供货”、精确可保留模型、两类scope逐项结果；不把partial变成qualified/dispatchable或新执行确认。
+- 修复前真实PG负例：`go test -p 1 -race -tags integration ./internal/repository -run '^TestProcurementAutomaticMembershipModelLocalRetention/saved_accounts/one_model_unknown$' -count=1 -timeout=2m -v` exit1，期望retain但实际withdraw。修复后最初两模式×七场景14例PG race31.856s通过；随后补真实Redis、管理员HTTP及原来源/成员生命周期组合race45.318s通过，不重复累计。
+- 终稿`go test -p 1 -race -tags integration ./internal/repository -run '^TestProcurement(AutomaticMembershipModelLocalRetention|ModelLocalRetentionAdminHTTP|AutomaticMembershipRollbackAndConcurrency|Management(Reconciliation.*|ConfirmationStability))$' -count=1 -timeout=4m -v` exit0/repository199.255s。十函数包含精确账号/批准来源两模式×八场景16例：异模型未知/明确不允许时保留、同模型异scope不保留、全未知撤出、缺失不补回、人工关联/其他修订/人工停调不改。真实SQL检查成员JSON及ctid/xmin、优先级23/双模型白名单不重写，真实Redis原快照仍保留健康模型；同一仓储再次读取好模型qualified、坏模型不qualified，管理/维护零新探测，原缓存物理三次不增。原人工协调/期限写入、并发、outbox失败回滚、混合差量、Redis通知及指纹稳定均通过。
+- 管理员真实HTTP沿原同一夹具参数化扩展，不另写路由/认证实现；匿名401、普通用户/observer403、重放409、no-store、凭据/私有hash不泄露、原独立GET、v2部分复核及pending1、停止manual保留成员均已验。HTTP导出供原前端浏览器消费，不是生产SQL或供应商证明。
+- `go test -p 1 -race -tags unit ./internal/service -run '^TestProcurement(CacheHTTPZeroSendAndRecovery|Qualification.*|Management.*|ApprovedSourceAuthorityContracts|AutomaticAuthorityContracts)$' -count=1 -timeout=3m` exit0/service1.574s。原HTTP零发送测试原位增加“账号仍存在、另一模型拿到本模型证据”的负例，OpenAI原生/专用两个入口及Messages/Gemini原生路径均在传输前拒绝且socket发送数不增加，原好模型随后恢复成功。未改发送门/粘性/额度/计费，只验证现有模型级隔离，不以一个账号仍在缓存声称所有客户端业务恢复。
+- 前端原ProductImpact文件230个不同用例＋词条3项通过；末次文案重跑233项不重复累计。新增11项覆盖部分模型显示与零写入、旧合同/全绿伪partial、同模型异scope、假restore/缺失/人工归属/停用、改模型限制/未知writer/错原因拒绝。vue-tsc --noEmit与六变更路径ESLint --max-warnings=0退出0；终稿中英提示两路径lint亦0。保留原未受影响测试证据，不跑全仓/CI/额外生产构建。
+- Edge原ProductImpact＋原样式/i18n/API客户端消费真实PG管理员HTTP导出，zh/en×390/1440×明暗八组PASS；好模型名称/坏模型逐项明细、黄色部分结论/待核计数、无确认写入、到期撤旧、503恢复、伪造restore拒绝、独立刷新/重载、键盘及无横溢、pageerror/外网0。终稿更新旧自动维护边界文案后原八组再验，复用同一Vite/Edge共享缓存与最小证据，不生成脚本/dist。截图/JSON沿H:/Root/DevCache/evidence/sub2api-billing-applicability/model-local-retention-*；浏览器读取使用本地响应夹具，真实后端保存/复核已由前述HTTP组合验证。
+- 11个Go/TS/Vue源按排序路径NUL＋LF规范化字节SHA256：7a486ad69b27b4e4c1e6337f39c67a032b700897bf90ea0541d33f054ae79869。gofmt/git diff --check及新增TODO/FIXME/XXX/冲突标记0；无新增/遗弃文件。Testcontainers日志9个任务容器前缀无存留，ModelLocal相关t.TempDir目录0，Vite/Edge在finally退出。共享编译/模块/.vite缓存、最小红绿/HTTP/浏览器证据保留；本轮未清他人资源、未重复删除历史宿主拒删文件，原四log20029B等待保持。
+- 原STATE/设计12.1.85同步C2.8完成；本子项不关闭完整模型/协议证据、规模化、主供/热备席位或生产父项。回退旧应用保留原数据/成员，但旧auto会恢复整账号AND行为；旧前端拒绝新v2差量而不伪标绿色，发布需前后端一起并刷新管理页。仅按既有授权提交/推送自有开发分支skip ci，不PR/发行/生产。
+
+## 2026-12-06 — D7.4-C1.2.9 原生 Gemini 行为测量与诚实延期（本地完成，未发布）
+
+- 承接1af082c6e唯一H树，原28项20done/8进行中不变。原位扩ModelTrace环境/三题采样、原Gemini发送与流解析、原计划/结果及严格联合reader，不建检测器、worker、数据表、第二评分或新依赖；只接原生固定API Key文本。旧OpenAI/Claude入口、Gemini连接探测/业务请求及旧答题reader保留原边界。曾怀疑发现查询LIMIT截断来源重复，核对357迁移确认UNIQUE(platform,account_id)已排除此假设，未改查询或制造新任务。
+- 当前固定v6库22标签全是OpenAI/Claude，无Gemini参考；不改库/标签/hash或借相近候选。原生Gemini手动三题诊断能保留实际gemini_http/映射模型/思考scope，移除systemInstruction/采样温度等，完整STOP后读完尾部usage/错误。MAX_TOKENS、EOF、thought-only、媒体/工具、阻断、尾部错误/重复candidate均不合并有效样本；缺usage仍可诊断但计量明确unknown，不估零Token。实际Key/地址/映射/代理变动继续沿原同轮围栏停后续题，新轮恢复，不自动补题或切号。
+- 定时Gemini在参考覆盖检查处零物理调用/零预算领取延期，保存skipped/model_not_in_bank，原读取给unknown、无有效期和route_not_observed，不用普通健康200或近似模型造资格。原生Google即使把别名映射为库内GPT标签也不借其参考覆盖，后台同源解释；规则暂停/修改与后续线路失败优先，不把旧“未收录”遮住新线路错误。只有原严格行为reader显式开启才可消费Gemini答题私有证明；旧答题产品仍scope_unconfirmed。答题通过＋无指纹仍unknown，身份unknown、dispatchable=false；完整Gemini入池未关闭。
+- 首轮红测确认定时返回modeltrace_route_deferred（不是精确未收录原因），并定位原availabilityEvidenceScopeShapeKnown对Gemini硬返回false。第一次新scope夹具使用LOW而原线缆只认小写low，改夹具而非放宽协议；第二轮读scope仍待核，原位接回已有Gemini形状校验器后通过。尾部usage测试还发现模拟响应原Content-Type是JSON，按实际SSE修正夹具；真实socket/PG计量随后独立验证。新增PG测试曾把构造器返回的GroupRepository接口当联合reader编译失败，按既有assertions.Type取实际仓储修正，不扩大公共接口。
+- 终稿服务命令：`go test -p 1 -race -tags unit ./internal/service -run '^(TestModelTrace.*|TestQuality(Gemini|Messages)BehaviorOptInPreservesLegacyReader|TestQualityMeasurementRoutePhysicalHTTP|TestProcurement(ModelBehavior.*|CacheHTTPZeroSendAndRecovery)|TestAvailabilityGemini.*|TestReadGeminiTestStream.*)$' -count=1 -timeout=3m`，exit0/service18.561s。覆盖原所有ModelTrace/预算停复与伪造、11类Gemini终态/usage、实际私有证明正负例、异协议/思考/模型隔离、未收录零调用及借GPT标签拒绝、原HTTP三厂商最终门和原Gemini探测/连接语义。`go vet -p 1 -tags unit ./internal/service` exit0；非全仓检查，不跑CI。
+- 真实HTTP/PG/Redis：`go test -p 1 -race -tags integration ./internal/repository -run '^(TestModelTrace(RoundPostgresHTTPRouteChangeAndRecovery|ScheduledNativeProtocolsPostgres)|TestProcurementGeminiBehaviorEvidenceReadContract)$' -count=1 -timeout=3m -v` exit0/repository46.030s。原分钟runner真实发现4个计划，三原协议执行9次/63Token，Gemini零次/零Token；独立详情读取保留未收录原因、无假scope/有效期。手动Gemini发1次后真实SQL换Key停轮，恢复后新3题完成，累计4次/28Token且并发释放；真实SSE尾部usage计入，不只用mock断言。联合reader真实PG正例、四个scope负例、暂停/恢复及换Key失效通过，旧reader不扩权，答题仍不变成完整行为通过。该终稿之后仅增加同因“跨协议借标签”限制，其对应正负例由终稿服务race覆盖，未重复无输入变化的分钟runner。没有修改生产/业务账单/成员关系。
+- 前端四文件118个不同用例（ModelTracePanel61、ScheduledTestsPanel37、API17、词条3）通过，vue-tsc --noEmit及七变更路径ESLint --max-warnings=0 exit0。原手动/定时页面开放固定Gemini Key入口，明确参考未收录及不计调用；OAuth入口仍禁用。未增加页面/视觉框架。初轮前端两失败是fixture的TestModelSelect被stub后无提示文字、newModel是只读computed；按真实props/可写newPlan.model_id修正测试，未改变生产交互去迁就用例。
+- Edge原组件/样式/i18n/API客户端消费真实本地HTTP和PG导出，中英×390/1440×明暗八组、键盘启动/历史刷新独立读回及Gemini OAuth禁用共10组PASS，pageerror/外网0、无横溢。浏览器API用本地响应夹具，后端真实保存/用量由前述组合验证，不声称生产验收。第一浏览器虚拟entry注册过晚导致空页超时，改为createServer前的内存插件；第二轮中文四组通过、英文断言未包含实际“absent from this reference bank”文案，改精确断言后10组通过，没有为fixture复制应用或生成浏览器脚本。最小JSON/截图/日志在H:/Root/DevCache/evidence/sub2api-billing-applicability/gemini-modeltrace-*；保留必要失败证据与共享缓存。
+- 20个Go/TS/Vue源排序路径NUL＋LF字节SHA256：21b70c78dc82c84c81a504bf0ca838600f2ec38fad7404ddc94679e95b54bb4a。gofmt/git diff --check及新增TODO/FIXME/XXX/冲突标记0，无新增源码文件/废弃入口。Testcontainers按原teardown清除任务容器，最后3个容器ID无存留；H盘GOTMPDIR下go-build目录0，Vite/Edge在finally退出。无dist/源码副本/checkout/常驻服务；不动他人容器、共享镜像/缓存或历史宿主拒删项。
+- STATE/唯一设计12.1.85原位关闭本子项，继续保留Messages显式速度、WS/函数/附加成本、库存规模化、席位和独立生产验收；Gemini完整准入需经实际采样/复核的固定参考及同范围证据，未收录延期不是已经通过。仅提交并推送自有开发分支skip ci，不PR/发行/生产。无需schema；回退前停新Gemini计划，旧程序恢复原协议拒绝，不改现有配置或账单数据。
+
+## 2026-12-06 — D7.4-C1.2.10 Messages 三速度检测与证据隔离（本地完成，未发布）
+
+- 承接d5ed19f84唯一H树/feat/automated-upstream-supply；原28项20done/8进行中保持。原定时答题/可用性、ModelTrace和缓存入口原位贯通显式standard/fast；未指定仍不发speed。答题/指纹复用messages_speed，缓存只用cache_probe.speed，冲突配置拒绝；原生固定Anthropic Key外的线路在预算领取前延期，不降速、切号或补题，不创建检测器/worker/表/迁移/新依赖。
+- 发出请求实际speed写入原v6范围与私有证明/规则hash，fast保留原beta且最终覆写后再次核验。默认无speed沿原hash字节，旧记录不补值。当前联合质量、最新指纹/缓存、可用性和产品预演按未指定/standard/fast独立；同速度新失败/延期/进行中、暂停/规则变化/换Key/过期仍撤证，旧答题reader不扩权，模型身份仍unknown。
+- 新增真实PG三速度×跨规则边界复现：messages-speed-cache-matrix.log中未指定范围被另一Standard的早期失败误撤，原详情SQL先COALESCE空串使缺字段被误认为未指定。原位改为仅在结果缺选择器时从所属规则解析分类，null/非法值保守保留围栏；不从它生成物理scope或有效证明。联合reader与原详情均覆盖另一速度失败/运行中、未指定、null/非法配置及同模型/不同模型；保留原失败日志，不用回找旧绿或放宽准入。
+- 服务终稿：`go test -p 1 -race -tags unit ./internal/service -run '^(TestMessagesSpeed.*|TestModelTrace.*|TestQuality(Messages.*|GeminiBehaviorOptInPreservesLegacyReader|Measurement.*)|TestAvailabilityMessages.*|TestUpstreamCache.*|TestProcurement(CacheHTTPZeroSendAndRecovery|MessagesTextCost.*|ModelBehavior.*)|TestProfitPreview.*|TestPelican.*|TestScheduledTest.*)$' -count=1 -timeout=4m` exit0/service31.010s。真实原生socket、实际回传usage、错平台/账户/速度配置零调用、原hash和范围/成本/最终门一起覆盖。
+- PG/Redis组合原五函数76.446s退出1：四项通过（快照取消0.60s、HTTP换Key停轮/恢复8.67s、原runner18次实际调用/126Token及活跃0为8.60s、11协议缓存/产品预演45.38s）；唯一失败是新增未指定fixture转显式speed时漏将scope.version从2改6，私有校验按预期拒绝。仅修fixture各样本版本；`go test -p 1 -race -tags integration ./internal/repository -run '^TestProcurementMessagesSpeedBehaviorIsolation$' -count=1 -timeout=2m -v` exit0/13.522s，未指定/standard/fast三组均pass，另速度早期失败及同速度在途撤证/恢复、暂停/换Key均通过。生产SQL未在其后变化，不重跑已通过的四项；没有把组合exit1写成exit0。
+- `go vet -p 1 -tags unit,integration ./internal/service ./internal/repository` exit0/SERVICE_REPOSITORY_VET_OK。前端原六文件173项通过，定时UI延期原因更新后42+词条3通过，末次新增“真实失败不能被近似原因隐藏”专项6pass/37按筛选未跑，唯一用例并集178。vue-tsc --noEmit、原全部变更路径及末次测试ESLint --max-warnings=0退出0；未跑全仓、Linux/生产构建或CI。
+- 原表单可选未指定/标准/加速，保存读回及换厂商/检测种类清除互斥参数，历史显示实际speed。收尾发现不适用的ModelTrace延期无结果体时错误被隐藏；原定时列表直接按skipped＋精确原因白名单给中性“检测已延期”及大白话原因，不把普通failed转成延期。原模型指纹/缓存页面与来源结果继续只说明行为/自报缓存，不作身份认证。
+- Edge前轮三速度配置/PG导出消费中英×390/1440×明暗8组保持，messages-probe-speed-browser.json保留。新增原定时组件/API/i18n/样式的中英手机/桌面、答题/指纹×两种延期8组PASS，刷新独立读回/键盘/无横溢/pageerror0/外网0；原生后端持久由上面的真实PG验证，浏览器本地响应fixture不代表生产加载。首轮期望旧文案“已延期”而实际“检测已延期”失败，仅修断言；失败JSON与两张必要截图保留，无生成浏览器脚本或dist。
+- 39份Go/TS/Vue源排序路径NUL＋LF字节SHA256=430cd28347c9dbd564a9b649b01fa3e0ae2a98f6f53ae0abc7ead8d9308451d0。gofmt/git diff --check及新增TODO/FIXME/XXX/冲突标记0；无新源码/废弃路线或第二实现。12个本轮容器ID终态由原teardown释放；无Go build scratch；Vite/Edge finally退出，兼容缓存和最小证据保持。
+- 任务截图去重原定删除6份（H:/Root/DevCache/evidence/sub2api-billing-applicability/下messages-probe-speed-zh-390-dark.png、zh-1440.png、zh-1440-dark.png、en-390.png、en-390-dark.png、en-1440.png，后五同messages-probe-speed-前缀），1021402B；宿主在启动命令前blocked by policy，未删除/移动/换工具重试。保留zh-390.png/en-1440-dark.png和矩阵JSON，新延期两图为必要证据；这6份由宿主释放删除限制后处理。不能将计划回收字节计作实际空间释放，旧拒删项保持原owner。
+- STATE与唯一设计12.1.85关闭本子项，仍保留WS/客户端函数/附加费用、来源超过100展开、主供/热备及全局八父项。仅沿自有开发线提交/推送skip ci，不创建PR/发行/生产。无schema回退；旧程序/混版前暂停显式speed计划，防旧runner忽略参数。供应商真实组回执/缓存域/模型身份仍独立待核，不作为本地未实现代码的通用阻塞。
+- 交付已发生：实现提交db0a27f442def9eefc7b775e56cf8c9162c02dea推送自有origin/feat/automated-upstream-supply，独立git ls-remote与本地HEAD精确相等；工作树/index/unmerged为空、只有原H工作树。随后只记录这项交付事实，不重跑未变应用或触发CI/PR/生产。来源展开LIMIT101疑点已由357迁移UNIQUE(platform,account_id)反证，同100账号内至多100映射，不修改查询；超过100的原规模化验收保持开放，不把排除假设当新修复。
+
+## 2026-12-07 — D7.4-C2.9 批准来源规模化及低负担分页（本地完成，未发布）
+
+- 承接e5f799182唯一H树/feat/automated-upstream-supply。用户明确不CI、非必要验证关闭、不做媒体类模型请求验证；仅原生文本本地fixture，未访问供应商模型或生产。原28项20done/8进行中保持。原设计12.1.85先写合同；原发现/九门/事务/通知/分钟runner和页面原位扩展，不另建资格库/执行器/工作区。
+- 旧v3精确账号/v4来源授权仍限100账号/100展开scope及旧报告，不自动升级。新来源预演显式version2生成v7，确认command6写authority5；新模式最多1000账号且展开scope总数1000，原保存模板与冻结来源组上限不变。域/仓储/API/TS验证器/页面同时消费，旧command5不能用新指纹偷换授权，真实HTTP409已验。408迁移仅扩支持版本，不改旧行/成员；两轮应用保留ctid/xmin，活跃v5拒旧407、先manual后回退成功。
+- 完整发现按上限+1拒绝，无截取前1000当全部成功。同SQL事务复用已读产品/目录/来源库存等不可变输入，仍逐scope读质量/指纹/缓存/可用性，不缓存绿灯、不延长证据期限。首次1000夹具29.495s，原位复用后16.640s，最终双产品15.675s；是2合格/998待核的本地fixture，不是1000完全合格供应/生产SLA。新模式执行上界45秒，旧5秒及快照到期整事务回滚保持。
+- 首红unit：TestProcurementExpandedSourceAuthorityContracts因原解析器不识version2返回PROCUREMENT_MANAGEMENT_INVALID。实现后 `go test -p 1 -race -tags unit ./internal/service -run '^TestProcurement(ExpandedSourceAuthorityContracts|ApprovedSourceAuthorityContracts|AutomaticAuthorityContracts|Management.*)$' -count=1 -timeout=2m` exit0/service1.233s，包含新旧版本隔离、重复/null/未知字段、1000/1001报告总计及原手动恢复。
+- PG/Redis扩大组合 `go test -p 1 -race -tags integration ./internal/repository -run '^TestProcurement(ExpandedSourceDiscovery|ExpandedSourcesAdminHTTP|ExpandedSourcesMigration|ApprovedSourceDiscoveryLifecycle|AutomaticMembershipRollbackAndConcurrency|ManagementReconciliation.*)$' -count=1 -timeout=5m -v` exit0/repository130.884s。原生命周期/价格/来源/证据/手动/其他归属/通知/取消/过期/并发/真实Redis发布及新增迁移/API、101/1000全部通过。其后扩独立旧command409、通知回滚与人工暂停断言；首人工停用用例误期望删关联而真实保护不改，按既有合同修fixture断言，未改生产保护。该次HTTP1.09s通过、组合exit1失败保留，不伪称全绿。
+- 最终 `go test -p 1 -race -tags integration ./internal/repository -run '^TestProcurementExpandedSourceDiscovery$' -count=1 -timeout=3m -v` exit0/repository62.258s（函数51.53s，expanded-sources-two-products.log）。同批准来源独立供两v5产品均2合格/99待核；停止其一后其他库存/超限/恢复不改其成员ctid/xmin/priority/白名单/ownership。原100后最后账号真正补入、通知失败随事务回滚/恢复、手动schedulable=false仍false/Protected1；1000时2合格/998待核、1001及模板乘积超限零成员写、新旧停止/回退均验。成员维护0新增探测，两端缓存原各3次不增。
+- 前端三文件499不同用例通过（ProductImpact234/API262/i18n3），来源监测28项通过，并集527。末次保存模板101拒绝及v5来源结论两处各定向1项通过，不重复计数。vue-tsc --noEmit及全部变更文件ESLint --max-warnings=0 exit0。原明细每页20，统计全量；版本联动遗漏的v5来源范围文案原位修正并补断言。无新页面/导航/依赖。
+- Edge原ProductImpact/样式/i18n/API消费真实PG1000行JSON，zh390明/en1440暗两组合PASS：控件选产品/50页末账号/键盘/总数1000、刷新及独立重载、503撤旧恢复/到期撤旧、自动页零开启按钮、无横溢/pageerror0/外网0/写0。终稿导出更新后同一矩阵再验，fixture SHA256=66cdaa74638e7ae928b513c5c91e602967e6bfc85af0814063e3a415a3566734；保存JSON与2张分页截图，后端持久和权限由真实HTTP另证。浏览器为本地响应fixture，非生产加载，未生成脚本/dist或源码副本。
+- `go vet -p 1 -tags unit,integration ./internal/domain ./internal/service ./internal/repository ./internal/handler/admin` exit0/EXPANDED_SOURCES_VET_OK。PATH golangci-lint由Go1.26构建拒Go1.27.4，exit3；复用H:/Root/DevCache/tools/golangci-lint-v2.15.0.exe，不下载/降版本/关规则。四包完整原规则终态见后文，不把运行中计通过。未跑全仓、Linux/生产构建、CI或媒体请求。
+- 18份Go/SQL/TS/Vue源排序路径NUL＋LF字节SHA256=6ba80f80bb72dfc74cb4aaba11fbaaa008542c6023aed87df6911e389cef6e09；gofmt/diff通过，新增TODO/FIXME/XXX/冲突0。408为前向迁移，未改旧407。15个本轮容器ID已零遗留、Go build scratch0、Vite/Edge finally退出；保留兼容缓存/必要PG和浏览器证据，不动旧宿主拒删资源/他人容器。
+- STATE/唯一设计闭合C2.9，不改变28分母；WS/函数scope、主供/热备、全合格库存生产表现/混版及原八父项仍开。媒体类请求本轮按用户要求不验证，未写成done。供应商回执/缓存域/身份仅限制对应声明；仅自有开发分支commit/push skip ci，不PR/发行/生产。发布/回退前停止v5并排空，保留数据和客户端/授权边界。
+- 最终静态补充：全局工具版本失败后改用已有v2.15工具，四包完整扫描超过6分钟边界仍无输出，05:29观察约8.46GB工作集/CPU293秒；按用户关闭非必要验证的要求终止本轮PID138452。首次身份核对因创建时间毫秒不等于秒值而保持未动，随后核对完整路径/父PID/启动秒窗口/命令参数与零后代后Stop-Process，原exec退出-1。该可选扫描未完成、没有0 issues声明；原Go vet、实际race/PG、类型与ESLint结果保留，不重启同扫描或降低规则。
+- 交付已发生：实现提交f09be18e13397c147de8bdcc65ab67bb5139efbd推送自有origin/feat/automated-upstream-supply，独立git ls-remote与HEAD精确相等；单H工作树/index/unmerged/工作区干净。额外lint进程138452终态确认0，测试scratch和任务容器保持0；本次只更新已发生的交付与清理事实，不再运行未变应用检查，不触发CI/PR/发行/生产。媒体请求验证排除继续生效，父项20done/8进行中与原真实供应/混版等待保持。
+
+
+## 2026-12-07 — D7.4-C1.2.11 原生 WS 文本指纹闭环（本地完成，未发布）
+
+- 承接415dd7b47唯一H树/feat/automated-upstream-supply，恢复的15路径未提交改动均为本项，实际无unmerged/第二工作树。原28项20done/8进行中保持；只自有开发分支提交同步，遵循不CI、关闭非必要广验、不做媒体模型请求。没有生产/供应商调用、PR/发行、schema或依赖变化。
+- 原ModelTrace计划显式version2允许原生Responses WSv2，旧version1保持HTTP范围；新前端默认v2，修改旧计划有效期保留v1，不静默升级。v2和指纹引擎v6是不同版本。复用原三题采样器、指纹库、WS网关、实际预算、私有证明、定时runner、PG结果及原详情/来源同快照reader；不新建检测器、表、路由、评分或配置副本。
+- 每题独立，4096输出上限、无额外系统指令/工具/采样温度/历史续接；原最终帧边界重读账号并校验原握手身份/真实范围，未符在生成预算前拒绝。指纹上下文禁止预热生成、WS重连重发和HTTP回退，v2失败/部分输出/取消/预算拒绝即停止剩余题，不以换号或补题制造绿灯。原业务WS不带该私有上下文时行为保持。仅真实socket＋已写入生成帧＋完整正常终态的同线路三题可形成WS文本scope，HTTP结果不借用；模型identity仍unknown，dispatchable=false，非函数/缓存或完整资格。
+- 首有据红例modeltrace-ws-red.log证明真实WS生成缺4096上限。补载荷后modeltrace-ws-fence.log仍no_valid_samples；一次性增加原requesttiming观察（modeltrace-ws-observation.log）确认一个逻辑WS包装egress与其Parent关联的真实egress被误计为两次，触发原指纹单次围栏。沿原availabilityProbeResult只排除有同账号真实子attempt的WS逻辑包装；实际多次生成、独立HTTP回退仍分别计数，没有放宽“单次物理请求”条件。该因果回归含0/1/2子尝试及HTTP追加，不从计数推断握手成功等于模型通过。
+- `go test -p 1 -race -tags unit ./internal/service -run '^(TestModelTrace.*|TestAvailability(WS.*|Probe.*|Result.*)|TestMonitoringProbe.*WS.*|TestOpenAIWS.*Prewarm.*)$' -count=1 -timeout=180s` exit0/service30.958s（modeltrace-ws-service-final.log）。覆盖13真实本地socket场景：正常/预热开关/旧计划/错误/部分终态/伪completed/握手失败/换Key/账号与全局传输变化/取消/握手及生成预算拒绝；正常3帧21实际Token，失败至多1帧且不重拨/HTTP回退，全部已领额度释放。旧HTTP/Gemini/Messages/v6/预算与既有WS预热相邻回归保持；手动OAuth仍原HTTP和必需指令，新增明确回归。
+- 首个PG组合modeltrace-ws-pg.log中HTTP子例112.48s通过；WS子例failed而非期望的预算skipped，原因是沿用旧HTTP的schedulable=false夹具，被真实原网关手动停用保护在发送前拒绝。仅修本地WS账号初值为true，不改生产准入、不为检测绕过人工停用；新增真实PG暂停零生成和账号整行不变断言。复用未变HTTP结果，不重复跑两个分钟tick。
+- `go test -p 1 -race -tags integration ./internal/repository -run '^TestModelTraceScheduledPostgresHistoryBudgetAndRouteRecovery/responses_ws_v2$' -count=1 -timeout=3m -v` exit0/repository103.758s，函数86.08s（modeltrace-ws-pg-final.log）。真实原定时runner两轮、原管理员HTTP保存/详情/联合来源读回、预算耗尽停余题/恢复、私有证明/清除供应商文本、换Key/固定组与新失败撤旧/恢复、暂停规则/篡改结果失效及当前行为一致均验；8次实际WS生成56Token，握手另按原预算计数，Active/UsagePending/下游usage为0，原账号组/人工状态保留。指纹正例使用已固定公开reference，仅证明行为管线而非真实供应商身份。接口导出modeltrace-scheduled-native[-ws].json只保存最小本地fixture。
+- 前端六套103pass（PelicanTestFields10、ScheduledTestsPanel44、ModelTraceScheduledResult7、modelTrace17、scheduledTests22、i18n3），`pnpm exec vue-tsc --noEmit`与七路径ESLint --max-warnings=0 exit0；`go vet -p 1 -tags unit,integration ./internal/service ./internal/repository` exit0/MODELTRACE_WS_VET_OK。无全仓/跨平台/生产构建或额外大lint，不把未跑的验证计通过；Browserslist旧数据警告保留，不为本项升级无关依赖。
+- Edge原组件/API/i18n/style消费上述真实PG/WS输出，中英390明/1440暗2组合PASS：键盘修改旧有效期、HTTP保存/刷新不升版本，新建v2与独立页面读回、WS范围/3样本/非身份结论、503先撤绿及恢复、无横溢/pageerror0/外网0。4次写20次读；浏览器保存为本地HTTP持久fixture，不声称生产加载。仅保留modeltrace-ws-browser.json及两图；Vite虚拟入口/浏览器脚本在内存执行，finally关闭，无dist/脚本/源码副本。
+- 18份Go/TS/Vue按排序路径NUL＋LF字节SHA256=4189402ceac2ac839777c301a0caf9eb51c76163b1745031bbe3518bc9c7caf4。gofmt/diff --check及新增TODO/FIXME/XXX/冲突0；旧scheduled bool调用和无版本验证已原位替换，全部实际调用保持。只有原工作树，无新stash/分支/工作区。六个本轮PG/Redis/ryuk容器ID ef90bacdb61a、361a9b0d0658、10cce3cba5dc、73711bd6de92、bc3069c07588、1c67034c8ee1终态0；Go scratch由原工具回收，兼容缓存和必要失败证据保留。首次含空目录清理的整段命令被宿主拒绝、未执行且未创建该路径；未对拒删目标换工具/重试。
+- STATE/唯一设计12.1.85闭合C1.2.11，原八父项不虚报done。函数工具行为scope、WS缓存、完整资格/自动组合、主供/热备及原真实供应/多节点/混版/长流验收继续开放；回退前暂停v2计划，旧节点不得忽略版本执行。供应商回执、缓存共享/可信前缀和严格身份等外部输入只限制其对应验收，不作为所有本地实现的通用阻塞。
+- 最后测试专用补充：`go test -p 1 -race -tags unit ./internal/service -run '^(TestModelTraceWSRequestEnvironmentFence|TestAvailabilityWSProbeCountsPhysicalAttempts)$' -count=1 -timeout=90s -v` exit0/service1.206s（modeltrace-ws-fences-final.log）。13种最终帧/握手/账号边界及3种0/1/2物理子尝试＋HTTP回退全部pass，无race；生产代码未再变化，不重复PG/UI或广验。收尾原Go scratch目录已为空，浏览器/服务/测试进程和本轮容器无遗留，历史宿主拒删目录保持原等待。
+- 交付事实：实现提交191fe9bf21dcea8e52f5058f743603c9d1dd1003已推送自有origin/feat/automated-upstream-supply；独立git ls-remote与HEAD精确相等，单H工作树、index/未合并/工作区干净。未触发CI/PR/发行/生产。随后只更新这一交付事实及下一真实缺口，不重复未变应用检查。
+- 完成后继续核对D5原缓存链：upstream_cache_probe.go的物理准入仅接受HTTP正文、DeriveContentObservation和OutputUsage只取HTTP、Physical要求HTTP写入/首字节/终态；WS网关入口尚未使用缓存payload配置，frontend upstreamCacheProbe.ts也明确拒绝responses_ws_v2。因此WS文本指纹闭合不等于WS缓存闭合，不能只放宽scope字符串或借HTTP绿灯。原设计已补有限执行顺序：新旧计划契约→逐帧私有围栏/预算→WS独立usage/真实idle→PG/同快照消费者/UI；该项仍是本地实现待办，非所有任务的外部等待，也不改原28分母。
+
+
+## 2026-12-07 — D5.4.10 原生 WS 缓存冷暖检测（本地完成，未发布）
+
+- 承接c068ea441唯一H树/feat/automated-upstream-supply。用户继续授权原全局任务、唯一目录、提交同步、不CI、不媒体模型请求、关闭非必要广验。原28项20done/8进行中保持。先在唯一设计12.1.85保存合同，再原位扩展原缓存检测/runner/预算/私有证明/读模型和表单；无schema/新依赖/新探测器/评分/页面/数据库。
+- 原UpstreamCacheProbeInput增加omitempty version：缺省/0保持旧HTTP及旧hash字节；显式2按账号配置检测原HTTP或Responses WSv2，结果结构仍v1。新前端默认2，原计划编辑/改变有效期不升级；旧计划遇WS在任何网络/预算前中性unsupported_route延期，不切HTTP凑证。回退前暂停并排空所有v2新计划，旧应用可能忽略未知字段，不能保证相同边界，禁止混跑该计划。
+- 复用原固定API-Key/最新账号/不可变握手身份/准确model、stream、tier、effort、文本scope，WS每轮在生成预算前重查；原请求256输出上限、同一随机公共前缀及不同轮次尾指令。将旧ModelTrace专用传输谓词原位搬到原AccountTestService、与现有三处单次/无预热/无回退边界共用singleAttemptAccountProbe；删除旧modelTraceUsesWS定义及全部调用，无第二传输选择器/实现。
+- 每轮只允许一个实际WS生成，不预热、不重拨重发、不HTTP回退；失败/不完整或假completed/取消/换Key或传输/预算拒绝停余轮。复用原独立WSTurnCapture与原usage解析，HTTP缓存指标不借WS，未回/非法不作0。物理起点为生成前，终点为已解析正常terminal，真实空闲为前终态到后生成，非HTTP首字节、配置等待或供应商TTL。下游业务Key/分组统计和账单不改；实际组/跨Key缓存域/身份仍未验证。
+- 首红cache-ws-red.log：真实WS载荷缺256限制且失败后旧网关连发6次；只因新增测试暴露、非生产复现。首实现cache-ws-unit.log正常三轮完成，但测试直接解引用nil OutputTokens而panic；原输出观测要求reasoning_tokens明细，夹具只回output_tokens，本来应为未知。仅补fixture实际明细与require.NotNil，不改生产解析器放宽未知条件。真实PG保持缺该明细时OutputTokens=null，不当0。
+- 扩大回归cache-ws-service-final.log退出1，仅TestProcurementCacheNativeGeminiShape旧断言失败：它认为Gemini wire shape仍未知，但C1.2.8已有显式行为准入，当前共享wire shape已知；本次生产未改这条规则。按现源码更正原断言并加旧reader拒绝/显式行为专项，cache-ws-legacy-gemini.log退出0/service1.220s。保留组合失败，不以测试绕过实际保护。
+- 终稿 `go test -p 1 -race -tags unit ./internal/service -run '^(TestUpstreamCache.*|TestProcurementCache.*|TestModelTrace.*|TestAvailabilityWS.*|TestOpenAIWS.*Prewarm.*|TestQualityGeminiBehaviorOptInPreservesLegacyReader)$' -count=1 -timeout=3m` exit0/service39.830s（cache-ws-service-verified.log）。含16真实WS场景、15逐帧载荷/身份/取消/二次发送围栏、8物理起止变体、WS/旧版/借HTTP当前性拒绝、实际WS产品无证据/错HTTP/过期零生成→恢复2次真实生成。正常3生成/6006实际Token，显式effort/tier和长公共前缀保留；未知/非法/失败至多1帧且至多1握手，全部预算释放。原ModelTrace/HTTP/Messages/Gemini缓存/WS预热相邻边界一并通过。
+- 初始真实PG/Redis组合 `go test -p 1 -race -tags integration ./internal/repository -run '^TestUpstreamCacheProbePostgresHTTPFinalRouteChange/(ws|responses)$' -count=1 -timeout=3m -v` exit0/repository26.366s；HTTP5.77s、WS7.28s，未把握手计成生成但实际请求预算含握手。随后精确tier/effort围栏及共用谓词落点变化，重跑受影响WS：`... -run '^TestUpstreamCacheProbePostgresHTTPFinalRouteChange/ws$' -count=1 -timeout=2m -v` exit0/repository25.123s，函数7.93s（cache-ws-pg-final.log）。
+- 原RunUpstreamCacheProbe→RunQuotaScheduledPlanForTesting执行现claim/executor/finish而非另造runner；冷暖中途SQL换Key第三轮撤总率，恢复再测、预算耗尽零生成延期/提高预算后定时成功、原管理员Create/Update/GetResult、PG私有证明/真实物理idle、同快照缓存reader/产品预演80%过81%不过、HTTP scope不借WS、篡改/缺证明/换Key、暂停/改规则/新失败/延期/进行中及另一模型隔离/重建恢复均验。9实际WS生成/18018实际Token＋握手独立计入原预算，下游usage0/账号整行/组不变；模板不是真实供应商SLA。新旧声明/质量门未放宽，qualification仍not_evaluated。
+- 前端原六文件204pass（API105/结果17/原表单13/定时44/定时API22/i18n3），vue-tsc --noEmit与11路径ESLint --max-warnings=0 exit0/CACHE_WS_TYPES_LINT_OK；末次仅描述/词条变化另i18n3及两词条ESLint退出0/CACHE_WS_COPY_CHECK_OK，不重复全集。新scope仅设置version2且canonical WS usage才通过解析，旧HTTP记录不补值；原表单共享字段显示新旧范围与结果实际WS，默认不增加配置项，用户/管理员指标口径不混淆。
+- `go vet -p 1 -tags unit,integration ./internal/service ./internal/repository` exit0/CACHE_WS_VET_OK。生产后续仅共用谓词等价搬移/注释和已由实际race/PG覆盖的精确档位围栏；无额外完整lint、全仓、跨平台、生产构建或媒体请求。Browserslist旧数据warning保留，不升级无关依赖。最终24份Go/TS/Vue排序路径NUL＋LF字节SHA256=c9039ca4c61b49716b95fd592d5c36e8c5ca967e2767ed364b7d22a6e43537f4；gofmt/diff --check、新TODO/FIXME/XXX/冲突0。
+- Edge原Fields/Result/API/i18n/styles消费真实PG导出，中英390明/1440暗2组合PASS：旧计划键盘改前缀HTTP保存/刷新仍无version、新建显式2及独立页读回、实际WS/80%回传/真实idle而非TTL、503先撤旧及恢复、夹具偷换HTTP usage被原API解析器撤证、无横溢/pageerror0/外网0，4写22读。首断言误期望“实测”而实际“本机观测”、次全局option选择误命中隐藏原生option而超时，只修验证断言/限定当前listbox，未改业务；原失败JSON保留。最终重载后显式应用暗色类核对，cache-ws-browser.json与两图为必要证据，不是生产加载。虚拟入口/脚本内存执行，finally关闭Vite/Edge，无脚本/dist/源码副本。
+- 两轮本项容器7da50a3ac5cb/b409b5eca4ce/f4385c02d307与01a35f456731/e2dfd06a5478/ffb3bd6ff9ee终态全部0；原Go scratch0，无18448监听，兼容缓存和最小失败/PG/浏览器证据保留。Docker其他既有testcontainers所有权未确认，不作本项垃圾删除；历史宿主拒删项仍按原owner等待，不重试绕行。无新工作树/stash/备份或下载。
+- STATE/唯一设计关闭D5.4.10并更新9.5当前能力指向，替换上一轮“WS缓存未实现”的当前描述；旧子项历史保持可追溯。原父项仍20done/8进行中：函数scope、全scope资格/席位/真实供应商缓存域/可信前缀/多节点与混版/旧长流关联均待各自实现或对应输入，不借本地缓存测量宣称全部完成。只同自有开发线提交同步skip ci；无PR/发行/生产配置改动。
+
+## 2026-12-07 — D5.4.11 来源缓存标准／加速范围一致性（本地完成，未发布）
+
+- 从12c9f17f5唯一H工作树恢复。继承的5项未提交文件与既有D5.4.11合同完全对应，未合并项0；原unit/PG进程245020/258392仍在运行，读取其原命令/日志并等其退出，没有重复启动相同验证。原28项20done/8open保持；同自有研发分支提交同步，不CI/PR/发行/生产或媒体请求。
+- 根因：来源历史比较只认scope v2，而已完成Messages显式standard/fast检测保存v6；产品缓存门已可消费相同结果，来源却显示范围待核。原位接受既有v2/v6纯文本并复用原生形状校验，不开放未知版本、非法协议/选项/思考/工具范围；不改探测请求、私有证明、当前性/有效期、账单或自动资格。
+- 保留原cache-source-speed-red.log：未修比较器时standard/fast预期matching实得unknown，service0.184s/exit1。原PG夹具新增来源组后仍断言成员0，25.546s/exit1；按真实新增1条关联修正夹具、保留账号整行不变断言。继承的unit1.619s/PG47.132s均通过，作为中间证据复用。
+- 最终服务 `go test -p 1 -race -tags unit ./internal/service -run '^(TestProcurementCache(SourceMessagesSpeedScope|ProbeScopeIsHistoricalAndExact)|TestProcurementSource.*|TestMessagesSpeed.*)$' -count=1 -timeout=90s` exit0/service1.511s。三速度互不借证、18种非法形状、未知版本及原来源/产品/历史读模型通过；日志cache-source-speed-unit-final.log。
+- 扩真实HTTP同快照来源×产品请求时首轮漏显式evaluate_candidate，管理员入口依原合同400拒绝，repository18.999s/exit1（cache-source-speed-pg-final.log）。只修测试请求，不放宽生产校验。最终 `go test -p 1 -race -tags integration ./internal/repository -run '^TestUpstreamCacheProbePostgresHTTPFinalRouteChange/messages-(standard|fast)$' -count=1 -timeout=2m -v` exit0/repository22.152s（cache-source-speed-pg-verified.log）。原runner/真实PG/Redis/管理员接口、两速度来源和产品门同结果ID/同评估时钟、当前/暂停/新失败/延期/换Key/改规则/其他速度隔离均通过；每速度9次本地文本fixture调用/18018实际回传Token，额外预演零请求、下游usage0/整行账号及手动状态保持。结果是本地管线证据，非真实供应商缓存SLA。
+- 前端在原procurementSources.spec.ts增加两显式速度缓存结果与伪匹配错速度拒绝，复用原Messages fixture、不新增实现。`pnpm exec vitest run src/api/admin/__tests__/procurementSources.spec.ts src/components/admin/operations/__tests__/ProcurementSourceModelMonitoring.spec.ts --maxWorkers=2 --minWorkers=1` exit0/292pass/2文件/29.25s；`pnpm exec vue-tsc --noEmit`和该文件ESLint --max-warnings=0均exit0。原Browserslist陈旧数据提示保留，不更新无关依赖。生产UI未加载本修复，没有做无关浏览器/构建/全规则大lint。
+- 本次编译沿共享GOCACHE/GOMODCACHE及原H盘GOTMPDIR；Testcontainers自行回收原PG/Redis，已有1a507a8b2079/5082eb970001/ce77a3c98a6b只读查询0。无新源码/依赖副本、分支/工作树/stash；最小证据沿H:/Root/DevCache/evidence/sub2api-billing-applicability，历史宿主拒删项不重试。最终容器/临时目录和Git状态另在交付核对，不将干净Git称磁盘回收。
+- 原STATE/唯一设计12.1.85原位关闭该子项。继续检查来源latest-result选择：当前helper仅按账号/模型读最新历史，而产品reader另隔离显式速度；待用同账号两速度互扰复现，不据本次v6识别通过宣称该分支已修。原函数scope、主供/热备、实际来源/缓存域及混版/生产八父项继续开放。
+
+## 2026-12-07 — D5.4.12 来源最新缓存／指纹的速度隔离（本地完成，未发布）
+
+- 先交付D5.4.11：8ec81aeda363673c3dc7c33fdedce85a3ebcff76本地与自有origin/feat/automated-upstream-supply独立ls-remote精确相等，单H树clean；随后继续同父任务，而非把v6版本识别当作全部消费者一致。原STATE/设计先记录本项合同，28项20done/8open不改；不CI/媒体请求/PR/发行/生产。
+- 根因与红例：readProcurementLatestScheduled仅按账号/公开模型选最新历史；详情和产品读取已隔离Messages速度，因此另一速度新失败会覆盖来源记录、而本速度产品缓存仍通过。`go test -p 1 -race -tags integration ./internal/repository -run '^TestUpstreamCacheProbePostgresHTTPFinalRouteChange/messages-standard/another-plan/other-speed-failure$' -count=1 -timeout=2m -v` exit1/repository14.897s，预期historical实得invalid_record（cache-source-selection-red.log）。实际SQL/管理员同快照复现，非仅静态猜测。
+- 原位将既有详情的冻结结果speed谓词提为唯一monitoringProbeResultSpeedPredicate，恰由详情和来源两个生产查询使用。冻结参数优先，缺省从所属计划补；null/未知/非字符串继续保守纳入，不能因参数异常回找旧绿。仅原生Messages缓存/指纹读模型启用未指定/standard/fast隔离，工具及其他协议保持原历史行为；原模型、规则修订/运行中/暂停/换Key/期限和私有证明仍由原readScheduledTestResultInTx核对，无新查询服务/解析器/存储或schema。
+- 首组合cache-source-selection-pg.log中旧来源零出站/同快照/权限测试8.76s通过；新增指纹断言误把其状态名写为缓存的current，实际正确状态consistent，三速度失败，包20.208s/exit1。只修测试正例为consistent、负例明确unknown，未改生产状态或放宽门。原组合的外层括号使Go不把slash切成子测试选择，缓存矩阵未执行；不把这次部分覆盖或总失败当通过，终验改为三个明确顶层测试完整覆盖。
+- 终验 `go test -p 1 -race -tags integration ./internal/repository -run '^(TestUpstreamCacheProbePostgresHTTPFinalRouteChange|TestProcurementMessagesSpeedBehaviorIsolation|TestProcurementModelBehaviorCurrentSQLAndAliasIsolation)$' -count=1 -timeout=3m -v` exit0/repository86.516s（cache-source-selection-pg-verified.log）。12个协议/固定组变体均通过；三速度指纹源记录与产品门同结果、其他速度新完整结果和早失败不互相撤证；同速度运行中/暂停/换Key仍unknown，恢复consistent。缓存标准/Fast的同快照来源与产品门同结果ID/评估时钟，其他速度失败/运行中、未指定速度失败、null/非法计划、同速度失败均验，全部读取零额外出站。原HTTP/WS/Gemini/两Messages认证/固定组、模型别名、整行账号/手动状态和下游usage0保持。
+- `go vet -p 1 -tags unit,integration ./internal/repository` exit0/SOURCE_SCOPE_VET_OK。本项没有改前端源码，复用D5.4.11已匹配的API/原来源组件292pass、类型与定向ESLint，不再重跑UI/构建/广验。没有真实供应商或媒体调用，只有原本地纯文本HTTP/WS fixture；本地结果不替代实际组、跨Key缓存域/存活或身份认证。
+- 原设计当前范围、有限剩余集合及执行顺序原位删改过时的“WS检测/产品缓存门/C2 auto尚未实现”描述，保留历史子验收及全部父条件。源码再次确认modelTraceCompleteScope及procurementCacheEvidenceCurrent仍限定text：客户端函数不能借文本指纹/缓存授准入；下一实现边界为C1函数同范围证据，之后席位/异常归并与D8组合。未覆盖媒体按用户要求不验证，不标done；真实供应、插件计量、缓存域与旧长流仍按各自owner/输入保留。
+- 本轮15个已记录容器ID只读docker ps -aq均0，最终Go临时go-build目录0；Testcontainers/Go已在各自退出时回收，不需全局prune。最小红/修正/终验日志与原路径最新JSON保留，共享Go/镜像缓存和其他任务资源不动；无新dist/源码副本/脚本/工作树/stash，也未绕行重试历史宿主拒删目标。gofmt/diff和新增债务/冲突标记终检后沿自有开发分支提交同步skip ci，生产保持原版本。
+
+## 2026-12-07 — D5.4.13 客户端函数定义请求缓存链（本地完成，未发布）
+
+- 承接bf69c7614唯一H树/feat/automated-upstream-supply，开始Git/index干净、工作树只有该目录。原28项20done/8进行中不变；用户继续授权本地实现/提交同步，不CI、非必要广验关闭、不媒体请求。源码核对ModelTrace三题参考与modelTraceCompleteScope均限定text，不能把工具定义缓存当行为验真或借文本指纹。因此先在原设计写入固定函数定义缓存子合同，不改模型参考/质量门/完整资格策略。
+- 原UpstreamCacheProbeInput增加omitempty capability，仅显式v3/client_function；缺省/0与v2 JSON/hash及原HTTP/WS文本保持，其他组合/速度/未知类别拒绝。只固定OpenAI API Key原生Responses HTTP/WS；Chat、Messages、Gemini、插件/托管/影子等不接新范围，原定时runner中性unsupported_route延期，零生成。旧程序不能解释v3，回退前暂停并排空新计划，不允许混跑；无schema或数据迁移。
+- 复用原冷暖前缀/轮次/原始usage/物理idle/共享Key预算/256输出上限、私有线路和终检。在现有payload加入唯一固定无副作用函数定义、tool_choice=none、parallel=false，不执行函数。最终HTTP及逐WS帧复核完整定义与枚举，改schema/choice、删除tools、换身份/模型/档位、第二生成、取消等在预算前拒绝；失败不重发、不HTTP回退、不预热补题。实际scope v5/client_function，只表示定义存在时的缓存样本，不承诺任意schema/工具往返、缓存域/TTL或业务高缓存SLA。
+- 原定时持久私有proof、详情/来源/产品门接同scope，旧文本证据不借函数。latest选择沿原账号/模型/速度查询增加同类围栏，来源与详情共用唯一SQL谓词；冻结完整旧输入缺capability仍为text，只有早失败缺整个cache_probe才从所属计划补分类，显式null/非法保守撤证；同类新失败/运行中仍撤旧，另一类不互扰。只在原cache证据形状共享函数中接v5，模型指纹仍text、qualification仍not_evaluated，不授新成员权/调度许可。
+- 首Go定向service2.715s通过；首PG cache-function-pg.log exit1/repository48.066s：函数早失败缺完整输入使其详情latest查询无行，以及WS私有证明仍要求version2。沿已有详情/私有证明修复，不绕过证明或伪造结果。终稿 `go test -p 1 -race -tags unit ./internal/service -run '^(TestUpstreamCache.*|TestProcurementCache.*)$' -count=1 -timeout=3m` exit0/service4.893s（cache-function-service-final.log），旧HTTP/WS/Messages/Gemini、当前性与产品终检一起通过。
+- 终稿 `go test -p 1 -race -tags integration ./internal/repository -run '^TestUpstreamCacheProbePostgresHTTPFinalRouteChange/(responses-function-group|ws-function|responses|messages-fast)$' -count=1 -timeout=3m -v` exit0/repository36.540s（cache-function-pg-final.log）。真实HTTP/WS→原预算/runner→PG/Redis→管理员创建/更新/详情→来源/产品同快照门80%过81%不过，换Key/末轮改路、篡改/缺proof、规则修订/暂停/新失败/延期、其他能力及null/非法running撤证恢复通过。每新协议9本地实际生成/18018回传Token，WS握手另占原调用额度，预算全释放、下游usage0、整行账号/人工组不变；预演零新增探测。夹具非真实供应商和生产流量。
+- 补齐最终函数专项 `go test -p 1 -race -tags unit ./internal/service -run '^(TestUpstreamCacheProbeNativeWS|TestUpstreamCacheProbeWSFinalPhysicalFence|TestUpstreamCacheProbeFunctionContract)$' -count=1 -timeout=90s -v` exit0/service1.580s（cache-function-fences-final.log）。22个原/函数真实WS场景、20个最终帧边界、6种固定定义变体与版本负例；函数失败/预算拒绝/缺usage/取消/换Key至多一生成且零HTTP回退，全部槽释放。生产代码未再变，不重复SQL/广验。
+- 原表单增加“检测哪种请求”，手动及原计划共用；新选择显式v3，旧计划普通编辑不升级，切厂商清不兼容能力。详情明确“只检测固定函数定义缓存，不执行工具/不认证模型”。原API解析保持v3/v5与实际HTTP/WS usage同源，来源产品门接受精确函数或原WS文本，错能力/旧版本拒绝。首次新增select使两条旧序号选择器失败（390pass/2fail），按稳定testid原位改测试，无业务规避。6文件428pass后再补HTTP/WS产品同快照两正例，首测试漏加接受分支导致264pass/2fail，原位修断言；最终该文件266pass，6文件并集430。`pnpm exec vue-tsc --noEmit`与全部变更前端文件ESLint --max-warnings=0 exit0/FUNCTION_CACHE_FINAL_TYPES_LINT_OK；追加两测试定向ESLint0。Browserslist旧数据warning保留，不升级依赖。
+- Edge原组件/API/i18n/styles，中390明/英1440暗2组合PASS：范围选择、真实PG导出手动结果、原计划HTTP保存/刷新读回v3、源API和HTTP/WS产品门消费同一PG结果ID、qualification未评估、无横溢/pageerror0/外网0，4写6读（保存使用本地HTTP持久fixture，真实PG持久由上述测试另证）。第一次手动夹具改settings却没同步物理interval触发API正确拒绝、后断言误期望“命中”而真实“观测到缓存读取”，只修夹具按实际参数及原文案，未改应用校验。最终cache-function-browser.json/中英两图保留；Vite/脚本内存执行、finally关闭Edge/server，无新增脚本/dist/源码副本。
+- `go vet -p 1 -tags unit,integration ./internal/service ./internal/repository` exit0/FUNCTION_CACHE_VET_OK；生产源未再变，不重跑可选大lint/全仓/跨平台/CI。必要失败与最小结果沿H:/Root/DevCache/evidence/sub2api-billing-applicability。两轮PG/Redis/ryuk容器916a7db56b38/46fe032c5da1/003ee399970f/e03366c29df7/825777f1688d/0e1c1d9872a9只读查询0，18449监听0；原Go构建由工具退出回收，共享cache/他人资源与历史宿主拒删项保护，不绕行重试。
+- 原STATE与12.1.85/任务表闭合本子项，不把“固定函数定义缓存”改名为“完整函数行为/真实工具往返”。函数参考仍需原参考采样/复核，不引入第二套模型评分；实现方下一ready为已合格纯文本产品主供/热备，随后异常归并和D8组合，局部证据缺口不冻结全局已支持范围。原真实供应/附加费/插件计量/缓存域/混版/旧长流及媒体排除保持；只原自有开发分支提交同步skip ci，未发布。
+
+## 2026-12-07 — D6.2.1 高缓存产品健康粘性与完整成功后接管（本地完成，未发布）
+
+- 承接bdbce9379唯一H树/feat/automated-upstream-supply，开始index/工作区干净、单工作树，origin自有。用户继续授权本地实现/提交同步；不CI/全仓/媒体模型请求/PR/发行/生产，原28项20done/8open保持。
+- 源码确认两个缺口：保留健康会话只受可选全局PreserveSessionAffinity控制，v10缓存要求不自动生效；普通利润门有意保留旧账号绑定，故备用成功仍可能下一轮回旧号。只对已启用、验证通过的同组缓存要求＋明确原生流式Responses HTTP纯文本接新合同，普通利润/无门/其他协议与不透明能力保持原边界，不以新偏好授采购/质量/缓存/可用性或任何发送权限。
+- 原prefers方法原位更名为上下文感知preservesEligibleSession，接已有缓存产品与原全局保护；原高级加权/性能/容量/EWMA软逃逸及原旧选号的协议/票据偏好遵守健康保护，硬延迟stop、账号停用/质量隔离、利润、未知/过期/低缓存、请求排除及原共享Key容量仍权威。新会话沿原排序，不增加评分器、调度器、数据库表、worker或策略开关；全协议/主供热备权威席位仍待实施。
+- 原openai_encrypted_sticky.go原位移为openai_session_binding.go，替换所有内部消费者，不保留旧API包装。复用同一个延迟绑定/原始粘性快照/Redis CAS：选择、抢槽和失败不改旧绑定，只有原Handler判定完整成功且未断连/取消才发布新目标；晚到成功不覆盖较新绑定。加密历史/response/file/函数强归属和guardian维持原合同，未借健康粘性授权跨线路重放。无schema/键格式/TTL变化，旧应用回退不会丢失新成功绑定；不宣称完成旧节点全策略混跑或生产回退验收。
+- 初次定向红测在编译中发生源码重命名，报openai_encrypted_sticky.go不存在，未作为行为红证据；随后一次执行目录写错＋漏httptest import导致编译失败，已修正且无遗留。第一批必要定向race `go test -p 1 -race -tags unit ./internal/service -run '^(TestPrioritySessionAffinityPreservesEligibleBinding|TestProcurementSessionBinding.*|TestEncryptedHTTPBinding.*|TestEncryptedHTTPLegacySelection.*)$' -count=1 -timeout=2m` exit0/service1.422s，范围17类、绑定/失败/晚到/未知8类及旧加密合同通过。
+- 扩展最终 `go test -p 1 -race -tags unit ./internal/service ./internal/handler ./internal/repository -run '^(TestPriority.*|TestEncryptedHTTP.*|TestProcurement(Cache.*|SessionBinding.*|HTTPFailoverCommitsOnlyCompleteTakeover)|TestOpenAIGatewayService_SelectAccountWithScheduler_(.*Sticky.*|.*Ticket.*)|TestStickySessionRebind.*)$' -count=1 -timeout=5m`：handler1.667s/repository1.302s均ok；service32.249s唯一失败为新增expired夹具以宿主Now设置ValidUntil、却沿既有固定历史EvaluatedAt计算，实际形成未来长TTL，非过期样本。仅把夹具改为e.EvaluatedAt.Add(-time.Minute)，未放宽生产门；其余相关回归结果复用。
+- 修正后整组 `go test -p 1 -race -tags unit ./internal/service -run '^TestPrioritySessionAffinityPreservesEligibleBinding$' -count=1 -timeout=90s -v` exit0/service1.305s：全局保留开关未开/全局评分关闭、加权/容量/满槽、缓存未知/真正过期/低命中、成本/质量/停用/stop/排除、新会话及旧配置均通过。广回归原失败保留于supply-affinity-final.log，修正输出scope-final.log；不把原失败记为通过，也不重复未变协议/SQL/前端广验。
+- 原Handler新增8个本地真实HTTP组合（完整、拒绝、部分失败、截断×透传/标准）及原16个加密历史组合全部通过。明文完整接管物理发送序列[1,1,2,2,1]，失败[1,1,2,1,1]；每次实际出站前绑定仍为原值，完整成功后才CAS，旧主供恢复不抢回、独立新客继续原优先级1，槽位获取/释放相等。8组合40次本地文本HTTP；非真实供应商、无真实模型/媒体生成或下游用量/高缓存SLA外推。原Redis客户端/Lua的同/异组、竞争、迟到、精确ID和TTL脚本回归由仓储最小Redis夹具通过；未新启Docker/PG/生产Redis。
+- `go vet -p 1 -tags unit ./internal/service ./internal/handler ./internal/repository` exit0/SUPPLY_AFFINITY_VET_OK。修正仅一条测试时间表达式，生产源及静态证据不变，不重跑全仓/跨平台/前端/CI。gofmt、diff、旧API/旧源引用及新增TODO/FIXME/XXX/冲突检查在提交前终检。
+- 15个存活Go变更源按排序路径NUL＋LF字节SHA256为f24f02bc37d53dab73890b35973d3b28c7e7a8528b5b7e2d01535918493073a9。最小最终/失败/原HTTP与scope证据沿既有H:/Root/DevCache/evidence/sub2api-billing-applicability；无新脚本/dist/依赖/镜像/源码副本。原HTTP测试server、网关及槽位随用例退出回收，原共享Go/模块cache保留，其他任务及历史拒删目标不重试。无效编译红测小日志在原因入本决策后可清，不把scratch当交付。
+- 原STATE/12.1.85/原任务行闭合D6.2.1，精简STATE过期分项历史但保留原ID范围与DECISIONS，不新建台账。下一ready为同候选/同资格/同统一性能的主供热备权威快照及其他协议健康保护，随后原E异常归并/三步启用和D8组合；工具行为、报价/真实组、跨Key缓存域/TTL、混版及旧长流继续各自开放，媒体排除不计done。仅自有开发分支提交同步skip ci；release.yml只对production推送，开发push不触发CI/发行。
+
+## 2026-12-07 — D6.2.2 原生真实尝试顺序与观察角色（后端本地完成，未发布）
+
+- 承接d59833fe2唯一H树/feat/automated-upstream-supply，原工作区/index干净、单工作树；原28项20done/8open不变。本轮仅本地实现与自有开发分支提交同步，不CI/媒体请求/非必要广验/PR/发行/生产。复用原dev/quality/delivery知识与Code Index/本地工具，不增加目录、环境或调度器。
+- 源码核对原priority snapshot的At是选号/负载观察，而EvaluatedAt是新指标重算；OAuthQuotaRole原为观测值，诊断排序既不保留加权随机，也不完整保留协议/compact/OAuth后备调整后的物理尝试顺序。故不能据诊断排行捏造实时主供/热备。先闭合这项后端消费者合同，不把它更名为完整持续席位，旧普通/加密会话、当前资格/容量和真实放行入口保持。
+- 原recordPrioritySnapshot原位移到既有priority_scheduling_snapshot.go，仍只一处实现。仅实际原统一优先调度selectionOrder完成排序后冻结可选selection_observation v1：source=native_selection_order/state=observed/observed_at、完整总数、truncated、前100项账号ID/名/rank/role，dispatchable始终false。本次首个普通且非OAuth后备候选标primary_candidate，其他普通为standby_candidate，原风险/延迟受限为limited_candidate；它描述候选尝试而非最终获槽/模型身份或已通过九门的销售席位，不扩权或持久化。未启用/旧选号及只读analysis不伪造；全受限不造主供，非法/重复身份与未知/未来时刻不覆盖原有效历史。
+- 观察跟父snapshot模型/组/At一起消费，不按行号与重算诊断表配对。读响应逐次深拷贝观察列表；新性能、读者修改、池对象修改或旧请求晚到均不重写历史；新的真实选号可替换，空观察可显式清空。原诊断排序继续服务其真正用途，删除“与真实顺序完全一样”的过时注释。前端只更新原API类型契约，未新建组件/页面，也未对旧字段重新解释。
+- 修复前必要原生红测 `go test -p 1 -race -tags unit ./internal/service -run '^TestPriorityOAuthStandbyUsesActualRankAndSlotFallback$' -count=1 -timeout=90s -v` exit1/service0.210s：真实OAuth先试/备用接管已发生，但JSON缺selection_observation，见selection-observation-red.log。未在红测编译期间改生产文件，记录完成后才实施。
+- 终稿选择性回归 `go test -vet=off -p 1 -race -tags unit ./internal/service ./internal/handler/admin -run '^(TestPrioritySelectionObservation.*|TestPriorityOAuthStandbyUsesActualRankAndSlotFallback|TestPrioritySnapshot.*|TestPriorityAnalysisCompleteExplicitScope|TestPriorityRecompute.*)$' -count=1 -timeout=4m` service exit0/2.267s。覆盖32种原加权选择的实际不同次序、原OAuth备用与同轮抢槽、风险/延迟/恢复受限、0/1/100/101/1001截断和原rank、非法/重复身份/时间、32并发晚到、读者/池拷贝隔离、指标变化/重算保留旧观察、旧输入和只读analysis不造角色。没有重跑全仓、未变SQL/Redis/前端浏览器或媒体请求。
+- 首回归新增测试漏fmt导入，已补；管理HTTP第一次将JSON null与缺失混淆，改为原null契约。第二次API测试因直接预放SQL配置而原运行时配置尚未完成异步冷加载，实际走旧选号并得WaitPlan，不是新观察缺陷；沿真实SettingService.SavePrioritySchedulingConfig激活原运行时配置后再选号，未修改生产冷启动合同。上述失败及修正按顺序保留在selection-observation-final.log，不以重复请求/睡眠伪造开启。
+- 管理终验 `go test -vet=off -p 1 -race -tags unit ./internal/handler/admin -run '^TestPrioritySelectionObservationNativeSchedulerToAdminHTTP$' -count=1 -timeout=90s -v` exit0/admin1.248s：原公共选号实际尝试101槽失败→102获取，原AccountHandler真实Gin HTTP JSON返回同一[101,102]顺序/观察时间/角色；空启动GET保持null，伪造查询不生成观察，重复GET不多抢槽、唯一已获槽释放、凭据/地址未序列化。这里只测试原管理员处理器和原有admin路由位置未改，没有声称重新验证全套JWT角色或生产登录；无模型出站。
+- `go vet -p 1 -tags unit ./internal/service ./internal/handler/admin` exit0/SELECTION_OBSERVATION_VET_OK；API测试激活夹具修正后仅补该admin包vet。`pnpm exec vue-tsc --noEmit`及原API类型文件`pnpm exec eslint --max-warnings=0 src/api/admin/priorityScheduling.ts`均exit0/SELECTION_OBSERVATION_TYPES_LINT_OK。源行为未再变，匹配证据复用，不做无关构建/CI。
+- Go/TS存活变更源（含新HTTP测试）按路径排序NUL＋LF字节SHA256：5af84593ee56373df711b9f61047ac17e6ac7122ba65df63296c90a271b8491a。gofmt/diff、唯一record实现、旧错误注释及新增TODO/FIXME/XXX/冲突终检随提交执行。原生回归用例按退出清理，HTTP处理器测试无常驻server、无新Docker/DB/镜像/构建副本或脚本；最小红绿日志沿H:/Root/DevCache/evidence/sub2api-billing-applicability，共享Go/Node cache和其他任务/历史拒删资源保留。
+- 原STATE、12.1.85和原任务行闭合D6.2.2后端子验收；下一ready仍为同产品/精确请求scope当前九门资格、成员所有权和共享容量的持续席位快照，不能拿此旧观察替代。持续席位/前端供给卡联动、其他协议、E异常归并/三步启用和D8组合、真实来源/缓存域/报价/插件/旧长流各自开放；只推自有开发分支skip ci，production不动。
+
+## 2026-12-07 — D6.2.3 原生Chat流式纯文本高缓存成功接管（本地完成，未发布）
+
+- 在同轮D6.2.2提交13d7e9a3f并推送自有开发分支后继续原D6.2其他协议ready项，没有以一个子项关闭父项或要求再次继续。仍唯一H树、28项20done/8open，不CI/媒体请求/PR/发行/生产/非必要全仓；原稿新增该范围合同后才改源码。
+- 原代码证据：procurementPreservesSession只识别responses_http，Chat入口没有捕获原始绑定或完整成功后的提交点，因此选号/抢槽即写新客绑定，已有利润门仍保留旧目标，备用成功后下一轮会回旧主供。未新建绑定服务/状态/规则；仅同一范围函数识别已有chat_http纯文本shape，并在原Chat处理器的选号前/正常成功后调用原WithOpenAISessionBinding/BindOpenAISessionAfterSuccess。原body解析、质量/可用/缓存/倍率/账号门、当前终检、CAS和共享Key容量不变。
+- 只支持原生流式纯文本可解析范围。客户端函数、文件/未知shape、非流式、WS、Messages和其他厂商不借本范围，空/坏/版本/同组/旧策略拒绝保持。原Chat返回终态沿原raw兼容合同及SucceededForScheduling，不增加第二套终态判定；err、nil result、客户端断连/取消或不完整结果不提交新绑定。Responses/加密历史/强归属/普通无缓存利润门合同保持。
+- 原共用TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover参数从两透传状态原位扩为responses_standard/responses_passthrough/chat_raw，不复制HTTP夹具。Chat真实使用/v1/chat/completions，服务端生成标准Chat SSE/usage/[DONE]，分别完整、拒绝、部分流后error、截断四终态；仅本地文本夹具，无真实模型/媒体生成或供应商缓存SLA外推。
+- 先红 `go test -vet=off -p 1 -race -tags unit ./internal/handler -run '^TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover/completed/chat_raw$' -count=1 -timeout=90s -v` exit1/handler0.239s：第一次物理调用前已新增绑定，备用成功后期望2但仍为1。原因与代码一致，保留cache-chat-affinity-red.log，红测完成后才修改生产文件。
+- 终稿 `go test -vet=off -p 1 -race -tags unit ./internal/service ./internal/handler -run '^(TestProcurementSessionBinding.*|TestPrioritySessionAffinityPreservesEligibleBinding|TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover|TestEncryptedHTTPFailoverOnlyCommitsSuccessfulReplacement|TestOpenAIRawStreamTerminalState)$' -count=1 -timeout=3m` exit0/service1.695s/handler1.618s，cache-chat-affinity-final.log。范围负例改为真实Chat请求解析、工具/文件零出站不授偏好；复用原成功/取消/晚到/未知绑定和27调度边界。原8 Responses＋新4 Chat HTTP组合均通过，完整接管[1,1,2,2,1]、失败[1,1,2,1,1]，实际出站时绑定仍原值，旧号恢复不抢回、独立新客沿原优先级1；所有槽位释放。原16加密历史组合和raw Chat终态回归保持，不重复累计为新验收。
+- `go vet -p 1 -tags unit ./internal/service ./internal/handler` exit0/CACHE_CHAT_AFFINITY_VET_OK；没有前端变更，不重跑类型/浏览器/构建，不再做无关广验。最终4个Go源按排序路径NUL＋LF字节SHA256：dd257c99326e3c33c1f44c9a11e219d537a24250d345d393a20abc2b3e549765；gofmt/diff、同一绑定实现及新增TODO/FIXME/XXX/冲突检查在提交前完成。
+- 输出只保留同一既有证据目录的最小红绿log；HTTP server/原网关/槽位随测试退出回收，Go编译沿共享GOCACHE及H:/Root/DevCache/tmp，任务结束核对已知go-build2640954116由Go回收；无新脚本/dist/容器/镜像/依赖/源码副本。共享缓存、其他项目进程与历史拒删资源不重试、不清全局。
+- 原STATE、12.1.85及原任务行闭合此子项；同轮已完成D6.2.2后端观察合同与D6.2.3真实业务接管，不冒称持续主供/热备席位、前端供给卡/异常中心或8父项done。下一ready为同产品/精确请求scope当前九门资格、成员所有权和共享容量的持续席位投影，随后其他协议及E/D8组合。真实来源/报价/缓存域/参考/插件/旧长流各自保留原owner；只自有开发分支提交推送skip ci，生产不动。
+
+
+## 2026-12-07 — D6.2.4 共享 Key 当前占用、原候选避让与原管理表（本地完成，未发布）
+
+- 承接 c4d6d637f 的既有未提交补丁，在唯一 H 树 feat/automated-upstream-supply 原位完成；原28项20done/8open不变。只做本地实现/必要检查/自有开发分支提交同步；不CI、PR、发行、生产或媒体模型请求。没有创建第二源码目录、状态库、调度器、worker、依赖环境或schema。
+- 原发送前Key抢槽权威未变。新读口复用同Redis策略revision/digest、TIME和原槽ZSET，ZCOUNT仅观察未过期及永久成员，不发布策略、不抢/续/释放槽、不删过期成员、不延长TTL。冷策略/冲突/坏类型/取消/读失败、区域缺只读权威保持unknown，不回primary猜数；not_limited仅说明本系统未设共享上限，不代表供应商无限容量。读口最多1000指纹、原服务总预算150ms；固定原生OpenAI API Key才预判，仍用最终wire凭据解析，歧义/影子/托管/特殊协议不借其他Key容量。
+- 原候选链仅提前排除当次确认full且凭据仍匹配的账号；同Key别名合并，读失败仍沿原最终硬门。补齐缺读口时仍保留同Key关联、DTO指针逐行隔离、凭据缺失的原有界批量明细读取及错组拒绝；删去API Key判定后必为假的OAuth专有分支。Astra原装饰器转交同一读口，非另建容量权威。读数既非预留，也不是质量/模型身份/成员/完整九门资格；原粘性、强归属、人工保护、价格和实际发送再竞争保持。
+- 原analysis API附加逐账号upstream_key_capacity和仅本次响应有意义的pool编号，绝不序列化Key/指纹/地址。历史选号snapshot/重算不补假实时数。原PrioritySchedulingView账号栏直接显示已用/上限、已满、待核或未设置；同编号明确勿相加。刷新失败撤旧数为过时，坏合同/旧后台/历史选号不借绿；账号本身并发仍未采集。中英词条及原过时说明原位更新，无新页面或操作入口。
+- 必要红测 `go test -vet=off -p 1 -tags unit ./internal/service -run '^TestUpstreamKeyCapacityMissingReaderRetainsAliasIdentity$' -count=1 -timeout=90s` exit1：缺读口时pool全为0。修复后专项/race通过。首轮另有BPS夹具用apikey类型却期望OAuth专有路由，已将夹具改为真实OAuth，不放宽产品门。真实转发初次夹具缺GetOpenAITurnAdmission及实际SettingRepository.GetMultiple；补齐原接口，并移除错名无消费者GetValues，生产门未改。原Windows PATH Redis3.0.504不支持既有TIME后写入Lua，复用H:/Root/tools/redis/5.0.14.1独立进程后通过；未更新系统默认或接入其他项目Redis。
+- 终稿 `go test -vet=off -p 1 -race -tags unit ./internal/service ./internal/repository ./internal/handler/admin ./internal/handler -run '^(TestUpstreamKeyCapacity.*|TestUpstreamKeyFinalHTTPAdmissionGuard|TestUpstreamKeyHTTPAdmissionSharedLifetime|TestUpstreamKeyAtomicCompetitionAndPolicyRevision|TestUpstreamKeySharedAuthorityDeduplicatesCredentials|TestUpstreamKeyCredentialsAndFailureBoundaries|TestUpstreamKeyCancellationReleasesOnlyOwnedLease|TestPriorityAnalysis.*|TestPrioritySelectionObservationNativeSchedulerToAdminHTTP|TestPrioritySessionAffinityPreservesEligibleBinding|TestProcurementSessionBinding.*|TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover)$' -count=1 -timeout=3m` exit0：service11.646s/repository2.068s/admin1.243s/handler1.585s。真实Redis5和最小Redis分别验证零写/政策/永久成员、原公共选号→Forward→本地/v1/responses完整SSE：[71,1]，70个同Key副本满额不阻挡独立Key；释放恢复，观察后新竞争仍在零额外发送处被硬门拦住，最终在途0。另验原管理HTTP重复GET/伪造查询/脱敏/不抢槽、unknown不拒绝也不授发送许可、错组/超限/取消/并发及原健康绑定/完整成功接管回归。全部为本地文本fixture，不宣称真实供应商缓存或生产SLA。
+- `go vet -p 1 -tags unit ./internal/service ./internal/repository ./internal/handler/admin` exit0/KEY_CAPACITY_VET_OK。前端原Reading/View/Filters及localeKeyCompleteness四套共51pass，`pnpm exec vue-tsc --noEmit`及5个变更前端源的`eslint --max-warnings=0`均exit0/KEY_CAPACITY_UI_FINAL_OK。首红UI无5个读数节点，修后验证满/剩余/unknown/未设上限、12个坏合同、旧后台/历史分离及读失败恢复。无未变全仓/发布构建/媒体测试，保留原Browserslist陈旧提示，不额外升级依赖。
+- 本地Edge实际原路由/admin/priority-scheduling与原Vue/样式/API fixture：中英×1440明色/390暗色，16项DOM/键盘刷新503→过时→恢复、同Key两行、横溢/错误/零写已验，最小四截图已目视核对；无生产登录或生产API外推。首轮立即缩屏的过渡布局报横溢，待真实响应式重绘并经原ESC关闭首次引导后复验，页面宽度与390/1440一致；未为测试改CSS或隐藏业务DOM。四包输出/key-capacity-red、regression、UI及browser最小证据沿H:/Root/DevCache/evidence/sub2api-billing-applicability，不增加源码脚本或产物副本。
+- 原Redis临时进程/数据由测试cleanup退出，Forward响应/Key租约与HTTP客户端在失败/成功均按退出清理，浏览器/Vite在finally关闭；共享Go/Node缓存保留。没有新容器/镜像/源码副本；历史拒删路径不重试。无数据迁移；回退旧应用忽略新增JSON，仍执行原最终Key门，但失去提前满额避让及管理占用显示。本项不关闭D6/D7持续席位、其余协议、异常归并/三步启用、全预算/混版组合或真实来源/价格/缓存域/插件/旧长流各自待验项。
+
+
+## 2026-12-07 — D6.2/D7.4-D 主供口径确认
+
+- 用户选择“按会话保留主供，保留现有新客分流”：健康会话继续原来源，新会话仍用原统一性能/原调度分配，不把产品或模型固定为单一主供账号。管理目标为当前合格供给和Key占用的直观结果；未实现的全局固定主供/热备名额不再作为本轮验收，原资格、会话/文件/response归属、计费和容量硬门全部保留。这是用户明确确认的语义，不是用历史排行伪造实时席位或降低其他父项验收。
+
+
+## 2026-12-07 — D6.2.5 精确请求范围的当前供给视图（本地完成，未发布）
+
+- 唯一H树/feat/automated-upstream-supply承接43af4bee6；开工工作区/index干净，原28项20done/8open不变。按已确认的“会话主供＋原新客分流”实现，不建立产品固定主供名额、第二调度器/评分器、资格/席位库、schema、worker或配置开关。不CI/媒体模型请求/非必要全仓/PR/发行/生产，仅自有开发分支提交推送。
+- 原ProcurementManagement的review_saved只读复核在同一SQL repeatable-read中消费原九门资格、准确来源/模型/协议/档位和真实account_groups；附加可选current_supply v1，逐scope分qualified_member/awaiting_membership/evidence_failed/evidence_pending/unconfirmed，保留人工/当前修订/其他修订归属。资格和成员不混为一谈，不把人工保护当作新增业务禁调，不跨scope借绿；完整资格期限/账号/产品/来源/政策修订不符撤回。顶层明确source=saved_product_scope、selection_policy=session_affinity_native_allocation、dispatchable=false及SQL观察/末端/到期时间，编号仅链接原scope_index，不重复输出凭据或另造排行。
+- D6.2.4的唯一定义原位抽为两个实际消费者共用：原高级候选/优先分析与原产品管理都用同一安全credential解析、去重、150ms有界只读Key权威；旧包装不保留第二实现。真实生产provider和wire_gen原位接入同一HTTPUpstream，不新建客户端。Key使用Redis独立observed_at，不伪称跨SQL/Redis原子；读完再次取SQL clock_timestamp，过期/取消/读错误撤旧。函数回调只由管理员review_saved提供，自动维护、确认指纹和业务热路不读取新供给数据、不改变行为。
+- 源码检查发现既有preview会重建evidence选项；最初新增observer若只在重建后读会被丢失，已在原入口捕获本次只读observer并于结束投影，未改原保存/审核合同。供给当前性不加入确认digest，自动维护和显式保存仍走原唯一writer/原CAS/outbox。只有已入产品账号才带同SQL账号详情的Key占用；已从产品移出仍评估原来源资格，显示等待入池，不隐式加回或读取成另一份可供额度。
+- 原ProcurementProductImpact复核区域直出本次资格达标/已入池范围数；原逐账号展开内显示大白话结论和共享占用，仍分页、超时/期限/切产品/迟到与读取失败撤旧。未采集账号本身实时并发、不汇总同Key副本为多份余量；旧后台不显示新结论，坏可选合同只标待核，不破坏原管理表单。Key标签抽成唯一upstreamKeyCapacityLabel供原优先调度表和产品视图共用，旧22行内实现删除。中英/暗色可读性沿原token；协议等元数据仅在原诊断详情，不新增页面。
+- `go test -vet=off -p 1 -race -tags unit ./internal/service ./internal/repository ./internal/handler/admin -run '^(TestProcurementCurrentSupply.*|TestProcurementQualification.*|TestUpstreamKeyCapacity.*|TestPriorityAnalysis.*)$' -count=1 -timeout=3m` exit0：service14.588s/repository1.928s/admin1.296s。覆盖资格/真实成员/容量三者分离、满Key仍保留资格、手动/旧修订、缺失/未知/到期/回退时钟、跨模型/协议/推理档/来源与政策/账号/产品错配、重复scope或账号、缺失明细、指针隔离、只读不改原差量/确认内容；原Key/历史分析回归保持。
+- 必要真实验证 `go test -vet=off -p 1 -tags integration ./internal/repository -run '^TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP$' -count=1 -timeout=6m -v` exit0/repository19.866s，实际PG17/Redis7及原ChannelHandler/provider完整读回：容量1/2→2/2→释放恢复；重复复核不改策略/槽成员或关系ctid/xmin；已移出显示awaiting_membership、手动关联显示manual且不接管、停用撤合格/恢复重验；原自动读取无current_supply，探测始终只有夹具初始3次，无新检测/业务生成或账单。首编译因把管理HTTP放进repository内包导致setup导入环，已将测试原位移入既有外包procurement_management_http_integration_test.go，未增加生产依赖/平行夹具。首失败保留current-supply-pg.log。
+- `go test -vet=off -p 1 -tags integration ./internal/repository -run '^(TestProcurementManagementAdminHTTP|TestProcurementAutomaticPreviewStableAuthority)$' -count=1 -timeout=5m` exit0/repository20.815s：原JWT/管理员/观察者/用户/未登录、坏合同、保存与确认稳定性保持。两次独立PG/Redis fixture按原TestMain退出清理，不接入其他项目或生产；测试用相同本地镜像，不拉新镜像。这里未声称重新做完整1000上游/混版验收。
+- `go vet -p 1 -tags unit ./internal/service ./internal/repository ./internal/handler/admin` exit0/CURRENT_SUPPLY_VET_OK；`go build -p 1 ./cmd/...` exit0/CURRENT_SUPPLY_CMD_BUILD_OK，包含真实生产wire消费者。原ProductImpact/Reading与localeKeyCompleteness三套272pass；`pnpm exec vue-tsc --noEmit`及8个变更前端文件ESLint --max-warnings=0均exit0。首新增UI断言误用了另一套i18n mock的参数格式，改为本文件JSON mock合同；14负例先已通过，修正后新增15全过。最后只改四处暗色文字token后，原组件新增15定向及该组件lint再次exit0，未重跑不相关广验；Browserslist陈旧提示保留，不额外改依赖。
+- Edge真实原组件＋原CSS/API、实际PG管理回包fixture：中英×1440明色/390暗色，18项真实选择产品、按Enter复核、1/2到满额、503撤旧/恢复、旧后台/坏合同不造绿、零横溢/页面错误/未预期写入通过。首次浏览器把依赖预编译路径当稳定入口返回404；改用Vite虚拟入口正常解析原imports。随后读Select源码确认id在button本身，修正原错误后代选择器；未改产品代码规避。截图等真实300ms颜色过渡结束后核对暗色继承与新增文字对比；四张最终截图已目视核对，未注入预期DOM。浏览器不登录生产，无线上资格/恢复SLA外推。
+- 当前18个Go/TS/Vue存活源码按排序路径NUL＋LF内容SHA256：e481c09d702c834c5519fe0d94ba98642fac3cf82c3767f51ba29901a85cdce0。最小PG回包10320B、失败/最终日志与4截图沿既有H:/Root/DevCache/evidence/sub2api-billing-applicability，脚本经stdin，无新源码副本/构建目录/依赖环境。浏览器/Vite在finally关闭，Go共享cache保留，原TestMain已清本次PG/Redis，任务tmp无新增存活目录；旧拒删项不重试。过时中间成功log在终检后回收，不清公共cache/其他项目镜像。
+- 原STATE/设计/任务行关闭D6.2.5本地子验收；按用户确认移除“全局固定主供席位”这一旧假设，其他原28项验收不减不改分母。下一ready为D7.4-E跨页异常归并/三步启用终态及D8组合，其他协议健康接管、收费工具/模型映射、真实来源/报价/缓存域/插件及旧长流分别保持对应缺口；不是所有全局任务done。无migration；回退旧应用只忽略新增JSON/界面，原调度/自动成员维护/物理硬门不变。
+
+
+## 2026-12-07 — D7.4-E1 当前产品供给问题归并（本地完成，未发布）
+
+- 唯一H树/feat/automated-upstream-supply承接3a2e6b591，开工Git/index干净且自有远程同SHA；原28项20done/8open不变。不CI/PR/发行/生产/媒体请求，只原位实现、必要检查及自有开发分支提交推送。当前产品的问题归并不是跨产品异常中心、完整三步启用或全局父验收。
+- 原CurrentSupply增加可选issues，沿同一次SQL九门/资格/真实关系及独立Redis占用观察，按固定原因和失败/待核/注意结论归并，引用原scope_index；不新增查询、状态库、worker、调度器、路由、检测或writer。只解释原unmet_gates；失败须本范围证据有效及原门明确失败，过期/错范围不借旧失败。模型权限、尚未入池、Key已满/未知分别展示；Key满不抹掉模型资格，同Key多模型/账号不相加为并发或独立备用。未知原因只给证据未齐，不泄露原始报错/凭据。
+- 原ProductImpact复核区域直出“本次需要处理”，列原因/结论、受影响范围/账号/模型数和处理说明；按钮用原分页定位实际scope、打开原核验details并移交键盘焦点。读失败、切产品、过期、旧后台或坏可选合同撤旧，不把缺字段/漏范围/坏容量当全部正常。空列表只说明当前已核范围无所列问题，不承诺可接单或全站无异常。容量校验从原标签原位抽成upstreamKeyCapacityState，恰供原标签和新汇总两个真实消费者共用，旧重复条件未保留。下游接口与本人缓存统计不变。
+- 先红：`go test -vet=off -p 1 -tags unit ./internal/service -run '^TestProcurementCurrentSupplyIssuesGroupOnlyCurrentScope$' -count=1 -timeout=90s` exit1/service1.671s，10场景均缺issues字段；前端同名新增归并旅程exit1，预期2行实际0。实现后 `go test -vet=off -p 1 -race -tags unit ./internal/service -run '^(TestProcurementCurrentSupply.*|TestProcurementQualification.*)$' -count=1 -timeout=3m` exit0/service2.170s（supply-issues-race.log）。同原因两模型、门失败和待核并存、缺关系、满/未知Key、错scope/过期/模型限制/缺依据、空结果与原确认内容零改动通过；原资格/供给专项一起保持。
+- 真实 `SUB2API_TEST_POSTGRES_IMAGE=postgres:17-alpine SUB2API_TEST_REDIS_IMAGE=redis:7-alpine go test -vet=off -p 1 -tags integration ./internal/repository -run '^(TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP|TestProcurementManagementAdminHTTP|TestProcurementAutomaticPreviewStableAuthority)$' -count=1 -timeout=5m -v` exit0/repository27.565s（supply-issues-pg.log）。原管理HTTP输出满Keyattention、移组membership_missing、停用account_controls失败和恢复空列表；Redis策略/槽、关系ctid/xmin与原writer不变，探测仍仅夹具初始3次。原JWT/管理员/观察者/用户/未登录及确认稳定性保持；日志中403/503为预期负例，未skip。原TestMain按退出清理PG/Redis，两个容器ID6db696c53db0/bf5e8bc23b5c终检不存在。
+- 原产品/优先读取/localeKeyCompleteness三套292pass（269+20+3，supply-issues-ui-final.log），含新增归并/分页定位/过期失败/坏字段与漏问题20用例。新增空列表fixture首次仍带“部分模型保留”的旧reconciliation version2且缺完整保留模型，先后两次失败；按原校验恢复version1及restore_allowed_models，未放宽生产合同。最终vue-tsc --noEmit、7个变更前端源ESLint --max-warnings=0及service go vet均exit0；未运行无关广验/发布构建，沿原Browserslist旧数据warning、不升级依赖。
+- Edge真实原组件/原CSS，消费实际PG管理回包fixture并仅按测试时钟平移日期：中英×1440明色/390暗色，真实产品选择、Enter复核/打开依据与焦点、503撤旧恢复、旧后台/坏scope/空列表和到期撤回通过，4矩阵零横溢/页面错误/意外API动作。首次Node动态import误读Vite CJS导出，createServer未启动即退出；修为已安装ESM入口，未改业务源码规避。四张最终截图已目视核对；这是本地原组件/API fixture证据，不是生产登录、全路由或供应商SLA。脚本全经stdin，Vite/浏览器在finally关闭，未新建脚本/源码副本/dist或依赖环境。
+- 10个存活Go/TS/Vue源码按排序路径NUL+LF内容SHA256：2933b26a245515b85b5c32b497d0253d6b6c74aa91912a0abdad359cd334e8e3。最小日志/PG回包/4截图复用H:/Root/DevCache/evidence/sub2api-billing-applicability；共享Go/Node/本地镜像cache保留，H缓存tmp无本次go-build残留，不动其他项目容器或历史拒删项。新增债务/冲突检查及diff检查在提交前完成。无schema迁移，旧应用忽略issues即可回退，原调度、确认及自动成员维护不变。
+- 原STATE及设计/任务行闭合E1本地结果，并修正当前设计里“auto尚未实现”“资格成员差量尚未实现”的过时文字，保留历史与生产边界。剩余仍为跨产品异常归并/三步启用、其他协议健康接管、全scope/多节点混版预算及真实来源/报价/缓存域/身份/插件/旧长流各自验收；没有把这些归成已完成或全都外部阻塞。
+
+
+## 2026-12-07 — D7.4-E1.1 跨产品待处理与原产品复核入口（本地完成，未发布）
+
+- 唯一H树/feat/automated-upstream-supply承接3ed669751；开工Git/index干净、单工作树，自有origin与upstream禁推边界不变。原28项20done/8open保持；只本地实现/必要检查/提交同步，不CI/PR/发行/生产/媒体请求。原设计先写入分页跨产品合同后实施；AIGC Radar的Vue管理问题看板模板搜索无结果，沿原card/按钮/颜色/字体与已有组件，不新增UI框架或外部依赖。
+- 原UpstreamAnalytics增加“待处理”视角并在全流程内复用同一组件ProcurementSupplyIssues；不是复制后台或平行资格服务。元数据沿原Group每页20/名称搜索，只有管理员点击才读原逐产品管理状态与review_saved；有界并发2、整轮30秒、取消/切页/搜索/卸载中止本轮，迟到不覆盖。manual、停用、坏/缺范围、旧后台/坏可选合同、读失败、过期和空范围分别显示，不将未托管或不完整页称为全部正常。读取不会启动检测或调writer，所有权限/准入/售价/原检测预算保持。
+- 原后端issues原因/结论跨产品归并，保留产品独立时间/有效期；影响按产品×范围、实际账号去重/模型数解释，不对Key占用或跨响应pool编号求和。客户端单调时钟扣除原SQL读取及网络交付耗时，回拨系统时间不延长结果；到期产品退出当前汇总，其他有效产品保留。原影响计数与期限公式原位共享为两个真实消费者的函数，删除原内联实现，不新增第二套门或持久状态。
+- 产品按钮沿原工作台切到销售产品并选中原Group，焦点落到原产品标题；该组件独立读取当前管理状态，不携带旧预演授权、不静默保存/开启auto或付费检测。原产品的“复核全部已授权成员”再读当前证据。无新路由、schema、worker、配置开关、代理层或下游字段；回退移除新UI即可，原backend JSON/存储/调度不变。
+- 原PG/Redis管理HTTP夹具原位扩为两个产品共享同一来源/账号/Key，复用同一授权步骤与只读入口；同Key满额两产品各观察in_use=2，不构成4份占用；原关系ctid/xmin、Key政策/槽、自动维护/确认与探测3次保持。`SUB2API_TEST_POSTGRES_IMAGE=postgres:17-alpine SUB2API_TEST_REDIS_IMAGE=redis:7-alpine go test -vet=off -p 1 -tags integration ./internal/repository -run '^(TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP|TestProcurementManagementAdminHTTP|TestProcurementAutomaticPreviewStableAuthority)$' -count=1 -timeout=5m -v` exit0/repository22.922s（supply-inbox-pg.log）；原JWT/观察者/用户/未登录和确认稳定性回归仍通过。日志中403/503为预期负例，未skip。`go vet -p 1 -tags integration ./internal/repository` exit0/SUPPLY_INBOX_PG_VET_OK。
+- 新组件首16个编排用例通过；新增单调时钟后首组合414pass/4fail，是Vitest此环境默认没有模拟performance，推进假计时未推进其单调钟。仅将测试显式toFake Date/performance/定时器，未回退生产单调钟或放宽期限。17专项通过，最终原新组件/产品/工作台/localeKeyCompleteness四套418pass（17+270+128+3，supply-inbox-ui-final.log）。新编排测试明确模拟已验证的原review/summary校验，真实完整合同另由原产品270及实际PG回包浏览器覆盖，不以mock总数外推全部后端。并发/取消/超时晚到、逐产品到期与回拨、manual/停用/坏范围/失败/旧后台/分页搜索/零自动预演/卸载清理均验。
+- `pnpm exec vue-tsc --noEmit`与9个变更前端文件的ESLint --max-warnings=0 exit0/SUPPLY_INBOX_TYPES_LINT_OK；仅测试时钟配置变更后定向ESLint再exit0/SUPPLY_INBOX_CLOCK_LINT_OK。未运行不相关全仓/生产构建，不更新依赖；原Browserslist陈旧提示与测试工具Vite CJS提示保留，不冒充业务失败。
+- Edge原UpstreamAnalytics/新待处理/原ProductImpact与Select/CSS，消费实际PG两产品管理回包（仅测试时钟平移日期）和额外18个人工产品分页fixture。中英×1440明色/390暗色，原工作台→归并问题→正确产品→独立复核、键盘焦点、21产品两页/搜索、manual/503/旧合同/空列表/列表失败恢复、到期撤回与零横溢通过；物理观察同时管理读数最大2，页面错误和意外API动作0（supply-inbox-browser-final.log）。只对无关库存/目录/线路/导航子面板做fixture边界，不修改实际业务DOM或伪造成功；原运维snapshot及所有management调用走实际前端API函数的拦截回包。不是生产登录、完整路由/供应商SLA或用户端验收。
+- 浏览器先后修正三处验证脚本：先误等默认折叠覆盖明细可见，改为实际点开summary；503恢复后先对仍disabled的复核按钮发Enter，改为等其自然可用；最后发现原运维snapshot是实际HTTP请求而不是虚拟模块替换，按真实路径补隔离fixture。四矩阵业务已通过后最后一处引发意外请求断言失败，不把该轮当总通过；终稿全流程exit0/SUPPLY_INBOX_BROWSER_OK，未改生产代码规避。4截图已目视核对。脚本经stdin，Vite/Edge在finally退出，无新增脚本/源码副本/dist/依赖环境。
+- 本轮9个TS/Vue路径（含两新增文件）及1个Go夹具共10个路径的排序NUL+LF内容SHA256：1774e3b243aea7aa0c461a33bbdd4570d0caf283a896f71b0d3cff473ecc9265；实际路径集合由git差量及两新增文件生成。最小证据沿H:/Root/DevCache/evidence/sub2api-billing-applicability，PG回包22085B，4截图与必要日志保留。原TestMain回收本轮PG/Redis（ee231edcfc71/ddb41d6c207b终检不存在），共享Go/Node/镜像cache保留；历史拒删资源不重试、不全局prune。文档/剩余清单原位更新，未增加原分母；三步启用/全scope预算与混版/其他协议/真实来源报价缓存域/身份插件/旧长流仍开放，非所有父项done。
+
+## 2026-12-08 D7.4-F1 线路汇总
+- ObserveCurrentSupply新增只读lines{qualified_members,distinct_lines,unknown_identity}：仅qualified_member按账号去重，AccountRouteFingerprint仅进程内去重不出响应；零指纹计unknown。无新状态存储/写入/固定主供应商。
+- 证据（隔离worktree仅含F1两文件，已回收）：gofmt/vet空；go test -tags unit Procurement.*(Supply|Qualification) ok 1.597s；-tags integration TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP PASS 1.83s（ok 16.852s，PG/Redis容器已终止），断言1成员=1线路、删成员后归零、响应无凭据/指纹。
+- 既有问题：upstream_cache_probe_test.go缺//go:build unit却引用modelTraceRepo，无标签测试编译失败；主树并行任务未提交procurement_cache.go/gateway_handler.go当前编译失败，未改动、未暂存，归原负责人。
+
+
+## 2026-12-08 — D6.2.6 原生Messages缓存会话完整成功接管（本地完成，未发布）
+
+- 唯一H树feat/automated-upstream-supply承接8e196025a；同树另一会话期间提交3d930bb17/c80a02e88，用户明确确认“另一会话已停，可整合后一起同步”。保留其F0–F3及F1源码，不回退、不新建源码目录/worktree/stash；原28项20done/8open保持。只自有开发分支提交同步，不CI/PR/发行/生产/真实模型或媒体请求。
+- 原/v1/messages的成功路径只刷新原号，备用完整成功后仍留旧绑定。先红的真实本地HTTP回归exit1：首号4139返回503，4140回完整message_stop，绑定仍为4139。沿原Messages路由授权保存组ID及纯文本流布尔标记，不留正文/模型字段片段或预测wire；仅同组Anthropic固定API Key、合法v10 current_probe产品接延迟绑定。工具/文件/不透明历史/未知shape、非流式/OAuth/影子/其他厂商保持原路径；原价格/行为/最新可用/缓存/线路和共享Key最终硬门不变，不外推全部Messages选前scope预测。
+- 保留请求开始的原始绑定与known状态；读取错误不是首次会话。候选/抢槽不写，新号完整成功且客户端未断连/取消后，用同一个admissionCtx调用既有CompareAndSwapSessionAccountID、原单键和1h TTL，绝不借openai:前缀/旧格式键；无原子能力或CAS失败时留原绑定，不加读后写兜底。迟到完成不能覆盖其他已提交账号，旧号恢复不抢回，新客保留原分配。不新增表/worker/评分器/HTTP接口或配置开关。
+- 实施中一轮完整成功仍未调用CAS，新增调用计数定位为绑定误用c.Request.Context丢失选号门；改为原admissionCtx后绿。取消夹具首轮因httptest.ResponseRecorder.WriteString绕过自定义Write，没有实际取消而失败；补覆盖同一writer的WriteString并明确断言ctx.Err()==Canceled，未放宽生产取消条件。临时诊断接口/头/打印已移除；缓存HTTP回归从413文件移至唯一gateway_messages_cache_affinity_test.go，复用原采购证据fixture，原413文件恢复无差量。
+- 29个请求范围/政策边界与14组native/passthrough真实本地/v1/messages、生产HTTP传输、生产Redis缓存仓库（miniredis承载Lua）已验：新会话发送前零绑定、同会话首号失败/备用完整接管、拒绝/截断/流内错误/取消、原绑定读取失败及并发新胜者、恢复/新客与组/OpenAI键隔离；账号槽每条路径归零。成功出站序列[4139,4139,4140,4140,4139]，失败不接管为[4139,4139,4140,4139,4139]；新胜者4143不被旧完成覆盖。不把本地夹具/供应商自报usage当真实供应商缓存SLA。
+- 最终`go test -vet=off -p 1 -race -tags unit ./internal/service ./internal/repository ./internal/handler -run '^(TestAnthropicCache.*|TestProcurementCache.*|TestProcurementSessionBinding.*|TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover|TestEncryptedHTTPFailoverOnlyCommitsSuccessfulReplacement|TestStickySessionRebind.*|TestAvailabilityMessagesScopeMatchesOnlyObservedCapabilities|TestAnthropic413Review.*|TestUpstreamCacheProbeNativeWS)$' -count=1 -timeout=3m` exit0：service1.941s/repository1.255s/handler1.858s。原Responses/Chat接管、加密历史、缓存资格、Messages范围、Redis双实例竞争及413回归保持。`go vet -p 1 -tags unit ./internal/service ./internal/repository ./internal/handler` exit0/MESSAGES_VET_OK。D6本身无前端差量；同期F1前端合同按用户授权一并整合并验证，见下条，不跑浏览器/发行构建或无关全仓。
+- 一并解除c80a02e88记录的默认测试构建阻塞：`go test -vet=off -p 1 ./internal/service -run '^$' -timeout=60s` exit1/undefined:modelTraceRepo；其唯一缓存消费者改用同文件已有upstreamCacheProbeRepo及等价read回调。未删除测试/新增标签/复制mock。`go test -vet=off -p 1 -race ./internal/service -run '^TestUpstreamCacheProbeNativeWS$' -count=1 -timeout=90s` exit0/service1.608s，默认及unit两个构建范围均恢复。
+- 五个本任务Go源（handler、Messages回归、procurement_cache及其测试、默认缓存测试）排序路径NUL+LF内容SHA256=a45e3de02a73772624bee4e67e23f78e330cdf5d2681d15e6d18494c5e70cf05。最小成功输出沿H:/Root/DevCache/evidence/sub2api-billing-applicability/cache-messages-affinity-final.log；脚本均stdin、HTTP/Redis/slots按测试退出释放，Go共享cache保留，无新容器/镜像/依赖环境/持久runner；历史宿主拒删资源不重试、不全局清缓存。无migration；回退仍兼容旧键/TTL但失去该新接管行为。STATE与原设计关闭此本地子项，其他协议、F2/F3、全scope/预算/多节点混版以及真实来源/报价/缓存域/身份/插件/旧长流继续各自验收，不将八父项报done。
+
+
+## 2026-12-08 — D7.4-F1整合审查与供给计数合同闭合（本地完成，未发布）
+
+- 用户先确认另一会话已停、保留3d930bb17/c80a02e88一起同步；终检又出现同功能两份前端合同及测试补充，用户再次明确“也纳入本次整合，写入已停止”。无合并冲突、未回退已提交自研；本轮只在同一H树串行整合原F1代码及其前端合同，F2三屏/F3旧入口收口未冒称实现。F0–F3原只在STATE的新拆分现补回唯一设计的D7.4-F整合父项，不增加28项分母。
+- 原F1的distinct_lines按AccountRouteFingerprint计配置路线，不等于独立供应商/故障域/缓存域、同模型备用数或剩余并发。相同Key但选组头不同可为两条配置路线却共享一份Key容量；原后端与TS注释已消除“独立备份”误导，设计明确该字段不得这样标注。仍按同SQL有效资格/真实成员计数，原scope/Key容量各自保留，不改调度、计费、成员writer或资格。
+- 在原procurement_qualification_test.go补当前观察的qualified/manual/其他归属/缺关系/额度满及未知、过期/错范围/无效读取计数断言；同账号多模型只算一个成员，相同配置跨账号合并，不同Key与同Key不同组选路按配置区分，返回仅计数不含URL/Key/指纹。`go test -vet=off -p 1 -race -tags unit ./internal/service -run '^(TestProcurementCurrentSupply.*|TestProcurementQualification.*)$' -count=1 -timeout=90s` exit0/service2.119s；service vet exit0/SUPPLY_LINES_REVIEW_VET_OK。原c80的真实PG/Redis/管理HTTP证据保留复用，未重复启动数据库容器。
+- 新增前端合同初只在validProcurementSupplyIssues检查lines，直接validProcurementSupplyObservation会接受坏计数；且部分身份未知时未拒绝“仍有已知成员但零条已知路线”。先红`pnpm exec vitest run src/components/admin/operations/__tests__/ProcurementProductImpact.spec.ts -t 'line counts'`：9fail/2pass/270未选，保留为复现而非全量成功。校验原位移到原供给观察入口，问题列表复用，不留平行实现；检查同快照去重成员、计数守恒、已知至少一条线路、过期/不可读不得携旧计数，旧后台缺lines继续未知。坏可选观察不禁用原保存/人工接管操作；不自行重算资格、不新增页面/路由或配置状态。
+- `pnpm exec vitest run src/components/admin/operations/__tests__/ProcurementProductImpact.spec.ts src/components/admin/operations/__tests__/ProcurementSupplyIssues.spec.ts` exit0/298pass（281+17）；`pnpm exec vue-tsc --noEmit`与3个变更TS文件ESLint --max-warnings=0均exit0/SUPPLY_LINES_CONTRACT_TYPES_LINT_OK。没有UI模板/布局/文案变化，不跑非必要浏览器/发行构建或CI；原Browserslist过期提示保留，不另改依赖。最小输出复用原evidence目录supply-lines-review-final.log与supply-lines-contract-final.log。无迁移/新依赖/容器/副本或遗留runner，原共享缓存及历史拒删路径保留；应用回退忽略可选lines，原存储/硬门保持。全局仍20done/8进行中，生产未发布。
+- 整合交付身份补充：已确认的前端初稿另提交为5504347a3；保留该提交并在其后修复，不覆写历史。最终7个Go及3个TS存活源码的排序路径NUL+LF内容SHA256=1e6ca502076708e3c927fb282b484111ced97ab588a76a45b265b3821242bb84，测试/类型/lint对应此工作内容；后续仅文档更新，不重复未变验证。
+
+
+## 2026-12-08 — 并行UI本地保留与固定SHA推送纠正
+
+- 用户确认ProcurementProductImpact.vue及中英upstreamOps.ts三份新增展示/翻译只保留本地，不纳入本轮同步。5cee92fde已保存并验证后端/合同修复；推送窗口另一会话另提交5ce482503（上述三文件及ProcurementProductImpact.spec.ts的19行展示测试），浮动HEAD推送把它带到远程。实际推送exit0/远程5ce482503已核对，生产/发行未动；这是本次交付范围偏差，不视作已按用户范围同步。
+- 首次准备前向撤回时工作区又出现上述三文件的14行新改动，clean-tree预检查在任何改动前停止，未运行revert、未覆盖数据。纠正改用只将这四文件的Git暂存区取为5cee92fde版本，再正常前向提交；不改它们的工作区、不强推或重写/删除原提交。原UI及后续本地编辑全部保留，归原负责人继续；不将它们称作本轮已完成或工作区干净。发布树只回到已验证的修复源，原28项20done/8open及F2/F3保持。
+- 后续推送固定完整提交SHA而非HEAD/浮动分支；推送前用原验证源哈希核对暂存Go/TS、提交后核对该提交树，再核对实际远程分支。Git索引锁不保证另一会话不推进HEAD或写工作文件；共享工作区有新改动时只保护/说明，不制造干净，也不重复运行未变验证。
+
+- 2026-12-08 D7.4-F2：线路卡/线路内分组表仅用已校验未过期快照、不写入；备用/余量显示待确认。用户授权提交推送至origin。验证：组件283/i18n 332通过，vue-tsc=0，定向eslint=0（NODE_PATH指向pnpm内vue-eslint-parser，顶层未链接）。浏览器窄屏未验。
+
+## 2026-12-08 — D6.2.7 原生Gemini文本缓存会话完整成功接管（本地完成，未发布）
+
+- 唯一H树feat/automated-upstream-supply承接7ac296854；保留既有F2三个UI提交，本轮前端零改动。承接此前本任务的测试原位重命名/设计合同，不建立worktree、源码副本、stash或第二个调度器。只本地必要验证、提交和自有开发分支固定SHA同步；不CI/PR/发行/生产/真实模型或媒体请求。原28项20done/8open不增加子项分母。
+- 原生Gemini入口把签名清理用的可变账号值和请求开始的绑定混在一起；原准入只创建/刷新旧号，备用完整成功不能持久接管。先红`go test -vet=off -p 1 -tags unit ./internal/handler -run '^TestGeminiCacheProductCommitsOnlyCompleteFailoverTakeover/complete$' -count=1 -timeout=60s`：首发物理请求前已绑定4151；4151返回503、4152完整STOP成功后仍绑定4151（expected4152/actual4151），exit1，原红输出cache-gemini-affinity-red.log保留。
+- 原procurement_cache内Messages专用分类/延迟/提交函数原位改为两个真实入口共用的NativeText方法，旧Go符号零引用；原Messages测试文件改名gateway_cache_session_binding_test.go并保留原14组HTTP场景，不复制一套实现/夹具。分类仅保留组ID/平台/文本布尔，不保留正文。仅原生同组固定API Key、合法v10 current_probe、明确纯文本流；工具/toolConfig/显式cachedContent/文件/签名请求历史、托管/影子/OAuth/Vertex/协议转换及已匹配摘要恢复不扩权。
+- Gemini保留请求开始的Redis归属/known和原sessionKey；读取失败不当首次会话，原可变账号仍用于既有签名清理。原选号/抢槽/价格、模型质量、可用、缓存及共享Key物理门保持，候选不改绑。只有完整STOP、可见非思考文本、完整帧/干净EOF、无错误/额外候选、客户端未取消或写入失败，才用原admissionCtx和既有单键Lua CAS/1h TTL提交。无原子能力、CAS冲突/错误、未知归属、取消、部分成功或迟到结果不抢写。原号恢复不抢回，新客原排序。此账号新生成的响应文本签名允许；带签名的原请求仍不获得新许可。
+- 原ForwardResult新增明确NativeTextComplete事实，与原finished（计费需要的任意终态）分开；利用原响应观察器判断，不改原带内错误透传/状态码，不自动重放已输出内容。短写/下游写错误会标记客户端断开；实际usage仍按原解析返回，不因不接管而丢失，不把这些夹具结果当完整生产结算或真实缓存SLA。原摘要提示仅在本次CAS成功后发布；原已匹配摘要恢复仍走旧路径。
+- 16组实际本地原生handler→生产HTTP传输→生产Redis仓库Lua（miniredis承载）已验：完整/拒绝/截断/流内错误/STOP后错误/坏帧/额外候选/未闭合终帧、早晚取消、CAS写错、初读未知含无摘要提示、并发新胜者、恢复/新客、发送前零绑定及所有账号槽归零。成功实际序列[4151,4151,4152,4152,4151]；旧号恢复仍用4152，新客用4151。缓存证据撤销后零出站/不改新绑定，恢复后4152续接；组/OpenAI命名空间隔离保持。另34种文本终态/帧、2种下游写入失败及双平台账号政策CAS边界通过。首轮未闭合帧夹具把usage拼进坏JSON却断言有效usage，修为先发送独立完整usage事件，未放宽完整性断言；实现初轮漏time导入/新增夹具字段的位置式literal已修。验证期间测试函数重命名与Go生成清单不同步的编译结果不当业务失败或通过。
+- 最终命令（Windows go1.27.4/CGO1，共享Go cache，GOTMPDIR=H:/Root/DevCache/tmp）：`go test -vet=off -p 1 -race -tags unit ./internal/service ./internal/repository ./internal/handler -run '^(TestAnthropicCache.*|TestGeminiCache.*|TestNativeTextCache.*|TestGeminiForwardNative_(TextCompletion.*|WriteFailure.*|StreamProhibitedContent.*|StreamErrorEnvelope.*|StreamPromptBlocked.*|EmptyStream.*|Availability.*|ClientDisconnectAfterFinalChunkBillsCollectedUsage|ClientDisconnectWithoutUsageStaysUnbilled|UpstreamReadErrorWithLiveClientStaysError)|TestProcurementCache.*|TestProcurementSessionBinding.*|TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover|TestEncryptedHTTPFailoverOnlyCommitsSuccessfulReplacement|TestStickySessionRebind.*|TestAvailabilityMessagesScopeMatchesOnlyObservedCapabilities|TestAnthropic413Review.*|TestUpstreamCacheProbeNativeWS|TestCleanGeminiNativeThoughtSignatures.*|TestGeminiV1BetaModels_BoundCache.*)$' -count=1 -timeout=3m` exit0：service2.375s/repository1.354s/handler9.437s。原Responses/Chat/加密历史、Messages、缓存门及显式缓存绑定重试回归保持；最小输出cache-gemini-affinity-race.log。
+- `go vet -p 1 -tags unit ./internal/service ./internal/repository ./internal/handler` exit0/GEMINI_AFFINITY_VET_OK；`go build -p 1 ./internal/service ./internal/handler` exit0/GEMINI_AFFINITY_DEFAULT_BUILD_OK。gofmt无输出、diff检查无错误、旧专用符号及新增TODO/FIXME/XXX为0。10个存活Go源码排序路径NUL+LF内容SHA256=3114d24dbcd3fdc7b89c80a379163c550da0aff5980933571a4ae49caf5a3318；文档单独更新不重跑未变输入。
+- 原设计/任务行及STATE原位闭合本地D6.2.7，纠正旧表仍只承认Responses/仍缺当前供给观察的陈旧内容；8父项、WS/其余协议、三步启用、全scope/混版预算及真实来源/报价/缓存域/身份/插件/旧长流仍各自开放。无schema/API路由/worker/配置开关/新依赖，回退保留原键/TTL但失去本次接管。服务/HTTP/Redis夹具随测试退出释放，本轮无新容器/浏览器/构建副本；只保留原红例/最终绿输出，复用缓存和既有证据目录，历史宿主拒删资源不重试。
+
+## 2026-12-08 — D6.2.7固定SHA同步与清理实际结果
+
+- 修复已提交e923b977748f8892821c92f155db5efc29e8faa9，父7ac296854；索引及提交前10个Go源哈希与最终race/vet/build源一致，未带入任何前端或其他目录改动。Git默认Schannel首次推送exit128/server closed abruptly (missing close_notify)；随后仅命令级`git -c http.sslBackend=openssl -c http.version=HTTP/1.1 push origin e923b977748f8892821c92f155db5efc29e8faa9:refs/heads/feat/automated-upstream-supply`成功，Git ls-remote读回又遇unexpected eof，改用独立GitHub REST `gh api repos/a5116107/ransub2api/git/ref/heads/feat/automated-upstream-supply --jq .object.sha` exit0，返回相同e923b977748f8892821c92f155db5efc29e8faa9；未关闭TLS证书验证或改全局Git配置，不推production/upstream，不触发CI/PR/发行/生产。
+- 上条“只保留原红例/最终绿输出”是清理目标而非已执行结果：组合命令因包含删除被宿主在CreateProcess前拦截，整个命令未运行，之后只独立继续授权的Git同步，未换工具重试删除。实际保留H:/Root/DevCache/evidence/sub2api-billing-applicability/cache-gemini-affinity-first.log 458B、cache-gemini-affinity-focused.log 27056B，共27514B，归宿主清理维护者释放；空vet日志未生成。必要原红例2316B/最终绿输出177B和共享cache保留。STATE原清理项已同步真实状态；没有将Git干净当作磁盘已回收。源码无变化，不重跑同源验证。
+
+## 2026-12-08 — D7.4-F2 线路卡/倍率清册浏览器验收（本地夹具，未发布）
+
+- 本地Vite(configFile:false,127.0.0.1:18443)只挂真实ProcurementSourceInventory.vue、style.css及中英upstreamOps；无头Edge，所有/api/v1/**由夹具返回。zh/en x 1440/390四组全部exit0：站点默认折叠、键盘Enter展开、0.5倍率格含采购组名、无倍率格显示倍率未知/Rate unknown、listable/unprofitable两筛选disabled、键盘Space开启问题筛选后仅剩Supplier B/C且aria-pressed=true、全部恢复3站点；每组列表读取1次，默认/问题筛选横向溢出均0；pageerror/console error 0、未覆盖接口0、非GET请求0。
+- 首轮失败为夹具错误而非组件缺陷：models.status=declared却entries为空，validProcurementSourceEvidence按合同拒收整页并显示读取失败、不显示旧结论；改为合法not_declared后通过，同时在真实浏览器确认该拒收路径生效。
+- 结果H:/Root/DevCache/evidence/sub2api-billing-applicability/f2-matrix-browser-result.json及8张f2-matrix-*截图；首轮失败f2-matrix-browser-failure.json保留为复现。脚本在仓库外H:/Root/DevCache/scratch/f2-matrix-browser.mjs；Vite/浏览器均finally关闭，无生产/DB/容器/模型请求，无源码改动。仅浅色主题，深色未验；F3旧入口仍开放。
+- 深色补验：同脚本加theme维度，goto后给html加dark类（首次addInitScript在documentElement存在前执行致null，脚本错误非组件），light/dark x zh/en x 1440/390共8组exit0，dark类断言生效，读取各1次、溢出0、错误/未覆盖/非GET均0；另8张-dark截图，result.json已覆盖为8组。注意：被测为工作区源码，含他人未提交的Inventory.vue及中英upstreamOps改动（三文件拼接SHA256前16=ad7dc43317d39050），不等同已提交HEAD；F2待这些改动归属确定后再关闭。
+
+## 2026-12-08 — D7.4-F2 原工作台三屏使用闭环与缺陷收口（本地完成，未发布）
+
+- 唯一H树feat/automated-upstream-supply承接cbe447b27。期间另一会话提交691e390ad/c0c7475e2，仅写既有STATE/DECISIONS；本轮保留其提交，发现后暂停共享文档/提交/推送，用户明确确认“另一会话已停，保留并整合同步”后串行整合。前端改动均属本轮，未重建工作树/源码副本/依赖环境，不回退其他提交。原28项20done/8open保持，本地F2完成不等于生产或D7父项完成。
+- 原清册的groupRate只看声明状态，未消费已存在的selectionState/单调观察钟；状态过期、慢读取用完有效期后仍把0.5放进当前倍率格。原位复用selectionState，过期转未知桶，0倍率仍是已知0，不改采购价或后台证据。原UpstreamAnalytics同时在全局及清册阶段渲染同一slot，导致同供应商管理面板重复挂载/读取；删除全局slot，保留清册内唯一入口，其他视角不再露出重复配置。问题筛选无结果时补“仅本页未标记问题，不等于具备供货资格”，不把空列表/未知当通过。
+- 先红命令`pnpm exec vitest run src/components/admin/operations/__tests__/ProcurementSourceInventory.spec.ts src/views/admin/__tests__/UpstreamChannelOperationsView.spec.ts -t 'withdraws the declared rate|expiry was spent|empty problem filter|provides workbench perspective'` exit1/4fail：两种过期仍显示0.5、空筛选无解释、面板期望1实际2；supply-f2-red.log保留。修复后4套465通过；真实浏览器截图又见英文390px待核值断词和table caption挤成竖排，原位区分文字/数字字号并修正移动caption布局，不改变计数或合同。最终5套468pass（51+128+283+3+3）；命令为`pnpm exec vitest run src/components/admin/operations/__tests__/ProcurementSourceInventory.spec.ts src/views/admin/__tests__/UpstreamChannelOperationsView.spec.ts src/components/admin/operations/__tests__/ProcurementProductImpact.spec.ts src/views/admin/__tests__/MatureProviders.spec.ts src/i18n/__tests__/localeKeyCompleteness.spec.ts`，exit0/29.36s，supply-f2-ui.log。
+- `pnpm exec vue-tsc --noEmit`与8个变更前端文件ESLint --max-warnings=0均exit0/SUPPLY_F2_FINAL_TYPES_LINT_OK。仅使用已安装的vue-eslint-parser node_modules路径作为本命令NODE_PATH，未改依赖或配置。Browserslist陈旧提示保留，不为本局部修复升级依赖；没有运行CI、无关全仓或发行构建，无Go/SQL差量。
+- Edge原UpstreamAnalytics、MatureProviders、ProductImpact、SourceInventory/Select及原style/i18n，Vite虚拟入口仅在内存，实际前端API函数拦截到既有真实PG供应检查回包：supply-inbox-preview.json的产品5，仅平移日期，按原F1已验证合同补单成员/单配置线路计数。来源列表是合法人工边界fixture，不冒称生产读回或新的PG验收。中英×明暗×1440/390八旅程均exit0：真实键盘产品选择→原管理复核→线路卡→范围按钮定位焦点→站点展开/厂商×倍率格，0与未知分开；未知独立备份/毛利不补数字，旧后台/坏可选计数不保留旧卡，403/503撤旧及恢复、30秒结果到期、清册空/问题/拒绝/恢复及两分钟声明到期/刷新恢复通过。每组20个管理读取/只读review_saved，0成员/配置写入、0付费探测/媒体调用、0页面错误/未覆盖API与横向溢出；caption宽度和窄屏英文文字高度另由实际几何断言保护。
+- 浏览器脚本初两轮修正验证夹具：/api/**误拦/src/api模块后改为/api/v1/**；旧current-supply回包无issues，本来就应未知，改用已有E1回包；坏可选观察按合同只撤回观察、并不禁用原管理，因此将错误期待management-error改为断言未知/无旧卡，未改业务代码规避。首次无论已过数据还是截图均不算完整通过，最终supply-f2-browser.log的8个F2_BROWSER_OK及SUPPLY_F2_BROWSER_MATRIX_OK为准。8张最终产品/清册截图复用supply-f2-*路径，已目视核对中英窄宽代表图；脚本stdin、所有Vite/Edge在finally关闭，未保留新脚本/副本/dist；其他项目Vite进程不动，历史拒删路径不重试。旧会话f2-matrix-*证据保留，不将其当新产品布局的验证。
+- 最终8个TS/Vue存活源码排序路径NUL+LF内容SHA256=2b57432ca6181a4d200770b13801059f66b85daa0f02199f592f5d2c071215ac，当前单测/类型/lint/浏览器均对应该源；文档单独收口不重跑未变输入。F2原任务行/STATE原位完成，F3仍须旧配置功能等价承接与深链/权限后才删页面，不能将调度、质量或缓存的独有管理能力仅以重定向丢弃；全scope、三步启用、其他协议、多节点预算和真实供应证据/生产仍开放。
+
+## 2026-12-08 — D7.4-F3.1 导航清单单源与设置遗漏修复（本地完成，未发布）
+
+- 承接F2提交0ae1aa671，本任务原F3旧入口收口涉及三份实际导航清单。源码发现设置只列13入口，AppSidebar/SmartOpsNav各列15，缺upstream-overview及ai-ops，导致“全部隐藏”后这两入口仍可见，默认计数也错为6而实际8。先红3套exit1/5fail19pass：设置期望15实际13、实际默认8与目录6不符、AppSidebar未消费单源。命令为pnpm exec vitest run加SmartOpsSidebarSettings.spec.ts、smartOpsSidebar.spec.ts、AppSidebar.spec.ts三个原路径，最小输出supply-f3-menu-red.log保留；原输出含整份组件代码63200B已按原路径截为2768B失败断言/位置/总数，标注excerpt不冒称完整原始日志，无新增垃圾副本。
+- 原smartOpsMenu.ts补齐现有15项并保存原notice；AppSidebar/SmartOpsNav直接map/filter同一数组，删除两处平行路径/文案清单，图标仅在AppSidebar按路径映射，未增加通用路由器/导航服务。默认隐藏7路径及实际侧栏8可见不变，只让设置能正确控制它们；旧/未来路径和显式[]仍沿原设置服务保存。侧栏偏好不改变工作台导航或访问权限；观察员不获得QQ/AI入口，request capture仍受开关，simple下抽奖隐藏及原feature gates保持。后台只修陈旧注释/测试，不改生产设置归一化规则/schema。
+- 重复路径+label定义测量（原0ae1aa671→本稿）：设置13→15；SmartOpsNav15→0；AppSidebar智能组16（含父）→1（仅父），合计44→16；三真实消费者指向同一数组。原测试以源码重复硬编码顺序校验改为共同来源/无重复/feature条件，实际角色/notice/动态开关行为仍由原SmartOpsNav9例和真实浏览器保护，没有为让测试绿放宽访问规则。
+- pnpm exec vitest run src/components/settings/SmartOpsSidebarSettings.spec.ts src/utils/__tests__/smartOpsSidebar.spec.ts src/components/layout/__tests__/AppSidebar.spec.ts src/components/admin/operations/__tests__/SmartOpsNav.spec.ts src/stores/__tests__/adminSettings.retry.spec.ts exit0/5套40pass/2.81s，supply-f3-menu-ui.log；pnpm exec vue-tsc --noEmit和6个变更前端文件ESLint --max-warnings=0 exit0/SUPPLY_F3_MENU_TYPES_LINT_OK。原F2源码未变，468和八旅程复用，不重跑无关全仓或CI。
+- 原服务归一化及实际Gin管理设置保存/读取夹具新增两个漏项往返，保留重复去重、未来路径、旧客户端省略、显式[]与默认。go test -vet=off -p 1 -tags unit ./internal/service ./internal/handler/admin -run '^(TestParseSmartOpsHiddenMenuItems|TestSmartOpsSidebarSettingsRoundTripAndOmission)$' -count=1 -timeout=90s exit0/service1.571s/admin7.492s，supply-f3-menu-api.log；go vet -p 1 -tags unit ./internal/service ./internal/handler/admin exit0/SUPPLY_F3_MENU_VET_OK。仅测试和注释变化，无需重建生产或schema迁移。
+- Edge真实AppSidebar/SmartOpsNav/SmartOpsSidebarSettings与原style/i18n/Pinia，Vite内存入口、原已知权限和开关状态fixture，不发线上请求/不伪造后端保存。中英×管理员/观察员×捕获开关八场景exit0：15设置/默认8、键盘单独隐藏工作台、全部隐藏不留AI/总览且其他菜单保留、全部显示仍尊重捕获开关、工具栏不被侧栏偏好越权、原渠道链接active状态/通知及中英宽窄无溢出；每组0API/0页面错误，输出supply-f3-menu-browser.log/SUPPLY_F3_MENU_BROWSER_OK，两张最终设置截图已目视。后端HTTP持久往返和前端状态交互分别验证，不把fixture当生产登录或跨会话持久设置验收。
+- 9个TS/Vue/Go存活源码排序路径NUL+LF内容SHA256=98db41b3419049149890fbee630e90948477a7ab1f2136d10331c5527f278e36；原位F3合同/STATE同步，未增加28父项分母。脚本stdin、Vite/Edge finally退出，复用依赖/缓存/证据，无新源码目录/脚本/容器/构建副本。F3父项仍开放：优先调度参数、质量计划/作品、缓存手测和渠道利润配置尚未被三屏等价承接，须保留深链/角色后再逐页删除；不因仅有只读结果就删除操作能力。媒体/真实模型/CI/生产均未执行，其他协议/三步启用/全scope和预算混版各自保留。
+
+## 2026-12-08 WS跨轮绑定与F3.2
+- 6933af647：WS连接上下文启用延迟绑定，AfterTurn成功后CAS写入并推进快照owner；1→2→3接管及外部新owner(9)优先测试通过；service/handler unit与race、vet、gofmt通过。
+- 8018288c6：F3.2 ChannelConfiguration/AccountOperations迁入operations，旧路由重定向upstream-overview?view=configuration并保留query/hash/panel/管理员守卫，删除嵌套UpstreamAnalytics。vitest 43/1144、vue-tsc 0、改动17文件eslint 0。
+- 阻塞：本机pnpm未将vue-eslint-parser提升到顶层，lint:check退出2；属依赖安装环境，未改.npmrc/未重装。浏览器验收未做，F3保持in_progress。
+- F3.2浏览器(本地vite 5179,未登录)：account-ops/channel-config/upstream-channels/profit-operations均重定向upstream-overview?view=configuration，panel=accounts/无/channels/profit，query与hash保留，管理员守卫拦截至/login。登录后中英/窄屏/键盘/失败待管理员本地登录，未使用凭据、未绕守卫。
+
+
+## 2026-12-08 R3：纠正项目目录并执行版本同步
+
+- 用户确认5179对应sub2api后要求推送/发行/部署，替换旧不生产限制；唯一H:/Root/jiaoben/01_AI接口与网关/sub2api，origin=a5116107/ransub2api、upstream=ranxi2001/sub2api。前会话误处理的sub2api-goccode不是本项目，不混入其提交。
+- HEAD13a401077=origin/feat，单树/index/未合并项干净；fetch后production/acfac9dbf是祖先（0/102），331文件、六份403–408新增迁移。PR16/v2.27.5冲突不属本次采用范围，保留当前2.25.5自研基线。
+- hk2原生验证known_hosts/key登录成功，生产.3/PG18/Redis8健康；首paramiko Timeout opening channel改用既有原生SSH后成功。Release已disabled且无在途发行，编译/安全/CLA继续disabled，完成后恢复Release；生产数据/缓存/配置/.3回退和其他项目资源保护。
+- 原STATE8506B已超预算，两次写入前断言均拒绝、文件未变；按实际字节预算压缩重复已验F2/F3描述（原证据沿DECISIONS），保留全部任务ID/状态/开放验收后更新，不新建台账。
+
+
+## 2026-12-09 — R3第三轮失败与线上只读定位
+
+- 2.25.5-ransub.4/9d7774c57第三轮副本在ANALYZE/两路恢复后仍在upstream-operations/snapshot约25秒返回500，只有restored_baseline完成；四个容器/网络均按ID回收，原备份/.3程序与生产PG/Redis不变。旧exec39026已结束，不把检查点中的句柄当活动任务。
+- 原生SSH有间歇握手超时，改用已登记SOCKS路由并继续严格核验原主机密钥后读回证据。只读调用当前线上.3同接口得到HTTP500/25.379秒；该查询源码相对production无差异，不把问题归为新增六份迁移或已修复。进行隔离副本JIT开关差分定位，未放宽25秒期限或改变生产数据库参数。
+- 用户明确选择本项目独立本地数据；ransub2api-local的PG18/Redis8已健康，Git忽略的Compose覆盖和5179→18179代理已配；应用镜像与Vite未启动，不把配置存在称为本地预览可用。原28项20done/8open保持，R3发布与F3.2登录后验收仍开放。
+
+- JIT对照实测25.203s/500→24.714s/200，只关闭JIT仍近期限；空窗口70.57ms通过，排除“仅规划本身固定耗时”。新增4000完整文本尝试真实PG回归先在4秒语句预算失败（4.57s），三层cache_samples/output_fields/output_validity物化后3.393s、组合重跑3.340s通过，保留原JSON/账号/Key/模型/协议/完整性判断，不缩小窗口或删除坏记录。原只读可重复快照内SET LOCAL jit=off；提交和回滚均不影响后续池化业务连接，真实PG SHOW jit读回on及配置失败回滚已验。
+- 组合命令：go test -vet=off -p 1 -tags integration ./internal/repository -run '^Test(UpstreamAttempts.*|UpstreamOperations.*|UpstreamRaw.*|.*RawCache.*)$' -count=1 -timeout=4m -v，exit0/repository58.326s，44主项/382含子例；包括原生文本、物理尝试与管理HTTP的真实本地传输，无真实供应商或媒体请求。新红例excerpt与最终日志在既有sub2api-quality-evidence/r3-query-*，不以这些本地结果称线上已恢复。单树/暂存为空，保留原DEV_GUIDE本地隔离修正，本次不接入goccode的8080。
+- go vet -p 1 -tags integration ./internal/repository exit0/R3_QUERY_REGRESSION_VET_OK；gofmt/diff检查通过。未增加schema、worker、依赖、配置开关或平行实现。
+
+
+## 2026-12-09 — R3剩余500的真实数据定位与单次JSON读取
+
+- 首次修复9d37d6951已推自有研发线，.4源码与实际本地程序4442f4990468cb4079d353e4314ebd6203d3f7b39fcab76863e1b4fbf5b83e05匹配；但随后完整生产副本仍500，只有旧程序基线完成，不将44项本地通过算发布通过。副本容器/网络全部回收，原生产未切，PR18保持草稿。
+- 在生产原数据上只读逐SQL定位：SET LOCAL jit=off后物理尝试超过10秒，缓存约7.334秒；EXPLAIN显示大诊断JSON被逐字段反复解压与中间重复携带。宽/窄CTE、规范字段拷贝与局部窗口等实验未独立解决，不采用这些平行变体。最终原位复用jsonb_to_record一次提取JSONB字段，只有两个原统计reader共用；非对象保持未知、原truncated键存在性单独保留，所有倍率/归属/模型/完整性与计费公式不变，无schema/新端点/配置状态。
+- 真实只读EXPLAIN：约3500请求，typed版本物理尝试4.153秒、缓存4.437秒；随后同一REPEATABLE READ只读快照依次执行S1旧SQL和typed新SQL，两个完整JSON结果逐值相同：attempts哈希8ddedcdcb1da52b6608b41373f9144eb0024d047f21653f6d64917b42c572d6c，raw_cache哈希d406bfa0e6b698b792a3d6c6af17d6a04b94910607030eaf5dcf08d97df323f3。无生产写入、供应商或媒体请求；该SQL检查不等于新应用已上线。实际结果在既有r3-query-equivalence.json及supply-production-profile.log。
+- 原4000文本尝试回归增加每条16KiB无关诊断字段，原4秒预算不放宽，typed读取1.108秒通过；追加数字/字符串/缺失/显式null/数组/标量六类真实PG类型和键存在性断言。原命令的45主项/389含子例exit0/repository70.164s；r3-record-regression.log保留完整最终输出，旧红例仍保留。
+- 本地独立PG/Redis与应用18179已健康，真实登录成功、旧账号深链保持query/hash进入新配置工作台；管理API因首次ADMIN_COMPLIANCE_ACK_REQUIRED返回423。合规电子承诺由用户本人在页面处理，未代签或修改数据库绕过；登录后完整F3.2仍开放。5179后台启动的原宿主拒绝不改工具重试，打包入口18179可用。
+- 本轮image-context递归清理在CreateProcess前被宿主策略拒绝；实际保留H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.4/image-context，7文件/176980156B，owner宿主维护者，释放条件为放行原路径清理；未换工具删除/移动。原临时前端dist和PG/Redis测试资源由生产者正常退出清理，运行中的本地数据、镜像和.3回退保护。
+- go vet -p 1 -tags integration ./internal/repository exit0/R3_RECORD_REGRESSION_VET_OK；临时SQL导出测试已从原文件移除，新增TODO/FIXME/XXX为0，原位两个reader使用同一投影。
+
+
+## 2026-12-09 — R3候选副本四阶段完成与外部验收边界
+
+- 应用源308b90c5968403eefb86a1de6989f77b344d9dc3，候选2.25.5-ransub.4归档SHA256=1eab7dee69597d42344dac656663accabb52cb613b835db8f603bc943763de0e，实际程序SHA256=c611fef6f3a23b091f106c8c1466687a413e143ba7c825b7e77e019e55b56ea0。原发行工具四阶段隔离生产副本最终exit0/passed=true：restored_baseline迁移517→candidate迁移523→rollback旧程序迁移523→candidate_again迁移523；17账号、3分组、配置/原开关及历史账单保留，11类保留表行数与摘要一致。首次及复升工作台6个区块均ready、17.445/13.211秒；并非已经切换生产。
+- 两次候选真实管理API保存禁用检测计划并剥离伪造结果/429字段，supplier_calls=0；内部上传半包仅记录499/9字节，无上游选择/新增账单，小时流量单增且原事件不变。正常退出验证ContentModerationService先于Redis/Evidence；7个副本容器/网络全部按归属回收。最终完整输出沿sub2api-quality-evidence/supply-production-rehearse.log，未运行CI/媒体模型或真实供应商检测。
+- 本地独立18179已运行相同source/version/binary，PG/Redis容器及挂载未换，真实管理员登录成功；管理API423/ADMIN_COMPLIANCE_ACK_REQUIRED由用户本人完成首次合规电子确认后解除。未代签、改表、注入存储或绕守卫。旧账号深链保留query/hash进入工作台已见，确认后的中英/窄屏/键盘/恢复仍待验；5179未启动，不把代理配置称实际可用服务。
+- 统一PR18仍草稿、mergeable；生产acfac9dbf08da0bfa07c6eadb2cb434c80d6217b及公开最新Release v2.25.5-ransub.3未变。Release工作流已恢复active；现production应用与已发行.3无差异，未手动触发发行或测试CI。PR须维护者审核合并，不自合并；合并后才能完成固定源发行、排空切换和线上F3.2。原28项20done/8open保持。
+- 一次性JIT/逐SQL实验分支已从原本机交付helper移除，诊断SQL导出2文件140089B已删除；保留最终新旧全等、回归、构建和副本证据。新本地镜像改从原Dockerfile/发行归档以内存tar打包，未再生成目录副本；前端构建scratch为0。历史宿主拒删image-context 7文件/176980156B原位保留、未换工具重试，归宿主维护者放行清理；生产.3镜像/程序/数据回退材料保护。
+
+
+## 2026-12-09 — P0生产503/502关联与当前业务恢复验证
+
+- 用户截图14:27–14:33并报告生产不可用，按已授权线上故障修复优先处理，不继续推进未审核PR18。单H树f4ab00a25开工干净、单工作树；线上仍原.3镜像17f1b99e8a6c、APP/PG18/Redis8全部healthy，未OOM/重启。健康200不是业务恢复证据。
+- 实际关联22447/request f3337a55-040f-4ad6-aa26-c818aff3cb89/client 1f0ece2a-7e9d-4bc0-9bb4-980395273667：14:33:47余额DB检查pq取消产生503，不是余额不足；14:34:02一次成功将计费熔断失败数从1清零，未证明熔断长期卡死。22442上游9返回无可用模型渠道500，22441/22445/22446为14/9的502，22444上游自身返回502/admission文案与22449本地准入503分开；不把相同文案当同一原因。日志明确9/14头等待超时、5分钟3次1分钟冷却及实际账号切换。
+- 现场负载26–36/8vCPU；两秒/proc/stat差量CPU steal65.1%（各核57.6–73.7%），CPU压力约64%，内存无压力/尚有约5GiB可用，Redis PONG/无连接拒绝或驱逐，PG26连接/非连接耗尽，未见长期锁阻塞。系统自动更新正在运行；只按/proc PID+启动ticks核定其worker和子进程降nice到19、IO idle，未停升级/改服务/重启/改数据库/禁用计费。首轮短命子进程在读取前退出，部分父进程已降优先级；第二轮原位处理FileNotFound并逐项落盘记录成功，不把首轮异常当全部完成。原nice0恢复记录位于hk2:/opt/sub2api/deploy/backups/production-dec09-resource-priority.json，IO首次修改前的值未完整落盘，当前idle，进程退出即释放；如需提前恢复IO默认，由主机维护者核对；CPU steal来自虚拟机宿主调度，优先级不保证消除外部争用，需云服务商恢复vCPU可用性。
+- 只3个active且schedulable（9/11/14），9/14同上游站点；其余账号停调或error，未擅自恢复/扩大组或取消质量/成本/Key门，不把17账号视为17份合格容量。实际15:19:27发起首条普通文本，日志15:19:47从11切9、15:20:04完整200，首字客户端32.265s；client 4f5720b1-cea1-4c8b-bde6-785c3c701b73有usage/claim/quote各1，证明该次切号与唯一结算，不证明全旧会话可迁移。
+- 公网第一轮从服务器直接HTTPS返回403、零模型完成，与应用内部请求区分；沿已有Windows SOCKS入口重验（不改Cloudflare规则）：真实登录及/admin/usage、/admin/accounts均200（1.469s/1.016s），连续两条gpt-6.1-sol纯文本/低推理/最大64输出均200/有文本/response.completed，首字9.156/9.328s，完整36.734/14.953s。同一Session_id，两次结算账号均11；client caff2047-e86d-4fa9-bb23-51035ef7128c与68ed51cf-adf8-41d3-b65c-6c5f2ac8eb9b各usage/claim/quote=1，没有重复扣账。保留首次服务器403失败，不以其冒称公网仍坏；不以公网两次通过外推长期SLA或全部上游健康。
+- 上述文本请求为本次生产恢复验收的必要实际调用，未做媒体/自动全量检测/CI；余额/定价/账号开关/组/共享Key/数据库数据未人为改写，仅产生实际请求的正常计费。本轮未定位到需要修改源码的确定缺陷，不为资源和供应商故障制造猜测性补丁，未发布.4或自合并PR18。原28项20done/8open、R3及本地18179合规本人确认各自保留，当前P0只闭合已观测的请求和管理API可用范围。
+- 最小脱敏证据沿H:/Root/DevCache/evidence/sub2api-quality-evidence/production-dec09-*：resource-before/trace/correlated、priority、business-before、public-final和post-state。凭据只在进程内，未写入记录/提交；所有本轮验证进程按finally退出，没有本轮源码副本/容器或浏览器长期进程。真实宿主CPU争用持续时，owner为云服务商/服务器管理者；释放条件为宿主恢复足够vCPU执行时间并复核实际业务延迟，不能把升版本/重启/开启停调账号代替该条件。
+
+- 15:45最终独立采样：CPU steal仍59.6%，load1/load5/load15为13.94/14.46/17.41（较现场35.90下降不证明仅由优先级改变导致）；APP/PG/Redis仍原镜像healthy、重启0，未以资源缓解掩盖残留风险。公网结果断言实际输出PUBLIC_2_TURNS_COMPLETE_SINGLE_SETTLEMENT_STICKY_OK；文档diff检查通过，原STATE8144B/94行，现场根因/外部释放条件已保存。
+
+## 2026-12-09 — 远端过期产物清理
+
+- 目标为已登记 hk2 主机的 Sub2API 生产部署；操作前根盘可用 6,149,738,496 字节。删除 `.4` 预演目录中已被较新候选替代的两个普通程序文件（各 176,705,696 字节，合计 353,411,392 字节）；保留 `candidate-308b90c59684.sub2api`、预演/查询证据、数据库备份及部署配置。
+- 按既有“当前版＋上一稳定回退版”保留策略，移除无运行容器、无活动部署配置引用的旧 `sub2api-local:rollback-5eb89ca-f046622`（image ID `946763c26a45177696216b4342356d9f0aca01eae43cb4cfd05880c807298b60`）和 `ghcr.io/ranxi2001/sub2api:2.19.1`（`bd2837286db11bd63fe316ef4718c5e0809b73f836b7d4562194d93a57d14066`）。保留当前 `.3` 镜像 `17f1b99e8a6cf02550db80144793e8f8e5a8d1041acff4c8ed7a4250281e24f1`、`.2` 回退镜像 `9caa3b38ab792f39c8d98f9cb80157c3f921b6a5d2ab90bc449514cbea14ded1`、当前程序和回退程序；回退程序 SHA-256 `8933a61e0f8545f2b0e8b38622d2a39541738f59dceff0746ebd1399bb7b6cee` 与 `.3` 备份中的 `sub2api.previous` 一致。
+- 发现 104,857,582 字节的旧日志已从目录删除但仍被生产进程 FD 4 持有；同名 `.gz` 文件完整，解压后 SHA-256 与该句柄完全一致（`de18aa507422d24c038d4af68f8dd2a0d969c06eb25c6c37031cab8cec36eb90`）。只截断该已删除重复句柄，保留 gzip 归档及当前日志；FD 的 O_APPEND 标志保持，未停止或重启服务，实际可用空间增加 `104,861,696` 字节。
+- 清理前后 `df` 可用空间由 `6,149,738,496` 增至 `7,403,200,512` 字节（观察增加 `1,253,462,016` 字节；Docker 共享层与同期业务写入使其不等于候选文件逻辑大小之和）。Docker image reclaimable 从 `1.048GB` 变为 `661.8MB`；不对保留的 `.2` 回退镜像、通用 Python 镜像或 PG/Redis 活跃镜像运行 prune。
+- 验收：6 个容器 ID 未变、全部 healthy；Sub2API `/health` 为 200；当前 `.3` 镜像与 `.2` 回退镜像仍在；gzip 归档完整。数据库转储/历史恢复目录（约 20GB）、PG/Redis 数据、系统更新与 apt/journal 缓存均未修改；数据库备份没有明确保留/轮替策略，继续保留。宿主拒绝清理的 H 盘历史证据仍按原记录等待宿主释放。
+
+## 2026-12-09 — T3 线路内切号顺序（OpenAI/Qwen，配置开关）
+
+- 只对配置项 `gateway.openai_scheduler.line_failover_order_group_ids` 列出的产品分组生效，名单为空即保持原行为。名单最多 100 个，且只能是正 ID。图片请求和非 OpenAI/Qwen 平台不生效。回滚方式：清空这份名单即可，不需要迁移，也不新建表或 ID。
+- 规则：真实切号后，handler 把失败账号写入请求 context。共有 4 处切号点：Responses 和 Chat Completions 两条 HTTP 选号循环、WS 切号、WS 未发送轮次。未发送轮次中保留原账号的情况不写入。下一轮选号只做一次稳定分区：与失败账号共享已批准来源分组的候选排在前面，其余候选排在后面，两个分区内部原有的粘性、优先级、BPS、compact 和溢出顺序都不变，候选不增不减。来源分组数据只读调度快照（与 OpenAI 利润门用同一个读取函数，不回退到数据库），快照无效时不调整顺序。
+- 不改的部分：错误分类、切号上限、利润门、粘性键（沿用现有分组身份）。
+- 证据：
+  - `go build ./internal/... ./cmd/...`、`go vet` 均通过。
+  - `go test ./internal/service/ -run 'LineFailover|OpenAIAccountScheduler'` 通过，覆盖稳定分区、无操作的情况、开关判断和 context 读写。
+  - `go test ./internal/handler/ -run 'OpenAI|Failover'` 通过。
+- 仍未完成：观察中的分组降权；5xx、429、超时、利润否决的端到端切号用例；Claude 路径。灰度在单条线路上启用需要另行配置；生产部署需要另行授权。
+
+## 2026-12-09 — T3 补充：线路排序的生效边界与端到端证据
+
+- 生效边界：线路内切号排序只在高级调度（`isOpenAIAdvancedSchedulerEnabled`）或优先级调度路径下生效。两者都关闭时，`getOpenAIAccountScheduler` 返回 nil，请求走旧的选号路径，不经过 `buildOpenAISelectionOrder`，顺序与原来一致。旧路径刻意不改，以保持“清空名单即回滚”；灰度启用的线路必须同时开启高级调度或优先级调度。
+- 新证据：`go test ./internal/service/ -run 'LineFailover' -count=1` 通过，共 7 个测试（提交 47f9d42c0、b326826a5）。`TestOpenAILineFailoverResolveFromSnapshot` 覆盖快照正向路径、未映射的失败账号、不合法的映射和缺失的映射。`TestOpenAILineFailoverSelectPrefersSameSourceAfterFailure` 经 `SelectAccountWithScheduler` 端到端验证：账号 10 失败并被排除后，开关打开时选中同来源的 12（尽管 11 优先级更高），开关关闭时选中 11。
+- 仍未完成：按 5xx、429、超时、利润否决分别构造的切号用例（粘性保留、利润门否决）；观察中分组降权；Claude 路径。
+
+## 2026-12-09 — T3 补充：观察中账号降权与 handler 端到端用例
+
+- 降权规则：开关打开时，`buildOpenAISelectionOrder` 在分区前用现有的粘性逃逸判定 `shouldEscapeStickyAccountAt`（同一套错误率和首字延迟阈值，默认错误率 0.5、首字延迟 15000ms，开关 `sticky_escape_*`）检查每个同来源账号。命中的账号归入异来源分区，与其他候选按原有分数排序。它只失去线路优先，不会被移出候选。`apply` 不传判定函数，行为不变。没有新增配置、表或 ID。开关关闭，或逃逸判定被禁用、没有统计数据时，顺序与原来一致。回滚方式仍是清空 `line_failover_order_group_ids`。
+- 取舍：在此之前，同来源分区整体排在前面，一个劣化的同来源账号仍会排在健康的异来源账号之前，降权只在分区内部起作用。现在劣化账号会让出线路优先。
+- 证据：
+  - `go vet -tags unit ./internal/service/` 与 gofmt 均干净。
+  - `TestBuildOpenAISelectionOrderDemotesDegradedSameSource`：12 连续失败 2 次时顺序为 `[12,13,11]`；连续失败 4 次（EWMA 约 0.59，超过 0.5）时为 `[13,11,12]`，12 仍留在候选里。
+  - `go test -tags unit ./internal/service/ -run 'Scheduler|SelectionOrder|LineFailover|Sticky' -count=1` 结果为 `ok 10.997s`。
+  - handler 端到端用例（提交 68beacbb0、5a60bdf8d、b24ca9151）：`go test -tags unit ./internal/handler/ -run TestOpenAIResponsesLineFailover -count=1` 结果为 `ok 1.767s`。覆盖 5xx、429、超时三种情况下的同线路切换（开关打开时调用顺序为 `[10,12]`，关闭时为 `[10,11]`）、利润门否决（调用顺序为 `[10,11]`，阈值 0.4）、粘性保留（调用顺序为 `[10,12,12]`）。
+- 仍未完成：优先级调度路径（`applyPriorityScheduling`）的打分不读错误率，分区前的降权对它同样生效，但分区内部不会降权；Claude 路径（`SelectAccountWithLoadAwareness`）；缓存计费是否回退还没有专门核对。在单条线路上灰度启用、以及生产部署，都需要另行授权。
+
+## 2026-12-09 — T3 补充：Claude/Gemini 负载感知路径开关与验收复核
+
+- 新增开关 `gateway.scheduling.line_failover_order_group_ids`（默认空，最多 100 个正 ID，有校验测试）。`SelectAccountWithLoadAwareness` 用 `resolveGatewayLineFailoverOrder` 把同来源候选先跑一轮原有分层过滤，再跑其余；兜底排队同样分段。原有过滤逻辑和错误分类不变，名单为空时只有一轮。Claude `Messages` 两个切号点写入上一个失败账号；OpenAI 的 `WithOpenAILineFailoverPreviousAccount` 原地改名为 `WithLineFailoverPreviousAccount`，4 处调用都已更新，grep 旧名字为 0。回滚：清空名单。
+- 证据：service `ok 8.959s`，config `ok 2.783s`，`go vet` 干净；`go test -tags unit ./internal/handler/ -run LineFailover -count=1 -v` 结果为 `ok 1.692s`：5xx/429/超时 × 开关开/关共 6 个子用例、利润否决、粘性保留全部 PASS。handler 整包只有 `TestEncryptedHistoryQuotaFailoverPreservesContinuation` 失败（12 个子用例），基线 c2e85c9f5 上同样失败；`openai_gateway_scheduling.go:1719` 的 panic 被 recover 接住，基线上也有，不属于 T3，未修。
+- 仍未完成：Claude 路径端到端用例；缓存计费是否回退的专门核对；OpenAI OAuth 429 先走同账号重试，不经过线路排序。在单条线路上灰度启用和生产部署都需要另行授权。
+
+## 2026-12-09 — T3 补充：Claude 路径端到端用例与缓存计费回归
+
+- 新证据：`go test -tags unit ./internal/handler/ -run 'GatewayMessagesLineFailover|AnthropicCacheProductCommitsOnlyCompleteFailoverTakeover|OpenAIResponsesLineFailover' -count=1 -v` 结果 `ok 2.153s`。Claude Messages：5xx/429/连接重置 × 开关开/关 6 个子用例、利润否决、粘性保留全部 PASS；原缓存计费用例 `TestAnthropicCacheProductCommitsOnlyCompleteFailoverTakeover` 14 个子用例（native/passthrough × complete/failed/partial/stream-error/canceled/newer-winner/unknown-binding）PASS，缓存计费未回退。gofmt、`go vet -tags unit ./internal/handler/` 干净。
+- 测试修正（仅新测试文件）：夹具直接构造 `config.Config`，`LoadBatchEnabled` 为 false，现设为生产默认 true（config.go 默认 `gateway.scheduling.load_batch_enabled=true`）；共享假 repo 补空实现 `SetRateLimited`，修复 429 兜底冷却 panic。
+- 生效边界：`load_batch_enabled=false` 走旧非批量选号路径，不做线路分区，不在 T3 范围；Claude 路径不对观察中账号降权（仅 OpenAI 调度器路径降权）。
+- 仍需另行授权/未覆盖：OpenAI OAuth 429 先同账号重试不经线路排序；单线路灰度启用与生产部署。
+
+## 2026-12-09 — T4：暂留 upstream-overview 重定向链（沿用 F3.2）
+
+- 决定：本期不删除 `router/upstreamWorkbench.ts` 中 `view=configuration` 重定向链及 `UPSTREAM_WORKBENCH_PATH`，菜单（`smartOpsMenu.ts`、`AppSidebar.vue`）与相关路由/导航测试保持不变。
+- 理由：F3.2 约定新页覆盖旧页全部能力前保留重定向；当前供给总览与抽屉（26ef1f88a、f602aa38d）尚未覆盖渠道配置的账号、利润面板入口，且浏览器验收未跑。
+- 解除条件：新总览覆盖 configuration 视图的 accounts/profit 面板，且浏览器走查通过后，原地删除重定向链、改写 4 处硬编码链接，grep 旧路径只剩历史记录。
+- 回滚：无代码改动，无需回滚。
+
+## 2026-12-10 — D6.2.8：Responses WebSocket 文本缓存会话接管
+
+- 根因：WS 失败尝试会消费 cyber 回调中的正文快照；备用账号虽用仍在 `wsAttemptMessage` 中的当前帧成功完成 turn，成功回调却按已清空正文重建候选，因而把缓存产品会话当成普通受利润门保护的粘性会话，旧 owner 留存。
+- 修复：启用 WS 文本缓存的延迟绑定；完整 turn 成功后，如该次重试为 ingress 的首帧且回调正文已消费，就从同一重试持有的 `wsAttemptMessage` 重建范围。其他 turn 不回退旧帧。沿用现有原始 owner snapshot 与 Redis CAS，拒绝、部分输出、截断、未知 owner、并发新胜者和旧主供恢复规则不变。
+- 验证：`TestProcurementWSFailoverCommitsOnlyCompleteTakeover` 的 `ctx_pool`/`http_bridge` × 完整/拒绝/部分失败/截断/并发新胜者共10项 PASS；`TestProcurementPolicyPhysicalWSTurnRevisionAndRecovery` 资格变化及恢复20项 PASS；`TestEncryptedHistoryQuotaFailoverPreservesContinuation` 12项 PASS；`TestProcurementSessionBindingScope` 以实际WS候选入口验证纯文本通过、工具/文件/provider pointer不授予缓存接管 PASS；`go vet -tags unit ./internal/service ./internal/handler` 和 `git diff --check` 通过。真实本地 handler、合成上游与隔离 Redis 5.0.14.1，不访问真实模型。
+- 发布边界：本地代码与计划记录已闭合；尚未推送本次提交或发布。PR18 仍需自有仓库维护者审核合并，生产版本保持原状态；不运行 CI，不做媒体请求。
+
+## 2026-12-10 — R2.cleanup 远端空间目标复核达成
+
+- 对已登记 `hk2` 主机执行只读盘点。当前根盘 `/dev/vda1` 总量 41,429,692,416 字节、已用 28,110,397,440 字节、可用 13,302,517,760 字节（约 12.39 GiB），已超过原定至少 12 GB 空间目标。相较 12/9 清理后的 7,403,200,512 字节有明显变化，但本次只读核查，变化来源不明，不归因于本次操作。
+- Sub2API 与 codex-proxy-rs 共 6 个容器均 healthy；Docker 显示 7 个镜像、6 个在用，约 472.5 MB 可回收。空间目标已达成，因此没有执行 prune、删除日志或触碰镜像。`/opt/sub2api/deploy/backups` 约 15.26 GB，未找到已批准的备份轮替策略，继续保留；`/var/log` 约 345 MB（含约 314 MB journal），当前没有为达到目标而清理它们的需要。
+- R2.cleanup 的远端空间验收现为 done。另有本地 H 盘 `H:/Root/DevCache/releases/ransub2api/2.25.5-ransub.4/image-context` 7 文件/176,980,156 字节此前被宿主拒绝清理；它不在远端根盘，按原 owner 与解除条件保留，不通过其他工具重试。
+
+## 2026-12-10 — D7.4-F0 生产只读实例盘点
+
+- 使用已登记 `hk2` 连接做只读检查，没有读取环境变量、凭据或请求正文，也没有改动服务/数据。生产应用镜像为 `ghcr.io/a5116107/ransub2api:2.25.5-ransub.3`，PostgreSQL 18、Redis 8 容器 healthy；根盘可用 13,293,088,768 字节。
+- 生产 `accounts` 聚合为 OpenAI active 14、error 4；未删除组状态 active 3。确认 `procurement_supplier_sites`、`procurement_supplier_groups`、`procurement_supplier_group_accounts` 表及 `groups.procurement_policy`、`groups.procurement_management` 列存在。直接只读 SQL `SELECT count(*) FROM procurement_supplier_sites` 返回 `0`；迁移357要求 supplier group 外键关联 site、账号映射外键关联 supplier group，因此生产没有可关联的来源组或账号映射。此处只证明当前没有已登记供应来源，不证明模型、倍率、缓存或质量合格。
+- 后续较大聚合在 SSH channel 建立阶段超时，未执行查询；不报告未读到的产品策略/模型结论。按 F0“生产只读实例核对”接受当前真实空库存作为结果，F0 标记完成；D7.4、A2及原28项总数保持进行中。要演示真实供给需由管理员先登记实际站点/固定组/账号并产生对应证据，再完成产品与业务请求关联验收。
+- 本次远端检查没有写入、删除、重启或部署；未运行 CI、媒体模型请求。D6.2.8 已由 `94cd67b93`、`986d0dcef` 推送至自有研发分支；PR18 仍为草稿并等待维护者审核，生产仍为 `.3`。
+- 统计口径：`R2.cleanup` 是 R2 下的空间验收子项，不增加原 28 项父任务分母；其余父任务仍为 20/28 完成、8/28 进行中。
+
+## 2026-12-10 — 本地预览与生产隔离核验
+
+- 复用 `.env.development.local` 中 `VITE_DEV_PROXY_TARGET=http://127.0.0.1:18179`；本地 `ransub2api-local-app` 使用独立 PostgreSQL 18/Redis 8 容器，不连生产或8080。Vite 配置只将 `/api`、`/v1`、`/setup` 转发到该目标。
+- 在唯一H工作区的 `frontend` 启动 `pnpm dev -- --host 127.0.0.1 --port 5179 --strictPort`，Vite 5.4.21启动约1.0秒。隔离浏览器打开登录页，标题为“Sub2API - AI API Gateway”；给定的 `/admin/upstream-overview` 深链 query/hash 保留于 `redirect`，页面错误检查无输出。经5179请求 `/api/v1/admin/usage/stats` 返回401，证明请求到达本地受保护API；未发送凭据或读取管理数据。
+- 浏览器会话已关闭；Vite预览继续运行于 `127.0.0.1:5179` 供本地使用。完整管理员登录/工作台验收仍待本人在真实登录流程完成 `ADMIN_COMPLIANCE_ACK_REQUIRED` 确认；不绕过守卫。未运行CI或模型请求。
+
+## 2026-12-10 — 生产闭合条件复核
+
+- 只读复核 `hk2`：生产仍运行 `2.25.5-ransub.3`；Sub2API、PostgreSQL 18、Redis 8 及另一项目的三个容器共 6 个均为 healthy，Sub2API `/health` 返回 200。生产数据库计数为供应站点/供应组/账号映射均 0、账号 18、销售组 3；现有账号尚无获批的自动供应来源，不能据此验真、倍率、缓存或自动入池。
+- GitHub PR18 截至 `2026-12-10T09:39:44Z` 仍为 OPEN 草稿，`MERGEABLE`，无审核决定；生产版本保持 `.3`。本轮没有合并、发布或修改生产配置。
+- 推送进度记录提交 `cdac4da5e` 后，PR18 于 `2026-12-10T10:05:14Z` 仍为 OPEN 草稿、无审核决定；GitHub 的 `mergeable` 暂显示 `UNKNOWN`，等待其重算。
+- 近 7 天请求/检测聚合未取得：`hk2` 的 direct 与 socks5 两次连接均在 SSH channel open 阶段超时，远程 SQL 未执行；jump 路由没有登记跳板。停止重复尝试，待 SSH 通道恢复后再按状态表的有限聚合口径查询。
+- 本轮未运行 CI、未发起任何媒体或模型请求、未修改远端数据。原 28 项仍为 20 done / 8 in progress；本次只刷新生产运行状态与外部等待证据，不调整父项完成数。
+
+## 2026-12-10 — L-T4 上游总览抽屉验收推进
+
+- 本地 `frontend` 对 `UpstreamAnalytics.vue`、`ProcurementSupplyIssues.vue`、`UpstreamChannelOperationsView.vue` 执行 ESLint 通过。`UpstreamAnalyticsSupply.spec.ts`、`ProcurementSupplyIssues.spec.ts`、`UpstreamChannelOperationsView.spec.ts` 共 3 个文件、148 项用例全部通过；未运行 CI。
+- `agent-browser` 在隔离会话打开 `http://127.0.0.1:5179/admin/upstream-overview` 后显示登录页，未取得管理员会话；未填入凭据、未伪造登录状态，随后关闭本会话。总览抽屉实际交互仍待管理员登录验收，此结果只证明本地组件/页面用例，不证明生产加载。
+
+## 2026-12-10 — PR18 合并冲突状态复核
+
+- GitHub 读取显示 PR18 为 OPEN 草稿，审核决定为空，`mergeable=MERGEABLE`，当前 head 为 `ebf62e772`。合并冲突检查通过；这不代表已完成独立审核、合并或生产发布，生产仍为 `.3`。未运行 CI。
+
+## 2026-12-10 — L-T4 / D7.4-F3 本地管理员登录与合规门
+
+- 本地 `5179 → 18179` 隔离预览已启动；使用专属 `agent-browser` 会话从登录深链进入 `/admin/upstream-overview`。凭据仅从 `ransub2api-local-app` 的 `ADMIN_EMAIL`、`ADMIN_PASSWORD` 进程内读取并填入浏览器控制接口，未输出、落盘或进入命令参数/仓库。页面显示版本 `2.25.5-ransub.4`，工作台及五个视角控件已加载，浏览器错误检查无页面错误；结果只证明本地实例，不证明生产加载。
+- 登录后控制台要求逐字提交“我已阅读、理解并同意 Sub2API 部署与运营合规承诺”（`v2026.06.10`），并记录控制台账号标识、IP 地址、确认时间及 User-Agent。该动作代表部署/运营主体作出的电子承诺；仅有登录授权不足以代表主体同意，未提交确认，保留本地登录会话等待主体本人确认。
+- 登录仅作用于隔离本地实例；未修改供应、销售或生产配置，未访问生产服务，未运行 CI 或发起模型/媒体请求。L-T4 与 D7.4-F3 的管理员视图/交互验收保持开放，释放条件为主体已阅读同意并明确授权代提交该确认。
+
+## 2026-12-10 — PR18 本地诊断折叠与构建上下文修复
+
+- 用户明确确认已阅读并同意当前部署运营承诺并授权。5179 管理员会话的 `/api/v1/admin/compliance` 返回 HTTP 200、当前版本 `v2026.06.10`、`required=false` 且已有确认记录；本次只读取布尔状态/版本，不读取或记录账号、IP、UA。管理员工作台、五视角/深链及只读产品复核已在隔离本地环境验证。
+- `UpstreamAnalytics.vue` 将延迟对比、物理尝试、缓存、质量和错误诊断放入默认关闭的原生 `<details>`，保留原有卡片和操作。回归用例先对旧 `section` 按预期失败，再对 `DETAILS` 的默认关闭/点击展开通过；目标 Vitest 文件 4/4、受影响 ESLint、`vue-tsc --noEmit` 通过。浏览器打开状态 `false`，点击后 `true`。
+- `.dockerignore` 排除嵌套生成的 web/dist 与 backend/tmp；Dockerfile Node 堆从 1536MB 调至 4096MB，分别针对本次 Docker 构建上下文含临时数据及此前镜像构建 OOM。当前待用新提交构建并加载隔离本地镜像，保留 PostgreSQL/Redis 与挂载数据；未运行 CI、未发起模型/媒体请求、未触碰生产。
+
+## 2026-12-10 — PR18 6f1be28ed 本地镜像加载完成
+
+- `docker build --progress plain --build-arg COMMIT=6f1be28ed -t ransub2api-local:pr18-6f1be28ed -f deploy/Dockerfile .` 成功；实际构建上下文 735.78KB。镜像内 i18n 检查3/3、Vue/前端构建、Go release 编译通过。
+- `ransub2api-local-app` 已运行新镜像且 healthy；原本地 PostgreSQL/Redis 容器仍 healthy、数据挂载未变；`/health` 返回 `{"status":"ok"}`。授权管理员会话供给总览 API 返回200、0线路、`dispatchable=false`，符合本地无供应源的空态，不含模型调用。
+- 浏览器确认工作台诊断初始关闭、点击展开；镜像内 `UpstreamChannelOperationsView` 静态资源 HTTP 200，包含 `operations-diagnostics` 与 details 标记。旧回退镜像仍保留，本地忽略配置指向6f镜像；生产仍为`.3`，PR18待维护者审核。本轮未运行CI、模型/媒体请求或生产操作。
+
+
+## 2026-12-11 — D7.4-E2 普通/管理员 Group DTO 隔离回归
+
+- 为既有 DTO 映射测试补上采购策略隔离断言：普通、浅层 Group 和 API Key 嵌套 Group JSON 不含 `procurement_policy`/内部 `model_pricing`，管理员 DTO 仍保留获批 `source_group_ids`。仅测试改动，不改变运行时权限或响应。
+- 验证：`go test ./internal/handler/dto -run '^TestGroupFromServiceKeepsProcurementPolicyAdminOnly$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/handler/dto 2.019s`；`git diff --check` 通过。未运行 CI、媒体或模型请求。
+- 边界：这闭合本次 DTO 隔离回归，不关闭 D7.4-E2 的供应 usage/错误用户侧契约和三步完整流程；父项总数仍 20/28 done、8/28 in progress。
+
+
+## 2026-12-11 — D7.4-E2 用户 usage 隐藏上游账号 ID
+
+- 根因：共享 `UsageLog` DTO 将内部 `AccountID` 发给普通用户；用户接口与管理员接口复用 `usageLogFromServiceUser`，但用户端不需要此线路标识。按现有 E2 销售产品隔离合同，将该字段移至 `AdminUsageLog` 并仅由管理员映射填充，保留管理员 usage 查询和筛选。前端 `UsageLog` 不再声明该字段，`AdminUsageLog` 保留为可选：既有缓存连续性诊断把缺失值归一为 `null`，原资格判定因此仍显示未知，不把缺少线路身份误作同账号。
+- 回归先失败：新 DTO 及 `/usage` HTTP 用例分别观察到 `account_id:42` 与 `account_id:777` 泄露；修复后通过。命令：`go test ./internal/handler/dto ./internal/handler -run '^(TestUsageLogAccountIDIsAdminOnly|TestUserUsageListHidesUpstreamAccountID)$' -count=1`（两包 `ok`，2.051s / 1.608s）；`go test -tags unit ./internal/handler/admin -run '^TestScopedAdminUsageListDoesNotGrantNestedResourceRead$' -count=1`（`ok`，1.532s）；`pnpm exec vitest run src/api/__tests__/groupCacheTest.spec.ts`（31/31）；`pnpm exec vue-tsc --noEmit` 通过。
+- 边界：普通 usage 隐藏内部账号 ID；管理员 usage 继续包含且管理员响应测试断言 `account_id=11`。缓存诊断收到缺省账号时记为未知，既有用户缓存统计/账单不改义。此项不关闭用户错误详情正文审查、按个人 Key/产品/模型的完整 E2 usage 面板或三步流程；原28项仍20/28完成、8/28进行中。未运行CI、媒体/模型请求、生产操作。
+
+## 2026-12-11 — D7.4-E2 用户错误详情隔离
+
+- 根因：用户错误 DTO 直接透传错误消息与上游 error_body；虽落库前会移除常见凭据字段，但完整正文仍可能含账号/供应商/线路、私有 URL、成本及任意上游文本。普通用户错误列表和详情都可触达该内容。修复在现有用户映射层按错误类别投影稳定提示；上游/内部/路由详情仅保留限定格式的标准错误 type/code 与中性 message，未知 type/code/结构默认隐藏，移除上游 HTTP 状态。仅保留客户端请求阶段的最小错误正文投影；上游、内部和未知来源正文均走白名单码投影。管理员与观察员保留其原诊断合同。
+- 测试先以合成供应商 canary 复现原始正文与消息泄漏；随后验证服务映射、用户 GET handler、归属校验、请求错误正文、未知结构及既有观察员错误详情。最终命令：`go test -tags unit ./internal/service ./internal/handler -run '^(TestToUserErrorRequestDetail|TestGetUserErrorRequestDetail|TestObserverUsageErrorsScopeAndVisibility|TestUserUsageErrorDetailProjectsUpstreamEvidence|TestObserverErrorsScopeAndWhitelist|TestHTTP2PeerResetUserDetailsDiscardArbitraryDiagnostics|TestOpenAIStreamReadFailureUserDetailsDoNotInventHTTP2)$' -count=1` → 两包均 `ok`（1.465s / 1.447s）；`go vet -tags unit ./internal/service ./internal/handler` → exit 0；前端 `pnpm exec vitest run src/components/user/__tests__/UserErrorDetailModal.spec.ts src/components/user/__tests__/UserErrorTransport.spec.ts` → 15/15；`pnpm exec vue-tsc --noEmit` → exit 0；`git diff --check` 通过。未跑 CI、媒体/模型请求或生产操作。
+- 范围：闭合 D7.4-E2 用户错误面板的供应商身份/内部数据隔离缺口；按个人 Key/产品/模型的完整 usage 面板与三步流程仍待验，父项保持28项中20完成、8进行中。生产仍为`.3`，PR18待维护者审核合并。
+
+## 2026-12-11 — D7.4-E2 下游 Key × 产品 × 模型/档位用量 API
+
+- 沿现有用户 `/usage/dashboard/*` 与 `usage_logs` 建立分页读口 `/api/v1/usage/dashboard/product-models`。固定认证用户并复用本人 Key 归属校验、时间/请求/模型过滤；按请求时 `api_key_id`、`group_id`、公开请求模型和实际记录的服务档位分组，返回用户扣费及输入/输出/缓存用量。Key/产品当前名称通过 LEFT JOIN 展示，历史只保留请求时ID、名称取当前值；已删除/缺名返回 null，不从现行配置猜补，不返回账号、供应来源、采购成本、上游缓存或其他用户数据。保留与既有用户模型统计相同的行纳入语义；`usage_logs` 没有成功布尔值，零费用不能可靠地当成失败。观察员对该下游视图返回403。
+- 验证：`go test -tags unit ./internal/handler -run '^(TestUserProductModelUsageIsScopedAndProjectsOnlyDownstreamDimensions|TestObserverCannotReadUserProductModelUsageView|TestUserUsageDashboardModelsOmitsAccountCost|TestUserUsageSnapshotUsesScopedFilters)$' -count=1`、`go test -tags unit ./internal/repository -run '^TestUsageLogRepositoryGetUserProductModelUsageUsesUserScopedDownstreamDimensions$' -count=1`、`go test -tags unit ./internal/server/routes -run '^TestAPIKeyUsageSortSharesHeavyUserBucket$' -count=1` 均通过；仓储 SQL mock 固定用户/Key/产品/模型过滤、零费用行语义、未知档位、分页与返回字段。未运行CI、媒体/模型请求或生产操作。
+- 边界：本地后端接口和用户/观察员隔离已闭合；前端用量面板、管理员来源×模型/档位用量、三步流程及生产加载仍未验，D7.4-E2保持partial，父项仍28项中20完成、8进行中。
+
+## 2026-12-11 — D7.4-E2.1 管理员来源用量读口
+
+- 原管理员 `/upstream-operations/snapshot` 增加 `source_usage` 独立段，在同一只读快照按使用记录中的账号 ID、请求模型、实际记录的上游模型和服务档位分页聚合；提供请求记录数、输入/输出/缓存 Token、未知值记录数和最近样本时间。未知字段保持 `null`，不从计费模型或当前配置补历史；账号名是当前标签，采购站点/外部组未按请求留存，明确不作历史映射推断。`raw_cache` 继续保留其物理尝试分母，独立呈现缓存报告。
+- 保留管理员认证及只读快照，设置 `Cache-Control: no-store`；没有新增路由、迁移、费用计算或调度行为。查询失败只影响 `source_usage` 状态段。一次集成包编译发现既有 HTTP/2 peer reset fixture 还访问已删除的用户详情 `UpstreamStatusCode` 字段；按已确认的用户脱敏契约改为验证 JSON 不含该上游状态字段，未恢复敏感 DTO。
+- 验证：`go test -tags integration ./internal/repository -run '^TestUpstreamOperationsSourceUsageGroupsRequestTimeModelAndTier$' -count=1` → `ok`（14.352s，隔离 PostgreSQL/Redis fixture）；`go test -tags unit ./internal/handler/admin ./internal/server/routes -run '^(TestUpstreamOperationsHTTP|TestProfitOperationsRoutes)' -count=1` → 两包 `ok`（1.846s / 1.861s）；`go vet -tags unit ./internal/repository ./internal/handler/admin` 与 `git diff --check` → exit 0。未运行 CI、媒体/模型请求或生产操作。
+- 边界：仅完成管理员来源用量后端读口；管理台展示、产品三步流程、请求时采购站点/外部组映射及全 D7.4-E2 验收仍开放，父进度仍28项中20完成、8进行中。
+
+## 2026-12-11 — D7.4-E2.2 管理员来源用量工作台
+
+- 在原 `UpstreamAnalytics.vue` 经营总览展示 `/upstream-operations/snapshot` 的 `source_usage`：按账号、请求/上游模型和档位显示请求记录、输入/输出及记录的缓存 Token；未知维度显式标出，查询失败独立显示，旧后端缺字段时不伪装为零。分页复用同一快照页码。说明请求记录不等于成功送达、账号名称不是历史快照，缓存命中率仍由原始缓存物理尝试段单独提供；未从缓存Token推导命中率或供应组归属。
+- 验证：`pnpm exec vitest run src/components/admin/operations/__tests__/UpstreamAnalyticsSupply.spec.ts` → 6/6；`pnpm exec vue-tsc --noEmit` → exit 0；针对 API 类型、工作台、测试和双语文案的 ESLint `--max-warnings=0` → exit 0。`agent-browser` 登录隔离 Vite 页面并查看管理工作台；390px 下 `document.documentElement.scrollWidth=390`、视口宽390，控制台/页面错误为空。当前连接的本地服务版本为 `ransub2api-local:pr18-6f1be28ed`，没有 `source_usage` 字段，浏览器展示“当前服务版本未提供来源用量明细”；有效数据行由组件用例验证，未称为实时端到端。
+- Vite 临时进程及浏览器会话已关闭；原本地容器保持运行。未跑CI、未触碰生产、未发起媒体/模型请求。管理员来源表代码已补，生产版本与本地后端新字段的联合加载待PR审核合并/更新；产品三步流程及整个 E2 保持partial。
+
+## 2026-12-11 — D7.4-E2.2 旧服务来源用量字段兼容
+
+- 根因：管理员快照中的 `source_usage` 是可选段，旧服务会省略；模板分页条件直接读取该可选段，导致 `vue-tsc --noEmit` 报 `source_usage`/`data` 可能为空。分页显示条件改由组件脚本中的空值安全 helper 判定；缺字段继续显示“当前服务版本未提供来源用量明细”，不渲染分页或伪报零记录。
+- 回归与验证：旧服务省略字段时仍显示兼容状态、隐藏表格和分页，其他工作台数据保留。`pnpm exec vitest run src/components/admin/operations/__tests__/UpstreamAnalyticsSupply.spec.ts` → 7/7；`pnpm exec vue-tsc --noEmit` → exit 0；两处变更文件 ESLint `--max-warnings=0` → exit 0；`git diff --check` → exit 0。未运行 CI、媒体/模型请求或生产操作。
+- 范围：修复 E2.2 的旧服务空值兼容和类型检查缺口；产品三步流程、新后端版本加载及端到端联调仍待验，D7.4-E2 保持 partial，父进度仍28项中20完成、8进行中。
+
+## 2026-12-11 — D7.4-E2.2 本地新后端联调与引导窄屏修复
+
+- 新本地应用镜像运行 `2.25.5-ransub.4 (ae6fc78c2)`，沿既有数据挂载，PostgreSQL/Redis 容器身份和启动时间未变。通过实际管理员页面读取原 `/admin/upstream-operations/snapshot`：HTTP 200、`source_usage` 存在且 `ready`，最近24小时 `total=0`/`rows=0`；页面显示“此筛选范围暂无来源用量记录”，不是旧服务缺字段或查询失败。该窗口没有样本，不证明有上游来源用量数据；生产版本保持原状态。
+- 390px检查发现已自动开启的 Driver.js 新手引导页脚让页面滚动宽度达475px。根因是进度/快捷键与两个不换行按钮被CSS固定在同一行。沿现有 `onboarding.css` 在480px断点使用纵向页脚、缩窄间距；Vite实浏览器HMR重测390px/320px，`documentElement.scrollWidth`分别等于视口390/320，页脚按钮均在弹层内，页面错误为0。未改变导览步骤或业务操作。
+- 管理员合规接口已返回版本`v2026.06.10`且该管理员已有确认记录；未重复提交。未运行CI、未发起媒体/模型请求、未触碰生产。E2.2本地新后端/页面联调与缺字段兼容已闭合；产品三步流程仍待，D7.4-E2保持partial、全局28项20完成8进行中。
+
+## 2026-12-11 — M15 用量日志 SQL 列投影统一
+
+- 原因：单条、批量、best-effort 插入与读取 SQL 各自重复维护同一份70列顺序，字段调整需同步改多处。把8份重复清单及读取投影改为复用 `usageLogInsertColumnsSQL`；参数类型表和 `prepareUsageLogInsert().args` 顺序保持原契约，未改列、参数、schema 或业务行为。重复70列清单计数由8降为0，共享投影引用11处。
+- 验证：`gofmt`退出0；聚焦 `go test -tags unit ./internal/repository -run '^(TestUsageLogStaticInsertShape_PlaceholdersMatchArgTypes|TestUsageLogInsertProjectionIsSharedAcrossQueries|TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring|TestUsageLogInsertQueries_IncludeSessionID|TestBuildUsageLogBatchInsertQuery_UsesConflictDoNothing|TestBuildUsageLogBestEffortInsertQuery_IncludesRequestedModelColumn|TestExecUsageLogInsertNoResult_PersistsRequestedModel|TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/repository 1.526s`；`git diff --check`退出0。
+- 范围：本地后端代码健康切片；未运行CI、媒体/模型请求或生产操作。全局28项仍20完成、8进行中。
+
+## 2026-12-11 — D7.4-E2 用户 Key × 产品 × 模型/档位用量面板
+
+- 在现有用户“使用记录”页增加按需“产品用量”视角，调用 `/api/v1/usage/dashboard/product-models`。接口固定当前登录用户，按请求时 API Key、销售产品、公开请求模型和记录的服务档位聚合；只返回当前 Key/产品标签、请求与 Token 统计及用户扣费，不返回上游账号、供应组、采购成本、上游缓存或其他用户数据。缺失 Key/产品/档位显示未知，缓存 Token 不被推导为命中率。
+- 面板复用已有时间、Key、产品和模型筛选及分页；进入视角才读取，切换/卸载会取消请求并丢弃旧响应；错误态清空旧结果，刷新可恢复；横向表格可键盘聚焦，支持中英、明暗主题与窄屏横向滚动。
+- 验证：`pnpm exec vitest run src/views/user/__tests__/UsageView.spec.ts src/api/__tests__/usage.apiKeysRange.spec.ts src/i18n/__tests__/localeKeyCompleteness.spec.ts` → 3 个文件、51 项通过；`pnpm exec vue-tsc --noEmit` → 0 errors；`git diff --check` → 0。真实隔离 PostgreSQL/Redis 数据写入 26 个个人聚合分桶后，浏览器 HTTP 200、分页 26/20+6、重复记录汇总 2 次/340 Token/$0.52、外部 Key 查询 403、503 重试后恢复；未知档位保留，其他用户和上游字段未返回。已安装 Playwright 实测 1440/390/320 像素、中英及明暗主题、键盘筛选/表格聚焦，页面错误 0、滚动宽度等于视口；末轮语言主题使用独立响应样本，真实数据库证据单列，数据库夹具已删除。
+- 边界：管理员来源×模型/档位读口与工作台已在本地闭合，但完整 D7.4-E2 的三步产品流程、请求时采购站点/外部组映射、生产版本加载仍未验；不运行 CI、媒体/真实模型请求或生产操作，父进度保持 28 项中 20 完成、8 进行中。浏览器/临时 Vite 已退出；本轮 `frontend/tmp/e2-user-usage` 15 张截图共 3,543,726 字节删除被宿主策略拒绝（blocked by policy），原位保留且不换工具重试。
+
+
+## 2026-12-11 — L-T5 来源登记至产品结论的本地缺证据路径
+
+- 复用本项目 Vite 5179 与独立本地应用 18179/PostgreSQL/Redis，通过正常管理员登录，在来源清册完成站点/账号、固定外部采购组及本地来源组的三步登记。真实 POST 返回 HTTP 200，随后独立读回并显示保存成功；未提供报价、答题、v6 或缓存证据，返回 `dispatchable=false`、`conclusion=pending_verification`，未误报供货通过。
+- 现有产品影响页选择同厂商销售产品，真实 `/api/v1/admin/upstream-procurement/products/:id/impact` 返回 HTTP 200。产品批准范围包含 1 个尚未关联的来源账号、绑定数 0；页面显示“没有已启用且允许调度的绑定账号，暂未形成可检查的价格供应”，并分别展示来源范围、成员管理、预算下界及缺失资格边界。页面错误 0，未创建检测计划、启用 auto、调用模型或改动生产。
+- 验证脚本最初匹配了错误接口路径，清理又误用站点列 `site_code`；该轮不算通过。改为实际 `/products/:id/impact`、站点 `code` 后完成检查并回收本轮站点、来源映射、两组和账号；复用原夹具，未新增工作树/代码副本。临时 Vite/浏览器均关闭，历史拒删截图仍原位保留。
+- 本项完成登记与缺证据保护的本地流程观察；不把此负例当成合格供应的正向证明。“合格来源到可售”、统一三步产品配置和生产加载仍开放，原 28 项保持 20 完成、8 进行中。E2.3 已提交 `ae6fa0459` 并与自有远端研发分支精确一致；PR18 本轮实查 OPEN/draft/CLEAN、尚无审核结论，仍需维护者审核合并后发布，不自行合并、不运行 CI。
+
+## 2026-12-11 — L-T5 三步销售产品供给验收
+
+- 现有销售产品页复用来源清册、九门核验和管理写入。批准来源组过滤同时约束 PostgreSQL 总数和页内容，API 回显组 ID，前端对所有分页（含空页）校验。组不可用、旧服务未回显以及证据不足均保留待核结果。
+- 回归先复现两类问题。保存精确范围时上一轮供货结论仍可见，且保存期间还能触发产品复核。范围保存开始即撤回旧结论并锁定相关操作，独立读回匹配后才恢复确定状态，失败或取消保留待核。
+- 最终局部检查五套 Vitest 共 639/639，vue-tsc --noEmit 与九文件 ESLint 均退出 0。来源查询和管理接口的 PostgreSQL 集成回归通过。原临时 overlay 的 TestLT5GuidedProductBrowser 运行真实管理接口及 PostgreSQL 17、Redis 7，仓储包 38.570s 通过。Edge 71 项断言、页面错误 0，覆盖两种语言、窄宽、键盘、供货与满额、停调撤回和恢复、503 重试、选择隔离及保存和读回悬挂。实际模式写入 review → auto → manual，独立数据库读回 revision=3、retained=1、owned=0，出站次数仅有证据初始化的三次本地夹具调用。
+- L-T5 本地闭合。D7.4-E2 余下请求时来源归属和生产加载，D7、D8 保留组合验收。原总任务 20/28 完成、8 项开放。PR18 目标 production，提交前核对为 OPEN 草稿、MERGEABLE、暂无审核决定。
+
+## 2026-12-11 — D8 报价切档与成员恢复
+
+- 隔离 PostgreSQL 17 和 Redis 7 验证同一批准来源的 B1/B2 两个产品。报价从 0.025 变为 0.042 后，B1 在协调前即失去接流资格，协调后成员从 1 变为 0。以较早账号快照写回旧报价被拒绝，数据库和调度缓存均保留 0.042。B2 在指纹计划失效时仍待核，恢复证据后才显示合格。
+- 降回 0.025 时，仅有报价不足以恢复成员。重新取得精确模型声明后，原协调器将 B1 成员恢复到 1。原缓存观测复用，夹具出站总数保持 3。测试容器在退出时回收。
+- 仓储竞态回归中，TestProcurementApprovedSourceDiscoveryLifecycle 和 TestProcurementApprovedSourceDiscoveryQuoteTransition 通过，仓储包 ok 26.832s。发送前复核的 service 为 ok 1.531s，handler 为 ok 1.037s。本次闭合报价切档的本地验收。D8 组合验收与实际生产来源继续开放，合计 20/28 完成。
+
+## 2026-12-11 — D7.4-A2 本地业务请求与模型目录固定分组
+
+- 网关鉴权后将显式组写入请求 context。修复先前固定 Claude Code 专用组仍查备用组，以及普通模型目录忽略显式选组的问题。Messages 提示过长时保留首组的 HTTP 400。502、429 和断线后的组内切号与原有粘性由本地 HTTP 回归验证。去除旧 Gin 分组键，复用原模型目录与已有故障夹具。
+- 真实注册路由覆盖显式主组和额外组、未固定自动选组、权限撤销零发送。目录覆盖组停用、未绑定、重复头、排队后撤销绑定或模型权限、强制平台和无显式组选组并集。原 Key 默认组及绑定未被写入。
+- 普通路由回归为 ok 2.550s。竞态回归为 routes ok 2.509s、middleware ok 1.648s、service ok 1.985s、handler ok 1.320s。首次并发编译 service 遇到宿主内存不足，按 `GOMAXPROCS=3`、`GOGC=45`、`GOMEMLIMIT=2400MiB` 和 `-p 1` 限制 Go 编译并发后通过。`go vet -p 1 -tags unit` 覆盖上述四包及 ctxkey，退出 0。
+- 本地选组切片闭合。供应商实际执行和产品消费需要对应的逐请求证据，生产加载继续随 PR18 验收。
+
+### 2026-12-11 · D7.4-E2.1 直接上游请求编号
+
+- 导入或授权绑定的 New API Key 使用专用响应头，显式配置优先。不以厂商追踪号补空；重复、合并、非法、可能被截断的编号保持未采集。保留未绑定 Key 的 Sub2API 专用头及 WebSocket 独立轮次。删除旧读取包装，更新账户页中英文说明。
+- 最终聚焦回归：service `ok 0.801s`、handler `ok 1.826s`、repository `ok 1.631s`。Messages 九种 502/429/断线切号路径只写最终成功账号的编号。隔离 PostgreSQL/Redis 三项 `ok 13.403s`，覆盖授权绑定/解绑、按请求模型聚合、重复请求保留原编号。三包 `go vet` 退出 0；最后一轮前端两套 7 项通过，聚焦 ESLint 退出 0。
+- 编号仅作关联键。请求时站点/凭据归属、消费日志证明的实际组、管理员展示与生产加载仍待验；不从当前账号组反推。原父项统计 20/28。
+
+## 2026-12-12 — D7.4-E2 Sub2API 实际供货组核对
+
+- 复用管理员来源用量和既有授权用量同步。只有最终成功 HTTP 尝试的响应编号、站点、请求时凭据、出站模型和时间共同匹配同 Key 的唯一消费记录，才显示上游实际组。跨站同组号分开统计，组号按字符串返还。缺失或过期保持待核，冲突撤回组号；原账单与已结算金额不变。不会授予入池权限，不改变下游用量或调度。
+- 回退回归先复现旧诊断接口沿用留存 JSON 扩展而暴露凭证的问题。409 迁移把核对凭证放到原诊断表的独立私有列；旧应用只读写原 JSON，不暴露、不覆盖凭证，旧账单读写和结算继续有效。仅增加列和更新既有触发器，不删旧数据、不回填历史组、不改生产。移除无调用者的 readProviderProfitProofs，保留原结算验证。
+- PostgreSQL 17/Redis 7 隔离集成回归：repository ok 94.364s，覆盖晚到重复/到期撤证、异站同组号及分页、旧诊断与旧结算兼容。夹具已回收。最后一轮 go test -race -p 1 -tags unit 聚焦回归退出 0：repository 1.215s、handler/admin 2.697s、handler 1.271s、service 1.302s；requesttiming 包编译通过，正则未选到单独用例，HTTP 凭证采集由仓储测试覆盖。go vet -tags unit 退出 0。三套前端 Vitest 153/153，vue-tsc --noEmit、五文件 ESLint 及 git diff --check 通过。
+- 本次局部验收为 Sub2API 实际供货组的本地闭环。真实供应商/接入方的授权消费记录、New API 可核对的完整记录及生产版本加载仍待验。PR18 仍待维护者审核合并；本次只向自有研发分支同步，不运行 CI，不发真实模型/媒体请求，生产不变。父项仍 20/28 完成、8 进行中。
+
+- 追加事务回归：原 PostgreSQL 红测证实同一消费行更正组和金额时旧组仍可见；5,207 条分页回归随后证实首批财务冲突会跳过末批撤证。现遍历同一已认证窗口，财务冲突仍返回 409，整批撤销新增账单及结算更新，只提交被完整证据推翻的既有组号撤回。只改金额不撤组号，上次成功同步时间保持。
+- PostgreSQL 18 / Redis 8 扩大回归：repository `ok 177.216s`。补齐首批与末批两种冲突顺序后，七项聚焦集成覆盖迁移、凭证持久化、来源分桶和财务回滚，repository `ok 33.133s`；`go vet -p 1 -tags unit,integration ./internal/repository` 退出 0。隔离容器已回收。旧版 SQL 契约回归不替代 R3 含 409 的最终候选整机回退。
+
+## 2026-12-12 — R3 含409候选回退与历史账单验收
+
+- 原隔离演练只检查账单行数为零，无法证明迁移409前已存在的账单仍可由管理员读取。演练改为创建唯一合成历史账单，并在旧版 `.3`、含409候选 `.4`、回退 `.3`、重升 `.4` 四阶段通过 `/api/v1/admin/usage` 精确核对编号、模型、Token、费用和记录 ID；共享状态及缓存探测不得增加账单行。
+- 候选源码 `51a7a129af110a93a8ba2f8cdbbf52c020a97f4c`，候选程序 SHA-256 `fd9821560315d30113dc05e260c4e7ea4cccda03d41f0180dcb86a1fc0b4646e`；旧版来源 `afbc5f36b40ce1554455b4f543124084897cb55a`。PostgreSQL 18/Redis 8 隔离演练通过：四阶段登录与账单一致、迁移由513增至520且既有校验和不变、配置回退编辑和重升通过、双节点共享状态与L1失效恢复通过。生成/媒体请求数为0，生产未变；演练创建的9个容器与1个隔离网络全部回收。
+- 结果文件：`H:/Root/DevCache/evidence/sub2api-release-r3-51a7a129-20261212.json`。本记录只证明本地候选回退和兼容性；PR18审核/合并仍待维护者处理。合并后须按最终合并SHA重建并复验Release包，之后正式发布、镜像同步与生产验收方可关闭。
+
+
+## 2026-12-12 — hk2 生产源码与运行镜像核对
+
+- 使用已登记 SSH 主机的 socks5 路由执行只读核对。`sub2api` 容器使用 `ghcr.io/a5116107/ransub2api:2.25.5-ransub.3`，容器状态 healthy；运行 `/app/sub2api -version` 返回 `2.25.5-ransub.3 (commit: afbc5f36b40ce1554455b4f543124084897cb55a, built: 2026-12-02T22:28:58Z)`。同机 PostgreSQL 18 与 Redis 8 容器也显示 healthy。
+- 该结果核实当前生产镜像、实际二进制源码标识和容器健康；不替代管理员用户流程、真实请求结算或 PR18 发布验收。PR18 仍为 production 目标分支上的开放草稿、无审核结论。本轮未写入生产、不触发模型请求。
+
+## 2026-12-12 — D7.4-C2.9 v5 自动成员协调期限
+
+- PR18 只读审查发现 v5 单产品可运行45秒，但 `ScheduledTestRunnerService.reconcileSharedMonitoring` 的外层15秒期限会先取消成员协调；取消后存储层无法写失败的 `last_run`，同一最旧产品会阻挡本轮其余队列。
+- 仅把原成员维护调用期限调整为50秒，为45秒单产品截止后留下5秒记录失败并推进队列；共享监测期限仍为15秒，旧模式5秒产品预算未变。
+- TDD行为红测：`go test -p 1 -tags unit ./internal/service -run '^TestScheduledRunnerAutomaticMaintenanceDeadlineDoesNotSkipDetection$' -count=1` 预期50秒、实际15秒，失败；实现后同命令通过（service 3.011s）。连同共享监测15秒、维护顺序的三个邻接测试通过（service 1.554s）。`git diff --check` 通过；未运行CI，未改生产，未发模型/媒体请求。
+
+### 2026-12-12 — C2.9 runner 超时后仍进入普通检测清单
+
+- 将现有超时回归从单测维护函数扩展到完整 `runScheduled` 路径：维护到 50 秒期限后，断言共享维护继续执行，随后普通 `ListDue` 清单仍被读取；这覆盖了原用例没有实际验证的“检测队列未被维护超时跳过”结论。仅改服务测试和原状态/设计文档，不改运行时代码、生产配置或调用量。
+- 验证：`go test -p 1 -tags unit ./internal/service -run '^(TestScheduledRunnerSharedMaintenanceBeforeInventory|TestScheduledRunnerSharedMaintenanceBoundedAndCanceled|TestScheduledRunnerAutomaticMaintenanceDeadlineDoesNotSkipDetection)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 1.426s`；`gofmt` 与 `git diff --check` 通过。未运行CI或模型/媒体请求。D7.4-C2.9 原完成状态保持，父进度仍为20/28。
+
+## 2026-12-12 — R3 PR编号与当前研发分支核对更正
+
+- 通过 GitHub API 只读核对，PR #18 已于 **2026-09-20** 合并，源分支为 `fix/deepseek-reasoning-boundary`，合并提交 `a7066a0cc72af40cdfb1cc7d7065dc75143daed9`；它不是当前供应池研发分支的PR。历史DECISIONS中的“PR18待维护者审核/合并”记录因此不适用于当前发布链。
+- 当前仓库为自有 `a5116107/ransub2api`，`origin/production=acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`；`feat/automated-upstream-supply=2d1aaf7cae6ebadfda56fa5873693df679821389`，领先176提交，GitHub当前没有该分支的PR。上一条R3隔离回退证据仍只证明源码 `51a7a129...` 的本地候选，不覆盖当前分支或生产。
+- 未创建PR、未合并或部署。生产上次核验为`.3`（2026-12-12只读记录），当前要先对实际功能分支做完整审核，再按授权流程建立/审核合并；之后按最终合并SHA重建、回退演练和生产验收。父任务仍20/28，生产不变。
+
+## 2026-12-12 — D7.4-C2.9 runner 预算不足时保留队列进度
+
+- 复核50秒runner期限时发现：成员维护已完成45秒v5产品后仍会启动下一项；若下一项也耗尽外层期限，取消后的context使失败 `last_run` 写回无法执行，最旧产品会在后续tick重复占队首。
+- 在原成员维护循环的每项启动前检查剩余期限：须覆盖该版本完整产品期限（v5 45秒、旧版本5秒）并保留2秒失败状态写回余量；不满足时不启动该项，留给下一轮新的完整预算快照。没有新worker、队列或配置；业务请求及检测内容不变。
+- 验证：`go test -p 1 -tags unit ./internal/repository -run '^(TestProcurementMembershipMaintenanceRequiresTimeToRecordFailure|TestProcurementMembershipMaintenanceDoesNotRepeatCanceledQueueHead)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/repository 6.458s`。SQL mock覆盖v5/v4预算不足时不启动、预算充分时进入原事务/失败记录、首项消耗一个产品期限后次项保留给下一次完整扫描。未运行CI、未发模型/媒体请求、未改生产；D7.4-C2.9保持done，父进度20/28。
+
+## 2026-12-12 — D7.4-C1.2 函数范围拒绝借用文本指纹
+
+- 复核当前 ModelTrace v6 联合门：`modelTraceCompleteScope` 和资格评估要求 `Capability=text`；函数定义缓存探测是独立 `client_function` 范围。原测试只有泛化未知 capability 负例，缺少显式函数范围回归，容易让后续维护误把固定函数定义缓存或工具调用记录当成文本指纹证据。
+- 在原 `TestModelTraceScheduledCannotPromoteMalformedOrStaleEvidence` 增加完整 `client_function` 样本负例。它保留模型、协议、三轮答题、有效期和当前路由均匹配，只改变能力范围，并断言结果仍为 `unknown`；没有新增或发送模型请求，也未改变准入逻辑。
+- 修正 `docs/modeltrace-tests.md` 与现行源码：题目数量为308–342；v6拒判时prediction为空；说明手动Gemini诊断会实际发送请求、定时未收录标签为零生成、固定函数定义缓存不等于工具往返/函数验真。
+- 定向验证：`go test -p 1 -tags unit ./internal/service -run '^TestModelTraceScheduledCannotPromoteMalformedOrStaleEvidence$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 0.827s`；`git diff --check`退出0。无CI、真实模型/媒体请求、生产或数据库改动。父任务仍20/28；函数行为参考/工具往返仍需独立样本与复核，不以本地负例关闭。
+
+## 2026-12-12 — 显式绑定自有仓库后撤销错误PR更正
+
+- 本轮前一条“R3 PR编号与当前研发分支核对更正”查询没有指定 `--repo`，CLI选择了 `ranxi2001/sub2api`。该仓库的同编号PR与本项目发布无关；“当前分支无PR”的结论错误，在STATE/设计中撤销。追加记录保留该错误及原因，不覆盖历史。
+- 显式执行 `gh pr view 18 --repo a5116107/ransub2api --json number,state,isDraft,headRefName,headRefOid,baseRefName,mergeCommit,mergedAt,reviewDecision,url`：当时自有PR18为OPEN草稿，源为 `feat/automated-upstream-supply`，head=`18cb6a773038a4a37b50182c279cf6b540117034`，目标production，mergeCommit/mergedAt为空、没有审核决定。此后新提交会更新该head；按同一自有仓库查询分支PR也返回PR18，后续GitHub操作均显式指定仓库。
+- 本轮代码与测试提交已同步自有研发分支，生产仍未变；R3继续等待完整审核/维护者合并，再按确切合并SHA重建、演练、发布和生产验收。原28项20done/8进行中保持。
+
+## 2026-12-12 — D4/C1 精确渠道模型映射的文本分项成本
+
+- 本地现状是：分项价计算已能按现有 `BillingModelSource` 选择下游收费模型，但候选/发送前评估遇到任何 `Channel.ModelMapping` 都整段拒绝；同时scope要求公开模型名与实际出站模型相等。即使价格声明针对真正出站模型，仍只能得到待核。
+- 原位保留同一个 `ChannelService` 映射和分项价计算：只对原生HTTP文本请求，要求当前渠道映射结果包含有效渠道ID、映射模型非空，且与捕获的出站 `scope.Model` 完全相等；采购上限按该出站scope的声明，销售费率仍由原 `BillingModelSource` 决定。无映射时继续要求scope模型等于公开模型。账号/API Key映射、scope不一致、WS渠道映射及响应后计费维持拒绝；资格读模型没有同快照渠道映射见证，继续待核，不借分项价通过扩自动入池。
+- 新增同范围正负对照：OpenAI渠道映射到实际模型时，OpenAI/Anthropic/Gemini的预演与成本终检读取同一模型；改为不匹配目标时保持unknown。物理本地HTTP测试核验匹配映射发送成功、错映射在出站前拒绝且发送计数不变。没有真实供应商报价、数据库写入、真实模型/媒体请求或生产变更。
+- TDD先红：原生分项价与三厂商预演中，准确映射分别返回nil/unknown。最终聚焦验证：`go test -p 1 -tags unit ./internal/service -run '^(TestProcurementTextCostPhysicalHTTPAndRecovery|TestProcurementTextCostNativeEvaluatorBoundaries|TestProcurementTextCostPreviewUsesTerminalScope)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 1.505s`；`go test -p 1 -tags unit ./internal/service -run '^(TestProcurementQualificationCompleteEvidence|TestProcurementComponentPriceUsesNativeBillingAndExactLimits)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 1.598s`。资格回归确认缺映射见证仍不晋级。未运行CI/全仓或生产验证；工具/媒体附加费、账号/API Key映射、响应计费、WS映射及真实上游账单仍开放，父任务20/28不变。
+
+
+## 2026-12-12 — R3 生产版本与基础页面只读复核
+
+- 已登记主机身份/SSH指纹核验通过。`sub2api` 实际运行 `ghcr.io/a5116107/ransub2api:2.25.5-ransub.3`（镜像 digest `sha256:17f1b99e8a6cf02550db80144793e8f8e5a8d1041acff4c8ed7a4250281e24f1`），二进制版本 `2.25.5-ransub.3`，commit `afbc5f36b40ce1554455b4f543124084897cb55a`，构建时间 `2026-12-02T22:28:58Z`。应用、PostgreSQL 18、Redis 8 均 healthy；应用重启次数为0。
+- 生产应用容器本机映射端口检查：`GET /health` 200（0.008213s），`GET /` 200，`GET /login` 200。仅证明当前运行服务及其页面入口可响应，不覆盖公网 CDN/反向代理、已登录操作流程或请求结算。
+- 当前 GitHub 只读状态：本地与 `origin/feat/automated-upstream-supply` 均为 `663cf2f8d5ac906b8030fe277c24d00ace9301f0`；`origin/production` 为 `acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`。自有 PR18 为 OPEN 草稿，目标 `production`、head 与功能分支一致、无审核决定或合并提交。线上仍运行 `.3`，功能分支更新尚未发布。
+- 当前生产版本/运行状态/基础入口核验子项完成；R3 仍待完整差异审核、维护者审核合并、按最终合并SHA重建与发布。复合日志统计的SSH通道超时，本轮不据此给出错误率结论。未改生产、未触发模型/媒体请求、未运行CI。
+
+
+## 2026-12-12 — R3 公网入口与合并差异补充核验
+
+- Caddy 正常运行，主机 80/443 监听。由生产 Caddy 配置在内存中选出指向 Sub2API 的正式站点后，本机 TLS 代理 `GET /login` 返回200；通过该站点域名的公网解析 `GET /login` 也返回200。此项证明登录页对外可响应，不覆盖登录后的管理操作。
+- `git merge-tree --write-tree origin/production HEAD` 在当前已核对远端基线 `acfac9dbf08da0bfa07c6eadb2cb434c80d6217b` 上退出0，无文本冲突，预览树 `a3802a2e82d46ea32eba1a706d679b610e69af8b`。GitHub PR18仍为OPEN草稿、审核决定为空且mergeable=UNKNOWN；本地无冲突不等于已获审核或合并。
+- 本记录补充前一条内部端口检查；未改生产配置或代码，未读正文/密钥，未发模型/媒体请求。生产错误日志聚合未取得，不据此判断错误率。
+# 2026-12-12 — 生产供给登记与 PR18 发布前置复核
+
+- 只读连接生产 `hk2`：`sub2api` 运行 `ghcr.io/a5116107/ransub2api:2.25.5-ransub.3` 且 healthy；`sub2api-postgres`、`sub2api-redis` healthy。没有执行写操作、模型请求或媒体请求。
+- 生产 public schema 有 `procurement_supplier_sites`、`procurement_supplier_groups`、`procurement_supplier_group_accounts` 三表。PostgreSQL 统计视图三者 `n_live_tup` 均为0；随后用短路 `EXISTS` 精确检查，按上述顺序输出 `0,0,0`。这证明当前没有登记供应站点、供应组或组账号关系，生产不能提供 D7.4-E2 的真实供货组验收样本；等待生产管理员登记经批准的来源/组/成员后再验证。首次默认 `postgres` 角色查询失败；使用容器已配置身份重新查询，凭据未输出。精确全表 `COUNT(*)` 查询遭 SSH reset，未用作证据。
+- 核验时，自有仓库 `a5116107/ransub2api` 的 PR18 为 OPEN 草稿、head=`8cdf7529cd63f4d655dd42703d746734c758ab14`、base `production`=`acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`；GitHub 显示 `mergeable`，没有审核决定且未合并。mergeable 只表示当时文本/树可合并，不代替维护者审核；生产仍是 `.3`，本次只读检查未发布。
+- 本次文档变更前，本地与自有远端分支均为 `8cdf7529cd63f4d655dd42703d746734c758ab14`。R3 继续等待维护者审核合并；D7.4-E2 的生产证据等待来源登记，二者均不因本次核验关闭。
+
+## 2026-12-12 — D7.4-E2 生产真实请求归属只读核验
+
+- 经已登记 `hk2` SSH 主机直连执行生产只读 SQL；socks5 路径在 SSH banner 阶段断开，直连查询成功。近7天 `actual_cost>0` 有23,528条用量记录，涉及8个上游账号；账号标识未输出。8个账号平台均为OpenAI，按当前 `account_groups` 汇总各自关联1个本地组。截图中的账号管理“分组”列由 `AccountsView.vue` 的 `group_ids` 映射到本地 Group 名称，确实表示这些账号有本地调度分组；它与 `procurement_supplier_groups.external_group_id` 所代表的供应商外部分组是两套关系。当前本地分组不能证明历史请求当时使用的上游供应商组。
+- 源码核对 `backend/internal/service/openai_gateway_usage.go`：最终计费用量把实际选择的 `account.ID` 写入 `usage_logs.account_id`，同时把 `apiKey.GroupID` 写入 `usage_logs.group_id`；后者是下游销售分组，不是上游供应商分组。因此生产可确认“请求→实际上游账号”，不能从现有账单确认“请求→实际上游组”。不以当前账号分组关系回填历史。
+- 生产 `schema_migrations` 中409迁移记录数为0；`request_timing_details.provider_usage_receipt` 与 `provider_profit_charges.upstream_group_id` 两字段均不存在。供应站点、供应组、组账号关系表存在，但三类记录均为空。没有可关联的可信消费收据和已批准来源登记。
+- 结论：真实生产核验已开始并闭合账号级归属；上游实际组级归属仍待发布含409的版本加载，并由管理员登记批准的来源站点/组/账号映射后，产生新的可核对请求/消费证据。不得把下游销售组、当前本地账号组或旧账单推断为实际上游组。只读核验未改生产、未发模型/媒体请求；PR18审核合并与生产发布验收仍按R3单独开放。
+
+## 2026-12-12 — D7.4-E2 实际供应组读模型回归补口
+
+- 在现有 `upstream_operations_integration_test.go` 增加单个隔离 PostgreSQL 场景：同一真实 `f.db` 中建立本地账号组、两条 usage log、一条与最终上游响应匹配的私有收据和消费账单。断言已核实组号以十进制字符串精确输出（超过 JavaScript 安全整数），无收据的另一请求保持 `pending` 且不显示组号；两条账单的本地 `usage_logs.group_id` 均不能充作供应商组证据。无生产写入/模型请求。
+- `gofmt`、`git diff --check` 通过；`go test -p 1 -tags integration -c ./internal/repository -o C:\Users\Administrator\AppData\Local\Temp\sub2api-upstream-operations-integration.test.exe` 退出0，编译产物226101760字节。实际测试命令 `go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsSourceUsageSeparatesLocalAndSupplierGroups$' -count=1 -timeout=5m` 在6分钟后被TestMain测试超时杀死；仅输出UTC初始化，没有出现集成数据库迁移完成，故测试体未执行、不计通过。Docker Testcontainers留下未启动的 `created` 状态容器；当前本地Redis容器为restarting，PostgreSQL容器无宿主映射，未借用生产或其他项目服务。
+- 补充原 `requesttiming/response_test.go` 收据可信边界单测：最终物理HTTP成功路径返回规范收据；失败状态、未结束、账号缺失、凭据不唯一/来源错误、请求scope缺失/模型空、错误attempt种类、截断及未知版本均拒绝。`go test -p 1 -tags unit ./internal/pkg/requesttiming -run '^TestDeriveProviderUsageReceiptRequiresFinalSuccessfulScope$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming 0.777s`。该项仅证明收据提取规则，不替代新建的上游组SQL读模型集成测试。
+- 宿主拒绝删除本轮编译产物，保留路径 `C:\Users\Administrator\AppData\Local\Temp\sub2api-upstream-operations-integration.test.exe`（226101760字节），无运行进程持有；不改用移动/其他工具绕过。恢复隔离PostgreSQL/Redis夹具并由宿主释放此临时文件前，D7.4-E2仍为partial。未运行CI、未发送模型/媒体请求、未变更生产。
+
+## 2026-12-12 — D7.4-E2 隔离读模型集成通过与生产续核
+
+- 在本机 Docker Testcontainers 提供的隔离 PostgreSQL 18.1/Redis 8.4 上重跑：`go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsSourceUsageSeparatesLocalAndSupplierGroups$' -count=1 -timeout=5m` → `ok github.com/Wei-Shaw/sub2api/internal/repository 18.231s`。隔离 fixture 中的真实供应组收据/本地销售组分离断言通过；此前“测试体未运行”的状态已解除。未连接生产/其他项目数据库，未跑CI或模型/媒体请求。
+- 当前公网只读 GET `/health`=200（0.476489s）、`/login`=200（0.293797s）。这只证明入口可响应，不能证明版本、迁移或已登录业务流程。
+- 当前 `hk2` SSH 续核：直连被重置，SOCKS 路由在 SSH banner 断开；jump 路由因未登记跳板而没有执行。此次未取得生产SQL结果。上一条成功SQL仍是唯一生产数据库证据（当时409未应用、来源站点/组/成员表为空），不推断为当前状态；生产版本及供应组映射需等 SSH 通路恢复后再核。PR18审核/合并与发布仍未执行。
+- 临时编译产物仍在 `C:\Users\Administrator\AppData\Local\Temp\sub2api-upstream-operations-integration.test.exe`；本次只读核验大小226100736字节，之前记录的226101760字节为旧快照。宿主此前拒绝删除，遵守拒绝且不改用其他方式绕过。D7.4-E2整体仍partial：读模型集成已过，真实生产上游组关联尚未验收。
+
+## 2026-12-12 — 回收 D7.4-E2 失败运行的 Testcontainers 残留
+
+- 按已记录的失败运行身份复核容器 `096356fe6d886150f7c2029792270b140bbd8d4bdc40321c7a0b1321a8c2550e`：Testcontainers Go标签、创建时间 `2026-12-12T12:36:20Z`、状态 `created`（从未启动），镜像 `postgres:18.1-alpine3.23`。其匿名卷 `48543d7be89fff2ccada9629b02e1b20ecf65736a6215efff0d63c798bbc2d8a` 仅被此容器引用，Docker报告0B；没有业务数据或运行消费者。
+- 仅执行 `docker rm -v 096356fe6d886150f7c2029792270b140bbd8d4bdc40321c7a0b1321a8c2550e`；退出0。随后 `docker inspect` 与 `docker volume inspect` 均确认对象不存在。其他测试容器、镜像、共享缓存及运行服务未触碰；本次Docker记录可回收容器/卷空间为0B。Temp集成EXE仍受宿主删除拒绝保护，未尝试绕过。
+
+## 2026-12-12 — D7.4-E2.1 管理员HTTP供应组正向读回
+
+- 补充一个外部包隔离集成测试，沿真实 handler → 管理 service → PostgreSQL 查询路径建立供应商请求收据/账单与本地销售组，断言管理员快照只返回收据核对出的供应组号；超出 JS 安全整数范围的ID仍为精确字符串，不能输出本地销售组号或凭据。测试仅造隔离数据，不改运行代码、生产数据或发模型/媒体请求。
+- 验证：`go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup$' -count=1 -timeout=5m` → `ok github.com/Wei-Shaw/sub2api/internal/repository 11.488s`；`gofmt`、`git diff --check`退出0。TestMain/Testcontainers正常回收本次容器；盘点未发现本次新增容器，之前创建的其他任务容器未触碰。
+- 今生产公网只读 `/health`、`/login`均200。`hk2`直连检查报 `Timeout opening channel`；已登记 `grass` 主机身份检查通过，但 `hk2` 保存记录的 `jump_alias` 为空，按server-access既定流程不能从普通主机清单自动挑跳板；显式jump调用返回 `Expected one registered host for ''; found 0`。没有再改主机凭据/路由或执行生产SQL。版本、409迁移和来源站点/组当前数据仍待为hk2配置经确认的跳板映射后只读核验；此前生产SQL只能作为历史快照。

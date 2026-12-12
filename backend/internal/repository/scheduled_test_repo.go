@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // --- Plan Repository ---
@@ -496,13 +497,16 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
    AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id=account_id AND type IN ('oauth','apikey'))
    AND ($8::timestamptz IS NULL OR last_run_at IS NULL OR last_run_at < $8 OR pelican_config->'quality'->>'action'='remove_models' OR jsonb_typeof(pelican_config->'availability')='object')))
  AND (NOT $9 OR (jsonb_typeof(pelican_config->'availability')='object' AND next_run_at > clock_timestamp()))
- AND (running_until IS NULL OR running_until < $2) AND updated_at = $5 AND next_run_at = $6
+ AND $3::timestamptz > clock_timestamp()
+ AND (running_until IS NULL OR running_until <= clock_timestamp()) AND updated_at = $5 AND next_run_at = $6
  AND NOT EXISTS (SELECT 1 FROM account_quality_states rest WHERE rest.plan_id=scheduled_test_plans.id
  AND COALESCE((pelican_config->'quality'->>'retest_rest_minutes')::int,0)>0
  AND (rest.state->>'retest_after')::timestamptz>$2)
  AND EXISTS (SELECT 1 FROM accounts WHERE accounts.id = account_id AND deleted_at IS NULL)
+	-- Connectivity and configured probes consume the same account lease. A
+	-- NULL configuration changes execution, not ownership of an active call.
  AND NOT EXISTS (SELECT 1 FROM scheduled_test_plans other WHERE other.account_id = scheduled_test_plans.account_id
- AND other.id <> scheduled_test_plans.id AND other.pelican_config IS NOT NULL AND other.running_until > $2)
+	AND other.id <> scheduled_test_plans.id AND other.running_until > clock_timestamp())
  RETURNING manual_quality_run,manual_quality_run_id`, plan.ID, now, until, next, plan.UpdatedAt, plan.NextRunAt, plan.TriggerSource == "upstream_5xx", plan.TriggerObservedAt, plan.TriggerSource == service.AvailabilityCoverageSource, plan.ManualQualityRun, plan.ManualQualityRunID).Scan(&manualQualityRun, &manualQualityRunID)
 	claimed := err == nil
 	if err != nil && err != sql.ErrNoRows {
@@ -557,6 +561,18 @@ func (r *scheduledTestPlanRepository) ClaimPelican(ctx context.Context, plan *se
 	if claimed && plan.PelicanConfig != nil && plan.PelicanConfig.Quality != nil && plan.PelicanConfig.Quality.OAuth401MaxRounds > 0 {
 		if err := claimQualityOAuth401Tx(ctx, tx, plan, until); err != nil {
 			return false, err
+		}
+	}
+	if claimed {
+		// Row/account locks and private claim writes may outlive the requested
+		// lease. Recheck with the database clock before publishing any ownership.
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM scheduled_test_plans
+ WHERE id=$1 AND running_until=$2 AND running_until>clock_timestamp())`, plan.ID, until).Scan(&active); err != nil {
+			return false, err
+		}
+		if !active {
+			return false, nil // Roll back the entire claim, including its markers.
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -662,13 +678,25 @@ func (r *scheduledTestResultRepository) GetResult(ctx context.Context, planID, r
 }
 
 type scheduledTestResultRead struct {
-	result       *service.ScheduledTestResult
-	ruleVersion  time.Time
-	ruleEnabled  bool
-	round        qualityMeasurementRoundRead
-	route        *qualityRouteRead
-	faultVersion int64
+	probeLatest       bool
+	probeRunningUntil sql.NullTime
+	result            *service.ScheduledTestResult
+	ruleVersion       time.Time
+	ruleEnabled       bool
+	round             qualityMeasurementRoundRead
+	route             *qualityRouteRead
+	faultVersion      int64
 }
+
+// Source history and current-evidence readers share the same frozen-speed
+// selector. Omitted values may use the owning plan; explicit unknown values
+// remain candidates so a malformed newer attempt cannot uncover an old pass.
+const monitoringProbeResultSpeedPredicate = `(NOT $4 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'')=$5 OR COALESCE(r.pelican_config#>>$6,p.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(COALESCE(r.pelican_config#>$6,p.pelican_config#>$6))<>'string')`
+
+// An existing frozen input with no capability is legacy text. Only an early
+// result without any frozen input may inherit the owning plan's selector.
+const monitoringProbeResultCacheConfig = `(CASE WHEN r.pelican_config?'cache_probe' THEN r.pelican_config->'cache_probe' ELSE p.pelican_config->'cache_probe' END)`
+const monitoringProbeResultCapabilityPredicate = `(NOT $7 OR COALESCE(NULLIF(` + monitoringProbeResultCacheConfig + `->>'capability',''),'text')=$8 OR COALESCE(NULLIF(` + monitoringProbeResultCacheConfig + `->>'capability',''),'text') NOT IN ('text','client_function') OR jsonb_typeof(` + monitoringProbeResultCacheConfig + `)<>'object' OR jsonb_typeof(` + monitoringProbeResultCacheConfig + `->'capability')<>'string')`
 
 // Shared by the original detail endpoint and the source read model. The caller
 // owns the read-only snapshot and evaluates after its final authoritative read.
@@ -722,13 +750,47 @@ func readScheduledTestResultInTx(ctx context.Context, tx *sql.Tx, planID, result
 		}
 	}
 	var route *qualityRouteRead
-	if out.PelicanConfig != nil && (out.PelicanConfig.QualityMeasurement != nil || out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind) {
+	probeLatest := false
+	var probeRunningUntil sql.NullTime
+	if out.PelicanConfig != nil && (out.PelicanConfig.QualityMeasurement != nil || out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind || out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind || out.PelicanConfig.QuestionKind == service.ModelTraceQuestionKind) {
 		route, err = readQualityRoute(ctx, tx, accountID, out, routeJSON)
 		if err != nil {
 			return nil, err
 		}
 	}
-	return &scheduledTestResultRead{result: out, ruleVersion: ruleVersion, ruleEnabled: ruleEnabled, round: round, route: route, faultVersion: faultVersion}, nil
+	if out.PelicanConfig != nil && (out.PelicanConfig.QuestionKind == service.ModelTraceQuestionKind || out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind) {
+		capability, cache := "text", out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind && out.PelicanConfig.CacheProbe != nil
+		if cache && out.PelicanConfig.CacheProbe != nil && out.PelicanConfig.CacheProbe.Capability != "" {
+			capability = out.PelicanConfig.CacheProbe.Capability
+		}
+		speed, nativeMessages := out.PelicanConfig.MessagesSpeed, out.PelicanConfig.MessagesSpeed != ""
+		path := []string{"messages_speed"}
+		if cfg := out.PelicanConfig; cfg.QuestionKind == service.UpstreamCacheQuestionKind && cfg.CacheProbe != nil {
+			speed, path = cfg.CacheProbe.Speed, []string{"cache_probe", "speed"}
+			if run := cfg.CacheProbeResult; run != nil && len(run.Rounds) > 0 && run.Rounds[0].Scope != nil {
+				nativeMessages = run.Rounds[0].Scope.Protocol == "messages_http"
+			}
+		} else if run := cfg.ModelTraceResult; run != nil && run.Scope != nil {
+			nativeMessages = run.Scope.Protocol == "messages_http"
+		}
+		// Failures may precede a full result snapshot. Resolve an omitted
+		// selector from that plan instead of treating it as unspecified speed;
+		// explicit invalid JSON values remain conservative across all scopes.
+		var latestID int64
+		if err = tx.QueryRowContext(ctx, `SELECT r.id,(SELECT max(active.running_until) FROM scheduled_test_plans active
+ WHERE active.account_id=$1 AND active.model_id=$3 AND active.pelican_config->>'question_kind'=$2
+ AND (NOT $4 OR COALESCE(active.pelican_config#>>$6,'')=$5 OR COALESCE(active.pelican_config#>>$6,'') NOT IN ('','standard','fast') OR jsonb_typeof(active.pelican_config#>$6)<>'string')
+ AND (NOT $7 OR COALESCE(NULLIF(active.pelican_config#>>'{cache_probe,capability}',''),'text')=$8 OR COALESCE(NULLIF(active.pelican_config#>>'{cache_probe,capability}',''),'text') NOT IN ('text','client_function') OR jsonb_typeof(active.pelican_config#>'{cache_probe,capability}')<>'string'))
+ FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
+ WHERE p.account_id=$1 AND r.pelican_config->>'question_kind'=$2 AND r.pelican_config->>'model_id'=$3
+ AND `+monitoringProbeResultSpeedPredicate+`
+ AND `+monitoringProbeResultCapabilityPredicate+`
+ ORDER BY r.started_at DESC,r.id DESC LIMIT 1`, accountID, out.PelicanConfig.QuestionKind, out.PelicanConfig.ModelID, nativeMessages, speed, pq.Array(path), cache, capability).Scan(&latestID, &probeRunningUntil); err != nil {
+			return nil, err
+		}
+		probeLatest = latestID == out.ID
+	}
+	return &scheduledTestResultRead{result: out, ruleVersion: ruleVersion, ruleEnabled: ruleEnabled, round: round, route: route, faultVersion: faultVersion, probeLatest: probeLatest, probeRunningUntil: probeRunningUntil}, nil
 }
 
 func (read *scheduledTestResultRead) assess(at time.Time) *service.ScheduledTestResult {
@@ -741,6 +803,22 @@ func (read *scheduledTestResultRead) assess(at time.Time) *service.ScheduledTest
 	}
 	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.ToolCallQuestionKind {
 		out.ToolCallValidity = service.AssessToolCallProbeValidity(out, read.ruleVersion, read.ruleEnabled, at, read.route.assess(at))
+	}
+	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.UpstreamCacheQuestionKind {
+		out.CacheProbeValidity = service.AssessUpstreamCacheProbeValidity(out, read.ruleVersion, read.ruleEnabled, at, read.route.assess(at))
+		if !read.probeLatest {
+			out.CacheProbeValidity.State, out.CacheProbeValidity.Reason, out.CacheProbeValidity.ValidUntil = "unknown", "measurement_superseded", nil
+		} else if read.probeRunningUntil.Valid && at.Before(read.probeRunningUntil.Time) {
+			out.CacheProbeValidity.State, out.CacheProbeValidity.Reason, out.CacheProbeValidity.ValidUntil = "unknown", "measurement_running", nil
+		}
+	}
+	if out.PelicanConfig != nil && out.PelicanConfig.QuestionKind == service.ModelTraceQuestionKind {
+		out.ModelTraceValidity = service.AssessModelTraceProbeValidity(out, read.ruleVersion, read.ruleEnabled, at, read.route.assess(at))
+		if !read.probeLatest {
+			out.ModelTraceValidity.State, out.ModelTraceValidity.Reason, out.ModelTraceValidity.ValidUntil = "unknown", "measurement_superseded", nil
+		} else if read.probeRunningUntil.Valid && at.Before(read.probeRunningUntil.Time) {
+			out.ModelTraceValidity.State, out.ModelTraceValidity.Reason, out.ModelTraceValidity.ValidUntil = "unknown", "measurement_running", nil
+		}
 	}
 	return out
 }

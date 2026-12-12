@@ -24,6 +24,7 @@ const (
 	availabilityResponsesOutputScopeVersion = 3
 	availabilityResponsesTextScopeVersion   = 4
 	availabilityClientFunctionScopeVersion  = 5
+	availabilityMessagesSpeedScopeVersion   = 6
 )
 
 // AvailabilityRequestScope describes only observed wire capabilities. It stores
@@ -43,6 +44,7 @@ type AvailabilityRequestScope struct {
 	ThinkingMode            string `json:"thinking_mode,omitempty"`
 	ThinkingBudget          int64  `json:"thinking_budget,omitempty"`
 	ProtocolOptions         string `json:"protocol_options,omitempty"`
+	Speed                   string `json:"speed,omitempty"`
 	// Stored separately inside the repository's private state, never in API or history JSON.
 	ConnectionScope string `json:"-"`
 }
@@ -115,12 +117,12 @@ func availabilitySingleAuthorization(request *http.Request) (string, bool) {
 // Upstream identity is compared only during this request. Values never enter a
 // scope or its persisted option digest; missing credentials remain distinct
 // from empty or ambiguous headers, including differently cased duplicates.
-func availabilityRequestIdentity(request *http.Request) ([7]string, bool) {
-	var identity [7]string
+func availabilityRequestIdentity(request *http.Request) ([8]string, bool) {
+	var identity [8]string
 	if request == nil {
 		return identity, false
 	}
-	for index, name := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Chatgpt-Account-Id", "X-Openai-Account-Id", "OpenAI-Organization", "OpenAI-Project"} {
+	for index, name := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Chatgpt-Account-Id", "X-Openai-Account-Id", "OpenAI-Organization", "OpenAI-Project", APIKeyGroupHeader} {
 		var values []string
 		for key, value := range request.Header {
 			if strings.EqualFold(key, name) {
@@ -128,11 +130,14 @@ func availabilityRequestIdentity(request *http.Request) ([7]string, bool) {
 			}
 		}
 		if len(values) > 1 || len(values) == 1 && values[0] == "" {
-			return [7]string{}, false
+			return [8]string{}, false
 		}
 		if len(values) == 1 {
 			identity[index] = values[0]
 		}
+	}
+	if _, err := ParseAPIKeyRequestGroup(request.Header); err != nil {
+		return [8]string{}, false
 	}
 	return identity, true
 }
@@ -432,6 +437,11 @@ func availabilityMessagesScope(request *http.Request, fields map[string]gjson.Re
 	for name, value := range fields {
 		switch name {
 		case "model", "messages", "stream", "service_tier", "max_tokens", "temperature", "top_p", "top_k", "metadata", "stop_sequences":
+		case "speed":
+			if value.Type != gjson.String || value.String() != "fast" && value.String() != "standard" {
+				return nil
+			}
+			scope.Speed, scope.Version = value.String(), availabilityMessagesSpeedScopeVersion
 		case "system":
 			if !requesttiming.PlainTextContent(value, true) {
 				return nil
@@ -607,7 +617,7 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 	if observation == nil || trace.Number() == 0 {
 		return func(*http.Response) {}
 	}
-	observation.scope, observation.scopeAttempt, observation.semanticStatus, observation.route, observation.reportedModel = nil, trace.Number(), 0, nil, nil
+	observation.scope, observation.scopeAttempt, observation.semanticStatus, observation.route, observation.identityRoute, observation.reportedModel = nil, trace.Number(), 0, nil, nil, nil
 	identity, valid := availabilityRequestIdentity(request)
 	if !valid {
 		return func(*http.Response) {}
@@ -618,7 +628,11 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 		return func(*http.Response) {}
 	}
 	method, host, address := request.Method, request.Host, request.URL.String()
-	route := qualityRouteForRequest(account, request, proxy)
+	identityRoute := configuredAPIKeyRouteForRequest(account, request, proxy)
+	route := identityRoute
+	if _, cacheProbe := request.Context().Value(upstreamCacheProbeKey{}).(*upstreamCacheProbeRuntime); !cacheProbe && (account == nil || !account.IsOpenAI()) {
+		route = nil // Do not expand quality's supported protocol contract.
+	}
 	return func(response *http.Response) {
 		if response == nil || response.Request == nil {
 			return
@@ -651,6 +665,55 @@ func observeAvailabilityProbeRequest(request *http.Request, trace *requesttiming
 		if err == nil && closeErr == nil && bytes.Equal(sent, payload) && actualScope != nil && *scope == *actualScope {
 			observation.scope = scope
 			observation.route = route
+			observation.identityRoute = identityRoute
 		}
 	}
+}
+
+// Round-trip detached text metadata through the original native parser. The
+// immutable options digest comes from an actual capture, not reconstructed
+// headers; this function validates shape and grants no route/price authority.
+func availabilityEvidenceScopeShapeKnown(scope AvailabilityRequestScope) bool {
+	if scope.Protocol == "gemini_http" {
+		return availabilityGeminiEvidenceScopeShapeKnown(scope)
+	}
+	if scope.Protocol != "messages_http" {
+		return billingApplicabilityScopeShapeKnown(scope)
+	}
+	options, err := hex.DecodeString(scope.ProtocolOptions)
+	if err != nil || len(options) != 32 || len(scope.ProtocolOptions) != 64 || strings.ToLower(scope.ProtocolOptions) != scope.ProtocolOptions ||
+		scope.ThinkingMode != "enabled" && scope.ThinkingBudget != 0 {
+		return false
+	}
+	body := map[string]any{"model": scope.Model, "stream": scope.Stream, "messages": []any{map[string]any{"role": "user", "content": "scope"}}}
+	if scope.Speed != "" {
+		body["speed"] = scope.Speed
+	}
+	if scope.ServiceTier != "unspecified" {
+		body["service_tier"] = scope.ServiceTier
+	}
+	if scope.ReasoningEffort != "unspecified" {
+		body["output_config"] = map[string]any{"effort": scope.ReasoningEffort}
+	}
+	if scope.ThinkingMode != "" {
+		thinking := map[string]any{"type": scope.ThinkingMode}
+		if scope.ThinkingMode == "enabled" {
+			thinking["budget_tokens"] = scope.ThinkingBudget
+		}
+		body["thinking"] = thinking
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return false
+	}
+	request, err := http.NewRequest(http.MethodPost, "https://scope.invalid/v1/messages", nil)
+	if err != nil {
+		return false
+	}
+	parsed := availabilityScopeForRequest(request, payload)
+	if parsed == nil {
+		return false
+	}
+	parsed.ProtocolOptions = scope.ProtocolOptions
+	return *parsed == scope
 }

@@ -95,19 +95,49 @@ function billingScopes() {
 }
 
 function periodicSites() {
-  return { version: 1, scope: 'billing_and_v1', sites: 2, billing_requests_per_day: 96,
+  return { version: 2, scope: 'billing_v1_and_scheduled', sites: 2, billing_requests_per_day: 96,
     active_model_requests_per_day: 1440, origin_ping_requests_per_day: 1440,
     max_requests_per_day: 1536, site_day_capacity: 1440, over_limit_sites: 1,
-    unresolved_billing_targets: 0, unresolved_active_targets: 1 }
+    unresolved_billing_targets: 0, unresolved_active_targets: 1, unresolved_scheduled_targets: 0,
+    scheduled_requests_per_day: 0 }
 }
 
 function periodicCredentials() {
-  return { version: 1, scope: 'billing_and_v1', credential_groups: 2, new_api_authorization_groups: 1,
+  return { version: 2, scope: 'billing_v1_and_scheduled', credential_groups: 2, new_api_authorization_groups: 1,
     billing_attributions_per_day: 96, active_model_attributions_per_day: 1440,
     origin_ping_attributions_per_day: 1440, max_attributions_per_day: 2976,
     key_day_capacity: 2880, over_limit_credential_groups: 1,
-    unresolved_billing_targets: 0, unresolved_active_targets: 1 }
+    unresolved_billing_targets: 0, unresolved_active_targets: 1, unresolved_scheduled_targets: 0,
+    scheduled_attributions_per_day: 0 }
 }
+
+describe('scheduled site and credential coverage', () => {
+  it.each(['en', 'zh'])('includes scheduled contributions and unresolved plans in %s', async locale => {
+    api.getMonitoringProbeBudget.mockResolvedValue({ ...summary(), coverage: { ...coverage(),
+      periodic_sites: { ...periodicSites(), version: 2, scope: 'billing_v1_and_scheduled',
+        scheduled_requests_per_day: 240, unresolved_scheduled_targets: 2 },
+      periodic_credentials: { ...periodicCredentials(), version: 2, scope: 'billing_v1_and_scheduled',
+        scheduled_attributions_per_day: 240, unresolved_scheduled_targets: 3 } } })
+    const wrapper = await open(locale)
+    expect(wrapper.get('[data-testid="periodic-sites-contributions"]').text()).toContain('96 / 1440 / 1440 / 240')
+    expect(wrapper.get('[data-testid="periodic-credentials-contributions"]').text()).toContain('96 / 1440 / 1440 / 240')
+    expect(wrapper.get('[data-testid="periodic-sites-contributions"]').text()).toContain(locale === 'zh' ? '定时检测（含已确认判题）' : 'scheduled checks (including confirmed graders)')
+    expect(wrapper.get('[data-testid="periodic-credentials-contributions"]').text()).toContain(locale === 'zh' ? '定时检测（含已确认判题）' : 'scheduled checks (including confirmed graders)')
+    expect(wrapper.get('[data-testid="probe-budget-periodic-sites"]').text()).toContain(locale === 'zh' ? '未完全归属计划 2' : '2 incompletely attributed plans')
+    expect(wrapper.get('[data-testid="probe-budget-periodic-credentials"]').text()).toContain(locale === 'zh' ? '未完全归属计划 3' : '3 incompletely attributed plans')
+    expect(wrapper.get('[data-testid="probe-budget-periodic-sites"]').text()).toContain(locale === 'zh' ? 'JEV按完整Key池' : 'JEV uses its complete key pool')
+    expect(wrapper.get('[data-testid="probe-budget-periodic-credentials"]').text()).toContain(locale === 'zh' ? '逐Key地址跟随原配置' : 'per-key URLs from the same config')
+  })
+
+  it('does not present the old billing/V1 scope as scheduled coverage', async () => {
+    api.getMonitoringProbeBudget.mockResolvedValue({ ...summary(), coverage: { ...coverage(),
+      periodic_sites: { ...periodicSites(), version: 1, scope: 'billing_and_v1' },
+      periodic_credentials: { ...periodicCredentials(), version: 1, scope: 'billing_and_v1' } } })
+    const wrapper = await open()
+    expect(wrapper.find('[data-testid="periodic-sites-capacity"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="periodic-credentials-capacity"]').exists()).toBe(false)
+  })
+})
 
 describe('periodic shared-credential coverage', () => {
   it.each(['en', 'zh'])('shows safe final-credential lower bounds and conclusions in %s', async locale => {
@@ -115,7 +145,7 @@ describe('periodic shared-credential coverage', () => {
       ...periodicCredentials(), key: 'PRIVATE_KEY', ciphertext: 'PRIVATE_CIPHER', source: 'PRIVATE_FINGERPRINT' } } })
     const wrapper = await open(locale)
     const panel = wrapper.get('[data-testid="probe-budget-periodic-credentials"]')
-    expect(panel.text()).toContain(locale === 'zh' ? '倍率与 V1：共享凭据日下界' : 'Billing and V1: shared-credential daily lower bounds')
+    expect(panel.text()).toContain(locale === 'zh' ? '已知周期检测：共享凭据日下界' : 'Known periodic checks: shared-credential daily lower bounds')
     expect(panel.get('[data-testid="periodic-credentials-verdict"]').text()).toContain(locale === 'zh' ? '已证明存在共享凭据超限' : 'Proven shared-credential shortfall')
     expect(panel.get('[data-testid="periodic-credentials-capacity"]').text()).toContain('2976 / 2880')
     expect(panel.get('[data-testid="periodic-credentials-contributions"]').text()).toContain('96 / 1440 / 1440')
@@ -125,7 +155,8 @@ describe('periodic shared-credential coverage', () => {
     expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toContain('69456')
   })
 
-  it.each([undefined, { ...periodicCredentials(), version: 2 }, { ...periodicCredentials(), scope: 'fleet' },
+  it.each([undefined, { ...periodicCredentials(), version: 3 },
+    { ...periodicCredentials(), scheduled_attributions_per_day: undefined }, { ...periodicCredentials(), unresolved_scheduled_targets: -1 }, { ...periodicCredentials(), scope: 'fleet' },
     { ...periodicCredentials(), credential_groups: -1 }, { ...periodicCredentials(), over_limit_credential_groups: 3 },
     { ...periodicCredentials(), new_api_authorization_groups: 3 }, { ...periodicCredentials(), origin_ping_attributions_per_day: 1.5 },
     { ...periodicCredentials(), max_attributions_per_day: 0 }, { ...periodicCredentials(), over_limit_credential_groups: 0 }])('keeps missing or malformed credential evidence unknown: %j', async credentials => {
@@ -172,7 +203,7 @@ describe('periodic shared-site coverage', () => {
       ...periodicSites(), site: 'PRIVATE_PERIODIC_SITE', key: 'PRIVATE_PERIODIC_KEY' } } })
     const wrapper = await open(locale)
     const panel = wrapper.get('[data-testid="probe-budget-periodic-sites"]')
-    expect(panel.text()).toContain(locale === 'zh' ? '倍率与 V1：共享站点日下界' : 'Billing and V1: shared-site daily lower bounds')
+    expect(panel.text()).toContain(locale === 'zh' ? '已知周期检测：共享站点日下界' : 'Known periodic checks: shared-site daily lower bounds')
     expect(panel.get('[data-testid="periodic-sites-verdict"]').text()).toContain(locale === 'zh' ? '已证明存在共享站点超限' : 'Proven shared-site shortfall')
     expect(panel.get('[data-testid="periodic-sites-capacity"]').text()).toContain('1536 / 1440')
     expect(panel.get('[data-testid="periodic-sites-contributions"]').text()).toContain('96')
@@ -184,7 +215,8 @@ describe('periodic shared-site coverage', () => {
     expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toContain('69456')
   })
 
-  it.each([undefined, { ...periodicSites(), version: 2 }, { ...periodicSites(), scope: 'fleet' },
+  it.each([undefined, { ...periodicSites(), version: 3 },
+    { ...periodicSites(), scheduled_requests_per_day: undefined }, { ...periodicSites(), unresolved_scheduled_targets: -1 }, { ...periodicSites(), scope: 'fleet' },
     { ...periodicSites(), sites: -1 }, { ...periodicSites(), over_limit_sites: 3 },
     { ...periodicSites(), active_model_requests_per_day: 1.5 }])('keeps missing or malformed periodic scope evidence unknown: %j', async sites => {
     api.getMonitoringProbeBudget.mockResolvedValue({ ...summary(), coverage: { ...coverage(), periodic_sites: sites } })
@@ -291,6 +323,159 @@ function responsesRuntime() {
     lifecycle_timeout_seconds: 30, http_timeout_seconds: 15,
     last_started_at: '2026-11-19T11:59:59Z', last_finished_at: '2026-11-19T11:59:58Z' }
 }
+
+describe('OpenCode runtime observation', () => {
+  it.each(['en', 'zh'])('renders its own observed scan without borrowing Ollama or estimating demand in %s', async locale => {
+    const runtime = { ...ollamaRuntime(), instance_id: 'fixture-opencode', active_refreshes: 1 }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), coverage: { ...coverage(), opencode_usage: runtime } })
+    const wrapper = await open(locale)
+    const panel = wrapper.get('[data-testid="probe-budget-opencode-runtime"]')
+    expect(panel.text()).toContain('fixture-opencode')
+    expect(panel.get('[data-testid="opencode-runtime-state"]').text()).toBe(locale === 'zh' ? '运行中' : 'Running')
+    expect(panel.get('[data-testid="opencode-runtime-scan"]').text()).toContain(locale === 'zh' ? '2 个到期凭据组' : '2 due credential groups')
+    expect(panel.get('[data-testid="opencode-runtime-active"]').text()).toContain(locale === 'zh' ? '不是物理调用数' : 'not physical calls')
+    expect(panel.find('[data-testid="ollama-runtime-queue"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="ollama-runtime-state"]').text()).toBe(locale === 'zh' ? '未知' : 'Unknown')
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('69456 / 80000')
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+    api.previewMonitoringProbeCoverage.mockResolvedValue({ ...coverage(), opencode_usage: runtime })
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="probe-budget-opencode-runtime"]').text()).toContain('fixture-opencode')
+  })
+
+  it.each(['en', 'zh'])('keeps absent, future, wrong-scope and malformed OpenCode observations unknown in %s', async locale => {
+    for (const runtime of [undefined, { ...ollamaRuntime(), version: 2 }, { ...ollamaRuntime(), scope: 'fleet' },
+      { ...ollamaRuntime(), observed_at: 'invalid' }]) {
+      api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), coverage: { ...coverage(), opencode_usage: runtime, ollama_usage: ollamaRuntime() } })
+      const wrapper = await open(locale)
+      const panel = wrapper.get('[data-testid="probe-budget-opencode-runtime"]')
+      expect(panel.get('[data-testid="opencode-runtime-state"]').text()).toBe(locale === 'zh' ? '未知' : 'Unknown')
+      expect(panel.find('[data-testid="opencode-runtime-scan"]').exists()).toBe(false)
+      expect(panel.find('[data-testid="opencode-runtime-active"]').exists()).toBe(false)
+      expect(panel.text()).not.toContain('fixture-ollama')
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['en', 'zh'])('distinguishes completed zero, bounded scan and failed inventory in %s', async locale => {
+    for (const [state, candidates, groups, limited] of [
+      ['observed', 0, 0, false], ['observed', 20, 12, true], ['inventory_unavailable', null, null, null],
+      ['settings_unavailable', null, null, null], ['not_leader', null, null, null], ['coordination_unavailable', null, null, null],
+    ] as const) {
+      const runtime = ollamaRuntime()
+      runtime.last_scan = { ...runtime.last_scan, state, candidates, due_groups: groups, limit_reached: limited }
+      api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), coverage: { ...coverage(), opencode_usage: runtime } })
+      const wrapper = await open(locale)
+      const panel = wrapper.get('[data-testid="probe-budget-opencode-runtime"]')
+      if (state === 'observed') {
+        expect(panel.get('[data-testid="opencode-runtime-scan"]').text()).toContain(locale === 'zh' ? `${candidates} 个候选` : `${candidates} candidates`)
+        if (limited) expect(panel.text()).toContain(locale === 'zh' ? '达到单次上限' : 'Reached the per-scan limit')
+      } else expect(panel.find('[data-testid="opencode-runtime-scan"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  })
+
+  it.each([-1, 1.5, 5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])('does not fabricate in-flight counts from %s', async active => {
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), coverage: { ...coverage(), opencode_usage: { ...ollamaRuntime(), active_refreshes: active } } })
+    const wrapper = await open('en')
+    expect(wrapper.find('[data-testid="opencode-runtime-active"]').exists()).toBe(false)
+  })
+
+  it('withdraws OpenCode runtime on an edited draft and failed refresh, then restores it from the new response', async () => {
+    const response = { ...summary(), coverage: { ...coverage(), opencode_usage: { ...ollamaRuntime(), instance_id: 'opencode-before' } } }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce(response)
+    const wrapper = await open('en')
+    expect(wrapper.get('[data-testid="probe-budget-opencode-runtime"]').text()).toContain('opencode-before')
+    await wrapper.get('#probe-budget-requests_per_day').setValue(100001)
+    expect(wrapper.find('[data-testid="probe-budget-opencode-runtime"]').exists()).toBe(false)
+    api.getMonitoringProbeBudget.mockRejectedValueOnce(new Error('fixture refresh failed'))
+    await wrapper.get('[data-testid="probe-budget-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="probe-budget-opencode-runtime"]').exists()).toBe(false)
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...response, coverage: { ...coverage(), opencode_usage: { ...ollamaRuntime(), instance_id: 'opencode-after', last_scan: null } } })
+    await wrapper.get('[data-testid="probe-budget-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="probe-budget-opencode-runtime"]').text()).toContain('opencode-after')
+    expect(wrapper.find('[data-testid="opencode-runtime-scan"]').exists()).toBe(false)
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+  })
+})
+
+describe('candidate joint capacity', () => {
+  const dimension = () => ({ evaluated_targets: 2, unresolved_targets: 0, cohorts: 1, candidate_buckets: 2,
+    minimum_requests_per_day: 4320, assignable_requests_per_day: 2880, shortfall_requests_per_day: 1440, bounded: false })
+  const joint = () => ({ version: 1, scope: 'scheduled_choices_v1', sites: dimension(), shared_keys: dimension() })
+  it.each(['en', 'zh'])('shows shortage numbers and backend save refusal in %s', async locale => {
+    api.previewMonitoringProbeCoverage.mockResolvedValue({ ...coverage(), can_save: false,
+      blocking_reasons: ['candidate_site_capacity', 'candidate_key_capacity'], candidate_capacity: joint() })
+    const wrapper = await open(locale)
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    const panel = wrapper.get('[data-testid="probe-budget-candidate-capacity"]')
+    expect(panel.get('[data-testid="candidate-sites-verdict"]').text()).toContain(locale === 'zh' ? '总容量不足' : 'capacity shortfall')
+    expect(panel.get('[data-testid="candidate-shared_keys-values"]').text()).toContain('4320 / 2880 / 1440')
+    expect(panel.text()).not.toContain('scheduled_choices_v1')
+    await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+  })
+  it.each(['en', 'zh'])('separates partial, bounded and no-shortfall results in %s', async locale => {
+    for (const state of ['partial', 'bounded', 'no shortfall']) {
+      const result = joint()
+      result.sites.assignable_requests_per_day = 4320
+      result.sites.shortfall_requests_per_day = 0
+      if (state === 'partial') result.sites.unresolved_targets = 1
+      if (state === 'bounded') result.sites.bounded = true
+      api.previewMonitoringProbeCoverage.mockResolvedValue({ ...coverage(), candidate_capacity: result })
+      const wrapper = await open(locale)
+      await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+      await flushPromises()
+      const verdict = wrapper.get('[data-testid="candidate-sites-verdict"]').text()
+      const expected = state === 'partial' ? (locale === 'zh' ? '仍有未核' : 'Unresolved')
+        : state === 'bounded' ? (locale === 'zh' ? '计算范围受限' : 'Calculation bounded')
+          : (locale === 'zh' ? '未发现总量缺口' : 'No proven shortfall')
+      expect(verdict).toContain(expected)
+      wrapper.unmount()
+    }
+  })
+  it.each([undefined, null, { version: 2 }, { ...joint(), scope: 'future' },
+    { ...joint(), sites: { ...dimension(), shortfall_requests_per_day: -1 } },
+    { ...joint(), sites: { ...dimension(), assignable_requests_per_day: 4320 } },
+    { ...joint(), shared_keys: { ...dimension(), bounded: 'false' } }])('does not treat missing or malformed data as a pass', async value => {
+    api.previewMonitoringProbeCoverage.mockResolvedValue({ ...coverage(), candidate_capacity: value })
+    const wrapper = await open()
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="candidate-sites-values"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="probe-budget-candidate-capacity"]').text()).toContain('Unknown')
+  })
+  it.each(['en', 'zh'])('keeps unfinished capacity and shortfall unknown in %s', async locale => {
+    const result = {
+      ...joint(),
+      sites: { ...dimension(), assignable_requests_per_day: null, shortfall_requests_per_day: null, bounded: true },
+    }
+    api.previewMonitoringProbeCoverage.mockResolvedValue({ ...coverage(), candidate_capacity: result })
+    const wrapper = await open(locale)
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="candidate-sites-values"]').text()).toBe(locale === 'zh'
+      ? '4320 / 未知 / 未知' : '4320 / Unknown / Unknown')
+    expect(wrapper.get('[data-testid="candidate-sites-verdict"]').text()).toContain(locale === 'zh'
+      ? '计算范围受限' : 'Calculation bounded')
+  })
+  it('drops stale candidate evidence on edits and preview failure', async () => {
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), coverage: { ...coverage(), candidate_capacity: joint() } })
+    const wrapper = await open()
+    expect(wrapper.find('[data-testid="candidate-sites-values"]').exists()).toBe(true)
+    await wrapper.get('#probe-budget-requests_per_day').setValue('100001')
+    expect(wrapper.find('[data-testid="candidate-sites-values"]').exists()).toBe(false)
+    api.previewMonitoringProbeCoverage.mockRejectedValueOnce(new Error('fixture unavailable'))
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="candidate-sites-values"]').exists()).toBe(false)
+  })
+})
 
 describe('Shared physical probe budgets', () => {
   it.each(['en', 'zh'])('shows Responses event activity without treating exits as passes or call demand in %s', async locale => {
@@ -603,6 +788,65 @@ describe('Shared physical probe budgets', () => {
     await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
     await flushPromises()
     expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+  })
+  it.each(['en', 'zh'])('uses server two-shot state-probe demand rather than treating samples as requests in %s', async locale => {
+    const policy = { ...settings(), enabled: true, requests_per_day: 47, recovery_reserve_percent: 0 }
+    const stateProbe = { ...coverage(), billing_enabled: false, accounts: 0, new_api_accounts: 0, unresolved_accounts: 0,
+      minimum_requests_per_sweep: 0, minimum_requests_per_day: 0, minimum_sweep_batches: 0, regular_day_capacity: 47,
+      account_plans: 1, group_plans: 0, unresolved_plans: 0, scheduled_runs: 24, scheduled_samples: 24,
+      minimum_judge_requests: 0, minimum_scheduled_requests: 48, minimum_total_requests_per_day: 48,
+      enforced: true, can_save: false, blocking_reasons: ['day_capacity'], warnings: [] }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), settings: policy, coverage: stateProbe })
+    api.previewMonitoringProbeCoverage.mockResolvedValue(stateProbe)
+    const wrapper = await open(locale)
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('48 / 47')
+    expect(wrapper.get('[data-testid="probe-budget-scheduled-capacity"]').text()).toContain('24')
+    expect(wrapper.get('[data-testid="probe-budget-capacity-verdict"]').text()).toContain(locale === 'zh' ? '明确超限' : 'shortfall')
+    await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+    await wrapper.get('[id="probe-budget-requests_per_day"]').setValue(48)
+    api.previewMonitoringProbeCoverage.mockResolvedValue({ ...stateProbe, regular_day_capacity: 48, can_save: true, blocking_reasons: [] })
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('48 / 48')
+    await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateMonitoringProbeBudget).toHaveBeenCalledTimes(1)
+    expect(api.updateMonitoringProbeBudget).toHaveBeenCalledWith(expect.objectContaining({ requests_per_day: 48 }))
+    wrapper.unmount()
+  })
+
+  it.each(['en', 'zh'])('explains insufficient minute capacity even with spare daily quota and preserves recovery in %s', async locale => {
+    const policy = { ...settings(), enabled: true, requests_per_minute: 1, requests_per_day: 100000, recovery_reserve_percent: 0 }
+    const blocked = { ...coverage(), billing_enabled: false, account_plans: 1, group_plans: 0,
+      regular_minute_capacity: 1, regular_day_capacity: 100000, minimum_requests_per_day: 0,
+      scheduled_runs: 1440, scheduled_samples: 1440, minimum_judge_requests: 0,
+      minimum_scheduled_requests: 2880, minimum_total_requests_per_day: 2880, enforced: true, can_save: false,
+      blocking_reasons: ['periodic_minute_capacity'], warnings: [] }
+    api.getMonitoringProbeBudget.mockResolvedValueOnce({ ...summary(), settings: policy, coverage: blocked })
+    api.previewMonitoringProbeCoverage.mockResolvedValue(blocked)
+    const wrapper = await open(locale)
+    const reasons = wrapper.get('[data-testid="probe-budget-capacity-reasons"]')
+    expect(wrapper.get('[data-testid="probe-budget-capacity-verdict"]').element.nextElementSibling).toBe(reasons.element)
+    expect(wrapper.findAll('[data-testid="probe-budget-capacity-reasons"]')).toHaveLength(1)
+    expect(reasons.text()).toContain(locale === 'zh' ? '分钟调用额度不足' : 'Minute request capacity is too low')
+    expect(reasons.text()).not.toContain('periodic_minute_capacity')
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('2880 / 100000')
+    await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateMonitoringProbeBudget).not.toHaveBeenCalled()
+    await wrapper.get('#probe-budget-requests_per_minute').setValue(2)
+    expect(wrapper.find('[data-testid="probe-budget-capacity-reasons"]').exists()).toBe(false)
+    api.previewMonitoringProbeCoverage.mockResolvedValue({ ...blocked, regular_minute_capacity: 2, can_save: true, blocking_reasons: [] })
+    await wrapper.get('[data-testid="probe-budget-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="probe-budget-total-calls"]').text()).toBe('2880 / 100000')
+    expect(wrapper.find('[data-testid="probe-budget-capacity-reasons"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="probe-budget-save"]').trigger('click')
+    await flushPromises()
+    expect(api.updateMonitoringProbeBudget).toHaveBeenCalledTimes(1)
+    expect(api.updateMonitoringProbeBudget.mock.calls[0]?.[0]).toMatchObject({ requests_per_minute: 2, requests_per_day: 100000 })
   })
   it('keeps missing legacy schedule data unknown instead of displaying zero', async () => {
     const old = { ...coverage(), account_plans: undefined, group_plans: undefined,

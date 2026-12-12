@@ -118,6 +118,32 @@ export interface UsageDashboardSnapshotV2Response {
   groups?: GroupStat[]
 }
 
+export interface ProductModelUsageStat {
+  api_key_id: number
+  api_key_name: string | null
+  product_id: number | null
+  product_name: string | null
+  model: string
+  service_tier: string | null
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_creation_tokens: number
+  cache_read_tokens: number
+  total_tokens: number
+  user_cost: number
+}
+
+export interface ProductModelUsageParams {
+  page?: number
+  page_size?: number
+  start_date?: string
+  end_date?: string
+  api_key_id?: number
+  group_id?: number
+  model?: string
+}
+
 /**
  * List usage logs with optional filters
  * @param page - Page number (default: 1)
@@ -322,6 +348,17 @@ export async function getDashboardSnapshotV2(
   return data
 }
 
+export async function getDashboardProductModelUsage(
+  params?: ProductModelUsageParams,
+  config: { signal?: AbortSignal } = {}
+): Promise<PaginatedResponse<ProductModelUsageStat>> {
+  const { data } = await apiClient.get<PaginatedResponse<ProductModelUsageStat>>(
+    '/usage/dashboard/product-models',
+    { ...config, params }
+  )
+  return data
+}
+
 export interface BatchApiKeyUsageStats {
   api_key_id: number
   today_actual_cost: number
@@ -391,6 +428,7 @@ export const usageAPI = {
   getDashboardModels,
   getMyApiKeyDailyUsage,
   getDashboardSnapshotV2,
+  getDashboardProductModelUsage,
   getDashboardApiKeysUsage,
   // Error requests
   listMyErrorRequests,

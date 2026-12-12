@@ -114,10 +114,76 @@ type ProcurementToolCallObservation struct {
 	Validity   *ToolCallProbeValidity `json:"validity,omitempty"`
 }
 
+type ProcurementCacheProbeObservation struct {
+	Version     int                         `json:"version"`
+	Status      string                      `json:"status"`
+	ScopeStatus string                      `json:"scope_status"`
+	PlanID      int64                       `json:"plan_id,omitempty"`
+	ResultID    int64                       `json:"result_id,omitempty"`
+	StartedAt   *time.Time                  `json:"started_at,omitempty"`
+	FinishedAt  *time.Time                  `json:"finished_at,omitempty"`
+	Run         *UpstreamCacheProbeRun      `json:"run,omitempty"`
+	Validity    *UpstreamCacheProbeValidity `json:"validity,omitempty"`
+}
+
+// Behavioral consistency stays separate from answer quality and eligibility.
+// A source observation reads the original account/model history; it sends no probe.
+type ProcurementModelTraceObservation struct {
+	Version     int                      `json:"version"`
+	Status      string                   `json:"status"`
+	ScopeStatus string                   `json:"scope_status"`
+	PlanID      int64                    `json:"plan_id,omitempty"`
+	ResultID    int64                    `json:"result_id,omitempty"`
+	StartedAt   *time.Time               `json:"started_at,omitempty"`
+	FinishedAt  *time.Time               `json:"finished_at,omitempty"`
+	Run         *ModelTraceResult        `json:"run,omitempty"`
+	Validity    *ModelTraceProbeValidity `json:"validity,omitempty"`
+}
+
+func ProcurementModelTraceScopeStatus(run *ModelTraceResult, account *Account, request ProfitPreviewRequestScope) string {
+	if !modelTraceCompleteScope(run) || account == nil || account.ID != request.AccountID || run.RequestedModel != request.PublicModel || request.Scope.Model != request.PublicModel {
+		return "unknown"
+	}
+	expected, actual := request.Scope, *run.Scope
+	expected.Model = account.GetMappedModel(request.PublicModel)
+	expected.Version, actual.Version = 0, 0
+	if expected != actual {
+		return "different"
+	}
+	return "matching"
+}
+
+func ProcurementCacheProbeScopeStatus(run *UpstreamCacheProbeRun, account *Account, request ProfitPreviewRequestScope) string {
+	if run == nil || account == nil || account.ID != run.AccountID || request.AccountID != run.AccountID || request.PublicModel != run.Settings.Model || request.Scope.Model != request.PublicModel {
+		return "unknown"
+	}
+	expected := request.Scope
+	expected.Version, expected.ConnectionScope, expected.Model = 0, "", account.GetMappedModel(request.PublicModel)
+	seen := false
+	for _, round := range run.Rounds {
+		if round.Scope == nil {
+			continue
+		}
+		if !upstreamCacheProbeScopeKnown(*round.Scope) {
+			return "unknown"
+		}
+		actual := *round.Scope
+		actual.Version, actual.ConnectionScope = 0, ""
+		if actual != expected {
+			return "different"
+		}
+		seen = true
+	}
+	if seen {
+		return "matching"
+	}
+	return "unknown"
+}
+
 func ProcurementToolCallScopeCovered(scope AvailabilityRequestScope) bool {
 	return scope.Capability == "text" && billingApplicabilityScopeShapeKnown(scope) && scope.Protocol == "responses_http" && scope.Stream &&
 		scope.ServiceTier == "unspecified" && scope.ReasoningEffort == "low" && scope.IncludeEncryptedContent &&
-		scope.ReasoningSummary == "" && scope.TextVerbosity == "" && scope.ThinkingMode == "" && scope.ThinkingBudget == 0 && scope.ProtocolOptions == ""
+		scope.ReasoningSummary == "" && scope.TextVerbosity == "" && scope.ThinkingMode == "" && scope.ThinkingBudget == 0 && scope.ProtocolOptions == "" && scope.Speed == ""
 }
 
 func AssessProcurementSourceObservation(row *ProcurementSourceMapping, expected ProcurementSourceObservationSelection, request ProfitPreviewRequestScope, at time.Time) *ProcurementSourceObservation {
@@ -204,15 +270,7 @@ func AssessProcurementSourceObservation(row *ProcurementSourceMapping, expected 
 	// by the native monitoring assessors. The price declaration does not imply
 	// either stream mode was observed, nor does an excluded price block reading.
 	for _, entry := range e.Models.Entries {
-		capability := entry.Capability
-		if capability == "" {
-			capability = "text"
-		}
-		if entry.Context != "all" || entry.Model != request.Scope.Model || entry.Protocol != request.Scope.Protocol ||
-			capability != request.Scope.Capability ||
-			entry.ServiceTier != request.Scope.ServiceTier || entry.ReasoningEffort != request.Scope.ReasoningEffort ||
-			entry.ReasoningSummary != request.Scope.ReasoningSummary || entry.TextVerbosity != request.Scope.TextVerbosity ||
-			entry.IncludeEncryptedContent != request.Scope.IncludeEncryptedContent {
+		if entry.Context != "all" || !entry.matchesScope(&request.Scope) {
 			continue
 		}
 		out.State = "matching"

@@ -2,9 +2,57 @@ package requesttiming
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/transportdiag"
 )
+
+type providerReceipt struct {
+	origin, request string
+	sentAtUS        int64
+}
+
+// ProviderUsageReceipt binds the bill lookup key to one physical response.
+// Only digests and the send time are retained in the admin timing record.
+type ProviderUsageReceipt struct {
+	AccountID             int64  `json:"account_id"`
+	SentAtUS              int64  `json:"sent_at_us"`
+	OriginHash            string `json:"origin_hash"`
+	RequestHash           string `json:"request_hash"`
+	CredentialFingerprint string `json:"credential_fingerprint"`
+	ModelHash             string `json:"model_hash"`
+}
+
+func RecordProviderUsageReceipt(ctx context.Context, originHash, requestHash string, started time.Time) {
+	tr, _ := ctx.Value(attemptKey{}).(*Trace)
+	tr.update(func(a *Attempt) {
+		if a.Kind == "http" && a.EndMS == nil {
+			a.providerReceipt = &providerReceipt{origin: originHash, request: requestHash, sentAtUS: started.UnixMicro()}
+		}
+	})
+}
+
+func DeriveProviderUsageReceipt(s Snapshot) *ProviderUsageReceipt {
+	if s.Version != 1 || s.Truncated || s.FinalResponseAttempt <= 0 || len(s.Attempts) == 0 || len(s.Attempts) > 32 {
+		return nil
+	}
+	a, ok := finalContentAttempt(s)
+	if !ok || a.Kind != "http" || a.Status < 200 || a.Status >= 300 || a.Error != "" || a.EndMS == nil || a.AccountID <= 0 || a.providerReceipt == nil {
+		return nil
+	}
+	credential, request := a.UpstreamCredential, a.UpstreamRequest
+	if credential == nil || credential.Status != "observed" || credential.Source != "http_transport_handoff" ||
+		request == nil || request.Status != "observed" || request.Source != "http_transport_body" || request.Model == "" {
+		return nil
+	}
+	digest := sha256.Sum256([]byte(request.Model))
+	return &ProviderUsageReceipt{
+		AccountID: a.AccountID, SentAtUS: a.providerReceipt.sentAtUS, OriginHash: a.providerReceipt.origin,
+		RequestHash: a.providerReceipt.request, CredentialFingerprint: credential.Fingerprint, ModelHash: hex.EncodeToString(digest[:]),
+	}
+}
 
 // StartResponseAttempt observes one logical non-HTTP response, independently of
 // connection reuse or handshake/write routes. It installs no httptrace hooks.

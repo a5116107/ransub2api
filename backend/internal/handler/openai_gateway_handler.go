@@ -1040,7 +1040,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	pricingCtx = h.gatewayService.WithUpstreamBillingCandidateRequest(pricingCtx, c.Request, forwardBody)
 	c.Request = c.Request.WithContext(service.WithOpenAIEncryptedReasoningAffinity(pricingCtx, body))
-	c.Request = c.Request.WithContext(h.gatewayService.WithOpenAIEncryptedSessionBinding(c.Request.Context(), apiKey.GroupID, sessionHash))
+	c.Request = c.Request.WithContext(h.gatewayService.WithOpenAISessionBinding(c.Request.Context(), apiKey.GroupID, sessionHash))
 	c.Request = c.Request.WithContext(h.gatewayService.WithOpenAIAgentMessageRecovery(c.Request.Context(), c, body, sessionHash, forwardModel))
 	applyReadableRebuild := func(next context.Context, clean []byte) error {
 		// Keep the channel model mapping, but detach provider state atomically
@@ -1434,7 +1434,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					c.Request = c.Request.WithContext(service.WithOpenAISameAccountRetry(c.Request.Context(), 0, nil))
+					c.Request = c.Request.WithContext(service.WithLineFailoverPreviousAccount(service.WithOpenAISameAccountRetry(c.Request.Context(), 0, nil), account.ID))
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
@@ -1490,8 +1490,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		if err == nil && result != nil && !result.ClientDisconnect && openAIForwardSucceededForScheduling(result) {
-			if bindErr := h.gatewayService.BindOpenAIEncryptedSessionAfterSuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID); bindErr != nil {
-				reqLog.Warn("openai.bind_encrypted_session_after_success_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
+			if bindErr := h.gatewayService.BindOpenAISessionAfterSuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID); bindErr != nil {
+				reqLog.Warn("openai.bind_session_after_success_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
 			}
 		}
 		if result != nil {
@@ -2089,7 +2089,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						h.handleAnthropicFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					c.Request = c.Request.WithContext(service.WithOpenAISameAccountRetry(c.Request.Context(), 0, nil))
+					c.Request = c.Request.WithContext(service.WithLineFailoverPreviousAccount(service.WithOpenAISameAccountRetry(c.Request.Context(), 0, nil), account.ID))
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
 					lastFailoverErr = failoverErr
@@ -3574,7 +3574,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
-		ctx = service.WithOpenAISameAccountRetry(ctx, 0, nil)
+		ctx = service.WithLineFailoverPreviousAccount(service.WithOpenAISameAccountRetry(ctx, 0, nil), account.ID)
 		c.Request = c.Request.WithContext(ctx)
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		failedAccountIDs[account.ID] = struct{}{}
@@ -3616,7 +3616,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = service.WithOpenAIWSTurnBillingModel(ctx, reqModel, service.MapAPIKeyModel(apiKey, reqModel), channelMappingWS)
 	wsPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
 	ctx = service.WithOpenAIEncryptedReasoningAffinity(wsPricingCtx, firstMessage)
-
 	for {
 		candidateMaxEffort, candidateEffortMappings, candidateOverLimit, _ := openAIReasoningEffortPolicyForRequest(c, apiKey)
 		candidateForcedEffort := ""
@@ -3627,6 +3626,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			MaxReasoningEffort: candidateMaxEffort, ReasoningEffortMappings: candidateEffortMappings,
 			MaxReasoningEffortOverLimit: candidateOverLimit, ForcedReasoningEffort: candidateForcedEffort,
 		})
+		// Cache-product affinity needs the first frame's scope before freezing
+		// the owner. Keep that original observation across selection retries.
+		ctx = h.gatewayService.WithOpenAISessionBinding(ctx, apiKey.GroupID, sessionHash)
 		if !service.OpenAIWSIngressCanFailover(ctx, c) {
 			return
 		}
@@ -4247,6 +4249,28 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if turnErr == nil && !cyberBlocked {
 					h.gatewayService.ObserveGroupAntiDistillationUsage(ctx, turnBillingAPIKey, account, result, turnStart, cyberBlockBody)
 				}
+				if turnErr == nil && !cyberBlocked && ctx.Err() == nil && !result.ClientDisconnect && openAIForwardSucceededForScheduling(result) {
+					// Selection metadata was cleared before physical sends. Rebuild
+					// only this completed turn's text classification using its admitted
+					// price; a later tool/pointer turn cannot borrow the first scope.
+					bindingCtx, bindErr := turnPricing.forSend(turn, ctx)
+					if bindErr == nil {
+						bindingBody := cyberBlockBody
+						if len(bindingBody) == 0 && turn == 1 {
+							// A failed physical attempt consumes the cyber callback's
+							// payload snapshot. Account failover still owns the exact
+							// current frame in wsAttemptMessage; use only that retry
+							// frame, never a prior turn's scope.
+							bindingBody = wsAttemptMessage
+						}
+						bindingCtx = service.WithOpenAIEncryptedReasoningAffinity(bindingCtx, bindingBody)
+						bindingCtx = h.gatewayService.WithUpstreamBillingWSCandidateRequest(bindingCtx, c.Request, bindingBody, turnUpstreamModel, nil)
+						bindErr = h.gatewayService.BindOpenAISessionAfterSuccess(bindingCtx, apiKey.GroupID, sessionHash, account.ID)
+					}
+					if bindErr != nil {
+						reqLog.Warn("openai.websocket_session_bind_failed", zap.Int64("account_id", account.ID), zap.Int("turn", turn), zap.Error(bindErr))
+					}
+				}
 				h.submitOpenAIUsageRecordTask(turnRecordCtx, result, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             result,
@@ -4409,6 +4433,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				wsAttemptMessage, previousResponseID, previousResponseCanMove = clean, "", true
 				if !service.OpenAIWSUnsentTurnKeepsAccount(err) {
 					failedAccountIDs[account.ID] = struct{}{}
+					ctx = service.WithLineFailoverPreviousAccount(ctx, account.ID)
 				}
 				switchCount++
 				h.gatewayService.RecordOpenAIAccountSwitch()

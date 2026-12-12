@@ -517,6 +517,82 @@ describe('pinned evidence templates in the original Group form',()=>{
  })
 })
 
+describe('cache requirement in the original Group form', () => {
+ it('enables explicit thresholds, preserves v10 through other edits, saves and reopens', async () => {
+  const wrapper = mountView(); await edit(wrapper)
+  expect((wrapper.get('[data-testid="procurement-cache"]').element as HTMLSelectElement).value).toBe('not_required')
+  await wrapper.get('[data-testid="procurement-cache"]').setValue('current_probe')
+  await wrapper.get('[data-testid="procurement-cache-rate"]').setValue('85')
+  await wrapper.get('[data-testid="procurement-cache-rounds"]').setValue('3')
+  await wrapper.get('[data-testid="procurement-model-behavior"]').setValue('answer_fingerprint')
+  await wrapper.get('[data-testid="procurement-text-cost"]').setValue('required'); await submit(wrapper)
+  const saved = mocks.update.mock.calls[0][1].procurement_policy
+  expect(saved).toMatchObject({ version: 10, model_behavior: 'answer_fingerprint', quality: 'current_answer', text_cost: 'required', cache: { mode: 'current_probe', min_token_hit_rate: 0.85, min_warm_rounds: 3 } })
+  const reopened = mountView({ ...base, procurement_policy: saved }); await edit(reopened)
+  expect((reopened.get('[data-testid="procurement-cache-rate"]').element as HTMLInputElement).value).toBe('85')
+  expect((reopened.get('[data-testid="procurement-cache-rounds"]').element as HTMLInputElement).value).toBe('3')
+  await reopened.get('[data-testid="procurement-model-behavior"]').setValue('not_required')
+  await reopened.get('[data-testid="procurement-cache"]').setValue('not_required'); await submit(reopened)
+  expect(mocks.update.mock.calls[1][1].procurement_policy).toEqual({ ...saved, model_behavior: 'not_required', cache: { mode: 'not_required' } })
+ })
+ it('keeps invalid values editable and prevents incomplete threshold saves', async () => {
+  const wrapper = mountView(); await edit(wrapper)
+  await wrapper.get('[data-testid="procurement-cache"]').setValue('current_probe')
+  for (const value of ['0', '101']) {
+   await wrapper.get('[data-testid="procurement-cache-rate"]').setValue(value); await submit(wrapper)
+   expect(mocks.update).not.toHaveBeenCalled()
+   expect(wrapper.find('[data-testid="procurement-cache-rate"]').exists()).toBe(true)
+  }
+  await wrapper.get('[data-testid="procurement-cache-rate"]').setValue('80')
+  await wrapper.get('[data-testid="procurement-cache-rounds"]').setValue('0'); await submit(wrapper)
+  expect(mocks.update).not.toHaveBeenCalled()
+  await wrapper.get('[data-testid="procurement-cache-rounds"]').setValue('2'); await submit(wrapper)
+  expect(mocks.update).toHaveBeenCalledOnce()
+ })
+ it('reviews concurrent cache requirements while preserving the explicit cache draft', async () => {
+  const wrapper = mountView(); await edit(wrapper)
+  await wrapper.get('[data-testid="procurement-cache"]').setValue('current_probe')
+  const latest = { ...savedPolicy, version: 10, revision: 2, sources: { account_ids: null }, buckets: { codes: null }, quality: 'not_required', availability: 'not_required', source_group_ids: null, evidence_template: { version: 1, code: 'custom' }, text_cost: 'not_required', model_behavior: 'not_required', cache: { mode: 'current_probe', min_token_hit_rate: 0.9, min_warm_rounds: 3 } }
+  mocks.update.mockRejectedValueOnce({ status: 409, reason: 'GROUP_PROCUREMENT_POLICY_CONFLICT' }); mocks.getById.mockResolvedValue({ ...base, procurement_policy: latest })
+  await submit(wrapper)
+  expect(wrapper.get('[data-testid="procurement-latest-cache"]').text()).toContain('90%')
+  await button(wrapper, 'admin.groups.profitControl.procurement.useLatestRevision').trigger('click'); await submit(wrapper)
+  expect(mocks.update.mock.calls[1][1].procurement_policy).toMatchObject({ ...latest, cache: { mode: 'current_probe', min_token_hit_rate: 0.8, min_warm_rounds: 2 } })
+ })
+ it('inherits newly saved v9/v10 protection when reviewing an older range-only draft', async () => {
+  const wrapper = mountView(); await edit(wrapper)
+  await wrapper.get('#edit-procurement-max').setValue('0.05')
+  const latest = { ...savedPolicy, version: 10, revision: 2, sources: { account_ids: null }, buckets: { codes: null }, quality: 'current_answer', availability: 'current_state', source_group_ids: null, evidence_template: { version: 1, code: 'custom' }, text_cost: 'required', model_behavior: 'answer_fingerprint', cache: { mode: 'current_probe', min_token_hit_rate: 0.9, min_warm_rounds: 3 } }
+  mocks.update.mockRejectedValueOnce({ status: 409, reason: 'GROUP_PROCUREMENT_POLICY_CONFLICT' }); mocks.getById.mockResolvedValue({ ...base, procurement_policy: latest })
+  await submit(wrapper)
+  await button(wrapper, 'admin.groups.profitControl.procurement.useLatestRevision').trigger('click'); await submit(wrapper)
+  expect(mocks.update.mock.calls[1][1].procurement_policy).toEqual({ ...latest, max_rate: '0.05' })
+ })
+})
+
+describe('model behavior requirement in the original Group form', () => {
+ it('explicitly enables answers plus fingerprints and preserves it on text-cost edits and reopen', async () => {
+  const wrapper = mountView(); await edit(wrapper)
+  expect((wrapper.get('[data-testid="procurement-model-behavior"]').element as HTMLSelectElement).value).toBe('not_required')
+  await wrapper.get('[data-testid="procurement-model-behavior"]').setValue('answer_fingerprint')
+  expect(wrapper.get('#edit-procurement-quality').attributes('disabled')).toBeDefined()
+  await wrapper.get('[data-testid="procurement-text-cost"]').setValue('required'); await submit(wrapper)
+  const saved = mocks.update.mock.calls[0][1].procurement_policy
+  expect(saved).toMatchObject({ version: 9, quality: 'current_answer', model_behavior: 'answer_fingerprint', text_cost: 'required' })
+  const reopened = mountView({ ...base, procurement_policy: saved }); await edit(reopened)
+  expect((reopened.get('[data-testid="procurement-model-behavior"]').element as HTMLSelectElement).value).toBe('answer_fingerprint')
+  await reopened.get('[data-testid="procurement-model-behavior"]').setValue('not_required'); await submit(reopened)
+  expect(mocks.update.mock.calls[1][1].procurement_policy).toEqual({ ...saved, model_behavior: 'not_required' })
+ })
+ it('keeps malformed v9 policies read-only rather than silently turning the requirement off', async () => {
+  const wrapper = mountView({ ...base, procurement_policy: { ...savedPolicy, version: 9, model_behavior: undefined, text_cost: 'not_required' } }); await edit(wrapper)
+  expect(wrapper.find('[data-testid="procurement-model-behavior"]').exists()).toBe(false)
+  expect(wrapper.get('#edit-procurement-max').attributes('disabled')).toBeDefined()
+  await submit(wrapper)
+  expect(mocks.update.mock.calls[0][1]).not.toHaveProperty('procurement_policy')
+ })
+})
+
 describe('explicit pre-send text cost requirement in the original Group form', () => {
  const policy: GroupProcurementPolicy = { ...savedPolicy, version: 8, sources: { account_ids: null }, buckets: { codes: null }, quality: 'not_required', availability: 'not_required', source_group_ids: null, evidence_template: { version: 1, code: 'custom' }, text_cost: 'required' }
  it('defaults to legacy behavior and explicitly saves and reopens the text requirement', async () => {

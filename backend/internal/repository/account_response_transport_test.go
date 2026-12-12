@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +94,85 @@ func TestAccountHTTPResponseCapturesPhysicalRequestScope(t *testing.T) {
 					require.Equal(t, "high", out.Attempts[i].UpstreamRequest.ReasoningEffort)
 					require.True(t, out.Attempts[i].UpstreamRequest.Stream)
 				}
+			})
+		})
+	}
+}
+
+func TestAccountHTTPResponseProviderUsageReceiptFollowsFinalSend(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.Header.Get("Authorization") {
+		case "Bearer first-fixture-key":
+			w.Header().Set(service.ProviderUsageIDHeader, "first-receipt")
+		case "Bearer final-fixture-key":
+			w.Header().Set(service.ProviderUsageIDHeader, "final-receipt")
+		default:
+			t.Error("unexpected fixture authorization")
+		}
+		if r.URL.Path == "/v1/responses/compact" {
+			w.Header().Add(service.ProviderUsageIDHeader, "duplicate")
+		}
+		_, _ = io.WriteString(w, "{}")
+	}))
+	t.Cleanup(server.Close)
+	local, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	base := server.Client().Transport.(*http.Transport).Clone()
+	base.TLSClientConfig.ServerName = local.Hostname()
+	base.Proxy = nil
+	base.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, local.Host)
+	}
+	t.Cleanup(base.CloseIdleConnections)
+	client := &http.Client{Transport: &accountResponseTransport{base: base}}
+	const site = "https://fixture.invalid"
+	for _, tc := range []struct {
+		name, suffix string
+		verified     bool
+	}{
+		{"final Responses only", "/v1/responses", true},
+		{"final Chat only", "/v1/chat/completions", true},
+		{"final Messages only", "/v1/messages", true},
+		{"tenant path", "/tenant/v1/responses", false},
+		{"query", "/v1/responses?tenant=b", false},
+		{"ambiguous header", "/v1/responses/compact", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			c := requesttiming.New(start, 0)
+			ctx := requesttiming.With(t.Context(), c)
+			send := func(id int64, key, model, path string) {
+				t.Helper()
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://FIXTURE.invalid:443"+path, strings.NewReader(`{"model":"`+model+`"}`))
+				require.NoError(t, err)
+				req.Header.Set("Authorization", "Bearer "+key)
+				req, _ = requesttiming.StartAttempt(req, id, 0)
+				req, trace := requesttiming.StartTransport(req)
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				trace.Response(resp, nil)
+				_, err = io.Copy(io.Discard, resp.Body)
+				require.NoError(t, err)
+				require.NoError(t, resp.Body.Close())
+			}
+			send(11, "first-fixture-key", "first-model", "/v1/responses")
+			send(12, "final-fixture-key", "final-model", tc.suffix)
+			c.Finish(http.StatusOK, false)
+			c.WhenFinished(func(s requesttiming.Snapshot) {
+				got := requesttiming.DeriveProviderUsageReceipt(s)
+				if !tc.verified {
+					require.Nil(t, got, "an earlier attempt cannot supply the receipt")
+					return
+				}
+				require.NotNil(t, got, "the final physical response must supply the receipt")
+				require.EqualValues(t, 12, got.AccountID)
+				require.Equal(t, providerProfitDigest(site), got.OriginHash)
+				require.Equal(t, config.UpstreamKeyFingerprint("final-fixture-key"), got.CredentialFingerprint)
+				require.Equal(t, providerProfitDigest("final-receipt"), got.RequestHash)
+				require.Equal(t, providerProfitDigest("final-model"), got.ModelHash)
+				require.GreaterOrEqual(t, got.SentAtUS, start.UnixMicro())
+				require.LessOrEqual(t, got.SentAtUS, time.Now().UnixMicro())
 			})
 		})
 	}

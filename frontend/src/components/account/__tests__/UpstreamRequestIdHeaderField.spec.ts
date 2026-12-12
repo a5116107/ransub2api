@@ -29,7 +29,7 @@ describe('UpstreamRequestIdHeaderField', () => {
 
     expect(text).toContain('admin.accounts.upstreamRequestIdHeaderHelp.intro')
     expect(text).toContain('admin.accounts.upstreamRequestIdHeaderHelp.examplesTitle')
-    expect(text).toContain('X-Client-Request-ID')
+    expect(text).toContain('X-Sub2api-Usage-Id')
     expect(text).toContain('admin.accounts.upstreamRequestIdHeaderHelp.sub2apiNote')
     expect(text).toContain('X-Oneapi-Request-Id')
     expect(text).toContain('admin.accounts.upstreamRequestIdHeaderHelp.official:OpenAI')
@@ -42,7 +42,7 @@ describe('UpstreamRequestIdHeaderField', () => {
 
     expect(text).toContain('admin.accounts.upstreamRequestIdHeaderHelp.official:Anthropic')
     expect(text).toContain('request-id')
-    expect(text).not.toContain('X-Client-Request-ID')
+    expect(text).not.toContain('X-Sub2api-Usage-Id')
     expect(text).not.toContain('X-Oneapi-Request-Id')
   })
 

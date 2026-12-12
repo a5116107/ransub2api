@@ -42,6 +42,532 @@ func procurementTerminalTextFixture(t *testing.T) (*ChannelService, ProcurementC
 	return channels, in
 }
 
+func procurementMessagesTextFixture(t *testing.T, speed ...string) (*ChannelService, ProcurementComponentPriceInput) {
+	t.Helper()
+	channels, in := procurementTerminalTextFixture(t)
+	in.Account.Platform, in.Product.Platform = PlatformAnthropic, PlatformAnthropic
+	in.Request.PublicModel = "claude-fixture"
+	body := `{"model":"claude-fixture","messages":[{"role":"user","content":"fixture"}],"service_tier":"standard_only","thinking":{"type":"disabled"},"stream":true,"max_tokens":8}`
+	if len(speed) > 0 {
+		in.Request.PublicModel = "claude-opus-5"
+		body = strings.Replace(body, "claude-fixture", in.Request.PublicModel, 1)
+		body = strings.TrimSuffix(body, "}") + `,"speed":"` + speed[0] + `"}`
+	}
+	request := httptest.NewRequest(http.MethodPost, "https://scope.invalid/v1/messages?beta=true", strings.NewReader(body))
+	request.Header.Set("Anthropic-Version", "2023-06-01")
+	scope := availabilityScopeForRequest(request, []byte(body))
+	require.NotNil(t, scope)
+	in.Request.Scope = *scope
+	price := channels.pricingService.pricingData["gpt-fixture"]
+	price.LiteLLMProvider = "anthropic"
+	channels.pricingService.pricingData = map[string]*LiteLLMModelPricing{in.Request.PublicModel: price}
+	snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+	declaration := assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])
+	entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, declaration["entries"])[0])
+	declaration["schema_version"] = 5
+	entry["model"], entry["protocol"], entry["service_tier"], entry["capability"] = scope.Model, scope.Protocol, scope.ServiceTier, scope.Capability
+	entry["thinking_mode"], entry["protocol_options"] = scope.ThinkingMode, scope.ProtocolOptions
+	if len(speed) > 0 {
+		declaration["schema_version"], entry["speed"] = 6, speed[0]
+	}
+	in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+	channels.cache.Store(populateChannelCache(nil, map[int64]string{in.Product.ID: PlatformAnthropic}))
+	return channels, in
+}
+
+func TestProcurementMessagesTextCostSpeedBoundaries(t *testing.T) {
+	for _, scenario := range []string{"fast", "standard", "undeclared", "wrong-speed", "legacy-version", "wrong-header", "unsupported-model", "discount", "zero-fast", "cheap-fast", "force-cache", "missing-price", "composite", "flex-floor", "context-floor", "cache-ttl"} {
+		t.Run(scenario, func(t *testing.T) {
+			speed := "fast"
+			if scenario == "standard" {
+				speed = "standard"
+			}
+			channels, in := procurementMessagesTextFixture(t, speed)
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			declaration := assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, declaration["entries"])[0])
+			ctx := context.WithValue(t.Context(), ctxkey.Group, in.Product)
+			ctx = WithGatewayMessagesSelection(ctx, in.Request.PublicModel)
+			downstream, want := .5, "pass"
+			switch scenario {
+			case "undeclared":
+				delete(entry, "speed")
+				want = "unknown"
+			case "wrong-speed":
+				entry["speed"], want = "standard", "unknown"
+			case "legacy-version":
+				declaration["schema_version"], want = 5, "unknown"
+			case "wrong-header":
+				in.Request.Scope.ProtocolOptions, want = strings.Repeat("a", 64), "unknown"
+			case "unsupported-model":
+				in.Request.Scope.Model, in.Request.PublicModel, entry["model"] = "claude-sonnet-4-6", "claude-sonnet-4-6", "claude-sonnet-4-6"
+				ctx, want = WithGatewayMessagesSelection(ctx, in.Request.PublicModel), "unknown"
+			case "discount":
+				downstream, want = .01, "fail"
+			case "zero-fast", "cheap-fast":
+				fast := 0.0
+				if scenario == "cheap-fast" {
+					fast = .01
+				}
+				in.Product.ModelPricing = []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformAnthropic, FastMultiplier: &fast}}
+				want = "fail"
+			case "force-cache":
+				ctx, want = WithForceCacheBilling(ctx), "fail"
+			case "missing-price":
+				delete(channels.pricingService.pricingData[in.Request.PublicModel].DeclaredTokenPrices, "cache_read_input_token_cost")
+				want = "unknown"
+			case "composite":
+				in.Product.Platform = PlatformComposite
+				channels.cache.Store(populateChannelCache(nil, map[int64]string{in.Product.ID: PlatformComposite}))
+				ctx = WithResolvedTargetPlatform(ctx, PlatformAnthropic)
+			case "flex-floor":
+				flex := .001
+				in.Product.ModelPricing = []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformAnthropic, FlexMultiplier: &flex}}
+				want = "fail"
+			case "cache-ttl":
+				in.Account.Extra["cache_ttl_override_enabled"], in.Account.Extra["cache_ttl_override_target"] = true, "5m"
+			case "context-floor":
+				price := 1e-9
+				in.Product.LongContextPricingEnabled = true
+				in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, ModelPricing: []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformAnthropic, Intervals: []PricingInterval{{MinTokens: 10, InputPrice: &price}}}}}
+				channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: PlatformAnthropic}))
+				want = "fail"
+			}
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			out := procurementTextCostEvaluator(channels, in.Product, downstream, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+			require.NotNil(t, out)
+			require.Equal(t, want, out.State, "%+v", out)
+			if want != "unknown" && downstream == .5 && scenario != "composite" {
+				preview := channels.ProcurementComponentPrice(ctx, in)
+				require.Equal(t, out.State, preview.State, "admin and terminal must use the same native settlement envelope")
+			}
+		})
+	}
+}
+
+func TestProcurementMessagesTextCostNativeSelection(t *testing.T) {
+	channels, in := procurementMessagesTextFixture(t)
+	ctx := context.WithValue(t.Context(), ctxkey.Group, in.Product)
+	ctx = WithGatewayMessagesSelection(ctx, in.Request.PublicModel)
+	requirement := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)
+	require.NotNil(t, requirement)
+	result := requirement(ctx, in.Account, &in.Request.Scope)
+	require.NotNil(t, result, "the original native selection must supply the native billing model")
+	require.Equal(t, "pass", result.State, "%+v", result)
+	require.Equal(t, 2, result.Version)
+	require.Equal(t, in.Request.PublicModel, result.BillingModel)
+	forced := requirement(WithForceCacheBilling(ctx), in.Account, &in.Request.Scope)
+	require.NotNil(t, forced)
+	require.Equal(t, "fail", forced.State, "supplier input cost cannot be compared to full-price input when the bill charges cache reads")
+	for _, component := range forced.Components {
+		if component.Code == "input" {
+			require.Equal(t, "0", *component.Sale)
+		}
+	}
+	preview := channels.ProcurementComponentPrice(t.Context(), in)
+	require.Equal(t, "pass", preview.State, "admin previews share the original declared-price calculator")
+}
+
+func procurementGeminiTextFixture(t *testing.T, thinking string, stream bool) (*ChannelService, ProcurementComponentPriceInput, []byte) {
+	t.Helper()
+	channels, in := procurementTerminalTextFixture(t)
+	in.Account.Platform, in.Product.Platform = PlatformGemini, PlatformGemini
+	in.Account.Credentials = map[string]any{"api_key": "gemini-cost-fixture", "base_url": "https://fixture.example"}
+	in.Request.PublicModel = "gemini-fixture"
+	body := `{"contents":[{"role":"user","parts":[{"text":"scope"}]}]}`
+	if thinking != "" {
+		body = strings.TrimSuffix(body, "}") + `,"generationConfig":{"thinkingConfig":` + thinking + `}}`
+	}
+	action := "generateContent"
+	if stream {
+		action = "streamGenerateContent"
+	}
+	address, err := buildGeminiAIStudioModelActionURL("https://fixture.example", in.Request.PublicModel, action, stream)
+	require.NoError(t, err)
+	request := httptest.NewRequest(http.MethodPost, address, strings.NewReader(body))
+	scope := availabilityScopeForRequest(request, []byte(body))
+	require.NotNil(t, scope)
+	in.Request.Scope = *scope
+	parsed, err := channels.pricingService.parsePricingData([]byte(`{"gemini-fixture":{"litellm_provider":"gemini","mode":"chat","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0.0000002,"cache_creation_input_token_cost":0}}`))
+	require.NoError(t, err)
+	channels.pricingService.pricingData = parsed
+	snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+	delete(snapshot.Data, "selected_group_id")
+	declaration := assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])
+	declaration["schema_version"] = 7
+	entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, declaration["entries"])[0])
+	entry["model"], entry["protocol"], entry["capability"] = scope.Model, scope.Protocol, scope.Capability
+	entry["reasoning_effort"], entry["thinking_mode"], entry["thinking_budget"], entry["protocol_options"] = scope.ReasoningEffort, scope.ThinkingMode, scope.ThinkingBudget, scope.ProtocolOptions
+	entry["price_reference"] = json.RawMessage(`{"version":2,"currency":"USD","unit":"per_1m_tokens_upper_bound_before_group_rate","components":{"input":"1","output":"5","cache_read":"0.1","cache_write":"0"},"coverage":{"context":"all","cache_retention":"all","extra_fees":"none"}}`)
+	in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+	channels.cache.Store(populateChannelCache(nil, map[int64]string{in.Product.ID: PlatformGemini}))
+	return channels, in, []byte(body)
+}
+
+func TestProcurementGeminiTextCostNativeSelection(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, thinking := range []string{"", `{"thinkingLevel":"high"}`, `{"thinkingBudget":-1}`, `{"thinkingBudget":0}`, `{"thinkingBudget":2048}`} {
+			t.Run(strconv.FormatBool(stream)+"/"+thinking, func(t *testing.T) {
+				channels, in, _ := procurementGeminiTextFixture(t, thinking, stream)
+				ctx := WithGatewayGeminiSelection(context.WithValue(t.Context(), ctxkey.Group, in.Product), in.Request.PublicModel)
+				out := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+				require.NotNil(t, out, "native Gemini selection must carry the trusted billing model")
+				require.Equal(t, "pass", out.State, "%+v", out)
+				require.Equal(t, "pass", channels.ProcurementComponentPrice(ctx, in).State)
+			})
+		}
+	}
+}
+
+func TestProcurementGeminiTextCostRejectsForeignPreview(t *testing.T) {
+	channels, in, _ := procurementGeminiTextFixture(t, "", true)
+	in.Account.Platform, in.Product.Platform = PlatformOpenAI, PlatformOpenAI
+	channels.pricingService.pricingData[in.Request.PublicModel].LiteLLMProvider = "openai"
+	channels.cache.Store(populateChannelCache(nil, map[int64]string{in.Product.ID: PlatformOpenAI}))
+	out := channels.ProcurementComponentPrice(t.Context(), in)
+	require.Equal(t, "unknown", out.State)
+	require.Equal(t, "scope_unconfirmed", out.Reason)
+}
+
+func TestProcurementGeminiTextCostBoundaries(t *testing.T) {
+	for _, scenario := range []string{"pass", "force-cache", "zero-sale", "discount", "price-rise", "missing-ceiling", "wrong-scope", "wrong-options", "internal", "missing-model", "foreign-selection", "apikey-mapping", "account-mapping", "response-billing", "channel-mapping", "composite", "wrong-platform", "oauth", "vertex", "parent", "gateway-view", "expired", "missing-price", "wrong-provider", "context-floor", "cheap-thinking", "zero-thinking", "cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			channels, in, _ := procurementGeminiTextFixture(t, `{"thinkingLevel":"high"}`, true)
+			ctx := WithGatewayGeminiSelection(context.WithValue(t.Context(), ctxkey.Group, in.Product), in.Request.PublicModel)
+			downstream, want := .5, "pass"
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
+			switch scenario {
+			case "force-cache":
+				ctx, want = WithForceCacheBilling(ctx), "fail"
+			case "zero-sale":
+				downstream, want = 0, "fail"
+			case "discount":
+				downstream, want = .01, "fail"
+			case "price-rise":
+				entry["price_reference"], want = json.RawMessage(priceCeilingFixture), "fail"
+			case "missing-ceiling":
+				entry["price_reference"], want = json.RawMessage(priceReferenceFixture), "unknown"
+			case "wrong-scope":
+				in.Request.Scope.ReasoningEffort, want = "low", "unknown"
+			case "wrong-options":
+				in.Request.Scope.ProtocolOptions, want = strings.Repeat("a", 64), "unknown"
+			case "internal":
+				in.Request.Scope.Protocol, want = "gemini_internal_http", "nil"
+			case "missing-model":
+				ctx, want = t.Context(), "nil"
+			case "foreign-selection":
+				ctx, want = WithGatewayGeminiSelection(ctx, "other-model"), "nil"
+			case "apikey-mapping":
+				ctx, want = WithAPIKeyMappedModel(ctx, "other-model"), "nil"
+			case "account-mapping":
+				in.Account.Credentials["model_mapping"], want = map[string]any{in.Request.PublicModel: "other-model"}, "nil"
+			case "response-billing", "channel-mapping":
+				channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceResponse}
+				if scenario == "channel-mapping" {
+					channel.BillingModelSource, channel.ModelMapping = BillingModelSourceRequested, map[string]map[string]string{PlatformGemini: {"other-model": in.Request.PublicModel}}
+				}
+				channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformGemini}))
+				want = "nil"
+			case "composite":
+				in.Product.Platform = PlatformComposite
+				ctx = WithGatewayGeminiSelection(WithResolvedTargetPlatform(ctx, PlatformGemini), in.Request.PublicModel)
+				channels.cache.Store(populateChannelCache(nil, map[int64]string{in.Product.ID: PlatformComposite}))
+			case "wrong-platform":
+				in.Product.Platform, want = PlatformOpenAI, "nil"
+			case "oauth":
+				in.Account.Type, want = AccountTypeOAuth, "nil"
+			case "vertex":
+				in.Account.Type, want = AccountTypeServiceAccount, "nil"
+			case "parent":
+				parent := int64(12)
+				in.Account.ParentAccountID, want = &parent, "nil"
+			case "gateway-view":
+				in.Account.gatewayProtocolSource, want = &Account{ID: 12, Type: AccountTypeGateway}, "nil"
+			case "expired":
+				snapshot.FreshUntil, want = probeTimePtr(time.Now().Add(-time.Second)), "unknown"
+			case "missing-price":
+				delete(channels.pricingService.pricingData[in.Request.PublicModel].DeclaredTokenPrices, "cache_read_input_token_cost")
+				want = "unknown"
+			case "wrong-provider":
+				channels.pricingService.pricingData[in.Request.PublicModel].LiteLLMProvider, want = "openai", "unknown"
+			case "context-floor":
+				price := 1e-9
+				in.Product.LongContextPricingEnabled = true
+				channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, ModelPricing: []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformGemini, Intervals: []PricingInterval{{MinTokens: 10, InputPrice: &price}}}}}
+				channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformGemini}))
+				want = "fail"
+			case "cheap-thinking", "zero-thinking":
+				multiplier := .01
+				if scenario == "zero-thinking" {
+					multiplier = 0
+				}
+				in.Product.ModelPricing = []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformGemini, ReasoningEffortMultipliers: map[string]float64{"high": multiplier}}}
+				want = "fail"
+				if scenario == "zero-thinking" {
+					want = "pass"
+				} // Native billing treats a non-positive effort multiplier as unset.
+			case "cancel":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+				want = "unknown"
+			}
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			out := procurementTextCostEvaluator(channels, in.Product, downstream, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+			if want == "nil" {
+				require.Nil(t, out)
+				return
+			}
+			require.NotNil(t, out)
+			require.Equal(t, want, out.State, "%+v", out)
+		})
+	}
+}
+
+func TestProcurementGeminiTextCostForwardNativeRecovery(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(strconv.FormatBool(stream), func(t *testing.T) {
+			channels, in, body := procurementGeminiTextFixture(t, `{"thinkingLevel":"high"}`, stream)
+			var sends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				require.Equal(t, in.Account.GetCredential("api_key"), r.Header.Get("X-Goog-Api-Key"))
+				_, _ = io.Copy(io.Discard, r.Body)
+				response := `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":20,"candidatesTokenCount":30,"thoughtsTokenCount":10}}`
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					response = "data: " + response + "\n\n"
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				_, _ = io.WriteString(w, response)
+			}))
+			defer server.Close()
+			in.Account.Credentials["base_url"] = server.URL
+			gate := &openAIProfitControlGate{groupID: in.Product.ID, platform: PlatformGemini, threshold: .4,
+				procurementPolicy: in.Product.ProcurementPolicy, procurementGroup: func(context.Context) (*Group, error) { return in.Product, nil },
+				textCost: procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)}
+			ctx := WithGatewayGeminiSelection(context.WithValue(t.Context(), ctxkey.Group, in.Product), in.Request.PublicModel)
+			ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+			cfg := &config.Config{}
+			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+			native := &GeminiMessagesCompatService{cfg: cfg, accountRepo: &gatewayFinalAdmissionRepo{latest: in.Account}, httpUpstream: availabilityWSHTTPUpstream{client: server.Client()}}
+			action := "generateContent"
+			if stream {
+				action = "streamGenerateContent"
+			}
+			send := func(callCtx context.Context, payload []byte, reason string) {
+				t.Helper()
+				before := sends.Load()
+				c, _ := newAntigravityCompatContext(http.MethodPost, "/v1beta/models/"+in.Request.PublicModel+":"+action, payload)
+				c.Request = c.Request.WithContext(callCtx)
+				result, err := native.ForwardNative(callCtx, c, in.Account, in.Request.PublicModel, action, stream, payload)
+				if reason != "" {
+					var denied *OpenAITurnAdmissionError
+					require.ErrorAs(t, err, &denied)
+					require.Equal(t, reason, denied.Reason)
+					require.Nil(t, result)
+					require.Equal(t, before, sends.Load(), "local cost rejection must send nothing")
+					return
+				}
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.Equal(t, "high", optionalStringValue(result.ReasoningEffort))
+				require.Equal(t, 20, result.Usage.CacheReadInputTokens)
+				require.Equal(t, before+1, sends.Load())
+			}
+			send(ctx, body, "")
+			send(WithForceCacheBilling(ctx), body, "procurement_text_cost_failed")
+			for _, changed := range []string{
+				strings.Replace(string(body), `"high"`, `"low"`, 1),
+				strings.TrimSuffix(string(body), "}") + `,"cachedContent":"cachedContents/fixture"}`,
+				strings.TrimSuffix(string(body), "}") + `,"tools":[{"functionDeclarations":[{"name":"tool"}]}]}`,
+				`{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":"fixture"}}]}]}`,
+			} {
+				send(ctx, []byte(changed), "procurement_text_cost_unavailable")
+			}
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
+			original := entry["price_reference"]
+			entry["price_reference"] = json.RawMessage(priceCeilingFixture)
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			send(ctx, body, "procurement_text_cost_failed")
+			entry["price_reference"] = original
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			send(ctx, body, "")
+			require.EqualValues(t, 2, sends.Load())
+		})
+	}
+}
+
+func TestProcurementMessagesTextCostBoundaries(t *testing.T) {
+	for _, scenario := range []string{"pass", "force-cache", "zero-sale", "discount", "price-rise", "missing-ceiling", "wrong-scope", "wrong-protocol", "wrong-options", "missing-model", "foreign-selection", "mapped-selection", "apikey-mapping", "account-mapping", "response-billing", "channel-mapping", "composite", "wrong-platform", "oauth", "managed", "parent", "gateway-view", "expired", "mimic-deduction", "mimic-without-deduction", "cache-ttl", "cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			channels, in := procurementMessagesTextFixture(t)
+			ctx := context.WithValue(t.Context(), ctxkey.Group, in.Product)
+			ctx = WithGatewayMessagesSelection(ctx, in.Request.PublicModel)
+			downstream, want := .5, "pass"
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			declaration := assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, declaration["entries"])[0])
+			switch scenario {
+			case "force-cache":
+				ctx, want = WithForceCacheBilling(ctx), "fail"
+			case "zero-sale":
+				downstream, want = 0, "fail"
+			case "discount":
+				downstream, want = .01, "fail"
+			case "price-rise":
+				entry["price_reference"], want = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"10"`, 1)), "fail"
+			case "missing-ceiling":
+				entry["price_reference"], want = json.RawMessage(priceReferenceFixture), "unknown"
+			case "wrong-scope":
+				in.Request.Scope.ThinkingMode, want = "adaptive", "unknown"
+			case "wrong-protocol":
+				in.Request.Scope.Protocol, want = "responses_http", "nil"
+			case "wrong-options":
+				in.Request.Scope.ProtocolOptions, want = strings.Repeat("a", 64), "unknown"
+			case "missing-model":
+				ctx, want = t.Context(), "nil"
+			case "foreign-selection":
+				ctx, want = WithGatewayMessagesSelection(ctx, "other-model"), "nil"
+			case "mapped-selection":
+				ctx, want = WithGatewayOpenAISelection(ctx, in.Request.PublicModel, "other-model"), "nil"
+			case "apikey-mapping":
+				ctx, want = WithAPIKeyMappedModel(ctx, "other-model"), "nil"
+			case "account-mapping":
+				in.Account.Credentials["model_mapping"], want = map[string]any{in.Request.PublicModel: "other-model"}, "nil"
+			case "response-billing", "channel-mapping":
+				channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceResponse}
+				if scenario == "channel-mapping" {
+					channel.BillingModelSource, channel.ModelMapping = BillingModelSourceRequested, map[string]map[string]string{PlatformAnthropic: {"other-model": in.Request.PublicModel}}
+				}
+				channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformAnthropic}))
+				want = "nil"
+			case "composite":
+				in.Product.Platform = PlatformComposite
+				ctx = WithResolvedTargetPlatform(ctx, PlatformAnthropic)
+				ctx = WithGatewayMessagesSelection(ctx, in.Request.PublicModel)
+				channels.cache.Store(populateChannelCache(nil, map[int64]string{in.Product.ID: PlatformComposite}))
+			case "wrong-platform":
+				in.Product.Platform, want = PlatformOpenAI, "nil"
+			case "oauth":
+				in.Account.Type, want = AccountTypeOAuth, "nil"
+			case "managed":
+				in.Account.AuthConnectionID, want = "other-connection", "unknown"
+			case "parent":
+				parent := int64(12)
+				in.Account.ParentAccountID, want = &parent, "nil"
+			case "gateway-view":
+				in.Account.gatewayProtocolSource, want = &Account{ID: 12, Type: AccountTypeGateway}, "nil"
+			case "expired":
+				snapshot.FreshUntil, want = probeTimePtr(time.Now().Add(-time.Second)), "unknown"
+			case "mimic-deduction":
+				in.Account.Extra[anthropicMimicClaudeCodeExtraKey], in.Account.Extra["anthropic_mimic_claude_code_deduct_tokens"] = true, true
+				want = "nil"
+			case "mimic-without-deduction":
+				in.Account.Extra[anthropicMimicClaudeCodeExtraKey] = true
+			case "cache-ttl":
+				in.Account.Extra["cache_ttl_override_enabled"], in.Account.Extra["cache_ttl_override_target"] = true, "5m"
+			case "cancel":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+				want = "unknown"
+			}
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			result := procurementTextCostEvaluator(channels, in.Product, downstream, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+			if want == "nil" {
+				require.Nil(t, result)
+				if scenario == "mimic-deduction" {
+					require.Equal(t, "unknown", channels.ProcurementComponentPrice(t.Context(), in).State, "admin preview must not grant a stronger result than the terminal")
+				}
+				return
+			}
+			require.NotNil(t, result)
+			require.Equal(t, want, result.State, "%+v", result)
+		})
+	}
+}
+
+func TestProcurementMessagesTextCostPhysicalHTTPRecovery(t *testing.T) {
+	for _, speed := range []string{"", "standard", "fast"} {
+		t.Run("speed="+speed, func(t *testing.T) {
+			channels, in := procurementMessagesTextFixture(t)
+			if speed != "" {
+				channels, in = procurementMessagesTextFixture(t, speed)
+			}
+			var sends atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				_, _ = w.Write([]byte(`{"fixture":true}`))
+			}))
+			defer server.Close()
+			in.Account.Credentials["base_url"] = server.URL
+			gate := &openAIProfitControlGate{groupID: in.Product.ID, platform: PlatformAnthropic, threshold: .4,
+				procurementPolicy: in.Product.ProcurementPolicy, procurementGroup: func(context.Context) (*Group, error) { return in.Product, nil },
+				textCost: procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)}
+			ctx := context.WithValue(t.Context(), ctxkey.Group, in.Product)
+			ctx = WithGatewayMessagesSelection(ctx, in.Request.PublicModel)
+			ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+			native := &GatewayService{cfg: &config.Config{}, accountRepo: &gatewayFinalAdmissionRepo{latest: in.Account}, httpUpstream: availabilityWSHTTPUpstream{client: server.Client()}}
+			body := `{"model":"claude-fixture","messages":[{"role":"user","content":"fixture"}],"service_tier":"standard_only","thinking":{"type":"disabled"},"stream":true,"max_tokens":8}`
+			if speed != "" {
+				body = strings.Replace(body, "claude-fixture", in.Request.PublicModel, 1)
+				body = strings.TrimSuffix(body, "}") + `,"speed":"` + speed + `"}`
+			}
+			send := func(ctx context.Context, payload, key, reason string) {
+				t.Helper()
+				before := sends.Load()
+				request, err := http.NewRequestWithContext(ctx, http.MethodPost, buildAnthropicMessagesURL(server.URL), strings.NewReader(payload))
+				require.NoError(t, err)
+				request.Header.Set("Anthropic-Version", "2023-06-01")
+				request.Header.Set("X-Api-Key", key)
+				request.Header.Set(APIKeyGroupHeader, "42")
+				response, err := native.doGatewayUpstream(request, "", in.Account)
+				if reason != "" {
+					var denied *OpenAITurnAdmissionError
+					require.ErrorAs(t, err, &denied)
+					require.Equal(t, reason, denied.Reason)
+					require.Equal(t, before, sends.Load(), "local policy rejection must not reach the upstream")
+					require.Nil(t, response)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, http.StatusOK, response.StatusCode)
+				require.NoError(t, response.Body.Close())
+				require.Equal(t, before+1, sends.Load())
+			}
+			key := in.Account.GetCredential("api_key")
+			send(ctx, body, key, "")
+			send(ctx, body, "other-fixture", "procurement_text_cost_unavailable")
+			send(WithForceCacheBilling(ctx), body, key, "procurement_text_cost_failed")
+			otherSpeed := "fast"
+			if speed == "fast" {
+				otherSpeed = "standard"
+			}
+			if speed != "" {
+				otherBody := strings.Replace(body, `"speed":"`+speed+`"`, `"speed":"`+otherSpeed+`"`, 1)
+				send(ctx, otherBody, key, "procurement_text_cost_unavailable")
+			}
+			for _, extra := range []string{`,"speed":"` + otherSpeed + `"`, `,"tools":[{"name":"search"}]`, `,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"fixture"}}]}]`} {
+				send(ctx, strings.TrimSuffix(body, "}")+extra+"}", key, "procurement_text_cost_unavailable")
+			}
+			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
+			entry["price_reference"] = json.RawMessage(strings.Replace(terminalTextPriceCeilingFixture, `"1"`, `"10"`, 1))
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			send(ctx, body, key, "procurement_text_cost_failed")
+			entry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture)
+			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			send(ctx, body, key, "")
+			require.EqualValues(t, 2, sends.Load())
+		})
+	}
+}
+
 func TestProcurementClientFunctionPhysicalHTTPAndRecovery(t *testing.T) {
 	for _, engine := range []string{"openai", "native"} {
 		for _, scenario := range []string{"pass", "history", "legacy-text", "v4-text", "missing-price", "v1-price", "price-rise", "duplicate-conflict", "wrong-group", "stale", "zero", "fast", "free-fast", "composite", "server-tool", "media", "disabled"} {
@@ -211,6 +737,17 @@ func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 			}
 			body, key := `{"model":"gpt-fixture","input":"fixture"}`, in.Account.GetCredential("api_key")
 			send(body, key, "")
+			const publicModel = "public-alias"
+			channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceChannelMapped,
+				ModelMapping: map[string]map[string]string{PlatformOpenAI: {publicModel: "gpt-fixture"}}}
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+			ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, publicModel)
+			send(body, key, "")
+			channel.ModelMapping[PlatformOpenAI][publicModel] = "other-model"
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+			send(body, key, "procurement_text_cost_unavailable")
+			channel.ModelMapping[PlatformOpenAI][publicModel] = "gpt-fixture"
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 			send(body, "different-fixture-key", "procurement_text_cost_unavailable")
 			send(`{"model":"gpt-fixture","input":"fixture","tools":[{"type":"web_search"}]}`, key, "procurement_text_cost_unavailable")
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
@@ -230,7 +767,7 @@ func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 			send(body, key, "procurement_text_cost_unavailable")
 			in.Product.ProcurementPolicy.TextCost = "not_required"
 			send(body, key, "") // Turning the requirement off preserves legacy sends without a catalog.
-			require.EqualValues(t, 3, sends.Load())
+			require.EqualValues(t, 4, sends.Load())
 		})
 	}
 }
@@ -359,7 +896,8 @@ func TestProcurementCompositeTextCostUsesParentSaleAndMemberPolicy(t *testing.T)
 				case "wrong-key":
 					key, want = "not-the-wire-key", "procurement_text_cost_unavailable"
 				case "wrong-group":
-					want = "account_binding_changed"
+					// Fixed-group wire evidence is withdrawn before account rebinding.
+					want = "procurement_text_cost_unavailable"
 				case "tools":
 					body, want = strings.TrimSuffix(body, "}")+`,"tools":[{"type":"web_search"}]}`, "procurement_text_cost_unavailable"
 				case "disabled":
@@ -646,7 +1184,7 @@ func TestProcurementTextCostRequiresCompleteTerminalEvidence(t *testing.T) {
 }
 
 func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
-	for _, mode := range []string{"standard", "fast", "free-fast", "zero-sale", "user-discount", "user-premium", "missing-model", "mapped-model", "key-model-cycle", "account-billing-model", "response-billing", "channel-mapping", "composite", "wrong-provider", "oauth", "managed", "websocket", "cancel", "expired", "baseline-only", "missing-price"} {
+	for _, mode := range []string{"standard", "fast", "free-fast", "zero-sale", "user-discount", "user-premium", "missing-model", "mapped-model", "key-model-cycle", "account-billing-model", "response-billing", "channel-mapping", "channel-mapping-mismatch", "composite", "wrong-provider", "oauth", "managed", "websocket", "cancel", "expired", "baseline-only", "missing-price"} {
 		t.Run(mode, func(t *testing.T) {
 			channels, in := procurementTerminalTextFixture(t)
 			ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, "gpt-fixture")
@@ -675,14 +1213,22 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 			case "account-billing-model":
 				in.Account.Credentials["model_mapping"] = map[string]any{"gpt-fixture": "other-model"}
 				want = "nil"
-			case "response-billing", "channel-mapping":
+			case "response-billing":
 				channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceResponse}
-				if mode == "channel-mapping" {
-					channel.BillingModelSource = BillingModelSourceRequested
-					channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {"other-model": "gpt-fixture"}}
-				}
 				channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 				want = "nil"
+			case "channel-mapping", "channel-mapping-mismatch":
+				const publicModel = "public-alias"
+				mappedModel := in.Request.Scope.Model
+				if mode == "channel-mapping-mismatch" {
+					mappedModel = "other-model"
+					want = "nil"
+				}
+				in.Request.PublicModel = publicModel
+				ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, publicModel)
+				channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceChannelMapped,
+					ModelMapping: map[string]map[string]string{PlatformOpenAI: {publicModel: mappedModel}}}
+				channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 			case "composite":
 				in.Product.Platform = PlatformComposite
 			case "wrong-provider":
@@ -728,6 +1274,58 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 	require.Nil(t, procurementTextCostEvaluator(nil, in.Product, .5, time.Now(), 0, 0))
 	require.Nil(t, procurementTextCostEvaluator(channels, nil, .5, time.Now(), 0, 0))
 	require.Nil(t, procurementTextCostEvaluator(channels, in.Product, .5, time.Time{}, 0, 0))
+}
+
+func TestProcurementTextCostPreviewUsesTerminalScope(t *testing.T) {
+	for _, provider := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
+		for _, mode := range []string{"native", "mapped", "response-billing", "channel-mapping", "channel-mapping-mismatch", "oauth", "foreign-protocol"} {
+			t.Run(provider+"/"+mode, func(t *testing.T) {
+				channels, in := procurementTerminalTextFixture(t)
+				if provider == PlatformAnthropic {
+					channels, in = procurementMessagesTextFixture(t)
+				} else if provider == PlatformGemini {
+					channels, in, _ = procurementGeminiTextFixture(t, "", true)
+				}
+				ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, in.Request.PublicModel)
+				switch mode {
+				case "mapped":
+					in.Account.Credentials["model_mapping"] = map[string]any{in.Request.PublicModel: "other-model"}
+				case "response-billing":
+					in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceResponse}
+					channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: provider}))
+				case "channel-mapping", "channel-mapping-mismatch":
+					const publicModel = "public-alias"
+					mappedModel := in.Request.Scope.Model
+					if mode == "channel-mapping-mismatch" {
+						mappedModel = "other-model"
+					}
+					in.Request.PublicModel = publicModel
+					ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, publicModel)
+					in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceChannelMapped,
+						ModelMapping: map[string]map[string]string{provider: {publicModel: mappedModel}}}
+					channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: provider}))
+				case "oauth":
+					in.Account.Type = AccountTypeOAuth
+				case "foreign-protocol":
+					in.Request.Scope.Protocol = "responses_http"
+					if provider == PlatformOpenAI {
+						in.Request.Scope.Protocol = "gemini_http"
+					}
+				}
+				preview := channels.ProcurementComponentPrice(ctx, in)
+				terminal := procurementTextCostEvaluator(channels, in.Product, in.ProductPreview.DefaultD, in.EvaluatedAt, in.Product.ProfitMinMargin, in.Product.ProfitSafetyBuffer)(ctx, in.Account, &in.Request.Scope)
+				if mode == "native" || mode == "channel-mapping" {
+					require.Equal(t, "pass", preview.State)
+					require.NotNil(t, terminal)
+					require.Equal(t, "pass", terminal.State)
+				} else {
+					require.Equal(t, "unknown", preview.State)
+					require.Equal(t, "scope_unconfirmed", preview.Reason)
+					require.Nil(t, terminal)
+				}
+			})
+		}
+	}
 }
 
 func procurementComponentPriceFixture(t *testing.T) (*ChannelService, ProcurementComponentPriceInput) {
@@ -1047,7 +1645,7 @@ func TestProcurementComponentPriceCeilingUsesEveryNativeSaleBand(t *testing.T) {
 			}
 			require.NotNil(t, result.ValidUntil)
 			in.ProductPreview.ComponentPrice = result
-			in.ProductPreview.AssessEvidence(nil, nil, nil, in.EvaluatedAt)
+			in.ProductPreview.AssessEvidence(nil, nil, nil, nil, in.EvaluatedAt)
 			if want != "pass" {
 				require.Equal(t, want, in.ProductPreview.EvaluatedGates.State)
 			}
@@ -1240,7 +1838,7 @@ func TestProcurementComponentSummaryIncludesRejectionUnknownAndExpiry(t *testing
 			product := in.ProductPreview
 			product.ComponentPrice = result
 			product.AccountControls = &ProcurementAccountControlsPreview{Version: 1, State: "pass", Reason: "account_controls_passed", EvaluatedAt: in.EvaluatedAt, ValidUntil: in.ProductPreview.PriceValidUntil}
-			product.AssessEvidence(nil, nil, nil, in.EvaluatedAt)
+			product.AssessEvidence(nil, nil, nil, nil, in.EvaluatedAt)
 			gates := product.EvaluatedGates
 			require.Equal(t, 5, gates.Version)
 			require.Len(t, gates.Gates, 3)
@@ -1254,7 +1852,7 @@ func TestProcurementComponentSummaryIncludesRejectionUnknownAndExpiry(t *testing
 				require.Equal(t, "component_price_"+map[string]string{"fail": "failed", "unknown": "unavailable"}[want], gates.Reason)
 			}
 			product.AccountControls.State, product.AccountControls.Reason = "fail", "scheduling_disabled"
-			product.AssessEvidence(nil, nil, nil, in.EvaluatedAt)
+			product.AssessEvidence(nil, nil, nil, nil, in.EvaluatedAt)
 			require.Equal(t, "fail", product.EvaluatedGates.State)
 			require.Equal(t, "account_controls_failed", product.EvaluatedGates.Reason, "the first known failure still wins")
 		})

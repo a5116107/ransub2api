@@ -27,16 +27,16 @@ import (
 // HTTP 413, so neither a huge allocation nor a real provider is needed.
 const anthropic413ClientMessage = "Request body is too large. Anthropic Messages requests are limited to 32 MiB. Reduce the request size and try again."
 
-// Rewrite the destination at the transport boundary, including the hardcoded
-// OAuth endpoint, so every auth variant uses only this local HTTP fixture.
-type anthropic413HTTPUpstream struct {
+// Route all traffic, including requests using hardcoded OAuth endpoints, to
+// the local provider fixture and track which accounts actually attempted HTTP.
+type loopbackAccountHTTPUpstream struct {
 	client   *http.Client
 	target   *url.URL
 	mu       sync.Mutex
 	accounts []int64
 }
 
-func (u *anthropic413HTTPUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+func (u *loopbackAccountHTTPUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
 	u.mu.Lock()
 	u.accounts = append(u.accounts, accountID)
 	u.mu.Unlock()
@@ -47,7 +47,7 @@ func (u *anthropic413HTTPUpstream) Do(req *http.Request, _ string, accountID int
 	return u.client.Do(local)
 }
 
-func (u *anthropic413HTTPUpstream) DoWithTLS(req *http.Request, proxy string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+func (u *loopbackAccountHTTPUpstream) DoWithTLS(req *http.Request, proxy string, accountID int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
 	return u.Do(req, proxy, accountID, concurrency)
 }
 
@@ -120,7 +120,7 @@ func TestAnthropic413MessagesHTTP(t *testing.T) {
 					t.Cleanup(provider.Close)
 					target, err := url.Parse(provider.URL)
 					require.NoError(t, err)
-					upstream := &anthropic413HTTPUpstream{client: provider.Client(), target: target}
+					upstream := &loopbackAccountHTTPUpstream{client: provider.Client(), target: target}
 					cfg := &config.Config{RunMode: config.RunModeSimple}
 					groupID := int64(4130)
 					group := &service.Group{ID: groupID, Hydrated: true, Platform: service.PlatformAnthropic, Status: service.StatusActive}

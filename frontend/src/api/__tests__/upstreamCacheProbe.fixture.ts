@@ -13,3 +13,36 @@ export function upstreamCacheResult(): UpstreamCacheProbeRun {
       output_tokens: 2, first_text_ms: 120, duration_ms: 150 }))
   }
 }
+
+export function upstreamCacheReuseResult() {
+  const run = upstreamCacheResult()
+  const at = (ms: number) => new Date(Date.UTC(2026, 11, 4) + ms).toISOString()
+  run.started_at = at(0)
+  run.finished_at = at(4500)
+  run.rounds.forEach((round, index) => {
+    const start = [10, 1150, 4300][index]!
+    round.started_at = at(start - 10)
+    round.finished_at = at(start + 140)
+    Object.assign(round, { physical: { version: 1, started_at: at(start), finished_at: at(start + 140), idle_ms: index ? [null, 1000, 3010][index] : null } })
+  })
+  return Object.assign(run, { reuse: { version: 1, measured_warm_rounds: 2, hit_warm_rounds: 2, longest_tested_idle_ms: 3010, longest_hit_idle_ms: 3010 } })
+}
+
+export function upstreamGeminiCacheResult(): UpstreamCacheProbeRun {
+  const run = upstreamCacheResult()
+  run.rounds = run.rounds.map(round => ({ ...round,
+    scope: { version: 2, protocol: 'gemini_http', model: 'gemini-2.5-flash', stream: true, service_tier: 'unspecified', reasoning_effort: 'unspecified', capability: 'text', thinking_mode: 'budget', thinking_budget: 1024, protocol_options: 'a'.repeat(64) },
+    cache: { ...round.cache!, source: 'canonical_gemini_usage_metadata', scope: 'final_physical_http_gemini_usage_metadata' }
+  }))
+  return run
+}
+
+export function upstreamMessagesCacheResult(): UpstreamCacheProbeRun {
+  const run = upstreamCacheResult()
+  run.settings.service_tier = 'standard_only'
+  run.rounds = run.rounds.map((round, index) => ({ ...round,
+    scope: { version: 2, protocol: 'messages_http', model: 'claude-sonnet-4-6', stream: true, service_tier: 'standard_only', reasoning_effort: 'unspecified', capability: 'text', thinking_mode: 'disabled', protocol_options: 'a'.repeat(64) },
+    cache: { ...round.cache!, source: 'canonical_messages_cumulative_usage', scope: 'final_physical_http_messages_cumulative_usage', write_tokens: index ? 0 : 2000 }
+  }))
+  return run
+}

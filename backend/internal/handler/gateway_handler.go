@@ -321,11 +321,18 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	if platform == service.PlatformGemini && sessionHash != "" {
 		sessionKey = "gemini:" + sessionHash
 	}
+	if platform == service.PlatformAnthropic {
+		cacheAffinityCtx := service.WithNativeTextCacheAffinityCandidate(c.Request.Context(), apiKey.GroupID, c.Request, body)
+		c.Request = c.Request.WithContext(cacheAffinityCtx)
+	}
 
 	// 查询粘性会话绑定的账号 ID
 	var sessionBoundAccountID int64
+	sessionBindingKnown := false
 	if sessionKey != "" {
-		sessionBoundAccountID, _ = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), apiKey.GroupID, sessionKey)
+		var bindingErr error
+		sessionBoundAccountID, bindingErr = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), apiKey.GroupID, sessionKey)
+		sessionBindingKnown = bindingErr == nil || errors.Is(bindingErr, service.ErrStickySessionNotFound)
 		// [DEBUG-STICKY] 打印粘性会话查询结果
 		reqLog.Info("sticky.cache_lookup",
 			zap.String("session_key", sessionKey),
@@ -357,6 +364,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
+					return
+				}
+				if h.writePinnedClaudeCodeRestriction(c, err, streamStarted) {
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
@@ -539,6 +549,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
 					case FailoverContinue:
+						c.Request = c.Request.WithContext(service.WithLineFailoverPreviousAccount(c.Request.Context(), account.ID))
 						continue
 					case FailoverExhausted:
 						h.handleFailoverExhausted(c, fs.LastFailoverErr, service.PlatformGemini, streamStarted)
@@ -647,7 +658,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	currentAPIKey := apiKey
 	currentSubscription := subscription
 	var fallbackGroupID *int64
-	if apiKey.Group != nil {
+	if _, pinned := middleware2.PinnedAPIKeyGroup(c); !pinned && apiKey.Group != nil {
 		fallbackGroupID = apiKey.Group.FallbackGroupIDOnInvalidRequest
 	}
 	fallbackUsed := false
@@ -695,6 +706,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
+					return
+				}
+				if h.writePinnedClaudeCodeRestriction(c, err, streamStarted) {
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
@@ -837,11 +851,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			account = latest
 			selection.Account = latest
+			deferCacheSessionBinding := h.gatewayService.DeferNativeTextCacheSessionBinding(admissionCtx, currentAPIKey.GroupID, account)
 			// 记录本请求注册过会话槽的账号（profit 准入后账号已定）
 			sessionSlotAccounts[account.ID] = account
-			// 等待路径保持既有 eager 绑定（无门时 helper 直接绑定）；调度器已
-			// 抢槽的直达路径无门时由选号内部绑定，这里只在门下补准入后绑定。
-			if selection.ProfitGateActive() || !selection.Acquired {
+			// 缓存产品的原生文本流须完整成功后再改绑；其他等待路径保持原
+			// eager/准入后绑定，已抢槽且无门的路径仍由选号内部绑定。
+			if (selection.ProfitGateActive() || !selection.Acquired) && !deferCacheSessionBinding {
 				if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, currentAPIKey.GroupID, sessionKey, account.ID); err != nil {
 					reqLog.Warn("gateway.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				}
@@ -1137,6 +1152,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						// 本次尝试已确定性失败，立即释放该账号的会话注册
 						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 						delete(sessionSlotAccounts, account.ID)
+						c.Request = c.Request.WithContext(service.WithLineFailoverPreviousAccount(c.Request.Context(), account.ID))
 						continue
 					case FailoverExhausted:
 						h.handleFailoverExhausted(c, fs.LastFailoverErr, account.Platform, streamStarted)
@@ -1190,12 +1206,20 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 
-			// 绑定粘性会话（成功转发后绑定/刷新）
-			// - 无现有绑定（首次请求）：创建绑定
-			// - 选中账号与粘性账号一致：刷新 TTL
-			// - 粘性账号因负载/RPM 被跳过、选中了其他账号：不覆盖原绑定，
-			//   下次请求粘性账号恢复后仍可命中
-			if sessionKey != "" && (sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
+			// 缓存产品只在完整成功且未取消时，以原始归属CAS提交接管。
+			// 其他请求保持原语义：首次创建/同号刷新，临时避让不覆盖原绑定。
+			if deferCacheSessionBinding {
+				if sessionKey != "" && sessionBindingKnown && reqStream && result != nil && result.Stream && !result.ClientDisconnect && c.Request.Context().Err() == nil {
+					bindCtx, cancelBind := context.WithTimeout(admissionCtx, 5*time.Second)
+					updated, bindErr := h.gatewayService.CommitNativeTextCacheSessionBinding(bindCtx, currentAPIKey.GroupID, sessionKey, sessionBoundAccountID, account)
+					cancelBind()
+					if bindErr != nil {
+						reqLog.Warn("gateway.commit_anthropic_cache_session_binding_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
+					} else if !updated {
+						reqLog.Debug("gateway.anthropic_cache_session_binding_changed_during_request", zap.Int64("expected_account_id", sessionBoundAccountID), zap.Int64("account_id", account.ID))
+					}
+				}
+			} else if sessionKey != "" && (sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
 				// Forward has completed; finish the bounded write even if the client disconnects.
 				bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 				bindErr := h.gatewayService.BindStickySession(bindCtx, currentAPIKey.GroupID, sessionKey, account.ID)
@@ -2288,6 +2312,9 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	account, err := h.gatewayService.SelectAccountForModel(c.Request.Context(), apiKey.GroupID, sessionHash, parsedReq.Model)
 	if err != nil {
 		reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
+		if h.writePinnedClaudeCodeRestriction(c, err, false) {
+			return
+		}
 		cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, parsedReq.Model, parsedReq.Model, service.PlatformAnthropic)
 		if !cls.ModelNotFound {
 			markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -2305,6 +2332,17 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 		return
 	}
+}
+
+// Explicitly selected groups have no cross-group recovery; report a policy
+// denial rather than a capacity outage without changing the legacy path.
+func (h *GatewayHandler) writePinnedClaudeCodeRestriction(c *gin.Context, err error, streamStarted bool) bool {
+	if _, pinned := middleware2.PinnedAPIKeyGroup(c); !pinned || !errors.Is(err, service.ErrClaudeCodeOnly) {
+		return false
+	}
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ErrClaudeCodeOnly.Error(), streamStarted)
+	return true
 }
 
 // InterceptType 表示请求拦截类型

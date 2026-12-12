@@ -216,3 +216,46 @@ func availabilityGeminiThinkingScope(value gjson.Result, scope *AvailabilityRequ
 	}
 	return true
 }
+
+// Reconstruct detached native Google text metadata with the original parser.
+// The opaque options digest requires independent current route/declaration proof.
+func availabilityGeminiEvidenceScopeShapeKnown(scope AvailabilityRequestScope) bool {
+	if scope.Protocol != "gemini_http" || !IsSafeGeminiModelPathSegment(scope.Model) {
+		return false
+	}
+	digest, err := hex.DecodeString(scope.ProtocolOptions)
+	if err != nil || len(digest) != 32 || len(scope.ProtocolOptions) != 64 || strings.ToLower(scope.ProtocolOptions) != scope.ProtocolOptions {
+		return false
+	}
+	body := map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "scope"}}}}}
+	if scope.ThinkingMode != "" {
+		thinking := map[string]any{}
+		switch scope.ThinkingMode {
+		case "level":
+			thinking["thinkingLevel"] = scope.ReasoningEffort
+		case "budget":
+			thinking["thinkingBudget"] = scope.ThinkingBudget
+		default:
+			return false
+		}
+		body["generationConfig"] = map[string]any{"thinkingConfig": thinking}
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return false
+	}
+	action := "generateContent"
+	if scope.Stream {
+		action = "streamGenerateContent?alt=sse"
+	}
+	request, err := http.NewRequest(http.MethodPost, "https://scope.invalid/v1beta/models/"+scope.Model+":"+action, nil)
+	if err != nil {
+		return false
+	}
+	parsed := availabilityScopeForRequest(request, payload)
+	if parsed == nil {
+		return false
+	}
+	parsed.ProtocolOptions = scope.ProtocolOptions
+	return *parsed == scope
+}

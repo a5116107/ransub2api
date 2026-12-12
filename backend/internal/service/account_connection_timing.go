@@ -32,6 +32,9 @@ func timedAccountTestUpstream(upstream HTTPUpstream, account *Account) HTTPUpstr
 }
 
 func (u accountTimingUpstream) Do(req *http.Request, proxy string, account int64, concurrency int) (*http.Response, error) {
+	if err := validateModelTraceRoundEgress(req, u.account, proxy); err != nil {
+		return nil, err
+	}
 	if err := validateUpstreamCacheProbeEgress(req, u.account, proxy); err != nil {
 		return nil, err
 	}
@@ -46,6 +49,9 @@ func (u accountTimingUpstream) Do(req *http.Request, proxy string, account int64
 }
 
 func (u accountTimingUpstream) DoWithTLS(req *http.Request, proxy string, account int64, concurrency int, profile *tlsfingerprint.Profile) (*http.Response, error) {
+	if err := validateModelTraceRoundEgress(req, u.account, proxy); err != nil {
+		return nil, err
+	}
 	if err := validateUpstreamCacheProbeEgress(req, u.account, proxy); err != nil {
 		return nil, err
 	}

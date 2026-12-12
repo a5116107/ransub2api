@@ -1,45 +1,64 @@
 <template>
-  <details class="card min-w-0 p-4" data-testid="source-inventory" @toggle="opened">
-    <summary class="cursor-pointer font-semibold">{{ t(p + '.title') }} <span class="ml-2 text-xs font-normal text-gray-500">{{ t(p + '.subtitle') }}</span></summary>
+  <details :open="!!scope" class="min-w-0" :class="scope ? 'rounded-lg border border-gray-200 p-3 dark:border-dark-600' : 'card p-4'" data-testid="source-inventory" @toggle="opened">
+    <summary class="cursor-pointer font-semibold">{{ t(p + '.title') }} <span v-if="!scope" class="ml-2 text-xs font-normal text-gray-500">{{ t(p + '.subtitle') }}</span></summary>
     <div class="mt-4 space-y-4">
       <p class="rounded-lg bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:bg-amber-900/20 dark:text-amber-200">{{ t(p + '.scope') }}</p>
       <form class="grid grid-cols-2 items-end gap-3 lg:grid-cols-6" @submit.prevent="load(1, true)">
         <label class="col-span-2 min-w-0 text-sm lg:col-span-3">{{ t(p + '.search') }}<input v-model="search" class="input mt-1 w-full" maxlength="200" :disabled="saving" data-testid="source-search" /></label>
-        <label class="col-span-2 min-w-0 text-sm lg:col-span-1">{{ t(p + '.platform') }}<select v-model="filterPlatform" class="input mt-1 w-full" :disabled="saving"><option value="">{{ t(p + '.all') }}</option><option v-for="option in CONCRETE_PLATFORM_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
+        <label v-if="!scope" class="col-span-2 min-w-0 text-sm lg:col-span-1">{{ t(p + '.platform') }}<select v-model="filterPlatform" class="input mt-1 w-full" :disabled="saving"><option value="">{{ t(p + '.all') }}</option><option v-for="option in CONCRETE_PLATFORM_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
         <button type="submit" class="btn btn-secondary" :disabled="reading || saving" data-testid="source-refresh">{{ t(p + '.read') }}</button>
-        <button type="button" class="btn btn-primary" :disabled="saving" @click="toggleForm">{{ t(p + '.register') }}</button>
+        <button v-if="!scope" type="button" class="btn btn-primary" :disabled="saving" @click="toggleForm">{{ t(p + '.register') }}</button>
       </form>
+      <fieldset v-if="!scope && snapshot && !reading && !error" class="flex flex-wrap gap-2 text-sm" data-testid="source-matrix-filter">
+        <legend class="sr-only">{{ t(p + '.matrix.filter') }}</legend>
+        <button type="button" class="btn" :class="matrixFilter === 'all' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'all'" data-testid="source-filter-all" @click="matrixFilter = 'all'">{{ t(p + '.all') }}</button>
+        <button type="button" class="btn" :class="matrixFilter === 'problem' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'problem'" data-testid="source-filter-problem" @click="matrixFilter = 'problem'">{{ t(p + '.matrix.problem') }}</button>
+        <button v-for="kind in ['listable', 'unprofitable']" :key="kind" type="button" class="btn btn-secondary" disabled :data-testid="`source-filter-${kind}`">{{ t(p + '.matrix.' + kind) }} · {{ t(p + '.matrix.pending') }}</button>
+      </fieldset>
       <p v-if="reading" role="status">{{ t(p + '.loading') }}</p>
       <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t(p + '.' + error) }}</p>
       <p v-if="saved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="source-saved">{{ t(p + '.saved') }} · {{ saved.site_name }} / {{ saved.external_group_name || saved.external_group_id }} / {{ saved.account_name }}</p>
       <form v-if="showForm" class="space-y-4 rounded-lg border border-gray-200 p-4 dark:border-dark-600" data-testid="source-form" @submit.prevent="save">
         <h3 class="font-medium">{{ t(p + '.register') }}</h3>
-        <div class="grid min-w-0 gap-3 sm:grid-cols-2">
+        <fieldset class="grid min-w-0 gap-3 sm:grid-cols-2" data-testid="source-step-account">
+          <legend class="mb-2 text-sm font-medium">{{ t(p + '.wizard.step1') }}</legend>
           <label class="text-sm">{{ t(p + '.siteName') }}<input v-model="draft.site_name" class="input mt-1 w-full" maxlength="100" required :disabled="saving" data-testid="source-site-name" /></label>
           <label class="text-sm">{{ t(p + '.siteCode') }}<input v-model="draft.site_code" class="input mt-1 w-full" pattern="[a-z0-9][a-z0-9_-]{0,63}" maxlength="64" required :disabled="saving" data-testid="source-site-code" /><span class="mt-1 block text-xs text-gray-500">{{ t(p + '.siteCodeHelp') }}</span></label>
-          <label class="text-sm">{{ t(p + '.externalName') }}<input v-model="draft.external_group_name" class="input mt-1 w-full" maxlength="100" :disabled="saving" /></label>
-          <label class="text-sm">{{ t(p + '.externalID') }}<input v-model="draft.external_group_id" class="input mt-1 w-full" maxlength="256" required :disabled="saving" data-testid="source-external-id" /></label>
           <label class="text-sm">{{ t(p + '.platform') }}<select v-model="draft.platform" class="input mt-1 w-full" :disabled="saving" data-testid="source-platform"><option v-for="option in CONCRETE_PLATFORM_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
-          <div class="min-w-0"><label for="source-local-group" class="mb-1 block text-sm">{{ t(p + '.localGroup') }}</label>
-            <Select id="source-local-group" v-model="draft.local_group_id" :options="groupOptions" :aria-label="t(p + '.localGroup')" :placeholder="t(p + '.choose')" remote searchable :loading="groupsLoading" :disabled="saving" @open="loadGroups('')" @search="loadGroups" />
+          <div class="min-w-0"><label for="source-account" class="mb-1 block text-sm">{{ t(p + '.account') }}</label>
+            <Select id="source-account" v-model="draft.account_id" :options="accountOptions" :aria-label="t(p + '.account')" :placeholder="t(p + '.choose')" remote searchable :loading="accountsLoading" :disabled="saving" @open="loadAccounts('')" @search="loadAccounts" />
           </div>
-          <div class="min-w-0 sm:col-span-2"><label for="source-account" class="mb-1 block text-sm">{{ t(p + '.account') }}</label>
-            <Select id="source-account" v-model="draft.account_id" :options="accountOptions" :aria-label="t(p + '.account')" :placeholder="t(p + '.choose')" remote searchable :loading="accountsLoading" :disabled="saving || !draft.local_group_id" @open="loadAccounts('')" @search="loadAccounts" />
-          </div>
-        </div>
+        </fieldset>
+        <fieldset v-if="draft.account_id" class="grid min-w-0 gap-3 sm:grid-cols-2" data-testid="source-step-upstream">
+          <legend class="mb-2 text-sm font-medium">{{ t(p + '.wizard.step2') }}</legend>
+          <p v-if="quoteReading[draft.account_id]" role="status" class="text-sm sm:col-span-2">{{ t('common.loading') }}</p>
+          <p v-else-if="quoteErrors[draft.account_id]" role="alert" class="text-sm text-red-600 sm:col-span-2 dark:text-red-400">{{ t(p + '.catalog.failed') }}</p>
+          <label v-else-if="quotes[draft.account_id]?.catalog.groups.length" class="text-sm sm:col-span-2">{{ t(p + '.wizard.upstreamGroup') }}<select :value="draft.external_group_id" class="input mt-1 w-full" :disabled="saving" data-testid="source-upstream-group" @change="pickUpstreamGroup(($event.target as HTMLSelectElement).value)"><option value="">{{ t(p + '.choose') }}</option><option v-for="row in quotes[draft.account_id]!.catalog.groups" :key="row.id" :value="row.id">{{ row.name || row.id }} · {{ quoteRate(row.personal_rate) }}</option></select></label>
+          <label class="text-sm">{{ t(p + '.externalID') }}<input v-model="draft.external_group_id" class="input mt-1 w-full" maxlength="256" required :disabled="saving" data-testid="source-external-id" /></label>
+          <label class="text-sm">{{ t(p + '.externalName') }}<input v-model="draft.external_group_name" class="input mt-1 w-full" maxlength="100" :disabled="saving" /></label>
+        </fieldset>
+        <fieldset v-if="draft.external_group_id" class="min-w-0" data-testid="source-step-line">
+          <legend class="mb-2 text-sm font-medium">{{ t(p + '.wizard.step3') }}</legend>
+          <label for="source-local-group" class="mb-1 block text-sm">{{ t(p + '.localGroup') }}</label>
+          <Select id="source-local-group" v-model="draft.local_group_id" :options="groupOptions" :aria-label="t(p + '.localGroup')" :placeholder="t(p + '.choose')" remote searchable :loading="groupsLoading" :disabled="saving" @open="loadGroups('')" @search="loadGroups" />
+        </fieldset>
         <p v-if="optionsError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t(p + '.optionsFailed') }}</p>
         <p class="text-xs text-gray-500">{{ t(p + '.optionsScope') }}</p>
+        <label v-if="mixedRisk" class="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-300"><input v-model="mixedRiskConfirmed" type="checkbox" class="mt-1" :disabled="saving" data-testid="source-mixed-risk" /><span>{{ mixedRisk }}</span></label>
         <label class="flex items-start gap-2 text-sm"><input v-model="consent" type="checkbox" class="mt-1" :disabled="saving" data-testid="source-consent" /><span>{{ t(p + '.consent') }}</span></label>
         <div class="flex flex-wrap gap-2"><button type="submit" class="btn btn-primary" data-testid="source-save" :disabled="saving || reading || uncertain || !consent || !draft.account_id || !draft.local_group_id">{{ t(p + (saving ? '.saving' : '.save')) }}</button><button type="button" class="btn btn-secondary" :disabled="saving" @click="showForm = false">{{ t('common.cancel') }}</button></div>
       </form>
       <template v-if="snapshot && !reading && !error">
         <p class="text-xs text-gray-500">{{ t(p + '.observed') }} {{ snapshot.observed_at }} · {{ t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</p>
         <p v-if="!snapshot.items.length" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500">{{ t(p + '.empty') }}</p>
-        <div v-for="site in sites" :key="site.id" class="min-w-0 rounded-lg border border-gray-200 dark:border-dark-600">
-          <h3 class="break-words border-b px-4 py-3 font-medium dark:border-dark-600">{{ site.name }} <span class="text-xs font-normal text-gray-500">{{ site.code }}</span></h3>
-          <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 px-4 py-3" open>
+        <p v-else-if="!sites.length" role="status" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500" data-testid="source-filter-empty">{{ t(p + '.matrix.noProblems') }}</p>
+        <details v-for="site in sites" :key="site.id" :open="!!scope && sites.length === 1" class="min-w-0 rounded-lg border border-gray-200 dark:border-dark-600" data-testid="source-site">
+          <summary class="cursor-pointer break-words px-4 py-3 font-medium">{{ site.name }} <span class="text-xs font-normal text-gray-500">{{ site.code }}</span></summary>
+          <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 border-t px-4 py-3 dark:border-dark-600" open>
             <summary class="cursor-pointer text-sm font-medium">{{ platformLabel(vendor.platform) }}</summary>
-            <div v-for="group in vendor.groups" :key="group.id" class="mt-3 min-w-0 space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-800" data-testid="source-group">
+            <section v-for="cell in vendor.cells" :key="String(cell.rate)" class="mt-3 min-w-0" data-testid="source-rate-cell">
+            <h4 class="text-xs font-medium text-gray-600 dark:text-gray-300">{{ cell.rate === null ? t(p + '.matrix.rateUnknown') : t(p + '.matrix.rate') + ' ' + cell.rate }} · {{ cell.groups.length }}</h4>
+            <div v-for="group in cell.groups" :key="group.id" class="mt-3 min-w-0 space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-800" data-testid="source-group">
               <div><h4 class="break-words font-medium">{{ group.name || group.externalID }}</h4><p class="break-all text-xs text-gray-500">{{ t(p + '.externalID') }} {{ group.externalID }} · {{ t(p + '.localGroup') }} {{ group.localName }}</p></div>
               <article v-for="item in group.items" :key="item.id" class="min-w-0 space-y-2 rounded-lg bg-white p-3 dark:bg-dark-700" data-testid="source-row">
                 <div class="flex flex-wrap items-start justify-between gap-2"><span class="break-words text-sm font-medium">{{ item.account_name || t(p + '.noAccount') }}</span><span :class="statusClass(item)" class="rounded-full px-2 py-1 text-xs font-medium" data-testid="source-conclusion">{{ t(p + '.states.' + item.conclusion) }}</span></div>
@@ -51,7 +70,7 @@
                   <div v-for="code in item.reasons.slice(1)" :key="code"><dd>{{ reason(code) }}</dd></div>
                   <div><dt class="inline">{{ t(p + '.updated') }}：</dt><dd class="inline">{{ item.updated_at }}</dd></div>
                 </dl></details>
-                <details v-if="item.evidence" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="source-model-evidence">
+                <details v-if="item.evidence" :open="!!scope && snapshot.items.length === 1" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="source-model-evidence">
                   <summary class="cursor-pointer font-medium">{{ t(p + '.evidence.modelsTitle') }} · {{ t(p + '.evidence.modelStates.' + modelState(item)) }}</summary>
                   <div class="mt-3 min-w-0 space-y-3">
                     <p class="text-xs text-gray-500">{{ t(p + '.evidence.scope') }}</p>
@@ -64,6 +83,7 @@
                         <p class="break-all font-medium">{{ entry.model }}</p><p :class="entry.conclusion === 'conflict' || entry.conclusion === 'excluded' ? 'text-red-700 dark:text-red-300' : 'text-amber-800 dark:text-amber-300'" data-testid="source-model-verdict">{{ t(p + '.evidence.verdicts.' + entry.conclusion) }}</p>
                         <p data-testid="source-model-capability">{{ t('admin.accounts.upstreamBilling.manualApplicability.capability') }}：{{ t('admin.accounts.upstreamBilling.manualApplicability.' + (entry.capability === 'client_function' ? 'capabilityFunctions' : 'capabilityText')) }}</p>
                         <p class="break-words">{{ t(p + '.evidence.protocol') }}：{{ entry.protocol }} · {{ t(p + '.evidence.tier') }}：{{ entry.service_tier }}</p><p class="break-words">{{ t(p + '.evidence.effort') }}：{{ entry.reasoning_effort }} · {{ t(p + '.evidence.context') }}：{{ entry.context }}</p>
+                        <p v-if="['messages_http', 'gemini_http'].includes(entry.protocol)" class="break-words text-xs" data-testid="native-declaration-scope">{{ t('admin.accounts.upstreamBilling.manualApplicability.nativeScope', { speed: entry.speed || t('admin.accounts.upstreamBilling.manualApplicability.summaryAbsent'), mode: entry.thinking_mode || t('admin.accounts.upstreamBilling.manualApplicability.summaryAbsent'), budget: entry.thinking_budget ?? '—', options: t('admin.accounts.upstreamBilling.manualApplicability.' + (entry.protocol_options ? 'nativeOptionsBound' : 'nativeOptionsUnknown')) }) }}</p>
                         <p v-if="entry.reasoning_summary">{{ t('admin.accounts.upstreamBilling.manualApplicability.summary') }}：{{ entry.reasoning_summary }}</p><p v-if="entry.text_verbosity">{{ t('admin.accounts.upstreamBilling.manualApplicability.verbosity') }}：{{ entry.text_verbosity }}</p><p v-if="entry.include_encrypted_content">{{ t('admin.accounts.upstreamBilling.manualApplicability.encrypted') }}</p>
                         <details v-if="entry.unit_quote" class="border-t border-gray-200 pt-2 dark:border-dark-600" data-testid="source-unit-quote">
                           <summary class="cursor-pointer font-medium">{{ t(p + '.unitQuote.title') }} · {{ t(p + '.unitQuote.states.' + unitQuoteState(item, entry.unit_quote)) }}</summary>
@@ -87,7 +107,8 @@
                             </details>
                           </div>
                         </details>
-                        <ProcurementSourceModelMonitoring :item="item" :entry="entry" @refresh="load(snapshot.page, true)" />
+                        <ProcurementSourceModelMonitoring :item="item" :entry="entry" :product="scope?.product" :scope-locked="scopeLocked"
+                          @refresh="load(snapshot.page, true)" @scope-changed="(id, state) => emit('scopeChanged', id, state)" />
                       </article>
                       <p v-if="!filteredModels(item).length" class="text-xs text-gray-500">{{ t(p + '.evidence.noMatch') }}</p>
                       <nav v-if="filteredModels(item).length > 10" class="flex flex-wrap items-center gap-2" :aria-label="t(p + '.evidence.pagination')"><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) <= 1" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) - 1">{{ t('upstreamOps.previous') }}</button><span>{{ modelPages[item.id] ?? 1 }} / {{ Math.ceil(filteredModels(item).length / 10) }}</span><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) * 10 >= filteredModels(item).length" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) + 1">{{ t('upstreamOps.next') }}</button></nav>
@@ -95,7 +116,7 @@
                     <p v-else class="text-xs text-amber-800 dark:text-amber-300">{{ t(p + '.evidence.noCurrentScopes') }}</p>
                   </div>
                 </details>
-                <details v-if="item.account_id && !item.account_deleted" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" :data-testid="`source-quote-${item.account_id}`" @toggle="quoteOpened($event, item.account_id)">
+                <details v-if="!scope && item.account_id && !item.account_deleted" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" :data-testid="`source-quote-${item.account_id}`" @toggle="quoteOpened($event, item.account_id)">
                   <summary class="cursor-pointer font-medium">{{ t(p + '.catalog.title') }}</summary>
                   <div class="mt-3 min-w-0 space-y-3">
                     <button type="button" class="btn btn-secondary" :disabled="quoteReading[item.account_id]" data-testid="source-quote-refresh" @click="readQuote(item.account_id)">{{ t(p + '.catalog.read') }}</button>
@@ -121,15 +142,16 @@
                     </template>
                   </div>
                 </details>
-                <div v-if="item.id" class="flex flex-wrap gap-3 text-xs">
+                <div v-if="!scope && item.id" class="flex flex-wrap gap-3 text-xs">
                   <a href="/admin/accounts" class="text-primary-700 underline dark:text-primary-300">{{ t(p + '.openAccount') }}</a>
                   <button type="button" :disabled="saving || uncertain" class="text-primary-700 underline disabled:opacity-50 dark:text-primary-300" @click="pending = { item, kind: 'toggle' }">{{ t(p + (item.enabled ? '.pause' : '.resume')) }}</button>
                   <button type="button" :disabled="saving || uncertain" class="text-red-600 underline disabled:opacity-50 dark:text-red-400" @click="pending = { item, kind: 'remove' }">{{ t(p + '.remove') }}</button>
                 </div>
               </article>
             </div>
+            </section>
           </details>
-        </div>
+        </details>
         <nav class="flex flex-wrap items-center gap-3" :aria-label="t(p + '.pagination')">
           <button class="btn btn-secondary" :disabled="reading || saving || snapshot.page <= 1" data-testid="source-previous" @click="load(snapshot.page - 1)">{{ t('upstreamOps.previous') }}</button>
           <span class="text-sm">{{ t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</span>
@@ -150,15 +172,18 @@ import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { useObservationClock } from '@/composables/useObservationClock'
 import { list as listGroups } from '@/api/admin/groups'
-import { list as listAccounts } from '@/api/admin/accounts'
+import { list as listAccounts, getById as getAccount, update as updateAccount, checkMixedChannelRisk } from '@/api/admin/accounts'
 import {
   listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog,
   type ProcurementSourceMapping, type ProcurementSourcePage, type CreateProcurementSourceMapping, type UpstreamGroupCatalogView, type ProcurementSourceUnitQuote
 } from '@/api/admin/procurementSources'
 import type { AccountListItem, AdminGroup, GroupPlatform } from '@/types'
 import ProcurementSourceModelMonitoring from './ProcurementSourceModelMonitoring.vue'
+import type { ProcurementManagementState } from '@/api/admin/procurementCatalog'
 
 const { t, locale } = useI18n(), p = 'upstreamOps.sources'
+const { scope, scopeLocked } = defineProps<{ scope?: { product: Pick<AdminGroup, 'id' | 'name' | 'platform'>; groupID: number }; scopeLocked?: boolean }>()
+const emit = defineEmits<{ scopeChanged: [productID: number, state: ProcurementManagementState | 'saving' | null] }>()
 const { observedNow, observe, clear: clearClock } = useObservationClock()
 const currentUntil = (until: string | null | undefined) => typeof until === 'string' && Date.parse(until) > observedNow.value
 function selectionState(item: ProcurementSourceMapping) {
@@ -175,8 +200,10 @@ function unitQuoteState(item: ProcurementSourceMapping, quote: ProcurementSource
 }
 const unitAmount = (value: number | null) => value === null ? '—' : new Intl.NumberFormat(locale.value, { maximumSignificantDigits: 8 }).format(value)
 const search = ref(''), filterPlatform = ref(''), snapshot = ref<ProcurementSourcePage | null>(null)
+// Only "problem" is derivable from the current snapshot; listable/margin have no authoritative source yet.
+const matrixFilter = ref<'all' | 'problem'>('all')
 const reading = ref(false), saving = ref(false), showForm = ref(false), consent = ref(false), uncertain = ref(false), error = ref(''), optionsError = ref(false)
-const saved = ref<ProcurementSourceMapping | null>(null)
+const saved = ref<ProcurementSourceMapping | null>(null), mixedRisk = ref(''), mixedRiskConfirmed = ref(false)
 const draft = reactive({ site_code: '', site_name: '', platform: 'openai', external_group_id: '', external_group_name: '', local_group_id: 0, account_id: 0 })
 const groups = ref<AdminGroup[]>([]), accounts = ref<AccountListItem[]>([]), groupsLoading = ref(false), accountsLoading = ref(false)
 const pending = ref<{ item: ProcurementSourceMapping; kind: 'remove' | 'toggle' } | null>(null)
@@ -206,21 +233,47 @@ const visibleQuotes = (id: number) => filteredQuotes(id).slice(((quotePages[id] 
 function clearSourceDetails() { quoteControllers.forEach(controller => controller.abort()); quoteControllers.clear(); for (const state of [quotes, quoteErrors, quoteReading, quotePages, quoteSearch, modelPages, modelSearch]) for (const key of Object.keys(state)) delete state[Number(key)] }
 let alive = true, hasOpened = false, generation = 0, groupsGeneration = 0, accountsGeneration = 0
 let controller: AbortController | undefined, groupsController: AbortController | undefined, accountsController: AbortController | undefined
-watch(() => draft.platform, () => { draft.local_group_id = 0; groups.value = []; groupsController?.abort(); groupsGeneration++ })
-watch(() => draft.local_group_id, () => { draft.account_id = 0; accounts.value = []; accountsController?.abort(); accountsGeneration++ })
-watch(draft, () => { consent.value = false; saved.value = null })
+watch(() => draft.platform, () => { draft.local_group_id = 0; draft.account_id = 0; groups.value = []; accounts.value = []; groupsController?.abort(); groupsGeneration++; accountsController?.abort(); accountsGeneration++ })
+watch(() => draft.account_id, id => { draft.external_group_id = ''; draft.external_group_name = ''; if (id) void readQuote(id) })
+function pickUpstreamGroup(id: string) {
+  const quote = quotes[draft.account_id]?.catalog.groups.find(row => row.id === id)
+  draft.external_group_id = quote?.id ?? ''; draft.external_group_name = quote?.name ?? ''
+}
+watch(draft, () => { consent.value = false; saved.value = null; mixedRisk.value = ''; mixedRiskConfirmed.value = false })
+async function ensureMembership(): Promise<boolean> {
+  const account = await getAccount(draft.account_id), current = account.group_ids ?? []
+  if (current.includes(draft.local_group_id)) return true
+  const group_ids = [...current, draft.local_group_id]
+  if (!mixedRiskConfirmed.value) {
+    const risk = await checkMixedChannelRisk({ platform: draft.platform, group_ids, account_id: draft.account_id })
+    if (risk.has_risk) { mixedRisk.value = risk.message || t(p + '.wizard.mixedRisk'); return false }
+  }
+  await updateAccount(draft.account_id, { group_ids, confirm_mixed_channel_risk: mixedRiskConfirmed.value || undefined })
+  if (!(await getAccount(draft.account_id)).group_ids?.includes(draft.local_group_id)) throw new Error('Membership not confirmed')
+  return true
+}
 const groupOptions = computed(() => groups.value.map(row => ({ value: row.id, label: row.name })))
 const accountOptions = computed(() => accounts.value.map(row => ({ value: row.id, label: row.name })))
+// Rate cells use only the server-declared group rate from current, valid selection evidence; anything else is unknown.
+function groupRate(item: ProcurementSourceMapping): number | null {
+  const s = item.evidence?.selection, r = s?.effective_group_rate
+  return s && ['supplier_declared', 'receipt_confirmed'].includes(selectionState(item) ?? '') && typeof r === 'number' && Number.isFinite(r) && r >= 0 ? r : null
+}
 const sites = computed(() => {
   type Group = { id: number; name: string; externalID: string; localName: string; items: ProcurementSourceMapping[] }
-  const out: Array<{ id: number; code: string; name: string; vendors: Array<{ platform: string; groups: Group[] }> }> = []
+  type Cell = { rate: number | null; groups: Group[] }
+  const out: Array<{ id: number; code: string; name: string; vendors: Array<{ platform: string; cells: Cell[] }> }> = []
   for (const item of snapshot.value?.items ?? []) {
+    if (matrixFilter.value === 'problem' && !['blocked', 'review_required'].includes(item.conclusion)) continue
     let site = out.find(row => row.id === item.site_id)
     if (!site) { site = { id: item.site_id, code: item.site_code, name: item.site_name, vendors: [] }; out.push(site) }
     let vendor = site.vendors.find(row => row.platform === item.platform)
-    if (!vendor) { vendor = { platform: item.platform, groups: [] }; site.vendors.push(vendor) }
-    let group = vendor.groups.find(row => row.id === item.source_group_id)
-    if (!group) { group = { id: item.source_group_id, name: item.external_group_name, externalID: item.external_group_id, localName: item.local_group_name, items: [] }; vendor.groups.push(group) }
+    if (!vendor) { vendor = { platform: item.platform, cells: [] }; site.vendors.push(vendor) }
+    const rate = groupRate(item)
+    let cell = vendor.cells.find(row => row.rate === rate)
+    if (!cell) { cell = { rate, groups: [] }; vendor.cells.push(cell); vendor.cells.sort((a, b) => a.rate === null ? 1 : b.rate === null ? -1 : a.rate - b.rate) }
+    let group = cell.groups.find(row => row.id === item.source_group_id)
+    if (!group) { group = { id: item.source_group_id, name: item.external_group_name, externalID: item.external_group_id, localName: item.local_group_name, items: [] }; cell.groups.push(group) }
     group.items.push(item)
   }
   return out
@@ -240,7 +293,7 @@ async function load(page = 1, explicit = false): Promise<boolean> {
   reading.value = true; error.value = ''; snapshot.value = null
   const started = performance.now()
   try {
-    const next = await listProcurementSources({ search: search.value, platform: filterPlatform.value, page, page_size: 20 }, controller.signal)
+    const next = await listProcurementSources({ search: search.value, platform: scope?.product.platform ?? filterPlatform.value, page, page_size: 20, ...(scope ? { local_group_id: scope.groupID } : {}) }, controller.signal)
     if (!alive || seq !== generation) return false
     observe(next.observed_at, started)
     snapshot.value = next
@@ -252,6 +305,10 @@ async function load(page = 1, explicit = false): Promise<boolean> {
 function opened(event: Event) {
   if ((event.currentTarget as HTMLDetailsElement).open && !hasOpened) { hasOpened = true; void load() }
 }
+watch([() => scope?.product.id, () => scope?.product.platform, () => scope?.groupID], () => {
+  if (!scope) return
+  hasOpened = true; search.value = ''; void load()
+}, { immediate: true })
 function toggleForm() { showForm.value = !showForm.value; if (showForm.value && !groups.value.length) void loadGroups('') }
 async function loadGroups(query: string) {
   const seq = ++groupsGeneration, platform = draft.platform
@@ -264,11 +321,10 @@ async function loadGroups(query: string) {
   finally { if (alive && seq === groupsGeneration) groupsLoading.value = false }
 }
 async function loadAccounts(query: string) {
-  if (!draft.local_group_id) return
-  const seq = ++accountsGeneration, platform = draft.platform, group = draft.local_group_id
+  const seq = ++accountsGeneration, platform = draft.platform
   accountsController?.abort(); accountsController = new AbortController(); accountsLoading.value = true; optionsError.value = false
   try {
-    const next = await listAccounts(1, 100, { platform, group: String(group), search: query, lite: 'true' }, { signal: accountsController.signal })
+    const next = await listAccounts(1, 100, { platform, search: query, lite: 'true' }, { signal: accountsController.signal })
     if (!next || !Array.isArray(next.items) || next.items.some(row => !Number.isSafeInteger(row.id) || row.id < 1 || row.platform !== platform || typeof row.name !== 'string')) throw new Error('Invalid accounts')
     if (alive && seq === accountsGeneration) accounts.value = next.items
   } catch { if (alive && seq === accountsGeneration) optionsError.value = true }
@@ -279,6 +335,7 @@ async function save() {
   saving.value = true; saved.value = null; error.value = ''
   const command: CreateProcurementSourceMapping = { version: 1, ...draft, confirm: true }
   try {
+    if (!await ensureMembership()) return
     const written = await createProcurementSource(command)
     const read = await getProcurementSource(written.id)
     if (read.revision !== written.revision || read.site_code !== command.site_code || read.external_group_id !== command.external_group_id || read.account_id !== command.account_id || read.local_group_id !== command.local_group_id || read.platform !== command.platform) throw new Error('Saved state changed')
