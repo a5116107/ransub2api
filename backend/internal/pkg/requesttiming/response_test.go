@@ -2,6 +2,8 @@ package requesttiming
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,63 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/transportdiag"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDeriveProviderUsageReceiptRequiresFinalSuccessfulScope(t *testing.T) {
+	end := 12.0
+	sentAt := time.Unix(100, 123000).UTC()
+	snapshot := Snapshot{
+		Version: 1, FinalResponseAttempt: 1,
+		Attempts: []Attempt{
+			{Kind: "egress", Number: 1},
+			{
+				Kind: "http", Number: 2, Parent: 1, AccountID: 42, Status: http.StatusOK, EndMS: &end,
+				UpstreamCredential: &UpstreamCredentialObservation{Status: "observed", Source: "http_transport_handoff", Fingerprint: "credential-digest"},
+				UpstreamRequest:    &UpstreamRequestObservation{Version: 1, Status: "observed", Source: "http_transport_body", Model: "wire-model"},
+				providerReceipt:    &providerReceipt{origin: "site-digest", request: "request-digest", sentAtUS: sentAt.UnixMicro()},
+			},
+		},
+	}
+	modelHash := sha256.Sum256([]byte("wire-model"))
+	require.Equal(t, &ProviderUsageReceipt{
+		AccountID: 42, SentAtUS: sentAt.UnixMicro(), OriginHash: "site-digest", RequestHash: "request-digest",
+		CredentialFingerprint: "credential-digest", ModelHash: hex.EncodeToString(modelHash[:]),
+	}, DeriveProviderUsageReceipt(snapshot))
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Snapshot)
+	}{
+		{name: "failed response", mutate: func(s *Snapshot) { s.Attempts[1].Status = http.StatusBadGateway }},
+		{name: "unfinished response", mutate: func(s *Snapshot) { s.Attempts[1].EndMS = nil }},
+		{name: "unknown account", mutate: func(s *Snapshot) { s.Attempts[1].AccountID = 0 }},
+		{name: "no unique request credential", mutate: func(s *Snapshot) { s.Attempts[1].UpstreamCredential.Status = "ambiguous" }},
+		{name: "wrong credential source", mutate: func(s *Snapshot) { s.Attempts[1].UpstreamCredential.Source = "account_config" }},
+		{name: "no actual request scope", mutate: func(s *Snapshot) { s.Attempts[1].UpstreamRequest.Status = "not_collected" }},
+		{name: "missing sent model", mutate: func(s *Snapshot) { s.Attempts[1].UpstreamRequest.Model = "" }},
+		{name: "wrong physical attempt kind", mutate: func(s *Snapshot) { s.Attempts[1].Kind = "egress" }},
+		{name: "truncated snapshot", mutate: func(s *Snapshot) { s.Truncated = true }},
+		{name: "unsupported snapshot version", mutate: func(s *Snapshot) { s.Version++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := snapshot
+			candidate.Attempts = append([]Attempt(nil), snapshot.Attempts...)
+			credential := *snapshot.Attempts[1].UpstreamCredential
+			candidate.Attempts[1].UpstreamCredential = &credential
+			request := *snapshot.Attempts[1].UpstreamRequest
+			candidate.Attempts[1].UpstreamRequest = &request
+			if snapshot.Attempts[1].EndMS != nil {
+				end := *snapshot.Attempts[1].EndMS
+				candidate.Attempts[1].EndMS = &end
+			}
+			if snapshot.Attempts[1].providerReceipt != nil {
+				receipt := *snapshot.Attempts[1].providerReceipt
+				candidate.Attempts[1].providerReceipt = &receipt
+			}
+			tc.mutate(&candidate)
+			require.Nil(t, DeriveProviderUsageReceipt(candidate))
+		})
+	}
+}
 
 func TestResponseAttemptSeparatesWebsocketContentAndFlush(t *testing.T) {
 	start := time.Unix(100, 0)
