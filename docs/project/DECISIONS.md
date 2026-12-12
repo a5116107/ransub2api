@@ -7737,3 +7737,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 只读公网 GET `https://sub.acompany.cv/health` → 200 / 0.401098s；`/login` → 200 / 0.385462s。仅证明入口可响应，不证明登录后流程、运行版本、数据库迁移或供货组业务可用；未提交凭据、未发送业务/模型/媒体请求。
 - 已登记 `hk2` 直连 SSH 复核失败：`Timeout opening channel`；不改主机凭据/路由，也不自动将其他登记主机选作跳板。生产当前版本和数据库未能读取；上一条成功生产SQL为本 DECISIONS 中的 12-12 只读核验，显示23,528条计费记录关联8个账号，但账号的本地调度组不能证明实际供应商外部分组，且当时迁移字段和来源登记数据缺失。该 SQL 是历史快照，不推断为当前。
 - PR #18 复核仍为 OPEN draft、无 review 和 inline comments；未合并、未部署。生产验收解除条件：恢复已登记 `hk2` SSH 通路，读取最新版本/迁移/来源登记，并在有经批准来源映射及实际可信消费收据后核对真实请求到供应商组；入口200不替代这些条件。
+
+## 2026-12-13 — D7.4-E2 管理员读口路由权限闭环
+
+- 在既有 `channel_operations_test.go` 增加正向路由回归：使用项目原 JWT 管理员认证中间件和 `registerChannelRoutes`，有效管理员访问 `/api/v1/admin/upstream-operations/snapshot` 后取得 `source_usage.status=ready`，响应保持 `Cache-Control: no-store`。与同文件已有未登录 `401`、scoped observer `403` 拒绝用例共同覆盖真实路由注册与权限边界；供应组/SQL隔离仍由 repository 外部包 PostgreSQL 集成测试覆盖。
+- 首次测试夹具用的 `until` 超过当前 UTC 时间，被既有请求验证正确拒绝为400；改用有效历史24小时窗口后通过，没有修改运行时校验或放宽接口。
+- 验证：`go test -p 1 -tags unit ./internal/server/routes -run '^(TestUpstreamOperationsRegisteredRouteAllowsAdministrator|TestChannelOperationsRoutesRequireExistingAdministratorAuthentication|TestChannelOperationsRoutesDenyScopedObserverManagement)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/server/routes 1.447s`；`gofmt`、`git diff --check`通过。未运行CI、未连接生产数据库、未发送业务/模型/媒体请求。D7.4-E2生产部分仍partial，不能将权限路由通过当成实际上游供应组证据。

@@ -54,7 +54,7 @@ F0/12-12：公网GET health/login=200(0.401/0.385s)；hk2直连Timeout；版本/
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.9 | done | 来源auto、分页、回退；v5期限/队列推进已验 |
-| D7.4-E2 | partial | 生产23,528/8账号已关联；本地组≠供应组；上次SQL缺409/来源记录；HTTP双态过，hk2当前超时 |
+| D7.4-E2 | partial | 生产23,528/8账号已关联；本地组≠供应组；上次SQL缺409/来源记录；HTTP双态与管理员/401/403路由过，hk2当前超时 |
 | D7.4-A2 | in_progress | 固定组选路/组内切号/目录已验。供应商实证与产品消费待验 |
 | D7.4-F0 | done | hk2 12/10：.3、6容器健康、HTTP200、来源表=0；详DECISIONS |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
