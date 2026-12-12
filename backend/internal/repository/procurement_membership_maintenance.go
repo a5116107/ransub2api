@@ -13,6 +13,16 @@ import (
 	"github.com/lib/pq"
 )
 
+const procurementMembershipFailureWriteReserve = 2 * time.Second
+
+func procurementMembershipHasBudget(ctx context.Context, timeout time.Duration) bool {
+	if ctx == nil || ctx.Err() != nil || timeout <= 0 {
+		return false
+	}
+	deadline, ok := ctx.Deadline()
+	return !ok || time.Until(deadline) >= timeout+procurementMembershipFailureWriteReserve
+}
+
 // Expand only the administrator's frozen source groups and exact request
 // templates. The live approved inventory and registry are read in this same
 // transaction; this is neither a stored qualification nor an account clone.
@@ -214,6 +224,12 @@ func (r *channelRepository) ReconcileProcurementMemberships(ctx context.Context,
 		var header domain.ProcurementManagement
 		if json.Unmarshal([]byte(product.authority), &header) == nil && header.Version == 5 {
 			timeout = 45 * time.Second
+		}
+		// Do not begin work that can consume the runner deadline before a failed
+		// attempt can advance last_run. Leave the product untouched for the next
+		// fresh oldest-first scan instead of repeatedly canceling the queue head.
+		if !procurementMembershipHasBudget(ctx, timeout) {
+			break
 		}
 		if err := r.reconcileProcurementProduct(ctx, product.id, pricing, timeout); err != nil {
 			failures = append(failures, err)

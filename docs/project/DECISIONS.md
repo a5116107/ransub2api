@@ -7646,3 +7646,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 通过 GitHub API 只读核对，PR #18 已于 **2026-09-20** 合并，源分支为 `fix/deepseek-reasoning-boundary`，合并提交 `a7066a0cc72af40cdfb1cc7d7065dc75143daed9`；它不是当前供应池研发分支的PR。历史DECISIONS中的“PR18待维护者审核/合并”记录因此不适用于当前发布链。
 - 当前仓库为自有 `a5116107/ransub2api`，`origin/production=acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`；`feat/automated-upstream-supply=2d1aaf7cae6ebadfda56fa5873693df679821389`，领先176提交，GitHub当前没有该分支的PR。上一条R3隔离回退证据仍只证明源码 `51a7a129...` 的本地候选，不覆盖当前分支或生产。
 - 未创建PR、未合并或部署。生产上次核验为`.3`（2026-12-12只读记录），当前要先对实际功能分支做完整审核，再按授权流程建立/审核合并；之后按最终合并SHA重建、回退演练和生产验收。父任务仍20/28，生产不变。
+
+## 2026-12-12 — D7.4-C2.9 runner 预算不足时保留队列进度
+
+- 复核50秒runner期限时发现：成员维护已完成45秒v5产品后仍会启动下一项；若下一项也耗尽外层期限，取消后的context使失败 `last_run` 写回无法执行，最旧产品会在后续tick重复占队首。
+- 在原成员维护循环的每项启动前检查剩余期限：须覆盖该版本完整产品期限（v5 45秒、旧版本5秒）并保留2秒失败状态写回余量；不满足时不启动该项，留给下一轮新的完整预算快照。没有新worker、队列或配置；业务请求及检测内容不变。
+- 验证：新增 `procurement_membership_maintenance_test.go` 通过 SQL mock 覆盖v5/v4预算不足时零事务启动、预算充足时进入原事务/失败记录路径。`go test -p 1 -tags unit ./internal/repository -run '^TestProcurementMembershipMaintenanceRequiresTimeToRecordFailure$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/repository 1.485s`。未运行CI、未发模型/媒体请求、未改生产；D7.4-C2.9保持done，父进度20/28。
