@@ -7743,3 +7743,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 在既有 `channel_operations_test.go` 增加正向路由回归：使用项目原 JWT 管理员认证中间件和 `registerChannelRoutes`，有效管理员访问 `/api/v1/admin/upstream-operations/snapshot` 后取得 `source_usage.status=ready`，响应保持 `Cache-Control: no-store`。与同文件已有未登录 `401`、scoped observer `403` 拒绝用例共同覆盖真实路由注册与权限边界；供应组/SQL隔离仍由 repository 外部包 PostgreSQL 集成测试覆盖。
 - 首次测试夹具用的 `until` 超过当前 UTC 时间，被既有请求验证正确拒绝为400；改用有效历史24小时窗口后通过，没有修改运行时校验或放宽接口。
 - 验证：`go test -p 1 -tags unit ./internal/server/routes -run '^(TestUpstreamOperationsRegisteredRouteAllowsAdministrator|TestChannelOperationsRoutesRequireExistingAdministratorAuthentication|TestChannelOperationsRoutesDenyScopedObserverManagement)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/server/routes 1.447s`；`gofmt`、`git diff --check`通过。未运行CI、未连接生产数据库、未发送业务/模型/媒体请求。D7.4-E2生产部分仍partial，不能将权限路由通过当成实际上游供应组证据。
+
+## 2026-12-13 — D7.4-E2 生产通路与 PR18 当前状态
+
+- 公网只读 GET `/health` → 200/484ms、`/login` → 200/377ms。两项只证明公网入口可响应，不证明运行版本、迁移、管理员流程或真实请求组归属。
+- 已登记 `hk2` 的直连 SSH 检查超时；固定 SOCKS5 路由在 SSH banner 阶段断开。未改本机凭据/跳板配置、未自动选择其他主机作跳板，未执行生产命令、SQL 或模型/媒体请求。版本、迁移和生产来源组数据仍未核实；需恢复目标 SSH，或登记经确认的跳板映射后继续只读检查。
+- GitHub `a5116107/ransub2api` PR #18 当前为 OPEN draft，目标 `production`，HEAD `cde77d9333f54ad9d9a89b0448405190bb5f8764`；GitHub 报告 mergeable，但无 review decision 且无 checks。可合并性不等于已审核；未合并、未部署。发布仍等待维护者审核及生产可读取后的版本/迁移/真实供应组验收。未运行 CI，工作树核验时干净且与自有 `origin` 同步。
