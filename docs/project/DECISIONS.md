@@ -7707,3 +7707,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - `gofmt`、`git diff --check` 通过；`go test -p 1 -tags integration -c ./internal/repository -o C:\Users\Administrator\AppData\Local\Temp\sub2api-upstream-operations-integration.test.exe` 退出0，编译产物226101760字节。实际测试命令 `go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsSourceUsageSeparatesLocalAndSupplierGroups$' -count=1 -timeout=5m` 在6分钟后被TestMain测试超时杀死；仅输出UTC初始化，没有出现集成数据库迁移完成，故测试体未执行、不计通过。Docker Testcontainers留下未启动的 `created` 状态容器；当前本地Redis容器为restarting，PostgreSQL容器无宿主映射，未借用生产或其他项目服务。
 - 补充原 `requesttiming/response_test.go` 收据可信边界单测：最终物理HTTP成功路径返回规范收据；失败状态、未结束、账号缺失、凭据不唯一/来源错误、请求scope缺失/模型空、错误attempt种类、截断及未知版本均拒绝。`go test -p 1 -tags unit ./internal/pkg/requesttiming -run '^TestDeriveProviderUsageReceiptRequiresFinalSuccessfulScope$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming 0.777s`。该项仅证明收据提取规则，不替代新建的上游组SQL读模型集成测试。
 - 宿主拒绝删除本轮编译产物，保留路径 `C:\Users\Administrator\AppData\Local\Temp\sub2api-upstream-operations-integration.test.exe`（226101760字节），无运行进程持有；不改用移动/其他工具绕过。恢复隔离PostgreSQL/Redis夹具并由宿主释放此临时文件前，D7.4-E2仍为partial。未运行CI、未发送模型/媒体请求、未变更生产。
+
+## 2026-12-12 — D7.4-E2 隔离读模型集成通过与生产续核
+
+- 在本机 Docker Testcontainers 提供的隔离 PostgreSQL 18.1/Redis 8.4 上重跑：`go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsSourceUsageSeparatesLocalAndSupplierGroups$' -count=1 -timeout=5m` → `ok github.com/Wei-Shaw/sub2api/internal/repository 18.231s`。隔离 fixture 中的真实供应组收据/本地销售组分离断言通过；此前“测试体未运行”的状态已解除。未连接生产/其他项目数据库，未跑CI或模型/媒体请求。
+- 当前公网只读 GET `/health`=200（0.476489s）、`/login`=200（0.293797s）。这只证明入口可响应，不能证明版本、迁移或已登录业务流程。
+- 当前 `hk2` SSH 续核：直连被重置，SOCKS 路由在 SSH banner 断开；jump 路由因未登记跳板而没有执行。此次未取得生产SQL结果。上一条成功SQL仍是唯一生产数据库证据（当时409未应用、来源站点/组/成员表为空），不推断为当前状态；生产版本及供应组映射需等 SSH 通路恢复后再核。PR18审核/合并与发布仍未执行。
+- 临时编译产物仍在 `C:\Users\Administrator\AppData\Local\Temp\sub2api-upstream-operations-integration.test.exe`；本次只读核验大小226100736字节，之前记录的226101760字节为旧快照。宿主此前拒绝删除，遵守拒绝且不改用其他方式绕过。D7.4-E2整体仍partial：读模型集成已过，真实生产上游组关联尚未验收。
