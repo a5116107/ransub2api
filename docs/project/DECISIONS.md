@@ -7680,3 +7680,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 生产应用容器本机映射端口检查：`GET /health` 200（0.008213s），`GET /` 200，`GET /login` 200。仅证明当前运行服务及其页面入口可响应，不覆盖公网 CDN/反向代理、已登录操作流程或请求结算。
 - 当前 GitHub 只读状态：本地与 `origin/feat/automated-upstream-supply` 均为 `663cf2f8d5ac906b8030fe277c24d00ace9301f0`；`origin/production` 为 `acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`。自有 PR18 为 OPEN 草稿，目标 `production`、head 与功能分支一致、无审核决定或合并提交。线上仍运行 `.3`，功能分支更新尚未发布。
 - 当前生产版本/运行状态/基础入口核验子项完成；R3 仍待完整差异审核、维护者审核合并、按最终合并SHA重建与发布。复合日志统计的SSH通道超时，本轮不据此给出错误率结论。未改生产、未触发模型/媒体请求、未运行CI。
+
+
+## 2026-12-12 — R3 公网入口与合并差异补充核验
+
+- Caddy 正常运行，主机 80/443 监听。由生产 Caddy 配置在内存中选出指向 Sub2API 的正式站点后，本机 TLS 代理 `GET /login` 返回200；通过该站点域名的公网解析 `GET /login` 也返回200。此项证明登录页对外可响应，不覆盖登录后的管理操作。
+- `git merge-tree --write-tree origin/production HEAD` 在当前已核对远端基线 `acfac9dbf08da0bfa07c6eadb2cb434c80d6217b` 上退出0，无文本冲突，预览树 `a3802a2e82d46ea32eba1a706d679b610e69af8b`。GitHub PR18仍为OPEN草稿、审核决定为空且mergeable=UNKNOWN；本地无冲突不等于已获审核或合并。
+- 本记录补充前一条内部端口检查；未改生产配置或代码，未读正文/密钥，未发模型/媒体请求。生产错误日志聚合未取得，不据此判断错误率。
