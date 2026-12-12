@@ -7687,3 +7687,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - Caddy 正常运行，主机 80/443 监听。由生产 Caddy 配置在内存中选出指向 Sub2API 的正式站点后，本机 TLS 代理 `GET /login` 返回200；通过该站点域名的公网解析 `GET /login` 也返回200。此项证明登录页对外可响应，不覆盖登录后的管理操作。
 - `git merge-tree --write-tree origin/production HEAD` 在当前已核对远端基线 `acfac9dbf08da0bfa07c6eadb2cb434c80d6217b` 上退出0，无文本冲突，预览树 `a3802a2e82d46ea32eba1a706d679b610e69af8b`。GitHub PR18仍为OPEN草稿、审核决定为空且mergeable=UNKNOWN；本地无冲突不等于已获审核或合并。
 - 本记录补充前一条内部端口检查；未改生产配置或代码，未读正文/密钥，未发模型/媒体请求。生产错误日志聚合未取得，不据此判断错误率。
+# 2026-12-12 — 生产供给登记与 PR18 发布前置复核
+
+- 只读连接生产 `hk2`：`sub2api` 运行 `ghcr.io/a5116107/ransub2api:2.25.5-ransub.3` 且 healthy；`sub2api-postgres`、`sub2api-redis` healthy。没有执行写操作、模型请求或媒体请求。
+- 生产 public schema 有 `procurement_supplier_sites`、`procurement_supplier_groups`、`procurement_supplier_group_accounts` 三表。PostgreSQL 统计视图三者 `n_live_tup` 均为0；随后用短路 `EXISTS` 精确检查，按上述顺序输出 `0,0,0`。这证明当前没有登记供应站点、供应组或组账号关系，生产不能提供 D7.4-E2 的真实供货组验收样本；等待生产管理员登记经批准的来源/组/成员后再验证。首次默认 `postgres` 角色查询失败；使用容器已配置身份重新查询，凭据未输出。精确全表 `COUNT(*)` 查询遭 SSH reset，未用作证据。
+- 核验时，自有仓库 `a5116107/ransub2api` 的 PR18 为 OPEN 草稿、head=`8cdf7529cd63f4d655dd42703d746734c758ab14`、base `production`=`acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`；GitHub 显示 `mergeable`，没有审核决定且未合并。mergeable 只表示当时文本/树可合并，不代替维护者审核；生产仍是 `.3`，本次只读检查未发布。
+- 本次文档变更前，本地与自有远端分支均为 `8cdf7529cd63f4d655dd42703d746734c758ab14`。R3 继续等待维护者审核合并；D7.4-E2 的生产证据等待来源登记，二者均不因本次核验关闭。
