@@ -7749,3 +7749,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 公网只读 GET `/health` → 200/484ms、`/login` → 200/377ms。两项只证明公网入口可响应，不证明运行版本、迁移、管理员流程或真实请求组归属。
 - 已登记 `hk2` 的直连 SSH 检查超时；固定 SOCKS5 路由在 SSH banner 阶段断开。未改本机凭据/跳板配置、未自动选择其他主机作跳板，未执行生产命令、SQL 或模型/媒体请求。版本、迁移和生产来源组数据仍未核实；需恢复目标 SSH，或登记经确认的跳板映射后继续只读检查。
 - GitHub `a5116107/ransub2api` PR #18 当前为 OPEN draft，目标 `production`，HEAD `cde77d9333f54ad9d9a89b0448405190bb5f8764`；GitHub 报告 mergeable，但无 review decision 且无 checks。可合并性不等于已审核；未合并、未部署。发布仍等待维护者审核及生产可读取后的版本/迁移/真实供应组验收。未运行 CI，工作树核验时干净且与自有 `origin` 同步。
+
+## 2026-12-13 — 生产在线更新渠道与系统代理 SSH 复核
+
+- 用户确认生产部署使用 GitHub 拉取在线更新。与设计“自有 fork 的稳定 Release → 生产在线更新器替换完整可执行程序”一致（见本设计“自研分支的同步与在线更新渠道”）；不在服务器合并研发源码。PR18需先完成维护者审核/合入，再按最终合并SHA构建并验证稳定发布物，之后由生产在线更新流程加载。
+- 系统代理检查为本机HTTP代理10808。使用该代理对已登记 `hk2` 发HTTP CONNECT 得到200，但隧道建立后无SSH banner并关闭；同次凭据/known_hosts校验未完成。未修改代理/主机登记，未执行生产命令、SQL、更新或模型/媒体请求。生产版本和迁移仍未核实；需恢复能提供SSH协议流的代理/跳板后继续只读验收。
+- GitHub只读状态：生产分支SHA `acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`；当前最新已发布稳定Release为 `v2.25.5-ransub.3`（2026-12-02）；PR #18仍OPEN draft、无review/checks，HEAD为 `9f9570daffab2bbc2d8473be533cb9a0a45b8dbb`。Release状态只证明GitHub资产状态，不证明生产当前加载版本。未部署、未运行CI。
