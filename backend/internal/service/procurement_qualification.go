@@ -60,10 +60,12 @@ func (r *ProcurementScopeClassification) AssessQualification(command *Procuremen
 		selection := *command.SourceMapping
 		e.SourceMapping = &selection
 	}
+	// This read model has no same-snapshot channel mapping witness. Keep mapped
+	// scopes pending here even when the component-price reader can verify one.
 	if at.IsZero() || p == nil || command.ProductGroupID == nil || *command.ProductGroupID != product.ID ||
 		p.GroupID != product.ID || p.PolicyRevision != e.PolicyRevision || p.PriceBasis != "group_default" ||
 		p.SaleUserID != nil || account == nil || account.ID != r.AccountID || !billingApplicabilityScopeShapeKnown(r.Scope) ||
-		!procurementTextCostScopeSupported(product, account, r.PublicModel, &r.Scope) {
+		!procurementTextCostScopeSupported(product, account, r.PublicModel, &r.Scope, ChannelMappingResult{}) {
 		e.Reason, e.UnmetGates = "scope_unconfirmed", slices.Clone(procurementQualificationGateKeys)
 		return
 	}

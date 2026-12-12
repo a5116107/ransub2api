@@ -55,7 +55,7 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		}
 		// Different model-selection/response pricing contracts require their own
 		// final billing descriptor. Do not infer it from a display alias.
-		if !known || !procurementTextCostScopeSupported(&group, account, public, scope) {
+		if !known {
 			return nil
 		}
 		if mapped := APIKeyMappedModelFromContext(ctx); mapped != "" && mapped != public {
@@ -65,7 +65,11 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		if err != nil {
 			return nil
 		}
-		if channel != nil && (channel.BillingModelSource == BillingModelSourceResponse || len(channel.ModelMapping) > 0) {
+		if channel != nil && channel.BillingModelSource == BillingModelSourceResponse {
+			return nil
+		}
+		mapping := channels.ResolveChannelMapping(ctx, group.ID, public)
+		if !procurementTextCostScopeSupported(&group, account, public, scope, mapping) {
 			return nil
 		}
 		started := time.Now()
@@ -82,10 +86,18 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 }
 
 // One supported native descriptor for strict administrative prices and final
-// sends. A diagnostic price for a mapped/managed route is not supply evidence.
-func procurementTextCostScopeSupported(group *Group, account *Account, public string, scope *AvailabilityRequestScope) bool {
-	if group == nil || account == nil || scope == nil || public == "" || public != scope.Model || account.Type != AccountTypeAPIKey ||
+// sends. Only a same-snapshot channel map to the actual wire model is supported;
+// account and managed-route mappings remain outside this price contract.
+func procurementTextCostScopeSupported(group *Group, account *Account, public string, scope *AvailabilityRequestScope, mapping ChannelMappingResult) bool {
+	if group == nil || account == nil || scope == nil || public == "" || account.Type != AccountTypeAPIKey ||
 		group.Platform != account.Platform && group.Platform != PlatformComposite {
+		return false
+	}
+	if mapping.Mapped {
+		if mapping.ChannelID <= 0 || mapping.MappedModel == "" || mapping.MappedModel != scope.Model || scope.Protocol == "responses_ws_v2" {
+			return false
+		}
+	} else if public != scope.Model {
 		return false
 	}
 	if account.Platform == PlatformAnthropic && scope.Protocol == "messages_http" || account.Platform == PlatformGemini && scope.Protocol == "gemini_http" {
@@ -248,9 +260,22 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 		in.ProductPreview.SaleUserID == nil && in.ProductPreview.PriceBasis == "user_group" {
 		return unknown("scope_unconfirmed")
 	}
+	channels := &ChannelService{}
+	var list []Channel
+	if in.Channel != nil {
+		if !in.Channel.IsActive() || in.Channel.BillingModelSource != "" && in.Channel.BillingModelSource != BillingModelSourceRequested && in.Channel.BillingModelSource != BillingModelSourceChannelMapped && in.Channel.BillingModelSource != BillingModelSourceUpstream && in.Channel.BillingModelSource != BillingModelSourceResponse {
+			return unknown("billing_configuration_invalid")
+		}
+		list = []Channel{*in.Channel.Clone()}
+	}
+	channels.cache.Store(populateChannelCache(list, map[int64]string{in.Product.ID: in.Product.Platform}))
+	mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, in.Request.PublicModel)
+	if mapping.Mapped && !procurementTextCostScopeSupported(in.Product, in.Account, in.Request.PublicModel, &in.Request.Scope, mapping) {
+		return unknown("scope_unconfirmed")
+	}
 	if in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required" &&
-		(!procurementTextCostScopeSupported(in.Product, in.Account, in.Request.PublicModel, &in.Request.Scope) ||
-			in.Channel != nil && (in.Channel.BillingModelSource == BillingModelSourceResponse || len(in.Channel.ModelMapping) > 0)) {
+		(!procurementTextCostScopeSupported(in.Product, in.Account, in.Request.PublicModel, &in.Request.Scope, mapping) ||
+			in.Channel != nil && in.Channel.BillingModelSource == BillingModelSourceResponse) {
 		return unknown("scope_unconfirmed")
 	}
 	if in.Request.Scope.Protocol == "gemini_http" && in.Account.Platform != PlatformGemini {
@@ -314,15 +339,6 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	frozen := s.pricingService.pricingData
 	s.pricingService.mu.RUnlock()
 	billing := NewBillingService(nil, &PricingService{pricingData: frozen})
-	channels := &ChannelService{}
-	var list []Channel
-	if in.Channel != nil {
-		if !in.Channel.IsActive() || in.Channel.BillingModelSource != "" && in.Channel.BillingModelSource != BillingModelSourceRequested && in.Channel.BillingModelSource != BillingModelSourceChannelMapped && in.Channel.BillingModelSource != BillingModelSourceUpstream && in.Channel.BillingModelSource != BillingModelSourceResponse {
-			return unknown("billing_configuration_invalid")
-		}
-		list = []Channel{*in.Channel.Clone()}
-	}
-	channels.cache.Store(populateChannelCache(list, map[int64]string{in.Product.ID: in.Product.Platform}))
 	if platform := channelLookupPlatform(ctx, in.Product.Platform); platform != in.Account.Platform && platform != PlatformComposite {
 		return unknown("scope_unconfirmed")
 	}
@@ -330,7 +346,6 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if channelLookupPlatform(ctx, in.Product.Platform) != in.Account.Platform {
 		return unknown("scope_unconfirmed") // An invalid or conflicting forced platform is not a price scope.
 	}
-	mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, in.Request.PublicModel)
 	model := in.Request.Scope.Model
 	switch mapping.BillingModelSource {
 	case BillingModelSourceRequested:

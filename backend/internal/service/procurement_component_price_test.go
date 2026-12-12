@@ -737,6 +737,17 @@ func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 			}
 			body, key := `{"model":"gpt-fixture","input":"fixture"}`, in.Account.GetCredential("api_key")
 			send(body, key, "")
+			const publicModel = "public-alias"
+			channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceChannelMapped,
+				ModelMapping: map[string]map[string]string{PlatformOpenAI: {publicModel: "gpt-fixture"}}}
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+			ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, publicModel)
+			send(body, key, "")
+			channel.ModelMapping[PlatformOpenAI][publicModel] = "other-model"
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+			send(body, key, "procurement_text_cost_unavailable")
+			channel.ModelMapping[PlatformOpenAI][publicModel] = "gpt-fixture"
+			channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 			send(body, "different-fixture-key", "procurement_text_cost_unavailable")
 			send(`{"model":"gpt-fixture","input":"fixture","tools":[{"type":"web_search"}]}`, key, "procurement_text_cost_unavailable")
 			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
@@ -756,7 +767,7 @@ func TestProcurementTextCostPhysicalHTTPAndRecovery(t *testing.T) {
 			send(body, key, "procurement_text_cost_unavailable")
 			in.Product.ProcurementPolicy.TextCost = "not_required"
 			send(body, key, "") // Turning the requirement off preserves legacy sends without a catalog.
-			require.EqualValues(t, 3, sends.Load())
+			require.EqualValues(t, 4, sends.Load())
 		})
 	}
 }
@@ -1173,7 +1184,7 @@ func TestProcurementTextCostRequiresCompleteTerminalEvidence(t *testing.T) {
 }
 
 func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
-	for _, mode := range []string{"standard", "fast", "free-fast", "zero-sale", "user-discount", "user-premium", "missing-model", "mapped-model", "key-model-cycle", "account-billing-model", "response-billing", "channel-mapping", "composite", "wrong-provider", "oauth", "managed", "websocket", "cancel", "expired", "baseline-only", "missing-price"} {
+	for _, mode := range []string{"standard", "fast", "free-fast", "zero-sale", "user-discount", "user-premium", "missing-model", "mapped-model", "key-model-cycle", "account-billing-model", "response-billing", "channel-mapping", "channel-mapping-mismatch", "composite", "wrong-provider", "oauth", "managed", "websocket", "cancel", "expired", "baseline-only", "missing-price"} {
 		t.Run(mode, func(t *testing.T) {
 			channels, in := procurementTerminalTextFixture(t)
 			ctx := context.WithValue(t.Context(), ctxkey.RequestedPublicModel, "gpt-fixture")
@@ -1202,14 +1213,22 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 			case "account-billing-model":
 				in.Account.Credentials["model_mapping"] = map[string]any{"gpt-fixture": "other-model"}
 				want = "nil"
-			case "response-billing", "channel-mapping":
+			case "response-billing":
 				channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceResponse}
-				if mode == "channel-mapping" {
-					channel.BillingModelSource = BillingModelSourceRequested
-					channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {"other-model": "gpt-fixture"}}
-				}
 				channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 				want = "nil"
+			case "channel-mapping", "channel-mapping-mismatch":
+				const publicModel = "public-alias"
+				mappedModel := in.Request.Scope.Model
+				if mode == "channel-mapping-mismatch" {
+					mappedModel = "other-model"
+					want = "nil"
+				}
+				in.Request.PublicModel = publicModel
+				ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, publicModel)
+				channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceChannelMapped,
+					ModelMapping: map[string]map[string]string{PlatformOpenAI: {publicModel: mappedModel}}}
+				channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
 			case "composite":
 				in.Product.Platform = PlatformComposite
 			case "wrong-provider":
@@ -1259,7 +1278,7 @@ func TestProcurementTextCostNativeEvaluatorBoundaries(t *testing.T) {
 
 func TestProcurementTextCostPreviewUsesTerminalScope(t *testing.T) {
 	for _, provider := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
-		for _, mode := range []string{"native", "mapped", "response-billing", "channel-mapping", "oauth", "foreign-protocol"} {
+		for _, mode := range []string{"native", "mapped", "response-billing", "channel-mapping", "channel-mapping-mismatch", "oauth", "foreign-protocol"} {
 			t.Run(provider+"/"+mode, func(t *testing.T) {
 				channels, in := procurementTerminalTextFixture(t)
 				if provider == PlatformAnthropic {
@@ -1271,12 +1290,19 @@ func TestProcurementTextCostPreviewUsesTerminalScope(t *testing.T) {
 				switch mode {
 				case "mapped":
 					in.Account.Credentials["model_mapping"] = map[string]any{in.Request.PublicModel: "other-model"}
-				case "response-billing", "channel-mapping":
+				case "response-billing":
 					in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceResponse}
-					if mode == "channel-mapping" {
-						in.Channel.BillingModelSource = BillingModelSourceRequested
-						in.Channel.ModelMapping = map[string]map[string]string{provider: {"alias": in.Request.PublicModel}}
+					channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: provider}))
+				case "channel-mapping", "channel-mapping-mismatch":
+					const publicModel = "public-alias"
+					mappedModel := in.Request.Scope.Model
+					if mode == "channel-mapping-mismatch" {
+						mappedModel = "other-model"
 					}
+					in.Request.PublicModel = publicModel
+					ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, publicModel)
+					in.Channel = &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceChannelMapped,
+						ModelMapping: map[string]map[string]string{provider: {publicModel: mappedModel}}}
 					channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: provider}))
 				case "oauth":
 					in.Account.Type = AccountTypeOAuth
@@ -1288,7 +1314,7 @@ func TestProcurementTextCostPreviewUsesTerminalScope(t *testing.T) {
 				}
 				preview := channels.ProcurementComponentPrice(ctx, in)
 				terminal := procurementTextCostEvaluator(channels, in.Product, in.ProductPreview.DefaultD, in.EvaluatedAt, in.Product.ProfitMinMargin, in.Product.ProfitSafetyBuffer)(ctx, in.Account, &in.Request.Scope)
-				if mode == "native" {
+				if mode == "native" || mode == "channel-mapping" {
 					require.Equal(t, "pass", preview.State)
 					require.NotNil(t, terminal)
 					require.Equal(t, "pass", terminal.State)

@@ -7665,3 +7665,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 本轮前一条“R3 PR编号与当前研发分支核对更正”查询没有指定 `--repo`，CLI选择了 `ranxi2001/sub2api`。该仓库的同编号PR与本项目发布无关；“当前分支无PR”的结论错误，在STATE/设计中撤销。追加记录保留该错误及原因，不覆盖历史。
 - 显式执行 `gh pr view 18 --repo a5116107/ransub2api --json number,state,isDraft,headRefName,headRefOid,baseRefName,mergeCommit,mergedAt,reviewDecision,url`：当时自有PR18为OPEN草稿，源为 `feat/automated-upstream-supply`，head=`18cb6a773038a4a37b50182c279cf6b540117034`，目标production，mergeCommit/mergedAt为空、没有审核决定。此后新提交会更新该head；按同一自有仓库查询分支PR也返回PR18，后续GitHub操作均显式指定仓库。
 - 本轮代码与测试提交已同步自有研发分支，生产仍未变；R3继续等待完整审核/维护者合并，再按确切合并SHA重建、演练、发布和生产验收。原28项20done/8进行中保持。
+
+## 2026-12-12 — D4/C1 精确渠道模型映射的文本分项成本
+
+- 本地现状是：分项价计算已能按现有 `BillingModelSource` 选择下游收费模型，但候选/发送前评估遇到任何 `Channel.ModelMapping` 都整段拒绝；同时scope要求公开模型名与实际出站模型相等。即使价格声明针对真正出站模型，仍只能得到待核。
+- 原位保留同一个 `ChannelService` 映射和分项价计算：只对原生HTTP文本请求，要求当前渠道映射结果包含有效渠道ID、映射模型非空，且与捕获的出站 `scope.Model` 完全相等；采购上限按该出站scope的声明，销售费率仍由原 `BillingModelSource` 决定。无映射时继续要求scope模型等于公开模型。账号/API Key映射、scope不一致、WS渠道映射及响应后计费维持拒绝；资格读模型没有同快照渠道映射见证，继续待核，不借分项价通过扩自动入池。
+- 新增同范围正负对照：OpenAI渠道映射到实际模型时，OpenAI/Anthropic/Gemini的预演与成本终检读取同一模型；改为不匹配目标时保持unknown。物理本地HTTP测试核验匹配映射发送成功、错映射在出站前拒绝且发送计数不变。没有真实供应商报价、数据库写入、真实模型/媒体请求或生产变更。
+- TDD先红：原生分项价与三厂商预演中，准确映射分别返回nil/unknown。最终聚焦验证：`go test -p 1 -tags unit ./internal/service -run '^(TestProcurementTextCostPhysicalHTTPAndRecovery|TestProcurementTextCostNativeEvaluatorBoundaries|TestProcurementTextCostPreviewUsesTerminalScope)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 1.505s`；`go test -p 1 -tags unit ./internal/service -run '^(TestProcurementQualificationCompleteEvidence|TestProcurementComponentPriceUsesNativeBillingAndExactLimits)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 1.598s`。资格回归确认缺映射见证仍不晋级。未运行CI/全仓或生产验证；工具/媒体附加费、账号/API Key映射、响应计费、WS映射及真实上游账单仍开放，父任务20/28不变。
