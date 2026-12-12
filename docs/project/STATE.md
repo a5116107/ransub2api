@@ -83,7 +83,7 @@ F3/12-10：本地5179管理台/合规/诊断验；非生产。
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算已验，证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
 | R2.cleanup | done | 12/10远端可用13.30GB(12.39GiB)，6容器健康；详DECISIONS |
-| R3 | in_progress | 生产.3健康；PR18草稿663cf待维护者审并，按合并SHA重建/发布；.4回退已演练 |
+| R3 | in_progress | 生产.3健康；PR18 OPEN草稿待维护者审并；合并SHA后重建/发布；.4回退已演练 |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
 ## 父项剩余：映射/成本、全scope、其他协议、联合验收与生产（设计12.1.85）
