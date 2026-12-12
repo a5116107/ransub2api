@@ -645,7 +645,7 @@ func TestModelTraceScheduledPrivateEvidenceAndFreshness(t *testing.T) {
 }
 
 func TestModelTraceScheduledCannotPromoteMalformedOrStaleEvidence(t *testing.T) {
-	for _, name := range []string{"scope_missing", "scope_model", "scope_unknown", "settings_missing", "legacy_ws", "future_finish", "samples_missing", "sample_failed", "sample_model", "sample_environment", "rule_paused", "rule_changed", "bank_changed", "disagreement", "deferred", "historical_only", "analysis_incomplete", "identity_claim", "route_changed"} {
+	for _, name := range []string{"scope_missing", "scope_model", "scope_unknown", "client_function_scope", "settings_missing", "legacy_ws", "future_finish", "samples_missing", "sample_failed", "sample_model", "sample_environment", "rule_paused", "rule_changed", "bank_changed", "disagreement", "deferred", "historical_only", "analysis_incomplete", "identity_claim", "route_changed"} {
 		t.Run(name, func(t *testing.T) {
 			plan, result, now := modelTraceScheduledEvidence(t)
 			run := result.PelicanConfig.ModelTraceResult
@@ -657,6 +657,11 @@ func TestModelTraceScheduledCannotPromoteMalformedOrStaleEvidence(t *testing.T) 
 				run.Scope.Model = "other-model"
 			case "scope_unknown":
 				run.Scope.Capability = "unknown"
+			case "client_function_scope":
+				run.Scope.Capability = "client_function"
+				for i := range run.Samples {
+					run.Samples[i].Scope.Capability = "client_function"
+				}
 			case "settings_missing":
 				result.PelicanConfig.ModelTrace = nil
 			case "legacy_ws":

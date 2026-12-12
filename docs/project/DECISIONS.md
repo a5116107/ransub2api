@@ -7653,6 +7653,13 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 在原成员维护循环的每项启动前检查剩余期限：须覆盖该版本完整产品期限（v5 45秒、旧版本5秒）并保留2秒失败状态写回余量；不满足时不启动该项，留给下一轮新的完整预算快照。没有新worker、队列或配置；业务请求及检测内容不变。
 - 验证：`go test -p 1 -tags unit ./internal/repository -run '^(TestProcurementMembershipMaintenanceRequiresTimeToRecordFailure|TestProcurementMembershipMaintenanceDoesNotRepeatCanceledQueueHead)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/repository 6.458s`。SQL mock覆盖v5/v4预算不足时不启动、预算充分时进入原事务/失败记录、首项消耗一个产品期限后次项保留给下一次完整扫描。未运行CI、未发模型/媒体请求、未改生产；D7.4-C2.9保持done，父进度20/28。
 
+## 2026-12-12 — D7.4-C1.2 函数范围拒绝借用文本指纹
+
+- 复核当前 ModelTrace v6 联合门：`modelTraceCompleteScope` 和资格评估要求 `Capability=text`；函数定义缓存探测是独立 `client_function` 范围。原测试只有泛化未知 capability 负例，缺少显式函数范围回归，容易让后续维护误把固定函数定义缓存或工具调用记录当成文本指纹证据。
+- 在原 `TestModelTraceScheduledCannotPromoteMalformedOrStaleEvidence` 增加完整 `client_function` 样本负例。它保留模型、协议、三轮答题、有效期和当前路由均匹配，只改变能力范围，并断言结果仍为 `unknown`；没有新增或发送模型请求，也未改变准入逻辑。
+- 修正 `docs/modeltrace-tests.md` 与现行源码：题目数量为308–342；v6拒判时prediction为空；说明手动Gemini诊断会实际发送请求、定时未收录标签为零生成、固定函数定义缓存不等于工具往返/函数验真。
+- 定向验证：`go test -p 1 -tags unit ./internal/service -run '^TestModelTraceScheduledCannotPromoteMalformedOrStaleEvidence$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 0.827s`；`git diff --check`退出0。无CI、真实模型/媒体请求、生产或数据库改动。父任务仍20/28；函数行为参考/工具往返仍需独立样本与复核，不以本地负例关闭。
+
 ## 2026-12-12 — 显式绑定自有仓库后撤销错误PR更正
 
 - 本轮前一条“R3 PR编号与当前研发分支核对更正”查询没有指定 `--repo`，CLI选择了 `ranxi2001/sub2api`。该仓库的同编号PR与本项目发布无关；“当前分支无PR”的结论错误，在STATE/设计中撤销。追加记录保留该错误及原因，不覆盖历史。
