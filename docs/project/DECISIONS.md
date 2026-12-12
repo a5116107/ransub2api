@@ -7696,7 +7696,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 ## 2026-12-12 — D7.4-E2 生产真实请求归属只读核验
 
-- 经已登记 `hk2` SSH 主机直连执行生产只读 SQL；socks5 路径在 SSH banner 阶段断开，直连查询成功。近7天 `actual_cost>0` 有23,528条用量记录，涉及8个上游账号；账号标识未输出。8个账号平台均为OpenAI，按当前 `account_groups` 汇总各自关联1个本地组。这仅代表当前本地关系，不证明历史请求当时使用的上游供应商组。
+- 经已登记 `hk2` SSH 主机直连执行生产只读 SQL；socks5 路径在 SSH banner 阶段断开，直连查询成功。近7天 `actual_cost>0` 有23,528条用量记录，涉及8个上游账号；账号标识未输出。8个账号平台均为OpenAI，按当前 `account_groups` 汇总各自关联1个本地组。截图中的账号管理“分组”列由 `AccountsView.vue` 的 `group_ids` 映射到本地 Group 名称，确实表示这些账号有本地调度分组；它与 `procurement_supplier_groups.external_group_id` 所代表的供应商外部分组是两套关系。当前本地分组不能证明历史请求当时使用的上游供应商组。
 - 源码核对 `backend/internal/service/openai_gateway_usage.go`：最终计费用量把实际选择的 `account.ID` 写入 `usage_logs.account_id`，同时把 `apiKey.GroupID` 写入 `usage_logs.group_id`；后者是下游销售分组，不是上游供应商分组。因此生产可确认“请求→实际上游账号”，不能从现有账单确认“请求→实际上游组”。不以当前账号分组关系回填历史。
 - 生产 `schema_migrations` 中409迁移记录数为0；`request_timing_details.provider_usage_receipt` 与 `provider_profit_charges.upstream_group_id` 两字段均不存在。供应站点、供应组、组账号关系表存在，但三类记录均为空。没有可关联的可信消费收据和已批准来源登记。
 - 结论：真实生产核验已开始并闭合账号级归属；上游实际组级归属仍待发布含409的版本加载，并由管理员登记批准的来源站点/组/账号映射后，产生新的可核对请求/消费证据。不得把下游销售组、当前本地账号组或旧账单推断为实际上游组。只读核验未改生产、未发模型/媒体请求；PR18审核合并与生产发布验收仍按R3单独开放。
