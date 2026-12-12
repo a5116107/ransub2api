@@ -7731,3 +7731,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 将上述外部包隔离集成用例扩展为两条同账号请求：第一条有最终上游成功收据和供应商账单，返回精确字符串组号 `9007199254740993`；第二条缺少可信收据，HTTP状态为 `pending` 且 `supplier_group_id` 为空。两条本地账单都不能把下游销售 `usage_logs.group_id` 当成上游组证据；响应不泄露 fixture 凭据。首轮新增夹具运行暴露利润对账计数预期遗漏一条 unmatched 请求，调整为 `Matched=1, Unmatched=1` 后最终通过。
 - 最终验证：`go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup$' -count=1 -timeout=5m` → `ok github.com/Wei-Shaw/sub2api/internal/repository 11.735s`；`gofmt`、`git diff --check`退出0。Docker Testcontainers 本次正常回收；按 `docker ps -a --filter label=org.testcontainers` 检查没有本轮容器，列出的均为更早日期的容器。未运行CI、未发模型/媒体请求、未写生产。
 - 生产通路状态未变：只读读取本机已登记的 `hk2` 连接记录，`preferred_route=direct`、`jump_alias` 为空，最后验证时间为 2026-12-12 17:53:44；不自动选择 `grass` 或其他主机为跳板。PR #18 在 `a5116107/ransub2api` 仍为 OPEN draft、无审核结论。本地管理员HTTP双态验收已完成；D7.4-E2整体仍partial，等待已确认的hk2跳板映射后再读生产版本、迁移与真实来源组映射。
+
+## 2026-12-12 — D7.4-E2 生产入口与 SSH 当前状态复核
+
+- 只读公网 GET `https://sub.acompany.cv/health` → 200 / 0.401098s；`/login` → 200 / 0.385462s。仅证明入口可响应，不证明登录后流程、运行版本、数据库迁移或供货组业务可用；未提交凭据、未发送业务/模型/媒体请求。
+- 已登记 `hk2` 直连 SSH 复核失败：`Timeout opening channel`；不改主机凭据/路由，也不自动将其他登记主机选作跳板。生产当前版本和数据库未能读取；上一条成功生产SQL为本 DECISIONS 中的 12-12 只读核验，显示23,528条计费记录关联8个账号，但账号的本地调度组不能证明实际供应商外部分组，且当时迁移字段和来源登记数据缺失。该 SQL 是历史快照，不推断为当前。
+- PR #18 复核仍为 OPEN draft、无 review 和 inline comments；未合并、未部署。生产验收解除条件：恢复已登记 `hk2` SSH 通路，读取最新版本/迁移/来源登记，并在有经批准来源映射及实际可信消费收据后核对真实请求到供应商组；入口200不替代这些条件。

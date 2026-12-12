@@ -2,8 +2,8 @@
 ## 恢复检查点
 <!-- resume:start -->
 P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
-F0/12-12：上次SSH核为.3；今公网health/login=200，hk2版本/DB待SSH。
-12-12：20/28；E2.1 go test integration -run TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup → pass 11.735s；PR18草稿；hk2跳板待映射。
+F0/12-12：公网GET health/login=200(0.401/0.385s)；hk2直连Timeout；版本/DB未核。
+12-12：20/28；E2.1 HTTP双态集成过；PR18草稿；生产SSH待恢复，版本/DB未核。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -54,7 +54,7 @@ F0/12-12：上次SSH核为.3；今公网health/login=200，hk2版本/DB待SSH。
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.9 | done | 来源auto、分页、回退；v5期限/队列推进已验 |
-| D7.4-E2 | partial | 7d 23,528/8账号；PG读模型+HTTP双态隔离集成过；生产待hk2跳板映射 |
+| D7.4-E2 | partial | 生产23,528/8账号已关联；本地组≠供应组；上次SQL缺409/来源记录；HTTP双态过，hk2当前超时 |
 | D7.4-A2 | in_progress | 固定组选路/组内切号/目录已验。供应商实证与产品消费待验 |
 | D7.4-F0 | done | hk2 12/10：.3、6容器健康、HTTP200、来源表=0；详DECISIONS |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
@@ -89,7 +89,7 @@ F0/12-12：上次SSH核为.3；今公网health/login=200，hk2版本/DB待SSH。
 ## 外部等待与清理
 - D2/D4/A2待上游组/模型/Fast/附加费；生产来源组空（上次SQL核验）。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
-- D3身份/插件计量待补；PR18待审核；生产SSH主机未配置跳板映射，版本/DB待核。
+- D3身份/插件计量待补；PR18待审核；hk2直连超时，恢复连接或登记已确认跳板后读版本/DB。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
 - `backend/tmp/availability-non5xx-regression`拒删，根`go test ./...`误编译。
 - Windows符号链接待宿主开放；Linux已过。
