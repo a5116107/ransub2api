@@ -7640,3 +7640,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 将现有超时回归从单测维护函数扩展到完整 `runScheduled` 路径：维护到 50 秒期限后，断言共享维护继续执行，随后普通 `ListDue` 清单仍被读取；这覆盖了原用例没有实际验证的“检测队列未被维护超时跳过”结论。仅改服务测试和原状态/设计文档，不改运行时代码、生产配置或调用量。
 - 验证：`go test -p 1 -tags unit ./internal/service -run '^(TestScheduledRunnerSharedMaintenanceBeforeInventory|TestScheduledRunnerSharedMaintenanceBoundedAndCanceled|TestScheduledRunnerAutomaticMaintenanceDeadlineDoesNotSkipDetection)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 1.426s`；`gofmt` 与 `git diff --check` 通过。未运行CI或模型/媒体请求。D7.4-C2.9 原完成状态保持，父进度仍为20/28。
+
+## 2026-12-12 — R3 PR编号与当前研发分支核对更正
+
+- 通过 GitHub API 只读核对，PR #18 已于 **2026-09-20** 合并，源分支为 `fix/deepseek-reasoning-boundary`，合并提交 `a7066a0cc72af40cdfb1cc7d7065dc75143daed9`；它不是当前供应池研发分支的PR。历史DECISIONS中的“PR18待维护者审核/合并”记录因此不适用于当前发布链。
+- 当前仓库为自有 `a5116107/ransub2api`，`origin/production=acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`；`feat/automated-upstream-supply=2d1aaf7cae6ebadfda56fa5873693df679821389`，领先176提交，GitHub当前没有该分支的PR。上一条R3隔离回退证据仍只证明源码 `51a7a129...` 的本地候选，不覆盖当前分支或生产。
+- 未创建PR、未合并或部署。生产上次核验为`.3`（2026-12-12只读记录），当前要先对实际功能分支做完整审核，再按授权流程建立/审核合并；之后按最终合并SHA重建、回退演练和生产验收。父任务仍20/28，生产不变。
