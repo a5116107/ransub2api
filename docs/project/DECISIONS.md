@@ -7651,4 +7651,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 复核50秒runner期限时发现：成员维护已完成45秒v5产品后仍会启动下一项；若下一项也耗尽外层期限，取消后的context使失败 `last_run` 写回无法执行，最旧产品会在后续tick重复占队首。
 - 在原成员维护循环的每项启动前检查剩余期限：须覆盖该版本完整产品期限（v5 45秒、旧版本5秒）并保留2秒失败状态写回余量；不满足时不启动该项，留给下一轮新的完整预算快照。没有新worker、队列或配置；业务请求及检测内容不变。
-- 验证：新增 `procurement_membership_maintenance_test.go` 通过 SQL mock 覆盖v5/v4预算不足时零事务启动、预算充足时进入原事务/失败记录路径。`go test -p 1 -tags unit ./internal/repository -run '^TestProcurementMembershipMaintenanceRequiresTimeToRecordFailure$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/repository 1.485s`。未运行CI、未发模型/媒体请求、未改生产；D7.4-C2.9保持done，父进度20/28。
+- 验证：`go test -p 1 -tags unit ./internal/repository -run '^(TestProcurementMembershipMaintenanceRequiresTimeToRecordFailure|TestProcurementMembershipMaintenanceDoesNotRepeatCanceledQueueHead)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/repository 6.458s`。SQL mock覆盖v5/v4预算不足时不启动、预算充分时进入原事务/失败记录、首项消耗一个产品期限后次项保留给下一次完整扫描。未运行CI、未发模型/媒体请求、未改生产；D7.4-C2.9保持done，父进度20/28。
+
+## 2026-12-12 — 显式绑定自有仓库后撤销错误PR更正
+
+- 本轮前一条“R3 PR编号与当前研发分支核对更正”查询没有指定 `--repo`，CLI选择了 `ranxi2001/sub2api`。该仓库的同编号PR与本项目发布无关；“当前分支无PR”的结论错误，在STATE/设计中撤销。追加记录保留该错误及原因，不覆盖历史。
+- 显式执行 `gh pr view 18 --repo a5116107/ransub2api --json number,state,isDraft,headRefName,headRefOid,baseRefName,mergeCommit,mergedAt,reviewDecision,url`：当时自有PR18为OPEN草稿，源为 `feat/automated-upstream-supply`，head=`18cb6a773038a4a37b50182c279cf6b540117034`，目标production，mergeCommit/mergedAt为空、没有审核决定。此后新提交会更新该head；按同一自有仓库查询分支PR也返回PR18，后续GitHub操作均显式指定仓库。
+- 本轮代码与测试提交已同步自有研发分支，生产仍未变；R3继续等待完整审核/维护者合并，再按确切合并SHA重建、演练、发布和生产验收。原28项20done/8进行中保持。

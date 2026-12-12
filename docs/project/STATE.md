@@ -4,7 +4,7 @@
 P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 F0/12-12：hk2 .3/afbc5f3；三容器healthy；只读版本核对。
 F3/12-10：本地5179管理台/合规/诊断验；非生产。
-12-12 E2：Sub2API供货组本地已验；待实单/New API。R3候选回退演练已过；当前功能分支176提交领先、无PR。20/28。
+12-12 E2：Sub2API供货组本地已验；待实单/New API。R3候选回退演练过；自有PR18草稿，审核/合并SHA重建待办。20/28。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -41,7 +41,7 @@ F3/12-10：本地5179管理台/合规/诊断验；非生产。
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 已验Responses/Chat/Messages/Gemini文本HTTP/WS；其他协议/软迁移待验 |
 | D6.2.1/.3/.4/.6/.7 | done | HTTP文本接管/Key容量、Messages/Gemini CAS、race/vet已验；未发布 |
-| D6.2.8 | done | WS接管10项/资格20项、加密历史12项、service/handler vet；分支未建PR/未发布 |
+| D6.2.8 | done | WS接管10项/资格20项、加密历史12项、service/handler vet；未发布 |
 | D6.2.2 | done | 调度/观察/隔离/并发/截断及管理HTTP已验；非席位/UI |
 | D6.2.5/E1/E1.1 | done | 同scope供给/跨产品分页/原产品复核及UI/API/PG/Redis已验；非生产 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -83,14 +83,14 @@ F3/12-10：本地5179管理台/合规/诊断验；非生产。
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算已验，证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
 | R2.cleanup | done | 12/10远端可用13.30GB(12.39GiB)，6容器健康；详DECISIONS |
-| R3 | in_progress | .3生产；.4候选回退演练过；当前分支无PR，待完整审核/合并后按合并SHA重建/发布 |
+| R3 | in_progress | .3生产；.4候选回退演练过；自有PR18待完整审核/合并后按合并SHA重建/发布 |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
 ## 父项剩余：映射/成本、全scope、其他协议、联合验收与生产（设计12.1.85）
 ## 外部等待与清理
 - D2/D4/A2待上游补组选组、模型/Fast/附加费证据；生产来源未登记。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
-- D3身份/插件计量待补；当前功能分支尚无PR，生产保持`.3`。
+- D3身份/插件计量待补；自有PR18仍为草稿、待审核，生产保持`.3`。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
 - `backend/tmp/availability-non5xx-regression`拒删，根`go test ./...`误编译。
 - Windows符号链接待宿主开放；Linux已过。

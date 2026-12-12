@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,4 +55,47 @@ func TestProcurementMembershipMaintenanceRequiresTimeToRecordFailure(t *testing.
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestProcurementMembershipMaintenanceDoesNotRepeatCanceledQueueHead(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := &channelRepository{db: db}
+	authority := `{"version":4,"revision":1,"mode":"auto","scopes":[{}],"approved_source_group_ids":[1]}`
+
+	mock.ExpectQuery("SELECT id,procurement_management::text FROM groups").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "procurement_management"}).AddRow(1, authority).AddRow(2, authority))
+	// The first five-second product attempt times out inside a ten-second runner
+	// window. It still has time to persist failure progress; the second product
+	// must remain untouched because it cannot finish and record progress too.
+	mock.ExpectBegin().WillDelayFor(6 * time.Second)
+	mock.ExpectExec("UPDATE groups SET procurement_management=jsonb_set").
+		WithArgs(int64(1), sqlmock.AnyArg(), authority).WillReturnResult(sqlmock.NewResult(0, 1))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err = repo.ReconcileProcurementMemberships(ctx, func(context.Context, service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+		return nil
+	})
+	cancel()
+	require.Error(t, err, "the first product attempt should record its timeout")
+	require.NotContains(t, err.Error(), "was not expected", "the second product must not start in a depleted runner window")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// The next scan sorts by persisted last_run, so the untouched second product
+	// reaches the front and gets a complete window before product one is retried.
+	mock.ExpectQuery("SELECT id,procurement_management::text FROM groups").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "procurement_management"}).AddRow(2, authority).AddRow(1, authority))
+	for _, id := range []int64{2, 1} {
+		mock.ExpectBegin().WillReturnError(errors.New("fixture advances due product"))
+		mock.ExpectExec("UPDATE groups SET procurement_management=jsonb_set").
+			WithArgs(id, sqlmock.AnyArg(), authority).WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	err = repo.ReconcileProcurementMemberships(ctx, func(context.Context, service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+		return nil
+	})
+	cancel()
+	require.ErrorContains(t, err, "fixture advances due product")
+	require.NotContains(t, strings.ToLower(err.Error()), "was not expected")
+	require.NoError(t, mock.ExpectationsWereMet())
 }
