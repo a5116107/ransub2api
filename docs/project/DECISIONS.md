@@ -7672,3 +7672,11 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 原位保留同一个 `ChannelService` 映射和分项价计算：只对原生HTTP文本请求，要求当前渠道映射结果包含有效渠道ID、映射模型非空，且与捕获的出站 `scope.Model` 完全相等；采购上限按该出站scope的声明，销售费率仍由原 `BillingModelSource` 决定。无映射时继续要求scope模型等于公开模型。账号/API Key映射、scope不一致、WS渠道映射及响应后计费维持拒绝；资格读模型没有同快照渠道映射见证，继续待核，不借分项价通过扩自动入池。
 - 新增同范围正负对照：OpenAI渠道映射到实际模型时，OpenAI/Anthropic/Gemini的预演与成本终检读取同一模型；改为不匹配目标时保持unknown。物理本地HTTP测试核验匹配映射发送成功、错映射在出站前拒绝且发送计数不变。没有真实供应商报价、数据库写入、真实模型/媒体请求或生产变更。
 - TDD先红：原生分项价与三厂商预演中，准确映射分别返回nil/unknown。最终聚焦验证：`go test -p 1 -tags unit ./internal/service -run '^(TestProcurementTextCostPhysicalHTTPAndRecovery|TestProcurementTextCostNativeEvaluatorBoundaries|TestProcurementTextCostPreviewUsesTerminalScope)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 1.505s`；`go test -p 1 -tags unit ./internal/service -run '^(TestProcurementQualificationCompleteEvidence|TestProcurementComponentPriceUsesNativeBillingAndExactLimits)$' -count=1` → `ok github.com/Wei-Shaw/sub2api/internal/service 1.598s`。资格回归确认缺映射见证仍不晋级。未运行CI/全仓或生产验证；工具/媒体附加费、账号/API Key映射、响应计费、WS映射及真实上游账单仍开放，父任务20/28不变。
+
+
+## 2026-12-12 — R3 生产版本与基础页面只读复核
+
+- 已登记主机身份/SSH指纹核验通过。`sub2api` 实际运行 `ghcr.io/a5116107/ransub2api:2.25.5-ransub.3`（镜像 digest `sha256:17f1b99e8a6cf02550db80144793e8f8e5a8d1041acff4c8ed7a4250281e24f1`），二进制版本 `2.25.5-ransub.3`，commit `afbc5f36b40ce1554455b4f543124084897cb55a`，构建时间 `2026-12-02T22:28:58Z`。应用、PostgreSQL 18、Redis 8 均 healthy；应用重启次数为0。
+- 生产应用容器本机映射端口检查：`GET /health` 200（0.008213s），`GET /` 200，`GET /login` 200。仅证明当前运行服务及其页面入口可响应，不覆盖公网 CDN/反向代理、已登录操作流程或请求结算。
+- 当前 GitHub 只读状态：本地与 `origin/feat/automated-upstream-supply` 均为 `663cf2f8d5ac906b8030fe277c24d00ace9301f0`；`origin/production` 为 `acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`。自有 PR18 为 OPEN 草稿，目标 `production`、head 与功能分支一致、无审核决定或合并提交。线上仍运行 `.3`，功能分支更新尚未发布。
+- 当前生产版本/运行状态/基础入口核验子项完成；R3 仍待完整差异审核、维护者审核合并、按最终合并SHA重建与发布。复合日志统计的SSH通道超时，本轮不据此给出错误率结论。未改生产、未触发模型/媒体请求、未运行CI。
