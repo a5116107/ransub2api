@@ -7,8 +7,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"testing"
 	"time"
@@ -55,6 +58,85 @@ func TestUpstreamOperationsHalfOpenPagingGroupsAndPathIsolation(t *testing.T) {
 	q.Model = "nonexistent"
 	empty := read()
 	require.Equal(t, 0.0, assertions.Type[map[string]any](t, empty["summary"])["requests"])
+}
+
+func TestUpstreamOperationsSourceUsageSeparatesLocalAndSupplierGroups(t *testing.T) {
+	f := newProfitChargeFixture(t)
+	at := f.now()
+	const supplierGroupID int64 = 9007199254740993
+	localSalesGroupID := f.id(`INSERT INTO groups(name) VALUES($1) RETURNING id`, "source-usage-local-"+uuid.NewString())
+	f.exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, f.account, localSalesGroupID)
+	verifiedID := f.usage(f.account, "verified-request", at)
+	pendingID := f.usage(f.account, "pending-request", at.Add(time.Second))
+	for _, id := range []int64{verifiedID, pendingID} {
+		_, err := f.db.Exec(`UPDATE usage_logs SET requested_model='public-model',upstream_model='wire-model',service_tier='priority',input_tokens=7,output_tokens=3,group_id=$2 WHERE id=$1`, id, localSalesGroupID)
+		require.NoError(t, err)
+	}
+
+	origin := providerProfitDigest(profitChargeBase)
+	keyHash := config.UpstreamKeyFingerprint("fixture-only")
+	receipt := requesttiming.ProviderUsageReceipt{
+		AccountID: f.account, SentAtUS: at.Add(-time.Millisecond).UnixMicro(), OriginHash: origin,
+		RequestHash: providerProfitDigest("verified-request"), CredentialFingerprint: keyHash, ModelHash: providerProfitDigest("wire-model"),
+	}
+	receiptJSON, err := json.Marshal(receipt)
+	require.NoError(t, err)
+	_, err = f.db.Exec(`INSERT INTO request_timing_details(usage_log_id,trace_id,detail,provider_usage_receipt)
+		VALUES($1,$2,'{}',$3::jsonb)`, verifiedID, uuid.NewString(), string(receiptJSON))
+	require.NoError(t, err)
+
+	window := service.ProviderProfitWindow{From: at.Add(-time.Minute), Until: at.Add(30 * time.Second)}
+	bill := profitRemote(1, 11, "verified-request", at)
+	bill.ReportedGroupID = supplierGroupID
+	bill.RequestedModel = "wire-model"
+	synced, err := f.sync(window, bill)
+	require.NoError(t, err)
+	require.Equal(t, service.ProviderProfitSyncResult{Matched: 1, Unmatched: 1}, synced)
+
+	filter := service.UpstreamOperationsFilter{
+		From: window.From, Until: window.Until, AccountID: f.account, Dimension: "account", ModelScope: "public",
+		Sort: "requests", Direction: "desc", Page: 1, PageSize: 20,
+	}
+	out, err := f.r.ReadUpstreamOperations(context.Background(), filter)
+	require.NoError(t, err)
+	require.Equal(t, "ready", out.SourceUsage.Status)
+	var data struct {
+		SupplierMappingScope string `json:"supplier_mapping_scope"`
+		Rows                 []struct {
+			RequestedModel      string  `json:"requested_model"`
+			SupplierGroupStatus string  `json:"supplier_group_status"`
+			SupplierGroupID     *string `json:"supplier_group_id"`
+			Requests            int     `json:"requests"`
+		}
+	}
+	require.NoError(t, json.Unmarshal(out.SourceUsage.Data, &data))
+	require.Equal(t, "reconciled_sub2api_usage_receipts_only", data.SupplierMappingScope)
+	require.Len(t, data.Rows, 2)
+	var verified, pending *struct {
+		RequestedModel      string  `json:"requested_model"`
+		SupplierGroupStatus string  `json:"supplier_group_status"`
+		SupplierGroupID     *string `json:"supplier_group_id"`
+		Requests            int     `json:"requests"`
+	}
+	for i := range data.Rows {
+		row := &data.Rows[i]
+		switch row.SupplierGroupStatus {
+		case "verified":
+			verified = row
+		case "pending":
+			pending = row
+		}
+	}
+	require.NotNil(t, verified)
+	require.Equal(t, "public-model", verified.RequestedModel)
+	require.Equal(t, 1, verified.Requests)
+	require.NotNil(t, verified.SupplierGroupID)
+	require.Equal(t, fmt.Sprint(supplierGroupID), *verified.SupplierGroupID, "large supplier IDs must remain exact strings")
+	require.NotEqual(t, fmt.Sprint(localSalesGroupID), *verified.SupplierGroupID)
+	require.NotNil(t, pending)
+	require.Equal(t, "public-model", pending.RequestedModel)
+	require.Equal(t, 1, pending.Requests)
+	require.Nil(t, pending.SupplierGroupID, "a local sales group or missing supplier receipt must not fill the actual supplier group")
 }
 
 func TestUpstreamOperationsSourceUsageGroupsRequestTimeModelAndTier(t *testing.T) {

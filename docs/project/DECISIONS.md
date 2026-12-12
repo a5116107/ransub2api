@@ -7700,3 +7700,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 源码核对 `backend/internal/service/openai_gateway_usage.go`：最终计费用量把实际选择的 `account.ID` 写入 `usage_logs.account_id`，同时把 `apiKey.GroupID` 写入 `usage_logs.group_id`；后者是下游销售分组，不是上游供应商分组。因此生产可确认“请求→实际上游账号”，不能从现有账单确认“请求→实际上游组”。不以当前账号分组关系回填历史。
 - 生产 `schema_migrations` 中409迁移记录数为0；`request_timing_details.provider_usage_receipt` 与 `provider_profit_charges.upstream_group_id` 两字段均不存在。供应站点、供应组、组账号关系表存在，但三类记录均为空。没有可关联的可信消费收据和已批准来源登记。
 - 结论：真实生产核验已开始并闭合账号级归属；上游实际组级归属仍待发布含409的版本加载，并由管理员登记批准的来源站点/组/账号映射后，产生新的可核对请求/消费证据。不得把下游销售组、当前本地账号组或旧账单推断为实际上游组。只读核验未改生产、未发模型/媒体请求；PR18审核合并与生产发布验收仍按R3单独开放。
+
+## 2026-12-12 — D7.4-E2 实际供应组读模型回归补口
+
+- 在现有 `upstream_operations_integration_test.go` 增加单个隔离 PostgreSQL 场景：同一真实 `f.db` 中建立本地账号组、两条 usage log、一条与最终上游响应匹配的私有收据和消费账单。断言已核实组号以十进制字符串精确输出（超过 JavaScript 安全整数），无收据的另一请求保持 `pending` 且不显示组号；两条账单的本地 `usage_logs.group_id` 均不能充作供应商组证据。无生产写入/模型请求。
+- `gofmt`、`git diff --check` 通过；`go test -p 1 -tags integration -c ./internal/repository -o C:\Users\Administrator\AppData\Local\Temp\sub2api-upstream-operations-integration.test.exe` 退出0，编译产物226101760字节。实际测试命令 `go test -p 1 -tags integration ./internal/repository -run '^TestUpstreamOperationsSourceUsageSeparatesLocalAndSupplierGroups$' -count=1 -timeout=5m` 在6分钟后被TestMain测试超时杀死；仅输出UTC初始化，没有出现集成数据库迁移完成，故测试体未执行、不计通过。Docker Testcontainers留下未启动的 `created` 状态容器；当前本地Redis容器为restarting，PostgreSQL容器无宿主映射，未借用生产或其他项目服务。
+- 宿主拒绝删除本轮编译产物，保留路径 `C:\Users\Administrator\AppData\Local\Temp\sub2api-upstream-operations-integration.test.exe`（226101760字节），无运行进程持有；不改用移动/其他工具绕过。恢复隔离PostgreSQL/Redis夹具并由宿主释放此临时文件前，D7.4-E2仍为partial。未运行CI、未发送模型/媒体请求、未变更生产。
