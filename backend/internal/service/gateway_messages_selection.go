@@ -12,8 +12,8 @@ import (
 type gatewaySelectionKey struct{}
 type gatewayChannelMappingKey struct{}
 
-// WithGatewayChannelMapping preserves the mapping used to rewrite and bill an
-// HTTP request. Only primitive values are retained, independently of later
+// WithGatewayChannelMapping preserves the mapping used to rewrite and bill a
+// request or WS turn. Only primitives are retained, independently of later
 // channel-cache edits while the request waits for an account or capacity.
 func WithGatewayChannelMapping(ctx context.Context, mapping ChannelMappingResult) context.Context {
 	return context.WithValue(ctx, gatewayChannelMappingKey{}, mapping)

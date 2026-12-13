@@ -170,12 +170,13 @@ func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
 
 func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 	for _, mode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
-		for _, scenario := range []string{"pass", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast", "composite-pass", "composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast", "composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch", "composite-canceled", "composite-foreign-cheap", "composite-foreign-high-first", "composite-next-foreign", "functions-pass", "functions-history", "functions-scope-switch", "functions-late-ceiling", "functions-stale", "functions-tools", "functions-fast", "functions-free-fast", "functions-wrong-protocol", "functions-canceled", "composite-functions-pass", "composite-functions-free-fast", "composite-functions-late-ceiling"} {
+		for _, scenario := range []string{"pass", "mapped-key", "mapped-key-channel", "mapped-channel", "mapped-channel-stale", "composite-mapped-key", "composite-mapped-key-channel", "composite-mapped-channel", "composite-mapped-channel-stale", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast", "composite-pass", "composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast", "composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch", "composite-canceled", "composite-foreign-cheap", "composite-foreign-high-first", "composite-next-foreign", "functions-pass", "functions-history", "functions-scope-switch", "functions-late-ceiling", "functions-stale", "functions-tools", "functions-fast", "functions-free-fast", "functions-wrong-protocol", "functions-canceled", "composite-functions-pass", "composite-functions-free-fast", "composite-functions-late-ceiling"} {
 			t.Run(mode+"/"+scenario, func(t *testing.T) {
 				composite := strings.HasPrefix(scenario, "composite-")
 				scenario := strings.TrimPrefix(scenario, "composite-")
 				functions := strings.HasPrefix(scenario, "functions-")
 				scenario = strings.TrimPrefix(scenario, "functions-")
+				mappedTurn := strings.HasPrefix(scenario, "mapped-")
 				var writes atomic.Int32
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					terminal := []byte(`{"type":"response.completed","response":{"id":"resp_cost","status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}`)
@@ -226,6 +227,22 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					}
 					channels.cache.Store(populateChannelCache(nil, map[int64]string{parent.ID: PlatformComposite, in.Product.ID: PlatformOpenAI}))
 				}
+				groupPlatforms := map[int64]string{in.Product.ID: PlatformOpenAI, billingGroup.ID: billingGroup.Platform}
+				routeModel := "gpt-fixture"
+				channelMapping := ChannelMappingResult{}
+				if mappedTurn {
+					if scenario == "mapped-key" {
+						routeModel = "gpt-next"
+					} else {
+						if scenario == "mapped-key-channel" {
+							routeModel = "key-alias"
+						}
+						channel := Channel{ID: 22, Status: StatusActive, GroupIDs: []int64{billingGroup.ID}, BillingModelSource: BillingModelSourceChannelMapped,
+							ModelMapping: map[string]map[string]string{PlatformOpenAI: {routeModel: "gpt-next"}}}
+						channels.cache.Store(populateChannelCache([]Channel{channel}, groupPlatforms))
+					}
+					channelMapping = channels.ResolveChannelMapping(WithResolvedTargetPlatform(t.Context(), PlatformOpenAI), billingGroup.ID, routeModel)
+				}
 				account := in.Account
 				account.Credentials["base_url"], account.Credentials["api_key"] = upstream.URL, "sk-test"
 				if scenario == "wrong-wire-key" {
@@ -273,7 +290,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					svc.schedulerSnapshot = NewSchedulerSnapshotService(nil, nil, repo, profitControlGroupRepo{group: in.Product}, nil)
 				}
 				defer svc.getOpenAIWSConnPool().Close()
-				parent := WithOpenAIWSTurnBillingModel(profitControlTestCtx(billingGroup), "gpt-fixture", "gpt-fixture", ChannelMappingResult{})
+				parent := WithOpenAIWSTurnBillingModel(WithResolvedTargetPlatform(profitControlTestCtx(billingGroup), PlatformOpenAI), "gpt-fixture", routeModel, channelMapping)
 				if scenario == "missing-model" {
 					parent = context.WithValue(parent, ctxkey.RequestedPublicModel, "")
 				}
@@ -286,6 +303,17 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				var finalized [3]atomic.Int32
 				settled := make(chan int, 3)
 				hooks := &OpenAIWSIngressHooks{
+					MapRequestModel: func(turn int, model string) (string, error) {
+						if mappedTurn {
+							if scenario == "mapped-channel-stale" && turn > 1 {
+								changed := Channel{ID: 22, Status: StatusActive, GroupIDs: []int64{billingGroup.ID}, BillingModelSource: BillingModelSourceChannelMapped,
+									ModelMapping: map[string]map[string]string{PlatformOpenAI: {routeModel: "gpt-unknown"}}}
+								channels.cache.Store(populateChannelCache([]Channel{changed}, groupPlatforms))
+							}
+							return channels.ResolveChannelMapping(WithResolvedTargetPlatform(t.Context(), PlatformOpenAI), billingGroup.ID, routeModel).MappedModel, nil
+						}
+						return model, nil
+					},
 					BeforeTurn: func(turn int) error {
 						if turn == 1 {
 							return nil
@@ -302,7 +330,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 							foreign.Platform, foreign.InputPrice = PlatformAnthropic, testPtrFloat64(100e-6)
 							group.ModelPricing = []ChannelModelPricing{foreign, card}
 						}
-						model, mapped := "gpt-fixture", "gpt-fixture"
+						model, mapped := "gpt-fixture", routeModel
 						if scenario == "model-switch" || scenario == "key-model-mismatch" {
 							model, mapped = "gpt-next", "gpt-next"
 						}
@@ -312,7 +340,10 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						if scenario == "disable" {
 							group.ProfitControlEnabled = false
 						}
-						mapping := ChannelMappingResult{}
+						mapping := channelMapping
+						if scenario == "mapped-channel-stale" {
+							mapping = channels.ResolveChannelMapping(WithResolvedTargetPlatform(t.Context(), PlatformOpenAI), billingGroup.ID, routeModel)
+						}
 						if scenario == "captured-response-billing" {
 							mapping.BillingModelSource = BillingModelSourceResponse
 						}
@@ -373,9 +404,13 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				if scenario == "fast" || scenario == "free-fast" {
 					body = strings.TrimSuffix(body, "}") + `,"service_tier":"priority"}`
 				}
-				if scenario == "pass" || scenario == "no-hook" {
+				if scenario == "pass" || scenario == "no-hook" || mappedTurn && mode != OpenAIWSIngressModeHTTPBridge && scenario != "mapped-channel-stale" {
 					request := httptest.NewRequest(http.MethodGet, "wss://fixture.example/v1/responses", nil)
-					candidate := svc.WithUpstreamBillingWSCandidateRequest(priced, request, []byte(body), "gpt-fixture", nil)
+					forwardModel := "gpt-fixture"
+					if mappedTurn {
+						forwardModel = channelMapping.MappedModel
+					}
+					candidate := svc.WithUpstreamBillingWSCandidateRequest(priced, request, []byte(body), forwardModel, nil)
 					metadata, _ := candidate.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
 					require.NotNil(t, metadata.scope)
 					require.True(t, metadata.policyKnown)
@@ -387,7 +422,9 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				client := dialPassthroughLifecycleClientWithPayload(t, server, body)
 				defer func() { _ = client.CloseNow() }()
 				_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
-				if scenario == "parent-cheap" || scenario == "foreign-high-first" || scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" {
+				firstRejected := scenario == "parent-cheap" || scenario == "foreign-high-first" || scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" ||
+					mode == OpenAIWSIngressModeHTTPBridge && mappedTurn
+				if firstRejected {
 					require.Error(t, err)
 					require.Zero(t, writes.Load(), "no protocol or turn proof means no generation")
 				} else {
@@ -414,7 +451,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					stop()
 					require.NoError(t, err)
 					_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
-					if scenario == "next-cheap" || scenario == "next-foreign" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" || scenario == "scope-switch" {
+					if scenario == "next-cheap" || scenario == "next-foreign" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" || scenario == "scope-switch" || scenario == "mapped-channel-stale" {
 						require.Error(t, err)
 						require.EqualValues(t, 1, writes.Load(), "a rejected second turn must not generate")
 					} else {
@@ -438,7 +475,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("ingress did not close")
 				}
-				if scenario != "parent-cheap" && scenario != "foreign-high-first" && scenario != "wrong-protocol" && scenario != "wrong-wire-key" && scenario != "no-hook" && scenario != "missing-model" {
+				if !firstRejected {
 					require.EqualValues(t, 1, finalized[1].Load())
 					require.EqualValues(t, 1, finalized[2].Load())
 				}

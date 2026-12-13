@@ -89,8 +89,15 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		if !procurementTextCostScopeSupported(&group, account, public, appliedKeyModel, scope, mapping) {
 			return nil
 		}
-		if http, physical := ctx.Value(procurementPhysicalHTTPKey{}).(bool); physical && !http && (mapping.Mapped || routeModel != public || public != scope.Model) {
-			return nil // A WS HTTP bridge has a separate per-turn billing contract.
+		mappedModels := mapping.Mapped || routeModel != public || public != scope.Model
+		if scope.Protocol == "responses_ws_v2" && mappedModels {
+			billingKnown, _ := ctx.Value(openAIWSTurnBillingSourceCtxKey{}).(bool)
+			if !captured || !billingKnown {
+				return nil // HTTP or connection-only metadata cannot attest to a mapped WS turn.
+			}
+		}
+		if http, physical := ctx.Value(procurementPhysicalHTTPKey{}).(bool); physical && !http && mappedModels && scope.Protocol != "responses_ws_v2" {
+			return nil // An HTTP bridge has a separate per-turn billing contract.
 		}
 		started := time.Now()
 		at := started
@@ -106,9 +113,9 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 }
 
 // One supported native descriptor for strict administrative prices and final
-// sends. Native HTTP text may apply a key rewrite before channel and account
-// mappings; the full chain must resolve to the actual wire model. Price scope
-// does not grant mapped quality/cache membership or WS permission.
+// sends. HTTP text may apply key, channel and account mappings. Native WS text
+// only permits key/channel mappings ending at the physical model; its actual
+// turn and wire evidence is checked separately. Prices grant no membership.
 func procurementTextCostScopeSupported(group *Group, account *Account, public, appliedKeyModel string, scope *AvailabilityRequestScope, mapping ChannelMappingResult) bool {
 	if group == nil || account == nil || scope == nil || public == "" || account.Type != AccountTypeAPIKey ||
 		group.Platform != account.Platform && group.Platform != PlatformComposite {
@@ -116,18 +123,22 @@ func procurementTextCostScopeSupported(group *Group, account *Account, public, a
 	}
 	forwardModel := public
 	if appliedKeyModel != "" && appliedKeyModel != public {
-		nativeHTTP := account.Platform == PlatformOpenAI && (scope.Protocol == "responses_http" || scope.Protocol == "chat_http") ||
+		nativeText := account.Platform == PlatformOpenAI && (scope.Protocol == "responses_http" || scope.Protocol == "chat_http" || scope.Protocol == "responses_ws_v2") ||
 			account.Platform == PlatformAnthropic && scope.Protocol == "messages_http"
-		if !nativeHTTP || scope.Capability != "text" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil {
+		if !nativeText || scope.Capability != "text" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil {
 			return false
 		}
 		forwardModel = appliedKeyModel
 	}
 	if mapping.Mapped {
-		if mapping.ChannelID <= 0 || mapping.MappedModel == "" || scope.Protocol == "responses_ws_v2" {
+		if mapping.ChannelID <= 0 || mapping.MappedModel == "" {
 			return false
 		}
 		forwardModel = mapping.MappedModel
+	}
+	if scope.Protocol == "responses_ws_v2" && (mapping.Mapped || public != scope.Model || appliedKeyModel != "" && appliedKeyModel != public) &&
+		(scope.Capability != "text" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil) {
+		return false
 	}
 	if forwardModel != scope.Model && (scope.Capability != "text" || scope.Protocol == "responses_ws_v2" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil) {
 		return false

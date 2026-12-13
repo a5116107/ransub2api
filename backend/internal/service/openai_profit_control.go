@@ -127,12 +127,19 @@ type openAIWSTurnBillingSourceCtxKey struct{}
 // WithOpenAIWSTurnBillingModel records the current frame's public/Key model
 // and whether its captured billing mapping is within the native text contract.
 // A later channel-cache edit must not turn a response-priced admitted frame
-// into a proven fixed-model bill. No mapping object or request is retained.
+// into a proven fixed-model bill. Only the primitive mapping result is retained.
 func WithOpenAIWSTurnBillingModel(ctx context.Context, public, keyModel string, mapping ChannelMappingResult) context.Context {
 	ctx = context.WithValue(ctx, ctxkey.RequestedPublicModel, strings.Clone(public))
 	ctx = context.WithValue(ctx, apiKeyMappedModelContextKey{}, strings.Clone(keyModel))
-	known := !mapping.Mapped && (mapping.BillingModelSource == "" || mapping.BillingModelSource == BillingModelSourceRequested ||
-		mapping.BillingModelSource == BillingModelSourceChannelMapped || mapping.BillingModelSource == BillingModelSourceUpstream)
+	ctx = context.WithValue(ctx, gatewayChannelMappingKey{}, nil)
+	known := mapping.BillingModelSource == "" || mapping.BillingModelSource == BillingModelSourceRequested ||
+		mapping.BillingModelSource == BillingModelSourceChannelMapped || mapping.BillingModelSource == BillingModelSourceUpstream
+	if mapping.Mapped && (mapping.ChannelID <= 0 || mapping.MappedModel == "") {
+		known = false
+	}
+	if known && (mapping.Mapped || mapping.MappedModel != "" || mapping.ChannelID > 0) {
+		ctx = WithGatewayChannelMapping(ctx, mapping)
+	}
 	return context.WithValue(ctx, openAIWSTurnBillingSourceCtxKey{}, known)
 }
 
@@ -289,8 +296,8 @@ func OpenAIPricingAtFromContext(ctx context.Context) time.Time {
 // WithOpenAIAdmittedTurnPricing transfers only an already admitted pricing
 // decision. The live receiver owns cancellation, leases, authorization and
 // protocol evidence; the source's request, credentials and body are not kept.
-// Only primitive public/Key-mapped model names accompany the price. Explicit
-// empty values also end a preceding turn's gate, price or billing model.
+// Only primitive public/Key-mapped names and the channel mapping accompany the
+// price. Empty values also end a preceding turn's gate, price or billing model.
 func WithOpenAIAdmittedTurnPricing(ctx, source context.Context) context.Context {
 	gate, _ := source.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
 	disabled, _ := source.Value(openAIProfitControlDisabledGroupCtxKey{}).(int64)
@@ -304,6 +311,10 @@ func WithOpenAIAdmittedTurnPricing(ctx, source context.Context) context.Context 
 	ctx = context.WithValue(ctx, openAIAdmittedTurnPricingCtxKey{}, known && !at.IsZero())
 	billingKnown, _ := source.Value(openAIWSTurnBillingSourceCtxKey{}).(bool)
 	ctx = context.WithValue(ctx, openAIWSTurnBillingSourceCtxKey{}, billingKnown)
+	ctx = context.WithValue(ctx, gatewayChannelMappingKey{}, nil)
+	if mapping, ok := source.Value(gatewayChannelMappingKey{}).(ChannelMappingResult); ok {
+		ctx = WithGatewayChannelMapping(ctx, mapping)
+	}
 	return WithUsageUserGroupRate(ctx, source)
 }
 
