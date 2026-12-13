@@ -2,7 +2,7 @@
 ## 恢复检查点
 <!-- resume:start -->
 P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
-12-13：20/28；E2路由1.447s/7665f274已推；PR18 draft无review/checks；生产HTTP CONNECT=200后SSH EOF，入口200，版本/DB未核。
+12-13：20/28；E2权限路由测过/7665f274已推；PR18草稿无审查；代理HTTPS健康200，hk2 SSH超时，版本/DB未核。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -81,14 +81,14 @@ P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算已验，证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
 | R2.cleanup | done | 12/10远端可用13.30GB(12.39GiB)，6容器健康；详DECISIONS |
-| R3 | in_progress | 生产用自有GitHub Release在线更新；PR18 draft待审；合入后重建/发布/在线更新；当前版本未核；.4回退已演练 |
+| R3 | in_progress | 生产自有GitHub Release更新；PR18待审；合入后重建/发布/更新；生产版本未核；.4回退已演练 |
 ## 工作区与验证约定
 - 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
 ## 父项剩余：映射/成本、全scope、其他协议、联合验收与生产（设计12.1.85）
 ## 外部等待与清理
 - D2/D4/A2待上游组/模型/Fast/附加费；生产来源组空（上次SQL核验）。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
-- D3身份/插件计量待补；PR18待审核；hk2系统HTTP CONNECT=200后SSH EOF，需恢复可用SSH路由后只读核版本/DB。
+- D3身份/插件计量待补；PR18待审；代理HTTPS通、hk2 SSH不通；需确认可承载SSH的出站后只读核版本/DB。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
 - `backend/tmp/availability-non5xx-regression`拒删，根`go test ./...`误编译。
 - Windows符号链接待宿主开放；Linux已过。
