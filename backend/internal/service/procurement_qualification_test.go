@@ -192,6 +192,20 @@ func TestProcurementQualificationNeverBorrowsPartialOrOtherScope(t *testing.T) {
 	}
 }
 
+func TestProcurementQualificationAccountMappedPriceIsNotAdmission(t *testing.T) {
+	command, product, account, row, at := procurementQualificationFixture(t)
+	row.PublicModel = "alias-public"
+	command.Requests[0].PublicModel = row.PublicModel
+	account.Credentials["model_mapping"] = map[string]any{row.PublicModel: row.Scope.Model}
+	row.AssessQualification(command, product, account, at)
+	require.Equal(t, "pending", row.Qualification)
+	require.NotNil(t, row.QualificationEvidence)
+	require.Equal(t, "scope_unconfirmed", row.QualificationEvidence.Reason)
+	require.Equal(t, procurementQualificationGateKeys, row.QualificationEvidence.UnmetGates)
+	require.False(t, row.QualificationEvidence.Dispatchable)
+	require.Nil(t, row.QualificationEvidence.ValidUntil)
+}
+
 func TestProcurementQualificationRecoversWithoutChangingAuthority(t *testing.T) {
 	command, product, account, row, at := procurementQualificationFixture(t)
 	before, err := json.Marshal(account)

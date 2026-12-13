@@ -72,6 +72,9 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		if !procurementTextCostScopeSupported(&group, account, public, scope, mapping) {
 			return nil
 		}
+		if http, physical := ctx.Value(procurementPhysicalHTTPKey{}).(bool); physical && !http && (mapping.Mapped || public != scope.Model) {
+			return nil // A WS HTTP bridge has a separate per-turn billing contract.
+		}
 		started := time.Now()
 		at := started
 		until := at.Add(ProcurementPreviewTTL)
@@ -86,8 +89,9 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 }
 
 // One supported native descriptor for strict administrative prices and final
-// sends. Only a same-snapshot channel map to the actual wire model is supported;
-// account and managed-route mappings remain outside this price contract.
+// sends. Native HTTP text may apply channel then account mappings, but the full
+// chain must resolve to the actual wire model. This is price scope, not evidence
+// that mapped quality/cache observations grant membership or WS permission.
 func procurementTextCostScopeSupported(group *Group, account *Account, public string, scope *AvailabilityRequestScope, mapping ChannelMappingResult) bool {
 	if group == nil || account == nil || scope == nil || public == "" || account.Type != AccountTypeAPIKey ||
 		group.Platform != account.Platform && group.Platform != PlatformComposite {
@@ -95,25 +99,26 @@ func procurementTextCostScopeSupported(group *Group, account *Account, public st
 	}
 	forwardModel := public
 	if mapping.Mapped {
-		if mapping.ChannelID <= 0 || mapping.MappedModel == "" || mapping.MappedModel != scope.Model || scope.Protocol == "responses_ws_v2" {
+		if mapping.ChannelID <= 0 || mapping.MappedModel == "" || scope.Protocol == "responses_ws_v2" {
 			return false
 		}
 		forwardModel = mapping.MappedModel
-	} else if public != scope.Model {
+	}
+	if forwardModel != scope.Model && (scope.Capability != "text" || scope.Protocol == "responses_ws_v2" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil) {
 		return false
 	}
 	// Forward applies the channel mapping before the account mapping. A rule on
-	// the shadowed public alias is irrelevant; a second change to its target is
-	// still outside this fixed-model price contract.
+	// the shadowed public alias is irrelevant; any second change must match the
+	// confirmed physical scope instead of borrowing the channel target's quote.
 	if account.Platform == PlatformAnthropic && scope.Protocol == "messages_http" || account.Platform == PlatformGemini && scope.Protocol == "gemini_http" {
-		return account.GetMappedModel(forwardModel) == forwardModel && account.ParentAccountID == nil && account.gatewayProtocolSource == nil &&
+		return account.GetMappedModel(forwardModel) == scope.Model && account.ParentAccountID == nil && account.gatewayProtocolSource == nil &&
 			(account.Platform != PlatformAnthropic || !account.IsAnthropicMimicClaudeCodeDeductTokensEnabled()) && billingApplicabilityScopeShapeKnown(*scope)
 	}
 	if account.Platform != PlatformOpenAI || !slices.Contains([]string{"responses_http", "chat_http", "responses_ws_v2"}, scope.Protocol) {
 		return false
 	}
 	billed, wire := resolveOpenAIForwardMappedModels(account, forwardModel, false)
-	return billed == forwardModel && wire == forwardModel
+	return billed == scope.Model && wire == scope.Model
 }
 
 // Delayed billing may read a different response-tier/relay setting from
@@ -351,20 +356,29 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	if channelLookupPlatform(ctx, in.Product.Platform) != in.Account.Platform {
 		return unknown("scope_unconfirmed") // An invalid or conflicting forced platform is not a price scope.
 	}
-	model := in.Request.Scope.Model
-	switch mapping.BillingModelSource {
-	case BillingModelSourceRequested:
-		model = in.Request.PublicModel
-	case BillingModelSourceChannelMapped:
-		model = mapping.MappedModel
-	case BillingModelSourceResponse:
+	if mapping.BillingModelSource == BillingModelSourceResponse {
 		return unknown("response_billing_unconfirmed")
+	}
+	resolver := NewModelPricingResolver(channels, billing)
+	// Reuse the actual billing model policy. In particular, an unchanged
+	// channel alias is not an OpenAI price override, while native Messages and
+	// Gemini preserve their own source/composite/fallback rules.
+	model := in.Request.Scope.Model
+	fields := mapping.ToUsageFields(in.Request.PublicModel, model)
+	if in.Account.Platform == PlatformOpenAI {
+		_, model, _ = openAIUsageBillingModels(&OpenAIForwardResult{Model: model, BillingModel: model, UpstreamModel: model}, fields)
+	} else {
+		forwardModel := in.Request.PublicModel
+		if mapping.Mapped {
+			forwardModel = mapping.MappedModel
+		}
+		native := &GatewayService{billingService: billing, resolver: resolver}
+		model = native.recordUsageBillingModel(ctx, &APIKey{GroupID: &in.Product.ID, Group: in.Product}, &ForwardResult{Model: forwardModel, UpstreamModel: model}, fields)
 	}
 	if model == "" || in.Account.HasManagedOpenAIConnections() || in.Account.AuthConnectionID != "" {
 		return unknown("scope_unconfirmed")
 	}
 	out.BillingModel = model
-	resolver := NewModelPricingResolver(channels, billing)
 	resolved := resolver.Resolve(ctx, PricingInput{Model: model, GroupID: &in.Product.ID, Group: in.Product})
 	if resolved == nil || resolved.BasePricing == nil || resolved.Mode != "" && resolved.Mode != BillingModeToken {
 		return unknown("token_billing_unconfirmed")

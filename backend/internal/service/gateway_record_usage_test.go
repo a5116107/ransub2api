@@ -52,6 +52,64 @@ func newGatewayRecordUsageServiceForTest(usageRepo UsageLogRepository, userRepo 
 	)
 }
 
+func TestGatewayRecordUsageProcurementAccountMappedHTTP(t *testing.T) {
+	for _, provider := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
+		for _, chain := range []string{"account", "channel"} {
+			for _, source := range []string{BillingModelSourceUpstream, BillingModelSourceRequested, BillingModelSourceChannelMapped} {
+				for _, composite := range []bool{false, true} {
+					t.Run(provider+"/"+chain+"/"+source+"/composite="+strconv.FormatBool(composite), func(t *testing.T) {
+						channels, in := procurementAccountMappedTextFixture(t, provider, chain, source)
+						if composite {
+							in.Product.Platform = PlatformComposite
+							in.settlementTiers = procurementTextSettlementTiers(in.Product, in.Account, in.Request.Scope)
+						}
+						ctx := WithResolvedTargetPlatform(t.Context(), provider)
+						quote := channels.ProcurementComponentPrice(ctx, in)
+						require.Contains(t, []string{"pass", "fail"}, quote.State)
+						mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, in.Request.PublicModel)
+						fields := mapping.ToUsageFields(in.Request.PublicModel, in.Request.Scope.Model)
+						forward := in.Request.PublicModel
+						if mapping.Mapped {
+							forward = mapping.MappedModel
+						}
+						usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+						userRepo := &openAIRecordUsageUserRepoStub{}
+						subRepo := &openAIRecordUsageSubRepoStub{}
+						billing := NewBillingService(nil, channels.pricingService)
+						resolver := NewModelPricingResolver(channels, billing)
+						key := &APIKey{ID: 10, GroupID: &in.Product.ID, Group: in.Product}
+						user := &User{ID: 20}
+						var err error
+						observedTier := "flex"
+						if provider == PlatformGemini {
+							observedTier = ""
+						}
+						if provider == PlatformOpenAI {
+							native := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+							native.billingService, native.resolver = billing, resolver
+							err = native.RecordUsage(ctx, &OpenAIRecordUsageInput{APIKey: key, User: user, Account: in.Account, PricingAt: in.EvaluatedAt, ChannelUsageFields: fields,
+								Result: &OpenAIForwardResult{RequestID: t.Name(), Model: forward, BillingModel: in.Request.Scope.Model, UpstreamModel: in.Request.Scope.Model,
+									Usage: OpenAIUsage{InputTokens: 1000000}, Duration: time.Second, UpstreamResponseServiceTier: observedTier}})
+						} else {
+							native := newGatewayRecordUsageServiceForTest(usageRepo, userRepo, subRepo)
+							native.billingService, native.resolver = billing, resolver
+							err = native.RecordUsage(ctx, &RecordUsageInput{APIKey: key, User: user, Account: in.Account, PricingAt: in.EvaluatedAt, ChannelUsageFields: fields,
+								Result: &ForwardResult{RequestID: t.Name(), Model: forward, UpstreamModel: in.Request.Scope.Model,
+									Usage: ClaudeUsage{InputTokens: 1000000}, Duration: time.Second, UpstreamResponseServiceTier: observedTier}})
+						}
+						require.NoError(t, err)
+						require.NotNil(t, usageRepo.lastLog)
+						sale, err := strconv.ParseFloat(*quote.Components[0].Sale, 64)
+						require.NoError(t, err)
+						require.InDelta(t, sale, usageRepo.lastLog.ActualCost, 1e-12, "the protected sales price must match the original stored bill")
+						require.InDelta(t, sale, userRepo.lastAmount, 1e-12, "the quote must match the original balance deduction")
+					})
+				}
+			}
+		}
+	}
+}
+
 func newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo UsageLogRepository, billingRepo UsageBillingRepository, userRepo UserRepository, subRepo UserSubscriptionRepository) *GatewayService {
 	svc := newGatewayRecordUsageServiceForTest(usageRepo, userRepo, subRepo)
 	svc.usageBillingRepo = billingRepo
