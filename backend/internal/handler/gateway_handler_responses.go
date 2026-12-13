@@ -112,10 +112,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	if service.IsImageGenerationIntentForPlatformValidated("/v1/responses", reqModel, body, openAICompatibleRequestPlatform(c.Request.Context(), apiKey)) {
 		requestCtx = service.WithOpenAIImageGenerationIntent(requestCtx)
 	}
-	c.Request = c.Request.WithContext(requestCtx)
-
 	// 解析渠道级模型映射
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(requestCtx, apiKey.GroupID, reqModel)
+	requestCtx = service.WithGatewayChannelMapping(requestCtx, channelMapping)
+	c.Request = c.Request.WithContext(requestCtx)
 
 	// Claude Code only restriction: /v1/responses is never a Claude Code
 	// endpoint. With a fallback group the request continues and account selection

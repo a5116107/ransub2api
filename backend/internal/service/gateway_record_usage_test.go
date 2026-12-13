@@ -54,21 +54,46 @@ func newGatewayRecordUsageServiceForTest(usageRepo UsageLogRepository, userRepo 
 
 func TestGatewayRecordUsageProcurementAccountMappedHTTP(t *testing.T) {
 	for _, provider := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
-		for _, chain := range []string{"account", "channel"} {
+		for _, chain := range []string{"account", "channel", "key", "key-account", "key-channel-account", "key-channel-public"} {
+			if provider == PlatformGemini && strings.HasPrefix(chain, "key") {
+				continue // The native Gemini ingress does not apply API key aliases.
+			}
 			for _, source := range []string{BillingModelSourceUpstream, BillingModelSourceRequested, BillingModelSourceChannelMapped} {
 				for _, composite := range []bool{false, true} {
 					t.Run(provider+"/"+chain+"/"+source+"/composite="+strconv.FormatBool(composite), func(t *testing.T) {
-						channels, in := procurementAccountMappedTextFixture(t, provider, chain, source)
+						var channels *ChannelService
+						var in ProcurementComponentPriceInput
+						ctx := WithResolvedTargetPlatform(t.Context(), provider)
+						if strings.HasPrefix(chain, "key") {
+							protocol := "responses_http"
+							if provider == PlatformAnthropic {
+								protocol = "messages_http"
+							}
+							channels, in, ctx = procurementKeyMappedTextFixture(t, protocol, chain, source)
+							ctx = WithResolvedTargetPlatform(ctx, provider)
+						} else {
+							channels, in = procurementAccountMappedTextFixture(t, provider, chain, source)
+						}
 						if composite {
 							in.Product.Platform = PlatformComposite
 							in.settlementTiers = procurementTextSettlementTiers(in.Product, in.Account, in.Request.Scope)
 						}
-						ctx := WithResolvedTargetPlatform(t.Context(), provider)
-						quote := channels.ProcurementComponentPrice(ctx, in)
+						var quote *ProcurementComponentPricePreview
+						keyModel := APIKeyMappedModelFromContext(ctx)
+						if keyModel != "" {
+							quote = procurementTextCostEvaluator(channels, in.Product, .5, in.EvaluatedAt, .1, .1)(ctx, in.Account, &in.Request.Scope)
+							require.NotNil(t, quote)
+						} else {
+							quote = channels.ProcurementComponentPrice(ctx, in)
+						}
 						require.Contains(t, []string{"pass", "fail"}, quote.State)
-						mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, in.Request.PublicModel)
-						fields := mapping.ToUsageFields(in.Request.PublicModel, in.Request.Scope.Model)
 						forward := in.Request.PublicModel
+						if keyModel != "" {
+							forward = keyModel
+						}
+						mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, forward)
+						fields := mapping.ToUsageFields(in.Request.PublicModel, in.Request.Scope.Model)
+						fields.APIKeyMappedModel = keyModel
 						if mapping.Mapped {
 							forward = mapping.MappedModel
 						}
@@ -78,6 +103,11 @@ func TestGatewayRecordUsageProcurementAccountMappedHTTP(t *testing.T) {
 						billing := NewBillingService(nil, channels.pricingService)
 						resolver := NewModelPricingResolver(channels, billing)
 						key := &APIKey{ID: 10, GroupID: &in.Product.ID, Group: in.Product}
+						if keyModel != "" {
+							// Configuration may change after forwarding. Both price and
+							// settlement must retain the actually applied one-hop rewrite.
+							key.ModelMapping = map[string]string{in.Request.PublicModel: "edited-after-forwarding", keyModel: "do-not-follow-another-hop"}
+						}
 						user := &User{ID: 20}
 						var err error
 						observedTier := "flex"

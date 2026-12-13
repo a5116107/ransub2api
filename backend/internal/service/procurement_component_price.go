@@ -26,6 +26,10 @@ type ProcurementComponentPriceInput struct {
 	// Nil keeps the administrative quote's named-tier scope. Terminal checks
 	// additionally cover the native bill's possible response-tier settlements.
 	settlementTiers []string
+	// Only the terminal evaluator supplies the rewrite actually applied to this
+	// request. Administrative previews have no key snapshot and cannot infer it
+	// from either caller context or the key's current editable configuration.
+	apiKeyMappedModel string
 }
 
 type ProcurementComponentPriceEvaluator func(context.Context, ProcurementComponentPriceInput) *ProcurementComponentPricePreview
@@ -46,9 +50,10 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		public, known := RequestedPublicModelFromContext(ctx)
+		appliedKeyModel := APIKeyMappedModelFromContext(ctx)
 		nativeMessages := account != nil && account.Platform == PlatformAnthropic && scope != nil && scope.Protocol == "messages_http"
 		nativeGemini := account != nil && account.Platform == PlatformGemini && scope != nil && scope.Protocol == "gemini_http"
-		if (nativeMessages || nativeGemini) && !known {
+		if (nativeMessages || nativeGemini) && !known && appliedKeyModel == "" {
 			if selection, valid := requestGatewaySelection(ctx, &group.ID, account.Platform); valid && selection.model == selection.publicModel {
 				public, known = selection.publicModel, true
 			}
@@ -58,21 +63,33 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		if !known {
 			return nil
 		}
-		if mapped := APIKeyMappedModelFromContext(ctx); mapped != "" && mapped != public {
-			return nil
+		routeModel := public
+		if appliedKeyModel != "" {
+			routeModel = appliedKeyModel
 		}
-		channel, err := channels.GetChannelForGroup(ctx, group.ID)
+		lookup, err := channels.lookupGroupChannel(ctx, group.ID)
 		if err != nil {
 			return nil
+		}
+		// Mapping and sales card must come from the same immutable cache
+		// revision, rather than two independent reads around a cache reload.
+		var channel *Channel
+		mapping := ChannelMappingResult{MappedModel: routeModel}
+		if lookup != nil {
+			channel = lookup.channel.Clone()
+			mapping = resolveMapping(lookup, group.ID, routeModel)
 		}
 		if channel != nil && channel.BillingModelSource == BillingModelSourceResponse {
 			return nil
 		}
-		mapping := channels.ResolveChannelMapping(ctx, group.ID, public)
-		if !procurementTextCostScopeSupported(&group, account, public, scope, mapping) {
+		appliedMapping, captured := ctx.Value(gatewayChannelMappingKey{}).(ChannelMappingResult)
+		if captured && appliedMapping != mapping || appliedKeyModel != "" && appliedKeyModel != public && !captured {
+			return nil // Never replace an admitted request's billing source with a newer cache value.
+		}
+		if !procurementTextCostScopeSupported(&group, account, public, appliedKeyModel, scope, mapping) {
 			return nil
 		}
-		if http, physical := ctx.Value(procurementPhysicalHTTPKey{}).(bool); physical && !http && (mapping.Mapped || public != scope.Model) {
+		if http, physical := ctx.Value(procurementPhysicalHTTPKey{}).(bool); physical && !http && (mapping.Mapped || routeModel != public || public != scope.Model) {
 			return nil // A WS HTTP bridge has a separate per-turn billing contract.
 		}
 		started := time.Now()
@@ -84,20 +101,28 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		// means no surcharge, not a zero sales price.
 		return channels.ProcurementComponentPrice(ctx, ProcurementComponentPriceInput{Account: account, Product: &group, Channel: channel,
 			Request: ProfitPreviewRequestScope{AccountID: account.ID, PublicModel: public, Scope: *scope}, ProductPreview: projection,
-			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started, settlementTiers: procurementTextSettlementTiers(&group, account, *scope)})
+			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started, settlementTiers: procurementTextSettlementTiers(&group, account, *scope), apiKeyMappedModel: appliedKeyModel})
 	}
 }
 
 // One supported native descriptor for strict administrative prices and final
-// sends. Native HTTP text may apply channel then account mappings, but the full
-// chain must resolve to the actual wire model. This is price scope, not evidence
-// that mapped quality/cache observations grant membership or WS permission.
-func procurementTextCostScopeSupported(group *Group, account *Account, public string, scope *AvailabilityRequestScope, mapping ChannelMappingResult) bool {
+// sends. Native HTTP text may apply a key rewrite before channel and account
+// mappings; the full chain must resolve to the actual wire model. Price scope
+// does not grant mapped quality/cache membership or WS permission.
+func procurementTextCostScopeSupported(group *Group, account *Account, public, appliedKeyModel string, scope *AvailabilityRequestScope, mapping ChannelMappingResult) bool {
 	if group == nil || account == nil || scope == nil || public == "" || account.Type != AccountTypeAPIKey ||
 		group.Platform != account.Platform && group.Platform != PlatformComposite {
 		return false
 	}
 	forwardModel := public
+	if appliedKeyModel != "" && appliedKeyModel != public {
+		nativeHTTP := account.Platform == PlatformOpenAI && (scope.Protocol == "responses_http" || scope.Protocol == "chat_http") ||
+			account.Platform == PlatformAnthropic && scope.Protocol == "messages_http"
+		if !nativeHTTP || scope.Capability != "text" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil {
+			return false
+		}
+		forwardModel = appliedKeyModel
+	}
 	if mapping.Mapped {
 		if mapping.ChannelID <= 0 || mapping.MappedModel == "" || scope.Protocol == "responses_ws_v2" {
 			return false
@@ -279,13 +304,15 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 		list = []Channel{*in.Channel.Clone()}
 	}
 	channels.cache.Store(populateChannelCache(list, map[int64]string{in.Product.ID: in.Product.Platform}))
-	mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, in.Request.PublicModel)
-	if mapping.Mapped && !procurementTextCostScopeSupported(in.Product, in.Account, in.Request.PublicModel, &in.Request.Scope, mapping) {
-		return unknown("scope_unconfirmed")
+	routeModel := in.Request.PublicModel
+	if in.apiKeyMappedModel != "" {
+		routeModel = in.apiKeyMappedModel
 	}
-	if in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required" &&
-		(!procurementTextCostScopeSupported(in.Product, in.Account, in.Request.PublicModel, &in.Request.Scope, mapping) ||
-			in.Channel != nil && in.Channel.BillingModelSource == BillingModelSourceResponse) {
+	mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, routeModel)
+	strictText := in.Product.ProcurementPolicy != nil && in.Product.ProcurementPolicy.TextCost == "required"
+	if (mapping.Mapped || in.apiKeyMappedModel != "" || strictText) &&
+		!procurementTextCostScopeSupported(in.Product, in.Account, in.Request.PublicModel, in.apiKeyMappedModel, &in.Request.Scope, mapping) ||
+		strictText && in.Channel != nil && in.Channel.BillingModelSource == BillingModelSourceResponse {
 		return unknown("scope_unconfirmed")
 	}
 	if in.Request.Scope.Protocol == "gemini_http" && in.Account.Platform != PlatformGemini {
@@ -365,10 +392,11 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	// Gemini preserve their own source/composite/fallback rules.
 	model := in.Request.Scope.Model
 	fields := mapping.ToUsageFields(in.Request.PublicModel, model)
+	fields.APIKeyMappedModel = in.apiKeyMappedModel
 	if in.Account.Platform == PlatformOpenAI {
 		_, model, _ = openAIUsageBillingModels(&OpenAIForwardResult{Model: model, BillingModel: model, UpstreamModel: model}, fields)
 	} else {
-		forwardModel := in.Request.PublicModel
+		forwardModel := routeModel
 		if mapping.Mapped {
 			forwardModel = mapping.MappedModel
 		}

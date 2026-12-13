@@ -65,7 +65,7 @@ func (r *ProcurementScopeClassification) AssessQualification(command *Procuremen
 	if at.IsZero() || p == nil || command.ProductGroupID == nil || *command.ProductGroupID != product.ID ||
 		p.GroupID != product.ID || p.PolicyRevision != e.PolicyRevision || p.PriceBasis != "group_default" ||
 		p.SaleUserID != nil || account == nil || account.ID != r.AccountID || r.PublicModel != r.Scope.Model || !billingApplicabilityScopeShapeKnown(r.Scope) ||
-		!procurementTextCostScopeSupported(product, account, r.PublicModel, &r.Scope, ChannelMappingResult{}) {
+		!procurementTextCostScopeSupported(product, account, r.PublicModel, "", &r.Scope, ChannelMappingResult{}) {
 		e.Reason, e.UnmetGates = "scope_unconfirmed", slices.Clone(procurementQualificationGateKeys)
 		return
 	}
