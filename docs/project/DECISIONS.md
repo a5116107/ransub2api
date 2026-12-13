@@ -7767,3 +7767,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 经已确认的本机系统代理对生产 `/health` 执行匿名 GET：HTTP 200，0.315513s。只证明健康端点可达，不代表登录后的业务恢复。
 - 只读检查本机 DPAPI server-access vault 与 Termius IndexedDB 中 hk2 对应记录：均未保存密码，均保存私钥；server-access 已有可信主机密钥。未输出、修改或持久化凭据/代理配置。遵循本轮密码认证要求，未改用私钥发起 SSH，未执行远端命令、SQL 或模型/媒体请求；生产当前版本、409迁移及来源站点/组/成员数据仍未核验。解除条件：用户将 hk2 密码存入本机加密库后继续，或明确授权使用已登记私钥经系统代理只读核验。
 - GitHub 自有 PR #18 当前为 OPEN draft，目标 `production`，检查时 head=`e541ce1559c5b810b2f4db2c66eab4d1931fa8a5`、base=`acfac9dbf08da0bfa07c6eadb2cb434c80d6217b`；review decision 与 checks 均为空，mergeable。未合并、未发布、未部署；未运行 CI。
+
+## 2026-12-13 — hk2 密码 SSH 连接尝试
+
+- 用户给出生产主机地址 `38.76.219.12`，与已登记 `hk2` 记录精确匹配。通过 `server-access` 使用已登记主机密钥校验，强制密码认证并经本机系统 SOCKS5 代理入站发起连接；私钥仅从内存副本禁用，密码通过无回显输入传入进程内存，没有写入 vault、Termius、文件或日志。
+- SSH 在读取协议 banner 时返回 `SSHException`（Error reading SSH protocol banner）；未进入认证阶段，故密码是否有效尚未验证。没有运行远程命令/SQL，没有模型或媒体请求，没有生产写入。
+- 当前阻塞是代理隧道未交付 SSH banner，原因尚未定位到代理、路由或目标端；不重复尝试同一路径，也不擅自切换主机私钥或其他跳板。解除条件：使用已确认能承载 SSH 协议流的系统代理出站/跳板后，继续只读核对运行版本、409迁移及来源组数据。
