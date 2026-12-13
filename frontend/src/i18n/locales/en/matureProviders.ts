@@ -15,7 +15,7 @@ export default {
   "total_spend": "Total spent",
   "total_recharge": "Total recharged",
   "lowBalance": "Balance is below the configured threshold",
-  "cost": "Purchase cost multiplier",
+  "cost": "Supply cost multiplier",
   "observed": "Last observed",
   "never": "Not observed",
   "refresh": "Refresh site data",

@@ -176,7 +176,7 @@ export default {
     scope: '登记供应商 → 厂商 → 供给组 → 本地账号。登记不等于检测通过，不会修改现有分组、售价、并发或调度；固定组选路、模型质量与成本仍需分别核实。',
     search: '找站点、供给组或账号', platform: '厂商', all: '全部厂商', read: '重新读取', register: '登记来源', loading: '正在读取来源清册…',
     empty: '当前范围尚无来源登记。已有账号不会被按地址或名称自动归入供应商。',
-    failed: '来源读取失败，未显示旧结论。请重新读取。', forbidden: '当前身份没有供应来源管理权限。',
+    failed: '来源读取失败，未显示旧结论。请重新读取。', forbidden: '当前身份没有供给来源管理权限。',
     conflict: '登记已存在或版本已变更。草稿已保留，请先重新读取清册核对；不会自动重试保存。',
     saveUnconfirmed: '保存状态尚未核实。草稿已保留，请重新读取并核对登记，不会自动重放写入。',
     saved: '已保存并独立读回 · 仍待核验', save: '保存来源登记', saving: '正在保存并核实…',
@@ -425,7 +425,7 @@ export default {
       scopeStates: { saved: '已保存 {count} 个请求范围；按账号、来源及模型范围重新核对最新证据。', invalid: '保存的审核范围已损坏；暂停认领，可先切回人工管理。' },
       manual: '回到手动',
       ready: '所选现有关联可确认审核归属；价格、质量和自动执行未因此通过。', blocked: '所选关联存在阻止认领的问题；未执行变更，请按逐项原因处理。',
-      choose: '先检查激活影响，再在下方“供应来源与当前关联”中勾选现有关联；审核不会把尚未关联的账号加进产品。',
+      choose: '先检查激活影响，再在下方“供给来源与当前关联”中勾选现有关联；审核不会把尚未关联的账号加进产品。',
       title: '产品成员管理', boundary: '审核模式只认领明确选择的现有关联，调整需逐次确认。自动维护需另行预览并开启；两种模式均保留人工保护，不修改价格或发起付费检测。',
       unchecked: '审核状态未读取，请刷新；不据价格检查推断已启用。', loading: '正在核对…', refresh: '刷新审核状态', preview: '预览所选 {count} 项',
       modes: { auto: '自动维护', manual: '手动管理', review: '审核模式 · 非自动执行' }, counts: '修订 {revision} · 本轮认领 {current} · 保留归属 {retained} · 人工关联 {manual}',
@@ -447,13 +447,13 @@ export default {
       scope: '已读取 {count} 条相关规则：当前产品成员的账号规则，以及明确移出或恢复本产品的保存目标；不是全部批准来源或完整依赖图。',
       scopeApproved: '已读取 {count} 条相关规则：当前成员、批准来源交集中的未关联账号，以及明确移出或恢复本产品的保存目标；不是完整依赖图。',
       sources: {
-        title: '供应来源与当前关联',
+        title: '供给来源与当前关联',
         legacy: '此服务器尚未检查批准来源库存，未关联供应的规则覆盖仍未知。',
         states: { original_pool: '沿用原池；尚未按批准来源分组扩展检查', approved_sources: '已核对批准来源及账号过滤交集', unavailable: '批准来源权威未确认；未回退到全站账号' },
         counts: '批准来源 {approved} 个账号 · 其中尚未关联 {unbound} 个 · 当前关联 {bound} 个',
         empty: '批准来源交集为空；当前关联仍保留检查，程序未新增任何账号。',
         groupStates: { active: '来源组有效', inactive: '来源组已停用', unavailable: '来源组不可读取', self_source: '产品不得批准自身', platform_mismatch: '来源组平台不符' },
-        details: '展开账号与原生状态', pages: '供应来源账号分页',
+        details: '展开账号与原生状态', pages: '供给来源账号分页',
         bound: '当前已关联', unbound: '尚未关联', approved: '在批准来源交集中', outside: '不在批准来源交集中', unconfirmed: '来源许可未确认',
         nativeState: '{platform} · 原生状态 {status}', schedulingOn: '账号调度开关开启', schedulingOff: '账号调度开关关闭',
         boundary: '策略版本 {revision}。来源许可、已有关系与账号开关分别展示；不等于价格、质量、真实模型、缓存、额度或槽位合格。仅盘点，未接管或修改关联。'
@@ -493,7 +493,7 @@ export default {
     estimates: { saved: 'C 来自已保存估算', default: 'C 使用默认估算 0.1', invalid_fallback: 'C 保存值非法，回退默认估算 0.1' },
     classes: {
       admitted: '账号级价格边界通过', rejected_threshold: 'U 超出销售阈值',
-      rejected_procurement_range: '超出允许供给区间', rejected_procurement_source: '不在批准供应来源内',
+      rejected_procurement_range: '超出允许供给区间', rejected_procurement_source: '不在批准供给来源内',
       rejected_procurement_bucket: '不在允许供给桶内', rejected_procurement_catalog_unavailable: '供给目录待确认',
       rejected_procurement_policy_unavailable: '供给策略或来源待确认', rejected_invalid_account_rate: '账号准入倍率无效',
       rejected_upstream_rate_unavailable: '上游倍率证据缺失或失效', rejected_account_sale_rate_mismatch: '账号销售倍率与价格门不兼容'

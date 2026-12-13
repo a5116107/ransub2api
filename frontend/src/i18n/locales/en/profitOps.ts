@@ -1,7 +1,7 @@
 export default {
   "accountUsageAttribution": "Channels use current account assignments. Reassigning an account moves its subtotal for the selected window to the new channel.",
   "accountUsageFormula": "Matched settlements take precedence. New requests use saved request-time costs. Historical requests can use current supply settings. Account charges that already include discounts keep that rate. Profit and margin cover priced requests only.",
-  "imagePurchasePrices": "Image purchase price per output image (optional, by size)",
+  "imagePurchasePrices": "Image supply price per output image (optional, by size)",
   "pricedRequests": "Cost covered for {known} / {total} requests",
   "costEvidence": "Settled cost {settled} · Estimated cost {estimated} · Income with unknown cost {unknown} · {current} requests at current prices",
   "profitCost": "Cost",

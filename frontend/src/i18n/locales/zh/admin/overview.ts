@@ -1246,7 +1246,7 @@ export default {
           templateFormat: "模板版本未知、内容不完整或固定要求被改变；请核对当前保存版本。",
           templateSources: "此模板需要至少一个明确批准的来源分组，请先选择。",
           latestTemplate: "最新保存的证据模板",
-          sourceGroupsTitle: "批准的供应来源分组（本地）",
+          sourceGroupsTitle: "批准的供给来源分组（本地）",
           sourceGroupsOriginal: "不增加来源分组限制",
           sourceGroupsSelected: "仅允许所选来源分组的账号",
           sourceGroupsHint: "对当前来源分组的账号并集再取交集；不会自动增加产品关联或改变售价。来源停用、删除、跨平台或自引用时拒绝放行。普通移出产品不是永久排除，未来自动重算可按条件加回。",
