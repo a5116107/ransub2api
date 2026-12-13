@@ -4,7 +4,9 @@
  * browser; use a new ID to announce the feature again in a later release.
  */
 export const NEW_FEATURE_NOTICES = {
+  usageDiscountPreview: 'usage-discount-preview-20261214',
  companyCollaboration: 'company-teams-subsites-20261211',
+  persistentProbe: 'iq-persistent-probe-v1',
   geminiUpstreamProtocols: 'gemini-multiple-upstream-protocols-20261211',
   loadBalancer: 'current-site-load-balancer-controller-v1',
   loadBalancerWorkerManagement: 'load-balancer-web-maintenance-v1',
