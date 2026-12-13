@@ -7824,3 +7824,11 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 本轮自建临时patch已删除；既有Go缓存沿用，历史拒删目录/EXE不绕过宿主限制。新增代码、测试与现有状态/设计在唯一H树提交同步自有origin，[skip ci]；回退无需数据回填，只恢复新增WS映射待核，不自行合并/发布。
 
 - 收尾重新只读公网核验：/health 200、status=ok；/api/v1/settings/public 200、version=2.25.5-ransub.3。仍未读取本轮新二进制/SQL或发送业务模型请求；旧表/哈希证据只作历史快照。
+
+## 2026-12-14 — PR18 合并、.4在线更新资产修复与生产边界
+
+- 用户明确要求无问题则合并。PR #18 `feat: integrate verified supply workbench and runtime fixes [skip ci]` 已进入 `a5116107/ransub2api:production`，合并提交 `daffe3ef2fec43eb4d9db0a40e6f3d706bed4a5c`；提交作者即仓库所有者 `a5116107`，GitHub review 数为0，因此记录为按用户指示的维护者自审合并，不声称有独立批准。保持不运行CI、不发真实模型/媒体请求。原始范围对比 `.3`→合并SHA有409条数据迁移；未在生产应用迁移。
+- Release workflow `49138448056` 对精确合并SHA完成发布并成功，产出 GHCR `.4` amd64 镜像（生产可拉取，镜像 revision/sha 对应合并SHA）。但 `SIMPLE_RELEASE=true` 使 GoReleaser `archives: []`，首次 GitHub Release 只有重新登录专用包、缺少 Sub2API 更新器需要的 `sub2api_...linux_amd64.tar.gz` 和 `checksums.txt`；“工作流成功”本身不等于在线更新包完整。复用该次工作流 `release-binary-linux-amd64` 工件，manifest绑定合并SHA，归档SHA-256 `37912f5151672648e2ed7e49f3f6711df8c6f6cb3f5081e323d82f42292488f0`。将归档和与之相符的checksums补入既有 `.4` Release，并从GitHub重新下载比对成功。生产主机只读访问GitHub Release API看到四个资产：amd64/arm64 reauth包、主程序 amd64 包及 checksums。
+- 唯一有效源码树为 `C:/Users/Administrator/workspaces/ransub2api`，`production` 本地与 `origin/production` 已同步至文档收尾提交 `decacc5bbe4e607f709db23b7f9c11487552c6c7`（父为PR合并SHA）；工作树干净。另一个本机 `E:/sub2api` 具有未提交/未跟踪内容且远端并非此仓库，未覆盖、未纳入同步。仅更新本文件和STATE后以 `[skip ci]` 提交/推送。
+- 生产 `hk2` 容器应用仍运行 GHCR `.3` digest `sha256:17f1b99e8a6cf02550db80144793e8f8e5a8d1041acff4c8ed7a4250281e24f1`，可执行报告版本 `.3`/commit `afbc5f36b40ce1554455b4f543124084897cb55a`，`/health` 200，公网 `/api/v1/settings/public` 报 `.3`。生产 Compose 保持原 pinned `.3`；PostgreSQL、Redis、bind mount及数据均未触碰。未触发容器/数据库变更。
+- 已确认管理台提供 GitHub 在线检查/下载安装/重启流；无生产管理员会话时 `/api/v1/admin/system/check-updates?force=true` 返回401，生产站点显示登录页。没有读取/重置管理员秘密或代填猜测凭证。故R3源码合并及Release资产已完成，生产在线更新/重启、版本复核、来源登记/真实新收据业务验收仍待管理员在生产站点完成登录授权后执行；健康200不能代替该验收。
