@@ -93,22 +93,27 @@ func procurementTextCostScopeSupported(group *Group, account *Account, public st
 		group.Platform != account.Platform && group.Platform != PlatformComposite {
 		return false
 	}
+	forwardModel := public
 	if mapping.Mapped {
 		if mapping.ChannelID <= 0 || mapping.MappedModel == "" || mapping.MappedModel != scope.Model || scope.Protocol == "responses_ws_v2" {
 			return false
 		}
+		forwardModel = mapping.MappedModel
 	} else if public != scope.Model {
 		return false
 	}
+	// Forward applies the channel mapping before the account mapping. A rule on
+	// the shadowed public alias is irrelevant; a second change to its target is
+	// still outside this fixed-model price contract.
 	if account.Platform == PlatformAnthropic && scope.Protocol == "messages_http" || account.Platform == PlatformGemini && scope.Protocol == "gemini_http" {
-		return account.GetMappedModel(public) == public && account.ParentAccountID == nil && account.gatewayProtocolSource == nil &&
+		return account.GetMappedModel(forwardModel) == forwardModel && account.ParentAccountID == nil && account.gatewayProtocolSource == nil &&
 			(account.Platform != PlatformAnthropic || !account.IsAnthropicMimicClaudeCodeDeductTokensEnabled()) && billingApplicabilityScopeShapeKnown(*scope)
 	}
 	if account.Platform != PlatformOpenAI || !slices.Contains([]string{"responses_http", "chat_http", "responses_ws_v2"}, scope.Protocol) {
 		return false
 	}
-	billed, wire := resolveOpenAIForwardMappedModels(account, public, false)
-	return billed == public && wire == public
+	billed, wire := resolveOpenAIForwardMappedModels(account, forwardModel, false)
+	return billed == forwardModel && wire == forwardModel
 }
 
 // Delayed billing may read a different response-tier/relay setting from
