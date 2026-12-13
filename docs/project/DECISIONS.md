@@ -7773,3 +7773,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 用户给出生产主机地址 `38.76.219.12`，与已登记 `hk2` 记录精确匹配。通过 `server-access` 使用已登记主机密钥校验，强制密码认证并经本机系统 SOCKS5 代理入站发起连接；私钥仅从内存副本禁用，密码通过无回显输入传入进程内存，没有写入 vault、Termius、文件或日志。
 - SSH 在读取协议 banner 时返回 `SSHException`（Error reading SSH protocol banner）；未进入认证阶段，故密码是否有效尚未验证。没有运行远程命令/SQL，没有模型或媒体请求，没有生产写入。
 - 当前阻塞是代理隧道未交付 SSH banner，原因尚未定位到代理、路由或目标端；不重复尝试同一路径，也不擅自切换主机私钥或其他跳板。解除条件：使用已确认能承载 SSH 协议流的系统代理出站/跳板后，继续只读核对运行版本、409迁移及来源组数据。
+
+## 2026-12-13 — 生产 SSH 代理与 Sub2API 当前版本/供应组只读核验
+
+- 结合用户提供的生产地址 `38.76.219.12`，核对已登记 `hk2`：当前登记端口为自定义 SSH 端口，保存的 Termius 身份含私钥和密码、服务器 host key pin。使用本机系统 SOCKS5 入站 `127.0.0.1:10808` 经 `server-access` 连接；密码认证（包括用户本轮提供的密码及 Termius 保存密码）返回 `AuthenticationException`，未采用该失败凭据；改用已登记私钥后同一代理路线成功，远端身份为 `root@ser208400869651`。密码未写入文件/vault/Termius或输出。截图只佐证用户的交互会话，不据此推断本机认证方式。
+- 只读运行核验：`sub2api` 容器为 `ghcr.io/a5116107/ransub2api:2.25.5-ransub.3`，digest `sha256:17f1b99e8a6cf02550db80144793e8f8e5a8d1041acff4c8ed7a4250281e24f1`；程序版本 `.3`、commit `afbc5f36b40ce1554455b4f543124084897cb55a`、build `2026-12-02T22:28:58Z`，运行程序SHA-256 `9d0588db4dd363caa58816281b26ad079a388fb450a281dacf126a3f5d02b9bc`，自 `2026-12-02T22:42:21Z` 运行、restart count 0，容器healthy；生产本机 `/health` HTTP 200（最近一次0.011257s）。版本通过应用 `-version` 输出核实；`/proc/1/exe`因容器权限不可读，使用容器内实际二进制路径读取哈希，未将其误报成/proc读取成功。
+- PostgreSQL核验在 `BEGIN READ ONLY` / `ROLLBACK` 内完成：近7天有正实际成本记录24,294条、关联8个账号；`account_groups` 有18条边、涉及18个账号，仅属本地调度组关系，不推断历史请求供应商组。409迁移文件记录0；`request_timing_details.provider_usage_receipt` 与 `provider_profit_charges.upstream_group_id` 两列均不存在；`procurement_supplier_sites`、`procurement_supplier_groups`、`procurement_supplier_group_accounts` 行数均为0。实际运行代码/DB与历史快照一致：请求账号级有账单，生产尚无供应来源登记和可信上游组消费关联，无法证明请求→实际供应商分组。
+- 未写生产配置/数据、未执行迁移/部署、未发模型或媒体请求。已闭合本轮SSH通路、运行版本/镜像/哈希/健康、409/schema和供应组登记现状核验；D7.4-E2仍partial，需先按R3完成审核、最终合并SHA构建及稳定Release更新，再批准登记真实供应来源；之后以新请求和可信收据核对组级归属。PR18审核/合并与生产发布未执行，未运行CI。
