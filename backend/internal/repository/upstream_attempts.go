@@ -50,10 +50,13 @@ var upstreamAttemptOutputAggregate = `jsonb_build_object('version',1,'source','c
  'non_reasoning_tokens',sum(output_tokens),'window_ms',sum(output_window),
  'latest_sample_at',max(created_at) FILTER (WHERE output_tokens IS NOT NULL)))`
 
-var upstreamAttemptOutputCTEs = `, output_fields AS (
+// These stages reuse the same validated JSON values in many aggregates. Keep
+// each stage evaluated once per attempt rather than inlining nested validation
+// expressions into every output metric and group key.
+var upstreamAttemptOutputCTEs = `, output_fields AS MATERIALIZED (
  SELECT c.*,item->'output'->'text_stream' AS output_stream,item->'output'->'rate' AS output_rate,
  raw_attempt->'text_stream' AS raw_stream,raw_attempt->'output_usage' AS raw_output,
- ` + upstreamOutputNumber("detail->'total_ms'") + ` total_ms,
+ ` + upstreamOutputNumber("detail_total_ms") + ` total_ms,
  ` + upstreamOutputNumber("raw_attempt->'start_ms'") + ` output_start,
  ` + upstreamOutputNumber("raw_attempt->'end_ms'") + ` output_end,
  ` + upstreamOutputNumber("raw_attempt->'text_stream'->'chunks'") + ` output_chunks,
@@ -73,12 +76,12 @@ var upstreamAttemptOutputCTEs = `, output_fields AS (
   SELECT min(` + upstreamOutputNumber("n->'start_ms'") + `) boundary,
   bool_and(COALESCE(jsonb_typeof(n->'number')='number' AND n->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
    AND jsonb_typeof(n->'start_ms')='number' AND length((n->'start_ms')::text)<=24,false)) valid
-  FROM jsonb_array_elements(CASE jsonb_typeof(detail->'attempts') WHEN 'array' THEN CASE WHEN jsonb_array_length(detail->'attempts')<=32 THEN detail->'attempts' ELSE '[]'::jsonb END ELSE '[]'::jsonb END) n
+  FROM jsonb_array_elements(CASE jsonb_typeof(detail_attempts) WHEN 'array' THEN CASE WHEN jsonb_array_length(detail_attempts)<=32 THEN detail_attempts ELSE '[]'::jsonb END ELSE '[]'::jsonb END) n
   WHERE n->>'kind'='http' AND (NOT COALESCE(jsonb_typeof(n->'number')='number'
    AND n->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$',false)
    OR ` + upstreamOutputNumber("n->'number'") + `>` + upstreamOutputNumber("item->'number'") + `)
  ) next_send ON item->>'transport'='http'
-), output_validity AS (
+), output_validity AS MATERIALIZED (
  SELECT *,COALESCE(identity_known AND request_scope_known AND raw_attempt IS NOT NULL
  AND jsonb_typeof(item->'account_id')='number' AND item->'output'->'version'='1'::jsonb
  AND request_scope->'stream'='true'::jsonb
@@ -169,12 +172,14 @@ var upstreamAttemptsCTEs = `WITH ` + upstreamOperationsCohort + `, retained AS (
  AND ($6::bigint=0 OR min(u.group_id)=$6)
  AND ($7='' OR $8<>'public' OR min(COALESCE(NULLIF(u.requested_model,''),u.model))=$7)
 ), traces AS (
- SELECT *,detail->'physical_upstream' projection,` + upstreamTrafficSource("detail") + ` AS traffic_source,
- COALESCE(detail->>'version'='1' AND detail->'physical_upstream'->>'version'='1'
-  AND CASE WHEN jsonb_typeof(detail->'physical_upstream'->'attempts')='array'
-   THEN jsonb_array_length(detail->'physical_upstream'->'attempts')<=32 ELSE false END
-  AND jsonb_typeof(detail->'physical_upstream'->'complete')='boolean',false) capture_known
- FROM retained
+ SELECT r.trace_id,r.started_at,r.account_id,r.group_id,r.public_model,r.stream,
+ j.version AS detail_version,j.traffic_source AS detail_traffic_source,j.attempts AS detail_attempts,j.latency AS detail_latency,j.total_ms AS detail_total_ms,j.truncated AS detail_truncated,j.ttft_mode AS detail_ttft_mode,j.status AS detail_status,j.final_response_attempt AS detail_final_response_attempt,
+ r.detail ? 'truncated' AS detail_has_truncated,j.physical_upstream projection,` + upstreamTrafficSource("jsonb_build_object('version',j.version,'traffic_source',j.traffic_source)") + ` AS traffic_source,
+ COALESCE(j.version#>>'{}'='1' AND j.physical_upstream->>'version'='1'
+  AND CASE WHEN jsonb_typeof(j.physical_upstream->'attempts')='array'
+   THEN jsonb_array_length(j.physical_upstream->'attempts')<=32 ELSE false END
+  AND jsonb_typeof(j.physical_upstream->'complete')='boolean',false) capture_known
+ FROM retained r CROSS JOIN LATERAL ` + upstreamTimingDetailRecord("r.detail") + `
 ), expanded AS (
  SELECT t.*,item,count(*) OVER (PARTITION BY trace_id,item->>'number') AS number_count,
  CASE WHEN item->>'account_id' ~ '^[1-9][0-9]{0,17}$' THEN (item->>'account_id')::bigint ELSE 0 END physical_account_id
@@ -247,17 +252,17 @@ var upstreamAttemptsCTEs = `WITH ` + upstreamOperationsCohort + `, retained AS (
  AND jsonb_typeof(item->'upstream_request'->'stream')='boolean',false) request_scope_known
  FROM identities
 ), wait_candidates AS (
- SELECT s.*,s.started_at AS created_at,s.detail AS timing_detail,
+ SELECT s.*,s.started_at AS created_at,
  physical.item AS raw_attempt,latency.item AS http_wait,ws_latency.item AS ws_wait
  FROM selected s
  LEFT JOIN LATERAL (
   SELECT (array_agg(expanded.item))[1] item FROM jsonb_array_elements(
-   CASE jsonb_typeof(s.detail->'attempts') WHEN 'array' THEN
-    CASE WHEN jsonb_array_length(s.detail->'attempts')<=32 THEN s.detail->'attempts' ELSE '[]'::jsonb END
+   CASE jsonb_typeof(s.detail_attempts) WHEN 'array' THEN
+    CASE WHEN jsonb_array_length(s.detail_attempts)<=32 THEN s.detail_attempts ELSE '[]'::jsonb END
    ELSE '[]'::jsonb END) AS expanded(item)
   WHERE expanded.item->>'number'=s.item->>'number' HAVING count(*)=1
  ) physical ON s.identity_known AND s.request_scope_known
-  AND (NOT s.detail ? 'truncated' OR s.detail->'truncated'='false'::jsonb)
+  AND (NOT s.detail_has_truncated OR s.detail_truncated='false'::jsonb)
   AND jsonb_typeof(physical.item->'number')='number'
   AND jsonb_typeof(physical.item->'account_id')='number'
   AND physical.item->>'kind'=s.item->>'transport'
@@ -270,20 +275,20 @@ var upstreamAttemptsCTEs = `WITH ` + upstreamOperationsCohort + `, retained AS (
   AND physical.item->'upstream_request'=s.request_scope
  LEFT JOIN LATERAL (
   SELECT (array_agg(expanded.item))[1] item FROM jsonb_array_elements(
-   CASE jsonb_typeof(s.detail->'latency'->'attempts') WHEN 'array' THEN
-    CASE WHEN jsonb_array_length(s.detail->'latency'->'attempts')<=32 THEN s.detail->'latency'->'attempts' ELSE '[]'::jsonb END
+   CASE jsonb_typeof(s.detail_latency->'attempts') WHEN 'array' THEN
+    CASE WHEN jsonb_array_length(s.detail_latency->'attempts')<=32 THEN s.detail_latency->'attempts' ELSE '[]'::jsonb END
    ELSE '[]'::jsonb END) AS expanded(item)
   WHERE expanded.item->>'number'=s.item->>'number' HAVING count(*)=1
  ) latency ON s.item->>'transport'='http' AND physical.item IS NOT NULL
-  AND s.detail->'latency'->'version'='1'::jsonb AND jsonb_typeof(latency.item->'number')='number'
- LEFT JOIN LATERAL (SELECT s.detail->'latency'->'ws_turn' item) ws_latency
+  AND s.detail_latency->'version'='1'::jsonb AND jsonb_typeof(latency.item->'number')='number'
+ LEFT JOIN LATERAL (SELECT s.detail_latency->'ws_turn' item) ws_latency
  ON s.item->>'transport'='ws_turn' AND physical.item IS NOT NULL
-  AND s.detail->>'ttft_mode'='ws_turn' AND s.detail->'status'='0'::jsonb
-  AND s.detail->'latency'->'version'='1'::jsonb
+  AND s.detail_ttft_mode#>>'{}'='ws_turn' AND s.detail_status='0'::jsonb
+  AND s.detail_latency->'version'='1'::jsonb
   AND ws_latency.item->>'source'='physical_ws_turn_generation_start'
   AND ws_latency.item->'number'='1'::jsonb
-  AND COALESCE(s.detail->>'final_response_attempt','0') IN ('0','1')
-  AND CASE jsonb_typeof(s.detail->'attempts') WHEN 'array' THEN jsonb_array_length(s.detail->'attempts')=1 ELSE false END
+  AND COALESCE(s.detail_final_response_attempt#>>'{}','0') IN ('0','1')
+  AND CASE jsonb_typeof(s.detail_attempts) WHEN 'array' THEN jsonb_array_length(s.detail_attempts)=1 ELSE false END
   AND physical.item->'number'='1'::jsonb AND physical.item->'status'='0'::jsonb
   AND COALESCE(physical.item->>'parent','0')='0'
 ), wait_samples AS (
@@ -300,7 +305,7 @@ var upstreamAttemptsCTEs = `WITH ` + upstreamOperationsCohort + `, retained AS (
  FROM wait_candidates
 ), cache_candidates AS (
  SELECT *,item->'raw_cache' AS cache FROM wait_samples
-), cache_samples AS (
+), cache_samples AS MATERIALIZED (
  SELECT *,COALESCE(identity_known AND request_scope_known AND raw_attempt IS NOT NULL
   AND jsonb_typeof(item->'account_id')='number'
   AND item->>'protocol'=CASE request_scope->>'protocol' WHEN 'responses_compact' THEN 'responses'
@@ -310,12 +315,12 @@ var upstreamAttemptsCTEs = `WITH ` + upstreamOperationsCohort + `, retained AS (
   AND NOT COALESCE(raw_attempt->'events' ? 'typed_content_truncated',false)
   AND COALESCE(raw_attempt->'text_stream'->'invalid','false'::jsonb)='false'::jsonb
   AND COALESCE(raw_attempt->'text_stream'->'truncated','false'::jsonb)='false'::jsonb
-  AND jsonb_typeof(detail->'total_ms')='number' AND jsonb_typeof(raw_attempt->'start_ms')='number'
+  AND jsonb_typeof(detail_total_ms)='number' AND jsonb_typeof(raw_attempt->'start_ms')='number'
   AND jsonb_typeof(raw_attempt->'end_ms')='number'
-  AND CASE WHEN jsonb_typeof(detail->'total_ms')='number' AND jsonb_typeof(raw_attempt->'start_ms')='number'
+  AND CASE WHEN jsonb_typeof(detail_total_ms)='number' AND jsonb_typeof(raw_attempt->'start_ms')='number'
    AND jsonb_typeof(raw_attempt->'end_ms')='number' THEN
    (raw_attempt->>'start_ms')::numeric>=0 AND (raw_attempt->>'end_ms')::numeric
-   BETWEEN (raw_attempt->>'start_ms')::numeric AND (detail->>'total_ms')::numeric ELSE false END
+   BETWEEN (raw_attempt->>'start_ms')::numeric AND (detail_total_ms#>>'{}')::numeric ELSE false END
   AND ((item->>'transport'='http' AND jsonb_typeof(raw_attempt->'status')='number' AND raw_attempt->>'status' ~ '^2[0-9]{2}$'
    AND raw_attempt->'route'->>'endpoint'=request_scope->>'protocol'
    AND ((request_scope->>'protocol' IN ('responses','responses_compact')
@@ -338,10 +343,10 @@ var upstreamAttemptsCTEs = `WITH ` + upstreamOperationsCohort + `, retained AS (
     AND raw_attempt->'text_stream'->>'protocol'='gemini' AND raw_attempt->'cache_usage'->>'protocol'='gemini'
     AND raw_attempt->'cache_usage'->'write_reported'='false'::jsonb
     AND cache->>'source'='canonical_gemini_usage_metadata' AND cache->>'scope'='physical_http_gemini_usage_metadata')))
-  OR (item->>'transport'='ws_turn' AND detail->>'ttft_mode'='ws_turn' AND detail->'status'='0'::jsonb
+  OR (item->>'transport'='ws_turn' AND detail_ttft_mode#>>'{}'='ws_turn' AND detail_status='0'::jsonb
    AND raw_attempt->'status'='0'::jsonb AND raw_attempt->'number'='1'::jsonb
    AND COALESCE(raw_attempt->>'parent','0')='0'
-   AND CASE jsonb_typeof(detail->'attempts') WHEN 'array' THEN jsonb_array_length(detail->'attempts')=1 ELSE false END
+   AND CASE jsonb_typeof(detail_attempts) WHEN 'array' THEN jsonb_array_length(detail_attempts)=1 ELSE false END
    AND COALESCE(raw_attempt->'cache_usage'->>'protocol','responses')='responses'
    AND COALESCE(raw_attempt->'text_stream'->>'protocol','responses')='responses'
    AND cache->>'source'='canonical_responses_terminal_usage' AND cache->>'scope'='physical_websocket_turn_responses_terminal_usage'))

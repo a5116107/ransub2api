@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -27,6 +28,18 @@ func profitControlServiceGroup() *service.Group {
 		ProfitMinMargin:      0.3,
 		ProfitSafetyBuffer:   0.05,
 	}
+}
+
+func procurementControlServiceGroup() *service.Group {
+	group := profitControlServiceGroup()
+	group.ProcurementPolicy = &service.ProcurementPolicy{
+		Version:        6,
+		Revision:       2,
+		Sources:        &domain.ProcurementSources{},
+		Buckets:        &domain.ProcurementBuckets{},
+		SourceGroupIDs: []int64{7001},
+	}
+	return group
 }
 
 func marshalToMap(t *testing.T, v any) map[string]any {
@@ -71,5 +84,47 @@ func TestGroupFromServiceAdminIncludesProfitControl(t *testing.T) {
 		if _, ok := fields[f]; !ok {
 			t.Errorf("管理员 DTO 应包含 %q", f)
 		}
+	}
+}
+
+// Supplier and purchasing scope stays in the admin DTO. Customer group and
+// API-key responses use the ordinary/shallow mappers and must not expose it.
+func TestGroupFromServiceKeepsProcurementPolicyAdminOnly(t *testing.T) {
+	for name, got := range map[string]any{
+		"GroupFromService":        GroupFromService(procurementControlServiceGroup()),
+		"GroupFromServiceShallow": GroupFromServiceShallow(procurementControlServiceGroup()),
+	} {
+		fields := marshalToMap(t, got)
+		if _, ok := fields["procurement_policy"]; ok {
+			t.Errorf("%s: customer DTO must not include procurement policy or source group IDs", name)
+		}
+		if _, ok := fields["model_pricing"]; ok {
+			t.Errorf("%s: customer DTO must not include internal model pricing", name)
+		}
+	}
+
+	apiKey := marshalToMap(t, APIKeyFromService(&service.APIKey{
+		ID:    1,
+		Group: procurementControlServiceGroup(),
+	}))
+	apiKeyGroup, ok := apiKey["group"].(map[string]any)
+	if !ok {
+		t.Fatal("API key response must retain its customer-facing group")
+	}
+	if _, ok := apiKeyGroup["procurement_policy"]; ok {
+		t.Error("API key response must not expose procurement policy or source group IDs")
+	}
+	if _, ok := apiKeyGroup["model_pricing"]; ok {
+		t.Error("API key response must not expose internal model pricing")
+	}
+
+	admin := marshalToMap(t, GroupFromServiceAdmin(procurementControlServiceGroup()))
+	policy, ok := admin["procurement_policy"].(map[string]any)
+	if !ok {
+		t.Fatal("admin DTO must retain the procurement policy")
+	}
+	groups, ok := policy["source_group_ids"].([]any)
+	if !ok || len(groups) != 1 || groups[0] != float64(7001) {
+		t.Fatalf("admin DTO must retain the approved source group scope, got %#v", policy["source_group_ids"])
 	}
 }

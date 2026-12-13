@@ -94,8 +94,8 @@ func TestToUserErrorRequest_RedactsSensitiveFields(t *testing.T) {
 	if out.StatusCode != 429 || out.InboundEndpoint != "/v1/chat/completions" || out.Platform != "openai" {
 		t.Errorf("basic fields wrong: %+v", out)
 	}
-	if out.Message != "rate limit exceeded" {
-		t.Errorf("want message=%q, got %q", "rate limit exceeded", out.Message)
+	if out.Message != "The request was rate limited." {
+		t.Errorf("want safe rate-limit message, got %q", out.Message)
 	}
 	if out.KeyName != "my-key" {
 		t.Errorf("want key_name=my-key, got %q", out.KeyName)
@@ -119,16 +119,21 @@ func TestToUserErrorRequestDetail_WhitelistAndRedacts(t *testing.T) {
 			Platform:         "openai",
 			Phase:            "upstream",
 			Type:             "api_error",
-			Message:          "upstream error",
+			Owner:            "provider",
+			Source:           "upstream_http",
+			Message:          "acct-canary failed at https://api.openai.com/v1/private",
 			UserID:           &uid,
 			UserEmail:        "secret@example.com",
+			AccountID:        func() *int64 { id := int64(777); return &id }(),
+			AccountName:      "acct-canary",
 			ClientIP:         func() *string { s := "1.2.3.4"; return &s }(),
 			UpstreamEndpoint: "https://api.openai.com/v1/chat/completions",
+			UpstreamModel:    "private-upstream-model",
 			UserAgent:        "codex_cli_rs/0.125.0",
 			GroupName:        "grp-a",
 			Stream:           true,
 		},
-		ErrorBody:          `{"error":{"message":"upstream failed","type":"server_error"}}`,
+		ErrorBody:          `{"error":{"message":"acct-canary failed at https://api.openai.com/v1/private","type":"server_error","code":"upstream_failed","account_id":777,"supplier":"supplier-canary","group":"grp-a","cost":0.02,"authorization":"Bearer fixture-secret"}}`,
 		UpstreamStatusCode: &upstreamStatus,
 	}
 
@@ -141,14 +146,18 @@ func TestToUserErrorRequestDetail_WhitelistAndRedacts(t *testing.T) {
 	if out.ID != 999 {
 		t.Errorf("want ID=999, got %d", out.ID)
 	}
-	if out.Message != "upstream error" {
-		t.Errorf("want message=%q, got %q", "upstream error", out.Message)
+	if out.Message != "The service could not complete the request." {
+		t.Errorf("want generic upstream message, got %q", out.Message)
 	}
-	if out.ErrorBody != src.ErrorBody {
-		t.Errorf("ErrorBody mismatch")
+	for _, safe := range []string{"server_error", "upstream_failed"} {
+		if !strings.Contains(out.ErrorBody, safe) {
+			t.Errorf("safe diagnostic %q missing from ErrorBody %q", safe, out.ErrorBody)
+		}
 	}
-	if out.UpstreamStatusCode == nil || *out.UpstreamStatusCode != 503 {
-		t.Errorf("UpstreamStatusCode mismatch")
+	for _, forbidden := range []string{"acct-canary", "api.openai.com", "private-upstream-model", "supplier-canary", "account_id", "grp-a", "cost", "fixture-secret"} {
+		if strings.Contains(out.ErrorBody, forbidden) {
+			t.Errorf("internal detail %q leaked in ErrorBody: %s", forbidden, out.ErrorBody)
+		}
 	}
 
 	// client_ip / user_agent / group_name / stream 经产品决策开放（与用量明细口径对齐）
@@ -175,6 +184,30 @@ func TestToUserErrorRequestDetail_WhitelistAndRedacts(t *testing.T) {
 		if strings.Contains(raw, forbidden) {
 			t.Errorf("sensitive field %q leaked in JSON output: %s", forbidden, raw)
 		}
+	}
+}
+
+func TestToUserErrorRequestDetail_PreservesRequestErrorBody(t *testing.T) {
+	src := &OpsErrorLogDetail{
+		OpsErrorLog: OpsErrorLog{Phase: "request", Type: "invalid_request_error", Message: "Invalid field: max_tokens", Owner: "client", Source: "client_request"},
+		ErrorBody:   `{"error":{"type":"invalid_request_error","code":"invalid_field","message":"Invalid field: max_tokens"}}`,
+	}
+
+	out := ToUserErrorRequestDetail(src)
+	if out == nil || !strings.Contains(out.ErrorBody, "invalid_request_error") || strings.Contains(out.ErrorBody, "Invalid field") || out.Message != "The request is invalid or the requested model is unavailable." {
+		t.Fatalf("request error details should remain available, got %+v", out)
+	}
+}
+
+func TestToUserErrorRequestDetail_HidesUnknownErrorBody(t *testing.T) {
+	src := &OpsErrorLogDetail{
+		OpsErrorLog: OpsErrorLog{Phase: "unknown", Type: "api_error", Message: "internal diagnostic"},
+		ErrorBody:   `{"error":{"message":"private endpoint https://private.invalid"}}`,
+	}
+
+	out := ToUserErrorRequestDetail(src)
+	if out == nil || out.ErrorBody != "" || out.Message != "The service could not complete the request." {
+		t.Fatalf("unknown errors must fail closed, got %+v", out)
 	}
 }
 

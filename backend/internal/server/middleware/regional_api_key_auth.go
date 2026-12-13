@@ -76,7 +76,7 @@ func RegionalAPIKeyAuth(svc regionalAPIKeyAuthenticator, cfg *config.Config) gin
 				_, _ = rejectAPIKeyRequestGroup(c, false, service.ErrGroupNotAllowed)
 				return
 			}
-			c.Set(pinnedAPIKeyGroupContextKey, requestedGroupID)
+			setPinnedAPIKeyGroup(c, requestedGroupID)
 		}
 		if len(auth.IPWhitelist) > 0 || len(auth.IPBlacklist) > 0 {
 			allowed, _ := ip.CheckIPRestrictionWithCompiledRules(ip.GetSecurityClientIP(c, cfg.TrustForwardedIPForAPIKeyACL()), auth.CompiledIPWhitelist, auth.CompiledIPBlacklist)

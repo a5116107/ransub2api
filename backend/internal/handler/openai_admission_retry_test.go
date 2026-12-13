@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -60,7 +61,7 @@ func (r *initialAdmissionRepo) GetOpenAITurnAdmission(ctx context.Context, id in
 	return a, nil, err
 }
 
-func newInitialAdmissionHandler(t *testing.T, repo *initialAdmissionRepo, upstream service.HTTPUpstream) *OpenAIGatewayHandler {
+func newInitialAdmissionHandler(t *testing.T, repo *initialAdmissionRepo, upstream service.HTTPUpstream, groups ...service.GroupRepository) *OpenAIGatewayHandler {
 	t.Helper()
 	for id := int64(1); id <= 2; id++ {
 		repo.accounts = append(repo.accounts, service.Account{
@@ -73,8 +74,16 @@ func newInitialAdmissionHandler(t *testing.T, repo *initialAdmissionRepo, upstre
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	repo.slots = &helperConcurrencyCacheStub{accountSeq: []bool{true, true, true}}
 	concurrency := service.NewConcurrencyService(repo.slots)
+	var snapshot *service.SchedulerSnapshotService
+	if len(groups) > 0 {
+		accounts := make([]*service.Account, 0, len(repo.accounts))
+		for i := range repo.accounts {
+			accounts = append(accounts, &repo.accounts[i])
+		}
+		snapshot = service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: accounts}, nil, repo, groups[0], cfg)
+	}
 	gw := service.NewOpenAIGatewayService(repo, nil, nil, nil, nil, nil, nil, repo.cache, cfg,
-		nil, concurrency, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
+		snapshot, concurrency, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
 	ownOpenAIGatewayFixture(t, gw)
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billing.Stop)
@@ -662,6 +671,163 @@ func TestOpenAIInitialAdmissionCannotReplayContinuationOrOutput(t *testing.T) {
 				require.False(t, retryOpenAIInitialAdmission(c, admissionErr, result, body, 1, excluded, &switches, budget))
 				require.Zero(t, switches)
 				require.Empty(t, upstream.calls())
+			})
+		}
+	}
+}
+
+// This fixture supplies only saved cache evidence. Real HTTP forwarding,
+// scheduler/admission, terminal classification and session binding are native.
+type procurementSessionGroupRepo struct {
+	fakeGroupRepo
+	cacheUnavailable atomic.Bool
+}
+
+func (r *procurementSessionGroupRepo) ReadProcurementCacheScopeEvidence(_ context.Context, account *service.Account, scope service.AvailabilityRequestScope) (*service.ProcurementCacheScopeEvidence, error) {
+	if r.cacheUnavailable.Load() {
+		return nil, errors.New("synthetic saved cache evidence unavailable")
+	}
+	at, rate := time.Now(), .9
+	until := at.Add(time.Minute)
+	return &service.ProcurementCacheScopeEvidence{Version: 1, AccountID: account.ID, Scope: scope, State: "current", Reason: "observation_current", Source: "synthetic_upstream_reported_usage", EvaluatedAt: at, ValidUntil: &until, PlanID: 1, ResultID: 1, WarmRounds: 2, TokenHitRate: &rate, RequestHitRate: &rate}, nil
+}
+
+func TestProcurementHTTPFailoverCommitsOnlyCompleteTakeover(t *testing.T) {
+	for _, outcome := range []string{"completed", "rejected", "partial-failed", "truncated"} {
+		for _, route := range []string{"responses_standard", "responses_passthrough", "chat_raw"} {
+			passthrough, chat := route == "responses_passthrough", route == "chat_raw"
+			t.Run(fmt.Sprintf("%s/%s", outcome, route), func(t *testing.T) {
+				cache := &encryptedHTTPBindingCache{}
+				var stage atomic.Int32
+				var mu sync.Mutex
+				var calls []int64
+				var expected map[string]int64
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					_, _ = io.Copy(io.Discard, req.Body)
+					if chat {
+						require.Equal(t, "/v1/chat/completions", req.URL.Path)
+					}
+					var id int64
+					_, _ = fmt.Sscanf(req.Header.Get("Authorization"), "Bearer fixture-key-%d", &id)
+					mu.Lock()
+					calls = append(calls, id)
+					if !maps.Equal(expected, cache.snapshot()) {
+						t.Errorf("binding changed before complete reply: got %v want %v", cache.snapshot(), expected)
+					}
+					mu.Unlock()
+					if stage.Load() == 1 && id == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusBadGateway)
+						_, _ = io.WriteString(w, `{"error":{"code":"server_error","message":"fixture unavailable"}}`)
+						return
+					}
+					if stage.Load() == 1 && outcome == "rejected" {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = io.WriteString(w, `{"error":{"code":"invalid_request_error","message":"fixture rejected"}}`)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					if chat {
+						if stage.Load() == 1 && outcome != "completed" {
+							_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl_partial\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial answer\"},\"finish_reason\":null}]}\n\n")
+							if outcome == "partial-failed" {
+								_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"fixture stream failure\",\"type\":\"server_error\"}}\n\n")
+							}
+							return
+						}
+						_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl_cache_takeover\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"cache complete\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\ndata: [DONE]\n\n")
+						return
+					}
+					if stage.Load() == 1 && outcome != "completed" {
+						_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial answer\"}\n\n")
+						if outcome == "partial-failed" {
+							_, _ = io.WriteString(w, "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"fixture after output\"}}}\n\n")
+						}
+						return
+					}
+					resp := excelBPSCompleted()
+					defer resp.Body.Close()
+					_, _ = io.Copy(w, resp.Body)
+				}))
+				defer server.Close()
+				group := &service.Group{ID: 3131, Platform: service.PlatformOpenAI, Status: service.StatusActive, Hydrated: true, RateMultiplier: 1, ProfitControlEnabled: true}
+				threshold, rounds := .8, 1
+				group.ProcurementPolicy = &service.ProcurementPolicy{Version: 10, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "not_required", Availability: "not_required", TextCost: "not_required", ModelBehavior: "not_required", EvidenceTemplate: &domain.ProcurementEvidenceTemplate{Version: 1, Code: "custom"}, Cache: &domain.ProcurementCacheRequirement{Mode: "current_probe", MinTokenHitRate: &threshold, MinWarmRounds: &rounds}}
+				require.NoError(t, group.ProcurementPolicy.Validate())
+				repo := &initialAdmissionRepo{cache: cache}
+				transport := &config.Config{}
+				transport.Security.URLAllowlist.AllowPrivateHosts, transport.Security.URLAllowlist.AllowInsecureHTTP = true, true
+				h := newInitialAdmissionHandler(t, repo, testutil.NewRealHTTPUpstream(transport), &procurementSessionGroupRepo{fakeGroupRepo: fakeGroupRepo{group: group}})
+				h.cfg.Security = transport.Security
+				repo.slots.accountSeq = []bool{true, true, true, true, true, true, true, true}
+				for i := range repo.accounts {
+					a := &repo.accounts[i]
+					rate := .1
+					a.Type, a.RateMultiplier = service.AccountTypeAPIKey, &rate
+					a.Credentials = map[string]any{"api_key": fmt.Sprintf("fixture-key-%d", a.ID), "base_url": server.URL}
+					a.Extra = map[string]any{"openai_responses_supported": true, "openai_passthrough": passthrough}
+					if chat {
+						a.Extra["openai_responses_mode"] = "force_chat_completions"
+					}
+				}
+				run := func(session string) *httptest.ResponseRecorder {
+					mu.Lock()
+					expected = cache.snapshot()
+					mu.Unlock()
+					ctx := context.WithValue(t.Context(), ctxkey.Group, group)
+					c, rec := newExcelBPSFailoverTestContext(ctx, true)
+					key, _ := c.Get(string(middleware.ContextKeyAPIKey))
+					assertions.Type[*service.APIKey](t, key).Group = group
+					body := `{"model":"gpt-6-astra","stream":true,"input":"public plain fixture"}`
+					if chat {
+						body = `{"model":"gpt-6-astra","stream":true,"messages":[{"role":"user","content":"public plain fixture"}]}`
+						c.Request.URL.Path = "/v1/chat/completions"
+					}
+					c.Request.Header.Set("session_id", session)
+					c.Request.Body, c.Request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+					if chat {
+						h.ChatCompletions(c)
+					} else {
+						h.Responses(c)
+					}
+					return rec
+				}
+				completedID := "resp_bps_failover"
+				if chat {
+					completedID = "chatcmpl_cache_takeover"
+				}
+				require.Contains(t, run("cache-affinity").Body.String(), completedID)
+				initial := cache.snapshot()
+				require.Len(t, initial, 1)
+				for _, id := range initial {
+					require.EqualValues(t, 1, id)
+				}
+				stage.Store(1)
+				reply := run("cache-affinity")
+				want := int64(1)
+				if outcome == "completed" {
+					want = 2
+					require.Contains(t, reply.Body.String(), completedID)
+				} else {
+					require.NotContains(t, reply.Body.String(), completedID)
+				}
+				for key := range initial {
+					require.Equal(t, want, cache.snapshot()[key])
+				}
+				stage.Store(2)
+				require.Contains(t, run("cache-affinity").Body.String(), completedID)
+				require.Contains(t, run("brand-new-cache-session").Body.String(), completedID)
+				mu.Lock()
+				got := append([]int64(nil), calls...)
+				mu.Unlock()
+				require.Equal(t, []int64{1, 1, 2, want, 1}, got, "recovery must not steal a successful takeover; new sessions retain native ranking")
+				for key := range initial {
+					require.Equal(t, want, cache.snapshot()[key])
+				}
+				repo.slots.mu.Lock()
+				defer repo.slots.mu.Unlock()
+				require.Equal(t, repo.slots.accountAcquireCalls, repo.slots.accountReleaseCalls)
 			})
 		}
 	}

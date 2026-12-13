@@ -29,6 +29,7 @@ func TestSettingModerationCompareAndSet(t *testing.T) {
 			client := ent.NewClient(ent.Driver(sql.OpenDB(dialect.Postgres, db)))
 			repo := &settingRepository{client: client}
 			mock.ExpectBegin()
+			mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1)`)).WithArgs(monitoringProbeBudgetLockID).WillReturnResult(sqlmock.NewResult(0, 1))
 			previous := "old-json"
 			if tc.initial {
 				previous = ""
@@ -37,6 +38,9 @@ func TestSettingModerationCompareAndSet(t *testing.T) {
 			mock.ExpectExec(regexp.QuoteMeta(`UPDATE "settings" SET "value" = $1, "updated_at" = $2 WHERE "settings"."key" = $3 AND "settings"."value" = $4`)).
 				WithArgs("new-json", sqlmock.AnyArg(), service.SettingKeyContentModerationConfig, previous).WillReturnResult(sqlmock.NewResult(0, tc.affected))
 			if tc.affected == 1 {
+				mock.ExpectQuery(regexp.QuoteMeta(`SELECT key,value FROM settings WHERE key IN ($1,$2)`)).
+					WithArgs(service.SettingKeyContentModerationConfig, service.SettingKeyRiskControlEnabled).
+					WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).AddRow(service.SettingKeyContentModerationConfig, "new-json"))
 				mock.ExpectCommit()
 			} else {
 				mock.ExpectRollback()

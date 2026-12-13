@@ -618,6 +618,9 @@ func TestLoadDefaultSchedulingConfig(t *testing.T) {
 	if cfg.Gateway.Scheduling.SlotCleanupInterval != 30*time.Second {
 		t.Fatalf("SlotCleanupInterval = %v, want 30s", cfg.Gateway.Scheduling.SlotCleanupInterval)
 	}
+	if len(cfg.Gateway.Scheduling.LineFailoverOrderGroupIDs) != 0 {
+		t.Fatalf("LineFailoverOrderGroupIDs = %v, want empty", cfg.Gateway.Scheduling.LineFailoverOrderGroupIDs)
+	}
 }
 
 func TestLoadDefaultOpenAIFirstOutputTimeoutsDisabled(t *testing.T) {
@@ -2372,6 +2375,22 @@ func TestValidateConfigErrors(t *testing.T) {
 			wantErr: "gateway.scheduling.outbox_poll_interval_seconds",
 		},
 		{
+			name:    "gateway scheduling line failover non-positive id",
+			mutate:  func(c *Config) { c.Gateway.Scheduling.LineFailoverOrderGroupIDs = []int64{1, 0} },
+			wantErr: "gateway.scheduling.line_failover_order_group_ids",
+		},
+		{
+			name: "gateway scheduling line failover too many",
+			mutate: func(c *Config) {
+				ids := make([]int64, 101)
+				for i := range ids {
+					ids[i] = int64(i + 1)
+				}
+				c.Gateway.Scheduling.LineFailoverOrderGroupIDs = ids
+			},
+			wantErr: "gateway.scheduling.line_failover_order_group_ids",
+		},
+		{
 			name:    "gateway scheduling outbox failures",
 			mutate:  func(c *Config) { c.Gateway.Scheduling.OutboxLagRebuildFailures = 0 },
 			wantErr: "gateway.scheduling.outbox_lag_rebuild_failures",
@@ -2663,6 +2682,11 @@ func TestValidateConfig_OpenAIWSRules(t *testing.T) {
 			name:    "strict session group IDs must be positive",
 			mutate:  func(c *Config) { c.Gateway.OpenAIScheduler.StrictSessionAffinityGroupIDs = []int64{0} },
 			wantErr: "gateway.openai_scheduler.strict_session_affinity_group_ids",
+		},
+		{
+			name:    "line failover order group IDs must be positive",
+			mutate:  func(c *Config) { c.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs = []int64{0} },
+			wantErr: "gateway.openai_scheduler.line_failover_order_group_ids",
 		},
 		{
 			name:    "sticky_escape_error_rate 不能小于 0",

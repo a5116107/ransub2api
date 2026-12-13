@@ -25,22 +25,24 @@ func upstreamWaitAggregate(column string) string {
 func upstreamWaitValue(item, key string) string {
 	return `CASE WHEN ` + item + `->'` + key + `'->>'status'='measured'
  AND jsonb_typeof(` + item + `->'` + key + `'->'ms')='number'
- AND jsonb_typeof(timing_detail->'total_ms')='number'
- THEN CASE WHEN (` + item + `->'` + key + `'->>'ms')::numeric BETWEEN 0 AND (timing_detail->>'total_ms')::numeric
+ AND jsonb_typeof(detail_total_ms)='number'
+ THEN CASE WHEN (` + item + `->'` + key + `'->>'ms')::numeric BETWEEN 0 AND (detail_total_ms#>>'{}')::numeric
  THEN (` + item + `->'` + key + `'->>'ms')::numeric END END`
 }
 
 var upstreamOperationsRawCache = upstreamOperationsBase + `, cache_traces AS (
- SELECT scoped.*,trace.detail->'raw_cache' cache,trace.detail->'raw_upstream' identity,
- trace.detail->>'version' trace_version,trace.detail timing_detail
+ SELECT scoped.account_id,scoped.created_at,scoped.public_model,scoped.upstream_model,scoped.service_tier,scoped.reasoning_effort,scoped.stream,
+ j.raw_cache cache,j.raw_upstream identity,j.version#>>'{}' trace_version,
+ j.version AS detail_version,j.traffic_source AS detail_traffic_source,j.attempts AS detail_attempts,j.latency AS detail_latency,j.total_ms AS detail_total_ms,j.truncated AS detail_truncated,j.ttft_mode AS detail_ttft_mode,j.status AS detail_status,j.final_response_attempt AS detail_final_response_attempt
  FROM scoped LEFT JOIN LATERAL (
   SELECT (array_agg(detail))[1] detail FROM (
    SELECT detail,created_at FROM request_timing_details
    WHERE usage_log_id=scoped.id AND scoped.created_at>=statement_timestamp()-interval '30 days' LIMIT 2
   ) retained HAVING count(*)=1 AND min(created_at)>=statement_timestamp()-interval '30 days'
  ) trace ON true
+ CROSS JOIN LATERAL ` + upstreamTimingDetailRecord("trace.detail") + `
 ), raw_samples AS (
- SELECT *,` + upstreamTrafficSource("timing_detail") + ` AS traffic_source,
+ SELECT *,` + upstreamTrafficSource("jsonb_build_object('version',detail_version,'traffic_source',detail_traffic_source)") + ` AS traffic_source,
  COALESCE(trace_version='1' AND identity->>'version'='1' AND identity->>'status'='observed'
   AND identity->>'account_id'=account_id::text AND identity->>'transport' IN ('http','ws_turn')
   AND identity->>'credential_source'=CASE identity->>'transport' WHEN 'http' THEN 'http_transport_handoff' ELSE 'websocket_handshake_credentials' END
@@ -70,32 +72,32 @@ var upstreamOperationsRawCache = upstreamOperationsBase + `, cache_traces AS (
  FROM attributed
  LEFT JOIN LATERAL (
   SELECT (array_agg(expanded.item))[1] item FROM jsonb_array_elements(
-   CASE jsonb_typeof(timing_detail->'attempts') WHEN 'array' THEN
-    CASE WHEN jsonb_array_length(timing_detail->'attempts')<=32 THEN timing_detail->'attempts' ELSE '[]'::jsonb END
+   CASE jsonb_typeof(detail_attempts) WHEN 'array' THEN
+    CASE WHEN jsonb_array_length(detail_attempts)<=32 THEN detail_attempts ELSE '[]'::jsonb END
    ELSE '[]'::jsonb END) AS expanded(item)
   WHERE expanded.item->>'number'=identity->>'attempt_number' HAVING count(*)=1
  ) physical ON identity_known AND identity->>'attempt_number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
-  AND jsonb_typeof(identity->'attempt_number')='number' AND COALESCE(timing_detail->>'truncated','false')='false'
+  AND jsonb_typeof(identity->'attempt_number')='number' AND COALESCE(detail_truncated#>>'{}','false')='false'
  LEFT JOIN LATERAL (
   SELECT (array_agg(expanded.item))[1] item FROM jsonb_array_elements(
-   CASE jsonb_typeof(timing_detail->'latency'->'attempts') WHEN 'array' THEN
-    CASE WHEN jsonb_array_length(timing_detail->'latency'->'attempts')<=32 THEN timing_detail->'latency'->'attempts' ELSE '[]'::jsonb END
+   CASE jsonb_typeof(detail_latency->'attempts') WHEN 'array' THEN
+    CASE WHEN jsonb_array_length(detail_latency->'attempts')<=32 THEN detail_latency->'attempts' ELSE '[]'::jsonb END
    ELSE '[]'::jsonb END) AS expanded(item)
   WHERE expanded.item->>'number'=identity->>'attempt_number' HAVING count(*)=1
- ) latency ON transport='http' AND timing_detail->'latency'->>'version'='1' AND physical.item->>'kind'='http'
+ ) latency ON transport='http' AND detail_latency->>'version'='1' AND physical.item->>'kind'='http'
   AND physical.item->>'account_id'=identity->>'account_id'
   AND physical.item->>'route_fingerprint'=route_fingerprint
   AND physical.item->'upstream_credential'->>'status'='observed'
   AND physical.item->'upstream_credential'->>'source'='http_transport_handoff'
   AND physical.item->'upstream_credential'->>'fingerprint'=credential_fingerprint
- LEFT JOIN LATERAL (SELECT timing_detail->'latency'->'ws_turn' item) ws_latency
- ON transport='ws_turn' AND timing_detail->>'ttft_mode'='ws_turn' AND timing_detail->>'status'='0'
-  AND timing_detail->'latency'->>'version'='1'
-  AND timing_detail->'latency'->'ws_turn'->>'source'='physical_ws_turn_generation_start'
-  AND timing_detail->'latency'->'ws_turn'->>'number'='1'
-  AND jsonb_typeof(timing_detail->'latency'->'ws_turn'->'number')='number'
-  AND COALESCE(timing_detail->>'final_response_attempt','0') IN ('0','1')
-  AND CASE jsonb_typeof(timing_detail->'attempts') WHEN 'array' THEN jsonb_array_length(timing_detail->'attempts')=1 ELSE false END
+ LEFT JOIN LATERAL (SELECT detail_latency->'ws_turn' item) ws_latency
+ ON transport='ws_turn' AND detail_ttft_mode#>>'{}'='ws_turn' AND detail_status#>>'{}'='0'
+  AND detail_latency->>'version'='1'
+  AND detail_latency->'ws_turn'->>'source'='physical_ws_turn_generation_start'
+  AND detail_latency->'ws_turn'->>'number'='1'
+  AND jsonb_typeof(detail_latency->'ws_turn'->'number')='number'
+  AND COALESCE(detail_final_response_attempt#>>'{}','0') IN ('0','1')
+  AND CASE jsonb_typeof(detail_attempts) WHEN 'array' THEN jsonb_array_length(detail_attempts)=1 ELSE false END
   AND physical.item->>'kind'='ws_turn' AND physical.item->>'number'='1'
   AND physical.item->>'status'='0' AND COALESCE(physical.item->>'parent','0')='0'
   AND physical.item->>'account_id'=identity->>'account_id'

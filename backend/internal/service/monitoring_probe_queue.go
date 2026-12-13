@@ -208,7 +208,7 @@ func (q *monitoringProbeQueue) run(ctx context.Context, due []monitoringProbeQue
 				}()
 				attemptCtx, cancel := context.WithTimeout(ctx, monitoringProbeQueueAttemptTimeout)
 				defer cancel()
-				result.run = run(attemptCtx, key)
+				result.run = run(WithMonitoringProbeOrder(attemptCtx, turn.WaitingSince, turn.ReviewDueAt), key)
 			}()
 		}
 		q.observeProgress(len(due)-next, active, finishedCount, deferred, lastDenial)

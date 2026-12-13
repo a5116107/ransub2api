@@ -6,9 +6,39 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
+
+// Read only effective overrides from the same SQL snapshot as the route.
+func accountGroupSelector(ctx context.Context, tx *sql.Tx, accountID int64) (int64, bool, error) {
+	var account service.Account
+	var credentials, extra []byte
+	if err := tx.QueryRowContext(ctx, `SELECT platform,type,COALESCE(credentials,'{}'::jsonb),COALESCE(extra,'{}'::jsonb)
+ FROM accounts WHERE id=$1 AND deleted_at IS NULL`, accountID).Scan(&account.Platform, &account.Type, &credentials, &extra); err != nil {
+		return 0, false, err
+	}
+	if err := json.Unmarshal(credentials, &account.Credentials); err != nil {
+		return 0, false, err
+	}
+	if err := json.Unmarshal(extra, &account.Extra); err != nil {
+		return 0, false, err
+	}
+	if account.HasManagedOpenAIConnections() {
+		return 0, false, nil // Native managed grants discard parent header overrides.
+	}
+	value, configured := account.GetHeaderOverrides()[strings.ToLower(service.APIKeyGroupHeader)]
+	if !configured {
+		return 0, false, nil
+	}
+	group, err := service.ParseAPIKeyRequestGroup(http.Header{service.APIKeyGroupHeader: {value}})
+	if err != nil {
+		return 0, true, nil // A dynamic/invalid selector is not a fixed route.
+	}
+	return group, true, nil
+}
 
 // Share the forwarding identity, not updated_at: usage, fault protection and
 // manual concurrency may change while a valid model probe is running.

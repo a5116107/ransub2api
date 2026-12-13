@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 )
@@ -78,14 +79,20 @@ func (j *qualityJevJudge) config(ctx context.Context) (*ContentModerationConfig,
 	if err != nil {
 		return nil, "judge_jev_config_unavailable"
 	}
-	cfg, err := parseContentModerationConfig(values[SettingKeyContentModerationConfig])
+	return ParseQualityJevConfig(values[SettingKeyContentModerationConfig], values[SettingKeyRiskControlEnabled] == "true")
+}
+
+// ParseQualityJevConfig is shared by actual grading and read-only capacity
+// compilation. It never reads health, selects a key or refreshes audit state.
+func ParseQualityJevConfig(raw string, riskEnabled bool) (*ContentModerationConfig, string) {
+	cfg, err := parseContentModerationConfig(raw)
 	if err != nil {
 		return nil, "judge_jev_config_unavailable"
 	}
 	if cfg.TypeSafe == nil || len(cfg.TypeSafe.APIKeys) == 0 {
 		return nil, "judge_jev_not_configured"
 	}
-	if !cfg.Enabled || cfg.Mode == ContentModerationModeOff || values[SettingKeyRiskControlEnabled] != "true" {
+	if !cfg.Enabled || cfg.Mode == ContentModerationModeOff || !riskEnabled {
 		return nil, "judge_jev_disabled"
 	}
 	cfg = cfg.effectiveEngine(ContentModerationEngineTypeSafe)
@@ -158,24 +165,46 @@ func (s *QualityJudgeService) judgeJev(ctx context.Context, cfg *PelicanTestConf
 	}
 	// Audit retry budget, capped at three attempts under one deadline.
 	attempts := min(initial.RetryCount+1, 3)
-	for attempt := 0; attempt < attempts; attempt++ {
+	skipLimit := len(initial.apiKeys())
+	deniedKeys, deniedSites := make(map[string]bool), make(map[string]bool)
+	// Zero-send skips have their own bounded scan; they do not use paid retries.
+	// Re-reading still lets a newly saved credential replace a rejected one.
+	for attempt, skipped := 0, 0; attempt < attempts && skipped <= skipLimit; {
 		if ctx.Err() != nil {
 			result.Reason = "judge_jev_canceled"
+			result.BudgetDeferral = nil
 			return result
 		}
 		// Re-read so disabled/rotated credentials take effect between attempts.
 		cfg, reason := j.config(ctx)
 		if reason != "" {
 			result.Reason = reason
+			result.BudgetDeferral = nil
 			return result
 		}
-		key, ok := j.profile.nextUsableAPIKey(cfg)
+		choices := *cfg
+		choices.APIKeys = nil
+		for _, key := range cfg.apiKeys() {
+			if deniedKeys[config.UpstreamKeyFingerprint(key)] {
+				continue
+			}
+			endpoint, err := typesafe.SystemOneURL(cfg.keyBaseURL(key))
+			if err == nil {
+				site, err := CanonicalNewAPISite(strings.TrimSuffix(endpoint, typesafe.SystemOnePath))
+				if err == nil && deniedSites[site] {
+					continue
+				}
+			}
+			choices.APIKeys = append(choices.APIKeys, key)
+		}
+		key, ok := j.profile.nextUsableAPIKey(&choices)
 		if !ok {
-			if attempt == 0 {
+			if attempt == 0 && result.BudgetDeferral == nil {
 				result.Reason = "judge_jev_keys_unavailable"
 			}
 			return result
 		}
+		result.BudgetDeferral = nil
 		baseURL, err := typesafe.SystemOneURL(cfg.keyBaseURL(key))
 		if err == nil {
 			baseURL, err = j.validateURL(baseURL)
@@ -211,8 +240,25 @@ func (s *QualityJudgeService) judgeJev(ctx context.Context, cfg *PelicanTestConf
 		cancelAttempt()
 		if denial := monitoringProbeDeferral(err, time.Now()); denial != nil {
 			result.Reason, result.BudgetDeferral = "judge_budget_deferred", denial
+			if !monitoringProbeWasAdmitted(attemptCtx) {
+				switch denial.Scope {
+				case "key", "key_minute":
+					deniedKeys[config.UpstreamKeyFingerprint(key)] = true
+					skipped++
+					continue
+				case "site", "site_minute":
+					site, siteErr := CanonicalNewAPISite(strings.TrimSuffix(baseURL, typesafe.SystemOnePath))
+					if siteErr == nil {
+						deniedSites[site] = true
+						skipped++
+						continue
+					}
+				}
+			}
 			return result
 		}
+		attempt++
+		result.BudgetDeferral = nil
 		if ctx.Err() != nil {
 			result.Reason = "judge_jev_canceled"
 			return result
@@ -242,8 +288,8 @@ func (s *QualityJudgeService) judgeJev(ctx context.Context, cfg *PelicanTestConf
 			return result
 		}
 		j.profile.markAPIKeyError(key, result.Reason, 0, status, cfg.Engine)
-		if attempt+1 < attempts {
-			timer := time.NewTimer(time.Duration(100*(attempt+1)) * time.Millisecond)
+		if attempt < attempts {
+			timer := time.NewTimer(time.Duration(100*attempt) * time.Millisecond)
 			select {
 			case <-ctx.Done():
 				timer.Stop()

@@ -46,6 +46,9 @@ func AssessAvailabilityScopeEvidence(account *Account, scope *AvailabilityReques
 		if !report.Configured {
 			continue
 		}
+		if scope.Protocol == "messages_http" && report.MessagesSpeed != nil && validMessagesProbeSpeed(*report.MessagesSpeed) && *report.MessagesSpeed != scope.Speed {
+			continue
+		}
 		if report.EvaluatedAt.IsZero() || report.EvaluatedAt.After(at) || len(report.Models) == 0 {
 			out.RuleCount++
 			reject("unknown", "availability_not_confirmed")

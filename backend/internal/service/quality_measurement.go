@@ -133,7 +133,11 @@ func AssessQualityMeasurementValidity(result *ScheduledTestResult, ruleVersion t
 	}
 	if cfg.Quality == nil || !isQualityAnswerQuestion(cfg.QuestionKind) || !validMeasurementEvidenceLifetime(m.ValidForSeconds) ||
 		cfg.Quality.EvidenceValidForSeconds != m.ValidForSeconds ||
-		m.PolicyHash != qualityMeasurementHash([]any{qualityMeasurementVersion, cfg.Quality, cfg.ModelIDs, cfg.ParallelCount}) {
+		m.PolicyHash != qualityMeasurementPolicyHash(cfg) {
+		return out
+	}
+	if cfg.MessagesSpeed != "" && (m.Scope == nil || m.Scope.Protocol != "messages_http" || m.Scope.Speed != cfg.MessagesSpeed) {
+		out.Reason = "scope_unconfirmed"
 		return out
 	}
 	if !qualityMeasuredAnswer(m) {
@@ -150,6 +154,14 @@ func AssessQualityMeasurementValidity(result *ScheduledTestResult, ruleVersion t
 		out.Status, out.Reason = "expired", "expired"
 	}
 	return out
+}
+
+func qualityMeasurementPolicyHash(cfg *PelicanTestConfig) string {
+	values := []any{qualityMeasurementVersion, cfg.Quality, cfg.ModelIDs, cfg.ParallelCount}
+	if cfg.MessagesSpeed != "" {
+		values = append(values, cfg.MessagesSpeed)
+	}
+	return qualityMeasurementHash(values)
 }
 
 type QualityDimensionMeasurement struct {
@@ -180,6 +192,14 @@ func recordQualityMeasurement(plan *ScheduledTestPlan, result *ScheduledTestResu
 	cfg := *result.PelicanConfig
 	cfg.QualityMeasurement = nil
 	result.PelicanConfig = &cfg
+	if isModelTracePlan(&cfg) {
+		recordModelTraceRuleEvidence(plan, result)
+		return
+	}
+	if isUpstreamCachePlan(&cfg) {
+		recordUpstreamCacheRoute(plan, result)
+		return
+	}
 	if isToolCallPlan(&cfg) {
 		recordToolCallRoute(plan, result)
 		return
@@ -264,20 +284,28 @@ func recordQualityMeasurement(plan *ScheduledTestPlan, result *ScheduledTestResu
 	m.MeasurementHash = qualityMeasurementHash([]any{qualityMeasurementVersion, cfg.QuestionKind, cfg.ModelID,
 		cfg.Prompt, cfg.ActualPrompt, cfg.RandomQuestion, cfg.PelicanQuestion, cfg.ReasoningEffort, cfg.TestChannel,
 		cfg.Quality.ExpectedAnswer, cfg.Quality.Judge, grader, m.Scope})
-	m.PolicyHash = qualityMeasurementHash([]any{qualityMeasurementVersion, cfg.Quality, cfg.ModelIDs, cfg.ParallelCount})
-	if probe := qualityMeasurementProbe(result); probe != nil && probe.route != nil && probe.route.AccountID == plan.AccountID {
-		evidence := *probe.route
-		evidence.FaultVersion = nil // The transport cannot supply claim evidence.
-		evidence.FaultRound = ""
-		if plan.PelicanConfig.TracksQualityFaults() && cfg.TracksQualityFaults() && plan.QualityFaultVersion != nil && *plan.QualityFaultVersion >= 0 &&
-			plan.QualityFaultRound != "" && plan.QualityFaultRound == result.QualityRoundID {
-			version := *plan.QualityFaultVersion
-			evidence.FaultVersion = &version
-			evidence.FaultRound = plan.QualityFaultRound
+	m.PolicyHash = qualityMeasurementPolicyHash(&cfg)
+	if probe := qualityMeasurementProbe(result); probe != nil {
+		route := probe.route
+		if route == nil && probe.Scope != nil && (probe.Scope.Protocol == "messages_http" || probe.Scope.Protocol == "gemini_http") && availabilityEvidenceScopeShapeKnown(*probe.Scope) {
+			// Reuse the already observed native fixed-key binding. Public
+			// history and legacy quality readers cannot supply this proof.
+			route = probe.identityRoute
 		}
-		evidence.MeasurementHash, evidence.ObservedAt = m.MeasurementHash, m.ObservedAt
-		if evidence.MatchesResult(result) {
-			result.QualityRouteEvidence = &evidence
+		if route != nil && route.AccountID == plan.AccountID {
+			evidence := *route
+			evidence.FaultVersion = nil // The transport cannot supply claim evidence.
+			evidence.FaultRound = ""
+			if plan.PelicanConfig.TracksQualityFaults() && cfg.TracksQualityFaults() && plan.QualityFaultVersion != nil && *plan.QualityFaultVersion >= 0 &&
+				plan.QualityFaultRound != "" && plan.QualityFaultRound == result.QualityRoundID {
+				version := *plan.QualityFaultVersion
+				evidence.FaultVersion = &version
+				evidence.FaultRound = plan.QualityFaultRound
+			}
+			evidence.MeasurementHash, evidence.ObservedAt = m.MeasurementHash, m.ObservedAt
+			if evidence.MatchesResult(result) {
+				result.QualityRouteEvidence = &evidence
+			}
 		}
 	}
 	if result.StartedAt.IsZero() || result.FinishedAt.Before(result.StartedAt) || m.MeasurementHash == "" || m.PolicyHash == "" {

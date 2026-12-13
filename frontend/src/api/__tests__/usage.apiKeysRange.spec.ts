@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getDashboardApiKeysUsage, getStats } from '../usage'
+import { getDashboardApiKeysUsage, getDashboardProductModelUsage, getStats } from '../usage'
 import { apiClient } from '../client'
 
 vi.mock('../client', () => ({ apiClient: { post: vi.fn(), get: vi.fn() } }))
@@ -33,5 +33,23 @@ describe('API key usage date ranges', () => {
     vi.mocked(apiClient.post).mockResolvedValue({ data: { stats: {} } })
     expect(await getDashboardApiKeysUsage([7])).toEqual({ stats: {} })
     expect(JSON.stringify(vi.mocked(apiClient.post).mock.calls[0][1])).toBe('{"api_key_ids":[7]}')
+  })
+
+  it('loads only downstream key, product, requested model and tier usage with cancellation', async () => {
+    const response = { items: [], total: 0, page: 2, page_size: 25, pages: 0 }
+    vi.mocked(apiClient.get).mockResolvedValue({ data: response })
+    const signal = new AbortController().signal
+    const params = {
+      page: 2,
+      page_size: 25,
+      start_date: '2026-11-01',
+      end_date: '2026-11-02',
+      api_key_id: 7,
+      group_id: 5,
+      model: 'public-model',
+    }
+
+    expect(await getDashboardProductModelUsage(params, { signal })).toEqual(response)
+    expect(apiClient.get).toHaveBeenCalledWith('/usage/dashboard/product-models', { params, signal })
   })
 })

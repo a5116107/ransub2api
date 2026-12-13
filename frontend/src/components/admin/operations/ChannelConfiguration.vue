@@ -1,10 +1,8 @@
 <template>
-  <AppLayout>
-    <div class="min-w-0 space-y-5">
-      <header><div class="flex items-center gap-2"><h1 class="text-2xl font-semibold">{{ t('channelConfig.title') }}</h1><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.channelConfig" :user-id="auth.user?.id" /></div><p class="mt-2 text-sm text-gray-500">{{ t('channelConfig.description') }}</p></header>
-      <SmartOpsNav />
+    <div ref="root" class="min-w-0 space-y-5" data-testid="channel-configuration">
+      <header><div class="flex items-center gap-2"><h2 id="channel-configuration-title" tabindex="-1" class="text-xl font-semibold">{{ t('channelConfig.title') }}</h2><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.channelConfig" :user-id="auth.user?.id" /></div><p class="mt-2 text-sm text-gray-500">{{ t('channelConfig.description') }}</p></header>
       <form class="card flex flex-wrap items-end gap-3 p-4" @submit.prevent="selectChannel(channelDraft)">
-        <label class="text-sm">{{ t('channelConfig.currentChannel') }}<input v-model.number="channelDraft" class="input mt-1 block" type="number" min="0" step="1" /></label>
+        <label class="text-sm">{{ t('channelConfig.currentChannel') }}<input v-model.number="channelDraft" class="input mt-1 block" type="number" min="0" step="1" data-testid="configuration-channel" /></label>
         <button class="btn btn-secondary">{{ t('profitOps.apply') }}</button><button type="button" class="btn btn-secondary" @click="selectChannel(0)">{{ t('profitOps.overview') }}</button>
         <span v-if="scope.account_id" class="text-sm">{{ t('profitOps.account') }} #{{ scope.account_id }}</span>
       </form>
@@ -13,9 +11,9 @@
         <section aria-labelledby="profit-heading" data-testid="config-panel-profit" class="card min-w-0 p-4">
           <ProfitAnalytics embedded heading-id="profit-heading" :scope="scope" @scope="acceptScope" @refreshed="stale = false" />
         </section>
-        <section ref="channelPanel" aria-labelledby="channel-heading" class="card min-w-0 scroll-mt-4 space-y-4 p-4" data-testid="config-panel-channels">
+        <section aria-labelledby="channel-heading" class="card min-w-0 scroll-mt-4 space-y-4 p-4" data-testid="config-panel-channels">
           <h2 id="channel-heading" class="text-lg font-semibold">{{ t('channelConfig.channels') }}</h2>
-          <AccountOpsView embedded :channel-id="scope.channel_id" :account-id="scope.account_id" />
+          <AccountOperations embedded :channel-id="scope.channel_id" :account-id="scope.account_id" />
           <details data-testid="channel-directory" class="rounded-lg border p-4 dark:border-dark-700" @toggle="directoryOpen = ($event.target as HTMLDetailsElement).open">
             <summary class="cursor-pointer font-semibold">{{ t('channelConfig.directory') }}</summary>
             <div v-if="directoryOpen" class="mt-4 space-y-4">
@@ -28,19 +26,15 @@
             <summary class="cursor-pointer font-semibold">{{ t('channelConfig.connections') }}</summary>
             <div v-if="walletOpen" class="mt-4 space-y-5"><MatureProvidersPanel passive @changed="changed" /><ProfitProviders @changed="changed" /></div>
           </details>
-          <details class="rounded-lg border p-4 dark:border-dark-700" @toggle="analyticsOpen = ($event.target as HTMLDetailsElement).open"><summary class="cursor-pointer font-semibold">{{ t('channelConfig.observations') }}</summary><UpstreamAnalytics v-if="analyticsOpen" embedded class="mt-4" /></details>
         </section>
       </div>
     </div>
-  </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, onMounted, nextTick, ref, watch } from 'vue'
+import { defineAsyncComponent, onMounted, onBeforeUnmount, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import AppLayout from '@/components/layout/AppLayout.vue'
-import SmartOpsNav from '@/components/admin/operations/SmartOpsNav.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useAuthStore } from '@/stores/auth'
@@ -49,15 +43,22 @@ import { profitScopeFromQuery } from './channelConfigScope'
 const UpstreamChannelManager=defineAsyncComponent(()=>import('@/components/admin/operations/UpstreamChannelManager.vue').then(module=>module.default))
 const ProfitProviders=defineAsyncComponent(()=>import('@/components/admin/operations/ProfitProviders.vue').then(module=>module.default))
 const MatureProvidersPanel=defineAsyncComponent(()=>import('@/components/admin/operations/MatureProvidersPanel.vue').then(module=>module.default))
-const UpstreamAnalytics=defineAsyncComponent(()=>import('@/components/admin/operations/UpstreamAnalytics.vue').then(module=>module.default))
 const ProfitAnalytics=defineAsyncComponent(()=>import('@/components/admin/operations/ProfitAnalytics.vue').then(module=>module.default))
-const AccountOpsView=defineAsyncComponent(()=>import('./AccountOpsView.vue').then(module=>module.default))
+const AccountOperations=defineAsyncComponent(()=>import('./AccountOperations.vue').then(module=>module.default))
 const { t }=useI18n(), route=useRoute(), router=useRouter(), auth=useAuthStore()
-const channelPanel = ref<HTMLElement | null>(null)
-const directoryOpen = ref(false), walletOpen = ref(false), analyticsOpen = ref(false), stale = ref(false)
+const root = ref<HTMLElement | null>(null)
+let alive = true
+onBeforeUnmount(() => { alive = false })
+const directoryOpen = ref(false), walletOpen = ref(false), stale = ref(false)
 function locatePanel(panel: unknown) {
-  if (panel === 'channels' || panel === 'accounts') {
-    void nextTick(() => channelPanel.value?.scrollIntoView?.({ block: 'start' }))
+  if (panel === 'channels' || panel === 'accounts' || panel === 'profit') {
+    void nextTick(() => {
+      if (!alive) return
+      const heading = panel === 'profit' ? root.value?.querySelector<HTMLElement>('[data-testid="config-panel-profit"]') : root.value?.querySelector<HTMLElement>('#channel-heading')
+      heading?.setAttribute('tabindex', '-1')
+      heading?.focus({ preventScroll: true })
+      heading?.scrollIntoView?.({ block: 'start' })
+    })
   }
 }
 onMounted(() => locatePanel(route.query.panel))

@@ -70,6 +70,11 @@ func TestNewAPIIntegrationSharedEncryptedRotationAndUnbind(t *testing.T) {
 	require.Equal(t, 63.0, updated.CostMultiplier(), "existing New API accounts default to applying the non-CN factor")
 	require.Equal(t, 1.0, updated.BillingRateMultiplier())
 	require.Equal(t, "new_api", updated.Extra[service.UpstreamBillingProviderExtraKey])
+	receiptHeaders := http.Header{
+		"X-Oneapi-Request-Id":         {"oneapi-bound-request"},
+		service.ProviderUsageIDHeader: {"client:sub2api-receipt"},
+	}
+	require.Equal(t, "oneapi-bound-request", service.UpstreamRequestIDFromHeaders(updated, receiptHeaders))
 	require.True(t, assertions.Type[bool](t, updated.Extra[service.UpstreamBillingProbeEnabledExtraKey]))
 	require.Contains(t, updated.Extra, service.UpstreamBillingProbeExtraKey)
 	stale := *bb
@@ -79,6 +84,7 @@ func TestNewAPIIntegrationSharedEncryptedRotationAndUnbind(t *testing.T) {
 	updated, e = ar.GetByID(ctx, b.ID)
 	require.NoError(t, e)
 	require.NotContains(t, updated.Extra, service.UpstreamBillingProbeExtraKey)
+	require.Equal(t, "oneapi-bound-request", service.UpstreamRequestIDFromHeaders(updated, receiptHeaders))
 	require.ErrorIs(t, r.WriteSnapshot(ctx, updated, &stale, snap), service.ErrUpstreamBillingProbeIdentityChanged)
 	require.NoError(t, r.Unbind(ctx, a.ID))
 	ba, e = r.GetBinding(ctx, a.ID)
@@ -94,6 +100,9 @@ func TestNewAPIIntegrationSharedEncryptedRotationAndUnbind(t *testing.T) {
 	updated, e = ar.GetByID(ctx, a.ID)
 	require.NoError(t, e)
 	require.NotContains(t, updated.Extra, service.UpstreamBillingProviderExtraKey)
+	require.Equal(t, "client:sub2api-receipt", service.UpstreamRequestIDFromHeaders(updated, receiptHeaders))
+	receiptHeaders.Del(service.ProviderUsageIDHeader)
+	require.Empty(t, service.UpstreamRequestIDFromHeaders(updated, receiptHeaders))
 }
 
 func TestNewAPIIntegrationApplicabilitySnapshotCASAndRotation(t *testing.T) {

@@ -57,7 +57,13 @@ func (s *profitSyncStore) ProviderProfitIdentityFrom(context.Context, int64) (ti
 func (s *profitSyncStore) ReconcileProviderProfitCharges(_ context.Context, _ int64, _ time.Time, _ string, _ service.ProviderProfitWindow, charges []service.ProviderProfitRemoteCharge) (service.ProviderProfitSyncResult, error) {
 	s.writes++
 	s.charges = charges
-	return service.ProviderProfitSyncResult{Matched: len(charges), Unmatched: 3}, nil
+	var matched int
+	for _, charge := range charges {
+		if !charge.Ambiguous {
+			matched++
+		}
+	}
+	return service.ProviderProfitSyncResult{Matched: matched, Unmatched: 3}, nil
 }
 
 var profitInstant = time.Date(2026, 1, 10, 23, 50, 0, 0, time.UTC)
@@ -135,7 +141,10 @@ func TestProviderProfitSyncExactUsageWithoutWalletProof(t *testing.T) {
 	}
 	rows[0] = profitRow(1, 4, "same") // disqualified by page 2's subscription row on this key
 	rows[1] = profitRow(2, 6, "same") // this key is distinct
+	rows[1]["group_id"], rows[1]["model"] = 42, "wire-model"
 	rows[2] = profitRow(3, 4, "reported-only")
+	rows[2]["api_key"] = map[string]any{"key": "private-key-fixture", "group_id": 99}
+	rows[2]["group_id"], rows[2]["model"] = "99", "bad\nmodel"
 	rows[3] = profitRow(4, 4, "subscription")
 	rows[3]["subscription_id"] = 99
 	rows[4] = profitRow(5, 4, "")
@@ -196,16 +205,23 @@ func TestProviderProfitSyncExactUsageWithoutWalletProof(t *testing.T) {
 	require.JSONEq(t, `{"code":0,"message":"success","data":{"matched":4,"unmatched":3}}`, w.Body.String())
 	require.Equal(t, 1, s.writes)
 	require.Equal(t, 2, dataPages)
-	require.Len(t, s.charges, 4)
+	require.Len(t, s.charges, 5)
 	require.Equal(t, "same", s.charges[0].RequestID)
 	require.EqualValues(t, 6, s.charges[0].KeyID)
 	require.Equal(t, "0.123456789012345678901", s.charges[0].Amount)
+	require.EqualValues(t, 42, s.charges[0].ReportedGroupID)
+	require.Equal(t, "wire-model", s.charges[0].RequestedModel)
+	require.Zero(t, s.charges[1].ReportedGroupID)
+	require.Empty(t, s.charges[1].RequestedModel)
 	require.False(t, s.charges[0].UniqueAtSite)
 	require.False(t, s.charges[1].UniqueAtSite)
 	require.Equal(t, "free", s.charges[2].RequestID)
 	require.Equal(t, "0", s.charges[2].Amount)
 	require.True(t, s.charges[2].UniqueAtSite)
 	require.Equal(t, "subscription-bill", s.charges[3].RequestID)
+	require.True(t, s.charges[4].Ambiguous)
+	require.Equal(t, "same", s.charges[4].RequestID)
+	require.EqualValues(t, 4, s.charges[4].KeyID)
 	for _, charge := range s.charges {
 		require.Nil(t, charge.SettledAmount)
 	}
@@ -353,13 +369,16 @@ func TestProviderProfitSyncLargeBillWithLateDuplicates(t *testing.T) {
 	s, w := profitHandlerCall(t, "sub2api", profitWindowBody, func(r *http.Request) (int, any) { return bill.serve(t, r) })
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, 1, s.writes)
-	require.Len(t, s.charges, profitInitialBill-1)
+	require.Len(t, s.charges, profitInitialBill)
 	// First row is ambiguous on its known key; second only for unknown-key
 	// attribution. Every earlier page still contributes exactly once.
-	for i, r := range s.charges {
+	for i, r := range s.charges[:len(s.charges)-1] {
 		require.EqualValues(t, i+2, r.UsageID)
 		require.Equal(t, i != 0, r.UniqueAtSite)
 	}
+	duplicate := s.charges[len(s.charges)-1]
+	require.True(t, duplicate.Ambiguous)
+	require.Zero(t, duplicate.UsageID)
 	require.Greater(t, s.sessions, 1)
 	require.Equal(t, s.sessions, bill.sessions)
 	require.Equal(t, bill.sessions-1, bill.anchors)
@@ -495,7 +514,8 @@ func TestProviderProfitSyncRetriesUsageAnchorAndLaterSession(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, []time.Duration{2 * time.Second, 2 * time.Second, 2 * time.Second}, *waits)
 	require.Equal(t, 1, s.writes)
-	require.Len(t, s.charges, profitInitialBill-1)
+	require.Len(t, s.charges, profitInitialBill)
+	require.True(t, s.charges[len(s.charges)-1].Ambiguous)
 	require.Zero(t, authLeft)
 	require.Zero(t, pageLeft)
 	require.Zero(t, anchorLeft)

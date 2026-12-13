@@ -71,6 +71,17 @@ func (k *APIKey) ConfiguredGroupIDs() []int64 {
 	return []int64{}
 }
 
+func (k *APIKey) requestGroupIDs(requestedGroupID int64) ([]int64, error) {
+	ids := k.ConfiguredGroupIDs()
+	if requestedGroupID == 0 {
+		return ids, nil
+	}
+	if !slices.Contains(ids, requestedGroupID) {
+		return nil, ErrGroupNotAllowed
+	}
+	return []int64{requestedGroupID}, nil
+}
+
 func normalizeAPIKeyGroupIDs(primary *int64, ids []int64) ([]int64, error) {
 	if len(ids) > maxAPIKeyGroups {
 		return nil, infraerrors.BadRequest("INVALID_API_KEY_GROUPS", "At most 20 groups may be selected")
@@ -214,7 +225,7 @@ type apiKeyGroupCandidate struct {
 // ModelListingGroups checks only read entitlements. It never selects a billing
 // group, probes capacity, loads prices, or recovers credit. Each candidate owns
 // its User snapshot so per-group restrictions cannot contaminate auth caches.
-func (s *APIKeyService) ModelListingGroups(ctx context.Context, key *APIKey, accepts func(*APIKey) bool) ([]*APIKey, error) {
+func (s *APIKeyService) ModelListingGroups(ctx context.Context, key *APIKey, requestedGroupID int64, accepts func(*APIKey) bool) ([]*APIKey, error) {
 	var policyErr error
 	key, policyErr = s.applyGroupPolicy(ctx, key)
 	if policyErr != nil {
@@ -223,8 +234,12 @@ func (s *APIKeyService) ModelListingGroups(ctx context.Context, key *APIKey, acc
 	if key == nil || key.User == nil || s.groupRepo == nil || s.userGroupRateRepo == nil || s.localAuth != nil {
 		return nil, infraerrors.ServiceUnavailable("MODEL_LISTING_UNAVAILABLE", "Model listing authorization is unavailable")
 	}
+	ids, err := key.requestGroupIDs(requestedGroupID)
+	if err != nil {
+		return nil, err
+	}
 	var out []*APIKey
-	for _, id := range key.ConfiguredGroupIDs() {
+	for _, id := range ids {
 		group, err := s.groupRepo.GetByIDLite(ctx, id)
 		if errors.Is(err, ErrGroupNotFound) {
 			continue
@@ -232,7 +247,7 @@ func (s *APIKeyService) ModelListingGroups(ctx context.Context, key *APIKey, acc
 		if err != nil {
 			return nil, err
 		}
-		if group == nil || !group.IsActive() {
+		if group == nil || group.ID != id || !group.IsActive() {
 			continue
 		}
 		if group.IsSubscriptionType() {
@@ -280,12 +295,9 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 	if key == nil || (requestedGroupID == 0 && len(key.ConfiguredGroupIDs()) < 2) {
 		return key, nil
 	}
-	ids := key.ConfiguredGroupIDs()
-	if requestedGroupID != 0 {
-		if !slices.Contains(ids, requestedGroupID) {
-			return nil, ErrGroupNotAllowed
-		}
-		ids = []int64{requestedGroupID}
+	ids, err := key.requestGroupIDs(requestedGroupID)
+	if err != nil {
+		return nil, err
 	}
 	if s.groupRouter == nil || s.localAuth != nil {
 		return nil, infraerrors.ServiceUnavailable("MULTI_GROUP_ROUTING_UNAVAILABLE", "Multi-group routing is unavailable on this gateway")

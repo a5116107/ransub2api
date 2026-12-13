@@ -44,6 +44,13 @@ type networkCounters struct {
 	netStatus, tcpStatus string
 	at                   time.Time
 }
+type qdiscKey [2]uint32
+
+type qdiscSnapshot struct {
+	drops  map[qdiscKey]uint64
+	status string
+}
+
 type hostNetworkSampler struct {
 	readQdisc     func() qdiscSnapshot
 	previousQdisc *qdiscSnapshot

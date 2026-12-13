@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -84,14 +85,16 @@ func TestGetUserErrorRequestDetail_OwnershipEnforced(t *testing.T) {
 	detail := &OpsErrorLogDetail{
 		OpsErrorLog: OpsErrorLog{
 			ID:              42,
-			Phase:           "upstream",
-			Type:            "api_error",
+			Phase:           "request",
+			Type:            "invalid_request_error",
+			Owner:           "client",
+			Source:          "client_request",
 			Model:           "gpt-4",
 			RequestedModel:  "gpt-4-turbo",
 			InboundEndpoint: "/v1/chat/completions",
 			StatusCode:      502,
 			Platform:        "openai",
-			Message:         "upstream failed",
+			Message:         "invalid request",
 			UserID:          &ownerUID,
 		},
 		ErrorBody:          `{"error":"upstream"}`,
@@ -125,14 +128,37 @@ func TestGetUserErrorRequestDetail_OwnershipEnforced(t *testing.T) {
 	if got2.ID != 42 {
 		t.Errorf("want ID=42, got %d", got2.ID)
 	}
-	if got2.ErrorBody != `{"error":"upstream"}` {
-		t.Errorf("want ErrorBody=%q, got %q", `{"error":"upstream"}`, got2.ErrorBody)
+	if !strings.Contains(got2.ErrorBody, "invalid_request_error") {
+		t.Errorf("expected projected request error body, got %q", got2.ErrorBody)
 	}
-	if got2.UpstreamStatusCode == nil || *got2.UpstreamStatusCode != 503 {
-		t.Errorf("want UpstreamStatusCode=503, got %v", got2.UpstreamStatusCode)
+	if got2.Message != "The request is invalid or the requested model is unavailable." {
+		t.Errorf("want safe Message, got %q", got2.Message)
 	}
-	if got2.Message != "upstream failed" {
-		t.Errorf("want Message=%q, got %q", "upstream failed", got2.Message)
+}
+
+func TestGetUserErrorRequestDetail_UpstreamEvidenceIsProjected(t *testing.T) {
+	ownerUID := int64(999)
+	detail := &OpsErrorLogDetail{
+		OpsErrorLog: OpsErrorLog{ID: 43, UserID: &ownerUID, Phase: "upstream", Type: "api_error", Owner: "provider", Source: "upstream_http", Message: "private provider detail"},
+		ErrorBody:   `{"error":{"type":"server_error","code":"upstream_failed","message":"private provider detail","account_id":777,"base_url":"https://private.invalid"}}`,
+	}
+	svc := &OpsService{opsRepo: &stubOpsRepoForUserErr{detailToReturn: detail}}
+	got, err := svc.GetUserErrorRequestDetail(context.Background(), ownerUID, 43)
+	if err != nil {
+		t.Fatalf("GetUserErrorRequestDetail: %v", err)
+	}
+	if got == nil || got.Message != "The service could not complete the request." {
+		t.Fatalf("unexpected user-facing detail: %+v", got)
+	}
+	for _, safe := range []string{"server_error", "upstream_failed"} {
+		if !strings.Contains(got.ErrorBody, safe) {
+			t.Errorf("safe code/type %q missing: %q", safe, got.ErrorBody)
+		}
+	}
+	for _, private := range []string{"private provider", "account_id", "private.invalid", "777"} {
+		if strings.Contains(got.ErrorBody, private) || strings.Contains(got.Message, private) {
+			t.Errorf("private upstream detail %q leaked: %+v", private, got)
+		}
 	}
 }
 

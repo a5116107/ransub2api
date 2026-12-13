@@ -2,7 +2,7 @@ import { flushPromises, mount, type DOMWrapper } from '@vue/test-utils'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
-import ProfitOperationsView from '../ProfitOperationsView.vue'
+import ProfitAnalytics from '@/components/admin/operations/ProfitAnalytics.vue'
 import { apiClient } from '@/api/client'
 import type { OperationsQuery, ProfitProvider, ProfitProviderPage } from '@/api/admin/profitOperations'
 import enProfit from '@/i18n/locales/en/profitOps'
@@ -49,7 +49,7 @@ function open(locale = 'en') {
     en: { profitOps: enProfit, upstreamEntities: enChannels, matureProviders: enProvider },
     zh: { profitOps: zhProfit, upstreamEntities: zhChannels, matureProviders: zhProvider }
   } })
-  return mount(ProfitOperationsView, { global: { plugins: [createPinia(), i18n] } })
+  return mount(ProfitAnalytics, { global: { plugins: [createPinia(), i18n] } })
 }
 function button(node: DOMWrapper<Element>, text: string) { const btn = node.findAll('button').find(item => item.text() === text); if (!btn) throw new Error(`Button not found: ${text}`); return btn }
 const scope = () => get.mock.calls.filter(([url]) => url === snapshotRoute).at(-1)?.[1]?.params as OperationsQuery

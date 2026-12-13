@@ -435,6 +435,23 @@ func (s *UsageService) GetBatchAPIKeyUsageStats(ctx context.Context, apiKeyIDs [
 	return stats, nil
 }
 
+// GetUserProductModelUsage returns a user's own downstream usage grouped by
+// key, recorded sales product, requested model and known service tier.
+func (s *UsageService) GetUserProductModelUsage(ctx context.Context, filters usagestats.UsageLogFilters, startTime, endTime time.Time, limit, offset int) ([]usagestats.ProductModelUsageStat, int64, error) {
+	type userProductModelUsageReader interface {
+		GetUserProductModelUsage(context.Context, usagestats.UsageLogFilters, time.Time, time.Time, int, int) ([]usagestats.ProductModelUsageStat, int64, error)
+	}
+	reader, ok := s.usageRepo.(userProductModelUsageReader)
+	if !ok {
+		return nil, 0, fmt.Errorf("get user product model usage: repository does not support scoped usage breakdown")
+	}
+	items, total, err := reader.GetUserProductModelUsage(ctx, filters, startTime, endTime, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("get user product model usage: %w", err)
+	}
+	return items, total, nil
+}
+
 // ListWithFilters lists usage logs with admin filters.
 func (s *UsageService) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters usagestats.UsageLogFilters) ([]UsageLog, *pagination.PaginationResult, error) {
 	logs, result, err := s.usageRepo.ListWithFilters(ctx, params, filters)

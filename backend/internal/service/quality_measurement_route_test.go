@@ -22,7 +22,7 @@ import (
 )
 
 func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
-	for _, scenario := range []string{"http", "tls-adapter", "managed", "changed-during-send", "wrong-key", "duplicate-auth", "extra-identity", "other-address", "wrong-proxy", "parent", "oauth", "opaque-response", "redirect", "rewritten-body", "synthetic-response", "truncated", "later-opaque-attempt", "later-unwritten-http"} {
+	for _, scenario := range []string{"http", "tls-adapter", "managed", "changed-during-send", "wrong-key", "duplicate-auth", "extra-identity", "other-address", "wrong-proxy", "parent", "oauth", "opaque-response", "redirect", "rewritten-body", "synthetic-response", "truncated", "later-opaque-attempt", "later-unwritten-http", "group", "rewritten-group", "removed-group", "added-group", "duplicate-group", "template-group", "messages", "messages-wrong-key", "messages-extra-identity", "messages-rewrite", "messages-public-json", "gemini", "gemini-wrong-key", "gemini-extra-identity", "gemini-rewrite", "gemini-public-json"} {
 		t.Run(scenario, func(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -61,8 +61,48 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 			request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1/responses", bytes.NewReader(payload))
 			require.NoError(t, err)
 			request.Header.Set("Authorization", "Bearer route-fixture-secret")
+			if strings.HasPrefix(scenario, "messages") {
+				account.Platform = PlatformAnthropic
+				originalRoute, _ = AvailabilityPreparedRouteFingerprint(account)
+				payload = []byte(`{"model":"wire-model","stream":true,"messages":[{"role":"user","content":"fixture"}],"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}`)
+				request, err = http.NewRequestWithContext(ctx, http.MethodPost, buildAnthropicMessagesURL(server.URL), bytes.NewReader(payload))
+				require.NoError(t, err)
+				setAnthropicAPIKeyAuthHeader(request.Header, account, "route-fixture-secret", server.URL)
+				request.Header.Set("Anthropic-Version", "2023-06-01")
+				if scenario == "messages-wrong-key" {
+					request.Header.Set("X-Api-Key", "different-fixture")
+				}
+				if scenario == "messages-extra-identity" {
+					request.Header.Set("X-Goog-Api-Key", "different-fixture")
+				}
+			}
+			if strings.HasPrefix(scenario, "gemini") {
+				account.Platform = PlatformGemini
+				originalRoute, _ = AvailabilityPreparedRouteFingerprint(account)
+				payload = []byte(`{"contents":[{"role":"user","parts":[{"text":"fixture"}]}]}`)
+				request, err = http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/v1beta/models/wire-model:streamGenerateContent?alt=sse", bytes.NewReader(payload))
+				require.NoError(t, err)
+				request.Header.Set("X-Goog-Api-Key", "route-fixture-secret")
+				if scenario == "gemini-wrong-key" {
+					request.Header.Set("X-Goog-Api-Key", "different-fixture")
+				}
+				if scenario == "gemini-extra-identity" {
+					request.Header.Set("Authorization", "Bearer different-fixture")
+				}
+			}
+			if scenario == "group" || scenario == "rewritten-group" || scenario == "removed-group" || scenario == "duplicate-group" {
+				account.Credentials["header_override_enabled"] = true
+				account.Credentials["header_overrides"] = map[string]any{APIKeyGroupHeader: "2"}
+				originalRoute, _ = AvailabilityPreparedRouteFingerprint(account)
+				request.Header.Set(APIKeyGroupHeader, "2")
+			}
 			if scenario == "wrong-key" {
 				request.Header.Set("Authorization", "Bearer another-fixture")
+			}
+			if scenario == "template-group" {
+				account.Credentials["header_override_enabled"] = true
+				account.Credentials["header_overrides"] = map[string]any{APIKeyGroupHeader: "{{user_id}}"}
+				originalRoute, _ = AvailabilityPreparedRouteFingerprint(account)
 			}
 			if scenario == "duplicate-auth" {
 				request.Header["authorization"] = []string{"Bearer route-fixture-secret"}
@@ -86,6 +126,18 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 					return nil, sendErr
 				}
 				switch scenario {
+				case "rewritten-group", "removed-group", "added-group", "duplicate-group":
+					response.Request = response.Request.Clone(ctx)
+					switch scenario {
+					case "rewritten-group":
+						response.Request.Header.Set(APIKeyGroupHeader, "3")
+					case "removed-group":
+						response.Request.Header.Del(APIKeyGroupHeader)
+					case "added-group":
+						response.Request.Header.Set(APIKeyGroupHeader, "2")
+					case "duplicate-group":
+						response.Request.Header[strings.ToLower(APIKeyGroupHeader)] = []string{"2"}
+					}
 				case "changed-during-send":
 					account.Credentials["api_key"] = "new-fixture-secret"
 				case "opaque-response":
@@ -93,7 +145,7 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 				case "later-unwritten-http":
 					_, trace := requesttiming.StartTransport(req)
 					trace.Response(&http.Response{StatusCode: 200}, nil)
-				case "rewritten-body":
+				case "rewritten-body", "messages-rewrite", "gemini-rewrite":
 					response.Request = req.Clone(ctx)
 					response.Request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(`{"model":"other-model"}`)), nil }
 				}
@@ -122,18 +174,33 @@ func TestQualityMeasurementRoutePhysicalHTTP(t *testing.T) {
 			}
 			finished := time.Now()
 			probe := availabilityProbeResult(started, finished, observation, true, false, nil)
+			if scenario == "messages-public-json" || scenario == "gemini-public-json" {
+				raw, encodeErr := json.Marshal(probe)
+				require.NoError(t, encodeErr)
+				var public AvailabilityProbeResult
+				require.NoError(t, json.Unmarshal(raw, &public))
+				probe = &public
+			}
 			cfg := &PelicanTestConfig{QuestionKind: "candy", ModelID: "wire-model", AvailabilityResult: probe,
 				Quality: &QualityPolicy{Action: QualityActionObserveOnly, ExpectedAnswer: "42"}}
 			result := &ScheduledTestResult{Status: "failed", ErrorMessage: "answer_mismatch", StartedAt: started, FinishedAt: finished, PelicanConfig: cfg}
 			recordQualityMeasurement(&ScheduledTestPlan{AccountID: account.ID, PelicanConfig: cfg}, result)
-			if scenario == "http" || scenario == "tls-adapter" || scenario == "managed" || scenario == "changed-during-send" {
+			if scenario == "http" || scenario == "tls-adapter" || scenario == "managed" || scenario == "changed-during-send" || scenario == "group" || scenario == "messages" || scenario == "gemini" {
 				require.NotNil(t, result.QualityRouteEvidence)
+				require.Equal(t, QualityRouteEvidenceVersion, result.QualityRouteEvidence.Version)
 				require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+				require.Equal(t, QualityRouteEvidenceVersion, probe.RouteEvidenceVersionFor(account.ID, originalRoute))
+				for _, version := range []int{0, 1, QualityRouteEvidenceVersion, QualityRouteEvidenceVersion + 1} {
+					evidence := *result.QualityRouteEvidence
+					evidence.Version = version
+					require.Equal(t, version == 1 || version == QualityRouteEvidenceVersion, evidence.MatchesResult(result), "proof version %d", version)
+				}
 				decoded, decodeErr := hex.DecodeString(result.QualityRouteEvidence.Fingerprint)
 				require.NoError(t, decodeErr)
 				require.Equal(t, originalRoute[:], decoded, "freeze the send configuration, never re-read it after the call")
 			} else {
 				require.Nil(t, result.QualityRouteEvidence)
+				require.Zero(t, probe.RouteEvidenceVersionFor(account.ID, originalRoute))
 			}
 			raw, err := json.Marshal(result)
 			require.NoError(t, err)
@@ -206,9 +273,11 @@ func TestQualityMeasurementRouteManagedSocket(t *testing.T) {
 			recordQualityMeasurement(&ScheduledTestPlan{AccountID: account.ID, PelicanConfig: cfg}, result)
 			if scenario == "bound" {
 				require.NotNil(t, result.QualityRouteEvidence)
+				require.Equal(t, QualityRouteEvidenceVersion, result.QualityRouteEvidence.Version)
 				require.Equal(t, "private-socket-grant", result.QualityRouteEvidence.ConnectionID)
 				require.EqualValues(t, 7, result.QualityRouteEvidence.ConnectionRevision)
 				require.True(t, result.QualityRouteEvidence.MatchesResult(result))
+				require.Equal(t, QualityRouteEvidenceVersion, cfg.AvailabilityResult.RouteEvidenceVersionFor(account.ID, parent))
 			} else {
 				require.Nil(t, result.QualityRouteEvidence, "a live physical socket cannot repair missing or changed grant ownership")
 			}

@@ -1,3 +1,4 @@
+import { channelConfigurationLocation } from './upstreamWorkbench'
 import { settingsLocation } from '@/utils/settingsSearch'
 /**
  * Vue Router configuration for Sub2API frontend
@@ -600,17 +601,17 @@ const routes: RouteRecordRaw[] = [
   { path: '/admin/qqbot/checkin', redirect: { path: '/admin/qqbot/activities', query: { tab: 'checkin' } } },
   { path: '/admin/qqbot/lottery', redirect: { path: '/admin/qqbot/activities', query: { tab: 'lottery' } } },
   { path: '/admin/upstream-overview', name: 'AdminUpstreamOverview', component: () => import('@/views/admin/UpstreamChannelOperationsView.vue'), meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'upstreamOps.overviewTitle' } },
-  { path: '/admin/channel-config', name: 'AdminChannelConfig', component: () => import('@/views/admin/ChannelConfigView.vue'), meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'channelConfig.title' } },
-  { path: '/admin/channel-operations', redirect: to => ({ path: '/admin/channel-config', query: { ...to.query, panel: 'channels' }, hash: to.hash }), meta: { requiresAuth: true, requiresAdmin: true } },
-  { path: '/admin/upstream-channels', redirect: to => ({ path: '/admin/channel-config', query: { ...to.query, panel: 'channels' }, hash: to.hash }), meta: { requiresAuth: true, requiresAdmin: true } },
-  { path: '/admin/profit-operations', redirect: to => ({ path: '/admin/channel-config', query: { ...to.query, panel: 'profit' }, hash: to.hash }), meta: { requiresAuth: true, requiresAdmin: true } },
+  { path: '/admin/channel-config', name: 'AdminChannelConfig', redirect: to => channelConfigurationLocation(to), meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'channelConfig.title' } },
+  { path: '/admin/channel-operations', redirect: to => channelConfigurationLocation(to, 'channels'), meta: { requiresAuth: true, requiresAdmin: true } },
+  { path: '/admin/upstream-channels', redirect: to => channelConfigurationLocation(to, 'channels'), meta: { requiresAuth: true, requiresAdmin: true } },
+  { path: '/admin/profit-operations', redirect: to => channelConfigurationLocation(to, 'profit'), meta: { requiresAuth: true, requiresAdmin: true } },
   { path: '/admin/smart-ops', redirect: '/admin/account-quality', meta: { requiresAuth: true, requiresAdmin: true } },
   { path: '/admin/ai-ops', name: 'AdminAIOps', component: () => import('@/views/admin/AIOpsView.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'AI operations', titleKey: 'aiOps.title', descriptionKey: 'aiOps.description' } },
   { path: '/admin/controlled-experiments', name: 'AdminControlledExperiments', component: () => import('@/views/admin/ControlledExperimentsView.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'Controlled experiments', titleKey: 'controlledExperiments.title', descriptionKey: 'controlledExperiments.description' } },
   { path: '/admin/pelican-tests', name: 'AdminPelicanTests', component: () => import('@/views/admin/PelicanTestsView.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'Pelican Showcase', titleKey: 'pelicanTests.title', descriptionKey: 'pelicanTests.description' } },
   { path: '/admin/token-guard', name: 'AdminTokenGuard', component: () => import('@/views/admin/ops/TokenGuardView.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'Credential Guard', titleKey: 'tokenGuard.title', descriptionKey: 'tokenGuard.description' } },
   { path: '/admin/token-guard-v2', name: 'AdminTokenGuardV2', component: () => import('@/views/admin/ops/TokenGuardV2View.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'Credential Operations', titleKey: 'tokenGuardV2.title', descriptionKey: 'tokenGuardV2.description' } },
-  { path: '/admin/account-ops', redirect: to => ({ path: '/admin/channel-config', query: { ...to.query, panel: 'accounts' }, hash: to.hash }), meta: { requiresAuth: true, requiresAdmin: true } },
+  { path: '/admin/account-ops', redirect: to => channelConfigurationLocation(to, 'accounts'), meta: { requiresAuth: true, requiresAdmin: true } },
   {
     path: '/admin/account-quality',
     name: 'AdminAccountQuality',

@@ -9,6 +9,8 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 )
 
 // Coverage is an optimistic lower bound for configured successful checks, not
@@ -59,8 +61,10 @@ type MonitoringProbeCoverage struct {
 	BillingScopes       *MonitoringProbeCoverageBillingScopes       `json:"billing_scopes,omitempty"`
 	PeriodicSites       *MonitoringProbeCoveragePeriodicSites       `json:"periodic_sites,omitempty"`
 	PeriodicCredentials *MonitoringProbeCoveragePeriodicCredentials `json:"periodic_credentials,omitempty"`
+	CandidateCapacity   *MonitoringProbeCandidateCapacity           `json:"candidate_capacity,omitempty"`
 	CNQuotaCycle        *CNMonitoringRuntime                        `json:"cn_quota_cycle,omitempty"`
 	OllamaUsage         *OllamaMonitoringRuntime                    `json:"ollama_usage,omitempty"`
+	OpenCodeUsage       *UsageMonitoringRuntime                     `json:"opencode_usage,omitempty"`
 	ResponsesCapability *ResponsesCapabilityMonitoringRuntime       `json:"responses_capability,omitempty"`
 	GroupProbeQueues    *MonitoringProbeGroupQueues                 `json:"group_probe_queues,omitempty"`
 }
@@ -68,17 +72,19 @@ type MonitoringProbeCoverage struct {
 // Known periodic demand only. Site minute counters are scaled to a full UTC
 // day, not a new daily allowance or a claim about phase/peak feasibility.
 type MonitoringProbeCoveragePeriodicSites struct {
-	Version                   int    `json:"version"`
-	Scope                     string `json:"scope"`
-	Sites                     int64  `json:"sites"`
-	BillingRequestsPerDay     int64  `json:"billing_requests_per_day"`
-	ActiveModelRequestsPerDay int64  `json:"active_model_requests_per_day"`
-	OriginPingRequestsPerDay  int64  `json:"origin_ping_requests_per_day"`
-	MaxRequestsPerDay         int64  `json:"max_requests_per_day"`
-	SiteDayCapacity           int64  `json:"site_day_capacity"`
-	OverLimitSites            int64  `json:"over_limit_sites"`
-	UnresolvedBillingTargets  int64  `json:"unresolved_billing_targets"`
-	UnresolvedActiveTargets   int64  `json:"unresolved_active_targets"`
+	Version                    int    `json:"version"`
+	Scope                      string `json:"scope"`
+	Sites                      int64  `json:"sites"`
+	BillingRequestsPerDay      int64  `json:"billing_requests_per_day"`
+	ActiveModelRequestsPerDay  int64  `json:"active_model_requests_per_day"`
+	OriginPingRequestsPerDay   int64  `json:"origin_ping_requests_per_day"`
+	ScheduledRequestsPerDay    int64  `json:"scheduled_requests_per_day"`
+	MaxRequestsPerDay          int64  `json:"max_requests_per_day"`
+	SiteDayCapacity            int64  `json:"site_day_capacity"`
+	OverLimitSites             int64  `json:"over_limit_sites"`
+	UnresolvedBillingTargets   int64  `json:"unresolved_billing_targets"`
+	UnresolvedActiveTargets    int64  `json:"unresolved_active_targets"`
+	UnresolvedScheduledTargets int64  `json:"unresolved_scheduled_targets"`
 }
 
 // Attributions are per credential, not extra physical requests or a unique-key
@@ -91,11 +97,13 @@ type MonitoringProbeCoveragePeriodicCredentials struct {
 	BillingAttributionsPerDay     int64  `json:"billing_attributions_per_day"`
 	ActiveModelAttributionsPerDay int64  `json:"active_model_attributions_per_day"`
 	OriginPingAttributionsPerDay  int64  `json:"origin_ping_attributions_per_day"`
+	ScheduledAttributionsPerDay   int64  `json:"scheduled_attributions_per_day"`
 	MaxAttributionsPerDay         int64  `json:"max_attributions_per_day"`
 	KeyDayCapacity                int64  `json:"key_day_capacity"`
 	OverLimitCredentialGroups     int64  `json:"over_limit_credential_groups"`
 	UnresolvedBillingTargets      int64  `json:"unresolved_billing_targets"`
 	UnresolvedActiveTargets       int64  `json:"unresolved_active_targets"`
+	UnresolvedScheduledTargets    int64  `json:"unresolved_scheduled_targets"`
 }
 
 // Each bucket is a confirmed sharing lower bound, not a unique-key census.
@@ -128,8 +136,21 @@ type MonitoringProbeCoverageAccount struct {
 }
 
 type MonitoringProbeCoveragePlan struct {
-	Plan  ScheduledTestPlan
-	Group bool
+	Plan        ScheduledTestPlan
+	Group       bool
+	Account     *Account                     `json:"-"`
+	JudgeGroup  *MonitoringProbeCoveragePool `json:"-"`
+	AnswerGroup *MonitoringProbeCoveragePool `json:"-"`
+	JevConfig   *ContentModerationConfig     `json:"-"`
+}
+
+// A complete, unfiltered candidate superset in the same database snapshot.
+// Live availability must not turn a temporarily absent route into a guarantee.
+type MonitoringProbeCoveragePool struct {
+	Group    *Group
+	ID       int64
+	Complete bool
+	Accounts []Account
 }
 
 func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billing UpstreamBillingProbeSettings,
@@ -233,10 +254,10 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 	periodicSites := make(map[string]int64)
 	periodicKeys := make(map[string]int64)
 	result.PeriodicSites = &MonitoringProbeCoveragePeriodicSites{
-		Version: 1, Scope: "billing_and_v1", SiteDayCapacity: policy.SiteRequestsPerMinute * 1440,
+		Version: 2, Scope: "billing_v1_and_scheduled", SiteDayCapacity: policy.SiteRequestsPerMinute * 1440,
 	}
 	result.PeriodicCredentials = &MonitoringProbeCoveragePeriodicCredentials{
-		Version: 1, Scope: "billing_and_v1", KeyDayCapacity: policy.KeyRequestsPerMinute * 1440,
+		Version: 2, Scope: "billing_v1_and_scheduled", KeyDayCapacity: policy.KeyRequestsPerMinute * 1440,
 	}
 	if billing.Enabled {
 		result.PeriodicSites.UnresolvedBillingTargets = result.Accounts
@@ -256,9 +277,11 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 			}
 		}
 	}
-	result.compileSchedules(plans)
+	var candidates monitoringCandidateDemand
+	result.compileSchedules(plans, periodicSites, periodicKeys, &candidates)
 	result.compileCandy(candy)
 	result.compileActive(active, periodicSites, periodicKeys)
+	candidates.finish(result, policy, periodicSites, periodicKeys)
 	result.PeriodicSites.Sites = int64(len(periodicSites))
 	for _, requests := range periodicSites {
 		if requests > result.PeriodicSites.MaxRequestsPerDay {
@@ -271,7 +294,7 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 	if policy.Enabled && result.PeriodicSites.OverLimitSites > 0 {
 		result.BlockingReasons = append(result.BlockingReasons, "periodic_site_capacity")
 	}
-	if result.PeriodicSites.UnresolvedBillingTargets+result.PeriodicSites.UnresolvedActiveTargets > 0 {
+	if result.PeriodicSites.UnresolvedBillingTargets+result.PeriodicSites.UnresolvedActiveTargets+result.PeriodicSites.UnresolvedScheduledTargets > 0 {
 		result.Warnings = append(result.Warnings, "periodic_site_unresolved")
 	}
 	result.PeriodicCredentials.CredentialGroups = int64(len(periodicKeys))
@@ -286,11 +309,17 @@ func CompileMonitoringProbeCoverage(policy MonitoringProbeBudgetSettings, billin
 	if policy.Enabled && result.PeriodicCredentials.OverLimitCredentialGroups > 0 {
 		result.BlockingReasons = append(result.BlockingReasons, "periodic_key_capacity")
 	}
-	if result.PeriodicCredentials.UnresolvedBillingTargets+result.PeriodicCredentials.UnresolvedActiveTargets > 0 {
+	if result.PeriodicCredentials.UnresolvedBillingTargets+result.PeriodicCredentials.UnresolvedActiveTargets+result.PeriodicCredentials.UnresolvedScheduledTargets > 0 {
 		result.Warnings = append(result.Warnings, "periodic_key_unresolved")
 	}
 	result.MinimumScheduledRequests += result.ScheduledSamples + result.MinimumJudgeRequests
 	result.MinimumTotalRequestsPerDay = result.MinimumRequestsPerDay + result.MinimumScheduledRequests + result.MinimumCandyRequests + result.MinimumActiveRequests
+	// These families share the same ordinary global minute counters. Spare
+	// daily quota cannot fit demand exceeding every minute's combined capacity.
+	// This is still only a whole-day lower bound, not phase/peak or runtime SLA.
+	if policy.Enabled && result.MinimumTotalRequestsPerDay > result.RegularMinuteCapacity*1440 {
+		result.BlockingReasons = append(result.BlockingReasons, "periodic_minute_capacity")
+	}
 	if policy.Enabled && result.MinimumTotalRequestsPerDay > result.RegularDayCapacity {
 		result.BlockingReasons = append(result.BlockingReasons, "day_capacity")
 	}
@@ -497,7 +526,7 @@ func (c *MonitoringProbeCoverage) compileCandy(probes []ChannelMonitorV2CandyPro
 	}
 }
 
-func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCoveragePlan) {
+func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCoveragePlan, sites, credentials map[string]int64, candidates *monitoringCandidateDemand) {
 	// Reuse each cron expansion across accounts/models. Even 10,000 identical
 	// plans expand only once, with at most 1,440 minute slots in this UTC day.
 	type cadence struct {
@@ -505,6 +534,12 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		notBefore  time.Time
 	}
 	runs := make(map[cadence]int64)
+	poolScopes := make(map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary)
+	type jevScope struct {
+		scope  monitoringCoverageNativeScope
+		choice *monitoringCoverageChoice
+	}
+	jevScopes := make(map[*ContentModerationConfig]jevScope)
 	for _, target := range plans {
 		plan, cfg := &target.Plan, target.Plan.PelicanConfig
 		if !plan.Enabled {
@@ -515,6 +550,10 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		} else {
 			c.AccountPlans++
 		}
+		// Remove a target from these counts only after every known call has a
+		// confirmed attribution. Missing or dynamic scope is never zero demand.
+		c.PeriodicSites.UnresolvedScheduledTargets++
+		c.PeriodicCredentials.UnresolvedScheduledTargets++
 		if strings.TrimSpace(plan.ModelID) == "" || plan.NextRunAt == nil || plan.NextRunAt.IsZero() ||
 			(cfg != nil && cfg.Quality != nil && cfg.Quality.Action == QualityActionOpenAITwoFAAdmission) {
 			c.UnresolvedPlans++
@@ -523,6 +562,25 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		samples, judge := int64(1), int64(0)
 		unresolved := false
 		if cfg != nil {
+			if isOpenAICodexStateProbePlan(cfg) && (target.Group || cfg.ParallelCount != 1 || len(cfg.ModelIDs) > 1) {
+				c.UnresolvedPlans++
+				continue
+			}
+			if target.Group && (isUpstreamCachePlan(cfg) || isModelTracePlan(cfg)) {
+				c.UnresolvedPlans++
+				continue
+			}
+			copy := *cfg
+			prepared := *plan
+			prepared.PelicanConfig = &copy
+			if err := validateUpstreamCachePlan(&prepared); err != nil {
+				c.UnresolvedPlans++
+				continue
+			}
+			if err := validateModelTracePlan(&prepared); err != nil {
+				c.UnresolvedPlans++
+				continue
+			}
 			parallel := cfg.ParallelCount
 			if target.Group && parallel < 1 {
 				parallel = 1
@@ -577,10 +635,89 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 		c.ScheduledRuns += count
 		c.ScheduledSamples += count * samples
 		c.MinimumJudgeRequests += count * judge
-		if isToolCallPlan(cfg) {
-			// Successful tool observations require a second physical call. The
-			// local calculator is free; actual admission can defer either turn.
+		calls := count * samples
+		if isModelTracePlan(cfg) {
+			c.MinimumScheduledRequests += 2 * count * samples
+			calls += 2 * count * samples
+		}
+		if isToolCallPlan(cfg) || isOpenAICodexStateProbePlan(cfg) {
+			// Tools need a result continuation; state probes mint then continue.
+			// Both are one sample with two physical calls, not an extra judge.
+			// Actual admission can defer either turn without creating usage.
 			c.MinimumScheduledRequests += count * samples
+			calls += count * samples
+		}
+		if isUpstreamCachePlan(cfg) {
+			c.MinimumScheduledRequests += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
+			calls += count * samples * int64(len(cfg.CacheProbe.IntervalsMS))
+		}
+		answerScopes := monitoringCoverageAdaptiveScopes(target)
+		var answerChoice *monitoringCoverageChoice
+		if len(answerScopes) == 0 {
+			site, keys, known := monitoringCoverageScheduledScope(target)
+			if target.Group {
+				site, keys, known, answerChoice = monitoringCoverageGroupScope(target, poolScopes)
+			}
+			answerScopes = []monitoringCoverageNativeScope{{site, keys, known}}
+		} else {
+			additional := count * samples * int64(len(answerScopes)-1)
+			c.MinimumScheduledRequests += additional
+			calls += additional
+		}
+		// Adaptive answers contribute once per physical protocol. Dedicated
+		// tool/cache runners retain their original repeated single-route count.
+		scopeCalls := calls / int64(len(answerScopes))
+		siteKnown, keyKnown := true, true
+		for _, scope := range answerScopes {
+			if scope.site != "" {
+				if scopeCalls > 0 {
+					sites[scope.site] += scopeCalls
+				}
+				c.PeriodicSites.ScheduledRequestsPerDay += scopeCalls
+			}
+			for _, key := range scope.keys {
+				if scopeCalls > 0 {
+					credentials[key] += scopeCalls
+				}
+				c.PeriodicCredentials.ScheduledAttributionsPerDay += scopeCalls
+			}
+			siteKnown = siteKnown && scope.site != ""
+			keyKnown = keyKnown && scope.known
+			if target.Group {
+				candidates.add(answerChoice, scopeCalls, scope.site, scope.keys, scope.known)
+			}
+		}
+		if judge > 0 {
+			judgeSite, judgeKeys, judgeKeysKnown, judgeChoice := monitoringCoverageJudgeScope(target, poolScopes)
+			if cfg.Quality.Judge.Kind == "jev" && cfg.Quality.Judge.GroupID == 0 && cfg.Quality.Judge.ModelID == "" {
+				scope, found := jevScopes[target.JevConfig]
+				if !found {
+					scope.scope, scope.choice = monitoringCoverageJevScope(target.JevConfig)
+					jevScopes[target.JevConfig] = scope
+				}
+				judgeSite, judgeKeys, judgeKeysKnown, judgeChoice = scope.scope.site, scope.scope.keys, scope.scope.known, scope.choice
+			}
+			candidates.add(judgeChoice, count*judge, judgeSite, judgeKeys, judgeKeysKnown)
+			if judgeSite != "" {
+				if count > 0 {
+					sites[judgeSite] += count * judge
+				}
+				c.PeriodicSites.ScheduledRequestsPerDay += count * judge
+			}
+			for _, key := range judgeKeys {
+				if count > 0 {
+					credentials[key] += count * judge
+				}
+				c.PeriodicCredentials.ScheduledAttributionsPerDay += count * judge
+			}
+			siteKnown = siteKnown && judgeSite != ""
+			keyKnown = keyKnown && judgeKeysKnown
+		}
+		if siteKnown {
+			c.PeriodicSites.UnresolvedScheduledTargets--
+		}
+		if keyKnown {
+			c.PeriodicCredentials.UnresolvedScheduledTargets--
 		}
 	}
 	if c.UnresolvedPlans > 0 {
@@ -589,6 +726,310 @@ func (c *MonitoringProbeCoverage) compileSchedules(plans []MonitoringProbeCovera
 	if !c.PlanInventoryComplete {
 		c.Warnings = append(c.Warnings, "scheduled_inventory_truncated")
 	}
+}
+
+func monitoringCoverageJevScope(cfg *ContentModerationConfig) (monitoringCoverageNativeScope, *monitoringCoverageChoice) {
+	if cfg == nil {
+		return monitoringCoverageNativeScope{}, nil
+	}
+	keys := cfg.apiKeys()
+	if len(keys) == 0 {
+		return monitoringCoverageNativeScope{}, nil
+	}
+	summary := &monitoringCoveragePoolScopeSummary{sites: make(map[string]int), keys: make(map[string]int)}
+	var site string
+	for i, key := range keys {
+		endpoint, err := typesafe.SystemOneURL(cfg.keyBaseURL(key))
+		if err != nil {
+			return monitoringCoverageNativeScope{}, nil
+		}
+		candidate, err := CanonicalNewAPISite(strings.TrimSuffix(endpoint, typesafe.SystemOnePath))
+		if err != nil {
+			return monitoringCoverageNativeScope{}, nil
+		}
+		summary.sites[candidate]++
+		request := &http.Request{Header: http.Header{"Authorization": {"Bearer " + key}}}
+		fingerprints := config.UpstreamCredentialFingerprints(request)
+		if len(fingerprints) != 1 || fingerprints[0] == config.UnverifiedUpstreamCredential {
+			summary.unknown++
+		} else {
+			summary.keys[fingerprints[0]]++
+		}
+		if i == 0 {
+			site = candidate
+		} else if candidate != site {
+			site = ""
+		}
+	}
+	var common []string
+	if len(keys) == 1 {
+		request := &http.Request{Header: http.Header{"Authorization": {"Bearer " + keys[0]}}}
+		common = config.UpstreamCredentialFingerprints(request)
+		if len(common) != 1 || common[0] == config.UnverifiedUpstreamCredential {
+			common = nil
+		}
+	}
+	return monitoringCoverageNativeScope{site: site, keys: common, known: len(common) == 1}, &monitoringCoverageChoice{summary: summary}
+}
+
+type monitoringCoveragePoolScopeKey struct {
+	first *Account
+	count int
+	model string
+}
+
+type monitoringCoverageNativeScope struct {
+	site  string
+	keys  []string
+	known bool
+}
+
+type monitoringCoveragePoolScopeSummary struct {
+	members           map[int64]monitoringCoverageNativeScope
+	sites, keys       map[string]int
+	first             [2]int64
+	keyCount, unknown int
+}
+
+// Ordinary graders use their complete group membership and exclude only the
+// tested account. Group answers separately supply the wider all-mode pool.
+func monitoringCoverageJudgeScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool, *monitoringCoverageChoice) {
+	cfg, group := target.Plan.PelicanConfig, target.JudgeGroup
+	if target.Group || target.Plan.AccountID <= 0 || cfg == nil || cfg.Quality == nil || cfg.Quality.Judge == nil || group == nil || !group.Complete {
+		return "", nil, false, nil
+	}
+	judge := cfg.Quality.Judge
+	if (judge.Kind != "" && judge.Kind != "llm") || judge.GroupID <= 0 || judge.GroupID != group.ID || strings.TrimSpace(judge.ModelID) == "" {
+		return "", nil, false, nil
+	}
+	return monitoringCoveragePoolScope(group, judge.ModelID, target.Plan.AccountID, cache)
+}
+
+func monitoringCoverageGroupScope(target MonitoringProbeCoveragePlan, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool, *monitoringCoverageChoice) {
+	pool, cfg := target.AnswerGroup, target.Plan.PelicanConfig
+	if !target.Group || pool == nil || pool.Group == nil || pool.ID <= 0 || pool.Group.ID != pool.ID || !pool.Group.IsActive() ||
+		pool.Group.ClaudeCodeOnly || pool.Group.RequireOAuthOnly || pool.Group.FallbackGroupID != nil ||
+		cfg == nil || (cfg.TestChannel != "" && cfg.TestChannel != "native") || cfg.Quality != nil || len(cfg.ModelIDs) != 0 ||
+		(cfg.QuestionKind != "" && cfg.QuestionKind != "pelican") || strings.TrimSpace(target.Plan.ModelID) == "" {
+		return "", nil, false, nil
+	}
+	switch pool.Group.Platform {
+	case PlatformOpenAI, PlatformAnthropic, PlatformGemini:
+	default:
+		return "", nil, false, nil
+	}
+	return monitoringCoveragePoolScope(pool, target.Plan.ModelID, 0, cache)
+}
+
+// A candidate array may be shared by many groups in the same snapshot. Its
+// immutable slice identity avoids O(groups*accounts) rescans; self exclusion
+// remains local to the ordinary grader, never the group answer's pool.
+func monitoringCoveragePoolScope(group *MonitoringProbeCoveragePool, model string, excludedID int64, cache map[monitoringCoveragePoolScopeKey]*monitoringCoveragePoolScopeSummary) (string, []string, bool, *monitoringCoverageChoice) {
+	if group == nil || !group.Complete || len(group.Accounts) == 0 {
+		return "", nil, false, nil
+	}
+	key := monitoringCoveragePoolScopeKey{first: &group.Accounts[0], count: len(group.Accounts), model: model}
+	summary := cache[key]
+	if summary == nil {
+		summary = &monitoringCoveragePoolScopeSummary{members: make(map[int64]monitoringCoverageNativeScope), sites: make(map[string]int), keys: make(map[string]int)}
+		for _, account := range group.Accounts {
+			if account.ID <= 0 {
+				return "", nil, false, nil
+			}
+			if _, duplicate := summary.members[account.ID]; duplicate {
+				return "", nil, false, nil
+			}
+			if len(summary.members) < len(summary.first) {
+				summary.first[len(summary.members)] = account.ID
+			}
+			native := MonitoringProbeCoveragePlan{Account: &account, Plan: ScheduledTestPlan{AccountID: account.ID, ModelID: model}}
+			site, keys, known := monitoringCoverageScheduledScope(native)
+			summary.members[account.ID] = monitoringCoverageNativeScope{site, keys, known}
+			summary.sites[site]++
+			for _, credential := range keys {
+				summary.keys[credential]++
+			}
+			summary.keyCount += len(keys)
+			if !known {
+				summary.unknown++
+			}
+		}
+		if cache != nil {
+			cache[key] = summary
+		}
+	}
+	remaining, keyCount, unknown := len(summary.members), summary.keyCount, summary.unknown
+	excluded, found := summary.members[excludedID]
+	if found {
+		remaining--
+		keyCount -= len(excluded.keys)
+		if !excluded.known {
+			unknown--
+		}
+	}
+	if remaining == 0 {
+		return "", nil, false, nil
+	}
+	seedID := summary.first[0]
+	if seedID == excludedID {
+		seedID = summary.first[1]
+	}
+	seed := summary.members[seedID]
+	siteCount := summary.sites[seed.site]
+	if found && excluded.site == seed.site {
+		siteCount--
+	}
+	site := seed.site
+	if siteCount != remaining {
+		site = ""
+	}
+	common := make([]string, 0, len(seed.keys))
+	for _, credential := range seed.keys {
+		count := summary.keys[credential]
+		if found {
+			for _, selfKey := range excluded.keys {
+				if selfKey == credential {
+					count--
+					break
+				}
+			}
+		}
+		if count == remaining {
+			common = append(common, credential)
+		}
+	}
+	return site, common, unknown == 0 && len(common) > 0 && keyCount == remaining*len(common), &monitoringCoverageChoice{summary, excludedID}
+}
+
+// Both ordinary footprint compilers use the same route/credential boundary.
+func monitoringCoverageScheduledAccount(target MonitoringProbeCoveragePlan) *Account {
+	a, cfg := target.Account, target.Plan.PelicanConfig
+	if target.Group || a == nil || a.ID <= 0 || target.Plan.AccountID != a.ID || a.Type != AccountTypeAPIKey || a.IsCredentialShadow() || a.HasManagedOpenAIConnections() ||
+		a.IsSyntheticUITest() || a.gatewayProtocolsPending() || a.AuthConnectionID != "" ||
+		(cfg != nil && (cfg.TestChannel == "bps" || isOpenAICodexStateProbePlan(cfg))) {
+		return nil
+	}
+	models := []string{target.Plan.ModelID}
+	if cfg != nil && len(cfg.ModelIDs) > 0 {
+		models = cfg.ModelIDs
+	}
+	for _, model := range models {
+		if a.IsExcelBPSEnabledForModel(model) || a.IsPrismBrowserEnabledForModel(model) || isOpenAIImageModel(a.GetMappedModel(model)) {
+			return nil
+		}
+	}
+	return a
+}
+
+func monitoringCoverageAdaptiveScopes(target MonitoringProbeCoveragePlan) []monitoringCoverageNativeScope {
+	a, cfg := target.Account, target.Plan.PelicanConfig
+	if target.Group || a == nil || a.ID <= 0 || target.Plan.AccountID != a.ID || a.Type != AccountTypeAPIKey ||
+		a.IsCredentialShadow() || a.IsSyntheticUITest() || !a.RoutesProtocolByInbound() || !a.IsAdaptiveAPIProtocol() ||
+		isToolCallPlan(cfg) || isUpstreamCachePlan(cfg) || isModelTracePlan(cfg) || isOpenAICodexStateProbePlan(cfg) ||
+		(cfg != nil && cfg.TestChannel != "" && cfg.TestChannel != "native") {
+		return nil
+	}
+	protocols := []string{APIProtocolChatCompletions}
+	for _, protocol := range []string{APIProtocolAnthropic, APIProtocolResponses} {
+		if a.providerSupportsProtocol(protocol) {
+			protocols = append(protocols, protocol)
+		}
+	}
+	// Preserve the physical-call lower bound even when attribution is opaque.
+	scopes := make([]monitoringCoverageNativeScope, len(protocols))
+	if monitoringCoverageScheduledAccount(target) == nil {
+		return scopes
+	}
+	for i, protocol := range protocols {
+		base := a.GetOpenAIBaseURL()
+		if protocol != APIProtocolChatCompletions {
+			base = a.GetCNProtocolBaseURL(protocol)
+		}
+		scopes[i] = monitoringCoverageNativeProtocolScope(a, protocol, base)
+	}
+	return scopes
+}
+
+// The fixed and adaptive native testers share final authentication rules but
+// choose their bases differently. Keep the caller's actual endpoint explicit.
+func monitoringCoverageNativeProtocolScope(a *Account, protocol, base string) monitoringCoverageNativeScope {
+	key := strings.TrimSpace(a.GetOpenAIProtocolAPIKey())
+	if key == "" {
+		return monitoringCoverageNativeScope{}
+	}
+	headers := make(http.Header)
+	if protocol == APIProtocolAnthropic {
+		setAnthropicAPIKeyAuthHeader(headers, a, key, base)
+	} else {
+		headers.Set("Authorization", "Bearer "+key)
+	}
+	a.ApplyHeaderOverrides(headers)
+	return monitoringCoverageRequestScope(base, headers)
+}
+
+// Only the fixed native families used by ordinary graders are compiled here.
+// Adaptive account tests have a separate physical protocol inventory above;
+// that inventory is not evidence of how an independent grader chooses a route.
+func monitoringCoverageScheduledScope(target MonitoringProbeCoveragePlan) (string, []string, bool) {
+	a := monitoringCoverageScheduledAccount(target)
+	if a == nil {
+		return "", nil, false
+	}
+	base := a.GetCredential("base_url")
+	headers := make(http.Header)
+	key := a.GetCredential("api_key")
+	if strings.TrimSpace(key) == "" {
+		return "", nil, false
+	}
+	switch a.Platform {
+	case PlatformOpenAI:
+		base = a.GetOpenAIBaseURL()
+		headers.Set("Authorization", "Bearer "+a.GetOpenAIProtocolAPIKey())
+		a.ApplyHeaderOverrides(headers)
+	case PlatformAnthropic:
+		base = a.GetBaseURL()
+		setAnthropicAPIKeyAuthHeader(headers, a, key, base)
+		a.ApplyHeaderOverrides(headers)
+	case PlatformGemini:
+		// The native Gemini test builder deliberately does not apply account
+		// header overrides, unlike Responses, Chat and Messages builders.
+		if base == "" {
+			base = geminicli.AIStudioBaseURL
+		}
+		headers.Set("x-goog-api-key", key)
+	default:
+		cfg := target.Plan.PelicanConfig
+		if !a.RoutesProtocolByInbound() || a.IsAdaptiveAPIProtocol() || isToolCallPlan(cfg) || isUpstreamCachePlan(cfg) || isModelTracePlan(cfg) ||
+			(cfg != nil && cfg.TestChannel != "" && cfg.TestChannel != "native") {
+			return "", nil, false
+		}
+		protocol := a.GetAPIProtocol()
+		base = a.GetOpenAIBaseURL()
+		if protocol == APIProtocolAnthropic {
+			base = a.GetAnthropicProtocolBaseURL()
+		}
+		scope := monitoringCoverageNativeProtocolScope(a, protocol, base)
+		return scope.site, scope.keys, scope.known
+	}
+	scope := monitoringCoverageRequestScope(base, headers)
+	return scope.site, scope.keys, scope.known
+}
+
+func monitoringCoverageRequestScope(base string, headers http.Header) monitoringCoverageNativeScope {
+	site, err := CanonicalNewAPISite(base)
+	if err != nil {
+		return monitoringCoverageNativeScope{}
+	}
+	keys, known := config.UpstreamCredentialFingerprints(&http.Request{Header: headers}), true
+	confirmed := make([]string, 0, len(keys))
+	for _, fingerprint := range keys {
+		if fingerprint == config.UnverifiedUpstreamCredential {
+			known = false
+		} else {
+			confirmed = append(confirmed, fingerprint)
+		}
+	}
+	return monitoringCoverageNativeScope{site, confirmed, known && len(confirmed) > 0}
 }
 
 func (c *MonitoringProbeCoverage) ValidateSave() error {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -65,8 +66,8 @@ func TestPriorityObservationRouteReplacementFeedback(t *testing.T) {
 			require.Equal(t, int64(5), scheduler.priorityErrorEvidence(req, cfg, account, time.Now()).Failures)
 			require.Zero(t, scheduler.priorityErrorEvidence(req, cfg, &other, time.Now()).Failures)
 			escape := openAIStickyEscapeConfig{enabled: true, errorRate: .2, ttftMs: 1000}
-			_, _, _, oldEscape := scheduler.shouldEscapeStickyForRequest(req, account, escape)
-			_, _, _, newEscape := scheduler.shouldEscapeStickyForRequest(req, &other, escape)
+			_, _, _, oldEscape := scheduler.shouldEscapeStickyForRequest(t.Context(), req, account, escape)
+			_, _, _, newEscape := scheduler.shouldEscapeStickyForRequest(t.Context(), req, &other, escape)
 			require.True(t, oldEscape)
 			require.False(t, newEscape)
 			plan := scheduler.buildOpenAIAccountLoadPlan(t.Context(), req, []*Account{&other}, nil)
@@ -876,11 +877,27 @@ func TestPrioritySessionAffinityPreservesEligibleBinding(t *testing.T) {
 		protect, weighted, full, exclude bool
 		stop, wrongScope, disabled       bool
 		capacity, newSession, profit     bool
-		quality                          bool
+		quality, cacheProduct            bool
+		globalDisabled                   bool
+		cacheState                       string
 		want                             int64
 	}{
 		{name: "legacy_latency_escape", want: 2},
 		{name: "protected_latency", protect: true, want: 1},
+		{name: "cache_product_latency_without_global_switch", cacheProduct: true, want: 1},
+		{name: "cache_product_global_scoring_disabled", cacheProduct: true, globalDisabled: true, weighted: true, want: 1},
+		{name: "cache_product_missing_cache", cacheProduct: true, cacheState: "unknown", want: 2},
+		{name: "cache_product_expired_cache", cacheProduct: true, cacheState: "expired", want: 2},
+		{name: "cache_product_low_cache", cacheProduct: true, cacheState: "low", want: 2},
+		{name: "cache_product_weighted_without_global_switch", cacheProduct: true, weighted: true, want: 1},
+		{name: "cache_product_full_waits", cacheProduct: true, full: true, want: 1},
+		{name: "cache_product_capacity", cacheProduct: true, capacity: true, want: 1},
+		{name: "cache_product_new_session_still_scored", cacheProduct: true, newSession: true, weighted: true, want: 2},
+		{name: "cache_product_excluded_still_switches", cacheProduct: true, exclude: true, want: 2},
+		{name: "cache_product_disabled_still_switches", cacheProduct: true, disabled: true, want: 2},
+		{name: "cache_product_quality_still_isolates", cacheProduct: true, quality: true, want: 2},
+		{name: "cache_product_profit_still_isolates", cacheProduct: true, profit: true, want: 2},
+		{name: "cache_product_hard_stop_still_isolates", cacheProduct: true, stop: true, want: 2},
 		{name: "protected_weighted", protect: true, weighted: true, want: 1},
 		{name: "protected_full_waits", protect: true, full: true, want: 1},
 		{name: "legacy_capacity_escape", capacity: true, want: 2},
@@ -896,7 +913,7 @@ func TestPrioritySessionAffinityPreservesEligibleBinding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resetOpenAIAdvancedSchedulerSettingCacheForTest()
 			cfg := DefaultPrioritySchedulingConfig()
-			cfg.Enabled, cfg.PreserveSessionAffinity = true, tc.protect
+			cfg.Enabled, cfg.PreserveSessionAffinity = !tc.globalDisabled, tc.protect
 			group := int64(11)
 			cfg.GroupIDs = []int64{group}
 			if tc.wrongScope {
@@ -967,6 +984,26 @@ func TestPrioritySessionAffinityPreservesEligibleBinding(t *testing.T) {
 			if tc.profit {
 				ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: group, threshold: 1, pricingAt: time.Now()})
 			}
+			if tc.cacheProduct {
+				gate := &openAIProfitControlGate{groupID: group, platform: PlatformOpenAI, threshold: 1, procurementPolicy: procurementCachePolicy()}
+				gate.cacheReader = procurementCacheTestReader(func(_ context.Context, a *Account, scope AvailabilityRequestScope) (*ProcurementCacheScopeEvidence, error) {
+					_, e := procurementCacheFixture()
+					e.AccountID, e.Scope = a.ID, scope
+					if a.ID == 1 {
+						switch tc.cacheState {
+						case "unknown":
+							e.State = "unknown"
+						case "expired":
+							e.ValidUntil = probeTimePtr(e.EvaluatedAt.Add(-time.Minute))
+						case "low":
+							e.TokenHitRate = new(.1)
+						}
+					}
+					return e, nil
+				})
+				ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+				ctx = svc.WithUpstreamBillingCandidateRequest(ctx, httptest.NewRequest(http.MethodPost, "/v1/responses", nil), []byte(`{"model":"gpt-test","input":"fixture","stream":true}`))
+			}
 			selected, decision, err := scheduler.Select(ctx, req)
 			require.NoError(t, err)
 			require.NotNil(t, selected)
@@ -974,7 +1011,7 @@ func TestPrioritySessionAffinityPreservesEligibleBinding(t *testing.T) {
 			if selected.ReleaseFunc != nil {
 				selected.ReleaseFunc()
 			}
-			if tc.protect && !tc.exclude && !tc.disabled && !tc.stop && !tc.wrongScope && !tc.newSession && !tc.profit && !tc.quality {
+			if (tc.protect || tc.cacheProduct) && !tc.exclude && !tc.disabled && !tc.stop && !tc.wrongScope && !tc.newSession && !tc.profit && !tc.quality && tc.cacheState == "" {
 				require.Equal(t, openAIAccountScheduleLayerSessionSticky, decision.Layer)
 				require.Equal(t, int64(1), cache.sessionBindings["openai:protected-session"])
 				if tc.full {
@@ -1128,7 +1165,7 @@ func TestPriorityObservationStickyPenaltyAndExpiry(t *testing.T) {
 		func() OpenAIAccountScheduleRequest { r := req; r.EncryptedReasoning = true; return r }(),
 		func() OpenAIAccountScheduleRequest { r := req; r.PreserveStickyBinding = true; return r }(),
 	} {
-		require.False(t, scheduler.shouldYieldPriorityLatencySticky(ownerReq, pool[0].account))
+		require.False(t, scheduler.shouldYieldPriorityLatencySticky(t.Context(), ownerReq, pool[0].account))
 	}
 	// No global ban: the same slow account remains fallback capacity.
 	selected, _ = selectTurn("penalty-fallback", "", map[int64]struct{}{2: {}})

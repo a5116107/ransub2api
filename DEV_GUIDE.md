@@ -4,32 +4,36 @@
 
 ## 一、项目基本信息
 
-| 项目 | 说明 |
-|------|------|
-| **上游仓库** | Wei-Shaw/sub2api |
-| **Fork 仓库** | bayma888/sub2api-bmai |
-| **技术栈** | Go 后端 (Ent ORM + Gin) + Vue3 前端 (pnpm) |
-| **数据库** | PostgreSQL 16 + Redis |
-| **包管理** | 后端: go modules, 前端: **pnpm**（不是 npm） |
+| 项目 | 当前约定 |
+|---|---|
+| 自有仓库／稳定线 | `a5116107/ransub2api`／`production` |
+| 跟进上游 | `ranxi2001/sub2api`；上游跟踪不等于自动采用或部署 |
+| 唯一工作区 | `H:/Root/jiaoben/01_AI接口与网关/sub2api` |
+| 技术栈 | Go 后端（版本取 `backend/go.mod`）＋Vue3/pnpm |
+| 数据服务 | 本项目独立 PostgreSQL 18＋Redis 8，与生产及其他项目隔离 |
 
 ## 二、本地环境配置
 
-### PostgreSQL 16 (Windows 服务)
+本机使用原 `deploy/docker-compose.local.yml`，配合 Git 忽略的
+`deploy/.env.local` 和 `deploy/docker-compose.override.yml`；项目名固定
+`ransub2api-local`，应用端口 `127.0.0.1:18179`，三个容器名称均以
+`ransub2api-local-` 开头。数据库、Redis 和应用目录沿原 Compose 持久化，不接入生产数据，
+也不复用其他项目的 `8080`。管理员凭据仅保存在本机 `.env.local`，不写入文档或提交。
 
-| 配置项 | 值 |
-|--------|-----|
-| 端口 | 5432 |
-| psql 路径 | `C:\Program Files\PostgreSQL\16\bin\psql.exe` |
-| pg_hba.conf | `C:\Program Files\PostgreSQL\16\data\pg_hba.conf` |
-| 数据库凭据 | user=`sub2api`, password=`sub2api`, dbname=`sub2api` |
-| 超级用户 | user=`postgres`, password=`postgres` |
+```powershell
+cd H:\Root\jiaoben\01_AI接口与网关\sub2api
+# 使用与本次验证发行版一致的镜像；保留原数据库／缓存目录。
+docker compose --project-name ransub2api-local --env-file deploy/.env.local `
+  -f deploy/docker-compose.local.yml -f deploy/docker-compose.override.yml up -d
+# 停止服务但保留数据（不加 --volumes）。
+docker compose --project-name ransub2api-local --env-file deploy/.env.local `
+  -f deploy/docker-compose.local.yml -f deploy/docker-compose.override.yml stop
+```
 
-### Redis
-
-| 配置项 | 值 |
-|--------|-----|
-| 端口 | 6379 |
-| 密码 | 无 |
+打包页面从 `http://localhost:18179` 使用。需要热更新开发时，
+`frontend/.env.development.local` 固定 `VITE_DEV_PROXY_TARGET=http://127.0.0.1:18179`
+及 `VITE_DEV_PORT=5179`，再在 `frontend` 执行 `pnpm dev`。
+前端、后端、生产使用同一源码版本，但各自数据隔离；端口相同不代表项目相同。
 
 ### 开发工具
 
@@ -47,9 +51,9 @@ npm install -g pnpm
 
 | Workflow | 触发条件 | 检查内容 |
 |----------|----------|----------|
-| **backend-ci.yml** | push, pull_request | 单元测试 + 集成测试 + golangci-lint v2.14.0 |
-| **security-scan.yml** | push, pull_request, 每周一 | govulncheck + gosec + pnpm audit |
-| **release.yml** | tag `v*` | 构建发布（PR 不触发） |
+| **backend-ci.yml** | 本项目按明确运维约定停用 | 不因推送自动运行编译／测试CI |
+| **security-scan.yml** | 本项目按明确运维约定停用 | 按需本地验证，不混同生产验收 |
+| **release.yml** | production／定时补偿／手动 | 自动发行；手动 `prebuilt_only` 仅封装已验证制品，不编译或运行测试CI |
 
 ### CI 要求
 

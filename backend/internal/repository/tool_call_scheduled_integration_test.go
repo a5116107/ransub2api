@@ -35,7 +35,7 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		body, err := io.ReadAll(r.Body)
-		if err != nil || r.URL.Path != "/tenant/v1/responses" || r.Header.Get("Authorization") != "Bearer tool-fixture-key" ||
+		if err != nil || r.URL.Path != "/tenant/v1/responses" || r.Header.Get("Authorization") != "Bearer tool-fixture-key" || r.Header.Get(service.APIKeyGroupHeader) != "42" ||
 			r.Header.Get("Session-Id") == "" || gjson.GetBytes(body, "model").String() != "fixture-model" {
 			invalid.Add(1)
 			http.Error(w, "invalid tool fixture", http.StatusBadRequest)
@@ -224,6 +224,10 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, history, 5)
 	require.Equal(t, "pass", history[0].PelicanConfig.ToolCallResult.Status)
+	var storedProofVersion int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE((pelican_config->'_quality_observed_route'->>'version')::int,0)
+ FROM scheduled_test_results WHERE id=$1`, history[0].ID).Scan(&storedProofVersion))
+	require.Equal(t, service.QualityRouteEvidenceVersion, storedProofVersion, "the scheduled native HTTP result persists the checked identity contract")
 	// The runner uses the host clock and detail assessments use PostgreSQL's
 	// clock. Observe the DB passing the real sample time; never relax freshness.
 	require.Eventually(t, func() bool {
@@ -254,6 +258,22 @@ func TestToolCallScheduledHTTPPostgresBudgetAndRecovery(t *testing.T) {
 	var originalConfig, originalCredentials string
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT pelican_config::text FROM scheduled_test_results WHERE id=$1`, history[0].ID).Scan(&originalConfig))
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT credentials::text FROM accounts WHERE id=$1`, account.ID).Scan(&originalCredentials))
+	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=jsonb_set(pelican_config,'{_quality_observed_route,version}','1') WHERE id=$1`, history[0].ID)
+	require.NoError(t, err)
+	legacy, err := repository.NewScheduledTestResultRepository(db).GetResult(ctx, plan.ID, history[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, "pass", legacy.PelicanConfig.ToolCallResult.Status, "old group proof does not change the observed tool result")
+	require.Equal(t, "unknown", legacy.ToolCallValidity.Status)
+	require.Equal(t, "route_not_observed", legacy.ToolCallValidity.Reason)
+	require.Nil(t, legacy.ToolCallValidity.Freshness, "old group proof cannot borrow the v2 lifetime")
+	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_results SET pelican_config=$2::jsonb WHERE id=$1`, history[0].ID, originalConfig)
+	require.NoError(t, err)
+	current, err := repository.NewScheduledTestResultRepository(db).GetResult(ctx, plan.ID, history[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, "matching", current.ToolCallValidity.Status, "a fresh repository instance reads the original v2 proof")
+	require.Equal(t, detail.ToolCallValidity.Freshness.ExpiresAt, current.ToolCallValidity.Freshness.ExpiresAt)
+	require.EqualValues(t, 7, calls.Load(), "evidence reads never perform an upstream request")
+	require.Equal(t, before, row(), "legacy/current reads preserve the complete account row")
 	currentPlan, err := plans.GetByID(ctx, plan.ID)
 	require.NoError(t, err)
 	proxy := &service.Proxy{Name: "tool-route-proxy-fixture", Protocol: "http", Host: "127.0.0.1", Port: 1, Status: service.StatusActive, FallbackMode: service.FallbackModeNone, ExpiryWarnDays: 7}

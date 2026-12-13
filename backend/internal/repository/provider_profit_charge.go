@@ -54,14 +54,17 @@ func validateProviderProfitOrigin(base string) error {
 func stageProviderProfitRemote(ctx context.Context, tx *sql.Tx, w service.ProviderProfitWindow, remote []service.ProviderProfitRemoteCharge) error {
 	// Carry no request text or raw DTO into even the database parameter log.
 	type row struct {
-		UsageID      int64     `json:"usage_id"`
+		UsageID      int64     `json:"usage_id,omitempty"`
 		KeyID        int64     `json:"key_id"`
 		UserID       int64     `json:"user_id"`
 		Hash         string    `json:"hash"`
-		At           time.Time `json:"at"`
-		Amount       string    `json:"amount"`
+		At           time.Time `json:"at,omitzero"`
+		Amount       string    `json:"amount,omitempty"`
 		Settled      *string   `json:"settled"`
 		UniqueAtSite bool      `json:"unique_at_site"`
+		GroupID      int64     `json:"group_id,omitempty"`
+		ModelHash    string    `json:"model_hash,omitempty"`
+		Ambiguous    bool      `json:"ambiguous"`
 	}
 	rows := make([]row, 0, min(providerProfitBatchSize, len(remote)))
 	for batch := range slices.Chunk(remote, providerProfitBatchSize) {
@@ -70,13 +73,28 @@ func stageProviderProfitRemote(ctx context.Context, tx *sql.Tx, w service.Provid
 		}
 		rows = rows[:0]
 		for _, v := range batch {
+			if v.Ambiguous {
+				if v.KeyID <= 0 || v.UserID <= 0 || !service.ProviderProfitRequestIDUsable(v.RequestID) {
+					return service.ErrMatureProviderValidation
+				}
+				rows = append(rows, row{KeyID: v.KeyID, UserID: v.UserID, Hash: providerProfitDigest(v.RequestID), Ambiguous: true})
+				continue
+			}
 			if !w.Contains(v.CreatedAt) {
 				continue
 			}
 			if v.KeyID <= 0 || v.UsageID <= 0 || v.UserID <= 0 || !service.ProviderProfitRequestIDUsable(v.RequestID) || v.CreatedAt.Nanosecond()%1000 != 0 {
 				return service.ErrMatureProviderValidation
 			}
-			rows = append(rows, row{v.UsageID, v.KeyID, v.UserID, providerProfitDigest(v.RequestID), v.CreatedAt, v.Amount, v.SettledAmount, v.UniqueAtSite})
+			var modelHash string
+			if v.RequestedModel != "" {
+				modelHash = providerProfitDigest(v.RequestedModel)
+			}
+			rows = append(rows, row{
+				UsageID: v.UsageID, KeyID: v.KeyID, UserID: v.UserID, Hash: providerProfitDigest(v.RequestID),
+				At: v.CreatedAt, Amount: v.Amount, Settled: v.SettledAmount, UniqueAtSite: v.UniqueAtSite,
+				GroupID: v.ReportedGroupID, ModelHash: modelHash,
+			})
 		}
 		if len(rows) == 0 {
 			continue
@@ -169,25 +187,48 @@ func (r *channelRepository) ReconcileProviderProfitCharges(ctx context.Context, 
 		return zero, err
 	}
 	// Both local and remote rows were staged only inside [from,until).
+	// A bill conflict rolls back the entire window, including earlier batches.
+	// Retain independently proven group withdrawals for that case only.
+	if _, err = tx.ExecContext(ctx, "SAVEPOINT provider_profit_ledger"); err != nil {
+		return zero, err
+	}
 	var out service.ProviderProfitSyncResult
 	var after sql.NullInt64
+	var billConflict bool
+	var withdrawnGroups, observed pq.Int64Array
 	for {
 		var n, matched, conflicts int
-		err = tx.QueryRowContext(ctx, providerProfitChargeSQL, id, epoch, origin, skewSeconds, after, providerProfitBatchSize).Scan(&after, &n, &matched, &conflicts)
+		err = tx.QueryRowContext(ctx, providerProfitChargeSQL, id, epoch, origin, skewSeconds, after, providerProfitBatchSize).Scan(&after, &n, &matched, &conflicts, &observed)
 		if err != nil {
 			return zero, err
 		}
-		if conflicts != 0 {
-			return zero, service.ErrMatureProviderConflict
-		}
+		withdrawnGroups = append(withdrawnGroups, observed...)
+		billConflict = billConflict || conflicts != 0
 		out.Matched += matched
 		out.Unmatched += n - matched
 		if n < providerProfitBatchSize {
 			break
 		}
 	}
+	if billConflict {
+		// An early bill conflict must not hide later group contradictions.
+		if len(withdrawnGroups) > 0 {
+			if _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT provider_profit_ledger"); err != nil {
+				return zero, err
+			}
+			for batch := range slices.Chunk(withdrawnGroups, providerProfitBatchSize) {
+				if _, err = tx.ExecContext(ctx, providerProfitWithdrawGroupsSQL, id, epoch, origin, pq.Int64Array(batch)); err != nil {
+					return zero, err
+				}
+			}
+			if err = tx.Commit(); err != nil {
+				return zero, err
+			}
+		}
+		return zero, service.ErrMatureProviderConflict
+	}
 	// Record the completed window in the same transaction as the charges. A
-	// conflict or a failed commit leaves the previous success untouched.
+	// financial conflict or failed commit leaves the previous sync record untouched.
 	if _, err = tx.ExecContext(ctx, providerProfitSyncRunSQL, id, w.From, w.Until, out.Matched, out.Unmatched); err != nil {
 		return zero, err
 	}

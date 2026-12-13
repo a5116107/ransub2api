@@ -17,18 +17,23 @@ import (
 
 type observerUsageRepo struct {
 	userUsageRepoCapture
-	record        *service.UsageLog
-	timingCalls   int
-	timingRows    []json.RawMessage
-	optionUserID  int64
-	includeErrors bool
-	modelFilters  usagestats.UsageLogFilters
-	modelSource   string
+	record            *service.UsageLog
+	timingCalls       int
+	timingRows        []json.RawMessage
+	optionUserID      int64
+	includeErrors     bool
+	modelFilters      usagestats.UsageLogFilters
+	modelSource       string
+	productUsageCalls int
 }
 
 func (r *observerUsageRepo) GetModelStatsWithUsageFiltersBySource(_ context.Context, _, _ time.Time, filters usagestats.UsageLogFilters, source string) ([]usagestats.ModelStat, error) {
 	r.modelFilters, r.modelSource = filters, source
 	return []usagestats.ModelStat{}, nil
+}
+func (r *observerUsageRepo) GetUserProductModelUsage(context.Context, usagestats.UsageLogFilters, time.Time, time.Time, int, int) ([]usagestats.ProductModelUsageStat, int64, error) {
+	r.productUsageCalls++
+	return nil, 0, nil
 }
 
 func (r *observerUsageRepo) GetByID(context.Context, int64) (*service.UsageLog, error) {
@@ -53,6 +58,7 @@ func observerUsageRouter(r *observerUsageRepo, role string) *gin.Engine {
 	router.GET("/usage", h.List)
 	router.GET("/usage/stats", h.Stats)
 	router.GET("/usage/dashboard/models", h.DashboardModels)
+	router.GET("/usage/dashboard/product-models", h.ProductModelUsage)
 	router.GET("/usage/dashboard/snapshot-v2", h.DashboardSnapshotV2)
 	router.GET("/usage/filter-options", h.ObserverFilterOptions)
 	router.GET("/usage/:id", h.GetByID)
@@ -104,6 +110,13 @@ func TestObserverUsageScopeAndProjection(t *testing.T) {
 			require.Equal(t, int64(42), r.groupFilters.UserID)
 		})
 	}
+}
+
+func TestObserverCannotReadUserProductModelUsageView(t *testing.T) {
+	r := &observerUsageRepo{}
+	w := usageGET(observerUsageRouter(r, service.RoleObserver), "/usage/dashboard/product-models?start_date=2026-09-01&end_date=2026-09-02")
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Zero(t, r.productUsageCalls)
 }
 
 func TestObserverTimingRedactsUpstreamCredential(t *testing.T) {

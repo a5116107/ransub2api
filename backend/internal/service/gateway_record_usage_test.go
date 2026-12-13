@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,10 +52,250 @@ func newGatewayRecordUsageServiceForTest(usageRepo UsageLogRepository, userRepo 
 	)
 }
 
+func TestGatewayRecordUsageProcurementAccountMappedHTTP(t *testing.T) {
+	for _, provider := range []string{PlatformOpenAI, PlatformAnthropic, PlatformGemini} {
+		for _, chain := range []string{"account", "channel", "key", "key-account", "key-channel-account", "key-channel-public"} {
+			if provider == PlatformGemini && strings.HasPrefix(chain, "key") {
+				continue // The native Gemini ingress does not apply API key aliases.
+			}
+			for _, source := range []string{BillingModelSourceUpstream, BillingModelSourceRequested, BillingModelSourceChannelMapped} {
+				for _, composite := range []bool{false, true} {
+					t.Run(provider+"/"+chain+"/"+source+"/composite="+strconv.FormatBool(composite), func(t *testing.T) {
+						var channels *ChannelService
+						var in ProcurementComponentPriceInput
+						ctx := WithResolvedTargetPlatform(t.Context(), provider)
+						if strings.HasPrefix(chain, "key") {
+							protocol := "responses_http"
+							if provider == PlatformAnthropic {
+								protocol = "messages_http"
+							}
+							channels, in, ctx = procurementKeyMappedTextFixture(t, protocol, chain, source)
+							ctx = WithResolvedTargetPlatform(ctx, provider)
+						} else {
+							channels, in = procurementAccountMappedTextFixture(t, provider, chain, source)
+						}
+						if composite {
+							in.Product.Platform = PlatformComposite
+							in.settlementTiers = procurementTextSettlementTiers(in.Product, in.Account, in.Request.Scope)
+						}
+						var quote *ProcurementComponentPricePreview
+						keyModel := APIKeyMappedModelFromContext(ctx)
+						if keyModel != "" {
+							quote = procurementTextCostEvaluator(channels, in.Product, .5, in.EvaluatedAt, .1, .1)(ctx, in.Account, &in.Request.Scope)
+							require.NotNil(t, quote)
+						} else {
+							quote = channels.ProcurementComponentPrice(ctx, in)
+						}
+						require.Contains(t, []string{"pass", "fail"}, quote.State)
+						forward := in.Request.PublicModel
+						if keyModel != "" {
+							forward = keyModel
+						}
+						mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, forward)
+						fields := mapping.ToUsageFields(in.Request.PublicModel, in.Request.Scope.Model)
+						fields.APIKeyMappedModel = keyModel
+						if mapping.Mapped {
+							forward = mapping.MappedModel
+						}
+						usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+						userRepo := &openAIRecordUsageUserRepoStub{}
+						subRepo := &openAIRecordUsageSubRepoStub{}
+						billing := NewBillingService(nil, channels.pricingService)
+						resolver := NewModelPricingResolver(channels, billing)
+						key := &APIKey{ID: 10, GroupID: &in.Product.ID, Group: in.Product}
+						if keyModel != "" {
+							// Configuration may change after forwarding. Both price and
+							// settlement must retain the actually applied one-hop rewrite.
+							key.ModelMapping = map[string]string{in.Request.PublicModel: "edited-after-forwarding", keyModel: "do-not-follow-another-hop"}
+						}
+						user := &User{ID: 20}
+						var err error
+						observedTier := "flex"
+						if provider == PlatformGemini {
+							observedTier = ""
+						}
+						if provider == PlatformOpenAI {
+							native := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+							native.billingService, native.resolver = billing, resolver
+							err = native.RecordUsage(ctx, &OpenAIRecordUsageInput{APIKey: key, User: user, Account: in.Account, PricingAt: in.EvaluatedAt, ChannelUsageFields: fields,
+								Result: &OpenAIForwardResult{RequestID: t.Name(), Model: forward, BillingModel: in.Request.Scope.Model, UpstreamModel: in.Request.Scope.Model,
+									Usage: OpenAIUsage{InputTokens: 1000000}, Duration: time.Second, UpstreamResponseServiceTier: observedTier}})
+						} else {
+							native := newGatewayRecordUsageServiceForTest(usageRepo, userRepo, subRepo)
+							native.billingService, native.resolver = billing, resolver
+							err = native.RecordUsage(ctx, &RecordUsageInput{APIKey: key, User: user, Account: in.Account, PricingAt: in.EvaluatedAt, ChannelUsageFields: fields,
+								Result: &ForwardResult{RequestID: t.Name(), Model: forward, UpstreamModel: in.Request.Scope.Model,
+									Usage: ClaudeUsage{InputTokens: 1000000}, Duration: time.Second, UpstreamResponseServiceTier: observedTier}})
+						}
+						require.NoError(t, err)
+						require.NotNil(t, usageRepo.lastLog)
+						sale, err := strconv.ParseFloat(*quote.Components[0].Sale, 64)
+						require.NoError(t, err)
+						require.InDelta(t, sale, usageRepo.lastLog.ActualCost, 1e-12, "the protected sales price must match the original stored bill")
+						require.InDelta(t, sale, userRepo.lastAmount, 1e-12, "the quote must match the original balance deduction")
+					})
+				}
+			}
+		}
+	}
+}
+
 func newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo UsageLogRepository, billingRepo UsageBillingRepository, userRepo UserRepository, subRepo UserSubscriptionRepository) *GatewayService {
 	svc := newGatewayRecordUsageServiceForTest(usageRepo, userRepo, subRepo)
 	svc.usageBillingRepo = billingRepo
 	return svc
+}
+
+func TestRecordUsageMessagesCostGateMatchesNativeBuckets(t *testing.T) {
+	for _, scenario := range []string{"standard", "flex", "force-cache", "force-cache-flex", "cache-5m", "cache-1h", "ttl-override", "fast", "fast-standard", "fast-flex", "fast-cheap", "fast-force-cache", "fast-cache-1h"} {
+		for _, component := range []string{"input", "output", "cache_read", "cache_write"} {
+			t.Run(scenario+"/"+component, func(t *testing.T) {
+				channels, in := procurementMessagesTextFixture(t)
+				fast := strings.HasPrefix(scenario, "fast")
+				if fast {
+					channels, in = procurementMessagesTextFixture(t, "fast")
+				}
+				if scenario == "fast-cheap" {
+					multiplier := .01
+					in.Product.ModelPricing = []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformAnthropic, FastMultiplier: &multiplier}}
+				}
+				ctx := context.WithValue(t.Context(), ctxkey.Group, in.Product)
+				ctx = WithGatewayMessagesSelection(ctx, in.Request.PublicModel)
+				forced := strings.Contains(scenario, "force-cache")
+				if forced {
+					ctx = WithForceCacheBilling(ctx)
+				}
+				if scenario == "ttl-override" {
+					in.Account.Extra["cache_ttl_override_enabled"], in.Account.Extra["cache_ttl_override_target"] = true, "5m"
+				}
+				quote := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+				require.NotNil(t, quote)
+				var floor *string
+				for _, row := range quote.Components {
+					if row.Code == component {
+						floor = row.Sale
+					}
+				}
+				require.NotNil(t, floor)
+				usage := ClaudeUsage{}
+				switch component {
+				case "input":
+					usage.InputTokens = 1000
+				case "output":
+					usage.OutputTokens = 1000
+				case "cache_read":
+					usage.CacheReadInputTokens = 1000
+				case "cache_write":
+					usage.CacheCreationInputTokens = 1000
+					if scenario == "cache-1h" || scenario == "fast-cache-1h" || scenario == "ttl-override" {
+						usage.CacheCreation1hTokens = 1000
+					} else if scenario == "cache-5m" {
+						usage.CacheCreation5mTokens = 1000
+					}
+				}
+				logs, money := &openAIRecordUsageLogRepoStub{}, &openAIRecordUsageBillingRepoStub{}
+				svc := newGatewayRecordUsageServiceWithBillingRepoForTest(logs, money, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+				svc.billingService = NewBillingService(nil, channels.pricingService)
+				svc.channelService, svc.resolver = channels, NewModelPricingResolver(channels, svc.billingService)
+				result := &ForwardResult{RequestID: "native-cost-bucket", Model: in.Request.PublicModel, UpstreamModel: in.Request.PublicModel, Usage: usage}
+				if fast {
+					tier := "fast"
+					result.ServiceTier = &tier
+				}
+				if scenario == "fast-standard" {
+					result.UpstreamResponseServiceTier = "standard"
+				}
+				if scenario == "flex" || scenario == "force-cache-flex" || scenario == "fast-flex" {
+					result.UpstreamResponseServiceTier = "flex"
+				}
+				require.NoError(t, svc.RecordUsage(ctx, &RecordUsageInput{Result: result, APIKey: &APIKey{ID: 51, GroupID: &in.Product.ID, Group: in.Product}, User: &User{ID: 61}, Account: in.Account, ForceCacheBilling: forced}))
+				require.NotNil(t, logs.lastLog)
+				lower, err := strconv.ParseFloat(*floor, 64)
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, logs.lastLog.ActualCost*1000+1e-12, lower, "the cost gate must never assume a larger unit sale than RecordUsage")
+				if forced && component == "input" {
+					require.Zero(t, logs.lastLog.InputTokens)
+					require.Equal(t, 1000, logs.lastLog.CacheReadTokens)
+					require.Zero(t, lower)
+				}
+			})
+		}
+	}
+}
+
+func TestRecordUsageGeminiCostGateMatchesNativeBuckets(t *testing.T) {
+	for _, scenario := range []string{"plain", "level", "budget", "force-cache", "cheap-thinking", "zero-thinking", "context-floor", "ttl-override"} {
+		for _, component := range []string{"input", "output", "cache_read", "cache_write"} {
+			t.Run(scenario+"/"+component, func(t *testing.T) {
+				thinking := ""
+				if scenario == "level" || strings.HasSuffix(scenario, "thinking") {
+					thinking = `{"thinkingLevel":"high"}`
+				}
+				if scenario == "budget" {
+					thinking = `{"thinkingBudget":2048}`
+				}
+				channels, in, _ := procurementGeminiTextFixture(t, thinking, true)
+				if strings.HasSuffix(scenario, "thinking") {
+					factor := .01
+					if scenario == "zero-thinking" {
+						factor = 0
+					}
+					in.Product.ModelPricing = []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformGemini, ReasoningEffortMultipliers: map[string]float64{"high": factor}}}
+				}
+				if scenario == "context-floor" {
+					price := 1e-9
+					in.Product.LongContextPricingEnabled = true
+					channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, ModelPricing: []ChannelModelPricing{{Models: []string{in.Request.PublicModel}, Platform: PlatformGemini, Intervals: []PricingInterval{{MinTokens: 10, InputPrice: &price}}}}}
+					channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{in.Product.ID: PlatformGemini}))
+				}
+				if scenario == "ttl-override" {
+					in.Account.Extra["cache_ttl_override_enabled"], in.Account.Extra["cache_ttl_override_target"] = true, "5m"
+				}
+				ctx := WithGatewayGeminiSelection(context.WithValue(t.Context(), ctxkey.Group, in.Product), in.Request.PublicModel)
+				forced := scenario == "force-cache"
+				if forced {
+					ctx = WithForceCacheBilling(ctx)
+				}
+				quote := procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)(ctx, in.Account, &in.Request.Scope)
+				require.NotNil(t, quote)
+				var floor *string
+				for _, row := range quote.Components {
+					if row.Code == component {
+						floor = row.Sale
+					}
+				}
+				require.NotNil(t, floor)
+				usage := ClaudeUsage{}
+				switch component {
+				case "input":
+					usage.InputTokens = 1000
+				case "output":
+					usage.OutputTokens = 1000
+				case "cache_read":
+					usage.CacheReadInputTokens = 1000
+				case "cache_write":
+					usage.CacheCreationInputTokens = 1000
+				}
+				logs, money := &openAIRecordUsageLogRepoStub{}, &openAIRecordUsageBillingRepoStub{}
+				billing := newGatewayRecordUsageServiceWithBillingRepoForTest(logs, money, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+				billing.billingService = NewBillingService(nil, channels.pricingService)
+				billing.channelService, billing.resolver = channels, NewModelPricingResolver(channels, billing.billingService)
+				result := &ForwardResult{RequestID: "gemini-cost-bucket", Model: in.Request.PublicModel, UpstreamModel: in.Request.PublicModel, Usage: usage}
+				if in.Request.Scope.ThinkingMode == "level" {
+					result.ReasoningEffort = &in.Request.Scope.ReasoningEffort
+				}
+				require.NoError(t, billing.RecordUsage(ctx, &RecordUsageInput{Result: result, APIKey: &APIKey{ID: 51, GroupID: &in.Product.ID, Group: in.Product}, User: &User{ID: 61}, Account: in.Account, ForceCacheBilling: forced}))
+				require.NotNil(t, logs.lastLog)
+				lower, err := strconv.ParseFloat(*floor, 64)
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, logs.lastLog.ActualCost*1000+1e-12, lower, "the cost gate must not assume more revenue than the original Gemini bill")
+				if forced && component == "input" {
+					require.Zero(t, logs.lastLog.InputTokens)
+					require.Equal(t, 1000, logs.lastLog.CacheReadTokens)
+				}
+			})
+		}
+	}
 }
 
 func TestRecordUsageKeepsProviderScopedParentPricing(t *testing.T) {

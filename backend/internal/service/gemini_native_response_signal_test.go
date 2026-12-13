@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +72,106 @@ func newGeminiSignalService(contentType string, body string) *GeminiMessagesComp
 
 func geminiSignalTestRequest() []byte {
 	return []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+}
+
+func TestGeminiForwardNative_TextCompletionIsNotMerelyStreamTermination(t *testing.T) {
+	const text = "data: {\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"fixture answer\"}]}}]}\n\n"
+	const stop = "data: {\"candidates\":[{\"index\":0,\"finishReason\":\"STOP\"}]}\n\n"
+	const usage = "data: {\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":2,\"totalTokenCount\":14}}\n\n"
+	for _, tc := range []struct {
+		name, wire string
+		complete   bool
+	}{
+		{"complete", text + stop, true},
+		{"usage-tail", text + stop + usage, true},
+		{"done-marker", text + stop + "data: [DONE]\n\n", true},
+		{"crlf", strings.ReplaceAll(text+stop, "\n", "\r\n"), true},
+		{"keepalive", ": heartbeat\n\n" + text + "data: \n\n" + stop, true},
+		{"event-message", "event: message\n" + text + stop, true},
+		{"no-stop", text, false},
+		{"no-visible-text", stop, false},
+		{"empty", "", false},
+		{"thought-only", strings.Replace(text, `"text":"fixture answer"`, `"text":"private","thought":true`, 1) + stop, false},
+		{"max-tokens", text + strings.Replace(stop, "STOP", "MAX_TOKENS", 1), false},
+		{"safety", text + strings.Replace(stop, "STOP", "SAFETY", 1), false},
+		{"unknown-stop", text + strings.Replace(stop, "STOP", "FUTURE", 1), false},
+		{"secondary-stop", text + strings.Replace(stop, `"index":0`, `"index":1`, 1), false},
+		{"bad-index", text + strings.Replace(stop, `"index":0`, `"index":"0"`, 1), false},
+		{"two-candidates", text + `data: {"candidates":[{"index":0,"finishReason":"STOP"},{"index":1,"finishReason":"STOP"}]}` + "\n\n", false},
+		{"error-before-stop", text + "data: {\"error\":{\"code\":503,\"message\":\"fixture\"}}\n\n" + stop, false},
+		{"error-after-stop", text + stop + "data: {\"error\":{\"code\":503}}\n\n", false},
+		{"malformed-before-stop", text + "data: {bad\n\n" + stop, false},
+		{"malformed-tail", text + stop + "data: {bad\n\n", false},
+		{"post-stop-text", text + stop + text, false},
+		{"duplicate-stop", text + stop + stop, false},
+		{"no-frame-boundary", text + strings.TrimRight(stop, "\n"), false},
+		{"multiline-is-one-event", strings.TrimSuffix(text, "\n") + stop, false},
+		{"event-error", text + "event: error\n" + stop, false},
+		{"non-sse-tail", text + stop + "broken tail\n\n", false},
+		{"null-error-tail", text + stop + "data: {\"error\":null}\n\n", false},
+		{"json-null", text + "data: null\n\n" + stop, false},
+		{"unknown-tail", text + stop + "data: {\"future\":true}\n\n", false},
+		{"early-done", text + "data: [DONE]\n\n" + stop, false},
+		{"after-done", text + stop + "data: [DONE]\n\n" + usage, false},
+		{"signed-output", strings.Replace(text, `"text":"fixture answer"`, `"text":"fixture answer","thoughtSignature":"opaque"`, 1) + stop, true},
+		{"unknown-candidate", text + strings.Replace(stop, `"finishReason":"STOP"`, `"finishReason":"STOP","future":true`, 1), false},
+		{"unknown-content", strings.Replace(text, `"role":"model"`, `"role":"model","future":true`, 1) + stop, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Report usage in its own complete event, before any intentionally
+			// malformed/incomplete terminal bytes. No generated usage is invented.
+			wire := usage + tc.wire
+			svc := newGeminiSignalService("text/event-stream", wire)
+			c, rec := newGeminiNativeTestContext(t)
+			result, err := svc.ForwardNative(t.Context(), c, geminiSignalTestAccount(), "gemini-2.5-flash", "streamGenerateContent", true, geminiSignalTestRequest())
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, tc.complete, result.NativeTextComplete)
+			require.Equal(t, wire, rec.Body.String(), "completion evidence never rewrites the passthrough stream")
+			require.Equal(t, 12, result.Usage.InputTokens, "incomplete streams retain actual reported usage")
+			require.Equal(t, 2, result.Usage.OutputTokens)
+		})
+	}
+}
+
+type geminiTextWriteFailure struct {
+	*httptest.ResponseRecorder
+	short bool
+}
+
+func (w *geminiTextWriteFailure) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte("fixture answer")) {
+		if w.short {
+			return 0, nil
+		}
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseRecorder.Write(b)
+}
+
+func (w *geminiTextWriteFailure) WriteString(b string) (int, error) { return w.Write([]byte(b)) }
+
+func TestGeminiForwardNative_WriteFailurePreventsTextCompletion(t *testing.T) {
+	for _, short := range []bool{false, true} {
+		t.Run(fmt.Sprintf("short-%t", short), func(t *testing.T) {
+			wire := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"fixture answer\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":2}}\n\n"
+			svc := newGeminiSignalService("text/event-stream", wire)
+			router := gin.New()
+			var result *ForwardResult
+			var forwardErr error
+			router.POST("/v1beta/models/*action", func(c *gin.Context) {
+				result, forwardErr = svc.ForwardNative(c.Request.Context(), c, geminiSignalTestAccount(), "gemini-2.5-flash", "streamGenerateContent", true, geminiSignalTestRequest())
+			})
+			writer := &geminiTextWriteFailure{ResponseRecorder: httptest.NewRecorder(), short: short}
+			router.ServeHTTP(writer, httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", strings.NewReader(string(geminiSignalTestRequest()))))
+			require.NoError(t, forwardErr)
+			require.NotNil(t, result)
+			require.True(t, result.ClientDisconnect)
+			require.False(t, result.NativeTextComplete)
+			require.Equal(t, 12, result.Usage.InputTokens)
+			require.Equal(t, 2, result.Usage.OutputTokens)
+		})
+	}
 }
 
 func upstreamErrorEventsFromContext(t *testing.T, c *gin.Context) []*OpsUpstreamErrorEvent {

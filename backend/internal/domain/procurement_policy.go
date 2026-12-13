@@ -28,6 +28,50 @@ type ProcurementPolicy struct {
 	SourceGroupIDs   []int64                      `json:"source_group_ids,omitempty"`
 	EvidenceTemplate *ProcurementEvidenceTemplate `json:"evidence_template,omitempty"`
 	TextCost         string                       `json:"text_cost,omitempty"`
+	ModelBehavior    string                       `json:"model_behavior,omitempty"`
+	Cache            *ProcurementCacheRequirement `json:"cache,omitempty"`
+}
+
+// Cache thresholds apply only to a current, exact-scope synthetic observation.
+// They neither assert a supplier TTL nor predict a customer's cache hit rate.
+type ProcurementCacheRequirement struct {
+	Mode            string   `json:"mode"`
+	MinTokenHitRate *float64 `json:"min_token_hit_rate,omitempty"`
+	MinWarmRounds   *int     `json:"min_warm_rounds,omitempty"`
+}
+
+func (c *ProcurementCacheRequirement) UnmarshalJSON(raw []byte) error {
+	fields, err := procurementJSONFields(raw, []string{"mode"}, "min_token_hit_rate", "min_warm_rounds")
+	if err != nil {
+		return err
+	}
+	type contract ProcurementCacheRequirement
+	var value contract
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	if value.Mode == "not_required" && len(fields) != 1 {
+		return errors.New("disabled cache requirement must not retain thresholds")
+	}
+	if err := (*ProcurementCacheRequirement)(&value).Validate(); err != nil {
+		return err
+	}
+	*c = ProcurementCacheRequirement(value)
+	return nil
+}
+
+func (c *ProcurementCacheRequirement) Validate() error {
+	if c == nil {
+		return errors.New("cache requirement must be explicit")
+	}
+	if c.Mode == "not_required" && c.MinTokenHitRate == nil && c.MinWarmRounds == nil {
+		return nil
+	}
+	if c.Mode != "current_probe" || c.MinTokenHitRate == nil || c.MinWarmRounds == nil ||
+		math.IsNaN(*c.MinTokenHitRate) || math.IsInf(*c.MinTokenHitRate, 0) || *c.MinTokenHitRate <= 0 || *c.MinTokenHitRate > 1 || *c.MinWarmRounds < 1 || *c.MinWarmRounds > 5 {
+		return errors.New("cache requires an explicit current-probe threshold and warm-round count")
+	}
+	return nil
 }
 
 // Template versions pin the existing evidence requirements. They never
@@ -75,7 +119,7 @@ func (p ProcurementPolicy) MarshalJSON() ([]byte, error) {
 // struct decoding accepts missing bounds, case aliases and last-value wins,
 // which could turn a damaged snapshot into less restrictive admission.
 func (p *ProcurementPolicy) UnmarshalJSON(raw []byte) error {
-	fields, err := procurementJSONFields(raw, []string{"version", "revision", "min_rate", "max_rate"}, "sources", "buckets", "quality", "availability", "source_group_ids", "evidence_template", "text_cost")
+	fields, err := procurementJSONFields(raw, []string{"version", "revision", "min_rate", "max_rate"}, "sources", "buckets", "quality", "availability", "source_group_ids", "evidence_template", "text_cost", "model_behavior", "cache")
 	if err != nil {
 		return err
 	}
@@ -91,7 +135,7 @@ func (p *ProcurementPolicy) UnmarshalJSON(raw []byte) error {
 	if err := policy.ValidateDraft(); err != nil {
 		return err
 	}
-	if policy.Version == 1 && fields["sources"] != nil || policy.Version < 3 && fields["buckets"] != nil || policy.Version < 4 && fields["quality"] != nil || policy.Version < 5 && fields["availability"] != nil || policy.Version < 6 && fields["source_group_ids"] != nil || policy.Version >= 6 && fields["source_group_ids"] == nil || policy.Version < 7 && fields["evidence_template"] != nil || policy.Version < 8 && fields["text_cost"] != nil {
+	if policy.Version == 1 && fields["sources"] != nil || policy.Version < 3 && fields["buckets"] != nil || policy.Version < 4 && fields["quality"] != nil || policy.Version < 5 && fields["availability"] != nil || policy.Version < 6 && fields["source_group_ids"] != nil || policy.Version >= 6 && fields["source_group_ids"] == nil || policy.Version < 7 && fields["evidence_template"] != nil || policy.Version < 8 && fields["text_cost"] != nil || policy.Version < 9 && fields["model_behavior"] != nil || policy.Version < 10 && fields["cache"] != nil {
 		return errors.New("procurement fields do not match the policy version")
 	}
 	*p = policy
@@ -219,11 +263,18 @@ func procurementBound(value *string) (*big.Rat, error) {
 }
 
 func (p *ProcurementPolicy) ValidateDraft() error {
-	if p == nil || p.Version < 1 || p.Version > 8 || p.Revision < 0 || p.Revision > MaxProcurementPolicyRevision {
+	if p == nil || p.Version < 1 || p.Version > 10 || p.Revision < 0 || p.Revision > MaxProcurementPolicyRevision {
 		return errors.New("invalid procurement policy version or revision")
+	}
+	if p.Version < 10 && p.Cache != nil || p.Version >= 10 && p.Cache.Validate() != nil {
+		return errors.New("cache requirement does not match the policy version")
 	}
 	if p.Version < 8 && p.TextCost != "" || p.Version >= 8 && p.TextCost != "not_required" && p.TextCost != "required" {
 		return errors.New("text cost requirement does not match the policy version")
+	}
+	if p.Version < 9 && p.ModelBehavior != "" || p.Version >= 9 && p.ModelBehavior != "not_required" && p.ModelBehavior != "answer_fingerprint" ||
+		p.ModelBehavior == "answer_fingerprint" && p.Quality != "current_answer" {
+		return errors.New("model behavior requires an explicit version 9 mode and current answer evidence")
 	}
 	if p.Version == 1 && p.Sources != nil || p.Version >= 2 && p.Sources == nil {
 		return errors.New("procurement source contract does not match its version")
@@ -314,6 +365,18 @@ func (p *ProcurementPolicy) Clone() *ProcurementPolicy {
 		return nil
 	}
 	next := *p
+	if p.Cache != nil {
+		cache := *p.Cache
+		if cache.MinTokenHitRate != nil {
+			value := *cache.MinTokenHitRate
+			cache.MinTokenHitRate = &value
+		}
+		if cache.MinWarmRounds != nil {
+			value := *cache.MinWarmRounds
+			cache.MinWarmRounds = &value
+		}
+		next.Cache = &cache
+	}
 	if p.EvidenceTemplate != nil {
 		value := *p.EvidenceTemplate
 		next.EvidenceTemplate = &value
@@ -403,6 +466,10 @@ type ProcurementSourceSnapshot struct {
 	PolicyRevision int64   `json:"policy_revision"`
 	GroupIDs       []int64 `json:"group_ids"`
 	AccountIDs     []int64 `json:"account_ids"`
+	// AccountSourceGroups maps an approved account to the sorted source groups
+	// that contain it. Local-only (never serialized) so the regional contract is
+	// unchanged; nil means unavailable and disables same-source failover order.
+	AccountSourceGroups map[int64][]int64 `json:"-"`
 }
 
 func (s *ProcurementSourceSnapshot) UnmarshalJSON(raw []byte) error {
@@ -424,6 +491,12 @@ func (s *ProcurementSourceSnapshot) Clone() *ProcurementSourceSnapshot {
 	}
 	next := *s
 	next.GroupIDs, next.AccountIDs = slices.Clone(s.GroupIDs), slices.Clone(s.AccountIDs)
+	if s.AccountSourceGroups != nil {
+		next.AccountSourceGroups = make(map[int64][]int64, len(s.AccountSourceGroups))
+		for id, groups := range s.AccountSourceGroups {
+			next.AccountSourceGroups[id] = slices.Clone(groups)
+		}
+	}
 	return &next
 }
 
@@ -441,6 +514,16 @@ func (s *ProcurementSourceSnapshot) ValidateFor(groupID int64, p *ProcurementPol
 	for i, id := range s.AccountIDs {
 		if id < 1 || id > MaxProcurementPolicyRevision || i > 0 && id <= s.AccountIDs[i-1] {
 			return errors.New("invalid procurement source members")
+		}
+	}
+	for id, groups := range s.AccountSourceGroups {
+		if _, ok := slices.BinarySearch(s.AccountIDs, id); !ok || len(groups) == 0 {
+			return errors.New("invalid procurement source membership map")
+		}
+		for i, g := range groups {
+			if !slices.Contains(s.GroupIDs, g) || i > 0 && g <= groups[i-1] {
+				return errors.New("invalid procurement source membership map")
+			}
 		}
 	}
 	return nil

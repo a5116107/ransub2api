@@ -178,6 +178,7 @@ func TestToolCallEvidenceLifetimeFrozenWindow(t *testing.T) {
 			plan := &ScheduledTestPlan{AccountID: 91, ModelID: "fixture-model", UpdatedAt: version, PelicanConfig: &cfg}
 			recordToolCallRoute(plan, result)
 			require.NotNil(t, result.QualityRouteEvidence)
+			require.Equal(t, 1, result.QualityRouteEvidence.Version, "persisting a legacy sample must not promote its proof version")
 			require.True(t, result.QualityRouteEvidence.MatchesResult(result))
 			if seconds == 0 {
 				legacyProbe := `{"scope":{"version":1,"template":"add_numbers_v1","model":"wire-model","protocol":"responses_http","reasoning_effort":"low","stream":true,"max_output_tokens":512},"rule_version":"2026-11-29T00:00:00.123Z","version":1,"status":"pass","reason":"completed","protocol":"responses_http","model":"wire-model","token_budget":1024,"observed_tokens":24,"arguments_verified":true,"result_verified":true,"rounds":[]}`
@@ -390,11 +391,14 @@ func TestToolCallProbeMonitoringBudgetAndQueue(t *testing.T) {
 }
 
 func TestToolCallPhysicalScopeAndPrivateBinding(t *testing.T) {
-	for _, scenario := range []string{"native", "mapped", "synthetic", "rewrite_body", "extra_identity", "redirect_chain"} {
+	for _, scenario := range []string{"native", "mapped", "synthetic", "rewrite_body", "extra_identity", "redirect_chain", "same_group", "rewrite_group", "remove_group", "mutate_group_in_place", "mutate_target_in_place", "mutate_method_in_place", "mutate_host_in_place"} {
 		t.Run(scenario, func(t *testing.T) {
 			calls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
+				if strings.Contains(scenario, "group") {
+					require.Equal(t, "2", r.Header.Get(APIKeyGroupHeader))
+				}
 				_, _ = io.Copy(io.Discard, r.Body)
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = io.WriteString(w, toolProbeWire(calls, toolProbeUsage))
@@ -416,10 +420,41 @@ func TestToolCallPhysicalScopeAndPrivateBinding(t *testing.T) {
 					response.Request = response.Request.Clone(req.Context())
 					response.Request.Response = &http.Response{StatusCode: 307}
 				}
+				if response != nil {
+					switch scenario {
+					case "rewrite_group", "remove_group":
+						response.Request = response.Request.Clone(req.Context())
+						for name := range response.Request.Header {
+							if strings.EqualFold(name, APIKeyGroupHeader) {
+								delete(response.Request.Header, name)
+							}
+						}
+						if scenario != "remove_group" {
+							response.Request.Header.Set(APIKeyGroupHeader, "3")
+						}
+					case "mutate_group_in_place":
+						for name := range req.Header {
+							if strings.EqualFold(name, APIKeyGroupHeader) {
+								delete(req.Header, name)
+							}
+						}
+						req.Header.Set(APIKeyGroupHeader, "3")
+					case "mutate_target_in_place":
+						req.URL.Path = "/other/responses"
+					case "mutate_method_in_place":
+						req.Method = http.MethodPut
+					case "mutate_host_in_place":
+						req.Host = "other.example.test"
+					}
+				}
 				return response, err
 			}}
 			account := &Account{ID: 91, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
 				Credentials: map[string]any{"base_url": server.URL, "api_key": "fixture-key"}, Extra: map[string]any{"api_protocol": "responses"}}
+			if strings.Contains(scenario, "group") {
+				account.Credentials[credKeyHeaderOverrideEnabled] = true
+				account.Credentials[credKeyHeaderOverrides] = map[string]any{APIKeyGroupHeader: "2"}
+			}
 			if scenario == "extra_identity" {
 				account.Credentials[credKeyHeaderOverrideEnabled] = true
 				account.Credentials[credKeyHeaderOverrides] = map[string]any{"OpenAI-Project": "unconfirmed-project"}
@@ -435,7 +470,7 @@ func TestToolCallPhysicalScopeAndPrivateBinding(t *testing.T) {
 			require.NoError(t, err)
 			recordQualityMeasurement(plan, result)
 			require.Nil(t, result.PelicanConfig.QualityMeasurement)
-			if scenario != "native" && scenario != "mapped" {
+			if scenario != "native" && scenario != "mapped" && scenario != "same_group" {
 				require.Nil(t, result.PelicanConfig.ToolCallResult.Scope, "unproven request/body/identity cannot grant source scope")
 				require.Nil(t, result.QualityRouteEvidence)
 				return
@@ -447,6 +482,7 @@ func TestToolCallPhysicalScopeAndPrivateBinding(t *testing.T) {
 			require.NotNil(t, result.QualityRouteEvidence)
 			require.True(t, result.QualityRouteEvidence.MatchesResult(result))
 			copy := *result
+			require.Equal(t, QualityRouteEvidenceVersion, result.QualityRouteEvidence.Version)
 			copy.StartedAt, copy.FinishedAt = result.StartedAt.UTC(), result.FinishedAt.UTC()
 			require.True(t, result.QualityRouteEvidence.MatchesResult(&copy), "database timezone normalization preserves the frozen binding")
 			for _, state := range []string{"matching", "paused", "rule_changed", "route_changed", "unknown"} {

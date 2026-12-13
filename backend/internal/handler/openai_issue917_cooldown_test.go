@@ -179,7 +179,7 @@ func TestIssue917ResponsesCooldown(t *testing.T) {
 					t.Cleanup(provider.Close)
 					target, parseErr := url.Parse(provider.URL)
 					require.NoError(t, parseErr)
-					upstream := &anthropic413HTTPUpstream{client: provider.Client(), target: target}
+					upstream := &loopbackAccountHTTPUpstream{client: provider.Client(), target: target}
 					accounts := make([]*service.Account, 0, 2)
 					for i, credential := range []string{"fixture-failing", "fixture-healthy"} {
 						account := &service.Account{

@@ -27,8 +27,9 @@ type ScheduledTestRunnerService struct {
 	judgeQuality   func(context.Context, int64, *PelicanTestConfig, string) *QualityJudgment
 	runPelican     func(context.Context, int64, string, *PelicanTestConfig) (*ScheduledTestResult, error)
 	// groupTests runs the Pelican group tests on the same tick; nil disables them.
-	groupTests   *PelicanGroupTestService
-	candyMonitor *ChannelMonitorV2CandyService
+	groupTests            *PelicanGroupTestService
+	candyMonitor          *ChannelMonitorV2CandyService
+	membershipMaintenance func(context.Context) error
 
 	qualityTrigger *quality5xxTrigger
 	triggerCancel  context.CancelFunc
@@ -261,6 +262,9 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 		return false
 	}
 	ctx = context.WithValue(withAutomaticMonitoringProbe(ctx), qualityProbeContextKey{}, true)
+	if !plan.ManualQualityRun && plan.TriggerSource != AvailabilityCoverageSource {
+		ctx = withScheduledMonitoringProbeOrder(ctx, plan.NextRunAt, plan.LastRunAt, plan.CreatedAt)
+	}
 	// Background plans do not run under the HTTP recovery middleware.
 	defer func() {
 		if recover() != nil {
@@ -297,7 +301,7 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	claimedPlan, claimedNext := *plan, nextRun
 	claimedPlan.NextRunAt = &claimedNext
 	var retryAt time.Time
-	started := false
+	saved := false
 	defer func() {
 		finished := time.Now()
 		next, err := computeNextRun(plan.CronExpression, finished)
@@ -308,11 +312,11 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 			next = retryAt
 		}
 		var finishedAt *time.Time
-		if started {
+		if saved {
 			finishedAt = &finished
 		} else if plan.NextRunAt != nil {
-			// A local stop may race the claim. No adapter ran, so return the
-			// nominal due round instead of consuming it without a result.
+			// A local stop or failed result write leaves no durable observation.
+			// Release this lease without consuming the nominal due round.
 			next = *plan.NextRunAt
 		}
 		finishCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -324,7 +328,6 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 	if ctx.Err() != nil || monitoringProbeDispatchStopped(ctx) {
 		return false
 	}
-	started = true
 	result, err := s.accountTestSvc.RunTestBackground(ctx, plan.AccountID, plan.ModelID)
 	if err != nil {
 		stopMonitoringProbeDispatch(ctx, monitoringProbeDeferral(err, time.Now()))
@@ -364,6 +367,7 @@ func (s *ScheduledTestRunnerService) runOnePlan(ctx context.Context, plan *Sched
 // database claim per connection. Configuration edits, competing claims,
 // cancellation and unattributed failures stop the remaining batch.
 func (s *ScheduledTestRunnerService) runAvailabilityCoverage(ctx context.Context, plan *ScheduledTestPlan) {
+	ctx = WithMonitoringProbeOrder(ctx, time.Time{}, time.Time{})
 	if plan.AvailabilityProbeConnectionID == "" || plan.AvailabilityCoverageStop || plan.NextRunAt == nil {
 		return
 	}
@@ -416,6 +420,16 @@ func (s *ScheduledTestRunnerService) tryRecoverAccount(ctx context.Context, acco
 // Maintenance precedes native plan discovery and shares this runner's lifecycle.
 // A failed maintenance pass leaves original plans and ordinary detection intact.
 func (s *ScheduledTestRunnerService) reconcileSharedMonitoring(parent context.Context) {
+	if s.membershipMaintenance != nil {
+		// Procurement v5 may need 45s for one product; reserve five seconds
+		// for the repository to persist a failed attempt and advance the queue.
+		ctx, cancel := context.WithTimeout(parent, 50*time.Second)
+		err := s.membershipMaintenance(ctx)
+		cancel()
+		if err != nil && parent.Err() == nil {
+			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] automatic membership maintenance incomplete; final-send checks remain active")
+		}
+	}
 	if maintainer, ok := s.planRepo.(ProcurementSharedMonitoringMaintainer); ok {
 		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()

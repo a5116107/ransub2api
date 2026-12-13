@@ -1,16 +1,15 @@
 <template>
   <component :is="embedded ? 'div' : AppLayout">
     <div class="min-w-0 space-y-5">
-      <header class="flex flex-wrap items-start justify-between gap-3"><div><h1 class="text-2xl font-semibold">{{ t('upstreamOps.overviewTitle') }}</h1><p class="mt-2 text-sm text-gray-500">{{ t('upstreamOps.description') }}</p></div><button class="btn btn-secondary" data-testid="refresh-operations" :disabled="loading" @click="load">{{ t('upstreamOps.refresh') }}</button></header>
+      <header class="flex flex-wrap items-start justify-between gap-3"><div><h1 class="text-2xl font-semibold">{{ t('upstreamOps.overviewTitle') }}</h1><p class="mt-2 text-sm text-gray-500">{{ t('upstreamOps.description') }}</p></div><button v-if="activeTab !== 'configuration'" class="btn btn-secondary" data-testid="refresh-operations" :disabled="loading" @click="load">{{ t('upstreamOps.refresh') }}</button></header>
       <SmartOpsNav v-if="!embedded" />
-      <slot />
       <section class="card space-y-3 p-4" data-testid="workbench-nav">
         <p class="text-xs leading-5 text-gray-600 dark:text-gray-300">{{ t('upstreamOps.workbench.pipelineBanner') }}</p>
         <div class="flex flex-wrap gap-2" role="tablist" :aria-label="t('upstreamOps.workbench.tabs.label')">
-          <button v-for="tab in workbenchTabs" :key="tab" type="button" role="tab" :aria-selected="activeTab === tab" :data-testid="`workbench-tab-${tab}`" class="btn text-xs" :class="activeTab === tab ? 'btn-primary' : 'btn-secondary'" @click="activeTab = tab">{{ t(`upstreamOps.workbench.tabs.${tab}`) }}</button>
+          <button v-for="tab in workbenchTabs" :key="tab" type="button" role="tab" :aria-selected="activeTab === tab" :data-testid="`workbench-tab-${tab}`" class="btn text-xs" :class="activeTab === tab ? 'btn-primary' : 'btn-secondary'" @click="selectView(tab)">{{ t(`upstreamOps.workbench.tabs.${tab}`) }}</button>
         </div>
       </section>
-      <dl v-if="snapshot && !error" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="workbench-overview">
+      <dl v-if="activeTab !== 'configuration' && snapshot && !error" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-testid="workbench-overview">
         <div class="card space-y-1 p-4" data-testid="workbench-kpi-sites">
           <dt class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.sitesTitle') }}</dt>
           <dd class="text-2xl font-semibold tabular-nums">{{ number(snapshot.usage.catalog_total ?? snapshot.usage.catalog?.length ?? 0, 0) }}</dd>
@@ -32,6 +31,28 @@
           <p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.kpi.qualitySub', { passed: number(snapshot.quality?.status === 'ready' ? snapshot.quality.data?.summary?.passed : null, 0), degraded: number(snapshot.quality?.status === 'ready' ? snapshot.quality.data?.summary?.degraded : null, 0), errors5xx: number(snapshot.errors?.status === 'ready' ? snapshot.errors.data?.upstream_5xx : null, 0) }) }}</p>
         </div>
       </dl>
+      <section v-if="showSection('overview')" class="card space-y-3 p-4" data-testid="supply-overview">
+        <div class="flex flex-wrap items-start justify-between gap-2"><div><h2 class="font-semibold">{{ t('upstreamOps.supply.title') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.supply.description') }}</p></div><p v-if="supply" class="text-xs text-gray-500">{{ t('upstreamOps.supply.observedAt', { at: supply.observed_at }) }}</p></div>
+        <p v-if="supplyError" role="alert" class="text-sm text-red-600">{{ supplyError }}</p>
+        <template v-else-if="supply">
+          <dl class="grid grid-cols-2 gap-3 sm:grid-cols-5" data-testid="supply-counts"><div v-for="s in SUPPLY_STATES" :key="s"><dt class="text-xs text-gray-500">{{ t(`upstreamOps.supply.states.${s}`) }}</dt><dd class="text-xl font-semibold tabular-nums" :data-testid="`supply-count-${s}`">{{ supply.counts[s] ?? 0 }}</dd></div></dl>
+          <p v-if="supply.failed_product_ids?.length" role="alert" class="text-xs text-amber-700" data-testid="supply-failed">{{ t('upstreamOps.supply.failed', { ids: supply.failed_product_ids.join(', ') }) }}</p>
+          <p v-if="!supply.lines.length" class="text-sm text-gray-500">{{ t('upstreamOps.supply.empty') }}</p>
+          <div v-for="(line, li) in supply.lines" :key="li" class="space-y-2" data-testid="supply-line">
+            <h3 class="text-sm font-medium">{{ t('upstreamOps.supply.line', { platform: line.platform, range: lineRange(line) }) }}<span v-if="line.no_sources" class="ml-2 text-xs text-amber-700">{{ t('upstreamOps.supply.noSources') }}</span></h3>
+            <ul class="divide-y text-sm dark:divide-dark-700"><li v-for="row in line.rows" :key="`${row.product_id}-${row.account_id}-${row.public_model}`"><button type="button" class="flex w-full flex-wrap gap-3 p-2 text-left hover:bg-gray-50 dark:hover:bg-dark-800" data-testid="supply-row" @click="supplyRow = row"><span :data-testid="`supply-state-${row.state}`" class="font-medium">{{ t(`upstreamOps.supply.states.${row.state}`) }}</span><span>#{{ row.account_id }}</span><span>{{ row.public_model }}</span><span class="tabular-nums">{{ row.effective_rate ?? t('upstreamOps.unknown') }}</span></button></li></ul>
+          </div>
+        </template>
+      </section>
+      <BaseDialog :show="!!supplyRow" placement="right" width="normal" :close-on-click-outside="true" :title="supplyRow ? t('upstreamOps.supply.drawerTitle', { account: supplyRow.account_id }) : ''" @close="supplyRow = null">
+        <dl v-if="supplyRow" class="space-y-2 text-sm" data-testid="supply-drawer">
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.reason') }}</dt><dd>{{ t(`upstreamOps.supply.states.${supplyRow.state}`) }} · {{ supplyRow.reason ?? t('upstreamOps.supply.noReason') }}</dd></div>
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.product') }}</dt><dd>#{{ supplyRow.product_id }}</dd></div>
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.model') }}</dt><dd>{{ supplyRow.public_model }}</dd></div>
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.rate') }}</dt><dd>{{ supplyRow.effective_rate ?? t('upstreamOps.unknown') }}</dd></div>
+          <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.supply.validUntil') }}</dt><dd>{{ supplyRow.valid_until ?? t('upstreamOps.unknown') }}</dd></div>
+        </dl>
+      </BaseDialog>
       <section v-if="showSection('inventory')" class="min-w-0 space-y-3" data-testid="workbench-stage-inventory">
         <slot />
         <div class="px-1"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.inventoryTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.inventoryDesc') }}</p></div>
@@ -39,9 +60,11 @@
       </section>
       <section v-if="showSection('products')" class="min-w-0 space-y-4" data-testid="workbench-stage-products">
         <div class="px-1"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.productsTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.productsDesc') }}</p></div>
-        <ProcurementProductImpact />
+        <ProcurementProductImpact :initial-product="inspectedProduct" />
         <ProcurementCatalogManager />
       </section>
+      <ProcurementSupplyIssues v-if="showSection('issues')" @inspect="inspectProduct" />
+      <ChannelConfiguration v-if="activeTab === 'configuration'" />
       <template v-if="showSection('overview') || showSection('diagnostics')">
         <div class="px-1">
           <h2 class="text-base font-semibold">{{ t(showSection('overview') ? 'upstreamOps.workbench.stages.overviewTitle' : 'upstreamOps.workbench.stages.diagnosticsTitle') }}</h2>
@@ -70,22 +93,59 @@
           <section class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.discovery') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.discoveryNote') }}</p><div class="flex flex-wrap gap-2"><button v-for="c in snapshot.usage.catalog" :key="c.key" class="btn btn-secondary max-w-full break-all" @click="selectUpstream(c.key)">{{ c.name }} · {{ c.accounts }}</button></div><p class="text-xs">{{ applied.page }} · {{ snapshot.usage.catalog_total }}</p></section>
           <section v-if="applied.upstream || applied.account_id" class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.currentMembers') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.memberNote') }}</p><div class="flex flex-wrap gap-2"><button v-for="a in snapshot.usage.members" :key="a.id" class="btn btn-secondary" data-testid="member-drill" @click="selectAccount(a.id)">{{ a.name }} #{{ a.id }}</button></div><p class="text-xs">{{ applied.page }} · {{ snapshot.usage.member_total }}</p></section>
           <section class="card p-4" data-testid="upstream-summary"><h2>{{ t('upstreamOps.summary') }}</h2><p>{{ t('upstreamOps.requests') }} {{ snapshot.usage.summary.requests }} · {{ t('upstreamOps.unknownUpstream') }} {{ snapshot.usage.summary.unknown_upstream_requests }}</p></section>
+          <section class="card min-w-0 space-y-3 p-4" data-testid="upstream-source-usage" aria-labelledby="upstream-source-usage-title">
+            <div class="flex flex-wrap items-center justify-between gap-2"><h2 id="upstream-source-usage-title" class="font-semibold">{{ t('upstreamOps.sourceUsage.title') }}</h2><span v-if="snapshot.source_usage?.data" class="text-xs text-gray-500">{{ t('upstreamOps.sourceUsage.total', { count: number(snapshot.source_usage.data.total, 0) }) }}</span></div>
+            <p class="text-xs leading-5 text-gray-500">{{ t('upstreamOps.sourceUsage.scope') }}</p>
+            <p v-if="!snapshot.source_usage" role="status" class="text-sm text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unavailable') }}</p>
+            <p v-else-if="snapshot.source_usage.status !== 'ready' || !snapshot.source_usage.data" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t('upstreamOps.queryFailed') }}</p>
+            <p v-else-if="!snapshot.source_usage.data.rows.length" class="text-sm text-gray-500" data-testid="source-usage-empty">{{ t('upstreamOps.sourceUsage.empty') }}</p>
+            <div v-else class="overflow-x-auto" tabindex="0" :aria-label="t('upstreamOps.sourceUsage.table')">
+              <table class="w-full min-w-[920px] text-left text-sm" data-testid="source-usage-table">
+                <caption class="sr-only">{{ t('upstreamOps.sourceUsage.table') }}</caption>
+                <thead><tr class="border-b text-xs text-gray-500 dark:border-dark-700">
+                  <th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.account') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.supplierGroup') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.public') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.upstreamModel') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.tier') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.requests') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.input') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.output') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.cacheRead') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.cacheWrite') }}</th><th scope="col" class="p-2">{{ t('upstreamOps.sourceUsage.latest') }}</th>
+                </tr></thead>
+                <tbody><tr v-for="row in snapshot.source_usage.data.rows" :key="sourceUsageKey(row)" class="border-t align-top dark:border-dark-700" data-testid="source-usage-row">
+                  <td class="max-w-48 break-words p-2">{{ row.account_current_name || '' }} <span class="text-xs text-gray-500">#{{ row.account_id }}</span></td>
+                  <td class="max-w-44 break-words p-2" data-testid="source-usage-supplier-group">
+                    <template v-if="row.supplier_group_status === 'verified' && row.supplier_group_id && row.supplier_site_ref && row.supplier_provider_id">
+                      {{ t('upstreamOps.sourceUsage.groupNumber', { id: row.supplier_group_id }) }}
+                      <span class="block text-xs text-gray-500">{{ row.supplier_current_name
+                        ? t('upstreamOps.sourceUsage.siteName', { name: row.supplier_current_name, id: row.supplier_provider_id })
+                        : t('upstreamOps.sourceUsage.historicalSite', { id: row.supplier_provider_id, ref: row.supplier_site_ref.slice(0, 12) }) }}</span>
+                    </template>
+                    <span v-else-if="row.supplier_group_status === 'conflict'" class="text-red-600 dark:text-red-400">{{ t('upstreamOps.sourceUsage.groupConflict') }}</span>
+                    <span v-else class="text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.groupPending') }}</span>
+                  </td>
+                  <td class="max-w-40 break-words p-2">{{ row.requested_model ?? t('upstreamOps.unknown') }}<span v-if="row.unknown_requested_model_requests" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unknownRows', { count: number(row.unknown_requested_model_requests, 0) }) }}</span></td>
+                  <td class="max-w-40 break-words p-2">{{ row.upstream_model ?? t('upstreamOps.unknown') }}<span v-if="row.unknown_upstream_model_requests" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unknownRows', { count: number(row.unknown_upstream_model_requests, 0) }) }}</span></td>
+                  <td class="break-words p-2">{{ row.service_tier ?? t('upstreamOps.unknown') }}<span v-if="row.unknown_service_tier_requests" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('upstreamOps.sourceUsage.unknownRows', { count: number(row.unknown_service_tier_requests, 0) }) }}</span></td>
+                  <td class="p-2 tabular-nums">{{ number(row.requests, 0) }}</td><td class="p-2 tabular-nums">{{ number(row.input_tokens, 0) }}</td><td class="p-2 tabular-nums">{{ number(row.output_tokens, 0) }}</td><td class="p-2 tabular-nums">{{ number(row.cache_read_tokens, 0) }}</td><td class="p-2 tabular-nums">{{ number(row.cache_creation_tokens, 0) }}</td><td class="max-w-40 break-words p-2 text-xs text-gray-500">{{ row.latest_sample_at ?? t('upstreamOps.unknown') }}</td>
+                </tr></tbody>
+              </table>
+            </div>
+            <p v-if="hasSourceUsageRows()" class="text-xs text-gray-500" data-testid="source-usage-pagination">{{ t('upstreamOps.sourceUsage.page', { page: applied.page, total: number(sourceUsageTotal(), 0) }) }}</p>
+          </section>
           <UpstreamLineCards :snapshot="snapshot" :read-elapsed-ms="readElapsedMs" @select="selectAccount" @edit="openAccountEditor" @configure="openPriceAuthorization" />
           <section v-if="snapshot.usage.capacity" class="card space-y-2 p-4"><h2 class="font-semibold">{{ t('upstreamOps.capacity') }}</h2><p>{{ t('upstreamOps.account') }} {{ snapshot.usage.capacity.accounts }} · {{ t('upstreamOps.schedulable') }} {{ snapshot.usage.capacity.schedulable }} · {{ t('upstreamOps.concurrency') }} {{ snapshot.usage.capacity.configured_concurrency }}</p><p class="text-xs text-gray-500">{{ t('upstreamOps.capacityNote') }}</p></section>
         </template>
         <nav class="flex flex-wrap items-center gap-3" :aria-label="t('upstreamOps.lines.pagination')" data-testid="operations-pagination">
           <button class="btn btn-secondary" data-testid="operations-previous" :disabled="loading || applied.page <= 1" @click="page(-1)">{{ t('upstreamOps.previous') }}</button>
           <span class="text-sm">{{ t('upstreamOps.lines.page', { page: applied.page, total: snapshot.usage.member_total ?? 0 }) }}</span>
-          <button class="btn btn-secondary" data-testid="operations-next" :disabled="loading || applied.page * applied.page_size >= Math.max(snapshot.usage.member_total || 0, snapshot.usage.total, snapshot.usage.catalog_total || 0, snapshot.quality.data?.total || 0, snapshot.raw_cache?.data?.total || 0, snapshot.attempts?.data?.total || 0)" @click="page(1)">{{ t('upstreamOps.next') }}</button>
+          <button class="btn btn-secondary" data-testid="operations-next" :disabled="loading || applied.page * applied.page_size >= Math.max(snapshot.usage.member_total || 0, snapshot.usage.total, snapshot.usage.catalog_total || 0, snapshot.source_usage?.data?.total || 0, snapshot.quality.data?.total || 0, snapshot.raw_cache?.data?.total || 0, snapshot.attempts?.data?.total || 0)" @click="page(1)">{{ t('upstreamOps.next') }}</button>
         </nav>
         <template v-if="showSection('diagnostics')">
-          <div v-if="activeTab === 'all'" class="px-1 pt-2"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.diagnosticsTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.diagnosticsDesc') }}</p></div>
-          <details class="card space-y-4 p-4" data-testid="operations-diagnostics"><summary class="cursor-pointer font-semibold">{{ t('upstreamOps.lines.aggregateDetails') }}</summary>
+          <details class="card space-y-4 p-4" data-testid="operations-diagnostics">
+            <summary class="flex cursor-pointer flex-wrap items-center gap-2">
+              <span class="font-semibold">{{ t('upstreamOps.workbench.stages.diagnosticsTitle') }}</span>
+              <span class="text-sm text-gray-500">{{ t('upstreamOps.workbench.stages.diagnosticsDesc') }}</span>
+            </summary>
+            <div class="space-y-4 pt-3">
+          <h2 class="font-semibold">{{ t('upstreamOps.lines.aggregateDetails') }}</h2>
           <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="font-semibold">{{ t('upstreamOps.compare') }} · {{ t(`upstreamOps.${applied.dimension}`) }}</h2><button class="btn btn-secondary" @click="overview">{{ t('upstreamOps.overview') }}</button></div>
           <p v-if="!snapshot.usage.rows.length">{{ t('upstreamOps.empty') }}</p>
           <div v-else class="overflow-x-auto"><table class="w-full min-w-[1000px] text-left text-sm"><thead><tr><th class="p-2">{{ t(`upstreamOps.${applied.dimension}`) }}</th><th v-for="key in amountKeys" :key="key" class="p-2">{{ t(`upstreamOps.${key}`) }}</th><th>P50 / P90 / P95 (ms)</th><th>{{ t('upstreamOps.duration') }}</th></tr></thead><tbody><tr v-for="row in snapshot.usage.rows" :key="row.key" class="border-t dark:border-dark-700"><td class="max-w-80 break-all p-2"><button v-if="applied.dimension !== 'model'" class="text-primary-600 underline" data-testid="drill-row" @click="drill(row)">{{ row.name }}</button><span v-else>{{ row.name }}</span></td><td v-for="key in amountKeys" :key="key" class="p-2">{{ key === 'requests' ? row.requests : formatMetric(row,key) }}</td><td>{{ number(row.p50_ms, 0) }} / {{ number(row.p90_ms, 0) }} / {{ number(row.p95_ms, 0) }}<span class="block text-xs">{{ t('upstreamOps.samples') }} {{ row.samples }} / {{ t('upstreamOps.unknown') }} {{ row.unknown_samples }}</span></td><td>{{ number(row.duration_p90_ms,0) }}</td></tr></tbody></table></div>
           <p class="text-xs text-gray-500">{{ t('upstreamOps.latencyNote') }}</p>
-        </details>
         <section v-if="snapshot.attempts" class="card min-w-0 space-y-4 p-4" data-testid="upstream-attempts" aria-labelledby="upstream-attempts-title">
           <h2 id="upstream-attempts-title" class="font-semibold">{{ t('upstreamOps.attempts.title') }}</h2>
           <p class="text-xs leading-5 text-gray-500">{{ t('upstreamOps.attempts.scope') }}</p>
@@ -186,6 +246,8 @@
         </section>
         <section class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.quality') }}</h2><p class="text-sm text-gray-500">{{ t('upstreamOps.qualityNote') }}</p><p v-if="snapshot.quality.status !== 'ready'" role="alert">{{ snapshot.quality.error }}</p><template v-else-if="snapshot.quality.data"><p>{{ t('upstreamOps.rounds') }} {{ snapshot.quality.data.summary.rounds }} · {{ t('upstreamOps.passed') }} {{ snapshot.quality.data.summary.passed }} · {{ t('upstreamOps.degraded') }} {{ snapshot.quality.data.summary.degraded }} · {{ t('upstreamOps.inconclusive') }} {{ snapshot.quality.data.summary.inconclusive }}</p><div class="overflow-x-auto"><table class="w-full min-w-[650px] text-left text-sm"><tbody><tr v-for="round in snapshot.quality.data.rows" :key="round.id"><td class="p-2">#{{ round.account_id }}</td><td>{{ round.measured_model }}</td><td>{{ round.observed_at }}</td><td><QualityRoundAssessment :round="round" :queried-at="snapshot.quality.queried_at" /></td><td><a class="underline text-primary-600" :href="`/admin/account-quality?plan_id=${round.plan_id}`">{{ t('upstreamOps.plan') }} #{{ round.plan_id }}</a></td></tr></tbody></table></div><p class="text-xs">{{ t('upstreamOps.pageScope') }} {{ applied.page }} · {{ snapshot.quality.data.total }}</p></template><a class="text-primary-600 underline" href="/admin/account-quality">{{ t('upstreamOps.quality') }}</a></section>
         <section class="card space-y-3 p-4"><h2 class="font-semibold">{{ t('upstreamOps.errors') }}</h2><p class="text-sm text-gray-500">{{ t('upstreamOps.errorNote') }}</p><p v-if="snapshot.errors.status !== 'ready'" role="alert">{{ snapshot.errors.error }}</p><template v-else-if="snapshot.errors.data"><p>{{ t('upstreamOps.errorRecords') }} {{ snapshot.errors.data.records }} · 5xx {{ snapshot.errors.data.upstream_5xx }}</p><p v-for="(row, i) in snapshot.errors.data.rows" :key="i" class="text-sm">{{ row.error_type }} / {{ row.error_phase }} / {{ row.status_code }}: {{ row.records }}</p></template><a class="text-primary-600 underline" href="/admin/ops">{{ t('upstreamOps.errors') }}</a></section>
+            </div>
+          </details>
         </template>
       </template>
       <p v-if="editorLoading" role="status">{{ t('common.loading') }}</p><p v-if="editorError" role="alert" class="text-red-600">{{ editorError }}</p>
@@ -195,7 +257,9 @@
   </component>
 </template>
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
+import { UPSTREAM_WORKBENCH_PATH, upstreamWorkbenchViews, upstreamWorkbenchView, type UpstreamWorkbenchView } from '@/router/upstreamWorkbench'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import SmartOpsNav from './SmartOpsNav.vue'
@@ -206,21 +270,43 @@ import * as proxiesAPI from '@/api/admin/proxies'
 import type { Account, AdminGroup, Proxy } from '@/types'
 const EditAccountModal = defineAsyncComponent(() => import('@/components/account/EditAccountModal.vue'))
 const NewAPIUpstreamConfigDialog = defineAsyncComponent(() => import('@/components/account/NewAPIUpstreamConfigDialog.vue'))
+const ChannelConfiguration = defineAsyncComponent(() => import('./ChannelConfiguration.vue').then(module => module.default))
 import ProcurementCatalogManager from './ProcurementCatalogManager.vue'
 import ProcurementSourceInventory from './ProcurementSourceInventory.vue'
 import ProcurementProductImpact from './ProcurementProductImpact.vue'
+import ProcurementSupplyIssues from './ProcurementSupplyIssues.vue'
 import QualityRoundAssessment from './QualityRoundAssessment.vue'
 import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
 import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
 import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
 import UpstreamTrafficSources from './UpstreamTrafficSources.vue'
-import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics, type UpstreamRawCacheMetrics, type UpstreamAttemptRow } from '@/api/admin/upstreamOperations'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import { SUPPLY_STATES, getSupplyOverview, type SupplyOverview, type SupplyOverviewLine, type SupplyOverviewRow } from '@/api/admin/supplyOverview'
+import { readOperations, type OperationsQuery, type OperationsSnapshot, type OperationsRow, type UpstreamMetrics, type UpstreamRawCacheMetrics, type UpstreamAttemptRow, type UpstreamSourceUsageRow } from '@/api/admin/upstreamOperations'
 withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const { t } = useI18n()
-const workbenchTabs = ['all', 'overview', 'inventory', 'products', 'diagnostics'] as const
-type WorkbenchTab = typeof workbenchTabs[number]
-const activeTab = ref<WorkbenchTab>('all')
-const showSection = (section: Exclude<WorkbenchTab, 'all'>) => activeTab.value === 'all' || activeTab.value === section
+const workbenchTabs = upstreamWorkbenchViews
+const route = inject(routeLocationKey, undefined), router = inject(routerKey, undefined)
+const activeTab = ref<UpstreamWorkbenchView>(route?.path === UPSTREAM_WORKBENCH_PATH ? upstreamWorkbenchView(route.query.view) : 'all')
+watch(() => route?.query.view, view => {
+  if (route?.path === UPSTREAM_WORKBENCH_PATH) activeTab.value = upstreamWorkbenchView(view)
+})
+function selectView(view: UpstreamWorkbenchView) {
+  activeTab.value = view
+  if (route?.path === UPSTREAM_WORKBENCH_PATH && router) {
+    void router.push({ path: route.path, query: { ...route.query, view: view === 'all' ? undefined : view }, hash: route.hash })
+  }
+}
+const inspectedProduct = ref<AdminGroup | null>(null)
+async function inspectProduct(product: AdminGroup) {
+  inspectedProduct.value = product; selectView('products')
+  await nextTick()
+  const heading = document.getElementById('product-impact-title')
+  heading?.setAttribute('tabindex', '-1')
+  heading?.focus({ preventScroll: true })
+  heading?.scrollIntoView?.({ block: 'start' })
+}
+const showSection = (section: Exclude<UpstreamWorkbenchView, 'all' | 'configuration'>) => activeTab.value === 'all' || activeTab.value === section
 const attemptKeys = ['attempts', 'logical_requests', 'succeeded', 'failed', 'interrupted', 'unknown'] as const
 const validAttempts = computed(() => snapshot.value?.attempts?.data?.version === 1 && snapshot.value?.attempts?.data?.source === 'retained_physical_transport_attempts')
 const amountKeys = ['requests'] as const
@@ -279,7 +365,19 @@ function validRequestScope(row: UpstreamAttemptRow) {
  return ['unspecified','disabled','adaptive'].includes(row.thinking_mode ?? '') && row.thinking_budget_tokens == null
 }
 function formatMetric(m:UpstreamMetrics,key:typeof amountKeys[number]) {return number(m[key],0)}
+function sourceUsageKey(row: UpstreamSourceUsageRow) { return JSON.stringify([row.account_id, row.requested_model, row.upstream_model, row.service_tier, row.supplier_group_status, row.supplier_provider_id, row.supplier_site_ref, row.supplier_group_id]) }
+function sourceUsageTotal() { return snapshot.value?.source_usage?.data?.total ?? 0 }
+function hasSourceUsageRows() { return (snapshot.value?.source_usage?.data?.rows?.length ?? 0) > 0 }
+const supply=ref<SupplyOverview|null>(null), supplyError=ref(''), supplyRow=ref<SupplyOverviewRow|null>(null)
+let supplyRequest=0
+async function loadSupply(){
+ const id=++supplyRequest;supplyError.value=''
+ try{const next=await getSupplyOverview();if(alive&&id===supplyRequest)supply.value=next}
+ catch{if(alive&&id===supplyRequest){supply.value=null;supplyError.value=t('upstreamOps.supply.loadFailed')}}
+}
+function lineRange(line:SupplyOverviewLine){if(line.invalid)return t('upstreamOps.supply.invalid');if(line.unbounded)return t('upstreamOps.supply.unbounded');return `${line.min_rate ?? '0'}–${line.max_rate ?? '∞'}`}
 async function load() {
+ void loadSupply()
  const id=++request, started=performance.now(); controller?.abort(); controller=new AbortController(); loading.value=true; error.value=''; snapshot.value=null
  try { const next=await readOperations({...applied.value},controller.signal); if(alive && request===id) { readElapsedMs.value=Math.max(0,performance.now()-started); snapshot.value=next } }
  catch { if(alive && request===id) error.value=t('upstreamOps.queryFailed') }
@@ -292,6 +390,10 @@ function drill(row:OperationsRow){if(applied.value.dimension==='upstream'){appli
 function selectUpstream(key:string){applied.value={...applied.value,upstream:key,account_id:0,dimension:'account',page:1};draft.value={...applied.value};void load()}
 function selectAccount(id:number){applied.value={...applied.value,account_id:id,dimension:'model',page:1};draft.value={...applied.value};void load()}
 function overview(){applied.value={...applied.value,upstream:'',account_id:0,dimension:'upstream',page:1};draft.value={...applied.value};void load()}
-onMounted(load)
+watch(activeTab, view => {
+ if (view === 'configuration') { request++; controller?.abort(); loading.value=false; error.value=''; closeEditors() }
+ else if (!snapshot.value && !loading.value) void load()
+})
+onMounted(() => { if (activeTab.value !== 'configuration') void load() })
 onBeforeUnmount(()=>{alive=false;request++;editorRequest++;controller?.abort();editingAccount.value=null;configuringAccount.value=null})
 </script>

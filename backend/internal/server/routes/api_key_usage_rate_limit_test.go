@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/alicebob/miniredis/v2"
@@ -28,16 +30,27 @@ func (r *usageRateKeyRepo) ListByUserID(_ context.Context, _ int64, _ pagination
 	return nil, &pagination.PaginationResult{}, nil
 }
 
+type usageRateUsageRepo struct {
+	service.UsageLogRepository
+	calls *int
+}
+
+func (r *usageRateUsageRepo) GetUserProductModelUsage(context.Context, usagestats.UsageLogFilters, time.Time, time.Time, int, int) ([]usagestats.ProductModelUsageStat, int64, error) {
+	(*r.calls)++
+	return []usagestats.ProductModelUsageStat{}, 0, nil
+}
+
 func TestAPIKeyUsageSortSharesHeavyUserBucket(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, first := range []string{"/api/v1/keys?sort_by=usage", "/api/v1/usage/invalid"} {
+	for _, first := range []string{"/api/v1/keys?sort_by=usage", "/api/v1/usage/invalid", "/api/v1/usage/dashboard/product-models?start_date=2026-03-01&end_date=2026-03-02"} {
 		t.Run(first, func(t *testing.T) {
 			server := miniredis.RunT(t)
 			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 			t.Cleanup(func() { _ = client.Close() })
 			settings := service.NewSettingService(&scopedPaymentRateSettings{}, nil)
 			repo := &usageRateKeyRepo{}
-			h := &handler.Handlers{APIKey: handler.NewAPIKeyHandler(service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, nil)), Usage: &handler.UsageHandler{}}
+			usageCalls := 0
+			h := &handler.Handlers{APIKey: handler.NewAPIKeyHandler(service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, nil)), Usage: handler.NewUsageHandler(service.NewUsageService(&usageRateUsageRepo{calls: &usageCalls}, nil, nil, nil), nil, nil, nil)}
 			router := gin.New()
 			auth := middleware.JWTAuthMiddleware(func(c *gin.Context) {
 				id, _ := strconv.ParseInt(c.GetHeader("Fixture-User"), 10, 64)
@@ -54,7 +67,7 @@ func TestAPIKeyUsageSortSharesHeavyUserBucket(t *testing.T) {
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, r)
 				require.Equal(t, status, w.Code, w.Body.String())
-				require.Equal(t, calls, repo.calls, "rate limiting must happen before repository aggregation")
+				require.Equal(t, calls, repo.calls+usageCalls, "rate limiting must happen before repository aggregation")
 				if status == 429 {
 					require.NotEmpty(t, w.Header().Get("Retry-After"))
 				}
@@ -62,6 +75,9 @@ func TestAPIKeyUsageSortSharesHeavyUserBucket(t *testing.T) {
 			calls := 0
 			if first == "/api/v1/usage/invalid" {
 				request(first, "42", "user", 400, calls)
+			} else if first == "/api/v1/usage/dashboard/product-models?start_date=2026-03-01&end_date=2026-03-02" {
+				calls++
+				request(first, "42", "user", 200, calls)
 			} else {
 				calls++
 				request(first, "42", "user", 200, calls)

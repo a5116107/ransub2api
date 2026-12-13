@@ -6,7 +6,13 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 )
+
+// QualityRouteEvidenceVersion additionally verifies the final fixed-group
+// selector. Version 1 cannot establish a configured group route.
+const QualityRouteEvidenceVersion = 2
 
 // QualityRouteEvidence is internal forwarding evidence. Only the repository's
 // private result envelope persists it; neither rule JSON nor API results accept
@@ -34,8 +40,14 @@ type QualityMeasurementRouteValidity struct {
 // MatchesResult binds the private observation to this frozen sample, including
 // its original upstream finish time rather than a later grading completion.
 func (e *QualityRouteEvidence) MatchesResult(result *ScheduledTestResult) bool {
-	if e == nil || e.Version != 1 || e.AccountID <= 0 || result == nil || result.PelicanConfig == nil {
+	if e == nil || (e.Version != 1 && e.Version != QualityRouteEvidenceVersion) || e.AccountID <= 0 || result == nil || result.PelicanConfig == nil {
 		return false
+	}
+	if isUpstreamCachePlan(result.PelicanConfig) {
+		return e.matchesCacheProbeResult(result)
+	}
+	if isModelTracePlan(result.PelicanConfig) {
+		return e.matchesModelTraceResult(result)
 	}
 	if isToolCallPlan(result.PelicanConfig) {
 		p := result.PelicanConfig.ToolCallResult
@@ -70,8 +82,17 @@ func (e *QualityRouteEvidence) MatchesResult(result *ScheduledTestResult) bool {
 // required by the existing observer before this candidate becomes evidence.
 // OAuth/parent/shadow identities need additional chain proof and stay unknown.
 func qualityRouteForRequest(account *Account, request *http.Request, proxy string) *QualityRouteEvidence {
-	if account == nil || account.ID <= 0 || !account.IsOpenAI() || account.Type != AccountTypeAPIKey || account.ParentAccountID != nil ||
-		request == nil || request.URL == nil || request.URL.User != nil || request.URL.Fragment != "" || request.URL.RawQuery != "" ||
+	if account == nil || !account.IsOpenAI() {
+		return nil // Other quality protocols still need their own evidence contract.
+	}
+	return configuredAPIKeyRouteForRequest(account, request, proxy)
+}
+
+// Fixed native identity proof shared by quality's existing OpenAI path and the
+// manual cache probe. This alone grants neither quality nor dispatch eligibility.
+func configuredAPIKeyRouteForRequest(account *Account, request *http.Request, proxy string) *QualityRouteEvidence {
+	if account == nil || account.ID <= 0 || (!account.IsOpenAI() && !account.IsAnthropic() && !account.IsGemini()) || account.Type != AccountTypeAPIKey || account.ParentAccountID != nil ||
+		request == nil || request.URL == nil || request.URL.User != nil || request.URL.Fragment != "" ||
 		(request.Host != "" && !strings.EqualFold(request.Host, request.URL.Host)) ||
 		(account.ProxyID != nil && account.Proxy == nil) {
 		return nil
@@ -85,13 +106,32 @@ func qualityRouteForRequest(account *Account, request *http.Request, proxy strin
 	}
 	identity, valid := availabilityRequestIdentity(request)
 	key := account.GetCredential("api_key")
-	if !valid || key == "" || identity[0] != "Bearer "+key {
+	if !valid || key == "" {
 		return nil
 	}
-	for _, value := range identity[1:] {
-		if value != "" {
-			return nil // No proof that an extra identity header belongs to this key.
+	var expectedIdentity [8]string
+	expectedIdentity[0] = "Bearer " + key
+	if value, ok := account.GetHeaderOverrides()[strings.ToLower(APIKeyGroupHeader)]; ok {
+		headers := http.Header{APIKeyGroupHeader: {value}}
+		if group, err := ParseAPIKeyRequestGroup(headers); err != nil || group <= 0 {
+			return nil
 		}
+		expectedIdentity[7] = value
+	}
+	if account.IsAnthropic() {
+		headers := make(http.Header)
+		setAnthropicAPIKeyAuthHeader(headers, account, key, account.GetBaseURL())
+		expectedIdentity[0], expectedIdentity[1] = headers.Get("Authorization"), headers.Get("X-Api-Key")
+	} else if account.IsGemini() {
+		expectedIdentity[0], expectedIdentity[2] = "", key
+		for name := range request.Header {
+			if strings.EqualFold(name, "X-Goog-User-Project") || strings.EqualFold(name, "X-Goog-Request-Params") || strings.EqualFold(name, "X-Goog-Api-Version") {
+				return nil // The native API-key builder does not configure these routing headers.
+			}
+		}
+	}
+	if identity != expectedIdentity {
+		return nil // Extra or conflicting identity headers cannot attest this key.
 	}
 	address := *request.URL
 	switch address.Scheme {
@@ -107,7 +147,38 @@ func qualityRouteForRequest(account *Account, request *http.Request, proxy strin
 	if strings.HasSuffix(address.Path, "/chat/completions") {
 		endpoint = "/v1/chat/completions"
 	}
-	expected, err := url.Parse(buildOpenAIEndpointURL(account.GetOpenAIBaseURL(), endpoint))
+	expectedURL := buildOpenAIEndpointURL(account.GetOpenAIBaseURL(), endpoint)
+	if account.IsAnthropic() {
+		if request.Method != http.MethodPost || (request.URL.Scheme != "http" && request.URL.Scheme != "https") {
+			return nil
+		}
+		baseURL := account.GetBaseURL()
+		if baseURL == "" {
+			baseURL = "https://api.anthropic.com"
+		}
+		expectedURL = buildAnthropicMessagesURL(baseURL)
+	} else if account.IsGemini() {
+		if request.Method != http.MethodPost || (request.URL.Scheme != "http" && request.URL.Scheme != "https") {
+			return nil
+		}
+		_, modelAction, ok := strings.Cut(address.Path, "/models/")
+		model, action, valid := strings.Cut(modelAction, ":")
+		if !ok || !valid || action != "streamGenerateContent" && action != "generateContent" {
+			return nil
+		}
+		baseURL := account.GetCredential("base_url")
+		if baseURL == "" {
+			baseURL = geminicli.AIStudioBaseURL
+		}
+		var err error
+		expectedURL, err = buildGeminiAIStudioModelActionURL(baseURL, model, action, action == "streamGenerateContent")
+		if err != nil {
+			return nil
+		}
+	} else if request.URL.RawQuery != "" {
+		return nil
+	}
+	expected, err := url.Parse(expectedURL)
 	if err != nil || expected.User != nil || expected.Fragment != "" || expected.String() != address.String() {
 		return nil
 	}
@@ -115,6 +186,6 @@ func qualityRouteForRequest(account *Account, request *http.Request, proxy strin
 	if !valid {
 		return nil
 	}
-	return &QualityRouteEvidence{Version: 1, AccountID: account.ID, Fingerprint: hex.EncodeToString(fingerprint[:]),
+	return &QualityRouteEvidence{Version: QualityRouteEvidenceVersion, AccountID: account.ID, Fingerprint: hex.EncodeToString(fingerprint[:]),
 		ConnectionID: account.AuthConnectionID, ConnectionRevision: account.AuthConnectionRevision}
 }

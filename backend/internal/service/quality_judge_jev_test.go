@@ -262,6 +262,169 @@ func TestQualityJevErrorsRetryRotationAndRedaction(t *testing.T) {
 	}
 }
 
+func TestQualityJevLocalBudgetUsesIndependentKey(t *testing.T) {
+	for _, scope := range []string{"key", "key_minute", "site", "site_minute"} {
+		t.Run(scope, func(t *testing.T) {
+			calls := 0
+			svc, cfg, audit, settings := qualityJevFixture(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, "Bearer synthetic-second", req.Header.Get("Authorization"))
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(qualityJevReply("correct", .99)))}, nil
+			})
+			var saved ContentModerationConfig
+			require.NoError(t, json.Unmarshal([]byte(settings.values[SettingKeyContentModerationConfig]), &saved))
+			saved.TypeSafe.RetryCount = 0
+			raw, err := json.Marshal(saved)
+			require.NoError(t, err)
+			settings.values[SettingKeyContentModerationConfig] = string(raw)
+			budget := &monitoringBudgetRepoStub{acquire: func(request MonitoringProbeBudgetRequest, _ int) (string, error) {
+				if request.KeyHashes[0] == config.UpstreamKeyFingerprint("synthetic-first") {
+					return "", &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: scope, RetryAt: time.Now().Add(time.Minute)}
+				}
+				return "independent-key", nil
+			}}
+			svc.monitoringBudget = NewMonitoringProbeBudgetService(budget)
+			got := svc.Judge(t.Context(), 1, cfg, "21")
+			require.Equal(t, "correct", got.Verdict, "a local zero-send denial must not use the only physical attempt")
+			require.Nil(t, got.BudgetDeferral)
+			require.Equal(t, 1, calls)
+			require.Len(t, budget.requests, 2)
+			require.Equal(t, 1, budget.released)
+			require.Empty(t, audit.keyHealth)
+			require.Empty(t, svc.jev.profile.keyHealth, "local budget pressure must not freeze or poison supplier credentials")
+		})
+	}
+}
+
+func TestQualityJevLocalBudgetBoundaries(t *testing.T) {
+	for _, scenario := range []string{"same_site", "all_keys", "global", "global_minute", "global_day", "system", "settlement", "admitted_denial", "rejected", "rotation", "cancel", "disabled", "churn", "paid_cap"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			svc, cfg, audit, settings := qualityJevFixture(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				if scenario == "admitted_denial" {
+					return nil, &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "key_minute", RetryAt: time.Now().Add(time.Minute)}
+				}
+				if scenario == "rejected" || scenario == "paid_cap" {
+					status := http.StatusUnprocessableEntity
+					if scenario == "paid_cap" {
+						status = http.StatusServiceUnavailable
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("fixture rejection"))}, nil
+				}
+				if scenario == "same_site" {
+					require.Equal(t, "Bearer synthetic-third", req.Header.Get("Authorization"))
+				}
+				if scenario == "rotation" {
+					require.Equal(t, "Bearer synthetic-replacement", req.Header.Get("Authorization"))
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(qualityJevReply("correct", .99)))}, nil
+			})
+			var saved ContentModerationConfig
+			require.NoError(t, json.Unmarshal([]byte(settings.values[SettingKeyContentModerationConfig]), &saved))
+			if scenario == "same_site" || scenario == "paid_cap" {
+				saved.TypeSafe.APIKeys = append(saved.TypeSafe.APIKeys, "synthetic-third")
+				if scenario == "paid_cap" {
+					saved.TypeSafe.APIKeys = append(saved.TypeSafe.APIKeys, "synthetic-fourth", "synthetic-fifth")
+				}
+			}
+			if scenario == "same_site" {
+				saved.TypeSafe.APIKeyBaseURLs[scopedModerationKeyHash("synthetic-second", ContentModerationEngineTypeSafe)] = "https://first.example/v1"
+			}
+			raw, err := json.Marshal(saved)
+			require.NoError(t, err)
+			settings.values[SettingKeyContentModerationConfig] = string(raw)
+			denial := &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "key_minute", RetryAt: time.Now().Add(time.Minute)}
+			budget := &monitoringBudgetRepoStub{acquire: func(request MonitoringProbeBudgetRequest, n int) (string, error) {
+				if scenario == "all_keys" || scenario == "churn" || n == 1 && scenario != "settlement" && scenario != "admitted_denial" {
+					if scenario == "same_site" {
+						denial.Scope = "site_minute"
+						require.Equal(t, monitoringProbeHash("https://first.example"), request.SiteHash)
+					}
+					switch scenario {
+					case "global", "global_minute", "global_day", "system":
+						denial.Scope = scenario
+					case "rotation":
+						saved.TypeSafe.APIKeys = []string{"synthetic-replacement"}
+					case "disabled":
+						saved.Enabled = false
+					case "cancel":
+						cancel()
+					case "churn":
+						saved.TypeSafe.APIKeys = []string{fmt.Sprintf("synthetic-churn-%d", n)}
+					}
+					if scenario == "rotation" || scenario == "disabled" || scenario == "churn" {
+						body, marshalErr := json.Marshal(saved)
+						require.NoError(t, marshalErr)
+						settings.values[SettingKeyContentModerationConfig] = string(body)
+					}
+					return "", denial
+				}
+				return "fixture-jev-lease", nil
+			}}
+			if scenario == "settlement" {
+				budget.releaseErr = errors.New("fixture settlement failure")
+			}
+			svc.monitoringBudget = NewMonitoringProbeBudgetService(budget)
+			got := svc.Judge(ctx, 1, cfg, "21")
+			switch scenario {
+			case "same_site", "rotation":
+				require.Equal(t, "correct", got.Verdict)
+				require.Nil(t, got.BudgetDeferral)
+				require.Equal(t, 1, calls)
+				require.Len(t, budget.requests, 2, "skip other keys on the same budget-denied site without another Acquire")
+			case "all_keys", "churn":
+				require.Equal(t, "judge_budget_deferred", got.Reason)
+				require.NotNil(t, got.BudgetDeferral)
+				require.Zero(t, calls)
+				limit := 2
+				if scenario == "churn" {
+					limit++ // One final re-read, bounded by the original inventory.
+				}
+				require.Len(t, budget.requests, limit)
+			case "global", "global_minute", "global_day", "system":
+				require.Equal(t, "judge_budget_deferred", got.Reason)
+				require.Zero(t, calls)
+				require.Len(t, budget.requests, 1)
+			case "settlement":
+				require.Equal(t, "judge_budget_deferred", got.Reason)
+				require.Equal(t, "system", got.BudgetDeferral.Scope)
+				require.Equal(t, 1, calls)
+			case "admitted_denial":
+				require.Equal(t, "judge_budget_deferred", got.Reason)
+				require.Equal(t, "key_minute", got.BudgetDeferral.Scope)
+				require.Equal(t, 1, calls)
+				require.Len(t, budget.requests, 1, "a typed local-looking error after admission is not zero-send evidence")
+			case "rejected":
+				require.Equal(t, "judge_jev_request_failed", got.Reason)
+				require.Nil(t, got.BudgetDeferral)
+				require.Equal(t, 1, calls, "a zero-send skip does not permit replaying an accepted or uncertain request")
+			case "paid_cap":
+				require.Equal(t, "judge_jev_request_failed", got.Reason)
+				require.Nil(t, got.BudgetDeferral)
+				require.Equal(t, 3, calls, "the configured physical retry limit is unchanged")
+			case "cancel", "disabled":
+				want := "judge_jev_canceled"
+				if scenario == "disabled" {
+					want = "judge_jev_disabled"
+				}
+				require.Equal(t, want, got.Reason)
+				require.Nil(t, got.BudgetDeferral)
+				require.Zero(t, calls)
+				require.Len(t, budget.requests, 1)
+			}
+			require.Equal(t, calls, budget.released)
+			require.Empty(t, audit.keyHealth)
+			if scenario != "paid_cap" {
+				require.Empty(t, svc.jev.profile.keyHealth)
+			}
+			require.Empty(t, svc.jev.slots)
+		})
+	}
+}
+
 func TestQualityJevMonitoringBudgetDenialIsLocal(t *testing.T) {
 	for _, denyAt := range []int{1, 2} {
 		t.Run(fmt.Sprint(denyAt), func(t *testing.T) {

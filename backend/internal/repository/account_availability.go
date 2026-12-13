@@ -17,6 +17,7 @@ import (
 // The event counter is internal fencing data, not part of the public report.
 type availabilityStoredState struct {
 	service.AvailabilityState
+	DecisionRouteVersion       int                                  `json:"decision_route_version,omitempty"`
 	FaultVersion               *int64                               `json:"fault_version"`
 	ObservationConnectionScope string                               `json:"observation_connection_scope,omitempty"`
 	DecisionConnectionScope    string                               `json:"decision_connection_scope,omitempty"`
@@ -65,6 +66,7 @@ func (s *availabilityStoredState) promoteLegacyConnection() {
 		}
 	}
 	s.AvailabilityState = service.AvailabilityState{}
+	s.DecisionRouteVersion = 0
 	s.ObservationConnectionScope, s.DecisionConnectionScope = "", ""
 }
 
@@ -381,6 +383,7 @@ func (r *scheduledTestPlanRepository) ApplyAvailabilityOutcomes(ctx context.Cont
 			state.Observation = probe
 			if probe.Status == "pass" || probe.Status == "fail" {
 				state.Decision = probe
+				state.DecisionRouteVersion = probe.RouteEvidenceVersionFor(plan.AccountID, fingerprint)
 				validUntil := probe.FinishedAt.Add(time.Duration(cfg.Availability.ValidForSeconds) * time.Second)
 				state.ValidUntil = &validUntil
 			}

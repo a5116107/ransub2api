@@ -60,6 +60,7 @@ func TestScopedAdminUsageListDoesNotGrantNestedResourceRead(t *testing.T) {
 			require.JSONEq(t, `1.25`, string(item["total_cost"]))
 			require.JSONEq(t, `"requested-model"`, string(item["model"]))
 			require.JSONEq(t, `8`, string(item["api_key_id"]))
+			require.JSONEq(t, `11`, string(item["account_id"]))
 			if scoped {
 				require.NotContains(t, w.Body.String(), "private-")
 				require.NotContains(t, w.Body.String(), "97531")

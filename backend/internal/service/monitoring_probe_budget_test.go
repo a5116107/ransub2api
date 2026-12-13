@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -17,10 +18,259 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMonitoringProbeBudgetNativeOrderValidationAndIsolation(t *testing.T) {
+	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	due, review := now.Add(-time.Minute), now.Add(5*time.Minute)
+	for _, tc := range []struct {
+		name string
+		in   MonitoringProbeBudgetOrder
+		want MonitoringProbeBudgetOrder
+	}{
+		{"known review", MonitoringProbeBudgetOrder{due, review}, MonitoringProbeBudgetOrder{due, review}},
+		{"routine age", MonitoringProbeBudgetOrder{DueAt: due}, MonitoringProbeBudgetOrder{DueAt: due}},
+		{"legacy unknown", MonitoringProbeBudgetOrder{}, MonitoringProbeBudgetOrder{}},
+		{"missing due", MonitoringProbeBudgetOrder{ReviewAt: due}, MonitoringProbeBudgetOrder{}},
+		{"future due", MonitoringProbeBudgetOrder{review, due}, MonitoringProbeBudgetOrder{}},
+		{"invalid due", MonitoringProbeBudgetOrder{time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), due}, MonitoringProbeBudgetOrder{}},
+		{"invalid review", MonitoringProbeBudgetOrder{due, time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)}, MonitoringProbeBudgetOrder{DueAt: due}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, tc.in.ForQueue(now))
+		})
+	}
+	for _, shared := range []bool{false, true} {
+		repo := &monitoringBudgetRepoStub{}
+		budget := NewMonitoringProbeBudgetService(repo)
+		ctx := WithMonitoringProbeOrder(t.Context(), due, review)
+		ctx = budget.qualityContext(ctx)
+		if shared {
+			ctx = monitoringProbeSharedContext(ctx)
+		}
+		ctx = withAccountTestMonitoringSite(ctx, "https://fixture.invalid")
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://fixture.invalid/quota", nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer order-fixture")
+		_, finish, err := BeginMonitoringProbeRequest(req)
+		require.NoError(t, err)
+		finish()
+		require.Equal(t, MonitoringProbeBudgetOrder{due, review}, repo.requests[0].Order, "native adapters and detached flights retain their job's scheduling clocks")
+		raw, err := json.Marshal(repo.requests[0])
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "DueAt")
+		require.NotContains(t, string(raw), "ReviewAt")
+	}
+	ctx := WithMonitoringProbeOrder(t.Context(), due, review)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://fixture.invalid/quota", nil)
+	require.NoError(t, err)
+	_, finish, err := BeginMonitoringProbeRequest(req)
+	// A scheduling marker alone never opts business traffic into probe budgets.
+	require.NoError(t, err)
+	require.Nil(t, finish)
+	for _, value := range []string{"required", "2000-01-01T00:00:00Z"} {
+		req.Header.Set("X-Monitoring-Priority", value)
+		req.Header.Set("X-Monitoring-Review-At", value)
+		_, finish, err = BeginMonitoringProbeRequest(req)
+		require.NoError(t, err)
+		require.Nil(t, finish)
+	}
+}
+
+func TestMonitoringProbeBudgetScheduledOrderUsesOriginalDue(t *testing.T) {
+	due := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	last := due.Add(-time.Hour)
+	for _, previous := range []*time.Time{nil, &last} {
+		ctx := withScheduledMonitoringProbeOrder(t.Context(), &due, previous, due.Add(-24*time.Hour))
+		order := assertions.Type[MonitoringProbeBudgetOrder](t, ctx.Value(monitoringProbeOrderKey{}))
+		require.Equal(t, due, order.DueAt)
+		require.Equal(t, previous != nil, !order.ReviewAt.IsZero())
+		cleared := WithMonitoringProbeOrder(ctx, time.Time{}, time.Time{})
+		require.Equal(t, MonitoringProbeBudgetOrder{}, cleared.Value(monitoringProbeOrderKey{}), "extra exploratory connections do not borrow the primary review's urgency")
+	}
+}
+
+func TestMonitoringProbeBudgetNativeSlotWaitIsInternalAndDeadlineBound(t *testing.T) {
+	for _, mode := range []string{"business", "manual", "untrusted_header", "automatic_no_deadline", "automatic_parent_deadline", "automatic_long_deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := &monitoringBudgetRepoStub{}
+			ctx := t.Context()
+			var parentDeadline time.Time
+			if mode == "automatic_parent_deadline" || mode == "automatic_long_deadline" {
+				lifetime := 250 * time.Millisecond
+				if mode == "automatic_long_deadline" {
+					lifetime = 90 * time.Second
+				}
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, lifetime)
+				defer cancel()
+				parentDeadline, _ = ctx.Deadline()
+			}
+			if mode != "business" {
+				ctx = NewMonitoringProbeBudgetService(repo).Context(ctx, "https://fixture.invalid", false)
+			}
+			automatic := strings.HasPrefix(mode, "automatic")
+			if automatic {
+				ctx = withAutomaticMonitoringProbe(ctx)
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://fixture.invalid/quota", nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer native-slot-fixture")
+			req.Header.Set("X-Monitoring-Wait-For-Slot", "true")
+			started := time.Now()
+			_, finish, err := BeginMonitoringProbeRequest(req)
+			require.NoError(t, err)
+			if mode == "business" {
+				require.Nil(t, finish)
+				require.Empty(t, repo.requests)
+				return
+			}
+			require.NotNil(t, finish)
+			finish()
+			require.Len(t, repo.requests, 1)
+			require.Equal(t, automatic && !parentDeadline.IsZero(), repo.requests[0].WaitForSlot)
+			if !parentDeadline.IsZero() {
+				require.Equal(t, parentDeadline, repo.deadlines[0], "a native wait must never outlive the original physical request")
+			} else {
+				require.WithinDuration(t, started.Add(2*time.Second), repo.deadlines[0], 100*time.Millisecond)
+			}
+			raw, err := json.Marshal(repo.requests[0])
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "WaitForSlot")
+			var input MonitoringProbeBudgetRequest
+			require.NoError(t, json.Unmarshal([]byte(`{"WaitForSlot":true,"wait_for_slot":true}`), &input))
+			require.False(t, input.WaitForSlot, "JSON cannot opt into the private automatic lifetime")
+		})
+	}
+}
+
+func TestMonitoringProbeBudgetSharedAutomaticPolicyAndFlightIsolation(t *testing.T) {
+	for _, mode := range []string{"business", "marker_only", "manual", "automatic"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := &monitoringBudgetRepoStub{}
+			caller, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			type unrelatedKey struct{}
+			caller = context.WithValue(caller, unrelatedKey{}, "must not cross into shared provider work")
+			if mode == "manual" || mode == "automatic" {
+				caller = NewMonitoringProbeBudgetService(repo).Context(caller, "https://fixture.invalid", false)
+			}
+			if mode == "automatic" || mode == "marker_only" {
+				caller = withAutomaticMonitoringProbe(caller)
+			}
+			shared := monitoringProbeSharedContext(caller)
+			cancel()
+			require.NoError(t, shared.Err(), "an individual waiter's cancellation must not cancel the shared provider request")
+			require.Nil(t, shared.Value(unrelatedKey{}))
+			_, hasDeadline := shared.Deadline()
+			require.False(t, hasDeadline, "the provider retains its own original bounded request deadline")
+			automatic, _ := shared.Value(automaticMonitoringProbeKey{}).(bool)
+			require.Equal(t, mode == "automatic", automatic)
+			shared, stop := context.WithTimeout(shared, 45*time.Second)
+			defer stop()
+			req, err := http.NewRequestWithContext(shared, http.MethodGet, "https://fixture.invalid/quota", nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer shared-native-wait-fixture")
+			_, finish, err := BeginMonitoringProbeRequest(req)
+			require.NoError(t, err)
+			if mode == "business" || mode == "marker_only" {
+				require.Nil(t, finish)
+				require.Empty(t, repo.requests)
+				return
+			}
+			require.NotNil(t, finish)
+			finish()
+			require.Len(t, repo.requests, 1)
+			require.Equal(t, mode == "automatic", repo.requests[0].WaitForSlot)
+			if mode == "automatic" {
+				manual := NewMonitoringProbeBudgetService(repo).Context(t.Context(), "https://fixture.invalid", false)
+				require.NotEqual(t, monitoringProbeFlightKey(manual, "same-account"), monitoringProbeFlightKey(shared, "same-account"), "manual and automatic flights have different waiting lifetimes")
+			}
+		})
+	}
+}
+
+func TestMonitoringManagementAutomaticAndManualFlightsStayIndependent(t *testing.T) {
+	for _, channel := range []string{"billing", "opencode", "ollama"} {
+		t.Run(channel, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				entered, release := make(chan struct{}, 2), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				gate := func() { entered <- struct{}{}; <-release }
+				budget := &monitoringBudgetRepoStub{}
+				var automatic, manual func(context.Context) error
+				switch channel {
+				case "billing":
+					a := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive,
+						Credentials: map[string]any{"api_key": "flight-wait-fixture", "base_url": "https://example.com"},
+						Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true}}
+					repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{a.ID: a}}
+					svc := newUpstreamBillingProbeTestService(repo, monitoringBudgetHTTP{base: &upstreamBillingProbeHTTPStub{beforeResponse: gate}}, nil)
+					defer svc.Stop()
+					svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+					automatic = func(ctx context.Context) error { _, err := svc.probeScheduledAccount(ctx, a.ID, 5); return err }
+					manual = func(ctx context.Context) error { _, err := svc.ProbeAccount(ctx, a.ID); return err }
+				case "opencode":
+					a := openCodeGoUsageAccount(1)
+					a.Extra[OpenCodeGoUsageAutoRefreshExtraKey] = true
+					repo := &openCodeGoUsageTestRepo{accounts: map[int64]*Account{a.ID: a}}
+					svc := newOpenCodeGoUsageTestService(t, repo, monitoringBudgetHTTP{base: &openCodeGoUsageHTTPStub{body: []byte(openCodeGoUsageFixture), beforeResponse: func(*http.Request) { gate() }}}, &upstreamBillingProbeSettingRepo{})
+					svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+					automatic = func(ctx context.Context) error {
+						_, err := svc.refreshAccount(ctx, a.ID, defaultOpenCodeGoUsageSettings(), true)
+						return err
+					}
+					manual = func(ctx context.Context) error { _, err := svc.Refresh(ctx, a.ID); return err }
+				case "ollama":
+					a := ollamaUsageAccount(1)
+					a.Extra[OllamaCloudUsageSessionExtraKey] = "cipher:wos-session=flight-wait-fixture"
+					a.Extra[OllamaCloudUsageAutoRefreshExtraKey] = true
+					repo := &ollamaUsageTestRepo{upstreamBillingProbeAccountRepo: &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{a.ID: a}}}
+					svc := newOllamaUsageTestService(t, repo, monitoringBudgetHTTP{base: &ollamaUsageHTTPStub{body: ollamaUsageFixture(t), beforeResponse: func(*http.Request) { gate() }}}, &upstreamBillingProbeSettingRepo{}, true)
+					svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+					automatic = func(ctx context.Context) error {
+						_, err := svc.refreshAccount(ctx, a.ID, defaultOllamaCloudUsageSettings(), true)
+						return err
+					}
+					manual = func(ctx context.Context) error { _, err := svc.Refresh(ctx, a.ID); return err }
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				done := make(chan error, 2)
+				go func() { done <- automatic(ctx) }()
+				<-entered
+				go func() { done <- manual(ctx) }()
+				synctest.Wait()
+				select {
+				case <-entered:
+				default:
+					t.Fatal("the manual request must not join an automatic flight with another waiting lifetime")
+				}
+				budget.mu.Lock()
+				var automaticCalls, manualCalls int
+				for _, request := range budget.requests {
+					if request.WaitForSlot {
+						automaticCalls++
+					} else {
+						manualCalls++
+					}
+				}
+				budget.mu.Unlock()
+				require.Equal(t, 1, automaticCalls)
+				require.Equal(t, 1, manualCalls)
+				unblock()
+				for range 2 {
+					require.NoError(t, <-done)
+				}
+			})
+		})
+	}
+}
+
 type monitoringBudgetRepoStub struct {
 	MonitoringProbeBudgetRepository
 	mu         sync.Mutex
 	requests   []MonitoringProbeBudgetRequest
+	deadlines  []time.Time
 	denyAt     int
 	err        error
 	acquire    func(MonitoringProbeBudgetRequest, int) (string, error)
@@ -30,15 +280,24 @@ type monitoringBudgetRepoStub struct {
 	releaseErr error
 }
 
-func (r *monitoringBudgetRepoStub) Acquire(_ context.Context, request MonitoringProbeBudgetRequest) (string, error) {
+func (r *monitoringBudgetRepoStub) Acquire(ctx context.Context, request MonitoringProbeBudgetRequest) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.requests = append(r.requests, request)
+	deadline, _ := ctx.Deadline()
+	r.deadlines = append(r.deadlines, deadline)
 	if r.acquire != nil {
-		return r.acquire(request, len(r.requests))
+		id, err := r.acquire(request, len(r.requests))
+		if err == nil && id != "" && request.LeaseStartedAt != nil {
+			*request.LeaseStartedAt = time.Now()
+		}
+		return id, err
 	}
 	if r.denyAt > 0 && len(r.requests) >= r.denyAt {
 		return "", r.err
+	}
+	if request.LeaseStartedAt != nil {
+		*request.LeaseStartedAt = time.Now()
 	}
 	return "fixture-lease", nil
 }
@@ -277,6 +536,27 @@ func TestMonitoringProbeBudgetLeaseLossCancelsTransportAndReleases(t *testing.T)
 			})
 		})
 	}
+}
+
+func TestMonitoringProbeBudgetLongQueueDoesNotAgeNewLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := &monitoringBudgetRepoStub{acquire: func(_ MonitoringProbeBudgetRequest, _ int) (string, error) {
+			time.Sleep(100 * time.Second)
+			return "newly-admitted-after-queue", nil
+		}}
+		ctx, cancel := context.WithTimeout(withAutomaticMonitoringProbe(t.Context()), 5*time.Minute)
+		defer cancel()
+		ctx = NewMonitoringProbeBudgetService(repo).Context(ctx, "https://fixture.invalid", false)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://fixture.invalid/v1/responses", nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer long-queue-fixture")
+		admitted, finish, err := BeginMonitoringProbeRequest(req)
+		require.NoError(t, err)
+		require.NotNil(t, finish)
+		defer finish()
+		synctest.Wait()
+		require.NoError(t, context.Cause(admitted.Context()), "time spent without a lease must not expire the newly acquired physical lease")
+	})
 }
 
 type monitoringBudgetHTTP struct {

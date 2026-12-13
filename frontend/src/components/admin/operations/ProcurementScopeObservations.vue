@@ -31,6 +31,12 @@
       </div>
     </details>
   </section>
+  <section v-if="item.quality_evidence?.model_behavior" class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="model-behavior-evidence">
+    <h4 class="text-sm font-medium">{{ t(`${p}.modelBehaviorTitle`) }}</h4>
+    <span class="inline-block max-w-full break-words rounded-full px-3 py-1 text-sm" :class="evidenceState(item.quality_evidence.model_behavior) === 'pass' ? 'bg-green-100 text-green-900 dark:bg-green-900/30 dark:text-green-200' : evidenceState(item.quality_evidence.model_behavior) === 'fail' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200'" data-testid="model-behavior-status">{{ t(`${p}.gateStates.${evidenceState(item.quality_evidence.model_behavior)}`) }}</span>
+    <p class="break-words text-sm">{{ t(`${p}.${evidenceExpired(item.quality_evidence.model_behavior) ? 'evaluatedGatesReasons.expired' : `modelBehaviorReasons.${item.quality_evidence.model_behavior.reason}`}`) }}</p>
+    <p class="break-all text-xs">{{ t(`${p}.qualityValidUntil`) }}: {{ item.quality_evidence.model_behavior.valid_until ?? t('upstreamOps.unknown') }}</p>
+  </section>
   <section class="min-w-0 space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600" data-testid="availability-scope-evidence">
     <h4 class="text-sm font-medium">{{ t(`${p}.availabilityTitle`) }}</h4>
     <span class="inline-block max-w-full break-words rounded-full px-3 py-1 text-sm" :class="evidenceState(item.availability_evidence) === 'pass' ? 'bg-green-100 text-green-900 dark:bg-green-900/30 dark:text-green-200' : evidenceState(item.availability_evidence) === 'fail' ? 'bg-red-100 text-red-900 dark:bg-red-900/30 dark:text-red-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/30 dark:text-amber-200'" data-testid="availability-scope-status">{{ t(`${p}.availabilityStates.${evidenceState(item.availability_evidence)}`) }}</span>

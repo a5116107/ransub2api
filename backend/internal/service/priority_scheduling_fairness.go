@@ -116,7 +116,7 @@ func (s *defaultOpenAIAccountScheduler) shouldRebalancePrioritySticky(ctx contex
 	if !priorityApplies(cfg, req) {
 		return false
 	}
-	if cfg.PreserveSessionAffinity {
+	if s.service.preservesEligibleSession(ctx, req) {
 		return false
 	}
 	balanceProtocols := cfg.BalanceProtocols

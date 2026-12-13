@@ -36,6 +36,7 @@ func (t *accountResponseTransport) RoundTrip(req *http.Request) (*http.Response,
 	resp, err := t.base.RoundTrip(req)
 	err = service.FinishMonitoringProbeResponse(req.Context(), resp, err, finish)
 	if err == nil && resp != nil && req.Context().Err() == nil && isAccountInferenceRequest(req) {
+		recordProviderUsageReceipt(req, resp, started)
 		account, received := requestcapture.AccountFromContext(req.Context()), time.Now()
 		// These statuses need the semantic error before they can be counted.
 		// Observe the caller's normal reads; do not pre-read or delay headers.
@@ -50,6 +51,27 @@ func (t *accountResponseTransport) RoundTrip(req *http.Request) (*http.Response,
 		service.ObserveOAuth429HTTP(req, requestcapture.AccountFromContext(req.Context()), resp.StatusCode, started)
 	}
 	return resp, err
+}
+
+func recordProviderUsageReceipt(req *http.Request, resp *http.Response, started time.Time) {
+	if requesttiming.From(req.Context()) == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 ||
+		req.URL.User != nil || req.URL.RawQuery != "" || req.URL.ForceQuery || (req.Host != "" && req.Host != req.URL.Host) {
+		return
+	}
+	// The supported wallet API is at the site root. A matching hostname is
+	// not enough to attribute a request routed through a different tenant.
+	switch req.URL.EscapedPath() {
+	case "/v1/responses", "/v1/responses/compact", "/v1/chat/completions", "/v1/messages":
+	default:
+		return
+	}
+	id := resp.Header.Values(service.ProviderUsageIDHeader)
+	if len(id) != 1 || !service.ProviderProfitRequestIDUsable(id[0]) {
+		return
+	}
+	if site := service.ProviderProfitSiteKey(req.URL.Scheme + "://" + req.URL.Host); site != "" {
+		requesttiming.RecordProviderUsageReceipt(req.Context(), providerProfitDigest(site), providerProfitDigest(id[0]), started)
+	}
 }
 
 // Capture at most 64 KiB of an error already being read by the gateway. An

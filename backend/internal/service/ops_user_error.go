@@ -2,17 +2,31 @@ package service
 
 import (
 	"encoding/json"
+	"regexp"
 	"time"
 )
 
+var userVisibleErrorTokenPattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,96}$`)
+
+var userVisibleErrorTypes = map[string]struct{}{
+	"api_error": {}, "authentication_error": {}, "billing_error": {},
+	"invalid_request_error": {}, "model_not_found": {}, "rate_limit_error": {},
+	"server_error": {}, "subscription_error": {}, "upstream_error": {},
+}
+
+var userVisibleErrorCodes = map[string]struct{}{
+	"context_length_exceeded": {}, "upstream_failed": {}, "gateway_queue_full": {}, "gateway_concurrency_limit": {},
+	"api_key_queue_full": {}, "api_key_queue_timeout": {},
+}
+
 // UserErrorRequest 是面向终端用户的"错误请求"精简脱敏视图（白名单）。
 // 严禁包含 account / api_key_prefix / upstream_endpoint / user_email 等
-// 敏感或内部字段。注：message（网关标准化错误描述）与 key_name
+// 敏感或内部字段。message 按用户错误类别投影，不透传内部错误文本；key_name
 // （用户自有 API Key 名称，KeysView 中本就可见）经产品决策对该用户开放；
 // client_ip / user_agent / group_name / request_type / stream 均为该用户
 // 自己请求的属性，经产品决策（2026-07-03）开放，
 // 与用量明细已向用户展示自身 ip_address/user_agent/分组/类型 的口径对齐；
-// error_body 仅在详情接口（GetUserErrorRequestDetail）按归属校验后返回。
+// error_body 仅在详情接口按归属校验后返回，并仅保留请求错误正文或上游标准码投影。
 type UserErrorRequest struct {
 	ID              int64     `json:"id"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -110,10 +124,7 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 	if e.ClientIP != nil {
 		clientIP = *e.ClientIP
 	}
-	message := e.Message
-	if e.Type == "transport_error" {
-		message = "Upstream response transport was interrupted. Content may be incomplete. Do not automatically retry the same request."
-	}
+	message := userFacingErrorMessage(e)
 	return &UserErrorRequest{
 		ID:              e.ID,
 		CreatedAt:       e.CreatedAt,
@@ -134,13 +145,12 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 }
 
 // UserErrorRequestDetail 是错误请求详情的脱敏视图(点击单行查看)。
-// 在 UserErrorRequest 基础上额外暴露 error_body(上游错误响应正文)与 upstream_status_code;
-// 仍严禁任何内部/敏感字段。
+// 在 UserErrorRequest 基础上为请求错误保留正文，其他类别仅返回安全的标准码投影；
+// 上游原始响应只供管理员诊断使用。
 type UserErrorRequestDetail struct {
 	ResetReason string `json:"reset_reason,omitempty"`
 	UserErrorRequest
-	ErrorBody          string `json:"error_body"`
-	UpstreamStatusCode *int   `json:"upstream_status_code,omitempty"`
+	ErrorBody string `json:"error_body"`
 }
 
 // ToUserErrorRequestDetail 把内部 OpsErrorLogDetail 裁剪为用户安全详情视图。
@@ -168,8 +178,90 @@ func ToUserErrorRequestDetail(e *OpsErrorLogDetail) *UserErrorRequestDetail {
 		return &UserErrorRequestDetail{UserErrorRequest: *base, ErrorBody: string(body), ResetReason: reason}
 	}
 	return &UserErrorRequestDetail{
-		UserErrorRequest:   *base,
-		ErrorBody:          e.ErrorBody,
-		UpstreamStatusCode: e.UpstreamStatusCode,
+		UserErrorRequest: *base,
+		ErrorBody:        safeUserUpstreamErrorBody(e.ErrorBody),
+	}
+}
+
+func safeUserUpstreamErrorBody(raw string) string {
+	var payload struct {
+		Error struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return ""
+	}
+	errorType := safeUserErrorToken(payload.Error.Type, userVisibleErrorTypes)
+	code := safeUserErrorToken(payload.Error.Code, userVisibleErrorCodes)
+	if errorType == "" && code == "" {
+		return ""
+	}
+	errorFields := map[string]string{"message": "The service could not complete the request."}
+	if errorType != "" {
+		errorFields["type"] = errorType
+	}
+	if code != "" {
+		errorFields["code"] = code
+	}
+	body, err := json.Marshal(map[string]any{"error": errorFields})
+	if err != nil {
+		return ""
+	}
+	return string(body)
+}
+
+func safeUserErrorToken(value string, allowed map[string]struct{}) string {
+	if !userVisibleErrorTokenPattern.MatchString(value) {
+		return ""
+	}
+	if _, ok := allowed[value]; !ok {
+		return ""
+	}
+	return value
+}
+
+func userFacingErrorMessage(e *OpsErrorLog) string {
+	if e == nil {
+		return ""
+	}
+	if e.Type == "transport_error" {
+		return "Upstream response transport was interrupted. Content may be incomplete. Do not automatically retry the same request."
+	}
+	if e.Owner == "provider" || e.Source == "upstream_http" || e.Source == "upstream_transport" {
+		return "The service could not complete the request."
+	}
+	switch e.Phase {
+	case "routing":
+		return "No eligible service is currently available."
+	case "internal":
+		return "An internal error occurred while processing the request."
+	case "account_auth", "upstream", "network":
+		return "The service could not complete the request."
+	case "request", "auth":
+		return safeUserRequestErrorMessage(e)
+	default:
+		return "The service could not complete the request."
+	}
+}
+
+func safeUserRequestErrorMessage(e *OpsErrorLog) string {
+	if e == nil {
+		return "The service could not complete the request."
+	}
+	switch e.Type {
+	case "rate_limit_error":
+		return "The request was rate limited."
+	case "billing_error", "subscription_error":
+		return "The account or subscription cannot process this request."
+	case "invalid_request_error", "model_not_found":
+		return "The request is invalid or the requested model is unavailable."
+	case "authentication_error":
+		return "Authentication failed. Check the API key and permissions."
+	case "cyber_policy":
+		return "The request was blocked by the configured safety policy."
+	default:
+		return "The service could not complete the request."
 	}
 }

@@ -1619,6 +1619,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	var firstTokenMs *int
 	clientDisconnect := false
 	streamFinished := false
+	nativeTextComplete := false
 
 	if stream {
 		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID)
@@ -1629,6 +1630,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
 		streamFinished = streamRes.finished
+		// EOF/any finishReason is enough for existing billing bookkeeping, not
+		// for moving a cache-product session onto this account.
+		nativeTextComplete = streamRes.complete
 	} else {
 		if useUpstreamStream {
 			observed := newGeminiResponseSignalObserver(ctx, account, resp, s.rateLimitService)
@@ -1677,6 +1681,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
+		NativeTextComplete:            nativeTextComplete,
 		ImageEndpoint:                 imageCount > 0,
 		ImageCount:                    imageCount,
 		ImageSize:                     imageSize,
@@ -2819,6 +2824,7 @@ type geminiNativeStreamResult struct {
 	firstTokenMs     *int
 	clientDisconnect bool // 客户端在流式传输中途断开，结果为断开前已收集的部分
 	finished         bool // 断开前已收到上游 finishReason
+	complete         bool // 原生纯文本完整 STOP，非部分计费或安全拦截终态
 }
 
 func isGeminiInsufficientScope(headers http.Header, body []byte) bool {
@@ -2997,6 +3003,14 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	fallback := &geminiSSEFallbackBody{}
 	clientDisconnect := false
 	finished := false
+	pendingData := false
+	writeLine := func(line string) {
+		n, writeErr := io.WriteString(c.Writer, line)
+		if writeErr != nil || n != len(line) {
+			clientDisconnect = true
+		}
+		flusher.Flush()
+	}
 
 	for {
 		line, err := reader.ReadString('\n')
@@ -3004,12 +3018,28 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 		if len(line) > 0 && (err == nil || errors.Is(err, io.EOF)) {
 			trimmed := strings.TrimRight(line, "\r\n")
 			timing.observeTimingLine(trimmed)
+			if trimmed == "" {
+				pendingData = false
+			} else if strings.HasPrefix(trimmed, "data:") {
+				// Native passthrough consumes one JSON payload per data line.
+				// Multiple fields in one event are not independent JSON frames.
+				if pendingData {
+					observed.nativeTextInvalid = true
+				}
+				pendingData = true
+				observed.observeNativeTextPayload([]byte(strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))))
+			} else if strings.HasPrefix(trimmed, "event:") {
+				if event := strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")); event != "" && event != "message" {
+					observed.nativeTextInvalid = true
+				}
+			} else if !strings.HasPrefix(trimmed, ":") && !strings.HasPrefix(trimmed, "id:") && !strings.HasPrefix(trimmed, "retry:") {
+				observed.nativeTextInvalid = true
+			}
 			if strings.HasPrefix(trimmed, "data:") {
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 				// Keepalive / done markers
 				if payload == "" || payload == "[DONE]" {
-					_, _ = io.WriteString(c.Writer, line)
-					flusher.Flush()
+					writeLine(line)
 				} else {
 					var rawToWrite string
 					rawToWrite = payload
@@ -3047,19 +3077,17 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 
 					if isOAuth {
 						// SSE format requires double newline (\n\n) to separate events
-						_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", rawToWrite)
+						writeLine("data: " + rawToWrite + "\n\n")
 					} else {
 						// Pass-through for AI Studio responses.
-						_, _ = io.WriteString(c.Writer, line)
+						writeLine(line)
 					}
-					flusher.Flush()
 				}
 			} else {
 				if !sawDataEvent {
 					fallback.AddLine(trimmed)
 				}
-				_, _ = io.WriteString(c.Writer, line)
-				flusher.Flush()
+				writeLine(line)
 			}
 		}
 
@@ -3078,7 +3106,9 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 
 	s.finalizeGeminiSSESignal(c, account, true, upstreamRequestID, observed, sawDataEvent, sawResponseContent, fallback)
 
-	return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect, finished: finished}, nil
+	complete := observed.nativeTextVisible && observed.nativeTextStopped && !observed.nativeTextInvalid && !pendingData &&
+		observed.best.Kind == geminiSignalNone && !clientDisconnect && c.Request.Context().Err() == nil && timing.ctx.Err() == nil
+	return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnect, finished: finished, complete: complete}, nil
 }
 
 // unwrapGeminiResponse 解包 Gemini OAuth 响应中的 response 字段

@@ -4,7 +4,9 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -66,16 +68,20 @@ func TestManualApplicabilityLockedSaveRevokeAndBindingInvalidation(t *testing.T)
 }
 
 func TestManualApplicabilityAdminSQLLifecycle(t *testing.T) {
-	for _, output := range []string{"plain", "summary", "verbosity", "functions"} {
+	for _, output := range []string{"plain", "summary", "verbosity", "functions", "messages"} {
 		t.Run("extended-output="+output, func(t *testing.T) {
 			tx := testEntTx(t)
 			repo := newAccountRepositoryWithSQL(tx.Client(), tx, nil)
 			rate := 0.4
-			account := mustCreateAccount(t, tx.Client(), &service.Account{Name: "manual-admin-lifecycle", Platform: service.PlatformOpenAI,
+			platform := service.PlatformOpenAI
+			if output == "messages" {
+				platform = service.PlatformAnthropic
+			}
+			account := mustCreateAccount(t, tx.Client(), &service.Account{Name: "manual-admin-lifecycle", Platform: platform,
 				Type: service.AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example", "api_key": "fixture-key"}, RateMultiplier: &rate})
 			svc := service.NewAdminService(nil, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, tx.Client(), nil, nil, nil, nil, nil, nil, nil, nil, nil)
 			entry := map[string]any{"model": "gpt-fixture", "protocol": "responses_http", "service_tier": "unspecified", "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true}
-			if output != "plain" {
+			if output != "plain" && output != "messages" {
 				entry["reasoning_summary"], entry["include_encrypted_content"] = "auto", true
 			}
 			if output == "verbosity" || output == "functions" {
@@ -86,6 +92,10 @@ func TestManualApplicabilityAdminSQLLifecycle(t *testing.T) {
 				entry["price_reference"] = map[string]any{"version": 2, "currency": "USD", "unit": "per_1m_tokens_upper_bound_before_group_rate",
 					"components": map[string]string{"input": "2", "output": "10", "cache_read": "0", "cache_write": "2.5"},
 					"coverage":   map[string]string{"context": "all", "cache_retention": "all", "extra_fees": "none"}}
+			}
+			if output == "messages" {
+				entry["protocol"], entry["capability"], entry["reasoning_effort"], entry["thinking_mode"], entry["thinking_budget"] = "messages_http", "text", "high", "enabled", 2048
+				entry["protocol_options"] = fmt.Sprintf("%x", sha256.Sum256([]byte("beta=true\x002023-06-01\x00")))
 			}
 			command, err := json.Marshal(map[string]any{"expected_revision": "", "confirm_current_binding": true, "source_version": "sql-review-1", "reason": "supplier terms reviewed",
 				"expires_at": time.Now().Add(time.Hour), "entries": []any{entry}})
@@ -102,7 +112,14 @@ func TestManualApplicabilityAdminSQLLifecycle(t *testing.T) {
 			require.Equal(t, revision, service.UpstreamBillingManualApplicabilityView(loaded, time.Now())["revision"])
 			stored := assertions.Type[map[string]any](t, loaded.Extra[service.UpstreamBillingManualApplicabilityExtraKey])
 			storedEntry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, stored["entries"])[0])
-			if output != "plain" {
+			if output == "messages" {
+				require.Equal(t, float64(5), stored["schema_version"])
+				require.Equal(t, entry["protocol_options"], storedEntry["protocol_options"])
+				require.Equal(t, float64(2048), storedEntry["thinking_budget"])
+				require.Equal(t, "enabled", storedEntry["thinking_mode"])
+				require.NotContains(t, storedEntry, "reasoning_summary")
+				require.NotContains(t, storedEntry, "include_encrypted_content")
+			} else if output != "plain" {
 				version := float64(2)
 				if output == "verbosity" || output == "functions" {
 					version = 3

@@ -2,8 +2,10 @@ import { apiClient } from '../client'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
-import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate } from '@/utils/procurementScopeEvidence'
+import { validAvailabilityEvidence, validQualityEvidence, validEvaluatedGates, validCandidate, validMessagesEvidenceScope, validGeminiEvidenceScope, validProcurementQualification } from '@/utils/procurementScopeEvidence'
 import { TOOL_CALL_VALIDITY_STATES, validToolCallEvidenceLifetime, validToolCallFreshness } from '@/utils/intelligenceTest'
+import { readUpstreamCacheProbeRun, validUpstreamCacheProbeValidity } from './upstreamCacheProbe'
+import { validModelTraceValidity } from './modelTrace'
 
 export interface ProcurementSourceUnitQuote {
   version: 1
@@ -46,6 +48,7 @@ export interface ProcurementSourceMapping {
 }
 export interface ProcurementSourcePage {
   version: 1; observed_at: string; items: ProcurementSourceMapping[]; total: number; page: number; page_size: number
+  local_group_id?: number
 }
 export interface CreateProcurementSourceMapping {
   version: 1; site_code: string; site_name: string; platform: string
@@ -67,9 +70,10 @@ const sourceReasonStates: Record<string, string> = {
 
 export function sourceMonitoringCommand(item: ProcurementSourceMapping, entry: UpstreamBillingApplicabilityEntry, stream: boolean, productID?: number): ProcurementPreviewCommand {
   if (productID !== undefined && !integer(productID)) throw new Error('Invalid source product selection')
-  const scope: ProcurementRequestScope['scope'] = { version: entry.capability === 'client_function' ? 5 : entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
+  const scope: ProcurementRequestScope['scope'] = { version: entry.speed ? 6 : entry.capability === 'client_function' ? 5 : entry.text_verbosity ? 4 : entry.reasoning_summary || entry.include_encrypted_content ? 3 : 2,
     protocol: entry.protocol, stream, model: entry.model, service_tier: entry.service_tier, reasoning_effort: entry.reasoning_effort, capability: entry.capability ?? 'text',
-    ...(entry.reasoning_summary ? { reasoning_summary: entry.reasoning_summary } : {}), ...(entry.include_encrypted_content ? { include_encrypted_content: true } : {}), ...(entry.text_verbosity ? { text_verbosity: entry.text_verbosity } : {}) }
+    ...(entry.reasoning_summary ? { reasoning_summary: entry.reasoning_summary } : {}), ...(entry.include_encrypted_content ? { include_encrypted_content: true } : {}), ...(entry.text_verbosity ? { text_verbosity: entry.text_verbosity } : {}),
+    ...(entry.speed ? { speed: entry.speed } : {}), ...(entry.thinking_mode ? { thinking_mode: entry.thinking_mode } : {}), ...(entry.thinking_budget !== undefined ? { thinking_budget: entry.thinking_budget } : {}), ...(entry.protocol_options ? { protocol_options: entry.protocol_options } : {}) }
   return { source_mapping: { id: item.id, revision: item.revision, group_revision: item.source_group_revision, site_revision: item.site_revision }, requests: [{ account_id: item.account_id, public_model: entry.model, scope }], ...(productID === undefined ? {} : { product_group_id: productID, evaluate_candidate: true }) }
 }
 
@@ -84,7 +88,7 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
     ![source.revision, source.group_revision, source.site_revision].every(v => integer(v)) ||
     !['unavailable', 'not_observed', 'failed', 'invalid', 'expired', 'unverified', 'mismatch', 'supplier_declared', 'receipt_confirmed'].includes(source.selection) ||
     source.reason !== undefined && (typeof source.reason !== 'string' || !Object.prototype.hasOwnProperty.call(sourceReasonStates, source.reason) || sourceReasonStates[source.reason] !== source.state) ||
-    result.account_id !== item.account_id || result.public_model !== entry.model || result.qualification !== 'not_evaluated' ||
+    result.account_id !== item.account_id || result.public_model !== entry.model || !validProcurementQualification(result, read.observed_at) ||
     !record(result.scope) || JSON.stringify(Object.entries(result.scope).sort()) !== JSON.stringify(Object.entries(expected.scope).sort())) throw new Error('Mismatched source monitoring identity')
   const same = source.revision === item.revision && source.group_revision === item.source_group_revision && source.site_revision === item.site_revision
   if ((source.state === 'mapping_changed') === same) throw new Error('Mismatched source monitoring revision')
@@ -93,14 +97,16 @@ export async function readProcurementSourceMonitoring(item: ProcurementSourceMap
       !result.quality_evidence || !validQualityEvidence(result.quality_evidence, read.observed_at) || !result.availability_evidence || !validAvailabilityEvidence(result.availability_evidence, read.observed_at)) throw new Error('Invalid source monitoring evidence')
     if (result.tool_call_observation !== undefined && !validSourceToolObservation(result.tool_call_observation, read.observed_at, expected.scope)) throw new Error('Invalid source tool observation')
     if (result.traffic_observation !== undefined && !validSourceTraffic(result.traffic_observation, read.observed_at, item, expected.scope)) throw new Error('Invalid source traffic observation')
-  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
+    if (result.cache_probe_observation !== undefined && !validSourceCacheObservation(result.cache_probe_observation, read.observed_at, item.account_id, entry.model, expected.scope)) throw new Error('Invalid source cache observation')
+    if (result.modeltrace_observation !== undefined && !validSourceModelTraceObservation(result.modeltrace_observation, read.observed_at, entry.model, expected.scope)) throw new Error('Invalid source fingerprint observation')
+  } else if (source.valid_until !== null || result.quality_evidence !== undefined || result.availability_evidence !== undefined || result.tool_call_observation !== undefined || result.traffic_observation !== undefined || result.cache_probe_observation !== undefined || result.modeltrace_observation !== undefined) throw new Error('Unconfirmed source retained monitoring conclusions')
   const product = result.product_procurement
   if (productID === undefined ? product !== undefined : !product || product.version !== 3 || product.group_id !== productID || product.price_basis !== 'group_default' || product.sale_user_id !== undefined ||
     !integer(product.policy_revision, 0) || !Number.isFinite(product.default_d) || product.default_d < 0 || !Number.isFinite(product.threshold) || product.threshold < 0 ||
     product.catalog_revision !== undefined && (!integer(product.catalog_revision, 0) || product.catalog_revision !== read.catalog?.revision) ||
     !['constraints_passed', 'blocked', 'disabled', 'product_inactive', 'not_evaluated'].includes(product.state) || product.state === 'constraints_passed' && product.price_class !== 'admitted' ||
     !validCandidate(product, true) ||
-    product.source_approval?.local_group_id !== item.local_group_id || product.evaluated_gates?.version !== 6 || !validEvaluatedGates(result, read.observed_at)) throw new Error('Invalid source product intersection')
+    product.source_approval?.local_group_id !== item.local_group_id || !validEvaluatedGates(result, read.observed_at)) throw new Error('Invalid source product intersection')
   return { observed_at: read.observed_at, result }
 }
 
@@ -150,10 +156,46 @@ function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, 
     count(r.non_reasoning_tokens) && r.non_reasoning_tokens > 0 && nonnegative(r.window_ms) && r.window_ms > 0 && ratio(r.tokens_per_second, r.non_reasoning_tokens * 1000, r.window_ms))
 }
 
+function validSourceCacheObservation(value: unknown, observedAt: string, accountID: number, model: string, scope: ProcurementRequestScope['scope']): boolean {
+  if (!record(value) || value.version !== 1 || !['not_observed', 'historical', 'invalid_record'].includes(String(value.status)) || !['matching', 'different', 'unknown'].includes(String(value.scope_status)) ||
+    Object.keys(value).some(key => !['version', 'status', 'scope_status', 'plan_id', 'result_id', 'started_at', 'finished_at', 'run', 'validity'].includes(key))) return false
+  if (value.status !== 'historical') return value.scope_status === 'unknown' && ['plan_id', 'result_id', 'started_at', 'finished_at', 'run', 'validity'].every(key => value[key] === undefined)
+  if (!integer(value.plan_id) || !integer(value.result_id) || !instant(value.started_at) || !instant(value.finished_at) ||
+    Date.parse(value.started_at) > Date.parse(value.finished_at) || Date.parse(value.finished_at) > Date.parse(observedAt) ||
+    !validUpstreamCacheProbeValidity(value.validity, observedAt)) return false
+  try {
+    const run = readUpstreamCacheProbeRun(value.run)
+    if (run.account_id !== accountID || run.settings.model !== model || run.finished_at === null ||
+      Date.parse(run.started_at) < Date.parse(value.started_at) || Date.parse(run.finished_at) > Date.parse(value.finished_at) ||
+      value.validity.route.status === 'matching' && run.status !== 'completed') return false
+    if (value.scope_status === 'matching') {
+      const observed = run.rounds.filter(round => round.scope !== null).map(round => round.scope!)
+      const optionKeys = ['protocol', 'stream', 'service_tier', 'reasoning_effort', 'capability', 'speed', 'thinking_mode', 'thinking_budget', 'protocol_options', 'reasoning_summary', 'include_encrypted_content', 'text_verbosity'] as const
+      if (!observed.length || observed.some(actual => optionKeys.some(key => (actual[key as keyof typeof actual] ?? (key === 'include_encrypted_content' ? false : key === 'thinking_budget' ? 0 : '')) !== (scope[key as keyof typeof scope] ?? (key === 'include_encrypted_content' ? false : key === 'thinking_budget' ? 0 : ''))))) return false
+    }
+    return true
+  } catch { return false }
+}
+
+function validSourceModelTraceObservation(value: NonNullable<ProcurementClassification['modeltrace_observation']>, at: string, model: string, scope: ProcurementRequestScope['scope']): boolean {
+  if (!record(value) || value.version !== 1 || !['not_observed', 'historical'].includes(value.status) || !['matching', 'different', 'unknown'].includes(value.scope_status) ||
+    Object.keys(value).some(key => !['version', 'status', 'scope_status', 'plan_id', 'result_id', 'started_at', 'finished_at', 'run', 'validity'].includes(key))) return false
+  if (value.status === 'not_observed') return value.scope_status === 'unknown' && Object.keys(value).every(k => ['version', 'status', 'scope_status'].includes(k))
+  if (!integer(value.plan_id) || !integer(value.result_id) || !instant(value.started_at) || !instant(value.finished_at) ||
+    Date.parse(value.started_at) > Date.parse(value.finished_at) || Date.parse(value.finished_at) > Date.parse(at) || value.run?.requested_model !== model ||
+    !validModelTraceValidity(value.run, value.validity, at)) return false
+  if (value.scope_status === 'matching') {
+    const actual = value.run.scope
+    const keys = ['protocol', 'stream', 'service_tier', 'reasoning_effort', 'capability', 'speed', 'thinking_mode', 'thinking_budget', 'protocol_options', 'reasoning_summary', 'include_encrypted_content', 'text_verbosity'] as const
+    if (!actual || keys.some(k => (actual[k] ?? (k === 'include_encrypted_content' ? false : k === 'thinking_budget' ? 0 : '')) !== (scope[k] ?? (k === 'include_encrypted_content' ? false : k === 'thinking_budget' ? 0 : '')))) return false
+  }
+  return true
+}
+
 function validSourceToolObservation(value: ProcurementToolCallObservation, observedAt: string, scope: ProcurementRequestScope['scope']): boolean {
   if (!record(value) || value.version !== 1 || !['historical', 'not_observed', 'scope_not_covered'].includes(value.status)) return false
   const covered = scope.capability === 'text' && scope.protocol === 'responses_http' && scope.stream === true && scope.service_tier === 'unspecified' && scope.reasoning_effort === 'low' && scope.include_encrypted_content === true &&
-    !scope.reasoning_summary && !scope.text_verbosity && !scope.thinking_mode && !scope.thinking_budget && !scope.protocol_options
+    !scope.reasoning_summary && !scope.text_verbosity && !scope.thinking_mode && !scope.thinking_budget && !scope.protocol_options && !scope.speed
   if ((value.status === 'scope_not_covered') === covered) return false
   if (value.status !== 'historical') return Object.keys(value).every(key => ['version', 'status'].includes(key))
   const p = value.probe, v = value.validity
@@ -267,6 +309,14 @@ export function validProcurementSourceEvidence(value: unknown): value is Procure
     Array.isArray(m.entries) && m.entries.length <= 128 && (m.status === 'declared' ? m.entries.length > 0 : m.entries.length === 0) && m.entries.every(e => record(e) &&
       token(e.model, 200) && token(e.protocol, 64) && token(e.service_tier, 64) && token(e.reasoning_effort, 64) && token(e.context, 64) &&
       (e.capability === undefined || e.capability === 'text' || e.capability === 'client_function' && ['responses_http', 'responses_ws_v2'].includes(String(e.protocol))) &&
+      (e.protocol === 'gemini_http' ?
+        validGeminiEvidenceScope({ version: 2, protocol: e.protocol, stream: false, model: e.model, capability: e.capability ?? 'text', service_tier: e.service_tier, reasoning_effort: e.reasoning_effort, ...(e.thinking_mode !== undefined ? { thinking_mode: e.thinking_mode } : {}), ...(e.thinking_budget !== undefined ? { thinking_budget: e.thinking_budget } : {}), protocol_options: e.protocol_options }) &&
+          e.speed === undefined && e.reasoning_summary === undefined && e.include_encrypted_content === undefined && e.text_verbosity === undefined :
+        e.protocol === 'messages_http' ?
+        (!['covered', 'excluded'].includes(String(e.conclusion)) && e.speed === undefined && e.protocol_options === undefined && e.thinking_mode === undefined && e.thinking_budget === undefined || validMessagesEvidenceScope({ version: e.speed === undefined ? 2 : 6, ...(e.speed !== undefined ? { speed: e.speed } : {}), protocol: e.protocol, stream: false, model: e.model, capability: e.capability ?? 'text', service_tier: e.service_tier, reasoning_effort: e.reasoning_effort,
+          ...(e.thinking_mode !== undefined ? { thinking_mode: e.thinking_mode } : {}), ...(e.thinking_budget !== undefined ? { thinking_budget: e.thinking_budget } : {}), ...(e.protocol_options !== undefined ? { protocol_options: e.protocol_options } : {}) })) &&
+          e.reasoning_summary === undefined && e.include_encrypted_content === undefined && e.text_verbosity === undefined :
+        e.speed === undefined && e.thinking_mode === undefined && e.thinking_budget === undefined && e.protocol_options === undefined) &&
       (e.group_rate_applies === null || typeof e.group_rate_applies === 'boolean') && ['covered', 'excluded', 'unknown', 'conflict', 'expired'].includes(String(e.conclusion)) &&
       (e.reasoning_summary === undefined || ['none', 'auto', 'concise', 'detailed'].includes(String(e.reasoning_summary))) &&
       (e.include_encrypted_content === undefined || typeof e.include_encrypted_content === 'boolean') && (e.text_verbosity === undefined || ['low', 'medium', 'high'].includes(String(e.text_verbosity))) &&
@@ -314,14 +364,18 @@ export function validProcurementSourceMapping(value: unknown): value is Procurem
 }
 export function validProcurementSourcePage(value: unknown): value is ProcurementSourcePage {
   return record(value) && value.version === 1 && instant(value.observed_at) && integer(value.page) &&
+    (value.local_group_id === undefined || integer(value.local_group_id)) &&
     integer(value.page_size) && value.page_size <= 100 && integer(value.total, 0) && Array.isArray(value.items) &&
     value.items.length <= value.page_size && value.items.every(validProcurementSourceMapping) && value.total >= value.items.length
 }
 
 const base = '/admin/upstream-procurement/source-mappings'
-export async function listProcurementSources(params: { search: string; platform: string; page: number; page_size: number }, signal?: AbortSignal): Promise<ProcurementSourcePage> {
+export async function listProcurementSources(params: { search: string; platform: string; page: number; page_size: number; local_group_id?: number }, signal?: AbortSignal): Promise<ProcurementSourcePage> {
+  if (params.local_group_id !== undefined && !integer(params.local_group_id)) throw new Error('Invalid source group filter')
   const { data } = await apiClient.get<unknown>(base, { params, signal })
-  if (!validProcurementSourcePage(data) || data.page !== params.page || data.page_size !== params.page_size) throw new Error('Invalid source inventory response')
+  if (!validProcurementSourcePage(data) || data.page !== params.page || data.page_size !== params.page_size ||
+    data.local_group_id !== params.local_group_id ||
+    params.local_group_id !== undefined && data.items.some(item => item.local_group_id !== params.local_group_id || !!params.platform && item.platform !== params.platform)) throw new Error('Invalid source inventory response')
   return data
 }
 export async function getProcurementSource(id: number): Promise<ProcurementSourceMapping> {

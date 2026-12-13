@@ -2,11 +2,13 @@ package repository
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,6 +61,101 @@ else
 end
 return 1
 `)
+
+// Observe the same policy and occupancy atomically without publishing policy,
+// pruning expired slots, renewing a member, or changing key expiry.
+var readUpstreamKeyCapacityScript = redis.NewScript(`
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local current = redis.call('HGET', KEYS[1], 'revision')
+local digest = redis.call('HGET', KEYS[1], 'digest')
+local confirmed = current == ARGV[1] and digest == ARGV[2]
+local limits = cjson.decode(ARGV[3])
+local cutoff = '(' .. tostring(now - tonumber(ARGV[4]))
+local result = {now}
+for i = 2, #KEYS do
+  local limit = limits[ARGV[i + 3]]
+  if not confirmed then
+    result[#result + 1] = -1
+  elseif not limit then
+    result[#result + 1] = -2
+  else
+    result[#result + 1] = redis.call('ZCOUNT', KEYS[i], cutoff, '+inf')
+  end
+end
+return result
+`)
+
+// ReadUpstreamKeyCapacity is deliberately independent of acquisition. A cold
+// or superseded policy is unknown, not permission to install it from a GET.
+func (s *httpUpstreamService) ReadUpstreamKeyCapacity(ctx context.Context, fingerprints []string) (map[string]service.UpstreamKeyCapacity, error) {
+	if len(fingerprints) > 1000 || ctx.Err() != nil || s == nil {
+		return nil, service.ErrUpstreamKeyPolicy
+	}
+	for _, fingerprint := range fingerprints {
+		raw, err := hex.DecodeString(fingerprint)
+		if err != nil || len(raw) != 32 || strings.ToLower(fingerprint) != fingerprint {
+			return nil, service.ErrUpstreamKeyPolicy
+		}
+	}
+	ids := slices.Sorted(slices.Values(fingerprints))
+	ids = slices.Compact(ids)
+	out := make(map[string]service.UpstreamKeyCapacity, len(ids))
+	l := s.upstreamKeyLimiter
+	for _, fingerprint := range ids {
+		e := service.UpstreamKeyCapacity{Version: 1, State: "unknown", Reason: "policy_unconfirmed", Source: "redis"}
+		if l == nil {
+			e.State, e.Reason, e.Source = "not_limited", "not_configured", "configuration"
+		} else {
+			e.Revision = l.policy.Revision
+			if l.regional != nil {
+				e.Source, e.Reason = "regional", "read_unavailable"
+			}
+		}
+		out[fingerprint] = e
+	}
+	if len(ids) == 0 || l == nil || l.regional != nil {
+		return out, nil
+	}
+	if l.err != nil || l.rdb == nil {
+		return nil, service.ErrUpstreamKeyPolicy
+	}
+	keys := []string{upstreamKeyPolicyKey}
+	args := []any{strconv.FormatInt(l.policy.Revision, 10), l.digest, l.encoded, upstreamKeyLeaseTTL.Milliseconds()}
+	for _, fingerprint := range ids {
+		keys = append(keys, upstreamKeySlotKeyPrefix+fingerprint)
+		args = append(args, fingerprint)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	values, err := readUpstreamKeyCapacityScript.Run(readCtx, l.rdb, keys, args...).Int64Slice()
+	if err != nil || len(values) != len(ids)+1 || values[0] <= 0 {
+		return nil, service.ErrUpstreamKeyPolicy
+	}
+	at := time.UnixMilli(values[0]).UTC()
+	for i, fingerprint := range ids {
+		e, count := out[fingerprint], values[i+1]
+		observed := at
+		e.ObservedAt = &observed
+		switch {
+		case count == -1:
+		case count == -2:
+			e.State, e.Reason = "not_limited", "no_shared_limit"
+		case count >= 0 && l.policy.Limits[fingerprint] > 0:
+			limit := int64(l.policy.Limits[fingerprint])
+			remaining := max(int64(0), limit-count)
+			e.State, e.Reason = "available", "capacity_observed"
+			if remaining == 0 {
+				e.State, e.Reason = "full", "capacity_full"
+			}
+			e.Limit, e.InUse, e.Remaining = &limit, &count, &remaining
+		default:
+			return nil, service.ErrUpstreamKeyPolicy
+		}
+		out[fingerprint] = e
+	}
+	return out, nil
+}
 
 var refreshUpstreamKeyScript = redis.NewScript(`
 redis.replicate_commands()

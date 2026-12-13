@@ -37,6 +37,7 @@ type UpstreamOperationsSnapshot struct {
 	QueriedAt    time.Time                `json:"queried_at"`
 	Attribution  string                   `json:"attribution"`
 	Usage        json.RawMessage          `json:"usage"`
+	SourceUsage  ChannelOperationsSection `json:"source_usage"`
 	Quality      ChannelOperationsSection `json:"quality"`
 	Errors       ChannelOperationsSection `json:"errors"`
 	RawCache     ChannelOperationsSection `json:"raw_cache"`

@@ -1695,6 +1695,9 @@ type GatewayOpenAISchedulerConfig struct {
 	// StrictSessionAffinityGroupIDs pins text sessions in these groups to one
 	// account for the sticky TTL, including failures and capacity pressure.
 	StrictSessionAffinityGroupIDs []int64 `mapstructure:"strict_session_affinity_group_ids"`
+	// LineFailoverOrderGroupIDs enables line-scoped failover ordering (same
+	// source group first) for these product groups. Empty keeps current order.
+	LineFailoverOrderGroupIDs []int64 `mapstructure:"line_failover_order_group_ids"`
 	// StickyEscapeEnabled: 是否允许 session_hash sticky 在账号健康度劣化时临时逃逸
 	StickyEscapeEnabled bool `mapstructure:"sticky_escape_enabled"`
 	// StickyEscapeTTFTMs: TTFT EWMA 超过该阈值时跳过 sticky
@@ -1793,6 +1796,11 @@ type GatewaySchedulingConfig struct {
 	// （use-it-or-lose-it：先用尽即将重置的账号，保留重置时间还很久的账号）。
 	// 默认 false，保持原有「优先级 → 负载率 → LRU」行为不变。
 	PreferSoonestReset bool `mapstructure:"prefer_soonest_reset"`
+
+	// LineFailoverOrderGroupIDs enables line-scoped failover ordering (same
+	// source group first) on the Claude/Gemini load-aware path for these
+	// product groups. Empty keeps current order; clear it to roll back.
+	LineFailoverOrderGroupIDs []int64 `mapstructure:"line_failover_order_group_ids"`
 
 	// 负载计算
 	LoadBatchEnabled    bool `mapstructure:"load_batch_enabled"`
@@ -2935,6 +2943,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.scheduling.fallback_max_waiting", 100)
 	viper.SetDefault("gateway.scheduling.fallback_selection_mode", "last_used")
 	viper.SetDefault("gateway.scheduling.prefer_soonest_reset", false)
+	viper.SetDefault("gateway.scheduling.line_failover_order_group_ids", []int64{})
 	viper.SetDefault("gateway.scheduling.load_batch_enabled", true)
 	viper.SetDefault("gateway.scheduling.load_batch_cache_ttl_ms", 200)
 	viper.SetDefault("gateway.scheduling.snapshot_mget_chunk_size", 128)
@@ -3039,6 +3048,7 @@ func setEnvReachableDefaults() {
 	// explicit false in config or env still wins.
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_enabled", true)
 	viper.SetDefault("gateway.openai_scheduler.strict_session_affinity_group_ids", []int64{})
+	viper.SetDefault("gateway.openai_scheduler.line_failover_order_group_ids", []int64{})
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_error_rate", 0.0)
 	viper.SetDefault("gateway.openai_scheduler.sticky_escape_ttft_ms", 0)
 
@@ -4085,6 +4095,14 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("gateway.openai_scheduler.strict_session_affinity_group_ids must contain positive IDs")
 		}
 	}
+	if len(c.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs) > 100 {
+		return fmt.Errorf("gateway.openai_scheduler.line_failover_order_group_ids supports at most 100 groups")
+	}
+	for _, id := range c.Gateway.OpenAIScheduler.LineFailoverOrderGroupIDs {
+		if id <= 0 {
+			return fmt.Errorf("gateway.openai_scheduler.line_failover_order_group_ids must contain positive IDs")
+		}
+	}
 	if c.Gateway.OpenAIScheduler.StickyEscapeTTFTMs <= 0 {
 		return fmt.Errorf("gateway.openai_scheduler.sticky_escape_ttft_ms must be positive")
 	}
@@ -4205,6 +4223,14 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.Scheduling.OutboxLagRebuildFailures <= 0 {
 		return fmt.Errorf("gateway.scheduling.outbox_lag_rebuild_failures must be positive")
+	}
+	if len(c.Gateway.Scheduling.LineFailoverOrderGroupIDs) > 100 {
+		return fmt.Errorf("gateway.scheduling.line_failover_order_group_ids supports at most 100 groups")
+	}
+	for _, id := range c.Gateway.Scheduling.LineFailoverOrderGroupIDs {
+		if id <= 0 {
+			return fmt.Errorf("gateway.scheduling.line_failover_order_group_ids must contain positive IDs")
+		}
 	}
 	if c.Gateway.Scheduling.OutboxBacklogRebuildRows < 0 {
 		return fmt.Errorf("gateway.scheduling.outbox_backlog_rebuild_rows must be non-negative")

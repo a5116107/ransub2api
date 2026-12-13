@@ -83,6 +83,71 @@ func TestImportedSub2APIUsageReadsOnlyDirectReceiptID(t *testing.T) {
 	require.Nil(t, usageUpstreamRequestIDPtr(a, h, false))
 }
 
+func TestImportedNewAPIUsageReadsOnlyDirectRequestID(t *testing.T) {
+	account := &Account{Type: AccountTypeAPIKey, Extra: map[string]any{"provider_binding": map[string]any{"site_type": "newapi"}}}
+	const receiptHeader = "X-Oneapi-Request-Id"
+	h := http.Header{}
+	h.Set(ProviderUsageIDHeader, "client:other-site")
+	h.Set("X-Request-Id", "vendor-trace")
+	require.Nil(t, usageUpstreamRequestIDPtr(account, h, false))
+
+	for _, tc := range []struct {
+		name   string
+		values []string
+	}{
+		{"duplicate", []string{"one", "one"}},
+		{"folded", []string{"one,two"}},
+		{"oversize", []string{strings.Repeat("a", maxUsageUpstreamRequestIDLen+1)}},
+		{"invalid utf8", []string{"one\xff"}},
+		{"empty", []string{""}},
+		{"whitespace", []string{" one"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h[http.CanonicalHeaderKey(receiptHeader)] = tc.values
+			require.Nil(t, usageUpstreamRequestIDPtr(account, h, false))
+		})
+	}
+
+	h.Set(receiptHeader, "20261211124500123fixture")
+	require.Equal(t, "20261211124500123fixture", UpstreamRequestIDFromHeaders(account, h))
+	require.Equal(t, new("20261211124500123fixture"), usageUpstreamRequestIDPtr(account, h, false))
+	require.Nil(t, usageUpstreamRequestIDPtr(account, h, true))
+
+	account.Extra[AccountExtraUpstreamRequestIDHeader] = " x-request-id "
+	require.Equal(t, new("vendor-trace"), usageUpstreamRequestIDPtr(account, h, false))
+	h.Add("X-Request-Id", "second")
+	require.Nil(t, usageUpstreamRequestIDPtr(account, h, false))
+	h.Del("X-Request-Id")
+	require.Nil(t, usageUpstreamRequestIDPtr(account, h, false), "a missing override must not fall back")
+	delete(account.Extra, AccountExtraUpstreamRequestIDHeader)
+	account.Type = AccountTypeOAuth
+	require.Nil(t, usageUpstreamRequestIDPtr(account, h, false))
+	account.Type = AccountTypeAPIKey
+	delete(account.Extra, "provider_binding")
+	h.Del(ProviderUsageIDHeader)
+	require.Nil(t, usageUpstreamRequestIDPtr(account, h, false))
+}
+
+func TestAuthorizedNewAPIUsageReadsDirectRequestID(t *testing.T) {
+	account := &Account{Type: AccountTypeAPIKey, Extra: map[string]any{UpstreamBillingProviderExtraKey: "new_api"}}
+	h := http.Header{}
+	h.Set("X-Oneapi-Request-Id", "oneapi-authorized")
+	h.Set(ProviderUsageIDHeader, "client:other-provider")
+	require.Equal(t, new("oneapi-authorized"), usageUpstreamRequestIDPtr(account, h, false))
+
+	account.Extra[AccountExtraUpstreamRequestIDHeader] = "X-Custom-Receipt"
+	h.Set("X-Custom-Receipt", "explicit")
+	require.Equal(t, new("explicit"), usageUpstreamRequestIDPtr(account, h, false))
+	delete(account.Extra, AccountExtraUpstreamRequestIDHeader)
+
+	// The authorization marker is removed by the repository when the binding
+	// or account identity changes. Preserve the unconfigured key contract.
+	delete(account.Extra, UpstreamBillingProviderExtraKey)
+	require.Equal(t, "client:other-provider", UpstreamRequestIDFromHeaders(account, h))
+	h.Del(ProviderUsageIDHeader)
+	require.Nil(t, usageUpstreamRequestIDPtr(account, h, false))
+}
+
 func TestHandEnteredAPIKeyReadsDirectUsageIdentifier(t *testing.T) {
 	a := &Account{Type: AccountTypeAPIKey}
 	h := http.Header{}

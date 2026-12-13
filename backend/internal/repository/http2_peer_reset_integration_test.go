@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -55,7 +56,9 @@ func TestHTTP2PeerResetPersistence(t *testing.T) {
 	ownedDetail, err := ops.GetUserErrorRequestDetail(ctx, userID, id)
 	require.NoError(t, err)
 	require.Equal(t, "transport_error", ownedDetail.Category)
-	require.Nil(t, ownedDetail.UpstreamStatusCode)
+	userDetail, err := json.Marshal(ownedDetail)
+	require.NoError(t, err)
+	require.NotContains(t, string(userDetail), "upstream_status_code", "user error details do not expose upstream HTTP status")
 
 	filter := &service.OpsDashboardFilter{StartTime: start, EndTime: end, Platform: "openai"}
 	total, excluded, sla, _, _, _, err := repo.queryErrorCounts(ctx, filter, start, end)

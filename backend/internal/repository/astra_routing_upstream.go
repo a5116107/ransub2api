@@ -111,6 +111,17 @@ func (s *astraRoutingUpstream) AcquireUpstreamKeySlots(ctx context.Context, fing
 	return authority.AcquireUpstreamKeySlots(ctx, fingerprints)
 }
 
+func (s *astraRoutingUpstream) ReadUpstreamKeyCapacity(ctx context.Context, fingerprints []string) (map[string]service.UpstreamKeyCapacity, error) {
+	if s == nil || s.delegate == nil {
+		return nil, service.ErrUpstreamKeyPolicy
+	}
+	reader, ok := s.delegate.(service.UpstreamKeyCapacityReader)
+	if !ok {
+		return nil, service.ErrUpstreamKeyPolicy
+	}
+	return reader.ReadUpstreamKeyCapacity(ctx, fingerprints)
+}
+
 func (s *astraRoutingUpstream) upstreamKeyPersistent() (service.PersistentUpstreamKeyConcurrency, error) {
 	if s == nil || s.delegate == nil {
 		return nil, service.ErrUpstreamKeyPolicy

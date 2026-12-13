@@ -85,5 +85,20 @@ export interface UpstreamAttempts {
  raw_cache?: UpstreamAttemptCacheMetrics
  total: number; rows: UpstreamAttemptRow[]
 }
-export interface OperationsSnapshot { availability?: Section<AvailabilityLineSnapshot>; model_tests?: Section<ModelTestSnapshot>; scope: OperationsQuery; queried_at: string; attribution: string; usage: { summary: UpstreamMetrics; rows: OperationsRow[]; total: number; accounts: AccountBasis[]; members: AccountBasis[]; member_total: number; capacity: {accounts: number; schedulable: number; configured_concurrency: number}; catalog: Array<{key: string; name: string; accounts: number}>; catalog_total: number; account_details_limit: number }; attempts?: Section<UpstreamAttempts>; raw_cache?: Section<UpstreamRawCache>; quality: Section<Quality & { total: number }>; errors: Section<ErrorLogs> }
+export interface UpstreamSourceUsageRow {
+ account_id: number; account_current_name: string | null
+ requested_model: string | null; upstream_model: string | null; service_tier: string | null
+ supplier_group_status?: 'verified' | 'pending' | 'conflict'
+ supplier_site_ref?: string | null; supplier_provider_id?: string | null
+ supplier_group_id?: string | null; supplier_current_name?: string | null
+ requests: number; input_tokens: number; output_tokens: number
+ cache_creation_tokens: number; cache_read_tokens: number
+ unknown_requested_model_requests: number; unknown_upstream_model_requests: number; unknown_service_tier_requests: number
+ latest_sample_at: string | null
+}
+export interface UpstreamSourceUsage {
+ version: number; source: string; account_name_scope: string; supplier_mapping_scope: string; request_scope: string
+ total: number; rows: UpstreamSourceUsageRow[]
+}
+export interface OperationsSnapshot { availability?: Section<AvailabilityLineSnapshot>; model_tests?: Section<ModelTestSnapshot>; scope: OperationsQuery; queried_at: string; attribution: string; usage: { summary: UpstreamMetrics; rows: OperationsRow[]; total: number; accounts: AccountBasis[]; members: AccountBasis[]; member_total: number; capacity: {accounts: number; schedulable: number; configured_concurrency: number}; catalog: Array<{key: string; name: string; accounts: number}>; catalog_total: number; account_details_limit: number }; source_usage?: Section<UpstreamSourceUsage>; attempts?: Section<UpstreamAttempts>; raw_cache?: Section<UpstreamRawCache>; quality: Section<Quality & { total: number }>; errors: Section<ErrorLogs> }
 export async function readOperations(params: OperationsQuery, signal?: AbortSignal): Promise<OperationsSnapshot> { return (await apiClient.get<OperationsSnapshot>('/admin/upstream-operations/snapshot',{params,signal})).data }

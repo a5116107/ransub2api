@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -8,6 +9,34 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProfitPreviewMessagesSpeedScopeParser(t *testing.T) {
+	for _, speed := range []string{"standard", "fast"} {
+		in := ProfitPreviewRequestScope{AccountID: 7, PublicModel: "claude-sonnet-4-6", Scope: AvailabilityRequestScope{Version: 6, Protocol: "messages_http", Model: "claude-sonnet-4-6", Stream: true, ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text", Speed: speed}}
+		raw, err := json.Marshal(in)
+		require.NoError(t, err)
+		out, err := ParseProfitPreviewRequestScope(raw)
+		require.NoError(t, err)
+		require.Equal(t, in, out)
+		for _, variant := range []string{"wrong_version", "wrong_protocol", "empty", "invalid"} {
+			bad := in
+			switch variant {
+			case "wrong_version":
+				bad.Scope.Version = 2
+			case "wrong_protocol":
+				bad.Scope.Protocol = "responses_http"
+			case "empty":
+				bad.Scope.Speed = "FAST"
+			case "invalid":
+				bad.Scope.Speed = "priority"
+			}
+			raw, err = json.Marshal(bad)
+			require.NoError(t, err)
+			_, err = ParseProfitPreviewRequestScope(raw)
+			require.Error(t, err, variant)
+		}
+	}
+}
 
 func TestProfitPreviewKeepsAdmissionUSeparateFromEstimatedC(t *testing.T) {
 	u := 1.0

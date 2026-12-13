@@ -357,6 +357,7 @@ type PrioritySchedulingSignalReader interface {
 }
 
 type PrioritySchedulingScore struct {
+	UpstreamKeyCapacity *UpstreamKeyCapacity `json:"upstream_key_capacity,omitempty"`
 	PriorityErrorEvidence
 	ErrorPenalty        float64    `json:"error_penalty"`
 	BaseScore           float64    `json:"base_score"`
@@ -387,27 +388,28 @@ type PrioritySchedulingScore struct {
 	PrioritySchedulingSignal
 }
 type PrioritySchedulingSnapshot struct {
-	PerformanceSource  string                    `json:"performance_source"`
-	LatencyPercentile  int                       `json:"latency_percentile"`
-	LatencyMeasurement string                    `json:"latency_measurement"`
-	LatencyPenaltyMode string                    `json:"latency_penalty_mode"`
-	LatencyFallback    bool                      `json:"latency_fallback"`
-	MinSamples         int                       `json:"min_samples"`
-	WindowMinutes      int                       `json:"window_minutes"`
-	HistoryWindowEnd   *time.Time                `json:"history_window_end,omitempty"`
-	ConfigRevision     string                    `json:"config_revision"`
-	EvaluatedAt        time.Time                 `json:"evaluated_at"`
-	HistoryStatus      string                    `json:"history_status"`
-	HistoryObservedAt  *time.Time                `json:"history_observed_at,omitempty"`
-	HistoryError       string                    `json:"history_error,omitempty"`
-	HistoryRefreshing  bool                      `json:"history_refreshing"`
-	SelectionPolicy    string                    `json:"selection_policy"`
-	At                 time.Time                 `json:"at"`
-	Model              string                    `json:"model"`
-	GroupID            *int64                    `json:"group_id"`
-	Mode               string                    `json:"mode"`
-	HistoryReady       bool                      `json:"history_ready"`
-	Candidates         []PrioritySchedulingScore `json:"candidates"`
+	SelectionObservation *PrioritySelectionObservation `json:"selection_observation,omitempty"`
+	PerformanceSource    string                        `json:"performance_source"`
+	LatencyPercentile    int                           `json:"latency_percentile"`
+	LatencyMeasurement   string                        `json:"latency_measurement"`
+	LatencyPenaltyMode   string                        `json:"latency_penalty_mode"`
+	LatencyFallback      bool                          `json:"latency_fallback"`
+	MinSamples           int                           `json:"min_samples"`
+	WindowMinutes        int                           `json:"window_minutes"`
+	HistoryWindowEnd     *time.Time                    `json:"history_window_end,omitempty"`
+	ConfigRevision       string                        `json:"config_revision"`
+	EvaluatedAt          time.Time                     `json:"evaluated_at"`
+	HistoryStatus        string                        `json:"history_status"`
+	HistoryObservedAt    *time.Time                    `json:"history_observed_at,omitempty"`
+	HistoryError         string                        `json:"history_error,omitempty"`
+	HistoryRefreshing    bool                          `json:"history_refreshing"`
+	SelectionPolicy      string                        `json:"selection_policy"`
+	At                   time.Time                     `json:"at"`
+	Model                string                        `json:"model"`
+	GroupID              *int64                        `json:"group_id"`
+	Mode                 string                        `json:"mode"`
+	HistoryReady         bool                          `json:"history_ready"`
+	Candidates           []PrioritySchedulingScore     `json:"candidates"`
 }
 
 func scorePriorityCandidate(c PrioritySchedulingConfig, item openAIAccountCandidateScore, signal PrioritySchedulingSignal, _ time.Time) PrioritySchedulingScore {
@@ -558,22 +560,6 @@ func (s *defaultOpenAIAccountScheduler) applyPriorityScheduling(req OpenAIAccoun
 	plan.selectionOrder = s.buildOpenAISelectionOrder(req, *plan)
 	s.recordPrioritySnapshot(req, c, plan.selectionOrder, now)
 	return true
-}
-
-func (s *defaultOpenAIAccountScheduler) recordPrioritySnapshot(req OpenAIAccountScheduleRequest, c PrioritySchedulingConfig, pool []openAIAccountCandidateScore, now time.Time) {
-	input := newPrioritySnapshotInput(req, c, pool, now)
-	if req.priorityLatencyPool != nil && req.priorityLatencyPool.fallbackActive() {
-		input.fallback = true
-	} else {
-		input.fallback = priorityPoolNeedsFallback(pool)
-	}
-	state := &s.service.priorityScheduling
-	state.mu.Lock()
-	// A slower earlier selection must not replace a newer observation.
-	if state.latestInput == nil || !state.latestInput.at.After(now) {
-		state.latestInput = input
-	}
-	state.mu.Unlock()
 }
 
 // A pool needs an explicit fallback when it contains no normal candidate at

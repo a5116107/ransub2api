@@ -1115,3 +1115,25 @@ func TestCNProviderBalanceCheckQueuePaygSerialWithoutBlockingQuota(t *testing.T)
 		require.True(t, quotaWhilePayg)
 	})
 }
+
+type cnQueueStoredAccounts struct {
+	AccountRepository
+	CNMonitoringTurnRepository
+}
+
+func seedCNQueueAges(t *testing.T, repo *fakeCNCheckRepo) {
+	t.Helper()
+	svc := &CNProviderBalanceCheckService{accountRepo: repo, quotaService: &fakeCNQuotaProber{}}
+	targets, _ := svc.collectProbeTargets(t.Context())
+	repo.turns = make(map[int64]CNMonitoringTurn)
+	repo.turnSeq = 100
+	for _, target := range targets {
+		turn, err := cnMonitoringTurn(target)
+		require.NoError(t, err)
+		turn.Served = 100
+		if turn.AccountID == 1 {
+			turn.Served = 1
+		}
+		repo.turns[turn.AccountID] = turn
+	}
+}

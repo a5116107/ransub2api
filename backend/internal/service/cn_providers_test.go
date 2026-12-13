@@ -469,13 +469,24 @@ func TestCNBalanceLowReason(t *testing.T) {
 	require.True(t, len(cnBalanceLowReason("")) > len(cnBalanceLowReasonPrefix))
 }
 
-// TestZhipuQuotaHost 按域名路由智谱额度端点主机（bigmodel.cn / z.ai / 默认国内站）。
-func TestZhipuQuotaHost(t *testing.T) {
+func TestCNCodingQuotaTargetOfficialAuthority(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "https://open.bigmodel.cn", zhipuQuotaHost("https://open.bigmodel.cn/api/paas/v4"))
-	require.Equal(t, "https://api.z.ai", zhipuQuotaHost("https://api.z.ai/api/paas/v4"))
-	require.Equal(t, "https://open.bigmodel.cn", zhipuQuotaHost("https://custom.example.com")) // 默认国内站
-	require.Equal(t, "https://open.bigmodel.cn/api/monitor/usage/quota/limit", zhipuQuotaURL("https://open.bigmodel.cn/api/paas/v4"))
+	for _, fixture := range []struct{ base, platform, target string }{
+		{"https://open.bigmodel.cn/api/paas/v4", PlatformZhipu, "https://open.bigmodel.cn/api/monitor/usage/quota/limit"},
+		{"https://API.Z.AI:443/api/coding/paas/v4", PlatformZhipu, "https://api.z.ai/api/monitor/usage/quota/limit"},
+		{"https://API.MINIMAX.IO:443/anthropic", PlatformMiniMax, "https://api.minimax.io/v1/api/openplatform/coding_plan/remains"},
+		{"https://api.minimaxi.com/v1", PlatformMiniMax, "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"},
+		{"https://api.minimax.com/v1", PlatformMiniMax, "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains"},
+	} {
+		t.Run(fixture.base, func(t *testing.T) {
+			provider, target := cnCodingQuotaTarget(fixture.base)
+			require.Equal(t, fixture.platform, provider)
+			require.Equal(t, fixture.target, target)
+		})
+	}
+	provider, target := cnCodingQuotaTarget("https://custom.example.com")
+	require.Empty(t, provider)
+	require.Empty(t, target, "an unknown authority must not fall back to an official endpoint")
 }
 
 // TestKimiQuotaURL 两种协议默认 base（coding/v1 与 coding）都归一到 /coding/v1/usages
@@ -486,20 +497,6 @@ func TestKimiQuotaURL(t *testing.T) {
 	require.Equal(t, "https://api.kimi.com/coding/v1/usages", kimiQuotaURL("https://api.kimi.com/coding"))
 	require.Equal(t, "https://api.kimi.com/coding/v1/usages", kimiQuotaURL("https://api.kimi.com/coding/"))
 	require.Equal(t, "https://api.kimi.com/coding/v1/usages", kimiQuotaURL("https://api.kimi.com/coding/v1/"))
-}
-
-func TestMiniMaxQuotaURL(t *testing.T) {
-	t.Parallel()
-	require.Equal(t, "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
-		minimaxQuotaURL("https://api.minimax.io/v1"))
-	require.Equal(t, "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
-		minimaxQuotaURL("https://api.minimax.io/anthropic"))
-	require.Equal(t, "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains",
-		minimaxQuotaURL("https://api.minimaxi.com/v1"))
-	require.Equal(t, "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains",
-		minimaxQuotaURL("https://api.minimax.com/v1"))
-	require.Equal(t, "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains",
-		minimaxQuotaURL("https://custom.example.com"))
 }
 
 func TestParseMiniMaxUsageTiers(t *testing.T) {

@@ -6,7 +6,7 @@ export default {
         cadenceNext: 'Next nominal start:',
         cadenceBoundary: 'Next 24 hours plus the following start; sparse plans use their next two. Queueing, execution, failures and extra samples are excluded. No added checks or renewed evidence.',
         title: 'Check monitoring budget before changing', preview: 'Preview budget', loading: 'Previewing…',
-        singleAccountOnly: 'Budget preview covers single-account rules; select one account. Bulk rules, group templates and automatic product recipes are not included.',
+        singleAccountOnly: 'Budget preview covers single-account rules; select one account. Bulk rules, group templates and automatic product templates are not included.',
         completeDraft: 'Complete the required rule fields to preview this account’s monitoring budget.',
         boundary: 'Read-only global call lower bound after adding or replacing this plan. No plan is saved, budget reserved or probe sent. Site/shared-key peaks, tokens, retries and unestimated demand are outside this delta; saving validates again.',
         current: 'Current minimum / day', delta: 'Change / day', proposed: 'Proposed minimum / day', capacity: 'Regular capacity / day',

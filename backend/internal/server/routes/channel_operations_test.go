@@ -2,6 +2,7 @@ package routes
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -14,6 +15,20 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type upstreamOperationsRouteRepo struct {
+	service.ChannelRepository
+}
+
+func (upstreamOperationsRouteRepo) ReadUpstreamOperations(_ context.Context, f service.UpstreamOperationsFilter) (*service.UpstreamOperationsSnapshot, error) {
+	return &service.UpstreamOperationsSnapshot{
+		Scope: f,
+		SourceUsage: service.ChannelOperationsSection{
+			Status: "ready",
+			Data:   json.RawMessage(`{"version":1,"rows":[]}`),
+		},
+	}, nil
+}
 
 func TestChannelOperationsRoutesRequireExistingAdministratorAuthentication(t *testing.T) {
 	router := gin.New()
@@ -39,6 +54,30 @@ func TestChannelOperationsRoutesRequireExistingAdministratorAuthentication(t *te
 			require.Equal(t, 401, w.Code)
 		})
 	}
+}
+
+func TestUpstreamOperationsRegisteredRouteAllowsAdministrator(t *testing.T) {
+	user := &service.User{ID: 9, Role: service.RoleAdmin, Status: service.StatusActive, TokenVersion: 2}
+	cfg := &config.Config{JWT: config.JWTConfig{Secret: "route-admin-fixture", ExpireHour: 1}}
+	auth := service.NewAuthService(nil, nil, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	users := service.NewUserService(upstreamProbeRoleUsers{user: user}, nil, nil, nil)
+	token, err := auth.GenerateToken(t.Context(), user)
+	require.NoError(t, err)
+
+	channel := admin.NewChannelHandler(service.NewChannelService(upstreamOperationsRouteRepo{}, nil, nil, nil, nil), nil, nil)
+	router := gin.New()
+	group := router.Group("/api/v1/admin")
+	group.Use(gin.HandlerFunc(middleware.NewAdminAuthMiddleware(auth, users, nil, nil)))
+	registerChannelRoutes(group, &handler.Handlers{Admin: &handler.AdminHandlers{Channel: channel}})
+
+	request := httptest.NewRequest("GET", "/api/v1/admin/upstream-operations/snapshot?from=2026-10-01T00:00:00Z&until=2026-10-02T00:00:00Z", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+
+	require.Equal(t, 200, response.Code, response.Body.String())
+	require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	require.Contains(t, response.Body.String(), `"source_usage":{"status":"ready"`)
 }
 
 func TestChannelOperationsRoutesDenyScopedObserverManagement(t *testing.T) {

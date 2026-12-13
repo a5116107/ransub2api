@@ -3,6 +3,8 @@
 package repository
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -15,6 +17,49 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
+
+func TestUpstreamAttemptsOutputThousandsRemainWithinReadBudget(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	snapshot := requesttiming.Snapshot{Version: 1, TotalMS: 450, Status: 200,
+		Terminal: "completed", Outcome: "success", Attempts: []requesttiming.Attempt{upstreamAttemptOutputFixture(f.account)}}
+	latency := requesttiming.DeriveLatency(snapshot)
+	snapshot.Latency = &latency
+	physical := requesttiming.DerivePhysicalUpstream(snapshot)
+	snapshot.PhysicalUpstream = &physical
+	raw, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	prefix := uuid.NewString()
+	t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE api_key_id=$1`, f.key) })
+	_, err = integrationDB.Exec(`INSERT INTO request_connection_traces
+ (trace_id,started_at,request_id,client_request_id,user_id,api_key_id,account_id,group_id,model,path,stream,detail,source)
+ SELECT md5($1||n::text)::uuid,$2,$1||n::text,'',$3,$4,$5,$6,'public-waits','/v1/responses',true,
+ jsonb_set($7::jsonb,'{ignored_diagnostic_blob}',to_jsonb(repeat(md5(n::text),512))),'application'
+ FROM generate_series(1,4000) n`, prefix, now, f.user, f.key, f.account, f.group, raw)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := integrationDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, "SET LOCAL jit=off; SET LOCAL statement_timeout='4000ms'")
+	require.NoError(t, err)
+	args := []any{now.Add(-time.Minute), now.Add(time.Minute), "[]", "", int64(0), f.group, "", "public", 20, 0}
+	started := time.Now()
+	err = tx.QueryRowContext(ctx, upstreamOperationsAttempts, args...).Scan(&raw)
+	require.NoError(t, err, "4000 complete text attempts must leave room for the other snapshot sections")
+	t.Logf("4000 complete text attempts: %s", time.Since(started))
+	var data struct {
+		Summary struct{ Attempts, Succeeded int }
+		Rows    []struct{ Output upstreamAttemptOutputMetrics }
+	}
+	require.NoError(t, json.Unmarshal(raw, &data))
+	require.Equal(t, 4000, data.Summary.Attempts)
+	require.Equal(t, 4000, data.Summary.Succeeded)
+	require.Len(t, data.Rows, 1)
+	require.Equal(t, 4000, data.Rows[0].Output.Rate.Samples)
+	require.NoError(t, tx.Commit())
+}
 
 func TestUpstreamAttemptsRetainRecoveredAndUnbilledFailures(t *testing.T) {
 	f := newChannelOperationsFixture(t)

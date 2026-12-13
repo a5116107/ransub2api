@@ -86,7 +86,7 @@ func runAnthropic413ReviewRequest(t *testing.T, committed bool, firstStatus int)
 	t.Cleanup(provider.Close)
 	target, err := url.Parse(provider.URL)
 	require.NoError(t, err)
-	upstream := &anthropic413HTTPUpstream{client: provider.Client(), target: target}
+	upstream := &loopbackAccountHTTPUpstream{client: provider.Client(), target: target}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Ops.Enabled = true
 	groupID := int64(4130)

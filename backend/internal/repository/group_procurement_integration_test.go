@@ -24,6 +24,74 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProcurementPolicyCachePostgresHTTP(t *testing.T) {
+	db, client := repository.UpstreamChannelsTestDatabase(t)
+	groups := repository.NewAdminGroupRepository(client, db)
+	management := service.NewAdminService(nil, nil, groups, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := admin.NewGroupHandler(management, nil, nil)
+	router := gin.New()
+	router.POST("/groups", h.Create)
+	router.PUT("/groups/:id", h.Update)
+	run := func(method, path, body string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(response, request)
+		return response
+	}
+	const policy = `{"version":10,"revision":0,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"not_required","availability":"not_required","source_group_ids":null,"evidence_template":{"version":1,"code":"custom"},"text_cost":"not_required","model_behavior":"not_required","cache":{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}}`
+	created := run(http.MethodPost, "/groups", `{"name":"cache-product","platform":"openai","rate_multiplier":0.15,"profit_control_enabled":true,"procurement_policy":`+policy+`}`)
+	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
+	var envelope struct {
+		Data service.Group `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &envelope))
+	id := envelope.Data.ID
+	path := fmt.Sprintf("/groups/%d", id)
+	read := func() *service.Group {
+		t.Helper()
+		group, err := groups.GetByIDLite(t.Context(), id)
+		require.NoError(t, err)
+		return group
+	}
+	require.Equal(t, "current_probe", read().ProcurementPolicy.Cache.Mode)
+	require.Equal(t, .8, *read().ProcurementPolicy.Cache.MinTokenHitRate)
+	require.Equal(t, http.StatusOK, run(http.MethodPut, path, `{"name":"ordinary-cache-edit"}`).Code)
+	require.Equal(t, "current_probe", read().ProcurementPolicy.Cache.Mode, "legacy clients omitting policy retain the gate")
+	current := strings.Replace(policy, `"revision":0`, `"revision":1`, 1)
+	for _, invalid := range []string{
+		strings.Replace(current, `"version":10`, `"version":9`, 1),
+		strings.Replace(current, `"cache":{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}`, `"cache":null`, 1),
+		strings.Replace(current, `"min_token_hit_rate":0.8`, `"min_token_hit_rate":0`, 1),
+	} {
+		response := run(http.MethodPut, path, `{"name":"must-not-write","procurement_policy":`+invalid+`}`)
+		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		require.Equal(t, "ordinary-cache-edit", read().Name)
+		require.Equal(t, int64(1), read().ProcurementPolicy.Revision)
+	}
+	start, codes := make(chan struct{}), make(chan int, 2)
+	for _, rate := range []string{"0.85", "0.9"} {
+		go func() {
+			<-start
+			body := `{"procurement_policy":` + strings.Replace(current, `"min_token_hit_rate":0.8`, `"min_token_hit_rate":`+rate, 1) + `}`
+			codes <- run(http.MethodPut, path, body).Code
+		}()
+	}
+	close(start)
+	require.ElementsMatch(t, []int{http.StatusOK, http.StatusConflict}, []int{<-codes, <-codes})
+	saved := read()
+	require.Equal(t, int64(2), saved.ProcurementPolicy.Revision)
+	require.Equal(t, 10, saved.ProcurementPolicy.Version)
+	copy := saved.ProcurementPolicy.Clone()
+	copy.Cache.Mode, copy.Cache.MinTokenHitRate, copy.Cache.MinWarmRounds = "not_required", nil, nil
+	raw, err := json.Marshal(copy)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, run(http.MethodPut, path, `{"procurement_policy":`+string(raw)+`}`).Code)
+	require.Equal(t, int64(3), read().ProcurementPolicy.Revision)
+	require.Equal(t, "not_required", read().ProcurementPolicy.Cache.Mode)
+	require.Equal(t, .15, read().RateMultiplier)
+}
+
 func TestProcurementPolicyQualityPostgresHTTP(t *testing.T) {
 	db, client := repository.UpstreamChannelsTestDatabase(t)
 	groups := repository.NewAdminGroupRepository(client, db)
@@ -804,7 +872,7 @@ func TestProcurementSourceGroupsPostgresHTTPAuthority(t *testing.T) {
 }
 
 func TestProcurementEvidenceTemplatePostgresHTTP(t *testing.T) {
-	for _, version := range []int{7, 8} {
+	for _, version := range []int{7, 8, 9} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			db, client := repository.UpstreamChannelsTestDatabase(t)
 			ctx := t.Context()
@@ -826,8 +894,11 @@ func TestProcurementEvidenceTemplatePostgresHTTP(t *testing.T) {
 			var sourceID int64
 			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('template approved source','openai') RETURNING id`).Scan(&sourceID))
 			policy := fmt.Sprintf(`{"version":7,"revision":0,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"current_answer","availability":"current_state","source_group_ids":[%d],"evidence_template":{"version":1,"code":"answer_availability"}}`, sourceID)
-			if version == 8 {
-				policy = strings.Replace(policy, `"version":7`, `"version":8,"text_cost":"required"`, 1)
+			if version >= 8 {
+				policy = strings.Replace(policy, `"version":7`, fmt.Sprintf(`"version":%d,"text_cost":"required"`, version), 1)
+			}
+			if version == 9 {
+				policy = strings.Replace(policy, `"version":9`, `"version":9,"model_behavior":"answer_fingerprint"`, 1)
 			}
 			response := run("POST", "/groups", `{"name":"template product","platform":"openai","rate_multiplier":0.15,"profit_control_enabled":true,"procurement_policy":`+policy+`}`)
 			require.Equal(t, 200, response.Code, response.Body.String())
@@ -872,6 +943,7 @@ func TestProcurementEvidenceTemplatePostgresHTTP(t *testing.T) {
 			old.Version = 6
 			old.EvidenceTemplate = nil
 			old.TextCost = ""
+			old.ModelBehavior = ""
 			r := run("PUT", path, `{"procurement_policy":`+encode(old)+`}`)
 			require.Equal(t, 400, r.Code, r.Body.String())
 			r = run("PUT", path, `{"name":"renamed template product"}`)
@@ -936,6 +1008,44 @@ func TestProcurementEvidenceTemplatePostgresHTTP(t *testing.T) {
 				r = run("PUT", path, `{"procurement_policy":`+encode(reread)+`}`)
 				require.Equal(t, 200, r.Code, r.Body.String())
 				require.Equal(t, "not_required", read().TextCost)
+			}
+			if version == 9 {
+				require.Equal(t, "answer_fingerprint", restored.ModelBehavior)
+				for _, bad := range []string{
+					strings.Replace(encode(restored), `,"model_behavior":"answer_fingerprint"`, "", 1),
+					strings.Replace(encode(restored), `"model_behavior":"answer_fingerprint"`, `"model_behavior":null`, 1),
+					strings.Replace(encode(restored), "answer_fingerprint", "identity_verified", 1),
+				} {
+					r = run("PUT", path, `{"name":"must-not-write","procurement_policy":`+bad+`}`)
+					require.Equal(t, 400, r.Code, r.Body.String())
+					require.Equal(t, encode(restored), encode(read()))
+				}
+				legacy := restored.Clone()
+				legacy.Version, legacy.ModelBehavior = 8, ""
+				r = run("PUT", path, `{"procurement_policy":`+encode(legacy)+`}`)
+				require.Equal(t, 400, r.Code, r.Body.String(), "older writers must not erase the new gate")
+				off := restored.Clone()
+				off.ModelBehavior = "not_required"
+				codes := make(chan int, 2)
+				var wg sync.WaitGroup
+				for _, body := range []string{encode(restored), encode(off)} {
+					wg.Add(1)
+					go func() { defer wg.Done(); codes <- run("PUT", path, `{"procurement_policy":`+body+`}`).Code }()
+				}
+				wg.Wait()
+				close(codes)
+				var results []int
+				for code := range codes {
+					results = append(results, code)
+				}
+				require.ElementsMatch(t, []int{200, 409}, results)
+				latest := read()
+				require.EqualValues(t, restored.Revision+1, latest.Revision)
+				latest.ModelBehavior = "not_required"
+				r = run("PUT", path, `{"procurement_policy":`+encode(latest)+`}`)
+				require.Equal(t, 200, r.Code, r.Body.String())
+				require.Equal(t, "not_required", read().ModelBehavior)
+				require.Equal(t, "required", read().TextCost)
 			}
 			var plansAfter, relationsAfter int
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM scheduled_test_plans`).Scan(&plansAfter))

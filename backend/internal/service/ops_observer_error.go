@@ -40,8 +40,10 @@ func toObserverErrorRequest(e *OpsErrorLog) *ObserverErrorRequest {
 	if e == nil {
 		return nil
 	}
+	userRequest := ToUserErrorRequest(e)
+	userRequest.Message = e.Message
 	return &ObserverErrorRequest{
-		UserErrorRequest: *ToUserErrorRequest(e),
+		UserErrorRequest: *userRequest,
 		Phase:            e.Phase, Type: e.Type, Severity: e.Severity, Owner: e.Owner, Source: e.Source, Resolved: e.Resolved,
 		RequestID: e.RequestID, ClientRequestID: e.ClientRequestID, UserID: e.UserID, UserEmail: e.UserEmail,
 		APIKeyID: e.APIKeyID, APIKeyName: e.APIKeyName, APIKeyDeleted: e.APIKeyDeleted,

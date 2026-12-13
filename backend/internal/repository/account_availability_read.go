@@ -121,6 +121,10 @@ func readAvailabilityReportsInTx(ctx context.Context, tx *sql.Tx, column string,
 			}
 		}
 		plan.report.Configured = plan.config != nil && plan.config.Availability != nil
+		if plan.config != nil && (plan.config.MessagesSpeed != "" || prepared != nil && prepared.IsAnthropic() && prepared.Type == service.AccountTypeAPIKey) {
+			speed := plan.config.MessagesSpeed
+			plan.report.MessagesSpeed = &speed
+		}
 		if plan.report.Configured {
 			if err = readAvailabilityModels(ctx, tx, plan, prepared); err != nil {
 				return nil, err
@@ -169,9 +173,15 @@ func readAvailabilityModels(ctx context.Context, tx *sql.Tx, plan *availabilityP
 		return routeErr
 	}
 	managed := false
+	requiresGroupProof := false
+	var selectedGroup int64
 	if routeErr == nil {
 		var err error
 		managed, err = availabilityAccountManaged(ctx, tx, report.AccountID)
+		if err != nil {
+			return err
+		}
+		selectedGroup, requiresGroupProof, err = accountGroupSelector(ctx, tx, report.AccountID)
 		if err != nil {
 			return err
 		}
@@ -215,6 +225,10 @@ func readAvailabilityModels(ctx context.Context, tx *sql.Tx, plan *availabilityP
 				item.AvailabilityState = connection
 				item.Reason = "response_not_confirmed"
 			default:
+				if requiresGroupProof && (selectedGroup <= 0 || state.DecisionRouteVersion != service.QualityRouteEvidenceVersion) {
+					item.Reason = "evidence_version_missing"
+					break
+				}
 				item.AvailabilityState = state.AvailabilityState
 				item.Reason = "response_not_confirmed"
 			}

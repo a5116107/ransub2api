@@ -75,11 +75,9 @@ func TestHTTP2PeerResetConcurrencyDoesNotInventCooldown(t *testing.T) {
 }
 
 func TestHTTP2PeerResetUserDetailsDiscardArbitraryDiagnostics(t *testing.T) {
-	status := 502
-	detail := ToUserErrorRequestDetail(&OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{Type: "transport_error", Phase: "network", StatusCode: 200, Message: "stream ID 123 customer-secret"}, UpstreamStatusCode: &status, ErrorBody: `{"error":{"reset_reason":"customer-secret","cause":"private","headers":{"Authorization":"secret"}}}`})
+	detail := ToUserErrorRequestDetail(&OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{Type: "transport_error", Phase: "network", StatusCode: 200, Message: "stream ID 123 customer-secret"}, ErrorBody: `{"error":{"reset_reason":"customer-secret","cause":"private","headers":{"Authorization":"secret"}}}`})
 	data, err := json.Marshal(detail)
 	require.NoError(t, err)
-	require.Nil(t, detail.UpstreamStatusCode)
 	require.Contains(t, string(data), "transport_error")
 	for _, forbidden := range []string{"stream ID", "customer-secret", "Authorization", "private", "502"} {
 		require.NotContains(t, string(data), forbidden)

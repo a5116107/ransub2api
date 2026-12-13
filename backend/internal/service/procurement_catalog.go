@@ -28,19 +28,22 @@ type ProcurementCatalogSnapshot struct {
 
 type ProcurementScopeClassification struct {
 	ProfitPreviewRequestScope
-	State             string                               `json:"state"`
-	Reason            string                               `json:"reason,omitempty"`
-	Applicability     string                               `json:"applicability"`
-	RateSource        string                               `json:"rate_source"`
-	EffectiveRate     *string                              `json:"effective_rate"`
-	Bucket            *domain.ProcurementBucket            `json:"bucket"`
-	Qualification     string                               `json:"qualification"`
-	Quality           *QualityScopeEvidence                `json:"quality_evidence,omitempty"`
-	Availability      *AvailabilityScopeEvidence           `json:"availability_evidence,omitempty"`
-	Product           *ProcurementProductPreview           `json:"product_procurement,omitempty"`
-	SourceObservation *ProcurementSourceObservation        `json:"source_observation,omitempty"`
-	ToolCall          *ProcurementToolCallObservation      `json:"tool_call_observation,omitempty"`
-	Traffic           *ProcurementSourceTrafficObservation `json:"traffic_observation,omitempty"`
+	State                 string                               `json:"state"`
+	Reason                string                               `json:"reason,omitempty"`
+	Applicability         string                               `json:"applicability"`
+	RateSource            string                               `json:"rate_source"`
+	EffectiveRate         *string                              `json:"effective_rate"`
+	Bucket                *domain.ProcurementBucket            `json:"bucket"`
+	Qualification         string                               `json:"qualification"`
+	QualificationEvidence *ProcurementQualificationPreview     `json:"qualification_evidence,omitempty"`
+	Quality               *QualityScopeEvidence                `json:"quality_evidence,omitempty"`
+	Availability          *AvailabilityScopeEvidence           `json:"availability_evidence,omitempty"`
+	Product               *ProcurementProductPreview           `json:"product_procurement,omitempty"`
+	SourceObservation     *ProcurementSourceObservation        `json:"source_observation,omitempty"`
+	ToolCall              *ProcurementToolCallObservation      `json:"tool_call_observation,omitempty"`
+	Traffic               *ProcurementSourceTrafficObservation `json:"traffic_observation,omitempty"`
+	CacheProbe            *ProcurementCacheProbeObservation    `json:"cache_probe_observation,omitempty"`
+	ModelTrace            *ProcurementModelTraceObservation    `json:"modeltrace_observation,omitempty"`
 }
 
 type ProcurementPreviewCommand struct {
@@ -110,6 +113,8 @@ type ProcurementProductPreview struct {
 	AccountControls   *ProcurementAccountControlsPreview     `json:"account_controls"`
 	EvaluatedGates    *ProcurementEvaluatedGatesPreview      `json:"evaluated_gates,omitempty"`
 	AnswerQuality     *ProcurementAnswerQualityPreview       `json:"answer_quality,omitempty"`
+	ModelBehavior     *ProcurementAnswerQualityPreview       `json:"model_behavior,omitempty"`
+	Cache             *ProcurementCachePreview               `json:"cache,omitempty"`
 	Availability      *ProcurementAvailabilityPreview        `json:"availability,omitempty"`
 	Version           int                                    `json:"version"`
 	GroupID           int64                                  `json:"group_id"`
@@ -280,11 +285,13 @@ func procurementPriceMinuteDeadline(at time.Time, location *time.Location) time.
 	return until
 }
 
-func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, quality *QualityScopeEvidence, availability *AvailabilityScopeEvidence, at time.Time) {
+func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, quality *QualityScopeEvidence, availability *AvailabilityScopeEvidence, cache *ProcurementCacheScopeEvidence, at time.Time) {
 	if p == nil {
 		return
 	}
 	p.AnswerQuality = ProcurementAnswerQuality(policy, quality, at)
+	p.ModelBehavior = ProcurementModelBehavior(policy, quality, at)
+	p.Cache = ProcurementCache(policy, cache, at)
 	p.Availability = ProcurementAvailability(policy, availability, at)
 	out := &ProcurementEvaluatedGatesPreview{Version: 4, State: "pass", Reason: "all_evaluated_gates_passed", EvaluatedAt: at, Gates: make([]ProcurementEvaluatedGatePreview, 0, 4)}
 	add := func(key, state, reason string, until *time.Time) {
@@ -358,8 +365,25 @@ func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, qu
 			add("component_price", "unknown", "component_price_unavailable", nil)
 		}
 	}
+	if p.ModelBehavior != nil {
+		state, until := p.ModelBehavior.State, (*time.Time)(nil)
+		reason := "model_behavior_unavailable"
+		if state == "pass" || state == "fail" {
+			until = quality.ModelBehavior.ValidUntil
+			if state == "pass" {
+				reason = "model_behavior_passed"
+			} else {
+				reason = "model_behavior_failed"
+			}
+		}
+		out.Version = 7
+		add("model_behavior", state, reason, until)
+	}
 	if p.Version == 3 {
 		out.Version = 6
+		if p.ModelBehavior != nil {
+			out.Version = 8
+		}
 		observation := p.SourceObservation
 		switch {
 		case observation == nil || observation.Version != 1 || !observation.Valid() || observation.Dispatchable:
@@ -383,6 +407,20 @@ func (p *ProcurementProductPreview) AssessEvidence(policy *ProcurementPolicy, qu
 		} else {
 			add("source_group", "unknown", "source_group_unavailable", nil)
 		}
+	}
+	if p.Cache != nil {
+		out.Version = 9
+		if p.Version == 3 {
+			out.Version = 10
+		}
+		if p.ModelBehavior != nil {
+			out.Version += 2
+		}
+		var until *time.Time
+		if p.Cache.State != "unknown" {
+			until = cache.ValidUntil
+		}
+		add("cache", p.Cache.State, p.Cache.Reason, until)
 	}
 	// The explanation and aggregate have one decision source, including every
 	// simultaneous failure/unknown and the original first-failure precedence.
@@ -598,7 +636,7 @@ func ClassifyProcurementScope(catalog *domain.ProcurementCatalog, account *Accou
 		if projection.priceState() != "unknown" {
 			projection.PriceValidUntil = procurementPriceDeadlineAt(account, product, at)
 		}
-		projection.AssessEvidence(product.ProcurementPolicy, nil, nil, at)
+		projection.AssessEvidence(product.ProcurementPolicy, nil, nil, nil, at)
 		result.Product = projection
 	}
 	if catalog.Validate() != nil {

@@ -1,24 +1,68 @@
 export default {
   groupCacheTest: {
   upstream: {
+    capability: 'Request to measure',
+    capabilityText: 'Text-only request',
+    capabilityFunction: 'Request with client function definitions',
+    functionBoundary: 'Measures cache with a fixed function definition only. Executes no tools and does not certify tool round trips or model identity. Native OpenAI Responses HTTP / WS only.',
+    current: {
+      "observation_current": "Observation still current (not cache TTL or dispatch eligibility)",
+      "not_reviewed": "Current observation unconfirmed; history only",
+      "historical_only": "History only; no observation lifetime declared",
+      "rule_paused": "Test rule paused; previous observation is not current",
+      "rule_changed": "Test rule changed; awaiting a new observation",
+      "route_unconfirmed": "Current route unconfirmed; history only",
+      "route_changed": "Key or route changed; awaiting a new observation",
+      "account_unavailable": "Account unavailable; history only",
+      "measurement_unconfirmed": "Observation or physical evidence incomplete",
+      "measurement_expired": "Observation expired; awaiting a new test",
+      "measurement_superseded": "A newer test attempt exists; previous result is history only",
+      "measurement_running": "New test in progress; previous conclusion is not reused"
+},
+    "schedule": {
+      "lifetime": "Observation validity (seconds)",
+      "lifetimeHint": "0 keeps history only; 60–604800 seconds checks the current rule, route and latest test. Not cache TTL or high-cache eligibility.",
+      "title": "Scheduled upstream cache probe",
+      "hint": "Pin this upstream account and selected model for one initial call and several warm calls. Record cache observations only; do not recover accounts or apply quality penalties. Calls use the existing monitoring budget.",
+      "invalidInput": "Check settings: model up to 100 bytes, 1–5 warm calls, 0–10 second intervals, 16–128 prefix blocks, 10–120 seconds per call; all calls and waits must fit within nine minutes.",
+      "observation": "Cache observation (not a quality verdict)",
+      "notObserved": "No valid cache measurement is stored for this record; it is not a pass.",
+      "invalidResult": "Cache evidence is incomplete, contradictory, or belongs to another account/model. Ratios are withheld."
+    },
+    "thinkingBudget": "Thinking budget: {tokens} tokens",
     "title": "Upstream key / model cache probe",
-    "description": "Probe one upstream account directly, without downstream routing or a downstream key. Reuse its configured native HTTP protocol; never switch accounts within a run.",
+    "description": "Measure an OpenAI, Claude or Gemini upstream directly, without downstream groups or keys. New plans follow the configured HTTP or native WebSocket route, retaining one account without replay; legacy plans are not upgraded. Claude caches only a synthetic public prefix. Gemini observes implicit cache without creating cache objects.",
     "account": "Upstream account (local ID)",
-    "selectAccount": "Select a native OpenAI API key account",
+    "selectAccount": "Select a native OpenAI / Claude / Gemini API key account",
     "intervals": "Warm-round gaps (seconds, comma-separated)",
     "prefix": "Public prefix blocks (not token counts)",
     "timeout": "Per-round timeout (seconds)",
-    "search": "Filter accounts (up to 100 results)",
-    "limits": "Sends 2–6 potentially billable calls, capped at 256 output tokens each. Gaps of 0–10 seconds start after the preceding round completes. Every physical call uses the existing budget. Failure, missing usage, route change or budget denial stops the run. Processed work may still be charged after cancellation.",
+    "search": "Filter accounts (up to 100 per provider)",
+    "limits": "Sends 2–6 potentially billable calls. OpenAI/Claude cap output at 256 tokens per round. Gemini shares its output cap with thinking: numeric thinking budget plus 256, otherwise 4096. Gaps of 0–10 seconds start after the preceding round completes. Every physical call uses the existing budget. Failure, missing usage, route change or budget denial stops the run. Processed work may still be charged after cancellation.",
     "coverage": "Warm coverage {observed} / {planned}",
     "requestRate": "Request hit rate",
     "tokenRate": "Cached-input token share",
     "boundary": "Source: upstream raw usage from synthetic probes of the selected configured route. Supplier group, model identity, cross-key cache domain and retention remain unverified; results do not grant high-cache eligibility. Downstream tests and billing stay separate.",
-    "interval": "Round gap",
+    "interval": "Configured wait",
+    "physicalIdle": "Measured idle",
+    "physicalAt": "Local HTTP start / body end",
+    "readRoute": {
+      "route_matches": "Configuration still matches at read time; not current cache reuse or dispatch permission. Checked at",
+      "route_changed": "Configuration changed. Historical cache observations do not describe the current key/route. Checked at",
+      "connection_changed": "Connection changed. Historical cache observations do not describe the current connection. Checked at",
+      "account_unavailable": "Account unavailable. Cache measurements remain historical only. Checked at",
+      "connection_unavailable": "Connection unavailable. Cache measurements remain historical only. Checked at",
+      "route_not_observed": "No retained route proof to recheck. Historical observations do not establish current cache behavior.",
+      "invalid_route_evidence": "Route evidence is incomplete or inconsistent with this record. Original observations remain historical. Checked at"
+    },
+    "reuse": {
+      "observed": "Local observation: cache reads after about {seconds} seconds idle ({hits} of {measured} warm calls). Not a supplier TTL or proof of cross-key sharing.",
+      "noHit": "Longest measured idle: about {seconds} seconds. None of {measured} warm calls reported cache reads; this does not establish expiry.",
+      "unknown": "Idle reuse is not confirmed: older records lack timing, or this run lacks complete same-route timing. Configured waits are not substituted."
+    },
     "scope": "Actual outbound scope",
     "source": "Raw counter source / status",
     "observedAt": "Actual start / finish",
-    "budget": "Budget scope {scope} deferred; retry time: {at}",
     "loadError": "Account loading failed. Refresh to retry.",
     "runError": "Probe did not complete. Check supported account types, metering budget and connectivity.",
     "stopped": "Probe stopped; admitted calls still settle through the existing budget.",
@@ -35,7 +79,9 @@ export default {
     },
     "route": {
       "not_observed": "Route continuity unconfirmed",
-      "same_configured_route": "Same configured route verified"
+      "same_configured_route": "Same configured route verified",
+      "changed": "Configuration changed; cache comparison withdrawn",
+      "unconfirmed": "Route recheck incomplete; cache comparison unconfirmed"
     },
     "states": {
       "running": "Probing",
@@ -46,11 +92,12 @@ export default {
       "stopped": "Stopped"
     },
     "reasons": {
+      "unsupported_route": "Measurement deferred: this legacy plan is HTTP-only, or the account is outside native cache measurement scope. Business settings are unchanged.",
       "collecting": "Collecting observations",
       "completed_observations": "All planned rounds have valid same-route observations",
       "usage_observed": "Valid raw usage",
       "usage_not_observed": "Raw cache usage missing or invalid",
-      "route_changed": "Account, credential or route changed; later calls not sent",
+      "route_changed": "Account, credential or route changed; comparison withdrawn",
       "scope_or_identity_unconfirmed": "Final credential, scope or physical send unconfirmed",
       "scope_changed": "Model, protocol or service-tier scope changed",
       "account_unavailable": "Authoritative account read failed",
@@ -113,7 +160,7 @@ export default {
   "affinityRequested": "This test requested a stable session; quality, availability and rate limits still apply.",
   "affinityUnknown": "This history does not establish whether session affinity was requested.",
   "repeatCompletion": "Complete repeats {complete} / planned {expected}; the baseline is reported separately.",
-  "conclusionHint": "This assesses reports for this downstream key only. Account continuity does not prove a shared cache domain. Results do not certify upstream key authenticity, procurement cache rates or high-cache admission. Missing reports stay unknown; billing cache buckets follow billing rules.",
+  "conclusionHint": "This assesses reports for this downstream key only. Account continuity does not prove a shared cache domain. Results do not certify upstream key authenticity, supply cache rates or high-cache admission. Missing reports stay unknown; billing cache buckets follow billing rules.",
   "verdict": {"running": "Testing", "failed": "Request failed", "stopped": "Stopped", "insufficient": "Insufficient evidence", "partial": "Incomplete reports", "hit": "Cache reuse observed", "miss": "No cache reuse observed"},
   "affinityState": {"same_account": "Same linked account", "changed_account": "Account changed during test", "unknown": "Insufficient ownership evidence"},
   "reconcile": "Check bills",

@@ -128,11 +128,11 @@ func TestPriorityUnifiedPerformanceStickyUsesSameHTTPSource(t *testing.T) {
 	req := OpenAIAccountScheduleRequest{Platform: PlatformOpenAI, RequestedModel: "fixture", UseUpstreamTokenCost: true}
 	pool := []openAIAccountCandidateScore{priorityCandidate(1, .1, 0)}
 	require.Eventually(t, func() bool { return gateway.priorityHistory(req, cfg, pool).ready() }, time.Second, time.Millisecond)
-	reason, rate, _, escape := scheduler.shouldEscapeStickyForRequest(req, pool[0].account, openAIStickyEscapeConfig{enabled: true, errorRate: .2})
+	reason, rate, _, escape := scheduler.shouldEscapeStickyForRequest(t.Context(), req, pool[0].account, openAIStickyEscapeConfig{enabled: true, errorRate: .2})
 	require.True(t, escape)
 	require.Equal(t, "error_rate", reason)
 	require.Equal(t, .5, rate)
 	req.PreserveStickyBinding = true
-	_, _, _, escape = scheduler.shouldEscapeStickyForRequest(req, pool[0].account, openAIStickyEscapeConfig{enabled: true, errorRate: .2})
+	_, _, _, escape = scheduler.shouldEscapeStickyForRequest(t.Context(), req, pool[0].account, openAIStickyEscapeConfig{enabled: true, errorRate: .2})
 	require.False(t, escape)
 }

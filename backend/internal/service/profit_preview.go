@@ -80,7 +80,7 @@ func ParseProfitPreviewRequestScope(raw []byte) (ProfitPreviewRequestScope, erro
 		"version": true, "protocol": true, "stream": true, "model": true,
 		"service_tier": true, "reasoning_effort": true, "capability": true,
 		"reasoning_summary": true, "include_encrypted_content": true, "text_verbosity": true,
-		"thinking_mode": true, "thinking_budget": true, "protocol_options": true,
+		"thinking_mode": true, "thinking_budget": true, "protocol_options": true, "speed": true,
 	}
 	if !valid || len(fields) == 0 || len(fields) > len(allowed) {
 		return ProfitPreviewRequestScope{}, errors.New("invalid request_scope.scope")
@@ -91,7 +91,7 @@ func ParseProfitPreviewRequestScope(raw []byte) (ProfitPreviewRequestScope, erro
 		}
 	}
 	if !decodeBillingApplicabilityFields(top.Get("scope"), &request.Scope,
-		"version", "protocol", "stream", "model", "service_tier", "reasoning_effort", "reasoning_summary", "include_encrypted_content", "text_verbosity", "capability", "thinking_mode", "thinking_budget", "protocol_options") {
+		"version", "protocol", "stream", "model", "service_tier", "reasoning_effort", "reasoning_summary", "include_encrypted_content", "text_verbosity", "capability", "thinking_mode", "thinking_budget", "protocol_options", "speed") {
 		return ProfitPreviewRequestScope{}, errors.New("invalid request_scope.scope")
 	}
 	if _, valid := availabilityResponsesReasoningSummary(fields["reasoning_summary"]); !valid {
@@ -104,6 +104,9 @@ func ParseProfitPreviewRequestScope(raw []byte) (ProfitPreviewRequestScope, erro
 	}
 	if encrypted := fields["include_encrypted_content"]; encrypted.Exists() && encrypted.Type != gjson.True && encrypted.Type != gjson.False {
 		return ProfitPreviewRequestScope{}, errors.New("invalid request_scope.scope include_encrypted_content")
+	}
+	if speed := fields["speed"]; speed.Exists() && (speed.Type != gjson.String || speed.String() != "standard" && speed.String() != "fast" || request.Scope.Protocol != "messages_http" || request.Scope.Version != availabilityMessagesSpeedScopeVersion) {
+		return ProfitPreviewRequestScope{}, errors.New("invalid request_scope.scope speed")
 	}
 	return request, nil
 }

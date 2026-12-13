@@ -103,6 +103,43 @@ type v1ClaimResult struct {
 	err   error
 }
 
+func TestChannelMonitorV1OrderUsesLockedPredecessor(t *testing.T) {
+	db, client := newBillingAuditDatabase(t)
+	repo := NewChannelMonitorRepository(client, db)
+	m := v1ConfigSyncMonitor()
+	require.NoError(t, repo.Create(t.Context(), m))
+	m = readV1ClaimSnapshot(t, repo, m)
+	lock, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = lock.Rollback() }()
+	_, err = lock.ExecContext(t.Context(), `SELECT id FROM channel_monitors WHERE id=$1 FOR NO KEY UPDATE`, m.ID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan v1ClaimResult, 1)
+	go func() {
+		claim, err := assertions.Type[service.ChannelMonitorScheduledRepository](t, repo).ClaimScheduledCheck(ctx, m, time.Minute, time.Hour)
+		done <- v1ClaimResult{claim, err}
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := db.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+ AND state='active' AND wait_event_type='Lock' AND query LIKE '%channel_monitor_probe_claims AS c%'
+ AND query NOT LIKE '%pg_stat_activity%')`).Scan(&waiting)
+		return err == nil && waiting
+	}, time.Second, 5*time.Millisecond)
+	due := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	_, err = lock.ExecContext(t.Context(), `UPDATE channel_monitor_probe_claims SET next_due_at=$2,last_observation_revision=schedule_revision WHERE monitor_id=$1`, m.ID, due)
+	require.NoError(t, err)
+	require.NoError(t, lock.Commit())
+	got := <-done
+	require.NoError(t, got.err)
+	require.NotNil(t, got.claim)
+	require.Equal(t, due, got.claim.Order.DueAt, "the previous row must be read after its monitor owner commits, not from an unlocked stale snapshot")
+	require.Equal(t, due, got.claim.Order.ReviewAt)
+	require.NoError(t, assertions.Type[service.ChannelMonitorScheduledRepository](t, repo).ReleaseScheduledCheck(t.Context(), m.ID, got.claim, false))
+}
+
 func TestChannelMonitorV1ClaimWaitsForConfigurationCommit(t *testing.T) {
 	for _, change := range []string{"saved_configuration", "same_timestamp", "disabled", "deleted", "observation_only"} {
 		t.Run(change, func(t *testing.T) {

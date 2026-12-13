@@ -116,6 +116,24 @@ func TestUsageLogStaticInsertShape_PlaceholdersMatchArgTypes(t *testing.T) {
 	})
 }
 
+func TestUsageLogInsertProjectionIsSharedAcrossQueries(t *testing.T) {
+	columns := strings.Split(usageLogInsertColumnsSQL, ", ")
+	require.Len(t, columns, len(usageLogInsertArgTypes))
+	require.Equal(t, "id, "+usageLogInsertColumnsSQL, usageLogSelectColumns)
+
+	prepared := prepareUsageLogInsert(&service.UsageLog{
+		UserID: 1, APIKeyID: 2, RequestID: "projection-shape", Model: "fixture-model",
+		CreatedAt: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
+	})
+	key := usageLogBatchKey(prepared.requestID, 2)
+	batchQuery, _ := buildUsageLogBatchInsertQuery([]string{key}, map[string]usageLogInsertPrepared{key: prepared})
+	bestEffortQuery, _ := buildUsageLogBestEffortInsertQuery([]usageLogInsertPrepared{prepared})
+
+	for name, query := range map[string]string{"batch": batchQuery, "best-effort": bestEffortQuery} {
+		require.Equal(t, 3, strings.Count(query, usageLogInsertColumnsSQL), "%s query must reuse the CTE, insert, and select projections", name)
+	}
+}
+
 // TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring 把 upstream_request_id 钉在
 // session_id 之前，与参数类型表保持同位；缺失时落 NULL 而不是空串。
 func TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring(t *testing.T) {

@@ -2,6 +2,8 @@
  * Core Type Definitions for Sub2API Frontend
  */
 import type { MonitoringProbeBudgetDeferral } from './monitoringProbeBudget'
+import type { UpstreamCacheProbeInput, UpstreamCacheProbeRun, UpstreamCacheProbeValidity } from '@/api/admin/upstreamCacheProbe'
+import type { ModelTraceProbeSettings, ModelTraceResult, ModelTraceProbeValidity } from '@/api/admin/modelTrace'
 
 // ==================== Common Types ====================
 
@@ -661,6 +663,12 @@ export interface Group {
   updated_at: string
 }
 
+export interface ProcurementCacheRequirement {
+  mode: 'not_required' | 'current_probe'
+  min_token_hit_rate?: number
+  min_warm_rounds?: number
+}
+
 export interface GroupProcurementPolicy {
   version: number
   revision: number
@@ -680,6 +688,10 @@ export interface GroupProcurementPolicy {
   evidence_template?: { version: number; code: string }
   // Version 8 explicitly opts native HTTP text into terminal cost checks.
   text_cost?: 'not_required' | 'required'
+  // Version 9: behavioral consistency, never provider identity certification.
+  model_behavior?: 'not_required' | 'answer_fingerprint'
+  // Version 10: current synthetic observations, separate from customer traffic.
+  cache?: ProcurementCacheRequirement
 }
 
 export interface AdminGroup extends Group {
@@ -1192,6 +1204,10 @@ export interface UpstreamBillingApplicabilityEntry {
   include_encrypted_content?: boolean
   text_verbosity?: 'low' | 'medium' | 'high'
   capability?: 'text' | 'client_function'
+  thinking_mode?: 'disabled' | 'adaptive' | 'enabled' | 'level' | 'budget'
+  thinking_budget?: number
+  protocol_options?: string
+  speed?: 'standard' | 'fast'
   price_reference?: { version: number; currency: string; unit: string; components: Record<string, string> | null; coverage?: { context: 'all'; cache_retention: 'all'; extra_fees: 'none' } }
   context: string
   group_rate_applies: boolean | null
@@ -1199,7 +1215,7 @@ export interface UpstreamBillingApplicabilityEntry {
 }
 
 export interface UpstreamBillingApplicability {
-  schema_version: 1 | 2 | 3 | 4
+  schema_version: 1 | 2 | 3 | 4 | 5 | 6 | 7
   source: 'sub2api.key_billing' | 'new_api.pricing'
   source_version: string
   observed_at: string
@@ -2172,7 +2188,6 @@ export interface UsageLog {
   id: number
   user_id: number
   api_key_id: number
-  account_id: number | null
   request_id: string
   model: string
   service_tier?: string | null
@@ -2268,6 +2283,7 @@ export interface UsageLogAccountSummary {
 }
 
 export interface AdminUsageLog extends UsageLog {
+  account_id?: number | null
   upstream_model?: string | null
   upstream_reasoning_effort?: string | null
   upstream_response_model?: string | null
@@ -2659,7 +2675,6 @@ export interface UserErrorRequest {
 export interface UserErrorRequestDetail extends UserErrorRequest {
   reset_reason?: string
   error_body: string
-  upstream_status_code?: number
 }
 
 export interface UserErrorListParams {
@@ -3038,6 +3053,13 @@ export interface PelicanQuestion {
 }
 
 export interface PelicanTestConfig {
+  messages_speed?: '' | 'standard' | 'fast'
+  modeltrace?: ModelTraceProbeSettings
+  modeltrace_result?: ModelTraceResult | null
+  cache_probe?: UpstreamCacheProbeInput
+  cache_probe_evidence_valid_for_seconds?: number
+  // Read projection only: null withdraws invalid evidence; absent means no measurement.
+  cache_probe_result?: UpstreamCacheProbeRun | null
   tool_call_token_budget?: number
   tool_call_evidence_valid_for_seconds?: number
   tool_call_result?: ToolCallProbeResult
@@ -3055,7 +3077,7 @@ export interface PelicanTestConfig {
   trigger_source?: string
   availability?: AvailabilityPolicy
   quality?: QualityPolicy
-  question_kind?: 'candy' | 'pelican' | 'state_probe' | 'random_reasoning' | 'ciallo' | 'tool_call'
+  question_kind?: 'candy' | 'pelican' | 'state_probe' | 'random_reasoning' | 'ciallo' | 'tool_call' | 'upstream_cache' | 'modeltrace'
   ciallo?: { template_version: string; judge_version: string; protocol?: string }
   // Result-only identity of a runtime-generated question.
   random_question?: { id: string; family: 'paths' | 'weighted_xor'; version: string }
@@ -3121,6 +3143,8 @@ export interface ScheduledTestPlan {
 }
 
 export interface ScheduledTestResult {
+  modeltrace_validity?: ModelTraceProbeValidity
+  cache_probe_validity?: UpstreamCacheProbeValidity
   tool_call_validity?: {
     version: number; status: 'matching' | 'changed' | 'unavailable' | 'unknown'; reason: string; evaluated_at: string
     freshness?: { status: 'within_window' | 'expired'; valid_for_seconds: number; observed_at: string; expires_at: string }

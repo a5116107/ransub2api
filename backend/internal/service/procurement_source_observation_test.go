@@ -10,6 +10,65 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProcurementCacheSourceMessagesSpeedScope(t *testing.T) {
+	for _, speed := range []string{"", "standard", "fast"} {
+		t.Run(speed, func(t *testing.T) {
+			account := &Account{ID: 7, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"public": "claude-sonnet-4-6"}}}
+			scope := AvailabilityRequestScope{Version: availabilityRequestScopeVersion, Protocol: "messages_http", Model: "claude-sonnet-4-6", Stream: true, Capability: "text", ServiceTier: "standard_only", ReasoningEffort: "unspecified", ThinkingMode: "disabled", ProtocolOptions: strings.Repeat("a", 64), Speed: speed}
+			if speed != "" {
+				scope.Version = availabilityMessagesSpeedScopeVersion
+			}
+			run := &UpstreamCacheProbeRun{AccountID: 7, Settings: UpstreamCacheProbeInput{Model: "public", Speed: speed}, Rounds: []UpstreamCacheProbeRound{{Scope: &scope}}}
+			request := ProfitPreviewRequestScope{AccountID: 7, PublicModel: "public", Scope: scope}
+			request.Scope.Model = "public"
+			require.Equal(t, "matching", ProcurementCacheProbeScopeStatus(run, account, request))
+			for _, otherSpeed := range []string{"", "standard", "fast"} {
+				if otherSpeed == speed {
+					continue
+				}
+				other := request
+				other.Scope.Speed = otherSpeed
+				other.Scope.Version = availabilityRequestScopeVersion
+				if otherSpeed != "" {
+					other.Scope.Version = availabilityMessagesSpeedScopeVersion
+				}
+				require.Equal(t, "different", ProcurementCacheProbeScopeStatus(run, account, other))
+			}
+			for _, variant := range []string{"version-speed", "unknown-speed", "protocol", "options", "thinking", "capability"} {
+				t.Run(variant, func(t *testing.T) {
+					bad := scope
+					switch variant {
+					case "version-speed":
+						bad.Version = availabilityMessagesSpeedScopeVersion
+						if speed != "" {
+							bad.Version = availabilityRequestScopeVersion
+						}
+					case "unknown-speed":
+						bad.Speed = "unknown"
+					case "protocol":
+						bad.Protocol = "responses_http"
+					case "options":
+						bad.ProtocolOptions = ""
+					case "thinking":
+						bad.ThinkingBudget = 2048
+					case "capability":
+						bad.Capability = "client_function"
+					}
+					// Matching malformed metadata is still not a known scope.
+					badRequest := request
+					badRequest.Scope = bad
+					badRequest.Scope.Model = request.PublicModel
+					badRun := *run
+					badRun.Rounds = []UpstreamCacheProbeRound{{Scope: &bad}}
+					require.Equal(t, "unknown", ProcurementCacheProbeScopeStatus(&badRun, account, badRequest))
+				})
+			}
+			scope.Version = 7
+			require.Equal(t, "unknown", ProcurementCacheProbeScopeStatus(run, account, request))
+		})
+	}
+}
+
 func TestProcurementSourceTrafficUsesNativeRequestMetadata(t *testing.T) {
 	a := &Account{ID: 9, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "fixture-key", "model_mapping": map[string]any{"public-model": "wire-model"}}}
 	scope := AvailabilityRequestScope{Version: 4, Model: "public-model", Protocol: "responses_http", Capability: "text", Stream: true,
@@ -200,7 +259,7 @@ func TestProcurementRegisteredSourceProductGates(t *testing.T) {
 			if name == "expired summary" {
 				at = until
 			}
-			product.AssessEvidence(group.ProcurementPolicy, nil, nil, at)
+			product.AssessEvidence(group.ProcurementPolicy, nil, nil, nil, at)
 			out := product.EvaluatedGates
 			require.Equal(t, want, out.State)
 			if name == "old product" {
@@ -303,6 +362,35 @@ func TestProcurementSourceObservationMatchesOnlyCurrentDeclaredScope(t *testing.
 	request.Scope.Model = "gpt-fixture"
 	request.AccountID++
 	require.Equal(t, "scope_unconfirmed", AssessProcurementSourceObservation(row, selection, request, at).State)
+}
+
+func TestProcurementSourceObservationNativeDimensionsStaySeparate(t *testing.T) {
+	row, selection, request, at := sourceObservationFixture(t)
+	request.Scope.Protocol, request.Scope.ThinkingMode, request.Scope.ThinkingBudget = "messages_http", "enabled", 2048
+	request.Scope.ProtocolOptions = strings.Repeat("a", 64)
+	entry := &row.Evidence.Models.Entries[0]
+	entry.Protocol, entry.ThinkingMode, entry.ThinkingBudget, entry.ProtocolOptions = request.Scope.Protocol, request.Scope.ThinkingMode, request.Scope.ThinkingBudget, request.Scope.ProtocolOptions
+	row.Evidence.Models.Entries = row.Evidence.Models.Entries[:1]
+	for _, stream := range []bool{false, true} {
+		request.Scope.Stream = stream
+		require.Equal(t, "matching", AssessProcurementSourceObservation(row, selection, request, at).State)
+	}
+	for _, field := range []string{"thinking", "budget", "options", "protocol"} {
+		t.Run(field, func(t *testing.T) {
+			other := request
+			switch field {
+			case "thinking":
+				other.Scope.ThinkingMode, other.Scope.ThinkingBudget = "adaptive", 0
+			case "budget":
+				other.Scope.ThinkingBudget++
+			case "options":
+				other.Scope.ProtocolOptions = strings.Repeat("b", 64)
+			case "protocol":
+				other.Scope.Protocol = "responses_http"
+			}
+			require.Equal(t, "scope_unconfirmed", AssessProcurementSourceObservation(row, selection, other, at).State)
+		})
+	}
 }
 
 func TestProcurementSourceObservationExplainsEachBlockingBoundary(t *testing.T) {
@@ -411,6 +499,66 @@ func TestProcurementSourceObservationNeverReusesChangedExpiredOrPausedEvidence(t
 			require.Equal(t, test.state, out.State)
 			require.Nil(t, out.ValidUntil)
 			require.False(t, out.Dispatchable)
+		})
+	}
+}
+
+func TestProcurementCacheProbeScopeIsHistoricalAndExact(t *testing.T) {
+	for _, scenario := range []string{"same", "mapped-model", "wrong-model", "wrong-account", "wrong-public", "wrong-request-model", "no-account", "no-run", "no-scope", "old-scope", "protocol", "non-stream", "fast", "effort", "capability", "summary", "encrypted", "verbosity", "partial-missing-scope"} {
+		t.Run(scenario, func(t *testing.T) {
+			account := &Account{ID: 7, Credentials: map[string]any{"model_mapping": map[string]any{"public": "wire"}}}
+			scope := AvailabilityRequestScope{Version: 2, Protocol: "responses_http", Model: "wire", Stream: true, ServiceTier: "unspecified", ReasoningEffort: "unspecified", Capability: "text"}
+			request := ProfitPreviewRequestScope{AccountID: 7, PublicModel: "public", Scope: scope}
+			request.Scope.Model = "public"
+			run := &UpstreamCacheProbeRun{AccountID: 7, Settings: UpstreamCacheProbeInput{Model: "public"}, Rounds: []UpstreamCacheProbeRound{{Scope: &scope}}}
+			want := "different"
+			switch scenario {
+			case "same", "mapped-model":
+				want = "matching"
+			case "wrong-model":
+				scope.Model = "other"
+			case "wrong-account":
+				request.AccountID++
+				want = "unknown"
+			case "wrong-public":
+				request.PublicModel = "other"
+				want = "unknown"
+			case "wrong-request-model":
+				request.Scope.Model = "other"
+				want = "unknown"
+			case "no-account":
+				account = nil
+				want = "unknown"
+			case "no-run":
+				run = nil
+				want = "unknown"
+			case "no-scope":
+				run.Rounds = nil
+				want = "unknown"
+			case "old-scope":
+				scope.Version = 1
+				want = "unknown"
+			case "protocol":
+				request.Scope.Protocol = "responses_ws_v2"
+			case "non-stream":
+				request.Scope.Stream = false
+			case "fast":
+				request.Scope.ServiceTier = "priority"
+			case "effort":
+				request.Scope.ReasoningEffort = "high"
+			case "capability":
+				request.Scope.Capability = "client_function"
+			case "summary":
+				request.Scope.ReasoningSummary = "auto"
+			case "encrypted":
+				request.Scope.IncludeEncryptedContent = true
+			case "verbosity":
+				request.Scope.TextVerbosity = "high"
+			case "partial-missing-scope":
+				run.Rounds = append(run.Rounds, UpstreamCacheProbeRound{})
+				want = "matching"
+			}
+			require.Equal(t, want, ProcurementCacheProbeScopeStatus(run, account, request))
 		})
 	}
 }

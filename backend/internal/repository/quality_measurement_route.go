@@ -62,6 +62,15 @@ func readQualityRoute(ctx context.Context, tx *sql.Tx, accountID int64, result *
 		out.assessment.Status, out.assessment.Reason = "changed", "route_changed"
 		return out, nil
 	}
+	// Old captures did not compare the final selector. A dynamic selector also
+	// cannot establish a fixed route, including older v2 headerless captures.
+	group, configured, readErr := accountGroupSelector(ctx, tx, accountID)
+	if readErr != nil {
+		return nil, readErr
+	}
+	if configured && (evidence.Version == 1 || group <= 0) {
+		return out, nil
+	}
 	managed, err := availabilityAccountManaged(ctx, tx, accountID)
 	if err != nil {
 		return nil, err

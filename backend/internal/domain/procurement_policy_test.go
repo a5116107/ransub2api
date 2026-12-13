@@ -9,6 +9,73 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProcurementPolicyCacheCompleteContract(t *testing.T) {
+	const valid = `{"version":10,"revision":1,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"current_answer","availability":"current_state","source_group_ids":[11],"evidence_template":{"version":1,"code":"answer_availability"},"text_cost":"required","model_behavior":"answer_fingerprint","cache":{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}}`
+	for _, cache := range []string{`{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}`, `{"mode":"not_required"}`, `{"mode":"current_probe","min_token_hit_rate":1,"min_warm_rounds":5}`} {
+		raw := strings.Replace(valid, `{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}`, cache, 1)
+		var policy ProcurementPolicy
+		require.NoError(t, json.Unmarshal([]byte(raw), &policy))
+		require.NoError(t, policy.Validate())
+		encoded, err := json.Marshal(policy.Clone())
+		require.NoError(t, err)
+		require.JSONEq(t, raw, string(encoded))
+	}
+	for name, raw := range map[string]string{
+		"missing":         strings.Replace(valid, `,"cache":{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}`, "", 1),
+		"null":            strings.Replace(valid, `{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}`, "null", 1),
+		"old":             strings.Replace(valid, `"version":10`, `"version":9`, 1),
+		"future":          strings.Replace(valid, `"version":10`, `"version":11`, 1),
+		"unknown":         strings.Replace(valid, `"current_probe"`, `"certified_cache"`, 1),
+		"zero_hit":        strings.Replace(valid, `"min_token_hit_rate":0.8`, `"min_token_hit_rate":0`, 1),
+		"over_hit":        strings.Replace(valid, `"min_token_hit_rate":0.8`, `"min_token_hit_rate":1.01`, 1),
+		"null_hit":        strings.Replace(valid, `"min_token_hit_rate":0.8`, `"min_token_hit_rate":null`, 1),
+		"zero_rounds":     strings.Replace(valid, `"min_warm_rounds":2`, `"min_warm_rounds":0`, 1),
+		"over_rounds":     strings.Replace(valid, `"min_warm_rounds":2`, `"min_warm_rounds":6`, 1),
+		"missing_rounds":  strings.Replace(valid, `,"min_warm_rounds":2`, "", 1),
+		"off_with_values": strings.Replace(valid, `"current_probe"`, `"not_required"`, 1),
+		"duplicate":       strings.Replace(valid, `"mode":`, `"mode":"not_required","mode":`, 1),
+		"off_with_null":   strings.Replace(valid, `{"mode":"current_probe","min_token_hit_rate":0.8,"min_warm_rounds":2}`, `{"mode":"not_required","min_token_hit_rate":null}`, 1),
+		"wrong_case":      strings.Replace(valid, `"cache":`, `"Cache":`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			original := ProcurementPolicy{Version: 1, Revision: 3}
+			before := original.Clone()
+			require.Error(t, json.Unmarshal([]byte(raw), &original))
+			require.Equal(t, before, &original)
+		})
+	}
+}
+
+func TestProcurementPolicyModelBehaviorCompleteContract(t *testing.T) {
+	const valid = `{"version":9,"revision":1,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"current_answer","availability":"current_state","source_group_ids":[11],"evidence_template":{"version":1,"code":"answer_availability"},"text_cost":"required","model_behavior":"answer_fingerprint"}`
+	for _, mode := range []string{"not_required", "answer_fingerprint"} {
+		raw := strings.Replace(valid, "answer_fingerprint", mode, 1)
+		var policy ProcurementPolicy
+		require.NoError(t, json.Unmarshal([]byte(raw), &policy))
+		require.NoError(t, policy.Validate())
+		encoded, err := json.Marshal(policy.Clone())
+		require.NoError(t, err)
+		require.JSONEq(t, raw, string(encoded))
+	}
+	for name, raw := range map[string]string{
+		"missing":        strings.Replace(valid, `,"model_behavior":"answer_fingerprint"`, "", 1),
+		"null":           strings.Replace(valid, `"model_behavior":"answer_fingerprint"`, `"model_behavior":null`, 1),
+		"unknown":        strings.Replace(valid, "answer_fingerprint", "identity_verified", 1),
+		"old_version":    strings.Replace(valid, `"version":9`, `"version":8`, 1),
+		"future_version": strings.Replace(valid, `"version":9`, `"version":11`, 1),
+		"no_answers":     strings.Replace(valid, `"quality":"current_answer"`, `"quality":"not_required"`, 1),
+		"duplicate":      strings.Replace(valid, `"model_behavior":`, `"model_behavior":"not_required","model_behavior":`, 1),
+		"wrong_case":     strings.Replace(valid, `"model_behavior":`, `"ModelBehavior":`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			original := ProcurementPolicy{Version: 1, Revision: 3}
+			before := original.Clone()
+			require.Error(t, json.Unmarshal([]byte(raw), &original))
+			require.Equal(t, before, &original)
+		})
+	}
+}
+
 func TestProcurementPolicyAvailabilityCompleteContract(t *testing.T) {
 	const valid = `{"version":5,"revision":1,"min_rate":null,"max_rate":null,"sources":{"account_ids":null},"buckets":{"codes":null},"quality":"current_answer","availability":"current_state"}`
 	for _, mode := range []string{"current_state", "not_required"} {

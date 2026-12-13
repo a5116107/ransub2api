@@ -6,6 +6,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -14,8 +15,41 @@ func TestPinnedBankMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if metadata.SHA256 != "f267d0513aa06981d024ec5394746fceddf44e4e8a75fa6bf8304255f4b32d6d" || metadata.SourceCommit != SourceCommit || len(metadata.Models) != 18 {
+	if metadata.SHA256 != BankSHA256 || metadata.SourceCommit != SourceCommit || len(metadata.Models) != 22 {
 		t.Fatal("embedded bank differs from the reviewed snapshot")
+	}
+}
+
+func TestV6AnalysisDoesNotMutateSharedBank(t *testing.T) {
+	input := []Output{{Text: strings.Repeat("17,", 300), ExpectedCount: 300}}
+	want, err := Analyze(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			got, err := Analyze(input)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("shared scorer changed: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if want.Decision != "reject" || want.Prediction != "" {
+		t.Fatal("constant numbers must not acquire a model identity")
+	}
+	metadata, err := BankMetadata()
+	if err != nil || metadata.SHA256 != BankSHA256 {
+		t.Fatal("shared bank metadata changed")
+	}
+}
+
+func TestV6PinnedBankRejectsCorruptedBytes(t *testing.T) {
+	for _, raw := range [][]byte{nil, []byte(`{}`), append(append([]byte(nil), bankJSON...), '\n')} {
+		if _, err := decodeFingerprintBank(raw); err == nil {
+			t.Fatal("unreviewed bank accepted")
+		}
 	}
 }
 
@@ -54,7 +88,7 @@ func TestThreeIndependentChallenges(t *testing.T) {
 	}
 	lengths, ids := map[int]bool{}, map[string]bool{}
 	for _, challenge := range challenges {
-		if challenge.ExpectedCount < 292 || challenge.ExpectedCount > 332 || lengths[challenge.ExpectedCount] || ids[challenge.ID] {
+		if challenge.ExpectedCount < 308 || challenge.ExpectedCount > 342 || lengths[challenge.ExpectedCount] || ids[challenge.ID] {
 			t.Fatal("duplicate or out-of-range challenge")
 		}
 		if !strings.Contains(challenge.Prompt, "禁止调用") || strings.Contains(challenge.Prompt, "HTML") {
@@ -79,7 +113,7 @@ func TestPinnedReferenceAndSampleCountCalibration(t *testing.T) {
 	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	if fixture.SourceCommit != SourceCommit {
+	if fixture.SourceCommit != "6cd4a8ff0f3f4e49d6d6969dd2fbadfa1569fde2" {
 		t.Fatal("fixture/bank revision mismatch")
 	}
 	result, err := Analyze(fixture.Outputs)
@@ -99,11 +133,11 @@ func TestPinnedReferenceAndSampleCountCalibration(t *testing.T) {
 	for _, family := range result.Families {
 		familyTotal += family.Probability
 	}
-	if math.Abs(total-1) > 1e-12 || math.Abs(familyTotal-1) > 1e-12 {
-		t.Fatal("probabilities must sum to one")
+	if math.Abs(total+result.UnknownProbability-1) > 1e-12 || math.Abs(familyTotal+result.UnknownProbability-1) > 1e-12 {
+		t.Fatal("joint known and Unknown probabilities must sum to one")
 	}
-	// Three copies of one output must preserve the ranking but use the
-	// three-query calibration. Adding a refusal must not change calibration.
+	// K-adaptive v6 may abstain on one sample. Copies do not establish
+	// independence; invalid answers must not affect the packet or calibration.
 	one, err := Analyze(fixture.Outputs[:1])
 	if err != nil {
 		t.Fatal(err)
@@ -116,8 +150,8 @@ func TestPinnedReferenceAndSampleCountCalibration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if one.Prediction != three.Prediction || three.Probability < one.Probability {
-		t.Fatal("sample-count calibration changed ranking or reduced confidence for identical samples")
+	if one.UsedOutputs != 1 || three.UsedOutputs != 3 || one.Algorithm != Algorithm || three.Algorithm != Algorithm {
+		t.Fatal("incorrect actual sample-count calibration")
 	}
 	if !reflect.DeepEqual(result, withRefusal) {
 		t.Fatal("invalid answers must not affect attribution")

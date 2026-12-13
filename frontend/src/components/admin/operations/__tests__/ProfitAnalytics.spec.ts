@@ -5,7 +5,7 @@ import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useNewFeatureNoticeStore } from '@/stores/newFeatureNotices'
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import ProfitOperationsView from '../ProfitOperationsView.vue'
+import ProfitAnalytics from '@/components/admin/operations/ProfitAnalytics.vue'
 import { readProfitOperations, type OperationsSnapshot } from '@/api/admin/profitOperations'
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 41 } }) }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
@@ -17,7 +17,7 @@ beforeEach(() => { setActivePinia(createPinia()); localStorage.clear(); vi.useFa
 afterEach(() => vi.useRealTimers())
 describe('independent profit operations', () => {
  it('shows the persisted request accounting formula and current configuration estimate boundary', async () => {
-  const w = mount(ProfitOperationsView); await flushPromises()
+  const w = mount(ProfitAnalytics); await flushPromises()
   expect(w.text()).toContain('profitOps.title'); expect(w.text()).toContain('profitOps.formula'); expect(w.text()).toContain('profitOps.attribution')
   expect(w.find('[data-testid="profit-filters"]').exists()).toBe(true)
   expect(w.get('[data-testid="profit-summary"]').text()).toContain('25.00%')
@@ -29,7 +29,7 @@ describe('independent profit operations', () => {
   w.unmount()
  })
  it('drills from URL to account to model and keeps a frozen half-open range when paging', async () => {
-  const w = mount(ProfitOperationsView); await flushPromises(); const original = { ...vi.mocked(readProfitOperations).mock.calls[0]![0] }
+  const w = mount(ProfitAnalytics); await flushPromises(); const original = { ...vi.mocked(readProfitOperations).mock.calls[0]![0] }
   await w.get('[data-testid="operations-next"]').trigger('click'); await flushPromises()
   expect(readProfitOperations).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, from: original.from, until: original.until }), expect.anything(), false)
   await w.get('[data-testid="drill-row"]').trigger('click'); await flushPromises()
@@ -38,7 +38,7 @@ describe('independent profit operations', () => {
  })
  it('never renders query failure as a successful zero, and shows null margin as unknown', async () => {
   vi.mocked(readProfitOperations).mockRejectedValueOnce(new Error('synthetic failure'))
-  const w = mount(ProfitOperationsView); await flushPromises()
+  const w = mount(ProfitAnalytics); await flushPromises()
   expect(w.find('[role="alert"]').exists()).toBe(true); expect(w.find('[data-testid="profit-summary"]').exists()).toBe(false)
   const next = fixture(); next.usage.summary.gross_margin = null; next.usage.summary.upstream_cost = null; next.usage.summary.gross_profit = null
   vi.mocked(readProfitOperations).mockResolvedValue(next)
@@ -53,7 +53,7 @@ describe('independent profit operations', () => {
   { status: 0, code: 'ETIMEDOUT' },
  ])('distinguishes a timeout from an empty result and allows retry: %j', async (failure) => {
   vi.mocked(readProfitOperations).mockRejectedValueOnce(failure)
-  const w = mount(ProfitOperationsView); await flushPromises()
+  const w = mount(ProfitAnalytics); await flushPromises()
   expect(w.get('[role="alert"]').text()).toBe('profitOps.queryTimeout')
   expect(w.find('[data-testid="profit-summary"]').exists()).toBe(false)
   expect(w.find('[role="status"]').exists()).toBe(false)
@@ -65,7 +65,7 @@ describe('independent profit operations', () => {
  it('keeps a pending aggregation visible and cancels it when leaving the page', async () => {
   let rejectPending!: (reason: unknown) => void
   vi.mocked(readProfitOperations).mockImplementationOnce(() => new Promise((_, reject) => { rejectPending = reject }))
-  const w = mount(ProfitOperationsView); await flushPromises()
+  const w = mount(ProfitAnalytics); await flushPromises()
   expect(w.get('[role="status"]').text()).toBe('profitOps.loading')
   expect(w.find('[role="alert"]').exists()).toBe(false)
   expect(w.find('[data-testid="profit-summary"]').exists()).toBe(false)
@@ -80,7 +80,7 @@ describe('independent profit operations', () => {
   expect(readProfitOperations).toHaveBeenCalledTimes(1)
  })
  it('applies model scope and sort after resetting pagination and ignores stale replies', async () => {
-  const w = mount(ProfitOperationsView); await flushPromises()
+  const w = mount(ProfitAnalytics); await flushPromises()
   await w.get('[data-testid="model-filter"]').setValue('vendor-model')
   await w.get('[data-testid="model-scope"]').setValue('upstream')
   await w.get('[data-testid="sort-filter"]').setValue('gross_profit')
@@ -93,7 +93,7 @@ describe('independent profit operations', () => {
 it('does not overwrite the latest filters with an earlier request response', async () => {
  let resolveOld: ((v: OperationsSnapshot) => void) | undefined
  vi.mocked(readProfitOperations).mockImplementationOnce(() => new Promise(resolve => { resolveOld=resolve }))
- const w=mount(ProfitOperationsView); await flushPromises()
+ const w=mount(ProfitAnalytics); await flushPromises()
  await w.get('[data-testid="model-filter"]').setValue('new-model')
  const latest=fixture();latest.usage.summary.requests=77;vi.mocked(readProfitOperations).mockResolvedValue(latest)
  await w.get('[data-testid="profit-filters"]').trigger('submit');await flushPromises()
@@ -105,7 +105,7 @@ it('does not overwrite the latest filters with an earlier request response', asy
 
 
 it('applies today at click time after crossing midnight, retaining filters and resetting pagination', async () => {
- const w = mount(ProfitOperationsView); await flushPromises()
+ const w = mount(ProfitAnalytics); await flushPromises()
  await w.get('[data-testid="operations-next"]').trigger('click'); await flushPromises()
  await w.get('[data-testid="model-filter"]').setValue('fixture-model')
  vi.setSystemTime(new Date(2026, 10, 6, 0, 18, 42))
@@ -122,7 +122,7 @@ it('applies today at click time after crossing midnight, retaining filters and r
 })
 
 it('keeps the last 24 hours shortcut as a rolling window', async () => {
- const w = mount(ProfitOperationsView); await flushPromises()
+ const w = mount(ProfitAnalytics); await flushPromises()
  await w.get('[data-testid="last24h-filter"]').trigger('click'); await flushPromises()
  const range = vi.mocked(readProfitOperations).mock.lastCall![0]
  expect(Date.parse(range.until) - Date.parse(range.from)).toBe(86400000)
@@ -139,7 +139,7 @@ it.each([
  ['thisMonth', new Date(2026, 10, 1), new Date(2026, 10, 8, 15, 8, 42)],
  ['lastMonth', new Date(2026, 9, 1), new Date(2026, 10, 1)],
 ] as const)('applies %s at click time, retaining filters and freezing the half-open window for pagination', async (preset, start, end) => {
- const w = mount(ProfitOperationsView); await flushPromises()
+ const w = mount(ProfitAnalytics); await flushPromises()
  await w.get('[data-testid="operations-next"]').trigger('click'); await flushPromises()
  const numeric = w.findAll('input[type="number"]')
  await numeric[0]!.setValue(42)
@@ -172,7 +172,7 @@ it.each([
  ['lastMonth', new Date(2026, 10, 5, 15, 8), new Date(2026, 9, 1), new Date(2026, 10, 1)],
 ] as const)('handles calendar boundaries for %s at %s', async (preset, now, start, end) => {
  vi.setSystemTime(now)
- const w = mount(ProfitOperationsView); await flushPromises()
+ const w = mount(ProfitAnalytics); await flushPromises()
  await w.get(`[data-testid="${preset}-filter"]`).trigger('click'); await flushPromises()
  expect(readProfitOperations).toHaveBeenLastCalledWith(expect.objectContaining({ from: start.toISOString(), until: end.toISOString(), page: 1 }), expect.anything(), false)
  // Reapplying the displayed month must also accept the repeated DST hour.
@@ -189,7 +189,7 @@ it.each([
  ['last48h', new Date(2026, 9, 26, 15, 8)],
 ] as const)('keeps local calendar days and rolling hours distinct across DST: %s at %s', async (preset, now, ...bounds) => {
  vi.setSystemTime(now)
- const w = mount(ProfitOperationsView); await flushPromises()
+ const w = mount(ProfitAnalytics); await flushPromises()
  await w.get(`[data-testid="${preset}-filter"]`).trigger('click'); await flushPromises()
  const range = vi.mocked(readProfitOperations).mock.lastCall![0]
  if (preset === 'yesterday') {
@@ -207,7 +207,7 @@ it('announces today independently and persists dismissal without applying filter
  const previous = NEW_FEATURE_NOTICES.protocolFeatureSwitches
  const current = NEW_FEATURE_NOTICES.profitOperationsToday
  notices.dismiss(41, previous)
- const w = mount(ProfitOperationsView); await flushPromises()
+ const w = mount(ProfitAnalytics); await flushPromises()
  const badge = w.findAllComponents(NewFeatureBadge).find(b => b.props('noticeId') === current)!
  expect(badge.find('button').exists()).toBe(true)
  const requests = vi.mocked(readProfitOperations).mock.calls.length
@@ -221,7 +221,7 @@ it('announces today independently and persists dismissal without applying filter
  expect(refreshed.isDismissed(41, previous)).toBe(true)
  expect(refreshed.isDismissed(41, current)).toBe(true)
  expect(refreshed.isDismissed(41, 'future-profit-feature-fixture')).toBe(false)
- const reopened = mount(ProfitOperationsView); await flushPromises()
+ const reopened = mount(ProfitAnalytics); await flushPromises()
  const oldBadge = reopened.findAllComponents(NewFeatureBadge).find(b => b.props('noticeId') === current)!
  const rangeBadge = reopened.findAllComponents(NewFeatureBadge).find(b => b.props('noticeId') === NEW_FEATURE_NOTICES.profitOperationsTimeRanges)!
  expect(oldBadge.find('button').exists()).toBe(false)

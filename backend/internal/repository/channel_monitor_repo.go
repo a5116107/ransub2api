@@ -394,21 +394,36 @@ func (r *channelMonitorRepository) ClaimScheduledCheck(ctx context.Context, expe
 	}
 	claim := &service.ChannelMonitorScheduledClaim{ID: uuid.NewString()}
 	var remaining float64
+	var due, review sql.NullTime
+	// Lock the monitor before its previous claim, as configuration/finish do.
+	// Read the locked previous row before advancing its schedule; a restart or
+	// competing claimant must not substitute its worker start time for this age.
 	err := r.db.QueryRowContext(ctx, `WITH current_monitor AS MATERIALIZED (
  SELECT m.* FROM channel_monitors m WHERE m.id=$1 AND m.enabled AND m.updated_at=$5
  AND `+channelMonitorConfigurationKeySQL+`=$6 FOR NO KEY UPDATE
- ) INSERT INTO channel_monitor_probe_claims AS c
+ ), previous AS MATERIALIZED (
+ SELECT c.* FROM channel_monitor_probe_claims c JOIN current_monitor m ON m.id=c.monitor_id
+ FOR NO KEY UPDATE OF c
+ ), saved AS (
+ INSERT INTO channel_monitor_probe_claims AS c
  (monitor_id,configuration_key,lease_id,lease_expires_at,next_due_at)
- SELECT m.id,`+channelMonitorConfigurationKeySQL+`,$2::uuid,
+ SELECT COALESCE(p.monitor_id,m.id),`+channelMonitorConfigurationKeySQL+`,$2::uuid,
  clock_timestamp()+$3*interval '1 second',clock_timestamp()+$4*interval '1 second'
- FROM current_monitor m
+ FROM current_monitor m LEFT JOIN previous p ON p.monitor_id=m.id
  ON CONFLICT(monitor_id) DO UPDATE SET configuration_key=EXCLUDED.configuration_key,
  lease_id=EXCLUDED.lease_id,lease_expires_at=EXCLUDED.lease_expires_at,next_due_at=EXCLUDED.next_due_at
  WHERE c.configuration_key<>EXCLUDED.configuration_key OR
  (c.lease_id IS NOT NULL AND c.lease_expires_at<=clock_timestamp()) OR
  (c.lease_id IS NULL AND c.next_due_at<=clock_timestamp())
- RETURNING configuration_key,EXTRACT(EPOCH FROM next_due_at-clock_timestamp())`, expected.ID, claim.ID, ttl.Seconds(), delay.Seconds(), expected.UpdatedAt, expected.ScheduledConfigurationKey).
-		Scan(&claim.ConfigurationKey, &remaining)
+ RETURNING monitor_id,configuration_key,next_due_at
+ ) SELECT s.configuration_key,EXTRACT(EPOCH FROM s.next_due_at-clock_timestamp()),
+ CASE WHEN p.configuration_key=s.configuration_key AND isfinite(p.next_due_at)
+ THEN CASE WHEN p.lease_id IS NOT NULL AND isfinite(p.lease_expires_at) AND p.lease_expires_at<=clock_timestamp()
+ THEN LEAST(p.next_due_at,p.lease_expires_at) ELSE p.next_due_at END END,
+ CASE WHEN p.configuration_key=s.configuration_key AND p.last_observation_revision=p.schedule_revision
+ AND isfinite(p.next_due_at) AND p.next_due_at<=clock_timestamp() THEN p.next_due_at END
+ FROM saved s LEFT JOIN previous p ON p.monitor_id=s.monitor_id`, expected.ID, claim.ID, ttl.Seconds(), delay.Seconds(), expected.UpdatedAt, expected.ScheduledConfigurationKey).
+		Scan(&claim.ConfigurationKey, &remaining, &due, &review)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = r.db.QueryRowContext(ctx, `SELECT GREATEST(0,EXTRACT(EPOCH FROM
  CASE WHEN c.lease_id IS NOT NULL AND c.lease_expires_at>clock_timestamp()
@@ -434,6 +449,12 @@ func (r *channelMonitorRepository) ClaimScheduledCheck(ctx context.Context, expe
 	claim.NextDelay = time.Duration(remaining * float64(time.Second))
 	if claim.NextDelay < 0 {
 		claim.NextDelay = 0
+	}
+	if due.Valid {
+		claim.Order.DueAt = due.Time.UTC()
+	}
+	if review.Valid {
+		claim.Order.ReviewAt = review.Time.UTC()
 	}
 	return claim, nil
 }
@@ -494,8 +515,10 @@ func (r *channelMonitorRepository) FinishScheduledCheck(ctx context.Context, id 
 		}
 	}
 	result, err := tx.Client().ExecContext(ctx, `UPDATE channel_monitor_probe_claims
- SET lease_id=NULL,lease_expires_at=NULL WHERE monitor_id=$1 AND lease_id=$2::uuid
- AND lease_expires_at>clock_timestamp()`, id, claim.ID)
+ SET lease_id=NULL,lease_expires_at=NULL,
+ last_observation_revision=CASE WHEN $3 THEN schedule_revision ELSE last_observation_revision END
+ WHERE monitor_id=$1 AND lease_id=$2::uuid
+ AND lease_expires_at>clock_timestamp()`, id, claim.ID, len(rows) > 0)
 	if err != nil {
 		return false, err
 	}

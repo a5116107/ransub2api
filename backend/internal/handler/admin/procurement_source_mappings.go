@@ -52,8 +52,21 @@ func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
 			response.Success(c, out)
 			return
 		}
+		var localGroupID int64
+		if values, present := c.GetQueryArray("local_group_id"); present {
+			if len(values) != 1 {
+				procurementSourceMappingError(c, service.ErrProcurementSourceMappingInvalid)
+				return
+			}
+			var err error
+			localGroupID, err = strconv.ParseInt(values[0], 10, 64)
+			if err != nil || localGroupID <= 0 {
+				procurementSourceMappingError(c, service.ErrProcurementSourceMappingInvalid)
+				return
+			}
+		}
 		page, size := response.ParsePagination(c)
-		out, err := repo.ListProcurementSourceMappings(ctx, c.Query("search"), c.Query("platform"), page, size)
+		out, err := repo.ListProcurementSourceMappings(ctx, c.Query("search"), c.Query("platform"), page, size, localGroupID)
 		if err != nil {
 			procurementSourceMappingError(c, err)
 			return

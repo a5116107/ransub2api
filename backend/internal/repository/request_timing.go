@@ -83,9 +83,19 @@ func (r *usageLogRepository) writeTiming(ctx context.Context, job timingWrite) e
 	if len(raw) > 128*1024 {
 		return fmt.Errorf("timing payload exceeds bound")
 	}
-	result, err := r.sql.ExecContext(ctx, `INSERT INTO request_timing_details(usage_log_id,trace_id,detail)
- SELECT id,$1,$2::jsonb FROM usage_logs WHERE request_id=$3 AND api_key_id=$4
- ON CONFLICT (usage_log_id,trace_id) DO UPDATE SET detail=EXCLUDED.detail`, job.data.TraceID, string(raw), job.requestID, job.apiKeyID)
+	var receiptJSON any
+	if receipt := requesttiming.DeriveProviderUsageReceipt(job.data); receipt != nil {
+		encoded, err := json.Marshal(receipt)
+		if err != nil {
+			return err
+		}
+		receiptJSON = string(encoded)
+	}
+	result, err := r.sql.ExecContext(ctx, `INSERT INTO request_timing_details(usage_log_id,trace_id,detail,provider_usage_receipt)
+ SELECT id,$1,$2::jsonb,$5::jsonb FROM usage_logs WHERE request_id=$3 AND api_key_id=$4
+ ON CONFLICT (usage_log_id,trace_id) DO UPDATE SET detail=EXCLUDED.detail,
+    provider_usage_receipt=COALESCE(request_timing_details.provider_usage_receipt,EXCLUDED.provider_usage_receipt)`,
+		job.data.TraceID, string(raw), job.requestID, job.apiKeyID, receiptJSON)
 	if err != nil {
 		return err
 	}

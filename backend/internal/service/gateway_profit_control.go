@@ -70,6 +70,8 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 		procurementGroup:   procurementPolicyGroupReader(s.schedulerSnapshot, s.groupRepo, group.ID),
 		qualityReader:      procurementQualityReader(s.schedulerSnapshot, s.groupRepo),
 		qualityCache:       &sync.Map{},
+		cacheReader:        procurementCacheReader(s.schedulerSnapshot, s.groupRepo),
+		cacheEvidence:      &sync.Map{},
 		availabilityReader: procurementAvailabilityReader(s.schedulerSnapshot, s.groupRepo),
 		availabilityCache:  &sync.Map{},
 		textCost:           procurementTextCostEvaluator(s.channelService, billingGroup, downstream, pricingAt, group.ProfitMinMargin, group.ProfitSafetyBuffer),

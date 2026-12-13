@@ -26,10 +26,16 @@ func (r *settingRepository) SetContentModerationConfig(ctx context.Context, valu
 	if err := lockLiveGroups(ctx, client, groupIDs); err != nil {
 		return err
 	}
+	if err := lockMonitoringCoveragePlanWrite(ctx, client); err != nil {
+		return err
+	}
 	now := time.Now()
 	if err := client.Setting.Create().SetKey(service.SettingKeyContentModerationConfig).
 		SetValue(value).SetUpdatedAt(now).OnConflictColumns(setting.FieldKey).
 		UpdateNewValues().Exec(ctx); err != nil {
+		return err
+	}
+	if err := validateMonitoringCoverageJevWrite(ctx, client); err != nil {
 		return err
 	}
 	if tx != nil {
@@ -50,6 +56,9 @@ func (r *settingRepository) CompareAndSetContentModerationConfig(ctx context.Con
 	if err := lockLiveGroups(ctx, client, groupIDs); err != nil {
 		return err
 	}
+	if err := lockMonitoringCoveragePlanWrite(ctx, client); err != nil {
+		return err
+	}
 	if previous == "" {
 		// Initialize only an absent setting; Ignore preserves any concurrently created row.
 		if err := client.Setting.Create().SetKey(service.SettingKeyContentModerationConfig).SetValue("").
@@ -64,6 +73,9 @@ func (r *settingRepository) CompareAndSetContentModerationConfig(ctx context.Con
 	}
 	if count != 1 {
 		return service.ErrContentModerationConfigConflict
+	}
+	if err := validateMonitoringCoverageJevWrite(ctx, client); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -104,7 +116,7 @@ func (r *settingRepository) Set(ctx context.Context, key, value string) error {
 	if key == service.SettingKeyOAuthAutoConfig {
 		return r.saveAutoConfigWithEvent(ctx, value)
 	}
-	if key == service.SettingKeyChannelMonitorEnabled || key == service.SettingKeyChannelMonitorMode {
+	if key == service.SettingKeyChannelMonitorEnabled || key == service.SettingKeyChannelMonitorMode || key == service.SettingKeyContentModerationConfig || key == service.SettingKeyRiskControlEnabled {
 		return r.SetMultiple(ctx, map[string]string{key: value})
 	}
 	now := time.Now()
@@ -180,8 +192,20 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 	}
 	_, enabled := settings[service.SettingKeyChannelMonitorEnabled]
 	_, mode := settings[service.SettingKeyChannelMonitorMode]
-	if enabled || mode {
-		return withMonitoringCoverageWrite(ctx, r.client, write, validateMonitoringCoverageRuntimeWrite)
+	_, moderation := settings[service.SettingKeyContentModerationConfig]
+	_, risk := settings[service.SettingKeyRiskControlEnabled]
+	if enabled || mode || moderation || risk {
+		return withMonitoringCoverageWrite(ctx, r.client, write, func(ctx context.Context, tx sqlQueryer) error {
+			if enabled || mode {
+				if err := validateMonitoringCoverageRuntimeWrite(ctx, tx); err != nil {
+					return err
+				}
+			}
+			if moderation || risk {
+				return validateMonitoringCoverageJevWrite(ctx, tx)
+			}
+			return nil
+		})
 	}
 	return write(r.client)
 }
@@ -200,6 +224,12 @@ func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, erro
 }
 
 func (r *settingRepository) Delete(ctx context.Context, key string) error {
+	if key == service.SettingKeyContentModerationConfig || key == service.SettingKeyRiskControlEnabled {
+		return withMonitoringCoverageWrite(ctx, r.client, func(client *ent.Client) error {
+			_, err := client.Setting.Delete().Where(setting.KeyEQ(key)).Exec(ctx)
+			return err
+		}, validateMonitoringCoverageJevWrite)
+	}
 	if key == service.SettingKeyChannelMonitorEnabled || key == service.SettingKeyChannelMonitorMode {
 		return withMonitoringCoverageWrite(ctx, r.client, func(client *ent.Client) error {
 			_, err := client.Setting.Delete().Where(setting.KeyEQ(key)).Exec(ctx)

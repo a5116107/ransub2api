@@ -227,3 +227,43 @@
 .dark .driver-popover-arrow-side-right.driver-popover-arrow { border-right-color: #1e293b !important; }
 .dark .driver-popover-arrow-side-top.driver-popover-arrow { border-top-color: #1e293b !important; }
 .dark .driver-popover-arrow-side-bottom.driver-popover-arrow { border-bottom-color: #1e293b !important; }
+
+@media (max-width: 480px) {
+  .theme-tour-popover .driver-popover-title {
+    padding: 16px 18px 10px !important;
+  }
+
+  .theme-tour-popover .driver-popover-description {
+    padding: 0 18px 18px !important;
+  }
+
+  .theme-tour-popover .driver-popover-footer {
+    box-sizing: border-box !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 12px !important;
+    padding: 12px 18px !important;
+  }
+
+  .theme-tour-popover .footer-left {
+    width: 100% !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+  }
+
+  .theme-tour-popover .footer-shortcuts {
+    gap: 6px !important;
+    padding-left: 8px !important;
+  }
+
+  .theme-tour-popover .footer-right {
+    width: 100% !important;
+    justify-content: flex-end !important;
+  }
+
+  .theme-tour-popover .footer-right button {
+    box-sizing: border-box !important;
+    padding: 8px 12px !important;
+    max-width: 100% !important;
+  }
+}

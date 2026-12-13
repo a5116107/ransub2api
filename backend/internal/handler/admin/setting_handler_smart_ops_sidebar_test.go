@@ -22,7 +22,7 @@ func TestSmartOpsSidebarSettingsRoundTripAndOmission(t *testing.T) {
 		return gjson.Get(rec.Body.String(), "data.smart_ops_hidden_menu_items").Raw
 	}
 	defaults := get()
-	require.JSONEq(t, `["/admin/lottery","/admin/qqbot/overview","/admin/controlled-experiments","/admin/token-guard","/admin/harvest-flow","/admin/group-cache-tests","/admin/request-captures"]`, defaults, "unconfigured installations display only the six default entries")
+	require.JSONEq(t, `["/admin/lottery","/admin/qqbot/overview","/admin/controlled-experiments","/admin/token-guard","/admin/harvest-flow","/admin/group-cache-tests","/admin/request-captures"]`, defaults, "unconfigured installations retain the existing hidden paths")
 	rec := doUpdateSettings(t, h, map[string]any{"site_name": "example"}, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NotContains(t, repo.values, service.SettingKeySmartOpsHiddenMenuItems, "omitted fields remain unconfigured")
@@ -37,6 +37,10 @@ func TestSmartOpsSidebarSettingsRoundTripAndOmission(t *testing.T) {
 	rec = doUpdateSettings(t, h, map[string]any{"site_name": "example"}, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, saved, repo.values[service.SettingKeySmartOpsHiddenMenuItems], "older clients must not clear visibility preferences")
+	rec = doUpdateSettings(t, h, map[string]any{"smart_ops_hidden_menu_items": []string{"/admin/upstream-overview", "/admin/ai-ops", "/admin/upstream-overview", "/admin/future-entry"}}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.JSONEq(t, `["/admin/upstream-overview","/admin/ai-ops","/admin/future-entry"]`, get())
+	require.JSONEq(t, get(), gjson.Get(rec.Body.String(), "data.smart_ops_hidden_menu_items").Raw)
 	rec = doUpdateSettings(t, h, map[string]any{"smart_ops_hidden_menu_items": []string{}}, nil)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.JSONEq(t, `[]`, get(), "explicit empty array restores all entries")

@@ -125,6 +125,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 
 	// 解析渠道级模型映射
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	c.Request = c.Request.WithContext(service.WithGatewayChannelMapping(c.Request.Context(), channelMapping))
 	forwardModel := openAIChannelForwardModel(channelMapping, reqModel)
 	c.Request = c.Request.WithContext(service.WithGatewayOpenAISelection(c.Request.Context(), reqModel, reqModel))
 	c.Request = c.Request.WithContext(service.WithOpenAIForwardModel(c.Request.Context(), forwardModel, false))
@@ -188,6 +189,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	ccPricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	forwardBody := openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 	ccPricingCtx = h.gatewayService.WithUpstreamBillingCandidateRequest(ccPricingCtx, c.Request, forwardBody)
+	ccPricingCtx = h.gatewayService.WithOpenAISessionBinding(ccPricingCtx, apiKey.GroupID, sessionHash)
 	c.Request = c.Request.WithContext(ccPricingCtx)
 
 	for {
@@ -464,6 +466,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				)
 				submitChatUsage(result)
 				return
+			}
+		}
+		if err == nil && result != nil && !result.ClientDisconnect && openAIForwardSucceededForScheduling(result) {
+			if bindErr := h.gatewayService.BindOpenAISessionAfterSuccess(c.Request.Context(), apiKey.GroupID, sessionHash, account.ID); bindErr != nil {
+				reqLog.Warn("openai_chat_completions.bind_session_after_success_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
 			}
 		}
 		if result != nil {

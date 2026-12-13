@@ -146,28 +146,30 @@ func TestUsageLogRepositoryCreate_BatchPathDuplicateRequestID(t *testing.T) {
 	requestID := uuid.NewString()
 
 	log1 := &service.UsageLog{
-		UserID:       user.ID,
-		APIKeyID:     apiKey.ID,
-		AccountID:    account.ID,
-		RequestID:    requestID,
-		Model:        "claude-3",
-		InputTokens:  10,
-		OutputTokens: 20,
-		TotalCost:    0.5,
-		ActualCost:   0.5,
-		CreatedAt:    time.Now().UTC(),
+		UpstreamRequestID: new("oneapi-first-receipt"),
+		UserID:            user.ID,
+		APIKeyID:          apiKey.ID,
+		AccountID:         account.ID,
+		RequestID:         requestID,
+		Model:             "claude-3",
+		InputTokens:       10,
+		OutputTokens:      20,
+		TotalCost:         0.5,
+		ActualCost:        0.5,
+		CreatedAt:         time.Now().UTC(),
 	}
 	log2 := &service.UsageLog{
-		UserID:       user.ID,
-		APIKeyID:     apiKey.ID,
-		AccountID:    account.ID,
-		RequestID:    requestID,
-		Model:        "claude-3",
-		InputTokens:  10,
-		OutputTokens: 20,
-		TotalCost:    0.5,
-		ActualCost:   0.5,
-		CreatedAt:    time.Now().UTC(),
+		UpstreamRequestID: new("oneapi-retry-receipt"),
+		UserID:            user.ID,
+		APIKeyID:          apiKey.ID,
+		AccountID:         account.ID,
+		RequestID:         requestID,
+		Model:             "claude-3",
+		InputTokens:       10,
+		OutputTokens:      20,
+		TotalCost:         0.5,
+		ActualCost:        0.5,
+		CreatedAt:         time.Now().UTC(),
 	}
 
 	inserted1, err1 := repo.Create(ctx, log1)
@@ -179,8 +181,10 @@ func TestUsageLogRepositoryCreate_BatchPathDuplicateRequestID(t *testing.T) {
 	require.Equal(t, log1.ID, log2.ID)
 
 	var count int
-	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM usage_logs WHERE request_id = $1 AND api_key_id = $2", requestID, apiKey.ID).Scan(&count))
+	var upstreamRequestID string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT COUNT(*), MAX(upstream_request_id) FROM usage_logs WHERE request_id = $1 AND api_key_id = $2", requestID, apiKey.ID).Scan(&count, &upstreamRequestID))
 	require.Equal(t, 1, count)
+	require.Equal(t, "oneapi-first-receipt", upstreamRequestID, "a duplicate local request cannot replace the recorded upstream receipt")
 }
 
 func TestUsageLogRepositoryFlushCreateBatch_DeduplicatesSameKeyInMemory(t *testing.T) {

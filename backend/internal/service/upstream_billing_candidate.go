@@ -124,6 +124,7 @@ func (s *OpenAIGatewayService) withUpstreamBillingCandidatePolicy(ctx context.Co
 		candidate.scope.ReasoningEffort = strings.Clone(candidate.scope.ReasoningEffort)
 		candidate.scope.ThinkingMode = strings.Clone(candidate.scope.ThinkingMode)
 		candidate.scope.ProtocolOptions = strings.Clone(candidate.scope.ProtocolOptions)
+		candidate.scope.Speed = strings.Clone(candidate.scope.Speed)
 		candidate.scope.TextVerbosity = strings.Clone(candidate.scope.TextVerbosity)
 		candidate.policyKnown = s == nil || s.settingService == nil
 		if !candidate.policyKnown {

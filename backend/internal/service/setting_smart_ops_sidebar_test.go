@@ -30,6 +30,7 @@ func TestParseSmartOpsHiddenMenuItems(t *testing.T) {
 		{name: "all legacy entries hidden", raw: `["/admin/profit-operations","/admin/account-ops","/admin/channel-operations"]`, want: []string{}},
 		{name: "explicit merged selection", raw: `["/admin/channel-config","/admin/account-ops"]`, want: []string{"/admin/channel-config"}},
 		{name: "saved selection", raw: `["/admin/auto-config","/admin/future-entry","/admin/auto-config",""]`, want: []string{"/admin/auto-config", "/admin/future-entry"}},
+		{name: "workbench and AI preferences", raw: `["/admin/upstream-overview","/admin/ai-ops","/admin/upstream-overview"]`, want: []string{"/admin/upstream-overview", "/admin/ai-ops"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, parseSmartOpsHiddenMenuItems(tc.raw))

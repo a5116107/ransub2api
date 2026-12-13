@@ -1,15 +1,11 @@
+//go:build linux || unit
+
 package service
 
 import (
 	"encoding/binary"
 	"errors"
 )
-
-type qdiscKey struct{ ifindex, handle uint32 }
-type qdiscSnapshot struct {
-	drops  map[qdiscKey]uint64
-	status string
-}
 
 // Linux UAPI tcmsg (20 bytes), TCA_STATS2/TCA_STATS_QUEUE, with legacy TCA_STATS
 // fallback. Root egress only: nested parent/child totals must not be summed.

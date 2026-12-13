@@ -62,11 +62,14 @@ func TestQualityJudgeDependencyBudgetIsNotProviderFailure(t *testing.T) {
 	for _, scope := range []string{"key", "key_minute", "site", "site_minute", "global_day", "system"} {
 		t.Run(scope, func(t *testing.T) {
 			svc, cfg, _, _ := judgeFixture()
+			svc.monitoringBudget = NewMonitoringProbeBudgetService(&monitoringBudgetRepoStub{})
 			calls := 0
-			svc.request = func(context.Context, int64, string, string) (string, error) {
+			svc.request = func(ctx context.Context, _ int64, _ string, _ string) (string, error) {
 				calls++
 				if calls == 1 {
-					return "", &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: scope, RetryAt: time.Now().Add(time.Minute)}
+					denial := &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: scope, RetryAt: time.Now().Add(time.Minute)}
+					recordMonitoringProbeLocalError(ctx, denial)
+					return "", denial
 				}
 				return `{"verdict":"correct","reason":"equal"}`, nil
 			}

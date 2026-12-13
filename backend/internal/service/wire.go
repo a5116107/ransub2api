@@ -828,8 +828,12 @@ func ProvideScheduledTestRunnerService(
 	groupTests *PelicanGroupTestService,
 	monitor *ChannelMonitorV2Service,
 	concurrency *ConcurrencyService,
+	channels *ChannelService,
 ) *ScheduledTestRunnerService {
 	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
+	if channels != nil {
+		svc.membershipMaintenance = channels.ReconcileProcurementMemberships
+	}
 	if rdb != nil {
 		svc.qualityTrigger = &quality5xxTrigger{queue: qualityqueue.NewRedis(rdb)}
 	}

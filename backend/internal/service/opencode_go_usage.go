@@ -244,27 +244,6 @@ func openCodeGoUsageDurations(settings *OpenCodeGoUsageSettings) (debounce, maxW
 		time.Duration(normalized.IntervalMinutes) * time.Minute
 }
 
-// openCodeGoUsageIsAutoRefreshDue decides whether a configured auto-refresh
-// group should fetch now. groupLastUsedAt must be MAX(last_used_at) across the
-// exact api_key group so shared multi-account groups do not miss activity.
-//
-// Success: a request must be newer than fetched_at; dueAt = min(lastUsed+debounce, fetchedAt+maxWait).
-// Failure: a request must be newer than last_attempt_at; activity due uses the same min formula,
-// then dueAt = max(activityDue, next_refresh_at) so Retry-After / exponential backoff win.
-// Missing or invalid snapshots fail open to a first fetch.
-func openCodeGoUsageIsAutoRefreshDue(
-	snapshot *OpenCodeGoUsageSnapshot,
-	groupLastUsedAt *time.Time,
-	now time.Time,
-	debounce, maxWait time.Duration,
-) bool {
-	dueAt, ok := openCodeGoUsageAutoRefreshDueAt(snapshot, groupLastUsedAt, debounce, maxWait)
-	if !ok {
-		return false
-	}
-	return !now.Before(dueAt)
-}
-
 func openCodeGoUsageAutoRefreshDueAt(
 	snapshot *OpenCodeGoUsageSnapshot,
 	groupLastUsedAt *time.Time,
@@ -357,6 +336,9 @@ type OpenCodeGoUsageService struct {
 	mu           sync.Mutex
 	started      bool
 	stopped      bool
+	drained      bool
+	background   bool
+	lastScan     *UsageMonitoringScan
 	cycleMu      sync.Mutex
 	refreshGroup singleflight.Group
 	refreshSlots chan struct{}
@@ -381,6 +363,7 @@ func NewOpenCodeGoUsageService(
 		refreshSlots:   make(chan struct{}, opencodeGoUsageConcurrency),
 		now:            time.Now,
 		instanceID:     uuid.NewString(),
+		background:     true,
 	}
 }
 
@@ -394,6 +377,7 @@ func ProvideOpenCodeGoUsageService(
 	budgetRepo MonitoringProbeBudgetRepository,
 ) *OpenCodeGoUsageService {
 	svc := NewOpenCodeGoUsageService(accountRepo, httpUpstream, settingService)
+	svc.background = cfg.RunsBackgroundJobs()
 	svc.lockCache = lockCache
 	svc.db = db
 	svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budgetRepo))
@@ -431,6 +415,9 @@ func (s *OpenCodeGoUsageService) Stop() {
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
+	s.mu.Lock()
+	s.drained = true
+	s.mu.Unlock()
 }
 
 func (s *OpenCodeGoUsageService) runLoop() {
@@ -633,18 +620,22 @@ func (s *OpenCodeGoUsageService) RunDue(ctx context.Context) error {
 	}
 	settings, err := s.GetSettings(ctx)
 	if err != nil {
+		s.observeMonitoringScan(ctx, "settings_unavailable", nil, 0, 0)
 		return err
 	}
 	if !settings.Enabled {
+		s.observeMonitoringScan(ctx, "disabled", settings, 0, 0)
 		return nil
 	}
 	owner := s.instanceID + ":" + uuid.NewString()
 	lockStarted := time.Now()
 	release, acquired, lockErr := tryAcquireDetectionLeaderLock(ctx, s.lockCache, s.db, opencodeGoUsageLeaderLockKey, owner, opencodeGoUsageLeaderLockTTL)
 	if lockErr != nil {
+		s.observeMonitoringScan(ctx, "coordination_unavailable", settings, 0, 0)
 		return fmt.Errorf("acquire OpenCode Go usage leader lock: %w", lockErr)
 	}
 	if !acquired {
+		s.observeMonitoringScan(ctx, "not_leader", settings, 0, 0)
 		return nil
 	}
 	defer release()
@@ -658,12 +649,14 @@ func (s *OpenCodeGoUsageService) RunDue(ctx context.Context) error {
 
 	writer, ok := s.accountRepo.(openCodeGoUsageRepository)
 	if !ok {
+		s.observeMonitoringScan(ctx, "inventory_unavailable", settings, 0, 0)
 		return ErrOpenCodeGoUsageUnavailable
 	}
 	now := s.currentTime()
 	debounce, maxWait := openCodeGoUsageDurations(settings)
 	accounts, err := writer.ListDueOpenCodeGoUsageAccounts(ctx, now, debounce, maxWait, opencodeGoUsageMaxPerCycle)
 	if err != nil {
+		s.observeMonitoringScan(ctx, "inventory_unavailable", settings, 0, 0)
 		return fmt.Errorf("list due OpenCode Go usage accounts: %w", err)
 	}
 	if err := context.Cause(ctx); err != nil {
@@ -694,6 +687,7 @@ func (s *OpenCodeGoUsageService) RunDue(ctx context.Context) error {
 		targets = append(targets, account)
 		dueTimes[account.ID] = dueAt
 	}
+	s.observeMonitoringScan(ctx, "observed", settings, len(accounts), len(targets))
 	for _, phase := range monitoringUsageProbePhases(targets, dueTimes) {
 		var group errgroup.Group
 		group.SetLimit(opencodeGoUsageConcurrency)
@@ -750,7 +744,10 @@ func (s *OpenCodeGoUsageService) refreshAccount(ctx context.Context, accountID i
 	if !valid {
 		return nil, ErrOpenCodeGoUsageAccountInvalid
 	}
-	value, err, _ := s.refreshGroup.Do(key, func() (any, error) {
+	if requireEnabled {
+		ctx = withAutomaticMonitoringProbe(ctx)
+	}
+	value, err, _ := s.refreshGroup.Do(monitoringProbeFlightKey(ctx, key), func() (any, error) {
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
@@ -807,9 +804,15 @@ func (s *OpenCodeGoUsageService) refreshAccount(ctx context.Context, accountID i
 					groupLastUsed = maxOpenCodeGoUsageGroupLastUsed(siblings)
 				}
 			}
-			if !openCodeGoUsageIsAutoRefreshDue(decodeOpenCodeGoUsageSnapshot(account.Extra), groupLastUsed, s.currentTime(), debounce, maxWait) {
+			dueAt, eligible := openCodeGoUsageAutoRefreshDueAt(decodeOpenCodeGoUsageSnapshot(account.Extra), groupLastUsed, debounce, maxWait)
+			if !eligible || s.currentTime().Before(dueAt) {
 				return nil, nil
 			}
+			reviewAt := dueAt
+			if dueAt.IsZero() {
+				dueAt = account.CreatedAt
+			}
+			ctx = WithMonitoringProbeOrder(ctx, dueAt, reviewAt)
 		}
 		return s.refreshLoadedAccount(ctx, account, intervalMinutes)
 	})

@@ -1,7 +1,9 @@
 package service
 
-func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyForRequest(req OpenAIAccountScheduleRequest, account *Account, cfg openAIStickyEscapeConfig) (string, float64, float64, bool) {
-	if s.service.preservesPrioritySession(req) {
+import "context"
+
+func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyForRequest(ctx context.Context, req OpenAIAccountScheduleRequest, account *Account, cfg openAIStickyEscapeConfig) (string, float64, float64, bool) {
+	if s.service.preservesEligibleSession(ctx, req) {
 		return "", 0, 0, false
 	}
 	if s.service != nil {

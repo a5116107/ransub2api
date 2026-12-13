@@ -108,6 +108,33 @@ func orderProbeQueue(t *testing.T, q *monitoringProbeQueue, targets, due []monit
 	require.True(t, q.order(t.Context(), store, GroupMonitoringQueueConfig{ObservedAt: time.Now().UTC()}, identities, due))
 }
 
+func TestMonitoringProbeQueuePreservesClaimedPhysicalOrder(t *testing.T) {
+	for _, review := range []bool{false, true} {
+		t.Run(fmt.Sprint(review), func(t *testing.T) {
+			key := monitoringProbeQueueKey{groupID: 1, scope: "native-order"}
+			store := &groupMonitoringTurnsFake{}
+			q := &monitoringProbeQueue{store: store}
+			keys := []monitoringProbeQueueKey{key}
+			orderProbeQueue(t, q, keys, keys)
+			due := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+			want := MonitoringProbeBudgetOrder{DueAt: due}
+			turn := q.turns[key]
+			turn.WaitingSince = due
+			if review {
+				turn.ReviewDueAt, want.ReviewAt = due.Add(time.Minute), due.Add(time.Minute)
+			}
+			q.turns[key] = turn
+			var got MonitoringProbeBudgetOrder
+			q.run(t.Context(), keys, func(ctx context.Context, _ monitoringProbeQueueKey) monitoringProbeQueueRun {
+				got, _ = ctx.Value(monitoringProbeOrderKey{}).(MonitoringProbeBudgetOrder)
+				return monitoringProbeQueueRun{served: true}
+			})
+			require.Equal(t, want, got, "V2/V3's common queue uses the claimed persisted age, not worker start time")
+			require.Equal(t, "idle", q.runtimeSnapshot().State)
+		})
+	}
+}
+
 func (r *groupMonitoringTurnsFake) setAge(key monitoringProbeQueueKey, served, tried int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
 import { reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import AccountOpsView from '../AccountOpsView.vue'
+import AccountOperations from '@/components/admin/operations/AccountOperations.vue'
 import AccountOpsGroupDialog from '@/components/admin/operations/AccountOpsGroupDialog.vue'
 import type { AccountOpsGroup, AccountOpsThresholdAccount } from '@/api/admin/accountOps'
 import { useAppStore } from '@/stores/app'
@@ -16,7 +16,7 @@ vi.mock('@/api/admin/accountOps', () => ({ getAccountOpsSettings: vi.fn(), getAc
 const config = { enabled: false, recipient: '', balance_low: true, weekly_quota: true, cooldown_minutes: 60, webhooks: [], balance_thresholds: [], quota_thresholds: [] }
 const settings = () => ({ config: { ...config }, smtp_configured: true, dropped_signals: 0, storage_failures: 0, encryption_key_configured: true })
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes }); return { promise, resolve } }
-const create = () => mount(AccountOpsView, { global: { plugins: [createPinia()], stubs: { teleport: true } } })
+const create = () => mount(AccountOperations, { global: { plugins: [createPinia()], stubs: { teleport: true } } })
 const pollingGroups = (): AccountOpsGroup[] => [
   { id: 'manual-alpha', name: 'Alpha', default_name: 'Alpha', provider: 'sub2api', site: 'https://alpha.example', mode: 'manual', account_ids: [1] },
   { id: 'manual-beta', name: 'Beta', default_name: 'Beta', provider: 'newapi', site: 'https://beta.example', mode: 'manual', account_ids: [2, 60, 998] },

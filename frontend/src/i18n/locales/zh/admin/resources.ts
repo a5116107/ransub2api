@@ -2,7 +2,7 @@ export default {
     scheduledTests: {
       planBudget: {
         title: '变更前检查检测预算', preview: '预演预算', loading: '正在预演…',
-        singleAccountOnly: '预算预演支持单账号规则；请选择一个账号。批量、分组模板及自动产品配方尚未纳入此预演。',
+        singleAccountOnly: '预算预演支持单账号规则；请选择一个账号。批量、分组模板及自动产品模板尚未纳入此预演。',
         completeDraft: '完成规则必填项后，可预演当前账号的检测预算。',
         boundary: '只读模拟本计划新增或替换后的全局调用下界，不会保存计划、预留额度或发起检测。站点/共享 Key 峰值、Token、重试和未估算需求不包含在此差额；实际保存仍会重新校验。',
         current: '当前调用下界 / 日', delta: '本次变更 / 日', proposed: '变更后下界 / 日', capacity: '普通检测容量 / 日',

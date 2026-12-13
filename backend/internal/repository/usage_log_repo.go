@@ -64,6 +64,31 @@ func appendRawUsageLogModelWhereCondition(conditions []string, args []any, model
 	return conditions, args
 }
 
+func appendRawUsageLogModelWhereConditionWithAlias(conditions []string, args []any, model, alias string) ([]string, []any) {
+	if strings.TrimSpace(model) == "" {
+		return conditions, args
+	}
+	conditions = append(conditions, fmt.Sprintf("%s%s = $%d", aliasPrefix(alias), rawUsageLogModelColumn, len(args)+1))
+	args = append(args, model)
+	return conditions, args
+}
+
+func appendUsageLogModelWhereConditionWithAlias(conditions []string, args []any, model, source, alias string) ([]string, []any) {
+	if strings.TrimSpace(model) == "" {
+		return conditions, args
+	}
+	conditions = append(conditions, fmt.Sprintf("%s = $%d", resolveModelDimensionExpressionWithAlias(source, alias), len(args)+1))
+	args = append(args, model)
+	return conditions, args
+}
+
+func aliasPrefix(alias string) string {
+	if alias == "" {
+		return ""
+	}
+	return alias + "."
+}
+
 func appendUsageLogBillingModeWhereCondition(conditions []string, args []any, billingMode string) ([]string, []any) {
 	return appendUsageLogBillingModeWhereConditionWithAlias(conditions, args, billingMode, "")
 }
@@ -177,14 +202,18 @@ func buildWhere(conditions []string) string {
 }
 
 func appendRequestTypeOrStreamWhereCondition(conditions []string, args []any, requestType *int16, stream *bool) ([]string, []any) {
+	return appendRequestTypeOrStreamWhereConditionWithAlias(conditions, args, requestType, stream, "")
+}
+
+func appendRequestTypeOrStreamWhereConditionWithAlias(conditions []string, args []any, requestType *int16, stream *bool, alias string) ([]string, []any) {
 	if requestType != nil {
-		condition, conditionArgs := buildRequestTypeFilterCondition(len(args)+1, *requestType)
+		condition, conditionArgs := buildRequestTypeFilterConditionWithAlias(len(args)+1, *requestType, alias)
 		conditions = append(conditions, condition)
 		args = append(args, conditionArgs...)
 		return conditions, args
 	}
 	if stream != nil {
-		conditions = append(conditions, fmt.Sprintf("stream = $%d", len(args)+1))
+		conditions = append(conditions, fmt.Sprintf("%sstream = $%d", aliasPrefix(alias), len(args)+1))
 		args = append(args, *stream)
 	}
 	return conditions, args

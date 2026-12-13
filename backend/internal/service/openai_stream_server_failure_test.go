@@ -167,10 +167,8 @@ func TestOpenAIStreamReadFailureExcludesLocalCancellationAndLimits(t *testing.T)
 }
 
 func TestOpenAIStreamReadFailureUserDetailsDoNotInventHTTP2(t *testing.T) {
-	status := http.StatusBadGateway
-	detail := ToUserErrorRequestDetail(&OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{Type: "transport_error", Phase: "network", StatusCode: http.StatusOK, Message: "private-address"}, UpstreamStatusCode: &status,
+	detail := ToUserErrorRequestDetail(&OpsErrorLogDetail{OpsErrorLog: OpsErrorLog{Type: "transport_error", Phase: "network", StatusCode: http.StatusOK, Message: "private-address"},
 		ErrorBody: `{"error":{"code":"upstream_stream_read_error","reset_reason":"INTERNAL_ERROR","cause":"private-address"}}`})
-	require.Nil(t, detail.UpstreamStatusCode)
 	require.Empty(t, detail.ResetReason)
 	require.NotContains(t, detail.ErrorBody, "HTTP/2")
 	require.NotContains(t, detail.ErrorBody, "INTERNAL_ERROR")

@@ -22,8 +22,9 @@ type providerRecord struct {
 	UpdatedAt                                                                                  *time.Time
 }
 
-func ProvideMatureChannelHandler(channels *service.ChannelService, billing *service.BillingService, pricing *service.PricingService, encryptor service.SecretEncryptor, cfg *config.Config) *ChannelHandler {
+func ProvideMatureChannelHandler(channels *service.ChannelService, billing *service.BillingService, pricing *service.PricingService, encryptor service.SecretEncryptor, cfg *config.Config, upstream service.HTTPUpstream) *ChannelHandler {
 	h := NewChannelHandler(channels, billing, pricing)
+	h.keyCapacityReader, _ = upstream.(service.UpstreamKeyCapacityReader)
 	if cfg != nil && cfg.Totp.EncryptionKeyConfigured {
 		h.SetMatureProviderDependencies(encryptor, nil)
 	}

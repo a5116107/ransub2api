@@ -1312,3 +1312,60 @@ func TestOllamaCloudUsageSingleflightConcurrencyAndRunnerSwitches(t *testing.T) 
 	require.LessOrEqual(t, upstream.maxActive.Load(), int64(ollamaCloudUsageConcurrency))
 	require.Equal(t, int64(8), upstream.calls.Load())
 }
+
+func TestOllamaCloudUsageNativeOrderReachesPhysicalBudget(t *testing.T) {
+	for _, mode := range []string{"first observation", "required review", "manual"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			a := ollamaUsageAccount(8831)
+			a.CreatedAt = now.Add(-24 * time.Hour)
+			a.Extra[OllamaCloudUsageSessionExtraKey] = "cipher:wos-session=order-fixture"
+			a.Extra[OllamaCloudUsageAutoRefreshExtraKey] = true
+			want := MonitoringProbeBudgetOrder{DueAt: a.CreatedAt}
+			if mode == "required review" {
+				fetched, used := now.Add(-time.Hour), now.Add(-30*time.Minute)
+				a.LastUsedAt = &used
+				a.Extra[OllamaCloudUsageSnapshotExtraKey] = &OllamaCloudUsageSnapshot{Status: OllamaCloudUsageStatusOK, FetchedAt: &fetched, LastAttemptAt: fetched}
+				due := now.Add(-45 * time.Minute)
+				want = MonitoringProbeBudgetOrder{DueAt: due, ReviewAt: due}
+			}
+			repo := &ollamaUsageTestRepo{upstreamBillingProbeAccountRepo: &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{a.ID: a}}, due: []Account{*a}}
+			budget := &monitoringBudgetRepoStub{}
+			settings := &upstreamBillingProbeSettingRepo{values: map[string]string{SettingKeyOllamaCloudUsageSettings: `{"enabled":true,"interval_minutes":15}`}}
+			svc := newOllamaUsageTestService(t, repo, monitoringBudgetHTTP{base: &ollamaUsageHTTPStub{body: ollamaUsageFixture(t)}}, settings, true)
+			svc.SetMonitoringBudget(NewMonitoringProbeBudgetService(budget))
+			if mode == "manual" {
+				want = MonitoringProbeBudgetOrder{}
+				_, err := svc.Refresh(t.Context(), a.ID)
+				require.NoError(t, err)
+			} else {
+				require.NoError(t, svc.RunDue(t.Context()))
+			}
+			require.Len(t, budget.requests, 1)
+			require.Equal(t, want, budget.requests[0].Order, "the detached session flight retains native clocks; manual refresh is neutral")
+			require.Equal(t, mode != "manual", budget.requests[0].WaitForSlot, "automatic session quota reads retain their original deadline without changing manual refresh")
+		})
+	}
+}
+
+// Test-only convenience over the production due-clock contract.
+// ollamaCloudUsageIsAutoRefreshDue decides whether a configured auto-refresh
+// group should fetch now. groupLastUsedAt must be MAX(last_used_at) across the
+// exact api_key group so shared multi-platform accounts do not miss activity.
+//
+// Success: a request must be newer than fetched_at; dueAt = min(lastUsed+debounce, fetchedAt+maxWait).
+// Failure: a request must be newer than last_attempt_at; activity due uses the same min formula,
+// then dueAt = max(activityDue, next_refresh_at) so Retry-After / exponential backoff win.
+// Missing or invalid snapshots fail open to a first fetch.
+func ollamaCloudUsageIsAutoRefreshDue(
+	snapshot *OllamaCloudUsageSnapshot,
+	groupLastUsedAt *time.Time,
+	now time.Time,
+	debounce, maxWait time.Duration,
+) bool {
+	dueAt, ok := ollamaCloudUsageAutoRefreshDueAt(snapshot, groupLastUsedAt, debounce, maxWait)
+	if !ok {
+		return false
+	}
+	return !now.Before(dueAt)
+}

@@ -10,7 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/shopspring/decimal"
@@ -149,6 +152,15 @@ func readProviderProfitUsageBatches(ctx context.Context, providerID int64, w ser
 		}
 	}
 	clear(scan.candidates[len(unique):])
+	// Report collisions separately so they can withdraw a previously
+	// verified group even when none of the colliding rows can be billed.
+	for k, duplicate := range scan.byKey {
+		if duplicate {
+			unique = append(unique, service.ProviderProfitRemoteCharge{
+				UserID: scan.user, KeyID: k.key, RequestID: k.request, Ambiguous: true,
+			})
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -391,11 +403,22 @@ func (s *profitUsageScan) observe(row map[string]any) error {
 	if !ok {
 		return nil
 	}
+	group, groupOK := profitInt(row["group_id"])
+	if !groupOK || group <= 0 {
+		group = 0
+	}
+	model, _ := row["model"].(string)
+	if len(model) > 256 || strings.TrimSpace(model) != model || !utf8.ValidString(model) || strings.IndexFunc(model, unicode.IsControl) >= 0 {
+		model = ""
+	}
 	// Include the allowed fields retained by the result and slice growth.
-	s.retained += 256 + len(req) + len(amount)
+	s.retained += 256 + len(req) + len(amount) + len(model)
 	if s.retained > profitEvidenceBudget {
 		return errProviderProfitEvidenceBudget
 	}
-	s.candidates = append(s.candidates, service.ProviderProfitRemoteCharge{UsageID: id, UserID: s.user, KeyID: key, RequestID: req, CreatedAt: at, Amount: amount})
+	s.candidates = append(s.candidates, service.ProviderProfitRemoteCharge{
+		UsageID: id, UserID: s.user, KeyID: key, RequestID: req, CreatedAt: at, Amount: amount,
+		ReportedGroupID: group, RequestedModel: model,
+	})
 	return nil
 }

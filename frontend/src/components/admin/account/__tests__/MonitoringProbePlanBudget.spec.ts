@@ -21,6 +21,17 @@ function panel(locale = 'zh') {
 beforeEach(() => { vi.mocked(getMonitoringProbeBudget).mockResolvedValue({ settings } as any); vi.mocked(previewMonitoringProbeCoverage).mockResolvedValue(coverage() as any) })
 afterEach(() => vi.resetAllMocks())
 describe('native account plan budget preview', () => {
+  it('uses the v6 lifetime for cadence without declaring current eligibility', async () => {
+    const data = coverage()
+    Object.assign(data.plan_change, { evidence_cadence: { version: 1, basis: 'scheduled_starts', cron_expression: draft.cron_expression, status: 'gap', window_start: data.observed_at,
+      window_end: '2026-11-21T12:00:00Z', valid_for_seconds: 120, max_gap_seconds: 3600, next_run_at: '2026-11-20T13:00:00Z' } })
+    vi.mocked(previewMonitoringProbeCoverage).mockResolvedValue(data as any)
+    const wrapper = panel()
+    await wrapper.setProps({ draft: { ...draft, pelican_config: { question_kind: 'modeltrace', parallel_count: 1, reasoning_effort: 'low', prompt: '', modeltrace: { version: 1, evidence_valid_for_seconds: 120 } } } as any })
+    await wrapper.get('button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="plan-budget-cadence"]').text()).toContain('最短证据有效期 120 秒')
+    wrapper.unmount()
+  })
   it.each(['gap', 'no_headroom', 'within_window', 'old-server', 'bad-version', 'bad-lifetime', 'bad-status', 'bad-window', 'bad-next', 'bad-cron', 'bad-basis', 'zero-gap', 'null'])('separates evidence cadence from affordable calls: %s', async mode => {
     const data = coverage(), start = data.observed_at
     const cadence = { version: 1, basis: 'scheduled_starts', cron_expression: draft.cron_expression, status: 'gap', window_start: start, window_end: '2026-11-21T12:00:00Z', valid_for_seconds: 60, max_gap_seconds: 3600, next_run_at: '2026-11-20T13:00:00Z' }

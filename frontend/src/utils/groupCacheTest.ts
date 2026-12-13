@@ -184,7 +184,7 @@ export function assessCacheRun(run: CacheTestRun): CacheRunAssessment {
 export function billFromUsage(log: AdminUsageLog): CacheBill {
   const input = nonnegative(log.input_tokens), read = nonnegative(log.cache_read_tokens), write = nonnegative(log.cache_creation_tokens)
   return {
-    id: log.id, requestId: log.request_id, groupId: log.group_id, accountId: log.account_id,
+    id: log.id, requestId: log.request_id, groupId: log.group_id, accountId: log.account_id ?? null,
     model: log.model, upstreamModel: log.upstream_model ?? null, serviceTier: log.service_tier ?? null,
     reasoningEffort: log.reasoning_effort ?? null,
     tokens: { input: input === null || read === null || write === null ? null : input + read + write,

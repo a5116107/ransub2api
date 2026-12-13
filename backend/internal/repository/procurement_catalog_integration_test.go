@@ -1327,3 +1327,132 @@ func TestProcurementPolicyDraftPostgresHTTPAndSnapshot(t *testing.T) {
 		require.EqualValues(t, 5, out.PolicyDraft.Policy.Revision)
 	})
 }
+
+func TestProcurementQualificationPostgresHTTPReadOnly(t *testing.T) {
+	ctx := t.Context()
+	var err error
+	db, client, command, channelService, sends, fingerprintPlanID := repository.ProcurementQualificationTestFixture(t)
+	stamp := func() string {
+		t.Helper()
+		var value string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT concat_ws('|',
+ (SELECT ctid::text||xmin::text FROM accounts WHERE id=$1),
+ (SELECT ctid::text||xmin::text FROM groups WHERE id=$2),
+ (SELECT count(*) FROM account_groups WHERE account_id=$1),
+ (SELECT string_agg(id::text||ctid::text||xmin::text,',' ORDER BY id) FROM scheduled_test_plans WHERE account_id=$1),
+ (SELECT count(*) FROM scheduled_test_results WHERE plan_id IN (SELECT id FROM scheduled_test_plans WHERE account_id=$1)),
+ (SELECT count(*) FROM usage_logs WHERE account_id=$1))`, command.Requests[0].AccountID, *command.ProductGroupID).Scan(&value))
+		return value
+	}
+	router := gin.New()
+	users := repository.NewUserRepository(client, db)
+	auth := service.NewAuthService(client, users, nil, nil, &config.Config{JWT: config.JWTConfig{Secret: "qualification-local-fixture", ExpireHour: 1}}, nil, nil, nil, nil, nil, nil, nil, nil)
+	router.Use(gin.HandlerFunc(middleware.NewAdminAuthMiddleware(auth, service.NewUserService(users, nil, nil, nil), nil, nil)))
+	router.Use((&admin.AccountHandler{}).AuthorizeObserver)
+	router.POST("/preview", admin.NewChannelHandler(channelService, nil, nil).ProcurementClassificationPreview)
+	var adminToken string
+	for role, code := range map[string]int{"": 401, "user": 403, "observer": 403, "admin": 400} {
+		var token string
+		if role != "" {
+			var id int64
+			require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO users(email,password_hash,role) VALUES($1,'fixture',$2) RETURNING id`, "qualification-"+role+"@test.invalid", role).Scan(&id))
+			t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), `DELETE FROM users WHERE id=$1`, id) })
+			user, err := users.GetByID(ctx, id)
+			require.NoError(t, err)
+			token, err = auth.GenerateToken(ctx, user)
+			require.NoError(t, err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/preview", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, code, w.Code)
+		if role == "admin" {
+			adminToken = token
+		}
+	}
+	read := func(want string) service.ProcurementScopeClassification {
+		t.Helper()
+		before := stamp()
+		raw, err := json.Marshal(command)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/preview", strings.NewReader(string(raw)))
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		var out struct {
+			Data service.ProcurementClassificationPreview `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+		require.Len(t, out.Data.Results, 1)
+		row := out.Data.Results[0]
+		require.Equal(t, want, row.Qualification, w.Body.String())
+		if want == "not_evaluated" {
+			require.Nil(t, row.QualificationEvidence)
+		} else {
+			require.NotNil(t, row.QualificationEvidence)
+			require.False(t, row.QualificationEvidence.Dispatchable)
+			require.Equal(t, "unknown", row.QualificationEvidence.ModelIdentity)
+		}
+		require.EqualValues(t, 3, sends.Load(), "reading eligibility must never invoke the supplier")
+		require.Equal(t, before, stamp(), "reading qualification must leave configuration, members, monitoring and billing unchanged")
+		return row
+	}
+	row := read("qualified")
+	require.Equal(t, row.Product.EvaluatedGates.ValidUntil, row.QualificationEvidence.ValidUntil)
+	if path := os.Getenv("SUB2API_TEST_QUALIFICATION_PREVIEW"); path != "" {
+		raw, err := json.Marshal(row)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, command.Requests[0].AccountID)
+	require.NoError(t, err)
+	read("blocked")
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=true WHERE id=$1`, command.Requests[0].AccountID)
+	require.NoError(t, err)
+	read("qualified")
+	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, fingerprintPlanID)
+	require.NoError(t, err)
+	read("pending")
+	_, err = db.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, fingerprintPlanID)
+	require.NoError(t, err)
+	read("qualified")
+	command.SourceMapping.Revision++
+	read("pending")
+	command.SourceMapping.Revision--
+	read("qualified")
+	command.Requests[0].PublicModel = "fixture-model"
+	read("pending")
+	command.Requests[0].PublicModel = command.Requests[0].Scope.Model
+	read("qualified")
+	// A writer during price loading affects only the next read, never the
+	// already frozen evidence/product authority of this projection.
+	repo := assertions.Type[service.ProcurementCatalogRepository](t, repository.NewChannelRepository(db))
+	frozen, readErr := repo.PreviewProcurementClassification(ctx, command, func(ctx context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+		_, err := db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, in.Account.ID)
+		require.NoError(t, err)
+		return channelService.ProcurementComponentPrice(ctx, in)
+	})
+	require.NoError(t, readErr)
+	require.Equal(t, "qualified", frozen.Results[0].Qualification)
+	read("blocked")
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=true WHERE id=$1`, command.Requests[0].AccountID)
+	require.NoError(t, err)
+	read("qualified")
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, readErr = repo.PreviewProcurementClassification(canceled, command, channelService.ProcurementComponentPrice)
+	require.Error(t, readErr)
+	read("qualified")
+	_, err = db.ExecContext(ctx, `UPDATE groups SET profit_control_enabled=false WHERE id=$1`, *command.ProductGroupID)
+	require.NoError(t, err)
+	read("not_evaluated")
+	_, err = db.ExecContext(ctx, `UPDATE groups SET profit_control_enabled=true WHERE id=$1`, *command.ProductGroupID)
+	require.NoError(t, err)
+	read("qualified")
+	var members int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM account_groups WHERE group_id=$1`, *command.ProductGroupID).Scan(&members))
+	require.Zero(t, members, "qualification does not create product members")
+}

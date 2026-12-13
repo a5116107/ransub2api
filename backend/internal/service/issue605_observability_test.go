@@ -357,3 +357,19 @@ func TestIssue605QdiscRootFixturesAndCollectorDelta(t *testing.T) {
 	require.Equal(t, "permission_denied", next.QdiscStatus)
 	require.Nil(t, next.QdiscDrops)
 }
+
+func TestIssue605QdiscKeysKeepInterfaceAndHandleIndependent(t *testing.T) {
+	first := qdiscFixture(10, 0xffffffff)
+	second := qdiscFixture(20, 0xffffffff)
+	binary.NativeEndian.PutUint32(second[4:8], 3)
+	third := qdiscFixture(30, 0xffffffff)
+	binary.NativeEndian.PutUint32(third[8:12], 3)
+	value, err := parseQdiscMessages([][]byte{first, second, third})
+	require.NoError(t, err)
+	require.Len(t, value.drops, 3)
+	require.EqualValues(t, 10, value.drops[qdiscKey{2, 65536}])
+	require.EqualValues(t, 20, value.drops[qdiscKey{3, 65536}])
+	require.EqualValues(t, 30, value.drops[qdiscKey{2, 3}])
+	_, err = parseQdiscMessages([][]byte{first, first})
+	require.ErrorContains(t, err, "duplicate root qdisc")
+}

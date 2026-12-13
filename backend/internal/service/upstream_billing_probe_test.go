@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -1472,49 +1473,48 @@ func TestUpstreamBillingProbeManualBatchesShareConcurrencyLimit(t *testing.T) {
 	require.Equal(t, int64(upstreamBillingProbeConcurrency), upstream.maxActive.Load())
 }
 
-func TestUpstreamBillingProbeManualAndScheduledRequestsShareOneNetworkProbe(t *testing.T) {
-	account := &Account{
-		ID:          46,
-		Platform:    PlatformOpenAI,
-		Type:        AccountTypeAPIKey,
-		Status:      StatusActive,
-		Concurrency: 1,
-		Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://upstream.example"},
-		Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+func TestUpstreamBillingProbeSameModeRequestsShareOneNetworkProbe(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		t.Run(fmt.Sprint(automatic), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				account := &Account{ID: 46, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+					Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://upstream.example"},
+					Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true}}
+				repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
+				started, release := make(chan struct{}), make(chan struct{})
+				var startedOnce sync.Once
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				upstream := &upstreamBillingProbeHTTPStub{beforeResponse: func() {
+					startedOnce.Do(func() { close(started) })
+					<-release
+				}}
+				svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+				defer svc.Stop()
+				errs := make(chan error, 2)
+				run := func() {
+					if automatic {
+						_, err := svc.probeScheduledAccount(t.Context(), account.ID, 30)
+						errs <- err
+					} else {
+						_, err := svc.ProbeAccount(t.Context(), account.ID)
+						errs <- err
+					}
+				}
+				go run()
+				<-started
+				go run()
+				synctest.Wait()
+				require.EqualValues(t, 1, upstream.calls.Load(), "same-policy callers must retain original singleflight deduplication")
+				unblock()
+				for range 2 {
+					require.NoError(t, <-errs)
+				}
+				require.EqualValues(t, 1, upstream.calls.Load())
+				require.EqualValues(t, 1, upstream.balanceCalls.Load())
+			})
+		})
 	}
-	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
-	started := make(chan struct{})
-	unblock := make(chan struct{})
-	var startedOnce sync.Once
-	upstream := &upstreamBillingProbeHTTPStub{beforeResponse: func() {
-		startedOnce.Do(func() { close(started) })
-		<-unblock
-	}}
-	svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
-
-	errs := make(chan error, 2)
-	go func() {
-		_, err := svc.probeScheduledAccount(context.Background(), account.ID, 30)
-		errs <- err
-	}()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("scheduled probe did not reach the upstream")
-	}
-	manualStarted := make(chan struct{})
-	go func() {
-		close(manualStarted)
-		_, err := svc.ProbeAccount(context.Background(), account.ID)
-		errs <- err
-	}()
-	<-manualStarted
-	time.Sleep(20 * time.Millisecond)
-	close(unblock)
-	require.NoError(t, <-errs)
-	require.NoError(t, <-errs)
-	require.Equal(t, int64(1), upstream.calls.Load())
-	require.Equal(t, int64(1), upstream.balanceCalls.Load())
 }
 
 func TestUpstreamBillingProbeScheduledRechecksAfterWaitingForSlot(t *testing.T) {

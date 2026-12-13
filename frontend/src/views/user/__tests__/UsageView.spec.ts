@@ -22,6 +22,7 @@ const {
   getStats,
   getDashboardModels,
   getDashboardSnapshotV2,
+  getDashboardProductModelUsage,
   listMyErrorRequests,
   list,
   getAvailable,
@@ -34,6 +35,7 @@ const {
   getStats: vi.fn(),
   getDashboardModels: vi.fn(),
   getDashboardSnapshotV2: vi.fn(),
+  getDashboardProductModelUsage: vi.fn(),
   listMyErrorRequests: vi.fn(),
   list: vi.fn(),
   getAvailable: vi.fn(),
@@ -69,7 +71,25 @@ const messages: Record<string, string> = {
   'usage.errors.categories.transport_error': 'Transport error',
   'usage.errors.http200StreamFailure': '200 — Stream failed after headers',
   'usage.tabs.usage': 'Usage records',
+  'usage.tabs.productModels': 'Product usage',
   'usage.tabs.errors': 'Error records',
+  'usage.productModels.title': 'Usage by key, product and model',
+  'usage.productModels.description': 'Only your downstream usage',
+  'usage.productModels.dateRange': 'Date range',
+  'usage.productModels.key': 'API key',
+  'usage.productModels.product': 'Sales product',
+  'usage.productModels.model': 'Requested model',
+  'usage.productModels.serviceTier': 'Service tier',
+  'usage.productModels.requests': 'Usage records',
+  'usage.productModels.inputTokens': 'Input tokens',
+  'usage.productModels.outputTokens': 'Output tokens',
+  'usage.productModels.cacheReadTokens': 'Cache read tokens',
+  'usage.productModels.cacheCreationTokens': 'Cache creation tokens',
+  'usage.productModels.totalTokens': 'Total tokens',
+  'usage.productModels.userCost': 'User charge',
+  'usage.productModels.unknown': 'Unknown',
+  'usage.productModels.empty': 'No product usage records in this date range.',
+  'usage.productModels.failedToLoad': 'Product usage failed to load.',
   'usage.apiKeyFilter': 'API Key',
   'usage.model': 'Model',
   'usage.type': 'Type',
@@ -96,6 +116,7 @@ vi.mock('@/api', () => ({
     getStats,
     getDashboardModels,
     getDashboardSnapshotV2,
+    getDashboardProductModelUsage,
     listMyErrorRequests,
   },
   keysAPI: {
@@ -206,6 +227,11 @@ function mountUsageView(realSelect = false) {
   })
 }
 
+function usageTabs(wrapper: ReturnType<typeof mountUsageView>) {
+  const named = (label: string) => wrapper.findAll('button.tab').find(tab => tab.text() === label)!
+  return { usage: named('Usage records'), errors: named('Error records'), guide: named('usageApi.title') }
+}
+
 describe('user UsageView', () => {
   beforeEach(() => {
     appStoreState.isAdmin = false
@@ -214,6 +240,7 @@ describe('user UsageView', () => {
     getStats.mockReset()
     getDashboardModels.mockReset()
     getDashboardSnapshotV2.mockReset()
+    getDashboardProductModelUsage.mockReset()
     listMyErrorRequests.mockReset()
     list.mockReset()
     getAvailable.mockReset()
@@ -249,6 +276,7 @@ describe('user UsageView', () => {
       trend: [],
       groups: [],
     })
+    getDashboardProductModelUsage.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
     listMyErrorRequests.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
     list.mockResolvedValue({ items: [{ id: 1, name: 'demo-key' }], total: 1, page: 1, page_size: 100, pages: 1 })
     getAvailable.mockResolvedValue([{ id: 1, name: 'default' }])
@@ -294,14 +322,14 @@ describe('user UsageView', () => {
     const wrapper = mountUsageView()
     await flushPromises()
     const tabs = wrapper.findAll('button.tab')
-    expect(tabs).toHaveLength(4)
-    expect(tabs[3].text()).toBe('usageApi.title')
+    expect(tabs.map(tab => tab.text())).toEqual(['Usage records', 'Product usage', 'Error records', 'traffic.title', 'usageApi.title'])
+    const { usage, guide } = usageTabs(wrapper)
     const badge = wrapper.findComponent(NewFeatureBadge)
     expect(badge.exists()).toBe(admin)
     if (admin) expect(badge.props()).toMatchObject({ noticeId: NEW_FEATURE_NOTICES.usageRecordsApi, userId: 41 })
     const calls = query.mock.calls.length
     const statCalls = getStats.mock.calls.length
-    await tabs[3].trigger('click')
+    await guide.trigger('click')
     expect(wrapper.findComponent(UsageApiGuide).exists()).toBe(true)
     expect(wrapper.findComponent(UsageTable).exists()).toBe(false)
     expect(wrapper.findComponent(DateRangePicker).exists()).toBe(false)
@@ -309,7 +337,7 @@ describe('user UsageView', () => {
     expect(wrapper.text()).not.toContain('Export CSV')
     expect(query).toHaveBeenCalledTimes(calls)
     expect(getStats).toHaveBeenCalledTimes(statCalls)
-    await tabs[0].trigger('click')
+    await usage.trigger('click')
     expect(wrapper.findComponent(UsageTable).exists()).toBe(true)
     wrapper.unmount()
   })
@@ -322,9 +350,9 @@ describe('user UsageView', () => {
     query.mockReturnValueOnce(new Promise((_, reject) => { failLogs = reject }))
     listMyErrorRequests.mockReturnValueOnce(new Promise((_, reject) => { failErrors = reject }))
     const wrapper = mountUsageView()
-    const tabs = wrapper.findAll('button.tab')
-    await tabs[1].trigger('click')
-    await tabs[3].trigger('click')
+    const { usage, errors, guide } = usageTabs(wrapper)
+    await errors.trigger('click')
+    await guide.trigger('click')
     expect(wrapper.findComponent(UsageApiGuide).exists()).toBe(true)
     expect(list.mock.calls[0][3].signal.aborted).toBe(true)
     expect(query.mock.calls[0][1].signal.aborted).toBe(true)
@@ -335,7 +363,7 @@ describe('user UsageView', () => {
     await flushPromises()
     expect(list).toHaveBeenCalledTimes(1)
     expect(showError).not.toHaveBeenCalled()
-    await tabs[0].trigger('click')
+    await usage.trigger('click')
     await flushPromises()
     expect(list).toHaveBeenCalledTimes(2)
     expect(query).toHaveBeenCalledTimes(2)
@@ -350,7 +378,7 @@ describe('user UsageView', () => {
     const reload = pendingPage()
     query.mockResolvedValue(page1)
     const wrapper = mountUsageView()
-    const [usage, , , guide] = wrapper.findAll('button.tab')
+    const { usage, guide } = usageTabs(wrapper)
     const table = () => wrapper.getComponent(UsageTable)
     try {
       await flushPromises()
@@ -412,7 +440,7 @@ describe('user UsageView', () => {
       .mockReturnValueOnce(new Promise(resolve => { finishStale = resolve }))
       .mockReturnValueOnce(new Promise(resolve => { finishCurrent = resolve }))
     const wrapper = mountUsageView()
-    const [usage, errors, , guide] = wrapper.findAll('button.tab')
+    const { usage, errors, guide } = usageTabs(wrapper)
     const table = () => wrapper.getComponent(UserErrorRequestsTable)
     try {
       await errors.trigger('click')
@@ -442,7 +470,7 @@ describe('user UsageView', () => {
       .mockReturnValueOnce(new Promise(resolve => { finishStale = resolve }))
       .mockResolvedValueOnce({ items: [{ id: 3 }], total: 1 })
     const wrapper = mountUsageView()
-    const [usage, errors, , guide] = wrapper.findAll('button.tab')
+    const { usage, errors, guide } = usageTabs(wrapper)
     try {
       await errors.trigger('click')
       const status = wrapper.findAllComponents(Select).find(select =>
@@ -472,7 +500,7 @@ describe('user UsageView', () => {
     const state = wrapper.vm
     let signal: AbortSignal
     try {
-      await wrapper.findAll('button.tab')[1].trigger('click')
+      await usageTabs(wrapper).errors.trigger('click')
       signal = listMyErrorRequests.mock.calls[0][1].signal
       expect(httpGet).toHaveBeenCalledWith('/usage/errors', { params: expect.objectContaining({ page: 1 }), signal })
       expect(signal.aborted).toBe(false)
@@ -493,7 +521,7 @@ describe('user UsageView', () => {
 
   it('scrolls the tab row into view after rendering the guide only', async () => {
     const wrapper = mountUsageView()
-    const [usage, errors, , guide] = wrapper.findAll('button.tab')
+    const { usage, errors, guide } = usageTabs(wrapper)
     const row = usage.element.parentElement!
     const scrollIntoView = vi.fn(() => {
       expect(wrapper.findComponent(UsageApiGuide).exists()).toBe(true)
@@ -535,6 +563,172 @@ describe('user UsageView', () => {
     expect(list).toHaveBeenCalledTimes(1)
     expect(list).toHaveBeenCalledWith(1, 100, undefined, { signal: expect.any(AbortSignal) })
     expect(getAvailable).toHaveBeenCalled()
+  })
+
+  it('loads the personal product breakdown on demand and keeps missing historical dimensions unknown', async () => {
+    getDashboardProductModelUsage.mockResolvedValueOnce({
+      items: [{
+        api_key_id: 7,
+        api_key_name: 'my-key',
+        product_id: 5,
+        product_name: 'my-product',
+        model: 'public-model',
+        service_tier: null,
+        requests: 2,
+        input_tokens: 1200,
+        output_tokens: 40,
+        cache_creation_tokens: 80,
+        cache_read_tokens: 500,
+        total_tokens: 1320,
+        user_cost: 0.08342,
+        account_id: 777,
+        upstream_group: 'private-source',
+        account_cost: 99,
+      }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    expect(getDashboardProductModelUsage).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="product-model-usage-tab"]').trigger('click')
+    await flushPromises()
+
+    expect(getDashboardProductModelUsage).toHaveBeenCalledWith(expect.objectContaining({
+      page: 1,
+      start_date: expect.any(String),
+      end_date: expect.any(String),
+    }), { signal: expect.any(AbortSignal) })
+    const panel = wrapper.get('[data-testid="product-model-usage"]')
+    expect(panel.text()).toContain('my-key')
+    expect(panel.text()).toContain('my-product')
+    expect(panel.text()).toContain('public-model')
+    expect(panel.text()).toContain('Unknown')
+    expect(panel.text()).not.toContain('private-source')
+    expect(panel.text()).not.toContain('99')
+  })
+
+  it('shows product usage failures and lets the user retry', async () => {
+    getDashboardProductModelUsage.mockRejectedValueOnce(new Error('request failed'))
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    await wrapper.get('[data-testid="product-model-usage-tab"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Product usage failed to load.')
+
+    const panelButtons = wrapper.get('[data-testid="product-model-usage"]').findAll('button')
+    await panelButtons[0].trigger('click')
+    await flushPromises()
+    expect(getDashboardProductModelUsage).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="product-model-usage"]').text()).toContain('No product usage records')
+  })
+
+  it('paginates the selected personal key, product and requested model without carrying hidden record filters', async () => {
+    getDashboardProductModelUsage.mockResolvedValue({ items: [], total: 55, page: 1, page_size: 20, pages: 3 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    wrapper.vm.filters.request_type = 'ws_v2'
+    wrapper.vm.filters.billing_type = 1
+    wrapper.vm.filters.native_compaction_v2 = true
+    await wrapper.get('[data-testid="product-model-usage-tab"]').trigger('click')
+    await flushPromises()
+
+    const key = wrapper.getComponent('[data-testid="product-usage-key-filter"]')
+    key.vm.$emit('update:modelValue', 7)
+    key.vm.$emit('change', 7)
+    const product = wrapper.getComponent('[data-testid="product-usage-product-filter"]')
+    product.vm.$emit('update:modelValue', 5)
+    product.vm.$emit('change', 5)
+    const model = wrapper.getComponent('[data-testid="product-usage-model-filter"]')
+    model.vm.$emit('update:modelValue', ' public-model ')
+    model.vm.$emit('change', ' public-model ')
+    wrapper.getComponent(DateRangePicker).vm.$emit('change', { startDate: '2026-11-01', endDate: '2026-11-02' })
+    await flushPromises()
+    expect(getDashboardProductModelUsage.mock.lastCall?.[0]).toEqual({
+      page: 1, page_size: expect.any(Number), api_key_id: 7, group_id: 5, model: 'public-model',
+      start_date: '2026-11-01', end_date: '2026-11-02',
+    })
+
+    wrapper.getComponent(Pagination).vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(getDashboardProductModelUsage.mock.lastCall?.[0]).toMatchObject({ page: 2, api_key_id: 7, group_id: 5, model: 'public-model' })
+    wrapper.getComponent(Pagination).vm.$emit('update:pageSize', 50)
+    await flushPromises()
+    expect(getDashboardProductModelUsage.mock.lastCall?.[0]).toMatchObject({ page: 1, page_size: 50 })
+
+    await wrapper.get('[data-testid="product-model-usage"]').findAll('button')[1].trigger('click')
+    await flushPromises()
+    expect(getDashboardProductModelUsage.mock.lastCall?.[0]).toMatchObject({ page: 1, page_size: 50, api_key_id: undefined, group_id: undefined, model: undefined })
+  })
+
+  it.each(['resolve', 'reject'])('discards a late product %s after a filter change', async outcome => {
+    const pending = pendingPage()
+    getDashboardProductModelUsage.mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    const wrapper = mountUsageView()
+    await flushPromises()
+    await wrapper.get('[data-testid="product-model-usage-tab"]').trigger('click')
+    const signal = getDashboardProductModelUsage.mock.calls[0][1].signal
+    expect(wrapper.get('[data-testid="product-model-usage"]').attributes('aria-busy')).toBe('true')
+
+    const key = wrapper.getComponent('[data-testid="product-usage-key-filter"]')
+    key.vm.$emit('update:modelValue', 7)
+    key.vm.$emit('change', 7)
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    if (outcome === 'resolve') pending.resolve({ items: [{ id: 99 }], total: 99 })
+    else pending.reject(new Error('stale response'))
+    await flushPromises()
+    expect(wrapper.get('[data-testid="product-model-usage"]').text()).toContain('No product usage records')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.findComponent(Pagination).exists()).toBe(false)
+    expect(showError).not.toHaveBeenCalled()
+  })
+
+  it('cancels product reads on leaving the view and reloads usage details with the updated shared filters', async () => {
+    const pending = pendingPage()
+    getDashboardProductModelUsage.mockReturnValue(pending.promise)
+    const wrapper = mountUsageView()
+    await flushPromises()
+    await wrapper.get('[data-testid="product-model-usage-tab"]').trigger('click')
+    const firstSignal = getDashboardProductModelUsage.mock.calls[0][1].signal
+    const model = wrapper.getComponent('[data-testid="product-usage-model-filter"]')
+    model.vm.$emit('update:modelValue', 'new-model')
+    model.vm.$emit('change', 'new-model')
+    await nextTick()
+    const secondSignal = getDashboardProductModelUsage.mock.lastCall?.[1].signal
+    const usageCalls = query.mock.calls.length
+    await usageTabs(wrapper).usage.trigger('click')
+    expect(firstSignal.aborted).toBe(true)
+    expect(secondSignal.aborted).toBe(true)
+    await flushPromises()
+    expect(query).toHaveBeenCalledTimes(usageCalls + 1)
+    expect(query.mock.lastCall?.[0]).toMatchObject({ model: 'new-model' })
+    pending.resolve({ items: [{ id: 99 }], total: 99 })
+    await flushPromises()
+    expect(wrapper.vm.productUsageRows).toEqual([])
+  })
+
+  it.each(['resolve', 'reject'])('cancels product requests on unmount and ignores a late %s', async outcome => {
+    const pending = pendingPage()
+    getDashboardProductModelUsage.mockReturnValueOnce(pending.promise)
+    const wrapper = mountUsageView()
+    await flushPromises()
+    await wrapper.get('[data-testid="product-model-usage-tab"]').trigger('click')
+    const signal = getDashboardProductModelUsage.mock.calls[0][1].signal
+    const state = wrapper.vm
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    if (outcome === 'resolve') pending.resolve({ items: [{ id: 99 }], total: 99 })
+    else pending.reject(new Error('late response'))
+    await flushPromises()
+    expect(state.productUsageRows).toEqual([])
+    expect(state.productUsageError).toBe(false)
   })
 
   it('keeps raw-cache observations separate from billing, with explicit partial coverage', async () => {

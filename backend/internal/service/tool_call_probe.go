@@ -211,6 +211,7 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
 		req.Header.Set("Session-Id", session)
 		candidate := qualityRouteForRequest(account, req, proxy)
+		sentIdentity, sentOK := availabilityRequestIdentity(req)
 		start := time.Now()
 		// No application retry, credential fallback or TLS retry. Every physical
 		// call uses the original test transport, shared Key admission and proxy.
@@ -227,7 +228,6 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 			defer func() { _ = resp.Body.Close() }()
 			stop := context.AfterFunc(req.Context(), func() { _ = resp.Body.Close() })
 			defer stop()
-			sentIdentity, sentOK := availabilityRequestIdentity(req)
 			gotIdentity, gotOK := availabilityRequestIdentity(resp.Request)
 			if !sentOK || !gotOK || sentIdentity != gotIdentity || resp.Request.URL == nil || resp.Request.URL.String() != req.URL.String() || resp.Request.Method != req.Method || resp.Request.Host != req.Host {
 				return toolCallStream{}, "response_source_unconfirmed"

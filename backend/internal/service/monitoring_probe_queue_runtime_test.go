@@ -61,10 +61,16 @@ func TestMonitoringProbeQueueRuntimeDeferralAndRecovery(t *testing.T) {
 	require.EqualValues(t, 8, start.LastScan.Targets)
 	require.EqualValues(t, 8, start.Cycle.Queued)
 	firstWaiting := *start.Cycle.OldestPendingAt
+	waiting := make(map[monitoringProbeQueueKey]time.Time, len(q.turns))
+	for key, turn := range q.turns {
+		waiting[key] = turn.WaitingSince
+	}
 	var calls atomic.Int32
+	var servedGroup atomic.Int64
 	denial := &MonitoringProbeBudgetDenial{Reason: "request_limit", Scope: "global_minute", RetryAt: time.Now().UTC().Add(time.Minute)}
-	q.run(t.Context(), keys, func(context.Context, monitoringProbeQueueKey) monitoringProbeQueueRun {
+	q.run(t.Context(), keys, func(_ context.Context, key monitoringProbeQueueKey) monitoringProbeQueueRun {
 		if calls.Add(1) == 1 {
+			servedGroup.Store(key.groupID)
 			return monitoringProbeQueueRun{served: true}
 		}
 		return monitoringProbeQueueRun{stop: true, budgetDeferral: denial}
@@ -76,7 +82,14 @@ func TestMonitoringProbeQueueRuntimeDeferralAndRecovery(t *testing.T) {
 	require.Zero(t, view.Cycle.Active)
 	require.Positive(t, view.Cycle.Queued)
 	require.EqualValues(t, 8, view.Cycle.Finished+view.Cycle.Queued)
-	require.Equal(t, firstWaiting, *view.Cycle.OldestPendingAt)
+	var remainingWaiting time.Time
+	for key, at := range waiting {
+		if key.groupID != servedGroup.Load() && (remainingWaiting.IsZero() || at.Before(remainingWaiting)) {
+			remainingWaiting = at
+		}
+	}
+	require.False(t, remainingWaiting.Before(firstWaiting))
+	require.Equal(t, remainingWaiting, *view.Cycle.OldestPendingAt, "a completed oldest task may advance the minimum; deferred tasks retain their original age")
 	require.NotNil(t, view.Cycle.FinishedAt)
 	encoded, err := json.Marshal(view)
 	require.NoError(t, err)
@@ -89,9 +102,9 @@ func TestMonitoringProbeQueueRuntimeDeferralAndRecovery(t *testing.T) {
 	require.EqualValues(t, 8, frozen.LastScan.Targets)
 	require.Equal(t, "request_limit", frozen.Cycle.BudgetDeferral.Reason)
 	require.False(t, frozen.Cycle.FinishedAt.IsZero())
-	require.Equal(t, firstWaiting, *frozen.Cycle.OldestPendingAt)
+	require.Equal(t, remainingWaiting, *frozen.Cycle.OldestPendingAt)
 	orderProbeQueue(t, &q, keys, keys)
-	require.Equal(t, firstWaiting, *q.runtimeSnapshot().Cycle.OldestPendingAt, "another scan must not renew an old wait")
+	require.Equal(t, remainingWaiting, *q.runtimeSnapshot().Cycle.OldestPendingAt, "another scan must not renew an old wait")
 	q.run(t.Context(), keys, func(context.Context, monitoringProbeQueueKey) monitoringProbeQueueRun {
 		return monitoringProbeQueueRun{served: true}
 	})
@@ -234,7 +247,7 @@ func TestMonitoringProbeQueueRuntimeOriginalExecutorsAndReadOnlyProjection(t *te
 	candyRepo := &candyRepoFake{channelMonitorV2RepoStub: channelMonitorV2RepoStub{config: candyConfigFixture()}}
 	candy := candyServiceFixture(candyRepo, groups)
 	probe := ProvideUpstreamBillingProbeService(nil, nil, nil, nil, nil,
-		&config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}, nil, nil, repo, nil, nil, &ChannelMonitorV2Service{candy: candy}, p)
+		&config.Config{Runtime: config.RuntimeConfig{Role: config.RuntimeRoleGateway}}, nil, nil, repo, nil, nil, nil, &ChannelMonitorV2Service{candy: candy}, p)
 	t.Cleanup(probe.Stop)
 	budget := probe.MonitoringBudget()
 	preview, err := budget.PreviewCoverage(t.Context(), policy)

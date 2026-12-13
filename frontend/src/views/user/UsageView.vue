@@ -217,6 +217,15 @@
         <button class="tab" :class="{ 'tab-active': activeTab === 'usage' }" @click="activeTab = 'usage'">
           {{ t('usage.tabs.usage') }}
         </button>
+        <button
+          type="button"
+          data-testid="product-model-usage-tab"
+          class="tab"
+          :class="{ 'tab-active': activeTab === 'product-models' }"
+          @click="activeTab = 'product-models'"
+        >
+          {{ t('usage.tabs.productModels') }}
+        </button>
         <button v-if="errorViewEnabled" class="tab" :class="{ 'tab-active': activeTab === 'errors' }" @click="switchToErrors">
           {{ t('usage.tabs.errors') }}
         </button>
@@ -251,6 +260,110 @@
           @update:pageSize="handlePageSizeChange"
         />
       </template>
+
+      <section
+        v-else-if="activeTab === 'product-models'"
+        class="card space-y-4 p-4 sm:p-6"
+        data-testid="product-model-usage"
+        aria-labelledby="product-model-usage-title"
+        :aria-busy="productUsageLoading"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id="product-model-usage-title" class="font-semibold text-gray-900 dark:text-gray-100">
+              {{ t('usage.productModels.title') }}
+            </h2>
+            <p class="mt-1 max-w-3xl text-sm text-gray-600 dark:text-gray-300">
+              {{ t('usage.productModels.description') }}
+            </p>
+          </div>
+          <div class="flex gap-2">
+            <button type="button" class="btn btn-secondary" :disabled="productUsageLoading" @click="loadProductModelUsage">
+              {{ t('common.refresh') }}
+            </button>
+            <button type="button" class="btn btn-secondary" @click="resetProductUsageFilters">
+              {{ t('common.reset') }}
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-end gap-4">
+          <div class="w-full sm:w-auto sm:min-w-[220px]">
+            <label class="input-label">{{ t('usage.productModels.dateRange') }}</label>
+            <DateRangePicker
+              v-model:start-date="startDate"
+              v-model:end-date="endDate"
+              @change="onProductUsageDateRangeChange"
+            />
+          </div>
+          <div class="w-full sm:w-auto sm:min-w-[200px]">
+            <label for="product-usage-key" class="input-label">{{ t('usage.productModels.key') }}</label>
+            <Select id="product-usage-key" v-model="filters.api_key_id" data-testid="product-usage-key-filter" :aria-label="t('usage.productModels.key')" :options="apiKeyOptions" @change="applyProductUsageFilters" />
+          </div>
+          <div class="w-full sm:w-auto sm:min-w-[200px]">
+            <label for="product-usage-product" class="input-label">{{ t('usage.productModels.product') }}</label>
+            <Select id="product-usage-product" v-model="filters.group_id" data-testid="product-usage-product-filter" :aria-label="t('usage.productModels.product')" :options="groupOptions" searchable @change="applyProductUsageFilters" />
+          </div>
+          <div class="w-full sm:w-auto sm:min-w-[200px]">
+            <label for="product-usage-model" class="input-label">{{ t('usage.productModels.model') }}</label>
+            <Select id="product-usage-model" v-model="filters.model" data-testid="product-usage-model-filter" :aria-label="t('usage.productModels.model')" :options="modelOptions" searchable creatable clearable @change="applyProductUsageFilters" />
+          </div>
+        </div>
+
+        <p v-if="productUsageLoading" role="status" class="text-sm text-gray-600 dark:text-gray-300">
+          {{ t('common.loading') }}
+        </p>
+        <p v-else-if="productUsageError" role="alert" class="text-sm text-red-600 dark:text-red-400">
+          {{ t('usage.productModels.failedToLoad') }}
+        </p>
+        <p v-else-if="productUsageRows.length === 0" class="text-sm text-gray-600 dark:text-gray-300">
+          {{ t('usage.productModels.empty') }}
+        </p>
+        <div v-else class="overflow-x-auto" role="region" tabindex="0" :aria-label="t('usage.productModels.title')">
+          <table class="w-full min-w-[960px] text-left text-sm">
+            <caption class="sr-only">{{ t('usage.productModels.title') }}</caption>
+            <thead class="border-b border-gray-200 text-xs text-gray-600 dark:border-dark-700 dark:text-gray-300">
+              <tr>
+                <th scope="col" class="px-3 py-2">{{ t('usage.productModels.key') }}</th>
+                <th scope="col" class="px-3 py-2">{{ t('usage.productModels.product') }}</th>
+                <th scope="col" class="px-3 py-2">{{ t('usage.productModels.model') }}</th>
+                <th scope="col" class="px-3 py-2">{{ t('usage.productModels.serviceTier') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('usage.productModels.requests') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('usage.productModels.inputTokens') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('usage.productModels.outputTokens') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('usage.productModels.cacheReadTokens') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('usage.productModels.cacheCreationTokens') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('usage.productModels.totalTokens') }}</th>
+                <th scope="col" class="px-3 py-2 text-right">{{ t('usage.productModels.userCost') }}</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+              <tr v-for="row in productUsageRows" :key="productUsageRowKey(row)" class="text-gray-700 dark:text-gray-200">
+                <td class="px-3 py-3">{{ row.api_key_name || t('usage.productModels.unknown') }}</td>
+                <td class="px-3 py-3">{{ row.product_name || t('usage.productModels.unknown') }}</td>
+                <td class="px-3 py-3 font-mono text-xs">{{ row.model || t('usage.productModels.unknown') }}</td>
+                <td class="px-3 py-3">{{ row.service_tier || t('usage.productModels.unknown') }}</td>
+                <td class="px-3 py-3 text-right tabular-nums">{{ formatProductUsageCount(row.requests) }}</td>
+                <td class="px-3 py-3 text-right tabular-nums">{{ formatProductUsageCount(row.input_tokens) }}</td>
+                <td class="px-3 py-3 text-right tabular-nums">{{ formatProductUsageCount(row.output_tokens) }}</td>
+                <td class="px-3 py-3 text-right tabular-nums">{{ formatProductUsageCount(row.cache_read_tokens) }}</td>
+                <td class="px-3 py-3 text-right tabular-nums">{{ formatProductUsageCount(row.cache_creation_tokens) }}</td>
+                <td class="px-3 py-3 text-right tabular-nums">{{ formatProductUsageCount(row.total_tokens) }}</td>
+                <td class="px-3 py-3 text-right tabular-nums">{{ formatProductUsageCost(row.user_cost) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <Pagination
+          v-if="productUsagePagination.total > 0"
+          :page="productUsagePagination.page"
+          :total="productUsagePagination.total"
+          :page-size="productUsagePagination.page_size"
+          @update:page="handleProductUsagePageChange"
+          @update:pageSize="handleProductUsagePageSizeChange"
+        />
+      </section>
 
       <UserErrorRequestsTable
         v-else-if="activeTab === 'errors' && errorViewEnabled"
@@ -307,7 +420,7 @@ import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue
 import ExportProgressDialog from '@/components/common/ExportProgressDialog.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { EXPORT_PAGE_SIZE, fetchAllExportPages, isExportAbortError } from '@/utils/pagedExport'
-import { formatReasoningEffort } from '@/utils/format'
+import { formatCurrency, formatReasoningEffort } from '@/utils/format'
 import { formatUsageCacheRate, showUsageCacheRate } from '@/utils/usageCacheRate'
 import { showUpstreamResponseModelToUsers } from '@/utils/upstreamResponseModel'
 import { getBillingModeLabel, getDisplayBillingMode as resolveDisplayBillingMode } from '@/utils/billingMode'
@@ -326,6 +439,7 @@ import type {
 } from '@/types'
 import type { Column } from '@/components/common/types'
 import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
+import type { ProductModelUsageStat } from '@/api/usage'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -447,7 +561,7 @@ const groupDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionSource = ref<EndpointSource>('inbound')
 const tabBar = ref<HTMLElement | null>(null)
-const activeTab = ref<'usage' | 'errors' | 'traffic' | 'api'>('usage')
+const activeTab = ref<'usage' | 'product-models' | 'errors' | 'traffic' | 'api'>('usage')
 const showUsageControls = computed(() => activeTab.value === 'usage' || activeTab.value === 'errors')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
 const includeCacheRate = computed(() => showUsageCacheRate(appStore.cachedPublicSettings, 'user'))
@@ -467,6 +581,16 @@ const pagination = reactive({
   page_size: getPersistedPageSize(),
   total: 0,
 })
+const productUsageRows = ref<ProductModelUsageStat[]>([])
+const productUsageLoading = ref(false)
+const productUsageError = ref(false)
+const productUsagePagination = reactive({
+  page: 1,
+  page_size: getPersistedPageSize(),
+  total: 0,
+})
+let productUsageController: AbortController | undefined
+let productUsageReqSeq = 0
 const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc',
@@ -635,6 +759,89 @@ const loadChartData = async () => {
   }
 }
 
+const loadProductModelUsage = async () => {
+  productUsageController?.abort()
+  const controller = new AbortController()
+  productUsageController = controller
+  const seq = ++productUsageReqSeq
+  productUsageLoading.value = true
+  productUsageError.value = false
+  productUsageRows.value = []
+  productUsagePagination.total = 0
+
+  try {
+    const response = await usageAPI.getDashboardProductModelUsage({
+      page: productUsagePagination.page,
+      page_size: productUsagePagination.page_size,
+      start_date: startDate.value,
+      end_date: endDate.value,
+      api_key_id: filters.value.api_key_id ?? undefined,
+      group_id: filters.value.group_id ?? undefined,
+      model: filters.value.model?.trim() || undefined,
+    }, { signal: controller.signal })
+    if (controller.signal.aborted || seq !== productUsageReqSeq) return
+    productUsageRows.value = response.items
+    productUsagePagination.total = response.total
+  } catch {
+    if (controller.signal.aborted || seq !== productUsageReqSeq) return
+    productUsageRows.value = []
+    productUsagePagination.total = 0
+    productUsageError.value = true
+  } finally {
+    if (!controller.signal.aborted && seq === productUsageReqSeq) {
+      productUsageController = undefined
+      productUsageLoading.value = false
+    }
+  }
+}
+
+const productUsageRowKey = (row: ProductModelUsageStat): string =>
+  JSON.stringify([row.api_key_id, row.product_id, row.model, row.service_tier])
+
+const formatProductUsageCount = (value: number): string =>
+  Number.isFinite(value) ? value.toLocaleString() : '—'
+
+const formatProductUsageCost = (value: number): string =>
+  Number.isFinite(value) ? formatCurrency(value) : '—'
+
+const applyProductUsageFilters = () => {
+  productUsagePagination.page = 1
+  void loadProductModelUsage()
+}
+
+const onProductUsageDateRangeChange = (range: { startDate: string; endDate: string }) => {
+  startDate.value = range.startDate
+  endDate.value = range.endDate
+  filters.value.start_date = range.startDate
+  filters.value.end_date = range.endDate
+  granularity.value = getGranularityForRange(range.startDate, range.endDate)
+  applyProductUsageFilters()
+}
+
+const resetProductUsageFilters = () => {
+  const range = getLast24HoursRangeDates()
+  startDate.value = range.start
+  endDate.value = range.end
+  filters.value.start_date = range.start
+  filters.value.end_date = range.end
+  filters.value.api_key_id = undefined
+  filters.value.group_id = undefined
+  filters.value.model = undefined
+  granularity.value = getGranularityForRange(range.start, range.end)
+  applyProductUsageFilters()
+}
+
+const handleProductUsagePageChange = (page: number) => {
+  productUsagePagination.page = page
+  void loadProductModelUsage()
+}
+
+const handleProductUsagePageSizeChange = (pageSize: number) => {
+  productUsagePagination.page_size = pageSize
+  productUsagePagination.page = 1
+  void loadProductModelUsage()
+}
+
 const refreshModelOptions = (models: ModelStat[]) => {
   const current = filters.value.model
   const set = new Set(modelOptionValues.value)
@@ -655,6 +862,10 @@ const applyFilters = () => {
 }
 
 const refreshData = () => {
+  if (activeTab.value === 'product-models') {
+    void loadProductModelUsage()
+    return
+  }
   void loadLogs()
   void loadStats()
   void loadModelStats()
@@ -1053,6 +1264,15 @@ const switchToErrors = () => {
 let usageRefreshPending = false
 watch(activeTab, (tab, previous) => {
   if (previous === 'errors' && errorController) invalidateErrorRows()
+  if (previous === 'product-models') {
+    usageRefreshPending = true
+    productUsageController?.abort()
+    productUsageController = undefined
+    productUsageReqSeq++
+    productUsageRows.value = []
+    productUsagePagination.total = 0
+    productUsageLoading.value = false
+  }
   if (tab === 'api') {
     usageRefreshPending = true
     if (logsController) {
@@ -1068,6 +1288,12 @@ watch(activeTab, (tab, previous) => {
     statsReqSeq++
     modelStatsReqSeq++
     chartReqSeq++
+  } else if (tab === 'product-models') {
+    if (usageRefreshPending) {
+      usageRefreshPending = false
+      void loadFilterOptions()
+    }
+    void loadProductModelUsage()
   } else if (usageRefreshPending && (tab === 'usage' || tab === 'errors')) {
     usageRefreshPending = false
     void loadFilterOptions()
@@ -1091,6 +1317,7 @@ onUnmounted(() => {
   filterController?.abort()
   logsController?.abort()
   errorController?.abort()
+  productUsageController?.abort()
   exportAbortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)
 })

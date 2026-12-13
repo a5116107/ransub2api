@@ -108,11 +108,31 @@ export interface MonitoringProbeCoverage {
   unestimated_demand_sources?: string[]
   cn_quota_cycle?: CNMonitoringRuntime | null
   ollama_usage?: OllamaMonitoringRuntime | null
+  opencode_usage?: UsageMonitoringRuntime | null
   responses_capability?: ResponsesCapabilityMonitoringRuntime | null
   group_probe_queues?: MonitoringProbeGroupQueues | null
   billing_scopes?: MonitoringProbeCoverageBillingScopes | null
   periodic_sites?: MonitoringProbeCoveragePeriodicSites | null
   periodic_credentials?: MonitoringProbeCoveragePeriodicCredentials | null
+  candidate_capacity?: MonitoringProbeCandidateCapacity | null
+}
+
+export interface MonitoringProbeCandidateDimension {
+  evaluated_targets: number
+  unresolved_targets: number
+  cohorts: number
+  candidate_buckets: number
+  minimum_requests_per_day: number
+  assignable_requests_per_day: number | null
+  shortfall_requests_per_day: number | null
+  bounded: boolean
+}
+
+export interface MonitoringProbeCandidateCapacity {
+  version: number
+  scope: string
+  sites: MonitoringProbeCandidateDimension
+  shared_keys: MonitoringProbeCandidateDimension
 }
 
 export interface MonitoringProbeGroupQueues {
@@ -153,12 +173,14 @@ export interface MonitoringProbeCoveragePeriodicCredentials {
   new_api_authorization_groups: number
   billing_attributions_per_day: number
   active_model_attributions_per_day: number
+  scheduled_attributions_per_day: number
   origin_ping_attributions_per_day: number
   max_attributions_per_day: number
   key_day_capacity: number
   over_limit_credential_groups: number
   unresolved_billing_targets: number
   unresolved_active_targets: number
+  unresolved_scheduled_targets: number
 }
 
 export interface MonitoringProbeCoveragePeriodicSites {
@@ -167,12 +189,14 @@ export interface MonitoringProbeCoveragePeriodicSites {
   sites: number
   billing_requests_per_day: number
   active_model_requests_per_day: number
+  scheduled_requests_per_day: number
   origin_ping_requests_per_day: number
   max_requests_per_day: number
   site_day_capacity: number
   over_limit_sites: number
   unresolved_billing_targets: number
   unresolved_active_targets: number
+  unresolved_scheduled_targets: number
 }
 
 export interface MonitoringProbeCoverageBillingScopes {
@@ -231,7 +255,7 @@ export interface MonitoringProbeBudgetDeferral {
   retry_at: string
 }
 
-export interface OllamaMonitoringRuntime {
+export interface UsageMonitoringRuntime {
   version: number
   scope: string
   instance_id: string
@@ -240,8 +264,6 @@ export interface OllamaMonitoringRuntime {
   observed_at: string
   scan_interval_seconds: number
   scan_limit: number
-  pending_rate_limit_probes: number
-  active_rate_limit_probes: number
   active_refreshes: number
   last_scan: {
     observed_at: string
@@ -253,4 +275,9 @@ export interface OllamaMonitoringRuntime {
     due_groups: number | null
     limit_reached: boolean | null
   } | null
+}
+
+export interface OllamaMonitoringRuntime extends UsageMonitoringRuntime {
+  pending_rate_limit_probes: number
+  active_rate_limit_probes: number
 }

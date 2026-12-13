@@ -26,7 +26,7 @@ type openAIStickyBindingSnapshot struct {
 }
 
 func withOpenAIStickyBindingSnapshot(ctx context.Context, groupID *int64, sessionHash string, accountID int64, known bool) context.Context {
-	if openAIEncryptedSessionBindingDeferred(ctx, groupID, sessionHash) {
+	if openAISessionBindingDeferred(ctx, groupID, sessionHash) {
 		return ctx
 	}
 	if strings.TrimSpace(sessionHash) == "" {
@@ -46,7 +46,7 @@ func openAIStickyBindingSnapshotFromContext(ctx context.Context, groupID *int64,
 }
 
 func observeOpenAIStickyBinding(ctx context.Context, groupID *int64, sessionHash string, accountID int64, err error) {
-	if openAIEncryptedSessionBindingDeferred(ctx, groupID, sessionHash) {
+	if openAISessionBindingDeferred(ctx, groupID, sessionHash) {
 		return
 	}
 	if snapshot := openAIStickyBindingSnapshotFromContext(ctx, groupID, sessionHash); snapshot != nil {
@@ -243,8 +243,13 @@ func (s *OpenAIGatewayService) setStickySessionAccountIDIfUnchanged(ctx context.
 		CompareAndSwapSessionAccountID(context.Context, int64, SessionAccountBindingSwap) (bool, error)
 	}); ok {
 		applied, err := cache.CompareAndSwapSessionAccountID(ctx, derefGroupID(groupID), swap)
-		if err == nil && applied && swap.WriteLegacy && swap.LegacySessionHash != "" {
-			openAIStickyLegacyDualWriteTotal.Add(1)
+		if err == nil && applied {
+			// Long-lived contexts (one WS connection, many turns) compare the next
+			// takeover against the owner this context just wrote.
+			snapshot.accountID = accountID
+			if swap.WriteLegacy && swap.LegacySessionHash != "" {
+				openAIStickyLegacyDualWriteTotal.Add(1)
+			}
 		}
 		return err
 	}
@@ -258,6 +263,7 @@ func (s *OpenAIGatewayService) setStickySessionAccountIDIfUnchanged(ctx context.
 	if err := s.setStickySessionAccountID(ctx, groupID, sessionHash, accountID, ttl); err != nil {
 		return err
 	}
+	snapshot.accountID = accountID
 	if swap.LegacySessionHash != "" && !swap.WriteLegacy {
 		return s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), swap.LegacySessionHash)
 	}
@@ -286,7 +292,7 @@ func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, grou
 }
 
 func (s *OpenAIGatewayService) deleteStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) error {
-	if openAIEncryptedSessionBindingDeferred(ctx, groupID, sessionHash) {
+	if openAISessionBindingDeferred(ctx, groupID, sessionHash) {
 		return nil
 	}
 	if s == nil || s.cache == nil {

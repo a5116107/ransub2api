@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,60 @@ func qualityRouteFixture(t *testing.T, managed bool) (*service.ScheduledTestPlan
 		StartedAt: cfg.AvailabilityResult.StartedAt, FinishedAt: cfg.QualityMeasurement.CompletedAt, PelicanConfig: cfg, QualityRouteEvidence: evidence}
 	require.True(t, evidence.MatchesResult(result))
 	return plan, result
+}
+
+func TestQualityMeasurementRouteGroupProofVersions(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		for _, group := range []string{"none", "fixed", "template", "disabled", "managed"} {
+			t.Run(fmt.Sprintf("v%d/%s", version, group), func(t *testing.T) {
+				plan, sample := qualityRouteFixture(t, group == "managed")
+				if group != "none" {
+					value, enabled := "2", true
+					if group == "template" {
+						value = "{{user_id}}"
+					}
+					if group == "disabled" {
+						enabled = false
+					}
+					raw, err := json.Marshal(map[string]any{"api_key": "private-route-fixture", "base_url": "https://route.invalid", "header_override_enabled": enabled, "header_overrides": map[string]string{service.APIKeyGroupHeader: value}})
+					require.NoError(t, err)
+					_, err = integrationDB.ExecContext(t.Context(), `UPDATE accounts SET credentials=$2::jsonb WHERE id=$1`, plan.AccountID, string(raw))
+					require.NoError(t, err)
+				}
+				tx, err := integrationDB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+				require.NoError(t, err)
+				fingerprint, err := accountRouteFingerprint(t.Context(), tx, plan.AccountID, false)
+				require.NoError(t, err)
+				require.NoError(t, tx.Rollback())
+				sample.QualityRouteEvidence.Version = version
+				sample.QualityRouteEvidence.Fingerprint = hex.EncodeToString(fingerprint[:])
+				created, err := NewScheduledTestResultRepository(integrationDB).Create(t.Context(), sample)
+				require.NoError(t, err)
+				var beforeConfig, beforeAccount string
+				require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT pelican_config::text FROM scheduled_test_results WHERE id=$1`, created.ID).Scan(&beforeConfig))
+				require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT to_jsonb(a)::text FROM accounts a WHERE id=$1`, plan.AccountID).Scan(&beforeAccount))
+				read, err := NewScheduledTestResultRepository(integrationDB).GetResult(t.Context(), plan.ID, created.ID)
+				require.NoError(t, err)
+				want, reason := "matching", "route_matches"
+				if group == "template" || version == 1 && group == "fixed" {
+					want, reason = "unknown", "route_not_observed"
+				}
+				require.Equal(t, &service.QualityMeasurementRouteValidity{Status: want, Reason: reason}, read.QualityMeasurementValidity.Route)
+				require.Equal(t, "failed", read.Status, "history remains the original answer result")
+				require.Equal(t, "41", read.ResponseText)
+				raw, err := json.Marshal(read)
+				require.NoError(t, err)
+				for _, private := range []string{service.APIKeyGroupHeader, "private-route-fixture", "_quality_observed_route", "fingerprint"} {
+					require.NotContains(t, string(raw), private)
+				}
+				var unchanged bool
+				require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT
+ (SELECT pelican_config::text=$2 FROM scheduled_test_results WHERE id=$1)
+ AND (SELECT to_jsonb(a)::text=$4 FROM accounts a WHERE id=$3)`, created.ID, beforeConfig, plan.AccountID, beforeAccount).Scan(&unchanged))
+				require.True(t, unchanged, "read-time evidence handling must not rewrite history or account configuration")
+			})
+		}
+	}
 }
 
 func TestQualityMeasurementRouteCurrentness(t *testing.T) {

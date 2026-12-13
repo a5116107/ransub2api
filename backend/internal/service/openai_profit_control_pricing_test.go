@@ -25,6 +25,8 @@ func TestProfitControlAdmittedTurnPricingKeepsLiveLifecycle(t *testing.T) {
 	donor, cancelDonor := context.WithCancel(context.WithValue(profitControlTestCtx(group), privateKey{}, "unrelated-source-data"))
 	donor = context.WithValue(donor, ctxkey.UserID, int64(55))
 	donor = WithAPIKeyMappedModel(context.WithValue(donor, ctxkey.RequestedPublicModel, "current-public"), "current-key-model")
+	mapping := ChannelMappingResult{ChannelID: 56, Mapped: true, MappedModel: "current-wire-model", BillingModelSource: BillingModelSourceUpstream}
+	donor = WithGatewayChannelMapping(donor, mapping)
 	priced, at := svc.WithOpenAITurnPricingContext(donor, &group.ID)
 	snapshot := WithOpenAIAdmittedTurnPricing(context.Background(), priced)
 	cancelDonor()
@@ -48,6 +50,7 @@ func TestProfitControlAdmittedTurnPricingKeepsLiveLifecycle(t *testing.T) {
 	require.True(t, known)
 	require.Equal(t, "current-public", public)
 	require.Equal(t, "current-key-model", APIKeyMappedModelFromContext(overlaid))
+	require.Equal(t, mapping, overlaid.Value(gatewayChannelMappingKey{}))
 	require.Equal(t, true, overlaid.Value(openAIAdmittedTurnPricingCtxKey{}))
 	require.Equal(t, at, OpenAIPricingAtFromContext(overlaid))
 	require.Equal(t, .5, svc.ResolveUserGroupRateMultiplier(overlaid, 55, group.ID, 9))
@@ -78,7 +81,13 @@ func TestProfitControlAdmittedTurnPricingKeepsLiveLifecycle(t *testing.T) {
 	_, known = RequestedPublicModelFromContext(empty)
 	require.False(t, known)
 	require.Empty(t, APIKeyMappedModelFromContext(empty))
+	require.Nil(t, empty.Value(gatewayChannelMappingKey{}))
 	require.Equal(t, false, empty.Value(openAIAdmittedTurnPricingCtxKey{}))
+	clearedTurn := WithOpenAIWSTurnBillingModel(overlaid, "next-model", "next-model", ChannelMappingResult{})
+	require.Nil(t, clearedTurn.Value(gatewayChannelMappingKey{}), "an empty next turn cannot retain the preceding channel snapshot")
+	unknownTurn := WithOpenAIWSTurnBillingModel(overlaid, "next-model", "next-model", ChannelMappingResult{BillingModelSource: BillingModelSourceResponse})
+	require.Nil(t, unknownTurn.Value(gatewayChannelMappingKey{}))
+	require.Equal(t, false, unknownTurn.Value(openAIWSTurnBillingSourceCtxKey{}))
 }
 
 func TestProfitControlWSTurnHookMissingAndLegacyContract(t *testing.T) {

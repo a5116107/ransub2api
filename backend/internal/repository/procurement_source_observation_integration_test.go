@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,11 +30,23 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 	plan, sample := procurementQualityFixture(t)
 	var sends atomic.Int64
 	var replyOK atomic.Bool
+	var cacheTesting atomic.Bool
+	var cacheCalls atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sends.Add(1)
 		_, _ = io.Copy(io.Discard, r.Body)
 		if !replyOK.Load() {
 			w.WriteHeader(500)
+			return
+		}
+		if cacheTesting.Load() {
+			read := 0
+			if cacheCalls.Add(1) > 1 {
+				read = 1600
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"CACHE_OK\"}\n\n")
+			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":%d},\"output_tokens\":2,\"total_tokens\":2002}}}\n\n", read)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -52,6 +65,9 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 	require.NoError(t, err)
 	require.NoError(t, tx.Rollback())
 	sample.QualityRouteEvidence.Fingerprint = hex.EncodeToString(fingerprint[:])
+	// This fixture represents a new capture after selecting the fixed group.
+	// Legacy v1 evidence deliberately remains unknown for that selector.
+	sample.QualityRouteEvidence.Version = service.QualityRouteEvidenceVersion
 	saveProcurementQualityRound(t, plan, sample)
 	var groupID int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('observation source','openai') RETURNING id`).Scan(&groupID))
@@ -228,6 +244,149 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 		require.Equal(t, "observed", read().Traffic.Status)
 		require.Equal(t, baseline, sends.Load(), "all observation reads are zero-outbound")
 	})
+	t.Run("cache history uses latest attempt and current route without sending", func(t *testing.T) {
+		wasOK := replyOK.Load()
+		wasStream := command.Requests[0].Scope.Stream
+		command.Requests[0].Scope.Stream = true
+		replyOK.Store(true)
+		t.Cleanup(func() { replyOK.Store(wasOK); cacheTesting.Store(false); command.Requests[0].Scope.Stream = wasStream })
+		initial := read().CacheProbe
+		require.NotNil(t, initial)
+		require.Equal(t, "not_observed", initial.Status)
+		plans := NewScheduledTestPlanRepository(integrationDB)
+		cachePlan, createErr := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: plan.ModelID, Enabled: false, CronExpression: "*/30 * * * *", MaxResults: 10,
+			PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, ModelID: plan.ModelID, ParallelCount: 1,
+				CacheProbeEvidenceValidForSeconds: 7200, CacheProbe: &service.UpstreamCacheProbeInput{Model: plan.ModelID, PrefixBlocks: 16, IntervalsMS: []int{0, 0}, TimeoutSeconds: 10}}})
+		require.NoError(t, createErr)
+		t.Cleanup(func() {
+			_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM scheduled_test_plans WHERE id=$1`, cachePlan.ID)
+		})
+		// The ordinary observer and this cache plan share the original account
+		// lease without sharing configurations or generating a second send.
+		holder, createErr := plans.Create(ctx, &service.ScheduledTestPlan{AccountID: plan.AccountID, ModelID: plan.ModelID, Enabled: true, CronExpression: "*/5 * * * *", MaxResults: 10,
+			PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", ModelID: plan.ModelID, Prompt: "42", ParallelCount: 1}})
+		require.NoError(t, createErr)
+		t.Cleanup(func() {
+			_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM scheduled_test_plans WHERE id=$1`, holder.ID)
+		})
+		claimTime := time.Now().UTC().Truncate(time.Microsecond)
+		until, next := claimTime.Add(time.Minute), claimTime.Add(time.Hour)
+		_, createErr = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true,next_run_at=$2 WHERE id IN ($1,$3)`, cachePlan.ID, claimTime.Add(-time.Minute), holder.ID)
+		require.NoError(t, createErr)
+		holder, createErr = plans.GetByID(ctx, holder.ID)
+		require.NoError(t, createErr)
+		cachePlan, createErr = plans.GetByID(ctx, cachePlan.ID)
+		require.NoError(t, createErr)
+		beforeClaims := sends.Load()
+		claimed, claimErr := plans.ClaimPelican(ctx, holder, claimTime, until, next)
+		require.NoError(t, claimErr)
+		require.True(t, claimed)
+		peer := NewScheduledTestPlanRepository(integrationDB)
+		claimed, claimErr = peer.ClaimPelican(ctx, cachePlan, claimTime, until, next)
+		require.NoError(t, claimErr)
+		require.False(t, claimed, "cache probes cannot bypass another native monitor's account lease")
+		require.NoError(t, plans.FinishPelican(ctx, holder.ID, until, claimTime))
+		claimed, claimErr = peer.ClaimPelican(ctx, cachePlan, claimTime, until, next)
+		require.NoError(t, claimErr)
+		require.True(t, claimed, "cache probes become claimable after the other native monitor releases")
+		_, claimErr = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=$2 WHERE id=$1`, holder.ID, claimTime.Add(-time.Minute))
+		require.NoError(t, claimErr)
+		holder, claimErr = plans.GetByID(ctx, holder.ID)
+		require.NoError(t, claimErr)
+		claimed, claimErr = plans.ClaimPelican(ctx, holder, claimTime, until, next)
+		require.NoError(t, claimErr)
+		require.False(t, claimed, "the ordinary monitor also respects the cache probe's active lease")
+		require.NoError(t, peer.FinishPelican(ctx, cachePlan.ID, until, claimTime))
+		claimed, claimErr = plans.ClaimPelican(ctx, holder, claimTime, until, next)
+		require.NoError(t, claimErr)
+		require.True(t, claimed)
+		require.NoError(t, plans.FinishPelican(ctx, holder.ID, until, claimTime))
+		require.Equal(t, beforeClaims, sends.Load(), "claim/release checks are zero-outbound")
+		cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true, AllowInsecureHTTP: true}}}
+		budget := NewMonitoringProbeBudgetRepository(integrationDB)
+		tester := service.NewAccountTestService(NewAccountRepository(integrationEntClient, integrationDB, nil), nil, nil, nil, nil, NewHTTPUpstream(cfg), cfg, nil)
+		tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
+		cacheTesting.Store(true)
+		measurement, probeErr := tester.RunPelicanBackground(ctx, plan.AccountID, plan.ModelID, cachePlan.PelicanConfig)
+		cacheTesting.Store(false)
+		require.NoError(t, probeErr)
+		require.Equal(t, "success", measurement.Status, "%+v", measurement.PelicanConfig.CacheProbeResult)
+		require.NotNil(t, measurement.QualityRouteEvidence)
+		measurement.PlanID = cachePlan.ID
+		_, saveErr := NewScheduledTestResultRepository(integrationDB).Create(ctx, measurement)
+		require.NoError(t, saveErr)
+		require.Equal(t, "unknown", read().CacheProbe.Validity.State, "a manually saved measurement cannot invent the runner's rule binding")
+		_, saveErr = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET next_run_at=clock_timestamp()-interval '1 minute' WHERE id=$1`, cachePlan.ID)
+		require.NoError(t, saveErr)
+		cachePlan, saveErr = plans.GetByID(ctx, cachePlan.ID)
+		require.NoError(t, saveErr)
+		cacheTesting.Store(true)
+		runner := service.NewScheduledTestRunnerService(plans, service.NewScheduledTestService(plans, NewScheduledTestResultRepository(integrationDB)), tester, nil, cfg)
+		require.True(t, runner.RunQuotaScheduledPlanForTesting(ctx, cachePlan))
+		runner.Stop()
+		cacheTesting.Store(false)
+		history, saveErr := NewScheduledTestResultRepository(integrationDB).ListByPlanID(ctx, cachePlan.ID, 10)
+		require.NoError(t, saveErr)
+		require.Len(t, history, 2)
+		saved := history[0]
+		require.Equal(t, "success", saved.Status)
+		require.Eventually(t, func() bool {
+			var reached bool
+			err := integrationDB.QueryRowContext(ctx, `SELECT clock_timestamp()>=$1::timestamptz`, saved.FinishedAt).Scan(&reached)
+			return err == nil && reached
+		}, 2*time.Second, 10*time.Millisecond)
+		baseline := sends.Load()
+		matched := read().CacheProbe
+		require.Equal(t, "historical", matched.Status)
+		require.Equal(t, "matching", matched.ScopeStatus)
+		require.Equal(t, "matching", matched.Validity.Route.Status)
+		require.Equal(t, "current", matched.Validity.State, "%+v", matched.Validity)
+		require.Equal(t, 2, matched.Validity.Version)
+		require.Equal(t, saved.ID, matched.ResultID)
+		require.NotNil(t, matched.Run.Reuse)
+		command.Requests[0].Scope.Stream = false
+		require.Equal(t, "different", read().CacheProbe.ScopeStatus)
+		command.Requests[0].Scope.Stream = true
+		latest := &service.ScheduledTestResult{PlanID: cachePlan.ID, Status: "skipped", StartedAt: time.Now().UTC(), FinishedAt: time.Now().UTC()}
+		raw, encodeErr := json.Marshal(saved.PelicanConfig)
+		require.NoError(t, encodeErr)
+		require.NoError(t, json.Unmarshal(raw, &latest.PelicanConfig))
+		run := latest.PelicanConfig.CacheProbeResult
+		run.StartedAt, run.FinishedAt = latest.StartedAt, &latest.FinishedAt
+		run.Status, run.Verdict, run.Reason = "deferred", "insufficient", "budget_deferred"
+		run.ColdBaseline, run.RouteContinuity = "not_observed", "not_observed"
+		run.Rounds, run.Reuse, run.RequestHitRate, run.TokenHitRate, run.ObservedWarmRounds = []service.UpstreamCacheProbeRound{}, nil, nil, nil, 0
+		latest, saveErr = NewScheduledTestResultRepository(integrationDB).Create(ctx, latest)
+		require.NoError(t, saveErr)
+		deferred := read().CacheProbe
+		require.Equal(t, latest.ID, deferred.ResultID, "do not fall back to the prior green sample")
+		require.Equal(t, "deferred", deferred.Run.Status)
+		require.Equal(t, "unknown", deferred.Validity.Route.Status)
+		require.Equal(t, "unknown", deferred.Validity.State)
+		require.Equal(t, "unknown", deferred.ScopeStatus)
+		_, saveErr = integrationDB.ExecContext(ctx, `DELETE FROM scheduled_test_results WHERE id=$1`, latest.ID)
+		require.NoError(t, saveErr)
+		require.Equal(t, saved.ID, read().CacheProbe.ResultID)
+		command.SourceMapping.GroupRevision++
+		require.Nil(t, read().CacheProbe, "unconfirmed sources retain no linked conclusions")
+		command.SourceMapping.GroupRevision--
+		for range 2 {
+			require.Equal(t, "matching", read().CacheProbe.Validity.Route.Status)
+		}
+		require.Equal(t, baseline, sends.Load(), "source history reads never probe the supplier")
+		if path := os.Getenv("SUB2API_TEST_CACHE_SOURCE_FIXTURE"); path != "" {
+			preview, readErr := repo.PreviewProcurementClassification(ctx, command)
+			require.NoError(t, readErr)
+			encoded, encodeErr := json.Marshal(map[string]any{"preview": preview, "mapping": mapping, "command": command})
+			require.NoError(t, encodeErr)
+			require.NoError(t, os.WriteFile(path, encoded, 0600))
+		}
+		public, encodeErr := json.Marshal(matched)
+		require.NoError(t, encodeErr)
+		for _, secret := range []string{"private-source", "fingerprint", "_quality_observed_route", upstream.URL} {
+			require.NotContains(t, string(public), secret)
+		}
+	})
 	outboundBaseline := sends.Load()
 	require.NotNil(t, read().Traffic)
 	require.Equal(t, "no_samples", read().Traffic.Status)
@@ -255,6 +414,11 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 		action, err := plans.ApplyAvailabilityOutcomes(ctx, current, until, []service.AvailabilityModelOutcome{{ModelID: plan.ModelID, Probe: &service.AvailabilityProbeResult{Version: 1, Status: status, Reason: "completed_response", StartedAt: finished, FinishedAt: finished, AttemptCount: 1, Scope: &command.Requests[0].Scope}}})
 		require.NoError(t, err)
 		require.Equal(t, "observed", action)
+		// Apply-only fixtures do not carry a host-captured private selector proof.
+		// Mark this synthetic decision explicitly as v2, as the native HTTP
+		// runner does; missing versions remain unknown in read regressions.
+		_, err = integrationDB.ExecContext(ctx, `UPDATE account_availability_states SET state=jsonb_set(state,'{decision_route_version}',to_jsonb($2::int)) WHERE plan_id=$1`, current.ID, service.QualityRouteEvidenceVersion)
+		require.NoError(t, err)
 		require.NoError(t, plans.FinishPelican(ctx, current.ID, until, time.Now()))
 	}
 	for _, status := range []string{"pass", "fail", "pass"} {
@@ -331,6 +495,39 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 		}
 		require.NoError(t, integrationDB.QueryRowContext(ctx, snapshot, plan.AccountID, productID).Scan(&after))
 		require.Equal(t, before, after, "joint reads never renew evidence, add membership, publish or bill")
+		t.Run("membership review consumes native quality and availability", func(t *testing.T) {
+			_, err := integrationDB.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, plan.AccountID, productID)
+			require.NoError(t, err)
+			input := service.ProcurementManagementEvidence{Scopes: []service.ProcurementMembershipScopeSelection{{SourceMapping: *command.SourceMapping, Request: command.Requests[0]}}}
+			preview := func() *service.ProcurementManagementPreview {
+				t.Helper()
+				out, err := repo.PreviewProcurementManagement(ctx, productID, []int64{plan.AccountID}, input)
+				require.NoError(t, err)
+				return out
+			}
+			good := preview()
+			details, _ := json.Marshal(good)
+			require.True(t, good.CanConfirm, "%s", details)
+			publishAvailability("fail")
+			_, err = repo.SaveProcurementManagement(ctx, productID, scopeManagementCommand(good))
+			require.ErrorIs(t, err, service.ErrProcurementManagementConflict)
+			blocked := preview()
+			require.False(t, blocked.CanConfirm)
+			require.Equal(t, "availability_failed", blocked.ScopeReviews[0].Product.EvaluatedGates.Reason)
+			publishAvailability("pass")
+			_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=false WHERE id=$1`, plan.ID)
+			require.NoError(t, err)
+			require.False(t, preview().CanConfirm, "paused answer-quality evidence cannot be claimed")
+			_, err = integrationDB.ExecContext(ctx, `UPDATE scheduled_test_plans SET enabled=true WHERE id=$1`, plan.ID)
+			require.NoError(t, err)
+			good = preview()
+			require.True(t, good.CanConfirm)
+			require.Equal(t, "unknown", good.ScopeReviews[0].Quality.ModelIdentity)
+			saved, err := repo.SaveProcurementManagement(ctx, productID, scopeManagementCommand(good))
+			require.NoError(t, err)
+			require.Equal(t, 1, saved.CurrentOwned)
+			require.Equal(t, outboundBaseline, sends.Load(), "review reads persisted evidence without additional supplier calls")
+		})
 		_, err = repo.PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{groupID, productID}), command)
 		require.ErrorIs(t, err, service.ErrObserverScope)
 		require.Equal(t, outboundBaseline, sends.Load())

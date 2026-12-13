@@ -25,6 +25,8 @@ func TestAPIKeyModelPolicyHTTPIsolationAndAdmission(t *testing.T) {
 		{"mapped responses", "/v1/responses", map[string]string{"gpt-6.1-sol": "gpt-5.6-sol"}, nil, nil, 200, "gpt-5.6-sol"},
 		{"mapped compact", "/v1/responses/compact", map[string]string{"gpt-6.1-sol": "gpt-5.6-sol"}, nil, nil, 200, "gpt-5.6-sol"},
 		{"mapped chat", "/v1/chat/completions", map[string]string{"gpt-6.1-sol": "gpt-5.6-sol"}, nil, nil, 200, "gpt-5.6-sol"},
+		{"mapped messages", "/v1/messages", map[string]string{"gpt-6.1-sol": "gpt-5.6-sol"}, nil, nil, 200, "gpt-5.6-sol"},
+		{"native Gemini unchanged", "/v1beta/models/gpt-6.1-sol:generateContent", map[string]string{"gpt-6.1-sol": "gpt-5.6-sol"}, nil, nil, 200, "gpt-6.1-sol"},
 		{"other key", "/v1/responses", nil, nil, nil, 200, "gpt-6.1-sol"},
 		{"unmatched model", "/v1/responses", map[string]string{"other": "gpt-5.6-sol"}, nil, nil, 200, "gpt-6.1-sol"},
 		{"identity mapping", "/v1/responses", map[string]string{"gpt-6.1-sol": "gpt-6.1-sol"}, nil, nil, 200, "gpt-6.1-sol"},

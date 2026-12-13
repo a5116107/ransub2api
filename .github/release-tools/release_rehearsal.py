@@ -350,6 +350,18 @@ class Rehearsal:
         require(data.get('code', 0) == 0, 'local API rejected ' + path)
         return data.get('data', data)
 
+    def read_historical_bill(self, token, request_id):
+        require(re.fullmatch(r'[a-z0-9-]{1,64}', request_id) is not None,
+                'invalid historical bill fixture request ID')
+        result = self.api('GET', f'/api/v1/admin/usage?request_id={request_id}&exact_total=true', token=token)
+        require(isinstance(result, dict) and isinstance(result.get('items'), list),
+                'admin usage response did not contain a record list')
+        matches = [item for item in result['items']
+                   if isinstance(item, dict) and item.get('request_id') == request_id]
+        require(len(matches) == 1, 'historical bill is not uniquely visible')
+        fields = ('id', 'request_id', 'model', 'input_tokens', 'output_tokens', 'total_cost', 'actual_cost')
+        return {field: matches[0].get(field) for field in fields}
+
     def start_app(self, binary, stage, *, name='app', slot=None, l1_enabled=False):
         name = slot or name
         require(name in ('app', 'legacy', 'peer'), 'invalid fixture application slot')
@@ -809,17 +821,53 @@ class Rehearsal:
         baseline_fields = set(legacy)
         legacy.update(enabled=False, preserve_session_affinity=True)
         self.api('PUT', config_path, legacy, token)
+        group = self.api('POST', '/api/v1/admin/groups', {
+            'name': 'r3-history-' + self.owner[:12], 'platform': 'openai',
+            'rate_multiplier': 1, 'is_exclusive': False, 'subscription_type': 'standard'}, token)
+        group_id = group.get('id')
+        require(type(group_id) is int and group_id > 0, 'historical bill fixture group creation failed')
         account = self.api('POST', '/api/v1/admin/accounts', {
             'name': 'upgrade-fixture', 'platform': 'openai', 'type': 'apikey',
             'credentials': {'api_key': 'synthetic-rehearsal-key', 'base_url': 'https://fixture.invalid'},
             'extra': {'rehearsal_marker': self.owner, 'upstream_key_concurrency_limit': 5}, 'concurrency': 2,
-            'rate_multiplier': 0.12, 'group_rate_multiplier': 1, 'group_ids': []}, token)['id']
+            'rate_multiplier': 0.12, 'group_rate_multiplier': 1, 'group_ids': [group_id]}, token)['id']
         require(isinstance(account, int) and account > 0, 'invalid fixture account ID')
         self.sql(f"INSERT INTO account_performance_monitors(account_id,config,paused,revision,pause_generation) VALUES({account},'{{\"enabled\":false}}',true,1,1)")
+        self.sql("UPDATE users SET balance=100 WHERE email='rehearsal@example.invalid'")
+        key = self.api('POST', '/api/v1/keys', {
+            'name': 'r3-history-' + self.owner[:12], 'group_id': group_id, 'concurrency_limit': 3}, token)
+        key_id, credential = key.get('id'), key.get('key')
+        require(isinstance(key_id, int) and key_id > 0 and isinstance(credential, str) and bool(credential),
+                'historical bill fixture API key creation failed')
+        user_id = int(self.sql(f'SELECT user_id FROM api_keys WHERE id={key_id}'))
+        historical_request_id = 'r3-history-' + self.owner[:12]
+        usage_id = int(self.sql(f"""INSERT INTO usage_logs
+          (user_id,api_key_id,account_id,group_id,request_id,model,input_tokens,output_tokens,total_cost,actual_cost,created_at)
+          VALUES({user_id},{key_id},{account},{group_id},'{historical_request_id}',
+                 'r3-history-model',123,45,2.5,1.25,NOW()-INTERVAL '1 day') RETURNING id"""))
+        historical_bill = {
+            'request_id': historical_request_id,
+            'snapshot': {
+                'id': usage_id, 'request_id': historical_request_id,
+                'model': 'r3-history-model', 'input_tokens': 123, 'output_tokens': 45,
+                'total_cost': 2.5, 'actual_cost': 1.25,
+            },
+            'visible_stages': [], 'row_count': int(self.sql('SELECT count(*) FROM usage_logs')), 'passed': False,
+        }
+        require(historical_bill['row_count'] == 1, 'historical bill fixture did not create exactly one usage row')
+        self.result['historical_bill'] = historical_bill
+
+        def verify_historical_bill(stage, access_token):
+            observed = self.read_historical_bill(access_token, historical_request_id)
+            require(observed == historical_bill['snapshot'], 'historical bill changed or disappeared at ' + stage)
+            historical_bill['visible_stages'].append(stage)
+
+        verify_historical_bill('baseline', token)
         before, original = self.migrations(), self.snapshot(account)
         self.result['before_migrations'] = len(before)
         self.stop_app()
         token = self.start_app(Path(self.args.candidate).resolve(), 'candidate')
+        verify_historical_bill('candidate_upgrade', token)
         after = self.migrations()
         require(all(after.get(name) == digest for name, digest in before.items()), 'existing migration checksum changed')
         require(self.snapshot(account) == original, 'upgrade changed fixture credentials, pricing or monitor')
@@ -841,12 +889,14 @@ class Rehearsal:
                            fixture_preserved=True, legacy_client_save_preserved_tps=True)
         self.stop_app()
         token = self.start_app(self.baseline, 'rollback')
+        verify_historical_bill('rollback', token)
         self.api('PUT', f'/api/v1/admin/accounts/{account}', {'name': 'upgrade-fixture-rollback'}, token)
         require(self.snapshot(account) == original, 'rollback account edit changed retained fields')
         require(self.migrations() == after, 'rollback rewrote the migrated schema history')
         self.result['rollback_read_write'] = True
         self.stop_app()
         token = self.start_app(Path(self.args.candidate).resolve(), 'candidate_again')
+        verify_historical_bill('candidate_reupgrade', token)
         final = self.api('GET', config_path, token=token)
         require(final['target_tps'] == 47 and final['preserve_session_affinity'] and not final['enabled'],
                 're-upgrade lost saved policy')
@@ -854,6 +904,11 @@ class Rehearsal:
         self.result['reupgrade_idempotent'] = True
         key_id, credential = self.exercise_shared_state(account, original, token)
         self.exercise_l1_invalidation(key_id, credential, account, original)
+        historical_bill = self.result.get('historical_bill', {})
+        require(historical_bill.get('visible_stages') == [
+            'baseline', 'candidate_upgrade', 'rollback', 'candidate_reupgrade'],
+            'historical bill was not read at every upgrade stage')
+        historical_bill['passed'] = True
         self.result['passed'] = True
 
     def exercise_shared_state(self, account, original, candidate_token):
@@ -926,7 +981,10 @@ class Rehearsal:
                                         'old_snapshot_reloaded': versions[0] != versions[1]})
         require(self.migrations() == migrations and self.snapshot(account) == original,
                 'mixed writers changed protected state or migration history')
-        require(int(self.sql('SELECT count(*) FROM usage_logs')) == 0, 'read-only probes generated billable usage')
+        expected_usage_rows = self.result.get('historical_bill', {}).get('row_count')
+        require(isinstance(expected_usage_rows, int), 'historical bill fixture was not recorded')
+        require(int(self.sql('SELECT count(*) FROM usage_logs')) == expected_usage_rows,
+                'read-only probes changed the historical billing row count')
         probe.update(passed=True, generation_requests=0)
         return key_id, credential
 
@@ -986,7 +1044,10 @@ class Rehearsal:
                 'L1 invalidation or recovery changed the key policy')
         require(self.migrations() == migrations and self.snapshot(account) == original,
                 'L1 invalidation or recovery changed protected state')
-        require(int(self.sql('SELECT count(*) FROM usage_logs')) == 0, 'L1 probes generated billable usage')
+        expected_usage_rows = self.result.get('historical_bill', {}).get('row_count')
+        require(isinstance(expected_usage_rows, int), 'historical bill fixture was not recorded')
+        require(int(self.sql('SELECT count(*) FROM usage_logs')) == expected_usage_rows,
+                'L1 probes changed the historical billing row count')
         probe.update(passed=True, generation_requests=0)
 
     def exercise_missed_invalidation(self, key_id, credential, nodes, tokens, observe):

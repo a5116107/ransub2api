@@ -12,6 +12,10 @@ type QualityScopeEvidenceReader interface {
 	ReadQualityScopeEvidence(context.Context, *Account, AvailabilityRequestScope) (*QualityScopeEvidence, error)
 }
 
+type ModelBehaviorScopeEvidenceReader interface {
+	ReadModelBehaviorScopeEvidence(context.Context, *Account, AvailabilityRequestScope) (*QualityScopeEvidence, error)
+}
+
 func procurementQualityReader(snapshot *SchedulerSnapshotService, repo GroupRepository) QualityScopeEvidenceReader {
 	if snapshot != nil {
 		if snapshot.localSnapshotReader != nil {
@@ -43,7 +47,9 @@ func procurementQualityScopeVetoReason(ctx context.Context, gate *openAIProfitCo
 		normalized.ConnectionScope = ""
 		scope = &normalized
 	}
-	if gate.procurementPolicy.Validate() != nil || account == nil || scope == nil || !billingApplicabilityScopeShapeKnown(*scope) || gate.qualityReader == nil {
+	if gate.procurementPolicy.Validate() != nil || account == nil || scope == nil ||
+		gate.procurementPolicy.ModelBehavior != "answer_fingerprint" && scope.Protocol == "messages_http" ||
+		!availabilityEvidenceScopeShapeKnown(*scope) || gate.qualityReader == nil {
 		return "procurement_quality_unavailable"
 	}
 	key := procurementEvidenceCacheKey{AccountID: account.ID, Route: AccountRouteFingerprint(account), Scope: *scope}
@@ -60,13 +66,28 @@ func procurementQualityScopeVetoReason(ctx context.Context, gate *openAIProfitCo
 		startedAt := time.Now()
 		readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		var err error
-		evidence, err = gate.qualityReader.ReadQualityScopeEvidence(readCtx, account, *scope)
+		if gate.procurementPolicy.ModelBehavior == "answer_fingerprint" {
+			reader, ok := gate.qualityReader.(ModelBehaviorScopeEvidenceReader)
+			if !ok {
+				cancel()
+				return "procurement_model_behavior_unavailable"
+			}
+			evidence, err = reader.ReadModelBehaviorScopeEvidence(readCtx, account, *scope)
+		} else {
+			evidence, err = gate.qualityReader.ReadQualityScopeEvidence(readCtx, account, *scope)
+		}
 		cancel()
 		if err != nil || evidence == nil {
 			return "procurement_quality_unavailable"
 		}
 		if evidence.ValidUntil != nil {
 			expiresAt = startedAt.Add(evidence.ValidUntil.Sub(evidence.EvaluatedAt))
+		}
+		if gate.procurementPolicy.ModelBehavior == "answer_fingerprint" && evidence.ModelBehavior != nil && evidence.ModelBehavior.ValidUntil != nil {
+			until := startedAt.Add(evidence.ModelBehavior.ValidUntil.Sub(evidence.EvaluatedAt))
+			if until.Before(expiresAt) {
+				expiresAt = until
+			}
 		}
 		if gate.qualityCache != nil {
 			gate.qualityCache.Store(key, procurementQualityCacheEntry{evidence: evidence, expiresAt: expiresAt})
@@ -75,7 +96,37 @@ func procurementQualityScopeVetoReason(ctx context.Context, gate *openAIProfitCo
 	if !expiresAt.After(time.Now()) {
 		return "procurement_quality_unavailable"
 	}
-	return procurementAnswerQualityReason(evidence, evidence.EvaluatedAt)
+	if reason := procurementAnswerQualityReason(evidence, evidence.EvaluatedAt); reason != "" {
+		return reason
+	}
+	if gate.procurementPolicy.ModelBehavior == "answer_fingerprint" {
+		behavior := evidence.ModelBehavior
+		if behavior == nil || behavior.AccountID != account.ID || behavior.Scope == nil || *behavior.Scope != *scope {
+			return "procurement_model_behavior_unavailable"
+		}
+		return procurementModelBehaviorReason(evidence, evidence.EvaluatedAt)
+	}
+	return ""
+}
+
+func procurementModelBehaviorReason(evidence *QualityScopeEvidence, at time.Time) string {
+	if evidence == nil || evidence.ModelIdentity != "unknown" || !evidence.EvaluatedAt.Equal(at) {
+		return "procurement_model_behavior_unavailable"
+	}
+	b := evidence.ModelBehavior
+	if b == nil || b.Version != 1 || b.AccountID <= 0 || b.Scope == nil || !availabilityEvidenceScopeShapeKnown(*b.Scope) || b.Scope.ConnectionScope != "" ||
+		b.ModelIdentity != "unknown" || !b.EvaluatedAt.Equal(at) || b.ValidUntil == nil || !b.ValidUntil.After(at) {
+		return "procurement_model_behavior_unavailable"
+	}
+	if b.Status == "fail" && (b.Reason == "answer_incorrect" && b.AnswerState == "fail" && procurementAnswerQualityReason(evidence, at) == "procurement_quality_failed" ||
+		b.Reason == "fingerprint_different" && b.FingerprintState == "different" && b.FingerprintPlanID > 0 && b.FingerprintResultID > 0) {
+		return "procurement_model_behavior_failed"
+	}
+	if b.Status == "pass" && b.Reason == "answer_fingerprint_passed" && b.AnswerState == "pass" && b.FingerprintState == "consistent" &&
+		b.FingerprintPlanID > 0 && b.FingerprintResultID > 0 && procurementAnswerQualityReason(evidence, at) == "" && !b.ValidUntil.After(*evidence.ValidUntil) {
+		return ""
+	}
+	return "procurement_model_behavior_unavailable"
 }
 
 type procurementQualityCacheEntry struct {
@@ -144,6 +195,23 @@ func ProcurementAnswerQuality(policy *ProcurementPolicy, evidence *QualityScopeE
 	return out
 }
 
+func ProcurementModelBehavior(policy *ProcurementPolicy, evidence *QualityScopeEvidence, at time.Time) *ProcurementAnswerQualityPreview {
+	if policy == nil || policy.ModelBehavior != "answer_fingerprint" {
+		return nil
+	}
+	out := &ProcurementAnswerQualityPreview{Version: 1, Required: true, State: "unknown"}
+	if policy.Validate() != nil {
+		return out
+	}
+	switch procurementModelBehaviorReason(evidence, at) {
+	case "":
+		out.State = "pass"
+	case "procurement_model_behavior_failed":
+		out.State = "fail"
+	}
+	return out
+}
+
 // A present nil scope is an unconfirmed physical request, not permission to
 // fall back to candidate metadata or a previous WS turn.
 type procurementActualScopeKey struct{}
@@ -163,6 +231,11 @@ func withProcurementHTTPRequest(request *http.Request, account *Account) *http.R
 		proxy := ""
 		if account != nil && account.Proxy != nil {
 			proxy = account.Proxy.URL()
+		}
+		if account != nil && (account.IsAnthropic() || account.IsGemini()) {
+			// This is physical identity association only. The actual scope and
+			// latest product policy are still checked independently at the send.
+			return configuredAPIKeyRouteForRequest(account, request, proxy) != nil
 		}
 		return qualityRouteForRequest(account, request, proxy) != nil
 	})
