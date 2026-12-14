@@ -329,6 +329,31 @@ func TestUpstreamOperationsIdleAccountsDiscoveredWithoutAnyModelChannel(t *testi
 	require.Equal(t, 1, data.MemberTotal)
 }
 
+func TestUpstreamOperationsSlowSectionPreservesSnapshot(t *testing.T) {
+	tx, err := integrationDB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`SET LOCAL statement_timeout='10s'`)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+	defer cancel()
+	slow := readUpstreamSection(ctx, tx, `SELECT '{}'::jsonb FROM pg_sleep(3)`)
+	require.Equal(t, "query_failed", slow.Status)
+	require.JSONEq(t, "null", string(slow.Data))
+	require.NoError(t, ctx.Err(), "diagnostics must leave time for the next section")
+	next := readUpstreamSection(ctx, tx, `SELECT '{"records":2}'::jsonb`)
+	require.Equal(t, "ready", next.Status)
+	require.JSONEq(t, `{"records":2}`, string(next.Data))
+	var timeout string
+	require.NoError(t, tx.QueryRow(`SHOW statement_timeout`).Scan(&timeout))
+	require.Equal(t, "10s", timeout)
+	_, err = tx.Exec(`SET LOCAL statement_timeout='50ms'`)
+	require.NoError(t, err)
+	strict := readUpstreamSection(t.Context(), tx, `SELECT '{}'::jsonb FROM pg_sleep(0.3)`)
+	require.Equal(t, "query_failed", strict.Status, "preserve stricter database limits")
+	require.NoError(t, tx.Commit())
+}
+
 func TestUpstreamOperationsJITSettingStaysInsideSnapshot(t *testing.T) {
 	db, err := sql.Open("postgres", integrationDSN)
 	require.NoError(t, err)

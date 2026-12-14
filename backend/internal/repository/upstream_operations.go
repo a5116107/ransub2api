@@ -137,7 +137,7 @@ var upstreamOperationsAggregate = `count(*) AS requests,
 
 // Only a reconciled receipt can identify a supplier's request-time group.
 // The current provider name is a label, not evidence of historical identity.
-var upstreamOperationsSourceUsage = upstreamOperationsBase + `, sources AS (
+var upstreamOperationsSourceUsage = `/* operations:source_usage */ ` + upstreamOperationsBase + `, sources AS (
  SELECT u.*, verdict.status AS supplier_group_status,
    CASE WHEN verdict.status='verified' THEN c.origin_hash END AS supplier_site_ref,
    CASE WHEN verdict.status='verified' THEN c.provider_id END AS supplier_provider_id,
@@ -222,7 +222,7 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 	}
 	order := f.Sort + " " + f.Direction + " NULLS LAST,key ASC"
 	// Sort and direction are strictly validated before SQL construction.
-	query := upstreamOperationsBase + `, buckets AS (SELECT ` + dimension + ` AS key,` + name + ` AS name,` + upstreamOperationsAggregate + ` FROM priced GROUP BY ` + dimension + `), summary AS (SELECT ` + upstreamOperationsAggregate + ` FROM priced)
+	query := `/* operations:usage */ ` + upstreamOperationsBase + `, buckets AS (SELECT ` + dimension + ` AS key,` + name + ` AS name,` + upstreamOperationsAggregate + ` FROM priced GROUP BY ` + dimension + `), summary AS (SELECT ` + upstreamOperationsAggregate + ` FROM priced)
  SELECT jsonb_build_object('summary',(SELECT to_jsonb(s) FROM summary s),'total',(SELECT count(*) FROM buckets),
  'rows',COALESCE((SELECT jsonb_agg(to_jsonb(b)) FROM (SELECT * FROM buckets ORDER BY ` + order + ` LIMIT $9 OFFSET $10)b),'[]'::jsonb),
  'accounts',COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM (SELECT id,name,key,attribution,updated_at,deleted FROM cohort WHERE ($5::bigint>0 OR id IN (SELECT account_id FROM scoped)) ORDER BY id LIMIT 100)c),'[]'::jsonb),
@@ -273,16 +273,31 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 
 func readUpstreamSection(ctx context.Context, tx *sql.Tx, query string, args ...any) service.ChannelOperationsSection {
 	out := service.ChannelOperationsSection{Status: "query_failed", Data: json.RawMessage("null"), QueriedAt: time.Now().UTC(), Error: "Data query failed; retry"}
+	// A canceled Go context also prevents recovery via the savepoint. Let
+	// PostgreSQL stop a slow diagnostic while the snapshot is still usable.
+	budget := 10 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		budget = min(budget, remaining-min(2*time.Second, remaining/2))
+		if budget < time.Millisecond {
+			return out
+		}
+	}
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT operations_section"); err != nil {
 		return out
 	}
+	// Roll back even on success to restore the previous timeout. Sections are
+	// read-only and the result has already been copied out of the transaction.
+	_, err := tx.ExecContext(ctx, `SELECT set_config('statement_timeout',
+  LEAST($1::int,NULLIF(setting::int,0))::text,true) FROM pg_settings WHERE name='statement_timeout'`, budget.Milliseconds())
 	var raw []byte
-	if err := tx.QueryRowContext(ctx, query, args...).Scan(&raw); err != nil {
-		_, _ = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT operations_section")
-		_, _ = tx.ExecContext(ctx, "RELEASE SAVEPOINT operations_section")
+	if err == nil {
+		err = tx.QueryRowContext(ctx, query, args...).Scan(&raw)
+	}
+	if _, rollbackErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT operations_section"); rollbackErr != nil {
 		return out
 	}
-	if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT operations_section"); err != nil {
+	if _, releaseErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT operations_section"); releaseErr != nil || err != nil {
 		return out
 	}
 	out.Status = "ready"

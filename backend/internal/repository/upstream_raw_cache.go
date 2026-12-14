@@ -30,7 +30,7 @@ func upstreamWaitValue(item, key string) string {
  THEN (` + item + `->'` + key + `'->>'ms')::numeric END END`
 }
 
-var upstreamOperationsRawCache = upstreamOperationsBase + `, cache_traces AS (
+var upstreamOperationsRawCache = `/* operations:raw_cache */ ` + upstreamOperationsBase + `, cache_traces AS (
  SELECT scoped.account_id,scoped.created_at,scoped.public_model,scoped.upstream_model,scoped.service_tier,scoped.reasoning_effort,scoped.stream,
  j.raw_cache cache,j.raw_upstream identity,j.version#>>'{}' trace_version,
  j.version AS detail_version,j.traffic_source AS detail_traffic_source,j.attempts AS detail_attempts,j.latency AS detail_latency,j.total_ms AS detail_total_ms,j.truncated AS detail_truncated,j.ttft_mode AS detail_ttft_mode,j.status AS detail_status,j.final_response_attempt AS detail_final_response_attempt
@@ -49,7 +49,7 @@ var upstreamOperationsRawCache = upstreamOperationsBase + `, cache_traces AS (
   AND identity->>'credential_fingerprint' ~ '^[0-9a-f]{64}$' AND identity->>'credential_fingerprint'<>repeat('0',64)
   AND identity->>'route_fingerprint' ~ '^[0-9a-f]{64}$' AND identity->>'route_fingerprint'<>repeat('0',64),false) identity_known
  FROM cache_traces ` + rawCacheObservationJoins + `
-), attributed AS (
+), identified AS (
  SELECT *,raw_valid AND identity_known AS observed,
  CASE WHEN identity_known THEN identity->>'credential_fingerprint' END credential_fingerprint,
  CASE WHEN identity_known THEN identity->>'route_fingerprint' END route_fingerprint,
@@ -58,8 +58,11 @@ var upstreamOperationsRawCache = upstreamOperationsBase + `, cache_traces AS (
  WHEN 'canonical_messages_cumulative_usage' THEN 'messages' WHEN 'canonical_gemini_usage_metadata' THEN 'gemini'
  WHEN 'canonical_chat_completions_usage' THEN 'chat_completions' END protocol
  FROM raw_samples
-), wait_samples AS (
- SELECT attributed.*,` + upstreamWaitValue("latency.item", "post_upload_first_byte_wait") + ` wait_first_byte,
+), attributed AS (
+ -- Only retain scalar metrics for the three consumers, not the large trace arrays.
+ SELECT account_id,created_at,public_model,upstream_model,service_tier,reasoning_effort,stream,
+ traffic_source,identity_known,credential_fingerprint,route_fingerprint,transport,protocol,
+ observed,raw_input,raw_read,` + upstreamWaitValue("latency.item", "post_upload_first_byte_wait") + ` wait_first_byte,
  CASE WHEN NOT COALESCE(physical.item->'events' ? 'typed_content_truncated',false)
  THEN CASE transport WHEN 'ws_turn' THEN ` + upstreamWaitValue("ws_latency.item", "first_event") + `
  ELSE ` + upstreamWaitValue("latency.item", "post_upload_first_event_wait") + ` END END wait_first_event,
@@ -69,7 +72,7 @@ var upstreamOperationsRawCache = upstreamOperationsBase + `, cache_traces AS (
  CASE WHEN NOT COALESCE(physical.item->'events' ? 'typed_content_truncated',false)
  THEN CASE transport WHEN 'ws_turn' THEN ` + upstreamWaitValue("ws_latency.item", "first_text") + `
  ELSE ` + upstreamWaitValue("latency.item", "post_upload_first_text_wait") + ` END END wait_first_text
- FROM attributed
+ FROM identified
  LEFT JOIN LATERAL (
   SELECT (array_agg(expanded.item))[1] item FROM jsonb_array_elements(
    CASE jsonb_typeof(detail_attempts) WHEN 'array' THEN
@@ -115,7 +118,7 @@ var upstreamOperationsRawCache = upstreamOperationsBase + `, cache_traces AS (
  'first_event',` + upstreamWaitAggregate("wait_first_event") + `,
  'first_reasoning',` + upstreamWaitAggregate("wait_first_reasoning") + `,
  'first_text',` + upstreamWaitAggregate("wait_first_text") + `) waits
- FROM wait_samples GROUP BY account_id,credential_fingerprint,route_fingerprint,transport,protocol,traffic_source,
+ FROM attributed GROUP BY account_id,credential_fingerprint,route_fingerprint,transport,protocol,traffic_source,
  public_model,upstream_model,service_tier,reasoning_effort,stream
 ), summary AS (SELECT ` + upstreamRawCacheAggregate + ` FROM attributed)
  SELECT jsonb_build_object('source','canonical_final_transport_cache_reports',
