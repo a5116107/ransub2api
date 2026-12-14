@@ -33,7 +33,7 @@ func upstreamWaitValue(item, key string) string {
 var upstreamOperationsRawCache = `/* operations:raw_cache */ ` + upstreamOperationsBase + `, cache_traces AS (
  SELECT scoped.account_id,scoped.created_at,scoped.public_model,scoped.upstream_model,scoped.service_tier,scoped.reasoning_effort,scoped.stream,
  j.raw_cache cache,j.raw_upstream identity,j.version#>>'{}' trace_version,
- j.version AS detail_version,j.traffic_source AS detail_traffic_source,j.attempts AS detail_attempts,j.latency AS detail_latency,j.total_ms AS detail_total_ms,j.truncated AS detail_truncated,j.ttft_mode AS detail_ttft_mode,j.status AS detail_status,j.final_response_attempt AS detail_final_response_attempt
+ ` + upstreamTrafficSource + ` AS traffic_source,j.attempts AS detail_attempts,j.latency AS detail_latency,j.total_ms AS detail_total_ms,j.truncated AS detail_truncated,j.ttft_mode AS detail_ttft_mode,j.status AS detail_status,j.final_response_attempt AS detail_final_response_attempt
  FROM scoped LEFT JOIN LATERAL (
   SELECT (array_agg(detail))[1] detail FROM (
    SELECT detail,created_at FROM request_timing_details
@@ -42,13 +42,15 @@ var upstreamOperationsRawCache = `/* operations:raw_cache */ ` + upstreamOperati
  ) trace ON true
  CROSS JOIN LATERAL ` + upstreamTimingDetailRecord("trace.detail") + `
 ), raw_samples AS (
- SELECT *,` + upstreamTrafficSource("jsonb_build_object('version',detail_version,'traffic_source',detail_traffic_source)") + ` AS traffic_source,
+ SELECT *,
  COALESCE(trace_version='1' AND identity->>'version'='1' AND identity->>'status'='observed'
   AND identity->>'account_id'=account_id::text AND identity->>'transport' IN ('http','ws_turn')
   AND identity->>'credential_source'=CASE identity->>'transport' WHEN 'http' THEN 'http_transport_handoff' ELSE 'websocket_handshake_credentials' END
   AND identity->>'credential_fingerprint' ~ '^[0-9a-f]{64}$' AND identity->>'credential_fingerprint'<>repeat('0',64)
   AND identity->>'route_fingerprint' ~ '^[0-9a-f]{64}$' AND identity->>'route_fingerprint'<>repeat('0',64),false) identity_known
  FROM cache_traces ` + rawCacheObservationJoins + `
+ -- Evaluate fingerprint validation once before both transport joins.
+ OFFSET 0
 ), identified AS (
  SELECT *,raw_valid AND identity_known AS observed,
  CASE WHEN identity_known THEN identity->>'credential_fingerprint' END credential_fingerprint,

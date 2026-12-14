@@ -61,6 +61,74 @@ func TestUpstreamAttemptsOutputThousandsRemainWithinReadBudget(t *testing.T) {
 	require.NoError(t, tx.Commit())
 }
 
+func TestUpstreamOperationsDayWithFullDiagnostics(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	a := upstreamAttemptOutputFixture(f.account)
+	a.CacheUsage = &requesttiming.CacheUsage{Status: "observed", Protocol: "responses", InputTokens: 100, ReadTokens: 70}
+	snapshot := requesttiming.Snapshot{Version: 1, TotalMS: 450, Status: 200, FinalResponseAttempt: 1,
+		Terminal: "completed", Outcome: "success", Attempts: []requesttiming.Attempt{a}}
+	latency := requesttiming.DeriveLatency(snapshot)
+	snapshot.Latency = &latency
+	physical := requesttiming.DerivePhysicalUpstream(snapshot)
+	snapshot.PhysicalUpstream = &physical
+	identity := requesttiming.DeriveCacheUpstream(snapshot)
+	snapshot.RawUpstream = &identity
+	cache := physical.Attempts[0].RawCache.CacheObservation
+	cache.Scope = "final_physical_http_responses_terminal_usage"
+	snapshot.RawCache = &cache
+	raw, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE api_key_id=$1`, f.key) })
+	_, err = integrationDB.Exec(`WITH traces AS (
+ INSERT INTO request_connection_traces(trace_id,started_at,request_id,client_request_id,user_id,api_key_id,account_id,group_id,model,path,stream,detail,source)
+ SELECT md5($1||n::text)::uuid,$2::timestamptz-n*interval '14 seconds',$1||n::text,'',$3,$4,$5,$6,'public-waits','/v1/responses',true,
+ jsonb_set($7::jsonb,'{diagnostic}',to_jsonb((SELECT string_agg(md5(n::text||':'||k::text),'') FROM generate_series(1,64) k))),'application'
+ FROM generate_series(1,5800) n RETURNING *
+ ), logs AS (
+ INSERT INTO usage_logs(user_id,api_key_id,account_id,group_id,request_id,model,stream,created_at)
+ SELECT user_id,api_key_id,account_id,group_id,request_id,model,stream,started_at FROM traces ORDER BY started_at LIMIT 4900 RETURNING id,request_id
+ ) INSERT INTO request_timing_details(usage_log_id,trace_id,detail,created_at)
+ SELECT l.id,t.trace_id,t.detail,t.started_at FROM logs l JOIN traces t USING(request_id)`, uuid.NewString(), now, f.user, f.key, f.account, f.group, raw)
+	require.NoError(t, err)
+	tx, err := integrationDB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec("SET LOCAL jit=off; SET LOCAL work_mem='4MB'")
+	require.NoError(t, err)
+	// Bound actual spill, independent of the planner's choice of join or sort.
+	// At 4 MiB work_mem, retaining each intermediate JSON array wrote 259 MiB.
+	for _, query := range []string{upstreamOperationsAttempts, upstreamOperationsRawCache} {
+		err = tx.QueryRow(`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) `+query, now.Add(-24*time.Hour), now, "[]", "", 0, f.group, "", "public", 20, 0).Scan(&raw)
+		require.NoError(t, err)
+		var plan []struct {
+			Plan struct {
+				Blocks int `json:"Temp Written Blocks"`
+			}
+			Duration float64 `json:"Execution Time"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &plan))
+		require.Len(t, plan, 1)
+		t.Logf("%.27s %.1f ms, %d temporary blocks", query, plan[0].Duration, plan[0].Plan.Blocks)
+		require.Less(t, plan[0].Plan.Blocks, 12288)
+	}
+	require.NoError(t, tx.Commit())
+	started := time.Now()
+	out, err := service.NewChannelService(f.repo, nil, nil, nil, nil).UpstreamOperations(t.Context(), service.UpstreamOperationsFilter{From: now.Add(-24 * time.Hour), Until: now, GroupID: f.group, Dimension: "account", ModelScope: "public", Sort: "requests", Direction: "desc", Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	for _, section := range []service.ChannelOperationsSection{out.SourceUsage, out.Errors, out.RawCache, out.ModelTests, out.Attempts, out.Quality, out.Availability} {
+		require.Equal(t, "ready", section.Status, section.Error)
+	}
+	var attempts upstreamAttemptWaitReport
+	require.NoError(t, json.Unmarshal(out.Attempts.Data, &attempts))
+	require.Equal(t, 5800, attempts.Summary.Attempts)
+	require.Equal(t, 5800, attempts.RawCache.Observed)
+	var final upstreamCacheResult
+	require.NoError(t, json.Unmarshal(out.RawCache.Data, &final))
+	require.Equal(t, 4900, final.Summary.ObservedRequests)
+	t.Logf("24h seven sections ready, 5800 attempts / 4900 final reports: %s", time.Since(started))
+}
+
 func TestUpstreamAttemptsRetainRecoveredAndUnbilledFailures(t *testing.T) {
 	f := newChannelOperationsFixture(t)
 	repo := newUsageLogRepositoryWithSQL(integrationEntClient, integrationDB)
@@ -121,6 +189,25 @@ func TestUpstreamAttemptsRetainRecoveredAndUnbilledFailures(t *testing.T) {
 	require.Equal(t, 2, body.Attempts.Data.Summary.Failed)
 	require.Equal(t, 1, body.Attempts.Data.Summary.Succeeded)
 	require.Equal(t, 2, body.Attempts.Data.Summary.LogicalRequests)
+}
+
+func TestUpstreamAttemptsRejectDuplicateNumbersBeforeAccountFilter(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, duplicate := range []bool{false, true} {
+		trace := writeUpstreamAttemptWaits(t, f, now, requesttiming.Snapshot{TotalMS: 450, Status: 200, Attempts: []requesttiming.Attempt{upstreamAttemptOutputFixture(f.account)}})
+		if duplicate {
+			_, err := integrationDB.Exec(`UPDATE request_connection_traces SET detail=jsonb_set(detail,'{physical_upstream,attempts}',
+ (detail#>'{physical_upstream,attempts}') || jsonb_set(detail#>'{physical_upstream,attempts,0}','{account_id}',to_jsonb($2::bigint))) WHERE trace_id=$1`, trace, f.outsider)
+			require.NoError(t, err)
+		}
+	}
+	out, err := f.repo.ReadUpstreamOperations(t.Context(), service.UpstreamOperationsFilter{From: now.Add(-time.Minute), Until: now.Add(time.Minute), AccountID: f.account, GroupID: f.group, Dimension: "account", ModelScope: "public", Sort: "requests", Direction: "desc", Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, "ready", out.Attempts.Status, out.Attempts.Error)
+	var data upstreamAttemptWaitReport
+	require.NoError(t, json.Unmarshal(out.Attempts.Data, &data))
+	require.Equal(t, 1, data.Summary.Attempts, "only the unambiguous trace may contribute")
 }
 
 func TestUpstreamAttemptsDeduplicateFallbackAndKeepUnknownCapture(t *testing.T) {

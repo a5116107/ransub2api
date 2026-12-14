@@ -1,16 +1,13 @@
 package repository
 
-// The argument is a fixed SQL expression, never request input. Historical
-// records stay unknown: routes, user agents, sessions and current config are
-// deliberately not used to reconstruct their purpose.
-func upstreamTrafficSource(detail string) string {
-	return `CASE WHEN ` + detail + `->'version'='1'::jsonb AND ` + detail + `->'traffic_source'->'version'='1'::jsonb THEN
- CASE WHEN ` + detail + `->'traffic_source'->>'source'='gateway_ingress'
-  AND ` + detail + `->'traffic_source'->>'kind'='gateway' THEN 'gateway_ingress'
- WHEN ` + detail + `->'traffic_source'->>'source'='account_connection_test'
-  AND ` + detail + `->'traffic_source'->>'kind'='synthetic' THEN 'account_connection_test'
+// Use the typed columns from upstreamTimingDetailRecord directly. Historical
+// records stay unknown, even when the current account or path looks familiar.
+const upstreamTrafficSource = `CASE WHEN j.version='1'::jsonb AND j.traffic_source->'version'='1'::jsonb THEN
+ CASE WHEN j.traffic_source->>'source'='gateway_ingress'
+  AND j.traffic_source->>'kind'='gateway' THEN 'gateway_ingress'
+ WHEN j.traffic_source->>'source'='account_connection_test'
+  AND j.traffic_source->>'kind'='synthetic' THEN 'account_connection_test'
  ELSE 'unknown' END ELSE 'unknown' END`
-}
 
 // Both reports expose the composition of their own, different denominators.
 const upstreamTrafficSummary = `(SELECT jsonb_build_object('version',1,'source','server_recorded_entrypoints',
