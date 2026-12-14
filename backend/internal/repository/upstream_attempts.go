@@ -53,25 +53,28 @@ var upstreamAttemptOutputAggregate = `jsonb_build_object('version',1,'source','c
 // OFFSET 0 keeps the single-use calculation stages as streaming subqueries.
 // Inlining repeats nested JSON validation, while materializing each stage
 // spills multiple copies of the same transport and latency arrays to disk.
-var upstreamAttemptOutputCTEs = `, output_fields AS (
+var upstreamAttemptOutputCTEs = `, output_parts AS (
  SELECT c.*,item->'output'->'text_stream' AS output_stream,item->'output'->'rate' AS output_rate,
- raw_attempt->'text_stream' AS raw_stream,raw_attempt->'output_usage' AS raw_output,
+ raw_attempt->'text_stream' AS raw_stream,raw_attempt->'output_usage' AS raw_output
+ FROM cache_samples c OFFSET 0
+), output_fields AS (
+ SELECT c.*,
  ` + upstreamOutputNumber("detail_total_ms") + ` total_ms,
  ` + upstreamOutputNumber("raw_attempt->'start_ms'") + ` output_start,
  ` + upstreamOutputNumber("raw_attempt->'end_ms'") + ` output_end,
- ` + upstreamOutputNumber("raw_attempt->'text_stream'->'chunks'") + ` output_chunks,
- ` + upstreamOutputNumber("raw_attempt->'text_stream'->'first_ms'") + ` output_first,
- ` + upstreamOutputNumber("raw_attempt->'text_stream'->'last_ms'") + ` output_last,
- ` + upstreamOutputNumber("raw_attempt->'text_stream'->'max_gap_ms'") + ` raw_gap,
- ` + upstreamOutputNumber("raw_attempt->'text_stream'->'terminal_ms'") + ` output_terminal,
- ` + upstreamOutputNumber("item->'output'->'text_stream'->'span_ms'") + ` stream_span,
- ` + upstreamOutputNumber("item->'output'->'text_stream'->'tail_wait_ms'") + ` stream_tail,
- ` + upstreamOutputNumber("item->'output'->'rate'->'window_ms'") + ` rate_window,
- ` + upstreamOutputNumber("item->'output'->'rate'->'tokens_per_second'") + ` rate_value,
- ` + upstreamOutputNumber("raw_attempt->'output_usage'->'output_tokens'") + ` raw_output_tokens,
- ` + upstreamOutputNumber("raw_attempt->'output_usage'->'reasoning_tokens'") + ` raw_reasoning_tokens,
+ ` + upstreamOutputNumber("raw_stream->'chunks'") + ` output_chunks,
+ ` + upstreamOutputNumber("raw_stream->'first_ms'") + ` output_first,
+ ` + upstreamOutputNumber("raw_stream->'last_ms'") + ` output_last,
+ ` + upstreamOutputNumber("raw_stream->'max_gap_ms'") + ` raw_gap,
+ ` + upstreamOutputNumber("raw_stream->'terminal_ms'") + ` output_terminal,
+ ` + upstreamOutputNumber("output_stream->'span_ms'") + ` stream_span,
+ ` + upstreamOutputNumber("output_stream->'tail_wait_ms'") + ` stream_tail,
+ ` + upstreamOutputNumber("output_rate->'window_ms'") + ` rate_window,
+ ` + upstreamOutputNumber("output_rate->'tokens_per_second'") + ` rate_value,
+ ` + upstreamOutputNumber("raw_output->'output_tokens'") + ` raw_output_tokens,
+ ` + upstreamOutputNumber("raw_output->'reasoning_tokens'") + ` raw_reasoning_tokens,
  next_send.boundary AS next_send_ms,next_send.valid AS next_send_valid
- FROM cache_samples c
+ FROM output_parts c
  LEFT JOIN LATERAL (
   SELECT min(` + upstreamOutputNumber("n->'start_ms'") + `) boundary,
   bool_and(COALESCE(jsonb_typeof(n->'number')='number' AND n->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
@@ -180,7 +183,9 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
   AND CASE WHEN jsonb_typeof(j.physical_upstream->'attempts')='array'
    THEN jsonb_array_length(j.physical_upstream->'attempts')<=32 ELSE false END
   AND jsonb_typeof(j.physical_upstream->'complete')='boolean',false) capture_known
- FROM retained r CROSS JOIN LATERAL ` + upstreamTimingDetailRecord("r.detail") + `
+ -- Read the complete JSON value once before checking its shape and keys.
+ FROM (SELECT trace_id,started_at,account_id,public_model,stream,detail #> '{}' AS detail
+       FROM retained OFFSET 0) r CROSS JOIN LATERAL ` + upstreamTimingDetailRecord("r.detail") + `
 ), expanded AS (
  -- Retained trace IDs are unique across both inputs. Count duplicates in
  -- each bounded array before filtering accounts, without sorting all traces.
@@ -194,66 +199,67 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
   AND jsonb_typeof(item->'number')='number'
  ) per_trace
 ), identities AS (
- SELECT *,CASE WHEN item->>'outcome' IN ('succeeded','failed','interrupted') THEN item->>'outcome' ELSE 'unknown' END outcome,
+ SELECT *,item->'upstream_request' AS request_scope,
+ CASE WHEN item->>'outcome' IN ('succeeded','failed','interrupted') THEN item->>'outcome' ELSE 'unknown' END outcome,
  COALESCE(item->>'identity_known'='true' AND jsonb_typeof(item->'identity_known')='boolean'
  AND item->>'credential_fingerprint' ~ '^[0-9a-f]{64}$' AND item->>'credential_fingerprint'<>repeat('0',64)
  AND item->>'route_fingerprint' ~ '^[0-9a-f]{64}$' AND item->>'route_fingerprint'<>repeat('0',64),false) identity_known
  FROM expanded e WHERE ($5::bigint=0 OR physical_account_id=$5)
  AND ($4='' OR physical_account_id IN (SELECT id FROM cohort))
- AND number_count=1
+ AND number_count=1 OFFSET 0
 ), selected AS (
- SELECT *,item->'upstream_request' AS request_scope,
- COALESCE(((item->'upstream_request'->>'version'='1'
-  AND NOT (item->'upstream_request' ?| array['reasoning_summary','encrypted_content','text_verbosity','capability']))
- OR (((item->'upstream_request'->>'version'='2' AND NOT (item->'upstream_request' ? 'capability'))
-   OR (item->'upstream_request'->>'version'='3' AND jsonb_typeof(item->'upstream_request'->'capability')='string'
-    AND item->'upstream_request'->>'capability' IN ('text','client_function','unconfirmed')))
-  AND item->'upstream_request'->>'protocol' IN ('responses','responses_compact')
-  AND item->'upstream_request'->>'reasoning_summary' IN ('unspecified','none','auto','concise','detailed')
-  AND item->'upstream_request'->>'encrypted_content' IN ('not_requested','requested')
-  AND item->'upstream_request'->>'text_verbosity' IN ('unspecified','low','medium','high')))
- AND jsonb_typeof(item->'upstream_request'->'version')='number'
- AND item->'upstream_request'->>'status'='observed'
- AND ((item->>'transport'='http' AND ((item->'upstream_request'->>'source'='http_transport_body'
-  AND item->'upstream_request'->>'protocol' IN ('responses','responses_compact','chat_completions','messages'))
-  OR (item->'upstream_request'->>'source' IN ('http_transport_body','http_transport_url_body')
-   AND item->'upstream_request'->>'protocol' IN ('gemini_generate_content','gemini_stream_generate_content'))))
- OR (item->>'transport'='ws_turn' AND item->'upstream_request'->>'source'='websocket_generation_payload'
-  AND item->'upstream_request'->>'protocol'='responses'))
- AND jsonb_typeof(item->'upstream_request'->'model')='string'
- AND item->'upstream_request'->>'model' ~ '^[!-~]{1,200}$'
- AND CASE WHEN item->'upstream_request'->>'protocol'='messages' THEN
-  NOT (item->'upstream_request' ?| array['thinking_level','include_thoughts'])
+ SELECT *,
+ COALESCE(((request_scope->>'version'='1'
+  AND NOT (request_scope ?| array['reasoning_summary','encrypted_content','text_verbosity','capability']))
+ OR (((request_scope->>'version'='2' AND NOT (request_scope ? 'capability'))
+   OR (request_scope->>'version'='3' AND jsonb_typeof(request_scope->'capability')='string'
+    AND request_scope->>'capability' IN ('text','client_function','unconfirmed')))
+  AND request_scope->>'protocol' IN ('responses','responses_compact')
+  AND request_scope->>'reasoning_summary' IN ('unspecified','none','auto','concise','detailed')
+  AND request_scope->>'encrypted_content' IN ('not_requested','requested')
+  AND request_scope->>'text_verbosity' IN ('unspecified','low','medium','high')))
+ AND jsonb_typeof(request_scope->'version')='number'
+ AND request_scope->>'status'='observed'
+ AND ((item->>'transport'='http' AND ((request_scope->>'source'='http_transport_body'
+  AND request_scope->>'protocol' IN ('responses','responses_compact','chat_completions','messages'))
+  OR (request_scope->>'source' IN ('http_transport_body','http_transport_url_body')
+   AND request_scope->>'protocol' IN ('gemini_generate_content','gemini_stream_generate_content'))))
+ OR (item->>'transport'='ws_turn' AND request_scope->>'source'='websocket_generation_payload'
+  AND request_scope->>'protocol'='responses'))
+ AND jsonb_typeof(request_scope->'model')='string'
+ AND request_scope->>'model' ~ '^[!-~]{1,200}$'
+ AND CASE WHEN request_scope->>'protocol'='messages' THEN
+  NOT (request_scope ?| array['thinking_level','include_thoughts'])
   AND
-  item->'upstream_request'->>'service_tier' IN ('unspecified','auto','standard_only')
-  AND item->'upstream_request'->>'reasoning_effort' IN ('unspecified','low','medium','high','max')
-  AND item->'upstream_request'->>'speed' IN ('unspecified','standard','fast')
-  AND ((item->'upstream_request'->>'thinking_mode' IN ('unspecified','disabled','adaptive')
-   AND NOT (item->'upstream_request' ? 'thinking_budget_tokens'))
-   OR (item->'upstream_request'->>'thinking_mode'='enabled'
-    AND CASE WHEN jsonb_typeof(item->'upstream_request'->'thinking_budget_tokens')='number'
-     AND item->'upstream_request'->>'thinking_budget_tokens' ~ '^[1-9][0-9]{0,15}$'
-     THEN (item->'upstream_request'->>'thinking_budget_tokens')::numeric<=9007199254740991 ELSE false END))
- WHEN item->'upstream_request'->>'protocol' IN ('gemini_generate_content','gemini_stream_generate_content') THEN
-  item->'upstream_request'->>'model' ~ '^[A-Za-z0-9_.-]{1,200}$'
-  AND item->'upstream_request'->>'model' NOT IN ('.','..')
-  AND item->'upstream_request'->>'service_tier'='unspecified'
-  AND item->'upstream_request'->>'reasoning_effort'='unspecified'
-  AND NOT (item->'upstream_request' ? 'speed')
-  AND item->'upstream_request'->>'include_thoughts' IN ('unspecified','enabled','disabled')
-  AND item->'upstream_request'->'stream'=to_jsonb(item->'upstream_request'->>'protocol'='gemini_stream_generate_content')
-  AND ((item->'upstream_request'->>'thinking_mode' IN ('unspecified','budget_dynamic','budget_zero')
-    AND NOT (item->'upstream_request' ?| array['thinking_budget_tokens','thinking_level']))
-   OR (item->'upstream_request'->>'thinking_mode'='budget_fixed' AND NOT (item->'upstream_request' ? 'thinking_level')
-    AND CASE WHEN jsonb_typeof(item->'upstream_request'->'thinking_budget_tokens')='number'
-     AND item->'upstream_request'->>'thinking_budget_tokens' ~ '^[1-9][0-9]{0,15}$'
-     THEN (item->'upstream_request'->>'thinking_budget_tokens')::numeric<=9007199254740991 ELSE false END)
-   OR (item->'upstream_request'->>'thinking_mode'='level' AND NOT (item->'upstream_request' ? 'thinking_budget_tokens')
-    AND item->'upstream_request'->>'thinking_level' IN ('minimal','low','medium','high','MINIMAL','LOW','MEDIUM','HIGH')))
- ELSE item->'upstream_request'->>'service_tier' IN ('unspecified','auto','default','priority','flex','scale')
-  AND item->'upstream_request'->>'reasoning_effort' IN ('unspecified','none','minimal','low','medium','high','xhigh','max')
-  AND NOT (item->'upstream_request' ?| array['speed','thinking_mode','thinking_budget_tokens','thinking_level','include_thoughts']) END
- AND jsonb_typeof(item->'upstream_request'->'stream')='boolean',false) request_scope_known
+  request_scope->>'service_tier' IN ('unspecified','auto','standard_only')
+  AND request_scope->>'reasoning_effort' IN ('unspecified','low','medium','high','max')
+  AND request_scope->>'speed' IN ('unspecified','standard','fast')
+  AND ((request_scope->>'thinking_mode' IN ('unspecified','disabled','adaptive')
+   AND NOT (request_scope ? 'thinking_budget_tokens'))
+   OR (request_scope->>'thinking_mode'='enabled'
+    AND CASE WHEN jsonb_typeof(request_scope->'thinking_budget_tokens')='number'
+     AND request_scope->>'thinking_budget_tokens' ~ '^[1-9][0-9]{0,15}$'
+     THEN (request_scope->>'thinking_budget_tokens')::numeric<=9007199254740991 ELSE false END))
+ WHEN request_scope->>'protocol' IN ('gemini_generate_content','gemini_stream_generate_content') THEN
+  request_scope->>'model' ~ '^[A-Za-z0-9_.-]{1,200}$'
+  AND request_scope->>'model' NOT IN ('.','..')
+  AND request_scope->>'service_tier'='unspecified'
+  AND request_scope->>'reasoning_effort'='unspecified'
+  AND NOT (request_scope ? 'speed')
+  AND request_scope->>'include_thoughts' IN ('unspecified','enabled','disabled')
+  AND request_scope->'stream'=to_jsonb(request_scope->>'protocol'='gemini_stream_generate_content')
+  AND ((request_scope->>'thinking_mode' IN ('unspecified','budget_dynamic','budget_zero')
+    AND NOT (request_scope ?| array['thinking_budget_tokens','thinking_level']))
+   OR (request_scope->>'thinking_mode'='budget_fixed' AND NOT (request_scope ? 'thinking_level')
+    AND CASE WHEN jsonb_typeof(request_scope->'thinking_budget_tokens')='number'
+     AND request_scope->>'thinking_budget_tokens' ~ '^[1-9][0-9]{0,15}$'
+     THEN (request_scope->>'thinking_budget_tokens')::numeric<=9007199254740991 ELSE false END)
+   OR (request_scope->>'thinking_mode'='level' AND NOT (request_scope ? 'thinking_budget_tokens')
+    AND request_scope->>'thinking_level' IN ('minimal','low','medium','high','MINIMAL','LOW','MEDIUM','HIGH')))
+ ELSE request_scope->>'service_tier' IN ('unspecified','auto','default','priority','flex','scale')
+  AND request_scope->>'reasoning_effort' IN ('unspecified','none','minimal','low','medium','high','xhigh','max')
+  AND NOT (request_scope ?| array['speed','thinking_mode','thinking_budget_tokens','thinking_level','include_thoughts']) END
+ AND jsonb_typeof(request_scope->'stream')='boolean',false) request_scope_known
  FROM identities OFFSET 0
 ), wait_candidates AS (
  SELECT s.*,s.started_at AS created_at,

@@ -238,16 +238,12 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 	}
 	out.SourceUsage = readUpstreamSection(ctx, tx, upstreamOperationsSourceUsage, args...)
 	out.Errors = readUpstreamSection(ctx, tx, upstreamOperationsErrors, args[:8]...)
-	out.RawCache = readUpstreamSection(ctx, tx, upstreamOperationsRawCache, args...)
+	// Read probe evidence before the two large trace scans can consume the
+	// remaining snapshot budget. Evaluate availability last for TTL accuracy.
 	if f.Model != "" && f.ModelScope != "public" {
 		out.ModelTests = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Tests record their requested model; mapped or billed aliases cannot be inferred", QueriedAt: out.QueriedAt}
 	} else {
 		out.ModelTests = readUpstreamSection(ctx, tx, upstreamOperationsModelTests, args...)
-	}
-	if f.Model != "" && f.ModelScope == "recorded" {
-		out.Attempts = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Per-attempt billing model is not observed; final usage aliases cannot be borrowed", QueriedAt: out.QueriedAt}
-	} else {
-		out.Attempts = readUpstreamSection(ctx, tx, upstreamOperationsAttempts, args...)
 	}
 	if f.Model != "" && f.ModelScope != "upstream" {
 		out.Quality = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Quality uses probe model identity; public/recorded aliases cannot be inferred", QueriedAt: out.QueriedAt}
@@ -263,6 +259,12 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
         ` + operationsQualityClassification
 		quality += ` SELECT jsonb_build_object('source','scheduled_test_results complete frozen plan+round+model; current account cohort', 'summary',(SELECT jsonb_build_object('rounds',count(*),'passed',count(*) FILTER(WHERE outcome='passed'),'degraded',count(*) FILTER(WHERE outcome='degraded'),'inconclusive',count(*) FILTER(WHERE outcome='inconclusive')) FROM classified),'rows',COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM (SELECT * FROM classified ORDER BY id DESC LIMIT $9 OFFSET $10)c),'[]'::jsonb),'total',(SELECT count(*) FROM classified))`
 		out.Quality = readUpstreamSection(ctx, tx, quality, args...)
+	}
+	out.RawCache = readUpstreamSection(ctx, tx, upstreamOperationsRawCache, args...)
+	if f.Model != "" && f.ModelScope == "recorded" {
+		out.Attempts = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Per-attempt billing model is not observed; final usage aliases cannot be borrowed", QueriedAt: out.QueriedAt}
+	} else {
+		out.Attempts = readUpstreamSection(ctx, tx, upstreamOperationsAttempts, args...)
 	}
 	out.Availability = readUpstreamAvailability(ctx, tx, f, args)
 	if err = tx.Commit(); err != nil {

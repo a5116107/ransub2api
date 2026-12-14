@@ -35,10 +35,14 @@ var upstreamOperationsRawCache = `/* operations:raw_cache */ ` + upstreamOperati
  j.raw_cache cache,j.raw_upstream identity,j.version#>>'{}' trace_version,
  ` + upstreamTrafficSource + ` AS traffic_source,j.attempts AS detail_attempts,j.latency AS detail_latency,j.total_ms AS detail_total_ms,j.truncated AS detail_truncated,j.ttft_mode AS detail_ttft_mode,j.status AS detail_status,j.final_response_attempt AS detail_final_response_attempt
  FROM scoped LEFT JOIN LATERAL (
-  SELECT (array_agg(detail))[1] detail FROM (
-   SELECT detail,created_at FROM request_timing_details
-   WHERE usage_log_id=scoped.id AND scoped.created_at>=statement_timestamp()-interval '30 days' LIMIT 2
-  ) retained HAVING count(*)=1 AND min(created_at)>=statement_timestamp()-interval '30 days'
+  -- Count before testing retention. Even one expired duplicate makes the
+  -- final report ambiguous. Only expand the single surviving JSON value.
+  SELECT detail #> '{}' AS detail FROM (
+   SELECT detail,created_at,count(*) OVER () AS copies FROM (
+    SELECT detail,created_at FROM request_timing_details
+    WHERE usage_log_id=scoped.id AND scoped.created_at>=statement_timestamp()-interval '30 days' LIMIT 2
+   ) limited
+  ) retained WHERE copies=1 AND created_at>=statement_timestamp()-interval '30 days' OFFSET 0
  ) trace ON true
  CROSS JOIN LATERAL ` + upstreamTimingDetailRecord("trace.detail") + `
 ), raw_samples AS (

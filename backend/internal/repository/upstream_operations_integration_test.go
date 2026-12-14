@@ -354,6 +354,33 @@ func TestUpstreamOperationsSlowSectionPreservesSnapshot(t *testing.T) {
 	require.NoError(t, tx.Commit())
 }
 
+func TestUpstreamOperationsBlockedAttemptsPreserveProbeEvidence(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	blocker, err := integrationDB.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = blocker.Rollback() }()
+	_, err = blocker.Exec(`LOCK TABLE request_connection_traces IN ACCESS EXCLUSIVE MODE NOWAIT`)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	q := service.UpstreamOperationsFilter{From: now.Add(-time.Hour), Until: now, AccountID: f.account,
+		Dimension: "account", ModelScope: "public", Sort: "requests", Direction: "desc", Page: 1, PageSize: 20}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	out, err := f.repo.ReadUpstreamOperations(ctx, q)
+	require.NoError(t, err)
+	require.Equal(t, "query_failed", out.Attempts.Status)
+	require.JSONEq(t, "null", string(out.Attempts.Data))
+	for _, section := range []service.ChannelOperationsSection{out.SourceUsage, out.Errors, out.ModelTests, out.Quality, out.RawCache, out.Availability} {
+		require.Equal(t, "ready", section.Status, section.Error)
+	}
+	require.False(t, out.Quality.QueriedAt.After(out.Attempts.QueriedAt))
+	require.False(t, out.ModelTests.QueriedAt.After(out.RawCache.QueriedAt))
+	require.NoError(t, blocker.Rollback())
+	out, err = f.repo.ReadUpstreamOperations(t.Context(), q)
+	require.NoError(t, err)
+	require.Equal(t, "ready", out.Attempts.Status)
+}
+
 func TestUpstreamOperationsJITSettingStaysInsideSnapshot(t *testing.T) {
 	db, err := sql.Open("postgres", integrationDSN)
 	require.NoError(t, err)

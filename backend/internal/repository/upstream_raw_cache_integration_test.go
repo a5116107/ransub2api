@@ -220,6 +220,17 @@ func TestUpstreamRawCacheUnknownAndRetentionRecovery(t *testing.T) {
 	_, err = integrationDB.Exec(`UPDATE request_timing_details SET created_at=statement_timestamp() WHERE usage_log_id=$1`, id)
 	require.NoError(t, err)
 	require.Equal(t, 1, readUpstreamCache(t, f, q).Summary.ObservedRequests)
+	duplicate := uuid.NewString()
+	_, err = integrationDB.Exec(`INSERT INTO request_timing_details(usage_log_id,trace_id,detail,created_at)
+ VALUES($1,$2,$3::jsonb,statement_timestamp()-interval '30 days 1 minute')`, id, duplicate, base)
+	require.NoError(t, err)
+	ambiguous := readUpstreamCache(t, f, q).Summary
+	require.Equal(t, 1, ambiguous.Requests)
+	require.Equal(t, 1, ambiguous.UnknownRequests, "an expired duplicate still prevents unique attribution")
+	require.Zero(t, ambiguous.ObservedRequests)
+	_, err = integrationDB.Exec(`DELETE FROM request_timing_details WHERE usage_log_id=$1 AND trace_id=$2`, id, duplicate)
+	require.NoError(t, err)
+	require.Equal(t, 1, readUpstreamCache(t, f, q).Summary.ObservedRequests)
 	_, err = integrationDB.Exec(`UPDATE usage_logs SET created_at=statement_timestamp()-interval '30 days 1 minute' WHERE id=$1`, id)
 	require.NoError(t, err)
 	expired := readUpstreamCache(t, f, q).Summary
