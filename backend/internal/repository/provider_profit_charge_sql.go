@@ -13,11 +13,17 @@ INSERT INTO pg_temp.profit_sync_remote
  SELECT * FROM jsonb_to_recordset($1::jsonb) AS r(usage_id bigint,key_id bigint,user_id bigint,hash text,at timestamptz,amount numeric,settled numeric,unique_at_site boolean,group_id bigint,model_hash text,ambiguous boolean)`
 
 // Include traces without a receipt: a retry can reuse the same billed usage.
-const providerProfitUsageTraceSQL = `
+// Keep eligibility inside the limited lookup. A LEFT JOIN condition alone
+// still lets PostgreSQL scan traces for rows that cannot prove a group.
+// Both callers supply fixed SQL expressions, never user input.
+func providerProfitUsageTraceSQL(eligible string) string {
+	return `
  SELECT count(*) AS n,(array_agg(trace_id))[1] AS trace_id,
         (array_agg(provider_usage_receipt))[1] AS value,
         bool_and(created_at>=statement_timestamp()-interval '30 days') AS fresh
- FROM (SELECT trace_id,provider_usage_receipt,created_at FROM request_timing_details WHERE usage_log_id=u.id LIMIT 2) d`
+ FROM (SELECT trace_id,provider_usage_receipt,created_at FROM request_timing_details
+       WHERE (` + eligible + `) AND usage_log_id=u.id LIMIT 2) d`
+}
 
 // Materialize ownership and ambiguity once on the server, not once per batch.
 // Count ties across BOTH clock-skew margins before selecting the actual window.
@@ -60,7 +66,7 @@ FROM counted WHERE created_at >= $2 AND created_at < $3`
 // Keyset-page all window-local rows (including unmatched ones). Remote and
 // competing local evidence are never restricted to this page. The outer query
 // returns one summary row to Go; all writes roll back on a later page's error.
-const providerProfitChargeSQL = `
+var providerProfitChargeSQL = `
 WITH locals AS MATERIALIZED (
  SELECT * FROM pg_temp.profit_sync_locals WHERE ($5::bigint IS NULL OR id>$5) ORDER BY id LIMIT $6
 ), paired_receipts AS MATERIALIZED (
@@ -95,8 +101,8 @@ WITH locals AS MATERIALIZED (
     CASE WHEN u.model_hash=observed.model_hash THEN wire.trace_id END AS verified_group_trace_id,
     (COALESCE(wire.n>1,false) OR COALESCE(u.model_hash<>observed.model_hash,false)) AS group_conflict
  FROM paired_receipts u
- LEFT JOIN LATERAL (` + providerProfitUsageTraceSQL + `
- ) wire ON u.group_id>0 AND u.model_hash IS NOT NULL AND u.credential_fingerprint IS NOT NULL
+ LEFT JOIN LATERAL (` + providerProfitUsageTraceSQL(`u.group_id>0 AND u.model_hash IS NOT NULL AND u.credential_fingerprint IS NOT NULL`) + `
+ ) wire ON true
  LEFT JOIN LATERAL (
     SELECT wire.value->>'model_hash' AS model_hash
     WHERE wire.n=1 AND wire.fresh

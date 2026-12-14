@@ -2,7 +2,7 @@
 ## 恢复检查点
 <!-- resume:start -->
 P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
-12-14：20/28；PR18已在线更至.4；登录/version验过，真实组归属待新收据。
+12-14：20/28。生产.4升级后1515条用量，供货登记0。E2跳过无效收据读取本地已验，待发布复核。
 <!-- resume:end -->
 ## 目标与入口
 倍率内多供应商调度；保护质量/缓存与上游同步。
@@ -38,8 +38,8 @@ P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 | D5 | in_progress | D5.4.6–.13已验；工具往返/供货组/缓存域待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 已验Responses/Chat/Messages/Gemini文本HTTP/WS；其他协议/软迁移待验 |
-| D6.2.1/.3/.4/.6/.7 | done | HTTP文本接管/Key容量、Messages/Gemini CAS、race/vet已验；未发布 |
-| D6.2.8 | done | WS接管10项/资格20项、加密历史12项、service/handler vet；未发布 |
+| D6.2.1/.3/.4/.6/.7 | done | HTTP文本接管/Key容量、Messages/Gemini CAS、race/vet已验 |
+| D6.2.8 | done | WS接管10项/资格20项、加密历史12项、service/handler vet |
 | D6.2.2 | done | 调度/观察/隔离/并发/截断及管理HTTP已验；非席位/UI |
 | D6.2.5/E1/E1.1 | done | 同scope供给/跨产品分页/原产品复核；API/PG/Redis/UI过 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
@@ -53,7 +53,7 @@ P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.9 | done | 来源auto、分页、回退；v5期限/队列推进已验 |
-| D7.4-E2 | partial | 生产.3/程序哈希已核；7天24,294条/8账号、本地组18边；409及2列缺，来源表全0；真实供应组请求归属待版本/登记/新证据 |
+| D7.4-E2 | partial | .4已应用409。1515条/3账号，上游请求号0，最近100条收据0。实际组待对账 |
 | D7.4-A2 | in_progress | 固定组选路/组内切号/目录已验。供应商实证与产品消费待验 |
 | D7.4-F0 | done | hk2 12/10：.3、6容器健康、HTTP200、来源表=0；详DECISIONS |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
@@ -80,17 +80,16 @@ P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算已验，证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
 | R2.cleanup | done | 12/10远端可用13.30GB(12.39GiB)，6容器健康；详DECISIONS |
-| R3 | in_progress | PR18/.4已同步并在线加载，管理员版本和409迁移已验；来源映射/新收据待核 |
+| R3 | in_progress | PR18/.4已上线。新查询优化待发布，复验24h管理页及新收据 |
 ## 工作区与验证约定
-- 单H树；origin自有、upstream禁推；C盘非主线，DECISIONS存证，夹具非生产。
+- 唯一树 workspaces/ransub2api，production 跟踪自有 origin，禁推上游。
 ## 父项剩余：映射/成本、全scope、其他协议、联合验收与生产（设计12.1.85）
 ## 外部等待与清理
-- D2/D4/A2待真实组/模型/Fast、响应价及工具费；生产来源历史/费用等5表为0，手动历史1。
+- D2/D4/A2待真实组/模型/Fast、响应价及工具费。运营需核准来源，供应商需提供可对账记录。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
-- D3身份/插件计量待补；生产更新、版本及登录已验；新收据归属待来源登记/真实流量。
+- D3身份/插件待补。SSH握手间歇失败，恢复后复核请求协议及管理页耗时。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
-- `backend/tmp/availability-non5xx-regression`拒删，根`go test ./...`误编译。
 - Windows符号链接待宿主开放；Linux已过。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
-- 本轮Testcontainers残留容器/匿名卷已清；`frontend/tmp/e2-user-usage`(3543726B)及Temp集成EXE仍待宿主释放，详DECISIONS。
+- 历史临时集成EXE待宿主释放，详DECISIONS。

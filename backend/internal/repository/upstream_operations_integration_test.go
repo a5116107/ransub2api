@@ -61,6 +61,49 @@ func TestUpstreamOperationsHalfOpenPagingGroupsAndPathIsolation(t *testing.T) {
 	require.Equal(t, 0.0, assertions.Type[map[string]any](t, empty["summary"])["requests"])
 }
 
+func TestUpstreamOperationsSourceUsageSkipsUnmatchedTraces(t *testing.T) {
+	f := newProfitChargeFixture(t)
+	at := f.now()
+	f.usage(f.account, "no-provider-charge", at)
+	tx, err := f.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`SET LOCAL jit=off`)
+	require.NoError(t, err)
+	// A join filter alone can run the correlated trace lookup for every
+	// unbilled row. Check actual access, independent of index selection.
+	var raw []byte
+	err = tx.QueryRowContext(t.Context(), `EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, FORMAT JSON) `+upstreamOperationsSourceUsage,
+		at.Add(-time.Minute), at.Add(time.Minute), "[]", "", f.account, 0, "", "public", 20, 0).Scan(&raw)
+	require.NoError(t, err)
+	type node struct {
+		Relation string  `json:"Relation Name"`
+		Loops    int     `json:"Actual Loops"`
+		Rows     float64 `json:"Actual Rows"`
+		Plans    []node
+	}
+	var plan []struct{ Plan node }
+	require.NoError(t, json.Unmarshal(raw, &plan))
+	require.Len(t, plan, 1)
+	var usageRows float64
+	var traceScans int
+	var visit func(node)
+	visit = func(n node) {
+		switch n.Relation {
+		case "usage_logs":
+			usageRows += n.Rows * float64(n.Loops)
+		case "request_timing_details":
+			traceScans += n.Loops
+		}
+		for _, child := range n.Plans {
+			visit(child)
+		}
+	}
+	visit(plan[0].Plan)
+	require.Equal(t, 1.0, usageRows)
+	require.Zero(t, traceScans, "usage without a supplier charge must skip trace reads")
+}
+
 func TestUpstreamOperationsSourceUsageSeparatesLocalAndSupplierGroups(t *testing.T) {
 	f := newProfitChargeFixture(t)
 	at := f.now()

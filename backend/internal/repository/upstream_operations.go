@@ -144,8 +144,8 @@ var upstreamOperationsSourceUsage = upstreamOperationsBase + `, sources AS (
    CASE WHEN verdict.status='verified' THEN c.upstream_group_id END AS supplier_group_id
  FROM priced u LEFT JOIN provider_profit_charges c
  ON c.usage_log_id=u.id AND c.account_id=u.account_id AND c.local_created_at=u.created_at
- LEFT JOIN LATERAL (` + providerProfitUsageTraceSQL + `
- ) wire ON c.upstream_group_id IS NOT NULL AND NOT c.upstream_group_conflict
+ LEFT JOIN LATERAL (` + providerProfitUsageTraceSQL(`c.upstream_group_id IS NOT NULL AND NOT c.upstream_group_conflict`) + `
+ ) wire ON true
  CROSS JOIN LATERAL (
    SELECT CASE WHEN c.upstream_group_conflict OR wire.n>1 THEN 'conflict'
                WHEN wire.n=1 AND wire.fresh AND c.upstream_group_trace_id=wire.trace_id
@@ -252,7 +252,7 @@ func (r *channelRepository) ReadUpstreamOperations(ctx context.Context, f servic
 	if f.Model != "" && f.ModelScope != "upstream" {
 		out.Quality = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Quality uses probe model identity; public/recorded aliases cannot be inferred", QueriedAt: out.QueriedAt}
 	} else {
-		// Reuse canonical complete frozen plan脳round脳model classification. Only the
+		// Reuse canonical complete frozen plan/round/model classification. Only the
 		// account cohort changes; filtering by model still follows round integrity.
 		quality := `WITH ` + upstreamOperationsCohort + `, scoped AS (
           SELECT p.account_id,r.id,r.plan_id,r.status,r.created_at,r.pelican_config,r.quality_round_id,r.quality_action,r.quality_judgment,r.error_message,` + qualityMeasuredModel + ` AS measured_model
