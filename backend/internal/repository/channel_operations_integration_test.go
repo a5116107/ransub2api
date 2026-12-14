@@ -43,11 +43,17 @@ func newChannelOperationsFixture(t *testing.T) *channelOperationsFixture {
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM ops_error_logs WHERE account_id IN ($1,$2)`, f.account, f.outsider)
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM scheduled_test_plans WHERE account_id IN ($1,$2)`, f.account, f.outsider)
+		// Timing details have no foreign key. Remove them while this fixture's
+		// usage IDs are still available. Unbilled traces use the fixture key.
+		_, timingErr := integrationDB.ExecContext(ctx, `DELETE FROM request_timing_details d USING usage_logs u WHERE d.usage_log_id=u.id AND u.account_id IN ($1,$2)`, f.account, f.outsider)
+		_, traceErr := integrationDB.ExecContext(ctx, `DELETE FROM request_connection_traces WHERE api_key_id=$1`, f.key)
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM usage_logs WHERE account_id IN ($1,$2)`, f.account, f.outsider)
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM accounts WHERE id IN ($1,$2)`, f.account, f.outsider)
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM users WHERE id=$1`, f.user)
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM channels WHERE id=$1`, f.channel)
 		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM groups WHERE id=$1`, f.group)
+		require.NoError(t, timingErr)
+		require.NoError(t, traceErr)
 	})
 	return f
 }

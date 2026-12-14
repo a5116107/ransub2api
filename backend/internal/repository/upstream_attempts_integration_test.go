@@ -30,7 +30,6 @@ func TestUpstreamAttemptsOutputThousandsRemainWithinReadBudget(t *testing.T) {
 	raw, err := json.Marshal(snapshot)
 	require.NoError(t, err)
 	prefix := uuid.NewString()
-	t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE api_key_id=$1`, f.key) })
 	_, err = integrationDB.Exec(`INSERT INTO request_connection_traces
  (trace_id,started_at,request_id,client_request_id,user_id,api_key_id,account_id,group_id,model,path,stream,detail,source)
  SELECT md5($1||n::text)::uuid,$2,$1||n::text,'',$3,$4,$5,$6,'public-waits','/v1/responses',true,
@@ -62,7 +61,23 @@ func TestUpstreamAttemptsOutputThousandsRemainWithinReadBudget(t *testing.T) {
 }
 
 func TestUpstreamOperationsDayWithFullDiagnostics(t *testing.T) {
+	// Run after the shared fixture cleanup, when the usage IDs are gone.
+	prefix := uuid.NewString()
+	var key int64
+	t.Cleanup(func() {
+		var logs, traces, details int
+		err := integrationDB.QueryRow(`SELECT
+ (SELECT count(*) FROM usage_logs WHERE api_key_id=$1),
+ (SELECT count(*) FROM request_connection_traces WHERE api_key_id=$1),
+ (SELECT count(*) FROM request_timing_details WHERE trace_id IN (SELECT md5($2||n::text)::uuid FROM generate_series(1,5800) n))`, key, prefix).Scan(&logs, &traces, &details)
+		require.NoError(t, err)
+		require.Zero(t, logs)
+		require.Zero(t, traces)
+		require.Zero(t, details)
+		t.Logf("after cleanup: usage=%d traces=%d timing=%d", logs, traces, details)
+	})
 	f := newChannelOperationsFixture(t)
+	key = f.key
 	now := time.Now().UTC().Truncate(time.Second)
 	a := upstreamAttemptOutputFixture(f.account)
 	a.CacheUsage = &requesttiming.CacheUsage{Status: "observed", Protocol: "responses", InputTokens: 100, ReadTokens: 70}
@@ -79,7 +94,6 @@ func TestUpstreamOperationsDayWithFullDiagnostics(t *testing.T) {
 	snapshot.RawCache = &cache
 	raw, err := json.Marshal(snapshot)
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE api_key_id=$1`, f.key) })
 	_, err = integrationDB.Exec(`WITH traces AS (
  INSERT INTO request_connection_traces(trace_id,started_at,request_id,client_request_id,user_id,api_key_id,account_id,group_id,model,path,stream,detail,source)
  SELECT md5($1||n::text)::uuid,$2::timestamptz-n*interval '14 seconds',$1||n::text,'',$3,$4,$5,$6,'public-waits','/v1/responses',true,
@@ -89,7 +103,7 @@ func TestUpstreamOperationsDayWithFullDiagnostics(t *testing.T) {
  INSERT INTO usage_logs(user_id,api_key_id,account_id,group_id,request_id,model,stream,created_at)
  SELECT user_id,api_key_id,account_id,group_id,request_id,model,stream,started_at FROM traces ORDER BY started_at LIMIT 4900 RETURNING id,request_id
  ) INSERT INTO request_timing_details(usage_log_id,trace_id,detail,created_at)
- SELECT l.id,t.trace_id,t.detail,t.started_at FROM logs l JOIN traces t USING(request_id)`, uuid.NewString(), now, f.user, f.key, f.account, f.group, raw)
+ SELECT l.id,t.trace_id,t.detail,t.started_at FROM logs l JOIN traces t USING(request_id)`, prefix, now, f.user, f.key, f.account, f.group, raw)
 	require.NoError(t, err)
 	tx, err := integrationDB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
@@ -141,9 +155,6 @@ func TestUpstreamAttemptsRetainRecoveredAndUnbilledFailures(t *testing.T) {
 	}
 	write := func(s requesttiming.Snapshot) {
 		s.Version, s.TraceID, s.StartedAt, s.TotalMS = 1, uuid.NewString(), now, 100
-		t.Cleanup(func() {
-			_, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE trace_id=$1`, s.TraceID)
-		})
 		require.NoError(t, repo.writeConnectionTrace(t.Context(), service.ConnectionTrace{TraceID: s.TraceID, StartedAt: now,
 			RequestID: uuid.NewString(), UserID: f.user, APIKeyID: f.key, AccountID: f.outsider, GroupID: f.group,
 			Source: "application", Model: "public-model", Path: "/v1/responses", Stream: true, Detail: s}))
@@ -220,10 +231,6 @@ func TestUpstreamAttemptsDeduplicateFallbackAndKeepUnknownCapture(t *testing.T) 
 			RouteFingerprint: strings.Repeat("b", 64), UpstreamCredential: &requesttiming.UpstreamCredentialObservation{Status: "observed", Source: "http_transport_handoff", Fingerprint: strings.Repeat("a", 64)}}}}
 	row := service.ConnectionTrace{Source: "application", TraceID: s.TraceID, StartedAt: now, RequestID: uuid.NewString(),
 		APIKeyID: f.key, UserID: f.user, AccountID: f.account, GroupID: f.group, Model: "public-model", Path: "/v1/responses", Detail: s}
-	t.Cleanup(func() {
-		_, _ = integrationDB.Exec(`DELETE FROM request_timing_details WHERE trace_id=$1`, s.TraceID)
-		_, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE api_key_id=$1`, f.key)
-	})
 	require.NoError(t, repo.writeConnectionTrace(t.Context(), row))
 	require.NoError(t, repo.writeConnectionTrace(t.Context(), row))
 	log := &service.UsageLog{UserID: f.user, APIKeyID: f.key, AccountID: f.account, GroupID: &f.group, Model: "billing-model", RequestedModel: "public-model", RequestID: row.RequestID, CreatedAt: now}
@@ -312,9 +319,6 @@ func TestUpstreamAttemptsRequestMetadataBucketsAndModelFilter(t *testing.T) {
 			s.Attempts[0].Status = 200
 			s.Attempts[0].Terminal = "completed"
 		}
-		t.Cleanup(func() {
-			_, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE trace_id=$1`, s.TraceID)
-		})
 		require.NoError(t, repo.writeConnectionTrace(t.Context(), service.ConnectionTrace{Source: "application", TraceID: s.TraceID, StartedAt: now, RequestID: uuid.NewString(), APIKeyID: f.key, UserID: f.user, AccountID: f.account, GroupID: f.group, Model: "public-alias", Path: "/v1/responses", Detail: s}))
 	}
 	q := service.UpstreamOperationsFilter{From: now.Add(-time.Minute), Until: now.Add(time.Minute), GroupID: f.group, AccountID: f.account, ModelScope: "upstream", Dimension: "account", Sort: "requests", Direction: "desc", Page: 1, PageSize: 20}
@@ -546,7 +550,6 @@ func TestUpstreamAttemptsCacheUniqueFallbackIsReadOnlyAndNotDoubleCounted(t *tes
 	repo := newUsageLogRepositoryWithSQL(integrationEntClient, integrationDB)
 	_, err := repo.Create(t.Context(), &service.UsageLog{UserID: f.user, APIKeyID: f.key, AccountID: f.account, GroupID: &f.group, Model: "bill-only", RequestedModel: "public-waits", RequestID: requestID, CreatedAt: now, CacheReadTokens: 99999})
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = integrationDB.Exec(`DELETE FROM request_timing_details WHERE trace_id=$1`, trace) })
 	require.NoError(t, repo.writeTiming(t.Context(), timingWrite{requestID: requestID, apiKeyID: f.key, data: snapshot}))
 	_, err = integrationDB.Exec(`UPDATE request_timing_details SET created_at=$2 WHERE trace_id=$1`, trace, now)
 	require.NoError(t, err)
@@ -613,9 +616,6 @@ func writeUpstreamAttemptWaits(t *testing.T, f *channelOperationsFixture, now ti
 	s.Version, s.TraceID, s.StartedAt = 1, uuid.NewString(), now
 	latency := requesttiming.DeriveLatency(s)
 	s.Latency = &latency
-	t.Cleanup(func() {
-		_, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE trace_id=$1`, s.TraceID)
-	})
 	repo := newUsageLogRepositoryWithSQL(integrationEntClient, integrationDB)
 	require.NoError(t, repo.writeConnectionTrace(t.Context(), service.ConnectionTrace{Source: "application", TraceID: s.TraceID,
 		StartedAt: now, RequestID: uuid.NewString(), APIKeyID: f.key, UserID: f.user, AccountID: f.account,
@@ -819,9 +819,6 @@ func TestUpstreamAttemptsWaitsHundredCredentialScopesBoundedPage(t *testing.T) {
 	raw, err := json.Marshal(snapshot)
 	require.NoError(t, err)
 	prefix := uuid.NewString()
-	t.Cleanup(func() {
-		_, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE api_key_id=$1`, f.key)
-	})
 	_, err = integrationDB.Exec(`INSERT INTO request_connection_traces
  (trace_id,started_at,request_id,client_request_id,user_id,api_key_id,account_id,group_id,model,path,stream,detail,source)
  SELECT md5($1||n::text)::uuid,$2,$1||n::text,'',$3,$4,$5,$6,'public-waits','/v1/responses',true,

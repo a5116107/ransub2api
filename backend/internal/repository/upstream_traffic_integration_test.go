@@ -21,10 +21,6 @@ func TestUpstreamTrafficSourcesSplitAttemptsAndFinalCache(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	q := service.UpstreamOperationsFilter{From: now.Add(-time.Minute), Until: now.Add(time.Minute), AccountID: f.account,
 		GroupID: f.group, Model: "public-model", ModelScope: "public", Dimension: "account", Sort: "requests", Direction: "desc", Page: 1, PageSize: 20}
-	t.Cleanup(func() {
-		_, _ = integrationDB.Exec(`DELETE FROM request_timing_details WHERE usage_log_id IN (SELECT id FROM usage_logs WHERE api_key_id=$1)`, f.key)
-		_, _ = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE api_key_id=$1`, f.key)
-	})
 	cases := []string{
 		`{"version":1,"source":"gateway_ingress","kind":"gateway"}`,
 		`{"version":1,"source":"account_connection_test","kind":"synthetic"}`,
