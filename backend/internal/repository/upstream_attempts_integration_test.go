@@ -124,7 +124,7 @@ func TestUpstreamOperationsDayWithFullDiagnostics(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &plan))
 		require.Len(t, plan, 1)
 		t.Logf("%.27s %.1f ms, %d temporary blocks", query, plan[0].Duration, plan[0].Plan.Blocks)
-		require.Less(t, plan[0].Plan.Blocks, 12288)
+		require.Less(t, plan[0].Plan.Blocks, 2048, "coverage must not retain the full trace arrays")
 	}
 	require.NoError(t, tx.Commit())
 	started := time.Now()
@@ -170,6 +170,7 @@ func TestUpstreamAttemptsRetainRecoveredAndUnbilledFailures(t *testing.T) {
 		Attempts struct {
 			Status string
 			Data   struct {
+				Capture struct{ Traces int }
 				Summary struct {
 					Attempts        int
 					Failed          int
@@ -187,6 +188,7 @@ func TestUpstreamAttemptsRetainRecoveredAndUnbilledFailures(t *testing.T) {
 	require.Equal(t, 2, body.Attempts.Data.Summary.Failed, "a later success must not erase the first upstream's failure")
 	require.Zero(t, body.Attempts.Data.Summary.Succeeded)
 	require.Equal(t, 2, body.Attempts.Data.Summary.LogicalRequests)
+	require.Equal(t, 2, body.Attempts.Data.Capture.Traces)
 	var usage int
 	require.NoError(t, integrationDB.QueryRow(`SELECT count(*) FROM usage_logs WHERE api_key_id=$1`, f.key).Scan(&usage))
 	require.Zero(t, usage, "unbilled failures must remain observable without creating billing rows")
@@ -200,6 +202,7 @@ func TestUpstreamAttemptsRetainRecoveredAndUnbilledFailures(t *testing.T) {
 	require.Equal(t, 2, body.Attempts.Data.Summary.Failed)
 	require.Equal(t, 1, body.Attempts.Data.Summary.Succeeded)
 	require.Equal(t, 2, body.Attempts.Data.Summary.LogicalRequests)
+	require.Equal(t, 2, body.Attempts.Data.Capture.Traces)
 }
 
 func TestUpstreamAttemptsRejectDuplicateNumbersBeforeAccountFilter(t *testing.T) {
@@ -219,6 +222,7 @@ func TestUpstreamAttemptsRejectDuplicateNumbersBeforeAccountFilter(t *testing.T)
 	var data upstreamAttemptWaitReport
 	require.NoError(t, json.Unmarshal(out.Attempts.Data, &data))
 	require.Equal(t, 1, data.Summary.Attempts, "only the unambiguous trace may contribute")
+	require.Equal(t, 2, data.Capture.Traces, "the ambiguous trace still counts towards owner coverage")
 }
 
 func TestUpstreamAttemptsDeduplicateFallbackAndKeepUnknownCapture(t *testing.T) {
@@ -360,6 +364,7 @@ func TestUpstreamAttemptsRequestMetadataBucketsAndModelFilter(t *testing.T) {
 }
 
 type upstreamAttemptWaitReport struct {
+	Capture      struct{ Traces int }
 	Total        int
 	RequestScope struct {
 		Observed int `json:"observed_attempts"`
@@ -492,6 +497,7 @@ func TestUpstreamAttemptsCacheRejectsHistoricalInvalidAndCrossScopeReports(t *te
 		{"projection_protocol", `jsonb_set(detail,'{physical_upstream,attempts,0,protocol}','"messages"')`, 0},
 		{"string_account", `jsonb_set(detail,'{physical_upstream,attempts,0,account_id}',to_jsonb(detail->'physical_upstream'->'attempts'->0->>'account_id'))`, 0},
 		{"physical_duplicate", `jsonb_set(detail,'{attempts}',(detail->'attempts')||(detail->'attempts'))`, 0},
+		{"physical_wrong_number", `jsonb_set(detail,'{attempts,0,number}','2')`, 0},
 		{"physical_object", `jsonb_set(detail,'{attempts}','{}')`, 0},
 		{"truncated", `jsonb_set(detail,'{truncated}','true')`, 0},
 		{"wrong_protocol", `jsonb_set(detail,'{attempts,0,route,endpoint}','"messages"')`, 0},
@@ -714,6 +720,7 @@ func TestUpstreamAttemptsWaitsRejectAmbiguousAndHistoricalEvidence(t *testing.T)
 		{"physical_oversized", `jsonb_set(detail,'{attempts}',(SELECT jsonb_agg((detail->'attempts'->0)||jsonb_build_object('fixture_copy',n)) FROM generate_series(1,33) n))`, 0, 0},
 		{"latency_duplicate", `jsonb_set(detail,'{latency,attempts}',(detail->'latency'->'attempts')||(detail->'latency'->'attempts'))`, 0, 0},
 		{"latency_oversized", `jsonb_set(detail,'{latency,attempts}',(SELECT jsonb_agg((detail->'latency'->'attempts'->0)||jsonb_build_object('fixture_copy',n)) FROM generate_series(1,33) n))`, 0, 0},
+		{"physical_wrong_number", `jsonb_set(detail,'{attempts,0,number}','2')`, 0, 0},
 		{"wrong_number", `jsonb_set(detail,'{latency,attempts,0,number}','2')`, 0, 0},
 		{"string_number", `jsonb_set(detail,'{latency,attempts,0,number}','"1"')`, 0, 0},
 		{"wrong_account", `jsonb_set(detail,'{attempts,0,account_id}','0')`, 0, 0},

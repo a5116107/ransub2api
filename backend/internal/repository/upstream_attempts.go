@@ -79,11 +79,14 @@ var upstreamAttemptOutputCTEs = `, output_parts AS (
   SELECT min(` + upstreamOutputNumber("n->'start_ms'") + `) boundary,
   bool_and(COALESCE(jsonb_typeof(n->'number')='number' AND n->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
    AND jsonb_typeof(n->'start_ms')='number' AND length((n->'start_ms')::text)<=24,false)) valid
-  FROM jsonb_array_elements(CASE jsonb_typeof(detail_attempts) WHEN 'array' THEN CASE WHEN jsonb_array_length(detail_attempts)<=32 THEN detail_attempts ELSE '[]'::jsonb END ELSE '[]'::jsonb END) n
+  -- A matched singleton has no later send. Do not expand its raw array twice.
+  FROM jsonb_array_elements(CASE WHEN raw_attempt IS NOT NULL AND item->>'transport'='http'
+   AND jsonb_typeof(detail_attempts)='array' THEN
+   CASE WHEN jsonb_array_length(detail_attempts) BETWEEN 2 AND 32 THEN detail_attempts END END) n
   WHERE n->>'kind'='http' AND (NOT COALESCE(jsonb_typeof(n->'number')='number'
    AND n->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$',false)
    OR ` + upstreamOutputNumber("n->'number'") + `>` + upstreamOutputNumber("item->'number'") + `)
- ) next_send ON item->>'transport'='http'
+ ) next_send ON true
  OFFSET 0
 ), output_validity AS (
  SELECT *,COALESCE(identity_known AND request_scope_known AND raw_attempt IS NOT NULL
@@ -186,27 +189,32 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
  -- Read the complete JSON value once before checking its shape and keys.
  FROM (SELECT trace_id,started_at,account_id,public_model,stream,detail #> '{}' AS detail
        FROM retained OFFSET 0) r CROSS JOIN LATERAL ` + upstreamTimingDetailRecord("r.detail") + `
+ OFFSET 0
 ), expanded AS (
  -- Retained trace IDs are unique across both inputs. Count duplicates in
  -- each bounded array before filtering accounts, without sorting all traces.
- SELECT t.trace_id,t.started_at,t.public_model,t.stream,t.traffic_source,t.detail_attempts,t.detail_latency,
+ -- Keep one coverage row even when no physical attempt matches. Only the
+ -- narrow evaluated columns need to be shared with the coverage aggregate.
+ SELECT t.trace_id,t.capture_known AND t.projection->>'complete'='true' AS capture_complete,
+ t.started_at,t.public_model,t.stream,t.traffic_source,t.detail_attempts,t.detail_latency,
  t.detail_total_ms,t.detail_truncated,t.detail_has_truncated,t.detail_ttft_mode,t.detail_status,t.detail_final_response_attempt,
- item,number_count,CASE WHEN item->>'account_id' ~ '^[1-9][0-9]{0,17}$' THEN (item->>'account_id')::bigint ELSE 0 END physical_account_id
- FROM traces t CROSS JOIN LATERAL (
-  SELECT item,count(*) OVER (PARTITION BY item->>'number') AS number_count
+ item,physical_account_id
+ FROM traces t LEFT JOIN LATERAL (
+  SELECT item,count(*) OVER (PARTITION BY item->>'number') AS number_count,
+  CASE WHEN item->>'account_id' ~ '^[1-9][0-9]{0,17}$' THEN (item->>'account_id')::bigint ELSE 0 END physical_account_id
   FROM jsonb_array_elements(CASE WHEN t.capture_known THEN t.projection->'attempts' ELSE '[]'::jsonb END) item
   WHERE item->>'transport' IN ('http','ws_turn') AND item->>'number' ~ '^([1-9]|[12][0-9]|3[0-2])$'
   AND jsonb_typeof(item->'number')='number'
- ) per_trace
+ ) per_trace ON number_count=1 AND ($5::bigint=0 OR physical_account_id=$5)
+ AND ($4='' OR physical_account_id IN (SELECT id FROM cohort))
+ WHERE item IS NOT NULL OR (($5::bigint=0 OR t.account_id=$5) AND ($4='' OR t.account_id IN (SELECT id FROM cohort)))
 ), identities AS (
  SELECT *,item->'upstream_request' AS request_scope,
  CASE WHEN item->>'outcome' IN ('succeeded','failed','interrupted') THEN item->>'outcome' ELSE 'unknown' END outcome,
  COALESCE(item->>'identity_known'='true' AND jsonb_typeof(item->'identity_known')='boolean'
  AND item->>'credential_fingerprint' ~ '^[0-9a-f]{64}$' AND item->>'credential_fingerprint'<>repeat('0',64)
  AND item->>'route_fingerprint' ~ '^[0-9a-f]{64}$' AND item->>'route_fingerprint'<>repeat('0',64),false) identity_known
- FROM expanded e WHERE ($5::bigint=0 OR physical_account_id=$5)
- AND ($4='' OR physical_account_id IN (SELECT id FROM cohort))
- AND number_count=1 OFFSET 0
+ FROM expanded OFFSET 0
 ), selected AS (
  SELECT *,
  COALESCE(((request_scope->>'version'='1'
@@ -265,13 +273,7 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
  SELECT s.*,s.started_at AS created_at,
  physical.item AS raw_attempt,latency.item AS http_wait,ws_latency.item AS ws_wait
  FROM selected s
- LEFT JOIN LATERAL (
-  SELECT (array_agg(expanded.item))[1] item FROM jsonb_array_elements(
-   CASE jsonb_typeof(s.detail_attempts) WHEN 'array' THEN
-    CASE WHEN jsonb_array_length(s.detail_attempts)<=32 THEN s.detail_attempts ELSE '[]'::jsonb END
-   ELSE '[]'::jsonb END) AS expanded(item)
-  WHERE expanded.item->>'number'=s.item->>'number' HAVING count(*)=1
- ) physical ON s.identity_known AND s.request_scope_known
+ LEFT JOIN LATERAL ` + upstreamUniqueAttempt("s.detail_attempts", "s.item->>'number'") + ` physical ON s.identity_known AND s.request_scope_known
   AND (NOT s.detail_has_truncated OR s.detail_truncated='false'::jsonb)
   AND jsonb_typeof(physical.item->'number')='number'
   AND jsonb_typeof(physical.item->'account_id')='number'
@@ -283,13 +285,7 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
    WHEN 'http' THEN 'http_transport_handoff' ELSE 'websocket_handshake_credentials' END
   AND physical.item->'upstream_credential'->>'fingerprint'=s.item->>'credential_fingerprint'
   AND physical.item->'upstream_request'=s.request_scope
- LEFT JOIN LATERAL (
-  SELECT (array_agg(expanded.item))[1] item FROM jsonb_array_elements(
-   CASE jsonb_typeof(s.detail_latency->'attempts') WHEN 'array' THEN
-    CASE WHEN jsonb_array_length(s.detail_latency->'attempts')<=32 THEN s.detail_latency->'attempts' ELSE '[]'::jsonb END
-   ELSE '[]'::jsonb END) AS expanded(item)
-  WHERE expanded.item->>'number'=s.item->>'number' HAVING count(*)=1
- ) latency ON s.item->>'transport'='http' AND physical.item IS NOT NULL
+ LEFT JOIN LATERAL ` + upstreamUniqueAttempt("s.detail_latency->'attempts'", "s.item->>'number'") + ` latency ON s.item->>'transport'='http' AND physical.item IS NOT NULL
   AND s.detail_latency->'version'='1'::jsonb AND jsonb_typeof(latency.item->'number')='number'
  LEFT JOIN LATERAL (SELECT s.detail_latency->'ws_turn' item) ws_latency
  ON s.item->>'transport'='ws_turn' AND physical.item IS NOT NULL
@@ -368,9 +364,8 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
   AND ` + rawCacheValidCounters + `,false) AS cache_observed
  FROM cache_candidates ` + rawCacheCounterJoins + `
  OFFSET 0
- ) ` + upstreamAttemptOutputCTEs + `, assessed AS (
- -- Share only the narrow result across coverage and model-filtered metrics.
- SELECT trace_id,started_at,created_at,physical_account_id AS account_id,public_model,stream,outcome,identity_known,traffic_source,
+ ) ` + upstreamAttemptOutputCTEs + `, evaluated AS (
+ SELECT trace_id,capture_complete,started_at,created_at,physical_account_id AS account_id,public_model,stream,outcome,identity_known,traffic_source,
  request_scope,request_scope_known,request_scope_known AND raw_attempt IS NOT NULL AS raw_request_confirmed,
  wait_first_byte,wait_first_event,wait_first_reasoning,wait_first_text,cache_observed,raw_input,raw_read,
  output_gap,output_tail,partial_gap,partial_tail,output_tokens,output_window,
@@ -394,11 +389,13 @@ var upstreamAttemptsCTEs = `/* operations:attempts */ WITH ` + upstreamOperation
  CASE WHEN request_scope_known THEN (request_scope->>'stream')::boolean END upstream_stream,
  CASE WHEN request_scope_known THEN 'observed' ELSE 'not_observed' END upstream_model_status
  FROM output_observed
+), assessed AS (
+ -- NULL is a coverage-only row. Zero is a real attempt with an unknown account.
+ SELECT * FROM evaluated WHERE account_id IS NOT NULL
 ), attributed AS (
  SELECT * FROM assessed WHERE ($7='' OR $8<>'upstream' OR upstream_model=$7)
 ), eligible_traces AS (
- SELECT * FROM traces t WHERE (($5::bigint=0 OR account_id=$5) AND ($4='' OR account_id IN (SELECT id FROM cohort)))
- OR EXISTS (SELECT 1 FROM assessed s WHERE s.trace_id=t.trace_id)
+ SELECT DISTINCT trace_id,capture_complete FROM evaluated
 ) `
 
 var upstreamOperationsAttempts = upstreamAttemptsCTEs + `, buckets AS (
@@ -426,9 +423,9 @@ var upstreamOperationsAttempts = upstreamAttemptsCTEs + `, buckets AS (
   'unknown_attempts',count(*) FILTER (WHERE NOT request_scope_known),
   'coverage',count(*) FILTER (WHERE request_scope_known)::numeric/NULLIF(count(*),0)) FROM assessed),
  'capture', (SELECT jsonb_build_object('traces',count(*),
-  'complete_traces',count(*) FILTER (WHERE capture_known AND projection->>'complete'='true'),
-  'unknown_traces',count(*) FILTER (WHERE NOT capture_known OR projection->>'complete'<>'true'),
-  'coverage',count(*) FILTER (WHERE capture_known AND projection->>'complete'='true')::numeric/NULLIF(count(*),0)) FROM eligible_traces),
+  'complete_traces',count(*) FILTER (WHERE capture_complete),
+  'unknown_traces',count(*) FILTER (WHERE NOT capture_complete),
+  'coverage',count(*) FILTER (WHERE capture_complete)::numeric/NULLIF(count(*),0)) FROM eligible_traces),
  'total',(SELECT count(*) FROM buckets),'rows',COALESCE((SELECT jsonb_agg(to_jsonb(b)) FROM (
  SELECT * FROM buckets ORDER BY attempts DESC,account_id,credential_fingerprint NULLS LAST,route_fingerprint NULLS LAST,
  transport,protocol NULLS LAST,public_model,stream,upstream_model NULLS LAST,upstream_protocol NULLS LAST,
