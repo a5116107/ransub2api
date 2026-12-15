@@ -8,6 +8,10 @@ Go caches are isolated by target and refreshed on each source commit, with fallb
 
 All build jobs use the commit resolved by `prepare`, including a manual release's selected tag. Helper scripts come from the workflow revision and are passed as a run-local artifact, so older application tags do not need to contain the new scripts. The workflow serializes release runs to prevent simultaneous updates to moving image tags.
 
+Manual tag builds require the tagged commit's `backend/cmd/server/VERSION` to match the tag. Only an explicit manual recovery may set `allow_version_mismatch=true` (`plan --allow-version-mismatch`) to embed a retained older tag's version. Releases do not rewrite VERSION on the default branch after publication. The existing automatic custom channel continues embedding its selected revision through `main.Version` and recording that exact version and source commit in the checked release manifest; rebuilding that source manually must select the same version explicitly.
+
+From `2.29.5`, every Linux archive must contain all six regular, nonempty `deploy/lb-controller` worker scripts. Collection, verification, image preparation and local publication enforce this rule, including duplicate, linked and oversized-file rejection. Earlier archives, including `2.25.5-ransub.9`, remain accepted for rollback. Worker release metadata and migration catalogs come exclusively from `a5116107/ransub2api`, using its `ransub2api-<commit>` source archive root. Stable `X.Y.Z` and `X.Y.Z-ransub.N` versions compare numerically; worker/schema downgrades remain blocked. Enrollment reuses root-approved site inventories or an explicit `SUB2API_LB_SITE`; it does not create a new site or enable mixed-version traffic.
+
 ## Validate without publication
 
 From a branch containing this workflow:
@@ -17,7 +21,7 @@ gh workflow run release.yml --ref <branch> \
   -f tag=<branch> -f dry_run=true -f simple_release=false
 ```
 
-A dry run builds all selected archives and both runtime images, verifies artifact provenance and produces the final checksum file. It exports images locally as OCI archives instead of pushing them. It skips registry logins, GitHub Release publication, DockerHub description updates, Telegram notifications and VERSION synchronization. Test the simple path separately with `simple_release=true`.
+A dry run builds all selected archives and both runtime images, verifies artifact provenance and produces the final checksum file. It exports images locally as OCI archives instead of pushing them. It skips registry logins, GitHub Release publication, DockerHub description updates and Telegram notifications. Test the simple path separately with `simple_release=true`.
 
 Dry-run artifacts are available in the Actions run, including `release-dry-run-report`. Compare job start/end times, GoReleaser's build duration and cache restore results. Do not present an initial cold-cache run as a warmed-cache benchmark; publishing network time is not measured by dry runs.
 

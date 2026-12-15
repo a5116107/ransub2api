@@ -28,6 +28,8 @@ CUSTOM_REPOSITORY = 'a5116107/ransub2api'
 # Match the existing updater; a valid checksum alone does not make an installable archive.
 MAX_UPDATE_DOWNLOAD_BYTES = 500 * 1024 * 1024
 MAX_UPDATE_BINARY_BYTES = 500 * 1024 * 1024
+WORKER_FILES = ('bootstrap.py', 'controller.py', 'enroll.py', 'ingress.py', 'node.py', 'schema.py')
+WORKER_BUNDLE_MIN_VERSION = (2, 29, 5)
 
 
 def custom_version(tag):
@@ -152,6 +154,13 @@ def plan(args):
         tagged_sha = subprocess.check_output(['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}'], text=True, encoding='utf-8').strip()
         if sha != tagged_sha:
             raise ValueError('checkout does not match the selected release tag')
+        committed = VERSION_FILE.read_text(encoding='utf-8').strip()
+        if committed != version:
+            message = (f'{VERSION_FILE} at {tag} is {committed!r}, expected {version!r}; '
+                       'commit the VERSION bump first, then tag that commit')
+            if not getattr(args, 'allow_version_mismatch', False):
+                raise ValueError(message)
+            print(f'::warning::{message}')
     if not VERSION_RE.fullmatch(version):
         raise ValueError('invalid VERSION')
     VERSION_FILE.write_text(version + '\n')
@@ -204,11 +213,25 @@ def collect(args):
     digest = sha256(source)
     if checksums.get(name) != digest:
         raise ValueError('archive does not match the build checksum')
+    if args.goos == 'linux':
+        with tarfile.open(source, 'r:gz') as archive:
+            verify_workers(archive, args.version)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, output / name)
     manifest = {'sha': args.sha, 'version': args.version, 'target': target, 'archive': name, 'sha256': digest}
     (output / f"manifest-{args.goos}-{args.goarch}.json").write_text(json.dumps(manifest) + '\n')
+
+
+def verify_workers(archive, version):
+    # Retained releases predating enrolled workers remain valid rollback inputs.
+    if tuple(map(int, version.split('-', 1)[0].split('.'))) < WORKER_BUNDLE_MIN_VERSION:
+        return
+    members = archive.getmembers()
+    for filename in WORKER_FILES:
+        entries = [member for member in members if member.name == 'deploy/lb-controller/' + filename]
+        if len(entries) != 1 or not entries[0].isfile() or not 0 < entries[0].size <= 256 * 1024:
+            raise ValueError('Linux archive is missing its enrolled worker runtime: ' + filename)
 
 
 def verify(args):
@@ -233,6 +256,8 @@ def verify(args):
                 size = members[0].file_size
         else:
             with tarfile.open(archive_path, 'r:gz') as archive:
+                if target['goos'] == 'linux':
+                    verify_workers(archive, args.version)
                 members = [item for item in archive.getmembers() if item.name in ('sub2api', './sub2api')]
                 if len(members) != 1 or not members[0].isfile():
                     raise ValueError(f'archive must contain one regular sub2api binary: {name}')
@@ -401,6 +426,7 @@ def main():
     p.add_argument('--ref', required=True)
     p.add_argument('--simple', action='store_true')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--allow-version-mismatch', action='store_true')
     p.set_defaults(run=plan)
     p = commands.add_parser('config')
     p.add_argument('mode', choices=['build', 'publish'])
