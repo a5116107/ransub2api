@@ -7919,3 +7919,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 原位移植固定上游的用户行锁、旧版热表/归档对向回执检查与owned released终态记录，拒绝取消后的晚到预留，回滚其新claim。保留原精度、8位金额、冻结及所有权合同；无新增迁移、费率或历史补账。提交失败增加终态条件，零行更新时也不写误导失败事件，保留自研状态/事件接线。
 - 扩展原有两份集成测试和一份单测：旧版先扣/先退、并发、归档胜出回执、重复调用、另一任务冻结余额、取消后的晚到预留、原created失败与全部终态/事件保持；真实PG相关unit,integration回归66.529s退出0。仅本地资金和状态夹具，未请求媒体模型、CI或更改生产；待扣余额合并队列/团队资金与完整应用回退仍待整体接入。
 - 两轮race运行期间开始接入路径别名，Go vet读到旧文件列表与新logger，报gatewayPathAliasInfoFromContext未定义；虽测试PASS117.996s，整条exit1仍记失败。冻结源码后单轮race同范围52.756s、五包unit,integration vet均exit0，容器回收；不将输入漂移的运行记为通过。
+
+### v2.29.5 网关路径兼容与维护统计
+- 移入固定上游的路径索引/重写和原回归，在原HTTP外层规范化后进入Lifecycle及Gin；保留自研入口限制、日志脱敏、上传故障及流量接线。只对方法一致且已注册的安全v1别名补齐/折叠/清理，不改管理、SPA、Gemini beta、编码、穿越、混合版本或模型/响应子路径。认证/限流/计费链只执行一次，无重定向、重试或额外上游请求；访问日志增加不含query/body的原始路径与规则。
+- 删除上游只供测试读取的生产versionPrefix映射、计数方法和调试字符串，检查辅助移到原测试文件；运行时不再额外构建该映射。原位补真实HTTP SSE、WebSocket握手/回声、维护拒绝新流/保留旧流/恢复、别名请求体上限；两种H2C配置、真实路由401和管理路由隔离保持。
+- 初轮三包unit回归server5.091s/middleware1.549s/routes1.760s通过；终稿Windows race分别5.531s/1.284s/1.246s，无race。go vet -p 1 -tags unit,integration ./internal/repository ./internal/server ./internal/server/middleware ./internal/server/routes ./cmd/server exit0。Linux三包在断网容器实际执行，同范围及Unix信号、持久标记恢复全部PASS，末行Linux gateway and maintenance checks passed; scratch removed: True。未请求媒体/供应商模型或运行CI，不代表生产加载。
