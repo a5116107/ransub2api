@@ -7893,3 +7893,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 ## 2026-12-15 上游 v2.29.5 与自研 .9 数据库集成
 - 源码固定 ranxi2001/sub2api 7a6600958，跟踪 6289ae57a 保留原工作流，其余路径一致。自有 integration/upstream-stable 从 3771b9d37 快进到 production dab52f50e，PR #16 仍为跟踪分支预览。最初 159 个冲突文件，含 120 后端、31 前端。沿用统一集成 PR，审核前保持 production 不动。
 - 移植上游 27 个 SQL 和迁移检查。按完整文件名验证，402–409 同号不同名，保留自研 398 流量历史和 .9 全部 520 份已发布 SQL。隔离 postgres:18-alpine 空库、重复执行、锁和只读检查通过。Go overlay 用 .9 标签原 runner 与原 SQL 初始化，写入模拟流量和收据，检测 27 项待执行且日志不变，升级至 547，旧 runner 重开与新版重放后日志、样本和新增索引均符合预期。初次虚拟目录 vet 失败，改真实临时包后 TestRanSubNineUpgradeRoundTrip 6.16s、退出 0，go vet -p 1 -tags integration ./internal/repository ./migrations 退出 0。临时包、容器已回收。仅覆盖迁移层，待新队列排空与应用回退、调度计费及生产验收。
+
+### v2.29.5 在线更新的并发与状态恢复
+- 保留自有 GitHub/镜像地址及源码构建保护，合入上游更新、回退互斥与实时状态。页面跨路由恢复以只读查询为准，安装结果未知时不重发。兼容旧服务器缺少状态字段。保留托管站点独立更新限制，负载均衡控制器及页面尚待整合。
+- Windows 修复 Unix socket 测试路径过长，服务与管理处理器 48 项含子项通过，Unix 安装项在断网 Linux 容器补验。最初只读挂载阻止同目录创建临时文件，复制到容器可写目录后 TestUpdateService 28 项含子项通过，五组程序替换及四组并发场景均通过。旧回退用例补齐 Pinia 与状态响应，VersionBadge 两套 27/27，vue-tsc --noEmit、7 文件 ESLint、Go vet 通过。尚未在生产执行更新。
