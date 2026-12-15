@@ -422,8 +422,19 @@ function displayWindow(value: string | undefined) {
   return value && Number.isFinite(Date.parse(value)) ? value : t(`${prefix}.unknownUsage`)
 }
 
+function validBudget(value: MonitoringProbeBudgetSummary['settings']) {
+  return typeof value?.enabled === 'boolean' && Number.isSafeInteger(value.revision) && value.revision >= 0 &&
+    fields.every(({ key, min, max }) => Number.isInteger(value[key]) && value[key] >= min && value[key] <= max)
+}
+
+async function readBudget() {
+  const result = await adminAPI.accounts.getMonitoringProbeBudget()
+  if (!validBudget(result?.settings)) throw new Error('Invalid monitoring budget settings')
+  return result
+}
+
 function validateForm() {
-  if (fields.some(({ key, min, max }) => !Number.isInteger(form[key]) || form[key] < min || form[key] > max)) {
+  if (!validBudget(form)) {
     error.value = t(`${prefix}.invalid`)
     return false
   }
@@ -453,7 +464,7 @@ async function load() {
   loading.value = true
   error.value = notice.value = ''
   try {
-    summary.value = await adminAPI.accounts.getMonitoringProbeBudget()
+    summary.value = await readBudget()
     Object.assign(form, summary.value.settings)
     coverage.value = summary.value.coverage ?? null
     coverageKey.value = JSON.stringify(form)
@@ -479,11 +490,16 @@ async function save() {
       error.value = t(`${prefix}.capacityBlocked`)
       return
     }
-    Object.assign(form, await adminAPI.accounts.updateMonitoringProbeBudget({ ...form }))
+    const saved = await adminAPI.accounts.updateMonitoringProbeBudget({ ...form })
+    if (!validBudget(saved)) {
+      error.value = t(`${prefix}.saveFailed`)
+      return
+    }
+    Object.assign(form, saved)
     notice.value = t(`${prefix}.saved`)
     // A failed read must not turn a completed policy write into a failed save.
     try {
-      summary.value = await adminAPI.accounts.getMonitoringProbeBudget()
+      summary.value = await readBudget()
       coverage.value = summary.value.coverage ?? null
       coverageKey.value = JSON.stringify(form)
     }

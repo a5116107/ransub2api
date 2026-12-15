@@ -529,6 +529,18 @@ export default {
         monthly:     'Monthly (USD, 30d rolling)',
         placeholder: 'Unlimited',
       },
+      balanceMergeSettlement: {
+        title: 'Balance Merge Settlement',
+        description: 'Batch regular token charges to personal wallets on the main site. Nodes check these settings about every 5 seconds. File settings apply until the first change here.',
+        enabled: 'Enable merge settlement',
+        enabledHint: 'When disabled, new requests are billed individually and pending debits continue to settle.',
+        userIds: 'User IDs (optional)',
+        userIdsPlaceholder: 'Leave blank for all eligible users',
+        userIdsHint: 'When enabled, leave blank to include all eligible users, or enter IDs to limit settlement to those users. Separate IDs with commas or spaces.',
+        unavailable: 'This node did not return valid settlement settings. Reload the page or check the node version.',
+        unconfirmed: 'The server did not confirm the new balance merge policy. Reload the page and check the settings.',
+        invalidUserIds: 'Enter positive integer IDs separated by commas or spaces, or leave blank for all eligible users.'
+      },
       claudeCode: {
         title: 'Claude Code Settings',
         description: 'Control Claude Code client access requirements',

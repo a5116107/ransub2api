@@ -14,6 +14,15 @@ function translate(messages: unknown, key: string): string {
 }
 
 describe('settings feature search', () => {
+  it('locates the balance merge policy in the gateway tab in both locales', () => {
+    for (const [locale, messages, query] of [['zh', zh, '余额合并结算'], ['en', en, 'balance merge settlement']] as const) {
+      const entries = buildFeatureSearchEntries(withSettingsSearch([
+        { path: '/admin/settings', label: 'Settings' }
+      ], key => translate(messages, key), locale))
+      expect(searchFeatures(entries, query).some(item => item.path === '/admin/settings?tab=gateway#settings-section-balance-merge-settlement')).toBe(true)
+    }
+  })
+
   it('finds risk switches in both languages even when the business page is absent', () => {
     for (const [locale, messages, queries] of [
       ['zh', zh, ['风控', 'cyber', '会话自动屏蔽', '屏蔽时长', '严格要求明确会话身份']],

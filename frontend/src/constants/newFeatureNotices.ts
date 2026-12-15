@@ -7,6 +7,7 @@ export const NEW_FEATURE_NOTICES = {
   loadBalancer: 'current-site-load-balancer-controller-v1',
   loadBalancerWorkerManagement: 'load-balancer-web-maintenance-v1',
   loadBalancerForceUpgrade: 'load-balancer-force-upgrade-initial-announcement',
+  balanceMergeSettlement: 'balance-merge-settlement-v1',
   balanceForecast: 'balance-exhaustion-forecast-initial-announcement',
   apiKeyMultiGroupPolicy: 'api-key-multi-group-policy-v1',
   monitorV3ComponentModels: 'channel-monitor-v3-component-models',

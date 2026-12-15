@@ -1033,6 +1033,98 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  describe("balance merge settlement", () => {
+    const ids = '[data-testid="balance-merge-settlement-user-ids"]';
+    const toggle = '[data-testid="balance-merge-settlement-toggle"]';
+    const initial = { balance_merge_settlement_enabled: false, balance_merge_settlement_user_ids: [41, 42] };
+
+    async function save(wrapper: ReturnType<typeof mountView>) {
+      await wrapper.get("form").trigger("submit");
+      await flushPromises();
+    }
+
+    it("only sends an edited policy, confirms the saved values and supports explicit clearing", async () => {
+      let stored = { ...baseSettingsResponse, ...initial };
+      getSettings.mockImplementation(async () => ({ ...stored }));
+      updateSettings.mockImplementation(async (payload) => (stored = { ...stored, ...payload }));
+      const wrapper = mountView();
+      await flushPromises();
+      await openGatewayTab(wrapper);
+      expect(wrapper.get<HTMLInputElement>(ids).element.value).toBe("41, 42");
+      await wrapper.get(ids).setValue("41， 042 41");
+      await save(wrapper);
+      expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("balance_merge_settlement_enabled");
+      expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("balance_merge_settlement_user_ids");
+      await wrapper.get(toggle).setValue(true);
+      await wrapper.get(ids).setValue("45，42 45");
+      await save(wrapper);
+      expect(updateSettings.mock.calls[1]?.[0]).toMatchObject({
+        balance_merge_settlement_enabled: true, balance_merge_settlement_user_ids: [45, 42],
+      });
+      expect(wrapper.get<HTMLInputElement>(ids).element.value).toBe("45, 42");
+      await save(wrapper);
+      expect(updateSettings.mock.calls[2]?.[0]).not.toHaveProperty("balance_merge_settlement_user_ids");
+      wrapper.unmount();
+      const reopened = mountView();
+      await flushPromises();
+      expect(reopened.get<HTMLInputElement>(ids).element.value).toBe("45, 42");
+      await reopened.get(ids).setValue("");
+      await save(reopened);
+      expect(updateSettings.mock.calls[3]?.[0]).toMatchObject({
+        balance_merge_settlement_enabled: true, balance_merge_settlement_user_ids: [],
+      });
+      await reopened.get(toggle).setValue(false);
+      await save(reopened);
+      expect(updateSettings.mock.calls[4]?.[0]).toMatchObject({
+        balance_merge_settlement_enabled: false, balance_merge_settlement_user_ids: [],
+      });
+      reopened.unmount();
+    });
+
+    it("rejects malformed IDs without broadening the scope or losing the draft", async () => {
+      getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ...initial });
+      const wrapper = mountView();
+      await flushPromises();
+      await wrapper.get(toggle).setValue(true);
+      for (const text of [",，", "41 -7", "0", "1.1", "2e4", "9007199254740993"]) {
+        await wrapper.get(ids).setValue(text);
+        await save(wrapper);
+        expect(updateSettings).not.toHaveBeenCalled();
+        expect(showError).toHaveBeenLastCalledWith("admin.settings.balanceMergeSettlement.invalidUserIds");
+        expect(wrapper.get<HTMLInputElement>(ids).element.value).toBe(text);
+      }
+      wrapper.unmount();
+    });
+
+    it.each([{}, { balance_merge_settlement_enabled: true }, { ...initial, balance_merge_settlement_user_ids: [0] }])(
+      "omits both fields on nodes without a complete editable policy %o", async policy => {
+        getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ...policy });
+        const wrapper = mountView();
+        await flushPromises();
+        expect(wrapper.find(toggle).exists()).toBe(false);
+        expect(wrapper.find(ids).exists()).toBe(false);
+        expect(wrapper.text()).toContain("admin.settings.balanceMergeSettlement.unavailable");
+        await save(wrapper);
+        expect(updateSettings).toHaveBeenCalledTimes(1);
+        expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("balance_merge_settlement_enabled");
+        expect(updateSettings.mock.calls[0]?.[0]).not.toHaveProperty("balance_merge_settlement_user_ids");
+        wrapper.unmount();
+      },
+    );
+
+    it.each([{}, initial])("does not claim success when the server fails to confirm an edit %o", async reply => {
+      getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ...initial });
+      updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse, ...reply });
+      const wrapper = mountView();
+      await flushPromises();
+      await wrapper.get(toggle).setValue(true);
+      await save(wrapper);
+      expect(showError).toHaveBeenCalledWith("admin.settings.balanceMergeSettlement.unconfirmed");
+      expect(showSuccess).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
+  });
+
   it("leaves the monitor mode alone unless it was changed here", async () => {
     getSettings.mockResolvedValueOnce({ ...baseSettingsResponse, channel_monitor_enabled: true, channel_monitor_mode: "v3" });
     const wrapper = mountView();
