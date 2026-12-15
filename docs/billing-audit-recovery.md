@@ -12,6 +12,16 @@ receipt, committed with the money operation. Capture and release are mutually
 exclusive even when another job has enough money in the user's frozen pool.
 Free jobs retain their zero-money behavior. Existing holds are not backfilled.
 
+Legacy finalization takes the same user lock before reading hot or archived
+claims, so capture and refund cannot both spend pooled frozen funds. A release
+committed before reservation is terminal: later reservation is rejected. New
+owned holds retain a zero-money released record for that case. Late submission
+failures preserve completed, failed, cancelled and output-deleted jobs and do not
+append a failure event when the terminal update was ignored. Exact replays still
+use their original receipt and do not move money again. These protections add no
+historical hold or money reconciliation; older financial writers still require
+the admission stop and drain described below before upgrade or rollback.
+
 A legacy amount with more than eight places cannot execute a new money change.
 A retry first makes a read-only hot/archive receipt check using the original
 operation ID, key, owner, batch, amounts and payload fingerprint. An exact match

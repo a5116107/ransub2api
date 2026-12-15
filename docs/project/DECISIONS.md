@@ -7913,3 +7913,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 新增 -lb-capabilities 无业务依赖输出协议/版本/提交，并在连接前拒绝与迁移/setup/版本等操作混用。Windows server 回归7.193s、handler4.889s、CLI5.350s均通过；断网Linux容器实际发送信号、保留本地HTTP SSE并恢复接流、启动恢复标记和CLI互斥均通过。临时Linux测试程序目录已回收。go vet -p 1 -tags integration ./cmd/server ./internal/server ./internal/handler ./internal/server/middleware 退出0。
 - 同源并发检查 go test -race -p 1 ./internal/server ./internal/handler -run '^Test(Maintenance|BusinessTraffic|AcceptedBusiness|HealthReports|Lifecycle|AsyncImage)' -count=1 退出0：server5.439s、handler3.264s，无race报告。
 - 本项只闭合维护协议与已接纳后台任务保存，不代替计费合并队列的独立排空、完整应用回退、多节点混版或生产验收。生产仍 .9，集成分支验证通过后再统一审核与发行。
+
+### v2.29.5 资金预留取消与旧版终结竞争
+- 原源码隔离PG实测三类反例：v0/v1/v2先释放再预留均错误成功；v0/v1扣款/退款顺序与并发均两次成功；迟到提交失败覆盖completed/failed/cancelled/output_deleted。初始三个测试组退出1（24.056s），13个失败子例，正常created转failed仍通过，数据库与Redis容器均已回收。
+- 原位移植固定上游的用户行锁、旧版热表/归档对向回执检查与owned released终态记录，拒绝取消后的晚到预留，回滚其新claim。保留原精度、8位金额、冻结及所有权合同；无新增迁移、费率或历史补账。提交失败增加终态条件，零行更新时也不写误导失败事件，保留自研状态/事件接线。
+- 扩展原有两份集成测试和一份单测：旧版先扣/先退、并发、归档胜出回执、重复调用、另一任务冻结余额、取消后的晚到预留、原created失败与全部终态/事件保持；真实PG相关unit,integration回归66.529s退出0。仅本地资金和状态夹具，未请求媒体模型、CI或更改生产；待扣余额合并队列/团队资金与完整应用回退仍待整体接入。
+- 两轮race运行期间开始接入路径别名，Go vet读到旧文件列表与新logger，报gatewayPathAliasInfoFromContext未定义；虽测试PASS117.996s，整条exit1仍记失败。冻结源码后单轮race同范围52.756s、五包unit,integration vet均exit0，容器回收；不将输入漂移的运行记为通过。
