@@ -2843,12 +2843,9 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
 }
 
 // selectAccountWithScheduler wraps selectAccountWithSchedulerOnce with a
-// fail-open second pass for the proxy stream circuit (#5056): when the only
-// reason no account is available is that every candidate sits behind a
-// quarantined proxy, the quarantine must degrade to a preference instead of
-// zeroing out capacity. The retry re-runs the exact same selection with the
-// quarantine checks bypassed, so healthy proxies always win the first pass
-// and quarantined ones only serve when nothing else can.
+// fail-open second pass for the proxy stream circuit (#5056). If all
+// eligible account and proxy pairs are quarantined, retry selection once
+// without the circuit preference. All other eligibility gates still apply.
 func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	ctx context.Context,
 	groupID *int64,
@@ -2875,11 +2872,11 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	if NormalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI {
 		return selection, decision, err
 	}
-	blocked := s.getOpenAIProxyStreamCircuit().activeBlockCount(time.Now())
+	blocked, proxies := s.getOpenAIProxyStreamCircuit().activeBlockCounts(time.Now())
 	if blocked == 0 {
 		return selection, decision, err
 	}
-	s.logOpenAIProxyStreamQuarantineFailOpen(requestedModel, blocked)
+	s.logOpenAIProxyStreamQuarantineFailOpen(requestedModel, blocked, proxies)
 	return s.selectAccountWithSchedulerOnce(withOpenAIProxyStreamQuarantineBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 }
 

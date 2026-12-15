@@ -7948,3 +7948,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - `add_numbers_v1` 原检测只核实参数完成事件、拼接文本及末帧，冲突分片和跨消息拼接都可误报通过。复核时又实测推理项错位、错号、复用工具编号及重复结束四例均出现 expected fail / actual pass。原解析器改为按最终输出位置、编号和调用关联检查已出现的事件，拒绝乱序、重复、错误类型与矛盾参数/答案。保留前置推理项与省略参数增量的旧线路，仍须参数完成、第二轮实际文本和各自末帧。只回填对应工具结果，历史不持久化调用内容。
 - 冲突总量、重复字段、无效缓存量保留可确认的分项。首轮用量不全延期且不发第二轮，末轮用量不全保持未判定。预算、取消、线路变化和下游零计费沿用既有边界。Windows `go test -p 1 -tags unit ./internal/service -run '^TestToolCall' -count=1 -timeout=2m` 1.561s，`-race` 同包 `^Test(ToolCall|QualityMeasurementRoute|MonitoringProbeBudgetActualUsage)` 1.525s。`go test -p 1 -tags unit,integration ./internal/repository -run '^TestToolCallScheduledHTTPPostgresBudgetAndRecovery$' -count=1 -timeout=5m -v` 127.937s 通过。隔离 HTTP/PG/Redis 中最新失败、未判定和恢复依次覆盖旧证据，来源预演与管理详情相符，读操作零发出，过期撤证通过。两包 `go vet -p 1 -tags unit,integration` 退出0，容器已回收。
 - 限定本地固定工具行为，真实供应商、函数指纹、身份及自动准入仍各自待证。无迁移，回退本次代码保留原计划与历史。生产未变，原28项20完成/8进行中。
+
+### 2026-12-16 U7–10 账号与实际出口的断流隔离
+- 固定上游 `7a6600958` 内的 `27a3b1acd`。旧逻辑在一个账号断流后把共享代理的健康账号也送往备用出口，回归实测两次都选备用。现按账号和实际出口共同统计，主备链、原生和透传共用。保留自研实际请求证据、直连、票据绑定、未发出判定与备用链上限。候选耗尽只放宽断流偏好。`blocked_proxies` 仍按不同代理计数，另记 `blocked_account_proxy_pairs`。
+- 短隔离期结束后首个在途失败误用旧计数已复现，改为重新计数。Windows `go test -p 1 -tags unit ./internal/service -run '^Test(RuntimeProxy|ResolveRuntimeProxy|BoundTicketPins|CloneUpstreamRequestForRetry|QuarantineFallback|OpenAIProxy|OpenAIStreaming.*(Disconnect|Quarantine)|LegacySchedulerDecision|OpenAIGatewayService_SelectAccountWithScheduler_)' -count=1 -timeout=3m` 1.539s，含真实本地两次连接拒绝仅一次 POST。相同范围 `-race` 1.410s。完整配置 2.630s，两包 `go vet -p 1 -tags unit`、gofmt 及差异检查通过。
+- 仅进程内故障状态，无迁移。回退代码并重启会清空观察，恢复旧隔离粒度。生产未变。上游无账号诊断另行核对自研限流及分组证据。
