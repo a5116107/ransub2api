@@ -45,6 +45,9 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 	defer func() {
 		recordForwardTimingOutcome(ctx, c, forwardResult != nil && forwardResult.ClientDisconnect, forwardErr)
 	}()
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, ErrAPIKeyPrimaryGroupRequired
+	}
 	if account.gatewayProtocolsPending() {
 		return s.forwardGatewayGemini(ctx, c, account, originalModel, action, stream, body)
 	}

@@ -31,6 +31,9 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	body []byte,
 ) (result *ForwardResult, err error) {
 	defer func() { recordForwardTimingOutcome(ctx, c, result != nil && result.ClientDisconnect, err) }()
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, ErrAPIKeyPrimaryGroupRequired
+	}
 	if err := CheckUpstreamModeration(ctx, c, account); err != nil {
 		return nil, err
 	}

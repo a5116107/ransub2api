@@ -22,6 +22,7 @@ func modelAvailabilityDiagnosisKey(ctx context.Context, platform, model string, 
 	source, _ := CompositeRouteSourceFromContext(ctx)
 	publicModel, _ := RequestedPublicModelFromContext(ctx)
 	thinking, hasThinking := ThinkingEnabledFromContext(ctx)
+	primary, _ := primaryOnlyGroupFromContext(ctx)
 	if len(platform)+len(model)+len(source)+len(publicModel) > modelAvailabilityDiagnosisMaxKeyBytes {
 		return ""
 	}
@@ -33,7 +34,7 @@ func modelAvailabilityDiagnosisKey(ctx context.Context, platform, model string, 
 	}
 	return strings.Join([]string{
 		strconv.Quote(platform), strconv.Quote(model), strconv.Quote(source), strconv.Quote(publicModel),
-		group(queryGroupID), group(requestGroupID), strconv.FormatBool(includeGrouped),
+		group(queryGroupID), group(requestGroupID), strconv.FormatBool(includeGrouped), strconv.FormatInt(primary, 10),
 		strconv.FormatBool(hasThinking), strconv.FormatBool(thinking),
 	}, "|")
 }

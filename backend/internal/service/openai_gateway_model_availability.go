@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"time"
-
-	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
 // DiagnoseModelAvailabilityForPlatform reports whether the requested model
@@ -38,8 +36,14 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	// A canceled caller may reuse its group storage before the shared lookup exits.
 	groupID = cloneInt64Ptr(groupID)
 	queryGroupID := groupID
+	if primary, restricted := primaryOnlyGroupFromContext(ctx); restricted {
+		if groupID != nil && *groupID != primary {
+			return ModelAvailabilityDiagnosis{Complete: true}
+		}
+		queryGroupID = &primary
+	}
 	includeGrouped := false
-	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+	if simpleModeAccountScope(ctx, s.cfg) {
 		queryGroupID = nil
 		includeGrouped = true
 	}
@@ -58,6 +62,9 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		diag := ModelAvailabilityDiagnosis{Complete: true}
 		now := time.Now()
 		for i := range accounts {
+			if !accountAllowedByAPIKeyGroup(ctx, &accounts[i]) {
+				continue
+			}
 			ownsModel := accountOwnsCompositeModel(ctx, &accounts[i])
 			if ownsModel && isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
 				diag.HasRetiredSubscriptionModel = true

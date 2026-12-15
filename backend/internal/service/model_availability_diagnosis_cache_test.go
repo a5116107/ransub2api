@@ -314,3 +314,30 @@ func TestModelAvailabilityDiagnosisCanceledLeader(t *testing.T) {
 		})
 	}
 }
+
+func TestModelAvailabilityDiagnosisCacheSeparatesPrimaryConstraint(t *testing.T) {
+	for _, generic := range []bool{false, true} {
+		for _, restrictedFirst := range []bool{false, true} {
+			repo, id := newCountingModelAvailabilityRepo()
+			// A stale query result outside the primary group must be rechecked.
+			repo.listPlatformFunc = func(context.Context, string) ([]Account, error) {
+				return []Account{issue1081RoutingAccount(5, id+1, 1)}, nil
+			}
+			var svc ModelAvailabilityDiagnoser = &OpenAIGatewayService{accountRepo: repo}
+			if generic {
+				svc = &GatewayService{accountRepo: repo}
+			}
+			for _, restricted := range []bool{restrictedFirst, !restrictedFirst, restrictedFirst} {
+				ctx := context.Background()
+				if restricted {
+					ctx = WithAPIKeyGroupConstraint(ctx, &APIKey{primaryOnlyGroupID: id})
+				}
+				diag := svc.DiagnoseModelAvailabilityForPlatform(ctx, &id, issue1081RoutingModel, PlatformOpenAI)
+				require.True(t, diag.Complete)
+				require.Equal(t, !restricted, diag.HasAccountsInPool)
+				require.Equal(t, !restricted, diag.HasModelSupport)
+			}
+			require.Equal(t, int64(2), repo.calls.Load())
+		}
+	}
+}
