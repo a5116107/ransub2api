@@ -84,6 +84,29 @@ func TestSchedulerCacheUpdateLastUsedClearsUnencodablePayload(t *testing.T) {
 	require.Nil(t, cached)
 }
 
+func TestSchedulerCacheOpenAIPoolWeightSurvivesRefresh(t *testing.T) {
+	ctx := context.Background()
+	cache := newSchedulerCacheUnit(t)
+	bucket := service.SchedulerBucket{GroupID: 21, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}
+	account := service.Account{ID: 721, GroupIDs: []int64{21}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Extra: map[string]any{"private_test_note": "not needed for selection"}}
+	for _, want := range []int{1, 3, 1} {
+		if want == 1 {
+			delete(account.Extra, service.OpenAIPoolWeightExtraKey)
+		} else {
+			account.Extra[service.OpenAIPoolWeightExtraKey] = want
+		}
+		token, err := cache.CaptureBucketWriteToken(ctx, bucket)
+		require.NoError(t, err)
+		require.NoError(t, cache.SetSnapshot(ctx, bucket, token, []service.Account{account}))
+		projected, hit, err := cache.GetSnapshotValues(ctx, bucket)
+		require.NoError(t, err)
+		require.True(t, hit)
+		require.Len(t, projected, 1)
+		require.NotContains(t, projected[0].Extra, "private_test_note")
+		require.Equal(t, want, projected[0].OpenAIPoolWeight())
+	}
+}
+
 func TestSchedulerCacheSnapshotAccountIDReusePreservesPayloadAndMembers(t *testing.T) {
 	ctx := context.Background()
 	cache, _ := newSchedulerCacheUnitWithRedis(t)
