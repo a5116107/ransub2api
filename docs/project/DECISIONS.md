@@ -7943,3 +7943,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - `/admin/load-balancer` 属于 `a5116107/ransub2api` 自有管理面，发行源固定为该仓库的稳定发行和已校验资产；不安装官方上游或集成分支源码。现有 GitHub 在线更新流程保持不变。
 - 页面只管理当前站点固定清单。未登记 controller 时仅显示接入说明，不创建节点、不改变流量。生产继续保持 Docker 单节点 `2.25.5-ransub.9`，合成 controller fixture 不代表生产多节点验收。
 - 已覆盖 8 组中英/明暗/窄屏矩阵、40 个流程及键盘导航、观测失效、最后健康节点、重复提交和未知结果复用任务 ID 保护；生产真实多节点登记、跨节点排空切换、团队代理/租约/调度整合仍开放。
+
+### 2026-12-16 D7.4-C1.2 固定工具两轮流式证据校验
+- `add_numbers_v1` 原检测只核实参数完成事件、拼接文本及末帧，冲突分片和跨消息拼接都可误报通过。复核时又实测推理项错位、错号、复用工具编号及重复结束四例均出现 expected fail / actual pass。原解析器改为按最终输出位置、编号和调用关联检查已出现的事件，拒绝乱序、重复、错误类型与矛盾参数/答案。保留前置推理项与省略参数增量的旧线路，仍须参数完成、第二轮实际文本和各自末帧。只回填对应工具结果，历史不持久化调用内容。
+- 冲突总量、重复字段、无效缓存量保留可确认的分项。首轮用量不全延期且不发第二轮，末轮用量不全保持未判定。预算、取消、线路变化和下游零计费沿用既有边界。Windows `go test -p 1 -tags unit ./internal/service -run '^TestToolCall' -count=1 -timeout=2m` 1.561s，`-race` 同包 `^Test(ToolCall|QualityMeasurementRoute|MonitoringProbeBudgetActualUsage)` 1.525s。`go test -p 1 -tags unit,integration ./internal/repository -run '^TestToolCallScheduledHTTPPostgresBudgetAndRecovery$' -count=1 -timeout=5m -v` 127.937s 通过。隔离 HTTP/PG/Redis 中最新失败、未判定和恢复依次覆盖旧证据，来源预演与管理详情相符，读操作零发出，过期撤证通过。两包 `go vet -p 1 -tags unit,integration` 退出0，容器已回收。
+- 限定本地固定工具行为，真实供应商、函数指纹、身份及自动准入仍各自待证。无迁移，回退本次代码保留原计划与历史。生产未变，原28项20完成/8进行中。
