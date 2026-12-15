@@ -109,7 +109,7 @@ func (r *usageBillingRepository) applyStagedUsageBillingBatch(ctx context.Contex
 				continue
 			}
 			cmd := cmds[i]
-			if err := insertUsageBillingQuote(ctx, tx, cmd); err != nil {
+			if err := insertUsageBillingQuote(ctx, tx, cmd, false); err != nil {
 				return nil, err
 			}
 			if err := execUsageLogInsertNoResult(ctx, tx, prepareUsageLogInsert(&row.recovered.Event.Usage)); err != nil {

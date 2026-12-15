@@ -30,6 +30,8 @@ type CustomEndpoint struct {
 
 // SystemSettings represents the admin settings API response payload.
 type SystemSettings struct {
+	BalanceMergeSettlementEnabled       bool                            `json:"balance_merge_settlement_enabled"`
+	BalanceMergeSettlementUserIDs       []int64                         `json:"balance_merge_settlement_user_ids"`
 	OpenAICodexTicketHarvestScope       service.CodexTicketHarvestScope `json:"openai_codex_ticket_harvest_scope"`
 	OpenAICodexTicketStrictResponse     bool                            `json:"openai_codex_ticket_strict_response,omitempty"`
 	OpenAICodexTicketCandyObservation   bool                            `json:"openai_codex_ticket_candy_observation"`

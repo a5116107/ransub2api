@@ -7930,3 +7930,11 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 原位采用上游有效余额读取、独立钱包锁后重读、退款全额/部分扣减、删除待扣冲突和自动授信CanRecover口径。保留自研所有权/回执/精度与外部事务。非强制退款遇执行时短缺先于支付中止，旧仓储部分扣减归还失败仍写原审计，强制退款只扣有效余额；退避事件不释放资金。
 - PostgreSQL资金相关unit,integration回归60.467s通过；加入外部事务回滚与删除恢复后race68.182s通过，含等待结算提交后重读、退款/冻结并发。退款服务unit2.079s、race15.520s通过，覆盖准备/执行/渠道零调用、旧实现回滚/回滚失败与强制部分扣减；go vet -p 1 -tags unit,integration ./internal/repository ./internal/service exit0。隔离私库退出断言与容器回收通过。
 - 旧.7发布、查询及夹具历史保存在此前DECISIONS，当前生产仍.9。此提交仅闭合资金消费者保护，无新迁移、不启用队列或生产开关；队列生产/消费、团队代理资金及完整应用回退仍按原验收开放。
+
+### v2.29.5 个人钱包待扣队列与关闭恢复
+- 沿固定上游419及原事务接入个人普通Token待扣、128分片、单事务选主/批量清算、保存点隔离与退避，默认关闭。去重/报价/用量/配额/待扣同事务；消费者实扣时才写付款证明，不重放Redis余额差量或提前发送扣款通知。原Apply/ApplyBatch及旧journal维持同步，团队Key/分站由DB排除；团队/代理/租约DTO整体尚未整合，后续须保留其命令快照围栏。无新迁移、真实供应商请求或生产变更。
+- 准入/在途读有效余额、退款/冻结/删除/恢复与待扣同口径；原授信逐事件检查阈值与上限，已发授信不二次相加。消费者和旧恢复共用原pool退出边界，journal退役不停止待扣；关闭/缩名单/重启仍排空，扫描失败恢复前权威读取，设置失败保留上一写入策略。通知复用原偏好/冷却/并发并按Key+请求派生去重，同笔不重发、同日新越阈可提醒；保留自研forecast。
+- 首次定向检查暴露 service 测试错误引用不存在的siteThemeRepoStub，以及管理设置遗漏字段会写入balance_merge_settlement_enabled。原失败均保留；复用settingPublicRepoStub、unit构建标签，两个指针逐项加省略保护，不改变其他安全指针的原重规范合同。补配置默认/名单/加载、单字段和null/重复ID、config fallback保留、缓存失效与有效余额/在途拒绝回归；移除多余quote写入包装并改全部调用。
+- 终稿 `go test -p 1 -tags unit,integration ./internal/repository -run '^Test(BalanceSettlement|PendingWallet|ReserveUsageBillingBatchImageBalance|BatchImage(Money|OwnedMoney|SameTask|ReleaseBeforeReserve|LegacyTerminal)|LegacyBatchReceipts|LegacyCapture|UsageBilling(Delivery|Recovery|RepositoryApplyBatch|Admission))' -count=1 -timeout=5m` exit0，159.427s；PG热点32请求/双消费者/异常回滚、257事件、DB团队/分站排除、同步/旧路、扫描失败与冷重启恢复、授信跨越/上限和三路资金竞争通过。`go test -race -p 1 -tags unit,integration ./internal/repository -run '^Test(BalanceSettlement|PendingWallet)' -count=1 -timeout=5m` exit0，121.967s，无race。每个fixture清除私库并断言共享数据未变，测试容器已回收。
+- service/admin同范围unit2.087s/1.624s，race18.714s/1.299s；完整config3.099s、cmd/server3.916s通过。`go vet -p 1 -tags unit,integration ./internal/repository ./internal/service ./internal/handler/admin ./internal/config ./cmd/server` exit0。前端仅同步可选API类型以兼容仍运行的.9，vue-tsc --noEmit、4文件25测和该文件ESLint --max-warnings=0通过，未改页面外观。git diff --check通过，新TODO/FIXME/XXX=0，无CI、媒体/支付请求。
+- 本项本地闭合，原28项20done/8进行中保持。集成分支交付不等于完整上游整合或生产启用；团队代理/调度/UI及多节点排空、完整应用回退、审核发行和原生产联合验收继续开放。生产维持.9；回退条件与操作说明在原billing-audit-recovery/durable-billing-batches及balance-merge-settlement内更新。

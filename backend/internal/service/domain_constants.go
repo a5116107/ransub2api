@@ -853,3 +853,8 @@ const SettingKeyUsageShowCacheRateToUsers = "usage_show_cache_rate_to_users"
 // records. Default false. Admins always see it. This does not change billing
 // or the client-facing model rewritten into gateway responses.
 const SettingKeyUsageShowUpstreamResponseModelToUsers = "usage_show_upstream_response_model_to_users"
+
+const (
+	SettingKeyBalanceMergeSettlementEnabled = "balance_merge_settlement_enabled"
+	SettingKeyBalanceMergeSettlementUserIDs = "balance_merge_settlement_user_ids"
+)

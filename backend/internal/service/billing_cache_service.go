@@ -106,6 +106,7 @@ type subscriptionCacheInvalidationPubSub interface {
 // BillingCacheService 计费缓存服务
 // 负责余额和订阅数据的缓存管理，提供高性能的计费资格检查
 type BillingCacheService struct {
+	settlements              *balanceSettlements
 	autoCredit               AutoCreditRepository
 	autoCreditStop           chan struct{}
 	balanceRejectionNotifier BalanceRejectionNotifier
@@ -317,6 +318,9 @@ func (s *BillingCacheService) logCacheWriteDrop(task cacheWriteTask, reason stri
 
 // GetUserBalance 获取用户余额（优先从缓存读取）
 func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) (float64, error) {
+	if s.settlements.tracks(userID) {
+		return s.settlements.store.EffectiveBillingBalance(ctx, userID)
+	}
 	if s.autoCredit != nil {
 		balance, err := s.autoCredit.CreditUserBalance(ctx, userID)
 		if err != nil {
@@ -1050,6 +1054,9 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, user 
 
 	if s.balanceBelowEligibilityThreshold(balance) {
 		if s.autoCredit != nil && user.IsActive() {
+			if s.settlements.tracks(userID) {
+				s.settleBeforeCredit(ctx, userID)
+			}
 			var result *AutoCreditResult
 			var recoveryErr error
 			if len(keys) > 0 && keys[0] != nil {
@@ -1071,7 +1078,14 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, user 
 			if recoveryErr != nil {
 				return ErrBillingServiceUnavailable.WithCause(recoveryErr)
 			}
-			if fresh.IsActive() && !s.balanceBelowEligibilityThreshold(fresh.Balance) {
+			available := fresh.Balance
+			if s.settlements.tracks(userID) {
+				available, recoveryErr = s.GetUserBalance(ctx, userID)
+				if recoveryErr != nil {
+					return ErrBillingServiceUnavailable.WithCause(recoveryErr)
+				}
+			}
+			if fresh.IsActive() && !s.balanceBelowEligibilityThreshold(available) {
 				return nil
 			}
 		}

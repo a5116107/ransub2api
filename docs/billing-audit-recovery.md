@@ -101,6 +101,17 @@ A rollback build must understand those states, or a separate, explicitly
 authorized reconciliation/drain plan must be reviewed. No command in this PR
 merges historical money or projections into a legacy ledger.
 
+Personal token receipts may also use the opt-in [balance settlement queue](balance-merge-settlement.md).
+Canonical usage, quote, quotas and pending debit commit together; `wallet_debit`
+and its payer remain absent until the consumer actually debits the wallet.
+Admission and in-flight reservations use wallet balance less all pending debits,
+including retries. Refunds, freezes and deletion must respect that same amount.
+Disabling or narrowing the write policy leaves recovery enabled. Before any old
+binary is restored, stop new queue writes on every node and drain both pending
+settlements and in-flight work; this is additional to the ledger and journal
+compatibility requirements above. Never delete pending entries to make a queue
+appear drained or repeat the upstream request to recover a missing receipt.
+
 Quota window starts retain precise administrative reset cutoffs. Day/week
 delivery uses the later of that cutoff and the natural boundary; an event before
 the cutoff contributes zero to that window, even if it is the first projection

@@ -25,6 +25,8 @@ import (
 
 // UpdateSettingsRequest 更新设置请求
 type UpdateSettingsRequest struct {
+	BalanceMergeSettlementEnabled     *bool                            `json:"balance_merge_settlement_enabled"`
+	BalanceMergeSettlementUserIDs     *[]int64                         `json:"balance_merge_settlement_user_ids"`
 	ExcelBPSEnabled                   *bool                            `json:"excel_bps_enabled"`
 	OpenAICodexTicketHarvestScope     *service.CodexTicketHarvestScope `json:"openai_codex_ticket_harvest_scope"`
 	OpenAICodexTicketStrictResponse   *bool                            `json:"openai_codex_ticket_strict_response"`
@@ -637,6 +639,21 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+	// Omitted fields keep their source of truth, including config-file fallback.
+	if req.BalanceMergeSettlementEnabled == nil {
+		omitted[service.SettingKeyBalanceMergeSettlementEnabled] = struct{}{}
+	}
+	if req.BalanceMergeSettlementUserIDs == nil {
+		omitted[service.SettingKeyBalanceMergeSettlementUserIDs] = struct{}{}
+	}
+	if _, sent := sentFields[service.SettingKeyBalanceMergeSettlementUserIDs]; sent && req.BalanceMergeSettlementUserIDs == nil {
+		response.BadRequest(c, "balance_merge_settlement_user_ids must be a JSON array")
+		return
+	}
+	if _, sent := sentFields[service.SettingKeyBalanceMergeSettlementEnabled]; sent && req.BalanceMergeSettlementEnabled == nil {
+		response.BadRequest(c, "balance_merge_settlement_enabled must be a boolean")
+		return
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
@@ -2000,6 +2017,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.OpsQueryModeDefault
 		}(),
+		BalanceMergeSettlementEnabled: func() bool {
+			if req.BalanceMergeSettlementEnabled != nil {
+				return *req.BalanceMergeSettlementEnabled
+			}
+			return previousSettings.BalanceMergeSettlementEnabled
+		}(),
+		BalanceMergeSettlementUserIDs: func() []int64 {
+			if req.BalanceMergeSettlementUserIDs != nil {
+				return *req.BalanceMergeSettlementUserIDs
+			}
+			return previousSettings.BalanceMergeSettlementUserIDs
+		}(),
 		OpsMetricsIntervalSeconds: func() int {
 			if req.OpsMetricsIntervalSeconds != nil {
 				return *req.OpsMetricsIntervalSeconds
@@ -2791,6 +2820,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		OpsRealtimeMonitoringEnabled:                           updatedSettings.OpsRealtimeMonitoringEnabled,
 		OpsQueryModeDefault:                                    updatedSettings.OpsQueryModeDefault,
 		OpsMetricsIntervalSeconds:                              updatedSettings.OpsMetricsIntervalSeconds,
+		BalanceMergeSettlementEnabled:                          updatedSettings.BalanceMergeSettlementEnabled,
+		BalanceMergeSettlementUserIDs:                          updatedSettings.BalanceMergeSettlementUserIDs,
 		MinClaudeCodeVersion:                                   updatedSettings.MinClaudeCodeVersion,
 		MaxClaudeCodeVersion:                                   updatedSettings.MaxClaudeCodeVersion,
 		AllowUngroupedKeyScheduling:                            updatedSettings.AllowUngroupedKeyScheduling,

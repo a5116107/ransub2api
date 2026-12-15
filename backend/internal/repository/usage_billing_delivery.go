@@ -242,7 +242,7 @@ func (r *usageBillingRepository) applyStagedUsageBillingOne(ctx context.Context,
 	if err = r.applyUsageBillingEffects(ctx, tx, cmd, &recovered.Result); err != nil {
 		return nil, err
 	}
-	if err = insertUsageBillingQuote(ctx, tx, cmd); err != nil {
+	if err = insertUsageBillingQuote(ctx, tx, cmd, false); err != nil {
 		return nil, err
 	}
 	if err = execUsageLogInsertNoResult(ctx, tx, prepareUsageLogInsert(&recovered.Event.Usage)); err != nil {

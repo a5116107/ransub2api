@@ -12,6 +12,8 @@ func firstNonEmpty(values ...string) string {
 }
 
 type SystemSettings struct {
+	BalanceMergeSettlementEnabled       bool
+	BalanceMergeSettlementUserIDs       []int64
 	BalanceForecastEnabled              bool
 	BalanceForecastThresholdHours       float64
 	BalanceForecastMaxNotifications     int
