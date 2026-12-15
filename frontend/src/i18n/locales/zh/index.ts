@@ -1,4 +1,5 @@
 import traffic from './traffic'
+import loadBalancer from './loadBalancer'
 import tokenGuard from './tokenGuard'
 import imageUsage from './imageUsage'
 import coupon from './coupon'
@@ -46,6 +47,7 @@ import latencyObservability from './latencyObservability'
 import autoConfig from './autoConfig'
 
 export default {
+  loadBalancer,
   traffic,
   tokenGuard,
   imageUsage,

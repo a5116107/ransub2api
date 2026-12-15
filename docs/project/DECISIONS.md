@@ -7938,3 +7938,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 终稿 `go test -p 1 -tags unit,integration ./internal/repository -run '^Test(BalanceSettlement|PendingWallet|ReserveUsageBillingBatchImageBalance|BatchImage(Money|OwnedMoney|SameTask|ReleaseBeforeReserve|LegacyTerminal)|LegacyBatchReceipts|LegacyCapture|UsageBilling(Delivery|Recovery|RepositoryApplyBatch|Admission))' -count=1 -timeout=5m` exit0，159.427s；PG热点32请求/双消费者/异常回滚、257事件、DB团队/分站排除、同步/旧路、扫描失败与冷重启恢复、授信跨越/上限和三路资金竞争通过。`go test -race -p 1 -tags unit,integration ./internal/repository -run '^Test(BalanceSettlement|PendingWallet)' -count=1 -timeout=5m` exit0，121.967s，无race。每个fixture清除私库并断言共享数据未变，测试容器已回收。
 - service/admin同范围unit2.087s/1.624s，race18.714s/1.299s；完整config3.099s、cmd/server3.916s通过。`go vet -p 1 -tags unit,integration ./internal/repository ./internal/service ./internal/handler/admin ./internal/config ./cmd/server` exit0。前端仅同步可选API类型以兼容仍运行的.9，vue-tsc --noEmit、4文件25测和该文件ESLint --max-warnings=0通过，未改页面外观。git diff --check通过，新TODO/FIXME/XXX=0，无CI、媒体/支付请求。
 - 本项本地闭合，原28项20done/8进行中保持。集成分支交付不等于完整上游整合或生产启用；团队代理/调度/UI及多节点排空、完整应用回退、审核发行和原生产联合验收继续开放。生产维持.9；回退条件与操作说明在原billing-audit-recovery/durable-billing-batches及balance-merge-settlement内更新。
+
+### 2026-12-15 负载均衡管理页整合与发行边界
+- `/admin/load-balancer` 属于 `a5116107/ransub2api` 自有管理面，发行源固定为该仓库的稳定发行和已校验资产；不安装官方上游或集成分支源码。现有 GitHub 在线更新流程保持不变。
+- 页面只管理当前站点固定清单。未登记 controller 时仅显示接入说明，不创建节点、不改变流量。生产继续保持 Docker 单节点 `2.25.5-ransub.9`，合成 controller fixture 不代表生产多节点验收。
+- 已覆盖 8 组中英/明暗/窄屏矩阵、40 个流程及键盘导航、观测失效、最后健康节点、重复提交和未知结果复用任务 ID 保护；生产真实多节点登记、跨节点排空切换、团队代理/租约/调度整合仍开放。
