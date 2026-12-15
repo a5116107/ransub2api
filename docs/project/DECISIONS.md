@@ -7906,3 +7906,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 ### v2.29.5 独立数据库迁移命令与校验启动
 - 原应用入口接入 -migrate-only/-check-migrations，数据库默认值由原启动与独立命令共享；迁移命令只读数据库/时区配置，互斥参数在连接前拒绝，不启动HTTP/Redis/后台任务或密钥/管理员初始化。database.migration_mode=validate 的正常启动先验证历史，不执行迁移或进入setup；显式 -migrate-only 仍可一次性应用。保留全部自研SQL及历史兼容，配置默认apply，正常业务写入不受此schema模式替代。
 - 全部 config 回归通过（3.574s），Windows CLI互斥/不可达数据库/禁止setup回归通过（3.865s）。隔离 postgres:18-alpine 完成真实子进程空库拒绝→应用→只读检查→重复应用；额外调用正常 InitEnt validate 确认空库仍0表，547项完整迁移日志在check/replay后逐字不变，users=0、security_secrets=0。最终 TestMigrationCLIPostgresWithoutBusinessDependencies 17.55s通过，容器已终止回收。go vet -p 1 -tags integration ./cmd/server ./internal/config ./internal/repository 退出0；不运行CI、不更改生产，不外推新计费队列/完整混版回退。
+
+### v2.29.5 可恢复维护与后台任务排空
+- 复用固定上游的 Lifecycle 与异步结果保存实现，保留自研交付/调度接线。DATA_DIR/lb-maintenance 持久标记、Unix SIGUSR1/SIGUSR2 重新读取；维护期间新业务503，health与管理接口可用，已接纳流式/劫持连接继续。健康头包含实例、维护状态与活动业务数；解除维护不撤销进程关闭。原 isDraining 调用全部替换为统一不可用状态，无旧符号残留。
+- 后台任务在202前保留生命周期，结果持久化确认后释放；存储最多三次有界重试，只重试保存，不重放网关或结算。存储结果未确认时保留排空责任。当前团队模块尚未整合，上游该处理器的团队租约接线留待团队模块一起接入，其余维护逻辑原位保留；未发媒体模型请求。
+- 新增 -lb-capabilities 无业务依赖输出协议/版本/提交，并在连接前拒绝与迁移/setup/版本等操作混用。Windows server 回归7.193s、handler4.889s、CLI5.350s均通过；断网Linux容器实际发送信号、保留本地HTTP SSE并恢复接流、启动恢复标记和CLI互斥均通过。临时Linux测试程序目录已回收。go vet -p 1 -tags integration ./cmd/server ./internal/server ./internal/handler ./internal/server/middleware 退出0。
+- 同源并发检查 go test -race -p 1 ./internal/server ./internal/handler -run '^Test(Maintenance|BusinessTraffic|AcceptedBusiness|HealthReports|Lifecycle|AsyncImage)' -count=1 退出0：server5.439s、handler3.264s，无race报告。
+- 本项只闭合维护协议与已接纳后台任务保存，不代替计费合并队列的独立排空、完整应用回退、多节点混版或生产验收。生产仍 .9，集成分支验证通过后再统一审核与发行。

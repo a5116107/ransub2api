@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"os"
 	"os/exec"
@@ -87,4 +88,26 @@ func TestSetupRejectsValidateModeBeforePromptOrWrites(t *testing.T) {
 	code, output := runMigrationCLI(t, "-setup")
 	require.Equal(t, 2, code, output)
 	require.Contains(t, output, "-setup cannot run with database.migration_mode=validate")
+}
+
+func TestLoadBalancerCapabilitiesWithoutBusinessDependencies(t *testing.T) {
+	code, output := runMigrationCLI(t, "-lb-capabilities")
+	require.Equal(t, 0, code, output)
+	var capabilities struct {
+		Protocol int    `json:"maintenance_protocol"`
+		Version  string `json:"version"`
+		Commit   string `json:"commit"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(output), &capabilities), output)
+	require.Equal(t, 1, capabilities.Protocol)
+	require.Equal(t, Version, capabilities.Version)
+	require.Equal(t, Commit, capabilities.Commit)
+	for _, conflict := range []string{"-migrate-only", "-check-migrations", "-setup", "-version", "unexpected"} {
+		t.Run(conflict, func(t *testing.T) {
+			code, output := runMigrationCLI(t, "-lb-capabilities", conflict)
+			require.Equal(t, 2, code, output)
+			require.Contains(t, output, "must be used alone")
+			require.NotContains(t, output, "connect database")
+		})
+	}
 }

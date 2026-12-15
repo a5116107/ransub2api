@@ -437,6 +437,10 @@ GEMINI_OAUTH_CLIENT_SECRET=GOCSPX-your-client-secret
 
 ## Binary Installation
 
+当前自研发行提供 `-lb-capabilities` 输出维护协议及程序版本，无需连接数据库。已登记的 Linux 站点由独立控制器管理：维护标记保存在当前 `DATA_DIR/lb-maintenance`，控制器写入标记后通知应用重新读取。维护时 `/readyz` 返回503，新业务请求暂停，管理接口和 `/health` 保持可用；健康响应携带实例标识、维护状态及活动业务数，供控制器匹配实际节点。
+
+已有流式/劫持连接及已接纳的后台工作继续计入排空。后台任务的终态存储未确认时保留排空责任，重试只针对结果保存，不重放生成或结算。解除维护允许新业务恢复，但不会撤销已经开始的进程关闭。此控制面适用于已登记的 Linux 服务；不代表所有旧版本、后台任务或生产多节点混流已完成兼容验收。先核对数据库迁移、共享配置和容量合同，再执行对应版本的滚动升级。
+
 For production servers using systemd.
 
 ### One-Line Installation
