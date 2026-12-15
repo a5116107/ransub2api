@@ -102,7 +102,13 @@ func TestSchedulerSnapshotConfiguredMembership(t *testing.T) {
 							}
 							return out
 						}
+						// A filtered cold read must still publish the complete configured pool.
+						selected := []int64{wantReady[0], ids[scope.members[0]]["cooling"]}
+						limited := service.WithAPIKeyGroupConstraint(ctx, &service.APIKey{AllowedAccountIDs: selected})
 						for range 2 {
+							allowed, _, err := svc.ListSchedulableAccounts(limited, scope.keyGroup, platform, forced)
+							require.NoError(t, err)
+							require.Equal(t, selected[:1], accountIDs(allowed))
 							accounts, useMixed, err := svc.ListSchedulableAccounts(ctx, scope.keyGroup, platform, forced)
 							require.NoError(t, err)
 							require.Equal(t, mixed, useMixed)

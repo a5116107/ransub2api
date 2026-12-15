@@ -1993,7 +1993,7 @@ func derefAccounts(accounts []*Account) []Account {
 // The normal unrestricted, fully eligible read uses the value reader's slice as-is.
 func (s *SchedulerSnapshotService) schedulableAccountValues(ctx context.Context, groupID *int64, accounts []Account) []Account {
 	isolate := s.cfg.SimpleModeGroupIsolationEnabled()
-	_, restricted := primaryOnlyGroupFromContext(ctx)
+	restricted := apiKeyAccountScopeRestricted(ctx)
 	var out []Account
 	if isolate || restricted {
 		out = make([]Account, 0, len(accounts))

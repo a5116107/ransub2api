@@ -9,13 +9,14 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 37 // v37: procurement authority and force_openai_ultrafast
+const apiKeyAuthSnapshotVersion = 40 // Distinct from upstream v39: include both local procurement and account scope.
 
 // Local-only generation wrapper. Old entries remain bounded by existing TTL
 // and capacity, but cannot authorize after a subscription recovery checkpoint.
@@ -382,6 +383,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		ReasoningEffort:   apiKey.ReasoningEffort,
 		AllowLongContext:  apiKey.AllowLongContext,
 		ContextTokenLimit: apiKey.ContextTokenLimit,
+		AllowedAccountIDs: slices.Clone(apiKey.AllowedAccountIDs),
 		IPWhitelist:       apiKey.IPWhitelist,
 		IPBlacklist:       apiKey.IPBlacklist,
 		Quota:             apiKey.Quota,
@@ -506,6 +508,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		ReasoningEffort:   snapshot.ReasoningEffort,
 		AllowLongContext:  snapshot.AllowLongContext,
 		ContextTokenLimit: snapshot.ContextTokenLimit,
+		AllowedAccountIDs: slices.Clone(snapshot.AllowedAccountIDs),
 		IPWhitelist:       snapshot.IPWhitelist,
 		IPBlacklist:       snapshot.IPBlacklist,
 		Quota:             snapshot.Quota,

@@ -1544,13 +1544,17 @@ func mixedListingModelAllowed(groupPlatform, model string) bool {
 }
 
 func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *int64) ([]Account, error) {
-	if groupID != nil {
-		return s.accountRepo.ListSchedulableByGroupID(ctx, *groupID)
+	var accounts []Account
+	var err error
+	switch {
+	case groupID != nil:
+		accounts, err = s.accountRepo.ListSchedulableByGroupID(ctx, *groupID)
+	case s.cfg.SimpleModeGroupIsolationEnabled():
+		accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, domain.ConcretePlatformIDs())
+	default:
+		accounts, err = s.accountRepo.ListSchedulable(ctx)
 	}
-	if s.cfg.SimpleModeGroupIsolationEnabled() {
-		return s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, domain.ConcretePlatformIDs())
-	}
-	return s.accountRepo.ListSchedulable(ctx)
+	return filterAPIKeyGroupAccounts(ctx, accounts), err
 }
 
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
@@ -1570,7 +1574,9 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 
 func (s *GatewayService) cachedAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
 	cacheKey := modelsListCacheKey(groupID, platform)
-	if s.modelsListCache != nil {
+	restricted := apiKeyAccountScopeRestricted(ctx)
+	useCache := !restricted && s.modelsListCache != nil
+	if useCache {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if models, ok := cached.([]string); ok {
 				modelsListCacheHitTotal.Add(1)
@@ -1581,13 +1587,16 @@ func (s *GatewayService) cachedAvailableModels(ctx context.Context, groupID *int
 	modelsListCacheMissTotal.Add(1)
 
 	accounts, err := s.listModelCatalogAccounts(ctx, groupID)
-
 	if err != nil || len(accounts) == 0 {
+		if restricted {
+			// An explicit empty result suppresses the default model list.
+			return []string{}
+		}
 		return nil
 	}
 
 	models := availableModelsFromAccounts(accounts, groupID, platform)
-	if s.modelsListCache != nil {
+	if useCache {
 		s.modelsListCache.Set(cacheKey, cloneModelCatalogSlice(models), s.modelsListCacheTTL)
 		modelsListCacheStoreTotal.Add(1)
 	}
@@ -1707,7 +1716,9 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 	}
 
 	cacheKey := compositeModelOwnershipCacheKey(groupID, model)
-	if s.modelsListCache != nil {
+	restricted := apiKeyAccountScopeRestricted(ctx)
+	useCache := !restricted && s.modelsListCache != nil
+	if useCache {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if ownership, ok := cached.(CompositeModelOwnership); ok {
 				return ownership, nil
@@ -1725,7 +1736,7 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 	platforms := make(map[string]struct{})
 	ownership := CompositeModelOwnership{}
 	for _, account := range accounts {
-		if explicitModelMappingClaims(account, model) {
+		if (!restricted || accountAllowedByAPIKeyGroup(ctx, &account)) && explicitModelMappingClaims(account, model) {
 			platforms[account.Platform] = struct{}{}
 			ownership.OpenAIGatewayOAuthClaimed = ownership.OpenAIGatewayOAuthClaimed ||
 				(account.IsOAuth() && domain.UsesOpenAIGateway(account.Platform))
@@ -1741,7 +1752,7 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 		ownership.Ambiguous = true
 	}
 
-	if s.modelsListCache != nil {
+	if useCache {
 		s.modelsListCache.Set(cacheKey, ownership, s.modelsListCacheTTL)
 	}
 	return ownership, nil

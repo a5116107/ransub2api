@@ -93,6 +93,24 @@ func TestNewAPIKeyQueueAuthRevalidatorRejectsGroupChange(t *testing.T) {
 	require.Contains(t, infraerrors.Message(err), "configuration changed")
 }
 
+func TestAPIKeyQueueAccountSelectionIdentity(t *testing.T) {
+	key := queueAuthTestKey(service.StatusActive, 1)
+	key.AllowedAccountIDs = []int64{22, 21}
+	identity := captureAPIKeyQueueIdentity(key)
+	require.Equal(t, []int64{22, 21}, key.AllowedAccountIDs)
+	key.AllowedAccountIDs[0] = 23
+	require.True(t, apiKeyQueueCoreIdentityChanged(identity, key), "changing a selected account must require new admission")
+	key.AllowedAccountIDs = []int64{21, 22}
+	require.False(t, apiKeyQueueCoreIdentityChanged(identity, key), "reordering the same selection must not interrupt a queue or WS")
+	key.AllowedAccountIDs = []int64{21, 21}
+	require.True(t, apiKeyQueueCoreIdentityChanged(identity, key))
+	key.AllowedAccountIDs = nil
+	require.True(t, apiKeyQueueCoreIdentityChanged(identity, key))
+	identity = captureAPIKeyQueueIdentity(key)
+	key.AllowedAccountIDs = []int64{}
+	require.False(t, apiKeyQueueCoreIdentityChanged(identity, key))
+}
+
 func TestNewAPIKeyQueueAuthRevalidatorRejectsCoreBindingChanges(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -101,6 +119,7 @@ func TestNewAPIKeyQueueAuthRevalidatorRejectsCoreBindingChanges(t *testing.T) {
 		{name: "platform", mutate: func(key *service.APIKey) { key.Group.Platform = service.PlatformGrok }},
 		{name: "subscription type", mutate: func(key *service.APIKey) { key.Group.SubscriptionType = "subscription" }},
 		{name: "key owner", mutate: func(key *service.APIKey) { key.UserID = 8 }},
+		{name: "account allowlist", mutate: func(key *service.APIKey) { key.AllowedAccountIDs = []int64{21, 22} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current := queueAuthTestKey(service.StatusActive, 1)

@@ -1286,6 +1286,12 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		return
 	}
 
+	if apiKey != nil {
+		if models := h.gatewayService.ScopedModelListing(c.Request.Context(), apiKey.Group, platform, ""); models != nil {
+			writeModelsList(c, platform, models)
+			return
+		}
+	}
 	if platform == service.PlatformComposite {
 		availableModels := h.compositeAvailableModels(c.Request.Context(), groupID, "")
 		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
@@ -1401,6 +1407,9 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 	platform := strings.TrimSpace(platformOverride)
 	if platform == "" {
 		platform = group.Platform
+	}
+	if models := h.gatewayService.ScopedModelListing(ctx, group, platform, service.CompositeRouteEndpointResponses); models != nil {
+		return models
 	}
 	if platform == service.PlatformComposite {
 		availableModels := h.compositeAvailableModels(ctx, groupID, service.CompositeRouteEndpointResponses)

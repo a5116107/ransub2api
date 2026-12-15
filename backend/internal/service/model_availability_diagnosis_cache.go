@@ -32,11 +32,20 @@ func modelAvailabilityDiagnosisKey(ctx context.Context, platform, model string, 
 		}
 		return strconv.FormatInt(*id, 10)
 	}
-	return strings.Join([]string{
+	var accounts []byte
+	for _, id := range apiKeyAccountIDs(ctx) {
+		accounts = strconv.AppendInt(accounts, id, 10)
+		accounts = append(accounts, ',')
+	}
+	key := strings.Join([]string{
 		strconv.Quote(platform), strconv.Quote(model), strconv.Quote(source), strconv.Quote(publicModel),
 		group(queryGroupID), group(requestGroupID), strconv.FormatBool(includeGrouped), strconv.FormatInt(primary, 10),
-		strconv.FormatBool(hasThinking), strconv.FormatBool(thinking),
+		strconv.FormatBool(hasThinking), strconv.FormatBool(thinking), string(accounts),
 	}, "|")
+	if len(key) > modelAvailabilityDiagnosisMaxKeyBytes {
+		return ""
+	}
+	return key
 }
 
 func incompleteModelAvailabilityDiagnosis() ModelAvailabilityDiagnosis {

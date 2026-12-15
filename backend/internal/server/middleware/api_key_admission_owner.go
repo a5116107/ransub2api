@@ -167,6 +167,7 @@ type apiKeyQueueInitialIdentity struct {
 	contextTokenLimit  int
 	allowLongContext   bool
 	primaryOnlyGroupID int64
+	allowedAccountIDs  []int64
 }
 
 func captureAPIKeyQueueIdentity(initial *service.APIKey) apiKeyQueueInitialIdentity {
@@ -176,6 +177,7 @@ func captureAPIKeyQueueIdentity(initial *service.APIKey) apiKeyQueueInitialIdent
 	}
 	identity.keyID = initial.ID
 	identity.primaryOnlyGroupID = initial.PrimaryOnlyGroupID()
+	identity.allowedAccountIDs = slices.Clone(initial.AllowedAccountIDs)
 	identity.userID = initial.UserID
 	identity.modelMapping = maps.Clone(initial.ModelMapping)
 	identity.forcedReasoning = initial.ReasoningEffort
@@ -205,7 +207,13 @@ func apiKeyQueueCoreIdentityChanged(initial apiKeyQueueInitialIdentity, latest *
 	if latest == nil {
 		return true
 	}
-	if initial.primaryOnlyGroupID != latest.PrimaryOnlyGroupID() {
+	if initial.primaryOnlyGroupID != latest.PrimaryOnlyGroupID() || len(initial.allowedAccountIDs) != len(latest.AllowedAccountIDs) {
+		return true
+	}
+	// Account selection is unordered. Keep the common unchanged path allocation-free
+	// and never sort a shared auth snapshot in place.
+	if !slices.Equal(initial.allowedAccountIDs, latest.AllowedAccountIDs) &&
+		!slices.Equal(slices.Sorted(slices.Values(initial.allowedAccountIDs)), slices.Sorted(slices.Values(latest.AllowedAccountIDs))) {
 		return true
 	}
 	// A queued request or persistent socket has already resolved its route

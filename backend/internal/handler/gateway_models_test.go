@@ -186,6 +186,46 @@ func newGatewayModelsHandlerForTest(repo service.AccountRepository, routeRepo ..
 	}
 }
 
+func TestGatewayModelsAPIKeyAccountSelection(t *testing.T) {
+	const groupID int64 = 7785
+	accounts := &gatewayModelsAccountRepoStub{byGroup: map[int64][]service.Account{
+		groupID: {
+			{ID: 1, Platform: service.PlatformOpenAI, Credentials: map[string]any{"model_mapping": map[string]any{"first": "one"}}},
+			{ID: 2, Platform: service.PlatformAnthropic, Credentials: map[string]any{"model_mapping": map[string]any{"second": "two"}}},
+		},
+	}}
+	routes := &gatewayModelsRouteRepoStub{routes: []service.CompositeModelRoute{
+		{PublicModel: "openai-alias", UpstreamModel: "first", TargetPlatform: service.PlatformOpenAI, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointResponses, Enabled: true},
+		{PublicModel: "messages-alias", UpstreamModel: "second", TargetPlatform: service.PlatformAnthropic, MatchType: service.CompositeRouteMatchExact, Endpoint: service.CompositeRouteEndpointMessages, Enabled: true},
+	}}
+	h := newGatewayModelsHandlerForTest(accounts, routes)
+	for _, tc := range []struct {
+		name, platform string
+		id             int64
+		models, codex  []string
+	}{
+		{"empty", service.PlatformComposite, 99, nil, nil},
+		{"wrong platform", service.PlatformAnthropic, 1, nil, nil},
+		{"responses", service.PlatformComposite, 1, []string{"first", "openai-alias"}, []string{"first", "openai-alias"}},
+		{"messages", service.PlatformComposite, 2, []string{"second", "messages-alias"}, []string{"second"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := &service.APIKey{Group: &service.Group{ID: groupID, Platform: tc.platform}, AllowedAccountIDs: []int64{tc.id}}
+			ctx := service.WithAPIKeyGroupConstraint(t.Context(), key)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/models", nil)
+			c.Set(string(middleware2.ContextKeyAPIKey), key)
+			h.Models(c)
+			require.Equal(t, http.StatusOK, rec.Code)
+			var response gatewayModelsResponseForTest
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+			require.ElementsMatch(t, tc.models, modelIDsForTest(response.Data))
+			require.ElementsMatch(t, tc.codex, h.codexModelIDsForGroup(ctx, key.Group, ""))
+		})
+	}
+}
+
 func TestGatewayCompositeRouteModelsAppearInBothCatalogs(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const groupID int64 = 7784

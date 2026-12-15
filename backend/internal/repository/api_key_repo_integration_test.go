@@ -9,6 +9,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
@@ -80,6 +81,63 @@ func (s *APIKeyRepoSuite) TestGetByKey() {
 	s.Require().Equal(user.ID, got.User.ID)
 	s.Require().NotNil(got.Group, "expected Group preload")
 	s.Require().Equal(group.ID, got.Group.ID)
+}
+
+func (s *APIKeyRepoSuite) TestAccountSelectionSurvivesWarmAuthAndDeletedAccounts() {
+	user := s.mustCreateUser("account-scope@test.invalid")
+	group := s.mustCreateGroup("account-scope")
+	key := s.mustCreateApiKey(user.ID, "sk-account-scope-fixture", "scope", &group.ID)
+	createAccount := func(name string) int64 {
+		account, err := s.client.Account.Create().SetName(name).SetPlatform(group.Platform).
+			SetType(service.AccountTypeAPIKey).SetCredentials(map[string]any{}).
+			SetStatus(service.StatusActive).SetSchedulable(true).Save(s.ctx)
+		s.Require().NoError(err)
+		_, err = s.client.AccountGroup.Create().SetAccountID(account.ID).SetGroupID(group.ID).Save(s.ctx)
+		s.Require().NoError(err)
+		return account.ID
+	}
+	first, second := createAccount("first"), createAccount("second")
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Gateway.Scheduling.DbFallbackEnabled = true
+	cfg.APIKeyAuth.L2TTLSeconds = 60
+	redis := testRedis(s.T())
+	accounts := newAccountRepositoryWithSQL(s.client, s.repo.sql, nil)
+	keys := service.NewAPIKeyService(s.repo, nil, nil, nil, nil, NewAPIKeyCache(redis), cfg)
+	admin := service.NewAdminService(cfg, nil, nil, accounts, nil, s.repo, nil, nil, nil, nil, nil, nil, keys,
+		s.client, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	read := func(want []int64, ready ...int64) {
+		s.T().Helper()
+		for range 2 {
+			auth, err := keys.GetByKey(s.ctx, key.Key)
+			s.Require().NoError(err)
+			s.Require().ElementsMatch(want, auth.AllowedAccountIDs)
+			ctx := service.WithAPIKeyGroupConstraint(s.ctx, auth)
+			snapshot := service.NewSchedulerSnapshotService(nil, nil, accounts, nil, cfg)
+			pool, _, err := snapshot.ListSchedulableAccounts(ctx, auth.GroupID, group.Platform, false)
+			s.Require().NoError(err)
+			ids := make([]int64, 0, len(pool))
+			for _, a := range pool {
+				ids = append(ids, a.ID)
+			}
+			s.Require().ElementsMatch(ready, ids)
+		}
+	}
+	update := func(ids []int64) error {
+		_, err := admin.AdminUpdateAPIKeySettings(s.ctx, key.ID, service.AdminUpdateAPIKeySettingsInput{AllowedAccountIDs: &ids})
+		return err
+	}
+	read(nil, first, second)
+	s.Require().NoError(update([]int64{first}))
+	read([]int64{first}, first)
+	s.Require().NoError(s.client.Account.UpdateOneID(first).SetDeletedAt(time.Now()).Exec(s.ctx))
+	s.Require().NoError(s.repo.Update(s.ctx, key, service.APIKeyUpdateFields{Name: true}))
+	read([]int64{first})
+	s.Require().NoError(update([]int64{first, second}))
+	read([]int64{first, second}, second)
+	s.Require().NoError(update([]int64{}))
+	read(nil, second)
+	s.Require().Error(update([]int64{first}), "a removed account cannot be selected again after deletion")
+	read(nil, second)
 }
 
 func (s *APIKeyRepoSuite) TestGetByKey_NotFound() {
