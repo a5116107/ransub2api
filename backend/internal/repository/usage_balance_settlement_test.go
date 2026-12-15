@@ -19,6 +19,9 @@ func TestBalanceSettlementScope(t *testing.T) {
 	require.True(t, canQueueBalance(&base, &usage))
 	require.False(t, canQueueBalance(&base, nil), "direct Apply must stay synchronous")
 	for name, mutate := range map[string]func(*service.UsageBillingCommand){
+		"team":                func(c *service.UsageBillingCommand) { c.TeamID = &id },
+		"funding lease":       func(c *service.UsageBillingCommand) { c.FundingLeaseID = "lease" },
+		"agent":               func(c *service.UsageBillingCommand) { c.AgentPricing = &service.AgentBillingSnapshot{} },
 		"subscription":        func(c *service.UsageBillingCommand) { c.SubscriptionID = &id },
 		"subscription cost":   func(c *service.UsageBillingCommand) { c.SubscriptionCost = 1 },
 		"subscription wallet": func(c *service.UsageBillingCommand) { c.BillingType = service.BillingTypeSubscription },
@@ -37,6 +40,7 @@ func TestBalanceSettlementScope(t *testing.T) {
 		})
 	}
 	for name, mutate := range map[string]func(*service.UsageLog){
+		"agent":       func(u *service.UsageLog) { u.AgentPricing = &service.AgentBillingSnapshot{} },
 		"video":       func(u *service.UsageLog) { u.VideoCount = 1 },
 		"image":       func(u *service.UsageLog) { u.ImageCount = 1 },
 		"media":       func(u *service.UsageLog) { media := "audio"; u.MediaType = &media },

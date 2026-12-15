@@ -26,13 +26,13 @@ func (r *usageBillingRepository) balanceMergeEnabled(id int64) bool {
 }
 
 // Limit the canary to quoted personal token usage. The authoritative INSERT
-// also excludes team keys and subsite wallets. Subscription/media receipts and
-// legacy journals remain synchronous; team/agent module integration retains
-// their additional command-snapshot exclusions from the fixed upstream.
+// also excludes team keys and subsite wallets. Funded requests, commissions,
+// subscriptions, media receipts and legacy journals settle synchronously.
 // Key quota/rate, account quota and platform quota writes remain synchronous
 // and can still serialize a hot key or account. Check limits before expansion.
 func canQueueBalance(cmd *service.UsageBillingCommand, usage *service.UsageLog) bool {
 	return usage != nil && cmd.QuotedActualCost != nil && cmd.BalanceCost > 0 && !math.IsInf(cmd.BalanceCost, 0) &&
+		!hasUsageFunding(cmd) && usage.AgentPricing == nil &&
 		cmd.SubscriptionID == nil && cmd.SubscriptionCost == 0 && cmd.BillingType == service.BillingTypeBalance &&
 		cmd.ImageCount == 0 && cmd.MediaType == "" && usage.ImageCount == 0 && usage.VideoCount == 0 && usage.MediaType == nil &&
 		(usage.BillingMode == nil || *usage.BillingMode == string(service.BillingModeToken))

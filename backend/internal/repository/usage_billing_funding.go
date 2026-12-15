@@ -1,0 +1,195 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"math"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+	"github.com/shopspring/decimal"
+)
+
+func hasUsageFunding(c *service.UsageBillingCommand) bool {
+	return c.TeamID != nil || c.FundingLeaseID != "" || c.AgentPricing != nil
+}
+
+// Check both copies of the admission snapshot. A usage row by itself is never
+// evidence for an agent payment. Do not resolve current rates on recovery.
+func prepareUsageFunding(c *service.UsageBillingCommand, usage *service.UsageLog) error {
+	a := c.AgentPricing
+	if usage != nil && (a != nil || usage.AgentPricing != nil) && !reflect.DeepEqual(a, usage.AgentPricing) {
+		return service.ErrUsageBillingRequestConflict
+	}
+	if !hasUsageFunding(c) {
+		return nil
+	}
+	if c.FundingLeaseID != strings.TrimSpace(c.FundingLeaseID) || c.BalanceCost < 0 || math.IsNaN(c.BalanceCost) || math.IsInf(c.BalanceCost, 0) ||
+		c.BalanceCost != service.QuantizeUsageBillingAmount(c.BalanceCost) {
+		return service.ErrUsageBillingRequestConflict
+	}
+	if c.TeamID != nil && (*c.TeamID <= 0 || c.PlatformQuotaCost != 0) {
+		return service.ErrUsageBillingRequestConflict
+	}
+	if c.TeamID != nil || a != nil {
+		if c.SubscriptionCost != 0 || c.SubscriptionID != nil || c.BillingType != service.BillingTypeBalance ||
+			(usage != nil && (usage.SubscriptionID != nil || usage.BillingType != c.BillingType || usage.ActualCost != c.BalanceCost)) {
+			return service.ErrUsageBillingRequestConflict
+		}
+	}
+	// Older team events have no platform quota timestamp. Their daily usage
+	// still belongs to the UTC day of the original observation.
+	if c.TeamID != nil && usage != nil && c.PlatformUsageAt.IsZero() {
+		c.PlatformUsageAt = usage.CreatedAt
+	}
+	if a == nil {
+		return nil
+	}
+	if a.AgentUserID <= 0 || a.AgentUserID == c.UserID || a.GroupID <= 0 || (a.SubsiteID != nil && *a.SubsiteID <= 0) ||
+		a.CustomerCost != c.BalanceCost || a.PurchaseMultiplier > a.SellMultiplier || a.SellMultiplier > 100 ||
+		(usage != nil && (usage.GroupID == nil || *usage.GroupID != a.GroupID)) {
+		return service.ErrUsageBillingRequestConflict
+	}
+	for _, v := range []float64{a.PurchaseMultiplier, a.SellMultiplier, a.CustomerRateMultiplier, a.BaseCost, a.PurchaseAmount, a.CommissionAmount} {
+		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			return service.ErrUsageBillingRequestConflict
+		}
+	}
+	base := decimal.NewFromFloat(a.BaseCost)
+	purchase := base.Mul(decimal.NewFromFloat(a.PurchaseMultiplier)).Round(service.UsageBillingMonetaryScale)
+	customer := base.Mul(decimal.NewFromFloat(a.SellMultiplier)).Round(service.UsageBillingMonetaryScale)
+	if !base.Equal(base.Round(service.UsageBillingMonetaryScale)) || !purchase.Equal(decimal.NewFromFloat(a.PurchaseAmount)) ||
+		!customer.Equal(decimal.NewFromFloat(a.CustomerCost)) || !customer.Sub(purchase).Equal(decimal.NewFromFloat(a.CommissionAmount)) {
+		return service.ErrUsageBillingRequestConflict
+	}
+	return nil
+}
+
+// Check immutable key ownership once per transaction, after deduplication. A
+// deleted personal key can still settle, but a team key must match both ways.
+// Membership and prices may change after admission and cannot redirect a debit.
+func checkUsageBillingOwners(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool) error {
+	var keys, teams, sites, agents []int64
+	var checkSite []bool
+	for i, c := range cmds {
+		if applied != nil && !applied[i] {
+			continue
+		}
+		if !hasUsageFunding(c) && c.BalanceCost == 0 && c.SubscriptionCost == 0 {
+			continue
+		}
+		var team, site, agent int64
+		if c.TeamID != nil {
+			team = *c.TeamID
+		}
+		if a := c.AgentPricing; a != nil {
+			agent = a.AgentUserID
+			if a.SubsiteID != nil {
+				site = *a.SubsiteID
+			}
+		}
+		keys = append(keys, c.APIKeyID)
+		teams = append(teams, team)
+		sites = append(sites, site)
+		agents = append(agents, agent)
+		// A subscription or free request can release a transfer lease without
+		// charging a wallet. Only a debit or agent snapshot needs site terms.
+		checkSite = append(checkSite, c.BalanceCost > 0 || c.AgentPricing != nil)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var conflict bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+        SELECT 1 FROM unnest($1::bigint[],$2::bigint[],$3::bigint[],$4::bigint[],$6::boolean[]) AS f(key_id,team_id,site_id,agent_id,check_site)
+        LEFT JOIN api_keys k ON k.id=f.key_id
+        LEFT JOIN users u ON u.id=$5
+        LEFT JOIN teams t ON t.id=k.team_id
+        LEFT JOIN subsites s ON s.id=u.subsite_id
+        WHERE k.user_id<>$5 OR k.team_id IS DISTINCT FROM NULLIF(f.team_id,0)
+           OR (k.team_id IS NOT NULL AND t.subsite_id IS DISTINCT FROM u.subsite_id)
+           OR (f.check_site AND u.subsite_id IS DISTINCT FROM NULLIF(f.site_id,0))
+           OR (f.site_id<>0 AND s.owner_user_id IS DISTINCT FROM f.agent_id)
+    )`, pq.Array(keys), pq.Array(teams), pq.Array(sites), pq.Array(agents), cmds[0].UserID, pq.Array(checkSite)).Scan(&conflict)
+	if err != nil {
+		return err
+	}
+	if conflict {
+		return service.ErrUsageBillingRequestConflict
+	}
+	return nil
+}
+
+func applyTeamBilling(ctx context.Context, tx *sql.Tx, c *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
+	team := *c.TeamID
+	amount := c.BalanceCost
+	var balance float64
+	err := tx.QueryRowContext(ctx, `UPDATE teams SET
+        balance = balance - $2,
+        daily_usage_usd = (CASE WHEN daily_window_start >= utc.day_start THEN daily_usage_usd ELSE 0 END) + $2,
+        monthly_usage_usd = (CASE WHEN monthly_window_start >= utc.month_start THEN monthly_usage_usd ELSE 0 END) + $2,
+        daily_window_start = utc.day_start, monthly_window_start = utc.month_start, updated_at = now()
+        FROM (SELECT date_trunc('day', now(), 'UTC') AS day_start, date_trunc('month', now(), 'UTC') AS month_start) utc
+        WHERE id = $1 RETURNING balance`, team, amount).Scan(&balance)
+	if err != nil {
+		return err
+	}
+	result.NewBalance = &balance
+	result.BalanceOverdrafted = balance < 0
+	_, err = tx.ExecContext(ctx, `UPDATE team_members SET quota_used=quota_used+$3, updated_at=now()
+        WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL`, team, c.UserID, amount)
+	if err != nil {
+		return err
+	}
+	at := c.PlatformUsageAt
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO team_usage_daily AS d
+        (team_id,user_id,bucket_date,requests,input_tokens,output_tokens,cache_tokens,total_cost,actual_cost)
+        VALUES($1,$2,$3,1,$4,$5,$6,$7,$7)
+        ON CONFLICT(team_id,user_id,bucket_date) DO UPDATE SET
+            requests = d.requests + 1, input_tokens = d.input_tokens + excluded.input_tokens,
+            output_tokens = d.output_tokens + excluded.output_tokens, cache_tokens = d.cache_tokens + excluded.cache_tokens,
+            total_cost = d.total_cost + excluded.total_cost, actual_cost = d.actual_cost + excluded.actual_cost, updated_at = now()`, team, c.UserID, at.UTC().Format("2006-01-02"), c.InputTokens, c.OutputTokens, c.CacheCreationTokens+c.CacheReadTokens, amount)
+	return err
+}
+
+// Only a newly claimed debit may produce an accrual or release its fence.
+// Any later failure (including the usage insert) rolls back all three writes.
+func finishUsageFunding(ctx context.Context, tx *sql.Tx, c *service.UsageBillingCommand) error {
+	if a := c.AgentPricing; a != nil && c.BalanceCost > 0 {
+		_, err := tx.ExecContext(ctx, `INSERT INTO agent_usage_settlements
+            (request_id,api_key_id,user_id,agent_user_id,group_id,actual_cost,purchase_multiplier,
+             sell_multiplier,base_cost,purchase_amount,commission_amount,subsite_id)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, c.RequestID, c.APIKeyID, c.UserID, a.AgentUserID, a.GroupID,
+			a.CustomerCost, a.PurchaseMultiplier, a.SellMultiplier, a.BaseCost, a.PurchaseAmount, a.CommissionAmount, a.SubsiteID)
+		if err != nil {
+			return err
+		}
+	}
+	if c.FundingLeaseID == "" {
+		return nil
+	}
+	var res sql.Result
+	var err error
+	if c.TeamID != nil {
+		res, err = tx.ExecContext(ctx, `DELETE FROM team_request_leases WHERE id=$1 AND team_id=$2 AND user_id=$3 AND api_key_id=$4`, c.FundingLeaseID, *c.TeamID, c.UserID, c.APIKeyID)
+	} else {
+		res, err = tx.ExecContext(ctx, `DELETE FROM personal_transfer_leases WHERE id=$1 AND user_id=$2`, c.FundingLeaseID, c.UserID)
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return service.ErrUsageBillingRequestConflict
+	}
+	return nil
+}

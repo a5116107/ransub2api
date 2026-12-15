@@ -27,7 +27,15 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	}
 	defer releaseSQL()
 	cmd.Normalize()
+	if err := prepareUsageFunding(cmd, usage); err != nil {
+		return false, err
+	}
 	e := service.UsageBillingEvent{Version: 1, Command: *cmd, Usage: *usage}
+	// Older consumers ignore unknown JSON fields. Keep plain events readable
+	// but require funding-aware consumers for new scoped events.
+	if hasUsageFunding(cmd) {
+		e.Version = 2
+	}
 	e.Usage.User, e.Usage.APIKey, e.Usage.Account, e.Usage.Group, e.Usage.Subscription = nil, nil, nil, nil, nil
 	if e.Usage.CreatedAt.IsZero() {
 		e.Usage.CreatedAt = time.Now().UTC()
@@ -47,8 +55,8 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	defer func() { _ = tx.Rollback() }()
 	inserted, err := tx.ExecContext(ctx, `INSERT INTO usage_billing_events
 		(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
-		VALUES($1,$2,$3,1,$4::jsonb,$5) ON CONFLICT(request_id,api_key_id) DO NOTHING`,
-		cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(raw), e.Usage.CreatedAt)
+		VALUES($1,$2,$3,$6,$4::jsonb,$5) ON CONFLICT(request_id,api_key_id) DO NOTHING`,
+		cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(raw), e.Usage.CreatedAt, e.Version)
 	if err != nil {
 		return false, err
 	}
@@ -58,9 +66,10 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	}
 	// Keep the first immutable usage snapshot. Repeated delivery may observe a
 	// later wall clock, but must never change the command, owner or monetary basis.
+	const sameCommand = `SELECT schema_version IN (1,$5) AND request_fingerprint=$3 AND ((payload->'command')-'PlatformUsageAt')=($4::jsonb-'PlatformUsageAt')
+        FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`
 	var same bool
-	err = tx.QueryRowContext(ctx, `SELECT schema_version=1 AND request_fingerprint=$3 AND ((payload->'command')-'PlatformUsageAt')=($4::jsonb-'PlatformUsageAt')
-		FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command)).Scan(&same)
+	err = tx.QueryRowContext(ctx, sameCommand, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command), e.Version).Scan(&same)
 	if err != nil {
 		return false, err
 	}
@@ -75,8 +84,7 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	var stored bool
-	checkErr := r.db.QueryRowContext(check, `SELECT schema_version=1 AND request_fingerprint=$3 AND ((payload->'command')-'PlatformUsageAt')=($4::jsonb-'PlatformUsageAt')
-		FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command)).Scan(&stored)
+	checkErr := r.db.QueryRowContext(check, sameCommand, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command), e.Version).Scan(&stored)
 	if checkErr == nil && stored {
 		// Another transaction could have inserted the same command after a
 		// rollback. The read proves the command exists, not who created it.
@@ -86,7 +94,7 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 }
 
 func validateUsageBillingEvent(e *service.UsageBillingEvent, key service.UsageBillingEventKey, fingerprint string) error {
-	if e.Version != 1 {
+	if e.Version != 1 && (e.Version != 2 || !hasUsageFunding(&e.Command)) {
 		return service.ErrUsageBillingEventVersion
 	}
 	c, u := &e.Command, &e.Usage
@@ -95,7 +103,7 @@ func validateUsageBillingEvent(e *service.UsageBillingEvent, key service.UsageBi
 		u.CreatedAt.IsZero() || u.User != nil || u.APIKey != nil || u.Account != nil || u.Group != nil || u.Subscription != nil {
 		return service.ErrUsageBillingRequestConflict
 	}
-	return nil
+	return prepareUsageFunding(c, u)
 }
 
 func (r *usageBillingRepository) ApplyStagedUsageBilling(ctx context.Context, key service.UsageBillingEventKey) (_ *service.UsageBillingRecovery, err error) {

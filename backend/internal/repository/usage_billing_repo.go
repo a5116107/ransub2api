@@ -39,6 +39,9 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 		return nil, service.ErrUsageBillingRequestIDRequired
 	}
 
+	if err := prepareUsageFunding(cmd, nil); err != nil {
+		return nil, err
+	}
 	result, _, err := r.applyWithUsage(ctx, cmd, nil)
 	return result, err
 }
@@ -54,6 +57,9 @@ func (r *usageBillingRepository) ApplyUsage(ctx context.Context, cmd *service.Us
 	if cmd.RequestID == "" || cmd.RequestID != usage.RequestID || cmd.APIKeyID != usage.APIKeyID ||
 		cmd.AccountID != usage.AccountID || cmd.UserID != usage.UserID {
 		return nil, service.ErrUsageBillingRequestConflict
+	}
+	if err := prepareUsageFunding(cmd, usage); err != nil {
+		return nil, err
 	}
 	release, err := r.admission.acquireSQL(ctx, r.db.Stats().MaxOpenConnections)
 	if err != nil {
@@ -146,20 +152,31 @@ func insertUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.Usage
 	// of the quote (and independently of AccountQuotaCost's upstream cost basis).
 	quoted := strconv.FormatFloat(*cmd.QuotedActualCost, 'f', -1, 64)
 	canonical := max(cmd.BalanceCost, cmd.SubscriptionCost, cmd.APIKeyQuotaCost, cmd.APIKeyRateLimitCost)
-	// Both callers have already applied the normalized command's effects in tx.
-	// Quota-only, subscription and legacy quotes carry no wallet-debit evidence.
-	var payer, debit any
+	// Only an actual wallet debit creates payer evidence.
+	var payer, team, debit any
 	if cmd.BalanceCost > 0 && !queued {
-		payer, debit = cmd.UserID, cmd.BalanceCost
+		debit = cmd.BalanceCost
+		if cmd.TeamID != nil {
+			team = *cmd.TeamID
+		} else {
+			payer = cmd.UserID
+		}
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO usage_billing_quotes
-		(request_id,api_key_id,request_fingerprint,quoted_actual_cost,canonical_actual_cost,quote_encoding_version,debited_user_id,wallet_debit)
-		VALUES($1,$2,$3,$4::numeric,$5,1,$6,$7)`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, quoted, canonical, payer, debit)
+		(request_id,api_key_id,request_fingerprint,quoted_actual_cost,canonical_actual_cost,quote_encoding_version,debited_user_id,debited_team_id,wallet_debit)
+		VALUES($1,$2,$3,$4::numeric,$5,1,$6,$7,$8)`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, quoted, canonical, payer, team, debit)
 	return err
 }
 
 func (r *usageBillingRepository) claimUsageBillingKey(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) (bool, error) {
-	return r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
+	applied, err := r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
+	if err != nil || !applied {
+		return false, err
+	}
+	if err := checkUsageBillingOwners(ctx, tx, []*service.UsageBillingCommand{cmd}, nil); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, tx *sql.Tx, requestID string, apiKeyID int64, requestFingerprint string) (bool, error) {
@@ -313,7 +330,11 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
-	if cmd.BalanceCost > 0 && !result.BalanceQueued {
+	if cmd.TeamID != nil {
+		if err := applyTeamBilling(ctx, tx, cmd, result); err != nil {
+			return err
+		}
+	} else if cmd.BalanceCost > 0 && !result.BalanceQueued {
 		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 		if err != nil {
 			return err
@@ -351,13 +372,13 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 		result.PlatformQuotaApplied = true
 	}
-	if cmd.BalanceCost > 0 && !result.BalanceQueued {
+	if cmd.TeamID == nil && cmd.BalanceCost > 0 && !result.BalanceQueued {
 		if err := advanceAutoCreditAfterDebit(ctx, tx, cmd, result); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	return finishUsageFunding(ctx, tx, cmd)
 }
 
 func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscriptionID int64, costUSD float64) error {

@@ -38,7 +38,7 @@ type usageBillingRequestKey struct {
 //   - 逐条命令的扣费后余额、是否透支、Key 额度是否在该条耗尽、账号额度状态，
 //     由合并语句返回的累加后值按命令顺序推算。
 //
-// 行锁按 user_subscriptions → users → api_keys → accounts 的顺序获取，表内按主键升序，
+// 行锁按 user_subscriptions → users → teams → api_keys → accounts 的顺序获取，表内按主键升序，
 // 与 Apply 的加锁顺序一致。
 //
 // 命令校验失败（混合用户、重复请求键、缺 request_id、非有限金额）时直接返回 error。
@@ -56,6 +56,12 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 		return nil, err
 	}
 
+	// Staged batches already validate each command against its persisted usage.
+	for _, cmd := range cmds {
+		if err := prepareUsageFunding(cmd, nil); err != nil {
+			return nil, err
+		}
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -77,24 +83,84 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 		}
 	}
 
-	if err := applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied); err != nil {
+	if err := applyUsageBillingBatchEffects(ctx, tx, userID, cmds, applied, outcomes); err != nil {
 		return nil, err
 	}
-	if err := applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
-		return nil, err
+	for i, c := range cmds {
+		if applied[i] {
+			if err := insertUsageBillingQuote(ctx, tx, c, false); err != nil {
+				return nil, err
+			}
+		}
 	}
-	if err := applyUsageBillingBatchAPIKeys(ctx, tx, cmds, applied, outcomes); err != nil {
-		return nil, err
-	}
-	if err := applyUsageBillingBatchAccountQuotas(ctx, tx, cmds, applied, outcomes); err != nil {
-		return nil, err
-	}
-
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	tx = nil
 	return outcomes, nil
+}
+
+func applyUsageBillingBatchEffects(ctx context.Context, tx *sql.Tx, userID int64, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {
+	if err := applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied); err != nil {
+		return err
+	}
+	if err := applyUsageBillingBatchBalance(ctx, tx, userID, cmds, applied, outcomes); err != nil {
+		return err
+	}
+	// Keep input order within a wallet and lock different teams in ID order.
+	var teamRows []int
+	for i, c := range cmds {
+		if applied[i] && c.TeamID != nil {
+			teamRows = append(teamRows, i)
+		}
+	}
+	sort.SliceStable(teamRows, func(i, j int) bool { return *cmds[teamRows[i]].TeamID < *cmds[teamRows[j]].TeamID })
+	for _, i := range teamRows {
+		if err := applyTeamBilling(ctx, tx, cmds[i], outcomes[i].Result); err != nil {
+			return err
+		}
+	}
+	if err := applyUsageBillingBatchAPIKeys(ctx, tx, cmds, applied, outcomes); err != nil {
+		return err
+	}
+	if err := applyUsageBillingBatchAccountQuotas(ctx, tx, cmds, applied, outcomes); err != nil {
+		return err
+	}
+	for i, c := range cmds {
+		if applied[i] && c.PlatformQuotaCost > 0 && c.PlatformQuotaPlatform != "" {
+			if _, err := tx.ExecContext(ctx, lockActivePlatformQuotasSQL, userID); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	for i, c := range cmds {
+		if applied[i] && c.PlatformQuotaCost > 0 && c.PlatformQuotaPlatform != "" {
+			if err := incrementUsageBillingPlatformQuota(ctx, tx, c); err != nil {
+				return err
+			}
+			outcomes[i].Result.PlatformQuotaApplied = true
+		}
+	}
+	// Auto credit is an automatic recharge, evaluated once against the batch's
+	// closing balance. Its wallet lock, cap and ledger identity remain atomic
+	// with the debit; do not manufacture intermediate per-request recharges.
+	for i := len(cmds) - 1; i >= 0; i-- {
+		if applied[i] && cmds[i].TeamID == nil && cmds[i].BalanceCost > 0 {
+			if err := advanceAutoCreditAfterDebit(ctx, tx, cmds[i], outcomes[i].Result); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	for i, c := range cmds {
+		if applied[i] && hasUsageFunding(c) {
+			if err := finishUsageFunding(ctx, tx, c); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // validateUsageBillingBatch 规范化命令并校验：非空、request_id 非空、同一用户、(request_id, api_key_id) 互不相同。
@@ -245,6 +311,9 @@ func claimUsageBillingBatch(ctx context.Context, tx *sql.Tx, cmds []*service.Usa
 			return nil, err
 		}
 	}
+	if err := checkUsageBillingOwners(ctx, tx, cmds, applied); err != nil {
+		return nil, err
+	}
 	return applied, nil
 }
 
@@ -341,7 +410,7 @@ func applyUsageBillingBatchSubscriptions(ctx context.Context, tx *sql.Tx, cmds [
 
 func applyUsageBillingBatchBalance(ctx context.Context, tx *sql.Tx, userID int64, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {
 	groups, _ := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
-		return userID, cmd.BalanceCost, true
+		return userID, cmd.BalanceCost, cmd.TeamID == nil
 	})
 	group := groups[userID]
 	if group == nil {

@@ -97,7 +97,7 @@ func (r *usageBillingRepository) applyStagedUsageBillingBatch(ctx context.Contex
 			if exists {
 				return nil, service.ErrUsageBillingRequestConflict
 			}
-			if err := r.applyStagedBatchEffects(ctx, tx, user, cmds, applied, outcomes); err != nil {
+			if err := applyUsageBillingBatchEffects(ctx, tx, user, cmds, applied, outcomes); err != nil {
 				return nil, err
 			}
 		}
@@ -261,47 +261,4 @@ func readStagedBillingRows(ctx context.Context, tx *sql.Tx, owner string, keys [
 		}
 	}
 	return rows, nil
-}
-
-func (r *usageBillingRepository) applyStagedBatchEffects(ctx context.Context, tx *sql.Tx, user int64, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {
-	if err := applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied); err != nil {
-		return err
-	}
-	if err := applyUsageBillingBatchBalance(ctx, tx, user, cmds, applied, outcomes); err != nil {
-		return err
-	}
-	if err := applyUsageBillingBatchAPIKeys(ctx, tx, cmds, applied, outcomes); err != nil {
-		return err
-	}
-	if err := applyUsageBillingBatchAccountQuotas(ctx, tx, cmds, applied, outcomes); err != nil {
-		return err
-	}
-	for i, c := range cmds {
-		if applied[i] && c.PlatformQuotaCost > 0 && c.PlatformQuotaPlatform != "" {
-			if _, err := tx.ExecContext(ctx, lockActivePlatformQuotasSQL, user); err != nil {
-				return err
-			}
-			break
-		}
-	}
-	for i, c := range cmds {
-		if applied[i] && c.PlatformQuotaCost > 0 && c.PlatformQuotaPlatform != "" {
-			if err := incrementUsageBillingPlatformQuota(ctx, tx, c); err != nil {
-				return err
-			}
-			outcomes[i].Result.PlatformQuotaApplied = true
-		}
-	}
-	// Auto credit is an automatic recharge, evaluated once against the batch's
-	// closing balance. Its wallet lock, cap and ledger identity remain atomic
-	// with the debit; do not manufacture intermediate per-request recharges.
-	for i := len(cmds) - 1; i >= 0; i-- {
-		if applied[i] && cmds[i].BalanceCost > 0 {
-			if err := advanceAutoCreditAfterDebit(ctx, tx, cmds[i], outcomes[i].Result); err != nil {
-				return err
-			}
-			break
-		}
-	}
-	return nil
 }

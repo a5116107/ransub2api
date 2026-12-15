@@ -16,8 +16,25 @@ import (
 var ErrUsageBillingRequestIDRequired = errors.New("usage billing request_id is required")
 var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerprint conflict")
 
+// AgentBillingSnapshot freezes customer and reseller amounts at admission.
+type AgentBillingSnapshot struct {
+	SubsiteID              *int64  `json:"subsite_id,omitempty"`
+	AgentUserID            int64   `json:"agent_user_id"`
+	GroupID                int64   `json:"group_id"`
+	PurchaseMultiplier     float64 `json:"purchase_multiplier"`
+	SellMultiplier         float64 `json:"sell_multiplier"`
+	BaseCost               float64 `json:"base_cost"`
+	CustomerCost           float64 `json:"customer_cost"`
+	PurchaseAmount         float64 `json:"purchase_amount"`
+	CommissionAmount       float64 `json:"commission_amount"`
+	CustomerRateMultiplier float64 `json:"customer_rate_multiplier"`
+}
+
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
+	FundingLeaseID     string                `json:"funding_lease_id,omitempty"`
+	TeamID             *int64                `json:"team_id,omitempty"`
+	AgentPricing       *AgentBillingSnapshot `json:"AgentPricing,omitempty"`
 	RequestID          string
 	APIKeyID           int64
 	RequestFingerprint string
@@ -144,8 +161,14 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 		c.APIKeyRateLimitCost,
 		c.AccountQuotaCost,
 	)
+	if a := c.AgentPricing; a != nil {
+		raw += fmt.Sprintf("|agent:%d:%d:%.6f:%.6f:%.8f:%.8f:%.8f", a.AgentUserID, a.GroupID, a.PurchaseMultiplier, a.SellMultiplier, a.BaseCost, a.PurchaseAmount, a.CommissionAmount)
+	}
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
+	}
+	if c.TeamID != nil {
+		raw += fmt.Sprintf("|team:%d", *c.TeamID)
 	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
