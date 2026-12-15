@@ -7924,3 +7924,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 移入固定上游的路径索引/重写和原回归，在原HTTP外层规范化后进入Lifecycle及Gin；保留自研入口限制、日志脱敏、上传故障及流量接线。只对方法一致且已注册的安全v1别名补齐/折叠/清理，不改管理、SPA、Gemini beta、编码、穿越、混合版本或模型/响应子路径。认证/限流/计费链只执行一次，无重定向、重试或额外上游请求；访问日志增加不含query/body的原始路径与规则。
 - 删除上游只供测试读取的生产versionPrefix映射、计数方法和调试字符串，检查辅助移到原测试文件；运行时不再额外构建该映射。原位补真实HTTP SSE、WebSocket握手/回声、维护拒绝新流/保留旧流/恢复、别名请求体上限；两种H2C配置、真实路由401和管理路由隔离保持。
 - 初轮三包unit回归server5.091s/middleware1.549s/routes1.760s通过；终稿Windows race分别5.531s/1.284s/1.246s，无race。go vet -p 1 -tags unit,integration ./internal/repository ./internal/server ./internal/server/middleware ./internal/server/routes ./cmd/server exit0。Linux三包在断网容器实际执行，同范围及Unix信号、持久标记恢复全部PASS，末行Linux gateway and maintenance checks passed; scratch removed: True。未请求媒体/供应商模型或运行CI，不代表生产加载。
+
+### v2.29.5 待扣余额的退款、冻结与删除保护
+- 队列生产者启用前，在隔离PG直接插入真实待扣/128分片，原实现四项均失败：待扣90仍退100、冻结11成功、删除未拒绝、待扣101仍判断余额组可恢复。初始 TestPendingWalletGuardsExistingMoneyPaths exit1，24.985s，四子项失败；未请求真实供应商或支付渠道。
+- 原位采用上游有效余额读取、独立钱包锁后重读、退款全额/部分扣减、删除待扣冲突和自动授信CanRecover口径。保留自研所有权/回执/精度与外部事务。非强制退款遇执行时短缺先于支付中止，旧仓储部分扣减归还失败仍写原审计，强制退款只扣有效余额；退避事件不释放资金。
+- PostgreSQL资金相关unit,integration回归60.467s通过；加入外部事务回滚与删除恢复后race68.182s通过，含等待结算提交后重读、退款/冻结并发。退款服务unit2.079s、race15.520s通过，覆盖准备/执行/渠道零调用、旧实现回滚/回滚失败与强制部分扣减；go vet -p 1 -tags unit,integration ./internal/repository ./internal/service exit0。隔离私库退出断言与容器回收通过。
+- 旧.7发布、查询及夹具历史保存在此前DECISIONS，当前生产仍.9。此提交仅闭合资金消费者保护，无新迁移、不启用队列或生产开关；队列生产/消费、团队代理资金及完整应用回退仍按原验收开放。

@@ -22,6 +22,15 @@ use their original receipt and do not move money again. These protections add no
 historical hold or money reconciliation; older financial writers still require
 the admission stop and drain described below before upgrade or rollback.
 
+Pending balance settlements remain committed liabilities, including while in
+retry backoff. Refund preparation and execution subtract them from the wallet;
+non-forced refunds require the complete amount before contacting the payment
+provider, while forced refunds can deduct only the nonnegative available amount.
+Freezing money and deleting a user lock the wallet before reading a fresh pending
+snapshot. Deletion returns `USER_PENDING_BILLING` until settlement completes.
+These guards apply even when new queue writes are disabled; they do not enable
+the queue or reconcile historical charges.
+
 A legacy amount with more than eight places cannot execute a new money change.
 A retry first makes a read-only hot/archive receipt check using the original
 operation ID, key, owner, batch, amounts and payload fingerprint. An exact match
