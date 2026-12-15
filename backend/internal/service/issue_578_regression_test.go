@@ -68,6 +68,12 @@ func (r *issue578Repo) GetByID(_ context.Context, id int64) (*Account, error) {
 	return &copy, nil
 }
 
+func (r *issue578Repo) UpdateOpenAIAutoResetState(_ context.Context, id int64, expected any, next *OpenAIAutoResetCreditState) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return updateTestAutoResetState(r.accounts[id], expected, next)
+}
+
 func (r *issue578Repo) UpdateExtra(ctx context.Context, id int64, updates map[string]any) error {
 	r.mu.Lock()
 	r.writes++
