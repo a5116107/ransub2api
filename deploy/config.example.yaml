@@ -1041,6 +1041,10 @@ concurrency:
 # 数据库配置 (PostgreSQL)
 # =============================================================================
 database:
+  # apply runs pending migrations on startup; validate checks without applying.
+  # validate followers skip setup; apply once with -migrate-only before starting them.
+  # 此模式只约束数据库迁移，正常应用仍可能写入配置和业务数据。
+  migration_mode: "apply"
   # Database host address
   # 数据库主机地址
   host: "localhost"

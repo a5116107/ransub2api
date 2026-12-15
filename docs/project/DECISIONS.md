@@ -7902,3 +7902,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 移入固定上游的六脚本及原安全/恢复测试，GitHub 发行与迁移源码均改用 a5116107/ransub2api；迁移归档根为 ransub2api-<commit>，保留现有摘要规则。共享版本解析支持标准稳定版与 -ransub.N 数字排序，拒绝预发行、非法版本和降级，补齐 enroll.py 归档验证。新 Linux 归档从 2.29.5 起强制六个普通非空且≤256KiB的脚本，保留 .9 等早期归档回退。
 - 手动标签发行默认检查已提交 VERSION，仅明确的旧标签恢复可允许不匹配；删除发行后回写默认分支的 sync-version-file。现有自动自研渠道继续以明确的 main.Version、产物清单与源提交证明版本，不增自动源码回写。原镜像地址、自动发行边界、已发布资产不可变及 prebuilt_only 保持。安装器支持 stderr 版本与自研后缀，并在替换旧程序前拒绝未校验或缺少登记脚本的显式站点安装。
 - 断网只读挂载 Linux 中升级脚本54测、发行工具49测通过（后者含30组坏归档分别走 collect/verify、真实Bash安装/拒绝与临时目录回收）。实际解包六脚本后独立Python进程导入通过；旧 .9 无脚本归档允许回退，坏包拒绝保留旧程序。Python AST 11文件、bash -n 通过。更正当前工作区路径与错误的迁移398删除说明。本轮未运行CI、发行或生产变更，仍待其余模块整合、完整应用回退及统一审核。
+
+### v2.29.5 独立数据库迁移命令与校验启动
+- 原应用入口接入 -migrate-only/-check-migrations，数据库默认值由原启动与独立命令共享；迁移命令只读数据库/时区配置，互斥参数在连接前拒绝，不启动HTTP/Redis/后台任务或密钥/管理员初始化。database.migration_mode=validate 的正常启动先验证历史，不执行迁移或进入setup；显式 -migrate-only 仍可一次性应用。保留全部自研SQL及历史兼容，配置默认apply，正常业务写入不受此schema模式替代。
+- 全部 config 回归通过（3.574s），Windows CLI互斥/不可达数据库/禁止setup回归通过（3.865s）。隔离 postgres:18-alpine 完成真实子进程空库拒绝→应用→只读检查→重复应用；额外调用正常 InitEnt validate 确认空库仍0表，547项完整迁移日志在check/replay后逐字不变，users=0、security_secrets=0。最终 TestMigrationCLIPostgresWithoutBusinessDependencies 17.55s通过，容器已终止回收。go vet -p 1 -tags integration ./cmd/server ./internal/config ./internal/repository 退出0；不运行CI、不更改生产，不外推新计费队列/完整混版回退。

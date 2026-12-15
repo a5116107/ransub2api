@@ -12,6 +12,8 @@ Manual tag builds require the tagged commit's `backend/cmd/server/VERSION` to ma
 
 From `2.29.5`, every Linux archive must contain all six regular, nonempty `deploy/lb-controller` worker scripts. Collection, verification, image preparation and local publication enforce this rule, including duplicate, linked and oversized-file rejection. Earlier archives, including `2.25.5-ransub.9`, remain accepted for rollback. Worker release metadata and migration catalogs come exclusively from `a5116107/ransub2api`, using its `ransub2api-<commit>` source archive root. Stable `X.Y.Z` and `X.Y.Z-ransub.N` versions compare numerically; worker/schema downgrades remain blocked. Enrollment reuses root-approved site inventories or an explicit `SUB2API_LB_SITE`; it does not create a new site or enable mixed-version traffic.
 
+The matching server provides `-check-migrations` for read-only schema/history checks and `-migrate-only` to apply pending migrations and exit. These commands read the existing `CONFIG_FILE`/`DATA_DIR` and `DATABASE_*` settings without starting HTTP, Redis, background workers or administrator/JWT seeders. `database.migration_mode=validate` (or `DATABASE_MIGRATION_MODE=validate`) prevents followers from applying migrations or entering setup on normal startup; run the explicit migration command once before starting them. This setting constrains schema migration, not all application writes. Keep the published migration SQL and verify full application rollback separately; a schema check alone does not establish billing-queue or mixed-version compatibility.
+
 ## Validate without publication
 
 From a branch containing this workflow:
