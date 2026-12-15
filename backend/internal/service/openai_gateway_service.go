@@ -636,6 +636,7 @@ type OpenAIGatewayService struct {
 	codexSnapshotThrottle               *accountWriteThrottle
 	codexSnapshotMu                     sync.Mutex
 	codexSnapshotClosed                 bool
+	modelAvailabilityDiagCache          modelAvailabilityDiagnosisCache
 	openAIModelsCache                   openAIModelsCache
 	excelBPSModelsCache                 openAIModelsCache
 	openaiCompatSessionResponses        sync.Map

@@ -7953,3 +7953,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 固定上游 `7a6600958` 内的 `27a3b1acd`。旧逻辑在一个账号断流后把共享代理的健康账号也送往备用出口，回归实测两次都选备用。现按账号和实际出口共同统计，主备链、原生和透传共用。保留自研实际请求证据、直连、票据绑定、未发出判定与备用链上限。候选耗尽只放宽断流偏好。`blocked_proxies` 仍按不同代理计数，另记 `blocked_account_proxy_pairs`。
 - 短隔离期结束后首个在途失败误用旧计数已复现，改为重新计数。Windows `go test -p 1 -tags unit ./internal/service -run '^Test(RuntimeProxy|ResolveRuntimeProxy|BoundTicketPins|CloneUpstreamRequestForRetry|QuarantineFallback|OpenAIProxy|OpenAIStreaming.*(Disconnect|Quarantine)|LegacySchedulerDecision|OpenAIGatewayService_SelectAccountWithScheduler_)' -count=1 -timeout=3m` 1.539s，含真实本地两次连接拒绝仅一次 POST。相同范围 `-race` 1.410s。完整配置 2.630s，两包 `go vet -p 1 -tags unit`、gofmt 及差异检查通过。
 - 仅进程内故障状态，无迁移。回退代码并重启会清空观察，恢复旧隔离粒度。生产未变。上游无账号诊断另行核对自研限流及分组证据。
+
+### 2026-12-16 U7–10 无可用账号诊断与公开模型归属
+- 追踪提交 `6289ae57a` 与固定上游 `7a6600958` 仅工作流不同。按其中 `27a3b1acd` 整合通用和 OpenAI 网关的诊断。按平台、两种分组范围、模型、复合来源、公开别名和思考模式隔离，每个网关最多 1024 项、5 秒。原始字符串超过 2048 字节直接查询。并发查询复用，错误和取消保持 503。活跃限流只共享在途结果，下一请求可立即看到提前解限。分组、跨平台池或指定账号范围有新输入时须同步扩展查询与缓存键。
+- 原重复/并发读库 11/32 次降至各 1 次。原 OpenAI 诊断误认非别名所有者，现通用、旧版和高级调度共用归属判断。取消后复用指针将分组 42 改成 43 的反例已复现，两个网关改为查询前复制分组。真实本地 HTTP `/v1/responses` 三次不支持返回 404 且查库一次，三次限流均 503 并有 Retry-After，查库三次，两组发往上游均为零。
+- Windows `go test -p 1 -tags unit` 诊断、容量、复合路由与选号范围 service/handler/repository 用时 1.543s/1.802s/1.543s。前两包同范围 `-race` 1.603s/1.711s，三包 `go vet -p 1 -tags unit` 退出 0。无迁移，回退代码并重启即清空缓存。生产未变，团队代理、剩余调度、UI 和完整应用回退仍待验。
