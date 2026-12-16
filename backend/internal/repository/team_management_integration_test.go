@@ -46,7 +46,8 @@ func newTeamHTTPFixture(t *testing.T) teamHTTPFixture {
 	cfg.JWT.Secret = uuid.NewString()
 	cfg.JWT.ExpireHour = 1
 	auth := service.NewAuthService(f.Client, users, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
-	userService := service.NewUserService(users, settings, nil, nil)
+	keys := service.NewAPIKeyService(repository.NewAPIKeyRepository(f.Client, f.DB), users, nil, nil, nil, repository.NewAPIKeyCache(f.Redis), cfg)
+	userService := service.NewUserService(users, settings, keys, nil)
 	cfg.Totp.EncryptionKey = fmt.Sprintf("%x", sha256.Sum256([]byte(uuid.NewString())))
 	encryptor, err := repository.NewAESEncryptor(cfg)
 	require.NoError(t, err)

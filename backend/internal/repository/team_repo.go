@@ -488,7 +488,7 @@ func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targe
 	suspended := q.Status != nil && *q.Status == "suspended" && currentStatus == "active"
 	demoted := currentRole == "admin" && q.Role != nil && *q.Role == "member"
 	if suspended || demoted {
-		if err = revokeTeamAccess(ctx, tx, teamID, targetID, suspended); err != nil {
+		if err = revokeTeamAccess(ctx, tx, teamID, &targetID, suspended); err != nil {
 			return nil, err
 		}
 	}
@@ -502,17 +502,17 @@ func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targe
 	return m, nil
 }
 
-// Demotion only revokes invitations. Suspension or departure also disables
-// the member's keys in this team, leaving personal and other team keys alone.
-func revokeTeamAccess(ctx context.Context, tx *sql.Tx, teamID, targetID int64, disableKeys bool) error {
+// Only dissolution passes nil to revoke the whole team, including expired
+// invitations still marked pending. Demotion only revokes live invitations.
+func revokeTeamAccess(ctx context.Context, tx *sql.Tx, teamID int64, targetID *int64, disableKeys bool) error {
 	if disableKeys {
 		if _, err := tx.ExecContext(ctx, `UPDATE api_keys SET status='disabled',updated_at=statement_timestamp()
- WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL AND status<>'disabled'`, teamID, targetID); err != nil {
+ WHERE team_id=$1 AND ($2::bigint IS NULL OR user_id=$2) AND deleted_at IS NULL AND status<>'disabled'`, teamID, targetID); err != nil {
 			return err
 		}
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE team_invitations SET status='revoked',updated_at=statement_timestamp()
- WHERE team_id=$1 AND inviter_user_id=$2 AND status='pending' AND expires_at>statement_timestamp()`, teamID, targetID)
+ WHERE team_id=$1 AND status='pending' AND ($2::bigint IS NULL OR (inviter_user_id=$2 AND expires_at>statement_timestamp()))`, teamID, targetID)
 	return err
 }
 
@@ -557,7 +557,7 @@ func (r *teamRepository) RemoveMember(ctx context.Context, userID, teamID, targe
 	if _, err = tx.ExecContext(ctx, `UPDATE team_members SET status='removed',deleted_at=statement_timestamp(),updated_at=statement_timestamp() WHERE id=$1`, memberID); err != nil {
 		return err
 	}
-	if err = revokeTeamAccess(ctx, tx, teamID, targetID, true); err != nil {
+	if err = revokeTeamAccess(ctx, tx, teamID, &targetID, true); err != nil {
 		return err
 	}
 	return tx.Commit()

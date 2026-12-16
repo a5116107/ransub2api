@@ -42,6 +42,7 @@ func RegisterUserRoutes(
 		teams.POST("", panelRateLimiter.Heavy(), h.Team.SaveTeam)
 		teams.GET("/:id", h.Team.GetTeamDetail)
 		teams.PATCH("/:id", panelRateLimiter.Heavy(), h.Team.SaveTeam)
+		teams.DELETE("/:id", panelRateLimiter.Heavy(), h.Team.DissolveTeam)
 		teams.GET("/:id/usage/summary", panelRateLimiter.Heavy(), h.Team.Usage(false))
 		teams.GET("/:id/usage/members", panelRateLimiter.Heavy(), h.Team.Usage(true))
 		teams.POST("/:id/wallet/deposit", panelRateLimiter.Heavy(), h.Team.WalletTransfer(false))

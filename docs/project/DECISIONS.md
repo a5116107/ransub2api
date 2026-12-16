@@ -8055,3 +8055,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 ### 2026-12-16 U7–10 团队消费汇总和成员明细
 - 接续 `5e5fac523`。两条 GET 在同一 SQL 快照内决定访问范围，按已有 UTC 结算日聚合个人和合计。离队、删除或迁入分站不回填当前个人资料。保留原日账的八位精度、费用及缓存口径，重放不重复计入。操作说明见 [团队管理](../api-key-multi-group.md)。
 - `go test -race -p 2 -tags unit,integration` 定向 11 项通过，含 `TestTeamUsageHTTP (4.06s)`、`TestTeamUsageFundingHTTP (32.02s)` 八条回环文本链路，以及三个敏感读取审计子项。repository 55.740s、routes 1.246s、middleware 1.204s，七包 vet 退出 0。隔离容器退出，未上线。
+
+### 2026-12-16 U7–10 团队解散与原子退款
+- 接续 `0f28aeac0`。沿用 416、所有者复核、钱包可提额度和结算检查。退款、停用团队 Key、撤销所有待处理邀请、软删除成员和团队同事务。个人余额和相关鉴权缓存提交后失效。保留历史，停用团队允许结清后解散，重复操作返回 404。无新迁移，操作及回退见 [团队管理](../api-key-multi-group.md)。
+- 隔离 PG/Redis，解散 HTTP、双重验证和并发用例验证零余额、八位精度、其他出资保护、提现竞争、末步故障回滚及缓存失效。首轮原有 `TestUsageFundingConcurrentTeamSubsiteReplay` 第 376 行失败，输出筛选未保留底层错误，原因未定。单独两轮通过，原四包 `go test -race -p 2 -tags unit,integration` 定向重跑 57 项通过（repository 168.274s、routes 1.386s、middleware 1.322s、service 8.297s）。七包 vet 退出 0，隔离容器退出。未发布。

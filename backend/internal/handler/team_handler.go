@@ -1,10 +1,12 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -258,6 +260,39 @@ func (h *TeamHandler) verifyTeamActor(c *gin.Context, uid int64, req teamVerific
 	return user
 }
 
+// A disconnected client must not cancel post-commit cache invalidation.
+func (h *TeamHandler) invalidateTeamUsers(c *gin.Context, ids ...int64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+	defer cancel()
+	for _, id := range ids {
+		h.users.InvalidateUserAuthCache(ctx, id)
+	}
+}
+
+func (h *TeamHandler) DissolveTeam(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c, "id")
+	if !ok {
+		return
+	}
+	var req teamVerification
+	if !decodeTeamSettings(c, &req) {
+		return
+	}
+	actor := h.verifyTeamActor(c, uid, req)
+	if actor == nil {
+		return
+	}
+	result, err := h.teams.DissolveTeam(c.Request.Context(), actor, id)
+	if !response.ErrorFrom(c, err) {
+		h.invalidateTeamUsers(c, result.InvalidateUserIDs...)
+		response.Success(c, result)
+	}
+}
+
 func (h *TeamHandler) TransferOwnership(c *gin.Context) {
 	uid, ok := teamActor(c)
 	if !ok {
@@ -312,7 +347,7 @@ func (h *TeamHandler) WalletTransfer(withdraw bool) gin.HandlerFunc {
 		req.Withdraw = withdraw
 		result, err := h.teams.TransferWallet(c.Request.Context(), user, id, req.TeamWalletTransfer)
 		if !response.ErrorFrom(c, err) {
-			h.users.InvalidateUserAuthCache(c.Request.Context(), uid)
+			h.invalidateTeamUsers(c, uid)
 			response.Success(c, result)
 		}
 	}

@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
 	"github.com/shopspring/decimal"
 )
@@ -79,10 +81,7 @@ func checkTeamDeposit(ctx context.Context, tx *sql.Tx, uid, teamID int64, role s
 	return nil
 }
 
-func checkTeamWithdrawal(ctx context.Context, tx *sql.Tx, uid, teamID int64, amount decimal.Decimal) error {
-	if err := checkTeamSettlement(ctx, tx, teamID, false); err != nil {
-		return err
-	}
+func checkTeamWithdrawalLimit(ctx context.Context, tx *sql.Tx, uid, teamID int64, amount decimal.Decimal) error {
 	// A usage debit can exhaust the wallet without creating a transfer row.
 	// Check the balance immediately before each entry as well as after it.
 	var covered bool
@@ -147,7 +146,10 @@ func (r *teamRepository) TransferWallet(ctx context.Context, actor *service.User
 		result.IdempotentReplay = true
 	} else if errors.Is(err, sql.ErrNoRows) {
 		if q.Withdraw {
-			if err = checkTeamWithdrawal(ctx, tx, uid, teamID, amount); err != nil {
+			if err = checkTeamSettlement(ctx, tx, teamID, false); err != nil {
+				return nil, err
+			}
+			if err = checkTeamWithdrawalLimit(ctx, tx, uid, teamID, amount); err != nil {
 				return nil, err
 			}
 		} else {
@@ -161,16 +163,7 @@ func (r *teamRepository) TransferWallet(ctx context.Context, actor *service.User
 			}
 		}
 		e.ActorUserID, e.Action, e.Note = uid, action, q.Note
-		err = tx.QueryRowContext(ctx, `WITH personal AS (
- UPDATE users SET balance=balance-$3::numeric,updated_at=statement_timestamp() WHERE id=$1 RETURNING balance
- ), team AS (
- UPDATE teams SET balance=balance+$3::numeric,updated_at=statement_timestamp() WHERE id=$2 RETURNING balance
- ) INSERT INTO team_wallet_ledger(team_id,actor_user_id,action,amount,team_balance_after,user_balance_after,ref_id,note,created_at)
- SELECT $2,$1,$4,$3::numeric,team.balance,personal.balance,$5,$6,statement_timestamp() FROM team CROSS JOIN personal
- RETURNING id,amount::text,team_balance_after::text,user_balance_after::text,created_at`, uid, teamID, delta, action, q.RefID, q.Note).Scan(&e.ID, &e.Amount, &e.TeamBalanceAfter, &e.UserBalanceAfter, &e.CreatedAt)
-		if isUniqueViolation(err) {
-			return nil, service.ErrTeamRefIDConflict
-		}
+		err = writeTeamTransfer(ctx, tx, e, delta)
 		if err != nil {
 			return nil, err
 		}
@@ -183,10 +176,108 @@ func (r *teamRepository) TransferWallet(ctx context.Context, actor *service.User
 	result.TeamBalance, result.UserBalance = e.TeamBalanceAfter, *e.UserBalanceAfter
 	// Evict synchronously before allowing the next personal reservation. A
 	// retry after an uncertain response also repairs a missed invalidation.
+	r.invalidateWalletBalance(uid)
+	return &result, nil
+}
+
+func writeTeamTransfer(ctx context.Context, tx *sql.Tx, e *service.TeamWalletLedgerEntry, delta decimal.Decimal) error {
+	err := tx.QueryRowContext(ctx, `WITH personal AS (
+ UPDATE users SET balance=balance-$3::numeric,updated_at=statement_timestamp() WHERE id=$1 RETURNING balance
+ ), team AS (
+ UPDATE teams SET balance=balance+$3::numeric,updated_at=statement_timestamp() WHERE id=$2 RETURNING balance
+ ) INSERT INTO team_wallet_ledger(team_id,actor_user_id,action,amount,team_balance_after,user_balance_after,ref_id,note,created_at)
+ SELECT $2,$1,$4,$3::numeric,team.balance,personal.balance,$5,$6,statement_timestamp() FROM team CROSS JOIN personal
+ RETURNING id,amount::text,team_balance_after::text,user_balance_after::text,created_at`, e.ActorUserID, e.TeamID, delta, e.Action, e.RefID, e.Note).Scan(&e.ID, &e.Amount, &e.TeamBalanceAfter, &e.UserBalanceAfter, &e.CreatedAt)
+	if isUniqueViolation(err) {
+		return service.ErrTeamRefIDConflict
+	}
+	return err
+}
+
+func (r *teamRepository) invalidateWalletBalance(uid int64) {
 	cacheCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
 	defer stop()
 	if err := NewBillingCache(r.rdb).InvalidateUserBalance(cacheCtx, uid); err != nil {
 		slog.Error("invalidate team transfer balance", "user_id", uid, "error", err)
 	}
-	return &result, nil
+}
+
+func (r *teamRepository) DissolveTeam(ctx context.Context, actor *service.User, teamID int64) (*service.TeamDissolveResult, error) {
+	if actor == nil || actor.ID <= 0 || teamID <= 0 {
+		return nil, service.ErrTeamInvalidInput
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tx, err := r.beginTeamsEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	role, err := lockTeamActor(ctx, tx, actor.ID, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if role != "owner" {
+		return nil, service.ErrTeamForbidden
+	}
+	if err = lockVerifiedTeamUser(ctx, tx, actor, true); err != nil {
+		return nil, err
+	}
+
+	result := &service.TeamDissolveResult{TeamID: teamID, OwnerUserID: actor.ID}
+	var frozen bool
+	err = tx.QueryRowContext(ctx, `SELECT t.balance::text,t.frozen_balance<>0,u.balance::text
+ FROM teams t JOIN users u ON u.id=t.owner_user_id WHERE t.id=$1`, teamID).Scan(&result.RefundedAmount, &frozen, &result.OwnerBalance)
+	if err != nil {
+		return nil, err
+	}
+	if frozen {
+		return nil, service.ErrTeamFrozenBalanceNonZero
+	}
+	if err = checkTeamSettlement(ctx, tx, teamID, false); err != nil {
+		return nil, err
+	}
+	amount, err := decimal.NewFromString(result.RefundedAmount.String())
+	if err != nil {
+		return nil, err
+	}
+	if amount.IsNegative() {
+		return nil, service.ErrTeamNegativeBalance
+	}
+	if amount.IsPositive() {
+		err = checkTeamWithdrawalLimit(ctx, tx, actor.ID, teamID, amount)
+		if errors.Is(err, service.ErrTeamInsufficientBalance) {
+			return nil, service.ErrTeamNonOwnerBalanceRemaining
+		}
+		if err != nil {
+			return nil, err
+		}
+		e := service.TeamWalletLedgerEntry{TeamID: teamID, ActorUserID: actor.ID, Action: "withdraw",
+			RefID: fmt.Sprintf("dissolve:%d:%s", teamID, uuid.NewString()), Note: "team dissolved refund"}
+		if err = writeTeamTransfer(ctx, tx, &e, amount.Neg()); err != nil {
+			return nil, err
+		}
+		result.OwnerBalance = *e.UserBalanceAfter
+	}
+	if err = revokeTeamAccess(ctx, tx, teamID, nil, true); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE team_members SET status='removed',deleted_at=statement_timestamp(),updated_at=statement_timestamp()
+ WHERE team_id=$1 AND deleted_at IS NULL`, teamID); err != nil {
+		return nil, err
+	}
+	// Include former members with keys and the owner even without a team key.
+	err = tx.QueryRowContext(ctx, `UPDATE teams SET status='disabled',deleted_at=statement_timestamp(),updated_at=statement_timestamp()
+ WHERE id=$1 AND balance=0 AND deleted_at IS NULL
+ RETURNING ARRAY(SELECT user_id FROM api_keys WHERE team_id=$1 AND deleted_at IS NULL UNION SELECT $2::bigint)`, teamID, actor.ID).Scan(pq.Array(&result.InvalidateUserIDs))
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	if amount.IsPositive() {
+		r.invalidateWalletBalance(actor.ID)
+	}
+	return result, nil
 }

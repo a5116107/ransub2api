@@ -24,6 +24,9 @@ var (
 	ErrTeamUserInsufficientFunds    = infraerrors.BadRequest("USER_INSUFFICIENT_BALANCE", "Insufficient available personal balance")
 	ErrTeamInsufficientBalance      = infraerrors.BadRequest("TEAM_INSUFFICIENT_BALANCE", "Insufficient withdrawable team balance")
 	ErrTeamUnsettledPersonalBilling = infraerrors.Conflict("TEAM_UNSETTLED_PERSONAL_BILLING", "Settle outstanding personal usage before depositing")
+	ErrTeamFrozenBalanceNonZero     = infraerrors.Conflict("TEAM_FROZEN_BALANCE_NON_ZERO", "Release frozen funds before dissolving the team")
+	ErrTeamNegativeBalance          = infraerrors.Conflict("TEAM_NEGATIVE_BALANCE", "Settle team debt before dissolving the team")
+	ErrTeamNonOwnerBalanceRemaining = infraerrors.Conflict("TEAM_NON_OWNER_BALANCE_REMAINING", "The team balance exceeds the owner's withdrawable funds")
 	ErrTeamWalletBusy               = infraerrors.Conflict("TEAM_WALLET_BUSY", "Wallet in use. Retry after settlement")
 	ErrTeamRefIDConflict            = infraerrors.Conflict("TEAM_REF_ID_CONFLICT", "Reference ID already used with different parameters")
 	ErrTeamMemberBusy               = infraerrors.Conflict("TEAM_MEMBER_BUSY", "Member has unsettled usage. Retry after settlement")
@@ -309,6 +312,14 @@ func (q *TeamWalletTransfer) Normalize() (decimal.Decimal, error) {
 	return amount, nil
 }
 
+type TeamDissolveResult struct {
+	TeamID            int64       `json:"team_id"`
+	OwnerUserID       int64       `json:"owner_user_id,omitempty"`
+	RefundedAmount    json.Number `json:"refunded_amount"`
+	OwnerBalance      json.Number `json:"owner_balance"`
+	InvalidateUserIDs []int64     `json:"-"`
+}
+
 type TeamWalletTransferResult struct {
 	Ledger           TeamWalletLedgerEntry `json:"ledger"`
 	TeamBalance      json.Number           `json:"team_balance"`
@@ -343,6 +354,7 @@ type TeamUsageSummary struct {
 }
 
 type TeamRepository interface {
+	DissolveTeam(ctx context.Context, actor *User, teamID int64) (*TeamDissolveResult, error)
 	GetTeamUsageSummary(ctx context.Context, userID, teamID int64, start, end string) (*TeamUsageSummary, error)
 	TransferWallet(ctx context.Context, actor *User, teamID int64, transfer TeamWalletTransfer) (*TeamWalletTransferResult, error)
 	ListWalletLedger(ctx context.Context, userID, teamID int64, page, size int) ([]TeamWalletLedgerEntry, int64, error)

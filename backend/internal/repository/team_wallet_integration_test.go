@@ -3,6 +3,8 @@
 package repository_test
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
@@ -245,4 +248,177 @@ func TestTeamWalletConcurrency(t *testing.T) {
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=0 AND (SELECT sum(balance) FROM teams WHERE id IN ($2,$3))=10
  AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id IN ($2,$3))=4 FROM users u WHERE u.id=$1`, f.UserID, f.TeamID, second).Scan(&exact))
 	require.True(t, exact)
+}
+
+func TestTeamDissolveHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	adminID := f.newUser("dissolve-admin@fixture.example")
+	password := uuid.NewString()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	require.NoError(t, err)
+	f.exec(`UPDATE users SET balance=10,password_hash=$1 WHERE id IN ($2,$3)`, string(hash), f.UserID, adminID)
+	f.exec(`UPDATE teams SET balance=0 WHERE id=$1`, f.TeamID)
+	owner, admin := f.token(f.UserID), f.token(adminID)
+	path := fmt.Sprintf("/%d", f.TeamID)
+	body := fmt.Sprintf(`{"password":%q}`, password)
+	dissolve := func(want int) string { t.Helper(); return f.call(owner, "DELETE", path, body, want) }
+	f.call("", "DELETE", path, body, 401)
+	f.call(owner, "DELETE", path, `{"password":"wrong"}`, 401)
+	f.call(owner, "DELETE", path, `{"owner_user_id":1}`, 400)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
+	require.Contains(t, dissolve(403), "TEAMS_DISABLED")
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	f.call(admin, "DELETE", path, body, 404)
+	f.exec(`INSERT INTO team_members(team_id,user_id) VALUES($1,$2)`, f.TeamID, adminID)
+	f.call(admin, "DELETE", path, body, 403)
+	f.exec(`UPDATE team_members SET role='admin' WHERE team_id=$1 AND user_id=$2`, f.TeamID, adminID)
+	f.call(admin, "DELETE", path, body, 403)
+	f.exec(`UPDATE teams SET balance=-1 WHERE id=$1`, f.TeamID)
+	require.Contains(t, dissolve(409), "TEAM_NEGATIVE_BALANCE")
+	f.exec(`UPDATE teams SET frozen_balance=1,balance=0 WHERE id=$1`, f.TeamID)
+	require.Contains(t, dissolve(409), "TEAM_FROZEN_BALANCE_NON_ZERO")
+	f.exec(`UPDATE teams SET frozen_balance=0 WHERE id=$1`, f.TeamID)
+	f.exec(`INSERT INTO team_request_leases(id,team_id,user_id,api_key_id) VALUES('dissolve',$1,$2,$3)`, f.TeamID, f.UserID, f.KeyID)
+	require.Contains(t, dissolve(409), "TEAM_WALLET_BUSY")
+	f.exec(`DELETE FROM team_request_leases WHERE id='dissolve'`)
+	f.exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at) VALUES('dissolve',$1,'test',2,'{}',now())`, f.KeyID)
+	require.Contains(t, dissolve(409), "TEAM_WALLET_BUSY")
+	f.exec(`UPDATE usage_billing_events SET state='complete' WHERE request_id='dissolve'`)
+	f.call(admin, "POST", path+"/wallet/deposit", fmt.Sprintf(`{"amount":1,"password":%q}`, password), 200)
+	require.Contains(t, dissolve(409), "TEAM_NON_OWNER_BALANCE_REMAINING")
+	// Exhaust the administrator's contribution before the owner's deposit.
+	f.exec(`UPDATE teams SET balance=0 WHERE id=$1`, f.TeamID)
+	f.exec(`INSERT INTO team_usage_daily(team_id,user_id,bucket_date,requests,actual_cost) VALUES($1,$2,CURRENT_DATE,1,1)`, f.TeamID, adminID)
+	f.call(owner, "POST", path+"/wallet/deposit", fmt.Sprintf(`{"amount":2.00000001,"password":%q}`, password), 200)
+	f.call(owner, "POST", path+"/invitations", fmt.Sprintf(`{"invitee_user_id":%d}`, f.newUser("dissolve-invite@fixture.example")), 200)
+	f.exec(`INSERT INTO api_keys(key,user_id,name,team_id) VALUES ('fixture-dissolve-team',$1,'member-team',$2),('fixture-dissolve-personal',$1,'personal',NULL)`, adminID, f.TeamID)
+	cache := repository.NewBillingCache(f.Redis)
+	require.NoError(t, cache.SetUserBalance(ctx, f.UserID, 7.99999999))
+	keys := repository.NewAPIKeyCache(f.Redis)
+	cacheKey := fmt.Sprintf("%x", sha256.Sum256([]byte("fixture-dissolve-team")))
+	require.NoError(t, keys.SetAuthCache(ctx, cacheKey, &service.APIKeyAuthCacheEntry{Snapshot: &service.APIKeyAuthSnapshot{}}, time.Minute))
+	// Fail the final soft delete, after balances, ledger, keys, invitations and memberships changed.
+	f.exec(`ALTER TABLE teams ADD CONSTRAINT test_no_dissolve CHECK (deleted_at IS NULL) NOT VALID`)
+	dissolve(500)
+	var ok bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT t.deleted_at IS NULL AND t.balance=2.00000001 AND u.balance=7.99999999
+ AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id)=2
+ AND (SELECT count(*) FROM api_keys WHERE team_id=t.id AND status='active')=2
+ AND (SELECT count(*) FROM team_members WHERE team_id=t.id AND deleted_at IS NULL AND status='active')=2
+ AND (SELECT count(*) FROM team_invitations WHERE team_id=t.id AND status='pending')=1
+ FROM teams t JOIN users u ON u.id=t.owner_user_id WHERE t.id=$1`, f.TeamID).Scan(&ok))
+	require.True(t, ok)
+	_, err = cache.GetUserBalance(ctx, f.UserID)
+	require.NoError(t, err)
+	_, err = keys.GetAuthCache(ctx, cacheKey)
+	require.NoError(t, err)
+	f.exec(`ALTER TABLE teams DROP CONSTRAINT test_no_dissolve`)
+	f.exec(`UPDATE teams SET status='disabled' WHERE id=$1`, f.TeamID)
+	raw := dissolve(200)
+	var result struct {
+		Data service.TeamDissolveResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &result))
+	require.NotContains(t, raw, "InvalidateUserIDs")
+	require.Equal(t, f.TeamID, result.Data.TeamID)
+	require.Equal(t, f.UserID, result.Data.OwnerUserID)
+	require.Equal(t, "2.00000001", result.Data.RefundedAmount.String())
+	require.Equal(t, "10.00000000", result.Data.OwnerBalance.String())
+	_, err = cache.GetUserBalance(ctx, f.UserID)
+	require.ErrorIs(t, err, redis.Nil)
+	_, err = keys.GetAuthCache(ctx, cacheKey)
+	require.ErrorIs(t, err, redis.Nil)
+	require.Contains(t, dissolve(404), "TEAM_NOT_FOUND")
+	f.call(admin, "GET", path, "", 404)
+	f.call(owner, "GET", path, "", 404)
+	store := repository.NewAPIKeyRepository(f.Client, f.DB).(interface {
+		ReserveTeamUsageFunding(context.Context, service.TeamUsageFundingScope, float64) (service.UsageKeyLimits, error)
+	})
+	_, err = store.ReserveTeamUsageFunding(ctx, service.TeamUsageFundingScope{TeamID: f.TeamID, UserID: f.UserID, APIKeyID: f.KeyID, GroupID: 1, LeaseID: uuid.NewString()}, 0)
+	require.ErrorIs(t, err, service.ErrTeamFundingForbidden)
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT t.deleted_at IS NOT NULL AND t.status='disabled' AND t.balance=0 AND u.balance=10
+ AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id)=3
+ AND EXISTS(SELECT 1 FROM team_wallet_ledger WHERE team_id=t.id AND action='withdraw' AND actor_user_id=u.id AND amount=-2.00000001 AND team_balance_after=0 AND user_balance_after=10 AND ref_id LIKE 'dissolve:'||t.id||':%')
+ AND (SELECT count(*) FROM api_keys WHERE team_id=t.id AND status='disabled')=2
+ AND EXISTS(SELECT 1 FROM api_keys WHERE key='fixture-dissolve-personal' AND status='active')
+ AND (SELECT count(*) FROM team_members WHERE team_id=t.id AND deleted_at IS NOT NULL AND status='removed')=2
+ AND (SELECT count(*) FROM team_invitations WHERE team_id=t.id AND status='revoked')=1
+ AND EXISTS(SELECT 1 FROM team_usage_daily WHERE team_id=t.id AND actual_cost=1)
+ FROM teams t JOIN users u ON u.id=t.owner_user_id WHERE t.id=$1`, f.TeamID).Scan(&ok))
+	require.True(t, ok)
+}
+
+func TestTeamDissolveZeroAndVerification(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	require.NoError(t, settings.Set(ctx, service.SettingKeyTotpEnabled, "true"))
+	require.NoError(t, settings.Set(ctx, service.SettingKeyEmailVerifyEnabled, "false"))
+	password := uuid.NewString()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	require.NoError(t, err)
+	f.exec(`UPDATE users SET balance=1.00000001,password_hash=$1 WHERE id=$2`, string(hash), f.UserID)
+	f.exec(`UPDATE teams SET balance=0 WHERE id=$1`, f.TeamID)
+	owner := f.token(f.UserID)
+	actor, err := repository.NewUserRepository(f.Client, f.DB).GetByID(ctx, f.UserID)
+	require.NoError(t, err)
+	setup, err := f.factors.InitiateSetup(ctx, f.UserID, "", password)
+	require.NoError(t, err)
+	code, err := totp.GenerateCode(setup.Secret, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, f.factors.CompleteSetup(ctx, f.UserID, code, setup.SetupToken))
+	_, err = f.teams.DissolveTeam(ctx, actor, f.TeamID)
+	require.ErrorIs(t, err, service.ErrTeamForbidden)
+	path := fmt.Sprintf("/%d", f.TeamID)
+	f.call(owner, "DELETE", path, fmt.Sprintf(`{"password":%q}`, password), 403)
+	code, err = totp.GenerateCode(setup.Secret, time.Now())
+	require.NoError(t, err)
+	raw := f.call(owner, "DELETE", path, fmt.Sprintf(`{"verification":{"method":"totp","password":%q,"code":%q}}`, password, code), 200)
+	require.Contains(t, raw, `"refunded_amount":0`)
+	require.Contains(t, raw, `"owner_balance":1.00000001`)
+	var n int
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM team_wallet_ledger WHERE team_id=$1`, f.TeamID).Scan(&n))
+	require.Zero(t, n)
+}
+
+func TestTeamDissolveConcurrency(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	require.NoError(t, repository.NewSettingRepository(f.Client).Set(ctx, "teams_enabled", "true"))
+	f.exec(`UPDATE users SET balance=10 WHERE id=$1`, f.UserID)
+	f.exec(`UPDATE teams SET balance=0 WHERE id=$1`, f.TeamID)
+	actor, err := repository.NewUserRepository(f.Client, f.DB).GetByID(ctx, f.UserID)
+	require.NoError(t, err)
+	_, err = f.teams.TransferWallet(ctx, actor, f.TeamID, service.TeamWalletTransfer{Amount: "3"})
+	require.NoError(t, err)
+	begin := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { <-begin; _, err := f.teams.DissolveTeam(ctx, actor, f.TeamID); results <- err }()
+	}
+	withdraw := make(chan error, 1)
+	go func() {
+		<-begin
+		_, err := f.teams.TransferWallet(ctx, actor, f.TeamID, service.TeamWalletTransfer{Amount: "1", Withdraw: true})
+		withdraw <- err
+	}()
+	close(begin)
+	a, b, w := <-results, <-results, <-withdraw
+	if a != nil {
+		a, b = b, a
+	}
+	require.NoError(t, a)
+	require.ErrorIs(t, b, service.ErrTeamNotFound)
+	if w != nil {
+		require.ErrorIs(t, w, service.ErrTeamNotFound)
+	}
+	var ok bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT t.balance=0 AND t.deleted_at IS NOT NULL AND u.balance=10
+ AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id AND ref_id LIKE 'dissolve:%')=1
+ AND (SELECT sum(amount) FROM team_wallet_ledger WHERE team_id=t.id AND action='withdraw')=-3
+ FROM teams t JOIN users u ON u.id=t.owner_user_id WHERE t.id=$1`, f.TeamID).Scan(&ok))
+	require.True(t, ok)
 }

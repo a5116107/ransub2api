@@ -74,6 +74,8 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 所有者向 `POST /:id/transfer-ownership` 提交 `target_user_id` 和 `password`（也可放在 `verification.password`）。开启双重验证后，还需当前会话 15 分钟内的验证授权或 `verification.code` 动态口令。仅可转给同一主站团队中的活跃成员或管理员，接收后最多拥有十个团队。团队须处于启用状态，可用余额和冻结余额均须归零。仍有余额、请求预留、冻结占用、未完成批次或待结算事件时返回 `409 TEAM_TRANSFER_BUSY`。请等待结清并核对账单，保留未确认的预留。成功后原所有者成为管理员，其尚有效的管理员邀请撤销，普通成员邀请、用量、额度和 Key 保持不变。响应中的 `my_role` 为原所有者的新角色。
 
+所有者向 `DELETE /:id` 提交与转让相同的密码和双重验证即可解散团队，已停用的团队也适用。请先保存所需的用量和流水。若提示 `TEAM_FROZEN_BALANCE_NON_ZERO` 或 `TEAM_WALLET_BUSY`，先等待预留和账务结清。`TEAM_NEGATIVE_BALANCE` 需先偿债，`TEAM_NON_OWNER_BALANCE_REMAINING` 需核对其他出资和本人可提额度。以上情况均返回 409，原团队及资金保留。成功后可用余额全额退回所有者，响应中的 `refunded_amount` 是退款金额，`owner_balance` 是退款后个人余额。零余额不新增退款流水。原团队 Key 停用、待处理邀请撤销、成员关系结束，历史日账与流水保留。重复请求返回 404，响应丢失时请核对个人余额和账务记录。回退应用时保留已退款记录与停用状态，勿重复退款或重开旧 Key。
+
 管理员或所有者向 `POST /:id/invitations` 提交邀请，默认角色为普通成员。只有所有者可指定 `"role":"admin"`。`expires_in_hours` 默认为 168，范围 1 至 720 小时。每队最多 50 个有效待处理邀请。`GET /:id/invitations` 分页查看，`DELETE /:id/invitations/:invite_id` 撤销。管理员只能撤销普通成员邀请。
 
 - 用户 ID 直邀使用 `{"invitee_user_id":123}`。仅面向现有主站账号，创建响应只返回 `data.invitation`。受邀人通过 `POST /invitations/:invite_id/accept` 接受。

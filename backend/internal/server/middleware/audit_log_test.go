@@ -382,11 +382,18 @@ func TestTeamSensitiveAuditBodiesOmitted(t *testing.T) {
 	router := gin.New()
 	router.Use(func(c *gin.Context) { c.Set(string(ContextKeyUser), AuthSubject{UserID: 17}); c.Next() }, gin.HandlerFunc(NewAuditLogMiddleware(audit)))
 	const body = `{"verification":{"password":"fixture","code":"fixture"},"token":"fixture","invitee_email":"fixture@example.org"}`
-	routes := []string{"/:id/wallet/deposit", "/:id/wallet/withdraw", "/:id/transfer-ownership", "/:id/invitations", "/invitations/accept"}
+	routes := []struct{ method, path string }{
+		{http.MethodDelete, "/:id"},
+		{http.MethodPost, "/:id/wallet/deposit"},
+		{http.MethodPost, "/:id/wallet/withdraw"},
+		{http.MethodPost, "/:id/transfer-ownership"},
+		{http.MethodPost, "/:id/invitations"},
+		{http.MethodPost, "/invitations/accept"},
+	}
 	audit.Start()
-	for _, path := range routes {
-		route := "/api/v1/teams" + path
-		router.POST(route, func(c *gin.Context) {
+	for _, tc := range routes {
+		route := "/api/v1/teams" + tc.path
+		router.Handle(tc.method, route, func(c *gin.Context) {
 			raw, err := io.ReadAll(c.Request.Body)
 			if err != nil || string(raw) != body {
 				c.Status(http.StatusBadRequest)
@@ -394,7 +401,7 @@ func TestTeamSensitiveAuditBodiesOmitted(t *testing.T) {
 			}
 			c.Status(http.StatusOK)
 		})
-		req := httptest.NewRequest(http.MethodPost, strings.ReplaceAll(route, ":id", "42"), strings.NewReader(body))
+		req := httptest.NewRequest(tc.method, strings.ReplaceAll(route, ":id", "42"), strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
