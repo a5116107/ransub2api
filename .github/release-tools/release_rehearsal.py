@@ -13,6 +13,10 @@ from pathlib import Path
 
 
 LABEL = 'io.ransub2api.rehearsal'
+# Each settled turn adds a usage row, a claim and a quote. The seeded bill has only usage.
+HTTP_SETTLED = 6 + 2  # successful streams and drained cancellations
+THROUGH_WS_SETTLED = HTTP_SETTLED + 6 * 3  # one holder and two recovery turns per case
+OVERLAP_SETTLED = THROUGH_WS_SETTLED + 8 + 4  # recoveries and reported partial turns
 HTTP_CLIENT = '''import json,sys
 from urllib.request import Request,ProxyHandler,build_opener
 from urllib.error import HTTPError,URLError
@@ -344,7 +348,7 @@ class Rehearsal:
                              input=json.dumps({'method': method, 'path': path, 'headers': headers, 'body': body}))
         response = json.loads(result.stdout)
         require(response['status'] == expected_status, f'local API {method} {path}: HTTP {response["status"]}')
-        if expected_status != 200:
+        if expected_status not in (200, 201):
             return None
         data = response['data']
         require(data.get('code', 0) == 0, 'local API rejected ' + path)
@@ -424,6 +428,66 @@ class Rehearsal:
 
     def migrations(self):
         return json.loads(self.sql("SELECT jsonb_object_agg(filename,checksum) FROM schema_migrations"))
+
+    def rollback_blockers(self):
+        check = Path(__file__).resolve().parents[2] / 'deploy' / 'check-v2255-rollback.sql'
+        reasons = json.loads(self.sql(check.read_text(encoding='utf-8')))
+        require(isinstance(reasons, list) and all(isinstance(r, str) for r in reasons),
+                'unexpected rollback check result')
+        return reasons
+
+    def require_drained(self):
+        blockers = self.rollback_blockers()
+        self.result['rollback_blockers'] = blockers
+        require(not blockers, 'unsafe legacy rollback: ' + ', '.join(blockers))
+
+    def exercise_team_keys(self, token, group_id, personal_id):
+        # Only disposable data in the isolated database. Leave the wallet and
+        # ledger intact for verification across both subsequent restarts.
+        self.require_drained()
+        self.sql("UPDATE settings SET value='true' WHERE key='teams_enabled'")
+        team_id = self.api('POST', '/api/v1/teams', {'name': 'upgrade-team'}, token)['id']
+        require(type(team_id) is int and team_id > 0, 'invalid team fixture ID')
+        base = f'/api/v1/teams/{team_id}'
+        verify = {'verification': {'password': self.password}}
+        balance_units = int(self.sql(f"""SELECT (u.balance * 100000000)::bigint FROM users u
+            JOIN teams t ON t.owner_user_id=u.id WHERE t.id={team_id} AND t.balance=0"""))
+        deposit = dict(verify, amount=2.00000001, ref_id='team-rehearsal')
+        self.api('POST', base + '/wallet/deposit', deposit, token)
+        keys = base + '/api-keys'
+        key = self.api('POST', keys, dict(verify, name='disposable', group_id=group_id), token, expected_status=201)
+        require(key.get('team_id') == team_id and key.get('key') and type(key.get('id')) is int,
+                'team key issuance failed')
+        path = keys + '/' + str(key['id'])
+        rotated = self.api('PUT', path, dict(verify, regenerate_key=True), token)
+        require(rotated.get('key') and rotated['key'] != key['key'], 'team credential did not rotate')
+        rows = self.api('GET', keys, token=token)['items']
+        require(len(rows) == 1 and rows[0]['id'] == key['id'] and not rows[0].get('key'),
+                'unexpected team key listing')
+        personal = self.api('GET', '/api/v1/keys', token=token)['items']
+        ids = {row['id'] for row in personal}
+        require(personal_id in ids and key['id'] not in ids, 'personal key scope changed')
+        disabled = self.api('PUT', path, {'status': 'disabled'}, token)
+        require(disabled['status'] == 'disabled', 'team key did not enter disabled state')
+        self.sql("UPDATE settings SET value='false' WHERE key='teams_enabled'")
+        require(self.rollback_blockers() == ['team_keys'], 'disabled team key must block rollback')
+        self.sql("UPDATE settings SET value='true' WHERE key='teams_enabled'")
+        require(self.api('DELETE', path, token=token)['deleted'] is True, 'fixture key deletion failed')
+        self.sql("UPDATE settings SET value='false' WHERE key='teams_enabled'")
+        self.result['team_rollback'] = {'disabled_key_blocked': True, 'passed': False}
+        return team_id, deposit, balance_units
+
+    def verify_team_wallet(self, team_id, balance_units):
+        # Compare NUMERIC in PostgreSQL so the last decimal place is checked.
+        valid = self.sql(f"""SELECT t.balance=2.00000001 AND u.balance=l.user_balance_after
+            AND l.action='deposit' AND l.actor_user_id=u.id
+            AND (u.balance + t.balance) * 100000000 = {balance_units}
+            AND l.amount=t.balance AND l.team_balance_after=t.balance
+            AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id)=1
+            AND (SELECT count(*) FROM api_keys WHERE team_id=t.id AND deleted_at IS NOT NULL)=1
+            FROM teams t JOIN users u ON u.id=t.owner_user_id
+            JOIN team_wallet_ledger l ON l.team_id=t.id WHERE t.id={team_id} AND l.ref_id='team-rehearsal'""")
+        require(valid == 't', 'team wallet, ledger or deleted key changed')
 
     def snapshot(self, account):
         return self.sql(f"""SELECT jsonb_build_object(
@@ -571,13 +635,24 @@ class Rehearsal:
                 'mixed stream billed usage differs from the actual current upstream turn')
         return observed
 
+    def verify_billing_counts(self, stage, settled=None):
+        history = self.result.get('historical_bill', {}).get('row_count')
+        require(type(history) is int, 'historical bill fixture was not recorded')
+        if settled is None:
+            settled = OVERLAP_SETTLED if getattr(self.args, 'overlap_requests', False) else 0
+        expected = {'usage': history + settled, 'claims': settled, 'quotes': settled}
+        actual = json.loads(self.sql("""SELECT jsonb_build_object(
+            'usage',(SELECT count(*) FROM usage_logs),
+            'claims',(SELECT count(*) FROM usage_billing_dedup),
+            'quotes',(SELECT count(*) FROM usage_billing_quotes))"""))
+        self.result.setdefault('billing_counts', {})[stage] = actual
+        require(actual == expected, f'{stage} billing count mismatch, expected {expected}, got {actual}')
+
     def exercise_websocket_overlap(self, peer, keys, accounts, groups, rates):
         proof = {'scope': 'native_responses_websocket_capacity_continuation_and_settlement',
                  'status': 'running', 'cases': [], 'shared_key_limit': 1}
         self.result['websocket_overlap'] = proof
-        row_counts = "SELECT jsonb_build_object('usage',(SELECT count(*) FROM usage_logs),'claims',(SELECT count(*) FROM usage_billing_dedup),'quotes',(SELECT count(*) FROM usage_billing_quotes))"
         try:
-            before_rows = json.loads(self.sql(row_counts))
             for index, (first, second) in enumerate(((peer, self.app), (self.app, peer))):
                 for holder_ws, contender_ws in ((True, True), (True, False), (False, True)):
                     before = self.wait_request_state(active=0, slots=0)['calls']
@@ -630,12 +705,9 @@ class Rehearsal:
             proof.update(status='compatible', successful_turns=18, rejected_requests=6,
                          continuation_roundtrips=state['ws_continuations'], peak_physical_concurrency=state['peak'])
             require(state['ws_calls'] == 16 and state['ws_continuations'] == 6, 'native WS evidence missing or contaminated by HTTP fallback')
-            after_rows = json.loads(self.sql(row_counts))
-            require(all(after_rows[k] - before_rows[k] == 18 for k in before_rows),
-                    'mixed WS admission rejection or retry created extra billing rows')
+            self.verify_billing_counts('ws_admission', THROUGH_WS_SETTLED)
             proof['rejection_billing_rows'] = 0
             proof['cancellations'] = []
-            cancellation_rows = json.loads(self.sql(row_counts))
             for index, (first, second) in enumerate(((peer, self.app), (self.app, peer))):
                 for close_mode, usage_reported in (('normal', True), ('abort', True),
                                                    ('normal', False), ('abort', False)):
@@ -673,9 +745,7 @@ class Rehearsal:
                             usage_reported=usage_reported)
                     attempt.update(status='compatible', recovery_unique_settlement=True)
                     attempt['partial_settlement' if usage_reported else 'unreported_usage_settlement'] = settlement
-            after_rows = json.loads(self.sql(row_counts))
-            require(all(after_rows[k] - cancellation_rows[k] == 12 for k in cancellation_rows),
-                    'native WS cancellation/recovery duplicated, invented or lost a usage/claim/quote')
+            self.verify_billing_counts('ws_cancellation', OVERLAP_SETTLED)
             require(state['ws_calls'] == 32 and state['ws_cancelled'] == 8,
                     'native WS cancellation fell back to HTTP or failed to terminate')
             proof.update(cancelled_turns=8, cancellation_recovery_turns=8, partial_usage_cancelled_turns=4,
@@ -722,6 +792,7 @@ class Rehearsal:
                                   'sched:outbox:watermark').stdout.strip() or '0') < target:
                 require(time.monotonic() < deadline, 'mixed request account snapshot was not consumed')
                 time.sleep(.2)
+            self.verify_billing_counts('before_http', 0)
             rejected_ids = []
             for index, (first, second) in enumerate(((peer, self.app), (self.app, peer))):
                 before = self.wait_request_state(active=0, slots=0)['calls']
@@ -786,6 +857,7 @@ class Rehearsal:
                     'claims',(SELECT count(*) FROM usage_billing_dedup WHERE request_id='client:{request_id}'),
                     'quotes',(SELECT count(*) FROM usage_billing_quotes WHERE request_id='client:{request_id}'))"""))
                 require(all(count == 0 for count in billing.values()), 'local admission rejection created usage or a charge')
+            self.verify_billing_counts('http', HTTP_SETTLED)
             overlap.update(status='compatible', peak_physical_concurrency=state['peak'],
                            cancellation_released_after_terminal=True, rejection_billing_rows=0,
                            successful_streams=6, drained_cancelled_calls=2, rejected_requests=len(rejected_ids))
@@ -887,20 +959,43 @@ class Rehearsal:
         require(current['preserve_session_affinity'] and not current['enabled'], 'legacy-shaped save changed policy')
         self.result.update(after_migrations=len(after), old_checksums_preserved=True,
                            fixture_preserved=True, legacy_client_save_preserved_tps=True)
+        legacy_funding = '416_company_teams.sql' in after and '416_company_teams.sql' not in before
+        if legacy_funding:
+            team_id, deposit, balance_units = self.exercise_team_keys(token, group_id, key_id)
+            self.verify_team_wallet(team_id, balance_units)
         self.stop_app()
+        if legacy_funding:
+            self.require_drained()
         token = self.start_app(self.baseline, 'rollback')
         verify_historical_bill('rollback', token)
+        self.verify_billing_counts('rollback')
         self.api('PUT', f'/api/v1/admin/accounts/{account}', {'name': 'upgrade-fixture-rollback'}, token)
         require(self.snapshot(account) == original, 'rollback account edit changed retained fields')
         require(self.migrations() == after, 'rollback rewrote the migrated schema history')
+        if legacy_funding:
+            self.verify_team_wallet(team_id, balance_units)
+            self.api('PUT', f'/api/v1/keys/{key_id}', {'name': 'rolled-back'}, token)
         self.result['rollback_read_write'] = True
         self.stop_app()
         token = self.start_app(Path(self.args.candidate).resolve(), 'candidate_again')
         verify_historical_bill('candidate_reupgrade', token)
+        self.verify_billing_counts('candidate_reupgrade')
         final = self.api('GET', config_path, token=token)
         require(final['target_tps'] == 47 and final['preserve_session_affinity'] and not final['enabled'],
                 're-upgrade lost saved policy')
         require(self.migrations() == after and self.snapshot(account) == original, 're-upgrade was not idempotent')
+        if legacy_funding:
+            personal = self.api('GET', f'/api/v1/keys/{key_id}', token=token)
+            require(personal.get('name') == 'rolled-back', 'legacy personal key edit was lost')
+            self.sql("UPDATE settings SET value='true' WHERE key='teams_enabled'")
+            base = f'/api/v1/teams/{team_id}'
+            require(self.api('GET', base + '/api-keys', token=token)['total'] == 0, 'deleted team key returned')
+            replay = self.api('POST', base + '/wallet/deposit', deposit, token)
+            require(replay.get('idempotent_replay') is True, 'team deposit was not replayed')
+            self.verify_team_wallet(team_id, balance_units)
+            self.sql("UPDATE settings SET value='false' WHERE key='teams_enabled'")
+            self.require_drained()
+            self.result['team_rollback'].update(passed=True, ledger_entries=1, deposit_replay=True, funds_conserved=True)
         self.result['reupgrade_idempotent'] = True
         key_id, credential = self.exercise_shared_state(account, original, token)
         self.exercise_l1_invalidation(key_id, credential, account, original)
@@ -981,10 +1076,7 @@ class Rehearsal:
                                         'old_snapshot_reloaded': versions[0] != versions[1]})
         require(self.migrations() == migrations and self.snapshot(account) == original,
                 'mixed writers changed protected state or migration history')
-        expected_usage_rows = self.result.get('historical_bill', {}).get('row_count')
-        require(isinstance(expected_usage_rows, int), 'historical bill fixture was not recorded')
-        require(int(self.sql('SELECT count(*) FROM usage_logs')) == expected_usage_rows,
-                'read-only probes changed the historical billing row count')
+        self.verify_billing_counts('mixed_shared_state')
         probe.update(passed=True, generation_requests=0)
         return key_id, credential
 
@@ -1044,10 +1136,7 @@ class Rehearsal:
                 'L1 invalidation or recovery changed the key policy')
         require(self.migrations() == migrations and self.snapshot(account) == original,
                 'L1 invalidation or recovery changed protected state')
-        expected_usage_rows = self.result.get('historical_bill', {}).get('row_count')
-        require(isinstance(expected_usage_rows, int), 'historical bill fixture was not recorded')
-        require(int(self.sql('SELECT count(*) FROM usage_logs')) == expected_usage_rows,
-                'L1 probes changed the historical billing row count')
+        self.verify_billing_counts('mixed_l1_invalidation')
         probe.update(passed=True, generation_requests=0)
 
     def exercise_missed_invalidation(self, key_id, credential, nodes, tokens, observe):

@@ -91,7 +91,17 @@ The candidate must be Linux amd64 with its full source SHA in `-version`. The ba
 
 An internal Docker network and tmpfs-backed data isolate the fixture; no port is published. Synthetic admin/account data completes normal fixture onboarding, without changing the production guard or user acknowledgements. Stages are baseline → stopped baseline → candidate → stopped candidate → old binary rollback → stopped rollback → candidate again. Each stage verifies the actual running binary hash, health and authenticated API access. Checks cover unchanged old migration checksums, account credentials/pricing and paused performance-monitor state, a legacy-shaped save retaining the candidate's TPS target, an ordinary account edit after rollback, and idempotent re-upgrade.
 
-After the serial stages, both binaries run concurrently against the same PostgreSQL and Redis. A non-exclusive standard group and an assigned synthetic API Key exercise the normal group-assignment guard. Three rounds concurrently dispatch legacy Key-name saves and candidate context-policy saves, then verify protected account/monitor fields and Key limits. With process-local L1 disabled only in this fixture, alternating read-only `/v1/usage` requests verify versioned Redis snapshots and the candidate's current policy. The checks require unchanged migration history and the single seeded historical bill to remain unchanged; they send no generation requests. The `mixed_shared_state` result records this narrower acceptance separately from `mixed_version_isolation_verified`, which remains false.
+When the upgrade introduces `416_company_teams.sql`, the rehearsal creates a team,
+deposits 2.00000001, creates and rotates a team Key and checks its separation from
+personal Keys. The [read-only rollback check](../../deploy/check-v2255-rollback.sql)
+must still report `team_keys` after disabling the Key and the feature. Only the
+fixture's own disposable Key is soft-deleted. The check must return `[]` after
+shutdown. Rollback and re-upgrade must preserve the personal Key edit, the exact
+combined wallet balance, one deposit ledger entry and the deleted Key's state.
+Replaying the deposit must return the original transaction. See `team_rollback`,
+`rollback_blockers` and the [operator procedure](../../docs/api-key-multi-group.md#升级与旧版回退).
+
+After the serial stages, both binaries run concurrently against the same PostgreSQL and Redis. A non-exclusive standard group and an assigned synthetic API Key exercise the normal group-assignment guard. Three rounds concurrently dispatch legacy Key-name saves and candidate context-policy saves, then verify protected account/monitor fields and Key limits. With process-local L1 disabled only in this fixture, alternating read-only `/v1/usage` requests verify versioned Redis snapshots and the candidate's current policy. These read-only probes must preserve migration history and every pre-existing billing count, including any rows from `--overlap-requests`. The original bill is checked by request ID and content at all four serial stages. The `mixed_shared_state` result records this narrower acceptance separately from `mixed_version_isolation_verified`, which remains false.
 
 Both nodes then restart with L1 enabled and a 600-second TTL. After warming them, eviction of only the fixture's L2 entry must leave both nodes able to authenticate without repopulating Redis, proving process-local reuse. Disabling the Key through the old node must make both reject it with HTTP 401; restoring it through the candidate must make both return HTTP 200 again. Each transition has a three-second observation bound, well before cache expiry. The candidate policy and protected state must survive recovery. These results are recorded separately in `mixed_l1_invalidation`.
 
@@ -179,6 +189,14 @@ no cost. Failure evidence retains the physical-release boundary
 separately from settlement. The fixed `.5`/`.6` pair fails this check because its
 ordinary, non-smart passthrough omits unfinished-turn usage; do not relax the
 assertion or use that pair for a mixed-traffic rollout.
+
+`billing_counts` records cumulative usage, deduplication claims and quotes.
+The seeded historical bill contributes one usage row only. The HTTP cases add
+8 settlements, the WS admission and continuation cases add 18, and cancellation
+recovery adds 8 successful and 4 partial settlements. The expected counts are
+`1/0/0 → 9/8/8 → 27/26/26 → 39/38/38`. The last totals must survive rollback,
+re-upgrade and both cache checks. Without the request option they stay `1/0/0`.
+Each stage checks all three totals independently of the per-request assertions.
 
 `websocket_overlap.status=compatible` covers only
 `native_responses_websocket_capacity_continuation_and_settlement` for the exact

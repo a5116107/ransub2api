@@ -292,6 +292,41 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 run.api('GET', '/fixture', token='synthetic-token')
         self.assertNotIn('synthetic-token', str(error.exception))
 
+    def test_created_team_key_is_returned_only_to_the_fixture(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.app = 'c' * 64
+        reply = json.dumps({'status': 201, 'data': {'data': {'key': 'synthetic-issued'}}})
+        with patch.object(run, 'docker', return_value=subprocess.CompletedProcess([], 0, reply, '')):
+            created = run.api('POST', '/fixture', expected_status=201)
+            self.assertEqual(created['key'], 'synthetic-issued')
+            with self.assertRaisesRegex(RuntimeError, 'HTTP 201'):
+                run.api('POST', '/fixture')
+        self.assertNotIn('synthetic-issued', json.dumps(run.result))
+
+    def test_legacy_rollback_requires_an_empty_read_only_check(self):
+        run = rehearsal.Rehearsal(self.args)
+        with patch.object(run, 'sql', return_value='[]') as sql:
+            run.require_drained()
+            self.assertEqual(run.result['rollback_blockers'], [])
+            self.assertIn('BEGIN READ ONLY', sql.call_args.args[0])
+        for reason in ('team_keys', 'billing_events', 'personal_leases', 'pending_balance',
+                       'account_restrictions', 'standby', 'batch_key_leases', 'unfinished_jobs', 'personal_frozen'):
+            with self.subTest(reason=reason), patch.object(run, 'sql', return_value=json.dumps([reason])):
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    run.require_drained()
+                self.assertEqual(run.result['rollback_blockers'], [reason])
+        for malformed in ('null', '{}', '[1]', '', '[]\n[]'):
+            with self.subTest(malformed=malformed), patch.object(run, 'sql', return_value=malformed):
+                with self.assertRaises((RuntimeError, ValueError)):
+                    run.require_drained()
+
+    def test_wallet_check_rejects_missing_or_changed_ledger(self):
+        run = rehearsal.Rehearsal(self.args)
+        for result in ('', 'f', 't\nt'):
+            with self.subTest(result=result), patch.object(run, 'sql', return_value=result):
+                with self.assertRaisesRegex(RuntimeError, 'team wallet'):
+                    run.verify_team_wallet(1, 1200000001)
+
     def test_api_can_assert_revocation_without_exposing_an_error_body(self):
         run = rehearsal.Rehearsal(self.args)
         run.app = 'c' * 64
@@ -400,11 +435,48 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 run.start_app(Path(self.args.candidate), 'mixed', slot='unowned')
         create.assert_not_called()
 
+    def test_billing_counts_keep_history_separate_from_settled_turns(self):
+        for overlap, settled in ((False, 0), (True, 38)):
+            with self.subTest(overlap=overlap):
+                self.args.overlap_requests = overlap
+                run = rehearsal.Rehearsal(self.args)
+                run.result['historical_bill'] = {'row_count': 1}
+                expected = {'usage': 1 + settled, 'claims': settled, 'quotes': settled}
+                with patch.object(run, 'sql', return_value=json.dumps(expected)) as sql:
+                    run.verify_billing_counts('read_only')
+                    for table in ('usage_logs', 'usage_billing_dedup', 'usage_billing_quotes'):
+                        self.assertIn(table, sql.call_args.args[0])
+                self.assertEqual(run.result['historical_bill'], {'row_count': 1})
+                self.assertEqual(run.result['billing_counts']['read_only'], expected)
+
+    def test_billing_counts_reject_missing_and_extra_rows_at_every_boundary(self):
+        self.args.overlap_requests = True
+        for stage, settled in (('before_http', 0), ('http', 8), ('ws', 26), ('ws_cancel', 38)):
+            run = rehearsal.Rehearsal(self.args)
+            run.result['historical_bill'] = {'row_count': 1}
+            expected = {'usage': 1 + settled, 'claims': settled, 'quotes': settled}
+            with patch.object(run, 'sql', return_value=json.dumps(expected)):
+                run.verify_billing_counts(stage, settled)
+            for name, count in expected.items():
+                for delta in (-1, 1):
+                    if count + delta < 0:
+                        continue
+                    counts = dict(expected, **{name: count + delta})
+                    with self.subTest(stage=stage, field=name, delta=delta), \
+                            patch.object(run, 'sql', return_value=json.dumps(counts)):
+                        with self.assertRaisesRegex(RuntimeError, stage):
+                            run.verify_billing_counts(stage, settled)
+
+    def test_billing_counts_require_the_historical_fixture(self):
+        run = rehearsal.Rehearsal(self.args)
+        with self.assertRaisesRegex(RuntimeError, 'historical bill fixture'):
+            run.verify_billing_counts('read_only')
+
     def test_mixed_state_uses_a_grouped_key_and_checks_both_snapshot_versions(self):
         scenarios = ((None, None), ('stale-context', 'candidate accepted a stale authentication policy'),
                      ('lost-limit', 'authentication lost the shared key limit'),
                      ('unstable-version', 'auth snapshot version is unstable'),
-                      ('billable-usage', 'read-only probes changed the historical billing row count'),
+                     ('billable-usage', 'mixed_shared_state billing count mismatch'),
                      ('lost-key-save', 'mixed legacy key save was lost'),
                      ('lost-account-save', 'mixed legacy account save was lost'))
         for failure, message in scenarios:
@@ -459,8 +531,8 @@ class ReleaseRehearsalTest(unittest.TestCase):
                     return subprocess.CompletedProcess([], 0, output, '')
 
                 def sql(query):
-                    if failure == 'billable-usage' and 'usage_logs' in query:
-                        return '1'
+                    if 'usage_logs' in query:
+                        return json.dumps({'usage': int(failure == 'billable-usage'), 'claims': 0, 'quotes': 0})
                     return '2' if 'pg_stat_activity' in query else '0'
 
                 with patch.object(run, 'start_app', side_effect=start), \
