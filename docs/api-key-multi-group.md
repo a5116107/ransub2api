@@ -114,6 +114,16 @@ The administrator switch defaults to enabled, including missing legacy values. D
 4. `team_keys` 包含已停用及已解散团队遗留的未软删除 Key。旧版个人查询不区分团队归属。`account_restrictions`、`subsite_users` 表示仍有旧版无法执行的访问限制。维持兼容版本并保留数据。冻结资金、待结金额、未释放租约和批次由原处理流程核对并结清，禁止为通过检查清除业务数据。
 5. 确认应用和数据库均已排空后启动旧版，核对个人 Key、历史账单和调度配置。复升后再核对团队余额和流水。演练结果和生产操作分开记录。
 
+## 管理员协作设置与分站分润
+
+以下接口位于 `/api/v1/admin`，沿用管理鉴权、合规确认、审计及写入二次验证。管理响应禁止缓存。集成分支已接入后端，启用前先完成下节的部署与回退检查。
+
+- `GET /collaboration/settings` 返回 `teams_enabled` 和 `subsites_enabled`，缺少的开关默认关闭。`PUT` 完整提交两个布尔值，例如 `{"teams_enabled":true,"subsites_enabled":false}`。同次覆盖两个值，操作前请重新读取。不会改动代理开关或历史账单。成功后当前节点刷新 HTML 缓存，可用 `GET /api/v1/settings/public` 核对两个公开值。其他节点需分别核对缓存。
+- `GET /subsites` 按编号从大到小返回最多 200 个站点。`PUT /subsites/:id/status` 提交 `status`。`active` 同时启用已验证域名，`suspended` 暂停新请求，`closed` 永久关闭并禁止改价。需要恢复接流时使用暂停。
+- `GET /subsites/:id/groups` 查看本站价格。`PUT` 同一路径只保存一个标准组，例如 `{"group_id":123,"enabled":true,"display_name":"标准组","purchase_multiplier":0.612345,"sell_multiplier":2.75}`。倍率范围 0 至 100，最多六位小数，售价不得低于采购价。保存后重新读取。本次改价仅影响新报价。
+- `POST /subsites/:id/settle` 确认本站已入账的分润批次。提交唯一的 `operation_id`（8 至 128 字节）、`start` 和 `end`（带时区的 RFC 3339 时间，按微秒截断）。起点包含，终点不含，最长 366 天。确认前请核对账期与应结金额。暂停或关闭后仍可结清历史分润。该操作只标记明细并记录批次，客户与站长钱包不变，外部打款另行处理。
+- 响应含批次 `id`、分润 `amount`、明细数 `entry_count` 和 `replayed`。超时后用原站点、操作号和区间重试，已提交的批次返回 `replayed=true`。操作号与其他站点或账期冲突时返回 409。迟到明细需另用新操作号。`AGENT_NO_PENDING_ENTRIES` 表示区间内暂无待结明细，`AGENT_SETTLEMENT_TOO_LARGE` 需将每批缩至 5 万条以内。回退时保留已结批次和分润，勿重复打款。
+
 ## 代理与分站个人钱包的文本计费
 
 代理销售与分站开关继续默认关闭。本次接入主站标准模式的个人钱包文本 HTTP：OpenAI／Anthropic 的 Messages、Chat Completions、Responses，以及 Gemini 原生文本与流式生成。订阅、团队与个人代理组合、简易／复合模式、区域、WebSocket、独立缓存管理及其他收费生命周期保持发送前拒绝。最终账号映射也不能把该文本授权放宽成另一类计费权限。

@@ -245,6 +245,8 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyPluginManagementEnabled,
 		SettingKeySupportTicketEnabled,
 		SettingKeyLotteryEnabled,
+		SettingKeyTeamsEnabled,
+		SettingKeySubsitesEnabled,
 		SettingKeyAffiliateEnabled,
 		SettingKeyRiskControlEnabled,
 		SettingKeyAllowUserViewErrorRequests,
@@ -387,6 +389,8 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		PluginManagementEnabled: settings[SettingKeyPluginManagementEnabled] == "true",
 		SupportTicketEnabled:    settings[SettingKeySupportTicketEnabled] == "true",
 		LotteryEnabled:          settings[SettingKeyLotteryEnabled] == "true",
+		TeamsEnabled:            settings[SettingKeyTeamsEnabled] == "true",
+		SubsitesEnabled:         settings[SettingKeySubsitesEnabled] == "true",
 
 		AffiliateEnabled: settings[SettingKeyAffiliateEnabled] == "true",
 
@@ -735,6 +739,8 @@ type PublicSettingsInjectionPayload struct {
 	PluginManagementEnabled               bool `json:"plugin_management_enabled"`
 	SupportTicketEnabled                  bool `json:"support_ticket_enabled"`
 	LotteryEnabled                        bool `json:"lottery_enabled"`
+	TeamsEnabled                          bool `json:"teams_enabled"`
+	SubsitesEnabled                       bool `json:"subsites_enabled"`
 	AffiliateEnabled                      bool `json:"affiliate_enabled"`
 	RiskControlEnabled                    bool `json:"risk_control_enabled"`
 	AllowUserViewErrorRequests            bool `json:"allow_user_view_error_requests"`
@@ -829,6 +835,8 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		PluginManagementEnabled:               settings.PluginManagementEnabled,
 		SupportTicketEnabled:                  settings.SupportTicketEnabled,
 		LotteryEnabled:                        settings.LotteryEnabled,
+		TeamsEnabled:                          settings.TeamsEnabled,
+		SubsitesEnabled:                       settings.SubsitesEnabled,
 		AffiliateEnabled:                      settings.AffiliateEnabled,
 		RiskControlEnabled:                    settings.RiskControlEnabled,
 		AllowUserViewErrorRequests:            settings.AllowUserViewErrorRequests,

@@ -751,6 +751,14 @@ func registerPromoCodeRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 }
 
 func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
+	admin.GET("/collaboration/settings", h.Admin.Setting.GetCollaborationSettings)
+	admin.PUT("/collaboration/settings", gin.HandlerFunc(stepUpAuth), h.Admin.Setting.SaveCollaborationSettings)
+	admin.GET("/subsites", h.Admin.Subsite.List)
+	admin.PUT("/subsites/:id/status", gin.HandlerFunc(stepUpAuth), h.Admin.Subsite.SetStatus)
+	admin.GET("/subsites/:id/groups", h.Admin.Subsite.Groups)
+	admin.PUT("/subsites/:id/groups", gin.HandlerFunc(stepUpAuth), h.Admin.Subsite.SetGroup)
+	admin.POST("/subsites/:id/settle", gin.HandlerFunc(stepUpAuth), h.Admin.Subsite.Settle)
+
 	adminSettings := admin.Group("/settings")
 	registerScopedAdminKeyRoutes(adminSettings, h, stepUpAuth)
 	{

@@ -38,7 +38,11 @@ type teamHTTPFixture struct {
 
 func newTeamHTTPFixture(t *testing.T) teamHTTPFixture {
 	t.Helper()
-	f := repository.NewTeamFundingHTTPFixture(t)
+	return teamHTTPFixtureFor(t, repository.NewTeamFundingHTTPFixture(t))
+}
+
+func teamHTTPFixtureFor(t *testing.T, f repository.TeamFundingHTTPFixture) teamHTTPFixture {
+	t.Helper()
 	ctx := t.Context()
 	users := repository.NewUserRepository(f.Client, f.DB)
 	settings := repository.NewSettingRepository(f.Client)
@@ -583,6 +587,24 @@ func TestTeamInvitationHTTP(t *testing.T) {
 	revoke(owner, elevated, 200)
 }
 
+func (f teamHTTPFixture) enableTOTP(t *testing.T, userID int64, password string) func() string {
+	t.Helper()
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyTotpEnabled, "true"))
+	require.NoError(t, settings.Set(ctx, service.SettingKeyEmailVerifyEnabled, "false"))
+	setup, err := f.factors.InitiateSetup(ctx, userID, "", password)
+	require.NoError(t, err)
+	generateCode := func() string {
+		t.Helper()
+		code, err := totp.GenerateCode(setup.Secret, time.Now())
+		require.NoError(t, err)
+		return code
+	}
+	require.NoError(t, f.factors.CompleteSetup(ctx, userID, generateCode(), setup.SetupToken))
+	return generateCode
+}
+
 func TestTeamOwnershipHTTP(t *testing.T) {
 	f := newTeamHTTPFixture(t)
 	ctx := t.Context()
@@ -656,17 +678,7 @@ func TestTeamOwnershipHTTP(t *testing.T) {
 	users := repository.NewUserRepository(f.Client, f.DB)
 	actor, err := users.GetByID(ctx, f.UserID)
 	require.NoError(t, err)
-	require.NoError(t, settings.Set(ctx, service.SettingKeyTotpEnabled, "true"))
-	require.NoError(t, settings.Set(ctx, service.SettingKeyEmailVerifyEnabled, "false"))
-	setup, err := f.factors.InitiateSetup(ctx, f.UserID, "", password)
-	require.NoError(t, err)
-	generateCode := func() string {
-		t.Helper()
-		code, err := totp.GenerateCode(setup.Secret, time.Now())
-		require.NoError(t, err)
-		return code
-	}
-	require.NoError(t, f.factors.CompleteSetup(ctx, f.UserID, generateCode(), setup.SetupToken))
+	generateCode := f.enableTOTP(t, f.UserID, password)
 	_, err = f.teams.TransferOwnership(ctx, actor, f.TeamID, target)
 	require.ErrorIs(t, err, service.ErrTeamForbidden)
 	transfer(403)

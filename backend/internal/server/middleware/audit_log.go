@@ -112,6 +112,9 @@ func truncateAuditExtraString(value string, limit int) string {
 
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
+	"GET /api/v1/admin/subsites":                                              "admin.subsites.read",
+	"GET /api/v1/admin/subsites/:id/groups":                                   "admin.subsites.groups.read",
+	"GET /api/v1/admin/collaboration/settings":                                "admin.collaboration.settings.read",
 	"GET /api/v1/teams/:id/api-keys":                                          "teams.keys.read",
 	"GET /api/v1/teams/:id/usage/summary":                                     "teams.usage.summary.read",
 	"GET /api/v1/teams/:id/usage/members":                                     "teams.usage.members.read",
@@ -146,6 +149,10 @@ var auditSensitiveReads = map[string]string{
 
 // auditActionOverrides 变更类请求的动作名精确映射（未命中时自动推导）。
 var auditActionOverrides = map[string]string{
+	"POST /api/v1/admin/subsites/:id/settle":                  "admin.subsites.settle",
+	"PUT /api/v1/admin/subsites/:id/status":                   "admin.subsites.status.update",
+	"PUT /api/v1/admin/subsites/:id/groups":                   "admin.subsites.groups.update",
+	"PUT /api/v1/admin/collaboration/settings":                "admin.collaboration.settings.update",
 	"PUT /api/v1/admin/ops/ai/policy":                         "admin.ops.ai.policy.update",
 	"POST /api/v1/admin/ops/ai/halt":                          "admin.ops.ai.halt",
 	"POST /api/v1/admin/ops/ai/proposals/preview":             "admin.ops.ai.proposal.freeze",
@@ -179,6 +186,10 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
+	"POST /api/v1/admin/subsites/:id/settle":                                               {},
+	"PUT /api/v1/admin/subsites/:id/status":                                                {},
+	"PUT /api/v1/admin/subsites/:id/groups":                                                {},
+	"PUT /api/v1/admin/collaboration/settings":                                             {},
 	"POST /api/v1/teams/:id/api-keys":                                                      {},
 	"PUT /api/v1/teams/:id/api-keys/:key_id":                                               {},
 	"DELETE /api/v1/teams/:id":                                                             {},
