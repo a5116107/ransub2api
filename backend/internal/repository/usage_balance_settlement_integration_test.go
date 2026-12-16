@@ -354,6 +354,15 @@ func TestBalanceSettlementBoundedAdmission(t *testing.T) {
 }
 
 func TestBalanceSettlementDisabledWorkerColdStartRecovery(t *testing.T) {
+	testDisabledSettlementRecovery(t, false)
+}
+
+func TestBalanceSettlementDisabledWorkerHandoff(t *testing.T) {
+	testDisabledSettlementRecovery(t, true)
+}
+
+func testDisabledSettlementRecovery(t *testing.T, interrupt bool) {
+	t.Helper()
 	repo, cmd, usage, _ := durableBillingFixture(t)
 	db := repo.db
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -380,14 +389,40 @@ func TestBalanceSettlementDisabledWorkerColdStartRecovery(t *testing.T) {
 	// A fresh process has the global switch off and no allowlist. Exercise the
 	// production billing wrapper and worker pool; no direct flush or admission
 	// assist participates in recovery.
-	cfg := &config.Config{}
-	fresh := &usageBillingRepository{db: db}
-	lanes := service.NewUsageBillingLaneCombiner(fresh)
-	defer lanes.Stop()
-	billing := service.ProvideUsageBillingRepository(lanes)
-	worker := service.ProvideUsageRecordWorkerPool(cfg, billing, &service.BillingCacheService{}, nil, nil)
-	defer worker.Stop()
-	require.False(t, fresh.balanceMergeEnabled(cmd.UserID), "disabled cold start must not enqueue new events")
+	startConsumer := func() (*usageBillingRepository, *service.UsageRecordWorkerPool) {
+		t.Helper()
+		fresh := &usageBillingRepository{db: db}
+		lanes := service.NewUsageBillingLaneCombiner(fresh)
+		t.Cleanup(lanes.Stop)
+		billing := service.ProvideUsageBillingRepository(lanes)
+		worker := service.ProvideUsageRecordWorkerPool(&config.Config{}, billing, &service.BillingCacheService{}, nil, nil)
+		t.Cleanup(worker.Stop)
+		require.False(t, fresh.balanceMergeEnabled(cmd.UserID), "disabled cold start must not enqueue new events")
+		return fresh, worker
+	}
+	var leader *service.UsageRecordWorkerPool
+	if interrupt {
+		// The wallet was updated in the transaction but the debit proof has not yet
+		// been written. A sequence records the attempt even when Stop rolls it back.
+		_, err = db.ExecContext(ctx, `CREATE SEQUENCE proof_attempts;
+		    CREATE FUNCTION delay_first_proof() RETURNS trigger LANGUAGE plpgsql AS $$
+		    BEGIN
+		        IF nextval('proof_attempts')=1 THEN PERFORM pg_sleep(15); END IF;
+		        RETURN NEW;
+		    END $$;
+		    CREATE TRIGGER delay_first_proof BEFORE UPDATE OF wallet_debit ON usage_billing_quotes
+		    FOR EACH ROW EXECUTE FUNCTION delay_first_proof()`)
+		require.NoError(t, err)
+		_, leader = startConsumer()
+		require.Eventually(t, func() bool {
+			var attempted bool
+			return db.QueryRowContext(ctx, "SELECT is_called FROM proof_attempts").Scan(&attempted) == nil && attempted
+		}, 3*time.Second, 20*time.Millisecond)
+	}
+	fresh, _ := startConsumer()
+	if interrupt {
+		leader.Stop()
+	}
 
 	var balance string
 	var events, pending, receipts, claims int
@@ -424,4 +459,9 @@ func TestBalanceSettlementDisabledWorkerColdStartRecovery(t *testing.T) {
 	require.Zero(t, events)
 	require.Zero(t, pending)
 	require.Equal(t, 1, receipts)
+	if interrupt {
+		var attempts int
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT last_value FROM proof_attempts").Scan(&attempts))
+		require.Equal(t, 2, attempts, "one rolled-back write and one committed proof")
+	}
 }

@@ -8128,3 +8128,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - `e9b3b7620` Linux amd64 后端 SHA-256 `e0f30d891c6c83e604db356c8a5fceb437eedaa0fdd88797bc53f79b982a05bb` 和已校验的 `.9` 正式包。沿用 [local-rehearse](../../.github/release-tools/README.md#optional-two-version-responses-http-and-native-websocket-request-check) 的隔离 PG18、Redis8 和合成上游。旧版停止后才创建团队 Key，回退前停用仍返回 `team_keys`，软删除夹具 Key 并排空后返回 `[]`。未修改生产。
 - 工具 65 测通过。先测正常完成 43/42/42。补断开后第一次旧版启动登录成功，首次读调度配置 HTTP 401，原因未定。新夹具重跑 `--overlap-config --overlap-requests` 全部通过，10 次启动，520→547 迁移，旧校验和不变，清理失败 0。
 - 双候选团队与个人共 6 次成功、2 次断开排空、4 次本地 503 无发送无账单，峰值 1。团队 0.00003456、个人 0.00004320 USD，按实际账号、销售组、倍率和钱包逐笔核对。成员与日账一致，租约清零，重放转入仅一笔。回退、复升与缓存检查保持 47/46/46。旧节点不承接团队流量，生产副本另验。
+
+### 2026-12-17 U7–10 后台清算中断接管
+- `389e0c00a` 后补 `TestBalanceSettlementDisabledWorkerHandoff`，复用关闭新入队后的冷启动测试。隔离 PostgreSQL 中先启动一组真实清算 worker，在更新钱包与写入扣款凭据之间暂停事务，再启动第二组并停止第一组。跨事务序列确认写入尝试两次，余额 100→99，待扣及队列归零，凭据与去重记录各一。重放后仍为 99。
+- 冷启动与中断接管 `-race -count=3` 六次均过（28.669s）。`^TestBalanceSettlement` 十项 39.204s，仓储 go vet 通过。未改运行逻辑或正式迁移，验证限同一进程内独立 worker 池，跨区域与生产副本仍待验证。
