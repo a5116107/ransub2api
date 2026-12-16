@@ -137,6 +137,11 @@ export const FeatureFlags = {
     mode: 'opt-in',
     label: 'Risk Control',
   }),
+  subsites: defineFlag({
+    key: 'subsites_enabled',
+    mode: 'opt-in',
+    label: 'Subsites',
+  }),
   agentReseller: defineFlag({
     key: 'agent_reseller_enabled',
     mode: 'opt-in',

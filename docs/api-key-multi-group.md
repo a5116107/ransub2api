@@ -126,7 +126,9 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 ## 站长自助与分润对账
 
-集成分支的站长接口位于 `/api/v1/my-sites`。管理员打开 `subsites_enabled` 后，使用有效主站用户登录。关闭开关后，站长读写均停止，历史数据保留。
+管理员打开 `subsites_enabled` 后，用有效主站用户登录，在侧栏打开「我的分站」（`/my-sites`）。这里优先展示未关闭的站点。可切换到历史站点只读对账，所有站点关闭后可以重新申请。申请获批后点「刷新」获取新状态。关闭功能后，站长读写均停止，历史数据保留。
+
+在「品牌」修改名称、链接和页脚。在「域名」添加域名后，请先复制一次性 TXT 记录再切换页面。等待 DNS 生效后点击「验证域名」。在「分组售价」核对采购倍率并逐组保存。遇到价格变动时先刷新，再按新采购价确认售价。「客户」每页 50 人。「分润对账」按全部记录汇总，最近 200 条明细显示实际费用、采购金额和分润。站长接口位于 `/api/v1/my-sites`。
 
 1. 用 `POST /my-sites` 提交 `site_name` 申请站点。新站为 `pending`，每人限一个未关闭站点。用 `GET /my-sites` 查看本站清单，`GET /my-sites/:id` 查看详情。关闭后本站只读，可重新申请。
 2. `PUT /my-sites/:id/brand` 一次提交 `site_name`、`site_subtitle`、`logo_url`、`contact_url` 和 `footer_text`。后四项可传空字符串。文本按纯文本保存，链接使用公开 HTTPS 地址，图片请使用非 SVG 格式。

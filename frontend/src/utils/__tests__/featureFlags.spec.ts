@@ -64,6 +64,18 @@ describe('resolveFeatureFlag', () => {
     expect(resolveFeatureFlag({} as PublicSettings, FeatureFlags.availableChannels)).toBe(false)
   })
 
+  it('shows the site console only for an explicit site grant', () => {
+    const visible = makeSidebarFlag(FeatureFlags.subsites)
+    expect(visible()).toBe(false)
+    const store = useAppStore()
+    store.cachedPublicSettings = { teams_enabled: true, agent_reseller_enabled: true } as PublicSettings
+    expect(visible()).toBe(false)
+    store.cachedPublicSettings = { subsites_enabled: true } as PublicSettings
+    expect(visible()).toBe(true)
+    store.cachedPublicSettings = { subsites_enabled: false } as PublicSettings
+    expect(visible()).toBe(false)
+  })
+
   it('backs isFeatureFlagEnabled with the same resolution', () => {
     useAppStore().cachedPublicSettings = { subscription_enabled: false } as PublicSettings
     expect(isFeatureFlagEnabled(FeatureFlags.subscription)).toBe(false)

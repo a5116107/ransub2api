@@ -267,6 +267,18 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Prize Draw Management', titleKey: 'lottery.adminTitle' }
   },
   {
+    path: '/my-sites',
+    name: 'SubsiteConsole',
+    component: () => import('@/views/user/SubsiteConsoleView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Subsites',
+      titleKey: 'companySites.title',
+      descriptionKey: 'companySites.description'
+    }
+  },
+  {
     path: '/affiliate',
     name: 'Affiliate',
     component: () => import('@/views/user/AffiliateView.vue'),

@@ -175,6 +175,8 @@ export interface AgentLedgerTotals {
 }
 
 export interface AgentUsageSettlement {
+  actual_cost?: string
+  purchase_amount?: string
   original_id?: number
   settlement_batch_id?: number
   id: number
