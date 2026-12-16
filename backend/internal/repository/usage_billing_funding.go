@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,21 @@ import (
 
 func hasUsageFunding(c *service.UsageBillingCommand) bool {
 	return c.TeamID != nil || c.FundingLeaseID != "" || c.AgentPricing != nil
+}
+
+// The journal and its wallet fence commit together. Reuse the existing durable
+// transfer fence rather than expiring an unpaid liability with a Redis lease.
+func gatewaySaleJournalLease(c *service.UsageBillingCommand) string {
+	return "sale:" + strconv.FormatInt(c.APIKeyID, 10) + ":" + c.RequestID
+}
+
+func releaseGatewaySaleJournalLease(ctx context.Context, tx *sql.Tx, c *service.UsageBillingCommand) error {
+	if c.AgentPricing == nil || c.TeamID != nil {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM personal_transfer_leases WHERE id=$1 AND user_id=$2`,
+		gatewaySaleJournalLease(c), c.UserID)
+	return err
 }
 
 // Check both copies of the admission snapshot. A usage row by itself is never
@@ -156,6 +172,11 @@ func finishUsageFunding(ctx context.Context, tx *sql.Tx, c *service.UsageBilling
 		if err != nil {
 			return err
 		}
+	}
+	// Direct legacy callers may have no journal fence. Only this request's
+	// fence can be released, and any later write failure rolls it back.
+	if err := releaseGatewaySaleJournalLease(ctx, tx, c); err != nil {
+		return err
 	}
 	if c.FundingLeaseID == "" {
 		return nil

@@ -29,9 +29,10 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 
 type APIKey struct {
 	// The lease and calculated sale belong to a request, not a shared credential.
-	FundingLeaseID string                `json:"-"`
-	AgentPricing   *AgentBillingSnapshot `json:"-"`
-	TeamID         *int64                `json:"team_id,omitempty"`
+	FundingLeaseID      string                `json:"-"`
+	AgentPricing        *AgentBillingSnapshot `json:"-"`
+	TeamID              *int64                `json:"team_id,omitempty"`
+	gatewaySaleAdmitted bool
 
 	ID          int64
 	UserID      int64

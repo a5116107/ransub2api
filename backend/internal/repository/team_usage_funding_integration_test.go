@@ -90,6 +90,7 @@ type TeamFundingHTTPFixture struct {
 	DB                    *sql.DB
 	Client                *dbent.Client
 	Redis                 *redis.Client
+	RedisPrefix           string
 	UserID, TeamID, KeyID int64
 }
 
@@ -97,6 +98,6 @@ func NewTeamFundingHTTPFixture(t *testing.T) TeamFundingHTTPFixture {
 	t.Helper()
 	ledger, base, _, client := durableBillingFixture(t)
 	team, key := fundingTeam(t, ledger, base.UserID)
-	cache, _ := sharedConcurrencyRedisClients(t, 1)
-	return TeamFundingHTTPFixture{ledger.db, client, cache[0], base.UserID, team, key}
+	cache, prefix := sharedConcurrencyRedisClients(t, 1)
+	return TeamFundingHTTPFixture{ledger.db, client, cache[0], prefix, base.UserID, team, key}
 }

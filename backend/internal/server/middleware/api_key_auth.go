@@ -145,6 +145,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 		anonymousCredentialSuccess(c)
+		if !captureGatewaySale(c, apiKeyService, apiKey, false) {
+			return
+		}
 		apiKey, err = selectAPIKeyRequestGroup(c, apiKeyService, subscriptionService, cfg, apiKey, false)
 		if err != nil || c.IsAborted() {
 			return
@@ -155,7 +158,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if !isMultiGroupBillingInfoRequest(c, apiKey) && abortIfAPIKeyGroupNotAllowed(c, apiKey) {
 			return
 		}
-		if !authorizeTeamUsageRoute(c, apiKey, cfg, false) {
+		apiKey, saleOK := completeGatewaySale(c, apiKey, cfg, false)
+		if !saleOK {
 			return
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)

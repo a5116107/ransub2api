@@ -27,14 +27,14 @@ type TeamUsageFundingScope struct {
 	TeamID, UserID, APIKeyID, GroupID int64
 }
 
-// TeamUsageKeyLimits are read under the same lock as the reservation. Accounting
-// uses them even if the credential cache predates a limit change.
-type TeamUsageKeyLimits struct {
+// UsageKeyLimits are the authoritative limits for a scoped wallet admission.
+// Accounting uses them even when the credential cache predates a limit change.
+type UsageKeyLimits struct {
 	Quota, RateLimit5h, RateLimit1d, RateLimit7d float64
 }
 
 type teamUsageFundingStore interface {
-	ReserveTeamUsageFunding(context.Context, TeamUsageFundingScope, float64) (TeamUsageKeyLimits, error)
+	ReserveTeamUsageFunding(context.Context, TeamUsageFundingScope, float64) (UsageKeyLimits, error)
 	ReleaseTeamUsageFunding(context.Context, TeamUsageFundingScope) error
 }
 
@@ -43,7 +43,7 @@ type teamUsageFundingKey struct{}
 type teamUsageFunding struct {
 	store     teamUsageFundingStore
 	scope     TeamUsageFundingScope
-	limits    TeamUsageKeyLimits
+	limits    UsageKeyLimits
 	rate      requestUserGroupRate
 	pricingAt time.Time
 	handedOff atomic.Bool

@@ -13,8 +13,8 @@ import (
 // ReserveTeamUsageFunding serializes budget admission with both other
 // reservations and the wallet debit. Read amounts in a separate statement so a
 // lock waiter sees writes committed by the preceding holder under Read Committed.
-func (r *apiKeyRepository) ReserveTeamUsageFunding(ctx context.Context, f service.TeamUsageFundingScope, amount float64) (service.TeamUsageKeyLimits, error) {
-	var limits service.TeamUsageKeyLimits
+func (r *apiKeyRepository) ReserveTeamUsageFunding(ctx context.Context, f service.TeamUsageFundingScope, amount float64) (service.UsageKeyLimits, error) {
+	var limits service.UsageKeyLimits
 	db, ok := r.sql.(*sql.DB)
 	if !ok || db == nil || f.TeamID <= 0 || f.UserID <= 0 || f.APIKeyID <= 0 || f.GroupID <= 0 ||
 		f.LeaseID == "" || strings.TrimSpace(f.LeaseID) != f.LeaseID || !(amount >= 0 && amount < 1e12) ||

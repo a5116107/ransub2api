@@ -848,16 +848,16 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 			return nil, ErrInsufficientBalance
 		}
 	}
-	res, err := s.reserveInflight(ctx, user, group, subscription, amount, false, false)
+	res, err := s.reserveInflight(ctx, user, group, subscription, amount, 0)
 	if err != nil {
 		return nil, err
 	}
 	var subscriptionPending, apiKeyPending float64
 	if subscriptionBill && (group.HasDailyLimit() || group.HasWeeklyLimit() || group.HasMonthlyLimit()) {
-		res, subscriptionPending = s.reserveInflightScope(ctx, res, user.ID, inflightSubscriptionScope(subscription.ID), amount)
+		res, subscriptionPending, _ = s.reserveInflightScope(ctx, res, user.ID, inflightSubscriptionScope(subscription.ID), amount, false)
 	}
 	if apiKey != nil && (apiKey.Quota > 0 || apiKey.HasRateLimits()) {
-		res, apiKeyPending = s.reserveInflightScope(ctx, res, user.ID, inflightAPIKeyScope(apiKey.ID), amount)
+		res, apiKeyPending, _ = s.reserveInflightScope(ctx, res, user.ID, inflightAPIKeyScope(apiKey.ID), amount, false)
 	}
 	if subscriptionBill {
 		err = s.checkFixedChargeSubscription(ctx, user.ID, group, amount+subscriptionPending)

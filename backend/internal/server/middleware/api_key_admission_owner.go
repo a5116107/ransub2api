@@ -17,16 +17,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Team keys are authorized only on routes whose handler reserves one wallet
-// lease and writes usage through the same journal. No personal fallback.
-func authorizeTeamUsageRoute(c *gin.Context, key *service.APIKey, cfg *config.Config, google bool) bool {
-	if key.TeamID == nil {
+// Funded text routes share the established wallet and usage-journal paths.
+func authorizeScopedUsageRoute(c *gin.Context, key *service.APIKey, cfg *config.Config, google bool) bool {
+	fundingErr := key.ScopedFundingError()
+	if fundingErr == nil {
 		return true
 	}
 	allowed := false
-	if c.Request.Method == http.MethodPost && *key.TeamID > 0 && cfg != nil && cfg.RunMode != config.RunModeSimple &&
+	if c.Request.Method == http.MethodPost && cfg != nil && cfg.RunMode != config.RunModeSimple &&
 		key.Group != nil && key.GroupID != nil && *key.GroupID > 0 && *key.GroupID == key.Group.ID &&
-		!key.Group.IsSubscriptionType() && len(key.ConfiguredGroupIDs()) == 1 {
+		!key.Group.IsSubscriptionType() && (key.TeamID == nil || (*key.TeamID > 0 && !key.HasAdmittedGatewaySale() && len(key.ConfiguredGroupIDs()) == 1)) {
 		switch c.FullPath() {
 		case "/v1/messages", "/v1/responses", "/responses", "/v1/chat/completions", "/chat/completions":
 			allowed = !google && (key.Group.Platform == service.PlatformOpenAI || key.Group.Platform == service.PlatformAnthropic)
@@ -40,13 +40,37 @@ func authorizeTeamUsageRoute(c *gin.Context, key *service.APIKey, cfg *config.Co
 		setPinnedAPIKeyGroup(c, *key.GroupID)
 		return true
 	}
-	err := service.ErrTeamFundingUnavailable
+	return rejectGatewaySale(c, fundingErr, google)
+}
+
+func captureGatewaySale(c *gin.Context, keyService *service.APIKeyService, key *service.APIKey, google bool) bool {
+	ctx, err := keyService.WithGatewaySaleAuthority(c.Request.Context(), key, c.Request.Host)
+	if err != nil {
+		return rejectGatewaySale(c, err, google)
+	}
+	c.Request = c.Request.WithContext(ctx)
+	return true
+}
+
+func rejectGatewaySale(c *gin.Context, err error, google bool) bool {
 	if google {
 		abortWithGoogleError(c, infraerrors.Code(err), infraerrors.Message(err))
 	} else {
 		AbortWithError(c, infraerrors.Code(err), infraerrors.Reason(err), infraerrors.Message(err))
 	}
 	return false
+}
+
+func completeGatewaySale(c *gin.Context, key *service.APIKey, cfg *config.Config, google bool) (*service.APIKey, bool) {
+	bound, err := service.BindGatewaySale(c.Request.Context(), key)
+	if err != nil {
+		return nil, rejectGatewaySale(c, err, google)
+	}
+	if !authorizeScopedUsageRoute(c, bound, cfg, google) {
+		return nil, false
+	}
+	c.Request = c.Request.WithContext(service.WithAdmittedGatewaySale(c.Request.Context(), bound))
+	return bound, true
 }
 
 func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyService, credential string, trustedClientIP string, key *service.APIKey, googleStyle bool) {
@@ -57,14 +81,32 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 			lookup = apiKeyService.GetByKeyUncached
 		}
 	}
-	if apiKeyService != nil && lookup != nil && len(key.ConfiguredGroupIDs()) > 1 && key.GroupID != nil {
-		baseLookup, groupID := lookup, *key.GroupID
+	if lookup != nil && (key.ConcurrencyLimit > 0 || isResponsesWebSocketRoute(c)) {
+		baseLookup, host, initial := lookup, c.Request.Host, key
+		pinGroup := len(key.ConfiguredGroupIDs()) > 1 && key.GroupID != nil
 		lookup = func(ctx context.Context, credential string) (*service.APIKey, error) {
 			latest, err := baseLookup(ctx, credential)
 			if err != nil {
 				return nil, err
 			}
-			return apiKeyService.PinAPIKeyGroup(ctx, latest, groupID)
+			ctx, err = apiKeyService.WithGatewaySaleAuthority(ctx, latest, host)
+			if err != nil {
+				return nil, err
+			}
+			if pinGroup {
+				latest, err = apiKeyService.PinAPIKeyGroup(ctx, latest, *initial.GroupID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			latest, err = service.BindGatewaySale(ctx, latest)
+			if err != nil {
+				return nil, err
+			}
+			if !initial.SameGatewaySaleOwner(latest) {
+				return nil, service.ErrGatewaySaleUnavailable
+			}
+			return latest, nil
 		}
 	}
 	nextWithAPIKeyAdmissionLookup(c, lookup, credential, trustedClientIP, key, googleStyle)

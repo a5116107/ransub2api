@@ -298,6 +298,12 @@ func GroupAllowsImageGenerationLatest(ctx context.Context, group *Group) bool {
 	return GroupAllowsImageGeneration(group)
 }
 
+// Scoped text funding cannot gain a separate billing lifecycle through an
+// account mapping or a more permissive group refreshed during admission.
+func apiKeyAllowsImageGenerationLatest(ctx context.Context, key *APIKey) bool {
+	return key.ScopedFundingError() == nil && GroupAllowsImageGenerationLatest(ctx, apiKeyGroup(key))
+}
+
 // RevalidateAPIKeyQueueTurn runs the request's installed revalidator once under
 // the same bounded context the wait loop uses. ok is false when no revalidator
 // is installed. WS turns call this before any capacity decision so unlimited or

@@ -33,7 +33,7 @@ func GeminiImageGenerationDeniedForKey(key *APIKey, body []byte, models ...strin
 	if key == nil {
 		return false
 	}
-	if key.TeamID != nil {
+	if key.ScopedFundingError() != nil {
 		return isGeminiImageGenerationIntent(body, models...)
 	}
 	return GeminiImageGenerationDenied(key.Group, body, models...)

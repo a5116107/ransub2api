@@ -18,9 +18,9 @@ type teamFundingLifetimeStore struct {
 func (*teamFundingLifetimeStore) GetRateLimitData(context.Context, int64) (*APIKeyRateLimitData, error) {
 	panic("team estimates must not read personal/cache quota")
 }
-func (s *teamFundingLifetimeStore) ReserveTeamUsageFunding(_ context.Context, scope TeamUsageFundingScope, amount float64) (TeamUsageKeyLimits, error) {
+func (s *teamFundingLifetimeStore) ReserveTeamUsageFunding(_ context.Context, scope TeamUsageFundingScope, amount float64) (UsageKeyLimits, error) {
 	s.scope, s.amount = scope, amount
-	return TeamUsageKeyLimits{Quota: 1, RateLimit5h: 2, RateLimit1d: 3, RateLimit7d: 4}, nil
+	return UsageKeyLimits{Quota: 1, RateLimit5h: 2, RateLimit1d: 3, RateLimit7d: 4}, nil
 }
 func (s *teamFundingLifetimeStore) ReleaseTeamUsageFunding(ctx context.Context, scope TeamUsageFundingScope) error {
 	if ctx.Err() != nil {

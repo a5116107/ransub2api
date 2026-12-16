@@ -457,6 +457,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	if teamUsageFundingFromContext(ctx) != nil {
 		return false, ErrTeamFundingUnavailable
 	}
+	if p.APIKey.HasAdmittedGatewaySale() {
+		return false, ErrGatewaySaleUnavailable
+	}
 	result, err := repo.Apply(billingCtx, cmd)
 	if err != nil {
 		return false, err

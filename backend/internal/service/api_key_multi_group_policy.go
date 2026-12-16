@@ -110,13 +110,17 @@ func WithAPIKeyGroupConstraint(ctx context.Context, key *APIKey) context.Context
 		slices.Sort(ids)
 		ctx = context.WithValue(ctx, apiKeyAccountConstraintKey{}, ids)
 	}
-	if key.primaryOnlyGroupID <= 0 {
+	groupID := key.primaryOnlyGroupID
+	if key.HasAdmittedGatewaySale() {
+		groupID = valueOrZero(key.GroupID)
+	}
+	if groupID <= 0 {
 		return ctx
 	}
 	if _, restricted := primaryOnlyGroupFromContext(ctx); restricted {
 		return ctx
 	}
-	return context.WithValue(ctx, apiKeyGroupConstraintKey{}, key.primaryOnlyGroupID)
+	return context.WithValue(ctx, apiKeyGroupConstraintKey{}, groupID)
 }
 
 func primaryOnlyGroupFromContext(ctx context.Context) (int64, bool) {

@@ -64,6 +64,12 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	if err != nil {
 		return false, err
 	}
+	if n == 1 && cmd.AgentPricing != nil && cmd.TeamID == nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO personal_transfer_leases(id,user_id) VALUES($1,$2)`,
+			gatewaySaleJournalLease(cmd), cmd.UserID); err != nil {
+			return false, err
+		}
+	}
 	// Keep the first immutable usage snapshot. Repeated delivery may observe a
 	// later wall clock, but must never change the command, owner or monetary basis.
 	const sameCommand = `SELECT schema_version IN (1,$5) AND request_fingerprint=$3 AND ((payload->'command')-'PlatformUsageAt')=($4::jsonb-'PlatformUsageAt')
@@ -230,6 +236,9 @@ func (r *usageBillingRepository) applyStagedUsageBillingOne(ctx context.Context,
 	if !applied {
 		// An old hot/archive claim may predate this journal. Do not reconstruct
 		// or alter historical usage or reapply its post-commit monetary effects.
+		if err := releaseGatewaySaleJournalLease(ctx, tx, cmd); err != nil {
+			return nil, err
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_billing_events SET state='legacy',completed_at=NOW(),result='{}'
 			WHERE request_id=$1 AND api_key_id=$2`, key.RequestID, key.APIKeyID)
 		if err != nil {

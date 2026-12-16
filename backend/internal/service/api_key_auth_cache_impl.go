@@ -331,24 +331,32 @@ func (s *APIKeyService) lookupAPIKeyForAuth(ctx context.Context, key string) (*A
 	if s == nil || s.apiKeyRepo == nil {
 		return nil, ErrAPIKeyNotFound
 	}
+	release, err := s.acquireAPIKeyAuthLookup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+}
+
+func (s *APIKeyService) acquireAPIKeyAuthLookup(ctx context.Context) (func(), error) {
 	if s.authLookupSlots == nil {
-		return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+		return func() {}, nil
 	}
 	s.authLookupTotal.Add(1)
 	select {
 	case s.authLookupSlots <- struct{}{}:
 		s.authLookupInFlight.Add(1)
-		defer func() {
+		return func() {
 			s.authLookupInFlight.Add(-1)
 			<-s.authLookupSlots
-		}()
+		}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	default:
 		s.authLookupRejected.Add(1)
 		return nil, ErrAPIKeyAuthOverloaded
 	}
-	return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
 }
 
 func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEntry) (*APIKey, bool, error) {

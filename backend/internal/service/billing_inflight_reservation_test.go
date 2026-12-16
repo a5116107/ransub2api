@@ -370,6 +370,85 @@ func TestInflightReservation_HeldUntilBillingTaskDone(t *testing.T) {
 	nilRes.Release()
 }
 
+func TestStrictInflightReservationCancelsForwardingWhenLeaseIsLost(t *testing.T) {
+	for _, loseBeforeBinding := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost_before_context_binding_%t", loseBeforeBinding), func(t *testing.T) {
+			reservation := &InflightReservation{strict: true}
+			ctx := context.Background()
+			if !loseBeforeBinding {
+				ctx = WithInflightReservation(ctx, reservation)
+				require.NoError(t, ctx.Err())
+			}
+			t.Cleanup(reservation.Release)
+			reservation.markLeaseLost()
+			if loseBeforeBinding {
+				ctx = WithInflightReservation(ctx, reservation)
+			}
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			upstream, release := detachUpstreamContext(ctx)
+			release()
+			require.ErrorIs(t, context.Cause(upstream), ErrGatewaySaleUnavailable, "lease loss survives upstream cancellation detachment")
+		})
+	}
+}
+
+func TestStrictInflightReservationKeepsClientAndFundingCancellationSeparate(t *testing.T) {
+	parent, cancelClient := context.WithCancel(t.Context())
+	defer cancelClient()
+	r := &InflightReservation{strict: true}
+	t.Cleanup(r.Release)
+	ctx := WithInflightReservation(parent, r)
+	upstream, release := detachStreamUpstreamContext(ctx, true)
+	release() // Builders release after construction, before forwarding.
+	cancelClient()
+	require.NoError(t, upstream.Err(), "ordinary client disconnect retains the existing streaming policy")
+	r.markLeaseLost()
+	require.ErrorIs(t, context.Cause(upstream), ErrGatewaySaleUnavailable)
+}
+
+type inflightRenewFailure struct {
+	*memInflightCache
+	scope bool
+	fail  error
+	seen  chan context.Context
+}
+
+func (m *inflightRenewFailure) RenewInflightBalance(ctx context.Context, _ int64, _ string, _ time.Duration) (bool, error) {
+	if m.scope {
+		return true, nil
+	}
+	m.seen <- ctx
+	return false, m.fail
+}
+
+func (m *inflightRenewFailure) RenewInflightScope(ctx context.Context, _, _ string, _ time.Duration) (bool, error) {
+	m.seen <- ctx
+	return false, m.fail
+}
+
+func TestStrictInflightReservationRenewalLossStopsForwarding(t *testing.T) {
+	for _, scope := range []bool{false, true} {
+		for _, fail := range []error{nil, fmt.Errorf("isolated renewal outage")} {
+			t.Run(fmt.Sprintf("scope_%t_error_%t", scope, fail != nil), func(t *testing.T) {
+				cache := &inflightRenewFailure{memInflightCache: newMemInflightCache(1), scope: scope,
+					fail: fail, seen: make(chan context.Context, 1)}
+				r := &InflightReservation{strict: true, ttl: 30 * time.Millisecond, cache: cache,
+					scopeCache: &fixedChargeCacheStub{}, renewScopes: cache, scopes: []string{"apikey:42"}}
+				ctx := WithInflightReservation(t.Context(), r)
+				r.startRenewal(cache)
+				t.Cleanup(r.Release)
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+					t.Fatal("lost wallet or Key lease left forwarding active")
+				}
+				<-r.renewDone
+				require.ErrorIs(t, (<-cache.seen).Err(), context.Canceled, "the renewal timeout context must also be released")
+			})
+		}
+	}
+}
+
 func TestInflightReservation_RenewedWhileHandlerActive(t *testing.T) {
 	cache := newMemInflightCache(1)
 	svc := newInflightSvc(t, cache, 1)

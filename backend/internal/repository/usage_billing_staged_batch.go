@@ -104,6 +104,9 @@ func (r *usageBillingRepository) applyStagedUsageBillingBatch(ctx context.Contex
 		updates := make([]stagedBillingUpdate, 0, len(pending))
 		for i, row := range pending {
 			if !applied[i] {
+				if err := releaseGatewaySaleJournalLease(ctx, tx, cmds[i]); err != nil {
+					return nil, err
+				}
 				row.state = "legacy"
 				updates = append(updates, stagedBillingUpdate{RequestID: row.key.RequestID, APIKeyID: row.key.APIKeyID, State: "legacy", Result: json.RawMessage(`{}`)})
 				continue

@@ -217,6 +217,58 @@ func TestUsageFundingSubsiteRollbackAndRetry(t *testing.T) {
 	require.Equal(t, []float64{1, .7, .3}, []float64{actual, purchase, commission})
 }
 
+func TestUsageFundingAgentJournalFenceReplay(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		for _, settledBeforeStage := range []bool{false, true} {
+			name := "single"
+			if batch {
+				name = "batch"
+			}
+			if settledBeforeStage {
+				name += "_legacy_claim"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := t.Context()
+				repo, cmd, usage, client := durableBillingFixture(t)
+				agent := mustCreateUser(t, client, &service.User{Email: "journal-seller@example.invalid", PasswordHash: "unused"})
+				group := mustCreateGroup(t, client, &service.Group{Name: "journal-sale", Platform: service.PlatformOpenAI})
+				terms, err := (service.AgentBillingSnapshot{AgentUserID: agent.ID, GroupID: group.ID,
+					CustomerRateMultiplier: 1, PurchaseMultiplier: .5, SellMultiplier: 1}).WithBaseCost(1)
+				require.NoError(t, err)
+				cmd.AgentPricing, usage.AgentPricing, usage.GroupID = &terms, &terms, &group.ID
+				cmd.Normalize()
+				if settledBeforeStage {
+					_, err := repo.ApplyUsage(ctx, &cmd, &usage)
+					require.NoError(t, err)
+				}
+				for range 2 {
+					require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
+				}
+				var holds int
+				require.NoError(t, repo.db.QueryRowContext(ctx, "SELECT count(*) FROM personal_transfer_leases WHERE user_id=$1", cmd.UserID).Scan(&holds))
+				require.Equal(t, 1, holds, "repeated staging owns exactly one durable wallet fence")
+				key := service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
+				for range 2 {
+					if batch {
+						_, err = repo.applyStagedUsageBillingBatch(ctx, strconv.FormatInt(cmd.UserID, 10), []service.UsageBillingEventKey{key})
+					} else {
+						_, err = repo.ApplyStagedUsageBilling(ctx, key)
+					}
+					require.NoError(t, err)
+				}
+				require.NoError(t, repo.db.QueryRowContext(ctx, "SELECT count(*) FROM personal_transfer_leases WHERE user_id=$1", cmd.UserID).Scan(&holds))
+				require.Zero(t, holds, "a committed debit or matching legacy claim releases only this event's fence")
+				var balance float64
+				var logs, commissions int
+				require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT balance,(SELECT count(*) FROM usage_logs),
+					(SELECT count(*) FROM agent_usage_settlements) FROM users WHERE id=$1`, cmd.UserID).Scan(&balance, &logs, &commissions))
+				require.Equal(t, 99.0, balance)
+				require.Equal(t, []int{1, 1}, []int{logs, commissions})
+			})
+		}
+	}
+}
+
 func TestUsageFundingTeamLeaseConflictAndRetry(t *testing.T) {
 	ctx := t.Context()
 	repo, c, _, _ := durableBillingFixture(t)

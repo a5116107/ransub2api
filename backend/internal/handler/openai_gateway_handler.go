@@ -904,8 +904,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// Codex 在所有请求中被动声明 image_gen namespace，宽泛检测会导致禁了生图的
 	// 分组中所有 Codex 请求被 403（#4447），并误占生图并发槽位。
 	imageIntent := service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, body)
-	if imageIntent && apiKey.TeamID != nil {
-		status, code, message, _ := billingErrorDetails(service.ErrTeamFundingUnavailable)
+	if fundingErr := apiKey.ScopedFundingError(); imageIntent && fundingErr != nil {
+		status, code, message, _ := billingErrorDetails(fundingErr)
 		h.errorResponse(c, status, code, message)
 		return
 	}

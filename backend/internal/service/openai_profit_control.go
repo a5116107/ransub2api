@@ -238,7 +238,11 @@ func profitControlUnavailableGroupGate(groupID int64, pricingAt time.Time) *open
 func (s *OpenAIGatewayService) WithOpenAIRequestPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
 	rate := requestUserGroupRate{}
-	if funding := teamUsageFundingFromContext(ctx); funding != nil && valueOrZero(groupID) == funding.scope.GroupID {
+	userID, _ := ctx.Value(ctxkey.UserID).(int64)
+	if sale, ok := admittedGatewaySale(ctx, userID, valueOrZero(groupID)); ok {
+		pricingAt = sale.pricingAt
+		rate = requestUserGroupRate{userID, sale.terms.GroupID, sale.terms.CustomerRateMultiplier}
+	} else if funding := teamUsageFundingFromContext(ctx); funding != nil && valueOrZero(groupID) == funding.scope.GroupID {
 		rate = funding.rate
 		if !funding.pricingAt.IsZero() {
 			pricingAt = funding.pricingAt
@@ -400,12 +404,9 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 	if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) {
 		billingGroup = ctxGroup
 	}
-	downstream := billingGroup.RateMultiplier
 	userID, _ := ctx.Value(ctxkey.UserID).(int64)
-	if userID > 0 {
-		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
-	}
-	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: downstream}
+	base, downstream := gatewaySaleProfitBasis(ctx, userID, billingGroup, s.ResolveUserGroupRateMultiplier)
+	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: base}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 
 	deduction := group.ProfitMinMargin + group.ProfitSafetyBuffer

@@ -2599,7 +2599,7 @@ func extractQuotaResetSeconds(err error) int {
 
 func billingErrorDetails(err error) (status int, code, message string, retryAfter int) {
 	switch {
-	case errors.Is(err, service.ErrTeamFundingUnavailable):
+	case errors.Is(err, service.ErrTeamFundingUnavailable), errors.Is(err, service.ErrGatewaySaleUnavailable):
 		return http.StatusServiceUnavailable, "billing_service_error", pkgerrors.Message(err), 0
 	case errors.Is(err, service.ErrTeamFundingBudget), errors.Is(err, service.ErrAPIKeyQuotaExhausted):
 		return http.StatusTooManyRequests, "rate_limit_exceeded", pkgerrors.Message(err), 0

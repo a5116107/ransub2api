@@ -37,9 +37,8 @@ func RegisterGatewayRoutes(
 	// no public upload route; only authenticated BPS requests can create them.
 	podRoute := func(c *gin.Context) {
 		if settingService != nil && settingService.Serverless != nil {
-			// Team funding is owned by this gateway's PostgreSQL ledger. A
-			// serverless relay has no contract for the team reservation.
-			if key, ok := middleware.GetAPIKeyFromContext(c); ok && key.TeamID == nil {
+			// A serverless relay does not own scoped funding or its journal.
+			if key, ok := middleware.GetAPIKeyFromContext(c); ok && key.ScopedFundingError() == nil {
 				settingService.Serverless.Route(c, key.ID, ip.GetTrustedClientIP(c))
 				return
 			}

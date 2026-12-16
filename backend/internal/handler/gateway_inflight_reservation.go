@@ -89,18 +89,29 @@ func reserveInflightBalanceCtx(
 		RegionalFundsReadiness() *service.RegionalMetering
 	}); ok {
 		if funds := provider.RegionalFundsReadiness(); funds != nil {
-			if apiKey != nil && apiKey.TeamID != nil {
-				return ctx, inflightNoop, service.ErrTeamFundingUnavailable
+			if err := apiKey.ScopedFundingError(); err != nil {
+				return ctx, inflightNoop, err
 			}
 			return ctx, inflightNoop, funds.Check(ctx)
 		}
 	}
-	if apiKey != nil && apiKey.TeamID != nil {
+	if fundingErr := apiKey.ScopedFundingError(); fundingErr != nil {
 		if billing == nil || estimator == nil || subscription != nil || req.Kind != service.InflightEstimateToken || req.Model == "" {
-			return ctx, inflightNoop, service.ErrTeamFundingUnavailable
+			return ctx, inflightNoop, fundingErr
 		}
 		if recorder, ok := estimator.(interface{ DurableUsageBillingEnabled() bool }); !ok || !recorder.DurableUsageBillingEnabled() {
-			return ctx, inflightNoop, service.ErrTeamFundingUnavailable
+			return ctx, inflightNoop, fundingErr
+		}
+		if apiKey.HasAdmittedGatewaySale() {
+			amount, priced := estimator.EstimateInflightReservation(ctx, apiKey, req)
+			if !priced {
+				return ctx, inflightNoop, fundingErr
+			}
+			res, err := billing.ReserveGatewaySaleFunds(ctx, apiKey, amount)
+			if err != nil {
+				return ctx, inflightNoop, err
+			}
+			return service.WithInflightReservation(ctx, res), res.HandlerDone, nil
 		}
 		pricingCtx, err := billing.WithTeamUsagePricing(ctx, apiKey)
 		if err != nil {
@@ -108,7 +119,7 @@ func reserveInflightBalanceCtx(
 		}
 		amount, priced := estimator.EstimateInflightReservation(pricingCtx, apiKey, req)
 		if !priced {
-			return ctx, inflightNoop, service.ErrTeamFundingUnavailable
+			return ctx, inflightNoop, fundingErr
 		}
 		return billing.ReserveTeamUsageFunds(pricingCtx, apiKey, amount)
 	}

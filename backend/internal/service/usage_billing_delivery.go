@@ -113,9 +113,10 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 	key := UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
 	direct, useDirect := repo.(UsageSettlementRepository)
 	funding := teamUsageFundingFromContext(ctx)
-	// A request-backed team lease stays recoverable if the process dies or its
-	// ledger transaction fails after the provider delivered a billable result.
-	useDirect = useDirect && funding == nil
+	// Journal real funded requests first, so a failed settlement can replay
+	// the exact admitted identity and amounts instead of repricing the result.
+	scopedSale := p.APIKey.HasAdmittedGatewaySale()
+	useDirect = useDirect && funding == nil && !scopedSale
 	if useDirect {
 		recovered, err = direct.ApplyUsage(ctx, cmd, usage)
 		created = recovered != nil && recovered.Result.Applied
@@ -147,6 +148,10 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 		target.Usage.CacheCreationInputTokens = canonical.CacheCreationTokens
 	}
 	if funding != nil && (recovered == nil || !recovered.Settled || recovered.Event.Command.FundingLeaseID != funding.scope.LeaseID) {
+		return false, ErrUsageBillingOutcomeUnknown
+	}
+	if scopedSale && (recovered == nil || !recovered.Settled || recovered.Event.Command.BalanceCost != cmd.BalanceCost ||
+		!cmd.AgentPricing.Equal(recovered.Event.Command.AgentPricing) || (cmd.BalanceCost > 0 && recovered.Result.NewBalance == nil)) {
 		return false, ErrUsageBillingOutcomeUnknown
 	}
 	if useDirect {
