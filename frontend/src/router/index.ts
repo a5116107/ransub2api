@@ -274,8 +274,8 @@ const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: false,
       title: 'Affiliate',
-      titleKey: 'affiliate.title',
-      descriptionKey: 'affiliate.description'
+      titleKey: 'affiliate.pageTitle',
+      descriptionKey: 'affiliate.pageDescription'
     }
   },
   {

@@ -111,12 +111,39 @@ func TestAgentManagementHTTP(t *testing.T) {
 	require.Len(t, own, 1)
 	require.NotEqual(t, row.UserEmail, own[0].UserEmail)
 	require.Contains(t, own[0].UserEmail, "*")
+	f.exec(`UPDATE users SET username='invited-customer' WHERE id=$1`, f.UserID)
+	f.exec(`INSERT INTO user_affiliate_ledger(user_id,action,amount,source_user_id) VALUES($1,'accrue',1.25,$2)`, sale.agentID, f.UserID)
+	checkInvite := func(visible bool) {
+		t.Helper()
+		detail := siteResponse[service.AffiliateDetail](t, api.request(agent, "GET", "/api/v1/user/aff", "", 200))
+		require.Len(t, detail.Invitees, 1)
+		invited := detail.Invitees[0]
+		require.Equal(t, f.UserID, invited.UserID)
+		require.Equal(t, 1.25, invited.TotalRebate)
+		if visible {
+			require.Contains(t, invited.Email, "*")
+			require.Equal(t, "invited-customer", invited.Username)
+		} else {
+			require.Empty(t, invited.Email)
+			require.Empty(t, invited.Username)
+		}
+	}
+	checkInvite(true)
 	// Historical commissions must not reveal the current address of a site customer.
 	f.exec(`UPDATE users SET subsite_id=$1 WHERE id=$2`, site, f.UserID)
 	transferred := siteResponse[[]service.AgentUsageSettlement](t, mine("GET", "/settlements", "", 200))
 	require.Len(t, transferred, 1)
 	require.Empty(t, transferred[0].UserEmail)
+	checkInvite(false)
+	f.exec(`UPDATE users SET subsite_id=$1 WHERE id=$2`, site, sale.agentID)
+	checkInvite(true)
 	f.exec(`UPDATE users SET subsite_id=NULL WHERE id=$1`, f.UserID)
+	checkInvite(false)
+	f.exec(`UPDATE users SET subsite_id=NULL WHERE id=$1`, sale.agentID)
+	f.exec(`UPDATE users SET deleted_at=now() WHERE id=$1`, f.UserID)
+	checkInvite(false)
+	f.exec(`UPDATE users SET deleted_at=NULL WHERE id=$1`, f.UserID)
+	checkInvite(true)
 	for _, q := range []string{"limit=501", "limit=x", "limit=0", "before_id=-1", "start_at=bad", "group_id=z", "start_at=2026-02-01T00:00:00Z&end_at=2026-02-01T00:00:00Z"} {
 		mine("GET", "/settlements?"+q, "", 400)
 	}

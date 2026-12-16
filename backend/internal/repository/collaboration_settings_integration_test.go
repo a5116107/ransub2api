@@ -76,7 +76,7 @@ func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.C
 		data, err := io.ReadAll(res.Body)
 		require.NoError(t, err)
 		require.Equal(t, want, res.StatusCode, string(data))
-		if (want == 200 || want == 201) && (strings.HasPrefix(path, "/api/v1/admin/") || strings.HasPrefix(path, "/api/v1/my-sites") || strings.HasPrefix(path, "/api/v1/user/aff/agent/")) {
+		if (want == 200 || want == 201) && (strings.HasPrefix(path, "/api/v1/admin/") || strings.HasPrefix(path, "/api/v1/my-sites") || req.URL.Path == "/api/v1/user/aff" || strings.HasPrefix(path, "/api/v1/user/aff/")) {
 			require.Equal(t, "private, no-store", res.Header.Get("Cache-Control"))
 		}
 		return string(data)

@@ -137,6 +137,11 @@ export const FeatureFlags = {
     mode: 'opt-in',
     label: 'Risk Control',
   }),
+  agentReseller: defineFlag({
+    key: 'agent_reseller_enabled',
+    mode: 'opt-in',
+    label: 'Agent Sales',
+  }),
   affiliate: defineFlag({
     key: 'affiliate_enabled',
     mode: 'opt-in',

@@ -540,7 +540,9 @@ SELECT ua.user_id,
        ua.created_at,
        COALESCE(SUM(ual.amount), 0)::double precision AS total_rebate
 FROM user_affiliates ua
-LEFT JOIN users u ON u.id = ua.user_id
+LEFT JOIN users inviter ON inviter.id = ua.inviter_id AND inviter.deleted_at IS NULL
+LEFT JOIN users u ON u.id = ua.user_id AND u.deleted_at IS NULL
+       AND inviter.id IS NOT NULL AND u.subsite_id IS NOT DISTINCT FROM inviter.subsite_id
 LEFT JOIN user_affiliate_ledger ual
        ON ual.user_id = $1
       AND ual.source_user_id = ua.user_id

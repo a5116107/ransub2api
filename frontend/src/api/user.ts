@@ -14,6 +14,9 @@ import type {
   ChangePasswordRequest,
   NotifyEmailEntry,
   UserAuthProvider,
+  AgentGroupRate,
+  AgentLedgerTotals,
+  AgentUsageSettlement,
   UserAffiliateDetail,
   AffiliateTransferResponse,
   PlatformQuotasResponse,
@@ -181,6 +184,47 @@ export async function getAffiliateDetail(): Promise<UserAffiliateDetail> {
   return data
 }
 
+const agentPath = '/user/aff/agent'
+
+async function getMyAgentGroupRates(): Promise<AgentGroupRate[]> {
+  const { data } = await apiClient.get<AgentGroupRate[]>(`${agentPath}/groups`)
+  return data
+}
+
+async function updateMyAgentSellMultiplier(groupId: number, sellMultiplier: number) {
+  const { data } = await apiClient.put<Pick<AgentGroupRate, 'group_id' | 'sell_multiplier'>>(
+    `${agentPath}/groups/${groupId}/rate`, { sell_multiplier: sellMultiplier },
+  )
+  return data
+}
+
+// The ledger sends decimal JSON numbers. Keep their original digits, including negative adjustments.
+function readAgentLedger(raw: string, _headers: unknown, status?: number) {
+  // Leave HTTP errors to the shared interceptor, including non-JSON gateway errors.
+  if (status && status >= 400) {
+    try { return JSON.parse(raw) } catch { return raw }
+  }
+  return JSON.parse(raw, (key: string, value: unknown, context?: { source?: string }) => {
+    if (typeof value !== 'number' || !['commission_amount', 'commission', 'pending', 'settled'].includes(key)) return value
+    if (context?.source) return context.source
+    // Older engines have no source text. Do not present rounded large amounts as exact.
+    if (Math.abs(value) >= 2 ** 26) throw new RangeError('Ledger precision unavailable')
+    return value.toFixed(8)
+  })
+}
+
+async function getMyAgentSettlements(limit: number, beforeId?: number): Promise<AgentUsageSettlement[]> {
+  const { data } = await apiClient.get<AgentUsageSettlement[]>(`${agentPath}/settlements`, {
+    params: { limit, before_id: beforeId }, transformResponse: readAgentLedger,
+  })
+  return data
+}
+
+async function getMyAgentTotals(): Promise<AgentLedgerTotals> {
+  const { data } = await apiClient.get<AgentLedgerTotals>(`${agentPath}/totals`, { transformResponse: readAgentLedger })
+  return data
+}
+
 export async function transferAffiliateQuota(): Promise<AffiliateTransferResponse> {
   const { data } = await apiClient.post<AffiliateTransferResponse>('/user/aff/transfer')
   return data
@@ -208,6 +252,10 @@ export const userAPI = {
   buildOAuthBindingStartURL,
   startOAuthBinding,
   getAffiliateDetail,
+  getMyAgentGroupRates,
+  updateMyAgentSellMultiplier,
+  getMyAgentSettlements,
+  getMyAgentTotals,
   transferAffiliateQuota,
   getMyPlatformQuotas,
 }

@@ -160,7 +160,34 @@ export interface AffiliateInvitee {
   total_rebate: number
 }
 
+export interface AgentGroupRate {
+  group_id: number
+  group_name: string
+  purchase_multiplier: number
+  sell_multiplier: number
+  enabled: boolean
+}
+
+export interface AgentLedgerTotals {
+  commission: string
+  pending: string
+  settled: string
+}
+
+export interface AgentUsageSettlement {
+  id: number
+  user_id: number
+  user_email?: string
+  group_id: number
+  group_name?: string
+  commission_amount: string
+  kind: 'accrual' | 'refund'
+  settlement_status: 'pending' | 'settled'
+  created_at: string
+}
+
 export interface UserAffiliateDetail {
+  is_agent?: boolean
   user_id: number
   aff_code: string
   inviter_id?: number | null
