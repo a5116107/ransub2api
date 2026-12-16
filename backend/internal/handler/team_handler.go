@@ -16,12 +16,13 @@ import (
 
 type TeamHandler struct {
 	teams service.TeamRepository
+	keys  *service.APIKeyService
 	users *service.UserService
 	totp  *service.TotpService
 }
 
-func NewTeamHandler(teams service.TeamRepository, users *service.UserService, totp *service.TotpService) *TeamHandler {
-	return &TeamHandler{teams: teams, users: users, totp: totp}
+func NewTeamHandler(teams service.TeamRepository, users *service.UserService, totp *service.TotpService, keys *service.APIKeyService) *TeamHandler {
+	return &TeamHandler{teams: teams, users: users, totp: totp, keys: keys}
 }
 
 func (h *TeamHandler) ListMyTeams(c *gin.Context) {

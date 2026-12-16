@@ -61,6 +61,7 @@ type AdminAPIKey struct {
 }
 
 type APIKey struct {
+	TeamID      *int64     `json:"team_id,omitempty"`
 	ID          int64      `json:"id"`
 	UserID      int64      `json:"user_id"`
 	Key         string     `json:"key"`

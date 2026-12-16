@@ -383,6 +383,8 @@ func TestTeamSensitiveAuditBodiesOmitted(t *testing.T) {
 	router.Use(func(c *gin.Context) { c.Set(string(ContextKeyUser), AuthSubject{UserID: 17}); c.Next() }, gin.HandlerFunc(NewAuditLogMiddleware(audit)))
 	const body = `{"verification":{"password":"fixture","code":"fixture"},"token":"fixture","invitee_email":"fixture@example.org"}`
 	routes := []struct{ method, path string }{
+		{http.MethodPost, "/:id/api-keys"},
+		{http.MethodPut, "/:id/api-keys/:key_id"},
 		{http.MethodDelete, "/:id"},
 		{http.MethodPost, "/:id/wallet/deposit"},
 		{http.MethodPost, "/:id/wallet/withdraw"},
@@ -401,7 +403,11 @@ func TestTeamSensitiveAuditBodiesOmitted(t *testing.T) {
 			}
 			c.Status(http.StatusOK)
 		})
-		req := httptest.NewRequest(tc.method, strings.ReplaceAll(route, ":id", "42"), strings.NewReader(body))
+	}
+	params := strings.NewReplacer(":id", "42", ":key_id", "7")
+	for _, tc := range routes {
+		route := "/api/v1/teams" + tc.path
+		req := httptest.NewRequest(tc.method, params.Replace(route), strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -419,6 +425,7 @@ func TestTeamSensitiveAuditBodiesOmitted(t *testing.T) {
 
 func TestTeamReadAudit(t *testing.T) {
 	for path, action := range map[string]string{
+		"api-keys":      "teams.keys.read",
 		"wallet/ledger": "teams.wallet.ledger.read",
 		"usage/summary": "teams.usage.summary.read",
 		"usage/members": "teams.usage.members.read",

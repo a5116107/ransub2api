@@ -57,7 +57,7 @@ func newTeamHTTPFixture(t *testing.T) teamHTTPFixture {
 	optionalJWT := middleware.NewOptionalJWTAuthMiddleware(auth, userService, nil, nil)
 	r := gin.New()
 	teams := repository.NewTeamRepository(f.DB, f.Redis)
-	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams, userService, factors)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
+	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams, userService, factors, keys)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
 	token := func(id int64) string {
 		u, err := users.GetByID(ctx, id)
 		require.NoError(t, err)
@@ -74,8 +74,12 @@ func newTeamHTTPFixture(t *testing.T) teamHTTPFixture {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		require.Equal(t, want, w.Code, w.Body.String())
-		if want == 200 {
+		if strings.Contains(path, "/api-keys") {
+			require.Equal(t, want, w.Code, "%s %s", method, path)
+		} else {
+			require.Equal(t, want, w.Code, w.Body.String())
+		}
+		if want == 200 || want == 201 {
 			require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
 		}
 		return w.Body.String()

@@ -24,6 +24,7 @@ var (
 // TeamUsageFundingScope is derived only from the authenticated key and its sale group.
 type TeamUsageFundingScope struct {
 	LeaseID                           string
+	CredentialDigest                  string `json:"-"`
 	TeamID, UserID, APIKeyID, GroupID int64
 }
 
@@ -171,6 +172,11 @@ func (s *BillingCacheService) ReserveTeamUsageFunds(ctx context.Context, key *AP
 		store: store,
 		scope: TeamUsageFundingScope{LeaseID: uuid.NewString(), TeamID: *key.TeamID, UserID: key.UserID, APIKeyID: key.ID, GroupID: *key.GroupID},
 		rate:  rate, pricingAt: pricingAt,
+	}
+	// Recheck the credential after queuing. A completed rotation must not
+	// authorize another send using the previous credential.
+	if isTeamCredential(key.Key) {
+		funding.scope.CredentialDigest = teamStoredKey(key.Key)
 	}
 	limits, err := store.ReserveTeamUsageFunding(ctx, funding.scope, QuantizeUsageBillingAmount(amount))
 	if err != nil {

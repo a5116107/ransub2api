@@ -10,6 +10,20 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+// Team key creation and admission require the same personal group access
+// and must never use a group already sold to this user by an agent.
+const teamSaleGroupPermission = `AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (
+	    SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id
+	  ))
+	  AND NOT EXISTS (
+	    SELECT 1 FROM settings feature
+	    JOIN user_affiliates ua ON ua.user_id=u.id
+	    JOIN user_affiliates agent ON agent.user_id=ua.inviter_id AND agent.is_agent
+	    JOIN users agent_user ON agent_user.id=agent.user_id AND agent_user.status='active' AND agent_user.deleted_at IS NULL
+	    JOIN agent_group_rates rates ON rates.agent_user_id=agent.user_id AND rates.group_id=g.id AND rates.enabled
+	    WHERE feature.key='agent_reseller_enabled' AND feature.value='true'
+	  )`
+
 // ReserveTeamUsageFunding serializes budget admission with both other
 // reservations and the wallet debit. Read amounts in a separate statement so a
 // lock waiter sees writes committed by the preceding holder under Read Committed.
@@ -73,18 +87,9 @@ func (r *apiKeyRepository) ReserveTeamUsageFunding(ctx context.Context, f servic
 	CROSS JOIN pending p CROSS JOIN held h
 	WHERE t.id=$1 AND (k.expires_at IS NULL OR k.expires_at>statement_timestamp())
 	  AND EXISTS (SELECT 1 FROM settings WHERE key='teams_enabled' AND value='true')
-	  AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (
-	    SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id
-	  ))
-	  AND NOT EXISTS (
-	    SELECT 1 FROM settings feature
-	    JOIN user_affiliates ua ON ua.user_id=u.id
-	    JOIN user_affiliates agent ON agent.user_id=ua.inviter_id AND agent.is_agent
-	    JOIN users agent_user ON agent_user.id=agent.user_id AND agent_user.status='active' AND agent_user.deleted_at IS NULL
-	    JOIN agent_group_rates rates ON rates.agent_user_id=agent.user_id AND rates.group_id=g.id AND rates.enabled
-	    WHERE feature.key='agent_reseller_enabled' AND feature.value='true'
-	  )
-	FOR NO KEY UPDATE OF m,k`, f.TeamID, f.UserID, f.APIKeyID, f.GroupID, amount).
+	  AND (($6='' AND k.key !~ '^tkh_[0-9a-fA-F]{64}$') OR ($6<>'' AND k.key=$6))
+      `+teamSaleGroupPermission+`
+	FOR NO KEY UPDATE OF m,k`, f.TeamID, f.UserID, f.APIKeyID, f.GroupID, amount, f.CredentialDigest).
 		Scan(&wallet, &budgets, &quota, &fiveHours, &day, &week, &limits.Quota, &limits.RateLimit5h, &limits.RateLimit1d, &limits.RateLimit7d)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

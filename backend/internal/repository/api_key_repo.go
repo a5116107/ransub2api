@@ -58,6 +58,7 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 func (r *apiKeyRepository) create(ctx context.Context, key *service.APIKey) error {
 	builder := clientFromContext(ctx, r.client).APIKey.Create().
 		SetUserID(key.UserID).
+		SetNillableTeamID(key.TeamID).
 		SetConcurrencyLimit(key.ConcurrencyLimit).
 		SetKey(key.Key).
 		SetName(key.Name).
@@ -148,30 +149,39 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
-	m, err := r.activeQuery().
-		Where(apikey.KeyEQ(key)).
-		Select(
-			apikey.FieldID,
-			apikey.FieldUserID,
-			apikey.FieldTeamID,
-			apikey.FieldGroupID,
-			apikey.FieldName,
-			apikey.FieldStatus,
-			apikey.FieldModelMapping,
-			apikey.FieldReasoningEffort,
-			apikey.FieldAllowLongContext,
-			apikey.FieldContextTokenLimit,
-			apikey.FieldAllowedAccountIds,
-			apikey.FieldIPWhitelist,
-			apikey.FieldIPBlacklist,
-			apikey.FieldQuota,
-			apikey.FieldQuotaUsed,
-			apikey.FieldExpiresAt,
-			apikey.FieldRateLimit5h,
-			apikey.FieldConcurrencyLimit,
-			apikey.FieldRateLimit1d,
-			apikey.FieldRateLimit7d,
-		).
+	q := r.activeQuery().Where(apikey.KeyEQ(key))
+	if service.IsTeamKeyDigest(key) {
+		q.Where(apikey.TeamIDNotNil(), apikey.StatusEQ(service.StatusActive), func(sel *entsql.Selector) {
+			sel.Where(entsql.ExprP(`EXISTS (SELECT 1 FROM teams t
+                JOIN team_members m ON m.team_id=t.id AND m.user_id=api_keys.user_id
+                JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL AND u.status='active' AND u.subsite_id IS NULL
+                WHERE t.id=api_keys.team_id AND t.status='active' AND t.deleted_at IS NULL AND t.subsite_id IS NULL
+                  AND m.status='active' AND m.deleted_at IS NULL
+                  AND EXISTS (SELECT 1 FROM settings WHERE key='teams_enabled' AND value='true'))`))
+		})
+	}
+	m, err := q.Select(
+		apikey.FieldID,
+		apikey.FieldUserID,
+		apikey.FieldTeamID,
+		apikey.FieldGroupID,
+		apikey.FieldName,
+		apikey.FieldStatus,
+		apikey.FieldModelMapping,
+		apikey.FieldReasoningEffort,
+		apikey.FieldAllowLongContext,
+		apikey.FieldContextTokenLimit,
+		apikey.FieldAllowedAccountIds,
+		apikey.FieldIPWhitelist,
+		apikey.FieldIPBlacklist,
+		apikey.FieldQuota,
+		apikey.FieldQuotaUsed,
+		apikey.FieldExpiresAt,
+		apikey.FieldRateLimit5h,
+		apikey.FieldConcurrencyLimit,
+		apikey.FieldRateLimit1d,
+		apikey.FieldRateLimit7d,
+	).
 		WithUser(func(q *dbent.UserQuery) {
 			q.Select(
 				user.FieldID,
@@ -680,7 +690,7 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 	}
 
 	ids, err := r.client.APIKey.Query().
-		Where(apikey.UserIDEQ(userID), apikey.IDIn(apiKeyIDs...), apikey.DeletedAtIsNil()).
+		Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil(), apikey.IDIn(apiKeyIDs...), apikey.DeletedAtIsNil()).
 		IDs(ctx)
 	if err != nil {
 		return nil, err
@@ -817,7 +827,7 @@ func apiKeyListOrder(params pagination.PaginationParams) []func(*entsql.Selector
 func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyword string, limit int) ([]service.APIKey, error) {
 	q := r.activeQuery()
 	if userID > 0 {
-		q = q.Where(apikey.UserIDEQ(userID))
+		q = q.Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
 	}
 
 	if keyword != "" {
@@ -860,7 +870,7 @@ func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, user
 	res, err := client.ExecContext(ctx, `
 		WITH candidates AS MATERIALIZED (
 			SELECT k.id, k.group_id FROM api_keys k
-			WHERE k.user_id = $1 AND k.deleted_at IS NULL AND
+			WHERE k.user_id = $1 AND k.team_id IS NULL AND k.deleted_at IS NULL AND
 			(k.group_id = $2 OR EXISTS (SELECT 1 FROM api_key_groups g WHERE g.api_key_id = k.id AND g.group_id = $2))
 			FOR UPDATE
 		), removed AS (
@@ -1055,6 +1065,9 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 		Window5hStart:     m.Window5hStart,
 		Window1dStart:     m.Window1dStart,
 		Window7dStart:     m.Window7dStart,
+	}
+	if m.TeamID != nil && service.IsTeamKeyDigest(m.Key) {
+		out.Key = ""
 	}
 	if m.Edges.User != nil {
 		out.User = userEntityToService(m.Edges.User)

@@ -58,6 +58,17 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 集成分支沿用 `teams_enabled`，缺省关闭。主站用户通过现有 JWT 登录后访问 `/api/v1/teams`。`GET` 返回我的团队，`POST` 以 `name` 创建团队和所有者成员，初始余额为零，未删除的团队每人最多拥有十个。`GET /:id` 读详情，`PATCH /:id` 只更新提供的字段。管理员可编辑名称、说明和成员建 Key 偏好。容量、日月预算及停用由所有者控制。团队一旦停用，用户端不能自行恢复。
 
+团队 Key 在 `/:id/api-keys` 下单独管理。主站标准模式下，活跃团队的所有者和管理员可管理全队。活跃普通成员只能查看本人名下的 Key，且仅在 `allow_member_key_creation=true` 时可新增、修改或删除本人的 Key。个人密钥接口和区域快照排除团队 Key。
+
+| 方法与路径 | 操作和结果 |
+| --- | --- |
+| `GET /:id/api-keys` | 按 ID 倒序返回可见的 `items` 和 `total`，隐藏密钥、用户资料和最近使用地址。 |
+| `POST /:id/api-keys` | 提交 `name`、`group_id` 和与所有权转让相同的身份验证。只支持本人有权使用的单个活跃标准组，排除代理销售组和自定义密钥。可选 `expires_in_days` 为 1 到 36500。创建成功返回 201。 |
+| `PUT /:id/api-keys/:key_id` | 可改名称、状态、IP 规则、到期时间、并发与额度。销售组固定。轮换时提交 `regenerate_key=true` 和身份验证，成功返回 200。 |
+| `DELETE /:id/api-keys/:key_id` | 软删除并保留历史账务。预留、待结事件、冻结批次或未完成任务会返回 `409 TEAM_WALLET_BUSY`，结清后再试。 |
+
+创建和轮换只在成功响应的 `data.key` 返回一次新凭据。响应遗失时重新验证并轮换。数据库仅保存新凭据摘要。轮换后排队请求在预留时复核凭据，已经预留的请求仍按原归属结算。`quota` 与 `rate_limit_5h`、`rate_limit_1d`、`rate_limit_7d` 采用非负美元金额，最多八位小数，零表示不限。超过十亿或转换后失去精度的值会被拒绝。
+
 `GET /:id/members` 列出成员，普通成员只能看到活跃同伴的公开信息。`PATCH /:id/members/:user_id` 可传 `quota_limit`、`role`、`status`。所有者可调整成员额度，或将其他成员设为 `admin`、`member`。管理员只能改普通成员的额度和状态。暂停使用 `suspended`，同时停用该成员在本团队的 Key，保留个人 Key、已用额度与在途预留。恢复使用 `active`，满员返回 409，恢复后旧 Key 保持停用。管理员降权或暂停后，先前发出的待处理邀请会撤销。
 
 `POST /:id/members/:user_id/reset-quota` 单独重置成员已用额度。所有者可以重置成员计数，管理员仅可重置普通成员计数。原额度上限、团队余额、账单、日月用量与未结算预留保持不变，后续结算继续计入用量。
@@ -84,7 +95,13 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 邮箱和分享链接的 `data.token` 只在创建成功时返回一次。遗失时撤销后重建。`GET /invitations/preview?token=…` 可匿名预览，登录后也显示是否已入队。预览不消耗次数。反向代理与监控应隐藏查询参数。登录后向 `POST /invitations/accept` 提交 `{"token":"…"}`。满员返回 409，扩容后可在有效期内重试。成功入队同时撤销本人的其他待处理直邀。离队后需使用新邀请，旧分享链接即使还有剩余次数也会对该用户失效。
 
-日月预算分别使用 `daily_limit_usd`、`monthly_limit_usd`，清除时单独传 `clear_daily_limit` 或 `clear_monthly_limit` 为 `true`。金额最多八位小数，**零表示不限额**。下调限额只影响后续准入，既有占用继续计入预算。回退时先关闭开关，保留团队和额度数据，按上文排空预留和待结算事件。
+日月预算分别使用 `daily_limit_usd`、`monthly_limit_usd`，清除时单独传 `clear_daily_limit` 或 `clear_monthly_limit` 为 `true`。金额最多八位小数，**零表示不限额**。下调限额只影响后续准入，既有占用继续计入预算。
+
+### 升级与旧版回退
+
+升级前核对个人 Key 中是否已有 `tk_` 或 `tkh_` 后接 64 位十六进制字符的记录，检查个人密钥生成前缀。存在冲突时先协调更换并验证调用方。升级后这两种完整格式保留给团队凭据及其摘要。
+
+回退到 `v2.25.5-ransub.9` 前，先停止新请求和写入，关闭相关开关，保留结算消费者直到在途、租约、待扣和未完成账务排空。旧版个人查询不区分团队归属。必须确认 `SELECT count(*) FROM api_keys WHERE team_id IS NOT NULL AND deleted_at IS NULL` 为零，包含已停用和已解散团队遗留的 Key。只停用 Key 或关闭开关仍会留下记录。存在记录时维持兼容版本并暂停回退，保留团队、Key 和账务，勿为回退批量清除业务数据。
 
 ## 代理与分站个人钱包的文本计费
 

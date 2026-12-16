@@ -259,6 +259,17 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			require.Zero(t, calls.Load(), "membership changes must be checked behind warm auth")
 			exec("UPDATE team_members SET status='active' WHERE team_id=$1", team)
 
+			// Exercise a one-time issued credential through a real handler,
+			// including a ledger write failure and settlement replay.
+			if tc.name == "responses" {
+				actor, err := users.GetByID(ctx, userID)
+				require.NoError(t, err)
+				change, err := repository.NewTeamRepository(db, f.Redis).CreateTeamKey(ctx, actor, team, service.CreateAPIKeyRequest{Name: "issued-text", GroupID: &group.ID, Quota: 10, RateLimit5h: 10})
+				require.NoError(t, err)
+				stored, keyID = change.Key, change.Key.ID
+				stored.Key = change.Issued
+			}
+
 			if tc.name == "messages" {
 				cancelled, cancel := context.WithTimeout(ctx, 5*time.Second)
 				defer cancel()

@@ -354,6 +354,10 @@ type TeamUsageSummary struct {
 }
 
 type TeamRepository interface {
+	ListTeamKeys(ctx context.Context, userID, teamID int64) ([]APIKey, error)
+	CreateTeamKey(ctx context.Context, actor *User, teamID int64, req CreateAPIKeyRequest) (*TeamKeyChange, error)
+	UpdateTeamKey(ctx context.Context, actor *User, teamID, keyID int64, req TeamKeyUpdate) (*TeamKeyChange, error)
+	DeleteTeamKey(ctx context.Context, userID, teamID, keyID int64) (*TeamKeyChange, error)
 	DissolveTeam(ctx context.Context, actor *User, teamID int64) (*TeamDissolveResult, error)
 	GetTeamUsageSummary(ctx context.Context, userID, teamID int64, start, end string) (*TeamUsageSummary, error)
 	TransferWallet(ctx context.Context, actor *User, teamID int64, transfer TeamWalletTransfer) (*TeamWalletTransferResult, error)

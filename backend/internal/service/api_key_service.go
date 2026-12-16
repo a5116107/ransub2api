@@ -119,7 +119,7 @@ type APIKeyRepository interface {
 	ListByGroupID(ctx context.Context, groupID int64, params pagination.PaginationParams) ([]APIKey, *pagination.PaginationResult, error)
 	SearchAPIKeys(ctx context.Context, userID int64, keyword string, limit int) ([]APIKey, error)
 	ClearGroupIDByGroupID(ctx context.Context, groupID int64) (int64, error)
-	// UpdateGroupIDByUserAndGroup 将用户下绑定 oldGroupID 的所有 Key 迁移到 newGroupID
+	// UpdateGroupIDByUserAndGroup 将用户下绑定 oldGroupID 的个人 Key 迁移到 newGroupID
 	UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64) (int64, error)
 	CountByGroupID(ctx context.Context, groupID int64) (int64, error)
 	ListKeysByUserID(ctx context.Context, userID int64) ([]string, error)
@@ -409,24 +409,33 @@ func (s *APIKeyService) compileAPIKeyIPRules(apiKey *APIKey) {
 
 // GenerateKey 生成随机API Key
 func (s *APIKeyService) GenerateKey() (string, error) {
-	// 生成32字节随机数据
-	bytes := make([]byte, 32)
-	if _, err := rand.Read(bytes); err != nil {
-		return "", fmt.Errorf("generate random bytes: %w", err)
-	}
-
 	// 转换为十六进制字符串并添加前缀
 	prefix := s.cfg.Default.APIKeyPrefix
 	if prefix == "" {
 		prefix = "sk-"
 	}
 
-	key := prefix + hex.EncodeToString(bytes)
-	return key, nil
+	if prefix == teamCredentialPrefix || prefix == teamDigestPrefix {
+		return "", errReservedKey
+	}
+	return randomAPIKey(prefix)
+}
+
+func randomAPIKey(prefix string) (string, error) {
+	// 生成32字节随机数据
+	bytes := make([]byte, 32)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", fmt.Errorf("generate random bytes: %w", err)
+	}
+
+	return prefix + hex.EncodeToString(bytes), nil
 }
 
 // ValidateCustomKey 验证自定义API Key格式
 func (s *APIKeyService) ValidateCustomKey(key string) error {
+	if isTeamCredential(key) || IsTeamKeyDigest(key) {
+		return errReservedKey
+	}
 	// 检查长度
 	if len(key) < 16 {
 		return ErrAPIKeyTooShort
@@ -532,18 +541,8 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		return nil, fmt.Errorf("get user: %w", err)
 	}
 
-	// 验证 IP 白名单格式
-	if len(req.IPWhitelist) > 0 {
-		if invalid := ip.ValidateIPPatterns(req.IPWhitelist); len(invalid) > 0 {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidIPPattern, invalid)
-		}
-	}
-
-	// 验证 IP 黑名单格式
-	if len(req.IPBlacklist) > 0 {
-		if invalid := ip.ValidateIPPatterns(req.IPBlacklist); len(invalid) > 0 {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidIPPattern, invalid)
-		}
+	if err := validateAPIKeyIPs(req.IPWhitelist, req.IPBlacklist); err != nil {
+		return nil, err
 	}
 
 	if _, err := s.validateGroupSubmission(ctx, req.GroupID, req.GroupIDs); err != nil {
@@ -598,6 +597,18 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		return nil, err
 	}
 
+	apiKey := newAPIKeyRecord(userID, key, groupIDs, req)
+	if err := s.apiKeyRepo.Create(ctx, apiKey); err != nil {
+		return nil, fmt.Errorf("create api key: %w", err)
+	}
+
+	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+	s.compileAPIKeyIPRules(apiKey)
+
+	return apiKey, nil
+}
+
+func newAPIKeyRecord(userID int64, key string, groupIDs []int64, req CreateAPIKeyRequest) *APIKey {
 	// 创建API Key记录
 	apiKey := &APIKey{
 		UserID:           userID,
@@ -623,14 +634,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 		apiKey.ExpiresAt = &expiresAt
 	}
 
-	if err := s.apiKeyRepo.Create(ctx, apiKey); err != nil {
-		return nil, fmt.Errorf("create api key: %w", err)
-	}
-
-	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
-	s.compileAPIKeyIPRules(apiKey)
-
-	return apiKey, nil
+	return apiKey
 }
 
 // List 获取用户的API Key列表
@@ -798,6 +802,9 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 }
 
 func (s *APIKeyService) getByKey(ctx context.Context, key string) (*APIKey, error) {
+	if isTeamCredential(key) || IsTeamKeyDigest(key) {
+		return s.getByKeyUncached(ctx, key)
+	}
 	if s.localAuth != nil {
 		return s.localAuth.GetByKey(ctx, key)
 	}
@@ -875,6 +882,13 @@ func (s *APIKeyService) GetByKeyUncached(ctx context.Context, key string) (*APIK
 }
 
 func (s *APIKeyService) getByKeyUncached(ctx context.Context, key string) (*APIKey, error) {
+	if IsTeamKeyDigest(key) {
+		return nil, ErrAPIKeyNotFound
+	}
+	team := isTeamCredential(key)
+	if team && (s.localAuth != nil || (s.cfg != nil && s.cfg.RunMode == config.RunModeSimple)) {
+		return nil, ErrAPIKeyNotFound
+	}
 	if s.localAuth != nil {
 		return s.localAuth.GetByKey(ctx, key)
 	}
@@ -884,11 +898,15 @@ func (s *APIKeyService) getByKeyUncached(ctx context.Context, key string) (*APIK
 	if len(key) == 0 || len(key) > MaxAPIKeyCredentialBytes || !utf8.ValidString(key) {
 		return nil, ErrAPIKeyNotFound
 	}
-	apiKey, err := s.lookupAPIKeyForAuth(ctx, key)
+	lookup := key
+	if team {
+		lookup = teamStoredKey(key)
+	}
+	apiKey, err := s.lookupAPIKeyForAuth(ctx, lookup)
 	if err != nil {
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
-	if apiKey == nil {
+	if apiKey == nil || (team && (apiKey.TeamID == nil || apiKey.User == nil)) {
 		return nil, ErrAPIKeyNotFound
 	}
 	apiKey.Key = key
@@ -917,33 +935,10 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		return nil, ErrInsufficientPerms
 	}
 
-	// 验证 IP 白名单格式
-	if req.IPWhitelist != nil && len(*req.IPWhitelist) > 0 {
-		if invalid := ip.ValidateIPPatterns(*req.IPWhitelist); len(invalid) > 0 {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidIPPattern, invalid)
-		}
+	if err := validateAPIKeyIPUpdate(req); err != nil {
+		return nil, err
 	}
-
-	// 验证 IP 黑名单格式
-	if req.IPBlacklist != nil && len(*req.IPBlacklist) > 0 {
-		if invalid := ip.ValidateIPPatterns(*req.IPBlacklist); len(invalid) > 0 {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidIPPattern, invalid)
-		}
-	}
-
-	// fields 只登记本次请求真正要改的列。quota_used 与 usage_5h/1d/7d 由计费热路径
-	// 原子递增，除非用户显式点了"重置"，否则这里不用快照把它们写回去。
-	var fields APIKeyUpdateFields
-	// 下面若干分支会顺带把 Status 改回 active（配额扩容、清除过期等），
-	// 所以用原始值比对来决定是否写 status，而不是只看 req.Status。
-	originalStatus := apiKey.Status
-
-	// 更新字段
-	if req.Name != nil {
-		apiKey.Name = html.EscapeString(*req.Name)
-		fields.Name = true
-	}
-
+	var groupChanged bool
 	if req.GroupID != nil || req.GroupIDs != nil {
 		user, err := s.userRepo.GetByID(ctx, userID)
 		if err != nil {
@@ -982,8 +977,59 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 			if len(ids) > 0 {
 				apiKey.GroupID = &ids[0]
 			}
-			fields.GroupID = true
+			groupChanged = true
 		}
+	}
+
+	fields := applyAPIKeySettings(apiKey, req)
+	fields.GroupID = groupChanged
+	if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
+		return nil, fmt.Errorf("update api key: %w", err)
+	}
+
+	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
+	s.compileAPIKeyIPRules(apiKey)
+
+	// Invalidate Redis rate limit cache so reset takes effect immediately
+	if fields.RateLimitUsage && s.rateLimitCacheInvalid != nil {
+		_ = s.rateLimitCacheInvalid.InvalidateAPIKeyRateLimit(ctx, apiKey.ID)
+	}
+
+	return apiKey, nil
+}
+
+func validateAPIKeyIPs(lists ...[]string) error {
+	for _, list := range lists {
+		if invalid := ip.ValidateIPPatterns(list); len(invalid) > 0 {
+			return fmt.Errorf("%w: %v", ErrInvalidIPPattern, invalid)
+		}
+	}
+	return nil
+}
+
+func validateAPIKeyIPUpdate(req UpdateAPIKeyRequest) error {
+	for _, list := range []*[]string{req.IPWhitelist, req.IPBlacklist} {
+		if list != nil {
+			if err := validateAPIKeyIPs(*list); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func applyAPIKeySettings(apiKey *APIKey, req UpdateAPIKeyRequest) APIKeyUpdateFields {
+	// fields 只登记本次请求真正要改的列。quota_used 与 usage_5h/1d/7d 由计费热路径
+	// 原子递增，除非用户显式点了"重置"，否则这里不用快照把它们写回去。
+	var fields APIKeyUpdateFields
+	// 下面若干分支会顺带把 Status 改回 active（配额扩容、清除过期等），
+	// 所以用原始值比对来决定是否写 status，而不是只看 req.Status。
+	originalStatus := apiKey.Status
+
+	// 更新字段
+	if req.Name != nil {
+		apiKey.Name = html.EscapeString(*req.Name)
+		fields.Name = true
 	}
 
 	if req.Status != nil {
@@ -1067,19 +1113,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		fields.Status = true
 	}
 
-	if err := s.apiKeyRepo.Update(ctx, apiKey, fields); err != nil {
-		return nil, fmt.Errorf("update api key: %w", err)
-	}
-
-	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
-	s.compileAPIKeyIPRules(apiKey)
-
-	// Invalidate Redis rate limit cache so reset takes effect immediately
-	if resetRateLimit && s.rateLimitCacheInvalid != nil {
-		_ = s.rateLimitCacheInvalid.InvalidateAPIKeyRateLimit(ctx, apiKey.ID)
-	}
-
-	return apiKey, nil
+	return fields
 }
 
 // Delete 删除API Key

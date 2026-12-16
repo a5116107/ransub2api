@@ -1467,6 +1467,14 @@ func (s *adminServiceImpl) AdminUpdateAPIKeySettings(ctx context.Context, keyID 
 	}
 
 	groupID := input.GroupID
+	// User group replacement and a direct admin edit must both leave the
+	// funding group of a team key unchanged, including on unbind.
+	if apiKey.TeamID != nil && groupID != nil {
+		if apiKey.GroupID == nil || *groupID != *apiKey.GroupID {
+			return nil, ErrTeamInvalidInput
+		}
+		groupID = nil
+	}
 	fields := APIKeyUpdateFields{
 		GroupID:           groupID != nil,
 		AllowedAccountIDs: input.AllowedAccountIDs != nil,
