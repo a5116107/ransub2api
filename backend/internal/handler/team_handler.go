@@ -1,0 +1,143 @@
+package handler
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+type TeamHandler struct{ teams service.TeamRepository }
+
+func NewTeamHandler(teams service.TeamRepository) *TeamHandler { return &TeamHandler{teams} }
+
+func (h *TeamHandler) ListMyTeams(c *gin.Context) {
+	userID, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	items, err := h.teams.ListMyTeams(c.Request.Context(), userID)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, gin.H{"items": items})
+	}
+}
+
+func teamActor(c *gin.Context) (int64, bool) {
+	c.Header("Cache-Control", "private, no-store")
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "User not authenticated")
+		return 0, false
+	}
+	if method := c.GetString("auth_method"); method != "" && method != service.AuditAuthMethodJWT {
+		response.ErrorFrom(c, service.ErrTeamForbidden)
+		return 0, false
+	}
+	return subject.UserID, true
+}
+
+func teamPathID(c *gin.Context) (int64, bool) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid team id")
+		return 0, false
+	}
+	return id, true
+}
+
+func (h *TeamHandler) GetTeamDetail(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c)
+	if !ok {
+		return
+	}
+	d, err := h.teams.GetTeamDetail(c.Request.Context(), uid, id)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, d)
+	}
+}
+
+func (h *TeamHandler) SaveTeam(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	var id int64
+	if c.Request.Method == http.MethodPatch {
+		id, ok = teamPathID(c)
+		if !ok {
+			return
+		}
+	}
+	var s service.TeamSettings
+	if !decodeTeamSettings(c, &s) {
+		return
+	}
+	var d *service.TeamDetail
+	var err error
+	if id == 0 {
+		d, err = h.teams.CreateTeam(c.Request.Context(), uid, s)
+	} else {
+		d, err = h.teams.UpdateTeam(c.Request.Context(), uid, id, s)
+	}
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, d)
+	}
+}
+
+func decodeTeamSettings(c *gin.Context, dst any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(dst) != nil || dec.Decode(new(any)) != io.EOF {
+		response.ErrorFrom(c, service.ErrTeamInvalidInput)
+		return false
+	}
+	return true
+}
+
+func (h *TeamHandler) ListMembers(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c)
+	if !ok {
+		return
+	}
+	items, err := h.teams.ListMembers(c.Request.Context(), uid, id)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, gin.H{"items": items})
+	}
+}
+
+func (h *TeamHandler) UpdateMemberQuota(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c)
+	if !ok {
+		return
+	}
+	target, err := strconv.ParseInt(c.Param("user_id"), 10, 64)
+	if err != nil || target <= 0 {
+		response.BadRequest(c, "Invalid user id")
+		return
+	}
+	var q service.TeamMemberQuota
+	if !decodeTeamSettings(c, &q) {
+		return
+	}
+	m, err := h.teams.UpdateMemberQuota(c.Request.Context(), uid, id, target, q)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, m)
+	}
+}

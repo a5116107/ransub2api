@@ -59,6 +59,7 @@ type Handlers struct {
 	Lottery          *LotteryHandler
 	Auth             *AuthHandler
 	User             *UserHandler
+	Team             *TeamHandler
 	APIKey           *APIKeyHandler
 	Usage            *UsageHandler
 	UsageRecords     *UsageRecordsHandler

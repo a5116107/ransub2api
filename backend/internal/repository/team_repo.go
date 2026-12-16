@@ -1,0 +1,287 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+)
+
+type teamRepository struct{ db *sql.DB }
+
+func NewTeamRepository(db *sql.DB) service.TeamRepository { return &teamRepository{db} }
+
+// Keep the feature switch stable through commit. Only creation needs to
+// serialize all requests by the same owner (count after taking the lock).
+func (r *teamRepository) begin(ctx context.Context, userID int64, create bool) (*sql.Tx, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	var enabled bool
+	err = tx.QueryRowContext(ctx, `SELECT value='true' FROM settings WHERE key='teams_enabled' FOR SHARE`).Scan(&enabled)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !enabled) {
+		err = service.ErrTeamsDisabled
+	}
+	if err == nil {
+		query := `SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL AND subsite_id IS NULL`
+		if create {
+			query += ` FOR NO KEY UPDATE`
+		} else {
+			query += ` FOR SHARE`
+		}
+		err = tx.QueryRowContext(ctx, query, userID).Scan(&userID)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = service.ErrTeamForbidden
+		}
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+const teamFields = `SELECT t.id,t.name,t.description,t.owner_user_id,t.status,t.max_members,t.max_api_keys,t.allow_member_key_creation,
+ (SELECT count(*) FROM team_members cm JOIN users cu ON cu.id=cm.user_id AND cu.deleted_at IS NULL AND cu.subsite_id IS NULL WHERE cm.team_id=t.id AND cm.status='active' AND cm.deleted_at IS NULL),
+ m.role,m.status,m.quota_limit,m.quota_used,t.created_at,t.updated_at,
+ CASE WHEN p.manage THEN t.balance END,CASE WHEN p.manage THEN t.frozen_balance END,
+ CASE WHEN p.manage THEN t.daily_limit_usd::text END,CASE WHEN p.manage THEN t.daily_usage_usd END,CASE WHEN p.manage THEN t.daily_window_start END,
+ CASE WHEN p.manage THEN t.monthly_limit_usd::text END,CASE WHEN p.manage THEN t.monthly_usage_usd END,CASE WHEN p.manage THEN t.monthly_window_start END
+ FROM teams t JOIN team_members m ON m.team_id=t.id
+ CROSS JOIN LATERAL (SELECT m.role='admin' OR (m.role='owner' AND m.user_id=t.owner_user_id) AS manage) p
+ WHERE m.user_id=$1 AND m.status='active' AND m.deleted_at IS NULL AND t.deleted_at IS NULL AND t.subsite_id IS NULL`
+
+func scanTeamDetail(row rowScanner) (*service.TeamDetail, error) {
+	var d service.TeamDetail
+	err := row.Scan(&d.ID, &d.Name, &d.Description, &d.OwnerUserID, &d.Status, &d.MaxMembers, &d.MaxAPIKeys, &d.AllowMemberKeyCreation,
+		&d.MemberCount, &d.MyRole, &d.MyStatus, &d.MyQuotaLimit, &d.MyQuotaUsed, &d.CreatedAt, &d.UpdatedAt, &d.Balance, &d.FrozenBalance,
+		&d.DailyLimitUSD, &d.DailyUsageUSD, &d.DailyWindowStart, &d.MonthlyLimitUSD, &d.MonthlyUsageUSD, &d.MonthlyWindowStart)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrTeamNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func (r *teamRepository) ListMyTeams(ctx context.Context, userID int64) ([]service.TeamDetail, error) {
+	tx, err := r.begin(ctx, userID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, teamFields+` ORDER BY t.created_at DESC,t.id DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []service.TeamDetail{}
+	for rows.Next() {
+		d, err := scanTeamDetail(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *d)
+	}
+	return items, rows.Err()
+}
+
+func readTeamDetail(ctx context.Context, tx *sql.Tx, userID, teamID int64) (*service.TeamDetail, error) {
+	return scanTeamDetail(tx.QueryRowContext(ctx, teamFields+` AND t.id=$2`, userID, teamID))
+}
+
+func (r *teamRepository) GetTeamDetail(ctx context.Context, userID, teamID int64) (*service.TeamDetail, error) {
+	tx, err := r.begin(ctx, userID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return readTeamDetail(ctx, tx, userID, teamID)
+}
+
+func commitTeam(ctx context.Context, tx *sql.Tx, userID, teamID int64) (*service.TeamDetail, error) {
+	d, err := readTeamDetail(ctx, tx, userID, teamID)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func (r *teamRepository) CreateTeam(ctx context.Context, userID int64, s service.TeamSettings) (*service.TeamDetail, error) {
+	if err := s.Validate(true); err != nil {
+		return nil, err
+	}
+	tx, err := r.begin(ctx, userID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var id int64
+	err = tx.QueryRowContext(ctx, `INSERT INTO teams(owner_user_id,name,description,max_members,max_api_keys,allow_member_key_creation,daily_limit_usd,monthly_limit_usd)
+ SELECT $1,$2,COALESCE($3,''),COALESCE($4,20),COALESCE($5,50),COALESCE($6,true),$7,$8
+ WHERE (SELECT count(*) FROM teams WHERE owner_user_id=$1 AND deleted_at IS NULL)<$9 RETURNING id`, userID, s.Name, s.Description, s.MaxMembers, s.MaxAPIKeys, s.AllowMemberKeyCreation, s.DailyLimitUSD, s.MonthlyLimitUSD, service.TeamDefaultMaxOwnedTeams).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrTeamLimitReached
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role) VALUES($1,$2,'owner')`, id, userID); err != nil {
+		return nil, err
+	}
+	return commitTeam(ctx, tx, userID, id)
+}
+
+func (r *teamRepository) UpdateTeam(ctx context.Context, userID, teamID int64, s service.TeamSettings) (*service.TeamDetail, error) {
+	if err := s.Validate(false); err != nil {
+		return nil, err
+	}
+	tx, err := r.begin(ctx, userID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	role, err := lockTeamManager(ctx, tx, userID, teamID)
+	if err != nil {
+		return nil, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE teams SET name=COALESCE($2,name),description=COALESCE($3,description),
+ max_members=COALESCE($4,max_members), max_api_keys=COALESCE($5,max_api_keys),
+ allow_member_key_creation=COALESCE($6,allow_member_key_creation),status=COALESCE($7,status),
+ daily_limit_usd=CASE WHEN $8 THEN NULL ELSE COALESCE($9,daily_limit_usd) END,
+ monthly_limit_usd=CASE WHEN $10 THEN NULL ELSE COALESCE($11,monthly_limit_usd) END,updated_at=statement_timestamp()
+ WHERE id=$1 AND status='active' AND ($12 OR ($7::varchar IS NULL AND COALESCE($4,max_members)=max_members AND COALESCE($5,max_api_keys)=max_api_keys
+ AND (CASE WHEN $8 THEN NULL ELSE COALESCE($9,daily_limit_usd) END) IS NOT DISTINCT FROM daily_limit_usd
+ AND (CASE WHEN $10 THEN NULL ELSE COALESCE($11,monthly_limit_usd) END) IS NOT DISTINCT FROM monthly_limit_usd))`,
+		teamID, s.Name, s.Description, s.MaxMembers, s.MaxAPIKeys, s.AllowMemberKeyCreation, s.Status, s.ClearDailyLimit, s.DailyLimitUSD, s.ClearMonthlyLimit, s.MonthlyLimitUSD, role == "owner")
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n != 1 {
+		return nil, service.ErrTeamForbidden
+	}
+	return commitTeam(ctx, tx, userID, teamID)
+}
+
+func lockTeamManager(ctx context.Context, tx *sql.Tx, userID, teamID int64) (string, error) {
+	// Match funding admission's team -> membership lock order. Recheck
+	// permissions and limits after waiting for any preceding writer.
+	var owner int64
+	err := tx.QueryRowContext(ctx, `SELECT owner_user_id FROM teams WHERE id=$1 AND deleted_at IS NULL AND subsite_id IS NULL FOR NO KEY UPDATE`, teamID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", service.ErrTeamNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	var role string
+	err = tx.QueryRowContext(ctx, `SELECT role FROM team_members WHERE team_id=$1 AND user_id=$2 AND status='active' AND deleted_at IS NULL FOR NO KEY UPDATE`, teamID, userID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", service.ErrTeamNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if role != "admin" && (role != "owner" || owner != userID) {
+		return "", service.ErrTeamForbidden
+	}
+	return role, nil
+}
+
+// Read the caller's role and every projected field in one statement so a
+// concurrent revocation cannot expose private peer data in a later query.
+const teamMemberFields = `SELECT m.id,m.team_id,m.user_id,COALESCE(u.username,''),m.role,m.status,m.joined_at,m.created_at,m.updated_at,
+ CASE WHEN access.private THEN u.email ELSE '' END,
+ CASE WHEN access.private THEN m.quota_limit::text END,
+ CASE WHEN access.private THEN m.quota_used::text END,
+ CASE WHEN access.private THEN m.invited_by END
+ FROM teams t JOIN team_members actor ON actor.team_id=t.id AND actor.user_id=$1 AND actor.status='active' AND actor.deleted_at IS NULL
+ JOIN team_members m ON m.team_id=t.id AND m.deleted_at IS NULL
+ JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL AND u.subsite_id IS NULL
+ CROSS JOIN LATERAL (SELECT actor.role='admin' OR (actor.role='owner' AND actor.user_id=t.owner_user_id) AS manage) p
+ CROSS JOIN LATERAL (SELECT p.manage OR m.user_id=$1 AS private) access
+ WHERE t.id=$2 AND t.deleted_at IS NULL AND t.subsite_id IS NULL AND (m.status='active' OR (p.manage AND m.status='suspended'))`
+
+func scanTeamMember(row rowScanner) (*service.TeamMember, error) {
+	var m service.TeamMember
+	if err := row.Scan(&m.ID, &m.TeamID, &m.UserID, &m.Username, &m.Role, &m.Status, &m.JoinedAt, &m.CreatedAt, &m.UpdatedAt, &m.Email, &m.QuotaLimit, &m.QuotaUsed, &m.InvitedBy); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (r *teamRepository) ListMembers(ctx context.Context, userID, teamID int64) ([]service.TeamMember, error) {
+	tx, err := r.begin(ctx, userID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, teamMemberFields+` ORDER BY m.joined_at,m.id`, userID, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []service.TeamMember
+	for rows.Next() {
+		m, err := scanTeamMember(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, *m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// An eligible caller is always included in their own team's roster.
+	if len(items) == 0 {
+		return nil, service.ErrTeamNotFound
+	}
+	return items, nil
+}
+
+func (r *teamRepository) UpdateMemberQuota(ctx context.Context, userID, teamID, targetID int64, q service.TeamMemberQuota) (*service.TeamMember, error) {
+	if !q.Valid() {
+		return nil, service.ErrTeamInvalidInput
+	}
+	tx, err := r.begin(ctx, userID, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	role, err := lockTeamManager(ctx, tx, userID, teamID)
+	if err != nil {
+		return nil, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE team_members m SET quota_limit=$3,updated_at=statement_timestamp()
+ FROM users u,teams t WHERE m.team_id=$1 AND m.user_id=$2 AND m.deleted_at IS NULL AND m.status IN ('active','suspended')
+ AND u.id=m.user_id AND u.deleted_at IS NULL AND u.subsite_id IS NULL AND t.id=m.team_id AND t.status='active'
+ AND ($4 OR (m.role='member' AND m.user_id<>t.owner_user_id))`, teamID, targetID, q.Limit, role == "owner")
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n != 1 {
+		return nil, service.ErrTeamForbidden
+	}
+	m, err := scanTeamMember(tx.QueryRowContext(ctx, teamMemberFields+` AND m.user_id=$3`, userID, teamID, targetID))
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}

@@ -26,6 +26,15 @@ func RegisterUserRoutes(
 	authenticated.Use(panelRateLimiter.Global())
 	// 用户管理面变更类操作入审计（含 TOTP 启用/禁用、step-up 验证、密码修改等安全事件）
 	authenticated.Use(gin.HandlerFunc(auditLog))
+	if h.Team != nil {
+		teams := authenticated.Group("/teams")
+		teams.GET("", h.Team.ListMyTeams)
+		teams.POST("", panelRateLimiter.Heavy(), h.Team.SaveTeam)
+		teams.GET("/:id", h.Team.GetTeamDetail)
+		teams.PATCH("/:id", panelRateLimiter.Heavy(), h.Team.SaveTeam)
+		teams.GET("/:id/members", panelRateLimiter.Heavy(), h.Team.ListMembers)
+		teams.PATCH("/:id/members/:user_id", panelRateLimiter.Heavy(), h.Team.UpdateMemberQuota)
+	}
 	if h.QQBot != nil {
 		bot := authenticated.Group("/user/qqbot")
 		bot.GET("/binding", h.QQBot.Binding)
