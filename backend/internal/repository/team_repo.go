@@ -176,6 +176,14 @@ func (r *teamRepository) UpdateTeam(ctx context.Context, userID, teamID int64, s
 }
 
 func lockTeamManager(ctx context.Context, tx *sql.Tx, userID, teamID int64) (string, error) {
+	role, err := lockTeamActor(ctx, tx, userID, teamID)
+	if err == nil && role == "member" {
+		return "", service.ErrTeamForbidden
+	}
+	return role, err
+}
+
+func lockTeamActor(ctx context.Context, tx *sql.Tx, userID, teamID int64) (string, error) {
 	// Match funding admission's team -> membership lock order. Recheck
 	// permissions and limits after waiting for any preceding writer.
 	var owner int64
@@ -194,7 +202,7 @@ func lockTeamManager(ctx context.Context, tx *sql.Tx, userID, teamID int64) (str
 	if err != nil {
 		return "", err
 	}
-	if role != "admin" && (role != "owner" || owner != userID) {
+	if role != "member" && role != "admin" && (role != "owner" || owner != userID) {
 		return "", service.ErrTeamForbidden
 	}
 	return role, nil
@@ -292,16 +300,9 @@ func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targe
 		return nil, err
 	}
 	suspended := q.Status != nil && *q.Status == "suspended" && currentStatus == "active"
-	if suspended {
-		if _, err = tx.ExecContext(ctx, `UPDATE api_keys SET status='disabled',updated_at=statement_timestamp()
- WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL AND status<>'disabled'`, teamID, targetID); err != nil {
-			return nil, err
-		}
-	}
-	// Re-promotion must never make earlier invitations usable again.
-	if suspended || (currentRole == "admin" && q.Role != nil && *q.Role == "member") {
-		if _, err = tx.ExecContext(ctx, `UPDATE team_invitations SET status='revoked',updated_at=statement_timestamp()
- WHERE team_id=$1 AND inviter_user_id=$2 AND status='pending' AND expires_at>statement_timestamp()`, teamID, targetID); err != nil {
+	demoted := currentRole == "admin" && q.Role != nil && *q.Role == "member"
+	if suspended || demoted {
+		if err = revokeTeamAccess(ctx, tx, teamID, targetID, suspended); err != nil {
 			return nil, err
 		}
 	}
@@ -313,4 +314,65 @@ func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targe
 		return nil, err
 	}
 	return m, nil
+}
+
+// Demotion only revokes invitations. Suspension or departure also disables
+// the member's keys in this team, leaving personal and other team keys alone.
+func revokeTeamAccess(ctx context.Context, tx *sql.Tx, teamID, targetID int64, disableKeys bool) error {
+	if disableKeys {
+		if _, err := tx.ExecContext(ctx, `UPDATE api_keys SET status='disabled',updated_at=statement_timestamp()
+ WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL AND status<>'disabled'`, teamID, targetID); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE team_invitations SET status='revoked',updated_at=statement_timestamp()
+ WHERE team_id=$1 AND inviter_user_id=$2 AND status='pending' AND expires_at>statement_timestamp()`, teamID, targetID)
+	return err
+}
+
+func (r *teamRepository) RemoveMember(ctx context.Context, userID, teamID, targetID int64) error {
+	tx, err := r.begin(ctx, userID, false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	leaving := targetID == userID
+	role, err := lockTeamActor(ctx, tx, userID, teamID)
+	if err != nil {
+		return err
+	}
+	if !leaving && role == "member" {
+		return service.ErrTeamForbidden
+	}
+	var memberID int64
+	err = tx.QueryRowContext(ctx, `SELECT m.id FROM team_members m
+ JOIN teams t ON t.id=m.team_id AND t.status='active' AND t.owner_user_id<>m.user_id
+ JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL AND u.subsite_id IS NULL
+ WHERE m.team_id=$1 AND m.user_id=$2 AND m.deleted_at IS NULL AND m.status IN ('active','suspended')
+ AND (m.role='member' OR (m.role='admin' AND $3)) FOR NO KEY UPDATE OF m FOR SHARE OF u`,
+		teamID, targetID, leaving || role == "owner").Scan(&memberID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrTeamForbidden
+	}
+	if err != nil {
+		return err
+	}
+	// Settlement attributes costs to the current (team,user) pair. Keep that
+	// pair stable until the last reservation has settled or been released.
+	var busy bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_request_leases WHERE team_id=$1 AND user_id=$2)
+ OR EXISTS(SELECT 1 FROM batch_image_money_holds WHERE team_id=$1 AND user_id=$2 AND state='held')`, teamID, targetID).Scan(&busy)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return service.ErrTeamMemberBusy
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE team_members SET status='removed',deleted_at=statement_timestamp(),updated_at=statement_timestamp() WHERE id=$1`, memberID); err != nil {
+		return err
+	}
+	if err = revokeTeamAccess(ctx, tx, teamID, targetID, true); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

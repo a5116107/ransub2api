@@ -15,6 +15,7 @@ var (
 	ErrTeamForbidden    = infraerrors.Forbidden("TEAM_FORBIDDEN", "Insufficient team permissions")
 	ErrTeamNotFound     = infraerrors.NotFound("TEAM_NOT_FOUND", "Team not found")
 	ErrTeamLimitReached = infraerrors.Forbidden("TEAM_LIMIT_REACHED", "Maximum number of owned teams reached")
+	ErrTeamMemberBusy   = infraerrors.Conflict("TEAM_MEMBER_BUSY", "Member has unsettled usage. Retry after settlement")
 	ErrTeamInvalidInput = infraerrors.BadRequest("TEAM_INVALID_INPUT", "Invalid team settings")
 )
 
@@ -161,6 +162,7 @@ var (
 )
 
 type TeamRepository interface {
+	RemoveMember(ctx context.Context, userID, teamID, targetID int64) error
 	CreateInvitation(ctx context.Context, userID, teamID int64, req DirectTeamInvitation) (*TeamInvitation, error)
 	ListInvitations(ctx context.Context, userID, teamID int64, page, size int) ([]TeamInvitation, int64, error)
 	AcceptInvitation(ctx context.Context, userID, inviteID int64) (*TeamMember, error)

@@ -8026,3 +8026,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 在 `6c7f11db5` 上接入固定 `7a6600958` 的六个站内直邀动作，按主站用户 ID 认领。分享链接和邮件另行接入。原成员额度 PATCH 一并支持角色与状态，见[团队管理接口](../api-key-multi-group.md#主站团队管理接口)。继续使用 416 表和原有开关。
 - 团队详情、接受邀请和恢复成员统一统计主站活动席位。最后一席并发只有一方成功，另一方扩容后沿用原邀请。降权和暂停撤销未到期邀请，恢复成员保留旧团队 Key 停用状态。实测停用 Key 失败回滚、个人 Key 状态不变、暂停前预留仍可释放、恢复后旧 Key 预留被拒。
 - `go test -race -p 2 -tags unit,integration ./internal/repository -run '^Test(TeamManagementHTTP|TeamUsageFundingSQL|TeamUsageFundingHTTP|UsageFunding.*Team)' -count=1 -timeout=8m -v` 七项通过，`TestTeamManagementHTTP (6.90s)`、`TestTeamUsageFundingHTTP (58.57s)`、`ok .../internal/repository 107.573s`。两条约束错误来自故障注入。PG/Redis 测试容器已退出。service、handler、repository、server/routes、cmd/server 的 `go vet -p 2 -tags unit,integration` 退出 0。未触发 CI 或真实媒体请求。生产和独立审核待验。
+
+### 2026-12-16 U7–10 主站团队退出和移除
+- 接续 `0dc7f0df5`，按上游路由补主动退出和管理移除。自研结算按团队和用户匹配当前成员，故在团队锁内拒绝仍有请求预留或冻结占用的移除，防止结算时成员记录已换。复用停用 Key、撤销邀请和身份检查。原成员保留历史，新邀请产生新记录。
+- 同上七项 race 回归全部通过，`TestTeamManagementHTTP (6.26s)`、`TestTeamUsageFundingHTTP (39.41s)`、`ok .../internal/repository 79.480s`，同五包 vet 退出 0。覆盖在途请求双路径拒绝、暂停用户退出拒绝、移除权限、停用失败回滚、退出后邀请失效、再加入与历史保留。测试容器已回收。冻结占用只核对 SQL，未发媒体请求。未变更生产。

@@ -141,6 +141,32 @@ func (h *TeamHandler) UpdateMember(c *gin.Context) {
 	}
 }
 
+func (h *TeamHandler) RemoveMember(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c, "id")
+	if !ok {
+		return
+	}
+	target, message := uid, "Left team successfully"
+	if c.Request.Method == http.MethodDelete {
+		target, ok = teamPathID(c, "user_id")
+		if !ok {
+			return
+		}
+		if target == uid {
+			response.ErrorFrom(c, service.ErrTeamForbidden)
+			return
+		}
+		message = "Member removed"
+	}
+	if !response.ErrorFrom(c, h.teams.RemoveMember(c.Request.Context(), uid, id, target)) {
+		response.Success(c, gin.H{"message": message})
+	}
+}
+
 func (h *TeamHandler) CreateInvitation(c *gin.Context) {
 	uid, ok := teamActor(c)
 	if !ok {

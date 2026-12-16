@@ -40,6 +40,8 @@ func RegisterUserRoutes(
 		teams.PATCH("/:id", panelRateLimiter.Heavy(), h.Team.SaveTeam)
 		teams.GET("/:id/members", panelRateLimiter.Heavy(), h.Team.ListMembers)
 		teams.PATCH("/:id/members/:user_id", panelRateLimiter.Heavy(), h.Team.UpdateMember)
+		teams.DELETE("/:id/members/:user_id", panelRateLimiter.Heavy(), h.Team.RemoveMember)
+		teams.POST("/:id/leave", panelRateLimiter.Heavy(), h.Team.RemoveMember)
 	}
 	if h.QQBot != nil {
 		bot := authenticated.Group("/user/qqbot")
