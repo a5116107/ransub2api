@@ -41,10 +41,10 @@ func teamActor(c *gin.Context) (int64, bool) {
 	return subject.UserID, true
 }
 
-func teamPathID(c *gin.Context) (int64, bool) {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+func teamPathID(c *gin.Context, key string) (int64, bool) {
+	id, err := strconv.ParseInt(c.Param(key), 10, 64)
 	if err != nil || id <= 0 {
-		response.BadRequest(c, "Invalid team id")
+		response.BadRequest(c, "Invalid "+key)
 		return 0, false
 	}
 	return id, true
@@ -55,7 +55,7 @@ func (h *TeamHandler) GetTeamDetail(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c)
+	id, ok := teamPathID(c, "id")
 	if !ok {
 		return
 	}
@@ -72,7 +72,7 @@ func (h *TeamHandler) SaveTeam(c *gin.Context) {
 	}
 	var id int64
 	if c.Request.Method == http.MethodPatch {
-		id, ok = teamPathID(c)
+		id, ok = teamPathID(c, "id")
 		if !ok {
 			return
 		}
@@ -108,7 +108,7 @@ func (h *TeamHandler) ListMembers(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c)
+	id, ok := teamPathID(c, "id")
 	if !ok {
 		return
 	}
@@ -118,26 +118,106 @@ func (h *TeamHandler) ListMembers(c *gin.Context) {
 	}
 }
 
-func (h *TeamHandler) UpdateMemberQuota(c *gin.Context) {
+func (h *TeamHandler) UpdateMember(c *gin.Context) {
 	uid, ok := teamActor(c)
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c)
+	id, ok := teamPathID(c, "id")
 	if !ok {
 		return
 	}
-	target, err := strconv.ParseInt(c.Param("user_id"), 10, 64)
-	if err != nil || target <= 0 {
-		response.BadRequest(c, "Invalid user id")
+	target, ok := teamPathID(c, "user_id")
+	if !ok {
 		return
 	}
-	var q service.TeamMemberQuota
+	var q service.TeamMemberUpdate
 	if !decodeTeamSettings(c, &q) {
 		return
 	}
-	m, err := h.teams.UpdateMemberQuota(c.Request.Context(), uid, id, target, q)
+	m, err := h.teams.UpdateMember(c.Request.Context(), uid, id, target, q)
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, m)
+	}
+}
+
+func (h *TeamHandler) CreateInvitation(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c, "id")
+	if !ok {
+		return
+	}
+	var req service.DirectTeamInvitation
+	if !decodeTeamSettings(c, &req) {
+		return
+	}
+	inv, err := h.teams.CreateInvitation(c.Request.Context(), uid, id, req)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, gin.H{"invitation": inv})
+	}
+}
+
+func (h *TeamHandler) ListInvitations(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	var id int64
+	page, size := response.ParsePagination(c)
+	if c.Param("id") != "" {
+		id, ok = teamPathID(c, "id")
+		if !ok {
+			return
+		}
+	}
+	items, total, err := h.teams.ListInvitations(c.Request.Context(), uid, id, page, size)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	if id == 0 {
+		response.Success(c, gin.H{"items": items})
+		return
+	}
+	response.Paginated(c, items, total, page, size)
+}
+
+func (h *TeamHandler) AcceptInvitation(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c, "invite_id")
+	if !ok {
+		return
+	}
+	m, err := h.teams.AcceptInvitation(c.Request.Context(), uid, id)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, m)
+	}
+}
+
+func (h *TeamHandler) CloseInvitation(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c, "invite_id")
+	if !ok {
+		return
+	}
+	var teamID int64
+	message := "Invitation declined"
+	if c.Request.Method == http.MethodDelete {
+		teamID, ok = teamPathID(c, "id")
+		if !ok {
+			return
+		}
+		message = "Invitation revoked"
+	}
+	if !response.ErrorFrom(c, h.teams.CloseInvitation(c.Request.Context(), uid, teamID, id)) {
+		response.Success(c, gin.H{"message": message})
 	}
 }

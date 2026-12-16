@@ -115,15 +115,58 @@ type TeamMember struct {
 	UpdatedAt  time.Time    `json:"updated_at"`
 }
 
-type TeamMemberQuota struct {
-	Limit *json.Number `json:"quota_limit"`
+type TeamMemberUpdate struct {
+	Status *string      `json:"status"`
+	Role   *string      `json:"role"`
+	Limit  *json.Number `json:"quota_limit"`
 }
 
-func (q TeamMemberQuota) Valid() bool { return q.Limit != nil && validTeamLimit(q.Limit, false) }
+func (q TeamMemberUpdate) Valid() bool {
+	return (q.Limit != nil || q.Role != nil || q.Status != nil) && validTeamLimit(q.Limit, false) &&
+		(q.Status == nil || *q.Status == "active" || *q.Status == "suspended") &&
+		(q.Role == nil || *q.Role == "admin" || *q.Role == "member")
+}
+
+type DirectTeamInvitation struct {
+	InviteType     string `json:"invite_type"`
+	InviteeUserID  int64  `json:"invitee_user_id"`
+	Role           string `json:"role"`
+	ExpiresInHours *int   `json:"expires_in_hours"`
+	MaxUses        *int   `json:"max_uses"`
+}
+
+type TeamInvitation struct {
+	ID            int64      `json:"id"`
+	TeamID        int64      `json:"team_id"`
+	TeamName      string     `json:"team_name"`
+	InviterUserID int64      `json:"inviter_user_id"`
+	InviterName   string     `json:"inviter_name"`
+	InviteeUserID int64      `json:"invitee_user_id"`
+	InviteType    string     `json:"invite_type"`
+	Role          string     `json:"role"`
+	MaxUses       int        `json:"max_uses"`
+	UsedCount     int        `json:"used_count"`
+	Status        string     `json:"status"`
+	ExpiresAt     time.Time  `json:"expires_at"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	AcceptedBy    *int64     `json:"accepted_by,omitempty"`
+	AcceptedAt    *time.Time `json:"accepted_at,omitempty"`
+}
+
+var (
+	ErrTeamInvitationInvalid  = infraerrors.BadRequest("TEAM_INVITATION_INVALID", "Team invitation is invalid, expired or exhausted")
+	ErrTeamMemberLimitReached = infraerrors.Conflict("TEAM_MEMBER_LIMIT_REACHED", "Team member limit reached")
+	ErrTeamInviteConflict     = infraerrors.Conflict("TEAM_INVITATION_CONFLICT", "Team member or pending invitation already exists")
+)
 
 type TeamRepository interface {
+	CreateInvitation(ctx context.Context, userID, teamID int64, req DirectTeamInvitation) (*TeamInvitation, error)
+	ListInvitations(ctx context.Context, userID, teamID int64, page, size int) ([]TeamInvitation, int64, error)
+	AcceptInvitation(ctx context.Context, userID, inviteID int64) (*TeamMember, error)
+	CloseInvitation(ctx context.Context, userID, teamID, inviteID int64) error
 	ListMembers(ctx context.Context, userID, teamID int64) ([]TeamMember, error)
-	UpdateMemberQuota(ctx context.Context, userID, teamID, targetID int64, q TeamMemberQuota) (*TeamMember, error)
+	UpdateMember(ctx context.Context, userID, teamID, targetID int64, q TeamMemberUpdate) (*TeamMember, error)
 	ListMyTeams(ctx context.Context, userID int64) ([]TeamDetail, error)
 	GetTeamDetail(ctx context.Context, userID, teamID int64) (*TeamDetail, error)
 	CreateTeam(ctx context.Context, userID int64, settings TeamSettings) (*TeamDetail, error)

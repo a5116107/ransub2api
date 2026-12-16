@@ -58,7 +58,13 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 集成分支沿用 `teams_enabled`，缺省关闭。主站用户通过现有 JWT 登录后访问 `/api/v1/teams`。`GET` 返回我的团队，`POST` 以 `name` 创建团队和所有者成员，初始余额为零，未删除的团队每人最多拥有十个。`GET /:id` 读详情，`PATCH /:id` 只更新提供的字段。管理员可编辑名称、说明和成员建 Key 偏好。容量、日月预算及停用由所有者控制。团队一旦停用，用户端不能自行恢复。
 
-`GET /:id/members` 列出成员，普通成员只能看到活跃同伴的公开信息。`PATCH /:id/members/:user_id` 仅接受 `quota_limit`，所有者可改成员额度，管理员只可改普通成员。角色、状态、已用量和钱包余额不接受写入。日月预算分别使用 `daily_limit_usd`、`monthly_limit_usd`，清除时单独传 `clear_daily_limit` 或 `clear_monthly_limit` 为 `true`。金额最多八位小数，**零表示不限额**。下调限额只影响后续准入，既有占用继续计入预算。回退时先关闭开关，保留团队和额度数据，按上文排空预留和待结算事件。
+`GET /:id/members` 列出成员，普通成员只能看到活跃同伴的公开信息。`PATCH /:id/members/:user_id` 可传 `quota_limit`、`role`、`status`。所有者可调整成员额度，或将其他成员设为 `admin`、`member`。管理员只能改普通成员的额度和状态。暂停使用 `suspended`，同时停用该成员在本团队的 Key，保留个人 Key、已用额度与在途预留。恢复使用 `active`，满员返回 409，恢复后旧 Key 保持停用。管理员降权或暂停后，先前发出的待处理邀请会撤销。
+
+站内直邀只面向现有主站用户。管理员或所有者向 `POST /:id/invitations` 提交 `{"invitee_user_id":123}`，默认邀请为普通成员，只有所有者可指定 `"role":"admin"`。`expires_in_hours` 默认 168，可选 1 至 720 小时。单次有效，每队最多 50 个有效待处理邀请。响应中的 `data.invitation.id` 供站内操作使用，不生成分享链接。`GET /:id/invitations` 分页查看，`DELETE /:id/invitations/:invite_id` 撤销。管理员只能撤销普通成员邀请。
+
+受邀人通过 `GET /invitations/mine` 查看待处理邀请，向 `POST /invitations/:invite_id/accept` 或 `POST /invitations/:invite_id/decline` 提交决定。满员时接受返回 409，扩容后可在有效期内用原邀请重试。过期、撤销或已处理的邀请不可再次接受。
+
+日月预算分别使用 `daily_limit_usd`、`monthly_limit_usd`，清除时单独传 `clear_daily_limit` 或 `clear_monthly_limit` 为 `true`。金额最多八位小数，**零表示不限额**。下调限额只影响后续准入，既有占用继续计入预算。回退时先关闭开关，保留团队和额度数据，按上文排空预留和待结算事件。
 
 ## 代理与分站个人钱包的文本计费
 

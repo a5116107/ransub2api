@@ -92,7 +92,49 @@ func TestTeamManagementHTTP(t *testing.T) {
 	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES('management@fixture.example','fixture') RETURNING id`).Scan(&otherID))
 	other := token(otherID)
 	call(other, "GET", path, "", 404)
-	exec(`INSERT INTO team_members(team_id,user_id,quota_limit,quota_used) VALUES($1,$2,7,2.75)`, d.ID, otherID)
+	invites := path + "/invitations"
+	inviteBody := fmt.Sprintf(`{"invite_type":"direct","invitee_user_id":%d}`, otherID)
+	invite := func(actor, body string) int64 {
+		raw := call(actor, "POST", invites, body, 200)
+		require.NotContains(t, raw, "token")
+		var result struct {
+			Data struct {
+				Invitation service.TeamInvitation `json:"invitation"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &result))
+		require.Positive(t, result.Data.Invitation.ID)
+		return result.Data.Invitation.ID
+	}
+	action := func(id int64, verb string) string { return fmt.Sprintf("/invitations/%d/%s", id, verb) }
+	call(owner, "POST", invites, `{"invite_type":"link"}`, 400)
+	call(other, "POST", invites, inviteBody, 400)
+	for _, extra := range []string{`"expires_in_hours":0`, `"expires_in_hours":721`, `"max_uses":2`, `"role":"owner"`} {
+		call(owner, "POST", invites, fmt.Sprintf(`{"invitee_user_id":%d,%s}`, otherID, extra), 400)
+	}
+	id := invite(owner, inviteBody)
+	call(owner, "POST", invites, inviteBody, 409)
+	call(owner, "POST", action(id, "accept"), "", 400)
+	call(owner, "POST", action(id, "decline"), "", 400)
+	call(other, "DELETE", fmt.Sprintf("%s/%d", invites, id), "", 404)
+	require.Contains(t, call(other, "GET", "/invitations/mine", "", 200), "研发")
+	call(other, "POST", action(id, "decline"), "", 200)
+	call(other, "POST", action(id, "accept"), "", 400)
+	id = invite(owner, inviteBody)
+	call(owner, "DELETE", fmt.Sprintf("%s/%d", invites, id), "", 200)
+	call(other, "POST", action(id, "accept"), "", 400)
+	id = invite(owner, inviteBody)
+	exec(`UPDATE team_invitations SET expires_at=now()-interval '1 minute' WHERE id=$1`, id)
+	call(other, "POST", action(id, "accept"), "", 400)
+	require.Contains(t, call(owner, "GET", invites+"?page_size=1", "", 200), `"total":3`)
+	require.Contains(t, call(other, "GET", "/invitations/mine", "", 200), `"items":[]`)
+	id = invite(owner, inviteBody)
+	require.Contains(t, call(other, "POST", action(id, "accept"), "", 200), `"role":"member"`)
+	call(other, "POST", action(id, "accept"), "", 400)
+	call(other, "GET", invites, "", 403)
+	require.Contains(t, call(other, "GET", "/invitations/mine", "", 200), `"items":[]`)
+	call(owner, "POST", invites, inviteBody, 409)
+	exec(`UPDATE team_members SET quota_limit=7,quota_used=2.75 WHERE team_id=$1 AND user_id=$2`, d.ID, otherID)
 	for _, p := range []string{"", path} {
 		body := call(other, "GET", p, "", 200)
 		require.Contains(t, body, `"my_quota_limit":7`)
@@ -123,29 +165,40 @@ func TestTeamManagementHTTP(t *testing.T) {
 		}
 	}
 	call(other, "PATCH", peer, `{"quota_limit":8}`, 403)
-	call(owner, "PATCH", peer, `{"role":"admin","quota_limit":8}`, 400)
+	call(owner, "PATCH", peer, `{"role":"owner","quota_limit":8}`, 400)
+	call(owner, "PATCH", peer, `{}`, 400)
+	call(owner, "PATCH", ownerPath, `{"role":"member"}`, 403)
+	call(owner, "PATCH", ownerPath, `{"status":"suspended"}`, 403)
+	call(owner, "PATCH", peer, `{"status":"removed"}`, 400)
 	call(owner, "PATCH", peer, `{"quota_limit":1e-9}`, 400)
 	require.Contains(t, call(owner, "PATCH", peer, `{"quota_limit":9}`, 200), `"quota_used":2.75000000`)
 	require.Contains(t, call(owner, "GET", members, "", 200), `"quota_limit":9.00000000`)
 
-	exec(`UPDATE team_members SET role='admin' WHERE team_id=$1 AND user_id=$2`, d.ID, otherID)
+	require.Contains(t, call(owner, "PATCH", peer, `{"role":"admin"}`, 200), `"quota_limit":9.00000000`)
 	call(other, "PATCH", path, `{"description":"edited","daily_limit_usd":0.12345678}`, 200)
 	call(other, "PATCH", peer, `{"quota_limit":8}`, 403)
 	call(other, "PATCH", ownerPath, `{"quota_limit":8}`, 403)
 	call(other, "PATCH", path, `{"clear_daily_limit":true}`, 403)
 	call(other, "PATCH", path, `{"max_members":12}`, 403)
 	call(other, "PATCH", path, `{"status":"disabled"}`, 403)
-	exec(`UPDATE team_members SET status='suspended' WHERE team_id=$1 AND user_id=$2`, d.ID, otherID)
-	call(other, "GET", path, "", 404)
-	require.Contains(t, call(other, "GET", "", "", 200), `"items":[]`)
-	call(other, "GET", members, "", 404)
-	var siteID int64
-	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name) VALUES($1,'management-site') RETURNING id`, f.UserID).Scan(&siteID))
-	exec(`UPDATE users SET subsite_id=$1 WHERE id=$2`, siteID, otherID)
-	call(other, "GET", "", "", 403)
-	call(other, "POST", "", `{"name":"tenant"}`, 403)
-	call(owner, "PATCH", peer, `{"quota_limit":8}`, 403)
-	require.NotContains(t, call(owner, "GET", members, "", 200), "management@fixture.example")
+	newUser := func(email string) int64 {
+		var id int64
+		require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES($1,'fixture') RETURNING id`, email).Scan(&id))
+		return id
+	}
+	third := newUser("third@fixture.example")
+	fourth := newUser("fourth@fixture.example")
+	call(other, "POST", invites, fmt.Sprintf(`{"invitee_user_id":%d,"role":"admin"}`, third), 403)
+	thirdToken := token(third)
+	thirdBody := fmt.Sprintf(`{"invitee_user_id":%d}`, third)
+	old := invite(other, thirdBody)
+	call(owner, "PATCH", peer, `{"role":"member","quota_limit":6}`, 200)
+	call(other, "GET", invites, "", 403)
+	require.Contains(t, call(owner, "PATCH", peer, `{"role":"admin"}`, 200), `"quota_limit":6.00000000`)
+	call(thirdToken, "POST", action(old, "accept"), "", 400)
+	require.Contains(t, call(thirdToken, "GET", "/invitations/mine", "", 200), `"items":[]`)
+	stale := invite(other, thirdBody)
+	exec(`INSERT INTO api_keys(key,user_id,name,team_id) VALUES ('fixture-member-team',$1,'member-team',$2), ('fixture-member-personal',$1,'member-personal',NULL)`, otherID, d.ID)
 	group := &service.Group{Name: "team-management", Platform: service.PlatformOpenAI, RateMultiplier: 1, Status: "active", SubscriptionType: "standard"}
 	require.NoError(t, repository.NewGroupRepository(f.Client, f.DB).Create(ctx, group))
 	exec(`UPDATE api_keys SET group_id=$1 WHERE id=$2`, group.ID, f.KeyID)
@@ -153,9 +206,86 @@ func TestTeamManagementHTTP(t *testing.T) {
 		ReserveTeamUsageFunding(context.Context, service.TeamUsageFundingScope, float64) (service.UsageKeyLimits, error)
 		ReleaseTeamUsageFunding(context.Context, service.TeamUsageFundingScope) error
 	})
+	exec(`UPDATE teams SET balance=10 WHERE id=$1`, d.ID)
+	memberScope := service.TeamUsageFundingScope{TeamID: d.ID, UserID: otherID, GroupID: group.ID, LeaseID: uuid.NewString()}
+	require.NoError(t, f.DB.QueryRowContext(ctx, `UPDATE api_keys SET group_id=$1 WHERE team_id=$2 AND user_id=$3 RETURNING id`, group.ID, d.ID, otherID).Scan(&memberScope.APIKeyID))
+	_, err := store.ReserveTeamUsageFunding(ctx, memberScope, .01)
+	require.NoError(t, err)
+	checkDisabled := func() {
+		t.Helper()
+		next := memberScope
+		next.LeaseID = uuid.NewString()
+		_, err := store.ReserveTeamUsageFunding(ctx, next, .01)
+		require.ErrorIs(t, err, service.ErrTeamFundingForbidden)
+	}
+	// An error disabling keys must roll back the entire suspension.
+	exec(`ALTER TABLE api_keys ADD CONSTRAINT team_key_failure CHECK (name<>'member-team' OR status<>'disabled') NOT VALID`)
+	call(owner, "PATCH", peer, `{"status":"suspended"}`, 500)
+	exec(`ALTER TABLE api_keys DROP CONSTRAINT team_key_failure`)
+	call(other, "GET", path, "", 200)
+	require.Contains(t, call(thirdToken, "GET", "/invitations/mine", "", 200), "研发")
+	call(owner, "PATCH", peer, `{"status":"suspended"}`, 200)
+	checkDisabled()
+	var leases int
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM team_request_leases WHERE id=$1`, memberScope.LeaseID).Scan(&leases))
+	require.Equal(t, 1, leases)
+	require.NoError(t, store.ReleaseTeamUsageFunding(ctx, memberScope))
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM team_request_leases WHERE id=$1`, memberScope.LeaseID).Scan(&leases))
+	require.Zero(t, leases)
+	call(other, "GET", path, "", 404)
+	require.Contains(t, call(other, "GET", "", "", 200), `"items":[]`)
+	call(other, "GET", members, "", 404)
+	require.Contains(t, call(thirdToken, "GET", "/invitations/mine", "", 200), `"items":[]`)
+	call(thirdToken, "POST", action(stale, "accept"), "", 400)
+	call(owner, "DELETE", fmt.Sprintf("%s/%d", invites, stale), "", 400)
+	call(owner, "PATCH", path, `{"max_members":2}`, 200)
+	left := invite(owner, thirdBody)
+	right := invite(owner, fmt.Sprintf(`{"invitee_user_id":%d}`, fourth))
+	accepted := make(chan error, 2)
+	for uid, i := range map[int64]int64{third: left, fourth: right} {
+		go func() { _, err := teams.AcceptInvitation(ctx, uid, i); accepted <- err }()
+	}
+	first, last := <-accepted, <-accepted
+	if first != nil {
+		first, last = last, first
+	}
+	require.NoError(t, first)
+	require.ErrorIs(t, last, service.ErrTeamMemberLimitReached)
+	require.Contains(t, call(owner, "GET", path, "", 200), `"member_count":2`)
+	var pending, recipient int64
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT id,invitee_user_id FROM team_invitations WHERE id IN ($1,$2) AND status='pending' AND used_count=0`, left, right).Scan(&pending, &recipient))
+	waiting := token(recipient)
+	call(waiting, "POST", action(pending, "accept"), "", 409)
+	call(owner, "PATCH", peer, `{"status":"active","quota_limit":42}`, 409)
+	call(owner, "PATCH", path, `{"max_members":3}`, 200)
+	call(waiting, "POST", action(pending, "accept"), "", 200)
+	require.Contains(t, call(owner, "GET", path, "", 200), `"member_count":3`)
+	thirdPath := fmt.Sprintf("%s/%d", members, third)
+	fourthPath := fmt.Sprintf("%s/%d", members, fourth)
+	call(owner, "PATCH", thirdPath, `{"role":"admin"}`, 200)
+	call(thirdToken, "PATCH", fourthPath, `{"role":"admin"}`, 403)
+	require.Contains(t, call(thirdToken, "PATCH", fourthPath, `{"quota_limit":2}`, 200), `"quota_limit":2.00000000`)
+	call(thirdToken, "PATCH", peer, `{"status":"active"}`, 403)
+	call(thirdToken, "PATCH", fourthPath, `{"status":"suspended"}`, 200)
+	require.Contains(t, call(owner, "PATCH", peer, `{"status":"active"}`, 200), `"quota_limit":6.00000000`)
+	call(thirdToken, "POST", action(stale, "accept"), "", 400)
+	var personal, teamKey string
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT max(status) FILTER (WHERE team_id IS NULL),max(status) FILTER (WHERE team_id=$1) FROM api_keys WHERE user_id=$2`, d.ID, otherID).Scan(&personal, &teamKey))
+	require.Equal(t, "active", personal)
+	require.Equal(t, "disabled", teamKey)
+	checkDisabled()
+	var siteID int64
+	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO subsites(owner_user_id,site_name) VALUES($1,'management-site') RETURNING id`, f.UserID).Scan(&siteID))
+	exec(`UPDATE users SET subsite_id=$1 WHERE id=$2`, siteID, otherID)
+	call(other, "GET", "", "", 403)
+	call(other, "POST", "", `{"name":"tenant"}`, 403)
+	require.Contains(t, call(owner, "GET", path, "", 200), `"member_count":2`)
+	call(thirdToken, "PATCH", fourthPath, `{"status":"active"}`, 200)
+	call(owner, "PATCH", peer, `{"quota_limit":8}`, 403)
+	require.NotContains(t, call(owner, "GET", members, "", 200), "management@fixture.example")
 	scope := service.TeamUsageFundingScope{TeamID: f.TeamID, APIKeyID: f.KeyID, UserID: f.UserID, GroupID: group.ID, LeaseID: uuid.NewString()}
 	funded := fmt.Sprintf("/%d", f.TeamID)
-	_, err := store.ReserveTeamUsageFunding(ctx, scope, 1)
+	_, err = store.ReserveTeamUsageFunding(ctx, scope, 1)
 	require.NoError(t, err)
 	call(owner, "PATCH", funded, `{"daily_limit_usd":1}`, 200)
 	second := scope
@@ -170,7 +300,14 @@ func TestTeamManagementHTTP(t *testing.T) {
 	call(owner, "PATCH", quotaPath, `{"quota_limit":0}`, 200)
 	_, err = store.ReserveTeamUsageFunding(ctx, second, .01)
 	require.NoError(t, err)
+	fundedInvites := funded + "/invitations"
+	call(owner, "POST", fundedInvites, inviteBody, 403)
+	call(owner, "POST", fundedInvites, thirdBody, 200)
+	var disabledInvite int64
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT id FROM team_invitations WHERE team_id=$1 AND invitee_user_id=$2`, f.TeamID, third).Scan(&disabledInvite))
 	call(owner, "PATCH", funded, `{"status":"disabled"}`, 200)
+	call(thirdToken, "POST", action(disabledInvite, "accept"), "", 400)
+	require.Contains(t, call(thirdToken, "GET", "/invitations/mine", "", 200), `"items":[]`)
 	call(owner, "PATCH", funded, `{"status":"active"}`, 403)
 	call(owner, "PATCH", quotaPath, `{"quota_limit":5}`, 403)
 	var remaining int

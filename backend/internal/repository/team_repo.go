@@ -43,8 +43,10 @@ func (r *teamRepository) begin(ctx context.Context, userID int64, create bool) (
 	return tx, nil
 }
 
+const activeTeamMemberCount = `(SELECT count(*) FROM team_members cm JOIN users cu ON cu.id=cm.user_id AND cu.deleted_at IS NULL AND cu.subsite_id IS NULL WHERE cm.team_id=t.id AND cm.status='active' AND cm.deleted_at IS NULL)`
+
 const teamFields = `SELECT t.id,t.name,t.description,t.owner_user_id,t.status,t.max_members,t.max_api_keys,t.allow_member_key_creation,
- (SELECT count(*) FROM team_members cm JOIN users cu ON cu.id=cm.user_id AND cu.deleted_at IS NULL AND cu.subsite_id IS NULL WHERE cm.team_id=t.id AND cm.status='active' AND cm.deleted_at IS NULL),
+ ` + activeTeamMemberCount + `,
  m.role,m.status,m.quota_limit,m.quota_used,t.created_at,t.updated_at,
  CASE WHEN p.manage THEN t.balance END,CASE WHEN p.manage THEN t.frozen_balance END,
  CASE WHEN p.manage THEN t.daily_limit_usd::text END,CASE WHEN p.manage THEN t.daily_usage_usd END,CASE WHEN p.manage THEN t.daily_window_start END,
@@ -249,7 +251,7 @@ func (r *teamRepository) ListMembers(ctx context.Context, userID, teamID int64) 
 	return items, nil
 }
 
-func (r *teamRepository) UpdateMemberQuota(ctx context.Context, userID, teamID, targetID int64, q service.TeamMemberQuota) (*service.TeamMember, error) {
+func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targetID int64, q service.TeamMemberUpdate) (*service.TeamMember, error) {
 	if !q.Valid() {
 		return nil, service.ErrTeamInvalidInput
 	}
@@ -262,19 +264,46 @@ func (r *teamRepository) UpdateMemberQuota(ctx context.Context, userID, teamID, 
 	if err != nil {
 		return nil, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE team_members m SET quota_limit=$3,updated_at=statement_timestamp()
- FROM users u,teams t WHERE m.team_id=$1 AND m.user_id=$2 AND m.deleted_at IS NULL AND m.status IN ('active','suspended')
- AND u.id=m.user_id AND u.deleted_at IS NULL AND u.subsite_id IS NULL AND t.id=m.team_id AND t.status='active'
- AND ($4 OR (m.role='member' AND m.user_id<>t.owner_user_id))`, teamID, targetID, q.Limit, role == "owner")
-	if err != nil {
-		return nil, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, err
-	}
-	if n != 1 {
+	if q.Role != nil && role != "owner" {
 		return nil, service.ErrTeamForbidden
+	}
+	var currentRole, currentStatus string
+	var full bool
+	err = tx.QueryRowContext(ctx, `SELECT m.role,m.status,`+activeTeamMemberCount+` >= t.max_members
+ FROM team_members m JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL AND u.subsite_id IS NULL
+ JOIN teams t ON t.id=m.team_id AND t.status='active'
+ WHERE m.team_id=$1 AND m.user_id=$2 AND m.deleted_at IS NULL AND m.status IN ('active','suspended')
+ AND ($3 OR (m.role='member' AND m.user_id<>t.owner_user_id))
+ AND ($4 OR (m.role<>'owner' AND m.user_id<>t.owner_user_id)) FOR NO KEY UPDATE OF m FOR SHARE OF u`,
+		teamID, targetID, role == "owner", q.Role == nil && q.Status == nil).Scan(&currentRole, &currentStatus, &full)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrTeamForbidden
+	}
+	if err != nil {
+		return nil, err
+	}
+	if q.Status != nil && *q.Status == "active" && currentStatus != "active" && full {
+		return nil, service.ErrTeamMemberLimitReached
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE team_members SET quota_limit=COALESCE($3,quota_limit),
+ role=COALESCE($4,role),status=COALESCE($5,status),updated_at=statement_timestamp()
+ WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL`, teamID, targetID, q.Limit, q.Role, q.Status)
+	if err != nil {
+		return nil, err
+	}
+	suspended := q.Status != nil && *q.Status == "suspended" && currentStatus == "active"
+	if suspended {
+		if _, err = tx.ExecContext(ctx, `UPDATE api_keys SET status='disabled',updated_at=statement_timestamp()
+ WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL AND status<>'disabled'`, teamID, targetID); err != nil {
+			return nil, err
+		}
+	}
+	// Re-promotion must never make earlier invitations usable again.
+	if suspended || (currentRole == "admin" && q.Role != nil && *q.Role == "member") {
+		if _, err = tx.ExecContext(ctx, `UPDATE team_invitations SET status='revoked',updated_at=statement_timestamp()
+ WHERE team_id=$1 AND inviter_user_id=$2 AND status='pending' AND expires_at>statement_timestamp()`, teamID, targetID); err != nil {
+			return nil, err
+		}
 	}
 	m, err := scanTeamMember(tx.QueryRowContext(ctx, teamMemberFields+` AND m.user_id=$3`, userID, teamID, targetID))
 	if err != nil {

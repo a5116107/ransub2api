@@ -29,11 +29,17 @@ func RegisterUserRoutes(
 	if h.Team != nil {
 		teams := authenticated.Group("/teams")
 		teams.GET("", h.Team.ListMyTeams)
+		teams.GET("/invitations/mine", h.Team.ListInvitations)
+		teams.POST("/invitations/:invite_id/accept", panelRateLimiter.Heavy(), h.Team.AcceptInvitation)
+		teams.POST("/invitations/:invite_id/decline", panelRateLimiter.Heavy(), h.Team.CloseInvitation)
+		teams.GET("/:id/invitations", h.Team.ListInvitations)
+		teams.POST("/:id/invitations", panelRateLimiter.Heavy(), h.Team.CreateInvitation)
+		teams.DELETE("/:id/invitations/:invite_id", panelRateLimiter.Heavy(), h.Team.CloseInvitation)
 		teams.POST("", panelRateLimiter.Heavy(), h.Team.SaveTeam)
 		teams.GET("/:id", h.Team.GetTeamDetail)
 		teams.PATCH("/:id", panelRateLimiter.Heavy(), h.Team.SaveTeam)
 		teams.GET("/:id/members", panelRateLimiter.Heavy(), h.Team.ListMembers)
-		teams.PATCH("/:id/members/:user_id", panelRateLimiter.Heavy(), h.Team.UpdateMemberQuota)
+		teams.PATCH("/:id/members/:user_id", panelRateLimiter.Heavy(), h.Team.UpdateMember)
 	}
 	if h.QQBot != nil {
 		bot := authenticated.Group("/user/qqbot")

@@ -8021,3 +8021,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 在 `23ec45e80` 上接入固定 `7a6600958` 的团队管理接口与纯文本工具，沿用用户 JWT、限流、审计和迁移 416。六个路由及角色边界见[团队管理接口](../api-key-multi-group.md#主站团队管理接口)。默认关闭。当前只支持主站。成员修改只开放额度，邀请、角色状态、钱包划转、团队 Key 管理与 UI 仍待接入。
 - 团队创建锁用户后计数并同事务写入 owner。预算修改沿网关团队锁顺序，不改余额、已用和预留。拒绝超出八位精度的正数，防止落库舍入为不限额。首次真实 PATCH 省略状态时 PostgreSQL 报参数 $7 类型未定，显式 varchar 后同例通过。系统 Wire 编译版本落后，使用项目 Go 和临时 modfile 重新生成，未改依赖，临时文件已回收。
 - 隔离 PostgreSQL 18.1、Redis 8.4 和真实 JWT 用户路由验证并发末名额、创建失败回滚、开关、跨站和成员字段权限、预算生效与保留在途占用。`go test -race -p 2 -tags unit,integration ./internal/repository -run '^Test(TeamManagementHTTP|TeamUsageFundingSQL|TeamUsageFundingHTTP|UsageFunding.*Team)' -count=1 -timeout=8m -v` 七个顶层测试通过，`ok .../internal/repository 61.458s`，容器已退出。定向 unit 的 textsanitize、service 和 middleware 通过，handler、routes、cmd/server 只编译。六包 vet 退出 0。未跑 CI、真实模型或生产变更，原 20/28 保留。
+
+### 2026-12-16 U7–10 主站团队直邀与成员管理
+- 在 `6c7f11db5` 上接入固定 `7a6600958` 的六个站内直邀动作，按主站用户 ID 认领。分享链接和邮件另行接入。原成员额度 PATCH 一并支持角色与状态，见[团队管理接口](../api-key-multi-group.md#主站团队管理接口)。继续使用 416 表和原有开关。
+- 团队详情、接受邀请和恢复成员统一统计主站活动席位。最后一席并发只有一方成功，另一方扩容后沿用原邀请。降权和暂停撤销未到期邀请，恢复成员保留旧团队 Key 停用状态。实测停用 Key 失败回滚、个人 Key 状态不变、暂停前预留仍可释放、恢复后旧 Key 预留被拒。
+- `go test -race -p 2 -tags unit,integration ./internal/repository -run '^Test(TeamManagementHTTP|TeamUsageFundingSQL|TeamUsageFundingHTTP|UsageFunding.*Team)' -count=1 -timeout=8m -v` 七项通过，`TestTeamManagementHTTP (6.90s)`、`TestTeamUsageFundingHTTP (58.57s)`、`ok .../internal/repository 107.573s`。两条约束错误来自故障注入。PG/Redis 测试容器已退出。service、handler、repository、server/routes、cmd/server 的 `go vet -p 2 -tags unit,integration` 退出 0。未触发 CI 或真实媒体请求。生产和独立审核待验。
