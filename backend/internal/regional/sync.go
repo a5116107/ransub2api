@@ -6,8 +6,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -240,8 +238,7 @@ func (r *Replica) Current() (Snapshot, error) {
 // revision. Database/export code must allocate revisions and capture a consistent
 // region-filtered view; this helper never reads the production database.
 func (r *Replica) Publish(ctx context.Context, keyID string, revision uint64, issued, expires time.Time, payload []byte) error {
-	sum := sha256.Sum256(payload)
-	s := Snapshot{SchemaVersion: SchemaVersion, RegionID: r.cfg.RegionID, Kind: r.kind, Revision: revision, IssuedAt: issued, ExpiresAt: expires, Payload: bytes.Clone(payload), PayloadSHA256: hex.EncodeToString(sum[:])}
+	s := NewSnapshot(r.cfg.RegionID, r.kind, revision, issued, expires, payload)
 	wire, err := r.codec.Seal(keyID, s)
 	if err != nil {
 		return err

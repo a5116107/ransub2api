@@ -8132,3 +8132,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 ### 2026-12-17 U7–10 后台清算中断接管
 - `389e0c00a` 后补 `TestBalanceSettlementDisabledWorkerHandoff`，复用关闭新入队后的冷启动测试。隔离 PostgreSQL 中先启动一组真实清算 worker，在更新钱包与写入扣款凭据之间暂停事务，再启动第二组并停止第一组。跨事务序列确认写入尝试两次，余额 100→99，待扣及队列归零，凭据与去重记录各一。重放后仍为 99。
 - 冷启动与中断接管 `-race -count=3` 六次均过（28.669s）。`^TestBalanceSettlement` 十项 39.204s，仓储 go vet 通过。未改运行逻辑或正式迁移，验证限同一进程内独立 worker 池，跨区域与生产副本仍待验证。
+
+### 2026-12-17 U7–10 区域个人鉴权发布与撤销
+- 将原本分用连接池和事务的回归换为 `NewRegionalAuthAuthority.Publish`。隔离 PostgreSQL 18 每次提交变更后重新发布，经回环 TLS 拉取并核对整份文档与四个 Key。五次依次仅个人、空、仅个人、空、仅原代理客户。个人预留生效后从磁盘重开仍为空。团队与分站 Key 全程未下发。
+- 两种发布路径和对应集成测试统一用 `regional.NewSnapshot`，校验和按复制后的原始字节计算。协议仍为 v1。`go test -race -p 2 -tags unit,integration` 定向 regional 2.342s、repository 13.578s、service 5.480s，三包 go vet 退出 0。运行时 mTLS 另由原用例验证。未改生产或开放区域团队结算。
