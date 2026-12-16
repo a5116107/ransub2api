@@ -813,6 +813,18 @@ const routes: RouteRecordRaw[] = [
     redirect: '/admin/affiliates/invites'
   },
   {
+    path: '/admin/affiliates/agents',
+    name: 'AdminAgentReseller',
+    component: () => import('@/views/admin/affiliates/AdminAgentResellerView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Agent sales',
+      titleKey: 'admin.affiliates.agents.title',
+      descriptionKey: 'admin.affiliates.agents.description'
+    }
+  },
+  {
     path: '/admin/affiliates/invites',
     name: 'AdminAffiliateInvites',
     component: () => import('@/views/admin/affiliates/AdminAffiliateInvitesView.vue'),

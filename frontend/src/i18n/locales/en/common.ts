@@ -195,7 +195,7 @@ export default {
     usage: 'Usage',
     redeem: 'Redeem',
     affiliate: 'Affiliate Rebates',
-    affiliateManagement: 'Affiliate Rebates',
+    affiliateManagement: 'Invitations and agents',
     affiliateInviteRecords: 'Invite Records',
     affiliateRebateRecords: 'Rebate Records',
     affiliateTransferRecords: 'Transfer Records',

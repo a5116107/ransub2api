@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from './client'
+import { readAgentLedger } from './agentLedger'
 import {
   resolveWeChatOAuthStartStrict,
   prepareOAuthBindAccessTokenCookie,
@@ -196,21 +197,6 @@ async function updateMyAgentSellMultiplier(groupId: number, sellMultiplier: numb
     `${agentPath}/groups/${groupId}/rate`, { sell_multiplier: sellMultiplier },
   )
   return data
-}
-
-// The ledger sends decimal JSON numbers. Keep their original digits, including negative adjustments.
-function readAgentLedger(raw: string, _headers: unknown, status?: number) {
-  // Leave HTTP errors to the shared interceptor, including non-JSON gateway errors.
-  if (status && status >= 400) {
-    try { return JSON.parse(raw) } catch { return raw }
-  }
-  return JSON.parse(raw, (key: string, value: unknown, context?: { source?: string }) => {
-    if (typeof value !== 'number' || !['commission_amount', 'commission', 'pending', 'settled'].includes(key)) return value
-    if (context?.source) return context.source
-    // Older engines have no source text. Do not present rounded large amounts as exact.
-    if (Math.abs(value) >= 2 ** 26) throw new RangeError('Ledger precision unavailable')
-    return value.toFixed(8)
-  })
 }
 
 async function getMyAgentSettlements(limit: number, beforeId?: number): Promise<AgentUsageSettlement[]> {

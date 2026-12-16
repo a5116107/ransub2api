@@ -195,7 +195,7 @@ export default {
     usage: '使用记录',
     redeem: '兑换',
     affiliate: '邀请返利',
-    affiliateManagement: '邀请返利',
+    affiliateManagement: '邀请与代理',
     affiliateInviteRecords: '邀请记录',
     affiliateRebateRecords: '返利记录',
     affiliateTransferRecords: '提取记录',

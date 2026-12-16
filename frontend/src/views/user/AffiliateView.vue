@@ -126,29 +126,7 @@
               </div>
               <p v-if="!validRate(group)" class="mt-2 text-sm text-red-600 dark:text-red-400">{{ t('affiliate.sales.validation') }}</p>
             </div>
-            <h3 class="border-t border-gray-100 pt-4 font-semibold dark:border-dark-700">{{ t('affiliate.sales.history') }}</h3>
-            <dl class="grid gap-3 text-sm sm:grid-cols-3">
-              <div v-for="key in totalKeys" :key="key" class="rounded-lg bg-gray-50 p-3 dark:bg-dark-900">
-                <dt>{{ t(key === 'commission' ? 'affiliate.sales.total' : `affiliate.sales.${key}`) }}</dt>
-                <dd class="break-all font-semibold tabular-nums">${{ agent.totals[key] }}</dd>
-              </div>
-            </dl>
-            <p v-if="!agent.entries.length" class="text-sm">{{ t('affiliate.sales.empty') }}</p>
-            <ul class="divide-y divide-gray-100 text-sm dark:divide-dark-700">
-              <li v-for="row in agent.entries" :key="row.id" class="flex flex-wrap justify-between gap-2 py-3">
-                <div class="min-w-0 break-words">
-                  {{ row.group_name || `#${row.group_id}` }} · {{ row.user_email || `#${row.user_id}` }}
-                  <p class="text-xs text-gray-500 dark:text-dark-400">{{ formatDateTime(row.created_at) }} · #{{ row.id }}</p>
-                </div>
-                <div class="max-w-full break-all text-right tabular-nums">
-                  <span v-if="row.kind === 'refund'">{{ t('affiliate.sales.refund') }} </span>${{ row.commission_amount }}
-                  <p class="text-xs text-gray-500 dark:text-dark-400">{{ t(`affiliate.sales.${row.settlement_status}`) }}</p>
-                </div>
-              </li>
-            </ul>
-            <button v-if="agent.more" data-testid="more-agent-entries" class="btn btn-secondary" :disabled="agentBusy" @click="loadMore">
-              {{ t('affiliate.sales.more') }}
-            </button>
+            <AgentCommissionLedger :totals="agent.totals" :entries="agent.entries" :more="agent.more" :busy="agentBusy" @more="loadMore" />
           </template>
         </section>
 
@@ -214,6 +192,8 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import userAPI from '@/api/user'
+import { validAgentRate } from '@/api/agentLedger'
+import AgentCommissionLedger from '@/components/common/AgentCommissionLedger.vue'
 import type { AgentGroupRate, AgentLedgerTotals, AgentUsageSettlement, UserAffiliateDetail } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -233,7 +213,6 @@ const detail = ref<UserAffiliateDetail | null>(null)
 const rebatesEnabled = computed(() => appStore.cachedPublicSettings?.affiliate_enabled === true)
 const agentSelling = computed(() => detail.value?.is_agent === true && appStore.cachedPublicSettings?.agent_reseller_enabled === true)
 const canInvite = computed(() => rebatesEnabled.value || agentSelling.value)
-const totalKeys = ['commission', 'pending', 'settled'] as const
 const pageSize = 100
 type EditableRate = AgentGroupRate & { draft: number | '' }
 const agent = ref<{
@@ -246,7 +225,7 @@ const agentError = ref('')
 const agentBusy = ref(false)
 
 function validRate({ draft, purchase_multiplier }: EditableRate) {
-  return typeof draft === 'number' && draft >= purchase_multiplier && draft <= 100 && Number(draft.toFixed(6)) === draft
+  return validAgentRate(draft, purchase_multiplier, 100)
 }
 
 function canSave(group: EditableRate) {
