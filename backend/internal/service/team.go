@@ -316,7 +316,34 @@ type TeamWalletTransferResult struct {
 	IdempotentReplay bool                  `json:"idempotent_replay,omitempty"`
 }
 
+type TeamUsageTotals struct {
+	Requests     int64       `json:"requests"`
+	InputTokens  int64       `json:"input_tokens"`
+	OutputTokens int64       `json:"output_tokens"`
+	CacheTokens  int64       `json:"cache_tokens"`
+	TotalCost    json.Number `json:"total_cost"`
+	ActualCost   json.Number `json:"actual_cost"`
+}
+
+type TeamMemberUsageItem struct {
+	UserID   int64  `json:"user_id"`
+	Username string `json:"username"`
+	Email    string `json:"email,omitempty"`
+	Role     string `json:"role"`
+	Status   string `json:"status"`
+	TeamUsageTotals
+}
+
+type TeamUsageSummary struct {
+	TeamID    int64  `json:"team_id"`
+	StartDate string `json:"start_date"`
+	EndDate   string `json:"end_date"`
+	TeamUsageTotals
+	Members []TeamMemberUsageItem `json:"members"`
+}
+
 type TeamRepository interface {
+	GetTeamUsageSummary(ctx context.Context, userID, teamID int64, start, end string) (*TeamUsageSummary, error)
 	TransferWallet(ctx context.Context, actor *User, teamID int64, transfer TeamWalletTransfer) (*TeamWalletTransferResult, error)
 	ListWalletLedger(ctx context.Context, userID, teamID int64, page, size int) ([]TeamWalletLedgerEntry, int64, error)
 	TransferOwnership(ctx context.Context, actor *User, teamID, targetID int64) (*TeamDetail, error)

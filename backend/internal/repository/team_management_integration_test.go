@@ -812,3 +812,84 @@ func TestTeamWalletLedgerHTTP(t *testing.T) {
 	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
 	require.Contains(t, f.call(owner, "GET", path, "", 403), "TEAMS_DISABLED")
 }
+
+func TestTeamUsageHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	owner := f.token(f.UserID)
+	memberID := f.newUser("usage-member@fixture.example")
+	thirdID := f.newUser("usage-former@fixture.example")
+	otherID := f.newUser("usage-other@fixture.example")
+	member, third, other := f.token(memberID), f.token(thirdID), f.token(otherID)
+	f.exec(`INSERT INTO team_members(team_id,user_id) VALUES($1,$2),($1,$3)`, f.TeamID, memberID, thirdID)
+	path := fmt.Sprintf("/%d/usage/", f.TeamID)
+	read := func(token, route, query string, want int) string {
+		t.Helper()
+		return f.call(token, "GET", path+route+query, "", want)
+	}
+	summary := func(token, query string) service.TeamUsageSummary {
+		t.Helper()
+		var result struct {
+			Data service.TeamUsageSummary `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(read(token, "summary", query, 200)), &result))
+		return result.Data
+	}
+	read("", "members", "", 401)
+	read(other, "summary", "", 404)
+	for _, bad := range []string{"?start_date=2026-02-29", "?end_date=foo", "?start_date=2026-03-02&end_date=2026-03-01", "?start_date=2024-01-01&end_date=2025-01-01", "?end_date=0001-01-01"} {
+		read(owner, "members", bad, 400)
+	}
+	empty := summary(owner, "?end_date=2024-03-01")
+	require.Equal(t, "2024-02-01", empty.StartDate)
+	require.Equal(t, "2024-03-01", empty.EndDate)
+	require.NotNil(t, empty.Members)
+	require.Empty(t, empty.Members)
+	require.Equal(t, "0", empty.ActualCost.String())
+	require.Contains(t, read(owner, "members", "?start_date=2024-01-01&end_date=2024-12-31", 200), `"items":[]`)
+	f.exec(`INSERT INTO team_usage_daily(team_id,user_id,bucket_date,requests,input_tokens,output_tokens,cache_tokens,total_cost,actual_cost) VALUES
+ ($1,$2,'2026-01-31',90,0,0,0,90,90), ($1,$2,'2026-02-01',2,3,4,5,1,0.00000001),
+ ($1,$3,'2026-02-01',3,4,5,6,2,1.12345678), ($1,$3,'2026-02-02',4,5,6,7,3,0.2),
+ ($1,$4,'2026-02-02',5,6,7,8,4,1.32345678), ($1,$3,'2026-02-03',90,0,0,0,90,90)`, f.TeamID, f.UserID, memberID, thirdID)
+	f.exec(`WITH other AS (INSERT INTO teams(owner_user_id,name) VALUES($1,'unrelated') RETURNING id)
+ INSERT INTO team_usage_daily(team_id,user_id,bucket_date,requests,actual_cost) SELECT id,$2,'2026-02-01',100,100 FROM other`, otherID, memberID)
+	const window = "?start_date=2026-02-01&end_date=2026-02-02"
+	mine := summary(member, window)
+	require.Len(t, mine.Members, 1)
+	require.Equal(t, memberID, mine.Members[0].UserID)
+	require.EqualValues(t, 7, mine.Requests)
+	require.Equal(t, "1.32345678", mine.ActualCost.String())
+	require.Equal(t, mine.TeamUsageTotals, mine.Members[0].TeamUsageTotals)
+	require.NotContains(t, read(member, "members", window, 200), "usage-former")
+	f.call(owner, "DELETE", fmt.Sprintf("/%d/members/%d", f.TeamID, thirdID), "", 200)
+	read(third, "members", window, 404)
+	all := summary(owner, window)
+	require.Equal(t, f.TeamID, all.TeamID)
+	require.Len(t, all.Members, 3)
+	require.Equal(t, []int64{14, 18, 22, 26}, []int64{all.Requests, all.InputTokens, all.OutputTokens, all.CacheTokens})
+	require.Equal(t, "10.00000000", all.TotalCost.String())
+	require.Equal(t, "2.64691357", all.ActualCost.String())
+	require.Equal(t, memberID, all.Members[0].UserID)
+	require.Equal(t, "usage-member@fixture.example", all.Members[0].Email)
+	require.Equal(t, thirdID, all.Members[1].UserID)
+	require.Empty(t, all.Members[1].Email)
+	require.Equal(t, "removed", all.Members[1].Status)
+	f.call(owner, "PATCH", fmt.Sprintf("/%d/members/%d", f.TeamID, memberID), `{"role":"admin"}`, 200)
+	var breakdown struct {
+		Data struct {
+			Items []service.TeamMemberUsageItem `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(read(member, "members", window, 200)), &breakdown))
+	require.Equal(t, summary(owner, window).Members, breakdown.Data.Items)
+	f.exec(`UPDATE team_members SET status='suspended' WHERE user_id=$1`, memberID)
+	read(member, "summary", window, 404)
+	f.exec(`WITH site AS (INSERT INTO subsites(owner_user_id,site_name) VALUES($1,'usage-site') RETURNING id) UPDATE users SET subsite_id=site.id FROM site WHERE users.id=$2`, f.UserID, memberID)
+	masked := summary(owner, window)
+	require.Equal(t, all.TeamUsageTotals, masked.TeamUsageTotals)
+	require.Empty(t, masked.Members[0].Email)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
+	read(owner, "summary", window, 403)
+}

@@ -369,6 +369,15 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM usage_logs").Scan(&logs))
 			require.Equal(t, 1, logs)
 
+			summary, err := repository.NewTeamRepository(db, f.Redis).GetTeamUsageSummary(ctx, userID, team, "", "")
+			require.NoError(t, err)
+			require.Len(t, summary.Members, 1)
+			require.Equal(t, userID, summary.Members[0].UserID)
+			require.EqualValues(t, 1, summary.Requests)
+			require.Equal(t, summary.TeamUsageTotals, summary.Members[0].TeamUsageTotals)
+			posted, err := summary.ActualCost.Float64()
+			require.NoError(t, err)
+			require.Equal(t, cost, posted)
 			t.Logf("%s: one billable physical call, one %.8f team charge, recovery replay stable, no personal debit, zero leases", tc.name, cost)
 			if tc.name == "responses" {
 				personalKey := &service.APIKey{

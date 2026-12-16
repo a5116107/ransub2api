@@ -173,6 +173,28 @@ func (h *TeamHandler) RemoveMember(c *gin.Context) {
 	}
 }
 
+func (h *TeamHandler) Usage(membersOnly bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		uid, ok := teamActor(c)
+		if !ok {
+			return
+		}
+		teamID, ok := teamPathID(c, "id")
+		if !ok {
+			return
+		}
+		summary, err := h.teams.GetTeamUsageSummary(c.Request.Context(), uid, teamID, c.Query("start_date"), c.Query("end_date"))
+		if response.ErrorFrom(c, err) {
+			return
+		}
+		if membersOnly {
+			response.Success(c, gin.H{"items": summary.Members})
+			return
+		}
+		response.Success(c, summary)
+	}
+}
+
 func (h *TeamHandler) ListWalletLedger(c *gin.Context) {
 	uid, ok := teamActor(c)
 	if !ok {

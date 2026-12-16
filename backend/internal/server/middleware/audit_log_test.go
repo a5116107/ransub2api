@@ -410,21 +410,29 @@ func TestTeamSensitiveAuditBodiesOmitted(t *testing.T) {
 	}
 }
 
-func TestTeamWalletReadAudit(t *testing.T) {
-	repo := &auditCaptureRepository{}
-	audit := service.NewAuditLogService(repo, nil)
-	router := gin.New()
-	router.Use(func(c *gin.Context) { c.Set(string(ContextKeyUser), AuthSubject{UserID: 17}); c.Next() }, gin.HandlerFunc(NewAuditLogMiddleware(audit)))
-	router.GET("/api/v1/teams/:id/wallet/ledger", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"items": []string{"private-fixture"}}) })
-	audit.Start()
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/teams/42/wallet/ledger?page=2", nil))
-	audit.Stop()
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Len(t, repo.logs, 1)
-	entry := repo.logs[0]
-	require.Equal(t, "teams.wallet.ledger.read", entry.Action)
-	require.Equal(t, int64(17), *entry.ActorUserID)
-	require.Equal(t, map[string]string{"id": "42"}, entry.Extra["params"])
-	require.NotContains(t, fmt.Sprint(entry), "private-fixture")
+func TestTeamReadAudit(t *testing.T) {
+	for path, action := range map[string]string{
+		"wallet/ledger": "teams.wallet.ledger.read",
+		"usage/summary": "teams.usage.summary.read",
+		"usage/members": "teams.usage.members.read",
+	} {
+		t.Run(path, func(t *testing.T) {
+			repo := &auditCaptureRepository{}
+			audit := service.NewAuditLogService(repo, nil)
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set(string(ContextKeyUser), AuthSubject{UserID: 17}); c.Next() }, gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+			router.GET("/api/v1/teams/:id/"+path, func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"items": []string{"private-fixture"}}) })
+			audit.Start()
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/teams/42/"+path+"?page=2", nil))
+			audit.Stop()
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Len(t, repo.logs, 1)
+			entry := repo.logs[0]
+			require.Equal(t, action, entry.Action)
+			require.Equal(t, int64(17), *entry.ActorUserID)
+			require.Equal(t, map[string]string{"id": "42"}, entry.Extra["params"])
+			require.NotContains(t, fmt.Sprint(entry), "private-fixture")
+		})
+	}
 }
