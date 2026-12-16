@@ -116,7 +116,11 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 ## 管理员协作设置与分站分润
 
-以下接口位于 `/api/v1/admin`，沿用管理鉴权、合规确认、审计及写入二次验证。管理响应禁止缓存。集成分支已接入后端，启用前先完成下节的部署与回退检查。
+管理员在标准模式打开「团队与分站」`/admin/collaboration`。启用前先完成部署与回退检查。修改开关后点「保存」。页面在写入前复核两个开关，保存后读取管理和公开设置。若提示开关已变更，请刷新并重新确认。这个检查仍有并发写入窗口，多个节点的公开设置也要逐个核对。
+
+在分站清单选中站点，核对编号和站长后审批、暂停或永久关闭。选择标准组设置展示名、采购倍率、售价倍率及启用状态。保存后会重新读取。展示名经服务端清洗或发现其他差异时，以重新读取的记录为准。关闭后保留历史结算入口。按本地时间选择账期，确认后登记结算。请求超时请在当前标签页对同站、同站长和同一账期重试，页面会复用未确认的操作号。
+
+以下接口位于 `/api/v1/admin`，沿用管理鉴权、合规确认、审计及写入二次验证。管理响应禁止缓存。
 
 - `GET /collaboration/settings` 返回 `teams_enabled` 和 `subsites_enabled`，缺少的开关默认关闭。`PUT` 完整提交两个布尔值，例如 `{"teams_enabled":true,"subsites_enabled":false}`。同次覆盖两个值，操作前请重新读取。不会改动代理开关或历史账单。成功后当前节点刷新 HTML 缓存，可用 `GET /api/v1/settings/public` 核对两个公开值。其他节点需分别核对缓存。
 - `GET /subsites` 按编号从大到小返回最多 200 个站点。`PUT /subsites/:id/status` 提交 `status`。`active` 同时启用已验证域名，`suspended` 暂停新请求，`closed` 永久关闭并禁止改价。需要恢复接流时使用暂停。

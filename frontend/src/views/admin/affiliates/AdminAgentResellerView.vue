@@ -101,6 +101,7 @@ import { validAgentRate } from '@/api/agentLedger'
 import type { AdminGroup, AgentGroupRate, AgentLedgerTotals, AgentUsageSettlement } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { useCommissionSettlement } from './useCommissionSettlement'
 import { completeAffiliateOperation, prepareAffiliateOperation } from './affiliateWithdrawOperation'
 
 type Rate = AgentGroupRate & { draft: number | '' }
@@ -149,11 +150,7 @@ async function searchAgents() {
 
 function selectAgent(item: AgentProfile) {
   if (saving.value || confirmation.value) return
-  if (profile.value?.user_id !== item.user_id) {
-    const now = new Date()
-    start.value = localTime(new Date(now.getFullYear(), now.getMonth(), 1))
-    end.value = localTime(now)
-  }
+  if (profile.value?.user_id !== item.user_id) resetPeriod()
   receipt.value = ''
   profile.value = item
   void readAgent(item)
@@ -272,34 +269,9 @@ function toggleGroup(row: Rate) {
   })
 }
 
-const localTime = (date: Date) => new Date(+date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-const start = ref('')
-const end = ref('')
-const period = computed(() => {
-  const from = new Date(start.value)
-  const to = new Date(end.value)
-  const duration = +to - +from
-  if (!(duration > 0 && duration <= 366 * 86400000) || localTime(from) !== start.value || localTime(to) !== end.value) return null
-  return { period_start: from.toISOString(), period_end: to.toISOString() }
-})
+const { start, end, period, resetPeriod, settlement } = useCommissionSettlement()
 function settle() {
-  const id = profile.value?.user_id
-  const range = period.value
-  if (!id || !range) return
-  confirmation.value = {
-    message: t('admin.affiliates.agents.confirmSettle', { id, start: start.value, end: end.value }),
-    run: async () => {
-      const op = prepareAffiliateOperation('agent-settle', `${id}:${range.period_start}:${range.period_end}`)
-      const result = await api.settleAgent(id, { ...range, operation_id: op.key })
-      ensure(result?.agent_user_id === id && Number.isSafeInteger(result.id) && result.id > 0
-        && Number.isSafeInteger(result.entry_count) && result.entry_count > 0 && result.entry_count <= 50000
-        && typeof result.amount === 'string' && /^-?\d+(?:\.\d{1,8})?$/.test(result.amount)
-        && Date.parse(result.period_start) === Date.parse(range.period_start) && Date.parse(result.period_end) === Date.parse(range.period_end))
-      completeAffiliateOperation(op)
-      const info = t('admin.affiliates.agents.batch', { id: result.id, count: result.entry_count, amount: `$${result.amount}` })
-      return result.replayed ? `${label('replay')} · ${info}` : info
-    },
-  }
+  if (profile.value) confirmation.value = settlement(profile.value.user_id)
 }
 function reverse(row: AgentUsageSettlement) {
   const id = profile.value?.user_id

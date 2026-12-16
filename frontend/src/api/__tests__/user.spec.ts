@@ -76,6 +76,26 @@ describe('agent pricing and ledgers', () => {
     expect(calls[2]).toMatchObject({ method: 'post', url: '/admin/affiliates/agents/7/settlements', data: JSON.stringify(period) })
   })
 
+  it('keeps site prices, switches and settlement periods on their admin contracts', async () => {
+    const { calls, replies } = await setup()
+    const { collaborationAPI } = await import('@/api/admin/collaboration')
+    const period = { start: '2026-11-01T00:00:00Z', end: '2026-12-01T00:00:00Z', operation_id: 'site-settle-1' }
+    const rate = { group_id: 4, display_name: 'Public', enabled: true, purchase_multiplier: 0, sell_multiplier: 1.000001 }
+    const switches = { teams_enabled: true, subsites_enabled: false }
+    replies.push(
+      { body: JSON.stringify({ code: 0, data: switches }) },
+      { body: '{"code":0,"data":{"updated":true}}' },
+      { body: '{"code":0,"data":{"amount":900719925474.10000199}}' },
+    )
+    const payload = { ...switches, extra: true }
+    await collaborationAPI.saveSettings(payload)
+    await collaborationAPI.saveGroup(17, { ...rate, group_name: 'Internal' })
+    expect((await collaborationAPI.settle(17, period)).amount).toBe('900719925474.10000199')
+    expect(calls[0]).toMatchObject({ method: 'put', url: '/admin/collaboration/settings', data: JSON.stringify(switches) })
+    expect(calls[1]).toMatchObject({ method: 'put', url: '/admin/subsites/17/groups', data: JSON.stringify(rate) })
+    expect(calls[2]).toMatchObject({ method: 'post', url: '/admin/subsites/17/settle', data: JSON.stringify(period) })
+  })
+
   it('preserves eight decimal digits and negative adjustments when paging', async () => {
     const { user, calls, replies } = await setup()
     replies.push(

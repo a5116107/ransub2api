@@ -51,7 +51,7 @@ export function prepareAffiliateWithdrawOperation(userId: number, amount: number
   return { userId, amount: normalizedAmount, ...prepareAffiliateOperation('affiliate-withdraw', `${userId}:${normalizedAmount}`) }
 }
 
-export function prepareAffiliateOperation(kind: 'affiliate-withdraw' | 'agent-settle' | 'agent-reverse', scope: string): AffiliateOperation {
+export function prepareAffiliateOperation(kind: 'affiliate-withdraw' | 'agent-settle' | 'site-settle' | 'agent-reverse', scope: string): AffiliateOperation {
   const adminId = currentAdminId()
   const storageKey = adminId ? `sub2api:admin:${kind}:${adminId}:${scope}` : null
   let key = storageKey ? pendingKeys.get(storageKey) ?? readStoredKey(storageKey) : null

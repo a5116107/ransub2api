@@ -821,6 +821,17 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/collaboration',
+    name: 'Collaboration',
+    component: () => import('@/views/admin/CollaborationView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Teams and subsites',
+      titleKey: 'companySites.adminTitle'
+    }
+  },
+  {
     path: '/admin/affiliates',
     redirect: '/admin/affiliates/invites'
   },

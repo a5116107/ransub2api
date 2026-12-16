@@ -930,6 +930,7 @@ const adminNavItems = computed((): NavItem[] => {
         { path: '/admin/ip-audit', label: t('ipAudit.title'), icon: ShieldIcon },
       ],
     },
+    { path: '/admin/collaboration', label: t('companySites.adminTitle'), icon: ChannelIcon, hideInSimpleMode: true },
     { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: TicketIcon, hideInSimpleMode: true },
     { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: GiftIcon, hideInSimpleMode: true },
     {

@@ -35,6 +35,12 @@ export interface SubsiteLedger {
   entries: AgentUsageSettlement[]
 }
 
+export async function saveSiteGroup(path: string, { group_id, display_name, enabled, purchase_multiplier, sell_multiplier }: SubsiteGroup) {
+  return (await apiClient.put<{ updated: boolean }>(path, {
+    group_id, display_name, enabled, purchase_multiplier, sell_multiplier,
+  })).data
+}
+
 const root = '/my-sites'
 export const customerPageSize = 50
 export const subsitesAPI = {
@@ -64,10 +70,8 @@ export const subsitesAPI = {
   async groups(id: number) {
     return (await apiClient.get<SubsiteGroup[]>(`${root}/${id}/groups`)).data
   },
-  async saveGroup(id: number, { group_id, display_name, enabled, purchase_multiplier, sell_multiplier }: SubsiteGroup) {
-    return (await apiClient.put<{ updated: boolean }>(`${root}/${id}/groups`, {
-      group_id, display_name, enabled, purchase_multiplier, sell_multiplier,
-    })).data
+  saveGroup(id: number, group: SubsiteGroup) {
+    return saveSiteGroup(`${root}/${id}/groups`, group)
   },
   async customers(id: number, page: number) {
     return (await apiClient.get<SubsiteCustomer[]>(`${root}/${id}/customers`, {
