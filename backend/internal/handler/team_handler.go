@@ -131,8 +131,8 @@ func (h *TeamHandler) UpdateMember(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var q service.TeamMemberUpdate
-	if !decodeTeamSettings(c, &q) {
+	q := service.TeamMemberUpdate{ResetQuota: c.Request.Method == http.MethodPost}
+	if !q.ResetQuota && !decodeTeamSettings(c, &q) {
 		return
 	}
 	m, err := h.teams.UpdateMember(c.Request.Context(), uid, id, target, q)

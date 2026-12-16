@@ -60,6 +60,8 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 `GET /:id/members` 列出成员，普通成员只能看到活跃同伴的公开信息。`PATCH /:id/members/:user_id` 可传 `quota_limit`、`role`、`status`。所有者可调整成员额度，或将其他成员设为 `admin`、`member`。管理员只能改普通成员的额度和状态。暂停使用 `suspended`，同时停用该成员在本团队的 Key，保留个人 Key、已用额度与在途预留。恢复使用 `active`，满员返回 409，恢复后旧 Key 保持停用。管理员降权或暂停后，先前发出的待处理邀请会撤销。
 
+`POST /:id/members/:user_id/reset-quota` 单独重置成员已用额度。所有者可以重置成员计数，管理员仅可重置普通成员计数。原额度上限、团队余额、账单、日月用量与未结算预留保持不变，后续结算继续计入用量。
+
 `POST /:id/leave` 供活跃成员主动退出。`DELETE /:id/members/:user_id` 由所有者移除其他成员，管理员只能移除普通成员。所有者需先完成所有权转让，当前接口不支持转让。成员有未结清请求或冻结占用时返回 `409 TEAM_MEMBER_BUSY`，可先暂停并在结清后重试移除。退出和移除保留历史记录，停用该成员的团队 Key 并撤销其未到期邀请。重新加入需新邀请。
 
 站内直邀只面向现有主站用户。管理员或所有者向 `POST /:id/invitations` 提交 `{"invitee_user_id":123}`，默认邀请为普通成员，只有所有者可指定 `"role":"admin"`。`expires_in_hours` 默认 168，可选 1 至 720 小时。单次有效，每队最多 50 个有效待处理邀请。响应中的 `data.invitation.id` 供站内操作使用，不生成分享链接。`GET /:id/invitations` 分页查看，`DELETE /:id/invitations/:invite_id` 撤销。管理员只能撤销普通成员邀请。

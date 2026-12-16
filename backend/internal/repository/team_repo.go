@@ -294,8 +294,9 @@ func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targe
 		return nil, service.ErrTeamMemberLimitReached
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE team_members SET quota_limit=COALESCE($3,quota_limit),
- role=COALESCE($4,role),status=COALESCE($5,status),updated_at=statement_timestamp()
- WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL`, teamID, targetID, q.Limit, q.Role, q.Status)
+ role=COALESCE($4,role),status=COALESCE($5,status),
+ quota_used=CASE WHEN $6 THEN 0 ELSE quota_used END,updated_at=statement_timestamp()
+ WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL`, teamID, targetID, q.Limit, q.Role, q.Status, q.ResetQuota)
 	if err != nil {
 		return nil, err
 	}

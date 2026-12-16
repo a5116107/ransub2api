@@ -117,12 +117,16 @@ type TeamMember struct {
 }
 
 type TeamMemberUpdate struct {
-	Status *string      `json:"status"`
-	Role   *string      `json:"role"`
-	Limit  *json.Number `json:"quota_limit"`
+	ResetQuota bool         `json:"-"`
+	Status     *string      `json:"status"`
+	Role       *string      `json:"role"`
+	Limit      *json.Number `json:"quota_limit"`
 }
 
 func (q TeamMemberUpdate) Valid() bool {
+	if q.ResetQuota {
+		return q.Limit == nil && q.Role == nil && q.Status == nil
+	}
 	return (q.Limit != nil || q.Role != nil || q.Status != nil) && validTeamLimit(q.Limit, false) &&
 		(q.Status == nil || *q.Status == "active" || *q.Status == "suspended") &&
 		(q.Role == nil || *q.Role == "admin" || *q.Role == "member")

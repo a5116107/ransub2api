@@ -165,6 +165,9 @@ func TestTeamManagementHTTP(t *testing.T) {
 		}
 	}
 	call(other, "PATCH", peer, `{"quota_limit":8}`, 403)
+	call(other, "POST", peer+"/reset-quota", "", 403)
+	call(owner, "PATCH", peer, `{"reset_quota":true}`, 400)
+	call(owner, "PATCH", peer, `{"quota_used":0}`, 400)
 	call(owner, "PATCH", peer, `{"role":"owner","quota_limit":8}`, 400)
 	call(owner, "PATCH", peer, `{}`, 400)
 	call(owner, "PATCH", ownerPath, `{"role":"member"}`, 403)
@@ -211,6 +214,15 @@ func TestTeamManagementHTTP(t *testing.T) {
 	require.NoError(t, f.DB.QueryRowContext(ctx, `UPDATE api_keys SET group_id=$1 WHERE team_id=$2 AND user_id=$3 RETURNING id`, group.ID, d.ID, otherID).Scan(&memberScope.APIKeyID))
 	_, err := store.ReserveTeamUsageFunding(ctx, memberScope, .01)
 	require.NoError(t, err)
+	call(other, "POST", ownerPath+"/reset-quota", "", 403)
+	call(other, "POST", peer+"/reset-quota", "", 403)
+	exec(`UPDATE teams SET daily_usage_usd=.02,monthly_usage_usd=.03 WHERE id=$1`, d.ID)
+	reset := call(owner, "POST", peer+"/reset-quota", "", 200)
+	require.Contains(t, reset, `"quota_used":0.00000000`)
+	require.Contains(t, reset, `"quota_limit":6.00000000`)
+	var preserved bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT balance=10 AND daily_usage_usd=.02 AND monthly_usage_usd=.03 FROM teams WHERE id=$1`, d.ID).Scan(&preserved))
+	require.True(t, preserved)
 	checkDisabled := func() {
 		t.Helper()
 		next := memberScope
@@ -273,6 +285,8 @@ func TestTeamManagementHTTP(t *testing.T) {
 	call(thirdToken, "PATCH", fourthPath, `{"role":"admin"}`, 403)
 	require.Contains(t, call(thirdToken, "PATCH", fourthPath, `{"quota_limit":2}`, 200), `"quota_limit":2.00000000`)
 	call(thirdToken, "PATCH", peer, `{"status":"active"}`, 403)
+	exec(`UPDATE team_members SET quota_used=1 WHERE team_id=$1 AND user_id=$2`, d.ID, fourth)
+	require.Contains(t, call(thirdToken, "POST", fourthPath+"/reset-quota", "", 200), `"quota_used":0.00000000`)
 	call(thirdToken, "PATCH", fourthPath, `{"status":"suspended"}`, 200)
 	require.Contains(t, call(owner, "PATCH", peer, `{"status":"active"}`, 200), `"quota_limit":6.00000000`)
 	call(thirdToken, "POST", action(stale, "accept"), "", 400)
