@@ -5,29 +5,53 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-const directInviteFields = `SELECT i.id,i.team_id,t.name,i.inviter_user_id,COALESCE(u.username,''),i.invitee_user_id,i.invite_type,i.role,i.max_uses,i.used_count,
- CASE WHEN i.status='pending' AND i.expires_at<=statement_timestamp() THEN 'expired' ELSE i.status END,
- i.expires_at,i.created_at,i.updated_at,i.accepted_by,i.accepted_at
- FROM team_invitations i JOIN teams t ON t.id=i.team_id AND t.subsite_id IS NULL AND t.deleted_at IS NULL
+const invitationFrom = ` FROM team_invitations i JOIN teams t ON t.id=i.team_id AND t.subsite_id IS NULL AND t.deleted_at IS NULL
  JOIN users u ON u.id=i.inviter_user_id AND u.subsite_id IS NULL AND u.deleted_at IS NULL
- JOIN users target ON target.id=i.invitee_user_id AND target.subsite_id IS NULL AND target.deleted_at IS NULL
- WHERE i.invite_type='direct'`
+ WHERE (i.invitee_user_id IS NULL OR EXISTS (SELECT 1 FROM users target WHERE target.id=i.invitee_user_id AND target.subsite_id IS NULL AND target.deleted_at IS NULL))`
 
-const pendingInvite = ` AND i.status='pending' AND i.used_count=0 AND i.max_uses=1 AND i.expires_at>statement_timestamp()`
-const eligibleInviter = ` AND t.status='active' AND u.status='active' AND EXISTS (
+const invitationFields = `SELECT i.id,i.team_id,t.name,i.inviter_user_id,COALESCE(u.username,''),i.invitee_user_id,i.invitee_email,i.invite_type,i.role,i.max_uses,i.used_count,
+ CASE WHEN i.status='pending' AND i.expires_at<=statement_timestamp() THEN 'expired' ELSE i.status END,
+ i.expires_at,i.created_at,i.updated_at,i.accepted_by,i.accepted_at` + invitationFrom
+
+const pendingInvite = ` AND i.status='pending' AND i.used_count<i.max_uses AND i.expires_at>statement_timestamp()`
+const eligibleInviter = `t.status='active' AND u.status='active' AND EXISTS (
  SELECT 1 FROM team_members m WHERE m.user_id=u.id AND m.team_id=t.id AND m.status='active' AND m.deleted_at IS NULL
- AND ((m.role='owner' AND m.user_id=t.owner_user_id) OR (m.role='admin' AND i.role='member'))`
+ AND ((m.role='owner' AND m.user_id=t.owner_user_id) OR (m.role='admin' AND i.role='member')))`
 
-func scanDirectInvitation(row rowScanner) (*service.TeamInvitation, error) {
+const directRecipient = `i.invite_type='direct' AND i.max_uses=1 AND ((i.invitee_user_id IS NOT NULL AND i.invitee_user_id=$1) OR
+ (i.invitee_user_id IS NULL AND i.invitee_email<>'' AND LOWER(i.invitee_email)=(SELECT LOWER(email) FROM users WHERE id=$1)))`
+const tokenInvitation = `i.invitee_user_id IS NULL AND ((i.invite_type='link' AND i.invitee_email='' AND i.max_uses<=1000)
+ OR (i.invite_type='direct' AND i.invitee_email<>'' AND i.max_uses=1))`
+
+// An invitation issued before removal cannot be used to undo that removal.
+const priorDeparture = `EXISTS (SELECT 1 FROM team_members past WHERE past.team_id=i.team_id AND past.user_id=$1 AND past.deleted_at>=i.created_at)`
+const existingMembership = `EXISTS (SELECT 1 FROM team_members current_member WHERE current_member.team_id=i.team_id AND current_member.user_id=$1 AND current_member.deleted_at IS NULL)`
+
+func invitationDigest(token string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(token))) }
+
+func parseInvitationToken(raw string) (string, error) {
+	token := strings.TrimSpace(raw)
+	if len(token) != 53 || !strings.HasPrefix(token, "tinv_") {
+		return "", service.ErrTeamInvitationInvalid
+	}
+	if _, err := hex.DecodeString(token[5:]); err != nil {
+		return "", service.ErrTeamInvitationInvalid
+	}
+	return invitationDigest(token), nil
+}
+
+func scanTeamInvitation(row rowScanner) (*service.TeamInvitation, error) {
 	var i service.TeamInvitation
-	err := row.Scan(&i.ID, &i.TeamID, &i.TeamName, &i.InviterUserID, &i.InviterName, &i.InviteeUserID, &i.InviteType, &i.Role, &i.MaxUses, &i.UsedCount, &i.Status, &i.ExpiresAt, &i.CreatedAt, &i.UpdatedAt, &i.AcceptedBy, &i.AcceptedAt)
+	err := row.Scan(&i.ID, &i.TeamID, &i.TeamName, &i.InviterUserID, &i.InviterName, &i.InviteeUserID, &i.InviteeEmail, &i.InviteType, &i.Role, &i.MaxUses, &i.UsedCount, &i.Status, &i.ExpiresAt, &i.CreatedAt, &i.UpdatedAt, &i.AcceptedBy, &i.AcceptedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrTeamInvitationInvalid
 	}
@@ -37,16 +61,9 @@ func scanDirectInvitation(row rowScanner) (*service.TeamInvitation, error) {
 	return &i, nil
 }
 
-func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64, req service.DirectTeamInvitation) (*service.TeamInvitation, error) {
-	if req.Role == "" {
-		req.Role = "member"
-	}
-	hours := 168
-	if req.ExpiresInHours != nil {
-		hours = *req.ExpiresInHours
-	}
-	if (req.InviteType != "" && req.InviteType != "direct") || req.InviteeUserID <= 0 || req.InviteeUserID == uid || (req.Role != "admin" && req.Role != "member") || hours < 1 || hours > 720 || (req.MaxUses != nil && *req.MaxUses != 1) {
-		return nil, service.ErrTeamInvalidInput
+func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64, req service.CreateTeamInvitationRequest) (*service.TeamInvitationCreated, error) {
+	if err := req.Validate(uid); err != nil {
+		return nil, err
 	}
 	tx, err := r.begin(ctx, uid, false)
 	if err != nil {
@@ -61,9 +78,14 @@ func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64
 		return nil, service.ErrTeamForbidden
 	}
 	var eligible, conflict bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM teams t, users u WHERE t.id=$1 AND t.status='active' AND u.id=$2 AND u.status='active' AND u.deleted_at IS NULL AND u.subsite_id IS NULL),
- EXISTS(SELECT 1 FROM team_members WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL)
- OR (SELECT count(*)>=50 OR COALESCE(bool_or(invitee_user_id=$2),false) FROM team_invitations WHERE team_id=$1 AND status='pending' AND expires_at>statement_timestamp() AND used_count<max_uses)`, teamID, req.InviteeUserID).Scan(&eligible, &conflict)
+	// Never resolve an email to a global account or expose its existence. Only
+	// check the team's own members and pending invitations for duplicates.
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM teams WHERE id=$1 AND status='active') AND
+ ($2::bigint IS NULL OR EXISTS(SELECT 1 FROM users WHERE id=$2 AND status='active' AND deleted_at IS NULL AND subsite_id IS NULL)),
+ EXISTS(SELECT 1 FROM team_members m JOIN users member ON member.id=m.user_id AND member.deleted_at IS NULL AND member.subsite_id IS NULL
+ WHERE m.team_id=$1 AND m.deleted_at IS NULL AND (m.user_id=$2 OR ($3<>'' AND LOWER(member.email)=LOWER($3))))
+ OR (SELECT count(*)>=50 OR COALESCE(bool_or(i.invitee_user_id=$2 OR ($3<>'' AND LOWER(i.invitee_email)=LOWER($3))),false)
+ FROM team_invitations i WHERE i.team_id=$1`+pendingInvite+`)`, teamID, req.InviteeUserID, req.InviteeEmail).Scan(&eligible, &conflict)
 	if err != nil {
 		return nil, err
 	}
@@ -73,23 +95,32 @@ func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64
 	if conflict {
 		return nil, service.ErrTeamInviteConflict
 	}
-	// Direct invitations are claimed by recipient ID only. Store the required
-	// unique digest without issuing a transferable invitation link.
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
+	// ID-only invitations have no transferable credential. The other two
+	// kinds disclose their credential just once, after a successful commit.
+	var buf [24]byte
+	if _, err = rand.Read(buf[:]); err != nil {
+		return nil, err
+	}
+	token := "tinv_" + hex.EncodeToString(buf[:])
+	prefix, digest := token[:12], invitationDigest(token)
+	if req.InviteeUserID != nil {
+		token, prefix = "", "direct"
+	}
 	var id int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO team_invitations(team_id,inviter_user_id,invitee_user_id,invite_type,role,token_hash,token_prefix,expires_at)
- VALUES($1,$2,$3,'direct',$4,$5,'direct',statement_timestamp()+$6*interval '1 hour') RETURNING id`, teamID, uid, req.InviteeUserID, req.Role, digest, hours).Scan(&id)
+	err = tx.QueryRowContext(ctx, `INSERT INTO team_invitations(team_id,inviter_user_id,invitee_user_id,invitee_email,invite_type,role,token_hash,token_prefix,max_uses,created_at,updated_at,expires_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,statement_timestamp(),statement_timestamp(),statement_timestamp()+$10*interval '1 hour') RETURNING id`,
+		teamID, uid, req.InviteeUserID, req.InviteeEmail, req.InviteType, req.Role, digest, prefix, *req.MaxUses, *req.ExpiresInHours).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
-	item, err := scanDirectInvitation(tx.QueryRowContext(ctx, directInviteFields+` AND i.id=$1`, id))
+	item, err := scanTeamInvitation(tx.QueryRowContext(ctx, invitationFields+` AND i.id=$1`, id))
 	if err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	return item, nil
+	return &service.TeamInvitationCreated{Invitation: item, Token: token}, nil
 }
 
 func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64, page, size int) ([]service.TeamInvitation, int64, error) {
@@ -101,7 +132,7 @@ func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64,
 	var rows *sql.Rows
 	var total int64
 	if teamID == 0 {
-		rows, err = tx.QueryContext(ctx, directInviteFields+` AND i.invitee_user_id=$1`+pendingInvite+eligibleInviter+`) ORDER BY i.id DESC`, uid)
+		rows, err = tx.QueryContext(ctx, invitationFields+` AND `+directRecipient+pendingInvite+` AND `+eligibleInviter+` AND NOT `+priorDeparture+` AND NOT `+existingMembership+` ORDER BY i.id DESC`, uid)
 	} else {
 		if page < 1 || size < 1 || size > 1000 || page > math.MaxInt/size {
 			return nil, 0, service.ErrTeamInvalidInput
@@ -109,7 +140,7 @@ func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64,
 		if _, err = lockTeamManager(ctx, tx, uid, teamID); err != nil {
 			return nil, 0, err
 		}
-		query := directInviteFields + ` AND i.team_id=$1`
+		query := invitationFields + ` AND i.team_id=$1`
 		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM (`+query+`) invites`, teamID).Scan(&total); err != nil {
 			return nil, 0, err
 		}
@@ -121,7 +152,7 @@ func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64,
 	defer rows.Close()
 	items := []service.TeamInvitation{}
 	for rows.Next() {
-		item, err := scanDirectInvitation(rows)
+		item, err := scanTeamInvitation(rows)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -139,17 +170,17 @@ func (r *teamRepository) CloseInvitation(ctx context.Context, uid, teamID, id in
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	query := `UPDATE team_invitations i SET status=$3,updated_at=statement_timestamp() WHERE i.id=$1 AND i.invite_type='direct'` + pendingInvite
+	query := `UPDATE team_invitations i SET status=$3,updated_at=statement_timestamp() WHERE i.id=$2` + pendingInvite
 	var res sql.Result
 	if teamID == 0 {
-		res, err = tx.ExecContext(ctx, query+` AND i.invitee_user_id=$2 AND EXISTS(SELECT 1 FROM teams WHERE id=i.team_id AND subsite_id IS NULL AND deleted_at IS NULL)`, id, uid, "declined")
+		res, err = tx.ExecContext(ctx, query+` AND `+directRecipient+` AND EXISTS(SELECT 1 FROM teams WHERE id=i.team_id AND subsite_id IS NULL AND deleted_at IS NULL)`, uid, id, "declined")
 	} else {
 		var role string
 		role, err = lockTeamManager(ctx, tx, uid, teamID)
 		if err != nil {
 			return err
 		}
-		res, err = tx.ExecContext(ctx, query+` AND i.team_id=$2 AND ($4 OR i.role='member')`, id, teamID, "revoked", role == "owner")
+		res, err = tx.ExecContext(ctx, query+` AND i.team_id=$1 AND ($4 OR i.role='member')`, teamID, id, "revoked", role == "owner")
 	}
 	if err != nil {
 		return err
@@ -164,7 +195,58 @@ func (r *teamRepository) CloseInvitation(ctx context.Context, uid, teamID, id in
 	return tx.Commit()
 }
 
-func (r *teamRepository) AcceptInvitation(ctx context.Context, uid, id int64) (*service.TeamMember, error) {
+func (r *teamRepository) PreviewInvitation(ctx context.Context, viewerID int64, token string) (*service.TeamInvitationPreview, error) {
+	digest, err := parseInvitationToken(token)
+	if err != nil {
+		return nil, err
+	}
+	var tx *sql.Tx
+	if viewerID == 0 {
+		tx, err = r.beginTeamsEnabled(ctx)
+	} else {
+		tx, err = r.begin(ctx, viewerID, false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var p service.TeamInvitationPreview
+	err = tx.QueryRowContext(ctx, `SELECT t.id,t.name,t.description,t.status,i.role,i.invite_type,COALESCE(u.username,''),i.expires_at,
+ `+existingMembership+`, CASE
+ WHEN t.status<>'active' THEN 'TEAM_DISABLED'
+ WHEN i.status<>'pending' THEN 'INVITATION_'||upper(i.status)
+ WHEN i.expires_at<=statement_timestamp() THEN 'INVITATION_EXPIRED'
+ WHEN i.used_count>=i.max_uses THEN 'INVITATION_MAX_USES_REACHED'
+ WHEN NOT (`+eligibleInviter+`) OR `+priorDeparture+` THEN 'INVITATION_REVOKED'
+ WHEN $1>0 AND i.invite_type='direct' AND NOT (`+directRecipient+`) THEN 'TEAM_INVITATION_WRONG_TARGET'
+ WHEN `+activeTeamMemberCount+`>=t.max_members THEN 'TEAM_MEMBER_LIMIT_REACHED'
+ ELSE '' END`+invitationFrom+` AND i.token_hash=$2 AND `+tokenInvitation, viewerID, digest).Scan(
+		&p.TeamID, &p.TeamName, &p.TeamDescription, &p.TeamStatus, &p.Role, &p.InviteType, &p.InviterName, &p.ExpiresAt, &p.AlreadyMember, &p.InvalidReason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrTeamInvitationInvalid
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.Valid = p.InvalidReason == ""
+	return &p, nil
+}
+
+func (r *teamRepository) AcceptInvitation(ctx context.Context, uid int64, claim service.TeamInvitationClaim) (*service.TeamMember, error) {
+	// Numeric IDs never claim bearer invitations. An account's recorded email
+	// alone is not proof of mailbox ownership, so email invites need both.
+	match := `i.id=$2 AND i.invitee_user_id=$1 AND i.invite_type='direct' AND i.max_uses=1 AND i.invitee_email=''`
+	var arg any = claim.ID
+	if claim.ID == 0 {
+		digest, err := parseInvitationToken(claim.Token)
+		if err != nil {
+			return nil, err
+		}
+		match = `i.token_hash=$2 AND ` + tokenInvitation + ` AND (i.invite_type='link' OR (` + directRecipient + `))`
+		arg = digest
+	} else if claim.ID < 0 || claim.Token != "" {
+		return nil, service.ErrTeamInvitationInvalid
+	}
 	tx, err := r.begin(ctx, uid, false)
 	if err != nil {
 		return nil, err
@@ -174,20 +256,22 @@ func (r *teamRepository) AcceptInvitation(ctx context.Context, uid, id int64) (*
 	// membership and capacity after any previous acceptance has committed.
 	var teamID int64
 	var capacity int
-	err = tx.QueryRowContext(ctx, `SELECT t.id,t.max_members FROM teams t JOIN team_invitations i ON t.id=i.team_id WHERE i.id=$1 AND i.invitee_user_id=$2 AND i.invite_type='direct' AND t.status='active' AND t.subsite_id IS NULL AND t.deleted_at IS NULL FOR NO KEY UPDATE OF t`, id, uid).Scan(&teamID, &capacity)
+	err = tx.QueryRowContext(ctx, `SELECT t.id,t.max_members FROM teams t JOIN team_invitations i ON t.id=i.team_id WHERE `+match+` AND t.status='active' AND t.subsite_id IS NULL AND t.deleted_at IS NULL FOR NO KEY UPDATE OF t`, uid, arg).Scan(&teamID, &capacity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrTeamInvitationInvalid
 	}
 	if err != nil {
 		return nil, err
 	}
-	item, err := scanDirectInvitation(tx.QueryRowContext(ctx, directInviteFields+` AND i.id=$1 AND i.invitee_user_id=$2 AND t.id=$3`+pendingInvite+eligibleInviter+` FOR SHARE OF m) FOR UPDATE OF i FOR SHARE OF u`, id, uid, teamID))
-	if err != nil {
-		return nil, err
-	}
+	var id, inviterID int64
+	var role string
 	var count int
 	var exists bool
-	err = tx.QueryRowContext(ctx, `SELECT `+activeTeamMemberCount+`,EXISTS(SELECT 1 FROM team_members WHERE team_id=t.id AND user_id=$2 AND deleted_at IS NULL) FROM teams t WHERE t.id=$1`, teamID, uid).Scan(&count, &exists)
+	err = tx.QueryRowContext(ctx, `SELECT i.id,i.role,i.inviter_user_id,`+activeTeamMemberCount+`,`+existingMembership+invitationFrom+
+		` AND `+match+` AND t.id=$3`+pendingInvite+` AND `+eligibleInviter+` AND NOT `+priorDeparture+` FOR UPDATE OF i FOR SHARE OF u`, uid, arg, teamID).Scan(&id, &role, &inviterID, &count, &exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrTeamInvitationInvalid
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -197,15 +281,23 @@ func (r *teamRepository) AcceptInvitation(ctx context.Context, uid, id int64) (*
 	if count >= capacity {
 		return nil, service.ErrTeamMemberLimitReached
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,invited_by) VALUES($1,$2,$3,$4)`, teamID, uid, item.Role, item.InviterUserID)
+	_, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,invited_by) VALUES($1,$2,$3,$4)`, teamID, uid, role, inviterID)
 	if err != nil {
 		return nil, err
 	}
-	err = tx.QueryRowContext(ctx, `UPDATE team_invitations i SET status='accepted',accepted_by=$2,accepted_at=statement_timestamp(),used_count=1,updated_at=statement_timestamp() WHERE id=$1`+pendingInvite+` RETURNING id`, id, uid).Scan(&id)
+	err = tx.QueryRowContext(ctx, `UPDATE team_invitations i SET status=CASE WHEN used_count+1=max_uses THEN 'accepted' ELSE 'pending' END,
+ accepted_by=$2,accepted_at=statement_timestamp(),used_count=used_count+1,updated_at=statement_timestamp() WHERE id=$1`+pendingInvite+` RETURNING id`, id, uid).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrTeamInvitationInvalid
 	}
 	if err != nil {
+		return nil, err
+	}
+	// A link and one or more direct invitations can target the same person.
+	// Retire unused direct invitations before releasing the team lock, so an
+	// old invitation cannot block a fresh invitation after departure.
+	if _, err = tx.ExecContext(ctx, `UPDATE team_invitations i SET status='revoked',updated_at=statement_timestamp()
+ WHERE i.team_id=$2 AND `+directRecipient+pendingInvite, uid, teamID); err != nil {
 		return nil, err
 	}
 	m, err := scanTeamMember(tx.QueryRowContext(ctx, teamMemberFields+` AND m.user_id=$1`, uid, teamID))

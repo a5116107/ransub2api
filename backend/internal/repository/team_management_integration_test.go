@@ -4,6 +4,7 @@ package repository_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -21,7 +22,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTeamManagementHTTP(t *testing.T) {
+type teamHTTPFixture struct {
+	repository.TeamFundingHTTPFixture
+	teams   service.TeamRepository
+	token   func(int64) string
+	call    func(string, string, string, string, int) string
+	newUser func(string) int64
+	exec    func(string, ...any)
+}
+
+func newTeamHTTPFixture(t *testing.T) teamHTTPFixture {
+	t.Helper()
 	f := repository.NewTeamFundingHTTPFixture(t)
 	ctx := t.Context()
 	users := repository.NewUserRepository(f.Client, f.DB)
@@ -30,10 +41,12 @@ func TestTeamManagementHTTP(t *testing.T) {
 	cfg.JWT.Secret = uuid.NewString()
 	cfg.JWT.ExpireHour = 1
 	auth := service.NewAuthService(f.Client, users, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
-	jwt := middleware.NewJWTAuthMiddleware(auth, service.NewUserService(users, settings, nil, nil), nil, nil)
+	userService := service.NewUserService(users, settings, nil, nil)
+	jwt := middleware.NewJWTAuthMiddleware(auth, userService, nil, nil)
+	optionalJWT := middleware.NewOptionalJWTAuthMiddleware(auth, userService, nil, nil)
 	r := gin.New()
 	teams := repository.NewTeamRepository(f.DB)
-	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams)}, jwt, func(c *gin.Context) { c.Next() }, nil, nil)
+	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
 	token := func(id int64) string {
 		u, err := users.GetByID(ctx, id)
 		require.NoError(t, err)
@@ -41,8 +54,8 @@ func TestTeamManagementHTTP(t *testing.T) {
 		require.NoError(t, err)
 		return v
 	}
-	owner := token(f.UserID)
 	call := func(actor, method, path, body string, want int) string {
+		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1/teams"+path, strings.NewReader(body))
 		if actor != "" {
 			req.Header.Set("Authorization", "Bearer "+actor)
@@ -56,6 +69,21 @@ func TestTeamManagementHTTP(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	newUser := func(email string) int64 {
+		var id int64
+		require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES($1,'fixture') RETURNING id`, email).Scan(&id))
+		return id
+	}
+	exec := func(q string, args ...any) { _, err := f.DB.ExecContext(ctx, q, args...); require.NoError(t, err) }
+	return teamHTTPFixture{f, teams, token, call, newUser, exec}
+}
+
+func TestTeamManagementHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	call, token, teams, newUser, exec := f.call, f.token, f.teams, f.newUser, f.exec
+	owner := token(f.UserID)
 	call("", "GET", "", "", 401)
 	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
 	call(owner, "POST", "", `{"name":"closed"}`, 403)
@@ -80,7 +108,7 @@ func TestTeamManagementHTTP(t *testing.T) {
 	call(owner, "PATCH", path, `{"max_api_keys":0}`, 400)
 	call(owner, "PATCH", path, `{"description":"ok","monthly_limit_usd":10}`, 200)
 	require.Contains(t, call(owner, "GET", path, "", 200), `"daily_limit_usd":0.12345678`)
-	exec := func(q string, args ...any) { _, err := f.DB.ExecContext(ctx, q, args...); require.NoError(t, err) }
+
 	// Simulate a failed owner insert. A team without its owner must never commit.
 	exec(`ALTER TABLE team_members ADD CONSTRAINT team_owner_failure CHECK (role <> 'owner') NOT VALID`)
 	call(owner, "POST", "", `{"name":"rollback"}`, 500)
@@ -88,8 +116,7 @@ func TestTeamManagementHTTP(t *testing.T) {
 	var orphaned int
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM teams WHERE owner_user_id=$1 AND name='rollback'`, f.UserID).Scan(&orphaned))
 	require.Zero(t, orphaned)
-	var otherID int64
-	require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES('management@fixture.example','fixture') RETURNING id`).Scan(&otherID))
+	otherID := newUser("management@fixture.example")
 	other := token(otherID)
 	call(other, "GET", path, "", 404)
 	invites := path + "/invitations"
@@ -107,7 +134,7 @@ func TestTeamManagementHTTP(t *testing.T) {
 		return result.Data.Invitation.ID
 	}
 	action := func(id int64, verb string) string { return fmt.Sprintf("/invitations/%d/%s", id, verb) }
-	call(owner, "POST", invites, `{"invite_type":"link"}`, 400)
+	call(owner, "POST", invites, `{"invite_type":"link","max_uses":0}`, 400)
 	call(other, "POST", invites, inviteBody, 400)
 	for _, extra := range []string{`"expires_in_hours":0`, `"expires_in_hours":721`, `"max_uses":2`, `"role":"owner"`} {
 		call(owner, "POST", invites, fmt.Sprintf(`{"invitee_user_id":%d,%s}`, otherID, extra), 400)
@@ -184,11 +211,6 @@ func TestTeamManagementHTTP(t *testing.T) {
 	call(other, "PATCH", path, `{"clear_daily_limit":true}`, 403)
 	call(other, "PATCH", path, `{"max_members":12}`, 403)
 	call(other, "PATCH", path, `{"status":"disabled"}`, 403)
-	newUser := func(email string) int64 {
-		var id int64
-		require.NoError(t, f.DB.QueryRowContext(ctx, `INSERT INTO users(email,password_hash) VALUES($1,'fixture') RETURNING id`, email).Scan(&id))
-		return id
-	}
 	third := newUser("third@fixture.example")
 	fourth := newUser("fourth@fixture.example")
 	call(other, "POST", invites, fmt.Sprintf(`{"invitee_user_id":%d,"role":"admin"}`, third), 403)
@@ -262,7 +284,10 @@ func TestTeamManagementHTTP(t *testing.T) {
 	right := invite(owner, fmt.Sprintf(`{"invitee_user_id":%d}`, fourth))
 	accepted := make(chan error, 2)
 	for uid, i := range map[int64]int64{third: left, fourth: right} {
-		go func() { _, err := teams.AcceptInvitation(ctx, uid, i); accepted <- err }()
+		go func() {
+			_, err := teams.AcceptInvitation(ctx, uid, service.TeamInvitationClaim{ID: i})
+			accepted <- err
+		}()
 	}
 	first, last := <-accepted, <-accepted
 	if first != nil {
@@ -381,4 +406,163 @@ func TestTeamManagementHTTP(t *testing.T) {
 	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
 	call(owner, "GET", "", "", 403)
 	call(owner, "PATCH", path, `{"name":"off"}`, 403)
+}
+
+func TestTeamInvitationHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	owner := f.token(f.UserID)
+	var team struct {
+		Data service.TeamDetail `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(f.call(owner, "POST", "", `{"name":"Invite team","description":"Project","max_members":2}`, 200)), &team))
+	path := fmt.Sprintf("/%d", team.Data.ID)
+	invites := path + "/invitations"
+	create := func(actor, body string) service.TeamInvitationCreated {
+		t.Helper()
+		var result struct {
+			Data service.TeamInvitationCreated `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(f.call(actor, "POST", invites, body, 200)), &result))
+		v := result.Data
+		require.NotNil(t, v.Invitation)
+		require.Nil(t, v.Invitation.InviteeUserID)
+		require.True(t, strings.HasPrefix(v.Token, "tinv_") && len(v.Token) == 53)
+		var stored bool
+		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT token_hash=$2 AND token_prefix=$3 FROM team_invitations WHERE id=$1`, v.Invitation.ID, fmt.Sprintf("%x", sha256.Sum256([]byte(v.Token))), v.Token[:12]).Scan(&stored))
+		require.True(t, stored)
+		return v
+	}
+	preview := func(actor string, v service.TeamInvitationCreated, reason string) service.TeamInvitationPreview {
+		t.Helper()
+		raw := f.call(actor, "GET", "/invitations/preview?token="+v.Token, "", 200)
+		for _, field := range []string{"token", "invitee", "balance", "@fixture.example", "inviter_user_id"} {
+			require.NotContains(t, raw, field)
+		}
+		var res struct {
+			Data service.TeamInvitationPreview `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &res))
+		require.Equal(t, reason, res.Data.InvalidReason)
+		require.Equal(t, reason == "", res.Data.Valid)
+		return res.Data
+	}
+	claim := func(actor string, v service.TeamInvitationCreated, want int) string {
+		t.Helper()
+		return f.call(actor, "POST", "/invitations/accept", fmt.Sprintf(`{"token":%q}`, v.Token), want)
+	}
+	revoke := func(actor string, v service.TeamInvitationCreated, want int) {
+		t.Helper()
+		f.call(actor, "DELETE", fmt.Sprintf("%s/%d", invites, v.Invitation.ID), "", want)
+	}
+	for _, body := range []string{`null`, `{"invite_type":"direct"}`, `{"invite_type":"link","invitee_user_id":1}`, `{"invite_type":"link","invitee_email":"a@b.test"}`, `{"invite_type":"unknown"}`, `{"invitee_user_id":0}`, `{"invitee_user_id":2,"invitee_email":"x@test.org"}`, `{"max_uses":1001}`, `{"invitee_email":"a@b.test","max_uses":2}`, `{"invitee_email":"foo@local"}`, `{"invitee_email":"Name <foo@example.org>"}`, `{"invitee_email":"a@x.org\r\n"}`, `{"invitee_email":"  "}`} {
+		f.call(owner, "POST", invites, body, 400)
+	}
+	f.call(owner, "POST", "/invitations/accept", `{"id":1}`, 400)
+	f.call(owner, "GET", "/invitations/preview?token=bad", "", 400)
+	// The email invitation can predate the account. Possessing either the
+	// numeric ID or the credential alone never grants the invited role.
+	email := create(owner, `{"invitee_email":"  Join@Fixture.example  ","role":"admin"}`)
+	require.Equal(t, "Join@Fixture.example", email.Invitation.InviteeEmail)
+	f.call(owner, "POST", invites, `{"invitee_email":"join@fixture.example"}`, 409)
+	require.Equal(t, "Project", preview("", email, "").TeamDescription)
+	preview(owner, email, "TEAM_INVITATION_WRONG_TARGET")
+	claim(owner, email, 400)
+	claim("", email, 401)
+	adminID := f.newUser("join@fixture.example")
+	admin := f.token(adminID)
+	mine := f.call(admin, "GET", "/invitations/mine", "", 200)
+	require.Contains(t, mine, "Invite team")
+	require.NotContains(t, mine, "token")
+	f.call(admin, "POST", fmt.Sprintf("/invitations/%d/accept", email.Invitation.ID), "", 400)
+	f.call(owner, "POST", fmt.Sprintf("/invitations/%d/decline", email.Invitation.ID), "", 400)
+	preview(admin, email, "")
+	require.Contains(t, claim(admin, email, 200), `"role":"admin"`)
+	claim(admin, email, 400)
+	preview(admin, email, "INVITATION_ACCEPTED")
+	f.call(owner, "POST", invites, `{"invitee_email":"join@fixture.example"}`, 409)
+	f.call(admin, "POST", invites, `{"invite_type":"link","role":"admin"}`, 403)
+	shared := create(owner, `{"invite_type":"link","max_uses":2}`)
+	uid := f.newUser("member@fixture.example")
+	member := f.token(uid)
+	require.Contains(t, f.call(member, "GET", "/invitations/mine", "", 200), `"items":[]`)
+	for _, action := range []string{"accept", "decline"} {
+		f.call(member, "POST", fmt.Sprintf("/invitations/%d/%s", shared.Invitation.ID, action), "", 400)
+	}
+	f.call("invalid", "GET", "/invitations/preview?token="+shared.Token, "", 401)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
+	f.call("", "GET", "/invitations/preview?token="+shared.Token, "", 403)
+	claim(member, shared, 403)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	preview("", shared, "TEAM_MEMBER_LIMIT_REACHED")
+	claim(member, shared, 409)
+	f.call(owner, "PATCH", path, `{"max_members":10}`, 200)
+	require.True(t, preview(owner, shared, "").AlreadyMember)
+	require.False(t, preview(member, shared, "").AlreadyMember)
+	page := f.call(admin, "GET", invites+"?page_size=1", "", 200)
+	for _, field := range []string{`"total":2`, `"invite_type":"link"`, `"used_count":0`} {
+		require.Contains(t, page, field)
+	}
+	require.NotContains(t, page, "token")
+	direct := create(owner, `{"invitee_email":"member@fixture.example"}`)
+	f.exec(`ALTER TABLE team_invitations ADD CONSTRAINT team_invitation_failure CHECK (used_count=0) NOT VALID`)
+	claim(member, shared, 500)
+	f.exec(`ALTER TABLE team_invitations DROP CONSTRAINT team_invitation_failure`)
+	f.call(member, "GET", path, "", 404)
+	preview(member, direct, "")
+	claim(member, shared, 200)
+	preview(member, direct, "INVITATION_REVOKED")
+	claim(member, shared, 409)
+	f.call(member, "POST", path+"/leave", "", 200)
+	preview(member, shared, "INVITATION_REVOKED")
+	claim(member, shared, 400)
+	replacement := create(owner, `{"invitee_email":"member@fixture.example"}`)
+	revoke(owner, replacement, 200)
+	require.Contains(t, f.call(owner, "GET", invites+"?page_size=3", "", 200), `"used_count":1`)
+	// Two users compete for one use, with enough team seats for both.
+	first, second := f.newUser("first@fixture.example"), f.newUser("second@fixture.example")
+	results := make(chan error, 2)
+	for _, id := range []int64{first, second} {
+		go func() {
+			_, err := f.teams.AcceptInvitation(ctx, id, service.TeamInvitationClaim{Token: shared.Token})
+			results <- err
+		}()
+	}
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	require.NoError(t, a)
+	require.ErrorIs(t, b, service.ErrTeamInvitationInvalid)
+	preview("", shared, "INVITATION_ACCEPTED")
+	require.Contains(t, f.call(owner, "GET", invites+"?page_size=3", "", 200), `"used_count":2`)
+	require.Contains(t, f.call(owner, "GET", path, "", 200), `"member_count":3`)
+	fresh := create(admin, `{"max_uses":1000}`)
+	claim(member, fresh, 200)
+	revoke(admin, fresh, 200)
+	preview("", fresh, "INVITATION_REVOKED")
+	claim(owner, fresh, 400)
+	expired := create(owner, `{}`)
+	f.exec(`UPDATE team_invitations SET expires_at=now()-interval '1 minute' WHERE id=$1`, expired.Invitation.ID)
+	preview("", expired, "INVITATION_EXPIRED")
+	claim(member, expired, 400)
+	stale := create(admin, `{}`)
+	peer := fmt.Sprintf("%s/members/%d", path, adminID)
+	f.call(owner, "PATCH", peer, `{"role":"member"}`, 200)
+	f.call(owner, "PATCH", peer, `{"role":"admin"}`, 200)
+	preview("", stale, "INVITATION_REVOKED")
+	claim(member, stale, 400)
+	targetID := f.newUser("decline@fixture.example")
+	target := f.token(targetID)
+	decline := create(owner, `{"invitee_email":"Decline@fixture.example"}`)
+	f.call(target, "POST", fmt.Sprintf("/invitations/%d/decline", decline.Invitation.ID), "", 200)
+	claim(target, decline, 400)
+	elevated := create(owner, `{"role":"admin"}`)
+	revoke(admin, elevated, 400)
+	f.exec(`WITH site AS (INSERT INTO subsites(owner_user_id,site_name) VALUES($1,'invite-site') RETURNING id) UPDATE users SET subsite_id=site.id FROM site WHERE users.id=$2`, f.UserID, targetID)
+	f.call(target, "GET", "/invitations/preview?token="+elevated.Token, "", 403)
+	claim(target, elevated, 403)
+	revoke(owner, elevated, 200)
 }

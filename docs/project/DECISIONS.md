@@ -8034,3 +8034,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 ### 2026-12-16 U7–10 主站成员额度重置
 - 接续 `46d86cf07`，按固定上游增加成员已用额度重置。只有独立 POST 路由设置重置标识，成员 PATCH 拒绝直接写入已用量或重置标识。沿用成员额度的权限、事务与锁，实测重置保留上限、余额、日月用量和已有预留。
 - 同上七项 race 回归全部通过，`TestTeamManagementHTTP (4.83s)`、`TestTeamUsageFundingHTTP (39.45s)`、`ok .../internal/repository 78.171s`，五包 vet 退出 0。隔离 PG 与 Redis 测试容器已回收。生产未变更。
+
+### 2026-12-16 U7–10 主站邮箱与分享链接邀请
+- 从 `910579faa` 继续，沿用 416，新增可选 JWT 预览和登录接受。资料更新也会写邮箱身份的验证时间（`ensureEmailAuthIdentityWithClient`），故邮箱直邀按当前主站邮箱和凭证共同校验，由邀请人交付凭证。用户 ID 直邀仍仅用站内 ID，分享链接不绑定收件人。接受在团队锁内检查次数、成员、离队历史、容量和邀请人，入队同时清理该成员其余直邀。已验证两人争最后一次、账务回归、故障回滚、满员重试、跨站、降权与离队后旧链接失效。
+- `go test -race -p 2 -tags unit,integration ./internal/repository ./internal/server/routes` 定向 8+5 项通过。`TestTeamInvitationHTTP (6.52s)`、`TestTeamManagementHTTP (8.87s)`、`TestTeamUsageFundingHTTP (38.49s)`。两包 105.654s、1.611s。六包 vet 退出 0。隔离容器已回收。用户界面、实际邮件投递与生产未验证。

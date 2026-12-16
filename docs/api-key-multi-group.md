@@ -64,9 +64,13 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 `POST /:id/leave` 供活跃成员主动退出。`DELETE /:id/members/:user_id` 由所有者移除其他成员，管理员只能移除普通成员。所有者需先完成所有权转让，当前接口不支持转让。成员有未结清请求或冻结占用时返回 `409 TEAM_MEMBER_BUSY`，可先暂停并在结清后重试移除。退出和移除保留历史记录，停用该成员的团队 Key 并撤销其未到期邀请。重新加入需新邀请。
 
-站内直邀只面向现有主站用户。管理员或所有者向 `POST /:id/invitations` 提交 `{"invitee_user_id":123}`，默认邀请为普通成员，只有所有者可指定 `"role":"admin"`。`expires_in_hours` 默认 168，可选 1 至 720 小时。单次有效，每队最多 50 个有效待处理邀请。响应中的 `data.invitation.id` 供站内操作使用，不生成分享链接。`GET /:id/invitations` 分页查看，`DELETE /:id/invitations/:invite_id` 撤销。管理员只能撤销普通成员邀请。
+管理员或所有者向 `POST /:id/invitations` 提交邀请，默认角色为普通成员。只有所有者可指定 `"role":"admin"`。`expires_in_hours` 默认为 168，范围 1 至 720 小时。每队最多 50 个有效待处理邀请。`GET /:id/invitations` 分页查看，`DELETE /:id/invitations/:invite_id` 撤销。管理员只能撤销普通成员邀请。
 
-受邀人通过 `GET /invitations/mine` 查看待处理邀请，向 `POST /invitations/:invite_id/accept` 或 `POST /invitations/:invite_id/decline` 提交决定。满员时接受返回 409，扩容后可在有效期内用原邀请重试。过期、撤销或已处理的邀请不可再次接受。
+- 用户 ID 直邀使用 `{"invitee_user_id":123}`。仅面向现有主站账号，创建响应只返回 `data.invitation`。受邀人通过 `POST /invitations/:invite_id/accept` 接受。
+- 邮箱直邀使用 `{"invitee_email":"member@example.org"}`，可先邀请后注册。由邀请人将创建响应的 `data.token` 私下交给收件人，系统不自动发信。接受时须用邮箱匹配的主站账号登录，并提交该凭证。两种直邀都只可使用一次，受邀人可在 `GET /invitations/mine` 查看，按 `POST /invitations/:invite_id/decline` 拒绝。
+- 分享链接使用 `{"invite_type":"link","max_uses":5}`，无收件人时默认创建链接。`max_uses` 默认 1，最多 1000。持有凭证的主站用户可以入队，请谨慎分享管理员邀请。
+
+邮箱和分享链接的 `data.token` 只在创建成功时返回一次。遗失时撤销后重建。`GET /invitations/preview?token=…` 可匿名预览，登录后也显示是否已入队。预览不消耗次数。反向代理与监控应隐藏查询参数。登录后向 `POST /invitations/accept` 提交 `{"token":"…"}`。满员返回 409，扩容后可在有效期内重试。成功入队同时撤销本人的其他待处理直邀。离队后需使用新邀请，旧分享链接即使还有剩余次数也会对该用户失效。
 
 日月预算分别使用 `daily_limit_usd`、`monthly_limit_usd`，清除时单独传 `clear_daily_limit` 或 `clear_monthly_limit` 为 `true`。金额最多八位小数，**零表示不限额**。下调限额只影响后续准入，既有占用继续计入预算。回退时先关闭开关，保留团队和额度数据，按上文排空预留和待结算事件。
 

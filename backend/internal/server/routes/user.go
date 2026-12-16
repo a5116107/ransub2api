@@ -10,11 +10,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RegisterUserRoutes 注册用户相关路由（需要认证）
+// RegisterUserRoutes 除邀请预览外均要求登录。
 func RegisterUserRoutes(
 	v1 *gin.RouterGroup,
 	h *handler.Handlers,
 	jwtAuth middleware.JWTAuthMiddleware,
+	optionalJWT middleware.OptionalJWTAuthMiddleware,
 	auditLog middleware.AuditLogMiddleware,
 	settingService *service.SettingService,
 	panelRateLimiter *middleware.PanelRateLimiter,
@@ -27,9 +28,12 @@ func RegisterUserRoutes(
 	// 用户管理面变更类操作入审计（含 TOTP 启用/禁用、step-up 验证、密码修改等安全事件）
 	authenticated.Use(gin.HandlerFunc(auditLog))
 	if h.Team != nil {
+		v1.GET("/teams/invitations/preview", panelRateLimiter.PublicIP(), gin.HandlerFunc(optionalJWT),
+			middleware.BackendModeUserGuard(settingService), h.Team.PreviewInvitation)
 		teams := authenticated.Group("/teams")
 		teams.GET("", h.Team.ListMyTeams)
 		teams.GET("/invitations/mine", h.Team.ListInvitations)
+		teams.POST("/invitations/accept", panelRateLimiter.Heavy(), h.Team.AcceptInvitation)
 		teams.POST("/invitations/:invite_id/accept", panelRateLimiter.Heavy(), h.Team.AcceptInvitation)
 		teams.POST("/invitations/:invite_id/decline", panelRateLimiter.Heavy(), h.Team.CloseInvitation)
 		teams.GET("/:id/invitations", h.Team.ListInvitations)

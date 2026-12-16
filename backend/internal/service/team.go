@@ -3,7 +3,10 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"net/mail"
+	"strings"
 	"time"
+	"unicode"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
@@ -132,12 +135,93 @@ func (q TeamMemberUpdate) Valid() bool {
 		(q.Role == nil || *q.Role == "admin" || *q.Role == "member")
 }
 
-type DirectTeamInvitation struct {
+type CreateTeamInvitationRequest struct {
 	InviteType     string `json:"invite_type"`
-	InviteeUserID  int64  `json:"invitee_user_id"`
+	InviteeUserID  *int64 `json:"invitee_user_id"`
+	InviteeEmail   string `json:"invitee_email"`
 	Role           string `json:"role"`
 	ExpiresInHours *int   `json:"expires_in_hours"`
 	MaxUses        *int   `json:"max_uses"`
+}
+
+func (q *CreateTeamInvitationRequest) Validate(uid int64) error {
+	q.InviteType = strings.ToLower(strings.TrimSpace(q.InviteType))
+	q.Role = strings.ToLower(strings.TrimSpace(q.Role))
+	if q.Role == "" {
+		q.Role = "member"
+	}
+	if q.Role != "admin" && q.Role != "member" {
+		return ErrTeamInvalidInput
+	}
+	if q.ExpiresInHours == nil {
+		hours := 168
+		q.ExpiresInHours = &hours
+	}
+	if q.MaxUses == nil {
+		uses := 1
+		q.MaxUses = &uses
+	}
+	if *q.ExpiresInHours < 1 || *q.ExpiresInHours > 720 || *q.MaxUses < 1 || *q.MaxUses > 1000 {
+		return ErrTeamInvalidInput
+	}
+	hasTarget := q.InviteeUserID != nil || q.InviteeEmail != ""
+	if q.InviteType == "" {
+		if hasTarget {
+			q.InviteType = "direct"
+		} else {
+			q.InviteType = "link"
+		}
+	}
+	if q.InviteType == "link" && !hasTarget {
+		return nil
+	}
+	if q.InviteType != "direct" || !hasTarget || *q.MaxUses != 1 {
+		return ErrTeamInvalidInput
+	}
+	if q.InviteeUserID != nil {
+		if *q.InviteeUserID <= 0 || *q.InviteeUserID == uid || q.InviteeEmail != "" {
+			return ErrTeamInvalidInput
+		}
+		return nil
+	}
+	if strings.IndexFunc(q.InviteeEmail, unicode.IsControl) >= 0 {
+		return ErrTeamInvalidInput
+	}
+	addr := strings.TrimSpace(q.InviteeEmail)
+	if len(addr) > 254 || strings.ContainsAny(addr, " <>") || strings.Count(addr, "@") != 1 || textsanitize.PlainTextMax(addr, 254) != addr {
+		return ErrTeamInvalidInput
+	}
+	parsed, err := mail.ParseAddress(addr)
+	_, domain, _ := strings.Cut(addr, "@")
+	if err != nil || parsed.Address != addr || !strings.Contains(domain, ".") || strings.Trim(domain, ".") != domain || strings.Contains(domain, "..") {
+		return ErrTeamInvalidInput
+	}
+	q.InviteeEmail = addr
+	return nil
+}
+
+type TeamInvitationCreated struct {
+	Invitation *TeamInvitation `json:"invitation"`
+	Token      string          `json:"token,omitempty"`
+}
+
+type TeamInvitationClaim struct {
+	ID    int64  `json:"-"`
+	Token string `json:"token"`
+}
+
+type TeamInvitationPreview struct {
+	TeamID          int64     `json:"team_id"`
+	TeamName        string    `json:"team_name"`
+	TeamDescription string    `json:"team_description"`
+	TeamStatus      string    `json:"team_status"`
+	Role            string    `json:"role"`
+	InviteType      string    `json:"invite_type"`
+	InviterName     string    `json:"inviter_name"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	Valid           bool      `json:"valid"`
+	InvalidReason   string    `json:"invalid_reason,omitempty"`
+	AlreadyMember   bool      `json:"already_member,omitempty"`
 }
 
 type TeamInvitation struct {
@@ -146,7 +230,8 @@ type TeamInvitation struct {
 	TeamName      string     `json:"team_name"`
 	InviterUserID int64      `json:"inviter_user_id"`
 	InviterName   string     `json:"inviter_name"`
-	InviteeUserID int64      `json:"invitee_user_id"`
+	InviteeUserID *int64     `json:"invitee_user_id,omitempty"`
+	InviteeEmail  string     `json:"invitee_email,omitempty"`
 	InviteType    string     `json:"invite_type"`
 	Role          string     `json:"role"`
 	MaxUses       int        `json:"max_uses"`
@@ -167,9 +252,10 @@ var (
 
 type TeamRepository interface {
 	RemoveMember(ctx context.Context, userID, teamID, targetID int64) error
-	CreateInvitation(ctx context.Context, userID, teamID int64, req DirectTeamInvitation) (*TeamInvitation, error)
+	CreateInvitation(ctx context.Context, userID, teamID int64, req CreateTeamInvitationRequest) (*TeamInvitationCreated, error)
 	ListInvitations(ctx context.Context, userID, teamID int64, page, size int) ([]TeamInvitation, int64, error)
-	AcceptInvitation(ctx context.Context, userID, inviteID int64) (*TeamMember, error)
+	PreviewInvitation(ctx context.Context, viewerID int64, token string) (*TeamInvitationPreview, error)
+	AcceptInvitation(ctx context.Context, userID int64, claim TeamInvitationClaim) (*TeamMember, error)
 	CloseInvitation(ctx context.Context, userID, teamID, inviteID int64) error
 	ListMembers(ctx context.Context, userID, teamID int64) ([]TeamMember, error)
 	UpdateMember(ctx context.Context, userID, teamID, targetID int64, q TeamMemberUpdate) (*TeamMember, error)

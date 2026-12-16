@@ -176,13 +176,17 @@ func (h *TeamHandler) CreateInvitation(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var req service.DirectTeamInvitation
+	var req *service.CreateTeamInvitationRequest
 	if !decodeTeamSettings(c, &req) {
 		return
 	}
-	inv, err := h.teams.CreateInvitation(c.Request.Context(), uid, id, req)
+	if req == nil {
+		response.ErrorFrom(c, service.ErrTeamInvalidInput)
+		return
+	}
+	inv, err := h.teams.CreateInvitation(c.Request.Context(), uid, id, *req)
 	if !response.ErrorFrom(c, err) {
-		response.Success(c, gin.H{"invitation": inv})
+		response.Success(c, inv)
 	}
 }
 
@@ -210,16 +214,36 @@ func (h *TeamHandler) ListInvitations(c *gin.Context) {
 	response.Paginated(c, items, total, page, size)
 }
 
+func (h *TeamHandler) PreviewInvitation(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	var uid int64
+	if _, authenticated := middleware.GetAuthSubjectFromContext(c); authenticated {
+		var ok bool
+		if uid, ok = teamActor(c); !ok {
+			return
+		}
+	}
+	p, err := h.teams.PreviewInvitation(c.Request.Context(), uid, c.Query("token"))
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, p)
+	}
+}
+
 func (h *TeamHandler) AcceptInvitation(c *gin.Context) {
 	uid, ok := teamActor(c)
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "invite_id")
-	if !ok {
+	var claim service.TeamInvitationClaim
+	if c.Param("invite_id") != "" {
+		if claim.ID, ok = teamPathID(c, "invite_id"); !ok {
+			return
+		}
+	} else if !decodeTeamSettings(c, &claim) {
 		return
 	}
-	m, err := h.teams.AcceptInvitation(c.Request.Context(), uid, id)
+	m, err := h.teams.AcceptInvitation(c.Request.Context(), uid, claim)
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, m)
 	}

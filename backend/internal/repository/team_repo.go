@@ -12,9 +12,9 @@ type teamRepository struct{ db *sql.DB }
 
 func NewTeamRepository(db *sql.DB) service.TeamRepository { return &teamRepository{db} }
 
-// Keep the feature switch stable through commit. Only creation needs to
-// serialize all requests by the same owner (count after taking the lock).
-func (r *teamRepository) begin(ctx context.Context, userID int64, create bool) (*sql.Tx, error) {
+// Anonymous previews also require the feature switch, but never bypass the
+// active main-site user check on authenticated reads or writes.
+func (r *teamRepository) beginTeamsEnabled(ctx context.Context) (*sql.Tx, error) {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
@@ -24,20 +24,30 @@ func (r *teamRepository) begin(ctx context.Context, userID int64, create bool) (
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !enabled) {
 		err = service.ErrTeamsDisabled
 	}
-	if err == nil {
-		query := `SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL AND subsite_id IS NULL`
-		if create {
-			query += ` FOR NO KEY UPDATE`
-		} else {
-			query += ` FOR SHARE`
-		}
-		err = tx.QueryRowContext(ctx, query, userID).Scan(&userID)
-		if errors.Is(err, sql.ErrNoRows) {
-			err = service.ErrTeamForbidden
-		}
-	}
 	if err != nil {
 		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+func (r *teamRepository) begin(ctx context.Context, userID int64, create bool) (*sql.Tx, error) {
+	tx, err := r.beginTeamsEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL AND subsite_id IS NULL`
+	if create {
+		// Serialize the owner's team limit check with concurrent creations.
+		query += ` FOR NO KEY UPDATE`
+	} else {
+		query += ` FOR SHARE`
+	}
+	if err = tx.QueryRowContext(ctx, query, userID).Scan(&userID); err != nil {
+		_ = tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrTeamForbidden
+		}
 		return nil, err
 	}
 	return tx, nil
