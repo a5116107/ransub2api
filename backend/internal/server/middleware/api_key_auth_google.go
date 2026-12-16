@@ -167,6 +167,10 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
+		if !authorizeTeamUsageRoute(c, apiKey, cfg, true) {
+			return
+		}
+
 		// 简易模式：跳过余额和订阅检查
 		if cfg.RunMode == config.RunModeSimple {
 			c.Set(string(ContextKeyAPIKey), apiKey)
@@ -235,7 +239,7 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			}
 
 			c.Set(string(ContextKeySubscription), subscription)
-		} else {
+		} else if apiKey.TeamID == nil {
 			if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 				if !c.GetBool("auto_credit.attempted") {
 					c.Set("auto_credit.attempted", true)

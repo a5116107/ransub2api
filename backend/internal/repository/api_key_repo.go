@@ -44,6 +44,11 @@ func (r *apiKeyRepository) activeQuery() *dbent.APIKeyQuery {
 }
 
 func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) error {
+	if key.TeamID != nil {
+		// Team credentials must be created through team membership and quota
+		// checks, not silently persisted as personal credentials.
+		return service.ErrTeamFundingUnavailable
+	}
 	if len(key.GroupIDs) > 1 {
 		return r.mutateWithGroups(ctx, key, func(ctx context.Context) error { return r.create(ctx, key) })
 	}
@@ -109,13 +114,16 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 func (r *apiKeyRepository) GetKeyAndOwnerID(ctx context.Context, id int64) (string, int64, error) {
 	m, err := r.activeQuery().
 		Where(apikey.IDEQ(id)).
-		Select(apikey.FieldKey, apikey.FieldUserID).
+		Select(apikey.FieldKey, apikey.FieldUserID, apikey.FieldTeamID).
 		Only(ctx)
 	if err != nil {
 		if dbent.IsNotFound(err) {
 			return "", 0, service.ErrAPIKeyNotFound
 		}
 		return "", 0, err
+	}
+	if m.TeamID != nil {
+		return "", 0, service.ErrInsufficientPerms
 	}
 	return m.Key, m.UserID, nil
 }
@@ -145,6 +153,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		Select(
 			apikey.FieldID,
 			apikey.FieldUserID,
+			apikey.FieldTeamID,
 			apikey.FieldGroupID,
 			apikey.FieldName,
 			apikey.FieldStatus,
@@ -493,7 +502,7 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 }
 
 func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
-	q := r.activeQuery().Where(apikey.UserIDEQ(userID))
+	q := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
 
 	if filters.Search != "" {
 		q = q.Where(apikey.Or(
@@ -1018,6 +1027,7 @@ func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
 	out := &service.APIKey{
 		ID:                m.ID,
 		UserID:            m.UserID,
+		TeamID:            m.TeamID,
 		Key:               m.Key,
 		Name:              m.Name,
 		Status:            m.Status,

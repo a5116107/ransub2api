@@ -174,11 +174,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		s.rateLimitService.ResetOpenAI403Counter(ctx, input.Account.ID)
 	}
 
-	apiKey := input.APIKey
+	apiKey, err := bindTeamUsageFunding(ctx, input.APIKey)
+	if err != nil {
+		return err
+	}
 	user := input.User
 	account := input.Account
 	subscription := input.Subscription
-	ctx, err := usageFundingContext(ctx, apiKey, user, subscription, s.cfg)
+	ctx, err = usageFundingContext(ctx, apiKey, user, subscription, s.cfg)
 	if err != nil {
 		return err
 	}

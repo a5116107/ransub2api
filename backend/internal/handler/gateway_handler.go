@@ -2598,6 +2598,12 @@ func extractQuotaResetSeconds(err error) int {
 }
 
 func billingErrorDetails(err error) (status int, code, message string, retryAfter int) {
+	switch {
+	case errors.Is(err, service.ErrTeamFundingUnavailable):
+		return http.StatusServiceUnavailable, "billing_service_error", pkgerrors.Message(err), 0
+	case errors.Is(err, service.ErrTeamFundingBudget), errors.Is(err, service.ErrAPIKeyQuotaExhausted):
+		return http.StatusTooManyRequests, "rate_limit_exceeded", pkgerrors.Message(err), 0
+	}
 	if errors.Is(err, service.ErrBillingServiceUnavailable) {
 		msg := pkgerrors.Message(err)
 		if msg == "" {
@@ -2669,6 +2675,10 @@ func (h *GatewayHandler) maybeLogCompatibilityFallbackMetrics(reqLog *zap.Logger
 
 func (h *GatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
 	if task == nil {
+		return
+	}
+	if service.HandOffTeamUsageFunding(parent) {
+		h.submitMandatoryUsageRecordTask(parent, task)
 		return
 	}
 	task, abandon := wrapUsageRecordTaskContext(parent, task)

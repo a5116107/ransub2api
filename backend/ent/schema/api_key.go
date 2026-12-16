@@ -34,6 +34,8 @@ func (APIKey) Mixin() []ent.Mixin {
 func (APIKey) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int64("user_id"),
+		// The database also forbids reassigning an existing key's wallet.
+		field.Int64("team_id").Positive().Optional().Nillable().Immutable(),
 		field.Int("concurrency_limit").
 			Default(0).
 			NonNegative().

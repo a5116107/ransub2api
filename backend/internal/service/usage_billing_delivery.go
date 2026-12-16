@@ -111,8 +111,12 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 	var err error
 	var created bool
 	key := UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
-	direct, upstream := repo.(UsageSettlementRepository)
-	if upstream {
+	direct, useDirect := repo.(UsageSettlementRepository)
+	funding := teamUsageFundingFromContext(ctx)
+	// A request-backed team lease stays recoverable if the process dies or its
+	// ledger transaction fails after the provider delivered a billable result.
+	useDirect = useDirect && funding == nil
+	if useDirect {
 		recovered, err = direct.ApplyUsage(ctx, cmd, usage)
 		created = recovered != nil && recovered.Result.Applied
 	} else {
@@ -142,7 +146,10 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 		target.Usage.CacheReadInputTokens = canonical.CacheReadTokens
 		target.Usage.CacheCreationInputTokens = canonical.CacheCreationTokens
 	}
-	if upstream {
+	if funding != nil && (recovered == nil || !recovered.Settled || recovered.Event.Command.FundingLeaseID != funding.scope.LeaseID) {
+		return false, ErrUsageBillingOutcomeUnknown
+	}
+	if useDirect {
 		if recovered != nil && recovered.Result.Applied {
 			finalizeCtx, cancel := detachedBillingContext(ctx)
 			defer cancel()

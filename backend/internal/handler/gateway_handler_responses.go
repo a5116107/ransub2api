@@ -110,6 +110,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	// （applyOpenAIReasoningEffortPolicyForRequest），合法性保持，因此走跳过校验的
 	// 变体，避免对同一份字节再全量校验一次。
 	if service.IsImageGenerationIntentForPlatformValidated("/v1/responses", reqModel, body, openAICompatibleRequestPlatform(c.Request.Context(), apiKey)) {
+		if apiKey.TeamID != nil && service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, body) {
+			status, code, message, _ := billingErrorDetails(service.ErrTeamFundingUnavailable)
+			h.responsesErrorResponse(c, status, code, message)
+			return
+		}
 		requestCtx = service.WithOpenAIImageGenerationIntent(requestCtx)
 	}
 	// 解析渠道级模型映射

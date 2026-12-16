@@ -546,6 +546,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	force, _ := parent.Value(ctxkey.ForcePlatform).(string)
 	base = context.WithValue(base, ctxkey.ForcePlatform, strings.Clone(strings.TrimSpace(force)))
 	base = service.WithUsageUserGroupRate(base, parent)
+	base = service.CopyTeamUsageFunding(base, parent)
 	return requesttiming.With(base, requesttiming.From(parent))
 }
 
@@ -559,6 +560,7 @@ func wrapUsageRecordTaskContext(parent context.Context, task service.UsageRecord
 	done := func() {}
 	if parent != nil {
 		done = service.InflightReservationFromContext(parent).Acquire()
+		service.HandOffTeamUsageFunding(parent)
 	}
 	// Detach the allowlisted metadata before queueing: a delayed worker must
 	// not keep the request's body, auth graph or full selection gate alive.
@@ -902,6 +904,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// Codex 在所有请求中被动声明 image_gen namespace，宽泛检测会导致禁了生图的
 	// 分组中所有 Codex 请求被 403（#4447），并误占生图并发槽位。
 	imageIntent := service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, body)
+	if imageIntent && apiKey.TeamID != nil {
+		status, code, message, _ := billingErrorDetails(service.ErrTeamFundingUnavailable)
+		h.errorResponse(c, status, code, message)
+		return
+	}
 	if imageIntent {
 		c.Request = c.Request.WithContext(service.WithOpenAIImageGenerationRequest(c.Request.Context(), reqModel, body))
 	}
@@ -4744,6 +4751,10 @@ func getContextInt64(c *gin.Context, key string) (int64, bool) {
 
 func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
 	if task == nil {
+		return
+	}
+	if service.HandOffTeamUsageFunding(parent) {
+		h.submitMandatoryUsageRecordTask(parent, task)
 		return
 	}
 	task, abandon := wrapUsageRecordTaskContext(parent, task)

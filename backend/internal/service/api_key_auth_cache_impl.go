@@ -16,7 +16,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 40 // Distinct from upstream v39: include both local procurement and account scope.
+const apiKeyAuthSnapshotVersion = 41 // Include immutable team funding identity.
 
 // Local-only generation wrapper. Old entries remain bounded by existing TTL
 // and capacity, but cannot authorize after a subscription recovery checkpoint.
@@ -375,6 +375,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		Version:           apiKeyAuthSnapshotVersion,
 		APIKeyID:          apiKey.ID,
 		UserID:            apiKey.UserID,
+		TeamID:            apiKey.TeamID,
 		GroupIDs:          append([]int64(nil), apiKey.GroupIDs...),
 		GroupID:           apiKey.GroupID,
 		Name:              apiKey.Name,
@@ -499,6 +500,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 	apiKey := &APIKey{
 		ID:                snapshot.APIKeyID,
 		UserID:            snapshot.UserID,
+		TeamID:            snapshot.TeamID,
 		GroupIDs:          append([]int64(nil), snapshot.GroupIDs...),
 		GroupID:           snapshot.GroupID,
 		Key:               key,

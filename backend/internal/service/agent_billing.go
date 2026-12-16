@@ -98,6 +98,9 @@ func usageFundingContext(ctx context.Context, key *APIKey, user *User, sub *User
 	}
 	a := key.AgentPricing
 	if a == nil {
+		if funding := teamUsageFundingFromContext(ctx); funding != nil {
+			return context.WithValue(ctx, requestUserGroupRateKey{}, funding.rate), nil
+		}
 		return ctx, nil
 	}
 	rate := requestUserGroupRate{userID: user.ID, groupID: a.GroupID, multiplier: a.CustomerRateMultiplier}

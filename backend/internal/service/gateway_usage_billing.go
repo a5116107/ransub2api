@@ -454,6 +454,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	if durable, ok := repo.(DurableUsageBillingRepository); ok && usageLog != nil {
 		return applyDurableUsageBilling(billingCtx, durable, cmd, usageLog, p, deps)
 	}
+	if teamUsageFundingFromContext(ctx) != nil {
+		return false, ErrTeamFundingUnavailable
+	}
 	result, err := repo.Apply(billingCtx, cmd)
 	if err != nil {
 		return false, err
@@ -889,11 +892,14 @@ func logResponseModelBillingApplied(component string, account *Account, requestI
 // recordUsageCore 是 RecordUsage 的核心实现。
 func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsageCoreInput) error {
 	result := input.Result
-	apiKey := input.APIKey
+	apiKey, err := bindTeamUsageFunding(ctx, input.APIKey)
+	if err != nil {
+		return err
+	}
 	user := input.User
 	account := input.Account
 	subscription := input.Subscription
-	ctx, err := usageFundingContext(ctx, apiKey, user, subscription, s.cfg)
+	ctx, err = usageFundingContext(ctx, apiKey, user, subscription, s.cfg)
 	if err != nil {
 		return err
 	}

@@ -8,12 +8,46 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+// Team keys are authorized only on routes whose handler reserves one wallet
+// lease and writes usage through the same journal. No personal fallback.
+func authorizeTeamUsageRoute(c *gin.Context, key *service.APIKey, cfg *config.Config, google bool) bool {
+	if key.TeamID == nil {
+		return true
+	}
+	allowed := false
+	if c.Request.Method == http.MethodPost && *key.TeamID > 0 && cfg != nil && cfg.RunMode != config.RunModeSimple &&
+		key.Group != nil && key.GroupID != nil && *key.GroupID > 0 && *key.GroupID == key.Group.ID &&
+		!key.Group.IsSubscriptionType() && len(key.ConfiguredGroupIDs()) == 1 {
+		switch c.FullPath() {
+		case "/v1/messages", "/v1/responses", "/responses", "/v1/chat/completions", "/chat/completions":
+			allowed = !google && (key.Group.Platform == service.PlatformOpenAI || key.Group.Platform == service.PlatformAnthropic)
+		case "/v1beta/models/*modelAction":
+			action := c.Param("modelAction")
+			allowed = google && key.Group.Platform == service.PlatformGemini &&
+				(strings.HasSuffix(action, ":generateContent") || strings.HasSuffix(action, ":streamGenerateContent"))
+		}
+	}
+	if allowed {
+		setPinnedAPIKeyGroup(c, *key.GroupID)
+		return true
+	}
+	err := service.ErrTeamFundingUnavailable
+	if google {
+		abortWithGoogleError(c, infraerrors.Code(err), infraerrors.Message(err))
+	} else {
+		AbortWithError(c, infraerrors.Code(err), infraerrors.Reason(err), infraerrors.Message(err))
+	}
+	return false
+}
 
 func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyService, credential string, trustedClientIP string, key *service.APIKey, googleStyle bool) {
 	var lookup func(context.Context, string) (*service.APIKey, error)
@@ -88,6 +122,9 @@ func newAPIKeyAuthRevalidator(lookup func(context.Context, string) (*service.API
 		if latest == nil || latest.ID != identity.keyID {
 			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Unauthorized("INVALID_API_KEY", "Invalid API key"))
 		}
+		if (latest.TeamID == nil && identity.teamID != 0) || (latest.TeamID != nil && (*latest.TeamID <= 0 || *latest.TeamID != identity.teamID)) {
+			return 0, service.NewAPIKeyQueueAuthRejected(service.ErrTeamFundingUnavailable)
+		}
 		// disabled / deleted / unknown status are unconditional rejections; an
 		// expired or exhausted key is rejected in the queue as well because the
 		// wait must not revive a dead authorization.
@@ -154,6 +191,7 @@ func newAPIKeyAuthRevalidator(lookup func(context.Context, string) (*service.API
 type apiKeyQueueInitialIdentity struct {
 	keyID              int64
 	userID             int64
+	teamID             int64
 	groupID            *int64
 	platform           string
 	subscriptionType   string
@@ -176,6 +214,9 @@ func captureAPIKeyQueueIdentity(initial *service.APIKey) apiKeyQueueInitialIdent
 		return identity
 	}
 	identity.keyID = initial.ID
+	if initial.TeamID != nil {
+		identity.teamID = *initial.TeamID
+	}
 	identity.primaryOnlyGroupID = initial.PrimaryOnlyGroupID()
 	identity.allowedAccountIDs = slices.Clone(initial.AllowedAccountIDs)
 	identity.userID = initial.UserID

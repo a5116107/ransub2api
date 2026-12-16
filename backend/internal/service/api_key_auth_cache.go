@@ -8,6 +8,7 @@ type APIKeyAuthSnapshot struct {
 	Version           int                      `json:"version"`
 	APIKeyID          int64                    `json:"api_key_id"`
 	UserID            int64                    `json:"user_id"`
+	TeamID            *int64                   `json:"team_id,omitempty"`
 	GroupIDs          []int64                  `json:"group_ids,omitempty"`
 	AllowedAccountIDs []int64                  `json:"allowed_account_ids,omitempty"`
 	GroupID           *int64                   `json:"group_id,omitempty"`

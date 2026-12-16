@@ -155,6 +155,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if !isMultiGroupBillingInfoRequest(c, apiKey) && abortIfAPIKeyGroupNotAllowed(c, apiKey) {
 			return
 		}
+		if !authorizeTeamUsageRoute(c, apiKey, cfg, false) {
+			return
+		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
 		ctx = service.WithHeaderOverrideRequestScope(ctx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)
@@ -273,8 +276,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					AbortWithError(c, status, code, validateErr.Error())
 					return
 				}
-			} else {
-				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
+			} else if apiKey.TeamID == nil {
+				// 仅个人 Key 回退到个人钱包。团队额度在实际报价后原子预留。
 				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 					if !c.GetBool("auto_credit.attempted") {
 						c.Set("auto_credit.attempted", true)

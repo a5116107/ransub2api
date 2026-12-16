@@ -89,8 +89,28 @@ func reserveInflightBalanceCtx(
 		RegionalFundsReadiness() *service.RegionalMetering
 	}); ok {
 		if funds := provider.RegionalFundsReadiness(); funds != nil {
+			if apiKey != nil && apiKey.TeamID != nil {
+				return ctx, inflightNoop, service.ErrTeamFundingUnavailable
+			}
 			return ctx, inflightNoop, funds.Check(ctx)
 		}
+	}
+	if apiKey != nil && apiKey.TeamID != nil {
+		if billing == nil || estimator == nil || subscription != nil || req.Kind != service.InflightEstimateToken || req.Model == "" {
+			return ctx, inflightNoop, service.ErrTeamFundingUnavailable
+		}
+		if recorder, ok := estimator.(interface{ DurableUsageBillingEnabled() bool }); !ok || !recorder.DurableUsageBillingEnabled() {
+			return ctx, inflightNoop, service.ErrTeamFundingUnavailable
+		}
+		pricingCtx, err := billing.WithTeamUsagePricing(ctx, apiKey)
+		if err != nil {
+			return ctx, inflightNoop, err
+		}
+		amount, priced := estimator.EstimateInflightReservation(pricingCtx, apiKey, req)
+		if !priced {
+			return ctx, inflightNoop, service.ErrTeamFundingUnavailable
+		}
+		return billing.ReserveTeamUsageFunds(pricingCtx, apiKey, amount)
 	}
 	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
 		return ctx, inflightNoop, nil

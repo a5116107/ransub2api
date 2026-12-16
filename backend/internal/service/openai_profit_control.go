@@ -237,7 +237,14 @@ func profitControlUnavailableGroupGate(groupID int64, pricingAt time.Time) *open
 // 只固定 pricingAt、不装门。handler 各文本入口应在选号循环前调用一次。
 func (s *OpenAIGatewayService) WithOpenAIRequestPricingContext(ctx context.Context, groupID *int64) (context.Context, time.Time) {
 	pricingAt := timezone.Now()
-	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, requestUserGroupRate{})
+	rate := requestUserGroupRate{}
+	if funding := teamUsageFundingFromContext(ctx); funding != nil && valueOrZero(groupID) == funding.scope.GroupID {
+		rate = funding.rate
+		if !funding.pricingAt.IsZero() {
+			pricingAt = funding.pricingAt
+		}
+	}
+	ctx = context.WithValue(ctx, requestUserGroupRateKey{}, rate)
 	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, (*openAIProfitControlGate)(nil))
 	ctx = context.WithValue(ctx, openAIProfitControlDisabledGroupCtxKey{}, int64(0))
 	ctx = context.WithValue(ctx, openAIPricingAtCtxKey{}, pricingAt)

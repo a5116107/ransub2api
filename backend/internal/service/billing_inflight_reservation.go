@@ -502,7 +502,15 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, 
 			rate = d.userGroupRate(ctx, apiKey.User.ID, *apiKey.GroupID, rate)
 		}
 	}
-	return computePeakAwareMultipliers(apiKey, rate, timezone.Now())
+	at := timezone.Now()
+	if apiKey != nil && apiKey.TeamID != nil {
+		if fixed := GatewayTokenRequestPricingAtFromContext(ctx); !fixed.IsZero() {
+			at = fixed
+		} else if fixed := OpenAIPricingAtFromContext(ctx); !fixed.IsZero() {
+			at = fixed
+		}
+	}
+	return computePeakAwareMultipliers(apiKey, rate, at)
 }
 
 func tokenCounts(cfg config.InflightReservationConfig, bodyBytes, maxTokens int) (int, int) {
@@ -703,7 +711,9 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		}
 	}
 	if best <= 0 {
-		logInflightUnpriced(req.Model, apiKey.GroupID)
+		if apiKey.TeamID == nil {
+			logInflightUnpriced(req.Model, apiKey.GroupID)
+		}
 		return 0, false
 	}
 	return best, true
