@@ -523,17 +523,26 @@ func TestGeminiCachedContentsCreate_UnknownAccountTargetUsesDefaultContextLimit(
 }
 
 func TestGeminiCachedContentsCreate_UnaffordableStorageDeletesUpstreamAndBillsInputOnly(t *testing.T) {
-	env := newCachedBillingEnv(t, 1, 900)
-	env.upstream.createBody = cachedBillingCreateBody(time.Now().Add(24 * time.Hour))
+	for _, tc := range []struct {
+		name                string
+		balance, multiplier float64
+	}{{"base", 1, 1}, {"account-multiplier", 150, 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newCachedBillingEnv(t, tc.balance, 900)
+			env.accounts[900].GroupRateMultiplier = &tc.multiplier
+			env.upstream.createBody = cachedBillingCreateBody(time.Now().Add(24 * time.Hour))
 
-	rec := env.create()
-	require.NotEqual(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "error")
-	require.Equal(t, 1, env.upstream.methodCalls(http.MethodDelete), "删除已创建的上游缓存，避免产生存储费")
-	require.Empty(t, env.repo.records, "不登记缓存")
-	totals := env.waitForUsage(t, 1)
-	require.Len(t, totals, 1)
-	require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice, totals[0], 1e-9, "只收已发生的缓存 token 输入费")
+			rec := env.create()
+			require.NotEqual(t, http.StatusOK, rec.Code)
+			require.Contains(t, rec.Body.String(), "error")
+			require.Equal(t, 1, env.upstream.methodCalls(http.MethodDelete), "删除上游缓存，不产生存储费")
+			require.Empty(t, env.repo.records)
+			totals := env.waitForUsage(t, 1)
+			require.Len(t, totals, 1)
+			require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice, totals[0], 1e-9)
+			require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice*tc.multiplier, env.usage.first().ActualCost, 1e-9, "只扣输入费，采购基价不受账号售价倍率影响")
+		})
+	}
 }
 
 func TestGeminiCachedContentsCreate_UnusableUpstreamResponseCleansUpWithoutRetry(t *testing.T) {
@@ -858,7 +867,10 @@ func TestReserveGeminiCachedContentCharge_UnsettledChargeHoldsSubscriptionHeadro
 		var done func()
 		var err error
 		env.serve(http.MethodPatch, "/", `{}`, nil, func(c *gin.Context) {
-			done, err = env.h.reserveGeminiCachedContentCharge(c, env.apiKey, sub, 103.5)
+			done, err = env.h.reserveGeminiCachedContentCharge(c, &service.RecordUsageInput{
+				Result: &service.ForwardResult{Model: "gemini-2.5-pro", CacheStorageTokenHours: cachedBillingTokens * 23},
+				APIKey: env.apiKey, Account: env.accounts[900], Subscription: sub,
+			}, nil)
 		})
 		return done, err
 	}
@@ -874,13 +886,21 @@ func TestReserveGeminiCachedContentCharge_UnsettledChargeHoldsSubscriptionHeadro
 }
 
 func TestGeminiCachedContentsPatch_UnaffordableExtensionRejectedBeforeUpstream(t *testing.T) {
-	env := newCachedBillingEnv(t, 1, 900)
-	env.seed(time.Now().Add(time.Hour))
+	for _, tc := range []struct {
+		name                string
+		balance, multiplier float64
+	}{{"base", 1, 1}, {"account-multiplier", 150, 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newCachedBillingEnv(t, tc.balance, 900)
+			env.accounts[900].GroupRateMultiplier = &tc.multiplier
+			env.seed(time.Now().Add(time.Hour))
 
-	rec := env.patch()
-	require.NotEqual(t, http.StatusOK, rec.Code)
-	require.Zero(t, env.upstream.methodCalls(http.MethodPatch), "余额不足以支付延长部分时不调用上游")
-	require.Empty(t, env.usage.totals())
+			rec := env.patch()
+			require.NotEqual(t, http.StatusOK, rec.Code)
+			require.Zero(t, env.upstream.methodCalls(http.MethodPatch), "余额不足以支付延长部分时不调用上游")
+			require.Empty(t, env.usage.totals())
+		})
+	}
 }
 
 // 上游对缓存不存在的响应：AI Studio 403；Vertex 缓存资源接口 404，文案含上游缓存数字 ID。

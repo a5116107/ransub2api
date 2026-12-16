@@ -307,6 +307,8 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	}
 
 	cmd := &UsageBillingCommand{
+		TeamID:             p.APIKey.TeamID,
+		FundingLeaseID:     p.APIKey.FundingLeaseID,
 		RequestID:          requestID,
 		APIKeyID:           p.APIKey.ID,
 		UserID:             p.User.ID,
@@ -317,6 +319,10 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	quoted := p.Cost.ActualCost
 	cmd.QuotedActualCost = &quoted
 	if usageLog != nil {
+		cmd.AgentPricing = usageLog.AgentPricing
+		if cmd.TeamID != nil {
+			cmd.PlatformUsageAt = usageLog.CreatedAt
+		}
 		cmd.Model = usageLog.Model
 		cmd.BillingType = usageLog.BillingType
 		cmd.InputTokens = usageLog.InputTokens
@@ -365,7 +371,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		cmd.AccountQuotaHasDailyLimit = p.Account.GetQuotaDailyLimit() > 0
 		cmd.AccountQuotaHasWeeklyLimit = p.Account.GetQuotaWeeklyLimit() > 0
 	}
-	if !p.IsSubscriptionBill && p.Platform != "" && p.Cost.ActualCost > 0 {
+	if cmd.TeamID == nil && !p.IsSubscriptionBill && p.Platform != "" && p.Cost.ActualCost > 0 {
 		cmd.PlatformQuotaPlatform = p.Platform
 		cmd.PlatformQuotaCost = p.Cost.ActualCost
 		cmd.PlatformUsageAt = time.Now().UTC()
@@ -379,10 +385,42 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 }
 
 func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (bool, error) {
+	funded := p != nil && p.APIKey.hasUsageFunding()
+	if usageLog != nil && usageLog.AgentPricing != nil && (!funded || p.APIKey.AgentPricing == nil) {
+		return false, ErrUsageBillingRequestConflict
+	}
+	if funded {
+		if deps == nil || repo == nil || usageLog == nil || p.Account == nil || p.Cost == nil || strings.TrimSpace(requestID) == "" {
+			return false, ErrServiceUnavailable
+		}
+		if err := p.APIKey.validateUsageFunding(p.User, p.IsSubscriptionBill || p.Subscription != nil, p.SimpleModeKeyRateLimitOnly); err != nil {
+			return false, err
+		}
+		if usageLog.UserID != p.User.ID || usageLog.AccountID != p.Account.ID || usageLog.APIKeyID != p.APIKey.ID ||
+			usageLog.RequestID != strings.TrimSpace(requestID) || valueOrZero(usageLog.GroupID) != valueOrZero(p.APIKey.GroupID) ||
+			!validUsageFundingAmount(p.Cost.ActualCost) {
+			return false, ErrUsageBillingRequestConflict
+		}
+		if (p.APIKey.TeamID != nil || p.APIKey.AgentPricing != nil) && (usageLog.BillingType != BillingTypeBalance || usageLog.SubscriptionID != nil) {
+			return false, ErrUsageBillingRequestConflict
+		}
+		if terms := p.APIKey.AgentPricing; terms != nil {
+			sale, err := terms.WithBaseCost(p.Cost.ActualCost)
+			if err != nil {
+				return false, err
+			}
+			if err := usageLog.applyAgentSale(sale); err != nil {
+				return false, err
+			}
+			priced, cost := *p, *p.Cost
+			cost.ActualCost = sale.CustomerCost
+			priced.Cost = &cost
+			p = &priced
+		}
+	}
 	if p == nil || deps == nil {
 		return false, nil
 	}
-
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
 	if cmd != nil {
 		p.DeductionKey = balanceNotifyDeductionKey(cmd.APIKeyID, cmd.RequestID)
@@ -463,7 +501,7 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		if p.Cost.ActualCost > 0 && p.User != nil && p.APIKey != nil && p.APIKey.GroupID != nil {
 			deps.billingCacheService.QueueUpdateSubscriptionUsage(p.User.ID, *p.APIKey.GroupID, p.Cost.ActualCost)
 		}
-	} else if p.Cost.ActualCost > 0 && p.User != nil {
+	} else if p.Cost.ActualCost > 0 && p.User != nil && (p.APIKey == nil || p.APIKey.TeamID == nil) {
 		syncBalanceCacheAfterDeduction(ctx, p, deps, result)
 	}
 
@@ -472,6 +510,10 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	}
 
 	deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
+	go notifyAccountQuota(p, deps, result) // Account quota is independent of the payer.
+	if p.APIKey != nil && p.APIKey.TeamID != nil {
+		return
+	}
 
 	// Platform quota 累加：仅在 standard（余额）模式生效；订阅模式豁免；仅对有 limit 的用户写
 	// Redis 同步写 + DB 异步持久化（flag=false 降级）或 flusher 异步刷（flag=true）:
@@ -516,7 +558,6 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 	if result == nil || !result.BalanceQueued {
 		go notifyBalanceLow(p, deps, result)
 	}
-	go notifyAccountQuota(p, deps, result)
 }
 
 func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
@@ -560,6 +601,9 @@ func notifyBalanceLow(p *postUsageBillingParams, deps *billingDeps, result *Usag
 			slog.Error("panic in notifyBalanceLow", "recover", r)
 		}
 	}()
+	if p.APIKey != nil && p.APIKey.TeamID != nil {
+		return
+	}
 	if p.IsSubscriptionBill || p.Cost.ActualCost <= 0 || p.User == nil || deps.balanceNotifyService == nil {
 		slog.Debug("notifyBalanceLow: skipped",
 			"is_subscription", p.IsSubscriptionBill,
@@ -849,6 +893,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	user := input.User
 	account := input.Account
 	subscription := input.Subscription
+	ctx, err := usageFundingContext(ctx, apiKey, user, subscription, s.cfg)
+	if err != nil {
+		return err
+	}
 	ctx = withUsagePricingPlatform(ctx, apiKey, account)
 	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
@@ -884,22 +932,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// 获取费率倍数（优先级：用户专属 > 分组默认 > 系统默认）
 	// Keep candidate fallback, response-model selection and Free Fast on one policy snapshot.
 	ctx = withModelBillingConfig(ctx, s.settingService)
-	multiplier := 1.0
-	if s.cfg != nil {
-		multiplier = s.cfg.Default.RateMultiplier
-	}
-	if apiKey.GroupID != nil && apiKey.Group != nil {
-		groupDefault := apiKey.Group.RateMultiplier
-		multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, groupDefault)
-	}
-	multiplier *= account.UserGroupRateMultiplier()
-	// token 倍率叠加高峰因子（token 计费含图片 token，图片按次倍率不受影响）。高峰因子按请求时刻现算，
-	// 不并入上面的 getUserGroupRateMultiplier，以免污染 user:group 倍率缓存。
-	pricingAt := input.PricingAt
-	if pricingAt.IsZero() {
-		pricingAt = timezone.Now()
-	}
-	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, multiplier, pricingAt)
+	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, apiKey, user, input.PricingAt, account)
 
 	// Share model-source/composite/fallback policy with quotation and cost
 	// previews instead of maintaining a second billing selection here.
@@ -1041,7 +1074,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 // recordUsageMultipliers 返回 token / 图片售价倍率（用户专属 > 分组默认 > 系统默认，token 倍率叠加高峰因子）
 // 与计价时刻；pricingAt 为零值时取当前时刻。
-func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *APIKey, user *User, pricingAt time.Time, accounts ...*Account) (float64, float64, time.Time) {
+func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *APIKey, user *User, pricingAt time.Time, account *Account) (float64, float64, time.Time) {
 	multiplier := 1.0
 	if s.cfg != nil {
 		multiplier = s.cfg.Default.RateMultiplier
@@ -1052,8 +1085,8 @@ func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *API
 			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, multiplier)
 		}
 	}
-	if len(accounts) > 0 && accounts[0] != nil {
-		multiplier *= accounts[0].UserGroupRateMultiplier()
+	if account != nil {
+		multiplier *= account.UserGroupRateMultiplier()
 	}
 	// 高峰因子按请求时刻现算，不并入 getUserGroupRateMultiplier，以免污染 user:group 倍率缓存。
 	if pricingAt.IsZero() {
@@ -1131,19 +1164,31 @@ func (s *GatewayService) CacheStoragePriced(ctx context.Context, input *RecordUs
 }
 
 // QuoteUsageCost 按与 RecordUsage 相同的倍率、计费模型与定价计算 input.Result 的应付金额（倍率后 USD），不记录也不扣费。
-func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageInput) float64 {
+func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageInput) (float64, error) {
 	ctx = withModelBillingConfig(ctx, s.settingService)
 	user := input.User
 	if user == nil {
 		user = input.APIKey.User
 	}
+	ctx, err := usageFundingContext(ctx, input.APIKey, user, input.Subscription, s.cfg)
+	if err != nil {
+		return 0, err
+	}
+	ctx = withUsagePricingPlatform(ctx, input.APIKey, input.Account)
 	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, input.APIKey, user, input.PricingAt, input.Account)
 	billingModel := s.recordUsageBillingModel(ctx, input.APIKey, input.Result, input.ChannelUsageFields)
 	cost := s.calculateRecordUsageCost(ctx, input.Result, input.APIKey, billingModel, multiplier, imageMultiplier, pricingAt)
 	if cost == nil {
-		return 0
+		return 0, ErrServiceUnavailable
 	}
-	return cost.ActualCost
+	if terms := input.APIKey.AgentPricing; terms != nil {
+		priced, err := terms.WithBaseCost(cost.ActualCost)
+		return priced.CustomerCost, err
+	}
+	if input.APIKey.hasUsageFunding() && !validUsageFundingAmount(cost.ActualCost) {
+		return 0, ErrUsageBillingRequestConflict
+	}
+	return QuantizeUsageBillingAmount(cost.ActualCost), nil
 }
 
 // addCacheStorageToAccountStatsCost 把显式缓存存储费按官方价叠加到账号统计成本。

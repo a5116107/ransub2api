@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -335,4 +336,147 @@ func TestUsageFundingConcurrentTeamSubsiteReplay(t *testing.T) {
 	require.Equal(t, "19.99999976", balance)
 	require.Equal(t, "0.00000008", commission)
 	require.Equal(t, [6]int{2, 2, 8, 8, 8, 0}, counts)
+}
+
+// TestUsageFundingGatewayToLedger exercises the quote and store boundaries with
+// admitted snapshots, without forwarding to a model or enabling team admission.
+func TestUsageFundingGatewayToLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name, platform, model string
+		total                 float64
+		journal               bool
+	}{
+		{"openai-direct", service.PlatformOpenAI, "gpt-5.2", .00455, false},
+		{"messages-journal", service.PlatformAnthropic, "claude-sonnet-4", .006, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			repo, seed, _, client := durableBillingFixture(t)
+			db := repo.db
+			user := &service.User{ID: seed.UserID, Balance: 100}
+			agent := mustCreateUser(t, client, &service.User{Email: "gateway-agent@example.invalid", PasswordHash: "fixture"})
+			group := mustCreateGroup(t, client, &service.Group{Name: "gateway-sale", Platform: tc.platform, RateMultiplier: 3})
+			saleFactor, procurementFactor := 2.0, 2.0
+			account := mustCreateAccount(t, client, &service.Account{
+				Name: "gateway-funded-account", Platform: tc.platform, Type: service.AccountTypeAPIKey,
+				GroupRateMultiplier: &saleFactor, RateMultiplier: &procurementFactor,
+				Extra: map[string]any{"quota_limit": 100.0},
+			})
+			team, keyID := fundingTeam(t, repo, user.ID)
+			key := &service.APIKey{ID: keyID, UserID: user.ID, User: user, GroupID: &group.ID, Group: group, TeamID: &team,
+				Quota: 10, RateLimit5h: 20, FundingLeaseID: "lease:" + seed.RequestID,
+				AgentPricing: &service.AgentBillingSnapshot{AgentUserID: agent.ID, GroupID: group.ID,
+					CustomerRateMultiplier: .5, PurchaseMultiplier: .5, SellMultiplier: 1.5},
+			}
+			_, err := db.ExecContext(ctx, "UPDATE api_keys SET group_id=$1,quota=$2,rate_limit_5h=$3 WHERE id=$4", group.ID, key.Quota, key.RateLimit5h, keyID)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, "INSERT INTO team_request_leases(id,team_id,user_id,api_key_id,reserved_amount) VALUES($1,$2,$3,$4,.10)", key.FundingLeaseID, team, user.ID, keyID)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, "INSERT INTO user_platform_quotas(user_id,platform,daily_limit_usd) VALUES($1,$2,100)", user.ID, tc.platform)
+			require.NoError(t, err)
+			rates := NewUserGroupRateRepository(db)
+			current := 6.0
+			require.NoError(t, rates.SyncUserGroupRates(ctx, user.ID, map[int64]*float64{group.ID: &current}))
+
+			var ledger service.UsageBillingRepository = repo
+			repo.EnableBalanceMerge(service.BalanceMergeScope{All: true})
+			if tc.journal {
+				// Drop only the synchronous ApplyUsage interface. All journal
+				// methods still exercise the same live PostgreSQL repository.
+				ledger = struct {
+					service.UsageBillingRepository
+					service.DurableUsageBillingRepository
+				}{repo, repo}
+			}
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			cfg.Runtime.Role = config.RuntimeRoleGateway
+			cfg.Default.RateMultiplier = 1
+			users, groups, keyRepo := NewUserRepository(client, db), NewGroupRepository(client, db), NewAPIKeyRepository(client, db)
+			limits := NewUserPlatformQuotaServiceAdapter(NewUserPlatformQuotaRepository(client))
+			keys := service.NewAPIKeyService(keyRepo, users, groups, nil, rates, nil, cfg)
+			pricing := service.NewBillingService(cfg, nil)
+			redis, _ := sharedConcurrencyRedisClients(t, 1)
+			redisCache := NewBillingCache(redis[0])
+			require.NoError(t, redisCache.SetUserBalance(ctx, user.ID, 100))
+			cache := service.NewBillingCacheService(redisCache, users, nil, keyRepo, nil, rates, cfg, limits)
+			t.Cleanup(cache.Stop)
+			usage := NewUsageLogRepository(client, db)
+			deferred := &service.DeferredService{}
+			at := time.Now()
+			var record func() error
+			wantSale := service.QuantizeUsageBillingAmount(tc.total * 1.5)
+			if tc.platform == service.PlatformOpenAI {
+				svc := service.NewOpenAIGatewayService(nil, nil, usage, ledger, users, nil, rates, nil, cfg, nil, nil, pricing, nil, cache, nil, deferred, nil, nil, nil, nil, nil, nil, limits)
+				t.Cleanup(svc.StopOpenAICodexTicketHarvester)
+				t.Cleanup(svc.CloseOpenAIWSPool)
+				record = func() error {
+					return svc.RecordUsage(ctx, &service.OpenAIRecordUsageInput{Result: &service.OpenAIForwardResult{
+						Model: tc.model, RequestID: seed.RequestID, Usage: service.OpenAIUsage{InputTokens: 1000, OutputTokens: 200},
+					}, Account: account, User: user, APIKey: key, APIKeyService: keys, PricingAt: at, QuotaPlatform: tc.platform})
+				}
+			} else {
+				svc := service.NewGatewayService(nil, groups, usage, ledger, users, nil, rates, nil, cfg, nil, nil,
+					pricing, nil, cache, nil, nil, deferred, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, limits)
+				input := &service.RecordUsageInput{Result: &service.ForwardResult{
+					Model: tc.model, RequestID: seed.RequestID, Usage: service.ClaudeUsage{InputTokens: 1000, OutputTokens: 200},
+				}, Account: account, User: user, APIKey: key, APIKeyService: keys, PricingAt: at, QuotaPlatform: tc.platform}
+				quote, err := svc.QuoteUsageCost(ctx, input)
+				require.NoError(t, err)
+				require.Equal(t, wantSale, quote)
+				record = func() error { return svc.RecordUsage(ctx, input) }
+			}
+			require.NoError(t, record())
+			changed := 9.0
+			require.NoError(t, rates.SyncUserGroupRates(ctx, user.ID, map[int64]*float64{group.ID: &changed}))
+			require.NoError(t, record(), "replay uses the admitted rate and the same funding identity")
+			cache.Stop() // Check Redis only after any async finalizers have drained.
+			cached, err := redisCache.GetUserBalance(ctx, user.ID)
+			require.NoError(t, err)
+			require.Equal(t, 100.0, cached)
+
+			var personal, teamBalance, memberUsage, daily, monthly, keyQuota, keyWindow, accountQuota float64
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT u.balance,t.balance,m.quota_used,t.daily_usage_usd,t.monthly_usage_usd,
+				k.quota_used,k.usage_5h,(a.extra->>'quota_used')::numeric
+				FROM teams t JOIN team_members m ON m.team_id=t.id JOIN users u ON u.id=m.user_id
+				JOIN api_keys k ON k.id=$2 JOIN accounts a ON a.id=$3 WHERE t.id=$1 AND u.id=$4`,
+				team, keyID, account.ID, user.ID).Scan(&personal, &teamBalance, &memberUsage, &daily, &monthly, &keyQuota, &keyWindow, &accountQuota))
+			require.Equal(t, 100.0, personal)
+			require.Equal(t, service.QuantizeUsageBillingAmount(20-wantSale), teamBalance)
+			require.Equal(t, []float64{wantSale, wantSale, wantSale, wantSale, wantSale}, []float64{memberUsage, daily, monthly, keyQuota, keyWindow})
+			require.Equal(t, tc.total*2, accountQuota)
+			personalPlatform, err := limits.GetByUserPlatform(ctx, user.ID, tc.platform)
+			require.NoError(t, err)
+			require.Zero(t, personalPlatform.DailyUsageUSD)
+			require.Zero(t, personalPlatform.WeeklyUsageUSD)
+			require.Zero(t, personalPlatform.MonthlyUsageUSD)
+
+			var billedTeam, billedGroup, billedAccount int64
+			var total, actual, multiplier, quote, debit, purchase, commission float64
+			var noPersonalDebit bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT q.debited_team_id,l.group_id,l.account_id,l.total_cost,l.actual_cost,l.rate_multiplier,
+				q.quoted_actual_cost,q.wallet_debit,q.debited_user_id IS NULL,a.purchase_amount,a.commission_amount
+				FROM usage_billing_quotes q JOIN usage_logs l USING(request_id,api_key_id)
+				JOIN agent_usage_settlements a USING(request_id,api_key_id)
+				WHERE q.request_id=$1 AND q.api_key_id=$2 AND a.agent_user_id=$3`, seed.RequestID, keyID, agent.ID).
+				Scan(&billedTeam, &billedGroup, &billedAccount, &total, &actual, &multiplier, &quote, &debit, &noPersonalDebit, &purchase, &commission))
+			require.Equal(t, []int64{team, group.ID, account.ID}, []int64{billedTeam, billedGroup, billedAccount})
+			require.Equal(t, []float64{tc.total, wantSale, 1.5, wantSale, wantSale}, []float64{total, actual, multiplier, quote, debit})
+			require.Equal(t, service.QuantizeUsageBillingAmount(tc.total*.5), purchase)
+			require.Equal(t, tc.total, commission)
+			require.True(t, noPersonalDebit)
+
+			var rows, commissions, leases, queued, requests, inputs, outputs int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM usage_logs),
+				(SELECT count(*) FROM agent_usage_settlements),(SELECT count(*) FROM team_request_leases),
+				(SELECT count(*) FROM billing_balance_pending),requests,input_tokens,output_tokens
+				FROM team_usage_daily WHERE team_id=$1 AND user_id=$2`, team, user.ID).
+				Scan(&rows, &commissions, &leases, &queued, &requests, &inputs, &outputs))
+			require.Equal(t, []int{1, 1, 0, 0, 1, 1000, 200}, []int{rows, commissions, leases, queued, requests, inputs, outputs})
+			if tc.journal {
+				var version int
+				require.NoError(t, db.QueryRowContext(ctx, "SELECT schema_version FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2", seed.RequestID, keyID).Scan(&version))
+				require.Equal(t, 2, version)
+			}
+		})
+	}
 }

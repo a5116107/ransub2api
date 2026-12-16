@@ -178,6 +178,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	user := input.User
 	account := input.Account
 	subscription := input.Subscription
+	ctx, err := usageFundingContext(ctx, apiKey, user, subscription, s.cfg)
+	if err != nil {
+		return err
+	}
 	ctx = withUsagePricingPlatform(ctx, apiKey, account)
 	billingAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 	if err != nil {

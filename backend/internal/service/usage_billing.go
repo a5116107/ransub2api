@@ -16,7 +16,7 @@ import (
 var ErrUsageBillingRequestIDRequired = errors.New("usage billing request_id is required")
 var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerprint conflict")
 
-// AgentBillingSnapshot freezes customer and reseller amounts at admission.
+// AgentBillingSnapshot carries admitted price terms and their settled amounts.
 type AgentBillingSnapshot struct {
 	SubsiteID              *int64  `json:"subsite_id,omitempty"`
 	AgentUserID            int64   `json:"agent_user_id"`

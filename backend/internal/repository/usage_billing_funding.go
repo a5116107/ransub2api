@@ -4,13 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"math"
-	"reflect"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
-	"github.com/shopspring/decimal"
 )
 
 func hasUsageFunding(c *service.UsageBillingCommand) bool {
@@ -21,7 +19,7 @@ func hasUsageFunding(c *service.UsageBillingCommand) bool {
 // evidence for an agent payment. Do not resolve current rates on recovery.
 func prepareUsageFunding(c *service.UsageBillingCommand, usage *service.UsageLog) error {
 	a := c.AgentPricing
-	if usage != nil && (a != nil || usage.AgentPricing != nil) && !reflect.DeepEqual(a, usage.AgentPricing) {
+	if usage != nil && !a.Equal(usage.AgentPricing) {
 		return service.ErrUsageBillingRequestConflict
 	}
 	if !hasUsageFunding(c) {
@@ -48,21 +46,9 @@ func prepareUsageFunding(c *service.UsageBillingCommand, usage *service.UsageLog
 	if a == nil {
 		return nil
 	}
-	if a.AgentUserID <= 0 || a.AgentUserID == c.UserID || a.GroupID <= 0 || (a.SubsiteID != nil && *a.SubsiteID <= 0) ||
-		a.CustomerCost != c.BalanceCost || a.PurchaseMultiplier > a.SellMultiplier || a.SellMultiplier > 100 ||
+	priced, err := a.WithBaseCost(a.BaseCost)
+	if err != nil || !a.Equal(&priced) || a.AgentUserID == c.UserID || a.CustomerCost != c.BalanceCost ||
 		(usage != nil && (usage.GroupID == nil || *usage.GroupID != a.GroupID)) {
-		return service.ErrUsageBillingRequestConflict
-	}
-	for _, v := range []float64{a.PurchaseMultiplier, a.SellMultiplier, a.CustomerRateMultiplier, a.BaseCost, a.PurchaseAmount, a.CommissionAmount} {
-		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-			return service.ErrUsageBillingRequestConflict
-		}
-	}
-	base := decimal.NewFromFloat(a.BaseCost)
-	purchase := base.Mul(decimal.NewFromFloat(a.PurchaseMultiplier)).Round(service.UsageBillingMonetaryScale)
-	customer := base.Mul(decimal.NewFromFloat(a.SellMultiplier)).Round(service.UsageBillingMonetaryScale)
-	if !base.Equal(base.Round(service.UsageBillingMonetaryScale)) || !purchase.Equal(decimal.NewFromFloat(a.PurchaseAmount)) ||
-		!customer.Equal(decimal.NewFromFloat(a.CustomerCost)) || !customer.Sub(purchase).Equal(decimal.NewFromFloat(a.CommissionAmount)) {
 		return service.ErrUsageBillingRequestConflict
 	}
 	return nil
