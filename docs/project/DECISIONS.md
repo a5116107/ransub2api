@@ -8038,3 +8038,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 ### 2026-12-16 U7–10 主站邮箱与分享链接邀请
 - 从 `910579faa` 继续，沿用 416，新增可选 JWT 预览和登录接受。资料更新也会写邮箱身份的验证时间（`ensureEmailAuthIdentityWithClient`），故邮箱直邀按当前主站邮箱和凭证共同校验，由邀请人交付凭证。用户 ID 直邀仍仅用站内 ID，分享链接不绑定收件人。接受在团队锁内检查次数、成员、离队历史、容量和邀请人，入队同时清理该成员其余直邀。已验证两人争最后一次、账务回归、故障回滚、满员重试、跨站、降权与离队后旧链接失效。
 - `go test -race -p 2 -tags unit,integration ./internal/repository ./internal/server/routes` 定向 8+5 项通过。`TestTeamInvitationHTTP (6.52s)`、`TestTeamManagementHTTP (8.87s)`、`TestTeamUsageFundingHTTP (38.49s)`。两包 105.654s、1.611s。六包 vet 退出 0。隔离容器已回收。用户界面、实际邮件投递与生产未验证。
+
+### 2026-12-16 U7–10 主站团队所有权转让
+- 接续 `1fd8bc185`，沿固定上游的独立转让接口。口令验证后在事务中复核账号与二次验证状态。只有当前会话可以复用 15 分钟内的验证授权。创建与转让共享接收人名额锁，在获取锁后的新语句内核对十队上限。归属、成员与邀请一并更新。批次的 Key 可为空，直接团队归属和 Key 归属均须核对。余额、冻结、在途预留、未结清事件或未结束批次存在时保留原所有者。移除 TOTP 密钥前缀调试日志，转让与邀请敏感正文不入审计。
+- 本机 Wire 用 Go 1.26 构建，项目要求 1.27。用 `go run github.com/google/wire/cmd/wire@v0.7.0 ./cmd/server` 更新一处构造器，依赖文件无变更。`go test -race -p 2 -tags unit,integration` 定向通过 repository 10、routes 5、middleware 10、service 3。转让 HTTP 5.44s（含主动触发最终写入约束并检查回滚），并发 10.12s，团队计费 HTTP 54.67s。七包 vet 退出 0。隔离 PG/Redis 已回收。无真实媒体请求，无生产变更。
+- 残留检查同时清除首次绑定中的前缀日志和仅用于调试的重复解密。测试改用真实绑定与会话验证服务。重跑团队管理、邀请、转让、并发及四项验证方式用例通过，repository 34.997s、service 3.730s，七包 vet 退出 0。

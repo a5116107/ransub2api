@@ -65,7 +65,7 @@ func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64
 	if err := req.Validate(uid); err != nil {
 		return nil, err
 	}
-	tx, err := r.begin(ctx, uid, false)
+	tx, err := r.begin(ctx, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64
 }
 
 func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64, page, size int) ([]service.TeamInvitation, int64, error) {
-	tx, err := r.begin(ctx, uid, false)
+	tx, err := r.begin(ctx, uid)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -165,7 +165,7 @@ func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64,
 }
 
 func (r *teamRepository) CloseInvitation(ctx context.Context, uid, teamID, id int64) error {
-	tx, err := r.begin(ctx, uid, false)
+	tx, err := r.begin(ctx, uid)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func (r *teamRepository) PreviewInvitation(ctx context.Context, viewerID int64, 
 	if viewerID == 0 {
 		tx, err = r.beginTeamsEnabled(ctx)
 	} else {
-		tx, err = r.begin(ctx, viewerID, false)
+		tx, err = r.begin(ctx, viewerID)
 	}
 	if err != nil {
 		return nil, err
@@ -247,7 +247,7 @@ func (r *teamRepository) AcceptInvitation(ctx context.Context, uid int64, claim 
 	} else if claim.ID < 0 || claim.Token != "" {
 		return nil, service.ErrTeamInvitationInvalid
 	}
-	tx, err := r.begin(ctx, uid, false)
+	tx, err := r.begin(ctx, uid)
 	if err != nil {
 		return nil, err
 	}

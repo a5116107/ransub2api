@@ -12,9 +12,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type TeamHandler struct{ teams service.TeamRepository }
+type TeamHandler struct {
+	teams service.TeamRepository
+	users *service.UserService
+	totp  *service.TotpService
+}
 
-func NewTeamHandler(teams service.TeamRepository) *TeamHandler { return &TeamHandler{teams} }
+func NewTeamHandler(teams service.TeamRepository, users *service.UserService, totp *service.TotpService) *TeamHandler {
+	return &TeamHandler{teams: teams, users: users, totp: totp}
+}
 
 func (h *TeamHandler) ListMyTeams(c *gin.Context) {
 	userID, ok := teamActor(c)
@@ -164,6 +170,71 @@ func (h *TeamHandler) RemoveMember(c *gin.Context) {
 	}
 	if !response.ErrorFrom(c, h.teams.RemoveMember(c.Request.Context(), uid, id, target)) {
 		response.Success(c, gin.H{"message": message})
+	}
+}
+
+func (h *TeamHandler) TransferOwnership(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		TargetUserID int64  `json:"target_user_id"`
+		Password     string `json:"password"`
+		Verification struct {
+			Method   string `json:"method"`
+			Password string `json:"password"`
+			Code     string `json:"code"`
+		} `json:"verification"`
+	}
+	if !decodeTeamSettings(c, &req) {
+		return
+	}
+	if req.TargetUserID <= 0 || req.TargetUserID == uid {
+		response.ErrorFrom(c, service.ErrTeamInvalidInput)
+		return
+	}
+	ctx := c.Request.Context()
+	user, err := h.users.GetByID(ctx, uid)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	if req.Verification.Password != "" {
+		req.Password = req.Verification.Password
+	}
+	if req.Password == "" || !user.CheckPassword(req.Password) {
+		response.Unauthorized(c, "Password verification required")
+		return
+	}
+	if user.TotpEnabled {
+		if h.totp == nil {
+			response.ErrorFrom(c, service.ErrServiceUnavailable)
+			return
+		}
+		granted := false
+		if sid := c.GetString(middleware.ContextKeySessionID); sid != "" {
+			granted, err = h.totp.HasStepUpGrant(ctx, uid, sid)
+			if response.ErrorFrom(c, err) {
+				return
+			}
+		}
+		if !granted {
+			if req.Verification.Code == "" {
+				response.Forbidden(c, "Two-factor verification required")
+				return
+			}
+			if response.ErrorFrom(c, h.totp.VerifyCode(ctx, uid, req.Verification.Code)) {
+				return
+			}
+		}
+	}
+	d, err := h.teams.TransferOwnership(ctx, user, id, req.TargetUserID)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, d)
 	}
 }
 

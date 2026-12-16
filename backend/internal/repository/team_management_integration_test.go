@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -19,12 +20,16 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type teamHTTPFixture struct {
 	repository.TeamFundingHTTPFixture
 	teams   service.TeamRepository
+	auth    *service.AuthService
+	factors *service.TotpService
 	token   func(int64) string
 	call    func(string, string, string, string, int) string
 	newUser func(string) int64
@@ -42,11 +47,16 @@ func newTeamHTTPFixture(t *testing.T) teamHTTPFixture {
 	cfg.JWT.ExpireHour = 1
 	auth := service.NewAuthService(f.Client, users, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	userService := service.NewUserService(users, settings, nil, nil)
+	cfg.Totp.EncryptionKey = fmt.Sprintf("%x", sha256.Sum256([]byte(uuid.NewString())))
+	encryptor, err := repository.NewAESEncryptor(cfg)
+	require.NoError(t, err)
+	cache := repository.NewTotpCache(f.Redis)
+	factors := service.NewTotpService(users, encryptor, cache, service.NewSettingService(settings, cfg), nil, nil)
 	jwt := middleware.NewJWTAuthMiddleware(auth, userService, nil, nil)
 	optionalJWT := middleware.NewOptionalJWTAuthMiddleware(auth, userService, nil, nil)
 	r := gin.New()
 	teams := repository.NewTeamRepository(f.DB)
-	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
+	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams, userService, factors)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
 	token := func(id int64) string {
 		u, err := users.GetByID(ctx, id)
 		require.NoError(t, err)
@@ -75,7 +85,8 @@ func newTeamHTTPFixture(t *testing.T) teamHTTPFixture {
 		return id
 	}
 	exec := func(q string, args ...any) { _, err := f.DB.ExecContext(ctx, q, args...); require.NoError(t, err) }
-	return teamHTTPFixture{f, teams, token, call, newUser, exec}
+	return teamHTTPFixture{TeamFundingHTTPFixture: f, teams: teams, auth: auth, factors: factors,
+		token: token, call: call, newUser: newUser, exec: exec}
 }
 
 func TestTeamManagementHTTP(t *testing.T) {
@@ -387,7 +398,7 @@ func TestTeamManagementHTTP(t *testing.T) {
 	require.NoError(t, store.ReleaseTeamUsageFunding(ctx, second))
 	_, err = store.ReserveTeamUsageFunding(ctx, second, .01)
 	require.ErrorIs(t, err, service.ErrTeamFundingForbidden)
-	// One slot left. Both writers must count after acquiring the user lock.
+	// One slot left. Both writers must count after acquiring the ownership lock.
 	exec(`INSERT INTO teams(owner_user_id,name) SELECT $1,'existing' FROM generate_series(1,7)`, f.UserID)
 	results := make(chan error, 2)
 	for range 2 {
@@ -565,4 +576,160 @@ func TestTeamInvitationHTTP(t *testing.T) {
 	f.call(target, "GET", "/invitations/preview?token="+elevated.Token, "", 403)
 	claim(target, elevated, 403)
 	revoke(owner, elevated, 200)
+}
+
+func TestTeamOwnershipHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	target := f.newUser("recipient@fixture.example")
+	outsider := f.newUser("outsider@fixture.example")
+	password := uuid.NewString()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	require.NoError(t, err)
+	f.exec(`UPDATE users SET password_hash=$1 WHERE id IN ($2,$3)`, string(hash), f.UserID, target)
+	owner, member := f.token(f.UserID), f.token(target)
+	teamPath := fmt.Sprintf("/%d", f.TeamID)
+	path := teamPath + "/transfer-ownership"
+	body := func(id int64) string { return fmt.Sprintf(`{"target_user_id":%d,"password":%q}`, id, password) }
+	transfer := func(want int) string { t.Helper(); return f.call(owner, "POST", path, body(target), want) }
+	f.call("", "POST", path, body(target), 401)
+	f.call(owner, "POST", path, body(f.UserID), 400)
+	f.call(owner, "POST", path, fmt.Sprintf(`{"target_user_id":%d,"password":"wrong"}`, target), 401)
+	transfer(403)
+	f.exec(`INSERT INTO team_members(team_id,user_id,quota_used,quota_limit) VALUES($1,$2,1,5)`, f.TeamID, target)
+	f.call(member, "POST", path, body(f.UserID), 403)
+	f.exec(`UPDATE team_members SET status='suspended' WHERE user_id=$1`, target)
+	transfer(403)
+	f.exec(`UPDATE team_members SET status='active' WHERE user_id=$1`, target)
+	f.exec(`WITH site AS (INSERT INTO subsites(owner_user_id,site_name) VALUES($1,'transfer-site') RETURNING id) UPDATE users SET subsite_id=site.id FROM site WHERE users.id=$2`, f.UserID, target)
+	transfer(403)
+	f.exec(`UPDATE users SET subsite_id=NULL WHERE id=$1`, target)
+	busy := func() { t.Helper(); require.Contains(t, transfer(409), "TEAM_TRANSFER_BUSY") }
+	busy()
+	f.exec(`UPDATE teams SET balance=0,frozen_balance=1 WHERE id=$1`, f.TeamID)
+	busy()
+	f.exec(`UPDATE teams SET frozen_balance=0 WHERE id=$1`, f.TeamID)
+	f.exec(`INSERT INTO team_request_leases(id,team_id,user_id,api_key_id) VALUES('transfer',$1,$2,$3)`, f.TeamID, f.UserID, f.KeyID)
+	busy()
+	f.exec(`DELETE FROM team_request_leases WHERE id='transfer'`)
+	f.exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at) VALUES('transfer',$1,'test',2,'{}',now())`, f.KeyID)
+	for _, state := range []string{"pending", "applied", "blocked"} {
+		f.exec(`UPDATE usage_billing_events SET state=$1 WHERE request_id='transfer'`, state)
+		busy()
+	}
+	f.exec(`UPDATE usage_billing_events SET state='complete' WHERE request_id='transfer'`)
+	// Local accounting rows only. Neither a keyless job nor a legacy key-only
+	// hold may be overlooked when ownership changes.
+	f.exec(`INSERT INTO batch_image_jobs(batch_id,user_id,team_id,provider,model,item_count) VALUES('transfer',$1,$2,'fixture','fixture',1)`, f.UserID, f.TeamID)
+	busy()
+	f.exec(`UPDATE batch_image_jobs SET status='cancelled' WHERE batch_id='transfer'`)
+	f.exec(`INSERT INTO batch_image_money_holds(batch_id,user_id,api_key_id,hold_amount,state) VALUES('transfer',$1,$2,1,'held')`, f.UserID, f.KeyID)
+	busy()
+	f.exec(`UPDATE batch_image_money_holds SET state='released' WHERE batch_id='transfer'`)
+	f.exec(`INSERT INTO teams(owner_user_id,name) SELECT $1,'full' FROM generate_series(1,10)`, target)
+	require.Contains(t, transfer(403), "TEAM_LIMIT_REACHED")
+	f.exec(`UPDATE teams SET deleted_at=now() WHERE owner_user_id=$1`, target)
+	invites := teamPath + "/invitations"
+	f.call(owner, "POST", invites, fmt.Sprintf(`{"role":"admin","invitee_user_id":%d}`, outsider), 200)
+	invited := f.newUser("next-member@fixture.example")
+	f.call(owner, "POST", invites, fmt.Sprintf(`{"invitee_user_id":%d}`, invited), 200)
+	check := func(wantOwner int64, oldRole, newRole, invite string) {
+		t.Helper()
+		var matches bool
+		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT t.owner_user_id=$2 AND a.role=$3 AND b.role=$4 AND i.status=$5 AND
+ b.quota_used=1 AND b.quota_limit=5 AND t.balance=0 AND t.frozen_balance=0 AND k.status='active' AND k.team_id=t.id AND k.user_id=a.user_id
+ FROM teams t JOIN team_members a ON a.team_id=t.id AND a.user_id=$6 JOIN team_members b ON b.team_id=t.id AND b.user_id=$7
+ JOIN team_invitations i ON i.team_id=t.id AND i.role='admin' JOIN api_keys k ON k.id=$8 WHERE t.id=$1`, f.TeamID, wantOwner, oldRole, newRole, invite, f.UserID, target, f.KeyID).Scan(&matches))
+		require.True(t, matches)
+	}
+	f.exec(`ALTER TABLE teams ADD CONSTRAINT team_transfer_failure CHECK (name <> 'billing-team') NOT VALID`)
+	transfer(500)
+	f.exec(`ALTER TABLE teams DROP CONSTRAINT team_transfer_failure`)
+	check(f.UserID, "owner", "member", "pending")
+	users := repository.NewUserRepository(f.Client, f.DB)
+	actor, err := users.GetByID(ctx, f.UserID)
+	require.NoError(t, err)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyTotpEnabled, "true"))
+	require.NoError(t, settings.Set(ctx, service.SettingKeyEmailVerifyEnabled, "false"))
+	setup, err := f.factors.InitiateSetup(ctx, f.UserID, "", password)
+	require.NoError(t, err)
+	generateCode := func() string {
+		t.Helper()
+		code, err := totp.GenerateCode(setup.Secret, time.Now())
+		require.NoError(t, err)
+		return code
+	}
+	require.NoError(t, f.factors.CompleteSetup(ctx, f.UserID, generateCode(), setup.SetupToken))
+	_, err = f.teams.TransferOwnership(ctx, actor, f.TeamID, target)
+	require.ErrorIs(t, err, service.ErrTeamForbidden)
+	transfer(403)
+	verified := func(code string) string {
+		return fmt.Sprintf(`{"target_user_id":%d,"verification":{"method":"totp","password":%q,"code":%q}}`, target, password, code)
+	}
+	require.Contains(t, f.call(owner, "POST", path, verified("invalid"), 400), "TOTP_INVALID_CODE")
+	claims, err := f.auth.ValidateToken(owner)
+	require.NoError(t, err)
+	require.NotEmpty(t, claims.SessionID)
+	_, err = f.factors.VerifyStepUp(ctx, f.UserID, claims.SessionID, generateCode())
+	require.NoError(t, err)
+	other := f.token(f.UserID)
+	f.call(other, "POST", path, body(target), 403)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
+	require.Contains(t, transfer(403), "TEAMS_DISABLED")
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	require.Contains(t, transfer(200), `"my_role":"admin"`)
+	check(target, "admin", "owner", "revoked")
+	f.call(owner, "PATCH", teamPath, `{"max_members":25}`, 403)
+	require.Contains(t, f.call(member, "PATCH", teamPath, `{"max_members":25}`, 200), `"my_role":"owner"`)
+	var inviteID int64
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT id FROM team_invitations WHERE team_id=$1 AND invitee_user_id=$2`, f.TeamID, invited).Scan(&inviteID))
+	f.call(f.token(invited), "POST", fmt.Sprintf("/invitations/%d/accept", inviteID), "", 200)
+	// The former owner can receive the team back as an administrator. A
+	// second session with no grant must supply its own valid second factor.
+	f.call(member, "POST", path, body(f.UserID), 200)
+	f.call(other, "POST", path, verified(generateCode()), 200)
+	check(target, "admin", "owner", "revoked")
+}
+
+func TestTeamOwnershipConcurrency(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	require.NoError(t, repository.NewSettingRepository(f.Client).Set(ctx, "teams_enabled", "true"))
+	actor, err := repository.NewUserRepository(f.Client, f.DB).GetByID(ctx, f.UserID)
+	require.NoError(t, err)
+	first, second := f.newUser("first@fixture.example"), f.newUser("second@fixture.example")
+	f.exec(`UPDATE teams SET balance=0 WHERE id=$1`, f.TeamID)
+	f.exec(`INSERT INTO team_members(team_id,user_id) VALUES($1,$2),($1,$3)`, f.TeamID, first, second)
+	results := make(chan error, 2)
+	for _, id := range []int64{first, second} {
+		go func() { _, err := f.teams.TransferOwnership(ctx, actor, f.TeamID, id); results <- err }()
+	}
+	expectOne := func(other error) {
+		t.Helper()
+		a, b := <-results, <-results
+		if a != nil {
+			a, b = b, a
+		}
+		require.NoError(t, a)
+		require.ErrorIs(t, b, other)
+	}
+	expectOne(service.ErrTeamForbidden)
+	// A transfer and creation compete for the same last slot.
+	name := "next"
+	team, err := f.teams.CreateTeam(ctx, f.UserID, service.TeamSettings{Name: &name})
+	require.NoError(t, err)
+	recipient := f.newUser("last-slot@fixture.example")
+	f.exec(`INSERT INTO team_members(team_id,user_id) VALUES($1,$2)`, team.ID, recipient)
+	f.exec(`INSERT INTO teams(owner_user_id,name) SELECT $1,'existing' FROM generate_series(1,9)`, recipient)
+	go func() { _, err := f.teams.TransferOwnership(ctx, actor, team.ID, recipient); results <- err }()
+	go func() {
+		_, err := f.teams.CreateTeam(ctx, recipient, service.TeamSettings{Name: &name})
+		results <- err
+	}()
+	expectOne(service.ErrTeamLimitReached)
+	var count int
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM teams WHERE owner_user_id=$1`, recipient).Scan(&count))
+	require.Equal(t, 10, count)
 }

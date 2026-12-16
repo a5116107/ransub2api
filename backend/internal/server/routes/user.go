@@ -47,6 +47,7 @@ func RegisterUserRoutes(
 		teams.POST("/:id/members/:user_id/reset-quota", panelRateLimiter.Heavy(), h.Team.UpdateMember)
 		teams.DELETE("/:id/members/:user_id", panelRateLimiter.Heavy(), h.Team.RemoveMember)
 		teams.POST("/:id/leave", panelRateLimiter.Heavy(), h.Team.RemoveMember)
+		teams.POST("/:id/transfer-ownership", panelRateLimiter.Heavy(), h.Team.TransferOwnership)
 	}
 	if h.QQBot != nil {
 		bot := authenticated.Group("/user/qqbot")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -373,4 +374,38 @@ func TestIPAuditRecoveryOperatorAuditsWithoutRequestBody(t *testing.T) {
 	require.Equal(t, "anonymous_api", repository.logs[0].Extra["source"])
 	require.Equal(t, "operator_review", repository.logs[0].Extra["reason_code"])
 	require.Equal(t, "released", repository.logs[0].Extra["result"])
+}
+
+func TestTeamSensitiveAuditBodiesOmitted(t *testing.T) {
+	repo := &auditCaptureRepository{}
+	audit := service.NewAuditLogService(repo, nil)
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set(string(ContextKeyUser), AuthSubject{UserID: 17}); c.Next() }, gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+	const body = `{"verification":{"password":"fixture","code":"fixture"},"token":"fixture","invitee_email":"fixture@example.org"}`
+	routes := []string{"/:id/transfer-ownership", "/:id/invitations", "/invitations/accept"}
+	audit.Start()
+	for _, path := range routes {
+		route := "/api/v1/teams" + path
+		router.POST(route, func(c *gin.Context) {
+			raw, err := io.ReadAll(c.Request.Body)
+			if err != nil || string(raw) != body {
+				c.Status(http.StatusBadRequest)
+				return
+			}
+			c.Status(http.StatusOK)
+		})
+		req := httptest.NewRequest(http.MethodPost, strings.ReplaceAll(route, ":id", "42"), strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("handler did not receive body for %s", route)
+		}
+	}
+	audit.Stop()
+	require.Len(t, repo.logs, len(routes))
+	for _, entry := range repo.logs {
+		require.Equal(t, int64(17), *entry.ActorUserID)
+		require.Equal(t, "<credential-bearing body omitted>", entry.RequestBody)
+	}
 }

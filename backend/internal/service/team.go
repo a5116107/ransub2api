@@ -18,6 +18,7 @@ var (
 	ErrTeamForbidden    = infraerrors.Forbidden("TEAM_FORBIDDEN", "Insufficient team permissions")
 	ErrTeamNotFound     = infraerrors.NotFound("TEAM_NOT_FOUND", "Team not found")
 	ErrTeamLimitReached = infraerrors.Forbidden("TEAM_LIMIT_REACHED", "Maximum number of owned teams reached")
+	ErrTeamTransferBusy = infraerrors.Conflict("TEAM_TRANSFER_BUSY", "Clear team balances and settle outstanding usage before transferring ownership")
 	ErrTeamMemberBusy   = infraerrors.Conflict("TEAM_MEMBER_BUSY", "Member has unsettled usage. Retry after settlement")
 	ErrTeamInvalidInput = infraerrors.BadRequest("TEAM_INVALID_INPUT", "Invalid team settings")
 )
@@ -251,6 +252,7 @@ var (
 )
 
 type TeamRepository interface {
+	TransferOwnership(ctx context.Context, actor *User, teamID, targetID int64) (*TeamDetail, error)
 	RemoveMember(ctx context.Context, userID, teamID, targetID int64) error
 	CreateInvitation(ctx context.Context, userID, teamID int64, req CreateTeamInvitationRequest) (*TeamInvitationCreated, error)
 	ListInvitations(ctx context.Context, userID, teamID int64, page, size int) ([]TeamInvitation, int64, error)
