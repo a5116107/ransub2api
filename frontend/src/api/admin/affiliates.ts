@@ -6,7 +6,7 @@
 
 import { apiClient } from '../client'
 import type { AgentGroupRate, AgentLedgerTotals, AgentUsageSettlement, PaginatedResponse } from '@/types'
-import { readAgentLedger } from '../agentLedger'
+import { readLedger } from '../ledger'
 
 export interface AffiliateAdminEntry {
   user_id: number
@@ -314,15 +314,15 @@ export const affiliatesAPI = {
   },
   async listAgentLedger(id: number, beforeId?: number) {
     return (await apiClient.get<AgentUsageSettlement[]>(`${agents}/${id}/ledger`, {
-      params: { before_id: beforeId }, transformResponse: readAgentLedger,
+      params: { before_id: beforeId }, transformResponse: readLedger,
     })).data
   },
   async getAgentTotals(id: number) {
-    return (await apiClient.get<AgentLedgerTotals>(`${agents}/${id}/totals`, { transformResponse: readAgentLedger })).data
+    return (await apiClient.get<AgentLedgerTotals>(`${agents}/${id}/totals`, { transformResponse: readLedger })).data
   },
   async settleAgent(id: number, payload: SettlementPeriod) {
     return (await apiClient.post<AgentSettlementBatch>(`${agents}/${id}/settlements`, payload, {
-      transformResponse: readAgentLedger,
+      transformResponse: readLedger,
     })).data
   },
   async reverseAgentUsage(id: number, entry: number, operation: string) {

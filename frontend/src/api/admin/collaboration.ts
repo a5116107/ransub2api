@@ -1,5 +1,5 @@
 import { apiClient } from '../client'
-import { readAgentLedger } from '../agentLedger'
+import { readLedger } from '../ledger'
 import { saveSiteGroup, type Subsite, type SubsiteGroup } from '../subsites'
 import type { AgentSettlementBatch } from './affiliates'
 
@@ -29,6 +29,6 @@ export const collaborationAPI = {
     return saveSiteGroup(`${root}/${id}/groups`, group)
   },
   async settle(id: number, payload: { start: string; end: string; operation_id: string }) {
-    return (await apiClient.post<AgentSettlementBatch>(`${root}/${id}/settle`, payload, { transformResponse: readAgentLedger })).data
+    return (await apiClient.post<AgentSettlementBatch>(`${root}/${id}/settle`, payload, { transformResponse: readLedger })).data
   },
 }

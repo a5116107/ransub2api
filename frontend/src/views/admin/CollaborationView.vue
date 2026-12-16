@@ -82,7 +82,7 @@ import { collaborationAPI as api, type CollaborationSettings } from '@/api/admin
 import groupsAPI from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
 import type { Subsite, SubsiteGroup } from '@/api/subsites'
-import { validAgentRate } from '@/api/agentLedger'
+import { validAgentRate } from '@/api/ledger'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { useCommissionSettlement } from './affiliates/useCommissionSettlement'
 

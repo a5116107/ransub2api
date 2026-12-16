@@ -19,14 +19,51 @@
       </details>
     </section>
     <section class="card space-y-3 p-5">
-      <h2 class="font-semibold">{{ label('members') }}</h2>
-      <ul class="max-h-72 space-y-2 overflow-y-auto">
-        <li v-for="person in members" :key="person.user_id" class="break-all text-sm">
-          #{{ person.user_id }} · {{ person.username }} · {{ label(`role.${person.role}`) }} · {{ label(`status.${person.status}`) }}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-semibold">{{ label('members') }}</h2>
+        <button v-if="!owner && team.status === 'active'" class="btn btn-secondary" data-testid="leave" :disabled="busy" @click="ask('leave', self)">{{ label('leave') }}</button>
+      </div>
+      <ul class="max-h-96 divide-y overflow-y-auto dark:divide-dark-700">
+        <li v-for="person in members" :key="person.user_id" class="space-y-2 py-3 text-sm" :data-testid="`member-${person.user_id}`">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0 break-all">
+              <p>#{{ person.user_id }} · {{ person.username }} · {{ label(`role.${person.role}`) }} · {{ label(`status.${person.status}`) }}</p>
+              <p v-if="(manager || person.user_id === self.user_id) && person.quota_used != null && person.quota_limit != null" class="tabular-nums">
+                {{ label('used') }} {{ person.quota_used }} / {{ teamAmount(person.quota_limit) === '0' ? label('unlimited') : person.quota_limit }}
+              </p>
+            </div>
+            <button v-if="manageable(person)" class="btn btn-secondary" :disabled="busy" :data-testid="`manage-${person.user_id}`" @click="edit(person)">
+              {{ selected === person ? t('common.close') : label('manage') }}
+            </button>
+          </div>
+          <div v-if="selected === person && manageable(person)" class="space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-900">
+            <form data-testid="quota-form" class="flex flex-wrap items-end gap-2" @submit.prevent="setLimit(person)">
+              <label class="min-w-0 grow">{{ label('limit') }}
+                <input v-model.trim="limit" inputmode="decimal" required maxlength="19" class="input mt-1 w-full" data-testid="quota" :disabled="busy" />
+              </label>
+              <button class="btn btn-primary" data-testid="apply-limit" :disabled="busy || !limitChanged">{{ t('common.save') }}</button>
+              <p v-if="teamAmount(limit) === null" class="w-full" role="alert">{{ label('invalidLimit') }}</p>
+            </form>
+            <div class="flex flex-wrap gap-2">
+              <button class="btn btn-secondary" data-testid="reset" :disabled="busy" @click="ask('reset', person)">{{ label('reset') }}</button>
+              <template v-if="person.user_id !== self.user_id">
+                <button v-if="owner" class="btn btn-secondary" data-testid="change-role" :disabled="busy" @click="ask(person.role === 'member' ? 'promote' : 'demote', person)">
+                  {{ label(person.role === 'member' ? 'promote' : 'demote') }}
+                </button>
+                <button class="btn btn-secondary" data-testid="change-status" :disabled="busy" @click="ask(person.status === 'active' ? 'suspend' : 'resume', person)">
+                  {{ label(person.status === 'active' ? 'suspend' : 'resume') }}
+                </button>
+                <button class="btn btn-secondary" data-testid="remove" :disabled="busy" @click="ask('remove', person)">{{ label('remove') }}</button>
+              </template>
+            </div>
+          </div>
         </li>
       </ul>
+      <ConfirmDialog v-if="pending" :show="true" :title="`${label(pending.action)} · #${pending.person.user_id}`"
+        :message="label(`confirm.${pending.action}`)" :danger="!['promote', 'resume'].includes(pending.action)" @cancel="pending = null" @confirm="confirmMember" />
     </section>
     <p v-if="error" role="alert" class="card break-words p-4">{{ error }}</p>
+    <TeamUsage :team="team" :manager="manager" />
     <template v-if="manager">
       <section v-if="canEdit" class="card space-y-3 p-5">
         <h2 class="font-semibold">{{ label('send') }}</h2>
@@ -83,8 +120,10 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { teamsAPI as api, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole } from '@/api/teams'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import TeamUsage from './TeamUsage.vue'
+import { teamsAPI as api, teamAmount, type MemberPatch, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole } from '@/api/teams'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 
 const props = defineProps<{ team: Team; members: TeamMember[] }>()
@@ -134,10 +173,67 @@ async function run(action: () => Promise<void>) {
   try {
     await action()
   } catch (e) {
-    if (active) error.value = extractApiErrorMessage(e, label('failed'))
+    if (active) error.value = extractApiErrorCode(e) === 'TEAM_MEMBER_BUSY' ? label('unsettled') : extractApiErrorMessage(e, label('failed'))
   } finally {
     busy.value = false
   }
+}
+// The parent verifies active membership against the detail before mounting.
+const self = computed(() => props.members.find(row => row.user_id === auth.user?.id)!)
+const selected = ref<TeamMember | null>(null)
+const limit = ref('')
+const limitChanged = computed(() => teamAmount(limit.value) !== null && teamAmount(limit.value) !== teamAmount(selected.value?.quota_limit))
+type MemberAction = 'promote' | 'demote' | 'suspend' | 'resume' | 'reset' | 'remove' | 'leave'
+const pending = ref<{ action: MemberAction; person: TeamMember } | null>(null)
+function manageable(person: TeamMember) {
+  return canEdit.value && (owner.value || (person.role === 'member' && person.user_id !== props.team.owner_user_id))
+}
+function edit(person: TeamMember) {
+  selected.value = selected.value === person ? null : person
+  limit.value = person.quota_limit ?? ''
+}
+function setLimit(person: TeamMember) {
+  const quota_limit = teamAmount(limit.value)
+  if (quota_limit && limitChanged.value && selected.value === person) updateMember(person, { quota_limit })
+}
+function updateMember(person: TeamMember, patch: MemberPatch | null) {
+  if (!manageable(person)) return
+  if (patch?.role && !owner.value) return
+  if ((patch?.role || patch?.status) && person.user_id === props.team.owner_user_id) return
+  void run(async () => {
+    const result = patch ? await api.updateMember(props.team.id, person.user_id, patch) : await api.resetMemberQuota(props.team.id, person.user_id)
+    if (!active) return
+    ensure(result?.team_id === props.team.id && result.user_id === person.user_id
+      && result.role === (patch?.role ?? person.role) && result.status === (patch?.status ?? person.status)
+      && (!patch?.quota_limit || teamAmount(result.quota_limit) === patch.quota_limit)
+      && (patch !== null || (teamAmount(result.quota_used) === '0' && teamAmount(result.quota_limit) === teamAmount(person.quota_limit))))
+    app.showSuccess(label('saved'))
+    emit('refresh')
+  })
+}
+function ask(action: MemberAction, person: TeamMember) {
+  pending.value = { action, person }
+}
+function confirmMember() {
+  if (!pending.value || props.team.status !== 'active') return
+  const { action, person } = pending.value
+  pending.value = null
+  if (action === 'leave' || action === 'remove') {
+    const leave = action === 'leave'
+    if (leave ? owner.value || person !== self.value : !manageable(person) || person === self.value) return
+    void run(async () => {
+      const result = leave ? await api.leaveTeam(props.team.id) : await api.removeMember(props.team.id, person.user_id)
+      if (!active) return
+      ensure(!!result?.message)
+      if (leave) await router.replace('/teams')
+      else emit('refresh')
+    })
+    return
+  }
+  const patches: Record<typeof action, MemberPatch | null> = {
+    promote: { role: 'admin' }, demote: { role: 'member' }, suspend: { status: 'suspended' }, resume: { status: 'active' }, reset: null,
+  }
+  updateMember(person, patches[action])
 }
 function save() {
   if (!canEdit.value || !draft.name || !Object.keys(changes.value).length) return

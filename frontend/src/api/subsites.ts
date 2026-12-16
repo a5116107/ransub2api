@@ -1,5 +1,5 @@
 import { apiClient } from './client'
-import { readAgentLedger } from './agentLedger'
+import { readLedger } from './ledger'
 import type { AgentGroupRate, AgentLedgerTotals, AgentUsageSettlement } from '@/types'
 
 interface Brand {
@@ -75,10 +75,10 @@ export const subsitesAPI = {
   },
   async customers(id: number, page: number) {
     return (await apiClient.get<SubsiteCustomer[]>(`${root}/${id}/customers`, {
-      params: { page, page_size: customerPageSize }, transformResponse: readAgentLedger,
+      params: { page, page_size: customerPageSize }, transformResponse: readLedger,
     })).data
   },
   async ledger(id: number) {
-    return (await apiClient.get<SubsiteLedger>(`${root}/${id}/ledger`, { transformResponse: readAgentLedger })).data
+    return (await apiClient.get<SubsiteLedger>(`${root}/${id}/ledger`, { transformResponse: readLedger })).data
   },
 }

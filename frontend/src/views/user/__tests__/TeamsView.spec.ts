@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { readLedger } from '@/api/ledger'
+import { teamAmount } from '@/api/teams'
 import TeamsView from '../TeamsView.vue'
 
 const { api, app, auth } = await vi.hoisted(async () => {
@@ -19,6 +21,9 @@ vi.mock('vue-i18n', async original => ({
 }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
 
+vi.mock('@/components/common/ConfirmDialog.vue', () => ({ default: {
+  props: ['message'], template: `<div>{{ message }}<button data-testid="confirm" @click="$emit('confirm')" /><button data-testid="cancel" @click="$emit('cancel')" /></div>`,
+} }))
 const token = `tinv_${'a'.repeat(48)}`
 const team = { id: 9, name: 'East', description: 'Design', status: 'active', owner_user_id: 2, my_role: 'owner', my_status: 'active', allow_member_key_creation: false }
 const member = { team_id: 9, user_id: 2, role: 'owner', username: 'Local', status: 'active' }
@@ -58,8 +63,8 @@ async function render(path = '/teams') {
     await get(id).trigger('click')
     await flushPromises()
   }
-  async function submit(index = 0) {
-    await view.findAll('form')[index].trigger('submit')
+  async function submit(id = path === '/teams' ? 'create' : 'save') {
+    get(id).element.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
     await flushPromises()
   }
   return { view, router, get, has, click, submit }
@@ -90,7 +95,7 @@ describe('teams and invitations', () => {
     const { get, submit, view, has } = await render('/teams/9')
     await get('mode').setValue('email')
     await get('target').setValue(email.invitee_email)
-    await submit(1)
+    await submit('send')
     auth.user.id = 5
     finish({ data: { invitation: email, token } })
     await flushPromises()
@@ -183,7 +188,7 @@ describe('teams and invitations', () => {
     expect(get('send').attributes('disabled')).toBeDefined()
     await get('target').setValue('6')
     api.post.mockResolvedValue({ data: { invitation: { ...invite, invitee_user_id: 6 } } })
-    await submit(1)
+    await submit('send')
     expect(api.post).toHaveBeenCalledWith('/teams/9/invitations', { invite_type: 'direct', role: 'member', invitee_user_id: 6, max_uses: 1, expires_in_hours: 168 })
     expect(has('link')).toBe(false)
   })
@@ -195,7 +200,7 @@ describe('teams and invitations', () => {
     const row = { ...invite, invite_type: 'link', invitee_user_id: undefined, max_uses: 2 }
     api.post.mockResolvedValue({ data: { invitation: row, token } })
     data['/teams/9/invitations'] = { page: 1, items: [row] }
-    await submit(1)
+    await submit('send')
     expect(api.post).toHaveBeenCalledWith('/teams/9/invitations', { invite_type: 'link', role: 'member', max_uses: 2, expires_in_hours: 168 })
     expect((get('link').element as HTMLInputElement).value).toContain(`/teams/invite/${token}`)
     data['/teams/9/invitations'] = { page: 1, items: [{ ...row, status: 'revoked' }] }
@@ -213,5 +218,142 @@ describe('teams and invitations', () => {
     expect(api.get).toHaveBeenLastCalledWith('/teams/9/invitations', { params: { page: 2, page_size: 20 } })
     expect(view.text()).toContain('teams.unconfirmed')
     expect(has('revoke-7')).toBe(false)
+  })
+})
+
+const peer = { ...member, user_id: 7, username: 'Peer', role: 'member', quota_limit: '10.00000000', quota_used: '0.00000001' }
+const totals = { requests: 1, input_tokens: 12, output_tokens: 15, cache_tokens: 3, total_cost: '999999999.99999999', actual_cost: '0.00000001' }
+const dates = { start_date: '2024-01-01', end_date: '2024-12-31' }
+const summary = { team_id: 9, ...dates, ...totals, members: [{ ...peer, ...totals }] }
+describe('team members and usage', () => {
+  beforeEach(() => {
+    data['/teams/9/members'] = { items: [member, peer] }
+    data['/teams/9/usage/summary'] = summary
+  })
+  it('preserves the wire decimals in the actual list and usage transformers', async () => {
+    const { get, submit } = await render('/teams/9')
+    await get('start_date').setValue(dates.start_date)
+    await get('end_date').setValue(dates.end_date)
+    await submit('summary')
+    for (const path of ['/teams/9/members', '/teams/9/usage/summary']) {
+      const decode = api.get.mock.calls.find(call => call[0] === path)![1].transformResponse
+      expect(decode).toBe(readLedger)
+      expect(decode('{"quota_limit":999999999.99999999,"quota_used":0.00000001,"actual_cost":0.00000001,"total_cost":100000000.00000001}')).toEqual({
+        quota_limit: '999999999.99999999', quota_used: '0.00000001', actual_cost: '0.00000001', total_cost: '100000000.00000001',
+      })
+    }
+  })
+  it.each(['', '-1', ' 0', '1e-8', '01', '0.000000001', '1000000000.00000001'])('rejects %s without rounding', value => {
+    expect(teamAmount(value)).toBeNull()
+  })
+  it('allows only quota controls for the owner and verifies the exact receipt', async () => {
+    const { click, get, has, submit, view } = await render('/teams/9')
+    expect(has('leave')).toBe(false)
+    await click('manage-2')
+    for (const id of ['change-role', 'change-status', 'remove']) expect(has(id)).toBe(false)
+    await get('quota').setValue('0.000000001')
+    await submit('apply-limit')
+    expect(api.patch).not.toHaveBeenCalled()
+    const quota_limit = '999999999.99999999'
+    await get('quota').setValue(quota_limit)
+    api.patch.mockResolvedValueOnce({ data: { ...member, quota_limit: '1000000000' } }).mockResolvedValueOnce({ data: { ...member, quota_limit } })
+    await submit('apply-limit')
+    expect(view.text()).toContain('teams.unconfirmed')
+    expect(app.showSuccess).not.toHaveBeenCalled()
+    await submit('apply-limit')
+    expect(api.patch).toHaveBeenCalledWith('/teams/9/members/2', { quota_limit }, { transformResponse: readLedger })
+    expect(app.showSuccess).toHaveBeenCalledOnce()
+  })
+  it('limits admins to managing members and separates quota reset from quota updates', async () => {
+    data['/teams/9'] = { ...team, my_role: 'admin', owner_user_id: 3 }
+    data['/teams/9/members'] = { items: [{ ...member, role: 'admin' }, { ...member, user_id: 3 }, { ...member, role: 'admin', user_id: 5 }, peer] }
+    const { get, click, has } = await render('/teams/9')
+    for (const id of [2,3,5]) expect(has(`manage-${id}`)).toBe(false)
+    await click('manage-7')
+    expect(has('change-role')).toBe(false)
+    await get('quota').setValue('0')
+    await click('reset')
+    await click('cancel')
+    expect(api.post).not.toHaveBeenCalled()
+    api.post.mockResolvedValue({ data: { ...peer, quota_used: '0.00000000' } })
+    await click('reset')
+    await click('confirm')
+    expect(api.post).toHaveBeenCalledWith('/teams/9/members/7/reset-quota', undefined, { transformResponse: readLedger })
+    expect(api.patch).not.toHaveBeenCalled()
+    expect(app.showSuccess).toHaveBeenCalledOnce()
+  })
+  it.each([['change-status', 'status', 'suspended'], ['change-role', 'role', 'admin']])('confirms only the intended %s field', async (button, key, value) => {
+    const { click } = await render('/teams/9')
+    await click('manage-7')
+    await click(button)
+    expect(api.patch).not.toHaveBeenCalled()
+    api.patch.mockResolvedValue({ data: { ...peer, [key]: value } })
+    await click('confirm')
+    expect(api.patch).toHaveBeenCalledWith('/teams/9/members/7', { [key]: value }, { transformResponse: readLedger })
+    expect(app.showSuccess).toHaveBeenCalledOnce()
+  })
+  it('leaves the member in place on unsettled charges, then refreshes after removal', async () => {
+    const { click, view, has } = await render('/teams/9')
+    await click('manage-7')
+    api.delete.mockRejectedValueOnce({ status: 409, reason: 'TEAM_MEMBER_BUSY' }).mockResolvedValueOnce({ data: { message: 'Removed' } })
+    await click('remove')
+    await click('confirm')
+    expect(view.text()).toContain('teams.unsettled')
+    expect(has('member-7')).toBe(true)
+    data['/teams/9/members'] = { items: [member] }
+    await click('remove')
+    await click('confirm')
+    expect(api.delete).toHaveBeenCalledWith('/teams/9/members/7')
+    expect(has('member-7')).toBe(false)
+  })
+  it('hides peer quota, blocks peer usage and returns to the list after leaving', async () => {
+    data['/teams/9'] = { ...team, my_role: 'member', owner_user_id: 3 }
+    data['/teams/9/members'] = { items: [{ ...member, role: 'member' }, peer] }
+    const { click, get, has, view, router, submit } = await render('/teams/9')
+    expect(has('manage-7') || has('details')).toBe(false)
+    expect(get('member-7').text()).not.toContain(peer.quota_used)
+    await get('start_date').setValue(dates.start_date)
+    await get('end_date').setValue(dates.end_date)
+    await submit('summary')
+    expect(view.text()).toContain('teams.unconfirmed')
+    expect(has('usage-results')).toBe(false)
+    api.post.mockResolvedValue({ data: { message: 'Left' } })
+    await click('leave')
+    await click('confirm')
+    expect(api.post).toHaveBeenCalledWith('/teams/9/leave')
+    expect(router.currentRoute.value.path).toBe('/teams')
+  })
+  it('enforces 366 inclusive UTC days and replaces the complete snapshot on details-only queries', async () => {
+    const { get, click, has, submit } = await render('/teams/9')
+    await get('start_date').setValue(dates.start_date)
+    await get('end_date').setValue('2025-01-01')
+    await submit('summary')
+    expect(api.get).toHaveBeenCalledTimes(3)
+    await get('end_date').setValue(dates.end_date)
+    await submit('summary')
+    expect(api.get).toHaveBeenLastCalledWith('/teams/9/usage/summary', { params: dates, transformResponse: readLedger })
+    expect(get('usage-results').text()).toContain(totals.total_cost)
+    expect(get('usage-results').text()).toContain('teams.total')
+    data['/teams/9/usage/members'] = { items: [{ ...peer, ...totals, status: 'removed' }] }
+    await click('details')
+    expect(get('usage-results').text()).toContain('teams.removed')
+    expect(get('usage-results').text()).not.toContain('Peer')
+    expect(get('usage-results').find('tbody').text()).not.toContain('teams.total')
+    expect(get('usage-results').findAll('tbody tr')).toHaveLength(1)
+    await get('end_date').setValue('2023-12-31')
+    expect(has('usage-results')).toBe(false)
+    expect(get('summary').attributes('disabled')).toBeDefined()
+  })
+  it('discards stale usage after a user change', async () => {
+    const { get, has, submit } = await render('/teams/9')
+    await get('start_date').setValue(dates.start_date)
+    await get('end_date').setValue(dates.end_date)
+    let finish!: (result: unknown) => void
+    api.get.mockReturnValueOnce(new Promise(done => { finish = done }))
+    await submit('summary')
+    auth.user.id = 5
+    finish({ data: summary })
+    await flushPromises()
+    expect(has('usage-results')).toBe(false)
   })
 })

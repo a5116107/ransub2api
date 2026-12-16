@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from './client'
-import { readAgentLedger } from './agentLedger'
+import { readLedger } from './ledger'
 import {
   resolveWeChatOAuthStartStrict,
   prepareOAuthBindAccessTokenCookie,
@@ -201,13 +201,13 @@ async function updateMyAgentSellMultiplier(groupId: number, sellMultiplier: numb
 
 async function getMyAgentSettlements(limit: number, beforeId?: number): Promise<AgentUsageSettlement[]> {
   const { data } = await apiClient.get<AgentUsageSettlement[]>(`${agentPath}/settlements`, {
-    params: { limit, before_id: beforeId }, transformResponse: readAgentLedger,
+    params: { limit, before_id: beforeId }, transformResponse: readLedger,
   })
   return data
 }
 
 async function getMyAgentTotals(): Promise<AgentLedgerTotals> {
-  const { data } = await apiClient.get<AgentLedgerTotals>(`${agentPath}/totals`, { transformResponse: readAgentLedger })
+  const { data } = await apiClient.get<AgentLedgerTotals>(`${agentPath}/totals`, { transformResponse: readLedger })
   return data
 }
 

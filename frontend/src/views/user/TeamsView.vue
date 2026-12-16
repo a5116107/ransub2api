@@ -124,7 +124,9 @@ function refresh() {
       const [detail, roster] = await Promise.all([api.getTeamDetail(target), api.listMembers(target)])
       if (!current()) return
       ensure(detail?.id === target && detail.my_status === 'active' && Array.isArray(roster)
-        && roster.every(row => row.team_id === target)
+        && roster.every(row => row.team_id === target && Number.isSafeInteger(row.user_id) && row.user_id > 0
+          && (row.role === 'owner') === (row.user_id === detail.owner_user_id))
+        && new Set(roster.map(row => row.user_id)).size === roster.length
         && roster.some(row => row.user_id === auth.user?.id && row.status === 'active' && row.role === detail.my_role))
       members.value = roster
       team.value = detail
