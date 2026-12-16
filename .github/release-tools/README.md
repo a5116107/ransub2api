@@ -97,7 +97,8 @@ personal Keys. The [read-only rollback check](../../deploy/check-v2255-rollback.
 must still report `team_keys` after disabling the Key and the feature. Only the
 fixture's own disposable Key is soft-deleted. The check must return `[]` after
 shutdown. Rollback and re-upgrade must preserve the personal Key edit, the exact
-combined wallet balance, one deposit ledger entry and the deleted Key's state.
+combined wallet balance after verified usage charges, one deposit ledger entry
+and the deleted Key's state.
 Replaying the deposit must return the original transaction. See `team_rollback`,
 `rollback_blockers` and the [operator procedure](../../docs/api-key-multi-group.md#升级与旧版回退).
 
@@ -194,9 +195,19 @@ assertion or use that pair for a mixed-traffic rollout.
 The seeded historical bill contributes one usage row only. The HTTP cases add
 8 settlements, the WS admission and continuation cases add 18, and cancellation
 recovery adds 8 successful and 4 partial settlements. The expected counts are
-`1/0/0 → 9/8/8 → 27/26/26 → 39/38/38`. The last totals must survive rollback,
-re-upgrade and both cache checks. Without the request option they stay `1/0/0`.
-Each stage checks all three totals independently of the per-request assertions.
+`1/0/0 → 9/8/8 → 27/26/26 → 39/38/38` before the team phase.
+
+When the upgrade introduces teams, `--overlap-requests` also starts a second
+candidate after the baseline peer stops. On both candidates, team and personal
+Keys take turns holding the same upstream slot. The HTTP cases include two
+client disconnects. The team lease must remain until the upstream finishes,
+and a local rejection must leave no extra lease or billing record. Each wallet
+pays for four requests. `team_overlap` reports charges in units of 0.00000001 USD.
+The rehearsal reconciles both wallet balances against the original deposit,
+member quota and daily usage. Totals reach `47/46/46` with this phase.
+The last totals must survive rollback, re-upgrade and both cache checks.
+Without the request option they stay `1/0/0`. The old binary remains stopped
+while any team Key exists. The test never enables mixed-version team traffic.
 
 `websocket_overlap.status=compatible` covers only
 `native_responses_websocket_capacity_continuation_and_settlement` for the exact

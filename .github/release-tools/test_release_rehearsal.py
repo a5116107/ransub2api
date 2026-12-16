@@ -946,6 +946,53 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     run.verify_stream_settlement(response, 3, 4, .12)
 
+    def test_team_settlement_requires_specific_team_and_no_personal_debit(self):
+        run = rehearsal.Rehearsal(self.args)
+        observed = {'usage':1, 'claims':1, 'quotes':1, 'account':3, 'group':4, 'rate':.12,
+                    'input_tokens':16, 'output_tokens':4, 'canonical_matches':True, 'debit_matches':True}
+        with patch.object(run, 'sql', return_value=json.dumps(observed)) as sql:
+            run.verify_request_settlement('held', 3, 4, .12, team_id=7)
+            self.assertIn('q.debited_team_id=7', sql.call_args.args[0])
+            self.assertIn('q.debited_user_id IS NULL', sql.call_args.args[0])
+            self.assertIn('k.team_id=7', sql.call_args.args[0])
+        for invalid in (True, -1, 0, '7'):
+            with self.subTest(team=invalid), patch.object(run, 'sql') as sql:
+                with self.assertRaisesRegex(RuntimeError, 'team ID'):
+                    run.verify_request_settlement('held', 3, 4, .12, team_id=invalid)
+                sql.assert_not_called()
+        with patch.object(run, 'sql', return_value=json.dumps(dict(observed, debit_matches=False))):
+            with self.assertRaisesRegex(RuntimeError, 'debit attribution'):
+                run.verify_request_settlement('held', 3, 4, .12, team_id=7)
+
+    def test_team_overlap_stops_candidate_and_rejects_a_retained_lease(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.app = 'primary'
+        run.request_keys = ['first', 'second']
+        def start(binary, stage, name):
+            self.assertEqual(binary, Path(self.args.candidate).resolve())
+            self.assertEqual(name, 'peer')
+            run.result['stages'].append({'container_id':'candidate-peer'})
+        with patch.object(run, 'start_app', side_effect=start), patch.object(run, 'stop_app') as stop, \
+                patch.object(run, 'exercise_http_capacity'), patch.object(run, 'sql', return_value='1'):
+            with self.assertRaisesRegex(RuntimeError, 'leases not drained'):
+                run.exercise_team_overlap(7, 'team-fixture-key', [(1, 3, .12), (2, 4, .15)])
+        stop.assert_called_once_with('candidate-peer')
+        self.assertEqual(run.result['team_overlap']['status'], 'failed')
+        self.assertNotIn('team-fixture-key', json.dumps(run.result))
+
+    def test_team_http_counts_survive_rollback_and_read_only_stages(self):
+        self.args.overlap_requests = True
+        run = rehearsal.Rehearsal(self.args)
+        run.result['historical_bill'] = {'row_count':1}
+        run.result['team_overlap'] = {'status':'passed'}
+        for stage in ('rollback', 'candidate_reupgrade', 'mixed_shared_state', 'mixed_l1_invalidation'):
+            with self.subTest(stage=stage), patch.object(run, 'sql', return_value=json.dumps(
+                    {'usage':47, 'claims':46, 'quotes':46})):
+                run.verify_billing_counts(stage)
+            with patch.object(run, 'sql', return_value=json.dumps({'usage':39, 'claims':38, 'quotes':38})):
+                with self.assertRaisesRegex(RuntimeError, 'billing count mismatch'):
+                    run.verify_billing_counts(stage)
+
     def test_request_overlap_failure_never_claims_full_mixed_compatibility_and_stops_peer(self):
         run = rehearsal.Rehearsal(self.args)
         run.app = 'c' * 64

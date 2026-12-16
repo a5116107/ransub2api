@@ -441,7 +441,7 @@ class Rehearsal:
         self.result['rollback_blockers'] = blockers
         require(not blockers, 'unsafe legacy rollback: ' + ', '.join(blockers))
 
-    def exercise_team_keys(self, token, group_id, personal_id):
+    def exercise_team_keys(self, token, group_id, personal_id, routes=None):
         # Only disposable data in the isolated database. Leave the wallet and
         # ledger intact for verification across both subsequent restarts.
         self.require_drained()
@@ -455,6 +455,8 @@ class Rehearsal:
         deposit = dict(verify, amount=2.00000001, ref_id='team-rehearsal')
         self.api('POST', base + '/wallet/deposit', deposit, token)
         keys = base + '/api-keys'
+        if routes:
+            group_id = routes[0][1]
         key = self.api('POST', keys, dict(verify, name='disposable', group_id=group_id), token, expected_status=201)
         require(key.get('team_id') == team_id and key.get('key') and type(key.get('id')) is int,
                 'team key issuance failed')
@@ -467,6 +469,9 @@ class Rehearsal:
         personal = self.api('GET', '/api/v1/keys', token=token)['items']
         ids = {row['id'] for row in personal}
         require(personal_id in ids and key['id'] not in ids, 'personal key scope changed')
+        if routes:
+            self.request_keys.extend([key['key'], rotated['key']])
+            self.exercise_team_overlap(team_id, rotated['key'], routes)
         disabled = self.api('PUT', path, {'status': 'disabled'}, token)
         require(disabled['status'] == 'disabled', 'team key did not enter disabled state')
         self.sql("UPDATE settings SET value='false' WHERE key='teams_enabled'")
@@ -479,10 +484,19 @@ class Rehearsal:
 
     def verify_team_wallet(self, team_id, balance_units):
         # Compare NUMERIC in PostgreSQL so the last decimal place is checked.
-        valid = self.sql(f"""SELECT t.balance=2.00000001 AND u.balance=l.user_balance_after
+        spending = self.result.get('team_overlap', {})
+        team = spending.get('team_units', 0)
+        personal = spending.get('personal_units', 0)
+        valid = self.sql(f"""SELECT l.amount=2.00000001 AND l.team_balance_after=l.amount
             AND l.action='deposit' AND l.actor_user_id=u.id
-            AND (u.balance + t.balance) * 100000000 = {balance_units}
-            AND l.amount=t.balance AND l.team_balance_after=t.balance
+            AND (u.balance + t.balance) * 100000000 + {team} + {personal} = {balance_units}
+            AND (l.user_balance_after-u.balance)*100000000 = {personal}
+            AND (l.team_balance_after-t.balance)*100000000 = {team}
+            AND (SELECT quota_used*100000000 FROM team_members
+                 WHERE team_id=t.id AND user_id=u.id AND deleted_at IS NULL)={team}
+            AND (SELECT coalesce(sum(actual_cost),0)*100000000={team}
+                 AND coalesce(sum(requests),0)={HTTP_SETTLED // 2 if spending else 0} FROM team_usage_daily
+                 WHERE team_id=t.id AND user_id=u.id)
             AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id)=1
             AND (SELECT count(*) FROM api_keys WHERE team_id=t.id AND deleted_at IS NOT NULL)=1
             FROM teams t JOIN users u ON u.id=t.owner_user_id
@@ -598,22 +612,28 @@ class Rehearsal:
                                   'expected_active': active, 'expected_slots': slots, 'expected_calls': calls}))
             time.sleep(.1)
 
-    def verify_stream_settlement(self, response, account, group, multiplier):
+    def verify_stream_settlement(self, response, account, group, multiplier, team_id=None):
         require(response['status'] == 200 and response['completed'] == 1 and response['deltas'] > 0
                 and response['errors'] == 0 and not response['cancelled'], 'mixed stream did not complete exactly once')
-        return self.verify_request_settlement(response['client_request_id'], account, group, multiplier)
+        return self.verify_request_settlement(response['client_request_id'], account, group, multiplier, team_id=team_id)
 
     def verify_request_settlement(self, request_id, account, group, multiplier, *, websocket=False,
-                                  input_tokens=16, output_tokens=4, usage_reported=True):
+                                  input_tokens=16, output_tokens=4, usage_reported=True, team_id=None):
         require(re.fullmatch(r'[A-Za-z0-9_-]{1,255}', request_id), 'invalid mixed-stream request identity')
         billing_id = request_id if websocket else 'client:' + request_id
+        owner = 'q.debited_user_id=u.user_id'
+        if team_id is not None:
+            require(type(team_id) is int and team_id > 0, 'invalid settlement team ID')
+            owner = f'q.debited_team_id={team_id} AND q.debited_user_id IS NULL AND k.team_id={team_id}'
         query = f"""SELECT jsonb_build_object('usage',count(*),'account',min(u.account_id),'group',min(u.group_id),
             'rate',min(u.rate_multiplier),'input_tokens',min(u.input_tokens),'output_tokens',min(u.output_tokens),
             'claims',(SELECT count(*) FROM usage_billing_dedup WHERE request_id='{billing_id}'),
             'quotes',(SELECT count(*) FROM usage_billing_quotes WHERE request_id='{billing_id}'),
             'canonical_matches',bool_and(q.canonical_actual_cost=u.actual_cost),
-            'debit_matches',bool_and(q.wallet_debit=u.actual_cost AND q.debited_user_id=u.user_id))
-            FROM usage_logs u LEFT JOIN usage_billing_quotes q
+            'debit_units',trunc(min(q.wallet_debit)*100000000),
+            'debit_matches',bool_and(q.wallet_debit=u.actual_cost AND {owner}))
+            FROM usage_logs u LEFT JOIN api_keys k ON k.id=u.api_key_id
+            LEFT JOIN usage_billing_quotes q
             ON q.request_id=u.request_id AND q.api_key_id=u.api_key_id WHERE u.request_id='{billing_id}'"""
         deadline = time.monotonic() + 15
         while True:
@@ -640,6 +660,8 @@ class Rehearsal:
         require(type(history) is int, 'historical bill fixture was not recorded')
         if settled is None:
             settled = OVERLAP_SETTLED if getattr(self.args, 'overlap_requests', False) else 0
+            if self.result.get('team_overlap', {}).get('status') == 'passed':
+                settled += HTTP_SETTLED  # repeat the HTTP cases on two candidates
         expected = {'usage': history + settled, 'claims': settled, 'quotes': settled}
         actual = json.loads(self.sql("""SELECT jsonb_build_object(
             'usage',(SELECT count(*) FROM usage_logs),
@@ -757,6 +779,105 @@ class Rehearsal:
                     attempt['status'] = 'failed'
             raise
 
+    def exercise_http_capacity(self, peer, keys, routes, overlap, team_id=None):
+        rejected_ids = []
+        pairs = ((peer, self.app), (self.app, peer))
+        directions = ('baseline_to_candidate', 'candidate_to_baseline')
+        prefix = 'mixed-'
+        if team_id is not None:
+            # Each candidate must serve both wallets. Never send team traffic to the baseline.
+            pairs = ((self.app, peer), (self.app, peer))
+            directions = ('team_to_personal', 'personal_to_team')
+            prefix = 'funding-'
+        owners = (team_id, None)
+        overlap['cancellations'] = []
+        for cancel in (False, True):
+            for index, (first, second) in enumerate(pairs):
+                case = prefix + ('cancel-' if cancel else 'held-') + str(index)
+                before = self.wait_request_state(active=0, slots=0)['calls']
+                self.fixture_api('/arm', {})
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(self.stream_request, first, keys[index], case, cancel=cancel)
+                    try:
+                        if cancel:
+                            # The client has disconnected but HTTP must still drain the real usage.
+                            response = pending.result(timeout=20)
+                            require(response['status'] == 200 and response['cancelled'] and response['completed'] == 0
+                                    and response['deltas'] > 0, 'mixed cancellation did not close an active stream')
+                        try:
+                            self.wait_request_state(active=1, slots=1, calls=before + 1)
+                        except RuntimeError:
+                            if pending.done():
+                                overlap['held_request_failure'] = pending.result()
+                            raise
+                        rejected = self.stream_request(second, keys[1-index], case + '-full')
+                        require(rejected['status'] == 503 and rejected['error_code'] == 'upstream_key_admission_unavailable',
+                                'mixed shared-key saturation did not return its local admission reason')
+                        rejected_ids.append(rejected['client_request_id'])
+                        self.wait_request_state(active=1, slots=1, calls=before + 1)
+                        if team_id is not None:
+                            leases = self.sql('SELECT team_id FROM team_request_leases')
+                            require(leases == (str(team_id) if index == 0 else ''),
+                                    'unexpected team lease after local rejection')
+                    finally:
+                        self.fixture_api('/release', {})
+                    response = pending.result(timeout=20)
+                self.wait_request_state(active=0, slots=0, calls=before + 1)
+                if cancel:
+                    held = self.verify_request_settlement(response['client_request_id'], *routes[index], team_id=owners[index])
+                else:
+                    held = self.verify_stream_settlement(response, *routes[index], team_id=owners[index])
+                recovered = self.stream_request(second, keys[1-index], case + '-recovery')
+                recovery = self.verify_stream_settlement(recovered, *routes[1-index], team_id=owners[1-index])
+                state = self.wait_request_state(active=0, slots=0, calls=before + 2)
+                require(state['peak'] == 1, 'mixed requests exceeded shared capacity')
+                result = {'direction': directions[index], 'rejected_status': rejected['status'],
+                          'rejected_physical_sends': 0, 'recovery_settlement': recovery}
+                if cancel:
+                    result.update(downstream_completed=False, held_until_upstream_terminal=True,
+                                  replayed=False, drained_settlement=held)
+                    overlap['cancellations'].append(result)
+                else:
+                    overlap['cases'].append(dict(result, held_settlement=held))
+        self.verify_rejections(rejected_ids)
+        overlap.update(peak_physical_concurrency=state['peak'], cancellation_released_after_terminal=True,
+                       rejection_billing_rows=0, successful_streams=6, drained_cancelled_calls=2,
+                       rejected_requests=len(rejected_ids))
+
+    def verify_rejections(self, rejected_ids):
+        for request_id in rejected_ids:
+            require(re.fullmatch(r'[A-Za-z0-9_-]{1,255}', request_id), 'invalid rejected-request identity')
+            billing = json.loads(self.sql(f"""SELECT jsonb_build_object(
+                'usage',(SELECT count(*) FROM usage_logs WHERE request_id='client:{request_id}'),
+                'claims',(SELECT count(*) FROM usage_billing_dedup WHERE request_id='client:{request_id}'),
+                'quotes',(SELECT count(*) FROM usage_billing_quotes WHERE request_id='client:{request_id}'))"""))
+            require(all(count == 0 for count in billing.values()), 'local admission rejection created usage or a charge')
+
+    def exercise_team_overlap(self, team_id, key, routes):
+        overlap = {'status': 'running', 'scope': 'candidate_pair_responses_http', 'cases': []}
+        self.result['team_overlap'] = overlap
+        peer = None
+        try:
+            self.start_app(Path(self.args.candidate).resolve(), 'candidate_team_requests', name='peer')
+            peer = self.result['stages'][-1]['container_id']
+            require(peer != self.app, 'team overlap needs independent candidates')
+            self.exercise_http_capacity(peer, (key, self.request_keys[1]), routes, overlap, team_id)
+            require(self.sql('SELECT count(*) FROM team_request_leases') == '0', 'team leases not drained')
+            team = personal = 0
+            for cases, field in ((overlap['cases'], 'held_settlement'), (overlap['cancellations'], 'drained_settlement')):
+                first, second = cases
+                team += first[field]['debit_units'] + second['recovery_settlement']['debit_units']
+                personal += first['recovery_settlement']['debit_units'] + second[field]['debit_units']
+            require(type(team) is int and type(personal) is int and team > 0 and personal > 0,
+                    'invalid team or personal debit')
+            self.verify_billing_counts('team_http', OVERLAP_SETTLED + HTTP_SETTLED)
+            overlap.update(status='passed', team_units=team, personal_units=personal)
+        finally:
+            if peer is not None:
+                self.stop_app(peer)
+            if overlap['status'] == 'running':
+                overlap['status'] = 'failed'
+
     def exercise_request_overlap(self, token):
         overlap = {'scope': 'responses_http_shared_key_capacity_cancellation_and_settlement', 'status': 'running',
                    'candidate_node': self.app, 'database_container': self.db, 'redis_container': self.redis,
@@ -793,75 +914,12 @@ class Rehearsal:
                 require(time.monotonic() < deadline, 'mixed request account snapshot was not consumed')
                 time.sleep(.2)
             self.verify_billing_counts('before_http', 0)
-            rejected_ids = []
-            for index, (first, second) in enumerate(((peer, self.app), (self.app, peer))):
-                before = self.wait_request_state(active=0, slots=0)['calls']
-                self.fixture_api('/arm', {})
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    pending = pool.submit(self.stream_request, first, keys[index], 'mixed-held-' + str(index))
-                    try:
-                        try:
-                            self.wait_request_state(active=1, slots=1, calls=before + 1)
-                        except RuntimeError:
-                            if pending.done():
-                                overlap['held_request_failure'] = pending.result()
-                            raise
-                        rejected = self.stream_request(second, keys[1-index], 'mixed-full-' + str(index))
-                        require(rejected['status'] == 503 and rejected['error_code'] == 'upstream_key_admission_unavailable',
-                                'mixed shared-key saturation did not return its local admission reason')
-                        rejected_ids.append(rejected['client_request_id'])
-                        state = self.wait_request_state(active=1, slots=1, calls=before + 1)
-                        require(state['peak'] == 1, 'mixed version doubled shared upstream capacity')
-                    finally:
-                        self.fixture_api('/release', {})
-                    completed = pending.result(timeout=20)
-                settlement = self.verify_stream_settlement(completed, accounts[index], groups[index], rates[index])
-                self.wait_request_state(active=0, slots=0, calls=before + 1)
-                recovered = self.stream_request(second, keys[1-index], 'mixed-recovery-' + str(index))
-                recovery = self.verify_stream_settlement(recovered, accounts[1-index], groups[1-index], rates[1-index])
-                self.wait_request_state(active=0, slots=0, calls=before + 2)
-                overlap['cases'].append({'direction': 'baseline_to_candidate' if index == 0 else 'candidate_to_baseline',
-                    'rejected_status': rejected['status'], 'rejected_physical_sends': 0,
-                    'held_settlement': settlement, 'recovery_settlement': recovery})
-            overlap['cancellations'] = []
-            for index, (first, second) in enumerate(((peer, self.app), (self.app, peer))):
-                before = self.wait_request_state(active=0, slots=0)['calls']
-                self.fixture_api('/arm', {})
-                try:
-                    cancelled = self.stream_request(first, keys[index], 'mixed-cancel-' + str(index), cancel=True)
-                    require(cancelled['status'] == 200 and cancelled['cancelled'] and cancelled['completed'] == 0
-                            and cancelled['deltas'] > 0, 'mixed cancellation did not close an active stream')
-                    # HTTP deliberately drains upstream usage after downstream
-                    # cancellation. Keep capacity until that physical call ends.
-                    self.wait_request_state(active=1, slots=1, calls=before + 1)
-                    rejected = self.stream_request(second, keys[1-index], 'mixed-cancel-full-' + str(index))
-                    require(rejected['status'] == 503 and rejected['error_code'] == 'upstream_key_admission_unavailable',
-                            'mixed cancellation released capacity before the upstream ended')
-                    rejected_ids.append(rejected['client_request_id'])
-                    self.wait_request_state(active=1, slots=1, calls=before + 1)
-                finally:
-                    self.fixture_api('/release', {})
-                self.wait_request_state(active=0, slots=0, calls=before + 1)
-                drained = self.verify_request_settlement(cancelled['client_request_id'], accounts[index], groups[index], rates[index])
-                recovered = self.stream_request(second, keys[1-index], 'mixed-after-cancel-' + str(index))
-                settlement = self.verify_stream_settlement(recovered, accounts[1-index], groups[1-index], rates[1-index])
-                state = self.wait_request_state(active=0, slots=0, calls=before + 2)
-                overlap['cancellations'].append({'direction': 'baseline_to_candidate' if index == 0 else 'candidate_to_baseline',
-                    'downstream_completed': False, 'held_until_upstream_terminal': True, 'replayed': False,
-                    'drained_settlement': drained, 'recovery_settlement': settlement})
-            require(state['peak'] == 1, 'mixed cancellation/recovery exceeded shared capacity')
-            for request_id in rejected_ids:
-                require(re.fullmatch(r'[A-Za-z0-9_-]{1,255}', request_id), 'invalid rejected-request identity')
-                billing = json.loads(self.sql(f"""SELECT jsonb_build_object(
-                    'usage',(SELECT count(*) FROM usage_logs WHERE request_id='client:{request_id}'),
-                    'claims',(SELECT count(*) FROM usage_billing_dedup WHERE request_id='client:{request_id}'),
-                    'quotes',(SELECT count(*) FROM usage_billing_quotes WHERE request_id='client:{request_id}'))"""))
-                require(all(count == 0 for count in billing.values()), 'local admission rejection created usage or a charge')
+            routes = list(zip(accounts, groups, rates))
+            self.exercise_http_capacity(peer, keys, routes, overlap)
             self.verify_billing_counts('http', HTTP_SETTLED)
-            overlap.update(status='compatible', peak_physical_concurrency=state['peak'],
-                           cancellation_released_after_terminal=True, rejection_billing_rows=0,
-                           successful_streams=6, drained_cancelled_calls=2, rejected_requests=len(rejected_ids))
+            overlap['status'] = 'compatible'
             self.exercise_websocket_overlap(peer, keys, accounts, groups, rates)
+            return routes
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
             overlap['status'] = 'failed'
             raise
@@ -953,15 +1011,14 @@ class Rehearsal:
         if getattr(self.args, 'overlap_config', False):
             self.exercise_config_overlap(config_path, account, original, baseline_fields, token)
             self.api('PUT', config_path, current, token)
-        if getattr(self.args, 'overlap_requests', False):
-            self.exercise_request_overlap(token)
+        routes = self.exercise_request_overlap(token) if getattr(self.args, 'overlap_requests', False) else None
         require(current['target_tps'] == 47, 'legacy-shaped save erased the new TPS target')
         require(current['preserve_session_affinity'] and not current['enabled'], 'legacy-shaped save changed policy')
         self.result.update(after_migrations=len(after), old_checksums_preserved=True,
                            fixture_preserved=True, legacy_client_save_preserved_tps=True)
         legacy_funding = '416_company_teams.sql' in after and '416_company_teams.sql' not in before
         if legacy_funding:
-            team_id, deposit, balance_units = self.exercise_team_keys(token, group_id, key_id)
+            team_id, deposit, balance_units = self.exercise_team_keys(token, group_id, key_id, routes)
             self.verify_team_wallet(team_id, balance_units)
         self.stop_app()
         if legacy_funding:
