@@ -3,6 +3,7 @@
 package repository_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,6 +34,11 @@ type collaborationHTTP struct {
 
 func newCollaborationHTTP(t *testing.T, f teamHTTPFixture) collaborationHTTP {
 	t.Helper()
+	return collaborationWithDNS(t, f, func(context.Context, string) ([]string, error) { return nil, nil })
+}
+
+func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.Context, string) ([]string, error)) collaborationHTTP {
+	t.Helper()
 	ctx := t.Context()
 	repo := repository.NewSettingRepository(f.Client)
 	settings := service.NewSettingService(repo, &config.Config{})
@@ -41,12 +47,15 @@ func newCollaborationHTTP(t *testing.T, f teamHTTPFixture) collaborationHTTP {
 	audit.StartWriter()
 	t.Cleanup(audit.Stop)
 	router := gin.New()
-	h := &handler.Handlers{Admin: &handler.AdminHandlers{
+	sites := repository.NewSubsiteRepository(f.DB)
+	h := &handler.Handlers{MySites: handler.NewSubsiteHandler(sites, "https://main.example.org", lookup), Admin: &handler.AdminHandlers{
 		Setting: admin.NewSettingHandler(settings, nil, nil, nil, nil, nil, nil),
-		Subsite: admin.NewSubsiteHandler(repository.NewSubsiteRepository(f.DB)),
+		Subsite: admin.NewSubsiteHandler(sites),
 	}}
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), h, middleware.NewAdminAuthMiddleware(f.auth, users, settings, audit),
 		middleware.NewAuditLogMiddleware(audit), middleware.NewStepUpAuthMiddleware(f.factors, users, settings), settings, nil)
+	routes.RegisterUserRoutes(router.Group("/api/v1"), h, middleware.NewJWTAuthMiddleware(f.auth, users, settings, audit),
+		middleware.NewOptionalJWTAuthMiddleware(f.auth, users, settings, audit), middleware.NewAuditLogMiddleware(audit), settings, nil)
 	router.GET("/api/v1/settings/public", handler.NewSettingHandler(settings, "test").GetPublicSettings)
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
@@ -64,7 +73,7 @@ func newCollaborationHTTP(t *testing.T, f teamHTTPFixture) collaborationHTTP {
 		data, err := io.ReadAll(res.Body)
 		require.NoError(t, err)
 		require.Equal(t, want, res.StatusCode, string(data))
-		if want == 200 && strings.HasPrefix(path, "/api/v1/admin/") {
+		if (want == 200 || want == 201) && (strings.HasPrefix(path, "/api/v1/admin/") || strings.HasPrefix(path, "/api/v1/my-sites")) {
 			require.Equal(t, "private, no-store", res.Header.Get("Cache-Control"))
 		}
 		return string(data)
@@ -246,13 +255,23 @@ func TestAdminSubsitePricingHTTP(t *testing.T) {
 	}
 	post(403)
 	api.request(operator, "PUT", "/api/v1/admin/collaboration/settings", `{"teams_enabled":false,"subsites_enabled":true}`, 200)
+	my := func(method, path, body string, want int) string {
+		return api.request(member, method, "/api/v1/my-sites"+path, body, want)
+	}
+	require.JSONEq(t, call("GET", groups, "", 200), my("GET", groups, "", 200))
+	my("PUT", groups, price("0.5", "3", true), 409)
+	my("PUT", groups, price("0.612345", "0.61", true), 400)
+	my("PUT", groups, strings.Replace(valid, `"enabled"`, `"group_name":"ignored","enabled"`, 1), 200)
 	event := post(200)
 	call("PUT", status, `{"status":"suspended"}`, 200)
+	my("PUT", groups, valid, 403)
+	my("GET", groups, "", 200)
 	post(403)
 	call("PUT", status, active, 200)
 	call("PUT", groups, price("0.5", "2", false), 200)
 	post(403)
-	call("PUT", groups, price("0.5", "2", true), 200)
+	my("PUT", groups, valid, 409)
+	my("PUT", groups, price("0.5", "2", true), 200)
 	sale.checkCharge(post(200), sale.group.ID, owner, id, .006, .012, .003)
 	call("PUT", status, `{"status":"closed"}`, 200)
 	post(403)
@@ -261,6 +280,23 @@ func TestAdminSubsitePricingHTTP(t *testing.T) {
 	sale.checkCharge(event, sale.group.ID, owner, id, .006, .0165, service.QuantizeUsageBillingAmount(.006*.612345))
 	require.Equal(t, int32(2), sale.calls.Load())
 
+	my("PUT", groups, price("0.5", "2", true), 403)
+	ledger := func() service.SubsiteLedger {
+		t.Helper()
+		var got struct {
+			Data service.SubsiteLedger `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(my("GET", fmt.Sprintf("/%d/ledger", id), "", 200)), &got))
+		require.Len(t, got.Data.Entries, 2)
+		require.Equal(t, "0.02182593", got.Data.Totals.Commission.String())
+		require.Equal(t, event, got.Data.Entries[1].RequestID)
+		require.Equal(t, "0.612345", got.Data.Entries[1].PurchaseMultiplier.String())
+		require.Equal(t, "2.750000", got.Data.Entries[1].SellMultiplier.String())
+		return got.Data
+	}
+	pending := ledger()
+	require.Equal(t, pending.Totals.Commission, pending.Totals.Pending)
+	require.Nil(t, pending.Entries[0].SettledAt)
 	// A closed site's outstanding earnings remain payable at the recorded rates.
 	settle := fmt.Sprintf("/%d/settle", id)
 	const op = `{"operation_id":"site-batch-01","start":"2026-01-01T00:00:00Z","end":"2026-02-01T00:00:00Z"}`
@@ -286,6 +322,10 @@ func TestAdminSubsitePricingHTTP(t *testing.T) {
 		Data service.AgentSettlementBatch `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(call("POST", settle, op, 200)), &result))
+	paid := ledger()
+	require.Equal(t, paid.Totals.Commission, paid.Totals.Settled)
+	require.Equal(t, "settled", paid.Entries[0].Status)
+	require.NotNil(t, paid.Entries[0].SettledAt)
 	batch := result.Data
 	require.Positive(t, batch.ID)
 	require.Equal(t, owner, batch.AgentUserID)

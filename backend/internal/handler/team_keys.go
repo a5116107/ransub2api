@@ -15,11 +15,11 @@ func (h *TeamHandler) keyActor(c *gin.Context) (uid, teamID, keyID int64, ok boo
 	if uid, ok = teamActor(c); !ok {
 		return
 	}
-	if teamID, ok = teamPathID(c, "id"); !ok {
+	if teamID, ok = positivePathID(c, "id"); !ok {
 		return
 	}
 	if c.Request.Method == http.MethodPut || c.Request.Method == http.MethodDelete {
-		if keyID, ok = teamPathID(c, "key_id"); !ok {
+		if keyID, ok = positivePathID(c, "key_id"); !ok {
 			return
 		}
 	}

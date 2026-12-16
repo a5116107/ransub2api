@@ -61,6 +61,7 @@ type Handlers struct {
 	Auth             *AuthHandler
 	User             *UserHandler
 	Team             *TeamHandler
+	MySites          *SubsiteHandler
 	APIKey           *APIKeyHandler
 	Usage            *UsageHandler
 	UsageRecords     *UsageRecordsHandler

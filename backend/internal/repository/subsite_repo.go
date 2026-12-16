@@ -14,20 +14,34 @@ func NewSubsiteRepository(db *sql.DB) service.SubsiteRepository {
 	return &subsiteRepository{db: db}
 }
 
+const subsiteColumns = `id,owner_user_id,status,site_name,site_subtitle,logo_url,contact_url,footer_text,created_at`
+
+func scanSubsite(row rowScanner) (*service.Subsite, error) {
+	var s service.Subsite
+	if err := row.Scan(&s.ID, &s.OwnerUserID, &s.Status, &s.SiteName, &s.SiteSubtitle, &s.LogoURL, &s.ContactURL, &s.FooterText, &s.CreatedAt); err != nil {
+		return nil, subsiteError(err)
+	}
+	return &s, nil
+}
+
 func (r *subsiteRepository) List(ctx context.Context) ([]service.Subsite, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id,owner_user_id,status,site_name,site_subtitle,logo_url,contact_url,footer_text,created_at
-        FROM subsites ORDER BY id DESC LIMIT 200`)
+	return listSubsites(ctx, r.db, nil)
+}
+
+func listSubsites(ctx context.Context, q sqlQueryer, owner *int64) ([]service.Subsite, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+subsiteColumns+` FROM subsites
+        WHERE $1::bigint IS NULL OR owner_user_id=$1 ORDER BY id DESC LIMIT 200`, owner)
 	if err != nil {
 		return nil, service.ErrServiceUnavailable.WithCause(err)
 	}
 	defer func() { _ = rows.Close() }()
 	sites := []service.Subsite{}
 	for rows.Next() {
-		var s service.Subsite
-		if err := rows.Scan(&s.ID, &s.OwnerUserID, &s.Status, &s.SiteName, &s.SiteSubtitle, &s.LogoURL, &s.ContactURL, &s.FooterText, &s.CreatedAt); err != nil {
-			return nil, service.ErrServiceUnavailable.WithCause(err)
+		site, err := scanSubsite(rows)
+		if err != nil {
+			return nil, err
 		}
-		sites = append(sites, s)
+		sites = append(sites, *site)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, service.ErrServiceUnavailable.WithCause(err)
@@ -77,7 +91,11 @@ func (r *subsiteRepository) SetStatus(ctx context.Context, id int64, status stri
 }
 
 func (r *subsiteRepository) Groups(ctx context.Context, id int64) ([]service.SubsiteGroup, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT g.id,g.name,sg.enabled,sg.display_name,sg.purchase_multiplier::text,sg.sell_multiplier::text
+	return subsiteGroups(ctx, r.db, id)
+}
+
+func subsiteGroups(ctx context.Context, q sqlQueryer, id int64) ([]service.SubsiteGroup, error) {
+	rows, err := q.QueryContext(ctx, `SELECT g.id,g.name,sg.enabled,sg.display_name,sg.purchase_multiplier::text,sg.sell_multiplier::text
         FROM subsite_groups sg JOIN groups g ON g.id=sg.group_id AND g.deleted_at IS NULL
         WHERE sg.subsite_id=$1 ORDER BY g.id`, id)
 	if err != nil {

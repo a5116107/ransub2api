@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -37,26 +36,7 @@ func (h *TeamHandler) ListMyTeams(c *gin.Context) {
 }
 
 func teamActor(c *gin.Context) (int64, bool) {
-	c.Header("Cache-Control", "private, no-store")
-	subject, ok := middleware.GetAuthSubjectFromContext(c)
-	if !ok || subject.UserID <= 0 {
-		response.Unauthorized(c, "User not authenticated")
-		return 0, false
-	}
-	if method := c.GetString("auth_method"); method != "" && method != service.AuditAuthMethodJWT {
-		response.ErrorFrom(c, service.ErrTeamForbidden)
-		return 0, false
-	}
-	return subject.UserID, true
-}
-
-func teamPathID(c *gin.Context, key string) (int64, bool) {
-	id, err := strconv.ParseInt(c.Param(key), 10, 64)
-	if err != nil || id <= 0 {
-		response.BadRequest(c, "Invalid "+key)
-		return 0, false
-	}
-	return id, true
+	return collaborationActor(c, service.ErrTeamForbidden)
 }
 
 func (h *TeamHandler) GetTeamDetail(c *gin.Context) {
@@ -64,7 +44,7 @@ func (h *TeamHandler) GetTeamDetail(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "id")
+	id, ok := positivePathID(c, "id")
 	if !ok {
 		return
 	}
@@ -81,7 +61,7 @@ func (h *TeamHandler) SaveTeam(c *gin.Context) {
 	}
 	var id int64
 	if c.Request.Method == http.MethodPatch {
-		id, ok = teamPathID(c, "id")
+		id, ok = positivePathID(c, "id")
 		if !ok {
 			return
 		}
@@ -117,7 +97,7 @@ func (h *TeamHandler) ListMembers(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "id")
+	id, ok := positivePathID(c, "id")
 	if !ok {
 		return
 	}
@@ -132,11 +112,11 @@ func (h *TeamHandler) UpdateMember(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "id")
+	id, ok := positivePathID(c, "id")
 	if !ok {
 		return
 	}
-	target, ok := teamPathID(c, "user_id")
+	target, ok := positivePathID(c, "user_id")
 	if !ok {
 		return
 	}
@@ -155,13 +135,13 @@ func (h *TeamHandler) RemoveMember(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "id")
+	id, ok := positivePathID(c, "id")
 	if !ok {
 		return
 	}
 	target, message := uid, "Left team successfully"
 	if c.Request.Method == http.MethodDelete {
-		target, ok = teamPathID(c, "user_id")
+		target, ok = positivePathID(c, "user_id")
 		if !ok {
 			return
 		}
@@ -182,7 +162,7 @@ func (h *TeamHandler) Usage(membersOnly bool) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		teamID, ok := teamPathID(c, "id")
+		teamID, ok := positivePathID(c, "id")
 		if !ok {
 			return
 		}
@@ -203,7 +183,7 @@ func (h *TeamHandler) ListWalletLedger(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "id")
+	id, ok := positivePathID(c, "id")
 	if !ok {
 		return
 	}
@@ -275,7 +255,7 @@ func (h *TeamHandler) DissolveTeam(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "id")
+	id, ok := positivePathID(c, "id")
 	if !ok {
 		return
 	}
@@ -299,7 +279,7 @@ func (h *TeamHandler) TransferOwnership(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "id")
+	id, ok := positivePathID(c, "id")
 	if !ok {
 		return
 	}
@@ -330,7 +310,7 @@ func (h *TeamHandler) WalletTransfer(withdraw bool) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		id, ok := teamPathID(c, "id")
+		id, ok := positivePathID(c, "id")
 		if !ok {
 			return
 		}
@@ -359,7 +339,7 @@ func (h *TeamHandler) CreateInvitation(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "id")
+	id, ok := positivePathID(c, "id")
 	if !ok {
 		return
 	}
@@ -385,7 +365,7 @@ func (h *TeamHandler) ListInvitations(c *gin.Context) {
 	var id int64
 	page, size := response.ParsePagination(c)
 	if c.Param("id") != "" {
-		id, ok = teamPathID(c, "id")
+		id, ok = positivePathID(c, "id")
 		if !ok {
 			return
 		}
@@ -424,7 +404,7 @@ func (h *TeamHandler) AcceptInvitation(c *gin.Context) {
 	}
 	var claim service.TeamInvitationClaim
 	if c.Param("invite_id") != "" {
-		if claim.ID, ok = teamPathID(c, "invite_id"); !ok {
+		if claim.ID, ok = positivePathID(c, "invite_id"); !ok {
 			return
 		}
 	} else if !decodeTeamSettings(c, &claim) {
@@ -441,14 +421,14 @@ func (h *TeamHandler) CloseInvitation(c *gin.Context) {
 	if !ok {
 		return
 	}
-	id, ok := teamPathID(c, "invite_id")
+	id, ok := positivePathID(c, "invite_id")
 	if !ok {
 		return
 	}
 	var teamID int64
 	message := "Invitation declined"
 	if c.Request.Method == http.MethodDelete {
-		teamID, ok = teamPathID(c, "id")
+		teamID, ok = positivePathID(c, "id")
 		if !ok {
 			return
 		}

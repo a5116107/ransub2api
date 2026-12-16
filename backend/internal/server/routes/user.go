@@ -27,6 +27,20 @@ func RegisterUserRoutes(
 	authenticated.Use(panelRateLimiter.Global())
 	// 用户管理面变更类操作入审计（含 TOTP 启用/禁用、step-up 验证、密码修改等安全事件）
 	authenticated.Use(gin.HandlerFunc(auditLog))
+	if h.MySites != nil {
+		sites := authenticated.Group("/my-sites")
+		sites.GET("", h.MySites.List)
+		sites.POST("", panelRateLimiter.Heavy(), h.MySites.Create)
+		sites.GET("/:id", h.MySites.Detail)
+		sites.PUT("/:id/brand", panelRateLimiter.Heavy(), h.MySites.Brand)
+		sites.GET("/:id/domains", h.MySites.Domains)
+		sites.POST("/:id/domains", panelRateLimiter.Heavy(), h.MySites.AddDomain)
+		sites.POST("/:id/domains/:domain_id/verify", panelRateLimiter.Heavy(), h.MySites.VerifyDomain)
+		sites.GET("/:id/groups", h.MySites.Groups)
+		sites.PUT("/:id/groups", panelRateLimiter.Heavy(), h.MySites.SetGroup)
+		sites.GET("/:id/customers", panelRateLimiter.Heavy(), h.MySites.Customers)
+		sites.GET("/:id/ledger", panelRateLimiter.Heavy(), h.MySites.Ledger)
+	}
 	if h.Team != nil {
 		v1.GET("/teams/invitations/preview", panelRateLimiter.PublicIP(), gin.HandlerFunc(optionalJWT),
 			middleware.BackendModeUserGuard(settingService), h.Team.PreviewInvitation)

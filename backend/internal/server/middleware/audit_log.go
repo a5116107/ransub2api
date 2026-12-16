@@ -112,6 +112,12 @@ func truncateAuditExtraString(value string, limit int) string {
 
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
+	"GET /api/v1/my-sites":                                                    "my_sites.read",
+	"GET /api/v1/my-sites/:id":                                                "my_sites.detail.read",
+	"GET /api/v1/my-sites/:id/domains":                                        "my_sites.domains.read",
+	"GET /api/v1/my-sites/:id/groups":                                         "my_sites.groups.read",
+	"GET /api/v1/my-sites/:id/customers":                                      "my_sites.customers.read",
+	"GET /api/v1/my-sites/:id/ledger":                                         "my_sites.ledger.read",
 	"GET /api/v1/admin/subsites":                                              "admin.subsites.read",
 	"GET /api/v1/admin/subsites/:id/groups":                                   "admin.subsites.groups.read",
 	"GET /api/v1/admin/collaboration/settings":                                "admin.collaboration.settings.read",
@@ -149,6 +155,11 @@ var auditSensitiveReads = map[string]string{
 
 // auditActionOverrides 变更类请求的动作名精确映射（未命中时自动推导）。
 var auditActionOverrides = map[string]string{
+	"POST /api/v1/my-sites":                                   "my_sites.create",
+	"PUT /api/v1/my-sites/:id/brand":                          "my_sites.brand.update",
+	"PUT /api/v1/my-sites/:id/groups":                         "my_sites.groups.update",
+	"POST /api/v1/my-sites/:id/domains":                       "my_sites.domains.create",
+	"POST /api/v1/my-sites/:id/domains/:domain_id/verify":     "my_sites.domains.verify",
 	"POST /api/v1/admin/subsites/:id/settle":                  "admin.subsites.settle",
 	"PUT /api/v1/admin/subsites/:id/status":                   "admin.subsites.status.update",
 	"PUT /api/v1/admin/subsites/:id/groups":                   "admin.subsites.groups.update",
@@ -186,6 +197,11 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
+	"POST /api/v1/my-sites":                                                                {},
+	"PUT /api/v1/my-sites/:id/brand":                                                       {},
+	"PUT /api/v1/my-sites/:id/groups":                                                      {},
+	"POST /api/v1/my-sites/:id/domains":                                                    {},
+	"POST /api/v1/my-sites/:id/domains/:domain_id/verify":                                  {},
 	"POST /api/v1/admin/subsites/:id/settle":                                               {},
 	"PUT /api/v1/admin/subsites/:id/status":                                                {},
 	"PUT /api/v1/admin/subsites/:id/groups":                                                {},

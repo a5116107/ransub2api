@@ -124,6 +124,16 @@ The administrator switch defaults to enabled, including missing legacy values. D
 - `POST /subsites/:id/settle` 确认本站已入账的分润批次。提交唯一的 `operation_id`（8 至 128 字节）、`start` 和 `end`（带时区的 RFC 3339 时间，按微秒截断）。起点包含，终点不含，最长 366 天。确认前请核对账期与应结金额。暂停或关闭后仍可结清历史分润。该操作只标记明细并记录批次，客户与站长钱包不变，外部打款另行处理。
 - 响应含批次 `id`、分润 `amount`、明细数 `entry_count` 和 `replayed`。超时后用原站点、操作号和区间重试，已提交的批次返回 `replayed=true`。操作号与其他站点或账期冲突时返回 409。迟到明细需另用新操作号。`AGENT_NO_PENDING_ENTRIES` 表示区间内暂无待结明细，`AGENT_SETTLEMENT_TOO_LARGE` 需将每批缩至 5 万条以内。回退时保留已结批次和分润，勿重复打款。
 
+## 站长自助与分润对账
+
+集成分支的站长接口位于 `/api/v1/my-sites`。管理员打开 `subsites_enabled` 后，使用有效主站用户登录。关闭开关后，站长读写均停止，历史数据保留。
+
+1. 用 `POST /my-sites` 提交 `site_name` 申请站点。新站为 `pending`，每人限一个未关闭站点。用 `GET /my-sites` 查看本站清单，`GET /my-sites/:id` 查看详情。关闭后本站只读，可重新申请。
+2. `PUT /my-sites/:id/brand` 一次提交 `site_name`、`site_subtitle`、`logo_url`、`contact_url` 和 `footer_text`。后四项可传空字符串。文本按纯文本保存，链接使用公开 HTTPS 地址，图片请使用非 SVG 格式。
+3. `POST /my-sites/:id/domains` 提交 `domain`，每站最多十个，主站及 API 入口保留。记录创建响应中的 `verification_token`，后续 `GET /my-sites/:id/domains` 不再返回。将它作为 `_sub2api-verification.<域名>` 的 TXT 值，等 DNS 生效后调用 `POST /my-sites/:id/domains/:domain_id/verify`。已验证域名在站点获批后激活，先获批的站点在验证通过后激活域名。域名验证不负责 DNS 路由和证书部署。
+4. 活动站用 `GET /my-sites/:id/groups` 读取管理员授权的标准组。`PUT /my-sites/:id/groups` 逐组提交 `group_id`、`display_name`、`enabled`、`purchase_multiplier` 和 `sell_multiplier`。回传所读采购倍率，售价倍率不得低于采购倍率。遇 409 请重新读取并确认新价格后再保存。
+5. `GET /my-sites/:id/customers?page=1&page_size=50` 返回本站未删除客户，每页最多 100 人。`GET /my-sites/:id/ledger` 的 `totals` 按本站及当前站长汇总含退款的所有分润，`entries` 只列编号倒序的最近 200 条。对账使用十进制保留八位小数，按明细冻结价核对。管理端结算后对应金额从 `pending` 转到 `settled`，不改变分润总额和钱包余额。
+
 ## 代理与分站个人钱包的文本计费
 
 代理销售与分站开关继续默认关闭。本次接入主站标准模式的个人钱包文本 HTTP：OpenAI／Anthropic 的 Messages、Chat Completions、Responses，以及 Gemini 原生文本与流式生成。订阅、团队与个人代理组合、简易／复合模式、区域、WebSocket、独立缓存管理及其他收费生命周期保持发送前拒绝。最终账号映射也不能把该文本授权放宽成另一类计费权限。
