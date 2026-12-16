@@ -267,6 +267,24 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Prize Draw Management', titleKey: 'lottery.adminTitle' }
   },
   {
+    path: '/teams',
+    name: 'Teams',
+    component: () => import('@/views/user/TeamsView.vue'),
+    meta: { requiresAuth: true, title: 'Teams', titleKey: 'teams.title' }
+  },
+  {
+    path: '/teams/invite/:token',
+    name: 'TeamInviteAccept',
+    component: () => import('@/views/user/TeamsView.vue'),
+    meta: { requiresAuth: true, title: 'Team invitation', titleKey: 'teams.invitation' }
+  },
+  {
+    path: '/teams/:id',
+    name: 'TeamWorkspace',
+    component: () => import('@/views/user/TeamsView.vue'),
+    meta: { requiresAuth: true, title: 'Team', titleKey: 'teams.workspace' }
+  },
+  {
     path: '/my-sites',
     name: 'SubsiteConsole',
     component: () => import('@/views/user/SubsiteConsoleView.vue'),

@@ -64,6 +64,18 @@ describe('resolveFeatureFlag', () => {
     expect(resolveFeatureFlag({} as PublicSettings, FeatureFlags.availableChannels)).toBe(false)
   })
 
+  it('shows teams only for an explicit team grant', () => {
+    const visible = makeSidebarFlag(FeatureFlags.teams)
+    const store = useAppStore()
+    expect(visible()).toBe(false)
+    store.cachedPublicSettings = { subsites_enabled: true } as PublicSettings
+    expect(visible()).toBe(false)
+    store.cachedPublicSettings = { teams_enabled: true } as PublicSettings
+    expect(visible()).toBe(true)
+    store.cachedPublicSettings = { teams_enabled: false } as PublicSettings
+    expect(visible()).toBe(false)
+  })
+
   it('shows the site console only for an explicit site grant', () => {
     const visible = makeSidebarFlag(FeatureFlags.subsites)
     expect(visible()).toBe(false)

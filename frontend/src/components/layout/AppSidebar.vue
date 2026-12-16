@@ -827,6 +827,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true },
     { path: '/lottery', label: t('lottery.title'), icon: GiftIcon, hideInSimpleMode: true, featureFlag: makeSidebarFlag(FeatureFlags.lottery) },
+    { path: '/teams', label: t('teams.title'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: makeSidebarFlag(FeatureFlags.teams) },
     { path: '/my-sites', label: t('companySites.title'), icon: ChannelIcon, hideInSimpleMode: true, featureFlag: makeSidebarFlag(FeatureFlags.subsites) },
     { path: '/affiliate', label: t(flagAgentSales() ? 'affiliate.sales.title' : 'nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: () => flagAffiliate() || flagAgentSales() },
     { path: '/support-tickets', label: t('nav.supportTickets'), icon: SupportTicketIcon, featureFlag: flagUserSupportTickets, badge: () => supportTicketStore.userUnread },

@@ -32,6 +32,7 @@ import modelTrace from './modelTrace'
 import tokenGuardV2 from './tokenGuardV2'
 import adminAccessKeys from './adminAccessKeys'
 import landing from './landing'
+import teams from './teams'
 import companySites from './companySites'
 import common from './common'
 import dashboard from './dashboard'
@@ -85,6 +86,7 @@ export default {
   latencyObservability,
   adminAccessKeys,
   ...landing,
+  teams,
   companySites,
   ...common,
   ...dashboard,
