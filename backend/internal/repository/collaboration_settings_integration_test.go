@@ -48,9 +48,11 @@ func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.C
 	t.Cleanup(audit.Stop)
 	router := gin.New()
 	sites := repository.NewSubsiteRepository(f.DB)
-	h := &handler.Handlers{MySites: handler.NewSubsiteHandler(sites, "https://main.example.org", lookup), Admin: &handler.AdminHandlers{
-		Setting: admin.NewSettingHandler(settings, nil, nil, nil, nil, nil, nil),
-		Subsite: admin.NewSubsiteHandler(sites),
+	aff := service.NewAffiliateService(repository.NewAffiliateRepository(f.Client, f.DB), settings, nil, nil)
+	h := &handler.Handlers{User: handler.NewUserHandler(users, f.auth, nil, nil, aff, nil), MySites: handler.NewSubsiteHandler(sites, "https://main.example.org", lookup), Admin: &handler.AdminHandlers{
+		Affiliate: admin.NewAffiliateHandler(aff, nil),
+		Setting:   admin.NewSettingHandler(settings, nil, nil, nil, nil, nil, nil),
+		Subsite:   admin.NewSubsiteHandler(sites),
 	}}
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), h, middleware.NewAdminAuthMiddleware(f.auth, users, settings, audit),
 		middleware.NewAuditLogMiddleware(audit), middleware.NewStepUpAuthMiddleware(f.factors, users, settings), settings, nil)
@@ -73,7 +75,7 @@ func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.C
 		data, err := io.ReadAll(res.Body)
 		require.NoError(t, err)
 		require.Equal(t, want, res.StatusCode, string(data))
-		if (want == 200 || want == 201) && (strings.HasPrefix(path, "/api/v1/admin/") || strings.HasPrefix(path, "/api/v1/my-sites")) {
+		if (want == 200 || want == 201) && (strings.HasPrefix(path, "/api/v1/admin/") || strings.HasPrefix(path, "/api/v1/my-sites") || strings.HasPrefix(path, "/api/v1/user/aff/agent/")) {
 			require.Equal(t, "private, no-store", res.Header.Get("Cache-Control"))
 		}
 		return string(data)
@@ -392,7 +394,7 @@ func TestSubsiteSettlementConcurrency(t *testing.T) {
 		go func() { b, err := sites.Settle(ctx, id, f.UserID, p); replies <- result{b, err} }()
 	}
 	// Wait for the real transaction snapshot, then add an earlier-dated entry.
-	waitForSubsiteBlocker(t, f, pid)
+	waitForCollaborationBlocker(t, f, pid)
 	insert("late", id, owner, start)
 	require.NoError(t, tx.Commit())
 	var first int64
@@ -412,7 +414,7 @@ func TestSubsiteSettlementConcurrency(t *testing.T) {
 	}
 	require.Equal(t, 1, replay)
 	_, err = sites.Settle(ctx, other, f.UserID, p)
-	require.ErrorIs(t, err, service.ErrSubsiteSettlementConflict)
+	require.ErrorIs(t, err, service.ErrAgentSettlementConflict)
 	p.OperationID = "settlement-2"
 	b, err := sites.Settle(ctx, id, f.UserID, p)
 	require.NoError(t, err)
@@ -424,7 +426,7 @@ func TestSubsiteSettlementConcurrency(t *testing.T) {
 	require.Equal(t, before, balances())
 }
 
-func waitForSubsiteBlocker(t *testing.T, f teamHTTPFixture, pid int) {
+func waitForCollaborationBlocker(t *testing.T, f teamHTTPFixture, pid int) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		var waiting bool
@@ -451,7 +453,7 @@ func TestSubsitePriceWaitsForClosure(t *testing.T) {
 	rate.SellMultiplier = "1"
 	done := make(chan error, 1)
 	go func() { done <- sites.SetGroup(ctx, id, rate) }()
-	waitForSubsiteBlocker(t, f, pid)
+	waitForCollaborationBlocker(t, f, pid)
 	require.NoError(t, tx.Commit())
 	require.ErrorIs(t, <-done, service.ErrSubsiteForbidden)
 	prices, err := sites.Groups(ctx, id)
@@ -471,7 +473,7 @@ func TestSubsiteSettlementLimit(t *testing.T) {
 	f.exec(`INSERT INTO agent_usage_settlements(request_id,api_key_id,user_id,agent_user_id,group_id,actual_cost,purchase_multiplier,sell_multiplier,base_cost,purchase_amount,commission_amount,subsite_id,created_at)
     SELECT i::text,$1,$2,$2,1,.00000002,1,2,.00000001,.00000001,.00000001,$3,$4::timestamptz+CASE WHEN i>50000 THEN interval '1 hour' ELSE interval '0' END FROM generate_series(1,50001) i`, f.KeyID, f.UserID, id, start)
 	_, err := sites.Settle(ctx, id, f.UserID, p)
-	require.ErrorIs(t, err, service.ErrSubsiteTooLarge)
+	require.ErrorIs(t, err, service.ErrAgentTooLarge)
 	p.End = start.Add(time.Hour)
 	b, err := sites.Settle(ctx, id, f.UserID, p)
 	require.NoError(t, err)

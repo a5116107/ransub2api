@@ -287,7 +287,7 @@ func TestMySiteConcurrentUpdates(t *testing.T) {
 		require.NoError(t, tx.QueryRowContext(ctx, sql+` RETURNING pg_backend_pid()`, args...).Scan(&pid))
 		done := make(chan error, 1)
 		go func() { done <- sites.SetOwnedGroup(ctx, owner, site.ID, price) }()
-		waitForSubsiteBlocker(t, f, pid)
+		waitForCollaborationBlocker(t, f, pid)
 		require.NoError(t, tx.Commit())
 		require.ErrorIs(t, <-done, want)
 	}

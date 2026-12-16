@@ -63,6 +63,7 @@ func isValidAffiliateCodeFormat(code string) bool {
 }
 
 type AffiliateSummary struct {
+	IsAgent              bool      `json:"is_agent"`
 	UserID               int64     `json:"user_id"`
 	AffCode              string    `json:"aff_code"`
 	AffCodeCustom        bool      `json:"aff_code_custom"`
@@ -85,6 +86,7 @@ type AffiliateInvitee struct {
 }
 
 type AffiliateDetail struct {
+	IsAgent         bool    `json:"is_agent"`
 	UserID          int64   `json:"user_id"`
 	AffCode         string  `json:"aff_code"`
 	InviterID       *int64  `json:"inviter_id,omitempty"`
@@ -100,6 +102,7 @@ type AffiliateDetail struct {
 }
 
 type AffiliateRepository interface {
+	AgentRepository
 	EnsureUserAffiliate(ctx context.Context, userID int64) (*AffiliateSummary, error)
 	GetAffiliateByCode(ctx context.Context, code string) (*AffiliateSummary, error)
 	BindInviter(ctx context.Context, userID, inviterID int64) (bool, error)
@@ -278,6 +281,7 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 		return nil, err
 	}
 	return &AffiliateDetail{
+		IsAgent:                    summary.IsAgent,
 		UserID:                     summary.UserID,
 		AffCode:                    summary.AffCode,
 		InviterID:                  summary.InviterID,

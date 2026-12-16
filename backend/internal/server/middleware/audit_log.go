@@ -112,6 +112,13 @@ func truncateAuditExtraString(value string, limit int) string {
 
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
+	"GET /api/v1/admin/affiliates/agents":                                     "admin.agents.read",
+	"GET /api/v1/admin/affiliates/agents/:user_id/groups":                     "admin.agents.groups.read",
+	"GET /api/v1/admin/affiliates/agents/:user_id/ledger":                     "admin.agents.ledger.read",
+	"GET /api/v1/admin/affiliates/agents/:user_id/totals":                     "admin.agents.totals.read",
+	"GET /api/v1/user/aff/agent/groups":                                       "agent.groups.read",
+	"GET /api/v1/user/aff/agent/settlements":                                  "agent.ledger.read",
+	"GET /api/v1/user/aff/agent/totals":                                       "agent.totals.read",
 	"GET /api/v1/my-sites":                                                    "my_sites.read",
 	"GET /api/v1/my-sites/:id":                                                "my_sites.detail.read",
 	"GET /api/v1/my-sites/:id/domains":                                        "my_sites.domains.read",
@@ -155,6 +162,12 @@ var auditSensitiveReads = map[string]string{
 
 // auditActionOverrides 变更类请求的动作名精确映射（未命中时自动推导）。
 var auditActionOverrides = map[string]string{
+	"PUT /api/v1/admin/affiliates/agents/:user_id":                             "admin.agents.update",
+	"PUT /api/v1/admin/affiliates/agents/:user_id/groups/:group_id":            "admin.agents.groups.purchase",
+	"PUT /api/v1/admin/affiliates/agents/:user_id/groups/:group_id/enabled":    "admin.agents.groups.enabled",
+	"POST /api/v1/admin/affiliates/agents/:user_id/settlements":                "admin.agents.settle",
+	"POST /api/v1/admin/affiliates/agents/:user_id/ledger/:entry_id/reversals": "admin.agents.reverse",
+	"PUT /api/v1/user/aff/agent/groups/:group_id/rate":                         "agent.groups.sell",
 	"POST /api/v1/my-sites":                                   "my_sites.create",
 	"PUT /api/v1/my-sites/:id/brand":                          "my_sites.brand.update",
 	"PUT /api/v1/my-sites/:id/groups":                         "my_sites.groups.update",
@@ -197,6 +210,12 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
+	"PUT /api/v1/admin/affiliates/agents/:user_id":                             {},
+	"PUT /api/v1/admin/affiliates/agents/:user_id/groups/:group_id":            {},
+	"PUT /api/v1/admin/affiliates/agents/:user_id/groups/:group_id/enabled":    {},
+	"POST /api/v1/admin/affiliates/agents/:user_id/settlements":                {},
+	"POST /api/v1/admin/affiliates/agents/:user_id/ledger/:entry_id/reversals": {},
+	"PUT /api/v1/user/aff/agent/groups/:group_id/rate":                         {},
 	"POST /api/v1/my-sites":                                                                {},
 	"PUT /api/v1/my-sites/:id/brand":                                                       {},
 	"PUT /api/v1/my-sites/:id/groups":                                                      {},

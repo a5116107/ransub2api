@@ -16,12 +16,9 @@ const teamSaleGroupPermission = `AND (NOT (g.is_exclusive OR u.restrict_public_g
 	    SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id
 	  ))
 	  AND NOT EXISTS (
-	    SELECT 1 FROM settings feature
-	    JOIN user_affiliates ua ON ua.user_id=u.id
-	    JOIN user_affiliates agent ON agent.user_id=ua.inviter_id AND agent.is_agent
-	    JOIN users agent_user ON agent_user.id=agent.user_id AND agent_user.status='active' AND agent_user.deleted_at IS NULL
-	    JOIN agent_group_rates rates ON rates.agent_user_id=agent.user_id AND rates.group_id=g.id AND rates.enabled
-	    WHERE feature.key='agent_reseller_enabled' AND feature.value='true'
+	    SELECT 1 ` + gatewayActiveAgent + `
+	    AND EXISTS (SELECT 1 FROM settings WHERE key='agent_reseller_enabled' AND value='true')
+	    AND EXISTS (SELECT 1 FROM agent_group_rates rates WHERE rates.agent_user_id=agent.id AND rates.group_id=g.id AND rates.enabled)
 	  )`
 
 // ReserveTeamUsageFunding serializes budget admission with both other

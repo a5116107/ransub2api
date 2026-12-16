@@ -51,5 +51,10 @@ func TestRegionalAuthExcludesAgentAndSubsitePricedUsers(t *testing.T) {
 	records, err = source.ListRegionalAuth(ctx, []int64{ordinary.UserID, customer.ID, siteCustomer.ID})
 	require.NoError(t, err)
 	require.Empty(t, records, "a pending wallet fence must not escape through a regional snapshot")
-	t.Log("regional snapshot exports the ordinary user only; active agent and subsite pricing identities remain on the primary")
+	_, err = tx.ExecContext(ctx, "UPDATE users SET subsite_id=$1 WHERE id=$2", siteID, seller.ID)
+	require.NoError(t, err)
+	records, err = source.ListRegionalAuth(ctx, []int64{ordinary.UserID, customer.ID, siteCustomer.ID})
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.Equal(t, customer.ID, records[0].APIKey.UserID, "former seller no longer sets the main-site price")
 }

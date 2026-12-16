@@ -174,7 +174,7 @@ func RegisterAdminRoutes(
 		registerPromptAuditRoutes(admin, h)
 
 		// 邀请返利（专属用户管理）
-		registerAffiliateRoutes(admin, h)
+		registerAffiliateRoutes(admin, h, stepUpAuth)
 
 		// 操作审计日志
 		registerAuditLogRoutes(admin, h, stepUpAuth)
@@ -1206,12 +1206,23 @@ func registerChannelMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers, s
 }
 
 // registerAffiliateRoutes 注册邀请返利的管理端路由（专属用户配置）
-func registerAffiliateRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+func registerAffiliateRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
 	affiliates := admin.Group("/affiliates")
 	{
 		affiliates.GET("/invites", h.Admin.Affiliate.ListInviteRecords)
 		affiliates.GET("/rebates", h.Admin.Affiliate.ListRebateRecords)
 		affiliates.GET("/transfers", h.Admin.Affiliate.ListTransferRecords)
+
+		agents := affiliates.Group("/agents", func(c *gin.Context) { c.Header("Cache-Control", "private, no-store") })
+		agents.GET("", h.Admin.Affiliate.ListAgents)
+		agents.PUT("/:user_id", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.SetAgentEnabled)
+		agents.GET("/:user_id/groups", h.Admin.Affiliate.ListAgentGroupRates)
+		agents.PUT("/:user_id/groups/:group_id", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.SetAgentPurchaseMultiplier)
+		agents.PUT("/:user_id/groups/:group_id/enabled", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.SetAgentGroupEnabled)
+		agents.GET("/:user_id/ledger", h.Admin.Affiliate.AgentLedger)
+		agents.GET("/:user_id/totals", h.Admin.Affiliate.AgentTotals)
+		agents.POST("/:user_id/settlements", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.SettleAgent)
+		agents.POST("/:user_id/ledger/:entry_id/reversals", gin.HandlerFunc(stepUpAuth), h.Admin.Affiliate.ReverseAgentUsage)
 
 		users := affiliates.Group("/users")
 		{

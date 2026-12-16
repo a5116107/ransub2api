@@ -65,6 +65,13 @@ func TestTeamKeyHTTP(t *testing.T) {
 	f.exec(`UPDATE groups SET subscription_type='standard',is_exclusive=true WHERE id=$1`, g.ID)
 	create("", 403)
 	f.exec(`UPDATE groups SET is_exclusive=false WHERE id=$1`, g.ID)
+	seller := f.newUser("team-key-seller@fixture.example")
+	f.exec(`INSERT INTO user_affiliates(user_id,aff_code,is_agent,inviter_id) VALUES($1,'TSELLER',true,NULL),($2,'TBUYER',false,$1)`, seller, memberID)
+	f.exec(`INSERT INTO agent_group_rates(agent_user_id,group_id,purchase_multiplier,sell_multiplier) VALUES($1,$2,.5,2)`, seller, g.ID)
+	require.NoError(t, settings.Set(ctx, "agent_reseller_enabled", "true"))
+	create("", 403)
+	f.exec(`WITH site AS (INSERT INTO subsites(owner_user_id,site_name,status) VALUES($1,'team-key-site','active') RETURNING id)
+        UPDATE users SET subsite_id=site.id FROM site WHERE users.id=$2`, adminID, seller)
 	decode := func(body string) dto.APIKey {
 		t.Helper()
 		var v struct {

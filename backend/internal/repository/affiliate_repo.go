@@ -56,11 +56,12 @@ type affiliateQueryExecer interface {
 }
 
 type affiliateRepository struct {
+	db     *sql.DB
 	client *dbent.Client
 }
 
-func NewAffiliateRepository(client *dbent.Client, _ *sql.DB) service.AffiliateRepository {
-	return &affiliateRepository{client: client}
+func NewAffiliateRepository(client *dbent.Client, db *sql.DB) service.AffiliateRepository {
+	return &affiliateRepository{client: client, db: db}
 }
 
 func (r *affiliateRepository) EnsureUserAffiliate(ctx context.Context, userID int64) (*service.AffiliateSummary, error) {
@@ -956,62 +957,16 @@ ON CONFLICT (user_id) DO NOTHING`, userID, code)
 }
 
 func queryAffiliateByUserID(ctx context.Context, client affiliateQueryExecer, userID int64) (*service.AffiliateSummary, error) {
-	rows, err := client.QueryContext(ctx, `
-SELECT user_id,
-       aff_code,
-       aff_code_custom,
-       aff_rebate_rate_percent,
-       inviter_id,
-       aff_count,
-       aff_quota::double precision,
-       aff_frozen_quota::double precision,
-       aff_history_quota::double precision,
-       created_at,
-       updated_at
-FROM user_affiliates
-WHERE user_id = $1`, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		return nil, service.ErrAffiliateProfileNotFound
-	}
-
-	var out service.AffiliateSummary
-	var inviterID sql.NullInt64
-	var rebateRate sql.NullFloat64
-	if err := rows.Scan(
-		&out.UserID,
-		&out.AffCode,
-		&out.AffCodeCustom,
-		&rebateRate,
-		&inviterID,
-		&out.AffCount,
-		&out.AffQuota,
-		&out.AffFrozenQuota,
-		&out.AffHistoryQuota,
-		&out.CreatedAt,
-		&out.UpdatedAt,
-	); err != nil {
-		return nil, err
-	}
-	if inviterID.Valid {
-		out.InviterID = &inviterID.Int64
-	}
-	if rebateRate.Valid {
-		v := rebateRate.Float64
-		out.AffRebateRatePercent = &v
-	}
-	return &out, nil
+	return queryAffiliate(ctx, client, "user_id = $1", userID)
 }
 
 func queryAffiliateByCode(ctx context.Context, client affiliateQueryExecer, code string) (*service.AffiliateSummary, error) {
+	return queryAffiliate(ctx, client, "aff_code = $1", strings.ToUpper(strings.TrimSpace(code)))
+}
+
+func queryAffiliate(ctx context.Context, client affiliateQueryExecer, condition string, value any) (*service.AffiliateSummary, error) {
 	rows, err := client.QueryContext(ctx, `
-SELECT user_id,
+SELECT user_id, is_agent,
        aff_code,
        aff_code_custom,
        aff_rebate_rate_percent,
@@ -1023,13 +978,11 @@ SELECT user_id,
        created_at,
        updated_at
 FROM user_affiliates
-WHERE aff_code = $1
-LIMIT 1`, strings.ToUpper(strings.TrimSpace(code)))
+WHERE `+condition+` LIMIT 1`, value)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
 			return nil, err
@@ -1041,7 +994,7 @@ LIMIT 1`, strings.ToUpper(strings.TrimSpace(code)))
 	var inviterID sql.NullInt64
 	var rebateRate sql.NullFloat64
 	if err := rows.Scan(
-		&out.UserID,
+		&out.UserID, &out.IsAgent,
 		&out.AffCode,
 		&out.AffCodeCustom,
 		&rebateRate,

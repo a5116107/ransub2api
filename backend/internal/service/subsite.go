@@ -3,24 +3,19 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"time"
 	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
-	"github.com/shopspring/decimal"
 )
 
 var (
-	ErrSubsiteDisabled           = infraerrors.ServiceUnavailable("SITE_UNAVAILABLE", "This site is unavailable")
-	ErrSubsiteConflict           = infraerrors.Conflict("SITE_CONFLICT", "Site, domain or price changed. Refresh and retry")
-	ErrSubsiteDNS                = infraerrors.BadRequest("SITE_DNS_UNVERIFIED", "Domain verification record did not match")
-	ErrSubsiteSettlementConflict = infraerrors.Conflict("AGENT_SETTLEMENT_CONFLICT", "Operation ID already used for a different settlement")
-	ErrSubsiteNoPending          = infraerrors.BadRequest("AGENT_NO_PENDING_ENTRIES", "No pending entries in the selected period")
-	ErrSubsiteTooLarge           = infraerrors.BadRequest("AGENT_SETTLEMENT_TOO_LARGE", "Narrow the period to at most 50000 entries")
-	ErrSubsiteForbidden          = infraerrors.Forbidden("SITE_ACCESS_DENIED", "Site or group is unavailable for this operation")
-	ErrSubsiteInvalid            = infraerrors.BadRequest("SITE_INVALID_INPUT", "Invalid site details or pricing")
+	ErrSubsiteDisabled  = infraerrors.ServiceUnavailable("SITE_UNAVAILABLE", "This site is unavailable")
+	ErrSubsiteConflict  = infraerrors.Conflict("SITE_CONFLICT", "Site, domain or price changed. Refresh and retry")
+	ErrSubsiteDNS       = infraerrors.BadRequest("SITE_DNS_UNVERIFIED", "Domain verification record did not match")
+	ErrSubsiteForbidden = infraerrors.Forbidden("SITE_ACCESS_DENIED", "Site or group is unavailable for this operation")
+	ErrSubsiteInvalid   = infraerrors.BadRequest("SITE_INVALID_INPUT", "Invalid site details or pricing")
 )
 
 type Subsite struct {
@@ -46,15 +41,8 @@ type SubsiteGroup struct {
 
 // Match NUMERIC(12,6) without rounding a submitted rate before comparison.
 func (g *SubsiteGroup) Normalize() error {
-	rate := func(n json.Number) (decimal.Decimal, bool) {
-		if len(n) > 48 {
-			return decimal.Zero, false
-		}
-		d, err := decimal.NewFromString(n.String())
-		return d, err == nil && d.Exponent() >= -6 && d.Exponent() <= 2 && !d.IsNegative() && d.LessThanOrEqual(decimal.NewFromInt(100))
-	}
-	buy, buyOK := rate(g.PurchaseMultiplier)
-	sell, sellOK := rate(g.SellMultiplier)
+	buy, buyOK := agentMultiplier(g.PurchaseMultiplier)
+	sell, sellOK := agentMultiplier(g.SellMultiplier)
 	g.DisplayName = textsanitize.PlainText(g.DisplayName)
 	if g.GroupID <= 0 || !buyOK || !sellOK || sell.LessThan(buy) || utf8.RuneCountInString(g.DisplayName) > 100 {
 		return ErrSubsiteInvalid
@@ -77,28 +65,6 @@ type SubsiteCustomer struct {
 	Status    string      `json:"status"`
 	Balance   json.Number `json:"balance"`
 	CreatedAt time.Time   `json:"created_at"`
-}
-
-type AgentLedgerTotals struct {
-	Commission json.Number `json:"commission"`
-	Pending    json.Number `json:"pending"`
-	Settled    json.Number `json:"settled"`
-}
-
-type AgentUsageSettlement struct {
-	ID                 int64       `json:"id"`
-	RequestID          string      `json:"request_id"`
-	UserID             int64       `json:"user_id"`
-	GroupID            int64       `json:"group_id"`
-	ActualCost         json.Number `json:"actual_cost"`
-	PurchaseMultiplier json.Number `json:"purchase_multiplier"`
-	SellMultiplier     json.Number `json:"sell_multiplier"`
-	PurchaseAmount     json.Number `json:"purchase_amount"`
-	CommissionAmount   json.Number `json:"commission_amount"`
-	Kind               string      `json:"kind"`
-	Status             string      `json:"settlement_status"`
-	CreatedAt          time.Time   `json:"created_at"`
-	SettledAt          *time.Time  `json:"settled_at,omitempty"`
 }
 
 type SubsiteLedger struct {
@@ -126,30 +92,4 @@ type SubsiteRepository interface {
 	Groups(context.Context, int64) ([]SubsiteGroup, error)
 	SetGroup(context.Context, int64, SubsiteGroup) error
 	Settle(context.Context, int64, int64, SettlementPeriod) (*AgentSettlementBatch, error)
-}
-
-type SettlementPeriod struct {
-	OperationID string    `json:"operation_id"`
-	Start       time.Time `json:"start"`
-	End         time.Time `json:"end"`
-}
-
-func (p *SettlementPeriod) Normalize() error {
-	p.Start = p.Start.UTC().Truncate(time.Microsecond)
-	p.End = p.End.UTC().Truncate(time.Microsecond)
-	if len(p.OperationID) < 8 || len(p.OperationID) > 128 || strings.TrimSpace(p.OperationID) != p.OperationID || strings.ContainsRune(p.OperationID, 0) ||
-		p.Start.IsZero() || p.Start.Year() < 1 || p.End.Year() > 9999 || !p.End.After(p.Start) || p.End.Sub(p.Start) > 366*24*time.Hour {
-		return infraerrors.BadRequest("INVALID_SETTLEMENT_PERIOD", "Invalid settlement period or operation ID")
-	}
-	return nil
-}
-
-type AgentSettlementBatch struct {
-	ID          int64       `json:"id"`
-	AgentUserID int64       `json:"agent_user_id"`
-	Amount      json.Number `json:"amount"`
-	EntryCount  int         `json:"entry_count"`
-	PeriodStart time.Time   `json:"period_start"`
-	PeriodEnd   time.Time   `json:"period_end"`
-	Replayed    bool        `json:"replayed"`
 }

@@ -9,11 +9,11 @@ import (
 	"github.com/lib/pq"
 )
 
-// Shared with the regional export guard. Recharge rebates are independent.
+// Shared with team admission and the regional export guard. Recharge rebates are independent.
 const gatewayActiveAgent = `
 	FROM user_affiliates customer
 	JOIN user_affiliates affiliate ON affiliate.user_id=customer.inviter_id AND affiliate.is_agent AND affiliate.user_id<>u.id
-	JOIN users agent ON agent.id=affiliate.user_id AND agent.deleted_at IS NULL AND agent.status='active'
+	JOIN users agent ON agent.id=affiliate.user_id AND agent.deleted_at IS NULL AND agent.status='active' AND agent.subsite_id IS NULL
 	WHERE customer.user_id=u.id`
 
 // This statement reads domain, principal, catalog and multipliers in one

@@ -384,6 +384,14 @@ func TestGatewaySaleAgentHTTP(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, w.Header().Get(service.ProviderUsageIDHeader), f.key.ID).Scan(&logs))
 	require.Zero(t, logs, "ordinary personal requests still use direct ApplyUsage")
+	// A former main-site agent may retain its historical grant and rates.
+	site := f.site(f.UserID, "former-agent.test.invalid")
+	f.exec("UPDATE users SET subsite_id=$1 WHERE id=$2", site, f.agentID)
+	f.setting("agent_reseller_enabled", "true")
+	w = post(ctx)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM agent_usage_settlements WHERE request_id=$1 AND api_key_id=$2`, w.Header().Get(service.ProviderUsageIDHeader), f.key.ID).Scan(&commissions))
+	require.Zero(t, commissions, "a subsite member may not earn new main-site commissions")
 	t.Logf("1 in-flight reservation %.8f, 1 frozen debit .0182 after replay, then .0546 at the new sale; ordinary request used direct settlement", held)
 }
 

@@ -134,6 +134,17 @@ The administrator switch defaults to enabled, including missing legacy values. D
 4. 活动站用 `GET /my-sites/:id/groups` 读取管理员授权的标准组。`PUT /my-sites/:id/groups` 逐组提交 `group_id`、`display_name`、`enabled`、`purchase_multiplier` 和 `sell_multiplier`。回传所读采购倍率，售价倍率不得低于采购倍率。遇 409 请重新读取并确认新价格后再保存。
 5. `GET /my-sites/:id/customers?page=1&page_size=50` 返回本站未删除客户，每页最多 100 人。`GET /my-sites/:id/ledger` 的 `totals` 按本站及当前站长汇总含退款的所有分润，`entries` 只列编号倒序的最近 200 条。对账使用十进制保留八位小数，按明细冻结价核对。管理端结算后对应金额从 `pending` 转到 `settled`，不改变分润总额和钱包余额。
 
+## 普通代理定价与分润对账
+
+管理员在 `/api/v1/admin/affiliates/agents` 下操作。写入沿用管理端二次验证。代理配置和普通充值返利相互独立。
+
+1. `GET` 默认列出代理，`?search=关键词` 按主站邮箱或用户名查找，最多 100 人。`PUT /:user_id` 提交 `{"enabled":true}` 授予有效主站用户代理资格，传 `false` 撤销。撤销后管理员仍可对历史账单结算及冲正。
+2. `GET /:user_id/groups` 查看已配置标准组。`PUT /:user_id/groups/:group_id` 提交 `{"purchase_multiplier":0.625}`。首次配置时售价等于采购价，组默认启用。后续调价保留当前售价和启停状态。采购价超过售价时先由代理上调售价。`PUT /:user_id/groups/:group_id/enabled` 提交 `{"enabled":false}` 停用该组。
+3. 有效代理在 `/api/v1/user/aff/agent` 下调用 `GET /groups` 和 `PUT /groups/:group_id/rate`。改价提交 `{"sell_multiplier":2.5}`，须已开启代理销售且该组已启用。两种倍率均为 0 至 100 的 JSON 数字，最多六位小数。售价不得低于采购价。收到 409 后重新核对资格、组状态及价格。
+4. 管理员用 `GET /:user_id/ledger` 查最近 100 条，代理用 `GET /settlements`，默认 100 条，`limit` 为 1 至 500。两者均支持 `user_id`、`group_id`、`start_at`、`end_at`，下一页用末条编号作为 `before_id`。管理员用 `GET /:user_id/totals`，本人用 `GET /totals` 查全部普通分润。汇总不随筛选变化，排除分站分润。代理所见邮箱已脱敏，客户转入分站或删除后省略邮箱。
+5. 管理员用 `POST /:user_id/settlements` 提交 `operation_id`、`period_start` 和 `period_end`。使用带时区的 RFC 3339 时间，含起点不含终点，最长 366 天，单次最多 5 万条待结明细。用 `POST /:user_id/ledger/:entry_id/reversals` 提交 `operation_id` 冲正原分润。每条原分润只生成一条待结的负明细，按原冻结金额记账。已结批次、客户和代理钱包保持原值，退款和打款另行处理。
+6. 为每次操作生成独立的 8 至 128 字节操作号。超时后用原操作号和相同参数重试。核对明细及批次后，再为迟到明细或冲正创建新结算。金额按八位十进制核对。
+
 ## 代理与分站个人钱包的文本计费
 
 代理销售与分站开关继续默认关闭。本次接入主站标准模式的个人钱包文本 HTTP：OpenAI／Anthropic 的 Messages、Chat Completions、Responses，以及 Gemini 原生文本与流式生成。订阅、团队与个人代理组合、简易／复合模式、区域、WebSocket、独立缓存管理及其他收费生命周期保持发送前拒绝。最终账号映射也不能把该文本授权放宽成另一类计费权限。

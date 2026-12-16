@@ -191,31 +191,13 @@ func (r *subsiteRepository) Ledger(ctx context.Context, owner, id int64) (*servi
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	out := &service.SubsiteLedger{Entries: []service.AgentUsageSettlement{}}
-	const scope = ` FROM agent_usage_settlements WHERE subsite_id=$1 AND agent_user_id=$2`
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(commission_amount),0)::text,
-        COALESCE(sum(commission_amount) FILTER (WHERE settlement_status='pending'),0)::text,
-        COALESCE(sum(commission_amount) FILTER (WHERE settlement_status='settled'),0)::text`+scope, id, owner).
-		Scan(&out.Totals.Commission, &out.Totals.Pending, &out.Totals.Settled)
+	totals, err := ledgerTotals(ctx, tx, owner, &id)
 	if err != nil {
-		return nil, subsiteError(err)
+		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,request_id,user_id,group_id,actual_cost::text,purchase_multiplier::text,sell_multiplier::text,
-        purchase_amount::text,commission_amount::text,kind,settlement_status,created_at,settled_at`+scope+` ORDER BY id DESC LIMIT 200`, id, owner)
+	entries, err := ledgerEntries(ctx, tx, owner, &id, 200, service.AgentLedgerFilter{})
 	if err != nil {
-		return nil, subsiteError(err)
+		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var v service.AgentUsageSettlement
-		if err = rows.Scan(&v.ID, &v.RequestID, &v.UserID, &v.GroupID, &v.ActualCost, &v.PurchaseMultiplier, &v.SellMultiplier,
-			&v.PurchaseAmount, &v.CommissionAmount, &v.Kind, &v.Status, &v.CreatedAt, &v.SettledAt); err != nil {
-			return nil, subsiteError(err)
-		}
-		out.Entries = append(out.Entries, v)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, subsiteError(err)
-	}
-	return out, nil
+	return &service.SubsiteLedger{Totals: *totals, Entries: entries}, nil
 }
