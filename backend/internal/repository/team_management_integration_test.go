@@ -126,6 +126,10 @@ func TestTeamManagementHTTP(t *testing.T) {
 	require.Contains(t, call(owner, "GET", path, "", 200), `"balance":0`)
 	call(owner, "PATCH", path, `{"daily_limit_usd":1,"clear_daily_limit":true}`, 400)
 	call(owner, "PATCH", path, `{"max_api_keys":0}`, 400)
+	// TeamWorkspaceView sends budget amounts as decimal strings, keeping all eight decimal places.
+	require.Contains(t, call(owner, "PATCH", path, `{"monthly_limit_usd":"999999999.99999999"}`, 200), `"monthly_limit_usd":999999999.99999999`)
+	require.Contains(t, call(owner, "GET", path, "", 200), `"monthly_limit_usd":999999999.99999999`)
+	require.NotContains(t, call(owner, "PATCH", path, `{"clear_monthly_limit":true}`, 200), `"monthly_limit_usd"`)
 	call(owner, "PATCH", path, `{"description":"ok","monthly_limit_usd":10}`, 200)
 	require.Contains(t, call(owner, "GET", path, "", 200), `"daily_limit_usd":0.12345678`)
 

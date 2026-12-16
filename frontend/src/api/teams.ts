@@ -16,6 +16,16 @@ export interface Team extends TeamProfile {
   status: 'active' | 'disabled'
   member_count: number
   max_members: number
+  max_api_keys: number
+  daily_limit_usd?: string
+  monthly_limit_usd?: string
+  balance?: string
+  frozen_balance?: string
+}
+export type TeamPatch = Partial<TeamProfile & Pick<Team, 'max_members' | 'max_api_keys' | 'daily_limit_usd' | 'monthly_limit_usd'>> & {
+  clear_daily_limit?: boolean
+  clear_monthly_limit?: boolean
+  status?: 'disabled'
 }
 export interface TeamMember {
   team_id: number
@@ -59,6 +69,68 @@ export function teamAmount(value: unknown): string | null {
   if (typeof value !== 'string' || !/^(?:(?:0|[1-9]\d{0,8})(?:\.\d{1,8})?|1000000000(?:\.0{1,8})?)$/.test(value)) return null
   return value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value
 }
+
+export function validBalance(value: unknown): value is string {
+  return typeof value === 'string' && /^-?\d+(?:\.\d{1,8})?$/.test(value)
+}
+
+export interface TeamVerification {
+  password: string
+  verification?: { code: string }
+}
+export interface WalletRequest {
+  action: 'deposit' | 'withdraw'
+  amount: string
+  ref_id: string
+}
+export interface WalletEntry {
+  id: number
+  team_id: number
+  actor_user_id: number
+  action: string
+  amount: string
+  team_balance_after: string
+  user_balance_after?: string
+  ref_id: string
+  note: string
+  created_at: string
+}
+interface WalletReceipt {
+  ledger: WalletEntry
+  team_balance: string
+  user_balance: string
+  idempotent_replay?: boolean
+}
+export interface TeamKey {
+  id: number
+  team_id: number
+  user_id: number
+  group_id: number
+  status: string
+  name: string
+  key?: string
+  quota: number
+  quota_used: number
+  concurrency_limit: number
+  rate_limit_5h: number
+  rate_limit_1d: number
+  rate_limit_7d: number
+  expires_at?: string | null
+  ip_whitelist?: string[] | null
+  ip_blacklist?: string[] | null
+}
+export interface KeySettings {
+  name: string
+  quota: string
+  concurrency_limit: number
+  rate_limit_5h: string
+  rate_limit_1d: string
+  rate_limit_7d: string
+  ip_whitelist: string[]
+  ip_blacklist: string[]
+}
+export type KeyPatch = Partial<KeySettings> & { status?: 'active' | 'disabled'; expires_at?: string }
+export const walletPageSize = 20
 export interface InvitationPreview {
   team_id: number
   team_name: string
@@ -96,16 +168,16 @@ const invitations = `${root}/invitations`
 export const invitationPageSize = 20
 export const teamsAPI = {
   async listMyTeams() {
-    return (await apiClient.get<{ items: Team[] }>(root)).data.items
+    return (await apiClient.get<{ items: Team[] }>(root, ledger)).data.items
   },
   async createTeam(name: string) {
-    return (await apiClient.post<Team>(root, { name })).data
+    return (await apiClient.post<Team>(root, { name }, ledger)).data
   },
   async getTeamDetail(id: number) {
-    return (await apiClient.get<Team>(`${root}/${id}`)).data
+    return (await apiClient.get<Team>(`${root}/${id}`, ledger)).data
   },
-  async updateTeam(id: number, profile: Partial<TeamProfile>) {
-    return (await apiClient.patch<Team>(`${root}/${id}`, profile)).data
+  async updateTeam(id: number, profile: TeamPatch) {
+    return (await apiClient.patch<Team>(`${root}/${id}`, profile, ledger)).data
   },
   async listMembers(id: number) {
     return (await apiClient.get<{ items: TeamMember[] }>(`${root}/${id}/members`, ledger)).data.items
@@ -127,6 +199,32 @@ export const teamsAPI = {
   },
   async memberUsage(id: number, params: UsagePeriod) {
     return (await apiClient.get<{ items: MemberUsage[] }>(`${root}/${id}/usage/members`, { params, ...ledger })).data.items
+  },
+  async walletEntries(id: number, page: number) {
+    return (await apiClient.get<PaginatedResponse<WalletEntry>>(`${root}/${id}/wallet/ledger`, {
+      ...ledger, params: { page, page_size: walletPageSize },
+    })).data
+  },
+  async transferFunds(id: number, { action, amount, ref_id }: WalletRequest, proof: TeamVerification) {
+    return (await apiClient.post<WalletReceipt>(`${root}/${id}/wallet/${action}`, { amount, ref_id, ...proof }, ledger)).data
+  },
+  async transferOwnership(id: number, target_user_id: number, proof: TeamVerification) {
+    return (await apiClient.post<Team>(`${root}/${id}/transfer-ownership`, { target_user_id, ...proof }, ledger)).data
+  },
+  async dissolveTeam(id: number, proof: TeamVerification) {
+    return (await apiClient.delete<{ team_id: number; owner_user_id: number; refunded_amount: string; owner_balance: string }>(`${root}/${id}`, { data: proof, ...ledger })).data
+  },
+  async teamKeys(id: number) {
+    return (await apiClient.get<{ items: TeamKey[]; total: number }>(`${root}/${id}/api-keys`)).data
+  },
+  async createKey(id: number, settings: KeySettings & { group_id: number; expires_in_days?: number }, proof: TeamVerification) {
+    return (await apiClient.post<TeamKey>(`${root}/${id}/api-keys`, { ...settings, ...proof })).data
+  },
+  async updateKey(id: number, keyId: number, patch: KeyPatch | (TeamVerification & { regenerate_key: true })) {
+    return (await apiClient.put<TeamKey>(`${root}/${id}/api-keys/${keyId}`, patch)).data
+  },
+  async deleteKey(id: number, keyId: number) {
+    return (await apiClient.delete<{ deleted: boolean }>(`${root}/${id}/api-keys/${keyId}`)).data
   },
   async listMyInvitations() {
     return (await apiClient.get<{ items: Invitation[] }>(`${invitations}/mine`)).data.items

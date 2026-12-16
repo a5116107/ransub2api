@@ -8,9 +8,9 @@ import TeamsView from '../TeamsView.vue'
 const { api, app, auth } = await vi.hoisted(async () => {
   const { reactive } = await import('vue')
   return {
-    api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+    api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
     app: reactive({ fetchPublicSettings: vi.fn(), showSuccess: vi.fn(), cachedPublicSettings: { teams_enabled: true } }),
-    auth: reactive({ user: { id: 2 }, isSimpleMode: false }),
+    auth: reactive({ refreshUser: vi.fn(), user: { id: 2 }, isSimpleMode: false }),
   }
 })
 vi.mock('@/api/client', () => ({ apiClient: api }))
@@ -25,7 +25,7 @@ vi.mock('@/components/common/ConfirmDialog.vue', () => ({ default: {
   props: ['message'], template: `<div>{{ message }}<button data-testid="confirm" @click="$emit('confirm')" /><button data-testid="cancel" @click="$emit('cancel')" /></div>`,
 } }))
 const token = `tinv_${'a'.repeat(48)}`
-const team = { id: 9, name: 'East', description: 'Design', status: 'active', owner_user_id: 2, my_role: 'owner', my_status: 'active', allow_member_key_creation: false }
+const team = { id: 9, max_members: 20, max_api_keys: 50, name: 'East', description: 'Design', status: 'active', owner_user_id: 2, my_role: 'owner', my_status: 'active', allow_member_key_creation: false }
 const member = { team_id: 9, user_id: 2, role: 'owner', username: 'Local', status: 'active' }
 const invite = { id: 7, invitee_user_id: 2, role: 'member', invite_type: 'direct', team_id: 9, team_name: 'East', status: 'pending', expires_at: '2027-01-01T00:00:00Z' }
 const email = { ...invite, id: 8, invitee_user_id: undefined, invitee_email: 'local@example.invalid' }
@@ -33,6 +33,8 @@ let data: Record<string, unknown>
 let cleanup: () => void
 beforeEach(() => {
   vi.resetAllMocks()
+  sessionStorage.clear()
+  auth.refreshUser.mockResolvedValue({ id: 2 })
   auth.user.id = 2
   app.cachedPublicSettings.teams_enabled = true
   app.fetchPublicSettings.mockResolvedValue({ teams_enabled: true })
@@ -54,7 +56,7 @@ async function render(path = '/teams') {
     { path: '/teams/invite/:token', name: 'TeamInviteAccept', component: TeamsView },
   ] })
   await router.push(path)
-  const view = mount(TeamsView, { global: { plugins: [router] } })
+  const view = mount(TeamsView, { global: { plugins: [router], stubs: { BaseDialog: { template: '<div><slot /></div>' } } } })
   cleanup = () => view.unmount()
   await flushPromises()
   const get = (id: string) => view.get(`[data-testid="${id}"]`)
@@ -67,7 +69,12 @@ async function render(path = '/teams') {
     get(id).element.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
     await flushPromises()
   }
-  return { view, router, get, has, click, submit }
+  async function verify() {
+    await get('team-password').setValue('fixture-value')
+    await get('team-code').setValue('fixture-code')
+    await submit('team-confirm')
+  }
+  return { view, router, get, has, click, submit, verify }
 }
 
 describe('teams and invitations', () => {
@@ -112,7 +119,8 @@ describe('teams and invitations', () => {
     expect(view.text()).toContain('teams.unconfirmed')
     expect(router.currentRoute.value.path).toBe('/teams')
     await submit()
-    expect(api.post).toHaveBeenCalledWith('/teams', { name: 'East' })
+    expect(api.get).toHaveBeenCalledWith('/teams', { transformResponse: readLedger })
+    expect(api.post).toHaveBeenCalledWith('/teams', { name: 'East' }, { transformResponse: readLedger })
     expect(router.currentRoute.value.path).toBe('/teams/9')
   })
 
@@ -177,7 +185,7 @@ describe('teams and invitations', () => {
     await get('edit-name').setValue('West')
     api.patch.mockResolvedValue({ data: { ...team, name: 'West' } })
     await submit()
-    expect(api.patch).toHaveBeenCalledWith('/teams/9', { name: 'West' })
+    expect(api.patch).toHaveBeenCalledWith('/teams/9', { name: 'West' }, { transformResponse: readLedger })
     expect(app.showSuccess).toHaveBeenCalledOnce()
     expect(app.fetchPublicSettings).toHaveBeenCalledTimes(2)
   })
@@ -355,5 +363,243 @@ describe('team members and usage', () => {
     finish({ data: summary })
     await flushPromises()
     expect(has('usage-results')).toBe(false)
+  })
+})
+
+const entry = { id: 3, team_id: 9, actor_user_id: 2, action: 'deposit', amount: '0.00000001', team_balance_after: '1.00000001', user_balance_after: '0.99999999' }
+const wallet = { team_balance: entry.team_balance_after, user_balance: entry.user_balance_after }
+const keyRow = { id: 4, team_id: 9, user_id: 2, name: 'Office', group_id: 8, status: 'active', quota: 0.00000001, quota_used: 0, concurrency_limit: 0, rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0, key: '' }
+const keyList = '/teams/9/api-keys'
+const storage = 'team-transfer:2:9'
+describe('team wallet, ownership and keys', () => {
+  beforeEach(() => {
+    data['/teams/9/members'] = { items: [member, peer] }
+    data[keyList] = { items: [keyRow], total: 1 }
+    data['/groups/available'] = [
+      { id: 8, status: 'active', subscription_type: 'standard' },
+      { id: 9, status: 'active', subscription_type: 'subscription' },
+      { id: 10, status: 'inactive', subscription_type: 'standard' },
+    ]
+  })
+  it('blocks new payments and ownership changes when the saved operation is unreadable', async () => {
+    sessionStorage.setItem(storage, '{')
+    const { view, get, click } = await render('/teams/9')
+    await get('amount').setValue('1')
+    await get('recipient').setValue('7')
+    await click('ledger')
+    expect(view.text()).toContain('teams.storageError')
+    for (const id of ['transfer', 'dissolve', 'handover']) expect(get(id).attributes('disabled')).toBeDefined()
+    await click('clear-transfer')
+    await click('confirm')
+    expect(sessionStorage.getItem(storage)).toBeNull()
+    expect(get('dissolve').attributes('disabled')).toBeUndefined()
+    expect(api.post).not.toHaveBeenCalled()
+  })
+  it('keeps a confirmed receipt and refreshes the balance when clearing storage fails', async () => {
+    const { view, get, has, submit, verify, click } = await render('/teams/9')
+    api.post.mockImplementation(async (_, body) => ({ data: { ...wallet, ledger: { ...entry, ref_id: body.ref_id } } }))
+    await get('amount').setValue(entry.amount)
+    await submit('transfer')
+    const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementationOnce(() => { throw new Error('denied') })
+    try { await verify() } finally { remove.mockRestore() }
+    expect(has('receipt')).toBe(true)
+    expect(auth.refreshUser).toHaveBeenCalledOnce()
+    expect(view.text()).toContain('teams.storageError')
+    expect(get('transfer').attributes('disabled')).toBeDefined()
+    await click('clear-transfer')
+    await click('confirm')
+    expect(sessionStorage.getItem(storage)).toBeNull()
+    expect(api.post).toHaveBeenCalledOnce()
+  })
+  it('rejects an invalid transaction balance and keeps the operation for reconciliation', async () => {
+    const { get, has, submit, verify } = await render('/teams/9')
+    await get('amount').setValue(entry.amount)
+    api.post.mockImplementation(async (_, body) => ({ data: { ...wallet, team_balance: '1.000000001',
+      ledger: { ...entry, ref_id: body.ref_id, team_balance_after: '1.000000001' } } }))
+    await submit('transfer')
+    await verify()
+    expect(has('receipt')).toBe(false)
+    expect(has('pending-transfer')).toBe(true)
+    expect(auth.refreshUser).not.toHaveBeenCalled()
+  })
+  it('reuses only the pending transfer reference through timeout, remount and replay', async () => {
+    const { get, submit, verify, click, has } = await render('/teams/9')
+    await get('amount').setValue(entry.amount)
+    api.post.mockRejectedValueOnce(new Error('timeout'))
+    await submit('transfer')
+    await verify()
+    const pending = JSON.parse(sessionStorage.getItem(storage)!)
+    expect(pending).toEqual({ action: 'deposit', amount: entry.amount, ref_id: expect.any(String) })
+    expect(has('team-password')).toBe(false)
+    await click('refresh')
+    expect(get('amount').attributes('disabled')).toBeDefined()
+    api.post.mockResolvedValueOnce({ data: { ...wallet, ledger: { ...entry, ref_id: 'different' } } })
+    await submit('transfer')
+    await verify()
+    expect(has('receipt')).toBe(false)
+    api.post.mockResolvedValueOnce({ data: { ...wallet, ledger: { ...entry, ref_id: pending.ref_id }, idempotent_replay: true } })
+    await submit('transfer')
+    await verify()
+    expect(api.post.mock.calls.map(call => call[1].ref_id)).toEqual(Array(3).fill(pending.ref_id))
+    expect(api.post).toHaveBeenCalledWith('/teams/9/wallet/deposit', { amount: entry.amount, password: 'fixture-value', verification: { code: 'fixture-code' }, ref_id: pending.ref_id }, { transformResponse: readLedger })
+    expect(get('receipt').text()).toContain('teams.replayed')
+    expect(sessionStorage.getItem(storage)).toBeNull()
+    expect(auth.refreshUser).toHaveBeenCalledOnce()
+  })
+  it('requires a negative withdrawal entry and clears only after explicit review', async () => {
+    const { get, submit, verify, click, has } = await render('/teams/9')
+    await get('direction').setValue('withdraw')
+    await get('amount').setValue(entry.amount)
+    api.post.mockImplementation(async (_, body) => ({ data: { ...wallet, ledger: { ...entry, ref_id: body.ref_id, action: 'withdraw' } } }))
+    await submit('transfer')
+    await verify()
+    expect(has('receipt')).toBe(false)
+    await click('clear-transfer')
+    await click('cancel')
+    expect(has('pending-transfer')).toBe(true)
+    await click('clear-transfer')
+    await click('confirm')
+    expect(sessionStorage.getItem(storage)).toBeNull()
+  })
+  it('hides other personal balances and rejects cross-team ledger responses', async () => {
+    data['/teams/9/wallet/ledger'] = { page: 1, items: [{ ...entry, actor_user_id: 3 }] }
+    const { click, get, has } = await render('/teams/9')
+    await click('ledger')
+    expect(get('entry').text()).not.toContain(entry.user_balance_after)
+    data['/teams/9/wallet/ledger'] = { page: 1, items: [{ ...entry, team_id: 2 }] }
+    await click('ledger')
+    expect(has('entry')).toBe(false)
+  })
+  it('updates owner-only capacity, preserves exact limits and explicitly clears the prior budget', async () => {
+    data['/teams/9'] = { ...team, daily_limit_usd: '10.00000000' }
+    const { get, submit, click } = await render('/teams/9')
+    await get('max_api_keys').setValue('10001')
+    await submit('save-budget')
+    expect(api.patch).not.toHaveBeenCalled()
+    await get('max_api_keys').setValue('5')
+    await get('daily_limit_usd').setValue('')
+    await get('monthly_limit_usd').setValue('999999999.99999999')
+    const updated = { ...team, max_api_keys: 5, monthly_limit_usd: '999999999.99999999' }
+    api.patch.mockResolvedValueOnce({ data: updated })
+    await submit('save-budget')
+    expect(api.patch).toHaveBeenCalledWith('/teams/9', { max_api_keys: 5, clear_daily_limit: true, monthly_limit_usd: updated.monthly_limit_usd }, { transformResponse: readLedger })
+    expect(app.showSuccess).toHaveBeenCalledOnce()
+    await click('disable-team')
+    await click('cancel')
+    expect(api.patch).toHaveBeenCalledOnce()
+  })
+  it('limits handover to active peers, verifies the new owner and reloads permissions', async () => {
+    data['/teams/9/members'] = { items: [member, peer, { ...peer, user_id: 8, status: 'suspended' }] }
+    const { get, click, verify, has } = await render('/teams/9')
+    expect(get('recipient').findAll('option')).toHaveLength(2)
+    await get('recipient').setValue('7')
+    await click('handover')
+    const transferred = { ...team, my_role: 'admin', owner_user_id: 7 }
+    data['/teams/9'] = transferred
+    data['/teams/9/members'] = { items: [{ ...member, role: 'admin' }, { ...peer, role: 'owner' }] }
+    api.post.mockResolvedValue({ data: transferred })
+    await verify()
+    expect(api.post).toHaveBeenCalledWith('/teams/9/transfer-ownership', expect.objectContaining({ target_user_id: 7 }), { transformResponse: readLedger })
+    expect(has('ownership') || has('budgets')).toBe(false)
+    expect(get('direction').findAll('option')).toHaveLength(1)
+  })
+  it('allows dissolution of a disabled team only after password confirmation and checks the refund', async () => {
+    data['/teams/9'] = { ...team, status: 'disabled' }
+    const { has, click, verify, router } = await render('/teams/9')
+    expect(has('load-keys') || has('manage-7') || has('handover')).toBe(false)
+    await click('dissolve')
+    expect(api.delete).not.toHaveBeenCalled()
+    api.delete.mockResolvedValue({ data: { team_id: 9, owner_user_id: 2, refunded_amount: '1.00000001', owner_balance: '9' } })
+    await verify()
+    expect(api.delete).toHaveBeenCalledWith('/teams/9', { data: { password: 'fixture-value', verification: { code: 'fixture-code' } }, transformResponse: readLedger })
+    expect(router.currentRoute.value.path).toBe('/teams')
+    expect(app.showSuccess).toHaveBeenCalledWith('teams.refund 1.00000001 USD')
+  })
+  it.each([
+    ['quota', '[data-testid="quota"]', '40.01'],
+    ['rate_limit_5h', '[data-testid="rate_limit_5h"]', '0.00000001'],
+    ['rate_limit_1d', '[data-testid="rate_limit_1d"]', '20'],
+    ['rate_limit_7d', '[data-testid="rate_limit_7d"]', '40'],
+    ['concurrency_limit', 'input[type=number]', '5'],
+    ['expires_at', 'input[type=datetime-local]', '2032-06-01T19:02'],
+    ['ip_whitelist', 'textarea', '192.0.2.12'],
+  ])('retains the draft when the server ignores %s', async (field, selector, value) => {
+    const { get, click, submit, view, has } = await render('/teams/9')
+    await click('load-keys')
+    await click('edit-4')
+    const form = get('save-key').element.closest('form')!
+    const input = form.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!
+    input.value = value
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    api.put.mockResolvedValue({ data: keyRow })
+    await submit('save-key')
+    expect(api.put.mock.calls[0][1]).toHaveProperty(field)
+    expect(view.text()).toContain('teams.unconfirmed')
+    expect(has('save-key')).toBe(true)
+    expect(input.value).toBe(value)
+  })
+  it('rejects non-round-trippable key limits and accepts exact decimals and escaped names', async () => {
+    data[keyList] = { items: [{ ...keyRow, name: 'R&amp;D' }], total: 1 }
+    const { get, click, submit, has } = await render('/teams/9')
+    await click('load-keys')
+    await click('edit-4')
+    expect((get('key-name').element as HTMLInputElement).value).toBe('R&D')
+    await get('quota').setValue('999999999.99999999')
+    expect(get('save-key').attributes('disabled')).toBeDefined()
+    await get('quota').setValue('0.10000000')
+    await get('key-name').setValue('A & B')
+    api.put.mockResolvedValue({ data: { ...keyRow, name: 'A &amp; B', quota: 0.1 } })
+    await submit('save-key')
+    expect(api.put).toHaveBeenCalledWith(`${keyList}/4`, { name: 'A & B', quota: '0.10000000' })
+    expect(has('save-key')).toBe(false)
+  })
+  it('keeps member keys read-only and rejects keys outside the caller scope', async () => {
+    data['/teams/9'] = { ...team, my_role: 'member', owner_user_id: 3 }
+    data['/teams/9/members'] = { items: [{ ...member, role: 'member' }] }
+    const { click, has } = await render('/teams/9')
+    await click('load-keys')
+    expect(has('key-4')).toBe(true)
+    for (const id of ['new-key', 'toggle-4', 'edit-4', 'ledger', 'transfer', 'dissolve']) expect(has(id)).toBe(false)
+    data[keyList] = { items: [{ ...keyRow, user_id: 5 }], total: 1 }
+    await click('load-keys')
+    expect(has('key-4')).toBe(false)
+  })
+  it('offers only active standard groups, shows a new key once and suppresses foreign rotations', async () => {
+    const { click, get, has, submit, verify } = await render('/teams/9')
+    await click('load-keys')
+    await click('new-key')
+    expect(get('key-group').findAll('option')).toHaveLength(2)
+    await get('key-name').setValue(keyRow.name)
+    await get('key-group').setValue('8')
+    await get('quota').setValue('0.00000001')
+    const key = `tk_${'b'.repeat(64)}`
+    api.post.mockResolvedValue({ data: { ...keyRow, key } })
+    await submit('save-key')
+    await verify()
+    expect(api.post).toHaveBeenCalledWith(keyList, expect.objectContaining({ group_id: 8, quota: '0.00000001' }))
+    expect(has('issued')).toBe(true)
+    await click('hide-key')
+    await click('rotate-4')
+    api.put.mockResolvedValue({ data: { ...keyRow, key, team_id: 4 } })
+    await verify()
+    expect(has('issued')).toBe(false)
+    expect(api.put).toHaveBeenCalledWith(`${keyList}/4`, expect.objectContaining({ regenerate_key: true }))
+  })
+  it('edits only changed fields and confirms deletion against the list', async () => {
+    const { click, get, submit, has } = await render('/teams/9')
+    await click('load-keys')
+    await click('edit-4')
+    expect(has('key-group')).toBe(false)
+    await get('key-name').setValue('Updated')
+    api.put.mockResolvedValue({ data: { ...keyRow, name: 'Updated' } })
+    await submit('save-key')
+    expect(api.put).toHaveBeenCalledWith(`${keyList}/4`, { name: 'Updated' })
+    await click('delete-4')
+    data[keyList] = { items: [], total: 0 }
+    api.delete.mockResolvedValue({ data: { deleted: true } })
+    await click('confirm')
+    expect(api.delete).toHaveBeenCalledWith(`${keyList}/4`)
+    expect(has('key-4')).toBe(false)
   })
 })

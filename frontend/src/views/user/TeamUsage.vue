@@ -29,7 +29,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { teamsAPI as api, type Team, type UsageTotals } from '@/api/teams'
+import { teamsAPI as api, validBalance, type Team, type UsageTotals } from '@/api/teams'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
@@ -58,7 +58,7 @@ watch(period, () => {
 })
 function validTotals(row: UsageTotals) {
   return counts.every(key => Number.isSafeInteger(row[key]) && row[key] >= 0)
-    && [row.total_cost, row.actual_cost].every(value => typeof value === 'string' && /^-?\d+(?:\.\d{1,8})?$/.test(value))
+    && [row.total_cost, row.actual_cost].every(validBalance)
 }
 async function query(detailsOnly: boolean) {
   if (loading.value || !valid.value || (detailsOnly && !props.manager)) return

@@ -80,7 +80,10 @@ func TestTeamKeyHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(body), &v))
 		return v.Data
 	}
-	item := decode(create(`,"quota":3.00000001,"rate_limit_5h":1,"rate_limit_1d":2,"rate_limit_7d":3,"concurrency_limit":2,"expires_in_days":1,"ip_whitelist":["127.0.0.1"]`, 201))
+	// Match the workspace request: a top-level password and exact decimal strings.
+	item := decode(f.call(member, "POST", path, fmt.Sprintf(`{"name":"R&D","group_id":%d,"password":%q,"quota":"3.00000001","rate_limit_5h":"1","rate_limit_1d":"2","rate_limit_7d":"3","concurrency_limit":2,"expires_in_days":1,"ip_whitelist":["127.0.0.1"]}`, g.ID, pwd), 201))
+	require.Equal(t, "R&amp;D", item.Name)
+	require.Equal(t, 2, item.ConcurrencyLimit)
 	require.Equal(t, &f.TeamID, item.TeamID)
 	require.Equal(t, memberID, item.UserID)
 	require.Equal(t, 3.00000001, item.Quota)
@@ -191,7 +194,9 @@ func TestTeamKeyHTTP(t *testing.T) {
 		f.call(admin, "PUT", target, body, 400)
 	}
 	f.exec(`UPDATE api_keys SET quota_used=0.5,usage_5h=.25,window_5h_start=now() WHERE id=$1`, item.ID)
-	updated := decode(f.call(admin, "PUT", target, `{"status":"disabled","quota":5,"rate_limit_1d":4,"ip_whitelist":[]}`, 200))
+	updated := decode(f.call(admin, "PUT", target, `{"status":"disabled","quota":5,"rate_limit_1d":"4.00000000","ip_whitelist":[]}`, 200))
+	require.Empty(t, updated.IPWhitelist)
+	require.Equal(t, &g.ID, updated.GroupID)
 	require.True(t, updated.Key == "")
 	require.Equal(t, .5, updated.QuotaUsed)
 	require.Equal(t, .25, updated.Usage5h)
@@ -213,7 +218,7 @@ func TestTeamKeyHTTP(t *testing.T) {
 	f.exec(`DROP TRIGGER reject_rotation ON api_keys; DROP FUNCTION reject_rotation()`)
 	oldKey, err = auth.GetByKeyUncached(ctx, item.Key)
 	require.NoError(t, err)
-	require.Equal(t, "member-key", oldKey.Name)
+	require.Equal(t, item.Name, oldKey.Name)
 	price, err := billing.WithTeamUsagePricing(ctx, oldKey)
 	require.NoError(t, err)
 	_, release, err := billing.ReserveTeamUsageFunds(price, oldKey, .01)

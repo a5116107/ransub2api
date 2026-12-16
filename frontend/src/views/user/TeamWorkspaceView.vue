@@ -17,6 +17,23 @@
           <button class="btn btn-primary" data-testid="save" :disabled="busy || !draft.name || !Object.keys(changes).length">{{ t('common.save') }}</button>
         </form>
       </details>
+      <details v-if="owner && canEdit">
+        <summary class="cursor-pointer" data-testid="budgets">{{ label('budgets') }}</summary>
+        <form class="mt-3 grid gap-3 sm:grid-cols-2" @submit.prevent="saveBudget">
+          <label v-for="key in capacities" :key="key" class="min-w-0">{{ label(key) }}
+            <input v-model.number="capacity[key]" type="number" required min="1" max="10000" class="input mt-1 w-full" :data-testid="key" :disabled="busy" />
+          </label>
+          <label v-for="key in periods" :key="key" class="min-w-0">{{ label(key) }}
+            <input v-model.trim="limits[key]" inputmode="decimal" maxlength="19" class="input mt-1 w-full" :data-testid="key" :disabled="busy" />
+          </label>
+          <p class="text-sm sm:col-span-2">{{ label('budgetHint') }}</p>
+          <div class="flex flex-wrap gap-2 sm:col-span-2">
+            <button class="btn btn-primary" data-testid="save-budget" :disabled="busy || !budgetPatch">{{ t('common.save') }}</button>
+            <button type="button" class="btn btn-secondary" data-testid="disable-team" :disabled="busy" @click="disabling = true">{{ label('disableTeam') }}</button>
+          </div>
+        </form>
+        <ConfirmDialog v-if="disabling" :show="true" :title="`${label('disableTeam')} · #${team.id}`" :message="label('disableHint')" danger @cancel="disabling = false" @confirm="disableTeam" />
+      </details>
     </section>
     <section class="card space-y-3 p-5">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -64,6 +81,8 @@
     </section>
     <p v-if="error" role="alert" class="card break-words p-4">{{ error }}</p>
     <TeamUsage :team="team" :manager="manager" />
+    <TeamKeys v-if="team.status === 'active'" :team="team" :manager="manager" />
+    <TeamWallet v-if="manager" :team="team" :owner="owner" :members="members" @refresh="emit('refresh')" />
     <template v-if="manager">
       <section v-if="canEdit" class="card space-y-3 p-5">
         <h2 class="font-semibold">{{ label('send') }}</h2>
@@ -122,7 +141,9 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import TeamUsage from './TeamUsage.vue'
-import { teamsAPI as api, teamAmount, type MemberPatch, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole } from '@/api/teams'
+import TeamKeys from './TeamKeys.vue'
+import TeamWallet from './TeamWallet.vue'
+import { teamsAPI as api, teamAmount, type MemberPatch, type TeamPatch, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole } from '@/api/teams'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 
@@ -235,13 +256,48 @@ function confirmMember() {
   }
   updateMember(person, patches[action])
 }
+const disabling = ref(false)
+const capacities = ['max_members', 'max_api_keys'] as const
+const capacity = reactive({ max_members: props.team.max_members, max_api_keys: props.team.max_api_keys })
+const periods = ['daily_limit_usd', 'monthly_limit_usd'] as const
+const limits = reactive({ daily_limit_usd: props.team.daily_limit_usd ?? '', monthly_limit_usd: props.team.monthly_limit_usd ?? '' })
+const budgetPatch = computed(() => {
+  const patch: TeamPatch = {}
+  for (const key of capacities) {
+    if (!Number.isInteger(capacity[key]) || capacity[key] < 1 || capacity[key] > 10000) return null
+    if (capacity[key] !== props.team[key]) patch[key] = capacity[key]
+  }
+  for (const key of periods) {
+    const amount = teamAmount(limits[key])
+    if (limits[key] && amount === null) return null
+    if (amount === teamAmount(props.team[key])) continue
+    if (amount !== null) patch[key] = amount
+    else patch[key === 'daily_limit_usd' ? 'clear_daily_limit' : 'clear_monthly_limit'] = true
+  }
+  return Object.keys(patch).length ? patch : null
+})
+function saveBudget() {
+  if (owner.value && budgetPatch.value) updateProfile(budgetPatch.value)
+}
+function disableTeam() {
+  disabling.value = false
+  if (owner.value) updateProfile({ status: 'disabled' })
+}
 function save() {
-  if (!canEdit.value || !draft.name || !Object.keys(changes.value).length) return
+  if (draft.name && Object.keys(changes.value).length) updateProfile(changes.value)
+}
+function updateProfile(patch: TeamPatch) {
+  if (!canEdit.value) return
   void run(async () => {
-    const patch = changes.value
     const saved = await api.updateTeam(props.team.id, patch)
     if (!active) return
-    ensure(saved?.id === props.team.id && Object.entries(patch).every(([key, value]) => saved[key as keyof TeamProfile] === value))
+    ensure(saved?.id === props.team.id && saved.owner_user_id === props.team.owner_user_id && saved.my_role === props.team.my_role
+      && Object.entries(patch).every(([key, value]) => {
+        if (key === 'clear_daily_limit') return saved.daily_limit_usd == null
+        if (key === 'clear_monthly_limit') return saved.monthly_limit_usd == null
+        if (key === 'daily_limit_usd' || key === 'monthly_limit_usd') return teamAmount(saved[key]) === value
+        return saved[key as keyof Team] === value
+      }))
     app.showSuccess(label('saved'))
     emit('refresh')
   })
