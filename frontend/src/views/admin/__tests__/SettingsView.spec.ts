@@ -2204,6 +2204,54 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(payload).not.toHaveProperty("payment_visible_method_wxpay_enabled");
   });
 
+  describe("agent sales", () => {
+    const toggle = "#agent-reseller-enabled";
+    const open = async (enabled: unknown) => {
+      getSettings.mockResolvedValueOnce({
+        ...baseSettingsResponse,
+        affiliate_enabled: false,
+        agent_reseller_enabled: enabled,
+      });
+      const wrapper = mountView();
+      await flushPromises();
+      await wrapper.get("#settings-tab-features").trigger("click");
+      return wrapper;
+    };
+    const submit = async (wrapper: ReturnType<typeof mountView>) => {
+      await wrapper.get("form").trigger("submit.prevent");
+      await flushPromises();
+    };
+
+    it.each([true, false])("only submits a changed sales flag, initially %s", async enabled => {
+      const wrapper = await open(enabled);
+      expect(wrapper.get<HTMLInputElement>(toggle).element.checked).toBe(enabled);
+      await wrapper.get(toggle).setValue(!enabled);
+      await submit(wrapper);
+      expect(updateSettings.mock.calls[0][0]).toMatchObject({ agent_reseller_enabled: !enabled, affiliate_enabled: false });
+      await submit(wrapper);
+      expect(updateSettings.mock.calls[1][0]).not.toHaveProperty("agent_reseller_enabled");
+      wrapper.unmount();
+    });
+
+    it.each([undefined, null, "true"])("omits unsupported settings %s", async enabled => {
+      const wrapper = await open(enabled);
+      expect(wrapper.find(toggle).exists()).toBe(false);
+      await submit(wrapper);
+      expect(updateSettings.mock.calls[0][0]).not.toHaveProperty("agent_reseller_enabled");
+      wrapper.unmount();
+    });
+
+    it.each([undefined, false])("requires confirmation from the server, got %s", async reply => {
+      const wrapper = await open(false);
+      updateSettings.mockResolvedValueOnce({ ...baseSettingsResponse, agent_reseller_enabled: reply });
+      await wrapper.get(toggle).setValue(true);
+      await submit(wrapper);
+      expect(showError).toHaveBeenCalledWith("admin.settings.features.affiliate.salesUnconfirmed");
+      expect(showSuccess).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
+  });
+
   it("submits the admin recharge affiliate rebate setting", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,

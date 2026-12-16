@@ -4,12 +4,15 @@ package repository_test
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -257,4 +260,92 @@ func TestAgentPricingConcurrentChanges(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rates, 1)
 	require.Equal(t, "4.000000", rates[0].SellMultiplier.String())
+}
+
+func TestAgentInvitationRegistration(t *testing.T) {
+	ctx := t.Context()
+	f := newTeamHTTPFixture(t)
+	cfg := &config.Config{}
+	cfg.JWT.Secret = uuid.NewString()
+	cfg.JWT.ExpireHour = 1
+	cfg.Default.UserConcurrency = 5
+	store := repository.NewSettingRepository(f.Client)
+	settings := service.NewSettingService(store, cfg)
+	repo := repository.NewAffiliateRepository(f.Client, f.DB)
+	aff := service.NewAffiliateService(repo, settings, nil, nil)
+	auth := service.NewAuthService(f.Client, repository.NewUserRepository(f.Client, f.DB), nil, nil, cfg, settings, nil, nil, nil, nil, nil, aff, nil)
+	require.NoError(t, store.SetMultiple(ctx, map[string]string{service.SettingKeyRegistrationEnabled: "true", service.SettingKeyEmailVerifyEnabled: "false", service.SettingKeyInvitationCodeEnabled: "false", service.SettingKeyAffiliateRebateRate: "20", service.SettingKeyAffiliateRebateFreezeHours: "0"}))
+	require.NoError(t, repo.SetAgentEnabled(ctx, f.UserID, true))
+	profile := func(id int64) *service.AffiliateSummary {
+		t.Helper()
+		v, err := repo.EnsureUserAffiliate(ctx, id)
+		require.NoError(t, err)
+		return v
+	}
+	code := profile(f.UserID).AffCode
+	other := f.newUser("ordinary-referrer@test.invalid")
+	otherCode := profile(other).AffCode
+	for _, resale := range []bool{false, true} {
+		for _, rebates := range []bool{false, true} {
+			require.NoError(t, store.SetMultiple(ctx, map[string]string{service.SettingKeyAgentResellerEnabled: strconv.FormatBool(resale), service.SettingKeyAffiliateEnabled: strconv.FormatBool(rebates)}))
+			email := fmt.Sprintf("invite-%t-%t@example.com", resale, rebates)
+			_, user, err := auth.RegisterWithVerification(ctx, email, uuid.NewString(), "", "", "", " "+strings.ToLower(code)+" ")
+			require.NoError(t, err)
+			if resale || rebates {
+				require.Equal(t, &f.UserID, profile(user.ID).InviterID)
+				require.NoError(t, aff.BindInviterByCode(ctx, user.ID, otherCode))
+				require.Equal(t, &f.UserID, profile(user.ID).InviterID)
+			} else {
+				require.Nil(t, profile(user.ID).InviterID)
+			}
+			amount, err := aff.AccrueInviteRebate(ctx, user.ID, 100)
+			require.NoError(t, err)
+			if rebates {
+				require.Equal(t, 20.0, amount)
+			} else {
+				require.Zero(t, amount)
+			}
+			buyer := f.newUser("ordinary-" + email)
+			require.NoError(t, aff.BindInviterByCode(ctx, buyer, otherCode))
+			if rebates {
+				require.Equal(t, &other, profile(buyer).InviterID)
+			} else {
+				require.Nil(t, profile(buyer).InviterID)
+			}
+			t.Logf("sales=%t rebates=%t bound=%t recharge=%.2f", resale, rebates, profile(user.ID).InviterID != nil, amount)
+		}
+	}
+	require.EqualValues(t, 3, profile(f.UserID).AffCount)
+	require.EqualValues(t, 2, profile(other).AffCount)
+	require.NoError(t, store.Set(ctx, service.SettingKeyAffiliateEnabled, "false"))
+	buyer := f.newUser("agent-invite-race@test.invalid")
+	require.NoError(t, store.Set(ctx, service.SettingKeyAgentResellerEnabled, "TRUE"))
+	require.NoError(t, aff.BindInviterByCode(ctx, buyer, code))
+	require.Nil(t, profile(buyer).InviterID)
+	require.NoError(t, store.Set(ctx, service.SettingKeyAgentResellerEnabled, "true"))
+	blocked := func(query string, args ...any) {
+		t.Helper()
+		tx, err := f.DB.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		var pid int
+		require.NoError(t, tx.QueryRowContext(ctx, query+` RETURNING pg_backend_pid()`, args...).Scan(&pid))
+		done := make(chan error, 1)
+		go func() { done <- aff.BindInviterByCode(ctx, buyer, code) }()
+		waitForCollaborationBlocker(t, f, pid)
+		require.NoError(t, tx.Commit())
+		require.NoError(t, <-done)
+		require.Nil(t, profile(buyer).InviterID)
+		require.EqualValues(t, 3, profile(f.UserID).AffCount)
+	}
+	blocked(`UPDATE settings SET value='false' WHERE key='agent_reseller_enabled'`)
+	require.NoError(t, store.Set(ctx, service.SettingKeyAgentResellerEnabled, "true"))
+	blocked(`UPDATE user_affiliates SET is_agent=false WHERE user_id=$1`, f.UserID)
+	require.NoError(t, repo.SetAgentEnabled(ctx, f.UserID, true))
+	blocked(`UPDATE user_affiliates SET aff_code='REPLACEMENT' WHERE user_id=$1`, f.UserID)
+	f.exec(`WITH site AS (INSERT INTO subsites(owner_user_id,site_name,status) VALUES($1,'invite-site','active') RETURNING id)
+ UPDATE users SET subsite_id=site.id FROM site WHERE users.id=$2`, other, buyer)
+	require.NoError(t, aff.BindInviterByCode(ctx, buyer, "REPLACEMENT"))
+	require.Nil(t, profile(buyer).InviterID)
+	t.Log("flag off, grant revoked, code rotated and subsite membership all prevented binding")
 }

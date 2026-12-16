@@ -77,7 +77,7 @@ func (r *affiliateRepository) GetAffiliateByCode(ctx context.Context, code strin
 	return queryAffiliateByCode(ctx, client, code)
 }
 
-func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID int64) (bool, error) {
+func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID int64, agentCode string) (bool, error) {
 	var bound bool
 	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
 		if _, err := ensureUserAffiliateWithClient(txCtx, txClient, userID); err != nil {
@@ -87,6 +87,24 @@ func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID
 			return err
 		}
 
+		if agentCode != "" {
+			// Hold the flag, grant, code and both site memberships through the binding update.
+			rows, err := txClient.QueryContext(txCtx, activeAgentSQL+`
+                AND a.aff_code=$2 AND a.user_id<>$3
+                AND EXISTS (SELECT 1 FROM settings WHERE key='agent_reseller_enabled' AND value='true' FOR SHARE)
+                AND EXISTS (SELECT 1 FROM users WHERE id=$3 AND status='active' AND deleted_at IS NULL AND subsite_id IS NULL FOR SHARE)
+                FOR SHARE OF u FOR NO KEY UPDATE OF a`, inviterID, agentCode, userID)
+			if err != nil {
+				return fmt.Errorf("check agent invitation: %w", err)
+			}
+			eligible := rows.Next()
+			if err := errors.Join(rows.Close(), rows.Err()); err != nil {
+				return err
+			}
+			if !eligible {
+				return service.ErrAgentRequired
+			}
+		}
 		res, err := txClient.ExecContext(txCtx,
 			"UPDATE user_affiliates SET inviter_id = $1, updated_at = NOW() WHERE user_id = $2 AND inviter_id IS NULL",
 			inviterID, userID,
@@ -94,7 +112,10 @@ func (r *affiliateRepository) BindInviter(ctx context.Context, userID, inviterID
 		if err != nil {
 			return fmt.Errorf("bind inviter: %w", err)
 		}
-		affected, _ := res.RowsAffected()
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("check inviter binding: %w", err)
+		}
 		if affected == 0 {
 			bound = false
 			return nil
@@ -966,7 +987,9 @@ func queryAffiliateByCode(ctx context.Context, client affiliateQueryExecer, code
 
 func queryAffiliate(ctx context.Context, client affiliateQueryExecer, condition string, value any) (*service.AffiliateSummary, error) {
 	rows, err := client.QueryContext(ctx, `
-SELECT user_id, is_agent,
+SELECT user_id, is_agent AND EXISTS (
+           SELECT 1 FROM users u WHERE u.id=user_affiliates.user_id AND u.status='active'
+             AND u.deleted_at IS NULL AND u.subsite_id IS NULL),
        aff_code,
        aff_code_custom,
        aff_rebate_rate_percent,

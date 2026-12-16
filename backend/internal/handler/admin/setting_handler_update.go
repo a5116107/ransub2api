@@ -402,7 +402,8 @@ type UpdateSettingsRequest struct {
 	SupportTicket        *service.SupportTicketConfig `json:"support_ticket_config"`
 
 	// Affiliate (邀请返利) feature switch
-	AffiliateEnabled *bool `json:"affiliate_enabled"`
+	AffiliateEnabled     *bool `json:"affiliate_enabled"`
+	AgentResellerEnabled *bool `json:"agent_reseller_enabled"`
 
 	// 风控中心功能开关
 	RiskControlEnabled *bool `json:"risk_control_enabled"`
@@ -556,6 +557,7 @@ func settingsAuditRequest(req UpdateSettingsRequest) UpdateSettingsRequest {
 }
 
 func (h *SettingHandler) UpdateSettings(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	var sentFields map[string]json.RawMessage
 	if err := c.ShouldBindBodyWith(&sentFields, binding.JSON); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
@@ -672,6 +674,19 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if req.SessionBindingEnabled != nil {
 		sessionBindingEnabled = *req.SessionBindingEnabled
 	}
+	agentResellerEnabled := previousSettings.AgentResellerEnabled
+	if _, sent := sentFields[service.SettingKeyAgentResellerEnabled]; sent {
+		if req.AgentResellerEnabled == nil {
+			response.BadRequest(c, "agent_reseller_enabled must be a boolean")
+			return
+		}
+		agentResellerEnabled = *req.AgentResellerEnabled
+	}
+	agentChanged := agentResellerEnabled != previousSettings.AgentResellerEnabled
+	if !agentChanged {
+		// An unrelated save must not replay a stale sales flag over a concurrent change.
+		omitted[service.SettingKeyAgentResellerEnabled] = struct{}{}
+	}
 	stepUpEnabled := previousSettings.StepUpEnabled
 	if req.StepUpEnabled != nil {
 		stepUpEnabled = *req.StepUpEnabled
@@ -716,10 +731,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 	}
-	// 关闭 step-up 门控本身就是敏感操作：防止拿到管理员会话的攻击者先关闸再执行导出/备份。
+	// 关闭二次验证或切换代理销售都需按原开关状态核验。
 	// previousSettings 已证实开关处于开启状态，使用无条件门控变体，
 	// 避免门控内部二次读取开关时因存储故障 fail-open（前端捕获 STEP_UP_REQUIRED 弹码重试）。
-	if !stepUpEnabled && previousSettings.StepUpEnabled {
+	if previousSettings.StepUpEnabled && (!stepUpEnabled || agentChanged) {
 		if !middleware.EnforceStepUpAlways(c, h.totpService, h.userService) {
 			return
 		}
@@ -2477,6 +2492,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.SupportTicket
 		}(),
+		AgentResellerEnabled: agentResellerEnabled,
 		AffiliateEnabled: func() bool {
 			if req.AffiliateEnabled != nil {
 				return *req.AffiliateEnabled
@@ -2959,7 +2975,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SupportTicketEnabled: updatedSettings.SupportTicketEnabled,
 		SupportTicket:        updatedSettings.SupportTicket,
 
-		AffiliateEnabled: updatedSettings.AffiliateEnabled,
+		AffiliateEnabled:     updatedSettings.AffiliateEnabled,
+		AgentResellerEnabled: updatedSettings.AgentResellerEnabled,
 
 		RiskControlEnabled:                    updatedSettings.RiskControlEnabled,
 		CyberSessionBlockEnabled:              updatedSettings.CyberSessionBlockEnabled,

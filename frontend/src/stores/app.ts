@@ -382,6 +382,7 @@ export const useAppStore = defineStore('app', () => {
         subsites_enabled: false,
         risk_control_enabled: false,
         service_quota_enabled: false,
+        agent_reseller_enabled: false,
         affiliate_enabled: false,
         allow_user_view_error_requests: false,
         usage_show_long_context_badge: true,

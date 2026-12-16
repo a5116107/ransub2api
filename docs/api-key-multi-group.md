@@ -138,6 +138,11 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 管理员在 `/api/v1/admin/affiliates/agents` 下操作。写入沿用管理端二次验证。代理配置和普通充值返利相互独立。
 
+在「系统设置 → 功能开关 → 邀请返利与代理销售」中切换「启用代理销售」，保存后重新读取 `GET /api/v1/admin/settings` 核对 `agent_reseller_enabled`。旧节点未返回布尔值时隐藏该开关。管理端 `PUT` 只在改动时提交此布尔字段。启用二次验证后，变更需在当前会话通过验证。公开设置和首屏配置均默认关闭。多节点应逐节点核对 `GET /api/v1/settings/public`。
+
+- 仅开启代理销售时，注册页可填有效主站代理的邀请码，也可从 `/register?aff=邀请码` 进入。启用强制注册码时优先显示必填框。原邀请关系不会被覆盖。关闭销售、撤销资格或换码后，尚未绑定的旧邀请失效。
+- 单独开启充值返利时，普通邀请仍然有效。两项都关闭时忽略新邀请。独立销售不产生充值返利。关闭销售后保留历史邀请和账务，回退前按本文检查在途计费。
+
 1. `GET` 默认列出代理，`?search=关键词` 按主站邮箱或用户名查找，最多 100 人。`PUT /:user_id` 提交 `{"enabled":true}` 授予有效主站用户代理资格，传 `false` 撤销。撤销后管理员仍可对历史账单结算及冲正。
 2. `GET /:user_id/groups` 查看已配置标准组。`PUT /:user_id/groups/:group_id` 提交 `{"purchase_multiplier":0.625}`。首次配置时售价等于采购价，组默认启用。后续调价保留当前售价和启停状态。采购价超过售价时先由代理上调售价。`PUT /:user_id/groups/:group_id/enabled` 提交 `{"enabled":false}` 停用该组。
 3. 有效代理在 `/api/v1/user/aff/agent` 下调用 `GET /groups` 和 `PUT /groups/:group_id/rate`。改价提交 `{"sell_multiplier":2.5}`，须已开启代理销售且该组已启用。两种倍率均为 0 至 100 的 JSON 数字，最多六位小数。售价不得低于采购价。收到 409 后重新核对资格、组状态及价格。

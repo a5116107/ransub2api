@@ -54,6 +54,7 @@ func collaborationWithDNS(t *testing.T, f teamHTTPFixture, lookup func(context.C
 		Setting:   admin.NewSettingHandler(settings, nil, nil, nil, nil, nil, nil),
 		Subsite:   admin.NewSubsiteHandler(sites),
 	}}
+	h.Admin.Setting.SetStepUpDeps(f.factors, users)
 	routes.RegisterAdminRoutes(router.Group("/api/v1"), h, middleware.NewAdminAuthMiddleware(f.auth, users, settings, audit),
 		middleware.NewAuditLogMiddleware(audit), middleware.NewStepUpAuthMiddleware(f.factors, users, settings), settings, nil)
 	routes.RegisterUserRoutes(router.Group("/api/v1"), h, middleware.NewJWTAuthMiddleware(f.auth, users, settings, audit),
@@ -128,12 +129,27 @@ func TestAdminCollaborationSettingsHTTP(t *testing.T) {
 		var injected, expected map[string]any
 		require.NoError(t, json.Unmarshal(raw, &injected))
 		require.NoError(t, json.Unmarshal([]byte(want), &expected))
+		expected[service.SettingKeyAgentResellerEnabled] = true
 		for key, value := range expected {
 			require.Equal(t, value, public.Data[key], key)
 			require.Equal(t, value, injected[key], key)
 		}
 	}
+	const systemPath = "/api/v1/admin/settings"
+	const disableAgent = `{"agent_reseller_enabled":false}`
+	checkSales := func(want bool) {
+		t.Helper()
+		for _, endpoint := range []struct{ actor, path string }{{operator, systemPath}, {"", "/api/v1/settings/public"}} {
+			var result struct {
+				Data map[string]any `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(api.request(endpoint.actor, "GET", endpoint.path, "", 200)), &result))
+			require.Equal(t, want, result.Data[service.SettingKeyAgentResellerEnabled], endpoint.path)
+			require.Equal(t, false, result.Data[service.SettingKeyAffiliateEnabled], endpoint.path)
+		}
+	}
 	read(closed)
+	checkSales(true)
 	values, err := repo.GetMultiple(ctx, []string{"teams_enabled", "subsites_enabled"})
 	require.NoError(t, err)
 	require.Empty(t, values)
@@ -142,11 +158,18 @@ func TestAdminCollaborationSettingsHTTP(t *testing.T) {
 	code := f.enableTOTP(t, id, password)
 	operator = f.token(id)
 	require.Contains(t, call(operator, "PUT", teams, 403), "STEP_UP_REQUIRED")
+	require.Contains(t, api.request(operator, "PUT", systemPath, disableAgent, 403), "STEP_UP_REQUIRED")
+	checkSales(true)
 	claims, err := f.auth.ValidateToken(operator)
 	require.NoError(t, err)
 	require.NotEmpty(t, claims.SessionID)
 	_, err = f.factors.VerifyStepUp(ctx, id, claims.SessionID, code())
 	require.NoError(t, err)
+	api.request(f.token(id), "PUT", systemPath, disableAgent, 403)
+	api.request(operator, "PUT", systemPath, disableAgent, 200)
+	checkSales(false)
+	api.request(operator, "PUT", systemPath, `{"agent_reseller_enabled":true}`, 200)
+	checkSales(true)
 	call(f.token(id), "PUT", teams, 403)
 	call(operator, "PUT", `{"teams_enabled":true,"subsites_enabled":false,"extra":"omission-canary"}`, 400)
 	read(closed)

@@ -795,6 +795,7 @@ export interface SystemSettings {
   support_ticket_config: SupportTicketConfig;
 
   // Affiliate (邀请返利) feature switch
+  agent_reseller_enabled?: boolean;
   affiliate_enabled: boolean;
 
   // OpenAI fast/flex policy
@@ -1165,6 +1166,7 @@ export interface UpdateSettingsRequest {
   support_ticket_config?: SupportTicketConfig;
 
   // Affiliate (邀请返利) feature switch
+  agent_reseller_enabled?: boolean;
   affiliate_enabled?: boolean;
 
   // OpenAI fast/flex policy

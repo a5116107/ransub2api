@@ -105,7 +105,7 @@ type AffiliateRepository interface {
 	AgentRepository
 	EnsureUserAffiliate(ctx context.Context, userID int64) (*AffiliateSummary, error)
 	GetAffiliateByCode(ctx context.Context, code string) (*AffiliateSummary, error)
-	BindInviter(ctx context.Context, userID, inviterID int64) (bool, error)
+	BindInviter(ctx context.Context, userID, inviterID int64, agentCode string) (bool, error)
 	AccrueQuota(ctx context.Context, inviterID, inviteeUserID int64, amount float64, freezeHours int, sourceOrderID *int64) (bool, error)
 	GetAccruedRebateFromInvitee(ctx context.Context, inviterID, inviteeUserID int64) (float64, error)
 	ThawFrozenQuota(ctx context.Context, userID int64) (float64, error)
@@ -302,8 +302,9 @@ func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, 
 	if s == nil || s.repo == nil {
 		return infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "affiliate service unavailable")
 	}
-	// 总开关关闭时，注册阶段静默忽略 aff 参数（不报错，避免阻断注册流程）
-	if !s.IsEnabled(ctx) {
+	// Only recharge referrals can bind an ordinary inviter.
+	rechargeEnabled := s.IsEnabled(ctx)
+	if !rechargeEnabled && !s.settingService.IsAgentResellerEnabled(ctx) {
 		return nil
 	}
 	if !isValidAffiliateCodeFormat(code) {
@@ -329,7 +330,17 @@ func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, 
 		return ErrAffiliateCodeInvalid
 	}
 
-	bound, err := s.repo.BindInviter(ctx, userID, inviterSummary.UserID)
+	var agentCode string
+	if !rechargeEnabled {
+		if !inviterSummary.IsAgent {
+			return nil
+		}
+		agentCode = code
+	}
+	bound, err := s.repo.BindInviter(ctx, userID, inviterSummary.UserID, agentCode)
+	if errors.Is(err, ErrAgentRequired) {
+		return nil // The agent or sales flag changed while registration was in flight.
+	}
 	if err != nil {
 		return err
 	}

@@ -8218,7 +8218,7 @@
           </div>
         </div>
 
-        <!-- Affiliate (邀请返利) feature card -->
+        <!-- Invitations and reseller pricing -->
         <div class="card">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
             <h2 id="settings-section-features-affiliate" tabindex="-1" class="text-lg font-semibold text-gray-900 dark:text-white">
@@ -8239,6 +8239,18 @@
                 </p>
               </div>
               <Toggle v-model="form.affiliate_enabled" />
+            </div>
+
+            <div v-if="typeof agentSales === 'boolean'" class="flex items-center justify-between gap-4">
+              <div>
+                <label for="agent-reseller-enabled" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.features.affiliate.sales') }}
+                </label>
+                <p id="agent-reseller-hint" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.features.affiliate.salesHint') }}
+                </p>
+              </div>
+              <Toggle id="agent-reseller-enabled" v-model="agentSales" aria-describedby="agent-reseller-hint" />
             </div>
 
             <div v-if="form.affiliate_enabled" class="space-y-6">
@@ -9927,6 +9939,7 @@ function handleSettingsTabKeydown(event: KeyboardEvent, tab: SettingsTab): void 
 const { copyToClipboard } = useClipboard();
 
 const saving = ref(false);
+const agentSales = ref<boolean>();
 
 // Missing IDs must never turn a partial or older response into an all-user policy.
 const balanceMerge = ref<{ enabled: boolean; userIDsText: string } | null>(null);
@@ -11901,6 +11914,7 @@ async function loadSettings() {
   try {
     const settings = await adminAPI.settings.getSettings();
     balanceMerge.value = readBalanceMerge(settings);
+    agentSales.value = settings.agent_reseller_enabled;
     settings.balance_forecast_enabled ??= false;
     settings.balance_forecast_threshold_hours ??= 12;
     settings.balance_forecast_max_notifications ??= 3;
@@ -12755,8 +12769,10 @@ async function saveSettings() {
         max_open_per_user: Number(form.support_ticket_config.max_open_per_user) || 5,
         notice: form.support_ticket_config.notice,
       },
-      // Affiliate (邀请返利) feature switch
       affiliate_enabled: form.affiliate_enabled,
+      ...(typeof agentSales.value === "boolean" && agentSales.value !== form.agent_reseller_enabled
+        ? { agent_reseller_enabled: agentSales.value }
+        : {}),
       allow_user_view_error_requests: form.allow_user_view_error_requests,
       usage_show_long_context_badge: form.usage_show_long_context_badge,
       usage_show_cache_rate: form.usage_show_cache_rate,
@@ -12825,6 +12841,9 @@ async function saveSettings() {
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
+    agentSales.value = updated.agent_reseller_enabled;
+    const salesConfirmed = payload.agent_reseller_enabled === undefined ||
+      updated.agent_reseller_enabled === payload.agent_reseller_enabled;
     balanceMerge.value = readBalanceMerge(updated);
     const mergeConfirmed = !mergeChanged || (
       balanceMerge.value?.enabled === payload.balance_merge_settlement_enabled &&
@@ -12916,7 +12935,11 @@ async function saveSettings() {
     await adminSettingsStore.fetch(true);
     if (!mergeConfirmed) {
       appStore.showError(t("admin.settings.balanceMergeSettlement.unconfirmed"));
-    } else if (wsOk) {
+    }
+    if (!salesConfirmed) {
+      appStore.showError(t("admin.settings.features.affiliate.salesUnconfirmed"));
+    }
+    if (wsOk && mergeConfirmed && salesConfirmed) {
       appStore.showSuccess(t("admin.settings.settingsSaved"));
     }
   } catch (error: unknown) {

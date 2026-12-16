@@ -385,7 +385,8 @@ type SystemSettings struct {
 	CyberPolicyUserAllowlist          string `json:"cyber_policy_user_allowlist"`
 
 	// Affiliate (邀请返利) feature switch
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled     bool `json:"affiliate_enabled"`
+	AgentResellerEnabled bool `json:"agent_reseller_enabled"`
 
 	// OpenAI fast/flex policy
 	OpenAIFastPolicySettings *OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"`
@@ -520,7 +521,8 @@ type PublicSettings struct {
 	TeamsEnabled         bool `json:"teams_enabled"`
 	SubsitesEnabled      bool `json:"subsites_enabled"`
 
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled     bool `json:"affiliate_enabled"`
+	AgentResellerEnabled bool `json:"agent_reseller_enabled"`
 
 	RiskControlEnabled bool `json:"risk_control_enabled"`
 
