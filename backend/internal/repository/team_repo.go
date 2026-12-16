@@ -7,11 +7,17 @@ import (
 	"math"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/redis/go-redis/v9"
 )
 
-type teamRepository struct{ db *sql.DB }
+type teamRepository struct {
+	db  *sql.DB
+	rdb *redis.Client
+}
 
-func NewTeamRepository(db *sql.DB) service.TeamRepository { return &teamRepository{db} }
+func NewTeamRepository(db *sql.DB, rdb *redis.Client) service.TeamRepository {
+	return &teamRepository{db: db, rdb: rdb}
+}
 
 // Anonymous previews also require the feature switch, but never bypass the
 // active main-site user check on authenticated reads or writes.
@@ -196,27 +202,71 @@ func (r *teamRepository) UpdateTeam(ctx context.Context, userID, teamID int64, s
 	return commitTeam(ctx, tx, userID, teamID)
 }
 
+// The expensive password and factor checks run outside the transaction.
+// Never upgrade a shared user lock while holding the team row. A concurrent
+// member operation can own that user lock while it waits for the same team.
+func lockVerifiedTeamUser(ctx context.Context, tx *sql.Tx, actor *service.User, wallet bool) error {
+	lock := " FOR SHARE"
+	if wallet {
+		lock = " FOR NO KEY UPDATE NOWAIT"
+	}
+	var current service.User
+	err := tx.QueryRowContext(ctx, `SELECT email,password_hash,totp_enabled,totp_secret_encrypted FROM users
+ WHERE id=$1 AND status='active' AND deleted_at IS NULL AND subsite_id IS NULL`+lock, actor.ID).
+		Scan(&current.Email, &current.PasswordHash, &current.TotpEnabled, &current.TotpSecretEncrypted)
+	if isPostgresLockNotAvailable(err) {
+		return service.ErrTeamWalletBusy
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrTeamForbidden
+	}
+	if err != nil {
+		return err
+	}
+	if current.Email != actor.Email || current.PasswordHash != actor.PasswordHash || current.TotpEnabled != actor.TotpEnabled ||
+		(current.TotpEnabled && (current.TotpSecretEncrypted == nil || actor.TotpSecretEncrypted == nil || *current.TotpSecretEncrypted != *actor.TotpSecretEncrypted)) {
+		return service.ErrTeamForbidden
+	}
+	return nil
+}
+
+func checkTeamSettlement(ctx context.Context, tx *sql.Tx, teamID int64, requireZero bool) error {
+	// Admission and settlement serialize on the team row. A batch can carry
+	// a direct team reference even when its optional key is absent.
+	var busy bool
+	err := tx.QueryRowContext(ctx, `SELECT ($2 AND t.balance<>0) OR t.frozen_balance<>0
+ OR EXISTS(SELECT 1 FROM team_request_leases WHERE team_id=t.id)
+ OR EXISTS(SELECT 1 FROM batch_image_money_holds h LEFT JOIN api_keys k ON k.id=h.api_key_id
+ WHERE (h.team_id=t.id OR k.team_id=t.id) AND h.state='held')
+ OR EXISTS(SELECT 1 FROM batch_image_jobs j LEFT JOIN api_keys k ON k.id=j.api_key_id
+ WHERE (j.team_id=t.id OR k.team_id=t.id) AND j.status NOT IN ('completed','failed','cancelled','expired'))
+ OR EXISTS(SELECT 1 FROM usage_billing_events e JOIN api_keys k ON k.id=e.api_key_id
+ WHERE k.team_id=t.id AND e.state IN ('pending','applied','blocked'))
+ FROM teams t WHERE t.id=$1`, teamID, requireZero).Scan(&busy)
+	if err != nil {
+		return err
+	}
+	if busy {
+		if requireZero {
+			return service.ErrTeamTransferBusy
+		}
+		return service.ErrTeamWalletBusy
+	}
+	return nil
+}
+
 func (r *teamRepository) TransferOwnership(ctx context.Context, actor *service.User, teamID, targetID int64) (*service.TeamDetail, error) {
 	if actor == nil || actor.ID <= 0 || targetID <= 0 || actor.ID == targetID {
 		return nil, service.ErrTeamInvalidInput
 	}
 	uid := actor.ID
-	tx, err := r.begin(ctx, uid)
+	tx, err := r.beginTeamsEnabled(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// The handler performed the expensive checks outside the transaction.
-	// Reject a changed identity or factor under the actor's shared row lock.
-	var current service.User
-	err = tx.QueryRowContext(ctx, `SELECT email,password_hash,totp_enabled,totp_secret_encrypted FROM users WHERE id=$1`, uid).
-		Scan(&current.Email, &current.PasswordHash, &current.TotpEnabled, &current.TotpSecretEncrypted)
-	if err != nil {
+	if err := lockVerifiedTeamUser(ctx, tx, actor, false); err != nil {
 		return nil, err
-	}
-	if current.Email != actor.Email || current.PasswordHash != actor.PasswordHash || current.TotpEnabled != actor.TotpEnabled ||
-		(current.TotpEnabled && (current.TotpSecretEncrypted == nil || actor.TotpSecretEncrypted == nil || *current.TotpSecretEncrypted != *actor.TotpSecretEncrypted)) {
-		return nil, service.ErrTeamForbidden
 	}
 	role, err := lockTeamActor(ctx, tx, uid, teamID)
 	if err != nil {
@@ -239,23 +289,8 @@ func (r *teamRepository) TransferOwnership(ctx context.Context, actor *service.U
 	if err := checkTeamOwnerCapacity(ctx, tx, targetID); err != nil {
 		return nil, err
 	}
-	// Admission and settlement serialize on the team row. A batch can carry
-	// a direct team reference even when its optional key is absent.
-	var busy bool
-	err = tx.QueryRowContext(ctx, `SELECT t.balance<>0 OR t.frozen_balance<>0
- OR EXISTS(SELECT 1 FROM team_request_leases WHERE team_id=t.id)
- OR EXISTS(SELECT 1 FROM batch_image_money_holds h LEFT JOIN api_keys k ON k.id=h.api_key_id
- WHERE (h.team_id=t.id OR k.team_id=t.id) AND h.state='held')
- OR EXISTS(SELECT 1 FROM batch_image_jobs j LEFT JOIN api_keys k ON k.id=j.api_key_id
- WHERE (j.team_id=t.id OR k.team_id=t.id) AND j.status NOT IN ('completed','failed','cancelled','expired'))
- OR EXISTS(SELECT 1 FROM usage_billing_events e JOIN api_keys k ON k.id=e.api_key_id
- WHERE k.team_id=t.id AND e.state IN ('pending','applied','blocked'))
- FROM teams t WHERE t.id=$1`, teamID).Scan(&busy)
-	if err != nil {
+	if err := checkTeamSettlement(ctx, tx, teamID, true); err != nil {
 		return nil, err
-	}
-	if busy {
-		return nil, service.ErrTeamTransferBusy
 	}
 	// The partial unique index allows one active owner, so demote first.
 	if _, err = tx.ExecContext(ctx, `UPDATE team_members SET role='admin',updated_at=statement_timestamp()

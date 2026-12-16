@@ -14,13 +14,20 @@ import (
 )
 
 var (
-	ErrTeamsDisabled    = infraerrors.Forbidden("TEAMS_DISABLED", "Teams feature is currently disabled")
-	ErrTeamForbidden    = infraerrors.Forbidden("TEAM_FORBIDDEN", "Insufficient team permissions")
-	ErrTeamNotFound     = infraerrors.NotFound("TEAM_NOT_FOUND", "Team not found")
-	ErrTeamLimitReached = infraerrors.Forbidden("TEAM_LIMIT_REACHED", "Maximum number of owned teams reached")
-	ErrTeamTransferBusy = infraerrors.Conflict("TEAM_TRANSFER_BUSY", "Clear team balances and settle outstanding usage before transferring ownership")
-	ErrTeamMemberBusy   = infraerrors.Conflict("TEAM_MEMBER_BUSY", "Member has unsettled usage. Retry after settlement")
-	ErrTeamInvalidInput = infraerrors.BadRequest("TEAM_INVALID_INPUT", "Invalid team settings")
+	ErrTeamsDisabled                = infraerrors.Forbidden("TEAMS_DISABLED", "Teams feature is currently disabled")
+	ErrTeamForbidden                = infraerrors.Forbidden("TEAM_FORBIDDEN", "Insufficient team permissions")
+	ErrTeamNotFound                 = infraerrors.NotFound("TEAM_NOT_FOUND", "Team not found")
+	ErrTeamLimitReached             = infraerrors.Forbidden("TEAM_LIMIT_REACHED", "Maximum number of owned teams reached")
+	ErrTeamTransferBusy             = infraerrors.Conflict("TEAM_TRANSFER_BUSY", "Clear team balances and settle outstanding usage before transferring ownership")
+	ErrTeamInvalidAmount            = infraerrors.BadRequest("TEAM_INVALID_AMOUNT", "Invalid amount")
+	ErrTeamDisabled                 = infraerrors.Forbidden("TEAM_DISABLED", "Team is disabled")
+	ErrTeamUserInsufficientFunds    = infraerrors.BadRequest("USER_INSUFFICIENT_BALANCE", "Insufficient available personal balance")
+	ErrTeamInsufficientBalance      = infraerrors.BadRequest("TEAM_INSUFFICIENT_BALANCE", "Insufficient withdrawable team balance")
+	ErrTeamUnsettledPersonalBilling = infraerrors.Conflict("TEAM_UNSETTLED_PERSONAL_BILLING", "Settle outstanding personal usage before depositing")
+	ErrTeamWalletBusy               = infraerrors.Conflict("TEAM_WALLET_BUSY", "Wallet in use. Retry after settlement")
+	ErrTeamRefIDConflict            = infraerrors.Conflict("TEAM_REF_ID_CONFLICT", "Reference ID already used with different parameters")
+	ErrTeamMemberBusy               = infraerrors.Conflict("TEAM_MEMBER_BUSY", "Member has unsettled usage. Retry after settlement")
+	ErrTeamInvalidInput             = infraerrors.BadRequest("TEAM_INVALID_INPUT", "Invalid team settings")
 )
 
 const TeamDefaultMaxOwnedTeams = 10
@@ -70,11 +77,16 @@ func validTeamLimit(n *json.Number, clear bool) bool {
 	if n == nil {
 		return true
 	}
-	if clear || len(*n) > 48 {
-		return false
+	_, ok := parseTeamAmount(*n)
+	return !clear && ok
+}
+
+func parseTeamAmount(n json.Number) (decimal.Decimal, bool) {
+	if len(n) > 48 {
+		return decimal.Zero, false
 	}
 	d, err := decimal.NewFromString(n.String())
-	return err == nil && d.Exponent() >= -8 && d.Exponent() <= 9 && !d.IsNegative() && d.LessThanOrEqual(decimal.NewFromInt(1_000_000_000))
+	return d, err == nil && d.Exponent() >= -8 && d.Exponent() <= 9 && !d.IsNegative() && d.LessThanOrEqual(decimal.NewFromInt(1_000_000_000))
 }
 
 func (s *TeamSettings) Validate(create bool) error {
@@ -266,7 +278,46 @@ type TeamWalletLedgerEntry struct {
 	CreatedAt        time.Time    `json:"created_at"`
 }
 
+type TeamWalletTransfer struct {
+	Amount   json.Number `json:"amount"`
+	RefID    string      `json:"ref_id"`
+	Note     string      `json:"note"`
+	Withdraw bool        `json:"-"`
+}
+
+// Normalize preserves the client's idempotency key. Silent truncation or
+// sanitization could make two different transfers share one reference.
+func (q *TeamWalletTransfer) Normalize() (decimal.Decimal, error) {
+	amount, ok := parseTeamAmount(q.Amount)
+	if !ok || !amount.IsPositive() {
+		return decimal.Zero, ErrTeamInvalidAmount
+	}
+	if q.RefID == "" {
+		suffix, err := randomHexString(12)
+		if err != nil {
+			return decimal.Zero, err
+		}
+		prefix := "dep:"
+		if q.Withdraw {
+			prefix = "wd:"
+		}
+		q.RefID = prefix + suffix
+	} else if textsanitize.PlainTextMax(q.RefID, 128) != q.RefID {
+		return decimal.Zero, ErrTeamInvalidInput
+	}
+	q.Note = textsanitize.PlainTextMax(q.Note, 500)
+	return amount, nil
+}
+
+type TeamWalletTransferResult struct {
+	Ledger           TeamWalletLedgerEntry `json:"ledger"`
+	TeamBalance      json.Number           `json:"team_balance"`
+	UserBalance      json.Number           `json:"user_balance"`
+	IdempotentReplay bool                  `json:"idempotent_replay,omitempty"`
+}
+
 type TeamRepository interface {
+	TransferWallet(ctx context.Context, actor *User, teamID int64, transfer TeamWalletTransfer) (*TeamWalletTransferResult, error)
 	ListWalletLedger(ctx context.Context, userID, teamID int64, page, size int) ([]TeamWalletLedgerEntry, int64, error)
 	TransferOwnership(ctx context.Context, actor *User, teamID, targetID int64) (*TeamDetail, error)
 	RemoveMember(ctx context.Context, userID, teamID, targetID int64) error

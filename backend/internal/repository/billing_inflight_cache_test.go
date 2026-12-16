@@ -354,3 +354,27 @@ func TestReserveFixedCharge_ConcurrentChargesAdmitOnlyWhatAPIKeyQuotaCovers(t *t
 	require.Zero(t, remaining)
 	require.Equal(t, int64(0), inflightCount(t, cache, user.ID))
 }
+
+func TestTeamWalletInflightFence(t *testing.T) {
+	mr, cache, _ := newInflightTestEnv(t, true, 30)
+	r := &teamRepository{rdb: cache.rdb}
+	ctx := t.Context()
+	release, err := r.fenceTeamDeposit(ctx, 17)
+	require.NoError(t, err)
+	reserve := func(want bool) {
+		t.Helper()
+		ok, _, err := cache.ReserveInflightBalance(ctx, 17, "ordinary", 1, 10, time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, want, ok)
+	}
+	reserve(false)
+	mr.FastForward(31 * time.Second)
+	next, err := r.fenceTeamDeposit(ctx, 17)
+	require.NoError(t, err)
+	release()
+	reserve(false)
+	next()
+	reserve(true)
+	_, err = r.fenceTeamDeposit(ctx, 17)
+	require.ErrorIs(t, err, service.ErrTeamUnsettledPersonalBilling)
+}

@@ -20,6 +20,10 @@ const (
 	billingInflightAmtKeyPrefix = "billing:inflight_amt:"
 )
 
+func billingTransferKey(userID int64) string {
+	return fmt.Sprintf("billing:transfer:{%d}", userID)
+}
+
 func billingInflightKeys(userID int64) (string, string) {
 	return fmt.Sprintf("%s{%d}", billingInflightKeyPrefix, userID),
 		fmt.Sprintf("%s{%d}", billingInflightAmtKeyPrefix, userID)
@@ -40,12 +44,13 @@ func billingInflightScopeKeys(scope string) (string, string) {
 }
 
 var (
-	// KEYS: [1]=zset [2]=hash
+	// KEYS: [1]=zset [2]=hash [3]=personal transfer fence
 	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=balance [6]=key_ttl_ms
 	// 返回 {allowed, inflight_sum(string), inflight_count}
 	// 规则：先清理已过期成员；若无在途预留则直接放行（与旧行为一致，外层已校验余额 > 阈值）；
 	// 否则要求 balance - sum(在途) >= amount。放行时登记预留。
 	reserveInflightBalanceScript = redis.NewScript(`
+		if redis.call('EXISTS', KEYS[3]) == 1 then return {0, '0', 0} end
 		local now = tonumber(ARGV[1])
 		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
 		if #expired > 0 then
@@ -131,7 +136,7 @@ func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64,
 	if ttlMs <= 0 {
 		ttlMs = 1
 	}
-	res, err := reserveInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey},
+	res, err := reserveInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey, billingTransferKey(userID)},
 		now,
 		now+ttlMs,
 		requestID,

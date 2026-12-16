@@ -382,7 +382,7 @@ func TestTeamSensitiveAuditBodiesOmitted(t *testing.T) {
 	router := gin.New()
 	router.Use(func(c *gin.Context) { c.Set(string(ContextKeyUser), AuthSubject{UserID: 17}); c.Next() }, gin.HandlerFunc(NewAuditLogMiddleware(audit)))
 	const body = `{"verification":{"password":"fixture","code":"fixture"},"token":"fixture","invitee_email":"fixture@example.org"}`
-	routes := []string{"/:id/transfer-ownership", "/:id/invitations", "/invitations/accept"}
+	routes := []string{"/:id/wallet/deposit", "/:id/wallet/withdraw", "/:id/transfer-ownership", "/:id/invitations", "/invitations/accept"}
 	audit.Start()
 	for _, path := range routes {
 		route := "/api/v1/teams" + path

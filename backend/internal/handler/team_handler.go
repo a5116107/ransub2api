@@ -189,6 +189,53 @@ func (h *TeamHandler) ListWalletLedger(c *gin.Context) {
 	}
 }
 
+type teamVerification struct {
+	Password     string `json:"password"`
+	Verification struct {
+		Method   string `json:"method"`
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	} `json:"verification"`
+}
+
+func (h *TeamHandler) verifyTeamActor(c *gin.Context, uid int64, req teamVerification) *service.User {
+	ctx := c.Request.Context()
+	user, err := h.users.GetByID(ctx, uid)
+	if response.ErrorFrom(c, err) {
+		return nil
+	}
+	if req.Verification.Password != "" {
+		req.Password = req.Verification.Password
+	}
+	if req.Password == "" || !user.CheckPassword(req.Password) {
+		response.Unauthorized(c, "Password verification required")
+		return nil
+	}
+	if user.TotpEnabled {
+		if h.totp == nil {
+			response.ErrorFrom(c, service.ErrServiceUnavailable)
+			return nil
+		}
+		granted := false
+		if sid := c.GetString(middleware.ContextKeySessionID); sid != "" {
+			granted, err = h.totp.HasStepUpGrant(ctx, uid, sid)
+			if response.ErrorFrom(c, err) {
+				return nil
+			}
+		}
+		if !granted {
+			if req.Verification.Code == "" {
+				response.Forbidden(c, "Two-factor verification required")
+				return nil
+			}
+			if response.ErrorFrom(c, h.totp.VerifyCode(ctx, uid, req.Verification.Code)) {
+				return nil
+			}
+		}
+	}
+	return user
+}
+
 func (h *TeamHandler) TransferOwnership(c *gin.Context) {
 	uid, ok := teamActor(c)
 	if !ok {
@@ -199,13 +246,8 @@ func (h *TeamHandler) TransferOwnership(c *gin.Context) {
 		return
 	}
 	var req struct {
-		TargetUserID int64  `json:"target_user_id"`
-		Password     string `json:"password"`
-		Verification struct {
-			Method   string `json:"method"`
-			Password string `json:"password"`
-			Code     string `json:"code"`
-		} `json:"verification"`
+		TargetUserID int64 `json:"target_user_id"`
+		teamVerification
 	}
 	if !decodeTeamSettings(c, &req) {
 		return
@@ -214,43 +256,43 @@ func (h *TeamHandler) TransferOwnership(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrTeamInvalidInput)
 		return
 	}
-	ctx := c.Request.Context()
-	user, err := h.users.GetByID(ctx, uid)
-	if response.ErrorFrom(c, err) {
+	user := h.verifyTeamActor(c, uid, req.teamVerification)
+	if user == nil {
 		return
 	}
-	if req.Verification.Password != "" {
-		req.Password = req.Verification.Password
-	}
-	if req.Password == "" || !user.CheckPassword(req.Password) {
-		response.Unauthorized(c, "Password verification required")
-		return
-	}
-	if user.TotpEnabled {
-		if h.totp == nil {
-			response.ErrorFrom(c, service.ErrServiceUnavailable)
-			return
-		}
-		granted := false
-		if sid := c.GetString(middleware.ContextKeySessionID); sid != "" {
-			granted, err = h.totp.HasStepUpGrant(ctx, uid, sid)
-			if response.ErrorFrom(c, err) {
-				return
-			}
-		}
-		if !granted {
-			if req.Verification.Code == "" {
-				response.Forbidden(c, "Two-factor verification required")
-				return
-			}
-			if response.ErrorFrom(c, h.totp.VerifyCode(ctx, uid, req.Verification.Code)) {
-				return
-			}
-		}
-	}
-	d, err := h.teams.TransferOwnership(ctx, user, id, req.TargetUserID)
+	d, err := h.teams.TransferOwnership(c.Request.Context(), user, id, req.TargetUserID)
 	if !response.ErrorFrom(c, err) {
 		response.Success(c, d)
+	}
+}
+
+func (h *TeamHandler) WalletTransfer(withdraw bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		uid, ok := teamActor(c)
+		if !ok {
+			return
+		}
+		id, ok := teamPathID(c, "id")
+		if !ok {
+			return
+		}
+		var req struct {
+			service.TeamWalletTransfer
+			teamVerification
+		}
+		if !decodeTeamSettings(c, &req) {
+			return
+		}
+		user := h.verifyTeamActor(c, uid, req.teamVerification)
+		if user == nil {
+			return
+		}
+		req.Withdraw = withdraw
+		result, err := h.teams.TransferWallet(c.Request.Context(), user, id, req.TeamWalletTransfer)
+		if !response.ErrorFrom(c, err) {
+			h.users.InvalidateUserAuthCache(c.Request.Context(), uid)
+			response.Success(c, result)
+		}
 	}
 }
 

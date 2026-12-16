@@ -55,7 +55,7 @@ func newTeamHTTPFixture(t *testing.T) teamHTTPFixture {
 	jwt := middleware.NewJWTAuthMiddleware(auth, userService, nil, nil)
 	optionalJWT := middleware.NewOptionalJWTAuthMiddleware(auth, userService, nil, nil)
 	r := gin.New()
-	teams := repository.NewTeamRepository(f.DB)
+	teams := repository.NewTeamRepository(f.DB, f.Redis)
 	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams, userService, factors)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
 	token := func(id int64) string {
 		u, err := users.GetByID(ctx, id)
