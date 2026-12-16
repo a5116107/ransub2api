@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -134,10 +133,7 @@ func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64,
 	if teamID == 0 {
 		rows, err = tx.QueryContext(ctx, invitationFields+` AND `+directRecipient+pendingInvite+` AND `+eligibleInviter+` AND NOT `+priorDeparture+` AND NOT `+existingMembership+` ORDER BY i.id DESC`, uid)
 	} else {
-		if page < 1 || size < 1 || size > 1000 || page > math.MaxInt/size {
-			return nil, 0, service.ErrTeamInvalidInput
-		}
-		if _, err = lockTeamManager(ctx, tx, uid, teamID); err != nil {
+		if err = lockTeamManagerPage(ctx, tx, uid, teamID, page, size); err != nil {
 			return nil, 0, err
 		}
 		query := invitationFields + ` AND i.team_id=$1`

@@ -173,6 +173,22 @@ func (h *TeamHandler) RemoveMember(c *gin.Context) {
 	}
 }
 
+func (h *TeamHandler) ListWalletLedger(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := teamPathID(c, "id")
+	if !ok {
+		return
+	}
+	page, size := response.ParsePagination(c)
+	items, total, err := h.teams.ListWalletLedger(c.Request.Context(), uid, id, page, size)
+	if !response.ErrorFrom(c, err) {
+		response.Paginated(c, items, total, page, size)
+	}
+}
+
 func (h *TeamHandler) TransferOwnership(c *gin.Context) {
 	uid, ok := teamActor(c)
 	if !ok {

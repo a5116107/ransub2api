@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -272,6 +273,56 @@ func (r *teamRepository) TransferOwnership(ctx context.Context, actor *service.U
 		return nil, err
 	}
 	return commitTeam(ctx, tx, uid, teamID)
+}
+
+func lockTeamManagerPage(ctx context.Context, tx *sql.Tx, uid, teamID int64, page, size int) error {
+	if page < 1 || size < 1 || size > 1000 || page > math.MaxInt/size {
+		return service.ErrTeamInvalidInput
+	}
+	_, err := lockTeamManager(ctx, tx, uid, teamID)
+	return err
+}
+
+func (r *teamRepository) ListWalletLedger(ctx context.Context, uid, teamID int64, page, size int) ([]service.TeamWalletLedgerEntry, int64, error) {
+	tx, err := r.begin(ctx, uid)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = lockTeamManagerPage(ctx, tx, uid, teamID, page, size); err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM team_wallet_ledger WHERE team_id=$1`, teamID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	items := []service.TeamWalletLedgerEntry{}
+	offset := (page - 1) * size
+	if int64(offset) >= total {
+		return items, total, nil
+	}
+	// Only project the caller's personal balance. Administrative adjustments
+	// and former site identities must not pull current profile data into history.
+	rows, err := tx.QueryContext(ctx, `SELECT l.id,l.team_id,l.actor_user_id,
+ CASE WHEN l.action='admin_adjust' THEN 'admin' ELSE COALESCE(u.username,'') END,COALESCE(u.email,''),
+ l.action,l.amount::text,l.team_balance_after::text,
+ CASE WHEN l.actor_user_id=$2 AND l.action<>'admin_adjust' THEN l.user_balance_after::text END,
+ l.ref_id,l.note,l.created_at
+ FROM team_wallet_ledger l LEFT JOIN users u ON u.id=l.actor_user_id AND u.deleted_at IS NULL
+ AND u.subsite_id IS NULL AND l.action<>'admin_adjust'
+ WHERE l.team_id=$1 ORDER BY l.created_at DESC,l.id DESC LIMIT $3 OFFSET $4`, teamID, uid, size, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e service.TeamWalletLedgerEntry
+		if err = rows.Scan(&e.ID, &e.TeamID, &e.ActorUserID, &e.ActorUsername, &e.ActorEmail, &e.Action, &e.Amount, &e.TeamBalanceAfter, &e.UserBalanceAfter, &e.RefID, &e.Note, &e.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		items = append(items, e)
+	}
+	return items, total, rows.Err()
 }
 
 func lockTeamManager(ctx context.Context, tx *sql.Tx, userID, teamID int64) (string, error) {

@@ -64,6 +64,8 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 `POST /:id/leave` 供活跃成员主动退出。`DELETE /:id/members/:user_id` 由所有者移除其他成员，管理员只能移除普通成员。所有者退出前需先转让团队。成员有未结清请求或冻结占用时返回 `409 TEAM_MEMBER_BUSY`，可先暂停并在结清后重试移除。退出和移除保留历史记录，停用该成员的团队 Key 并撤销其未到期邀请。重新加入需新邀请。
 
+所有者和活跃管理员可以通过 `GET /:id/wallet/ledger?page=1&page_size=20` 查阅团队钱包流水。按时间和流水 ID 从新到旧排列。金额字段保留八位小数精度。`user_balance_after` 仅在查看本人转入或转出的流水且有余额记录时出现。平台调整的经办人显示为 `admin`，已删除或转入分站的经办人不显示当前姓名及邮箱。访问会记录审计事件。查询不改变余额。
+
 所有者向 `POST /:id/transfer-ownership` 提交 `target_user_id` 和 `password`（也可放在 `verification.password`）。开启双重验证后，还需当前会话 15 分钟内的验证授权或 `verification.code` 动态口令。仅可转给同一主站团队中的活跃成员或管理员，接收后最多拥有十个团队。团队须处于启用状态，可用余额和冻结余额均须归零。仍有余额、请求预留、冻结占用、未完成批次或待结算事件时返回 `409 TEAM_TRANSFER_BUSY`。请等待结清并核对账单，保留未确认的预留。成功后原所有者成为管理员，其尚有效的管理员邀请撤销，普通成员邀请、用量、额度和 Key 保持不变。响应中的 `my_role` 为原所有者的新角色。
 
 管理员或所有者向 `POST /:id/invitations` 提交邀请，默认角色为普通成员。只有所有者可指定 `"role":"admin"`。`expires_in_hours` 默认为 168，范围 1 至 720 小时。每队最多 50 个有效待处理邀请。`GET /:id/invitations` 分页查看，`DELETE /:id/invitations/:invite_id` 撤销。管理员只能撤销普通成员邀请。

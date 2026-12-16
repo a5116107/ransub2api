@@ -42,6 +42,7 @@ func RegisterUserRoutes(
 		teams.POST("", panelRateLimiter.Heavy(), h.Team.SaveTeam)
 		teams.GET("/:id", h.Team.GetTeamDetail)
 		teams.PATCH("/:id", panelRateLimiter.Heavy(), h.Team.SaveTeam)
+		teams.GET("/:id/wallet/ledger", panelRateLimiter.Heavy(), h.Team.ListWalletLedger)
 		teams.GET("/:id/members", panelRateLimiter.Heavy(), h.Team.ListMembers)
 		teams.PATCH("/:id/members/:user_id", panelRateLimiter.Heavy(), h.Team.UpdateMember)
 		teams.POST("/:id/members/:user_id/reset-quota", panelRateLimiter.Heavy(), h.Team.UpdateMember)

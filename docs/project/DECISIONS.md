@@ -8043,3 +8043,7 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 接续 `1fd8bc185`，沿固定上游的独立转让接口。口令验证后在事务中复核账号与二次验证状态。只有当前会话可以复用 15 分钟内的验证授权。创建与转让共享接收人名额锁，在获取锁后的新语句内核对十队上限。归属、成员与邀请一并更新。批次的 Key 可为空，直接团队归属和 Key 归属均须核对。余额、冻结、在途预留、未结清事件或未结束批次存在时保留原所有者。移除 TOTP 密钥前缀调试日志，转让与邀请敏感正文不入审计。
 - 本机 Wire 用 Go 1.26 构建，项目要求 1.27。用 `go run github.com/google/wire/cmd/wire@v0.7.0 ./cmd/server` 更新一处构造器，依赖文件无变更。`go test -race -p 2 -tags unit,integration` 定向通过 repository 10、routes 5、middleware 10、service 3。转让 HTTP 5.44s（含主动触发最终写入约束并检查回滚），并发 10.12s，团队计费 HTTP 54.67s。七包 vet 退出 0。隔离 PG/Redis 已回收。无真实媒体请求，无生产变更。
 - 残留检查同时清除首次绑定中的前缀日志和仅用于调试的重复解密。测试改用真实绑定与会话验证服务。重跑团队管理、邀请、转让、并发及四项验证方式用例通过，repository 34.997s、service 3.730s，七包 vet 退出 0。
+
+### 2026-12-16 U7–10 团队钱包流水
+- 接续 `14388a8d1`，复用团队邀请分页校验与管理权限，读取 416 的 `team_wallet_ledger`。在 SQL 投影时限制个人余额和经办人资料。金额经十进制文本转换为 JSON 数值。审计记录访问和团队 ID。已验证乱序同时间记录、空页总数、跨团队隔离、降权、开关、个人余额可见范围、平台调账及分站资料隐藏。
+- `go test -race -p 2 -tags unit,integration` 定向 12 项通过。`TestTeamWalletLedgerHTTP (4.11s)`、`TestTeamWalletReadAudit (0.00s)`，repository 33.453s、middleware 1.215s、routes 1.288s。七包 vet 退出 0。隔离容器已回收。此接口只读，资金划转另验。

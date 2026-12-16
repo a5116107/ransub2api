@@ -733,3 +733,82 @@ func TestTeamOwnershipConcurrency(t *testing.T) {
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM teams WHERE owner_user_id=$1`, recipient).Scan(&count))
 	require.Equal(t, 10, count)
 }
+
+func TestTeamWalletLedgerHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	owner := f.token(f.UserID)
+	adminID := f.newUser("manager@fixture.example")
+	admin := f.token(adminID)
+	formerID := f.newUser("former@fixture.example")
+	outsider := f.token(formerID)
+	f.exec(`INSERT INTO team_members(team_id,user_id) VALUES($1,$2)`, f.TeamID, adminID)
+	team := fmt.Sprintf("/%d", f.TeamID)
+	path := team + "/wallet/ledger"
+	memberPath := fmt.Sprintf("%s/members/%d", team, adminID)
+	f.call("", "GET", path, "", 401)
+	f.call(outsider, "GET", path, "", 404)
+	f.call(admin, "GET", path, "", 403)
+	require.Contains(t, f.call(owner, "GET", path, "", 200), `"items":[]`)
+	f.call(owner, "PATCH", memberPath, `{"role":"admin"}`, 200)
+	f.exec(`INSERT INTO team_wallet_ledger(team_id,actor_user_id,action,amount,team_balance_after,user_balance_after,ref_id,note,created_at) VALUES
+ ($1,$4,'deposit',1,1,123,'former','',now()-interval '1 hour'),
+ ($1,$2,'deposit',18.12345678,19.12345678,999999999999.12345678,'owner','credit',now()),
+ ($1,$3,'withdraw',-0.12345678,19,72.00000001,'manager','debit',now()),
+ ($1,$3,'admin_adjust',1,20,777,'platform','adjust',now())`, f.TeamID, f.UserID, adminID, formerID)
+	f.exec(`WITH site AS (INSERT INTO subsites(owner_user_id,site_name) VALUES($1,'wallet-site') RETURNING id) UPDATE users SET subsite_id=site.id FROM site WHERE users.id=$2`, f.UserID, formerID)
+	f.exec(`WITH other AS (INSERT INTO teams(owner_user_id,name) VALUES($1,'other') RETURNING id)
+ INSERT INTO team_wallet_ledger(team_id,actor_user_id,action,amount,team_balance_after,ref_id) SELECT id,$1,'deposit',4,4,'outside' FROM other`, f.UserID)
+	page := func(token string, n int) []service.TeamWalletLedgerEntry {
+		t.Helper()
+		raw := f.call(token, "GET", fmt.Sprintf("%s?page=%d&page_size=2", path, n), "", 200)
+		var response struct {
+			Data struct {
+				Items []service.TeamWalletLedgerEntry `json:"items"`
+				Total int                             `json:"total"`
+				Pages int                             `json:"pages"`
+				Page  int                             `json:"page"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &response))
+		require.NotContains(t, raw, "outside")
+		require.NotContains(t, raw, "former@fixture.example")
+		require.Equal(t, 4, response.Data.Total)
+		require.Equal(t, 2, response.Data.Pages)
+		require.Equal(t, n, response.Data.Page)
+		require.NotNil(t, response.Data.Items)
+		return response.Data.Items
+	}
+	first := page(owner, 1)
+	require.Len(t, first, 2)
+	require.Equal(t, "platform", first[0].RefID)
+	require.Equal(t, "admin", first[0].ActorUsername)
+	require.Empty(t, first[0].ActorEmail)
+	require.Nil(t, first[0].UserBalanceAfter)
+	require.Equal(t, "manager", first[1].RefID)
+	require.Equal(t, "manager@fixture.example", first[1].ActorEmail)
+	require.Equal(t, "-0.12345678", first[1].Amount.String())
+	require.Nil(t, first[1].UserBalanceAfter)
+	second := page(owner, 2)
+	require.Len(t, second, 2)
+	require.Equal(t, "owner", second[0].RefID)
+	require.Equal(t, "19.12345678", second[0].TeamBalanceAfter.String())
+	require.NotNil(t, second[0].UserBalanceAfter)
+	require.Equal(t, "999999999999.12345678", second[0].UserBalanceAfter.String())
+	require.Empty(t, second[1].ActorEmail)
+	require.Empty(t, second[1].ActorUsername)
+	require.Empty(t, page(owner, 3))
+	managed := page(admin, 1)
+	require.Len(t, managed, 2)
+	require.Nil(t, managed[0].UserBalanceAfter)
+	require.NotNil(t, managed[1].UserBalanceAfter)
+	require.Equal(t, "72.00000001", managed[1].UserBalanceAfter.String())
+	require.Nil(t, page(admin, 2)[0].UserBalanceAfter)
+	f.call(owner, "PATCH", memberPath, `{"role":"member"}`, 200)
+	f.call(admin, "GET", path, "", 403)
+	require.Contains(t, f.call(owner, "GET", team, "", 200), `"balance":20`)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
+	require.Contains(t, f.call(owner, "GET", path, "", 403), "TEAMS_DISABLED")
+}

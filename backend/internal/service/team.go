@@ -251,7 +251,23 @@ var (
 	ErrTeamInviteConflict     = infraerrors.Conflict("TEAM_INVITATION_CONFLICT", "Team member or pending invitation already exists")
 )
 
+type TeamWalletLedgerEntry struct {
+	ID               int64        `json:"id"`
+	TeamID           int64        `json:"team_id"`
+	ActorUserID      int64        `json:"actor_user_id"`
+	ActorUsername    string       `json:"actor_username,omitempty"`
+	ActorEmail       string       `json:"actor_email,omitempty"`
+	Action           string       `json:"action"`
+	Amount           json.Number  `json:"amount"`
+	TeamBalanceAfter json.Number  `json:"team_balance_after"`
+	UserBalanceAfter *json.Number `json:"user_balance_after,omitempty"`
+	RefID            string       `json:"ref_id"`
+	Note             string       `json:"note"`
+	CreatedAt        time.Time    `json:"created_at"`
+}
+
 type TeamRepository interface {
+	ListWalletLedger(ctx context.Context, userID, teamID int64, page, size int) ([]TeamWalletLedgerEntry, int64, error)
 	TransferOwnership(ctx context.Context, actor *User, teamID, targetID int64) (*TeamDetail, error)
 	RemoveMember(ctx context.Context, userID, teamID, targetID int64) error
 	CreateInvitation(ctx context.Context, userID, teamID int64, req CreateTeamInvitationRequest) (*TeamInvitationCreated, error)
