@@ -8312,3 +8312,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 对照 #1359 (`ec44aba37`) 扩至自研 Responses 与 OpenAI 透传。原 Chat 和 Responses 四组流式与缓冲测试均返回 400。四个处理器耗尽时分别为 502、400、400、502，配置原地重试时首账号被调用两次。现在明确空池按既有调度选择下个合格账号。合并两处兼容错误判断并去掉无用的 body 重建。参数、回显、策略、上下文和截断 JSON 保留原处理。
 
 本地 `go test -tags unit ./internal/service ./internal/handler` 定向 30 项通过（1.965s / 3.653s）。双账号 HTTP 模拟从 9910 直接切至 9911 并返回 200。四个处理器耗尽时保留上游 400，对客统一 503，隐藏上游详情，心跳后只写单次 response.failed。两包 `go vet -tags unit` 退出 0。未访问真实模型或生产。
+
+### 2026-12-18 · U1–6 / D6 · 上游钱包不足及完整历史续接
+
+对照 #1360 (`bcffe879c`)。保留自研请求上下文、工具回执恢复、受控实验、原生历史及调度限制。原生、透传和 Chat / Messages 兼容调用方共用有界读取及完整性判断，删除重复读取实现。仅明确的 API Key 钱包拒绝适用，排除冲突消息、重复键、策略、用量或输入输出证据及传输截断。默认冷却十分钟，实测显式三分钟规则与排除 403 均生效。耗尽时固定 502，运维保留 403。
+
+Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 409。沿用 Linux 实例验证同一断言。`TestEncryptedHistoryQuotaFailoverPreservesContinuation` 在断网的 redis:8.4-alpine 容器用真实 Redis 和回环 HTTP，修前原有 12 组通过、4 个新用例在续接收到 502，修后 16/16 通过（1.88s），含缓冲及流式。验证每次工具结果和原归属记录，两个构建临时文件已回收。Windows `go test -tags unit ./internal/service ./internal/handler` 文本和错误策略定向扩大至 326 项，0 跳过（10.414s / 4.417s），两包 `go vet -tags unit` 退出 0。生产未更新，跨主机实证和其他协议仍待验。

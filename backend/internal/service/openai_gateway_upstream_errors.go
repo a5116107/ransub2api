@@ -492,6 +492,9 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverError(
 	return s.newOpenAIAccountFailoverErrorWithClassificationHeaders(account, statusCode, responseHeaders, responseHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
 }
 
+// OpenAIWalletExhaustedReason identifies an explicit relay wallet rejection.
+const OpenAIWalletExhaustedReason GatewayFailureReason = "openai_wallet_exhausted"
+
 // Only raw text-response HTTP failures participate in the OAuth affinity
 // policy. Synthetic capability errors retain their caller's retry decision.
 func (s *OpenAIGatewayService) newOpenAIHTTPAccountFailoverError(
@@ -504,6 +507,14 @@ func (s *OpenAIGatewayService) newOpenAIHTTPAccountFailoverError(
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
 	failoverErr := s.newOpenAIAccountFailoverError(account, statusCode, responseHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
+	if isOpenAIWallet403(account, statusCode, responseBody) {
+		// Even if a local cooldown is disabled, replaying this key cannot refill its wallet.
+		failoverErr.Reason = OpenAIWalletExhaustedReason
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.Scope = GatewayFailureScopeAccount
+		failoverErr.RetryableOnSameAccount = false
+		return failoverErr
+	}
 	if shouldDisable || !usesOpenAIOAuthRetryAffinity(account) || failoverErr.Scope != "" {
 		return failoverErr
 	}

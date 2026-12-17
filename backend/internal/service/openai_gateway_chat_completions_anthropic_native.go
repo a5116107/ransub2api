@@ -139,7 +139,7 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
-		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
+		respBody, upstreamMsg := s.readOpenAIUpstreamError(account, resp)
 		if IsUpstreamContextRejection(resp.StatusCode, respBody) {
 			writeGatewayContextRejection(c, resp.StatusCode)
 			return nil, errGatewayContextRejection
