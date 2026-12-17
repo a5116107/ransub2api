@@ -8287,3 +8287,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 旧 HTTP 处理器跳过终态查询，且解析器将独立追踪号误当任务编号。内存上游复现 late-details、late-cancel、worker、poll 丢失结果。OpenAI 复用转发层的编号和冲突校验，要求公开 id 命中，追踪号不进历史。已扣或已退仅接受相符终态的补充信息，不再发起结算。保留其他协议的编号校验。
 - 隔离 PG 复现执行中回退排队、迟到空结果覆盖完整清单。沿用原表单条条件更新，保留首份明确清单，分辨率和时长可分别补齐。已取消不退回失败。双会话并发补录后余额 8、冻结 0、Key 用量 2、用量及报价各一笔。
 - 修复后 `go test -tags unit` 专项 handler、service、middleware、routes 通过，`go test -tags unit ./cmd/server -count=1` 通过（5.719s）。`go test -tags integration ./internal/repository -run '^Test(Video|TeamUsageFundingSQL|TeamUsageFundingExactLimits|UsageFunding)' -count=1` 24 项通过（119.657s）。扩充取消和并发断言后 `TestVideo(LeaseTakeoverAcrossPools|PrechargeExplicitFailureRefundsOnceAndUnknownDoesNotRefund|ReceiptOnlyEnrichesHistory)` 三轮均通过（47.096s）。unit 六包及 integration repository 的 vet 通过。未向媒体服务发请求。跨主机与生产验收仍待完成。
+
+### 2026-12-18 · R3 迟到回执修复后的隔离升级复验
+
+- `1ae6054db` Linux amd64 构建 `vcs.modified=false`，SHA-256 `0c5a579fab2239e806b51695e34d9c8737f7f81b07684b2234e33a675067f92e`。以 `.9` 为基线，沿用 `local-rehearse --video-recovery --l1-peer candidate`。标准 520→554，混合 524→558，回退读写和复升均通过。混合场景沿用前轮的四个扩展选项和固定截止时间，固定与滚动窗共四次 7/7。账务三表保持 47/46/46。两个接管节点仅执行一次退款，窗口用量为 3/3/4，旧缓存已清除。两轮回收 10/10 和 14/14，已移除本次构建目录。生产未改动。
+- `H:/Root/DevCache/evidence/` 下 `sub2api-r3-receipt-standard-1ae6054db-20261218.json` SHA-256 `85864953a1482fd74c7204f0dba7712f8a021c568e193fdc106b824b8d6c6b8c`，`sub2api-r3-receipt-mixed-1ae6054db-20261218.json` SHA-256 `45affeaa5c05b39729567090f2c9b011dc719cfd079a1cff7a5aa8d4950d77f4`。跨主机、业务副本、独立审核和线上验收保持开放。
