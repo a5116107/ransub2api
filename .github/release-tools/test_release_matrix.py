@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import importlib.util
 import io
 import json
@@ -371,6 +370,11 @@ class ReleaseMatrixTest(unittest.TestCase):
         subprocess.run(['git', 'tag', 'v9.8.7-ransub.3'], check=True)
         self.assertEqual(self.automatic_plan()['tag'], 'v9.8.7-ransub.3')
 
+    def test_automatic_plan_ignores_stale_revision_on_new_source(self):
+        self.production_history()
+        subprocess.run(['git', 'tag', 'v9.8.7-ransub.1'], check=True)
+        self.assertEqual(self.automatic_plan()['tag'], 'v9.8.7-ransub.3')
+
     def test_automatic_plan_does_not_reuse_tag_at_other_source(self):
         self.production_history()
         subprocess.run(['git', 'tag', 'v9.8.7-ransub.3', 'HEAD^'], check=True)
@@ -630,6 +634,11 @@ class ReleaseMatrixTest(unittest.TestCase):
     def test_archive_checks_keep_pre_worker_releases_valid_for_rollback(self):
         args = self.fixture_artifacts(True, '2.25.5-ransub.9', worker_runtime=False)
         release.verify(args)
+
+    def test_next_custom_revision_requires_workers_even_on_retained_version_base(self):
+        args = self.fixture_artifacts(True, '2.25.5-ransub.10', worker_runtime=False)
+        with self.assertRaisesRegex(ValueError, 'worker runtime'):
+            release.verify(args)
 
     def test_new_linux_release_requires_each_regular_nonempty_worker(self):
         args = self.fixture_artifacts(True, '2.29.5-ransub.1')

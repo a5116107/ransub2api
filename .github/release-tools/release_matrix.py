@@ -31,6 +31,7 @@ MAX_UPDATE_DOWNLOAD_BYTES = 500 * 1024 * 1024
 MAX_UPDATE_BINARY_BYTES = 500 * 1024 * 1024
 WORKER_FILES = ('bootstrap.py', 'controller.py', 'enroll.py', 'ingress.py', 'node.py', 'schema.py')
 WORKER_BUNDLE_MIN_VERSION = (2, 29, 5)
+LAST_CUSTOM_WITHOUT_WORKERS = (2, 25, 5, 9)
 
 
 def custom_version(tag):
@@ -74,10 +75,15 @@ def automatic_plan(args):
         result.update(reason='published application source is unchanged', image_tag=latest_tag, image_version=latest_tag[1:])
         if changed:
             tags = subprocess.check_output(['git', 'tag', '--list', f'v{base}-ransub.*'], text=True, encoding='utf-8').splitlines()
-            valid = [tag for tag in tags if CUSTOM_STABLE_RE.fullmatch(tag.removeprefix('v'))]
-            pending = subprocess.check_output(['git', 'tag', '--points-at', 'HEAD', '--list', f'v{base}-ransub.*'], text=True, encoding='utf-8').splitlines()
-            pending = [tag for tag in pending if tag in valid and tag != latest_tag]
-            tag = max(pending, key=lambda item: int(item.rsplit('.', 1)[1])) if pending else f'v{base}-ransub.{max([int(item.rsplit(".", 1)[1]) for item in valid], default=0) + 1}'
+            valid = {tag: custom_version(tag) for tag in tags if CUSTOM_STABLE_RE.fullmatch(tag.removeprefix('v'))}
+            here = subprocess.check_output(['git', 'tag', '--points-at', 'HEAD', '--list', f'v{base}-ransub.*'],
+                                           text=True, encoding='utf-8').splitlines()
+            pending = [tag for tag in here if tag in valid and valid[tag] > published_version]
+            if pending:
+                tag = max(pending, key=valid.get)
+            else:
+                revision = max((value[-1] for value in valid.values()), default=0) + 1
+                tag = f'v{base}-ransub.{revision}'
             result.update(publish='true', tag=tag, version=tag[1:], image_tag=tag, image_version=tag[1:], reason='production application changed')
     with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
         for key, value in result.items():
@@ -226,8 +232,11 @@ def collect(args):
 
 
 def verify_workers(archive, version):
-    # Retained releases predating enrolled workers remain valid rollback inputs.
-    if tuple(map(int, version.split('-', 1)[0].split('.'))) < WORKER_BUNDLE_MIN_VERSION:
+    # Custom revisions can ship enrolled workers before the upstream base advances.
+    if CUSTOM_STABLE_RE.fullmatch(version):
+        if custom_version('v' + version) <= LAST_CUSTOM_WITHOUT_WORKERS:
+            return
+    elif tuple(map(int, version.split('-', 1)[0].split('.'))) < WORKER_BUNDLE_MIN_VERSION:
         return
     members = archive.getmembers()
     for filename in WORKER_FILES:
