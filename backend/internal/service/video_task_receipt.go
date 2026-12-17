@@ -31,13 +31,24 @@ type VideoTaskReceipt struct {
 // for this request only; they are never JSON fields or persisted metadata.
 func ParseVideoTaskReceipt(task *VideoTask, endpoint GrokMediaEndpoint, raw []byte) (*VideoTaskReceipt, error) {
 	invalid := errors.New("invalid video task receipt")
-	if !gjson.ValidBytes(raw) || !gjson.ParseBytes(raw).IsObject() {
+	if task == nil || task.TaskID == "" {
 		return nil, invalid
 	}
-	for _, field := range []string{"id", "task_id", "request_id"} {
-		if id := gjson.GetBytes(raw, field).String(); id != "" && id != task.TaskID &&
-			id != strings.TrimPrefix(strings.TrimPrefix(task.TaskID, "seedance:"), "minimax-h3:") {
+	if endpoint.IsOpenAIVideo() {
+		// A provider trace request_id need not identify the job. Match the
+		// rewritten public id and validate the same aliases as the adapter.
+		if !unambiguousVideoResponse(raw) || gjson.GetBytes(raw, "id").Str != task.TaskID {
 			return nil, invalid
+		}
+	} else {
+		if !gjson.ValidBytes(raw) || !gjson.ParseBytes(raw).IsObject() {
+			return nil, invalid
+		}
+		nativeID := strings.TrimPrefix(strings.TrimPrefix(task.TaskID, "seedance:"), "minimax-h3:")
+		for _, field := range []string{"id", "task_id", "request_id"} {
+			if id := gjson.GetBytes(raw, field).String(); id != "" && id != task.TaskID && id != nativeID {
+				return nil, invalid
+			}
 		}
 	}
 	r := &VideoTaskReceipt{Status: "unknown", Outputs: []VideoTaskOutput{}}

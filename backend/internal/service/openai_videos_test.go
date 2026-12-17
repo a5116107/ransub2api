@@ -39,6 +39,29 @@ func TestOpenAIVideoRequestValidation(t *testing.T) {
 	require.Equal(t, []string{"https://example.com/ref.png"}, info.InputImageURLs)
 }
 
+func TestOpenAIVideoReceiptIdentity(t *testing.T) {
+	task := &VideoTask{TaskID: "public"}
+	for _, body := range []string{
+		`{"request_id":"public","status":"completed"}`,
+		`{"id":"other","request_id":"public","status":"completed"}`,
+		`{"id":"public","id":"other","status":"completed"}`,
+		`{"id":"public","status":"completed","data":{"task_id":"other"}}`,
+		`{"id":"public","status":"failed","data":{"status":"completed"}}`,
+		`{"id":"public","status":"completed","billable":true,"billable":false}`,
+		`{"id":"public","request_id":"trace","request_id":"other","status":"completed"}`,
+	} {
+		_, err := ParseVideoTaskReceipt(task, OpenAIVideoEndpointStatus, []byte(body))
+		require.Error(t, err, body)
+	}
+	body := []byte(`{"id":"public","request_id":"trace","status":"completed","size":"720p"}`)
+	receipt, err := ParseVideoTaskReceipt(task, OpenAIVideoEndpointStatus, body)
+	require.NoError(t, err)
+	require.Equal(t, "completed", receipt.Status)
+	require.Equal(t, "720p", *receipt.Resolution)
+	_, err = ParseVideoTaskReceipt(task, MiniMaxH3EndpointStatus, body)
+	require.Error(t, err, "other providers still match request_id")
+}
+
 func TestOpenAIVideoPriceDimensions(t *testing.T) {
 	for _, tc := range []struct{ fields, tier string }{
 		{`"resolution":"4K"`, "4k"},

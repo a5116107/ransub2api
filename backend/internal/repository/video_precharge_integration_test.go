@@ -115,6 +115,12 @@ func TestVideoPrechargeExplicitFailureRefundsOnceAndUnknownDoesNotRefund(t *test
 			} else {
 				requireVideoFinal(t, ctx, money, v.Task.ID, "refunded")
 				requireVideoFinal(t, ctx, money, v.Task.ID, "refunded")
+				for _, status := range []string{"cancelled", "failed", "completed"} {
+					require.NoError(t, money.SaveVideoReceipt(ctx, v.Task.ID, &service.VideoTaskReceipt{Status: status}))
+				}
+				var cancelled bool
+				require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT status='cancelled' AND completed_at IS NOT NULL AND outputs='[]'::jsonb FROM video_tasks WHERE id=$1`, v.Task.ID).Scan(&cancelled))
+				require.True(t, cancelled)
 			}
 			var balance, frozen, state string
 			require.NoError(t, repo.db.QueryRowContext(ctx, "SELECT u.balance::text,u.frozen_balance::text,p.state FROM users u JOIN video_precharges p ON p.user_id=u.id WHERE p.task_uuid=$1", v.Task.ID).Scan(&balance, &frozen, &state))
@@ -361,6 +367,54 @@ func TestVideoRealQuoteAndReceipt(t *testing.T) {
 	require.True(t, conserved)
 }
 
+func TestVideoReceiptOnlyEnrichesHistory(t *testing.T) {
+	ctx, repo, v, user := videoPrechargeFixture(t)
+	r := NewVideoPrechargeRepository(repo.db)
+	id := v.Task.ID
+	require.NoError(t, r.ReserveVideo(ctx, v, "history"))
+	require.NoError(t, r.BeginVideoDispatch(ctx, id))
+	require.NoError(t, r.AcceptVideo(ctx, id, "history-1"))
+	save := func(fields string) *service.VideoTaskReceipt {
+		t.Helper()
+		raw := `{"id":"` + v.Task.TaskID + `",` + fields + `}`
+		receipt, err := service.ParseVideoTaskReceipt(&v.Task, service.OpenAIVideoEndpointStatus, []byte(raw))
+		require.NoError(t, err)
+		require.NoError(t, r.SaveVideoReceipt(ctx, id, receipt))
+		return receipt
+	}
+	t.Run("progress", func(t *testing.T) {
+		save(`"status":"queued"`)
+		save(`"status":"running"`)
+		save(`"status":"queued"`)
+		var status string
+		require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT status FROM video_tasks WHERE id=$1 AND completed_at IS NULL`, id).Scan(&status))
+		require.Equal(t, "in_progress", status)
+	})
+	require.NoError(t, r.ObserveVideo(ctx, id, "completed"))
+	requireVideoFinal(t, ctx, r, id, "settled")
+	var completed time.Time
+	require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT completed_at FROM video_tasks WHERE id=$1`, id).Scan(&completed))
+	save(`"status":"done","duration":7.5`)
+	var placeholder bool
+	require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT output_count IS NULL AND outputs->0->>'id'='content' FROM video_tasks WHERE id=$1`, id).Scan(&placeholder))
+	require.True(t, placeholder)
+	first := save(`"status":"completed","outputs":[{"url":"https://video.example/a?sig=private"},{"url":"https://video.example/b"}]`)
+	require.Len(t, first.Outputs, 2)
+	save(`"status":"completed","size":"720p"`)
+	save(`"status":"completed","outputs":[{"url":"https://video.example/c"}],"size":"4k","seconds":30`)
+	save(`"status":"done"`)
+	save(`"status":"failed"`)
+	var preserved, chargedOnce bool
+	require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT status='completed' AND completed_at=$2
+		AND output_count=2 AND jsonb_array_length(outputs)=2 AND outputs->0->>'id'=$3 AND outputs->1->>'id'=$4
+		AND observed_resolution='720p' AND video_duration_seconds=7.5,
+		(SELECT count(*)=1 FROM usage_logs WHERE request_id=$5) AND
+		(SELECT balance=8 AND frozen_balance=0 FROM users WHERE id=$6)
+		FROM video_tasks WHERE id=$1`, id, completed, first.Outputs[0].ID, first.Outputs[1].ID, v.Event.Command.RequestID, user.ID).Scan(&preserved, &chargedOnce))
+	require.True(t, preserved, "late replies must preserve the first explicit metadata")
+	require.True(t, chargedOnce)
+}
+
 func TestVideoRejectsInactiveKeyAndExceededWindow(t *testing.T) {
 	ctx, repo, v, user := videoPrechargeFixture(t)
 	r := NewVideoPrechargeRepository(repo.db)
@@ -457,6 +511,25 @@ func TestVideoLeaseTakeoverAcrossPools(t *testing.T) {
 	require.NoError(t, workers[second.index].ObserveVideo(ctx, v.Task.ID, "failed"))
 	requireVideoFinal(t, ctx, workers[first.index], v.Task.ID, "settled")
 	requireVideoFinal(t, ctx, workers[second.index], v.Task.ID, "settled")
+	// Both readers finish after settlement. Neither has a complete receipt.
+	resolution, duration := "720p", 7.5
+	parts := []*service.VideoTaskReceipt{{Status: "completed", Resolution: &resolution}, {Status: "completed", DurationSeconds: &duration}}
+	writes := make(chan error, len(workers))
+	ready := make(chan struct{})
+	for i, worker := range workers {
+		go func() {
+			<-ready
+			writes <- worker.SaveVideoReceipt(ctx, v.Task.ID, parts[i])
+		}()
+	}
+	close(ready)
+	for range workers {
+		require.NoError(t, <-writes)
+	}
+	var enriched bool
+	require.NoError(t, fixture.db.QueryRowContext(ctx, `SELECT observed_resolution=$2 AND video_duration_seconds=$3 AND outputs='[]'::jsonb
+		FROM video_tasks WHERE id=$1`, v.Task.ID, resolution, duration).Scan(&enriched))
+	require.True(t, enriched)
 	require.NoError(t, workers[first.index].AckVideoCache(ctx, v.Task.ID, decision.State))
 	dirty, err := workers[second.index].ClaimDueVideo(ctx)
 	require.NoError(t, err)

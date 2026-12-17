@@ -114,6 +114,8 @@ func TestVideoPrechargeHTTP(t *testing.T) {
 	}{
 		{"worker", 202, `{"id":"upstream-1","status":"queued"}`, "settled", 202},
 		{"poll", 202, `{"id":"upstream-1","status":"queued"}`, "settled", 202},
+		{"late-details", 200, `{"id":"upstream-1","status":"completed"}`, "settled", 200},
+		{"late-cancel", 200, `{"id":"upstream-1","status":"failed"}`, "refunded", 200},
 		{"changed-route", 202, `{"id":"upstream-1","status":"queued"}`, "submitted", 202},
 		{"reserve-failed", 0, "", "", 503},
 		{"explicit", 422, `{"error":{"message":"invalid duration"}}`, "refunded", 422},
@@ -144,7 +146,10 @@ func TestVideoPrechargeHTTP(t *testing.T) {
 				case http.MethodGet:
 					memory.reads++
 					require.Equal(t, "/v1/videos/upstream-1", req.URL.Path)
-					code, reply = 200, `{"id":"upstream-1","status":"completed","outputs":[{"url":"https://video.example/output?sig=private"}]}`
+					code, reply = 200, `{"id":"upstream-1","request_id":"provider-trace","status":"completed","outputs":[{"url":"https://video.example/output?sig=private"}]}`
+					if tc.name == "late-cancel" {
+						reply = `{"id":"upstream-1","status":"cancelled","billable":false}`
+					}
 				case http.MethodPost:
 					memory.posts++
 					require.NotNil(t, memory.value)
@@ -223,6 +228,19 @@ func TestVideoPrechargeHTTP(t *testing.T) {
 					require.Equal(t, 200, got.Code, got.Body.String())
 				}
 			}
+			if tc.name == "late-details" || tc.name == "late-cancel" {
+				require.Equal(t, 1, memory.finalizations)
+				require.NotNil(t, memory.receipt)
+				require.Nil(t, memory.receipt.OutputCount)
+				got := request(http.MethodGet, "/v1/videos/"+memory.value.Task.TaskID)
+				require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+				if tc.name == "late-details" {
+					require.NotNil(t, memory.receipt.OutputCount)
+					require.Equal(t, 1, *memory.receipt.OutputCount)
+				} else {
+					require.Equal(t, "cancelled", memory.receipt.Status)
+				}
+			}
 			require.Equal(t, 1, memory.posts)
 			require.Equal(t, tc.state, memory.value.State)
 			if tc.state == "submitted" && tc.code == 200 {
@@ -236,6 +254,7 @@ func TestVideoPrechargeHTTP(t *testing.T) {
 				require.NoError(t, err)
 				require.NotContains(t, string(raw), "video.example")
 				require.NotContains(t, string(raw), "private")
+				require.NotContains(t, string(raw), "provider-trace")
 			}
 			if tc.state == "settled" || tc.state == "refunded" {
 				require.Equal(t, 1, memory.finalizations)

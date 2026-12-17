@@ -315,12 +315,16 @@ func (r *videoTaskRepository) SaveVideoReceipt(ctx context.Context, id string, r
 	if err != nil {
 		return err
 	}
-	// FinalizeVideo owns the task terminal state and timestamp. Late polls
-	// may only enrich the winning outcome, never reverse it.
-	_, err = r.db.ExecContext(ctx, `UPDATE video_tasks SET status=$2,outputs=$3::jsonb,output_count=$4,
-        observed_resolution=$5,video_duration_seconds=$6,refreshed_at=now(),refresh_error=''
-        WHERE id=$1 AND ((status NOT IN ('completed','failed','cancelled') AND $2 IN ('queued','in_progress'))
-        OR (status='completed' AND $2='completed') OR (status='failed' AND $2 IN ('failed','cancelled')))`,
+	// FinalizeVideo owns the terminal decision and timestamp. Merge under the
+	// row lock: a content placeholder has no count and yields to an explicit list.
+	_, err = r.db.ExecContext(ctx, `UPDATE video_tasks SET status=$2,
+        outputs=CASE WHEN output_count IS NULL AND ($4::integer IS NOT NULL OR outputs='[]'::jsonb)
+                     THEN coalesce(nullif($3::jsonb,'null'::jsonb),outputs) ELSE outputs END,
+        output_count=coalesce(output_count,$4), observed_resolution=coalesce(observed_resolution,$5),
+        video_duration_seconds=coalesce(video_duration_seconds,$6), refreshed_at=greatest(refreshed_at,now()),refresh_error=''
+        WHERE id=$1 AND ((status IN ('submitted','queued') AND $2 IN ('queued','in_progress'))
+        OR (status='in_progress' AND $2='in_progress') OR (status='failed' AND $2 IN ('failed','cancelled'))
+        OR (status='completed' AND $2='completed'))`,
 		id, receipt.Status, string(outputs), receipt.OutputCount, receipt.Resolution, receipt.DurationSeconds)
 	return err
 }

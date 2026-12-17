@@ -158,20 +158,31 @@ func (h *OpenAIGatewayHandler) createPrechargedVideo(ctx context.Context, c *gin
 }
 
 func (h *OpenAIGatewayHandler) observePrechargedResult(ctx context.Context, v *service.VideoPrecharge, result *service.OpenAIForwardResult, endpoint service.GrokMediaEndpoint) {
-	if v.State != "submitted" || result == nil || result.ResponseID != v.Task.TaskID {
-		return
-	}
 	repo := h.videoPrecharges
-	if repo == nil {
+	if repo == nil || result == nil || result.ResponseID != v.Task.TaskID {
 		return
 	}
 	status := result.VideoTaskTerminalStatus
 	if endpoint == service.OpenAIVideoEndpointContent && result.VideoCount == 1 {
 		status = "completed"
 	}
+	// A later GET can supply missing metadata but must never repeat settlement.
+	switch v.State {
+	case "submitted":
+	case "settled":
+		if status != "completed" {
+			return
+		}
+	case "refunded":
+		if status != "failed" {
+			return
+		}
+	default:
+		return
+	}
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if status != "" {
+	if v.State == "submitted" && status != "" {
 		if err := h.recordVideoOutcome(write, repo, v, status); err != nil {
 			slog.Warn("video settlement pending", "task_uuid", v.Task.ID)
 		}

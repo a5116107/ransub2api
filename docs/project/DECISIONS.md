@@ -8281,3 +8281,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 标准 520→554，账务计数 1/0/0，回收 10/10。混合历史另带 `--mixed-v2255-history --overlap-config --overlap-requests --app-rollback --snapshot-until 2026-12-14T00:00:00Z`，524→558，固定及滚动窗共 4 次 7/7，接管前后用量/去重/报价均 47/46/46，回收 14/14。专属容器与网络复查为空。`python -B -m unittest test_release_rehearsal test_release_matrix` 130 项通过（17.453s）。
 - `H:/Root/DevCache/evidence/` 下 `sub2api-r3-video-0b0c6ef60-20261218.json` SHA-256 `aac923f55888e3b27ca346badb66dc5746b580af2918f098bb9b20e954c4a1b1`，`sub2api-r3-video-mixed-0b0c6ef60-20261218.json` SHA-256 `5e397af15067b20a8b7639b8faaa952e83d68d6649e7b672b9681113f750fb29`。
 - 复核 `H:/Root/DevCache/tmp/sub2api-{0b0c6ef60,d0676fd0b,d6aa44393,oauth-ui-ed61d8b87}-20261218`，分别有 3/5/2/310 文件，合计 345625236 字节。自动审批在 PowerShell 启动前拒绝清理，返回 `blocked by policy`。宿主待清，证据与回退发布包保留。
+
+### 2026-12-18 · U11 预扣终态后的回执补全
+
+- 旧 HTTP 处理器跳过终态查询，且解析器将独立追踪号误当任务编号。内存上游复现 late-details、late-cancel、worker、poll 丢失结果。OpenAI 复用转发层的编号和冲突校验，要求公开 id 命中，追踪号不进历史。已扣或已退仅接受相符终态的补充信息，不再发起结算。保留其他协议的编号校验。
+- 隔离 PG 复现执行中回退排队、迟到空结果覆盖完整清单。沿用原表单条条件更新，保留首份明确清单，分辨率和时长可分别补齐。已取消不退回失败。双会话并发补录后余额 8、冻结 0、Key 用量 2、用量及报价各一笔。
+- 修复后 `go test -tags unit` 专项 handler、service、middleware、routes 通过，`go test -tags unit ./cmd/server -count=1` 通过（5.719s）。`go test -tags integration ./internal/repository -run '^Test(Video|TeamUsageFundingSQL|TeamUsageFundingExactLimits|UsageFunding)' -count=1` 24 项通过（119.657s）。扩充取消和并发断言后 `TestVideo(LeaseTakeoverAcrossPools|PrechargeExplicitFailureRefundsOnceAndUnknownDoesNotRefund|ReceiptOnlyEnrichesHistory)` 三轮均通过（47.096s）。unit 六包及 integration repository 的 vet 通过。未向媒体服务发请求。跨主机与生产验收仍待完成。
