@@ -14,14 +14,16 @@ import (
 )
 
 type TeamHandler struct {
-	teams service.TeamRepository
-	keys  *service.APIKeyService
-	users *service.UserService
-	totp  *service.TotpService
+	mail     *service.EmailQueueService
+	settings *service.SettingService
+	teams    service.TeamRepository
+	keys     *service.APIKeyService
+	users    *service.UserService
+	totp     *service.TotpService
 }
 
-func NewTeamHandler(teams service.TeamRepository, users *service.UserService, totp *service.TotpService, keys *service.APIKeyService) *TeamHandler {
-	return &TeamHandler{teams: teams, users: users, totp: totp, keys: keys}
+func NewTeamHandler(teams service.TeamRepository, users *service.UserService, totp *service.TotpService, keys *service.APIKeyService, mail *service.EmailQueueService, settings *service.SettingService) *TeamHandler {
+	return &TeamHandler{teams: teams, users: users, totp: totp, keys: keys, mail: mail, settings: settings}
 }
 
 func (h *TeamHandler) ListMyTeams(c *gin.Context) {
@@ -353,6 +355,7 @@ func (h *TeamHandler) CreateInvitation(c *gin.Context) {
 	}
 	inv, err := h.teams.CreateInvitation(c.Request.Context(), uid, id, *req)
 	if !response.ErrorFrom(c, err) {
+		h.mail.EnqueueTeamInvitation(c.Request.Context(), h.teams, h.settings, inv)
 		response.Success(c, inv)
 	}
 }

@@ -39,7 +39,12 @@ export default {
   enableKeyHint: 'Allow new requests with this key.', disableKeyHint: 'Stop accepting new requests with this key.', deleteKeyHint: 'The key will stop working. Billing history will be retained.',
   members: 'Members', invitedBy: 'Invited by', expires: 'Expires', pending: 'Received invitations', sent: 'Sent invitations',
   accept: 'Join team', decline: 'Decline', revoke: 'Revoke', send: 'Create invitation', invalid: 'The invitation is invalid, the team is full or this account is ineligible.',
-  emailHint: 'Use the original invitation link sent to your email address to join.', linkHint: 'This link is shown only once. Share it privately with the recipient. Email is not sent automatically.',
+  emailHint: 'Use the original invitation link sent to your email address to join.', linkHint: 'This link is shown only once. Share it privately if needed.',
+  sendEmail: 'Also send an invitation email', refreshInvitations: 'Refresh invitations',
+  delivery: {
+    not_requested: 'Email not requested', queued: 'Email queued. Refresh invitations to check progress.', submitted: 'Accepted by the mail server. Receipt is unconfirmed.',
+    unavailable: 'Email service or invitation unavailable. No email sent.', failed: 'Email submission failed', limited: 'Email rate limit reached. No email sent.', unknown: 'Delivery unconfirmed. No automatic resend.',
+  },
   mode: { user: 'User ID', email: 'Email', link: 'Share link' }, target: 'Invite by', inviteRole: 'Role on joining', hours: 'Valid for (hours)', uses: 'Maximum uses',
   previous: 'Previous', next: 'Next', saved: 'Saved and verified', failed: 'The action failed. Refresh and check the result.',
   unavailable: 'Teams are disabled.', unconfirmed: 'The result does not match this team or user. Refresh to check.',

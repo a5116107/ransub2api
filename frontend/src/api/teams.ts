@@ -148,16 +148,20 @@ export interface InvitationPreview {
   valid: boolean
   already_member?: boolean
 }
+export const deliveryStatuses = ['not_requested', 'queued', 'submitted', 'unavailable', 'failed', 'limited', 'unknown'] as const
+export type DeliveryStatus = typeof deliveryStatuses[number]
 export interface Invitation extends Omit<InvitationPreview, 'valid' | 'already_member'>, TeamPolicy {
   id: number
   invitee_user_id?: number
   invitee_email?: string
+  delivery_status?: DeliveryStatus
   invite_type: 'link' | 'direct'
   status: 'pending' | 'accepted' | 'declined' | 'expired' | 'revoked'
   used_count: number
   max_uses: number
 }
 export interface NewInvitation extends TeamPolicy {
+  send_email?: boolean
   role: InviteRole
   invite_type: Invitation['invite_type']
   invitee_user_id?: number

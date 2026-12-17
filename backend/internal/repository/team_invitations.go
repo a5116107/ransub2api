@@ -3,11 +3,9 @@ package repository
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -20,7 +18,8 @@ const invitationFrom = ` FROM team_invitations i JOIN teams t ON t.id=i.team_id 
 
 const invitationFields = `SELECT i.id,i.team_id,t.name,i.inviter_user_id,COALESCE(u.username,''),i.invitee_user_id,i.invitee_email,i.invite_type,i.role,i.max_uses,i.used_count,
  CASE WHEN i.status='pending' AND i.expires_at<=statement_timestamp() THEN 'expired' ELSE i.status END,
- i.expires_at,i.created_at,i.updated_at,i.accepted_by,i.accepted_at,i.quota_limit::text,i.quota_period,i.allowed_group_ids` + invitationFrom
+ i.expires_at,i.created_at,i.updated_at,i.accepted_by,i.accepted_at,i.quota_limit::text,i.quota_period,i.allowed_group_ids,
+ CASE WHEN i.delivery_status='queued' AND i.created_at<=statement_timestamp()-interval '5 minutes' THEN 'unknown' ELSE i.delivery_status END` + invitationFrom
 
 const pendingInvite = ` AND i.status='pending' AND i.used_count<i.max_uses AND i.expires_at>statement_timestamp()`
 const eligibleInviter = `t.status='active' AND u.status='active' AND EXISTS (
@@ -37,8 +36,6 @@ const priorDeparture = `EXISTS (SELECT 1 FROM team_members past WHERE past.team_
 const previouslyAccepted = `EXISTS (SELECT 1 FROM team_invitation_acceptances a WHERE a.invitation_id=i.id AND a.user_id=$1)`
 const existingMembership = `EXISTS (SELECT 1 FROM team_members current_member WHERE current_member.team_id=i.team_id AND current_member.user_id=$1 AND current_member.deleted_at IS NULL)`
 
-func invitationDigest(token string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(token))) }
-
 func parseInvitationToken(raw string) (string, error) {
 	token := strings.TrimSpace(raw)
 	if len(token) != 53 || !strings.HasPrefix(token, "tinv_") {
@@ -47,12 +44,12 @@ func parseInvitationToken(raw string) (string, error) {
 	if _, err := hex.DecodeString(token[5:]); err != nil {
 		return "", service.ErrTeamInvitationInvalid
 	}
-	return invitationDigest(token), nil
+	return service.TeamInvitationDigest(token), nil
 }
 
 func scanTeamInvitation(row rowScanner) (*service.TeamInvitation, error) {
 	var i service.TeamInvitation
-	err := row.Scan(&i.ID, &i.TeamID, &i.TeamName, &i.InviterUserID, &i.InviterName, &i.InviteeUserID, &i.InviteeEmail, &i.InviteType, &i.Role, &i.MaxUses, &i.UsedCount, &i.Status, &i.ExpiresAt, &i.CreatedAt, &i.UpdatedAt, &i.AcceptedBy, &i.AcceptedAt, &i.QuotaLimit, &i.QuotaPeriod, pq.Array(&i.AllowedGroupIDs))
+	err := row.Scan(&i.ID, &i.TeamID, &i.TeamName, &i.InviterUserID, &i.InviterName, &i.InviteeUserID, &i.InviteeEmail, &i.InviteType, &i.Role, &i.MaxUses, &i.UsedCount, &i.Status, &i.ExpiresAt, &i.CreatedAt, &i.UpdatedAt, &i.AcceptedBy, &i.AcceptedAt, &i.QuotaLimit, &i.QuotaPeriod, pq.Array(&i.AllowedGroupIDs), &i.DeliveryStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrTeamInvitationInvalid
 	}
@@ -106,14 +103,28 @@ func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64
 		return nil, err
 	}
 	token := "tinv_" + hex.EncodeToString(buf[:])
-	prefix, digest := token[:12], invitationDigest(token)
+	prefix, digest := token[:12], service.TeamInvitationDigest(token)
 	if req.InviteeUserID != nil {
 		token, prefix = "", "direct"
 	}
+	delivery := "not_requested"
+	if req.SendEmail && req.InviteType == "direct" && req.InviteeUserID == nil && req.InviteeEmail != "" {
+		// Team locks alone cannot serialize an inviter's requests across teams.
+		if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('team-mail:' || $1::bigint::text,0))`, uid); err != nil {
+			return nil, err
+		}
+		err = tx.QueryRowContext(ctx, `SELECT CASE WHEN count(*)>=20 OR bool_or(lower(invitee_email)=lower($2)
+ AND created_at>statement_timestamp()-interval '5 minutes') THEN 'limited' ELSE 'queued' END
+ FROM team_invitations WHERE inviter_user_id=$1 AND delivery_status<>'not_requested'
+ AND created_at>statement_timestamp()-interval '1 hour'`, uid, req.InviteeEmail).Scan(&delivery)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var id int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO team_invitations(team_id,inviter_user_id,invitee_user_id,invitee_email,invite_type,role,token_hash,token_prefix,max_uses,created_at,updated_at,expires_at,quota_limit,quota_period,allowed_group_ids)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,statement_timestamp(),statement_timestamp(),statement_timestamp()+$10*interval '1 hour',COALESCE($11::numeric,0),COALESCE($12,'lifetime'),COALESCE($13::bigint[],'{}')) RETURNING id`,
-		teamID, uid, req.InviteeUserID, req.InviteeEmail, req.InviteType, req.Role, digest, prefix, *req.MaxUses, *req.ExpiresInHours, req.Limit, req.QuotaPeriod, pq.Array(req.AllowedGroupIDs)).Scan(&id)
+	err = tx.QueryRowContext(ctx, `INSERT INTO team_invitations(team_id,inviter_user_id,invitee_user_id,invitee_email,invite_type,role,token_hash,token_prefix,max_uses,created_at,updated_at,expires_at,quota_limit,quota_period,allowed_group_ids,delivery_status)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,statement_timestamp(),statement_timestamp(),statement_timestamp()+$10*interval '1 hour',COALESCE($11::numeric,0),COALESCE($12,'lifetime'),COALESCE($13::bigint[],'{}'),$14) RETURNING id`,
+		teamID, uid, req.InviteeUserID, req.InviteeEmail, req.InviteType, req.Role, digest, prefix, *req.MaxUses, *req.ExpiresInHours, req.Limit, req.QuotaPeriod, pq.Array(req.AllowedGroupIDs), delivery).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +136,22 @@ func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64
 		return nil, err
 	}
 	return &service.TeamInvitationCreated{Invitation: item, Token: token}, nil
+}
+
+// A queued job can outlive the invitation or its issuer's permission.
+func (r *teamRepository) CheckInvitationDelivery(ctx context.Context, id int64, address, digest string) error {
+	var ok bool
+	return r.db.QueryRowContext(ctx, `SELECT true`+invitationFrom+pendingInvite+` AND `+eligibleInviter+`
+ AND i.id=$1 AND i.invitee_email=$2 AND i.token_hash=$3 AND i.invitee_user_id IS NULL
+ AND i.invite_type='direct' AND i.max_uses=1 AND i.delivery_status='queued'
+ AND i.created_at>statement_timestamp()-interval '5 minutes'
+ AND EXISTS (SELECT 1 FROM settings WHERE key='teams_enabled' AND value='true')`, id, address, digest).Scan(&ok)
+}
+
+func (r *teamRepository) FinishInvitationDelivery(ctx context.Context, id int64, status string) error {
+	var updated int64
+	return r.db.QueryRowContext(ctx, `UPDATE team_invitations SET delivery_status=$2,updated_at=statement_timestamp()
+ WHERE id=$1 AND delivery_status='queued' AND $2::text IN ('submitted','unavailable','failed') RETURNING id`, id, status).Scan(&updated)
 }
 
 func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64, page, size int) ([]service.TeamInvitation, int64, error) {

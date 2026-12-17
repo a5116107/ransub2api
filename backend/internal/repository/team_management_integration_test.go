@@ -7,7 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http/httptest"
+	"net/mail"
 	"strings"
 	"testing"
 	"time"
@@ -56,12 +60,15 @@ func teamHTTPFixtureFor(t *testing.T, f repository.TeamFundingHTTPFixture) teamH
 	encryptor, err := repository.NewAESEncryptor(cfg)
 	require.NoError(t, err)
 	cache := repository.NewTotpCache(f.Redis)
-	factors := service.NewTotpService(users, encryptor, cache, service.NewSettingService(settings, cfg), nil, nil)
+	siteSettings := service.NewSettingService(settings, cfg)
+	factors := service.NewTotpService(users, encryptor, cache, siteSettings, nil, nil)
 	jwt := middleware.NewJWTAuthMiddleware(auth, userService, nil, nil)
 	optionalJWT := middleware.NewOptionalJWTAuthMiddleware(auth, userService, nil, nil)
 	r := gin.New()
 	teams := repository.NewTeamRepository(f.DB, f.Redis)
-	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams, userService, factors, keys)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
+	queue := service.NewEmailQueueService(service.NewEmailService(settings, nil), 1)
+	t.Cleanup(queue.Stop)
+	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams, userService, factors, keys, queue, siteSettings)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
 	token := func(id int64) string {
 		u, err := users.GetByID(ctx, id)
 		require.NoError(t, err)
@@ -525,6 +532,134 @@ func TestTeamMemberPolicyHTTP(t *testing.T) {
 	require.Contains(t, updated, `"quota_limit":2.00000001`)
 	require.Contains(t, updated, `"quota_period":"monthly"`)
 	require.Contains(t, updated, `"quota_used":0.00000000`)
+}
+
+func TestTeamInvitationDeliveryHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	require.NoError(t, repository.NewSettingRepository(f.Client).Set(ctx, "teams_enabled", "true"))
+	owner := f.token(f.UserID)
+	createTeam := func(name string) int64 {
+		var team struct {
+			Data service.TeamDetail `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(f.call(owner, "POST", "", fmt.Sprintf(`{"name":%q}`, name), 200)), &team))
+		return team.Data.ID
+	}
+	ids := []int64{createTeam("First"), createTeam("Second")}
+	first, second := fmt.Sprintf("/%d/invitations", ids[0]), fmt.Sprintf("/%d/invitations", ids[1])
+	const body = `{"invitee_email":"invite@example.invalid","send_email":true}`
+	raw := f.call(owner, "POST", first, body, 200)
+	require.Contains(t, raw, `"delivery_status":"unavailable"`)
+	require.Contains(t, raw, `"token":"tinv_`)
+	require.NotContains(t, f.call(owner, "GET", first, "", 200), "tinv_")
+	require.Contains(t, f.call(owner, "POST", second, strings.Replace(body, "invite@", "INVITE@", 1), 200), `"delivery_status":"limited"`)
+	require.Contains(t, f.call(owner, "POST", second, `{"invitee_email":"manual@example.invalid"}`, 200), `"delivery_status":"not_requested"`)
+	require.Contains(t, f.call(owner, "POST", second, `{"invite_type":"link","send_email":true}`, 200), `"delivery_status":"not_requested"`)
+	// Distinct teams share one inviter quota even when they submit at once.
+	results := make(chan string, 2)
+	start := make(chan struct{})
+	for _, id := range ids {
+		go func() {
+			<-start
+			item, err := f.teams.CreateInvitation(ctx, f.UserID, id, service.CreateTeamInvitationRequest{InviteeEmail: "parallel@example.invalid", SendEmail: true})
+			if err != nil {
+				results <- "error"
+				return
+			}
+			results <- item.Invitation.DeliveryStatus
+		}()
+	}
+	close(start)
+	require.ElementsMatch(t, []string{"queued", "limited"}, []string{<-results, <-results})
+	recipient := f.newUser("numeric@example.invalid")
+	require.Contains(t, f.call(owner, "POST", second, fmt.Sprintf(`{"invitee_user_id":%d,"send_email":true}`, recipient), 200), `"delivery_status":"not_requested"`)
+}
+
+func TestTeamInvitationSMTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	require.NoError(t, settings.SetMultiple(ctx, map[string]string{"teams_enabled": "true", service.SettingKeyFrontendURL: "https://portal.example.invalid/base/"}))
+	smtp := repository.NewSMTPFixture(t, settings)
+	owner := f.token(f.UserID)
+	var team struct {
+		Data service.TeamDetail `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(f.call(owner, "POST", "", `{"name":"Private team title"}`, 200)), &team))
+	path := fmt.Sprintf("/%d/invitations", team.Data.ID)
+	send := func(address, want string) service.TeamInvitationCreated {
+		t.Helper()
+		var result struct {
+			Data service.TeamInvitationCreated `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(f.call(owner, "POST", path, fmt.Sprintf(`{"invitee_email":%q,"send_email":true}`, address), 200)), &result))
+		require.Equal(t, "queued", result.Data.Invitation.DeliveryStatus)
+		require.Eventually(t, func() bool {
+			var status string
+			err := f.DB.QueryRowContext(ctx, `SELECT delivery_status FROM team_invitations WHERE id=$1`, result.Data.Invitation.ID).Scan(&status)
+			return err == nil && status == want
+		}, 5*time.Second, 20*time.Millisecond)
+		return result.Data
+	}
+	sent := send("recipient@example.invalid", "submitted")
+	require.Contains(t, f.call(owner, "GET", path, "", 200), `"delivery_status":"submitted"`)
+	require.Error(t, f.teams.FinishInvitationDelivery(ctx, sent.Invitation.ID, "failed"))
+	smtp.FailNext()
+	send("failed@example.invalid", "failed")
+	require.NoError(t, settings.Set(ctx, service.SettingKeyFrontendURL, "http://wrong.example.invalid"))
+	send("unconfigured@example.invalid", "unavailable")
+	messages, recipients := smtp.Received()
+	require.Equal(t, []string{"<recipient@example.invalid>"}, recipients)
+	require.Len(t, messages, 1)
+	msg, err := mail.ReadMessage(strings.NewReader(messages[0]))
+	require.NoError(t, err)
+	kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	require.NoError(t, err)
+	require.Equal(t, "multipart/alternative", kind)
+	parts := multipart.NewReader(msg.Body, params["boundary"])
+	for _, expected := range []string{"text/plain", "text/html"} {
+		part, err := parts.NextPart()
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(part.Header.Get("Content-Type"), expected))
+		body, err := io.ReadAll(part)
+		require.NoError(t, err)
+		require.True(t, strings.Contains(string(body), "https://portal.example.invalid/base/teams/invite/"+sent.Token))
+		require.False(t, strings.Contains(string(body), "Private team title"))
+	}
+	_, err = parts.NextPart()
+	require.ErrorIs(t, err, io.EOF)
+	// Simulate a queued job lost at shutdown. No raw link is persisted for replay.
+	create := func(address string) *service.TeamInvitationCreated {
+		req := service.CreateTeamInvitationRequest{InviteeEmail: address, SendEmail: true}
+		item, err := f.teams.CreateInvitation(ctx, f.UserID, team.Data.ID, req)
+		require.NoError(t, err)
+		return item
+	}
+	queued := create("queued@example.invalid")
+	id := queued.Invitation.ID
+	check := func() error {
+		return f.teams.CheckInvitationDelivery(ctx, id, queued.Invitation.InviteeEmail, service.TeamInvitationDigest(queued.Token))
+	}
+	require.NoError(t, check())
+	require.Error(t, f.teams.CheckInvitationDelivery(ctx, id, "other@example.invalid", service.TeamInvitationDigest(queued.Token)))
+	require.Error(t, f.teams.CheckInvitationDelivery(ctx, id, queued.Invitation.InviteeEmail, "wrong"))
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
+	require.Error(t, check())
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	require.NoError(t, check())
+	f.exec(`UPDATE team_invitations SET created_at=now()-interval '6 minutes' WHERE id=$1`, id)
+	require.Error(t, check())
+	require.Contains(t, f.call(owner, "GET", path, "", 200), `"delivery_status":"unknown"`)
+	queued = create("revoke@example.invalid")
+	id = queued.Invitation.ID
+	require.NoError(t, check())
+	require.NoError(t, f.teams.CloseInvitation(ctx, f.UserID, team.Data.ID, id))
+	require.Error(t, check())
+	for n := 5; n < 20; n++ {
+		require.Equal(t, "queued", create(fmt.Sprintf("person%d@example.invalid", n)).Invitation.DeliveryStatus)
+	}
+	require.Equal(t, "limited", create("next@example.invalid").Invitation.DeliveryStatus)
 }
 
 func TestTeamInvitationHTTP(t *testing.T) {

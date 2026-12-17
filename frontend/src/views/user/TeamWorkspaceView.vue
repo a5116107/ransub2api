@@ -91,7 +91,7 @@
         <h2 class="font-semibold">{{ label('send') }}</h2>
         <form data-testid="invite" class="flex flex-wrap items-end gap-3" @submit.prevent="send">
           <label>{{ label('target') }}
-            <select v-model="mode" data-testid="mode" class="input mt-1 block" :disabled="busy" @change="target = ''">
+            <select v-model="mode" data-testid="mode" class="input mt-1 block" :disabled="busy" @change="target = ''; sendEmail = false">
               <option v-for="option in modes" :key="option" :value="option">{{ label(`mode.${option}`) }}</option>
             </select>
           </label>
@@ -100,6 +100,7 @@
               :inputmode="mode === 'user' ? 'numeric' : 'email'" maxlength="254" :disabled="busy" />
           </label>
           <label v-else>{{ label('uses') }}<input v-model="uses" class="input mt-1 block w-28" data-testid="uses" type="number" min="1" max="1000" required :disabled="busy" /></label>
+          <label v-if="mode === 'email'"><input v-model="sendEmail" type="checkbox" data-testid="send-email" :disabled="busy" /> {{ label('sendEmail') }}</label>
           <label>{{ label('inviteRole') }}
             <select v-model="role" data-testid="role" class="input mt-1 block" :disabled="busy">
               <option value="member">{{ label('role.member') }}</option>
@@ -112,17 +113,22 @@
           <button class="btn btn-primary" data-testid="send" :disabled="busy || !request">{{ label('send') }}</button>
         </form>
         <div v-if="link" class="space-y-2 text-sm">
+          <p v-if="createdMail" role="status" data-testid="created-delivery">{{ deliveryLabel(createdMail.delivery_status) }}</p>
           <label>{{ label('linkHint') }}<input readonly :value="link" data-testid="link" class="input mt-1 w-full" @focus="selectLink" /></label>
           <button class="btn btn-secondary" @click="link = ''">{{ t('common.close') }}</button>
         </div>
       </section>
       <section class="card space-y-3 p-5">
-        <h2 class="font-semibold">{{ label('sent') }}</h2>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="font-semibold">{{ label('sent') }}</h2>
+          <button class="btn btn-secondary" data-testid="refresh-invitations" :disabled="busy" @click="paginate(sent?.page ?? 1)">{{ label('refreshInvitations') }}</button>
+        </div>
         <template v-if="sent">
           <p v-if="!sent.items.length">{{ t('common.noData') }}</p>
           <article v-for="row in sent.items" :key="row.id" class="flex flex-wrap items-center gap-3 border-t py-3 dark:border-dark-700">
             <div class="min-w-0 grow break-all text-sm">
               <p>#{{ row.id }} · {{ row.invitee_email || (row.invitee_user_id ? `#${row.invitee_user_id}` : label('mode.link')) }} · {{ label(`role.${row.role}`) }}</p>
+              <p v-if="row.invitee_email && row.delivery_status" :data-testid="`delivery-${row.id}`">{{ deliveryLabel(row.delivery_status) }}</p>
               <p v-if="row.quota_period">{{ label(row.quota_period) }} · {{ teamAmount(row.quota_limit) === '0' ? label('unlimited') : row.quota_limit }} · {{ groupScope(row) }}</p>
               <p>{{ label(`status.${row.status}`) }} · {{ row.used_count }}/{{ row.max_uses }} · {{ label('expires') }} {{ formatDateTime(row.expires_at) }}</p>
             </div>
@@ -150,7 +156,7 @@ import TeamUsage from './TeamUsage.vue'
 import TeamKeys from './TeamKeys.vue'
 import TeamPolicyFields from '@/components/teams/TeamPolicyFields.vue'
 import TeamWallet from './TeamWallet.vue'
-import { teamsAPI as api, teamAmount, teamStatus, availableTeamGroups, matchesPolicy, type TeamPolicy, type MemberPatch, type TeamPatch, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole } from '@/api/teams'
+import { teamsAPI as api, teamAmount, teamStatus, availableTeamGroups, matchesPolicy, type TeamPolicy, type MemberPatch, type TeamPatch, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole, deliveryStatuses, type DeliveryStatus } from '@/api/teams'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 
@@ -182,6 +188,11 @@ const modes = ['user', 'email', 'link'] as const
 const mode = ref<typeof modes[number]>('user')
 const role = ref<InviteRole>('member')
 const target = ref('')
+const sendEmail = ref(false)
+const createdMail = ref<{ id: number; delivery_status?: DeliveryStatus } | null>(null)
+function deliveryLabel(status?: DeliveryStatus) {
+  return label(`delivery.${status && deliveryStatuses.includes(status) ? status : 'unknown'}`)
+}
 const hours = ref(168)
 const uses = ref(1)
 const link = ref('')
@@ -201,7 +212,7 @@ const request = computed<NewInvitation | null>(() => {
     if (!Number.isInteger(uses.value) || uses.value < 1 || uses.value > 1000) return null
     return { ...base, invite_type: 'link', max_uses: uses.value }
   }
-  if (mode.value === 'email') return target.value ? { ...base, invite_type: 'direct', invitee_email: target.value } : null
+  if (mode.value === 'email') return target.value ? { ...base, invite_type: 'direct', invitee_email: target.value, ...(sendEmail.value ? { send_email: true } : {}) } : null
   const id = Number(target.value)
   if (!Number.isSafeInteger(id) || id <= 0 || String(id) !== target.value || id === auth.user?.id) return null
   return { ...base, invite_type: 'direct', invitee_user_id: id }
@@ -342,6 +353,10 @@ async function readPage(page: number) {
   const result = await api.listTeamInvitations(props.team.id, page)
   if (!active) return
   ensure(result?.page === page && Array.isArray(result.items) && result.items.every(row => row.team_id === props.team.id))
+  if (createdMail.value) {
+    const current = result.items.find(row => row.id === createdMail.value?.id)
+    if (current?.delivery_status) createdMail.value.delivery_status = current.delivery_status
+  }
   sent.value = result
 }
 function paginate(page: number) {
@@ -355,6 +370,7 @@ function send() {
   if (!payload) return
   void run(async () => {
     link.value = ''
+    createdMail.value = null
     const { invitation, token } = await api.createInvitation(props.team.id, payload)
     if (!active) return
     ensure(invitation?.team_id === props.team.id && invitation.role === payload.role && invitation.invite_type === payload.invite_type
@@ -364,6 +380,8 @@ function send() {
       const href = router.resolve({ name: 'TeamInviteAccept', params: { token } }).href
       link.value = new URL(href, window.location.origin).href
     }
+    if (payload.send_email) createdMail.value = { id: invitation.id, delivery_status: invitation.delivery_status }
+    sendEmail.value = false
     target.value = ''
     inviteDraft.value = draftPolicy()
     await readPage(1)

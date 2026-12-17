@@ -3,14 +3,12 @@
 package repository
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"mime/quotedprintable"
-	"net"
 	"net/http/httptest"
 	"net/mail"
 	"os"
@@ -221,88 +219,6 @@ func TestVipCreditEmailStopWhilePoolSaturated(t *testing.T) {
 	}
 }
 
-// A real local SMTP protocol capture inside GitHub Actions only. No external
-// network is used; the first DATA is rejected to prove durable retry.
-type creditSMTPFixture struct {
-	listener   net.Listener
-	wg         sync.WaitGroup
-	fail       atomic.Bool
-	mu         sync.Mutex
-	messages   []string
-	recipients []string
-	accepted   chan struct{}
-	release    chan struct{}
-}
-
-func (s *creditSMTPFixture) serve() {
-	defer s.wg.Done()
-	for {
-		conn, err := s.listener.Accept()
-		if err != nil {
-			return
-		}
-		s.wg.Add(1)
-		go func() { defer s.wg.Done(); s.handle(conn) }()
-	}
-}
-func (s *creditSMTPFixture) handle(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-	rw := bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))
-	line := func(v string) { _, _ = rw.WriteString(v + "\r\n"); _ = rw.Flush() }
-	line("220 localhost ESMTP")
-	var recipient string
-	for {
-		v, err := rw.ReadString('\n')
-		if err != nil {
-			return
-		}
-		cmd := strings.ToUpper(strings.TrimSpace(v))
-		switch {
-		case strings.HasPrefix(cmd, "EHLO"), strings.HasPrefix(cmd, "HELO"):
-			line("250-localhost\r\n250 AUTH PLAIN")
-		case strings.HasPrefix(cmd, "AUTH"):
-			line("235 authenticated")
-		case strings.HasPrefix(cmd, "RCPT TO:"):
-			recipient = strings.TrimSpace(v[len("RCPT TO:"):])
-			line("250 recipient")
-		case strings.HasPrefix(cmd, "DATA"):
-			if s.fail.Swap(false) {
-				line("451 fixture transient failure")
-				continue
-			}
-			line("354 data")
-			var body strings.Builder
-			for {
-				v, err = rw.ReadString('\n')
-				if err != nil {
-					return
-				}
-				if strings.TrimSpace(v) == "." {
-					break
-				}
-				body.WriteString(v)
-			}
-			s.mu.Lock()
-			s.messages = append(s.messages, body.String())
-			s.recipients = append(s.recipients, recipient)
-			accepted, release := s.accepted, s.release
-			s.accepted, s.release = nil, nil
-			s.mu.Unlock()
-			if accepted != nil {
-				close(accepted)
-				<-release
-			}
-			line("250 accepted")
-		case strings.HasPrefix(cmd, "QUIT"):
-			line("221 bye")
-			return
-		default:
-			line("250 ok")
-		}
-	}
-}
-
 func TestVipCreditEmailSMTPTemplateAndRetry(t *testing.T) {
 	ctx := context.Background()
 	db := creditDB(t)
@@ -329,19 +245,9 @@ func TestVipCreditEmailSMTPTemplateAndRetry(t *testing.T) {
 	require.Equal(t, 200, request(), "actual middleware admission must issue the credit before mail")
 	_, err = db.Exec(`UPDATE auto_credit_email_outbox SET available_at=NOW()+INTERVAL '1 hour' WHERE ledger_id NOT IN (SELECT id FROM auto_credit_ledger WHERE user_id=$1)`, uid)
 	require.NoError(t, err)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	smtp := &creditSMTPFixture{listener: listener}
-	smtp.fail.Store(true)
-	smtp.wg.Add(1)
-	go smtp.serve()
-	t.Cleanup(func() { _ = listener.Close(); smtp.wg.Wait() })
 	settings := NewSettingRepository(client)
-	host, port, err := net.SplitHostPort(listener.Addr().String())
-	require.NoError(t, err)
-	require.NoError(t, settings.SetMultiple(ctx, map[string]string{
-		service.SettingKeySMTPHost: host, service.SettingKeySMTPPort: port, service.SettingKeySMTPUsername: "fixture", service.SettingKeySMTPPassword: "fixture-only", service.SettingKeySMTPFrom: "sender@example.invalid", service.SettingKeySMTPFromName: "Fixture", service.SettingKeySMTPUseTLS: "false",
-	}))
+	smtp := NewSMTPFixture(t, settings)
+	smtp.FailNext()
 	mailService := service.NewNotificationEmailService(settings, service.NewEmailService(settings, nil))
 	mailService.RememberRecipientLocale(ctx, uid, "vip-recipient@example.invalid", "zh")
 	// Match production's dedicated one-connection outbox pool and prove the
@@ -384,10 +290,7 @@ func TestVipCreditEmailSMTPTemplateAndRetry(t *testing.T) {
 	found, err = w.ProcessNext(ctx)
 	require.NoError(t, err)
 	require.False(t, found)
-	smtp.mu.Lock()
-	messages := append([]string{}, smtp.messages...)
-	recipients := append([]string{}, smtp.recipients...)
-	smtp.mu.Unlock()
+	messages, recipients := smtp.Received()
 	require.Len(t, messages, 1)
 	require.Equal(t, []string{"<vip-recipient@example.invalid>"}, recipients)
 	message, err := mail.ReadMessage(strings.NewReader(messages[0]))
@@ -427,10 +330,7 @@ func TestVipCreditEmailSMTPTemplateAndRetry(t *testing.T) {
 	found, err = w.ProcessNext(ctx)
 	require.NoError(t, err)
 	require.False(t, found)
-	smtp.mu.Lock()
-	messages = append([]string{}, smtp.messages...)
-	recipients = append([]string{}, smtp.recipients...)
-	smtp.mu.Unlock()
+	messages, recipients = smtp.Received()
 	require.Len(t, messages, 2)
 	require.Equal(t, []string{"<vip-recipient@example.invalid>", "<vip-recipient@example.invalid>"}, recipients)
 	message, err = mail.ReadMessage(strings.NewReader(messages[1]))

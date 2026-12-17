@@ -82,7 +82,8 @@ func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(quota_period='lifetime' AND cardinality(allowed_group_ids)=0 AND quota_used=1.00000001) FROM team_members`).Scan(&ok))
 	require.True(t, ok)
 	_, err = db.Exec(`UPDATE teams SET status='disabled',paused_by_owner=true WHERE name='active';
- UPDATE team_members SET quota_period='monthly',quota_limit=2.00000001`)
+ UPDATE team_members SET quota_period='monthly',quota_limit=2.00000001;
+ UPDATE team_invitations SET delivery_status='limited' WHERE delivery_status='not_requested'`)
 	require.NoError(t, err)
 	// Old apply mode keeps new columns and journal rows. Its strict check
 	// still rejects newer history, as required during a binary rollback.
@@ -90,7 +91,7 @@ func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
 	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s)")
 	require.NoError(t, ApplyMigrations(ctx, db))
 	require.NoError(t, CheckMigrations(ctx, db))
-	require.NoError(t, db.QueryRow(`SELECT count(*)=1 AND bool_and(a.user_id=i.accepted_by AND a.accepted_at=i.accepted_at AND a.member_id IS NULL AND i.quota_period='lifetime' AND i.quota_limit=0 AND cardinality(i.allowed_group_ids)=0) FROM team_invitation_acceptances a JOIN team_invitations i ON i.id=a.invitation_id`).Scan(&ok))
+	require.NoError(t, db.QueryRow(`SELECT count(*)=1 AND bool_and(a.user_id=i.accepted_by AND a.accepted_at=i.accepted_at AND a.member_id IS NULL AND i.delivery_status='limited' AND i.quota_period='lifetime' AND i.quota_limit=0 AND cardinality(i.allowed_group_ids)=0) FROM team_invitation_acceptances a JOIN team_invitations i ON i.id=a.invitation_id`).Scan(&ok))
 	require.True(t, ok)
 	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(quota_period='monthly' AND quota_limit=2.00000001 AND quota_used=1.00000001) FROM team_members`).Scan(&ok))
 	require.True(t, ok)

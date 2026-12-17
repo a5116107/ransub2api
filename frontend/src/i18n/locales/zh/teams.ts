@@ -39,7 +39,12 @@ export default {
   enableKeyHint: '启用后允许该密钥发起新请求。', disableKeyHint: '停用后该密钥将停止接收新请求。', deleteKeyHint: '删除后密钥失效，历史账务保留。',
   members: '成员', invitedBy: '邀请人', expires: '到期时间', pending: '收到的邀请', sent: '已发出的邀请',
   accept: '加入团队', decline: '拒绝', revoke: '撤销', send: '创建邀请', invalid: '邀请已失效、团队已满或当前账号不符合条件。',
-  emailHint: '请使用邀请人发给该邮箱的原始链接加入。', linkHint: '链接仅在这里显示一次，请私下发给接收人。系统不会自动发送邮件。',
+  emailHint: '请使用邀请人发给该邮箱的原始链接加入。', linkHint: '链接仅在这里显示一次，如需手动分享，请私下发给接收人。',
+  sendEmail: '同时发送邀请邮件', refreshInvitations: '刷新邀请',
+  delivery: {
+    not_requested: '未请求发信', queued: '邮件排队中，请刷新邀请查看进度', submitted: '邮件服务器已接收，收件情况待确认',
+    unavailable: '邮件服务或邀请不可用，未发送', failed: '邮件提交失败', limited: '已达到发信频率限制，未发送', unknown: '投递未确认，系统不会自动重发',
+  },
   mode: { user: '用户编号', email: '邮箱', link: '分享链接' }, target: '邀请方式', inviteRole: '加入后的角色', hours: '有效小时数', uses: '可用次数',
   previous: '上一页', next: '下一页', saved: '已保存并核对', failed: '操作失败，请刷新核对。',
   unavailable: '团队功能未开启。', unconfirmed: '结果与当前团队或用户不符，请刷新核对。',

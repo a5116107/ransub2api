@@ -8212,3 +8212,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 直邀和共享链接带策略原均返回 400。修复后隔离 PG/Redis 的迁移、成员、邀请、Key 和文本 HTTP 选测 56.239s 通过。扩至 `go test -race -p 2 -tags unit,integration ./internal/repository -count=1 -run '^Test(Team.*|MigrationTeamPoliciesUpgradeAndRollback|MigrationCheckCompleteCombinedSchema|MigrationCheckPostgresMixedUpstreamHistory|MigrationsRunner_IsIdempotent_AndSchemaIsUpToDate)$'` 127.202s 通过，含 424 前数据升级、保留新列回退与复升、旧记录重用、并发末次接受、8 条文本链路暖缓存拒绝、跨月在途结算与重放。repository/service/handler 三包 vet 通过。
 - 前端新增四例先失败，接入读账精度处理并修正分页合同后，TeamsView 与中英文完整性 68/68、ESLint 与 vue-tsc 通过。Edge 375 中文、1366 英文使用真实团队页面、路由、译文与 HTTP 客户端，隔离外壳、身份和接口数据。修正 Vite 加载及预扫描等待后，每屏保存成员策略、创建直邀各一次，密钥列表仅含允许组，页面无横向溢出，外部请求和浏览器错误均零。未操作生产。
 - 测试进程已退出。宿主两次拒绝递归清理 `%TEMP%/team-policy-7e4c9547e64842309e93afaac4837f54`（run.cjs 与 cache），待宿主放行。
+
+### 2026-12-17 U7–10 主站团队邀请邮件
+
+- 修正 PR #19 原自动标题和快照，保留维护者文字。集成候选尚未完整包含官方 v2.29.6。原样引入 `bad1edee8` 的 426（blob `d085eb0a829ed96284be1c62495120bb4747df29`）。沿用主站权限与 SMTP，邮箱直邀明确勾选后投递，跨团队按邀请人加事务锁。提交后只用内存队列，发送前复核开关、活动团队、邀请人权限、收件地址、摘要与时效，五分钟后未确认不重发。复用共享邮件夹具，移除重复捕获逻辑。
+- 首轮编译与编辑重叠，重跑 `go test -race -p 2 -tags unit,integration ./internal/repository ./internal/service` 选测 repository 29.473s、service 1.258s 通过。PG/Redis 的 HTTP 并发同址一排队一限流，小时上限、撤销、超时、队列满及状态写失败、迁移回退复升和混合历史通过。回环 SMTP 收到且仅收到一封，纯文本和 HTML 链接一致。隔离 PG 的 `TestVipCreditEmailSMTPTemplateAndRetry` 11.507s 包通过，临时库已停止。repository/service/handler/cmd/server vet 通过。
+- TeamsView 新增 7 项先失败，修复后连同中英文完整性 75/75，ESLint、vue-tsc 通过。Edge 375 中文、1366 英文实页配隔离身份与 API，勾选邮件、刷新投递结果、保留链接与分组通过，外部请求和页面错误均零。未操作生产、未向站外发信。沿用上轮受宿主清理限制的浏览器夹具。

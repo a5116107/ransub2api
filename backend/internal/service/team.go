@@ -180,6 +180,7 @@ func (q TeamMemberUpdate) Valid() bool {
 }
 
 type CreateTeamInvitationRequest struct {
+	SendEmail bool `json:"send_email"`
 	TeamMemberPolicy
 	InviteType     string `json:"invite_type"`
 	InviteeUserID  *int64 `json:"invitee_user_id"`
@@ -270,6 +271,7 @@ type TeamInvitationPreview struct {
 }
 
 type TeamInvitation struct {
+	DeliveryStatus  string      `json:"delivery_status"`
 	QuotaLimit      json.Number `json:"quota_limit"`
 	QuotaPeriod     string      `json:"quota_period"`
 	AllowedGroupIDs []int64     `json:"allowed_group_ids"`
@@ -386,6 +388,7 @@ type TeamUsageSummary struct {
 }
 
 type TeamRepository interface {
+	TeamInvitationDeliveryStore
 	ListTeamKeys(ctx context.Context, userID, teamID int64) ([]APIKey, error)
 	CreateTeamKey(ctx context.Context, actor *User, teamID int64, req CreateAPIKeyRequest) (*TeamKeyChange, error)
 	UpdateTeamKey(ctx context.Context, actor *User, teamID, keyID int64, req TeamKeyUpdate) (*TeamKeyChange, error)

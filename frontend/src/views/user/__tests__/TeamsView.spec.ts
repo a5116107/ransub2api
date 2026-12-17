@@ -201,6 +201,43 @@ describe('teams and invitations', () => {
     expect(has('link')).toBe(false)
   })
 
+  it('requests email only by explicit choice and updates queued delivery without losing the link', async () => {
+    const { get, submit, has, click } = await render('/teams/9')
+    expect(has('send-email')).toBe(false)
+    await get('mode').setValue('email')
+    expect((get('send-email').element as HTMLInputElement).checked).toBe(false)
+    await get('send-email').setValue(true)
+    await get('mode').setValue('link')
+    expect(has('send-email')).toBe(false)
+    await get('mode').setValue('email')
+    expect((get('send-email').element as HTMLInputElement).checked).toBe(false)
+    await get('target').setValue(email.invitee_email)
+    await get('send-email').setValue(true)
+    const queued = { ...email, delivery_status: 'queued' }
+    api.post.mockResolvedValue({ data: { invitation: queued, token } })
+    data['/teams/9/invitations'] = { page: 1, total: 1, items: [queued] }
+    await submit('send')
+    expect(api.post).toHaveBeenCalledWith('/teams/9/invitations', expect.objectContaining({ send_email: true, invitee_email: email.invitee_email }), { transformResponse: readLedger })
+    expect((get('send-email').element as HTMLInputElement).checked).toBe(false)
+    expect(get('created-delivery').text()).toBe('teams.delivery.queued')
+    data['/teams/9/invitations'] = { page: 1, total: 1, items: [{ ...email, delivery_status: 'submitted' }] }
+    await click('refresh-invitations')
+    expect(get('created-delivery').text()).toBe('teams.delivery.submitted')
+    expect(get('delivery-8').text()).toBe('teams.delivery.submitted')
+    expect(has('link')).toBe(true)
+  })
+
+  it.each(['limited', 'failed', 'unavailable', 'unknown', undefined, 'unexpected'])('keeps the private link when delivery is %s', async delivery_status => {
+    const { get, submit, has } = await render('/teams/9')
+    await get('mode').setValue('email')
+    await get('target').setValue(email.invitee_email)
+    await get('send-email').setValue(true)
+    api.post.mockResolvedValue({ data: { invitation: { ...email, delivery_status }, token } })
+    await submit('send')
+    expect(get('created-delivery').text()).toBe(`teams.delivery.${!delivery_status || delivery_status === 'unexpected' ? 'unknown' : delivery_status}`)
+    expect(has('link')).toBe(true)
+  })
+
   it('shows a one-time link and removes it after revoking the invitation', async () => {
     const { get, submit, click, has } = await render('/teams/9')
     await get('mode').setValue('link')
