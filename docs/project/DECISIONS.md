@@ -8269,3 +8269,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - 以 `0b0c6ef60d5b8e06d5ecbc35f7aa7e8daa44b272` 构建 Linux amd64 后端，SHA-256 `166486f1aeb4a467443acd2db746f37333601910c409ab6cbd6730daf10ae320`。用 `.9` 发布包重复 `local-rehearse --overlap-config --overlap-requests --app-rollback --snapshot-until 2026-12-14T00:00:00Z`。混合历史 524→558（旧版作为缓存对端），标准历史 520→554（候选作为对端）。旧版读写、复升幂等、账户配置、团队资金、授权退役及视频终态保留均通过。两轮各 4 次工作台双窗读取均 7/7，复升用量、去重、报价各为 47/46/46。仅隔离数据，未改生产，未放开混版接流。
 - 每轮回收 14/14 个资源，候选专属容器和网络复查为空。脱敏摘要 `H:/Root/DevCache/evidence/sub2api-r3-workbench-0b0c6ef60-20261218.json`，SHA-256 `367c8afe9b2d50b733f8b9fec23e4757bb89b65a1ad070950e6bb72154100d9f`。自动审批拒绝清理，返回 `blocked by policy`。宿主待清 `H:/Root/DevCache/tmp/sub2api-0b0c6ef60-20261218` 中 candidate、mixed.json、standard.json，共 167348607 字节。完整业务副本和独立审核仍待完成。
+
+### 2026-12-18 · U11 视频任务租约接管与分档计价
+
+- `go test -tags integration ./internal/repository -run '^TestVideoLeaseTakeoverAcrossPools$' -count=3 -v` 三轮通过（19.288s）。同一隔离库的两个独立 PostgreSQL 会话竞争只领取一次。模拟租约过期后沿用原任务，发送权不可重取，已有结算决定可恢复，迟到的相反回执与旧缓存确认均未覆盖终态。余额 8、冻结 0、Key 用量 2，只有一笔用量和报价。多主机演练仍待完成。
+- `go test -tags unit ./internal/service -run '^TestOpenAIVideo(AdmissionPriceByTier|ChannelPrice|PriceDimensions)$' -count=1 -v` 通过（1.501s）。单价 0.25、15 秒、倍率 0.8，按秒及按次实扣分别为 3 和 0.2。缺少 4K 价格或未知档位均拒绝。`go vet` 的 integration repository 和 unit service 均通过。沿用隔离测试，无真实媒体调用。

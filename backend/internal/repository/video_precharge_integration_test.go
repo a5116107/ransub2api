@@ -4,6 +4,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -380,4 +382,97 @@ func TestVideoRejectsInactiveKeyAndExceededWindow(t *testing.T) {
 	var unchanged bool
 	require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT balance=10 AND frozen_balance=0 AND NOT EXISTS(SELECT 1 FROM video_tasks WHERE user_id=$1) FROM users WHERE id=$1`, user.ID).Scan(&unchanged))
 	require.True(t, unchanged)
+}
+
+// Use two independent PostgreSQL sessions. Move only this private fixture's
+// deadline so the test does not depend on machine speed or a real worker tick.
+func TestVideoLeaseTakeoverAcrossPools(t *testing.T) {
+	ctx, fixture, v, user := videoPrechargeFixture(t)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var dbName string
+	require.NoError(t, fixture.db.QueryRowContext(ctx, "SELECT current_database()").Scan(&dbName))
+	dsn, err := url.Parse(integrationPostgresDSN)
+	require.NoError(t, err)
+	dsn.Path = "/" + dbName
+	peer, err := sql.Open("postgres", dsn.String())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, peer.Close()) }()
+	peer.SetMaxOpenConns(1)
+	fixture.db.SetMaxOpenConns(1)
+	var firstPID, secondPID int
+	require.NoError(t, fixture.db.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&firstPID))
+	require.NoError(t, peer.QueryRowContext(ctx, "SELECT pg_backend_pid() WHERE current_database()=$1", dbName).Scan(&secondPID))
+	require.NotEqual(t, firstPID, secondPID)
+	workers := []service.VideoPrechargeRepository{NewVideoPrechargeRepository(fixture.db), NewVideoPrechargeRepository(peer)}
+	expire := func() {
+		t.Helper()
+		_, err := fixture.db.ExecContext(ctx, `UPDATE video_precharges SET due_at=now()-interval '1 second' WHERE task_uuid=$1`, v.Task.ID)
+		require.NoError(t, err)
+	}
+	require.NoError(t, workers[0].ReserveVideo(ctx, v, "once"))
+	require.NoError(t, workers[0].AckVideoCache(ctx, v.Task.ID, "reserved"))
+	require.NoError(t, workers[0].BeginVideoDispatch(ctx, v.Task.ID))
+	require.Error(t, workers[1].BeginVideoDispatch(ctx, v.Task.ID))
+	require.NoError(t, workers[0].AcceptVideo(ctx, v.Task.ID, "provider-job"))
+	expire()
+	type attempt struct {
+		index  int
+		charge *service.VideoPrecharge
+		err    error
+	}
+	results := make(chan attempt, 2)
+	start := make(chan struct{})
+	for i, worker := range workers {
+		go func() {
+			<-start
+			charge, err := worker.ClaimDueVideo(ctx)
+			results <- attempt{i, charge, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	require.NoError(t, first.err)
+	require.NoError(t, second.err)
+	if first.charge == nil {
+		first, second = second, first
+	}
+	require.NotNil(t, first.charge)
+	require.Equal(t, "submitted", first.charge.State)
+	require.Nil(t, second.charge)
+	// First reader disappears while polling. Its replacement must use the
+	// same job. After the decision is saved another crash precedes capture.
+	expire()
+	replacement, err := workers[second.index].ClaimDueVideo(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, replacement)
+	require.Equal(t, first.charge.Task.ID, replacement.Task.ID)
+	require.Equal(t, "provider-job", replacement.UpstreamID)
+	require.Error(t, workers[second.index].BeginVideoDispatch(ctx, v.Task.ID))
+	require.NoError(t, workers[second.index].ObserveVideo(ctx, v.Task.ID, "completed"))
+	decision, err := workers[first.index].ClaimDueVideo(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, decision)
+	require.Equal(t, "capture", decision.State)
+	require.NoError(t, workers[second.index].ObserveVideo(ctx, v.Task.ID, "failed"))
+	requireVideoFinal(t, ctx, workers[first.index], v.Task.ID, "settled")
+	requireVideoFinal(t, ctx, workers[second.index], v.Task.ID, "settled")
+	require.NoError(t, workers[first.index].AckVideoCache(ctx, v.Task.ID, decision.State))
+	dirty, err := workers[second.index].ClaimDueVideo(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, dirty)
+	require.True(t, dirty.CacheDirty)
+	require.Equal(t, "settled", dirty.State)
+	require.NoError(t, workers[second.index].AckVideoCache(ctx, v.Task.ID, dirty.State))
+	expire()
+	none, err := workers[first.index].ClaimDueVideo(ctx)
+	require.NoError(t, err)
+	require.Nil(t, none)
+	var conserved bool
+	require.NoError(t, fixture.db.QueryRowContext(ctx, `SELECT balance=8 AND frozen_balance=0
+        AND (SELECT quota_used=2 FROM api_keys WHERE id=$2)
+        AND (SELECT count(*)=1 FROM usage_logs WHERE request_id=$3)
+        AND (SELECT count(*)=1 FROM usage_billing_quotes WHERE request_id=$3 AND wallet_debit=2)
+        FROM users WHERE id=$1`, user.ID, v.Task.APIKeyID, v.Event.Command.RequestID).Scan(&conserved))
+	require.True(t, conserved)
 }

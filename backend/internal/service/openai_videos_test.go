@@ -298,3 +298,27 @@ func TestOpenAIVideoChannelPrice(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIVideoAdmissionPriceByTier(t *testing.T) {
+	unit := .25
+	for _, tc := range []struct {
+		mode BillingMode
+		want float64
+	}{{BillingModeVideo, 3.75}, {BillingModePerRequest, .25}} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			group := &Group{ID: 7, Platform: PlatformOpenAI, ModelPricing: []ChannelModelPricing{{
+				Models: []string{"fixture"}, BillingMode: tc.mode, Intervals: []PricingInterval{{TierLabel: "720p", PerRequestPrice: &unit}},
+			}}}
+			key := &APIKey{Group: group, GroupID: &group.ID}
+			svc := &OpenAIGatewayService{resolver: NewModelPricingResolver(nil, nil)}
+			cost, err := svc.videoAdmissionCost(context.Background(), key, "fixture", "720p", 15, .8)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cost.TotalCost)
+			require.InDelta(t, tc.want*.8, cost.ActualCost, 1e-8)
+			for _, tier := range []string{"4k", "unknown"} {
+				_, err = svc.videoAdmissionCost(context.Background(), key, "fixture", tier, 15, 1)
+				require.ErrorIs(t, err, ErrModelPricingUnavailable)
+			}
+		})
+	}
+}
