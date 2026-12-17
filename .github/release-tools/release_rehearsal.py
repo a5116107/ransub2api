@@ -1,6 +1,7 @@
 """Exercise upgrades, rollback and mixed-node shared state on disposable local data."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import tarfile
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 
 
 LABEL = 'io.ransub2api.rehearsal'
@@ -247,6 +249,7 @@ class Rehearsal:
     def __init__(self, args):
         self.args = args
         self.owner = args.candidate_sha
+        self.snapshot_until = getattr(args, 'snapshot_until', None)
         self.prefix = 'ransub-upgrade-' + self.owner[:12]
         self.resources = []
         self.password = secrets.token_urlsafe(32) + '!Aa9'
@@ -274,6 +277,11 @@ class Rehearsal:
         return result
 
     def preflight(self):
+        cutoff = self.snapshot_until
+        if cutoff is not None:
+            require(getattr(self.args, 'overlap_requests', False), 'admin snapshots need --overlap-requests')
+            require(datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1) <= cutoff <=
+                    datetime.now(timezone.utc) - timedelta(days=1), 'fixed snapshot must end at least 24 hours ago')
         require(re.fullmatch(r'[0-9a-f]{40}', self.owner), 'invalid candidate source SHA')
         candidate = Path(self.args.candidate).resolve()
         require(candidate.is_file() and not candidate.is_symlink(), 'candidate must be a regular file')
@@ -365,6 +373,60 @@ class Rehearsal:
         require(len(matches) == 1, 'historical bill is not uniquely visible')
         fields = ('id', 'request_id', 'model', 'input_tokens', 'output_tokens', 'total_cost', 'actual_cost')
         return {field: matches[0].get(field) for field in fields}
+
+    def verify_snapshot(self, stage, window, until, expected, token):
+        bounds = {'from': until - timedelta(days=1), 'until': until}
+        query = urlencode({k: v.isoformat() for k, v in bounds.items()})
+        started = time.monotonic()
+        snapshot = self.api('GET', '/api/v1/admin/upstream-operations/snapshot?' + query, token=token)
+        elapsed = time.monotonic() - started
+        label = f'{stage} {window} snapshot'
+        require(isinstance(snapshot, dict), label + ' invalid response')
+        scope = snapshot.get('scope')
+        require(isinstance(scope, dict) and all(isinstance(scope.get(k), str) and
+                datetime.fromisoformat(scope[k]) == v for k, v in bounds.items()),
+                label + ' changed the requested window')
+        sections = ('source_usage', 'quality', 'errors', 'raw_cache', 'attempts', 'model_tests', 'availability')
+        for key in sections:
+            section = snapshot.get(key)
+            require(isinstance(section, dict) and section.get('status') == 'ready'
+                    and section.get('data') is not None and not section.get('error'),
+                    label + ' incomplete section: ' + key)
+        usage = snapshot.get('usage')
+        summary = usage.get('summary') if isinstance(usage, dict) else None
+        require(isinstance(summary, dict) and type(summary.get('requests')) is int
+                and expected > 0 and summary['requests'] == expected,
+                label + ' usage count mismatch')
+        # One account can span several model/tier buckets. The fixture has no supplier receipts.
+        sources = snapshot['source_usage']['data']
+        rows = sources.get('rows') if isinstance(sources, dict) else None
+        require(isinstance(rows, list) and rows and len(rows) == sources.get('total'), label + ' incomplete sources')
+        totals = {}
+        for row in rows:
+            require(isinstance(row, dict) and type(row.get('account_id')) is int, label + ' invalid account')
+            require(row.get('supplier_group_status') == 'pending' and all(row.get(k) is None for k in
+                    ('supplier_group_id', 'supplier_provider_id', 'supplier_site_ref')),
+                    label + ' inferred a supplier group without a receipt')
+            values = totals.setdefault(str(row['account_id']), [0, 0, 0])
+            for index, key in enumerate(('requests', 'input_tokens', 'output_tokens')):
+                require(type(row.get(key)) is int and row[key] >= 0, label + ' invalid source count')
+                values[index] += row[key]
+        database = json.loads(self.sql(f"""SELECT jsonb_object_agg(account_id,counts) FROM (
+            SELECT account_id,jsonb_build_array(count(*),sum(input_tokens),sum(output_tokens)) AS counts
+            FROM usage_logs WHERE created_at >= '{bounds['from'].isoformat()}' AND created_at < '{until.isoformat()}'
+            GROUP BY account_id) AS grouped"""))
+        require(totals == database and sum(v[0] for v in totals.values()) == expected,
+                label + ' account usage differs from stored bills')
+        self.result.setdefault('workbench', []).append(dict(stage=stage, window=window, until=until.isoformat(),
+            ready=len(sections), requests=expected, accounts=len(totals), elapsed=round(elapsed, 3)))
+
+    def verify_workbench(self, stage, token):
+        if self.snapshot_until is None:
+            return
+        self.verify_snapshot(stage, 'fixed', self.snapshot_until, 1, token)
+        # Use PostgreSQL's clock so no persisted turn is lost to host/container skew.
+        now = datetime.fromisoformat(self.sql("SELECT clock_timestamp() AT TIME ZONE 'UTC'")).replace(tzinfo=timezone.utc)
+        self.verify_snapshot(stage, 'rolling', now, self.result['billing_counts'][stage]['claims'], token)
 
     def start_app(self, binary, stage, *, name='app', slot=None, l1_enabled=False):
         name = slot or name
@@ -971,10 +1033,12 @@ class Rehearsal:
                 'historical bill fixture API key creation failed')
         user_id = int(self.sql(f'SELECT user_id FROM api_keys WHERE id={key_id}'))
         historical_request_id = 'r3-history-' + self.owner[:12]
+        cutoff = self.snapshot_until
+        bill_time = f"'{(cutoff - timedelta(hours=12)).isoformat()}'" if cutoff else "NOW()-INTERVAL '1 day'"
         usage_id = int(self.sql(f"""INSERT INTO usage_logs
           (user_id,api_key_id,account_id,group_id,request_id,model,input_tokens,output_tokens,total_cost,actual_cost,created_at)
           VALUES({user_id},{key_id},{account},{group_id},'{historical_request_id}',
-                 'r3-history-model',123,45,2.5,1.25,NOW()-INTERVAL '1 day') RETURNING id"""))
+                 'r3-history-model',123,45,2.5,1.25,{bill_time}) RETURNING id"""))
         historical_bill = {
             'request_id': historical_request_id,
             'snapshot': {
@@ -1020,6 +1084,8 @@ class Rehearsal:
         if legacy_funding:
             team_id, deposit, balance_units = self.exercise_team_keys(token, group_id, key_id, routes)
             self.verify_team_wallet(team_id, balance_units)
+        self.verify_billing_counts('candidate_upgrade')
+        self.verify_workbench('candidate_upgrade', token)
         self.stop_app()
         if legacy_funding:
             self.require_drained()
@@ -1037,6 +1103,7 @@ class Rehearsal:
         token = self.start_app(Path(self.args.candidate).resolve(), 'candidate_again')
         verify_historical_bill('candidate_reupgrade', token)
         self.verify_billing_counts('candidate_reupgrade')
+        self.verify_workbench('candidate_reupgrade', token)
         final = self.api('GET', config_path, token=token)
         require(final['target_tps'] == 47 and final['preserve_session_affinity'] and not final['enabled'],
                 're-upgrade lost saved policy')

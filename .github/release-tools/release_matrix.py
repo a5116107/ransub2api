@@ -470,6 +470,9 @@ def main():
     p.add_argument('--postgres-image', default='postgres:17-alpine')
     p.add_argument('--redis-image', default='redis:7-alpine')
     p.add_argument('--l1-peer', choices=('baseline', 'candidate'), default='baseline')
+    p.add_argument('--snapshot-until', metavar='YYYY-MM-DDTHH:MM:SSZ',
+                   type=lambda value: datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc),
+                   help='With --overlap-requests, check fixed and rolling 24-hour admin snapshots on both candidate starts')
     from release_rehearsal import local_rehearse
     p.set_defaults(run=lambda args: local_rehearse(args, verify, sha256))
     p = commands.add_parser('local-tool-smoke', help='Explicit paid two-turn tool check; reads api_key JSON from stdin')

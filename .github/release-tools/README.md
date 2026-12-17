@@ -112,6 +112,21 @@ The default `--l1-peer baseline` checks the old and new binaries together. For r
 
 This proves a serial, drained rollout, shared configuration/authentication compatibility and cross-node L1 Key revocation/recovery on newly initialized disposable data. It does not prove strict scheduling/admission enforcement by old nodes, all cache/network failure modes, a restored production-data upgrade, upstream model quality or cache lifetime. Retain those acceptance items separately; passing shared-state probes do not authorize mixed-version production routing. Resource IDs and outcomes are written to the requested result; cleanup verifies ownership before removing only its containers/network and extracted baseline. Unknown ownership, Docker errors and failed cleanup remain failures with retained evidence. The caller owns the candidate binary and removes it after verification; release archives are retained.
 
+### Optional admin workbench snapshots
+
+Add `--overlap-requests --snapshot-until 2026-12-14T12:46:19Z` to `local-rehearse`.
+Use a UTC cutoff at least 24 hours in the past. The original synthetic bill moves
+into the middle of that fixed 24-hour window. Settled text turns populate a
+separate rolling 24-hour window ending at the PostgreSQL clock.
+
+After the text requests and again after re-upgrade, the candidate reads both
+windows through the authenticated admin snapshot API. Each response must echo
+the requested interval, contain all seven ready sections and include the exact
+nonzero bill count. Per-account request counts and input/output tokens must
+match `usage_logs`. With no supplier receipts, supplier groups must stay pending.
+`workbench` records four aggregate results. These checks cover isolated data.
+Production volumes and public login still require separate verification.
+
 ### Optional mixed-version control-plane check
 
 Add `--overlap-config` to the same `local-rehearse` command to start an independently

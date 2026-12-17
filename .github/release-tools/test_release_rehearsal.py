@@ -1,4 +1,5 @@
 import argparse
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -159,6 +160,61 @@ class ReleaseRehearsalTest(unittest.TestCase):
             with self.subTest(count=len(items)), patch.object(run, 'api', return_value={'items': items, 'total': len(items)}):
                 with self.assertRaisesRegex(RuntimeError, 'not uniquely visible'):
                     run.read_historical_bill('synthetic-token', request_id)
+
+    def test_snapshot_windows_need_separate_historical_and_live_fixtures(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.snapshot_until = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with patch.object(run, 'docker') as docker:
+            with self.assertRaisesRegex(RuntimeError, 'overlap-requests'):
+                run.preflight()
+            self.args.overlap_requests = True
+            run.snapshot_until = datetime.now(timezone.utc)
+            with self.assertRaisesRegex(RuntimeError, '24 hours'):
+                run.preflight()
+            docker.assert_not_called()
+
+    def test_snapshot_requires_every_section_and_unreconciled_account_totals(self):
+        run = rehearsal.Rehearsal(self.args)
+        until = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        scope = {'from': '2025-12-31T00:00:00Z', 'until': '2026-01-01T00:00:00Z'}
+        row = {'account_id': 3, 'requests': 1, 'input_tokens': 123, 'output_tokens': 45,
+               'supplier_group_status': 'pending', 'supplier_group_id': None}
+        snapshot = {key: {'status': 'ready', 'data': {}} for key in
+                    ('quality', 'errors', 'raw_cache', 'attempts', 'model_tests', 'availability')}
+        snapshot.update(scope=scope, usage={'summary': {'requests': 1}},
+                        source_usage={'status': 'ready', 'data': {'total': 1, 'rows': [row]}})
+        with patch.object(run, 'sql', return_value='{"3":[1,123,45]}'), patch.object(run, 'api') as api:
+            changes = [{'attempts': None}, {'usage': None}, {'source_usage': {'status': 'ready', 'data': []}},
+                       {'attempts': {'status': 'query_failed'}}, {'quality': {'status': 'ready', 'data': None}},
+                       {'scope': dict(scope, until=scope['from'])}, {'usage': {'summary': {'requests': 0}}}]
+            for edit in ({'supplier_group_status': 'verified'}, {'supplier_group_id': '1'},
+                         {'supplier_site_ref': 'guessed'}, {'account_id': 4}, {'input_tokens': 124}):
+                changes.append({'source_usage': {'status': 'ready', 'data': {'total': 1, 'rows': [dict(row, **edit)]}}})
+            for change in changes:
+                with self.subTest(change=change), self.assertRaises(RuntimeError):
+                    api.return_value = dict(snapshot, **change)
+                    run.verify_snapshot('candidate', 'fixed', until, 1, 'synthetic-token')
+            api.return_value = snapshot
+            run.verify_snapshot('candidate', 'fixed', until, 1, 'synthetic-token')
+            self.assertEqual(len(run.result['workbench']), 1)
+            self.assertNotIn('synthetic-token', json.dumps(run.result))
+            self.assertEqual(api.call_args.kwargs['token'], 'synthetic-token')
+            self.assertIn('/api/v1/admin/upstream-operations/snapshot?', api.call_args.args[1])
+
+    def test_workbench_windows_use_the_database_clock_and_settled_turns(self):
+        run = rehearsal.Rehearsal(self.args)
+        stage = 'candidate_reupgrade'
+        run.result['billing_counts'] = {stage: {'usage': 47, 'claims': 46, 'quotes': 46}}
+        with patch.object(run, 'sql', return_value='2026-01-03 15:44:55.123456') as sql, \
+                patch.object(run, 'verify_snapshot') as check:
+            run.verify_workbench(stage, 'synthetic-token')
+            sql.assert_not_called()
+            check.assert_not_called()
+            run.snapshot_until = datetime(2026, 1, 1, tzinfo=timezone.utc)
+            run.verify_workbench(stage, 'synthetic-token')
+            self.assertEqual([c.args[1:4] for c in check.call_args_list], [
+                ('fixed', run.snapshot_until, 1),
+                ('rolling', datetime(2026, 1, 3, 15, 44, 55, 123456, tzinfo=timezone.utc), 46)])
 
     def test_peer_start_preserves_primary_and_checks_its_own_binary(self):
         run = rehearsal.Rehearsal(self.args)
