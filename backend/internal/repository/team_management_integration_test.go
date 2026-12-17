@@ -466,6 +466,67 @@ func TestTeamOwnerPauseHTTP(t *testing.T) {
 	require.Contains(t, locked, `"paused_by_owner":false`)
 }
 
+func TestTeamMemberPolicyHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	require.NoError(t, repository.NewSettingRepository(f.Client).Set(ctx, "teams_enabled", "true"))
+	owner := f.token(f.UserID)
+	uid := f.newUser("policy@fixture.example")
+	member := f.token(uid)
+	team := fmt.Sprintf("/%d", f.TeamID)
+	peer := fmt.Sprintf("%s/members/%d", team, uid)
+	group := &service.Group{Name: "team-policy", Platform: service.PlatformOpenAI, Status: "active", SubscriptionType: "standard", RateMultiplier: 1}
+	require.NoError(t, repository.NewGroupRepository(f.Client, f.DB).Create(ctx, group))
+	groups := fmt.Sprintf(`"allowed_group_ids":[%d]`, group.ID)
+	policy := `"quota_limit":2.00000001,"quota_period":"monthly",` + groups
+	invite := fmt.Sprintf(`{"invitee_user_id":%d,%s}`, uid, policy)
+	raw := f.call(owner, "POST", team+"/invitations", invite, 200)
+	var result struct {
+		Data service.TeamInvitationCreated `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &result))
+	require.NotNil(t, result.Data.Invitation)
+	for _, field := range []string{`"quota_limit":2.00000001`, `"quota_period":"monthly"`, groups} {
+		require.Contains(t, raw, field)
+	}
+	accept := fmt.Sprintf("/invitations/%d/accept", result.Data.Invitation.ID)
+	f.exec(`UPDATE groups SET status='inactive' WHERE id=$1`, group.ID)
+	f.call(member, "POST", accept, "", 400)
+	f.exec(`UPDATE groups SET status='active' WHERE id=$1`, group.ID)
+	raw = f.call(member, "POST", accept, "", 200)
+	for _, field := range []string{`"quota_limit":2.00000001`, `"quota_period":"monthly"`, groups} {
+		require.Contains(t, raw, field)
+	}
+	for _, bad := range []string{`"quota_limit":"0.000000001"`, `"quota_period":"weekly"`, `"allowed_group_ids":[-1]`, `"allowed_group_ids":[99999999999]`, fmt.Sprintf(`"allowed_group_ids":[%d,%d]`, group.ID, group.ID)} {
+		f.call(owner, "PATCH", peer, "{"+bad+"}", 400)
+		f.call(owner, "POST", team+"/invitations", "{"+bad+"}", 400)
+	}
+	f.call(member, "PATCH", peer, `{"allowed_group_ids":[]}`, 403)
+	f.exec(`UPDATE team_members SET quota_month_start=team_current_month()-interval '1 month',quota_used=2.00000001 WHERE team_id=$1 AND user_id=$2`, f.TeamID, uid)
+	for _, path := range []string{"", team} {
+		detail := f.call(member, "GET", path, "", 200)
+		for _, field := range []string{`"my_quota_used":0`, `"my_quota_period":"monthly"`, `"my_` + groups[1:]} {
+			require.Contains(t, detail, field)
+		}
+	}
+	roster := f.call(member, "GET", team+"/members", "", 200)
+	for _, field := range []string{`"quota_period"`, `"allowed_group_ids"`, `"quota_used"`} {
+		require.Equal(t, 1, strings.Count(roster, field), roster)
+	}
+	require.Contains(t, roster, `"quota_used":0`)
+	updated := f.call(owner, "PATCH", peer, `{"quota_period":"lifetime"}`, 200)
+	require.Contains(t, updated, `"quota_used":0.00000000`)
+	require.Contains(t, updated, groups)
+	f.exec(`UPDATE team_members SET quota_month_start=team_current_month()-interval '1 month',quota_used=1.00000001 WHERE team_id=$1 AND user_id=$2`, f.TeamID, uid)
+	updated = f.call(owner, "PATCH", peer, `{"allowed_group_ids":[],"quota_period":"monthly"}`, 200)
+	require.Contains(t, updated, `"allowed_group_ids":[]`)
+	require.Contains(t, updated, `"quota_used":1.00000001`)
+	updated = f.call(owner, "POST", peer+"/reset-quota", "", 200)
+	require.Contains(t, updated, `"quota_limit":2.00000001`)
+	require.Contains(t, updated, `"quota_period":"monthly"`)
+	require.Contains(t, updated, `"quota_used":0.00000000`)
+}
+
 func TestTeamInvitationHTTP(t *testing.T) {
 	f := newTeamHTTPFixture(t)
 	ctx := t.Context()
@@ -496,7 +557,7 @@ func TestTeamInvitationHTTP(t *testing.T) {
 	preview := func(actor string, v service.TeamInvitationCreated, reason string) service.TeamInvitationPreview {
 		t.Helper()
 		raw := f.call(actor, "GET", "/invitations/preview?token="+v.Token, "", 200)
-		for _, field := range []string{"token", "invitee", "balance", "@fixture.example", "inviter_user_id"} {
+		for _, field := range []string{"token", "invitee", "balance", "@fixture.example", "inviter_user_id", "quota_", "allowed_group_ids"} {
 			require.NotContains(t, raw, field)
 		}
 		var res struct {
@@ -542,7 +603,7 @@ func TestTeamInvitationHTTP(t *testing.T) {
 	preview(admin, email, "INVITATION_ACCEPTED")
 	f.call(owner, "POST", invites, `{"invitee_email":"join@fixture.example"}`, 409)
 	f.call(admin, "POST", invites, `{"invite_type":"link","role":"admin"}`, 403)
-	shared := create(owner, `{"invite_type":"link","max_uses":2}`)
+	shared := create(owner, `{"invite_type":"link","max_uses":2,"quota_period":"monthly","quota_limit":"1.00000001"}`)
 	uid := f.newUser("member@fixture.example")
 	member := f.token(uid)
 	require.Contains(t, f.call(member, "GET", "/invitations/mine", "", 200), `"items":[]`)
@@ -570,12 +631,18 @@ func TestTeamInvitationHTTP(t *testing.T) {
 	f.exec(`ALTER TABLE team_invitations DROP CONSTRAINT team_invitation_failure`)
 	f.call(member, "GET", path, "", 404)
 	preview(member, direct, "")
-	claim(member, shared, 200)
+	require.Contains(t, claim(member, shared, 200), `"quota_limit":1.00000001`)
 	preview(member, direct, "INVITATION_REVOKED")
 	claim(member, shared, 409)
 	f.call(member, "POST", path+"/leave", "", 200)
 	preview(member, shared, "INVITATION_REVOKED")
 	claim(member, shared, 400)
+	// A migrated acceptance may have no historical membership to check.
+	legacy := f.newUser("legacy-claim@fixture.example")
+	f.exec(`INSERT INTO team_invitation_acceptances(invitation_id,user_id) VALUES($1,$2)`, shared.Invitation.ID, legacy)
+	preview(f.token(legacy), shared, "INVITATION_REVOKED")
+	claim(f.token(legacy), shared, 400)
+	f.call(f.token(legacy), "GET", path, "", 404)
 	replacement := create(owner, `{"invitee_email":"member@fixture.example"}`)
 	revoke(owner, replacement, 200)
 	require.Contains(t, f.call(owner, "GET", invites+"?page_size=3", "", 200), `"used_count":1`)
@@ -595,6 +662,10 @@ func TestTeamInvitationHTTP(t *testing.T) {
 	require.NoError(t, a)
 	require.ErrorIs(t, b, service.ErrTeamInvitationInvalid)
 	preview("", shared, "INVITATION_ACCEPTED")
+	var inherited bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*)=2 AND bool_and(m.user_id=a.user_id AND m.team_id=$2 AND m.quota_limit=1.00000001 AND m.quota_period='monthly')
+ FROM team_invitation_acceptances a JOIN team_members m ON m.id=a.member_id WHERE a.invitation_id=$1`, shared.Invitation.ID, team.Data.ID).Scan(&inherited))
+	require.True(t, inherited)
 	require.Contains(t, f.call(owner, "GET", invites+"?page_size=3", "", 200), `"used_count":2`)
 	require.Contains(t, f.call(owner, "GET", path, "", 200), `"member_count":3`)
 	fresh := create(admin, `{"max_uses":1000}`)

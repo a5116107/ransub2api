@@ -129,7 +129,7 @@ describe('teams and invitations', () => {
     expect(has('join-8')).toBe(false)
     api.post.mockResolvedValue({ data: { ...member, role: 'member' } })
     await click('join-7')
-    expect(api.post).toHaveBeenCalledWith('/teams/invitations/7/accept')
+    expect(api.post).toHaveBeenCalledWith('/teams/invitations/7/accept', undefined, { transformResponse: readLedger })
     expect(router.currentRoute.value.path).toBe('/teams/9')
   })
 
@@ -151,7 +151,7 @@ describe('teams and invitations', () => {
     await click('join')
     expect(view.text()).toContain('teams.unconfirmed')
     await click('join')
-    expect(api.post).toHaveBeenCalledWith('/teams/invitations/accept', { token })
+    expect(api.post).toHaveBeenCalledWith('/teams/invitations/accept', { token }, { transformResponse: readLedger })
     expect(router.currentRoute.value.path).toBe('/teams/9')
   })
 
@@ -197,7 +197,7 @@ describe('teams and invitations', () => {
     await get('target').setValue('6')
     api.post.mockResolvedValue({ data: { invitation: { ...invite, invitee_user_id: 6 } } })
     await submit('send')
-    expect(api.post).toHaveBeenCalledWith('/teams/9/invitations', { invite_type: 'direct', role: 'member', invitee_user_id: 6, max_uses: 1, expires_in_hours: 168 })
+    expect(api.post).toHaveBeenCalledWith('/teams/9/invitations', { invite_type: 'direct', role: 'member', invitee_user_id: 6, max_uses: 1, expires_in_hours: 168 }, { transformResponse: readLedger })
     expect(has('link')).toBe(false)
   })
 
@@ -209,7 +209,7 @@ describe('teams and invitations', () => {
     api.post.mockResolvedValue({ data: { invitation: row, token } })
     data['/teams/9/invitations'] = { page: 1, items: [row] }
     await submit('send')
-    expect(api.post).toHaveBeenCalledWith('/teams/9/invitations', { invite_type: 'link', role: 'member', max_uses: 2, expires_in_hours: 168 })
+    expect(api.post).toHaveBeenCalledWith('/teams/9/invitations', { invite_type: 'link', role: 'member', max_uses: 2, expires_in_hours: 168 }, { transformResponse: readLedger })
     expect((get('link').element as HTMLInputElement).value).toContain(`/teams/invite/${token}`)
     data['/teams/9/invitations'] = { page: 1, items: [{ ...row, status: 'revoked' }] }
     await click('revoke-7')
@@ -223,7 +223,7 @@ describe('teams and invitations', () => {
     const { view, click, has } = await render('/teams/9')
     data['/teams/9/invitations'] = { page: 2, total: 21, items: [{ ...invite, team_id: 4 }] }
     await click('next')
-    expect(api.get).toHaveBeenLastCalledWith('/teams/9/invitations', { params: { page: 2, page_size: 20 } })
+    expect(api.get).toHaveBeenLastCalledWith('/teams/9/invitations', { transformResponse: readLedger, params: { page: 2, page_size: 20 } })
     expect(view.text()).toContain('teams.unconfirmed')
     expect(has('revoke-7')).toBe(false)
   })
@@ -253,6 +253,56 @@ describe('team members and usage', () => {
   })
   it.each(['', '-1', ' 0', '1e-8', '01', '0.000000001', '1000000000.00000001'])('rejects %s without rounding', value => {
     expect(teamAmount(value)).toBeNull()
+  })
+  it('preserves unknown groups and checks the receipt before refreshing a policy', async () => {
+    data['/groups/available'] = [{ id: 8, name: 'Text', status: 'active', subscription_type: 'standard' }]
+    data['/teams/9/members'] = { items: [member, { ...peer, quota_period: 'lifetime', allowed_group_ids: [11] }] }
+    const { get, click, submit, has } = await render('/teams/9')
+    await click('manage-7')
+    expect(get('member-group-11').attributes('aria-pressed')).toBe('true')
+    await click('member-group-8')
+    await get('member-period').setValue('monthly')
+    const patch = { quota_period: 'monthly', allowed_group_ids: [11, 8] }
+    api.patch.mockResolvedValueOnce({ data: { ...peer, ...patch, allowed_group_ids: [8] } })
+      .mockResolvedValueOnce({ data: { ...peer, ...patch } })
+    await submit('apply-limit')
+    expect(api.patch).toHaveBeenCalledWith('/teams/9/members/7', patch, { transformResponse: readLedger })
+    expect(app.showSuccess).not.toHaveBeenCalled()
+    expect(has('member-period')).toBe(true)
+    await submit('apply-limit')
+    expect(app.showSuccess).toHaveBeenCalledOnce()
+  })
+  it('only removes a member restriction after explicitly clearing the last group', async () => {
+    data['/groups/available'] = []
+    data['/teams/9/members'] = { items: [member, { ...peer, quota_period: 'monthly', allowed_group_ids: [8] }] }
+    const { click, submit, get } = await render('/teams/9')
+    await click('manage-7')
+    await click('member-group-8')
+    expect(get('quota-form').text()).toContain('teams.clearGroups')
+    api.patch.mockResolvedValue({ data: { ...peer, quota_period: 'monthly', allowed_group_ids: [] } })
+    await submit('apply-limit')
+    expect(api.patch).toHaveBeenCalledWith('/teams/9/members/7', { allowed_group_ids: [] }, { transformResponse: readLedger })
+  })
+  it('sends an exact initial policy and withholds links on a mismatched receipt', async () => {
+    data['/teams/9'] = { ...team, my_quota_period: 'lifetime', my_allowed_group_ids: [] }
+    data['/groups/available'] = [{ id: 8, name: 'Text', status: 'active', subscription_type: 'standard' }]
+    const { get, click, submit, has } = await render('/teams/9')
+    await get('mode').setValue('link')
+    await get('invite-limit').setValue('0.000000001')
+    expect(get('send').attributes('disabled')).toBeDefined()
+    await get('invite-limit').setValue('999999999.99999999')
+    await get('invite-period').setValue('monthly')
+    await click('invite-group-8')
+    const policy = { quota_limit: '999999999.99999999', quota_period: 'monthly', allowed_group_ids: [8] }
+    const row = { ...invite, ...policy, invite_type: 'link', invitee_user_id: undefined }
+    api.post.mockResolvedValueOnce({ data: { invitation: { ...row, quota_period: 'lifetime' }, token } })
+      .mockResolvedValueOnce({ data: { invitation: row, token } })
+    await submit('send')
+    expect(api.post).toHaveBeenCalledWith('/teams/9/invitations', expect.objectContaining(policy), { transformResponse: readLedger })
+    expect(has('link')).toBe(false)
+    await submit('send')
+    expect(has('link')).toBe(true)
+    expect((get('invite-limit').element as HTMLInputElement).value).toBe('0')
   })
   it('allows only quota controls for the owner and verifies the exact receipt', async () => {
     const { click, get, has, submit, view } = await render('/teams/9')
@@ -620,6 +670,14 @@ describe('team wallet, ownership and keys', () => {
     data[keyList] = { items: [{ ...keyRow, user_id: 5 }], total: 1 }
     await click('load-keys')
     expect(has('key-4')).toBe(false)
+  })
+  it('intersects personal standard groups with the team member restriction', async () => {
+    data['/teams/9'] = { ...team, my_quota_period: 'monthly', my_allowed_group_ids: [12, 9] }
+    data['/groups/available'] = [...data['/groups/available'] as object[], { id: 12, name: 'Allowed', status: 'active', subscription_type: 'standard' }]
+    const { click, get } = await render('/teams/9')
+    await click('load-keys')
+    await click('new-key')
+    expect(get('key-group').findAll('option').map(item => item.attributes('value'))).toEqual(['0', '12'])
   })
   it('offers only active standard groups, shows a new key once and suppresses foreign rotations', async () => {
     const { click, get, has, submit, verify } = await render('/teams/9')

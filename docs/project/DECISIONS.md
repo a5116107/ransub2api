@@ -8205,3 +8205,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 整合 `bad1edee8` 的 424 原文件。原实现所有者恢复一律 403，列表没有暂停来源。现沿现有团队和成员行锁复核角色，只有当前所有者可单独恢复主动暂停。拒绝伪造来源、混合改预算、管理员操作及平台接管后重放。解散清除标记。在途预留保留，恢复不改密钥本身。旧节点缺字段时前端隐藏两项操作。
 - 隔离 PG/Redis，`go test -race -p 2 -tags unit,integration ./internal/repository -count=1` 先复现两项失败，修复后迁移、团队管理、暂停及解散五项 29.429s 通过。迁移前两条新旧状态各保留 1.00000001，旧迁移器 apply 回退保留新增列和历史，validate 拒绝未知文件，复升后平台锁和暂停仍可区分。扩大到 `^Test(Team.*|MigrationCheckPostgresMixedUpstreamHistory|MigrationsRunner_IsIdempotent_AndSchemaIsUpToDate)$` 160.440s 通过，含八条文本链路暖缓存暂停 403、零发出和恢复结算。`go vet -p 2 -tags unit,integration ./internal/repository` 通过。
 - TeamsView 首轮五项失败，修复后 61/61。词条 3/3、六文件 ESLint 及 vue-tsc 通过。Edge 中文 375 和英文 1366，真实 Vue、路由、确认框和 HTTP 客户端，使用隔离身份、外壳和接口数据。修正夹具预扫描后两轮 Esc 取消、暂停、恢复、平台锁均过，各两次写入，外部请求和浏览器错误均零。未变更生产。425–428 及独立审核仍待完成。
+
+### 2026-12-17 U7–10 团队成员策略和邀请继承
+
+- 保留官方 `bad1edee8` 迁移 425 原文件（blob `c42cba0c1f69ed994519f813d419f336597eb891`），继续沿用单组、个人和代理限制。创建、重新启用、轮换和预留都检查密钥持有人。按 UTC 结算月计算有效用量，切换周期保留有效计数，单改分组不提前滚动。邀请逐人入账，旧记录只回填最后一人。邮件投递另按 426 验收。
+- 直邀和共享链接带策略原均返回 400。修复后隔离 PG/Redis 的迁移、成员、邀请、Key 和文本 HTTP 选测 56.239s 通过。扩至 `go test -race -p 2 -tags unit,integration ./internal/repository -count=1 -run '^Test(Team.*|MigrationTeamPoliciesUpgradeAndRollback|MigrationCheckCompleteCombinedSchema|MigrationCheckPostgresMixedUpstreamHistory|MigrationsRunner_IsIdempotent_AndSchemaIsUpToDate)$'` 127.202s 通过，含 424 前数据升级、保留新列回退与复升、旧记录重用、并发末次接受、8 条文本链路暖缓存拒绝、跨月在途结算与重放。repository/service/handler 三包 vet 通过。
+- 前端新增四例先失败，接入读账精度处理并修正分页合同后，TeamsView 与中英文完整性 68/68、ESLint 与 vue-tsc 通过。Edge 375 中文、1366 英文使用真实团队页面、路由、译文与 HTTP 客户端，隔离外壳、身份和接口数据。修正 Vite 加载及预扫描等待后，每屏保存成员策略、创建直邀各一次，密钥列表仅含允许组，页面无横向溢出，外部请求和浏览器错误均零。未操作生产。
+- 测试进程已退出。宿主两次拒绝递归清理 `%TEMP%/team-policy-7e4c9547e64842309e93afaac4837f54`（run.cjs 与 cache），待宿主放行。

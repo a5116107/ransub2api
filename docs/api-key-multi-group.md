@@ -51,7 +51,7 @@ The administrator switch defaults to enabled, including missing legacy values. D
 
 - 网关先检查团队、成员、Key、销售组和功能开关，再按报价预留。即使命中鉴权缓存，预留时也会复核当前绑定。存在主组之外的未删除分组时返回 403，不发送请求或新增预留。重复的主组和已删除的附加组不计入。团队余额、成员预算、团队日月预算、Key 累计额度和三个时间窗叠加同一团队的在途占用。不能定价或持久账本未接入时请求不发出。预留基于估算，最终按实际用量结算，不承诺预留金额是账单上限。
 - 已入账的请求只扣团队钱包一次，对应预留在同一事务中释放。结算写入失败时，已经持久化的事件继续保有预留，由恢复任务重试。独立媒体、显式缓存管理、区域网关、WebSocket、复合或多组团队 Key 暂未开放。
-- 现有迁移 416 提供归属和预留表，本次不新增迁移。团队功能保持默认关闭。发布前同步升级所有网关、v41 鉴权快照的发布与读取节点，以及能够读取 v2 资金事件的结算节点。先在隔离环境核对鉴权、预算、账单及回退，再决定启用范围。
+- 迁移 416 提供归属和预留表，424 和 425 增加暂停来源与成员策略。团队功能保持默认关闭。发布前同步升级所有网关、v41 鉴权快照的发布与读取节点，以及能够读取 v2 资金事件的结算节点。先在隔离环境核对鉴权、预算、账单及回退，再决定启用范围。
 - 停止新请求后核对在途请求、未完成资金事件和剩余预留。旧网关回退前须排空相关请求与账本，禁止团队 Key 走旧的个人计费路径。
 
 ### 团队请求预留对账
@@ -80,7 +80,7 @@ psql -X -v ON_ERROR_STOP=1 -f deploy/check-team-request-leases.sql
 
 集成分支沿用 `teams_enabled`，缺省关闭。主站用户通过现有 JWT 登录后访问 `/api/v1/teams`。`GET` 返回我的团队，`POST` 以 `name` 创建团队和所有者成员，初始余额为零，未删除的团队每人最多拥有十个。`GET /:id` 读详情，`PATCH /:id` 只更新提供的字段。管理员可编辑名称、说明和成员建 Key 偏好。容量、日月预算和暂停由所有者控制。暂停提交 `{"status":"disabled"}`，恢复单独提交 `{"status":"active"}`。只有 `status=disabled` 且 `paused_by_owner=true` 时当前所有者才能恢复。暂停来源由服务端设置。旧节点缺少来源字段时隐藏这两项操作。
 
-升级前确认迁移 424 在全部团队节点生效。平台接管已暂停的团队时须在同一条更新中设置 `status=disabled` 和 `paused_by_owner=false`。回退前关闭团队开关、排空请求并核账。保留新增列及迁移记录，旧节点的严格检查会报未知迁移，避免与旧版混写。复升后核对暂停来源和余额再开放。
+升级前确认迁移 424、425 在全部团队节点生效。平台接管已暂停的团队时须在同一条更新中设置 `status=disabled` 和 `paused_by_owner=false`。回退前关闭团队开关、排空请求并核账。保留新增列及迁移记录，旧节点的严格检查会报未知迁移，避免与旧版混写。复升后核对暂停来源、余额、成员周期和邀请接受记录再开放。
 
 团队 Key 在 `/:id/api-keys` 下单独管理。主站标准模式下，活跃团队的所有者和管理员可管理全队。活跃普通成员只能查看本人名下的 Key，且仅在 `allow_member_key_creation=true` 时可新增、修改或删除本人的 Key。个人密钥接口和区域快照排除团队 Key。
 
@@ -93,7 +93,11 @@ psql -X -v ON_ERROR_STOP=1 -f deploy/check-team-request-leases.sql
 
 创建和轮换只在成功响应的 `data.key` 返回一次新凭据。响应遗失时重新验证并轮换。数据库仅保存新凭据摘要。轮换后排队请求在预留时复核凭据，已经预留的请求仍按原归属结算。`quota` 与 `rate_limit_5h`、`rate_limit_1d`、`rate_limit_7d` 采用非负美元金额，最多八位小数，零表示不限。超过十亿或转换后失去精度的值会被拒绝。
 
-`GET /:id/members` 列出成员，普通成员只能看到活跃同伴的公开信息。`PATCH /:id/members/:user_id` 可传 `quota_limit`、`role`、`status`。所有者可调整成员额度，或将其他成员设为 `admin`、`member`。管理员只能改普通成员的额度和状态。暂停使用 `suspended`，同时停用该成员在本团队的 Key，保留个人 Key、已用额度与在途预留。恢复使用 `active`，满员返回 409，恢复后旧 Key 保持停用。管理员降权或暂停后，先前发出的待处理邀请会撤销。
+`GET /:id/members` 列出成员，普通成员只能看到活跃同伴的公开信息。`PATCH /:id/members/:user_id` 可传 `quota_limit`、`quota_period`、`allowed_group_ids`、`role`、`status`。所有者可调整成员额度，或将其他成员设为 `admin`、`member`。管理员只能改普通成员的额度和状态。暂停使用 `suspended`，同时停用该成员在本团队的 Key，保留个人 Key、已用额度与在途预留。恢复使用 `active`，满员返回 409，恢复后旧 Key 保持停用。管理员降权或暂停后，先前发出的待处理邀请会撤销。
+
+在「成员 → 管理」和「发出邀请」设置额度周期和标准分组。`quota_period` 默认 `lifetime` 累计，`monthly` 按 UTC 自然月结算。跨月后显示本月用量，首笔结算更新计数。切换周期保留当前有效用量，已有预留继续计入预算。金额最多八位小数，0 表示不限。团队详情的 `my_quota_period`、`my_allowed_group_ids` 对应本人策略。
+
+`allowed_group_ids` 最多 100 个不同的正整数，须为有效标准组。省略保留原配置，显式 `[]` 解除团队附加限制。团队权限与个人权限取交集。已有密钥不会换组，收紧后新请求、轮换及重新启用都按持有人检查，在途请求仍可结算。未返回策略字段的旧版只显示原有额度控件。
 
 `POST /:id/members/:user_id/reset-quota` 单独重置成员已用额度。所有者可以重置成员计数，管理员仅可重置普通成员计数。原额度上限、团队余额、账单、日月用量与未结算预留保持不变，后续结算继续计入用量。
 
@@ -112,6 +116,8 @@ psql -X -v ON_ERROR_STOP=1 -f deploy/check-team-request-leases.sql
 所有者向 `DELETE /:id` 提交与转让相同的密码和双重验证即可解散团队，已停用的团队也适用。请先保存所需的用量和流水。若提示 `TEAM_FROZEN_BALANCE_NON_ZERO` 或 `TEAM_WALLET_BUSY`，先等待预留和账务结清。`TEAM_NEGATIVE_BALANCE` 需先偿债，`TEAM_NON_OWNER_BALANCE_REMAINING` 需核对其他出资和本人可提额度。以上情况均返回 409，原团队及资金保留。成功后可用余额全额退回所有者，响应中的 `refunded_amount` 是退款金额，`owner_balance` 是退款后个人余额。零余额不新增退款流水。原团队 Key 停用、待处理邀请撤销、成员关系结束，历史日账与流水保留。重复请求返回 404，响应丢失时请核对个人余额和账务记录。回退应用时保留已退款记录与停用状态，勿重复退款或重开旧 Key。
 
 管理员或所有者向 `POST /:id/invitations` 提交邀请，默认角色为普通成员。只有所有者可指定 `"role":"admin"`。`expires_in_hours` 默认为 168，范围 1 至 720 小时。每队最多 50 个有效待处理邀请。`GET /:id/invitations` 分页查看，`DELETE /:id/invitations/:invite_id` 撤销。管理员只能撤销普通成员邀请。
+
+三种邀请都可设初始策略，例如 `{"invite_type":"link","max_uses":2,"quota_limit":"1.00000001","quota_period":"monthly","allowed_group_ids":[8]}`。接受时重新校验组状态并继承策略。同一个人每条链接只可加入一次。迁移前的共享链接仅能回填最后一次已知接受人，离队记录仍参与校验。公开预览不展示策略。
 
 - 用户 ID 直邀使用 `{"invitee_user_id":123}`。仅面向现有主站账号，创建响应只返回 `data.invitation`。受邀人通过 `POST /invitations/:invite_id/accept` 接受。
 - 邮箱直邀使用 `{"invitee_email":"member@example.org"}`，可先邀请后注册。由邀请人将创建响应的 `data.token` 私下交给收件人，系统不自动发信。接受时须用邮箱匹配的主站账号登录，并提交该凭证。两种直邀都只可使用一次，受邀人可在 `GET /invitations/mine` 查看，按 `POST /invitations/:invite_id/decline` 拒绝。

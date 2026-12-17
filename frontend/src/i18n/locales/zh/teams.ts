@@ -4,6 +4,9 @@ export default {
   role: { owner: '所有者', admin: '管理员', member: '成员' },
   status: { ownerPaused: '所有者已暂停', active: '启用', disabled: '已停用', suspended: '已暂停', pending: '待接受', accepted: '已接受', declined: '已拒绝', revoked: '已撤销', expired: '已过期' },
   manage: '管理', used: '已用 / 上限（美元）', limit: '额度上限（美元，0 表示不限）', unlimited: '不限',
+  quotaPeriod: '额度周期', lifetime: '累计', monthly: '每月（UTC 月初更新）', periodChange: '切换周期保留当前有效用量。',
+  policyGroups: '允许的标准分组（最多 100 个，仅限成员本人可用的分组）', inheritGroups: '沿用个人分组权限',
+  clearGroups: '保存后将解除团队分组限制，沿用个人权限。', groupsUnavailable: '读取分组失败，已保留原配置。请刷新后重试。',
   invalidLimit: '请输入 0 至 10 亿之间的金额，最多 8 位小数。', unsettled: '该成员有未结清的用量，请在结算后重试。',
   reset: '重置已用额度', promote: '设为管理员', demote: '改为普通成员', suspend: '暂停', resume: '恢复', remove: '移除成员', leave: '退出团队',
   confirm: {

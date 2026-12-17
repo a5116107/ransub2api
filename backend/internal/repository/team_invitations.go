@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 const invitationFrom = ` FROM team_invitations i JOIN teams t ON t.id=i.team_id AND t.subsite_id IS NULL AND t.deleted_at IS NULL
@@ -19,7 +20,7 @@ const invitationFrom = ` FROM team_invitations i JOIN teams t ON t.id=i.team_id 
 
 const invitationFields = `SELECT i.id,i.team_id,t.name,i.inviter_user_id,COALESCE(u.username,''),i.invitee_user_id,i.invitee_email,i.invite_type,i.role,i.max_uses,i.used_count,
  CASE WHEN i.status='pending' AND i.expires_at<=statement_timestamp() THEN 'expired' ELSE i.status END,
- i.expires_at,i.created_at,i.updated_at,i.accepted_by,i.accepted_at` + invitationFrom
+ i.expires_at,i.created_at,i.updated_at,i.accepted_by,i.accepted_at,i.quota_limit::text,i.quota_period,i.allowed_group_ids` + invitationFrom
 
 const pendingInvite = ` AND i.status='pending' AND i.used_count<i.max_uses AND i.expires_at>statement_timestamp()`
 const eligibleInviter = `t.status='active' AND u.status='active' AND EXISTS (
@@ -33,6 +34,7 @@ const tokenInvitation = `i.invitee_user_id IS NULL AND ((i.invite_type='link' AN
 
 // An invitation issued before removal cannot be used to undo that removal.
 const priorDeparture = `EXISTS (SELECT 1 FROM team_members past WHERE past.team_id=i.team_id AND past.user_id=$1 AND past.deleted_at>=i.created_at)`
+const previouslyAccepted = `EXISTS (SELECT 1 FROM team_invitation_acceptances a WHERE a.invitation_id=i.id AND a.user_id=$1)`
 const existingMembership = `EXISTS (SELECT 1 FROM team_members current_member WHERE current_member.team_id=i.team_id AND current_member.user_id=$1 AND current_member.deleted_at IS NULL)`
 
 func invitationDigest(token string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(token))) }
@@ -50,7 +52,7 @@ func parseInvitationToken(raw string) (string, error) {
 
 func scanTeamInvitation(row rowScanner) (*service.TeamInvitation, error) {
 	var i service.TeamInvitation
-	err := row.Scan(&i.ID, &i.TeamID, &i.TeamName, &i.InviterUserID, &i.InviterName, &i.InviteeUserID, &i.InviteeEmail, &i.InviteType, &i.Role, &i.MaxUses, &i.UsedCount, &i.Status, &i.ExpiresAt, &i.CreatedAt, &i.UpdatedAt, &i.AcceptedBy, &i.AcceptedAt)
+	err := row.Scan(&i.ID, &i.TeamID, &i.TeamName, &i.InviterUserID, &i.InviterName, &i.InviteeUserID, &i.InviteeEmail, &i.InviteType, &i.Role, &i.MaxUses, &i.UsedCount, &i.Status, &i.ExpiresAt, &i.CreatedAt, &i.UpdatedAt, &i.AcceptedBy, &i.AcceptedAt, &i.QuotaLimit, &i.QuotaPeriod, pq.Array(&i.AllowedGroupIDs))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrTeamInvitationInvalid
 	}
@@ -75,6 +77,9 @@ func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64
 	}
 	if req.Role == "admin" && role != "owner" {
 		return nil, service.ErrTeamForbidden
+	}
+	if err = validateTeamGroupList(ctx, tx, req.AllowedGroupIDs); err != nil {
+		return nil, err
 	}
 	var eligible, conflict bool
 	// Never resolve an email to a global account or expose its existence. Only
@@ -106,9 +111,9 @@ func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64
 		token, prefix = "", "direct"
 	}
 	var id int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO team_invitations(team_id,inviter_user_id,invitee_user_id,invitee_email,invite_type,role,token_hash,token_prefix,max_uses,created_at,updated_at,expires_at)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,statement_timestamp(),statement_timestamp(),statement_timestamp()+$10*interval '1 hour') RETURNING id`,
-		teamID, uid, req.InviteeUserID, req.InviteeEmail, req.InviteType, req.Role, digest, prefix, *req.MaxUses, *req.ExpiresInHours).Scan(&id)
+	err = tx.QueryRowContext(ctx, `INSERT INTO team_invitations(team_id,inviter_user_id,invitee_user_id,invitee_email,invite_type,role,token_hash,token_prefix,max_uses,created_at,updated_at,expires_at,quota_limit,quota_period,allowed_group_ids)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,statement_timestamp(),statement_timestamp(),statement_timestamp()+$10*interval '1 hour',COALESCE($11::numeric,0),COALESCE($12,'lifetime'),COALESCE($13::bigint[],'{}')) RETURNING id`,
+		teamID, uid, req.InviteeUserID, req.InviteeEmail, req.InviteType, req.Role, digest, prefix, *req.MaxUses, *req.ExpiresInHours, req.Limit, req.QuotaPeriod, pq.Array(req.AllowedGroupIDs)).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +136,7 @@ func (r *teamRepository) ListInvitations(ctx context.Context, uid, teamID int64,
 	var rows *sql.Rows
 	var total int64
 	if teamID == 0 {
-		rows, err = tx.QueryContext(ctx, invitationFields+` AND `+directRecipient+pendingInvite+` AND `+eligibleInviter+` AND NOT `+priorDeparture+` AND NOT `+existingMembership+` ORDER BY i.id DESC`, uid)
+		rows, err = tx.QueryContext(ctx, invitationFields+` AND `+directRecipient+pendingInvite+` AND `+eligibleInviter+` AND NOT `+priorDeparture+` AND NOT `+existingMembership+` AND NOT `+previouslyAccepted+` ORDER BY i.id DESC`, uid)
 	} else {
 		if err = lockTeamManagerPage(ctx, tx, uid, teamID, page, size); err != nil {
 			return nil, 0, err
@@ -213,7 +218,7 @@ func (r *teamRepository) PreviewInvitation(ctx context.Context, viewerID int64, 
  WHEN i.status<>'pending' THEN 'INVITATION_'||upper(i.status)
  WHEN i.expires_at<=statement_timestamp() THEN 'INVITATION_EXPIRED'
  WHEN i.used_count>=i.max_uses THEN 'INVITATION_MAX_USES_REACHED'
- WHEN NOT (`+eligibleInviter+`) OR `+priorDeparture+` THEN 'INVITATION_REVOKED'
+ WHEN NOT (`+eligibleInviter+`) OR `+priorDeparture+` OR (`+previouslyAccepted+` AND NOT `+existingMembership+`) THEN 'INVITATION_REVOKED'
  WHEN $1>0 AND i.invite_type='direct' AND NOT (`+directRecipient+`) THEN 'TEAM_INVITATION_WRONG_TARGET'
  WHEN `+activeTeamMemberCount+`>=t.max_members THEN 'TEAM_MEMBER_LIMIT_REACHED'
  ELSE '' END`+invitationFrom+` AND i.token_hash=$2 AND `+tokenInvitation, viewerID, digest).Scan(
@@ -259,12 +264,12 @@ func (r *teamRepository) AcceptInvitation(ctx context.Context, uid int64, claim 
 	if err != nil {
 		return nil, err
 	}
-	var id, inviterID int64
-	var role string
+	var id int64
+	var groups []int64
 	var count int
 	var exists bool
-	err = tx.QueryRowContext(ctx, `SELECT i.id,i.role,i.inviter_user_id,`+activeTeamMemberCount+`,`+existingMembership+invitationFrom+
-		` AND `+match+` AND t.id=$3`+pendingInvite+` AND `+eligibleInviter+` AND NOT `+priorDeparture+` FOR UPDATE OF i FOR SHARE OF u`, uid, arg, teamID).Scan(&id, &role, &inviterID, &count, &exists)
+	err = tx.QueryRowContext(ctx, `SELECT i.id,i.allowed_group_ids,`+activeTeamMemberCount+`,`+existingMembership+invitationFrom+
+		` AND `+match+` AND t.id=$3`+pendingInvite+` AND `+eligibleInviter+` AND NOT `+priorDeparture+` FOR UPDATE OF i FOR SHARE OF u`, uid, arg, teamID).Scan(&id, pq.Array(&groups), &count, &exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrTeamInvitationInvalid
 	}
@@ -277,7 +282,21 @@ func (r *teamRepository) AcceptInvitation(ctx context.Context, uid int64, claim 
 	if count >= capacity {
 		return nil, service.ErrTeamMemberLimitReached
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role,invited_by) VALUES($1,$2,$3,$4)`, teamID, uid, role, inviterID)
+	if err = validateTeamGroupList(ctx, tx, groups); err != nil {
+		return nil, err
+	}
+	// Keep the exact NUMERIC value and record each recipient, including shared links.
+	// A conflict with an earlier acceptance rolls the membership insert back.
+	var memberID int64
+	err = tx.QueryRowContext(ctx, `WITH joined AS (
+ INSERT INTO team_members(team_id,user_id,role,invited_by,quota_limit,quota_period,allowed_group_ids)
+ SELECT team_id,$2,role,inviter_user_id,quota_limit,quota_period,allowed_group_ids FROM team_invitations WHERE id=$1
+ RETURNING id)
+ INSERT INTO team_invitation_acceptances(invitation_id,user_id,member_id,accepted_at)
+ SELECT $1,$2,id,statement_timestamp() FROM joined ON CONFLICT (invitation_id,user_id) DO NOTHING RETURNING member_id`, id, uid).Scan(&memberID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrTeamInvitationInvalid
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +315,7 @@ func (r *teamRepository) AcceptInvitation(ctx context.Context, uid int64, claim 
  WHERE i.team_id=$2 AND `+directRecipient+pendingInvite, uid, teamID); err != nil {
 		return nil, err
 	}
-	m, err := scanTeamMember(tx.QueryRowContext(ctx, teamMemberFields+` AND m.user_id=$1`, uid, teamID))
+	m, err := scanTeamMember(tx.QueryRowContext(ctx, teamMemberFields+` AND m.user_id=$1 AND m.id=$3`, uid, teamID, memberID))
 	if err != nil {
 		return nil, err
 	}

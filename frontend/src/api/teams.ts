@@ -1,8 +1,15 @@
 import { apiClient } from './client'
+import { getAvailable } from './groups'
 import { readLedger } from './ledger'
 import type { PaginatedResponse } from '@/types'
 
 export type InviteRole = 'admin' | 'member'
+export type TeamQuotaPeriod = 'lifetime' | 'monthly'
+export interface TeamPolicy {
+  quota_limit?: string
+  quota_period?: TeamQuotaPeriod
+  allowed_group_ids?: number[]
+}
 export interface TeamProfile {
   name: string
   description: string
@@ -13,6 +20,8 @@ export interface Team extends TeamProfile {
   owner_user_id: number
   my_role: 'owner' | InviteRole
   my_status: string
+  my_quota_period?: TeamQuotaPeriod
+  my_allowed_group_ids?: number[]
   status: 'active' | 'disabled'
   paused_by_owner?: boolean
   member_count: number
@@ -28,17 +37,15 @@ export type TeamPatch = Partial<TeamProfile & Pick<Team, 'max_members' | 'max_ap
   clear_monthly_limit?: boolean
   status?: Team['status']
 }
-export interface TeamMember {
+export interface TeamMember extends TeamPolicy {
   team_id: number
   user_id: number
   username: string
   role: Team['my_role']
   status: 'active' | 'suspended'
-  quota_limit?: string
   quota_used?: string
 }
-export interface MemberPatch {
-  quota_limit?: string
+export interface MemberPatch extends TeamPolicy {
   role?: InviteRole
   status?: TeamMember['status']
 }
@@ -141,7 +148,7 @@ export interface InvitationPreview {
   valid: boolean
   already_member?: boolean
 }
-export interface Invitation extends Omit<InvitationPreview, 'valid' | 'already_member'> {
+export interface Invitation extends Omit<InvitationPreview, 'valid' | 'already_member'>, TeamPolicy {
   id: number
   invitee_user_id?: number
   invitee_email?: string
@@ -150,13 +157,26 @@ export interface Invitation extends Omit<InvitationPreview, 'valid' | 'already_m
   used_count: number
   max_uses: number
 }
-export interface NewInvitation {
+export interface NewInvitation extends TeamPolicy {
   role: InviteRole
   invite_type: Invitation['invite_type']
   invitee_user_id?: number
   invitee_email?: string
   expires_in_hours: number
   max_uses: number
+}
+
+export function matchesPolicy(actual: TeamPolicy, expected: TeamPolicy) {
+  const groups = expected.allowed_group_ids
+  return (expected.quota_limit === undefined || teamAmount(actual.quota_limit) === teamAmount(expected.quota_limit))
+    && (expected.quota_period === undefined || actual.quota_period === expected.quota_period)
+    && (groups === undefined || (Array.isArray(actual.allowed_group_ids) && actual.allowed_group_ids.length === groups.length
+      && groups.every(id => actual.allowed_group_ids?.includes(id))))
+}
+
+export async function availableTeamGroups(allowed?: number[]) {
+  const groups = await getAvailable()
+  return groups.filter(g => g.status === 'active' && g.subscription_type === 'standard' && (!allowed?.length || allowed.includes(g.id)))
 }
 
 export function teamStatus(team: Team) {
@@ -232,27 +252,27 @@ export const teamsAPI = {
     return (await apiClient.delete<{ deleted: boolean }>(`${root}/${id}/api-keys/${keyId}`)).data
   },
   async listMyInvitations() {
-    return (await apiClient.get<{ items: Invitation[] }>(`${invitations}/mine`)).data.items
+    return (await apiClient.get<{ items: Invitation[] }>(`${invitations}/mine`, ledger)).data.items
   },
   async getInvitationPreview(token: string) {
     return (await apiClient.get<InvitationPreview>(`${invitations}/preview`, { params: { token } })).data
   },
   async acceptInvitationById(id: number) {
-    return (await apiClient.post<TeamMember>(`${invitations}/${id}/accept`)).data
+    return (await apiClient.post<TeamMember>(`${invitations}/${id}/accept`, undefined, ledger)).data
   },
   async acceptInvitationByToken(token: string) {
-    return (await apiClient.post<TeamMember>(`${invitations}/accept`, { token })).data
+    return (await apiClient.post<TeamMember>(`${invitations}/accept`, { token }, ledger)).data
   },
   async declineInvitation(id: number) {
     await apiClient.post(`${invitations}/${id}/decline`)
   },
   async listTeamInvitations(id: number, page: number) {
     return (await apiClient.get<PaginatedResponse<Invitation>>(`${root}/${id}/invitations`, {
-      params: { page, page_size: invitationPageSize },
+      ...ledger, params: { page, page_size: invitationPageSize },
     })).data
   },
   async createInvitation(id: number, payload: NewInvitation) {
-    return (await apiClient.post<{ invitation: Invitation; token?: string }>(`${root}/${id}/invitations`, payload)).data
+    return (await apiClient.post<{ invitation: Invitation; token?: string }>(`${root}/${id}/invitations`, payload, ledger)).data
   },
   async revokeInvitation(id: number, invitationId: number) {
     await apiClient.delete(`${root}/${id}/invitations/${invitationId}`)

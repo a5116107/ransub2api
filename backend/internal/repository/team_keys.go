@@ -97,8 +97,8 @@ func (r *teamRepository) CreateTeamKey(ctx context.Context, actor *service.User,
 		return nil, err
 	}
 	var permitted, room bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g,users u
-        WHERE u.id=$1 AND g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g,users u JOIN team_members m ON m.user_id=u.id
+        WHERE m.team_id=$3 AND m.deleted_at IS NULL AND m.status='active' AND u.id=$1 AND g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'
         `+teamSaleGroupPermission+`), (SELECT count(*) FROM api_keys k WHERE k.team_id=t.id AND k.deleted_at IS NULL)<t.max_api_keys
         FROM teams t WHERE t.id=$3`, actor.ID, *key.GroupID, teamID).Scan(&permitted, &room)
 	if err != nil {
@@ -184,8 +184,11 @@ func (r *teamRepository) mutateTeamKey(ctx context.Context, actor *service.User,
 		if req.Regenerate || (fields.Status && k.Status == service.StatusActive) {
 			var eligible bool
 			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_members m JOIN users u ON u.id=m.user_id
-                WHERE m.team_id=$1 AND m.user_id=$2 AND m.status='active' AND m.deleted_at IS NULL
-                  AND u.deleted_at IS NULL AND u.status='active' AND u.subsite_id IS NULL)`, teamID, k.UserID).Scan(&eligible)
+                JOIN api_keys k ON k.team_id=m.team_id AND k.user_id=m.user_id AND k.id=$2 AND k.deleted_at IS NULL
+                JOIN groups g ON g.id=k.group_id AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'
+                WHERE m.team_id=$1 AND m.status='active' AND m.deleted_at IS NULL
+                  AND u.deleted_at IS NULL AND u.status='active' AND u.subsite_id IS NULL
+                  `+teamSingleGroupBinding+teamSaleGroupPermission+`)`, teamID, keyID).Scan(&eligible)
 			if err != nil {
 				return nil, err
 			}

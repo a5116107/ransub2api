@@ -4,6 +4,9 @@ export default {
   role: { owner: 'Owner', admin: 'Admin', member: 'Member' },
   status: { ownerPaused: 'Paused by owner', active: 'Active', disabled: 'Disabled', suspended: 'Suspended', pending: 'Pending', accepted: 'Accepted', declined: 'Declined', revoked: 'Revoked', expired: 'Expired' },
   manage: 'Manage', used: 'Used / limit (USD)', limit: 'Quota (USD, 0 for unlimited)', unlimited: 'Unlimited',
+  quotaPeriod: 'Quota period', lifetime: 'Lifetime', monthly: 'Monthly (resets at 00:00 UTC on the first)', periodChange: 'Changing the period keeps current effective usage.',
+  policyGroups: 'Allowed standard groups (up to 100, subject to personal access)', inheritGroups: 'Use personal group access',
+  clearGroups: 'Saving will remove the team restriction and restore personal group access.', groupsUnavailable: 'Could not load groups. Existing settings are preserved. Refresh to retry.',
   invalidLimit: 'Enter 0 to 1 billion with up to 8 decimal places.', unsettled: 'This member has unsettled usage. Retry after settlement.',
   reset: 'Reset used quota', promote: 'Make admin', demote: 'Change to member', suspend: 'Suspend', resume: 'Resume', remove: 'Remove member', leave: 'Leave team',
   confirm: {

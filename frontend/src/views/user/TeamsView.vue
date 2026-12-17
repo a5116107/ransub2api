@@ -28,6 +28,9 @@
           <article v-for="row in home.invitations" :key="row.id" class="flex flex-wrap items-center gap-3 border-t py-3 dark:border-dark-700">
             <div class="min-w-0 grow break-all">
               <p>{{ row.team_name }} · {{ label(`role.${row.role}`) }}</p>
+              <p v-if="row.quota_period" class="break-all text-sm">{{ label(row.quota_period) }} · {{ teamAmount(row.quota_limit) === '0' ? label('unlimited') : row.quota_limit }}
+                <span v-if="row.allowed_group_ids?.length"> · {{ label('group') }} #{{ row.allowed_group_ids.join(', #') }}</span>
+              </p>
               <p class="text-sm">{{ label('invitedBy') }} {{ row.inviter_name }} · {{ label('expires') }} {{ formatDateTime(row.expires_at) }}</p>
             </div>
             <button v-if="row.invitee_user_id === auth.user?.id && !row.invitee_email" class="btn btn-primary" :disabled="busy"
@@ -56,7 +59,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TeamWorkspaceView from './TeamWorkspaceView.vue'
-import { teamsAPI as api, teamStatus, validInvitationToken, type Invitation, type InvitationPreview, type Team, type TeamMember } from '@/api/teams'
+import { teamsAPI as api, teamStatus, teamAmount, matchesPolicy, validInvitationToken, type Invitation, type InvitationPreview, type Team, type TeamMember } from '@/api/teams'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorMessage } from '@/utils/apiError'
@@ -154,7 +157,8 @@ function join(row: Invitation | InvitationPreview, invitationId?: number) {
       ? await api.acceptInvitationByToken(token)
       : invitationId && home.value ? await api.acceptInvitationById(invitationId) : null
     if (!current()) return
-    ensure(result !== null && result?.team_id === row.team_id && result.user_id === auth.user?.id && result.status === 'active' && result.role === row.role)
+    ensure(result !== null && result?.team_id === row.team_id && result.user_id === auth.user?.id && result.status === 'active' && result.role === row.role
+      && (!('id' in row) || matchesPolicy(result, row)))
     await router.replace(`/teams/${result.team_id}`)
   })
 }

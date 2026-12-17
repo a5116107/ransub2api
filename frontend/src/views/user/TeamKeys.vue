@@ -69,8 +69,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { teamsAPI as api, teamAmount, type KeySettings, type KeyPatch, type Team, type TeamKey, type TeamVerification } from '@/api/teams'
-import { getAvailable } from '@/api/groups'
+import { availableTeamGroups, teamsAPI as api, teamAmount, type KeySettings, type KeyPatch, type Team, type TeamKey, type TeamVerification } from '@/api/teams'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
@@ -85,7 +84,7 @@ const uid = auth.user!.id
 const id = props.team.id
 const writable = computed(() => props.team.status === 'active' && (props.manager || props.team.allow_member_key_creation === true))
 const rows = ref<TeamKey[] | null>(null)
-const groups = ref<Awaited<ReturnType<typeof getAvailable>>>([])
+const groups = ref<Awaited<ReturnType<typeof availableTeamGroups>>>([])
 const group = ref(0)
 const selected = ref<TeamKey | null>(null)
 const editing = ref(false)
@@ -177,9 +176,9 @@ function edit(row: TeamKey | null) {
   void run(async () => {
     editing.value = false
     if (!row) {
-      const available = await getAvailable()
+      const available = await availableTeamGroups(props.team.my_allowed_group_ids)
       if (!active) return
-      groups.value = available.filter(item => item.subscription_type === 'standard' && item.status === 'active')
+      groups.value = available
       if (!groups.value.length) throw new Error(label('noGroups'))
     }
     selected.value = row

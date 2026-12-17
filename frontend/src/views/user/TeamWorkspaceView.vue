@@ -50,6 +50,7 @@
               <p>#{{ person.user_id }} · {{ person.username }} · {{ label(`role.${person.role}`) }} · {{ label(`status.${person.status}`) }}</p>
               <p v-if="(manager || person.user_id === self.user_id) && person.quota_used != null && person.quota_limit != null" class="tabular-nums">
                 {{ label('used') }} {{ person.quota_used }} / {{ teamAmount(person.quota_limit) === '0' ? label('unlimited') : person.quota_limit }}
+                <span v-if="person.quota_period"> · {{ label(person.quota_period) }} · {{ groupScope(person) }}</span>
               </p>
             </div>
             <button v-if="manageable(person)" class="btn btn-secondary" :disabled="busy" :data-testid="`manage-${person.user_id}`" @click="edit(person)">
@@ -57,12 +58,11 @@
             </button>
           </div>
           <div v-if="selected === person && manageable(person)" class="space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-900">
-            <form data-testid="quota-form" class="flex flex-wrap items-end gap-2" @submit.prevent="setLimit(person)">
-              <label class="min-w-0 grow">{{ label('limit') }}
-                <input v-model.trim="limit" inputmode="decimal" required maxlength="19" class="input mt-1 w-full" data-testid="quota" :disabled="busy" />
-              </label>
-              <button class="btn btn-primary" data-testid="apply-limit" :disabled="busy || !limitChanged">{{ t('common.save') }}</button>
-              <p v-if="teamAmount(limit) === null" class="w-full" role="alert">{{ label('invalidLimit') }}</p>
+            <form data-testid="quota-form" class="flex flex-wrap items-end gap-2" @submit.prevent="policyPatch && updateMember(person, policyPatch)">
+              <TeamPolicyFields v-model:quota="memberDraft.quota_limit" v-model:period="memberDraft.quota_period"
+                v-model:selected="memberDraft.allowed_group_ids" :original="person.allowed_group_ids ?? []" :busy="busy" editing
+                :groups="groups" :extended="hasPolicy(person)" />
+              <button class="btn btn-primary" data-testid="apply-limit" :disabled="busy || !policyPatch">{{ t('common.save') }}</button>
             </form>
             <div class="flex flex-wrap gap-2">
               <button class="btn btn-secondary" data-testid="reset" :disabled="busy" @click="ask('reset', person)">{{ label('reset') }}</button>
@@ -107,6 +107,8 @@
             </select>
           </label>
           <label>{{ label('hours') }}<input v-model="hours" class="input mt-1 block w-28" type="number" min="1" max="720" required :disabled="busy" /></label>
+          <TeamPolicyFields v-if="policyAvailable" v-model:quota="inviteDraft.quota_limit" v-model:period="inviteDraft.quota_period"
+            v-model:selected="inviteDraft.allowed_group_ids" :original="[]" :busy="busy" :groups="groups" extended />
           <button class="btn btn-primary" data-testid="send" :disabled="busy || !request">{{ label('send') }}</button>
         </form>
         <div v-if="link" class="space-y-2 text-sm">
@@ -121,6 +123,7 @@
           <article v-for="row in sent.items" :key="row.id" class="flex flex-wrap items-center gap-3 border-t py-3 dark:border-dark-700">
             <div class="min-w-0 grow break-all text-sm">
               <p>#{{ row.id }} · {{ row.invitee_email || (row.invitee_user_id ? `#${row.invitee_user_id}` : label('mode.link')) }} · {{ label(`role.${row.role}`) }}</p>
+              <p v-if="row.quota_period">{{ label(row.quota_period) }} · {{ teamAmount(row.quota_limit) === '0' ? label('unlimited') : row.quota_limit }} · {{ groupScope(row) }}</p>
               <p>{{ label(`status.${row.status}`) }} · {{ row.used_count }}/{{ row.max_uses }} · {{ label('expires') }} {{ formatDateTime(row.expires_at) }}</p>
             </div>
             <button v-if="row.status === 'pending' && (owner || row.role === 'member')" class="btn btn-secondary" :disabled="busy"
@@ -145,8 +148,9 @@ import { useAuthStore } from '@/stores/auth'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import TeamUsage from './TeamUsage.vue'
 import TeamKeys from './TeamKeys.vue'
+import TeamPolicyFields from '@/components/teams/TeamPolicyFields.vue'
 import TeamWallet from './TeamWallet.vue'
-import { teamsAPI as api, teamAmount, teamStatus, type MemberPatch, type TeamPatch, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole } from '@/api/teams'
+import { teamsAPI as api, teamAmount, teamStatus, availableTeamGroups, matchesPolicy, type TeamPolicy, type MemberPatch, type TeamPatch, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole } from '@/api/teams'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 
@@ -162,6 +166,18 @@ const manager = computed(() => owner.value || props.team.my_role === 'admin')
 const canEdit = computed(() => manager.value && props.team.status === 'active')
 const draft = reactive<TeamProfile>({ name: props.team.name, description: props.team.description, allow_member_key_creation: props.team.allow_member_key_creation })
 const changes = computed(() => Object.fromEntries(Object.entries(draft).filter(([key, value]) => props.team[key as keyof TeamProfile] !== value)))
+const groups = ref<Awaited<ReturnType<typeof availableTeamGroups>> | null>([])
+const policyAvailable = computed(() => !!props.team.my_quota_period && Array.isArray(props.team.my_allowed_group_ids))
+function hasPolicy(row: TeamPolicy) {
+  return (row.quota_period === 'lifetime' || row.quota_period === 'monthly') && Array.isArray(row.allowed_group_ids)
+}
+function groupScope(row: TeamPolicy) {
+  return row.allowed_group_ids?.length ? `${label('group')} #${row.allowed_group_ids.join(', #')}` : label('inheritGroups')
+}
+function draftPolicy(row?: TeamPolicy): Required<TeamPolicy> {
+  return { quota_limit: row ? row.quota_limit ?? '' : '0', quota_period: row?.quota_period ?? 'lifetime', allowed_group_ids: [...row?.allowed_group_ids ?? []] }
+}
+const inviteDraft = ref(draftPolicy())
 const modes = ['user', 'email', 'link'] as const
 const mode = ref<typeof modes[number]>('user')
 const role = ref<InviteRole>('member')
@@ -177,7 +193,10 @@ onBeforeUnmount(() => { active = false })
 const request = computed<NewInvitation | null>(() => {
   if (!canEdit.value || (role.value === 'admin' && !owner.value)) return null
   if (!Number.isInteger(hours.value) || hours.value < 1 || hours.value > 720) return null
-  const base = { role: role.value, expires_in_hours: hours.value, max_uses: 1 }
+  const quota_limit = teamAmount(inviteDraft.value.quota_limit)
+  if (quota_limit === null) return null
+  const policy = policyAvailable.value ? { ...inviteDraft.value, quota_limit } : {}
+  const base = { ...policy, role: role.value, expires_in_hours: hours.value, max_uses: 1 }
   if (mode.value === 'link') {
     if (!Number.isInteger(uses.value) || uses.value < 1 || uses.value > 1000) return null
     return { ...base, invite_type: 'link', max_uses: uses.value }
@@ -205,8 +224,20 @@ async function run(action: () => Promise<void>) {
 // The parent verifies active membership against the detail before mounting.
 const self = computed(() => props.members.find(row => row.user_id === auth.user?.id)!)
 const selected = ref<TeamMember | null>(null)
-const limit = ref('')
-const limitChanged = computed(() => teamAmount(limit.value) !== null && teamAmount(limit.value) !== teamAmount(selected.value?.quota_limit))
+const memberDraft = ref(draftPolicy())
+const policyPatch = computed<TeamPolicy | null>(() => {
+  const person = selected.value
+  const draft = memberDraft.value
+  const quota = teamAmount(draft.quota_limit)
+  if (!person || quota === null) return null
+  const patch: TeamPolicy = {}
+  if (teamAmount(person.quota_limit) !== quota) patch.quota_limit = quota
+  if (hasPolicy(person)) {
+    if (draft.quota_period !== person.quota_period) patch.quota_period = draft.quota_period
+    if (!matchesPolicy(person, { allowed_group_ids: draft.allowed_group_ids })) patch.allowed_group_ids = draft.allowed_group_ids
+  }
+  return Object.keys(patch).length ? patch : null
+})
 type MemberAction = 'promote' | 'demote' | 'suspend' | 'resume' | 'reset' | 'remove' | 'leave'
 const pending = ref<{ action: MemberAction; person: TeamMember } | null>(null)
 function manageable(person: TeamMember) {
@@ -214,11 +245,7 @@ function manageable(person: TeamMember) {
 }
 function edit(person: TeamMember) {
   selected.value = selected.value === person ? null : person
-  limit.value = person.quota_limit ?? ''
-}
-function setLimit(person: TeamMember) {
-  const quota_limit = teamAmount(limit.value)
-  if (quota_limit && limitChanged.value && selected.value === person) updateMember(person, { quota_limit })
+  memberDraft.value = draftPolicy(person)
 }
 function updateMember(person: TeamMember, patch: MemberPatch | null) {
   if (!manageable(person)) return
@@ -229,8 +256,8 @@ function updateMember(person: TeamMember, patch: MemberPatch | null) {
     if (!active) return
     ensure(result?.team_id === props.team.id && result.user_id === person.user_id
       && result.role === (patch?.role ?? person.role) && result.status === (patch?.status ?? person.status)
-      && (!patch?.quota_limit || teamAmount(result.quota_limit) === patch.quota_limit)
-      && (patch !== null || (teamAmount(result.quota_used) === '0' && teamAmount(result.quota_limit) === teamAmount(person.quota_limit))))
+      && matchesPolicy(result, patch ?? person)
+      && (patch !== null || teamAmount(result.quota_used) === '0'))
     app.showSuccess(label('saved'))
     emit('refresh')
   })
@@ -331,13 +358,14 @@ function send() {
     const { invitation, token } = await api.createInvitation(props.team.id, payload)
     if (!active) return
     ensure(invitation?.team_id === props.team.id && invitation.role === payload.role && invitation.invite_type === payload.invite_type
-      && invitation.status === 'pending' && invitation.invitee_user_id === payload.invitee_user_id && invitation.invitee_email === payload.invitee_email)
+      && matchesPolicy(invitation, payload) && invitation.status === 'pending' && invitation.invitee_user_id === payload.invitee_user_id && invitation.invitee_email === payload.invitee_email)
     if (!payload.invitee_user_id) {
       if (!validInvitationToken(token)) throw new Error(label('unconfirmed'))
       const href = router.resolve({ name: 'TeamInviteAccept', params: { token } }).href
       link.value = new URL(href, window.location.origin).href
     }
     target.value = ''
+    inviteDraft.value = draftPolicy()
     await readPage(1)
   })
 }
@@ -352,5 +380,14 @@ function revoke(id: number) {
     if (active) ensure(!sent.value?.items.some(row => row.id === id && row.status === 'pending'))
   })
 }
-onMounted(() => paginate(1))
+onMounted(async () => {
+  paginate(1)
+  if (!canEdit.value || (!policyAvailable.value && !props.members.some(hasPolicy))) return
+  try {
+    const available = await availableTeamGroups()
+    if (active) groups.value = available
+  } catch {
+    if (active) groups.value = null
+  }
+})
 </script>

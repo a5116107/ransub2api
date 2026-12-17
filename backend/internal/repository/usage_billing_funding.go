@@ -141,7 +141,8 @@ func applyTeamBilling(ctx context.Context, tx *sql.Tx, c *service.UsageBillingCo
 	}
 	result.NewBalance = &balance
 	result.BalanceOverdrafted = balance < 0
-	_, err = tx.ExecContext(ctx, `UPDATE team_members SET quota_used=quota_used+$3, updated_at=now()
+	_, err = tx.ExecContext(ctx, `UPDATE team_members SET quota_used=team_quota_used(quota_period,quota_month_start,quota_used)+$3,
+        quota_month_start=team_current_month(), updated_at=now()
         WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL`, team, c.UserID, amount)
 	if err != nil {
 		return err

@@ -12,7 +12,8 @@ import (
 
 // Team key creation and admission require the same personal group access
 // and must never use a group already sold to this user by an agent.
-const teamSaleGroupPermission = `AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (
+const teamSaleGroupPermission = `AND (cardinality(m.allowed_group_ids)=0 OR g.id=ANY(m.allowed_group_ids))
+      AND (NOT (g.is_exclusive OR u.restrict_public_groups) OR EXISTS (
 	    SELECT 1 FROM user_allowed_groups ug WHERE ug.user_id=u.id AND ug.group_id=g.id
 	  ))
 	  AND NOT EXISTS (
@@ -20,6 +21,12 @@ const teamSaleGroupPermission = `AND (NOT (g.is_exclusive OR u.restrict_public_g
 	    AND EXISTS (SELECT 1 FROM settings WHERE key='agent_reseller_enabled' AND value='true')
 	    AND EXISTS (SELECT 1 FROM agent_group_rates rates WHERE rates.agent_user_id=agent.id AND rates.group_id=g.id AND rates.enabled)
 	  )`
+
+// Recheck the single-group scope from attachGroupIDs even on a warm auth cache.
+const teamSingleGroupBinding = `AND NOT EXISTS (
+ SELECT 1 FROM api_key_groups b JOIN groups extra ON extra.id=b.group_id AND extra.deleted_at IS NULL
+ WHERE b.api_key_id=k.id AND b.group_id<>k.group_id
+)`
 
 // ReserveTeamUsageFunding serializes budget admission with both other
 // reservations and the wallet debit. Read amounts in a separate statement so a
@@ -61,7 +68,7 @@ func (r *apiKeyRepository) ReserveTeamUsageFunding(ctx context.Context, f servic
 	  FROM batch_image_money_holds WHERE team_id=$1 AND state='held'
 	)
 	SELECT t.balance>0 AND t.balance>=p.total+$5,
-	  (m.quota_limit=0 OR m.quota_used+p.member_total+h.member_total+$5<=m.quota_limit)
+	  (m.quota_limit=0 OR team_quota_used(m.quota_period,m.quota_month_start,m.quota_used)+p.member_total+h.member_total+$5<=m.quota_limit)
 	  AND (COALESCE(t.daily_limit_usd,0)=0 OR
 	    (CASE WHEN t.daily_window_start>=date_trunc('day',statement_timestamp(),'UTC') THEN t.daily_usage_usd ELSE 0 END)
 	    +p.total+t.frozen_balance+$5<=t.daily_limit_usd)
@@ -84,11 +91,7 @@ func (r *apiKeyRepository) ReserveTeamUsageFunding(ctx context.Context, f servic
 	CROSS JOIN pending p CROSS JOIN held h
 	WHERE t.id=$1 AND (k.expires_at IS NULL OR k.expires_at>statement_timestamp())
 	  AND EXISTS (SELECT 1 FROM settings WHERE key='teams_enabled' AND value='true')
-	  -- Recheck the single-group scope from attachGroupIDs even on a warm auth cache.
-	  AND NOT EXISTS (
-	    SELECT 1 FROM api_key_groups b JOIN groups extra ON extra.id=b.group_id AND extra.deleted_at IS NULL
-	    WHERE b.api_key_id=k.id AND b.group_id<>k.group_id
-	  )
+      `+teamSingleGroupBinding+`
 	  AND (($6='' AND k.key !~ '^tkh_[0-9a-fA-F]{64}$') OR ($6<>'' AND k.key=$6))
       `+teamSaleGroupPermission+`
 	FOR NO KEY UPDATE OF m,k`, f.TeamID, f.UserID, f.APIKeyID, f.GroupID, amount, f.CredentialDigest).

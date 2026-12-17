@@ -49,6 +49,8 @@ type TeamDetail struct {
 	MemberCount            int64        `json:"member_count"`
 	MyRole                 string       `json:"my_role"`
 	MyStatus               string       `json:"my_status"`
+	MyQuotaPeriod          string       `json:"my_quota_period"`
+	MyAllowedGroupIDs      []int64      `json:"my_allowed_group_ids"`
 	MyQuotaLimit           float64      `json:"my_quota_limit"`
 	MyQuotaUsed            float64      `json:"my_quota_used"`
 	Balance                *float64     `json:"balance,omitempty"`
@@ -121,38 +123,64 @@ func (s *TeamSettings) Validate(create bool) error {
 }
 
 type TeamMember struct {
-	ID         int64        `json:"id"`
-	TeamID     int64        `json:"team_id"`
-	UserID     int64        `json:"user_id"`
-	Email      string       `json:"email,omitempty"`
-	Username   string       `json:"username"`
-	Role       string       `json:"role"`
-	Status     string       `json:"status"`
-	QuotaLimit *json.Number `json:"quota_limit,omitempty"`
-	QuotaUsed  *json.Number `json:"quota_used,omitempty"`
-	InvitedBy  *int64       `json:"invited_by,omitempty"`
-	JoinedAt   time.Time    `json:"joined_at"`
-	CreatedAt  time.Time    `json:"created_at"`
-	UpdatedAt  time.Time    `json:"updated_at"`
+	ID              int64        `json:"id"`
+	TeamID          int64        `json:"team_id"`
+	UserID          int64        `json:"user_id"`
+	Email           string       `json:"email,omitempty"`
+	Username        string       `json:"username"`
+	Role            string       `json:"role"`
+	Status          string       `json:"status"`
+	QuotaLimit      *json.Number `json:"quota_limit,omitempty"`
+	QuotaUsed       *json.Number `json:"quota_used,omitempty"`
+	QuotaPeriod     string       `json:"quota_period,omitempty"`
+	AllowedGroupIDs []int64      `json:"allowed_group_ids,omitzero"`
+	InvitedBy       *int64       `json:"invited_by,omitempty"`
+	JoinedAt        time.Time    `json:"joined_at"`
+	CreatedAt       time.Time    `json:"created_at"`
+	UpdatedAt       time.Time    `json:"updated_at"`
+}
+
+// A nil group list preserves an existing policy. An explicit [] restores
+// the user's normal group eligibility without granting any new access.
+type TeamMemberPolicy struct {
+	Limit           *json.Number `json:"quota_limit"`
+	QuotaPeriod     *string      `json:"quota_period"`
+	AllowedGroupIDs []int64      `json:"allowed_group_ids"`
+}
+
+func (p TeamMemberPolicy) valid() bool {
+	if !validTeamLimit(p.Limit, false) || (p.QuotaPeriod != nil && *p.QuotaPeriod != "lifetime" && *p.QuotaPeriod != "monthly") || len(p.AllowedGroupIDs) > 100 {
+		return false
+	}
+	seen := make(map[int64]bool, len(p.AllowedGroupIDs))
+	for _, id := range p.AllowedGroupIDs {
+		if id <= 0 || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
 
 type TeamMemberUpdate struct {
-	ResetQuota bool         `json:"-"`
-	Status     *string      `json:"status"`
-	Role       *string      `json:"role"`
-	Limit      *json.Number `json:"quota_limit"`
+	TeamMemberPolicy
+	ResetQuota bool    `json:"-"`
+	Status     *string `json:"status"`
+	Role       *string `json:"role"`
 }
 
 func (q TeamMemberUpdate) Valid() bool {
+	changed := q.Limit != nil || q.QuotaPeriod != nil || q.AllowedGroupIDs != nil || q.Role != nil || q.Status != nil
 	if q.ResetQuota {
-		return q.Limit == nil && q.Role == nil && q.Status == nil
+		return !changed
 	}
-	return (q.Limit != nil || q.Role != nil || q.Status != nil) && validTeamLimit(q.Limit, false) &&
+	return changed && q.TeamMemberPolicy.valid() &&
 		(q.Status == nil || *q.Status == "active" || *q.Status == "suspended") &&
 		(q.Role == nil || *q.Role == "admin" || *q.Role == "member")
 }
 
 type CreateTeamInvitationRequest struct {
+	TeamMemberPolicy
 	InviteType     string `json:"invite_type"`
 	InviteeUserID  *int64 `json:"invitee_user_id"`
 	InviteeEmail   string `json:"invitee_email"`
@@ -167,7 +195,7 @@ func (q *CreateTeamInvitationRequest) Validate(uid int64) error {
 	if q.Role == "" {
 		q.Role = "member"
 	}
-	if q.Role != "admin" && q.Role != "member" {
+	if !q.TeamMemberPolicy.valid() || (q.Role != "admin" && q.Role != "member") {
 		return ErrTeamInvalidInput
 	}
 	if q.ExpiresInHours == nil {
@@ -242,23 +270,26 @@ type TeamInvitationPreview struct {
 }
 
 type TeamInvitation struct {
-	ID            int64      `json:"id"`
-	TeamID        int64      `json:"team_id"`
-	TeamName      string     `json:"team_name"`
-	InviterUserID int64      `json:"inviter_user_id"`
-	InviterName   string     `json:"inviter_name"`
-	InviteeUserID *int64     `json:"invitee_user_id,omitempty"`
-	InviteeEmail  string     `json:"invitee_email,omitempty"`
-	InviteType    string     `json:"invite_type"`
-	Role          string     `json:"role"`
-	MaxUses       int        `json:"max_uses"`
-	UsedCount     int        `json:"used_count"`
-	Status        string     `json:"status"`
-	ExpiresAt     time.Time  `json:"expires_at"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	AcceptedBy    *int64     `json:"accepted_by,omitempty"`
-	AcceptedAt    *time.Time `json:"accepted_at,omitempty"`
+	QuotaLimit      json.Number `json:"quota_limit"`
+	QuotaPeriod     string      `json:"quota_period"`
+	AllowedGroupIDs []int64     `json:"allowed_group_ids"`
+	ID              int64       `json:"id"`
+	TeamID          int64       `json:"team_id"`
+	TeamName        string      `json:"team_name"`
+	InviterUserID   int64       `json:"inviter_user_id"`
+	InviterName     string      `json:"inviter_name"`
+	InviteeUserID   *int64      `json:"invitee_user_id,omitempty"`
+	InviteeEmail    string      `json:"invitee_email,omitempty"`
+	InviteType      string      `json:"invite_type"`
+	Role            string      `json:"role"`
+	MaxUses         int         `json:"max_uses"`
+	UsedCount       int         `json:"used_count"`
+	Status          string      `json:"status"`
+	ExpiresAt       time.Time   `json:"expires_at"`
+	CreatedAt       time.Time   `json:"created_at"`
+	UpdatedAt       time.Time   `json:"updated_at"`
+	AcceptedBy      *int64      `json:"accepted_by,omitempty"`
+	AcceptedAt      *time.Time  `json:"accepted_at,omitempty"`
 }
 
 var (

@@ -65,6 +65,15 @@ func TestTeamKeyHTTP(t *testing.T) {
 	f.exec(`UPDATE groups SET subscription_type='standard',is_exclusive=true WHERE id=$1`, g.ID)
 	create("", 403)
 	f.exec(`UPDATE groups SET is_exclusive=false WHERE id=$1`, g.ID)
+	restricted := &service.Group{Name: "policy-only", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
+	require.NoError(t, groups.Create(ctx, restricted))
+	policy := func(id int64) {
+		t.Helper()
+		f.call(owner, "PATCH", fmt.Sprintf("/%d/members/%d", f.TeamID, memberID), fmt.Sprintf(`{"allowed_group_ids":[%d]}`, id), 200)
+	}
+	policy(restricted.ID)
+	create("", 403)
+	policy(g.ID)
 	seller := f.newUser("team-key-seller@fixture.example")
 	f.exec(`INSERT INTO user_affiliates(user_id,aff_code,is_agent,inviter_id) VALUES($1,'TSELLER',true,NULL),($2,'TBUYER',false,$1)`, seller, memberID)
 	f.exec(`INSERT INTO agent_group_rates(agent_user_id,group_id,purchase_multiplier,sell_multiplier) VALUES($1,$2,.5,2)`, seller, g.ID)
@@ -207,11 +216,17 @@ func TestTeamKeyHTTP(t *testing.T) {
 	f.call(member, "GET", path, "", 404)
 	f.call(admin, "PUT", target, `{"status":"active"}`, 403)
 	f.exec(`UPDATE team_members SET status='active' WHERE user_id=$1`, memberID)
+	policy(restricted.ID)
+	f.call(admin, "PUT", target, `{"status":"active"}`, 403)
+	policy(g.ID)
 	updated = decode(f.call(admin, "PUT", target, `{"status":"active","reset_quota":true,"reset_rate_limit_usage":true}`, 200))
 	require.Zero(t, updated.QuotaUsed)
 	require.Zero(t, updated.Usage5h)
 	f.call(owner, "PUT", target, `{"regenerate_key":true}`, 401)
 	rotate := fmt.Sprintf(`{"name":"rotated","regenerate_key":true,"verification":{"password":%q}}`, pwd)
+	policy(restricted.ID)
+	f.call(owner, "PUT", target, rotate, 403)
+	policy(g.ID)
 	f.exec(`CREATE FUNCTION reject_rotation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture'; END; $$;
         CREATE TRIGGER reject_rotation BEFORE UPDATE OF key ON api_keys FOR EACH ROW EXECUTE FUNCTION reject_rotation()`)
 	f.call(owner, "PUT", target, rotate, 500)

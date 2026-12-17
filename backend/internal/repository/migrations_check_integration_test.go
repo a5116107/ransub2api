@@ -50,7 +50,7 @@ func TestMigrationCheckCompleteCombinedSchema(t *testing.T) {
 	require.True(t, indexExists)
 }
 
-func TestMigrationTeamOwnerPauseUpgradeAndRollback(t *testing.T) {
+func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
 	db := newMigrationCheckDatabase(t)
 	ctx := t.Context()
 	const name = "424_team_owner_pause.sql"
@@ -69,12 +69,20 @@ func TestMigrationTeamOwnerPauseUpgradeAndRollback(t *testing.T) {
 	_, err = db.Exec(`WITH u AS (INSERT INTO users(email,password_hash) VALUES ('legacy@example.invalid','fixture') RETURNING id)
  INSERT INTO teams(owner_user_id,name,status,balance) SELECT u.id,s,s,1.00000001 FROM u CROSS JOIN unnest(ARRAY['active','disabled']) AS s`)
 	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO team_members(team_id,user_id,role,quota_used)
+ SELECT id,owner_user_id,'owner',1.00000001 FROM teams;
+ INSERT INTO team_invitations(team_id,inviter_user_id,invite_type,role,token_hash,token_prefix,expires_at,accepted_by,accepted_at,status,used_count)
+ SELECT id,owner_user_id,'link','member',repeat('a',64),'legacy',now(),owner_user_id,now(),'accepted',1 FROM teams WHERE name='active'`)
+	require.NoError(t, err)
 	require.ErrorContains(t, CheckMigrations(ctx, db), name)
 	require.NoError(t, ApplyMigrations(ctx, db))
 	var ok bool
 	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(status=name AND NOT paused_by_owner AND balance=1.00000001) FROM teams`).Scan(&ok))
 	require.True(t, ok)
-	_, err = db.Exec(`UPDATE teams SET status='disabled',paused_by_owner=true WHERE name='active'`)
+	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(quota_period='lifetime' AND cardinality(allowed_group_ids)=0 AND quota_used=1.00000001) FROM team_members`).Scan(&ok))
+	require.True(t, ok)
+	_, err = db.Exec(`UPDATE teams SET status='disabled',paused_by_owner=true WHERE name='active';
+ UPDATE team_members SET quota_period='monthly',quota_limit=2.00000001`)
 	require.NoError(t, err)
 	// Old apply mode keeps new columns and journal rows. Its strict check
 	// still rejects newer history, as required during a binary rollback.
@@ -82,6 +90,10 @@ func TestMigrationTeamOwnerPauseUpgradeAndRollback(t *testing.T) {
 	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s)")
 	require.NoError(t, ApplyMigrations(ctx, db))
 	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(`SELECT count(*)=1 AND bool_and(a.user_id=i.accepted_by AND a.accepted_at=i.accepted_at AND a.member_id IS NULL AND i.quota_period='lifetime' AND i.quota_limit=0 AND cardinality(i.allowed_group_ids)=0) FROM team_invitation_acceptances a JOIN team_invitations i ON i.id=a.invitation_id`).Scan(&ok))
+	require.True(t, ok)
+	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(quota_period='monthly' AND quota_limit=2.00000001 AND quota_used=1.00000001) FROM team_members`).Scan(&ok))
+	require.True(t, ok)
 	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(status='disabled' AND paused_by_owner=(name='active') AND balance=1.00000001) FROM teams`).Scan(&ok))
 	require.True(t, ok)
 }

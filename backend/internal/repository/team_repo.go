@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -58,7 +59,7 @@ const activeTeamMemberCount = `(SELECT count(*) FROM team_members cm JOIN users 
 
 const teamFields = `SELECT t.id,t.name,t.description,t.owner_user_id,t.status,t.paused_by_owner,t.max_members,t.max_api_keys,t.allow_member_key_creation,
  ` + activeTeamMemberCount + `,
- m.role,m.status,m.quota_limit,m.quota_used,t.created_at,t.updated_at,
+ m.role,m.status,m.quota_limit,team_quota_used(m.quota_period,m.quota_month_start,m.quota_used),m.quota_period,m.allowed_group_ids,t.created_at,t.updated_at,
  CASE WHEN p.manage THEN t.balance END,CASE WHEN p.manage THEN t.frozen_balance END,
  CASE WHEN p.manage THEN t.daily_limit_usd::text END,CASE WHEN p.manage THEN t.daily_usage_usd END,CASE WHEN p.manage THEN t.daily_window_start END,
  CASE WHEN p.manage THEN t.monthly_limit_usd::text END,CASE WHEN p.manage THEN t.monthly_usage_usd END,CASE WHEN p.manage THEN t.monthly_window_start END
@@ -69,7 +70,7 @@ const teamFields = `SELECT t.id,t.name,t.description,t.owner_user_id,t.status,t.
 func scanTeamDetail(row rowScanner) (*service.TeamDetail, error) {
 	var d service.TeamDetail
 	err := row.Scan(&d.ID, &d.Name, &d.Description, &d.OwnerUserID, &d.Status, &d.PausedByOwner, &d.MaxMembers, &d.MaxAPIKeys, &d.AllowMemberKeyCreation,
-		&d.MemberCount, &d.MyRole, &d.MyStatus, &d.MyQuotaLimit, &d.MyQuotaUsed, &d.CreatedAt, &d.UpdatedAt, &d.Balance, &d.FrozenBalance,
+		&d.MemberCount, &d.MyRole, &d.MyStatus, &d.MyQuotaLimit, &d.MyQuotaUsed, &d.MyQuotaPeriod, pq.Array(&d.MyAllowedGroupIDs), &d.CreatedAt, &d.UpdatedAt, &d.Balance, &d.FrozenBalance,
 		&d.DailyLimitUSD, &d.DailyUsageUSD, &d.DailyWindowStart, &d.MonthlyLimitUSD, &d.MonthlyUsageUSD, &d.MonthlyWindowStart)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrTeamNotFound
@@ -403,7 +404,9 @@ func lockTeamActor(ctx context.Context, tx *sql.Tx, userID, teamID int64) (strin
 const teamMemberFields = `SELECT m.id,m.team_id,m.user_id,COALESCE(u.username,''),m.role,m.status,m.joined_at,m.created_at,m.updated_at,
  CASE WHEN access.private THEN u.email ELSE '' END,
  CASE WHEN access.private THEN m.quota_limit::text END,
- CASE WHEN access.private THEN m.quota_used::text END,
+ CASE WHEN access.private THEN team_quota_used(m.quota_period,m.quota_month_start,m.quota_used)::text END,
+ CASE WHEN access.private THEN m.quota_period ELSE '' END,
+ CASE WHEN access.private THEN m.allowed_group_ids END,
  CASE WHEN access.private THEN m.invited_by END
  FROM teams t JOIN team_members actor ON actor.team_id=t.id AND actor.user_id=$1 AND actor.status='active' AND actor.deleted_at IS NULL
  JOIN team_members m ON m.team_id=t.id AND m.deleted_at IS NULL
@@ -414,7 +417,7 @@ const teamMemberFields = `SELECT m.id,m.team_id,m.user_id,COALESCE(u.username,''
 
 func scanTeamMember(row rowScanner) (*service.TeamMember, error) {
 	var m service.TeamMember
-	if err := row.Scan(&m.ID, &m.TeamID, &m.UserID, &m.Username, &m.Role, &m.Status, &m.JoinedAt, &m.CreatedAt, &m.UpdatedAt, &m.Email, &m.QuotaLimit, &m.QuotaUsed, &m.InvitedBy); err != nil {
+	if err := row.Scan(&m.ID, &m.TeamID, &m.UserID, &m.Username, &m.Role, &m.Status, &m.JoinedAt, &m.CreatedAt, &m.UpdatedAt, &m.Email, &m.QuotaLimit, &m.QuotaUsed, &m.QuotaPeriod, pq.Array(&m.AllowedGroupIDs), &m.InvitedBy); err != nil {
 		return nil, err
 	}
 	return &m, nil
@@ -447,6 +450,23 @@ func (r *teamRepository) ListMembers(ctx context.Context, userID, teamID int64) 
 		return nil, service.ErrTeamNotFound
 	}
 	return items, nil
+}
+
+func validateTeamGroupList(ctx context.Context, tx *sql.Tx, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT id FROM groups
+ WHERE id=ANY($1::bigint[]) AND status='active' AND deleted_at IS NULL AND subscription_type='standard'
+ ORDER BY id FOR SHARE) eligible`, pq.Array(ids)).Scan(&count)
+	if err != nil {
+		return err
+	}
+	if count != len(ids) {
+		return service.ErrTeamInvalidInput
+	}
+	return nil
 }
 
 func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targetID int64, q service.TeamMemberUpdate) (*service.TeamMember, error) {
@@ -483,10 +503,15 @@ func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targe
 	if q.Status != nil && *q.Status == "active" && currentStatus != "active" && full {
 		return nil, service.ErrTeamMemberLimitReached
 	}
+	if err = validateTeamGroupList(ctx, tx, q.AllowedGroupIDs); err != nil {
+		return nil, err
+	}
 	_, err = tx.ExecContext(ctx, `UPDATE team_members SET quota_limit=COALESCE($3,quota_limit),
  role=COALESCE($4,role),status=COALESCE($5,status),
- quota_used=CASE WHEN $6 THEN 0 ELSE quota_used END,updated_at=statement_timestamp()
- WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL`, teamID, targetID, q.Limit, q.Role, q.Status, q.ResetQuota)
+ quota_used=CASE WHEN $6 THEN 0 WHEN $7::text<>quota_period THEN team_quota_used(quota_period,quota_month_start,quota_used) ELSE quota_used END,
+ quota_month_start=CASE WHEN $6 OR $7<>quota_period THEN team_current_month() ELSE quota_month_start END,
+ quota_period=COALESCE($7,quota_period),allowed_group_ids=COALESCE($8::bigint[],allowed_group_ids),updated_at=statement_timestamp()
+ WHERE team_id=$1 AND user_id=$2 AND deleted_at IS NULL`, teamID, targetID, q.Limit, q.Role, q.Status, q.ResetQuota, q.QuotaPeriod, pq.Array(q.AllowedGroupIDs))
 	if err != nil {
 		return nil, err
 	}

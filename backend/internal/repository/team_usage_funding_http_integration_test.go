@@ -282,6 +282,17 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 
 			extra := &service.Group{Name: "team-extra", Platform: tc.platform, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
 			require.NoError(t, groups.Create(ctx, extra))
+			policy := func(id int64) {
+				t.Helper()
+				workspace.call(owner, "PATCH", fmt.Sprintf("%s/members/%d", path, userID), fmt.Sprintf(`{"quota_period":"monthly","allowed_group_ids":[%d]}`, id), 200)
+			}
+			policy(extra.ID)
+			reqLimit, stop = context.WithTimeout(ctx, 4*time.Second)
+			out = do(reqLimit, http.MethodPost, tc.path, tc.payload, stored.Key)
+			stop()
+			require.Equal(t, http.StatusForbidden, out.Code, out.Body.String())
+			require.Zero(t, calls.Load(), "member policy must stop new reservations behind a warm cache")
+			policy(group.ID)
 			exec("INSERT INTO api_key_groups(api_key_id,group_id) VALUES($1,$2)", keyID, extra.ID)
 			reqLimit, stop = context.WithTimeout(ctx, 4*time.Second)
 			out = do(reqLimit, http.MethodPost, tc.path, tc.payload, stored.Key)
@@ -331,6 +342,7 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 				calls.Store(0)
 			}
 
+			exec(`UPDATE team_members SET quota_period='monthly',quota_limit=1,quota_used=1,quota_month_start=team_current_month()-interval '1 month' WHERE team_id=$1`, team)
 			// Exercise both sides of the durable handoff, before staging and
 			// after staging but before the canonical usage insert commits.
 			if tc.faultTable != "" {
@@ -359,6 +371,11 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, out.Code, out.Body.String())
 			require.Contains(t, out.Body.String(), "team balance")
 			require.EqualValues(t, 1, calls.Load())
+			// Tightening access stops new spend without cancelling the existing reservation.
+			policy(extra.ID)
+			var priorMonth bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_month_start<team_current_month() AND quota_used=1 FROM team_members WHERE team_id=$1 AND user_id=$2`, team, userID).Scan(&priorMonth))
+			require.True(t, priorMonth, "group edits must not roll the period before settlement")
 			newRate := 9.0
 			require.NoError(t, rates.SyncUserGroupRates(ctx, userID, map[int64]*float64{group.ID: &newRate}))
 			pass()
@@ -431,6 +448,9 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			  JOIN teams t ON t.id=k.team_id JOIN team_members m ON m.team_id=t.id AND m.user_id=u.id
 			  WHERE l.request_id=$1 AND l.api_key_id=$2`, eventID, keyID).Scan(&personal, &balance, &cost, &member, &keyQuota, &keyWindow, &teamDay, &savedGroup, &savedAccount, &payer, &upstreamID))
 			require.Zero(t, personal)
+			var currentMonth bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_month_start=team_current_month() FROM team_members WHERE team_id=$1 AND user_id=$2`, team, userID).Scan(&currentMonth))
+			require.True(t, currentMonth)
 			require.Equal(t, service.QuantizeUsageBillingAmount(.02-tc.wantCost), balance)
 			require.Equal(t, []float64{tc.wantCost, tc.wantCost, tc.wantCost, tc.wantCost, tc.wantCost}, []float64{cost, member, keyQuota, keyWindow, teamDay})
 			require.Equal(t, []int64{group.ID, account.ID, team}, []int64{savedGroup, savedAccount, payer})
