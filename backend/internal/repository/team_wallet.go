@@ -267,7 +267,7 @@ func (r *teamRepository) DissolveTeam(ctx context.Context, actor *service.User, 
 		return nil, err
 	}
 	// Include former members with keys and the owner even without a team key.
-	err = tx.QueryRowContext(ctx, `UPDATE teams SET status='disabled',deleted_at=statement_timestamp(),updated_at=statement_timestamp()
+	err = tx.QueryRowContext(ctx, `UPDATE teams SET status='disabled',paused_by_owner=false,deleted_at=statement_timestamp(),updated_at=statement_timestamp()
  WHERE id=$1 AND balance=0 AND deleted_at IS NULL
  RETURNING ARRAY(SELECT user_id FROM api_keys WHERE team_id=$1 AND deleted_at IS NULL UNION SELECT $2::bigint)`, teamID, actor.ID).Scan(pq.Array(&result.InvalidateUserIDs))
 	if err != nil {

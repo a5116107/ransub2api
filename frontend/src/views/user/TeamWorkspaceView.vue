@@ -2,7 +2,7 @@
   <div class="space-y-4" :aria-busy="busy">
     <section class="card space-y-3 break-all p-5">
       <h2 class="font-semibold">#{{ team.id }} · {{ team.name }}</h2>
-      <p>{{ label(`role.${team.my_role}`) }} · {{ label(`status.${team.status}`) }} · {{ label('members') }} {{ team.member_count }}/{{ team.max_members }}</p>
+      <p>{{ label(`role.${team.my_role}`) }} · {{ label(`status.${teamStatus(team)}`) }} · {{ label('members') }} {{ team.member_count }}/{{ team.max_members }}</p>
       <p v-if="team.description">{{ team.description }}</p>
       <details v-if="canEdit">
         <summary class="cursor-pointer">{{ t('common.edit') }}</summary>
@@ -29,11 +29,14 @@
           <p class="text-sm sm:col-span-2">{{ label('budgetHint') }}</p>
           <div class="flex flex-wrap gap-2 sm:col-span-2">
             <button class="btn btn-primary" data-testid="save-budget" :disabled="busy || !budgetPatch">{{ t('common.save') }}</button>
-            <button type="button" class="btn btn-secondary" data-testid="disable-team" :disabled="busy" @click="disabling = true">{{ label('disableTeam') }}</button>
+            <button v-if="canPause" type="button" class="btn btn-secondary" data-testid="pause-team" :disabled="busy" @click="pendingStatus = 'disabled'">{{ label('pauseTeam') }}</button>
           </div>
         </form>
-        <ConfirmDialog v-if="disabling" :show="true" :title="`${label('disableTeam')} · #${team.id}`" :message="label('disableHint')" danger @cancel="disabling = false" @confirm="disableTeam" />
       </details>
+      <button v-if="canResume" class="btn btn-secondary" data-testid="resume-team" :disabled="busy" @click="pendingStatus = 'active'">{{ label('resumeTeam') }}</button>
+      <ConfirmDialog v-if="pendingStatus" :show="true" :title="`${label(pendingStatus === 'active' ? 'resumeTeam' : 'pauseTeam')} · #${team.id}`"
+        :message="label(pendingStatus === 'active' ? 'resumeHint' : 'pauseHint')" :danger="pendingStatus === 'disabled'"
+        @cancel="pendingStatus = null" @confirm="confirmStatus" />
     </section>
     <section class="card space-y-3 p-5">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -143,7 +146,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import TeamUsage from './TeamUsage.vue'
 import TeamKeys from './TeamKeys.vue'
 import TeamWallet from './TeamWallet.vue'
-import { teamsAPI as api, teamAmount, type MemberPatch, type TeamPatch, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole } from '@/api/teams'
+import { teamsAPI as api, teamAmount, teamStatus, type MemberPatch, type TeamPatch, validInvitationToken, invitationPageSize, type Team, type TeamMember, type TeamProfile, type NewInvitation, type InviteRole } from '@/api/teams'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 
@@ -256,7 +259,9 @@ function confirmMember() {
   }
   updateMember(person, patches[action])
 }
-const disabling = ref(false)
+const canPause = computed(() => owner.value && canEdit.value && props.team.paused_by_owner === false)
+const canResume = computed(() => owner.value && teamStatus(props.team) === 'ownerPaused')
+const pendingStatus = ref<Team['status'] | null>(null)
 const capacities = ['max_members', 'max_api_keys'] as const
 const capacity = reactive({ max_members: props.team.max_members, max_api_keys: props.team.max_api_keys })
 const periods = ['daily_limit_usd', 'monthly_limit_usd'] as const
@@ -279,20 +284,23 @@ const budgetPatch = computed(() => {
 function saveBudget() {
   if (owner.value && budgetPatch.value) updateProfile(budgetPatch.value)
 }
-function disableTeam() {
-  disabling.value = false
-  if (owner.value) updateProfile({ status: 'disabled' })
+function confirmStatus() {
+  const status = pendingStatus.value
+  pendingStatus.value = null
+  if (status) updateProfile({ status })
 }
 function save() {
   if (draft.name && Object.keys(changes.value).length) updateProfile(changes.value)
 }
 function updateProfile(patch: TeamPatch) {
-  if (!canEdit.value) return
+  if (patch.status === 'active' ? !canResume.value : !canEdit.value) return
+  if (patch.status === 'disabled' && !canPause.value) return
   void run(async () => {
     const saved = await api.updateTeam(props.team.id, patch)
     if (!active) return
     ensure(saved?.id === props.team.id && saved.owner_user_id === props.team.owner_user_id && saved.my_role === props.team.my_role
       && Object.entries(patch).every(([key, value]) => {
+        if (key === 'status') return saved.status === value && saved.paused_by_owner === (value === 'disabled')
         if (key === 'clear_daily_limit') return saved.daily_limit_usd == null
         if (key === 'clear_monthly_limit') return saved.monthly_limit_usd == null
         if (key === 'daily_limit_usd' || key === 'monthly_limit_usd') return teamAmount(saved[key]) === value

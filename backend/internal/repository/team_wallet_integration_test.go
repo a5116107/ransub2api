@@ -319,7 +319,7 @@ func TestTeamDissolveHTTP(t *testing.T) {
 	_, err = keys.GetAuthCache(ctx, cacheKey)
 	require.NoError(t, err)
 	f.exec(`ALTER TABLE teams DROP CONSTRAINT test_no_dissolve`)
-	f.exec(`UPDATE teams SET status='disabled' WHERE id=$1`, f.TeamID)
+	f.call(owner, "PATCH", path, `{"status":"disabled"}`, 200)
 	raw := dissolve(200)
 	var result struct {
 		Data service.TeamDissolveResult `json:"data"`
@@ -342,7 +342,7 @@ func TestTeamDissolveHTTP(t *testing.T) {
 	})
 	_, err = store.ReserveTeamUsageFunding(ctx, service.TeamUsageFundingScope{TeamID: f.TeamID, UserID: f.UserID, APIKeyID: f.KeyID, GroupID: 1, LeaseID: uuid.NewString()}, 0)
 	require.ErrorIs(t, err, service.ErrTeamFundingForbidden)
-	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT t.deleted_at IS NOT NULL AND t.status='disabled' AND t.balance=0 AND u.balance=10
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT t.deleted_at IS NOT NULL AND t.status='disabled' AND NOT t.paused_by_owner AND t.balance=0 AND u.balance=10
  AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id)=3
  AND EXISTS(SELECT 1 FROM team_wallet_ledger WHERE team_id=t.id AND action='withdraw' AND actor_user_id=u.id AND amount=-2.00000001 AND team_balance_after=0 AND user_balance_after=10 AND ref_id LIKE 'dissolve:'||t.id||':%')
  AND (SELECT count(*) FROM api_keys WHERE team_id=t.id AND status='disabled')=2

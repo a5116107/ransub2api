@@ -42,6 +42,7 @@ type TeamDetail struct {
 	Description            string       `json:"description"`
 	OwnerUserID            int64        `json:"owner_user_id"`
 	Status                 string       `json:"status"`
+	PausedByOwner          bool         `json:"paused_by_owner"`
 	MaxMembers             int          `json:"max_members"`
 	MaxAPIKeys             int          `json:"max_api_keys"`
 	AllowMemberKeyCreation bool         `json:"allow_member_key_creation"`

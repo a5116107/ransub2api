@@ -5,6 +5,7 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -267,6 +268,17 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, out.Code, out.Body.String())
 			require.Zero(t, calls.Load(), "membership changes must be checked behind warm auth")
 			exec("UPDATE team_members SET status='active' WHERE team_id=$1", team)
+
+			workspace := teamHTTPFixtureFor(t, f)
+			owner := workspace.token(userID)
+			path := fmt.Sprintf("/%d", team)
+			workspace.call(owner, "PATCH", path, `{"status":"disabled"}`, 200)
+			reqLimit, stop = context.WithTimeout(ctx, 4*time.Second)
+			out = do(reqLimit, http.MethodPost, tc.path, tc.payload, stored.Key)
+			stop()
+			require.Equal(t, http.StatusForbidden, out.Code, out.Body.String())
+			require.Zero(t, calls.Load(), "pause must stop requests behind a warm cache")
+			workspace.call(owner, "PATCH", path, `{"status":"active"}`, 200)
 
 			extra := &service.Group{Name: "team-extra", Platform: tc.platform, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
 			require.NoError(t, groups.Create(ctx, extra))

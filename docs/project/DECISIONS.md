@@ -8200,3 +8200,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 写入会改变包含已应用校验和的指纹。原手动路径误报失败，原恢复路径又会放过末节点的指纹差异。合并两条写入路径，写前核对原计划，写后用新指纹逐节点验证。差异阻止准备、排空和新任务，恢复时先只读复核，再刷新启动清单，全程只执行一次迁移。程序回退不撤销表结构。移除重复的主节点判断、不可达分支和旧提示。
 - 离线 Linux `python3 -B -m unittest discover` 76 项 0.686 秒，包含 Unix 套接字超时决策旧轮次 409、当前轮 200、重复 409。四文件 Ruff F 通过。Go 非规范任务 ID 曾被转发得到 202，现 400 且零转发。`go test -race -p 2 -tags unit -count=1 ./internal/handler/admin ./internal/server/routes -run '^Test(LoadBalancer|ManagedSite)'` 分别 1.260、1.212 秒通过，覆盖真实路由 401/403/503 及 Unix 套接字。两包 vet 过。
 - Vue 初测 5 项失败，修复后 Vitest 24 项全过，六文件 ESLint 零告警，vue-tsc 过。Edge 1366/375 像素真实页面组件、对话框和 API 客户端，外壳与 HTTP 数据隔离。键盘切页、超时边界、预演换单、重新提交、过期强制决策与继续等待通过，每轮两次预期写请求、外部请求和控制台错误均为零。节点动作由隔离夹具提供。生产单机无已登记多节点，本次未排空、迁移或发布。真实演练待运维提供隔离站点及可回退数据，PR #19 待独立审核。
+
+### 2026-12-17 U7–10 所有者暂停与平台停用
+- 整合 `bad1edee8` 的 424 原文件。原实现所有者恢复一律 403，列表没有暂停来源。现沿现有团队和成员行锁复核角色，只有当前所有者可单独恢复主动暂停。拒绝伪造来源、混合改预算、管理员操作及平台接管后重放。解散清除标记。在途预留保留，恢复不改密钥本身。旧节点缺字段时前端隐藏两项操作。
+- 隔离 PG/Redis，`go test -race -p 2 -tags unit,integration ./internal/repository -count=1` 先复现两项失败，修复后迁移、团队管理、暂停及解散五项 29.429s 通过。迁移前两条新旧状态各保留 1.00000001，旧迁移器 apply 回退保留新增列和历史，validate 拒绝未知文件，复升后平台锁和暂停仍可区分。扩大到 `^Test(Team.*|MigrationCheckPostgresMixedUpstreamHistory|MigrationsRunner_IsIdempotent_AndSchemaIsUpToDate)$` 160.440s 通过，含八条文本链路暖缓存暂停 403、零发出和恢复结算。`go vet -p 2 -tags unit,integration ./internal/repository` 通过。
+- TeamsView 首轮五项失败，修复后 61/61。词条 3/3、六文件 ESLint 及 vue-tsc 通过。Edge 中文 375 和英文 1366，真实 Vue、路由、确认框和 HTTP 客户端，使用隔离身份、外壳和接口数据。修正夹具预扫描后两轮 Esc 取消、暂停、恢复、平台锁均过，各两次写入，外部请求和浏览器错误均零。未变更生产。425–428 及独立审核仍待完成。

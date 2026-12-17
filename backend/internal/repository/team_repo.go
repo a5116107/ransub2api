@@ -56,7 +56,7 @@ func (r *teamRepository) begin(ctx context.Context, userID int64) (*sql.Tx, erro
 
 const activeTeamMemberCount = `(SELECT count(*) FROM team_members cm JOIN users cu ON cu.id=cm.user_id AND cu.deleted_at IS NULL AND cu.subsite_id IS NULL WHERE cm.team_id=t.id AND cm.status='active' AND cm.deleted_at IS NULL)`
 
-const teamFields = `SELECT t.id,t.name,t.description,t.owner_user_id,t.status,t.max_members,t.max_api_keys,t.allow_member_key_creation,
+const teamFields = `SELECT t.id,t.name,t.description,t.owner_user_id,t.status,t.paused_by_owner,t.max_members,t.max_api_keys,t.allow_member_key_creation,
  ` + activeTeamMemberCount + `,
  m.role,m.status,m.quota_limit,m.quota_used,t.created_at,t.updated_at,
  CASE WHEN p.manage THEN t.balance END,CASE WHEN p.manage THEN t.frozen_balance END,
@@ -68,7 +68,7 @@ const teamFields = `SELECT t.id,t.name,t.description,t.owner_user_id,t.status,t.
 
 func scanTeamDetail(row rowScanner) (*service.TeamDetail, error) {
 	var d service.TeamDetail
-	err := row.Scan(&d.ID, &d.Name, &d.Description, &d.OwnerUserID, &d.Status, &d.MaxMembers, &d.MaxAPIKeys, &d.AllowMemberKeyCreation,
+	err := row.Scan(&d.ID, &d.Name, &d.Description, &d.OwnerUserID, &d.Status, &d.PausedByOwner, &d.MaxMembers, &d.MaxAPIKeys, &d.AllowMemberKeyCreation,
 		&d.MemberCount, &d.MyRole, &d.MyStatus, &d.MyQuotaLimit, &d.MyQuotaUsed, &d.CreatedAt, &d.UpdatedAt, &d.Balance, &d.FrozenBalance,
 		&d.DailyLimitUSD, &d.DailyUsageUSD, &d.DailyWindowStart, &d.MonthlyLimitUSD, &d.MonthlyUsageUSD, &d.MonthlyWindowStart)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -180,15 +180,20 @@ func (r *teamRepository) UpdateTeam(ctx context.Context, userID, teamID int64, s
 	if err != nil {
 		return nil, err
 	}
+	// A disabled team accepts only a standalone resume from its current
+	// owner. A repeated pause must never claim a platform lock.
+	resumeOnly := role == "owner" && s.Status != nil && *s.Status == "active" && s == (service.TeamSettings{Status: s.Status})
 	res, err := tx.ExecContext(ctx, `UPDATE teams SET name=COALESCE($2,name),description=COALESCE($3,description),
  max_members=COALESCE($4,max_members), max_api_keys=COALESCE($5,max_api_keys),
  allow_member_key_creation=COALESCE($6,allow_member_key_creation),status=COALESCE($7,status),
+ paused_by_owner=COALESCE($7::varchar='disabled',false),
  daily_limit_usd=CASE WHEN $8 THEN NULL ELSE COALESCE($9,daily_limit_usd) END,
  monthly_limit_usd=CASE WHEN $10 THEN NULL ELSE COALESCE($11,monthly_limit_usd) END,updated_at=statement_timestamp()
- WHERE id=$1 AND status='active' AND ($12 OR ($7::varchar IS NULL AND COALESCE($4,max_members)=max_members AND COALESCE($5,max_api_keys)=max_api_keys
+ WHERE id=$1 AND ((status='disabled' AND paused_by_owner AND $13) OR
+ (status='active' AND ($12 OR ($7::varchar IS NULL AND COALESCE($4,max_members)=max_members AND COALESCE($5,max_api_keys)=max_api_keys
  AND (CASE WHEN $8 THEN NULL ELSE COALESCE($9,daily_limit_usd) END) IS NOT DISTINCT FROM daily_limit_usd
- AND (CASE WHEN $10 THEN NULL ELSE COALESCE($11,monthly_limit_usd) END) IS NOT DISTINCT FROM monthly_limit_usd))`,
-		teamID, s.Name, s.Description, s.MaxMembers, s.MaxAPIKeys, s.AllowMemberKeyCreation, s.Status, s.ClearDailyLimit, s.DailyLimitUSD, s.ClearMonthlyLimit, s.MonthlyLimitUSD, role == "owner")
+ AND (CASE WHEN $10 THEN NULL ELSE COALESCE($11,monthly_limit_usd) END) IS NOT DISTINCT FROM monthly_limit_usd))))`,
+		teamID, s.Name, s.Description, s.MaxMembers, s.MaxAPIKeys, s.AllowMemberKeyCreation, s.Status, s.ClearDailyLimit, s.DailyLimitUSD, s.ClearMonthlyLimit, s.MonthlyLimitUSD, role == "owner", resumeOnly)
 	if err != nil {
 		return nil, err
 	}

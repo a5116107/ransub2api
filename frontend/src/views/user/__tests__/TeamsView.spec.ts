@@ -25,7 +25,7 @@ vi.mock('@/components/common/ConfirmDialog.vue', () => ({ default: {
   props: ['message'], template: `<div>{{ message }}<button data-testid="confirm" @click="$emit('confirm')" /><button data-testid="cancel" @click="$emit('cancel')" /></div>`,
 } }))
 const token = `tinv_${'a'.repeat(48)}`
-const team = { id: 9, max_members: 20, max_api_keys: 50, name: 'East', description: 'Design', status: 'active', owner_user_id: 2, my_role: 'owner', my_status: 'active', allow_member_key_creation: false }
+const team = { id: 9, max_members: 20, max_api_keys: 50, name: 'East', description: 'Design', status: 'active', paused_by_owner: false, owner_user_id: 2, my_role: 'owner', my_status: 'active', allow_member_key_creation: false }
 const member = { team_id: 9, user_id: 2, role: 'owner', username: 'Local', status: 'active' }
 const invite = { id: 7, invitee_user_id: 2, role: 'member', invite_type: 'direct', team_id: 9, team_name: 'East', status: 'pending', expires_at: '2027-01-01T00:00:00Z' }
 const email = { ...invite, id: 8, invitee_user_id: undefined, invitee_email: 'local@example.invalid' }
@@ -484,9 +484,65 @@ describe('team wallet, ownership and keys', () => {
     await submit('save-budget')
     expect(api.patch).toHaveBeenCalledWith('/teams/9', { max_api_keys: 5, clear_daily_limit: true, monthly_limit_usd: updated.monthly_limit_usd }, { transformResponse: readLedger })
     expect(app.showSuccess).toHaveBeenCalledOnce()
-    await click('disable-team')
+    await click('pause-team')
     await click('cancel')
     expect(api.patch).toHaveBeenCalledOnce()
+  })
+  it('confirms pause and resume separately and reloads the available actions', async () => {
+    const { click, has, view } = await render('/teams/9')
+    await click('pause-team')
+    expect(api.patch).not.toHaveBeenCalled()
+    const paused = { ...team, status: 'disabled', paused_by_owner: true }
+    data['/teams/9'] = paused
+    api.patch.mockResolvedValueOnce({ data: paused })
+    await click('confirm')
+    expect(api.patch).toHaveBeenLastCalledWith('/teams/9', { status: 'disabled' }, { transformResponse: readLedger })
+    expect(view.text()).toContain('teams.status.ownerPaused')
+    expect(has('budgets') || has('load-keys') || has('edit-name')).toBe(false)
+    await click('resume-team')
+    await click('cancel')
+    expect(api.patch).toHaveBeenCalledOnce()
+    await click('resume-team')
+    data['/teams/9'] = team
+    api.patch.mockResolvedValueOnce({ data: team })
+    await click('confirm')
+    expect(api.patch).toHaveBeenLastCalledWith('/teams/9', { status: 'active' }, { transformResponse: readLedger })
+    expect(app.showSuccess).toHaveBeenCalledTimes(2)
+    expect(has('pause-team')).toBe(true)
+    expect(has('resume-team')).toBe(false)
+  })
+  it.each([false, undefined, 'true'])('does not offer recovery without an explicit owner pause (%s)', async flag => {
+    data['/teams/9'] = { ...team, status: 'disabled', paused_by_owner: flag }
+    const { has } = await render('/teams/9')
+    expect(has('resume-team') || has('pause-team')).toBe(false)
+  })
+  it('does not offer a reversible pause on older nodes', async () => {
+    data['/teams/9'] = { ...team, paused_by_owner: undefined }
+    const { has } = await render('/teams/9')
+    expect(has('pause-team')).toBe(false)
+    expect(has('budgets')).toBe(true)
+  })
+  it('shows the owner pause in the list but prevents administrators from resuming', async () => {
+    const paused = { ...team, my_role: 'admin', owner_user_id: 7, status: 'disabled', paused_by_owner: true }
+    data['/teams'] = { items: [paused] }
+    data['/teams/9'] = paused
+    data['/teams/9/members'] = { items: [{ ...member, role: 'admin' }, { ...peer, role: 'owner' }] }
+    const { get, has, router } = await render()
+    expect(get('team-9').text()).toContain('teams.status.ownerPaused')
+    await router.push('/teams/9')
+    await flushPromises()
+    expect(has('resume-team')).toBe(false)
+    expect(has('ledger')).toBe(true)
+  })
+  it.each([true, false])('rejects inconsistent pause receipts (resume=%s)', async resume => {
+    const paused = { ...team, status: 'disabled', paused_by_owner: true }
+    data['/teams/9'] = resume ? paused : team
+    const { click, view } = await render('/teams/9')
+    await click(resume ? 'resume-team' : 'pause-team')
+    api.patch.mockResolvedValueOnce({ data: { ...(resume ? team : paused), paused_by_owner: resume } })
+    await click('confirm')
+    expect(app.showSuccess).not.toHaveBeenCalled()
+    expect(view.text()).toContain('teams.unconfirmed')
   })
   it('limits handover to active peers, verifies the new owner and reloads permissions', async () => {
     data['/teams/9/members'] = { items: [member, peer, { ...peer, user_id: 8, status: 'suspended' }] }

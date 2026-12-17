@@ -402,7 +402,7 @@ func TestTeamManagementHTTP(t *testing.T) {
 	call(owner, "PATCH", funded, `{"status":"disabled"}`, 200)
 	call(thirdToken, "POST", action(disabledInvite, "accept"), "", 400)
 	require.Contains(t, call(thirdToken, "GET", "/invitations/mine", "", 200), `"items":[]`)
-	call(owner, "PATCH", funded, `{"status":"active"}`, 403)
+	call(owner, "PATCH", funded, `{"status":"active","max_members":5}`, 403)
 	call(owner, "PATCH", quotaPath, `{"quota_limit":5}`, 403)
 	var remaining int
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT count(*) FROM team_request_leases WHERE team_id=$1`, f.TeamID).Scan(&remaining))
@@ -411,6 +411,11 @@ func TestTeamManagementHTTP(t *testing.T) {
 	require.NoError(t, store.ReleaseTeamUsageFunding(ctx, second))
 	_, err = store.ReserveTeamUsageFunding(ctx, second, .01)
 	require.ErrorIs(t, err, service.ErrTeamFundingForbidden)
+	require.Contains(t, call(owner, "PATCH", funded, `{"status":"active"}`, 200), `"paused_by_owner":false`)
+	second.LeaseID = uuid.NewString()
+	_, err = store.ReserveTeamUsageFunding(ctx, second, .01)
+	require.NoError(t, err)
+	require.NoError(t, store.ReleaseTeamUsageFunding(ctx, second))
 	// One slot left. Both writers must count after acquiring the ownership lock.
 	exec(`INSERT INTO teams(owner_user_id,name) SELECT $1,'existing' FROM generate_series(1,7)`, f.UserID)
 	results := make(chan error, 2)
@@ -430,6 +435,35 @@ func TestTeamManagementHTTP(t *testing.T) {
 	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
 	call(owner, "GET", "", "", 403)
 	call(owner, "PATCH", path, `{"name":"off"}`, 403)
+}
+
+func TestTeamOwnerPauseHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	require.NoError(t, repository.NewSettingRepository(f.Client).Set(t.Context(), "teams_enabled", "true"))
+	owner := f.token(f.UserID)
+	adminID := f.newUser("pause-admin@example.invalid")
+	f.exec(`INSERT INTO team_members(team_id,user_id,role) VALUES($1,$2,'admin')`, f.TeamID, adminID)
+	admin := f.token(adminID)
+	path := fmt.Sprintf("/%d", f.TeamID)
+	const pause, resume = `{"status":"disabled"}`, `{"status":"active"}`
+	f.call(admin, "PATCH", path, pause, 403)
+	f.call(owner, "PATCH", path, `{"paused_by_owner":true}`, 400)
+	require.Contains(t, f.call(owner, "PATCH", path, pause, 200), `"paused_by_owner":true`)
+	require.Contains(t, f.call(admin, "GET", "", "", 200), `"paused_by_owner":true`)
+	f.call(admin, "PATCH", path, resume, 403)
+	f.call(owner, "PATCH", path, `{"name":"hidden"}`, 403)
+	f.call(owner, "PATCH", path, `{"status":"active","clear_monthly_limit":true}`, 403)
+	require.Contains(t, f.call(owner, "PATCH", path, resume, 200), `"paused_by_owner":false`)
+	// A platform lock supersedes the owner's earlier snapshot. Repeating a
+	// pause or posting a forged flag must not turn it into a reversible one.
+	f.call(owner, "PATCH", path, pause, 200)
+	f.exec(`UPDATE teams SET status='disabled',paused_by_owner=false WHERE id=$1`, f.TeamID)
+	f.call(owner, "PATCH", path, resume, 403)
+	f.call(owner, "PATCH", path, pause, 403)
+	f.call(owner, "PATCH", path, `{"status":"active","paused_by_owner":true}`, 400)
+	locked := f.call(owner, "GET", path, "", 200)
+	require.Contains(t, locked, `"status":"disabled"`)
+	require.Contains(t, locked, `"paused_by_owner":false`)
 }
 
 func TestTeamInvitationHTTP(t *testing.T) {

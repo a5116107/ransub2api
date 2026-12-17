@@ -14,6 +14,7 @@ export interface Team extends TeamProfile {
   my_role: 'owner' | InviteRole
   my_status: string
   status: 'active' | 'disabled'
+  paused_by_owner?: boolean
   member_count: number
   max_members: number
   max_api_keys: number
@@ -25,7 +26,7 @@ export interface Team extends TeamProfile {
 export type TeamPatch = Partial<TeamProfile & Pick<Team, 'max_members' | 'max_api_keys' | 'daily_limit_usd' | 'monthly_limit_usd'>> & {
   clear_daily_limit?: boolean
   clear_monthly_limit?: boolean
-  status?: 'disabled'
+  status?: Team['status']
 }
 export interface TeamMember {
   team_id: number
@@ -156,6 +157,10 @@ export interface NewInvitation {
   invitee_email?: string
   expires_in_hours: number
   max_uses: number
+}
+
+export function teamStatus(team: Team) {
+  return team.status === 'disabled' && team.paused_by_owner === true ? 'ownerPaused' : team.status
 }
 
 export function validInvitationToken(value: unknown): value is string {

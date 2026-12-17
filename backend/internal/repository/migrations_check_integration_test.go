@@ -50,6 +50,42 @@ func TestMigrationCheckCompleteCombinedSchema(t *testing.T) {
 	require.True(t, indexExists)
 }
 
+func TestMigrationTeamOwnerPauseUpgradeAndRollback(t *testing.T) {
+	db := newMigrationCheckDatabase(t)
+	ctx := t.Context()
+	const name = "424_team_owner_pause.sql"
+	legacy := fstest.MapFS{}
+	files, err := migrations.FS.ReadDir(".")
+	require.NoError(t, err)
+	for _, file := range files {
+		if file.Name() >= name || !strings.HasSuffix(file.Name(), ".sql") {
+			continue
+		}
+		data, err := migrations.FS.ReadFile(file.Name())
+		require.NoError(t, err)
+		legacy[file.Name()] = &fstest.MapFile{Data: data}
+	}
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	_, err = db.Exec(`WITH u AS (INSERT INTO users(email,password_hash) VALUES ('legacy@example.invalid','fixture') RETURNING id)
+ INSERT INTO teams(owner_user_id,name,status,balance) SELECT u.id,s,s,1.00000001 FROM u CROSS JOIN unnest(ARRAY['active','disabled']) AS s`)
+	require.NoError(t, err)
+	require.ErrorContains(t, CheckMigrations(ctx, db), name)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	var ok bool
+	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(status=name AND NOT paused_by_owner AND balance=1.00000001) FROM teams`).Scan(&ok))
+	require.True(t, ok)
+	_, err = db.Exec(`UPDATE teams SET status='disabled',paused_by_owner=true WHERE name='active'`)
+	require.NoError(t, err)
+	// Old apply mode keeps new columns and journal rows. Its strict check
+	// still rejects newer history, as required during a binary rollback.
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s)")
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(status='disabled' AND paused_by_owner=(name='active') AND balance=1.00000001) FROM teams`).Scan(&ok))
+	require.True(t, ok)
+}
+
 func TestMigrationCheckPostgresReadOnlyAndRecovery(t *testing.T) {
 	db := newMigrationCheckDatabase(t)
 	ctx := context.Background()

@@ -18,7 +18,7 @@
           <RouterLink v-for="row in home.teams" :key="row.id" class="card min-w-0 space-y-2 break-all p-5"
             :data-testid="`team-${row.id}`" :to="`/teams/${row.id}`">
             <h2 class="font-semibold">#{{ row.id }} · {{ row.name }}</h2>
-            <p>{{ label(`role.${row.my_role}`) }} · {{ label(`status.${row.status}`) }} · {{ label('members') }} {{ row.member_count }}/{{ row.max_members }}</p>
+            <p>{{ label(`role.${row.my_role}`) }} · {{ label(`status.${teamStatus(row)}`) }} · {{ label('members') }} {{ row.member_count }}/{{ row.max_members }}</p>
             <p>{{ row.description }}</p>
           </RouterLink>
         </section>
@@ -56,7 +56,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TeamWorkspaceView from './TeamWorkspaceView.vue'
-import { teamsAPI as api, validInvitationToken, type Invitation, type InvitationPreview, type Team, type TeamMember } from '@/api/teams'
+import { teamsAPI as api, teamStatus, validInvitationToken, type Invitation, type InvitationPreview, type Team, type TeamMember } from '@/api/teams'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorMessage } from '@/utils/apiError'
