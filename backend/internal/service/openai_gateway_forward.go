@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // normalizeOpenAIResponsesNamespaces keeps initial routing and a late WS-to-HTTP
@@ -289,7 +290,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if normalized {
 		body = normalizedBody
 	}
-	legacyIngressBody, legacyIngressChanged, legacyIngressErr := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)
+	var legacyMaxOutputTokens int
+	floor := configuredMinOutputTokens(s.cfg)
+	legacyIngressBody, legacyIngressChanged, legacyIngressErr := normalizeResponsesLegacyIngress(body, legacyResponsesIngressOptions{
+		minOutputTokens:         floor,
+		originalMaxOutputTokens: &legacyMaxOutputTokens,
+	})
 	if legacyIngressErr != nil {
 		return nil, legacyIngressErr
 	}
@@ -443,6 +449,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// Responses 客户端 × Anthropic 上游：转成 Anthropic 请求走原生端点。不能落到
 		// raw-CC 分支——其 URL 构造会把 anthropic base 当 CC base 用。
 		// 账号映射未命中时以去除首尾空白的请求模型兜底，计费名与上游模型名一致。
+		// Restore only the Chat limit raised above. Native input and later caps win.
+		if legacyMaxOutputTokens > 0 && gjson.GetBytes(body, "max_output_tokens").Int() == int64(floor) {
+			body, err = sjson.SetBytes(body, "max_output_tokens", legacyMaxOutputTokens)
+			if err != nil {
+				return nil, fmt.Errorf("restore legacy Responses token limit: %w", err)
+			}
+		}
 		return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, reqModel)
 	case APIProtocolChatCompletions:
 		return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body, startTime)

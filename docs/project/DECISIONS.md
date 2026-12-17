@@ -8292,3 +8292,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - `1ae6054db` Linux amd64 构建 `vcs.modified=false`，SHA-256 `0c5a579fab2239e806b51695e34d9c8737f7f81b07684b2234e33a675067f92e`。以 `.9` 为基线，沿用 `local-rehearse --video-recovery --l1-peer candidate`。标准 520→554，混合 524→558，回退读写和复升均通过。混合场景沿用前轮的四个扩展选项和固定截止时间，固定与滚动窗共四次 7/7。账务三表保持 47/46/46。两个接管节点仅执行一次退款，窗口用量为 3/3/4，旧缓存已清除。两轮回收 10/10 和 14/14，已移除本次构建目录。生产未改动。
 - `H:/Root/DevCache/evidence/` 下 `sub2api-r3-receipt-standard-1ae6054db-20261218.json` SHA-256 `85864953a1482fd74c7204f0dba7712f8a021c568e193fdc106b824b8d6c6b8c`，`sub2api-r3-receipt-mixed-1ae6054db-20261218.json` SHA-256 `45affeaa5c05b39729567090f2c9b011dc719cfd079a1cff7a5aa8d4950d77f4`。跨主机、业务副本、独立审核和线上验收保持开放。
+
+
+### 2026-12-18 · U1–6 / D6 · Chat 输出上限和空正文
+
+自有跟踪引用 `1a39abac4` 的第二父提交 `ea1035087` 为 v2.30.1。按 #1369 (`bcd5f81c7`) 对照当前调用方。两个网关请求 1 token 实际发送 128，纯推理、工具、拒答和无输出缓冲消息缺少 content。修复后两个入口和 Gemini 的 Chat / 旧 messages 请求出站均保留 1，原生输入优先，OpenAI 配置下限仍生效。Antigravity 共用一次上限解析，删除重复回写及只为它服务的配置包装，保留 64000 上限。空正文显式 null，原有工具、拒答、推理、结束原因及流式逻辑保留。本分支无独立 DeepSeek 文件入口，未移入其上下文逻辑。#1367 涉及的 CustomMenuItems 当前已直接读设置，未引入 Catfk 菜单过滤。
+
+`go test -tags unit ./internal/pkg/apicompat -count=1` 0.719s。`./internal/service ./internal/handler` 兼容定向 287 项顶层通过，9.960s / 1.114s。三包 `go vet -tags unit` 退出 0。仅本地合成上游。未发布，D6 其余协议和可证软迁移待验。整版上游、429–431 与独立审核保持开放。

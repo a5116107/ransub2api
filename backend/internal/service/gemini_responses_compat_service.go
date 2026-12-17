@@ -41,7 +41,7 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(ctx context.Context, c 
 	default:
 		return nil, s.writeGeminiResponsesError(c, http.StatusBadRequest, "invalid_request_error", "Unsupported Gemini account type for Responses compatibility")
 	}
-	normalized, _, err := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)
+	normalized, _, err := normalizeResponsesLegacyIngress(body, legacyResponsesIngressOptions{})
 	if err != nil {
 		return nil, s.writeGeminiResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
