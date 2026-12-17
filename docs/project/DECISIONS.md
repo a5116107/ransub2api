@@ -8264,3 +8264,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 回归复现 4K 标签落到 480p、2160x3840 落到 1080p、未知或矛盾规格被接受、矛盾回执提前落终态等 9 个失败。显式规格统一校验。资金事务决定终态，后续回执只补充相符的数据，缓存确认采用数据库返回的终态。移除回执中的原始链接及代理标记。停用 Key 原返回 SQL 无记录，已改为鉴权错误，超限按总额和 5h、1d、7d 区分。
 - `go test -tags unit` 分别覆盖 handler、service、middleware、routes、cmd/server 的 Video、OpenAIVideo、APIKeyAuth、ApplyUsageBilling、TeamUsage、GatewaySale。五包通过，含 15 个内存 HTTP 场景。上述五包加 repository 的 `go vet -tags unit` 退出 0。
 - `go test -tags integration ./internal/repository -run '^Test(Video|TeamUsageFundingSQL|TeamUsageFundingExactLimits|UsageFunding)' -count=1 -v` 22 项通过，100.902s。真实 QuoteVideo 到隔离 PG 的收费、零价、零倍率已验。合成余额 10 并发 8 笔单价 2，成功 5 笔。重复结算、迟到相反回执、发送超时、原窗口退款、停用与各期限额、订阅及平台额度均通过。PG 与 Redis 测试容器已回收。未触发真实媒体或 CI。新候选回退证据另记。
+
+### 2026-12-18 · R3 / U11 主站预扣候选双历史复验
+
+- 以 `0b0c6ef60d5b8e06d5ecbc35f7aa7e8daa44b272` 构建 Linux amd64 后端，SHA-256 `166486f1aeb4a467443acd2db746f37333601910c409ab6cbd6730daf10ae320`。用 `.9` 发布包重复 `local-rehearse --overlap-config --overlap-requests --app-rollback --snapshot-until 2026-12-14T00:00:00Z`。混合历史 524→558（旧版作为缓存对端），标准历史 520→554（候选作为对端）。旧版读写、复升幂等、账户配置、团队资金、授权退役及视频终态保留均通过。两轮各 4 次工作台双窗读取均 7/7，复升用量、去重、报价各为 47/46/46。仅隔离数据，未改生产，未放开混版接流。
+- 每轮回收 14/14 个资源，候选专属容器和网络复查为空。脱敏摘要 `H:/Root/DevCache/evidence/sub2api-r3-workbench-0b0c6ef60-20261218.json`，SHA-256 `367c8afe9b2d50b733f8b9fec23e4757bb89b65a1ad070950e6bb72154100d9f`。自动审批拒绝清理，返回 `blocked by policy`。宿主待清 `H:/Root/DevCache/tmp/sub2api-0b0c6ef60-20261218` 中 candidate、mixed.json、standard.json，共 167348607 字节。完整业务副本和独立审核仍待完成。

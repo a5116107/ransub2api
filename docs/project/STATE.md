@@ -2,7 +2,7 @@
 ## 恢复检查点
 <!-- resume:start -->
 12-18 20/28。生产.9，PR19待独立审核。
-生产两窗6/7，待业务副本。421退役及423预扣、回执、退款已验。待新候选双历史回退复升。
+0b0c6ef60双历史回退复升、双窗8次7/7。421退役、423预扣扣退已验。生产两窗6/7，待业务副本。
 <!-- resume:end -->
 ## 目标与入口
 多供应商调度与上游同步。
@@ -93,4 +93,4 @@
 - Windows符号链接待宿主开放；Linux已过。
 - d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
-- 集成EXE、team-policy、d6aa44393、OAuth和d0676fd0b演练余件待宿主清理，详DECISIONS。
+- 集成EXE、team-policy、d6aa44393、OAuth、d0676fd0b和0b0c6ef60演练余件待宿主清理，详DECISIONS。
