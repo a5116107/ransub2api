@@ -84,6 +84,11 @@ func (r *apiKeyRepository) ReserveTeamUsageFunding(ctx context.Context, f servic
 	CROSS JOIN pending p CROSS JOIN held h
 	WHERE t.id=$1 AND (k.expires_at IS NULL OR k.expires_at>statement_timestamp())
 	  AND EXISTS (SELECT 1 FROM settings WHERE key='teams_enabled' AND value='true')
+	  -- Recheck the single-group scope from attachGroupIDs even on a warm auth cache.
+	  AND NOT EXISTS (
+	    SELECT 1 FROM api_key_groups b JOIN groups extra ON extra.id=b.group_id AND extra.deleted_at IS NULL
+	    WHERE b.api_key_id=k.id AND b.group_id<>k.group_id
+	  )
 	  AND (($6='' AND k.key !~ '^tkh_[0-9a-fA-F]{64}$') OR ($6<>'' AND k.key=$6))
       `+teamSaleGroupPermission+`
 	FOR NO KEY UPDATE OF m,k`, f.TeamID, f.UserID, f.APIKeyID, f.GroupID, amount, f.CredentialDigest).

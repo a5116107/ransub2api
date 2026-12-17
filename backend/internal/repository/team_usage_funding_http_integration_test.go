@@ -128,12 +128,17 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			exec("INSERT INTO user_platform_quotas(user_id,platform,daily_limit_usd) VALUES($1,$2,0)", userID, tc.platform)
 
 			var calls atomic.Int32
+			var admit atomic.Bool
 			arrived := make(chan struct{}, 8)
 			release := make(chan struct{})
 			var releaseOnce sync.Once
 			pass := func() { releaseOnce.Do(func() { close(release) }) }
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				calls.Add(1)
+				if !admit.Load() {
+					http.Error(w, "unexpected send before admission", http.StatusBadRequest)
+					return
+				}
 				arrived <- struct{}{}
 				select {
 				case <-release:
@@ -262,6 +267,21 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, out.Code, out.Body.String())
 			require.Zero(t, calls.Load(), "membership changes must be checked behind warm auth")
 			exec("UPDATE team_members SET status='active' WHERE team_id=$1", team)
+
+			extra := &service.Group{Name: "team-extra", Platform: tc.platform, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1}
+			require.NoError(t, groups.Create(ctx, extra))
+			exec("INSERT INTO api_key_groups(api_key_id,group_id) VALUES($1,$2)", keyID, extra.ID)
+			reqLimit, stop = context.WithTimeout(ctx, 4*time.Second)
+			out = do(reqLimit, http.MethodPost, tc.path, tc.payload, stored.Key)
+			stop()
+			require.Zero(t, calls.Load(), "an additional binding must stop a previously cached single-group request")
+			require.Equal(t, http.StatusForbidden, out.Code, out.Body.String())
+			var unchanged bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT balance=.02 AND NOT EXISTS (
+				SELECT 1 FROM team_request_leases WHERE team_id=$1) FROM teams WHERE id=$1`, team).Scan(&unchanged))
+			require.True(t, unchanged)
+			exec("DELETE FROM api_key_groups WHERE api_key_id=$1 AND group_id=$2", keyID, extra.ID)
+			admit.Store(true)
 
 			// Exercise a one-time issued credential through a real handler,
 			// including a ledger write failure and settlement replay.

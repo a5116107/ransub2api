@@ -82,6 +82,68 @@ func TestTeamUsageFundingSQL(t *testing.T) {
 	f := service.TeamUsageFundingScope{LeaseID: uuid.NewString(), TeamID: team, UserID: base.UserID, APIKeyID: key, GroupID: group.ID + 1}
 	_, err = r.ReserveTeamUsageFunding(ctx, f, .01)
 	require.ErrorIs(t, err, service.ErrTeamFundingForbidden)
+
+	t.Run("group-change", func(t *testing.T) {
+		f.GroupID = group.ID
+		extra := mustCreateGroup(t, client, &service.Group{Name: "team-extra", Platform: service.PlatformOpenAI, RateMultiplier: 1})
+		_, err := db.ExecContext(ctx, `INSERT INTO api_key_groups(api_key_id,group_id) VALUES($1,$2),($1,$3)`, key, group.ID, extra.ID)
+		require.NoError(t, err)
+		_, err = r.ReserveTeamUsageFunding(ctx, f, .01)
+		require.ErrorIs(t, err, service.ErrTeamFundingForbidden)
+
+		// Match attachGroupIDs: a repeated primary and a deleted group do not add a second group.
+		_, err = db.ExecContext(ctx, `UPDATE groups SET deleted_at=NOW() WHERE id=$1`, extra.ID)
+		require.NoError(t, err)
+		_, err = r.ReserveTeamUsageFunding(ctx, f, .01)
+		require.NoError(t, err)
+		require.NoError(t, r.ReleaseTeamUsageFunding(ctx, f))
+	})
+}
+
+func TestTeamUsageFundingExactLimits(t *testing.T) {
+	ctx := t.Context()
+	ledger, base, _, client := durableBillingFixture(t)
+	team, key := fundingTeam(t, ledger, base.UserID)
+	group := mustCreateGroup(t, client, &service.Group{Name: "exact-budget", Platform: service.PlatformOpenAI, RateMultiplier: 1})
+	r := NewAPIKeyRepository(client, ledger.db).(*apiKeyRepository)
+	require.NoError(t, NewSettingRepository(client).Set(ctx, "teams_enabled", "true"))
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := ledger.db.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	exec(`UPDATE api_keys SET group_id=$1 WHERE id=$2`, group.ID, key)
+	exec(`INSERT INTO batch_image_money_holds(batch_id,team_id,user_id,api_key_id,hold_amount,state)
+		VALUES('active',$1,$2,$3,.1,'held'),('past',$1,$2,$3,1,'released')`, team, base.UserID, key)
+	exec(`UPDATE teams SET frozen_balance=.1 WHERE id=$1`, team)
+	pending := service.TeamUsageFundingScope{LeaseID: uuid.NewString(), TeamID: team, UserID: base.UserID, APIKeyID: key, GroupID: group.ID}
+	_, err := r.ReserveTeamUsageFunding(ctx, pending, .1)
+	require.NoError(t, err)
+	// The wallet already excludes the hold. Spend ceilings count both it and the pending lease.
+	for _, tc := range []struct {
+		name, change, restore string
+		id                    int64
+		want                  error
+	}{
+		{"wallet", "UPDATE teams SET balance=.3 WHERE id=$1", "UPDATE teams SET balance=20 WHERE id=$1", team, service.ErrTeamFundingBalance},
+		{"day", "UPDATE teams SET daily_limit_usd=.4 WHERE id=$1", "UPDATE teams SET daily_limit_usd=NULL WHERE id=$1", team, service.ErrTeamFundingBudget},
+		{"month", "UPDATE teams SET monthly_limit_usd=.4 WHERE id=$1", "UPDATE teams SET monthly_limit_usd=NULL WHERE id=$1", team, service.ErrTeamFundingBudget},
+		{"member", "UPDATE team_members SET quota_limit=.4 WHERE team_id=$1", "UPDATE team_members SET quota_limit=0 WHERE team_id=$1", team, service.ErrTeamFundingBudget},
+		{"key", "UPDATE api_keys SET quota=.4 WHERE id=$1", "UPDATE api_keys SET quota=0 WHERE id=$1", key, service.ErrAPIKeyQuotaExhausted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec(tc.change, tc.id)
+			defer exec(tc.restore, tc.id)
+			next := pending
+			next.LeaseID = uuid.NewString()
+			_, err := r.ReserveTeamUsageFunding(ctx, next, .20000001)
+			require.ErrorIs(t, err, tc.want)
+			_, err = r.ReserveTeamUsageFunding(ctx, next, .2)
+			require.NoError(t, err)
+			require.NoError(t, r.ReleaseTeamUsageFunding(ctx, next))
+		})
+	}
+	require.NoError(t, r.ReleaseTeamUsageFunding(ctx, pending))
 }
 
 // TeamFundingHTTPFixture shares the same isolated DB and Redis lifecycle with
