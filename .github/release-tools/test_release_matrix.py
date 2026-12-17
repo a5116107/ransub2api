@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -23,35 +24,41 @@ spec.loader.exec_module(release)
 
 
 class ReleaseMatrixTest(unittest.TestCase):
+    def run_bash(self, script, *args, check=True, **env):
+        bash = 'bash'
+        if os.name == 'nt':
+            # The Windows system bash launches WSL, which has a separate filesystem and environment.
+            git = shutil.which('git')
+            self.assertIsNotNone(git, 'Git for Windows is required for the shell fixtures')
+            bash = Path(git).resolve().parents[1] / 'bin' / 'bash.exe'
+            self.assertTrue(bash.is_file(), f'Git Bash missing at {bash}')
+        process_env = dict(os.environ, BASH_ENV='')
+        process_env.pop('PUBLISH_LATEST', None)
+        process_env.update(env)
+        result = subprocess.run([bash, '--noprofile', '--norc', '-s', '--', *args],
+                                input=script.encode('utf-8'), capture_output=True, env=process_env)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        return result
+
+    def image_commands(self, version, *, simple, repository='ExampleOwner/sub2api',
+                       dry_run=False, hub='skip', **options):
+        script = (ROOT / '.github/release-tools/release-images.sh').read_text(encoding='utf-8')
+        result = self.run_bash('docker() { printf "%s\\n" "$*"; }\n' + script,
+                               RUNNER_TEMP=self.temp.name, RELEASE_VERSION=version, RELEASE_SHA='a' * 40,
+                               GITHUB_REPOSITORY=repository, DRY_RUN=str(dry_run).lower(),
+                               SIMPLE_RELEASE=str(simple).lower(), DOCKERHUB_USERNAME=hub,
+                               **options)
+        return result.stdout.decode('utf-8')
+
     def test_custom_stable_image_publishes_revision_and_latest(self):
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
-        env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-               'DOCKER_LOG': str(Path('docker.log').resolve()), 'RUNNER_TEMP': self.temp.name,
-               'RELEASE_VERSION': '2.19.2-ransub.1', 'RELEASE_SHA': 'a' * 40,
-               'GITHUB_REPOSITORY': 'a5116107/ransub2api', 'DRY_RUN': 'false',
-               'SIMPLE_RELEASE': 'true', 'DOCKERHUB_USERNAME': 'skip'}
-        subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-        log = Path('docker.log').read_text(encoding='utf-8')
+        log = self.image_commands('2.19.2-ransub.1', simple=True, repository=release.CUSTOM_REPOSITORY)
         self.assertIn('ghcr.io/a5116107/ransub2api:2.19.2-ransub.1', log)
         self.assertIn('ghcr.io/a5116107/ransub2api:latest', log)
 
     def test_automatic_image_is_not_latest_before_release_publication(self):
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
-        env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-               'DOCKER_LOG': str(Path('docker.log').resolve()), 'RUNNER_TEMP': self.temp.name,
-               'RELEASE_VERSION': '9.8.7-ransub.3', 'RELEASE_SHA': 'a' * 40,
-               'GITHUB_REPOSITORY': release.CUSTOM_REPOSITORY, 'DRY_RUN': 'false',
-               'SIMPLE_RELEASE': 'true', 'DOCKERHUB_USERNAME': 'skip', 'PUBLISH_LATEST': 'false'}
-        subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-        log = Path('docker.log').read_text()
+        log = self.image_commands('9.8.7-ransub.3', simple=True, repository=release.CUSTOM_REPOSITORY,
+                                  PUBLISH_LATEST='false')
         self.assertIn('--push', log)
         self.assertIn(':9.8.7-ransub.3', log)
         self.assertNotIn(':latest', log)
@@ -569,11 +576,14 @@ class ReleaseMatrixTest(unittest.TestCase):
         Path('THIRD_PARTY_NOTICES.md').write_text('BEpusdt collection engine notices\n')
         Path('LICENSES').mkdir()
         Path('LICENSES/BEpusdt-GPL-3.0.txt').write_text('BEpusdt GPL-3.0 license fixture\n')
-        release.contexts(args)
+        with patch.object(Path, 'chmod', autospec=True, side_effect=Path.chmod) as chmod:
+            release.contexts(args)
         for arch in ('amd64', 'arm64'):
             binary = Path('contexts') / arch / 'sub2api'
             self.assertEqual(binary.read_bytes(), b'fixture')
-            self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
+            chmod.assert_any_call(binary, 0o755)
+            if os.name != 'nt':
+                self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
             context = binary.parent
             self.assertEqual((context / 'THIRD_PARTY_NOTICES.md').read_text(), Path('THIRD_PARTY_NOTICES.md').read_text())
             self.assertEqual((context / 'LICENSES/BEpusdt-GPL-3.0.txt').read_text(), Path('LICENSES/BEpusdt-GPL-3.0.txt').read_text())
@@ -651,21 +661,27 @@ class ReleaseMatrixTest(unittest.TestCase):
                         release.collect(argparse.Namespace(version=args.version, sha=args.sha, goos='linux', goarch='amd64', output='collected'))
                     self.assertFalse(Path('collected').exists())
 
+    def installer_functions(self):
+        source = (ROOT / 'deploy/install.sh').read_text(encoding='utf-8')
+        definitions, boundary, _ = source.rpartition('\nmain "$@"')
+        self.assertTrue(boundary, 'installer entrypoint changed')
+        return definitions
+
     def test_installer_reads_custom_revision_from_real_stderr_version_output(self):
         binary = Path('installed/sub2api')
         binary.parent.mkdir()
-        binary.write_text('#!/bin/sh\necho "2026/12/15 Sub2API 2.29.5-ransub.10 (commit: abc, built: now)" >&2\n')
+        binary.write_bytes(b'#!/bin/sh\necho "2026/12/15 Sub2API 2.29.5-ransub.10 (commit: abc, built: now)" >&2\n')
         binary.chmod(0o755)
-        source = (ROOT/'deploy/install.sh').read_text().rsplit('\nmain "$@"', 1)[0]
+        source = self.installer_functions()
         script = source+'\nINSTALL_DIR="$1"\nget_current_version\n'
-        result = subprocess.run(['bash', '-s', '--', str(binary.parent.resolve())], input=script, text=True, capture_output=True, check=True)
-        self.assertEqual(result.stdout.strip(), '2.29.5-ransub.10')
+        result = self.run_bash(script, binary.parent.as_posix())
+        self.assertEqual(result.stdout.strip(), b'2.29.5-ransub.10')
 
     def test_installer_enrolls_only_verified_bundle_and_preserves_old_binary_on_preflight_failure(self):
-        source = (ROOT/'deploy/install.sh').read_text().rsplit('\nmain "$@"', 1)[0]
+        source = self.installer_functions()
         for kind in ('valid', 'no_checksum', 'no_workers'):
             with self.subTest(kind=kind):
-                folder = Path(kind).resolve()
+                folder = Path(kind)
                 folder.mkdir()
                 archive = folder/'release.tar.gz'
                 with tarfile.open(archive, 'w:gz') as tar:
@@ -678,7 +694,7 @@ class ReleaseMatrixTest(unittest.TestCase):
                         entry.size = len(stub)
                         tar.addfile(entry, io.BytesIO(stub))
                 checksum = folder/'checksums.txt'
-                checksum.write_text(release.sha256(archive)+'  sub2api_2.29.5-ransub.10_linux_amd64.tar.gz\n')
+                checksum.write_bytes((release.sha256(archive)+'  sub2api_2.29.5-ransub.10_linux_amd64.tar.gz\n').encode())
                 installed = folder/'installed'
                 installed.mkdir()
                 (installed/'sub2api').write_bytes(b'preserved old')
@@ -688,6 +704,7 @@ LATEST_VERSION=v2.29.5-ransub.10
 OS=linux
 ARCH=amd64
 SUB2API_LB_SITE=demo
+python3() { "$TEST_PYTHON" "$@"; }
 print_info() { :; }
 print_success() { :; }
 print_warning() { :; }
@@ -701,9 +718,10 @@ curl() {
 }
 download_and_extract
 '''
-                env = dict(os.environ, FIXTURE_KIND=kind, FIXTURE_ARCHIVE=str(archive),
-                           FIXTURE_CHECKSUM=str(checksum), ENROLL_LOG=str(folder/'enrolled.json'))
-                result = subprocess.run(['bash', '-s', '--', str(installed)], input=script, env=env, text=True, capture_output=True)
+                result = self.run_bash(script, installed.as_posix(), check=False, FIXTURE_KIND=kind,
+                                       FIXTURE_ARCHIVE=archive.as_posix(), FIXTURE_CHECKSUM=checksum.as_posix(),
+                                       TEST_PYTHON=Path(sys.executable).as_posix(),
+                                       ENROLL_LOG=(folder / 'enrolled.json').as_posix())
                 if kind == 'valid':
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual((installed/'sub2api').read_bytes(), b'new')
@@ -725,17 +743,7 @@ download_and_extract
         self.assertEqual(len(json.loads(output['matrix'])['include']), 5)
 
     def test_docker_commands_do_not_publish_during_dry_run(self):
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
-        env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-               'DOCKER_LOG': str(Path('docker.log').resolve()), 'RUNNER_TEMP': self.temp.name,
-               'RELEASE_VERSION': '9.8.7', 'RELEASE_SHA': 'a' * 40, 'GITHUB_REPOSITORY': 'ExampleOwner/sub2api',
-               'DRY_RUN': 'true', 'SIMPLE_RELEASE': 'false', 'DOCKERHUB_USERNAME': 'skip'}
-        subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-        log = Path('docker.log').read_text(encoding='utf-8')
+        log = self.image_commands('9.8.7', simple=False, dry_run=True)
         self.assertEqual(log.count('buildx build'), 2)
         self.assertIn('linux/arm64', log)
         self.assertNotIn('--push', log)
@@ -743,22 +751,10 @@ download_and_extract
         self.assertNotIn('skip/sub2api', log)
         self.assertIn('ghcr.io/exampleowner/sub2api', log)
 
-
     def test_published_full_and_simple_image_tags(self):
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
         for simple in (False, True):
             with self.subTest(simple=simple):
-                log_path = Path(f'docker-{simple}.log').resolve()
-                env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-                       'DOCKER_LOG': str(log_path), 'RUNNER_TEMP': self.temp.name,
-                       'RELEASE_VERSION': '9.8.7', 'RELEASE_SHA': 'a' * 40, 'GITHUB_REPOSITORY': 'ExampleOwner/sub2api',
-                       'DRY_RUN': 'false', 'SIMPLE_RELEASE': str(simple).lower(), 'DOCKERHUB_USERNAME': 'fixturehub'}
-                subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-                log = log_path.read_text(encoding='utf-8')
+                log = self.image_commands('9.8.7', simple=simple, hub='fixturehub')
                 self.assertIn('--push', log)
                 self.assertEqual(log.count('buildx build'), 1 if simple else 2)
                 if simple:
@@ -770,28 +766,15 @@ download_and_extract
                     self.assertIn('fixturehub/sub2api:9.8', log)
                     self.assertIn('ghcr.io/exampleowner/sub2api:9', log)
 
-
-
     def test_prerelease_plan_and_image_tags_are_isolated(self):
         release.VERSION_FILE.write_text('9.8.7-rc.1\n')
         with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
             release.plan(argparse.Namespace(ref='feature/rc', dry_run=True, simple=False))
         output = dict(line.split('=', 1) for line in Path('outputs').read_text(encoding='utf-8').splitlines())
         self.assertEqual(output['prerelease'], 'true')
-        fake_bin = Path('bin')
-        fake_bin.mkdir()
-        docker = fake_bin / 'docker'
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n')
-        docker.chmod(0o755)
         for simple in (False, True):
             with self.subTest(simple=simple):
-                log_path = Path(f'rc-{simple}.log').resolve()
-                env = {**os.environ, 'PATH': str(fake_bin.resolve()) + os.pathsep + os.environ['PATH'],
-                       'DOCKER_LOG': str(log_path), 'RUNNER_TEMP': self.temp.name,
-                       'RELEASE_VERSION': '9.8.7-rc.1', 'RELEASE_SHA': 'a' * 40, 'GITHUB_REPOSITORY': 'ExampleOwner/sub2api',
-                       'DRY_RUN': 'false', 'SIMPLE_RELEASE': str(simple).lower(), 'DOCKERHUB_USERNAME': 'fixturehub'}
-                subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
-                log = log_path.read_text(encoding='utf-8')
+                log = self.image_commands('9.8.7-rc.1', simple=simple, hub='fixturehub')
                 self.assertIn('--push', log)
                 self.assertIn(':9.8.7-rc.1', log)
                 self.assertNotIn(':latest', log)

@@ -27,11 +27,11 @@ A dry run builds all selected archives and both runtime images, verifies artifac
 
 Dry-run artifacts are available in the Actions run, including `release-dry-run-report`. Compare job start/end times, GoReleaser's build duration and cache restore results. Do not present an initial cold-cache run as a warmed-cache benchmark; publishing network time is not measured by dry runs.
 
-Helper checks:
+Run the helper checks locally using Python and Bash 4+. On Windows the shell fixtures use Git Bash from Git for Windows. Image tests record Docker arguments locally. The installer tests use a disposable directory and local archive fixtures. Linux checks the on-disk executable bits. Windows checks the requested file mode.
 
 ```bash
 python -m pip install -r .github/release-tools/requirements-release.txt
-python -m unittest discover -s .github/release-tools -p 'test_release_matrix.py'
+python -B -m unittest discover -s .github/release-tools
 bash -n .github/release-tools/release-images.sh
 ```
 
