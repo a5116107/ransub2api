@@ -16,6 +16,22 @@
         <div class="flex flex-wrap gap-2 border-b border-gray-200 pb-3 dark:border-dark-700" role="tablist" :aria-label="t('loadBalancer.title')">
           <button v-for="name in tabs" :key="name" :id="'lb-tab-'+name" role="tab" :tabindex="tab === name ? 0 : -1" :aria-controls="'lb-panel-'+name" :aria-selected="tab === name" :class="['rounded-lg px-4 py-2 text-sm font-medium', tab === name ? 'bg-primary-500/10 text-primary-600' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-dark-800']" @click="tab = name" @keydown="navigateTabs($event, name)">{{ t('loadBalancer.tabs.'+name) }}</button>
         </div>
+        <section v-if="activeDrain?.drain_progress && ['tasks', 'upgrades', 'routing'].includes(tab)" class="card space-y-3 border-l-4 border-amber-500 p-5 text-sm" data-testid="drain-progress">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="font-semibold">{{ t('loadBalancer.drainProgress', { node: nodeName(activeDrain.drain_progress.node_id) }) }}</h2>
+            <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.loadBalancerDrain" :user-id="auth.user?.id" />
+          </div>
+          <p class="tabular-nums" aria-live="polite">{{ t('loadBalancer.drainProgressValues', { active: activeDrain.drain_progress.active_requests ?? '—', waited: activeDrain.drain_progress.waited_seconds, round: activeDrain.drain_progress.round, remaining: activeDrain.drain_progress.remaining_seconds }) }}</p>
+          <template v-if="activeDrain.state === 'drain_timeout_waiting'">
+            <p class="text-amber-700 dark:text-amber-300">{{ t('loadBalancer.timeoutHint') }}</p>
+            <div v-if="canDecide(activeDrain)" class="flex flex-wrap gap-2">
+              <button class="btn btn-primary" @click="decideDrain(activeDrain, 'continue')">{{ t('loadBalancer.extendDrain') }}</button>
+              <button v-if="activeDrain.kind === 'upgrade'" class="btn btn-secondary text-amber-700" :disabled="activeDrain.drain_progress.active_requests == null" @click="askForce(activeDrain)">{{ t('loadBalancer.forceAfterTimeout') }}</button>
+              <button class="btn btn-secondary" @click="decideDrain(activeDrain, 'abort')">{{ t('loadBalancer.abortDrain') }}</button>
+            </div>
+            <p v-else-if="activeDrain.cancel_requested">{{ t('loadBalancer.cancelling') }}</p>
+          </template>
+        </section>
         <section v-if="tab === 'overview'" id="lb-panel-overview" role="tabpanel" aria-labelledby="lb-tab-overview" class="space-y-5">
           <div class="card p-5"><h2 class="font-semibold">{{ t('loadBalancer.topology') }} · {{ state.site_id }}</h2><p class="mt-2 text-xs text-gray-500">{{ t('loadBalancer.topologyHint') }}</p><div class="mt-5 grid gap-4 lg:grid-cols-3"><article v-for="node in state.nodes" :key="node.id" class="rounded-xl border border-gray-200 p-4 dark:border-dark-600"><div class="flex items-center justify-between gap-3"><strong>{{ node.name }}</strong><span :class="healthClass(node)">{{ healthLabel(node) }}</span></div><p class="mt-2 text-xs text-gray-500">{{ node.region || '—' }} · {{ node.role }}</p><p class="mt-3 text-sm">v{{ node.telemetry.version || '—' }} <code class="ml-1 text-xs text-gray-500">{{ node.telemetry.commit?.slice(0, 8) }}</code></p><div class="mt-4 flex gap-3 text-xs"><span>{{ t('loadBalancer.database') }} {{ dependencyLabel(node.telemetry.database?.ok) }}</span><span>{{ t('loadBalancer.cache') }} {{ dependencyLabel(node.telemetry.redis?.ok) }}</span></div><svg v-if="sparkline(node.id)" class="mt-4 h-10 w-full text-primary-500" viewBox="0 0 240 40" role="img" :aria-label="t('loadBalancer.latencyTrend')"><polyline :points="sparkline(node.id)" fill="none" stroke="currentColor" stroke-width="2" /></svg></article></div></div>
           <div class="card overflow-x-auto"><table class="w-full text-left text-sm"><thead class="bg-gray-50 text-xs text-gray-500 dark:bg-dark-800"><tr><th class="p-4">{{ t('loadBalancer.node') }}</th><th class="p-4">{{ t('loadBalancer.cpu') }}</th><th class="p-4">{{ t('loadBalancer.memory') }}</th><th class="p-4">{{ t('loadBalancer.disk') }}</th><th class="p-4">{{ t('loadBalancer.requests') }}</th><th class="p-4">{{ t('loadBalancer.sampleTime') }}</th></tr></thead><tbody><tr v-for="n in state.nodes" :key="n.id" class="border-t border-gray-100 dark:border-dark-700"><td class="p-4">{{ n.name }}</td><td class="p-4">{{ number(n.telemetry.process_cpu_percent) }}%</td><td class="p-4">{{ bytes(n.telemetry.process_memory_bytes) }}</td><td class="p-4">{{ bytes(n.telemetry.disk_free_bytes) }} / {{ bytes(n.telemetry.disk_total_bytes) }}</td><td class="p-4">{{ n.telemetry.traffic?.available ? n.telemetry.traffic.requests : '—' }} <span v-if="n.telemetry.traffic?.truncated">{{ t('loadBalancer.truncated') }}</span></td><td class="p-4">{{ time(n.telemetry.sampled_at) }}</td></tr></tbody></table></div>
@@ -47,14 +63,24 @@
           <p class="text-sm text-gray-500">{{ t('loadBalancer.upgradeHint') }}</p>
           <div class="flex flex-wrap items-end gap-3">
             <label class="space-y-1 text-sm"><span class="block">{{ t('loadBalancer.targetVersion') }}</span><select v-model="version" class="input min-w-52" :disabled="busy"><option value="">{{ t('loadBalancer.selectVersion') }}</option><option v-for="r in releases" :key="r.version" :value="r.version">v{{ r.version }}</option></select></label>
+            <div v-if="supportsDrainOptions" class="space-y-1 text-sm">
+              <div class="flex items-center gap-2">
+                <label for="lb-drain-timeout">{{ t('loadBalancer.drainTimeout') }}</label>
+                <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.loadBalancerDrain" :user-id="auth.user?.id" />
+              </div>
+              <input id="lb-drain-timeout" v-model.number="drainTimeout" type="number" min="10" max="3600" step="1" class="input w-32" :disabled="busy" :aria-invalid="!validTimeout" @input="drainTimeoutChanged = true" />
+              <p class="text-xs" :class="validTimeout ? 'text-gray-500' : 'text-red-600'">{{ t(validTimeout ? 'loadBalancer.drainTimeoutRange' : 'loadBalancer.errors.invalid_drain_timeout') }}</p>
+            </div>
             <button class="btn btn-secondary" :disabled="catalogLoading" @click="loadReleases">{{ t('loadBalancer.releaseRefresh') }}</button>
           </div>
           <div v-if="state.worker_management && version" class="space-y-2">
             <button class="btn btn-secondary" :disabled="busy" @click="ask('schema_preview', allNodeIds)">{{ t('loadBalancer.checkDatabase') }}</button>
+            <p v-if="supportsDrainOptions && !validPreview" role="alert" class="text-sm text-amber-700">{{ t('loadBalancer.checkAllNodesForUpgrade') }}</p>
             <div v-if="schemaPreview?.schema_plan" class="text-sm">
               <p>{{ t(schemaPreview.schema_plan.pending.length ? 'loadBalancer.pendingSchema' : 'loadBalancer.databaseReady', { count: schemaPreview.schema_plan.pending.length }) }}</p>
               <ul v-if="schemaPreview.schema_plan.pending.length" class="my-2 list-inside list-disc"><li v-for="file in schemaPreview.schema_plan.pending" :key="file">{{ file }}</li></ul>
-              <button v-if="schemaPreview.schema_plan.pending.length" class="btn btn-secondary" :disabled="busy" @click="ask('schema_apply', allNodeIds)">{{ t('loadBalancer.prepareDatabase') }}</button>
+              <button v-if="schemaPreview.schema_plan.pending.length" class="btn btn-secondary" :disabled="busy || !migrationAllowed" @click="ask('schema_apply', allNodeIds)">{{ t('loadBalancer.prepareDatabase') }}</button>
+              <p v-if="schemaPreview.schema_plan.pending.length && !state.migration_write_enabled" role="status" class="text-sm text-amber-700">{{ t('loadBalancer.migrationWriteDisabled') }}</p>
             </div>
           </div>
           <p v-if="catalogError" role="alert" class="text-sm text-red-600">{{ catalogError }}</p>
@@ -68,7 +94,7 @@
           <fieldset :disabled="busy" :aria-label="t('loadBalancer.targetNodes')" class="space-y-3">
             <label v-for="n in state.nodes" :key="n.id" class="flex flex-wrap items-center gap-3 rounded-xl border border-gray-200 p-3 dark:border-dark-700"><input v-model="selection" type="checkbox" :value="n.id" :disabled="!isEligibleNode(n)" /><span>{{ n.name }}</span><span class="text-xs text-gray-500">v{{ n.telemetry.version || '—' }} · {{ n.role }}</span><span v-if="nodeProblem(n)" class="text-xs text-amber-600">{{ t('loadBalancer.' + nodeProblem(n)) }}</span></label>
           </fieldset>
-          <button class="btn btn-primary" :disabled="busy || !state.routing_enabled || !version || !selection.length || readyCount < 2" @click="ask('upgrade', selection)">{{ t('loadBalancer.startUpgrade') }}</button>
+          <button class="btn btn-primary" :disabled="busy || !validTimeout || !state.routing_enabled || !version || !selection.length || readyCount < 2 || upgradeBlockedBySchema" @click="ask('upgrade', selection)">{{ t('loadBalancer.startUpgrade') }}</button>
           <div class="flex flex-wrap items-center gap-2">
             <button class="btn btn-secondary border border-amber-500 text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/30" :disabled="busy || !version || !selection.length" @click="ask('force_upgrade', selection)">{{ t('loadBalancer.forceUpgrade') }}</button>
             <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.loadBalancerForceUpgrade" :user-id="auth.user?.id" />
@@ -77,10 +103,48 @@
         </section>
         <section v-if="tab === 'network'" id="lb-panel-network" role="tabpanel" aria-labelledby="lb-tab-network" class="space-y-4"><p class="text-sm text-gray-500">{{ t('loadBalancer.networkHint') }}</p><div class="card overflow-x-auto"><table class="w-full text-left text-sm"><thead class="bg-gray-50 dark:bg-dark-800"><tr><th class="p-4">{{ t('loadBalancer.node') }}</th><th class="p-4">{{ t('loadBalancer.healthLatency') }}</th><th class="p-4">{{ t('loadBalancer.databaseLatency') }}</th><th class="p-4">{{ t('loadBalancer.redisLatency') }}</th><th class="p-4">{{ t('loadBalancer.networkRates') }}</th><th class="p-4">{{ t('loadBalancer.peers') }}</th></tr></thead><tbody><tr v-for="n in state.nodes" :key="n.id" class="border-t border-gray-100 dark:border-dark-700"><td class="p-4">{{ n.name }} <span v-if="n.stale" class="text-amber-600">{{ t('loadBalancer.stale') }}</span></td><td class="p-4">{{ ms(n.telemetry.http_ms) }}</td><td class="p-4">{{ ms(n.telemetry.database?.ms) }}</td><td class="p-4">{{ ms(n.telemetry.redis?.ms) }}</td><td class="p-4">{{ bytes(n.telemetry.receive_bytes_per_second) }}/s ↓ · {{ bytes(n.telemetry.send_bytes_per_second) }}/s ↑</td><td class="p-4"><div v-for="p in n.telemetry.peers" :key="p.id">{{ p.id }} · {{ p.ok ? ms(p.tcp_ms) : t('loadBalancer.unreachable') }}</div><span v-if="!n.telemetry.peers?.length">{{ t('loadBalancer.noPeers') }}</span></td></tr></tbody></table></div></section>
         <section v-if="tab === 'dependencies'" id="lb-panel-dependencies" role="tabpanel" aria-labelledby="lb-tab-dependencies" class="space-y-4"><p class="text-sm text-gray-500">{{ t('loadBalancer.dependenciesHint') }}</p><div v-for="n in state.nodes" :key="n.id" class="card p-5"><h2 class="font-semibold">{{ n.name }}</h2><div class="mt-4 grid gap-5 md:grid-cols-2"><div><h3 class="mb-2 text-sm font-medium">PostgreSQL · {{ dependencyLabel(n.telemetry.database?.ok) }}</h3><dl class="grid grid-cols-2 gap-2 text-sm"><dt class="text-gray-500">{{ t('loadBalancer.role') }}</dt><dd>{{ n.telemetry.database?.role || '—' }}</dd><dt class="text-gray-500">{{ t('loadBalancer.dbConnections') }}</dt><dd>{{ n.telemetry.database?.connections ?? '—' }} / {{ n.telemetry.database?.active ?? '—' }} / {{ n.telemetry.database?.lock_waiting ?? '—' }}</dd><dt class="text-gray-500">{{ t('loadBalancer.replayAge') }}</dt><dd>{{ number(n.telemetry.database?.replay_age_seconds ?? undefined) }} s</dd><dt class="text-gray-500">{{ t('loadBalancer.appPoolLimit') }}</dt><dd>{{ n.telemetry.database?.pool_limit ?? '—' }}</dd></dl></div><div><h3 class="mb-2 text-sm font-medium">Redis · {{ dependencyLabel(n.telemetry.redis?.ok) }}</h3><dl class="grid grid-cols-2 gap-2 text-sm"><dt class="text-gray-500">{{ t('loadBalancer.role') }}</dt><dd>{{ n.telemetry.redis?.role || '—' }} {{ n.telemetry.redis?.replication_link || '' }}</dd><dt class="text-gray-500">{{ t('loadBalancer.memory') }}</dt><dd>{{ bytes(n.telemetry.redis?.used_memory) }} / {{ bytes(n.telemetry.redis?.maxmemory) }}</dd><dt class="text-gray-500">{{ t('loadBalancer.redisClients') }}</dt><dd>{{ n.telemetry.redis?.connected_clients ?? '—' }} / {{ n.telemetry.redis?.blocked_clients ?? '—' }}</dd><dt class="text-gray-500">{{ t('loadBalancer.evictions') }}</dt><dd>{{ n.telemetry.redis?.evicted_keys ?? '—' }}</dd><dt class="text-gray-500">{{ t('loadBalancer.hitRate') }}</dt><dd>{{ hitRate(n) }}</dd></dl></div></div></div></section>
-        <section v-if="tab === 'tasks'" id="lb-panel-tasks" role="tabpanel" aria-labelledby="lb-tab-tasks" class="space-y-4"><p v-if="!state.tasks.length" class="text-gray-500">{{ t('loadBalancer.noTasks') }}</p><article v-for="task in state.tasks" :key="task.id" class="card p-5"><div class="flex flex-wrap justify-between gap-3"><h2 class="font-semibold">{{ t('loadBalancer.actions.'+task.kind) }} {{ task.version ? 'v'+task.version : '' }}</h2><span class="text-sm">{{ phase(task.state) }}</span></div><p class="mt-2 break-all text-xs text-gray-500">{{ time(task.created_at) }} · {{ task.node_ids.join(', ') }} <code v-if="task.target_commit">· {{ task.target_commit }}</code></p><div v-if="task.error" role="alert" class="mt-3 text-sm text-red-600"><p>{{ taskError(task.error) }}</p><details class="mt-1"><summary>{{ t('loadBalancer.errorDetails') }}</summary><code>{{ task.error }}</code></details><button class="btn btn-secondary mt-2" @click="tab = 'upgrades'">{{ t('loadBalancer.backToSetup') }}</button></div><button v-if="(task.state === 'interrupted' || task.recovery === 'manual_recovery_required') && !task.reconciled_at" class="btn btn-secondary mt-3" :disabled="sending" @click="reconcile(task)">{{ t('loadBalancer.reconcile') }}</button><button v-if="task.state === 'complete' && ['sync_workers', 'check_ingress', 'schema_preview', 'schema_apply'].includes(task.kind)" class="btn btn-secondary mt-2" @click="continueSetup(task)">{{ t('loadBalancer.continueSetup') }}</button><p v-if="task.recovery" class="mt-2 text-sm">{{ t('loadBalancer.recovery') }}: {{ task.recovery }}</p><ol class="mt-4 space-y-2 border-l-2 border-primary-200 pl-4 text-sm"><li v-for="(step, i) in task.steps" :key="i"><span class="text-gray-500">{{ time(step.at) }}</span> · {{ step.node_id }} · {{ phase(step.phase) }}</li></ol><button v-if="!terminal.has(task.state)" class="btn btn-secondary mt-4" :disabled="task.cancel_requested || sending" @click="cancel(task)">{{ task.cancel_requested ? t('loadBalancer.cancelling') : t('loadBalancer.cancel') }}</button></article></section>
+        <section v-if="tab === 'tasks'" id="lb-panel-tasks" role="tabpanel" aria-labelledby="lb-tab-tasks" class="space-y-4">
+          <p v-if="!state.tasks.length" class="text-gray-500">{{ t('loadBalancer.noTasks') }}</p>
+          <article v-for="task in state.tasks" :key="task.id" class="card p-5">
+            <div class="flex flex-wrap justify-between gap-3">
+              <h2 class="font-semibold">{{ t('loadBalancer.actions.' + task.kind) }} {{ task.version ? 'v'+task.version : '' }}</h2>
+              <span class="text-sm">{{ phase(task.state) }}</span>
+            </div>
+            <p class="mt-2 break-all text-xs text-gray-500">{{ time(task.created_at) }} · {{ task.node_ids.join(', ') }} <code v-if="task.target_commit">· {{ task.target_commit }}</code></p>
+            <p v-if="task.schema_plan?.pending.length" class="mt-2 break-all text-sm">{{ t('loadBalancer.pendingSchema', { count: task.schema_plan.pending.length }) }} {{ task.schema_plan.pending.join(', ') }}</p>
+            <p v-if="task.schema_plan?.applied?.length" class="mt-2 break-all text-sm">{{ t('loadBalancer.appliedSchema') }} {{ task.schema_plan.applied.join(', ') }}</p>
+            <p v-for="result in task.drain_results" :key="result.node_id" class="mt-2 text-sm tabular-nums">
+              {{ nodeName(result.node_id) }} · {{ t('loadBalancer.outcome.' + result.outcome) }} · {{ result.waited_seconds }} s · {{ t('loadBalancer.active') }}: {{ result.active_requests ?? '—' }}
+            </p>
+            <div v-if="task.error" role="alert" class="mt-3 text-sm text-red-600">
+              <p>{{ taskError(task.error) }}</p>
+              <details class="mt-1"><summary>{{ t('loadBalancer.errorDetails') }}</summary><code>{{ task.error }}</code></details>
+              <button class="btn btn-secondary mt-2" @click="continueSetup(task)">{{ t('loadBalancer.backToSetup') }}</button>
+            </div>
+            <button v-if="(task.state === 'interrupted' || task.recovery === 'manual_recovery_required') && !task.reconciled_at" class="btn btn-secondary mt-3" :disabled="sending" @click="reconcile(task)">{{ t('loadBalancer.reconcile') }}</button>
+            <button v-if="task.state === 'complete' && ['sync_workers', 'check_ingress', 'schema_preview', 'schema_apply'].includes(task.kind)" class="btn btn-secondary mt-2" @click="continueSetup(task)">{{ t('loadBalancer.continueSetup') }}</button>
+            <p v-if="task.recovery" class="mt-2 text-sm">{{ t('loadBalancer.recovery') }}: {{ task.recovery }}</p>
+            <ol class="mt-4 space-y-2 border-l-2 border-primary-200 pl-4 text-sm">
+              <li v-for="(step, i) in task.steps" :key="i"><span class="text-gray-500">{{ time(step.at) }}</span> · {{ step.node_id }} · {{ phase(step.phase) }}</li>
+            </ol>
+            <button v-if="!terminal.has(task.state) && task.state !== 'drain_timeout_waiting'" class="btn btn-secondary mt-4" :disabled="task.cancel_requested || sending" @click="cancel(task)">{{ task.cancel_requested ? t('loadBalancer.cancelling') : t('loadBalancer.cancel') }}</button>
+          </article>
+        </section>
       </template>
       <BaseDialog :show="!!confirmation" :title="t('loadBalancer.confirmTitle')" :close-on-escape="!sending" :show-close-button="!sending" @close="closeConfirmation">
+        <template v-if="confirmation?.preview_id">
+          <p v-if="confirmation.kind === 'upgrade'" role="alert" class="mb-3 text-sm text-amber-700 dark:text-amber-300">{{ t('loadBalancer.upgradeSchemaWarning') }}</p>
+          <p class="mb-3 break-all text-xs">{{ t('loadBalancer.pendingSchema', { count: reviewedFiles.length }) }} <code>{{ reviewedFiles.join(', ') }}</code></p>
+          <label class="mb-3 flex items-start gap-2 text-sm">
+            <input :checked="confirmation.apply_migrations" :disabled="confirmationSubmitted || !reviewStillCurrent" data-testid="authorize-migration-write" type="checkbox" @change="setMigrationAuthorization" />
+            <span>{{ t('loadBalancer.authorizeMigrationWrite') }}</span>
+          </label>
+        </template>
         <p class="text-sm">{{ confirmation ? t('loadBalancer.confirmAction', { action: t('loadBalancer.actions.'+confirmation.kind), nodes: confirmation.node_ids.map(id => state?.nodes.find(n => n.id === id)?.name || id).join(', '), version: confirmation.version || '' }) : '' }}</p><p v-if="confirmation?.kind === 'schema_apply'" role="alert" class="mt-3 text-sm text-amber-700">{{ t('loadBalancer.schemaWarning') }}</p><p v-if="confirmation?.kind === 'sync_workers'" class="mt-3 text-sm">{{ t('loadBalancer.syncHint') }}</p><p v-if="confirmation?.kind === 'force_upgrade'" role="alert" class="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">{{ t('loadBalancer.forceUpgradeWarning') }}</p><p v-if="!canConfirm && !sending" data-testid="confirmation-unavailable" role="status" class="mt-3 text-sm text-amber-700 dark:text-amber-300">{{ t('loadBalancer.confirmUnavailable') }}</p><p class="mt-3 text-sm text-gray-500">{{ t('loadBalancer.confirmHint') }}</p><template #footer><button class="btn btn-secondary" :disabled="sending" @click="closeConfirmation">{{ t('loadBalancer.close') }}</button><button class="btn btn-primary" :disabled="!canConfirm" @click="submit">{{ t('loadBalancer.confirm') }}</button></template>
+      </BaseDialog>
+      <BaseDialog :show="!!forceDrainTask" :title="t('loadBalancer.forceDrainTitle')" @close="forceDrainTask = null">
+        <p class="text-sm" role="alert">{{ t('loadBalancer.forceDrainWarning', { node: nodeName(forceDrainTask?.node_id || '') }) }}</p>
+        <template #footer><button class="btn btn-secondary" :disabled="sending" @click="forceDrainTask = null">{{ t('loadBalancer.close') }}</button><button class="btn btn-primary border-amber-600 bg-amber-600" data-testid="confirm-force-drain" :disabled="!forceStillCurrent" @click="confirmForceDrain">{{ t('loadBalancer.forceAfterTimeout') }}</button></template>
       </BaseDialog>
     </div>
   </AppLayout>
@@ -95,7 +159,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useAuthStore } from '@/stores/auth'
-import { getClusterState, getClusterReleases, refreshCluster, createClusterTask, cancelClusterTask, reconcileClusterTask, type ClusterState, type ClusterRelease, type GatewayNode, type ClusterTask, type TaskKind } from '@/api/admin/loadBalancer'
+import { getClusterState, getClusterReleases, refreshCluster, createClusterTask, cancelClusterTask, reconcileClusterTask, decideClusterDrain, type ClusterState, type ClusterRelease, type GatewayNode, type ClusterTask, type TaskKind, type ClusterTaskInput, type DrainDecision, type DrainTarget } from '@/api/admin/loadBalancer'
 const { t, te } = useI18n()
 const auth = useAuthStore()
 const state = ref<ClusterState | null>(null)
@@ -104,13 +168,38 @@ const loading = ref(false), refreshing = ref(false), catalogLoading = ref(false)
 const tabs = ['overview', 'routing', 'upgrades', 'network', 'dependencies', 'tasks'] as const
 const tab = ref<typeof tabs[number]>('overview')
 const releases = ref<ClusterRelease[]>([]), version = ref(''), selection = ref<string[]>([])
+const drainTimeout = ref(300), drainTimeoutChanged = ref(false)
+const supportsDrainOptions = computed(() => state.value?.drain_timeout_seconds != null)
+const validTimeout = computed(() => !supportsDrainOptions.value || (Number.isInteger(drainTimeout.value) && drainTimeout.value >= 10 && drainTimeout.value <= 3600))
+const forceDrainTask = ref<(DrainTarget & { id: string }) | null>(null)
 const schemaPreview = computed(() => {
-  const latest = state.value?.tasks.find(task => task.version === version.value && (task.kind === 'schema_preview' || task.kind === 'schema_apply'))
+  const latest = state.value?.tasks.find(task => task.version === version.value && task.kind === 'schema_preview')
   return latest?.kind === 'schema_preview' && latest.state === 'complete' ? latest : undefined
 })
 const workerVersion = ref('')
 const allNodeIds = computed(() => state.value?.nodes.map(n => n.id) || [])
-const confirmation = ref<{ id: string; kind: TaskKind; node_ids: string[]; version?: string; preview_id?: string } | null>(null)
+const confirmation = ref<ClusterTaskInput | null>(null)
+function coversSite(ids: string[]) {
+  return ids.length === allNodeIds.value.length && allNodeIds.value.every(id => ids.includes(id))
+}
+const validPreview = computed(() => {
+  const preview = schemaPreview.value
+  return !!preview?.id && !!preview.schema_plan && preview.schema_plan.preview_match !== false && coversSite(preview.node_ids)
+})
+const previewNeedsMigrations = computed(() => !!schemaPreview.value?.schema_plan?.pending.length)
+const migrationAllowed = computed(() => validPreview.value && previewNeedsMigrations.value &&
+  state.value?.worker_management === true && state.value.migration_write_enabled === true)
+const upgradeBlockedBySchema = computed(() => supportsDrainOptions.value && state.value?.worker_management === true &&
+  (!validPreview.value || (previewNeedsMigrations.value && (!migrationAllowed.value || !coversSite(selection.value)))))
+// Keep the operator's review separate from both the polling state and the wire payload.
+const reviewedFiles = ref<string[]>([])
+const reviewStillCurrent = computed(() => {
+  const request = confirmation.value, plan = schemaPreview.value?.schema_plan
+  return !!request?.preview_id && migrationAllowed.value && request.preview_id === schemaPreview.value?.id &&
+    coversSite(request.node_ids) && plan?.pending.length === reviewedFiles.value.length &&
+    plan.pending.every((file, index) => file === reviewedFiles.value[index])
+})
+const activeDrain = computed(() => state.value?.tasks.find(task => task.drain_progress && ['draining', 'drain_timeout_waiting'].includes(task.state)))
 const confirmationSubmitted = ref(false)
 const terminal = new Set(['complete', 'failed', 'cancelled', 'interrupted'])
 const selectionInitialized = ref(false)
@@ -125,6 +214,10 @@ const canConfirm = computed(() => {
   if (busy.value || !state.value?.configured || !request.node_ids.length) return false
   const nodes = request.node_ids.map(id => state.value?.nodes.find(n => n.id === id))
   if (nodes.some(n => !n)) return false
+  if (request.kind === 'upgrade' && upgradeBlockedBySchema.value) return false
+  if (request.kind === 'schema_apply' || (request.kind === 'upgrade' && (request.preview_id || previewNeedsMigrations.value))) {
+    if (!request.apply_migrations || !reviewStillCurrent.value) return false
+  }
   if (request.kind === 'resume') return nodes.every(n => n && !n.stale && (n.telemetry.maintenance || withdrawn(n.id)))
   if (['drain', 'upgrade', 'force_upgrade'].includes(request.kind)) {
     if (!nodes.every(n => n && isEligibleNode(n))) return false
@@ -134,7 +227,6 @@ const canConfirm = computed(() => {
   if (!state.value.worker_management) return false
   if (request.kind === 'check_ingress') return readyCount.value >= 2
   if (!request.version) return false
-  if (request.kind === 'schema_apply') return !!schemaPreview.value && request.preview_id === schemaPreview.value.id
   return true
 })
 const summary = computed(() => [
@@ -179,6 +271,7 @@ async function load() {
   loading.value = true
   try {
     state.value = await getClusterState()
+    if (!drainTimeoutChanged.value && state.value.drain_timeout_seconds) drainTimeout.value = state.value.drain_timeout_seconds
     if (!selectionInitialized.value) {
       selection.value = eligibleNodes.value.map(n => n.id)
       selectionInitialized.value = true
@@ -208,7 +301,17 @@ function ask(kind: TaskKind, ids: string[]) {
   const request: NonNullable<typeof confirmation.value> = { id: crypto.randomUUID(), kind, node_ids: [...ids] }
   if (kind === 'sync_workers') request.version = workerVersion.value
   if (['upgrade', 'force_upgrade', 'schema_preview', 'schema_apply'].includes(kind)) request.version = version.value
-  if (kind === 'schema_apply') request.preview_id = schemaPreview.value?.id
+  if (supportsDrainOptions.value && kind === 'upgrade') {
+    if (!validTimeout.value) return
+    request.drain_timeout_seconds = drainTimeout.value
+  }
+  if (kind === 'upgrade' && upgradeBlockedBySchema.value) return
+  if (kind === 'schema_apply' || (kind === 'upgrade' && supportsDrainOptions.value && state.value?.worker_management && previewNeedsMigrations.value)) {
+    if (!migrationAllowed.value || !schemaPreview.value?.schema_plan || !coversSite(ids)) return
+    reviewedFiles.value = [...schemaPreview.value.schema_plan.pending]
+    request.apply_migrations = false
+    request.preview_id = schemaPreview.value.id
+  }
   confirmationSubmitted.value = false
   confirmation.value = request
 }
@@ -216,6 +319,10 @@ function continueSetup(task: ClusterTask) {
   if (task.version && task.kind !== 'sync_workers') version.value = task.version
   tab.value = 'upgrades'
 }
+function setMigrationAuthorization(event: Event) {
+  if (confirmation.value && reviewStillCurrent.value && !confirmationSubmitted.value) confirmation.value.apply_migrations = (event.target as HTMLInputElement).checked
+}
+function nodeName(id: string) { return state.value?.nodes.find(node => node.id === id)?.name || id }
 async function submit() {
   if (!confirmation.value || !canConfirm.value) return
   confirmationSubmitted.value = true
@@ -224,6 +331,34 @@ async function submit() {
 }
 async function reconcile(task: ClusterTask) { sending.value = true; try { await reconcileClusterTask(task.id); await load() } catch { error.value = t('loadBalancer.actionUnknown') } finally { sending.value = false } }
 async function cancel(task: ClusterTask) { sending.value = true; try { await cancelClusterTask(task.id); await load() } catch { error.value = t('loadBalancer.actionUnknown') } finally { sending.value = false } }
+function canDecide(task: ClusterTask) {
+  return !sending.value && !error.value && !task.cancel_requested && !task.drain_decision && task.state === 'drain_timeout_waiting'
+}
+function askForce(task: ClusterTask) {
+  const progress = task.drain_progress
+  if (progress && task.kind === 'upgrade' && canDecide(task)) {
+    forceDrainTask.value = { id: task.id, node_id: progress.node_id, round: progress.round }
+  }
+}
+const forceStillCurrent = computed(() => {
+  const target = forceDrainTask.value, task = activeDrain.value
+  return !!target && !!task && task.id === target.id && task.kind === 'upgrade' && canDecide(task) &&
+    task.drain_progress?.node_id === target.node_id && task.drain_progress.round === target.round && task.drain_progress.active_requests != null
+})
+async function decideDrain(task: ClusterTask, decision: DrainDecision) {
+  if (!task.drain_progress || !canDecide(task)) return
+  sending.value = true
+  try {
+    const { node_id, round } = task.drain_progress
+    await decideClusterDrain(task.id, { node_id, round }, decision)
+    await load()
+  } catch { error.value = t('loadBalancer.decisionUnknown') } finally { sending.value = false }
+}
+async function confirmForceDrain() {
+  if (!forceStillCurrent.value || !activeDrain.value) return
+  forceDrainTask.value = null
+  await decideDrain(activeDrain.value, 'force')
+}
 onMounted(() => { void poll(); void loadReleases() })
 onBeforeUnmount(() => { stopped = true; if (timer) clearTimeout(timer) })
 </script>

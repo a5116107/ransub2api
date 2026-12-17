@@ -106,9 +106,9 @@ reconcile the task/result and billing state manually. A forced restart can lose
 the unpersisted result and must not be treated as safe drain or trigger automatic
 generation/settlement replay. A storage implementation that ignores cancellation
 can outlast the context budget; its drain count remains held while it runs.
-At timeout it resumes the node and stops
-the task; it does not force-kill long requests. Administrative drain survives an
-application restart until explicitly resumed. Resume does not cancel a real
+At timeout the task waits for the operator or for active requests to finish.
+The controller never forces a restart automatically. Administrative drain
+survives an application restart until explicitly resumed. Resume does not cancel a real
 process shutdown. Network partition and LB propagation can still interrupt users;
 this is not a zero-downtime guarantee.
 
@@ -126,9 +126,10 @@ The target binary must advertise the maintenance protocol with
 At least 1.2 GiB free staging space is required per node.
 
 Before traffic changes the target binary runs `-check-migrations`, the existing
-read-only application validator. Pending or incompatible migrations block the
-rollout. Apply and assess such migrations in a separate reviewed deployment;
-this panel never performs automatic database promotion, cache flushes, schema
+read-only application validator. Pending or incompatible migrations block
+staging. Apply reviewed migrations through the confirmed plan below or a
+separate deployment before continuing.
+This panel never performs automatic database promotion, cache flushes, schema
 rollback or unsafe downgrade.
 The worker stores a local configuration digest and rechecks the effective service
 environment, config contents and read-only migration validator before stopping
@@ -250,6 +251,35 @@ matches the catalog. Approved retired names require a root-owned
 `legacy-migrations.json` with their exact SHA-256 values. Binary rollback
 cannot undo a database migration. Debian-family enrolled nodes can install
 missing PyYAML, psycopg2 and redis-cli distribution packages during worker sync.
+
+With bundled workers the controller checks the live schema on every node before
+staging an upgrade. Nodes already running the target version and commit skip
+installation and drain. When migrations are pending, select every enrolled node
+and review the exact SQL filenames in the confirmation dialog. A changed preview
+invalidates the confirmation. Close it and check the new plan before submitting.
+After a lost acknowledgement, retry the original request with the same task ID.
+The root-owned inventory defaults `migration_write_enabled` to false. Enable it
+explicitly before applying migrations. The controller then applies the
+preview-bound plan on the single full node and verifies the resulting journal and
+guard manifest on every enrolled node before staging application binaries. Unknown
+or altered migration history stops the task without applying migrations. Migration
+application is not undone by application rollback. If verification is interrupted,
+the task requires live reconciliation across all nodes before cleanup or new
+mutations. Reconciliation compares the live database identity, release commit,
+remaining migrations and post-write fingerprints across all nodes. A mismatch
+keeps new tasks blocked. Reconciliation never replays SQL.
+
+The upgrade page accepts a per-round drain timeout from 10 to 3600 seconds
+(defaulting to the enrolled controller setting). While draining, the current
+node, elapsed time and observed active-request count stay visible across the
+routing, upgrade and task tabs. At timeout, the task remains paused: an operator
+can wait another round, force the current upgrade node through the existing
+service stop, install and recovery checks, or abort and restore traffic. Force can
+interrupt long requests and is only offered for upgrade tasks; standalone drain
+tasks can continue waiting or abort. Decisions are bound to the displayed node
+and timeout round; stale dialogs cannot target a later node. If requests finish
+while a decision is being made, the normal drain wins over a force choice, while
+an explicit abort is honored and traffic is restored.
 
 The normal installer automatically adopts matching sites that already have the
 release-pinned write worker or bundled launcher registered for the installed

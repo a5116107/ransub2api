@@ -1,4 +1,6 @@
+import http.client
 import json
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
@@ -7,7 +9,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from controller import Controller, inventory
+from controller import Controller, HTTP, Server
 import node
 
 
@@ -104,6 +106,372 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(task['state'],'complete')
         self.assertLess(events.index(('a','stage')),events.index(('b','drain')))
         self.assertLess(events.index(('b','resume')),events.index(('a','drain')))
+
+    def test_bundled_upgrade_checks_live_schema_without_write_authorization(self):
+        self.cfg['worker_transport'] = 'bundled'
+        self.c.bundle = {'commit': 'c'*40}
+        for kind in ('upgrade', 'force_upgrade'):
+            with self.subTest(kind=kind):
+                task, events, _, base, catalog = self.upgrade_fixture(kind=kind)
+                def remote(n, action, args=None):
+                    if action == 'schema_preview':
+                        events.append((n, action))
+                        return {'fingerprint':'f'*64, 'commit':'b'*40, 'database':'d'*64, 'pending':[], 'replica':False}
+                    return base(n, action, args)
+                self.c.remote = remote
+                with patch('controller.release', side_effect=catalog):
+                    self.c.perform(task)
+                self.assertEqual(task['state'], 'complete', task)
+                self.assertEqual([n for n, a in events if a == 'schema_preview'], ['a','b','c'])
+                self.assertLess(events.index(('c','schema_preview')), events.index(('b','stage')))
+                self.assertNotIn('schema_apply', [a for _, a in events])
+
+    def test_bundled_upgrade_already_current_does_not_drain_or_install(self):
+        self.cfg['worker_transport'] = 'bundled'
+        self.c.bundle = {'commit': 'c'*40}
+        task, events, state, self.c.remote, catalog = self.upgrade_fixture()
+        for snapshot in state.values():
+            snapshot.update(version='2.3.4', commit='b'*40)
+        with patch('controller.release', side_effect=catalog):
+            self.c.perform(task)
+        self.assertEqual(task['state'], 'complete', task)
+        self.assertTrue(all(action == 'snapshot' for _, action in events), events)
+
+    def test_upgrade_previews_and_applies_pending_schema_before_staging(self):
+        self.cfg['worker_transport'] = 'bundled'
+        self.cfg['migration_write_enabled'] = True
+        self.c.bundle = {'commit': 'c'*40}
+        preview = self.submit(kind='schema_preview', node_ids=['a','b','c'], version='2.3.4')
+        plan = {'fingerprint': 'f'*64, 'commit': 'b'*40, 'database': 'd'*64,
+                'pending': ['420_usage_discount.sql', '421_oauth_apps.sql']}
+        preview.update(state='complete', schema_plan=plan)
+        self.c.save(preview)
+        task, events, _, base, catalog = self.upgrade_fixture(
+            node_ids=['a', 'b', 'c'], apply_migrations=True, preview_id=preview['id'])
+        task['preview_id'] = preview['id']
+        applied = {'value': False}
+        def remote(n, action, args=None):
+            if action.startswith('schema_'):
+                events.append((n, action))
+                if action == 'schema_preview':
+                    return {**plan, 'pending': [] if applied['value'] else plan['pending'], 'replica': False}
+                if action == 'schema_apply':
+                    self.assertEqual(args['fingerprint'], plan['fingerprint'])
+                    applied['value'] = True
+                    return {**plan, 'pending': [], 'applied': plan['pending'], 'replica': False}
+                return dict(plan, pending=[], replica=False)
+            return base(n, action, args)
+        self.c.remote = remote
+        with patch('controller.release', side_effect=catalog):
+            self.c.perform(task)
+        self.assertEqual(task['state'], 'complete', task)
+        writes = [(n, a) for n, a in events if a != 'snapshot']
+        self.assertEqual(writes[:10], [('a', 'schema_preview'), ('b', 'schema_preview'), ('c', 'schema_preview'),
+                                      ('a', 'schema_apply'), ('a', 'schema_preview'), ('a', 'schema_verify'),
+                                      ('b', 'schema_preview'), ('b', 'schema_verify'), ('c', 'schema_preview'),
+                                      ('c', 'schema_verify')])
+        self.assertEqual(task['schema_plan']['pending'], [])
+        self.assertEqual(task['schema_plan']['applied'], plan['pending'])
+
+    def test_upgraded_journal_must_match_on_every_node_before_reconciliation(self):
+        self.cfg.update(worker_transport='bundled', migration_write_enabled=True)
+        self.c.bundle = {'commit':'c'*40}
+        preview = self.submit(kind='schema_preview', node_ids=['a','b','c'], version='2.3.4')
+        plan = {'fingerprint':'f'*64, 'commit':'b'*40, 'database':'d'*64, 'pending':['420.sql']}
+        preview.update(state='complete', schema_plan=plan)
+        self.c.save(preview)
+        task, events, state, base, catalog = self.upgrade_fixture(
+            node_ids=['a', 'b', 'c'], apply_migrations=True, preview_id=preview['id'])
+        for snapshot in state.values():
+            snapshot['mutation_in_progress'] = False
+        applied = dict(plan, fingerprint='e'*64, pending=[], replica=False)
+        inconsistent = True
+        def remote(n, action, args=None):
+            if action == 'schema_apply':
+                events.append((n, action))
+                return dict(applied, applied=plan['pending'])
+            if action in ('schema_preview', 'schema_verify'):
+                events.append((n, action))
+                if ('a','schema_apply') not in events:
+                    return dict(plan, replica=False)
+                return dict(applied, fingerprint='a'*64) if inconsistent and n == 'c' else applied
+            return base(n, action, args)
+        self.c.remote = remote
+        with patch('controller.release', side_effect=catalog):
+            self.c.perform(task)
+        self.assertEqual(task['error'], 'migration_apply_failed_check_history')
+        self.assertEqual(task['recovery'], 'manual_recovery_required')
+        self.assertFalse(any(action in ('stage','drain','install') for _, action in events))
+        with self.assertRaisesRegex(ValueError, 'requires_reconciliation'):
+            self.submit()
+        before_reconcile = len(events)
+        with self.assertRaisesRegex(ValueError, 'migration_apply_failed_check_history'):
+            self.c.reconcile(task['id'])
+        self.assertFalse(any(action == 'schema_verify' for _, action in events[before_reconcile:]))
+        inconsistent = False
+        reconciled = self.c.reconcile(task['id'])
+        self.assertEqual(reconciled['schema_plan']['applied'], plan['pending'])
+        self.assertEqual(reconciled['schema_plan']['pending'], [])
+        self.assertEqual(events.count(('a','schema_apply')), 1)
+        self.assertEqual([n for n, a in events[before_reconcile:] if a == 'schema_verify'], ['a','b','c'])
+        self.assertEqual(self.submit()['state'], 'queued')
+
+    def test_pending_schema_plan_is_revalidated_before_first_drain(self):
+        self.cfg.update(worker_transport='bundled', migration_write_enabled=True)
+        self.c.bundle = {'commit':'c'*40}
+        preview = self.submit(kind='schema_preview', node_ids=['a','b','c'], version='2.3.4')
+        plan = {'fingerprint':'f'*64, 'commit':'b'*40, 'database':'d'*64, 'pending':['420.sql']}
+        preview.update(state='complete', schema_plan=plan)
+        self.c.save(preview)
+        task, events, _, base, catalog = self.upgrade_fixture(
+            node_ids=['a', 'b', 'c'], apply_migrations=True, preview_id=preview['id'])
+        def remote(n, action, args=None):
+            if action == 'schema_preview':
+                return dict(plan, fingerprint='e'*64, replica=False)
+            return base(n, action, args)
+        self.c.remote = remote
+        with patch('controller.release', side_effect=catalog): self.c.perform(task)
+        self.assertEqual(task['error'], 'schema_preview_changed')
+        self.assertTrue(all(action == 'snapshot' for _, action in events), events)
+
+    def test_manual_preview_apply_is_also_bound_to_completed_plan(self):
+        self.cfg.update(worker_transport='bundled', migration_write_enabled=True)
+        self.c.bundle = {'commit':'c'*40}
+        preview = self.submit(kind='schema_preview', node_ids=['a','b','c'], version='2.3.4')
+        preview.update(state='complete', schema_plan={'fingerprint':'f'*64,'commit':'c'*40,'database':'d'*64,'pending':['420.sql']})
+        self.c.save(preview)
+        task = self.submit(kind='schema_apply', node_ids=['a','b','c'], version='2.3.4', preview_id=preview['id'], apply_migrations=True)
+        self.c.remote = lambda n, action, args=None: ({'fingerprint':'e'*64,'commit':'c'*40,'database':'d'*64,'pending':['420.sql']} if action=='schema_preview' else {'commit':'c'*40,'database':'d'*64,'pending':[]})
+        self.c.perform(task)
+        self.assertEqual(task['error'], 'schema_preview_changed')
+        self.assertFalse(any(step['phase']=='applying_schema' for step in task['steps']))
+
+    def test_manual_migration_apply_accepts_pending_preview_when_confirmed(self):
+        self.cfg.update(worker_transport='bundled', migration_write_enabled=True)
+        self.c.bundle = {'commit':'c'*40}
+        plan = {'fingerprint':'f'*64, 'commit':'c'*40, 'database':'d'*64, 'pending':['420.sql']}
+        preview = self.submit(kind='schema_preview', node_ids=['a','b','c'], version='2.3.4')
+        preview.update(state='complete', schema_plan=plan)
+        self.c.save(preview)
+        task = self.submit(kind='schema_apply', node_ids=['a','b','c'], version='2.3.4',
+                           preview_id=preview['id'], apply_migrations=True)
+        self.c.remote = lambda n, action, args=None: (
+            {**plan, 'replica':False} if action == 'schema_preview' else
+            {**plan, 'fingerprint':'e'*64, 'pending':[], 'applied':plan['pending'], 'replica':False} if action == 'schema_apply' else
+            {**plan, 'fingerprint':'e'*64, 'pending':[], 'replica':False})
+        self.c.perform(task)
+        self.assertEqual(task['state'], 'complete', task)
+        self.assertEqual(task['schema_plan']['applied'], plan['pending'])
+
+    def test_old_upgrade_client_never_authorizes_schema_writes(self):
+        self.cfg.update(worker_transport='bundled', migration_write_enabled=True)
+        self.c.bundle = {'commit': 'c'*40}
+        task, events, _, base, catalog = self.upgrade_fixture(kind='force_upgrade')
+        def remote(n, action, args=None):
+            if action == 'schema_preview':
+                return {'fingerprint': 'f'*64, 'commit': 'b'*40, 'database': 'd'*64, 'pending': ['new.sql'], 'replica': False}
+            return base(n, action, args)
+        self.c.remote = remote
+        with patch('controller.release', side_effect=catalog):
+            self.c.perform(task)
+        self.assertEqual(task['error'], 'pending_release_migrations')
+        self.assertTrue(all(action == 'snapshot' for _, action in events), events)
+
+    def test_upgrade_requires_explicit_opt_in_and_all_node_preview(self):
+        self.cfg['worker_transport'] = 'bundled'
+        self.c.bundle = {'commit': 'c'*40}
+        self.cfg['migration_write_enabled'] = True
+        preview = self.submit(kind='schema_preview', node_ids=['a','b','c'], version='2.3.4')
+        preview.update(state='complete', schema_plan={'fingerprint':'f'*64, 'commit':'c'*40,
+                      'database':'d'*64, 'pending':['420.sql']})
+        self.c.save(preview)
+        upgrade = self.submit(kind='upgrade', node_ids=['a','b','c'], version='2.3.4', apply_migrations=True,
+                              preview_id=preview['id'])
+        self.assertEqual(upgrade['preview_id'], preview['id'])
+        with self.assertRaisesRegex(ValueError, 'all_enrolled_nodes_required'):
+            self.submit(kind='upgrade', node_ids=['b'], version='2.3.4', apply_migrations=True,
+                        preview_id=preview['id'], id=str(uuid.uuid4()))
+
+    def test_migration_write_requires_root_enrollment_authorization(self):
+        self.cfg.update(worker_transport='bundled', migration_write_enabled=False)
+        self.c.bundle = {'commit':'c'*40}
+        preview = self.submit(kind='schema_preview', node_ids=['a','b','c'], version='2.3.4')
+        preview.update(state='complete', schema_plan={'fingerprint':'f'*64, 'commit':'c'*40,
+                      'database':'d'*64, 'pending':['420.sql']})
+        self.c.save(preview)
+        with self.assertRaisesRegex(ValueError, 'schema_write_not_authorized'):
+            self.submit(kind='schema_apply', node_ids=['a','b','c'], version='2.3.4',
+                        apply_migrations=True, preview_id=preview['id'])
+
+    def test_state_reports_root_migration_write_setting(self):
+        self.cfg['migration_write_enabled'] = False
+        state = self.c.state()
+        self.assertFalse(state['migration_write_enabled'])
+        self.cfg['migration_write_enabled'] = True
+        self.assertTrue(self.c.state()['migration_write_enabled'])
+
+    def test_manual_migration_apply_requires_root_enrollment_authorization(self):
+        self.cfg.update(worker_transport='bundled', migration_write_enabled=False)
+        self.c.bundle = {'commit':'c'*40}
+        preview = self.submit(kind='schema_preview', node_ids=['a','b','c'], version='2.3.4')
+        preview.update(state='complete', schema_plan={'fingerprint':'f'*64, 'commit':'c'*40,
+                      'database':'d'*64, 'pending':['420.sql']})
+        self.c.save(preview)
+        with self.assertRaisesRegex(ValueError, 'schema_write_not_authorized'):
+            self.submit(kind='schema_apply', node_ids=['a','b','c'], version='2.3.4',
+                        preview_id=preview['id'], apply_migrations=True)
+
+    def test_manual_migration_apply_rechecks_root_authorization_before_writing(self):
+        self.cfg.update(worker_transport='bundled', migration_write_enabled=True)
+        self.c.bundle = {'commit':'c'*40}
+        preview = self.submit(kind='schema_preview', node_ids=['a','b','c'], version='2.3.4')
+        plan = {'fingerprint':'f'*64, 'commit':'c'*40, 'database':'d'*64, 'pending':['420.sql']}
+        preview.update(state='complete', schema_plan=plan)
+        self.c.save(preview)
+        task = self.submit(kind='schema_apply', node_ids=['a','b','c'], version='2.3.4',
+                           preview_id=preview['id'], apply_migrations=True)
+        self.cfg['migration_write_enabled'] = False
+        events = []
+        self.c.remote = lambda n, action, args=None: (events.append((n, action)) or plan)
+        self.c.perform(task)
+        self.assertEqual(task['error'], 'schema_write_not_authorized')
+        self.assertFalse(any(action == 'schema_apply' for _, action in events))
+
+    def test_upgrade_stops_on_divergent_schema_preview_without_applying(self):
+        task = self.submit(kind='upgrade', node_ids=['b'], version='2.3.4')
+        task['target_commit'] = 'c'*40
+        self.cfg['worker_transport'] = 'bundled'
+        self.c.bundle = {'commit': 'c'*40}
+        events = []
+        def remote(node_id, action, args=None):
+            events.append((node_id, action))
+            return {'fingerprint': 'f'*64 if node_id != 'c' else 'e'*64,
+                    'commit': 'c'*40, 'database': 'd'*64, 'pending': ['420.sql']}
+        self.c.remote = remote
+        with self.assertRaisesRegex(RuntimeError, 'nodes_do_not_share_schema'):
+            self.c.prepare_schema(task)
+        self.assertFalse(any(action == 'schema_apply' for _, action in events))
+
+    def test_upgrade_schema_preview_must_match_locked_target_commit(self):
+        task = self.submit(kind='upgrade', node_ids=['b'], version='2.3.4')
+        task['target_commit'] = 'b'*40
+        self.cfg['worker_transport'] = 'bundled'
+        self.c.bundle = {'commit': 'c'*40}
+        self.c.remote = lambda *args: {'fingerprint':'f'*64, 'commit':'c'*40,
+                                       'database':'d'*64, 'pending':['420.sql']}
+        with self.assertRaisesRegex(RuntimeError, 'schema_preview_changed'):
+            self.c.prepare_schema(task)
+
+    def run_drain_choice(self, choice, finish_during_choice=False, lose_capacity=False):
+        task, events, state, base, catalog = self.upgrade_fixture(drain_timeout_seconds=10)
+        state['b']['active_requests'] = 7
+        installs = []
+        clock = [0]
+        def remote(n, action, args=None):
+            if action == 'install':
+                installs.append((n, args['force']))
+            return base(n, action, args)
+        def pause(seconds):
+            clock[0] += seconds
+            if clock[0] > 30:
+                raise AssertionError('drain did not terminate')
+            current = self.c.task(task['id'])
+            if current['state'] == 'drain_timeout_waiting':
+                self.assertEqual(current['drain_progress']['active_requests'], 7)
+                self.assertFalse(installs)
+                self.c.decide_drain(task['id'], {'node_id': 'b', 'round': 1, 'decision': choice})
+                if finish_during_choice:
+                    state['b']['active_requests'] = 0
+                if lose_capacity:
+                    state['a']['ready'] = state['c']['ready'] = False
+            elif current['drain_progress']['round'] == 2:
+                self.assertEqual(current['drain_progress']['remaining_seconds'], 10)
+                state['b']['active_requests'] = 0
+        self.c.remote = remote
+        with patch('controller.release', side_effect=catalog), patch('controller.time.monotonic', return_value=0) as timer,                 patch('controller.time.sleep', side_effect=pause):
+            timer.side_effect = lambda: clock[0]
+            self.c.perform(task)
+        self.assertNotIn('drain_decision', self.c.task(task['id']))
+        self.assertNotIn('drain_progress', task)
+        return task, installs, events
+
+    def test_drain_timeout_force_only_affects_current_node(self):
+        task, installs, _ = self.run_drain_choice('force')
+        self.assertEqual(task['state'], 'complete', task)
+        self.assertEqual(installs, [('b', True), ('c', False)])
+
+    def test_natural_completion_discards_force(self):
+        task, installs, _ = self.run_drain_choice('force', finish_during_choice=True)
+        self.assertEqual(task['state'], 'complete', task)
+        self.assertEqual(installs, [('b', False), ('c', False)])
+
+    def test_drain_timeout_continue_then_drain_normally(self):
+        task, installs, _ = self.run_drain_choice('continue')
+        self.assertEqual(task['state'], 'complete', task)
+        self.assertEqual(installs, [('b', False), ('c', False)])
+        self.assertEqual(task['drain_results'][0]['round'], 2)
+
+    def test_drain_timeout_abort_beats_natural_completion(self):
+        task, installs, events = self.run_drain_choice('abort', finish_during_choice=True)
+        self.assertEqual(task['state'], 'cancelled', task)
+        self.assertEqual(installs, [])
+        self.assertIn(('b', 'resume'), events)
+        self.assertNotIn(('c', 'drain'), events)
+
+    def test_force_choice_still_needs_spare_capacity(self):
+        task, installs, events = self.run_drain_choice('force', lose_capacity=True)
+        self.assertEqual(task['error'], 'no_other_ready_node')
+        self.assertEqual(installs, [])
+        self.assertIn(('b', 'resume'), events)
+
+    def test_decisions_bound_to_node_round_and_upgrade_kind(self):
+        for timeout in (True, 9, 3601, 90.5, '300'):
+            with self.assertRaisesRegex(ValueError, 'invalid_drain_timeout'):
+                self.submit(drain_timeout_seconds=timeout)
+        task = self.submit()
+        choice = {'decision': 'continue', 'node_id': 'b', 'round': 2}
+        with self.assertRaisesRegex(ValueError, 'drain_decision_not_available'):
+            self.c.decide_drain(task['id'], choice)
+        task.update(state='drain_timeout_waiting', drain_progress={'node_id': 'b', 'round': 2})
+        self.c.save(task)
+        for stale in (dict(choice, node_id='c'), dict(choice, round=1)):
+            with self.assertRaisesRegex(ValueError, 'drain_decision_not_available'):
+                self.c.decide_drain(task['id'], stale)
+        with self.assertRaisesRegex(ValueError, 'force_upgrade_decision_required'):
+            self.c.decide_drain(task['id'], dict(choice, decision='force'))
+        self.c.decide_drain(task['id'], choice)
+        with self.assertRaisesRegex(ValueError, 'drain_decision_not_available'):
+            self.c.decide_drain(task['id'], choice)
+
+    def test_timeout_decisions_over_controller_socket(self):
+        task = self.submit(kind='upgrade', version='2.25.5-ransub.10')
+        task.update(state='drain_timeout_waiting', drain_progress={'node_id':'b', 'round':2})
+        self.c.save(task)
+        path = str(Path(self.tmp.name)/'control.sock')
+        with Server(path, HTTP) as server:
+            server.controller = self.c
+            thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+            thread.start()
+            try:
+                for current, status in [(1,409), (2,200), (2,409)]:
+                    with socket.socket(socket.AF_UNIX) as sock:
+                        sock.settimeout(3)
+                        sock.connect(path)
+                        conn = http.client.HTTPConnection('controller')
+                        conn.sock = sock
+                        body = json.dumps({'node_id':'b', 'round':current, 'decision':'continue'})
+                        conn.request('POST', '/tasks/'+task['id']+'/drain-decision', body)
+                        with conn.getresponse() as response:
+                            result = json.load(response)
+                            self.assertEqual(response.status, status, result)
+                            if status == 200:
+                                self.assertEqual(result['data']['drain_decision'], 'continue')
+                            else:
+                                self.assertEqual(result['message'], 'drain_decision_not_available')
+                self.assertEqual(self.c.task(task['id'])['drain_decision'], 'continue')
+            finally:
+                server.shutdown()
+                thread.join(3)
 
     def test_interrupted_task_blocks_new_mutations_until_live_reconciliation(self):
         task = self.submit()
@@ -289,8 +657,11 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn('pending_mutation', self.c.task(task['id']))
         self.assertTrue(self.submit()['id'])
 
-    def upgrade_fixture(self):
-        task = self.submit(kind='upgrade', node_ids=['b', 'c'], version='2.3.4')
+    def upgrade_fixture(self, kind='upgrade', node_ids=None, **options):
+        if kind in ('upgrade','force_upgrade') and options.get('apply_migrations'):
+            self.cfg.update(worker_transport='bundled', migration_write_enabled=True)
+            self.c.bundle = {'commit':'b'*40}
+        task = self.submit(kind=kind, node_ids=node_ids or ['b', 'c'], version='2.3.4', **options)
         self.c.refresh = lambda: None
         events = []
         state = {n: {'ready': True, 'health': True, 'traffic_control': True, 'maintenance': False, 'active_requests': 0,

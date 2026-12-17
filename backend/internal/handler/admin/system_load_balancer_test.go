@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,24 +38,51 @@ func TestLoadBalancerForwardsOnlyFixedPathsOverUnixSocket(t *testing.T) {
 	socket := filepath.Join(dir, "control.sock")
 	l, err := net.Listen("unix", socket)
 	require.NoError(t, err)
+	type forwarded struct {
+		uri, body, auth, cookie string
+		err                     error
+	}
+	calls := make(chan forwarded, 1)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/tasks", r.URL.Path)
-		require.Empty(t, r.Header.Get("Authorization"))
+		body, err := io.ReadAll(r.Body)
+		calls <- forwarded{r.RequestURI, string(body), r.Header.Get("Authorization"), r.Header.Get("Cookie"), err}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(202)
+		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(`{"code":0,"data":{"id":"fixture"}}`))
 	})}
 	go func() { _ = server.Serve(l) }()
 	t.Cleanup(func() { _ = server.Close() })
 	t.Setenv("SUB2API_LB_SOCKET", socket)
 	r := gin.New()
-	r.POST("/cluster", (&SystemHandler{}).LoadBalancerAction)
-	out := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/cluster", strings.NewReader(`{"kind":"drain"}`))
-	req.Header.Set("Authorization", "private-fixture-token")
-	r.ServeHTTP(out, req)
-	require.Equal(t, 202, out.Code)
-	require.Contains(t, out.Body.String(), "fixture")
+	h := &SystemHandler{}
+	r.POST("/cluster", h.LoadBalancerAction)
+	r.POST("/cluster/:id/drain-decision", h.LoadBalancerDrainDecision)
+	const drain = "/8f7a30cf-e4cd-429a-ac71-907fb856b117/drain-decision"
+	for _, tc := range []struct{ suffix, body string }{
+		{"", `{"kind":"drain"}`},
+		{drain, `{"decision":"continue","node_id":"a","round":3}`},
+	} {
+		out := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/cluster"+tc.suffix+"?ignored=1", strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "fixture")
+		req.Header.Set("Cookie", "fixture=1")
+		r.ServeHTTP(out, req)
+		require.Equal(t, http.StatusAccepted, out.Code)
+		require.Contains(t, out.Body.String(), "fixture")
+		require.Len(t, calls, 1)
+		got := <-calls
+		require.NoError(t, got.err)
+		require.Equal(t, "/tasks"+tc.suffix, got.uri)
+		require.JSONEq(t, tc.body, got.body)
+		require.Empty(t, got.auth)
+		require.Empty(t, got.cookie)
+	}
+	for _, id := range []string{"invalid", strings.Repeat("a", 36)} {
+		out := httptest.NewRecorder()
+		r.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/cluster/"+id+"/drain-decision", nil))
+		require.Equal(t, http.StatusBadRequest, out.Code)
+		require.Empty(t, calls)
+	}
 }
 
 func TestManagedSiteRejectsRacingSingleNodeUpdater(t *testing.T) {

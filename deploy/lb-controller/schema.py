@@ -95,7 +95,7 @@ def execute(site,n,root,action,args):
     if action=='schema_preview':
         return observed
     if action=='schema_verify':
-        if observed['pending'] or observed['database']!=args['database']:
+        if observed['replica'] or observed['pending'] or observed['database']!=args['database']:
             raise RuntimeError('schema_not_ready_for_rolling_upgrade')
         if n.get('migration_manifest'):
             path=Path(n['migration_manifest'])
@@ -126,4 +126,7 @@ def execute(site,n,root,action,args):
             result=subprocess.run([str(binary),'-migrate-only'],env=env,capture_output=True,timeout=240)
             if result.returncode:
                 raise RuntimeError('migration_apply_failed_check_history')
-    return observation(n,root,release,site)[0]
+    result=observation(n,root,release,site)[0]
+    if action=='schema_apply':
+        result['applied']=observed['pending']
+    return result
