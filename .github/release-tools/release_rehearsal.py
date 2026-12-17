@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 
 
 LABEL = 'io.ransub2api.rehearsal'
+MIXED_HISTORY_FIXTURE = 'backend/internal/repository/testdata/v2255_mixed_history.sql'
 # Each settled turn adds a usage row, a claim and a quote. The seeded bill has only usage.
 HTTP_SETTLED = 6 + 2  # successful streams and drained cancellations
 THROUGH_WS_SETTLED = HTTP_SETTLED + 6 * 3  # one holder and two recovery turns per case
@@ -487,6 +488,18 @@ class Rehearsal:
                                      'fixture_onboarding': True, 'container_id': app, 'loaded_sha256': loaded,
                                      'auth_l1_size': 1024 if l1_enabled else 0})
         return login['access_token']
+
+    def seed_mixed_history(self, original):
+        require(len(original) == 520, 'expected 520 migrations on the pristine .9 baseline')
+        fixture = Path(__file__).resolve().parents[2] / MIXED_HISTORY_FIXTURE
+        self.sql(fixture.read_text(encoding='utf-8'))
+        mixed = self.migrations()
+        # Match every filename/checksum pair in the observed journal, independent of row order.
+        digest = hashlib.sha256(json.dumps(mixed, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        require(digest == 'd7d4468ec6fc425d8bf34ac538210ecddd2cd92b563d642f3e0c8d760013e301',
+                'mixed .9 journal digest mismatch')
+        self.result['mixed_history_sha256'] = digest
+        return mixed
 
     def migrations(self):
         return json.loads(self.sql("SELECT jsonb_object_agg(filename,checksum) FROM schema_migrations"))
@@ -1058,6 +1071,8 @@ class Rehearsal:
 
         verify_historical_bill('baseline', token)
         before, original = self.migrations(), self.snapshot(account)
+        if getattr(self.args, 'mixed_v2255_history', False):
+            before = self.seed_mixed_history(before)
         self.result['before_migrations'] = len(before)
         self.stop_app()
         token = self.start_app(Path(self.args.candidate).resolve(), 'candidate')
@@ -1322,6 +1337,10 @@ def local_rehearse(args, verify, sha256):
     metadata = json.loads((baseline / 'release-manifest.json').read_text(encoding='utf-8'))
     require(metadata['repository'] == 'a5116107/ransub2api', 'unexpected baseline repository')
     require(metadata.get('simple') is True, 'baseline rehearsal expects the Linux amd64 release')
+    if getattr(args, 'mixed_v2255_history', False):
+        require(metadata['version'] == '2.25.5-ransub.9' and
+                metadata['sha'] == '6a1a140fa5955af33152b49bc23098a821eeae2d',
+                'mixed history requires the 2.25.5-ransub.9 release')
     verify(argparse.Namespace(input=str(baseline / 'input'), version=metadata['version'],
                               sha=metadata['sha'], simple=True))
     run = Rehearsal(args)

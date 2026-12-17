@@ -161,6 +161,27 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'not uniquely visible'):
                     run.read_historical_bill('synthetic-token', request_id)
 
+    def test_mixed_history_rejects_other_archives_before_docker(self):
+        self.args.mixed_v2255_history = True
+        with patch.object(rehearsal.Rehearsal, 'docker') as docker:
+            with self.assertRaisesRegex(RuntimeError, '2.25.5-ransub.9'):
+                self.invoke()
+            docker.assert_not_called()
+
+    def test_mixed_history_checks_original_count_and_complete_digest(self):
+        run = rehearsal.Rehearsal(self.args)
+        original = {str(i): 'a' * 64 for i in range(520)}
+        with patch.object(run, 'sql') as sql:
+            with self.assertRaisesRegex(RuntimeError, '520'):
+                run.seed_mixed_history({})
+            sql.assert_not_called()
+            changed = dict(original, **{str(i): 'b' * 64 for i in range(520, 524)})
+            with patch.object(run, 'migrations', return_value=changed):
+                with self.assertRaisesRegex(RuntimeError, 'journal digest'):
+                    run.seed_mixed_history(original)
+            sql.assert_called_once()
+            self.assertNotIn('mixed_history_sha256', run.result)
+
     def test_snapshot_windows_need_separate_historical_and_live_fixtures(self):
         run = rehearsal.Rehearsal(self.args)
         run.snapshot_until = datetime(2026, 1, 1, tzinfo=timezone.utc)

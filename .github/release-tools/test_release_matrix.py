@@ -330,6 +330,16 @@ class ReleaseMatrixTest(unittest.TestCase):
         subprocess.run(['git', 'commit', '-qm', 'Repair test lifecycle'], check=True)
         self.assertEqual(self.automatic_plan()['publish'], 'false')
 
+    def test_automatic_plan_ignores_only_the_mixed_journal_fixture(self):
+        self.production_history(changed=False)
+        fixture = Path('backend/internal/repository/testdata/v2255_mixed_history.sql')
+        fixture.parent.mkdir(parents=True)
+        for source, publish in ((fixture, 'false'), (fixture.with_name('other.sql'), 'true')):
+            source.write_text('SELECT 1;\n')
+            subprocess.run(['git', 'add', source], check=True)
+            subprocess.run(['git', 'commit', '-qm', 'Add SQL file'], check=True)
+            self.assertEqual(self.automatic_plan()['publish'], publish)
+
     def test_automatic_plan_publishes_runtime_changes_alongside_go_tests(self):
         self.production_history(changed=False)
         source = Path('backend/internal/handler/fixture_test.go')

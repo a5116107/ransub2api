@@ -14,10 +14,11 @@ import tarfile
 import tempfile
 import zipfile
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import yaml
 from github_api import github
-from urllib.parse import quote
+from release_rehearsal import MIXED_HISTORY_FIXTURE, local_rehearse
 
 FULL_CONFIG = Path('.goreleaser.yaml')
 SIMPLE_CONFIG = Path('.goreleaser.simple.yaml')
@@ -66,6 +67,7 @@ def automatic_plan(args):
         changed = subprocess.run(['git', 'diff', '--quiet', f'{latest_tag}^{{commit}}', 'HEAD', '--', '.',
                                   ':(exclude).github/**', ':(exclude)docs/**', ':(exclude)**/*.md',
                                   ':(exclude)backend/**/*_test.go',
+                                  ':(exclude,literal)' + MIXED_HISTORY_FIXTURE,
                                   ':(exclude)backend/cmd/server/VERSION'], check=False).returncode
         if changed not in (0, 1):
             raise ValueError('could not compare production with the published source')
@@ -470,10 +472,11 @@ def main():
     p.add_argument('--postgres-image', default='postgres:17-alpine')
     p.add_argument('--redis-image', default='redis:7-alpine')
     p.add_argument('--l1-peer', choices=('baseline', 'candidate'), default='baseline')
+    p.add_argument('--mixed-v2255-history', action='store_true',
+                   help='Reproduce the 524-entry mixed migration history on the 2.25.5-ransub.9 baseline')
     p.add_argument('--snapshot-until', metavar='YYYY-MM-DDTHH:MM:SSZ',
                    type=lambda value: datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc),
                    help='With --overlap-requests, check fixed and rolling 24-hour admin snapshots on both candidate starts')
-    from release_rehearsal import local_rehearse
     p.set_defaults(run=lambda args: local_rehearse(args, verify, sha256))
     p = commands.add_parser('local-tool-smoke', help='Explicit paid two-turn tool check; reads api_key JSON from stdin')
     p.add_argument('--base-url', required=True)

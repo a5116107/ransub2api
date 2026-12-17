@@ -112,6 +112,20 @@ The default `--l1-peer baseline` checks the old and new binaries together. For r
 
 This proves a serial, drained rollout, shared configuration/authentication compatibility and cross-node L1 Key revocation/recovery on newly initialized disposable data. It does not prove strict scheduling/admission enforcement by old nodes, all cache/network failure modes, a restored production-data upgrade, upstream model quality or cache lifetime. Retain those acceptance items separately; passing shared-state probes do not authorize mixed-version production routing. Resource IDs and outcomes are written to the requested result; cleanup verifies ownership before removing only its containers/network and extracted baseline. Unknown ownership, Docker errors and failed cleanup remain failures with retained evidence. The caller owns the candidate binary and removes it after verification; release archives are retained.
 
+### Optional mixed migration history
+
+For the `2.25.5-ransub.9` archive from `6a1a140fa`, add `--mixed-v2255-history`
+to `local-rehearse`. After the baseline creates 520 migration records in the
+disposable database, the rehearsal inserts the [four legacy records](../../backend/internal/repository/testdata/v2255_mixed_history.sql)
+used by the PostgreSQL integration test. It checks the SHA-256 of the full
+524-entry filename-to-checksum map, encoded as compact JSON with sorted keys.
+A mismatch stops the rehearsal before the candidate starts. The original
+checksums must survive upgrade, rollback and re-upgrade. The result includes
+`mixed_history_sha256`. The automatic release check excludes this exact test
+fixture. Changes to adjacent SQL files and runtime migrations still count.
+Omit the flag to exercise the standard archive history.
+Both runs use synthetic business data. Keep the production copy check separate.
+
 ### Optional admin workbench snapshots
 
 Add `--overlap-requests --snapshot-until 2026-12-14T12:46:19Z` to `local-rehearse`.
