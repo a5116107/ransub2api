@@ -121,6 +121,16 @@ each prevent rollback. After the check clears, the original settled and
 refunded records must match exactly after legacy writes and re-upgrade.
 `video_rollback` covers record preservation only. No media request is sent.
 
+For candidates with the precharge worker, run `local-rehearse` with
+`--video-recovery --l1-peer candidate`. The original worker claims an expired,
+unsent reservation while its synthetic subscription is absent. After that
+container stops, the two replacement containers share the database and Redis.
+The rehearsal restores the subscription and expires only the fixture's lease.
+`video_recovery` requires one refund against the original weekly and monthly
+windows, an unchanged new daily window, a terminal cache acknowledgement and
+unchanged usage, claim and quote counts. This runs on a single Docker host
+without posting or polling a media job.
+
 Rollback and re-upgrade must preserve the personal Key edit, the exact
 combined wallet balance after verified usage charges, one deposit ledger entry
 and the deleted Key's state.

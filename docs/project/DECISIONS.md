@@ -8274,3 +8274,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 
 - `go test -tags integration ./internal/repository -run '^TestVideoLeaseTakeoverAcrossPools$' -count=3 -v` 三轮通过（19.288s）。同一隔离库的两个独立 PostgreSQL 会话竞争只领取一次。模拟租约过期后沿用原任务，发送权不可重取，已有结算决定可恢复，迟到的相反回执与旧缓存确认均未覆盖终态。余额 8、冻结 0、Key 用量 2，只有一笔用量和报价。多主机演练仍待完成。
 - `go test -tags unit ./internal/service -run '^TestOpenAIVideo(AdmissionPriceByTier|ChannelPrice|PriceDimensions)$' -count=1 -v` 通过（1.501s）。单价 0.25、15 秒、倍率 0.8，按秒及按次实扣分别为 3 和 0.2。缺少 4K 价格或未知档位均拒绝。`go vet` 的 integration repository 和 unit service 均通过。沿用隔离测试，无真实媒体调用。
+
+### 2026-12-18 · U11 / R3 退款决定跨容器恢复
+
+- 在 `local-rehearse` 原有重启流程增加 `--video-recovery --l1-peer candidate`。以 `0b0c6ef60` 的同一候选程序在隔离 PG18 / Redis8 演练。原容器在合成订阅暂缺时把未发出的任务从 reserved 推进到 refund，确认首次缓存失效后停止。两个新容器启动后恢复订阅并让该任务到期。终态 refunded，任务 failed，时间齐全。新日窗 3 不变，原周/月窗 5/6 各退 2，数据库确认后回读 Redis 旧键已清除。没有发送或轮询媒体任务。本次只验证同宿主进程接管。
+- 标准 520→554，账务计数 1/0/0，回收 10/10。混合历史另带 `--mixed-v2255-history --overlap-config --overlap-requests --app-rollback --snapshot-until 2026-12-14T00:00:00Z`，524→558，固定及滚动窗共 4 次 7/7，接管前后用量/去重/报价均 47/46/46，回收 14/14。专属容器与网络复查为空。`python -B -m unittest test_release_rehearsal test_release_matrix` 130 项通过（17.453s）。
+- `H:/Root/DevCache/evidence/` 下 `sub2api-r3-video-0b0c6ef60-20261218.json` SHA-256 `aac923f55888e3b27ca346badb66dc5746b580af2918f098bb9b20e954c4a1b1`，`sub2api-r3-video-mixed-0b0c6ef60-20261218.json` SHA-256 `5e397af15067b20a8b7639b8faaa952e83d68d6649e7b672b9681113f750fb29`。
+- 复核 `H:/Root/DevCache/tmp/sub2api-{0b0c6ef60,d0676fd0b,d6aa44393,oauth-ui-ed61d8b87}-20261218`，分别有 3/5/2/310 文件，合计 345625236 字节。自动审批在 PowerShell 启动前拒绝清理，返回 `blocked by policy`。宿主待清，证据与回退发布包保留。

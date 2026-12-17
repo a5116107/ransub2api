@@ -13,6 +13,7 @@ import tarfile
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
+from uuid import uuid4
 
 
 LABEL = 'io.ransub2api.rehearsal'
@@ -287,6 +288,8 @@ class Rehearsal:
         return result
 
     def preflight(self):
+        if getattr(self.args, 'video_recovery', False):
+            require(self.args.l1_peer == 'candidate', 'video recovery needs --l1-peer candidate')
         if getattr(self.args, 'app_rollback', False):
             require(getattr(self.args, 'overlap_requests', False), 'application rollback needs --overlap-requests')
         cutoff = self.snapshot_until
@@ -567,6 +570,67 @@ class Rehearsal:
         self.result['video_rollback'] = dict(review_blocked=True, missing_final_blocked=True,
                                              dirty_cache_blocked=True, passed=False)
         return snapshot
+
+    def stage_video_refund(self, key, account):
+        # Keep the subscription absent until the original worker has stopped.
+        # The reserved intent has never been dispatched and has no provider ID.
+        task = str(uuid4())
+        user, group, sub = map(int, self.sql(f"""SELECT user_id,group_id,
+            nextval(pg_get_serial_sequence('user_subscriptions','id')) FROM api_keys WHERE id={key}""").split('|'))
+        common = dict(RequestID='grok-video:video_proxy_' + task, UserID=user, APIKeyID=key,
+                      AccountID=account, SubscriptionID=sub, BillingType=1, Model='fixture')
+        event = dict(version=1, route_fingerprint=[1] * 32,
+                     command=dict(common, RequestFingerprint=task, QuotedActualCost=2, SubscriptionCost=2),
+                     usage=dict(common, GroupID=group, ActualCost=2, RequestedModel='fixture', VideoCount=1,
+                                BillingMode='video', CreatedAt=datetime.now(timezone.utc).isoformat()))
+        self.sql(f"""WITH task AS (
+            INSERT INTO video_tasks(id,user_id,api_key_id,account_id,group_id,task_id,model,platform,protocol,endpoint,created_at)
+            VALUES ('{task}',{user},{key},{account},{group},'video_proxy_{task}','fixture','openai',
+                    'openai_video_create','/v1/videos',now()) RETURNING id,user_id,api_key_id)
+            INSERT INTO video_precharges(task_uuid,user_id,api_key_id,state,amount,event,subscription_windows)
+            SELECT id,user_id,api_key_id,'reserved',2,'{json.dumps(event)}',ARRAY[now(),now(),now()] FROM task""")
+        # Pin just this lease across restart. Only a live worker can make the
+        # reserved -> refund transition and acknowledge the initial cache flush.
+        deadline = time.monotonic() + 15
+        while self.sql(f"""UPDATE video_precharges SET due_at='infinity' WHERE task_uuid='{task}'
+                AND state='refund' AND attempts=1 AND NOT cache_dirty AND final_at IS NULL
+                AND upstream_id IS NULL AND due_at>now() RETURNING true""") != 't':
+            require(time.monotonic() < deadline, 'original worker did not claim the unsent reservation')
+            time.sleep(0.25)
+        return task, user, group, sub
+
+    def resume_video_refund(self, task, user, group, sub):
+        # Leave a stale entry so a database ACK without Redis eviction fails.
+        cache = ('exec', self.redis, 'redis-cli')
+        cache_key = f'billing:sub:{user}:{group}'
+        require(self.docker(*cache, 'HSET', cache_key, 'fixture', 'stale').stdout.strip() == '1',
+                'subscription cache fixture already exists')
+        restored = self.sql(f"""WITH due AS (
+            UPDATE video_precharges SET due_at=now() WHERE task_uuid='{task}' AND state='refund'
+                AND due_at='infinity' AND attempts=1 AND final_at IS NULL AND NOT cache_dirty
+                AND user_id={user} AND upstream_id IS NULL RETURNING subscription_windows w)
+            INSERT INTO user_subscriptions(id,user_id,group_id,starts_at,expires_at,
+                daily_window_start,weekly_window_start,monthly_window_start,
+                daily_usage_usd,weekly_usage_usd,monthly_usage_usd)
+            SELECT {sub},{user},{group},now(),now()+interval '2 days',now(),w[2],w[3],3,5,6 FROM due
+            WHERE now()>w[1] RETURNING true""")
+        require(restored == 't', 'pending refund lease was lost during restart')
+        deadline = time.monotonic() + 15
+        while True:
+            windows = self.sql(f"""SELECT trim_scale(s.daily_usage_usd),trim_scale(s.weekly_usage_usd),trim_scale(s.monthly_usage_usd)
+                FROM video_precharges v JOIN video_tasks t ON t.id=v.task_uuid
+                JOIN user_subscriptions s ON s.id={sub} AND s.user_id=t.user_id AND s.group_id=t.group_id
+                WHERE v.task_uuid='{task}' AND v.state='refunded' AND v.final_at IS NOT NULL
+                  AND NOT v.cache_dirty AND v.upstream_id IS NULL AND t.status='failed' AND t.completed_at IS NOT NULL""")
+            if windows:
+                break
+            require(time.monotonic() < deadline, 'replacement workers did not finalize and acknowledge refund')
+            time.sleep(0.25)
+        require(windows == '3|3|4', 'refund affected the wrong window or ran twice')
+        require(self.docker(*cache, 'EXISTS', cache_key).stdout.strip() == '0', 'stale subscription cache after ACK')
+        self.verify_billing_counts('video_recovery')
+        self.result['video_recovery'] = dict(passed=True, original_state='refund', final_state='refunded',
+                                             usage_after=list(map(int, windows.split('|'))), cache_evicted=True)
 
     def exercise_app_rollback(self, token, user_id, group_id):
         self.require_drained()
@@ -1362,6 +1426,7 @@ class Rehearsal:
     def exercise_l1_invalidation(self, key_id, credential, account, original):
         candidate = self.result['mixed_shared_state']['candidate_container_id']
         self.stop_app(self.result['mixed_shared_state']['legacy_container_id'])
+        refund = self.stage_video_refund(key_id, account) if getattr(self.args, 'video_recovery', False) else None
         self.stop_app(candidate)
         candidate_token = self.start_app(Path(self.args.candidate).resolve(), 'mixed_l1_candidate', l1_enabled=True)
         candidate = self.app
@@ -1416,6 +1481,13 @@ class Rehearsal:
         require(self.migrations() == migrations and self.snapshot(account) == original,
                 'L1 invalidation or recovery changed protected state')
         self.verify_billing_counts('mixed_l1_invalidation')
+        if refund:
+            require(len(set(nodes)) == 2 and self.result['mixed_shared_state']['candidate_container_id'] not in nodes,
+                    'expected two replacement containers')
+            running = self.docker('inspect', '--format', '{{.State.Running}}', *nodes).stdout.splitlines()
+            require(running == ['true', 'true'], 'both replacement workers must be running')
+            self.resume_video_refund(*refund)
+            self.result['video_recovery']['replacement_nodes'] = len(nodes)
         probe.update(passed=True, generation_requests=0)
 
     def exercise_missed_invalidation(self, key_id, credential, nodes, tokens, observe):

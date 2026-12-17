@@ -392,6 +392,33 @@ class ReleaseRehearsalTest(unittest.TestCase):
                     run.exercise_video_rollback(1, 2, 3, 4)
                 self.assertNotIn('video_rollback', run.result)
 
+    def test_video_recovery_requires_two_candidates_before_docker(self):
+        self.args.video_recovery = True
+        run = rehearsal.Rehearsal(self.args)
+        with patch.object(run, 'docker') as docker:
+            with self.assertRaisesRegex(RuntimeError, 'l1-peer candidate'):
+                run.preflight()
+            docker.assert_not_called()
+
+    def test_video_recovery_rejects_missing_lease_or_wrong_window(self):
+        for lease, terminal in [('', ''), ('t', '1|3|4'), ('t', '3|1|2'), ('t', '3|5|6'), ('t', '3|3.01|4')]:
+            run = rehearsal.Rehearsal(self.args)
+            run.redis = 'redis'
+            with self.subTest(lease=lease, terminal=terminal), patch.object(run, 'sql', side_effect=[lease, terminal]), \
+                    patch.object(run, 'docker', return_value=Mock(stdout='1')):
+                with self.assertRaisesRegex(RuntimeError, 'lease|window'):
+                    run.resume_video_refund('00000000-0000-0000-0000-000000000001', 1, 2, 3)
+                self.assertFalse(run.result.get('video_recovery', {}).get('passed'))
+
+    def test_video_recovery_rejects_stale_cache_after_ack(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.redis = 'redis'
+        with patch.object(run, 'sql', side_effect=['t', '3|3|4']), \
+                patch.object(run, 'docker', return_value=Mock(stdout='1')):
+            with self.assertRaisesRegex(RuntimeError, 'cache'):
+                run.resume_video_refund('00000000-0000-0000-0000-000000000001', 1, 2, 3)
+            self.assertFalse(run.result.get('video_recovery', {}).get('passed'))
+
     def test_application_rollback_needs_the_serving_group(self):
         self.args.app_rollback = True
         run = rehearsal.Rehearsal(self.args)
