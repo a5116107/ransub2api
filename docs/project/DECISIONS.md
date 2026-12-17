@@ -8306,3 +8306,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 按 #1366 (`a958060ba`) 将两处独立扫描 priced 的计数并入总计。只在总计做过滤聚合，输出时去除内部字段，保持顶层两个计数及每行 JSON 不变。保留既有两分钟缓存和数据库内存预算，未引入十分钟缓存和每个排序 256MB 设置。
 
 新增断言在原查询下三组通过（36.888s），含 9 种历史关联、当前 URL、手工解绑、混合采购、翻页与空窗。改后 `go test -tags integration ./internal/repository -run '^Test(ProcurementSnapshotProfit|ProviderProfitReport|ProfitOperations|ProviderProfitBill)' -count=1 -v` 19 个顶层测试通过（70.592s），包括 HTTP / PostgreSQL。`go vet -tags integration ./internal/repository` 退出 0。未测生产性能，实际费用仍需供应商对账。
+
+### 2026-12-18 · U1–6 / D6 · 空池切换与耗尽响应
+
+对照 #1359 (`ec44aba37`) 扩至自研 Responses 与 OpenAI 透传。原 Chat 和 Responses 四组流式与缓冲测试均返回 400。四个处理器耗尽时分别为 502、400、400、502，配置原地重试时首账号被调用两次。现在明确空池按既有调度选择下个合格账号。合并两处兼容错误判断并去掉无用的 body 重建。参数、回显、策略、上下文和截断 JSON 保留原处理。
+
+本地 `go test -tags unit ./internal/service ./internal/handler` 定向 30 项通过（1.965s / 3.653s）。双账号 HTTP 模拟从 9910 直接切至 9911 并返回 200。四个处理器耗尽时保留上游 400，对客统一 503，隐藏上游详情，心跳后只写单次 response.failed。两包 `go vet -tags unit` 退出 0。未访问真实模型或生产。

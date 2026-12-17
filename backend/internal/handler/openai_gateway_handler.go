@@ -4946,6 +4946,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		return
 	}
 
+	if recordEmptyUpstreamPool(c, failoverErr) {
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", emptyUpstreamPoolMessage, streamStarted)
+		return
+	}
+
 	// 先检查透传规则
 	if h.applyOpenAIFailoverPassthroughRule(c, statusCode, responseBody, streamStarted) {
 		return

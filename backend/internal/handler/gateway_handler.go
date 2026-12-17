@@ -2000,6 +2000,11 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 		return
 	}
 
+	if recordEmptyUpstreamPool(c, failoverErr) {
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", emptyUpstreamPoolMessage, streamStarted)
+		return
+	}
+
 	// 先检查透传规则
 	if h.errorPassthroughService != nil && len(responseBody) > 0 {
 		if rule := h.errorPassthroughService.MatchRule(platform, statusCode, responseBody); rule != nil {

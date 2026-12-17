@@ -230,6 +230,63 @@ func (s *GatewayService) isThinkingBlockSignatureError(respBody []byte) bool {
 	return false
 }
 
+// IsUpstreamPoolExhausted recognizes the relay's explicit empty-pool 400.
+// Inspect the first error message only. A request echoed elsewhere in a JSON
+// response must not turn an input error into a retry on a different account.
+func IsUpstreamPoolExhausted(status int, body []byte) bool {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return false
+	}
+	message := string(body)
+	if body[0] == '{' {
+		if !gjson.ValidBytes(body) || isAnthropicCompatSafetyRejection(body) || IsUpstreamContextRejection(status, body) {
+			return false
+		}
+		for _, path := range []string{"error.message", "response.error.message", "message"} {
+			field := gjson.GetBytes(body, path)
+			if field.Exists() {
+				if field.Type != gjson.String {
+					return false
+				}
+				message = field.Str
+				break
+			}
+		}
+	}
+	prefix, _, _ := strings.Cut(message, ":")
+	return strings.EqualFold(strings.TrimSpace(prefix), "No available accounts")
+}
+
+// Both Anthropic compatibility routes apply the same account policy before
+// committing their protocol-specific response.
+func (s *GatewayService) anthropicCompatHTTPFailover(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte, message, model string) *UpstreamFailoverError {
+	disabled := s.rateLimitService != nil && s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, model)
+	emptyPool := IsUpstreamPoolExhausted(resp.StatusCode, body)
+	if !disabled && !emptyPool && !s.shouldFailoverUpstreamError(resp.StatusCode) {
+		return nil
+	}
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+		ProxyID:            opsUpstreamProxyID(account),
+		ProxyName:          opsUpstreamProxyName(account),
+		Platform:           account.Platform,
+		AccountID:          account.ID,
+		AccountName:        account.Name,
+		UpstreamStatusCode: resp.StatusCode,
+		UpstreamRequestID:  resp.Header.Get("x-request-id"),
+		Kind:               "failover",
+		Message:            message,
+	})
+	return &UpstreamFailoverError{
+		StatusCode:             resp.StatusCode,
+		ResponseBody:           body,
+		RetryableOnSameAccount: !disabled && !emptyPool && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
+	}
+}
+
 func (s *GatewayService) shouldFailoverOn400(respBody []byte) bool {
 	// 只对"可能是兼容性差异导致"的 400 允许切换，避免无意义重试。
 	// 默认保守：无法识别则不切换。
@@ -527,7 +584,7 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, body)
 		}
 	}
-	if shouldDisable {
+	if shouldDisable || (readErr == nil && IsUpstreamPoolExhausted(resp.StatusCode, body)) {
 		return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: body}
 	}
 

@@ -17,6 +17,16 @@ import (
 
 const gatewayStreamHeartbeatBytesKey = "gateway_stream_heartbeat_bytes"
 
+const emptyUpstreamPoolMessage = "No available accounts"
+
+func recordEmptyUpstreamPool(c *gin.Context, err *service.UpstreamFailoverError) bool {
+	if err == nil || !service.IsUpstreamPoolExhausted(err.StatusCode, err.ResponseBody) {
+		return false
+	}
+	service.SetOpsUpstreamError(c, err.StatusCode, emptyUpstreamPoolMessage, "")
+	return true
+}
+
 // requireAPIKeyQueueCapability records a group-gated capability that this
 // request actually uses, so a queued key wait re-checks exactly that capability
 // and ignores unrelated group permission changes.
