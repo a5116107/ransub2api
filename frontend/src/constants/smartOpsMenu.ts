@@ -21,6 +21,7 @@ export const SMART_OPS_MENU_ITEMS: readonly SmartOpsMenuItem[] = [
   { path: '/admin/request-captures', label: 'admin.requestCapture.title' },
   { path: '/admin/ai-ops', label: 'aiOps.title', noticeId: NEW_FEATURE_NOTICES.aiOpsCodex },
   { path: '/admin/harvest-flow', label: 'nav.harvestFlow' },
+  { path: '/admin/oauth-apps', label: 'apps.title', noticeId: NEW_FEATURE_NOTICES.oauthApplications },
   { path: '/admin/load-balancer', label: 'loadBalancer.title', noticeId: NEW_FEATURE_NOTICES.loadBalancer },
 ]
 

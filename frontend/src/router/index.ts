@@ -206,6 +206,24 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/app-oauth/authorize',
+    name: 'AppOAuthAuthorize',
+    component: () => import('@/features/appOAuth/AppOAuthView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Authorize application', titleKey: 'apps.authorize' }
+  },
+  {
+    path: '/settings/app-grants',
+    name: 'AppGrants',
+    component: () => import('@/features/appOAuth/AppOAuthView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Authorized apps', titleKey: 'apps.grants' }
+  },
+  {
+    path: '/admin/oauth-apps',
+    name: 'OAuthApps',
+    component: () => import('@/features/appOAuth/AppOAuthView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'OAuth apps', titleKey: 'apps.title' }
+  },
+  {
     path: '/keys',
     name: 'Keys',
     component: () => import('@/views/user/KeysView.vue'),
@@ -1217,6 +1235,9 @@ router.beforeEach(async (to, _from, next) => {
   // 简易模式下限制访问某些页面
   if (authStore.isSimpleMode) {
     const restrictedPaths = [
+      '/app-oauth/authorize',
+      '/settings/app-grants',
+      '/admin/oauth-apps',
       '/admin/subscriptions',
       '/admin/redeem',
       '/subscriptions',

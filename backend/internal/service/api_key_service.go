@@ -306,6 +306,7 @@ type RateLimitCacheInvalidator interface {
 }
 
 type APIKeyService struct {
+	AppOAuth                  *AppOAuthService
 	groupPolicy               APIKeyGroupPolicy
 	groupAntiDistillation     *GroupAntiDistillationService
 	autoCredit                AutoCreditRepository
@@ -483,11 +484,15 @@ func (s *APIKeyService) checkAPIKeyRateLimit(ctx context.Context, userID int64) 
 // 数量上限按未删除的 Key 计；创建次数按固定窗口累计，删除 Key 不返还次数，
 // 以阻断"删除后反复新建"的循环。Redis 出错时与自定义 Key 限流一致，不阻止用户操作。
 func (s *APIKeyService) checkAPIKeyCreateLimits(ctx context.Context, userID int64) error {
+	return s.checkAPIKeyCreateLimitsWithCount(ctx, userID, func() (int64, error) { return s.apiKeyRepo.CountByUserID(ctx, userID) })
+}
+
+func (s *APIKeyService) checkAPIKeyCreateLimitsWithCount(ctx context.Context, userID int64, countActive func() (int64, error)) error {
 	if s.cfg == nil {
 		return nil
 	}
 	if maxActive := s.cfg.APIKeyCreate.MaxActivePerUser; maxActive > 0 {
-		count, err := s.apiKeyRepo.CountByUserID(ctx, userID)
+		count, err := countActive()
 		if err != nil {
 			return fmt.Errorf("count api keys: %w", err)
 		}
@@ -910,6 +915,11 @@ func (s *APIKeyService) getByKeyUncached(ctx context.Context, key string) (*APIK
 	if team {
 		lookup = teamStoredKey(key)
 	}
+	return s.readAuthKey(ctx, lookup, key, team)
+}
+
+// The managed binding caller supplies a database locator only after grant checks.
+func (s *APIKeyService) readAuthKey(ctx context.Context, lookup, key string, team bool) (*APIKey, error) {
 	apiKey, err := s.lookupAPIKeyForAuth(ctx, lookup)
 	if err != nil {
 		return nil, fmt.Errorf("get api key: %w", err)

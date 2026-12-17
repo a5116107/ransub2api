@@ -81,6 +81,22 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 			lookup = apiKeyService.GetByKeyUncached
 		}
 	}
+	_, app := c.Get(AppPrincipalKey)
+	if app && key.ConcurrencyLimit > 0 {
+		host := c.Request.Host
+		listing := c.Request.Method == http.MethodGet
+		lookup = func(ctx context.Context, token string) (*service.APIKey, error) {
+			site, err := apiKeyService.AppOAuth.WithRequestSite(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			p, err := apiKeyService.AppOAuth.Authenticate(site, token)
+			if err != nil || listing && !p.Has("models:read") || !listing && !p.Has("inference:invoke") {
+				return nil, service.ErrAPIKeyNotFound
+			}
+			return p.Key, nil
+		}
+	}
 	if lookup != nil && (key.ConcurrencyLimit > 0 || isResponsesWebSocketRoute(c)) {
 		baseLookup, host, initial := lookup, c.Request.Host, key
 		pinGroup := len(key.ConfiguredGroupIDs()) > 1 && key.GroupID != nil
@@ -107,6 +123,20 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 				return nil, service.ErrGatewaySaleUnavailable
 			}
 			return latest, nil
+		}
+		if app && c.Request.Method == http.MethodGet {
+			// Refresh the managed key through the original application credential
+			// and sale owner after acquiring a directory slot.
+			c.Set(modelListingRefreshKey, modelListingRefresh(func(ctx context.Context) ([]*service.APIKey, error) {
+				latest, err := lookup(ctx, credential)
+				if err != nil {
+					return nil, err
+				}
+				if !validModelListingRefresh(key, latest) || latest.Group == nil || key.Group == nil || latest.Group.ID != key.Group.ID {
+					return nil, service.ErrAPIKeyNotFound
+				}
+				return []*service.APIKey{latest}, nil
+			}))
 		}
 	}
 	nextWithAPIKeyAdmissionLookup(c, lookup, credential, trustedClientIP, key, googleStyle)

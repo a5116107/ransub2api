@@ -1480,7 +1480,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				}
 			}
 			urlTrimmed := strings.TrimSpace(item.URL)
-			if strings.HasPrefix(urlTrimmed, "md:") {
+			if client, ok := strings.CutPrefix(urlTrimmed, "oauth:"); ok {
+				if !service.ValidAppID(client) {
+					response.BadRequest(c, "Invalid OAuth client ID")
+					return
+				}
+				items[i].URL = urlTrimmed
+			} else if strings.HasPrefix(urlTrimmed, "md:") {
 				// Markdown page mode: URL = "md:<slug>"
 				slug := strings.TrimPrefix(urlTrimmed, "md:")
 				if slug == "" {
@@ -1497,7 +1503,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 					return
 				}
 				if err := config.ValidateAbsoluteHTTPURL(urlTrimmed); err != nil {
-					response.BadRequest(c, "Custom menu item URL must be an absolute http(s) URL or md:<slug>")
+					response.BadRequest(c, "Custom menu item URL must be an absolute http(s) URL, oauth:<client_id> or md:<slug>")
 					return
 				}
 			}

@@ -19,6 +19,8 @@ import (
 	"go.uber.org/zap"
 )
 
+const AppPrincipalKey = "oauth.principal"
+
 const maxAPIKeyAuthorizationHeaderBytes = service.MaxAPIKeyCredentialBytes + 128
 
 // statusClientClosedRequest 非标准状态码 499：客户端在响应前断开。
@@ -116,7 +118,55 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if c.GetBool("auto_credit.attempted") {
 			lookup = apiKeyService.GetByKeyUncached
 		}
-		apiKey, err := lookup(c.Request.Context(), apiKeyString)
+		var apiKey *service.APIKey
+		var err error
+		var app *service.AppPrincipal
+		if strings.HasPrefix(apiKeyString, service.AppAccessPrefix) {
+			listing := c.Request.Method == "GET" && c.FullPath() == "/v1/models" && c.Request.URL.RawQuery == ""
+			invoke := c.Request.Method == "POST" && (c.FullPath() == "/v1/responses" || c.FullPath() == "/v1/messages")
+			if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") || (!listing && !invoke) {
+				AbortWithError(c, 403, "insufficient_scope", "Unsupported application route")
+				return
+			}
+			siteCtx, siteErr := apiKeyService.AppOAuth.WithRequestSite(c.Request.Context(), c.Request.Host)
+			if siteErr != nil {
+				status, reason := service.AppFailure(siteErr)
+				AbortWithError(c, status, reason, reason)
+				return
+			}
+			c.Request = c.Request.WithContext(siteCtx)
+			app, err = apiKeyService.AppOAuth.Authenticate(siteCtx, apiKeyString)
+			if err != nil {
+				status, reason := service.AppFailure(err)
+				AbortWithError(c, status, reason, reason)
+				return
+			}
+			if listing && !app.Has("models:read") || invoke && !app.Has("inference:invoke") {
+				AbortWithError(c, 403, "insufficient_scope", "Application permission required")
+				return
+			}
+			if invoke {
+				models, ok := groupModelAllowlistModelsFromBody(c)
+				if !ok {
+					return
+				}
+				models = service.APIKeyModelCandidates(app.Key, models)
+				if len(models) == 0 {
+					AbortWithError(c, 400, "model_unavailable", "Model required")
+					return
+				}
+				for _, model := range models {
+					if !app.Allows(model) {
+						AbortWithError(c, 403, "model_unavailable", "Model unavailable")
+						return
+					}
+				}
+			}
+			apiKey = app.Key
+			c.Set(AppPrincipalKey, app)
+		} else {
+			apiKey, err = lookup(c.Request.Context(), apiKeyString)
+		}
 		if err != nil {
 			abortAPIKeyLookupError(c, err, apiKeyService)
 			return
@@ -145,11 +195,17 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 		anonymousCredentialSuccess(c)
-		if !captureGatewaySale(c, apiKeyService, apiKey, false) {
+		// A models-only grant has no billable key. Its site and catalog were
+		// checked by the grant service and it can only list this single group.
+		if (app == nil || apiKey.ID != 0) && !captureGatewaySale(c, apiKeyService, apiKey, false) {
 			return
 		}
 		apiKey, err = selectAPIKeyRequestGroup(c, apiKeyService, subscriptionService, cfg, apiKey, false)
 		if err != nil || c.IsAborted() {
+			return
+		}
+		if app != nil && (apiKey.GroupID == nil || *apiKey.GroupID != app.App.GroupID) {
+			AbortWithError(c, 403, "group_unavailable", "Application group unavailable")
 			return
 		}
 		if !isMultiGroupBillingInfoRequest(c, apiKey) && abortIfAPIKeyGroupUnavailable(c, apiKey) {
@@ -161,6 +217,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		apiKey, saleOK := completeGatewaySale(c, apiKey, cfg, false)
 		if !saleOK {
 			return
+		}
+		if app != nil && c.Request.Method == http.MethodGet {
+			c.Set(modelListingGroupsKey, []*service.APIKey{apiKey})
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。

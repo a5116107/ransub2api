@@ -29,7 +29,7 @@ describe('smart operations sidebar settings', () => {
     expect(wrapper.findAll('[role="switch"][aria-checked="true"]')).toHaveLength(9)
     expect(wrapper.text()).toContain(`已选择 9 / ${SMART_OPS_MENU_ITEMS.length} 个入口`)
     expect(wrapper.get('#smart-ops-sidebar-load-balancer').attributes('aria-checked')).toBe('true')
-    expect(wrapper.find('#smart-ops-sidebar-oauth-apps').exists()).toBe(false)
+    expect(wrapper.get('#smart-ops-sidebar-oauth-apps').attributes('aria-checked')).toBe('false')
     expect(wrapper.findAll('button').every(button => button.attributes('type') === 'button')).toBe(true)
     expect(wrapper.get('#smart-ops-sidebar-overview').attributes('aria-checked')).toBe('false')
     await wrapper.get('#smart-ops-sidebar-overview').trigger('click')
@@ -51,7 +51,7 @@ describe('smart operations sidebar settings', () => {
     expect(wrapper.get('#smart-ops-sidebar-upstream-overview').attributes('aria-checked')).toBe('false')
     expect(wrapper.get('#smart-ops-sidebar-ai-ops').attributes('aria-checked')).toBe('false')
     await wrapper.findAll('button').find(button => button.text() === '全部显示')!.trigger('click')
-    expect(wrapper.vm.hidden).toEqual(['/admin/oauth-apps', '/admin/future-entry'])
+    expect(wrapper.vm.hidden).toEqual(['/admin/future-entry'])
     expect(wrapper.findAll('[role="switch"]').every(toggle => toggle.attributes('aria-checked') === 'true')).toBe(true)
   })
   it.each(['zh', 'en'])('renders translated labels and scope explanation in %s', locale => {

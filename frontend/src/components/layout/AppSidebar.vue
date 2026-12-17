@@ -832,6 +832,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/affiliate', label: t(flagAgentSales() ? 'affiliate.sales.title' : 'nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: () => flagAffiliate() || flagAgentSales() },
     { path: '/support-tickets', label: t('nav.supportTickets'), icon: SupportTicketIcon, featureFlag: flagUserSupportTickets, badge: () => supportTicketStore.userUnread },
     { path: '/security-records', label: t('securityRecords.title'), icon: ShieldIcon },
+    { path: '/settings/app-grants', label: t('apps.grants'), icon: KeyIcon, hideInSimpleMode: true },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
     ...customMenuItemsForUser.value.map((item): NavItem => ({
       path: `/custom/${item.id}`,
@@ -861,18 +862,19 @@ const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems
 const customMenuItemsForUser = computed(() => {
   const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
   return items
-    .filter((item) => item.visibility === 'user')
+    .filter((item) => item.visibility === 'user' && !(authStore.isSimpleMode && item.url?.startsWith('oauth:')))
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
 const customMenuItemsForAdmin = computed(() => {
   return adminSettingsStore.customMenuItems
-    .filter((item) => item.visibility === 'admin')
+    .filter((item) => item.visibility === 'admin' && !(authStore.isSimpleMode && item.url?.startsWith('oauth:')))
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
 // Admin navigation items
 const smartOpsIcons: Record<string, typeof SmartOpsIcon> = {
+  '/admin/oauth-apps': KeyIcon,
   '/admin/lottery': GiftIcon,
   '/admin/auto-config': AccountOpsIcon,
   '/admin/priority-scheduling': AccountOpsIcon,
@@ -913,7 +915,9 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/smart-ops', label: t('accountOps.smartTitle'), icon: SmartOpsIcon, expandOnly: true, children: SMART_OPS_MENU_ITEMS.map(item => ({
       path: item.path, label: t(item.label), icon: smartOpsIcons[item.path] ?? SmartOpsIcon, noticeId: item.noticeId,
       hideInSimpleMode: item.path === '/admin/lottery',
-      featureFlag: item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled : item.path === '/admin/ai-ops' ? () => authStore.isAdmin : undefined,
+      featureFlag: item.path === '/admin/oauth-apps' ? () => authStore.isAdmin && !authStore.isSimpleMode
+        : item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled
+        : item.path === '/admin/ai-ops' ? () => authStore.isAdmin : undefined,
     })) },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },

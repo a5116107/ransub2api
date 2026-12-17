@@ -104,6 +104,8 @@ export const NEW_FEATURE_NOTICES = {
   accountAutoRefreshUpstreamModels: 'account-auto-refresh-upstream-models-initial-announcement',
   streamFirstEventTiming: 'stream-first-event-timing-initial-announcement',
   openaiImageHeaderTimeoutGroups: 'openai-image-header-timeout-groups-initial-announcement',
+  oauthApplications: 'oauth-applications-20261215',
+  oauthAppIcons: 'oauth-app-icons-20261215',
   oauthInitialModelSelection: 'oauth-initial-model-selection-initial-announcement',
   usageRateCard: 'usage-rpm-tpm-card-initial-announcement',
   tempUnschedStreamCountWindow: 'temp-unsched-stream-timing-count-window',

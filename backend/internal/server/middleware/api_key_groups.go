@@ -102,6 +102,11 @@ func RefreshModelListingGroups(c *gin.Context) ([]*service.APIKey, error) {
 	return refresh(c.Request.Context())
 }
 
+func validModelListingRefresh(key, latest *service.APIKey) bool {
+	return latest != nil && latest.ID == key.ID && latest.UserID == key.UserID && latest.User != nil &&
+		latest.User.IsActive() && latest.IsActive() && !latest.IsExpired() && !latest.IsQuotaExhausted()
+}
+
 func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subscriptions *service.SubscriptionService, cfg *config.Config, key *service.APIKey, google bool) (*service.APIKey, error) {
 	var err error
 	key, err = applySecurityPenalty(c, keys, key)
@@ -259,8 +264,7 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 				if err != nil {
 					return nil, err
 				}
-				if latest == nil || latest.ID != key.ID || latest.UserID != key.UserID || latest.User == nil ||
-					!latest.User.IsActive() || !latest.IsActive() || latest.IsExpired() || latest.IsQuotaExhausted() {
+				if !validModelListingRefresh(key, latest) {
 					return nil, infraerrors.Forbidden("MODEL_LISTING_UNAVAILABLE", "Model listing authorization changed")
 				}
 				return keys.ModelListingGroups(ctx, latest, requestedGroupID, accepts)
