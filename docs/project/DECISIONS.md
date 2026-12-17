@@ -8224,3 +8224,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 官方 `bad1edee8` 的 427/428 迁移与候选 blob 均一致。复用团队锁、组权限和发放流程。申请绑定成员，批额度保留周期及已用额，领取只读锁定申请的名称和组。操作及活动同事务提交。计数和列表共用到期时刻，发放前再次核对。前端保留额度原文，核对归属、组、名称及有效编号后显示一次密钥。
 - `go test -race -p 2 -tags unit,integration ./internal/repository` 选测 19 项通过，62.168s。覆盖 PG/Redis HTTP 审批、并发双领与撤销、越权、过期、收窄组、离队重入、八位精度、活动写失败回滚、邀请 SMTP、钱包、迁移混合历史与回退复升。repository/service/handler/cmd/server vet 通过。
 - TeamsView 和中英文完整性 87/87，vue-tsc、11 文件 ESLint 通过。Edge 375 中文与 1366 英文使用隔离身份、模拟 API 和真实 Vue 页面。申请额度、分组、领取、关闭、拒绝及活动各屏 4 次写入，外部请求、横向溢出、页面错误均零。沿用宿主限制清理的 team-policy 夹具。未操作生产。上游尚需核对 422 菜单和 423 预扣。
+
+### 2026-12-18 U7–11 补齐 422、423 与旧版回退保护
+
+- 核对官方 `bad1edee8`，422–428 七份迁移 blob 一致。菜单迁移共用 380 的测试，保留后续显式选择、未知路径和自研负载均衡。应用授权页面及视频预扣业务尚待接入。423 不从历史任务生成预扣。停写后回退检查拒绝六种未结状态、终态时间缺失和缓存待刷新，保留账务证据。
+- `go test -race -p 2 -tags unit,integration ./internal/repository` 迁移选测 7 项通过，18.547s。隔离 PostgreSQL 验证已有 424–428 后补缺、旧版回退复升、引用保护、唯一性、八位金额及只读回退检查。service、handler/admin、server 配置与 HTTP 合同选测、四包 vet 通过。前端 36/36、ESLint、vue-tsc 通过，`python -B -m unittest test_release_rehearsal` 70 项通过。未运行 CI、媒体请求或生产变更。

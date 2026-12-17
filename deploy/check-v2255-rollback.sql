@@ -19,6 +19,9 @@ FROM (VALUES
     ('settlements', EXISTS (SELECT 1 FROM billing_balance_settlements)),
     ('pending_balance', EXISTS (SELECT 1 FROM billing_balance_pending WHERE event_count <> 0 OR amount_usd <> 0)),
     ('agent_pending', EXISTS (SELECT 1 FROM agent_usage_settlements WHERE settlement_status='pending')),
+    -- Terminal charges still need a cache acknowledgement before a legacy restart.
+    ('video_precharges', EXISTS (SELECT 1 FROM video_precharges
+        WHERE state NOT IN ('settled','refunded') OR final_at IS NULL OR cache_dirty)),
     ('held_funds', EXISTS (SELECT 1 FROM batch_image_money_holds WHERE state='held')),
     -- Match IsTerminalBatchImageJobStatus. A terminal job can still own a lease.
     ('unfinished_jobs', EXISTS (SELECT 1 FROM batch_image_jobs

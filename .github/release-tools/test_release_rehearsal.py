@@ -387,7 +387,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
             self.assertEqual(run.result['rollback_blockers'], [])
             self.assertIn('BEGIN READ ONLY', sql.call_args.args[0])
         for reason in ('team_keys', 'billing_events', 'personal_leases', 'pending_balance',
-                       'account_restrictions', 'standby', 'batch_key_leases', 'unfinished_jobs', 'personal_frozen'):
+                       'account_restrictions', 'standby', 'video_precharges', 'batch_key_leases', 'unfinished_jobs', 'personal_frozen'):
             with self.subTest(reason=reason), patch.object(run, 'sql', return_value=json.dumps([reason])):
                 with self.assertRaisesRegex(RuntimeError, reason):
                     run.require_drained()

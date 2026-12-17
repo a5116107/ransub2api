@@ -33,4 +33,5 @@ export const DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS: readonly string[] = [
   '/admin/harvest-flow',
   '/admin/group-cache-tests',
   '/admin/request-captures',
+  '/admin/oauth-apps',
 ]

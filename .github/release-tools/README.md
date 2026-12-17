@@ -96,7 +96,10 @@ deposits 2.00000001, creates and rotates a team Key and checks its separation fr
 personal Keys. The [read-only rollback check](../../deploy/check-v2255-rollback.sql)
 must still report `team_keys` after disabling the Key and the feature. Only the
 fixture's own disposable Key is soft-deleted. The check must return `[]` after
-shutdown. Rollback and re-upgrade must preserve the personal Key edit, the exact
+shutdown. A `video_precharges` result blocks rollback until every intent is
+`settled` or `refunded`, has `final_at` set and has cleared `cache_dirty`.
+Reconcile through the original service and retain the financial records.
+Rollback and re-upgrade must preserve the personal Key edit, the exact
 combined wallet balance after verified usage charges, one deposit ledger entry
 and the deleted Key's state.
 Replaying the deposit must return the original transaction. See `team_rollback`,

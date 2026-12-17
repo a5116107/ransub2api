@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -50,23 +51,29 @@ func TestMigrationCheckCompleteCombinedSchema(t *testing.T) {
 	require.True(t, indexExists)
 }
 
-func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
-	db := newMigrationCheckDatabase(t)
-	ctx := t.Context()
-	const name = "424_team_owner_pause.sql"
+func historicalMigrations(t *testing.T, include func(string) bool) fstest.MapFS {
+	t.Helper()
 	legacy := fstest.MapFS{}
 	files, err := migrations.FS.ReadDir(".")
 	require.NoError(t, err)
 	for _, file := range files {
-		if file.Name() >= name || !strings.HasSuffix(file.Name(), ".sql") {
+		if !include(file.Name()) || !strings.HasSuffix(file.Name(), ".sql") {
 			continue
 		}
 		data, err := migrations.FS.ReadFile(file.Name())
 		require.NoError(t, err)
 		legacy[file.Name()] = &fstest.MapFile{Data: data}
 	}
+	return legacy
+}
+
+func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
+	db := newMigrationCheckDatabase(t)
+	ctx := t.Context()
+	const firstPolicy = "424_team_owner_pause.sql"
+	legacy := historicalMigrations(t, func(name string) bool { return name < firstPolicy })
 	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
-	_, err = db.Exec(`WITH u AS (INSERT INTO users(email,password_hash) VALUES ('legacy@example.invalid','fixture') RETURNING id)
+	_, err := db.Exec(`WITH u AS (INSERT INTO users(email,password_hash) VALUES ('legacy@example.invalid','fixture') RETURNING id)
  INSERT INTO teams(owner_user_id,name,status,balance) SELECT u.id,s,s,1.00000001 FROM u CROSS JOIN unnest(ARRAY['active','disabled']) AS s`)
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO team_members(team_id,user_id,role,quota_used)
@@ -74,7 +81,7 @@ func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
  INSERT INTO team_invitations(team_id,inviter_user_id,invite_type,role,token_hash,token_prefix,expires_at,accepted_by,accepted_at,status,used_count)
  SELECT id,owner_user_id,'link','member',repeat('a',64),'legacy',now(),owner_user_id,now(),'accepted',1 FROM teams WHERE name='active'`)
 	require.NoError(t, err)
-	require.ErrorContains(t, CheckMigrations(ctx, db), name)
+	require.ErrorContains(t, CheckMigrations(ctx, db), firstPolicy)
 	require.NoError(t, ApplyMigrations(ctx, db))
 	var ok bool
 	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(status=name AND NOT paused_by_owner AND balance=1.00000001) FROM teams`).Scan(&ok))
@@ -103,6 +110,83 @@ func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(status='disabled' AND paused_by_owner=(name='active') AND balance=1.00000001) FROM teams`).Scan(&ok))
 	require.True(t, ok)
+}
+
+// The integration branch already recorded 424-428 when 422 and 423 arrived.
+func TestMigrationSidebarAndVideoBackfill(t *testing.T) {
+	db := newMigrationCheckDatabase(t)
+	ctx := t.Context()
+	legacy := historicalMigrations(t, func(name string) bool {
+		return !strings.HasPrefix(name, "422_") && !strings.HasPrefix(name, "423_")
+	})
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	_, err := db.Exec(`INSERT INTO settings(key,value) VALUES ('smart_ops_hidden_menu_items','["/admin/ai-ops"]')
+		ON CONFLICT (key) DO UPDATE SET value=excluded.value;
+		WITH u AS (INSERT INTO users(email,password_hash) VALUES ('video@example.invalid','fixture') RETURNING id)
+		INSERT INTO video_tasks(id,user_id,api_key_id,account_id,task_id,model,protocol,endpoint,created_at)
+		SELECT gen_random_uuid(),u.id,1,2,n,'fixture','fixture','fixture',now() FROM u CROSS JOIN unnest(ARRAY['historical','first','second']) n`)
+	require.NoError(t, err)
+	require.ErrorContains(t, CheckMigrations(ctx, db), "2 pending migration(s)")
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+	var hidden string
+	const menu = `SELECT value FROM settings WHERE key='smart_ops_hidden_menu_items'`
+	require.NoError(t, db.QueryRow(menu).Scan(&hidden))
+	require.JSONEq(t, `["/admin/ai-ops","/admin/oauth-apps"]`, hidden)
+	var count int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM video_precharges`).Scan(&count))
+	require.Zero(t, count, "old task metadata must not generate charges")
+
+	check, err := os.ReadFile("../../../deploy/check-v2255-rollback.sql")
+	require.NoError(t, err)
+	assertBlockers := func(expected string) {
+		t.Helper()
+		var result string
+		require.NoError(t, db.QueryRowContext(ctx, string(check)).Scan(&result))
+		require.JSONEq(t, expected, result)
+	}
+	assertBlockers(`[]`)
+	const insert = `INSERT INTO video_precharges(task_uuid,user_id,api_key_id,idempotency_hash,state,amount,event)
+		SELECT id,user_id,api_key_id,'same-intent','reserved',123456789.00000001,'{}' FROM video_tasks WHERE task_id=$1`
+	_, err = db.Exec(insert, "first")
+	require.NoError(t, err)
+	_, err = db.Exec(insert, "second")
+	var pgErr *pq.Error
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, pq.ErrorCode("23505"), pgErr.Code)
+	_, err = db.Exec(`DELETE FROM video_tasks WHERE task_id='first'`)
+	require.ErrorAs(t, err, &pgErr)
+	// PostgreSQL reports ON DELETE RESTRICT as restrict_violation on newer servers.
+	require.Contains(t, []pq.ErrorCode{"23001", "23503"}, pgErr.Code)
+	require.Equal(t, "video_precharges_task_uuid_fkey", pgErr.Constraint)
+	const blocked = `["video_precharges"]`
+	for _, state := range []string{"reserved", "sending", "submitted", "review", "capture", "refund"} {
+		_, err = db.Exec(`UPDATE video_precharges SET state=$1,cache_dirty=false`, state)
+		require.NoError(t, err)
+		assertBlockers(blocked)
+	}
+	for _, state := range []string{"settled", "refunded"} {
+		_, err = db.Exec(`UPDATE video_precharges SET state=$1,final_at=NULL,cache_dirty=false`, state)
+		require.NoError(t, err)
+		assertBlockers(blocked)
+		_, err = db.Exec(`UPDATE video_precharges SET final_at=now(),cache_dirty=true`)
+		require.NoError(t, err)
+		assertBlockers(blocked)
+		_, err = db.Exec(`UPDATE video_precharges SET cache_dirty=false`)
+		require.NoError(t, err)
+		assertBlockers(`[]`)
+	}
+	_, err = db.Exec(`UPDATE settings SET value='[]' WHERE key='smart_ops_hidden_menu_items'`)
+	require.NoError(t, err)
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s)")
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(menu).Scan(&hidden))
+	require.JSONEq(t, `[]`, hidden, "re-upgrade must honor the operator's saved choice")
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM video_precharges WHERE amount=123456789.00000001 AND state='refunded'`).Scan(&count))
+	require.Equal(t, 1, count)
+	assertBlockers(`[]`)
 }
 
 func TestMigrationCheckPostgresReadOnlyAndRecovery(t *testing.T) {
