@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
@@ -76,36 +77,70 @@ func (r *teamRepository) ListTeamKeys(ctx context.Context, userID, teamID int64)
 	return out, tx.Commit()
 }
 
+// Use the same sale permissions at submission, approval, and issuance.
+func checkTeamKeyGroup(ctx context.Context, tx *sql.Tx, user, team, group int64) error {
+	var id int64
+	err := tx.QueryRowContext(ctx, `SELECT g.id FROM groups g,users u JOIN team_members m ON m.user_id=u.id
+ WHERE m.team_id=$3 AND m.deleted_at IS NULL AND m.status='active' AND u.id=$1 AND u.status='active' AND u.deleted_at IS NULL AND u.subsite_id IS NULL
+ AND g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'
+ `+teamSaleGroupPermission+` FOR SHARE OF g`, user, group, team).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.ErrGroupNotAllowed
+	}
+	return err
+}
+
 func (r *teamRepository) CreateTeamKey(ctx context.Context, actor *service.User, teamID int64, req service.CreateAPIKeyRequest) (*service.TeamKeyChange, error) {
+	return r.issueTeamKey(ctx, actor, teamID, req, 0)
+}
+
+func (r *teamRepository) ClaimTeamKey(ctx context.Context, actor *service.User, teamID, request int64) (*service.TeamKeyChange, error) {
+	if request <= 0 {
+		return nil, service.ErrTeamInvalidInput
+	}
+	return r.issueTeamKey(ctx, actor, teamID, service.CreateAPIKeyRequest{}, request)
+}
+
+func (r *teamRepository) issueTeamKey(ctx context.Context, actor *service.User, teamID int64, req service.CreateAPIKeyRequest, request int64) (*service.TeamKeyChange, error) {
 	if actor == nil {
 		return nil, service.ErrTeamForbidden
-	}
-	key, err := service.NewTeamAPIKey(actor.ID, teamID, req)
-	if err != nil {
-		return nil, err
 	}
 	tx, err := r.begin(ctx, actor.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	keys, _, err := teamKeyAccess(ctx, tx, actor.ID, teamID, true)
+	// Only a locked grant supplies the parameters when self-service is disabled.
+	keys, _, err := teamKeyAccess(ctx, tx, actor.ID, teamID, request == 0)
 	if err != nil {
 		return nil, err
 	}
 	if err = lockVerifiedTeamUser(ctx, tx, actor, false); err != nil {
 		return nil, err
 	}
-	var permitted, room bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM groups g,users u JOIN team_members m ON m.user_id=u.id
-        WHERE m.team_id=$3 AND m.deleted_at IS NULL AND m.status='active' AND u.id=$1 AND g.id=$2 AND g.deleted_at IS NULL AND g.status='active' AND g.subscription_type='standard'
-        `+teamSaleGroupPermission+`), (SELECT count(*) FROM api_keys k WHERE k.team_id=t.id AND k.deleted_at IS NULL)<t.max_api_keys
-        FROM teams t WHERE t.id=$3`, actor.ID, *key.GroupID, teamID).Scan(&permitted, &room)
+	if request != 0 {
+		err = tx.QueryRowContext(ctx, `SELECT r.key_name,r.group_id FROM team_access_requests r
+   JOIN team_members m ON m.id=r.member_id AND m.team_id=r.team_id
+   WHERE r.id=$1 AND r.team_id=$2 AND m.user_id=$3 AND m.deleted_at IS NULL AND m.status='active' AND m.role='member'
+   AND r.kind='key' AND r.status='approved' AND r.reviewer_id<>$3 AND r.expires_at>statement_timestamp() FOR UPDATE OF r`, request, teamID, actor.ID).Scan(&req.Name, &req.GroupID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrTeamAccessUnavailable
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	key, err := service.NewTeamAPIKey(actor.ID, teamID, req)
 	if err != nil {
 		return nil, err
 	}
-	if !permitted {
-		return nil, service.ErrGroupNotAllowed
+	if err = checkTeamKeyGroup(ctx, tx, actor.ID, teamID, *key.GroupID); err != nil {
+		return nil, err
+	}
+	var room bool
+	err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM api_keys k WHERE k.team_id=t.id AND k.deleted_at IS NULL)<t.max_api_keys FROM teams t WHERE t.id=$1`, teamID).Scan(&room)
+	if err != nil {
+		return nil, err
 	}
 	if !room {
 		return nil, service.ErrAPIKeyCountExceeded
@@ -115,6 +150,22 @@ func (r *teamRepository) CreateTeamKey(ctx context.Context, actor *service.User,
 		return nil, err
 	}
 	if err = keys.create(dbent.NewTxContext(ctx, nil), key); err != nil {
+		return nil, err
+	}
+	action := "key_created"
+	if request != 0 {
+		action = "key_claimed"
+		var id int64
+		err = tx.QueryRowContext(ctx, `UPDATE team_access_requests SET status='claimed',key_id=$2,closed_at=statement_timestamp()
+  WHERE id=$1 AND status='approved' AND expires_at>statement_timestamp() RETURNING id`, request, key.ID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrTeamAccessUnavailable
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err = writeTeamActivity(ctx, tx, teamID, actor.ID, action, actor.ID, key.ID, service.TeamEventDetails{GroupIDs: &key.GroupIDs}); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -210,6 +261,15 @@ func (r *teamRepository) mutateTeamKey(ctx context.Context, actor *service.User,
 			}
 			k.UpdatedAt = saved.UpdatedAt
 		}
+	}
+	action := "key_updated"
+	if req == nil {
+		action = "key_deleted"
+	} else if req.Regenerate {
+		action = "key_rotated"
+	}
+	if err = writeTeamActivity(ctx, tx, teamID, actor.ID, action, k.UserID, keyID, service.TeamEventDetails{Status: k.Status}); err != nil {
+		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err

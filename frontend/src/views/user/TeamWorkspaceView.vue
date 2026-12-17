@@ -84,6 +84,8 @@
     </section>
     <p v-if="error" role="alert" class="card break-words p-4">{{ error }}</p>
     <TeamUsage :team="team" :manager="manager" />
+    <TeamAccessPanel v-if="team.status === 'active' && policyAvailable" :team="team" :self="self" :manager="manager" @refresh="emit('refresh')" />
+    <TeamActivityPanel v-if="manager && policyAvailable" :team-id="team.id" />
     <TeamKeys v-if="team.status === 'active'" :team="team" :manager="manager" />
     <TeamWallet v-if="manager" :team="team" :owner="owner" :members="members" @refresh="emit('refresh')" />
     <template v-if="manager">
@@ -153,6 +155,8 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import TeamUsage from './TeamUsage.vue'
+import TeamAccessPanel from './TeamAccessPanel.vue'
+import TeamActivityPanel from './TeamActivityPanel.vue'
 import TeamKeys from './TeamKeys.vue'
 import TeamPolicyFields from '@/components/teams/TeamPolicyFields.vue'
 import TeamWallet from './TeamWallet.vue'

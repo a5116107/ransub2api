@@ -754,3 +754,109 @@ describe('team wallet, ownership and keys', () => {
     expect(has('key-4')).toBe(false)
   })
 })
+
+
+describe('team access requests and activity', () => {
+  const path = '/teams/9/requests'
+  const policy = { my_quota_period: 'monthly', my_allowed_group_ids: [8] }
+  const row = { id: 11, team_id: 9, user_id: 2, kind: 'key', key_name: 'build', group_id: 8, reason: 'restricted', status: 'approved', can_claim: true, can_cancel: true, can_review: false, expires_at: '2027-01-02T00:00:00Z' }
+  const page = { page: 1, pages: 1, total: 1, my_pending: 0, ready_to_claim: 1, pending_review: 0, items: [row] }
+  const key = { team_id: 9, user_id: 2, id: 17, group_id: 8, name: 'build', key: `tk_${'d'.repeat(64)}` }
+  function asMember() {
+    data['/teams/9'] = { ...team, ...policy, owner_user_id: 3, my_role: 'member' }
+    data['/teams/9/members'] = { items: [{ ...member, role: 'member', quota_limit: '999999999.00000001', quota_period: 'monthly', allowed_group_ids: [8] }] }
+    data[path] = page
+    data['/groups/available'] = [8, 9].map(id => ({ id, name: `Group ${id}`, status: 'active', subscription_type: 'standard' }))
+  }
+  it('submits an exact increase and restricts the key application to allowed groups', async () => {
+    asMember()
+    data[path] = { ...page, ready_to_claim: 0, total: 0, items: [] }
+    const { click, submit, has, get } = await render('/teams/9')
+    expect(has('load-activity')).toBe(false)
+    expect(has('request-key')).toBe(false)
+    await click('load-requests')
+    await click('request-quota')
+    await get('request-reason').setValue('capacity')
+    for (const amount of ['999999999.00000001', '999999999.000000009', '0']) {
+      await get('requested-quota').setValue(amount)
+      await submit('submit-request')
+    }
+    expect(api.post).not.toHaveBeenCalled()
+    api.post.mockResolvedValue({ data: { id: 7 } })
+    await get('requested-quota').setValue('999999999.00000002')
+    await submit('submit-request')
+    expect(api.post).toHaveBeenCalledWith(path, { kind: 'quota', requested_quota: '999999999.00000002', reason: 'capacity' })
+    await click('request-key')
+    expect(get('requested-group').text()).not.toContain('Group 9')
+    await get('requested-name').setValue('build')
+    await get('requested-group').setValue('8')
+    await get('request-reason').setValue('test')
+    await submit('submit-request')
+    expect(api.post).toHaveBeenLastCalledWith(path, { kind: 'key', key_name: 'build', group_id: 8, reason: 'test' })
+  })
+  it('claims only the approved key, keeps it after a failed reload and clears it on close', async () => {
+    asMember()
+    const { click, has, verify, get } = await render('/teams/9')
+    await click('load-requests')
+    await click('claim-11')
+    api.post.mockResolvedValueOnce({ data: key })
+    api.get.mockRejectedValueOnce(new Error('offline'))
+    await verify()
+    expect(api.post).toHaveBeenCalledWith(`${path}/11/claim`, { password: 'fixture-value', verification: { code: 'fixture-code' } })
+    expect((get('issued').element as HTMLInputElement).value).toBe(key.key)
+    expect(has('team-password')).toBe(false)
+    await click('hide-key')
+    expect(has('issued')).toBe(false)
+  })
+  it.each([{ id: 0 }, { id: 1.5 }, { team_id: 8 }, { user_id: 8 }, { group_id: 9 }, { name: 'wrong' }, { key: 'bad' }])('discards mismatched key receipts %o', async patch => {
+    asMember()
+    const { click, verify, has, view } = await render('/teams/9')
+    await click('load-requests')
+    await click('claim-11')
+    api.post.mockResolvedValueOnce({ data: { ...key, ...patch } })
+    await verify()
+    expect(view.text()).toContain('teams.unconfirmed')
+    expect(has('issued')).toBe(false)
+  })
+  it('hides cross-team and peer requests and allows cancellation by the applicant', async () => {
+    asMember()
+    const { click, submit, view } = await render('/teams/9')
+    for (const patch of [{ team_id: 8 }, { user_id: 8 }, { can_review: true }, { group_id: 0 }]) {
+      data[path] = { ...page, items: [{ ...row, ...patch }] }
+      await click('load-requests')
+      expect(view.text()).not.toContain('restricted')
+    }
+    data[path] = page
+    await click('load-requests')
+    await click('cancel-11')
+    api.post.mockResolvedValueOnce({ data: { id: 11 } })
+    await submit('confirm-decision')
+    expect(api.post).toHaveBeenCalledWith(`${path}/11/decision`, { action: 'cancel', note: '' })
+  })
+  it('preserves the last decimal digit of quota changes in the activity ledger', () => {
+    const data = readLedger('{"details":{"previous_quota":999999999.00000001,"quota":999999999.00000002}}', {})
+    expect(data.details).toEqual({ previous_quota: '999999999.00000001', quota: '999999999.00000002' })
+  })
+  it('requires a rejection note and loads activity with the attention summary on demand', async () => {
+    data['/teams/9'] = { ...team, ...policy }
+    data[path] = { ...page, items: [{ ...row, user_id: 7, status: 'pending', can_claim: false, can_cancel: false, can_review: true }] }
+    data['/teams/9/activity'] = { page: 1, total: 1, items: [{ id: 81, action: 'request_created', actor_id: 7, details: { kind: 'key' }, created_at: '2026-12-01T00:00:00Z' }] }
+    data['/teams/9/attention'] = { pending_invitations: 2, near_limit: [{ user_id: 7, username: 'Peer', used: '900000000.00000001', limit: '999999999.00000001' }] }
+    const { click, submit, get, has, view } = await render('/teams/9')
+    await click('load-requests')
+    expect(has('request-key')).toBe(false)
+    await click('reject-11')
+    await submit('confirm-decision')
+    expect(api.post).not.toHaveBeenCalled()
+    await get('decision-note').setValue('review later')
+    api.post.mockResolvedValue({ data: { id: 11 } })
+    await submit('confirm-decision')
+    expect(api.post).toHaveBeenCalledWith(`${path}/11/decision`, { action: 'reject', note: 'review later' })
+    await click('approve-11')
+    await submit('confirm-decision')
+    expect(api.post).toHaveBeenLastCalledWith(`${path}/11/decision`, { action: 'approve', note: '' })
+    await click('load-activity')
+    expect(view.text()).toContain('teams.events.request_created')
+    expect(view.text()).toContain('Peer #7 · 900000000.00000001 / 999999999.00000001')
+  })
+})

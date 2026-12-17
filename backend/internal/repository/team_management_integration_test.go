@@ -85,7 +85,7 @@ func teamHTTPFixtureFor(t *testing.T, f repository.TeamFundingHTTPFixture) teamH
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if strings.Contains(path, "/api-keys") {
+		if strings.Contains(path, "/api-keys") || strings.HasSuffix(path, "/claim") {
 			require.Equal(t, want, w.Code, "%s %s", method, path)
 		} else {
 			require.Equal(t, want, w.Code, w.Body.String())

@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -167,6 +168,9 @@ func (r *teamRepository) TransferWallet(ctx context.Context, actor *service.User
 		if err != nil {
 			return nil, err
 		}
+		if err = writeTeamActivity(ctx, tx, teamID, uid, action, 0, e.ID, service.TeamEventDetails{Amount: &e.Amount}); err != nil {
+			return nil, err
+		}
 	} else {
 		return nil, err
 	}
@@ -271,6 +275,10 @@ func (r *teamRepository) DissolveTeam(ctx context.Context, actor *service.User, 
  WHERE id=$1 AND balance=0 AND deleted_at IS NULL
  RETURNING ARRAY(SELECT user_id FROM api_keys WHERE team_id=$1 AND deleted_at IS NULL UNION SELECT $2::bigint)`, teamID, actor.ID).Scan(pq.Array(&result.InvalidateUserIDs))
 	if err != nil {
+		return nil, err
+	}
+	refund := json.Number(amount.String())
+	if err = writeTeamActivity(ctx, tx, teamID, actor.ID, "team_dissolved", 0, 0, service.TeamEventDetails{Amount: &refund}); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {

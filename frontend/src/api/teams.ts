@@ -109,6 +109,44 @@ interface WalletReceipt {
   user_balance: string
   idempotent_replay?: boolean
 }
+export type TeamAccessInput = { kind: 'quota'; requested_quota: string; reason: string }
+  | { kind: 'key'; key_name: string; group_id: number; reason: string }
+export type TeamDecision = 'approve' | 'reject' | 'cancel'
+export type TeamAccess = TeamAccessInput & {
+  id: number
+  team_id: number
+  user_id: number
+  username: string
+  base_quota: string
+  quota_period: TeamQuotaPeriod
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'claimed' | 'cancelled'
+  expires_at: string
+  review_note?: string
+  key_id?: number
+  can_review: boolean
+  can_claim: boolean
+  can_cancel: boolean
+}
+export interface AccessPage extends PaginatedResponse<TeamAccess> {
+  pending_review: number
+  ready_to_claim: number
+  my_pending: number
+}
+export interface TeamActivity {
+  id: number
+  actor_id: number
+  actor_name: string
+  action: string
+  target_id?: number
+  target_name?: string
+  object_id?: number
+  created_at: string
+  details: { kind?: 'quota' | 'key'; amount?: string; quota?: string; previous_quota?: string; group_ids?: number[]; changes?: string[] }
+}
+export interface TeamAttention {
+  pending_invitations: number
+  near_limit: { user_id: number; username: string; used: string; limit: string }[]
+}
 export interface TeamKey {
   id: number
   team_id: number
@@ -187,6 +225,15 @@ export function teamStatus(team: Team) {
   return team.status === 'disabled' && team.paused_by_owner === true ? 'ownerPaused' : team.status
 }
 
+// The service stores Go html.EscapeString(name). Decode one layer for plain text and edits.
+export function keyName(name: string) {
+  return name.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#34;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+}
+
+export function validIssuedKey(value: unknown): value is string {
+  return typeof value === 'string' && /^tk_[a-f0-9]{64}$/.test(value)
+}
+
 export function validInvitationToken(value: unknown): value is string {
   return typeof value === 'string' && /^tinv_[0-9a-f]{48}$/i.test(value)
 }
@@ -242,6 +289,24 @@ export const teamsAPI = {
   },
   async dissolveTeam(id: number, proof: TeamVerification) {
     return (await apiClient.delete<{ team_id: number; owner_user_id: number; refunded_amount: string; owner_balance: string }>(`${root}/${id}`, { data: proof, ...ledger })).data
+  },
+  async access(id: number, page: number) {
+    return (await apiClient.get<AccessPage>(`${root}/${id}/requests`, { params: { page, page_size: 20 } })).data
+  },
+  async requestAccess(id: number, input: TeamAccessInput) {
+    return (await apiClient.post<{ id: number }>(`${root}/${id}/requests`, input)).data
+  },
+  async decideAccess(id: number, request: number, action: TeamDecision, note: string) {
+    return (await apiClient.post<{ id: number }>(`${root}/${id}/requests/${request}/decision`, { action, note })).data
+  },
+  async claimKey(id: number, request: number, proof: TeamVerification) {
+    return (await apiClient.post<TeamKey>(`${root}/${id}/requests/${request}/claim`, proof)).data
+  },
+  async activity(id: number, page: number) {
+    return (await apiClient.get<PaginatedResponse<TeamActivity>>(`${root}/${id}/activity`, { ...ledger, params: { page, page_size: 20 } })).data
+  },
+  async attention(id: number) {
+    return (await apiClient.get<TeamAttention>(`${root}/${id}/attention`)).data
   },
   async teamKeys(id: number) {
     return (await apiClient.get<{ items: TeamKey[]; total: number }>(`${root}/${id}/api-keys`)).data

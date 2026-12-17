@@ -83,7 +83,11 @@ func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
 	require.True(t, ok)
 	_, err = db.Exec(`UPDATE teams SET status='disabled',paused_by_owner=true WHERE name='active';
  UPDATE team_members SET quota_period='monthly',quota_limit=2.00000001;
- UPDATE team_invitations SET delivery_status='limited' WHERE delivery_status='not_requested'`)
+ UPDATE team_invitations SET delivery_status='limited' WHERE delivery_status='not_requested';
+ WITH request AS (INSERT INTO team_access_requests(team_id,member_id,kind,reason,quota_period,base_quota,requested_quota)
+ SELECT team_id,id,'quota','upgrade',quota_period,quota_limit,3.00000001 FROM team_members RETURNING team_id,id)
+ INSERT INTO team_activity(team_id,actor_user_id,action,object_id)
+ SELECT r.team_id,t.owner_user_id,'request_created',r.id FROM request r JOIN teams t ON t.id=r.team_id`)
 	require.NoError(t, err)
 	// Old apply mode keeps new columns and journal rows. Its strict check
 	// still rejects newer history, as required during a binary rollback.
@@ -91,6 +95,8 @@ func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
 	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s)")
 	require.NoError(t, ApplyMigrations(ctx, db))
 	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(r.status='pending' AND r.requested_quota=3.00000001 AND a.action='request_created') FROM team_access_requests r JOIN team_activity a ON a.team_id=r.team_id AND a.object_id=r.id`).Scan(&ok))
+	require.True(t, ok)
 	require.NoError(t, db.QueryRow(`SELECT count(*)=1 AND bool_and(a.user_id=i.accepted_by AND a.accepted_at=i.accepted_at AND a.member_id IS NULL AND i.delivery_status='limited' AND i.quota_period='lifetime' AND i.quota_limit=0 AND cardinality(i.allowed_group_ids)=0) FROM team_invitation_acceptances a JOIN team_invitations i ON i.id=a.invitation_id`).Scan(&ok))
 	require.True(t, ok)
 	require.NoError(t, db.QueryRow(`SELECT count(*)=2 AND bool_and(quota_period='monthly' AND quota_limit=2.00000001 AND quota_used=1.00000001) FROM team_members`).Scan(&ok))

@@ -84,6 +84,28 @@ func (h *TeamHandler) CreateKey(c *gin.Context) {
 		return
 	}
 	change, err := h.teams.CreateTeamKey(c.Request.Context(), actor, id, input)
+	respondTeamKey(c, change, err)
+}
+
+func (h *TeamHandler) ClaimKey(c *gin.Context) {
+	uid, team, _, ok := h.keyActor(c)
+	if !ok {
+		return
+	}
+	id, ok := positivePathID(c, "request_id")
+	var req teamVerification
+	if !ok || !decodeTeamSettings(c, &req) {
+		return
+	}
+	actor := h.verifyTeamActor(c, uid, req)
+	if actor == nil {
+		return
+	}
+	change, err := h.teams.ClaimTeamKey(c.Request.Context(), actor, team, id)
+	respondTeamKey(c, change, err)
+}
+
+func respondTeamKey(c *gin.Context, change *service.TeamKeyChange, err error) {
 	if response.ErrorFrom(c, err) {
 		return
 	}

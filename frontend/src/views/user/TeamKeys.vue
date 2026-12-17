@@ -5,10 +5,7 @@
       <button class="btn btn-secondary" data-testid="load-keys" :disabled="busy" @click="load">{{ label('loadKeys') }}</button>
     </div>
     <p v-if="error" role="alert" class="break-words">{{ error }}</p>
-    <div v-if="issued" class="space-y-2">
-      <label>{{ label('issued') }}<input readonly :value="issued" data-testid="issued" class="input mt-1 w-full" @focus="selectKey" /></label>
-      <button class="btn btn-secondary" data-testid="hide-key" @click="issued = ''">{{ t('common.close') }}</button>
-    </div>
+    <TeamIssuedKey v-if="issued" :value="issued" @close="issued = ''" />
     <template v-if="rows">
       <button v-if="writable" class="btn btn-primary" data-testid="new-key" :disabled="busy" @click="edit(null)">{{ label('newKey') }}</button>
       <form v-if="editing && writable" class="space-y-3" @submit.prevent="save">
@@ -69,11 +66,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { availableTeamGroups, teamsAPI as api, teamAmount, type KeySettings, type KeyPatch, type Team, type TeamKey, type TeamVerification } from '@/api/teams'
+import { keyName, validIssuedKey, availableTeamGroups, teamsAPI as api, teamAmount, type KeySettings, type KeyPatch, type Team, type TeamKey, type TeamVerification } from '@/api/teams'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import TeamIssuedKey from './TeamIssuedKey.vue'
 import TeamActionDialog from './TeamActionDialog.vue'
 
 const props = defineProps<{ team: Team; manager: boolean }>()
@@ -101,13 +99,6 @@ type Operation = 'newKey' | 'rotate' | 'enableKey' | 'disableKey' | 'deleteKey' 
 const action = ref<Operation | null>(null)
 let active = true
 onBeforeUnmount(() => { active = false; issued.value = '' })
-function selectKey(event: Event) {
-  (event.target as HTMLInputElement).select()
-}
-// The service stores Go html.EscapeString(name). Decode one layer for plain text and edits.
-function keyName(name: string) {
-  return name.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#34;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
-}
 function amount(n = 0) {
   return n > 0 && n < 0.000001 ? n.toFixed(8) : String(n)
 }
@@ -228,7 +219,7 @@ function apply(proof?: TeamVerification) {
       if (operation !== 'rotate') ensure(!result.key && matchesSettings(result, patch))
     } else return
     if (operation === 'newKey' || operation === 'rotate') {
-      if (!result.key || !/^tk_[a-f0-9]{64}$/.test(result.key)) throw new Error(label('unconfirmed'))
+      if (!validIssuedKey(result.key)) throw new Error(label('unconfirmed'))
       issued.value = result.key
     }
     editing.value = false

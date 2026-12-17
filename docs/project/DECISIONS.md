@@ -8218,3 +8218,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 修正 PR #19 原自动标题和快照，保留维护者文字。集成候选尚未完整包含官方 v2.29.6。原样引入 `bad1edee8` 的 426（blob `d085eb0a829ed96284be1c62495120bb4747df29`）。沿用主站权限与 SMTP，邮箱直邀明确勾选后投递，跨团队按邀请人加事务锁。提交后只用内存队列，发送前复核开关、活动团队、邀请人权限、收件地址、摘要与时效，五分钟后未确认不重发。复用共享邮件夹具，移除重复捕获逻辑。
 - 首轮编译与编辑重叠，重跑 `go test -race -p 2 -tags unit,integration ./internal/repository ./internal/service` 选测 repository 29.473s、service 1.258s 通过。PG/Redis 的 HTTP 并发同址一排队一限流，小时上限、撤销、超时、队列满及状态写失败、迁移回退复升和混合历史通过。回环 SMTP 收到且仅收到一封，纯文本和 HTML 链接一致。隔离 PG 的 `TestVipCreditEmailSMTPTemplateAndRetry` 11.507s 包通过，临时库已停止。repository/service/handler/cmd/server vet 通过。
 - TeamsView 新增 7 项先失败，修复后连同中英文完整性 75/75，ESLint、vue-tsc 通过。Edge 375 中文、1366 英文实页配隔离身份与 API，勾选邮件、刷新投递结果、保留链接与分组通过，外部请求和页面错误均零。未操作生产、未向站外发信。沿用上轮受宿主清理限制的浏览器夹具。
+
+### 2026-12-17 U7–10 主站团队申请与活动
+
+- 官方 `bad1edee8` 的 427/428 迁移与候选 blob 均一致。复用团队锁、组权限和发放流程。申请绑定成员，批额度保留周期及已用额，领取只读锁定申请的名称和组。操作及活动同事务提交。计数和列表共用到期时刻，发放前再次核对。前端保留额度原文，核对归属、组、名称及有效编号后显示一次密钥。
+- `go test -race -p 2 -tags unit,integration ./internal/repository` 选测 19 项通过，62.168s。覆盖 PG/Redis HTTP 审批、并发双领与撤销、越权、过期、收窄组、离队重入、八位精度、活动写失败回滚、邀请 SMTP、钱包、迁移混合历史与回退复升。repository/service/handler/cmd/server vet 通过。
+- TeamsView 和中英文完整性 87/87，vue-tsc、11 文件 ESLint 通过。Edge 375 中文与 1366 英文使用隔离身份、模拟 API 和真实 Vue 页面。申请额度、分组、领取、关闭、拒绝及活动各屏 4 次写入，外部请求、横向溢出、页面错误均零。沿用宿主限制清理的 team-policy 夹具。未操作生产。上游尚需核对 422 菜单和 423 预扣。

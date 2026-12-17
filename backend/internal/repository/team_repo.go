@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"math"
 
@@ -165,6 +166,9 @@ func (r *teamRepository) CreateTeam(ctx context.Context, userID int64, s service
 	if _, err = tx.ExecContext(ctx, `INSERT INTO team_members(team_id,user_id,role) VALUES($1,$2,'owner')`, id, userID); err != nil {
 		return nil, err
 	}
+	if err = writeTeamActivity(ctx, tx, id, userID, "team_created", 0, 0, service.TeamEventDetails{}); err != nil {
+		return nil, err
+	}
 	return commitTeam(ctx, tx, userID, id)
 }
 
@@ -204,6 +208,26 @@ func (r *teamRepository) UpdateTeam(ctx context.Context, userID, teamID int64, s
 	}
 	if n != 1 {
 		return nil, service.ErrTeamForbidden
+	}
+	var details service.TeamEventDetails
+	if s.Name != nil || s.Description != nil {
+		details.Changes = append(details.Changes, "profile")
+	}
+	if s.Status != nil {
+		details.Status = *s.Status
+		details.Changes = append(details.Changes, "status")
+	}
+	if s.MaxAPIKeys != nil || s.MaxMembers != nil {
+		details.Changes = append(details.Changes, "capacity")
+	}
+	if s.AllowMemberKeyCreation != nil {
+		details.Changes = append(details.Changes, "self_service")
+	}
+	if s.DailyLimitUSD != nil || s.MonthlyLimitUSD != nil || s.ClearDailyLimit || s.ClearMonthlyLimit {
+		details.Changes = append(details.Changes, "budget")
+	}
+	if err = writeTeamActivity(ctx, tx, teamID, userID, "team_updated", 0, 0, details); err != nil {
+		return nil, err
 	}
 	return commitTeam(ctx, tx, userID, teamID)
 }
@@ -313,11 +337,18 @@ func (r *teamRepository) TransferOwnership(ctx context.Context, actor *service.U
 	if _, err = tx.ExecContext(ctx, `UPDATE teams SET owner_user_id=$2,updated_at=statement_timestamp() WHERE id=$1`, teamID, targetID); err != nil {
 		return nil, err
 	}
+	if err = writeTeamActivity(ctx, tx, teamID, uid, "ownership_transferred", targetID, targetMemberID, service.TeamEventDetails{}); err != nil {
+		return nil, err
+	}
 	return commitTeam(ctx, tx, uid, teamID)
 }
 
+func validTeamPage(page, size int) bool {
+	return page >= 1 && size >= 1 && size <= 1000 && page <= math.MaxInt/size
+}
+
 func lockTeamManagerPage(ctx context.Context, tx *sql.Tx, uid, teamID int64, page, size int) error {
-	if page < 1 || size < 1 || size > 1000 || page > math.MaxInt/size {
+	if !validTeamPage(page, size) {
 		return service.ErrTeamInvalidInput
 	}
 	_, err := lockTeamManager(ctx, tx, uid, teamID)
@@ -486,14 +517,15 @@ func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targe
 		return nil, service.ErrTeamForbidden
 	}
 	var currentRole, currentStatus string
+	var previous json.Number
 	var full bool
-	err = tx.QueryRowContext(ctx, `SELECT m.role,m.status,`+activeTeamMemberCount+` >= t.max_members
+	err = tx.QueryRowContext(ctx, `SELECT m.role,m.status,m.quota_limit::text,`+activeTeamMemberCount+` >= t.max_members
  FROM team_members m JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL AND u.subsite_id IS NULL
  JOIN teams t ON t.id=m.team_id AND t.status='active'
  WHERE m.team_id=$1 AND m.user_id=$2 AND m.deleted_at IS NULL AND m.status IN ('active','suspended')
  AND ($3 OR (m.role='member' AND m.user_id<>t.owner_user_id))
  AND ($4 OR (m.role<>'owner' AND m.user_id<>t.owner_user_id)) FOR NO KEY UPDATE OF m FOR SHARE OF u`,
-		teamID, targetID, role == "owner", q.Role == nil && q.Status == nil).Scan(&currentRole, &currentStatus, &full)
+		teamID, targetID, role == "owner", q.Role == nil && q.Status == nil).Scan(&currentRole, &currentStatus, &previous, &full)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrTeamForbidden
 	}
@@ -524,6 +556,17 @@ func (r *teamRepository) UpdateMember(ctx context.Context, userID, teamID, targe
 	}
 	m, err := scanTeamMember(tx.QueryRowContext(ctx, teamMemberFields+` AND m.user_id=$3`, userID, teamID, targetID))
 	if err != nil {
+		return nil, err
+	}
+	action := "member_updated"
+	if q.ResetQuota {
+		action = "quota_reset"
+	}
+	details := service.TeamEventDetails{Role: m.Role, Status: m.Status, Quota: m.QuotaLimit, PreviousQuota: &previous, Period: m.QuotaPeriod}
+	if q.AllowedGroupIDs != nil {
+		details.GroupIDs = &q.AllowedGroupIDs
+	}
+	if err = writeTeamActivity(ctx, tx, teamID, userID, action, targetID, m.ID, details); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -588,6 +631,13 @@ func (r *teamRepository) RemoveMember(ctx context.Context, userID, teamID, targe
 		return err
 	}
 	if err = revokeTeamAccess(ctx, tx, teamID, &targetID, true); err != nil {
+		return err
+	}
+	action := "member_removed"
+	if leaving {
+		action = "member_left"
+	}
+	if err = writeTeamActivity(ctx, tx, teamID, userID, action, targetID, memberID, service.TeamEventDetails{}); err != nil {
 		return err
 	}
 	return tx.Commit()

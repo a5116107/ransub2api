@@ -388,6 +388,12 @@ type TeamUsageSummary struct {
 }
 
 type TeamRepository interface {
+	ListAccess(ctx context.Context, userID, teamID int64, page, size int) (*TeamAccessPage, error)
+	CreateAccess(ctx context.Context, userID, teamID int64, in TeamAccessInput) (int64, error)
+	DecideAccess(ctx context.Context, userID, teamID, requestID int64, action, note string) error
+	ClaimTeamKey(ctx context.Context, actor *User, teamID, requestID int64) (*TeamKeyChange, error)
+	ReadTeamActivity(ctx context.Context, userID, teamID int64, page, size int) ([]TeamActivity, int64, error)
+	ReadTeamAttention(ctx context.Context, userID, teamID int64) (*TeamAttention, error)
 	TeamInvitationDeliveryStore
 	ListTeamKeys(ctx context.Context, userID, teamID int64) ([]APIKey, error)
 	CreateTeamKey(ctx context.Context, actor *User, teamID int64, req CreateAPIKeyRequest) (*TeamKeyChange, error)

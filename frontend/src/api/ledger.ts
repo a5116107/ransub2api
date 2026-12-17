@@ -1,7 +1,7 @@
 // Retain the source digits of decimal JSON numbers, including negative ledger adjustments.
 const amounts = new Set([
   'commission_amount', 'commission', 'pending', 'settled', 'amount', 'balance', 'actual_cost', 'purchase_amount',
-  'quota_limit', 'quota_used', 'total_cost', 'team_balance', 'team_balance_after', 'user_balance', 'user_balance_after',
+  'quota', 'previous_quota', 'quota_limit', 'quota_used', 'total_cost', 'team_balance', 'team_balance_after', 'user_balance', 'user_balance_after',
   'refunded_amount', 'owner_balance', 'daily_limit_usd', 'monthly_limit_usd', 'frozen_balance',
 ])
 export function readLedger(raw: string, _headers: unknown, status?: number) {

@@ -132,6 +132,9 @@ func (r *teamRepository) CreateInvitation(ctx context.Context, uid, teamID int64
 	if err != nil {
 		return nil, err
 	}
+	if err = writeTeamActivity(ctx, tx, teamID, uid, "invitation_created", 0, id, service.TeamEventDetails{Role: item.Role, Quota: &item.QuotaLimit, Period: item.QuotaPeriod, GroupIDs: &item.AllowedGroupIDs}); err != nil {
+		return nil, err
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -199,26 +202,25 @@ func (r *teamRepository) CloseInvitation(ctx context.Context, uid, teamID, id in
 	}
 	defer func() { _ = tx.Rollback() }()
 	query := `UPDATE team_invitations i SET status=$3,updated_at=statement_timestamp() WHERE i.id=$2` + pendingInvite
-	var res sql.Result
+	action := "invitation_revoked"
 	if teamID == 0 {
-		res, err = tx.ExecContext(ctx, query+` AND `+directRecipient+` AND EXISTS(SELECT 1 FROM teams WHERE id=i.team_id AND subsite_id IS NULL AND deleted_at IS NULL)`, uid, id, "declined")
+		action = "invitation_declined"
+		err = tx.QueryRowContext(ctx, query+` AND `+directRecipient+` AND EXISTS(SELECT 1 FROM teams WHERE id=i.team_id AND subsite_id IS NULL AND deleted_at IS NULL) RETURNING i.team_id`, uid, id, "declined").Scan(&teamID)
 	} else {
-		var role string
-		role, err = lockTeamManager(ctx, tx, uid, teamID)
-		if err != nil {
-			return err
+		role, lockErr := lockTeamManager(ctx, tx, uid, teamID)
+		if lockErr != nil {
+			return lockErr
 		}
-		res, err = tx.ExecContext(ctx, query+` AND i.team_id=$1 AND ($4 OR i.role='member')`, teamID, id, "revoked", role == "owner")
+		err = tx.QueryRowContext(ctx, query+` AND i.team_id=$1 AND ($4 OR i.role='member') RETURNING i.team_id`, teamID, id, "revoked", role == "owner").Scan(&teamID)
 	}
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
+	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrTeamInvitationInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if err = writeTeamActivity(ctx, tx, teamID, uid, action, 0, id, service.TeamEventDetails{}); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -344,6 +346,9 @@ func (r *teamRepository) AcceptInvitation(ctx context.Context, uid int64, claim 
 	}
 	m, err := scanTeamMember(tx.QueryRowContext(ctx, teamMemberFields+` AND m.user_id=$1 AND m.id=$3`, uid, teamID, memberID))
 	if err != nil {
+		return nil, err
+	}
+	if err = writeTeamActivity(ctx, tx, teamID, uid, "invitation_accepted", uid, id, service.TeamEventDetails{Role: m.Role, Quota: m.QuotaLimit, Period: m.QuotaPeriod, GroupIDs: &groups}); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
