@@ -165,14 +165,18 @@ func (r *apiKeyRepository) ReadGatewaySaleBalance(ctx context.Context, userID in
 	return balance, nil
 }
 
-// Exclude in one query for an entire publication, before exporting any keys.
-func regionalPrimarySaleUsers(ctx context.Context, tx *sql.Tx, users []int64) (map[int64]bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT u.id FROM users u WHERE u.id=ANY($1::bigint[]) AND (
+// Apply the same personal-wallet eligibility at publication, funding and
+// dispatch. The caller binds u to the user in its own SQL transaction.
+const regionalPrimaryOnlyUser = `(
 	  u.subsite_id IS NOT NULL OR EXISTS (SELECT 1 FROM personal_transfer_leases l WHERE l.user_id=u.id) OR (
 	    EXISTS (SELECT 1 FROM settings WHERE key='agent_reseller_enabled' AND value='true')
-	    AND EXISTS (SELECT 1 `+gatewayActiveAgent+`
+	    AND EXISTS (SELECT 1 ` + gatewayActiveAgent + `
 	      AND EXISTS (SELECT 1 FROM agent_group_rates sale WHERE sale.agent_user_id=agent.id AND sale.enabled))
-	  ))`, pq.Array(users))
+	  ))`
+
+// Exclude in one query for an entire publication, before exporting any keys.
+func regionalPrimarySaleUsers(ctx context.Context, tx *sql.Tx, users []int64) (map[int64]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT u.id FROM users u WHERE u.id=ANY($1::bigint[]) AND `+regionalPrimaryOnlyUser, pq.Array(users))
 	if err != nil {
 		return nil, err
 	}
