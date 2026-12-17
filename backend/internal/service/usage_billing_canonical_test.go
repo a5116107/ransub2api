@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestUsageBillingCanonicalLogKeepsOriginalFingerprintAndAccountCost(t *testing.T) {
@@ -64,6 +66,32 @@ func TestUsageFundingGatewayTeamSale(t *testing.T) {
 		require.Equal(t, .5, details.Multiplier)
 		require.Zero(t, terms.BaseCost)
 		require.Equal(t, .000000025, cost.ActualCost)
+	}
+}
+
+func TestUsageFundingUnconfirmedStageCorrelatesOnlyReceiptDigests(t *testing.T) {
+	for _, upstream := range []string{"", "provider-receipt"} {
+		core, logs := observer.New(zap.ErrorLevel)
+		ctx := logger.IntoContext(t.Context(), zap.New(core))
+		scope := TeamUsageFundingScope{LeaseID: "lease", TeamID: 1, APIKeyID: 2, GroupID: 3, CredentialDigest: "private"}
+		ctx = context.WithValue(ctx, teamUsageFundingKey{}, &teamUsageFunding{scope: scope})
+		cmd := &UsageBillingCommand{RequestID: "client:local-id", RequestFingerprint: "changed", TeamID: &scope.TeamID,
+			APIKeyID: scope.APIKeyID, FundingLeaseID: scope.LeaseID, AccountID: 4}
+		// A different fingerprint under the same identity fails staging.
+		key := UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
+		repo := &ultrafastUsageRepo{events: map[UsageBillingEventKey]UsageBillingEvent{key: {}}}
+		u := &UsageLog{UpstreamRequestID: &upstream}
+		_, err := applyDurableUsageBilling(ctx, repo, cmd, u, &postUsageBillingParams{}, &billingDeps{})
+		require.ErrorIs(t, err, ErrUsageBillingRequestConflict)
+		require.Zero(t, repo.applications)
+		entries := logs.FilterMessage("team.funding.journal_unconfirmed").All()
+		require.Len(t, entries, 1)
+		want := map[string]any{"lease_id": "lease", "team_id": int64(1), "api_key_id": int64(2),
+			"group_id": int64(3), "account_id": int64(4), "usage_id_sha256": HashUsageRequestPayload([]byte(cmd.RequestID))}
+		if upstream != "" {
+			want["upstream_id_sha256"] = HashUsageRequestPayload([]byte(upstream))
+		}
+		require.Equal(t, want, entries[0].ContextMap())
 	}
 }
 

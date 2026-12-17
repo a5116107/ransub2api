@@ -3,7 +3,9 @@
 package repository
 
 import (
+	"database/sql"
 	"encoding/json"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -267,6 +269,91 @@ func TestUsageFundingAgentJournalFenceReplay(t *testing.T) {
 			})
 		}
 	}
+}
+
+type teamLeaseReportRow struct {
+	Team, Member, Key int64
+	Created           time.Time
+	Amount, Finding   string
+	Request           sql.NullString
+}
+
+// ReadTeamLeaseReport runs the operator's complete read-only script in the
+// same private database as the SQL or HTTP fixture.
+func ReadTeamLeaseReport(t *testing.T, db *sql.DB) map[string]teamLeaseReportRow {
+	t.Helper()
+	report, err := os.ReadFile("../../../deploy/check-team-request-leases.sql")
+	require.NoError(t, err)
+	rows, err := db.QueryContext(t.Context(), string(report))
+	require.NoError(t, err)
+	defer rows.Close()
+	result := make(map[string]teamLeaseReportRow)
+	for rows.Next() {
+		var id string
+		var row teamLeaseReportRow
+		require.NoError(t, rows.Scan(&id, &row.Team, &row.Member, &row.Key, &row.Created, &row.Amount, &row.Request, &row.Finding))
+		require.NotContains(t, result, id)
+		result[id] = row
+	}
+	require.NoError(t, rows.Err())
+	return result
+}
+
+func TestUsageFundingTeamLeaseAudit(t *testing.T) {
+	ctx := t.Context()
+	repo, base, usage, _ := durableBillingFixture(t)
+	team, key := fundingTeam(t, repo, base.UserID)
+	want := map[string]string{
+		"in-flight": "no_event", "retry": "pending", "failed": "blocked", "stale": "complete",
+		"wrong-team": "identity_mismatch", "wrong-key": "identity_mismatch", "wrong-user": "identity_mismatch",
+		"duplicate": "multiple_events",
+	}
+	for id, finding := range want {
+		_, err := repo.db.ExecContext(ctx, `INSERT INTO team_request_leases(id,team_id,user_id,api_key_id,reserved_amount)
+			VALUES($1,$2,$3,$4,0.12345678)`, id, team, base.UserID, key)
+		require.NoError(t, err)
+		if finding == "no_event" {
+			continue
+		}
+		cmd, u := base, usage
+		owner := team
+		cmd.APIKeyID, cmd.TeamID, cmd.FundingLeaseID = key, &owner, id
+		cmd.QuotedActualCost = &cmd.BalanceCost
+		switch id {
+		case "wrong-team":
+			owner++
+		case "wrong-key":
+			cmd.APIKeyID = base.APIKeyID
+		case "wrong-user":
+			cmd.UserID++
+		}
+		cmd.RequestID = "request-" + id
+		u.APIKeyID, u.UserID, u.RequestID = cmd.APIKeyID, cmd.UserID, cmd.RequestID
+		require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &u))
+		if finding == "multiple_events" {
+			cmd.RequestID, u.RequestID, cmd.RequestFingerprint = "second", "second", ""
+			require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &u))
+		}
+		if finding == "blocked" || finding == "complete" {
+			_, err = repo.db.ExecContext(ctx, `UPDATE usage_billing_events SET state=$1 WHERE request_id=$2`, finding, cmd.RequestID)
+			require.NoError(t, err)
+		}
+	}
+	got := make(map[string]string)
+	for id, row := range ReadTeamLeaseReport(t, repo.db) {
+		require.Equal(t, []int64{team, base.UserID, key}, []int64{row.Team, row.Member, row.Key})
+		require.False(t, row.Created.IsZero())
+		require.Equal(t, "0.12345678", row.Amount)
+		switch want[id] {
+		case "pending", "blocked", "complete":
+			require.Equal(t, "request-"+id, row.Request.String)
+		default:
+			require.False(t, row.Request.Valid, "ambiguous or mismatched requests must stay unlinked")
+		}
+		got[id] = row.Finding
+	}
+	require.Equal(t, want, got)
+	t.Logf("leases=%d findings=%v", len(got), got)
 }
 
 func TestUsageFundingTeamLeaseConflictAndRetry(t *testing.T) {

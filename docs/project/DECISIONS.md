@@ -8136,3 +8136,8 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 ### 2026-12-17 U7–10 区域个人鉴权发布与撤销
 - 将原本分用连接池和事务的回归换为 `NewRegionalAuthAuthority.Publish`。隔离 PostgreSQL 18 每次提交变更后重新发布，经回环 TLS 拉取并核对整份文档与四个 Key。五次依次仅个人、空、仅个人、空、仅原代理客户。个人预留生效后从磁盘重开仍为空。团队与分站 Key 全程未下发。
 - 两种发布路径和对应集成测试统一用 `regional.NewSnapshot`，校验和按复制后的原始字节计算。协议仍为 v1。`go test -race -p 2 -tags unit,integration` 定向 regional 2.342s、repository 13.578s、service 5.480s，三包 go vet 退出 0。运行时 mTLS 另由原用例验证。未改生产或开放区域团队结算。
+
+### 2026-12-17 U7–10 账务事件恢复与团队预留对账
+- 隔离 PG18 中在预留与事件提交后暂时改名事件表，旧 worker 收到 `42P01` 后退出，13.44s 回归失败。移除永久退出分支与退役 SQL，保留现有重试与停机逻辑。表名恢复后同一 worker 结清，重放后团队余额 19、个人 100、预留 0、扣款凭据和用量各 1。未执行删表操作。
+- [只读报告](../../deploy/check-team-request-leases.sql)核对 8 笔预留。三种归属不符、重复与缺事件均隐藏请求号。`pending`、`blocked`、`complete` 可关联。事件写入未确认时按[操作说明](../api-key-multi-group.md#团队请求预留对账)核对。仅凭报告或日志不补扣、不释放预留。
+- `go test -race -p 2 -tags unit,integration` 定向 35 项、跳过 0，含 PG18/Redis8 回环 HTTP 9 个场景。repository 139.029s、service 1.275s，两包 go vet 通过。另用独立测试进程和 Go overlay 启动应用日志。首轮断言漏计 `service`、`env`，补齐后 8 条文本链路逐条注入事件写入失败，均只发送一次，预留、团队、Key、组、账号和两份回执摘要全部匹配（36.161s）。覆盖文件已清理。未改生产，真实上游费用另核。

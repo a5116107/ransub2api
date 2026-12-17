@@ -7,10 +7,10 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"go.uber.org/zap"
 )
 
 var ErrUsageBillingOutcomeUnknown = errors.New("usage billing outcome is unknown; durable state must be checked")
-var ErrUsageBillingJournalRetired = errors.New("legacy billing journal retired")
 var ErrUsageBillingEventVersion = errors.New("unsupported usage billing event version")
 
 type UsageBillingEventKey struct {
@@ -128,6 +128,20 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 		}
 		if err == nil {
 			recovered, err = repo.ApplyStagedUsageBilling(ctx, key)
+		} else if funding != nil {
+			// A lost commit response may still leave a recoverable event. Link
+			// the reservation to receipts without logging external identifiers.
+			scope := funding.scope
+			fields := []zap.Field{
+				zap.String("lease_id", scope.LeaseID), zap.Int64("team_id", scope.TeamID),
+				zap.Int64("api_key_id", scope.APIKeyID), zap.Int64("group_id", scope.GroupID),
+				zap.Int64("account_id", cmd.AccountID),
+				zap.String("usage_id_sha256", HashUsageRequestPayload([]byte(cmd.RequestID))),
+			}
+			if usage != nil && usage.UpstreamRequestID != nil && *usage.UpstreamRequestID != "" {
+				fields = append(fields, zap.String("upstream_id_sha256", HashUsageRequestPayload([]byte(*usage.UpstreamRequestID))))
+			}
+			logger.FromContext(ctx).Error("team.funding.journal_unconfirmed", fields...)
 		}
 	}
 	if err != nil {
@@ -222,10 +236,6 @@ func ProvideUsageRecordWorkerPool(cfg *config.Config, billing UsageBillingReposi
 		for {
 			cycle, stop := context.WithTimeout(ctx, 5*time.Second)
 			err := recoverUsageBillingBatch(cycle, repo, cache, auth)
-			if errors.Is(err, ErrUsageBillingJournalRetired) {
-				stop()
-				return
-			}
 			if err != nil && ctx.Err() == nil {
 				logger.LegacyPrintf("usage_billing.recovery", "durable billing cycle incomplete: %v", err)
 			}

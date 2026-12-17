@@ -68,40 +68,44 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 	for _, tc := range []struct {
 		name, platform, path, payload, upstreamBody string
 		wantCost                                    float64
-		injectFault                                 bool
+		faultTable                                  string
 	}{
 		{"messages", service.PlatformAnthropic, "/v1/messages",
 			`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"hello"}],"max_tokens":450}`,
 			teamFundingMessagesJSON,
-			.012, true},
+			.012, "usage_logs"},
 		{"anthropic-chat", service.PlatformAnthropic, "/v1/chat/completions",
 			`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"hello"}],"max_tokens":450}`,
 			teamFundingMessagesStream,
-			.012, false},
+			.012, ""},
 		{"anthropic-responses", service.PlatformAnthropic, "/v1/responses",
 			`{"model":"claude-sonnet-4","input":"hello","max_output_tokens":450}`,
 			teamFundingMessagesStream,
-			.012, false},
+			.012, ""},
 		{"openai-chat", service.PlatformOpenAI, "/v1/chat/completions",
 			`{"model":"gpt-5.2","messages":[{"role":"user","content":"hello"}],"max_completion_tokens":450}`,
 			`{"id":"chatcmpl_team_fixture","object":"chat.completion","model":"gpt-5.2","choices":[{"index":0,"message":{"role":"assistant","content":"local ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":200,"total_tokens":1200}}`,
-			.0091, false},
+			.0091, ""},
 		{"responses", service.PlatformOpenAI, "/v1/responses",
 			`{"model":"gpt-5.2","input":"hello","max_output_tokens":450}`,
 			teamFundingOpenAIResponse,
-			.0091, true},
+			.0091, "usage_logs"},
+		{"journal-unavailable", service.PlatformOpenAI, "/v1/responses",
+			`{"model":"gpt-5.2","input":"hello","max_output_tokens":450}`,
+			teamFundingOpenAIResponse,
+			.0091, "usage_billing_events"},
 		{"openai-messages", service.PlatformOpenAI, "/v1/messages",
 			`{"model":"gpt-5.2","messages":[{"role":"user","content":"hello"}],"max_tokens":450}`,
 			teamFundingOpenAIResponseStream,
-			.0091, false},
+			.0091, ""},
 		{"gemini", service.PlatformGemini, "/v1beta/models/gemini-4-hydrogen:generateContent",
 			`{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":900}}`,
 			teamFundingGeminiResponse,
-			.006, false},
+			.006, ""},
 		{"gemini-stream", service.PlatformGemini, "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
 			`{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":900}}`,
 			teamFundingGeminiStream,
-			.006, false},
+			.006, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -295,12 +299,12 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 				calls.Store(0)
 			}
 
-			// A real ledger insert failure must be recoverable after the caller got
-			// its text response. Financial effects and lease deletion roll back.
-			if tc.injectFault {
+			// Exercise both sides of the durable handoff, before staging and
+			// after staging but before the canonical usage insert commits.
+			if tc.faultTable != "" {
 				exec(`CREATE FUNCTION team_http_usage_fault() RETURNS trigger LANGUAGE plpgsql AS $$
 					BEGIN RAISE EXCEPTION 'isolated team fixture usage failure'; END; $$;
-					CREATE TRIGGER team_http_usage_fault BEFORE INSERT ON usage_logs FOR EACH ROW EXECUTE FUNCTION team_http_usage_fault()`)
+					CREATE TRIGGER team_http_usage_fault BEFORE INSERT ON ` + tc.faultTable + ` FOR EACH ROW EXECUTE FUNCTION team_http_usage_fault()`)
 			}
 			a, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
@@ -316,6 +320,7 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			var lease string
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT id FROM team_request_leases WHERE api_key_id=$1", keyID).Scan(&lease))
 			require.NotEmpty(t, lease)
+			require.Equal(t, "no_event", repository.ReadTeamLeaseReport(t, db)[lease].Finding)
 			b, cancelB := context.WithTimeout(ctx, 3*time.Second)
 			out = do(b, http.MethodPost, tc.path, tc.payload, stored.Key)
 			cancelB()
@@ -334,6 +339,29 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			require.Contains(t, out.Body.String(), "local ok")
 			eventID := out.Header().Get(service.ProviderUsageIDHeader)
 			require.NotEmpty(t, eventID)
+			if tc.faultTable == "usage_billing_events" {
+				exec("DROP TRIGGER team_http_usage_fault ON usage_billing_events")
+				// A successful upstream response without a durable event must
+				// remain reserved. Neither wallet can be charged speculatively.
+				var balance, personal, reserved float64
+				var events, logs int
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT t.balance,u.balance,l.reserved_amount,
+					(SELECT count(*) FROM usage_billing_events),(SELECT count(*) FROM usage_logs)
+					FROM team_request_leases l JOIN teams t ON t.id=l.team_id JOIN users u ON u.id=l.user_id
+					WHERE l.id=$1 AND l.api_key_id=$2`, lease, keyID).Scan(&balance, &personal, &reserved, &events, &logs))
+				require.Equal(t, .02, balance)
+				require.Zero(t, personal)
+				require.Positive(t, reserved)
+				require.Zero(t, events)
+				require.Zero(t, logs)
+				report := repository.ReadTeamLeaseReport(t, db)
+				require.Len(t, report, 1)
+				require.Equal(t, "no_event", report[lease].Finding)
+				require.False(t, report[lease].Request.Valid)
+				require.EqualValues(t, 1, calls.Load())
+				t.Logf("upstream calls=1 events=%d logs=%d finding=%s reserved=%.8f", events, logs, report[lease].Finding, reserved)
+				return
+			}
 			var version, pending, leases, logs int
 			var state, eventLease string
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT schema_version,state,payload->'command'->>'funding_lease_id',
@@ -341,8 +369,11 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 				FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, eventID, keyID).Scan(&version, &state, &eventLease, &leases, &logs, &pending))
 			require.Equal(t, 2, version)
 			require.Equal(t, lease, eventLease)
-			if tc.injectFault {
+			if tc.faultTable == "usage_logs" {
 				require.Equal(t, "pending", state)
+				row := repository.ReadTeamLeaseReport(t, db)[lease]
+				require.Equal(t, state, row.Finding)
+				require.Equal(t, eventID, row.Request.String)
 				require.Equal(t, []int{1, 0, 0}, []int{leases, logs, pending})
 				exec("DROP TRIGGER team_http_usage_fault ON usage_logs")
 			} else {
@@ -355,7 +386,7 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 				got, err := worker.ApplyStagedUsageBilling(ctx, event)
 				require.NoError(t, err)
 				require.True(t, got.Settled)
-				require.Equal(t, i == 0 && tc.injectFault, got.Result.Applied)
+				require.Equal(t, i == 0 && tc.faultTable == "usage_logs", got.Result.Applied)
 			}
 
 			var personal, balance, cost, member, keyQuota, keyWindow, teamDay float64
@@ -375,8 +406,7 @@ func TestTeamUsageFundingHTTP(t *testing.T) {
 			cached, err := fundsCache.GetUserBalance(ctx, userID)
 			require.NoError(t, err)
 			require.Zero(t, cached)
-			require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM team_request_leases").Scan(&leases))
-			require.Zero(t, leases)
+			require.Empty(t, repository.ReadTeamLeaseReport(t, db))
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM usage_logs").Scan(&logs))
 			require.Equal(t, 1, logs)
 
