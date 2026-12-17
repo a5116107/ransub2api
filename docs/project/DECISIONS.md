@@ -8299,3 +8299,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 自有跟踪引用 `1a39abac4` 的第二父提交 `ea1035087` 为 v2.30.1。按 #1369 (`bcd5f81c7`) 对照当前调用方。两个网关请求 1 token 实际发送 128，纯推理、工具、拒答和无输出缓冲消息缺少 content。修复后两个入口和 Gemini 的 Chat / 旧 messages 请求出站均保留 1，原生输入优先，OpenAI 配置下限仍生效。Antigravity 共用一次上限解析，删除重复回写及只为它服务的配置包装，保留 64000 上限。空正文显式 null，原有工具、拒答、推理、结束原因及流式逻辑保留。本分支无独立 DeepSeek 文件入口，未移入其上下文逻辑。#1367 涉及的 CustomMenuItems 当前已直接读设置，未引入 Catfk 菜单过滤。
 
 `go test -tags unit ./internal/pkg/apicompat -count=1` 0.719s。`./internal/service ./internal/handler` 兼容定向 287 项顶层通过，9.960s / 1.114s。三包 `go vet -tags unit` 退出 0。仅本地合成上游。未发布，D6 其余协议和可证软迁移待验。整版上游、429–431 与独立审核保持开放。
+
+
+### 2026-12-18 · U1–6 / D4 · 利润历史快照计数
+
+按 #1366 (`a958060ba`) 将两处独立扫描 priced 的计数并入总计。只在总计做过滤聚合，输出时去除内部字段，保持顶层两个计数及每行 JSON 不变。保留既有两分钟缓存和数据库内存预算，未引入十分钟缓存和每个排序 256MB 设置。
+
+新增断言在原查询下三组通过（36.888s），含 9 种历史关联、当前 URL、手工解绑、混合采购、翻页与空窗。改后 `go test -tags integration ./internal/repository -run '^Test(ProcurementSnapshotProfit|ProviderProfitReport|ProfitOperations|ProviderProfitBill)' -count=1 -v` 19 个顶层测试通过（70.592s），包括 HTTP / PostgreSQL。`go vet -tags integration ./internal/repository` 退出 0。未测生产性能，实际费用仍需供应商对账。

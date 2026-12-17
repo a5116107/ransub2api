@@ -238,4 +238,8 @@ func TestProfitOperationsHalfOpenPagingGroupsAndPathIsolation(t *testing.T) {
 	q.Model = "nonexistent"
 	empty := read()
 	require.Equal(t, 0.0, assertions.Type[map[string]any](t, empty["summary"])["requests"])
+	for _, data := range []map[string]any{first, second, empty} {
+		require.Equal(t, 0.0, data["historical_upstream_snapshot_requests"])
+		require.Equal(t, 0.0, data["historical_cost_multiplier_snapshot_requests"])
+	}
 }
