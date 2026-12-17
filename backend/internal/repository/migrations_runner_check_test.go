@@ -2,10 +2,7 @@ package repository
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -29,8 +26,8 @@ func TestCheckMigrationsFSCurrent(t *testing.T) {
 	expectReadOnlyMigrationCheck(mock)
 	mock.ExpectQuery("SELECT filename, checksum FROM schema_migrations").
 		WillReturnRows(sqlmock.NewRows([]string{"filename", "checksum"}).
-			AddRow("001_first.sql", migrationTestChecksum(first)).
-			AddRow("002_second.sql", migrationTestChecksum(second)))
+			AddRow("001_first.sql", migrationChecksum(first)).
+			AddRow("002_second.sql", migrationChecksum(second)))
 
 	mock.ExpectRollback()
 	err = checkMigrationsFS(context.Background(), db, fstest.MapFS{
@@ -51,7 +48,7 @@ func TestCheckMigrationsFSPendingFailsClosed(t *testing.T) {
 	expectReadOnlyMigrationCheck(mock)
 	mock.ExpectQuery("SELECT filename, checksum FROM schema_migrations").
 		WillReturnRows(sqlmock.NewRows([]string{"filename", "checksum"}).
-			AddRow("001_first.sql", migrationTestChecksum(first)))
+			AddRow("001_first.sql", migrationChecksum(first)))
 
 	mock.ExpectRollback()
 	err = checkMigrationsFS(context.Background(), db, fstest.MapFS{
@@ -99,11 +96,6 @@ func TestCheckMigrationsFSHistoryReadFailure(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func migrationTestChecksum(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(sum[:])
-}
-
 func expectReadOnlyMigrationCheck(mock sqlmock.Sqlmock) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT pg_try_advisory_xact_lock_shared").WithArgs(migrationsAdvisoryLockID).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
@@ -144,7 +136,7 @@ func TestCheckMigrationsFSAllForkRenames(t *testing.T) {
 				expectReadOnlyMigrationCheck(mock)
 				rows := sqlmock.NewRows([]string{"filename", "checksum"}).AddRow(rename.previousName, rename.checksum)
 				if canonical {
-					rows.AddRow(name, migrationTestChecksum(strings.TrimSpace(string(data))))
+					rows.AddRow(name, migrationChecksum(string(data)))
 				}
 				mock.ExpectQuery("SELECT filename, checksum FROM schema_migrations").WillReturnRows(rows)
 				mock.ExpectRollback()

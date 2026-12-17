@@ -102,8 +102,8 @@ var migrationChecksumCompatibilityRules = map[string]migrationChecksumCompatibil
 	"218_group_audio_voice_pricing.sql":              newMigrationChecksumCompatibilityRule("40ee9f3a2af0e0a5e99dabc878fd0fe98be1011f26bcfcefcac7197f7081f0e7", "c2a5e5b4ffd6968ad1c10593289fbc11192cdea19fec3ed9bce3a84eff9a8351"),
 }
 
-// Known renames from this fork history, pinned to both old journal checksum
-// and current file bytes. Only equivalent SQL can substitute the current row.
+// Historical names are pinned to both the old journal checksum and current
+// file bytes. Non-equivalent backfills never substitute for a schema change.
 type renamedMigration struct {
 	equivalent   bool
 	previousName string
@@ -120,6 +120,8 @@ var renamedMigrations = map[string]renamedMigration{
 	"391_oauth_429_observation_fences.sql":                  {previousName: "390_oauth_429_observation_fences.sql", fileChecksum: "a0a112c83f0f2df3e9305b818b364dc254e8e293ba47f304868c6adfeae4370c", checksum: "abce30669d3f9a87538331d712fef1e4d8c898461af5812c986d73e203369de4", equivalent: false},                 // 073284091
 	"331_balance_forecast.sql":                              {previousName: "327_balance_forecast.sql", fileChecksum: "e0fa9b712f850af550604bc9a0832c2d4a9fa8d31cbcb974ed9e539a1b80c5f8", checksum: "7ad51d24c1e147378615b4088ad5bdca091101c058be1fd8f549cee348776f0d", equivalent: true},                              // c68a87e6f
 	"312_upstream_channel_entities.sql":                     {previousName: "313_upstream_channel_entities.sql", fileChecksum: "aa720cdd57b42af7f55be55cd78354b2f6babab36dca2bcbb3a27bd5b9749b59", checksum: "d49e8ef92eccb92a6a4f587a65118a0c9600e4edb1028ff711fad5b0c0cfc130", equivalent: false},                    // a1c056a8f
+	"311_group_image_count_billing.sql":                     {previousName: "248_group_image_count_billing.sql", fileChecksum: "c91d6d31937658e71c68fa3af6a26fc47380f61243a681ac275aeb4706b242ab", checksum: "a872dde339b19f311feb5fa6fd85c8ff7b11d69794c35a18e2086d9846b3499c", equivalent: true},                     // fd998129e
+	"310_scoped_admin_api_keys.sql":                         {previousName: "247_scoped_admin_api_keys.sql", fileChecksum: "0c4c22f564f276fb305a54cf2d6c4b1a6179d748d5d8b74a3b99676282355bf6", checksum: "03445774e2dfad32da9e23279193d1bca02953896bc3d3b8a87ba0b36b6ed577", equivalent: true},                         // e445cc3e2
 	"270_drop_platform_check_constraints.sql":               {previousName: "242_drop_platform_check_constraints.sql", fileChecksum: "89b9ca37806f5725fd01cd3b45d006c119d34820e29e1b8a90c0a8ba461db5bb", checksum: "a7725f31f637208d200e0f37d5270e9f263743d99fa9e4f1bb9a7387e8be5a61", equivalent: true},               // 30dc573f3
 	"247_account_quality_ops.sql":                           {previousName: "245_account_quality_ops.sql", fileChecksum: "26deb0aad7269400764cad434d42e73438ea88162e934ce4f441307bf3a1f6ab", checksum: "ab15bf8962ce1e2e885e5b0497c40451cb7ac1bdf1d16831df41944f143d07fb", equivalent: true},                           // d05eb06e9
 	"237_add_minimax_platform.sql":                          {previousName: "235_add_minimax_platform.sql", fileChecksum: "9bf4623f1f82f7b18f8ebc25f7205be6eebd5ed221e4c4be94b531131e479b64", checksum: "f4c73d2dbce114ca7ade1aac51998c3465490f4f3c9b3e868e53590f3fa8601b", equivalent: true},                          // 3495635a5
@@ -127,6 +129,7 @@ var renamedMigrations = map[string]renamedMigration{
 	"189_add_group_allow_live.sql":                          {previousName: "187_add_group_allow_live.sql", fileChecksum: "1544ee2544101619e3cc08f9246f5d524122f807f164cff6c1081c17c8880e2c", checksum: "51172b10c160e7f560346dbaf736dc8e92feb793cd00169f5fb876c399460862", equivalent: true},                          // 7acc13a29
 	"152_scheduler_outbox_dedup_key.sql":                    {previousName: "151_scheduler_outbox_dedup_key.sql", fileChecksum: "7a64fd2907f880615eaaf0270ce4634c8c199d2b98985f6b7d9b70550ec21724", checksum: "1a5a86bc3c986483ab286bd617ca69f1e80547bf7d7a7122fdbcded0fd7f68dd", equivalent: true},                    // 1fdbe52f9
 	"153_scheduler_outbox_pending_dedup_key_index_notx.sql": {previousName: "152_scheduler_outbox_pending_dedup_key_index_notx.sql", fileChecksum: "a1a524b1a1ab1cdc12a7f8400b9dba8cc983e07a2b6cccec27b5d1a272133796", checksum: "531f5c5c7f91d08d9881e1a5b9a275a090ee9924a731d1c4113df3f19454117e", equivalent: true}, // 1fdbe52f9
+	"134_image_generation_group_controls.sql":               {previousName: "246_enable_gemini_image_generation_groups.sql", fileChecksum: "27edeb5f8a3c8ee34755ab1e23471a9fdbf45e7368ed5a55e32408fe11b6fa32", checksum: "87267be7ab657173768989e2b0b105c5569c5930a7f1ed124f4cf81e5198297c", equivalent: false},        // 47cb84b8b
 	"092_payment_orders.sql":                                {previousName: "090_payment_orders.sql", fileChecksum: "f4fa67bd0b246eb04b70ec23d2bcf5d1fc16f546c030a0df66fc2a6f3276f317", checksum: "798710c7f324021cbc913fe7edf0cde786c6832c89c16b66b55691ab09d8fb24", equivalent: true},                                // e1547d783
 	"093_payment_audit_logs.sql":                            {previousName: "091_payment_audit_logs.sql", fileChecksum: "fefa3b74154e5a26784e30ec4a738474fc217edd0e48a97e03914146b40f7f8a", checksum: "f1817214462dbca5f8a101728cba5c9c141da167ab25b1d582eb7d725aa6f9c3", equivalent: true},                            // e1547d783
 	"094_removed_payment_channels.sql":                      {previousName: "092_removed_payment_channels.sql", fileChecksum: "513c2ca43b4f050fa87b67b333feb9ee0ed5d736467e0f46b3fc34886ff7e1a9", checksum: "8655cbb69835beac545e4b98d17498f1b1215fcd14f9c7e6b80f789ea8515db1", equivalent: true},                      // e1547d783
@@ -175,7 +178,7 @@ func readMigrationSQL(fsys fs.FS, name string) (content, checksum string, err er
 // ApplyMigrations 将嵌入的 SQL 迁移文件应用到指定的数据库。
 //
 // 该函数可以在每次应用启动时安全调用：
-// - 已应用的迁移会被自动跳过（通过校验 filename 判断）
+// - 已应用的迁移及已核验的等价旧名会被自动跳过
 // - 如果迁移文件内容被修改（checksum 不匹配），会返回错误
 // - 使用 PostgreSQL Advisory Lock 确保多实例并发安全
 //
@@ -221,9 +224,34 @@ func checkMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	if !locked {
 		return errors.New("database migration is in progress; retry validation after the migrator exits")
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT filename, checksum FROM schema_migrations")
+	pending, unknown, err := planMigrations(ctx, tx, fsys)
 	if err != nil {
-		return fmt.Errorf("read schema_migrations (run migrations before starting in validate mode): %w", err)
+		return err
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return fmt.Errorf("database has unknown applied migration(s): %s; use the matching binary or review migration history", strings.Join(unknown, ", "))
+	}
+	if len(pending) > 0 {
+		names := make([]string, len(pending))
+		for i, migration := range pending {
+			names[i] = migration.name
+		}
+		return fmt.Errorf("database has %d pending migration(s): %s; run -migrate-only first", len(names), strings.Join(names, ", "))
+	}
+	return nil
+}
+
+type pendingMigration struct {
+	name, content, checksum string
+}
+
+// Under the caller's advisory lock, verify the entire known history before
+// executing any pending SQL. Both entry points must agree on equivalent names.
+func planMigrations(ctx context.Context, db sqlQueryer, fsys fs.FS) ([]pendingMigration, []string, error) {
+	rows, err := db.QueryContext(ctx, "SELECT filename, checksum FROM schema_migrations")
+	if err != nil {
+		return nil, nil, fmt.Errorf("read schema_migrations (run migrations before starting in validate mode): %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -231,50 +259,50 @@ func checkMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	for rows.Next() {
 		var name, checksum string
 		if err := rows.Scan(&name, &checksum); err != nil {
-			return fmt.Errorf("scan schema_migrations: %w", err)
+			return nil, nil, fmt.Errorf("scan schema_migrations: %w", err)
 		}
 		applied[name] = checksum
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate schema_migrations: %w", err)
+		return nil, nil, fmt.Errorf("iterate schema_migrations: %w", err)
 	}
 
 	files, err := fs.Glob(fsys, "*.sql")
 	if err != nil {
-		return fmt.Errorf("list migrations: %w", err)
+		return nil, nil, fmt.Errorf("list migrations: %w", err)
 	}
 	sort.Strings(files)
 
-	var pending []string
+	var pending []pendingMigration
 	recognized := make(map[string]bool)
 	for _, name := range files {
 		content, fileChecksum, err := readMigrationSQL(fsys, name)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		if content == "" {
 			continue
 		}
 		recognized[name] = true
-		previousFound := false
+		equivalentApplied := false
 		if rename, known := renamedMigrations[name]; known {
 			if previous, found := applied[rename.previousName]; found {
 				if err := rename.checkHistory(name, previous); err != nil {
-					return err
+					return nil, nil, err
 				}
 				recognized[rename.previousName] = true
-				previousFound = rename.equivalent
+				equivalentApplied = rename.equivalent
 			}
 		}
 		dbChecksum, ok := applied[name]
 		if !ok {
-			if !previousFound {
-				pending = append(pending, name)
+			if !equivalentApplied {
+				pending = append(pending, pendingMigration{name: name, content: content, checksum: fileChecksum})
 			}
 			continue
 		}
 		if dbChecksum != fileChecksum && !isMigrationChecksumCompatible(name, dbChecksum, fileChecksum) {
-			return fmt.Errorf("migration %s checksum mismatch (db=%s file=%s)", name, dbChecksum, fileChecksum)
+			return nil, nil, fmt.Errorf("migration %s checksum mismatch (db=%s file=%s). Restore the original migration and add changes in a new file", name, dbChecksum, fileChecksum)
 		}
 	}
 	var unknown []string
@@ -283,35 +311,10 @@ func checkMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 			unknown = append(unknown, name)
 		}
 	}
-	sort.Strings(unknown)
-	if len(unknown) > 0 {
-		return fmt.Errorf("database has unknown applied migration(s): %s; use the matching binary or review migration history", strings.Join(unknown, ", "))
-	}
-	if len(pending) > 0 {
-		return fmt.Errorf("database has %d pending migration(s): %s; run -migrate-only first", len(pending), strings.Join(pending, ", "))
-	}
-
-	return nil
+	return pending, unknown, nil
 }
 
-// applyMigrationsFS 是迁移执行的核心实现。
-// 它从指定的文件系统读取 SQL 迁移文件并按顺序应用。
-//
-// 迁移执行流程：
-//  1. 获取 PostgreSQL Advisory Lock，防止多实例并发迁移
-//  2. 确保 schema_migrations 表存在
-//  3. 按文件名排序读取所有 .sql 文件
-//  4. 对于每个迁移文件：
-//     - 计算文件内容的 SHA256 校验和
-//     - 检查该迁移是否已应用（通过 filename 查询）
-//     - 如果已应用，验证校验和是否匹配
-//     - 如果未应用，在事务中执行迁移并记录
-//  5. 释放 Advisory Lock
-//
-// 参数：
-//   - ctx: 上下文
-//   - db: 数据库连接
-//   - fsys: 包含迁移文件的文件系统（通常是 embed.FS）
+// applyMigrationsFS 在同一锁连接上按文件名顺序应用待执行的迁移。
 func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	if db == nil {
 		return errors.New("nil sql db")
@@ -342,64 +345,18 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
-	// 自动对齐 Atlas 基线（如果检测到 legacy schema_migrations 且缺失 atlas_schema_revisions）。
+	// An older binary may encounter newer rows during rollback. As before,
+	// only the explicit validation path rejects unknown names.
+	pending, _, err := planMigrations(ctx, lockConn, fsys)
+	if err != nil {
+		return err
+	}
 	if err := ensureAtlasBaselineAligned(ctx, lockConn, fsys); err != nil {
 		return err
 	}
 
-	// 获取所有 .sql 迁移文件并按文件名排序。
-	// 命名规范：使用零填充数字前缀（如 001_init.sql, 002_add_users.sql）。
-	files, err := fs.Glob(fsys, "*.sql")
-	if err != nil {
-		return fmt.Errorf("list migrations: %w", err)
-	}
-	sort.Strings(files) // 确保按文件名顺序执行迁移
-
-	for _, name := range files {
-		// 读取迁移文件内容
-		contentBytes, err := fs.ReadFile(fsys, name)
-		if err != nil {
-			return fmt.Errorf("read migration %s: %w", name, err)
-		}
-
-		content := strings.TrimSpace(string(contentBytes))
-		if content == "" {
-			continue // 跳过空文件
-		}
-
-		// 计算文件内容的 SHA256 校验和，用于检测文件是否被修改。
-		// 这是一种防篡改机制：如果有人修改了已应用的迁移文件，系统会拒绝启动。
-		sum := sha256.Sum256([]byte(content))
-		checksum := hex.EncodeToString(sum[:])
-
-		// 检查该迁移是否已经应用
-		var existing string
-		rowErr := lockConn.QueryRowContext(ctx, "SELECT checksum FROM schema_migrations WHERE filename = $1", name).Scan(&existing)
-		if rowErr == nil {
-			// 迁移已应用，验证校验和是否匹配
-			if existing != checksum {
-				// 兼容特定历史误改场景（仅白名单规则），其余仍保持严格不可变约束。
-				if isMigrationChecksumCompatible(name, existing, checksum) {
-					continue
-				}
-				// 校验和不匹配意味着迁移文件在应用后被修改，这是危险的。
-				// 正确的做法是创建新的迁移文件来进行变更。
-				return fmt.Errorf(
-					"migration %s checksum mismatch (db=%s file=%s)\n"+
-						"This means the migration file was modified after being applied to the database.\n"+
-						"Solutions:\n"+
-						"  1. Revert to original: git log --oneline -- migrations/%s && git checkout <commit> -- migrations/%s\n"+
-						"  2. For new changes, create a new migration file instead of modifying existing ones\n"+
-						"Note: Modifying applied migrations breaks the immutability principle and can cause inconsistencies across environments",
-					name, existing, checksum, name, name,
-				)
-			}
-			continue // 迁移已应用且校验和匹配，跳过
-		}
-		if !errors.Is(rowErr, sql.ErrNoRows) {
-			return fmt.Errorf("check migration %s: %w", name, rowErr)
-		}
-
+	for _, migration := range pending {
+		name, content, checksum := migration.name, migration.content, migration.checksum
 		nonTx, err := validateMigrationExecutionMode(name, content)
 		if err != nil {
 			return fmt.Errorf("validate migration %s: %w", name, err)
@@ -636,13 +593,10 @@ func latestMigrationBaseline(fsys fs.FS) (string, string, string, error) {
 	}
 	sort.Strings(files)
 	name := files[len(files)-1]
-	contentBytes, err := fs.ReadFile(fsys, name)
+	_, hash, err := readMigrationSQL(fsys, name)
 	if err != nil {
 		return "", "", "", err
 	}
-	content := strings.TrimSpace(string(contentBytes))
-	sum := sha256.Sum256([]byte(content))
-	hash := hex.EncodeToString(sum[:])
 	version := strings.TrimSuffix(name, ".sql")
 	return version, version, hash, nil
 }

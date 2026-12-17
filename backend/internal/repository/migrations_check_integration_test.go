@@ -76,6 +76,9 @@ func TestMigrationCheckPostgresReadOnlyAndRecovery(t *testing.T) {
 	_, err := db.Exec("INSERT INTO schema_migrations(filename, checksum) VALUES ('999_future.sql', 'future')")
 	require.NoError(t, err)
 	require.ErrorContains(t, checkMigrationsFS(ctx, db, fsys), "unknown applied migration(s): 999_future.sql")
+	// Rolling back to a previous binary keeps migrations from newer versions.
+	require.NoError(t, applyMigrationsFS(ctx, db, fsys))
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, fsys), "unknown applied migration(s): 999_future.sql")
 	_, err = db.Exec("DELETE FROM schema_migrations WHERE filename='999_future.sql'")
 	require.NoError(t, err)
 
@@ -131,14 +134,74 @@ func TestMigrationCheckPostgresVerifiedRenames(t *testing.T) {
 	_, err = db.Exec("INSERT INTO schema_migrations(filename, checksum) VALUES ($1,$2)", rename.previousName, rename.checksum)
 	require.NoError(t, err)
 	require.NoError(t, checkMigrationsFS(ctx, db, fsys))
-	// There is no scheduler_outbox table: validation must not replay DDL.
+	// There is no scheduler_outbox table. Neither path may replay equivalent DDL.
+	require.NoError(t, applyMigrationsFS(ctx, db, fsys))
 	var count int
 	require.NoError(t, db.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&count))
 	require.Equal(t, 1, count)
 	fsys[name].Data = []byte("SELECT 1;")
 	require.ErrorContains(t, checkMigrationsFS(ctx, db, fsys), "renamed file")
+	require.ErrorContains(t, applyMigrationsFS(ctx, db, fsys), "renamed file")
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&count))
+	require.Equal(t, 1, count)
 	fsys[name].Data = data
 	_, err = db.Exec("UPDATE schema_migrations SET checksum='drift'")
 	require.NoError(t, err)
 	require.ErrorContains(t, checkMigrationsFS(ctx, db, fsys), "previous name")
+	// Even an earlier pending migration must wait for verified history.
+	fsys["001_pending.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE premature(id bigint);")}
+	require.ErrorContains(t, applyMigrationsFS(ctx, db, fsys), "previous name")
+	var created bool
+	require.NoError(t, db.QueryRow("SELECT to_regclass('premature') IS NOT NULL").Scan(&created))
+	require.False(t, created)
+}
+
+// Some .9 installations have both the fork's migrations and four upstream
+// entries. Keep their checksums independent of the implementation's rules.
+func TestMigrationCheckPostgresMixedUpstreamHistory(t *testing.T) {
+	db := newMigrationCheckDatabase(t)
+	ctx := t.Context()
+	require.NoError(t, ApplyMigrations(ctx, db))
+	_, err := db.Exec(`INSERT INTO schema_migrations(filename, checksum) VALUES
+    ('242_drop_platform_check_constraints.sql', 'a7725f31f637208d200e0f37d5270e9f263743d99fa9e4f1bb9a7387e8be5a61'),
+    ('246_enable_gemini_image_generation_groups.sql', '87267be7ab657173768989e2b0b105c5569c5930a7f1ed124f4cf81e5198297c'),
+    ('247_scoped_admin_api_keys.sql', '03445774e2dfad32da9e23279193d1bca02953896bc3d3b8a87ba0b36b6ed577'),
+    ('248_group_image_count_billing.sql', 'a872dde339b19f311feb5fa6fd85c8ff7b11d69794c35a18e2086d9846b3499c')`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO groups (name, platform, allow_image_generation) VALUES
+        ('operator-gemini', 'gemini', false), ('operator-antigravity', 'antigravity', false)`)
+	require.NoError(t, err)
+	const history = "SELECT json_agg(s ORDER BY filename)::text FROM schema_migrations s"
+	var before, after string
+	require.NoError(t, db.QueryRow(history).Scan(&before))
+	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(history).Scan(&after))
+	require.Equal(t, before, after)
+	var disabled int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM groups
+        WHERE name IN ('operator-gemini','operator-antigravity') AND NOT allow_image_generation`).Scan(&disabled))
+	require.Equal(t, 2, disabled, "the retired 246 backfill must not reopen either group")
+
+	// 247 and 248 were renumbered verbatim. 246 only updated existing rows,
+	// so it must never stand in for the columns and defaults created by 134.
+	_, err = db.Exec(`DELETE FROM schema_migrations WHERE filename IN
+        ('310_scoped_admin_api_keys.sql', '311_group_image_count_billing.sql')`)
+	require.NoError(t, err)
+	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(history).Scan(&before))
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(history).Scan(&after))
+	require.Equal(t, before, after, "equivalent 247 and 248 must not be replayed or duplicated")
+	_, err = db.Exec(`DELETE FROM schema_migrations WHERE filename = '134_image_generation_group_controls.sql'`)
+	require.NoError(t, err)
+	require.ErrorContains(t, CheckMigrations(ctx, db), "1 pending migration(s): 134_image_generation_group_controls.sql")
+	_, err = db.Exec(`INSERT INTO schema_migrations(filename, checksum)
+        SELECT '246_unknown.sql', checksum FROM schema_migrations WHERE filename = '246_enable_gemini_image_generation_groups.sql'`)
+	require.NoError(t, err)
+	require.ErrorContains(t, CheckMigrations(ctx, db), "unknown applied migration(s): 246_unknown.sql")
+	_, err = db.Exec(`UPDATE schema_migrations SET checksum = 'drift' WHERE filename = '246_enable_gemini_image_generation_groups.sql'`)
+	require.NoError(t, err)
+	require.ErrorContains(t, CheckMigrations(ctx, db), "checksum mismatch for previous name 246_enable_gemini_image_generation_groups.sql")
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "checksum mismatch for previous name 246_enable_gemini_image_generation_groups.sql")
 }

@@ -242,10 +242,8 @@ func TestApplyMigrationsFS_ChecksumMismatchRejected(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 
-	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs("001_init.sql").
-		WillReturnRows(sqlmock.NewRows([]string{"checksum"}).AddRow("mismatched-checksum"))
+	expectMigrationLockAndHistory(mock).WillReturnRows(sqlmock.NewRows([]string{"filename", "checksum"}).
+		AddRow("001_init.sql", "mismatched-checksum"))
 	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -264,10 +262,7 @@ func TestApplyMigrationsFS_CheckMigrationQueryError(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 
-	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs("001_err.sql").
-		WillReturnError(errors.New("query failed"))
+	expectMigrationLockAndHistory(mock).WillReturnError(errors.New("query failed"))
 	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -277,7 +272,8 @@ func TestApplyMigrationsFS_CheckMigrationQueryError(t *testing.T) {
 	}
 	err = applyMigrationsFS(context.Background(), db, fsys)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "check migration 001_err.sql")
+	require.ErrorContains(t, err, "read schema_migrations")
+	require.ErrorContains(t, err, "query failed")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -286,13 +282,10 @@ func TestApplyMigrationsFS_SkipEmptyAndAlreadyApplied(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 
-	prepareMigrationsBootstrapExpectations(mock)
-
 	alreadySQL := "CREATE TABLE t(id int);"
-	checksum := migrationChecksum(alreadySQL)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs("001_already.sql").
-		WillReturnRows(sqlmock.NewRows([]string{"checksum"}).AddRow(checksum))
+	expectMigrationLockAndHistory(mock).WillReturnRows(sqlmock.NewRows([]string{"filename", "checksum"}).
+		AddRow("001_already.sql", migrationChecksum(alreadySQL)))
+	expectMigrationAtlasBaseline(mock)
 	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -311,7 +304,7 @@ func TestApplyMigrationsFS_ReadMigrationError(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 
-	prepareMigrationsBootstrapExpectations(mock)
+	expectMigrationLockAndHistory(mock).WillReturnRows(sqlmock.NewRows([]string{"filename", "checksum"}))
 	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
 		WillReturnResult(sqlmock.NewResult(0, 1))

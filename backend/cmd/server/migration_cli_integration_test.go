@@ -6,12 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"net/url"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/repository"
 	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -36,14 +34,15 @@ func TestMigrationCLIPostgresWithoutBusinessDependencies(t *testing.T) {
 	db, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
-	port, err := strconv.Atoi(u.Port())
-	require.NoError(t, err)
-	_, _, err = repository.InitEnt(&config.Config{Timezone: "UTC", Database: config.DatabaseConfig{
-		MigrationMode: config.DatabaseMigrationModeValidate, Host: u.Hostname(), Port: port,
-		User: "fixture", Password: "fixture-password", DBName: "migration_cli", SSLMode: "disable",
-		MaxOpenConns: 2, MaxIdleConns: 1, ConnMaxLifetimeMinutes: 30, ConnMaxIdleTimeMinutes: 5,
-	}})
-	require.ErrorContains(t, err, "schema_migrations", "validate startup must reject pending schema before seeding")
+	// Run normal validate startup in its own process. InitEnt sets time.Local
+	// at startup, while the parent already has testcontainer timers running.
+	startupEnv := append(env, "REDIS_PORT=1", "JWT_SECRET="+strings.Repeat("x", 32), "LOG_OUTPUT_TO_FILE=false")
+	code, output = runMigrationCLIWithEnv(t, startupEnv)
+	require.Equal(t, 1, code, output)
+	require.Contains(t, output, "read schema_migrations", output)
+	require.NotContains(t, output, "WARNING: DATA RACE")
+	require.NotContains(t, output, "Auto setup")
+	require.NotContains(t, output, "First run detected")
 	var tables int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM pg_tables WHERE schemaname='public'").Scan(&tables))
 	require.Zero(t, tables, "neither CLI check nor validate startup may create tables")

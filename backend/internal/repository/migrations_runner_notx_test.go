@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"database/sql"
 	"io/fs"
 	"strings"
 	"testing"
@@ -42,8 +41,6 @@ func TestApplyMigrationsFS_TrafficCursorIndexes(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs(name).WillReturnError(sql.ErrNoRows)
 	for _, index := range []struct{ name, columns string }{
 		{"user_traffic_events_user_cursor_idx", "user_id, started_at DESC, event_id DESC"},
 		{"user_traffic_events_key_cursor_idx", "api_key_id, started_at DESC, event_id DESC"},
@@ -110,9 +107,6 @@ func TestApplyMigrationsFS_NonTransactionalMigration(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs("001_add_idx_notx.sql").
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectExec("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_t_a ON t\\(a\\)").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT INTO schema_migrations \\(filename, checksum\\) VALUES \\(\\$1, \\$2\\)").
@@ -139,9 +133,6 @@ func TestApplyMigrationsFS_NonTransactionalMigration_MultiStatements(t *testing.
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs("001_add_multi_idx_notx.sql").
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectExec("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_t_a ON t\\(a\\)").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_t_b ON t\\(b\\)").
@@ -175,9 +166,6 @@ func TestApplyMigrationsFS_NonTransactionalMigration_LatestAPIKeyIPIndexDropsInv
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs(latestAPIKeyIPIndexMigration).
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery("SELECT EXISTS \\(").
 		WithArgs(latestAPIKeyIPIndex).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
@@ -214,9 +202,6 @@ func TestApplyMigrationsFS_NonTransactionalMigration_UsageModelMismatchIndexDrop
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs(usageLogsUpstreamModelMismatchIndexMigration).
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery("SELECT EXISTS \\(").
 		WithArgs(usageLogsUpstreamModelMismatchIndex).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
@@ -250,9 +235,6 @@ func TestApplyMigrationsFS_NonTransactionalMigration_EffectiveModelIndexesDropIn
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs(usageLogsEffectiveModelIndexesMigration).
-		WillReturnError(sql.ErrNoRows)
 	for _, indexName := range []string{usageLogsEffectiveRequestedModelIndex, usageLogsEffectiveUpstreamModelIndex} {
 		mock.ExpectQuery("SELECT EXISTS \\(").
 			WithArgs(indexName).
@@ -291,9 +273,6 @@ func TestApplyMigrationsFS_PaymentOrdersOutTradeNoUniqueMigration_FailsFastOnDup
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs("120_enforce_payment_orders_out_trade_no_unique_notx.sql").
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery("SELECT out_trade_no, COUNT\\(\\*\\) AS duplicate_count FROM payment_orders").
 		WillReturnRows(sqlmock.NewRows([]string{"out_trade_no", "duplicate_count"}).AddRow("dup-out-trade-no", 2))
 	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
@@ -325,9 +304,6 @@ func TestApplyMigrationsFS_PaymentOrdersOutTradeNoUniqueMigration_DropsInvalidIn
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs("120_enforce_payment_orders_out_trade_no_unique_notx.sql").
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery("SELECT out_trade_no, COUNT\\(\\*\\) AS duplicate_count FROM payment_orders").
 		WillReturnRows(sqlmock.NewRows([]string{"out_trade_no", "duplicate_count"}))
 	mock.ExpectQuery("SELECT EXISTS \\(").
@@ -369,9 +345,6 @@ func TestApplyMigrationsFS_SchedulerOutboxPendingDedupKeyMigration_DropsInvalidI
 	defer func() { _ = db.Close() }()
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs("153_scheduler_outbox_pending_dedup_key_index_notx.sql").
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery("SELECT EXISTS \\(").
 		WithArgs("idx_scheduler_outbox_pending_dedup_key").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
@@ -386,16 +359,9 @@ func TestApplyMigrationsFS_SchedulerOutboxPendingDedupKeyMigration_DropsInvalidI
 		WithArgs(migrationsAdvisoryLockID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	fsys := fstest.MapFS{
-		"153_scheduler_outbox_pending_dedup_key_index_notx.sql": &fstest.MapFile{
-			Data: []byte(`
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_scheduler_outbox_pending_dedup_key
-    ON scheduler_outbox (dedup_key)
-    WHERE dedup_key IS NOT NULL;
-`),
-		},
-	}
-
+	data, err := migrations.FS.ReadFile(schedulerOutboxPendingDedupKeyMigration)
+	require.NoError(t, err)
+	fsys := fstest.MapFS{schedulerOutboxPendingDedupKeyMigration: &fstest.MapFile{Data: data}}
 	err = applyMigrationsFS(context.Background(), db, fsys)
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -410,9 +376,6 @@ func TestApplyMigrationsFS_TransactionalMigration(t *testing.T) {
 	db.SetMaxOpenConns(1)
 
 	prepareMigrationsBootstrapExpectations(mock)
-	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
-		WithArgs("001_add_col.sql").
-		WillReturnError(sql.ErrNoRows)
 	mock.ExpectBegin()
 	mock.ExpectExec("ALTER TABLE t ADD COLUMN name TEXT").
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -436,11 +399,20 @@ func TestApplyMigrationsFS_TransactionalMigration(t *testing.T) {
 }
 
 func prepareMigrationsBootstrapExpectations(mock sqlmock.Sqlmock) {
+	expectMigrationLockAndHistory(mock).WillReturnRows(sqlmock.NewRows([]string{"filename", "checksum"}))
+	expectMigrationAtlasBaseline(mock)
+}
+
+func expectMigrationLockAndHistory(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
 	mock.ExpectQuery("SELECT pg_try_advisory_lock\\(\\$1\\)").
 		WithArgs(migrationsAdvisoryLockID).
 		WillReturnRows(sqlmock.NewRows([]string{"pg_try_advisory_lock"}).AddRow(true))
 	mock.ExpectExec("CREATE TABLE IF NOT EXISTS schema_migrations").
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	return mock.ExpectQuery("SELECT filename, checksum FROM schema_migrations")
+}
+
+func expectMigrationAtlasBaseline(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery("SELECT EXISTS \\(").
 		WithArgs("schema_migrations").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
