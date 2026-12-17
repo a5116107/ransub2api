@@ -444,21 +444,7 @@ func (r *channelRepository) ReadProfitOperations(ctx context.Context, f service.
 	profitErrors = strings.Replace(profitErrors, "params AS (SELECT $8::text AS model_scope)", "params AS (SELECT $8::text AS model_scope,$9::int AS page_size,$10::int AS row_offset,$11::bigint AS selected_channel_id)", 1)
 	profitErrors = strings.Replace(profitErrors, "WHERE e.created_at >= $1", "WHERE ($11::bigint=0 OR e.account_id IN (SELECT id FROM cohort)) AND e.created_at >= $1", 1)
 	out.Errors = readUpstreamSection(ctx, tx, profitErrors, args...)
-	if f.Model != "" && f.ModelScope != "upstream" {
-		out.Quality = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Quality uses probe model identity; public/recorded aliases cannot be inferred", QueriedAt: out.QueriedAt}
-	} else {
-		// Reuse canonical complete frozen plan×round×model classification. Only the
-		// account cohort changes; filtering by model still follows round integrity.
-		quality := `WITH ` + profitOperationsCohort + `, scoped AS (
-          SELECT p.account_id,r.id,r.plan_id,r.status,r.created_at,r.pelican_config,r.quality_round_id,r.quality_action,r.quality_judgment,r.error_message,` + qualityMeasuredModel + ` AS measured_model
-          FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
-          WHERE p.account_id IN (SELECT id FROM cohort) AND r.created_at >= $1 AND r.created_at < $2
-          AND ($6::bigint=0 OR EXISTS(SELECT 1 FROM account_groups ag WHERE ag.account_id=p.account_id AND ag.group_id=$6))
-          AND jsonb_typeof(r.pelican_config->'quality')='object' AND $8::text IS NOT NULL
-        ` + operationsQualityClassification
-		quality += ` SELECT jsonb_build_object('source','scheduled_test_results complete frozen plan+round+model; current account cohort', 'summary',(SELECT jsonb_build_object('rounds',count(*),'passed',count(*) FILTER(WHERE outcome='passed'),'degraded',count(*) FILTER(WHERE outcome='degraded'),'inconclusive',count(*) FILTER(WHERE outcome='inconclusive')) FROM classified),'rows',COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM (SELECT * FROM classified ORDER BY id DESC LIMIT $9 OFFSET $10)c),'[]'::jsonb),'total',(SELECT count(*) FROM classified))`
-		out.Quality = readUpstreamSection(ctx, tx, quality, args...)
-	}
+	out.Quality = readOperationsQuality(ctx, tx, &out.UpstreamOperationsSnapshot, profitOperationsCohort, args)
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
