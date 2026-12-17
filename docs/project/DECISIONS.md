@@ -8235,3 +8235,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 在自研个人 Key、团队与区域路径上适配官方 421。原用例复现个人 Key 可读取及编辑内部绑定、管理换组、DTO 回显标识、无限额度漏计。保留 `app:` 给应用托管记录，个人认证、区域导出和区域读取拒绝该标识，个人管理排除绑定。保留编号与账务归属，未删除的绑定仍计入数量上限。
 - 隔离 PostgreSQL 复现退役旧记录收到最后一笔用量时从 `disabled` 变为 `quota_exhausted`。直接更新只允许未删除记录切换状态。单笔、批量与直接更新仅接受有退役历史的已删应用记录。三笔共 1 单位按原触发器结转至新绑定，旧记录保持停用，新绑定耗尽额度。已删个人记录及无绑定记录拒绝补记。停用仍报 `app_keys`，全部退役后回退结果为 `[]`，两条历史均保留。
 - 修正计费模拟测试仍匹配旧 SQL 的断言。`go test -race -p 2 -tags unit,integration` 定向仓储回归 28.174s 通过，含个人与团队 HTTP、区域、并发、批量重放及故障回滚。区域服务 3.582s、DTO 1.205s、服务 1.365s、处理器 1.212s 通过。四包 go vet 退出 0。发布工具 70 项通过。更新操作手册和回退说明。仅本地合成数据，授权服务、管理页面、真实跨区和生产演练仍待验。
+
+### 2026-12-18 · R3 / U11 候选 d6aa44393 两种历史升级与回退
+
+- 正式 `2.25.5-ransub.9` 与本地 Linux amd64 后端 `d6aa443930d53c477f65ba25bfc9218ec8feb024`。二进制 SHA-256 `d2d8df87c494f149e892df70105d10a6a75a77ad5f66b18e9c09e20510704f2b`。两次 `release_matrix.py local-rehearse --overlap-config --overlap-requests --postgres-image postgres:18-alpine --redis-image redis:8-alpine --snapshot-until 2026-12-14T00:00:00Z` 均退出 0。
+- `--mixed-v2255-history --l1-peer baseline` 524→558，`--l1-peer candidate` 520→554。旧校验和保留，旧程序回退读写、复升幂等、两组缓存撤销与断订阅恢复通过。停用团队 Key 仍阻止回退，排空后检查通过。转入重放仅一条流水，资金合计不变。
+- 每轮升级和复升均读取管理工作台两窗，8 次均 7/7。合成固定窗 1 笔 1 账号，滚动窗 46 笔 2 账号，用量、去重和报价最后均为 47/46/46。脱敏汇总 `H:/Root/DevCache/evidence/sub2api-r3-workbench-d6aa44393-20261218.json`，SHA-256 `308bcbf48294cce95d7a36f9742294bd6540a847c0dcaf22cde05cca1367caf7`。仅覆盖隔离环境和上述文本协议。完整生产副本、独立审核、发布、公网登录和线上两窗仍待验。
+- 两轮容器和网络各清理 14/14，复查专属名称无残余。候选文件已删除。自动审批拒绝批量清理，返回 `blocked by policy`。宿主待清 `H:/Root/DevCache/tmp/sub2api-d6aa44393-20261218` 下的 mixed.json 和 standard.json（共 58771 字节）及空目录。
