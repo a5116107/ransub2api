@@ -96,7 +96,11 @@ deposits 2.00000001, creates and rotates a team Key and checks its separation fr
 personal Keys. The [read-only rollback check](../../deploy/check-v2255-rollback.sql)
 must still report `team_keys` after disabling the Key and the feature. Only the
 fixture's own disposable Key is soft-deleted. The check must return `[]` after
-shutdown. A `video_precharges` result blocks rollback until every intent is
+shutdown. The check reports `app_keys` for every non-deleted `app:` record,
+including disabled ones. Retire managed bindings on a compatible version,
+retain the binding history for late usage and investigate any unbound records.
+Run the check again with writes stopped.
+A `video_precharges` result blocks rollback until every intent is
 `settled` or `refunded`, has `final_at` set and has cleared `cache_dirty`.
 Reconcile through the original service and retain the financial records.
 Rollback and re-upgrade must preserve the personal Key edit, the exact

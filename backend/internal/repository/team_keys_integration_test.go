@@ -305,3 +305,31 @@ func TestTeamKeyCapacity(t *testing.T) {
 	_, err = f.teams.CreateTeamKey(ctx, actor, f.TeamID, req)
 	require.NoError(t, err)
 }
+
+func TestPersonalKeyHTTPExcludesAppAndTeamBindings(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	token := f.token(f.UserID)
+	create := func(name, key string, team any) string {
+		t.Helper()
+		var id int64
+		require.NoError(t, f.DB.QueryRowContext(t.Context(), `INSERT INTO api_keys(user_id,key,name,team_id,status) VALUES($1,$2,$3,$4,'active') RETURNING id`, f.UserID, key, name, team).Scan(&id))
+		return fmt.Sprintf("/%d", id)
+	}
+	ordinary := create("personal-visible", "app-personal", nil)
+	managed := create("managed-hidden", "app:owned", nil)
+	team := create("team-hidden", "tkh_"+strings.Repeat("a", 64), f.TeamID)
+	list := f.keyCall(token, "GET", "", "", 200)
+	require.Contains(t, list, "personal-visible")
+	require.NotContains(t, list, "managed-hidden")
+	require.NotContains(t, list, "team-hidden")
+	for _, path := range []string{managed, team} {
+		f.keyCall(token, "GET", path, "", 404)
+		f.keyCall(token, "PUT", path, `{"name":"changed"}`, 403)
+		f.keyCall(token, "DELETE", path, "", 403)
+	}
+	f.keyCall(token, "PUT", ordinary, `{"name":"personal-updated"}`, 200)
+	require.Contains(t, f.keyCall(token, "GET", ordinary, "", 200), "personal-updated")
+	var count int
+	require.NoError(t, f.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM api_keys WHERE user_id=$1 AND name IN ('managed-hidden','team-hidden') AND deleted_at IS NULL`, f.UserID).Scan(&count))
+	require.Equal(t, 2, count)
+}

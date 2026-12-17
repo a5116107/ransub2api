@@ -36,6 +36,7 @@ type teamHTTPFixture struct {
 	factors *service.TotpService
 	token   func(int64) string
 	call    func(string, string, string, string, int) string
+	keyCall func(string, string, string, string, int) string
 	newUser func(string) int64
 	exec    func(string, ...any)
 }
@@ -68,7 +69,7 @@ func teamHTTPFixtureFor(t *testing.T, f repository.TeamFundingHTTPFixture) teamH
 	teams := repository.NewTeamRepository(f.DB, f.Redis)
 	queue := service.NewEmailQueueService(service.NewEmailService(settings, nil), 1)
 	t.Cleanup(queue.Stop)
-	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams, userService, factors, keys, queue, siteSettings)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
+	routes.RegisterUserRoutes(r.Group("/api/v1"), &handler.Handlers{Team: handler.NewTeamHandler(teams, userService, factors, keys, queue, siteSettings), APIKey: handler.NewAPIKeyHandler(keys)}, jwt, optionalJWT, func(c *gin.Context) { c.Next() }, nil, nil)
 	token := func(id int64) string {
 		u, err := users.GetByID(ctx, id)
 		require.NoError(t, err)
@@ -76,24 +77,26 @@ func teamHTTPFixtureFor(t *testing.T, f repository.TeamFundingHTTPFixture) teamH
 		require.NoError(t, err)
 		return v
 	}
-	call := func(actor, method, path, body string, want int) string {
-		t.Helper()
-		req := httptest.NewRequest(method, "/api/v1/teams"+path, strings.NewReader(body))
-		if actor != "" {
-			req.Header.Set("Authorization", "Bearer "+actor)
+	request := func(base string) func(string, string, string, string, int) string {
+		return func(actor, method, path, body string, want int) string {
+			t.Helper()
+			req := httptest.NewRequest(method, "/api/v1/"+base+path, strings.NewReader(body))
+			if actor != "" {
+				req.Header.Set("Authorization", "Bearer "+actor)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if base == "keys" || strings.Contains(path, "/api-keys") || strings.HasSuffix(path, "/claim") {
+				require.Equal(t, want, w.Code, "%s %s", method, path)
+			} else {
+				require.Equal(t, want, w.Code, w.Body.String())
+			}
+			if base == "teams" && (want == 200 || want == 201) {
+				require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+			}
+			return w.Body.String()
 		}
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
-		if strings.Contains(path, "/api-keys") || strings.HasSuffix(path, "/claim") {
-			require.Equal(t, want, w.Code, "%s %s", method, path)
-		} else {
-			require.Equal(t, want, w.Code, w.Body.String())
-		}
-		if want == 200 || want == 201 {
-			require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
-		}
-		return w.Body.String()
 	}
 	newUser := func(email string) int64 {
 		var id int64
@@ -102,7 +105,7 @@ func teamHTTPFixtureFor(t *testing.T, f repository.TeamFundingHTTPFixture) teamH
 	}
 	exec := func(q string, args ...any) { _, err := f.DB.ExecContext(ctx, q, args...); require.NoError(t, err) }
 	return teamHTTPFixture{TeamFundingHTTPFixture: f, teams: teams, auth: auth, factors: factors,
-		token: token, call: call, newUser: newUser, exec: exec}
+		token: token, call: request("teams"), keyCall: request("keys"), newUser: newUser, exec: exec}
 }
 
 func TestTeamManagementHTTP(t *testing.T) {

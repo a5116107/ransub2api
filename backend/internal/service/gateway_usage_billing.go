@@ -144,7 +144,7 @@ func withUsagePricingPlatform(ctx context.Context, apiKey *APIKey, account *Acco
 }
 
 func (p *postUsageBillingParams) shouldDeductAPIKeyQuota() bool {
-	return p.Cost.ActualCost > 0 && p.APIKey.Quota > 0 && p.APIKeyService != nil
+	return p.Cost.ActualCost > 0 && (p.APIKey.Quota > 0 || IsAppBinding(p.APIKey.Key)) && p.APIKeyService != nil
 }
 
 func (p *postUsageBillingParams) shouldUpdateRateLimits() bool {

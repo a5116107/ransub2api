@@ -25,6 +25,7 @@ import (
 )
 
 var (
+	errReservedKey          = infraerrors.BadRequest("API_KEY_RESERVED", "Reserved API key format")
 	ErrAPIKeyNotFound       = infraerrors.NotFound("API_KEY_NOT_FOUND", "api key not found")
 	ErrGroupNotAllowed      = infraerrors.Forbidden("GROUP_NOT_ALLOWED", "user is not allowed to bind this group")
 	ErrAPIKeyExists         = infraerrors.Conflict("API_KEY_EXISTS", "api key already exists")
@@ -47,6 +48,8 @@ var (
 )
 
 const (
+	// AppBindingPrefix identifies a managed database record, never a bearer credential.
+	AppBindingPrefix             = "app:"
 	MaxAPIKeyCredentialBytes     = 128
 	defaultAuthLookupConcurrency = 64
 	defaultNegativeAuthCacheSize = 16384
@@ -407,6 +410,8 @@ func (s *APIKeyService) compileAPIKeyIPRules(apiKey *APIKey) {
 	apiKey.CompiledIPBlacklist = ip.CompileIPRules(apiKey.IPBlacklist)
 }
 
+func IsAppBinding(key string) bool { return strings.HasPrefix(key, AppBindingPrefix) }
+
 // GenerateKey 生成随机API Key
 func (s *APIKeyService) GenerateKey() (string, error) {
 	// 转换为十六进制字符串并添加前缀
@@ -415,7 +420,7 @@ func (s *APIKeyService) GenerateKey() (string, error) {
 		prefix = "sk-"
 	}
 
-	if prefix == teamCredentialPrefix || prefix == teamDigestPrefix {
+	if prefix == teamCredentialPrefix || prefix == teamDigestPrefix || IsAppBinding(prefix) {
 		return "", errReservedKey
 	}
 	return randomAPIKey(prefix)
@@ -433,7 +438,7 @@ func randomAPIKey(prefix string) (string, error) {
 
 // ValidateCustomKey 验证自定义API Key格式
 func (s *APIKeyService) ValidateCustomKey(key string) error {
-	if isTeamCredential(key) || IsTeamKeyDigest(key) {
+	if isTeamCredential(key) || IsTeamKeyDigest(key) || IsAppBinding(key) {
 		return errReservedKey
 	}
 	// 检查长度
@@ -802,6 +807,9 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 }
 
 func (s *APIKeyService) getByKey(ctx context.Context, key string) (*APIKey, error) {
+	if IsAppBinding(key) {
+		return nil, ErrAPIKeyNotFound
+	}
 	if isTeamCredential(key) || IsTeamKeyDigest(key) {
 		return s.getByKeyUncached(ctx, key)
 	}
@@ -882,7 +890,7 @@ func (s *APIKeyService) GetByKeyUncached(ctx context.Context, key string) (*APIK
 }
 
 func (s *APIKeyService) getByKeyUncached(ctx context.Context, key string) (*APIKey, error) {
-	if IsTeamKeyDigest(key) {
+	if IsAppBinding(key) || IsTeamKeyDigest(key) {
 		return nil, ErrAPIKeyNotFound
 	}
 	team := isTeamCredential(key)
@@ -931,7 +939,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	}
 
 	// 验证所有权
-	if apiKey.UserID != userID || apiKey.TeamID != nil {
+	if apiKey.UserID != userID || apiKey.TeamID != nil || IsAppBinding(apiKey.Key) {
 		return nil, ErrInsufficientPerms
 	}
 
@@ -1124,7 +1132,7 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	}
 
 	// 验证当前用户是否为该 API Key 的所有者
-	if ownerID != userID {
+	if ownerID != userID || IsAppBinding(key) {
 		return ErrInsufficientPerms
 	}
 

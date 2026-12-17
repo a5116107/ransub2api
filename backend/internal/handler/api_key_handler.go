@@ -192,7 +192,7 @@ func (h *APIKeyHandler) GetByID(c *gin.Context) {
 	}
 
 	// 验证所有权
-	if key.UserID != subject.UserID || key.TeamID != nil {
+	if key.UserID != subject.UserID || key.TeamID != nil || service.IsAppBinding(key.Key) {
 		response.NotFound(c, "API key not found")
 		return
 	}

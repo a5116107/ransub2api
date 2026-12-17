@@ -511,8 +511,12 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 	return nil
 }
 
+func (r *apiKeyRepository) personalQuery(userID int64) *dbent.APIKeyQuery {
+	return r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil(), apikey.Not(apikey.KeyHasPrefix(service.AppBindingPrefix)))
+}
+
 func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
-	q := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
+	q := r.personalQuery(userID)
 
 	if filters.Search != "" {
 		q = q.Where(apikey.Or(
@@ -689,8 +693,8 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 		return []int64{}, nil
 	}
 
-	ids, err := r.client.APIKey.Query().
-		Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil(), apikey.IDIn(apiKeyIDs...), apikey.DeletedAtIsNil()).
+	ids, err := r.personalQuery(userID).
+		Where(apikey.IDIn(apiKeyIDs...)).
 		IDs(ctx)
 	if err != nil {
 		return nil, err
@@ -827,7 +831,7 @@ func apiKeyListOrder(params pagination.PaginationParams) []func(*entsql.Selector
 func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyword string, limit int) ([]service.APIKey, error) {
 	q := r.activeQuery()
 	if userID > 0 {
-		q = q.Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
+		q = r.personalQuery(userID)
 	}
 
 	if keyword != "" {
@@ -870,7 +874,7 @@ func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, user
 	res, err := client.ExecContext(ctx, `
 		WITH candidates AS MATERIALIZED (
 			SELECT k.id, k.group_id FROM api_keys k
-			WHERE k.user_id = $1 AND k.team_id IS NULL AND k.deleted_at IS NULL AND
+			WHERE k.user_id = $1 AND k.team_id IS NULL AND k.key NOT LIKE 'app:%' AND k.deleted_at IS NULL AND
 			(k.group_id = $2 OR EXISTS (SELECT 1 FROM api_key_groups g WHERE g.api_key_id = k.id AND g.group_id = $2))
 			FOR UPDATE
 		), removed AS (
@@ -939,11 +943,11 @@ func (r *apiKeyRepository) IncrementQuotaUsedAndGetState(ctx context.Context, id
 		SET
 			quota_used = quota_used + $1,
 			status = CASE
-				WHEN quota > 0 AND quota_used + $1 >= quota THEN $2
+				WHEN deleted_at IS NULL AND quota > 0 AND quota_used + $1 >= quota THEN $2
 				ELSE status
 			END,
 			updated_at = NOW()
-		WHERE id = $3 AND deleted_at IS NULL
+		WHERE id = $3 AND ` + billableAPIKey + `
 		RETURNING quota_used, quota, key, status
 	`
 

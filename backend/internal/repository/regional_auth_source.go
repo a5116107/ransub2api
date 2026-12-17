@@ -38,7 +38,7 @@ func (r *regionalAuthSource) ListRegionalAuth(ctx context.Context, allowed []int
 		return out, nil
 	}
 	// Omit revoked/deleted records. An empty replacement is itself a revocation.
-	keys, err := r.client.APIKey.Query().Where(apikey.UserIDIn(primaryAllowed...), apikey.TeamIDIsNil(), apikey.DeletedAtIsNil(), apikey.StatusEQ(service.StatusActive), apikey.HasUserWith(user.DeletedAtIsNil(), user.StatusEQ(service.StatusActive))).
+	keys, err := r.client.APIKey.Query().Where(apikey.UserIDIn(primaryAllowed...), apikey.TeamIDIsNil(), apikey.Not(apikey.KeyHasPrefix(service.AppBindingPrefix)), apikey.DeletedAtIsNil(), apikey.StatusEQ(service.StatusActive), apikey.HasUserWith(user.DeletedAtIsNil(), user.StatusEQ(service.StatusActive))).
 		Order(dbent.Asc(apikey.FieldID)).Limit(4097).All(ctx)
 	if err != nil {
 		return nil, err

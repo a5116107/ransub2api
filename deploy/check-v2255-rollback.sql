@@ -8,6 +8,7 @@ FROM (VALUES
     ('standby', pg_is_in_recovery()),
     ('funding_enabled', EXISTS (SELECT 1 FROM settings WHERE key IN
         ('teams_enabled','agent_reseller_enabled','subsites_enabled') AND value='true')),
+    ('app_keys', EXISTS (SELECT 1 FROM api_keys WHERE key LIKE 'app:%' AND deleted_at IS NULL)),
     ('team_keys', EXISTS (SELECT 1 FROM api_keys WHERE team_id IS NOT NULL AND deleted_at IS NULL)),
     ('account_restrictions', EXISTS (SELECT 1 FROM api_keys WHERE deleted_at IS NULL AND allowed_account_ids <> '[]'::jsonb)),
     ('subsite_users', EXISTS (SELECT 1 FROM users WHERE subsite_id IS NOT NULL AND deleted_at IS NULL)),

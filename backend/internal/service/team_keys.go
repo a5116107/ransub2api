@@ -10,14 +10,11 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/shopspring/decimal"
 )
 
 const teamCredentialPrefix = "tk_"
 const teamDigestPrefix = "tkh_"
-
-var errReservedKey = infraerrors.BadRequest("API_KEY_RESERVED", "Reserved team API key format")
 
 func teamKeyFormat(key, prefix string) bool {
 	if len(key) != len(prefix)+64 || !strings.HasPrefix(key, prefix) {

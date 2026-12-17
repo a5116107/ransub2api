@@ -578,3 +578,13 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_Unbind_NoAllowedGroupUpdate(t *te
 	require.False(t, userRepo.addGroupCalled)
 	require.False(t, got.AutoGrantedGroupAccess)
 }
+
+func TestAdminService_AdminUpdateAPIKeyGroupID_AppBinding(t *testing.T) {
+	repo := &apiKeyRepoStubForGroupUpdate{key: &APIKey{ID: 1, Key: "app:managed", GroupID: int64Ptr(5)}}
+	svc := &adminServiceImpl{apiKeyRepo: repo}
+	for _, target := range []int64{0, 5, 6} {
+		_, err := svc.AdminUpdateAPIKeyGroupID(t.Context(), 1, &target)
+		require.ErrorIs(t, err, ErrInsufficientPerms)
+	}
+	require.Nil(t, repo.updated)
+}

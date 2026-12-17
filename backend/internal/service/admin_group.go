@@ -1467,6 +1467,9 @@ func (s *adminServiceImpl) AdminUpdateAPIKeySettings(ctx context.Context, keyID 
 	}
 
 	groupID := input.GroupID
+	if groupID != nil && IsAppBinding(apiKey.Key) {
+		return nil, ErrInsufficientPerms
+	}
 	// User group replacement and a direct admin edit must both leave the
 	// funding group of a team key unchanged, including on unbind.
 	if apiKey.TeamID != nil && groupID != nil {

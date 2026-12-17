@@ -46,6 +46,12 @@ func TestRegionalAuthLocalReplacementRevocationAndRestore(t *testing.T) {
 	svc := &APIKeyService{localAuth: reader}
 	_, err = svc.GetByKey(ctx, "sk-regional-test-secret")
 	require.ErrorIs(t, err, ErrRegionalAuthUnavailable)
+	_, err = svc.GetRegionalByKey(ctx, "app:binding")
+	require.ErrorIs(t, err, ErrAPIKeyNotFound)
+	managed := authTestRecord()
+	managed.APIKey.Key = "app:binding"
+	_, err = ExportRegionalAuth(ctx, regionalAuthSourceStub{records: []RegionalAuthRecord{managed}}, []int64{2}, lookup)
+	require.Error(t, err)
 	record := authTestRecord()
 	record.APIKey.ModelMapping = map[string]string{"gpt-6.1-sol": "gpt-5.6-sol"}
 	record.APIKey.ReasoningEffort = "high"

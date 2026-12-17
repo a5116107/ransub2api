@@ -13,6 +13,10 @@ import (
 	"testing/fstest"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -112,6 +116,18 @@ func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
 	require.True(t, ok)
 }
 
+func rollbackCheck(t *testing.T, db *sql.DB) func(string) {
+	t.Helper()
+	check, err := os.ReadFile("../../../deploy/check-v2255-rollback.sql")
+	require.NoError(t, err)
+	return func(expected string) {
+		t.Helper()
+		var result string
+		require.NoError(t, db.QueryRowContext(t.Context(), string(check)).Scan(&result))
+		require.JSONEq(t, expected, result)
+	}
+}
+
 // The integration branch already recorded 424-428 when 422 and 423 arrived.
 func TestMigrationSidebarAndVideoBackfill(t *testing.T) {
 	db := newMigrationCheckDatabase(t)
@@ -137,14 +153,7 @@ func TestMigrationSidebarAndVideoBackfill(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT count(*) FROM video_precharges`).Scan(&count))
 	require.Zero(t, count, "old task metadata must not generate charges")
 
-	check, err := os.ReadFile("../../../deploy/check-v2255-rollback.sql")
-	require.NoError(t, err)
-	assertBlockers := func(expected string) {
-		t.Helper()
-		var result string
-		require.NoError(t, db.QueryRowContext(ctx, string(check)).Scan(&result))
-		require.JSONEq(t, expected, result)
-	}
+	assertBlockers := rollbackCheck(t, db)
 	assertBlockers(`[]`)
 	const insert = `INSERT INTO video_precharges(task_uuid,user_id,api_key_id,idempotency_hash,state,amount,event)
 		SELECT id,user_id,api_key_id,'same-intent','reserved',123456789.00000001,'{}' FROM video_tasks WHERE task_id=$1`
@@ -343,4 +352,72 @@ func TestMigrationCheckPostgresMixedUpstreamHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorContains(t, CheckMigrations(ctx, db), "checksum mismatch for previous name 246_enable_gemini_image_generation_groups.sql")
 	require.ErrorContains(t, ApplyMigrations(ctx, db), "checksum mismatch for previous name 246_enable_gemini_image_generation_groups.sql")
+}
+
+func TestMigrationAppBindingRetirementAndLateUsage(t *testing.T) {
+	db := newMigrationCheckDatabase(t)
+	ctx := t.Context()
+	require.NoError(t, ApplyMigrations(ctx, db))
+	assertBlockers := rollbackCheck(t, db)
+	assertBlockers(`[]`)
+	exec := func(query string) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, query)
+		require.NoError(t, err)
+	}
+	exec(`INSERT INTO users(id,email,password_hash) VALUES (101,'app@example.invalid','fixture');
+ INSERT INTO groups(id,name,platform,status) VALUES (201,'app-group','openai','active');
+ INSERT INTO accounts(id,name,platform,type,credentials,status,schedulable) VALUES(301,'app-account','openai','apikey','{}','active',true);
+ INSERT INTO account_groups(group_id,account_id) VALUES (201,301);
+ INSERT INTO oauth_apps(id,client_id,config,secret_hash) VALUES(401,'calendar','{}','fixture');
+ INSERT INTO oauth_app_grants(id,app_id,user_id) VALUES(501,401,101);
+ INSERT INTO api_keys(id,user_id,key,name,group_id,status) VALUES
+ (601,101,'app:first','app',201,'active'),(602,101,'app-personal','personal',201,'active');
+ INSERT INTO oauth_app_bindings(grant_id,api_key_id,group_id) VALUES(501,601,201)`)
+	assertBlockers(`["app_keys"]`)
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	driver := entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})
+	source := &regionalAuthSource{client: dbent.NewClient(dbent.Driver(driver)), sql: tx}
+	exported, err := source.ListRegionalAuth(ctx, []int64{101})
+	require.NoError(t, err)
+	require.Len(t, exported, 1)
+	require.Equal(t, int64(602), exported[0].APIKey.ID)
+	_, err = readRegionalSalePolicy(ctx, tx, 101, 602, 301)
+	require.NoError(t, err)
+	_, err = readRegionalSalePolicy(ctx, tx, 101, 601, 301)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.NoError(t, tx.Commit())
+	exec(`UPDATE api_keys SET status='disabled',quota=1 WHERE id=601`)
+	assertBlockers(`["app_keys"]`)
+	exec(`UPDATE oauth_app_bindings SET retired_at=now() WHERE api_key_id=601;
+ INSERT INTO api_keys(id,user_id,key,name,group_id,status,quota) VALUES (603,101,'app:second','app',201,'active',1);
+ INSERT INTO oauth_app_bindings(grant_id,api_key_id,group_id) VALUES(501,603,201);
+ UPDATE api_keys SET deleted_at=now() WHERE id=602;
+ INSERT INTO api_keys(id,user_id,key,name,group_id,status,deleted_at) VALUES (604,101,'app:unbound','orphan',201,'disabled',now())`)
+	late, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = late.Rollback() }()
+	for _, id := range []int64{602, 604} {
+		_, err = incrementUsageBillingAPIKeyQuota(ctx, late, id, 0.25)
+		require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
+	}
+	_, err = incrementUsageBillingAPIKeyQuota(ctx, late, 601, 0.25)
+	require.NoError(t, err)
+	require.NoError(t, applyUsageBillingBatchAPIKeyQuota(ctx, late, 601, &usageBillingAmountGroup{sum: usageBillingAmount(0.5)}, nil, nil))
+	require.NoError(t, late.Commit())
+	repo := newAPIKeyRepositoryWithSQL(nil, db)
+	state, err := repo.IncrementQuotaUsedAndGetState(ctx, 601, 0.25)
+	require.NoError(t, err)
+	require.Equal(t, 1.0, state.QuotaUsed)
+	require.Equal(t, "disabled", state.Status)
+	var ok bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT quota_used=1 AND status='quota_exhausted' FROM api_keys WHERE id=603`).Scan(&ok))
+	require.True(t, ok)
+	assertBlockers(`["app_keys"]`)
+	exec(`UPDATE oauth_app_bindings SET retired_at=now() WHERE api_key_id=603`)
+	assertBlockers(`[]`)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)=2 AND bool_and(retired_at IS NOT NULL) FROM oauth_app_bindings`).Scan(&ok))
+	require.True(t, ok)
 }

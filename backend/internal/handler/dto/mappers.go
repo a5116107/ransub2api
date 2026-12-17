@@ -93,11 +93,15 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	if k == nil {
 		return nil
 	}
+	key := k.Key
+	if service.IsAppBinding(key) {
+		key = ""
+	}
 	out := &APIKey{
 		TeamID:             k.TeamID,
 		ID:                 k.ID,
 		UserID:             k.UserID,
-		Key:                k.Key,
+		Key:                key,
 		Name:               k.Name,
 		GroupIDs:           k.ConfiguredGroupIDs(),
 		GroupID:            k.GroupID,

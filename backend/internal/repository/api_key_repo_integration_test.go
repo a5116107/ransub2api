@@ -667,3 +667,47 @@ func (s *APIKeyRepoSuite) TestDeleteWithAudit_NotFound() {
 	err := s.repo.DeleteWithAudit(s.ctx, 999999)
 	s.Require().ErrorIs(err, service.ErrAPIKeyNotFound)
 }
+
+func (s *APIKeyRepoSuite) TestAppBindingOutsidePersonalKeyManagement() {
+	u := s.mustCreateUser("app-key@test.invalid")
+	g := s.mustCreateGroup("app-key")
+	next := s.mustCreateGroup("new-personal-group")
+	personal := s.mustCreateApiKey(u.ID, "app-personal", "personal", &g.ID)
+	app, err := s.client.APIKey.Create().SetUserID(u.ID).SetKey("app:binding").SetName("calendar").SetGroupID(g.ID).SetStatus(service.StatusActive).Save(s.ctx)
+	s.Require().NoError(err)
+	cfg := &config.Config{}
+	auth := service.NewAPIKeyService(s.repo, nil, nil, nil, nil, nil, cfg)
+	for _, lookup := range []func(context.Context, string) (*service.APIKey, error){auth.GetByKey, auth.GetByKeyUncached} {
+		_, err = lookup(s.ctx, app.Key)
+		s.ErrorIs(err, service.ErrAPIKeyNotFound)
+		k, e := lookup(s.ctx, personal.Key)
+		s.Require().NoError(e)
+		s.Equal(personal.ID, k.ID)
+	}
+	cfg.Default.APIKeyPrefix = "app:internal-"
+	_, err = auth.GenerateKey()
+	s.Error(err)
+	name := "changed"
+	_, err = auth.Update(s.ctx, app.ID, u.ID, service.UpdateAPIKeyRequest{Name: &name})
+	s.ErrorIs(err, service.ErrInsufficientPerms)
+	s.ErrorIs(auth.Delete(s.ctx, app.ID, u.ID), service.ErrInsufficientPerms)
+	listed, err := s.repo.ListAllByUserID(s.ctx, u.ID, service.APIKeyListFilters{})
+	s.Require().NoError(err)
+	s.Require().Len(listed, 1)
+	s.Equal(personal.ID, listed[0].ID)
+	matches, err := s.repo.SearchAPIKeys(s.ctx, u.ID, "calendar", 10)
+	s.Require().NoError(err)
+	s.Empty(matches)
+	ids, err := s.repo.VerifyOwnership(s.ctx, u.ID, []int64{personal.ID, app.ID})
+	s.Require().NoError(err)
+	s.Equal([]int64{personal.ID}, ids)
+	count, err := s.repo.CountByUserID(s.ctx, u.ID)
+	s.Require().NoError(err)
+	s.Equal(int64(2), count)
+	moved, err := s.repo.UpdateGroupIDByUserAndGroup(s.ctx, u.ID, g.ID, next.ID)
+	s.Require().NoError(err)
+	s.Equal(int64(1), moved)
+	saved, err := s.repo.GetByID(s.ctx, app.ID)
+	s.Require().NoError(err)
+	s.Equal(g.ID, *saved.GroupID)
+}
