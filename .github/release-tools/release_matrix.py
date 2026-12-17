@@ -481,6 +481,8 @@ def main():
     p.add_argument('--postgres-image', default='postgres:17-alpine')
     p.add_argument('--redis-image', default='redis:7-alpine')
     p.add_argument('--l1-peer', choices=('baseline', 'candidate'), default='baseline')
+    p.add_argument('--app-rollback', action='store_true',
+                   help='With --overlap-requests, check application consent, revocation and binding retirement across rollback')
     p.add_argument('--mixed-v2255-history', action='store_true',
                    help='Reproduce the 524-entry mixed migration history on the 2.25.5-ransub.9 baseline')
     p.add_argument('--snapshot-until', metavar='YYYY-MM-DDTHH:MM:SSZ',

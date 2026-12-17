@@ -100,9 +100,27 @@ shutdown. The check reports `app_keys` for every non-deleted `app:` record,
 including disabled ones. Retire managed bindings on a compatible version,
 retain the binding history for late usage and investigate any unbound records.
 Run the check again with writes stopped.
+For candidates with application consent enabled, add `--app-rollback` to
+`--overlap-requests`. This uses a group that has already served the fixture's
+text model. The historical bill alone supplies no proof of availability.
+The rehearsal creates an application, approves consent and exchanges its code
+using S256. It checks the owner and group, expects `401 invalid_token` after
+revocation, and requires `app_keys` to block rollback with the Key active and
+again after disabling it in the disposable database. Deleting the fixture
+application through the management API retires its binding. The same retired
+binding must survive legacy writes and re-upgrade. The old access token must
+then return `403 app_disabled`. `app_rollback` records only the outcomes.
+
 A `video_precharges` result blocks rollback until every intent is
 `settled` or `refunded`, has `final_at` set and has cleared `cache_dirty`.
 Reconcile through the original service and retain the financial records.
+When the candidate adds migration 423, the rehearsal stops the candidate
+and inserts two synthetic records into the disposable database. It verifies
+that review, a missing final timestamp and a pending cache acknowledgement
+each prevent rollback. After the check clears, the original settled and
+refunded records must match exactly after legacy writes and re-upgrade.
+`video_rollback` covers record preservation only. No media request is sent.
+
 Rollback and re-upgrade must preserve the personal Key edit, the exact
 combined wallet balance after verified usage charges, one deposit ledger entry
 and the deleted Key's state.

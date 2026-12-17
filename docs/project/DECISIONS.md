@@ -8250,3 +8250,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 前端 Vitest 14 文件 222 项通过。设置页改用 RouterLinkStub 后复跑 114/114，未注册路由警告归零。变更 31 文件 ESLint 零警告，vue-tsc 和 Vite 通过。Edge 中文 390、英文 1440 在本地构建与模拟接口下完成同意、拒绝、撤权、创建停用应用与刷新回读。公网登录和正式应用授权另验。未触发媒体请求或 CI。
 - 生产只读取样确认运行 `2.25.5-ransub.9`（`6a1a140fa`），进程与 `/app/bin/sub2api` 的 SHA-256 均为 `aa8a4719bef01efaca161a6dd8516fdecc9b863ce2424a53faa5e893f6ec21e3`，镜像内 `/app/sub2api` 仍为 .3。数据库时间 12-17 17:05:11，524 条迁移，1,973,384,895 字节。根盘余 13,198,196,736 字节，保留 12 GiB 后空间不足。固定窗截至 12-14 12:46:19 UTC，4,919 笔、5 账号、1 销售组、4,918 有计时。供应商回执、匹配对账和供货组实证均为 0，滚动窗 0 笔。待供应商核对。完整业务副本待独立存储，`d6aa44393` 的双版本演练仅覆盖该候选。PR #19 待独立审核。
 - 自动审批拒绝清理本次 Vite 构建目录，返回 `blocked by policy`。宿主待清 `H:/Root/DevCache/tmp/sub2api-oauth-ui-ed61d8b87-20261218`（310 文件，共 10,974,376 字节）。
+
+### 2026-12-18 · R3 / U11 双版本应用退役与视频终态保留
+
+- `2.25.5-ransub.9` 与 `d0676fd0b31bc788c8e18ee7cd040778c2599c7c` 在隔离 PG18/Redis8 执行 `local-rehearse --overlap-config --overlap-requests --app-rollback --snapshot-until 2026-12-14T00:00:00Z`。候选 Linux amd64 SHA-256 `488188fc6324e8e174c7d039fc67f6a00c34980bfb3b27ed9bd764128ddaf8d3`。混合历史 `--mixed-v2255-history --l1-peer baseline` 524→558，标准 `--l1-peer candidate` 520→554。旧校验和保留、旧版读写、复升、L1 恢复、团队钱包守恒与转入重放均通过。两轮各四次双窗读取均 7/7。用量、去重、报价各轮最终 47/46/46。
+- 历史账单组创建应用实测 `403 model_unavailable`，更换模型仍失败。改用同次已接流文本组，保留模型可用性检查。登录后经 HTTP 创建、确认、S256 兑换与归属回读成功。用户撤权返回 `401 invalid_token`。活动和停用的绑定均阻止回退，管理员删除应用完成退役，复升仍保留原绑定及历史 Key，旧令牌返回 `403 app_disabled`。演练只接受对应的错误原因，已移除重复节点参数。
+- 停写后在隔离库种入两条视频预扣合成记录。待审核、终态缺时间、缓存待刷新逐一阻止回退。清除模拟阻塞后检查为 `[]`。旧版读写和复升后任务、预扣整行未变化。无媒体请求。官方普通 OpenAI 创建预扣分支与自研 `beginRegionalVideoCreate` 都涉及资金归属。后续需先分离区域与主站结算，确保同一任务只记一次，再验预扣生产、消费和补偿。生产副本与独立审核仍待完成。
+- `python -B -m unittest discover -s .github/release-tools -p 'test_release*.py'` 127 项通过。两轮各清理 14/14，专属容器及网络复查为空。脱敏汇总 `H:/Root/DevCache/evidence/sub2api-r3-workbench-d0676fd0b-20261218.json`，SHA-256 `24db36fb132ce86a8feaf9b00f2c9b507adb1f0e41c994f0faab74ef407495b3`。自动审批拒绝删除本轮临时文件，返回 `blocked by policy`。宿主待清 `H:/Root/DevCache/tmp/sub2api-d0676fd0b-20261218` 下 candidate、mixed.json、standard.json、probe.json、standalone.json，共 167243482 字节。

@@ -309,7 +309,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 patch.object(run, 'api', side_effect=RuntimeError('reached L1 warmup')) as api:
             with self.assertRaisesRegex(RuntimeError, 'reached L1 warmup'):
                 run.exercise_l1_invalidation(1, 'synthetic-key', 1, 'original')
-        self.assertEqual(api.call_args.kwargs['container'], peer)
+        self.assertEqual(api.call_args.kwargs['app'], peer)
         self.assertEqual(run.app, restarted)
 
     def overlap_fixture(self, drop_candidate_field=False):
@@ -380,6 +380,71 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 run.api('POST', '/fixture')
         self.assertNotIn('synthetic-issued', json.dumps(run.result))
 
+    def test_video_history_needs_all_three_blockers_and_a_drained_finish(self):
+        blocked = ['video_precharges']
+        for missing in range(5):
+            checks = [[], blocked, blocked, blocked, []]
+            checks[missing] = [] if checks[missing] else blocked
+            run = rehearsal.Rehearsal(self.args)
+            with self.subTest(missing=missing), patch.object(run, 'rollback_blockers', side_effect=checks), \
+                    patch.object(run, 'sql', return_value='t'):
+                with self.assertRaisesRegex(RuntimeError, 'rollback'):
+                    run.exercise_video_rollback(1, 2, 3, 4)
+                self.assertNotIn('video_rollback', run.result)
+
+    def test_application_rollback_needs_the_serving_group(self):
+        self.args.app_rollback = True
+        run = rehearsal.Rehearsal(self.args)
+        with patch.object(run, 'docker') as docker:
+            with self.assertRaisesRegex(RuntimeError, 'overlap-requests'):
+                run.preflight()
+            docker.assert_not_called()
+
+    def test_app_rejection_requires_the_specific_reason(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.app = 'c' * 64
+        for reason in ('app_disabled', 'model_unavailable', None):
+            data = {'status': 403}
+            if reason:
+                data['reason'] = reason
+            reply = subprocess.CompletedProcess([], 0, json.dumps(data), '')
+            with self.subTest(reason=reason), patch.object(run, 'docker', return_value=reply):
+                kwargs = dict(expected_status=403, expected_reason='app_disabled')
+                if reason == 'app_disabled':
+                    self.assertIsNone(run.api('GET', '/api/v1/app-oauth/me', **kwargs))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'unexpected rejection reason'):
+                        run.api('GET', '/api/v1/app-oauth/me', **kwargs)
+
+    def test_exchange_uses_form_on_stdin_and_never_saves_access(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.app = 'c' * 64
+        reply = json.dumps({'status': 200, 'data': {'access_token': 'synthetic-access'}})
+        with patch.object(run, 'docker', return_value=subprocess.CompletedProcess([], 0, reply, '')) as docker:
+            form = {'code': 'synthetic-code', 'redirect_uri': 'https://app.example.invalid/callback'}
+            result = run.api('POST', '/api/v1/app-oauth/token', form, basic='synthetic-basic')
+            self.assertEqual(result['access_token'], 'synthetic-access')
+            wire = json.loads(docker.call_args.kwargs['input'])
+            self.assertEqual(wire['headers']['Content-Type'], 'application/x-www-form-urlencoded')
+            self.assertEqual(wire['headers']['Authorization'], 'Basic synthetic-basic')
+            self.assertEqual(wire['body'], rehearsal.urlencode(form))
+            self.assertNotIn('synthetic-', repr(docker.call_args.args) + json.dumps(run.result))
+            with self.assertRaisesRegex(RuntimeError, 'unexpected application exchange'):
+                run.api('POST', '/other', form, basic='synthetic-basic')
+            docker.assert_called_once()
+
+    def test_app_rollback_rejects_missing_changed_or_duplicate_history(self):
+        run = rehearsal.Rehearsal(self.args)
+        with patch.object(run, 'sql', return_value='t') as sql:
+            run.verify_retired_app((1, 2, 3, 4, 5))
+            self.assertIn('b.retired_at IS NOT NULL', sql.call_args.args[0])
+            self.assertIn('k.deleted_at IS NOT NULL', sql.call_args.args[0])
+            self.assertIn('g.revoked_at IS NOT NULL', sql.call_args.args[0])
+        for outcome in ('', 'f', 't\nt'):
+            with self.subTest(outcome=outcome), patch.object(run, 'sql', return_value=outcome):
+                with self.assertRaisesRegex(RuntimeError, 'retired application binding'):
+                    run.verify_retired_app((1, 2, 3, 4, 5))
+
     def test_legacy_rollback_requires_an_empty_read_only_check(self):
         run = rehearsal.Rehearsal(self.args)
         with patch.object(run, 'sql', return_value='[]') as sql:
@@ -420,7 +485,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
         run.app = 'c' * 64
         reply = json.dumps({'status': 200, 'data': {'code': 0, 'data': {'saved': True}}})
         with patch.object(run, 'docker', return_value=subprocess.CompletedProcess([], 0, reply, '')) as docker:
-            self.assertEqual(run.api('GET', '/fixture', container='d' * 64), {'saved': True})
+            self.assertEqual(run.api('GET', '/fixture', app='d' * 64), {'saved': True})
         self.assertEqual(docker.call_args.args[2], 'd' * 64)
         self.assertEqual(run.app, 'c' * 64)
 
@@ -569,10 +634,10 @@ class ReleaseRehearsalTest(unittest.TestCase):
                     run.result['stages'].append({'container_id': 'legacy-node'})
                     return 'legacy-token'
 
-                def api(method, path, body=None, token=None, *, container=None):
+                def api(method, path, body=None, token=None, *, app=None):
                     nonlocal ceiling, key_name
                     if (method, path) == ('POST', '/api/v1/admin/groups'):
-                        self.assertEqual(container, 'candidate-node')
+                        self.assertEqual(app, 'candidate-node')
                         self.assertEqual(body['platform'], 'openai')
                         self.assertFalse(body['is_exclusive'])
                         self.assertEqual(body['subscription_type'], 'standard')
@@ -633,7 +698,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 self.assertEqual(len(probe['rounds']), 3)
                 self.assertEqual(cache_reads, 12)
                 self.assertTrue(all(row['old_snapshot_reloaded'] for row in probe['rounds']))
-                usage_nodes = [call.kwargs['container'] for call in calls.call_args_list if call.args[1] == '/v1/usage']
+                usage_nodes = [call.kwargs['app'] for call in calls.call_args_list if call.args[1] == '/v1/usage']
                 self.assertEqual(usage_nodes, ['legacy-node', 'candidate-node'] * 6)
 
     def test_mixed_state_stops_before_creating_a_key_if_group_is_invalid(self):
@@ -1094,7 +1159,8 @@ class ReleaseRehearsalTest(unittest.TestCase):
     def test_docker_failure_redacts_all_fixture_credentials_in_evidence(self):
         run = rehearsal.Rehearsal(self.args)
         run.request_keys = ['synthetic-downstream-key']
-        values = [run.password, run.jwt, rehearsal.MIXED_KEY, *run.request_keys]
+        run.app_secrets = ['generated-code', 'generated-basic', 'generated-access']
+        values = [run.password, run.jwt, rehearsal.MIXED_KEY, *run.request_keys, *run.app_secrets]
         reply = subprocess.CompletedProcess([], 1, '', 'ValueError: ' + ' '.join(values))
         with patch.object(subprocess, 'run', return_value=reply):
             with self.assertRaisesRegex(RuntimeError, 'Docker operation failed: exec'):
