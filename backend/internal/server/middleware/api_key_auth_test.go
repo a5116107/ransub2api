@@ -1961,3 +1961,99 @@ func (r *stubUserSubscriptionRepo) IncrementUsage(ctx context.Context, id int64,
 func (r *stubUserSubscriptionRepo) BatchUpdateExpiredStatus(ctx context.Context) (int64, error) {
 	return 0, errors.New("not implemented")
 }
+
+type videoReadFixture struct {
+	service.VideoPrechargeRepository
+	charge *service.VideoPrecharge
+	err    error
+}
+
+func (r videoReadFixture) FindVideo(_ context.Context, _, _ int64, _ string) (*service.VideoPrecharge, error) {
+	return r.charge, r.err
+}
+
+func TestAPIKeyAuthPrepaidVideoRead(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const task = "video_proxy_1e6739f7-975a-4215-8aef-15bc2167ff05"
+	for _, name := range []string{"status", "content", "wrong-user", "wrong-key", "wrong-task", "unbound", "wrong-platform", "wrong-requested-group", "expired", "disabled", "missing", "lookup-error", "create"} {
+		t.Run(name, func(t *testing.T) {
+			groups := map[int64]*service.Group{}
+			for id := int64(1); id <= 2; id++ {
+				groups[id] = &service.Group{ID: id, Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: 1, Hydrated: true}
+			}
+			key := &service.APIKey{ID: 901, UserID: 7, Key: "video-fixture", Status: service.StatusAPIKeyQuotaExhausted, Quota: 1, QuotaUsed: 1, ConcurrencyLimit: 1,
+				GroupID: &groups[1].ID, GroupIDs: []int64{1, 2}, Group: groups[1], User: &service.User{ID: 7, Status: service.StatusActive, Role: service.RoleUser}}
+			charge := &service.VideoPrecharge{State: "submitted", UpstreamID: "upstream-1", Task: service.VideoTask{UserID: 7, APIKeyID: 901, TaskID: task, Platform: service.PlatformOpenAI, Protocol: string(service.OpenAIVideoEndpointCreate), GroupID: &groups[2].ID}}
+			lookup := videoReadFixture{charge: charge}
+			method, path := http.MethodGet, "/v1/videos/"+task
+			switch name {
+			case "content":
+				path = "/videos/" + task + "/content"
+			case "wrong-user":
+				charge.Task.UserID++
+			case "wrong-key":
+				charge.Task.APIKeyID++
+			case "wrong-task":
+				charge.Task.TaskID += "-other"
+			case "unbound":
+				key.GroupIDs = []int64{1}
+			case "wrong-platform":
+				groups[2].Platform = service.PlatformGrok
+			case "expired":
+				expiry := time.Now().Add(-time.Hour)
+				key.ExpiresAt = &expiry
+			case "disabled":
+				key.Status = service.StatusDisabled
+			case "missing":
+				lookup.charge = nil
+			case "lookup-error":
+				lookup.err = errors.New("database offline")
+			case "create":
+				method, path = http.MethodPost, "/v1/videos"
+			}
+			repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) { return key, nil }}
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			keys := service.NewAPIKeyService(repo, nil, requestGroupRepo{groups: groups}, nil, nil, nil, cfg)
+			keys.SetGroupRouter(requestGroupRouter{1: true, 2: true})
+			router := gin.New()
+			router.Use(gin.HandlerFunc(ProvideVideoAwareKeyAuth(keys, nil, cfg, lookup)))
+			reached := false
+			handler := func(c *gin.Context) {
+				reached = true
+				selected, ok := GetAPIKeyFromContext(c)
+				require.True(t, ok)
+				require.Equal(t, int64(2), *selected.GroupID)
+				_, ok = PrepaidVideoRead(c.Request.Context(), selected, task)
+				require.True(t, ok)
+				queue := &service.ConcurrencyService{}
+				_, installed, err := queue.RevalidateAPIKeyQueueTurn(c.Request.Context())
+				require.True(t, installed)
+				require.NoError(t, err)
+				groups[2].Status = service.StatusDisabled
+				_, _, err = queue.RevalidateAPIKeyQueueTurn(c.Request.Context())
+				require.Error(t, err)
+				c.Status(http.StatusOK)
+			}
+			router.GET("/v1/videos/:request_id", handler)
+			router.GET("/videos/:request_id/content", handler)
+			router.POST("/v1/videos", handler)
+			req := httptest.NewRequest(method, path, nil)
+			req.Header.Set("Authorization", "Bearer "+key.Key)
+			if name == "wrong-requested-group" {
+				req.Header.Set("X-Sub2API-Group-ID", "1")
+			}
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if name == "status" || name == "content" {
+				require.Equal(t, 200, w.Code, w.Body.String())
+				require.True(t, reached)
+			} else {
+				require.False(t, reached)
+				require.GreaterOrEqual(t, w.Code, 400)
+				if name == "lookup-error" {
+					require.Equal(t, 503, w.Code)
+				}
+			}
+		})
+	}
+}

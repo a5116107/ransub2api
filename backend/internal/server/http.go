@@ -133,6 +133,9 @@ func ProvideRouter(
 		return lifecycle.checkWithinBudget(ctx)
 	})
 	lifecycle.onDrain = append(lifecycle.onDrain, manager.Stop)
+	if cfg.RunsBackgroundJobs() && handlers.OpenAIGateway != nil && strings.TrimSpace(cfg.Runtime.RegionalFundsFile) == "" {
+		lifecycle.onDrain = append(lifecycle.onDrain, handlers.OpenAIGateway.StartVideoReconciliation())
+	}
 	r.Use(manager.Ingress())
 	if handlers.Admin != nil && handlers.Admin.Usage != nil {
 		stop, err := handlers.Admin.Usage.ConfigureTrafficDelivery(func() string {

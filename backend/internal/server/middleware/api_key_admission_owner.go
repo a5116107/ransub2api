@@ -198,8 +198,7 @@ func newAPIKeyAuthRevalidator(lookup func(context.Context, string) (*service.API
 			return 0, service.NewAPIKeyQueueAuthRejected(service.ErrTeamFundingUnavailable)
 		}
 		// disabled / deleted / unknown status are unconditional rejections; an
-		// expired or exhausted key is rejected in the queue as well because the
-		// wait must not revive a dead authorization.
+		// prepaid lookup can consume no further quota. Expiry still applies.
 		if !latest.IsActive() &&
 			latest.Status != service.StatusAPIKeyExpired &&
 			latest.Status != service.StatusAPIKeyQuotaExhausted {
@@ -208,7 +207,8 @@ func newAPIKeyAuthRevalidator(lookup func(context.Context, string) (*service.API
 		if latest.Status == service.StatusAPIKeyExpired || latest.IsExpired() {
 			return 0, service.NewAPIKeyQueueAuthRejected(service.ErrAPIKeyExpired)
 		}
-		if latest.Status == service.StatusAPIKeyQuotaExhausted || latest.IsQuotaExhausted() {
+		paid, _ := ctx.Value(prepaidVideoRead{}).(*service.VideoPrecharge)
+		if (latest.Status == service.StatusAPIKeyQuotaExhausted || latest.IsQuotaExhausted()) && (paid == nil || paid.Task.APIKeyID != latest.ID || paid.Task.UserID != latest.UserID) {
 			return 0, service.NewAPIKeyQueueAuthRejected(service.ErrAPIKeyQuotaExhausted)
 		}
 		if latest.User == nil || !latest.User.IsActive() {

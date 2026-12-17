@@ -41,6 +41,35 @@ func NewAPIKeyAuthMiddleware(apiKeyService *service.APIKeyService, subscriptionS
 // usage 允许过期/配额耗尽的 Key 查询自身用量，billing 用于读取当前 Key 的倍率配置，
 // 异步生图查询允许已耗尽额度的 Key 拉取自身任务结果。
 func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) gin.HandlerFunc {
+	return apiKeyAuthWithVideos(apiKeyService, subscriptionService, cfg, nil)
+}
+
+func ProvideVideoAwareKeyAuth(keys *service.APIKeyService, subs *service.SubscriptionService, cfg *config.Config, videos service.VideoPrechargeRepository) APIKeyAuthMiddleware {
+	return APIKeyAuthMiddleware(apiKeyAuthWithVideos(keys, subs, cfg, videos))
+}
+
+type prepaidVideoRead struct{}
+
+// PrepaidVideoRead reuses only the server-side lookup for this exact request.
+func PrepaidVideoRead(ctx context.Context, key *service.APIKey, taskID string) (*service.VideoPrecharge, bool) {
+	v, _ := ctx.Value(prepaidVideoRead{}).(*service.VideoPrecharge)
+	if v == nil || key == nil || v.Task.UserID != key.UserID || v.Task.APIKeyID != key.ID || v.Task.TaskID != taskID {
+		return nil, false
+	}
+	return v, true
+}
+
+func prepaidLookupID(c *gin.Context) string {
+	if c.Request.Method == http.MethodGet {
+		switch c.FullPath() {
+		case "/v1/videos/:request_id", "/videos/:request_id", "/v1/videos/:request_id/content", "/videos/:request_id/content":
+			return c.Param("request_id")
+		}
+	}
+	return ""
+}
+
+func apiKeyAuthWithVideos(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config, videos service.VideoPrechargeRepository) gin.HandlerFunc {
 	var authenticate gin.HandlerFunc
 	authenticate = func(c *gin.Context) {
 		authDone := requesttiming.Observe(c.Request.Context(), "api_key_auth")
@@ -200,8 +229,31 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if (app == nil || apiKey.ID != 0) && !captureGatewaySale(c, apiKeyService, apiKey, false) {
 			return
 		}
+		var paid *service.VideoPrecharge
+		if id := prepaidLookupID(c); videos != nil && service.IsOpenAIVideoTaskID(id) && strings.TrimSpace(cfg.Runtime.RegionalFundsFile) == "" {
+			if apiKey.IsExpired() || apiKey.Status == service.StatusAPIKeyExpired {
+				AbortWithError(c, 403, "API_KEY_EXPIRED", "API key expired")
+				return
+			}
+			paid, err = videos.FindVideo(c.Request.Context(), apiKey.UserID, apiKey.ID, id)
+			if err != nil {
+				AbortWithError(c, 503, "VIDEO_LOOKUP_UNAVAILABLE", "Video lookup unavailable")
+				return
+			}
+			if paid != nil {
+				if paid.Task.UserID != apiKey.UserID || paid.Task.APIKeyID != apiKey.ID || paid.Task.TaskID != id || paid.Task.Platform != service.PlatformOpenAI || paid.Task.Protocol != string(service.OpenAIVideoEndpointCreate) || paid.UpstreamID == "" {
+					AbortWithError(c, 404, "VIDEO_NOT_FOUND", "Video request not found")
+					return
+				}
+				c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), prepaidVideoRead{}, paid))
+			}
+		}
 		apiKey, err = selectAPIKeyRequestGroup(c, apiKeyService, subscriptionService, cfg, apiKey, false)
 		if err != nil || c.IsAborted() {
+			return
+		}
+		if paid != nil && ((paid.Task.GroupID == nil) != (apiKey.GroupID == nil) || (paid.Task.GroupID != nil && *paid.Task.GroupID != *apiKey.GroupID) || (apiKey.Group != nil && apiKey.Group.Platform != service.PlatformOpenAI && apiKey.Group.Platform != service.PlatformComposite)) {
+			AbortWithError(c, 403, "VIDEO_TASK_GROUP_UNAVAILABLE", "Video task group is unavailable")
 			return
 		}
 		if app != nil && (apiKey.GroupID == nil || *apiKey.GroupID != app.App.GroupID) {
@@ -249,7 +301,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := IsGatewayUsagePath(c.Request.URL.Path) || metadataReadRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		skipBilling := paid != nil || IsGatewayUsagePath(c.Request.URL.Path) || metadataReadRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 

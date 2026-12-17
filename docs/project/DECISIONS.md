@@ -8257,3 +8257,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 历史账单组创建应用实测 `403 model_unavailable`，更换模型仍失败。改用同次已接流文本组，保留模型可用性检查。登录后经 HTTP 创建、确认、S256 兑换与归属回读成功。用户撤权返回 `401 invalid_token`。活动和停用的绑定均阻止回退，管理员删除应用完成退役，复升仍保留原绑定及历史 Key，旧令牌返回 `403 app_disabled`。演练只接受对应的错误原因，已移除重复节点参数。
 - 停写后在隔离库种入两条视频预扣合成记录。待审核、终态缺时间、缓存待刷新逐一阻止回退。清除模拟阻塞后检查为 `[]`。旧版读写和复升后任务、预扣整行未变化。无媒体请求。官方普通 OpenAI 创建预扣分支与自研 `beginRegionalVideoCreate` 都涉及资金归属。后续需先分离区域与主站结算，确保同一任务只记一次，再验预扣生产、消费和补偿。生产副本与独立审核仍待完成。
 - `python -B -m unittest discover -s .github/release-tools -p 'test_release*.py'` 127 项通过。两轮各清理 14/14，专属容器及网络复查为空。脱敏汇总 `H:/Root/DevCache/evidence/sub2api-r3-workbench-d0676fd0b-20261218.json`，SHA-256 `24db36fb132ce86a8feaf9b00f2c9b507adb1f0e41c994f0faab74ef407495b3`。自动审批拒绝删除本轮临时文件，返回 `blocked by policy`。宿主待清 `H:/Root/DevCache/tmp/sub2api-d0676fd0b-20261218` 下 candidate、mixed.json、standard.json、probe.json、standalone.json，共 167243482 字节。
+
+### 2026-12-18 · U11 主站视频预扣、回执和恢复
+
+- 复用 413、414、423，在标准主站 OpenAI 创建请求发出前按报价冻结个人余额或订阅。同事务写入任务、Key 与平台额度。相同幂等键只提交一次。发送状态不明保留待核，后台按原账号与线路只查询。已付款任务可在额度耗尽后按原用户、Key、分组读取。区域账本、旧任务和简易模式沿用各自流程，团队和代理保持原协议限制。
+- 回归复现 4K 标签落到 480p、2160x3840 落到 1080p、未知或矛盾规格被接受、矛盾回执提前落终态等 9 个失败。显式规格统一校验。资金事务决定终态，后续回执只补充相符的数据，缓存确认采用数据库返回的终态。移除回执中的原始链接及代理标记。停用 Key 原返回 SQL 无记录，已改为鉴权错误，超限按总额和 5h、1d、7d 区分。
+- `go test -tags unit` 分别覆盖 handler、service、middleware、routes、cmd/server 的 Video、OpenAIVideo、APIKeyAuth、ApplyUsageBilling、TeamUsage、GatewaySale。五包通过，含 15 个内存 HTTP 场景。上述五包加 repository 的 `go vet -tags unit` 退出 0。
+- `go test -tags integration ./internal/repository -run '^Test(Video|TeamUsageFundingSQL|TeamUsageFundingExactLimits|UsageFunding)' -count=1 -v` 22 项通过，100.902s。真实 QuoteVideo 到隔离 PG 的收费、零价、零倍率已验。合成余额 10 并发 8 笔单价 2，成功 5 笔。重复结算、迟到相反回执、发送超时、原窗口退款、停用与各期限额、订阅及平台额度均通过。PG 与 Redis 测试容器已回收。未触发真实媒体或 CI。新候选回退证据另记。

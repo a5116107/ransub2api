@@ -134,6 +134,17 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 		}
 		return key, nil
 	}
+	if v, ok := PrepaidVideoRead(c.Request.Context(), key, prepaidLookupID(c)); ok && v.Task.GroupID != nil {
+		if requestedGroupID != 0 && requestedGroupID != *v.Task.GroupID {
+			return rejectAPIKeyRequestGroup(c, google, service.ErrGroupNotAllowed)
+		}
+		pinned, pinErr := keys.PinAPIKeyGroup(c.Request.Context(), key, *v.Task.GroupID)
+		if pinErr != nil {
+			return rejectAPIKeyRequestGroup(c, google, pinErr)
+		}
+		setPinnedAPIKeyGroup(c, *v.Task.GroupID)
+		return pinned, nil
+	}
 	if requestedGroupID != 0 {
 		if !slices.Contains(key.ConfiguredGroupIDs(), requestedGroupID) {
 			return rejectAPIKeyRequestGroup(c, google, service.ErrGroupNotAllowed)

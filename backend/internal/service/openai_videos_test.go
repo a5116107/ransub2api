@@ -39,6 +39,27 @@ func TestOpenAIVideoRequestValidation(t *testing.T) {
 	require.Equal(t, []string{"https://example.com/ref.png"}, info.InputImageURLs)
 }
 
+func TestOpenAIVideoPriceDimensions(t *testing.T) {
+	for _, tc := range []struct{ fields, tier string }{
+		{`"resolution":"4K"`, "4k"},
+		{`"size":"2160x3840"`, "4k"},
+		{`"size":"1920x1080","resolution_name":"fhd"`, "1080p"},
+		{`"resolution":"unpriced"`, ""},
+		{`"size":"0x720"`, ""},
+		{`"size":"1280x720","resolution":"1080p"`, ""},
+	} {
+		t.Run(tc.fields, func(t *testing.T) {
+			info, err := ParseOpenAIVideoRequest("application/json", []byte(`{"model":"fixture-video","seconds":5,`+tc.fields+`}`))
+			if tc.tier == "" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.tier, info.Resolution)
+		})
+	}
+}
+
 func TestOpenAIVideoRejectsAmbiguousModerationJSON(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

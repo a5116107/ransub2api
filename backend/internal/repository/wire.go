@@ -84,6 +84,7 @@ var ProviderSet = wire.NewSet(
 	NewTeamRepository,
 	NewSubsiteRepository,
 	NewAPIKeyRepository,
+	NewVideoPrechargeRepository,
 	NewGroupRepository,
 	NewGroupAntiDistillationCache,
 	NewAdminGroupRepository,
