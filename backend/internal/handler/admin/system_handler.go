@@ -70,7 +70,10 @@ func NewSystemHandler(updateSvc systemUpdateService, lockSvc *service.SystemOper
 // GET /api/v1/admin/system/version
 func (h *SystemHandler) GetVersion(c *gin.Context) {
 	// No release lookup or install lock: recovery must work during a slow update.
-	response.Success(c, h.updateSvc.GetUpdateStatus())
+	response.Success(c, struct {
+		service.UpdateStatus
+		ManagedSite bool `json:"managed_site"`
+	}{h.updateSvc.GetUpdateStatus(), managedSite()})
 }
 
 // CheckUpdates checks for available updates

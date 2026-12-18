@@ -13,7 +13,14 @@ must not create nodes, change traffic, or imply production multi-node acceptance
 The existing GitHub-based online update procedure remains the deployment path.
 
 When `SUB2API_LB_SOCKET` is configured, legacy single-node update, rollback and
-restart actions are rejected to prevent racing the cluster controller.
+restart actions are rejected to prevent racing the cluster controller. The
+admin version endpoint reports `managed_site` from the same configuration,
+without contacting the controller or exposing its socket. The version menu links
+to `/admin/load-balancer` on managed sites, including a single node or stale
+routing observations. A missing field from an older server does not revoke an
+observed managed state. A standalone site keeps its existing update controls.
+A failed controller connection leaves the site managed. Repair the controller
+connection before starting an operation.
 
 The application proxies authenticated, audited admin requests to a local Unix
 socket. A separate systemd controller performs bounded SSH operations using a

@@ -4,6 +4,7 @@ import { defineComponent, h, onUnmounted } from 'vue'
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
+import { useSystemUpdateStore } from '@/stores/systemUpdate'
 import VersionBadge from '../VersionBadge.vue'
 import en from '@/i18n/locales/en/misc'
 import type { UpdateResult, UpdateStatus, VersionInfo } from '@/api/admin/system'
@@ -73,7 +74,8 @@ async function mountedPage() {
   })
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/a', component: page('PageA') }, { path: '/b', component: page('PageB') }]
+    routes: [{ path: '/a', component: page('PageA') }, { path: '/b', component: page('PageB') },
+      { path: '/admin/load-balancer', component: page('Cluster') }]
   })
   await router.push('/a')
   await router.isReady()
@@ -104,7 +106,7 @@ async function navigate(wrapper: VueWrapper, router: Router, path: string) {
   const oldBadge = wrapper.getComponent(VersionBadge).vm
   await router.push(path)
   await flushPromises()
-  expect(wrapper.getComponent(VersionBadge).vm).not.toBe(oldBadge)
+  expect(wrapper.getComponent(VersionBadge).vm === oldBadge).toBe(false)
   await openBadge(wrapper)
 }
 function posts(path: string) {
@@ -121,6 +123,26 @@ async function startRollback(wrapper: VueWrapper) {
 }
 
 describe('VersionBadge routed installation lifecycle', () => {
+  it('routes managed sites to the controller and never posts standalone operations', async () => {
+    status = { ...idle, managed_site: true }
+    const { wrapper, router } = await mountedPage()
+    const store = useSystemUpdateStore()
+    expect(wrapper.text()).not.toContain('Update Now')
+    expect(store.canMutate).toBe(false)
+    await store.run('update')
+    await store.run('rollback', '0.9.0')
+    status = { ...pending }
+    await store.reconcile()
+    expect(store.needRestart).toBe(true)
+    await store.restart()
+    expect(http.post).not.toHaveBeenCalled()
+    const link = wrapper.get('a[href="/admin/load-balancer"]')
+    expect(link.text()).toBe('Open load balancer')
+    await link.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/admin/load-balancer')
+  })
+
   it('recovers from an initial read failure without inventing an unknown installation', async () => {
     const normalGet = http.get.getMockImplementation()!
     let failStatus = true

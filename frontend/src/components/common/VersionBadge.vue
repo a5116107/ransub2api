@@ -114,8 +114,13 @@
                 </p>
               </div>
 
-              <!-- Read-only recovery takes precedence over all mutation controls. -->
-              <div v-if="!updateStore.ready || updateStore.running" class="space-y-2" role="status">
+              <div v-if="updateStore.managedSite" class="space-y-2">
+                <p class="text-sm text-gray-600 dark:text-dark-300">{{ t('version.managedSite') }}</p>
+                <RouterLink to="/admin/load-balancer" class="btn btn-secondary w-full" @click="closeDropdown">
+                  {{ t('version.openLoadBalancer') }}
+                </RouterLink>
+              </div>
+              <div v-else-if="!updateStore.ready || updateStore.running" class="space-y-2" role="status">
                 <p class="text-sm text-gray-600 dark:text-dark-300">
                   {{ !updateStore.ready ? t('version.checkingStatus') : rollingBack ? t('version.rollingBack') : t('version.updating') }}
                 </p>
@@ -644,6 +649,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { storeToRefs } from 'pinia'
+import { RouterLink } from 'vue-router'
 import { useSystemUpdateStore } from '@/stores/systemUpdate'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'

@@ -19,6 +19,8 @@ export default {
 
   // Version Badge
   version: {
+    managedSite: '本站由控制器管理。请前往负载均衡面板查看节点和升级任务。',
+    openLoadBalancer: '打开负载均衡面板',
     checkingStatus: '正在核对安装状态…',
     checkStatus: '核对状态',
     pendingRestart: '服务待重启',

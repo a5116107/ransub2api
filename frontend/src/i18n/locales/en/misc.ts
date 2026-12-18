@@ -19,6 +19,8 @@ export default {
 
   // Version Badge
   version: {
+    managedSite: 'This site is managed by a controller. Check nodes and upgrade tasks in the load balancer panel.',
+    openLoadBalancer: 'Open load balancer',
     checkingStatus: 'Checking installation status...',
     checkStatus: 'Check status',
     pendingRestart: 'Service restart required',

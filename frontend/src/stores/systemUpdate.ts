@@ -31,6 +31,7 @@ export const useSystemUpdateStore = defineStore('systemUpdate', () => {
   const operation = ref<Operation | null>(null)
   const error = ref('')
   const ready = ref(false)
+  const managedSite = ref(false)
   const checking = ref(false)
   const localPending = ref(false)
   const restartState = ref<RestartState>('idle')
@@ -59,7 +60,7 @@ export const useSystemUpdateStore = defineStore('systemUpdate', () => {
     } catch { /* Recovery still works through the read-only status endpoint. */ }
   }
 
-  const canMutate = computed(() => ready.value && phase.value === 'idle' && !localPending.value)
+  const canMutate = computed(() => ready.value && !managedSite.value && phase.value === 'idle' && !localPending.value)
   const needRestart = computed(() => phase.value === 'restart_required')
   const running = computed(() => phase.value === 'running')
 
@@ -74,6 +75,7 @@ export const useSystemUpdateStore = defineStore('systemUpdate', () => {
         receivedStatus = true
         // A read begun before a POST or its completion cannot erase newer state.
         if (startedAt !== revision || localPending.value) return
+        if (typeof status.managed_site === 'boolean') managedSite.value = status.managed_site
         const known = typeof status.in_progress === 'boolean' && typeof status.restart_required === 'boolean'
         if (!known) return // Legacy response: absence is not false.
         if (status.restart_required) {
@@ -135,7 +137,7 @@ export const useSystemUpdateStore = defineStore('systemUpdate', () => {
   }
 
   async function restart() {
-    if (!needRestart.value || ['requesting', 'accepted', 'unknown'].includes(restartState.value)) return
+    if (managedSite.value || !needRestart.value || ['requesting', 'accepted', 'unknown'].includes(restartState.value)) return
     revision++
     restartState.value = 'requesting'
     restartError.value = ''
@@ -153,7 +155,7 @@ export const useSystemUpdateStore = defineStore('systemUpdate', () => {
   }
 
   return {
-    phase, operation, error, ready, checking, localPending, restartState, restartError,
+    phase, operation, error, ready, managedSite, checking, localPending, restartState, restartError,
     canMutate, needRestart, running, reconcile, run, restart
   }
 })

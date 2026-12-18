@@ -30,6 +30,7 @@ export interface UpdateStatus {
   operation?: 'update' | 'rollback' | ''
   in_progress?: boolean
   restart_required?: boolean
+  managed_site?: boolean
 }
 
 export async function getVersion(): Promise<UpdateStatus> {
