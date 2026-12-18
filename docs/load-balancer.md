@@ -19,7 +19,12 @@ The application proxies authenticated, audited admin requests to a local Unix
 socket. A separate systemd controller performs bounded SSH operations using a
 root-owned inventory. Application or browser restarts do not stop a controller
 task. Controller restarts mark unfinished tasks **interrupted**; operators must
-reconcile the nodes then use the read-only task reconciliation action after all targets are healthy, ready, and no remote mutation lock is held. Until that succeeds, new mutations are blocked. No uncertain command is replayed.
+inspect the nodes before using the reconciliation action on the Tasks tab.
+Reconciliation checks live node health and mutation locks. For managed ingress
+it may resume a node and restore its routes. Migration verification can refresh
+guard manifests. Keep other maintenance paused until reconciliation succeeds.
+A repeated request for the same resolved task returns its saved receipt without
+contacting nodes again. A new pending mutation supersedes any older receipt.
 
 ## Installation
 
@@ -167,8 +172,10 @@ standalone resume as well as upgrades, and survives controller restart.
 the marker/signal mutation may already have happened. No automatic retry or
 compensating mutation is issued before reconciliation. Pending mutation intent
 blocks new tasks independently of receipt state and any older reconciliation
-timestamp. Admission and restart checks inspect all receipts, while the UI still
-shows only the latest 100. Cleanup remains nonterminal between SSH commands, and
+timestamp. Admission and restart checks inspect all receipts. The panel reserves
+space for unresolved tasks within its 100 entries and fills the remaining slots
+with recent history. A running task must reach a terminal state before it can
+be reconciled. Cleanup remains nonterminal between SSH commands, and
 reconciliation refuses live nonterminal tasks or an observed active/unknown
 remote mutation lock. ID-based receipt lookup still finds older pending work.
 

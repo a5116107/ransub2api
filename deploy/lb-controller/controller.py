@@ -10,6 +10,7 @@ import hashlib
 import fcntl
 from http.server import BaseHTTPRequestHandler
 import ipaddress
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,12 @@ import node as worker
 
 TERMINAL = {'complete', 'failed', 'cancelled', 'interrupted'}
 UNKNOWN_RESULTS = {'node_command_result_unknown', 'node_transport_failed', 'invalid_node_response', 'TimeoutExpired', 'traffic_state_unconfirmed'}
+
+
+def needs_reconciliation(task):
+    return 'pending_mutation' in task or (
+        (task['state'] == 'interrupted' or task.get('recovery') == 'manual_recovery_required')
+        and not task.get('reconciled_at'))
 
 
 def inventory(path):
@@ -129,6 +136,8 @@ class Controller:
         self.release_cache = {}
         self.edges = list(cfg.get('ingress_nodes', self.nodes))
         self.bundle = self.bundle_info()
+        # Only the panel uses this index. Admission always checks durable receipts.
+        self.recovery_ids = {}
         for t in self.tasks(limit=None):
             if t['state'] == 'restarting_controller':
                 t['state'] = 'complete' if self.bundle.get('commit') == t.get('target_commit') else 'failed'
@@ -142,6 +151,8 @@ class Controller:
                 if 'pending_mutation' in t:
                     t['recovery'] = 'manual_recovery_required'
                 self.save(t)
+            elif needs_reconciliation(t):
+                self.recovery_ids[t['id']] = None
 
     @staticmethod
     def bundle_info():
@@ -336,6 +347,12 @@ class Controller:
             rows = self.db.execute(query if limit is None else query+' LIMIT ?', () if limit is None else (limit,))
             return [json.loads(r[0]) for r in rows]
 
+    def panel_tasks(self, limit=100):
+        # Called under the state lock. Do not scan the full journal on every poll.
+        pinned = [self.task(i) for i in islice(self.recovery_ids, limit)]
+        recent = self.tasks(limit=limit)
+        return (pinned + [t for t in recent if t['id'] not in self.recovery_ids])[:limit]
+
     def task(self, task_id):
         with self.lock:
             row = self.db.execute('SELECT payload FROM tasks WHERE id=?', (task_id,)).fetchone()
@@ -350,6 +367,10 @@ class Controller:
                 task['cancel_requested'] = task.get('cancel_requested', False) or saved.get('cancel_requested', False)
             self.db.execute('UPDATE tasks SET payload=? WHERE id=?', (json.dumps(task), task['id']))
             self.db.commit()
+            if needs_reconciliation(task):
+                self.recovery_ids[task['id']] = None
+            else:
+                self.recovery_ids.pop(task['id'], None)
 
     def remote(self, node_id, action, args=None):
         n = self.nodes[node_id]
@@ -434,7 +455,7 @@ class Controller:
             for n in self.cfg['nodes']:
                 sample = self.cache.get(n['id'], {})
                 rows.append({k: n[k] for k in ('id', 'name', 'role', 'region') if k in n} | {'telemetry': sample, 'stale': time.time()-sample.get('sampled_at', 0)>60})
-            return {'configured': True, 'routing_enabled': self.routing_available(), 'worker_management': self.cfg.get('worker_transport')=='bundled' and bool(self.bundle), 'migration_write_enabled': self.cfg.get('migration_write_enabled') is True, 'controller_version': self.bundle.get('version'), 'managed_ingress': bool(self.routing_plan()), 'site_id': self.cfg['site_id'], 'drain_timeout_seconds': self.cfg.get('drain_timeout_seconds', 300), 'nodes': rows, 'tasks': self.tasks(), 'history': self.history, 'sample_interval_seconds': 15}
+            return {'configured': True, 'routing_enabled': self.routing_available(), 'worker_management': self.cfg.get('worker_transport')=='bundled' and bool(self.bundle), 'migration_write_enabled': self.cfg.get('migration_write_enabled') is True, 'controller_version': self.bundle.get('version'), 'managed_ingress': bool(self.routing_plan()), 'site_id': self.cfg['site_id'], 'drain_timeout_seconds': self.cfg.get('drain_timeout_seconds', 300), 'nodes': rows, 'tasks': self.panel_tasks(), 'history': self.history, 'sample_interval_seconds': 15}
 
     def monitor(self):
         while not self.shutdown.is_set():
@@ -494,7 +515,7 @@ class Controller:
             elif 'preview_id' in payload:
                 raise ValueError('unexpected_task_fields')
             tasks = self.tasks(limit=None)
-            if any('pending_mutation' in t or ((t['state'] == 'interrupted' or t.get('recovery') == 'manual_recovery_required') and not t.get('reconciled_at')) for t in tasks):
+            if any(needs_reconciliation(t) for t in tasks):
                 raise ValueError('interrupted_task_requires_reconciliation')
             if any(t['state'] not in TERMINAL for t in tasks):
                 raise ValueError('site_task_already_running')
@@ -597,10 +618,19 @@ class Controller:
     def _reconcile(self, task_id):
         with self.lock:
             task = self.task(task_id)
-            if task is None or task['state'] not in TERMINAL or (task['state'] != 'interrupted' and task.get('recovery') != 'manual_recovery_required' and 'pending_mutation' not in task):
+            if task is None or task['state'] not in TERMINAL:
+                raise ValueError('only_interrupted_tasks_can_be_reconciled')
+            if not needs_reconciliation(task):
+                if task.get('reconciled_at'):
+                    return task
                 raise ValueError('only_interrupted_tasks_can_be_reconciled')
         observations = {}
         uncertain = task.get('pending_mutation')
+        if uncertain:
+            # A recovery command replaces and then clears pending_mutation. Keep
+            # admission closed between commands, even after a crash or failure.
+            task.pop('reconciled_at', None)
+            task['recovery'] = 'manual_recovery_required'
         schema_only = task.get('schema_in_progress') or task['kind'] == 'schema_apply' or task.get('migration_upgrade_in_progress')
         for n in (self.nodes if schema_only else task['node_ids']):
             info = self.remote(n, 'snapshot')

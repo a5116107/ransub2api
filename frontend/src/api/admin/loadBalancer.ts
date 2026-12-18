@@ -82,6 +82,7 @@ export interface ClusterTask extends ClusterTaskInput {
   cancel_requested: boolean
   error?: string
   recovery?: string
+  pending_mutation?: { node_id: string; action: string }
   reconciled_at?: number
   created_at: number
   updated_at: number

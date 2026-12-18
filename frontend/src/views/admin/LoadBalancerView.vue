@@ -121,7 +121,7 @@
               <details class="mt-1"><summary>{{ t('loadBalancer.errorDetails') }}</summary><code>{{ task.error }}</code></details>
               <button class="btn btn-secondary mt-2" @click="continueSetup(task)">{{ t('loadBalancer.backToSetup') }}</button>
             </div>
-            <button v-if="(task.state === 'interrupted' || task.recovery === 'manual_recovery_required') && !task.reconciled_at" class="btn btn-secondary mt-3" :disabled="sending" @click="reconcile(task)">{{ t('loadBalancer.reconcile') }}</button>
+            <button v-if="needsReconciliation(task)" class="btn btn-secondary mt-3" :disabled="sending" @click="reconcile(task)">{{ t('loadBalancer.reconcile') }}</button>
             <button v-if="task.state === 'complete' && ['sync_workers', 'check_ingress', 'schema_preview', 'schema_apply'].includes(task.kind)" class="btn btn-secondary mt-2" @click="continueSetup(task)">{{ t('loadBalancer.continueSetup') }}</button>
             <p v-if="task.recovery" class="mt-2 text-sm">{{ t('loadBalancer.recovery') }}: {{ task.recovery }}</p>
             <ol class="mt-4 space-y-2 border-l-2 border-primary-200 pl-4 text-sm">
@@ -203,7 +203,11 @@ const activeDrain = computed(() => state.value?.tasks.find(task => task.drain_pr
 const confirmationSubmitted = ref(false)
 const terminal = new Set(['complete', 'failed', 'cancelled', 'interrupted'])
 const selectionInitialized = ref(false)
-const busy = computed(() => sending.value || !!error.value || !!state.value?.tasks.some(task => !terminal.has(task.state) || ((task.state === 'interrupted' || task.recovery === 'manual_recovery_required') && !task.reconciled_at)))
+function needsReconciliation(task: ClusterTask) {
+  return terminal.has(task.state) && (!!task.pending_mutation ||
+    (!task.reconciled_at && (task.state === 'interrupted' || task.recovery === 'manual_recovery_required')))
+}
+const busy = computed(() => sending.value || !!error.value || !!state.value?.tasks.some(task => !terminal.has(task.state) || needsReconciliation(task)))
 const readyCount = computed(() => state.value?.nodes.filter(n => !n.stale && n.telemetry.ready && !n.telemetry.maintenance).length || 0)
 const eligibleNodes = computed(() => state.value?.nodes.filter(isEligibleNode) || [])
 const canConfirm = computed(() => {

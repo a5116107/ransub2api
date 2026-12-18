@@ -19,7 +19,11 @@ class ControllerTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.cfg = {'site_id': 'demo', 'readiness_lb_confirmed': True, 'nodes': [{'id': 'a', 'role': 'full'}, {'id': 'b', 'role': 'gateway'}, {'id': 'c', 'role': 'gateway'}]}
         self.c = Controller(self.cfg, Path(self.tmp.name))
-        self.addCleanup(self.c.db.close)
+        self.addCleanup(lambda: self.c.db.close())
+
+    def restart_controller(self):
+        self.c.db.close()
+        self.c = Controller(self.cfg, Path(self.tmp.name))
 
     def submit(self, **overrides):
         p = {'id': str(uuid.uuid4()), 'kind': 'drain', 'node_ids': ['b'], **overrides}
@@ -59,12 +63,9 @@ class ControllerTests(unittest.TestCase):
 
     def test_restart_marks_work_interrupted_and_never_replays_install(self):
         task = self.submit()
-        self.c.db.close()
-        self._cleanups.pop()
-        other = Controller(self.cfg, Path(self.tmp.name))
-        self.addCleanup(other.db.close)
-        self.assertEqual(other.tasks()[0]['state'], 'interrupted')
-        self.assertEqual(other.tasks()[0]['id'], task['id'])
+        self.restart_controller()
+        self.assertEqual(self.c.tasks()[0]['state'], 'interrupted')
+        self.assertEqual(self.c.tasks()[0]['id'], task['id'])
 
     def test_failed_install_recovers_current_node_and_stops_rest(self):
         task = self.submit(kind='upgrade', node_ids=['b', 'c'], version='2.3.4')
@@ -214,6 +215,10 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(reconciled['schema_plan']['pending'], [])
         self.assertEqual(events.count(('a','schema_apply')), 1)
         self.assertEqual([n for n, a in events[before_reconcile:] if a == 'schema_verify'], ['a','b','c'])
+        # A client retry after a lost response must not refresh guards a second time.
+        after_reconcile = len(events)
+        self.assertEqual(self.c.reconcile(task['id']), reconciled)
+        self.assertEqual(len(events), after_reconcile)
         self.assertEqual(self.submit()['state'], 'queued')
 
     def test_pending_schema_plan_is_revalidated_before_first_drain(self):
@@ -640,22 +645,67 @@ class ControllerTests(unittest.TestCase):
             self.c.db.execute('INSERT INTO tasks VALUES(?,?,?)', (receipt['id'], 'fixture', json.dumps(receipt)))
         self.c.db.commit()
         self.assertNotIn(task['id'], [t['id'] for t in self.c.tasks()])
+        visible = self.c.state()['tasks']
+        self.assertEqual(len(visible), 100)
+        self.assertEqual(visible[0]['id'], task['id'])
+        self.assertEqual(visible[1]['id'], receipt['id'])
+        self.assertEqual(len({t['id'] for t in visible}), 100)
         with self.assertRaisesRegex(ValueError, 'requires_reconciliation'):
             self.submit()
-        self.c.db.close()
-        self._cleanups.pop()
-        self.c = Controller(self.cfg, Path(self.tmp.name))
-        self.addCleanup(self.c.db.close)
+        self.restart_controller()
         saved = self.c.task(task['id'])
         self.assertEqual(saved['state'], 'interrupted')
         self.assertEqual(saved['pending_mutation']['action'], 'cleanup')
+        self.assertEqual(self.c.state()['tasks'][0]['id'], task['id'])
         with self.assertRaisesRegex(ValueError, 'requires_reconciliation'):
             self.submit()
         self.assertEqual(self.submit(id=task['id'], kind='upgrade', version='2.3.4')['id'], task['id'])
         self.c.remote = lambda *args: {'health': True, 'ready': True, 'maintenance': False, 'mutation_in_progress': False}
         self.c.reconcile(task['id'])
         self.assertNotIn('pending_mutation', self.c.task(task['id']))
+        self.assertNotIn(task['id'], [t['id'] for t in self.c.state()['tasks']])
         self.assertTrue(self.submit()['id'])
+
+    def test_reconciliation_retry_returns_receipt_without_changing_routes_again(self):
+        task = self.submit()
+        task['state'] = 'interrupted'
+        self.c.save(task)
+        observed = {'health': True, 'ready': True, 'maintenance': False, 'mutation_in_progress': False}
+        with patch.object(self.c, 'routing_plan', return_value={'a': 'plan'}), \
+             patch.object(self.c, 'remote', return_value=observed) as remote, \
+             patch.object(self.c, 'change_routes') as change:
+            first = self.c.reconcile(task['id'])
+            self.submit(kind='resume')
+            second = self.c.reconcile(task['id'])
+            change.assert_called_once_with(first, 'b', False)
+            remote.assert_called_once_with('b', 'snapshot')
+            self.assertEqual(second, first)
+
+    def test_pending_after_old_receipt_stays_blocked_between_recovery_steps(self):
+        task = self.submit(kind='resume')
+        task.update(state='complete', reconciled_at=1, pending_mutation={'node_id':'b', 'action':'resume'})
+        self.c.save(task)
+        observed = {'health':True, 'ready':True, 'maintenance':False, 'mutation_in_progress':False}
+        def recover(current, target, withdraw):
+            self.c.mutate(current, target, 'route_on')
+            with self.assertRaisesRegex(ValueError, 'requires_reconciliation'):
+                self.submit(kind='resume')
+            raise RuntimeError('ingress_configuration_changed')
+        with patch.object(self.c, 'routing_plan', return_value={'a': 'plan'}), \
+             patch.object(self.c, 'remote', return_value=observed), \
+             patch.object(self.c, 'change_routes', side_effect=recover):
+            with self.assertRaisesRegex(RuntimeError, 'ingress_configuration_changed'):
+                self.c.reconcile(task['id'])
+        saved = self.c.task(task['id'])
+        self.assertNotIn('reconciled_at', saved)
+        self.assertNotIn('pending_mutation', saved)
+        self.restart_controller()
+        self.assertEqual(self.c.state()['tasks'][0]['id'], task['id'])
+        with self.assertRaisesRegex(ValueError, 'requires_reconciliation'):
+            self.submit(kind='resume')
+        with patch.object(self.c, 'remote', return_value=observed):
+            self.assertTrue(self.c.reconcile(task['id'])['reconciled_at'])
+        self.assertTrue(self.submit(kind='resume')['id'])
 
     def upgrade_fixture(self, kind='upgrade', node_ids=None, **options):
         if kind in ('upgrade','force_upgrade') and options.get('apply_migrations'):

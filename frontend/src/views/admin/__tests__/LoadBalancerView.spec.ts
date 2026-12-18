@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LoadBalancerView from '../LoadBalancerView.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
-import { getClusterState, getClusterReleases, createClusterTask, decideClusterDrain } from '@/api/admin/loadBalancer'
+import { getClusterState, getClusterReleases, createClusterTask, decideClusterDrain, reconcileClusterTask } from '@/api/admin/loadBalancer'
 import type { ClusterState } from '@/api/admin/loadBalancer'
 vi.mock('vue-i18n', async (original) => ({ ...await original<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 41, role: 'admin' } }) }))
@@ -156,6 +156,31 @@ describe('site load balancer', () => {
     expect(original.apply_migrations).toBe(true)
     await button(page, 'loadBalancer.confirm').trigger('click'); await flushPromises()
     expect(createClusterTask).toHaveBeenNthCalledWith(2, original)
+  })
+  it('keeps a new pending mutation actionable despite a previous reconciliation', async () => {
+    const pending = { node_id: 'b', action: 'cleanup' }
+    const task = { id: 'old', kind: 'upgrade' as const, node_ids: ['b'], state: 'complete',
+      cancel_requested: false, created_at: 1, updated_at: 3, reconciled_at: 2, steps: [] }
+    vi.mocked(getClusterState).mockResolvedValue({ ...data(), tasks: [{ ...task, pending_mutation: pending }] })
+    const page = await render()
+    await button(page, 'loadBalancer.tabs.routing').trigger('click')
+    expect(button(page, 'loadBalancer.drain').attributes('disabled')).toBeDefined()
+    await button(page, 'loadBalancer.tabs.tasks').trigger('click')
+    vi.mocked(getClusterState).mockResolvedValue({ ...data(), tasks: [{ ...task, reconciled_at: 4 }] })
+    await button(page, 'loadBalancer.reconcile').trigger('click')
+    await flushPromises()
+    expect(reconcileClusterTask).toHaveBeenCalledWith('old')
+    expect(page.text()).not.toContain('loadBalancer.reconcile')
+    await button(page, 'loadBalancer.tabs.routing').trigger('click')
+    expect(button(page, 'loadBalancer.drain').attributes('disabled')).toBeUndefined()
+  })
+  it('offers no reconciliation during live cleanup even with a manual recovery marker', async () => {
+    const task = { id: 'live', kind: 'upgrade' as const, node_ids: ['b'], state: 'cleaning',
+      recovery: 'manual_recovery_required', cancel_requested: false, created_at: 1, updated_at: 3, steps: [] }
+    vi.mocked(getClusterState).mockResolvedValue({ ...data(), tasks: [task] })
+    const page = await render()
+    await button(page, 'loadBalancer.tabs.tasks').trigger('click')
+    expect(page.text()).not.toContain('loadBalancer.reconcile')
   })
   it('shows live drain progress and lets an operator continue the timed-out task', async () => {
     const state = data()
