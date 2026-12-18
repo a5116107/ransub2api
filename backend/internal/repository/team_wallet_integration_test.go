@@ -218,7 +218,11 @@ func TestTeamWalletDepositPreviewHTTP(t *testing.T) {
 
 // Trigger changes at the first wait poll, after the original transaction has
 // ended. Avoid relying on scheduler timing or sleeps to order the two writers.
-type depositPollHook struct{ onPoll func() }
+type depositPollHook struct {
+	attempts          int
+	onPoll, afterPoll func()
+	loseReply         bool
+}
 
 func (*depositPollHook) DialHook(next redis.DialHook) redis.DialHook { return next }
 func (*depositPollHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
@@ -226,12 +230,27 @@ func (*depositPollHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redi
 }
 func (h *depositPollHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
-		if cmd.Name() == "zcount" && h.onPoll != nil {
-			fn := h.onPoll
-			h.onPoll = nil
-			fn()
+		// The first script runs under the original transaction. The next
+		// acquisition is the first poll. Count EVALSHA only, not NOSCRIPT fallback.
+		if cmd.Name() != "evalsha" || len(cmd.Args()) <= 4 || !strings.Contains(fmt.Sprint(cmd.Args()[4]), "billing:transfer:") {
+			return next(ctx, cmd)
 		}
-		return next(ctx, cmd)
+		h.attempts++
+		if h.attempts != 2 || h.onPoll == nil {
+			return next(ctx, cmd)
+		}
+		h.onPoll()
+		h.onPoll = nil
+		err := next(ctx, cmd)
+		if h.afterPoll != nil {
+			h.afterPoll()
+			h.afterPoll = nil
+		}
+		if h.loseReply && err == nil {
+			h.loseReply = false
+			return fmt.Errorf("test lost deposit reply")
+		}
+		return err
 	}
 }
 
@@ -272,6 +291,7 @@ func TestTeamWalletWaitForSettlement(t *testing.T) {
 	req := service.TeamWalletTransfer{Amount: "11", WaitForSettlement: true, RefID: "pending"}
 	transfer := func(c context.Context, want error) {
 		t.Helper()
+		hook.attempts = 0
 		_, err := f.teams.TransferWallet(c, actor, f.TeamID, req)
 		require.ErrorIs(t, err, want)
 	}
@@ -309,14 +329,42 @@ func TestTeamWalletWaitForSettlement(t *testing.T) {
 	start := time.Now()
 	transfer(ctx, service.ErrTeamUnsettledPersonalBilling)
 	require.GreaterOrEqual(t, time.Since(start), 5*time.Second)
+	key := fmt.Sprintf("billing:transfer:{%d}", uid)
 	hook.onPoll = release
+	hook.loseReply = true
+	transfer(ctx, service.ErrServiceUnavailable)
+	require.ErrorIs(t, f.Redis.Get(ctx, key).Err(), redis.Nil)
+	reserve()
+	hook.onPoll = release
+	hook.afterPoll = func() {
+		require.NoError(t, f.Redis.Set(ctx, key, "successor", time.Minute).Err())
+	}
+	transfer(ctx, service.ErrTeamUnsettledPersonalBilling)
+	require.Equal(t, "successor", f.Redis.Get(ctx, key).Val())
+	require.NoError(t, f.Redis.Del(ctx, key).Err())
+	reserve()
+	hook.onPoll = release
+	c, cancel = context.WithCancel(ctx)
+	hook.afterPoll = cancel
+	transfer(c, context.Canceled)
+	cancel()
+	reserve()
+	hook.attempts = 0
+	hook.onPoll = release
+	hook.afterPoll = func() {
+		allowed, _, err := cache.ReserveInflightBalance(ctx, uid, "arriving", 1, 10, time.Minute)
+		require.NoError(t, err)
+		require.False(t, allowed, "a fresh request overtook a deposit after the final poll")
+	}
 	path := fmt.Sprintf("/%d/wallet/deposit", f.TeamID)
 	body := fmt.Sprintf(`{"amount":4,"password":%q,"ref_id":"pending","wait_for_settlement":true}`, password)
 	require.NotContains(t, f.call(owner, "POST", path, body, 200), "idempotent_replay")
 	require.Nil(t, hook.onPoll)
 	reserve()
+	hook.attempts = 0
 	hook.onPoll = func() { t.Fatal("committed replay should not wait") }
 	require.Contains(t, f.call(owner, "POST", path, body, 200), `"idempotent_replay":true`)
+	require.Zero(t, hook.attempts)
 	release()
 	var ok bool
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=6 AND t.balance=4 AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id)=1 FROM users u,teams t WHERE u.id=$1 AND t.id=$2`, uid, f.TeamID).Scan(&ok))

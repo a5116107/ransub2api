@@ -23,31 +23,36 @@ var errDepositInflight = errors.New("personal requests in flight")
 var acquireDepositFence = redis.NewScript(`
  if redis.call('ZCOUNT', KEYS[1], '('..ARGV[1], '+inf') > 0 then return -1 end
  if redis.call('SET', KEYS[2], ARGV[2], 'NX', 'PX', ARGV[3]) then return 1 end
+ if redis.call('GET', KEYS[2]) == ARGV[2] then return 1 end
  return 0`)
 var releaseDepositFence = redis.NewScript(`
  if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
  return 0`)
 
-func (r *teamRepository) fenceTeamDeposit(ctx context.Context, uid int64) (func(), error) {
+func (r *teamRepository) fenceTeamDeposit(ctx context.Context, uid int64) (string, error) {
 	zkey, _ := billingInflightKeys(uid)
 	key, token := billingTransferKey(uid), uuid.NewString()
 	ok, err := acquireDepositFence.Run(ctx, r.rdb, []string{zkey, key}, time.Now().UnixMilli(), token, (30 * time.Second).Milliseconds()).Int()
 	if err != nil {
-		return nil, service.ErrServiceUnavailable.WithCause(err)
+		// Redis may have set the key before its reply was lost.
+		r.releaseTeamDeposit(uid, token)
+		return "", service.ErrServiceUnavailable.WithCause(err)
 	}
 	if ok == -1 {
-		return nil, service.ErrTeamUnsettledPersonalBilling.WithCause(errDepositInflight)
+		return "", service.ErrTeamUnsettledPersonalBilling.WithCause(errDepositInflight)
 	}
 	if ok != 1 {
-		return nil, service.ErrTeamUnsettledPersonalBilling
+		return "", service.ErrTeamUnsettledPersonalBilling
 	}
-	return func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := releaseDepositFence.Run(cleanup, r.rdb, []string{key}, token).Err(); err != nil {
-			slog.Error("release team deposit fence", "user_id", uid, "error", err)
-		}
-	}, nil
+	return token, nil
+}
+
+func (r *teamRepository) releaseTeamDeposit(uid int64, token string) {
+	cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := releaseDepositFence.Run(cleanup, r.rdb, []string{billingTransferKey(uid)}, token).Err(); err != nil {
+		slog.Error("release team deposit fence", "user_id", uid, "error", err)
+	}
 }
 
 type teamDepositFunds struct {
@@ -221,19 +226,21 @@ func (r *teamRepository) TransferWallet(ctx context.Context, actor *service.User
 	// reference once, including when the client did not supply its own ID.
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	result, err := r.transferWalletOnce(ctx, actor, teamID, q, amount)
+	result, err := r.transferWalletOnce(ctx, actor, teamID, q, amount, "")
 	if !q.WaitForSettlement || !errors.Is(err, errDepositInflight) {
 		return result, err
 	}
-	if err = r.waitForPersonalRequests(ctx, actor.ID); err != nil {
+	token, err := r.waitForPersonalRequests(ctx, actor.ID)
+	if err != nil {
 		return nil, err
 	}
-	// A new request may win the fence after the last poll. Never loop on a
-	// failed retry or run a transfer in the background after cancellation.
-	return r.transferWalletOnce(ctx, actor, teamID, q, amount)
+	defer r.releaseTeamDeposit(actor.ID, token)
+	return r.transferWalletOnce(ctx, actor, teamID, q, amount, token)
 }
 
-func (r *teamRepository) waitForPersonalRequests(ctx context.Context, uid int64) error {
+// Claim the fence atomically with the first observation of zero live requests.
+// Other requests can still reserve while the previous ones are settling.
+func (r *teamRepository) waitForPersonalRequests(ctx context.Context, uid int64) (string, error) {
 	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(150 * time.Millisecond)
@@ -242,22 +249,25 @@ func (r *teamRepository) waitForPersonalRequests(ctx context.Context, uid int64)
 		select {
 		case <-wait.Done():
 		case <-ticker.C:
-			n, err := r.activePersonalRequests(wait, uid)
+			token, err := r.fenceTeamDeposit(wait, uid)
 			if wait.Err() == nil {
-				if err != nil || n == 0 {
-					return err
+				if errors.Is(err, errDepositInflight) {
+					continue
 				}
-				continue
+				return token, err
+			}
+			if err == nil {
+				r.releaseTeamDeposit(uid, token)
 			}
 		}
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
-		return service.ErrTeamUnsettledPersonalBilling
+		return "", service.ErrTeamUnsettledPersonalBilling
 	}
 }
 
-func (r *teamRepository) transferWalletOnce(ctx context.Context, actor *service.User, teamID int64, q service.TeamWalletTransfer, amount decimal.Decimal) (*service.TeamWalletTransferResult, error) {
+func (r *teamRepository) transferWalletOnce(ctx context.Context, actor *service.User, teamID int64, q service.TeamWalletTransfer, amount decimal.Decimal, heldToken string) (*service.TeamWalletTransferResult, error) {
 	tx, err := r.beginTeamsEnabled(ctx)
 	if err != nil {
 		return nil, err
@@ -298,11 +308,14 @@ func (r *teamRepository) transferWalletOnce(ctx context.Context, actor *service.
 				return nil, err
 			}
 		} else {
-			release, fenceErr := r.fenceTeamDeposit(ctx, uid)
-			if fenceErr == nil {
-				defer release()
-			} else if !q.WaitForSettlement || !errors.Is(fenceErr, errDepositInflight) {
-				return nil, fenceErr
+			var fenceErr error
+			if heldToken == "" {
+				heldToken, fenceErr = r.fenceTeamDeposit(ctx, uid)
+				if fenceErr == nil {
+					defer r.releaseTeamDeposit(uid, heldToken)
+				} else if !q.WaitForSettlement || !errors.Is(fenceErr, errDepositInflight) {
+					return nil, fenceErr
+				}
 			}
 			// Reject frozen funds, unverified charges and excessive amounts before
 			// waiting. Only the successful fence holder may reach the write below.
@@ -315,6 +328,13 @@ func (r *teamRepository) transferWalletOnce(ctx context.Context, actor *service.
 			}
 			if fenceErr != nil {
 				return nil, fenceErr
+			}
+			current, err := r.rdb.Get(ctx, billingTransferKey(uid)).Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				return nil, service.ErrServiceUnavailable.WithCause(err)
+			}
+			if current != heldToken {
+				return nil, service.ErrTeamUnsettledPersonalBilling
 			}
 		}
 		e.ActorUserID, e.Action, e.Note = uid, action, q.Note

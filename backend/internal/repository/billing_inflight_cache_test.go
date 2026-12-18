@@ -359,7 +359,7 @@ func TestTeamWalletInflightFence(t *testing.T) {
 	mr, cache, _ := newInflightTestEnv(t, true, 30)
 	r := &teamRepository{rdb: cache.rdb}
 	ctx := t.Context()
-	release, err := r.fenceTeamDeposit(ctx, 17)
+	token, err := r.fenceTeamDeposit(ctx, 17)
 	require.NoError(t, err)
 	reserve := func(want bool) {
 		t.Helper()
@@ -371,9 +371,9 @@ func TestTeamWalletInflightFence(t *testing.T) {
 	mr.FastForward(31 * time.Second)
 	next, err := r.fenceTeamDeposit(ctx, 17)
 	require.NoError(t, err)
-	release()
+	r.releaseTeamDeposit(17, token)
 	reserve(false)
-	next()
+	r.releaseTeamDeposit(17, next)
 	reserve(true)
 	_, err = r.fenceTeamDeposit(ctx, 17)
 	require.ErrorIs(t, err, service.ErrTeamUnsettledPersonalBilling)
