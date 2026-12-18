@@ -425,10 +425,11 @@ func TestTeamSensitiveAuditBodiesOmitted(t *testing.T) {
 
 func TestTeamReadAudit(t *testing.T) {
 	for path, action := range map[string]string{
-		"api-keys":      "teams.keys.read",
-		"wallet/ledger": "teams.wallet.ledger.read",
-		"usage/summary": "teams.usage.summary.read",
-		"usage/members": "teams.usage.members.read",
+		"api-keys":               "teams.keys.read",
+		"wallet/ledger":          "teams.wallet.ledger.read",
+		"wallet/deposit/preview": "teams.wallet.deposit.preview.read",
+		"usage/summary":          "teams.usage.summary.read",
+		"usage/members":          "teams.usage.members.read",
 	} {
 		t.Run(path, func(t *testing.T) {
 			repo := &auditCaptureRepository{}

@@ -16,10 +16,12 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+var errDepositInflight = errors.New("personal requests in flight")
+
 // Share the reservation hash slot and reject both directions of the race:
 // an existing reservation blocks the debit, and a debit blocks new reservations.
 var acquireDepositFence = redis.NewScript(`
- if redis.call('ZCOUNT', KEYS[1], '('..ARGV[1], '+inf') > 0 then return 0 end
+ if redis.call('ZCOUNT', KEYS[1], '('..ARGV[1], '+inf') > 0 then return -1 end
  if redis.call('SET', KEYS[2], ARGV[2], 'NX', 'PX', ARGV[3]) then return 1 end
  return 0`)
 var releaseDepositFence = redis.NewScript(`
@@ -33,6 +35,9 @@ func (r *teamRepository) fenceTeamDeposit(ctx context.Context, uid int64) (func(
 	if err != nil {
 		return nil, service.ErrServiceUnavailable.WithCause(err)
 	}
+	if ok == -1 {
+		return nil, service.ErrTeamUnsettledPersonalBilling.WithCause(errDepositInflight)
+	}
 	if ok != 1 {
 		return nil, service.ErrTeamUnsettledPersonalBilling
 	}
@@ -45,41 +50,119 @@ func (r *teamRepository) fenceTeamDeposit(ctx context.Context, uid int64) (func(
 	}, nil
 }
 
-// Only pending personal events still require a debit. Applied events have
-// already changed the balance or are covered by a pending settlement stripe.
-func checkTeamDeposit(ctx context.Context, tx *sql.Tx, uid, teamID int64, role string, amount decimal.Decimal) error {
+type teamDepositFunds struct {
+	balance, frozen, pending, limit decimal.Decimal
+	review                          int64
+	frozenMismatch                  bool
+}
+
+// Applied events have already changed the balance or are covered by a pending
+// stripe. An unreadable charge must never silently increase the transfer limit.
+func readTeamDepositFunds(ctx context.Context, tx *sql.Tx, uid, teamID int64, role string) (teamDepositFunds, error) {
+	var f teamDepositFunds
 	var status string
-	var debt, overpay, busy, covered bool
+	var teamBalance decimal.Decimal
 	err := tx.QueryRowContext(ctx, `WITH personal AS (
- SELECT e.state, e.payload->'command'->>'BalanceCost' AS cost FROM usage_billing_events e
+ SELECT e.state, CASE WHEN jsonb_typeof(e.payload->'command'->'BalanceCost')='number'
+ THEN (e.payload->'command'->>'BalanceCost')::numeric END AS cost FROM usage_billing_events e
  WHERE e.state IN ('pending','blocked') AND e.payload->'command'->>'UserID'=$1::bigint::text
  AND e.payload->'command'->>'team_id' IS NULL
  AND NOT EXISTS(SELECT 1 FROM api_keys k WHERE k.id=e.api_key_id AND k.team_id IS NOT NULL)
- ) SELECT t.status,t.balance<0,$3::numeric > -t.balance,
- u.frozen_balance<>0 OR EXISTS(SELECT 1 FROM personal_transfer_leases WHERE user_id=u.id)
- OR EXISTS(SELECT 1 FROM personal WHERE state='blocked' OR cost IS NULL),
- u.balance >= $3::numeric + COALESCE((SELECT sum(GREATEST(cost::numeric,0)) FROM personal WHERE state='pending'),0)
- + COALESCE((SELECT sum(amount) FROM auto_credit_ledger WHERE user_id=u.id AND status='pending'),0)
- + COALESCE((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=u.id),0)
- FROM users u JOIN teams t ON t.id=$2 WHERE u.id=$1`, uid, teamID, amount).Scan(&status, &debt, &overpay, &busy, &covered)
+ ), charges AS (
+ SELECT count(*) FILTER (WHERE state='blocked' OR cost IS NULL OR cost<0) AS review,
+ COALESCE(sum(cost) FILTER (WHERE state='pending' AND cost>=0),0) AS pending FROM personal
+ ) SELECT t.status,t.balance,u.balance,u.frozen_balance,
+ u.frozen_balance<>COALESCE((SELECT sum(hold_amount) FROM batch_image_money_holds WHERE user_id=u.id AND team_id IS NULL AND state='held'),0),
+ c.review+(SELECT count(*) FROM personal_transfer_leases WHERE user_id=u.id),
+ c.pending+COALESCE((SELECT sum(amount) FROM auto_credit_ledger WHERE user_id=u.id AND status='pending'),0)
+ +COALESCE((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=u.id),0)
+ FROM users u JOIN teams t ON t.id=$2 CROSS JOIN charges c WHERE u.id=$1`, uid, teamID).
+		Scan(&status, &teamBalance, &f.balance, &f.frozen, &f.frozenMismatch, &f.review, &f.pending)
 	if err != nil {
-		return err
+		return f, err
 	}
+	f.limit = decimal.NewFromInt(service.TeamMaxMonetaryAmount)
 	if status != "active" {
-		if status != "disabled" || role != "owner" || !debt {
-			return service.ErrTeamDisabled
+		if status != "disabled" || role != "owner" || !teamBalance.IsNegative() {
+			return f, service.ErrTeamDisabled
 		}
-		if overpay {
-			return service.ErrTeamInvalidAmount
-		}
+		f.limit = decimal.Min(f.limit, teamBalance.Neg())
 	}
-	if busy {
+	return f, nil
+}
+
+func (f teamDepositFunds) blocked() bool {
+	return f.review > 0 || f.frozenMismatch || !f.frozen.IsZero()
+}
+
+func (f teamDepositFunds) available() decimal.Decimal {
+	if f.blocked() {
+		return decimal.Zero
+	}
+	return decimal.Max(decimal.Zero, decimal.Min(f.limit, f.balance.Sub(f.pending))).Truncate(8)
+}
+
+func (f teamDepositFunds) check(amount decimal.Decimal) error {
+	if amount.GreaterThan(f.limit) {
+		return service.ErrTeamInvalidAmount
+	}
+	if f.blocked() {
 		return service.ErrTeamUnsettledPersonalBilling
 	}
-	if !covered {
+	if amount.GreaterThan(f.available()) {
 		return service.ErrTeamUserInsufficientFunds
 	}
 	return nil
+}
+
+func (r *teamRepository) activePersonalRequests(ctx context.Context, uid int64) (int64, error) {
+	zkey, _ := billingInflightKeys(uid)
+	n, err := r.rdb.ZCount(ctx, zkey, fmt.Sprintf("(%d", time.Now().UnixMilli()), "+inf").Result()
+	if err != nil {
+		return 0, service.ErrServiceUnavailable.WithCause(err)
+	}
+	return n, nil
+}
+
+func (r *teamRepository) PreviewTeamDeposit(ctx context.Context, uid, teamID int64) (*service.TeamDepositPreview, error) {
+	if uid <= 0 || teamID <= 0 {
+		return nil, service.ErrTeamInvalidInput
+	}
+	tx, err := r.begin(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	role, err := lockTeamManager(ctx, tx, uid, teamID)
+	if err != nil {
+		return nil, err
+	}
+	f, err := readTeamDepositFunds(ctx, tx, uid, teamID, role)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	active, err := r.activePersonalRequests(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	// Redis estimates are not guaranteed reservations. Recheck every debit at commit.
+	preview := &service.TeamDepositPreview{
+		Balance: json.Number(f.balance.StringFixed(8)), Frozen: json.Number(f.frozen.StringFixed(8)),
+		Pending: json.Number(f.pending.RoundCeil(8).StringFixed(8)), Reserved: "0.00000000",
+		Available: json.Number(f.available().StringFixed(8)), Active: active,
+		Review: f.review, FrozenMismatch: f.frozenMismatch,
+	}
+	if active > 0 {
+		if !f.blocked() {
+			preview.Waiting = active
+			preview.WaitingLimit = preview.Available
+		}
+		preview.Available = "0.00000000"
+	}
+	return preview, nil
 }
 
 func checkTeamWithdrawalLimit(ctx context.Context, tx *sql.Tx, uid, teamID int64, amount decimal.Decimal) error {
@@ -111,9 +194,47 @@ func (r *teamRepository) TransferWallet(ctx context.Context, actor *service.User
 	if err != nil {
 		return nil, err
 	}
-	// Bound the entire SQL operation well inside the Redis fence lifetime.
+	// Bound both attempts inside the Redis fence lifetime. Normalize the
+	// reference once, including when the client did not supply its own ID.
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	result, err := r.transferWalletOnce(ctx, actor, teamID, q, amount)
+	if !q.WaitForSettlement || !errors.Is(err, errDepositInflight) {
+		return result, err
+	}
+	if err = r.waitForPersonalRequests(ctx, actor.ID); err != nil {
+		return nil, err
+	}
+	// A new request may win the fence after the last poll. Never loop on a
+	// failed retry or run a transfer in the background after cancellation.
+	return r.transferWalletOnce(ctx, actor, teamID, q, amount)
+}
+
+func (r *teamRepository) waitForPersonalRequests(ctx context.Context, uid int64) error {
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-wait.Done():
+		case <-ticker.C:
+			n, err := r.activePersonalRequests(wait, uid)
+			if wait.Err() == nil {
+				if err != nil || n == 0 {
+					return err
+				}
+				continue
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return service.ErrTeamUnsettledPersonalBilling
+	}
+}
+
+func (r *teamRepository) transferWalletOnce(ctx context.Context, actor *service.User, teamID int64, q service.TeamWalletTransfer, amount decimal.Decimal) (*service.TeamWalletTransferResult, error) {
 	tx, err := r.beginTeamsEnabled(ctx)
 	if err != nil {
 		return nil, err
@@ -154,13 +275,23 @@ func (r *teamRepository) TransferWallet(ctx context.Context, actor *service.User
 				return nil, err
 			}
 		} else {
-			release, err := r.fenceTeamDeposit(ctx, uid)
+			release, fenceErr := r.fenceTeamDeposit(ctx, uid)
+			if fenceErr == nil {
+				defer release()
+			} else if !q.WaitForSettlement || !errors.Is(fenceErr, errDepositInflight) {
+				return nil, fenceErr
+			}
+			// Reject frozen funds, unverified charges and excessive amounts before
+			// waiting. Only the successful fence holder may reach the write below.
+			funds, err := readTeamDepositFunds(ctx, tx, uid, teamID, role)
 			if err != nil {
 				return nil, err
 			}
-			defer release()
-			if err = checkTeamDeposit(ctx, tx, uid, teamID, role, amount); err != nil {
+			if err = funds.check(amount); err != nil {
 				return nil, err
+			}
+			if fenceErr != nil {
+				return nil, fenceErr
 			}
 		}
 		e.ActorUserID, e.Action, e.Note = uid, action, q.Note

@@ -69,6 +69,7 @@ func RegisterUserRoutes(
 		teams.DELETE("/:id/api-keys/:key_id", panelRateLimiter.Heavy(), h.Team.DeleteKey)
 		teams.GET("/:id/usage/summary", panelRateLimiter.Heavy(), h.Team.Usage(false))
 		teams.GET("/:id/usage/members", panelRateLimiter.Heavy(), h.Team.Usage(true))
+		teams.GET("/:id/wallet/deposit/preview", panelRateLimiter.Heavy(), h.Team.DepositPreview)
 		teams.POST("/:id/wallet/deposit", panelRateLimiter.Heavy(), h.Team.WalletTransfer(false))
 		teams.POST("/:id/wallet/withdraw", panelRateLimiter.Heavy(), h.Team.WalletTransfer(true))
 		teams.GET("/:id/wallet/ledger", panelRateLimiter.Heavy(), h.Team.ListWalletLedger)

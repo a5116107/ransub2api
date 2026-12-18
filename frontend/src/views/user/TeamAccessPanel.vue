@@ -68,7 +68,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { availableTeamGroups, keyName, teamAmount, teamsAPI as api, validIssuedKey, type AccessPage, type Team, type TeamAccess, type TeamAccessInput, type TeamDecision, type TeamMember, type TeamVerification } from '@/api/teams'
+import { availableTeamGroups, keyName, teamAmount, teamAmountUnits, teamsAPI as api, validIssuedKey, type AccessPage, type Team, type TeamAccess, type TeamAccessInput, type TeamDecision, type TeamMember, type TeamVerification } from '@/api/teams'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 import TeamActionDialog from './TeamActionDialog.vue'
@@ -100,15 +100,11 @@ onBeforeUnmount(() => { active = false; issued.value = '' })
 const current = computed(() => teamAmount(props.self.quota_limit))
 const canQuota = computed(() => props.self.role !== 'owner' && current.value && current.value !== '0')
 const canKey = computed(() => props.self.role === 'member' && props.team.allow_member_key_creation === false)
-function units(value: string) {
-  const [whole, fraction = ''] = value.split('.')
-  return BigInt(whole + fraction.padEnd(8, '0'))
-}
 const payload = computed<TeamAccessInput | null>(() => {
   if (!reason.value) return null
   if (kind.value === 'quota' && canQuota.value && current.value) {
     const target = teamAmount(amount.value)
-    if (target && units(target) > units(current.value)) return { kind: 'quota', reason: reason.value, requested_quota: target }
+    if (target && teamAmountUnits(target) > teamAmountUnits(current.value)) return { kind: 'quota', reason: reason.value, requested_quota: target }
   }
   if (kind.value === 'key' && canKey.value && name.value && groups.value.some(g => g.id === group.value)) {
     return { kind: 'key', reason: reason.value, key_name: name.value, group_id: group.value }

@@ -131,6 +131,7 @@ var auditSensitiveReads = map[string]string{
 	"GET /api/v1/teams/:id/api-keys":                                          "teams.keys.read",
 	"GET /api/v1/teams/:id/usage/summary":                                     "teams.usage.summary.read",
 	"GET /api/v1/teams/:id/usage/members":                                     "teams.usage.members.read",
+	"GET /api/v1/teams/:id/wallet/deposit/preview":                            "teams.wallet.deposit.preview.read",
 	"GET /api/v1/teams/:id/wallet/ledger":                                     "teams.wallet.ledger.read",
 	"GET /api/v1/admin/account-ops/relogin/config":                            "admin.relogin.config.read",
 	"GET /api/v1/admin/ops/ai/actions":                                        "admin.ops.ai.actions.read",

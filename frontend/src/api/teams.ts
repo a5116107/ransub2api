@@ -78,6 +78,11 @@ export function teamAmount(value: unknown): string | null {
   return value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value
 }
 
+export function teamAmountUnits(value: string) {
+  const [whole, fraction = ''] = value.split('.')
+  return BigInt(whole + fraction.padEnd(8, '0'))
+}
+
 export function validBalance(value: unknown): value is string {
   return typeof value === 'string' && /^-?\d+(?:\.\d{1,8})?$/.test(value)
 }
@@ -85,6 +90,18 @@ export function validBalance(value: unknown): value is string {
 export interface TeamVerification {
   password: string
   verification?: { code: string }
+}
+interface DepositPreview {
+  balance: string
+  frozen_balance: string
+  pending_debits: string
+  reserved_amount: string
+  available: string
+  waiting_limit?: string
+  active_requests: number
+  waiting_requests: number
+  review_requests: number
+  frozen_mismatch: boolean
 }
 export interface WalletRequest {
   action: 'deposit' | 'withdraw'
@@ -276,13 +293,17 @@ export const teamsAPI = {
   async memberUsage(id: number, params: UsagePeriod) {
     return (await apiClient.get<{ items: MemberUsage[] }>(`${root}/${id}/usage/members`, { params, ...ledger })).data.items
   },
+  async depositPreview(id: number) {
+    return (await apiClient.get<DepositPreview>(`${root}/${id}/wallet/deposit/preview`, ledger)).data
+  },
   async walletEntries(id: number, page: number) {
     return (await apiClient.get<PaginatedResponse<WalletEntry>>(`${root}/${id}/wallet/ledger`, {
       ...ledger, params: { page, page_size: walletPageSize },
     })).data
   },
-  async transferFunds(id: number, { action, amount, ref_id }: WalletRequest, proof: TeamVerification) {
-    return (await apiClient.post<WalletReceipt>(`${root}/${id}/wallet/${action}`, { amount, ref_id, ...proof }, ledger)).data
+  async transferFunds(id: number, { action, amount, ref_id }: WalletRequest, proof: TeamVerification, wait = false) {
+    const settlement = action === 'deposit' && wait ? { wait_for_settlement: true } : {}
+    return (await apiClient.post<WalletReceipt>(`${root}/${id}/wallet/${action}`, { amount, ref_id, ...proof, ...settlement }, ledger)).data
   },
   async transferOwnership(id: number, target_user_id: number, proof: TeamVerification) {
     return (await apiClient.post<Team>(`${root}/${id}/transfer-ownership`, { target_user_id, ...proof }, ledger)).data

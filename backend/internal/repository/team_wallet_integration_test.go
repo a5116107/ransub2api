@@ -50,6 +50,8 @@ func TestTeamWalletTransferHTTP(t *testing.T) {
 	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
 	f.call(owner, "POST", base+"deposit", `{"amount":1,"password":"wrong"}`, 401)
 	f.call(owner, "POST", base+"deposit", `{"amount":1,"withdraw":true}`, 400)
+	f.call(owner, "POST", base+"withdraw", fmt.Sprintf(`{"amount":1,"password":%q,"wait_for_settlement":true}`, password), 400)
+	f.call(owner, "POST", base+"deposit", `{"amount":1,"password":"wrong","wait_for_settlement":true}`, 401)
 	for _, bad := range []string{"0", "-1", "1.000000001", "1e-9", "1e10", "1000000000.00000001", "null"} {
 		require.Contains(t, send(owner, "deposit", bad, "bad", 400), "TEAM_INVALID_AMOUNT")
 	}
@@ -114,6 +116,170 @@ func TestTeamWalletTransferHTTP(t *testing.T) {
 	send(owner, "deposit", "1", "disabled-new", 403)
 }
 
+func TestTeamWalletDepositPreviewHTTP(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	settings := repository.NewSettingRepository(f.Client)
+	peerID := f.newUser("depositor@fixture.example")
+	f.exec(`UPDATE users SET balance=10.00000001 WHERE id=$1`, f.UserID)
+	f.exec(`UPDATE users SET balance=7.12345678 WHERE id=$1`, peerID)
+	f.exec(`UPDATE teams SET balance=0 WHERE id=$1`, f.TeamID)
+	owner, peer := f.token(f.UserID), f.token(peerID)
+	path := fmt.Sprintf("/%d/wallet/deposit/preview", f.TeamID)
+	get := func(actor string, status int) string { t.Helper(); return f.call(actor, "GET", path, "", status) }
+	get("", 401)
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "false"))
+	require.Contains(t, get(owner, 403), "TEAMS_DISABLED")
+	require.NoError(t, settings.Set(ctx, "teams_enabled", "true"))
+	get(peer, 404)
+	f.exec(`INSERT INTO team_members(team_id,user_id) VALUES($1,$2)`, f.TeamID, peerID)
+	get(peer, 403)
+	f.exec(`UPDATE team_members SET role='admin' WHERE team_id=$1 AND user_id=$2`, f.TeamID, peerID)
+	require.Contains(t, get(peer, 200), `"available":7.12345678`)
+	f.exec(`INSERT INTO billing_balance_pending(user_id,stripe,amount_usd,event_count) VALUES($1,0,1,1)`, f.UserID)
+	f.exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
+ SELECT request_id,key_id,'test',1,jsonb_build_object('command',jsonb_build_object('UserID',$1::bigint,'BalanceCost',2)),now()
+ FROM (VALUES ('personal',-1),('team',$2::bigint)) AS e(request_id,key_id)`, f.UserID, f.KeyID)
+	data := get(owner, 200)
+	require.Contains(t, data, `"pending_debits":3.00000000`)
+	require.Contains(t, data, `"available":7.00000001`)
+	require.NotContains(t, data, `"team_balance"`)
+	require.NotContains(t, data, "7.12345678")
+	f.exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
+ VALUES ('fraction',-1,'test',1,jsonb_build_object('command',jsonb_build_object('UserID',$1::bigint,'BalanceCost',0.000000001)),now())`, f.UserID)
+	data = get(owner, 200)
+	require.Contains(t, data, `"pending_debits":3.00000001`)
+	require.Contains(t, data, `"available":7.00000000`)
+	actor, err := repository.NewUserRepository(f.Client, f.DB).GetByID(ctx, f.UserID)
+	require.NoError(t, err)
+	_, err = f.teams.TransferWallet(ctx, actor, f.TeamID, service.TeamWalletTransfer{Amount: "7.00000001"})
+	require.ErrorIs(t, err, service.ErrTeamUserInsufficientFunds)
+	f.exec(`UPDATE teams SET status='disabled',balance=-0.12345678 WHERE id=$1`, f.TeamID)
+	get(peer, 403)
+	require.Contains(t, get(owner, 200), `"available":0.12345678`)
+	f.exec(`UPDATE teams SET status='active',balance=0 WHERE id=$1`, f.TeamID)
+	f.exec(`UPDATE users SET frozen_balance=1 WHERE id=$1`, f.UserID)
+	data = get(owner, 200)
+	require.Contains(t, data, `"available":0.00000000`)
+	require.Contains(t, data, `"frozen_mismatch":true`)
+	f.exec(`UPDATE users SET frozen_balance=0 WHERE id=$1`, f.UserID)
+	f.exec(`INSERT INTO personal_transfer_leases(id,user_id) VALUES('unconfirmed',$1)`, f.UserID)
+	data = get(owner, 200)
+	require.Contains(t, data, `"review_requests":1`)
+	require.Contains(t, data, `"available":0.00000000`)
+	f.exec(`DELETE FROM personal_transfer_leases WHERE user_id=$1`, f.UserID)
+	var unchanged bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=10.00000001 AND t.balance=0 AND NOT EXISTS(SELECT 1 FROM team_wallet_ledger WHERE team_id=t.id) FROM users u,teams t WHERE u.id=$1 AND t.id=$2`, f.UserID, f.TeamID).Scan(&unchanged))
+	require.True(t, unchanged)
+}
+
+// Trigger changes at the first wait poll, after the original transaction has
+// ended. Avoid relying on scheduler timing or sleeps to order the two writers.
+type depositPollHook struct{ onPoll func() }
+
+func (*depositPollHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (*depositPollHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (h *depositPollHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "zcount" && h.onPoll != nil {
+			fn := h.onPoll
+			h.onPoll = nil
+			fn()
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestTeamWalletWaitForSettlement(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	uid := f.UserID
+	require.NoError(t, repository.NewSettingRepository(f.Client).Set(ctx, "teams_enabled", "true"))
+	password := uuid.NewString()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
+	require.NoError(t, err)
+	f.exec(`UPDATE users SET balance=10,password_hash=$1 WHERE id=$2`, string(hash), uid)
+	f.exec(`UPDATE teams SET balance=0 WHERE id=$1`, f.TeamID)
+	actor, err := repository.NewUserRepository(f.Client, f.DB).GetByID(ctx, uid)
+	require.NoError(t, err)
+	owner := f.token(uid)
+	cache := repository.NewBillingCache(f.Redis).(service.InflightBalanceReservationCache)
+	reserve := func() {
+		t.Helper()
+		ok, _, err := cache.ReserveInflightBalance(ctx, uid, "processing", 1, 10, time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	release := func() {
+		t.Helper()
+		require.NoError(t, cache.ReleaseInflightBalance(ctx, uid, "processing"))
+	}
+	reserve()
+	preview, err := f.teams.PreviewTeamDeposit(ctx, uid, f.TeamID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, preview.Active)
+	require.EqualValues(t, 1, preview.Waiting)
+	require.Equal(t, json.Number("0.00000000"), preview.Available)
+	require.Equal(t, json.Number("0.00000000"), preview.Reserved)
+	require.Equal(t, json.Number("10.00000000"), preview.WaitingLimit)
+	hook := &depositPollHook{onPoll: func() { t.Fatal("unexpected wait") }}
+	f.Redis.AddHook(hook)
+	req := service.TeamWalletTransfer{Amount: "11", WaitForSettlement: true, RefID: "pending"}
+	transfer := func(c context.Context, want error) {
+		t.Helper()
+		_, err := f.teams.TransferWallet(c, actor, f.TeamID, req)
+		require.ErrorIs(t, err, want)
+	}
+	transfer(ctx, service.ErrTeamUserInsufficientFunds)
+	req.Amount = "4"
+	f.exec(`UPDATE users SET frozen_balance=1 WHERE id=$1`, uid)
+	transfer(ctx, service.ErrTeamUnsettledPersonalBilling)
+	f.exec(`UPDATE users SET frozen_balance=0 WHERE id=$1`, uid)
+	c, cancel := context.WithCancel(ctx)
+	defer cancel()
+	hook.onPoll = cancel
+	transfer(c, context.Canceled)
+	hook.onPoll = func() {
+		f.exec(`SELECT 1 FROM users u,teams t,team_members m WHERE u.id=$1 AND t.id=$2 AND m.user_id=u.id AND m.team_id=t.id FOR UPDATE NOWAIT`, uid, f.TeamID)
+		f.exec(`UPDATE users SET balance=3 WHERE id=$1`, uid)
+		release()
+	}
+	transfer(ctx, service.ErrTeamUserInsufficientFunds)
+	f.exec(`UPDATE users SET balance=10 WHERE id=$1`, uid)
+	reserve()
+	hook.onPoll = func() {
+		f.exec(`UPDATE team_members SET role='member' WHERE team_id=$1 AND user_id=$2`, f.TeamID, uid)
+		release()
+	}
+	transfer(ctx, service.ErrTeamForbidden)
+	f.exec(`UPDATE team_members SET role='owner' WHERE team_id=$1 AND user_id=$2`, f.TeamID, uid)
+	reserve()
+	hook.onPoll = func() {
+		f.exec(`UPDATE users SET email='new-address@fixture.example' WHERE id=$1`, uid)
+		release()
+	}
+	transfer(ctx, service.ErrTeamForbidden)
+	f.exec(`UPDATE users SET email=$1 WHERE id=$2`, actor.Email, uid)
+	reserve()
+	start := time.Now()
+	transfer(ctx, service.ErrTeamUnsettledPersonalBilling)
+	require.GreaterOrEqual(t, time.Since(start), 5*time.Second)
+	hook.onPoll = release
+	path := fmt.Sprintf("/%d/wallet/deposit", f.TeamID)
+	body := fmt.Sprintf(`{"amount":4,"password":%q,"ref_id":"pending","wait_for_settlement":true}`, password)
+	require.NotContains(t, f.call(owner, "POST", path, body, 200), "idempotent_replay")
+	require.Nil(t, hook.onPoll)
+	reserve()
+	hook.onPoll = func() { t.Fatal("committed replay should not wait") }
+	require.Contains(t, f.call(owner, "POST", path, body, 200), `"idempotent_replay":true`)
+	release()
+	var ok bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=6 AND t.balance=4 AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id)=1 FROM users u,teams t WHERE u.id=$1 AND t.id=$2`, uid, f.TeamID).Scan(&ok))
+	require.True(t, ok)
+}
+
 func TestTeamWalletSettlement(t *testing.T) {
 	f := newTeamHTTPFixture(t)
 	ctx := t.Context()
@@ -146,6 +312,13 @@ func TestTeamWalletSettlement(t *testing.T) {
  SELECT request_id,key_id,'test',1,jsonb_build_object('command',jsonb_build_object('UserID',$1::bigint,'BalanceCost',3)),now(),state
  FROM (VALUES ('unbilled',-1,'pending'),('settled',-1,'applied'),('team',$2::bigint,'pending')) AS e(request_id,key_id,state)`, uid, f.KeyID)
 	transfer("4.00000001", false, service.ErrTeamUserInsufficientFunds)
+	for i, invalid := range []string{`-1`, `"3"`, `null`, `true`} {
+		id := fmt.Sprintf("invalid-%d", i)
+		f.exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
+ VALUES ($1,-1,'test',1,jsonb_build_object('command',jsonb_build_object('UserID',$2::bigint,'BalanceCost',$3::jsonb)),now())`, id, uid, invalid)
+		transfer("1", false, service.ErrTeamUnsettledPersonalBilling)
+		f.exec(`UPDATE usage_billing_events SET state='complete' WHERE request_id=$1`, id)
+	}
 	f.exec(`UPDATE usage_billing_events SET state='blocked' WHERE request_id='unbilled'`)
 	transfer("1", false, service.ErrTeamUnsettledPersonalBilling)
 	f.exec(`UPDATE usage_billing_events SET state='pending' WHERE request_id='unbilled'`)

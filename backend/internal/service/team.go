@@ -87,12 +87,14 @@ func validTeamLimit(n *json.Number, clear bool) bool {
 	return !clear && ok
 }
 
+const TeamMaxMonetaryAmount = 1_000_000_000
+
 func parseTeamAmount(n json.Number) (decimal.Decimal, bool) {
 	if len(n) > 48 {
 		return decimal.Zero, false
 	}
 	d, err := decimal.NewFromString(n.String())
-	return d, err == nil && d.Exponent() >= -8 && d.Exponent() <= 9 && !d.IsNegative() && d.LessThanOrEqual(decimal.NewFromInt(1_000_000_000))
+	return d, err == nil && d.Exponent() >= -8 && d.Exponent() <= 9 && !d.IsNegative() && d.LessThanOrEqual(decimal.NewFromInt(TeamMaxMonetaryAmount))
 }
 
 func (s *TeamSettings) Validate(create bool) error {
@@ -315,16 +317,35 @@ type TeamWalletLedgerEntry struct {
 	CreatedAt        time.Time    `json:"created_at"`
 }
 
+// TeamDepositPreview exposes only the current contributor's personal funds.
+// WaitingLimit is an upper bound. Settlement can reduce it before a transfer.
+type TeamDepositPreview struct {
+	Balance        json.Number `json:"balance"`
+	Frozen         json.Number `json:"frozen_balance"`
+	Pending        json.Number `json:"pending_debits"`
+	Reserved       json.Number `json:"reserved_amount"`
+	Available      json.Number `json:"available"`
+	WaitingLimit   json.Number `json:"waiting_limit,omitempty"`
+	Active         int64       `json:"active_requests"`
+	Waiting        int64       `json:"waiting_requests"`
+	Review         int64       `json:"review_requests"`
+	FrozenMismatch bool        `json:"frozen_mismatch"`
+}
+
 type TeamWalletTransfer struct {
-	Amount   json.Number `json:"amount"`
-	RefID    string      `json:"ref_id"`
-	Note     string      `json:"note"`
-	Withdraw bool        `json:"-"`
+	Amount            json.Number `json:"amount"`
+	RefID             string      `json:"ref_id"`
+	Note              string      `json:"note"`
+	Withdraw          bool        `json:"-"`
+	WaitForSettlement bool        `json:"wait_for_settlement,omitempty"`
 }
 
 // Normalize preserves the client's idempotency key. Silent truncation or
 // sanitization could make two different transfers share one reference.
 func (q *TeamWalletTransfer) Normalize() (decimal.Decimal, error) {
+	if q.Withdraw && q.WaitForSettlement {
+		return decimal.Zero, ErrTeamInvalidInput
+	}
 	amount, ok := parseTeamAmount(q.Amount)
 	if !ok || !amount.IsPositive() {
 		return decimal.Zero, ErrTeamInvalidAmount
@@ -401,6 +422,7 @@ type TeamRepository interface {
 	DeleteTeamKey(ctx context.Context, userID, teamID, keyID int64) (*TeamKeyChange, error)
 	DissolveTeam(ctx context.Context, actor *User, teamID int64) (*TeamDissolveResult, error)
 	GetTeamUsageSummary(ctx context.Context, userID, teamID int64, start, end string) (*TeamUsageSummary, error)
+	PreviewTeamDeposit(ctx context.Context, userID, teamID int64) (*TeamDepositPreview, error)
 	TransferWallet(ctx context.Context, actor *User, teamID int64, transfer TeamWalletTransfer) (*TeamWalletTransferResult, error)
 	ListWalletLedger(ctx context.Context, userID, teamID int64, page, size int) ([]TeamWalletLedgerEntry, int64, error)
 	TransferOwnership(ctx context.Context, actor *User, teamID, targetID int64) (*TeamDetail, error)

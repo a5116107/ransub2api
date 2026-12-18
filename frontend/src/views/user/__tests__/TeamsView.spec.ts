@@ -468,6 +468,70 @@ describe('team wallet, ownership and keys', () => {
       { id: 10, status: 'inactive', subscription_type: 'standard' },
     ]
   })
+  const previewPath = '/teams/9/wallet/deposit/preview'
+  const waiting = { balance: '999999999.00000002', pending_debits: '0.00000001', frozen_balance: '0.00000000',
+    reserved_amount: '0.00000000', available: '0.00000000', waiting_limit: '999999999.00000001',
+    active_requests: 2, waiting_requests: 2, review_requests: 0, frozen_mismatch: false }
+  it('uses precise preview limits and opts into waiting only on explicit confirmation', async () => {
+    const parsed = readLedger('{"available":0.00000001,"waiting_limit":999999999.00000001,"pending_debits":0.00000002,"reserved_amount":0.00000003}', {})
+    expect(parsed).toEqual({ available: '0.00000001', waiting_limit: '999999999.00000001', pending_debits: '0.00000002', reserved_amount: '0.00000003' })
+    data[previewPath] = waiting
+    const { get, has, click, submit, verify } = await render('/teams/9')
+    expect(api.get.mock.calls.some(([path]) => path === previewPath)).toBe(false)
+    await click('deposit-preview')
+    expect(api.get).toHaveBeenCalledWith(previewPath, { transformResponse: readLedger })
+    expect(get('deposit-summary').text()).toContain(waiting.waiting_limit)
+    await get('amount').setValue(waiting.waiting_limit)
+    expect(get('transfer').attributes('disabled')).toBeDefined()
+    await get('deposit-wait').setValue(true)
+    expect(get('transfer').attributes('disabled')).toBeUndefined()
+    await get('amount').setValue(waiting.balance)
+    expect(get('transfer').attributes('disabled')).toBeDefined()
+    await get('amount').setValue(entry.amount)
+    await submit('transfer')
+    expect(api.post).not.toHaveBeenCalled()
+    api.post.mockRejectedValueOnce(new Error('timeout'))
+    await verify()
+    expect(api.post.mock.calls[0][1].wait_for_settlement).toBe(true)
+    expect(has('deposit-summary')).toBe(false)
+    const saved = JSON.parse(sessionStorage.getItem(storage)!)
+    expect(saved).toEqual({ action: 'deposit', amount: entry.amount, ref_id: expect.any(String) })
+    data[previewPath] = { ...waiting, waiting_limit: undefined, waiting_requests: 0, review_requests: 1 }
+    await click('deposit-preview')
+    expect(has('deposit-wait')).toBe(false)
+    api.post.mockResolvedValueOnce({ data: { ...wallet, ledger: { ...entry, ref_id: saved.ref_id }, idempotent_replay: true } })
+    await submit('transfer')
+    await verify()
+    expect(api.post.mock.calls[1][1]).not.toHaveProperty('wait_for_settlement')
+    expect(get('receipt').text()).toContain('teams.replayed')
+  })
+  it('clears stale choices, rejects malformed previews and never sends a wait on withdrawals', async () => {
+    data[previewPath] = waiting
+    const { get, has, click, view, submit, verify } = await render('/teams/9')
+    await click('deposit-preview')
+    await get('deposit-wait').setValue(true)
+    await click('deposit-preview')
+    expect((get('deposit-wait').element as HTMLInputElement).checked).toBe(false)
+    data[previewPath] = { ...waiting, available: '1.000000001' }
+    await click('deposit-preview')
+    expect(has('deposit-summary')).toBe(false)
+    expect(view.text()).toContain('teams.unconfirmed')
+    data[previewPath] = { ...waiting, frozen_mismatch: true, waiting_requests: 0, waiting_limit: undefined }
+    await click('deposit-preview')
+    await get('amount').setValue(entry.amount)
+    expect(get('deposit-summary').text()).toContain('teams.depositBlocked')
+    expect(has('deposit-wait')).toBe(false)
+    expect(get('transfer').attributes('disabled')).toBeDefined()
+    data[previewPath] = waiting
+    await click('deposit-preview')
+    await get('deposit-wait').setValue(true)
+    await get('direction').setValue('withdraw')
+    expect(has('deposit-preview') || has('deposit-summary')).toBe(false)
+    api.post.mockRejectedValueOnce(new Error('timeout'))
+    await submit('transfer')
+    await verify()
+    expect(api.post.mock.calls[0][1]).not.toHaveProperty('wait_for_settlement')
+  })
   it('blocks new payments and ownership changes when the saved operation is unreadable', async () => {
     sessionStorage.setItem(storage, '{')
     const { view, get, click } = await render('/teams/9')

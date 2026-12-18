@@ -19,6 +19,23 @@
     </div>
     <template v-if="team.status === 'active' || owner || needsReview">
       <p class="text-sm">{{ label(team.status === 'active' ? 'walletHint' : 'debtHint') }}</p>
+      <div v-if="direction === 'deposit'" class="space-y-2 text-sm">
+        <button class="btn btn-secondary" type="button" data-testid="deposit-preview" :disabled="busy" @click="loadPreview">
+          {{ label(preview ? 'refreshDeposit' : 'previewDeposit') }}
+        </button>
+        <div v-if="preview" class="space-y-1 break-words tabular-nums" role="status" data-testid="deposit-summary">
+          <p>{{ label('depositAvailable') }} {{ preview.available }} USD · {{ label('pendingDebits') }} {{ preview.pending_debits }} USD · {{ label('frozen') }} {{ preview.frozen_balance }} USD</p>
+          <p v-if="blocked">{{ label('depositBlocked') }}</p>
+          <template v-else-if="preview.waiting_requests">
+            <p>{{ label('depositRunning') }} {{ preview.waiting_requests }} · {{ label('waitingLimit') }} {{ preview.waiting_limit }} USD</p>
+            <label v-if="canWait" class="flex items-start gap-2">
+              <input v-model="wait" type="checkbox" class="mt-1" data-testid="deposit-wait" :disabled="busy" />
+              {{ label('waitForSettlement') }}
+            </label>
+          </template>
+          <p v-if="overLimit">{{ label('depositOverLimit') }}</p>
+        </div>
+      </div>
       <form class="flex flex-wrap items-end gap-3" @submit.prevent="prepare">
         <label>{{ label('direction') }}
           <select v-model="direction" class="input mt-1 block" data-testid="direction" :disabled="busy || needsReview">
@@ -58,10 +75,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { teamsAPI as api, teamAmount, validBalance, walletPageSize, type Team, type TeamMember, type TeamVerification, type WalletRequest } from '@/api/teams'
+import { teamsAPI as api, teamAmount, teamAmountUnits, validBalance, walletPageSize, type Team, type TeamMember, type TeamVerification, type WalletRequest } from '@/api/teams'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
@@ -104,19 +121,55 @@ try {
 } catch { storageError.value = true }
 const direction = ref<WalletRequest['action']>(pending.value?.action ?? 'deposit')
 const amount = ref(pending.value?.amount ?? '')
+const preview = ref<Awaited<ReturnType<typeof api.depositPreview>> | null>(null)
+const wait = ref(false)
+const blocked = computed(() => !!preview.value && (preview.value.frozen_mismatch || preview.value.review_requests > 0 || teamAmount(preview.value.frozen_balance) !== '0'))
+const canWait = computed(() => !blocked.value && !!preview.value?.waiting_requests && teamAmount(preview.value.waiting_limit) !== '0')
+const overLimit = computed(() => {
+  const value = teamAmount(amount.value)
+  if (!value || !preview.value || pending.value || blocked.value) return false
+  const limit = preview.value.waiting_limit ?? preview.value.available
+  return teamAmountUnits(value) > teamAmountUnits(limit)
+})
+function clearPreview() {
+  preview.value = null
+  wait.value = false
+}
+watch(direction, clearPreview)
+async function loadPreview() {
+  if (busy.value || direction.value !== 'deposit' || auth.user?.id !== uid) return
+  busy.value = true
+  error.value = ''
+  clearPreview()
+  try {
+    const result = await api.depositPreview(id)
+    if (!active || auth.user?.id !== uid || direction.value !== 'deposit') return
+    if (!result || !validBalance(result.balance) || !teamAmount(result.available)
+      || ![result.frozen_balance, result.pending_debits, result.reserved_amount].every(v => validBalance(v) && !v.startsWith('-'))
+      || ![result.active_requests, result.waiting_requests, result.review_requests].every(n => Number.isSafeInteger(n) && n >= 0)
+      || typeof result.frozen_mismatch !== 'boolean' || result.waiting_requests > result.active_requests
+      || (result.waiting_requests ? !teamAmount(result.waiting_limit) : result.waiting_limit !== undefined)) throw new Error(label('unconfirmed'))
+    preview.value = result
+  } catch (e) {
+    if (active) error.value = extractApiErrorMessage(e, label('failed'))
+  } finally { busy.value = false }
+}
 const canPay = computed(() => {
+  // The previous receipt may already exist even if today's limit is zero.
+  if (!pending.value && preview.value && (blocked.value || overLimit.value || (preview.value.waiting_requests && !wait.value))) return false
   const value = teamAmount(amount.value)
   return !storageError.value && value !== null && value !== '0' && (direction.value === 'deposit' ? props.owner || props.team.status === 'active' : props.owner)
 })
 const prompt = computed(() => {
   if (action.value === 'dissolve') return label('dissolveHint')
   if (action.value === 'handover') return `${label('transferHint')} #${target.value}`
-  return `${label(direction.value)} ${amount.value} USD · ${label('walletHint')}`
+  return `${label(direction.value)} ${amount.value} USD · ${label(wait.value && canWait.value ? 'waitForSettlement' : 'walletHint')}`
 })
 function prepare() {
   if (!busy.value && canPay.value) action.value = direction.value
 }
 function clearPending() {
+  clearPreview()
   clearing.value = false
   try {
     sessionStorage.removeItem(storageKey)
@@ -155,7 +208,9 @@ async function pay(proof: TeamVerification) {
   pending.value = request
   page.value = null
   receipt.value = ''
-  const result = await api.transferFunds(id, request, proof)
+  const waitForSettlement = wait.value && canWait.value
+  clearPreview()
+  const result = await api.transferFunds(id, request, proof, waitForSettlement)
   if (!active) return
   const row = result?.ledger
   const signed = request.action === 'withdraw' ? `-${value}` : value

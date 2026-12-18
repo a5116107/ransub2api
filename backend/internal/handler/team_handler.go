@@ -180,6 +180,21 @@ func (h *TeamHandler) Usage(membersOnly bool) gin.HandlerFunc {
 	}
 }
 
+func (h *TeamHandler) DepositPreview(c *gin.Context) {
+	uid, ok := teamActor(c)
+	if !ok {
+		return
+	}
+	id, ok := positivePathID(c, "id")
+	if !ok {
+		return
+	}
+	preview, err := h.teams.PreviewTeamDeposit(c.Request.Context(), uid, id)
+	if !response.ErrorFrom(c, err) {
+		response.Success(c, preview)
+	}
+}
+
 func (h *TeamHandler) ListWalletLedger(c *gin.Context) {
 	uid, ok := teamActor(c)
 	if !ok {
