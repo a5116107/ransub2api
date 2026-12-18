@@ -128,14 +128,37 @@ func (r *teamRepository) PreviewTeamDeposit(ctx context.Context, uid, teamID int
 	if uid <= 0 || teamID <= 0 {
 		return nil, service.ErrTeamInvalidInput
 	}
-	tx, err := r.begin(ctx, uid)
+	// A preview must not contend with a wallet writer for the same user and
+	// team rows. Read authorization and funds from one committed snapshot.
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	role, err := lockTeamManager(ctx, tx, uid, teamID)
+	var enabled, activeUser, manager bool
+	var role string
+	err = tx.QueryRowContext(ctx, `SELECT
+ EXISTS (SELECT 1 FROM settings WHERE key='teams_enabled' AND value='true'),
+ EXISTS (SELECT 1 FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL AND subsite_id IS NULL),
+ COALESCE(m.role,''), COALESCE((`+teamManagerPredicate+`),false)
+ FROM (SELECT 1) AS scope
+ LEFT JOIN teams t ON t.id=$2 AND t.deleted_at IS NULL AND t.subsite_id IS NULL
+ LEFT JOIN team_members m ON m.team_id=t.id AND m.user_id=$1 AND m.status='active' AND m.deleted_at IS NULL`, uid, teamID).
+		Scan(&enabled, &activeUser, &role, &manager)
 	if err != nil {
 		return nil, err
+	}
+	if !enabled {
+		return nil, service.ErrTeamsDisabled
+	}
+	if !activeUser {
+		return nil, service.ErrTeamForbidden
+	}
+	if role == "" {
+		return nil, service.ErrTeamNotFound
+	}
+	if !manager {
+		return nil, service.ErrTeamForbidden
 	}
 	f, err := readTeamDepositFunds(ctx, tx, uid, teamID, role)
 	if err != nil {

@@ -116,6 +116,33 @@ func TestTeamWalletTransferHTTP(t *testing.T) {
 	send(owner, "deposit", "1", "disabled-new", 403)
 }
 
+func TestTeamWalletPreviewDuringSettlement(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	require.NoError(t, repository.NewSettingRepository(f.Client).Set(ctx, "teams_enabled", "true"))
+	f.exec(`UPDATE users SET balance=10 WHERE id=$1`, f.UserID)
+	actor, err := repository.NewUserRepository(f.Client, f.DB).GetByID(ctx, f.UserID)
+	require.NoError(t, err)
+	tx, err := f.DB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`UPDATE teams SET balance=balance+1 WHERE id=$1`, f.TeamID)
+	require.NoError(t, err)
+	_, err = tx.Exec(`UPDATE users SET balance=1 WHERE id=$1`, f.UserID)
+	require.NoError(t, err)
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	preview, err := f.teams.PreviewTeamDeposit(bounded, f.UserID, f.TeamID)
+	require.NoError(t, err)
+	require.Equal(t, json.Number("10.00000000"), preview.Available)
+	require.NoError(t, tx.Commit())
+	_, err = f.teams.TransferWallet(ctx, actor, f.TeamID, service.TeamWalletTransfer{Amount: "2"})
+	require.ErrorIs(t, err, service.ErrTeamUserInsufficientFunds)
+	preview, err = f.teams.PreviewTeamDeposit(ctx, f.UserID, f.TeamID)
+	require.NoError(t, err)
+	require.Equal(t, json.Number("1.00000000"), preview.Available)
+}
+
 func TestTeamWalletDepositPreviewHTTP(t *testing.T) {
 	f := newTeamHTTPFixture(t)
 	ctx := t.Context()
@@ -171,6 +198,22 @@ func TestTeamWalletDepositPreviewHTTP(t *testing.T) {
 	var unchanged bool
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=10.00000001 AND t.balance=0 AND NOT EXISTS(SELECT 1 FROM team_wallet_ledger WHERE team_id=t.id) FROM users u,teams t WHERE u.id=$1 AND t.id=$2`, f.UserID, f.TeamID).Scan(&unchanged))
 	require.True(t, unchanged)
+
+	// A new snapshot must reflect committed revocations, even with a valid token.
+	f.exec(`UPDATE team_members SET status='suspended' WHERE team_id=$1 AND user_id=$2`, f.TeamID, peerID)
+	get(peer, 404)
+	f.exec(`UPDATE teams SET owner_user_id=$1 WHERE id=$2`, peerID, f.TeamID)
+	get(owner, 403)
+	f.exec(`UPDATE teams SET owner_user_id=$1 WHERE id=$2`, f.UserID, f.TeamID)
+	f.exec(`UPDATE users SET status='disabled' WHERE id=$1`, f.UserID)
+	preview, err := f.teams.PreviewTeamDeposit(ctx, f.UserID, f.TeamID)
+	require.ErrorIs(t, err, service.ErrTeamForbidden)
+	require.Nil(t, preview)
+	f.exec(`WITH site AS (INSERT INTO subsites(owner_user_id,site_name) VALUES($1,'preview-site') RETURNING id)
+ UPDATE users SET status='active',subsite_id=site.id FROM site WHERE users.id=$2`, peerID, f.UserID)
+	preview, err = f.teams.PreviewTeamDeposit(ctx, f.UserID, f.TeamID)
+	require.ErrorIs(t, err, service.ErrTeamForbidden)
+	require.Nil(t, preview)
 }
 
 // Trigger changes at the first wait poll, after the original transaction has

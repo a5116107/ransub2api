@@ -58,6 +58,8 @@ func (r *teamRepository) begin(ctx context.Context, userID int64) (*sql.Tx, erro
 
 const activeTeamMemberCount = `(SELECT count(*) FROM team_members cm JOIN users cu ON cu.id=cm.user_id AND cu.deleted_at IS NULL AND cu.subsite_id IS NULL WHERE cm.team_id=t.id AND cm.status='active' AND cm.deleted_at IS NULL)`
 
+const teamManagerPredicate = `m.role='admin' OR (m.role='owner' AND m.user_id=t.owner_user_id)`
+
 const teamFields = `SELECT t.id,t.name,t.description,t.owner_user_id,t.status,t.paused_by_owner,t.max_members,t.max_api_keys,t.allow_member_key_creation,
  ` + activeTeamMemberCount + `,
  m.role,m.status,m.quota_limit,team_quota_used(m.quota_period,m.quota_month_start,m.quota_used),m.quota_period,m.allowed_group_ids,t.created_at,t.updated_at,
@@ -65,7 +67,7 @@ const teamFields = `SELECT t.id,t.name,t.description,t.owner_user_id,t.status,t.
  CASE WHEN p.manage THEN t.daily_limit_usd::text END,CASE WHEN p.manage THEN t.daily_usage_usd END,CASE WHEN p.manage THEN t.daily_window_start END,
  CASE WHEN p.manage THEN t.monthly_limit_usd::text END,CASE WHEN p.manage THEN t.monthly_usage_usd END,CASE WHEN p.manage THEN t.monthly_window_start END
  FROM teams t JOIN team_members m ON m.team_id=t.id
- CROSS JOIN LATERAL (SELECT m.role='admin' OR (m.role='owner' AND m.user_id=t.owner_user_id) AS manage) p
+ CROSS JOIN LATERAL (SELECT ` + teamManagerPredicate + ` AS manage) p
  WHERE m.user_id=$1 AND m.status='active' AND m.deleted_at IS NULL AND t.deleted_at IS NULL AND t.subsite_id IS NULL`
 
 func scanTeamDetail(row rowScanner) (*service.TeamDetail, error) {
