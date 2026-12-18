@@ -823,7 +823,7 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 
 // ReserveFixedCharge 为扣费前即可确定金额的费用（倍率后 USD，如显式缓存存储费）做准入并登记在途预留。
 //
-// 余额模式要求缓存余额覆盖 amount 及用户的其他在途预留；订阅模式要求日 / 周 / 月剩余额度覆盖 amount；
+// 余额模式要求可消费余额覆盖 amount 及用户的其他在途预留；订阅模式要求日 / 周 / 月剩余额度覆盖 amount；
 // API Key 总额度与限速窗口同样叠加 amount。订阅与 API Key 的用量取库中权威值，并叠加同一订阅 / Key 上其他
 // 在途预留：先登记本次预留再读用量，并发的两笔费用中后读用量的一方必然看到另一方（预留或已落库的扣费）。
 // 返回的句柄可能为 nil（未登记任何预留）；调用方须在 handler 结束时调用 HandlerDone，预留在计费任务落库后释放。
@@ -839,18 +839,23 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		return nil, nil
 	}
 	subscriptionBill := group != nil && group.IsSubscriptionType() && subscription != nil
-	if !subscriptionBill {
-		balance, err := s.GetUserBalance(ctx, user.ID)
+	res, err := s.reserveInflight(ctx, user, group, subscription, amount, inflightFixed)
+	if err != nil {
+		return nil, err
+	}
+	// Disabled or unavailable reservations still require a funded wallet.
+	if res == nil && !subscriptionBill {
+		readBalance := s.GetUserBalance
+		if store, ok := s.apiKeyRateLimitLoader.(personalFundingBalanceReader); ok {
+			readBalance = store.ReadPersonalFundingBalance
+		}
+		balance, err := readBalance(ctx, user.ID)
 		if err != nil {
 			return nil, ErrBillingServiceUnavailable.WithCause(err)
 		}
 		if balance < amount {
 			return nil, ErrInsufficientBalance
 		}
-	}
-	res, err := s.reserveInflight(ctx, user, group, subscription, amount, 0)
-	if err != nil {
-		return nil, err
 	}
 	var subscriptionPending, apiKeyPending float64
 	if subscriptionBill && (group.HasDailyLimit() || group.HasWeeklyLimit() || group.HasMonthlyLimit()) {

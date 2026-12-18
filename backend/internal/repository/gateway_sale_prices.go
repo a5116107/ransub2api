@@ -141,16 +141,14 @@ func (r *apiKeyRepository) ReadGatewaySalePrices(ctx context.Context, keyID, use
 	return &prices, nil
 }
 
-// Both reads around Redis registration must see the durable fence, including
-// when another request staged its debit after authentication. Ordinary pending
-// debits may predate reseller enrollment and still reduce the spendable wallet.
+// Sale admission and reservations queued behind a deposit share a fresh
+// spending limit. Auto-credit funds usage but cannot be transferred to a team.
 func (r *apiKeyRepository) ReadPersonalFundingBalance(ctx context.Context, userID int64) (float64, error) {
 	var balance float64
-	var pending bool
-	rows, err := r.sql.QueryContext(ctx, `SELECT u.balance-COALESCE((SELECT sum(amount_usd)
-		FROM billing_balance_pending WHERE user_id=u.id),0),
-		EXISTS (SELECT 1 FROM personal_transfer_leases l WHERE l.user_id=u.id)
-		FROM users u WHERE u.id=$1 AND u.deleted_at IS NULL AND u.status='active'`, userID)
+	var blocked bool
+	rows, err := r.sql.QueryContext(ctx, personalSpendingFunds+`
+		SELECT trunc(u.balance-f.pending,8), f.blocked
+		FROM users u CROSS JOIN funds f WHERE u.id=$1 AND u.deleted_at IS NULL AND u.status='active'`, userID)
 	if err != nil {
 		return 0, service.ErrGatewaySaleUnavailable.WithCause(err)
 	}
@@ -158,8 +156,8 @@ func (r *apiKeyRepository) ReadPersonalFundingBalance(ctx context.Context, userI
 	if !rows.Next() {
 		return 0, service.ErrGatewaySaleUnavailable.WithCause(errors.Join(sql.ErrNoRows, rows.Err()))
 	}
-	err = errors.Join(rows.Scan(&balance, &pending), rows.Err())
-	if err != nil || pending {
+	err = errors.Join(rows.Scan(&balance, &blocked), rows.Err())
+	if err != nil || blocked {
 		return 0, service.ErrGatewaySaleUnavailable.WithCause(err)
 	}
 	return balance, nil

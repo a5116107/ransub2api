@@ -12,6 +12,29 @@ import (
 	"github.com/lib/pq"
 )
 
+// Bind $1 to the wallet owner. A staged debit leaves pending in the same
+// transaction that debits the balance or adds a stripe. Read both together
+// so a settlement cannot create a gap or count the same charge twice.
+const personalPendingCharges = `WITH personal AS (
+ SELECT e.state, CASE WHEN jsonb_typeof(e.payload->'command'->'BalanceCost')='number'
+ THEN (e.payload->'command'->>'BalanceCost')::numeric END AS cost FROM usage_billing_events e
+ WHERE e.state IN ('pending','blocked') AND e.payload->'command'->>'UserID'=$1::bigint::text
+ AND e.payload->'command'->>'team_id' IS NULL
+ AND NOT EXISTS(SELECT 1 FROM api_keys k WHERE k.id=e.api_key_id AND k.team_id IS NOT NULL)
+ ), charges AS (
+ SELECT count(*) FILTER (WHERE state='blocked' OR cost IS NULL OR cost<0) AS review,
+ COALESCE(sum(cost) FILTER (WHERE state='pending' AND cost>=0),0)
+ +COALESCE((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=$1),0) AS pending FROM personal
+ )`
+
+// Every durable personal lease blocks new spending until its owner settles it.
+// Only a team transfer can reconcile a proven legacy receipt.
+const personalSpendingFunds = personalPendingCharges + `, funds AS (
+ SELECT c.pending, c.review>0 OR EXISTS (
+   SELECT 1 FROM personal_transfer_leases WHERE user_id=$1
+ ) AS blocked FROM charges c
+ )`
+
 func hasUsageFunding(c *service.UsageBillingCommand) bool {
 	return c.TeamID != nil || c.FundingLeaseID != "" || c.AgentPricing != nil
 }

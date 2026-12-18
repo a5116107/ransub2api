@@ -97,26 +97,15 @@ const settledLegacyLease = `l.id NOT LIKE 'sale:%' AND btrim(l.id)<>'' AND EXIST
  ) claim)
 )`
 
-// Applied events have already changed the balance or are covered by a pending
-// stripe. An unreadable charge must never silently increase the transfer limit.
 func readTeamDepositFunds(ctx context.Context, tx *sql.Tx, uid, teamID int64, role string) (teamDepositFunds, error) {
 	var f teamDepositFunds
 	var status string
 	var teamBalance decimal.Decimal
-	err := tx.QueryRowContext(ctx, `WITH personal AS (
- SELECT e.state, CASE WHEN jsonb_typeof(e.payload->'command'->'BalanceCost')='number'
- THEN (e.payload->'command'->>'BalanceCost')::numeric END AS cost FROM usage_billing_events e
- WHERE e.state IN ('pending','blocked') AND e.payload->'command'->>'UserID'=$1::bigint::text
- AND e.payload->'command'->>'team_id' IS NULL
- AND NOT EXISTS(SELECT 1 FROM api_keys k WHERE k.id=e.api_key_id AND k.team_id IS NOT NULL)
- ), charges AS (
- SELECT count(*) FILTER (WHERE state='blocked' OR cost IS NULL OR cost<0) AS review,
- COALESCE(sum(cost) FILTER (WHERE state='pending' AND cost>=0),0) AS pending FROM personal
- ) SELECT t.status,t.balance,u.balance,u.frozen_balance,
+	err := tx.QueryRowContext(ctx, personalPendingCharges+`
+ SELECT t.status,t.balance,u.balance,u.frozen_balance,
  u.frozen_balance<>COALESCE((SELECT sum(hold_amount) FROM batch_image_money_holds WHERE user_id=u.id AND team_id IS NULL AND state='held'),0),
  c.review+leases.total-cardinality(leases.settled), leases.settled,
  c.pending+COALESCE((SELECT sum(amount) FROM auto_credit_ledger WHERE user_id=u.id AND status='pending'),0)
- +COALESCE((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=u.id),0)
  FROM users u JOIN teams t ON t.id=$2 CROSS JOIN charges c
  CROSS JOIN LATERAL (
    SELECT count(*) AS total, COALESCE(array_agg(l.id) FILTER (WHERE `+settledLegacyLease+`), '{}'::text[]) AS settled

@@ -277,12 +277,17 @@ func InflightReservationFromContext(ctx context.Context) *InflightReservation {
 
 func noopRelease() {}
 
+type personalFundingBalanceReader interface {
+	ReadPersonalFundingBalance(context.Context, int64) (float64, error)
+}
+
 type inflightReservationPolicy uint8
 
 const (
 	inflightRenew inflightReservationPolicy = 1 << iota
 	inflightCap
 	inflightRequire
+	inflightFixed
 )
 
 func (s *BillingCacheService) inflightReservationConfig() (config.InflightReservationConfig, bool) {
@@ -381,7 +386,7 @@ func inflightAPIKeyScope(apiKeyID int64) string {
 }
 
 // reserveInflightScope 在 scope 维度为 amount 登记在途预留并挂到 res 上（res 为 nil 时新建句柄），
-// 返回句柄与登记前该 scope 下其他在途预留的合计。开关关闭 / 缓存不支持 / Redis 执行失败时不登记（fail-open），合计按 0。
+// 返回句柄与登记前该 scope 下其他在途预留的合计。开关关闭、缓存不支持或登记失败时返回错误，由调用方决定是否放行。
 func (s *BillingCacheService) reserveInflightScope(ctx context.Context, res *InflightReservation, userID int64, scope string, amount float64, strict bool) (*InflightReservation, float64, error) {
 	cfg, ok := s.inflightReservationConfig()
 	if !ok {
@@ -404,14 +409,16 @@ func (s *BillingCacheService) reserveInflightScope(ctx context.Context, res *Inf
 		reserveParent = ctx
 	}
 	reserveCtx, cancel := context.WithTimeout(reserveParent, inflightReservationReserveTimeout)
+	// A missing reply does not prove the write failed. Track the scope for
+	// idempotent cleanup on rejection or when the billing task finishes.
+	res.scopeCache = sc
+	res.scopes = append(res.scopes, scope)
 	pending, err := sc.ReserveInflightScope(reserveCtx, scope, res.requestID, amount, res.ttl)
 	cancel()
 	if err != nil {
 		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation failed for %s: %v", scope, err)
 		return res, 0, err
 	}
-	res.scopeCache = sc
-	res.scopes = append(res.scopes, scope)
 	return res, pending, nil
 }
 
@@ -445,9 +452,8 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		return unavailable(nil)
 	}
 
-	store, hasStore := s.apiKeyRateLimitLoader.(interface {
-		ReadPersonalFundingBalance(context.Context, int64) (float64, error)
-	})
+	store, hasStore := s.apiKeyRateLimitLoader.(personalFundingBalanceReader)
+	fixed := policy&inflightFixed != 0
 	readBalance := s.GetUserBalance
 	if strict {
 		if !hasStore {
@@ -460,7 +466,7 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation balance read failed for user %d: %v", user.ID, err)
 		return unavailable(err)
 	}
-	if strict && (balance <= 0 || balance < estimate) {
+	if (strict || fixed) && (balance <= 0 || balance < estimate) {
 		return nil, ErrInsufficientBalance
 	}
 
@@ -470,7 +476,7 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 	}
 	requestID := uuid.NewString()
 	reserveParent := context.WithoutCancel(ctx)
-	if strict {
+	if strict || fixed {
 		reserveParent = ctx
 	}
 	reserveCtx, cancel := context.WithTimeout(reserveParent, inflightReservationReserveTimeout)
@@ -497,7 +503,14 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+	r := &InflightReservation{cache: rc, userID: user.ID, requestID: requestID, amount: estimate, ttl: ttl}
+	r.refs.Store(1)
 	if err != nil {
+		// Redis may have committed the reservation before the reply was lost.
+		// Release only this request, independently of the canceled client.
+		if strict || waited || fixed {
+			r.Release()
+		}
 		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation failed for user %d: %v", user.ID, err)
 		return unavailable(err)
 	}
@@ -506,23 +519,24 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		return nil, ErrInsufficientBalance
 	}
 
-	r := &InflightReservation{cache: rc, userID: user.ID, requestID: requestID, amount: estimate, ttl: ttl}
-	r.refs.Store(1)
-	if strict || waited {
+	if strict || waited || (fixed && hasStore) {
 		// Register first so another deposit cannot slip between this read and
 		// admission. The pre-wait cache may still contain the old balance.
 		checkCtx := ctx
-		if waited {
+		if waited || fixed {
 			checkCtx = reserveCtx
 		}
 		current, err := store.ReadPersonalFundingBalance(checkCtx, user.ID)
 		if err != nil {
 			r.Release()
+			if fixed {
+				return nil, ErrBillingServiceUnavailable.WithCause(err)
+			}
 			return unavailable(err)
 		}
 		// A first ordinary estimate is not a guaranteed charge. Fixed charges
 		// and reseller reservations must always be covered in full.
-		needsCoverage := strict || policy&inflightCap == 0 || inflight > 0
+		needsCoverage := strict || fixed || inflight > 0
 		if current <= 0 || (needsCoverage && current < QuantizeUsageBillingAmount(estimate+inflight)) {
 			r.Release()
 			return nil, ErrInsufficientBalance

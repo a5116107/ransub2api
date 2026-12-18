@@ -48,6 +48,29 @@ func TestPendingWalletGuardsExistingMoneyPaths(t *testing.T) {
 		_, err := repo.ReserveBatchImageBalance(ctx, hold)
 		require.ErrorIs(t, err, service.ErrBatchImageInsufficientBalance)
 	})
+	t.Run("freeze respects staged charges and rolls back rejected holds", func(t *testing.T) {
+		repo, cmd, _ := pendingWalletFixture(t, 90)
+		cmd.RequestID = "staged-before-hold"
+		usage := service.UsageLog{UserID: cmd.UserID, APIKeyID: cmd.APIKeyID, AccountID: cmd.AccountID, RequestID: cmd.RequestID}
+		require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
+		hold := &service.BatchImageBalanceHoldCommand{UserID: cmd.UserID, APIKeyID: cmd.APIKeyID,
+			BatchID: "staged-freeze", RequestID: service.BatchImageHoldRequestID("staged-freeze"), MonetaryVersion: 2, HoldAmount: 9.00000001}
+		_, err := repo.ReserveBatchImageBalance(ctx, hold)
+		require.ErrorIs(t, err, service.ErrBatchImageInsufficientBalance)
+		_, err = repo.db.ExecContext(ctx, `INSERT INTO personal_transfer_leases(id,user_id) VALUES('hold-test',$1)`, cmd.UserID)
+		require.NoError(t, err)
+		hold.HoldAmount = 9
+		hold.RequestFingerprint = ""
+		_, err = repo.ReserveBatchImageBalance(ctx, hold)
+		require.ErrorIs(t, err, service.ErrBatchImageInsufficientBalance)
+		_, err = repo.db.ExecContext(ctx, `DELETE FROM personal_transfer_leases WHERE id='hold-test'`)
+		require.NoError(t, err)
+		result, err := repo.ReserveBatchImageBalance(ctx, hold)
+		require.NoError(t, err)
+		require.True(t, result.Applied)
+		require.Equal(t, 91.0, *result.NewBalance)
+		require.Equal(t, 9.0, *result.FrozenBalance)
+	})
 	t.Run("deletion waits for settlement", func(t *testing.T) {
 		repo, cmd, users := pendingWalletFixture(t, 90)
 		require.Equal(t, "USER_PENDING_BILLING", infraerrors.Reason(users.Delete(ctx, cmd.UserID)))

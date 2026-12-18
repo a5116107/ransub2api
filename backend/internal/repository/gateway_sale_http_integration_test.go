@@ -263,11 +263,41 @@ func TestGatewaySaleAgentHTTP(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	require.Zero(t, f.calls.Load())
 	f.exec("UPDATE users SET balance=.04 WHERE id=$1", f.UserID)
+	// A personal debit can be staged while a sale is waiting to register.
+	// The second SQL read must see it even before it reaches a pending stripe.
+	require.NoError(t, f.Redis.Set(ctx, transfer, "deposit", 5*time.Second).Err())
+	hook.afterReserve = func() {
+		f.exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
+ VALUES ('before-sale',-1,'test',1,jsonb_build_object('command',jsonb_build_object('UserID',$1::bigint,'BalanceCost',.02)),now())`, f.UserID)
+		require.NoError(t, f.Redis.Del(ctx, transfer).Err())
+	}
+	w = post(ctx)
+	require.Nil(t, hook.afterReserve)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	require.Zero(t, f.calls.Load())
+	f.exec(`UPDATE usage_billing_events SET state='complete' WHERE request_id='before-sale'`)
 	f.exec("UPDATE api_keys SET quota=.02 WHERE id=$1", f.key.ID)
 	w = post(ctx)
 	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
 	require.Zero(t, f.calls.Load(), "the live Key quota sees the sale estimate, not the cached unlimited quota")
 	f.exec("UPDATE api_keys SET quota=.04,rate_limit_5h=1 WHERE id=$1", f.key.ID)
+
+	walletKey := fmt.Sprintf("billing:inflight_amt:{%d}", f.UserID)
+	limitKey := fmt.Sprintf("billing:inflight_scope_amt:{apikey:%d}", f.key.ID)
+	walletIndex := fmt.Sprintf("billing:inflight:{%d}", f.UserID)
+	limitIndex := fmt.Sprintf("billing:inflight_scope:{apikey:%d}", f.key.ID)
+	for _, index := range []string{walletIndex, limitIndex} {
+		hook.loseReservationFor = index
+		attempt, stop := context.WithTimeout(ctx, 4*time.Second)
+		w = post(attempt)
+		stop()
+		require.Empty(t, hook.loseReservationFor)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+		require.Zero(t, f.calls.Load())
+		count, err := f.Redis.Exists(ctx, walletIndex, walletKey, limitIndex, limitKey).Result()
+		require.NoError(t, err)
+		require.Zero(t, count, "lost reply for %s", index)
+	}
 
 	// Platform receives purchase revenue, not retail revenue. A dispatched
 	// account at .75 would look profitable at the .0182 retail basis.
@@ -292,8 +322,6 @@ func TestGatewaySaleAgentHTTP(t *testing.T) {
 	case <-requestCtx.Done():
 		t.Fatal("timed out waiting for admitted request")
 	}
-	walletKey := f.RedisPrefix + fmt.Sprintf("billing:inflight_amt:{%d}", f.UserID)
-	limitKey := f.RedisPrefix + fmt.Sprintf("billing:inflight_scope_amt:{apikey:%d}", f.key.ID)
 	holds, err := f.Redis.HVals(ctx, walletKey).Result()
 	require.NoError(t, err)
 	require.Len(t, holds, 1)
@@ -537,10 +565,10 @@ func TestGatewaySaleLeaseRenewalAndLossHTTP(t *testing.T) {
 			case <-requestCtx.Done():
 				t.Fatal("timed out waiting for upstream")
 			}
-			walletIndex := f.RedisPrefix + fmt.Sprintf("billing:inflight:{%d}", f.UserID)
-			walletHash := f.RedisPrefix + fmt.Sprintf("billing:inflight_amt:{%d}", f.UserID)
-			keyIndex := f.RedisPrefix + fmt.Sprintf("billing:inflight_scope:{apikey:%d}", f.key.ID)
-			keyHash := f.RedisPrefix + fmt.Sprintf("billing:inflight_scope_amt:{apikey:%d}", f.key.ID)
+			walletIndex := fmt.Sprintf("billing:inflight:{%d}", f.UserID)
+			walletHash := fmt.Sprintf("billing:inflight_amt:{%d}", f.UserID)
+			keyIndex := fmt.Sprintf("billing:inflight_scope:{apikey:%d}", f.key.ID)
+			keyHash := fmt.Sprintf("billing:inflight_scope_amt:{apikey:%d}", f.key.ID)
 			// A real long request must retain both scopes beyond the configured
 			// 3-second TTL before a lost member is tested.
 			select {

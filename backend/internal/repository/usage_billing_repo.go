@@ -451,15 +451,15 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 		return nil, err
 	}
 	var balance, frozen float64
-	err := tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, personalSpendingFunds+`
 		UPDATE users
-		SET balance = balance - $1,
-			frozen_balance = COALESCE(frozen_balance, 0) + $1,
+		SET balance = balance - $2,
+			frozen_balance = COALESCE(frozen_balance, 0) + $2,
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1 +
-            (SELECT COALESCE(sum(amount_usd),0) FROM billing_balance_pending WHERE user_id=$2)
+		FROM funds f
+		WHERE id = $1 AND deleted_at IS NULL AND NOT f.blocked AND balance >= $2 + f.pending
 		RETURNING balance, frozen_balance
-	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
+	`, cmd.UserID, cmd.HoldAmount).Scan(&balance, &frozen)
 	if err == nil {
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}

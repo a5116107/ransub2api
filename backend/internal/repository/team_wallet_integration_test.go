@@ -190,6 +190,14 @@ func TestTeamWalletDepositPreviewHTTP(t *testing.T) {
 	data = get(owner, 200)
 	require.Contains(t, data, `"available":0.00000000`)
 	require.Contains(t, data, `"frozen_mismatch":true`)
+	// A reconciled hold is still a transfer blocker under the current policy.
+	f.exec(`INSERT INTO batch_image_money_holds(batch_id,api_key_id,user_id,hold_amount,state) VALUES('matched',-1,$1,1,'held')`, f.UserID)
+	data = get(owner, 200)
+	require.Contains(t, data, `"frozen_mismatch":false`)
+	require.Contains(t, data, `"available":0.00000000`)
+	_, err = f.teams.TransferWallet(ctx, actor, f.TeamID, service.TeamWalletTransfer{Amount: "1", WaitForSettlement: true})
+	require.ErrorIs(t, err, service.ErrTeamUnsettledPersonalBilling)
+	f.exec(`UPDATE batch_image_money_holds SET state='released' WHERE batch_id='matched'`)
 	f.exec(`UPDATE users SET frozen_balance=0 WHERE id=$1`, f.UserID)
 	f.exec(`INSERT INTO personal_transfer_leases(id,user_id) VALUES('unconfirmed',$1)`, f.UserID)
 	data = get(owner, 200)
@@ -220,10 +228,11 @@ func TestTeamWalletDepositPreviewHTTP(t *testing.T) {
 // Trigger changes at the first wait poll, after the original transaction has
 // ended. Avoid relying on scheduler timing or sleeps to order the two writers.
 type depositPollHook struct {
-	attempts          int
-	onPoll, afterPoll func()
-	afterReserve      func()
-	loseReply         bool
+	attempts           int
+	onPoll, afterPoll  func()
+	afterReserve       func()
+	loseReply          bool
+	loseReservationFor string
 }
 
 func (*depositPollHook) DialHook(next redis.DialHook) redis.DialHook { return next }
@@ -232,6 +241,13 @@ func (*depositPollHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redi
 }
 func (h *depositPollHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		if h.loseReservationFor != "" && (cmd.Name() == "evalsha" || cmd.Name() == "eval") && len(cmd.Args()) > 5 && strings.HasSuffix(fmt.Sprint(cmd.Args()[3]), h.loseReservationFor) {
+			if err := next(ctx, cmd); err != nil {
+				return err
+			}
+			h.loseReservationFor = ""
+			return fmt.Errorf("test lost reservation reply")
+		}
 		// Register the change only once the reservation has actually read the fence.
 		if (cmd.Name() == "evalsha" || cmd.Name() == "eval") && len(cmd.Args()) > 5 && strings.Contains(fmt.Sprint(cmd.Args()[5]), "billing:transfer:") {
 			err := next(ctx, cmd)
@@ -447,6 +463,65 @@ func TestTeamWalletQueuedReservations(t *testing.T) {
 	require.NotNil(t, r)
 	checkCount(1)
 	r.Release()
+	checkCount(0)
+
+	// Cancel after Redis has executed the write. Cleanup must use a live
+	// context and leave the other request's amount and index intact.
+	other, err := billing.ReserveFixedCharge(ctx, user, nil, nil, nil, 2)
+	require.NoError(t, err)
+	require.NotNil(t, other)
+	canceled, stop := context.WithCancel(ctx)
+	hook.afterReserve = stop
+	r, err = billing.ReserveFixedCharge(canceled, user, nil, nil, nil, 1)
+	stop()
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, r)
+	checkCount(1)
+	amounts, err := f.Redis.HVals(ctx, fmt.Sprintf("billing:inflight_amt:{%d}", uid)).Result()
+	require.NoError(t, err)
+	require.Equal(t, []string{"2"}, amounts)
+	other.Release()
+	checkCount(0)
+
+	// A pending personal event has not reached a stripe yet. Neither another
+	// user's debt nor a team event belongs to this wallet. Credit can fund usage.
+	f.exec(`INSERT INTO auto_credit_ledger(user_id,epoch,trigger_identity,amount,balance_before,balance_after) VALUES($1,1,'funding',1,5,6)`, uid)
+	f.exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
+ SELECT id,key_id,'test',1,jsonb_build_object('command',jsonb_build_object('UserID',payer,'BalanceCost',cost)),now()
+ FROM (VALUES ('personal',-1,$1::bigint,1.000000001),('team',$2::bigint,$1,50),('other',-1,$3::bigint,50)) AS e(id,key_id,payer,cost)`, uid, f.KeyID, f.newUser("other"))
+	fixed := func(amount float64, want error) {
+		t.Helper()
+		queue(6)
+		res, err := billing.ReserveFixedCharge(ctx, user, nil, nil, nil, amount)
+		defer res.Release()
+		require.ErrorIs(t, err, want)
+		if want == nil {
+			require.NotNil(t, res)
+			checkCount(1)
+		} else {
+			require.Nil(t, res)
+			checkCount(0)
+		}
+	}
+	for _, enabled := range []bool{true, false} {
+		cfg.Billing.InflightReservation.Enabled = enabled
+		res, err := billing.ReserveFixedCharge(ctx, user, nil, nil, nil, 5)
+		require.ErrorIs(t, err, service.ErrInsufficientBalance, "no transfer lock, reservations enabled=%t", enabled)
+		require.Nil(t, res)
+		checkCount(0)
+	}
+	cfg.Billing.InflightReservation.Enabled = true
+	fixed(5, service.ErrInsufficientBalance)
+	fixed(4.99999999, nil)
+	f.exec(`UPDATE usage_billing_events SET state='blocked' WHERE request_id='personal'`)
+	fixed(1, service.ErrBillingServiceUnavailable)
+	f.exec(`WITH applied AS (UPDATE usage_billing_events SET state='applied' WHERE request_id='personal' RETURNING 1)
+ INSERT INTO billing_balance_pending(user_id,stripe,amount_usd,event_count) SELECT $1,0,1,1 FROM applied`, uid)
+	fixed(5, nil)
+	fixed(5.00000001, service.ErrInsufficientBalance)
+	f.exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
+ VALUES ('malformed',-1,'test',1,jsonb_build_object('command',jsonb_build_object('UserID',$1::bigint,'BalanceCost','bad')),now())`, uid)
+	fixed(1, service.ErrBillingServiceUnavailable)
 	checkCount(0)
 
 	require.NoError(t, f.Redis.Set(ctx, key, "waiting", 5*time.Second).Err())
