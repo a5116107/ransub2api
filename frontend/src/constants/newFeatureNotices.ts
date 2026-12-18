@@ -4,6 +4,8 @@
  * browser; use a new ID to announce the feature again in a later release.
  */
 export const NEW_FEATURE_NOTICES = {
+  announcementHeader: 'announcement-header-ticker-v1',
+  publicTransit: 'public-transit-v1',
   codexVideoReadBridge: 'codex-video-read-bridge-v1',
   codexVideoReadAudio: 'codex-video-read-audio-v1',
   usageDiscountPreview: 'usage-discount-preview-20261214',
@@ -13,6 +15,7 @@ export const NEW_FEATURE_NOTICES = {
   teamActivity: 'team-activity-20261216',
   teamMemberPolicy: 'team-member-policy-20261216',
   teamReports: 'team-usage-and-ledger-exports-20261216',
+  teamDepositReview: 'team-deposit-review-20261218',
   persistentProbe: 'iq-persistent-probe-v1',
   geminiUpstreamProtocols: 'gemini-multiple-upstream-protocols-20261211',
   loadBalancer: 'current-site-load-balancer-controller-v1',
@@ -175,5 +178,6 @@ export const NEW_FEATURE_NOTICES = {
   nativeCNPlatforms: 'native-mimo-doubao-hunyuan-platforms-v1',
   openaiRelayIgnoreDefaultTier: 'openai-relay-ignore-default-tier-v1',
   openaiAutoResetWindows: 'openai-auto-reset-windows-v1',
+  globalPriceCatalog: 'global-model-price-catalog-v1',
   catfkRecharge: 'native-catfk-recharge-v1',
 } as const
