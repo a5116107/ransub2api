@@ -71,6 +71,49 @@ func historicalMigrations(t *testing.T, include func(string) bool) fstest.MapFS 
 	return legacy
 }
 
+func TestMigrationTeamDepositIndexesRetryAndRollback(t *testing.T) {
+	db := newMigrationCheckDatabase(t)
+	ctx := t.Context()
+	const migration = "430_ransub_team_deposit_indexes_notx.sql"
+	legacy := historicalMigrations(t, func(name string) bool { return name < migration })
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	_, err := db.Exec(`INSERT INTO batch_image_money_holds(batch_id,api_key_id,user_id,hold_amount,state)
+ VALUES ('first',1,42,0.5,'held'),('second',1,42,0.25,'held');
+ INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,state,observed_at)
+ VALUES ('legacy',1,'test',1,'{"command":{"UserID":"unreadable"}}','pending',now()),
+ ('oversized',1,'test',1,jsonb_build_object('command',jsonb_build_object('UserID',
+ (SELECT string_agg(md5(i::text),'') FROM generate_series(1,500) i))),'blocked',now())`)
+	require.NoError(t, err)
+	// Failed concurrent builds leave real invalid entries. IF NOT EXISTS alone
+	// would silently keep them and mark the migration complete.
+	_, err = db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY batch_image_held_personal_user ON batch_image_money_holds(user_id)`)
+	require.ErrorContains(t, err, "could not create unique index")
+	_, err = db.Exec(`CREATE INDEX CONCURRENTLY usage_billing_unsettled_personal_user ON usage_billing_events (((payload->'command'->>'UserID')::bigint)) WHERE state='pending'`)
+	require.ErrorContains(t, err, "invalid input syntax for type bigint")
+	const indexes = `SELECT count(*) FROM pg_index WHERE indexrelid IN
+ ('batch_image_held_personal_user'::regclass,'usage_billing_unsettled_personal_user'::regclass) AND indisvalid=$1`
+	var count int
+	require.NoError(t, db.QueryRow(indexes, false).Scan(&count))
+	require.Equal(t, 2, count)
+	require.ErrorContains(t, CheckMigrations(ctx, db), migration)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(indexes, true).Scan(&count))
+	require.Equal(t, 2, count)
+	// Simulate interruption after DDL but before journaling. Retain valid indexes.
+	const ids = `SELECT ARRAY['batch_image_held_personal_user'::regclass::oid,'usage_billing_unsettled_personal_user'::regclass::oid]::text`
+	var before, after string
+	require.NoError(t, db.QueryRow(ids).Scan(&before))
+	_, err = db.Exec(`DELETE FROM schema_migrations WHERE filename=$1`, migration)
+	require.NoError(t, err)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s)")
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+	require.NoError(t, db.QueryRow(ids).Scan(&after))
+	require.Equal(t, before, after)
+}
+
 func TestMigrationTeamPoliciesUpgradeAndRollback(t *testing.T) {
 	db := newMigrationCheckDatabase(t)
 	ctx := t.Context()

@@ -428,24 +428,21 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 	case paymentOrdersOutTradeNoUniqueMigration:
 		return preparePaymentOrdersOutTradeNoUniqueMigration(ctx, db)
 	case schedulerOutboxPendingDedupKeyMigration:
-		return dropInvalidIndexIfPresent(ctx, db, schedulerOutboxPendingDedupKeyIndex)
+		return dropInvalidIndexes(ctx, db, schedulerOutboxPendingDedupKeyIndex)
 	case latestAPIKeyIPIndexMigration:
-		return dropInvalidIndexIfPresent(ctx, db, latestAPIKeyIPIndex)
+		return dropInvalidIndexes(ctx, db, latestAPIKeyIPIndex)
 	case usageLogsUpstreamModelMismatchIndexMigration:
-		return dropInvalidIndexIfPresent(ctx, db, usageLogsUpstreamModelMismatchIndex)
+		return dropInvalidIndexes(ctx, db, usageLogsUpstreamModelMismatchIndex)
 	case usageLogsEffectiveModelIndexesMigration:
-		for _, indexName := range []string{usageLogsEffectiveRequestedModelIndex, usageLogsEffectiveUpstreamModelIndex} {
-			if err := dropInvalidIndexIfPresent(ctx, db, indexName); err != nil {
-				return err
-			}
-		}
-		return nil
+		return dropInvalidIndexes(ctx, db, usageLogsEffectiveRequestedModelIndex, usageLogsEffectiveUpstreamModelIndex)
+	case "430_ransub_team_deposit_indexes_notx.sql":
+		return dropInvalidIndexes(ctx, db, "batch_image_held_personal_user", "usage_billing_unsettled_personal_user")
 	case usageLogsUpstreamRequestIDIndexMigration:
-		return dropInvalidIndexIfPresent(ctx, db, usageLogsUpstreamRequestIDIndex)
+		return dropInvalidIndexes(ctx, db, usageLogsUpstreamRequestIDIndex)
 	case usageLogsPlatformIndexMigration:
-		return dropInvalidIndexIfPresent(ctx, db, usageLogsPlatformIndex)
+		return dropInvalidIndexes(ctx, db, usageLogsPlatformIndex)
 	case usageLogsAPIKeyCostIndexMigration:
-		return dropInvalidIndexIfPresent(ctx, db, usageLogsAPIKeyCostIndex)
+		return dropInvalidIndexes(ctx, db, usageLogsAPIKeyCostIndex)
 	default:
 		return nil
 	}
@@ -464,20 +461,21 @@ func preparePaymentOrdersOutTradeNoUniqueMigration(ctx context.Context, db migra
 		)
 	}
 
-	return dropInvalidIndexIfPresent(ctx, db, paymentOrdersOutTradeNoUniqueIndex)
+	return dropInvalidIndexes(ctx, db, paymentOrdersOutTradeNoUniqueIndex)
 }
 
-func dropInvalidIndexIfPresent(ctx context.Context, db migrationConnection, indexName string) error {
-	invalid, err := indexIsInvalid(ctx, db, indexName)
-	if err != nil {
-		return fmt.Errorf("check invalid index %s: %w", indexName, err)
-	}
-	if !invalid {
-		return nil
-	}
-
-	if _, err := db.ExecContext(ctx, fmt.Sprintf("DROP INDEX CONCURRENTLY IF EXISTS %s", indexName)); err != nil {
-		return fmt.Errorf("drop invalid index %s: %w", indexName, err)
+func dropInvalidIndexes(ctx context.Context, db migrationConnection, indexNames ...string) error {
+	for _, indexName := range indexNames {
+		invalid, err := indexIsInvalid(ctx, db, indexName)
+		if err != nil {
+			return fmt.Errorf("check invalid index %s: %w", indexName, err)
+		}
+		if !invalid {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, fmt.Sprintf("DROP INDEX CONCURRENTLY IF EXISTS %s", indexName)); err != nil {
+			return fmt.Errorf("drop invalid index %s: %w", indexName, err)
+		}
 	}
 	return nil
 }
