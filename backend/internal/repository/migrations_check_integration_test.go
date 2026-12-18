@@ -90,20 +90,24 @@ func TestMigrationTeamDepositIndexesRetryAndRollback(t *testing.T) {
 	require.ErrorContains(t, err, "could not create unique index")
 	_, err = db.Exec(`CREATE INDEX CONCURRENTLY usage_billing_unsettled_personal_user ON usage_billing_events (((payload->'command'->>'UserID')::bigint)) WHERE state='pending'`)
 	require.ErrorContains(t, err, "invalid input syntax for type bigint")
+	_, err = db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY usage_billing_team_lease_receipt ON usage_billing_events(api_key_id)`)
+	require.ErrorContains(t, err, "could not create unique index")
 	const indexes = `SELECT count(*) FROM pg_index WHERE indexrelid IN
- ('batch_image_held_personal_user'::regclass,'usage_billing_unsettled_personal_user'::regclass) AND indisvalid=$1`
+ ('batch_image_held_personal_user'::regclass,'usage_billing_unsettled_personal_user'::regclass,
+ 'usage_billing_team_lease_receipt'::regclass) AND indisvalid=$1`
 	var count int
 	require.NoError(t, db.QueryRow(indexes, false).Scan(&count))
-	require.Equal(t, 2, count)
+	require.Equal(t, 3, count)
 	require.ErrorContains(t, CheckMigrations(ctx, db), migration)
 	require.NoError(t, ApplyMigrations(ctx, db))
 	require.NoError(t, db.QueryRow(indexes, true).Scan(&count))
-	require.Equal(t, 2, count)
+	require.Equal(t, 3, count)
 	// Simulate interruption after DDL but before journaling. Retain valid indexes.
-	const ids = `SELECT ARRAY['batch_image_held_personal_user'::regclass::oid,'usage_billing_unsettled_personal_user'::regclass::oid]::text`
+	const ids = `SELECT ARRAY['batch_image_held_personal_user'::regclass::oid,'usage_billing_unsettled_personal_user'::regclass::oid,
+ 'usage_billing_team_lease_receipt'::regclass::oid]::text`
 	var before, after string
 	require.NoError(t, db.QueryRow(ids).Scan(&before))
-	_, err = db.Exec(`DELETE FROM schema_migrations WHERE filename=$1`, migration)
+	_, err = db.Exec(`DELETE FROM schema_migrations WHERE filename IN ($1,'430_ransub_team_lease_receipts_notx.sql')`, migration)
 	require.NoError(t, err)
 	require.NoError(t, ApplyMigrations(ctx, db))
 	require.NoError(t, applyMigrationsFS(ctx, db, legacy))

@@ -11,7 +11,12 @@ WITH matched AS (
                'APIKeyID', l.api_key_id, 'RequestID', e.request_id)) AS same_owner,
            min(e.request_id) AS request_id, min(e.state) AS state
     FROM team_request_leases l
-    LEFT JOIN usage_billing_events e ON e.payload #>> '{command,funding_lease_id}' = l.id
+    -- Two hits already prove ambiguity. Keep unmatched leases in the report.
+    LEFT JOIN LATERAL (
+        SELECT request_id, api_key_id, payload, state FROM usage_billing_events
+        WHERE payload #>> '{command,funding_lease_id}' = l.id
+        LIMIT 2
+    ) e ON true
     GROUP BY l.id
 )
 SELECT id AS lease_id, team_id, user_id, api_key_id, created_at, reserved_amount,

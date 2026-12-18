@@ -331,8 +331,10 @@ func TestUsageFundingTeamLeaseAudit(t *testing.T) {
 		u.APIKeyID, u.UserID, u.RequestID = cmd.APIKeyID, cmd.UserID, cmd.RequestID
 		require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &u))
 		if finding == "multiple_events" {
-			cmd.RequestID, u.RequestID, cmd.RequestFingerprint = "second", "second", ""
-			require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &u))
+			for _, request := range []string{"second", "third"} {
+				cmd.RequestID, u.RequestID, cmd.RequestFingerprint = request, request, ""
+				require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &u))
+			}
 		}
 		if finding == "blocked" || finding == "complete" {
 			_, err = repo.db.ExecContext(ctx, `UPDATE usage_billing_events SET state=$1 WHERE request_id=$2`, finding, cmd.RequestID)

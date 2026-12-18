@@ -437,6 +437,8 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexes(ctx, db, usageLogsEffectiveRequestedModelIndex, usageLogsEffectiveUpstreamModelIndex)
 	case "430_ransub_team_deposit_indexes_notx.sql":
 		return dropInvalidIndexes(ctx, db, "batch_image_held_personal_user", "usage_billing_unsettled_personal_user")
+	case "430_ransub_team_lease_receipts_notx.sql":
+		return dropInvalidIndexes(ctx, db, "usage_billing_team_lease_receipt")
 	case usageLogsUpstreamRequestIDIndexMigration:
 		return dropInvalidIndexes(ctx, db, usageLogsUpstreamRequestIDIndex)
 	case usageLogsPlatformIndexMigration:
