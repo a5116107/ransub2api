@@ -59,7 +59,35 @@ type teamDepositFunds struct {
 	balance, frozen, pending, limit decimal.Decimal
 	review                          int64
 	frozenMismatch                  bool
+	settledLeases                   []string
 }
+
+// A legacy batch could commit usage and the debit without releasing its lease.
+// Any second receipt, even a malformed one, is ambiguous.
+// Sale journal fences belong exclusively to their own writer.
+const settledLegacyLease = `l.id NOT LIKE 'sale:%' AND btrim(l.id)<>'' AND EXISTS (
+ SELECT 1 FROM usage_billing_events e
+ JOIN api_keys k ON k.id=e.api_key_id AND k.user_id=l.user_id AND k.team_id IS NULL
+ JOIN usage_logs u ON u.request_id=e.request_id AND u.api_key_id=e.api_key_id AND u.user_id=l.user_id
+ WHERE e.payload #>> '{command,funding_lease_id}'=l.id
+ AND e.schema_version=1 AND e.payload @> '{"version":1}'
+ AND e.state IN ('applied','complete') AND e.staged_at>=l.created_at AND e.applied_at>=l.created_at
+ AND e.result @> '{"Applied":true,"BalanceQueued":false}'
+ AND e.payload->'command'->>'team_id' IS NULL AND e.payload->'command'->>'AgentPricing' IS NULL
+ AND btrim(e.request_fingerprint)<>'' AND btrim(e.request_id)<>''
+ AND e.payload->'command' @> jsonb_build_object('funding_lease_id',l.id,'UserID',l.user_id,
+     'APIKeyID',e.api_key_id,'AccountID',u.account_id,'RequestID',e.request_id,'RequestFingerprint',e.request_fingerprint)
+ AND e.payload->'usage' @> jsonb_build_object('UserID',l.user_id,'APIKeyID',e.api_key_id,
+     'AccountID',u.account_id,'RequestID',e.request_id)
+ AND NOT EXISTS (SELECT 1 FROM usage_billing_events other
+     WHERE other.payload #>> '{command,funding_lease_id}'=l.id
+     AND (other.request_id,other.api_key_id)<>(e.request_id,e.api_key_id))
+ AND (SELECT count(*)=1 AND bool_and(claim.request_fingerprint=e.request_fingerprint) FROM (
+   SELECT request_fingerprint FROM usage_billing_dedup WHERE request_id=e.request_id AND api_key_id=e.api_key_id
+   UNION ALL
+   SELECT request_fingerprint FROM usage_billing_dedup_archive WHERE request_id=e.request_id AND api_key_id=e.api_key_id
+ ) claim)
+)`
 
 // Applied events have already changed the balance or are covered by a pending
 // stripe. An unreadable charge must never silently increase the transfer limit.
@@ -78,11 +106,15 @@ func readTeamDepositFunds(ctx context.Context, tx *sql.Tx, uid, teamID int64, ro
  COALESCE(sum(cost) FILTER (WHERE state='pending' AND cost>=0),0) AS pending FROM personal
  ) SELECT t.status,t.balance,u.balance,u.frozen_balance,
  u.frozen_balance<>COALESCE((SELECT sum(hold_amount) FROM batch_image_money_holds WHERE user_id=u.id AND team_id IS NULL AND state='held'),0),
- c.review+(SELECT count(*) FROM personal_transfer_leases WHERE user_id=u.id),
+ c.review+leases.total-cardinality(leases.settled), leases.settled,
  c.pending+COALESCE((SELECT sum(amount) FROM auto_credit_ledger WHERE user_id=u.id AND status='pending'),0)
  +COALESCE((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=u.id),0)
- FROM users u JOIN teams t ON t.id=$2 CROSS JOIN charges c WHERE u.id=$1`, uid, teamID).
-		Scan(&status, &teamBalance, &f.balance, &f.frozen, &f.frozenMismatch, &f.review, &f.pending)
+ FROM users u JOIN teams t ON t.id=$2 CROSS JOIN charges c
+ CROSS JOIN LATERAL (
+   SELECT count(*) AS total, COALESCE(array_agg(l.id) FILTER (WHERE `+settledLegacyLease+`), '{}'::text[]) AS settled
+   FROM personal_transfer_leases l WHERE l.user_id=u.id
+ ) leases WHERE u.id=$1`, uid, teamID).
+		Scan(&status, &teamBalance, &f.balance, &f.frozen, &f.frozenMismatch, &f.review, pq.Array(&f.settledLeases), &f.pending)
 	if err != nil {
 		return f, err
 	}
@@ -328,6 +360,18 @@ func (r *teamRepository) transferWalletOnce(ctx context.Context, actor *service.
 			}
 			if fenceErr != nil {
 				return nil, fenceErr
+			}
+			if len(funds.settledLeases) > 0 {
+				removed, err := tx.ExecContext(ctx, `DELETE FROM personal_transfer_leases l
+ WHERE l.user_id=$1 AND l.id=ANY($2::text[]) AND `+settledLegacyLease, uid, pq.Array(funds.settledLeases))
+				if err != nil {
+					return nil, err
+				}
+				if n, err := removed.RowsAffected(); err != nil {
+					return nil, err
+				} else if n != int64(len(funds.settledLeases)) {
+					return nil, service.ErrTeamUnsettledPersonalBilling
+				}
 			}
 			current, err := r.rdb.Get(ctx, billingTransferKey(uid)).Result()
 			if err != nil && !errors.Is(err, redis.Nil) {

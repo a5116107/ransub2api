@@ -70,6 +70,112 @@ func TestUsageFundingLegacyTeamEvent(t *testing.T) {
 	require.Equal(t, "2025-02-15", bucket, "replay must retain the original usage date")
 }
 
+func TestTeamWalletLegacyPersonalReceipts(t *testing.T) {
+	ctx := t.Context()
+	repo, base, usage, client := durableBillingFixture(t)
+	db, uid := repo.db, base.UserID
+	team, _ := fundingTeam(t, repo, uid)
+	redis, _ := sharedConcurrencyRedisClients(t, 1)
+	wallet := NewTeamRepository(db, redis[0])
+	require.NoError(t, NewSettingRepository(client).Set(ctx, "teams_enabled", "true"))
+	actor, err := NewUserRepository(client, db).GetByID(ctx, uid)
+	require.NoError(t, err)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, sql, args...)
+		require.NoError(t, err)
+	}
+	usage.User, usage.APIKey = nil, nil
+	for _, id := range []string{"hot", "archive", "sale"} {
+		cmd := base
+		cmd.RequestID, cmd.FundingLeaseID, usage.RequestID = id, "old-"+id, id
+		if id == "sale" {
+			cmd.FundingLeaseID = gatewaySaleJournalLease(&cmd)
+		}
+		cmd.Normalize()
+		raw, err := json.Marshal(service.UsageBillingEvent{Version: 1, Command: cmd, Usage: usage})
+		require.NoError(t, err)
+		exec(`INSERT INTO personal_transfer_leases(id,user_id) VALUES($1,$2)`, cmd.FundingLeaseID, uid)
+		exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
+ VALUES($1,$2,$3,1,$4::jsonb,now())`, id, cmd.APIKeyID, cmd.RequestFingerprint, string(raw))
+		out, err := repo.ApplyStagedUsageBilling(ctx, service.UsageBillingEventKey{RequestID: id, APIKeyID: cmd.APIKeyID})
+		require.NoError(t, err)
+		require.True(t, out.Result.Applied)
+		require.False(t, out.Result.BalanceQueued)
+	}
+	// Restore the exact leases left by legacy batch writers after settlement.
+	exec(`INSERT INTO personal_transfer_leases(id,user_id,created_at)
+ SELECT payload #>> '{command,funding_lease_id}',$1,staged_at FROM usage_billing_events WHERE api_key_id=$2 AND request_id<>'sale'`, uid, base.APIKeyID)
+	exec(`WITH archived AS (DELETE FROM usage_billing_dedup WHERE request_id='archive'
+ RETURNING request_id,api_key_id,request_fingerprint,created_at)
+ INSERT INTO usage_billing_dedup_archive(request_id,api_key_id,request_fingerprint,created_at) SELECT * FROM archived`)
+	exec(`UPDATE usage_billing_events SET state='complete' WHERE request_id='archive'`)
+	check := func(leases int, review int64) {
+		t.Helper()
+		preview, err := wallet.PreviewTeamDeposit(ctx, uid, team)
+		require.NoError(t, err)
+		require.Equal(t, review, preview.Review)
+		if review == 0 {
+			require.Equal(t, preview.Balance, preview.Available)
+		} else {
+			require.Equal(t, json.Number("0.00000000"), preview.Available)
+		}
+		var n int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM personal_transfer_leases WHERE user_id=$1`, uid).Scan(&n))
+		require.Equal(t, leases, n)
+	}
+	transfer := func(amount string) (*service.TeamWalletTransferResult, error) {
+		return wallet.TransferWallet(ctx, actor, team, service.TeamWalletTransfer{Amount: json.Number(amount), RefID: "old-receipts"})
+	}
+	blocked := func() {
+		t.Helper()
+		check(2, 1)
+		_, err := transfer("1")
+		require.ErrorIs(t, err, service.ErrTeamUnsettledPersonalBilling)
+	}
+	check(2, 0)
+	exec(`INSERT INTO usage_billing_dedup_archive(request_id,api_key_id,request_fingerprint,created_at)
+ SELECT request_id,api_key_id,'other',created_at FROM usage_billing_dedup WHERE request_id='hot'`)
+	blocked()
+	exec(`DELETE FROM usage_billing_dedup_archive WHERE request_id='hot'`)
+	exec(`UPDATE usage_billing_events SET result=result||'{"BalanceQueued":true}' WHERE request_id='hot'`)
+	blocked()
+	exec(`UPDATE usage_billing_events SET result=result||'{"BalanceQueued":false}' WHERE request_id='hot'`)
+	exec(`UPDATE personal_transfer_leases SET created_at=now()+interval '1 hour' WHERE id='old-hot'`)
+	blocked()
+	exec(`UPDATE personal_transfer_leases SET created_at=(SELECT staged_at FROM usage_billing_events WHERE request_id='hot') WHERE id='old-hot'`)
+	exec(`UPDATE usage_billing_dedup_archive SET request_fingerprint='other' WHERE request_id='archive'`)
+	blocked()
+	exec(`UPDATE usage_billing_dedup_archive SET request_fingerprint=(SELECT request_fingerprint FROM usage_billing_events WHERE request_id='archive') WHERE request_id='archive'`)
+	exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at,state)
+ SELECT 'duplicate',api_key_id,request_fingerprint,1,payload,now(),'legacy' FROM usage_billing_events WHERE request_id='hot'`)
+	blocked()
+	exec(`DELETE FROM usage_billing_events WHERE request_id='duplicate'`)
+	_, err = transfer("99")
+	require.ErrorIs(t, err, service.ErrTeamUserInsufficientFunds)
+	check(2, 0)
+	exec(`ALTER TABLE team_wallet_ledger ADD CONSTRAINT reject_transfer CHECK(ref_id<>'old-receipts')`)
+	_, err = transfer("1")
+	require.ErrorContains(t, err, "reject_transfer")
+	check(2, 0)
+	exec(`ALTER TABLE team_wallet_ledger DROP CONSTRAINT reject_transfer`)
+	for _, replay := range []bool{false, true} {
+		result, err := transfer("1")
+		require.NoError(t, err)
+		require.Equal(t, replay, result.IdempotentReplay)
+		require.Equal(t, json.Number("96.00000000"), result.UserBalance)
+		require.Equal(t, json.Number("21.00000000"), result.TeamBalance)
+		check(0, 0)
+	}
+	// Even a fully matching v1 receipt cannot release a sale journal fence.
+	exec(`INSERT INTO personal_transfer_leases(id,user_id,created_at)
+ SELECT payload #>> '{command,funding_lease_id}',$1,staged_at FROM usage_billing_events WHERE request_id='sale'`, uid)
+	check(1, 1)
+	_, err = wallet.TransferWallet(ctx, actor, team, service.TeamWalletTransfer{Amount: "1", RefID: "with-sale"})
+	require.ErrorIs(t, err, service.ErrTeamUnsettledPersonalBilling)
+	check(1, 1)
+}
+
 func TestUsageFundingMixedBatchReplay(t *testing.T) {
 	ctx := t.Context()
 	repo, base, usage, client := durableBillingFixture(t)
