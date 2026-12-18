@@ -64,16 +64,16 @@ func (r *teamRepository) releaseTeamDeposit(uid int64, token string) {
 }
 
 type teamDepositFunds struct {
-	balance, frozen, pending, limit decimal.Decimal
-	review                          int64
-	frozenMismatch                  bool
-	settledLeases                   []string
+	balance, frozen, pending, reserved, limit decimal.Decimal
+	review                                    int64
+	frozenMismatch                            bool
+	settledLeases                             []string
 }
 
 // A legacy batch could commit usage and the debit without releasing its lease.
 // Any second receipt, even a malformed one, is ambiguous.
 // Sale journal fences belong exclusively to their own writer.
-const settledLegacyLease = `l.id NOT LIKE 'sale:%' AND btrim(l.id)<>'' AND EXISTS (
+const settledLegacyLease = `l.funding_state='legacy' AND l.id NOT LIKE 'sale:%' AND l.id ~ '^[^[:space:]](.*[^[:space:]])?$' AND EXISTS (
  SELECT 1 FROM usage_billing_events e
  JOIN api_keys k ON k.id=e.api_key_id AND k.user_id=l.user_id AND k.team_id IS NULL
  JOIN usage_logs u ON u.request_id=e.request_id AND u.api_key_id=e.api_key_id AND u.user_id=l.user_id
@@ -82,7 +82,7 @@ const settledLegacyLease = `l.id NOT LIKE 'sale:%' AND btrim(l.id)<>'' AND EXIST
  AND e.state IN ('applied','complete') AND e.staged_at>=l.created_at AND e.applied_at>=l.created_at
  AND e.result @> '{"Applied":true,"BalanceQueued":false}'
  AND e.payload->'command'->>'team_id' IS NULL AND e.payload->'command'->>'AgentPricing' IS NULL
- AND btrim(e.request_fingerprint)<>'' AND btrim(e.request_id)<>''
+ AND e.request_fingerprint ~ '[^[:space:]]' AND e.request_id ~ '[^[:space:]]'
  AND e.payload->'command' @> jsonb_build_object('funding_lease_id',l.id,'UserID',l.user_id,
      'APIKeyID',e.api_key_id,'AccountID',u.account_id,'RequestID',e.request_id,'RequestFingerprint',e.request_fingerprint)
  AND e.payload->'usage' @> jsonb_build_object('UserID',l.user_id,'APIKeyID',e.api_key_id,
@@ -104,14 +104,14 @@ func readTeamDepositFunds(ctx context.Context, tx *sql.Tx, uid, teamID int64, ro
 	err := tx.QueryRowContext(ctx, personalPendingCharges+`
  SELECT t.status,t.balance,u.balance,u.frozen_balance,
  u.frozen_balance<>COALESCE((SELECT sum(hold_amount) FROM batch_image_money_holds WHERE user_id=u.id AND team_id IS NULL AND state='held'),0),
- c.review+leases.total-cardinality(leases.settled), leases.settled,
+ c.review+x.unverified-cardinality(leases.settled), leases.settled, x.reserved,
  c.pending+COALESCE((SELECT sum(amount) FROM auto_credit_ledger WHERE user_id=u.id AND status='pending'),0)
- FROM users u JOIN teams t ON t.id=$2 CROSS JOIN charges c
+ FROM users u JOIN teams t ON t.id=$2 CROSS JOIN charges c CROSS JOIN exposure x
  CROSS JOIN LATERAL (
-   SELECT count(*) AS total, COALESCE(array_agg(l.id) FILTER (WHERE `+settledLegacyLease+`), '{}'::text[]) AS settled
-   FROM personal_transfer_leases l WHERE l.user_id=u.id
+   SELECT COALESCE(array_agg(l.id), '{}'::text[]) AS settled
+   FROM personal_transfer_leases l WHERE l.user_id=u.id AND `+settledLegacyLease+`
  ) leases WHERE u.id=$1`, uid, teamID).
-		Scan(&status, &teamBalance, &f.balance, &f.frozen, &f.frozenMismatch, &f.review, pq.Array(&f.settledLeases), &f.pending)
+		Scan(&status, &teamBalance, &f.balance, &f.frozen, &f.frozenMismatch, &f.review, pq.Array(&f.settledLeases), &f.reserved, &f.pending)
 	if err != nil {
 		return f, err
 	}
@@ -133,7 +133,7 @@ func (f teamDepositFunds) available() decimal.Decimal {
 	if f.blocked() {
 		return decimal.Zero
 	}
-	return decimal.Max(decimal.Zero, decimal.Min(f.limit, f.balance.Sub(f.pending))).Truncate(8)
+	return decimal.Max(decimal.Zero, decimal.Min(f.limit, f.balance.Sub(f.pending).Sub(f.reserved))).Truncate(8)
 }
 
 func (f teamDepositFunds) check(amount decimal.Decimal) error {
@@ -208,7 +208,7 @@ func (r *teamRepository) PreviewTeamDeposit(ctx context.Context, uid, teamID int
 	// Redis estimates are not guaranteed reservations. Recheck every debit at commit.
 	preview := &service.TeamDepositPreview{
 		Balance: json.Number(f.balance.StringFixed(8)), Frozen: json.Number(f.frozen.StringFixed(8)),
-		Pending: json.Number(f.pending.RoundCeil(8).StringFixed(8)), Reserved: "0.00000000",
+		Pending: json.Number(f.pending.RoundCeil(8).StringFixed(8)), Reserved: json.Number(f.reserved.RoundCeil(8).StringFixed(8)),
 		Available: json.Number(f.available().StringFixed(8)), Active: active,
 		Review: f.review, FrozenMismatch: f.frozenMismatch,
 	}

@@ -116,12 +116,26 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 	// Journal real funded requests first, so a failed settlement can replay
 	// the exact admitted identity and amounts instead of repricing the result.
 	scopedSale := p.APIKey.HasAdmittedGatewaySale()
-	useDirect = useDirect && funding == nil && !scopedSale
+	cacheWrite, _ := ctx.Value(geminiCacheWriteKey{}).(*GeminiCacheWrite)
+	useDirect = useDirect && funding == nil && !scopedSale && cacheWrite == nil
 	if useDirect {
 		recovered, err = direct.ApplyUsage(ctx, cmd, usage)
 		created = recovered != nil && recovered.Result.Applied
 	} else {
-		if stager, ok := repo.(imageBillingStageRepository); receipt != nil && ok {
+		if cacheWrite != nil {
+			stager, ok := repo.(interface {
+				StageGeminiCacheUsage(context.Context, *UsageBillingCommand, *UsageLog, *GeminiCacheWrite) error
+			})
+			if !ok {
+				return false, ErrServiceUnavailable
+			}
+			err = stager.StageGeminiCacheUsage(ctx, cmd, usage, cacheWrite)
+			cacheWrite.staged = err == nil
+			// Keep the team fence for recovery until the journal outcome is known.
+			if cacheWrite.staged || errors.Is(err, ErrUsageBillingOutcomeUnknown) {
+				HandOffTeamUsageFunding(ctx)
+			}
+		} else if stager, ok := repo.(imageBillingStageRepository); receipt != nil && ok {
 			created, err = stager.StageUsageBillingForReceipt(ctx, cmd, usage)
 		} else {
 			err = repo.StageUsageBilling(ctx, cmd, usage)

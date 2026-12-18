@@ -469,8 +469,8 @@ describe('team wallet, ownership and keys', () => {
     ]
   })
   const previewPath = '/teams/9/wallet/deposit/preview'
-  const waiting = { balance: '999999999.00000002', pending_debits: '0.00000001', frozen_balance: '0.00000000',
-    reserved_amount: '0.00000000', available: '0.00000000', waiting_limit: '999999999.00000001',
+  const waiting = { balance: '999999999.00000005', pending_debits: '0.00000001', frozen_balance: '0.00000000',
+    reserved_amount: '0.00000003', available: '0.00000000', waiting_limit: '999999999.00000001',
     active_requests: 2, waiting_requests: 2, review_requests: 0, frozen_mismatch: false }
   it('uses precise preview limits and opts into waiting only on explicit confirmation', async () => {
     const parsed = readLedger('{"available":0.00000001,"waiting_limit":999999999.00000001,"pending_debits":0.00000002,"reserved_amount":0.00000003}', {})
@@ -481,6 +481,7 @@ describe('team wallet, ownership and keys', () => {
     await click('deposit-preview')
     expect(api.get).toHaveBeenCalledWith(previewPath, { transformResponse: readLedger })
     expect(get('deposit-summary').text()).toContain(waiting.waiting_limit)
+    expect(get('deposit-summary').text()).toContain(`teams.remainingReserve ${waiting.reserved_amount} USD`)
     await get('amount').setValue(waiting.waiting_limit)
     expect(get('transfer').attributes('disabled')).toBeDefined()
     await get('deposit-wait').setValue(true)
@@ -512,6 +513,9 @@ describe('team wallet, ownership and keys', () => {
     await get('deposit-wait').setValue(true)
     await click('deposit-preview')
     expect((get('deposit-wait').element as HTMLInputElement).checked).toBe(false)
+    data[previewPath] = { ...waiting, reserved_amount: '-0.00000001' }
+    await click('deposit-preview')
+    expect(has('deposit-summary')).toBe(false)
     data[previewPath] = { ...waiting, available: '1.000000001' }
     await click('deposit-preview')
     expect(has('deposit-summary')).toBe(false)

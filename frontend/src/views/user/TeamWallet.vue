@@ -24,7 +24,8 @@
           {{ label(preview ? 'refreshDeposit' : 'previewDeposit') }}
         </button>
         <div v-if="preview" class="space-y-1 break-words tabular-nums" role="status" data-testid="deposit-summary">
-          <p>{{ label('depositAvailable') }} {{ preview.available }} USD · {{ label('pendingDebits') }} {{ preview.pending_debits }} USD · {{ label('frozen') }} {{ preview.frozen_balance }} USD</p>
+          <p>{{ label('depositAvailable') }} {{ preview.available }} USD · {{ label('pendingDebits') }} {{ preview.pending_debits }} USD</p>
+          <p>{{ label('remainingReserve') }} {{ preview.reserved_amount }} USD · {{ label('frozen') }} {{ preview.frozen_balance }} USD</p>
           <p v-if="blocked">{{ label('depositBlocked') }}</p>
           <template v-else-if="preview.waiting_requests">
             <p>{{ label('depositRunning') }} {{ preview.waiting_requests }} · {{ label('waitingLimit') }} {{ preview.waiting_limit }} USD</p>

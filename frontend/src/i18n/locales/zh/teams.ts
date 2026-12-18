@@ -26,7 +26,7 @@ export default {
   snapshot: '加载时团队余额', frozen: '冻结金额',
   wallet: '团队钱包', ledger: '查看流水', deposit: '个人转入团队', withdraw: '团队转回个人', admin_adjust: '平台调整', amount: '金额（美元）', direction: '转账方向',
   after: '交易后团队余额', personal: '交易后个人余额', walletHint: '金额最多 8 位小数，最高 10 亿。请核对方向，转出受本人可提额度与待结账款限制。', debtHint: '团队已停用，仅所有者可按欠款偿债或转回可提现余额。',
-  previewDeposit: '查看个人可转额度', refreshDeposit: '刷新可转额度', depositAvailable: '当前可转', pendingDebits: '个人待扣',
+  previewDeposit: '查看个人可转额度', refreshDeposit: '刷新可转额度', depositAvailable: '当前可转', remainingReserve: '剩余预留', pendingDebits: '个人待扣',
   depositRunning: '结算中的请求数', waitingLimit: '结算后最多可转', waitForSettlement: '最多等 5 秒，结算后余额足够再转入。',
   depositBlocked: '有冻结款项或待核账单，请处理后刷新额度。', depositOverLimit: '金额超过当前额度，请调整金额或刷新额度。',
   pendingTransfer: '有待核对的转账。先查流水，重试将沿用操作号', retry: '重试原转账', clearTransfer: '已核对，清除待核记录', clearHint: '清除后再提交会创建新交易。请先凭操作号核对流水，避免重复转账。',

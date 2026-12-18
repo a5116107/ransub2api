@@ -17,6 +17,15 @@ func (r *usageBillingRepository) StageUsageBilling(ctx context.Context, cmd *ser
 }
 
 func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog) (bool, error) {
+	return r.stageUsageBilling(ctx, cmd, usage, nil)
+}
+
+func (r *usageBillingRepository) StageGeminiCacheUsage(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog, write *service.GeminiCacheWrite) error {
+	_, err := r.stageUsageBilling(ctx, cmd, usage, write)
+	return err
+}
+
+func (r *usageBillingRepository) stageUsageBilling(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog, write *service.GeminiCacheWrite) (bool, error) {
 	if cmd == nil || usage == nil || cmd.RequestID == "" || cmd.APIKeyID <= 0 || cmd.UserID <= 0 ||
 		usage.RequestID != cmd.RequestID || usage.APIKeyID != cmd.APIKeyID || usage.UserID != cmd.UserID || usage.AccountID != cmd.AccountID {
 		return false, service.ErrUsageBillingRequestConflict
@@ -63,6 +72,14 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	n, err := inserted.RowsAffected()
 	if err != nil {
 		return false, err
+	}
+	if write != nil {
+		if n != 1 {
+			return false, service.ErrUsageBillingRequestConflict
+		}
+		if err = write.Apply(ctx, &geminiCachedContentRepository{sql: tx}); err != nil {
+			return false, err
+		}
 	}
 	if n == 1 && cmd.AgentPricing != nil && cmd.TeamID == nil {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO personal_transfer_leases(id,user_id) VALUES($1,$2)`,

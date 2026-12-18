@@ -17,22 +17,42 @@ import (
 // so a settlement cannot create a gap or count the same charge twice.
 const personalPendingCharges = `WITH personal AS (
  SELECT e.state, CASE WHEN jsonb_typeof(e.payload->'command'->'BalanceCost')='number'
- THEN (e.payload->'command'->>'BalanceCost')::numeric END AS cost FROM usage_billing_events e
+ THEN (e.payload->'command'->>'BalanceCost')::numeric END AS cost,
+ CASE WHEN e.schema_version=2 AND e.payload @> '{"version":2}'
+ AND e.request_id ~ '[^[:space:]]' AND e.request_fingerprint ~ '[^[:space:]]'
+ AND e.payload->'command' @> jsonb_build_object('UserID',$1::bigint,'APIKeyID',e.api_key_id,
+     'RequestID',e.request_id,'RequestFingerprint',e.request_fingerprint,
+     'funding_lease_id','bound:'||e.api_key_id||':'||e.request_id)
+ AND jsonb_typeof(e.payload #> '{command,AccountID}')='number'
+ AND e.payload->'usage' @> jsonb_build_object('UserID',$1::bigint,'APIKeyID',e.api_key_id,
+     'RequestID',e.request_id,'AccountID',e.payload #> '{command,AccountID}')
+ AND EXISTS (SELECT 1 FROM api_keys k WHERE k.id=e.api_key_id AND k.user_id=$1 AND k.team_id IS NULL)
+ THEN e.payload #>> '{command,funding_lease_id}' END AS lease_id
+ FROM usage_billing_events e
  WHERE e.state IN ('pending','blocked') AND e.payload->'command'->>'UserID'=$1::bigint::text
  AND e.payload->'command'->>'team_id' IS NULL
  AND NOT EXISTS(SELECT 1 FROM api_keys k WHERE k.id=e.api_key_id AND k.team_id IS NOT NULL)
+ ), staged AS (
+ SELECT lease_id, count(*) FILTER (WHERE state='blocked' OR cost IS NULL OR cost<0) AS review,
+ COALESCE(sum(cost) FILTER (WHERE state='pending' AND cost>=0),0) AS pending
+ FROM personal GROUP BY lease_id
  ), charges AS (
- SELECT count(*) FILTER (WHERE state='blocked' OR cost IS NULL OR cost<0) AS review,
- COALESCE(sum(cost) FILTER (WHERE state='pending' AND cost>=0),0)
- +COALESCE((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=$1),0) AS pending FROM personal
+ SELECT COALESCE(sum(review),0)::bigint AS review,
+ COALESCE(sum(pending),0)+COALESCE((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=$1),0) AS pending
+ FROM staged
+ ), exposure AS (
+ SELECT count(*) FILTER (WHERE NOT bounded) AS unverified,
+ COALESCE(sum(greatest(l.reserved_amount-coalesce(s.pending,0),0)) FILTER (WHERE bounded),0) AS reserved
+ FROM personal_transfer_leases l LEFT JOIN staged s ON s.lease_id=l.id
+ CROSS JOIN LATERAL (SELECT l.funding_state='bounded' AND l.id NOT LIKE 'sale:%' AND l.id ~ '^[^[:space:]](.*[^[:space:]])?$' AS bounded) b
+ WHERE l.user_id=$1
  )`
 
-// Every durable personal lease blocks new spending until its owner settles it.
-// Only a team transfer can reconcile a proven legacy receipt.
+// Only team transfers can reconcile proven legacy receipts. A staged charge
+// replaces the same portion of its own reservation in both spending paths.
 const personalSpendingFunds = personalPendingCharges + `, funds AS (
- SELECT c.pending, c.review>0 OR EXISTS (
-   SELECT 1 FROM personal_transfer_leases WHERE user_id=$1
- ) AS blocked FROM charges c
+ SELECT c.pending+x.reserved AS pending, c.review>0 OR x.unverified>0 AS blocked
+ FROM charges c CROSS JOIN exposure x
  )`
 
 func hasUsageFunding(c *service.UsageBillingCommand) bool {
@@ -49,7 +69,7 @@ func releaseGatewaySaleJournalLease(ctx context.Context, tx *sql.Tx, c *service.
 	if c.AgentPricing == nil || c.TeamID != nil {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM personal_transfer_leases WHERE id=$1 AND user_id=$2`,
+	_, err := tx.ExecContext(ctx, `DELETE FROM personal_transfer_leases WHERE id=$1 AND user_id=$2 AND funding_state='legacy'`,
 		gatewaySaleJournalLease(c), c.UserID)
 	return err
 }
@@ -210,7 +230,11 @@ func finishUsageFunding(ctx context.Context, tx *sql.Tx, c *service.UsageBilling
 	if c.TeamID != nil {
 		res, err = tx.ExecContext(ctx, `DELETE FROM team_request_leases WHERE id=$1 AND team_id=$2 AND user_id=$3 AND api_key_id=$4`, c.FundingLeaseID, *c.TeamID, c.UserID, c.APIKeyID)
 	} else {
-		res, err = tx.ExecContext(ctx, `DELETE FROM personal_transfer_leases WHERE id=$1 AND user_id=$2`, c.FundingLeaseID, c.UserID)
+		res, err = tx.ExecContext(ctx, `DELETE FROM personal_transfer_leases
+ WHERE id=$1 AND user_id=$2 AND ((funding_state='legacy' AND (id NOT LIKE 'sale:%' OR id='sale:'||$3::bigint||':'||$4::text)) OR
+ (funding_state='bounded' AND id='bound:'||$3::bigint||':'||$4::text
+ AND EXISTS (SELECT 1 FROM api_keys WHERE id=$3 AND user_id=$2 AND team_id IS NULL)))`,
+			c.FundingLeaseID, c.UserID, c.APIKeyID, c.RequestID)
 	}
 	if err != nil {
 		return err

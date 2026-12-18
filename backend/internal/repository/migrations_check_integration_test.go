@@ -71,6 +71,55 @@ func historicalMigrations(t *testing.T, include func(string) bool) fstest.MapFS 
 	return legacy
 }
 
+func TestMigrationTeamDepositBoundsUpgradeAndRollback(t *testing.T) {
+	db := newMigrationCheckDatabase(t)
+	ctx := t.Context()
+	const migration = "429_ransub_personal_transfer_bounds.sql"
+	// Current installations can already contain both 430 index migrations.
+	legacy := historicalMigrations(t, func(name string) bool { return name != migration })
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	var uid int64
+	require.NoError(t, db.QueryRow(`INSERT INTO users(email,password_hash) VALUES ('bounds@example.invalid','fixture') RETURNING id`).Scan(&uid))
+	insertOld := func(id string) {
+		t.Helper()
+		_, err := db.Exec(`INSERT INTO personal_transfer_leases(id,user_id) VALUES ($1,$2)`, id, uid)
+		require.NoError(t, err)
+	}
+	insertOld("before")
+	require.ErrorContains(t, CheckMigrations(ctx, db), migration)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	for _, bad := range []string{"'bounded',NULL", "'legacy',1", "'review',0", "'active',1", "'bounded',-1", "'bounded','NaN'", "'unknown',NULL"} {
+		_, err := db.Exec(`INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) VALUES ('bad',$1,`+bad+`)`, uid)
+		require.ErrorContains(t, err, "violates check constraint")
+	}
+	_, err := db.Exec(`INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) VALUES ('fixed',$1,'bounded',0.00000001)`, uid)
+	require.NoError(t, err)
+	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
+	require.ErrorContains(t, checkMigrationsFS(ctx, db, legacy), "unknown applied migration(s)")
+	insertOld("after")
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, CheckMigrations(ctx, db))
+	var ok bool
+	require.NoError(t, db.QueryRow(`SELECT count(*)=3 AND count(*) FILTER (WHERE funding_state='legacy' AND reserved_amount IS NULL)=2
+ AND count(*) FILTER (WHERE id='fixed' AND funding_state='bounded' AND reserved_amount=0.00000001)=1 FROM personal_transfer_leases WHERE user_id=$1`, uid).Scan(&ok))
+	require.True(t, ok)
+	// Replaying the SQL on the upstream shape must keep the original check.
+	ddl, err := migrations.FS.ReadFile(migration)
+	require.NoError(t, err)
+	_, err = db.Exec(string(ddl))
+	require.NoError(t, err)
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	_, err = tx.Exec(`ALTER TABLE personal_transfer_leases DROP CONSTRAINT personal_transfer_bound,
+ ADD CONSTRAINT personal_transfer_bound CHECK(true)`)
+	require.NoError(t, err)
+	_, err = tx.Exec(string(ddl))
+	require.ErrorContains(t, err, "incompatible personal_transfer_bound")
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, CheckMigrations(ctx, db))
+}
+
 func TestMigrationTeamDepositIndexesRetryAndRollback(t *testing.T) {
 	db := newMigrationCheckDatabase(t)
 	ctx := t.Context()

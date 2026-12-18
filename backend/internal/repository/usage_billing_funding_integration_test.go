@@ -134,6 +134,11 @@ func TestTeamWalletLegacyPersonalReceipts(t *testing.T) {
 		require.ErrorIs(t, err, service.ErrTeamUnsettledPersonalBilling)
 	}
 	check(2, 0)
+	for _, state := range []string{"review", "active"} {
+		exec(`UPDATE personal_transfer_leases SET funding_state=$1 WHERE id='old-hot'`, state)
+		blocked()
+	}
+	exec(`UPDATE personal_transfer_leases SET funding_state='legacy' WHERE id='old-hot'`)
 	exec(`INSERT INTO usage_billing_dedup_archive(request_id,api_key_id,request_fingerprint,created_at)
  SELECT request_id,api_key_id,'other',created_at FROM usage_billing_dedup WHERE request_id='hot'`)
 	blocked()
@@ -174,6 +179,109 @@ func TestTeamWalletLegacyPersonalReceipts(t *testing.T) {
 	_, err = wallet.TransferWallet(ctx, actor, team, service.TeamWalletTransfer{Amount: "1", RefID: "with-sale"})
 	require.ErrorIs(t, err, service.ErrTeamUnsettledPersonalBilling)
 	check(1, 1)
+	exec(`UPDATE personal_transfer_leases SET funding_state='bounded',reserved_amount=0 WHERE user_id=$1`, uid)
+	check(1, 1)
+	exec(`UPDATE personal_transfer_leases SET id=E'\t' WHERE user_id=$1`, uid)
+	check(1, 1)
+}
+
+func TestTeamWalletBoundedPersonalReceipts(t *testing.T) {
+	ctx := t.Context()
+	repo, cmd, usage, client := durableBillingFixture(t)
+	uid, db := cmd.UserID, repo.db
+	team, teamKey := fundingTeam(t, repo, uid)
+	redis, _ := sharedConcurrencyRedisClients(t, 1)
+	wallet := NewTeamRepository(db, redis[0])
+	require.NoError(t, NewSettingRepository(client).Set(ctx, "teams_enabled", "true"))
+	actor, err := NewUserRepository(client, db).GetByID(ctx, uid)
+	require.NoError(t, err)
+	keys := newAPIKeyRepositoryWithSQL(client, db)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, q, args...)
+		require.NoError(t, err)
+	}
+	check := func(pending, reserved, available json.Number, remaining float64) {
+		t.Helper()
+		preview, err := wallet.PreviewTeamDeposit(ctx, uid, team)
+		require.NoError(t, err)
+		require.Zero(t, preview.Review)
+		require.Equal(t, pending, preview.Pending)
+		require.Equal(t, reserved, preview.Reserved)
+		require.Equal(t, available, preview.Available)
+		balance, err := keys.ReadPersonalFundingBalance(ctx, uid)
+		require.NoError(t, err)
+		require.Equal(t, remaining, balance)
+	}
+	cmd.FundingLeaseID = "bound:" + strconv.FormatInt(cmd.APIKeyID, 10) + ":" + cmd.RequestID
+	exec(`INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount)
+ VALUES ($2,$1,'bounded',2.00000001),('free',$1,'bounded',0)`, uid, cmd.FundingLeaseID)
+	check("0.00000000", "2.00000001", "97.99999999", 97.99999999)
+	// Only the matching user's personal event can replace reserved money.
+	exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
+ SELECT id,key_id,'test',1,jsonb_build_object('command',jsonb_build_object('UserID',payer,'BalanceCost',5,'funding_lease_id',$3::text)),now()
+ FROM (VALUES ('foreign',-1,$1::bigint+1),('team',$2::bigint,$1)) AS e(id,key_id,payer)`, uid, teamKey, cmd.FundingLeaseID)
+	// A second valid personal key or a different request must not spend this lease.
+	other := mustCreateApiKey(t, client, &service.APIKey{UserID: uid, Key: "sk-fixture-other", Name: "other"})
+	for _, wrong := range []service.UsageBillingEventKey{{RequestID: "different", APIKeyID: cmd.APIKeyID}, {RequestID: cmd.RequestID, APIKeyID: other.ID}} {
+		bad, log := cmd, usage
+		bad.RequestID, log.RequestID = wrong.RequestID, wrong.RequestID
+		bad.APIKeyID, log.APIKeyID = wrong.APIKeyID, wrong.APIKeyID
+		_, err := repo.ApplyUsage(ctx, &bad, &log)
+		require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
+		check("0.00000000", "2.00000001", "97.99999999", 97.99999999)
+	}
+	require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
+	// Even an internally consistent but unrelated request cannot consume the bound.
+	exec(`INSERT INTO usage_billing_events(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
+ SELECT 'wrong',api_key_id,request_fingerprint,schema_version,
+ jsonb_set(jsonb_set(payload,'{command,RequestID}','"wrong"'),'{usage,RequestID}','"wrong"'),observed_at
+ FROM usage_billing_events WHERE request_id=$1`, cmd.RequestID)
+	check("2.00000000", "1.00000001", "96.99999999", 96.99999999)
+	exec(`DELETE FROM usage_billing_events WHERE request_id='wrong'`)
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	hold := &service.BatchImageBalanceHoldCommand{UserID: uid, HoldAmount: 98}
+	_, err = reserveUsageBillingBatchImageBalance(ctx, tx, hold)
+	require.ErrorIs(t, err, service.ErrBatchImageInsufficientBalance)
+	hold.HoldAmount = 97.99999999
+	result, err := reserveUsageBillingBatchImageBalance(ctx, tx, hold)
+	require.NoError(t, err)
+	require.Equal(t, 2.00000001, *result.NewBalance)
+	require.Equal(t, hold.HoldAmount, *result.FrozenBalance)
+	require.NoError(t, tx.Rollback())
+	check("1.00000000", "1.00000001", "97.99999999", 97.99999999)
+	transfer := func(amount json.Number) error {
+		_, err := wallet.TransferWallet(ctx, actor, team, service.TeamWalletTransfer{Amount: amount, RefID: "bounded"})
+		return err
+	}
+	require.ErrorIs(t, transfer("98"), service.ErrTeamUserInsufficientFunds)
+	exec(`UPDATE personal_transfer_leases SET reserved_amount=0.75 WHERE id=$1`, cmd.FundingLeaseID)
+	check("1.00000000", "0.00000000", "99.00000000", 99)
+	exec(`UPDATE personal_transfer_leases SET reserved_amount=2.00000001 WHERE id=$1`, cmd.FundingLeaseID)
+	require.NoError(t, transfer("97.99999999"))
+	check("1.00000000", "1.00000001", "0.00000000", 0)
+	key := service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
+	exec(`ALTER TABLE usage_logs ADD CONSTRAINT reject_bounded CHECK (false) NOT VALID`)
+	_, err = repo.ApplyStagedUsageBilling(ctx, key)
+	require.ErrorContains(t, err, "reject_bounded")
+	exec(`ALTER TABLE usage_logs DROP CONSTRAINT reject_bounded`)
+	check("1.00000000", "1.00000001", "0.00000000", 0)
+	var ok bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT u.balance=2.00000001 AND e.state='pending'
+ AND NOT EXISTS(SELECT 1 FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=$2)
+ FROM users u,usage_billing_events e WHERE u.id=$3 AND e.request_id=$1 AND e.api_key_id=$2`, cmd.RequestID, cmd.APIKeyID, uid).Scan(&ok))
+	require.True(t, ok)
+	for range 2 {
+		_, err = repo.ApplyStagedUsageBilling(ctx, key)
+		require.NoError(t, err)
+		check("0.00000000", "0.00000000", "1.00000001", 1.00000001)
+	}
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT u.balance=1.00000001 AND t.balance=117.99999999
+ AND (SELECT array_agg(id) FROM personal_transfer_leases WHERE user_id=u.id)=ARRAY['free']
+ FROM users u,teams t WHERE u.id=$1 AND t.id=$2`, uid, team).Scan(&ok))
+	require.True(t, ok)
 }
 
 func TestUsageFundingMixedBatchReplay(t *testing.T) {
@@ -583,6 +691,96 @@ func TestUsageFundingConcurrentTeamSubsiteReplay(t *testing.T) {
 	require.Equal(t, "19.99999976", balance)
 	require.Equal(t, "0.00000008", commission)
 	require.Equal(t, [6]int{2, 2, 8, 8, 8, 0}, counts)
+}
+
+func TestUsageFundingCacheDebitRecovery(t *testing.T) {
+	ctx := t.Context()
+	repo, seed, _, client := durableBillingFixture(t)
+	db := repo.db
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Default.RateMultiplier = 1
+	user := &service.User{ID: seed.UserID, Balance: 100}
+	key := &service.APIKey{ID: seed.APIKeyID, UserID: user.ID, User: user}
+	account := &service.Account{ID: seed.AccountID, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey}
+	users := NewUserRepository(client, db)
+	svc := service.NewGatewayService(nil, nil, NewUsageLogRepository(client, db), repo, users, nil, nil, nil, cfg, nil, nil,
+		service.NewBillingService(cfg, nil), nil, nil, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	keys := newAPIKeyRepositoryWithSQL(client, db)
+	cacheRepo := NewGeminiCachedContentRepository(db)
+	cache := service.NewGeminiCachedContentService(cacheRepo, nil, cfg)
+	expires := time.Now().UTC().Truncate(time.Microsecond).Add(time.Hour)
+	group := mustCreateGroup(t, client, &service.Group{Name: "cache-debit", Platform: service.PlatformGemini, RateMultiplier: 1})
+	_, err := db.ExecContext(ctx, `UPDATE api_keys SET group_id=$1 WHERE id=$2`, group.ID, key.ID)
+	require.NoError(t, err)
+	record := &service.GeminiCachedContent{PublicID: "test", UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, GroupID: group.ID,
+		UpstreamName: "cachedContents/example", Model: "gemini-3.6-flash", UpstreamModel: "models/gemini-3.6-flash", TotalTokenCount: 1000, ExpireTime: expires}
+	key.GroupID = &record.GroupID
+	balance := 100.0
+	for i, id := range []string{service.GeminiCachedContentCreateUsageRequestID("test"), service.GeminiCachedContentPatchUsageRequestID("test")} {
+		result := &service.ForwardResult{RequestID: id, Model: "gemini-3.6-flash", CacheStorageTokenHours: 1000}
+		if i == 0 {
+			result.Usage.InputTokens = 1000
+		}
+		input := &service.RecordUsageInput{Result: result, User: user, APIKey: key, Account: account, PricingAt: time.Now()}
+		cost, err := svc.QuoteUsageCost(ctx, input)
+		require.NoError(t, err)
+		require.Positive(t, cost)
+		write := &service.GeminiCacheWrite{Record: record}
+		if i > 0 {
+			write.Mutation, err = cache.BeginMutation(ctx, record)
+			require.NoError(t, err)
+			write.ExpireTime = expires.Add(time.Hour)
+		}
+		result.RequestID = service.GeminiCachedContentCreateUsageRequestID("other")
+		require.ErrorIs(t, cache.PersistUsage(ctx, svc, write, input), service.ErrUsageBillingRequestConflict)
+		result.RequestID = id
+		// The journal insert happens first. Failing the cache write must undo it.
+		_, err = db.Exec(`ALTER TABLE gemini_cached_contents ADD CONSTRAINT reject_binding CHECK(false) NOT VALID`)
+		require.NoError(t, err)
+		require.ErrorContains(t, cache.PersistUsage(ctx, svc, write, input), "reject_binding")
+		require.False(t, write.Staged())
+		_, err = db.Exec(`ALTER TABLE gemini_cached_contents DROP CONSTRAINT reject_binding`)
+		require.NoError(t, err)
+		var count int
+		require.NoError(t, db.QueryRow(`SELECT count(*) FROM usage_billing_events WHERE request_id=$1`, id).Scan(&count))
+		require.Zero(t, count)
+		before, err := cacheRepo.GetForOwner(ctx, key.ID, record.PublicID)
+		if i == 0 {
+			require.ErrorIs(t, err, service.ErrGeminiCachedContentNotFound)
+		} else {
+			require.NoError(t, err)
+			require.True(t, before.ExpireTime.Equal(expires))
+		}
+		_, err = db.Exec(`ALTER TABLE usage_logs ADD CONSTRAINT reject_cache CHECK(false) NOT VALID`)
+		require.NoError(t, err)
+		require.NoError(t, cache.PersistUsage(ctx, svc, write, input))
+		require.True(t, write.Staged())
+		after, err := cacheRepo.GetForOwner(ctx, key.ID, record.PublicID)
+		require.NoError(t, err)
+		require.True(t, after.ExpireTime.Equal(expires.Add(time.Duration(i)*time.Hour)))
+		require.Equal(t, record.ID, after.ID)
+		require.ErrorIs(t, cache.PersistUsage(ctx, svc, write, input), service.ErrUsageBillingRequestConflict)
+		_, err = db.Exec(`ALTER TABLE usage_logs DROP CONSTRAINT reject_cache`)
+		require.NoError(t, err)
+		var pending bool
+		require.NoError(t, db.QueryRow(`SELECT state='pending' AND (payload #>> '{command,BalanceCost}')::numeric=$3
+ AND NOT EXISTS(SELECT 1 FROM personal_transfer_leases WHERE user_id=$4)
+ FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, id, key.ID, cost, user.ID).Scan(&pending))
+		require.True(t, pending)
+		balance = service.QuantizeUsageBillingAmount(balance - cost)
+		spendable, err := keys.ReadPersonalFundingBalance(ctx, user.ID)
+		require.NoError(t, err)
+		require.Equal(t, balance, spendable)
+		for _, first := range []bool{true, false} {
+			out, err := repo.ApplyStagedUsageBilling(ctx, service.UsageBillingEventKey{RequestID: id, APIKeyID: key.ID})
+			require.NoError(t, err)
+			require.Equal(t, first, out.Result.Applied)
+			require.True(t, out.Settled)
+		}
+		var actual float64
+		require.NoError(t, db.QueryRow(`SELECT balance FROM users WHERE id=$1`, user.ID).Scan(&actual))
+		require.Equal(t, balance, actual)
+	}
 }
 
 // TestUsageFundingGatewayToLedger exercises the quote and store boundaries with
