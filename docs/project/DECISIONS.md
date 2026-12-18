@@ -8351,3 +8351,9 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 
 - 在 Redis 返回零在途后立即登记个人请求，旧流程允许其抢先。现复用原加锁脚本同次检查并取得锁，等候期间无数据库锁。新事务用同一操作号复核身份、余额及令牌，先清余额缓存再释放。丢失加锁回执时曾残留 30 秒锁，改为同令牌重试识别和按令牌尝试清理。保留 5 秒观察、10 秒总期限和既有业务准入。连续在途仍可能超时，429 的持续流量优先权、有界金额及旧凭据核销仍开放。
 - 隔离 PostgreSQL / Redis 复现抢先登记和丢失回执，修后两项通过。覆盖等待时撤权、改余额、换锁、加锁后取消、原号重放与一笔流水。`go test -tags integration ./internal/repository` 定向团队、钱包、租约和在途预留 28 项通过（100.761s），`go vet -tags integration ./internal/repository` 退出 0。无新增迁移，回退使用原转入锁和过期机制。
+
+### 2026-12-18 · R3 / U11 · 团队钱包和 430 索引双历史演练
+
+- 从 `cedfe74c9369c40135de6dc8329493bb517761a2` 构建 Linux amd64 后端，`vcs.modified=false`，SHA-256 `8cdb3afc53d85a925802ba2fb1f5bfe653ecddd6173f919f51137738244b61af`。沿用 `.9` 正式包、隔离 PG18.1 / Redis8.4、`local-rehearse --l1-peer candidate --video-recovery`。标准 520→556，混合 524→560，旧校验和保留。两轮均能回退读写、幂等复升、团队转入重放只记一次且总额守恒。未发出的退款记录由同宿主两节点接管，最终窗口 3/3/4，缓存已清。
+- 混合历史沿用 `--mixed-v2255-history --overlap-config --overlap-requests --app-rollback --snapshot-until 2026-12-14T00:00:00Z`。升级和复升各查两窗，均 7/7。最终用量、去重、报价 47/46/46。脚本回收 10/10、14/14，专属容器和网络复查为空。`H:/Root/DevCache/evidence/sub2api-r3-team-{standard,mixed}-cedfe74c9-20261218.json` 的 SHA-256 依次为 `f6f3277b3c2495018c58b20d50254bef4b5c101281a5e99f15d0ca78a7fbbfcf` 和 `b29ae2b9decae58e76001bd9eb23f0debc91d5ad13d6689f965955835977332c`。生产未改，业务副本、跨主机和线上验收仍开放。
+- 本轮候选程序及空目录已移除。复核前述 12-18 四个临时目录，进程与容器引用为零。两份旧二进制与原报告及记录的 SHA-256 一致，三套双历史摘要保留，两份失败探针对应已记录的 403。按路径核验后清理 320 文件共 345625236 字节，四目录均已消失。保留正式回退包。
