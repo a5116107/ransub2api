@@ -41,6 +41,26 @@ func TestUsageFundingMissingTeamNeverFallsBackToPersonal(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
 }
 
+func TestUsageFundingMissingOwnerRollsBack(t *testing.T) {
+	ctx := t.Context()
+	repo, cmd, usage, _ := durableBillingFixture(t)
+	cmd.APIKeyID, usage.APIKeyID = cmd.APIKeyID+1000000, cmd.APIKeyID+1000000
+	_, err := repo.Apply(ctx, &cmd)
+	require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
+	_, err = repo.ApplyUsage(ctx, &cmd, &usage)
+	require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
+	_, err = repo.ApplyBatch(ctx, []*service.UsageBillingCommand{&cmd})
+	require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
+	require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
+	_, err = repo.ApplyStagedUsageBilling(ctx, service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID})
+	require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
+	var protected bool
+	require.NoError(t, repo.db.QueryRow(`SELECT balance=100 AND NOT EXISTS(SELECT 1 FROM usage_billing_dedup)
+ AND NOT EXISTS(SELECT 1 FROM usage_logs) AND EXISTS(SELECT 1 FROM usage_billing_events WHERE state='blocked' AND request_id=$2)
+ FROM users WHERE id=$1`, cmd.UserID, cmd.RequestID).Scan(&protected))
+	require.True(t, protected)
+}
+
 func TestUsageFundingLegacyTeamEvent(t *testing.T) {
 	ctx := t.Context()
 	repo, cmd, usage, _ := durableBillingFixture(t)

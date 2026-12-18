@@ -154,7 +154,7 @@ func checkUsageBillingOwners(ctx context.Context, tx *sql.Tx, cmds []*service.Us
         LEFT JOIN users u ON u.id=$5
         LEFT JOIN teams t ON t.id=k.team_id
         LEFT JOIN subsites s ON s.id=u.subsite_id
-        WHERE k.user_id<>$5 OR k.team_id IS DISTINCT FROM NULLIF(f.team_id,0)
+        WHERE k.user_id IS DISTINCT FROM $5 OR k.team_id IS DISTINCT FROM NULLIF(f.team_id,0)
            OR (k.team_id IS NOT NULL AND t.subsite_id IS DISTINCT FROM u.subsite_id)
            OR (f.check_site AND u.subsite_id IS DISTINCT FROM NULLIF(f.site_id,0))
            OR (f.site_id<>0 AND s.owner_user_id IS DISTINCT FROM f.agent_id)

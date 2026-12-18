@@ -76,7 +76,9 @@ func TestMigrationTeamDepositBoundsUpgradeAndRollback(t *testing.T) {
 	ctx := t.Context()
 	const migration = "429_ransub_personal_transfer_bounds.sql"
 	// Current installations can already contain both 430 index migrations.
-	legacy := historicalMigrations(t, func(name string) bool { return name != migration })
+	legacy := historicalMigrations(t, func(name string) bool {
+		return name != migration && name != "430_ransub_validate_personal_bounds.sql"
+	})
 	require.NoError(t, applyMigrationsFS(ctx, db, legacy))
 	var uid int64
 	require.NoError(t, db.QueryRow(`INSERT INTO users(email,password_hash) VALUES ('bounds@example.invalid','fixture') RETURNING id`).Scan(&uid))
@@ -118,6 +120,55 @@ func TestMigrationTeamDepositBoundsUpgradeAndRollback(t *testing.T) {
 	require.ErrorContains(t, err, "incompatible personal_transfer_bound")
 	require.NoError(t, tx.Rollback())
 	require.NoError(t, CheckMigrations(ctx, db))
+}
+
+func TestMigrationTeamDepositBoundsDrift(t *testing.T) {
+	db := newMigrationCheckDatabase(t)
+	ctx := t.Context()
+	const migration = "430_ransub_validate_personal_bounds.sql"
+	before := historicalMigrations(t, func(name string) bool { return name != migration })
+	require.NoError(t, applyMigrationsFS(ctx, db, before))
+	_, err := db.Exec(`ALTER TABLE personal_transfer_leases ALTER COLUMN reserved_amount TYPE numeric(20,2)`)
+	require.NoError(t, err)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "incompatible personal transfer columns")
+	var marked bool
+	require.NoError(t, db.QueryRow(`SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE filename=$1)`, migration).Scan(&marked))
+	require.False(t, marked)
+	_, err = db.Exec(`ALTER TABLE personal_transfer_leases ALTER COLUMN reserved_amount TYPE numeric(20,8)`)
+	require.NoError(t, err)
+	ddl, err := migrations.FS.ReadFile(migration)
+	require.NoError(t, err)
+	for _, change := range []string{
+		`ALTER COLUMN funding_state DROP NOT NULL`, `ALTER COLUMN funding_state SET DEFAULT 'active'`,
+		`ALTER COLUMN funding_state TYPE varchar(30)`, `ALTER COLUMN reserved_amount SET DEFAULT 0`,
+		`ALTER COLUMN reserved_amount SET NOT NULL`, `ALTER COLUMN reserved_amount TYPE numeric`,
+		`DROP CONSTRAINT personal_transfer_bound, ADD CONSTRAINT personal_transfer_bound CHECK(true)`,
+		`DROP CONSTRAINT personal_transfer_leases_reserved_amount_check, ADD CONSTRAINT personal_transfer_leases_reserved_amount_check CHECK(true)`,
+	} {
+		t.Run(change, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer tx.Rollback()
+			_, err = tx.Exec(`ALTER TABLE personal_transfer_leases ` + change)
+			require.NoError(t, err)
+			_, err = tx.Exec(string(ddl))
+			require.ErrorContains(t, err, "incompatible personal transfer")
+		})
+	}
+	_, err = db.Exec(`ALTER TABLE personal_transfer_leases DROP CONSTRAINT personal_transfer_leases_reserved_amount_check,
+ DROP CONSTRAINT personal_transfer_leases_funding_state_check;
+ INSERT INTO users(email,password_hash) VALUES ('drift@example.invalid','fixture');
+ INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount) SELECT 'bad',id,'bounded',-1 FROM users WHERE email='drift@example.invalid'`)
+	require.NoError(t, err)
+	require.ErrorContains(t, ApplyMigrations(ctx, db), "violated by some row")
+	_, err = db.Exec(`UPDATE personal_transfer_leases SET reserved_amount=0.00000001 WHERE id='bad' AND reserved_amount=-1`)
+	require.NoError(t, err)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	require.NoError(t, ApplyMigrations(ctx, db))
+	for _, change := range []string{`funding_state='unknown', reserved_amount=NULL`, `reserved_amount=-1`} {
+		_, err = db.Exec(`UPDATE personal_transfer_leases SET ` + change + ` WHERE id='bad'`)
+		require.ErrorContains(t, err, "violates check constraint")
+	}
 }
 
 func TestMigrationTeamDepositIndexesRetryAndRollback(t *testing.T) {
