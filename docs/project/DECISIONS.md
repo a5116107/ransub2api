@@ -8318,3 +8318,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 对照 #1360 (`bcffe879c`)。保留自研请求上下文、工具回执恢复、受控实验、原生历史及调度限制。原生、透传和 Chat / Messages 兼容调用方共用有界读取及完整性判断，删除重复读取实现。仅明确的 API Key 钱包拒绝适用，排除冲突消息、重复键、策略、用量或输入输出证据及传输截断。默认冷却十分钟，实测显式三分钟规则与排除 403 均生效。耗尽时固定 502，运维保留 403。
 
 Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 409。沿用 Linux 实例验证同一断言。`TestEncryptedHistoryQuotaFailoverPreservesContinuation` 在断网的 redis:8.4-alpine 容器用真实 Redis 和回环 HTTP，修前原有 12 组通过、4 个新用例在续接收到 502，修后 16/16 通过（1.88s），含缓冲及流式。验证每次工具结果和原归属记录，两个构建临时文件已回收。Windows `go test -tags unit ./internal/service ./internal/handler` 文本和错误策略定向扩大至 326 项，0 跳过（10.414s / 4.417s），两包 `go vet -tags unit` 退出 0。生产未更新，跨主机实证和其他协议仍待验。
+
+### 2026-12-18 · U1–6 / D4 · Anthropic 压缩分步计费（#1371）
+
+按跟踪提交 `f5304cdda` 选择性移入。普通与透传 JSON 回放修前各收 0.002176 美元，应为 0.455336。SSE 各收 0.002488，应为 0.456308。修后四条路径均按最后有效累计快照逐步定价，合并为一张账单。按次卡保留顶层档位。粘性切换仅将顶层普通输入转为缓存读，TTL 对每一步生效，报价使用副本。沿用自研报价、账号成本、团队与个人资金逻辑。两份脱敏样本和上游 Git 对象一致，固定 LF，保留 SSE 终止空行。
+
+补测复现顶层重复 usage 使输入 2 误计为 102，校验完整响应后只保留普通用量。首次 Antigravity 流测试缺少入口的响应模型观察初始化，已按实际前置流程补齐。强制缓存断言按本分支价表每 token 0.2 微美元核实。Windows `go test -tags unit ./internal/service ./internal/handler` 定向 402 项、0 跳过（20.854s / 1.381s），其中压缩 19 项含 29 个子例，覆盖重复帧、截断、强制缓存和 Chat / Responses 的扣费指令与账号成本。同期团队销售资金回归通过。两包 `go vet -tags unit` 退出 0。处理器回放使用合成请求与存储桩，未调用外部模型或改动生产。

@@ -548,7 +548,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			tokens, cost.TotalCost, pricingAt,
-			accountStatsLongContextPricingEnabled(longContextBillingGate) && !modelLongContextExempt, 1,
+			accountStatsLongContextPricingEnabled(longContextBillingGate) && !modelLongContextExempt, 1, billingUsage.compaction.steps()...,
 		)
 	}
 
@@ -696,6 +696,10 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	// Token path (optional search surcharge is additive — never replaces token cost).
 	var tokenCost *CostBreakdown
 	var lastErr error
+	var compaction *anthropicCompactionUsage
+	if result != nil {
+		compaction = result.Usage.compaction
+	}
 	if len(billingModels) > 0 && billingModel != "" {
 		for _, candidate := range billingModels {
 			candidate = strings.TrimSpace(candidate)
@@ -703,7 +707,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 				continue
 			}
 			cost, err := s.calculateOpenAIRecordUsageTokenCost(
-				ctx,
+				ctx, compaction,
 				apiKey,
 				candidate,
 				multiplier,
@@ -799,7 +803,7 @@ func isUsagePricingUnavailableError(err error) bool {
 }
 
 func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
-	ctx context.Context,
+	ctx context.Context, compaction *anthropicCompactionUsage,
 	apiKey *APIKey,
 	billingModel string,
 	multiplier float64,
@@ -821,7 +825,16 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
 		input.ReasoningEffort = reasoningEffort
 		input.Resolver = s.resolver
 	}
-	return s.billingService.CalculateCostUnified(input)
+	if compaction == nil {
+		return s.billingService.CalculateCostUnified(input)
+	}
+	if input.Resolver != nil {
+		input.Resolved = input.Resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: input.GroupID, Group: input.Group})
+	}
+	return priceAnthropicSteps(compaction.top, compaction.steps(), input.Resolved, func(step UsageTokens) (*CostBreakdown, error) {
+		input.Tokens = step
+		return s.billingService.CalculateCostUnified(input)
+	})
 }
 
 func (s *OpenAIGatewayService) calculateOpenAIImageCost(

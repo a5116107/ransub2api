@@ -282,7 +282,7 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		observeAnthropicUpstreamResponseModel(c, []byte(payload))
 
 		observer.ObserveAnthropic([]byte(payload))
-		streamStatus.observe(&event, payload)
+		streamStatus.observe(&event, payload, &usage)
 		if event.Type == "error" {
 			break
 		}
@@ -572,7 +572,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		ccState.IncludeUsage = ccState.IncludeUsage || anthropicChatStreamHasUsage(&event, payload)
 
 		observer.ObserveAnthropic([]byte(payload))
-		stream.observe(&event, payload)
+		stream.observe(&event, payload, &usage)
 		if event.Type == "message_stop" {
 			continue
 		}

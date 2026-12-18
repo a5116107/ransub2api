@@ -47,6 +47,7 @@ type anthropicCompatStream struct {
 	frameCount      int
 	contentBytes    int
 	semanticContent bool
+	compactionOnly  bool
 	inputUsageSeen  bool
 	outputUsageSeen bool
 	usageSeen       bool
@@ -169,7 +170,7 @@ func (st *anthropicCompatStream) nextLine() (string, bool) {
 
 // observe 记录决定收尾方式的上游事件。收到上游 error 事件时关闭上游 body，
 // 调用方不再处理该事件并结束读取。
-func (st *anthropicCompatStream) observe(event *apicompat.AnthropicStreamEvent, payload string) {
+func (st *anthropicCompatStream) observe(event *apicompat.AnthropicStreamEvent, payload string, usage *ClaudeUsage) {
 	// Inspect field presence before converters normalize zero-valued structs.
 	usagePath := ""
 	if event.Type == "message_start" {
@@ -180,6 +181,10 @@ func (st *anthropicCompatStream) observe(event *apicompat.AnthropicStreamEvent, 
 	}
 	if usagePath != "" {
 		u := gjson.Get(payload, usagePath)
+		if event.Type == "message_delta" && usage != nil {
+			usage.observeCompactionUsage(u, []byte(payload))
+			st.compactionOnly = usage.isCompactionOnly()
+		}
 		st.usageSeen = st.usageSeen || anthropicUsageFieldsObserved(u)
 		for _, key := range []string{"input_tokens", "prompt_tokens", "output_tokens"} {
 			value := u.Get(key)
@@ -293,7 +298,7 @@ func (st *anthropicCompatStream) failure() *anthropicCompatStreamFailure {
 			errType: "stream_incomplete",
 			message: "upstream stream ended without a terminal event",
 		}
-	case !st.sawMessageStart || !st.semanticContent:
+	case !st.sawMessageStart || (!st.semanticContent && !st.compactionOnly):
 		return &anthropicCompatStreamFailure{err: errors.New("stream usage incomplete: missing semantic content"), errType: "stream_protocol_error", message: "upstream stream ended without semantic content"}
 	case !st.inputUsageSeen || !st.outputUsageSeen:
 		return &anthropicCompatStreamFailure{err: errors.New("stream usage incomplete: missing usage fields"), errType: "usage_incomplete", message: "upstream stream ended without complete usage"}

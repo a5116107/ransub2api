@@ -845,7 +845,7 @@ func (u *ClaudeUsage) hasObservedTokens() bool {
 	if u == nil {
 		return false
 	}
-	return u.InputTokens > 0 || u.OutputTokens > 0 ||
+	return u.compaction != nil || u.InputTokens > 0 || u.OutputTokens > 0 ||
 		u.CacheCreationInputTokens > 0 || u.CacheReadInputTokens > 0 ||
 		u.CacheCreation5mTokens > 0 || u.CacheCreation1hTokens > 0 ||
 		u.ImageOutputTokens > 0
@@ -1123,7 +1123,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			return []string{strings.Join(lines, "\n") + "\n\n"}, "", nil, nil
 		}
 		if known {
-			status.observe(&decoded, dataLine)
+			status.observe(&decoded, dataLine, usage)
 			if decoded.Type == "error" {
 				return nil, dataLine, nil, &sseStreamErrorEventError{RawData: dataLine}
 			}
@@ -1512,6 +1512,9 @@ func (s *GatewayService) parseSSEUsage(data string, usage *ClaudeUsage) {
 		return
 	}
 
+	if event["type"] == "message_delta" {
+		usage.observeCompactionUsage(gjson.Get(data, "usage"), []byte(data))
+	}
 	if patch := s.extractSSEUsagePatch(event); patch != nil {
 		mergeSSEUsagePatch(usage, patch)
 	}
@@ -1788,8 +1791,10 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 		return nil, fmt.Errorf("parse response: %w", err)
 	}
 
-	mergeRawAnthropicCacheCreationUsage(gjson.GetBytes(body, "usage"), &response.Usage)
-	normalizeAnthropicCompatiblePromptUsage(gjson.GetBytes(body, "usage"), &response.Usage)
+	usageNode := gjson.GetBytes(body, "usage")
+	response.Usage.observeCompactionUsage(usageNode, body)
+	mergeRawAnthropicCacheCreationUsage(usageNode, &response.Usage)
+	normalizeAnthropicCompatiblePromptUsage(usageNode, &response.Usage)
 
 	// 兼容 Kimi cached_tokens → cache_read_input_tokens
 	if response.Usage.CacheReadInputTokens == 0 {

@@ -892,7 +892,48 @@ func logResponseModelBillingApplied(component string, account *Account, requestI
 	slog.Info("billing.response_model_applied", attrs...)
 }
 
-// recordUsageCore 是 RecordUsage 的核心实现。
+// Apply the same token and cache policy to settlement and a private copy for quotes.
+func (s *GatewayService) prepareClaudeBillingUsage(ctx context.Context, result *ForwardResult, account *Account, forceCache bool) bool {
+	result.Usage.useCompactionBillingTop()
+	// 仅在管理员开启估算扣减且本次补入身份句时扣减用量。
+	// 放在强制缓存计费之前，按模型和上游汇总用量估算。
+	deductClaudeCodeMimicUsage(result)
+
+	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens
+	// 用于粘性会话切换时的特殊计费处理
+	if forceCache && result.Usage.InputTokens > 0 {
+		if account != nil {
+			logger.LegacyPrintf("service.gateway", "force_cache_billing: %d input_tokens → cache_read_input_tokens (account=%d)",
+				result.Usage.InputTokens, account.ID)
+		}
+		result.Usage.CacheReadInputTokens += result.Usage.InputTokens
+		result.Usage.InputTokens = 0
+	}
+
+	// Cache TTL Override: 确保计费时 token 分类与账号设置一致。
+	// 账号级设置优先；全局 1h 请求注入开启时，默认把 usage 计费归回 5m。
+	cacheTTLOverridden := false
+	if overrideTarget, ok := s.resolveCacheTTLUsageOverrideTarget(ctx, account); ok {
+		applyCacheTTLOverride(&result.Usage, overrideTarget)
+		cacheTTLOverridden = result.Usage.applyCompactionCacheTTLPolicy(func(step *ClaudeUsage) bool {
+			applyCacheTTLOverride(step, overrideTarget)
+			return step.CacheCreationInputTokens > 0
+		}) || (result.Usage.CacheCreation5mTokens+result.Usage.CacheCreation1hTokens) > 0
+	} else if account != nil && account.IsCacheTTLBillingFromRequestEnabled() {
+		// 上游强制改写 TTL 时，按客户端请求的档位计费；未显式请求 1h 一律按 5m。
+		requestedTTL := result.RequestedCacheTTL
+		if requestedTTL != cacheTTLTarget1h {
+			requestedTTL = cacheTTLTarget5m
+		}
+		cacheTTLOverridden = reclassifyCacheCreationByRequestedTTL(&result.Usage, requestedTTL)
+		cacheTTLOverridden = result.Usage.applyCompactionCacheTTLPolicy(func(step *ClaudeUsage) bool {
+			return reclassifyCacheCreationByRequestedTTL(step, requestedTTL)
+		}) || cacheTTLOverridden
+	}
+
+	return cacheTTLOverridden
+}
+
 func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsageCoreInput) error {
 	result := input.Result
 	apiKey, err := bindTeamUsageFunding(ctx, input.APIKey)
@@ -910,33 +951,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
-	// 仅在管理员开启估算扣减且本次补入身份句时扣减用量。
-	// 放在强制缓存计费之前，按模型和上游汇总用量估算。
-	deductClaudeCodeMimicUsage(result)
-
-	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens
-	// 用于粘性会话切换时的特殊计费处理
-	if input.ForceCacheBilling && result.Usage.InputTokens > 0 {
-		logger.LegacyPrintf("service.gateway", "force_cache_billing: %d input_tokens → cache_read_input_tokens (account=%d)",
-			result.Usage.InputTokens, account.ID)
-		result.Usage.CacheReadInputTokens += result.Usage.InputTokens
-		result.Usage.InputTokens = 0
-	}
-
-	// Cache TTL Override: 确保计费时 token 分类与账号设置一致。
-	// 账号级设置优先；全局 1h 请求注入开启时，默认把 usage 计费归回 5m。
-	cacheTTLOverridden := false
-	if overrideTarget, ok := s.resolveCacheTTLUsageOverrideTarget(ctx, account); ok {
-		applyCacheTTLOverride(&result.Usage, overrideTarget)
-		cacheTTLOverridden = (result.Usage.CacheCreation5mTokens + result.Usage.CacheCreation1hTokens) > 0
-	} else if account.IsCacheTTLBillingFromRequestEnabled() {
-		// 上游强制改写 TTL 时，按客户端请求的档位计费；未显式请求 1h 一律按 5m。
-		requestedTTL := result.RequestedCacheTTL
-		if requestedTTL != cacheTTLTarget1h {
-			requestedTTL = cacheTTLTarget5m
-		}
-		cacheTTLOverridden = reclassifyCacheCreationByRequestedTTL(&result.Usage, requestedTTL)
-	}
+	cacheTTLOverridden := s.prepareClaudeBillingUsage(ctx, result, account, input.ForceCacheBilling)
 
 	// 获取费率倍数（优先级：用户专属 > 分组默认 > 系统默认）
 	// Keep candidate fallback, response-model selection and Free Fast on one policy snapshot.
@@ -982,8 +997,9 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// token components and account procurement costs remain unchanged.
 	if result.ProbePenaltyEligible && account.ProbePenaltyMinimum() > 0 {
 		outputPrice := 0.0
-		if cost != nil && result.Usage.OutputTokens > 0 {
-			outputPrice = cost.OutputCost / float64(result.Usage.OutputTokens) * multiplier * costModelBillingMultiplier(cost)
+		billedOutputTokens := result.Usage.compactionBillingTotals().OutputTokens
+		if cost != nil && billedOutputTokens > 0 {
+			outputPrice = cost.OutputCost / float64(billedOutputTokens) * multiplier * costModelBillingMultiplier(cost)
 		} else if cost != nil {
 			one := *result
 			one.Usage.OutputTokens = 1
@@ -991,7 +1007,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 				outputPrice = quote.OutputCost * multiplier * costModelBillingMultiplier(quote)
 			}
 		}
-		penalty, err := calculateProbePenalty(cost, account.ProbePenaltyMinimum(), outputPrice, result.Usage.OutputTokens)
+		penalty, err := calculateProbePenalty(cost, account.ProbePenaltyMinimum(), outputPrice, billedOutputTokens)
 		if err != nil {
 			return err
 		}
@@ -1026,9 +1042,9 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
-			result.Usage.billingUsageTokens(),
+			result.Usage.compactionBillingTotals(),
 			cost.TotalCost-cacheStorageCost, pricingAt,
-			accountStatsLongContextPricingEnabled(nil), result.upstreamPriceFactor(),
+			accountStatsLongContextPricingEnabled(nil), result.upstreamPriceFactor(), result.Usage.compactionBillingSteps()...,
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
@@ -1186,7 +1202,13 @@ func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageI
 	ctx = withUsagePricingPlatform(ctx, input.APIKey, input.Account)
 	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, input.APIKey, user, input.PricingAt, input.Account)
 	billingModel := s.recordUsageBillingModel(ctx, input.APIKey, input.Result, input.ChannelUsageFields)
-	cost := s.calculateRecordUsageCost(ctx, input.Result, input.APIKey, billingModel, multiplier, imageMultiplier, pricingAt)
+	quoted := input.Result
+	if quoted != nil && quoted.Usage.compaction != nil {
+		copyResult := *quoted
+		s.prepareClaudeBillingUsage(ctx, &copyResult, input.Account, input.ForceCacheBilling)
+		quoted = &copyResult
+	}
+	cost := s.calculateRecordUsageCost(ctx, quoted, input.APIKey, billingModel, multiplier, imageMultiplier, pricingAt)
 	if cost == nil {
 		return 0, ErrServiceUnavailable
 	}
@@ -1496,7 +1518,8 @@ func (s *GatewayService) calculateTokenCost(
 	multiplier float64,
 	pricingAt time.Time,
 ) *CostBreakdown {
-	tokens := result.Usage.billingUsageTokens()
+	usage := result.Usage
+	usage.useCompactionBillingTop()
 
 	var resolved *ResolvedPricing
 	if s.resolver != nil && apiKey.Group != nil {
@@ -1504,17 +1527,21 @@ func (s *GatewayService) calculateTokenCost(
 		resolved = s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: &gid, Group: apiKey.Group})
 	}
 
-	cost, err := s.billingService.CalculateTokenCostForRequest(TokenCostRequest{
+	req := TokenCostRequest{
 		Ctx:             ctx,
 		Model:           billingModel,
 		Group:           apiKey.Group,
-		Tokens:          tokens,
+		Tokens:          usage.billingUsageTokens(),
 		RateMultiplier:  multiplier,
 		PricingAt:       pricingAt,
 		ServiceTier:     optionalStringValue(result.ServiceTier),
 		ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 		Resolver:        s.resolver,
 		Resolved:        resolved,
+	}
+	cost, err := priceAnthropicSteps(req.Tokens, usage.compactionBillingSteps(), resolved, func(step UsageTokens) (*CostBreakdown, error) {
+		req.Tokens = step
+		return s.billingService.CalculateTokenCostForRequest(req)
 	})
 	if err != nil {
 		logger.LegacyPrintf("service.gateway", "Calculate cost failed: %v", err)
@@ -1553,6 +1580,10 @@ func (s *GatewayService) buildRecordUsageLog(
 			"selected_response_model", strings.TrimSpace(result.UpstreamResponseModel),
 		)
 	}
+	loggedUsage := result.Usage
+	if loggedUsage.compaction != nil {
+		loggedUsage.setBillingTokenBuckets(loggedUsage.compactionBillingTotals())
+	}
 	usageLog := &UsageLog{
 		Platform:                 usagePlatformForRequest(ctx, account, apiKey, input.QuotaPlatform),
 		UserID:                   user.ID,
@@ -1570,13 +1601,13 @@ func (s *GatewayService) buildRecordUsageLog(
 		RequestedReasoningEffort: coalesceRequestedReasoningEffort(result.RequestedReasoningEffort, result.ReasoningEffort),
 		InboundEndpoint:          optionalTrimmedStringPtr(input.InboundEndpoint),
 		UpstreamEndpoint:         optionalTrimmedStringPtr(input.UpstreamEndpoint),
-		InputTokens:              result.Usage.InputTokens,
-		OutputTokens:             result.Usage.OutputTokens,
-		CacheCreationTokens:      result.Usage.CacheCreationInputTokens,
-		CacheReadTokens:          result.Usage.CacheReadInputTokens,
-		CacheCreation5mTokens:    result.Usage.CacheCreation5mTokens,
-		CacheCreation1hTokens:    result.Usage.CacheCreation1hTokens,
-		ImageOutputTokens:        result.Usage.ImageOutputTokens,
+		InputTokens:              loggedUsage.InputTokens,
+		OutputTokens:             loggedUsage.OutputTokens,
+		CacheCreationTokens:      loggedUsage.CacheCreationInputTokens,
+		CacheReadTokens:          loggedUsage.CacheReadInputTokens,
+		CacheCreation5mTokens:    loggedUsage.CacheCreation5mTokens,
+		CacheCreation1hTokens:    loggedUsage.CacheCreation1hTokens,
+		ImageOutputTokens:        loggedUsage.ImageOutputTokens,
 		RateMultiplier:           multiplier,
 		AccountRateMultiplier:    &accountRateMultiplier,
 		BillingType:              billingType,

@@ -459,7 +459,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 		observeAnthropicUpstreamResponseModel(c, []byte(payload))
 
 		observer.ObserveAnthropic([]byte(payload))
-		streamStatus.observe(&event, payload)
+		streamStatus.observe(&event, payload, &usage)
 		// Stop queued success events after a terminal safety rejection.
 		if event.Type == "error" {
 			break
@@ -759,7 +759,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		observeAnthropicUpstreamResponseModel(c, []byte(payload))
 
 		observer.ObserveAnthropic([]byte(payload))
-		stream.observe(&event, payload)
+		stream.observe(&event, payload, &usage)
 		if event.Type == "message_stop" {
 			continue
 		}

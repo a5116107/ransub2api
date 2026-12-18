@@ -210,7 +210,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		if event.Type == "error" {
 			return resultWithUsage(), writeNativeAnthropicSemanticFailure(c, []byte(payload), originalModel)
 		}
-		streamStatus.observe(&event, payload)
+		streamStatus.observe(&event, payload, &usage)
 		if event.Type == "message_stop" {
 			continue
 		}
@@ -436,7 +436,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 			}
 			return resultWithUsage(), writeNativeAnthropicSemanticFailure(c, []byte(payload), originalModel)
 		}
-		streamStatus.observe(&event, payload)
+		streamStatus.observe(&event, payload, &usage)
 		if event.Type == "message_stop" {
 			continue
 		}

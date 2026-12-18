@@ -137,7 +137,7 @@ func TestIssue985EveryTransportSplit(t *testing.T) {
 			if !ok {
 				break
 			}
-			st.observe(&event, payload)
+			st.observe(&event, payload, nil)
 			if event.Message != nil {
 				mergeAnthropicUsage(&usage, event.Message.Usage)
 			}
