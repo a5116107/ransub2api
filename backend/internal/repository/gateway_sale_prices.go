@@ -144,7 +144,7 @@ func (r *apiKeyRepository) ReadGatewaySalePrices(ctx context.Context, keyID, use
 // Both reads around Redis registration must see the durable fence, including
 // when another request staged its debit after authentication. Ordinary pending
 // debits may predate reseller enrollment and still reduce the spendable wallet.
-func (r *apiKeyRepository) ReadGatewaySaleBalance(ctx context.Context, userID int64) (float64, error) {
+func (r *apiKeyRepository) ReadPersonalFundingBalance(ctx context.Context, userID int64) (float64, error) {
 	var balance float64
 	var pending bool
 	rows, err := r.sql.QueryContext(ctx, `SELECT u.balance-COALESCE((SELECT sum(amount_usd)

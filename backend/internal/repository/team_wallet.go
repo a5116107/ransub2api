@@ -18,33 +18,41 @@ import (
 
 var errDepositInflight = errors.New("personal requests in flight")
 
-// Share the reservation hash slot and reject both directions of the race:
-// an existing reservation blocks the debit, and a debit blocks new reservations.
+const teamDepositWindow = 5 * time.Second
+
+// The initial probe never takes priority over existing reservations. Only a
+// validated waiter can claim the short window. Polls cannot renew or recreate it.
 var acquireDepositFence = redis.NewScript(`
- if redis.call('ZCOUNT', KEYS[1], '('..ARGV[1], '+inf') > 0 then return -1 end
- if redis.call('SET', KEYS[2], ARGV[2], 'NX', 'PX', ARGV[3]) then return 1 end
- if redis.call('GET', KEYS[2]) == ARGV[2] then return 1 end
- return 0`)
+ local owner = redis.call('GET', KEYS[2])
+ if owner and owner ~= ARGV[2] then return 0 end
+ if not owner and ARGV[4] == 'poll' then return 0 end
+ if redis.call('ZCOUNT', KEYS[1], '('..ARGV[1], '+inf') > 0 then
+   if not owner and ARGV[4] == 'wait' then
+     redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[5])
+   end
+   return -1
+ end
+ redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
+ return 1`)
 var releaseDepositFence = redis.NewScript(`
  if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
  return 0`)
 
-func (r *teamRepository) fenceTeamDeposit(ctx context.Context, uid int64) (string, error) {
+func (r *teamRepository) fenceTeamDeposit(ctx context.Context, uid int64, token, mode string) error {
 	zkey, _ := billingInflightKeys(uid)
-	key, token := billingTransferKey(uid), uuid.NewString()
-	ok, err := acquireDepositFence.Run(ctx, r.rdb, []string{zkey, key}, time.Now().UnixMilli(), token, (30 * time.Second).Milliseconds()).Int()
+	ok, err := acquireDepositFence.Run(ctx, r.rdb, []string{zkey, billingTransferKey(uid)},
+		time.Now().UnixMilli(), token, (30 * time.Second).Milliseconds(), mode, teamDepositWindow.Milliseconds()).Int()
 	if err != nil {
-		// Redis may have set the key before its reply was lost.
-		r.releaseTeamDeposit(uid, token)
-		return "", service.ErrServiceUnavailable.WithCause(err)
+		return service.ErrServiceUnavailable.WithCause(err)
 	}
-	if ok == -1 {
-		return "", service.ErrTeamUnsettledPersonalBilling.WithCause(errDepositInflight)
+	switch ok {
+	case 1:
+		return nil
+	case -1:
+		return service.ErrTeamUnsettledPersonalBilling.WithCause(errDepositInflight)
+	default:
+		return service.ErrTeamUnsettledPersonalBilling
 	}
-	if ok != 1 {
-		return "", service.ErrTeamUnsettledPersonalBilling
-	}
-	return token, nil
 }
 
 func (r *teamRepository) releaseTeamDeposit(uid int64, token string) {
@@ -262,41 +270,38 @@ func (r *teamRepository) TransferWallet(ctx context.Context, actor *service.User
 	if !q.WaitForSettlement || !errors.Is(err, errDepositInflight) {
 		return result, err
 	}
-	token, err := r.waitForPersonalRequests(ctx, actor.ID)
-	if err != nil {
+	// The first transaction has rolled back. Release by token even when the
+	// window was claimed but Redis lost the response.
+	token := uuid.NewString()
+	defer r.releaseTeamDeposit(actor.ID, token)
+	if err := r.waitForPersonalRequests(ctx, actor.ID, token); err != nil {
 		return nil, err
 	}
-	defer r.releaseTeamDeposit(actor.ID, token)
 	return r.transferWalletOnce(ctx, actor, teamID, q, amount, token)
 }
 
-// Claim the fence atomically with the first observation of zero live requests.
-// Other requests can still reserve while the previous ones are settling.
-func (r *teamRepository) waitForPersonalRequests(ctx context.Context, uid int64) (string, error) {
-	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+func (r *teamRepository) waitForPersonalRequests(ctx context.Context, uid int64, token string) error {
+	wait, cancel := context.WithTimeout(ctx, teamDepositWindow)
 	defer cancel()
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
-	for {
+	for mode := "wait"; wait.Err() == nil; mode = "poll" {
+		err := r.fenceTeamDeposit(wait, uid, token, mode)
+		if wait.Err() != nil {
+			break
+		}
+		if !errors.Is(err, errDepositInflight) {
+			return err
+		}
 		select {
 		case <-wait.Done():
 		case <-ticker.C:
-			token, err := r.fenceTeamDeposit(wait, uid)
-			if wait.Err() == nil {
-				if errors.Is(err, errDepositInflight) {
-					continue
-				}
-				return token, err
-			}
-			if err == nil {
-				r.releaseTeamDeposit(uid, token)
-			}
 		}
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return "", service.ErrTeamUnsettledPersonalBilling
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return service.ErrTeamUnsettledPersonalBilling
 }
 
 func (r *teamRepository) transferWalletOnce(ctx context.Context, actor *service.User, teamID int64, q service.TeamWalletTransfer, amount decimal.Decimal, heldToken string) (*service.TeamWalletTransferResult, error) {
@@ -342,10 +347,12 @@ func (r *teamRepository) transferWalletOnce(ctx context.Context, actor *service.
 		} else {
 			var fenceErr error
 			if heldToken == "" {
-				heldToken, fenceErr = r.fenceTeamDeposit(ctx, uid)
-				if fenceErr == nil {
+				heldToken = uuid.NewString()
+				fenceErr = r.fenceTeamDeposit(ctx, uid, heldToken, "probe")
+				if !errors.Is(fenceErr, service.ErrTeamUnsettledPersonalBilling) {
 					defer r.releaseTeamDeposit(uid, heldToken)
-				} else if !q.WaitForSettlement || !errors.Is(fenceErr, errDepositInflight) {
+				}
+				if fenceErr != nil && (!q.WaitForSettlement || !errors.Is(fenceErr, errDepositInflight)) {
 					return nil, fenceErr
 				}
 			}

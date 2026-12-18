@@ -56,7 +56,7 @@ var (
 	// KEYS: zset, hash, [个人转入锁]。ARGV: now_ms, expire_at_ms, member, amount, ttl_ms, [balance]。
 	// 余额预留在已有请求时校验余额。额度预留返回原合计，由调用方核对权威用量。
 	reserveInflightScript = redis.NewScript(`
-		if KEYS[3] and redis.call('EXISTS', KEYS[3]) == 1 then return {0, '0'} end
+		if KEYS[3] and redis.call('EXISTS', KEYS[3]) == 1 then return {-1, '0'} end
 		local now = tonumber(ARGV[1])
 		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
 		if #expired > 0 then
@@ -128,6 +128,9 @@ func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64,
 		return false, 0, fmt.Errorf("unexpected inflight reservation reply: %v", res)
 	}
 	allowed, _ := res[0].(int64)
+	if allowed == -1 {
+		return false, 0, service.ErrTeamDepositInProgress
+	}
 	var sum float64
 	if s, ok := res[1].(string); ok {
 		sum, _ = strconv.ParseFloat(s, 64)

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -14,6 +15,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/google/uuid"
 )
+
+// ErrTeamDepositInProgress distinguishes a transient wallet fence from an
+// insufficient balance. A request that saw the fence must recheck spendable funds.
+var ErrTeamDepositInProgress = errors.New("team deposit in progress")
 
 // InflightBalanceReservationCache 余额在途预留的缓存能力（可选）。
 // BillingCache 的 Redis 实现同时实现此接口；未实现时在途预留自动关闭（fail-open）。
@@ -322,7 +327,7 @@ func (s *BillingCacheService) ReserveInflightBalance(ctx context.Context, user *
 //
 // 以下情况直接放行且不登记预留（fail-open，保持旧行为）：
 // 开关关闭 / 简易模式 / 订阅模式 / estimate <= 0 / 缓存不支持 / 余额读取失败 / Redis 执行失败。
-// 仅当 Redis 明确判定 缓存余额 - 在途合计 < estimate（且已有在途请求）时返回 ErrInsufficientBalance。
+// 遇到团队转入锁后仅在原登记期限内等待，并在放行前复核可用余额。等待或复核失败时停止准入。
 func (s *BillingCacheService) ReserveInflight(ctx context.Context, user *User, group *Group, subscription *UserSubscription, estimate float64) (*InflightReservation, error) {
 	return s.reserveInflight(ctx, user, group, subscription, estimate, inflightRenew|inflightCap)
 }
@@ -412,9 +417,13 @@ func (s *BillingCacheService) reserveInflightScope(ctx context.Context, res *Inf
 
 func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, group *Group, subscription *UserSubscription, estimate float64, policy inflightReservationPolicy) (*InflightReservation, error) {
 	strict := policy&inflightRequire != 0
+	waited := false
 	unavailable := func(cause error) (*InflightReservation, error) {
 		if strict {
 			return nil, ErrGatewaySaleUnavailable.WithCause(cause)
+		}
+		if waited {
+			return nil, ErrBillingServiceUnavailable.WithCause(cause)
 		}
 		return nil, nil
 	}
@@ -436,17 +445,15 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		return unavailable(nil)
 	}
 
+	store, hasStore := s.apiKeyRateLimitLoader.(interface {
+		ReadPersonalFundingBalance(context.Context, int64) (float64, error)
+	})
 	readBalance := s.GetUserBalance
 	if strict {
-		// Do not admit against a cached balance or ignore an ordinary debit
-		// or a durable sale queued before this request registered its lease.
-		store, ok := s.apiKeyRateLimitLoader.(interface {
-			ReadGatewaySaleBalance(context.Context, int64) (float64, error)
-		})
-		if !ok {
+		if !hasStore {
 			return unavailable(nil)
 		}
-		readBalance = store.ReadGatewaySaleBalance
+		readBalance = store.ReadPersonalFundingBalance
 	}
 	balance, err := readBalance(ctx, user.ID)
 	if err != nil {
@@ -467,8 +474,29 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		reserveParent = ctx
 	}
 	reserveCtx, cancel := context.WithTimeout(reserveParent, inflightReservationReserveTimeout)
-	allowed, inflight, err := rc.ReserveInflightBalance(reserveCtx, user.ID, requestID, estimate, balance, ttl)
-	cancel()
+	defer cancel()
+	var allowed bool
+	var inflight float64
+	for {
+		allowed, inflight, err = rc.ReserveInflightBalance(reserveCtx, user.ID, requestID, estimate, balance, ttl)
+		if !errors.Is(err, ErrTeamDepositInProgress) {
+			break
+		}
+		if !waited {
+			waited = true
+			if !hasStore {
+				return unavailable(err)
+			}
+			// Retries share the original budget even across successive transfers.
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+		}
+		select {
+		case <-reserveCtx.Done():
+			return unavailable(reserveCtx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 	if err != nil {
 		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation failed for user %d: %v", user.ID, err)
 		return unavailable(err)
@@ -480,15 +508,22 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 
 	r := &InflightReservation{cache: rc, userID: user.ID, requestID: requestID, amount: estimate, ttl: ttl}
 	r.refs.Store(1)
-	if strict {
-		// A previous request may have debited after the first read but released
-		// its Redis reservation before this request registered.
-		current, err := readBalance(ctx, user.ID)
+	if strict || waited {
+		// Register first so another deposit cannot slip between this read and
+		// admission. The pre-wait cache may still contain the old balance.
+		checkCtx := ctx
+		if waited {
+			checkCtx = reserveCtx
+		}
+		current, err := store.ReadPersonalFundingBalance(checkCtx, user.ID)
 		if err != nil {
 			r.Release()
 			return unavailable(err)
 		}
-		if current <= 0 || current < QuantizeUsageBillingAmount(estimate+inflight) {
+		// A first ordinary estimate is not a guaranteed charge. Fixed charges
+		// and reseller reservations must always be covered in full.
+		needsCoverage := strict || policy&inflightCap == 0 || inflight > 0
+		if current <= 0 || (needsCoverage && current < QuantizeUsageBillingAmount(estimate+inflight)) {
 			r.Release()
 			return nil, ErrInsufficientBalance
 		}

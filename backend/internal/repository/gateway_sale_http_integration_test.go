@@ -248,6 +248,20 @@ func TestGatewaySaleAgentHTTP(t *testing.T) {
 	w := post(ctx)
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	require.Zero(t, f.calls.Load(), "even the first request needs the full uncapped sale estimate")
+	// A verified deposit may finish between the eligibility check and the
+	// Redis reservation. No sale may be dispatched against the old balance.
+	transfer := fmt.Sprintf("billing:transfer:{%d}", f.UserID)
+	f.exec("UPDATE users SET balance=.04 WHERE id=$1", f.UserID)
+	require.NoError(t, f.Redis.Set(ctx, transfer, "deposit", 5*time.Second).Err())
+	hook := &depositPollHook{afterReserve: func() {
+		f.exec("UPDATE users SET balance=.02 WHERE id=$1", f.UserID)
+		require.NoError(t, f.Redis.Del(ctx, transfer).Err())
+	}}
+	f.Redis.AddHook(hook)
+	w = post(ctx)
+	require.Nil(t, hook.afterReserve)
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	require.Zero(t, f.calls.Load())
 	f.exec("UPDATE users SET balance=.04 WHERE id=$1", f.UserID)
 	f.exec("UPDATE api_keys SET quota=.02 WHERE id=$1", f.key.ID)
 	w = post(ctx)
@@ -328,8 +342,8 @@ func TestGatewaySaleAgentHTTP(t *testing.T) {
 	require.NoError(t, f.DB.QueryRowContext(ctx, "SELECT count(*) FROM personal_transfer_leases WHERE user_id=$1", f.UserID).Scan(&durableHolds))
 	require.Equal(t, 1, durableHolds)
 	_, err = f.keys.(interface {
-		ReadGatewaySaleBalance(context.Context, int64) (float64, error)
-	}).ReadGatewaySaleBalance(ctx, f.UserID)
+		ReadPersonalFundingBalance(context.Context, int64) (float64, error)
+	}).ReadPersonalFundingBalance(ctx, f.UserID)
 	require.ErrorIs(t, err, service.ErrGatewaySaleUnavailable, "a request authenticated before staging must recheck the fence at reservation")
 	// Redis has released the completed handler's estimates. The durable,
 	// unsettled sale must still fence both this Key and other Keys of the wallet.

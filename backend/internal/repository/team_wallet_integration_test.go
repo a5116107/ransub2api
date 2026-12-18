@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -221,6 +222,7 @@ func TestTeamWalletDepositPreviewHTTP(t *testing.T) {
 type depositPollHook struct {
 	attempts          int
 	onPoll, afterPoll func()
+	afterReserve      func()
 	loseReply         bool
 }
 
@@ -230,6 +232,16 @@ func (*depositPollHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redi
 }
 func (h *depositPollHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		// Register the change only once the reservation has actually read the fence.
+		if (cmd.Name() == "evalsha" || cmd.Name() == "eval") && len(cmd.Args()) > 5 && strings.Contains(fmt.Sprint(cmd.Args()[5]), "billing:transfer:") {
+			err := next(ctx, cmd)
+			if err == nil && h.afterReserve != nil {
+				fn := h.afterReserve
+				h.afterReserve = nil
+				fn()
+			}
+			return err
+		}
 		// The first script runs under the original transaction. The next
 		// acquisition is the first poll. Count EVALSHA only, not NOSCRIPT fallback.
 		if cmd.Name() != "evalsha" || len(cmd.Args()) <= 4 || !strings.Contains(fmt.Sprint(cmd.Args()[4]), "billing:transfer:") {
@@ -326,10 +338,24 @@ func TestTeamWalletWaitForSettlement(t *testing.T) {
 	transfer(ctx, service.ErrTeamForbidden)
 	f.exec(`UPDATE users SET email=$1 WHERE id=$2`, actor.Email, uid)
 	reserve()
+	key := fmt.Sprintf("billing:transfer:{%d}", uid)
+	hook.onPoll = func() {}
+	hook.afterPoll = func() {
+		allowed, _, err := cache.ReserveInflightBalance(ctx, uid, "arriving", 1, 10, time.Minute)
+		require.False(t, allowed, "a new reservation overtook the verified deposit while a previous request was still active")
+		require.ErrorIs(t, err, service.ErrTeamDepositInProgress)
+		remaining, err := f.Redis.PTTL(ctx, key).Result()
+		require.NoError(t, err)
+		require.Positive(t, remaining)
+		require.LessOrEqual(t, remaining, 5*time.Second)
+		renewed, err := cache.(service.InflightBalanceReservationRenewer).RenewInflightBalance(ctx, uid, "processing", time.Minute)
+		require.NoError(t, err)
+		require.True(t, renewed)
+	}
 	start := time.Now()
 	transfer(ctx, service.ErrTeamUnsettledPersonalBilling)
 	require.GreaterOrEqual(t, time.Since(start), 5*time.Second)
-	key := fmt.Sprintf("billing:transfer:{%d}", uid)
+	require.ErrorIs(t, f.Redis.Get(ctx, key).Err(), redis.Nil)
 	hook.onPoll = release
 	hook.loseReply = true
 	transfer(ctx, service.ErrServiceUnavailable)
@@ -350,16 +376,18 @@ func TestTeamWalletWaitForSettlement(t *testing.T) {
 	cancel()
 	reserve()
 	hook.attempts = 0
-	hook.onPoll = release
+	hook.onPoll = func() {}
 	hook.afterPoll = func() {
+		release()
 		allowed, _, err := cache.ReserveInflightBalance(ctx, uid, "arriving", 1, 10, time.Minute)
-		require.NoError(t, err)
-		require.False(t, allowed, "a fresh request overtook a deposit after the final poll")
+		require.ErrorIs(t, err, service.ErrTeamDepositInProgress)
+		require.False(t, allowed, "a fresh request overtook a deposit after the last release")
 	}
 	path := fmt.Sprintf("/%d/wallet/deposit", f.TeamID)
 	body := fmt.Sprintf(`{"amount":4,"password":%q,"ref_id":"pending","wait_for_settlement":true}`, password)
 	require.NotContains(t, f.call(owner, "POST", path, body, 200), "idempotent_replay")
 	require.Nil(t, hook.onPoll)
+	require.GreaterOrEqual(t, hook.attempts, 3, "expected a poll to promote the waiting fence")
 	reserve()
 	hook.attempts = 0
 	hook.onPoll = func() { t.Fatal("committed replay should not wait") }
@@ -369,6 +397,75 @@ func TestTeamWalletWaitForSettlement(t *testing.T) {
 	var ok bool
 	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT u.balance=6 AND t.balance=4 AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id)=1 FROM users u,teams t WHERE u.id=$1 AND t.id=$2`, uid, f.TeamID).Scan(&ok))
 	require.True(t, ok)
+}
+
+func TestTeamWalletQueuedReservations(t *testing.T) {
+	f := newTeamHTTPFixture(t)
+	ctx := t.Context()
+	uid := f.UserID
+	key := fmt.Sprintf("billing:transfer:{%d}", uid)
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Billing.InflightReservation.Enabled = true
+	cache := repository.NewBillingCache(f.Redis)
+	users := repository.NewUserRepository(f.Client, f.DB)
+	keys := repository.NewAPIKeyRepository(f.Client, f.DB)
+	billing := service.NewBillingCacheService(cache, users, nil, keys, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	user := &service.User{ID: uid}
+	hook := &depositPollHook{}
+	f.Redis.AddHook(hook)
+	queue := func(balance int) {
+		t.Helper()
+		require.NoError(t, cache.SetUserBalance(ctx, uid, 10))
+		require.NoError(t, f.Redis.Set(ctx, key, "deposit", 5*time.Second).Err())
+		hook.afterReserve = func() {
+			// Keep the cache stale to force a post-registration SQL check.
+			f.exec(`UPDATE users SET balance=$1 WHERE id=$2`, balance, uid)
+			require.NoError(t, f.Redis.Del(ctx, key).Err())
+		}
+	}
+	checkCount := func(want int64) {
+		t.Helper()
+		require.Nil(t, hook.afterReserve)
+		n, err := f.Redis.ZCard(ctx, fmt.Sprintf("billing:inflight:{%d}", uid)).Result()
+		require.NoError(t, err)
+		require.Equal(t, want, n)
+	}
+	queue(6)
+	r, err := billing.ReserveFixedCharge(ctx, user, nil, nil, nil, 7)
+	require.ErrorIs(t, err, service.ErrInsufficientBalance)
+	require.Nil(t, r)
+	checkCount(0)
+	queue(0)
+	r, err = billing.ReserveInflight(ctx, user, nil, nil, 1)
+	require.ErrorIs(t, err, service.ErrInsufficientBalance)
+	require.Nil(t, r)
+	checkCount(0)
+	queue(6)
+	r, err = billing.ReserveFixedCharge(ctx, user, nil, nil, nil, 6)
+	require.NoError(t, err)
+	require.NotNil(t, r)
+	checkCount(1)
+	r.Release()
+	checkCount(0)
+
+	require.NoError(t, f.Redis.Set(ctx, key, "waiting", 5*time.Second).Err())
+	c, cancel := context.WithCancel(ctx)
+	defer cancel()
+	hook.afterReserve = cancel
+	r, err = billing.ReserveInflight(c, user, nil, nil, 1)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, r)
+	checkCount(0)
+	start := time.Now()
+	r, err = billing.ReserveInflight(ctx, user, nil, nil, 1)
+	require.ErrorIs(t, err, service.ErrBillingServiceUnavailable)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, r)
+	require.Less(t, time.Since(start), 4*time.Second)
+	checkCount(0)
+	require.Equal(t, "waiting", f.Redis.Get(ctx, key).Val())
+	require.NoError(t, f.Redis.Del(ctx, key).Err())
 }
 
 func TestTeamWalletSettlement(t *testing.T) {
