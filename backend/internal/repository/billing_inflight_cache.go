@@ -33,7 +33,7 @@ func billingInflightKeys(userID int64) (string, string) {
 //   - billing:inflight_scope:{scope}      ZSET  member=requestID score=过期时间(ms)
 //   - billing:inflight_scope_amt:{scope}  HASH  field=requestID value=预留金额(USD)
 //
-// 过期清理与释放语义与余额维度相同，不续期。
+// 过期清理、续期与释放语义与余额维度相同。
 const (
 	billingInflightScopeKeyPrefix    = "billing:inflight_scope:"
 	billingInflightScopeAmtKeyPrefix = "billing:inflight_scope_amt:"
@@ -43,14 +43,20 @@ func billingInflightScopeKeys(scope string) (string, string) {
 	return billingInflightScopeKeyPrefix + "{" + scope + "}", billingInflightScopeAmtKeyPrefix + "{" + scope + "}"
 }
 
+// 同一对 key 中可能有不同期限的请求。短请求不得缩短其他请求的生存期。
+const extendInflightTTL = `
+		for i = 1, 2 do
+			if redis.call('PTTL', KEYS[i]) < ttl then
+				redis.call('PEXPIRE', KEYS[i], ttl)
+			end
+		end
+`
+
 var (
-	// KEYS: [1]=zset [2]=hash [3]=personal transfer fence
-	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=balance [6]=key_ttl_ms
-	// 返回 {allowed, inflight_sum(string), inflight_count}
-	// 规则：先清理已过期成员；若无在途预留则直接放行（与旧行为一致，外层已校验余额 > 阈值）；
-	// 否则要求 balance - sum(在途) >= amount。放行时登记预留。
-	reserveInflightBalanceScript = redis.NewScript(`
-		if redis.call('EXISTS', KEYS[3]) == 1 then return {0, '0', 0} end
+	// KEYS: zset, hash, [个人转入锁]。ARGV: now_ms, expire_at_ms, member, amount, ttl_ms, [balance]。
+	// 余额预留在已有请求时校验余额。额度预留返回原合计，由调用方核对权威用量。
+	reserveInflightScript = redis.NewScript(`
+		if KEYS[3] and redis.call('EXISTS', KEYS[3]) == 1 then return {0, '0'} end
 		local now = tonumber(ARGV[1])
 		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
 		if #expired > 0 then
@@ -62,17 +68,15 @@ var (
 		for i = 1, #vals do
 			sum = sum + (tonumber(vals[i]) or 0)
 		end
-		local count = redis.call('ZCARD', KEYS[1])
-		local amount = tonumber(ARGV[4])
-		local balance = tonumber(ARGV[5])
-		if count > 0 and (balance - sum) < amount then
-			return {0, tostring(sum), count}
+		if KEYS[3] and redis.call('ZCARD', KEYS[1]) > 0 and tonumber(ARGV[6]) - sum < tonumber(ARGV[4]) then
+			return {0, tostring(sum)}
 		end
 		redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[3])
 		redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
-		redis.call('PEXPIRE', KEYS[1], ARGV[6])
-		redis.call('PEXPIRE', KEYS[2], ARGV[6])
-		return {1, tostring(sum), count}
+		local ttl = tonumber(ARGV[5])
+	` + extendInflightTTL + `
+		if KEYS[3] then return {1, tostring(sum)} end
+		return tostring(sum)
 	`)
 
 	// KEYS: [1]=zset [2]=hash  ARGV: [1]=member [2]=expire_at_ms [3]=key_ttl_ms [4]=now_ms
@@ -90,12 +94,7 @@ var (
 		end
 		redis.call('ZADD', KEYS[1], 'XX', tonumber(ARGV[2]), ARGV[1])
 		local ttl = tonumber(ARGV[3])
-		if redis.call('PTTL', KEYS[1]) < ttl then
-			redis.call('PEXPIRE', KEYS[1], ttl)
-		end
-		if redis.call('PTTL', KEYS[2]) < ttl then
-			redis.call('PEXPIRE', KEYS[2], ttl)
-		end
+	` + extendInflightTTL + `
 		return 1
 	`)
 
@@ -103,28 +102,6 @@ var (
 		redis.call('ZREM', KEYS[1], ARGV[1])
 		redis.call('HDEL', KEYS[2], ARGV[1])
 		return 1
-	`)
-
-	// KEYS: [1]=zset [2]=hash
-	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=key_ttl_ms
-	// 先清理已过期成员，再登记本次预留；返回登记前其他在途预留的合计（string），是否放行由调用方按权威用量判定。
-	reserveInflightScopeScript = redis.NewScript(`
-		local now = tonumber(ARGV[1])
-		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
-		if #expired > 0 then
-			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-			redis.call('HDEL', KEYS[2], unpack(expired))
-		end
-		local vals = redis.call('HVALS', KEYS[2])
-		local sum = 0
-		for i = 1, #vals do
-			sum = sum + (tonumber(vals[i]) or 0)
-		end
-		redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[3])
-		redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
-		redis.call('PEXPIRE', KEYS[1], ARGV[5])
-		redis.call('PEXPIRE', KEYS[2], ARGV[5])
-		return tostring(sum)
 	`)
 )
 
@@ -136,13 +113,13 @@ func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64,
 	if ttlMs <= 0 {
 		ttlMs = 1
 	}
-	res, err := reserveInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey, billingTransferKey(userID)},
+	res, err := reserveInflightScript.Run(ctx, c.rdb, []string{zkey, hkey, billingTransferKey(userID)},
 		now,
 		now+ttlMs,
 		requestID,
 		strconv.FormatFloat(amount, 'f', -1, 64),
-		strconv.FormatFloat(balance, 'f', -1, 64),
 		ttlMs,
+		strconv.FormatFloat(balance, 'f', -1, 64),
 	).Slice()
 	if err != nil {
 		return false, 0, err
@@ -196,7 +173,7 @@ func (c *billingCache) ReserveInflightScope(ctx context.Context, scope, requestI
 	if ttlMs <= 0 {
 		ttlMs = 1
 	}
-	res, err := reserveInflightScopeScript.Run(ctx, c.rdb, []string{zkey, hkey},
+	res, err := reserveInflightScript.Run(ctx, c.rdb, []string{zkey, hkey},
 		now,
 		now+ttlMs,
 		requestID,

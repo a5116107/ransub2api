@@ -395,6 +395,15 @@ func TestTeamWalletSettlement(t *testing.T) {
 	ok, _, err := cache.ReserveInflightBalance(ctx, uid, "active", 1, 10, time.Minute)
 	require.NoError(t, err)
 	require.True(t, ok)
+	ok, _, err = cache.ReserveInflightBalance(ctx, uid, "short", 1, 10, time.Second)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, cache.ReleaseInflightBalance(ctx, uid, "short"))
+	for _, prefix := range []string{"billing:inflight:", "billing:inflight_amt:"} {
+		ttl, err := f.Redis.PTTL(ctx, fmt.Sprintf("%s{%d}", prefix, uid)).Result()
+		require.NoError(t, err)
+		require.Greater(t, ttl, 30*time.Second)
+	}
 	transfer("1", false, service.ErrTeamUnsettledPersonalBilling)
 	require.NoError(t, cache.ReleaseInflightBalance(ctx, uid, "active"))
 	f.exec(`INSERT INTO auto_credit_ledger(user_id,epoch,trigger_identity,amount,balance_before,balance_after) VALUES($1,1,'test',1,9,10)`, uid)

@@ -123,6 +123,53 @@ func TestInflightReservation_TTLExpiryFreesLeakedReservation(t *testing.T) {
 	release()
 }
 
+func TestInflightReservation_MixedTTLGuardsDeposit(t *testing.T) {
+	mr, cache, _ := newInflightTestEnv(t, true, 60)
+	ctx := t.Context()
+	const uid = 42
+	ok, _, err := cache.ReserveInflightBalance(ctx, uid, "long", 7, 10, time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, _, err = cache.ReserveInflightBalance(ctx, uid, "short", 1, 10, time.Second)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, cache.ReleaseInflightBalance(ctx, uid, "short"))
+	mr.FastForward(2 * time.Second)
+	wallet := &teamRepository{rdb: cache.rdb}
+	_, err = wallet.fenceTeamDeposit(ctx, uid)
+	require.ErrorIs(t, err, errDepositInflight)
+	ok, sum, err := cache.ReserveInflightBalance(ctx, uid, "next", 4, 10, time.Second)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, 7.0, sum)
+	require.NoError(t, cache.ReleaseInflightBalance(ctx, uid, "long"))
+	token, err := wallet.fenceTeamDeposit(ctx, uid)
+	require.NoError(t, err)
+	wallet.releaseTeamDeposit(uid, token)
+}
+
+func TestInflightScopeReservation_MixedTTLRetainsAmount(t *testing.T) {
+	mr, cache, _ := newInflightTestEnv(t, true, 60)
+	ctx := t.Context()
+	for _, scope := range []string{"apikey:4", "sub:7"} {
+		_, err := cache.ReserveInflightScope(ctx, scope, "long", 3, time.Minute)
+		require.NoError(t, err)
+		_, err = cache.ReserveInflightScope(ctx, scope, "short", 1, time.Second)
+		require.NoError(t, err)
+		require.NoError(t, cache.ReleaseInflightScope(ctx, scope, "short"))
+		mr.FastForward(2 * time.Second)
+		sum, err := cache.ReserveInflightScope(ctx, scope, "next", 2, time.Second)
+		require.NoError(t, err)
+		require.Equal(t, 3.0, sum, scope)
+		ok, err := cache.RenewInflightScope(ctx, scope, "long", time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok)
+		mr.FastForward(2 * time.Minute)
+		zkey, hkey := billingInflightScopeKeys(scope)
+		require.False(t, mr.Exists(zkey) || mr.Exists(hkey))
+	}
+}
+
 func TestInflightReservation_DisabledKeepsLegacyBehavior(t *testing.T) {
 	_, cache, svc := newInflightTestEnv(t, false, 60)
 	ctx := context.Background()
