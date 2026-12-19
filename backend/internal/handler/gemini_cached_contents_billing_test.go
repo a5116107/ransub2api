@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -38,6 +39,7 @@ type cachedBillingRepo struct {
 	records map[string]*service.GeminiCachedContent
 	// mutations 按记录 id 保存修改意图。
 	mutations  map[int64]cachedBillingMutation
+	beginDelay time.Duration
 	failCommit bool
 	createErr  error
 	nextID     int64
@@ -93,6 +95,7 @@ func (r *cachedBillingRepo) liveLocked(id int64) *service.GeminiCachedContent {
 }
 
 func (r *cachedBillingRepo) BeginMutation(_ context.Context, id int64, baseline time.Time, token string, lease time.Duration) (bool, error) {
+	time.Sleep(r.beginDelay)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	record := r.liveLocked(id)
@@ -198,6 +201,7 @@ type cachedBillingUpstream struct {
 	service.HTTPUpstream
 	mu         sync.Mutex
 	createBody string
+	patchBody  string
 	calls      []string
 	// patchTTLs 按顺序记录 PATCH 请求体中的 ttl。
 	patchTTLs    []string
@@ -247,8 +251,11 @@ func (u *cachedBillingUpstream) Do(req *http.Request, _ string, _ int64, _ int) 
 		if u.beforePatch != nil {
 			u.beforePatch(n)
 		}
-		seconds, _ := strconv.ParseInt(strings.TrimSuffix(patch.TTL, "s"), 10, 64)
-		body = fmt.Sprintf(`{"name":"cachedContents/up1","expireTime":%q}`, time.Now().Add(time.Duration(seconds)*time.Second).UTC().Format(time.RFC3339Nano))
+		body = u.patchBody
+		if body == "" {
+			seconds, _ := strconv.ParseInt(strings.TrimSuffix(patch.TTL, "s"), 10, 64)
+			body = fmt.Sprintf(`{"name":"cachedContents/up1","expireTime":%q}`, time.Now().Add(time.Duration(seconds)*time.Second).UTC().Format(time.RFC3339Nano))
+		}
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 		Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -561,6 +568,79 @@ func TestGeminiCachedContentsCreate_UnusableUpstreamResponseCleansUpWithoutRetry
 	require.Empty(t, env.usage.totals())
 }
 
+func TestGeminiCachedContentsPatch_StorageStopsAtAdmittedExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		delta       time.Duration
+	}{
+		{"shorter", "ttl", -time.Second}, {"unchanged", "ttl", 0}, {"longer", "ttl", time.Hour},
+		{"shorter absolute", "expireTime", -time.Millisecond}, {"unchanged absolute", "expireTime", 0},
+		{"longer absolute", "expire_time", time.Hour}, {"earlier reply", "expireTime", time.Hour},
+		{"missing expiry", "expireTime", time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newCachedBillingEnv(t, 500, 900)
+			cache := &cachedBillingReservationCache{balance: 500}
+			enableCachedBillingReservations(t, env, cache)
+			synctest.Test(t, func(t *testing.T) {
+				limit := time.Now().Add(2 * time.Hour)
+				value := "7200s"
+				if tc.field != "ttl" {
+					time.Sleep(250 * time.Millisecond)
+					limit = limit.Add(123456 * time.Microsecond)
+					value = limit.Add(789 * time.Nanosecond).Format(time.RFC3339Nano)
+				}
+				baseline, want := limit.Add(-tc.delta), limit
+				env.seed(baseline)
+				env.repo.beginDelay = 2 * time.Second // reservation acquired, mutation not yet granted
+				switch tc.name {
+				case "earlier reply":
+					want = limit.Add(-30 * time.Minute)
+					env.upstream.patchBody = fmt.Sprintf(`{"expireTime":%q}`, want.Add(987*time.Nanosecond).Format(time.RFC3339Nano))
+				case "missing expiry":
+					env.upstream.patchBody = `{}`
+				}
+				const hourly = cachedBillingTokens * cachedBillingStoragePrice
+				env.upstream.beforePatch = func(attempt int) {
+					cache.mu.Lock()
+					var reserved float64
+					for _, amount := range cache.reserved["user:3"] {
+						reserved += amount
+					}
+					cache.mu.Unlock()
+					if attempt == 1 {
+						require.Equal(t, max(0, tc.delta.Hours())*hourly, reserved)
+					} else {
+						require.Zero(t, reserved, "same absolute expiry must not reserve again")
+					}
+					time.Sleep(3 * time.Second)
+				}
+				patch := func() {
+					t.Helper()
+					rec := env.serve(http.MethodPatch, "/v1beta/cachedContents/abc?updateMask="+tc.field,
+						fmt.Sprintf(`{%q:%q}`, tc.field, value), gin.Params{{Key: "cacheID", Value: "abc"}}, env.h.GeminiCachedContentsPatch)
+					require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+					require.False(t, env.repo.pendingMutation(100))
+					require.True(t, env.repo.records["abc"].ExpireTime.Equal(want))
+					require.Contains(t, rec.Body.String(), `"expireTime":"`+want.UTC().Format(time.RFC3339Nano)+`"`)
+				}
+				patch()
+				require.Equal(t, []string{"7200s"}, env.upstream.patchTTLs)
+				if tc.field != "ttl" && want.Equal(limit) {
+					patch()
+					require.Equal(t, []string{"7200s", "7195s"}, env.upstream.patchTTLs)
+				}
+				synctest.Wait()
+				if !want.After(baseline) {
+					require.Empty(t, env.usage.totals(), "upstream latency must not turn a non-extension into a charge")
+				} else {
+					require.Equal(t, []float64{want.Sub(baseline).Hours() * hourly}, env.usage.totals())
+				}
+			})
+		})
+	}
+}
+
 func (e *cachedBillingEnv) patchTTL(id, ttl string) *httptest.ResponseRecorder {
 	return e.serve(http.MethodPatch, "/v1beta/cachedContents/"+id+"?updateMask=ttl", fmt.Sprintf(`{"ttl":%q}`, ttl),
 		gin.Params{{Key: "cacheID", Value: id}}, e.h.GeminiCachedContentsPatch)
@@ -601,15 +681,19 @@ func TestGeminiCachedContentsPatch_ConcurrentUpdateConflictsAndKeepsUpstreamInSy
 // 租约过期后后台恢复把上游有效期回滚到修改前的到期时间并清除意图。
 func TestGeminiCachedContentsPatch_CommitFailureRollsBackUpstreamWithoutCharge(t *testing.T) {
 	env := newCachedBillingEnv(t, 1000, 900)
-	baseline := time.Now().Add(time.Hour)
+	baseline := time.Now().Truncate(time.Second).Add(time.Hour + 123456*time.Microsecond)
 	env.seed(baseline)
 	env.repo.failCommit = true
+	cache := &cachedBillingReservationCache{balance: 1000}
+	enableCachedBillingReservations(t, env, cache)
 
 	require.Equal(t, http.StatusInternalServerError, env.patch().Code)
 	require.Equal(t, 1, env.upstream.methodCalls(http.MethodPatch))
 	require.True(t, env.repo.pendingMutation(100), "上游可能已修改：保留修改意图")
 	require.Empty(t, env.usage.totals(), "未提交的修改不收费")
 
+	require.True(t, env.repo.records["abc"].ExpireTime.Equal(baseline))
+	require.Empty(t, cache.reserved["user:3"])
 	env.repo.failCommit = false
 	require.Equal(t, http.StatusConflict, env.patch().Code, "租约内的修改被拒绝")
 	require.Equal(t, 1, env.upstream.methodCalls(http.MethodPatch))

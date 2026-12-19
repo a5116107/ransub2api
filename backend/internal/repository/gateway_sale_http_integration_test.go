@@ -151,7 +151,8 @@ func newSaleHTTPFixture(t *testing.T, platform, providerReply string, beforeRepl
 	t.Cleanup(oa.CloseOpenAIWSPool)
 	gemini := service.NewGeminiMessagesCompatService(accounts, f.groups, sticky, snapshot, nil, nil, transport, nil, cfg)
 	h := &handler.Handlers{
-		Gateway:       handler.NewGatewayHandler(gateway, oa, gemini, nil, nil, concurrency, billing, nil, f.keySvc, nil, nil, nil, nil, cfg, nil),
+		Gateway: handler.ProvideGatewayHandler(gateway, oa, gemini, nil, nil, concurrency, billing, nil, f.keySvc, nil, nil, nil, nil, cfg, nil, nil,
+			service.NewGeminiCachedContentService(repository.NewGeminiCachedContentRepository(db), gemini, cfg)),
 		OpenAIGateway: handler.NewOpenAIGatewayHandler(oa, concurrency, billing, f.keySvc, nil, nil, nil, nil, cfg),
 	}
 	f.router = gin.New()
@@ -213,6 +214,42 @@ func (f *saleHTTPFixture) checkCharge(eventID string, groupID, payee, site int64
 	require.Equal(f.t, 2, version)
 	require.Equal(f.t, []float64{customer, customer, customer, base, purchase, service.QuantizeUsageBillingAmount(customer - purchase), .75},
 		[]float64{charged, debited, quoted, basis, buy, commission, upRate})
+}
+
+func TestGatewaySaleCacheExpiryReplayHTTP(t *testing.T) {
+	ctx := t.Context()
+	f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, nil)
+	f.exec(`UPDATE accounts SET credentials=credentials || jsonb_build_object($1::text,true) WHERE id=$2`, service.GeminiExplicitCacheUpstreamCredentialKey, f.accountID)
+	account, err := repository.NewAccountRepository(f.Client, f.DB, nil).GetByID(ctx, f.accountID)
+	require.NoError(t, err)
+	cache := repository.NewGeminiCachedContentRepository(f.DB)
+	baseline := time.Now().UTC().Truncate(time.Second).Add(time.Hour + 123456*time.Microsecond)
+	record := &service.GeminiCachedContent{PublicID: "replay", UserID: f.UserID, APIKeyID: f.key.ID, GroupID: f.group.ID,
+		AccountID: account.ID, RouteFingerprint: service.GeminiCachedContentRouteFingerprint(account), UpstreamName: "cachedContents/example",
+		Model: "gemini-2.5-pro", UpstreamModel: "models/gemini-2.5-pro", TotalTokenCount: 1_000_000, ExpireTime: baseline}
+	require.NoError(t, cache.Create(ctx, record))
+	want := baseline.Add(time.Hour)
+	body := fmt.Sprintf(`{"expireTime":%q}`, want.Add(789*time.Nanosecond).Format(time.RFC3339Nano))
+	for attempt := 1; attempt <= 2; attempt++ {
+		w := f.send(ctx, http.MethodPatch, saleMainHost, "/v1beta/cachedContents/replay?updateMask=expireTime", body, f.key.Key, nil)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Contains(t, w.Body.String(), `"expireTime":"`+want.Format(time.RFC3339Nano)+`"`)
+		require.EqualValues(t, attempt, f.calls.Load())
+		saved, err := cache.GetForOwner(ctx, f.key.ID, record.PublicID)
+		require.NoError(t, err)
+		require.True(t, want.Equal(saved.ExpireTime))
+		var events, logs int
+		var debit, balance float64
+		require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT
+            (SELECT COUNT(*) FROM usage_billing_events WHERE api_key_id=$1),
+            (SELECT COUNT(*) FROM usage_logs WHERE api_key_id=$1),
+            (SELECT SUM(wallet_debit) FROM usage_billing_quotes WHERE api_key_id=$1), balance FROM users WHERE id=$2`, f.key.ID, f.UserID).
+			Scan(&events, &logs, &debit, &balance))
+		require.Equal(t, 1, events)
+		require.Equal(t, 1, logs)
+		require.Equal(t, 4.5, debit)
+		require.Equal(t, 95.5, balance)
+	}
 }
 
 func TestGatewaySaleAgentHTTP(t *testing.T) {

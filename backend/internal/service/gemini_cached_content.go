@@ -41,6 +41,7 @@ const (
 
 	geminiCachedContentDefaultTTL          = time.Hour
 	geminiCachedContentDefaultMaxTTL       = 24 * time.Hour
+	geminiCachedContentMaxSeconds          = math.MaxInt64 / int64(time.Second)
 	geminiCachedContentDisplayNameMaxRunes = 128
 	geminiCachedContentUpstreamTagPrefix   = "s2a-"
 	geminiCachedContentResponseMaxBytes    = 4 << 20
@@ -404,15 +405,19 @@ type GeminiCachedContentCreateRequest struct {
 	payload     map[string]any
 }
 
-// TTLSeconds 返回发往上游的整秒 TTL。
-func (r *GeminiCachedContentCreateRequest) TTLSeconds() int64 {
-	return int64(math.Ceil(r.TTL.Seconds()))
+// 缓存上游只接收整秒。先整除再进位，避免浮点丢失余数和加一秒溢出。
+func geminiCachedContentTTLSeconds(ttl time.Duration) int64 {
+	seconds := int64(ttl / time.Second)
+	if ttl%time.Second > 0 {
+		seconds++
+	}
+	return seconds
 }
 
 // TTLForAccount 返回在账号上创建缓存使用的整秒有效期。账号上限小于请求有效期时：
 // 未显式指定有效期的请求按账号上限创建，显式指定的返回 false（该账号不可用）。
 func (r *GeminiCachedContentCreateRequest) TTLForAccount(account *Account) (time.Duration, bool) {
-	ttl := time.Duration(r.TTLSeconds()) * time.Second
+	ttl := r.TTL
 	limit := account.GeminiExplicitCacheUpstreamMaxTTL()
 	if limit <= 0 || ttl <= limit {
 		return ttl, true
@@ -444,6 +449,7 @@ func ParseGeminiCachedContentCreateRequest(body []byte, now time.Time, maxTTL ti
 		return nil, err
 	}
 	ttlExplicit := ttl > 0
+	ttl = time.Duration(geminiCachedContentTTLSeconds(ttl)) * time.Second
 	if ttl == 0 {
 		ttl = geminiCachedContentDefaultTTL
 		if maxTTL > 0 && ttl > maxTTL {
@@ -472,7 +478,7 @@ func ParseGeminiCachedContentCreateRequest(body []byte, now time.Time, maxTTL ti
 	return &GeminiCachedContentCreateRequest{Model: model, TTL: ttl, DisplayName: displayName, ttlExplicit: ttlExplicit, payload: payload}, nil
 }
 
-// ParseGeminiCachedContentPatchRequest 校验更新请求，只允许修改有效期，返回新的 TTL（自 now 起算）。
+// ParseGeminiCachedContentPatchRequest 返回自 now 起算的有效期。绝对到期时间只在发送时进位。
 func ParseGeminiCachedContentPatchRequest(body []byte, updateMask string, now time.Time, maxTTL time.Duration) (time.Duration, error) {
 	payload, err := decodeGeminiCachedContentPayload(body)
 	if err != nil {
@@ -499,7 +505,7 @@ func ParseGeminiCachedContentPatchRequest(body []byte, updateMask string, now ti
 	if ttl == 0 {
 		return 0, errors.New("ttl or expireTime is required")
 	}
-	if maxTTL > 0 && ttl > maxTTL {
+	if maxTTL > 0 && geminiCachedContentTTLSeconds(ttl) > int64(maxTTL/time.Second) {
 		return 0, fmt.Errorf("ttl exceeds the maximum allowed %ds", int64(maxTTL.Seconds()))
 	}
 	return ttl, nil
@@ -540,7 +546,7 @@ func decodeGeminiCachedContentPayload(body []byte) (map[string]any, error) {
 	return payload, nil
 }
 
-// parseGeminiCachedContentExpiration 解析 ttl / expireTime（二选一），未设置时返回 0；结果向上取整到秒，与发往上游的 ttl 一致。
+// parseGeminiCachedContentExpiration 对相对 ttl 取整，保留绝对 expireTime 的精度。未设置时返回 0。
 func parseGeminiCachedContentExpiration(payload map[string]any, now time.Time) (time.Duration, error) {
 	rawTTL, hasTTL := payload["ttl"]
 	rawExpire, hasExpire := payload["expireTime"]
@@ -569,7 +575,11 @@ func parseGeminiCachedContentExpiration(payload map[string]any, now time.Time) (
 		if ttl <= 0 {
 			return 0, errors.New("expireTime must be in the future")
 		}
-		return time.Duration(math.Ceil(ttl.Seconds())) * time.Second, nil
+		// Sub 对极远的时刻会饱和；再向上取整到秒可能溢出为负数。
+		if ttl > time.Duration(geminiCachedContentMaxSeconds)*time.Second {
+			return 0, errors.New("ttl is too large")
+		}
+		return ttl, nil
 	}
 	return 0, nil
 }
@@ -586,7 +596,7 @@ func parseGoogleDurationSeconds(raw string) (time.Duration, error) {
 	if seconds <= 0 {
 		return 0, errors.New("ttl must be positive")
 	}
-	if seconds > float64(math.MaxInt64/int64(time.Second)) {
+	if seconds > float64(geminiCachedContentMaxSeconds) {
 		return 0, errors.New("ttl is too large")
 	}
 	return time.Duration(math.Ceil(seconds)) * time.Second, nil
@@ -1074,7 +1084,7 @@ func (s *GeminiCachedContentService) CreateUpstream(ctx context.Context, account
 		payload[k] = v
 	}
 	payload["model"] = upstreamModel
-	payload["ttl"] = fmt.Sprintf("%ds", int64(math.Ceil(ttl.Seconds())))
+	payload["ttl"] = fmt.Sprintf("%ds", geminiCachedContentTTLSeconds(ttl))
 	payload["displayName"] = geminiCachedContentUpstreamTagPrefix + publicID
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -1108,7 +1118,7 @@ func (s *GeminiCachedContentService) PatchUpstream(ctx context.Context, account 
 	if err != nil {
 		return nil, err
 	}
-	seconds := int64(math.Ceil(ttl.Seconds()))
+	seconds := geminiCachedContentTTLSeconds(ttl)
 	body, _ := json.Marshal(map[string]any{"ttl": fmt.Sprintf("%ds", seconds)})
 	respBody, err := s.doUpstream(WithGeminiCachedContentBound(ctx, record), account, http.MethodPatch, resourceURL+"?updateMask=ttl", body, geminiCachedContentMutationUpstreamTimeout)
 	if err != nil {

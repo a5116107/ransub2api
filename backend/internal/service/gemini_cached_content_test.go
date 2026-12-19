@@ -100,7 +100,6 @@ func TestParseGeminiCachedContentCreateRequest(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "gemini-3.8-flash", req.Model)
 		require.Equal(t, time.Hour, req.TTL)
-		require.Equal(t, int64(3600), req.TTLSeconds())
 		require.Equal(t, "docs", req.DisplayName)
 		require.NotContains(t, req.payload, "name")
 		require.NotContains(t, req.payload, "usageMetadata")
@@ -116,7 +115,7 @@ func TestParseGeminiCachedContentCreateRequest(t *testing.T) {
 	t.Run("fractional ttl rounds up to whole seconds", func(t *testing.T) {
 		req, err := ParseGeminiCachedContentCreateRequest([]byte(`{"model":"gemini-3.8-flash","ttl":"3.5s"}`), now, maxTTL)
 		require.NoError(t, err)
-		require.Equal(t, int64(4), req.TTLSeconds())
+		require.Equal(t, 4*time.Second, req.TTL)
 	})
 
 	t.Run("expireTime converts to ttl", func(t *testing.T) {

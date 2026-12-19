@@ -483,7 +483,8 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 		googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
 		return
 	}
-	ttl, err := service.ParseGeminiCachedContentPatchRequest(body, c.Query("updateMask"), svc.Now(), svc.MaxTTLForAccount(account))
+	now := svc.Now()
+	ttl, err := service.ParseGeminiCachedContentPatchRequest(body, c.Query("updateMask"), now, svc.MaxTTLForAccount(account))
 	if err != nil {
 		googleError(c, http.StatusBadRequest, err.Error())
 		return
@@ -493,7 +494,9 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 	c.Request = c.Request.WithContext(pricingCtx)
 
 	subscription, _ := middleware.GetSubscriptionFromContext(c)
-	if extension := svc.Now().Add(ttl).Sub(record.ExpireTime); extension > 0 {
+	// 预留和结算共用同一上限，租约等待和上游耗时不得增加收费时长。
+	expiryLimit := now.Add(ttl).Truncate(time.Microsecond)
+	if extension := expiryLimit.Sub(record.ExpireTime); extension > 0 {
 		usage := &service.RecordUsageInput{
 			Result: &service.ForwardResult{
 				Model: record.Model, UpstreamModel: record.UpstreamModelID(),
@@ -567,7 +570,7 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 		googleError(c, http.StatusBadGateway, "Upstream request failed")
 		return
 	}
-	expireTime := service.ClampGeminiCachedContentExpire(upstream.ExpireTime, svc.Now().Add(ttl))
+	expireTime := service.ClampGeminiCachedContentExpire(upstream.ExpireTime, expiryLimit).Truncate(time.Microsecond)
 	// Charge only the actual extension relative to the persisted baseline.
 	hours := service.GeminiCachedContentStorageTokenHours(record.TotalTokenCount, expireTime.Sub(mutation.Baseline()))
 	err = h.submitGeminiCachedContentUsage(c, apiKey, account, subscription, pricingAt,

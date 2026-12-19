@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -210,6 +211,46 @@ func TestGeminiCachedContentTTLRoundsUpToWholeSeconds(t *testing.T) {
 	req, err = ParseGeminiCachedContentCreateRequest([]byte(`{"model":"gemini-3.8-flash","expireTime":"2026-10-09T08:00:10.2Z"}`), now, 24*time.Hour)
 	require.NoError(t, err)
 	require.Equal(t, 11*time.Second, req.TTL, "expireTime 折算的有效期与发往上游的整秒 ttl 一致")
+
+	ttl, err = ParseGeminiCachedContentPatchRequest([]byte(`{"expireTime":"2026-10-09T08:00:10.2Z"}`), "expireTime", now, 24*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, 10200*time.Millisecond, ttl, "延期以绝对时刻为上限，不能把上游整秒余量算进账单")
+}
+
+func TestGeminiCachedContentAbsoluteExpiryBounds(t *testing.T) {
+	now := time.Date(2026, 10, 9, 8, 0, 0, 0, time.UTC)
+	last := time.Duration(math.MaxInt64).Truncate(time.Second)
+	for _, tc := range []struct {
+		name   string
+		expire time.Time
+		valid  bool
+	}{
+		{"last whole second", now.Add(last), true},
+		{"one nanosecond over", now.Add(last + time.Nanosecond), false},
+		{"saturated difference", time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), false},
+	} {
+		stamp := tc.expire.Format(time.RFC3339Nano)
+		t.Run("create/"+tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"model":"gemini-3.8-flash","expireTime":%q}`, stamp)
+			req, err := ParseGeminiCachedContentCreateRequest([]byte(body), now, last)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, last, req.TTL)
+		})
+		t.Run("patch/"+tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"expire_time":%q}`, stamp)
+			ttl, err := ParseGeminiCachedContentPatchRequest([]byte(body), "expire_time", now, last)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, last, ttl)
+		})
+	}
 }
 
 func TestGeminiCachedContentCreateKeepsNumbersVerbatim(t *testing.T) {
