@@ -422,6 +422,7 @@ export default {
         active: '展示中',
         archived: '已归档'
       },
+      editConflict: '公告已被其他人修改。已保留当前输入，请复制需要的改动后，关闭并重新打开最新公告。',
       headerBadge: '滚动中',
       notifyModeLabels: {
         silent: '静默',

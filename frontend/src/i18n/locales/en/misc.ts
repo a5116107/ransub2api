@@ -101,6 +101,7 @@ export default {
 
   // Announcements Page
   announcements: {
+    next: 'Next announcement',
     title: 'Announcements',
     description: 'View system announcements',
     unreadOnly: 'Show unread only',

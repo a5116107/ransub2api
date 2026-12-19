@@ -1,8 +1,8 @@
 <template>
-  <div v-if="current" class="ticker hidden min-w-0 flex-1 sm:block">
+  <div v-if="current" class="ticker hidden min-w-0 flex-1 sm:flex items-center justify-center gap-1">
     <button
       type="button"
-      class="rail group mx-auto flex w-full max-w-[45rem] items-center gap-2 overflow-hidden rounded-xl border border-primary-200/70 bg-gradient-to-r from-primary-50 to-white/80 px-2 py-1.5 text-left text-sm shadow-sm focus-visible:ring-inset dark:border-primary-800/70 dark:from-primary-950/60 dark:to-dark-800"
+      class="rail group flex min-w-0 w-full max-w-[45rem] items-center gap-2 overflow-hidden rounded-xl border border-primary-200/70 bg-gradient-to-r from-primary-50 to-white/80 px-2 py-1.5 text-left text-sm shadow-sm focus-visible:ring-inset dark:border-primary-800/70 dark:from-primary-950/60 dark:to-dark-800"
       :title="current.title"
       @click="openCurrent"
     >
@@ -26,6 +26,16 @@
         </Transition>
       </span>
     </button>
+    <button
+      v-if="reducedMotion && items.length > 1"
+      type="button"
+      class="advance inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-primary-700 hover:bg-primary-50 dark:text-primary-300 dark:hover:bg-dark-800"
+      :aria-label="t('announcements.next')"
+      :title="t('announcements.next')"
+      @click="next"
+    >
+      <Icon name="chevronRight" size="sm" aria-hidden="true" />
+    </button>
   </div>
 </template>
 
@@ -34,7 +44,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { useDocumentVisibility, useElementSize } from '@vueuse/core'
+import { useDocumentVisibility, useElementSize, useMediaQuery } from '@vueuse/core'
 import Icon from '@/components/icons/Icon.vue'
 import { useAnnouncementStore } from '@/stores/announcements'
 import type { UserAnnouncement } from '@/types'
@@ -43,6 +53,7 @@ const emit = defineEmits<{ open: [announcement: UserAnnouncement] }>()
 const { t } = useI18n()
 const store = useAnnouncementStore()
 const visibility = useDocumentVisibility()
+const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 const viewport = ref<HTMLElement>()
 const line = ref<HTMLElement>()
 const { width: available } = useElementSize(viewport)
@@ -50,7 +61,7 @@ const { width: required } = useElementSize(line)
 const overflow = computed(() => Math.max(0, required.value - available.value))
 
 const index = ref(0)
-const items = ref<UserAnnouncement[]>([])
+const items = computed(() => store.headerAnnouncements)
 const current = computed(() => items.value[index.value])
 const summary = computed(() => {
   const firstLine = current.value?.content.trim().split('\n', 1)[0]
@@ -62,19 +73,9 @@ const summary = computed(() => {
   return chars.length > 36 ? chars.slice(0, 36).join('') + '…' : text
 })
 
-// The API already applies targeting and start times. Expire even a single static title locally.
-watch([() => store.headerAnnouncements, visibility], ([announcements], _, onCleanup) => {
-  let timer: ReturnType<typeof setTimeout>
-  function refresh() {
-    const now = Date.now()
-    items.value = announcements.filter(a => !a.ends_at || Date.parse(a.ends_at) > now)
-    if (index.value >= items.value.length) index.value = 0
-    const end = Math.min(...items.value.map(a => a.ends_at ? Date.parse(a.ends_at) : Infinity))
-    if (Number.isFinite(end)) timer = setTimeout(refresh, Math.min(end - now, 2_147_483_647))
-  }
-  refresh()
-  onCleanup(() => clearTimeout(timer))
-}, { immediate: true })
+watch(items, list => {
+  if (index.value >= list.length) index.value = 0
+})
 
 function openCurrent() {
   const item = current.value
@@ -99,7 +100,7 @@ function next() {
   .tag span { display: none; }
 }
 @container (max-width: 9rem) {
-  .rail { display: none; }
+  .rail, .advance { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .moving { animation: pan var(--duration) linear forwards; }

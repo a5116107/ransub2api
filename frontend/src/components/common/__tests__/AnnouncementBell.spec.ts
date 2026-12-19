@@ -23,7 +23,7 @@ beforeEach(() => {
   useLotteryStore().available = 0
   useLotteryStore().pendingPools = []
   vi.spyOn(console, 'error').mockImplementation(() => {})
-  useAnnouncementStore().announcements = [{ id: 1, title: 'Notice', content: 'Details', notify_mode: 'silent', created_at: '2026-09-30', updated_at: '2026-09-30' }]
+  useAnnouncementStore().visibleAnnouncements = [{ id: 1, title: 'Notice', content: 'Details', notify_mode: 'silent', created_at: '2026-09-30', updated_at: '2026-09-30' }]
 })
 afterEach(() => { vi.restoreAllMocks(); document.body.style.overflow = '' })
 
@@ -49,7 +49,7 @@ describe('announcement read confirmation', () => {
   })
   it('keeps a failed read confirmation open and only reports success after retry', async () => {
     markRead.mockRejectedValue(new Error('offline'))
-    const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true } } })
+    const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true, RouterLink: true } } })
     await wrapper.get('button').trigger('click')
     await wrapper.get('.group.relative').trigger('click')
     await flushPromises()
@@ -66,5 +66,20 @@ describe('announcement read confirmation', () => {
     expect(showSuccess).toHaveBeenCalledWith('announcements.markedAsRead')
     expect(wrapper.find('.markdown-body').exists()).toBe(false)
     expect(useAnnouncementStore().unreadCount).toBe(0)
+  })
+
+  it('updates open details from the latest list and closes them on withdrawal', async () => {
+    const store = useAnnouncementStore()
+    store.announcements[0].read_at = '2026-10-01'
+    const wrapper = mount(AnnouncementBell, { global: { stubs: { Teleport: true, Transition: true, Icon: true, RouterLink: true } } })
+    await wrapper.get('button').trigger('click')
+    await wrapper.get('.group.relative').trigger('click')
+    store.visibleAnnouncements = [{ ...store.announcements[0], content: 'Revised' }]
+    await flushPromises()
+    expect(wrapper.get('.markdown-body').text()).toBe('Revised')
+    store.visibleAnnouncements = []
+    await flushPromises()
+    expect(wrapper.find('.markdown-body').exists()).toBe(false)
+    expect(markRead).not.toHaveBeenCalled()
   })
 })

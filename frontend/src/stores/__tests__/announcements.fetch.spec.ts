@@ -137,4 +137,94 @@ describe('announcement fetch ownership', () => {
     await request
     expect(store.loading).toBe(false)
   })
+
+  it('replaces active and queued popups with the latest eligible snapshot', async () => {
+    const store = useAnnouncementStore()
+    list.mockResolvedValueOnce([notice(1), notice(2), notice(3)])
+      .mockResolvedValueOnce([{ ...notice(1), title: 'Revised' }, { ...notice(2), read_at: '2026-09-20' }])
+      .mockResolvedValueOnce([notice(4)])
+    await store.fetchAnnouncements()
+    await store.fetchAnnouncements(true)
+    expect(store.currentPopup?.title).toBe('Revised')
+    await store.fetchAnnouncements(true)
+    expect(store.currentPopup?.id).toBe(4)
+    expect(markRead).not.toHaveBeenCalled()
+    await store.dismissPopup()
+    expect(markRead.mock.calls).toEqual([[4]])
+    store.reset()
+  })
+
+  it('expires titles, bell entries and outstanding popups together without marking them read', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useAnnouncementStore()
+      const ends_at = new Date(Date.now() + 1000).toISOString()
+      list.mockResolvedValueOnce([1, 2].map(id => ({ ...notice(id), ends_at, show_in_header: true })))
+      await store.fetchAnnouncements()
+      expect(store.currentPopup?.id).toBe(1)
+      await vi.advanceTimersByTimeAsync(1300)
+      expect(store.headerAnnouncements).toEqual([])
+      expect(store.unreadCount).toBe(0)
+      expect(store.currentPopup).toBeNull()
+      expect(markRead).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('applies a pending bulk read only to matching entries in the refreshed session', async () => {
+    const store = useAnnouncementStore()
+    const read = pendingList()
+    markRead.mockReturnValueOnce(read.promise)
+    list.mockResolvedValueOnce([notice(1)]).mockResolvedValueOnce([notice(2), notice(1)])
+    await store.fetchAnnouncements()
+    const pending = store.markAllAsRead()
+    await store.fetchAnnouncements(true)
+    expect(store.loading).toBe(true)
+    read.resolve([])
+    await pending
+    expect(store.unreadCount).toBe(1)
+    expect(store.announcements[1].read_at).toBeTruthy()
+    expect(store.currentPopup?.id).toBe(2)
+  })
+
+  it('does not undo a confirmed read when an earlier list response arrives late', async () => {
+    const store = useAnnouncementStore()
+    const pending = pendingList()
+    list.mockResolvedValueOnce([notice(1)]).mockReturnValueOnce(pending.promise)
+    await store.fetchAnnouncements()
+    const refreshing = store.fetchAnnouncements(true)
+    await store.markAsRead(1)
+    pending.resolve([{ ...notice(1), title: 'Latest', show_in_header: true }])
+    await refreshing
+    expect(store.headerAnnouncements[0].title).toBe('Latest')
+    expect(store.unreadCount).toBe(0)
+    expect(store.currentPopup).toBeNull()
+  })
+
+  it('discards a delayed popup and expiry on logout and isolates bulk read acknowledgements', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useAnnouncementStore()
+      const pending = pendingList()
+      const ends_at = new Date(Date.now() + 1000).toISOString()
+      list.mockResolvedValueOnce([{ ...notice(1), ends_at }, notice(2)])
+        .mockResolvedValueOnce([notice(1), notice(2)])
+      await store.fetchAnnouncements()
+      store.dismissPopup()
+      markRead.mockReturnValueOnce(pending.promise)
+      const reading = store.markAllAsRead()
+      store.reset()
+      expect(vi.getTimerCount()).toBe(0)
+      await store.fetchAnnouncements()
+      pending.resolve([])
+      await reading
+      await vi.advanceTimersByTimeAsync(1300)
+      expect(store.unreadCount).toBe(2)
+      expect(store.currentPopup?.id).toBe(1)
+      expect(store.loading).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

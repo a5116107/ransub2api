@@ -167,7 +167,8 @@ Both runs use synthetic business data. Keep the production copy check separate.
 
 For an upgrade from the pre-433 release, add `--announcement-rollback`.
 The isolated API fixture checks that an old notice defaults off, enables it,
-marks it read, and rejects visibility of another audience's notice. It edits the
+rejects a stale edit (HTTP 409), marks it read, and rejects visibility of
+another audience's notice. It edits the
 first notice with the old application and checks the edit, opt-in and read state
 on re-upgrade before explicitly disabling the header. No public route is used.
 

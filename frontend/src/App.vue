@@ -142,6 +142,12 @@ watch(
         announcementStore.fetchAnnouncements()
       }
 
+      // A stationary tab still needs scheduled notices. The store owns the 20-minute throttle.
+      const refresh = setInterval(() => {
+        if (document.visibilityState === 'visible') void announcementStore.fetchAnnouncements()
+      }, 60_000)
+      onCleanup(() => clearInterval(refresh))
+
       // Support ticket badge (skips itself while the feature is off)
       supportTicketStore.refresh(true)
 

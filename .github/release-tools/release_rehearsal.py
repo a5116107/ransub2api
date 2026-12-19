@@ -1322,7 +1322,10 @@ class Rehearsal:
             require(migration in after and migration not in before, 'expected migration 433 during upgrade')
             original_notice = self.api('GET', notice_path, token=token)
             require(original_notice.get('show_in_header') is False, 'legacy notice unexpectedly opted in')
-            self.api('PUT', notice_path, {'show_in_header': True}, token)
+            version = original_notice['updated_at']
+            self.api('PUT', notice_path, {'show_in_header': True, 'expected_updated_at': version}, token)
+            self.api('PUT', notice_path, {'show_in_header': False, 'expected_updated_at': version}, token,
+                     expected_status=409)
             condition = {'type': 'user', 'operator': 'in', 'user_ids': [user_id + 1]}
             excluded = dict(notice, title='Other audience', show_in_header=True,
                             targeting={'any_of': [{'all_of': [condition]}]})
@@ -1388,7 +1391,7 @@ class Rehearsal:
             self.verify_announcement(token, notice_id, hidden['id'], old_edit, enabled=True, read=True)
             self.api('PUT', notice_path, {'show_in_header': False}, token)
             self.verify_announcement(token, notice_id, hidden['id'], old_edit, enabled=False, read=True)
-            self.result['announcement_rollback'] = dict(passed=True, old_edit_preserved=True,
+            self.result['announcement_rollback'] = dict(passed=True, old_edit_preserved=True, stale_edit_rejected=True,
                                                         read_preserved=True, other_audience_hidden=True)
         self.verify_billing_counts('candidate_reupgrade')
         self.verify_workbench('candidate_reupgrade', token)

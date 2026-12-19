@@ -77,3 +77,29 @@ func TestAnnouncementRepo_PersistsHeaderVisibility(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, got.ShowInHeader)
 }
+
+func TestAnnouncementRepo_RejectsStaleEditWithoutRestoringHeader(t *testing.T) {
+	ctx := context.Background()
+	repo := NewAnnouncementRepository(testEntTx(t).Client())
+	original := &service.Announcement{
+		Title: "Original", Content: "Details", Status: service.AnnouncementStatusActive,
+		NotifyMode: service.AnnouncementNotifyModeSilent, ShowInHeader: true,
+	}
+	require.NoError(t, repo.Create(ctx, original))
+	stale, err := repo.GetByID(ctx, original.ID)
+	require.NoError(t, err)
+	original.ShowInHeader = false
+	require.NoError(t, repo.Update(ctx, original))
+	stale.Title = "Outdated edit"
+	require.ErrorIs(t, repo.Update(ctx, stale), service.ErrAnnouncementUpdateConflict)
+
+	current, err := repo.GetByID(ctx, original.ID)
+	require.NoError(t, err)
+	require.False(t, current.ShowInHeader)
+	require.Equal(t, "Original", current.Title)
+	require.True(t, original.UpdatedAt.Equal(current.UpdatedAt))
+	current.Title = "Fresh edit"
+	require.NoError(t, repo.Update(ctx, current))
+	require.NoError(t, repo.Delete(ctx, current.ID))
+	require.ErrorIs(t, repo.Update(ctx, current), service.ErrAnnouncementNotFound)
+}

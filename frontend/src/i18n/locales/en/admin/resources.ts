@@ -425,6 +425,7 @@ export default {
         active: 'Active',
         archived: 'Archived'
       },
+      editConflict: 'This announcement changed. Your draft is still open. Copy your edits, then close and reopen the latest version.',
       headerBadge: 'In header',
       notifyModeLabels: {
         silent: 'Silent',

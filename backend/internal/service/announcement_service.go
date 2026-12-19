@@ -45,15 +45,16 @@ type CreateAnnouncementInput struct {
 }
 
 type UpdateAnnouncementInput struct {
-	Title        *string
-	Content      *string
-	Status       *string
-	NotifyMode   *string
-	ShowInHeader *bool
-	Targeting    *AnnouncementTargeting
-	StartsAt     **time.Time
-	EndsAt       **time.Time
-	ActorID      *int64 // 管理员用户ID
+	ExpectedUpdatedAt *time.Time
+	Title             *string
+	Content           *string
+	Status            *string
+	NotifyMode        *string
+	ShowInHeader      *bool
+	Targeting         *AnnouncementTargeting
+	StartsAt          **time.Time
+	EndsAt            **time.Time
+	ActorID           *int64 // 管理员用户ID
 }
 
 type UserAnnouncement struct {
@@ -149,6 +150,10 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 	a, err := s.announcementRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+
+	if input.ExpectedUpdatedAt != nil && !input.ExpectedUpdatedAt.Equal(a.UpdatedAt) {
+		return nil, ErrAnnouncementUpdateConflict
 	}
 
 	if input.Title != nil {

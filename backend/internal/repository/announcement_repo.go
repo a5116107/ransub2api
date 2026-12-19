@@ -65,7 +65,14 @@ func (r *announcementRepository) GetByID(ctx context.Context, id int64) (*servic
 
 func (r *announcementRepository) Update(ctx context.Context, a *service.Announcement) error {
 	client := clientFromContext(ctx, r.client)
+	// Keep the version monotonic at PostgreSQL precision, even for same-tick edits.
+	version := time.Now().Truncate(time.Microsecond)
+	if !version.After(a.UpdatedAt) {
+		version = a.UpdatedAt.Add(time.Microsecond)
+	}
 	builder := client.Announcement.UpdateOneID(a.ID).
+		Where(announcement.UpdatedAtEQ(a.UpdatedAt)).
+		SetUpdatedAt(version).
 		SetTitle(a.Title).
 		SetContent(a.Content).
 		SetStatus(a.Status).
@@ -95,6 +102,16 @@ func (r *announcementRepository) Update(ctx context.Context, a *service.Announce
 	}
 
 	updated, err := builder.Save(ctx)
+	if dbent.IsNotFound(err) {
+		exists, lookupErr := client.Announcement.Query().Where(announcement.IDEQ(a.ID)).Exist(ctx)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if exists {
+			return service.ErrAnnouncementUpdateConflict
+		}
+		return service.ErrAnnouncementNotFound
+	}
 	if err != nil {
 		return translatePersistenceError(err, service.ErrAnnouncementNotFound, nil)
 	}

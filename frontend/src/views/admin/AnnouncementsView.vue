@@ -488,6 +488,10 @@ function resetForm() {
   form.targeting = { any_of: [] }
 }
 
+function scheduleInput(value?: string) {
+  return value ? formatDateTimeLocalInput(Date.parse(value) / 1000) : ''
+}
+
 function fillFormFromAnnouncement(a: Announcement) {
   form.title = a.title
   form.content = a.content
@@ -496,8 +500,8 @@ function fillFormFromAnnouncement(a: Announcement) {
   form.show_in_header = a.show_in_header ?? false
 
   // Backend returns RFC3339 strings
-  form.starts_at_str = a.starts_at ? formatDateTimeLocalInput(Math.floor(new Date(a.starts_at).getTime() / 1000)) : ''
-  form.ends_at_str = a.ends_at ? formatDateTimeLocalInput(Math.floor(new Date(a.ends_at).getTime() / 1000)) : ''
+  form.starts_at_str = scheduleInput(a.starts_at)
+  form.ends_at_str = scheduleInput(a.ends_at)
 
   form.targeting = a.targeting ?? { any_of: [] }
 }
@@ -536,7 +540,7 @@ function buildCreatePayload(): CreateAnnouncementRequest {
 }
 
 function buildUpdatePayload(original: Announcement) {
-  const payload: UpdateAnnouncementRequest = {}
+  const payload: UpdateAnnouncementRequest = { expected_updated_at: original.updated_at }
 
   if (form.title !== original.title) payload.title = form.title
   if (form.content !== original.content) payload.content = form.content
@@ -544,18 +548,12 @@ function buildUpdatePayload(original: Announcement) {
   if (form.notify_mode !== (original.notify_mode || 'silent')) payload.notify_mode = form.notify_mode
   if (form.show_in_header !== !!original.show_in_header) payload.show_in_header = form.show_in_header
 
-  // starts_at / ends_at: distinguish unchanged vs clear(0) vs set
-  const originalStarts = original.starts_at ? Math.floor(new Date(original.starts_at).getTime() / 1000) : null
-  const originalEnds = original.ends_at ? Math.floor(new Date(original.ends_at).getTime() / 1000) : null
-
-  const newStarts = parseDateTimeLocalInput(form.starts_at_str)
-  const newEnds = parseDateTimeLocalInput(form.ends_at_str)
-
-  if (newStarts !== originalStarts) {
-    payload.starts_at = newStarts === null ? 0 : newStarts
+  // Compare displayed values: a minute-only control must not truncate unchanged seconds.
+  if (form.starts_at_str !== scheduleInput(original.starts_at)) {
+    payload.starts_at = parseDateTimeLocalInput(form.starts_at_str) ?? 0
   }
-  if (newEnds !== originalEnds) {
-    payload.ends_at = newEnds === null ? 0 : newEnds
+  if (form.ends_at_str !== scheduleInput(original.ends_at)) {
+    payload.ends_at = parseDateTimeLocalInput(form.ends_at_str) ?? 0
   }
 
   if (JSON.stringify(form.targeting ?? {}) !== JSON.stringify(original.targeting ?? {})) {
@@ -597,7 +595,11 @@ async function handleSave() {
     void announcementStore.fetchAnnouncements(true)
     await loadAnnouncements()
   } catch (error: any) {
-    console.error('Failed to save announcement:', error)
+    if (error?.reason === 'ANNOUNCEMENT_UPDATE_CONFLICT') {
+      appStore.showError(t('admin.announcements.editConflict'))
+      await loadAnnouncements()
+      return
+    }
     appStore.showError(error.response?.data?.detail || (editingAnnouncement.value ? t('admin.announcements.failedToUpdate') : t('admin.announcements.failedToCreate')))
   } finally {
     saving.value = false

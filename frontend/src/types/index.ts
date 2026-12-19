@@ -457,6 +457,7 @@ export interface CreateAnnouncementRequest {
 }
 
 export interface UpdateAnnouncementRequest {
+  expected_updated_at?: string
   title?: string
   content?: string
   status?: AnnouncementStatus
