@@ -87,10 +87,10 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, err
 	}
 	responsesReq.Model = mappedModel
-	anthropicReq, err := apicompat.ResponsesToAnthropicRequestWithOptions(&responsesReq, apicompat.ResponsesToAnthropicOptions{StrictMedia: true})
+	anthropicReq, err := apicompat.ResponsesToAnthropicRequestWithOptions(&responsesReq, apicompat.ResponsesToAnthropicOptions{StrictMedia: true, NativeTarget: true})
 	if err != nil {
 		var mediaErr *apicompat.AnthropicMediaError
-		if errors.As(err, &mediaErr) || isClaude55SignedThinkingModel(mappedModel) {
+		if errors.As(err, &mediaErr) || errors.Is(err, apicompat.ErrAnthropicThinkingLimit) || isClaude55SignedThinkingModel(mappedModel) {
 			writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		}
 		return nil, fmt.Errorf("convert responses to anthropic: %w", err)
@@ -202,6 +202,10 @@ func (s *GatewayService) ForwardAsResponses(
 
 	// 13. Handle normal response (convert Anthropic → Responses)
 	var handleErr error
+	if len(anthropicReq.StopSeqs) > 0 {
+		c.Set(anthropicCompatStopsKey, anthropicReq.StopSeqs)
+		defer c.Set(anthropicCompatStopsKey, nil)
+	}
 	if clientStream {
 		writerSizeBeforeStream := c.Writer.Size()
 		result, handleErr = s.handleResponsesStreamingResponse(resp, c, account, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping)
@@ -545,6 +549,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	}
 
 	// Update usage from accumulated delta
+	streamStatus.finalizeEmptyCompletionUsage(&usage, nil)
 	normalizeAnthropicEventUsageForResponses(&apicompat.AnthropicStreamEvent{Message: finalResp}, usage)
 
 	// Convert to Responses format
@@ -722,6 +727,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		if stream.clientDisconnected {
 			return resultWithUsage(), nil
 		}
+		stream.finalizeEmptyCompletionUsage(&usage, state)
 		if finalEvents := apicompat.FinalizeAnthropicResponsesStream(state); len(finalEvents) > 0 {
 			for _, evt := range finalEvents {
 				payload, err := json.Marshal(evt)

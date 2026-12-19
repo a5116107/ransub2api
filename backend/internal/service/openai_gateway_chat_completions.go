@@ -1513,12 +1513,16 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 // writeChatCompletionsError writes an error response in OpenAI Chat Completions format.
 func writeChatCompletionsError(c *gin.Context, statusCode int, errType, message string) {
 	MarkResponseCommitted(c)
-	c.JSON(statusCode, gin.H{
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
-	})
+	payload := gin.H{"error": gin.H{"type": errType, "message": message}}
+	if c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+		// A queue heartbeat already committed HTTP 200. Do not append raw JSON.
+		MarkOpsStreamError(c, errType, message, statusCode)
+		data, _ := json.Marshal(payload)
+		_, _ = c.Writer.WriteString("data: " + string(data) + "\n\n")
+		c.Writer.Flush()
+		return
+	}
+	c.JSON(statusCode, payload)
 }
 
 // buildChatStreamErrorSSE builds one SSE data frame carrying an OpenAI chat

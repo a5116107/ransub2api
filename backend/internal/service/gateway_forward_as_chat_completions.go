@@ -83,10 +83,10 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		return nil, err
 	}
 	responsesReq.Model = mappedModel
-	anthropicReq, err := apicompat.ResponsesToAnthropicRequestWithOptions(responsesReq, apicompat.ResponsesToAnthropicOptions{StrictMedia: true})
+	anthropicReq, err := apicompat.ResponsesToAnthropicRequestWithOptions(responsesReq, apicompat.ResponsesToAnthropicOptions{StrictMedia: true, NativeTarget: true})
 	if err != nil {
 		var mediaErr *apicompat.AnthropicMediaError
-		if errors.As(err, &mediaErr) || isClaude55SignedThinkingModel(mappedModel) {
+		if errors.As(err, &mediaErr) || errors.Is(err, apicompat.ErrAnthropicThinkingLimit) || isClaude55SignedThinkingModel(mappedModel) {
 			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		}
 		return nil, fmt.Errorf("convert responses to anthropic: %w", err)
@@ -186,8 +186,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
 		if isAnthropicCompatSafetyRejection(respBody) {
-			writeGatewayCCError(c, http.StatusForbidden, "permission_error", upstreamMsg)
-			MarkResponseCommitted(c)
+			writeChatCompletionsError(c, http.StatusForbidden, "permission_error", upstreamMsg)
 			return nil, fmt.Errorf("upstream safety rejection: %s", upstreamMsg)
 		}
 
@@ -195,13 +194,17 @@ func (s *GatewayService) ForwardAsChatCompletions(
 			return nil, failure
 		}
 
-		writeGatewayCCError(c, mapUpstreamStatusCode(resp.StatusCode), "server_error", upstreamMsg)
+		writeCompatChatUpstreamError(c, resp.StatusCode, upstreamMsg)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
 	// 13. Handle normal response
 	// Read Anthropic SSE → convert to Responses events → convert to CC format
 	var handleErr error
+	if len(anthropicReq.StopSeqs) > 0 {
+		c.Set(anthropicCompatStopsKey, anthropicReq.StopSeqs)
+		defer c.Set(anthropicCompatStopsKey, nil)
+	}
 	if clientStream {
 		writerSizeBeforeStream := c.Writer.Size()
 		result, handleErr = s.handleCCStreamingFromAnthropic(resp, c, account, originalModel, mappedModel, reasoningEffort, startTime)
@@ -344,13 +347,13 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		applyObservedGatewayResponseModel(c, result)
 		if !streamStatus.clientDisconnected {
 			if isAnthropicCompatSafetyRejection([]byte(extractCompatFailurePayload(failure.err))) {
-				writeGatewayCCError(c, http.StatusForbidden, "permission_error", failure.message)
+				writeChatCompletionsError(c, http.StatusForbidden, "permission_error", failure.message)
 				if !usage.hasObservedTokens() {
 					result = nil
 				}
 				return result, fmt.Errorf("upstream safety rejection: %s", failure.message)
 			}
-			writeGatewayCCError(c, http.StatusBadGateway, failure.errType, failure.message)
+			writeChatCompletionsError(c, http.StatusBadGateway, failure.errType, failure.message)
 		}
 		if !usage.hasObservedTokens() {
 			result = nil
@@ -359,11 +362,12 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	}
 
 	if finalResp == nil {
-		writeGatewayCCError(c, http.StatusBadGateway, "server_error", "Upstream stream ended without a response")
+		writeChatCompletionsError(c, http.StatusBadGateway, "server_error", "Upstream stream ended without a response")
 		return nil, fmt.Errorf("upstream stream ended without response")
 	}
 
 	// Update usage from accumulated delta
+	streamStatus.finalizeEmptyCompletionUsage(&usage, nil)
 	normalizeAnthropicEventUsageForResponses(&apicompat.AnthropicStreamEvent{Message: finalResp}, usage)
 
 	// Chain: Anthropic → Responses → Chat Completions
@@ -598,6 +602,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	}
 
 	// Finalize both state machines
+	stream.finalizeEmptyCompletionUsage(&usage, anthState)
 	finalResEvents := apicompat.FinalizeAnthropicResponsesStream(anthState)
 	for _, resEvt := range finalResEvents {
 		ccChunks := apicompat.ResponsesEventToChatChunks(&resEvt, ccState)
@@ -631,18 +636,6 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	return resultWithUsage(), nil
 }
 
-// writeGatewayCCError writes an error in OpenAI Chat Completions format for
-// the Anthropic-upstream CC forwarding path.
-func writeGatewayCCError(c *gin.Context, statusCode int, errType, message string) {
-	MarkResponseCommitted(c)
-	c.JSON(statusCode, gin.H{
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
-	})
-}
-
 // anthropicChatStreamHasUsage distinguishes an explicit zero-valued usage object
 // from omitted/null usage before the Anthropic→Responses conversion loses that distinction.
 func anthropicChatStreamHasUsage(event *apicompat.AnthropicStreamEvent, payload string) bool {
@@ -653,5 +646,15 @@ func anthropicChatStreamHasUsage(event *apicompat.AnthropicStreamEvent, payload 
 		return event.Usage != nil
 	default:
 		return false
+	}
+}
+
+// Keep the configured account/failover policy and classify only caller errors.
+func writeCompatChatUpstreamError(c *gin.Context, status int, message string) {
+	switch status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		writeChatCompletionsError(c, status, "invalid_request_error", message)
+	default:
+		writeChatCompletionsError(c, mapUpstreamStatusCode(status), "server_error", message)
 	}
 }
