@@ -8499,3 +8499,11 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 三包扩大定向 Windows race（`-tags unit -run '^Test(Procurement.*(Cost|Price|WS|Scheduler)|ProcurementTextCost.*|CodexTicket.*|SchedulerFullAccountBatch|OpenAI.*(WS|ProfitControl|ResponsesWebSocket|RecordUsage|Ticket|HTTPBridge).*|UpstreamBillingCandidate.*|ProfitControl.*|AvailabilityScope.*)'`）：service 138.256s、middleware 1.419s 通过，handler 失败；合计 2585 通过、91 失败事件（含父项）。`TestOpenAI409WSRecoveredAudit/http_bridge/prompt` 首轮收到 error。实际 `reserveOpenAIAgentShadowEpoch` 经隔离 Windows Redis 3.0.504 执行 TIME 后写入报 `Write commands not allowed after non deterministic commands`，0 键；同脚本 Redis 8.4.5 返回 1、2 键。`openai_agent_message_delivery.go` 将预留失败当作 store_unavailable。未逐条归因 91 项，未改系统 Redis 或放宽守护。
 - `go test -c -tags unit` Linux amd64 handler 同范围在断网 redis:8.4-alpine 中先因源码合同缺四个相对路径失败；只读挂载 handler 源目录作工作目录后 115 顶层、380 通过事件，失败/跳过 0（非 race）。`TestSchedulerMetadataAccountProjectsUpstreamBillingProbe` 仓储 race 1.227s 过。第二名 SOL 核实原生 Messages/Gemini 的严格成本检查延至物理发送，不扩大批读。
 - 诊断 overlay 的隔离桥接试跑验证高成本拒发、正常两轮结算和历史开关边界；只作定位，不作干净候选或生产证据。原生 WS 与固定桥接待提交后重建并验证，未发真实模型请求。
+
+### 2026-12-20 D4 / C1：原生与动态桥接边界补测
+
+- 在既有 `TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol` 中补充阈值下原生 WS、显式固定 HTTP bridge、passthrough/ctx_pool size bridge 与 smart 强制桥接对照。原生与显式固定桥接在足价声明下正常；实际动态改走 HTTP 的场景在生成前以 `procurement_text_cost_unavailable` 拒绝，外层 WS 关闭类型保持 1011，HTTP 上游生成计数为零，未产生成功结算回调。没有扩大动态桥接或响应定价准入。
+- Messages/Gemini 物理 HTTP 与流式回环用例补充精简候选、完整账号还原、撤销最新适用声明时零发送，以及恢复声明后成功。该测试直接组合候选资格检查与 `hydrateSelectedAccount`，故证据边界仅为局部过滤规则、对象还原和物理发送前最新声明守护，不宣称完整 `SelectAccountWithLoadAwareness`/排序/抢槽端到端；设计文档已使用同样窄表述。
+- `go -C backend test -race -p 3 -tags unit -run '^TestProcurement(WSTextCostsUseEachTurnAndPhysicalProtocol|MessagesTextCostPhysicalHTTPRecovery|GeminiTextCostForwardNativeRecovery|TextCostSchedulerProjectedCandidates|TextCostCandidateHydration)$' ./internal/service -count=1 -json`：242 个通过事件（含父测试），失败/跳过 0；`go -C backend vet -p 3 -tags unit ./internal/service` 退出 0；gofmt 和 `git diff --check` 通过。未发送真实模型请求。
+- SOL `sol_delivery` 复核两个测试 diff 与 helper，未发现契约偏离、旧断言弱化或数据竞争；提醒的覆盖边界已写入状态和设计说明。正式审核仍以 PR19 独立审核为准。
+- 五份干净候选证据仍引用 `4ab74ba8e`，哈希与 `passed=true` 已复核；45/45 演练资源已回收。宿主工具策略仍拒绝删除 `H:/Root/DevCache/tmp/ransub-ws-sale-1db0c7cf9-vny6t6l4`（9 文件、4 空目录、878834775 字节；Links=0、ProcessRefs=0、Mounts=0），不通过其他工具绕过；该路径保留为外部清理等待，不影响代码提交。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -329,6 +330,49 @@ func TestProcurementGeminiTextCostBoundaries(t *testing.T) {
 	}
 }
 
+// Native Messages and Gemini do not have a physical price scope at selection.
+// Hydrate the selected account, then withdraw only the current declaration:
+// the selected copy must not authorize a subsequent physical send on its own.
+func nativeProjectedTextSelection(t *testing.T, ctx context.Context, channels *ChannelService, in *ProcurementComponentPriceInput) (context.Context, *gatewayFinalAdmissionRepo) {
+	t.Helper()
+	full := in.Account
+	projected := *full
+	projected.Credentials, projected.Extra = nil, nil
+	group := in.Product
+	evaluate := procurementTextCostEvaluator(channels, group, .5, time.Now(), .1, .1)
+	gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, threshold: .4,
+		procurementPolicy: group.ProcurementPolicy, procurementGroup: func(context.Context) (*Group, error) { return group, nil },
+		textCost: func(ctx context.Context, account *Account, scope *AvailabilityRequestScope) *ProcurementComponentPricePreview {
+			if ctx.Value(procurementActualScopeKey{}) == nil {
+				t.Error("native candidate was priced before the physical request")
+			}
+			return evaluate(ctx, account, scope)
+		}}
+	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+	cache := &openAISnapshotCacheStub{accountsByID: map[int64]*Account{full.ID: full}}
+	svc := &GatewayService{cfg: &config.Config{}, schedulerSnapshot: &SchedulerSnapshotService{cache: cache}}
+	require.True(t, svc.isGatewayAccountProfitEligible(ctx, &projected))
+	selected, err := svc.hydrateSelectedAccount(ctx, &projected, &group.ID)
+	require.NoError(t, err)
+	require.True(t, upstreamBillingHasApplicability(selected))
+	in.Account = selected
+	return ctx, &gatewayFinalAdmissionRepo{latest: full}
+}
+
+func checkNativeDeclarationWithdrawal(t *testing.T, repo *gatewayFinalAdmissionRepo, send func(string)) {
+	t.Helper()
+	full := repo.latest
+	withdrawn := *full
+	withdrawn.Extra = maps.Clone(full.Extra)
+	probe := decodeUpstreamBillingProbeSnapshot(full.Extra)
+	delete(probe.Data, upstreamBillingApplicabilityKey)
+	withdrawn.Extra[UpstreamBillingProbeExtraKey] = probe
+	repo.latest = &withdrawn
+	send("procurement_text_cost_unavailable")
+	repo.latest = full
+	send("")
+}
+
 func TestProcurementGeminiTextCostForwardNativeRecovery(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(strconv.FormatBool(stream), func(t *testing.T) {
@@ -350,14 +394,11 @@ func TestProcurementGeminiTextCostForwardNativeRecovery(t *testing.T) {
 			}))
 			defer server.Close()
 			in.Account.Credentials["base_url"] = server.URL
-			gate := &openAIProfitControlGate{groupID: in.Product.ID, platform: PlatformGemini, threshold: .4,
-				procurementPolicy: in.Product.ProcurementPolicy, procurementGroup: func(context.Context) (*Group, error) { return in.Product, nil },
-				textCost: procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)}
 			ctx := WithGatewayGeminiSelection(context.WithValue(t.Context(), ctxkey.Group, in.Product), in.Request.PublicModel)
-			ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
+			ctx, repo := nativeProjectedTextSelection(t, ctx, channels, &in)
 			cfg := &config.Config{}
 			cfg.Security.URLAllowlist.AllowInsecureHTTP = true
-			native := &GeminiMessagesCompatService{cfg: cfg, accountRepo: &gatewayFinalAdmissionRepo{latest: in.Account}, httpUpstream: availabilityWSHTTPUpstream{client: server.Client()}}
+			native := &GeminiMessagesCompatService{cfg: cfg, accountRepo: repo, httpUpstream: availabilityWSHTTPUpstream{client: server.Client()}}
 			action := "generateContent"
 			if stream {
 				action = "streamGenerateContent"
@@ -382,7 +423,7 @@ func TestProcurementGeminiTextCostForwardNativeRecovery(t *testing.T) {
 				require.Equal(t, 20, result.Usage.CacheReadInputTokens)
 				require.Equal(t, before+1, sends.Load())
 			}
-			send(ctx, body, "")
+			checkNativeDeclarationWithdrawal(t, repo, func(reason string) { send(ctx, body, reason) })
 			const publicAlias = "public-alias"
 			channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceChannelMapped,
 				ModelMapping: map[string]map[string]string{PlatformGemini: {publicAlias: in.Request.Scope.Model}}}
@@ -542,13 +583,10 @@ func TestProcurementMessagesTextCostPhysicalHTTPRecovery(t *testing.T) {
 			}))
 			defer server.Close()
 			in.Account.Credentials["base_url"] = server.URL
-			gate := &openAIProfitControlGate{groupID: in.Product.ID, platform: PlatformAnthropic, threshold: .4,
-				procurementPolicy: in.Product.ProcurementPolicy, procurementGroup: func(context.Context) (*Group, error) { return in.Product, nil },
-				textCost: procurementTextCostEvaluator(channels, in.Product, .5, time.Now(), .1, .1)}
 			ctx := context.WithValue(t.Context(), ctxkey.Group, in.Product)
 			ctx = WithGatewayMessagesSelection(ctx, in.Request.PublicModel)
-			ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
-			native := &GatewayService{cfg: &config.Config{}, accountRepo: &gatewayFinalAdmissionRepo{latest: in.Account}, httpUpstream: availabilityWSHTTPUpstream{client: server.Client()}}
+			ctx, repo := nativeProjectedTextSelection(t, ctx, channels, &in)
+			native := &GatewayService{cfg: &config.Config{}, accountRepo: repo, httpUpstream: availabilityWSHTTPUpstream{client: server.Client()}}
 			body := `{"model":"claude-fixture","messages":[{"role":"user","content":"fixture"}],"service_tier":"standard_only","thinking":{"type":"disabled"},"stream":true,"max_tokens":8}`
 			if speed != "" {
 				body = strings.Replace(body, "claude-fixture", in.Request.PublicModel, 1)
@@ -577,7 +615,7 @@ func TestProcurementMessagesTextCostPhysicalHTTPRecovery(t *testing.T) {
 				require.Equal(t, before+1, sends.Load())
 			}
 			key := in.Account.GetCredential("api_key")
-			send(ctx, body, key, "")
+			checkNativeDeclarationWithdrawal(t, repo, func(reason string) { send(ctx, body, key, reason) })
 			const publicAlias = "public-alias"
 			channel := Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{in.Product.ID}, BillingModelSource: BillingModelSourceChannelMapped,
 				ModelMapping: map[string]map[string]string{PlatformAnthropic: {publicAlias: in.Request.Scope.Model}}}
