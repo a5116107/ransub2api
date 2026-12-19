@@ -36,9 +36,10 @@ func (h *TeamHandler) ListKeys(c *gin.Context) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
+	language := c.GetHeader("Accept-Language")
 	items := make([]*dto.APIKey, 0, len(keys))
 	for i := range keys {
-		items = append(items, dto.APIKeyFromService(&keys[i]))
+		items = append(items, dto.APIKeyFromService(&keys[i]).Localized(language))
 	}
 	response.Success(c, gin.H{"items": items, "total": len(items), "page": 1, "page_size": len(items), "pages": 1})
 }
@@ -109,9 +110,13 @@ func respondTeamKey(c *gin.Context, change *service.TeamKeyChange, err error) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
-	out := dto.APIKeyFromService(change.Key)
+	response.Created(c, teamKeyChangeDTO(c, change))
+}
+
+func teamKeyChangeDTO(c *gin.Context, change *service.TeamKeyChange) *dto.APIKey {
+	out := dto.APIKeyFromService(change.Key).Localized(c.GetHeader("Accept-Language"))
 	out.Key = change.Issued
-	response.Created(c, out)
+	return out
 }
 
 func (h *TeamHandler) UpdateKey(c *gin.Context) {
@@ -139,9 +144,7 @@ func (h *TeamHandler) UpdateKey(c *gin.Context) {
 		return
 	}
 	h.invalidateTeamKey(c, change)
-	out := dto.APIKeyFromService(change.Key)
-	out.Key = change.Issued
-	response.Success(c, out)
+	response.Success(c, teamKeyChangeDTO(c, change))
 }
 
 func (h *TeamHandler) DeleteKey(c *gin.Context) {

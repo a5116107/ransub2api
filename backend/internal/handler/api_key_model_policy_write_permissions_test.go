@@ -105,17 +105,40 @@ func TestAPIKeyUserJSONCannotWriteAdministratorModelPolicy(t *testing.T) {
 }
 
 func TestAPIKeyAccountVisibilityByRole(t *testing.T) {
-	key := &service.APIKey{ID: 10, UserID: 2, AllowedAccountIDs: []int64{5, 6}}
+	key := &service.APIKey{ID: 10, UserID: 2, AllowedAccountIDs: []int64{5, 6},
+		Group: &service.Group{Name: "标准", I18n: service.GroupI18n{"en": {Name: "Standard", Description: "English description"}}}}
+	checkGroup := func(body string) {
+		t.Helper()
+		require.Contains(t, body, `"name":"Standard"`)
+		require.Contains(t, body, `"description":"English description"`)
+		require.NotContains(t, body, `"i18n"`)
+	}
 	for _, role := range []string{service.RoleAdmin, service.RoleUser, service.RoleObserver} {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/api-keys/10", nil)
 		c.Set(string(middleware2.ContextKeyUserRole), role)
+		c.Request.Header.Set("Accept-Language", "en")
 		c.JSON(http.StatusOK, userAPIKeyResponse(c, key))
+		checkGroup(rec.Body.String())
 		if role == service.RoleAdmin {
 			require.Contains(t, rec.Body.String(), `"allowed_account_ids":[5,6]`)
 		} else {
 			require.NotContains(t, rec.Body.String(), "allowed_account_ids")
 		}
 	}
+
+	team := int64(3)
+	key.TeamID = &team
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/teams/3/api-keys", nil)
+	c.Request.Header.Set("Accept-Language", "en")
+	respondTeamKey(c, &service.TeamKeyChange{Key: key, Issued: "issued-once"}, nil)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	checkGroup(rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"key":"issued-once"`)
+	require.NotContains(t, rec.Body.String(), "allowed_account_ids")
+	require.Equal(t, "标准", key.Group.Name)
+	require.Len(t, key.Group.I18n, 1)
 }
