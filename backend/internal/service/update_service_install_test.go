@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -34,7 +35,8 @@ func TestUpdateServiceSourceBuildPreservesCustomBinary(t *testing.T) {
 			require.ErrorIs(t, svc.RollbackToVersion(context.Background(), "2.19.1"), ErrSourceBuildManaged)
 			require.Zero(t, client.latestCalls, "source builds must not fetch replacement releases")
 			require.Zero(t, client.recentCalls)
-			require.False(t, svc.restartRequired)
+			require.False(t, svc.GetUpdateStatus().InProgress)
+			require.False(t, svc.GetUpdateStatus().RestartRequired)
 		})
 	}
 }
@@ -70,7 +72,7 @@ func TestUpdateServicePendingRestartPrecedesReleaseLookup(t *testing.T) {
 			}
 			svc := NewUpdateService(&updateServiceCacheStub{}, client, "2.0.0", "release")
 			// The running version remains unchanged after an install or rollback.
-			svc.restartRequired = true
+			svc.requireRestart()
 
 			var err error
 			if scenario == "version-rollback-offline" {
@@ -126,6 +128,24 @@ func runUpdateInstallScenario(t *testing.T, scenario string) {
 	require.NoError(t, err)
 	client := &updateInstallClient{}
 	svc := NewUpdateService(&updateServiceCacheStub{}, client, "1.0.0", "release")
+	// Exercise real install/rollback writes concurrently with the read-only
+	// recovery path under -race, inside the disposable executable only.
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	readers.Add(1)
+	go func() {
+		defer readers.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = svc.GetUpdateStatus()
+				runtime.Gosched()
+			}
+		}
+	}()
+	defer func() { close(stop); readers.Wait() }()
 	client.release = &GitHubRelease{
 		TagName: "v2.0.0",
 		Assets: []GitHubAsset{{
@@ -147,6 +167,10 @@ func runUpdateInstallScenario(t *testing.T, scenario string) {
 	}
 
 	before := updateInstallFileHashes(t, executable)
+	status := svc.GetUpdateStatus()
+	require.True(t, status.RestartRequired)
+	require.False(t, status.InProgress)
+	require.Equal(t, "1.0.0", status.Version, "installed version must not be reported as the running version")
 	if scenario == "update-rollback" || scenario == "rollback-rollback" {
 		err = svc.Rollback()
 	} else {

@@ -12,6 +12,8 @@ func firstNonEmpty(values ...string) string {
 }
 
 type SystemSettings struct {
+	BalanceMergeSettlementEnabled       bool
+	BalanceMergeSettlementUserIDs       []int64
 	BalanceForecastEnabled              bool
 	BalanceForecastThresholdHours       float64
 	BalanceForecastMaxNotifications     int
@@ -183,6 +185,7 @@ type SystemSettings struct {
 	CyberSessionBlockTTLSeconds       int
 	CyberSessionIdentityStrictEnabled bool
 	AffiliateEnabled                  bool
+	AgentResellerEnabled              bool
 	AffiliateRebateRate               float64
 	AffiliateRebateFreezeHours        int
 	AffiliateRebateDurationDays       int
@@ -485,9 +488,12 @@ type PublicSettings struct {
 	// Support tickets ("网站工单") feature switch
 	SupportTicketEnabled bool `json:"support_ticket_enabled"`
 	LotteryEnabled       bool `json:"lottery_enabled"`
+	TeamsEnabled         bool `json:"teams_enabled"`
+	SubsitesEnabled      bool `json:"subsites_enabled"`
 
 	// Affiliate (邀请返利) feature toggle
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled     bool `json:"affiliate_enabled"`
+	AgentResellerEnabled bool `json:"agent_reseller_enabled"`
 
 	// 风控中心功能开关
 	RiskControlEnabled bool `json:"risk_control_enabled"`

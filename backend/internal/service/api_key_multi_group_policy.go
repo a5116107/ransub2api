@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"slices"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -42,6 +45,12 @@ func primaryGroupOnly(key *APIKey) (*APIKey, error) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
 	copyKey := *key
+	for _, id := range key.GroupIDs {
+		if id > 0 && id != *key.GroupID {
+			copyKey.primaryOnlyGroupID = *key.GroupID
+			break
+		}
+	}
 	copyKey.GroupIDs = []int64{*key.GroupID}
 	group := *key.Group
 	group.FallbackGroupID = nil
@@ -62,4 +71,101 @@ func (s *APIKeyService) applyGroupPolicy(ctx context.Context, key *APIKey) (*API
 		return key, nil
 	}
 	return primaryGroupOnly(key)
+}
+
+type apiKeyGroupConstraintKey struct{}
+type apiKeyAccountConstraintKey struct{}
+
+func apiKeyAllowsAccountID(ctx context.Context, id int64) bool {
+	ids := apiKeyAccountIDs(ctx)
+	if len(ids) == 0 {
+		return true
+	}
+	_, found := slices.BinarySearch(ids, id)
+	return found
+}
+
+func apiKeyAccountIDs(ctx context.Context) []int64 {
+	ids, _ := ctx.Value(apiKeyAccountConstraintKey{}).([]int64)
+	return ids
+}
+
+// PrimaryOnlyGroupID is an authentication identity component for queued and WS
+// revalidation. A change requires a new request rather than a stale route.
+func (k *APIKey) PrimaryOnlyGroupID() int64 {
+	if k == nil {
+		return 0
+	}
+	return k.primaryOnlyGroupID
+}
+
+// WithAPIKeyGroupConstraint carries only server-derived authorization state.
+// An existing restriction cannot be relaxed by a later request-local key view.
+func WithAPIKeyGroupConstraint(ctx context.Context, key *APIKey) context.Context {
+	if key == nil {
+		return ctx
+	}
+	if len(key.AllowedAccountIDs) != 0 && len(apiKeyAccountIDs(ctx)) == 0 {
+		ids := slices.Clone(key.AllowedAccountIDs)
+		slices.Sort(ids)
+		ctx = context.WithValue(ctx, apiKeyAccountConstraintKey{}, ids)
+	}
+	groupID := key.primaryOnlyGroupID
+	if key.HasAdmittedGatewaySale() {
+		groupID = valueOrZero(key.GroupID)
+	}
+	if groupID <= 0 {
+		return ctx
+	}
+	if _, restricted := primaryOnlyGroupFromContext(ctx); restricted {
+		return ctx
+	}
+	return context.WithValue(ctx, apiKeyGroupConstraintKey{}, groupID)
+}
+
+func primaryOnlyGroupFromContext(ctx context.Context) (int64, bool) {
+	id, _ := ctx.Value(apiKeyGroupConstraintKey{}).(int64)
+	return id, id > 0
+}
+
+func apiKeyAccountScopeRestricted(ctx context.Context) bool {
+	_, primaryOnly := primaryOnlyGroupFromContext(ctx)
+	return primaryOnly || len(apiKeyAccountIDs(ctx)) != 0
+}
+
+func accountAllowedByAPIKeyGroup(ctx context.Context, account *Account) bool {
+	if account == nil {
+		return !apiKeyAccountScopeRestricted(ctx)
+	}
+	id, restricted := primaryOnlyGroupFromContext(ctx)
+	return (!restricted || slices.Contains(account.GroupIDs, id)) && apiKeyAllowsAccountID(ctx, account.ID)
+}
+
+// Recheck both the candidate and the full account after a snapshot or protocol refresh.
+func accountAllowedForSelection(ctx context.Context, cfg *config.Config, groupID *int64, account *Account) bool {
+	if primary, restricted := primaryOnlyGroupFromContext(ctx); restricted && groupID != nil && *groupID != primary {
+		return false
+	}
+	return accountAllowedByAPIKeyGroup(ctx, account) && (!cfg.SimpleModeGroupIsolationEnabled() || account.matchesSchedulingGroup(groupID))
+}
+
+// simpleModeAccountScope preserves platform-wide legacy simple scheduling only
+// for requests that were not restricted from an original multi-group binding.
+func simpleModeAccountScope(ctx context.Context, cfg *config.Config) bool {
+	_, restricted := primaryOnlyGroupFromContext(ctx)
+	return cfg.UsesSharedSimpleModePool() && !restricted
+}
+
+// Copy before filtering: scheduler/auth cache slices are shared with other keys.
+func filterAPIKeyGroupAccounts(ctx context.Context, accounts []Account) []Account {
+	if !apiKeyAccountScopeRestricted(ctx) {
+		return accounts
+	}
+	filtered := make([]Account, 0, len(accounts))
+	for i := range accounts {
+		if accountAllowedByAPIKeyGroup(ctx, &accounts[i]) {
+			filtered = append(filtered, accounts[i])
+		}
+	}
+	return filtered
 }

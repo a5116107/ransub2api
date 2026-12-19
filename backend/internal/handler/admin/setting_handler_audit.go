@@ -424,6 +424,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.OpsMetricsIntervalSeconds != after.OpsMetricsIntervalSeconds {
 		changed = append(changed, "ops_metrics_interval_seconds")
 	}
+	if before.BalanceMergeSettlementEnabled != after.BalanceMergeSettlementEnabled {
+		changed = append(changed, service.SettingKeyBalanceMergeSettlementEnabled)
+	}
+	if !reflect.DeepEqual(before.BalanceMergeSettlementUserIDs, after.BalanceMergeSettlementUserIDs) {
+		changed = append(changed, service.SettingKeyBalanceMergeSettlementUserIDs)
+	}
 	if before.MinClaudeCodeVersion != after.MinClaudeCodeVersion {
 		changed = append(changed, "min_claude_code_version")
 	}
@@ -676,6 +682,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if supportTicketConfigChanged(before.SupportTicket, after.SupportTicket) {
 		changed = append(changed, "support_ticket_config")
+	}
+	if before.AgentResellerEnabled != after.AgentResellerEnabled {
+		changed = append(changed, service.SettingKeyAgentResellerEnabled)
 	}
 	if before.AffiliateEnabled != after.AffiliateEnabled {
 		changed = append(changed, "affiliate_enabled")

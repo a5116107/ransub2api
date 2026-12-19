@@ -484,6 +484,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	case "message_delta":
 		deltaUsage := parsed.Get("usage")
 		if deltaUsage.Exists() {
+			usage.observeCompactionUsage(deltaUsage, []byte(data))
 			if v := deltaUsage.Get("input_tokens").Int(); v > 0 {
 				usage.InputTokens = int(v)
 			}
@@ -584,6 +585,7 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 		}
 	}
 	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
+	usage.observeCompactionUsage(usageNode, body)
 	return usage
 }
 

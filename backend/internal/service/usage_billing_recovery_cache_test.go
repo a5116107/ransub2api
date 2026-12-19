@@ -64,3 +64,12 @@ func TestUsageRecoveryCacheFailureDoesNotStopAnotherEventOrReplayDeltas(t *testi
 		// path only invalidates, under both legacy flusher configurations.
 	}
 }
+
+func TestUsageFundingTeamDoesNotTouchPersonalCache(t *testing.T) {
+	team := int64(8)
+	cache := &BillingCacheService{cache: &recoveryCacheFailure{}, cfg: &config.Config{}}
+	receipt := &UsageBillingRecovery{NeedsCache: true, Event: UsageBillingEvent{Command: UsageBillingCommand{TeamID: &team, UserID: 1, BalanceCost: 1}}}
+	require.NoError(t, invalidateDurableUsageBilling(t.Context(), receipt, cache, nil))
+	receipt.Event.Command.TeamID = nil
+	require.ErrorContains(t, invalidateDurableUsageBilling(t.Context(), receipt, cache, nil), "injected cache failure")
+}

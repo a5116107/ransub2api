@@ -1071,10 +1071,13 @@ func ProvideAPIKeyServiceWithGroupProtection(
 	userSubRepo UserSubscriptionRepository, userGroupRateRepo UserGroupRateRepository,
 	cache APIKeyCache, cfg *config.Config, billingCacheService *BillingCacheService,
 	concurrencyService *ConcurrencyService, authority RegionalAuthAuthority,
-	autoCredit AutoCreditRepository, protection *GroupAntiDistillationService, settings SettingRepository,
+	autoCredit AutoCreditRepository, protection *GroupAntiDistillationService, settings SettingRepository, db *sql.DB,
 ) (*APIKeyService, error) {
 	svc, err := ProvideAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg, billingCacheService, concurrencyService, authority, autoCredit)
 	if err == nil {
+		if db != nil && (cfg == nil || cfg.Runtime.Role != config.RuntimeRoleGateway && cfg.Runtime.RegionalAuthFile == "" && cfg.RunMode != config.RunModeSimple) {
+			svc.AppOAuth = NewAppOAuthService(db, svc)
+		}
 		svc.groupAntiDistillation = protection
 		svc.SetGroupPolicy(NewSettingService(settings, nil))
 	}

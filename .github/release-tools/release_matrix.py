@@ -14,10 +14,11 @@ import tarfile
 import tempfile
 import zipfile
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import yaml
 from github_api import github
-from urllib.parse import quote
+from release_rehearsal import MIXED_HISTORY_FIXTURE, local_rehearse
 
 FULL_CONFIG = Path('.goreleaser.yaml')
 SIMPLE_CONFIG = Path('.goreleaser.simple.yaml')
@@ -28,6 +29,9 @@ CUSTOM_REPOSITORY = 'a5116107/ransub2api'
 # Match the existing updater; a valid checksum alone does not make an installable archive.
 MAX_UPDATE_DOWNLOAD_BYTES = 500 * 1024 * 1024
 MAX_UPDATE_BINARY_BYTES = 500 * 1024 * 1024
+WORKER_FILES = ('bootstrap.py', 'controller.py', 'enroll.py', 'ingress.py', 'node.py', 'schema.py')
+WORKER_BUNDLE_MIN_VERSION = (2, 29, 5)
+LAST_CUSTOM_WITHOUT_WORKERS = (2, 25, 5, 9)
 
 
 def custom_version(tag):
@@ -64,16 +68,22 @@ def automatic_plan(args):
         changed = subprocess.run(['git', 'diff', '--quiet', f'{latest_tag}^{{commit}}', 'HEAD', '--', '.',
                                   ':(exclude).github/**', ':(exclude)docs/**', ':(exclude)**/*.md',
                                   ':(exclude)backend/**/*_test.go',
+                                  ':(exclude,literal)' + MIXED_HISTORY_FIXTURE,
                                   ':(exclude)backend/cmd/server/VERSION'], check=False).returncode
         if changed not in (0, 1):
             raise ValueError('could not compare production with the published source')
         result.update(reason='published application source is unchanged', image_tag=latest_tag, image_version=latest_tag[1:])
         if changed:
             tags = subprocess.check_output(['git', 'tag', '--list', f'v{base}-ransub.*'], text=True, encoding='utf-8').splitlines()
-            valid = [tag for tag in tags if CUSTOM_STABLE_RE.fullmatch(tag.removeprefix('v'))]
-            pending = subprocess.check_output(['git', 'tag', '--points-at', 'HEAD', '--list', f'v{base}-ransub.*'], text=True, encoding='utf-8').splitlines()
-            pending = [tag for tag in pending if tag in valid and tag != latest_tag]
-            tag = max(pending, key=lambda item: int(item.rsplit('.', 1)[1])) if pending else f'v{base}-ransub.{max([int(item.rsplit(".", 1)[1]) for item in valid], default=0) + 1}'
+            valid = {tag: custom_version(tag) for tag in tags if CUSTOM_STABLE_RE.fullmatch(tag.removeprefix('v'))}
+            here = subprocess.check_output(['git', 'tag', '--points-at', 'HEAD', '--list', f'v{base}-ransub.*'],
+                                           text=True, encoding='utf-8').splitlines()
+            pending = [tag for tag in here if tag in valid and valid[tag] > published_version]
+            if pending:
+                tag = max(pending, key=valid.get)
+            else:
+                revision = max((value[-1] for value in valid.values()), default=0) + 1
+                tag = f'v{base}-ransub.{revision}'
             result.update(publish='true', tag=tag, version=tag[1:], image_tag=tag, image_version=tag[1:], reason='production application changed')
     with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
         for key, value in result.items():
@@ -152,6 +162,13 @@ def plan(args):
         tagged_sha = subprocess.check_output(['git', 'rev-parse', '--verify', f'refs/tags/{tag}^{{commit}}'], text=True, encoding='utf-8').strip()
         if sha != tagged_sha:
             raise ValueError('checkout does not match the selected release tag')
+        committed = VERSION_FILE.read_text(encoding='utf-8').strip()
+        if committed != version:
+            message = (f'{VERSION_FILE} at {tag} is {committed!r}, expected {version!r}; '
+                       'commit the VERSION bump first, then tag that commit')
+            if not getattr(args, 'allow_version_mismatch', False):
+                raise ValueError(message)
+            print(f'::warning::{message}')
     if not VERSION_RE.fullmatch(version):
         raise ValueError('invalid VERSION')
     VERSION_FILE.write_text(version + '\n')
@@ -204,11 +221,28 @@ def collect(args):
     digest = sha256(source)
     if checksums.get(name) != digest:
         raise ValueError('archive does not match the build checksum')
+    if args.goos == 'linux':
+        with tarfile.open(source, 'r:gz') as archive:
+            verify_workers(archive, args.version)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, output / name)
     manifest = {'sha': args.sha, 'version': args.version, 'target': target, 'archive': name, 'sha256': digest}
     (output / f"manifest-{args.goos}-{args.goarch}.json").write_text(json.dumps(manifest) + '\n')
+
+
+def verify_workers(archive, version):
+    # Custom revisions can ship enrolled workers before the upstream base advances.
+    if CUSTOM_STABLE_RE.fullmatch(version):
+        if custom_version('v' + version) <= LAST_CUSTOM_WITHOUT_WORKERS:
+            return
+    elif tuple(map(int, version.split('-', 1)[0].split('.'))) < WORKER_BUNDLE_MIN_VERSION:
+        return
+    members = archive.getmembers()
+    for filename in WORKER_FILES:
+        entries = [member for member in members if member.name == 'deploy/lb-controller/' + filename]
+        if len(entries) != 1 or not entries[0].isfile() or not 0 < entries[0].size <= 256 * 1024:
+            raise ValueError('Linux archive is missing its enrolled worker runtime: ' + filename)
 
 
 def verify(args):
@@ -233,6 +267,8 @@ def verify(args):
                 size = members[0].file_size
         else:
             with tarfile.open(archive_path, 'r:gz') as archive:
+                if target['goos'] == 'linux':
+                    verify_workers(archive, args.version)
                 members = [item for item in archive.getmembers() if item.name in ('sub2api', './sub2api')]
                 if len(members) != 1 or not members[0].isfile():
                     raise ValueError(f'archive must contain one regular sub2api binary: {name}')
@@ -401,6 +437,7 @@ def main():
     p.add_argument('--ref', required=True)
     p.add_argument('--simple', action='store_true')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--allow-version-mismatch', action='store_true')
     p.set_defaults(run=plan)
     p = commands.add_parser('config')
     p.add_argument('mode', choices=['build', 'publish'])
@@ -444,7 +481,19 @@ def main():
     p.add_argument('--postgres-image', default='postgres:17-alpine')
     p.add_argument('--redis-image', default='redis:7-alpine')
     p.add_argument('--l1-peer', choices=('baseline', 'candidate'), default='baseline')
-    from release_rehearsal import local_rehearse
+    p.add_argument('--announcement-rollback', action='store_true',
+                   help='Check targeted header announcements and read state across migration 433 and rollback')
+    p.add_argument('--admin-restart', action='store_true',
+                   help='Verify standalone admin restart and state retention after re-upgrade')
+    p.add_argument('--app-rollback', action='store_true',
+                   help='With --overlap-requests, check application consent, revocation and binding retirement across rollback')
+    p.add_argument('--video-recovery', action='store_true',
+                   help='With --l1-peer candidate, verify an unsent video refund across worker restart without media calls')
+    p.add_argument('--mixed-v2255-history', action='store_true',
+                   help='Reproduce the 524-entry mixed migration history on the 2.25.5-ransub.9 baseline')
+    p.add_argument('--snapshot-until', metavar='YYYY-MM-DDTHH:MM:SSZ',
+                   type=lambda value: datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc),
+                   help='With --overlap-requests, check fixed and rolling 24-hour admin snapshots on both candidate starts')
     p.set_defaults(run=lambda args: local_rehearse(args, verify, sha256))
     p = commands.add_parser('local-tool-smoke', help='Explicit paid two-turn tool check; reads api_key JSON from stdin')
     p.add_argument('--base-url', required=True)

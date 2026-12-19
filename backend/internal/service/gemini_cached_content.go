@@ -28,6 +28,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"go.uber.org/zap"
 )
 
 const (
@@ -746,10 +747,6 @@ func (s *GeminiCachedContentService) Resolve(ctx context.Context, apiKeyID int64
 	return record, nil
 }
 
-func (s *GeminiCachedContentService) Save(ctx context.Context, record *GeminiCachedContent) error {
-	return s.repo.Create(ctx, record)
-}
-
 func (s *GeminiCachedContentService) List(ctx context.Context, apiKeyID, groupID int64, beforeID int64, limit int) ([]*GeminiCachedContent, error) {
 	return s.repo.ListForOwner(ctx, apiKeyID, groupID, s.now(), beforeID, limit)
 }
@@ -795,16 +792,69 @@ func (s *GeminiCachedContentService) BeginMutation(ctx context.Context, record *
 	}
 }
 
-// CommitMutation 写入新的到期时间并清除修改意图。修改意图已不属于 m（缓存已删除或租约已被接管）时返回
-// ErrGeminiCachedContentMutationConflict；其他失败时意图保留，由恢复流程回滚上游。
-func (s *GeminiCachedContentService) CommitMutation(ctx context.Context, m *GeminiCachedContentMutation, expireTime time.Time) error {
-	if err := s.repo.CommitMutation(ctx, m.record.ID, m.token, expireTime); err != nil {
+// GeminiCacheWrite holds the local half of a successful upstream operation.
+// It is never serialized into the billing journal.
+type GeminiCacheWrite struct {
+	Record     *GeminiCachedContent
+	Mutation   *GeminiCachedContentMutation
+	ExpireTime time.Time
+	staged     bool
+}
+
+func (w *GeminiCacheWrite) Apply(ctx context.Context, repo GeminiCachedContentRepository) error {
+	if w.Mutation == nil {
+		return repo.Create(ctx, w.Record)
+	}
+	if w.Mutation.record != w.Record {
+		return ErrGeminiCachedContentMutationConflict
+	}
+	return repo.CommitMutation(ctx, w.Record.ID, w.Mutation.token, w.ExpireTime)
+}
+
+// PersistUsage returns a persistence error only before a confirmed journal
+// commit. A later settlement failure belongs to the existing recovery worker.
+func (s *GeminiCachedContentService) PersistUsage(ctx context.Context, gateway *GatewayService, w *GeminiCacheWrite, input *RecordUsageInput) error {
+	if w == nil || w.Record == nil || w.staged {
+		return ErrUsageBillingRequestConflict
+	}
+	if input != nil && gateway.DurableUsageBillingEnabled() && (gateway.cfg == nil || gateway.cfg.RunMode != config.RunModeSimple) {
+		r := w.Record
+		if input.User == nil || input.APIKey == nil || input.Account == nil || input.Result == nil ||
+			input.User.ID != r.UserID || input.APIKey.UserID != r.UserID || input.APIKey.ID != r.APIKeyID ||
+			input.Account.ID != r.AccountID || valueOrZero(input.APIKey.GroupID) != r.GroupID || r.PublicID == "" {
+			return ErrUsageBillingRequestConflict
+		}
+		id := input.Result.RequestID
+		if w.Mutation == nil {
+			if id != GeminiCachedContentCreateUsageRequestID(r.PublicID) {
+				return ErrUsageBillingRequestConflict
+			}
+		} else if prefix := GeminiCachedContentUsageRequestIDPrefix + "patch:" + r.PublicID + ":"; !strings.HasPrefix(id, prefix) || len(id) == len(prefix) {
+			return ErrUsageBillingRequestConflict
+		}
+		err := gateway.RecordUsage(context.WithValue(ctx, geminiCacheWriteKey{}, w), input)
+		if !w.staged {
+			if err == nil {
+				return ErrUsageBillingOutcomeUnknown
+			}
+			return err
+		}
+		if err != nil {
+			logger.FromContext(ctx).Warn("gemini.cached_content.settlement_pending", zap.Int64("account_id", w.Record.AccountID), zap.Error(err))
+		}
+	} else if err := w.Apply(ctx, s.repo); err != nil {
 		return err
 	}
-	m.record.ExpireTime = expireTime
-	m.record.UpdatedAt = s.now()
+	if w.Mutation != nil {
+		w.Record.ExpireTime = w.ExpireTime
+		w.Record.UpdatedAt = s.now()
+	}
 	return nil
 }
+
+func (w *GeminiCacheWrite) Staged() bool { return w.staged }
+
+type geminiCacheWriteKey struct{}
 
 // ReleaseMutation 放弃修改并清除修改意图，用于上游明确未改变有效期的情形。
 func (s *GeminiCachedContentService) ReleaseMutation(ctx context.Context, m *GeminiCachedContentMutation) error {
@@ -945,6 +995,9 @@ func (s *GeminiCachedContentService) boundAccount(ctx context.Context, record *G
 	}
 	if account == nil {
 		return nil, nil
+	}
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
 	if !record.MatchesAccountRoute(account) {
 		return nil, ErrGeminiCachedContentRouteMismatch
@@ -1103,6 +1156,9 @@ func geminiCachedContentNotSent(err error) error {
 // doUpstream 调用上游缓存接口并返回 2xx 响应体，单次调用不超过 timeout。上游调用与客户端连接脱钩：客户端断开不会中途取消
 // 已发出的创建 / 修改，调用方据结果完成落库、计费或清理。请求发出前的失败包装为 ErrGeminiCachedContentRequestNotSent。
 func (s *GeminiCachedContentService) doUpstream(ctx context.Context, account *Account, method, target string, body []byte, timeout time.Duration) ([]byte, error) {
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, geminiCachedContentNotSent(ErrAPIKeyPrimaryGroupRequired)
+	}
 	if s.compat == nil || s.compat.httpUpstream == nil {
 		return nil, geminiCachedContentNotSent(errors.New("gemini upstream client not configured"))
 	}

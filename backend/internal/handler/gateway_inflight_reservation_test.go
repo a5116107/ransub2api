@@ -26,14 +26,39 @@ func TestRequestMaxOutputTokens(t *testing.T) {
 }
 
 type countingEstimator struct {
-	calls  int
-	cost   float64
-	priced bool
+	durable bool
+	calls   int
+	cost    float64
+	priced  bool
 }
 
 func (e *countingEstimator) EstimateInflightReservation(context.Context, *service.APIKey, service.InflightEstimateRequest) (float64, bool) {
 	e.calls++
 	return e.cost, e.priced
+}
+
+func (e *countingEstimator) DurableUsageBillingEnabled() bool { return e.durable }
+
+func TestReserveInflightBalance_TeamNeverSendsWithoutDurableLedgerOrPrice(t *testing.T) {
+	cfg := &config.Config{}
+	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	team, group := int64(42), int64(51)
+	key := &service.APIKey{ID: 7, UserID: 9, User: &service.User{ID: 9}, TeamID: &team, GroupID: &group, Group: &service.Group{ID: group, RateMultiplier: 1}}
+	req := tokenInflightEstimate("fixture", nil)
+	est := &countingEstimator{}
+	c := newInflightTestGinContext()
+	_, err := reserveInflightBalance(c, billing, est, key, nil, req)
+	require.ErrorIs(t, err, service.ErrTeamFundingUnavailable)
+	require.Zero(t, est.calls)
+	est.durable = true
+	_, err = reserveInflightBalance(c, billing, est, key, nil, req)
+	require.ErrorIs(t, err, service.ErrTeamFundingUnavailable)
+	require.Equal(t, 1, est.calls, "missing quote must not take the personal fail-open path")
+	est.priced = true
+	_, err = reserveInflightBalance(c, billing, est, key, nil, req)
+	require.ErrorIs(t, err, service.ErrTeamFundingUnavailable, "a quote alone does not authorize a send")
+	require.Equal(t, 2, est.calls)
 }
 
 func newInflightTestGinContext() *gin.Context {

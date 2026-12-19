@@ -2174,10 +2174,14 @@ func (u *openAIHTTPPassthroughAuthFailoverUpstream) Do(_ *http.Request, _ string
 			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_healthy","object":"response","model":"gpt-5.2","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)),
 		}, nil
 	}
+	body := `{"error":{"message":"upstream credential rejected"}}`
+	if u.statusCode == http.StatusBadRequest {
+		body = `{"error":{"message":"No available accounts"}}`
+	}
 	return &http.Response{
 		StatusCode: u.statusCode,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"upstream credential rejected"}}`)),
+		Body:       io.NopCloser(strings.NewReader(body)),
 	}, nil
 }
 
@@ -2432,13 +2436,15 @@ func TestOpenAIResponses_APIKeyPassthroughPool5xxRetriesThenExhaustsMaxSwitches(
 	require.Equal(t, "Upstream service temporarily unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
 }
 
-func TestOpenAIResponses_APIKeyPassthroughPoolAuthFailureRetriesThenSwitchesToHealthyAccount(t *testing.T) {
+func TestOpenAIResponses_APIKeyPassthroughPoolSwitchesToHealthyAccount(t *testing.T) {
 	tests := []struct {
 		name       string
 		statusCode int
+		calls      []int64
 	}{
-		{name: "401", statusCode: http.StatusUnauthorized},
-		{name: "403", statusCode: http.StatusForbidden},
+		{name: "401", statusCode: http.StatusUnauthorized, calls: []int64{9910, 9910, 9911}},
+		{name: "403", statusCode: http.StatusForbidden, calls: []int64{9910, 9910, 9911}},
+		{name: "NoAvailableAccounts", statusCode: http.StatusBadRequest, calls: []int64{9910, 9911}},
 	}
 
 	for _, tt := range tests {
@@ -2533,7 +2539,7 @@ func TestOpenAIResponses_APIKeyPassthroughPoolAuthFailureRetriesThenSwitchesToHe
 
 			h.Responses(c)
 
-			require.Equal(t, []int64{9910, 9910, 9911}, upstream.calls())
+			require.Equal(t, tt.calls, upstream.calls())
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.Equal(t, "resp_healthy", gjson.GetBytes(rec.Body.Bytes(), "id").String())
 		})

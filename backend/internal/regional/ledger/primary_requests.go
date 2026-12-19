@@ -75,16 +75,8 @@ func (p *PrimaryRequests) Reserve(ctx context.Context, r Reservation) (bool, err
 		}
 	}
 	if funded {
-		result, err := tx.ExecContext(ctx, "UPDATE users SET balance=balance-$2::numeric,updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL AND status='active' AND balance >= $2::numeric", r.UserID, amount)
-		if err != nil {
+		if err := reserveBalance(ctx, tx, r.UserID, amount); err != nil {
 			return false, err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return false, err
-		}
-		if n != 1 {
-			return false, ErrExhausted
 		}
 	}
 	if err = p.Authorize(ctx, tx, r); err != nil {

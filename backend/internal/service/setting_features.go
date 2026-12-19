@@ -16,6 +16,48 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
+const (
+	SettingKeyTeamsEnabled    = "teams_enabled"
+	SettingKeySubsitesEnabled = "subsites_enabled"
+)
+
+type CollaborationSettings struct {
+	TeamsEnabled    bool `json:"teams_enabled"`
+	SubsitesEnabled bool `json:"subsites_enabled"`
+}
+
+// GetCollaborationSettings reads both gates in one snapshot, using the same
+// exact comparison as team admission and gateway pricing.
+func (s *SettingService) GetCollaborationSettings(ctx context.Context) (CollaborationSettings, error) {
+	if s == nil || s.settingRepo == nil {
+		return CollaborationSettings{}, ErrServiceUnavailable
+	}
+	values, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyTeamsEnabled, SettingKeySubsitesEnabled})
+	if err != nil {
+		return CollaborationSettings{}, ErrServiceUnavailable.WithCause(err)
+	}
+	return CollaborationSettings{
+		TeamsEnabled:    values[SettingKeyTeamsEnabled] == "true",
+		SubsitesEnabled: values[SettingKeySubsitesEnabled] == "true",
+	}, nil
+}
+
+func (s *SettingService) SaveCollaborationSettings(ctx context.Context, v CollaborationSettings) error {
+	if s == nil || s.settingRepo == nil {
+		return ErrServiceUnavailable
+	}
+	if err := s.settingRepo.SetMultiple(ctx, map[string]string{
+		SettingKeyTeamsEnabled:    strconv.FormatBool(v.TeamsEnabled),
+		SettingKeySubsitesEnabled: strconv.FormatBool(v.SubsitesEnabled),
+	}); err != nil {
+		return ErrServiceUnavailable.WithCause(err)
+	}
+	if s.onUpdate != nil {
+		s.onUpdate()
+	}
+	return nil
+}
+
 // IsLoginRateLimitEnabled defaults to enabled unless explicitly disabled.
 // Read directly from the database so disabling login limits does not depend on
 // Redis or a stale process cache, and takes effect on the next login request.
@@ -115,6 +157,15 @@ func (s *SettingService) IsAffiliateEnabled(ctx context.Context) bool {
 		return false // 默认关闭
 	}
 	return value == "true"
+}
+
+// IsAgentResellerEnabled uses the same strict flag as gateway pricing.
+func (s *SettingService) IsAgentResellerEnabled(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return false
+	}
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyAgentResellerEnabled)
+	return err == nil && value == "true"
 }
 
 // IsAffiliateAdminRechargeEnabled reports whether admin balance

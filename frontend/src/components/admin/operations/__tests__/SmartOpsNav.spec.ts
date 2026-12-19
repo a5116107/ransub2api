@@ -17,7 +17,7 @@ const smartOpsPaths = ['/admin/lottery', '/admin/auto-config', '/admin/priority-
 async function mountAt(path: string) {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [...smartOpsPaths, '/admin/request-captures', '/admin/ai-ops', '/admin/harvest-flow'].map(route => ({ path: route, component: { template: '<div />' } }))
+    routes: [...smartOpsPaths, '/admin/request-captures', '/admin/ai-ops', '/admin/harvest-flow', '/admin/oauth-apps', '/admin/load-balancer'].map(route => ({ path: route, component: { template: '<div />' } }))
   })
   await router.push(path)
   await router.isReady()
@@ -42,14 +42,14 @@ describe('SmartOpsNav', () => {
 
   it('keeps credential operations and hides request capture while the feature is off', async () => {
     const wrapper = await mountAt('/admin/token-guard-v2')
-    expect(hrefs(wrapper)).toEqual([...smartOpsPaths, '/admin/ai-ops', '/admin/harvest-flow'])
+    expect(hrefs(wrapper)).toEqual([...smartOpsPaths, '/admin/ai-ops', '/admin/harvest-flow', '/admin/oauth-apps', '/admin/load-balancer'])
     expect(wrapper.find('[aria-current="page"]').text()).toBe('tokenGuardV2.title')
   })
 
   it('lists request capture before the ticket harvest flow when the feature is on', async () => {
     useAdminSettingsStore().setRequestCaptureEnabledLocal(true)
     const wrapper = await mountAt('/admin/request-captures')
-    expect(hrefs(wrapper)).toEqual([...smartOpsPaths, '/admin/request-captures', '/admin/ai-ops', '/admin/harvest-flow'])
+    expect(hrefs(wrapper)).toEqual([...smartOpsPaths, '/admin/request-captures', '/admin/ai-ops', '/admin/harvest-flow', '/admin/oauth-apps', '/admin/load-balancer'])
     expect(wrapper.find('[aria-current="page"]').text()).toBe('admin.requestCapture.title')
   })
 
@@ -66,6 +66,8 @@ describe('SmartOpsNav', () => {
     const wrapper = await mountAt('/admin/pelican-tests')
     expect(hrefs(wrapper)).not.toContain('/admin/ai-ops')
     expect(hrefs(wrapper)).not.toContain('/admin/qqbot/overview')
+    expect(hrefs(wrapper)).not.toContain('/admin/load-balancer')
+    expect(hrefs(wrapper)).not.toContain('/admin/oauth-apps')
   })
 
   it('keeps the AI notice in the normal nav flow so dismissing it reserves no space', async () => {

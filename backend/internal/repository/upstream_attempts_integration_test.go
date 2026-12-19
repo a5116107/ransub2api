@@ -63,18 +63,20 @@ func TestUpstreamAttemptsOutputThousandsRemainWithinReadBudget(t *testing.T) {
 func TestUpstreamOperationsDayWithFullDiagnostics(t *testing.T) {
 	// Run after the shared fixture cleanup, when the usage IDs are gone.
 	prefix := uuid.NewString()
-	var key int64
+	var key, planID int64
 	t.Cleanup(func() {
-		var logs, traces, details int
+		var logs, traces, details, results int
 		err := integrationDB.QueryRow(`SELECT
+ (SELECT count(*) FROM scheduled_test_results WHERE plan_id=$3),
  (SELECT count(*) FROM usage_logs WHERE api_key_id=$1),
  (SELECT count(*) FROM request_connection_traces WHERE api_key_id=$1),
- (SELECT count(*) FROM request_timing_details WHERE trace_id IN (SELECT md5($2||n::text)::uuid FROM generate_series(1,5800) n))`, key, prefix).Scan(&logs, &traces, &details)
+ (SELECT count(*) FROM request_timing_details WHERE trace_id IN (SELECT md5($2||n::text)::uuid FROM generate_series(1,5800) n))`, key, prefix, planID).Scan(&results, &logs, &traces, &details)
 		require.NoError(t, err)
 		require.Zero(t, logs)
 		require.Zero(t, traces)
 		require.Zero(t, details)
-		t.Logf("after cleanup: usage=%d traces=%d timing=%d", logs, traces, details)
+		require.Zero(t, results)
+		t.Logf("after cleanup: usage=%d traces=%d timing=%d quality=%d", logs, traces, details, results)
 	})
 	f := newChannelOperationsFixture(t)
 	key = f.key
@@ -104,6 +106,17 @@ func TestUpstreamOperationsDayWithFullDiagnostics(t *testing.T) {
  SELECT user_id,api_key_id,account_id,group_id,request_id,model,stream,started_at FROM traces ORDER BY started_at LIMIT 4900 RETURNING id,request_id
  ) INSERT INTO request_timing_details(usage_log_id,trace_id,detail,created_at)
  SELECT l.id,t.trace_id,t.detail,t.started_at FROM logs l JOIN traces t USING(request_id)`, prefix, now, f.user, f.key, f.account, f.group, raw)
+	require.NoError(t, err)
+	// Frozen quality configs can be stored out of line even when billing is idle.
+	require.NoError(t, integrationDB.QueryRow(`INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,pelican_config)
+ VALUES($1,'current-model','*/30 * * * *',false,'{"quality":{}}') RETURNING id`, f.account).Scan(&planID))
+	_, err = integrationDB.Exec(`INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,created_at,pelican_config,quality_round_id,quality_action,quality_judgment,error_message)
+ SELECT $1,'success',at,at,at,jsonb_build_object('quality','{}'::jsonb,'parallel_count',1,'model_id',model,'model_ids',jsonb_build_array('a','b'),
+ 'question_kind','random_reasoning','quality_batch',jsonb_build_object('decision',CASE WHEN n%2=0 THEN 'passed' ELSE 'pending' END),
+ 'diagnostic',(SELECT string_agg(md5(n::text||':'||k::text),'') FROM generate_series(1,72) k)),
+ 'pair-'||n::text,'passed','{"verdict":"correct"}',''
+ FROM generate_series(1,576) n CROSS JOIN (VALUES ('a'),('b')) models(model)
+ CROSS JOIN LATERAL (SELECT $2::timestamptz-n*interval '2 minutes' AS at) sample`, planID, now)
 	require.NoError(t, err)
 	tx, err := integrationDB.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
@@ -140,7 +153,14 @@ func TestUpstreamOperationsDayWithFullDiagnostics(t *testing.T) {
 	var final upstreamCacheResult
 	require.NoError(t, json.Unmarshal(out.RawCache.Data, &final))
 	require.Equal(t, 4900, final.Summary.ObservedRequests)
-	t.Logf("24h seven sections ready, 5800 attempts / 4900 final reports: %s", time.Since(started))
+	var quality struct {
+		Summary struct{ Rounds, Passed, Inconclusive int }
+	}
+	require.NoError(t, json.Unmarshal(out.Quality.Data, &quality))
+	require.Equal(t, 1152, quality.Summary.Rounds)
+	require.Equal(t, 576, quality.Summary.Passed)
+	require.Equal(t, 576, quality.Summary.Inconclusive)
+	t.Logf("24h seven sections ready, 5800 attempts / 4900 final reports / 1152 quality samples: %s", time.Since(started))
 }
 
 func TestUpstreamAttemptsRetainRecoveredAndUnbilledFailures(t *testing.T) {
@@ -1033,6 +1053,51 @@ func TestUpstreamAttemptsResponsesCapabilityBuckets(t *testing.T) {
 		paged[key] = true
 	}
 	require.Len(t, paged, 8)
+}
+
+func TestUpstreamAttemptsModelBoundaries(t *testing.T) {
+	f := newChannelOperationsFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name, model       string
+		responses, gemini int
+	}{
+		{"empty", "", 0, 0},
+		{"one", "0", 1, 1},
+		{"limit", strings.Repeat("Az0.-_", 33) + "v1", 1, 1},
+		{"too long", strings.Repeat("a", 201), 0, 0},
+		{"printable endpoints", "!~", 1, 0},
+		{"space", "a b", 0, 0},
+		{"control", "a\n", 0, 0},
+		{"delete", "a\x7f", 0, 0},
+		{"non ASCII", "café", 0, 0},
+		{"dot", ".", 1, 0},
+		{"parent", "..", 1, 0},
+		{"path", "models/a", 1, 0},
+	} {
+		for _, a := range []requesttiming.Attempt{upstreamAttemptOutputFixture(f.account), upstreamAttemptGeminiFixture(f.account)} {
+			t.Run(a.Route.Endpoint+"/"+tc.name, func(t *testing.T) {
+				want := tc.responses
+				if a.Route.Endpoint == "gemini_stream_generate_content" {
+					want = tc.gemini
+				}
+				trace := writeUpstreamAttemptWaits(t, f, now, requesttiming.Snapshot{TotalMS: 500, Status: 200, Attempts: []requesttiming.Attempt{a}})
+				// Keep both copies identical so a mismatch cannot mask an invalid model.
+				_, err := integrationDB.Exec(`UPDATE request_connection_traces SET detail=jsonb_set(
+ jsonb_set(detail,'{physical_upstream,attempts,0,upstream_request,model}',to_jsonb($2::text)),
+ '{attempts,0,upstream_request,model}',to_jsonb($2::text)) WHERE trace_id=$1`, trace, tc.model)
+				require.NoError(t, err)
+				data := readUpstreamAttemptWaits(t, f, now)
+				require.Equal(t, 1, data.Summary.Attempts)
+				require.Equal(t, want, data.RequestScope.Observed)
+				require.Equal(t, 1-want, data.RequestScope.Unknown)
+				require.Len(t, data.Rows, 1)
+				require.Equal(t, want, data.Rows[0].Output.Rate.Samples)
+				_, err = integrationDB.Exec(`DELETE FROM request_connection_traces WHERE trace_id=$1`, trace)
+				require.NoError(t, err)
+			})
+		}
+	}
 }
 
 func TestUpstreamAttemptsResponsesCapabilityValidation(t *testing.T) {

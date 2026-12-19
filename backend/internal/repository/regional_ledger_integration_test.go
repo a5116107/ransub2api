@@ -30,20 +30,14 @@ func regionalLedgerUser(t *testing.T) int64 {
 	})
 	return id
 }
-func regionalLedgerClock(t *testing.T) time.Time {
-	t.Helper()
-	var now time.Time
-	require.NoError(t, integrationDB.QueryRowContext(t.Context(), "SELECT clock_timestamp()").Scan(&now))
-	return now.UTC().Truncate(time.Microsecond)
-}
 func regionalLedgerLease(t *testing.T, id string, user int64, amount regional.Amount) regional.Lease {
 	t.Helper()
-	now := regionalLedgerClock(t).Add(-time.Second)
+	now := testDatabaseNow(t).Add(-time.Second)
 	return regional.Lease{SchemaVersion: 1, LeaseID: id, RegionID: "us", UserID: user, Granted: amount, IssuedAt: now, ExpiresAt: now.Add(time.Hour)}
 }
 func regionalLedgerReservation(t *testing.T, l regional.Lease, id string, maximum regional.Amount) ledger.Reservation {
 	t.Helper()
-	return ledger.Reservation{RequestID: id, LeaseID: l.LeaseID, RegionID: l.RegionID, UserID: l.UserID, APIKeyID: 1, AccountID: 2, AdmittedAt: regionalLedgerClock(t), Maximum: maximum, PayloadSHA256: strings.Repeat("a", 64), PricingVersion: "test-1", Model: "test-model"}
+	return ledger.Reservation{RequestID: id, LeaseID: l.LeaseID, RegionID: l.RegionID, UserID: l.UserID, APIKeyID: 1, AccountID: 2, AdmittedAt: testDatabaseNow(t), Maximum: maximum, PayloadSHA256: strings.Repeat("a", 64), PricingVersion: "test-1", Model: "test-model"}
 }
 func regionalLedgerEvent(r ledger.Reservation, charge regional.Amount) ledger.Event {
 	completed := time.Now().UTC()

@@ -3,7 +3,6 @@
 package repository
 
 import (
-	"context"
 	"testing"
 
 	dbmigrations "github.com/Wei-Shaw/sub2api/migrations"
@@ -11,16 +10,25 @@ import (
 )
 
 func TestMigration380QQBotSidebarDefaultHidden(t *testing.T) {
-	migration, err := dbmigrations.FS.ReadFile("380_qq_bot_sidebar_default_hidden.sql")
+	testSidebarDefaultHidden(t, "380_qq_bot_sidebar_default_hidden.sql", "/admin/qqbot/overview")
+}
+
+func TestMigration422OAuthAppsSidebarDefaultHidden(t *testing.T) {
+	testSidebarDefaultHidden(t, "422_oauth_apps_smart_ops_sidebar_default_hidden.sql", "/admin/oauth-apps")
+}
+
+func testSidebarDefaultHidden(t *testing.T, name, path string) {
+	t.Helper()
+	migration, err := dbmigrations.FS.ReadFile(name)
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name string
 		raw  string
 		want string
 	}{
-		{"show all", `[]`, `["/admin/qqbot/overview"]`},
-		{"custom selection", `["/admin/token-guard","/admin/future-entry"]`, `["/admin/token-guard","/admin/future-entry","/admin/qqbot/overview"]`},
-		{"already hidden", `["/admin/qqbot/overview"]`, `["/admin/qqbot/overview"]`},
+		{"show all", `[]`, `["` + path + `"]`},
+		{"custom selection", `["/admin/token-guard","/admin/future-entry"]`, `["/admin/token-guard","/admin/future-entry","` + path + `"]`},
+		{"already hidden", `["` + path + `"]`, `["` + path + `"]`},
 		{"invalid JSON", `invalid`, `invalid`},
 		{"blank", ``, ``},
 		{"null", `null`, `null`},
@@ -28,7 +36,7 @@ func TestMigration380QQBotSidebarDefaultHidden(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx := testTx(t)
-			ctx := context.Background()
+			ctx := t.Context()
 			_, err := tx.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('smart_ops_hidden_menu_items', $1)
 				ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, tc.raw)
 			require.NoError(t, err)
@@ -47,7 +55,7 @@ func TestMigration380QQBotSidebarDefaultHidden(t *testing.T) {
 	}
 	t.Run("missing preferences", func(t *testing.T) {
 		tx := testTx(t)
-		ctx := context.Background()
+		ctx := t.Context()
 		_, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = 'smart_ops_hidden_menu_items'`)
 		require.NoError(t, err)
 		_, err = tx.ExecContext(ctx, string(migration))

@@ -127,12 +127,15 @@ func ProvideRouter(
 	}
 	lifecycle.onDrain = append(lifecycle.onDrain, settingService.IPRisk.Stop)
 	manager.Start(func(ctx context.Context) error {
-		if lifecycle.isDraining() {
+		if lifecycle.isUnavailable() {
 			return fmt.Errorf("draining")
 		}
 		return lifecycle.checkWithinBudget(ctx)
 	})
 	lifecycle.onDrain = append(lifecycle.onDrain, manager.Stop)
+	if cfg.RunsBackgroundJobs() && handlers.OpenAIGateway != nil && strings.TrimSpace(cfg.Runtime.RegionalFundsFile) == "" {
+		lifecycle.onDrain = append(lifecycle.onDrain, handlers.OpenAIGateway.StartVideoReconciliation())
+	}
 	r.Use(manager.Ingress())
 	if handlers.Admin != nil && handlers.Admin.Usage != nil {
 		stop, err := handlers.Admin.Usage.ConfigureTrafficDelivery(func() string {
@@ -183,7 +186,8 @@ func warnAuthProxyMisconfiguration(r *gin.Engine) {
 
 // ProvideHTTPServer 提供 HTTP 服务器
 func ProvideHTTPServer(cfg *config.Config, router *gin.Engine, lifecycle *Lifecycle) *http.Server {
-	httpHandler := http.Handler(router)
+	// Normalize aliases before admission so maintenance counts canonical paths.
+	httpHandler := middleware2.GatewayPathAliasWithHandler(router, lifecycle.Wrap(router))
 	server := &http.Server{
 		Addr:           cfg.Server.Address(),
 		Handler:        httpHandler,
@@ -231,7 +235,7 @@ func ProvideHTTPServer(cfg *config.Config, router *gin.Engine, lifecycle *Lifecy
 		}
 	}
 
-	server.Handler = lifecycle.Wrap(httpHandler)
+	server.Handler = httpHandler
 	return server
 }
 

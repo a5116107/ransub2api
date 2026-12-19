@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // normalizeOpenAIResponsesNamespaces keeps initial routing and a late WS-to-HTTP
@@ -91,6 +92,9 @@ func prismBrowserResponsesURL(baseURL string) string {
 
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (result *OpenAIForwardResult, resultErr error) {
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, markOpenAIInitialAdmissionError(ctx, denyOpenAITurn("group_membership_changed"))
+	}
 	portable := OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) &&
 		codexWSAnchorFromContext(ctx) == nil && openAIWSHandshakePayloadPortable(body)
 	if original, ok := ctx.Value(openAIWSHandshakeClientSourceKey{}).(bool); ok {
@@ -286,7 +290,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if normalized {
 		body = normalizedBody
 	}
-	legacyIngressBody, legacyIngressChanged, legacyIngressErr := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)
+	var legacyMaxOutputTokens int
+	floor := configuredMinOutputTokens(s.cfg)
+	legacyIngressBody, legacyIngressChanged, legacyIngressErr := normalizeResponsesLegacyIngress(body, legacyResponsesIngressOptions{
+		minOutputTokens:         floor,
+		originalMaxOutputTokens: &legacyMaxOutputTokens,
+	})
 	if legacyIngressErr != nil {
 		return nil, legacyIngressErr
 	}
@@ -440,6 +449,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// Responses 客户端 × Anthropic 上游：转成 Anthropic 请求走原生端点。不能落到
 		// raw-CC 分支——其 URL 构造会把 anthropic base 当 CC base 用。
 		// 账号映射未命中时以去除首尾空白的请求模型兜底，计费名与上游模型名一致。
+		// Restore only the Chat limit raised above. Native input and later caps win.
+		if legacyMaxOutputTokens > 0 && gjson.GetBytes(body, "max_output_tokens").Int() == int64(floor) {
+			body, err = sjson.SetBytes(body, "max_output_tokens", legacyMaxOutputTokens)
+			if err != nil {
+				return nil, fmt.Errorf("restore legacy Responses token limit: %w", err)
+			}
+		}
 		return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, reqModel)
 	case APIProtocolChatCompletions:
 		return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body, startTime)
@@ -595,7 +611,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	apiKey := getAPIKeyFromContext(c)
 	// Prefer the freshest revalidated image permission over the handshake Group
 	// snapshot so a mid-wait relaxation or revocation is honored.
-	imageGenerationAllowed := GroupAllowsImageGenerationLatest(c.Request.Context(), apiKeyGroup(apiKey))
+	imageGenerationAllowed := apiKeyAllowsImageGenerationLatest(c.Request.Context(), apiKey)
 	codexImageGenerationBridgeEnabled := isCodexCLI &&
 		!isOpenAIResponsesLiteHeader(c.GetHeader(responsesLiteHeader)) &&
 		imageGenerationAllowed &&
@@ -1541,12 +1557,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		// Handle error response
 		if resp.StatusCode >= 400 {
-			respBody, errorBodyComplete := s.readUpstreamErrorBodyWithIntegrity(resp)
-			_ = resp.Body.Close()
-			resp.Body = io.NopCloser(bytes.NewReader(respBody))
-
-			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
-			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+			respBody, upstreamMsg, errorBodyComplete := s.readOpenAIUpstreamErrorWithCompleteness(account, resp)
 			upstreamCode := extractUpstreamErrorCode(respBody)
 			if !isControlledExperiment(ctx) && !openAIAgentRecoveryPreservesHistory(ctx) && !agentTaskRecoveryTried && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 				agentTaskRecoveryTried = true
@@ -1584,7 +1595,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				// text. Do not borrow field/compact/failover retry budgets here.
 				return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 			}
-			quotaRejected := errorBodyComplete && openAIAgentQuotaFailoverAllowed(ctx, resp.StatusCode, respBody)
+			quotaRejected := errorBodyComplete && openAIAgentQuotaFailoverAllowed(ctx, account, resp.StatusCode, respBody)
 			if openAIAgentRecoveryPreservesHistory(ctx) && !quotaRejected {
 				return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 			}

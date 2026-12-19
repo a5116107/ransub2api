@@ -12,6 +12,25 @@ receipt, committed with the money operation. Capture and release are mutually
 exclusive even when another job has enough money in the user's frozen pool.
 Free jobs retain their zero-money behavior. Existing holds are not backfilled.
 
+Legacy finalization takes the same user lock before reading hot or archived
+claims, so capture and refund cannot both spend pooled frozen funds. A release
+committed before reservation is terminal: later reservation is rejected. New
+owned holds retain a zero-money released record for that case. Late submission
+failures preserve completed, failed, cancelled and output-deleted jobs and do not
+append a failure event when the terminal update was ignored. Exact replays still
+use their original receipt and do not move money again. These protections add no
+historical hold or money reconciliation; older financial writers still require
+the admission stop and drain described below before upgrade or rollback.
+
+Pending balance settlements remain committed liabilities, including while in
+retry backoff. Refund preparation and execution subtract them from the wallet;
+non-forced refunds require the complete amount before contacting the payment
+provider, while forced refunds can deduct only the nonnegative available amount.
+Freezing money and deleting a user lock the wallet before reading a fresh pending
+snapshot. Deletion returns `USER_PENDING_BILLING` until settlement completes.
+These guards apply even when new queue writes are disabled; they do not enable
+the queue or reconcile historical charges.
+
 A legacy amount with more than eight places cannot execute a new money change.
 A retry first makes a read-only hot/archive receipt check using the original
 operation ID, key, owner, batch, amounts and payload fingerprint. An exact match
@@ -81,6 +100,17 @@ are complete: it still cannot account for new projections and owned holds.
 A rollback build must understand those states, or a separate, explicitly
 authorized reconciliation/drain plan must be reviewed. No command in this PR
 merges historical money or projections into a legacy ledger.
+
+Personal token receipts may also use the opt-in [balance settlement queue](balance-merge-settlement.md).
+Canonical usage, quote, quotas and pending debit commit together; `wallet_debit`
+and its payer remain absent until the consumer actually debits the wallet.
+Admission and in-flight reservations use wallet balance less all pending debits,
+including retries. Refunds, freezes and deletion must respect that same amount.
+Disabling or narrowing the write policy leaves recovery enabled. Before any old
+binary is restored, stop new queue writes on every node and drain both pending
+settlements and in-flight work; this is additional to the ledger and journal
+compatibility requirements above. Never delete pending entries to make a queue
+appear drained or repeat the upstream request to recover a missing receipt.
 
 Quota window starts retain precise administrative reset cutoffs. Day/week
 delivery uses the later of that cutoff and the natural boundary; an event before

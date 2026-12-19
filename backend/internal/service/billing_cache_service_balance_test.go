@@ -52,6 +52,18 @@ func TestCheckBillingEligibility_RejectsBalanceBelowMinimumReserve(t *testing.T)
 	require.ErrorIs(t, err, ErrInsufficientBalance)
 }
 
+func TestSyncBalanceCacheAfterDeduction_QueuedDebitNeverReplaysDelta(t *testing.T) {
+	cache := &balanceEligibilityCacheStub{balance: 100}
+	svc := NewBillingCacheService(cache, nil, nil, nil, nil, nil, &config.Config{}, nil)
+	t.Cleanup(svc.Stop)
+	syncBalanceCacheAfterDeduction(context.Background(), &postUsageBillingParams{
+		Cost: &CostBreakdown{ActualCost: 3},
+		User: &User{ID: 1},
+	}, &billingDeps{billingCacheService: svc}, &UsageBillingApplyResult{Applied: true, BalanceQueued: true})
+	require.Equal(t, int64(1), cache.invalidateCalls.Load())
+	require.Zero(t, cache.deductCalls.Load())
+}
+
 func TestCheckBillingEligibility_AllowsBalanceAtMinimumReserve(t *testing.T) {
 	cache := &balanceEligibilityCacheStub{balance: 0.01}
 	cfg := &config.Config{}

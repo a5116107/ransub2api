@@ -25,6 +25,8 @@ import (
 
 // UpdateSettingsRequest 更新设置请求
 type UpdateSettingsRequest struct {
+	BalanceMergeSettlementEnabled     *bool                            `json:"balance_merge_settlement_enabled"`
+	BalanceMergeSettlementUserIDs     *[]int64                         `json:"balance_merge_settlement_user_ids"`
 	ExcelBPSEnabled                   *bool                            `json:"excel_bps_enabled"`
 	OpenAICodexTicketHarvestScope     *service.CodexTicketHarvestScope `json:"openai_codex_ticket_harvest_scope"`
 	OpenAICodexTicketStrictResponse   *bool                            `json:"openai_codex_ticket_strict_response"`
@@ -400,7 +402,8 @@ type UpdateSettingsRequest struct {
 	SupportTicket        *service.SupportTicketConfig `json:"support_ticket_config"`
 
 	// Affiliate (邀请返利) feature switch
-	AffiliateEnabled *bool `json:"affiliate_enabled"`
+	AffiliateEnabled     *bool `json:"affiliate_enabled"`
+	AgentResellerEnabled *bool `json:"agent_reseller_enabled"`
 
 	// 风控中心功能开关
 	RiskControlEnabled *bool `json:"risk_control_enabled"`
@@ -554,6 +557,7 @@ func settingsAuditRequest(req UpdateSettingsRequest) UpdateSettingsRequest {
 }
 
 func (h *SettingHandler) UpdateSettings(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	var sentFields map[string]json.RawMessage
 	if err := c.ShouldBindBodyWith(&sentFields, binding.JSON); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
@@ -637,6 +641,21 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	auditReq := settingsAuditRequest(req)
 	omitted := omittedSettingKeys(sentFields)
+	// Omitted fields keep their source of truth, including config-file fallback.
+	if req.BalanceMergeSettlementEnabled == nil {
+		omitted[service.SettingKeyBalanceMergeSettlementEnabled] = struct{}{}
+	}
+	if req.BalanceMergeSettlementUserIDs == nil {
+		omitted[service.SettingKeyBalanceMergeSettlementUserIDs] = struct{}{}
+	}
+	if _, sent := sentFields[service.SettingKeyBalanceMergeSettlementUserIDs]; sent && req.BalanceMergeSettlementUserIDs == nil {
+		response.BadRequest(c, "balance_merge_settlement_user_ids must be a JSON array")
+		return
+	}
+	if _, sent := sentFields[service.SettingKeyBalanceMergeSettlementEnabled]; sent && req.BalanceMergeSettlementEnabled == nil {
+		response.BadRequest(c, "balance_merge_settlement_enabled must be a boolean")
+		return
+	}
 
 	previousSettings, err := h.settingService.GetAllSettings(c.Request.Context())
 	if err != nil {
@@ -654,6 +673,19 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	sessionBindingEnabled := previousSettings.SessionBindingEnabled
 	if req.SessionBindingEnabled != nil {
 		sessionBindingEnabled = *req.SessionBindingEnabled
+	}
+	agentResellerEnabled := previousSettings.AgentResellerEnabled
+	if _, sent := sentFields[service.SettingKeyAgentResellerEnabled]; sent {
+		if req.AgentResellerEnabled == nil {
+			response.BadRequest(c, "agent_reseller_enabled must be a boolean")
+			return
+		}
+		agentResellerEnabled = *req.AgentResellerEnabled
+	}
+	agentChanged := agentResellerEnabled != previousSettings.AgentResellerEnabled
+	if !agentChanged {
+		// An unrelated save must not replay a stale sales flag over a concurrent change.
+		omitted[service.SettingKeyAgentResellerEnabled] = struct{}{}
 	}
 	stepUpEnabled := previousSettings.StepUpEnabled
 	if req.StepUpEnabled != nil {
@@ -699,10 +731,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			return
 		}
 	}
-	// 关闭 step-up 门控本身就是敏感操作：防止拿到管理员会话的攻击者先关闸再执行导出/备份。
+	// 关闭二次验证或切换代理销售都需按原开关状态核验。
 	// previousSettings 已证实开关处于开启状态，使用无条件门控变体，
 	// 避免门控内部二次读取开关时因存储故障 fail-open（前端捕获 STEP_UP_REQUIRED 弹码重试）。
-	if !stepUpEnabled && previousSettings.StepUpEnabled {
+	if previousSettings.StepUpEnabled && (!stepUpEnabled || agentChanged) {
 		if !middleware.EnforceStepUpAlways(c, h.totpService, h.userService) {
 			return
 		}
@@ -1448,7 +1480,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				}
 			}
 			urlTrimmed := strings.TrimSpace(item.URL)
-			if strings.HasPrefix(urlTrimmed, "md:") {
+			if client, ok := strings.CutPrefix(urlTrimmed, "oauth:"); ok {
+				if !service.ValidAppID(client) {
+					response.BadRequest(c, "Invalid OAuth client ID")
+					return
+				}
+				items[i].URL = urlTrimmed
+			} else if strings.HasPrefix(urlTrimmed, "md:") {
 				// Markdown page mode: URL = "md:<slug>"
 				slug := strings.TrimPrefix(urlTrimmed, "md:")
 				if slug == "" {
@@ -1465,7 +1503,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 					return
 				}
 				if err := config.ValidateAbsoluteHTTPURL(urlTrimmed); err != nil {
-					response.BadRequest(c, "Custom menu item URL must be an absolute http(s) URL or md:<slug>")
+					response.BadRequest(c, "Custom menu item URL must be an absolute http(s) URL, oauth:<client_id> or md:<slug>")
 					return
 				}
 			}
@@ -2000,6 +2038,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.OpsQueryModeDefault
 		}(),
+		BalanceMergeSettlementEnabled: func() bool {
+			if req.BalanceMergeSettlementEnabled != nil {
+				return *req.BalanceMergeSettlementEnabled
+			}
+			return previousSettings.BalanceMergeSettlementEnabled
+		}(),
+		BalanceMergeSettlementUserIDs: func() []int64 {
+			if req.BalanceMergeSettlementUserIDs != nil {
+				return *req.BalanceMergeSettlementUserIDs
+			}
+			return previousSettings.BalanceMergeSettlementUserIDs
+		}(),
 		OpsMetricsIntervalSeconds: func() int {
 			if req.OpsMetricsIntervalSeconds != nil {
 				return *req.OpsMetricsIntervalSeconds
@@ -2448,6 +2498,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.SupportTicket
 		}(),
+		AgentResellerEnabled: agentResellerEnabled,
 		AffiliateEnabled: func() bool {
 			if req.AffiliateEnabled != nil {
 				return *req.AffiliateEnabled
@@ -2791,6 +2842,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		OpsRealtimeMonitoringEnabled:                           updatedSettings.OpsRealtimeMonitoringEnabled,
 		OpsQueryModeDefault:                                    updatedSettings.OpsQueryModeDefault,
 		OpsMetricsIntervalSeconds:                              updatedSettings.OpsMetricsIntervalSeconds,
+		BalanceMergeSettlementEnabled:                          updatedSettings.BalanceMergeSettlementEnabled,
+		BalanceMergeSettlementUserIDs:                          updatedSettings.BalanceMergeSettlementUserIDs,
 		MinClaudeCodeVersion:                                   updatedSettings.MinClaudeCodeVersion,
 		MaxClaudeCodeVersion:                                   updatedSettings.MaxClaudeCodeVersion,
 		AllowUngroupedKeyScheduling:                            updatedSettings.AllowUngroupedKeyScheduling,
@@ -2928,7 +2981,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SupportTicketEnabled: updatedSettings.SupportTicketEnabled,
 		SupportTicket:        updatedSettings.SupportTicket,
 
-		AffiliateEnabled: updatedSettings.AffiliateEnabled,
+		AffiliateEnabled:     updatedSettings.AffiliateEnabled,
+		AgentResellerEnabled: updatedSettings.AgentResellerEnabled,
 
 		RiskControlEnabled:                    updatedSettings.RiskControlEnabled,
 		CyberSessionBlockEnabled:              updatedSettings.CyberSessionBlockEnabled,

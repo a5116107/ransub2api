@@ -558,6 +558,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	// Affiliate (邀请返利) feature switch
 	updates[SettingKeyAffiliateEnabled] = strconv.FormatBool(settings.AffiliateEnabled)
+	updates[SettingKeyAgentResellerEnabled] = strconv.FormatBool(settings.AgentResellerEnabled)
 
 	// 风控中心功能开关
 	updates[SettingKeyRiskControlEnabled] = strconv.FormatBool(settings.RiskControlEnabled)
@@ -572,6 +573,19 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 		updates[SettingKeyCyberSessionBlockTTLSeconds] = strconv.Itoa(settings.CyberSessionBlockTTLSeconds)
 	}
 	updates[SettingKeyCyberSessionIdentityStrictEnabled] = strconv.FormatBool(settings.CyberSessionIdentityStrictEnabled)
+
+	// 个人余额合并结算
+	mergeUserIDs, err := NormalizeBalanceMergeSettlementUserIDs(settings.BalanceMergeSettlementUserIDs)
+	if err != nil {
+		return nil, infraerrors.BadRequest("INVALID_BALANCE_MERGE_SETTLEMENT", err.Error())
+	}
+	settings.BalanceMergeSettlementUserIDs = mergeUserIDs
+	updates[SettingKeyBalanceMergeSettlementEnabled] = strconv.FormatBool(settings.BalanceMergeSettlementEnabled)
+	mergeUserIDsJSON, err := json.Marshal(mergeUserIDs)
+	if err != nil {
+		return nil, err
+	}
+	updates[SettingKeyBalanceMergeSettlementUserIDs] = string(mergeUserIDsJSON)
 
 	// Claude Code version check
 	updates[SettingKeyMinClaudeCodeVersion] = settings.MinClaudeCodeVersion

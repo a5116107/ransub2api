@@ -259,7 +259,7 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 			return readToolCallStream(resp.Body)
 		}()
 		observation.LatencyMs = time.Since(start).Milliseconds()
-		observation.InputTokens, observation.OutputTokens, observation.CachedTokens = toolCallUsage(stream.response)
+		usageConfirmed := observation.recordUsage(stream.response)
 		probe.Rounds = append(probe.Rounds, observation)
 		if !sourceConfirmed {
 			candidate = nil
@@ -275,12 +275,12 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 			return finish("inconclusive", reason)
 		}
 		if round == 0 {
-			call, valid := toolCallArguments(stream)
+			call, valid := stream.output("function_call")
 			if !valid {
 				return finish("fail", "invalid_tool_call")
 			}
 			probe.ArgumentsVerified = true
-			if observation.InputTokens == nil || observation.OutputTokens == nil {
+			if !usageConfirmed {
 				return finish("deferred", "usage_unavailable")
 			}
 			if probe.ObservedTokens >= int64(probe.TokenBudget) {
@@ -293,11 +293,11 @@ func (s *AccountTestService) runOpenAIToolCallProbe(c *gin.Context, template *ht
 			result, _ := json.Marshal(map[string]string{"type": "function_call_output", "call_id": call.Get("call_id").String(), "output": `{"sum":18}`})
 			payload["input"], payload["tool_choice"] = append(input, result), "none"
 		} else {
-			if !toolCallFinalAnswer(stream) {
+			if _, valid := stream.output("message"); !valid {
 				return finish("fail", "invalid_tool_result")
 			}
 			probe.ResultVerified = true
-			if observation.InputTokens == nil || observation.OutputTokens == nil {
+			if !usageConfirmed {
 				return finish("inconclusive", "usage_unavailable")
 			}
 		}
@@ -395,9 +395,8 @@ func AssessToolCallProbeValidity(result *ScheduledTestResult, ruleVersion time.T
 }
 
 type toolCallStream struct {
-	response  gjson.Result
-	arguments []gjson.Result
-	text      strings.Builder
+	response gjson.Result
+	events   []gjson.Result
 }
 
 func readToolCallStream(body io.Reader) (toolCallStream, string) {
@@ -425,33 +424,27 @@ func readToolCallStream(body io.Reader) (toolCallStream, string) {
 			ended = true
 			continue
 		}
-		if !gjson.Valid(raw) || !gjson.Parse(raw).IsObject() {
+		if completed || !gjson.Valid(raw) {
 			return stream, "invalid_stream"
 		}
 		event := gjson.Parse(raw)
-		switch event.Get("type").String() {
-		case "error", "response.failed", "response.incomplete":
+		if !event.IsObject() || hasDuplicateJSONObjectKeys(event) {
+			return stream, "invalid_stream"
+		}
+		switch event.Get("type").Str {
+		case "", "error", "response.failed", "response.incomplete", "response.cancelled":
 			return stream, "invalid_stream"
 		case "response.completed":
-			if completed {
+			response := event.Get("response")
+			if !response.IsObject() || hasDuplicateJSONObjectKeys(response) || response.Get("status").Str != "completed" || !response.Get("output").IsArray() {
 				return stream, "invalid_stream"
 			}
-			completed, stream.response = true, event.Get("response")
-			if stream.response.Get("status").String() != "completed" || !stream.response.Get("output").IsArray() {
-				return stream, "invalid_stream"
-			}
-		case "response.function_call_arguments.done":
-			if completed {
-				return stream, "invalid_stream"
-			}
-			stream.arguments = append(stream.arguments, event)
-		case "response.output_text.delta":
-			if completed {
-				return stream, "invalid_stream"
-			}
-			if _, err := stream.text.WriteString(event.Get("delta").String()); err != nil {
-				return stream, "invalid_stream"
-			}
+			completed, stream.response = true, response
+		case "response.function_call_arguments.delta", "response.function_call_arguments.done",
+			"response.output_text.delta", "response.output_text.done", "response.output_item.added", "response.output_item.done",
+			"response.content_part.added", "response.content_part.done", "response.refusal.delta", "response.refusal.done",
+			"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
+			stream.events = append(stream.events, event)
 		}
 	}
 	if scanner.Err() != nil || limited.N == 0 || len(data) != 0 {
@@ -463,75 +456,192 @@ func readToolCallStream(body io.Reader) (toolCallStream, string) {
 	return stream, ""
 }
 
-func toolCallArguments(stream toolCallStream) (gjson.Result, bool) {
-	var call gjson.Result
-	for _, item := range stream.response.Get("output").Array() {
-		if !item.IsObject() {
-			return call, false
-		}
-		if item.Get("type").String() == "function_call" {
-			if call.Exists() {
-				return call, false
+// Each turn has exactly one non-reasoning output. Bind any streamed evidence
+// to its actual terminal position, including when a reasoning item precedes it.
+func (s toolCallStream) output(kind string) (gjson.Result, bool) {
+	var output gjson.Result
+	var index string
+	positions := make(map[string]string)
+	for i, item := range s.response.Get("output").Array() {
+		if id := item.Get("id"); id.Exists() {
+			if strings.TrimSpace(id.Str) == "" || positions[id.Str] != "" {
+				return output, false
 			}
-			call = item
-		} else if item.Get("type").String() != "reasoning" {
-			return call, false
+			positions[id.Str] = strconv.Itoa(i)
 		}
-	}
-	validArguments := func(raw string) bool {
-		if !gjson.Valid(raw) {
-			return false
+		if item.Get("type").Str == "reasoning" {
+			if !item.IsObject() || hasDuplicateJSONObjectKeys(item) {
+				return output, false
+			}
+			continue
 		}
-		fields, valid := availabilityJSONObject(gjson.Parse(raw))
-		count := 0
-		gjson.Parse(raw).ForEach(func(_, _ gjson.Result) bool { count++; return true })
-		return valid && len(fields) == 2 && count == 2 && fields["a"].Raw == "7" && fields["b"].Raw == "11"
+		if output.Exists() || !toolOutputMatches(item, kind, true) {
+			return output, false
+		}
+		output, index = item, strconv.Itoa(i)
 	}
-	return call, call.Get("name").String() == "add_numbers" && call.Get("call_id").String() != "" && call.Get("id").String() != "" && validArguments(call.Get("arguments").String()) && len(stream.arguments) == 1 && stream.arguments[0].Get("item_id").String() == call.Get("id").String() && validArguments(stream.arguments[0].Get("arguments").String())
-}
+	if !output.Exists() {
+		return output, false
+	}
 
-func toolCallFinalAnswer(stream toolCallStream) bool {
-	var text strings.Builder
-	for _, item := range stream.response.Get("output").Array() {
-		if !item.IsObject() {
-			return false
+	// Some providers omit lifecycle events. Those supplied must progress in
+	// order, with only deltas repeatable. Arguments.done remains mandatory.
+	const (
+		itemAdded = iota + 1
+		partAdded
+		delta
+		valueDone
+		partDone
+		itemDone
+	)
+	id, callID := output.Get("id").Str, output.Get("call_id").Str
+	reasoningDone := make(map[string]bool)
+	var fragments strings.Builder
+	var phase int
+	for _, event := range s.events {
+		typ := event.Get("type").Str
+		position, item := event.Get("output_index"), event.Get("item")
+		if (typ == "response.output_item.added" || typ == "response.output_item.done") && item.Get("type").Str == "reasoning" {
+			// Reasoning has an independent lifecycle and never owns the call or message slot.
+			rid := item.Get("id").Str
+			finished := typ == "response.output_item.done"
+			priorDone, seen := reasoningDone[rid]
+			if rid == id || positions[rid] == "" || hasDuplicateJSONObjectKeys(item) || priorDone || (seen && !finished) ||
+				(position.Exists() && position.Raw != positions[rid]) || !optionalToolField(event, "item_id", rid) || event.Get("call_id").Exists() {
+				return output, false
+			}
+			reasoningDone[rid] = finished
+			continue
 		}
-		switch item.Get("type").String() {
-		case "reasoning":
-		case "message":
-			if item.Get("role").String() != "assistant" || !item.Get("content").IsArray() {
-				return false
+		if !optionalToolField(event, "item_id", id) || !optionalToolField(event, "call_id", callID) || !optionalToolField(event, "name", output.Get("name").Str) ||
+			(position.Exists() && position.Raw != index) {
+			return output, false
+		}
+		if content := event.Get("content_index"); content.Exists() && (kind != "message" || content.Raw != "0") {
+			return output, false
+		}
+		var next int
+		switch typ {
+		case "response.output_item.added", "response.output_item.done":
+			finished := typ == "response.output_item.done"
+			if !toolOutputMatches(item, kind, finished) || !optionalToolField(item, "id", id) || !optionalToolField(item, "call_id", callID) {
+				return output, false
 			}
-			for _, part := range item.Get("content").Array() {
-				if part.Get("type").String() != "output_text" {
-					return false
+			next = itemAdded
+			if finished {
+				if kind == "function_call" && phase != valueDone {
+					return output, false
 				}
-				if _, err := text.WriteString(part.Get("text").String()); err != nil {
-					return false
-				}
+				next = itemDone
 			}
+		case "response.content_part.added", "response.content_part.done":
+			finished := typ == "response.content_part.done"
+			if kind != "message" || !toolAnswerPart(event.Get("part"), finished) {
+				return output, false
+			}
+			next = partAdded
+			if finished {
+				next = partDone
+			}
+		case "response.function_call_arguments.delta", "response.output_text.delta":
+			piece := event.Get("delta")
+			if (typ == "response.output_text.delta") != (kind == "message") || piece.Type != gjson.String {
+				return output, false
+			}
+			fragments.WriteString(piece.Str)
+			next = delta
+		case "response.function_call_arguments.done":
+			if kind != "function_call" || event.Get("item_id").Str != id || !validToolArguments(event.Get("arguments").Str) ||
+				(phase == delta && !validToolArguments(fragments.String())) {
+				return output, false
+			}
+			next = valueDone
+		case "response.output_text.done":
+			if kind != "message" || strings.TrimSpace(event.Get("text").Str) != "18" {
+				return output, false
+			}
+			next = valueDone
 		default:
-			return false
+			return output, false
 		}
+		if next < phase || (next == phase && next != delta) {
+			return output, false
+		}
+		phase = next
 	}
-	return len(stream.arguments) == 0 && strings.TrimSpace(text.String()) == "18" && strings.TrimSpace(stream.text.String()) == "18"
+	if kind == "function_call" {
+		return output, phase == valueDone || phase == itemDone
+	}
+	return output, strings.TrimSpace(fragments.String()) == "18"
 }
 
-func toolCallUsage(response gjson.Result) (*int64, *int64, *int64) {
-	integer := func(value gjson.Result) *int64 {
-		if value.Type != gjson.Number {
-			return nil
-		}
-		n, err := strconv.ParseInt(value.Raw, 10, 64)
+func optionalToolField(item gjson.Result, key, expected string) bool {
+	value := item.Get(key)
+	return !value.Exists() || expected != "" && value.Type == gjson.String && value.Str == expected
+}
+
+func validToolArguments(raw string) bool {
+	fields, ok := monitoringProbeUsageObject([]byte(raw))
+	return ok && len(fields) == 2 && string(fields["a"]) == "7" && string(fields["b"]) == "11"
+}
+
+func toolAnswerPart(part gjson.Result, finished bool) bool {
+	text := part.Get("text")
+	return part.IsObject() && !hasDuplicateJSONObjectKeys(part) && part.Get("type").Str == "output_text" && text.Type == gjson.String &&
+		(!finished && text.Str == "" || strings.TrimSpace(text.Str) == "18")
+}
+
+func toolOutputMatches(item gjson.Result, kind string, finished bool) bool {
+	if !item.IsObject() || hasDuplicateJSONObjectKeys(item) || item.Get("type").Str != kind {
+		return false
+	}
+	if finished && !optionalToolField(item, "status", "completed") {
+		return false
+	}
+	if kind == "function_call" {
+		args := item.Get("arguments")
+		return strings.TrimSpace(item.Get("id").Str) != "" && strings.TrimSpace(item.Get("call_id").Str) != "" && item.Get("name").Str == "add_numbers" &&
+			(!finished && args.Type == gjson.String && args.Str == "" || validToolArguments(args.Str))
+	}
+	content := item.Get("content")
+	parts := content.Array()
+	return item.Get("role").Str == "assistant" && content.IsArray() && (!finished && len(parts) == 0 || len(parts) == 1 && toolAnswerPart(parts[0], finished))
+}
+
+// Keep the known components of partial usage. Only coherent, complete usage
+// allows the next request or a successful two-turn verdict.
+func (r *ToolCallProbeRound) recordUsage(response gjson.Result) bool {
+	usage, ok := monitoringProbeUsageObject([]byte(response.Get("usage").Raw))
+	if !ok {
+		return false
+	}
+	integer := func(value json.RawMessage) *int64 {
+		n, err := strconv.ParseInt(string(value), 10, 64)
 		if err != nil || n < 0 || n > 1<<50 {
 			return nil
 		}
 		return &n
 	}
-	input, output := integer(response.Get("usage.input_tokens")), integer(response.Get("usage.output_tokens"))
-	cached := integer(response.Get("usage.input_tokens_details.cached_tokens"))
-	if cached != nil && (input == nil || *cached > *input) {
-		cached = nil
+	r.InputTokens, r.OutputTokens = integer(usage["input_tokens"]), integer(usage["output_tokens"])
+	if raw, exists := usage["input_tokens_details"]; exists {
+		details, valid := monitoringProbeUsageObject(raw)
+		if !valid {
+			return false
+		}
+		if value, present := details["cached_tokens"]; present {
+			cached := integer(value)
+			if cached == nil || r.InputTokens == nil || *cached > *r.InputTokens {
+				return false
+			}
+			r.CachedTokens = cached
+		}
 	}
-	return input, output, cached
+	if r.InputTokens == nil || r.OutputTokens == nil || usage["prompt_tokens"] != nil || usage["completion_tokens"] != nil {
+		return false
+	}
+	if raw, exists := usage["total_tokens"]; exists {
+		total := integer(raw)
+		return total != nil && *total == *r.InputTokens+*r.OutputTokens
+	}
+	return true
 }

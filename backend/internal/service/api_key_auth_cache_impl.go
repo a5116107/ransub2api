@@ -9,13 +9,14 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 37 // v37: procurement authority and force_openai_ultrafast
+const apiKeyAuthSnapshotVersion = 41 // Include immutable team funding identity.
 
 // Local-only generation wrapper. Old entries remain bounded by existing TTL
 // and capacity, but cannot authorize after a subscription recovery checkpoint.
@@ -330,24 +331,32 @@ func (s *APIKeyService) lookupAPIKeyForAuth(ctx context.Context, key string) (*A
 	if s == nil || s.apiKeyRepo == nil {
 		return nil, ErrAPIKeyNotFound
 	}
+	release, err := s.acquireAPIKeyAuthLookup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+}
+
+func (s *APIKeyService) acquireAPIKeyAuthLookup(ctx context.Context) (func(), error) {
 	if s.authLookupSlots == nil {
-		return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+		return func() {}, nil
 	}
 	s.authLookupTotal.Add(1)
 	select {
 	case s.authLookupSlots <- struct{}{}:
 		s.authLookupInFlight.Add(1)
-		defer func() {
+		return func() {
 			s.authLookupInFlight.Add(-1)
 			<-s.authLookupSlots
-		}()
+		}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	default:
 		s.authLookupRejected.Add(1)
 		return nil, ErrAPIKeyAuthOverloaded
 	}
-	return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
 }
 
 func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEntry) (*APIKey, bool, error) {
@@ -374,6 +383,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		Version:           apiKeyAuthSnapshotVersion,
 		APIKeyID:          apiKey.ID,
 		UserID:            apiKey.UserID,
+		TeamID:            apiKey.TeamID,
 		GroupIDs:          append([]int64(nil), apiKey.GroupIDs...),
 		GroupID:           apiKey.GroupID,
 		Name:              apiKey.Name,
@@ -382,6 +392,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		ReasoningEffort:   apiKey.ReasoningEffort,
 		AllowLongContext:  apiKey.AllowLongContext,
 		ContextTokenLimit: apiKey.ContextTokenLimit,
+		AllowedAccountIDs: slices.Clone(apiKey.AllowedAccountIDs),
 		IPWhitelist:       apiKey.IPWhitelist,
 		IPBlacklist:       apiKey.IPBlacklist,
 		Quota:             apiKey.Quota,
@@ -497,6 +508,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 	apiKey := &APIKey{
 		ID:                snapshot.APIKeyID,
 		UserID:            snapshot.UserID,
+		TeamID:            snapshot.TeamID,
 		GroupIDs:          append([]int64(nil), snapshot.GroupIDs...),
 		GroupID:           snapshot.GroupID,
 		Key:               key,
@@ -506,6 +518,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		ReasoningEffort:   snapshot.ReasoningEffort,
 		AllowLongContext:  snapshot.AllowLongContext,
 		ContextTokenLimit: snapshot.ContextTokenLimit,
+		AllowedAccountIDs: slices.Clone(snapshot.AllowedAccountIDs),
 		IPWhitelist:       snapshot.IPWhitelist,
 		IPBlacklist:       snapshot.IPBlacklist,
 		Quota:             snapshot.Quota,

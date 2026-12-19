@@ -33,25 +33,28 @@ func NewAnnouncementService(
 }
 
 type CreateAnnouncementInput struct {
-	Title      string
-	Content    string
-	Status     string
-	NotifyMode string
-	Targeting  AnnouncementTargeting
-	StartsAt   *time.Time
-	EndsAt     *time.Time
-	ActorID    *int64 // 管理员用户ID
+	Title        string
+	Content      string
+	Status       string
+	NotifyMode   string
+	ShowInHeader bool
+	Targeting    AnnouncementTargeting
+	StartsAt     *time.Time
+	EndsAt       *time.Time
+	ActorID      *int64 // 管理员用户ID
 }
 
 type UpdateAnnouncementInput struct {
-	Title      *string
-	Content    *string
-	Status     *string
-	NotifyMode *string
-	Targeting  *AnnouncementTargeting
-	StartsAt   **time.Time
-	EndsAt     **time.Time
-	ActorID    *int64 // 管理员用户ID
+	ExpectedUpdatedAt *time.Time
+	Title             *string
+	Content           *string
+	Status            *string
+	NotifyMode        *string
+	ShowInHeader      *bool
+	Targeting         *AnnouncementTargeting
+	StartsAt          **time.Time
+	EndsAt            **time.Time
+	ActorID           *int64 // 管理员用户ID
 }
 
 type UserAnnouncement struct {
@@ -114,13 +117,14 @@ func (s *AnnouncementService) Create(ctx context.Context, input *CreateAnnouncem
 	}
 
 	a := &Announcement{
-		Title:      title,
-		Content:    content,
-		Status:     status,
-		NotifyMode: notifyMode,
-		Targeting:  targeting,
-		StartsAt:   input.StartsAt,
-		EndsAt:     input.EndsAt,
+		Title:        title,
+		Content:      content,
+		Status:       status,
+		NotifyMode:   notifyMode,
+		ShowInHeader: input.ShowInHeader,
+		Targeting:    targeting,
+		StartsAt:     input.StartsAt,
+		EndsAt:       input.EndsAt,
 	}
 	if input.ActorID != nil && *input.ActorID > 0 {
 		a.CreatedBy = input.ActorID
@@ -146,6 +150,10 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 	a, err := s.announcementRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+
+	if input.ExpectedUpdatedAt != nil && !input.ExpectedUpdatedAt.Equal(a.UpdatedAt) {
+		return nil, ErrAnnouncementUpdateConflict
 	}
 
 	if input.Title != nil {
@@ -176,6 +184,10 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 			return nil, ErrAnnouncementInvalidNotifyMode
 		}
 		a.NotifyMode = notifyMode
+	}
+
+	if input.ShowInHeader != nil {
+		a.ShowInHeader = *input.ShowInHeader
 	}
 
 	if input.Targeting != nil {

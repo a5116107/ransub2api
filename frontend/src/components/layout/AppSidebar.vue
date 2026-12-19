@@ -126,17 +126,11 @@
                 <span v-if="navBadge(item)" class="sidebar-nav-badge" :class="{ 'sidebar-nav-badge-collapsed': sidebarCollapsed }" data-testid="sidebar-nav-badge">{{ sidebarCollapsed ? '' : navBadgeText(item) }}</span>
               </router-link>
               <NewFeatureBadge
-                v-if="item.path === '/admin/settings' && !sidebarCollapsed"
-                :notice-id="NEW_FEATURE_NOTICES.protocolFeatureSwitches"
+                v-if="item.path === '/admin/announcements' || item.path === '/admin/settings'"
+                :notice-id="item.path === '/admin/announcements' ? NEW_FEATURE_NOTICES.announcementHeader : NEW_FEATURE_NOTICES.protocolFeatureSwitches"
                 :user-id="authStore.user?.id"
-                class="absolute right-2 top-1/2 z-10 -translate-y-1/2"
-              />
-              <NewFeatureBadge
-                v-else-if="item.path === '/admin/settings'"
-                :notice-id="NEW_FEATURE_NOTICES.protocolFeatureSwitches"
-                :user-id="authStore.user?.id"
-                compact
-                class="absolute right-2 top-2 z-10"
+                :compact="sidebarCollapsed"
+                :class="sidebarCollapsed ? 'absolute right-2 top-2 z-10' : 'absolute right-2 top-1/2 z-10 -translate-y-1/2'"
               />
             </div>
           </template>
@@ -794,6 +788,7 @@ const purchaseNavLabel = computed(() => {
   }
 })
 const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
+const flagAgentSales = makeSidebarFlag(FeatureFlags.agentReseller)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const flagSupportTickets = makeSidebarFlag(FeatureFlags.supportTickets)
@@ -826,9 +821,12 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
     { path: '/orders', label: t('nav.myOrders'), icon: OrderListIcon, hideInSimpleMode: true, featureFlag: flagPayment },
     { path: '/redeem', label: t('nav.redeem'), icon: GiftIcon, hideInSimpleMode: true },
     { path: '/lottery', label: t('lottery.title'), icon: GiftIcon, hideInSimpleMode: true, featureFlag: makeSidebarFlag(FeatureFlags.lottery) },
-    { path: '/affiliate', label: t('nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: flagAffiliate },
+    { path: '/teams', label: t('teams.title'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: makeSidebarFlag(FeatureFlags.teams) },
+    { path: '/my-sites', label: t('companySites.title'), icon: ChannelIcon, hideInSimpleMode: true, featureFlag: makeSidebarFlag(FeatureFlags.subsites) },
+    { path: '/affiliate', label: t(flagAgentSales() ? 'affiliate.sales.title' : 'nav.affiliate'), icon: UsersIcon, hideInSimpleMode: true, featureFlag: () => flagAffiliate() || flagAgentSales() },
     { path: '/support-tickets', label: t('nav.supportTickets'), icon: SupportTicketIcon, featureFlag: flagUserSupportTickets, badge: () => supportTicketStore.userUnread },
     { path: '/security-records', label: t('securityRecords.title'), icon: ShieldIcon },
+    { path: '/settings/app-grants', label: t('apps.grants'), icon: KeyIcon, hideInSimpleMode: true },
     { path: '/profile', label: t('nav.profile'), icon: UserIcon },
     ...customMenuItemsForUser.value.map((item): NavItem => ({
       path: `/custom/${item.id}`,
@@ -858,18 +856,19 @@ const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems
 const customMenuItemsForUser = computed(() => {
   const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
   return items
-    .filter((item) => item.visibility === 'user')
+    .filter((item) => item.visibility === 'user' && !(authStore.isSimpleMode && item.url?.startsWith('oauth:')))
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
 const customMenuItemsForAdmin = computed(() => {
   return adminSettingsStore.customMenuItems
-    .filter((item) => item.visibility === 'admin')
+    .filter((item) => item.visibility === 'admin' && !(authStore.isSimpleMode && item.url?.startsWith('oauth:')))
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
 // Admin navigation items
 const smartOpsIcons: Record<string, typeof SmartOpsIcon> = {
+  '/admin/oauth-apps': KeyIcon,
   '/admin/lottery': GiftIcon,
   '/admin/auto-config': AccountOpsIcon,
   '/admin/priority-scheduling': AccountOpsIcon,
@@ -910,7 +909,9 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/smart-ops', label: t('accountOps.smartTitle'), icon: SmartOpsIcon, expandOnly: true, children: SMART_OPS_MENU_ITEMS.map(item => ({
       path: item.path, label: t(item.label), icon: smartOpsIcons[item.path] ?? SmartOpsIcon, noticeId: item.noticeId,
       hideInSimpleMode: item.path === '/admin/lottery',
-      featureFlag: item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled : item.path === '/admin/ai-ops' ? () => authStore.isAdmin : undefined,
+      featureFlag: item.path === '/admin/oauth-apps' ? () => authStore.isAdmin && !authStore.isSimpleMode
+        : item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled
+        : item.path === '/admin/ai-ops' ? () => authStore.isAdmin : undefined,
     })) },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },
@@ -928,6 +929,7 @@ const adminNavItems = computed((): NavItem[] => {
         { path: '/admin/ip-audit', label: t('ipAudit.title'), icon: ShieldIcon },
       ],
     },
+    { path: '/admin/collaboration', label: t('companySites.adminTitle'), icon: ChannelIcon, hideInSimpleMode: true },
     { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: TicketIcon, hideInSimpleMode: true },
     { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: GiftIcon, hideInSimpleMode: true },
     {
@@ -936,11 +938,11 @@ const adminNavItems = computed((): NavItem[] => {
       icon: UsersIcon,
       hideInSimpleMode: true,
       expandOnly: true,
-      featureFlag: flagAffiliate,
       children: [
-        { path: '/admin/affiliates/invites', label: t('nav.affiliateInviteRecords'), icon: UsersIcon },
-        { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: OrderIcon },
-        { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: CreditCardIcon },
+        { path: '/admin/affiliates/agents', label: t('admin.affiliates.agents.title'), icon: UsersIcon },
+        { path: '/admin/affiliates/invites', featureFlag: flagAffiliate, label: t('nav.affiliateInviteRecords'), icon: UsersIcon },
+        { path: '/admin/affiliates/rebates', featureFlag: flagAffiliate, label: t('nav.affiliateRebateRecords'), icon: OrderIcon },
+        { path: '/admin/affiliates/transfers', featureFlag: flagAffiliate, label: t('nav.affiliateTransferRecords'), icon: CreditCardIcon },
       ],
     },
     {

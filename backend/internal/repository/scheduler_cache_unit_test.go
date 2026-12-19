@@ -84,6 +84,29 @@ func TestSchedulerCacheUpdateLastUsedClearsUnencodablePayload(t *testing.T) {
 	require.Nil(t, cached)
 }
 
+func TestSchedulerCacheOpenAIPoolWeightSurvivesRefresh(t *testing.T) {
+	ctx := context.Background()
+	cache := newSchedulerCacheUnit(t)
+	bucket := service.SchedulerBucket{GroupID: 21, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}
+	account := service.Account{ID: 721, GroupIDs: []int64{21}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Extra: map[string]any{"private_test_note": "not needed for selection"}}
+	for _, want := range []int{1, 3, 1} {
+		if want == 1 {
+			delete(account.Extra, service.OpenAIPoolWeightExtraKey)
+		} else {
+			account.Extra[service.OpenAIPoolWeightExtraKey] = want
+		}
+		token, err := cache.CaptureBucketWriteToken(ctx, bucket)
+		require.NoError(t, err)
+		require.NoError(t, cache.SetSnapshot(ctx, bucket, token, []service.Account{account}))
+		projected, hit, err := cache.GetSnapshotValues(ctx, bucket)
+		require.NoError(t, err)
+		require.True(t, hit)
+		require.Len(t, projected, 1)
+		require.NotContains(t, projected[0].Extra, "private_test_note")
+		require.Equal(t, want, projected[0].OpenAIPoolWeight())
+	}
+}
+
 func TestSchedulerCacheSnapshotAccountIDReusePreservesPayloadAndMembers(t *testing.T) {
 	ctx := context.Background()
 	cache, _ := newSchedulerCacheUnitWithRedis(t)
@@ -499,6 +522,8 @@ func TestSchedulerMetadataPayload_KeepsOpenAIAutoResetCreditFields(t *testing.T)
 			service.OpenAIAutoResetCreditEnabledExtraKey:     true,
 			service.OpenAIAutoResetCredit5hThresholdExtraKey: 0.95,
 			service.OpenAIAutoResetCredit7dThresholdExtraKey: 0.98,
+			service.OpenAIAutoResetCredit5hDisabledExtraKey:  true,
+			service.OpenAIAutoResetCredit7dDisabledExtraKey:  true,
 			service.OpenAIAutoResetCreditStateExtraKey: map[string]any{
 				"status":          service.OpenAIAutoResetStatusAvailable,
 				"available_count": 3,
@@ -517,6 +542,8 @@ func TestSchedulerMetadataPayload_KeepsOpenAIAutoResetCreditFields(t *testing.T)
 	require.True(t, config.Enabled)
 	require.Equal(t, 0.95, config.Threshold5h)
 	require.Equal(t, 0.98, config.Threshold7d)
+	require.True(t, config.Disabled5h)
+	require.True(t, config.Disabled7d)
 
 	state, ok := cached.Extra[service.OpenAIAutoResetCreditStateExtraKey].(map[string]any)
 	require.True(t, ok, "卡状态必须进入调度投影")

@@ -55,7 +55,13 @@ type AdminUser struct {
 	RestrictPublicGroups bool `json:"restrict_public_groups"`
 }
 
+type AdminAPIKey struct {
+	APIKey
+	AllowedAccountIDs []int64 `json:"allowed_account_ids"`
+}
+
 type APIKey struct {
+	TeamID      *int64     `json:"team_id,omitempty"`
 	ID          int64      `json:"id"`
 	UserID      int64      `json:"user_id"`
 	Key         string     `json:"key"`

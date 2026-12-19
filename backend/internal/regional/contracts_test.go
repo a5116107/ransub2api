@@ -214,9 +214,9 @@ func TestUsageRejectsInvalidChargeAndLease(t *testing.T) {
 
 func TestSnapshotWireRoundtripPreservesDigest(t *testing.T) {
 	c, s, n := snapshotFixture()
-	s.Payload = []byte("{ \"label\": \"<test>&\" }")
-	sum := sha256.Sum256(s.Payload)
-	s.PayloadSHA256 = hex.EncodeToString(sum[:])
+	payload := []byte(`{ "label": "<test>&" }`)
+	s = NewSnapshot(c.RegionID, SnapshotAuth, s.Revision, s.IssuedAt, s.ExpiresAt, payload)
+	payload[0] = 'x' // The publisher may reuse its buffer before the packet is sent.
 	wire, err := json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)

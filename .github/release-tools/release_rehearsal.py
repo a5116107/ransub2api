@@ -1,6 +1,8 @@
 """Exercise upgrades, rollback and mixed-node shared state on disposable local data."""
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -10,20 +12,34 @@ import subprocess
 import tarfile
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+from uuid import uuid4
 
 
 LABEL = 'io.ransub2api.rehearsal'
+MIXED_HISTORY_FIXTURE = 'backend/internal/repository/testdata/v2255_mixed_history.sql'
+# Each settled turn adds a usage row, a claim and a quote. The seeded bill has only usage.
+HTTP_SETTLED = 6 + 2  # successful streams and drained cancellations
+THROUGH_WS_SETTLED = HTTP_SETTLED + 6 * 3  # one holder and two recovery turns per case
+OVERLAP_SETTLED = THROUGH_WS_SETTLED + 8 + 4  # recoveries and reported partial turns
 HTTP_CLIENT = '''import json,sys
 from urllib.request import Request,ProxyHandler,build_opener
 from urllib.error import HTTPError,URLError
 p=json.load(sys.stdin)
 r=Request('http://127.0.0.1:8080'+p['path'],headers=p['headers'],method=p['method'],
-          data=None if p['body'] is None else json.dumps(p['body']).encode())
+          data=None if p['body'] is None else (p['body'] if isinstance(p['body'],str) else json.dumps(p['body'])).encode())
 try:
     with build_opener(ProxyHandler({})).open(r,timeout=4) as response:
         result={'status':response.status,'data':json.load(response)}
 except HTTPError as error:
     result={'status':error.code}
+    if error.code in (401,403) and p['path'].startswith(('/api/v1/app-oauth/', '/api/v1/admin/oauth-apps')):
+        try:
+            reason=json.loads(error.read(4096)).get('reason')
+            if reason in ('model_unavailable','group_unavailable','app_disabled','invalid_token','insufficient_scope'):
+                result['reason']=reason
+        except (ValueError,AttributeError):
+            pass
 except (URLError,TimeoutError,ConnectionError):
     result={'status':0}
 print(json.dumps(result))
@@ -243,15 +259,27 @@ class Rehearsal:
     def __init__(self, args):
         self.args = args
         self.owner = args.candidate_sha
+        self.run_id = uuid4().hex
+        self.snapshot_until = getattr(args, 'snapshot_until', None)
         self.prefix = 'ransub-upgrade-' + self.owner[:12]
         self.resources = []
         self.password = secrets.token_urlsafe(32) + '!Aa9'
         self.jwt = secrets.token_hex(32)
+        self.app_secrets = set()
+        self.request_keys = []
         self.baseline = Path(args.scratch).resolve() / 'baseline-sub2api'
         self.baseline_owned = False
-        self.result = {'source': self.owner, 'production_changed': False,
+        self.result = {'source': self.owner, 'run_id': self.run_id, 'production_changed': False,
                        'rollout_mode': 'drained_serial', 'mixed_version_isolation_verified': False,
                        'stages': [], 'cleanup': [], 'passed': False}
+
+    def redacted_tail(self, text, limit):
+        # Truncating first could leave a partial credential at the start of the excerpt.
+        values = {self.password, self.jwt, MIXED_KEY, *self.app_secrets, *self.request_keys}
+        for secret in sorted(values, key=len, reverse=True):
+            if secret:
+                text = text.replace(secret, '[redacted]')
+        return text[-limit:]
 
     def docker(self, *args, input=None, check=True):
         try:
@@ -262,16 +290,23 @@ class Rehearsal:
         if check and result.returncode:
             # Commands may carry generated credentials. Do not include argv or
             # unfiltered application/engine output in errors or evidence.
-            detail = result.stderr[-2000:]
-            for secret in (self.password, self.jwt, MIXED_KEY, *getattr(self, 'request_keys', [])):
-                detail = detail.replace(secret, '[redacted]')
+            detail = self.redacted_tail(result.stderr, 2000)
             self.result['docker_failure'] = {'operation': args[0], 'stderr_tail': detail}
             raise RuntimeError('Docker operation failed: ' + args[0])
         return result
 
     def preflight(self):
+        if getattr(self.args, 'video_recovery', False):
+            require(self.args.l1_peer == 'candidate', 'video recovery needs --l1-peer candidate')
+        if getattr(self.args, 'app_rollback', False):
+            require(getattr(self.args, 'overlap_requests', False), 'application rollback needs --overlap-requests')
+        cutoff = self.snapshot_until
+        if cutoff is not None:
+            require(getattr(self.args, 'overlap_requests', False), 'admin snapshots need --overlap-requests')
+            require(datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1) <= cutoff <=
+                    datetime.now(timezone.utc) - timedelta(days=1), 'fixed snapshot must end at least 24 hours ago')
         require(re.fullmatch(r'[0-9a-f]{40}', self.owner), 'invalid candidate source SHA')
-        candidate = Path(self.args.candidate).resolve()
+        candidate = Path(self.args.candidate)
         require(candidate.is_file() and not candidate.is_symlink(), 'candidate must be a regular file')
         with candidate.open('rb') as stream:
             header = stream.read(20)
@@ -296,32 +331,64 @@ class Rehearsal:
 
     def create(self, kind, *args):
         command = ('network', 'create') if kind == 'network' else ('run', '--pull', 'never', '-d')
-        identity = self.docker(*command, '--label', LABEL + '=' + self.owner, *args).stdout.strip()
+        # Docker may create the resource before the CLI loses its receipt.
+        name = args[-1] if kind == 'network' else args[args.index('--name') + 1]
+        self.resources.append((kind, name))
+        identity = self.docker(*command, '--label', LABEL + '=' + self.owner,
+                               '--label', LABEL + '.run=' + self.run_id, *args).stdout.strip()
         require(re.fullmatch(r'[0-9a-f]{64}', identity), 'Docker did not return a resource ID')
-        self.resources.append((kind, identity))
+        self.resources[-1] = (kind, identity)
         return identity
 
     def cleanup(self):
         while self.resources:
-            kind, identity = self.resources.pop()
+            kind, reference = self.resources.pop()
+            pending = reference.startswith(self.prefix)
+            entry = {'kind': kind, 'name' if pending else 'id': reference, 'removed': False}
+            self.result['cleanup'].append(entry)
+            labels = '.Config.Labels' if kind == 'container' else '.Labels'
+            scope = ('{{.Id}} {{index ' + labels + ' "' + LABEL + '"}} '
+                     '{{index ' + labels + ' "' + LABEL + '.run"}}')
             try:
-                scope = '{{index .Config.Labels "' + LABEL + '"}}' if kind == 'container' else '{{index .Labels "' + LABEL + '"}}'
-                inspected = self.docker(kind, 'inspect', '--format', scope, identity, check=False)
+                inspected = self.docker(kind, 'inspect', '--format', scope, reference, check=False)
                 if inspected.returncode == 0:
-                    require(inspected.stdout.strip() == self.owner, 'cleanup ownership mismatch')
+                    fields = inspected.stdout.split()
+                    require(len(fields) == 3 and fields[1:] == [self.owner, self.run_id], 'cleanup ownership mismatch')
+                    identity = fields[0]
+                    require(re.fullmatch(r'[0-9a-f]{64}', identity) and (pending or identity == reference),
+                            'cleanup ID mismatch')
+                    entry['id'] = identity
                     command = ('rm', '-f', '-v', identity) if kind == 'container' else ('network', 'rm', identity)
                     self.docker(*command)
                 else:
-                    require(bool(re.search(r'No such (?:object|container|network)|network .* not found',
-                                           inspected.stderr, re.I)), 'resource state is unknown')
-                self.result['cleanup'].append({'kind': kind, 'id': identity, 'removed': True})
-            except (RuntimeError, subprocess.SubprocessError):
-                self.result['cleanup'].append({'kind': kind, 'id': identity, 'removed': False})
+                    # A timed-out create may still complete after a negative name lookup.
+                    require(not pending and re.search(r'No such (?:object|container|network)|network .* not found',
+                                                       inspected.stderr, re.I), 'resource state is unknown')
+                entry['removed'] = True
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                continue
 
-    def stop_app(self, app=None):
+    def stop_app(self, app=None, *, restart_token=None):
         kind, identity = self.resources[-1]
         require(kind == 'container' and identity == (app or self.app), 'application cleanup order changed')
-        self.docker('stop', '--time', '20', identity)
+        if restart_token is None:
+            self.docker('stop', '--time', '20', identity)
+        else:
+            require(identity == self.app and restart_token, 'expected active candidate and admin login')
+            receipt = self.api('POST', '/api/v1/admin/system/restart', {}, restart_token)
+            require(isinstance(receipt, dict) and receipt.get('operation_id'), 'missing restart receipt')
+            deadline = time.monotonic() + 20
+            while True:
+                state = self.docker('inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', identity).stdout.strip()
+                if state == 'exited 0':
+                    break
+                require(state == 'running 0' and time.monotonic() < deadline, 'admin restart did not exit cleanly')
+                time.sleep(.2)
+            logs = self.docker('logs', '--tail', '300', identity)
+            text = logs.stdout + logs.stderr
+            require(all(marker in text for marker in ('Service restart requested', 'Shutting down server', 'Server exited'))
+                    and 'Active request drain deadline reached' not in text and 'Server forced to shutdown' not in text,
+                    'admin restart did not drain successfully')
         self.docker('rm', '-v', identity)
         self.resources.pop()
         self.result['cleanup'].append({'kind': 'container', 'id': identity, 'removed': True})
@@ -336,19 +403,45 @@ class Rehearsal:
         return self.docker('exec', '-i', self.db, 'psql', '-X', '-v', 'ON_ERROR_STOP=1',
                            '-U', 'postgres', '-d', 'sub2api_test', '-Atq', input=query).stdout.strip()
 
-    def api(self, method, path, body=None, token=None, *, app=None, container=None, expected_status=200):
+    def api(self, method, path, body=None, token=None, *, app=None, expected_status=200,
+            expected_reason=None, basic=None):
         headers = {'Content-Type': 'application/json'}
-        if token:
+        if path == '/api/v1/admin/system/restart':
+            headers['Idempotency-Key'] = str(uuid4())
+        if basic:
+            require(not token and method == 'POST' and path == '/api/v1/app-oauth/token', 'unexpected application exchange')
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            headers['Authorization'] = 'Basic ' + basic
+            body = urlencode(body)
+        elif token:
             headers['Authorization'] = 'Bearer ' + token
-        result = self.docker('exec', '-i', app or container or self.app, 'python', '-c', HTTP_CLIENT,
+        result = self.docker('exec', '-i', app or self.app, 'python', '-c', HTTP_CLIENT,
                              input=json.dumps({'method': method, 'path': path, 'headers': headers, 'body': body}))
         response = json.loads(result.stdout)
-        require(response['status'] == expected_status, f'local API {method} {path}: HTTP {response["status"]}')
-        if expected_status != 200:
+        reason = ' ' + response['reason'] if 'reason' in response else ''
+        require(response['status'] == expected_status, f'local API {method} {path}: HTTP {response["status"]}{reason}')
+        if expected_reason:
+            require(response.get('reason') == expected_reason, 'unexpected rejection reason for ' + path)
+        if expected_status not in (200, 201):
             return None
         data = response['data']
         require(data.get('code', 0) == 0, 'local API rejected ' + path)
-        return data.get('data', data)
+        payload = data.get('data', data)
+        if isinstance(payload, dict):
+            for field in ('key', 'access_token', 'refresh_token', 'client_secret'):
+                value = payload.get(field)
+                if isinstance(value, str) and value:
+                    self.app_secrets.add(value)
+        return payload
+
+    def verify_announcement(self, token, notice_id, excluded_id, title, *, enabled, read):
+        items = self.api('GET', '/api/v1/announcements', token=token)
+        require(isinstance(items, list) and not any(a['id'] == excluded_id for a in items),
+                'announcement targeting was not preserved')
+        visible = [a for a in items if a['id'] == notice_id]
+        require(len(visible) == 1 and visible[0]['title'] == title and
+                visible[0].get('show_in_header') is enabled and bool(visible[0].get('read_at')) is read and
+                visible[0].get('notify_mode') == 'silent', 'announcement visibility or read state changed')
 
     def read_historical_bill(self, token, request_id):
         require(re.fullmatch(r'[a-z0-9-]{1,64}', request_id) is not None,
@@ -361,6 +454,73 @@ class Rehearsal:
         require(len(matches) == 1, 'historical bill is not uniquely visible')
         fields = ('id', 'request_id', 'model', 'input_tokens', 'output_tokens', 'total_cost', 'actual_cost')
         return {field: matches[0].get(field) for field in fields}
+
+    def verify_snapshot(self, stage, window, until, expected, token):
+        bounds = {'from': until - timedelta(days=1), 'until': until}
+        query = urlencode({k: v.isoformat() for k, v in bounds.items()})
+        started = time.monotonic()
+        snapshot = self.api('GET', '/api/v1/admin/upstream-operations/snapshot?' + query, token=token)
+        elapsed = time.monotonic() - started
+        label = f'{stage} {window} snapshot'
+        require(isinstance(snapshot, dict), label + ' invalid response')
+        scope = snapshot.get('scope')
+        require(isinstance(scope, dict) and all(isinstance(scope.get(k), str) and
+                datetime.fromisoformat(scope[k]) == v for k, v in bounds.items()),
+                label + ' changed the requested window')
+        sections = ('source_usage', 'quality', 'errors', 'raw_cache', 'attempts', 'model_tests', 'availability')
+        for key in sections:
+            section = snapshot.get(key)
+            require(isinstance(section, dict) and section.get('status') == 'ready'
+                    and section.get('data') is not None and not section.get('error'),
+                    label + ' incomplete section: ' + key)
+        usage = snapshot.get('usage')
+        summary = usage.get('summary') if isinstance(usage, dict) else None
+        require(isinstance(summary, dict) and type(summary.get('requests')) is int
+                and expected > 0 and summary['requests'] == expected,
+                label + ' usage count mismatch')
+        # One account can span several model/tier buckets. The fixture has no supplier receipts.
+        sources = snapshot['source_usage']['data']
+        rows = sources.get('rows') if isinstance(sources, dict) else None
+        require(isinstance(rows, list) and rows and type(sources.get('total')) is int
+                and len(rows) == sources['total'], label + ' incomplete sources')
+        dimensions = ('requested_model', 'upstream_model', 'service_tier')
+        counters = ('requests', 'input_tokens', 'output_tokens', 'cache_creation_tokens', 'cache_read_tokens')
+        observed = {}
+        for row in rows:
+            require(isinstance(row, dict) and type(row.get('account_id')) is int, label + ' invalid account')
+            require(row.get('supplier_group_status') == 'pending' and all(row.get(k) is None for k in
+                    ('supplier_group_id', 'supplier_provider_id', 'supplier_site_ref', 'supplier_current_name')),
+                    label + ' inferred a supplier group without a receipt')
+            require(all(k in row and (row[k] is None or isinstance(row[k], str)) for k in dimensions),
+                    label + ' invalid source dimensions')
+            key = (row['account_id'], *(row[k] for k in dimensions))
+            require(key not in observed, label + ' duplicate source bucket')
+            require(all(type(row.get(k)) is int and row[k] >= 0 for k in counters), label + ' invalid source count')
+            observed[key] = [row[k] for k in counters]
+
+        # Independently group the small fixture's raw bills, not the API's aggregate rows.
+        bills = json.loads(self.sql(f"""SELECT jsonb_agg(jsonb_build_array(account_id,requested_model,
+            upstream_model,service_tier,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens))
+            FROM usage_logs WHERE created_at >= '{bounds['from'].isoformat()}' AND created_at < '{until.isoformat()}'"""))
+        require(isinstance(bills, list) and len(bills) == expected, label + ' stored bill count mismatch')
+        stored = {}
+        for account, requested, upstream, tier, *tokens in bills:
+            key = (account, *((value or '').strip(' ') or None for value in (requested, upstream, tier)))
+            totals = stored.setdefault(key, [0] * len(counters))
+            for index, value in enumerate((1, *tokens)):
+                totals[index] += value or 0
+        require(observed == stored, label + ' source buckets differ from stored bills')
+        self.result.setdefault('workbench', []).append(dict(stage=stage, window=window, until=until.isoformat(),
+            ready=len(sections), requests=expected, accounts=len({key[0] for key in stored}),
+            buckets=len(stored), elapsed=round(elapsed, 3)))
+
+    def verify_workbench(self, stage, token):
+        if self.snapshot_until is None:
+            return
+        self.verify_snapshot(stage, 'fixed', self.snapshot_until, 1, token)
+        # Use PostgreSQL's clock so no persisted turn is lost to host/container skew.
+        now = datetime.fromisoformat(self.sql("SELECT clock_timestamp() AT TIME ZONE 'UTC'")).replace(tzinfo=timezone.utc)
+        self.verify_snapshot(stage, 'rolling', now, self.result['billing_counts'][stage]['claims'], token)
 
     def start_app(self, binary, stage, *, name='app', slot=None, l1_enabled=False):
         name = slot or name
@@ -399,10 +559,7 @@ class Rehearsal:
                 state = self.docker('inspect', '--format', '{{.State.Running}}', app).stdout.strip()
                 if state != 'true' or time.monotonic() >= deadline:
                     log = self.docker('logs', '--tail', '12', app, check=False)
-                    message = (log.stdout + log.stderr)[-3000:]
-                    for secret in (self.password, self.jwt):
-                        message = message.replace(secret, '[redacted]')
-                    self.result['startup_log'] = message
+                    self.result['startup_log'] = self.redacted_tail(log.stdout + log.stderr, 3000)
                     raise RuntimeError('local application startup failed at ' + stage)
                 time.sleep(0.5)
         loaded = self.docker('exec', app, 'python', '-c',
@@ -422,8 +579,251 @@ class Rehearsal:
                                      'auth_l1_size': 1024 if l1_enabled else 0})
         return login['access_token']
 
+    def seed_mixed_history(self, original):
+        require(len(original) == 520, 'expected 520 migrations on the pristine .9 baseline')
+        fixture = Path(__file__).resolve().parents[2] / MIXED_HISTORY_FIXTURE
+        self.sql(fixture.read_text(encoding='utf-8'))
+        mixed = self.migrations()
+        # Match every filename/checksum pair in the observed journal, independent of row order.
+        digest = hashlib.sha256(json.dumps(mixed, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        require(digest == 'd7d4468ec6fc425d8bf34ac538210ecddd2cd92b563d642f3e0c8d760013e301',
+                'mixed .9 journal digest mismatch')
+        self.result['mixed_history_sha256'] = digest
+        return mixed
+
     def migrations(self):
         return json.loads(self.sql("SELECT jsonb_object_agg(filename,checksum) FROM schema_migrations"))
+
+    def rollback_blockers(self):
+        check = Path(__file__).resolve().parents[2] / 'deploy' / 'check-v2255-rollback.sql'
+        reasons = json.loads(self.sql(check.read_text(encoding='utf-8')))
+        require(isinstance(reasons, list) and all(isinstance(r, str) for r in reasons),
+                'unexpected rollback check result')
+        return reasons
+
+    def require_drained(self):
+        blockers = self.rollback_blockers()
+        self.result['rollback_blockers'] = blockers
+        require(not blockers, 'unsafe legacy rollback: ' + ', '.join(blockers))
+
+    def video_snapshot(self):
+        # Read only the two synthetic records. Preserve exact PostgreSQL decimal and timestamp values.
+        return self.sql("""SELECT to_jsonb(t)::text, to_jsonb(v)::text FROM video_tasks t
+            JOIN video_precharges v ON v.task_uuid=t.id WHERE t.task_id IN ('r3-settled','r3-refunded')
+            AND v.user_id=t.user_id AND v.api_key_id=t.api_key_id ORDER BY t.task_id""")
+
+    def exercise_video_rollback(self, user, key, account, group):
+        # All writers are stopped. These synthetic rows never enter the charging or polling paths.
+        self.require_drained()
+        self.sql(f"""WITH tasks AS (
+            INSERT INTO video_tasks(id,user_id,api_key_id,account_id,group_id,task_id,model,protocol,endpoint,created_at)
+            SELECT gen_random_uuid(),{user},{key},{account},{group},n,'fixture','fixture','fixture',now()
+            FROM unnest(ARRAY['r3-settled','r3-refunded']) n RETURNING id,user_id,api_key_id,task_id)
+            INSERT INTO video_precharges(task_uuid,user_id,api_key_id,idempotency_hash,state,amount,event,final_at,cache_dirty)
+            SELECT id,user_id,api_key_id,task_id,CASE WHEN task_id='r3-settled' THEN 'settled' ELSE 'review' END,
+                   2.00000001,'{{}}',now(),false FROM tasks""")
+        require(self.rollback_blockers() == ['video_precharges'], 'video review state did not block rollback')
+        for update, reason in (("state='refunded',final_at=NULL", 'missing final timestamp'),
+                               ('final_at=now(),cache_dirty=true', 'unacknowledged video cache'),
+                               ('cache_dirty=false', None)):
+            changed = self.sql(f"""UPDATE video_precharges SET {update} WHERE user_id={user} AND api_key_id={key}
+                AND idempotency_hash='r3-refunded' RETURNING amount=2.00000001""")
+            require(changed == 't', 'unexpected video fixture amount or identity')
+            if reason:
+                require(self.rollback_blockers() == ['video_precharges'], reason + ' did not block rollback')
+        self.require_drained()
+        snapshot = self.video_snapshot()
+        require(len(snapshot.splitlines()) == 2, 'expected both terminal video records')
+        self.result['video_rollback'] = dict(review_blocked=True, missing_final_blocked=True,
+                                             dirty_cache_blocked=True, passed=False)
+        return snapshot
+
+    def stage_video_refund(self, key, account):
+        # Keep the subscription absent until the original worker has stopped.
+        # The reserved intent has never been dispatched and has no provider ID.
+        task = str(uuid4())
+        user, group, sub = map(int, self.sql(f"""SELECT user_id,group_id,
+            nextval(pg_get_serial_sequence('user_subscriptions','id')) FROM api_keys WHERE id={key}""").split('|'))
+        common = dict(RequestID='grok-video:video_proxy_' + task, UserID=user, APIKeyID=key,
+                      AccountID=account, SubscriptionID=sub, BillingType=1, Model='fixture')
+        event = dict(version=1, route_fingerprint=[1] * 32,
+                     command=dict(common, RequestFingerprint=task, QuotedActualCost=2, SubscriptionCost=2),
+                     usage=dict(common, GroupID=group, ActualCost=2, RequestedModel='fixture', VideoCount=1,
+                                BillingMode='video', CreatedAt=datetime.now(timezone.utc).isoformat()))
+        self.sql(f"""WITH task AS (
+            INSERT INTO video_tasks(id,user_id,api_key_id,account_id,group_id,task_id,model,platform,protocol,endpoint,created_at)
+            VALUES ('{task}',{user},{key},{account},{group},'video_proxy_{task}','fixture','openai',
+                    'openai_video_create','/v1/videos',now()) RETURNING id,user_id,api_key_id)
+            INSERT INTO video_precharges(task_uuid,user_id,api_key_id,state,amount,event,subscription_windows)
+            SELECT id,user_id,api_key_id,'reserved',2,'{json.dumps(event)}',ARRAY[now(),now(),now()] FROM task""")
+        # Pin just this lease across restart. Only a live worker can make the
+        # reserved -> refund transition and acknowledge the initial cache flush.
+        deadline = time.monotonic() + 15
+        while self.sql(f"""UPDATE video_precharges SET due_at='infinity' WHERE task_uuid='{task}'
+                AND state='refund' AND attempts=1 AND NOT cache_dirty AND final_at IS NULL
+                AND upstream_id IS NULL AND due_at>now() RETURNING true""") != 't':
+            require(time.monotonic() < deadline, 'original worker did not claim the unsent reservation')
+            time.sleep(0.25)
+        return task, user, group, sub
+
+    def resume_video_refund(self, task, user, group, sub):
+        # Leave a stale entry so a database ACK without Redis eviction fails.
+        cache = ('exec', self.redis, 'redis-cli')
+        cache_key = f'billing:sub:{user}:{group}'
+        require(self.docker(*cache, 'HSET', cache_key, 'fixture', 'stale').stdout.strip() == '1',
+                'subscription cache fixture already exists')
+        restored = self.sql(f"""WITH due AS (
+            UPDATE video_precharges SET due_at=now() WHERE task_uuid='{task}' AND state='refund'
+                AND due_at='infinity' AND attempts=1 AND final_at IS NULL AND NOT cache_dirty
+                AND user_id={user} AND upstream_id IS NULL RETURNING subscription_windows w)
+            INSERT INTO user_subscriptions(id,user_id,group_id,starts_at,expires_at,
+                daily_window_start,weekly_window_start,monthly_window_start,
+                daily_usage_usd,weekly_usage_usd,monthly_usage_usd)
+            SELECT {sub},{user},{group},now(),now()+interval '2 days',now(),w[2],w[3],3,5,6 FROM due
+            WHERE now()>w[1] RETURNING true""")
+        require(restored == 't', 'pending refund lease was lost during restart')
+        deadline = time.monotonic() + 15
+        while True:
+            windows = self.sql(f"""SELECT trim_scale(s.daily_usage_usd),trim_scale(s.weekly_usage_usd),trim_scale(s.monthly_usage_usd)
+                FROM video_precharges v JOIN video_tasks t ON t.id=v.task_uuid
+                JOIN user_subscriptions s ON s.id={sub} AND s.user_id=t.user_id AND s.group_id=t.group_id
+                WHERE v.task_uuid='{task}' AND v.state='refunded' AND v.final_at IS NOT NULL
+                  AND NOT v.cache_dirty AND v.upstream_id IS NULL AND t.status='failed' AND t.completed_at IS NOT NULL""")
+            if windows:
+                break
+            require(time.monotonic() < deadline, 'replacement workers did not finalize and acknowledge refund')
+            time.sleep(0.25)
+        require(windows == '3|3|4', 'refund affected the wrong window or ran twice')
+        require(self.docker(*cache, 'EXISTS', cache_key).stdout.strip() == '0', 'stale subscription cache after ACK')
+        self.verify_billing_counts('video_recovery')
+        self.result['video_recovery'] = dict(passed=True, original_state='refund', final_state='refunded',
+                                             usage_after=list(map(int, windows.split('|'))), cache_evicted=True)
+
+    def exercise_app_rollback(self, token, user_id, group_id):
+        self.require_drained()
+        client = 'rollback-' + self.owner[:12]
+        redirect = 'https://app.example.invalid/callback'
+        admin = '/api/v1/admin/oauth-apps'
+        oauth = '/api/v1/app-oauth'
+        config = dict(client_id=client, name='Rehearsal', status='active', consent_mode='confirm',
+                      launch_url='https://app.example.invalid/', redirect_uris=[redirect],
+                      allowed_scopes=['profile', 'inference:invoke'], group_id=group_id,
+                      default_model='gpt-6.1-sol', allowed_models=['gpt-6.1-sol'], auto_create_key=True)
+        secret = self.api('POST', admin, config, token).get('client_secret')
+        require(isinstance(secret, str) and secret, 'application creation returned no secret')
+        basic = base64.b64encode(f'{client}:{secret}'.encode()).decode()
+        verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(24)
+        self.app_secrets.update((basic, verifier, state))
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+        request = dict(client_id=client, response_type='code', redirect_uri=redirect, state=state,
+                       scope=' '.join(config['allowed_scopes']), code_challenge=challenge, code_challenge_method='S256')
+        preview = self.api('POST', oauth + '/preview', request, token)
+        require(preview.get('needs_confirmation') is True and preview.get('request_id'), 'missing consent request')
+        decision = self.api('POST', oauth + '/decision', dict(request_id=preview['request_id'], approved=True), token)
+        callback = urlsplit(decision.get('callback_url', ''))
+        query = parse_qs(callback.query, keep_blank_values=True)
+        require(callback._replace(query='').geturl() == redirect and query.get('state') == [state]
+                and len(query.get('code', [])) == 1 and query['code'][0], 'invalid consent response')
+        self.app_secrets.add(query['code'][0])
+        form = dict(grant_type='authorization_code', code=query['code'][0], redirect_uri=redirect, code_verifier=verifier)
+        access = self.api('POST', oauth + '/token', form, basic=basic).get('access_token')
+        require(isinstance(access, str) and access, 'application exchange returned no access token')
+        me = self.api('GET', oauth + '/me', token=access)
+        binding = me.get('binding') or {}
+        require(me.get('client_id') == client and me.get('sub') == f'u_{user_id}' and binding.get('group_id') == group_id
+                and binding.get('status') == 'active', 'unexpected consent binding')
+        grants = self.api('GET', '/api/v1/user/app-grants', token=token)
+        ids = [g.get('id') for g in grants if g.get('client_id') == client and g.get('user_id') == user_id]
+        require(len(ids) == 1 and type(ids[0]) is int and ids[0] > 0, 'expected one application grant')
+        grant = ids[0]
+        row = self.sql(f"""SELECT b.id,k.id FROM oauth_app_bindings b JOIN api_keys k ON k.id=b.api_key_id
+            WHERE b.grant_id={grant} AND b.retired_at IS NULL AND k.user_id={user_id} AND k.group_id={group_id}
+            AND k.key LIKE 'app:%' AND k.status='active' AND k.deleted_at IS NULL""")
+        require(re.fullmatch(r'[1-9][0-9]*\|[1-9][0-9]*', row), 'missing or duplicate active application binding')
+        binding_id, key_id = map(int, row.split('|'))
+        require(binding.get('id') == f'b_{binding_id}', 'application binding mismatch')
+        require(self.rollback_blockers() == ['app_keys'], 'active application key must block rollback')
+        self.api('DELETE', f'/api/v1/user/app-grants/{grant}', token=token)
+        self.api('GET', oauth + '/me', token=access, expected_status=401, expected_reason='invalid_token')
+        # Revocation alone preserves the quota. Exercise the independent disabled-key guard.
+        changed = self.sql(f"UPDATE api_keys SET status='disabled' WHERE id={key_id} AND key LIKE 'app:%' "
+                           "AND deleted_at IS NULL RETURNING id")
+        require(changed == str(key_id) and self.rollback_blockers() == ['app_keys'],
+                'disabled application key must block rollback')
+        self.api('DELETE', admin + '/' + client, token=token)
+        self.require_drained()
+        self.result['app_rollback'] = dict(active_blocked=True, disabled_blocked=True, revoked_status=401, passed=False)
+        return (grant, binding_id, key_id, user_id, group_id), access
+
+    def verify_retired_app(self, identity):
+        grant, binding, key, user, group = identity
+        retained = self.sql(f"""SELECT b.id={binding} AND k.id={key} AND g.user_id={user} AND k.user_id={user}
+            AND b.group_id={group} AND k.group_id={group} AND k.status='disabled' AND k.key LIKE 'app:%'
+            AND k.deleted_at IS NOT NULL AND b.retired_at IS NOT NULL AND g.revoked_at IS NOT NULL
+            AND a.deleted_at IS NOT NULL FROM oauth_app_grants g JOIN oauth_apps a ON a.id=g.app_id
+            JOIN oauth_app_bindings b ON b.grant_id=g.id JOIN api_keys k ON k.id=b.api_key_id WHERE g.id={grant}""")
+        require(retained == 't', 'retired application binding changed or duplicated')
+
+    def exercise_team_keys(self, token, group_id, personal_id, routes=None):
+        # Only disposable data in the isolated database. Leave the wallet and
+        # ledger intact for verification across both subsequent restarts.
+        self.require_drained()
+        self.sql("UPDATE settings SET value='true' WHERE key='teams_enabled'")
+        team_id = self.api('POST', '/api/v1/teams', {'name': 'upgrade-team'}, token)['id']
+        require(type(team_id) is int and team_id > 0, 'invalid team fixture ID')
+        base = f'/api/v1/teams/{team_id}'
+        verify = {'verification': {'password': self.password}}
+        balance_units = int(self.sql(f"""SELECT (u.balance * 100000000)::bigint FROM users u
+            JOIN teams t ON t.owner_user_id=u.id WHERE t.id={team_id} AND t.balance=0"""))
+        deposit = dict(verify, amount=2.00000001, ref_id='team-rehearsal')
+        self.api('POST', base + '/wallet/deposit', deposit, token)
+        keys = base + '/api-keys'
+        if routes:
+            group_id = routes[0][1]
+        key = self.api('POST', keys, dict(verify, name='disposable', group_id=group_id), token, expected_status=201)
+        require(key.get('team_id') == team_id and key.get('key') and type(key.get('id')) is int,
+                'team key issuance failed')
+        path = keys + '/' + str(key['id'])
+        rotated = self.api('PUT', path, dict(verify, regenerate_key=True), token)
+        require(rotated.get('key') and rotated['key'] != key['key'], 'team credential did not rotate')
+        rows = self.api('GET', keys, token=token)['items']
+        require(len(rows) == 1 and rows[0]['id'] == key['id'] and not rows[0].get('key'),
+                'unexpected team key listing')
+        personal = self.api('GET', '/api/v1/keys', token=token)['items']
+        ids = {row['id'] for row in personal}
+        require(personal_id in ids and key['id'] not in ids, 'personal key scope changed')
+        if routes:
+            self.exercise_team_overlap(team_id, rotated['key'], routes)
+        disabled = self.api('PUT', path, {'status': 'disabled'}, token)
+        require(disabled['status'] == 'disabled', 'team key did not enter disabled state')
+        self.sql("UPDATE settings SET value='false' WHERE key='teams_enabled'")
+        require(self.rollback_blockers() == ['team_keys'], 'disabled team key must block rollback')
+        self.sql("UPDATE settings SET value='true' WHERE key='teams_enabled'")
+        require(self.api('DELETE', path, token=token)['deleted'] is True, 'fixture key deletion failed')
+        self.sql("UPDATE settings SET value='false' WHERE key='teams_enabled'")
+        self.result['team_rollback'] = {'disabled_key_blocked': True, 'passed': False}
+        return team_id, deposit, balance_units
+
+    def verify_team_wallet(self, team_id, balance_units):
+        # Compare NUMERIC in PostgreSQL so the last decimal place is checked.
+        spending = self.result.get('team_overlap', {})
+        team = spending.get('team_units', 0)
+        personal = spending.get('personal_units', 0)
+        valid = self.sql(f"""SELECT l.amount=2.00000001 AND l.team_balance_after=l.amount
+            AND l.action='deposit' AND l.actor_user_id=u.id
+            AND (u.balance + t.balance) * 100000000 + {team} + {personal} = {balance_units}
+            AND (l.user_balance_after-u.balance)*100000000 = {personal}
+            AND (l.team_balance_after-t.balance)*100000000 = {team}
+            AND (SELECT quota_used*100000000 FROM team_members
+                 WHERE team_id=t.id AND user_id=u.id AND deleted_at IS NULL)={team}
+            AND (SELECT coalesce(sum(actual_cost),0)*100000000={team}
+                 AND coalesce(sum(requests),0)={HTTP_SETTLED // 2 if spending else 0} FROM team_usage_daily
+                 WHERE team_id=t.id AND user_id=u.id)
+            AND (SELECT count(*) FROM team_wallet_ledger WHERE team_id=t.id)=1
+            AND (SELECT count(*) FROM api_keys WHERE team_id=t.id AND deleted_at IS NOT NULL)=1
+            FROM teams t JOIN users u ON u.id=t.owner_user_id
+            JOIN team_wallet_ledger l ON l.team_id=t.id WHERE t.id={team_id} AND l.ref_id='team-rehearsal'""")
+        require(valid == 't', 'team wallet, ledger or deleted key changed')
 
     def snapshot(self, account):
         return self.sql(f"""SELECT jsonb_build_object(
@@ -534,22 +934,28 @@ class Rehearsal:
                                   'expected_active': active, 'expected_slots': slots, 'expected_calls': calls}))
             time.sleep(.1)
 
-    def verify_stream_settlement(self, response, account, group, multiplier):
+    def verify_stream_settlement(self, response, account, group, multiplier, team_id=None):
         require(response['status'] == 200 and response['completed'] == 1 and response['deltas'] > 0
                 and response['errors'] == 0 and not response['cancelled'], 'mixed stream did not complete exactly once')
-        return self.verify_request_settlement(response['client_request_id'], account, group, multiplier)
+        return self.verify_request_settlement(response['client_request_id'], account, group, multiplier, team_id=team_id)
 
     def verify_request_settlement(self, request_id, account, group, multiplier, *, websocket=False,
-                                  input_tokens=16, output_tokens=4, usage_reported=True):
+                                  input_tokens=16, output_tokens=4, usage_reported=True, team_id=None):
         require(re.fullmatch(r'[A-Za-z0-9_-]{1,255}', request_id), 'invalid mixed-stream request identity')
         billing_id = request_id if websocket else 'client:' + request_id
+        owner = 'q.debited_user_id=u.user_id'
+        if team_id is not None:
+            require(type(team_id) is int and team_id > 0, 'invalid settlement team ID')
+            owner = f'q.debited_team_id={team_id} AND q.debited_user_id IS NULL AND k.team_id={team_id}'
         query = f"""SELECT jsonb_build_object('usage',count(*),'account',min(u.account_id),'group',min(u.group_id),
             'rate',min(u.rate_multiplier),'input_tokens',min(u.input_tokens),'output_tokens',min(u.output_tokens),
             'claims',(SELECT count(*) FROM usage_billing_dedup WHERE request_id='{billing_id}'),
             'quotes',(SELECT count(*) FROM usage_billing_quotes WHERE request_id='{billing_id}'),
             'canonical_matches',bool_and(q.canonical_actual_cost=u.actual_cost),
-            'debit_matches',bool_and(q.wallet_debit=u.actual_cost AND q.debited_user_id=u.user_id))
-            FROM usage_logs u LEFT JOIN usage_billing_quotes q
+            'debit_units',trunc(min(q.wallet_debit)*100000000),
+            'debit_matches',bool_and(q.wallet_debit=u.actual_cost AND {owner}))
+            FROM usage_logs u LEFT JOIN api_keys k ON k.id=u.api_key_id
+            LEFT JOIN usage_billing_quotes q
             ON q.request_id=u.request_id AND q.api_key_id=u.api_key_id WHERE u.request_id='{billing_id}'"""
         deadline = time.monotonic() + 15
         while True:
@@ -571,13 +977,26 @@ class Rehearsal:
                 'mixed stream billed usage differs from the actual current upstream turn')
         return observed
 
+    def verify_billing_counts(self, stage, settled=None):
+        history = self.result.get('historical_bill', {}).get('row_count')
+        require(type(history) is int, 'historical bill fixture was not recorded')
+        if settled is None:
+            settled = OVERLAP_SETTLED if getattr(self.args, 'overlap_requests', False) else 0
+            if self.result.get('team_overlap', {}).get('status') == 'passed':
+                settled += HTTP_SETTLED  # repeat the HTTP cases on two candidates
+        expected = {'usage': history + settled, 'claims': settled, 'quotes': settled}
+        actual = json.loads(self.sql("""SELECT jsonb_build_object(
+            'usage',(SELECT count(*) FROM usage_logs),
+            'claims',(SELECT count(*) FROM usage_billing_dedup),
+            'quotes',(SELECT count(*) FROM usage_billing_quotes))"""))
+        self.result.setdefault('billing_counts', {})[stage] = actual
+        require(actual == expected, f'{stage} billing count mismatch, expected {expected}, got {actual}')
+
     def exercise_websocket_overlap(self, peer, keys, accounts, groups, rates):
         proof = {'scope': 'native_responses_websocket_capacity_continuation_and_settlement',
                  'status': 'running', 'cases': [], 'shared_key_limit': 1}
         self.result['websocket_overlap'] = proof
-        row_counts = "SELECT jsonb_build_object('usage',(SELECT count(*) FROM usage_logs),'claims',(SELECT count(*) FROM usage_billing_dedup),'quotes',(SELECT count(*) FROM usage_billing_quotes))"
         try:
-            before_rows = json.loads(self.sql(row_counts))
             for index, (first, second) in enumerate(((peer, self.app), (self.app, peer))):
                 for holder_ws, contender_ws in ((True, True), (True, False), (False, True)):
                     before = self.wait_request_state(active=0, slots=0)['calls']
@@ -630,12 +1049,9 @@ class Rehearsal:
             proof.update(status='compatible', successful_turns=18, rejected_requests=6,
                          continuation_roundtrips=state['ws_continuations'], peak_physical_concurrency=state['peak'])
             require(state['ws_calls'] == 16 and state['ws_continuations'] == 6, 'native WS evidence missing or contaminated by HTTP fallback')
-            after_rows = json.loads(self.sql(row_counts))
-            require(all(after_rows[k] - before_rows[k] == 18 for k in before_rows),
-                    'mixed WS admission rejection or retry created extra billing rows')
+            self.verify_billing_counts('ws_admission', THROUGH_WS_SETTLED)
             proof['rejection_billing_rows'] = 0
             proof['cancellations'] = []
-            cancellation_rows = json.loads(self.sql(row_counts))
             for index, (first, second) in enumerate(((peer, self.app), (self.app, peer))):
                 for close_mode, usage_reported in (('normal', True), ('abort', True),
                                                    ('normal', False), ('abort', False)):
@@ -673,9 +1089,7 @@ class Rehearsal:
                             usage_reported=usage_reported)
                     attempt.update(status='compatible', recovery_unique_settlement=True)
                     attempt['partial_settlement' if usage_reported else 'unreported_usage_settlement'] = settlement
-            after_rows = json.loads(self.sql(row_counts))
-            require(all(after_rows[k] - cancellation_rows[k] == 12 for k in cancellation_rows),
-                    'native WS cancellation/recovery duplicated, invented or lost a usage/claim/quote')
+            self.verify_billing_counts('ws_cancellation', OVERLAP_SETTLED)
             require(state['ws_calls'] == 32 and state['ws_cancelled'] == 8,
                     'native WS cancellation fell back to HTTP or failed to terminate')
             proof.update(cancelled_turns=8, cancellation_recovery_turns=8, partial_usage_cancelled_turns=4,
@@ -686,6 +1100,105 @@ class Rehearsal:
                 if attempt['status'] == 'running':
                     attempt['status'] = 'failed'
             raise
+
+    def exercise_http_capacity(self, peer, keys, routes, overlap, team_id=None):
+        rejected_ids = []
+        pairs = ((peer, self.app), (self.app, peer))
+        directions = ('baseline_to_candidate', 'candidate_to_baseline')
+        prefix = 'mixed-'
+        if team_id is not None:
+            # Each candidate must serve both wallets. Never send team traffic to the baseline.
+            pairs = ((self.app, peer), (self.app, peer))
+            directions = ('team_to_personal', 'personal_to_team')
+            prefix = 'funding-'
+        owners = (team_id, None)
+        overlap['cancellations'] = []
+        for cancel in (False, True):
+            for index, (first, second) in enumerate(pairs):
+                case = prefix + ('cancel-' if cancel else 'held-') + str(index)
+                before = self.wait_request_state(active=0, slots=0)['calls']
+                self.fixture_api('/arm', {})
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(self.stream_request, first, keys[index], case, cancel=cancel)
+                    try:
+                        if cancel:
+                            # The client has disconnected but HTTP must still drain the real usage.
+                            response = pending.result(timeout=20)
+                            require(response['status'] == 200 and response['cancelled'] and response['completed'] == 0
+                                    and response['deltas'] > 0, 'mixed cancellation did not close an active stream')
+                        try:
+                            self.wait_request_state(active=1, slots=1, calls=before + 1)
+                        except RuntimeError:
+                            if pending.done():
+                                overlap['held_request_failure'] = pending.result()
+                            raise
+                        rejected = self.stream_request(second, keys[1-index], case + '-full')
+                        require(rejected['status'] == 503 and rejected['error_code'] == 'upstream_key_admission_unavailable',
+                                'mixed shared-key saturation did not return its local admission reason')
+                        rejected_ids.append(rejected['client_request_id'])
+                        self.wait_request_state(active=1, slots=1, calls=before + 1)
+                        if team_id is not None:
+                            leases = self.sql('SELECT team_id FROM team_request_leases')
+                            require(leases == (str(team_id) if index == 0 else ''),
+                                    'unexpected team lease after local rejection')
+                    finally:
+                        self.fixture_api('/release', {})
+                    response = pending.result(timeout=20)
+                self.wait_request_state(active=0, slots=0, calls=before + 1)
+                if cancel:
+                    held = self.verify_request_settlement(response['client_request_id'], *routes[index], team_id=owners[index])
+                else:
+                    held = self.verify_stream_settlement(response, *routes[index], team_id=owners[index])
+                recovered = self.stream_request(second, keys[1-index], case + '-recovery')
+                recovery = self.verify_stream_settlement(recovered, *routes[1-index], team_id=owners[1-index])
+                state = self.wait_request_state(active=0, slots=0, calls=before + 2)
+                require(state['peak'] == 1, 'mixed requests exceeded shared capacity')
+                result = {'direction': directions[index], 'rejected_status': rejected['status'],
+                          'rejected_physical_sends': 0, 'recovery_settlement': recovery}
+                if cancel:
+                    result.update(downstream_completed=False, held_until_upstream_terminal=True,
+                                  replayed=False, drained_settlement=held)
+                    overlap['cancellations'].append(result)
+                else:
+                    overlap['cases'].append(dict(result, held_settlement=held))
+        self.verify_rejections(rejected_ids)
+        overlap.update(peak_physical_concurrency=state['peak'], cancellation_released_after_terminal=True,
+                       rejection_billing_rows=0, successful_streams=6, drained_cancelled_calls=2,
+                       rejected_requests=len(rejected_ids))
+
+    def verify_rejections(self, rejected_ids):
+        for request_id in rejected_ids:
+            require(re.fullmatch(r'[A-Za-z0-9_-]{1,255}', request_id), 'invalid rejected-request identity')
+            billing = json.loads(self.sql(f"""SELECT jsonb_build_object(
+                'usage',(SELECT count(*) FROM usage_logs WHERE request_id='client:{request_id}'),
+                'claims',(SELECT count(*) FROM usage_billing_dedup WHERE request_id='client:{request_id}'),
+                'quotes',(SELECT count(*) FROM usage_billing_quotes WHERE request_id='client:{request_id}'))"""))
+            require(all(count == 0 for count in billing.values()), 'local admission rejection created usage or a charge')
+
+    def exercise_team_overlap(self, team_id, key, routes):
+        overlap = {'status': 'running', 'scope': 'candidate_pair_responses_http', 'cases': []}
+        self.result['team_overlap'] = overlap
+        peer = None
+        try:
+            self.start_app(Path(self.args.candidate).resolve(), 'candidate_team_requests', name='peer')
+            peer = self.result['stages'][-1]['container_id']
+            require(peer != self.app, 'team overlap needs independent candidates')
+            self.exercise_http_capacity(peer, (key, self.request_keys[1]), routes, overlap, team_id)
+            require(self.sql('SELECT count(*) FROM team_request_leases') == '0', 'team leases not drained')
+            team = personal = 0
+            for cases, field in ((overlap['cases'], 'held_settlement'), (overlap['cancellations'], 'drained_settlement')):
+                first, second = cases
+                team += first[field]['debit_units'] + second['recovery_settlement']['debit_units']
+                personal += first['recovery_settlement']['debit_units'] + second[field]['debit_units']
+            require(type(team) is int and type(personal) is int and team > 0 and personal > 0,
+                    'invalid team or personal debit')
+            self.verify_billing_counts('team_http', OVERLAP_SETTLED + HTTP_SETTLED)
+            overlap.update(status='passed', team_units=team, personal_units=personal)
+        finally:
+            if peer is not None:
+                self.stop_app(peer)
+            if overlap['status'] == 'running':
+                overlap['status'] = 'failed'
 
     def exercise_request_overlap(self, token):
         overlap = {'scope': 'responses_http_shared_key_capacity_cancellation_and_settlement', 'status': 'running',
@@ -715,81 +1228,22 @@ class Rehearsal:
                               'openai_apikey_responses_websockets_v2_mode': 'passthrough'},
                     'concurrency': 2, 'rate_multiplier': 1, 'group_ids': [group]}, token)['id']
                 key = self.api('POST', '/api/v1/keys', {'name': 'mixed-' + str(index), 'group_id': group}, token)['key']
-                accounts.append(account); groups.append(group); keys.append(key)
+                accounts.append(account)
+                groups.append(group)
+                keys.append(key)
             target = int(self.sql('SELECT COALESCE(MAX(id),0) FROM scheduler_outbox'))
             deadline = time.monotonic() + 30
             while int(self.docker('exec', self.redis, 'redis-cli', '--raw', 'GET',
                                   'sched:outbox:watermark').stdout.strip() or '0') < target:
                 require(time.monotonic() < deadline, 'mixed request account snapshot was not consumed')
                 time.sleep(.2)
-            rejected_ids = []
-            for index, (first, second) in enumerate(((peer, self.app), (self.app, peer))):
-                before = self.wait_request_state(active=0, slots=0)['calls']
-                self.fixture_api('/arm', {})
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    pending = pool.submit(self.stream_request, first, keys[index], 'mixed-held-' + str(index))
-                    try:
-                        try:
-                            self.wait_request_state(active=1, slots=1, calls=before + 1)
-                        except RuntimeError:
-                            if pending.done():
-                                overlap['held_request_failure'] = pending.result()
-                            raise
-                        rejected = self.stream_request(second, keys[1-index], 'mixed-full-' + str(index))
-                        require(rejected['status'] == 503 and rejected['error_code'] == 'upstream_key_admission_unavailable',
-                                'mixed shared-key saturation did not return its local admission reason')
-                        rejected_ids.append(rejected['client_request_id'])
-                        state = self.wait_request_state(active=1, slots=1, calls=before + 1)
-                        require(state['peak'] == 1, 'mixed version doubled shared upstream capacity')
-                    finally:
-                        self.fixture_api('/release', {})
-                    completed = pending.result(timeout=20)
-                settlement = self.verify_stream_settlement(completed, accounts[index], groups[index], rates[index])
-                self.wait_request_state(active=0, slots=0, calls=before + 1)
-                recovered = self.stream_request(second, keys[1-index], 'mixed-recovery-' + str(index))
-                recovery = self.verify_stream_settlement(recovered, accounts[1-index], groups[1-index], rates[1-index])
-                self.wait_request_state(active=0, slots=0, calls=before + 2)
-                overlap['cases'].append({'direction': 'baseline_to_candidate' if index == 0 else 'candidate_to_baseline',
-                    'rejected_status': rejected['status'], 'rejected_physical_sends': 0,
-                    'held_settlement': settlement, 'recovery_settlement': recovery})
-            overlap['cancellations'] = []
-            for index, (first, second) in enumerate(((peer, self.app), (self.app, peer))):
-                before = self.wait_request_state(active=0, slots=0)['calls']
-                self.fixture_api('/arm', {})
-                try:
-                    cancelled = self.stream_request(first, keys[index], 'mixed-cancel-' + str(index), cancel=True)
-                    require(cancelled['status'] == 200 and cancelled['cancelled'] and cancelled['completed'] == 0
-                            and cancelled['deltas'] > 0, 'mixed cancellation did not close an active stream')
-                    # HTTP deliberately drains upstream usage after downstream
-                    # cancellation. Keep capacity until that physical call ends.
-                    self.wait_request_state(active=1, slots=1, calls=before + 1)
-                    rejected = self.stream_request(second, keys[1-index], 'mixed-cancel-full-' + str(index))
-                    require(rejected['status'] == 503 and rejected['error_code'] == 'upstream_key_admission_unavailable',
-                            'mixed cancellation released capacity before the upstream ended')
-                    rejected_ids.append(rejected['client_request_id'])
-                    self.wait_request_state(active=1, slots=1, calls=before + 1)
-                finally:
-                    self.fixture_api('/release', {})
-                self.wait_request_state(active=0, slots=0, calls=before + 1)
-                drained = self.verify_request_settlement(cancelled['client_request_id'], accounts[index], groups[index], rates[index])
-                recovered = self.stream_request(second, keys[1-index], 'mixed-after-cancel-' + str(index))
-                settlement = self.verify_stream_settlement(recovered, accounts[1-index], groups[1-index], rates[1-index])
-                state = self.wait_request_state(active=0, slots=0, calls=before + 2)
-                overlap['cancellations'].append({'direction': 'baseline_to_candidate' if index == 0 else 'candidate_to_baseline',
-                    'downstream_completed': False, 'held_until_upstream_terminal': True, 'replayed': False,
-                    'drained_settlement': drained, 'recovery_settlement': settlement})
-            require(state['peak'] == 1, 'mixed cancellation/recovery exceeded shared capacity')
-            for request_id in rejected_ids:
-                require(re.fullmatch(r'[A-Za-z0-9_-]{1,255}', request_id), 'invalid rejected-request identity')
-                billing = json.loads(self.sql(f"""SELECT jsonb_build_object(
-                    'usage',(SELECT count(*) FROM usage_logs WHERE request_id='client:{request_id}'),
-                    'claims',(SELECT count(*) FROM usage_billing_dedup WHERE request_id='client:{request_id}'),
-                    'quotes',(SELECT count(*) FROM usage_billing_quotes WHERE request_id='client:{request_id}'))"""))
-                require(all(count == 0 for count in billing.values()), 'local admission rejection created usage or a charge')
-            overlap.update(status='compatible', peak_physical_concurrency=state['peak'],
-                           cancellation_released_after_terminal=True, rejection_billing_rows=0,
-                           successful_streams=6, drained_cancelled_calls=2, rejected_requests=len(rejected_ids))
+            self.verify_billing_counts('before_http', 0)
+            routes = list(zip(accounts, groups, rates))
+            self.exercise_http_capacity(peer, keys, routes, overlap)
+            self.verify_billing_counts('http', HTTP_SETTLED)
+            overlap['status'] = 'compatible'
             self.exercise_websocket_overlap(peer, keys, accounts, groups, rates)
+            return routes
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
             overlap['status'] = 'failed'
             raise
@@ -841,10 +1295,12 @@ class Rehearsal:
                 'historical bill fixture API key creation failed')
         user_id = int(self.sql(f'SELECT user_id FROM api_keys WHERE id={key_id}'))
         historical_request_id = 'r3-history-' + self.owner[:12]
+        cutoff = self.snapshot_until
+        bill_time = f"'{(cutoff - timedelta(hours=12)).isoformat()}'" if cutoff else "NOW()-INTERVAL '1 day'"
         usage_id = int(self.sql(f"""INSERT INTO usage_logs
           (user_id,api_key_id,account_id,group_id,request_id,model,input_tokens,output_tokens,total_cost,actual_cost,created_at)
           VALUES({user_id},{key_id},{account},{group_id},'{historical_request_id}',
-                 'r3-history-model',123,45,2.5,1.25,NOW()-INTERVAL '1 day') RETURNING id"""))
+                 'r3-history-model',123,45,2.5,1.25,{bill_time}) RETURNING id"""))
         historical_bill = {
             'request_id': historical_request_id,
             'snapshot': {
@@ -863,12 +1319,36 @@ class Rehearsal:
             historical_bill['visible_stages'].append(stage)
 
         verify_historical_bill('baseline', token)
+        check_announcements = getattr(self.args, 'announcement_rollback', False)
+        if check_announcements:
+            notices = '/api/v1/admin/announcements'
+            notice = dict(title='Legacy notice', content='Maintenance', status='active', notify_mode='silent')
+            notice_id = self.api('POST', notices, notice, token)['id']
+            notice_path = f'{notices}/{notice_id}'
         before, original = self.migrations(), self.snapshot(account)
+        if getattr(self.args, 'mixed_v2255_history', False):
+            before = self.seed_mixed_history(before)
         self.result['before_migrations'] = len(before)
         self.stop_app()
         token = self.start_app(Path(self.args.candidate).resolve(), 'candidate')
         verify_historical_bill('candidate_upgrade', token)
         after = self.migrations()
+        if check_announcements:
+            migration = '433_announcement_show_in_header.sql'
+            require(migration in after and migration not in before, 'expected migration 433 during upgrade')
+            original_notice = self.api('GET', notice_path, token=token)
+            require(original_notice.get('show_in_header') is False, 'legacy notice unexpectedly opted in')
+            version = original_notice['updated_at']
+            self.api('PUT', notice_path, {'show_in_header': True, 'expected_updated_at': version}, token)
+            self.api('PUT', notice_path, {'show_in_header': False, 'expected_updated_at': version}, token,
+                     expected_status=409)
+            condition = {'type': 'user', 'operator': 'in', 'user_ids': [user_id + 1]}
+            excluded = dict(notice, title='Other audience', show_in_header=True,
+                            targeting={'any_of': [{'all_of': [condition]}]})
+            hidden = self.api('POST', notices, excluded, token)
+            require(hidden.get('show_in_header') is True, 'targeted notice not opted in')
+            self.verify_announcement(token, notice_id, hidden['id'], notice['title'], enabled=True, read=False)
+            self.api('POST', f'/api/v1/announcements/{notice_id}/read', {}, token)
         require(all(after.get(name) == digest for name, digest in before.items()), 'existing migration checksum changed')
         require(self.snapshot(account) == original, 'upgrade changed fixture credentials, pricing or monitor')
         current = self.api('GET', config_path, token=token)
@@ -881,27 +1361,90 @@ class Rehearsal:
         if getattr(self.args, 'overlap_config', False):
             self.exercise_config_overlap(config_path, account, original, baseline_fields, token)
             self.api('PUT', config_path, current, token)
-        if getattr(self.args, 'overlap_requests', False):
-            self.exercise_request_overlap(token)
+        routes = self.exercise_request_overlap(token) if getattr(self.args, 'overlap_requests', False) else None
         require(current['target_tps'] == 47, 'legacy-shaped save erased the new TPS target')
         require(current['preserve_session_affinity'] and not current['enabled'], 'legacy-shaped save changed policy')
         self.result.update(after_migrations=len(after), old_checksums_preserved=True,
                            fixture_preserved=True, legacy_client_save_preserved_tps=True)
+        legacy_funding = '416_company_teams.sql' in after and '416_company_teams.sql' not in before
+        if legacy_funding:
+            team_id, deposit, balance_units = self.exercise_team_keys(token, group_id, key_id, routes)
+            self.verify_team_wallet(team_id, balance_units)
+        app_rollback = getattr(self.args, 'app_rollback', False)
+        if app_rollback:
+            require('421_oauth_apps.sql' in after, 'application rollback requires migration 421')
+            identity, access = self.exercise_app_rollback(token, user_id, routes[0][1])
+            self.verify_retired_app(identity)
+        self.verify_billing_counts('candidate_upgrade')
+        self.verify_workbench('candidate_upgrade', token)
         self.stop_app()
+        video = '423_video_precharges.sql' in after and '423_video_precharges.sql' not in before
+        if video:
+            terminal_records = self.exercise_video_rollback(user_id, key_id, account, group_id)
+        elif legacy_funding or app_rollback:
+            self.require_drained()
         token = self.start_app(self.baseline, 'rollback')
         verify_historical_bill('rollback', token)
+        if check_announcements:
+            old_edit = 'Edited on rollback'
+            self.api('PUT', notice_path, {'title': old_edit}, token)
+        self.verify_billing_counts('rollback')
         self.api('PUT', f'/api/v1/admin/accounts/{account}', {'name': 'upgrade-fixture-rollback'}, token)
         require(self.snapshot(account) == original, 'rollback account edit changed retained fields')
         require(self.migrations() == after, 'rollback rewrote the migrated schema history')
+        if legacy_funding:
+            self.verify_team_wallet(team_id, balance_units)
+            self.api('PUT', f'/api/v1/keys/{key_id}', {'name': 'rolled-back'}, token)
+        if app_rollback:
+            self.verify_retired_app(identity)
+        if video:
+            require(self.video_snapshot() == terminal_records, 'rollback changed terminal video records')
         self.result['rollback_read_write'] = True
         self.stop_app()
         token = self.start_app(Path(self.args.candidate).resolve(), 'candidate_again')
         verify_historical_bill('candidate_reupgrade', token)
+        if check_announcements:
+            self.verify_announcement(token, notice_id, hidden['id'], old_edit, enabled=True, read=True)
+            self.api('PUT', notice_path, {'show_in_header': False}, token)
+            self.verify_announcement(token, notice_id, hidden['id'], old_edit, enabled=False, read=True)
+            self.result['announcement_rollback'] = dict(passed=True, old_edit_preserved=True, stale_edit_rejected=True,
+                                                        read_preserved=True, other_audience_hidden=True)
+        self.verify_billing_counts('candidate_reupgrade')
+        self.verify_workbench('candidate_reupgrade', token)
         final = self.api('GET', config_path, token=token)
         require(final['target_tps'] == 47 and final['preserve_session_affinity'] and not final['enabled'],
                 're-upgrade lost saved policy')
         require(self.migrations() == after and self.snapshot(account) == original, 're-upgrade was not idempotent')
+        if legacy_funding:
+            personal = self.api('GET', f'/api/v1/keys/{key_id}', token=token)
+            require(personal.get('name') == 'rolled-back', 'legacy personal key edit was lost')
+            self.sql("UPDATE settings SET value='true' WHERE key='teams_enabled'")
+            base = f'/api/v1/teams/{team_id}'
+            require(self.api('GET', base + '/api-keys', token=token)['total'] == 0, 'deleted team key returned')
+            replay = self.api('POST', base + '/wallet/deposit', deposit, token)
+            require(replay.get('idempotent_replay') is True, 'team deposit was not replayed')
+            self.verify_team_wallet(team_id, balance_units)
+            self.sql("UPDATE settings SET value='false' WHERE key='teams_enabled'")
+        if legacy_funding or app_rollback or video:
+            self.require_drained()
+        if video:
+            require(self.video_snapshot() == terminal_records, 're-upgrade changed terminal video records')
+            self.result['video_rollback'].update(passed=True, terminal_records=2)
+        if legacy_funding:
+            self.result['team_rollback'].update(passed=True, ledger_entries=1, deposit_replay=True, funds_conserved=True)
+        if app_rollback:
+            self.verify_retired_app(identity)
+            self.api('GET', '/api/v1/app-oauth/me', token=access, expected_status=403, expected_reason='app_disabled')
+            self.result['app_rollback'].update(passed=True, retired_history_preserved=True, reupgrade_status=403,
+                                               reupgrade_reason='app_disabled')
         self.result['reupgrade_idempotent'] = True
+        if getattr(self.args, 'admin_restart', False):
+            self.stop_app(restart_token=token)
+            token = self.start_app(Path(self.args.candidate).resolve(), 'admin_restart')
+            require(self.migrations() == after and self.snapshot(account) == original,
+                    'admin restart changed migrations or account settings')
+            self.verify_billing_counts('admin_restart')
+            self.result['admin_restart'] = dict(passed=True, exit_code=0, drain_completed=True)
         key_id, credential = self.exercise_shared_state(account, original, token)
         self.exercise_l1_invalidation(key_id, credential, account, original)
         historical_bill = self.result.get('historical_bill', {})
@@ -932,40 +1475,40 @@ class Rehearsal:
         group = self.api('POST', '/api/v1/admin/groups', {
             'name': 'mixed-state-fixture', 'platform': 'openai',
             'rate_multiplier': 1, 'is_exclusive': False, 'subscription_type': 'standard'},
-            candidate_token, container=candidate)
+            candidate_token, app=candidate)
         group_id = group.get('id')
         require(type(group_id) is int and group_id > 0, 'fixture group creation did not return a usable group')
         key = self.api('POST', '/api/v1/keys', {
             'name': 'mixed-state-fixture', 'group_id': group_id, 'concurrency_limit': 3},
-                       candidate_token, container=candidate)
+                       candidate_token, app=candidate)
         key_id, credential = key.get('id'), key.get('key')
         require(isinstance(key_id, int) and key_id > 0 and isinstance(credential, str) and bool(credential),
                 'fixture API key creation did not return a usable key')
         cache_key = 'apikey:auth:' + hashlib.sha256(credential.encode()).hexdigest()
         self.api('PUT', f'/api/v1/admin/api-keys/{key_id}',
-                 {'context_token_limit': 1234, 'allow_long_context': False}, candidate_token, container=candidate)
+                 {'context_token_limit': 1234, 'allow_long_context': False}, candidate_token, app=candidate)
         with ThreadPoolExecutor(max_workers=2) as executor:
             for index, ceiling in enumerate((2345, 3456, 4567), start=1):
                 writes = [
                     executor.submit(self.api, 'PUT', f'/api/v1/keys/{key_id}',
-                                    {'name': f'legacy-write-{index}'}, legacy_token, container=legacy),
+                                    {'name': f'legacy-write-{index}'}, legacy_token, app=legacy),
                     executor.submit(self.api, 'PUT', f'/api/v1/admin/api-keys/{key_id}',
-                                    {'context_token_limit': ceiling}, candidate_token, container=candidate),
+                                    {'context_token_limit': ceiling}, candidate_token, app=candidate),
                 ]
                 for write in writes:
                     write.result()
                 edited_account = self.api('PUT', f'/api/v1/admin/accounts/{account}',
-                                          {'name': f'mixed-account-{index}'}, legacy_token, container=legacy)
+                                          {'name': f'mixed-account-{index}'}, legacy_token, app=legacy)
                 require(edited_account.get('name') == f'mixed-account-{index}', 'mixed legacy account save was lost')
                 require(self.snapshot(account) == original, 'mixed legacy save changed account or monitor fields')
-                state = self.api('GET', f'/api/v1/keys/{key_id}', token=candidate_token, container=candidate)
+                state = self.api('GET', f'/api/v1/keys/{key_id}', token=candidate_token, app=candidate)
                 require(state.get('name') == f'legacy-write-{index}', 'mixed legacy key save was lost')
                 require(state.get('context_token_limit') == ceiling and state.get('allow_long_context') is False,
                         'mixed key save erased the candidate policy')
                 require(state.get('concurrency_limit') == 3, 'mixed key save erased its concurrency limit')
                 versions = []
                 for node in (legacy, candidate, legacy, candidate):
-                    self.api('GET', '/v1/usage', token=credential, container=node)
+                    self.api('GET', '/v1/usage', token=credential, app=node)
                     cached = self.docker('exec', self.redis, 'redis-cli', '--raw', 'GET', cache_key).stdout
                     snapshot = json.loads(cached).get('snapshot', {})
                     version = snapshot.get('version')
@@ -981,16 +1524,14 @@ class Rehearsal:
                                         'old_snapshot_reloaded': versions[0] != versions[1]})
         require(self.migrations() == migrations and self.snapshot(account) == original,
                 'mixed writers changed protected state or migration history')
-        expected_usage_rows = self.result.get('historical_bill', {}).get('row_count')
-        require(isinstance(expected_usage_rows, int), 'historical bill fixture was not recorded')
-        require(int(self.sql('SELECT count(*) FROM usage_logs')) == expected_usage_rows,
-                'read-only probes changed the historical billing row count')
+        self.verify_billing_counts('mixed_shared_state')
         probe.update(passed=True, generation_requests=0)
         return key_id, credential
 
     def exercise_l1_invalidation(self, key_id, credential, account, original):
         candidate = self.result['mixed_shared_state']['candidate_container_id']
         self.stop_app(self.result['mixed_shared_state']['legacy_container_id'])
+        refund = self.stage_video_refund(key_id, account) if getattr(self.args, 'video_recovery', False) else None
         self.stop_app(candidate)
         candidate_token = self.start_app(Path(self.args.candidate).resolve(), 'mixed_l1_candidate', l1_enabled=True)
         candidate = self.app
@@ -1003,14 +1544,14 @@ class Rehearsal:
                  'peer_kind': self.args.l1_peer}
         self.result['mixed_l1_invalidation'] = probe
         for node in nodes:
-            self.api('GET', '/v1/usage', token=credential, container=node)
+            self.api('GET', '/v1/usage', token=credential, app=node)
         # Ristretto admits writes asynchronously. Evict only this fixture's L2
         # entry, then require both warmed nodes to serve without repopulating it.
         time.sleep(0.1)
         cache_key = 'apikey:auth:' + hashlib.sha256(credential.encode()).hexdigest()
         self.docker('exec', self.redis, 'redis-cli', 'DEL', cache_key)
         for node in nodes:
-            self.api('GET', '/v1/usage', token=credential, container=node)
+            self.api('GET', '/v1/usage', token=credential, app=node)
         exists = self.docker('exec', self.redis, 'redis-cli', 'EXISTS', cache_key).stdout.strip()
         require(exists == '0', 'warmed nodes did not reuse their process-local authentication cache')
         probe['l1_reuse_observed'] = True
@@ -1023,7 +1564,7 @@ class Rehearsal:
                 while True:
                     count += 1
                     try:
-                        self.api('GET', '/v1/usage', token=credential, container=node, expected_status=expected)
+                        self.api('GET', '/v1/usage', token=credential, app=node, expected_status=expected)
                         break
                     except RuntimeError as error:
                         if str(error) != f'local API GET /v1/usage: HTTP {stale}' or time.monotonic() - started >= 3:
@@ -1033,21 +1574,25 @@ class Rehearsal:
             return {'expected_status': expected, 'attempts': attempts,
                     'seconds': round(time.monotonic() - started, 3)}
 
-        self.api('PUT', f'/api/v1/keys/{key_id}', {'status': 'inactive'}, peer_token, container=peer)
+        self.api('PUT', f'/api/v1/keys/{key_id}', {'status': 'inactive'}, peer_token, app=peer)
         probe['transitions'].append(observe(401, 200))
-        self.api('PUT', f'/api/v1/keys/{key_id}', {'status': 'active'}, candidate_token, container=candidate)
+        self.api('PUT', f'/api/v1/keys/{key_id}', {'status': 'active'}, candidate_token, app=candidate)
         probe['transitions'].append(observe(200, 401))
         self.exercise_missed_invalidation(key_id, credential, nodes, (peer_token, candidate_token), observe)
-        state = self.api('GET', f'/api/v1/keys/{key_id}', token=candidate_token, container=candidate)
+        state = self.api('GET', f'/api/v1/keys/{key_id}', token=candidate_token, app=candidate)
         require(state.get('status') == 'active' and state.get('context_token_limit') == 4567
                 and state.get('allow_long_context') is False and state.get('concurrency_limit') == 3,
                 'L1 invalidation or recovery changed the key policy')
         require(self.migrations() == migrations and self.snapshot(account) == original,
                 'L1 invalidation or recovery changed protected state')
-        expected_usage_rows = self.result.get('historical_bill', {}).get('row_count')
-        require(isinstance(expected_usage_rows, int), 'historical bill fixture was not recorded')
-        require(int(self.sql('SELECT count(*) FROM usage_logs')) == expected_usage_rows,
-                'L1 probes changed the historical billing row count')
+        self.verify_billing_counts('mixed_l1_invalidation')
+        if refund:
+            require(len(set(nodes)) == 2 and self.result['mixed_shared_state']['candidate_container_id'] not in nodes,
+                    'expected two replacement containers')
+            running = self.docker('inspect', '--format', '{{.State.Running}}', *nodes).stdout.splitlines()
+            require(running == ['true', 'true'], 'both replacement workers must be running')
+            self.resume_video_refund(*refund)
+            self.result['video_recovery']['replacement_nodes'] = len(nodes)
         probe.update(passed=True, generation_requests=0)
 
     def exercise_missed_invalidation(self, key_id, credential, nodes, tokens, observe):
@@ -1072,7 +1617,7 @@ class Rehearsal:
             current = {'writer': label, 'permissions_restored': False}
             result['rounds'].append(current)
             for node in nodes:
-                self.api('GET', '/v1/usage', token=credential, container=node)
+                self.api('GET', '/v1/usage', token=credential, app=node)
             time.sleep(0.1)
             # Restrict only this disposable Redis. GET/DEL/PUBLISH and the DB
             # remain available, while resubscription is impossible during the save.
@@ -1081,7 +1626,7 @@ class Rehearsal:
                 killed = self.docker('exec', self.redis, 'redis-cli', 'CLIENT', 'KILL', 'TYPE', 'pubsub')
                 require(int(killed.stdout.strip()) >= len(nodes), 'fixture pubsub connections were not interrupted')
                 require(subscribers() == 0, 'fixture subscriptions survived the interruption')
-                self.api('PUT', f'/api/v1/keys/{key_id}', {'status': 'inactive'}, tokens[index], container=nodes[index])
+                self.api('PUT', f'/api/v1/keys/{key_id}', {'status': 'inactive'}, tokens[index], app=nodes[index])
                 require(subscribers() == 0, 'the invalidation was not published during the subscription gap')
                 current['subscribers_at_save'] = 0
             finally:
@@ -1097,7 +1642,7 @@ class Rehearsal:
                 time.sleep(0.1)
             revoked = observe(401, 200)
             other = 1 - index
-            self.api('PUT', f'/api/v1/keys/{key_id}', {'status': 'active'}, tokens[other], container=nodes[other])
+            self.api('PUT', f'/api/v1/keys/{key_id}', {'status': 'active'}, tokens[other], app=nodes[other])
             restored = observe(200, 401)
             current.update(revoked=revoked, restored=restored)
         result['passed'] = True
@@ -1109,34 +1654,52 @@ def local_rehearse(args, verify, sha256):
     metadata = json.loads((baseline / 'release-manifest.json').read_text(encoding='utf-8'))
     require(metadata['repository'] == 'a5116107/ransub2api', 'unexpected baseline repository')
     require(metadata.get('simple') is True, 'baseline rehearsal expects the Linux amd64 release')
+    if getattr(args, 'mixed_v2255_history', False):
+        require(metadata['version'] == '2.25.5-ransub.9' and
+                metadata['sha'] == '6a1a140fa5955af33152b49bc23098a821eeae2d',
+                'mixed history requires the 2.25.5-ransub.9 release')
     verify(argparse.Namespace(input=str(baseline / 'input'), version=metadata['version'],
                               sha=metadata['sha'], simple=True))
     run = Rehearsal(args)
+    output = Path(args.output)
+    destination = output.resolve()
+    require(output.parent.is_dir() and not destination.is_relative_to(baseline)
+            and destination not in (run.baseline, Path(args.candidate).resolve()), 'invalid rehearsal output location')
     try:
-        run.preflight()
-        run.baseline.parent.mkdir(parents=True, exist_ok=True)
-        archive = baseline / 'input' / f"sub2api_{metadata['version']}_linux_amd64.tar.gz"
-        with tarfile.open(archive, 'r:gz') as source:
-            members = [m for m in source.getmembers() if m.name in ('sub2api', './sub2api')]
-            require(len(members) == 1 and members[0].isfile(), 'baseline must contain one regular binary')
-            with source.extractfile(members[0]) as binary, run.baseline.open('xb') as dest:
-                run.baseline_owned = True
-                while data := binary.read(1024 * 1024):
-                    dest.write(data)
-        run.baseline.chmod(0o755)
-        require('commit: ' + metadata['sha'] in run.version(run.baseline), 'baseline binary source mismatch')
-        require('commit: ' + args.candidate_sha in run.version(Path(args.candidate).resolve()), 'candidate binary source mismatch')
-        run.result.update(baseline_source=metadata['sha'], baseline_version=metadata['version'],
-                          baseline_binary_sha256=sha256(run.baseline), candidate_binary_sha256=sha256(Path(args.candidate)))
-        run.exercise()
-    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
-        run.result.update(passed=False, error=str(error))
-    finally:
-        run.cleanup()
-        if run.baseline_owned and run.baseline.exists() and all(x['removed'] for x in run.result['cleanup']):
-            run.baseline.unlink()
-        if any(not x['removed'] for x in run.result['cleanup']):
-            run.result['passed'] = False
-        Path(args.output).write_text(json.dumps(run.result, indent=2) + '\n', encoding='utf-8')
+        evidence = output.open('x', encoding='utf-8')
+    except OSError as error:
+        raise RuntimeError('rehearsal output must be a new writable file') from error
+    with evidence:
+        try:
+            run.preflight()
+            run.baseline.parent.mkdir(parents=True, exist_ok=True)
+            archive = baseline / 'input' / f"sub2api_{metadata['version']}_linux_amd64.tar.gz"
+            with tarfile.open(archive, 'r:gz') as source:
+                members = [m for m in source.getmembers() if m.name in ('sub2api', './sub2api')]
+                require(len(members) == 1 and members[0].isfile(), 'baseline must contain one regular binary')
+                with source.extractfile(members[0]) as binary, run.baseline.open('xb') as dest:
+                    run.baseline_owned = True
+                    while data := binary.read(1024 * 1024):
+                        dest.write(data)
+            run.baseline.chmod(0o755)
+            for name, binary, sha in (('baseline', run.baseline, metadata['sha']),
+                                      ('candidate', Path(args.candidate).resolve(), args.candidate_sha)):
+                commits = re.findall(r'\bcommit: *([^,\s)]*)', run.version(binary))
+                require(re.fullmatch(r'[0-9a-f]{40}', sha) and commits == [sha], f'{name} binary source mismatch')
+            run.result.update(baseline_source=metadata['sha'], baseline_version=metadata['version'],
+                              baseline_binary_sha256=sha256(run.baseline), candidate_binary_sha256=sha256(Path(args.candidate)))
+            run.exercise()
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+            run.result.update(passed=False, error=str(error))
+        finally:
+            run.cleanup()
+            if any(not x['removed'] for x in run.result['cleanup']):
+                run.result['passed'] = False
+            elif run.baseline_owned:
+                try:
+                    run.baseline.unlink(missing_ok=True)
+                except OSError:
+                    run.result.update(passed=False, cleanup_error='could not remove extracted baseline')
+            evidence.write(json.dumps(run.result, indent=2) + '\n')
     print(json.dumps(run.result))
     require(run.result['passed'], 'local rehearsal failed; inspect the result for the remaining observation')

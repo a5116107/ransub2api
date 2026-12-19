@@ -49,12 +49,9 @@ func (s *GatewayService) withGatewayProfitControlGate(ctx context.Context, group
 		}
 	}
 
-	downstream := billingGroup.RateMultiplier
 	userID, _ := ctx.Value(ctxkey.UserID).(int64)
-	if userID > 0 {
-		downstream = s.ResolveUserGroupRateMultiplier(ctx, userID, billingGroup.ID, billingGroup.RateMultiplier)
-	}
-	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: downstream}
+	base, downstream := gatewaySaleProfitBasis(ctx, userID, billingGroup, s.ResolveUserGroupRateMultiplier)
+	userRate := requestUserGroupRate{userID: userID, groupID: billingGroup.ID, multiplier: base}
 	downstream *= billingGroup.PeakMultiplierAt(pricingAt)
 	threshold := clampProfitControlThreshold(downstream * (1 - group.ProfitMinMargin - group.ProfitSafetyBuffer))
 

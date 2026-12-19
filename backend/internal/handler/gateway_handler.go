@@ -1286,6 +1286,12 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		return
 	}
 
+	if apiKey != nil {
+		if models := h.gatewayService.ScopedModelListing(c.Request.Context(), apiKey.Group, platform, ""); models != nil {
+			writeModelsList(c, platform, models)
+			return
+		}
+	}
 	if platform == service.PlatformComposite {
 		availableModels := h.compositeAvailableModels(c.Request.Context(), groupID, "")
 		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
@@ -1401,6 +1407,9 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 	platform := strings.TrimSpace(platformOverride)
 	if platform == "" {
 		platform = group.Platform
+	}
+	if models := h.gatewayService.ScopedModelListing(ctx, group, platform, service.CompositeRouteEndpointResponses); models != nil {
+		return models
 	}
 	if platform == service.PlatformComposite {
 		availableModels := h.compositeAvailableModels(ctx, groupID, service.CompositeRouteEndpointResponses)
@@ -1988,6 +1997,11 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 	if service.IsOpenAISilentRefusalErrorBody(responseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage(), streamStarted)
+		return
+	}
+
+	if recordEmptyUpstreamPool(c, failoverErr) {
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", emptyUpstreamPoolMessage, streamStarted)
 		return
 	}
 
@@ -2589,6 +2603,12 @@ func extractQuotaResetSeconds(err error) int {
 }
 
 func billingErrorDetails(err error) (status int, code, message string, retryAfter int) {
+	switch {
+	case errors.Is(err, service.ErrTeamFundingUnavailable), errors.Is(err, service.ErrGatewaySaleUnavailable):
+		return http.StatusServiceUnavailable, "billing_service_error", pkgerrors.Message(err), 0
+	case errors.Is(err, service.ErrTeamFundingBudget), errors.Is(err, service.ErrAPIKeyQuotaExhausted):
+		return http.StatusTooManyRequests, "rate_limit_exceeded", pkgerrors.Message(err), 0
+	}
 	if errors.Is(err, service.ErrBillingServiceUnavailable) {
 		msg := pkgerrors.Message(err)
 		if msg == "" {
@@ -2660,6 +2680,10 @@ func (h *GatewayHandler) maybeLogCompatibilityFallbackMetrics(reqLog *zap.Logger
 
 func (h *GatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
 	if task == nil {
+		return
+	}
+	if service.HandOffTeamUsageFunding(parent) {
+		h.submitMandatoryUsageRecordTask(parent, task)
 		return
 	}
 	task, abandon := wrapUsageRecordTaskContext(parent, task)

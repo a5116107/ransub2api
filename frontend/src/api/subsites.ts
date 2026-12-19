@@ -1,0 +1,84 @@
+import { apiClient } from './client'
+import { readLedger } from './ledger'
+import type { AgentGroupRate, AgentLedgerTotals, AgentUsageSettlement } from '@/types'
+
+interface Brand {
+  site_name: string
+  site_subtitle: string
+  logo_url: string
+  contact_url: string
+  footer_text: string
+}
+export interface Subsite extends Brand {
+  id: number
+  owner_user_id: number
+  status: 'pending' | 'active' | 'suspended' | 'closed'
+}
+export interface SubsiteDomain {
+  id: number
+  subsite_id: number
+  domain: string
+  status: 'pending' | 'verified' | 'active' | 'revoked'
+}
+export interface SubsiteGroup extends AgentGroupRate {
+  display_name: string
+}
+export interface SubsiteCustomer {
+  id: number
+  username: string
+  email: string
+  status: string
+  balance: string
+}
+export interface SubsiteLedger {
+  totals: AgentLedgerTotals
+  entries: AgentUsageSettlement[]
+}
+
+export async function saveSiteGroup(path: string, { group_id, display_name, enabled, purchase_multiplier, sell_multiplier }: SubsiteGroup) {
+  return (await apiClient.put<{ updated: boolean }>(path, {
+    group_id, display_name, enabled, purchase_multiplier, sell_multiplier,
+  })).data
+}
+
+const root = '/my-sites'
+export const customerPageSize = 50
+export const subsitesAPI = {
+  async list() {
+    return (await apiClient.get<Subsite[]>(root)).data
+  },
+  async create(site_name: string) {
+    return (await apiClient.post<Subsite>(root, { site_name })).data
+  },
+  async detail(id: number) {
+    return (await apiClient.get<Subsite>(`${root}/${id}`)).data
+  },
+  async brand(id: number, { site_name, site_subtitle, logo_url, contact_url, footer_text }: Brand) {
+    return (await apiClient.put<{ updated: boolean }>(`${root}/${id}/brand`, {
+      site_name, site_subtitle, logo_url, contact_url, footer_text,
+    })).data
+  },
+  async domains(id: number) {
+    return (await apiClient.get<SubsiteDomain[]>(`${root}/${id}/domains`)).data
+  },
+  async addDomain(id: number, domain: string) {
+    return (await apiClient.post<SubsiteDomain & { verification_token: string }>(`${root}/${id}/domains`, { domain })).data
+  },
+  async verify(id: number, domainId: number) {
+    return (await apiClient.post<{ verified: boolean }>(`${root}/${id}/domains/${domainId}/verify`)).data
+  },
+  async groups(id: number) {
+    return (await apiClient.get<SubsiteGroup[]>(`${root}/${id}/groups`)).data
+  },
+  saveGroup(id: number, group: SubsiteGroup) {
+    return saveSiteGroup(`${root}/${id}/groups`, group)
+  },
+  async customers(id: number, page: number) {
+    return (await apiClient.get<SubsiteCustomer[]>(`${root}/${id}/customers`, {
+      params: { page, page_size: customerPageSize }, transformResponse: readLedger,
+    })).data
+  },
+  async ledger(id: number) {
+    return (await apiClient.get<SubsiteLedger>(`${root}/${id}/ledger`, { transformResponse: readLedger })).data
+  },
+}

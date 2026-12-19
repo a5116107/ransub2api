@@ -230,6 +230,63 @@ func (s *GatewayService) isThinkingBlockSignatureError(respBody []byte) bool {
 	return false
 }
 
+// IsUpstreamPoolExhausted recognizes the relay's explicit empty-pool 400.
+// Inspect the first error message only. A request echoed elsewhere in a JSON
+// response must not turn an input error into a retry on a different account.
+func IsUpstreamPoolExhausted(status int, body []byte) bool {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return false
+	}
+	message := string(body)
+	if body[0] == '{' {
+		if !gjson.ValidBytes(body) || isAnthropicCompatSafetyRejection(body) || IsUpstreamContextRejection(status, body) {
+			return false
+		}
+		for _, path := range []string{"error.message", "response.error.message", "message"} {
+			field := gjson.GetBytes(body, path)
+			if field.Exists() {
+				if field.Type != gjson.String {
+					return false
+				}
+				message = field.Str
+				break
+			}
+		}
+	}
+	prefix, _, _ := strings.Cut(message, ":")
+	return strings.EqualFold(strings.TrimSpace(prefix), "No available accounts")
+}
+
+// Both Anthropic compatibility routes apply the same account policy before
+// committing their protocol-specific response.
+func (s *GatewayService) anthropicCompatHTTPFailover(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, body []byte, message, model string) *UpstreamFailoverError {
+	disabled := s.rateLimitService != nil && s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, model)
+	emptyPool := IsUpstreamPoolExhausted(resp.StatusCode, body)
+	if !disabled && !emptyPool && !s.shouldFailoverUpstreamError(resp.StatusCode) {
+		return nil
+	}
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+		ProxyID:            opsUpstreamProxyID(account),
+		ProxyName:          opsUpstreamProxyName(account),
+		Platform:           account.Platform,
+		AccountID:          account.ID,
+		AccountName:        account.Name,
+		UpstreamStatusCode: resp.StatusCode,
+		UpstreamRequestID:  resp.Header.Get("x-request-id"),
+		Kind:               "failover",
+		Message:            message,
+	})
+	return &UpstreamFailoverError{
+		StatusCode:             resp.StatusCode,
+		ResponseBody:           body,
+		RetryableOnSameAccount: !disabled && !emptyPool && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode),
+	}
+}
+
 func (s *GatewayService) shouldFailoverOn400(respBody []byte) bool {
 	// 只对"可能是兼容性差异导致"的 400 允许切换，避免无意义重试。
 	// 默认保守：无法识别则不切换。
@@ -527,7 +584,7 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, body)
 		}
 	}
-	if shouldDisable {
+	if shouldDisable || (readErr == nil && IsUpstreamPoolExhausted(resp.StatusCode, body)) {
 		return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: body}
 	}
 
@@ -788,7 +845,7 @@ func (u *ClaudeUsage) hasObservedTokens() bool {
 	if u == nil {
 		return false
 	}
-	return u.InputTokens > 0 || u.OutputTokens > 0 ||
+	return u.compaction != nil || u.InputTokens > 0 || u.OutputTokens > 0 ||
 		u.CacheCreationInputTokens > 0 || u.CacheReadInputTokens > 0 ||
 		u.CacheCreation5mTokens > 0 || u.CacheCreation1hTokens > 0 ||
 		u.ImageOutputTokens > 0
@@ -1066,7 +1123,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			return []string{strings.Join(lines, "\n") + "\n\n"}, "", nil, nil
 		}
 		if known {
-			status.observe(&decoded, dataLine)
+			status.observe(&decoded, dataLine, usage)
 			if decoded.Type == "error" {
 				return nil, dataLine, nil, &sseStreamErrorEventError{RawData: dataLine}
 			}
@@ -1455,6 +1512,9 @@ func (s *GatewayService) parseSSEUsage(data string, usage *ClaudeUsage) {
 		return
 	}
 
+	if event["type"] == "message_delta" {
+		usage.observeCompactionUsage(gjson.Get(data, "usage"), []byte(data))
+	}
 	if patch := s.extractSSEUsagePatch(event); patch != nil {
 		mergeSSEUsagePatch(usage, patch)
 	}
@@ -1731,8 +1791,10 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 		return nil, fmt.Errorf("parse response: %w", err)
 	}
 
-	mergeRawAnthropicCacheCreationUsage(gjson.GetBytes(body, "usage"), &response.Usage)
-	normalizeAnthropicCompatiblePromptUsage(gjson.GetBytes(body, "usage"), &response.Usage)
+	usageNode := gjson.GetBytes(body, "usage")
+	response.Usage.observeCompactionUsage(usageNode, body)
+	mergeRawAnthropicCacheCreationUsage(usageNode, &response.Usage)
+	normalizeAnthropicCompatiblePromptUsage(usageNode, &response.Usage)
 
 	// 兼容 Kimi cached_tokens → cache_read_input_tokens
 	if response.Usage.CacheReadInputTokens == 0 {

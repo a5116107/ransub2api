@@ -240,7 +240,7 @@ type groupAwareStubOpenAIAccountRepo struct {
 func (r groupAwareStubOpenAIAccountRepo) ListSchedulableByGroupIDAndPlatform(ctx context.Context, groupID int64, platform string) ([]Account, error) {
 	var result []Account
 	for _, acc := range r.accounts {
-		if acc.Platform == platform && openAIStickyAccountMatchesGroup(&acc, &groupID) {
+		if acc.Platform == platform && acc.matchesSchedulingGroup(&groupID) {
 			result = append(result, acc)
 		}
 	}
@@ -250,7 +250,7 @@ func (r groupAwareStubOpenAIAccountRepo) ListSchedulableByGroupIDAndPlatform(ctx
 func (r groupAwareStubOpenAIAccountRepo) ListSchedulableUngroupedByPlatform(ctx context.Context, platform string) ([]Account, error) {
 	var result []Account
 	for _, acc := range r.accounts {
-		if acc.Platform == platform && openAIStickyAccountMatchesGroup(&acc, nil) {
+		if acc.Platform == platform && acc.matchesSchedulingGroup(nil) {
 			result = append(result, acc)
 		}
 	}
@@ -1789,7 +1789,7 @@ func TestOpenAIStreamingReadErrorAfterOutputUsesResponsesErrorSchema(t *testing.
 	}
 }
 
-func TestOpenAIStreamingPostOutputDisconnectQuarantinesSharedProxyWithoutSameStreamFailover(t *testing.T) {
+func TestOpenAIStreamingPostOutputDisconnectQuarantinesOnlyFailedAccountWithoutSameStreamFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	proxyID := int64(4698)
 	account := &Account{
@@ -1840,8 +1840,11 @@ func TestOpenAIStreamingPostOutputDisconnectQuarantinesSharedProxyWithoutSameStr
 
 	scheduler := &defaultOpenAIAccountScheduler{service: svc}
 	compatible, reason := scheduler.isAccountRequestCompatibleReason(context.Background(), account, OpenAIAccountScheduleRequest{})
-	require.False(t, compatible, "the next request must exclude accounts sharing the quarantined proxy")
+	require.False(t, compatible, "the next request must exclude the failing account on this proxy")
 	require.Equal(t, "proxy_stream_quarantined", reason)
+	peer := *account
+	peer.ID++
+	require.False(t, svc.isOpenAIProxyStreamQuarantined(context.Background(), &peer))
 }
 
 func TestOpenAIStreamingTerminalAndClientCancellationDoNotQuarantineProxy(t *testing.T) {
@@ -2589,7 +2592,7 @@ func TestOpenAIStreamingPassthroughMissingTerminalEventReturnsIncompleteError(t 
 	}
 }
 
-func TestOpenAIStreamingPassthroughPostOutputDisconnectQuarantinesSharedProxy(t *testing.T) {
+func TestOpenAIStreamingPassthroughPostOutputDisconnectQuarantinesOnlyFailedAccount(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	proxyID := int64(4698)
 	account := &Account{ID: 469804, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, ProxyID: &proxyID}
@@ -2624,6 +2627,9 @@ func TestOpenAIStreamingPassthroughPostOutputDisconnectQuarantinesSharedProxy(t 
 	}
 
 	require.True(t, svc.isOpenAIProxyStreamQuarantined(context.Background(), account))
+	peer := *account
+	peer.ID++
+	require.False(t, svc.isOpenAIProxyStreamQuarantined(context.Background(), &peer))
 }
 
 func TestOpenAIStreamingPassthroughResponseFailedBeforeOutputReturnsFailover(t *testing.T) {

@@ -229,6 +229,9 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 					_, _ = db.Exec(`DELETE FROM procurement_supplier_sites WHERE id=$1`, m.SourceSiteID)
 					_, _ = db.Exec(`DELETE FROM groups WHERE id=$1`, group)
 				})
+				// Registration uses the database clock, while the real HTTP trace
+				// starts on the host. Keep the trace inside both ends of the window.
+				require.Eventually(t, func() bool { return !time.Now().Before(m.UpdatedAt) }, 3*time.Second, 10*time.Millisecond)
 				sourceCommand = &service.ProcurementPreviewCommand{SourceMapping: &service.ProcurementSourceObservationSelection{ID: m.ID, Revision: m.Revision, GroupRevision: m.SourceGroupRevision, SiteRevision: m.SiteRevision},
 					Requests: []service.ProfitPreviewRequestScope{{AccountID: account, PublicModel: "public-model", Scope: service.AvailabilityRequestScope{Version: 4, Model: "public-model", Protocol: "responses_http", Stream: true, Capability: "text", ServiceTier: "priority", ReasoningEffort: "high", ReasoningSummary: "auto", IncludeEncryptedContent: true, TextVerbosity: "high"}}}}
 				if functions {
@@ -317,9 +320,10 @@ func TestUpstreamAttemptsHTTPTransportToPostgresToAdmin(t *testing.T) {
 			require.Equal(t, 200, w.Code, w.Body.String())
 			require.EqualValues(t, 2, calls.Load())
 			require.Eventually(t, func() bool {
-				var count int
-				err := db.QueryRow(`SELECT count(*) FROM request_connection_traces WHERE detail->'attempts' @> jsonb_build_array(jsonb_build_object('account_id',$1::bigint))`, account).Scan(&count)
-				return err == nil && count == 1
+				var ready bool
+				err := db.QueryRowContext(t.Context(), `SELECT count(*)=1 AND max(started_at)<clock_timestamp()
+ FROM request_connection_traces WHERE detail->'attempts' @> jsonb_build_array(jsonb_build_object('account_id',$1::bigint))`, account).Scan(&ready)
+				return err == nil && ready
 			}, 3*time.Second, 10*time.Millisecond)
 			h := admin.NewChannelHandler(service.NewChannelService(repository.NewChannelRepository(db), nil, nil, nil, nil), nil, nil)
 			r := gin.New()

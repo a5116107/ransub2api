@@ -18,7 +18,8 @@ import { isWorkbenchMenuActive } from '@/router/upstreamWorkbench'
 const { t } = useI18n(), route = useRoute(), adminSettingsStore = useAdminSettingsStore()
 const authStore = useAuthStore()
 const items = computed(() => SMART_OPS_MENU_ITEMS.filter(item =>
-  (!['/admin/qqbot/overview', '/admin/ai-ops'].includes(item.path) || authStore.isAdmin) &&
+  (item.path !== '/admin/oauth-apps' || (authStore.isAdmin && !authStore.isSimpleMode)) &&
+  (!['/admin/qqbot/overview', '/admin/ai-ops', '/admin/load-balancer'].includes(item.path) || authStore.isAdmin) &&
   (item.path !== '/admin/request-captures' || adminSettingsStore.requestCaptureEnabled)
 ))
 </script>

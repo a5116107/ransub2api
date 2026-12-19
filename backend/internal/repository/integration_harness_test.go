@@ -269,6 +269,14 @@ func pingWithTimeout(ctx context.Context, db *sql.DB, timeout time.Duration) err
 	return db.PingContext(pingCtx)
 }
 
+// Use PostgreSQL time for fixture timestamps compared to database leases and cutoffs.
+func testDatabaseNow(t *testing.T) time.Time {
+	t.Helper()
+	var now time.Time
+	require.NoError(t, integrationDB.QueryRowContext(t.Context(), `SELECT clock_timestamp()`).Scan(&now))
+	return now.UTC().Truncate(time.Microsecond)
+}
+
 func testTx(t *testing.T) *sql.Tx {
 	t.Helper()
 
@@ -420,8 +428,8 @@ func (h prefixHook) prefixCmd(cmd redisclient.Cmder) {
 
 	switch strings.ToLower(cmd.Name()) {
 	case "get", "getset", "set", "setnx", "setex", "psetex", "incr", "decr", "incrby", "expire", "pexpire", "ttl", "pttl",
-		"hgetall", "hget", "hset", "hdel", "hincrbyfloat",
-		"zadd", "zcard", "zrange", "zrangebyscore", "zrem", "zremrangebyscore", "zrevrange", "zrevrangebyscore", "zscore":
+		"hgetall", "hget", "hvals", "hlen", "hset", "hdel", "hincrbyfloat",
+		"zadd", "zcard", "zcount", "zrange", "zrangebyscore", "zrem", "zremrangebyscore", "zrevrange", "zrevrangebyscore", "zscore":
 		prefixOne(1)
 	case "mget", "exists", "del", "unlink":
 		for i := 1; i < len(args); i++ {

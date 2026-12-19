@@ -7,10 +7,10 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"go.uber.org/zap"
 )
 
 var ErrUsageBillingOutcomeUnknown = errors.New("usage billing outcome is unknown; durable state must be checked")
-var ErrUsageBillingJournalRetired = errors.New("legacy billing journal retired")
 var ErrUsageBillingEventVersion = errors.New("unsupported usage billing event version")
 
 type UsageBillingEventKey struct {
@@ -79,7 +79,7 @@ func invalidateDurableUsageBilling(ctx context.Context, recovered *UsageBillingR
 	e := &recovered.Event
 	var err error
 	if cache != nil {
-		if e.Command.BalanceCost > 0 {
+		if e.Command.TeamID == nil && e.Command.BalanceCost > 0 {
 			err = errors.Join(err, cache.InvalidateUserBalance(ctx, e.Command.UserID))
 		}
 		if e.Command.SubscriptionCost > 0 && e.Usage.GroupID != nil {
@@ -111,18 +111,51 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 	var err error
 	var created bool
 	key := UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
-	direct, upstream := repo.(UsageSettlementRepository)
-	if upstream {
+	direct, useDirect := repo.(UsageSettlementRepository)
+	funding := teamUsageFundingFromContext(ctx)
+	// Journal real funded requests first, so a failed settlement can replay
+	// the exact admitted identity and amounts instead of repricing the result.
+	scopedSale := p.APIKey.HasAdmittedGatewaySale()
+	cacheWrite, _ := ctx.Value(geminiCacheWriteKey{}).(*GeminiCacheWrite)
+	useDirect = useDirect && funding == nil && !scopedSale && cacheWrite == nil
+	if useDirect {
 		recovered, err = direct.ApplyUsage(ctx, cmd, usage)
 		created = recovered != nil && recovered.Result.Applied
 	} else {
-		if stager, ok := repo.(imageBillingStageRepository); receipt != nil && ok {
+		if cacheWrite != nil {
+			stager, ok := repo.(interface {
+				StageGeminiCacheUsage(context.Context, *UsageBillingCommand, *UsageLog, *GeminiCacheWrite) error
+			})
+			if !ok {
+				return false, ErrServiceUnavailable
+			}
+			err = stager.StageGeminiCacheUsage(ctx, cmd, usage, cacheWrite)
+			cacheWrite.staged = err == nil
+			// Keep the team fence for recovery until the journal outcome is known.
+			if cacheWrite.staged || errors.Is(err, ErrUsageBillingOutcomeUnknown) {
+				HandOffTeamUsageFunding(ctx)
+			}
+		} else if stager, ok := repo.(imageBillingStageRepository); receipt != nil && ok {
 			created, err = stager.StageUsageBillingForReceipt(ctx, cmd, usage)
 		} else {
 			err = repo.StageUsageBilling(ctx, cmd, usage)
 		}
 		if err == nil {
 			recovered, err = repo.ApplyStagedUsageBilling(ctx, key)
+		} else if funding != nil {
+			// A lost commit response may still leave a recoverable event. Link
+			// the reservation to receipts without logging external identifiers.
+			scope := funding.scope
+			fields := []zap.Field{
+				zap.String("lease_id", scope.LeaseID), zap.Int64("team_id", scope.TeamID),
+				zap.Int64("api_key_id", scope.APIKeyID), zap.Int64("group_id", scope.GroupID),
+				zap.Int64("account_id", cmd.AccountID),
+				zap.String("usage_id_sha256", HashUsageRequestPayload([]byte(cmd.RequestID))),
+			}
+			if usage != nil && usage.UpstreamRequestID != nil && *usage.UpstreamRequestID != "" {
+				fields = append(fields, zap.String("upstream_id_sha256", HashUsageRequestPayload([]byte(*usage.UpstreamRequestID))))
+			}
+			logger.FromContext(ctx).Error("team.funding.journal_unconfirmed", fields...)
 		}
 	}
 	if err != nil {
@@ -142,7 +175,14 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 		target.Usage.CacheReadInputTokens = canonical.CacheReadTokens
 		target.Usage.CacheCreationInputTokens = canonical.CacheCreationTokens
 	}
-	if upstream {
+	if funding != nil && (recovered == nil || !recovered.Settled || recovered.Event.Command.FundingLeaseID != funding.scope.LeaseID) {
+		return false, ErrUsageBillingOutcomeUnknown
+	}
+	if scopedSale && (recovered == nil || !recovered.Settled || recovered.Event.Command.BalanceCost != cmd.BalanceCost ||
+		!cmd.AgentPricing.Equal(recovered.Event.Command.AgentPricing) || (cmd.BalanceCost > 0 && recovered.Result.NewBalance == nil)) {
+		return false, ErrUsageBillingOutcomeUnknown
+	}
+	if useDirect {
 		if recovered != nil && recovered.Result.Applied {
 			finalizeCtx, cancel := detachedBillingContext(ctx)
 			defer cancel()
@@ -193,7 +233,7 @@ func applyDurableUsageBilling(ctx context.Context, repo DurableUsageBillingRepos
 
 // This provider deliberately shares the pool's shutdown/join boundary. It does
 // not start financial work merely by constructing a repository in a test/tool.
-func ProvideUsageRecordWorkerPool(cfg *config.Config, billing UsageBillingRepository, cache *BillingCacheService, auth APIKeyAuthCacheInvalidator) *UsageRecordWorkerPool {
+func ProvideUsageRecordWorkerPool(cfg *config.Config, billing UsageBillingRepository, cache *BillingCacheService, auth APIKeyAuthCacheInvalidator, settings *SettingService) *UsageRecordWorkerPool {
 	p := NewUsageRecordWorkerPool(cfg)
 	repo, ok := billing.(DurableUsageBillingRepository)
 	if !ok {
@@ -201,6 +241,7 @@ func ProvideUsageRecordWorkerPool(cfg *config.Config, billing UsageBillingReposi
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.billingRecoveryCancel = cancel
+	p.startBalanceSettlements(ctx, cfg, billing, cache, settings)
 	p.lifecycleWg.Add(1)
 	go func() {
 		defer p.lifecycleWg.Done()
@@ -209,10 +250,6 @@ func ProvideUsageRecordWorkerPool(cfg *config.Config, billing UsageBillingReposi
 		for {
 			cycle, stop := context.WithTimeout(ctx, 5*time.Second)
 			err := recoverUsageBillingBatch(cycle, repo, cache, auth)
-			if errors.Is(err, ErrUsageBillingJournalRetired) {
-				stop()
-				return
-			}
 			if err != nil && ctx.Err() == nil {
 				logger.LegacyPrintf("usage_billing.recovery", "durable billing cycle incomplete: %v", err)
 			}

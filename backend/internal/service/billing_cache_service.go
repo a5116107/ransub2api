@@ -106,6 +106,7 @@ type subscriptionCacheInvalidationPubSub interface {
 // BillingCacheService 计费缓存服务
 // 负责余额和订阅数据的缓存管理，提供高性能的计费资格检查
 type BillingCacheService struct {
+	settlements              *balanceSettlements
 	autoCredit               AutoCreditRepository
 	autoCreditStop           chan struct{}
 	balanceRejectionNotifier BalanceRejectionNotifier
@@ -317,6 +318,9 @@ func (s *BillingCacheService) logCacheWriteDrop(task cacheWriteTask, reason stri
 
 // GetUserBalance 获取用户余额（优先从缓存读取）
 func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) (float64, error) {
+	if s.settlements.tracks(userID) {
+		return s.settlements.store.EffectiveBillingBalance(ctx, userID)
+	}
 	if s.autoCredit != nil {
 		balance, err := s.autoCredit.CreditUserBalance(ctx, userID)
 		if err != nil {
@@ -759,6 +763,16 @@ func (s *BillingCacheService) IncrementUserPlatformQuotaUsage(userID int64, plat
 // platform 为请求的目标平台（如 "anthropic"），传空串 "" 时跳过 user × platform quota 检查。
 func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, platform string) error {
 	defer requesttiming.Observe(ctx, "billing_check")()
+	if apiKey != nil && apiKey.TeamID != nil {
+		// The authoritative wallet, member and Key budgets are checked together
+		// at reservation, never against a cached personal balance/window.
+		if _, ok := s.apiKeyRateLimitLoader.(teamUsageFundingStore); !ok ||
+			(s.cfg != nil && s.cfg.RunMode == config.RunModeSimple) || subscription != nil ||
+			user == nil || user.ID != apiKey.UserID || group == nil || group.IsSubscriptionType() {
+			return ErrTeamFundingUnavailable
+		}
+		return s.checkRPM(ctx, user, group)
+	}
 	// 简易模式默认跳过所有计费检查. An explicit key-window opt-in keeps
 	// balance/subscription/platform checks bypassed while enforcing the three
 	// API-key monetary windows from the database source of truth.
@@ -809,12 +823,15 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 
 // ReserveFixedCharge 为扣费前即可确定金额的费用（倍率后 USD，如显式缓存存储费）做准入并登记在途预留。
 //
-// 余额模式要求缓存余额覆盖 amount 及用户的其他在途预留；订阅模式要求日 / 周 / 月剩余额度覆盖 amount；
+// 余额模式要求可消费余额覆盖 amount 及用户的其他在途预留；订阅模式要求日 / 周 / 月剩余额度覆盖 amount；
 // API Key 总额度与限速窗口同样叠加 amount。订阅与 API Key 的用量取库中权威值，并叠加同一订阅 / Key 上其他
 // 在途预留：先登记本次预留再读用量，并发的两笔费用中后读用量的一方必然看到另一方（预留或已落库的扣费）。
 // 返回的句柄可能为 nil（未登记任何预留）；调用方须在 handler 结束时调用 HandlerDone，预留在计费任务落库后释放。
 // 须在 CheckBillingEligibility 通过后调用；简易模式不校验。
 func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User, apiKey *APIKey, group *Group, subscription *UserSubscription, amount float64) (*InflightReservation, error) {
+	if apiKey != nil && apiKey.TeamID != nil {
+		return nil, ErrTeamFundingUnavailable
+	}
 	if user == nil || amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return nil, nil
 	}
@@ -822,8 +839,17 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		return nil, nil
 	}
 	subscriptionBill := group != nil && group.IsSubscriptionType() && subscription != nil
-	if !subscriptionBill {
-		balance, err := s.GetUserBalance(ctx, user.ID)
+	res, err := s.reserveInflight(ctx, user, group, subscription, amount, inflightFixed)
+	if err != nil {
+		return nil, err
+	}
+	// Disabled or unavailable reservations still require a funded wallet.
+	if res == nil && !subscriptionBill {
+		readBalance := s.GetUserBalance
+		if store, ok := s.apiKeyRateLimitLoader.(personalFundingBalanceReader); ok {
+			readBalance = store.ReadPersonalFundingBalance
+		}
+		balance, err := readBalance(ctx, user.ID)
 		if err != nil {
 			return nil, ErrBillingServiceUnavailable.WithCause(err)
 		}
@@ -831,16 +857,12 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 			return nil, ErrInsufficientBalance
 		}
 	}
-	res, err := s.reserveInflight(ctx, user, group, subscription, amount, false, false)
-	if err != nil {
-		return nil, err
-	}
 	var subscriptionPending, apiKeyPending float64
 	if subscriptionBill && (group.HasDailyLimit() || group.HasWeeklyLimit() || group.HasMonthlyLimit()) {
-		res, subscriptionPending = s.reserveInflightScope(ctx, res, user.ID, inflightSubscriptionScope(subscription.ID), amount)
+		res, subscriptionPending, _ = s.reserveInflightScope(ctx, res, user.ID, inflightSubscriptionScope(subscription.ID), amount, false)
 	}
 	if apiKey != nil && (apiKey.Quota > 0 || apiKey.HasRateLimits()) {
-		res, apiKeyPending = s.reserveInflightScope(ctx, res, user.ID, inflightAPIKeyScope(apiKey.ID), amount)
+		res, apiKeyPending, _ = s.reserveInflightScope(ctx, res, user.ID, inflightAPIKeyScope(apiKey.ID), amount, false)
 	}
 	if subscriptionBill {
 		err = s.checkFixedChargeSubscription(ctx, user.ID, group, amount+subscriptionPending)
@@ -1050,6 +1072,9 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, user 
 
 	if s.balanceBelowEligibilityThreshold(balance) {
 		if s.autoCredit != nil && user.IsActive() {
+			if s.settlements.tracks(userID) {
+				s.settleBeforeCredit(ctx, userID)
+			}
 			var result *AutoCreditResult
 			var recoveryErr error
 			if len(keys) > 0 && keys[0] != nil {
@@ -1071,7 +1096,14 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, user 
 			if recoveryErr != nil {
 				return ErrBillingServiceUnavailable.WithCause(recoveryErr)
 			}
-			if fresh.IsActive() && !s.balanceBelowEligibilityThreshold(fresh.Balance) {
+			available := fresh.Balance
+			if s.settlements.tracks(userID) {
+				available, recoveryErr = s.GetUserBalance(ctx, userID)
+				if recoveryErr != nil {
+					return ErrBillingServiceUnavailable.WithCause(recoveryErr)
+				}
+			}
+			if fresh.IsActive() && !s.balanceBelowEligibilityThreshold(available) {
 				return nil
 			}
 		}

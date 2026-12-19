@@ -24,8 +24,21 @@ func (r *regionalAuthSource) ListRegionalAuth(ctx context.Context, allowed []int
 	if len(allowed) == 0 {
 		return out, nil
 	}
+	scoped, err := regionalPrimarySaleUsers(ctx, r.sql, allowed)
+	if err != nil {
+		return nil, err
+	}
+	primaryAllowed := make([]int64, 0, len(allowed))
+	for _, id := range allowed {
+		if !scoped[id] {
+			primaryAllowed = append(primaryAllowed, id)
+		}
+	}
+	if len(primaryAllowed) == 0 {
+		return out, nil
+	}
 	// Omit revoked/deleted records. An empty replacement is itself a revocation.
-	keys, err := r.client.APIKey.Query().Where(apikey.UserIDIn(allowed...), apikey.DeletedAtIsNil(), apikey.StatusEQ(service.StatusActive), apikey.HasUserWith(user.DeletedAtIsNil(), user.StatusEQ(service.StatusActive))).
+	keys, err := r.client.APIKey.Query().Where(apikey.UserIDIn(primaryAllowed...), apikey.TeamIDIsNil(), apikey.Not(apikey.KeyHasPrefix(service.AppBindingPrefix)), apikey.DeletedAtIsNil(), apikey.StatusEQ(service.StatusActive), apikey.HasUserWith(user.DeletedAtIsNil(), user.StatusEQ(service.StatusActive))).
 		Order(dbent.Asc(apikey.FieldID)).Limit(4097).All(ctx)
 	if err != nil {
 		return nil, err

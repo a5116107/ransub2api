@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 )
 
 var _ service.DurableUsageBillingRepository = (*usageBillingRepository)(nil)
@@ -17,6 +18,29 @@ func (r *usageBillingRepository) StageUsageBilling(ctx context.Context, cmd *ser
 }
 
 func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog) (bool, error) {
+	return r.stageUsageBilling(ctx, cmd, usage, nil)
+}
+
+func (r *usageBillingRepository) StageGeminiCacheUsage(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog, write *service.GeminiCacheWrite) error {
+	if write == nil || write.Record == nil || cmd == nil || write.Record.APIKeyID != cmd.APIKeyID ||
+		write.Record.UserID != cmd.UserID || write.Record.AccountID != cmd.AccountID {
+		return service.ErrUsageBillingRequestConflict
+	}
+	if write.Mutation != nil {
+		_, err := r.stageUsageBilling(ctx, cmd, usage, write)
+		return err
+	}
+	// INSERT RETURNING runs before commit. Keep the generated identity private
+	// until we know the transaction containing both writes actually committed.
+	record := *write.Record
+	_, err := r.stageUsageBilling(ctx, cmd, usage, &service.GeminiCacheWrite{Record: &record})
+	if err == nil {
+		*write.Record = record
+	}
+	return err
+}
+
+func (r *usageBillingRepository) stageUsageBilling(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog, write *service.GeminiCacheWrite) (bool, error) {
 	if cmd == nil || usage == nil || cmd.RequestID == "" || cmd.APIKeyID <= 0 || cmd.UserID <= 0 ||
 		usage.RequestID != cmd.RequestID || usage.APIKeyID != cmd.APIKeyID || usage.UserID != cmd.UserID || usage.AccountID != cmd.AccountID {
 		return false, service.ErrUsageBillingRequestConflict
@@ -27,12 +51,29 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	}
 	defer releaseSQL()
 	cmd.Normalize()
+	if err := prepareUsageFunding(cmd, usage); err != nil {
+		return false, err
+	}
 	e := service.UsageBillingEvent{Version: 1, Command: *cmd, Usage: *usage}
+	// Older consumers ignore unknown JSON fields. Keep plain events readable
+	// but require funding-aware consumers for new scoped events.
+	if hasUsageFunding(cmd) {
+		e.Version = 2
+	}
 	e.Usage.User, e.Usage.APIKey, e.Usage.Account, e.Usage.Group, e.Usage.Subscription = nil, nil, nil, nil, nil
 	if e.Usage.CreatedAt.IsZero() {
 		e.Usage.CreatedAt = time.Now().UTC()
 	}
-	raw, err := json.Marshal(e)
+	// A matching billing command alone cannot prove that this cache operation
+	// committed. Bind the two effects with an opaque, per-transaction receipt.
+	envelope := struct {
+		service.UsageBillingEvent
+		CacheWriteReceipt string `json:"cache_write_receipt,omitempty"`
+	}{UsageBillingEvent: e}
+	if write != nil {
+		envelope.CacheWriteReceipt = uuid.NewString()
+	}
+	raw, err := json.Marshal(envelope)
 	if err != nil {
 		return false, err
 	}
@@ -47,8 +88,8 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	defer func() { _ = tx.Rollback() }()
 	inserted, err := tx.ExecContext(ctx, `INSERT INTO usage_billing_events
 		(request_id,api_key_id,request_fingerprint,schema_version,payload,observed_at)
-		VALUES($1,$2,$3,1,$4::jsonb,$5) ON CONFLICT(request_id,api_key_id) DO NOTHING`,
-		cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(raw), e.Usage.CreatedAt)
+		VALUES($1,$2,$3,$6,$4::jsonb,$5) ON CONFLICT(request_id,api_key_id) DO NOTHING`,
+		cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(raw), e.Usage.CreatedAt, e.Version)
 	if err != nil {
 		return false, err
 	}
@@ -56,11 +97,32 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	if err != nil {
 		return false, err
 	}
+	if write != nil {
+		if n != 1 {
+			return false, service.ErrUsageBillingRequestConflict
+		}
+		if err = write.Apply(ctx, &geminiCachedContentRepository{sql: tx}); err != nil {
+			return false, err
+		}
+	}
+	if n == 1 && cmd.AgentPricing != nil && cmd.TeamID == nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO personal_transfer_leases(id,user_id) VALUES($1,$2)`,
+			gatewaySaleJournalLease(cmd), cmd.UserID); err != nil {
+			return false, err
+		}
+	}
 	// Keep the first immutable usage snapshot. Repeated delivery may observe a
 	// later wall clock, but must never change the command, owner or monetary basis.
+	const sameCommand = `SELECT schema_version IN (1,$5) AND request_fingerprint=$3 AND ((payload->'command')-'PlatformUsageAt')=($4::jsonb-'PlatformUsageAt')
+        FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`
+	query := sameCommand
+	args := []any{cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command), e.Version}
+	if write != nil {
+		query += ` AND payload->>'cache_write_receipt'=$6`
+		args = append(args, envelope.CacheWriteReceipt)
+	}
 	var same bool
-	err = tx.QueryRowContext(ctx, `SELECT schema_version=1 AND request_fingerprint=$3 AND ((payload->'command')-'PlatformUsageAt')=($4::jsonb-'PlatformUsageAt')
-		FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command)).Scan(&same)
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&same)
 	if err != nil {
 		return false, err
 	}
@@ -75,8 +137,7 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	var stored bool
-	checkErr := r.db.QueryRowContext(check, `SELECT schema_version=1 AND request_fingerprint=$3 AND ((payload->'command')-'PlatformUsageAt')=($4::jsonb-'PlatformUsageAt')
-		FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command)).Scan(&stored)
+	checkErr := r.db.QueryRowContext(check, query, args...).Scan(&stored)
 	if checkErr == nil && stored {
 		// Another transaction could have inserted the same command after a
 		// rollback. The read proves the command exists, not who created it.
@@ -86,7 +147,7 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 }
 
 func validateUsageBillingEvent(e *service.UsageBillingEvent, key service.UsageBillingEventKey, fingerprint string) error {
-	if e.Version != 1 {
+	if e.Version != 1 && (e.Version != 2 || !hasUsageFunding(&e.Command)) {
 		return service.ErrUsageBillingEventVersion
 	}
 	c, u := &e.Command, &e.Usage
@@ -95,7 +156,7 @@ func validateUsageBillingEvent(e *service.UsageBillingEvent, key service.UsageBi
 		u.CreatedAt.IsZero() || u.User != nil || u.APIKey != nil || u.Account != nil || u.Group != nil || u.Subscription != nil {
 		return service.ErrUsageBillingRequestConflict
 	}
-	return nil
+	return prepareUsageFunding(c, u)
 }
 
 func (r *usageBillingRepository) ApplyStagedUsageBilling(ctx context.Context, key service.UsageBillingEventKey) (_ *service.UsageBillingRecovery, err error) {
@@ -222,6 +283,9 @@ func (r *usageBillingRepository) applyStagedUsageBillingOne(ctx context.Context,
 	if !applied {
 		// An old hot/archive claim may predate this journal. Do not reconstruct
 		// or alter historical usage or reapply its post-commit monetary effects.
+		if err := releaseGatewaySaleJournalLease(ctx, tx, cmd); err != nil {
+			return nil, err
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_billing_events SET state='legacy',completed_at=NOW(),result='{}'
 			WHERE request_id=$1 AND api_key_id=$2`, key.RequestID, key.APIKeyID)
 		if err != nil {
@@ -242,7 +306,7 @@ func (r *usageBillingRepository) applyStagedUsageBillingOne(ctx context.Context,
 	if err = r.applyUsageBillingEffects(ctx, tx, cmd, &recovered.Result); err != nil {
 		return nil, err
 	}
-	if err = insertUsageBillingQuote(ctx, tx, cmd); err != nil {
+	if err = insertUsageBillingQuote(ctx, tx, cmd, false); err != nil {
 		return nil, err
 	}
 	if err = execUsageLogInsertNoResult(ctx, tx, prepareUsageLogInsert(&recovered.Event.Usage)); err != nil {

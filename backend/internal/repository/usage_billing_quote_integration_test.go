@@ -276,9 +276,9 @@ type saleSnapshotBillingRepo struct {
 	commands []service.UsageBillingCommand
 }
 
-func (r *saleSnapshotBillingRepo) StageUsageBilling(ctx context.Context, command *service.UsageBillingCommand, usage *service.UsageLog) error {
+func (r *saleSnapshotBillingRepo) ApplyUsage(ctx context.Context, command *service.UsageBillingCommand, usage *service.UsageLog) (*service.UsageBillingRecovery, error) {
 	r.commands = append(r.commands, *command)
-	return r.usageBillingRepository.StageUsageBilling(ctx, command, usage)
+	return r.usageBillingRepository.ApplyUsage(ctx, command, usage)
 }
 
 func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, platform, source string) {
@@ -348,7 +348,7 @@ func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, pl
 		require.Equal(t, snapshot.at, service.OpenAIPricingAtFromContext(send))
 		worker := service.WithUsageUserGroupRate(context.Background(), send)
 		for j := 0; j < 2; j++ {
-			err := svc.RecordUsage(worker, input)
+			require.NoError(t, svc.RecordUsage(worker, input))
 			require.NotEmpty(t, money.commands)
 			require.Equal(t, service.PlatformOpenAI, money.commands[len(money.commands)-1].PlatformQuotaPlatform, "the parent is the sale, not a concrete quota platform")
 			if j == 1 {
@@ -357,7 +357,6 @@ func testUsageBillingKeepsAdmittedSaleThroughPostgresRateChange(t *testing.T, pl
 				first.PlatformUsageAt, repeated.PlatformUsageAt = time.Time{}, time.Time{}
 				require.Equal(t, first, repeated, "repeat delivery must retain the exact billing command, excluding observation time")
 			}
-			require.NoError(t, err)
 		}
 		var amount, multiplier float64
 		var count int

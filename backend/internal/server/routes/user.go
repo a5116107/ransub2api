@@ -10,11 +10,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RegisterUserRoutes 注册用户相关路由（需要认证）
+// RegisterUserRoutes 除邀请预览外均要求登录。
 func RegisterUserRoutes(
 	v1 *gin.RouterGroup,
 	h *handler.Handlers,
 	jwtAuth middleware.JWTAuthMiddleware,
+	optionalJWT middleware.OptionalJWTAuthMiddleware,
 	auditLog middleware.AuditLogMiddleware,
 	settingService *service.SettingService,
 	panelRateLimiter *middleware.PanelRateLimiter,
@@ -26,6 +27,59 @@ func RegisterUserRoutes(
 	authenticated.Use(panelRateLimiter.Global())
 	// 用户管理面变更类操作入审计（含 TOTP 启用/禁用、step-up 验证、密码修改等安全事件）
 	authenticated.Use(gin.HandlerFunc(auditLog))
+	if h.MySites != nil {
+		sites := authenticated.Group("/my-sites")
+		sites.GET("", h.MySites.List)
+		sites.POST("", panelRateLimiter.Heavy(), h.MySites.Create)
+		sites.GET("/:id", h.MySites.Detail)
+		sites.PUT("/:id/brand", panelRateLimiter.Heavy(), h.MySites.Brand)
+		sites.GET("/:id/domains", h.MySites.Domains)
+		sites.POST("/:id/domains", panelRateLimiter.Heavy(), h.MySites.AddDomain)
+		sites.POST("/:id/domains/:domain_id/verify", panelRateLimiter.Heavy(), h.MySites.VerifyDomain)
+		sites.GET("/:id/groups", h.MySites.Groups)
+		sites.PUT("/:id/groups", panelRateLimiter.Heavy(), h.MySites.SetGroup)
+		sites.GET("/:id/customers", panelRateLimiter.Heavy(), h.MySites.Customers)
+		sites.GET("/:id/ledger", panelRateLimiter.Heavy(), h.MySites.Ledger)
+	}
+	if h.Team != nil {
+		v1.GET("/teams/invitations/preview", panelRateLimiter.PublicIP(), gin.HandlerFunc(optionalJWT),
+			middleware.BackendModeUserGuard(settingService), h.Team.PreviewInvitation)
+		teams := authenticated.Group("/teams")
+		teams.GET("", h.Team.ListMyTeams)
+		teams.GET("/invitations/mine", h.Team.ListInvitations)
+		teams.POST("/invitations/accept", panelRateLimiter.Heavy(), h.Team.AcceptInvitation)
+		teams.POST("/invitations/:invite_id/accept", panelRateLimiter.Heavy(), h.Team.AcceptInvitation)
+		teams.POST("/invitations/:invite_id/decline", panelRateLimiter.Heavy(), h.Team.CloseInvitation)
+		teams.GET("/:id/invitations", h.Team.ListInvitations)
+		teams.POST("/:id/invitations", panelRateLimiter.Heavy(), h.Team.CreateInvitation)
+		teams.DELETE("/:id/invitations/:invite_id", panelRateLimiter.Heavy(), h.Team.CloseInvitation)
+		teams.POST("", panelRateLimiter.Heavy(), h.Team.SaveTeam)
+		teams.GET("/:id", h.Team.GetTeamDetail)
+		teams.PATCH("/:id", panelRateLimiter.Heavy(), h.Team.SaveTeam)
+		teams.DELETE("/:id", panelRateLimiter.Heavy(), h.Team.DissolveTeam)
+		teams.GET("/:id/requests", panelRateLimiter.Heavy(), h.Team.ListAccess)
+		teams.POST("/:id/requests", panelRateLimiter.Heavy(), h.Team.CreateAccess)
+		teams.POST("/:id/requests/:request_id/decision", panelRateLimiter.Heavy(), h.Team.DecideAccess)
+		teams.POST("/:id/requests/:request_id/claim", panelRateLimiter.Heavy(), h.Team.ClaimKey)
+		teams.GET("/:id/activity", panelRateLimiter.Heavy(), h.Team.ListActivity)
+		teams.GET("/:id/attention", panelRateLimiter.Heavy(), h.Team.Attention)
+		teams.GET("/:id/api-keys", panelRateLimiter.Heavy(), h.Team.ListKeys)
+		teams.POST("/:id/api-keys", panelRateLimiter.Heavy(), h.Team.CreateKey)
+		teams.PUT("/:id/api-keys/:key_id", panelRateLimiter.Heavy(), h.Team.UpdateKey)
+		teams.DELETE("/:id/api-keys/:key_id", panelRateLimiter.Heavy(), h.Team.DeleteKey)
+		teams.GET("/:id/usage/summary", panelRateLimiter.Heavy(), h.Team.Usage(false))
+		teams.GET("/:id/usage/members", panelRateLimiter.Heavy(), h.Team.Usage(true))
+		teams.GET("/:id/wallet/deposit/preview", panelRateLimiter.Heavy(), h.Team.DepositPreview)
+		teams.POST("/:id/wallet/deposit", panelRateLimiter.Heavy(), h.Team.WalletTransfer(false))
+		teams.POST("/:id/wallet/withdraw", panelRateLimiter.Heavy(), h.Team.WalletTransfer(true))
+		teams.GET("/:id/wallet/ledger", panelRateLimiter.Heavy(), h.Team.ListWalletLedger)
+		teams.GET("/:id/members", panelRateLimiter.Heavy(), h.Team.ListMembers)
+		teams.PATCH("/:id/members/:user_id", panelRateLimiter.Heavy(), h.Team.UpdateMember)
+		teams.POST("/:id/members/:user_id/reset-quota", panelRateLimiter.Heavy(), h.Team.UpdateMember)
+		teams.DELETE("/:id/members/:user_id", panelRateLimiter.Heavy(), h.Team.RemoveMember)
+		teams.POST("/:id/leave", panelRateLimiter.Heavy(), h.Team.RemoveMember)
+		teams.POST("/:id/transfer-ownership", panelRateLimiter.Heavy(), h.Team.TransferOwnership)
+	}
 	if h.QQBot != nil {
 		bot := authenticated.Group("/user/qqbot")
 		bot.GET("/binding", h.QQBot.Binding)
@@ -58,6 +112,10 @@ func RegisterUserRoutes(
 			user.PUT("/password", h.User.ChangePassword)
 			user.PUT("", h.User.UpdateProfile)
 			user.GET("/aff", h.User.GetAffiliate)
+			user.GET("/aff/agent/groups", h.User.GetMyAgentGroupRates)
+			user.PUT("/aff/agent/groups/:group_id/rate", panelRateLimiter.Heavy(), h.User.UpdateMyAgentSellMultiplier)
+			user.GET("/aff/agent/settlements", panelRateLimiter.Heavy(), h.User.GetMyAgentSettlements)
+			user.GET("/aff/agent/totals", h.User.GetMyAgentTotals)
 			user.POST("/aff/transfer", h.User.TransferAffiliateQuota)
 			user.POST("/account-bindings/email/send-code", h.User.SendEmailBindingCode)
 			user.POST("/account-bindings/email", h.User.BindEmailIdentity)

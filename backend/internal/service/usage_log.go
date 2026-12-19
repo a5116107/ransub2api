@@ -103,6 +103,8 @@ func ApplyLegacyRequestFields(requestType RequestType, fallbackStream bool, fall
 }
 
 type UsageLog struct {
+	// Private billing evidence, excluded from public usage DTOs.
+	AgentPricing            *AgentBillingSnapshot `json:"AgentPricing,omitempty"`
 	ContentTiming           *requesttiming.ContentObservation
 	SLAExcluded             bool `json:"-"`
 	ProcurementCostSnapshot *ProcurementCostSnapshot

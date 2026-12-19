@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { describe, expect, it, vi } from 'vitest'
 import VersionBadge from '../VersionBadge.vue'
@@ -18,13 +19,15 @@ const app = vi.hoisted(() => ({
 vi.mock('@/stores', () => ({ useAuthStore: () => ({ isAdmin: true }), useAppStore: () => app }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copied: false, copyToClipboard: vi.fn() }) }))
 vi.mock('@/api/admin/system', () => ({
+  getVersion: vi.fn().mockResolvedValue({ version: app.currentVersion, in_progress: false, restart_required: false }),
   performUpdate: vi.fn(), restartService: vi.fn(), rollback: vi.fn(),
   getRollbackVersions: vi.fn().mockResolvedValue({ versions: [{ version: '2.19.2-ransub.1', published_at: '2026-11-12T00:00:00Z' }] })
 }))
 
 describe('custom release rollback channel', () => {
   it('renders script and Docker rollback commands from the same user repository', async () => {
-    const wrapper = mount(VersionBadge, { global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })] } })
+    const wrapper = mount(VersionBadge, { global: { plugins: [createPinia(), createI18n({ legacy: false, locale: 'en', messages: { en } })] } })
+    await flushPromises()
     await wrapper.get('button').trigger('click')
     const rollback = wrapper.findAll('button').find(button => button.text().includes(en.version.rollback))
     expect(rollback).toBeDefined()

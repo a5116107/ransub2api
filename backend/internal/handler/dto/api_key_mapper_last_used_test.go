@@ -45,3 +45,13 @@ func TestAPIKeyFromService_MapsNilLastUsedAt(t *testing.T) {
 	require.Nil(t, out.LastUsedAt)
 	require.Nil(t, out.LastUsedIP)
 }
+
+func TestAPIKeyFromService_HidesAppBinding(t *testing.T) {
+	k := &service.APIKey{ID: 9, Key: "app:binding", Name: "calendar"}
+	require.Empty(t, APIKeyFromService(k).Key)
+	require.Empty(t, APIKeyFromServiceAdmin(k).Key)
+	require.Equal(t, k.ID, APIKeyFromService(k).ID)
+	require.Equal(t, "app:binding", k.Key)
+	k.Key = "app-personal"
+	require.Equal(t, k.Key, APIKeyFromService(k).Key)
+}

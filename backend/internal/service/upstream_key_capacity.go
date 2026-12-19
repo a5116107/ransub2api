@@ -190,7 +190,7 @@ func (s *OpenAIGatewayService) withUpstreamKeyCapacity(ctx context.Context, acco
 					if !owned[i].IsOpenAIApiKey() || strings.TrimSpace(owned[i].GetCredential("api_key")) != "" {
 						continue
 					}
-					if a := details[owned[i].ID]; a != nil && a.ID == owned[i].ID && s.openAIAccountMatchesSchedulingGroup(a, req.GroupID) {
+					if a := details[owned[i].ID]; a != nil && a.ID == owned[i].ID && s.openAIAccountMatchesRequestGroup(ctx, a, req.GroupID) {
 						owned[i] = *a
 					}
 				}

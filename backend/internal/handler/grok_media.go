@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -289,35 +290,49 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, sessionSeed)
 	boundLookupAccountID := int64(0)
 	var upstreamVideoTaskID string
+	primaryVideo := endpoint.IsOpenAIVideo() && platform == service.PlatformOpenAI && h.gatewayService.RegionalFundsReadiness() == nil && h.cfg != nil && strings.TrimSpace(h.cfg.Runtime.RegionalFundsFile) == ""
+	prechargeCreate := primaryVideo && endpoint == service.OpenAIVideoEndpointCreate && h.cfg.RunMode != config.RunModeSimple
+	var prepaid *service.VideoPrecharge
 	if endpoint.IsVideoLookupRequest() {
 		sessionHash = service.GrokMediaVideoRequestSessionHash(requestID, subject.UserID, apiKey.ID)
-		boundLookupAccountID, err = h.gatewayService.ResolveMediaVideoRequestAccount(
-			c.Request.Context(), apiKey.GroupID, requestID, subject.UserID, apiKey.ID, endpoint,
-		)
-		if err != nil || boundLookupAccountID <= 0 {
-			reqLog.Info("grok_media.video_lookup_owner_binding_missing", zap.Error(err))
-			if service.IsUpstreamKeyAdmissionFailure(err) {
-				h.handleGrokMediaFailoverExhausted(c, endpoint, &service.UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable, Reason: service.UpstreamKeyAdmissionReason}, false)
+		if primaryVideo {
+			prepaid, err = h.loadPrechargedVideo(c, apiKey, requestID)
+			if err != nil {
 				return
 			}
-			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
-			return
 		}
-		if endpoint.IsOpenAIVideo() {
-			task, loadErr := h.gatewayService.LoadGrokVideoPendingBilling(c.Request.Context(), requestID, subject.UserID, apiKey.ID)
-			if loadErr != nil || task == nil || task.UpstreamTaskID == "" {
+		if prepaid != nil {
+			boundLookupAccountID = prepaid.Task.AccountID
+			upstreamVideoTaskID = prepaid.UpstreamID
+		} else {
+			boundLookupAccountID, err = h.gatewayService.ResolveMediaVideoRequestAccount(
+				c.Request.Context(), apiKey.GroupID, requestID, subject.UserID, apiKey.ID, endpoint,
+			)
+			if err != nil || boundLookupAccountID <= 0 {
+				reqLog.Info("grok_media.video_lookup_owner_binding_missing", zap.Error(err))
+				if service.IsUpstreamKeyAdmissionFailure(err) {
+					h.handleGrokMediaFailoverExhausted(c, endpoint, &service.UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable, Reason: service.UpstreamKeyAdmissionReason}, false)
+					return
+				}
 				h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
 				return
 			}
-			if platform == service.PlatformQwen {
-				if task.WanUnitPrice == nil {
-					h.errorResponse(c, http.StatusBadGateway, "video_price_missing", "Missing Wan task quote")
+			if endpoint.IsOpenAIVideo() {
+				task, loadErr := h.gatewayService.LoadGrokVideoPendingBilling(c.Request.Context(), requestID, subject.UserID, apiKey.ID)
+				if loadErr != nil || task == nil || task.UpstreamTaskID == "" {
+					h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
 					return
 				}
-				requestInfo.Resolution = task.VideoResolution
-				requestInfo.DurationSeconds = task.VideoDurationSeconds
+				if platform == service.PlatformQwen {
+					if task.WanUnitPrice == nil {
+						h.errorResponse(c, http.StatusBadGateway, "video_price_missing", "Missing Wan task quote")
+						return
+					}
+					requestInfo.Resolution = task.VideoResolution
+					requestInfo.DurationSeconds = task.VideoDurationSeconds
+				}
+				upstreamVideoTaskID = task.UpstreamTaskID
 			}
-			upstreamVideoTaskID = task.UpstreamTaskID
 		}
 	}
 	fundedVideoRequest := h.gatewayService.RegionalFundsReadiness() != nil && (boundLookupAccountID > 0 || endpoint.IsAsyncVideoCreate())
@@ -336,7 +351,13 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	// Coordinated requests use the SQL funds authority, never the legacy balance
 	// cache. Creation reserves before send; existing tasks remain queryable while
 	// new admission is paused.
-	if !fundedVideoRequest {
+	if prepaid != nil {
+		if err := h.billingCacheService.CheckVideoReadRPM(c.Request.Context(), apiKey.User, apiKey.Group); err != nil {
+			status, code, message, _ := billingErrorDetails(err)
+			h.errorResponse(c, status, code, message)
+			return
+		}
+	} else if !fundedVideoRequest {
 		if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 			reqLog.Info("grok_media.billing_eligibility_check_failed", zap.Error(err))
 			status, code, message, retryAfter := billingErrorDetails(err)
@@ -347,6 +368,8 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 
+	}
+	if !fundedVideoRequest && !prechargeCreate && prepaid == nil {
 		inflightEstimate := grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body)
 		inflightEstimate.MiniMaxH3BaseCost = miniMaxH3BaseCost
 		inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightEstimate)
@@ -483,7 +506,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		if failoverClientGone(c) {
 			return
 		}
-		if boundLookupAccountID > 0 && selection.Account.ID != boundLookupAccountID {
+		if boundLookupAccountID > 0 && (selection.Account.ID != boundLookupAccountID || prepaid != nil && !prepaid.MatchesAccount(selection.Account)) {
 			reqLog.Warn("grok_media.video_lookup_bound_account_unavailable",
 				zap.Int64("bound_account_id", boundLookupAccountID),
 				zap.Int64("selected_account_id", selection.Account.ID),
@@ -561,6 +584,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				UserID: subject.UserID, APIKeyID: apiKey.ID, GroupID: groupID,
 				AccountID: account.ID, Provider: provider, RouteFingerprint: service.AccountRouteFingerprint(account),
 			})
+		}
+		if prechargeCreate {
+			h.createPrechargedVideo(forwardCtx, c, apiKey, account, subscription, requestInfo, body, contentType, videoCreateStartedAt, service.QuotaPlatform(forwardCtx, apiKey), releaseAccount)
+			return
 		}
 		var videoCreation *service.OpenAIVideoCreation
 		result, err := func() (*service.OpenAIForwardResult, error) {
@@ -714,6 +741,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 
 		h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, result), true, nil)
+		if prepaid != nil {
+			h.observePrechargedResult(forwardCtx, prepaid, result, endpoint)
+			return // A failed observation must never fall through to legacy billing.
+		}
 		if miniMaxH3BaseCost != nil {
 			result.MiniMaxH3BaseCost = miniMaxH3BaseCost
 			result.MiniMaxH3RateMultiplier = miniMaxH3RateMultiplier

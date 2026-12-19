@@ -264,6 +264,13 @@ func TestAccountPerformancePostgresCompletedQualityProbeRounds(t *testing.T) {
 		_, err := tx.ExecContext(ctx, `INSERT INTO scheduled_test_results(plan_id,status,started_at,finished_at,created_at,pelican_config,quality_round_id,quality_action,quality_judgment,error_message) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8,jsonb_build_object('verdict',$9::text),$10)`, plan, status, at, at.Add(time.Second), now.Add(-time.Second), cfg, round, action, verdict, message)
 		require.NoError(t, err)
 	}
+	// A backfilled streak requires the matching numeric HTTP status, a failed
+	// sample, and a current finalized round. None of these qualify.
+	const limited = `{"quality":{},"parallel_count":1,"quality_429_streak":3,"quality_http_status":429}`
+	probe("stale-limit", "failed", "unknown", "429", "stale_run", now.Add(-time.Minute), limited)
+	probe("skipped-limit", "skipped", "unknown", "429", "skipped", now.Add(-time.Minute), limited)
+	probe("other-status", "failed", "unknown", "timeout", "inconclusive", now.Add(-time.Minute), `{"quality":{},"parallel_count":1,"quality_429_streak":3,"quality_http_status":503}`)
+	probe("string-status", "failed", "unknown", "429", "inconclusive", now.Add(-time.Minute), `{"quality":{},"parallel_count":1,"quality_429_streak":3,"quality_http_status":"429"}`)
 	// Two models × two samples. Partial saves must never count as full rounds.
 	for _, round := range []string{"passed", "failed", "transport", "partial", "past15", "old", "future", "stale", "malformed"} {
 		count := 4

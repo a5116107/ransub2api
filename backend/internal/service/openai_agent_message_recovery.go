@@ -79,6 +79,7 @@ type openAIAgentRecoveryRequest struct {
 	keyID                int64
 	userID               int64
 	httpResponsePointer  bool
+	httpDiscoveryTask    string // digest of the authenticated HTTP user history, never the input
 	delivery             *openAIAgentRecoveryDelivery
 	outputs              [][32]byte
 	disallowLearning     bool
@@ -155,9 +156,15 @@ func (s *OpenAIGatewayService) WithOpenAIAgentMessageRecovery(ctx context.Contex
 		request.inputDigest = openAIAgentRecoveryInputDigest(body)
 		request.replaySource = append([]byte(nil), body...)
 	}
-	gjson.GetBytes(body, "input").ForEach(func(_, item gjson.Result) bool {
+	input := gjson.GetBytes(body, "input")
+	trackSearch := request.httpResponsePointer && request.userID > 0 && input.IsArray() &&
+		request.shadowObservation == nil && !openAI409HasProviderState(body) && GetOpenAIClientTransport(c) != OpenAIClientTransportWS
+	input.ForEach(func(_, item gjson.Result) bool {
+		if trackSearch {
+			request.httpDiscoveryTask, trackSearch = openAIHTTPDiscoveryTask(request.httpDiscoveryTask, item)
+		}
 		request.toolResult = request.toolResult || isCodexToolCallOutputItemType(item.Get("type").String())
-		return !request.toolResult
+		return trackSearch || !request.toolResult
 	})
 	for _, item := range request.items {
 		request.keys = append(request.keys, request.itemKey(item))
@@ -727,14 +734,14 @@ func OpenAIAgentToolResultContinuation(ctx context.Context) bool {
 // A quota rejection precedes execution. An opted-in full-history request can
 // retain its input and use the ordinary account failover budget in that case.
 // Account-owned response pointers and ambiguous failures retain their guards.
-func openAIAgentQuotaFailoverAllowed(ctx context.Context, status int, body []byte) bool {
+func openAIAgentQuotaFailoverAllowed(ctx context.Context, account *Account, status int, body []byte) bool {
 	request := openAIAgentRecoveryFromContext(ctx)
 	if request == nil || !request.disableOwnerBinding || request.previousResponseID != "" ||
 		openAI409HasProviderState(request.replaySource) || request.nativeCompaction ||
-		request.omittedHistory || request.omitted400History || status != http.StatusTooManyRequests {
+		request.omittedHistory || request.omitted400History {
 		return false
 	}
-	return isOpenAIQuotaExhaustedResponse(body)
+	return (status == http.StatusTooManyRequests && isOpenAIQuotaExhaustedResponse(body)) || isOpenAIWallet403(account, status, body)
 }
 
 func OpenAIAgentRecoveryNoReplay(ctx context.Context) bool {

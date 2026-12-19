@@ -7,8 +7,13 @@
         ></div>
       </div>
 
-      <template v-else-if="detail">
-        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div v-else-if="!detail" role="alert" class="card p-5">
+        {{ t('affiliate.loadFailed') }}
+        <button class="btn btn-secondary btn-sm" @click="loadAffiliateDetail('reload')">{{ t('affiliate.sales.reload') }}</button>
+      </div>
+      <template v-else>
+        <p v-if="!canInvite && !detail.is_agent" class="card p-5">{{ t('affiliate.sales.notAgent') }}</p>
+        <div v-if="rebatesEnabled" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div class="card p-5">
             <p class="flex items-center gap-1.5 text-sm text-gray-500 dark:text-dark-400">
               <Icon name="dollar" size="sm" class="text-primary-500" />
@@ -44,9 +49,13 @@
           </div>
         </div>
 
-        <div class="card p-6">
-          <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('affiliate.title') }}</h3>
-          <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.description') }}</p>
+        <div v-if="canInvite" class="card p-6">
+          <h3 class="text-base font-semibold text-gray-900 dark:text-white">
+            {{ t(agentSelling ? 'affiliate.sales.title' : 'affiliate.title') }}
+          </h3>
+          <p class="mt-1 text-sm text-gray-500 dark:text-dark-400">
+            {{ t(agentSelling ? 'affiliate.sales.description' : 'affiliate.description') }}
+          </p>
 
           <div class="mt-5 grid gap-4 md:grid-cols-2">
             <div class="space-y-2">
@@ -72,7 +81,7 @@
             </div>
           </div>
 
-          <div class="mt-5 rounded-xl border border-primary-200 bg-primary-50 p-4 dark:border-primary-900/40 dark:bg-primary-900/20">
+          <div v-if="rebatesEnabled" class="mt-5 rounded-xl border border-primary-200 bg-primary-50 p-4 dark:border-primary-900/40 dark:bg-primary-900/20">
             <p class="text-sm font-medium text-primary-800 dark:text-primary-200">{{ t('affiliate.tips.title') }}</p>
             <ul class="mt-2 space-y-1 text-sm text-primary-700 dark:text-primary-300">
               <li>1. {{ t('affiliate.tips.line1') }}</li>
@@ -83,7 +92,45 @@
           </div>
         </div>
 
-        <div class="card p-6">
+        <section v-if="detail.is_agent === true" class="card space-y-4 p-4 sm:p-6" :aria-busy="agentBusy">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-semibold">{{ t('affiliate.sales.prices') }}</h3>
+            <button class="btn btn-secondary btn-sm" data-testid="reload-agent" :disabled="agentBusy || transferring" @click="loadAffiliateDetail('reload')">
+              {{ t('affiliate.sales.reload') }}
+            </button>
+          </div>
+          <p v-if="!agentSelling" class="text-sm text-gray-500 dark:text-dark-400">{{ t('affiliate.sales.off') }}</p>
+          <p v-if="agentError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ agentError }}</p>
+          <template v-if="agent">
+            <p v-if="!agent.groups.length" class="text-sm">{{ t('affiliate.sales.emptyGroups') }}</p>
+            <div v-for="group in agent.groups" :key="group.group_id" class="border-t border-gray-100 pt-4 dark:border-dark-700">
+              <div class="flex flex-wrap items-end justify-between gap-3">
+                <div class="min-w-0 break-words">
+                  <strong>{{ group.group_name }}</strong>
+                  <p class="text-sm text-gray-500 dark:text-dark-400">
+                    {{ t('affiliate.sales.purchase') }} ×{{ group.purchase_multiplier }}
+                    <span v-if="!group.enabled"> · {{ t('affiliate.sales.disabled') }}</span>
+                  </p>
+                </div>
+                <div class="flex max-w-full items-end gap-2">
+                  <label class="min-w-0 text-sm">
+                    {{ t('affiliate.sales.sell') }}
+                    <input :id="`agent-rate-${group.group_id}`" v-model="group.draft" type="number" inputmode="decimal"
+                      class="input mt-1 w-36 max-w-full" step="0.000001" :min="group.purchase_multiplier" max="100"
+                      :disabled="agentBusy || !agentSelling || !group.enabled" :aria-invalid="!validRate(group)" />
+                  </label>
+                  <button class="btn btn-primary shrink-0" data-testid="save-agent-rate" :disabled="!canSave(group)" @click="saveRate(group)">
+                    {{ t('common.save') }}
+                  </button>
+                </div>
+              </div>
+              <p v-if="!validRate(group)" class="mt-2 text-sm text-red-600 dark:text-red-400">{{ t('affiliate.sales.validation') }}</p>
+            </div>
+            <AgentCommissionLedger :totals="agent.totals" :entries="agent.entries" :more="agent.more" :busy="agentBusy" @more="loadMore" />
+          </template>
+        </section>
+
+        <div v-if="rebatesEnabled || detail.aff_quota > 0 || detail.aff_frozen_quota > 0" class="card p-6">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('affiliate.transfer.title') }}</h3>
@@ -91,7 +138,7 @@
             </div>
             <button
               class="btn btn-primary"
-              :disabled="transferring || detail.aff_quota <= 0"
+              :disabled="transferring || agentBusy || detail.aff_quota <= 0"
               @click="transferQuota"
             >
               <Icon v-if="transferring" name="refresh" size="sm" class="animate-spin" />
@@ -104,7 +151,7 @@
           </p>
         </div>
 
-        <div class="card p-6">
+        <div v-if="canInvite || detail.invitees.length" class="card p-6">
           <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('affiliate.invitees.title') }}</h3>
           <div v-if="detail.invitees.length === 0" class="mt-4 rounded-xl border border-dashed border-gray-300 p-6 text-center text-sm text-gray-500 dark:border-dark-700 dark:text-dark-400">
             {{ t('affiliate.invitees.empty') }}
@@ -115,7 +162,7 @@
                 <tr class="border-b border-gray-200 text-gray-500 dark:border-dark-700 dark:text-dark-400">
                   <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.email') }}</th>
                   <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.username') }}</th>
-                  <th class="px-3 py-2 font-medium text-right">{{ t('affiliate.invitees.columns.rebate') }}</th>
+                  <th v-if="rebatesEnabled" class="px-3 py-2 font-medium text-right">{{ t('affiliate.invitees.columns.rebate') }}</th>
                   <th class="px-3 py-2 font-medium">{{ t('affiliate.invitees.columns.joinedAt') }}</th>
                 </tr>
               </thead>
@@ -127,7 +174,7 @@
                 >
                   <td class="px-3 py-3 text-gray-900 dark:text-white">{{ item.email || '-' }}</td>
                   <td class="px-3 py-3 text-gray-700 dark:text-gray-300">{{ item.username || '-' }}</td>
-                  <td class="px-3 py-3 text-right font-medium text-emerald-600 dark:text-emerald-400">{{ formatCurrency(item.total_rebate) }}</td>
+                  <td v-if="rebatesEnabled" class="px-3 py-3 text-right font-medium text-emerald-600 dark:text-emerald-400">{{ formatCurrency(item.total_rebate) }}</td>
                   <td class="px-3 py-3 text-gray-700 dark:text-gray-300">{{ formatDateTime(item.created_at) || '-' }}</td>
                 </tr>
               </tbody>
@@ -145,7 +192,9 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import userAPI from '@/api/user'
-import type { UserAffiliateDetail } from '@/types'
+import { validAgentRate } from '@/api/ledger'
+import AgentCommissionLedger from '@/components/common/AgentCommissionLedger.vue'
+import type { AgentGroupRate, AgentLedgerTotals, AgentUsageSettlement, UserAffiliateDetail } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useClipboard } from '@/composables/useClipboard'
@@ -160,6 +209,83 @@ const { copyToClipboard } = useClipboard()
 const loading = ref(true)
 const transferring = ref(false)
 const detail = ref<UserAffiliateDetail | null>(null)
+
+const rebatesEnabled = computed(() => appStore.cachedPublicSettings?.affiliate_enabled === true)
+const agentSelling = computed(() => detail.value?.is_agent === true && appStore.cachedPublicSettings?.agent_reseller_enabled === true)
+const canInvite = computed(() => rebatesEnabled.value || agentSelling.value)
+const pageSize = 100
+type EditableRate = AgentGroupRate & { draft: number | '' }
+const agent = ref<{
+  groups: EditableRate[]
+  totals: AgentLedgerTotals
+  entries: AgentUsageSettlement[]
+  more: boolean
+} | null>(null)
+const agentError = ref('')
+const agentBusy = ref(false)
+
+function validRate({ draft, purchase_multiplier }: EditableRate) {
+  return validAgentRate(draft, purchase_multiplier, 100)
+}
+
+function canSave(group: EditableRate) {
+  return !agentBusy.value && agentSelling.value && group.enabled && validRate(group) && group.draft !== group.sell_multiplier
+}
+
+async function loadAgent() {
+  if (agentBusy.value || detail.value?.is_agent !== true) return
+  agentBusy.value = true
+  agentError.value = ''
+  agent.value = null
+  try {
+    const [groups, totals, entries] = await Promise.all([
+      userAPI.getMyAgentGroupRates(), userAPI.getMyAgentTotals(), userAPI.getMyAgentSettlements(pageSize),
+    ])
+    agent.value = {
+      groups: groups.map(group => ({ ...group, draft: group.sell_multiplier })),
+      totals, entries, more: entries.length === pageSize,
+    }
+  } catch (error) {
+    agentError.value = extractApiErrorMessage(error, t('affiliate.sales.loadFailed'))
+  } finally {
+    agentBusy.value = false
+  }
+}
+
+async function loadMore() {
+  const data = agent.value
+  const last = data?.entries.at(-1)
+  if (!data?.more || !last || agentBusy.value) return
+  agentBusy.value = true
+  try {
+    const entries = await userAPI.getMyAgentSettlements(pageSize, last.id)
+    data.entries.push(...entries)
+    data.more = entries.length === pageSize
+  } catch (error) {
+    appStore.showError(extractApiErrorMessage(error, t('affiliate.sales.loadFailed')))
+  } finally {
+    agentBusy.value = false
+  }
+}
+
+async function saveRate(group: EditableRate) {
+  if (group.draft === '' || !canSave(group)) return
+  const rate = group.draft
+  agentBusy.value = true
+  try {
+    const result = await userAPI.updateMyAgentSellMultiplier(group.group_id, rate)
+    if (result?.group_id !== group.group_id || result.sell_multiplier !== rate) {
+      appStore.showError(t('affiliate.sales.saveFailed'))
+      return
+    }
+    group.sell_multiplier = rate
+    appStore.showSuccess(t('affiliate.sales.saved'))
+  } catch (error) {
+    appStore.showError(extractApiErrorMessage(error, t('affiliate.sales.saveFailed')))
+  } finally {
+    agentBusy.value = false
+  }
+}
 
 const inviteLink = computed(() => {
   if (!detail.value) return ''
@@ -179,18 +305,21 @@ function formatCount(value: number): string {
   return value.toLocaleString()
 }
 
-async function loadAffiliateDetail(silent = false): Promise<void> {
-  if (!silent) {
-    loading.value = true
-  }
+async function loadAffiliateDetail(mode: 'initial' | 'reload' | 'transfer' = 'initial'): Promise<void> {
+  loading.value = mode !== 'transfer'
   try {
+    if (mode === 'reload' && !await appStore.fetchPublicSettings(true)) {
+      throw new Error(t('affiliate.loadFailed'))
+    }
     detail.value = await userAPI.getAffiliateDetail()
+    if (!detail.value.is_agent) agent.value = null
+    else if (mode !== 'transfer' || !agent.value) void loadAgent()
   } catch (error) {
+    detail.value = null
+    agent.value = null
     appStore.showError(extractApiErrorMessage(error, t('affiliate.loadFailed')))
   } finally {
-    if (!silent) {
-      loading.value = false
-    }
+    loading.value = false
   }
 }
 
@@ -211,7 +340,7 @@ async function transferQuota(): Promise<void> {
     const resp = await userAPI.transferAffiliateQuota()
     appStore.showSuccess(t('affiliate.transfer.success', { amount: formatCurrency(resp.transferred_quota) }))
     await Promise.all([
-      loadAffiliateDetail(true),
+      loadAffiliateDetail('transfer'),
       authStore.refreshUser().catch(() => undefined),
     ])
   } catch (error) {

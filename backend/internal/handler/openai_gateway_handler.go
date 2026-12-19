@@ -40,6 +40,7 @@ import (
 
 // OpenAIGatewayHandler handles OpenAI API gateway requests
 type OpenAIGatewayHandler struct {
+	videoPrecharges            service.VideoPrechargeRepository
 	compositeResolver          *service.CompositeRouteResolver
 	gatewayService             *service.OpenAIGatewayService
 	billingCacheService        *service.BillingCacheService
@@ -546,6 +547,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	force, _ := parent.Value(ctxkey.ForcePlatform).(string)
 	base = context.WithValue(base, ctxkey.ForcePlatform, strings.Clone(strings.TrimSpace(force)))
 	base = service.WithUsageUserGroupRate(base, parent)
+	base = service.CopyTeamUsageFunding(base, parent)
 	return requesttiming.With(base, requesttiming.From(parent))
 }
 
@@ -559,6 +561,7 @@ func wrapUsageRecordTaskContext(parent context.Context, task service.UsageRecord
 	done := func() {}
 	if parent != nil {
 		done = service.InflightReservationFromContext(parent).Acquire()
+		service.HandOffTeamUsageFunding(parent)
 	}
 	// Detach the allowlisted metadata before queueing: a delayed worker must
 	// not keep the request's body, auth graph or full selection gate alive.
@@ -902,6 +905,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// Codex 在所有请求中被动声明 image_gen namespace，宽泛检测会导致禁了生图的
 	// 分组中所有 Codex 请求被 403（#4447），并误占生图并发槽位。
 	imageIntent := service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, body)
+	if fundingErr := apiKey.ScopedFundingError(); imageIntent && fundingErr != nil {
+		status, code, message, _ := billingErrorDetails(fundingErr)
+		h.errorResponse(c, status, code, message)
+		return
+	}
 	if imageIntent {
 		c.Request = c.Request.WithContext(service.WithOpenAIImageGenerationRequest(c.Request.Context(), reqModel, body))
 	}
@@ -4746,6 +4754,10 @@ func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, tas
 	if task == nil {
 		return
 	}
+	if service.HandOffTeamUsageFunding(parent) {
+		h.submitMandatoryUsageRecordTask(parent, task)
+		return
+	}
 	task, abandon := wrapUsageRecordTaskContext(parent, task)
 	if h.usageRecordWorkerPool != nil && !h.gatewayService.DurableUsageBillingEnabled() {
 		if mode := h.usageRecordWorkerPool.Submit(task); mode != service.UsageRecordSubmitModeDroppedStopped {
@@ -4887,6 +4899,12 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
 		return
 	}
+	if failoverErr.Reason == service.OpenAIWalletExhaustedReason {
+		// A relay's wallet belongs to the operator, not the downstream user.
+		service.SetOpsUpstreamError(c, failoverErr.StatusCode, string(service.OpenAIWalletExhaustedReason), "")
+		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed", streamStarted)
+		return
+	}
 	if failoverErr.Reason == service.OpenAIImagesInsufficientBalanceReason {
 		status := failoverErr.ClientStatusCode
 		if status <= 0 {
@@ -4931,6 +4949,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	if service.IsOpenAISilentRefusalErrorBody(responseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage(), streamStarted)
+		return
+	}
+
+	if recordEmptyUpstreamPool(c, failoverErr) {
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", emptyUpstreamPoolMessage, streamStarted)
 		return
 	}
 

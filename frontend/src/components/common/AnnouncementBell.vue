@@ -208,7 +208,7 @@
     <Teleport to="body">
       <Transition name="modal-fade">
         <div
-          v-if="detailModalOpen && selectedAnnouncement"
+          v-if="selectedAnnouncement"
           class="fixed inset-0 z-[110] flex items-start justify-center overflow-y-auto bg-gradient-to-br from-black/70 via-black/60 to-black/70 p-4 pt-[6vh] backdrop-blur-md"
           @click="closeDetail"
         >
@@ -372,8 +372,11 @@ const unreadCount = computed(() => announcementStore.unreadCount)
 
 // Local modal state
 const isModalOpen = ref(false)
-const detailModalOpen = ref(false)
-const selectedAnnouncement = ref<UserAnnouncement | null>(null)
+const selectedId = ref<number | null>(null)
+const selectedAnnouncement = computed(() => announcementStore.visibleAnnouncements.find(a => a.id === selectedId.value))
+watch(selectedAnnouncement, item => {
+  if (!item) closeDetail()
+})
 
 // Methods
 function renderMarkdown(content: string): string {
@@ -397,16 +400,16 @@ function closeModal() {
 }
 
 function openDetail(announcement: UserAnnouncement) {
-  selectedAnnouncement.value = announcement
-  detailModalOpen.value = true
-  if (!announcement.read_at) {
-    markAsRead(announcement.id)
-  }
+  const item = announcementStore.visibleAnnouncements.find(a => a.id === announcement.id)
+  if (!item || (item.ends_at && Date.parse(item.ends_at) <= Date.now())) return
+  selectedId.value = item.id
+  if (!item.read_at) void markAsRead(item.id)
 }
 
+defineExpose({ openDetail })
+
 function closeDetail() {
-  detailModalOpen.value = false
-  selectedAnnouncement.value = null
+  selectedId.value = null
 }
 
 async function markAsRead(id: number) {
@@ -421,7 +424,7 @@ async function markAsRead(id: number) {
 }
 
 async function markAsReadAndClose(id: number) {
-  if (!await markAsRead(id)) return
+  if (!await markAsRead(id) || selectedId.value !== id) return
   appStore.showSuccess(t('announcements.markedAsRead'))
   closeDetail()
 }
@@ -437,7 +440,7 @@ async function markAllAsRead() {
 
 function handleEscape(e: KeyboardEvent) {
   if (e.key === 'Escape') {
-    if (detailModalOpen.value) {
+    if (selectedAnnouncement.value) {
       closeDetail()
     } else if (isModalOpen.value) {
       closeModal()
@@ -461,7 +464,7 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  [isModalOpen, detailModalOpen, () => announcementStore.currentPopup],
+  [isModalOpen, selectedAnnouncement, () => announcementStore.currentPopup],
   ([modal, detail, popup]) => {
     document.body.style.overflow = (modal || detail || popup) ? 'hidden' : ''
   }

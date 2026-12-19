@@ -8,6 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func circuitTestKey(accountID, proxyID int64) openAIProxyStreamCircuitKey {
+	return openAIProxyStreamCircuitKey{accountID: accountID, proxyID: proxyID}
+}
+
 func TestOpenAIProxyStreamCircuitThresholdTTLAndSuccessReset(t *testing.T) {
 	base := time.Unix(1_800_000_000, 0)
 	circuit := newOpenAIProxyStreamCircuit(openAIProxyStreamCircuitSettings{
@@ -16,24 +20,55 @@ func TestOpenAIProxyStreamCircuitThresholdTTLAndSuccessReset(t *testing.T) {
 		quarantineTTL:    10 * time.Minute,
 		maxEntries:       16,
 	})
+	key := circuitTestKey(1, 1)
 
-	tripped, _ := circuit.recordFailure(1, base)
+	tripped, _ := circuit.recordFailure(key, base)
 	require.False(t, tripped)
-	require.False(t, circuit.isBlocked(1, base))
-	require.True(t, circuit.recordSuccess(1))
+	require.False(t, circuit.isBlocked(key, base))
+	require.True(t, circuit.recordSuccess(key))
 
-	tripped, _ = circuit.recordFailure(1, base.Add(10*time.Second))
+	tripped, _ = circuit.recordFailure(key, base.Add(10*time.Second))
 	require.False(t, tripped, "success must clear the previous failure observation")
-	tripped, until := circuit.recordFailure(1, base.Add(20*time.Second))
+	tripped, until := circuit.recordFailure(key, base.Add(20*time.Second))
 	require.True(t, tripped)
 	require.Equal(t, base.Add(20*time.Second+10*time.Minute), until)
-	require.True(t, circuit.isBlocked(1, until.Add(-time.Nanosecond)))
-	require.False(t, circuit.isBlocked(1, until), "TTL expiry must re-admit the proxy")
+	require.True(t, circuit.isBlocked(key, until.Add(-time.Nanosecond)))
+	require.False(t, circuit.isBlocked(key, until), "TTL expiry must re-admit the account+proxy pair")
 
-	tripped, _ = circuit.recordFailure(2, base)
+	other := circuitTestKey(2, 1)
+	tripped, _ = circuit.recordFailure(other, base)
 	require.False(t, tripped)
-	tripped, _ = circuit.recordFailure(2, base.Add(2*time.Minute))
+	tripped, _ = circuit.recordFailure(other, base.Add(2*time.Minute))
 	require.False(t, tripped, "failures outside the window must not accumulate")
+}
+
+func TestOpenAIProxyStreamCircuitExpiredBlockStartsFreshWithoutLookup(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	circuit := newOpenAIProxyStreamCircuit(openAIProxyStreamCircuitSettings{
+		failureThreshold: 2,
+		failureWindow:    time.Minute,
+		quarantineTTL:    5 * time.Second,
+	})
+	key := circuitTestKey(1, 7)
+	circuit.recordFailure(key, base)
+	tripped, until := circuit.recordFailure(key, base.Add(time.Second))
+	require.True(t, tripped)
+	// A previously in-flight stream can fail after expiry without a fresh selection.
+	tripped, _ = circuit.recordFailure(key, until)
+	require.False(t, tripped, "expired failures must not count toward a new quarantine")
+	tripped, _ = circuit.recordFailure(key, until.Add(time.Second))
+	require.True(t, tripped)
+}
+
+func TestOpenAIProxyStreamCircuitInvalidIdentityIgnored(t *testing.T) {
+	circuit := newOpenAIProxyStreamCircuit(openAIProxyStreamCircuitSettings{failureThreshold: 1})
+	for _, key := range []openAIProxyStreamCircuitKey{circuitTestKey(0, 9), circuitTestKey(1, 0), circuitTestKey(-1, 9), circuitTestKey(1, -9)} {
+		tripped, _ := circuit.recordFailure(key, time.Now())
+		require.False(t, tripped)
+		require.False(t, circuit.isBlocked(key, time.Now()))
+		require.False(t, circuit.recordSuccess(key))
+	}
+	require.Empty(t, circuit.entries)
 }
 
 func TestOpenAIProxyStreamCircuitCollapsesBurstFailures(t *testing.T) {
@@ -45,21 +80,22 @@ func TestOpenAIProxyStreamCircuitCollapsesBurstFailures(t *testing.T) {
 		collapseInterval: 3 * time.Second,
 		maxEntries:       16,
 	})
+	key := circuitTestKey(1, 1)
 
 	// One HTTP/2 connection loss kills several multiplexed streams at once:
 	// the near-simultaneous reports must count as a single failure event.
-	tripped, _ := circuit.recordFailure(1, base)
+	tripped, _ := circuit.recordFailure(key, base)
 	require.False(t, tripped)
-	tripped, _ = circuit.recordFailure(1, base.Add(time.Second))
+	tripped, _ = circuit.recordFailure(key, base.Add(time.Second))
 	require.False(t, tripped, "burst failures inside the collapse interval must merge")
-	tripped, _ = circuit.recordFailure(1, base.Add(2*time.Second))
+	tripped, _ = circuit.recordFailure(key, base.Add(2*time.Second))
 	require.False(t, tripped, "burst failures inside the collapse interval must merge")
-	require.False(t, circuit.isBlocked(1, base.Add(2*time.Second)))
+	require.False(t, circuit.isBlocked(key, base.Add(2*time.Second)))
 
 	// A second, distinct incident past the collapse interval still trips.
-	tripped, _ = circuit.recordFailure(1, base.Add(5*time.Second))
+	tripped, _ = circuit.recordFailure(key, base.Add(5*time.Second))
 	require.True(t, tripped)
-	require.True(t, circuit.isBlocked(1, base.Add(5*time.Second)))
+	require.True(t, circuit.isBlocked(key, base.Add(5*time.Second)))
 }
 
 func TestOpenAIProxyStreamCircuitDisabled(t *testing.T) {
@@ -71,11 +107,14 @@ func TestOpenAIProxyStreamCircuitDisabled(t *testing.T) {
 		quarantineTTL:    10 * time.Minute,
 		maxEntries:       16,
 	})
+	key := circuitTestKey(1, 1)
 
-	tripped, _ := circuit.recordFailure(1, base)
+	tripped, _ := circuit.recordFailure(key, base)
 	require.False(t, tripped)
-	require.False(t, circuit.isBlocked(1, base))
-	require.Equal(t, 0, circuit.activeBlockCount(base))
+	require.False(t, circuit.isBlocked(key, base))
+	pairs, proxies := circuit.activeBlockCounts(base)
+	require.Zero(t, pairs)
+	require.Zero(t, proxies)
 }
 
 func TestOpenAIProxyStreamCircuitActiveBlockCount(t *testing.T) {
@@ -87,12 +126,47 @@ func TestOpenAIProxyStreamCircuitActiveBlockCount(t *testing.T) {
 		maxEntries:       16,
 	})
 
-	require.Equal(t, 0, circuit.activeBlockCount(base))
-	tripped, until := circuit.recordFailure(1, base)
+	pairs, proxies := circuit.activeBlockCounts(base)
+	require.Zero(t, pairs)
+	require.Zero(t, proxies)
+	tripped, until := circuit.recordFailure(circuitTestKey(1, 1), base)
 	require.True(t, tripped)
-	circuit.recordFailure(2, base) // second proxy also tripped (threshold 1)
-	require.Equal(t, 2, circuit.activeBlockCount(base.Add(time.Second)))
-	require.Equal(t, 0, circuit.activeBlockCount(until), "expired quarantines must not count")
+	circuit.recordFailure(circuitTestKey(2, 1), base) // second account on the same proxy also tripped (threshold 1)
+	pairs, proxies = circuit.activeBlockCounts(base.Add(time.Second))
+	require.Equal(t, 2, pairs)
+	require.Equal(t, 1, proxies)
+	pairs, proxies = circuit.activeBlockCounts(until)
+	require.Zero(t, pairs, "expired quarantines must not count")
+	require.Zero(t, proxies)
+}
+
+func TestOpenAIProxyStreamCircuitIsolatesAccountsSharingProxy(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	circuit := newOpenAIProxyStreamCircuit(openAIProxyStreamCircuitSettings{
+		failureThreshold: 2,
+		failureWindow:    time.Minute,
+		quarantineTTL:    10 * time.Minute,
+		maxEntries:       16,
+	})
+
+	failing := circuitTestKey(1, 7)
+	healthy := circuitTestKey(2, 7)
+	tripped, _ := circuit.recordFailure(failing, base)
+	require.False(t, tripped)
+	tripped, _ = circuit.recordFailure(failing, base.Add(time.Second))
+	require.True(t, tripped)
+	require.True(t, circuit.isBlocked(failing, base.Add(time.Second)))
+	require.False(t, circuit.isBlocked(healthy, base.Add(time.Second)),
+		"another account on the same proxy must stay schedulable (#5010)")
+
+	// Success on the healthy account must not clear the failing account's
+	// quarantine, and clearing the failing account must not clear a third one.
+	tripped, _ = circuit.recordFailure(healthy, base.Add(2*time.Second))
+	require.False(t, tripped)
+	require.True(t, circuit.recordSuccess(healthy))
+	require.True(t, circuit.isBlocked(failing, base.Add(2*time.Second)))
+	require.True(t, circuit.recordSuccess(failing))
+	require.False(t, circuit.isBlocked(failing, base.Add(2*time.Second)))
 }
 
 func TestOpenAIProxyStreamQuarantineBypassContext(t *testing.T) {
@@ -105,10 +179,12 @@ func TestOpenAIProxyStreamQuarantineBypassContext(t *testing.T) {
 		quarantineTTL:    10 * time.Minute,
 		maxEntries:       16,
 	})
-	svc.openaiProxyStreamCircuit.recordFailure(proxyID, time.Now())
+	svc.openaiProxyStreamCircuit.recordFailure(circuitTestKey(account.ID, proxyID), time.Now())
 
 	ctx := context.Background()
 	require.True(t, svc.isOpenAIProxyStreamQuarantined(ctx, account))
+	require.True(t, svc.isOpenAIProxyStreamQuarantined(nil, account))
+	require.False(t, svc.isOpenAIProxyStreamQuarantined(ctx, nil))
 	require.False(t, svc.isOpenAIProxyStreamQuarantined(withOpenAIProxyStreamQuarantineBypass(ctx), account))
 }
 
@@ -121,13 +197,13 @@ func TestOpenAIProxyStreamCircuitBoundsEntries(t *testing.T) {
 		maxEntries:       2,
 	})
 
-	circuit.recordFailure(1, base)
-	circuit.recordFailure(2, base.Add(time.Second))
-	circuit.recordFailure(3, base.Add(2*time.Second))
+	circuit.recordFailure(circuitTestKey(1, 1), base)
+	circuit.recordFailure(circuitTestKey(2, 1), base.Add(time.Second))
+	circuit.recordFailure(circuitTestKey(3, 1), base.Add(2*time.Second))
 
 	circuit.mu.Lock()
 	defer circuit.mu.Unlock()
 	require.Len(t, circuit.entries, 2)
-	_, oldestRetained := circuit.entries[1]
+	_, oldestRetained := circuit.entries[circuitTestKey(1, 1)]
 	require.False(t, oldestRetained, "the oldest entry must be evicted at the bound")
 }

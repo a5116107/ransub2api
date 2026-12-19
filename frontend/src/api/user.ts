@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from './client'
+import { readLedger } from './ledger'
 import {
   resolveWeChatOAuthStartStrict,
   prepareOAuthBindAccessTokenCookie,
@@ -14,6 +15,9 @@ import type {
   ChangePasswordRequest,
   NotifyEmailEntry,
   UserAuthProvider,
+  AgentGroupRate,
+  AgentLedgerTotals,
+  AgentUsageSettlement,
   UserAffiliateDetail,
   AffiliateTransferResponse,
   PlatformQuotasResponse,
@@ -181,6 +185,32 @@ export async function getAffiliateDetail(): Promise<UserAffiliateDetail> {
   return data
 }
 
+const agentPath = '/user/aff/agent'
+
+async function getMyAgentGroupRates(): Promise<AgentGroupRate[]> {
+  const { data } = await apiClient.get<AgentGroupRate[]>(`${agentPath}/groups`)
+  return data
+}
+
+async function updateMyAgentSellMultiplier(groupId: number, sellMultiplier: number) {
+  const { data } = await apiClient.put<Pick<AgentGroupRate, 'group_id' | 'sell_multiplier'>>(
+    `${agentPath}/groups/${groupId}/rate`, { sell_multiplier: sellMultiplier },
+  )
+  return data
+}
+
+async function getMyAgentSettlements(limit: number, beforeId?: number): Promise<AgentUsageSettlement[]> {
+  const { data } = await apiClient.get<AgentUsageSettlement[]>(`${agentPath}/settlements`, {
+    params: { limit, before_id: beforeId }, transformResponse: readLedger,
+  })
+  return data
+}
+
+async function getMyAgentTotals(): Promise<AgentLedgerTotals> {
+  const { data } = await apiClient.get<AgentLedgerTotals>(`${agentPath}/totals`, { transformResponse: readLedger })
+  return data
+}
+
 export async function transferAffiliateQuota(): Promise<AffiliateTransferResponse> {
   const { data } = await apiClient.post<AffiliateTransferResponse>('/user/aff/transfer')
   return data
@@ -208,6 +238,10 @@ export const userAPI = {
   buildOAuthBindingStartURL,
   startOAuthBinding,
   getAffiliateDetail,
+  getMyAgentGroupRates,
+  updateMyAgentSellMultiplier,
+  getMyAgentSettlements,
+  getMyAgentTotals,
   transferAffiliateQuota,
   getMyPlatformQuotas,
 }

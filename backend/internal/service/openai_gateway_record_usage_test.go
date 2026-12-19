@@ -3579,3 +3579,12 @@ func TestOpenAIGatewayServiceRecordUsage_HeaderTimeoutRetriesAddSurcharge(t *tes
 	require.InDelta(t, baseActual*3, usageRepo.lastLog.ActualCost, 1e-9)
 	require.InDelta(t, baseTotal*3, usageRepo.lastLog.TotalCost, 1e-9)
 }
+
+func TestUsageBillingUnlimitedAppBindingTracksQuota(t *testing.T) {
+	p := &postUsageBillingParams{Cost: &CostBreakdown{ActualCost: 2}, APIKey: &APIKey{Key: "app:meter"}, APIKeyService: &openAIRecordUsageAPIKeyQuotaStub{}}
+	require.True(t, p.shouldDeductAPIKeyQuota())
+	p.Cost.ActualCost = 0
+	require.False(t, p.shouldDeductAPIKeyQuota())
+	p.Cost.ActualCost, p.APIKey.Key = 2, "app-personal"
+	require.False(t, p.shouldDeductAPIKeyQuota())
+}

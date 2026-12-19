@@ -1,7 +1,10 @@
 /** 一笔线下提现登记及标识它的幂等键。 */
-export interface AffiliateWithdrawOperation {
+export interface AffiliateWithdrawOperation extends AffiliateOperation {
   userId: number
   amount: number
+}
+
+interface AffiliateOperation {
   key: string
   storageKey: string | null
   outcomeUncertain: boolean
@@ -45,23 +48,27 @@ function storeKey(storageKey: string, key: string | null) {
  */
 export function prepareAffiliateWithdrawOperation(userId: number, amount: number): AffiliateWithdrawOperation {
   const normalizedAmount = Math.round(amount * LEDGER_SCALE) / LEDGER_SCALE
+  return { userId, amount: normalizedAmount, ...prepareAffiliateOperation('affiliate-withdraw', `${userId}:${normalizedAmount}`) }
+}
+
+export function prepareAffiliateOperation(kind: 'affiliate-withdraw' | 'agent-settle' | 'site-settle' | 'agent-reverse', scope: string): AffiliateOperation {
   const adminId = currentAdminId()
-  const storageKey = adminId ? `sub2api:admin:affiliate-withdraw:${adminId}:${userId}:${normalizedAmount}` : null
+  const storageKey = adminId ? `sub2api:admin:${kind}:${adminId}:${scope}` : null
   let key = storageKey ? pendingKeys.get(storageKey) ?? readStoredKey(storageKey) : null
   const outcomeUncertain = !!key
   if (!key) {
     const requestId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
-    key = `affiliate-withdraw-${adminId ?? 'unknown'}-${requestId}`
+    key = `${kind}-${adminId ?? 'unknown'}-${requestId}`
   }
   if (storageKey) {
     pendingKeys.set(storageKey, key)
     storeKey(storageKey, key)
   }
-  return { userId, amount: normalizedAmount, key, storageKey, outcomeUncertain }
+  return { key, storageKey, outcomeUncertain }
 }
 
 /** 登记有了确定结果后释放它的键。 */
-export function completeAffiliateWithdrawOperation(operation: AffiliateWithdrawOperation) {
+export function completeAffiliateOperation(operation: AffiliateOperation) {
   if (!operation.storageKey) return
   pendingKeys.delete(operation.storageKey)
   storeKey(operation.storageKey, null)

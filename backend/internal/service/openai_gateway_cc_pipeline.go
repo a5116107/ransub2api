@@ -84,20 +84,17 @@ func (s *OpenAIGatewayService) newStreamHeaderWriter(c *gin.Context, upstream ht
 // readOpenAIUpstreamError 读取上游错误体并把 resp.Body 回卷为可重读的副本
 // （下游 handleXxxErrorResponse 需要再次读取），返回原始错误体与脱敏后的
 // 上游错误消息。
-func (s *OpenAIGatewayService) readOpenAIUpstreamError(resp *http.Response) ([]byte, string) {
-	respBody, upstreamMsg, _ := s.readOpenAIUpstreamErrorWithCompleteness(resp)
+func (s *OpenAIGatewayService) readOpenAIUpstreamError(account *Account, resp *http.Response) ([]byte, string) {
+	respBody, upstreamMsg, _ := s.readOpenAIUpstreamErrorWithCompleteness(account, resp)
 	return respBody, upstreamMsg
 }
 
-func (s *OpenAIGatewayService) readOpenAIUpstreamErrorWithCompleteness(resp *http.Response) ([]byte, string, bool) {
-	limit := openAIUpstreamErrorBodyReadLimitForConfig(nil)
-	if s != nil {
-		limit = openAIUpstreamErrorBodyReadLimitForConfig(s.cfg)
-	}
-	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	complete := readErr == nil && int64(len(respBody)) <= limit
-	if int64(len(respBody)) > limit {
-		respBody = respBody[:limit]
+func (s *OpenAIGatewayService) readOpenAIUpstreamErrorWithCompleteness(account *Account, resp *http.Response) ([]byte, string, bool) {
+	respBody, complete := s.readUpstreamErrorBodyWithIntegrity(resp)
+	// A syntactically valid prefix cannot establish a wallet rejection after a
+	// transport error. Do not let a later read of the buffered copy promote it.
+	if !complete && isOpenAIWallet403(account, resp.StatusCode, respBody) {
+		respBody = []byte(`{"error":{"message":"Upstream request failed"}}`)
 	}
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(respBody))

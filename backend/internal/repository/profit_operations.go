@@ -278,7 +278,7 @@ const profitOperationsBase = `WITH ` + profitOperationsCohort + `, event_rows AS
  CASE WHEN stream AND first_token_ms>0 AND (actual_cost>0 OR total_cost>0 OR account_stats_cost>0 OR input_tokens>0 OR output_tokens>0 OR cache_read_tokens>0 OR cache_creation_tokens>0) THEN first_token_ms END AS ttft,
  CASE WHEN duration_ms>0 AND (actual_cost>0 OR total_cost>0 OR account_stats_cost>0 OR input_tokens>0 OR output_tokens>0 OR cache_read_tokens>0 OR cache_creation_tokens>0) THEN duration_ms END AS measured_duration
  FROM scoped
-), priced AS (
+), priced AS MATERIALIZED (
  -- Bound channels do not take a per-request bill. Their report cost is the
  -- wallet snapshot stored for this exact window. Today's card is only a
  -- fallback when that window is the Asia/Shanghai consumption day. Unbound
@@ -409,16 +409,20 @@ func (r *channelRepository) ReadProfitOperations(ctx context.Context, f service.
  CASE WHEN $16::bool AND g.wallet_usd_ok AND g.request_income>0 THEN (g.request_income-g.wallet_spend)/g.request_income ELSE g.gross_margin END AS gross_margin,
  g.name,g.key FROM grouped g` + billJoin
 	rowQuery := `SELECT merged, row_number() OVER (ORDER BY ` + order + `) AS ord FROM (` + rowInner + `) ordered ORDER BY ord`
-	query := profitOperationsBase + syncFrom + `, grouped AS (SELECT ` + dimension + ` AS key,` + name + ` AS name,` + profitOperationsAggregate + channelFields + profitWalletColumns + ` FROM priced GROUP BY ` + dimension + `), summary AS (SELECT ` + profitOperationsAggregate + ` FROM priced), channel_roll AS (
+	query := profitOperationsBase + syncFrom + `, grouped AS (SELECT ` + dimension + ` AS key,` + name + ` AS name,` + profitOperationsAggregate + channelFields + profitWalletColumns + ` FROM priced GROUP BY ` + dimension + `), summary AS (
+ SELECT ` + profitOperationsAggregate + `,
+ count(*) FILTER (WHERE attribution='historical_channel') AS historical_channel_requests,
+ count(*) FILTER (WHERE has_procurement_snapshot AND multiplier IS NOT NULL) AS historical_multiplier_requests
+ FROM priced), channel_roll AS (
  SELECT COALESCE(explicit_channel_id,0) AS roll_channel,count(*) AS requests,count(provider_id) AS supplier_requests,count(effective_cost) AS estimate_rows,sum(effective_cost) AS estimate_sum` + profitWalletColumns + ` FROM priced GROUP BY COALESCE(explicit_channel_id,0)), wallet_total AS (
  SELECT COALESCE(sum(requests),0) AS requests,COALESCE(bool_or(supplier_requests>0 AND NOT wallet_usd_ok),false) AS blocked,COALESCE(bool_or(supplier_requests>0 AND wallet_other_currency),false) AS other_currency,COALESCE(bool_or(supplier_requests=0 AND estimate_rows IS DISTINCT FROM requests),false) AS estimate_incomplete,COALESCE(sum(wallet_spend) FILTER (WHERE supplier_requests>0 AND wallet_usd_ok),0) AS wallet_sum,COALESCE(sum(estimate_sum) FILTER (WHERE supplier_requests=0 AND estimate_rows=requests),0) AS estimate_sum FROM channel_roll)
- SELECT jsonb_build_object('summary',(SELECT to_jsonb(s) || jsonb_build_object(
+ SELECT jsonb_build_object('summary',(to_jsonb(s) - 'historical_channel_requests' - 'historical_multiplier_requests') || jsonb_build_object(
  'cost_source',to_jsonb(CASE WHEN COALESCE(s.supplier_requests,0)=0 THEN 'estimate' WHEN w.blocked AND w.other_currency THEN 'wallet_currency' WHEN w.blocked OR w.estimate_incomplete THEN 'wallet_unavailable' WHEN $15::bool THEN 'wallet_not_split' WHEN s.supplier_requests<s.requests THEN 'mixed' WHEN $18::bool THEN 'wallet_today' ELSE 'wallet_window' END),
  'wallet_basis',to_jsonb(CASE WHEN $18::bool THEN 'wallet_today' ELSE 'wallet_window' END),
  'upstream_cost',CASE WHEN $14::bool AND NOT $15::bool THEN CASE WHEN w.requests=0 THEN to_jsonb(0::numeric) WHEN w.blocked OR w.estimate_incomplete THEN 'null'::jsonb ELSE to_jsonb(w.wallet_sum+w.estimate_sum) END ELSE to_jsonb(s.upstream_cost) END,
  'gross_profit',CASE WHEN $14::bool AND NOT $15::bool THEN CASE WHEN w.requests=0 THEN to_jsonb(0::numeric) WHEN NOT (w.blocked OR w.estimate_incomplete) AND s.request_income IS NOT NULL THEN to_jsonb(s.request_income-(w.wallet_sum+w.estimate_sum)) ELSE 'null'::jsonb END ELSE to_jsonb(s.gross_profit) END,
  'gross_margin',CASE WHEN $14::bool AND NOT $15::bool THEN CASE WHEN NOT (w.blocked OR w.estimate_incomplete) AND w.requests>0 AND s.request_income>0 THEN to_jsonb((s.request_income-(w.wallet_sum+w.estimate_sum))/s.request_income) ELSE 'null'::jsonb END ELSE to_jsonb(s.gross_margin) END
- ) FROM summary s CROSS JOIN wallet_total w),'total',(SELECT count(*) FROM grouped),
+ ),'total',(SELECT count(*) FROM grouped),
  'rows',COALESCE((SELECT jsonb_agg(merged ORDER BY ord) FROM (` + rowQuery + ` LIMIT $9 OFFSET $10) page),'[]'::jsonb),
  'accounts',COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM (SELECT id,name,key,attribution,updated_at,deleted,multiplier,cost_basis,url_key,channel_id,channel_name,channel_code,channel_remark,channel_revision,assignment FROM accounts_config JOIN (
    SELECT DISTINCT account_id AS id FROM priced
@@ -430,12 +434,14 @@ func (r *channelRepository) ReadProfitOperations(ctx context.Context, f service.
  'catalog',COALESCE((SELECT jsonb_agg(to_jsonb(g)) FROM (SELECT key AS key,COALESCE(NULLIF(max(channel_name),''),key) AS name,max(channel_id) AS channel_id,max(channel_code) AS channel_code,max(channel_remark) AS channel_remark,max(channel_revision) AS channel_revision,max(assignment) AS assignment,count(*) AS accounts FROM cohort c WHERE NOT deleted AND ($6::bigint=0 OR EXISTS(SELECT 1 FROM account_groups ag WHERE ag.account_id=c.id AND ag.group_id=$6)) GROUP BY key ORDER BY key LIMIT $9 OFFSET $10)g),'[]'::jsonb),
  'capacity',(SELECT jsonb_build_object('accounts',count(*),'schedulable',count(*) FILTER(WHERE schedulable AND status='active'),'configured_concurrency',COALESCE(sum(concurrency),0)) FROM cohort c WHERE NOT deleted AND ($6::bigint=0 OR EXISTS(SELECT 1 FROM account_groups ag WHERE ag.account_id=c.id AND ag.group_id=$6))),
  'catalog_total',(SELECT count(DISTINCT key) FROM cohort c WHERE NOT deleted AND ($6::bigint=0 OR EXISTS(SELECT 1 FROM account_groups ag WHERE ag.account_id=c.id AND ag.group_id=$6))),
- 'account_details_limit',100,'historical_upstream_snapshot_requests',(SELECT count(*) FROM priced WHERE attribution='historical_channel'),'historical_cost_multiplier_snapshot_requests',(SELECT count(*) FROM priced WHERE has_procurement_snapshot AND multiplier IS NOT NULL),
+ 'account_details_limit',100,'historical_upstream_snapshot_requests',s.historical_channel_requests,
+ 'historical_cost_multiplier_snapshot_requests',s.historical_multiplier_requests,
  'wallet_synced_at',(SELECT to_jsonb(max(observed_at)) FROM provider_spend_snapshots WHERE window_from=$1 AND window_until=$2 AND amount IS NOT NULL),
  'cost_formula','request procurement estimate: persisted usage_logs.total_cost * captured procurement multiplier once; unknown gateway snapshots stay unknown; legacy estimate: total_cost * current extra.cost_multiplier (default 0.1); bound channel wallet accounting is unchanged and never split across requests',
  'income_source','persisted usage_logs.actual_cost; subscription usage valuation, not cash receipts; no guarantee of debit in simple mode',
  'standard_source','persisted usage_logs.total_cost; historical model/cache/per-request pricing is not recalculated',
- 'account_rate_multiplier_used',false,'error_rate',NULL)`
+ 'account_rate_multiplier_used',false,'error_rate',NULL)
+ FROM summary s CROSS JOIN wallet_total w`
 	out := &service.ProfitOperationsSnapshot{UpstreamOperationsSnapshot: service.UpstreamOperationsSnapshot{Scope: f, QueriedAt: time.Now().UTC(), Attribution: "historical_channel_then_current_provider_url; manual_unlink_falls_back_to_unique_site; oauth_uses_provider_binding; supplier_uses_window_spend; unbound_uses_estimates"}, Currency: "USD billing units; bound cost uses the window wallet currency and only USD is subtracted"}
 	if err = tx.QueryRowContext(ctx, query, queryArgs...).Scan(&out.Usage); err != nil {
 		return nil, fmt.Errorf("read upstream usage: %w", err)
@@ -444,21 +450,7 @@ func (r *channelRepository) ReadProfitOperations(ctx context.Context, f service.
 	profitErrors = strings.Replace(profitErrors, "params AS (SELECT $8::text AS model_scope)", "params AS (SELECT $8::text AS model_scope,$9::int AS page_size,$10::int AS row_offset,$11::bigint AS selected_channel_id)", 1)
 	profitErrors = strings.Replace(profitErrors, "WHERE e.created_at >= $1", "WHERE ($11::bigint=0 OR e.account_id IN (SELECT id FROM cohort)) AND e.created_at >= $1", 1)
 	out.Errors = readUpstreamSection(ctx, tx, profitErrors, args...)
-	if f.Model != "" && f.ModelScope != "upstream" {
-		out.Quality = service.ChannelOperationsSection{Status: "unsupported_scope", Data: json.RawMessage("null"), Error: "Quality uses probe model identity; public/recorded aliases cannot be inferred", QueriedAt: out.QueriedAt}
-	} else {
-		// Reuse canonical complete frozen plan×round×model classification. Only the
-		// account cohort changes; filtering by model still follows round integrity.
-		quality := `WITH ` + profitOperationsCohort + `, scoped AS (
-          SELECT p.account_id,r.id,r.plan_id,r.status,r.created_at,r.pelican_config,r.quality_round_id,r.quality_action,r.quality_judgment,r.error_message,` + qualityMeasuredModel + ` AS measured_model
-          FROM scheduled_test_results r JOIN scheduled_test_plans p ON p.id=r.plan_id
-          WHERE p.account_id IN (SELECT id FROM cohort) AND r.created_at >= $1 AND r.created_at < $2
-          AND ($6::bigint=0 OR EXISTS(SELECT 1 FROM account_groups ag WHERE ag.account_id=p.account_id AND ag.group_id=$6))
-          AND jsonb_typeof(r.pelican_config->'quality')='object' AND $8::text IS NOT NULL
-        ` + operationsQualityClassification
-		quality += ` SELECT jsonb_build_object('source','scheduled_test_results complete frozen plan+round+model; current account cohort', 'summary',(SELECT jsonb_build_object('rounds',count(*),'passed',count(*) FILTER(WHERE outcome='passed'),'degraded',count(*) FILTER(WHERE outcome='degraded'),'inconclusive',count(*) FILTER(WHERE outcome='inconclusive')) FROM classified),'rows',COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM (SELECT * FROM classified ORDER BY id DESC LIMIT $9 OFFSET $10)c),'[]'::jsonb),'total',(SELECT count(*) FROM classified))`
-		out.Quality = readUpstreamSection(ctx, tx, quality, args...)
-	}
+	out.Quality = readOperationsQuality(ctx, tx, &out.UpstreamOperationsSnapshot, profitOperationsCohort, args)
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
