@@ -339,23 +339,39 @@ func nativeProjectedTextSelection(t *testing.T, ctx context.Context, channels *C
 	projected := *full
 	projected.Credentials, projected.Extra = nil, nil
 	group := in.Product
-	evaluate := procurementTextCostEvaluator(channels, group, .5, time.Now(), .1, .1)
-	gate := &openAIProfitControlGate{groupID: group.ID, platform: group.Platform, threshold: .4,
-		procurementPolicy: group.ProcurementPolicy, procurementGroup: func(context.Context) (*Group, error) { return group, nil },
-		textCost: func(ctx context.Context, account *Account, scope *AvailabilityRequestScope) *ProcurementComponentPricePreview {
-			if ctx.Value(procurementActualScopeKey{}) == nil {
-				t.Error("native candidate was priced before the physical request")
-			}
-			return evaluate(ctx, account, scope)
-		}}
-	ctx = context.WithValue(ctx, openAIProfitControlGateCtxKey{}, gate)
-	cache := &openAISnapshotCacheStub{accountsByID: map[int64]*Account{full.ID: full}}
-	svc := &GatewayService{cfg: &config.Config{}, schedulerSnapshot: &SchedulerSnapshotService{cache: cache}}
-	require.True(t, svc.isGatewayAccountProfitEligible(ctx, &projected))
-	selected, err := svc.hydrateSelectedAccount(ctx, &projected, &group.ID)
+	cache := &openAISnapshotCacheStub{snapshotAccounts: []*Account{&projected}, accountsByID: map[int64]*Account{full.ID: full}}
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	svc := &GatewayService{
+		cfg: cfg, channelService: channels, concurrencyService: NewConcurrencyService(stubConcurrencyCache{}),
+		schedulerSnapshot: &SchedulerSnapshotService{cfg: cfg, cache: cache, groupRepo: multiGroupRepoStub{groups: map[int64]*Group{group.ID: group}}},
+	}
+	ctx, _ = WithGatewayTokenRequestPricing(ctx)
+	selectionCtx := svc.withGatewayProfitControlGate(ctx, &group.ID)
+	gate := assertions.Type[*openAIProfitControlGate](t, selectionCtx.Value(openAIProfitControlGateCtxKey{}))
+	require.NotNil(t, gate)
+	evaluate := gate.textCost
+	require.NotNil(t, evaluate)
+	gate.textCost = func(ctx context.Context, account *Account, scope *AvailabilityRequestScope) *ProcurementComponentPricePreview {
+		if ctx.Value(procurementActualScopeKey{}) == nil {
+			t.Error("native candidate was priced before the physical request")
+		}
+		return evaluate(ctx, account, scope)
+	}
+	result, err := svc.SelectAccountWithLoadAwareness(selectionCtx, &group.ID, "", in.Request.PublicModel, nil, "", 0)
 	require.NoError(t, err)
-	require.True(t, upstreamBillingHasApplicability(selected))
-	in.Account = selected
+	require.NotNil(t, result)
+	require.True(t, result.Acquired)
+	require.NotNil(t, result.ReleaseFunc)
+	t.Cleanup(result.ReleaseFunc)
+	require.NotNil(t, result.Account)
+	require.Equal(t, full.ID, result.Account.ID)
+	require.True(t, upstreamBillingHasApplicability(result.Account))
+	ctx = ContextWithSelectionProfitGate(ctx, result)
+	require.Same(t, gate, ctx.Value(openAIProfitControlGateCtxKey{}))
+	latest, vetoed, reason := svc.GatewayProfitControlVetoLatest(ctx, result.Account)
+	require.False(t, vetoed, reason)
+	in.Account = latest
 	return ctx, &gatewayFinalAdmissionRepo{latest: full}
 }
 
