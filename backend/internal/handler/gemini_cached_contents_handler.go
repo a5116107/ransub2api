@@ -342,7 +342,10 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			service.GeminiCachedContentCreateUsageRequestID(publicID), modelName, mappedModel, int(tokens), storageTokenHours, usageFields, body, &service.GeminiCacheWrite{Record: record})
 		if err != nil {
 			reqLog.Error("gemini.cached_content.save_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-			if !errors.Is(err, service.ErrUsageBillingOutcomeUnknown) {
+			// A duplicate may already own this upstream resource. Do not
+			// compensate a committed create or an unresolved transaction.
+			if !errors.Is(err, service.ErrUsageBillingOutcomeUnknown) &&
+				!errors.Is(err, service.ErrUsageBillingRequestConflict) && !errors.Is(err, service.ErrGeminiCachedContentExists) {
 				h.cleanupGeminiCachedContentUpstream(reqLog, account, record.UpstreamName, routeFingerprint)
 			}
 			googleError(c, http.StatusInternalServerError, "Failed to persist cached content")

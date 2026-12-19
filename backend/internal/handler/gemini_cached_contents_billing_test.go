@@ -39,6 +39,7 @@ type cachedBillingRepo struct {
 	// mutations 按记录 id 保存修改意图。
 	mutations  map[int64]cachedBillingMutation
 	failCommit bool
+	createErr  error
 	nextID     int64
 	deleted    []int64
 }
@@ -51,6 +52,9 @@ type cachedBillingMutation struct {
 func (r *cachedBillingRepo) Create(_ context.Context, record *service.GeminiCachedContent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.createErr != nil {
+		return r.createErr
+	}
 	r.nextID++
 	record.ID = r.nextID
 	cp := *record
@@ -1190,5 +1194,28 @@ func TestGeminiCachedContentsCreateCapturesRouteBeforeResponse(t *testing.T) {
 		require.False(t, record.MatchesAccountRoute(account))
 		account.Credentials["api_key"] = originalKey
 		require.True(t, record.MatchesAccountRoute(account))
+	}
+}
+
+func TestGeminiCachedContentsCreate_OnlyCleanupConfirmedFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		deletes int
+	}{
+		{"rollback", errors.New("binding rejected"), 1},
+		{"unknown", service.ErrUsageBillingOutcomeUnknown, 0},
+		{"duplicate bill", service.ErrUsageBillingRequestConflict, 0},
+		{"duplicate binding", service.ErrGeminiCachedContentExists, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newCachedBillingEnv(t, 500, 900)
+			env.upstream.createBody = cachedBillingCreateBody(time.Now().Add(24 * time.Hour))
+			env.repo.createErr = fmt.Errorf("store: %w", tc.err)
+			require.Equal(t, http.StatusInternalServerError, env.create().Code)
+			require.Equal(t, 1, env.upstream.methodCalls(http.MethodPost))
+			require.Equal(t, tc.deletes, env.upstream.methodCalls(http.MethodDelete))
+			require.Empty(t, env.usage.totals())
+		})
 	}
 }

@@ -112,3 +112,47 @@ func TestUsageFundingRejectsMalformedSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageBillingCacheCommitReceipt(t *testing.T) {
+	for _, tc := range []string{"rollback", "lost-confirmed", "lost-different", "duplicate"} {
+		t.Run(tc, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			cmd := service.UsageBillingCommand{RequestID: "gcache:create:local", APIKeyID: 2, UserID: 1, AccountID: 3}
+			usage := service.UsageLog{RequestID: cmd.RequestID, APIKeyID: 2, UserID: 1, AccountID: 3}
+			record := &service.GeminiCachedContent{PublicID: "local", UserID: 1, APIKeyID: 2, AccountID: 3}
+			before := *record
+			now := time.Now().UTC()
+			mock.ExpectBegin()
+			if tc == "duplicate" {
+				mock.ExpectExec("INSERT INTO usage_billing_events").WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectRollback()
+			} else {
+				mock.ExpectExec("INSERT INTO usage_billing_events").WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectQuery("INSERT INTO gemini_cached_contents").WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(41, now, now))
+				mock.ExpectQuery("SELECT schema_version").WillReturnRows(sqlmock.NewRows([]string{"same"}).AddRow(tc != "rollback"))
+				if tc == "rollback" {
+					mock.ExpectRollback()
+				} else {
+					mock.ExpectCommit().WillReturnError(errors.New("lost commit response"))
+					mock.ExpectQuery(`SELECT schema_version .*cache_write_receipt`).WillReturnRows(sqlmock.NewRows([]string{"same"}).AddRow(tc == "lost-confirmed"))
+				}
+			}
+			err = (&usageBillingRepository{db: db}).StageGeminiCacheUsage(t.Context(), &cmd, &usage, &service.GeminiCacheWrite{Record: record})
+			if tc == "lost-confirmed" {
+				require.NoError(t, err)
+				require.EqualValues(t, 41, record.ID)
+				require.Equal(t, now, record.CreatedAt)
+			} else {
+				if tc == "lost-different" {
+					require.ErrorIs(t, err, service.ErrUsageBillingOutcomeUnknown)
+				} else {
+					require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
+				}
+				require.Equal(t, before, *record)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}

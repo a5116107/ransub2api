@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 )
 
 var _ service.DurableUsageBillingRepository = (*usageBillingRepository)(nil)
@@ -21,7 +22,21 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 }
 
 func (r *usageBillingRepository) StageGeminiCacheUsage(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog, write *service.GeminiCacheWrite) error {
-	_, err := r.stageUsageBilling(ctx, cmd, usage, write)
+	if write == nil || write.Record == nil || cmd == nil || write.Record.APIKeyID != cmd.APIKeyID ||
+		write.Record.UserID != cmd.UserID || write.Record.AccountID != cmd.AccountID {
+		return service.ErrUsageBillingRequestConflict
+	}
+	if write.Mutation != nil {
+		_, err := r.stageUsageBilling(ctx, cmd, usage, write)
+		return err
+	}
+	// INSERT RETURNING runs before commit. Keep the generated identity private
+	// until we know the transaction containing both writes actually committed.
+	record := *write.Record
+	_, err := r.stageUsageBilling(ctx, cmd, usage, &service.GeminiCacheWrite{Record: &record})
+	if err == nil {
+		*write.Record = record
+	}
 	return err
 }
 
@@ -49,7 +64,16 @@ func (r *usageBillingRepository) stageUsageBilling(ctx context.Context, cmd *ser
 	if e.Usage.CreatedAt.IsZero() {
 		e.Usage.CreatedAt = time.Now().UTC()
 	}
-	raw, err := json.Marshal(e)
+	// A matching billing command alone cannot prove that this cache operation
+	// committed. Bind the two effects with an opaque, per-transaction receipt.
+	envelope := struct {
+		service.UsageBillingEvent
+		CacheWriteReceipt string `json:"cache_write_receipt,omitempty"`
+	}{UsageBillingEvent: e}
+	if write != nil {
+		envelope.CacheWriteReceipt = uuid.NewString()
+	}
+	raw, err := json.Marshal(envelope)
 	if err != nil {
 		return false, err
 	}
@@ -91,8 +115,14 @@ func (r *usageBillingRepository) stageUsageBilling(ctx context.Context, cmd *ser
 	// later wall clock, but must never change the command, owner or monetary basis.
 	const sameCommand = `SELECT schema_version IN (1,$5) AND request_fingerprint=$3 AND ((payload->'command')-'PlatformUsageAt')=($4::jsonb-'PlatformUsageAt')
         FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`
+	query := sameCommand
+	args := []any{cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command), e.Version}
+	if write != nil {
+		query += ` AND payload->>'cache_write_receipt'=$6`
+		args = append(args, envelope.CacheWriteReceipt)
+	}
 	var same bool
-	err = tx.QueryRowContext(ctx, sameCommand, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command), e.Version).Scan(&same)
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&same)
 	if err != nil {
 		return false, err
 	}
@@ -107,7 +137,7 @@ func (r *usageBillingRepository) stageUsageBilling(ctx context.Context, cmd *ser
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	var stored bool
-	checkErr := r.db.QueryRowContext(check, sameCommand, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, string(command), e.Version).Scan(&stored)
+	checkErr := r.db.QueryRowContext(check, query, args...).Scan(&stored)
 	if checkErr == nil && stored {
 		// Another transaction could have inserted the same command after a
 		// rollback. The read proves the command exists, not who created it.

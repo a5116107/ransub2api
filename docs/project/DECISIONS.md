@@ -8437,3 +8437,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 
 - 自有 upstream/stable 前移到 `c8d22f39d`，第二父 `70fbbaf08`。从 `ea1035087` 到该版本选取 #1374、#1377、#1379。旧代码对已完整结束但无正文的 max_tokens 返回 502 或流内错误，已交付搜索证明在完成或普通工具挤占后丢失；均已复现。保留自研分组、计时、原生 Messages 和 410 账号策略；复用同一 Chat 错误写入，已发心跳后按 SSE 写错。工具证明不从不可读前缀之后重新起算，旧证明不补发。同步上游 7bb721669 的手动预算约束但不擅自抬高显式上限；1 token 与手动高预算冲突时两入口均 400、零出站。未启用充值/公开快照/价卡来源或变更 /v3/ 路由。非整版合入。
 - `go test -tags unit` 五包文本兼容 283 项、929 子例通过，`-tags unit,lossyprotocol` 服务和仓储 22 项通过。Windows Redis 3.0.504 出现 store_unavailable 409；Linux amd64 单测程序在断网 redis:8.4-alpine 中重跑 OpenAI409 与钱包不足续接，31 项、406 子例通过。五包 `go vet -tags unit` 退出 0。只用本地夹具，临时程序已回收。PR19 开放且审核 0；hk2 经 SOCKS5 两次在读取 SSH banner 时 EOF，未执行远程操作。生产数据仍为历史观测。
+
+### 2026-12-19 · U7–10 · 显式缓存回执与重试
+
+- 复现创建事务回滚仍在内存留下 ID 41，重复账单和重复绑定各误触发一次上游删除。创建改用事务内副本，仅提交已确认后返回生成的 ID/时间。创建和延期在原账单不可变快照中仅增加随机 cache_write_receipt；丢回包后新连接同时复核命令和该次回执，缺失或不匹配保持未知。既有账单/绑定冲突不清理可能已关联的上游资源，确定失败仍清理。无新表、无重复预留，既有待扣恢复及旧消费者不变。
+- 账单/缓存三包 unit 87 项通过，单独以隔离 PostgreSQL 18.1 补跑原跳过的 TestGeminiCachedContentRoutePostgres 通过，容器自动回收后复查为空。integration 三项：缓存生命周期、创建/延期回滚及重复交付、双写者恢复通过（48.789s）。回执丢失用 SQL mock 分支校验，真实 PostgreSQL 验不同回执和一次扣款，不等同生产断连演练。unit/integration vet 均退出 0。非零持久上界入口与 431 产品决策仍开放。

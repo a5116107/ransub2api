@@ -736,6 +736,7 @@ func TestUsageFundingCacheDebitRecovery(t *testing.T) {
 		UpstreamName: "cachedContents/example", Model: "gemini-3.6-flash", UpstreamModel: "models/gemini-3.6-flash", TotalTokenCount: 1000, ExpireTime: expires}
 	key.GroupID = &record.GroupID
 	balance := 100.0
+	var previousReceipt string
 	for i, id := range []string{service.GeminiCachedContentCreateUsageRequestID("test"), service.GeminiCachedContentPatchUsageRequestID("test")} {
 		result := &service.ForwardResult{RequestID: id, Model: "gemini-3.6-flash", CacheStorageTokenHours: 1000}
 		if i == 0 {
@@ -775,6 +776,15 @@ func TestUsageFundingCacheDebitRecovery(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, cache.PersistUsage(ctx, svc, write, input))
 		require.True(t, write.Staged())
+		var receipt, payload string
+		require.NoError(t, db.QueryRow(`SELECT payload->>'cache_write_receipt',payload::text FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, id, key.ID).Scan(&receipt, &payload))
+		require.NotEmpty(t, receipt)
+		require.NotEqual(t, previousReceipt, receipt)
+		previousReceipt = receipt
+		require.NotContains(t, payload, record.UpstreamName)
+		retry := &service.GeminiCacheWrite{Record: record, Mutation: write.Mutation, ExpireTime: write.ExpireTime}
+		require.ErrorIs(t, cache.PersistUsage(ctx, svc, retry, input), service.ErrUsageBillingRequestConflict)
+		require.False(t, retry.Staged())
 		after, err := cacheRepo.GetForOwner(ctx, key.ID, record.PublicID)
 		require.NoError(t, err)
 		require.True(t, after.ExpireTime.Equal(expires.Add(time.Duration(i)*time.Hour)))
