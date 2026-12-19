@@ -259,6 +259,7 @@ class Rehearsal:
     def __init__(self, args):
         self.args = args
         self.owner = args.candidate_sha
+        self.run_id = uuid4().hex
         self.snapshot_until = getattr(args, 'snapshot_until', None)
         self.prefix = 'ransub-upgrade-' + self.owner[:12]
         self.resources = []
@@ -268,7 +269,7 @@ class Rehearsal:
         self.request_keys = []
         self.baseline = Path(args.scratch).resolve() / 'baseline-sub2api'
         self.baseline_owned = False
-        self.result = {'source': self.owner, 'production_changed': False,
+        self.result = {'source': self.owner, 'run_id': self.run_id, 'production_changed': False,
                        'rollout_mode': 'drained_serial', 'mixed_version_isolation_verified': False,
                        'stages': [], 'cleanup': [], 'passed': False}
 
@@ -330,27 +331,42 @@ class Rehearsal:
 
     def create(self, kind, *args):
         command = ('network', 'create') if kind == 'network' else ('run', '--pull', 'never', '-d')
-        identity = self.docker(*command, '--label', LABEL + '=' + self.owner, *args).stdout.strip()
+        # Docker may create the resource before the CLI loses its receipt.
+        name = args[-1] if kind == 'network' else args[args.index('--name') + 1]
+        self.resources.append((kind, name))
+        identity = self.docker(*command, '--label', LABEL + '=' + self.owner,
+                               '--label', LABEL + '.run=' + self.run_id, *args).stdout.strip()
         require(re.fullmatch(r'[0-9a-f]{64}', identity), 'Docker did not return a resource ID')
-        self.resources.append((kind, identity))
+        self.resources[-1] = (kind, identity)
         return identity
 
     def cleanup(self):
         while self.resources:
-            kind, identity = self.resources.pop()
+            kind, reference = self.resources.pop()
+            pending = reference.startswith(self.prefix)
+            entry = {'kind': kind, 'name' if pending else 'id': reference, 'removed': False}
+            self.result['cleanup'].append(entry)
+            labels = '.Config.Labels' if kind == 'container' else '.Labels'
+            scope = ('{{.Id}} {{index ' + labels + ' "' + LABEL + '"}} '
+                     '{{index ' + labels + ' "' + LABEL + '.run"}}')
             try:
-                scope = '{{index .Config.Labels "' + LABEL + '"}}' if kind == 'container' else '{{index .Labels "' + LABEL + '"}}'
-                inspected = self.docker(kind, 'inspect', '--format', scope, identity, check=False)
+                inspected = self.docker(kind, 'inspect', '--format', scope, reference, check=False)
                 if inspected.returncode == 0:
-                    require(inspected.stdout.strip() == self.owner, 'cleanup ownership mismatch')
+                    fields = inspected.stdout.split()
+                    require(len(fields) == 3 and fields[1:] == [self.owner, self.run_id], 'cleanup ownership mismatch')
+                    identity = fields[0]
+                    require(re.fullmatch(r'[0-9a-f]{64}', identity) and (pending or identity == reference),
+                            'cleanup ID mismatch')
+                    entry['id'] = identity
                     command = ('rm', '-f', '-v', identity) if kind == 'container' else ('network', 'rm', identity)
                     self.docker(*command)
                 else:
-                    require(bool(re.search(r'No such (?:object|container|network)|network .* not found',
-                                           inspected.stderr, re.I)), 'resource state is unknown')
-                self.result['cleanup'].append({'kind': kind, 'id': identity, 'removed': True})
+                    # A timed-out create may still complete after a negative name lookup.
+                    require(not pending and re.search(r'No such (?:object|container|network)|network .* not found',
+                                                       inspected.stderr, re.I), 'resource state is unknown')
+                entry['removed'] = True
             except (RuntimeError, OSError, subprocess.SubprocessError):
-                self.result['cleanup'].append({'kind': kind, 'id': identity, 'removed': False})
+                continue
 
     def stop_app(self, app=None, *, restart_token=None):
         kind, identity = self.resources[-1]

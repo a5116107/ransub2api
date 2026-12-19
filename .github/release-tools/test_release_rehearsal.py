@@ -151,6 +151,39 @@ class ReleaseRehearsalTest(unittest.TestCase):
                         run.preflight()
                 create.assert_not_called()
 
+    def test_lost_create_receipt_recovers_only_this_run_by_full_id(self):
+        for kind in ('network', 'container'):
+            with self.subTest(kind=kind):
+                run = rehearsal.Rehearsal(self.args)
+                name = run.prefix if kind == 'network' else run.prefix + '-db'
+                args = ('--internal', name) if kind == 'network' else ('--name', name, 'fixture')
+                identity = 'e' * 64
+                created = RuntimeError('timeout') if kind == 'network' else subprocess.CompletedProcess([], 0, '?', '')
+                with patch.object(run, 'docker', side_effect=[created, subprocess.CompletedProcess(
+                        [], 0, f'{identity} {run.owner} {run.run_id}', ''), None]) as docker:
+                    with self.assertRaises(RuntimeError):
+                        run.create(kind, *args)
+                    run.cleanup()
+                self.assertIn(rehearsal.LABEL + '.run=' + run.run_id, docker.call_args_list[0].args)
+                self.assertEqual(docker.call_args_list[1].args[-1], name)
+                self.assertEqual(docker.call_args_list[2].args[-1], identity)
+                self.assertEqual(run.result['cleanup'], [{'kind': kind, 'name': name, 'id': identity, 'removed': True}])
+
+    def test_pending_creation_preserves_unproven_or_late_resources(self):
+        run = rehearsal.Rehearsal(self.args)
+        other = rehearsal.Rehearsal(self.args)
+        name = run.prefix + '-db'
+        for output in (f'{"a" * 64} {run.owner} {other.run_id}', f'short {run.owner} {run.run_id}',
+                       f'{"a" * 64} {"b" * 40} {run.run_id}', ''):
+            with self.subTest(output=output):
+                lookup = subprocess.CompletedProcess([], int(not output), output, 'No such container')
+                with patch.object(run, 'docker', side_effect=[RuntimeError('timeout'), lookup]) as docker:
+                    with self.assertRaises(RuntimeError):
+                        run.create('container', '--name', name, 'fixture')
+                    run.cleanup()
+                self.assertEqual(docker.call_count, 2)
+                self.assertEqual(run.result['cleanup'][-1], {'kind': 'container', 'name': name, 'removed': False})
+
     def test_cleanup_preserves_resource_with_different_owner(self):
         run = rehearsal.Rehearsal(self.args)
         run.resources = [('container', 'c' * 64)]
@@ -1334,11 +1367,12 @@ class ReleaseRehearsalTest(unittest.TestCase):
     def test_cleanup_uses_captured_ids_in_reverse_dependency_order(self):
         run = rehearsal.Rehearsal(self.args)
         run.resources = [('network', 'b' * 64), ('container', 'c' * 64)]
-        with patch.object(run, 'docker', return_value=subprocess.CompletedProcess([], 0, run.owner, '')) as docker:
+        def inspect(*args, **kwargs):
+            return subprocess.CompletedProcess([], 0, f'{args[-1]} {run.owner} {run.run_id}', '')
+        with patch.object(run, 'docker', side_effect=inspect) as docker:
             run.cleanup()
-        removals = [call.args for call in docker.call_args_list if call.args[0] in ('rm', 'network')]
-        self.assertEqual(removals, [('rm', '-f', '-v', 'c' * 64), ('network', 'inspect', '--format',
-            '{{index .Labels "io.ransub2api.rehearsal"}}', 'b' * 64), ('network', 'rm', 'b' * 64)])
+        removals = [call.args for call in docker.call_args_list if 'rm' in call.args]
+        self.assertEqual(removals, [('rm', '-f', '-v', 'c' * 64), ('network', 'rm', 'b' * 64)])
         self.assertTrue(all(item['removed'] for item in run.result['cleanup']))
 
     def test_candidate_identity_mismatch_cleans_only_extracted_binary(self):
