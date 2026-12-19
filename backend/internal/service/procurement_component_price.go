@@ -145,7 +145,7 @@ func procurementTextCostScopeSupported(group *Group, account *Account, public, a
 	// not, and the separate HTTP passthrough flag changes the shared resolver.
 	// A missing account mode must not inherit a guessed server default.
 	if ws && accountMapped && (account.ResolveOpenAIResponsesWebSocketV2Mode(OpenAIWSIngressModeOff) != OpenAIWSIngressModeCtxPool ||
-		account.IsOpenAIPassthroughEnabled() || mapping.BillingModelSource != "" && mapping.BillingModelSource != BillingModelSourceUpstream) {
+		account.IsOpenAIPassthroughEnabled()) {
 		return false
 	}
 	// Forward applies the channel mapping before the account mapping. A rule on
@@ -410,7 +410,12 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	fields := mapping.ToUsageFields(in.Request.PublicModel, model)
 	fields.APIKeyMappedModel = in.apiKeyMappedModel
 	if in.Account.Platform == PlatformOpenAI {
-		_, model, _ = openAIUsageBillingModels(&OpenAIForwardResult{Model: model, BillingModel: model, UpstreamModel: model}, fields)
+		result := OpenAIForwardResult{Model: model, BillingModel: model, UpstreamModel: model}
+		if in.Request.Scope.Protocol == "responses_ws_v2" {
+			result.Model = in.Request.PublicModel
+			fields, result.BillingModel = mapping.OpenAIWSTurnBilling(nil, in.Request.PublicModel, routeModel, model)
+		}
+		_, model, _ = openAIUsageBillingModels(&result, fields)
 	} else {
 		forwardModel := routeModel
 		if mapping.Mapped {

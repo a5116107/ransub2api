@@ -413,33 +413,6 @@ func (h *OpenAIGatewayHandler) admitOpenAIWSTurnForPricing(
 	return userRelease, accountRelease, nil
 }
 
-func openAIWSTurnBillingModel(result *service.OpenAIForwardResult, mapping service.ChannelMappingResult, requestedModel, upstreamModel string) string {
-	billingModel := ""
-	if result != nil {
-		billingModel = strings.TrimSpace(result.BillingModel)
-	}
-	if billingModel == "" {
-		billingModel = strings.TrimSpace(upstreamModel)
-	}
-	if billingModel == "" {
-		billingModel = strings.TrimSpace(requestedModel)
-	}
-
-	requestedModel = strings.TrimSpace(requestedModel)
-	switch mapping.BillingModelSource {
-	case service.BillingModelSourceRequested:
-		if requestedModel != "" {
-			billingModel = requestedModel
-		}
-	case service.BillingModelSourceChannelMapped:
-		mappedModel := strings.TrimSpace(mapping.MappedModel)
-		if mappedModel != "" && mappedModel != requestedModel {
-			billingModel = mappedModel
-		}
-	}
-	return billingModel
-}
-
 // openAIChannelForwardModel returns the model used for upstream capability
 // routing. The client-requested model remains separate for logs, billing, and
 // responses.
@@ -4180,28 +4153,22 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}()
 				releaseTurnSlots()
 				turnRequestedModel := reqModel
-				turnUpstreamModel := ""
-				if result != nil && turn > 1 {
-					if model := strings.TrimSpace(result.Model); model != "" {
-						turnRequestedModel = model
+				var turnMapping service.ChannelMappingResult
+				var keyModel string
+				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
+					turnMapping, keyModel, turnRequestedModel = snapshot.mapping, snapshot.apiKeyModel, snapshot.publicModel
+				} else {
+					if result != nil && turn > 1 && strings.TrimSpace(result.Model) != "" {
+						turnRequestedModel = strings.TrimSpace(result.Model)
 					}
+					keyModel = service.MapAPIKeyModel(apiKey, turnRequestedModel)
+					turnMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, keyModel)
 				}
-				if result != nil {
+				turnUpstreamModel := turnRequestedModel
+				if result != nil && strings.TrimSpace(result.UpstreamModel) != "" {
 					turnUpstreamModel = strings.TrimSpace(result.UpstreamModel)
 				}
-				var turnMapping service.ChannelMappingResult
-				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
-					turnMapping = snapshot.mapping
-				} else {
-					turnMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, service.MapAPIKeyModel(apiKey, turnRequestedModel))
-				}
-				if turnUpstreamModel == "" {
-					turnUpstreamModel = turnRequestedModel
-				}
-				turnUsageFields := turnMapping.ToUsageFields(turnRequestedModel, turnUpstreamModel)
-				if mapped := service.MapAPIKeyModel(apiKey, turnRequestedModel); mapped != turnRequestedModel {
-					turnUsageFields.APIKeyMappedModel = mapped
-				}
+				turnUsageFields, turnBillingModel := turnMapping.OpenAIWSTurnBilling(result, turnRequestedModel, keyModel, turnUpstreamModel)
 				cyberMarked := service.GetOpsCyberPolicy(c) != nil
 				var cyberIdentityOverride *service.CyberSessionIdentityResolution
 				if cyberTurnContext.identity.Metadata.Status != "" {
@@ -4232,7 +4199,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if result == nil {
 					return
 				}
-				result.BillingModel = openAIWSTurnBillingModel(result, turnMapping, service.MapAPIKeyModel(apiKey, turnRequestedModel), turnUpstreamModel)
+				result.BillingModel = turnBillingModel
 				reqLog.Debug("openai.websocket_turn_billing",
 					zap.Int("turn", turn),
 					zap.String("turn_requested_model", turnRequestedModel),

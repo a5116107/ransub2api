@@ -1790,6 +1790,83 @@ func TestOpenAIResponsesWebSocket_CtxPoolAccountMappingBillsPhysicalModel(t *tes
 	}
 }
 
+func TestOpenAIResponsesWebSocket_CtxPoolAccountSale(t *testing.T) {
+	const sol, terra = "gpt-5.6-sol", "gpt-5.6-terra"
+	const requested, channel = service.BillingModelSourceRequested, service.BillingModelSourceChannelMapped
+	for _, tc := range []struct {
+		name, source, public, key, target, wire string
+		amount                                  float64
+	}{
+		{"requested", requested, terra, "", "", sol, 16e-6},
+		{"requested-key", requested, "public", terra, "intermediate", sol, 16e-6},
+		{"unmatched", channel, terra, "", "", sol, 28e-6},
+		{"identity", channel, terra, "", terra, sol, 28e-6},
+		{"key-same", channel, terra, terra, terra, sol, 28e-6},
+		{"channel", channel, "public", "", terra, sol, 16e-6},
+		{"key", channel, "public", terra, "", sol, 28e-6},
+		{"key-identity", channel, "public", terra, terra, sol, 16e-6},
+		{"key-return", channel, terra, "key", terra, sol, 16e-6},
+		{"key-channel", channel, "public", "key", terra, sol, 16e-6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := openAIResponsesWSUsageLogCase{
+				firstPayload:  fmt.Sprintf(`{"type":"response.create","model":%q,"stream":false}`, tc.public),
+				secondPayload: `{"type":"response.create","stream":false}`,
+				ingressMode:   service.OpenAIWSIngressModeCtxPool, billingModelSource: tc.source,
+			}
+			forward := tc.public
+			if tc.key != "" {
+				c.keyMapping = map[string]string{tc.public: tc.key}
+				forward = tc.key
+			}
+			if tc.target != "" {
+				c.channelMapping = map[string]string{forward: tc.target}
+				forward = tc.target
+			}
+			c.accountModelMapping = map[string]any{forward: tc.wire}
+			got := runOpenAIResponsesWebSocketUsageLogCase(t, c)
+			require.Len(t, got.logs, 2)
+			require.Len(t, got.upstreamPayloads, 2)
+			for i, log := range got.logs {
+				require.Equal(t, tc.wire, gjson.GetBytes(got.upstreamPayloads[i], "model").String())
+				require.Equal(t, tc.public, log.RequestedModel)
+				require.NotNil(t, log.UpstreamModel)
+				require.Equal(t, tc.wire, *log.UpstreamModel)
+				require.InDelta(t, tc.amount, log.TotalCost, 1e-12)
+				require.InDelta(t, tc.amount, log.ActualCost, 1e-12)
+			}
+		})
+	}
+}
+
+func TestOpenAIResponsesWebSocket_AccountSaleSwitch(t *testing.T) {
+	const sol, terra = "gpt-5.6-sol", "gpt-5.6-terra"
+	for _, mode := range []string{service.OpenAIWSIngressModeCtxPool, service.OpenAIWSIngressModeHTTPBridge, service.OpenAIWSIngressModePassthrough} {
+		t.Run(mode, func(t *testing.T) {
+			got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				firstPayload:  `{"type":"response.create","model":"gpt-5.6-terra","stream":false}`,
+				secondPayload: `{"type":"response.create","model":"next","stream":false}`,
+				ingressMode:   mode, billingModelSource: service.BillingModelSourceChannelMapped,
+				keyMapping:          map[string]string{terra: "key", "next": sol},
+				channelMapping:      map[string]string{"key": terra, sol: sol},
+				accountModelMapping: map[string]any{terra: sol, sol: terra},
+			})
+			require.Len(t, got.logs, 2)
+			require.Len(t, got.upstreamPayloads, 2)
+			wire := []string{sol, terra}
+			if mode == service.OpenAIWSIngressModePassthrough {
+				wire = []string{terra, sol}
+			}
+			for i, log := range got.logs {
+				require.Equal(t, wire[i], gjson.GetBytes(got.upstreamPayloads[i], "model").String())
+				require.Equal(t, []string{terra, "next"}[i], log.RequestedModel)
+				require.InDelta(t, []float64{16e-6, 28e-6}[i], log.TotalCost, 1e-12)
+				require.InDelta(t, log.TotalCost, log.ActualCost, 1e-12)
+			}
+		})
+	}
+}
+
 func TestOpenAIWSTurnBillingModelPreservesImagePricingModel(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -1843,7 +1920,8 @@ func TestOpenAIWSTurnBillingModelPreservesImagePricingModel(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result := &service.OpenAIForwardResult{BillingModel: tt.resultModel}
-			require.Equal(t, tt.wantBillingModel, openAIWSTurnBillingModel(result, tt.mapping, tt.requestedModel, tt.upstreamModel))
+			_, billed := tt.mapping.OpenAIWSTurnBilling(result, tt.requestedModel, tt.requestedModel, tt.upstreamModel)
+			require.Equal(t, tt.wantBillingModel, billed)
 		})
 	}
 }
@@ -2108,6 +2186,7 @@ type openAIResponsesWSUsageLogCase struct {
 	secondPayload             string
 	userAgent                 *string
 	ingressMode               string
+	keyMapping                map[string]string
 	channelMapping            map[string]string
 	billingModelSource        string
 	accountModelMapping       map[string]any
@@ -3201,7 +3280,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		if tc.timing != nil {
 			tc.timing.poolHandshake()
 		}
-		if tc.accountPlatform == service.PlatformGrok {
+		if tc.accountPlatform == service.PlatformGrok || tc.ingressMode == service.OpenAIWSIngressModeHTTPBridge {
 			payload, err := io.ReadAll(r.Body)
 			if err != nil {
 				upstreamErrCh <- err
@@ -3328,7 +3407,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, turnCount+1)}
 
-	if len(tc.channelMapping) > 0 {
+	if len(tc.channelMapping) > 0 || tc.billingModelSource != "" {
 		channelSvc = service.NewChannelService(&openAIWSUsageHandlerChannelRepoStub{
 			channels: []service.Channel{{
 				ID:                 7701,
@@ -3423,6 +3502,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	apiKey := &service.APIKey{
 		AllowLongContext: true,
 		ID:               1801,
+		ModelMapping:     tc.keyMapping,
 		UserID:           1701,
 		Key:              "synthetic-ws-auth-key",
 		Status:           service.StatusActive,
@@ -3647,7 +3727,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		}
 	}
 
-	if tc.accountPlatform == service.PlatformGrok || (tc.timing != nil && tc.timing.mode == service.OpenAIWSIngressModeHTTPBridge) {
+	if tc.accountPlatform == service.PlatformGrok || tc.ingressMode == service.OpenAIWSIngressModeHTTPBridge || (tc.timing != nil && tc.timing.mode == service.OpenAIWSIngressModeHTTPBridge) {
 		upstreamErrCh <- nil
 	}
 	select {

@@ -124,6 +124,40 @@ type openAIPricingAtCtxKey struct{}
 type openAIAdmittedTurnPricingCtxKey struct{}
 type openAIWSTurnBillingSourceCtxKey struct{}
 
+// OpenAIWSTurnBilling builds the same inputs for admission and RecordUsage.
+// A captured Key target equal to the public model is not an applied rewrite.
+// Keep explicit channel matches: openAIUsageBillingModels uses both facts.
+func (mapping ChannelMappingResult) OpenAIWSTurnBilling(result *OpenAIForwardResult, public, requestedModel, upstreamModel string) (ChannelUsageFields, string) {
+	fields := mapping.ToUsageFields(public, upstreamModel)
+	if requestedModel != public {
+		fields.APIKeyMappedModel = requestedModel
+	}
+	billingModel := ""
+	if result != nil {
+		billingModel = strings.TrimSpace(result.BillingModel)
+	}
+	if billingModel == "" {
+		billingModel = strings.TrimSpace(upstreamModel)
+	}
+	if billingModel == "" {
+		billingModel = strings.TrimSpace(requestedModel)
+	}
+
+	requestedModel = strings.TrimSpace(requestedModel)
+	switch mapping.BillingModelSource {
+	case BillingModelSourceRequested:
+		if requestedModel != "" {
+			billingModel = requestedModel
+		}
+	case BillingModelSourceChannelMapped:
+		mappedModel := strings.TrimSpace(mapping.MappedModel)
+		if mappedModel != "" && mappedModel != requestedModel {
+			billingModel = mappedModel
+		}
+	}
+	return fields, billingModel
+}
+
 // WithOpenAIWSTurnBillingModel records the current frame's public/Key model
 // and whether its captured billing mapping is within the native text contract.
 // A later channel-cache edit must not turn a response-priced admitted frame

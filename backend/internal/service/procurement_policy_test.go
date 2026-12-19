@@ -170,7 +170,22 @@ func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
 
 func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 	for _, mode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
-		for _, scenario := range []string{"pass", "account-map", "account-missing", "account-revoked", "composite-account-map", "composite-account-missing", "mapped-key", "mapped-key-channel", "mapped-channel", "mapped-channel-stale", "composite-mapped-key", "composite-mapped-key-channel", "composite-mapped-channel", "composite-mapped-channel-stale", "model-switch", "key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key", "no-hook", "missing-model", "disable", "canceled", "stale", "wrong-group", "tools", "fast", "free-fast", "composite-pass", "composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast", "composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch", "composite-canceled", "composite-foreign-cheap", "composite-foreign-high-first", "composite-next-foreign", "functions-pass", "functions-history", "functions-scope-switch", "functions-late-ceiling", "functions-stale", "functions-tools", "functions-fast", "functions-free-fast", "functions-wrong-protocol", "functions-canceled", "composite-functions-pass", "composite-functions-free-fast", "composite-functions-late-ceiling"} {
+		for _, scenario := range []string{
+			"pass", "account-map", "account-requested", "account-channel", "account-requested-cheap",
+			"account-channel-cheap", "account-requested-drop", "composite-account-requested", "composite-account-channel", "composite-account-requested-cheap",
+			"composite-account-channel-cheap", "composite-account-requested-drop", "account-missing", "account-revoked", "composite-account-map",
+			"composite-account-missing", "mapped-key", "mapped-key-channel", "mapped-channel", "mapped-channel-stale",
+			"composite-mapped-key", "composite-mapped-key-channel", "composite-mapped-channel", "composite-mapped-channel-stale", "model-switch",
+			"key-model-mismatch", "captured-response-billing", "late-ceiling", "wrong-protocol", "wrong-wire-key",
+			"no-hook", "missing-model", "disable", "canceled", "stale",
+			"wrong-group", "tools", "fast", "free-fast", "composite-pass",
+			"composite-parent-cheap", "composite-member-cheap", "composite-next-cheap", "composite-next-expensive", "composite-free-fast",
+			"composite-tools", "composite-wrong-protocol", "composite-wrong-wire-key", "composite-late-ceiling", "composite-model-switch",
+			"composite-canceled", "composite-foreign-cheap", "composite-foreign-high-first", "composite-next-foreign", "functions-pass",
+			"functions-history", "functions-scope-switch", "functions-late-ceiling", "functions-stale", "functions-tools",
+			"functions-fast", "functions-free-fast", "functions-wrong-protocol", "functions-canceled", "composite-functions-pass",
+			"composite-functions-free-fast", "composite-functions-late-ceiling",
+		} {
 			t.Run(mode+"/"+scenario, func(t *testing.T) {
 				composite := strings.HasPrefix(scenario, "composite-")
 				scenario := strings.TrimPrefix(scenario, "composite-")
@@ -178,6 +193,8 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				scenario = strings.TrimPrefix(scenario, "functions-")
 				mappedTurn := strings.HasPrefix(scenario, "mapped-")
 				accountMapping := strings.HasPrefix(scenario, "account-")
+				accountSale := strings.HasPrefix(scenario, "account-requested") || strings.HasPrefix(scenario, "account-channel")
+				cheapSale := accountSale && strings.HasSuffix(scenario, "-cheap")
 				var wireMismatch atomic.Bool
 				var writes atomic.Int32
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -260,8 +277,21 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				account.Extra["openai_apikey_responses_websockets_v2_mode"] = mode
 				account.Extra["openai_passthrough"], account.Extra["openai_responses_supported"] = !accountMapping, true
 				if accountMapping {
-					account.Credentials["model_mapping"] = map[string]any{routeModel: "gpt-next"}
+					if accountSale {
+						channel := Channel{ID: 22, Status: StatusActive, GroupIDs: []int64{billingGroup.ID}, BillingModelSource: BillingModelSourceRequested}
+						if strings.HasPrefix(scenario, "account-channel") {
+							channel.BillingModelSource = BillingModelSourceChannelMapped
+							channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {routeModel: "channel-alias"}}
+							channels.pricingService.pricingData["channel-alias"] = channels.pricingService.pricingData[routeModel]
+							card.Models = []string{"channel-alias"}
+						}
+						if cheapSale {
+							billingGroup.ModelPricing = []ChannelModelPricing{card}
+						}
+						channels.cache.Store(populateChannelCache([]Channel{channel}, groupPlatforms))
+					}
 					channelMapping = channels.ResolveChannelMapping(WithResolvedTargetPlatform(t.Context(), PlatformOpenAI), billingGroup.ID, routeModel)
+					account.Credentials["model_mapping"] = map[string]any{channelMapping.MappedModel: "gpt-next"}
 				}
 				snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
 				entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
@@ -324,7 +354,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				settled := make(chan int, 3)
 				hooks := &OpenAIWSIngressHooks{
 					MapRequestModel: func(turn int, model string) (string, error) {
-						if mappedTurn {
+						if mappedTurn || accountSale {
 							if scenario == "mapped-channel-stale" && turn > 1 {
 								changed := Channel{ID: 22, Status: StatusActive, GroupIDs: []int64{billingGroup.ID}, BillingModelSource: BillingModelSourceChannelMapped,
 									ModelMapping: map[string]map[string]string{PlatformOpenAI: {routeModel: "gpt-unknown"}}}
@@ -340,7 +370,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						}
 						group := *billingGroup
 						switch scenario {
-						case "next-cheap", "next-expensive":
+						case "next-cheap", "next-expensive", "account-requested-drop":
 							if scenario == "next-expensive" {
 								card.InputPrice = &expensive
 							}
@@ -430,10 +460,10 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				if scenario == "fast" || scenario == "free-fast" {
 					body = strings.TrimSuffix(body, "}") + `,"service_tier":"priority"}`
 				}
-				if scenario == "pass" || scenario == "no-hook" || scenario == "account-map" && mode == OpenAIWSIngressModeCtxPool || mappedTurn && mode != OpenAIWSIngressModeHTTPBridge && scenario != "mapped-channel-stale" {
+				if scenario == "pass" || scenario == "no-hook" || (scenario == "account-map" || accountSale && !cheapSale) && mode == OpenAIWSIngressModeCtxPool || mappedTurn && mode != OpenAIWSIngressModeHTTPBridge && scenario != "mapped-channel-stale" {
 					request := httptest.NewRequest(http.MethodGet, "wss://fixture.example/v1/responses", nil)
 					forwardModel := "gpt-fixture"
-					if mappedTurn {
+					if mappedTurn || accountSale {
 						forwardModel = channelMapping.MappedModel
 					}
 					candidate := svc.WithUpstreamBillingWSCandidateRequest(priced, request, []byte(body), forwardModel, nil)
@@ -449,7 +479,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				defer func() { _ = client.CloseNow() }()
 				_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
 				firstRejected := scenario == "parent-cheap" || scenario == "foreign-high-first" || scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" ||
-					mode == OpenAIWSIngressModeHTTPBridge && mappedTurn || accountMapping && (mode != OpenAIWSIngressModeCtxPool || scenario == "account-missing")
+					mode == OpenAIWSIngressModeHTTPBridge && mappedTurn || accountMapping && (mode != OpenAIWSIngressModeCtxPool || scenario == "account-missing" || cheapSale)
 				if firstRejected {
 					require.Error(t, err)
 					require.Zero(t, writes.Load(), "no protocol or turn proof means no generation")
@@ -477,7 +507,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					stop()
 					require.NoError(t, err)
 					_, err = readPassthroughLifecycleFrame(t, client, 3*time.Second)
-					if scenario == "next-cheap" || scenario == "next-foreign" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" || scenario == "scope-switch" || scenario == "mapped-channel-stale" || scenario == "account-revoked" {
+					if scenario == "account-requested-drop" || scenario == "next-cheap" || scenario == "next-foreign" || scenario == "late-ceiling" || scenario == "key-model-mismatch" || scenario == "captured-response-billing" || scenario == "canceled" || scenario == "stale" || scenario == "wrong-group" || scenario == "tools" || scenario == "scope-switch" || scenario == "mapped-channel-stale" || scenario == "account-revoked" {
 						require.Error(t, err)
 						require.EqualValues(t, 1, writes.Load(), "a rejected second turn must not generate")
 					} else {
@@ -495,6 +525,9 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						if scenario == "account-revoked" && !firstRejected {
 							require.ErrorAs(t, terminalErr, &denied)
 							require.Equal(t, "account_binding_changed", denied.Reason)
+						} else if mode == OpenAIWSIngressModeCtxPool && (cheapSale || scenario == "account-requested-drop") {
+							require.ErrorAs(t, terminalErr, &denied)
+							require.Equal(t, "procurement_text_cost_failed", denied.Reason)
 						} else if errors.As(terminalErr, &denied) {
 							require.Contains(t, []string{"procurement_text_cost_unavailable", "procurement_text_cost_failed", "profit_upstream_rate_unavailable", "turn_pricing_unavailable"}, denied.Reason)
 						} else {

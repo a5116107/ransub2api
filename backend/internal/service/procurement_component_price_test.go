@@ -1940,7 +1940,7 @@ func procurementAdmittedWSPriceFixture(t *testing.T, channels *ChannelService, i
 }
 
 func TestProcurementTextCostWebSocketAccountMapping(t *testing.T) {
-	for _, scenario := range []string{"account", "wildcard", "channel", "key-account", "key-channel-account", "requested", "channel-price", "response", "passthrough", "http-flag", "http-bridge", "no-mode", "legacy-enabled", "shared", "dedicated", "no-capture", "wrong-wire", "low-sale", "missing-declaration", "managed", "parent", "function"} {
+	for _, scenario := range []string{"account", "wildcard", "channel", "key-account", "key-channel-account", "response", "passthrough", "http-flag", "http-bridge", "no-mode", "legacy-enabled", "shared", "dedicated", "no-capture", "wrong-wire", "low-sale", "missing-declaration", "managed", "parent", "function"} {
 		t.Run(scenario, func(t *testing.T) {
 			source, chain := BillingModelSourceUpstream, "account"
 			switch scenario {
@@ -1948,10 +1948,6 @@ func TestProcurementTextCostWebSocketAccountMapping(t *testing.T) {
 				source = ""
 			case "wildcard", "channel":
 				chain = scenario
-			case "requested":
-				source = BillingModelSourceRequested
-			case "channel-price":
-				source, chain = BillingModelSourceChannelMapped, "channel"
 			case "response":
 				source = BillingModelSourceResponse
 			}
@@ -2014,6 +2010,53 @@ func TestProcurementTextCostWebSocketAccountMapping(t *testing.T) {
 				require.Equal(t, quote.BillingModel, preview.BillingModel)
 			}
 		})
+	}
+}
+
+func TestProcurementTextCostWebSocketAccountSale(t *testing.T) {
+	const public, key, channel, wire = "alias-public", "key-alias", "channel-alias", "gpt-fixture"
+	for _, tc := range []struct{ name, keyModel, target, channelSale string }{
+		{"unmatched", public, "", wire},
+		{"identity", public, public, wire},
+		{"channel", public, channel, channel},
+		{"key", key, "", wire},
+		{"key-identity", key, key, key},
+		{"key-return", key, public, public},
+		{"key-channel", key, channel, channel},
+	} {
+		for _, source := range []string{BillingModelSourceRequested, BillingModelSourceChannelMapped} {
+			t.Run(tc.name+"/"+source, func(t *testing.T) {
+				channels, in := procurementAccountMappedTextFixture(t, PlatformOpenAI, "account", source)
+				in.Account.Extra["openai_apikey_responses_websockets_v2_mode"] = OpenAIWSIngressModeCtxPool
+				forward := tc.keyModel
+				if tc.target != "" {
+					forward = tc.target
+					in.Channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {tc.keyModel: forward}}
+				}
+				in.Account.Credentials["model_mapping"] = map[string]any{forward: wire}
+				channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+				ctx, gate := procurementAdmittedWSPriceFixture(t, channels, &in, tc.keyModel)
+				want := tc.channelSale
+				if source == BillingModelSourceRequested {
+					want = tc.keyModel
+				}
+				quote := gate.textCost(ctx, in.Account, &in.Request.Scope)
+				require.NotNil(t, quote)
+				require.Equal(t, want, quote.BillingModel)
+				prices := channels.pricingService.pricingData
+				if want != wire {
+					require.Equal(t, "procurement_text_cost_failed", procurementTextCostVetoReason(ctx, gate, in.Account))
+					prices[want] = prices[wire]
+				}
+				require.Empty(t, procurementTextCostVetoReason(ctx, gate, in.Account))
+				in.apiKeyMappedModel = tc.keyModel
+				preview := channels.ProcurementComponentPrice(ctx, in)
+				require.Equal(t, want, preview.BillingModel)
+				require.Equal(t, "pass", preview.State)
+				delete(prices, want)
+				require.Equal(t, "procurement_text_cost_unavailable", procurementTextCostVetoReason(ctx, gate, in.Account))
+			})
+		}
 	}
 }
 
