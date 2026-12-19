@@ -217,8 +217,12 @@ func procurementTextSettlementTiers(group *Group, account *Account, scope Availa
 
 type procurementPhysicalHTTPKey struct{}
 
+func (gate *openAIProfitControlGate) requiresTextCost() bool {
+	return gate != nil && gate.procurementPolicy != nil && gate.procurementPolicy.TextCost == "required"
+}
+
 func procurementTextCostVetoReason(ctx context.Context, gate *openAIProfitControlGate, account *Account) string {
-	if gate == nil || gate.procurementPolicy == nil || gate.procurementPolicy.TextCost != "required" {
+	if !gate.requiresTextCost() {
 		return ""
 	}
 	actual, physical := ctx.Value(procurementActualScopeKey{}).(func() *AvailabilityRequestScope)

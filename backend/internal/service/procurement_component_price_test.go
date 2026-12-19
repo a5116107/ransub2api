@@ -1181,6 +1181,141 @@ func TestProcurementTextCostIncludesNativeResponseTierFloor(t *testing.T) {
 	}
 }
 
+func TestProcurementTextCostSchedulerProjectedCandidates(t *testing.T) {
+	for _, path := range []struct {
+		name            string
+		advanced, batch bool
+	}{
+		{"advanced", true, true}, {"legacy_batch", false, true}, {"legacy_single", false, false},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			svc, _, _, _ := ticketSchedulerFixture(t, path.advanced, path.batch)
+			channels, in := procurementTerminalTextFixture(t)
+			full := in.Account
+			full.Extra["openai_passthrough"] = true
+			projected := *full
+			projected.Credentials = nil
+			projected.Extra = map[string]any{"openai_passthrough": true}
+			cache := &ticketCountingSnapshotCache{openAISnapshotCacheStub: &openAISnapshotCacheStub{snapshotAccounts: []*Account{&projected}, accountsByID: map[int64]*Account{full.ID: full}}}
+			svc.cfg.Gateway.OpenAICodexTicket.Enabled = false
+			svc.channelService = channels
+			svc.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{*full}}
+			svc.schedulerSnapshot = &SchedulerSnapshotService{cfg: svc.cfg, cache: cache, groupRepo: guardianAffinityGroupRepo{group: in.Product}, accountRepo: svc.accountRepo}
+			ctx := context.WithValue(profitControlTestCtx(in.Product), ctxkey.RequestedPublicModel, "gpt-fixture")
+			ctx, _ = svc.WithOpenAIRequestPricingContext(ctx, &in.Product.ID)
+			ctx = svc.WithUpstreamBillingCandidateRequest(ctx, httptest.NewRequest(http.MethodPost, "/v1/responses", nil), []byte(`{"model":"gpt-fixture","input":"fixture"}`))
+			selected, _, err := svc.SelectAccountWithScheduler(ctx, &in.Product.ID, "", "", "gpt-fixture", nil, OpenAIUpstreamTransportAny, false)
+			require.NoError(t, err)
+			require.NotNil(t, selected)
+			if selected.ReleaseFunc != nil {
+				defer selected.ReleaseFunc()
+			}
+			require.Equal(t, full.ID, selected.Account.ID)
+			require.True(t, upstreamBillingRateSyncEnabled(selected.Account))
+			require.Equal(t, 1, cache.batchReads)
+			require.False(t, upstreamBillingRateSyncEnabled(&projected))
+		})
+	}
+}
+
+func TestProcurementTextCostCandidateHydration(t *testing.T) {
+	for _, name := range []string{
+		"not_required", "excluded", "gateway_view", "mixed_tickets", "lost_group", "changed_platform",
+		"changed_type", "paused", "missing", "partial_batch", "read_failure", "cancelled",
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, snapshot, ticket, groupID := ticketSchedulerFixture(t, true, true)
+			_, in := procurementTerminalTextFixture(t)
+			full := in.Account
+			full.GroupIDs = []int64{groupID}
+			projected := ticketSchedulerProjection(t, full)
+			if name != "mixed_tickets" && name != "partial_batch" {
+				snapshot.snapshotAccounts = nil
+			}
+			snapshot.snapshotAccounts = append(snapshot.snapshotAccounts, projected)
+			snapshot.accountsByID[full.ID] = full
+			cache := &ticketCountingSnapshotCache{openAISnapshotCacheStub: snapshot}
+			svc.schedulerSnapshot.cache = cache
+			gate := &openAIProfitControlGate{groupID: groupID, procurementPolicy: in.Product.ProcurementPolicy}
+			ctx := context.WithValue(context.Background(), openAIProfitControlGateCtxKey{}, gate)
+			var excluded map[int64]struct{}
+			switch name {
+			case "not_required":
+				gate.procurementPolicy.TextCost = "not_required"
+			case "excluded":
+				excluded = map[int64]struct{}{full.ID: {}}
+			case "gateway_view":
+				projected.gatewayProtocolSource = full
+			case "lost_group":
+				full.GroupIDs = []int64{groupID + 1}
+			case "changed_platform":
+				full.Platform = PlatformAnthropic
+			case "changed_type":
+				full.Type = AccountTypeOAuth
+			case "paused":
+				full.Schedulable = false
+			case "partial_batch":
+				// Leave the projected account missing, with valid accounts in both batches.
+				for i := range schedulerAccountReadBatchSize {
+					account, view := *full, *projected
+					account.ID = int64(10000 + i)
+					view.ID = account.ID
+					snapshot.snapshotAccounts = append(snapshot.snapshotAccounts, &view)
+					snapshot.accountsByID[account.ID] = &account
+				}
+				fallthrough
+			case "missing":
+				delete(snapshot.accountsByID, full.ID)
+				svc.schedulerSnapshot.accountRepo = &schedulerBatchRepoStub{}
+			case "read_failure":
+				cache.err = ErrSchedulerCacheNotReady
+				svc.schedulerSnapshot.cfg = svc.cfg // Disable database fallback.
+			case "cancelled":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			got, err := svc.listSchedulableAccountsForRequest(ctx, &groupID, PlatformOpenAI, "gpt-6-astra", false, excluded)
+			switch name {
+			case "not_required", "excluded", "gateway_view":
+				require.NoError(t, err)
+				require.Zero(t, cache.batchReads)
+				require.Len(t, got, 1)
+				require.False(t, upstreamBillingRateSyncEnabled(&got[0]))
+				require.Same(t, projected.gatewayProtocolSource, got[0].gatewayProtocolSource)
+			case "partial_batch":
+				require.NoError(t, err)
+				require.Equal(t, 2, cache.batchReads)
+				require.Len(t, got, schedulerAccountReadBatchSize+1)
+				require.Contains(t, got[0].Extra, openAICodexTicketExtraKey("gpt-6-astra"))
+				for i, a := range got[1:] {
+					require.Equal(t, int64(10000+i), a.ID)
+					require.True(t, upstreamBillingRateSyncEnabled(&a))
+				}
+			case "mixed_tickets":
+				require.NoError(t, err)
+				require.Equal(t, 1, cache.batchReads)
+				require.Len(t, got, 2)
+				require.Equal(t, ticket.ID, got[0].ID)
+				require.Contains(t, got[0].Extra, openAICodexTicketExtraKey("gpt-6-astra"))
+				require.True(t, upstreamBillingRateSyncEnabled(&got[1]))
+			case "cancelled":
+				require.ErrorIs(t, err, context.Canceled)
+				require.Zero(t, cache.batchReads)
+				require.Empty(t, got)
+			case "read_failure":
+				require.ErrorIs(t, err, ErrSchedulerCacheNotReady)
+				require.Equal(t, 1, cache.batchReads)
+				require.Empty(t, got)
+			default:
+				require.NoError(t, err)
+				require.Equal(t, 1, cache.batchReads)
+				require.Empty(t, got)
+			}
+		})
+	}
+}
+
 func TestProcurementTextCostSchedulersPreserveHealthyStickyAndRelease(t *testing.T) {
 	for _, engine := range []string{"true", "false"} {
 		t.Run(engine, func(t *testing.T) {
