@@ -8474,3 +8474,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 应用 `d18768ded760a11de8fc747d74b208c0196c6c09`（Linux amd64，`vcs.modified=false`，SHA256 `5e9d40c781d6e52c36eeb67a30a8a063888bf28d8abf96e8284af0880c6043b2`）从 .9 升级，PG18/Redis8 隔离 520→559、524→563。两轮旧版本号写入均 409，受众隔离、旧版编辑、复升保留开关/已读、回退读写、幂等复升及管理重启通过。升级至未发送退款后 47/46/46，8 窗 7/7，每轮 15/15 回收，构建临时目录已释放。非业务副本，无媒体模型请求。
 - `H:/Root/DevCache/evidence/sub2api-r3-pr19-{standard,mixed}-d18768ded-20261219.json` SHA256 依次 `a5342501b287ee044f677b242ae01d87665c3274a2ce64cec3a187d04dbb0bdf`、`26d0ba2b5c14685a366f21593c1bde39845f694e08e441351e1491cc9048f46f`。
 - 随后修复演练工具（不改应用）：复现 Docker 创建后非法回执使清理清单为空。预登记名称，仅同源同轮且完整 ID 确认后回收；归属不明或迟到待查保留失败。SOL 复核、88 测、Ruff、真实 Docker 正常/模拟丢回执两轮均通过，无残留容器/网络。已有六模块打包离线导入测试在 Linux Python 3.12 通过。登记代理再试仍在 SSH 握手前断开，待运维恢复；PR19 待仓库所有者安排独立审核、合并后按实际 SHA 复验，未发布。
+
+### 2026-12-19 D4 / C1：原生 WS 账号改模上游价
+- 先由 SOL 审查真实路径，再复现 5 种映射和低售价全被判 `procurement_text_cost_unavailable`。原位收敛 `procurementTextCostScopeSupported`：固定 API Key、账号明确 ctx_pool（含旧布尔启用）、无 HTTP 透传、纯文本、空源或 upstream，普通映射与实际规范化模型相同。仍需当前声明、逐轮映射快照及物理证明；用户别名/渠道售价、响应价、桥接等不借此扩大。九门要求 public 与物理模型相同，价格通过不授入池资格。回退恢复该范围待核，无数据转换。
+- 合并两处 WS 报价测试准备。新报价 22 组、真实本地收帧 15 组、handler→RecordUsage 4 组，含普通/复合、缺声明、低售价、透传/桥接拒绝、第二轮省略/换模；撤去映射后第二轮由更早的 account_binding_changed 拦截，仅第一轮发送。校正测试中 payload 作用域及该精确原因断言。两种模型按 2 输入+1 输出分别记 0.000028/0.000016，核对 TotalCost 与 ActualCost；用量仓储为夹具，不是钱包实扣。
+- SOL 复核未发现新增阻断。沿原 12.1.85 三包定向 `go test -race -json -p 1 -tags unit` 范围增加 WS CtxPool、PassthroughTracksModelPerTurn 与 PassthroughKeepsTurnMappingSnapshot，1149 个通过事件（含父测试），失败/跳过 0；三包 vet、gofmt、diff 检查通过。未发外部模型请求或触发 CI。PR19 正式审核 0、其他写协作者 0，仍待独立审核与合并；生产未变更。

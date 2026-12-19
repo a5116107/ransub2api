@@ -1752,6 +1752,44 @@ func TestOpenAIResponsesWebSocket_CtxPoolAppliesPerTurnMappingAndPreservesReques
 		"BillingModelSourceRequested must use the client model before channel mapping")
 }
 
+func TestOpenAIResponsesWebSocket_CtxPoolAccountMappingBillsPhysicalModel(t *testing.T) {
+	for _, source := range []string{"", service.BillingModelSourceUpstream} {
+		for _, change := range []bool{false, true} {
+			t.Run(fmt.Sprintf("source=%s/switch=%t", source, change), func(t *testing.T) {
+				const sol, terra = "gpt-5.6-sol", "gpt-5.6-terra"
+				second := `{"type":"response.create","stream":false}`
+				if change {
+					second = `{"type":"response.create","model":"gpt-5.6-sol","stream":false}`
+				}
+				tc := openAIResponsesWSUsageLogCase{
+					firstPayload:  `{"type":"response.create","model":"gpt-5.6-terra","stream":false}`,
+					secondPayload: second, ingressMode: service.OpenAIWSIngressModeCtxPool,
+					billingModelSource: source, accountModelMapping: map[string]any{terra: sol, sol: terra},
+				}
+				if source != "" {
+					tc.channelMapping = map[string]string{terra: "terra-channel", sol: "sol-channel"}
+					tc.accountModelMapping = map[string]any{"terra-channel": sol, "sol-channel": terra}
+				}
+				got := runOpenAIResponsesWebSocketUsageLogCase(t, tc)
+				require.Len(t, got.upstreamPayloads, 2)
+				require.Len(t, got.logs, 2)
+				for i, log := range got.logs {
+					requested, wire, amount := terra, sol, 28e-6
+					if change && i == 1 {
+						requested, wire, amount = sol, terra, 16e-6
+					}
+					require.Equal(t, wire, gjson.GetBytes(got.upstreamPayloads[i], "model").String())
+					require.Equal(t, requested, log.RequestedModel)
+					require.NotNil(t, log.UpstreamModel)
+					require.Equal(t, wire, *log.UpstreamModel)
+					require.InDelta(t, amount, log.TotalCost, 1e-12)
+					require.InDelta(t, amount, log.ActualCost, 1e-12)
+				}
+			})
+		}
+	}
+}
+
 func TestOpenAIWSTurnBillingModelPreservesImagePricingModel(t *testing.T) {
 	tests := []struct {
 		name             string

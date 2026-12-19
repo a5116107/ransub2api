@@ -112,10 +112,8 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 	}
 }
 
-// One supported native descriptor for strict administrative prices and final
-// sends. HTTP text may apply key, channel and account mappings. Native WS text
-// only permits key/channel mappings ending at the physical model; its actual
-// turn and wire evidence is checked separately. Prices grant no membership.
+// Administrative quotes and terminal admission share the same mapping rules.
+// A price never replaces the turn and physical wire checks or grants membership.
 func procurementTextCostScopeSupported(group *Group, account *Account, public, appliedKeyModel string, scope *AvailabilityRequestScope, mapping ChannelMappingResult) bool {
 	if group == nil || account == nil || scope == nil || public == "" || account.Type != AccountTypeAPIKey ||
 		group.Platform != account.Platform && group.Platform != PlatformComposite {
@@ -136,11 +134,18 @@ func procurementTextCostScopeSupported(group *Group, account *Account, public, a
 		}
 		forwardModel = mapping.MappedModel
 	}
-	if scope.Protocol == "responses_ws_v2" && (mapping.Mapped || public != scope.Model || appliedKeyModel != "" && appliedKeyModel != public) &&
+	accountMapped := forwardModel != scope.Model
+	ws := scope.Protocol == "responses_ws_v2"
+	wsMapped := ws && (mapping.Mapped || public != scope.Model || appliedKeyModel != "" && appliedKeyModel != public)
+	if (accountMapped || wsMapped) &&
 		(scope.Capability != "text" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil) {
 		return false
 	}
-	if forwardModel != scope.Model && (scope.Capability != "text" || scope.Protocol == "responses_ws_v2" || account.ParentAccountID != nil || account.gatewayProtocolSource != nil) {
+	// ctx_pool applies account mapping after the channel. WS passthrough does
+	// not, and the separate HTTP passthrough flag changes the shared resolver.
+	// A missing account mode must not inherit a guessed server default.
+	if ws && accountMapped && (account.ResolveOpenAIResponsesWebSocketV2Mode(OpenAIWSIngressModeOff) != OpenAIWSIngressModeCtxPool ||
+		account.IsOpenAIPassthroughEnabled() || mapping.BillingModelSource != "" && mapping.BillingModelSource != BillingModelSourceUpstream) {
 		return false
 	}
 	// Forward applies the channel mapping before the account mapping. A rule on
