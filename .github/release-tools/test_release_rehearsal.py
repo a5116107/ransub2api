@@ -271,6 +271,9 @@ class ReleaseRehearsalTest(unittest.TestCase):
             run.snapshot_until = datetime.now(timezone.utc)
             with self.assertRaisesRegex(RuntimeError, '24 hours'):
                 run.preflight()
+            run.snapshot_until = datetime(1, 1, 2, 11, 59, 59, tzinfo=timezone.utc)
+            with self.assertRaisesRegex(RuntimeError, 'historical'):
+                run.preflight()
             docker.assert_not_called()
 
     def test_snapshot_requires_every_section_and_unreconciled_account_totals(self):
@@ -341,15 +344,73 @@ class ReleaseRehearsalTest(unittest.TestCase):
         stage = 'candidate_reupgrade'
         run.result['billing_counts'] = {stage: {'usage': 47, 'claims': 46, 'quotes': 46}}
         with patch.object(run, 'sql', return_value='2026-01-03 15:44:55.123456') as sql, \
+                patch.object(run, 'verify_personal_usage') as personal, \
                 patch.object(run, 'verify_snapshot') as check:
             run.verify_workbench(stage, 'synthetic-token')
             sql.assert_not_called()
             check.assert_not_called()
+            personal.assert_not_called()
             run.snapshot_until = datetime(2026, 1, 1, tzinfo=timezone.utc)
             run.verify_workbench(stage, 'synthetic-token')
+            personal.assert_called_once_with(stage, 'synthetic-token')
             self.assertEqual([c.args[1:4] for c in check.call_args_list], [
                 ('fixed', run.snapshot_until, 1),
                 ('rolling', datetime(2026, 1, 3, 15, 44, 55, 123456, tzinfo=timezone.utc), 46)])
+
+    def test_personal_usage_checks_both_sides_of_one_exact_boundary(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.snapshot_until = datetime(2026, 3, 9, 4, 30, 12, tzinfo=timezone.utc)
+        bill = dict(id=7, request_id='r3-history-test', model='history', input_tokens=123,
+                    output_tokens=45, actual_cost=1.25, total_cost=2.5)
+        run.result['historical_bill'] = {'snapshot': bill}
+        boundary = '2026-03-08T16:30:12+00:00'
+        tick = '2026-03-08T16:30:12.000001+00:00'
+        windows = [('2026-03-07T16:30:12+00:00', boundary, 0),
+                   (boundary, '2026-03-09T16:30:12+00:00', 1),
+                   ('2026-03-08T16:30:11.999999+00:00', boundary, 0),
+                   (boundary, tick, 1),
+                   (tick, '2026-03-08T16:30:12.000002+00:00', 0)]
+        product = dict(model='history', requests=1, total_tokens=168, user_cost=1.25)
+        point = dict(date='2026-03-08 16:00', requests=1, input_tokens=123, output_tokens=45,
+                     total_tokens=168, cost=2.5, actual_cost=1.25)
+        replies = []
+        for start, end, n in windows:
+            replies.extend([dict(items=[bill] * n, total=n),
+                            dict(items=[product] * n, total=n),
+                            dict(total_requests=n, total_tokens=168 * n, total_actual_cost=1.25 * n),
+                            dict(start_date=start, end_date=end, granularity='hour', trend=[point] * n)])
+        replies[3]['trend'] = None  # No database rows may also be encoded as null.
+        with patch.object(run, 'api', side_effect=replies) as api:
+            run.verify_personal_usage('stage', 'fixture')
+            for index, call in enumerate(api.call_args_list):
+                start, end, _ = windows[index // 4]
+                self.assertEqual((call.args[0], call.kwargs['token']), ('GET', 'fixture'))
+                url = rehearsal.urlsplit(call.args[1])
+                self.assertEqual(url.path, '/api/v1/usage' + ('', '/dashboard/product-models', '/stats',
+                                                            '/dashboard/snapshot-v2')[index % 4])
+                params = rehearsal.parse_qs(url.query)
+                self.assertEqual(params['start_date'], [start])
+                self.assertEqual(params['end_date'], [end])
+                self.assertEqual(params['model'], ['history'])
+                self.assertEqual(params['timezone'], ['America/New_York'])
+        cases = [(0, dict(items=[bill], total=1)), (2, dict(total_actual_cost=1.25)),
+                 (1, dict(total=1)), (3, dict(end_date='2026-03-08')),
+                 (4, dict(items=[dict(bill, request_id='wrong')])), (6, dict(total_tokens=1)),
+                 (5, dict(items=[dict(product, user_cost=0)])), (7, dict(trend=[])),
+                 (8, dict(items=[bill], total=1)), (12, dict(items=[], total=0)),
+                 (14, dict(total_requests=0)), (13, dict(items=[], total=0)),
+                 (15, dict(trend=None)), (19, dict(trend=[point]))]
+        for error in (dict(date='2026-03-08 12:00'), dict(actual_cost=0), dict(actual_cost=2.5),
+                      dict(cost=1.25), dict(input_tokens=45, output_tokens=123), dict(requests=True)):
+            cases.append((7, dict(trend=[dict(point, **error)])))
+        for index, change in cases:
+            broken = list(replies)
+            broken[index] = dict(broken[index], **change)
+            with self.subTest(index=index, change=change), patch.object(run, 'api', side_effect=broken), \
+                    self.assertRaises(RuntimeError):
+                run.verify_personal_usage('failed', 'fixture')
+        self.assertEqual(api.call_count, len(windows) * 4)
+        self.assertEqual(run.result['personal_usage'], [dict(stage='stage', before=0, after=1, microseconds=[0, 1, 0])])
 
     def test_peer_start_preserves_primary_and_checks_its_own_binary(self):
         run = rehearsal.Rehearsal(self.args)

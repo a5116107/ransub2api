@@ -183,7 +183,7 @@ The rehearsal replaces that container, verifies its executable, logs in again
 and compares migration checksums, account settings and billing counts before
 continuing shared-state checks. This does not exercise a production supervisor.
 
-### Optional admin workbench snapshots
+### Optional admin workbench and personal usage snapshots
 
 Add `--overlap-requests --snapshot-until 2026-12-14T12:46:19Z` to `local-rehearse`.
 Use a UTC cutoff at least 24 hours in the past. The original synthetic bill moves
@@ -198,7 +198,18 @@ bucket must match the stored requests, input/output tokens and cache read/write
 tokens in `usage_logs`, including unknown dimensions. Split or merged buckets
 must fail even when the account total is unchanged. Without supplier receipts,
 supplier groups must stay pending. Results persist aggregate counts only.
-`workbench` records four aggregate results. These checks cover isolated data.
+`workbench` records four aggregate results. On both candidate starts, also
+check the personal `/usage` list, statistics, product breakdown and hourly
+snapshot through the fixture owner's authenticated user routes. Use adjacent
+24-hour RFC3339 windows of the same historical model with the synthetic bill
+exactly on their boundary. Also query three one-microsecond intervals just
+before, at and after that instant. Expected counts are 0/1 and 0/1/0 on
+all four routes; this detects truncated dates even if the chart echoes the
+original timestamps. Verify the request ID, model, input/output and total
+tokens, standard and actual cost, and the chart's exact hour (the fixture
+DB session uses UTC, not the requested New York calendar zone). No extra
+bills are inserted. `personal_usage` stores only the stage and aggregate
+counts. These checks cover isolated data.
 Production volumes and public login still require separate verification.
 
 ### Optional mixed-version control-plane check

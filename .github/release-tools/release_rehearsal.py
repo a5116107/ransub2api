@@ -303,8 +303,9 @@ class Rehearsal:
         cutoff = self.snapshot_until
         if cutoff is not None:
             require(getattr(self.args, 'overlap_requests', False), 'admin snapshots need --overlap-requests')
-            require(datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1) <= cutoff <=
-                    datetime.now(timezone.utc) - timedelta(days=1), 'fixed snapshot must end at least 24 hours ago')
+            require(cutoff > datetime.min.replace(tzinfo=timezone.utc) + timedelta(hours=36),
+                    'cutoff must allow the full historical usage window')
+            require(cutoff <= datetime.now(timezone.utc) - timedelta(days=1), 'fixed snapshot must end at least 24 hours ago')
         require(re.fullmatch(r'[0-9a-f]{40}', self.owner), 'invalid candidate source SHA')
         candidate = Path(self.args.candidate)
         require(candidate.is_file() and not candidate.is_symlink(), 'candidate must be a regular file')
@@ -514,9 +515,53 @@ class Rehearsal:
             ready=len(sections), requests=expected, accounts=len({key[0] for key in stored}),
             buckets=len(stored), elapsed=round(elapsed, 3)))
 
+    def verify_personal_usage(self, stage, token):
+        bill = self.result['historical_bill']['snapshot']
+        boundary = self.snapshot_until - timedelta(hours=12)
+        day, tick = timedelta(days=1), timedelta(microseconds=1)
+        windows = [(boundary - day, boundary, 0), (boundary, boundary + day, 1),
+                   (boundary - tick, boundary, 0), (boundary, boundary + tick, 1),
+                   (boundary + tick, boundary + 2 * tick, 0)]
+        # PostgreSQL groups by the application session's UTC hour, not the query's calendar zone.
+        hour = boundary.astimezone(timezone.utc).strftime('%Y-%m-%d %H:00')
+        total = bill['input_tokens'] + bill['output_tokens']
+        point = dict(date=hour, requests=1, input_tokens=bill['input_tokens'], output_tokens=bill['output_tokens'],
+                     total_tokens=total, cost=bill['total_cost'], actual_cost=bill['actual_cost'])
+        product = dict(model=bill['model'], requests=1, total_tokens=total, user_cost=bill['actual_cost'])
+
+        def matches(row, expected):
+            # JSON false/true compare equal to 0/1 in Python, but are not usage counters.
+            return isinstance(row, dict) and all(row.get(k) == v and type(row[k]) is not bool
+                    and (type(v) is not int or type(row[k]) is int) for k, v in expected.items())
+
+        observed = []
+        for start, end, count in windows:
+            bounds = dict(start_date=start.isoformat(), end_date=end.isoformat())
+            query = urlencode(dict(bounds, model=bill['model'], timezone='America/New_York'))
+            label = f'{stage} personal usage [{start.isoformat()}, {end.isoformat()})'
+            for path, expected in [('', bill), ('/dashboard/product-models', product)]:
+                page = self.api('GET', '/api/v1/usage' + path + '?' + query, token=token)
+                require(matches(page, dict(total=count)) and isinstance(page.get('items'), list)
+                        and len(page['items']) == count and all(matches(row, expected) for row in page['items']),
+                        label + (path or '/list') + ' mismatch')
+            stats = self.api('GET', '/api/v1/usage/stats?' + query, token=token)
+            require(matches(stats, dict(total_requests=count, total_tokens=total * count,
+                                       total_actual_cost=bill['actual_cost'] * count)), label + ' statistics mismatch')
+            chart = self.api('GET', '/api/v1/usage/dashboard/snapshot-v2?' + query +
+                             '&granularity=hour&include_model_stats=false', token=token)
+            require(matches(chart, dict(bounds, granularity='hour')) and 'trend' in chart,
+                    label + ' chart range changed')
+            trend = chart['trend'] if chart['trend'] is not None else []
+            require(isinstance(trend, list) and len(trend) == count and all(matches(row, point) for row in trend),
+                    label + ' trend mismatch')
+            observed.append(stats['total_requests'])
+        self.result.setdefault('personal_usage', []).append(dict(
+            stage=stage, before=observed[0], after=observed[1], microseconds=observed[2:]))
+
     def verify_workbench(self, stage, token):
         if self.snapshot_until is None:
             return
+        self.verify_personal_usage(stage, token)
         self.verify_snapshot(stage, 'fixed', self.snapshot_until, 1, token)
         # Use PostgreSQL's clock so no persisted turn is lost to host/container skew.
         now = datetime.fromisoformat(self.sql("SELECT clock_timestamp() AT TIME ZONE 'UTC'")).replace(tzinfo=timezone.utc)

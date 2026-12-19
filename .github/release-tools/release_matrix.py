@@ -493,7 +493,7 @@ def main():
                    help='Reproduce the 524-entry mixed migration history on the 2.25.5-ransub.9 baseline')
     p.add_argument('--snapshot-until', metavar='YYYY-MM-DDTHH:MM:SSZ',
                    type=lambda value: datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc),
-                   help='With --overlap-requests, check fixed and rolling 24-hour admin snapshots on both candidate starts')
+                   help='With --overlap-requests, check admin and personal usage windows on both candidate starts')
     p.set_defaults(run=lambda args: local_rehearse(args, verify, sha256))
     p = commands.add_parser('local-tool-smoke', help='Explicit paid two-turn tool check; reads api_key JSON from stdin')
     p.add_argument('--base-url', required=True)
