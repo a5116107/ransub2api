@@ -264,12 +264,21 @@ class Rehearsal:
         self.resources = []
         self.password = secrets.token_urlsafe(32) + '!Aa9'
         self.jwt = secrets.token_hex(32)
-        self.app_secrets = []
+        self.app_secrets = set()
+        self.request_keys = []
         self.baseline = Path(args.scratch).resolve() / 'baseline-sub2api'
         self.baseline_owned = False
         self.result = {'source': self.owner, 'production_changed': False,
                        'rollout_mode': 'drained_serial', 'mixed_version_isolation_verified': False,
                        'stages': [], 'cleanup': [], 'passed': False}
+
+    def redacted_tail(self, text, limit):
+        # Truncating first could leave a partial credential at the start of the excerpt.
+        values = {self.password, self.jwt, MIXED_KEY, *self.app_secrets, *self.request_keys}
+        for secret in sorted(values, key=len, reverse=True):
+            if secret:
+                text = text.replace(secret, '[redacted]')
+        return text[-limit:]
 
     def docker(self, *args, input=None, check=True):
         try:
@@ -280,9 +289,7 @@ class Rehearsal:
         if check and result.returncode:
             # Commands may carry generated credentials. Do not include argv or
             # unfiltered application/engine output in errors or evidence.
-            detail = result.stderr[-2000:]
-            for secret in (self.password, self.jwt, MIXED_KEY, *self.app_secrets, *getattr(self, 'request_keys', [])):
-                detail = detail.replace(secret, '[redacted]')
+            detail = self.redacted_tail(result.stderr, 2000)
             self.result['docker_failure'] = {'operation': args[0], 'stderr_tail': detail}
             raise RuntimeError('Docker operation failed: ' + args[0])
         return result
@@ -298,7 +305,7 @@ class Rehearsal:
             require(datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1) <= cutoff <=
                     datetime.now(timezone.utc) - timedelta(days=1), 'fixed snapshot must end at least 24 hours ago')
         require(re.fullmatch(r'[0-9a-f]{40}', self.owner), 'invalid candidate source SHA')
-        candidate = Path(self.args.candidate).resolve()
+        candidate = Path(self.args.candidate)
         require(candidate.is_file() and not candidate.is_symlink(), 'candidate must be a regular file')
         with candidate.open('rb') as stream:
             header = stream.read(20)
@@ -342,7 +349,7 @@ class Rehearsal:
                     require(bool(re.search(r'No such (?:object|container|network)|network .* not found',
                                            inspected.stderr, re.I)), 'resource state is unknown')
                 self.result['cleanup'].append({'kind': kind, 'id': identity, 'removed': True})
-            except (RuntimeError, subprocess.SubprocessError):
+            except (RuntimeError, OSError, subprocess.SubprocessError):
                 self.result['cleanup'].append({'kind': kind, 'id': identity, 'removed': False})
 
     def stop_app(self, app=None):
@@ -384,7 +391,13 @@ class Rehearsal:
             return None
         data = response['data']
         require(data.get('code', 0) == 0, 'local API rejected ' + path)
-        return data.get('data', data)
+        payload = data.get('data', data)
+        if isinstance(payload, dict):
+            for field in ('key', 'access_token', 'refresh_token', 'client_secret'):
+                value = payload.get(field)
+                if isinstance(value, str) and value:
+                    self.app_secrets.add(value)
+        return payload
 
     def read_historical_bill(self, token, request_id):
         require(re.fullmatch(r'[a-z0-9-]{1,64}', request_id) is not None,
@@ -424,25 +437,38 @@ class Rehearsal:
         # One account can span several model/tier buckets. The fixture has no supplier receipts.
         sources = snapshot['source_usage']['data']
         rows = sources.get('rows') if isinstance(sources, dict) else None
-        require(isinstance(rows, list) and rows and len(rows) == sources.get('total'), label + ' incomplete sources')
-        totals = {}
+        require(isinstance(rows, list) and rows and type(sources.get('total')) is int
+                and len(rows) == sources['total'], label + ' incomplete sources')
+        dimensions = ('requested_model', 'upstream_model', 'service_tier')
+        counters = ('requests', 'input_tokens', 'output_tokens', 'cache_creation_tokens', 'cache_read_tokens')
+        observed = {}
         for row in rows:
             require(isinstance(row, dict) and type(row.get('account_id')) is int, label + ' invalid account')
             require(row.get('supplier_group_status') == 'pending' and all(row.get(k) is None for k in
-                    ('supplier_group_id', 'supplier_provider_id', 'supplier_site_ref')),
+                    ('supplier_group_id', 'supplier_provider_id', 'supplier_site_ref', 'supplier_current_name')),
                     label + ' inferred a supplier group without a receipt')
-            values = totals.setdefault(str(row['account_id']), [0, 0, 0])
-            for index, key in enumerate(('requests', 'input_tokens', 'output_tokens')):
-                require(type(row.get(key)) is int and row[key] >= 0, label + ' invalid source count')
-                values[index] += row[key]
-        database = json.loads(self.sql(f"""SELECT jsonb_object_agg(account_id,counts) FROM (
-            SELECT account_id,jsonb_build_array(count(*),sum(input_tokens),sum(output_tokens)) AS counts
-            FROM usage_logs WHERE created_at >= '{bounds['from'].isoformat()}' AND created_at < '{until.isoformat()}'
-            GROUP BY account_id) AS grouped"""))
-        require(totals == database and sum(v[0] for v in totals.values()) == expected,
-                label + ' account usage differs from stored bills')
+            require(all(k in row and (row[k] is None or isinstance(row[k], str)) for k in dimensions),
+                    label + ' invalid source dimensions')
+            key = (row['account_id'], *(row[k] for k in dimensions))
+            require(key not in observed, label + ' duplicate source bucket')
+            require(all(type(row.get(k)) is int and row[k] >= 0 for k in counters), label + ' invalid source count')
+            observed[key] = [row[k] for k in counters]
+
+        # Independently group the small fixture's raw bills, not the API's aggregate rows.
+        bills = json.loads(self.sql(f"""SELECT jsonb_agg(jsonb_build_array(account_id,requested_model,
+            upstream_model,service_tier,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens))
+            FROM usage_logs WHERE created_at >= '{bounds['from'].isoformat()}' AND created_at < '{until.isoformat()}'"""))
+        require(isinstance(bills, list) and len(bills) == expected, label + ' stored bill count mismatch')
+        stored = {}
+        for account, requested, upstream, tier, *tokens in bills:
+            key = (account, *((value or '').strip(' ') or None for value in (requested, upstream, tier)))
+            totals = stored.setdefault(key, [0] * len(counters))
+            for index, value in enumerate((1, *tokens)):
+                totals[index] += value or 0
+        require(observed == stored, label + ' source buckets differ from stored bills')
         self.result.setdefault('workbench', []).append(dict(stage=stage, window=window, until=until.isoformat(),
-            ready=len(sections), requests=expected, accounts=len(totals), elapsed=round(elapsed, 3)))
+            ready=len(sections), requests=expected, accounts=len({key[0] for key in stored}),
+            buckets=len(stored), elapsed=round(elapsed, 3)))
 
     def verify_workbench(self, stage, token):
         if self.snapshot_until is None:
@@ -489,10 +515,7 @@ class Rehearsal:
                 state = self.docker('inspect', '--format', '{{.State.Running}}', app).stdout.strip()
                 if state != 'true' or time.monotonic() >= deadline:
                     log = self.docker('logs', '--tail', '12', app, check=False)
-                    message = (log.stdout + log.stderr)[-3000:]
-                    for secret in (self.password, self.jwt):
-                        message = message.replace(secret, '[redacted]')
-                    self.result['startup_log'] = message
+                    self.result['startup_log'] = self.redacted_tail(log.stdout + log.stderr, 3000)
                     raise RuntimeError('local application startup failed at ' + stage)
                 time.sleep(0.5)
         loaded = self.docker('exec', app, 'python', '-c',
@@ -646,7 +669,7 @@ class Rehearsal:
         require(isinstance(secret, str) and secret, 'application creation returned no secret')
         basic = base64.b64encode(f'{client}:{secret}'.encode()).decode()
         verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(24)
-        self.app_secrets.extend([secret, basic, verifier, state])
+        self.app_secrets.update((basic, verifier, state))
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
         request = dict(client_id=client, response_type='code', redirect_uri=redirect, state=state,
                        scope=' '.join(config['allowed_scopes']), code_challenge=challenge, code_challenge_method='S256')
@@ -657,11 +680,10 @@ class Rehearsal:
         query = parse_qs(callback.query, keep_blank_values=True)
         require(callback._replace(query='').geturl() == redirect and query.get('state') == [state]
                 and len(query.get('code', [])) == 1 and query['code'][0], 'invalid consent response')
-        self.app_secrets.append(query['code'][0])
+        self.app_secrets.add(query['code'][0])
         form = dict(grant_type='authorization_code', code=query['code'][0], redirect_uri=redirect, code_verifier=verifier)
         access = self.api('POST', oauth + '/token', form, basic=basic).get('access_token')
         require(isinstance(access, str) and access, 'application exchange returned no access token')
-        self.app_secrets.append(access)
         me = self.api('GET', oauth + '/me', token=access)
         binding = me.get('binding') or {}
         require(me.get('client_id') == client and me.get('sub') == f'u_{user_id}' and binding.get('group_id') == group_id
@@ -727,7 +749,6 @@ class Rehearsal:
         ids = {row['id'] for row in personal}
         require(personal_id in ids and key['id'] not in ids, 'personal key scope changed')
         if routes:
-            self.request_keys.extend([key['key'], rotated['key']])
             self.exercise_team_overlap(team_id, rotated['key'], routes)
         disabled = self.api('PUT', path, {'status': 'disabled'}, token)
         require(disabled['status'] == 'disabled', 'team key did not enter disabled state')
@@ -1163,7 +1184,9 @@ class Rehearsal:
                               'openai_apikey_responses_websockets_v2_mode': 'passthrough'},
                     'concurrency': 2, 'rate_multiplier': 1, 'group_ids': [group]}, token)['id']
                 key = self.api('POST', '/api/v1/keys', {'name': 'mixed-' + str(index), 'group_id': group}, token)['key']
-                accounts.append(account); groups.append(group); keys.append(key)
+                accounts.append(account)
+                groups.append(group)
+                keys.append(key)
             target = int(self.sql('SELECT COALESCE(MAX(id),0) FROM scheduler_outbox'))
             deadline = time.monotonic() + 30
             while int(self.docker('exec', self.redis, 'redis-cli', '--raw', 'GET',
@@ -1556,31 +1579,45 @@ def local_rehearse(args, verify, sha256):
     verify(argparse.Namespace(input=str(baseline / 'input'), version=metadata['version'],
                               sha=metadata['sha'], simple=True))
     run = Rehearsal(args)
+    output = Path(args.output)
+    destination = output.resolve()
+    require(output.parent.is_dir() and not destination.is_relative_to(baseline)
+            and destination not in (run.baseline, Path(args.candidate).resolve()), 'invalid rehearsal output location')
     try:
-        run.preflight()
-        run.baseline.parent.mkdir(parents=True, exist_ok=True)
-        archive = baseline / 'input' / f"sub2api_{metadata['version']}_linux_amd64.tar.gz"
-        with tarfile.open(archive, 'r:gz') as source:
-            members = [m for m in source.getmembers() if m.name in ('sub2api', './sub2api')]
-            require(len(members) == 1 and members[0].isfile(), 'baseline must contain one regular binary')
-            with source.extractfile(members[0]) as binary, run.baseline.open('xb') as dest:
-                run.baseline_owned = True
-                while data := binary.read(1024 * 1024):
-                    dest.write(data)
-        run.baseline.chmod(0o755)
-        require('commit: ' + metadata['sha'] in run.version(run.baseline), 'baseline binary source mismatch')
-        require('commit: ' + args.candidate_sha in run.version(Path(args.candidate).resolve()), 'candidate binary source mismatch')
-        run.result.update(baseline_source=metadata['sha'], baseline_version=metadata['version'],
-                          baseline_binary_sha256=sha256(run.baseline), candidate_binary_sha256=sha256(Path(args.candidate)))
-        run.exercise()
-    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
-        run.result.update(passed=False, error=str(error))
-    finally:
-        run.cleanup()
-        if run.baseline_owned and run.baseline.exists() and all(x['removed'] for x in run.result['cleanup']):
-            run.baseline.unlink()
-        if any(not x['removed'] for x in run.result['cleanup']):
-            run.result['passed'] = False
-        Path(args.output).write_text(json.dumps(run.result, indent=2) + '\n', encoding='utf-8')
+        evidence = output.open('x', encoding='utf-8')
+    except OSError as error:
+        raise RuntimeError('rehearsal output must be a new writable file') from error
+    with evidence:
+        try:
+            run.preflight()
+            run.baseline.parent.mkdir(parents=True, exist_ok=True)
+            archive = baseline / 'input' / f"sub2api_{metadata['version']}_linux_amd64.tar.gz"
+            with tarfile.open(archive, 'r:gz') as source:
+                members = [m for m in source.getmembers() if m.name in ('sub2api', './sub2api')]
+                require(len(members) == 1 and members[0].isfile(), 'baseline must contain one regular binary')
+                with source.extractfile(members[0]) as binary, run.baseline.open('xb') as dest:
+                    run.baseline_owned = True
+                    while data := binary.read(1024 * 1024):
+                        dest.write(data)
+            run.baseline.chmod(0o755)
+            for name, binary, sha in (('baseline', run.baseline, metadata['sha']),
+                                      ('candidate', Path(args.candidate).resolve(), args.candidate_sha)):
+                commits = re.findall(r'\bcommit: *([^,\s)]*)', run.version(binary))
+                require(re.fullmatch(r'[0-9a-f]{40}', sha) and commits == [sha], f'{name} binary source mismatch')
+            run.result.update(baseline_source=metadata['sha'], baseline_version=metadata['version'],
+                              baseline_binary_sha256=sha256(run.baseline), candidate_binary_sha256=sha256(Path(args.candidate)))
+            run.exercise()
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+            run.result.update(passed=False, error=str(error))
+        finally:
+            run.cleanup()
+            if any(not x['removed'] for x in run.result['cleanup']):
+                run.result['passed'] = False
+            elif run.baseline_owned:
+                try:
+                    run.baseline.unlink(missing_ok=True)
+                except OSError:
+                    run.result.update(passed=False, cleanup_error='could not remove extracted baseline')
+            evidence.write(json.dumps(run.result, indent=2) + '\n')
     print(json.dumps(run.result))
     require(run.result['passed'], 'local rehearsal failed; inspect the result for the remaining observation')

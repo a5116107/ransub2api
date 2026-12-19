@@ -87,7 +87,9 @@ python .github/release-tools/release_matrix.py local-rehearse `
   --output H:/Root/DevCache/evidence/sub2api-v2211-integration/mixed-shared-state.json
 ```
 
-The candidate must be Linux amd64 with its full source SHA in `-version`. The baseline manifest/archive hash and both binary identities are checked before creating the fixture. The command requires a local Docker daemon and already available `python:3.11-slim`, `postgres:17-alpine` and `redis:7-alpine` images; it never pulls images or accesses production. Override the image options only with compatible locally installed images. The runtime image needs Python 3.11 or later for the standard-library loopback HTTP client and `/proc/1/exe` digest check.
+Use a new result file in an existing evidence directory outside the baseline release. The command rejects existing outputs (including links), the scratch binary path and paths inside the baseline before starting Docker. It never replaces a previous result, even on a failed preflight. Startup and Docker diagnostics redact known fixture credentials before truncation. A Docker cleanup error marks the run failed and leaves the extracted baseline for recovery.
+
+The candidate must be Linux amd64 with exactly one complete source SHA in the `-version` commit field. The baseline manifest/archive hash and both binary identities are checked before creating the fixture. The command requires a local Docker daemon and already available `python:3.11-slim`, `postgres:17-alpine` and `redis:7-alpine` images; it never pulls images or accesses production. Override the image options only with compatible locally installed images. The runtime image needs Python 3.11 or later for the standard-library loopback HTTP client and `/proc/1/exe` digest check.
 
 An internal Docker network and tmpfs-backed data isolate the fixture; no port is published. Synthetic admin/account data completes normal fixture onboarding, without changing the production guard or user acknowledgements. Stages are baseline → stopped baseline → candidate → stopped candidate → old binary rollback → stopped rollback → candidate again. Each stage verifies the actual running binary hash, health and authenticated API access. Checks cover unchanged old migration checksums, account credentials/pricing and paused performance-monitor state, a legacy-shaped save retaining the candidate's TPS target, an ordinary account edit after rollback, and idempotent re-upgrade.
 
@@ -171,8 +173,11 @@ separate rolling 24-hour window ending at the PostgreSQL clock.
 After the text requests and again after re-upgrade, the candidate reads both
 windows through the authenticated admin snapshot API. Each response must echo
 the requested interval, contain all seven ready sections and include the exact
-nonzero bill count. Per-account request counts and input/output tokens must
-match `usage_logs`. With no supplier receipts, supplier groups must stay pending.
+nonzero bill count. Each account / requested model / upstream model / service tier
+bucket must match the stored requests, input/output tokens and cache read/write
+tokens in `usage_logs`, including unknown dimensions. Split or merged buckets
+must fail even when the account total is unchanged. Without supplier receipts,
+supplier groups must stay pending. Results persist aggregate counts only.
 `workbench` records four aggregate results. These checks cover isolated data.
 Production volumes and public login still require separate verification.
 

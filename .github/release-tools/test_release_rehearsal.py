@@ -47,6 +47,52 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 self.invoke()
         self.assertEqual(baseline.read_bytes(), b'previous unfinished rehearsal')
 
+    def test_result_never_replaces_candidate_release_or_previous_evidence(self):
+        prior = Path(self.args.output)
+        prior.write_text('previous evidence')
+        scratch = Path(self.args.scratch)
+        scratch.mkdir()
+        for path in (prior, Path(self.args.candidate), Path(self.args.baseline) / 'release-manifest.json',
+                     Path(self.args.baseline) / 'new.json', scratch / 'baseline-sub2api', scratch / 'missing/result.json'):
+            with self.subTest(name=path.name), patch.object(rehearsal.Rehearsal, 'preflight',
+                    side_effect=RuntimeError('unexpected preflight')) as preflight:
+                self.args.output = str(path)
+                original = path.read_bytes() if path.exists() else None
+                with self.assertRaisesRegex(RuntimeError, 'output'):
+                    self.invoke()
+                preflight.assert_not_called()
+                self.assertEqual(path.read_bytes() if path.exists() else None, original)
+
+    def test_version_requires_one_exact_commit_before_creating_resources(self):
+        for index, suffix in enumerate(('0', '-dirty', ', commit: ' + 'c' * 40)):
+            self.args.output = str(Path(self.temp.name) / f'result-{index}.json')
+            versions = ['Sub2API .9 (commit: ' + 'b' * 40 + ', built: now)',
+                        'Sub2API dev (commit: ' + 'a' * 40 + suffix + ', built: now)']
+            with self.subTest(suffix=suffix), patch.object(rehearsal.Rehearsal, 'preflight'), \
+                    patch.object(rehearsal.Rehearsal, 'version', side_effect=versions), \
+                    patch.object(rehearsal.Rehearsal, 'exercise') as exercise:
+                with self.assertRaisesRegex(RuntimeError, 'local rehearsal failed'):
+                    self.invoke()
+                exercise.assert_not_called()
+                self.assertEqual(json.loads(Path(self.args.output).read_text())['error'],
+                                 'candidate binary source mismatch')
+
+    def test_unlink_failure_leaves_failed_result_and_preserves_candidate(self):
+        versions = ['commit: ' + letter * 40 for letter in ('b', 'a')]
+        def success(run):
+            run.result['passed'] = True
+        with patch.object(rehearsal.Rehearsal, 'preflight'), \
+                patch.object(rehearsal.Rehearsal, 'version', side_effect=versions), \
+                patch.object(rehearsal.Rehearsal, 'exercise', success), \
+                patch.object(Path, 'unlink', side_effect=PermissionError('busy')):
+            with self.assertRaisesRegex(RuntimeError, 'local rehearsal failed'):
+                self.invoke()
+        result = json.loads(Path(self.args.output).read_text())
+        self.assertFalse(result['passed'])
+        self.assertIn('extracted baseline', result['cleanup_error'])
+        self.assertTrue((Path(self.args.scratch) / 'baseline-sub2api').is_file())
+        self.assertTrue(Path(self.args.candidate).is_file())
+
     def test_bad_architecture_stops_before_docker(self):
         Path(self.args.candidate).write_bytes(b'not an ELF')
         run = rehearsal.Rehearsal(self.args)
@@ -199,17 +245,22 @@ class ReleaseRehearsalTest(unittest.TestCase):
         until = datetime(2026, 1, 1, tzinfo=timezone.utc)
         scope = {'from': '2025-12-31T00:00:00Z', 'until': '2026-01-01T00:00:00Z'}
         row = {'account_id': 3, 'requests': 1, 'input_tokens': 123, 'output_tokens': 45,
+               'requested_model': 'public', 'upstream_model': 'wire', 'service_tier': None,
+               'cache_creation_tokens': 7, 'cache_read_tokens': 12,
                'supplier_group_status': 'pending', 'supplier_group_id': None}
         snapshot = {key: {'status': 'ready', 'data': {}} for key in
                     ('quality', 'errors', 'raw_cache', 'attempts', 'model_tests', 'availability')}
         snapshot.update(scope=scope, usage={'summary': {'requests': 1}},
                         source_usage={'status': 'ready', 'data': {'total': 1, 'rows': [row]}})
-        with patch.object(run, 'sql', return_value='{"3":[1,123,45]}'), patch.object(run, 'api') as api:
+        stored = [[3, 'public', ' wire ', '', 123, 45, 7, 12]]
+        with patch.object(run, 'sql', return_value=json.dumps(stored)) as sql, patch.object(run, 'api') as api:
             changes = [{'attempts': None}, {'usage': None}, {'source_usage': {'status': 'ready', 'data': []}},
                        {'attempts': {'status': 'query_failed'}}, {'quality': {'status': 'ready', 'data': None}},
                        {'scope': dict(scope, until=scope['from'])}, {'usage': {'summary': {'requests': 0}}}]
             for edit in ({'supplier_group_status': 'verified'}, {'supplier_group_id': '1'},
-                         {'supplier_site_ref': 'guessed'}, {'account_id': 4}, {'input_tokens': 124}):
+                         {'supplier_site_ref': 'guessed'}, {'account_id': 4}, {'input_tokens': 124},
+                         {'requested_model': 'other'}, {'upstream_model': None}, {'service_tier': 'priority'},
+                         {'cache_read_tokens': 13}, {'cache_creation_tokens': True}):
                 changes.append({'source_usage': {'status': 'ready', 'data': {'total': 1, 'rows': [dict(row, **edit)]}}})
             for change in changes:
                 with self.subTest(change=change), self.assertRaises(RuntimeError):
@@ -221,6 +272,24 @@ class ReleaseRehearsalTest(unittest.TestCase):
             self.assertNotIn('synthetic-token', json.dumps(run.result))
             self.assertEqual(api.call_args.kwargs['token'], 'synthetic-token')
             self.assertIn('/api/v1/admin/upstream-operations/snapshot?', api.call_args.args[1])
+
+            # Two buckets on one account. Neither a swap nor a merged row changes account totals.
+            sql.return_value = json.dumps(stored + [[3, 'public', 'wire', 'priority', 1, 2, 3, 4]])
+            other = dict(row, service_tier='priority', input_tokens=1, output_tokens=2,
+                         cache_creation_tokens=3, cache_read_tokens=4)
+            snapshot['usage']['summary']['requests'] = 2
+            data = snapshot['source_usage']['data']
+            for invalid in ([dict(row, service_tier='priority'), dict(other, service_tier=None)],
+                            [row, dict(other, service_tier=None)],
+                            [dict(row, requests=2, input_tokens=124, output_tokens=47,
+                                  cache_creation_tokens=10, cache_read_tokens=16)]):
+                data.update(rows=invalid, total=len(invalid))
+                with self.assertRaises(RuntimeError):
+                    run.verify_snapshot('candidate', 'rolling', until, 2, 'synthetic-token')
+            data.update(rows=[other, row], total=2)
+            run.verify_snapshot('candidate', 'rolling', until, 2, 'synthetic-token')
+            self.assertEqual(run.result['workbench'][-1]['buckets'], 2)
+            self.assertNotIn('wire', json.dumps(run.result))
 
     def test_workbench_windows_use_the_database_clock_and_settled_turns(self):
         run = rehearsal.Rehearsal(self.args)
@@ -801,10 +870,14 @@ class ReleaseRehearsalTest(unittest.TestCase):
     def test_peer_startup_failure_reads_peer_logs_and_retains_identity(self):
         run = rehearsal.Rehearsal(self.args)
         run.app = 'c' * 64
+        run.request_keys = ['synthetic-downstream-key']
+        run.app_secrets = ['generated-code']
+        secrets = [run.password, run.jwt, rehearsal.MIXED_KEY, *run.request_keys, *run.app_secrets]
+
         def docker(*args, **kwargs):
             if args[0] == 'inspect':
                 return subprocess.CompletedProcess([], 0, 'false', '')
-            return subprocess.CompletedProcess([], 0, run.password + ' peer-failure', '')
+            return subprocess.CompletedProcess([], 0, ' '.join(secrets) + ' peer-failure', '')
         with patch.object(run, 'create', return_value='d' * 64), \
                 patch.object(run, 'api', side_effect=RuntimeError('not started')), \
                 patch.object(run, 'docker', side_effect=docker) as calls:
@@ -812,7 +885,9 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 run.start_app(run.baseline, 'baseline_overlap', name='peer')
         logs = [call for call in calls.call_args_list if call.args[0] == 'logs']
         self.assertEqual(logs[0].args[-1], 'd' * 64)
-        self.assertNotIn(run.password, run.result['startup_log'])
+        self.assertIn('peer-failure', run.result['startup_log'])
+        for secret in secrets:
+            self.assertNotIn(secret, run.result['startup_log'])
         self.assertEqual(run.app, 'c' * 64)
 
     def test_request_overlap_configures_same_ceiling_without_changing_default_start(self):
@@ -1196,6 +1271,31 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertIn('ValueError', detail)
         for secret in values:
             self.assertNotIn(secret, detail)
+
+    def test_generated_api_credentials_are_redacted_without_changing_the_response(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.app = 'fixture'
+        payload = dict(key='synthetic-key', access_token='test-access', refresh_token='test-refresh',
+                       client_secret='test-secret')
+        reply = json.dumps({'status': 200, 'data': {'code': 0, 'data': payload}})
+        with patch.object(run, 'docker', return_value=subprocess.CompletedProcess([], 0, reply, '')):
+            self.assertEqual(run.api('POST', '/fixture'), payload)
+        self.assertEqual(run.redacted_tail(' '.join(payload.values()), 2000), ' '.join(['[redacted]'] * 4))
+
+    def test_docker_redaction_precedes_log_truncation(self):
+        run = rehearsal.Rehearsal(self.args)
+        reply = subprocess.CompletedProcess([], 1, '', run.password + 'x' * 1992)
+        with patch.object(subprocess, 'run', return_value=reply), self.assertRaises(RuntimeError):
+            run.docker('exec', 'fixture-node')
+        self.assertNotIn(run.password[-8:], run.result['docker_failure']['stderr_tail'])
+
+    def test_cleanup_keeps_checking_ownership_after_docker_process_error(self):
+        run = rehearsal.Rehearsal(self.args)
+        run.resources = [('network', 'b' * 64), ('container', 'c' * 64)]
+        missing = subprocess.CompletedProcess([], 1, '', 'No such network')
+        with patch.object(run, 'docker', side_effect=[OSError('docker unavailable'), missing]):
+            run.cleanup()
+        self.assertEqual([item['removed'] for item in run.result['cleanup']], [False, True])
 
     def test_cleanup_uses_captured_ids_in_reverse_dependency_order(self):
         run = rehearsal.Rehearsal(self.args)

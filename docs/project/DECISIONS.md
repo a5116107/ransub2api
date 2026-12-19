@@ -8442,3 +8442,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 
 - 复现创建事务回滚仍在内存留下 ID 41，重复账单和重复绑定各误触发一次上游删除。创建改用事务内副本，仅提交已确认后返回生成的 ID/时间。创建和延期在原账单不可变快照中仅增加随机 cache_write_receipt；丢回包后新连接同时复核命令和该次回执，缺失或不匹配保持未知。既有账单/绑定冲突不清理可能已关联的上游资源，确定失败仍清理。无新表、无重复预留，既有待扣恢复及旧消费者不变。
 - 账单/缓存三包 unit 87 项通过，单独以隔离 PostgreSQL 18.1 补跑原跳过的 TestGeminiCachedContentRoutePostgres 通过，容器自动回收后复查为空。integration 三项：缓存生命周期、创建/延期回滚及重复交付、双写者恢复通过（48.789s）。回执丢失用 SQL mock 分支校验，真实 PostgreSQL 验不同回执和一次扣款，不等同生产断连演练。unit/integration vet 均退出 0。非零持久上界入口与 431 产品决策仍开放。
+
+### 2026-12-19 · R3 · 双历史与逐桶核对
+
+- 自有 `.9` 对 `3a78da93d73ac1ff36932c1f79be270b121e909f`，Linux amd64、vcs.modified=false，SHA-256 `9427493428c79870d0d5b0b1e98223af436896c9d17e488eaa0d214975770143`。原演练标准/混合 520→558、524→562，回收 10/10、14/14。复现账号汇总接受错误模型及负缓存，提交前缀误收 `-dirty`，失败回写可覆盖输入。原工具改按原始账单独立分桶，独占新结果，核对唯一完整提交。合并日志脱敏并先脱敏后截断；Docker 进程报错仍核对其他资源，临时程序回收失败记录为失败。`python -X utf8 -B -m unittest discover -s .github/release-tools -p 'test_release*.py'` 136 项过，Ruff 通过。
+- 加强版 `local-rehearse` 同程序，PG18.1/Redis8.4、候选同伴、配置/请求并行、应用回退、未发送退款，固定截止 12-14 12:46:19 UTC。两种历史均保持旧摘要、历史账单、团队资金与回退读写，复升幂等；8 窗均 7/7，固定 1 笔 1 桶，滚动 46 笔 2 账号 4 桶，升级/回退/复升 47/46/46。`H:/Root/DevCache/evidence/sub2api-r3-buckets-{standard,mixed}-3a78da93d-20261219.json`，回收各 14/14，无遗留演练容器/网络。宿主拒绝清理 `H:/Root/DevCache/tmp/sub2api-3a78da93d/sub2api`（167415968 B）。未触发 CI、媒体请求或生产写入。hk2 的 SOCKS5 监听正常，SSH banner 仍 EOF；生产观测未刷新。PR19 审核 0，除所有者外可推送协作者 0。以上不代替真实业务副本与公网验收。
