@@ -51,6 +51,13 @@ func TestUsageLogRolling24HoursHalfOpenBoundaries(t *testing.T) {
 	require.InDelta(t, 6, stats.TotalActualCost, 1e-9, "user consumption")
 	require.NotNil(t, stats.TotalAccountCost)
 	require.InDelta(t, 20, *stats.TotalAccountCost, 1e-9, "account cost")
+	products, total, err := repo.GetUserProductModelUsage(ctx, filters, start, end, 10, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, products, 1)
+	require.Equal(t, stats.TotalRequests, products[0].Requests)
+	require.Equal(t, stats.TotalTokens, products[0].TotalTokens)
+	require.Equal(t, stats.TotalActualCost, products[0].UserCost)
 	for _, granularity := range []string{"hour", "day"} {
 		trend, err := repo.GetUsageTrendWithUsageFilters(ctx, start, end, granularity, filters)
 		require.NoError(t, err)

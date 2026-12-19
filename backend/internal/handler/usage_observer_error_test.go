@@ -4,11 +4,13 @@ package handler
 
 import (
 	"context"
+	"testing"
+	"time"
+
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 type observerErrorRepo struct {
@@ -58,6 +60,12 @@ func TestObserverUsageErrorsScopeAndVisibility(t *testing.T) {
 			require.Equal(t, []int{502}, repo.filter.StatusCodes)
 			require.NotNil(t, repo.filter.StartTime)
 			require.NotContains(t, w.Body.String(), "secret-prefix")
+			w = usageGET(router, "/usage/errors?start_date=2026-03-07T16:30:12.345Z&end_date=2026-03-08T16:30:12.345Z&timezone=America/New_York")
+			require.Equal(t, 200, w.Code, w.Body.String())
+			require.Equal(t, 24*time.Hour, repo.filter.EndTime.Sub(*repo.filter.StartTime))
+			require.Equal(t, "2026-03-08T16:30:12.345Z", repo.filter.EndTime.UTC().Format(time.RFC3339Nano))
+			require.Equal(t, 400, usageGET(router, "/usage/errors?start_date=2026-03-09&end_date=2026-03-07").Code)
+			require.Equal(t, 2, repo.calls)
 			w = usageGET(router, "/usage/errors/7")
 			require.Equal(t, 200, w.Code, w.Body.String())
 			require.Contains(t, w.Body.String(), "own-error")

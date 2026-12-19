@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -41,7 +42,7 @@ func serveLatencyReport(c *gin.Context, read func(context.Context, service.Laten
 		{"start_date", &f.Start, false}, {"end_date", &f.End, true},
 	} {
 		if raw := c.Query(field.name); raw != "" {
-			v, err := parseUsageDateBoundary(raw, c.Query("timezone"), field.end)
+			v, err := timezone.ParseUsageDateBoundary(raw, c.Query("timezone"), field.end)
 			if err != nil {
 				response.BadRequest(c, "Invalid "+field.name)
 				return
