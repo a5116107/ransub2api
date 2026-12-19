@@ -331,6 +331,28 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertIn('/var/lib/postgresql:rw,size=1073741824', database)
         self.assertIn('PGDATA=/var/lib/postgresql/rehearsal', database)
 
+    def test_admin_restart_requires_receipt_drain_and_clean_exit_before_removal(self):
+        clean = 'Service restart requested, draining active requests\nShutting down server...\nServer exited'
+        for state, logs, receipt, ok in [('exited 0', clean, {}, False), ('exited 1', clean, {'operation_id':'restart'}, False),
+                ('exited 0', 'Server exited', {'operation_id':'restart'}, False),
+                ('exited 0', clean + ' Active request drain deadline reached', {'operation_id':'restart'}, False),
+                ('exited 0', clean, {'operation_id':'restart'}, True)]:
+            run = rehearsal.Rehearsal(self.args)
+            run.app = 'c' * 64
+            run.resources = [('container', run.app)]
+            def docker(*args):
+                self.assertNotEqual(args[0], 'stop')
+                return subprocess.CompletedProcess([], 0, state if args[0] == 'inspect' else logs, '')
+            with self.subTest(state=state, logs=logs), patch.object(run, 'api', return_value=receipt), \
+                    patch.object(run, 'docker', side_effect=docker):
+                if ok:
+                    run.stop_app(restart_token='fixture')
+                    self.assertFalse(run.resources)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        run.stop_app(restart_token='fixture')
+                    self.assertTrue(run.resources)
+
     def test_overlap_cleanup_stops_only_captured_peer(self):
         run = rehearsal.Rehearsal(self.args)
         run.app = 'c' * 64

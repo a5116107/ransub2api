@@ -163,6 +163,15 @@ fixture. Changes to adjacent SQL files and runtime migrations still count.
 Omit the flag to exercise the standard archive history.
 Both runs use synthetic business data. Keep the production copy check separate.
 
+### Optional standalone restart
+
+Add `--admin-restart` for candidates with the in-process restart notifier. After
+re-upgrade the isolated administrator requests a restart. The candidate must
+return an operation ID, drain and exit successfully without a Docker stop.
+The rehearsal replaces that container, verifies its executable, logs in again
+and compares migration checksums, account settings and billing counts before
+continuing shared-state checks. This does not exercise a production supervisor.
+
 ### Optional admin workbench snapshots
 
 Add `--overlap-requests --snapshot-until 2026-12-14T12:46:19Z` to `local-rehearse`.

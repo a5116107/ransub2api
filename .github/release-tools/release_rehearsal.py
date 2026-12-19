@@ -352,10 +352,27 @@ class Rehearsal:
             except (RuntimeError, OSError, subprocess.SubprocessError):
                 self.result['cleanup'].append({'kind': kind, 'id': identity, 'removed': False})
 
-    def stop_app(self, app=None):
+    def stop_app(self, app=None, *, restart_token=None):
         kind, identity = self.resources[-1]
         require(kind == 'container' and identity == (app or self.app), 'application cleanup order changed')
-        self.docker('stop', '--time', '20', identity)
+        if restart_token is None:
+            self.docker('stop', '--time', '20', identity)
+        else:
+            require(identity == self.app and restart_token, 'expected active candidate and admin login')
+            receipt = self.api('POST', '/api/v1/admin/system/restart', {}, restart_token)
+            require(isinstance(receipt, dict) and receipt.get('operation_id'), 'missing restart receipt')
+            deadline = time.monotonic() + 20
+            while True:
+                state = self.docker('inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', identity).stdout.strip()
+                if state == 'exited 0':
+                    break
+                require(state == 'running 0' and time.monotonic() < deadline, 'admin restart did not exit cleanly')
+                time.sleep(.2)
+            logs = self.docker('logs', '--tail', '300', identity)
+            text = logs.stdout + logs.stderr
+            require(all(marker in text for marker in ('Service restart requested', 'Shutting down server', 'Server exited'))
+                    and 'Active request drain deadline reached' not in text and 'Server forced to shutdown' not in text,
+                    'admin restart did not drain successfully')
         self.docker('rm', '-v', identity)
         self.resources.pop()
         self.result['cleanup'].append({'kind': 'container', 'id': identity, 'removed': True})
@@ -373,6 +390,8 @@ class Rehearsal:
     def api(self, method, path, body=None, token=None, *, app=None, expected_status=200,
             expected_reason=None, basic=None):
         headers = {'Content-Type': 'application/json'}
+        if path == '/api/v1/admin/system/restart':
+            headers['Idempotency-Key'] = str(uuid4())
         if basic:
             require(not token and method == 'POST' and path == '/api/v1/app-oauth/token', 'unexpected application exchange')
             headers['Content-Type'] = 'application/x-www-form-urlencoded'
@@ -1363,6 +1382,13 @@ class Rehearsal:
             self.result['app_rollback'].update(passed=True, retired_history_preserved=True, reupgrade_status=403,
                                                reupgrade_reason='app_disabled')
         self.result['reupgrade_idempotent'] = True
+        if getattr(self.args, 'admin_restart', False):
+            self.stop_app(restart_token=token)
+            token = self.start_app(Path(self.args.candidate).resolve(), 'admin_restart')
+            require(self.migrations() == after and self.snapshot(account) == original,
+                    'admin restart changed migrations or account settings')
+            self.verify_billing_counts('admin_restart')
+            self.result['admin_restart'] = dict(passed=True, exit_code=0, drain_completed=True)
         key_id, credential = self.exercise_shared_state(account, original, token)
         self.exercise_l1_invalidation(key_id, credential, account, original)
         historical_bill = self.result.get('historical_bill', {})

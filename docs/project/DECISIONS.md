@@ -8447,3 +8447,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 
 - 自有 `.9` 对 `3a78da93d73ac1ff36932c1f79be270b121e909f`，Linux amd64、vcs.modified=false，SHA-256 `9427493428c79870d0d5b0b1e98223af436896c9d17e488eaa0d214975770143`。原演练标准/混合 520→558、524→562，回收 10/10、14/14。复现账号汇总接受错误模型及负缓存，提交前缀误收 `-dirty`，失败回写可覆盖输入。原工具改按原始账单独立分桶，独占新结果，核对唯一完整提交。合并日志脱敏并先脱敏后截断；Docker 进程报错仍核对其他资源，临时程序回收失败记录为失败。`python -X utf8 -B -m unittest discover -s .github/release-tools -p 'test_release*.py'` 136 项过，Ruff 通过。
 - 加强版 `local-rehearse` 同程序，PG18.1/Redis8.4、候选同伴、配置/请求并行、应用回退、未发送退款，固定截止 12-14 12:46:19 UTC。两种历史均保持旧摘要、历史账单、团队资金与回退读写，复升幂等；8 窗均 7/7，固定 1 笔 1 桶，滚动 46 笔 2 账号 4 桶，升级/回退/复升 47/46/46。`H:/Root/DevCache/evidence/sub2api-r3-buckets-{standard,mixed}-3a78da93d-20261219.json`，回收各 14/14，无遗留演练容器/网络。宿主拒绝清理 `H:/Root/DevCache/tmp/sub2api-3a78da93d/sub2api`（167415968 B）。未触发 CI、媒体请求或生产写入。hk2 的 SOCKS5 监听正常，SSH banner 仍 EOF；生产观测未刷新。PR19 审核 0，除所有者外可推送协作者 0。以上不代替真实业务副本与公网验收。
+
+### 2026-12-19 · U11 / D8.1 · 安装及后台重启
+
+- 选择性移入上游 `46dd2cc25` (#1372) 的主循环与回环测试。原向导没有接收 SIGTERM 的正常停机路径，两入口各延时 500ms 再由公共函数延时自发信号。现由进程内通知合并并提前接收，外部信号仍排空 HTTP/WS、释放依赖；移除双重延时和废弃接口。不移入 432 资金审批、Compose 超时或其他付款规则。原审批、受管站点拒绝单节点更新保持。
+- Windows 回环、生命周期、管理和安装定向测试过，server 两包 `-race -count=2` 过；断网 Linux amd64 五项三轮含 32 并发、响应完成才退出、监听失败和区域资金清理均过；两平台 vet、gofmt、Ruff、发行工具 137 测过。原 `local-rehearse` 可选 `--admin-restart` 再验真实独立后台操作回执、排空、退出码和替换实例。待绑定本次应用提交，不冒充生产验收。
