@@ -277,15 +277,25 @@ def environment(node):
                  'UnsetEnvironment', 'PAMName', 'RootDirectory', 'RootImage',
                  'BindPaths', 'BindReadOnlyPaths', 'TemporaryFileSystem',
                  'InaccessiblePaths', 'ExtensionImages', 'ExtensionDirectories', 'MountImages')
-    required = ('MainPID', 'Environment', 'EnvironmentFiles', 'ExecStart',
-                'ExecStartEx', 'NeedDaemonReload', 'PrivateNetwork',
-                'NetworkNamespacePath', 'JoinsNamespaceOf', *forbidden)
+    required = ('MainPID', 'Environment', 'ExecStart', 'ExecStartEx', 'NeedDaemonReload',
+                'PrivateNetwork', 'NetworkNamespacePath', 'JoinsNamespaceOf')
     command = ['systemctl', 'show', '--all', node['service']]
-    for name in required:
+    for name in (*required, *forbidden, 'EnvironmentFiles'):
         command += ['-p', name]
-    output = run(command).stdout
-    props = dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
-    if any(name not in props for name in required) or props['NeedDaemonReload'] != 'no' or any(props[name] for name in forbidden):
+    # Empty command arrays can be absent even with --all. EnvironmentFiles can
+    # occupy several lines, in precedence order; never keep just the last one.
+    props, file_rows = {}, []
+    for line in run(command).stdout.splitlines():
+        name, sep, value = line.partition('=')
+        if not sep or name in props:
+            raise RuntimeError('unsupported_service_configuration')
+        if name == 'EnvironmentFiles':
+            file_rows.append(value)
+        elif name in required or (name in forbidden and not value):
+            props[name] = value
+        else:
+            raise RuntimeError('unsupported_service_configuration')
+    if not set(required).issubset(props) or props['NeedDaemonReload'] != 'no':
         raise RuntimeError('unsupported_service_configuration')
     if props['PrivateNetwork'] != 'no' or props['NetworkNamespacePath'] or props['JoinsNamespaceOf']:
         raise RuntimeError('unsupported_service_network_namespace')
@@ -298,9 +308,12 @@ def environment(node):
         pattern = r'\{ path=' + re.escape(binary) + r' ; argv\[\]=' + re.escape(binary) + r' ; ' + flags + r' ; [^{}]*\}'
         if not re.fullmatch(pattern, props[name]):
             raise RuntimeError('unsupported_service_exec_start')
-    files = props['EnvironmentFiles']
-    paths = re.findall(r'(/[A-Za-z0-9_./-]+) \(ignore_errors=no\)', files)
-    if ' '.join(p + ' (ignore_errors=no)' for p in paths) != files or paths != node.get('env_files', []):
+    paths = node.get('env_files', [])
+    if not isinstance(paths, list) or any(not isinstance(path, str) or not re.fullmatch(r'/[A-Za-z0-9_./-]+', path)
+                                          for path in paths):
+        raise RuntimeError('service_environment_files_mismatch')
+    expected = [path + ' (ignore_errors=no)' for path in paths]
+    if file_rows != expected and file_rows != [' '.join(expected)]:
         raise RuntimeError('service_environment_files_mismatch')
     try:
         assignments = shlex.split(props['Environment'])
@@ -576,9 +589,10 @@ def execute(node, action, args):
 
 
 if __name__ == '__main__':
-    # Controller prepends SPEC as JSON decoded source; it never changes this code.
+    # The inline controller supplies SPEC; the bundled worker calls execute directly.
     try:
-        result = execute(SPEC['node'], SPEC['action'], SPEC.get('args', {}))
+        spec = globals()['SPEC']
+        result = execute(spec['node'], spec['action'], spec.get('args', {}))
         print(json.dumps({'ok': True, 'result': result}))
     except Exception as exc:
         # Fixed errors only. DB, network and command exceptions may contain secrets.

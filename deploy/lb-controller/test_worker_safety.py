@@ -20,17 +20,18 @@ class EnvironmentTests(unittest.TestCase):
         self.env = {'DATA_DIR': self.spec['data_dir'], 'CONFIG_FILE': self.spec['config_path'], 'DATABASE_HOST': 'database-b'}
         self.manager_env = ''
         self.network_namespaces = {'/proc/self/ns/net': 101, '/proc/1/ns/net': 101, '/proc/42/ns/net': 101}
-        self.props = dict.fromkeys(('ExecStartPre', 'ExecStartPost', 'ExecStop', 'ExecStopPost', 'ExecCondition',
-                                  'PassEnvironment', 'UnsetEnvironment', 'PAMName', 'RootDirectory', 'RootImage',
-                                  'BindPaths', 'BindReadOnlyPaths', 'TemporaryFileSystem', 'InaccessiblePaths',
-                                  'ExtensionImages', 'ExtensionDirectories', 'MountImages'), '')
+        self.forbidden = ('ExecStartPre', 'ExecStartPost', 'ExecStop', 'ExecStopPost', 'ExecCondition',
+                          'PassEnvironment', 'UnsetEnvironment', 'PAMName', 'RootDirectory', 'RootImage',
+                          'BindPaths', 'BindReadOnlyPaths', 'TemporaryFileSystem', 'InaccessiblePaths',
+                          'ExtensionImages', 'ExtensionDirectories', 'MountImages')
+        self.props = dict.fromkeys(self.forbidden, '')
         self.props.update(MainPID='42', NeedDaemonReload='no', EnvironmentFiles='',
                           PrivateNetwork='no', NetworkNamespacePath='', JoinsNamespaceOf='',
                           Environment=' '.join(k+'='+v for k, v in self.env.items()),
                           ExecStart='{ path=/opt/sub2api/sub2api ; argv[]=/opt/sub2api/sub2api ; ignore_errors=no ; pid=42 ; code=(null) ; status=0/0 }',
                           ExecStartEx='{ path=/opt/sub2api/sub2api ; argv[]=/opt/sub2api/sub2api ; flags= ; pid=42 ; code=(null) ; status=0/0 }')
 
-    def inspect(self):
+    def inspect(self, *extra_lines):
         def read_bytes(path):
             if str(path) == '/proc/42/environ':
                 return ('\0'.join(k+'='+v for k, v in self.env.items())+'\0').encode()
@@ -38,7 +39,12 @@ class EnvironmentTests(unittest.TestCase):
                 return b'/opt/sub2api/sub2api\0'
             raise AssertionError('unexpected process read')
         def run(argv):
-            return SimpleNamespace(stdout=self.manager_env if argv[1] == 'show-environment' else '\n'.join(k+'='+v for k, v in self.props.items()))
+            if argv[1] == 'show-environment':
+                return SimpleNamespace(stdout=self.manager_env)
+            self.assertEqual(argv[:4], ['systemctl', 'show', '--all', 'fixture.service'])
+            self.assertTrue(set(self.forbidden).issubset(argv[5::2]))
+            lines = [k+'='+v for k, v in self.props.items()]
+            return SimpleNamespace(stdout='\n'.join(lines + list(extra_lines)))
         def namespace_stat(path):
             identity = self.network_namespaces[path]
             if identity is None:
@@ -125,6 +131,58 @@ class EnvironmentTests(unittest.TestCase):
                 self.props[name] = previous
         self.props.pop('ExecStartEx')
         with self.assertRaisesRegex(RuntimeError, '^unsupported_service_configuration$'):
+            self.inspect()
+
+    def test_unset_forbidden_properties_may_be_omitted_but_are_still_queried(self):
+        for name in self.forbidden:
+            del self.props[name]
+        self.assertEqual(self.inspect()['DATABASE_HOST'], 'database-b')
+        for name in self.forbidden:
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, '^unsupported_service_configuration$'):
+                self.inspect(name + '=nonempty', name + '=')
+
+    def test_missing_and_ambiguous_service_properties_block_upgrade(self):
+        for key in ('MainPID', 'Environment', 'ExecStart', 'ExecStartEx', 'NeedDaemonReload',
+                    'PrivateNetwork', 'NetworkNamespacePath', 'JoinsNamespaceOf'):
+            with self.subTest(key=key), patch.dict(self.props), \
+                    self.assertRaisesRegex(RuntimeError, '^unsupported_service_configuration$'):
+                del self.props[key]
+                self.inspect()
+        for line in ('ExecStartPre', 'MainPID=42', 'Environment=' + self.props['Environment']):
+            with self.subTest(line=line), self.assertRaisesRegex(RuntimeError, '^unsupported_service_configuration$'):
+                self.inspect(line)
+
+    def test_environment_files_follow_the_full_ordered_inventory(self):
+        del self.props['EnvironmentFiles']
+        self.assertEqual(self.inspect()['DATABASE_HOST'], 'database-b')
+        first, last = self.root/'base.env', self.root/'override.env'
+        first.write_text('DATABASE_HOST=database-a\n')
+        last.write_text('DATABASE_HOST=database-b\n')
+        self.spec['env_files'] = [str(first), str(last)]
+        rows = ['EnvironmentFiles=' + path + ' (ignore_errors=no)' for path in self.spec['env_files']]
+        for output in ([], rows[::-1], rows[1:], rows + ['EnvironmentFiles='],
+                       [rows[0].replace('ignore_errors=no', 'ignore_errors=yes'), rows[1]],
+                       [rows[0] + ' trailing', rows[1]],
+                       ['EnvironmentFiles=' + str(first), 'EnvironmentFiles=(ignore_errors=no)', rows[1]]):
+            with self.subTest(output=output), self.assertRaisesRegex(RuntimeError, '^service_environment_files_mismatch$'):
+                self.inspect(*output)
+        self.assertEqual(self.inspect(*rows)['DATABASE_HOST'], 'database-b')
+        self.assertEqual(self.inspect(rows[0] + ' ' + rows[1].split('=', 1)[1])['DATABASE_HOST'], 'database-b')
+        self.spec['env_files'].append(str(last))
+        self.assertEqual(self.inspect(*rows, rows[-1])['DATABASE_HOST'], 'database-b')
+        self.spec['env_files'] = [str(last)]
+        with self.assertRaisesRegex(RuntimeError, '^service_environment_files_mismatch$'):
+            self.inspect(*rows)
+
+    def test_omitted_empty_lists_do_not_skip_live_service_checks(self):
+        for name in (*self.forbidden, 'EnvironmentFiles'):
+            del self.props[name]
+        self.env['DATABASE_HOST'] = 'database-a'
+        with self.assertRaisesRegex(RuntimeError, '^service_environment_mismatch$'):
+            self.inspect()
+        self.env['DATABASE_HOST'] = 'database-b'
+        self.network_namespaces['/proc/42/ns/net'] = 202
+        with self.assertRaisesRegex(RuntimeError, '^service_network_namespace_mismatch$'):
             self.inspect()
 
     def test_inventory_paths_must_be_explicit_in_service(self):

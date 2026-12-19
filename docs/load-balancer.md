@@ -57,7 +57,12 @@ normal SSH deployment procedure.
    without arguments, wrappers, execution flags or start/stop hooks. Set both
    `CONFIG_FILE` and `DATA_DIR` explicitly in the service environment to the
    inventory paths. The worker checks loaded systemd properties, environment-file
-   order and `/proc` command/environment agreement. Environment files support
+   order and `/proc` command/environment agreement. An omitted, unset hook or
+   other forbidden setting is accepted; any nonempty occurrence blocks upgrade.
+   `EnvironmentFiles` may be omitted only for an empty inventory list. Multiple
+   entries must match the entire inventory in order, including when printed on
+   separate lines. Missing required service, launch or namespace properties,
+   malformed rows and duplicate scalar values block upgrade. Environment files support
    single-line unquoted `KEY=value` assignments with simple literal values;
    optional files, escapes, multiline values and unsupported namespaces or
    environment sources are rejected with fixed diagnostic codes. This strict
