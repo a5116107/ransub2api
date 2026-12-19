@@ -418,6 +418,15 @@ class Rehearsal:
                     self.app_secrets.add(value)
         return payload
 
+    def verify_announcement(self, token, notice_id, excluded_id, title, *, enabled, read):
+        items = self.api('GET', '/api/v1/announcements', token=token)
+        require(isinstance(items, list) and not any(a['id'] == excluded_id for a in items),
+                'announcement targeting was not preserved')
+        visible = [a for a in items if a['id'] == notice_id]
+        require(len(visible) == 1 and visible[0]['title'] == title and
+                visible[0].get('show_in_header') is enabled and bool(visible[0].get('read_at')) is read and
+                visible[0].get('notify_mode') == 'silent', 'announcement visibility or read state changed')
+
     def read_historical_bill(self, token, request_id):
         require(re.fullmatch(r'[a-z0-9-]{1,64}', request_id) is not None,
                 'invalid historical bill fixture request ID')
@@ -1294,6 +1303,12 @@ class Rehearsal:
             historical_bill['visible_stages'].append(stage)
 
         verify_historical_bill('baseline', token)
+        check_announcements = getattr(self.args, 'announcement_rollback', False)
+        if check_announcements:
+            notices = '/api/v1/admin/announcements'
+            notice = dict(title='Legacy notice', content='Maintenance', status='active', notify_mode='silent')
+            notice_id = self.api('POST', notices, notice, token)['id']
+            notice_path = f'{notices}/{notice_id}'
         before, original = self.migrations(), self.snapshot(account)
         if getattr(self.args, 'mixed_v2255_history', False):
             before = self.seed_mixed_history(before)
@@ -1302,6 +1317,19 @@ class Rehearsal:
         token = self.start_app(Path(self.args.candidate).resolve(), 'candidate')
         verify_historical_bill('candidate_upgrade', token)
         after = self.migrations()
+        if check_announcements:
+            migration = '433_announcement_show_in_header.sql'
+            require(migration in after and migration not in before, 'expected migration 433 during upgrade')
+            original_notice = self.api('GET', notice_path, token=token)
+            require(original_notice.get('show_in_header') is False, 'legacy notice unexpectedly opted in')
+            self.api('PUT', notice_path, {'show_in_header': True}, token)
+            condition = {'type': 'user', 'operator': 'in', 'user_ids': [user_id + 1]}
+            excluded = dict(notice, title='Other audience', show_in_header=True,
+                            targeting={'any_of': [{'all_of': [condition]}]})
+            hidden = self.api('POST', notices, excluded, token)
+            require(hidden.get('show_in_header') is True, 'targeted notice not opted in')
+            self.verify_announcement(token, notice_id, hidden['id'], notice['title'], enabled=True, read=False)
+            self.api('POST', f'/api/v1/announcements/{notice_id}/read', {}, token)
         require(all(after.get(name) == digest for name, digest in before.items()), 'existing migration checksum changed')
         require(self.snapshot(account) == original, 'upgrade changed fixture credentials, pricing or monitor')
         current = self.api('GET', config_path, token=token)
@@ -1338,6 +1366,9 @@ class Rehearsal:
             self.require_drained()
         token = self.start_app(self.baseline, 'rollback')
         verify_historical_bill('rollback', token)
+        if check_announcements:
+            old_edit = 'Edited on rollback'
+            self.api('PUT', notice_path, {'title': old_edit}, token)
         self.verify_billing_counts('rollback')
         self.api('PUT', f'/api/v1/admin/accounts/{account}', {'name': 'upgrade-fixture-rollback'}, token)
         require(self.snapshot(account) == original, 'rollback account edit changed retained fields')
@@ -1353,6 +1384,12 @@ class Rehearsal:
         self.stop_app()
         token = self.start_app(Path(self.args.candidate).resolve(), 'candidate_again')
         verify_historical_bill('candidate_reupgrade', token)
+        if check_announcements:
+            self.verify_announcement(token, notice_id, hidden['id'], old_edit, enabled=True, read=True)
+            self.api('PUT', notice_path, {'show_in_header': False}, token)
+            self.verify_announcement(token, notice_id, hidden['id'], old_edit, enabled=False, read=True)
+            self.result['announcement_rollback'] = dict(passed=True, old_edit_preserved=True,
+                                                        read_preserved=True, other_audience_hidden=True)
         self.verify_billing_counts('candidate_reupgrade')
         self.verify_workbench('candidate_reupgrade', token)
         final = self.api('GET', config_path, token=token)

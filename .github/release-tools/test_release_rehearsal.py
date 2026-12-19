@@ -291,6 +291,18 @@ class ReleaseRehearsalTest(unittest.TestCase):
             self.assertEqual(run.result['workbench'][-1]['buckets'], 2)
             self.assertNotIn('wire', json.dumps(run.result))
 
+    def test_announcement_visibility_requires_explicit_switch_read_state_and_audience(self):
+        run = rehearsal.Rehearsal(self.args)
+        item = dict(id=1, title='edited', show_in_header=False, notify_mode='silent', read_at='2026-12-01')
+        with patch.object(run, 'api', return_value=[item]) as api:
+            run.verify_announcement('fixture', 1, 2, 'edited', enabled=False, read=True)
+            for items in ([], [item, item], [item, dict(item, id=2)], [dict(item, title='old')],
+                          [dict(item, read_at=None)], [dict(item, show_in_header=True)],
+                          [dict(item, notify_mode='popup')], [{k: v for k, v in item.items() if k != 'show_in_header'}]):
+                api.return_value = items
+                with self.subTest(items=items), self.assertRaises(RuntimeError):
+                    run.verify_announcement('fixture', 1, 2, 'edited', enabled=False, read=True)
+
     def test_workbench_windows_use_the_database_clock_and_settled_turns(self):
         run = rehearsal.Rehearsal(self.args)
         stage = 'candidate_reupgrade'

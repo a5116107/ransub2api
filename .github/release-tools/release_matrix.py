@@ -481,6 +481,8 @@ def main():
     p.add_argument('--postgres-image', default='postgres:17-alpine')
     p.add_argument('--redis-image', default='redis:7-alpine')
     p.add_argument('--l1-peer', choices=('baseline', 'candidate'), default='baseline')
+    p.add_argument('--announcement-rollback', action='store_true',
+                   help='Check targeted header announcements and read state across migration 433 and rollback')
     p.add_argument('--admin-restart', action='store_true',
                    help='Verify standalone admin restart and state retention after re-upgrade')
     p.add_argument('--app-rollback', action='store_true',

@@ -126,17 +126,11 @@
                 <span v-if="navBadge(item)" class="sidebar-nav-badge" :class="{ 'sidebar-nav-badge-collapsed': sidebarCollapsed }" data-testid="sidebar-nav-badge">{{ sidebarCollapsed ? '' : navBadgeText(item) }}</span>
               </router-link>
               <NewFeatureBadge
-                v-if="item.path === '/admin/settings' && !sidebarCollapsed"
-                :notice-id="NEW_FEATURE_NOTICES.protocolFeatureSwitches"
+                v-if="item.path === '/admin/announcements' || item.path === '/admin/settings'"
+                :notice-id="item.path === '/admin/announcements' ? NEW_FEATURE_NOTICES.announcementHeader : NEW_FEATURE_NOTICES.protocolFeatureSwitches"
                 :user-id="authStore.user?.id"
-                class="absolute right-2 top-1/2 z-10 -translate-y-1/2"
-              />
-              <NewFeatureBadge
-                v-else-if="item.path === '/admin/settings'"
-                :notice-id="NEW_FEATURE_NOTICES.protocolFeatureSwitches"
-                :user-id="authStore.user?.id"
-                compact
-                class="absolute right-2 top-2 z-10"
+                :compact="sidebarCollapsed"
+                :class="sidebarCollapsed ? 'absolute right-2 top-2 z-10' : 'absolute right-2 top-1/2 z-10 -translate-y-1/2'"
               />
             </div>
           </template>

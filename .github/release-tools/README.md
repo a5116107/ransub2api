@@ -163,6 +163,14 @@ fixture. Changes to adjacent SQL files and runtime migrations still count.
 Omit the flag to exercise the standard archive history.
 Both runs use synthetic business data. Keep the production copy check separate.
 
+### Optional announcement rollback
+
+For an upgrade from the pre-433 release, add `--announcement-rollback`.
+The isolated API fixture checks that an old notice defaults off, enables it,
+marks it read, and rejects visibility of another audience's notice. It edits the
+first notice with the old application and checks the edit, opt-in and read state
+on re-upgrade before explicitly disabling the header. No public route is used.
+
 ### Optional standalone restart
 
 Add `--admin-restart` for candidates with the in-process restart notifier. After

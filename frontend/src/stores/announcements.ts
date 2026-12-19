@@ -8,6 +8,7 @@ const THROTTLE_MS = 20 * 60 * 1000 // 20 minutes
 export const useAnnouncementStore = defineStore('announcements', () => {
   // State
   const announcements = ref<UserAnnouncement[]>([])
+  const headerAnnouncements = ref<UserAnnouncement[]>([])
   const loading = ref(false)
   const lastFetchTime = ref(0)
   const popupQueue = ref<UserAnnouncement[]>([])
@@ -16,6 +17,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   // Session-scoped dedup set — not reactive, used as plain lookup only
   let shownPopupIds = new Set<number>()
   let fetchGeneration = 0
+  let session = 0
 
   // Getters
   const unreadCount = computed(() =>
@@ -23,9 +25,9 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   )
 
   // Actions
-  async function fetchAnnouncements(force = false) {
+  async function fetchAnnouncements(force = false, maxAge = THROTTLE_MS) {
     const now = Date.now()
-    if (!force && lastFetchTime.value > 0 && now - lastFetchTime.value < THROTTLE_MS) {
+    if (!force && lastFetchTime.value > 0 && now - lastFetchTime.value < maxAge) {
       return
     }
 
@@ -37,6 +39,8 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       loading.value = true
       const all = await announcementsAPI.list(false)
       if (generation !== fetchGeneration) return
+      // Header order stays independent of the bell's unread-first ordering and display limit.
+      headerAnnouncements.value = all.filter(a => a.show_in_header).sort((a, b) => b.id - a.id)
       announcements.value = all.slice(0, 20)
       enqueueNewPopups()
     } catch (err: any) {
@@ -85,14 +89,19 @@ export const useAnnouncementStore = defineStore('announcements', () => {
 
     // Show next popup after a short delay
     if (popupQueue.value.length > 0) {
-      setTimeout(() => showNextPopup(), 300)
+      const owner = session
+      setTimeout(() => {
+        if (owner === session && !currentPopup.value) showNextPopup()
+      }, 300)
     }
   }
 
   async function markAsRead(id: number) {
+    const owner = session
     try {
       await announcementsAPI.markRead(id)
-      const ann = announcements.value.find((a) => a.id === id)
+      if (owner !== session) return false
+      const ann = announcements.value.find((a) => a.id === id) ?? headerAnnouncements.value.find((a) => a.id === id)
       if (ann) {
         ann.read_at = new Date().toISOString()
       }
@@ -106,6 +115,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   async function markAllAsRead() {
     const unread = announcements.value.filter((a) => !a.read_at)
     if (unread.length === 0) return
+    const owner = session
 
     try {
       loading.value = true
@@ -119,13 +129,15 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       console.error('Failed to mark all as read:', err)
       throw err
     } finally {
-      loading.value = false
+      if (owner === session) loading.value = false
     }
   }
 
   function reset() {
+    session++
     fetchGeneration++
     announcements.value = []
+    headerAnnouncements.value = []
     lastFetchTime.value = 0
     shownPopupIds = new Set()
     popupQueue.value = []
@@ -136,6 +148,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   return {
     // State
     announcements,
+    headerAnnouncements,
     loading,
     currentPopup,
     // Getters
