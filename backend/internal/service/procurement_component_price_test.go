@@ -1923,6 +1923,9 @@ func TestProcurementTextCostAccountMappingRequiresWebSocketTurnEvidence(t *testi
 func procurementAdmittedWSPriceFixture(t *testing.T, channels *ChannelService, in *ProcurementComponentPriceInput, keyModel string) (context.Context, *openAIProfitControlGate) {
 	t.Helper()
 	in.Request.Scope.Protocol = "responses_ws_v2"
+	if in.Account.ResolveOpenAIResponsesWebSocketV2Mode(OpenAIWSIngressModeOff) == OpenAIWSIngressModeHTTPBridge {
+		in.Request.Scope.Protocol = "responses_http"
+	}
 	snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
 	entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
 	entry["protocol"] = in.Request.Scope.Protocol
@@ -2015,144 +2018,165 @@ func TestProcurementTextCostWebSocketAccountMapping(t *testing.T) {
 
 func TestProcurementTextCostWebSocketAccountSale(t *testing.T) {
 	const public, key, channel, wire = "alias-public", "key-alias", "channel-alias", "gpt-fixture"
-	for _, tc := range []struct{ name, keyModel, target, channelSale string }{
-		{"unmatched", public, "", wire},
-		{"identity", public, public, wire},
-		{"channel", public, channel, channel},
-		{"key", key, "", wire},
-		{"key-identity", key, key, key},
-		{"key-return", key, public, public},
-		{"key-channel", key, channel, channel},
-	} {
-		for _, source := range []string{BillingModelSourceRequested, BillingModelSourceChannelMapped} {
-			t.Run(tc.name+"/"+source, func(t *testing.T) {
-				channels, in := procurementAccountMappedTextFixture(t, PlatformOpenAI, "account", source)
-				in.Account.Extra["openai_apikey_responses_websockets_v2_mode"] = OpenAIWSIngressModeCtxPool
-				forward := tc.keyModel
-				if tc.target != "" {
-					forward = tc.target
-					in.Channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {tc.keyModel: forward}}
-				}
-				in.Account.Credentials["model_mapping"] = map[string]any{forward: wire}
-				channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
-				ctx, gate := procurementAdmittedWSPriceFixture(t, channels, &in, tc.keyModel)
-				want := tc.channelSale
-				if source == BillingModelSourceRequested {
-					want = tc.keyModel
-				}
-				quote := gate.textCost(ctx, in.Account, &in.Request.Scope)
-				require.NotNil(t, quote)
-				require.Equal(t, want, quote.BillingModel)
-				prices := channels.pricingService.pricingData
-				if want != wire {
-					require.Equal(t, "procurement_text_cost_failed", procurementTextCostVetoReason(ctx, gate, in.Account))
-					prices[want] = prices[wire]
-				}
-				require.Empty(t, procurementTextCostVetoReason(ctx, gate, in.Account))
-				in.apiKeyMappedModel = tc.keyModel
-				preview := channels.ProcurementComponentPrice(ctx, in)
-				require.Equal(t, want, preview.BillingModel)
-				require.Equal(t, "pass", preview.State)
-				delete(prices, want)
-				require.Equal(t, "procurement_text_cost_unavailable", procurementTextCostVetoReason(ctx, gate, in.Account))
-			})
+	for _, mode := range []string{OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
+		for _, tc := range []struct{ name, keyModel, target, channelSale string }{
+			{"unmatched", public, "", wire},
+			{"identity", public, public, wire},
+			{"channel", public, channel, channel},
+			{"key", key, "", wire},
+			{"key-identity", key, key, key},
+			{"key-return", key, public, public},
+			{"key-channel", key, channel, channel},
+		} {
+			for _, source := range []string{BillingModelSourceRequested, BillingModelSourceChannelMapped} {
+				t.Run(mode+"/"+tc.name+"/"+source, func(t *testing.T) {
+					channels, in := procurementAccountMappedTextFixture(t, PlatformOpenAI, "account", source)
+					in.Account.Extra["openai_apikey_responses_websockets_v2_mode"] = mode
+					forward := tc.keyModel
+					if tc.target != "" {
+						forward = tc.target
+						in.Channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {tc.keyModel: forward}}
+					}
+					in.Account.Credentials["model_mapping"] = map[string]any{forward: wire}
+					channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+					ctx, gate := procurementAdmittedWSPriceFixture(t, channels, &in, tc.keyModel)
+					want := tc.channelSale
+					if source == BillingModelSourceRequested {
+						want = tc.keyModel
+					}
+					quote := gate.textCost(ctx, in.Account, &in.Request.Scope)
+					require.NotNil(t, quote)
+					require.Equal(t, want, quote.BillingModel)
+					prices := channels.pricingService.pricingData
+					if want != wire {
+						require.Equal(t, "procurement_text_cost_failed", procurementTextCostVetoReason(ctx, gate, in.Account))
+						prices[want] = prices[wire]
+					}
+					require.Empty(t, procurementTextCostVetoReason(ctx, gate, in.Account))
+					if mode == OpenAIWSIngressModeCtxPool {
+						in.apiKeyMappedModel = tc.keyModel
+						preview := channels.ProcurementComponentPrice(ctx, in)
+						require.Equal(t, want, preview.BillingModel)
+						require.Equal(t, "pass", preview.State)
+					}
+					delete(prices, want)
+					require.Equal(t, "procurement_text_cost_unavailable", procurementTextCostVetoReason(ctx, gate, in.Account))
+				})
+			}
 		}
 	}
 }
 
 func TestProcurementTextCostAdmittedWebSocketMappedTurn(t *testing.T) {
-	setup := func(t *testing.T, chain, source string) (*ChannelService, *ProcurementComponentPriceInput, context.Context, *openAIProfitControlGate) {
-		t.Helper()
-		var channels *ChannelService
-		var in ProcurementComponentPriceInput
-		keyModel := "key-alias"
-		if chain == "channel" {
-			channels, in = procurementAccountMappedTextFixture(t, PlatformOpenAI, "channel", source)
-			keyModel = in.Request.PublicModel
-		} else {
-			channels, in, _ = procurementKeyMappedTextFixture(t, "responses_http", "key", source)
-			if chain == "key" {
-				keyModel = in.Request.Scope.Model
+	for _, mode := range []string{OpenAIWSIngressModeOff, OpenAIWSIngressModeHTTPBridge} {
+		setup := func(t *testing.T, chain, source string) (*ChannelService, *ProcurementComponentPriceInput, context.Context, *openAIProfitControlGate) {
+			t.Helper()
+			var channels *ChannelService
+			var in ProcurementComponentPriceInput
+			keyModel := "key-alias"
+			if chain == "channel" {
+				channels, in = procurementAccountMappedTextFixture(t, PlatformOpenAI, "channel", source)
+				keyModel = in.Request.PublicModel
+			} else {
+				channels, in, _ = procurementKeyMappedTextFixture(t, "responses_http", "key", source)
+				if chain == "key" {
+					keyModel = in.Request.Scope.Model
+				}
+			}
+			if chain != "key" {
+				in.Channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {keyModel: in.Request.Scope.Model}}
+			}
+			channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+			in.Account.Extra["openai_apikey_responses_websockets_v2_mode"] = mode
+			ctx, gate := procurementAdmittedWSPriceFixture(t, channels, &in, keyModel)
+			return channels, &in, ctx, gate
+		}
+		for _, chain := range []string{"key", "channel", "key-channel"} {
+			for _, source := range []string{BillingModelSourceRequested, BillingModelSourceChannelMapped, BillingModelSourceUpstream} {
+				t.Run(mode+"/"+chain+"/"+source, func(t *testing.T) {
+					_, in, ctx, gate := setup(t, chain, source)
+					wantModel, want := in.Request.Scope.Model, ""
+					if source == BillingModelSourceRequested && chain != "key" {
+						wantModel, want = APIKeyMappedModelFromContext(ctx), "procurement_text_cost_failed"
+					}
+					quote := gate.textCost(ctx, in.Account, &in.Request.Scope)
+					require.NotNil(t, quote)
+					require.Equal(t, wantModel, quote.BillingModel)
+					require.Equal(t, want, procurementTextCostVetoReason(ctx, gate, in.Account))
+				})
 			}
 		}
-		if chain != "key" {
-			in.Channel.ModelMapping = map[string]map[string]string{PlatformOpenAI: {keyModel: in.Request.Scope.Model}}
+		scenarios := []string{"missing-mapping", "missing-billing", "missing-admitted", "missing-time", "missing-wire-proof", "wrong-model", "wrong-protocol", "changed-source", "changed-channel", "changed-mapping", "response-billing", "client-function", "parent", "gateway-view", "managed", "expired", "dynamic-bridge", "cancel"}
+		if mode == OpenAIWSIngressModeHTTPBridge {
+			scenarios = append(scenarios, "http-passthrough", "no-mode")
+		} else {
+			scenarios = append(scenarios, "account-remap")
 		}
-		channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
-		ctx, gate := procurementAdmittedWSPriceFixture(t, channels, &in, keyModel)
-		return channels, &in, ctx, gate
-	}
-	for _, chain := range []string{"key", "channel", "key-channel"} {
-		for _, source := range []string{BillingModelSourceRequested, BillingModelSourceChannelMapped, BillingModelSourceUpstream} {
-			t.Run(chain+"/"+source, func(t *testing.T) {
-				_, in, ctx, gate := setup(t, chain, source)
-				wantModel, want := in.Request.Scope.Model, ""
-				if source == BillingModelSourceRequested && chain != "key" {
-					wantModel, want = APIKeyMappedModelFromContext(ctx), "procurement_text_cost_failed"
+		for _, scenario := range scenarios {
+			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				channels, in, ctx, gate := setup(t, "key-channel", BillingModelSourceUpstream)
+				snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
+				entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
+				switch scenario {
+				case "missing-mapping":
+					ctx = context.WithValue(ctx, gatewayChannelMappingKey{}, nil)
+				case "missing-billing":
+					ctx = context.WithValue(ctx, openAIWSTurnBillingSourceCtxKey{}, false)
+				case "missing-admitted":
+					ctx = context.WithValue(ctx, openAIAdmittedTurnPricingCtxKey{}, false)
+				case "missing-time":
+					ctx = WithOpenAIAdmittedTurnPricing(ctx, context.WithValue(ctx, openAIPricingAtCtxKey{}, time.Time{}))
+				case "missing-wire-proof":
+					ctx = context.WithValue(ctx, procurementQualityWireConfirmedKey{}, func() bool { return false })
+				case "wrong-model":
+					in.Request.Scope.Model = "wrong-model"
+				case "wrong-protocol":
+					entry["protocol"] = "responses_http"
+					if mode == OpenAIWSIngressModeHTTPBridge {
+						entry["protocol"] = "responses_ws_v2"
+					}
+				case "changed-source":
+					in.Channel.BillingModelSource = BillingModelSourceRequested
+				case "changed-channel":
+					in.Channel.ID++
+				case "changed-mapping":
+					in.Channel.ModelMapping[PlatformOpenAI]["key-alias"] = "wrong-model"
+				case "response-billing":
+					mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, "key-alias")
+					mapping.BillingModelSource = BillingModelSourceResponse
+					ctx = WithOpenAIAdmittedTurnPricing(ctx, WithOpenAIWSTurnBillingModel(ctx, in.Request.PublicModel, "key-alias", mapping))
+				case "client-function":
+					in.Request.Scope.Capability = "client_function"
+				case "http-passthrough":
+					in.Account.Extra["openai_passthrough"] = true
+				case "no-mode":
+					delete(in.Account.Extra, "openai_apikey_responses_websockets_v2_mode")
+				case "account-remap":
+					in.Account.Credentials["model_mapping"] = map[string]any{in.Request.Scope.Model: "account-model"}
+					channels.pricingService.pricingData["account-model"] = channels.pricingService.pricingData[in.Request.Scope.Model]
+					in.Request.Scope.Model, entry["model"] = "account-model", "account-model"
+				case "parent":
+					id := int64(29)
+					in.Account.ParentAccountID = &id
+				case "gateway-view":
+					in.Account.gatewayProtocolSource = &Account{ID: 29, Type: AccountTypeGateway}
+				case "managed":
+					in.Account.AuthConnectionID = "fixture-managed"
+				case "expired":
+					snapshot.FreshUntil = probeTimePtr(time.Now().Add(-time.Second))
+				case "dynamic-bridge":
+					in.Account.Extra["openai_apikey_responses_websockets_v2_mode"] = OpenAIWSIngressModeCtxPool
+					in.Request.Scope.Protocol, entry["protocol"] = "responses_http", "responses_http"
+				case "cancel":
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithCancel(ctx)
+					cancel()
 				}
-				quote := gate.textCost(ctx, in.Account, &in.Request.Scope)
-				require.NotNil(t, quote)
-				require.Equal(t, wantModel, quote.BillingModel)
-				require.Equal(t, want, procurementTextCostVetoReason(ctx, gate, in.Account))
+				in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+				channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
+				require.Equal(t, "procurement_text_cost_unavailable", procurementTextCostVetoReason(ctx, gate, in.Account))
 			})
 		}
-	}
-	for _, scenario := range []string{"missing-mapping", "missing-billing", "missing-admitted", "missing-time", "missing-wire-proof", "wrong-model", "wrong-protocol", "changed-source", "changed-channel", "changed-mapping", "response-billing", "client-function", "account-remap", "parent", "gateway-view", "managed", "expired", "http-bridge", "cancel"} {
-		t.Run(scenario, func(t *testing.T) {
-			channels, in, ctx, gate := setup(t, "key-channel", BillingModelSourceUpstream)
-			snapshot := decodeUpstreamBillingProbeSnapshot(in.Account.Extra)
-			entry := assertions.Type[map[string]any](t, assertions.Type[[]any](t, assertions.Type[map[string]any](t, snapshot.Data[upstreamBillingApplicabilityKey])["entries"])[0])
-			switch scenario {
-			case "missing-mapping":
-				ctx = context.WithValue(ctx, gatewayChannelMappingKey{}, nil)
-			case "missing-billing":
-				ctx = context.WithValue(ctx, openAIWSTurnBillingSourceCtxKey{}, false)
-			case "missing-admitted":
-				ctx = context.WithValue(ctx, openAIAdmittedTurnPricingCtxKey{}, false)
-			case "missing-time":
-				ctx = WithOpenAIAdmittedTurnPricing(ctx, context.WithValue(ctx, openAIPricingAtCtxKey{}, time.Time{}))
-			case "missing-wire-proof":
-				ctx = context.WithValue(ctx, procurementQualityWireConfirmedKey{}, func() bool { return false })
-			case "wrong-model":
-				in.Request.Scope.Model = "wrong-model"
-			case "wrong-protocol":
-				entry["protocol"] = "responses_http"
-			case "changed-source":
-				in.Channel.BillingModelSource = BillingModelSourceRequested
-			case "changed-channel":
-				in.Channel.ID++
-			case "changed-mapping":
-				in.Channel.ModelMapping[PlatformOpenAI]["key-alias"] = "wrong-model"
-			case "response-billing":
-				mapping := channels.ResolveChannelMapping(ctx, in.Product.ID, "key-alias")
-				mapping.BillingModelSource = BillingModelSourceResponse
-				ctx = WithOpenAIAdmittedTurnPricing(ctx, WithOpenAIWSTurnBillingModel(ctx, in.Request.PublicModel, "key-alias", mapping))
-			case "client-function":
-				in.Request.Scope.Capability = "client_function"
-			case "account-remap":
-				in.Account.Credentials["model_mapping"] = map[string]any{in.Request.Scope.Model: "account-model"}
-				channels.pricingService.pricingData["account-model"] = channels.pricingService.pricingData[in.Request.Scope.Model]
-				in.Request.Scope.Model, entry["model"] = "account-model", "account-model"
-			case "parent":
-				id := int64(29)
-				in.Account.ParentAccountID = &id
-			case "gateway-view":
-				in.Account.gatewayProtocolSource = &Account{ID: 29, Type: AccountTypeGateway}
-			case "managed":
-				in.Account.AuthConnectionID = "fixture-managed"
-			case "expired":
-				snapshot.FreshUntil = probeTimePtr(time.Now().Add(-time.Second))
-			case "http-bridge":
-				in.Request.Scope.Protocol, entry["protocol"] = "responses_http", "responses_http"
-			case "cancel":
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithCancel(ctx)
-				cancel()
-			}
-			in.Account.Extra[UpstreamBillingProbeExtraKey] = snapshot
-			channels.cache.Store(populateChannelCache([]Channel{*in.Channel}, map[int64]string{in.Product.ID: PlatformOpenAI}))
-			require.Equal(t, "procurement_text_cost_unavailable", procurementTextCostVetoReason(ctx, gate, in.Account))
-		})
 	}
 }
 

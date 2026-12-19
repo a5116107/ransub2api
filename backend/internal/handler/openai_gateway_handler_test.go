@@ -1790,52 +1790,59 @@ func TestOpenAIResponsesWebSocket_CtxPoolAccountMappingBillsPhysicalModel(t *tes
 	}
 }
 
-func TestOpenAIResponsesWebSocket_CtxPoolAccountSale(t *testing.T) {
+func TestOpenAIResponsesWebSocket_AccountSale(t *testing.T) {
 	const sol, terra = "gpt-5.6-sol", "gpt-5.6-terra"
 	const requested, channel = service.BillingModelSourceRequested, service.BillingModelSourceChannelMapped
-	for _, tc := range []struct {
-		name, source, public, key, target, wire string
-		amount                                  float64
-	}{
-		{"requested", requested, terra, "", "", sol, 16e-6},
-		{"requested-key", requested, "public", terra, "intermediate", sol, 16e-6},
-		{"unmatched", channel, terra, "", "", sol, 28e-6},
-		{"identity", channel, terra, "", terra, sol, 28e-6},
-		{"key-same", channel, terra, terra, terra, sol, 28e-6},
-		{"channel", channel, "public", "", terra, sol, 16e-6},
-		{"key", channel, "public", terra, "", sol, 28e-6},
-		{"key-identity", channel, "public", terra, terra, sol, 16e-6},
-		{"key-return", channel, terra, "key", terra, sol, 16e-6},
-		{"key-channel", channel, "public", "key", terra, sol, 16e-6},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := openAIResponsesWSUsageLogCase{
-				firstPayload:  fmt.Sprintf(`{"type":"response.create","model":%q,"stream":false}`, tc.public),
-				secondPayload: `{"type":"response.create","stream":false}`,
-				ingressMode:   service.OpenAIWSIngressModeCtxPool, billingModelSource: tc.source,
-			}
-			forward := tc.public
-			if tc.key != "" {
-				c.keyMapping = map[string]string{tc.public: tc.key}
-				forward = tc.key
-			}
-			if tc.target != "" {
-				c.channelMapping = map[string]string{forward: tc.target}
-				forward = tc.target
-			}
-			c.accountModelMapping = map[string]any{forward: tc.wire}
-			got := runOpenAIResponsesWebSocketUsageLogCase(t, c)
-			require.Len(t, got.logs, 2)
-			require.Len(t, got.upstreamPayloads, 2)
-			for i, log := range got.logs {
-				require.Equal(t, tc.wire, gjson.GetBytes(got.upstreamPayloads[i], "model").String())
-				require.Equal(t, tc.public, log.RequestedModel)
-				require.NotNil(t, log.UpstreamModel)
-				require.Equal(t, tc.wire, *log.UpstreamModel)
-				require.InDelta(t, tc.amount, log.TotalCost, 1e-12)
-				require.InDelta(t, tc.amount, log.ActualCost, 1e-12)
-			}
-		})
+	for _, mode := range []string{service.OpenAIWSIngressModeCtxPool, service.OpenAIWSIngressModeHTTPBridge} {
+		for _, tc := range []struct {
+			name, source, public, key, target, wire string
+			amount                                  float64
+		}{
+			{"upstream-account", service.BillingModelSourceUpstream, terra, "", "", sol, 28e-6},
+			{"upstream-key", service.BillingModelSourceUpstream, terra, sol, "", sol, 28e-6},
+			{"upstream-channel", service.BillingModelSourceUpstream, terra, "", sol, sol, 28e-6},
+			{"requested", requested, terra, "", "", sol, 16e-6},
+			{"requested-key", requested, "public", terra, "intermediate", sol, 16e-6},
+			{"unmatched", channel, terra, "", "", sol, 28e-6},
+			{"identity", channel, terra, "", terra, sol, 28e-6},
+			{"key-same", channel, terra, terra, terra, sol, 28e-6},
+			{"channel", channel, "public", "", terra, sol, 16e-6},
+			{"key", channel, "public", terra, "", sol, 28e-6},
+			{"key-identity", channel, "public", terra, terra, sol, 16e-6},
+			{"key-return", channel, terra, "key", terra, sol, 16e-6},
+			{"key-channel", channel, "public", "key", terra, sol, 16e-6},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				c := openAIResponsesWSUsageLogCase{
+					firstPayload:  fmt.Sprintf(`{"type":"response.create","model":%q,"stream":false}`, tc.public),
+					secondPayload: `{"type":"response.create","stream":false}`,
+					ingressMode:   mode, billingModelSource: tc.source,
+				}
+				forward := tc.public
+				if tc.key != "" {
+					c.keyMapping = map[string]string{tc.public: tc.key}
+					forward = tc.key
+				}
+				if tc.target != "" {
+					c.channelMapping = map[string]string{forward: tc.target}
+					forward = tc.target
+				}
+				if forward != tc.wire {
+					c.accountModelMapping = map[string]any{forward: tc.wire}
+				}
+				got := runOpenAIResponsesWebSocketUsageLogCase(t, c)
+				require.Len(t, got.logs, 2)
+				require.Len(t, got.upstreamPayloads, 2)
+				for i, log := range got.logs {
+					require.Equal(t, tc.wire, gjson.GetBytes(got.upstreamPayloads[i], "model").String())
+					require.Equal(t, tc.public, log.RequestedModel)
+					require.NotNil(t, log.UpstreamModel)
+					require.Equal(t, tc.wire, *log.UpstreamModel)
+					require.InDelta(t, tc.amount, log.TotalCost, 1e-12)
+					require.InDelta(t, tc.amount, log.ActualCost, 1e-12)
+				}
+			})
+		}
 	}
 }
 

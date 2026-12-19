@@ -171,7 +171,7 @@ func TestProcurementWSSendsUseTheAdmittedTurnPrice(t *testing.T) {
 func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 	for _, mode := range []string{OpenAIWSIngressModePassthrough, OpenAIWSIngressModeCtxPool, OpenAIWSIngressModeHTTPBridge} {
 		for _, scenario := range []string{
-			"pass", "account-map", "account-requested", "account-channel", "account-requested-cheap",
+			"pass", "account-map", "account-wrong-protocol", "account-wrong-wire-key", "account-withdrawn", "account-requested", "account-channel", "account-requested-cheap",
 			"account-channel-cheap", "account-requested-drop", "composite-account-requested", "composite-account-channel", "composite-account-requested-cheap",
 			"composite-account-channel-cheap", "composite-account-requested-drop", "account-missing", "account-revoked", "composite-account-map",
 			"composite-account-missing", "mapped-key", "mapped-key-channel", "mapped-channel", "mapped-channel-stale",
@@ -200,6 +200,12 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					terminal := []byte(`{"type":"response.completed","response":{"id":"resp_cost","status":"completed","usage":{"input_tokens":4,"output_tokens":2}}}`)
 					if mode == OpenAIWSIngressModeHTTPBridge {
+						if accountMapping || mappedTurn {
+							var sent struct{ Model string }
+							if json.NewDecoder(r.Body).Decode(&sent) != nil || sent.Model != "gpt-next" {
+								wireMismatch.Store(true)
+							}
+						}
 						writes.Add(1)
 						w.Header().Set("Content-Type", "text/event-stream")
 						_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", terminal)
@@ -271,11 +277,11 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				}
 				account := in.Account
 				account.Credentials["base_url"], account.Credentials["api_key"] = upstream.URL, "sk-test"
-				if scenario == "wrong-wire-key" {
+				if scenario == "wrong-wire-key" || scenario == "account-wrong-wire-key" {
 					account.Credentials["api_key"] = "not-the-wire-key"
 				}
 				account.Extra["openai_apikey_responses_websockets_v2_mode"] = mode
-				account.Extra["openai_passthrough"], account.Extra["openai_responses_supported"] = !accountMapping, true
+				account.Extra["openai_passthrough"], account.Extra["openai_responses_supported"] = !accountMapping && !(mappedTurn && mode == OpenAIWSIngressModeHTTPBridge), true
 				if accountMapping {
 					if accountSale {
 						channel := Channel{ID: 22, Status: StatusActive, GroupIDs: []int64{billingGroup.ID}, BillingModelSource: BillingModelSourceRequested}
@@ -299,7 +305,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				if mode == OpenAIWSIngressModeHTTPBridge {
 					protocol = "responses_http"
 				}
-				if scenario == "wrong-protocol" {
+				if scenario == "wrong-protocol" || scenario == "account-wrong-protocol" {
 					if protocol == "responses_http" {
 						protocol = "responses_ws_v2"
 					} else {
@@ -460,7 +466,8 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				if scenario == "fast" || scenario == "free-fast" {
 					body = strings.TrimSuffix(body, "}") + `,"service_tier":"priority"}`
 				}
-				if scenario == "pass" || scenario == "no-hook" || (scenario == "account-map" || accountSale && !cheapSale) && mode == OpenAIWSIngressModeCtxPool || mappedTurn && mode != OpenAIWSIngressModeHTTPBridge && scenario != "mapped-channel-stale" {
+				accountMode := mode == OpenAIWSIngressModeCtxPool || mode == OpenAIWSIngressModeHTTPBridge
+				if scenario == "pass" || scenario == "no-hook" || (scenario == "account-map" || scenario == "account-withdrawn" || accountSale && !cheapSale) && accountMode || mappedTurn && scenario != "mapped-channel-stale" {
 					request := httptest.NewRequest(http.MethodGet, "wss://fixture.example/v1/responses", nil)
 					forwardModel := "gpt-fixture"
 					if mappedTurn || accountSale {
@@ -472,6 +479,15 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 					require.True(t, metadata.policyKnown)
 					gate := assertions.Type[*openAIProfitControlGate](t, priced.Value(openAIProfitControlGateCtxKey{}))
 					require.Empty(t, procurementTextCostVetoReason(candidate, gate, account), "qualified WS supply must not be rejected by the candidate-only descriptor")
+					if scenario == "account-withdrawn" {
+						updated := *account
+						updated.Extra = maps.Clone(account.Extra)
+						fresh := decodeUpstreamBillingProbeSnapshot(account.Extra)
+						fresh.Data = maps.Clone(fresh.Data)
+						fresh.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*fresh.ReceivedAt, entry)
+						updated.Extra[UpstreamBillingProbeExtraKey] = fresh
+						repo.account.Store(&updated)
+					}
 				}
 				server, done := startPassthroughLifecycleServer(t, live, svc, account, hooks)
 				defer server.Close()
@@ -479,7 +495,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 				defer func() { _ = client.CloseNow() }()
 				_, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
 				firstRejected := scenario == "parent-cheap" || scenario == "foreign-high-first" || scenario == "wrong-protocol" || scenario == "wrong-wire-key" || scenario == "no-hook" || scenario == "missing-model" ||
-					mode == OpenAIWSIngressModeHTTPBridge && mappedTurn || accountMapping && (mode != OpenAIWSIngressModeCtxPool || scenario == "account-missing" || cheapSale)
+					accountMapping && (!accountMode || scenario == "account-withdrawn" || scenario == "account-wrong-protocol" || scenario == "account-wrong-wire-key" || scenario == "account-missing" || cheapSale)
 				if firstRejected {
 					require.Error(t, err)
 					require.Zero(t, writes.Load(), "no protocol or turn proof means no generation")
@@ -525,7 +541,7 @@ func TestProcurementWSTextCostsUseEachTurnAndPhysicalProtocol(t *testing.T) {
 						if scenario == "account-revoked" && !firstRejected {
 							require.ErrorAs(t, terminalErr, &denied)
 							require.Equal(t, "account_binding_changed", denied.Reason)
-						} else if mode == OpenAIWSIngressModeCtxPool && (cheapSale || scenario == "account-requested-drop") {
+						} else if accountMode && (cheapSale || scenario == "account-requested-drop") {
 							require.ErrorAs(t, terminalErr, &denied)
 							require.Equal(t, "procurement_text_cost_failed", denied.Reason)
 						} else if errors.As(terminalErr, &denied) {

@@ -30,6 +30,9 @@ type ProcurementComponentPriceInput struct {
 	// request. Administrative previews have no key snapshot and cannot infer it
 	// from either caller context or the key's current editable configuration.
 	apiKeyMappedModel string
+	// A WS turn can have an HTTP supplier declaration. Only the terminal
+	// evaluator identifies this case; ordinary HTTP previews keep HTTP pricing.
+	wsHTTPBridge bool
 }
 
 type ProcurementComponentPriceEvaluator func(context.Context, ProcurementComponentPriceInput) *ProcurementComponentPricePreview
@@ -90,14 +93,27 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 			return nil
 		}
 		mappedModels := mapping.Mapped || routeModel != public || public != scope.Model
-		if scope.Protocol == "responses_ws_v2" && mappedModels {
-			billingKnown, _ := ctx.Value(openAIWSTurnBillingSourceCtxKey{}).(bool)
-			if !captured || !billingKnown {
-				return nil // HTTP or connection-only metadata cannot attest to a mapped WS turn.
+		// Candidate scope describes the incoming frame; the send guard replaces
+		// it with the actual transport. Neither can stand in for the other.
+		bridge := false
+		if mappedModels {
+			nativeHTTP, ingressKnown := ctx.Value(procurementPhysicalHTTPKey{}).(bool)
+			wsIngress := !nativeHTTP
+			if !ingressKnown {
+				candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+				wsIngress = candidate.scope != nil && candidate.scope.Protocol == "responses_ws_v2"
 			}
-		}
-		if http, physical := ctx.Value(procurementPhysicalHTTPKey{}).(bool); physical && !http && mappedModels && scope.Protocol != "responses_ws_v2" {
-			return nil // An HTTP bridge has a separate per-turn billing contract.
+			bridge = wsIngress && scope.Protocol != "responses_ws_v2"
+			if bridge && (scope.Protocol != "responses_http" || scope.Capability != "text" || account.Platform != PlatformOpenAI ||
+				account.ResolveOpenAIResponsesWebSocketV2Mode(OpenAIWSIngressModeOff) != OpenAIWSIngressModeHTTPBridge || account.IsOpenAIPassthroughEnabled()) {
+				return nil // Dynamic conversions do not prove a fixed HTTP bridge contract.
+			}
+			if bridge || scope.Protocol == "responses_ws_v2" {
+				billingKnown, _ := ctx.Value(openAIWSTurnBillingSourceCtxKey{}).(bool)
+				if !captured || !billingKnown {
+					return nil // HTTP or connection-only metadata cannot attest to a mapped WS turn.
+				}
+			}
 		}
 		started := time.Now()
 		at := started
@@ -108,7 +124,8 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 		// means no surcharge, not a zero sales price.
 		return channels.ProcurementComponentPrice(ctx, ProcurementComponentPriceInput{Account: account, Product: &group, Channel: channel,
 			Request: ProfitPreviewRequestScope{AccountID: account.ID, PublicModel: public, Scope: *scope}, ProductPreview: projection,
-			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started, settlementTiers: procurementTextSettlementTiers(&group, account, *scope), apiKeyMappedModel: appliedKeyModel})
+			EvaluatedAt: at, PricingAt: pricingAt, ReadStarted: started,
+			settlementTiers: procurementTextSettlementTiers(&group, account, *scope), apiKeyMappedModel: appliedKeyModel, wsHTTPBridge: bridge})
 	}
 }
 
@@ -411,7 +428,7 @@ func (s *ChannelService) ProcurementComponentPrice(ctx context.Context, in Procu
 	fields.APIKeyMappedModel = in.apiKeyMappedModel
 	if in.Account.Platform == PlatformOpenAI {
 		result := OpenAIForwardResult{Model: model, BillingModel: model, UpstreamModel: model}
-		if in.Request.Scope.Protocol == "responses_ws_v2" {
+		if in.Request.Scope.Protocol == "responses_ws_v2" || in.wsHTTPBridge {
 			result.Model = in.Request.PublicModel
 			fields, result.BillingModel = mapping.OpenAIWSTurnBilling(nil, in.Request.PublicModel, routeModel, model)
 		}
