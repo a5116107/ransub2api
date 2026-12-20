@@ -75,11 +75,12 @@ func TestGeminiCachedContentRoutePostgres(t *testing.T) {
 	require.True(t, acquired)
 	_, err = tx.ExecContext(ctx, `UPDATE gemini_cached_contents SET mutation_lease_until=NOW()-INTERVAL '1 second' WHERE id=$1`, record.ID)
 	require.NoError(t, err)
-	taken, err := repo.TakeOverStaleMutation(ctx, record.ID, "recovery", time.Minute)
+	taken, claimed, err := repo.TakeOverStaleMutation(ctx, record.ID, "recovery", time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, taken)
 	require.Equal(t, record.RouteFingerprint, taken.RouteFingerprint)
-	require.NoError(t, repo.CommitMutation(ctx, record.ID, "recovery", record.ExpireTime.Add(time.Minute)))
+	require.Equal(t, "recovery", claimed)
+	require.NoError(t, repo.CommitMutation(ctx, record.ID, claimed, record.ExpireTime.Add(time.Minute)))
 	// Old application inserts still work after migration and remain untrusted to the new binary.
 	_, err = tx.ExecContext(ctx, `INSERT INTO gemini_cached_contents
  (public_id,user_id,api_key_id,group_id,account_id,upstream_name,model,upstream_model,expire_time)

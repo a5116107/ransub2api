@@ -216,9 +216,9 @@ func (f *saleHTTPFixture) checkCharge(eventID string, groupID, payee, site int64
 		[]float64{charged, debited, quoted, basis, buy, commission, upRate})
 }
 
-func TestGatewaySaleCacheExpiryReplayHTTP(t *testing.T) {
-	ctx := t.Context()
-	f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, nil)
+func (f *saleHTTPFixture) seedGeminiCache() *service.GeminiCachedContent {
+	f.t.Helper()
+	t, ctx := f.t, f.t.Context()
 	f.exec(`UPDATE accounts SET credentials=credentials || jsonb_build_object($1::text,true) WHERE id=$2`, service.GeminiExplicitCacheUpstreamCredentialKey, f.accountID)
 	account, err := repository.NewAccountRepository(f.Client, f.DB, nil).GetByID(ctx, f.accountID)
 	require.NoError(t, err)
@@ -228,6 +228,15 @@ func TestGatewaySaleCacheExpiryReplayHTTP(t *testing.T) {
 		AccountID: account.ID, RouteFingerprint: service.GeminiCachedContentRouteFingerprint(account), UpstreamName: "cachedContents/example",
 		Model: "gemini-2.5-pro", UpstreamModel: "models/gemini-2.5-pro", TotalTokenCount: 1_000_000, ExpireTime: baseline}
 	require.NoError(t, cache.Create(ctx, record))
+	return record
+}
+
+func TestGatewaySaleCacheExpiryReplayHTTP(t *testing.T) {
+	ctx := t.Context()
+	f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, nil)
+	record := f.seedGeminiCache()
+	cache := repository.NewGeminiCachedContentRepository(f.DB)
+	baseline := record.ExpireTime
 	want := baseline.Add(time.Hour)
 	body := fmt.Sprintf(`{"expireTime":%q}`, want.Add(789*time.Nanosecond).Format(time.RFC3339Nano))
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -250,6 +259,119 @@ func TestGatewaySaleCacheExpiryReplayHTTP(t *testing.T) {
 		require.Equal(t, 4.5, debit)
 		require.Equal(t, 95.5, balance)
 	}
+}
+
+func TestGatewaySaleCacheConcurrentMutationHTTP(t *testing.T) {
+	for _, first := range []string{http.MethodPatch, http.MethodDelete} {
+		t.Run(first, func(t *testing.T) {
+			arrived := make(chan struct{}, 1)
+			release, resume := context.WithCancel(t.Context())
+			defer resume()
+			f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, func(r *http.Request) {
+				if r.Method == first {
+					arrived <- struct{}{}
+					select {
+					case <-release.Done():
+					case <-r.Context().Done():
+					}
+				}
+			})
+			record := f.seedGeminiCache()
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			want := record.ExpireTime.Add(time.Hour)
+			send := func(method string) *httptest.ResponseRecorder {
+				path, body := "/v1beta/cachedContents/"+record.PublicID, ""
+				if method == http.MethodPatch {
+					path += "?updateMask=expireTime"
+					body = fmt.Sprintf(`{"expireTime":%q}`, want.Format(time.RFC3339Nano))
+				}
+				return f.send(ctx, method, saleMainHost, path, body, f.key.Key, nil)
+			}
+			finished := make(chan *httptest.ResponseRecorder, 1)
+			go func() { finished <- send(first) }()
+			select {
+			case <-arrived:
+			case out := <-finished:
+				t.Fatalf("no upstream mutation: %d %s", out.Code, out.Body)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			second := http.MethodPatch
+			if first == http.MethodPatch {
+				second = http.MethodDelete
+			}
+			conflict := send(second)
+			resume()
+			select {
+			case out := <-finished:
+				require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+			require.Contains(t, conflict.Body.String(), `"ABORTED"`)
+			require.EqualValues(t, 1, f.calls.Load())
+			var expiry time.Time
+			var deleted, released bool
+			var logs, events int
+			var balance float64
+			require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT expire_time, deleted_at IS NOT NULL,
+				mutation_token IS NULL AND mutation_lease_until IS NULL,
+				(SELECT count(*) FROM usage_logs WHERE api_key_id=$2),
+				(SELECT count(*) FROM usage_billing_events WHERE api_key_id=$2),
+				(SELECT balance FROM users WHERE id=$3) FROM gemini_cached_contents WHERE id=$1`, record.ID, f.key.ID, f.UserID).
+				Scan(&expiry, &deleted, &released, &logs, &events, &balance))
+			require.True(t, released)
+			require.Equal(t, first == http.MethodDelete, deleted)
+			if deleted {
+				require.True(t, expiry.Equal(record.ExpireTime))
+				require.Zero(t, logs)
+				require.Equal(t, 100.0, balance)
+			} else {
+				require.True(t, expiry.Equal(want))
+				require.Equal(t, 1, logs)
+				require.Equal(t, 95.5, balance)
+			}
+			require.Equal(t, logs, events)
+			count, err := f.Redis.Exists(ctx, fmt.Sprintf("billing:inflight:{%d}", f.UserID), fmt.Sprintf("billing:inflight_amt:{%d}", f.UserID)).Result()
+			require.NoError(t, err)
+			require.Zero(t, count, "no wallet reservation survives a rejected or settled mutation")
+		})
+	}
+}
+
+func TestGatewaySaleCacheDeleteCommitRecoveryHTTP(t *testing.T) {
+	ctx := t.Context()
+	var patches atomic.Int32
+	f := newSaleHTTPFixture(t, service.PlatformGemini, `{}`, func(r *http.Request) {
+		if r.Method == http.MethodPatch {
+			patches.Add(1)
+		}
+	})
+	record := f.seedGeminiCache()
+	path := "/v1beta/cachedContents/" + record.PublicID
+	f.exec(`ALTER TABLE gemini_cached_contents ADD CONSTRAINT reject_soft_delete CHECK (deleted_at IS NULL) NOT VALID`)
+	out := f.send(ctx, http.MethodDelete, saleMainHost, path, "", f.key.Key, nil)
+	require.Equal(t, http.StatusInternalServerError, out.Code, out.Body.String())
+	f.exec(`ALTER TABLE gemini_cached_contents DROP CONSTRAINT reject_soft_delete`)
+	patch := func() *httptest.ResponseRecorder {
+		return f.send(ctx, http.MethodPatch, saleMainHost, path+"?updateMask=ttl", `{"ttl":"7200s"}`, f.key.Key, nil)
+	}
+	require.Equal(t, http.StatusConflict, patch().Code)
+	require.EqualValues(t, 1, f.calls.Load())
+	f.exec(`UPDATE gemini_cached_contents SET mutation_lease_until=NOW()-INTERVAL '1 second' WHERE id=$1`, record.ID)
+	// The next PATCH must finish the previous DELETE, not restore its TTL or charge for an extension.
+	require.Equal(t, http.StatusForbidden, patch().Code)
+	require.Equal(t, http.StatusForbidden, patch().Code)
+	require.EqualValues(t, 2, f.calls.Load())
+	require.Zero(t, patches.Load())
+	var done bool
+	require.NoError(t, f.DB.QueryRowContext(ctx, `SELECT deleted_at IS NOT NULL AND mutation_token IS NULL AND mutation_lease_until IS NULL
+		AND NOT EXISTS (SELECT 1 FROM usage_billing_events WHERE api_key_id=$2)
+		AND NOT EXISTS (SELECT 1 FROM usage_logs WHERE api_key_id=$2)
+		AND (SELECT balance FROM users WHERE id=$3)=100 FROM gemini_cached_contents WHERE id=$1`, record.ID, f.key.ID, f.UserID).Scan(&done))
+	require.True(t, done)
 }
 
 func TestGatewaySaleAgentHTTP(t *testing.T) {

@@ -520,50 +520,12 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 	mutation, err := svc.BeginMutation(c.Request.Context(), record)
 	if err != nil {
-		switch {
-		case errors.Is(err, service.ErrGeminiCachedContentNotFound):
-			googleError(c, http.StatusForbidden, service.GeminiCachedContentNotFoundMessage)
-		case errors.Is(err, service.ErrGeminiCachedContentMutationConflict):
-			reqLog.Info("gemini.cached_content.mutation_conflict", zap.Int64("account_id", account.ID), zap.Error(err))
-			writeGeminiCachedContentMutationConflict(c)
-		default:
-			reqLog.Error("gemini.cached_content.begin_mutation_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-			googleError(c, http.StatusInternalServerError, "Failed to update cached content")
-		}
+		writeGeminiMutationBeginError(c, reqLog, record.AccountID, err)
 		return
 	}
 	upstream, err := svc.PatchUpstream(c.Request.Context(), account, record, ttl)
 	if err != nil {
-		var upErr *service.GeminiCachedContentUpstreamError
-		upstreamRejected := errors.As(err, &upErr)
-		if upstreamRejected || errors.Is(err, service.ErrGeminiCachedContentRequestNotSent) {
-			// 上游有效期未变：清除修改意图。
-			persistCtx, cancelPersist := geminiCachedContentPersistContext(c)
-			if releaseErr := svc.ReleaseMutation(persistCtx, mutation); releaseErr != nil {
-				reqLog.Warn("gemini.cached_content.release_mutation_failed", zap.Error(releaseErr))
-			}
-			cancelPersist()
-		}
-		if errors.Is(err, service.ErrGeminiCachedContentRouteMismatch) {
-			markOpsRoutingCapacityLimited(c)
-			googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
-			return
-		}
-		if service.IsUpstreamKeyAdmissionFailure(err) {
-			writeGeminiCachedContentKeyAdmissionError(c)
-			return
-		}
-		if upstreamRejected {
-			if upErr.NotFound() {
-				if forgetErr := svc.Forget(c.Request.Context(), record); forgetErr != nil {
-					reqLog.Warn("gemini.cached_content.forget_failed", zap.Error(forgetErr))
-				}
-			}
-			h.writeGeminiCachedContentUpstreamError(c, upErr)
-			return
-		}
-		reqLog.Warn("gemini.cached_content.upstream_patch_error", zap.Int64("account_id", account.ID), zap.Error(err))
-		googleError(c, http.StatusBadGateway, "Upstream request failed")
+		h.writeGeminiMutationError(c, reqLog, record, mutation, err)
 		return
 	}
 	write := &service.GeminiCacheWrite{Record: record, Mutation: mutation,
@@ -611,32 +573,23 @@ func (h *GatewayHandler) GeminiCachedContentsDelete(c *gin.Context) {
 		googleError(c, http.StatusInternalServerError, "Failed to load cached content account")
 		return
 	}
+	mutation, err := svc.BeginDeleteMutation(c.Request.Context(), record)
+	if err != nil {
+		writeGeminiMutationBeginError(c, reqLog, record.AccountID, err)
+		return
+	}
 	if account != nil {
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		if err := svc.DeleteUpstream(c.Request.Context(), account, record); err != nil {
-			if errors.Is(err, service.ErrGeminiCachedContentRouteMismatch) {
-				markOpsRoutingCapacityLimited(c)
-				googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
-				return
-			}
-			if service.IsUpstreamKeyAdmissionFailure(err) {
-				writeGeminiCachedContentKeyAdmissionError(c)
-				return
-			}
 			var upErr *service.GeminiCachedContentUpstreamError
-			if !errors.As(err, &upErr) {
-				reqLog.Warn("gemini.cached_content.upstream_delete_error", zap.Int64("account_id", account.ID), zap.Error(err))
-				googleError(c, http.StatusBadGateway, "Upstream request failed")
-				return
-			}
-			if !upErr.NotFound() {
-				h.writeGeminiCachedContentUpstreamError(c, upErr)
+			if !errors.As(err, &upErr) || !upErr.NotFound() {
+				h.writeGeminiMutationError(c, reqLog, record, mutation, err)
 				return
 			}
 		}
 	}
 	persistCtx, cancelPersist := geminiCachedContentPersistContext(c)
-	err = svc.Forget(persistCtx, record)
+	err = svc.DeleteMutation(persistCtx, record, mutation)
 	cancelPersist()
 	if err != nil {
 		reqLog.Error("gemini.cached_content.forget_failed", zap.Error(err))
@@ -644,6 +597,52 @@ func (h *GatewayHandler) GeminiCachedContentsDelete(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{})
+}
+
+func writeGeminiMutationBeginError(c *gin.Context, reqLog *zap.Logger, accountID int64, err error) {
+	switch {
+	case errors.Is(err, service.ErrGeminiCachedContentNotFound):
+		googleError(c, http.StatusForbidden, service.GeminiCachedContentNotFoundMessage)
+	case errors.Is(err, service.ErrGeminiCachedContentMutationConflict):
+		reqLog.Info("gemini.cached_content.mutation_conflict", zap.Int64("account_id", accountID), zap.Error(err))
+		writeGeminiCachedContentMutationConflict(c)
+	default:
+		reqLog.Error("gemini.cached_content.begin_mutation_failed", zap.Int64("account_id", accountID), zap.Error(err))
+		googleError(c, http.StatusInternalServerError, "Failed to change cached content")
+	}
+}
+
+// DELETE 的资源不存在已由调用方按成功处理。PATCH 遇到该错误时也须持原租约软删。
+// 仅明确未发送或上游明确拒绝时释放；5xx 和传输结果未知时留给恢复任务。
+func (h *GatewayHandler) writeGeminiMutationError(c *gin.Context, reqLog *zap.Logger, record *service.GeminiCachedContent, mutation *service.GeminiCachedContentMutation, err error) {
+	var upErr *service.GeminiCachedContentUpstreamError
+	hasResponse := errors.As(err, &upErr)
+	switch {
+	case hasResponse && upErr.NotFound():
+		ctx, cancel := geminiCachedContentPersistContext(c)
+		defer cancel()
+		if forgetErr := h.geminiCachedContentService.DeleteMutation(ctx, record, mutation); forgetErr != nil {
+			reqLog.Warn("gemini.cached_content.forget_failed", zap.Error(forgetErr))
+		}
+	case errors.Is(err, service.ErrGeminiCachedContentRequestNotSent) || (hasResponse && upErr.StatusCode >= 400 && upErr.StatusCode < 500):
+		ctx, cancel := geminiCachedContentPersistContext(c)
+		defer cancel()
+		if releaseErr := h.geminiCachedContentService.ReleaseMutation(ctx, mutation); releaseErr != nil {
+			reqLog.Warn("gemini.cached_content.release_mutation_failed", zap.Error(releaseErr))
+		}
+	}
+	switch {
+	case errors.Is(err, service.ErrGeminiCachedContentRouteMismatch):
+		markOpsRoutingCapacityLimited(c)
+		googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
+	case service.IsUpstreamKeyAdmissionFailure(err):
+		writeGeminiCachedContentKeyAdmissionError(c)
+	case hasResponse:
+		h.writeGeminiCachedContentUpstreamError(c, upErr)
+	default:
+		reqLog.Warn("gemini.cached_content.upstream_mutation_error", zap.Int64("account_id", record.AccountID), zap.Error(err))
+		googleError(c, http.StatusBadGateway, "Upstream request failed")
+	}
 }
 
 func (h *GatewayHandler) resolveGeminiCachedContentOrWrite(c *gin.Context, reqLog *zap.Logger, apiKey *service.APIKey, cacheID string) (*service.GeminiCachedContent, bool) {
@@ -840,7 +839,7 @@ func writeGeminiCachedContentMutationConflict(c *gin.Context) {
 	c.JSON(http.StatusConflict, gin.H{
 		"error": gin.H{
 			"code":    http.StatusConflict,
-			"message": "Another update to this cached content is in progress, please retry later",
+			"message": "Another change to this cached content is in progress, please retry later",
 			"status":  "ABORTED",
 		},
 	})

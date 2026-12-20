@@ -105,35 +105,23 @@ func (r *geminiCachedContentRepository) BeginMutation(ctx context.Context, id in
 	return false, nil
 }
 
-func (r *geminiCachedContentRepository) TakeOverStaleMutation(ctx context.Context, id int64, token string, lease time.Duration) (*service.GeminiCachedContent, error) {
+func (r *geminiCachedContentRepository) TakeOverStaleMutation(ctx context.Context, id int64, token string, lease time.Duration) (*service.GeminiCachedContent, string, error) {
+	var claimed string
 	record, err := scanGeminiCachedContent(r.sql.QueryRowContext(ctx, `UPDATE gemini_cached_contents
- SET mutation_token = $2, mutation_lease_until = NOW() + make_interval(secs => $3::double precision)
+ SET mutation_token = CASE WHEN mutation_token LIKE 'delete:%' THEN 'delete:' || $2 ELSE $2 END,
+     mutation_lease_until = NOW() + make_interval(secs => $3::double precision)
  WHERE id = $1 AND deleted_at IS NULL AND mutation_token IS NOT NULL AND mutation_lease_until < NOW()
- RETURNING `+geminiCachedContentColumns, id, token, lease.Seconds()))
+ RETURNING `+geminiCachedContentColumns+`, mutation_token`, id, token, lease.Seconds()), &claimed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, "", nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	return record, nil
+	return record, claimed, err
 }
 
 func (r *geminiCachedContentRepository) CommitMutation(ctx context.Context, id int64, token string, expireTime time.Time) error {
-	result, err := r.sql.ExecContext(ctx, `UPDATE gemini_cached_contents
+	return checkGeminiMutationResult(r.sql.ExecContext(ctx, `UPDATE gemini_cached_contents
  SET expire_time = $3, updated_at = NOW(), mutation_token = NULL, mutation_lease_until = NULL
- WHERE id = $1 AND deleted_at IS NULL AND mutation_token = $2`, id, token, expireTime)
-	if err != nil {
-		return err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		return service.ErrGeminiCachedContentMutationConflict
-	}
-	return nil
+ WHERE id = $1 AND deleted_at IS NULL AND mutation_token = $2 AND mutation_token NOT LIKE 'delete:%'`, id, token, expireTime))
 }
 
 func (r *geminiCachedContentRepository) ReleaseMutation(ctx context.Context, id int64, token string) error {
@@ -163,21 +151,34 @@ func (r *geminiCachedContentRepository) ListStaleMutations(ctx context.Context, 
 	return ids, rows.Err()
 }
 
-func (r *geminiCachedContentRepository) SoftDelete(ctx context.Context, id int64) error {
-	_, err := r.sql.ExecContext(ctx, `UPDATE gemini_cached_contents
- SET deleted_at = NOW(), updated_at = NOW()
- WHERE id = $1 AND deleted_at IS NULL`, id)
-	return err
+func (r *geminiCachedContentRepository) DeleteMutation(ctx context.Context, id int64, token string) error {
+	return checkGeminiMutationResult(r.sql.ExecContext(ctx, `UPDATE gemini_cached_contents
+ SET deleted_at = NOW(), updated_at = NOW(), mutation_token = NULL, mutation_lease_until = NULL
+ WHERE id = $1 AND deleted_at IS NULL AND mutation_token = $2`, id, token))
+}
+
+func checkGeminiMutationResult(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return service.ErrGeminiCachedContentMutationConflict
+	}
+	return nil
 }
 
 type geminiCachedContentScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanGeminiCachedContent(row geminiCachedContentScanner) (*service.GeminiCachedContent, error) {
+func scanGeminiCachedContent(row geminiCachedContentScanner, extra ...any) (*service.GeminiCachedContent, error) {
 	var record service.GeminiCachedContent
 	var channelUsage []byte
-	if err := row.Scan(
+	dest := []any{
 		&record.ID,
 		&record.PublicID,
 		&record.UserID,
@@ -194,7 +195,8 @@ func scanGeminiCachedContent(row geminiCachedContentScanner) (*service.GeminiCac
 		&record.CreatedAt,
 		&record.UpdatedAt,
 		&record.RouteFingerprint,
-	); err != nil {
+	}
+	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
 	if len(channelUsage) > 0 {

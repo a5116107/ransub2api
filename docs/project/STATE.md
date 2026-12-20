@@ -1,8 +1,8 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-12-20 D8延期锁价/PG恢复、SOL及.10标准/混批回退过；e8bb已推，PR19待正式审核。
-生产.9上次两窗各6/7；SSH banner EOF。运维恢复及独立存储就绪后复验业务副本。
+12-20 D8.34 HTTP/PG/Redis、race/vet、SOL过；待新提交双史回退、PR19独审。
+生产.9上次两窗各6/7；SSH banner EOF。运维恢复并提供独立存储后验副本。
 <!-- resume:end -->
 ## 目标与入口
 - [设计与任务](monitor-driven-scheduling-design.md)
@@ -69,7 +69,8 @@
 | D8.5 | in_progress | .1/.2取消/恢复/未知usage与回退已验；旧.5/.6漏账禁止混流 |
 | D8.8–D8.11 | done | FIFO围栏/双发覆盖/用量观察；PG/UI/双平台/静态已验 |
 | D8.12–D8.33 | done | 容量/scope/排队/CN增长/官方额度；双平台/PG/静态过 |
-| D8 | in_progress | 切档/退款/归档/延期锁价过；.10 520→559/524→563回退复升过；非零预留/预算/多节点待验 |
+| D8.34 | done | 修改/删除互斥、未知结果接管与计费；HTTP/PG/Redis过 |
+| D8 | in_progress | 切档/退款/归档/延期锁价过；双史仅e8bb；迟到PATCH、非零预留/预算/多节点待验 |
 | D9 | in_progress | .2用量/UI及499归因已验；520/旧长流待证 |
 | D9.2 | done | 503空池/启用关联；线上UI/SSE/终态计时过，不外推会话恢复 |
 | D9.3 | done | 生产TCP reset/唯一终态/中英UI/SSE通过；不等于所有旧会话恢复 |
