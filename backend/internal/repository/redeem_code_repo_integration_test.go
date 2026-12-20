@@ -98,19 +98,26 @@ func (s *RedeemCodeRepoSuite) TestGetByID_NotFound() {
 }
 
 func (s *RedeemCodeRepoSuite) TestGetByCode() {
-	_, err := s.client.RedeemCode.Create().
-		SetCode("GET-BY-CODE").
-		SetType(service.RedeemTypeBalance).
-		SetStatus(service.StatusUnused).
-		SetValue(0).
-		SetNotes("").
-		SetValidityDays(30).
-		Save(s.ctx)
-	s.Require().NoError(err, "seed redeem code")
+	// Use the production pool, not the suite's transaction-bound client.
+	repo := NewRedeemCodeRepository(testEntClient(s.T()))
+	user := s.createUser("redeem-tx@example.invalid")
+	code := &service.RedeemCode{Code: "GET-BY-CODE", Type: service.RedeemTypeBalance, Value: 7, Status: service.StatusUnused}
+	s.Require().NoError(repo.Create(s.ctx, code))
+	got, err := repo.GetByCode(s.ctx, code.Code)
+	s.Require().NoError(err)
+	s.Require().Equal(code.ID, got.ID)
+	s.Require().Equal(service.StatusUnused, got.Status)
+	s.Require().NoError(repo.Use(s.ctx, code.ID, user.ID))
+	got, err = repo.GetByCode(s.ctx, code.Code)
+	s.Require().NoError(err)
+	s.Require().Equal(service.StatusUsed, got.Status)
+	s.Require().Equal(&user.ID, got.UsedBy)
 
-	got, err := s.repo.GetByCode(s.ctx, "GET-BY-CODE")
-	s.Require().NoError(err, "GetByCode")
-	s.Require().Equal("GET-BY-CODE", got.Code)
+	_, err = repo.GetByCode(s.T().Context(), code.Code)
+	s.Require().ErrorIs(err, service.ErrRedeemCodeNotFound)
+	s.Require().NoError(dbent.TxFromContext(s.ctx).Rollback())
+	_, err = repo.GetByCode(s.T().Context(), code.Code)
+	s.Require().ErrorIs(err, service.ErrRedeemCodeNotFound)
 }
 
 func (s *RedeemCodeRepoSuite) TestGetByCode_NotFound() {

@@ -8541,3 +8541,7 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - #1388 `9816be4c1` 仅移植禁模后空组裁剪。改前用户仅剩一组却返回两组；改后全禁为 []，部分禁用保留其余模型、译名及个人倍率，后续匿名请求不受影响。复用原 Vary 测试仓储，不改自研目录并集、价格或准入。#1387 `645174d4a` 依赖本线没有的原始 payload 透传与在途保留语义，SOL 比对后未整包移入，未改权限及资金拒绝行为。
 - 扩围测试检出管理员本人 Key 两步本地化未被静态检查识别，团队响应如有分组确实会输出译文表。保留原检查；管理员显式返回外层 DTO 保留账号策略，团队创建/领取与更新复用一次性签发映射。没有给团队列表增加分组查询。无迁移，按原程序回退。
 - `go test -race -tags unit` 定向 handler/service/dto 75 个通过事件，三包 vet 过；`go test -count=1 -p 1 -tags integration ./internal/repository` 定向 TeamKeyHTTP/Capacity、两项禁模仓储、延期重放及两项资金回归 7/7，36.759s，隔离 PG/Redis。SOL 只读复核通过；译名及匿名恢复由 handler 测试核对，非生产浏览器或 PR 正式独审。
+
+### 2026-12-20 · U7–10 · 兑换码按调用方事务读取
+- 仅移入上游 `40efde467` 的 GetByCode 事务修复，与创建、核销一致；无事务仍读原连接池。原测试直接绑定事务客户端，改为用普通仓储调用，改前同事务新建后读返回 REDEEM_CODE_NOT_FOUND；修复后创建和核销均可读，外部连接在提交前和回滚后均不可见。无迁移，回退原程序即可。不启用 Catfk；431 的站点范围、返利和对账仍待业务方决定。
+- 隔离 PG/Redis `go -C backend test -tags integration -p 3 -count=1 -run '^TestRedeemCodeRepoSuite$' -v ./internal/repository` 25 子测通过，29.311s；另起回环 PG18.1，TestLotteryPostgres/all_real_credit_paths_grant_once 8.510s、TestVipCreditRecoveryMustReachMinimumReserve 7.283s，通过后容器余 0。仓储 integration vet 退出 0，SOL 复核通过。首次与钱包合跑失败且日志筛选未保留原因，单独复验以上述结果为准。
