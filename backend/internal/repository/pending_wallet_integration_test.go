@@ -49,16 +49,22 @@ func TestPendingWalletGuardsExistingMoneyPaths(t *testing.T) {
 		require.ErrorIs(t, err, service.ErrBatchImageInsufficientBalance)
 	})
 	t.Run("freeze respects staged charges and rolls back rejected holds", func(t *testing.T) {
-		repo, cmd, _ := pendingWalletFixture(t, 90)
+		repo, cmd, users := pendingWalletFixture(t, 90)
 		cmd.RequestID = "staged-before-hold"
 		usage := service.UsageLog{UserID: cmd.UserID, APIKeyID: cmd.APIKeyID, AccountID: cmd.AccountID, RequestID: cmd.RequestID}
 		require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
+		available, err := users.RefundableBalance(ctx, cmd.UserID)
+		require.NoError(t, err)
+		require.Equal(t, 9.0, available)
 		hold := &service.BatchImageBalanceHoldCommand{UserID: cmd.UserID, APIKeyID: cmd.APIKeyID,
 			BatchID: "staged-freeze", RequestID: service.BatchImageHoldRequestID("staged-freeze"), MonetaryVersion: 2, HoldAmount: 9.00000001}
-		_, err := repo.ReserveBatchImageBalance(ctx, hold)
+		_, err = repo.ReserveBatchImageBalance(ctx, hold)
 		require.ErrorIs(t, err, service.ErrBatchImageInsufficientBalance)
 		_, err = repo.db.ExecContext(ctx, `INSERT INTO personal_transfer_leases(id,user_id) VALUES('hold-test',$1)`, cmd.UserID)
 		require.NoError(t, err)
+		available, err = users.RefundableBalance(ctx, cmd.UserID)
+		require.NoError(t, err)
+		require.Zero(t, available)
 		hold.HoldAmount = 9
 		hold.RequestFingerprint = ""
 		_, err = repo.ReserveBatchImageBalance(ctx, hold)
@@ -89,6 +95,65 @@ func TestPendingWalletGuardsExistingMoneyPaths(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, allowed)
 	})
+}
+
+func TestPendingWalletStagedRefundAndDeletion(t *testing.T) {
+	ctx := t.Context()
+	repo, cmd, usage, client := durableBillingFixture(t)
+	users := newUserRepositoryWithSQL(client, repo.db)
+	require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
+	debit, err := users.DeductRefundBalance(ctx, cmd.UserID, 99.00000001, false)
+	require.NoError(t, err)
+	require.Zero(t, debit)
+	debit, err = users.DeductAvailableBalance(ctx, cmd.UserID, 100)
+	require.NoError(t, err)
+	require.Equal(t, 99.0, debit)
+	require.Equal(t, "USER_PENDING_BILLING", infraerrors.Reason(users.Delete(ctx, cmd.UserID)))
+	key := service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
+	_, err = repo.ApplyStagedUsageBilling(ctx, key)
+	require.NoError(t, err)
+	user, err := users.GetByID(ctx, cmd.UserID)
+	require.NoError(t, err)
+	require.Zero(t, user.Balance)
+	require.NoError(t, users.Delete(ctx, cmd.UserID))
+	created, err := repo.StageUsageBillingForReceipt(ctx, &cmd, &usage)
+	require.NoError(t, err)
+	require.False(t, created)
+}
+
+func TestPendingWalletRecoveryDoesNotIssueAgainstUnsettledBills(t *testing.T) {
+	ctx := t.Context()
+	repo, cmd, usage, client := durableBillingFixture(t)
+	credit := &autoCreditRepository{db: repo.db}
+	users := newUserRepositoryWithSQL(client, repo.db)
+	check := func(minimum string, want bool) {
+		t.Helper()
+		allowed, err := credit.CanRecover(ctx, cmd.UserID, minimum)
+		require.NoError(t, err)
+		require.Equal(t, want, allowed)
+	}
+	_, err := repo.db.ExecContext(ctx, `INSERT INTO auto_credit_config(user_id,enabled,threshold,amount,cap) VALUES($1,true,100,5,20)`, cmd.UserID)
+	require.NoError(t, err)
+	require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
+	check("99", true)
+	check("99.00000001", false) // The staged dollar cannot cross the issuance threshold.
+	_, err = repo.db.ExecContext(ctx, `UPDATE auto_credit_config SET threshold=101 WHERE user_id=$1`, cmd.UserID)
+	require.NoError(t, err)
+	check("104", true)
+	_, err = repo.db.ExecContext(ctx, `INSERT INTO auto_credit_ledger(user_id,epoch,trigger_identity,amount,balance_before,balance_after)
+ VALUES ($1,0,'initial-admission',5,95,100)`, cmd.UserID)
+	require.NoError(t, err)
+	check("104", false) // Remaining cap does not entitle the same epoch to a second advance.
+	_, err = repo.db.ExecContext(ctx, `UPDATE usage_billing_events SET state='blocked' WHERE request_id=$1 AND api_key_id=$2`, cmd.RequestID, cmd.APIKeyID)
+	require.NoError(t, err)
+	check("0", false)
+	available, err := users.RefundableBalance(ctx, cmd.UserID)
+	require.NoError(t, err)
+	require.Zero(t, available)
+	debit, err := users.DeductAvailableBalance(ctx, cmd.UserID, 10)
+	require.NoError(t, err)
+	require.Zero(t, debit)
+	require.Equal(t, "USER_PENDING_BILLING", infraerrors.Reason(users.Delete(ctx, cmd.UserID)))
 }
 
 func TestPendingWalletRefundParticipatesInCallerTransaction(t *testing.T) {

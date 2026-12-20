@@ -8545,3 +8545,9 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ### 2026-12-20 · U7–10 · 兑换码按调用方事务读取
 - 仅移入上游 `40efde467` 的 GetByCode 事务修复，与创建、核销一致；无事务仍读原连接池。原测试直接绑定事务客户端，改为用普通仓储调用，改前同事务新建后读返回 REDEEM_CODE_NOT_FOUND；修复后创建和核销均可读，外部连接在提交前和回滚后均不可见。无迁移，回退原程序即可。不启用 Catfk；431 的站点范围、返利和对账仍待业务方决定。
 - 隔离 PG/Redis `go -C backend test -tags integration -p 3 -count=1 -run '^TestRedeemCodeRepoSuite$' -v ./internal/repository` 25 子测通过，29.311s；另起回环 PG18.1，TestLotteryPostgres/all_real_credit_paths_grant_once 8.510s、TestVipCreditRecoveryMustReachMinimumReserve 7.283s，通过后容器余 0。仓储 integration vet 退出 0，SOL 复核通过。首次与钱包合跑失败且日志筛选未保留原因，单独复验以上述结果为准。
+
+### 2026-12-20 · D8 / U7–10 · 个人待扣与归档重放
+- 退款预览和实扣、删除前复核、余额分组预判统一使用消费快照。先锁用户再按同一条 SQL 读取已登记个人费用、清算分片及本单尚未覆盖的预留；待核不放款，不以预留或未清账单触发新授信周期。修复前 100 美元钱包待扣 1 仍能退 99.00000001，缓存登记后可退错误为 100 而非 99.99875；修复后普通退款不足不扣，强制退款最多扣可用部分。
+- SOL 指出外键只保证物理行存在。个人正额持久账单首次登记与退款、删除按用户行锁串行判定，重复登记沿用旧回执。删除先提交时，无扣款凭据的独立事件保留为 `blocked/wallet_missing`；软删保留代理围栏，物理缺行不写悬空外键；缓存费用和绑定一起回滚。旧凭据仍核对指纹。仅保护已登记路径，不把直接结算或未登记在途请求视作有上限的预授权。
+- SOL 追加核对发现单笔归档命中会随 legacy 提交第二条去重记录，PG 复现热表 1、归档 1。单笔和批量现仅释放各自 INSERT 返回的临时 ID，行数不符回滚。隔离库注入删除零行，确认仍可重试；恢复后 1 条归档、0 条热表，代理账单和分润均仅一次。无新迁移，不扫描清理历史记录。回退前停写、排空待扣、核对待核账单及租约。
+- 最终 `go -C backend test -tags integration -p 4 -count=1` 定向 repository 72 个父测试、134 个通过事件、0 跳过（277.449s），覆盖并发退款/冻结/删除、空钱包、团队、代理、回退和重放。`go -C backend test -race -tags unit -count=1` 定向 repository/service 102 个父测试、203 个通过事件、0 跳过，unit 两包和 integration 仓储 vet 退出 0。429 非零写入仍待固定计价与跨节点恢复，不对视频重复冻结；未跑 CI、未发媒体请求。

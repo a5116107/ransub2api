@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -97,6 +98,33 @@ func (r *usageBillingRepository) stageUsageBilling(ctx context.Context, cmd *ser
 	if err != nil {
 		return false, err
 	}
+	// Serialize new personal liabilities with refunds and deletion. The lease
+	// FK alone cannot distinguish a live wallet from a soft-deleted one.
+	saleFence := n == 1 && cmd.AgentPricing != nil && cmd.TeamID == nil
+	if n == 1 && cmd.TeamID == nil && cmd.BalanceCost > 0 {
+		var active bool
+		err = tx.QueryRowContext(ctx, `SELECT deleted_at IS NULL FROM users WHERE id=$1 FOR KEY SHARE`, cmd.UserID).Scan(&active)
+		if errors.Is(err, sql.ErrNoRows) {
+			saleFence = false // no parent for the FK; never drop the delivered bill
+		} else if err != nil {
+			return false, err
+		}
+		if !active {
+			if write != nil {
+				return false, service.ErrUserNotFound // roll back the cache operation as a unit
+			}
+			// Historical claims still go through the normal fingerprint check.
+			// Otherwise hold the bill for review, even if the user is restored.
+			_, err = tx.ExecContext(ctx, `UPDATE usage_billing_events SET state='blocked',failure_code='wallet_missing'
+				WHERE request_id=$1 AND api_key_id=$2 AND NOT EXISTS (
+					SELECT 1 FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=$2
+					UNION ALL SELECT 1 FROM usage_billing_dedup_archive WHERE request_id=$1 AND api_key_id=$2
+				)`, cmd.RequestID, cmd.APIKeyID)
+			if err != nil {
+				return false, err
+			}
+		}
+	}
 	if write != nil {
 		if n != 1 {
 			return false, service.ErrUsageBillingRequestConflict
@@ -105,7 +133,7 @@ func (r *usageBillingRepository) stageUsageBilling(ctx context.Context, cmd *ser
 			return false, err
 		}
 	}
-	if n == 1 && cmd.AgentPricing != nil && cmd.TeamID == nil {
+	if saleFence {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO personal_transfer_leases(id,user_id) VALUES($1,$2)`,
 			gatewaySaleJournalLease(cmd), cmd.UserID); err != nil {
 			return false, err

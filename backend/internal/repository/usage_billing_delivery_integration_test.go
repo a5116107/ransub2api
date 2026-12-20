@@ -72,6 +72,51 @@ func TestUsageBillingDeliveryCrashBeforeExecutionAndTwoWriters(t *testing.T) {
 	require.ErrorIs(t, repo.StageUsageBilling(ctx, &wrong, &usage), service.ErrUsageBillingRequestConflict)
 }
 
+func TestUsageBillingStageSerializesWithUserDelete(t *testing.T) {
+	repo, cmd, usage, _ := durableBillingFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	tx, err := repo.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	var blocker int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT pg_backend_pid() FROM users WHERE id=$1 FOR UPDATE`, cmd.UserID).Scan(&blocker))
+
+	result := make(chan error, 1)
+	go func() { result <- repo.StageUsageBilling(ctx, &cmd, &usage) }()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := repo.db.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))`, blocker).Scan(&waiting)
+		return err == nil && waiting
+	}, 3*time.Second, 10*time.Millisecond)
+	_, err = tx.ExecContext(ctx, `UPDATE users SET deleted_at=NOW() WHERE id=$1`, cmd.UserID)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	require.NoError(t, <-result)
+	_, err = repo.ApplyStagedUsageBilling(ctx, service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID})
+	require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
+	var protected bool
+	require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT state='blocked' AND failure_code='wallet_missing'
+		AND (payload #>> '{command,BalanceCost}')::numeric=1 AND NOT EXISTS(SELECT 1 FROM usage_billing_dedup)
+		AND (SELECT balance=100 FROM users WHERE id=$3) FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`,
+		cmd.RequestID, cmd.APIKeyID, cmd.UserID).Scan(&protected))
+	require.True(t, protected)
+
+	// Unlike a delivered request, a cache binding must not outlive a rejected charge.
+	cmd.RequestID = service.GeminiCachedContentCreateUsageRequestID("late")
+	cmd.RequestFingerprint = ""
+	usage.RequestID = cmd.RequestID
+	record := &service.GeminiCachedContent{PublicID: "late", UserID: cmd.UserID, APIKeyID: cmd.APIKeyID, AccountID: cmd.AccountID}
+	err = repo.StageGeminiCacheUsage(ctx, &cmd, &usage, &service.GeminiCacheWrite{Record: record})
+	require.ErrorIs(t, err, service.ErrUserNotFound)
+	require.Zero(t, record.ID)
+	var persisted bool
+	require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_billing_events WHERE request_id=$1)`, cmd.RequestID).Scan(&persisted))
+	require.False(t, persisted)
+}
+
 func TestUsageBillingDeliveryLogFailureRollsBackMoneyAndRecovers(t *testing.T) {
 	ctx := context.Background()
 	repo, cmd, usage, _ := durableBillingFixture(t)
@@ -119,7 +164,21 @@ func TestUsageBillingDeliveryArchiveClaimNeverBackChargesHistory(t *testing.T) {
 		(request_id,api_key_id,request_fingerprint,created_at) VALUES($1,$2,$3,NOW())`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
 	require.NoError(t, err)
 	require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
-	r, err := repo.ApplyStagedUsageBilling(ctx, service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID})
+	key := service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
+	// Simulate a cleanup that succeeds but removes no row in this private database.
+	_, err = db.ExecContext(ctx, `CREATE FUNCTION keep_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RETURN NULL; END; $$;
+		CREATE TRIGGER keep_claim BEFORE DELETE ON usage_billing_dedup FOR EACH ROW EXECUTE FUNCTION keep_claim()`)
+	require.NoError(t, err)
+	_, err = repo.ApplyStagedUsageBilling(ctx, key)
+	require.ErrorContains(t, err, "temporary claim cleanup incomplete")
+	var retryable bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT state='pending' AND NOT EXISTS(SELECT 1 FROM usage_billing_dedup)
+		FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, key.RequestID, key.APIKeyID).Scan(&retryable))
+	require.True(t, retryable)
+	_, err = db.ExecContext(ctx, `DROP TRIGGER keep_claim ON usage_billing_dedup; DROP FUNCTION keep_claim()`)
+	require.NoError(t, err)
+	r, err := repo.ApplyStagedUsageBilling(ctx, key)
 	require.NoError(t, err)
 	require.False(t, r.Result.Applied)
 	require.False(t, r.Settled, "legacy dedup is not proof that this staged usage settled")
@@ -129,6 +188,13 @@ func TestUsageBillingDeliveryArchiveClaimNeverBackChargesHistory(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM usage_logs WHERE request_id=$1 AND api_key_id=$2", cmd.RequestID, cmd.APIKeyID).Scan(&logs))
 	require.Equal(t, "100.00000000", balance)
 	require.Zero(t, logs, "no fabricated historical canonical usage")
+	var live, archived int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM usage_billing_dedup WHERE request_id=$1 AND api_key_id=$2),
+		(SELECT count(*) FROM usage_billing_dedup_archive WHERE request_id=$1 AND api_key_id=$2 AND request_fingerprint=$3)`,
+		cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint).Scan(&live, &archived))
+	require.Equal(t, 1, archived)
+	require.Zero(t, live, "an archive replay must not repopulate the hot table")
 }
 
 func TestApplyUsageSettlesOnceWithoutStaging(t *testing.T) {

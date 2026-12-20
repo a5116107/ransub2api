@@ -306,15 +306,33 @@ func claimUsageBillingBatch(ctx context.Context, tx *sql.Tx, cmds []*service.Usa
 		}
 		applied[i] = true
 	}
-	if len(releaseIDs) > 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM usage_billing_dedup WHERE id = ANY($1::bigint[])`, pq.Array(releaseIDs)); err != nil {
-			return nil, err
-		}
+	if err := releaseArchivedBillingClaims(ctx, tx, releaseIDs...); err != nil {
+		return nil, err
 	}
 	if err := checkUsageBillingOwners(ctx, tx, cmds, applied); err != nil {
 		return nil, err
 	}
 	return applied, nil
+}
+
+// Only release hot rows returned by this transaction's INSERT. A staged
+// legacy acknowledgement commits even though the charge was not applied.
+func releaseArchivedBillingClaims(ctx context.Context, tx *sql.Tx, ids ...int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM usage_billing_dedup WHERE id = ANY($1::bigint[])`, pq.Array(ids))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != int64(len(ids)) {
+		return errors.New("usage billing temporary claim cleanup incomplete")
+	}
+	return nil
 }
 
 // usageBillingDuplicateOutcome 按已登记的指纹判定重复命令：指纹相同为已结算（Applied=false），不同为指纹冲突。

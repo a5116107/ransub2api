@@ -519,7 +519,7 @@ func (r *userRepository) deleteUser(ctx context.Context, exec *dbent.Client, id 
 		if err := lockPersonalWallet(ctx, exec, id); err != nil {
 			return err
 		}
-		rows, err := exec.QueryContext(ctx, "SELECT 1 FROM billing_balance_pending WHERE user_id=$1 AND event_count>0 LIMIT 1", id)
+		rows, err := exec.QueryContext(ctx, personalSpendingFunds+` SELECT 1 FROM funds WHERE blocked OR pending>0`, id)
 		if err != nil {
 			return err
 		}
@@ -946,17 +946,23 @@ func (r *userRepository) DeductBalance(ctx context.Context, id int64, amount flo
 }
 
 // A separate locking statement is essential. A settlement can commit while
-// waiting for this lock, so read the balance and pending stripes afterwards.
+// waiting for this lock, so read the balance and obligations afterwards.
 // FOR UPDATE also waits for producers' KEY SHARE without serializing producers.
 func lockPersonalWallet(ctx context.Context, client *dbent.Client, id int64) error {
 	_, err := client.User.Query().Where(dbuser.IDEQ(id)).ForUpdate().OnlyID(ctx)
 	return translatePersistenceError(err, service.ErrUserNotFound, nil)
 }
 
+// Even a forced refund can only use the amount left after known obligations.
+// Recompute the preview after taking the wallet lock, in the caller's transaction.
+const refundableWallet = personalSpendingFunds + `, target AS (
+ SELECT u.id,u.balance,CASE WHEN f.blocked THEN 0 ELSE trunc(u.balance-f.pending,8) END AS available
+ FROM users u CROSS JOIN funds f WHERE u.id=$1 AND u.deleted_at IS NULL
+)`
+
 func (r *userRepository) RefundableBalance(ctx context.Context, id int64) (float64, error) {
 	client := clientFromContext(ctx, r.client)
-	rows, err := client.QueryContext(ctx, `SELECT balance-(SELECT COALESCE(sum(amount_usd),0)
-        FROM billing_balance_pending WHERE user_id=$1) FROM users WHERE id=$1 AND deleted_at IS NULL`, id)
+	rows, err := client.QueryContext(ctx, refundableWallet+` SELECT available FROM target`, id)
 	if err != nil {
 		return 0, err
 	}
@@ -999,12 +1005,10 @@ func (r *userRepository) DeductRefundBalance(ctx context.Context, id int64, amou
 	if err := lockPersonalWallet(ctx, client, id); err != nil {
 		return 0, err
 	}
-	rows, err := client.QueryContext(ctx, `WITH target AS (
-        SELECT id,balance, balance-(SELECT COALESCE(sum(amount_usd),0) FROM billing_balance_pending WHERE user_id=$2) AS available
-        FROM users WHERE id=$2 AND deleted_at IS NULL
-    ) UPDATE users u SET balance=t.balance-LEAST($1::numeric,GREATEST(t.available,0)),updated_at=now()
-        FROM target t WHERE t.id=u.id AND ($3::boolean OR t.available >= $1::numeric)
-        RETURNING t.balance-u.balance`, amount, id, allowPartial)
+	rows, err := client.QueryContext(ctx, refundableWallet+`
+        UPDATE users u SET balance=t.balance-LEAST($2::numeric,t.available),updated_at=now()
+        FROM target t WHERE t.id=u.id AND t.available>0 AND ($3::boolean OR t.available >= $2::numeric)
+        RETURNING t.balance-u.balance`, id, amount, allowPartial)
 	if err != nil {
 		return 0, err
 	}

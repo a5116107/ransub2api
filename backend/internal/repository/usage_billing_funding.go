@@ -36,9 +36,11 @@ const personalPendingCharges = `WITH personal AS (
  SELECT lease_id, count(*) FILTER (WHERE state='blocked' OR cost IS NULL OR cost<0) AS review,
  COALESCE(sum(cost) FILTER (WHERE state='pending' AND cost>=0),0) AS pending
  FROM personal GROUP BY lease_id
+ ), queued AS (
+ SELECT COALESCE(sum(amount_usd),0) AS amount FROM billing_balance_pending WHERE user_id=$1
  ), charges AS (
  SELECT COALESCE(sum(review),0)::bigint AS review,
- COALESCE(sum(pending),0)+COALESCE((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=$1),0) AS pending
+ COALESCE(sum(pending),0)+(SELECT amount FROM queued) AS pending
  FROM staged
  ), exposure AS (
  SELECT count(*) FILTER (WHERE NOT bounded) AS unverified,
@@ -49,7 +51,7 @@ const personalPendingCharges = `WITH personal AS (
  )`
 
 // Only team transfers can reconcile proven legacy receipts. A staged charge
-// replaces the same portion of its own reservation in both spending paths.
+// replaces the same portion of its own reservation for all wallet readers.
 const personalSpendingFunds = personalPendingCharges + `, funds AS (
  SELECT c.pending+x.reserved AS pending, c.review>0 OR x.unverified>0 AS blocked
  FROM charges c CROSS JOIN exposure x

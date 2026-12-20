@@ -216,6 +216,7 @@ func TestTeamWalletBoundedPersonalReceipts(t *testing.T) {
 	actor, err := NewUserRepository(client, db).GetByID(ctx, uid)
 	require.NoError(t, err)
 	keys := newAPIKeyRepositoryWithSQL(client, db)
+	users := newUserRepositoryWithSQL(client, db)
 	exec := func(q string, args ...any) {
 		t.Helper()
 		_, err := db.ExecContext(ctx, q, args...)
@@ -232,6 +233,9 @@ func TestTeamWalletBoundedPersonalReceipts(t *testing.T) {
 		balance, err := keys.ReadPersonalFundingBalance(ctx, uid)
 		require.NoError(t, err)
 		require.Equal(t, remaining, balance)
+		refundable, err := users.RefundableBalance(ctx, uid)
+		require.NoError(t, err)
+		require.Equal(t, balance, refundable)
 	}
 	cmd.FundingLeaseID = "bound:" + strconv.FormatInt(cmd.APIKeyID, 10) + ":" + cmd.RequestID
 	exec(`INSERT INTO personal_transfer_leases(id,user_id,funding_state,reserved_amount)
@@ -453,29 +457,81 @@ func TestUsageFundingSubsiteRollbackAndRetry(t *testing.T) {
 	require.Equal(t, []float64{1, .7, .3}, []float64{actual, purchase, commission})
 }
 
+func agentJournalFixture(t *testing.T) (*usageBillingRepository, service.UsageBillingCommand, service.UsageLog, *userRepository) {
+	t.Helper()
+	repo, cmd, usage, client := durableBillingFixture(t)
+	agent := mustCreateUser(t, client, &service.User{Email: "journal-seller@example.invalid", PasswordHash: "unused"})
+	group := mustCreateGroup(t, client, &service.Group{Name: "journal-sale", Platform: service.PlatformOpenAI})
+	terms, err := (service.AgentBillingSnapshot{AgentUserID: agent.ID, GroupID: group.ID,
+		CustomerRateMultiplier: 1, PurchaseMultiplier: .5, SellMultiplier: 1}).WithBaseCost(1)
+	require.NoError(t, err)
+	cmd.AgentPricing, usage.AgentPricing, usage.GroupID = &terms, &terms, &group.ID
+	cmd.Normalize()
+	return repo, cmd, usage, newUserRepositoryWithSQL(client, repo.db)
+}
+
+func TestUsageFundingAgentJournalAfterDelete(t *testing.T) {
+	ctx := t.Context()
+	repo, cmd, usage, users := agentJournalFixture(t)
+	require.NoError(t, users.Delete(ctx, cmd.UserID))
+	for _, first := range []bool{true, false} {
+		created, err := repo.StageUsageBillingForReceipt(ctx, &cmd, &usage)
+		require.NoError(t, err)
+		require.Equal(t, first, created)
+	}
+	key := service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
+	_, err := repo.ApplyStagedUsageBilling(ctx, key)
+	require.ErrorIs(t, err, service.ErrUsageBillingRequestConflict)
+	pending, err := repo.PendingUsageBilling(ctx, 10)
+	require.NoError(t, err)
+	require.Empty(t, pending)
+	var protected bool
+	require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT state='blocked' AND failure_code='wallet_missing' AND attempts=0
+		AND (SELECT balance=100 FROM users WHERE id=$3 AND deleted_at IS NOT NULL)
+		AND EXISTS(SELECT 1 FROM personal_transfer_leases WHERE id=$4 AND user_id=$3)
+		AND NOT EXISTS(SELECT 1 FROM usage_billing_dedup) AND NOT EXISTS(SELECT 1 FROM usage_logs)
+		AND NOT EXISTS(SELECT 1 FROM agent_usage_settlements)
+		FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`,
+		cmd.RequestID, cmd.APIKeyID, cmd.UserID, gatewaySaleJournalLease(&cmd)).Scan(&protected))
+	require.True(t, protected)
+
+	// No parent row exists for the lease FK. Keep the delivered bill anyway.
+	cmd.UserID, cmd.RequestID, cmd.RequestFingerprint = 99999999, "absent-wallet", ""
+	usage.UserID, usage.RequestID = cmd.UserID, cmd.RequestID
+	require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
+	require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT state='blocked' AND failure_code='wallet_missing'
+		AND NOT EXISTS(SELECT 1 FROM personal_transfer_leases WHERE id=$3)
+		FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`,
+		cmd.RequestID, cmd.APIKeyID, gatewaySaleJournalLease(&cmd)).Scan(&protected))
+	require.True(t, protected)
+}
+
 func TestUsageFundingAgentJournalFenceReplay(t *testing.T) {
 	for _, batch := range []bool{false, true} {
-		for _, settledBeforeStage := range []bool{false, true} {
+		for _, history := range []string{"", "legacy_claim", "deleted_legacy_claim", "deleted_archived_claim"} {
 			name := "single"
 			if batch {
 				name = "batch"
 			}
-			if settledBeforeStage {
-				name += "_legacy_claim"
+			if history != "" {
+				name += "_" + history
 			}
 			t.Run(name, func(t *testing.T) {
 				ctx := t.Context()
-				repo, cmd, usage, client := durableBillingFixture(t)
-				agent := mustCreateUser(t, client, &service.User{Email: "journal-seller@example.invalid", PasswordHash: "unused"})
-				group := mustCreateGroup(t, client, &service.Group{Name: "journal-sale", Platform: service.PlatformOpenAI})
-				terms, err := (service.AgentBillingSnapshot{AgentUserID: agent.ID, GroupID: group.ID,
-					CustomerRateMultiplier: 1, PurchaseMultiplier: .5, SellMultiplier: 1}).WithBaseCost(1)
-				require.NoError(t, err)
-				cmd.AgentPricing, usage.AgentPricing, usage.GroupID = &terms, &terms, &group.ID
-				cmd.Normalize()
-				if settledBeforeStage {
+				repo, cmd, usage, users := agentJournalFixture(t)
+				if history != "" {
 					_, err := repo.ApplyUsage(ctx, &cmd, &usage)
 					require.NoError(t, err)
+				}
+				if history == "deleted_legacy_claim" || history == "deleted_archived_claim" {
+					require.NoError(t, users.Delete(ctx, cmd.UserID))
+					if history == "deleted_archived_claim" {
+						_, err := repo.db.ExecContext(ctx, `WITH moved AS (DELETE FROM usage_billing_dedup
+							WHERE request_id=$1 AND api_key_id=$2 RETURNING *)
+							INSERT INTO usage_billing_dedup_archive(request_id,api_key_id,request_fingerprint,created_at)
+							SELECT request_id,api_key_id,request_fingerprint,created_at FROM moved`, cmd.RequestID, cmd.APIKeyID)
+						require.NoError(t, err)
+					}
 				}
 				for range 2 {
 					require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
@@ -485,6 +541,7 @@ func TestUsageFundingAgentJournalFenceReplay(t *testing.T) {
 				require.Equal(t, 1, holds, "repeated staging owns exactly one durable wallet fence")
 				key := service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
 				for range 2 {
+					var err error
 					if batch {
 						_, err = repo.applyStagedUsageBillingBatch(ctx, strconv.FormatInt(cmd.UserID, 10), []service.UsageBillingEventKey{key})
 					} else {
@@ -495,11 +552,14 @@ func TestUsageFundingAgentJournalFenceReplay(t *testing.T) {
 				require.NoError(t, repo.db.QueryRowContext(ctx, "SELECT count(*) FROM personal_transfer_leases WHERE user_id=$1", cmd.UserID).Scan(&holds))
 				require.Zero(t, holds, "a committed debit or matching legacy claim releases only this event's fence")
 				var balance float64
-				var logs, commissions int
+				var logs, commissions, claims int
 				require.NoError(t, repo.db.QueryRowContext(ctx, `SELECT balance,(SELECT count(*) FROM usage_logs),
-					(SELECT count(*) FROM agent_usage_settlements) FROM users WHERE id=$1`, cmd.UserID).Scan(&balance, &logs, &commissions))
+					(SELECT count(*) FROM agent_usage_settlements),
+					(SELECT count(*) FROM usage_billing_dedup)+(SELECT count(*) FROM usage_billing_dedup_archive)
+					FROM users WHERE id=$1`, cmd.UserID).Scan(&balance, &logs, &commissions, &claims))
 				require.Equal(t, 99.0, balance)
 				require.Equal(t, []int{1, 1}, []int{logs, commissions})
+				require.Equal(t, 1, claims)
 			})
 		}
 	}
@@ -801,6 +861,9 @@ func TestUsageFundingCacheDebitRecovery(t *testing.T) {
 		spendable, err := keys.ReadPersonalFundingBalance(ctx, user.ID)
 		require.NoError(t, err)
 		require.Equal(t, balance, spendable)
+		refundable, err := newUserRepositoryWithSQL(client, db).RefundableBalance(ctx, user.ID)
+		require.NoError(t, err)
+		require.Equal(t, spendable, refundable)
 		for _, first := range []bool{true, false} {
 			out, err := repo.ApplyStagedUsageBilling(ctx, service.UsageBillingEventKey{RequestID: id, APIKeyID: key.ID})
 			require.NoError(t, err)

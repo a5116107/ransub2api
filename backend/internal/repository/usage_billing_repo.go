@@ -214,7 +214,7 @@ func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, t
 		if strings.TrimSpace(archivedFingerprint) != strings.TrimSpace(requestFingerprint) {
 			return false, service.ErrUsageBillingRequestConflict
 		}
-		return false, nil
+		return false, releaseArchivedBillingClaims(ctx, tx, id)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err

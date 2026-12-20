@@ -373,14 +373,16 @@ func (r *autoCreditRepository) OutstandingByUsers(ctx context.Context, ids []int
 
 func (r *autoCreditRepository) CanRecover(ctx context.Context, uid int64, minimum string) (bool, error) {
 	var allowed bool
-	err := r.db.QueryRowContext(ctx, `WITH wallet AS (
-        SELECT u.id,u.balance-p.pending AS available,p.pending FROM users u
-        CROSS JOIN (SELECT COALESCE(sum(amount_usd),0) AS pending FROM billing_balance_pending WHERE user_id=$1) p
-        WHERE u.id=$1 AND u.status='active' AND u.deleted_at IS NULL
+	// Only queued debits can be flushed for credit. Staged bills and bounds
+	// reduce spendable funds but cannot trigger a threshold or a new epoch.
+	err := r.db.QueryRowContext(ctx, personalSpendingFunds+`, wallet AS (
+        SELECT u.id,trunc(u.balance-f.pending,8) AS available,u.balance-q.amount AS after_flush,q.amount AS queued
+        FROM users u CROSS JOIN funds f CROSS JOIN queued q
+        WHERE u.id=$1 AND u.status='active' AND u.deleted_at IS NULL AND NOT f.blocked
     ) SELECT EXISTS (SELECT 1 FROM wallet w LEFT JOIN auto_credit_config c ON c.user_id=w.id
         WHERE (w.available>0 AND w.available >= $2::numeric)
         OR (c.enabled AND w.available+c.amount>0 AND w.available+c.amount >= $2::numeric
-            AND w.available<c.threshold AND (w.pending>0 OR NOT EXISTS(
+            AND w.after_flush<c.threshold AND (w.queued>0 OR NOT EXISTS(
                 SELECT 1 FROM auto_credit_ledger l WHERE l.user_id=w.id AND l.epoch=c.debit_epoch))
             AND COALESCE((SELECT SUM(l.amount) FROM auto_credit_ledger l
                 WHERE l.user_id=w.id AND l.status='pending'),0)+c.amount<=c.cap))`, uid, minimum).Scan(&allowed)
