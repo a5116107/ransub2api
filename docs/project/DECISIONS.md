@@ -8555,3 +8555,9 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 ### 2026-12-20 · D8 · 批量归档清理故障与重试
 - 单笔与批量沿用同一私有库故障夹具。批次混合同指纹归档、异指纹归档和新单，触发器分别使清理返回零行、两行只删一行。均整批回滚，余额 10、热表 0、两条归档指纹未改。恢复后分别为重复、冲突、新单成功，余额 7，重放仍为 7 且只有新单的一条热记录。未改运行时和迁移。
 - 隔离 PG18.1/Redis8.4 `go -C backend test -tags integration -p 4 -count=1 -timeout 6m -v -run '^(TestUsageBillingRepositoryApplyBatch_.*|TestUsageBillingDeliveryArchiveClaimNeverBackChargesHistory)$' ./internal/repository` 6/6，18.288s；integration vet 退出 0，gofmt 无差异。只验证个人扣款去重，不推断 429 非零上限已写入。
+
+### 2026-12-20 · R3 · 固定本机引擎与版本探针回收
+- SOL 发现本地 HOST 与其他 CONTEXT 并存时检查与执行可能不同，且原 `docker run --rm` 版本检查超时没有可追踪的容器。先有失败回归，再按实际选择顺序校验本机端点；从镜像检查到回收统一固定 `--host`。断网版本探针走现有登记、标签与完整 ID 清理，退出非零拒绝继续。真实 Docker 隔离注入等待超时、创建后失回执和非零退出各一次，切换子进程环境后仍按原引擎回收，残留均 0。SOL 复核无新增阻断；`python -X utf8 -B -m unittest discover -s .github/release-tools` 177/177，Ruff 通过。回退工具不改应用或数据库，旧工具不具备上述保护。
+- 应用 `4955063d2885224dff704d94e4e598ea62835e55`，Linux amd64 SHA256 `5d4ff4de4c5bf14c786a312d759ed05a273d7b0d4e916bb8fdec143b88ac4d09`。首次默认 PG17/Redis7 且截止偏移 8 小时的结果不作验收。使用 `.9`、PG18.1/Redis8.4、固定截止 `2026-12-14T12:46:19Z` 复验：标准 520→559、混合 524→563，旧摘要、回退读写、复升、双候选、应用及公告回退、管理重启、未发出预扣退款通过；8 窗 7/7，个人微秒四组 0/1/0，升级/回退/复升/重启/退款后均 47/46/46。补丁后含探针回收各 17/17，容器及网络余 0。无媒体请求或 CI，非正式包、生产副本或混版放流证据。
+- `H:/Root/DevCache/evidence/sub2api-r3-wallet-{standard,mixed}-4955063d2-20261220-pinned.json` SHA256 依次 `d7b5ab401d6029b98f8a2f2ea4c0d1a40c4cbc507374adc260d1d7b2b048effc`、`bd0fc530a78c4d3deff2a096d39a5e14a45ee7fc00ce8398f4291961b74ce0e5`。宿主策略拒删：`H:/Root/DevCache/tmp/ransub-r3-wallet-4955063d2/sub2api` 167461024 字节及同级 `sub2api-r3-wallet-4955063d2-{standard,mixed,rehearse}` 三空目录，使用进程 0，待宿主回收。
+- `production` 为集成线祖先，跟踪 `23f92920f` 和官方 `26749ffea` 均不是。PR19 应标为选择性移植 `requires_integration`，仅刷新机器维护区，独立审批 0、所有者外写协作者 0。待所有者安排独审合并及按实际来源复验。hk2 登记 SOCKS5 只读核验 SSH banner EOF，无新生产数据或变更，待恢复及独立存储。

@@ -63,7 +63,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 preflight.assert_not_called()
                 self.assertEqual(path.read_bytes() if path.exists() else None, original)
 
-    def test_version_requires_one_exact_commit_before_creating_resources(self):
+    def test_version_requires_one_exact_commit_before_starting_fixture(self):
         for index, suffix in enumerate(('0', '-dirty', ', commit: ' + 'c' * 40)):
             self.args.output = str(Path(self.temp.name) / f'result-{index}.json')
             versions = ['Sub2API .9 (commit: ' + 'b' * 40 + ', built: now)',
@@ -76,6 +76,43 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 exercise.assert_not_called()
                 self.assertEqual(json.loads(Path(self.args.output).read_text())['error'],
                                  'candidate binary source mismatch')
+
+    def test_version_probe_is_owned_through_wait_failure_or_lost_receipt(self):
+        for failure in ('create', 'timeout', 'nonzero', None):
+            with self.subTest(failure=failure):
+                run = rehearsal.Rehearsal(self.args)
+                identity = 'e' * 64
+                name = run.prefix + '-version-baseline'
+                def docker(*args, **kwargs):
+                    if args[0] == 'run':
+                        self.assertIn('-d', args)
+                        self.assertIn(rehearsal.LABEL + '.run=' + run.run_id, args)
+                        self.assertIn(rehearsal.LABEL + '=' + run.owner, args)
+                        self.assertEqual(args[args.index('--network') + 1], 'none')
+                        self.assertEqual(args[args.index('--name') + 1], name)
+                        if failure == 'create':
+                            raise RuntimeError('lost receipt')
+                        return Mock(stdout=identity)
+                    if args == ('wait', identity):
+                        if failure == 'timeout':
+                            raise RuntimeError('Docker operation timed out: wait')
+                        return Mock(stdout='1' if failure == 'nonzero' else '0')
+                    if args == ('logs', identity):
+                        self.assertIsNone(failure)
+                        return Mock(stdout='', stderr='commit: ' + 'b' * 40)
+                    if args[:2] == ('container', 'inspect'):
+                        self.assertEqual(args[-1], name if failure == 'create' else identity)
+                        return Mock(returncode=0, stdout=f'{identity} {run.owner} {run.run_id}')
+                    self.assertEqual(args, ('rm', '-f', '-v', identity))
+                with patch.object(run, 'docker', side_effect=docker) as calls:
+                    if failure:
+                        with self.assertRaises(RuntimeError):
+                            run.version(run.baseline)
+                    else:
+                        self.assertEqual(run.version(run.baseline), 'commit: ' + 'b' * 40)
+                    run.cleanup()
+                self.assertEqual(calls.call_args.args, ('rm', '-f', '-v', identity))
+                self.assertTrue(run.result['cleanup'][0]['removed'])
 
     def test_unlink_failure_leaves_failed_result_and_preserves_candidate(self):
         versions = ['commit: ' + letter * 40 for letter in ('b', 'a')]
@@ -111,10 +148,40 @@ class ReleaseRehearsalTest(unittest.TestCase):
 
     def test_remote_host_override_stops_before_docker(self):
         run = rehearsal.Rehearsal(self.args)
-        with patch.dict(os.environ, {'DOCKER_HOST': 'tcp://remote:2376'}), patch.object(run, 'docker') as docker:
+        with patch.dict(os.environ, {'DOCKER_HOST': 'tcp://remote:2376', 'DOCKER_CONTEXT': ''}), patch.object(run, 'docker') as docker:
             with self.assertRaisesRegex(RuntimeError, 'local Docker'):
                 run.preflight()
         docker.assert_not_called()
+
+    def test_nonlocal_context_overrides_local_host_before_any_daemon_call(self):
+        for endpoint in ('ssh://remote', 'npipe:////server/pipe/engine', 'unix://remote/socket'):
+            run = rehearsal.Rehearsal(self.args)
+            with self.subTest(endpoint=endpoint), patch.dict(os.environ, {
+                    'DOCKER_HOST': 'unix:///local.sock', 'DOCKER_CONTEXT': 'other'}), \
+                    patch.object(subprocess, 'run', return_value=Mock(stdout=endpoint, returncode=0)) as invoke:
+                with self.assertRaisesRegex(RuntimeError, 'local Docker'):
+                    run.preflight()
+                self.assertEqual(invoke.call_count, 1)
+                self.assertEqual(invoke.call_args.args[0][:3], ['docker', 'context', 'inspect'])
+
+    def test_local_endpoint_stays_pinned_after_environment_changes(self):
+        for endpoint in ('unix:///var/run/docker.sock', 'npipe:////./pipe/dockerDesktopLinuxEngine'):
+            run = rehearsal.Rehearsal(self.args)
+            def inspect(argv, **kwargs):
+                if argv[1:3] == ['context', 'inspect']:
+                    return Mock(stdout=endpoint, returncode=0)
+                self.assertEqual(argv[:3], ['docker', '--host', endpoint])
+                self.assertNotIn('DOCKER_CONTEXT', kwargs['env'])
+                self.assertNotIn('DOCKER_HOST', kwargs['env'])
+                return Mock(returncode=0 if argv[3] == 'image' else 1, stderr='No such object')
+            with self.subTest(endpoint=endpoint), patch.dict(os.environ, {
+                    'DOCKER_CONTEXT': 'local', 'DOCKER_HOST': 'ssh://ignored'}), \
+                    patch.object(subprocess, 'run', side_effect=inspect):
+                run.preflight()
+                os.environ['DOCKER_CONTEXT'] = 'different'
+                run.resources.append(('container', 'f' * 64))
+                run.cleanup()
+                self.assertTrue(run.result['cleanup'][0]['removed'])
 
     def test_existing_overlap_peer_is_preserved_before_creation(self):
         self.args.overlap_config = True
@@ -953,7 +1020,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 return subprocess.CompletedProcess([], 0, 'existing', '')
             return subprocess.CompletedProcess([], 1, '', 'No such object')
 
-        with patch.dict(os.environ, {'DOCKER_HOST': 'npipe://fixture'}), \
+        with patch.dict(os.environ, {'DOCKER_HOST': 'npipe:////./pipe/fixture', 'DOCKER_CONTEXT': ''}), \
                 patch.object(run, 'docker', side_effect=inspect), patch.object(run, 'create') as create:
             with self.assertRaisesRegex(RuntimeError, 'existing rehearsal resource requires owner recovery'):
                 run.preflight()
@@ -1381,6 +1448,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
 
     def test_docker_timeout_does_not_echo_command_credentials(self):
         run = rehearsal.Rehearsal(self.args)
+        run.endpoint = 'unix:///fixture.sock'
         with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired(['docker', run.password], 180)):
             with self.assertRaisesRegex(RuntimeError, 'Docker operation timed out') as error:
                 run.docker('run', '--env', 'SECRET=' + run.password)
@@ -1388,6 +1456,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
 
     def test_docker_failure_redacts_all_fixture_credentials_in_evidence(self):
         run = rehearsal.Rehearsal(self.args)
+        run.endpoint = 'unix:///fixture.sock'
         run.request_keys = ['synthetic-downstream-key']
         run.app_secrets = ['generated-code', 'generated-basic', 'generated-access']
         values = [run.password, run.jwt, rehearsal.MIXED_KEY, *run.request_keys, *run.app_secrets]
@@ -1412,6 +1481,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
 
     def test_docker_redaction_precedes_log_truncation(self):
         run = rehearsal.Rehearsal(self.args)
+        run.endpoint = 'unix:///fixture.sock'
         reply = subprocess.CompletedProcess([], 1, '', run.password + 'x' * 1992)
         with patch.object(subprocess, 'run', return_value=reply), self.assertRaises(RuntimeError):
             run.docker('exec', 'fixture-node')

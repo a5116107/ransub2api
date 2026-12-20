@@ -262,6 +262,7 @@ class Rehearsal:
         self.run_id = uuid4().hex
         self.snapshot_until = getattr(args, 'snapshot_until', None)
         self.prefix = 'ransub-upgrade-' + self.owner[:12]
+        self.endpoint = None
         self.resources = []
         self.password = secrets.token_urlsafe(32) + '!Aa9'
         self.jwt = secrets.token_hex(32)
@@ -282,8 +283,17 @@ class Rehearsal:
         return text[-limit:]
 
     def docker(self, *args, input=None, check=True):
+        command = ['docker']
+        env = os.environ.copy()
+        if self.endpoint is None:
+            require(args[:2] == ('context', 'inspect'), 'Docker endpoint not verified')
+        else:
+            # Pin the verified socket even if the default context changes during cleanup.
+            command.extend(('--host', self.endpoint))
+            env.pop('DOCKER_CONTEXT', None)
+            env.pop('DOCKER_HOST', None)
         try:
-            result = subprocess.run(['docker', *args], input=input, capture_output=True,
+            result = subprocess.run([*command, *args], env=env, input=input, capture_output=True,
                                     text=True, encoding='utf-8', timeout=180)
         except subprocess.TimeoutExpired:
             raise RuntimeError('Docker operation timed out: ' + args[0]) from None
@@ -313,12 +323,16 @@ class Rehearsal:
             header = stream.read(20)
         require(header[:6] == b'\x7fELF\x02\x01' and header[18:20] == b'\x3e\x00',
                 'candidate must be a Linux amd64 ELF binary')
-        endpoint = os.environ.get('DOCKER_HOST') or self.docker(
-            'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}').stdout.strip()
-        require(endpoint.startswith(('unix://', 'npipe://')), 'rehearsal requires a local Docker endpoint')
+        endpoint = os.environ.get('DOCKER_HOST')
+        if os.environ.get('DOCKER_CONTEXT') or not endpoint:
+            endpoint = self.docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}').stdout.strip()
+        require(re.fullmatch(r'unix:///(?!/)[^\r\n\x00]+|npipe:////\./pipe/[^/\\\r\n\x00]+', endpoint),
+                'rehearsal requires a local Docker endpoint')
+        self.endpoint = endpoint
         for image in (self.args.runtime_image, self.args.postgres_image, self.args.redis_image):
             self.docker('image', 'inspect', image)
-        names = [self.prefix + '-legacy', self.prefix, self.prefix + '-db', self.prefix + '-redis', self.prefix + '-app']
+        names = [self.prefix + suffix for suffix in ('-legacy', '', '-db', '-redis', '-app',
+                                                     '-version-baseline', '-version-candidate')]
         if getattr(self.args, 'overlap_config', False) or getattr(self.args, 'overlap_requests', False):
             names.append(self.prefix + '-peer')
         if getattr(self.args, 'overlap_requests', False):
@@ -395,9 +409,12 @@ class Rehearsal:
         self.result['cleanup'].append({'kind': 'container', 'id': identity, 'removed': True})
 
     def version(self, binary):
-        result = self.docker('run', '--pull', 'never', '--rm', '--network', 'none',
-                             '--mount', f'type=bind,source={binary},target=/rehearsal-bin,readonly',
-                             self.args.runtime_image, '/rehearsal-bin', '-version')
+        role = 'baseline' if binary == self.baseline else 'candidate'
+        identity = self.create('container', '--name', self.prefix + '-version-' + role, '--network', 'none',
+                               '--mount', f'type=bind,source={binary},target=/rehearsal-bin,readonly',
+                               self.args.runtime_image, '/rehearsal-bin', '-version')
+        require(self.docker('wait', identity).stdout.strip() == '0', f'{role} version probe failed')
+        result = self.docker('logs', identity)
         return result.stdout + result.stderr
 
     def sql(self, query):
