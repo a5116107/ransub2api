@@ -9,6 +9,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,6 +38,25 @@ func newBillingAuditDatabase(t *testing.T) (*sql.DB, *dbent.Client) {
 	db, client := newImageUpgradeDatabase(t, ctx)
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_database()").Scan(&name))
 	return db, client
+}
+
+// Only use with newBillingAuditDatabase. An empty request ID suppresses the
+// entire DELETE; a specific request simulates partial cleanup of a batch.
+func suppressClaimDeletion(t *testing.T, db *sql.DB, requestID string) func() {
+	t.Helper()
+	condition := "TRUE"
+	if requestID != "" {
+		condition = "OLD.request_id = " + pq.QuoteLiteral(requestID)
+	}
+	_, err := db.ExecContext(t.Context(), `CREATE FUNCTION keep_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RETURN NULL; END; $$;
+		CREATE TRIGGER keep_claim BEFORE DELETE ON usage_billing_dedup FOR EACH ROW WHEN (`+condition+`) EXECUTE FUNCTION keep_claim()`)
+	require.NoError(t, err)
+	return func() {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(), `DROP TRIGGER keep_claim ON usage_billing_dedup; DROP FUNCTION keep_claim()`)
+		require.NoError(t, err)
+	}
 }
 
 func sharedBillingAuditRows(t *testing.T) []int64 {

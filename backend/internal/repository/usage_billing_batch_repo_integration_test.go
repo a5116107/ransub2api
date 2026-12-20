@@ -235,34 +235,59 @@ func TestUsageBillingRepositoryApplyBatch_DuplicateAndConflictingRequests(t *tes
 
 func TestUsageBillingRepositoryApplyBatch_ArchivedRequestsAreNotReapplied(t *testing.T) {
 	ctx := context.Background()
-	client := testEntClient(t)
-	repo := NewUsageBillingRepository(client, integrationDB)
+	db, client := newBillingAuditDatabase(t)
+	repo := NewUsageBillingRepository(client, db)
 	f := newBatchBillingFixture(t, client, 10)
 
-	prefix := "archived-" + uuid.NewString()
-	archived := f.commands(prefix+"-same", []batchBillingStep{{key: 'B', balance: 1}})[0]
-	archivedChanged := f.commands(prefix+"-changed", []batchBillingStep{{key: 'B', balance: 2}})[0]
-	fresh := f.commands(prefix+"-fresh", []batchBillingStep{{key: 'B', balance: 3}})[0]
-	for _, cmd := range []*service.UsageBillingCommand{archived, archivedChanged, fresh} {
+	batch := f.commands("archived", []batchBillingStep{{key: 'B', balance: 1}, {key: 'B', balance: 2}, {key: 'B', balance: 3}})
+	archived, archivedChanged, fresh := batch[0], batch[1], batch[2]
+	for _, cmd := range batch {
 		cmd.Normalize()
 	}
-	_, err := integrationDB.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO usage_billing_dedup_archive (request_id, api_key_id, request_fingerprint, created_at)
 		VALUES ($1, $2, $3, NOW()), ($4, $5, $6, NOW())
 	`, archived.RequestID, archived.APIKeyID, archived.RequestFingerprint,
 		archivedChanged.RequestID, archivedChanged.APIKeyID, "different-fingerprint")
 	require.NoError(t, err)
 
-	outcomes, err := repo.ApplyBatch(ctx, []*service.UsageBillingCommand{archived, archivedChanged, fresh})
+	checkState := func(wantBalance string, wantFresh int) {
+		t.Helper()
+		var balance string
+		var history, hot, applied int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT balance::text,
+			(SELECT count(*) FROM usage_billing_dedup_archive WHERE api_key_id=$2 AND
+				((request_id=$3 AND request_fingerprint=$4) OR (request_id=$5 AND request_fingerprint='different-fingerprint'))),
+			(SELECT count(*) FROM usage_billing_dedup WHERE api_key_id=$2),
+			(SELECT count(*) FROM usage_billing_dedup WHERE api_key_id=$2 AND request_id=$6 AND request_fingerprint=$7)
+			FROM users WHERE id=$1`, f.userID, f.keyB, archived.RequestID, archived.RequestFingerprint,
+			archivedChanged.RequestID, fresh.RequestID, fresh.RequestFingerprint).Scan(&balance, &history, &hot, &applied))
+		require.Equal(t, wantBalance, balance)
+		require.Equal(t, 2, history)
+		require.Equal(t, wantFresh, hot)
+		require.Equal(t, wantFresh, applied)
+	}
+	// Exercise both a zero-row cleanup and a partial DELETE in the private database.
+	for _, requestID := range []string{"", archivedChanged.RequestID} {
+		restore := suppressClaimDeletion(t, db, requestID)
+		outcomes, err := repo.ApplyBatch(ctx, batch)
+		require.ErrorContains(t, err, "temporary claim cleanup incomplete")
+		require.Nil(t, outcomes)
+		checkState("10.00000000", 0)
+		restore()
+	}
+	outcomes, err := repo.ApplyBatch(ctx, batch)
 	require.NoError(t, err)
 	require.NoError(t, outcomes[0].Err)
 	require.False(t, outcomes[0].Result.Applied)
 	require.ErrorIs(t, outcomes[1].Err, service.ErrUsageBillingRequestConflict)
 	require.True(t, outcomes[2].Result.Applied)
 
-	state := readBatchBillingState(t, ctx, f)
-	require.Equal(t, "7.00000000", state.balance)
-	require.Equal(t, 1, state.dedupRows, "claims of archived requests must not remain")
+	checkState("7.00000000", 1)
+	outcomes, err = repo.ApplyBatch(ctx, batch)
+	require.NoError(t, err)
+	require.False(t, outcomes[2].Result.Applied)
+	checkState("7.00000000", 1)
 }
 
 func TestUsageBillingRepositoryApplyBatch_RollsBackWholeBatchOnError(t *testing.T) {

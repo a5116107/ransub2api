@@ -165,19 +165,14 @@ func TestUsageBillingDeliveryArchiveClaimNeverBackChargesHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, repo.StageUsageBilling(ctx, &cmd, &usage))
 	key := service.UsageBillingEventKey{RequestID: cmd.RequestID, APIKeyID: cmd.APIKeyID}
-	// Simulate a cleanup that succeeds but removes no row in this private database.
-	_, err = db.ExecContext(ctx, `CREATE FUNCTION keep_claim() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN RETURN NULL; END; $$;
-		CREATE TRIGGER keep_claim BEFORE DELETE ON usage_billing_dedup FOR EACH ROW EXECUTE FUNCTION keep_claim()`)
-	require.NoError(t, err)
+	restore := suppressClaimDeletion(t, db, "")
 	_, err = repo.ApplyStagedUsageBilling(ctx, key)
 	require.ErrorContains(t, err, "temporary claim cleanup incomplete")
 	var retryable bool
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT state='pending' AND NOT EXISTS(SELECT 1 FROM usage_billing_dedup)
 		FROM usage_billing_events WHERE request_id=$1 AND api_key_id=$2`, key.RequestID, key.APIKeyID).Scan(&retryable))
 	require.True(t, retryable)
-	_, err = db.ExecContext(ctx, `DROP TRIGGER keep_claim ON usage_billing_dedup; DROP FUNCTION keep_claim()`)
-	require.NoError(t, err)
+	restore()
 	r, err := repo.ApplyStagedUsageBilling(ctx, key)
 	require.NoError(t, err)
 	require.False(t, r.Result.Applied)

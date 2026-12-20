@@ -8551,3 +8551,7 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - SOL 指出外键只保证物理行存在。个人正额持久账单首次登记与退款、删除按用户行锁串行判定，重复登记沿用旧回执。删除先提交时，无扣款凭据的独立事件保留为 `blocked/wallet_missing`；软删保留代理围栏，物理缺行不写悬空外键；缓存费用和绑定一起回滚。旧凭据仍核对指纹。仅保护已登记路径，不把直接结算或未登记在途请求视作有上限的预授权。
 - SOL 追加核对发现单笔归档命中会随 legacy 提交第二条去重记录，PG 复现热表 1、归档 1。单笔和批量现仅释放各自 INSERT 返回的临时 ID，行数不符回滚。隔离库注入删除零行，确认仍可重试；恢复后 1 条归档、0 条热表，代理账单和分润均仅一次。无新迁移，不扫描清理历史记录。回退前停写、排空待扣、核对待核账单及租约。
 - 最终 `go -C backend test -tags integration -p 4 -count=1` 定向 repository 72 个父测试、134 个通过事件、0 跳过（277.449s），覆盖并发退款/冻结/删除、空钱包、团队、代理、回退和重放。`go -C backend test -race -tags unit -count=1` 定向 repository/service 102 个父测试、203 个通过事件、0 跳过，unit 两包和 integration 仓储 vet 退出 0。429 非零写入仍待固定计价与跨节点恢复，不对视频重复冻结；未跑 CI、未发媒体请求。
+
+### 2026-12-20 · D8 · 批量归档清理故障与重试
+- 单笔与批量沿用同一私有库故障夹具。批次混合同指纹归档、异指纹归档和新单，触发器分别使清理返回零行、两行只删一行。均整批回滚，余额 10、热表 0、两条归档指纹未改。恢复后分别为重复、冲突、新单成功，余额 7，重放仍为 7 且只有新单的一条热记录。未改运行时和迁移。
+- 隔离 PG18.1/Redis8.4 `go -C backend test -tags integration -p 4 -count=1 -timeout 6m -v -run '^(TestUsageBillingRepositoryApplyBatch_.*|TestUsageBillingDeliveryArchiveClaimNeverBackChargesHistory)$' ./internal/repository` 6/6，18.288s；integration vet 退出 0，gofmt 无差异。只验证个人扣款去重，不推断 429 非零上限已写入。
