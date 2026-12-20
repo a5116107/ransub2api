@@ -5,6 +5,7 @@ import hashlib
 import itertools
 import json
 import os
+import posixpath
 from pathlib import Path
 import re
 import shutil
@@ -31,7 +32,9 @@ MAX_UPDATE_DOWNLOAD_BYTES = 500 * 1024 * 1024
 MAX_UPDATE_BINARY_BYTES = 500 * 1024 * 1024
 WORKER_FILES = ('bootstrap.py', 'controller.py', 'enroll.py', 'ingress.py', 'node.py', 'schema.py')
 WORKER_BUNDLE_MIN_VERSION = (2, 29, 5)
-LAST_CUSTOM_WITHOUT_WORKERS = (2, 25, 5, 9)
+LEGACY_CUSTOM_MAX = (2, 25, 5, 9)
+IMAGE_NOTICES = ('THIRD_PARTY_NOTICES.md', 'LICENSES/BEpusdt-GPL-3.0.txt')
+RELEASE_FILES = ('deploy/check-v2255-rollback.sql', *IMAGE_NOTICES)
 
 
 def custom_version(tag):
@@ -221,9 +224,7 @@ def collect(args):
     digest = sha256(source)
     if checksums.get(name) != digest:
         raise ValueError('archive does not match the build checksum')
-    if args.goos == 'linux':
-        with tarfile.open(source, 'r:gz') as archive:
-            verify_workers(archive, args.version)
+    verify_archive(source, target, args.version, args.sha)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, output / name)
@@ -234,7 +235,7 @@ def collect(args):
 def verify_workers(archive, version):
     # Custom revisions can ship enrolled workers before the upstream base advances.
     if CUSTOM_STABLE_RE.fullmatch(version):
-        if custom_version('v' + version) <= LAST_CUSTOM_WITHOUT_WORKERS:
+        if custom_version('v' + version) <= LEGACY_CUSTOM_MAX:
             return
     elif tuple(map(int, version.split('-', 1)[0].split('.'))) < WORKER_BUNDLE_MIN_VERSION:
         return
@@ -243,6 +244,64 @@ def verify_workers(archive, version):
         entries = [member for member in members if member.name == 'deploy/lb-controller/' + filename]
         if len(entries) != 1 or not entries[0].isfile() or not 0 < entries[0].size <= 256 * 1024:
             raise ValueError('Linux archive is missing its enrolled worker runtime: ' + filename)
+
+
+def release_source(sha, name):
+    # Verification may be run from a different checkout than the selected tag.
+    if not re.fullmatch(r'[0-9a-f]{40}', sha):
+        raise ValueError('invalid release source commit')
+    return subprocess.check_output(['git', 'cat-file', 'blob', f'{sha}:{name}'])
+
+
+def requires_release_files(version):
+    return bool(CUSTOM_STABLE_RE.fullmatch(version)) and custom_version('v' + version) > LEGACY_CUSTOM_MAX
+
+
+def verify_release_files(archive, version, sha):
+    if not requires_release_files(version):
+        return
+    zipped = isinstance(archive, zipfile.ZipFile)
+    entries = [(entry.filename, entry) for entry in archive.infolist()] if zipped else [
+        (entry.name, entry) for entry in archive.getmembers()]
+    for name in RELEASE_FILES:
+        # A second entry such as ./deploy/... would overwrite the checked file on extraction.
+        matches = [(path, entry) for path, entry in entries
+                   if posixpath.normpath(path.replace('\\', '/')).casefold() == name.casefold()]
+        if len(matches) != 1 or matches[0][0] != name:
+            raise ValueError(f'missing or ambiguous release file: {name}')
+        _, entry = matches[0]
+        if zipped:
+            regular = not entry.is_dir() and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG)
+            size = entry.file_size
+        else:
+            regular, size = entry.isfile(), entry.size
+        if not regular or not 0 < size <= 256 * 1024:
+            raise ValueError(f'invalid release file: {name}')
+        with archive.open(entry) if zipped else archive.extractfile(entry) as source:
+            if source.read().replace(b'\r\n', b'\n') != release_source(sha, name).replace(b'\r\n', b'\n'):
+                raise ValueError(f'release file does not match source commit: {name}')
+
+
+def verify_archive(path, target, version, sha):
+    if path.stat().st_size > MAX_UPDATE_DOWNLOAD_BYTES:
+        raise ValueError(f'archive exceeds online updater download limit: {path.name}')
+    windows = target['goos'] == 'windows'
+    with zipfile.ZipFile(path) if windows else tarfile.open(path, 'r:gz') as archive:
+        if target['goos'] == 'linux':
+            verify_workers(archive, version)
+        if windows:
+            members = [item for item in archive.infolist() if item.filename in ('sub2api.exe', './sub2api.exe')]
+            if len(members) != 1 or members[0].is_dir() or stat.S_ISLNK(members[0].external_attr >> 16):
+                raise ValueError(f'archive must contain one regular sub2api binary: {path.name}')
+            size = members[0].file_size
+        else:
+            members = [item for item in archive.getmembers() if item.name in ('sub2api', './sub2api')]
+            if len(members) != 1 or not members[0].isfile():
+                raise ValueError(f'archive must contain one regular sub2api binary: {path.name}')
+            size = members[0].size
+        if not 0 < size <= MAX_UPDATE_BINARY_BYTES:
+            raise ValueError(f'binary is empty or exceeds online updater binary limit: {path.name}')
+        verify_release_files(archive, version, sha)
 
 
 def verify(args):
@@ -256,25 +315,7 @@ def verify(args):
         if manifest != {'sha': args.sha, 'version': args.version, 'target': target,
                         'archive': name, 'sha256': sha256(directory / name)}:
             raise ValueError(f'build provenance or checksum mismatch: {name}')
-        archive_path = directory / name
-        if archive_path.stat().st_size > MAX_UPDATE_DOWNLOAD_BYTES:
-            raise ValueError(f'archive exceeds online updater download limit: {name}')
-        if target['goos'] == 'windows':
-            with zipfile.ZipFile(archive_path) as archive:
-                members = [item for item in archive.infolist() if item.filename in ('sub2api.exe', './sub2api.exe')]
-                if len(members) != 1 or members[0].is_dir() or stat.S_ISLNK(members[0].external_attr >> 16):
-                    raise ValueError(f'archive must contain one regular sub2api binary: {name}')
-                size = members[0].file_size
-        else:
-            with tarfile.open(archive_path, 'r:gz') as archive:
-                if target['goos'] == 'linux':
-                    verify_workers(archive, args.version)
-                members = [item for item in archive.getmembers() if item.name in ('sub2api', './sub2api')]
-                if len(members) != 1 or not members[0].isfile():
-                    raise ValueError(f'archive must contain one regular sub2api binary: {name}')
-                size = members[0].size
-        if not 0 < size <= MAX_UPDATE_BINARY_BYTES:
-            raise ValueError(f'binary is empty or exceeds online updater binary limit: {name}')
+        verify_archive(directory / name, target, args.version, args.sha)
     if {p.name for p in directory.iterdir()} != expected:
         raise ValueError('missing or unexpected release artifacts')
 
@@ -292,14 +333,19 @@ def contexts(args):
                 raise ValueError('archive must contain one regular sub2api binary')
             with archive.extractfile(members[0]) as source, (dest / 'sub2api').open('wb') as output:
                 shutil.copyfileobj(source, output)
+            for name in IMAGE_NOTICES:
+                path = dest / name
+                path.parent.mkdir(exist_ok=True)
+                if requires_release_files(args.version):
+                    with archive.extractfile(name) as source:
+                        path.write_bytes(source.read())
+                else:
+                    shutil.copy2(name, path)
         (dest / 'sub2api').chmod(0o755)
         shutil.copy2('Dockerfile.goreleaser', dest / 'Dockerfile')
         (dest / 'deploy').mkdir(exist_ok=True)
         shutil.copy2('deploy/docker-entrypoint.sh', dest / 'deploy/docker-entrypoint.sh')
         shutil.copytree('backend/resources', dest / 'backend/resources', dirs_exist_ok=True)
-        shutil.copy2('THIRD_PARTY_NOTICES.md', dest / 'THIRD_PARTY_NOTICES.md')
-        (dest / 'LICENSES').mkdir(exist_ok=True)
-        shutil.copy2('LICENSES/BEpusdt-GPL-3.0.txt', dest / 'LICENSES/BEpusdt-GPL-3.0.txt')
 
 
 def local_build(args):
@@ -321,7 +367,7 @@ def local_build(args):
     # The package build alias may include test hooks; release runners only build.
     subprocess.run([pnpm, 'exec', 'vue-tsc', '-b'], cwd='frontend', check=True)
     date = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    files = subprocess.check_output(['git', 'ls-files', 'LICENSE*', 'README*', 'deploy', 'backend/resources'], text=True, encoding='utf-8').splitlines()
+    files = subprocess.check_output(['git', 'ls-files', 'LICENSE*', 'README*', 'THIRD_PARTY_NOTICES.md', 'deploy', 'backend/resources'], text=True, encoding='utf-8').splitlines()
     # Never embed an accumulated development dist or depend on deleting its files.
     # Go's build-only overlay hides old assets and maps only this Vite invocation's output.
     with tempfile.TemporaryDirectory(prefix='frontend-', dir=output) as work:

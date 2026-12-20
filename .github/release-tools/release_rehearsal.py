@@ -658,7 +658,11 @@ class Rehearsal:
 
     def rollback_blockers(self):
         check = Path(__file__).resolve().parents[2] / 'deploy' / 'check-v2255-rollback.sql'
-        reasons = json.loads(self.sql(check.read_text(encoding='utf-8')))
+        sql = check.read_text(encoding='utf-8')
+        digest = hashlib.sha256(sql.encode()).hexdigest()
+        require(self.result.setdefault('rollback_sql_sha256', digest) == digest,
+                'rollback SQL changed during rehearsal')
+        reasons = json.loads(self.sql(sql))
         require(isinstance(reasons, list) and all(isinstance(r, str) for r in reasons),
                 'unexpected rollback check result')
         return reasons
@@ -667,6 +671,31 @@ class Rehearsal:
         blockers = self.rollback_blockers()
         self.result['rollback_blockers'] = blockers
         require(not blockers, 'unsafe legacy rollback: ' + ', '.join(blockers))
+
+    def exercise_cache_rollback(self, user, key, account, group):
+        # No worker may see a synthetic intent. This runs only in the stopped, disposable database.
+        self.require_drained()
+        public_id = 'r3-' + self.run_id
+        insert = f"""INSERT INTO gemini_cached_contents(public_id,user_id,api_key_id,account_id,group_id,
+            upstream_name,model,upstream_model,expire_time,mutation_token,mutation_lease_until)
+            VALUES('{public_id}',{user},{key},{account},{group},'cachedContents/{public_id}','fixture',
+                   'models/fixture',now()+interval '1 hour','r3-patch',now()+interval '1 minute')"""
+        def update(token, change):
+            return f"""UPDATE gemini_cached_contents SET {change}
+                WHERE public_id='{public_id}' AND mutation_token='{token}' AND deleted_at IS NULL"""
+
+        for stage, query in (
+            ('patch', insert),
+            ('stale delete', update('r3-patch', "mutation_token='delete:r3',mutation_lease_until=now()-interval '1 minute'")),
+            ('expired delete', update('delete:r3', "expire_time=now()-interval '1 minute'")),
+        ):
+            require(self.sql(query + ' RETURNING true') == 't', 'missing cache fixture: ' + stage)
+            require(self.rollback_blockers() == ['gemini_cache_mutations'], stage + ' did not block rollback')
+        retire = update('delete:r3', 'deleted_at=now(),mutation_token=NULL,mutation_lease_until=NULL')
+        require(self.sql(retire + ' RETURNING true') == 't', 'failed to retire cache fixture')
+        self.require_drained()
+        self.result['gemini_cache_rollback'] = dict(patch_blocked=True, stale_delete_blocked=True,
+                                                    expired_delete_blocked=True, drained=True)
 
     def video_snapshot(self):
         # Read only the two synthetic records. Preserve exact PostgreSQL decimal and timestamp values.
@@ -1443,7 +1472,9 @@ class Rehearsal:
         video = '423_video_precharges.sql' in after and '423_video_precharges.sql' not in before
         if video:
             terminal_records = self.exercise_video_rollback(user_id, key_id, account, group_id)
-        elif legacy_funding or app_rollback:
+        if '429_ransub_personal_transfer_bounds.sql' in after:
+            self.exercise_cache_rollback(user_id, key_id, account, group_id)
+        elif not video and (legacy_funding or app_rollback):
             self.require_drained()
         token = self.start_app(self.baseline, 'rollback')
         verify_historical_bill('rollback', token)

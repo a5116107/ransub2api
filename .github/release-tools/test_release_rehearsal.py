@@ -644,6 +644,29 @@ class ReleaseRehearsalTest(unittest.TestCase):
                 run.api('POST', '/fixture')
         self.assertNotIn('synthetic-issued', json.dumps(run.result))
 
+    def test_cache_rollback_requires_each_interlock_and_a_drained_finish(self):
+        blocked = ['gemini_cache_mutations']
+        for index in range(5):
+            checks = [[], blocked, blocked, blocked, []]
+            checks[index] = [] if checks[index] else blocked
+            run = rehearsal.Rehearsal(self.args)
+            with self.subTest(index=index), patch.object(run, 'rollback_blockers', side_effect=checks), \
+                    patch.object(run, 'sql', return_value='t'):
+                with self.assertRaisesRegex(RuntimeError, 'rollback'):
+                    run.exercise_cache_rollback(1, 2, 3, 4)
+                self.assertNotIn('gemini_cache_rollback', run.result)
+
+    def test_cache_rollback_rejects_lost_fixture_before_legacy_restart(self):
+        for index in range(4):
+            writes = ['t'] * 4
+            writes[index] = ''
+            run = rehearsal.Rehearsal(self.args)
+            with self.subTest(index=index), patch.object(run, 'sql', side_effect=writes), \
+                    patch.object(run, 'rollback_blockers', side_effect=[[]] + [['gemini_cache_mutations']] * 3):
+                with self.assertRaisesRegex(RuntimeError, 'cache fixture'):
+                    run.exercise_cache_rollback(1, 2, 3, 4)
+                self.assertNotIn('gemini_cache_rollback', run.result)
+
     def test_video_history_needs_all_three_blockers_and_a_drained_finish(self):
         blocked = ['video_precharges']
         for missing in range(5):
@@ -735,6 +758,15 @@ class ReleaseRehearsalTest(unittest.TestCase):
             with self.subTest(outcome=outcome), patch.object(run, 'sql', return_value=outcome):
                 with self.assertRaisesRegex(RuntimeError, 'retired application binding'):
                     run.verify_retired_app((1, 2, 3, 4, 5))
+
+    def test_rollback_check_cannot_change_between_probes(self):
+        run = rehearsal.Rehearsal(self.args)
+        with patch.object(run, 'sql', return_value='[]') as sql, \
+                patch.object(Path, 'read_text', side_effect=['SELECT 1;', 'SELECT 2;']):
+            run.require_drained()
+            with self.assertRaisesRegex(RuntimeError, 'rollback SQL changed'):
+                run.require_drained()
+            sql.assert_called_once_with('SELECT 1;')
 
     def test_legacy_rollback_requires_an_empty_read_only_check(self):
         run = rehearsal.Rehearsal(self.args)

@@ -12,6 +12,8 @@ Manual tag builds require the tagged commit's `backend/cmd/server/VERSION` to ma
 
 Linux archives require all six regular, nonempty `deploy/lb-controller` worker scripts for custom releases newer than `2.25.5-ransub.9` and standard releases from `2.29.5`. Custom revisions are compared numerically even when the committed VERSION still uses an older upstream base. Collection, verification, image preparation and local publication enforce this rule, including duplicate, linked and oversized-file rejection. Earlier archives, including `2.25.5-ransub.9`, remain accepted for rollback. Worker release metadata and migration catalogs come exclusively from `a5116107/ransub2api`, using its `ransub2api-<commit>` source archive root. Stable `X.Y.Z` and `X.Y.Z-ransub.N` versions compare numerically; worker/schema downgrades remain blocked. Enrollment reuses root-approved site inventories or an explicit `SUB2API_LB_SITE`; it does not create a new site or enable mixed-version traffic.
 
+For custom stable releases newer than `2.25.5-ransub.9`, keep the selected Git commit available during collection and verification. Every target must carry a single regular, nonempty `deploy/check-v2255-rollback.sql`, `THIRD_PARTY_NOTICES.md` and `LICENSES/BEpusdt-GPL-3.0.txt` matching that commit (LF/CRLF accepted). Image preparation copies both licensing files from the verified archive, not a possibly different checkout. A recomputed archive checksum is not a substitute. Rebuild a rejected candidate from the correct commit; leave published rollback packages intact. Run the **new** rollback check before starting a legacy binary.
+
 The matching server provides `-check-migrations` for read-only schema/history checks and `-migrate-only` to apply pending migrations and exit. These commands read the existing `CONFIG_FILE`/`DATA_DIR` and `DATABASE_*` settings without starting HTTP, Redis, background workers or administrator/JWT seeders. `database.migration_mode=validate` (or `DATABASE_MIGRATION_MODE=validate`) prevents followers from applying migrations or entering setup on normal startup; run the explicit migration command once before starting them. This setting constrains schema migration, not all application writes. Keep the published migration SQL and verify full application rollback separately; a schema check alone does not establish billing-queue or mixed-version compatibility.
 
 ## Validate without publication
@@ -108,6 +110,11 @@ retain the binding history for late usage and investigate any unbound records.
 `gemini_cache_mutations` blocks rollback for pending cache updates or deletes,
 even after lease expiry. Drain them on the compatible version before stopping
 workers. Run the check again with writes stopped.
+For candidates with the custom 429 migration, the stopped-writer rehearsal
+checks a synthetic PATCH and a stale DELETE before and after cache expiry.
+Only the isolated fixture is retired, and only with its expected token.
+Match `rollback_sql_sha256` (LF-normalized) to the verified candidate archive;
+`gemini_cache_rollback` covers the local interlock, not upstream recovery.
 For candidates with application consent enabled, add `--app-rollback` to
 `--overlap-requests`. This uses a group that has already served the fixture's
 text model. The historical bill alone supplies no proof of availability.
