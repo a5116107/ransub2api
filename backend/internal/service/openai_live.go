@@ -1152,7 +1152,7 @@ func (s *OpenAIGatewayService) finalizeLiveCall(record *LiveCallRecord, upstream
 		billingType = BillingTypeSubscription
 	}
 	// TODO(billing): Live 会话目前不计费：TotalCost/ActualCost 恒为 0，完全绕过
-	// recordUsageCore/applyUsageBilling，余额模式下极低余额也能反复开启最长
+	// RecordUsage/applyUsageBilling，余额模式下极低余额也能反复开启最长
 	// liveMaxSessionDuration 的会话。若确认按时长计费，应在此接入计费管道；
 	// 若确认有意免费，删除本注释即可（零值行为由
 	// TestFinalizeLiveCallIsIdempotentAndWritesZeroUsage 锁定）。

@@ -876,6 +876,75 @@ func TestUsageFundingCacheDebitRecovery(t *testing.T) {
 	}
 }
 
+func TestUsageFundingCachePinnedExtensionRecovery(t *testing.T) {
+	ctx := t.Context()
+	repo, seed, _, client := durableBillingFixture(t)
+	db := repo.db
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	group := mustCreateGroup(t, client, &service.Group{Name: "cache-pinned", Platform: service.PlatformGemini, RateMultiplier: 1})
+	user := &service.User{ID: seed.UserID, Balance: 100}
+	key := &service.APIKey{ID: seed.APIKeyID, UserID: user.ID, User: user, GroupID: &group.ID, Group: group}
+	_, err := db.ExecContext(ctx, `UPDATE api_keys SET group_id=$1 WHERE id=$2`, group.ID, key.ID)
+	require.NoError(t, err)
+	svc := service.NewGatewayService(nil, nil, NewUsageLogRepository(client, db), repo, NewUserRepository(client, db), nil, nil, nil, cfg, nil, nil,
+		service.NewBillingService(cfg, nil), nil, nil, nil, nil, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	cacheRepo := NewGeminiCachedContentRepository(db)
+	cache := service.NewGeminiCachedContentService(cacheRepo, nil, cfg)
+	baseline := time.Now().UTC().Truncate(time.Microsecond).Add(time.Hour)
+	record := &service.GeminiCachedContent{PublicID: "pinned", UserID: user.ID, APIKeyID: key.ID, AccountID: seed.AccountID, GroupID: group.ID,
+		UpstreamName: "cachedContents/example", Model: "gemini-2.5-pro", UpstreamModel: "models/gemini-2.5-pro", TotalTokenCount: 1_000_000, ExpireTime: baseline}
+	require.NoError(t, cacheRepo.Create(ctx, record))
+	in := &service.RecordUsageInput{Result: &service.ForwardResult{Model: record.Model}, User: user, APIKey: key,
+		Account: &service.Account{ID: seed.AccountID, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey}}
+	require.NoError(t, svc.PinCacheExtensionPrice(ctx, in, record, baseline.Add(time.Hour)))
+	quote, err := svc.QuoteUsageCost(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, 4.5, quote)
+	id := in.Result.RequestID
+	mutation, err := cache.BeginMutation(ctx, record)
+	require.NoError(t, err)
+	group.RateMultiplier = 3
+	w := &service.GeminiCacheWrite{Record: record, Mutation: mutation, ExpireTime: baseline.Add(30 * time.Minute)}
+	// Neither omitting the bill nor retaining the original full-hour charge is valid.
+	require.ErrorIs(t, cache.PersistUsage(ctx, svc, w, nil), service.ErrUsageBillingRequestConflict)
+	require.ErrorIs(t, cache.PersistUsage(ctx, svc, w, in), service.ErrUsageBillingRequestConflict)
+	require.False(t, w.Staged())
+	var events int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM usage_billing_events WHERE api_key_id=$1`, key.ID).Scan(&events))
+	require.Zero(t, events)
+	saved, err := cacheRepo.GetForOwner(ctx, key.ID, record.PublicID)
+	require.NoError(t, err)
+	require.True(t, baseline.Equal(saved.ExpireTime))
+
+	in.Result.CacheStorageTokenHours = w.ExtensionTokenHours()
+	_, err = db.Exec(`ALTER TABLE usage_logs ADD CONSTRAINT reject_pinned CHECK(false) NOT VALID`)
+	require.NoError(t, err)
+	require.NoError(t, cache.PersistUsage(ctx, svc, w, in))
+	require.True(t, w.Staged())
+	_, err = db.Exec(`ALTER TABLE usage_logs DROP CONSTRAINT reject_pinned`)
+	require.NoError(t, err)
+	saved, err = cacheRepo.GetForOwner(ctx, key.ID, record.PublicID)
+	require.NoError(t, err)
+	require.True(t, w.ExpireTime.Equal(saved.ExpireTime))
+	spendable, err := newAPIKeyRepositoryWithSQL(client, db).ReadPersonalFundingBalance(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, 97.75, spendable)
+	for _, first := range []bool{true, false} {
+		out, err := repo.ApplyStagedUsageBilling(ctx, service.UsageBillingEventKey{RequestID: id, APIKeyID: key.ID})
+		require.NoError(t, err)
+		require.Equal(t, first, out.Result.Applied)
+		require.True(t, out.Settled)
+		require.Equal(t, 2.25, out.Event.Command.BalanceCost)
+		require.Equal(t, 1.0, out.Event.Usage.RateMultiplier)
+	}
+	var correct bool
+	require.NoError(t, db.QueryRow(`SELECT balance=97.75 AND
+		(SELECT COUNT(*) FROM usage_logs WHERE api_key_id=$1 AND request_id=$2 AND actual_cost=2.25)=1 AND
+		(SELECT COUNT(*) FROM usage_billing_quotes WHERE api_key_id=$1 AND wallet_debit=2.25)=1
+		FROM users WHERE id=$3`, key.ID, id, user.ID).Scan(&correct))
+	require.True(t, correct)
+}
+
 // TestUsageFundingGatewayToLedger exercises the quote and store boundaries with
 // admitted snapshots, without forwarding to a model or enabling team admission.
 func TestUsageFundingGatewayToLedger(t *testing.T) {

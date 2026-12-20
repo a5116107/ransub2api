@@ -1,9 +1,104 @@
 package service
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"time"
 )
+
+// Only the actual extension may decrease after admission. Never retain a price
+// card, a mutable Group or the original request body in the quote.
+type cacheExtensionQuote struct {
+	requestID, payloadHash, model, upstreamModel, quotaPlatform string
+	cacheID, tokens                                             int64
+	baseline, limit                                             time.Time
+	userID, keyID, groupID, accountID, subscriptionID           int64
+	subscriptionBill                                            bool
+	leaseID                                                     string
+	sale                                                        *AgentBillingSnapshot
+	channel                                                     ChannelUsageFields
+	billingModel                                                string
+	pricingAt                                                   time.Time
+	unitPrice, multiplier, maxTokenHours                        float64
+}
+
+func (q *cacheExtensionQuote) matches(in *RecordUsageInput, key *APIKey) bool {
+	r := in.Result
+	if sub := in.Subscription; sub != nil && (sub.ID <= 0 || sub.UserID != q.userID || sub.GroupID != q.groupID) {
+		return false
+	}
+	return key != nil && key.TeamID == nil && key.Group != nil && in.User != nil && in.Account != nil && r != nil &&
+		key.User != nil && key.User.ID == q.userID && q.quotaPlatform == in.QuotaPlatform &&
+		q.userID == in.User.ID && q.userID == key.UserID && q.keyID == key.ID && q.accountID == in.Account.ID &&
+		q.groupID == valueOrZero(key.GroupID) && q.groupID == key.Group.ID && q.leaseID == key.FundingLeaseID &&
+		q.subscriptionID == valueOrZero(optionalSubscriptionID(in.Subscription)) &&
+		q.subscriptionBill == (in.Subscription != nil && key.Group.IsSubscriptionType()) && q.sale.Equal(key.AgentPricing) &&
+		q.requestID == r.RequestID && q.payloadHash == in.RequestPayloadHash && q.channel == in.ChannelUsageFields &&
+		q.model == r.Model && q.upstreamModel == r.UpstreamModel && q.pricingAt.Equal(in.PricingAt) &&
+		isCacheStorageOnlyResult(r) && r.Usage == (ClaudeUsage{}) && !r.ProbePenaltyEligible && r.ProbePenalty == nil &&
+		r.CacheStorageTokenHours <= q.maxTokenHours
+}
+
+func (q *cacheExtensionQuote) cost(hours float64) *CostBreakdown {
+	return addCacheStorageCost(nil, hours, q.unitPrice, q.multiplier)
+}
+
+// PinCacheExtensionPrice fixes one PATCH's identity and raw pricing before
+// reservation. QuoteUsageCost and RecordUsage then price the actual duration.
+func (s *GatewayService) PinCacheExtensionPrice(ctx context.Context, in *RecordUsageInput, record *GeminiCachedContent, limit time.Time) error {
+	if in == nil || in.APIKey == nil || in.User == nil || in.Account == nil || in.Result == nil || in.cacheExtension != nil ||
+		record == nil || record.ID <= 0 || !geminiCachedContentPublicIDPattern.MatchString(record.PublicID) ||
+		record.UserID <= 0 || record.GroupID <= 0 || record.APIKeyID <= 0 || record.AccountID <= 0 ||
+		strings.TrimSpace(record.Model) == "" || record.ExpireTime.IsZero() || !limit.After(record.ExpireTime) {
+		return ErrUsageBillingRequestConflict
+	}
+	key := in.APIKey
+	if key.TeamID != nil {
+		return ErrTeamFundingUnavailable // ReserveFixedCharge does not support team wallets.
+	}
+	ctx, err := usageFundingContext(ctx, key, in.User, in.Subscription, s.cfg)
+	if err != nil {
+		return err
+	}
+	if key.Group == nil || in.Result.RequestID != "" || in.Result.CacheStorageTokenHours != 0 {
+		return ErrUsageBillingRequestConflict
+	}
+	q := &cacheExtensionQuote{
+		requestID: GeminiCachedContentPatchUsageRequestID(record.PublicID), payloadHash: in.RequestPayloadHash, quotaPlatform: in.QuotaPlatform,
+		cacheID: record.ID, tokens: record.TotalTokenCount, baseline: record.ExpireTime, limit: limit,
+		model: record.Model, upstreamModel: record.billingUpstreamModel(), channel: record.ChannelUsage,
+		userID: record.UserID, keyID: record.APIKeyID, groupID: record.GroupID, accountID: record.AccountID,
+		subscriptionID: valueOrZero(optionalSubscriptionID(in.Subscription)), subscriptionBill: in.Subscription != nil && key.Group.IsSubscriptionType(),
+		leaseID: key.FundingLeaseID, pricingAt: in.PricingAt,
+		maxTokenHours: GeminiCachedContentStorageTokenHours(record.TotalTokenCount, limit.Sub(record.ExpireTime)),
+	}
+	if key.AgentPricing != nil {
+		terms := *key.AgentPricing
+		terms.SubsiteID = cloneInt64Ptr(terms.SubsiteID)
+		q.sale = &terms
+	}
+	// Do not publish a partially prepared request if admission fails.
+	candidate, result := *in, *in.Result
+	result.RequestID, result.CacheStorageTokenHours = q.requestID, q.maxTokenHours
+	candidate.Result = &result
+	if len(q.requestID) > 64 || !q.matches(&candidate, key) {
+		return ErrUsageBillingRequestConflict
+	}
+	ctx = withModelBillingConfig(withUsagePricingPlatform(ctx, key, in.Account), s.settingService)
+	q.billingModel = s.recordUsageBillingModel(ctx, key, &result, q.channel)
+	q.unitPrice = s.cacheStoragePrice(&result, q.billingModel)
+	if q.unitPrice <= 0 {
+		return ErrModelPricingUnavailable
+	}
+	q.multiplier, _, q.pricingAt = s.recordUsageMultipliers(ctx, key, in.User, in.PricingAt, in.Account)
+	cost := q.cost(q.maxTokenHours)
+	if !validUsageFundingAmount(cost.TotalCost) || !validUsageFundingAmount(cost.ActualCost) {
+		return ErrUsageBillingRequestConflict
+	}
+	in.PricingAt, in.Result, in.cacheExtension = q.pricingAt, &result, q
+	return nil
+}
 
 // Gemini 显式上下文缓存存储的内置官方单价（USD / token / 小时，Standard 档）。
 // 存储价与上下文长度无关（≤200K 与 >200K 同价）；Priority 档的更高存储价不在此列。

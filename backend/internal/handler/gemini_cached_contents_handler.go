@@ -303,20 +303,16 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 		// 缓存 token 数在上游创建后才确定：按确定金额校验余额 / 额度并预留，不足时删除上游缓存，
 		// 只收取已发生的缓存 token 输入费。
 		tokens := upstream.TotalTokenCount
-		storageTokenHours := service.GeminiCachedContentStorageTokenHours(tokens, ttl)
-		chargeDone, err := h.reserveGeminiCachedContentCharge(c, &service.RecordUsageInput{
-			Result: &service.ForwardResult{
-				Model: modelName, UpstreamModel: mappedModel,
-				Usage: service.ClaudeUsage{InputTokens: int(tokens)}, CacheStorageTokenHours: storageTokenHours,
-				UpstreamPriceMultiplier: service.VertexUpstreamPriceMultiplier(account, mappedModel, ""),
-			},
-			Account: account, APIKey: apiKey, User: apiKey.User, Subscription: subscription, PricingAt: pricingAt, ChannelUsageFields: usageFields,
-		}, inflightRelease)
+		usage := h.geminiCachedContentUsage(c, apiKey, account, subscription, pricingAt, &service.ForwardResult{
+			RequestID: service.GeminiCachedContentCreateUsageRequestID(publicID), Model: modelName, UpstreamModel: mappedModel,
+			Usage: service.ClaudeUsage{InputTokens: int(tokens)}, CacheStorageTokenHours: service.GeminiCachedContentStorageTokenHours(tokens, ttl),
+		}, usageFields, body)
+		chargeDone, err := h.reserveGeminiCachedContentCharge(c, usage, inflightRelease)
 		if err != nil {
 			reqLog.Info("gemini.cached_content.storage_charge_rejected", zap.Error(err))
 			h.cleanupGeminiCachedContentUpstream(reqLog, account, upstream.Name, routeFingerprint)
-			_ = h.submitGeminiCachedContentUsage(c, apiKey, account, subscription, pricingAt,
-				service.GeminiCachedContentCreateUsageRequestID(publicID), modelName, mappedModel, int(tokens), 0, usageFields, body, nil)
+			usage.Result.CacheStorageTokenHours = 0
+			_ = h.submitGeminiCachedContentUsage(c, usage, nil)
 			writeGeminiCachedContentBillingError(c, err)
 			return
 		}
@@ -338,8 +334,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 			ExpireTime:       expireTime,
 			ChannelUsage:     usageFields,
 		}
-		err = h.submitGeminiCachedContentUsage(c, apiKey, account, subscription, pricingAt,
-			service.GeminiCachedContentCreateUsageRequestID(publicID), modelName, mappedModel, int(tokens), storageTokenHours, usageFields, body, &service.GeminiCacheWrite{Record: record})
+		err = h.submitGeminiCachedContentUsage(c, usage, &service.GeminiCacheWrite{Record: record})
 		if err != nil {
 			reqLog.Error("gemini.cached_content.save_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			// A duplicate may already own this upstream resource. Do not
@@ -496,17 +491,18 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 	subscription, _ := middleware.GetSubscriptionFromContext(c)
 	// 预留和结算共用同一上限，租约等待和上游耗时不得增加收费时长。
 	expiryLimit := now.Add(ttl).Truncate(time.Microsecond)
-	if extension := expiryLimit.Sub(record.ExpireTime); extension > 0 {
-		usage := &service.RecordUsageInput{
-			Result: &service.ForwardResult{
-				Model: record.Model, UpstreamModel: record.UpstreamModelID(),
-				CacheStorageTokenHours: service.GeminiCachedContentStorageTokenHours(record.TotalTokenCount, extension),
-			},
-			Account: account, APIKey: apiKey, User: apiKey.User, Subscription: subscription, PricingAt: pricingAt,
-			ChannelUsageFields: record.ChannelUsage,
-		}
-		if !h.gatewayService.CacheStoragePriced(c.Request.Context(), usage) {
+	var usage *service.RecordUsageInput
+	if expiryLimit.After(record.ExpireTime) {
+		usage = h.geminiCachedContentUsage(c, apiKey, account, subscription, pricingAt, &service.ForwardResult{
+			Model: record.Model, UpstreamModel: record.UpstreamModelID(),
+		}, record.ChannelUsage, body)
+		err := h.gatewayService.PinCacheExtensionPrice(c.Request.Context(), usage, record, expiryLimit)
+		if errors.Is(err, service.ErrModelPricingUnavailable) {
 			googlePlatformError(c, http.StatusBadRequest, fmt.Sprintf("Explicit context caching is not available for model %s: storage pricing is not configured", record.Model))
+			return
+		}
+		if err != nil {
+			writeGeminiCachedContentBillingError(c, err)
 			return
 		}
 		if !h.checkGeminiCachedContentBilling(c, reqLog, apiKey, subscription) {
@@ -570,12 +566,16 @@ func (h *GatewayHandler) GeminiCachedContentsPatch(c *gin.Context) {
 		googleError(c, http.StatusBadGateway, "Upstream request failed")
 		return
 	}
-	expireTime := service.ClampGeminiCachedContentExpire(upstream.ExpireTime, expiryLimit).Truncate(time.Microsecond)
+	write := &service.GeminiCacheWrite{Record: record, Mutation: mutation,
+		ExpireTime: service.ClampGeminiCachedContentExpire(upstream.ExpireTime, expiryLimit).Truncate(time.Microsecond)}
 	// Charge only the actual extension relative to the persisted baseline.
-	hours := service.GeminiCachedContentStorageTokenHours(record.TotalTokenCount, expireTime.Sub(mutation.Baseline()))
-	err = h.submitGeminiCachedContentUsage(c, apiKey, account, subscription, pricingAt,
-		service.GeminiCachedContentPatchUsageRequestID(record.PublicID), record.Model, record.UpstreamModelID(), 0, hours, record.ChannelUsage, body,
-		&service.GeminiCacheWrite{Record: record, Mutation: mutation, ExpireTime: expireTime})
+	if usage != nil {
+		usage.Result.CacheStorageTokenHours = write.ExtensionTokenHours()
+		if usage.Result.CacheStorageTokenHours == 0 {
+			usage = nil
+		}
+	}
+	err = h.submitGeminiCachedContentUsage(c, usage, write)
 	if err != nil {
 		reqLog.Error("gemini.cached_content.commit_mutation_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		if errors.Is(err, service.ErrGeminiCachedContentMutationConflict) {
@@ -738,64 +738,43 @@ func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, r
 	return wrapReleaseOnDone(c.Request.Context(), release), true
 }
 
-// submitGeminiCachedContentUsage 记录缓存创建 / 延长的计费：inputTokens 按输入价计，storageTokenHours 按计费模型的存储单价计；
-// requestID 是带固定前缀的费用行标识（见 GeminiCachedContentUsageRequestIDPrefix），落库时不被请求 id 覆盖。
-func (h *GatewayHandler) submitGeminiCachedContentUsage(
+// Prepare one usage input for reservation and settlement. Retain only the payload hash.
+func (h *GatewayHandler) geminiCachedContentUsage(
 	c *gin.Context,
 	apiKey *service.APIKey,
 	account *service.Account,
 	subscription *service.UserSubscription,
 	pricingAt time.Time,
-	requestID string,
-	model string,
-	upstreamModel string,
-	inputTokens int,
-	storageTokenHours float64,
+	result *service.ForwardResult,
 	usageFields service.ChannelUsageFields,
 	payload []byte,
-	write *service.GeminiCacheWrite,
-) error {
-	priceMultiplier := service.VertexUpstreamPriceMultiplier(account, upstreamModel, "")
-	if upstreamModel == model {
-		upstreamModel = ""
+) *service.RecordUsageInput {
+	result.UpstreamPriceMultiplier = service.VertexUpstreamPriceMultiplier(account, result.UpstreamModel, "")
+	if result.UpstreamModel == result.Model {
+		result.UpstreamModel = ""
 	}
-	result := &service.ForwardResult{
-		RequestID:               requestID,
-		Model:                   model,
-		UpstreamModel:           upstreamModel,
-		Usage:                   service.ClaudeUsage{InputTokens: inputTokens},
-		CacheStorageTokenHours:  storageTokenHours,
-		UpstreamPriceMultiplier: priceMultiplier,
-	}
-	inboundEndpoint := GetInboundEndpoint(c)
-	upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
-	userAgent := c.GetHeader("User-Agent")
-	clientIP := ip.GetClientIP(c)
-	requestPayloadHash := service.HashUsageRequestPayload(payload)
-	quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
-	input := &service.RecordUsageInput{
+	return &service.RecordUsageInput{
 		Result:             result,
 		APIKey:             apiKey,
 		User:               apiKey.User,
 		Account:            account,
 		Subscription:       subscription,
 		PricingAt:          pricingAt,
-		InboundEndpoint:    inboundEndpoint,
-		UpstreamEndpoint:   upstreamEndpoint,
-		UserAgent:          userAgent,
-		IPAddress:          clientIP,
-		RequestPayloadHash: requestPayloadHash,
+		InboundEndpoint:    GetInboundEndpoint(c),
+		UpstreamEndpoint:   GetUpstreamEndpoint(c, account.Platform),
+		UserAgent:          c.GetHeader("User-Agent"),
+		IPAddress:          ip.GetClientIP(c),
+		RequestPayloadHash: service.HashUsageRequestPayload(payload),
 		APIKeyService:      h.apiKeyService,
-		QuotaPlatform:      quotaPlatform,
+		QuotaPlatform:      service.QuotaPlatform(c.Request.Context(), apiKey),
 		ChannelUsageFields: usageFields,
 	}
-	bill := inputTokens > 0 || storageTokenHours > 0
+}
+
+func (h *GatewayHandler) submitGeminiCachedContentUsage(c *gin.Context, input *service.RecordUsageInput, write *service.GeminiCacheWrite) error {
 	if write != nil {
 		ctx, cancel := geminiCachedContentPersistContext(c)
 		defer cancel()
-		if !bill {
-			input = nil
-		}
 		if err := h.geminiCachedContentService.PersistUsage(ctx, h.gatewayService, write, input); err != nil {
 			return err
 		}
@@ -803,16 +782,16 @@ func (h *GatewayHandler) submitGeminiCachedContentUsage(
 			return nil
 		}
 	}
-	if !bill {
+	if input == nil {
 		return nil
 	}
 	h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 		if err := h.gatewayService.RecordUsage(ctx, input); err != nil {
 			logger.L().With(
 				zap.String("component", "handler.gemini_v1beta.cached_contents"),
-				zap.Int64("api_key_id", apiKey.ID),
-				zap.Int64("account_id", account.ID),
-				zap.String("request_id", result.RequestID),
+				zap.Int64("api_key_id", input.APIKey.ID),
+				zap.Int64("account_id", input.Account.ID),
+				zap.String("request_id", input.Result.RequestID),
 			).Error("gemini.cached_content.record_usage_failed", zap.Error(err))
 		}
 	})

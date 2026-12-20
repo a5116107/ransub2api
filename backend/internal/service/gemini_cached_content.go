@@ -122,6 +122,13 @@ func (c *GeminiCachedContent) UpstreamModelID() string {
 	return model
 }
 
+func (c *GeminiCachedContent) billingUpstreamModel() string {
+	if model := c.UpstreamModelID(); model != c.Model {
+		return model
+	}
+	return ""
+}
+
 // GeminiCachedContentRepository 持久化显式缓存绑定。所有读取都过滤已软删除的记录。
 type GeminiCachedContentRepository interface {
 	Create(ctx context.Context, record *GeminiCachedContent) error
@@ -769,11 +776,6 @@ type GeminiCachedContentMutation struct {
 	token    string
 }
 
-// Baseline 返回修改前的到期时间：提交前它始终是库中的到期时间。
-func (m *GeminiCachedContentMutation) Baseline() time.Time {
-	return m.baseline
-}
-
 // BeginMutation 登记修改 record 有效期的意图并取得租约。同一缓存有进行中的修改，或库中到期时间已不是
 // record.ExpireTime 时返回 ErrGeminiCachedContentMutationConflict；租约已过期的遗留意图先回滚恢复再登记。
 func (s *GeminiCachedContentService) BeginMutation(ctx context.Context, record *GeminiCachedContent) (*GeminiCachedContentMutation, error) {
@@ -811,6 +813,14 @@ type GeminiCacheWrite struct {
 	staged     bool
 }
 
+// ExtensionTokenHours bills only the increase over the locked database expiry.
+func (w *GeminiCacheWrite) ExtensionTokenHours() float64 {
+	if w.Mutation == nil {
+		return 0
+	}
+	return GeminiCachedContentStorageTokenHours(w.Record.TotalTokenCount, w.ExpireTime.Sub(w.Mutation.baseline))
+}
+
 func (w *GeminiCacheWrite) Apply(ctx context.Context, repo GeminiCachedContentRepository) error {
 	if w.Mutation == nil {
 		return repo.Create(ctx, w.Record)
@@ -824,10 +834,11 @@ func (w *GeminiCacheWrite) Apply(ctx context.Context, repo GeminiCachedContentRe
 // PersistUsage returns a persistence error only before a confirmed journal
 // commit. A later settlement failure belongs to the existing recovery worker.
 func (s *GeminiCachedContentService) PersistUsage(ctx context.Context, gateway *GatewayService, w *GeminiCacheWrite, input *RecordUsageInput) error {
-	if w == nil || w.Record == nil || w.staged {
+	if w == nil || w.Record == nil || w.staged || (input == nil && w.Mutation != nil && w.ExpireTime.After(w.Mutation.baseline)) {
 		return ErrUsageBillingRequestConflict
 	}
-	if input != nil && gateway.DurableUsageBillingEnabled() && (gateway.cfg == nil || gateway.cfg.RunMode != config.RunModeSimple) {
+	durable := input != nil && gateway.DurableUsageBillingEnabled() && (gateway.cfg == nil || gateway.cfg.RunMode != config.RunModeSimple)
+	if durable || (input != nil && input.cacheExtension != nil) {
 		r := w.Record
 		if input.User == nil || input.APIKey == nil || input.Account == nil || input.Result == nil ||
 			input.User.ID != r.UserID || input.APIKey.UserID != r.UserID || input.APIKey.ID != r.APIKeyID ||
@@ -842,6 +853,16 @@ func (s *GeminiCachedContentService) PersistUsage(ctx context.Context, gateway *
 		} else if prefix := GeminiCachedContentUsageRequestIDPrefix + "patch:" + r.PublicID + ":"; !strings.HasPrefix(id, prefix) || len(id) == len(prefix) {
 			return ErrUsageBillingRequestConflict
 		}
+		if q := input.cacheExtension; q != nil {
+			if !q.matches(input, input.APIKey) || w.Mutation == nil || w.Mutation.record != r || q.cacheID != r.ID ||
+				q.model != r.Model || q.upstreamModel != r.billingUpstreamModel() || q.channel != r.ChannelUsage ||
+				q.tokens != r.TotalTokenCount || !q.baseline.Equal(w.Mutation.baseline) || !q.baseline.Equal(r.ExpireTime) ||
+				w.ExpireTime.After(q.limit) || input.Result.CacheStorageTokenHours != w.ExtensionTokenHours() {
+				return ErrUsageBillingRequestConflict
+			}
+		}
+	}
+	if durable {
 		err := gateway.RecordUsage(context.WithValue(ctx, geminiCacheWriteKey{}, w), input)
 		if !w.staged {
 			if err == nil {

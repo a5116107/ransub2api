@@ -210,6 +210,7 @@ type UsageTokens struct {
 
 // CostBreakdown 费用明细
 type CostBreakdown struct {
+	cacheStorageCost          float64                   // Explicit storage already included in TotalCost, before the customer multiplier.
 	customerCacheCosts        []CustomerCacheCostDetail // Display-only evidence from this exact calculation.
 	modelBillingMultiplier    float64                   // Customer-only model surcharge; zero means 1x.
 	InputCost                 float64                   // 文本输入费用（不含图片输入，图片输入单独记入 ImageInputCost）

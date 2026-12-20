@@ -641,6 +641,47 @@ func TestGeminiCachedContentsPatch_StorageStopsAtAdmittedExpiry(t *testing.T) {
 	}
 }
 
+func TestGeminiCachedContentsPatch_RateChangeDuringExtension(t *testing.T) {
+	env := newCachedBillingEnv(t, 500, 900)
+	cache := &cachedBillingReservationCache{balance: 500}
+	enableCachedBillingReservations(t, env, cache)
+	synctest.Test(t, func(t *testing.T) {
+		env.seed(time.Now().Add(time.Hour))
+		env.upstream.beforePatch = func(attempt int) {
+			cache.mu.Lock()
+			var reserved float64
+			for _, amount := range cache.reserved["user:3"] {
+				reserved += amount
+			}
+			cache.mu.Unlock()
+			if attempt == 1 {
+				require.Equal(t, 4.5, reserved)
+				env.group.RateMultiplier = 3
+			} else {
+				require.Equal(t, 6.75, reserved)
+			}
+		}
+		// The upstream grants only half of the first hour. A second, independent
+		// extension to the original target must use the new price for the rest.
+		env.upstream.patchBody = fmt.Sprintf(`{"expireTime":%q}`, time.Now().Add(90*time.Minute).Format(time.RFC3339Nano))
+		for i := range 2 {
+			rec := env.patchTTL("abc", "7200s")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			synctest.Wait()
+			require.Len(t, env.usage.totals(), i+1)
+			env.upstream.patchBody = `{}`
+		}
+		require.Equal(t, []float64{2.25, 2.25}, env.usage.totals())
+		first, second := env.usage.logs[0], env.usage.logs[1]
+		require.Equal(t, 2.25, first.ActualCost)
+		require.Equal(t, 1.0, first.RateMultiplier)
+		require.Equal(t, 6.75, second.ActualCost)
+		require.Equal(t, 3.0, second.RateMultiplier)
+		require.Regexp(t, `^gcache:patch:abc:[a-z0-9]{8}$`, first.RequestID)
+		require.NotEqual(t, first.RequestID, second.RequestID)
+	})
+}
+
 func (e *cachedBillingEnv) patchTTL(id, ttl string) *httptest.ResponseRecorder {
 	return e.serve(http.MethodPatch, "/v1beta/cachedContents/"+id+"?updateMask=ttl", fmt.Sprintf(`{"ttl":%q}`, ttl),
 		gin.Params{{Key: "cacheID", Value: id}}, e.h.GeminiCachedContentsPatch)

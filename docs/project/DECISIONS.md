@@ -8561,3 +8561,8 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - 应用 `4955063d2885224dff704d94e4e598ea62835e55`，Linux amd64 SHA256 `5d4ff4de4c5bf14c786a312d759ed05a273d7b0d4e916bb8fdec143b88ac4d09`。首次默认 PG17/Redis7 且截止偏移 8 小时的结果不作验收。使用 `.9`、PG18.1/Redis8.4、固定截止 `2026-12-14T12:46:19Z` 复验：标准 520→559、混合 524→563，旧摘要、回退读写、复升、双候选、应用及公告回退、管理重启、未发出预扣退款通过；8 窗 7/7，个人微秒四组 0/1/0，升级/回退/复升/重启/退款后均 47/46/46。补丁后含探针回收各 17/17，容器及网络余 0。无媒体请求或 CI，非正式包、生产副本或混版放流证据。
 - `H:/Root/DevCache/evidence/sub2api-r3-wallet-{standard,mixed}-4955063d2-20261220-pinned.json` SHA256 依次 `d7b5ab401d6029b98f8a2f2ea4c0d1a40c4cbc507374adc260d1d7b2b048effc`、`bd0fc530a78c4d3deff2a096d39a5e14a45ee7fc00ce8398f4291961b74ce0e5`。宿主策略拒删：`H:/Root/DevCache/tmp/ransub-r3-wallet-4955063d2/sub2api` 167461024 字节及同级 `sub2api-r3-wallet-4955063d2-{standard,mixed,rehearse}` 三空目录，使用进程 0，待宿主回收。
 - `production` 为集成线祖先，跟踪 `23f92920f` 和官方 `26749ffea` 均不是。PR19 应标为选择性移植 `requires_integration`，仅刷新机器维护区，独立审批 0、所有者外写协作者 0。待所有者安排独审合并及按实际来源复验。hk2 登记 SOCKS5 只读核验 SSH banner EOF，无新生产数据或变更，待恢复及独立存储。
+
+### 2026-12-20 · D8 / U7–10 · 显式缓存正延期计价与结算
+- 调倍率 1→3 曾使准入 4.5 结算 13.5、半小时 2.25 结算 6.75。PATCH 现于上游前固定独立请求号、原始单价、综合倍率、计价时刻、归属、基线及上限，按实际延长量重算后舍入。独立再延期使用新价。复用一份用量输入及存储成本，移除重复输入结构、复制和旧基线读取。SOL 复核确认报价与缓存写入交叉校验缺口已修复，无新增阻断。
+- 保留原验收，新增调价、删价、代理、订阅、舍入及错配回归。`go -C backend test -race -p 4 -count=1 -tags unit` 定向 handler/service 通过（4.245s/6.180s），首笔半小时扣 2.25、独立补齐扣 6.75。隔离 PG18.1/Redis8.4 `go -C backend test -tags integration -p 4 -count=1 -timeout 8m` 定向 repository 生命周期、HTTP重放、原扣款恢复和锁价恢复 4/4（248.105s）。无账单或时长不符拒写；用量写失败后可用 97.75，恢复和重放只扣一次，倍率 1。两组 vet 退出 0；无 CI 或媒体请求。
+- 无迁移；回退先停止延期并排空修改租约及待结算事件，旧版不保证途中锁价。尚未启用 429 非零预留，仍需证明修改与预留原子绑定、超时接管、跨节点及 Redis/库不重占；视频原冻结不叠加。

@@ -57,7 +57,8 @@ type RecordUsageInput struct {
 	APIKeyService      APIKeyQuotaUpdater // 可选：用于更新API Key配额
 	QuotaPlatform      string             // user×platform 配额计量平台：handler 在请求 ctx 内经 QuotaPlatform() 算定后传入（后扣运行在 worker 池 background ctx 上，取不到 ForcePlatform）
 
-	ChannelUsageFields // 渠道映射信息（由 handler 在 Forward 前解析）
+	ChannelUsageFields                      // 渠道映射信息（由 handler 在 Forward 前解析）
+	cacheExtension     *cacheExtensionQuote // Only set by PinCacheExtensionPrice, never shared across requests.
 }
 
 // APIKeyQuotaUpdater defines the interface for updating API Key quota and rate limit usage
@@ -775,48 +776,6 @@ func recordDurableUsageTiming(ctx context.Context, repo UsageLogRepository, usag
 	}
 }
 
-// RecordUsage 记录使用量并扣费（或更新订阅用量）
-func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInput) error {
-	return s.recordUsageCore(ctx, &recordUsageCoreInput{
-		Result:             input.Result,
-		APIKey:             input.APIKey,
-		User:               input.User,
-		Account:            input.Account,
-		Subscription:       input.Subscription,
-		PricingAt:          input.PricingAt,
-		InboundEndpoint:    input.InboundEndpoint,
-		UpstreamEndpoint:   input.UpstreamEndpoint,
-		UserAgent:          input.UserAgent,
-		IPAddress:          input.IPAddress,
-		SessionID:          input.SessionID,
-		RequestPayloadHash: input.RequestPayloadHash,
-		ForceCacheBilling:  input.ForceCacheBilling,
-		APIKeyService:      input.APIKeyService,
-		QuotaPlatform:      input.QuotaPlatform,
-		ChannelUsageFields: input.ChannelUsageFields,
-	})
-}
-
-// recordUsageCoreInput 是 recordUsageCore 的公共输入字段，从两种输入结构体中提取。
-type recordUsageCoreInput struct {
-	Result             *ForwardResult
-	APIKey             *APIKey
-	User               *User
-	Account            *Account
-	Subscription       *UserSubscription
-	PricingAt          time.Time
-	InboundEndpoint    string
-	UpstreamEndpoint   string
-	UserAgent          string
-	IPAddress          string
-	SessionID          string
-	RequestPayloadHash string
-	ForceCacheBilling  bool
-	APIKeyService      APIKeyQuotaUpdater
-	QuotaPlatform      string
-	ChannelUsageFields
-}
-
 // responseModelBillingCostEpsilon 吸收两次成本计算之间的浮点末位误差，
 // 避免同价模型因浮点误差被判成"更贵"而白白放弃采纳。
 const responseModelBillingCostEpsilon = 1e-12
@@ -934,7 +893,11 @@ func (s *GatewayService) prepareClaudeBillingUsage(ctx context.Context, result *
 	return cacheTTLOverridden
 }
 
-func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsageCoreInput) error {
+// RecordUsage 记录使用量并扣费（或更新订阅用量）。
+func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInput) error {
+	if input == nil {
+		return ErrUsageBillingRequestConflict
+	}
 	result := input.Result
 	apiKey, err := bindTeamUsageFunding(ctx, input.APIKey)
 	if err != nil {
@@ -948,20 +911,27 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		return err
 	}
 	ctx = withUsagePricingPlatform(ctx, apiKey, account)
-	ApplyForwardImageBillingResolution(result)
-	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
-
-	cacheTTLOverridden := s.prepareClaudeBillingUsage(ctx, result, account, input.ForceCacheBilling)
-
-	// 获取费率倍数（优先级：用户专属 > 分组默认 > 系统默认）
-	// Keep candidate fallback, response-model selection and Free Fast on one policy snapshot.
-	ctx = withModelBillingConfig(ctx, s.settingService)
-	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, apiKey, user, input.PricingAt, account)
-
-	// Share model-source/composite/fallback policy with quotation and cost
-	// previews instead of maintaining a second billing selection here.
-	billingModel := s.recordUsageBillingModel(ctx, apiKey, result, input.ChannelUsageFields)
-	cacheStorageCost := s.cacheStorageCost(result, billingModel)
+	var cacheTTLOverridden bool
+	var cost *CostBreakdown
+	var multiplier, imageMultiplier float64
+	var pricingAt time.Time
+	var billingModel string
+	if q := input.cacheExtension; q != nil {
+		if !q.matches(input, apiKey) {
+			return ErrUsageBillingRequestConflict
+		}
+		billingModel, multiplier, pricingAt = q.billingModel, q.multiplier, q.pricingAt
+		cost = q.cost(result.CacheStorageTokenHours)
+	} else {
+		ApplyForwardImageBillingResolution(result)
+		logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
+		cacheTTLOverridden = s.prepareClaudeBillingUsage(ctx, result, account, input.ForceCacheBilling)
+		// Keep candidate fallback, response-model selection and Free Fast on one policy snapshot.
+		ctx = withModelBillingConfig(ctx, s.settingService)
+		multiplier, imageMultiplier, pricingAt = s.recordUsageMultipliers(ctx, apiKey, user, input.PricingAt, account)
+		billingModel = s.recordUsageBillingModel(ctx, apiKey, result, input.ChannelUsageFields)
+		cost = s.calculateRecordUsageCost(ctx, result, apiKey, billingModel, multiplier, imageMultiplier, pricingAt)
+	}
 
 	// 确定 RequestedModel（渠道映射前的原始模型）
 	requestedModel := result.Model
@@ -969,8 +939,6 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		requestedModel = input.OriginalModel
 	}
 
-	// 计算费用
-	cost := s.calculateRecordUsageCost(ctx, result, apiKey, billingModel, multiplier, imageMultiplier, pricingAt)
 	// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
 	// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedResponseModelPricing
 	// + responseModelBillingAdoptable。任一条件不满足都静默回落基线，即开启本模式前的
@@ -1043,10 +1011,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
 			result.Usage.compactionBillingTotals(),
-			cost.TotalCost-cacheStorageCost, pricingAt,
+			cost.TotalCost-cost.cacheStorageCost, pricingAt,
 			accountStatsLongContextPricingEnabled(nil), result.upstreamPriceFactor(), result.Usage.compactionBillingSteps()...,
 		)
-		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
+		addCacheStorageToAccountStatsCost(usageLog, cost.cacheStorageCost)
 	}
 
 	captureGatewayProcurementCost(usageLog, account)
@@ -1166,12 +1134,15 @@ func (s *GatewayService) cacheStoragePrice(result *ForwardResult, billingModel s
 	return 0
 }
 
-// cacheStorageCost 返回 result 的显式缓存存储费（USD，倍率前）。
-func (s *GatewayService) cacheStorageCost(result *ForwardResult, billingModel string) float64 {
-	if result.CacheStorageTokenHours <= 0 {
-		return 0
+// Keep the pre-multiplier charge for account statistics; never look the price up again.
+func addCacheStorageCost(cost *CostBreakdown, hours, unitPrice, multiplier float64) *CostBreakdown {
+	if cost == nil {
+		cost = &CostBreakdown{}
 	}
-	return result.CacheStorageTokenHours * s.cacheStoragePrice(result, billingModel)
+	cost.cacheStorageCost = hours * unitPrice
+	cost.TotalCost += cost.cacheStorageCost
+	cost.ActualCost += cost.cacheStorageCost * multiplier
+	return cost
 }
 
 // isCacheStorageOnlyResult 判断 result 是否只有显式缓存存储费（延长有效期）：不含 token 用量，不算一次模型请求。
@@ -1190,7 +1161,9 @@ func (s *GatewayService) CacheStoragePriced(ctx context.Context, input *RecordUs
 
 // QuoteUsageCost 按与 RecordUsage 相同的倍率、计费模型与定价计算 input.Result 的应付金额（倍率后 USD），不记录也不扣费。
 func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageInput) (float64, error) {
-	ctx = withModelBillingConfig(ctx, s.settingService)
+	if input == nil || input.APIKey == nil || input.Result == nil {
+		return 0, ErrUsageBillingRequestConflict
+	}
 	user := input.User
 	if user == nil {
 		user = input.APIKey.User
@@ -1199,24 +1172,34 @@ func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageI
 	if err != nil {
 		return 0, err
 	}
-	ctx = withUsagePricingPlatform(ctx, input.APIKey, input.Account)
+	if q := input.cacheExtension; q != nil {
+		if !q.matches(input, input.APIKey) {
+			return 0, ErrUsageBillingRequestConflict
+		}
+		return quotedUsageAmount(input.APIKey, q.cost(input.Result.CacheStorageTokenHours))
+	}
+	ctx = withUsagePricingPlatform(withModelBillingConfig(ctx, s.settingService), input.APIKey, input.Account)
 	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, input.APIKey, user, input.PricingAt, input.Account)
 	billingModel := s.recordUsageBillingModel(ctx, input.APIKey, input.Result, input.ChannelUsageFields)
 	quoted := input.Result
-	if quoted != nil && quoted.Usage.compaction != nil {
+	if quoted.Usage.compaction != nil {
 		copyResult := *quoted
 		s.prepareClaudeBillingUsage(ctx, &copyResult, input.Account, input.ForceCacheBilling)
 		quoted = &copyResult
 	}
 	cost := s.calculateRecordUsageCost(ctx, quoted, input.APIKey, billingModel, multiplier, imageMultiplier, pricingAt)
+	return quotedUsageAmount(input.APIKey, cost)
+}
+
+func quotedUsageAmount(key *APIKey, cost *CostBreakdown) (float64, error) {
 	if cost == nil {
 		return 0, ErrServiceUnavailable
 	}
-	if terms := input.APIKey.AgentPricing; terms != nil {
+	if terms := key.AgentPricing; terms != nil {
 		priced, err := terms.WithBaseCost(cost.ActualCost)
 		return priced.CustomerCost, err
 	}
-	if input.APIKey.hasUsageFunding() && !validUsageFundingAmount(cost.ActualCost) {
+	if key.hasUsageFunding() && !validUsageFundingAmount(cost.ActualCost) {
 		return 0, ErrUsageBillingRequestConflict
 	}
 	return QuantizeUsageBillingAmount(cost.ActualCost), nil
@@ -1314,12 +1297,10 @@ func (s *GatewayService) calculateRecordUsageCost(
 		}
 	}
 	// 显式缓存存储费同为叠加 surcharge，与 token 费用使用同一计费模型与倍率。
-	if storageCost := s.cacheStorageCost(result, billingModel); storageCost > 0 {
-		if tokenCost == nil {
-			tokenCost = &CostBreakdown{}
+	if result.CacheStorageTokenHours > 0 {
+		if price := s.cacheStoragePrice(result, billingModel); price > 0 {
+			return addCacheStorageCost(tokenCost, result.CacheStorageTokenHours, price, multiplier)
 		}
-		tokenCost.TotalCost += storageCost
-		tokenCost.ActualCost += storageCost * multiplier
 	}
 	return tokenCost
 }
@@ -1554,7 +1535,7 @@ func (s *GatewayService) calculateTokenCost(
 // buildRecordUsageLog 构建使用日志并设置计费模式。
 func (s *GatewayService) buildRecordUsageLog(
 	ctx context.Context,
-	input *recordUsageCoreInput,
+	input *RecordUsageInput,
 	result *ForwardResult,
 	apiKey *APIKey,
 	user *User,
