@@ -105,7 +105,9 @@ fixture's own disposable Key is soft-deleted. The check must return `[]` after
 shutdown. The check reports `app_keys` for every non-deleted `app:` record,
 including disabled ones. Retire managed bindings on a compatible version,
 retain the binding history for late usage and investigate any unbound records.
-Run the check again with writes stopped.
+`gemini_cache_mutations` blocks rollback for pending cache updates or deletes,
+even after lease expiry. Drain them on the compatible version before stopping
+workers. Run the check again with writes stopped.
 For candidates with application consent enabled, add `--app-rollback` to
 `--overlap-requests`. This uses a group that has already served the fixture's
 text model. The historical bill alone supplies no proof of availability.

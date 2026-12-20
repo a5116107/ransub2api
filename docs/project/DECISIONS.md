@@ -8572,3 +8572,7 @@ Windows Redis 3.0.504 首轮出现 encrypted_agent_recovery_store_unavailable 40
 - DELETE 原来不持有 PATCH 租约，两种顺序都能并发发送。现在复用原列与获取路径，删除令牌带 `delete:`，旧无前缀令牌仍为 PATCH。接管保留类型，旧持有者不得写回；删除不退款、不计延期费。仅确证缓存不存在的 400/403/404 可按当前令牌清理，普通 404 不删；未发出或明确拒绝释放，传输未知或 5xx 保留。接管删除只重试 DELETE，线路失配保留，持续失败按最长 TTL 和宽限回收。移除无条件软删、重复租约及恢复路径。无迁移；回退前须停止修改、排空租约和待结算事件。
 - 修复前 PATCH 503 意图丢失、DELETE 持续 502 超界未回收、删除可进入延期写回，定向反例转绿。`go test -race -vet=off -tags unit` 缓存三包 254 个通过事件（含父子项；PG 用例在集成集另验）；`go vet -tags 'unit integration' ./internal/handler ./internal/service ./internal/repository` 退出 0。SOL 最终静态复核未发现新增阻断，不代替 GitHub 独审。
 - `go test -vet=off -tags 'unit integration' ./internal/repository` 缓存定向 7 个顶层通过（56.621s，隔离 PG18.1/Redis8.4）。真实路由配回环上游，双向冲突 409 且仅发一次；延期一笔扣 4.5、余额 95.5，删除零扣余额 100，均无预留残留。上游已删、本地约束失败时 500，租约内 409、接管后 403，仅两次 DELETE、零 PATCH、零账单。未运行 CI 或媒体请求。供应商迟到 PATCH 不受本地令牌约束，D8 待外部实证。
+
+### 2026-12-20 · D8.34 / R3 · 停写后检查缓存待恢复意图
+- `bd6f90500` 已推集成线。核对 `.9` 的接管会覆盖令牌类型，存活期足够时将未完成删除误作 PATCH。实库红测：待恢复 PATCH 预期 `gemini_cache_mutations`，旧只读 SQL 实际返回 `[]`。原位扩展 `deploy/check-v2255-rollback.sql`，按未软删且仍有令牌阻止回退，不按时间放行，不手工清理生产数据。旧包未含此检查，回退须先用新版检查脚本。
+- `go -C backend test -tags 'unit integration' ./internal/repository` 定向完整迁移、应用退役、预扣与待恢复缓存四项通过（23.746s）；进一步拆开仅租约过期和缓存也已过期后，`TestRollbackCheckGeminiCacheMutations` 重跑通过（24.446s）。PATCH 提交、DELETE 接管及完成后只读检查符合预期。`go vet`、gofmt、`python -B -m unittest discover -s .github/release-tools -p 'test_release*.py'` 144 项及 Ruff 通过。SOL 独立静态复核未发现阻断。登记 SOCKS5 只读连接在 SSH banner 阶段 EOF，生产观察未刷新。

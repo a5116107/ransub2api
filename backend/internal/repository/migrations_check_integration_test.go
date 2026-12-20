@@ -275,6 +275,46 @@ func rollbackCheck(t *testing.T, db *sql.DB) func(string) {
 	}
 }
 
+func TestRollbackCheckGeminiCacheMutations(t *testing.T) {
+	ctx := t.Context()
+	db := newMigrationCheckDatabase(t)
+	require.NoError(t, ApplyMigrations(ctx, db))
+	assertBlockers := rollbackCheck(t, db)
+	repo := NewGeminiCachedContentRepository(db)
+	record := &service.GeminiCachedContent{
+		PublicID: "rollback", UserID: 1, APIKeyID: 2, GroupID: 3, AccountID: 4,
+		UpstreamName: "cachedContents/rollback", Model: "fixture", UpstreamModel: "models/fixture",
+		ExpireTime: time.Now().UTC().Truncate(time.Microsecond).Add(time.Hour),
+	}
+	require.NoError(t, repo.Create(ctx, record))
+	assertBlockers(`[]`)
+	const blocked = `["gemini_cache_mutations"]`
+	acquired, err := repo.BeginMutation(ctx, record.ID, record.ExpireTime, "patch", time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	assertBlockers(blocked)
+	require.NoError(t, repo.CommitMutation(ctx, record.ID, "patch", record.ExpireTime))
+	assertBlockers(`[]`)
+
+	// A stale lease is ready for recovery, not safe for legacy takeover.
+	acquired, err = repo.BeginMutation(ctx, record.ID, record.ExpireTime, "delete:first", time.Minute)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	assertBlockers(blocked)
+	_, err = db.ExecContext(ctx, `UPDATE gemini_cached_contents SET mutation_lease_until=now()-interval '1 minute' WHERE id=$1`, record.ID)
+	require.NoError(t, err)
+	assertBlockers(blocked)
+	_, err = db.ExecContext(ctx, `UPDATE gemini_cached_contents SET expire_time=now()-interval '1 second' WHERE id=$1`, record.ID)
+	require.NoError(t, err)
+	assertBlockers(blocked)
+	_, claimed, err := repo.TakeOverStaleMutation(ctx, record.ID, "second", time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, "delete:second", claimed)
+	assertBlockers(blocked)
+	require.NoError(t, repo.DeleteMutation(ctx, record.ID, claimed))
+	assertBlockers(`[]`)
+}
+
 // The integration branch already recorded 424-428 when 422 and 423 arrived.
 func TestMigrationSidebarAndVideoBackfill(t *testing.T) {
 	db := newMigrationCheckDatabase(t)

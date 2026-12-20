@@ -16,6 +16,9 @@ FROM (VALUES
     ('personal_frozen', EXISTS (SELECT 1 FROM users WHERE frozen_balance <> 0)),
     ('team_leases', EXISTS (SELECT 1 FROM team_request_leases)),
     ('personal_leases', EXISTS (SELECT 1 FROM personal_transfer_leases)),
+    -- A stale DELETE is still pending. Legacy workers recover every mutation as a PATCH.
+    ('gemini_cache_mutations', EXISTS (SELECT 1 FROM gemini_cached_contents
+        WHERE mutation_token IS NOT NULL AND deleted_at IS NULL)),
     ('billing_events', EXISTS (SELECT 1 FROM usage_billing_events WHERE state NOT IN ('complete','legacy'))),
     ('settlements', EXISTS (SELECT 1 FROM billing_balance_settlements)),
     ('pending_balance', EXISTS (SELECT 1 FROM billing_balance_pending WHERE event_count <> 0 OR amount_usd <> 0)),
