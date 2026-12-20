@@ -1,15 +1,19 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
-12-15：20/28，生产 .9。原窗 4919 条归账号，全账号尝试超 10s。继续压缩筛选后的明细计算，待验七段、管理流程和供货组。
+任务：12-21 D7 上游经营与账号联动；20/28，8进行中。
+授权：本次仅规划文档，不改业务或生产。
+验证命令：git diff --check
+验证结果：通过；§12.2/13.4 为提案。
+验证来源：dab52f50e，生产 .9 见 DECISIONS。
+下一步：获实施授权后 U01 纳入未托管产品；R3 优化尝试明细。
+尝试：1
+阻塞：无
 <!-- resume:end -->
 ## 目标与入口
-倍率内多供应商调度；保护质量/缓存与上游同步。
-- [唯一设计与任务定义](monitor-driven-scheduling-design.md)
-- [追加式决策与验证历史](DECISIONS.md)
-- 原28项20done/8进行中；现金价延期。
-## 任务进度
+[方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
+固定售价、多源调度、质量与缓存；现金价延期。
+## 任务进度（原28项，子项与R3不另计）
 | 任务 | 状态 | 已验证范围 / 剩余验收 |
 | --- | --- | --- |
 | D1 | done | 配置/倍率口径/共享Key和补丁边界已记录 |
@@ -44,7 +48,7 @@ P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 | D6.2.5/E1/E1.1 | done | 同scope供给/跨产品分页/原产品复核；API/PG/Redis/UI过 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
-| D7 | in_progress | 资格/auto/供给分页部分已验；DTO隔离过；全scope/启用组合待验 |
+| D7 | in_progress | 资格/auto/分页/隔离部分已验；全范围/组合待验；U01–U20仅规划 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |
 | D7.4-C2.1/C2.2 | done | 五门/工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |
@@ -53,7 +57,7 @@ P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 | D7.4-C1.3 | done | 九门资格/PG/API/UI与期限恢复已验；非auto |
 | D7.4-C2.5 | done | 原子确认/回滚/Redis/HTTP/UI双平台已验；非auto |
 | D7.4-C2.6–C2.9 | done | 来源auto、分页、回退；v5期限/队列推进已验 |
-| D7.4-E2 | partial | 12-15 04:45 +08 近24h用量1158，3账号/1销售组，上游请求号、供应商站点/组和费用均0 |
+| D7.4-E2 | partial | 12-21观察：三张来源表空；7天未见供应商费用，实际组待核 |
 | D7.4-A2 | in_progress | 固定组选路/组内切号/目录已验。供应商实证与产品消费待验 |
 | D7.4-F0 | done | hk2 12/10：.3、6容器健康、HTTP200、来源表=0；详DECISIONS |
 | D7.4-F1 | done | 配置线路非独立备用；PG/Redis/HTTP/前端合同已验 |
@@ -80,16 +84,15 @@ P0/12-9：公网200/单结算；余额SQL503+上游错；steal待云商。
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算已验，证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
 | R2.cleanup | done | 12/10远端可用13.30GB(12.39GiB)，6容器健康；详DECISIONS |
-| R3 | in_progress | .9 已上线，原窗缓存5.38s/尝试超时，滚动1.22s/4.80s（SQL）。两窗需7/7，公网管理流程与来源7桶待核 |
-## 工作区与验证约定
-- 唯一树 workspaces/ransub2api，production 跟踪自有 origin，禁推上游。
-## 父项剩余：映射/成本、全scope、其他协议、联合验收与生产（设计12.1.85）
+| R3 | in_progress | .9 已上线，原窗4919条缓存5.38s/尝试超10s，滚动1.22s/4.80s（SQL）。两窗需7/7，公网管理流程与来源7桶待核 |
+
+- 单工作树 production 跟踪自有 origin，禁推上游；余项见 §12.1.85/13.4。
 ## 外部等待与清理
+- 12-9 公网200/单结算；余额SQL503+上游错，CPU待云商。
 - D2/D4/A2待真实组/模型/Fast、响应价及工具费。运营需核准来源，供应商需提供可对账记录。
 - D9旧长流/520待客户端/Cloudflare请求关联；499与上游reset已分开。
-- D3身份/插件待补。已核协议，公网登录流程待验。线上CPU争用待云商复核。
+- D3身份/插件待补。已核协议，公网登录流程待验。
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
-- Windows符号链接待宿主开放；Linux已过。
-- d93/gemini-codex 421MB拒删；路径详DECISIONS，宿主释放。
+- Windows符号链接待宿主开放（Linux过）；d93/gemini-codex 421MB待宿主释放，见DECISIONS。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
 - 历史临时集成EXE待宿主释放，详DECISIONS。
