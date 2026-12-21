@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
 	"github.com/stretchr/testify/require"
@@ -293,7 +294,76 @@ func TestProcurementSourceMappingInventoryEvidenceAtScale(t *testing.T) {
 	require.Equal(t, "gemini", filtered.Items[0].Platform)
 	require.Equal(t, "unverified", filtered.Items[0].Evidence.Selection.Status)
 	require.Empty(t, filtered.Items[0].Evidence.Models.Entries)
+	sitesStarted := time.Now()
+	seen := map[int64]bool{}
+	for p := 1; p <= 5; p++ {
+		result, err := repo.ListProcurementSourceMappings(t.Context(), "evidence-scale", "", p, 20, 0, service.ProcurementSiteView{})
+		require.NoError(t, err)
+		require.EqualValues(t, 100, result.Total)
+		require.Equal(t, 200, result.Inventory.Rows)
+		require.Zero(t, result.Inventory.Problems)
+		require.Len(t, result.Inventory.Sites, 20)
+		require.Empty(t, result.Items)
+		for _, site := range result.Inventory.Sites {
+			require.False(t, seen[site.ID])
+			seen[site.ID] = true
+			require.ElementsMatch(t, []string{"gemini", "openai"}, site.Platforms)
+			require.Equal(t, 2, site.Groups)
+			require.Equal(t, 2, site.Pending)
+		}
+	}
+	require.Len(t, seen, 100)
+	t.Logf("100 sites / 200 registrations: five distinct site pages and cross-page totals in %s", time.Since(sitesStarted))
+	for _, ctx := range []context.Context{service.WithObserverScope(t.Context(), []int64{1}), adminaccess.WithPrincipal(t.Context(), &adminaccess.Principal{})} {
+		_, err = repo.ListProcurementSourceMappings(ctx, "", "", 1, 20, 0, service.ProcurementSiteView{})
+		require.ErrorIs(t, err, service.ErrObserverScope)
+	}
 	require.NoError(t, db.QueryRow(digest).Scan(&after))
 	require.Equal(t, before, after, "registry evidence reads must not touch accounts or renew quotation TTLs")
 	t.Logf("100 sites / 200 explicit routes, two 100-row pages and vendor/search read: %s", time.Since(start))
+}
+
+func TestProcurementSourceMappingSiteRoutesAndLimit(t *testing.T) {
+	db, _ := UpstreamChannelsTestDatabase(t)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
+	local, primary := seedProcurementSourceMappingRoute(t, db, "site-primary", "openai")
+	second, child := seedProcurementSourceMappingRoute(t, db, "site-child", "openai")
+	var proxy int64
+	require.NoError(t, db.QueryRow(`INSERT INTO proxies(name,protocol,host,port) VALUES('site-test','http','127.0.0.1',9981) RETURNING id`).Scan(&proxy))
+	_, err := db.Exec(`UPDATE accounts SET proxy_id=$1 WHERE id=$2`, proxy, primary)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE accounts SET parent_account_id=$1,quota_dimension='spark' WHERE id=$2`, primary, child)
+	require.NoError(t, err)
+	var siteID int64
+	for group, account := range map[int64]int64{local: primary, second: child} {
+		item, err := repo.CreateProcurementSourceMapping(t.Context(), domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: "route-limit", SiteName: "Site", Platform: "openai", ExternalGroupID: fmt.Sprint(account), LocalGroupID: group, AccountID: account, Confirm: true})
+		require.NoError(t, err)
+		siteID = item.SourceSiteID
+	}
+	view := service.ProcurementSiteView{SiteID: siteID, SitePage: 1}
+	read := func(want string, problems int) {
+		t.Helper()
+		page, err := repo.ListProcurementSourceMappings(t.Context(), "route-limit", "", 1, 20, 0, view)
+		require.NoError(t, err)
+		require.Equal(t, problems, page.Inventory.Problems)
+		require.Len(t, page.Items, 2)
+		for _, item := range page.Items {
+			require.Equal(t, want, item.RouteIdentity)
+		}
+	}
+	read("current", 0)
+	_, err = db.Exec(`UPDATE proxies SET port=9982 WHERE id=$1`, proxy)
+	require.NoError(t, err)
+	read("changed", 2)
+	_, err = db.Exec(`UPDATE proxies SET deleted_at=now() WHERE id=$1`, proxy)
+	require.NoError(t, err)
+	read("unknown", 2)
+	_, err = db.Exec(`INSERT INTO procurement_supplier_groups(site_id,platform,external_group_id,local_group_id) SELECT $1,'openai','empty-'||n,$2 FROM generate_series(1,9999) n`, siteID, local)
+	require.NoError(t, err)
+	_, err = repo.ListProcurementSourceMappings(t.Context(), "route-limit", "", 1, 20, 0, view)
+	require.ErrorIs(t, err, service.ErrProcurementInventoryTooLarge)
+	page, err := repo.ListProcurementSourceMappings(t.Context(), "empty-", "", 1, 20, 0, view)
+	require.NoError(t, err)
+	require.Equal(t, 9999, page.Inventory.Problems)
+	require.Len(t, page.Items, 20)
 }

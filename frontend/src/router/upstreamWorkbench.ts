@@ -34,7 +34,7 @@ export function useAccountJourney() {
   const history = router?.options.history
   const owner = inject(journeyOwner, () => undefined)
   function remember(position: { product?: number; account?: number; page?: number; cause?: string; search?: string;
-    source?: number; platform?: string; problems?: boolean; plan?: number; detail?: string }) {
+    source?: number; site?: number; sitePage?: number; platform?: string; problems?: boolean; plan?: number; detail?: string }) {
     // Save only short display filters, not arbitrary text, URLs or pasted credentials.
     const { search, ...fields } = position
     const safeSearch = search && /^[\p{L}\p{N} #.·_-]{1,60}$/u.test(search) && !/(?:sk-|bearer|[a-z0-9_-]{24})/i.test(search) ? search : ''

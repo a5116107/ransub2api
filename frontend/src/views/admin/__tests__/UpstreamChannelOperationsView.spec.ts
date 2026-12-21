@@ -465,6 +465,14 @@ describe('per-attempt output diagnostics', () => {
   expect(w.get('[data-testid="attempt-output-max_gap"]').text()).toContain('2 2 50.0%')
   w.unmount()
  })
+ it('uses saved balances only on the daily sites tab and keeps the original provider tools available',async()=>{
+  const w=await render()
+  await w.get('[data-testid="workbench-tab-inventory"]').trigger('click');await flushPromises()
+  expect(w.get('[data-testid="supplier-provider-panel"]').attributes('passive')).toBe('true')
+  expect((w.get('[data-testid="provider-settings"]').element as HTMLDetailsElement).open).toBe(false)
+  expect((w.get('[data-testid="source-inventory"]').element as HTMLDetailsElement).open).toBe(true)
+  w.unmount()
+ })
  it('provides workbench perspective tabs and plain-language executive KPI cards without losing full-pipeline default visibility',async()=>{
   const w=await render()
   expect(w.findAll('[data-testid="supplier-provider-panel"]')).toHaveLength(1)

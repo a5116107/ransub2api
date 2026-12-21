@@ -559,3 +559,80 @@ func TestProcurementSourceMappingHTTPPersistCASPrivacyAndRecovery(t *testing.T) 
 	_, err = assertions.Type[service.ProcurementSourceMappingRepository](t, repo).ListProcurementSourceMappings(service.WithObserverScope(t.Context(), []int64{group}), "", "", 1, 20, 0)
 	require.ErrorIs(t, err, service.ErrObserverScope)
 }
+
+func TestProcurementSourceMappingHTTPSitePages(t *testing.T) {
+	db, _ := repository.UpstreamChannelsTestDatabase(t)
+	repo := repository.NewChannelRepository(db)
+	h := admin.NewChannelHandler(service.NewChannelService(repo, nil, nil, nil, nil), nil, nil)
+	router := gin.New()
+	router.GET("/maps", h.ProcurementSourceMappings)
+	read := func(query string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/maps?"+query, nil))
+		require.Equal(t, status, w.Code, query+": "+w.Body.String())
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		for _, private := range []string{"fixture-private", "example.invalid", "route_fingerprint", "credentials", "api_key"} {
+			require.NotContains(t, w.Body.String(), private)
+		}
+		return w
+	}
+	var local int64
+	require.NoError(t, db.QueryRow(`INSERT INTO groups(name,platform) VALUES('Site pages local','openai') RETURNING id`).Scan(&local))
+	var first, last, changed, paused int64
+	for i := range 42 {
+		var id int64
+		require.NoError(t, db.QueryRow(`INSERT INTO accounts(name,platform,type,credentials) VALUES($1,'openai','apikey','{"api_key":"fixture-private","base_url":"https://example.invalid/v1"}') RETURNING id`, fmt.Sprintf("Page account %02d", i)).Scan(&id))
+		_, err := db.Exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, id, local)
+		require.NoError(t, err)
+		item, err := assertions.Type[service.ProcurementSourceMappingRepository](t, repo).CreateProcurementSourceMapping(t.Context(), domain.ProcurementSourceMappingCommand{
+			Version: 1, SiteCode: fmt.Sprintf("site-pages-%02d", max(0, i-20)), SiteName: "Shared name", Platform: "openai", ExternalGroupID: fmt.Sprintf("g-%02d", min(20, i)), LocalGroupID: local, AccountID: id, Confirm: true,
+		})
+		require.NoError(t, err)
+		switch i {
+		case 0:
+			first = item.SourceSiteID
+			paused = item.ID
+		case 20:
+			changed = id
+		case 41:
+			last = item.SourceSiteID
+		}
+	}
+	_, err := db.Exec(`UPDATE accounts SET credentials=jsonb_set(credentials,'{api_key}','"fixture-rotated"') WHERE id=$1`, changed)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE procurement_supplier_group_accounts SET enabled=false WHERE id=$1`, paused)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO procurement_supplier_groups(site_id,platform,external_group_id,local_group_id) VALUES($1,'openai','empty',$2)`, last, local)
+	require.NoError(t, err)
+	base := "search=site-pages&platform=openai&page_size=20&view="
+	list := read(base+"sites", 200).Body.String()
+	require.Contains(t, list, `"site_count":22`)
+	require.Contains(t, list, `"rows":43`)
+	require.Contains(t, list, `"problem_sites":2`)
+	require.Contains(t, list, `"problems":2`)
+	require.Contains(t, list, `"paused":1`)
+	require.Contains(t, list, `"pending":19`)
+	require.Contains(t, list, `"groups":21`)
+	require.Contains(t, list, `"items":[]`)
+	require.NotContains(t, list, "Page account")
+	require.NotContains(t, list, "site-pages-21")
+	read(base+fmt.Sprintf("sites&site_id=%d&site_page=1", last), 409)
+	lastPage := read(base+"sites&page=2", 200).Body.String()
+	require.Contains(t, lastPage, "site-pages-21")
+	require.Contains(t, lastPage, `"problem_sites":2`)
+	inside := read(base+fmt.Sprintf("sites&site_id=%d&site_page=2", first), 200).Body.String()
+	require.Contains(t, inside, `"conclusion":"review_required"`)
+	require.Contains(t, inside, "Page account 20")
+	require.NotContains(t, inside, "Page account 19")
+	filtered := read(base+fmt.Sprintf("problems&site_id=%d&site_page=1", last), 200).Body.String()
+	require.Contains(t, filtered, `"total":2,`)
+	require.Contains(t, filtered, `"site_count":22`)
+	require.Contains(t, filtered, `"source_account_not_mapped"`)
+	require.NotContains(t, filtered, "Page account")
+	require.NotContains(t, filtered, "site-pages-01")
+	require.Contains(t, read("view=problems&search=account+12", 200).Body.String(), `"total":0,`)
+	for _, query := range []string{"view=any", "view=sites&view=sites", "site_id=1", "view=sites&site_id=1", "view=sites&site_page=1", "view=sites&site_id=0&site_page=1", "view=sites&site_id=1&site_page=0", "view=sites&site_id=1&site_id=2&site_page=1", "view=problems&local_group_id=1", "view=sites&platform=openai&platform=gemini", "view=sites&search=foo&search=bar"} {
+		read(query, 400)
+	}
+}

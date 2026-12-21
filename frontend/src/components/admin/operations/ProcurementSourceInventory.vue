@@ -1,22 +1,25 @@
 <template>
-  <details :open="!!scope || !!journey.position()?.source" class="min-w-0" :class="scope ? 'rounded-lg border border-gray-200 p-3 dark:border-dark-600' : 'card p-4'" data-testid="source-inventory" @toggle="opened">
+  <details :open="!!scope || expanded || !!journey.position()?.source" class="min-w-0" :class="scope ? 'rounded-lg border border-gray-200 p-3 dark:border-dark-600' : 'card p-4'" data-testid="source-inventory" @toggle="opened">
     <summary class="cursor-pointer font-semibold">{{ t(p + '.title') }} <span v-if="!scope" class="ml-2 text-xs font-normal text-gray-500">{{ t(p + '.subtitle') }}</span></summary>
     <div class="mt-4 space-y-4">
-      <p class="rounded-lg bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:bg-amber-900/20 dark:text-amber-200">{{ t(p + '.scope') }}</p>
-      <form class="grid grid-cols-2 items-end gap-3 lg:grid-cols-6" @submit.prevent="load(1, true)">
+      <p v-if="showForm || scope" class="text-sm text-gray-600 dark:text-gray-300">{{ t(p + '.scope') }}</p>
+      <form class="grid min-w-0 grid-cols-2 items-end gap-3 lg:grid-cols-6" @submit.prevent="load(1, true)">
         <label class="col-span-2 min-w-0 text-sm lg:col-span-3">{{ t(p + '.search') }}<input v-model="search" class="input mt-1 w-full" maxlength="200" :disabled="saving" data-testid="source-search" /></label>
         <label v-if="!scope" class="col-span-2 min-w-0 text-sm lg:col-span-1">{{ t(p + '.platform') }}<select v-model="filterPlatform" class="input mt-1 w-full" :disabled="saving"><option value="">{{ t(p + '.all') }}</option><option v-for="option in CONCRETE_PLATFORM_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
         <button type="submit" class="btn btn-secondary" :disabled="reading || saving" data-testid="source-refresh">{{ t(p + '.read') }}</button>
         <button v-if="!scope" type="button" class="btn btn-primary" :disabled="saving" @click="toggleForm">{{ t(p + '.register') }}</button>
       </form>
-      <fieldset v-if="!scope && snapshot && !reading && !error" class="flex flex-wrap gap-2 text-sm" data-testid="source-matrix-filter">
+      <p v-if="snapshot && !scope && (applied.search !== search || applied.platform !== filterPlatform)" class="text-xs text-amber-800 dark:text-amber-300" role="status">{{ t(p + '.sites.unapplied') }}</p>
+      <fieldset v-if="!scope && snapshot && !reading && !error" :disabled="saving" class="flex min-w-0 flex-wrap gap-2 text-sm" data-testid="source-matrix-filter">
         <legend class="sr-only">{{ t(p + '.matrix.filter') }}</legend>
-        <button type="button" class="btn" :class="matrixFilter === 'all' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'all'" data-testid="source-filter-all" @click="matrixFilter = 'all'">{{ t(p + '.all') }}</button>
-        <button type="button" class="btn" :class="matrixFilter === 'problem' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'problem'" data-testid="source-filter-problem" @click="matrixFilter = 'problem'">{{ t(p + '.matrix.problem') }}</button>
-        <button v-for="kind in ['listable', 'unprofitable']" :key="kind" type="button" class="btn btn-secondary" disabled :data-testid="`source-filter-${kind}`">{{ t(p + '.matrix.' + kind) }} · {{ t(p + '.matrix.pending') }}</button>
+        <button type="button" class="btn" :class="matrixFilter === 'all' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'all'" id="inventory-filter-all" data-testid="source-filter-all" @click="filterSites('all')">{{ inventory ? t(p + '.sites.all', { count: inventory.site_count }) : t(p + '.sites.thisPage') }}</button>
+        <button type="button" class="btn" :class="matrixFilter === 'problem' ? 'btn-primary' : 'btn-secondary'" :aria-pressed="matrixFilter === 'problem'" id="inventory-filter-problem" data-testid="source-filter-problem" @click="filterSites('problem')">{{ inventory ? t(p + '.sites.affected', { count: inventory.problem_sites }) : t(p + '.matrix.problem') }}</button>
+        <span v-if="inventory" class="self-center text-xs text-gray-500" data-testid="source-totals">{{ t(p + '.sites.total', { rows: inventory.rows, problems: inventory.problems }) }}</span>
+        <button v-for="kind in inventory ? [] : ['listable', 'unprofitable']" :key="kind" type="button" class="btn btn-secondary" disabled :data-testid="`source-filter-${kind}`">{{ t(p + '.matrix.' + kind) }} · {{ t(p + '.matrix.pending') }}</button>
       </fieldset>
       <p v-if="reading" role="status">{{ t(p + '.loading') }}</p>
       <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t(p + '.' + error) }}</p>
+      <p v-if="missingOrigin && !error" role="status" class="text-sm text-amber-700 dark:text-amber-300">{{ t(p + '.sites.missing') }}</p>
       <p v-if="saved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="source-saved">{{ t(p + '.saved') }} · {{ saved.site_name }} / {{ saved.external_group_name || saved.external_group_id }} / {{ saved.account_name }}</p>
       <form v-if="showForm" class="space-y-4 rounded-lg border border-gray-200 p-4 dark:border-dark-600" data-testid="source-form" @submit.prevent="save">
         <h3 class="font-medium">{{ t(p + '.register') }}</h3>
@@ -49,20 +52,44 @@
         <div class="flex flex-wrap gap-2"><button type="submit" class="btn btn-primary" data-testid="source-save" :disabled="saving || reading || uncertain || !consent || !draft.account_id || !draft.local_group_id">{{ t(p + (saving ? '.saving' : '.save')) }}</button><button type="button" class="btn btn-secondary" :disabled="saving" @click="showForm = false">{{ t('common.cancel') }}</button></div>
       </form>
       <template v-if="snapshot && !reading && !error">
-        <p class="text-xs text-gray-500">{{ t(p + '.observed') }} {{ snapshot.observed_at }} · {{ t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</p>
-        <p v-if="!snapshot.items.length" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500">{{ t(p + '.empty') }}</p>
-        <p v-else-if="!sites.length" role="status" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500" data-testid="source-filter-empty">{{ t(p + '.matrix.noProblems') }}</p>
-        <details v-for="site in sites" :key="site.id" :open="!!scope && sites.length === 1" class="min-w-0 rounded-lg border border-gray-200 dark:border-dark-600" data-testid="source-site">
-          <summary class="cursor-pointer break-words px-4 py-3 font-medium">{{ site.name }} <span class="text-xs font-normal text-gray-500">{{ site.code }}</span></summary>
-          <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 border-t px-4 py-3 dark:border-dark-600" open>
+        <p v-if="!inventory" class="text-xs text-gray-500">{{ t(p + '.observed') }} {{ snapshot.observed_at }} · {{ t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</p>
+        <p v-if="!sites.length && matrixFilter === 'problem' && (!inventory || !snapshot.total)" role="status" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500" data-testid="source-filter-empty">{{ t(p + (inventory ? '.sites.noProblems' : '.matrix.noProblems')) }}</p>
+        <p v-else-if="!sites.length" class="rounded-lg border border-dashed p-5 text-center text-sm text-gray-500">{{ t(p + (snapshot.total ? '.sites.missing' : '.empty')) }}</p>
+        <details v-for="site in sites" :key="site.id" :open="!!scope && sites.length === 1 || inventory?.site_id === site.id" class="min-w-0 rounded-lg border border-gray-200 dark:border-dark-600" data-testid="source-site">
+          <summary :id="inventory ? `inventory-site-${site.id}` : undefined" class="cursor-pointer break-words px-3 py-3 font-medium" @click="toggleSite($event, site.id)">
+            {{ site.name }} <span class="inline-block max-w-full break-all align-middle text-xs font-normal text-gray-500">{{ site.code }}</span>
+            <span v-if="site.summary" class="mt-1 flex flex-wrap items-center md:ml-3 md:mt-0 md:inline-flex gap-x-3 gap-y-1 text-xs font-normal text-gray-600 dark:text-gray-300">
+              <span v-if="site.summary.problems" class="rounded-md bg-amber-50 px-2 py-1 font-medium text-amber-900 dark:bg-amber-900/20 dark:text-amber-200">{{ t(p + '.sites.issueCount', { count: site.summary.problems }) }}</span>
+              <span class="min-w-0 break-words">{{ site.summary.platforms.map(platformLabel).join(' · ') }}</span>
+              <span>{{ t(p + '.sites.groups', { count: site.summary.groups }) }}</span>
+              <span v-if="site.summary.pending">{{ t(p + '.sites.pending', { count: site.summary.pending }) }}</span>
+              <span v-if="site.summary.paused">{{ t(p + '.sites.paused', { count: site.summary.paused }) }}</span>
+            </span>
+          </summary>
+          <nav v-if="site.summary && inventory?.site_id === site.id && detailPages > 1" class="flex flex-wrap items-center gap-2 px-3 pb-2 text-sm" :aria-label="t(p + '.sites.detailPages')">
+            <button class="btn btn-secondary" :disabled="saving || inventory.site_page <= 1" data-testid="site-previous" @click="openSite(site.id, inventory.site_page - 1)">{{ t('upstreamOps.previous') }}</button>
+            <span>{{ t(p + '.sites.page', { page: inventory.site_page, pages: detailPages }) }}</span>
+            <button class="btn btn-secondary" :disabled="saving || inventory.site_page >= detailPages" data-testid="site-next" @click="openSite(site.id, inventory.site_page + 1)">{{ t('upstreamOps.next') }}</button>
+          </nav>
+          <details v-for="vendor in site.vendors" :key="vendor.platform" class="min-w-0 border-t px-2 py-3 sm:px-4 dark:border-dark-600" open>
             <summary class="cursor-pointer text-sm font-medium">{{ platformLabel(vendor.platform) }}</summary>
             <section v-for="cell in vendor.cells" :key="String(cell.rate)" class="mt-3 min-w-0" data-testid="source-rate-cell">
-            <h4 class="text-xs font-medium text-gray-600 dark:text-gray-300">{{ cell.rate === null ? t(p + '.matrix.rateUnknown') : t(p + '.matrix.rate') + ' ' + cell.rate }} · {{ cell.groups.length }}</h4>
+            <h4 class="text-xs font-medium text-gray-600 dark:text-gray-300">{{ cell.rate === null ? t(p + '.matrix.rateUnknown') : t(p + '.matrix.rate') + ' ' + cell.rate }} · {{ inventory ? t(p + '.sites.groups', { count: cell.groups.length }) : cell.groups.length }}</h4>
             <div v-for="group in cell.groups" :key="group.id" class="mt-3 min-w-0 space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-800" data-testid="source-group">
-              <div><h4 class="break-words font-medium">{{ group.name || group.externalID }}</h4><p class="break-all text-xs text-gray-500">{{ t(p + '.externalID') }} {{ group.externalID }} · {{ t(p + '.localGroup') }} {{ group.localName }}</p></div>
+              <h4 class="break-words font-medium">{{ group.name || group.externalID }}</h4>
               <article v-for="item in group.items" :key="item.id" class="min-w-0 space-y-2 rounded-lg bg-white p-3 dark:bg-dark-700" data-testid="source-row">
-                <div class="flex flex-wrap items-start justify-between gap-2"><span class="break-words text-sm font-medium">{{ item.account_name || t(p + '.noAccount') }}</span><span :class="statusClass(item)" class="rounded-full px-2 py-1 text-xs font-medium" data-testid="source-conclusion">{{ t(p + '.states.' + item.conclusion) }}</span></div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="min-w-0 break-words text-sm font-medium">{{ item.account_name || t(p + '.noAccount') }}</span>
+                  <span :class="statusClass(item)" class="rounded-full px-2 py-1 text-xs font-medium" data-testid="source-conclusion">{{ t(p + '.states.' + item.conclusion) }}</span>
+                  <a v-if="!scope && item.id && !item.account_deleted" :id="`source-account-${item.id}-${item.account_id}`" :href="accountLocation(item.account_id, item.in_local_group ? item.local_group_id : null)"
+                    @click="journey.visit($event, item.account_id, item.in_local_group ? item.local_group_id : null, { source: item.id, page: snapshot.page, site: inventory?.site_id, sitePage: inventory?.site_page, ...applied, problems: matrixFilter === 'problem' })" class="text-sm text-primary-700 underline dark:text-primary-300">{{ t(p + '.openAccount') }}</a>
+                </div>
                 <p class="break-words text-sm">{{ reason(item.reasons[0]) }}</p>
+                <p v-if="inventory && selectionState(item) === 'mismatch'" class="text-sm text-red-700 dark:text-red-300">{{ t(p + '.evidence.selections.mismatch') }}</p>
+                <p v-else-if="inventory && (selectionState(item) === 'expired' || modelState(item) === 'expired')" class="text-sm text-amber-800 dark:text-amber-300">{{ t(p + '.sites.expired') }}</p>
+                <component :is="inventory ? 'details' : 'div'" class="min-w-0 space-y-2">
+                  <summary v-if="inventory" class="cursor-pointer text-sm text-gray-600 dark:text-gray-300">{{ t(p + '.sites.details') }}</summary>
+                  <p class="break-all text-xs text-gray-500">{{ t(p + '.externalID') }} {{ group.externalID }} · {{ t(p + '.localGroup') }} {{ group.localName }}</p>
                 <p v-if="item.evidence" class="break-words text-sm" :class="item.evidence.selection.status === 'mismatch' ? 'text-red-700 dark:text-red-300' : 'text-gray-700 dark:text-gray-300'" data-testid="source-selection">{{ t(p + '.evidence.selectionTitle') }}：{{ t(p + '.evidence.selections.' + selectionState(item)) }}</p>
                 <details class="text-xs text-gray-500"><summary class="cursor-pointer">{{ t(p + '.details') }}</summary><dl class="mt-2 space-y-1">
                   <div><dt class="inline">{{ t(p + '.route') }}：</dt><dd class="inline">{{ t(p + '.routes.' + item.route_identity) }}</dd></div>
@@ -108,7 +135,7 @@
                           </div>
                         </details>
                         <ProcurementSourceModelMonitoring :item="item" :entry="entry" :product="scope?.product" :scope-locked="scopeLocked"
-                          @refresh="load(snapshot.page, true)" @scope-changed="(id, state) => emit('scopeChanged', id, state)" />
+                          @refresh="refreshRegistration" @scope-changed="(id, state) => emit('scopeChanged', id, state)" />
                       </article>
                       <p v-if="!filteredModels(item).length" class="text-xs text-gray-500">{{ t(p + '.evidence.noMatch') }}</p>
                       <nav v-if="filteredModels(item).length > 10" class="flex flex-wrap items-center gap-2" :aria-label="t(p + '.evidence.pagination')"><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) <= 1" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) - 1">{{ t('upstreamOps.previous') }}</button><span>{{ modelPages[item.id] ?? 1 }} / {{ Math.ceil(filteredModels(item).length / 10) }}</span><button type="button" class="btn btn-secondary" :disabled="(modelPages[item.id] ?? 1) * 10 >= filteredModels(item).length" @click="modelPages[item.id] = (modelPages[item.id] ?? 1) + 1">{{ t('upstreamOps.next') }}</button></nav>
@@ -143,21 +170,21 @@
                   </div>
                 </details>
                 <div v-if="!scope && item.id" class="flex flex-wrap gap-3 text-xs">
-                  <a v-if="!item.account_deleted" :id="`source-account-${item.id}-${item.account_id}`" :href="accountLocation(item.account_id, item.in_local_group ? item.local_group_id : null)"
-                    @click="journey.visit($event, item.account_id, item.in_local_group ? item.local_group_id : null, { source: item.id, page: snapshot.page, platform: filterPlatform, search, problems: matrixFilter === 'problem' })" class="text-primary-700 underline dark:text-primary-300">{{ t(p + '.openAccount') }}</a>
                   <button type="button" :disabled="saving || uncertain" class="text-primary-700 underline disabled:opacity-50 dark:text-primary-300" @click="pending = { item, kind: 'toggle' }">{{ t(p + (item.enabled ? '.pause' : '.resume')) }}</button>
                   <button type="button" :disabled="saving || uncertain" class="text-red-600 underline disabled:opacity-50 dark:text-red-400" @click="pending = { item, kind: 'remove' }">{{ t(p + '.remove') }}</button>
                 </div>
+                </component>
               </article>
             </div>
             </section>
           </details>
         </details>
-        <nav class="flex flex-wrap items-center gap-3" :aria-label="t(p + '.pagination')">
+        <nav v-if="!inventory || snapshot.page > 1 || snapshot.total > snapshot.page_size" class="flex flex-wrap items-center gap-3" :aria-label="t(p + (inventory ? '.sites.pages' : '.pagination'))">
           <button class="btn btn-secondary" :disabled="reading || saving || snapshot.page <= 1" data-testid="source-previous" @click="load(snapshot.page - 1)">{{ t('upstreamOps.previous') }}</button>
-          <span class="text-sm">{{ t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</span>
+          <span class="text-sm">{{ inventory ? t(p + '.sites.page', { page: snapshot.page, pages: Math.ceil(snapshot.total / snapshot.page_size) }) : t(p + '.page', { page: snapshot.page, total: snapshot.total }) }}</span>
           <button class="btn btn-secondary" :disabled="reading || saving || snapshot.page * snapshot.page_size >= snapshot.total" data-testid="source-next" @click="load(snapshot.page + 1)">{{ t('upstreamOps.next') }}</button>
         </nav>
+        <p v-if="inventory" class="text-xs text-gray-500">{{ t(p + '.observed') }} {{ formatDateTimeToMinute(snapshot.observed_at, locale) }}</p>
       </template>
       <ConfirmDialog :show="!!pending" :title="t(p + '.confirmTitle')" :message="t(p + '.confirmAction')" :danger="pending?.kind === 'remove'" @confirm="mutate" @cancel="pending = null" />
     </div>
@@ -166,7 +193,7 @@
 
 <script setup lang="ts">
 import { accountLocation, focusAccountLink, useAccountJourney } from '@/router/upstreamWorkbench'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -177,14 +204,14 @@ import { list as listGroups } from '@/api/admin/groups'
 import { list as listAccounts, getById as getAccount, update as updateAccount, checkMixedChannelRisk } from '@/api/admin/accounts'
 import {
   listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog,
-  type ProcurementSourceMapping, type ProcurementSourcePage, type CreateProcurementSourceMapping, type UpstreamGroupCatalogView, type ProcurementSourceUnitQuote
+  type ProcurementSourceMapping, type ProcurementSourcePage, type ProcurementSiteSummary, type CreateProcurementSourceMapping, type UpstreamGroupCatalogView, type ProcurementSourceUnitQuote
 } from '@/api/admin/procurementSources'
 import type { AccountListItem, AdminGroup, GroupPlatform } from '@/types'
 import ProcurementSourceModelMonitoring from './ProcurementSourceModelMonitoring.vue'
 import type { ProcurementManagementState } from '@/api/admin/procurementCatalog'
 
 const { t, locale } = useI18n(), p = 'upstreamOps.sources'
-const { scope, scopeLocked } = defineProps<{ scope?: { product: Pick<AdminGroup, 'id' | 'name' | 'platform'>; groupID: number }; scopeLocked?: boolean }>()
+const { scope, scopeLocked, expanded } = defineProps<{ expanded?: boolean; scope?: { product: Pick<AdminGroup, 'id' | 'name' | 'platform'>; groupID: number }; scopeLocked?: boolean }>()
 const emit = defineEmits<{ scopeChanged: [productID: number, state: ProcurementManagementState | 'saving' | null] }>()
 const { observedNow, observe, clear: clearClock } = useObservationClock()
 const currentUntil = (until: string | null | undefined) => typeof until === 'string' && Date.parse(until) > observedNow.value
@@ -202,7 +229,14 @@ function unitQuoteState(item: ProcurementSourceMapping, quote: ProcurementSource
 }
 const unitAmount = (value: number | null) => value === null ? '—' : new Intl.NumberFormat(locale.value, { maximumSignificantDigits: 8 }).format(value)
 const search = ref(''), filterPlatform = ref(''), snapshot = ref<ProcurementSourcePage | null>(null)
-// Only "problem" is derivable from the current snapshot; listable/margin have no authoritative source yet.
+const applied = ref({ search: '', platform: '' })
+const missingOrigin = ref(false)
+const inventory = computed(() => snapshot.value?.inventory)
+const detailPages = computed(() => {
+  const data = inventory.value, site = data?.sites.find(s => s.id === data.site_id)
+  return data && site ? Math.ceil((data.problems_only ? site.problems : site.rows) / snapshot.value!.page_size) : 0
+})
+// The filter counts registration issues, not qualification or margin.
 const matrixFilter = ref<'all' | 'problem'>('all')
 const reading = ref(false), saving = ref(false), showForm = ref(false), consent = ref(false), uncertain = ref(false), error = ref(''), optionsError = ref(false)
 const saved = ref<ProcurementSourceMapping | null>(null), mixedRisk = ref(''), mixedRiskConfirmed = ref(false)
@@ -264,9 +298,10 @@ function groupRate(item: ProcurementSourceMapping): number | null {
 const sites = computed(() => {
   type Group = { id: number; name: string; externalID: string; localName: string; items: ProcurementSourceMapping[] }
   type Cell = { rate: number | null; groups: Group[] }
-  const out: Array<{ id: number; code: string; name: string; vendors: Array<{ platform: string; cells: Cell[] }> }> = []
+  const out: Array<{ id: number; code: string; name: string; summary?: ProcurementSiteSummary; vendors: Array<{ platform: string; cells: Cell[] }> }> =
+    inventory.value?.sites.map(summary => ({ id: summary.id, code: summary.code, name: summary.name, summary, vendors: [] })) ?? []
   for (const item of snapshot.value?.items ?? []) {
-    if (matrixFilter.value === 'problem' && !['blocked', 'review_required'].includes(item.conclusion)) continue
+    if (!inventory.value && matrixFilter.value === 'problem' && !['blocked', 'review_required'].includes(item.conclusion)) continue
     let site = out.find(row => row.id === item.site_id)
     if (!site) { site = { id: item.site_id, code: item.site_code, name: item.site_name, vendors: [] }; out.push(site) }
     let vendor = site.vendors.find(row => row.platform === item.platform)
@@ -287,39 +322,97 @@ const statusClass = (item: ProcurementSourceMapping) => item.conclusion === 'blo
   ? 'bg-red-50 text-red-800 dark:bg-red-900/20 dark:text-red-200'
   : item.conclusion === 'paused' ? 'bg-gray-100 text-gray-700 dark:bg-dark-600 dark:text-gray-200' : 'bg-amber-50 text-amber-900 dark:bg-amber-900/20 dark:text-amber-200'
 const status = (e: unknown) => (e as { status?: number; response?: { status?: number } })?.status ?? (e as { response?: { status?: number } })?.response?.status
-async function load(page = 1, explicit = false): Promise<boolean> {
+function filterSites(filter: 'all' | 'problem') {
+  if (saving.value || reading.value || matrixFilter.value === filter) return
+  matrixFilter.value = filter
+  if (inventory.value) void load().then(async ok => {
+    if (!ok) return
+    await nextTick()
+    if (alive) document.getElementById(`inventory-filter-${filter}`)?.focus()
+  })
+}
+function toggleSite(event: MouseEvent, id: number) {
+  if (!inventory.value) return
+  event.preventDefault()
+  if (saving.value || reading.value) return
+  if (inventory.value.site_id === id && snapshot.value) {
+    clearSourceDetails(); clearClock()
+    snapshot.value = { ...snapshot.value, items: [], inventory: { ...inventory.value, site_id: 0, site_page: 0 } }
+    return
+  }
+  void openSite(id, 1)
+}
+function refreshRegistration() {
+  if (saving.value || !snapshot.value) return
+  const current = inventory.value
+  if (current?.site_id) void openSite(current.site_id, current.site_page)
+  else void load(snapshot.value.page)
+}
+async function openSite(id: number, page: number) {
+  if (!snapshot.value || saving.value || reading.value) return
+  if (await load(snapshot.value.page, false, { site_id: id, site_page: page })) {
+    await nextTick()
+    document.getElementById(`inventory-site-${id}`)?.focus()
+  }
+}
+async function load(page = 1, explicit = false, detail?: { site_id: number; site_page: number }, oldPosition = false): Promise<boolean> {
   const seq = ++generation
   clearClock()
   clearSourceDetails()
   controller?.abort(); controller = new AbortController()
-  reading.value = true; error.value = ''; snapshot.value = null
+  reading.value = true; error.value = ''; snapshot.value = null; missingOrigin.value = false
+  if (explicit) matrixFilter.value = 'all'
+  if (explicit) applied.value = { search: search.value, platform: scope?.product.platform ?? filterPlatform.value }
   const started = performance.now()
   try {
-    const next = await listProcurementSources({ search: search.value, platform: scope?.product.platform ?? filterPlatform.value, page, page_size: 20, ...(scope ? { local_group_id: scope.groupID } : {}) }, controller.signal)
+    const next = await listProcurementSources({ ...applied.value, page, page_size: 20,
+      ...(scope ? { local_group_id: scope.groupID } : oldPosition ? {} : { view: matrixFilter.value === 'problem' ? 'problems' : 'sites', ...detail }) }, controller.signal)
     if (!alive || seq !== generation) return false
-    observe(next.observed_at, started)
+    if (next.items.length) observe(next.observed_at, started)
     snapshot.value = next
     if (explicit) { uncertain.value = false; saved.value = null }
     return true
-  } catch (e) { if (alive && seq === generation) error.value = status(e) === 403 ? 'forbidden' : 'failed'; return false }
-  finally { if (alive && seq === generation) reading.value = false }
+  } catch (e) {
+    if (alive && seq === generation) {
+      const code = status(e)
+      error.value = code === 403 ? 'forbidden' : code === 422 ? 'sites.narrow' : code === 409 && detail ? 'sites.missing' : 'failed'
+    }
+    return false
+  } finally { if (alive && seq === generation) reading.value = false }
 }
 const journey = useAccountJourney()
 onMounted(async () => {
   const pos = journey.position()
-  if (scope || !pos?.source || typeof pos.page !== 'number' || !Number.isSafeInteger(pos.page) || pos.page < 1) return
+  if (scope) return
+  if (!pos?.source || typeof pos.page !== 'number' || !Number.isSafeInteger(pos.page) || pos.page < 1) {
+    if (expanded && !hasOpened) { hasOpened = true; await load() }
+    return
+  }
   hasOpened = true
   search.value = typeof pos.search === 'string' ? pos.search.slice(0, 200) : ''
   filterPlatform.value = CONCRETE_PLATFORM_OPTIONS.find(option => option.value === pos.platform)?.value ?? ''
+  applied.value = { search: search.value, platform: filterPlatform.value }
   matrixFilter.value = pos.problems === true ? 'problem' : 'all'
-  if (await load(pos.page)) await focusAccountLink(`source-account-${pos.source}-${pos.account}`)
+  const old = pos.site === undefined && pos.sitePage === undefined
+  if (!old && (typeof pos.site !== 'number' || !Number.isSafeInteger(pos.site) || pos.site < 1 ||
+    typeof pos.sitePage !== 'number' || !Number.isSafeInteger(pos.sitePage) || pos.sitePage < 1)) { error.value = 'sites.missing'; return }
+  const detail = old ? undefined : { site_id: Number(pos.site), site_page: Number(pos.sitePage) }
+  if (await load(pos.page, false, detail, old)) {
+    const id = `source-account-${pos.source}-${pos.account}`
+    const exact = snapshot.value?.items.some(item => item.id === pos.source && item.account_id === pos.account && !item.account_deleted)
+    if (exact) await focusAccountLink(id)
+    missingOrigin.value = !exact || !document.getElementById(id)
+  }
+})
+watch(() => expanded, visible => {
+  if (visible && !scope && !hasOpened) { hasOpened = true; void load() }
 })
 function opened(event: Event) {
   if ((event.currentTarget as HTMLDetailsElement).open && !hasOpened) { hasOpened = true; void load() }
 }
 watch([() => scope?.product.id, () => scope?.product.platform, () => scope?.groupID], () => {
   if (!scope) return
-  hasOpened = true; search.value = ''; void load()
+  hasOpened = true; search.value = ''; void load(1, true)
 }, { immediate: true })
 function toggleForm() { showForm.value = !showForm.value; if (showForm.value && !groups.value.length) void loadGroups('') }
 async function loadGroups(query: string) {
@@ -352,6 +445,7 @@ async function save() {
     const read = await getProcurementSource(written.id)
     if (read.revision !== written.revision || read.site_code !== command.site_code || read.external_group_id !== command.external_group_id || read.account_id !== command.account_id || read.local_group_id !== command.local_group_id || read.platform !== command.platform) throw new Error('Saved state changed')
     if (!alive) return
+    matrixFilter.value = 'all'
     if (!await load(1)) throw new Error('Read-back failed')
     saved.value = read; consent.value = false; uncertain.value = false
   } catch (e) {

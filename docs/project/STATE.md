@@ -1,18 +1,18 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-任务：12-21 D7 上游经营与账号联动；原28项20完成、8进行中，R3单列。
-授权：本地实施验证、同步自有 origin/production，不发布或操作生产。
-验证命令：go test -tags=integration ./internal/repository（专项见 DECISIONS）；pnpm exec vitest run（专项）。
-验证结果：U01–U05本地路径及U06预览、开关读回、性能解除已验。PG 33.526s、前端42文件1630项、Edge模拟、类型/lint/vet通过。
-验证来源：366938791 后当前工作树；生产仍 .9，见 DECISIONS。
-下一步：U06普通编辑、移出与逐模型最后来源；U07恢复并发；U08按站跨页；R3两窗。
-尝试：扩测发现时钟来源不一致与夹具缺配置，已改同库时钟及夹具并复测。
-阻塞：本地可继续；生产回执、付费与上线另待接入方或授权。
+任务：12-22 D7 上游经营与账号；原28项20完成、8进行中，R3单列。
+授权：本地开发验证、同步自有 origin/production，不发布或操作生产。
+验证命令：go test -tags=integration ./internal/repository -run ^TestProcurementSourceMapping；pnpm exec vitest run（专项）。
+验证结果：U08百站五页、跨页问题、账号往返。PG 72.346s、前端10文件789项、Edge模拟、类型/lint/vet过。
+验证来源：769fb195b 后工作树，见 DECISIONS；生产仍 .9。
+下一步：U06普通编辑、移出与最后来源；U07恢复并发；U08认领/U09登记；R3两窗。
+尝试：旧清册按行分页漏跨页问题，已先按站汇总再分页。
+阻塞：本地可继续；生产回执、付费与上线待接入方或授权。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
-固定售价、多源调度、质量与缓存；现金价延期。U01–U20对应方案§13.4，责任与验收见原表。
+固定售价、多源调度、质量与缓存；现金价延期。U01–20责任与验收见§13.4。
 ## 任务进度（原28项，子项与R3不另计）
 | 任务 | 状态 | 已验证范围 / 剩余验收 |
 | --- | --- | --- |
@@ -25,7 +25,7 @@
 | D3/D3.2 | in_progress | 线路围栏/v6/资格已验；身份、插件及其他scope待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界回归过 |
 | D4.2 | done | 配置故障/空/错组拒绝与恢复；HTTP/WS/免费及双平台已验 |
-| M1–M15 | done | 清理、双平台、统计、错误处理、回退均见 DECISIONS；M2.1–.3、M14镜像回收已验 |
+| M1–M15 | done | 含M2.1–.3与M14回收，详DECISIONS |
 | D4 | in_progress | 三平台HTTP、OpenAI原生WS Key/渠道成本已验；响应价/WS账号桥接/工具媒体待核 |
 | D5 | in_progress | D5.4.6–.13已验；工具往返/供货组/缓存域待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
@@ -36,9 +36,10 @@
 | D6.2.5/E1/E1.1 | done | 同scope供给/跨产品分页/原产品复核；API/PG/Redis/UI过 |
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
-| D7 | in_progress | U01–05本地清单、风险、待处理、导航、往返已验；U06部分；完整组合待验 |
+| D7 | in_progress | U01–05清单、风险、待处理、导航、往返过；完整组合待验 |
 | U06 | partial | 直接产品、计时、移组冲突、六项限制；单/批开关及性能解除读回过。编辑、移出、逐模型及独立备用待验 |
-| U07–09 | pending | 账号/接入方补旧恢复与人工冲突、按站跨页和原子登记；单页矩阵已有，非全量 |
+| U07/U09 | pending | 账号恢复与人工冲突、原子登记待验 |
+| U08 | partial | 按站汇总、问题筛选、双层分页已验；导入认领和跨页选择待验 |
 | U10–17/U19–20 | pending | 分项见D2–D9；依赖及通过条件见§13.4；U20需试用授权 |
 | U18 | partial | Edge中英、键盘、320/390/1440及故障已验；非公网或完整旅程 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |
@@ -75,10 +76,10 @@
 | D9.6 | done | 双平台/回退及生产UI/SSE/结算见DECISIONS |
 | R1/R1.1–R1.7 | done | PR7–14发行/回退/UI/结算已验，证据见DECISIONS |
 | R2 | done | PR17已合并；生产.3精确源/镜像/UI/SSE单结算已验 |
-| R2.cleanup | done | 12/10远端可用13.30GB(12.39GiB)，6容器健康；详DECISIONS |
+| R2.cleanup | done | 12/10远端13.30GB，6容器健康 |
 | R3 | in_progress | .9 已上线，原窗4919条缓存5.38s/尝试超10s，滚动1.22s/4.80s（SQL）。两窗需7/7，公网管理流程与来源7桶待核 |
 
-- 单工作树 production 跟踪自有 origin，禁推上游；[使用说明](../smart-ops-sidebar.md)。
+- 唯一 production 树，禁推上游；[使用说明](../smart-ops-sidebar.md)。
 ## 外部等待与清理
 - 12-9 公网200/单结算；余额SQL503+上游错，CPU待云商。
 - D2/D4/A2待真实组/模型/Fast、响应价及工具费。运营核准来源，供应商提供可对账记录。

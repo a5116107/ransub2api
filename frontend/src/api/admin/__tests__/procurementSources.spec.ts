@@ -663,6 +663,36 @@ describe('administrator-only source declaration contract', () => {
     expect((await listProcurementSources(params, signal)).items[0]?.external_group_id).toBe('9007199254740993')
     expect(apiClient.get).toHaveBeenCalledWith('/admin/upstream-procurement/source-mappings', { params, signal })
   })
+  it('requires a consistent station page, filter, site and detail receipt even for empty problems', async () => {
+    const query = { search: 'Supplier', platform: 'openai', page: 1, page_size: 20, view: 'problems' as const, site_id: 2, site_page: 1 }
+    const site = { id: 2, code: 'supplier-a', name: 'Supplier A', platforms: ['openai'], groups: 2, rows: 21, pending: 19, paused: 1, problems: 1 }
+    const inventory = { problems_only: true, platform: 'openai', site_id: 2, site_page: 1, site_count: 22, rows: 42, problem_sites: 1, problems: 1, sites: [site] }
+    const good = { ...page(), inventory, items: [{ ...sourceFixture(), conclusion: 'review_required' }] }
+    const get = vi.mocked(apiClient.get)
+    get.mockResolvedValueOnce({ data: good })
+    expect((await listProcurementSources(query)).inventory?.rows).toBe(42)
+    for (const bad of [page(), { ...good, total: 22 }, { ...good, items: [] }, { ...good, items: [sourceFixture()] },
+      ...[{ site_id: 3 }, { site_page: 2 }, { platform: 'gemini' }, { problems_only: false }, { site_count: 43 }, { rows: 41 }, { problems: 0 }, { sites: [] },
+        { sites: [site, site] }, { sites: [{ ...site, id: 3 }] }, { sites: [{ ...site, platforms: ['gemini'] }] }, { sites: [{ ...site, paused: 0 }] }]
+        .map(patch => ({ ...good, inventory: { ...inventory, ...patch } })),
+      ...[{ site_id: 3 }, { site_name: 'Other' }, { platform: 'gemini' }].map(patch => ({ ...good, items: [{ ...good.items[0], ...patch }] }))]) {
+      get.mockResolvedValueOnce({ data: bad })
+      await expect(listProcurementSources(query)).rejects.toThrow()
+    }
+    const empty = { ...page(), total: 0, items: [] }
+    const problems = { ...query, site_id: undefined, site_page: undefined }
+    get.mockResolvedValueOnce({ data: empty })
+    await expect(listProcurementSources(problems)).rejects.toThrow()
+    get.mockResolvedValueOnce({ data: { ...empty, inventory: { ...inventory, site_id: 0, site_page: 0, problems: 0, problem_sites: 0, sites: [] } } })
+    expect((await listProcurementSources(problems)).inventory?.site_count).toBe(22)
+    get.mockResolvedValueOnce({ data: page() })
+    expect((await listProcurementSources({ ...problems, view: 'sites' })).inventory).toBeUndefined()
+    get.mockClear()
+    for (const patch of [{ site_id: 0 }, { site_page: undefined }, { local_group_id: 4 }, { view: undefined }]) {
+      await expect(listProcurementSources({ ...query, ...patch })).rejects.toThrow()
+    }
+    expect(get).not.toHaveBeenCalled()
+  })
   it('requires the requested local group receipt even for an empty source page', async () => {
     const params = { search: '', platform: 'openai', page: 1, page_size: 20, local_group_id: 7 }
     const empty = { ...page(), items: [], total: 0 }

@@ -46,7 +46,20 @@ export interface ProcurementSourceMapping {
   source_identity: 'declared'; fixed_group_selection: 'unverified'; dispatchable: false
   evidence?: ProcurementSourceEvidence
 }
+export interface ProcurementSiteSummary {
+  id: number; code: string; name: string; platforms: string[]; groups: number; rows: number
+  pending: number; paused: number; problems: number
+}
+interface ProcurementSiteInventory {
+  problems_only: boolean; platform: string; site_id: number; site_page: number
+  site_count: number; rows: number; problem_sites: number; problems: number; sites: ProcurementSiteSummary[]
+}
+interface ProcurementSourceQuery {
+  search: string; platform: string; page: number; page_size: number; local_group_id?: number
+  view?: 'sites' | 'problems'; site_id?: number; site_page?: number
+}
 export interface ProcurementSourcePage {
+  inventory?: ProcurementSiteInventory
   version: 1; observed_at: string; items: ProcurementSourceMapping[]; total: number; page: number; page_size: number
   local_group_id?: number
 }
@@ -362,20 +375,71 @@ export function validProcurementSourceMapping(value: unknown): value is Procurem
     Array.isArray(value.reasons) && value.reasons.length > 0 && value.reasons.every(reason => typeof reason === 'string') &&
     instant(value.updated_at) && (value.account_id === 0 ? value.id === 0 && value.revision === 0 : integer(value.id) && integer(value.revision))
 }
+function validSiteSummary(site: unknown, platform: string): site is ProcurementSiteSummary {
+  return record(site) && integer(site.id) && typeof site.name === 'string' && !!site.name && typeof site.code === 'string' && !!site.code &&
+    integer(site.rows) && integer(site.groups) && site.groups <= site.rows &&
+    integer(site.pending, 0) && integer(site.paused, 0) && integer(site.problems, 0) && site.pending + site.paused + site.problems === site.rows &&
+    Array.isArray(site.platforms) && site.platforms.length > 0 && site.platforms.length <= site.groups && new Set(site.platforms).size === site.platforms.length &&
+    site.platforms.every(v => typeof v === 'string' && v && (!platform || v === platform))
+}
+
+function validSiteInventory(value: unknown, total: number, page: number, size: number, items: ProcurementSourceMapping[]) {
+  if (!record(value) || typeof value.problems_only !== 'boolean' || typeof value.platform !== 'string' ||
+    !integer(value.site_id, 0) || !integer(value.site_page, 0) || !integer(value.site_count, 0) || !integer(value.rows, 0) || value.rows > 10000 ||
+    !integer(value.problem_sites, 0) || !integer(value.problems, 0) || value.site_count > value.rows || value.problem_sites > value.site_count ||
+    value.problem_sites > value.problems || value.site_count - value.problem_sites > value.rows - value.problems ||
+    (!value.problem_sites && value.problems) || (!value.site_count && value.rows) || total !== (value.problems_only ? value.problem_sites : value.site_count) ||
+    !Array.isArray(value.sites) || value.sites.length !== Math.min(size, Math.max(0, total - (page - 1) * size))) return false
+  const ids = new Set<number>(), codes = new Set<string>()
+  let rows = 0, problems = 0, affected = 0, selected: ProcurementSiteSummary | undefined
+  for (const site of value.sites) {
+    if (!validSiteSummary(site, value.platform) || ids.has(site.id) || codes.has(site.code) || value.problems_only && !site.problems) return false
+    ids.add(site.id); codes.add(site.code)
+    rows += site.rows; problems += site.problems
+    if (site.problems) affected++
+    if (site.id === value.site_id) selected = site
+  }
+  const otherSites = value.site_count - ids.size, otherAffected = value.problem_sites - affected
+  const otherRows = value.rows - rows, otherProblems = value.problems - problems
+  if (otherAffected < 0 || otherAffected > otherSites || otherProblems < otherAffected || otherRows - otherProblems < otherSites - otherAffected ||
+    !otherAffected && otherProblems || !otherSites && otherRows) return false
+  if (!value.site_id) return value.site_page === 0 && !items.length
+  if (!selected || !value.site_page || !items.length) return false
+  const count = value.problems_only ? selected.problems : selected.rows
+  if (items.length !== Math.min(size, count - (value.site_page - 1) * size)) return false
+  const seen = new Set<number>(), groups = new Set<number>()
+  let issues = 0, paused = 0
+  for (const item of items) {
+    const key = item.id || -item.source_group_id
+    if (seen.has(key) || item.site_id !== selected.id || item.site_code !== selected.code || item.site_name !== selected.name || !selected.platforms.includes(item.platform)) return false
+    seen.add(key); groups.add(item.source_group_id)
+    if (item.conclusion === 'blocked' || item.conclusion === 'review_required') issues++
+    if (item.conclusion === 'paused') paused++
+  }
+  return groups.size <= selected.groups && (!value.problems_only || issues === items.length) && issues <= selected.problems &&
+    paused <= selected.paused && items.length - issues - paused <= selected.pending
+}
+
 export function validProcurementSourcePage(value: unknown): value is ProcurementSourcePage {
-  return record(value) && value.version === 1 && instant(value.observed_at) && integer(value.page) &&
-    (value.local_group_id === undefined || integer(value.local_group_id)) &&
-    integer(value.page_size) && value.page_size <= 100 && integer(value.total, 0) && Array.isArray(value.items) &&
-    value.items.length <= value.page_size && value.items.every(validProcurementSourceMapping) && value.total >= value.items.length
+  if (!record(value) || value.version !== 1 || !instant(value.observed_at) || !integer(value.page) ||
+    (value.local_group_id !== undefined && !integer(value.local_group_id)) || !integer(value.page_size) || value.page_size > 100 ||
+    !integer(value.total, 0) || !Array.isArray(value.items) || value.items.length > value.page_size || !value.items.every(validProcurementSourceMapping)) return false
+  return value.inventory === undefined ? value.total >= value.items.length : value.local_group_id === undefined &&
+    validSiteInventory(value.inventory, value.total, value.page, value.page_size, value.items)
 }
 
 const base = '/admin/upstream-procurement/source-mappings'
-export async function listProcurementSources(params: { search: string; platform: string; page: number; page_size: number; local_group_id?: number }, signal?: AbortSignal): Promise<ProcurementSourcePage> {
-  if (params.local_group_id !== undefined && !integer(params.local_group_id)) throw new Error('Invalid source group filter')
+export async function listProcurementSources(params: ProcurementSourceQuery, signal?: AbortSignal): Promise<ProcurementSourcePage> {
+  if (params.local_group_id !== undefined && (!integer(params.local_group_id) || params.view) ||
+    (params.site_id !== undefined || params.site_page !== undefined) && (!params.view || !integer(params.site_id) || !integer(params.site_page))) throw new Error('Invalid source group filter')
   const { data } = await apiClient.get<unknown>(base, { params, signal })
-  if (!validProcurementSourcePage(data) || data.page !== params.page || data.page_size !== params.page_size ||
-    data.local_group_id !== params.local_group_id ||
-    params.local_group_id !== undefined && data.items.some(item => item.local_group_id !== params.local_group_id || !!params.platform && item.platform !== params.platform)) throw new Error('Invalid source inventory response')
+  if (!validProcurementSourcePage(data) || data.page !== params.page || data.page_size !== params.page_size || data.local_group_id !== params.local_group_id ||
+    data.items.some(item => params.local_group_id !== undefined && item.local_group_id !== params.local_group_id || !!params.platform && item.platform !== params.platform)) throw new Error('Invalid source inventory response')
+  const inventory = data.inventory
+  // Old servers can answer an unfiltered first-level request with row pages.
+  // Their response never proves an exact site or a cross-page problem filter.
+  if (inventory ? !params.view || inventory.platform !== params.platform || inventory.problems_only !== (params.view === 'problems') ||
+    inventory.site_id !== (params.site_id ?? 0) || inventory.site_page !== (params.site_page ?? 0) : params.view === 'problems' || params.site_id !== undefined) throw new Error('Invalid source site response')
   return data
 }
 export async function getProcurementSource(id: number): Promise<ProcurementSourceMapping> {

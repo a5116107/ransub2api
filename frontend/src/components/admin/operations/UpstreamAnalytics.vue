@@ -140,9 +140,11 @@
         </dl>
       </BaseDialog>
       <section v-if="showSection('inventory')" class="min-w-0 space-y-3" data-testid="workbench-stage-inventory">
-        <slot />
-        <div class="px-1"><h2 class="text-base font-semibold">{{ t('upstreamOps.workbench.stages.inventoryTitle') }}</h2><p class="text-xs text-gray-500">{{ t('upstreamOps.workbench.stages.inventoryDesc') }}</p></div>
-        <ProcurementSourceInventory />
+        <details v-if="$slots.default" :open="activeTab === 'all'" class="card min-w-0 p-3" data-testid="provider-settings">
+          <summary class="cursor-pointer text-sm font-medium">{{ t('upstreamOps.sources.sites.providers') }}</summary>
+          <div class="mt-3"><slot :passive="activeTab === 'inventory'" /></div>
+        </details>
+        <ProcurementSourceInventory :expanded="activeTab === 'inventory'" />
       </section>
       <section v-if="showSection('products')" class="min-w-0 space-y-4" data-testid="workbench-stage-products">
         <p v-if="failedLookup" role="alert" class="text-sm text-amber-800 dark:text-amber-300">{{ t('upstreamOps.supply.lookupFailed') }}</p>

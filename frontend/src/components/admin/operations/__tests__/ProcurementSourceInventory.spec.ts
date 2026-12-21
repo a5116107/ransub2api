@@ -327,6 +327,92 @@ describe('source registration in the existing operations page', () => {
     expect(w.findAll('[data-testid="source-personal-rate"]')).toHaveLength(1)
     expect(w.get('[data-testid="source-personal-rate"]').text()).toBe('—')
   })
+  it('opens problem sites across pages and keeps the applied search when flipping inside a site', async () => {
+    const site = { id: 2, code: 'supplier-a', name: 'Supplier A', platforms: ['openai'], groups: 21, rows: 21, pending: 20, paused: 0, problems: 1 }
+    const inventory = { problems_only: false, platform: '', site_id: 0, site_page: 0, site_count: 21, rows: 41, problem_sites: 1, problems: 1, sites: [site] }
+    const list = vi.mocked(listProcurementSources)
+    list.mockImplementation(async q => ({ ...page(), page: q.page, total: q.view === 'problems' ? 1 : 21,
+      inventory: { ...inventory, problems_only: q.view === 'problems', site_id: q.site_id ?? 0, site_page: q.site_page ?? 0 },
+      items: !q.site_id ? [] : q.view === 'problems' || q.site_page === 2 ? [{ ...row(), account_name: 'Route 21', conclusion: 'blocked' }] : [row()] }))
+    const w = await view()
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ view: 'sites' }), expect.any(AbortSignal))
+    expect(w.get('[data-testid="source-site"]').text()).toContain('Supplier A')
+    expect(w.find('[data-testid="source-row"]').exists()).toBe(false)
+    await w.get('[data-testid="source-search"]').setValue('Unsubmitted')
+    await w.get('[data-testid="source-next"]').trigger('click'); await flushPromises()
+    await w.get('[data-testid="source-site"] summary').trigger('click'); await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: '', page: 2, site_id: 2, site_page: 1 }), expect.any(AbortSignal))
+    expect(w.text()).toContain('Route A')
+    await w.get('[data-testid="site-next"]').trigger('click'); await flushPromises()
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: '', page: 2, site_id: 2, site_page: 2 }), expect.any(AbortSignal))
+    expect(w.text()).toContain('Route 21')
+    await w.get('[data-testid="source-filter-problem"]').trigger('click'); await flushPromises()
+    expect(list).toHaveBeenLastCalledWith({ search: '', platform: '', page: 1, page_size: 20, view: 'problems' }, expect.any(AbortSignal))
+    expect(w.find('[data-testid="source-row"]').exists()).toBe(false)
+    await w.get('[data-testid="source-site"] summary').trigger('click'); await flushPromises()
+    expect(w.text()).toContain('Route 21')
+    expect(w.find('[data-testid="site-next"]').exists()).toBe(false)
+    expect(w.find('[data-testid="source-next"]').exists()).toBe(false)
+    expect(getUpstreamGroupCatalog).not.toHaveBeenCalled()
+    expect(createProcurementSource).not.toHaveBeenCalled()
+  })
+  it('restores the exact site, problem filter, two page numbers and account focus', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/upstream-overview', component: Inventory }] })
+    const position = { source: 1, account: 9, search: 'Supplier', platform: 'openai', page: 2, site: 2, sitePage: 3, problems: true }
+    await router.push({ path: '/admin/upstream-overview', state: { supplyPosition: position } })
+    const site = { id: 2, code: 'supplier-a', name: 'Supplier A', platforms: ['openai'], groups: 1, rows: 41, pending: 0, paused: 0, problems: 41 }
+    const inventory = { problems_only: true, platform: 'openai', site_id: 2, site_page: 3, site_count: 21, rows: 61, problem_sites: 21, problems: 61, sites: [site] }
+    vi.mocked(listProcurementSources).mockResolvedValue({ ...page(), page: 2, total: 21, inventory, items: [{ ...row(), conclusion: 'blocked' }] })
+    const w = mount(Inventory, { attachTo: document.body, global: { plugins: [router], stubs: { Select: SelectStub, ConfirmDialog: Confirmation } } })
+    wrappers.push(w); await flushPromises()
+    expect(listProcurementSources).toHaveBeenCalledWith({ page: 2, page_size: 20, platform: 'openai', search: 'Supplier', view: 'problems', site_id: 2, site_page: 3 }, expect.any(AbortSignal))
+    expect(document.activeElement?.id).toBe('source-account-1-9')
+    expect(w.get('[data-testid="source-filter-problem"]').attributes('aria-pressed')).toBe('true')
+  })
+  it('shows three independent rates, the unpriced group and a separate station with the same name', async () => {
+    const items = [.2, .1, .05, null].map((rate, i) => {
+      const item = pricedPage().items[0]!
+      item.id = i + 1; item.source_group_id = i + 1; item.external_group_name = `Offer ${i + 1}`
+      item.evidence!.selection.effective_group_rate = rate
+      return item
+    })
+    const site = { id: 2, code: 'supplier-a', name: 'Supplier A', platforms: ['openai'], groups: 4, rows: 4, pending: 4, paused: 0, problems: 0 }
+    const inventory = { problems_only: false, platform: '', site_id: 2, site_page: 1, site_count: 2, rows: 8, problem_sites: 0, problems: 0, sites: [site, { ...site, id: 3, code: 'other' }] }
+    vi.mocked(listProcurementSources).mockResolvedValue({ ...page(), total: 2, inventory, items })
+    const w = await view()
+    expect(w.findAll('[data-testid="source-site"]')).toHaveLength(2)
+    const cells = w.findAll('[data-testid="source-rate-cell"] h4:first-child').filter(h => h.text().includes('matrix.rate'))
+    expect(cells.map(h => h.text().split(' · ')[0])).toEqual(['upstreamOps.sources.matrix.rate 0.05', 'upstreamOps.sources.matrix.rate 0.1', 'upstreamOps.sources.matrix.rate 0.2', 'upstreamOps.sources.matrix.rateUnknown'])
+    expect(w.findAll('[data-testid="source-group"]')).toHaveLength(4)
+  })
+  it.each([409, 422, 503])('withdraws the selected site on %s and retries a fresh page without replaying actions', async status => {
+    const site = { id: 2, code: 'supplier-a', name: 'Supplier A', platforms: ['openai'], groups: 1, rows: 1, pending: 1, paused: 0, problems: 0 }
+    const inventory = { problems_only: false, platform: '', site_id: 0, site_page: 0, site_count: 1, rows: 1, problem_sites: 0, problems: 0, sites: [site] }
+    const list = vi.mocked(listProcurementSources).mockResolvedValue({ ...page(), inventory, items: [] })
+    const w = await view()
+    list.mockRejectedValueOnce({ status })
+    await w.get('[data-testid="source-site"] summary').trigger('click'); await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain(status === 409 ? 'sites.missing' : status === 422 ? 'sites.narrow' : 'sources.failed')
+    expect(w.find('[data-testid="source-site"]').exists()).toBe(false)
+    await w.get('[data-testid="source-refresh"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="source-site"]').exists()).toBe(true)
+    expect(list).toHaveBeenLastCalledWith({ search: '', platform: '', page: 1, page_size: 20, view: 'sites' }, expect.any(AbortSignal))
+    expect(updateAccount).not.toHaveBeenCalled()
+    expect(createProcurementSource).not.toHaveBeenCalled()
+  })
+  it('refreshes a model from the current site page without applying drafts or rerunning the check', async () => {
+    const site = { id: 2, code: 'supplier-a', name: 'Supplier A', platforms: ['openai'], groups: 1, rows: 21, pending: 21, paused: 0, problems: 0 }
+    const inventory = { problems_only: false, platform: '', site_id: 2, site_page: 2, site_count: 21, rows: 41, problem_sites: 0, problems: 0, sites: [site] }
+    const list = vi.mocked(listProcurementSources).mockResolvedValue({ ...evidencePage(), total: 21, page: 2, inventory })
+    vi.mocked(readProcurementSourceMonitoring).mockRejectedValueOnce({ status: 409 })
+    const w = await view()
+    await w.get('[data-testid="source-search"]').setValue('Unsubmitted')
+    await w.findAll('[data-testid="source-monitoring-read"]')[0]!.trigger('click'); await flushPromises()
+    await w.get('[data-testid="source-monitoring-refresh"]').trigger('click'); await flushPromises()
+    expect(list).toHaveBeenLastCalledWith({ search: '', platform: '', view: 'sites', page: 2, page_size: 20, site_id: 2, site_page: 2 }, expect.any(AbortSignal))
+    expect(readProcurementSourceMonitoring).toHaveBeenCalledTimes(1)
+    expect(w.get('#source-account-1-9').text()).toContain('openAccount')
+  })
   it('filters the site matrix to problem rows and keeps unsourced views disabled', async () => {
     const blocked = { ...row(), id: 2, site_id: 5, site_code: 'supplier-b', site_name: 'Supplier B', conclusion: 'blocked' as const }
     const review = { ...row(), id: 3, site_id: 6, site_code: 'supplier-c', site_name: 'Supplier C', conclusion: 'review_required' as const }

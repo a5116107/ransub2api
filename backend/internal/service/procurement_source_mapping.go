@@ -9,6 +9,7 @@ import (
 )
 
 var (
+	ErrProcurementInventoryTooLarge        = infraerrors.New(422, "PROCUREMENT_INVENTORY_TOO_LARGE", "narrow the supplier search or platform")
 	ErrProcurementSourceMappingInvalid     = infraerrors.BadRequest("INVALID_PROCUREMENT_SOURCE_MAPPING", "source mapping fields, platform, or local account/group relation are invalid")
 	ErrProcurementSourceMappingConflict    = infraerrors.Conflict("PROCUREMENT_SOURCE_MAPPING_CONFLICT", "source mapping changed or conflicts with an existing route; reload before editing")
 	ErrProcurementSourceMappingNotFound    = infraerrors.NotFound("PROCUREMENT_SOURCE_MAPPING_NOT_FOUND", "source mapping does not exist")
@@ -62,7 +63,38 @@ type ProcurementSourceMapping struct {
 	Evidence *ProcurementSourceEvidence `json:"evidence"`
 }
 
+// In the site view Total counts matching sites. Items contains only the
+// requested detail page for one site, never an implicit first selection.
+type ProcurementSiteView struct {
+	ProblemsOnly bool  `json:"problems_only"`
+	SiteID       int64 `json:"site_id"`
+	SitePage     int   `json:"site_page"`
+}
+
+type ProcurementSiteSummary struct {
+	ID        int64    `json:"id"`
+	Code      string   `json:"code"`
+	Name      string   `json:"name"`
+	Platforms []string `json:"platforms"`
+	Groups    int      `json:"groups"`
+	Rows      int      `json:"rows"`
+	Problems  int      `json:"problems"`
+	Pending   int      `json:"pending"`
+	Paused    int      `json:"paused"`
+}
+
+type ProcurementSiteInventory struct {
+	ProcurementSiteView
+	Platform     string                   `json:"platform"`
+	SiteCount    int                      `json:"site_count"`
+	Rows         int                      `json:"rows"`
+	ProblemSites int                      `json:"problem_sites"`
+	Problems     int                      `json:"problems"`
+	Sites        []ProcurementSiteSummary `json:"sites"`
+}
+
 type ProcurementSourceMappingPage struct {
+	Inventory    *ProcurementSiteInventory  `json:"inventory,omitempty"`
 	Version      int                        `json:"version"`
 	ObservedAt   time.Time                  `json:"observed_at"`
 	Items        []ProcurementSourceMapping `json:"items"`
@@ -86,7 +118,7 @@ type ProcurementSourceSiteState struct {
 }
 
 type ProcurementSourceMappingRepository interface {
-	ListProcurementSourceMappings(context.Context, string, string, int, int, int64) (*ProcurementSourceMappingPage, error)
+	ListProcurementSourceMappings(context.Context, string, string, int, int, int64, ...ProcurementSiteView) (*ProcurementSourceMappingPage, error)
 	GetProcurementSourceMapping(context.Context, int64) (*ProcurementSourceMapping, error)
 	CreateProcurementSourceMapping(context.Context, domain.ProcurementSourceMappingCommand) (*ProcurementSourceMapping, error)
 	RenameProcurementSourceSite(context.Context, int64, domain.ProcurementSupplierSiteRenameCommand) (*ProcurementSourceSiteState, error)
