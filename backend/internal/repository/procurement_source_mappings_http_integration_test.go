@@ -636,3 +636,157 @@ func TestProcurementSourceMappingHTTPSitePages(t *testing.T) {
 		read(query, 400)
 	}
 }
+
+func TestProcurementSourceMappingHTTPAtomicRegistration(t *testing.T) {
+	db, _ := repository.UpstreamChannelsTestDatabase(t)
+	repo := repository.NewChannelRepository(db)
+	h := admin.NewChannelHandler(service.NewChannelService(repo, nil, nil, nil, nil), nil, nil)
+	router := gin.New()
+	router.GET("/maps", h.ProcurementSourceMappings)
+	router.GET("/maps/:id", h.ProcurementSourceMappings)
+	router.POST("/maps", h.ProcurementSourceMappings)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w
+	}
+	run := func(method, path, body string, status int) map[string]any {
+		t.Helper()
+		w := request(method, path, body)
+		require.Equal(t, status, w.Code, w.Body.String())
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		for _, private := range []string{"registration-private", "route_fingerprint", "credentials", "api_key"} {
+			require.NotContains(t, w.Body.String(), private)
+		}
+		if status != 200 {
+			return nil
+		}
+		var envelope struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
+		return envelope.Data
+	}
+	insert := func(q string, args ...any) int64 {
+		t.Helper()
+		var id int64
+		require.NoError(t, db.QueryRow(q, args...).Scan(&id))
+		return id
+	}
+	exec := func(q string, args ...any) { t.Helper(); _, err := db.Exec(q, args...); require.NoError(t, err) }
+	target := insert(`INSERT INTO groups(name,platform) VALUES('Target','openai') RETURNING id`)
+	kept := insert(`INSERT INTO groups(name,platform) VALUES('Kept','openai') RETURNING id`)
+	account := insert(`INSERT INTO accounts(name,platform,type,credentials) VALUES('Candidate','openai','apikey','{"api_key":"registration-private"}') RETURNING id`)
+	exec(`INSERT INTO account_groups(account_id,group_id,priority,allowed_models) VALUES($1,$2,73,'["kept-model"]')`, account, kept)
+	var original string
+	require.NoError(t, db.QueryRow(`SELECT row_to_json(ag)::text FROM account_groups ag WHERE account_id=$1 AND group_id=$2`, account, kept).Scan(&original))
+	query := fmt.Sprintf("/maps?view=registration&platform=openai&account_id=%d&local_group_id=%d", account, target)
+	read := func(path, action string) map[string]any {
+		t.Helper()
+		data := run("GET", path, "", 200)
+		require.Equal(t, action, data["action"])
+		return data
+	}
+	command := func(site, platform string, accountID, groupID int64, review map[string]any, join, mixed bool) string {
+		payload := map[string]any{"version": 1, "site_code": site, "site_name": site, "platform": platform, "external_group_id": "00042", "local_group_id": groupID, "account_id": accountID, "confirm": true, "expected_registration": review["version_key"], "join_local_group": join, "confirm_mixed_channel_risk": mixed}
+		body, err := json.Marshal(payload)
+		require.NoError(t, err)
+		return string(body)
+	}
+	state := func(members, notes, sites, mappings int) {
+		t.Helper()
+		var a, b, c, d int
+		var current string
+		require.NoError(t, db.QueryRow(`SELECT (SELECT count(*) FROM account_groups WHERE account_id=$1 AND group_id=$2),(SELECT count(*) FROM scheduler_outbox WHERE account_id=$1),(SELECT count(*) FROM procurement_supplier_sites),(SELECT count(*) FROM procurement_supplier_group_accounts),(SELECT row_to_json(ag)::text FROM account_groups ag WHERE account_id=$1 AND group_id=$3)`, account, target, kept).Scan(&a, &b, &c, &d, &current))
+		require.Equal(t, []int{members, notes, sites, mappings}, []int{a, b, c, d})
+		require.Equal(t, original, current)
+	}
+	preview := read(query, "join")
+	require.Len(t, preview["version_key"], 64)
+	require.Equal(t, false, preview["mixed"])
+	for _, suffix := range []string{"&account_id=1", "&view=registration", "&local_group_id=1", "&page=2", "&platform=openai"} {
+		run("GET", query+suffix, "", 400)
+	}
+	run("GET", strings.Replace(query, "openai", "anthropic", 1), "", 400)
+	run("POST", "/maps", command("alpha", "openai", account, target, preview, false, false), 409)
+	run("POST", "/maps", command("alpha", "openai", account, target, preview, true, true), 409)
+	stale := command("alpha", "openai", account, target, preview, true, false)
+	exec(`UPDATE accounts SET credentials='{}' WHERE id=$1`, account)
+	run("POST", "/maps", stale, 409)
+	preview = read(query, "join")
+	exec(`UPDATE groups SET profit_control_enabled=true WHERE id=$1`, target)
+	read(query, "sales")
+	run("POST", "/maps", command("alpha", "openai", account, target, preview, true, false), 409)
+	exec(`UPDATE groups SET profit_control_enabled=false,require_oauth_only=true WHERE id=$1`, target)
+	read(query, "restricted")
+	exec(`UPDATE groups SET require_oauth_only=false WHERE id=$1`, target)
+	exec(`UPDATE groups SET procurement_policy=jsonb_build_object('source_group_ids',jsonb_build_array($1::bigint)) WHERE id=$2`, target, kept)
+	read(query, "sales")
+	exec(`UPDATE groups SET procurement_policy=NULL WHERE id=$1`, kept)
+	exec(`UPDATE groups SET fallback_group_id=$1 WHERE id=$2`, target, kept)
+	read(query, "sales")
+	exec(`UPDATE groups SET fallback_group_id=NULL WHERE id=$1`, kept)
+	user := insert(`INSERT INTO users(email,password_hash) VALUES('source-test@example.invalid','fixture') RETURNING id`)
+	key := insert(`INSERT INTO api_keys(user_id,group_id,key,name) VALUES($1,$2,'registration-local','fixture') RETURNING id`, user, target)
+	read(query, "sales")
+	exec(`UPDATE api_keys SET group_id=$1 WHERE id=$2`, kept, key)
+	exec(`INSERT INTO api_key_groups(api_key_id,group_id) VALUES($1,$2)`, key, target)
+	read(query, "sales")
+	exec(`UPDATE api_keys SET deleted_at=now() WHERE id=$1`, key)
+	plan := insert(`INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,max_results,auto_recover) VALUES($1,'test','0 * * * *',false,10,false) RETURNING id`, account)
+	exec(`INSERT INTO account_quality_states(plan_id,state) VALUES($1,jsonb_build_object('action','remove_groups','removed',jsonb_build_array(jsonb_build_object('group_id',$2::bigint))))`, plan, target)
+	read(query, "quality")
+	run("POST", "/maps", command("alpha", "openai", account, target, preview, true, false), 409)
+	exec(`UPDATE account_quality_states SET state=jsonb_build_object('action','isolate_models','groups',state) WHERE plan_id=$1`, plan)
+	read(query, "quality")
+	exec(`UPDATE account_quality_states SET state='{"future_field":true}' WHERE plan_id=$1`, plan)
+	read(query, "quality")
+	exec(`UPDATE account_quality_states SET state='{}' WHERE plan_id=$1`, plan)
+	_, err := assertions.Type[service.ProcurementSourceMappingRepository](t, repo).ReviewProcurementRegistration(service.WithObserverScope(t.Context(), []int64{target}), "openai", account, target)
+	require.ErrorIs(t, err, service.ErrObserverScope)
+	state(0, 0, 0, 0)
+	preview = read(query, "join")
+	body := command("alpha", "openai", account, target, preview, true, false)
+	for _, table := range []string{"scheduler_outbox", "procurement_supplier_group_accounts"} {
+		exec(`CREATE OR REPLACE FUNCTION fail_registration() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture failed'; END $$; CREATE TRIGGER fail_registration BEFORE INSERT ON ` + table + ` FOR EACH ROW EXECUTE FUNCTION fail_registration()`)
+		run("POST", "/maps", body, 503)
+		state(0, 0, 0, 0)
+		exec(`DROP TRIGGER fail_registration ON ` + table)
+	}
+	// Two administrators saw the same account before either submitted. Only one site wins.
+	replies := make(chan *httptest.ResponseRecorder, 2)
+	for _, site := range []string{"alpha", "beta"} {
+		raw := command(site, "openai", account, target, preview, true, false)
+		go func() { replies <- request("POST", "/maps", raw) }()
+	}
+	codes := []int{(<-replies).Code, (<-replies).Code}
+	require.ElementsMatch(t, []int{200, 409}, codes)
+	state(1, 1, 1, 1)
+	run("POST", "/maps", body, 409)
+	existing := read(query, "registered")
+	id := existing["mapping_id"].(float64)
+	saved := run("GET", fmt.Sprintf("/maps/%.0f", id), "", 200)
+	require.Equal(t, true, saved["in_local_group"])
+	require.Equal(t, false, saved["dispatchable"])
+	require.Equal(t, "00042", saved["external_group_id"])
+	state(1, 1, 1, 1)
+	// A pre-existing relation is not rewritten, even on a sales product.
+	second := insert(`INSERT INTO accounts(name,platform,type) VALUES('Manual','openai','apikey') RETURNING id`)
+	exec(`INSERT INTO account_groups(account_id,group_id,priority) VALUES($1,$2,52)`, second, kept)
+	exec(`UPDATE groups SET profit_control_enabled=true WHERE id=$1`, kept)
+	manual := read(fmt.Sprintf("/maps?view=registration&platform=openai&account_id=%d&local_group_id=%d", second, kept), "declare")
+	run("POST", "/maps", command("manual", "openai", second, kept, manual, false, false), 200)
+	require.EqualValues(t, 52, insert(`SELECT priority FROM account_groups WHERE account_id=$1 AND group_id=$2`, second, kept))
+	require.Zero(t, insert(`SELECT count(*) FROM scheduler_outbox WHERE account_id=$1`, second))
+	mixedGroup := insert(`INSERT INTO groups(name,platform) VALUES('Mix','anthropic') RETURNING id`)
+	candidate := insert(`INSERT INTO accounts(name,platform,type) VALUES('Anthropic','anthropic','apikey') RETURNING id`)
+	other := insert(`INSERT INTO accounts(name,platform,type) VALUES('Other','antigravity','oauth') RETURNING id`)
+	path := fmt.Sprintf("/maps?view=registration&platform=anthropic&account_id=%d&local_group_id=%d", candidate, mixedGroup)
+	before := read(path, "join")
+	exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, other, mixedGroup)
+	risk := read(path, "join")
+	require.Equal(t, true, risk["mixed"])
+	run("POST", "/maps", command("mix", "anthropic", candidate, mixedGroup, before, true, false), 409)
+	run("POST", "/maps", command("mix", "anthropic", candidate, mixedGroup, risk, true, false), 409)
+	run("POST", "/maps", command("mix", "anthropic", candidate, mixedGroup, risk, true, true), 200)
+}

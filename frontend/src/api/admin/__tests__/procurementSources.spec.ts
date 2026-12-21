@@ -6,7 +6,7 @@ import { previewProcurementManagement, saveProcurementManagement } from '../proc
 import { sourceTrafficFixture } from './sourceTraffic.fixture'
 import { upstreamCacheResult, upstreamMessagesCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
-import { listProcurementSources, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
+import { listProcurementSources, reviewProcurementRegistration, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
 
 vi.mock('../../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
 export const sourceFixture = (): ProcurementSourceMapping => ({
@@ -721,6 +721,17 @@ describe('administrator-only source declaration contract', () => {
     vi.mocked(apiClient.get).mockResolvedValue({ data: next })
     expect(validProcurementSourcePage(next)).toBe(false)
     await expect(listProcurementSources({ search: '', platform: '', page: 1, page_size: 20 })).rejects.toThrow()
+  })
+  it('requires an exact reviewed scope, version and action before offering to join a local group', async () => {
+    const target = { account_id: 1, local_group_id: 9, platform: 'openai' }
+    const data = { ...target, action: 'join', mixed: false, version_key: 'a'.repeat(64) }
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data })
+    expect(await reviewProcurementRegistration(target)).toEqual(data)
+    expect(apiClient.get).toHaveBeenCalledWith('/admin/upstream-procurement/source-mappings', { params: { view: 'registration', ...target }, signal: undefined })
+    for (const patch of [{ account_id: 7 }, { local_group_id: 8 }, { platform: 'anthropic' }, { action: 'approve' }, { action: 'registered' }, { mixed: null }, { mixed: true, action: 'declare' }, { mapping_id: 7 }, { version_key: '' }, { action: 'sales' }]) {
+      vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { ...data, ...patch } })
+      await expect(reviewProcurementRegistration(target)).rejects.toThrow()
+    }
   })
   it('checks single-row identity and revision after writes', async () => {
     const item = sourceFixture()

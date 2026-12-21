@@ -63,9 +63,17 @@ export interface ProcurementSourcePage {
   version: 1; observed_at: string; items: ProcurementSourceMapping[]; total: number; page: number; page_size: number
   local_group_id?: number
 }
-export interface CreateProcurementSourceMapping {
-  version: 1; site_code: string; site_name: string; platform: string
-  external_group_id: string; external_group_name: string; local_group_id: number; account_id: number; confirm: true
+type RegistrationTarget = { account_id: number; local_group_id: number; platform: string }
+export interface ProcurementRegistration extends RegistrationTarget {
+  action: 'join' | 'declare' | 'registered' | 'sales' | 'quality' | 'restricted'
+  mixed: boolean
+  mapping_id?: number
+  version_key?: string
+}
+export interface CreateProcurementSourceMapping extends RegistrationTarget {
+  version: 1; site_code: string; site_name: string; confirm: true
+  external_group_id: string; external_group_name: string
+  expected_registration?: string; join_local_group?: boolean; confirm_mixed_channel_risk?: boolean
 }
 
 export interface ProcurementSourceMonitoring { observed_at: string; result: ProcurementClassification }
@@ -429,6 +437,28 @@ export function validProcurementSourcePage(value: unknown): value is Procurement
 }
 
 const base = '/admin/upstream-procurement/source-mappings'
+export async function reviewProcurementRegistration(target: RegistrationTarget, signal?: AbortSignal): Promise<ProcurementRegistration> {
+  const { account_id, local_group_id, platform } = target
+  if (!integer(account_id) || !integer(local_group_id) || !platform) throw new Error('Invalid registration selection')
+  const { data } = await apiClient.get<ProcurementRegistration>(base, { params: { view: 'registration', account_id, local_group_id, platform }, signal })
+  if (!data || data.account_id !== account_id || data.local_group_id !== local_group_id || data.platform !== platform ||
+    !['join', 'declare', 'registered', 'sales', 'quality', 'restricted'].includes(data.action) ||
+    typeof data.mixed !== 'boolean' || data.mixed && data.action !== 'join' ||
+    (data.action === 'registered' ? !integer(data.mapping_id) : data.mapping_id !== undefined) ||
+    (data.action === 'join' || data.action === 'declare' ? typeof data.version_key !== 'string' || !/^[a-f0-9]{64}$/.test(data.version_key) : data.version_key !== undefined)) {
+    throw new Error('Registration review not verified')
+  }
+  return data
+}
+
+export function matchesRegistration(data: ProcurementSourceMapping, command: CreateProcurementSourceMapping) {
+  return data.id > 0 && data.site_code === command.site_code && data.site_name === command.site_name &&
+    data.external_group_id === command.external_group_id && data.external_group_name === command.external_group_name &&
+    data.local_group_id === command.local_group_id && data.account_id === command.account_id && data.platform === command.platform &&
+    data.account_platform === command.platform && data.local_group_platform === command.platform && data.in_local_group &&
+    !data.account_deleted && !data.local_group_deleted && data.route_identity === 'current' && data.enabled
+}
+
 export async function listProcurementSources(params: ProcurementSourceQuery, signal?: AbortSignal): Promise<ProcurementSourcePage> {
   if (params.local_group_id !== undefined && (!integer(params.local_group_id) || params.view) ||
     (params.site_id !== undefined || params.site_page !== undefined) && (!params.view || !integer(params.site_id) || !integer(params.site_page))) throw new Error('Invalid source group filter')
@@ -449,8 +479,7 @@ export async function getProcurementSource(id: number): Promise<ProcurementSourc
 }
 export async function createProcurementSource(command: CreateProcurementSourceMapping): Promise<ProcurementSourceMapping> {
   const { data } = await apiClient.post<unknown>(base, command)
-  if (!validProcurementSourceMapping(data) || data.site_code !== command.site_code || data.external_group_id !== command.external_group_id ||
-    data.local_group_id !== command.local_group_id || data.account_id !== command.account_id || data.platform !== command.platform) throw new Error('Invalid source mapping receipt')
+  if (!validProcurementSourceMapping(data) || !matchesRegistration(data, command)) throw new Error('Invalid source mapping receipt')
   return data
 }
 export async function setProcurementSourceEnabled(item: ProcurementSourceMapping): Promise<ProcurementSourceMapping> {

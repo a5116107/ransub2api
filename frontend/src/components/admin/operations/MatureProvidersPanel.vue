@@ -116,7 +116,14 @@ async function load() {
   controller?.abort(); controller = new AbortController(); const current = ++generation; loading.value = true
   try {
     const result = await listProviders({ search: query.value, status: status.value, page: page.value, page_size: pageSize }, controller.signal)
-    if (alive && current === generation) { providers.value = result.items; total.value = result.total; await refreshVisible(result.items, current) }
+    if (!alive || current !== generation) return
+    if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.total) || result.total < result.items.length ||
+      result.page !== page.value || result.page_size !== pageSize || result.items.some(item => !item?.metrics)) {
+      providers.value = []; total.value = 0; error.value = t('matureProviders.failed')
+      return
+    }
+    providers.value = result.items; total.value = result.total; error.value = ''
+    await refreshVisible(result.items, current)
   }
   catch (e) { if (alive && current === generation) error.value = message(e) }
   finally { if (alive && current === generation) loading.value = false }

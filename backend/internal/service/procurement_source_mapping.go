@@ -117,7 +117,20 @@ type ProcurementSourceSiteState struct {
 	Revision int64  `json:"revision"`
 }
 
+// ProcurementRegistration describes only the change to a single local binding.
+// VersionKey is a comparison value, never authorization or dispatch evidence.
+type ProcurementRegistration struct {
+	AccountID    int64  `json:"account_id"`
+	LocalGroupID int64  `json:"local_group_id"`
+	Platform     string `json:"platform"`
+	Action       string `json:"action"`
+	Mixed        bool   `json:"mixed"`
+	MappingID    int64  `json:"mapping_id,omitempty"`
+	VersionKey   string `json:"version_key,omitempty"`
+}
+
 type ProcurementSourceMappingRepository interface {
+	ReviewProcurementRegistration(context.Context, string, int64, int64) (*ProcurementRegistration, error)
 	ListProcurementSourceMappings(context.Context, string, string, int, int, int64, ...ProcurementSiteView) (*ProcurementSourceMappingPage, error)
 	GetProcurementSourceMapping(context.Context, int64) (*ProcurementSourceMapping, error)
 	CreateProcurementSourceMapping(context.Context, domain.ProcurementSourceMappingCommand) (*ProcurementSourceMapping, error)

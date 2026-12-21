@@ -26,11 +26,28 @@ func procurementSourceMappingError(c *gin.Context, err error) {
 	response.ErrorFrom(c, service.ErrProcurementSourceMappingUnavailable)
 }
 
+func validRegistrationQuery(q url.Values) bool {
+	for key, values := range q {
+		if len(values) != 1 {
+			return false
+		}
+		switch key {
+		case "view", "account_id", "local_group_id", "platform", "timezone":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func procurementInventoryView(q url.Values) (int64, []service.ProcurementSiteView, bool) {
 	for _, key := range []string{"view", "site_id", "site_page", "local_group_id", "search", "platform", "page", "page_size"} {
 		if len(q[key]) > 1 {
 			return 0, nil, false
 		}
+	}
+	if q.Has("account_id") {
+		return 0, nil, false
 	}
 	if !q.Has("view") {
 		if q.Has("site_id") || q.Has("site_page") {
@@ -85,6 +102,21 @@ func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
 			return
 		}
 		query, err := url.ParseQuery(c.Request.URL.RawQuery)
+		if query.Get("view") == "registration" {
+			accountID, accountErr := strconv.ParseInt(query.Get("account_id"), 10, 64)
+			groupID, groupErr := strconv.ParseInt(query.Get("local_group_id"), 10, 64)
+			if err != nil || accountErr != nil || groupErr != nil || !validRegistrationQuery(query) {
+				procurementSourceMappingError(c, service.ErrProcurementSourceMappingInvalid)
+				return
+			}
+			out, err := repo.ReviewProcurementRegistration(ctx, query.Get("platform"), accountID, groupID)
+			if err != nil {
+				procurementSourceMappingError(c, err)
+				return
+			}
+			response.Success(c, out)
+			return
+		}
 		localGroupID, views, valid := procurementInventoryView(query)
 		if err != nil || !valid {
 			procurementSourceMappingError(c, service.ErrProcurementSourceMappingInvalid)
@@ -118,7 +150,7 @@ func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
 			procurementSourceMappingError(c, err)
 			return
 		}
-		middleware.SetAuditExtra(c, map[string]any{"source": "procurement_source_mapping", "mapping_id": out.ID, "source_group_id": out.SourceGroupID, "revision": out.Revision})
+		middleware.SetAuditExtra(c, map[string]any{"source": "procurement_source_mapping", "mapping_id": out.ID, "source_group_id": out.SourceGroupID, "revision": out.Revision, "account_id": out.AccountID, "local_group_id": out.LocalGroupID, "joined": command.JoinLocalGroup})
 		response.Success(c, out)
 	case http.MethodPut:
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)

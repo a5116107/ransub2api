@@ -3,14 +3,15 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import Inventory from '../ProcurementSourceInventory.vue'
-import { listProcurementSources, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, readProcurementSourceMonitoring, sourceMonitoringCommand, validProcurementUnitQuote, type ProcurementSourceMapping, type ProcurementSourcePage, type UpstreamGroupCatalogView } from '@/api/admin/procurementSources'
+import { journeyOwner } from '@/router/upstreamWorkbench'
+import { listProcurementSources, reviewProcurementRegistration, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, readProcurementSourceMonitoring, sourceMonitoringCommand, validProcurementUnitQuote, type ProcurementSourceMapping, type ProcurementSourcePage, type UpstreamGroupCatalogView } from '@/api/admin/procurementSources'
 import { list as listGroups } from '@/api/admin/groups'
-import { list as listAccounts, getById as getAccount, update as updateAccount, checkMixedChannelRisk } from '@/api/admin/accounts'
+import { list as listAccounts, update as updateAccount } from '@/api/admin/accounts'
 
 vi.mock('vue-i18n', async importOriginal => ({ ...(await importOriginal<typeof import('vue-i18n')>()), useI18n: () => ({ t: (key: string) => key, locale: ref('en') }) }))
-vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), listProcurementSources: vi.fn(), createProcurementSource: vi.fn(), getProcurementSource: vi.fn(), setProcurementSourceEnabled: vi.fn(), deleteProcurementSource: vi.fn(), getUpstreamGroupCatalog: vi.fn(), readProcurementSourceMonitoring: vi.fn() }))
+vi.mock('@/api/admin/procurementSources', async original => ({ ...(await original<typeof import('@/api/admin/procurementSources')>()), listProcurementSources: vi.fn(), reviewProcurementRegistration: vi.fn(), createProcurementSource: vi.fn(), getProcurementSource: vi.fn(), setProcurementSourceEnabled: vi.fn(), deleteProcurementSource: vi.fn(), getUpstreamGroupCatalog: vi.fn(), readProcurementSourceMonitoring: vi.fn() }))
 vi.mock('@/api/admin/groups', () => ({ list: vi.fn() }))
-vi.mock('@/api/admin/accounts', () => ({ list: vi.fn(), getById: vi.fn(), update: vi.fn(), checkMixedChannelRisk: vi.fn() }))
+vi.mock('@/api/admin/accounts', () => ({ list: vi.fn(), update: vi.fn() }))
 const row = (): ProcurementSourceMapping => ({
   id: 1, site_id: 2, site_code: 'supplier-a', site_name: 'Supplier A', site_revision: 2, platform: 'openai',
   source_group_id: 3, source_group_enabled: true, source_group_revision: 2, external_group_id: 'remote-0042', external_group_name: 'Purchase A',
@@ -49,6 +50,7 @@ const SelectStub = defineComponent({
   template: '<select :id="id" :value="modelValue" :disabled="disabled" @focus="$emit(\'open\')" @change="$emit(\'update:modelValue\', Number($event.target.value))"><option value="0"></option><option v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</option></select>'
 })
 const Confirmation = defineComponent({ props: ['show'], emits: ['confirm', 'cancel'], template: '<div v-if="show"><button data-testid="confirm-source" @click="$emit(\'confirm\')">Confirm</button></div>' })
+const review = { account_id: 9, local_group_id: 7, platform: 'openai', action: 'declare' as const, mixed: false, version_key: 'a'.repeat(64) }
 const wrappers: ReturnType<typeof mount>[] = []
 beforeEach(() => {
   vi.resetAllMocks()
@@ -57,9 +59,7 @@ beforeEach(() => {
   vi.mocked(getProcurementSource).mockResolvedValue(row())
   vi.mocked(listGroups).mockResolvedValue({ items: [{ id: 7, name: 'Local source', platform: 'openai' }], total: 1 } as never)
   vi.mocked(listAccounts).mockResolvedValue({ items: [{ id: 9, name: 'Route A', platform: 'openai' }], total: 1 } as never)
-  vi.mocked(getAccount).mockResolvedValue({ id: 9, group_ids: [7] } as never)
-  vi.mocked(updateAccount).mockResolvedValue({ id: 9, group_ids: [3, 7] } as never)
-  vi.mocked(checkMixedChannelRisk).mockResolvedValue({ has_risk: false } as never)
+  vi.mocked(reviewProcurementRegistration).mockResolvedValue(review)
 })
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.restoreAllMocks(); vi.useRealTimers() })
 async function view() {
@@ -76,6 +76,7 @@ async function draft(w: ReturnType<typeof mount>) {
   await w.get('#source-account').trigger('focus'); await flushPromises()
   await w.get('#source-account').setValue('9'); await flushPromises()
   await w.get('[data-testid="source-external-id"]').setValue('remote-0042')
+  await w.get('[data-testid="source-external-name"]').setValue('Purchase A')
   await w.get('#source-local-group').setValue('7'); await flushPromises()
   await w.get('[data-testid="source-consent"]').setValue(true)
 }
@@ -508,10 +509,10 @@ describe('source registration in the existing operations page', () => {
     expect(w.get('[data-testid="source-saved"]').text()).toContain('upstreamOps.sources.saved')
     expect(listProcurementSources).toHaveBeenCalledTimes(2)
   })
-  it.each(['read-failed', 'changed-revision', 'wrong-site'])('does not claim a save when read-back is %s and preserves the draft', async mode => {
+  it.each(['read-failed', 'changed-revision', 'wrong-site', 'route-changed', 'no-membership', 'wrong-account', 'renamed-group'])('does not claim a save when read-back is %s and preserves the draft', async mode => {
     const w = await view(); await draft(w)
     if (mode === 'read-failed') vi.mocked(getProcurementSource).mockRejectedValueOnce(new Error('network'))
-    else vi.mocked(getProcurementSource).mockResolvedValueOnce({ ...row(), ...(mode === 'wrong-site' ? { site_code: 'other' } : { revision: 2 }) })
+    else vi.mocked(getProcurementSource).mockResolvedValueOnce({ ...row(), ...(mode === 'wrong-site' ? { site_code: 'other' } : mode === 'route-changed' ? { route_identity: 'changed' } : mode === 'no-membership' ? { in_local_group: false } : mode === 'wrong-account' ? { account_id: 4 } : mode === 'renamed-group' ? { external_group_name: 'other' } : { revision: 2 }) })
     await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
     expect(w.find('[data-testid="source-saved"]').exists()).toBe(false)
     expect(w.findAll('[role="alert"]').some(element => element.text().includes('saveUnconfirmed'))).toBe(true)
@@ -532,27 +533,106 @@ describe('source registration in the existing operations page', () => {
     expect((w.get('[data-testid="source-external-id"]').element as HTMLInputElement).value).toBe('vip')
     expect(w.find('#source-local-group').exists()).toBe(true)
   })
-  it('adds the account to the local group and confirms it before creating the mapping', async () => {
-    vi.mocked(getAccount).mockResolvedValueOnce({ id: 9, group_ids: [3] } as never).mockResolvedValueOnce({ id: 9, group_ids: [3, 7] } as never)
+  it('adds the membership and registration in one reviewed request, never a separate account edit', async () => {
+    vi.mocked(reviewProcurementRegistration).mockResolvedValue({ ...review, action: 'join' })
     const w = await view(); await draft(w)
-    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
-    expect(updateAccount).toHaveBeenCalledWith(9, expect.objectContaining({ group_ids: [3, 7] }))
-    expect(vi.mocked(updateAccount).mock.invocationCallOrder[0]!).toBeLessThan(vi.mocked(createProcurementSource).mock.invocationCallOrder[0]!)
-    expect(w.get('[data-testid="source-saved"]').exists()).toBe(true)
-  })
-  it('stops on unconfirmed membership and on mixed-channel risk until confirmed', async () => {
-    vi.mocked(getAccount).mockResolvedValue({ id: 9, group_ids: [3] } as never)
-    vi.mocked(checkMixedChannelRisk).mockResolvedValue({ has_risk: true, message: 'mixed risk' } as never)
-    const w = await view(); await draft(w)
+    expect(w.get('[data-testid="registration-review"]').text()).toContain('registration.join')
+    expect(reviewProcurementRegistration).toHaveBeenCalledWith({ platform: 'openai', account_id: 9, local_group_id: 7 }, expect.any(AbortSignal))
     await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
     expect(updateAccount).not.toHaveBeenCalled()
+    expect(createProcurementSource).toHaveBeenCalledTimes(1)
+    expect(createProcurementSource).toHaveBeenCalledWith(expect.objectContaining({ join_local_group: true, expected_registration: review.version_key }))
+    expect(w.get('[data-testid="source-saved"]').exists()).toBe(true)
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
+    expect(createProcurementSource).toHaveBeenCalledTimes(1)
+  })
+  it('reuses the same site without carrying over the previous account, groups, or consent', async () => {
+    const w = await view(); await draft(w)
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
+    await w.get('[data-testid="source-next"]').trigger('click'); await flushPromises()
+    expect((w.get('[data-testid="source-site-code"]').element as HTMLInputElement).value).toBe('supplier-a')
+    expect((w.get('[data-testid="source-site-name"]').element as HTMLInputElement).value).toBe('Supplier A')
+    expect(document.activeElement?.id).toBe('source-account')
+    expect(w.find('[data-testid="source-step-upstream"]').exists()).toBe(false)
+    expect(w.find('[data-testid="registration-review"]').exists()).toBe(false)
+    expect((w.get('[data-testid="source-consent"]').element as HTMLInputElement).checked).toBe(false)
+    expect(createProcurementSource).toHaveBeenCalledTimes(1)
+  })
+  it('requires a separate mixed-channel confirmation and checks membership after writing', async () => {
+    vi.mocked(reviewProcurementRegistration).mockResolvedValue({ ...review, action: 'join', mixed: true })
+    vi.mocked(getProcurementSource).mockResolvedValueOnce({ ...row(), in_local_group: false })
+    const w = await view(); await draft(w)
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
     expect(createProcurementSource).not.toHaveBeenCalled()
-    expect(w.text()).toContain('mixed risk')
     await w.get('[data-testid="source-mixed-risk"]').setValue(true)
     await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
-    expect(updateAccount).toHaveBeenCalledWith(9, expect.objectContaining({ confirm_mixed_channel_risk: true }))
-    expect(createProcurementSource).not.toHaveBeenCalled()
+    expect(updateAccount).not.toHaveBeenCalled()
+    expect(createProcurementSource).toHaveBeenCalledWith(expect.objectContaining({ confirm_mixed_channel_risk: true }))
     expect(w.text()).toContain('saveUnconfirmed')
+  })
+  it.each(['sales', 'quality', 'registered', 'restricted'] as const)('blocks %s without a write', async action => {
+    vi.mocked(reviewProcurementRegistration).mockResolvedValue({ ...review, action, version_key: undefined, mapping_id: action === 'registered' ? 1 : undefined })
+    const w = await view(); await draft(w)
+    expect(w.get('[data-testid="registration-review"]').text()).toContain('registration.' + action)
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
+    expect(createProcurementSource).not.toHaveBeenCalled()
+    expect(updateAccount).not.toHaveBeenCalled()
+  })
+  it('recovers a lost response by looking up just this account and checking its current registration, without replay', async () => {
+    vi.mocked(createProcurementSource).mockRejectedValueOnce(new Error('lost response'))
+    const w = await view(); await draft(w)
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
+    vi.mocked(reviewProcurementRegistration).mockResolvedValue({ ...review, action: 'registered', mapping_id: 1, version_key: undefined })
+    await w.get('[data-testid="source-recheck"]').trigger('click'); await flushPromises()
+    expect(getProcurementSource).toHaveBeenCalledWith(1)
+    expect(w.get('[data-testid="source-saved"]').text()).toContain('registration.found')
+    expect(createProcurementSource).toHaveBeenCalledTimes(1)
+    expect(updateAccount).not.toHaveBeenCalled()
+  })
+  it('withdraws late reviews on group change and only rechecks after an unavailable review', async () => {
+    let release!: (data: typeof review) => void
+    vi.mocked(reviewProcurementRegistration).mockImplementationOnce(() => new Promise(done => { release = done }))
+    const w = await view(); await draft(w)
+    const signal = vi.mocked(reviewProcurementRegistration).mock.calls[0]![1]!
+    await w.get('#source-local-group').setValue('0'); release(review); await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(w.find('[data-testid="registration-review"]').exists()).toBe(false)
+    vi.mocked(reviewProcurementRegistration).mockRejectedValueOnce(new Error('unavailable'))
+    await w.get('#source-local-group').setValue('7'); await flushPromises()
+    await w.get('[data-testid="source-recheck"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="registration-review"]').text()).toContain('registration.declare')
+    expect(w.get('[data-testid="source-save"]').attributes('disabled')).toBeDefined()
+    expect(createProcurementSource).not.toHaveBeenCalled()
+  })
+  it('shows the original site, group and account for an existing registration, not a successful new save', async () => {
+    vi.mocked(reviewProcurementRegistration).mockResolvedValue({ ...review, action: 'registered', mapping_id: 1, version_key: undefined })
+    const w = await view(); await draft(w)
+    const detail = w.get('[data-testid="registration-review"]')
+    expect(detail.text()).toContain('Supplier A / Purchase A')
+    expect(detail.get('a').attributes('href')).toBe('/admin/accounts?account_id=9')
+    expect(w.find('[data-testid="source-saved"]').exists()).toBe(false)
+    expect(createProcurementSource).not.toHaveBeenCalled()
+  })
+  it('does not display an unrelated registration or allow a write when the lookup returns a different ID', async () => {
+    vi.mocked(reviewProcurementRegistration).mockResolvedValue({ ...review, action: 'registered', mapping_id: 123, version_key: undefined })
+    const w = await view(); await draft(w)
+    const detail = w.get('[data-testid="registration-review"]')
+    expect(detail.text()).toContain('registration.failed')
+    expect(detail.text()).not.toContain('Purchase A')
+    expect(w.get('[data-testid="source-save"]').attributes('disabled')).toBeDefined()
+    expect(createProcurementSource).not.toHaveBeenCalled()
+  })
+  it('closes the draft and discards late results on administrator change', async () => {
+    const owner = ref(11)
+    const w = mount(Inventory, { global: { provide: { [journeyOwner]: () => owner.value }, stubs: { Select: SelectStub, ConfirmDialog: Confirmation } } })
+    wrappers.push(w); await draft(w)
+    let resolve!: (data: ProcurementSourceMapping) => void
+    vi.mocked(createProcurementSource).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
+    owner.value = 22; await flushPromises(); resolve(row()); await flushPromises()
+    expect(w.find('[data-testid="source-form"]').exists()).toBe(false)
+    expect(w.find('[data-testid="source-saved"]').exists()).toBe(false)
+    expect(getProcurementSource).not.toHaveBeenCalled()
   })
   it('handles 409 without discarding or replaying the draft', async () => {
     const w = await view(); await draft(w)
