@@ -810,10 +810,10 @@ export default {
       tokenRefreshed: 'Token refreshed successfully',
       accountDeleted: 'Account deleted successfully',
       rateLimitCleared: 'Rate limit cleared successfully',
-      bulkSchedulableEnabled: 'Successfully enabled scheduling for {count} account(s)',
-      bulkSchedulableDisabled: 'Successfully disabled scheduling for {count} account(s)',
+      bulkSchedulableEnabled: 'Submitted requests to enable scheduling for {count} account(s)',
+      bulkSchedulableDisabled: 'Submitted requests to disable scheduling for {count} account(s)',
       bulkSchedulablePartial: 'Scheduling updated partially: {success} succeeded, {failed} failed',
-      bulkSchedulableResultUnknown: 'Bulk scheduling result incomplete. Please retry or refresh.',
+      bulkSchedulableResultUnknown: 'Incomplete response. Check current switches before trying again.',
       bulkExport2fa: {
         title: 'Bulk export 2FA',
         hint: 'Back up {count} selected accounts. Supports managed OpenAI accounts with saved email, password and 2FA only. Reads saved credentials without logging in or changing 2FA.',

@@ -140,19 +140,23 @@ export function validProcurementSupplyObservation(value: ProcurementManagementPr
   return true
 }
 
+export function validSupplyIssueKind(kind: string, state: string) {
+  const gates = ['price', 'account_controls', 'answer_quality', 'availability', 'component_price', 'model_behavior', 'source_registration', 'source_group', 'cache', 'model_access']
+  const pending = ['scope_unconfirmed', 'evidence_unavailable', 'evidence_expired', 'key_capacity_unknown']
+  return ['failed', 'pending', 'attention'].includes(state) &&
+    (gates.includes(kind) && state !== 'attention' || pending.includes(kind) && state === 'pending' ||
+      ['membership_missing', 'key_capacity_full'].includes(kind) && state === 'attention')
+}
+
 // This optional result is produced by the original same-snapshot review. It
 // links to existing scopes; it is not another qualification calculation.
 export function validProcurementSupplyIssues(value: ProcurementManagementPreview): boolean {
   const supply = value.current_supply
   if (!validProcurementSupplyObservation(value) || supply?.state !== 'observed' || !Array.isArray(supply.issues) || supply.issues.length > 32) return false
-  const gates = ['price', 'account_controls', 'answer_quality', 'availability', 'component_price', 'model_behavior', 'source_registration', 'source_group', 'cache', 'model_access']
-  const pending = ['scope_unconfirmed', 'evidence_unavailable', 'evidence_expired', 'key_capacity_unknown']
   const seen = new Set<string>(), covered = new Set<number>()
   const scopes = new Map(supply.scopes.map(s => [s.scope_index, s]))
   for (const issue of supply.issues) {
-    if (!issue || !['failed', 'pending', 'attention'].includes(issue.state) ||
-      !(gates.includes(issue.kind) && issue.state !== 'attention' || pending.includes(issue.kind) && issue.state === 'pending' ||
-        ['membership_missing', 'key_capacity_full'].includes(issue.kind) && issue.state === 'attention') ||
+    if (!issue || !validSupplyIssueKind(issue.kind, issue.state) ||
       seen.has(`${issue.kind}:${issue.state}`) || !Array.isArray(issue.scope_indices) || !issue.scope_indices.length || issue.scope_indices.length > 1000) return false
     seen.add(`${issue.kind}:${issue.state}`)
     for (const [index, scopeIndex] of issue.scope_indices.entries()) {

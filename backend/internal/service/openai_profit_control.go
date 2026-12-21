@@ -160,6 +160,18 @@ func profitControlOverThreshold(upstream, threshold float64) bool {
 	return upstream-threshold > profitControlRateEpsilon*math.Max(1, math.Abs(threshold))
 }
 
+// currentBillingQuote checks scope and freshness without changing the saved rate.
+func currentBillingQuote(account *Account, attemptAt time.Time) *UpstreamBillingProbeSnapshot {
+	snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
+	if snapshot == nil || snapshot.Status != UpstreamBillingProbeStatusOK || !upstreamBillingRequestGroupConfirmed(account, snapshot.Data) ||
+		snapshot.ReceivedAt == nil || snapshot.ReceivedAt.IsZero() || snapshot.ReceivedAt.After(attemptAt) ||
+		snapshot.LastAttemptAt.IsZero() || snapshot.LastAttemptAt.After(attemptAt) ||
+		snapshot.FreshUntil == nil || !attemptAt.Before(*snapshot.FreshUntil) {
+		return nil
+	}
+	return snapshot
+}
+
 // profitControlAccountRateAt checks fixed-sale compatibility and resolves U without network I/O or writes. The
 // original probe owns identity CAS and base-rate write-back; admission only
 // consumes its snapshot. Older valid snapshots need no synced_rate_multiplier.
@@ -178,11 +190,8 @@ func profitControlAccountRateAt(account *Account, attemptAt time.Time) (float64,
 	if account.Type != AccountTypeAPIKey || !upstreamBillingRateSyncEnabled(account) {
 		return saved, ""
 	}
-	snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
-	if snapshot == nil || snapshot.Status != UpstreamBillingProbeStatusOK || !upstreamBillingRequestGroupConfirmed(account, snapshot.Data) ||
-		snapshot.ReceivedAt == nil || snapshot.ReceivedAt.IsZero() || snapshot.ReceivedAt.After(attemptAt) ||
-		snapshot.LastAttemptAt.IsZero() || snapshot.LastAttemptAt.After(attemptAt) ||
-		snapshot.FreshUntil == nil || !attemptAt.Before(*snapshot.FreshUntil) {
+	snapshot := currentBillingQuote(account, attemptAt)
+	if snapshot == nil {
 		return 0, openAIProfitFilterReasonUpstreamRateUnavailable
 	}
 	// Reuse the automatic writer's range/precision checks, including declarations

@@ -1,3 +1,4 @@
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProcurementProductImpactView from '../ProcurementProductImpact.vue'
@@ -139,6 +140,7 @@ it('opens an existing product passed by the issue overview without publishing, p
   await flushPromises()
   expect(w.getComponent(Select).props('modelValue')).toBe(2)
   expect(w.get('#impact-product').text()).toContain('Sales 2')
+  expect(w.find('#management-authorization-title').exists()).toBe(false)
   expect(readProcurementManagement).toHaveBeenCalledWith(2, expect.any(AbortSignal))
   expect(previewProcurementManagement).not.toHaveBeenCalled()
   expect(previewProcurementProductImpact).not.toHaveBeenCalled()
@@ -160,6 +162,7 @@ it('guides an existing product through approved sources before checking supply, 
   const sources = w.get('[data-testid="product-source-inventory"]')
   const supply = w.get('[data-testid="management-authorization"]')
   expect(sources.text()).toContain('Approved supply group')
+  expect(supply.get('#management-authorization-title').text()).toContain('workflow.supply')
   expect(sources.element.compareDocumentPosition(supply.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(w.find('[data-testid="product-monitoring-recipe"]').exists()).toBe(false)
   await sources.get('[data-testid="product-sources-next"]').trigger('click'); await flushPromises()
@@ -670,6 +673,17 @@ describe('explicit review authorization without automatic execution', () => {
 })
 
 describe('administrator product price impact in the existing operations journey', () => {
+  it('re-reads impact and restores account focus without replaying membership or plan writes', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/upstream-overview', component: ProcurementProductImpactView }] })
+    await router.push({ path: '/admin/upstream-overview', state: { supplyPosition: { product: 2, account: 9, detail: 'price' } } })
+    const w = mount(ProcurementProductImpactView, { attachTo: document.body, props: { initialProduct: product() as never }, global: { plugins: [router] } })
+    wrappers.push(w); await flushPromises()
+    expect(previewProcurementProductImpact).toHaveBeenCalledTimes(1)
+    expect(w.get('#impact-price-9').attributes('href')).toBe('/admin/accounts?account_id=9&group_id=2')
+    expect(document.activeElement?.id).toBe('impact-price-9')
+    expect(saveProcurementManagement).not.toHaveBeenCalled()
+    expect(applyProcurementRecipe).not.toHaveBeenCalled()
+  })
   it('keeps non-quality writers unchecked on the previous management response', async () => {
     const next = fixture(); next.management_review = reviewFixture()
     vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)

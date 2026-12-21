@@ -36,13 +36,13 @@
             <p class="mt-1 text-xs text-gray-500">{{ t('upstreamOps.lines.availability.observed') }} {{ date(model.observation?.finished_at ?? '') }} · {{ t(`upstreamOps.lines.availability.${model.observation?.status === 'pass' ? 'pass' : model.observation?.status === 'fail' ? 'fail' : 'unknown'}`) }}</p>
             <p class="mt-1 text-xs text-gray-500">{{ t('upstreamOps.lines.availability.decision') }} {{ date(model.decision?.finished_at ?? '') }}</p>
             <p class="mt-1 text-xs text-gray-500">{{ t('upstreamOps.lines.availability.until') }} {{ date(model.valid_until ?? '') }}</p>
-            <a class="mt-2 inline-block text-xs text-primary-600 underline dark:text-primary-400" :href="`/admin/account-quality?plan_id=${report.plan_id}`">{{ t('upstreamOps.plan') }} #{{ report.plan_id }}</a>
+            <a v-if="toolVisible('/admin/account-quality')" class="mt-2 inline-block text-xs text-primary-600 underline dark:text-primary-400" :href="`/admin/account-quality?plan_id=${report.plan_id}`">{{ t('upstreamOps.plan') }} #{{ report.plan_id }}</a>
           </div>
         </div>
         <p v-if="availabilityReady && snapshot.availability?.data?.truncated" class="mt-2 text-xs text-amber-800 dark:text-amber-300" role="status">{{ t('upstreamOps.lines.availability.capped') }}</p>
       </section>
       <section class="min-w-0 border-t border-gray-100 p-4 dark:border-dark-600" :aria-label="t('upstreamOps.lines.tests')">
-        <div class="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 class="text-sm font-medium">{{ t('upstreamOps.lines.tests') }}</h4><a class="text-xs text-primary-600 underline dark:text-primary-400" href="/admin/pelican-tests">{{ t('upstreamOps.lines.testPlans') }}</a></div>
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2"><h4 class="text-sm font-medium">{{ t('upstreamOps.lines.tests') }}</h4><a v-if="toolVisible('/admin/pelican-tests')" class="text-xs text-primary-600 underline dark:text-primary-400" href="/admin/pelican-tests">{{ t('upstreamOps.lines.testPlans') }}</a></div>
         <p v-if="!testsReady" class="text-sm" role="status">{{ t(snapshot.model_tests?.status === 'query_failed' ? 'upstreamOps.queryFailed' : 'upstreamOps.lines.testScopeUnknown') }}</p>
         <p v-else-if="!tests(member.id).length" class="text-sm text-gray-500">{{ t('upstreamOps.lines.noTests') }}</p>
         <div class="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -71,6 +71,7 @@
 </template>
 
 <script setup lang="ts">
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Account } from '@/types'
@@ -86,6 +87,7 @@ import PelicanArtworkPreview from '@/components/user/pelican/PelicanArtworkPrevi
 
 const props = defineProps<{ snapshot: OperationsSnapshot; readElapsedMs?: number }>()
 const emit = defineEmits<{ select: [id: number]; edit: [id: number]; configure: [id: number] }>()
+const toolVisible = useSmartToolVisibility()
 const { t } = useI18n()
 const participation = ref('all')
 const bodies = ref<Record<number, PelicanBody>>({})

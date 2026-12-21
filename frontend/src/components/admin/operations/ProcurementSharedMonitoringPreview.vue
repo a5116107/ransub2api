@@ -14,7 +14,7 @@
         <p class="break-words tabular-nums">{{ t(`${p}.maintenance.lastChange`, { at: formatDateTime(savedState.maintenance.changed_at), create: savedState.maintenance.created, update: savedState.maintenance.updated, pause: savedState.maintenance.paused }) }}</p>
         <div v-if="recovery" data-testid="shared-maintenance-recovery" class="space-y-1">
           <p>{{ t(`${p}.maintenance.recovery.${recovery.key}`) }}</p>
-          <a v-if="recovery.href" :href="recovery.href" class="text-primary-600 underline dark:text-primary-400">{{ t(`${p}.maintenance.recovery.${recovery.key}Link`) }}</a>
+          <a v-if="recovery.href && (recovery.href !== '/admin/account-quality' || toolVisible(recovery.href))" :href="recovery.href" class="text-primary-600 underline dark:text-primary-400">{{ t(`${p}.maintenance.recovery.${recovery.key}Link`) }}</a>
         </div>
       </template>
       <p>{{ t(`${p}.maintenance.scope`) }}</p>
@@ -31,7 +31,7 @@
         <li v-for="issue in visiblePlanIssues" :key="issue.plan_id" data-testid="shared-plan-issue" :data-account-id="issue.account_id" :data-state="issue.state" class="min-w-0 space-y-1 rounded bg-amber-50 p-2 dark:bg-amber-950/30">
           <p class="break-words font-medium">{{ t(`${p}.issueIdentity`, { account: issue.account_id, plan: issue.plan_id }) }}</p>
           <p>{{ t(`${p}.maintenance.reasons.${issue.state}`) }}</p>
-          <a :href="`/admin/account-quality?plan_id=${issue.plan_id}`" class="inline-block text-primary-600 underline dark:text-primary-400">{{ t(`${p}.openPlan`, { plan: issue.plan_id }) }}</a>
+          <a v-if="toolVisible('/admin/account-quality')" :href="`/admin/account-quality?plan_id=${issue.plan_id}`" class="inline-block text-primary-600 underline dark:text-primary-400">{{ t(`${p}.openPlan`, { plan: issue.plan_id }) }}</a>
         </li>
       </ul>
       <nav v-if="issuePages > 1" class="flex flex-wrap items-center gap-2" :aria-label="t(`${p}.issuesPagination`)">
@@ -120,6 +120,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import Select from '@/components/common/Select.vue'
 import type { QualityRulePreset } from '@/api/admin/accountQuality'
 import { configureProcurementSharedMonitoringMaintenance, applyProcurementSharedMonitoring, readProcurementSharedMonitoring, previewProcurementSharedMonitoring, type ProcurementMonitoringSelection, type ProcurementSharedMonitoringPreview, type ProcurementSharedMonitoringState } from '@/api/admin/procurementCatalog'
@@ -128,6 +129,7 @@ import { formatDateTime } from '@/utils/format'
 
 const props = defineProps<{ products: Array<{ id: number; name: string }>; presets: QualityRulePreset[]; loading: boolean; loadError: boolean; disabled: boolean; initialProductId?: number | null; initialPresetId?: number | null }>()
 const emit = defineEmits<{ load: []; search: [search: string] }>()
+const toolVisible = useSmartToolVisibility()
 const { t } = useI18n(), p = 'upstreamOps.sharedMonitoring'
 let key = 0, generation = 0, controller: AbortController | undefined, alive = true
 let readGeneration = 0, readController: AbortController | undefined

@@ -13,18 +13,28 @@ import (
 
 type supplyOverviewGroups struct {
 	GroupRepository
-	groups []Group
+	products []SupplyOverviewProduct
+	clock    time.Time
+	clockErr error
 }
 
-func (r supplyOverviewGroups) ListActive(context.Context) ([]Group, error) {
-	return r.groups, nil
+func (r supplyOverviewGroups) SupplyObservationTime(context.Context) (time.Time, error) {
+	if !r.clock.IsZero() || r.clockErr != nil {
+		return r.clock, r.clockErr
+	}
+	return time.Now(), nil
+}
+
+func (r supplyOverviewGroups) ListSupplyProducts(context.Context) ([]SupplyOverviewProduct, error) {
+	return r.products, nil
 }
 
 type supplyOverviewRepository struct {
 	ChannelRepository
 	ProcurementManagementRepository
-	calls []int64
-	fail  bool
+	calls     []int64
+	fail      bool
+	timeoutID int64
 }
 
 func (r *supplyOverviewRepository) PreviewProcurementManagement(ctx context.Context, id int64, ids []int64, options ...ProcurementManagementEvidence) (*ProcurementManagementPreview, error) {
@@ -32,20 +42,24 @@ func (r *supplyOverviewRepository) PreviewProcurementManagement(ctx context.Cont
 	if len(ids) != 0 || len(options) != 1 || !options[0].ReviewSaved || options[0].ReconcileSaved || options[0].PrepareAuto || options[0].ObserveKeyCapacity == nil {
 		panic("supply overview attempted a mutation or new authorization")
 	}
+	if id == r.timeoutID {
+		return nil, context.DeadlineExceeded
+	}
 	if r.fail {
 		return nil, errors.New("private SQL configuration")
 	}
-	return &ProcurementManagementPreview{}, nil
+	return &ProcurementManagementPreview{State: &ProcurementManagementState{GroupID: id, Mode: "review", Revision: 2}}, nil
 }
 
 func TestSupplyOverviewServiceReadOnlyProductScope(t *testing.T) {
 	repo := &supplyOverviewRepository{}
-	s := &ChannelService{repo: repo, groupRepo: supplyOverviewGroups{groups: []Group{
-		{ID: 99, Platform: PlatformOpenAI},
-		supplyLineTestGroup(1, PlatformOpenAI, strp("0.05"), strp("0.1"), 11),
+	s := &ChannelService{repo: repo, groupRepo: supplyOverviewGroups{products: []SupplyOverviewProduct{
+		{ID: 99, Platform: PlatformOpenAI, Downstream: "key", Management: "manual"},
+		{ID: 1, Platform: PlatformOpenAI, Management: "review", ManagementRevision: 2, HasSavedScopes: true,
+			Policy: supplyLineTestGroup(1, PlatformOpenAI, strp("0.05"), strp("0.1"), 11).ProcurementPolicy},
 	}}}
 	out, err := s.SupplyOverview(context.Background(), nil)
-	if err != nil || len(repo.calls) != 1 || repo.calls[0] != 1 || len(out.Lines) != 1 || out.Dispatchable {
+	if err != nil || len(repo.calls) != 1 || repo.calls[0] != 1 || len(out.Lines) != 1 || out.Dispatchable || len(out.Failed) != 0 || len(out.Products) != 2 {
 		t.Fatalf("product scope: out=%+v calls=%v err=%v", out, repo.calls, err)
 	}
 	repo.fail = true
@@ -71,6 +85,18 @@ func TestSupplyOverviewServiceReadOnlyProductScope(t *testing.T) {
 	_, err = s.SupplyOverview(adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{FullAccess: true}}), nil)
 	if err != nil || len(repo.calls) != 1 {
 		t.Fatalf("full admin key rejected: err=%v calls=%v", err, repo.calls)
+	}
+}
+
+func TestSupplyOverviewReviewChangedWhileReading(t *testing.T) {
+	repo := &supplyOverviewRepository{}
+	s := &ChannelService{repo: repo, groupRepo: supplyOverviewGroups{products: []SupplyOverviewProduct{
+		{ID: 5, Management: "review", ManagementRevision: 1, HasSavedScopes: true},
+		{ID: 6, Management: "review", ManagementRevision: 1},
+	}}}
+	out, err := s.SupplyOverview(context.Background(), nil)
+	if err != nil || len(repo.calls) != 1 || len(out.Failed) != 1 || out.Failed[0] != 5 || len(out.Products) != 2 {
+		t.Fatalf("changed authority or unscoped product misreported: %+v, %v", out, err)
 	}
 }
 
@@ -157,5 +183,58 @@ func TestBuildSupplyOverviewReadsSavedReconciliationScopes(t *testing.T) {
 	out := BuildSupplyOverview(groups, map[int64]*ProcurementManagementPreview{1: preview}, at, SupplyObservingWindow)
 	if len(out.Lines[0].Rows) != 2 || out.Counts[SupplyStateSellable] != 1 || out.Counts[SupplyStatePending] != 1 || out.Lines[0].Rows[1].AccountID != 102 {
 		t.Fatalf("saved scopes lost or misclassified: %+v", out)
+	}
+}
+
+func TestSupplyOverviewDatabaseClockAndClockFailure(t *testing.T) {
+	at := time.Now().Add(time.Hour).UTC()
+	groups := supplyOverviewGroups{clock: at, products: []SupplyOverviewProduct{{ID: 1, Platform: PlatformOpenAI, Management: "review", ManagementRevision: 2, HasSavedScopes: true,
+		Policy: supplyLineTestGroup(1, PlatformOpenAI, strp("0.05"), strp("0.1"), 11).ProcurementPolicy}}}
+	s := &ChannelService{repo: &supplyOverviewRepository{}, groupRepo: groups}
+	out, err := s.SupplyOverview(t.Context(), nil)
+	if err != nil || !out.ObservedAt.Equal(at) || len(out.Failed) != 0 {
+		t.Fatalf("wrong observation clock: %+v err=%v", out, err)
+	}
+	groups.clockErr = context.DeadlineExceeded
+	s.groupRepo = groups
+	out, err = s.SupplyOverview(t.Context(), nil)
+	if err != nil || len(out.Products) != 1 || len(out.Failed) != 1 || out.Failed[0] != 1 || out.Products[0].Review != nil {
+		t.Fatalf("clock failure must preserve roster but revoke reviews: %+v err=%v", out, err)
+	}
+}
+
+func TestSupplyOverviewContinuesPastTimedOutProduct(t *testing.T) {
+	r := &supplyOverviewRepository{timeoutID: 21}
+	products := make([]SupplyOverviewProduct, 45)
+	for i := range products {
+		id := int64(i + 1)
+		products[i] = SupplyOverviewProduct{ID: id, Platform: PlatformOpenAI, Management: "review", ManagementRevision: 2, HasSavedScopes: true,
+			Policy: supplyLineTestGroup(id, PlatformOpenAI, strp("0.05"), strp("0.1"), 11).ProcurementPolicy}
+	}
+	s := &ChannelService{repo: r, groupRepo: supplyOverviewGroups{products: products}}
+	out, err := s.SupplyOverview(t.Context(), nil)
+	if err != nil || len(out.Products) != 45 || len(r.calls) != 45 || r.calls[44] != 45 || len(out.Failed) != 1 || out.Failed[0] != 21 || out.Products[20].Review != nil || out.Dispatchable {
+		t.Fatalf("incomplete roster or wrong coverage: %+v, calls=%v err=%v", out, r.calls, err)
+	}
+}
+
+func TestSupplyOverviewMembershipDeadlineAndRevision(t *testing.T) {
+	at := time.Now()
+	later, expires := at.Add(time.Hour), at.Add(time.Minute)
+	groups := []Group{supplyLineTestGroup(1, PlatformOpenAI, strp("0.05"), strp("0.1"), 11)}
+	preview := &ProcurementManagementPreview{
+		State:         &ProcurementManagementState{GroupID: 1, Revision: 2},
+		CurrentSupply: &ProcurementSupplyObservation{Version: 1, State: "observed", GroupID: 1, ManagementRevision: 1, PolicyRevision: 1, ReadCompletedAt: at, ExpiresAt: expires, Scopes: []ProcurementSupplyScope{{AccountID: 101, State: "qualified_member"}}},
+		ScopeReviews:  []ProcurementScopeClassification{supplyOverviewScope(101, supplyStateGates(&later, "pass"))},
+	}
+	read := func() SupplyOverviewRow {
+		return BuildSupplyOverview(groups, map[int64]*ProcurementManagementPreview{1: preview}, at, SupplyObservingWindow).Lines[0].Rows[0]
+	}
+	if read().State != SupplyStateVerifying {
+		t.Fatal("stale membership promoted")
+	}
+	preview.CurrentSupply.ManagementRevision = 2
+	if row := read(); row.ValidUntil == nil || !row.ValidUntil.Equal(expires) {
+		t.Fatalf("membership outlived its evidence: %+v", row)
 	}
 }

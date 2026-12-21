@@ -137,12 +137,7 @@ var upstreamOperationsAggregate = `count(*) AS requests,
 
 // Only a reconciled receipt can identify a supplier's request-time group.
 // The current provider name is a label, not evidence of historical identity.
-var upstreamOperationsSourceUsage = `/* operations:source_usage */ ` + upstreamOperationsBase + `, sources AS (
- SELECT u.*, verdict.status AS supplier_group_status,
-   CASE WHEN verdict.status='verified' THEN c.origin_hash END AS supplier_site_ref,
-   CASE WHEN verdict.status='verified' THEN c.provider_id END AS supplier_provider_id,
-   CASE WHEN verdict.status='verified' THEN c.upstream_group_id END AS supplier_group_id
- FROM priced u LEFT JOIN provider_profit_charges c
+var upstreamSourceReceiptJoin = ` LEFT JOIN provider_profit_charges c
  ON c.usage_log_id=u.id AND c.account_id=u.account_id AND c.local_created_at=u.created_at
  LEFT JOIN LATERAL (` + providerProfitUsageTraceSQL(`c.upstream_group_id IS NOT NULL AND NOT c.upstream_group_conflict`) + `
  ) wire ON true
@@ -154,7 +149,14 @@ var upstreamOperationsSourceUsage = `/* operations:source_usage */ ` + upstreamO
                 AND wire.value->>'request_hash'=c.upstream_request_id_hash
                 AND wire.value->>'model_hash'=c.upstream_group_model_hash THEN 'verified'
                ELSE 'pending' END AS status
- ) verdict
+ ) verdict`
+
+var upstreamOperationsSourceUsage = `/* operations:source_usage */ ` + upstreamOperationsBase + `, sources AS (
+ SELECT u.*, verdict.status AS supplier_group_status,
+   CASE WHEN verdict.status='verified' THEN c.origin_hash END AS supplier_site_ref,
+   CASE WHEN verdict.status='verified' THEN c.provider_id END AS supplier_provider_id,
+   CASE WHEN verdict.status='verified' THEN c.upstream_group_id END AS supplier_group_id
+ FROM priced u` + upstreamSourceReceiptJoin + `
 ), buckets AS (
  SELECT account_id,account_name AS account_current_name,
   NULLIF(BTRIM(requested_model),'') AS requested_model,NULLIF(BTRIM(upstream_model),'') AS upstream_model,

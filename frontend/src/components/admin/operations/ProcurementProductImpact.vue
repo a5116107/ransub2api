@@ -9,17 +9,19 @@
       <form class="space-y-3" @submit.prevent="preview()">
         <div class="grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
           <div class="min-w-0">
-            <label for="impact-product" class="mb-1 block text-sm font-medium">{{ t(`${p}.product`) }}</label>
-            <Select id="impact-product" v-model="productID" :options="options" :disabled="recipeBusy" :aria-label="t(`${p}.product`)" :placeholder="t(`${p}.choose`)"
+            <label for="impact-product" class="sr-only">{{ t(`${p}.product`) }}</label>
+            <Select id="impact-product" v-model="productID" :options="options" @update:model-value="selectProduct" :disabled="recipeBusy" :aria-label="t(`${p}.product`)" :placeholder="t(`${p}.choose`)"
               :searchable="true" :remote="true" :loading="productsBusy" :empty-text="t(`${p}.noProducts`)" aria-describedby="impact-product-help"
-              @open="openProducts" @search="loadProducts" />
+              @open="openProducts" @search="loadProducts">
+              <template #selected>{{ selected?.name || t(`${p}.choose`) }}</template>
+            </Select>
           </div>
           <button type="submit" class="btn btn-primary" :disabled="busy || managementBusy || recipeBusy || !productID" data-testid="product-impact-preview">{{ t(`${p}.${busy ? 'loading' : 'workflow.readSources'}`) }}</button>
         </div>
       </form>
       <dl v-if="selected" class="grid min-w-0 grid-cols-2 gap-3 text-sm sm:grid-cols-3" data-testid="product-contract">
-        <div><dt class="text-xs text-gray-500">{{ t(`${p}.workflow.vendor`) }}</dt><dd class="break-words">{{ selected.platform }}</dd></div>
-        <div><dt class="text-xs text-gray-500">{{ t(`${p}.workflow.saleRate`) }}</dt><dd>{{ formatRate(selected.rate_multiplier) }}</dd></div>
+        <div><dt class="text-xs text-gray-500">{{ t(`${p}.workflow.vendor`) }}</dt><dd class="break-words">{{ platformLabel(selected.platform) }}</dd></div>
+        <div><dt class="text-xs text-gray-500">{{ t(`${p}.workflow.saleRate`) }}</dt><dd>{{ formatRate(selected.rate_multiplier) }}{{ selected.rate_multiplier == null ? '' : '×' }}</dd></div>
         <div><dt class="text-xs text-gray-500">{{ t(`${p}.workflow.protection`) }}</dt><dd>{{ selected.profit_control_enabled === true ? t(`${p}.gateOn`) : selected.profit_control_enabled === false ? t(`${p}.gateOff`) : t('upstreamOps.unknown') }}</dd></div>
       </dl>
       <details v-if="selected?.model_pricing?.length" class="text-sm" data-testid="product-priced-models">
@@ -55,7 +57,7 @@
           <summary class="cursor-pointer text-sm font-medium">{{ t(`${p}.review.sources.details`) }}</summary>
           <ul class="grid min-w-0 gap-3 lg:grid-cols-2">
             <li v-for="account in sourceRows" :key="account.account_id" class="min-w-0 space-y-1 rounded-lg bg-gray-50 p-3 text-xs dark:bg-dark-800" data-testid="product-source-account">
-              <p class="break-words text-sm font-medium">{{ account.name }} · #{{ account.account_id }}</p>
+              <p class="break-words text-sm font-medium"><a class="underline" :href="accountLocation(account.account_id, account.in_product ? productID : null)" :id="`impact-bound-${account.account_id}`" @click="journey.visit($event, account.account_id, account.in_product ? productID : null, { product: productID ?? undefined, detail: 'bound' })">{{ account.name }} · #{{ account.account_id }}</a></p>
               <p class="break-words">{{ t(`${p}.review.sources.${account.in_product ? 'bound' : 'unbound'}`) }} · {{ t(`${p}.review.sources.${account.in_approved_sources === null ? 'unconfirmed' : account.in_approved_sources ? 'approved' : 'outside'}`) }}</p>
               <p class="break-words text-gray-500">{{ t(`${p}.review.sources.nativeState`, { platform: account.platform, status: nativeStatus(account.status) }) }} · {{ t(`${p}.review.sources.${account.schedulable ? 'schedulingOn' : 'schedulingOff'}`) }}</p>
               <label v-if="managementState && account.in_product && account.in_approved_sources === true" class="flex items-start gap-2 text-sm"><input v-model="selectedMemberships" type="checkbox" :value="account.account_id" :disabled="managementBusy" :data-testid="`management-select-${account.account_id}`" /><span>{{ t(`${p}.authorization.select`, { name: account.name }) }}</span></label>
@@ -82,8 +84,8 @@
       <a v-else href="/admin/groups" class="block text-sm text-primary-700 underline dark:text-primary-300">{{ t(`${p}.workflow.editGroups`) }}</a>
       <button type="button" class="btn btn-primary" :disabled="busy || managementBusy || recipeBusy" data-testid="product-sources-next" @click="checkSupply">{{ t(`${p}.workflow.checkSupply`) }}</button>
     </section>
-    <section v-if="productID" class="min-w-0 space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600" aria-labelledby="management-authorization-title" data-testid="management-authorization">
-      <h3 id="management-authorization-title" ref="supplyHeading" tabindex="-1" class="font-medium">{{ t(`${p}.workflow.supply`) }}</h3>
+    <section v-if="productID" class="min-w-0 space-y-3 border-t border-gray-200 pt-4 dark:border-dark-600" :aria-labelledby="result ? 'management-authorization-title' : undefined" data-testid="management-authorization">
+      <h3 v-if="result" id="management-authorization-title" ref="supplyHeading" tabindex="-1" class="font-medium">{{ t(`${p}.workflow.supply`) }}</h3>
       <p v-if="supplyRequested" role="status" class="text-sm font-medium" :class="supplyConclusion === 'available' ? 'text-primary-700 dark:text-primary-300' : 'text-amber-800 dark:text-amber-300'" data-testid="product-supply-conclusion">{{ t(`${p}.workflow.${supplyConclusion}`) }}</p>
       <details ref="managementDetails" class="min-w-0 space-y-3">
         <summary class="cursor-pointer text-sm font-medium">{{ t(`${p}.authorization.title`) }}</summary>
@@ -234,7 +236,7 @@
     <div v-if="recipeError || recipeSaved" aria-live="polite">
       <p v-if="recipeError" role="alert" class="text-sm text-amber-800 dark:text-amber-300" data-testid="recipe-error">{{ t(`${p}.recipe.application.${recipeError}`) }}</p>
       <p v-if="recipeSaved" role="status" class="text-sm text-primary-700 dark:text-primary-300" data-testid="recipe-saved">{{ t(`${p}.recipe.application.saved`, { count: recipeSaved }) }}</p>
-      <a href="/admin/account-quality" class="text-sm text-primary-600 underline dark:text-primary-400">{{ t(`${p}.recipe.application.manage`) }}</a>
+      <a v-if="toolVisible('/admin/account-quality')" href="/admin/account-quality" class="text-sm text-primary-600 underline dark:text-primary-400">{{ t(`${p}.recipe.application.manage`) }}</a>
     </div>
     <details class="min-w-0 space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600" data-testid="product-advanced">
       <summary class="cursor-pointer text-sm font-medium">{{ t(`${p}.workflow.advanced`) }}</summary>
@@ -250,7 +252,7 @@
           {{ t(`${p}.recipe.loadFailed`) }} <button type="button" class="underline" @click="loadPresets(true)">{{ t(`${p}.retry`) }}</button>
         </div>
         <p v-else-if="presetsLoaded && !recipePresets.length" class="text-sm">{{ t(`${p}.recipe.empty`) }}</p>
-        <a href="/admin/account-quality" class="text-xs text-primary-600 underline dark:text-primary-400">{{ t(`${p}.recipe.configure`) }}</a>
+        <a v-if="toolVisible('/admin/account-quality')" href="/admin/account-quality" class="text-xs text-primary-600 underline dark:text-primary-400">{{ t(`${p}.recipe.configure`) }}</a>
         <button type="button" class="ml-3 text-xs underline" :disabled="presetsBusy || recipeBusy" @click="loadPresets(true)">{{ t(`${p}.recipe.refresh`) }}</button>
       </div>
       <ProcurementSharedMonitoringPreview :products="products" :presets="recipePresets" :loading="productsBusy || presetsBusy" :load-error="productsError || presetsError" :disabled="recipeBusy || managementBusy" :initial-product-id="productID" :initial-preset-id="presetID" @load="openProducts(); loadPresets()" @search="loadProducts" />
@@ -277,7 +279,7 @@
               <button type="button" class="btn btn-secondary" :disabled="recipePage * pageSize >= recipeConflicts.length" @click="recipePage++">{{ t('upstreamOps.next') }}</button>
             </nav>
             <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.recipe.distribution.boundary`) }}</p>
-            <a v-if="recipeConflicts.length" href="/admin/account-quality" class="text-xs text-primary-600 underline dark:text-primary-400">{{ t(`${p}.recipe.distribution.manage`) }}</a>
+            <a v-if="recipeConflicts.length && toolVisible('/admin/account-quality')" href="/admin/account-quality" class="text-xs text-primary-600 underline dark:text-primary-400">{{ t(`${p}.recipe.distribution.manage`) }}</a>
           </section>
           <p class="rounded-lg bg-amber-50 p-3 text-sm font-medium text-amber-900 dark:bg-amber-900/20 dark:text-amber-200" data-testid="recipe-conclusion">{{ t(`${p}.recipe.states.${recipeState}`) }}</p>
           <template v-if="result.monitoring_recipe.demand">
@@ -318,7 +320,7 @@
           <p class="text-xs leading-5 text-gray-500">{{ t(`${p}.candidateScope`, { total: result.bound_accounts, considered: result.considered_accounts }) }}</p>
           <ul class="grid min-w-0 gap-3 lg:grid-cols-2">
             <li v-for="row in pageRows" :key="row.account_id" class="min-w-0 space-y-3 rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="product-impact-account">
-              <p class="break-words text-sm font-medium">{{ row.name }} <span class="text-gray-500">#{{ row.account_id }}</span></p>
+              <p class="break-words text-sm font-medium"><a class="underline" :href="accountLocation(row.account_id, productID)" :id="`impact-price-${row.account_id}`" @click="journey.visit($event, row.account_id, productID, { product: productID ?? undefined, detail: 'price' })">{{ row.name }} <span class="text-gray-500">#{{ row.account_id }}</span></a></p>
               <span class="inline-block max-w-full break-words rounded-full px-2 py-1 text-xs" :class="row.class === 'admitted' ? 'bg-primary-50 text-primary-800 dark:bg-primary-900/20 dark:text-primary-200' : 'bg-amber-50 text-amber-900 dark:bg-amber-900/20 dark:text-amber-200'">{{ t(`${p}.classes.${row.class}`) }}</span>
               <dl class="grid min-w-0 grid-cols-2 gap-3 text-sm">
                 <div><dt class="text-xs text-gray-500">{{ t(`${p}.admissionU`) }}</dt><dd class="break-all font-semibold tabular-nums" data-testid="product-impact-u">{{ formatRate(row.effective_upstream_rate) }}</dd><dd class="text-xs text-gray-500">{{ t(`${p}.sources.${row.rate_source}`) }}</dd></div>
@@ -351,7 +353,7 @@
               <summary class="cursor-pointer text-sm font-medium">{{ t(`${p}.review.details`) }}</summary>
               <ul class="space-y-3">
                 <li v-for="rule in reviewRows" :key="rule.plan_id" class="min-w-0 space-y-1 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" data-testid="product-management-rule">
-                  <p class="break-words font-medium">{{ rule.account_name }} · {{ t(`${p}.review.rule`, { id: rule.plan_id }) }}</p>
+                  <p class="break-words font-medium"><a class="underline" :href="accountLocation(rule.account_id)" :id="`impact-rule-${rule.account_id}-${rule.plan_id}`" @click="journey.visit($event, rule.account_id, null, { product: productID ?? undefined, detail: 'rule', plan: rule.plan_id })">{{ rule.account_name }}</a> · <a v-if="toolVisible('/admin/account-quality')" class="underline" :href="`/admin/account-quality?plan_id=${rule.plan_id}`">{{ t(`${p}.review.rule`, { id: rule.plan_id }) }}</a><span v-else>{{ t(`${p}.review.rule`, { id: rule.plan_id }) }}</span></p>
                   <p class="break-words">{{ t(`${p}.review.actions.${rule.action}`) }} · {{ t(`${p}.review.${rule.enabled ? 'enabled' : 'paused'}`) }}</p>
                   <p class="break-words font-medium" :class="rule.risk === 'observation' ? 'text-gray-600 dark:text-gray-300' : 'text-amber-800 dark:text-amber-300'">{{ t(`${p}.review.risks.${rule.risk}`) }}</p>
                   <p v-if="rule.retained_ownership" class="text-xs leading-5">{{ t(`${p}.review.retained`) }}</p>
@@ -380,7 +382,7 @@
                       <p class="break-words">{{ t(`${p}.review.writers.kinds.${row.kind}`) }} · {{ t(`${p}.review.writers.${row.enabled === null ? 'unconfirmed' : row.enabled ? 'enabled' : 'inactive'}`) }}</p>
                       <p class="break-words font-medium">{{ t(`${p}.review.writers.risks.${row.risk}`) }}</p>
                       <ul class="list-inside list-disc text-xs leading-5"><li v-for="reason in row.reasons" :key="reason">{{ t(`${p}.review.writers.reasons.${reason}`) }}</li></ul>
-                      <a :href="writerLink(row.kind)" class="inline-block text-primary-600 underline dark:text-primary-400">{{ t(`${p}.review.writers.configure`) }}</a>
+                      <a v-if="writerLink(row.kind) === '/admin/accounts' || toolVisible(writerLink(row.kind))" :href="writerLink(row.kind)" class="inline-block text-primary-600 underline dark:text-primary-400">{{ t(`${p}.review.writers.configure`) }}</a>
                     </li>
                   </ul>
                   <nav v-if="writerReview.writers.length > pageSize" class="flex flex-wrap items-center gap-3 text-sm" :aria-label="t(`${p}.review.writers.pages`)">
@@ -401,7 +403,7 @@
               <p class="text-xs leading-5">{{ t(`${p}.review.budgetBoundary`) }}</p>
             </div>
             <div class="flex flex-wrap gap-x-5 gap-y-2 text-sm">
-              <a href="/admin/account-quality" class="text-primary-600 underline dark:text-primary-400" data-testid="product-management-quality-link">{{ t(`${p}.review.qualityLink`) }}</a>
+              <a v-if="toolVisible('/admin/account-quality')" href="/admin/account-quality" class="text-primary-600 underline dark:text-primary-400" data-testid="product-management-quality-link">{{ t(`${p}.review.qualityLink`) }}</a>
               <a href="/admin/settings?tab=gateway#settings-section-upstream-billing-probe" class="text-primary-600 underline dark:text-primary-400" data-testid="product-management-budget-link">{{ t(`${p}.review.budgetLink`) }}</a>
             </div>
           </template>
@@ -413,6 +415,9 @@
 </template>
 
 <script setup lang="ts">
+import { accountLocation, focusAccountLink, useAccountJourney } from '@/router/upstreamWorkbench'
+import { platformLabel } from '@/utils/platformColors'
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
@@ -427,9 +432,14 @@ import { upstreamKeyCapacityLabel, upstreamKeyCapacityState } from '@/utils/upst
 import type { AdminGroup } from '@/types'
 import { formatDateTime } from '@/utils/format'
 
+const toolVisible = useSmartToolVisibility()
 const { t } = useI18n(), p = 'upstreamOps.productImpact'
 const props = defineProps<{ initialProduct?: AdminGroup | null }>()
 const productID = ref<number | null>(null), products = ref<AdminGroup[]>([]), productsTotal = ref(0)
+const emit = defineEmits<{ selected: [product: AdminGroup | null] }>()
+function selectProduct(id: number | null) {
+  emit('selected', products.value.find(row => row.id === id) ?? (selected.value?.id === id ? selected.value : null))
+}
 const loadedProducts = ref(false), productsBusy = ref(false), productsError = ref(false)
 const presetID = ref<number | null>(null), presets = ref<QualityRulePreset[]>([]), presetsBusy = ref(false), presetsError = ref(false), presetsLoaded = ref(false)
 const recipePresets = computed(() => presets.value.filter(observationRecipePreset))
@@ -782,8 +792,25 @@ async function preview(preset: number | null = null) {
     }
   } finally { if (alive && generation === previewGeneration) busy.value = false }
 }
-watch(() => props.initialProduct, product => {
-  if (product) { productID.value = product.id; selected.value = product }
+const journey = useAccountJourney()
+watch(() => props.initialProduct, async product => {
+  if (!product) { productID.value = null; return }
+  if (product.id === productID.value) return
+  productID.value = product.id
+  selected.value = product
+  const pos = journey.position()
+  if (!pos?.detail || pos.product !== product.id || !pos.account) return
+  // A fresh, read-only impact report: never restore a draft, selection or consent.
+  await preview()
+  if (!alive || productID.value !== product.id || !result.value) return
+  const { account, plan, detail } = pos
+  const index = detail === 'price' ? result.value.report.verdicts.findIndex(a => a.account_id === account)
+    : detail === 'bound' ? sourceInventory.value?.accounts.findIndex(a => a.account_id === account)
+      : result.value.management_review?.rules.findIndex(r => r.plan_id === plan && r.account_id === account)
+  if (index == null || index < 0) return
+  const targetPage = detail === 'price' ? page : detail === 'bound' ? sourcePage : reviewPage
+  targetPage.value = Math.floor(index / pageSize) + 1
+  await focusAccountLink(`impact-${detail}-${account}${plan ? `-${plan}` : ''}`)
 }, { immediate: true })
 onBeforeUnmount(() => { alive = false; productsController?.abort(); previewController?.abort(); presetsController?.abort() })
 </script>

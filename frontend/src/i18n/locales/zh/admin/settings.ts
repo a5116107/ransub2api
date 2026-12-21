@@ -25,7 +25,7 @@ export default {
 
         smartOpsSidebar: {
           title: '智能运维侧边栏',
-          description: '选择侧边栏中展示的智能运维入口。保存后对所有管理员生效；仅隐藏菜单，不会停止后台任务、修改功能配置或禁止直接访问页面。',
+          description: '控制所有管理员的侧栏、搜索和页内工具入口。隐藏不影响权限、直接访问或后台任务。',
           showAll: '全部显示',
           hideAll: '全部隐藏',
           count: '已选择 {visible} / {total} 个入口',

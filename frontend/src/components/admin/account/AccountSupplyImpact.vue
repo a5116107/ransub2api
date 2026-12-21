@@ -1,0 +1,108 @@
+<template>
+  <section class="min-w-0 space-y-2 break-words text-sm" data-testid="supply-impact" :aria-busy="loading">
+    <p v-if="loading" role="status">{{ t('common.loading') }}</p>
+    <p v-else-if="accountIds.length > limit" role="alert">{{ t(`${key}.tooMany`) }}</p>
+    <div v-else-if="!result" class="flex flex-wrap items-center gap-2">
+      <p role="alert">{{ t(`${key}.impactFailed`) }}</p>
+      <button type="button" class="btn btn-secondary btn-sm" @click="load">{{ t('upstreamOps.refresh') }}</button>
+    </div>
+    <template v-else>
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 class="font-medium">{{ t(`${key}.products`, { count: result.products.length }) }}</h3>
+        <button type="button" class="text-xs text-primary-700 underline dark:text-primary-300" @click="load">{{ t('upstreamOps.refresh') }}</button>
+      </div>
+      <ul v-if="restrictions.length" class="max-h-36 space-y-1 overflow-auto text-amber-800 dark:text-amber-300" data-testid="account-restrictions">
+        <li v-for="entry in restrictions" :key="entry.id">
+          <span v-if="accountIds.length > 1">#{{ entry.id }} · </span>{{ entry.labels.join(' · ') }}
+        </li>
+      </ul>
+      <p v-if="!result.products.length">{{ t(`${key}.noProducts`) }}</p>
+      <ul v-else class="max-h-64 space-y-2 overflow-auto">
+        <li v-for="p in result.products" :key="p.id" class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800">
+          <a v-if="toolVisible(UPSTREAM_WORKBENCH_PATH)" class="font-medium text-primary-700 underline dark:text-primary-300" :id="`linked-product-${p.id}`"
+            :href="`${UPSTREAM_WORKBENCH_PATH}?view=products&product_id=${p.id}`"
+            @click="inline && journey.openTool($event, accountIds[0]!, 'product')">{{ p.name }}</a>
+          <strong v-else>{{ p.name }}</strong>
+          <p v-if="!performanceOnly && p.if_closed === 0" class="font-medium text-amber-800 dark:text-amber-300">{{ t(`${key}.${p.enabled ? 'lastEnabled' : 'alreadyEmpty'}`) }}</p>
+          <p v-if="!performanceOnly" class="tabular-nums">{{ t(`${key}.counts`, { now: p.enabled, off: p.if_closed, on: p.if_opened }) }}</p>
+        </li>
+      </ul>
+      <p v-if="!performanceOnly && result.products.length" class="text-xs text-gray-600 dark:text-gray-300">{{ t(`${key}.impactNote`) }}</p>
+      <template v-if="!performanceOnly && result.timers.length">
+        <p class="font-medium text-amber-800 dark:text-amber-300">{{ t(`${key}.cancelTimers`, { count: result.timers.length }) }}</p>
+        <ul v-if="!inline" class="max-h-36 space-y-1 overflow-auto text-xs">
+          <li v-for="task in result.timers" :key="`${task.account_id}-${task.action}`">
+            #{{ task.account_id }} · {{ t(`admin.accounts.timer.${task.action}Action`) }} · {{ t(`${key}.${task.recurrence}`) }} · {{ formatDateTime(task.execute_at) }}
+          </li>
+        </ul>
+      </template>
+      <p v-else-if="!inline && !performanceOnly">{{ t(`${key}.noTimers`) }}</p>
+      <p v-if="result.history_incomplete" role="alert" class="text-amber-800 dark:text-amber-300">{{ t(`${key}.historyUnknown`) }}</p>
+      <details v-if="result.conflicts.length" class="space-y-2">
+        <summary class="cursor-pointer font-medium text-amber-800 dark:text-amber-300">{{ t(`${key}.conflict`) }} · {{ result.conflicts.length }}</summary>
+        <div v-for="row in result.conflicts" :key="`${row.plan_id}-${row.group_id}`" class="text-xs">
+          <span>#{{ row.account_id }} · {{ t('nav.groups') }} #{{ row.group_id }}</span>
+          <a v-if="toolVisible('/admin/account-quality')" class="ml-2 text-primary-700 underline dark:text-primary-300"
+            :href="`/admin/account-quality?account_id=${row.account_id}&plan_id=${row.plan_id}`"
+            :id="`linked-plan-${row.plan_id}-${row.group_id}`"
+            @click="inline && journey.openTool($event, row.account_id, 'quality', row.group_id)">{{ t(`${key}.checkPlan`, { id: row.plan_id }) }}</a>
+          <p>{{ t(`${key}.conflictTimes`, { removed: row.removed_at ? formatDateTime(row.removed_at) : t('upstreamOps.unknown'), joined: formatDateTime(row.joined_at) }) }}</p>
+        </div>
+      </details>
+      <p class="text-xs text-gray-500 dark:text-gray-400">{{ t(`${key}.asOf`, { time: formatDateTime(result.observed_at) }) }}</p>
+    </template>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { getSupplyAccountImpact, supplyImpactLimit as limit, type SupplyAccountImpact } from '@/api/admin/supplyOverview'
+import { UPSTREAM_WORKBENCH_PATH, focusAccountLink, useAccountJourney } from '@/router/upstreamWorkbench'
+import { formatDateTime } from '@/utils/format'
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
+import { validAccountImpact } from '@/utils/supplyOverview'
+
+const props = defineProps<{ accountIds: number[]; inline?: boolean; performanceOnly?: boolean }>()
+const emit = defineEmits<{ switchRead: [enabled: boolean] }>()
+const key = 'upstreamOps.accountLink'
+const { t } = useI18n()
+const toolVisible = useSmartToolVisibility()
+const journey = useAccountJourney()
+const result = shallowRef<SupplyAccountImpact | null>(null)
+const restrictions = computed(() => (result.value?.switches ?? []).map(a => {
+  const labels = (a.holds ?? []).map(h => t(`${key}.holds.${h}`))
+  if (!a.active && !props.inline) labels.unshift(t(`${key}.inactive`))
+  if (props.performanceOnly && !a.schedulable) labels.unshift(t(`${key}.switchOff`))
+  return { id: a.account_id, labels }
+}).filter(entry => entry.labels.length))
+const loading = ref(false)
+let request: AbortController | undefined
+async function load() {
+  const origin = props.inline && !request ? journey.position() : null
+  request?.abort()
+  result.value = null
+  loading.value = false
+  const ids = [...props.accountIds]
+  if (!ids.length || ids.length > limit || ids.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(ids).size !== ids.length) return
+  const signal = (request = new AbortController()).signal
+  loading.value = true
+  try {
+    const data = await getSupplyAccountImpact(ids, signal)
+    if (signal.aborted || !validAccountImpact(data, ids) || (props.performanceOnly && !data.switches)) return
+    result.value = data
+    if (props.inline && data.switches?.[0]) emit('switchRead', data.switches[0].schedulable)
+  } catch {
+    // Never replace an unavailable review with zero products or zero timers.
+    if (!signal.aborted) result.value = null
+  } finally {
+    if (!signal.aborted) loading.value = false
+  }
+  if (!signal.aborted && result.value && origin?.account === ids[0]) {
+    if (origin.product) await focusAccountLink(`linked-product-${origin.product}`)
+    if (origin.plan && origin.source) await focusAccountLink(`linked-plan-${origin.plan}-${origin.source}`)
+  }
+}
+watch(() => props.accountIds.join(','), load, { immediate: true })
+onBeforeUnmount(() => request?.abort())
+</script>

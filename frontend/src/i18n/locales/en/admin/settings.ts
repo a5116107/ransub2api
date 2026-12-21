@@ -25,7 +25,7 @@ export default {
 
         smartOpsSidebar: {
           title: 'Smart operations sidebar',
-          description: 'Choose which smart operations entries appear in the sidebar. Saving applies to all administrators. Hiding a menu does not stop background jobs, change feature settings, or block direct page access.',
+          description: 'Controls sidebar, search and in-page tool links for all administrators. Hiding links does not change access, direct URLs or background jobs.',
           showAll: 'Show all',
           hideAll: 'Hide all',
           count: '{visible} / {total} entries selected',

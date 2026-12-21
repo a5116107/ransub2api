@@ -1,5 +1,5 @@
 <template>
-  <details :open="!!scope" class="min-w-0" :class="scope ? 'rounded-lg border border-gray-200 p-3 dark:border-dark-600' : 'card p-4'" data-testid="source-inventory" @toggle="opened">
+  <details :open="!!scope || !!journey.position()?.source" class="min-w-0" :class="scope ? 'rounded-lg border border-gray-200 p-3 dark:border-dark-600' : 'card p-4'" data-testid="source-inventory" @toggle="opened">
     <summary class="cursor-pointer font-semibold">{{ t(p + '.title') }} <span v-if="!scope" class="ml-2 text-xs font-normal text-gray-500">{{ t(p + '.subtitle') }}</span></summary>
     <div class="mt-4 space-y-4">
       <p class="rounded-lg bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:bg-amber-900/20 dark:text-amber-200">{{ t(p + '.scope') }}</p>
@@ -143,7 +143,8 @@
                   </div>
                 </details>
                 <div v-if="!scope && item.id" class="flex flex-wrap gap-3 text-xs">
-                  <a href="/admin/accounts" class="text-primary-700 underline dark:text-primary-300">{{ t(p + '.openAccount') }}</a>
+                  <a v-if="!item.account_deleted" :id="`source-account-${item.id}-${item.account_id}`" :href="accountLocation(item.account_id, item.in_local_group ? item.local_group_id : null)"
+                    @click="journey.visit($event, item.account_id, item.in_local_group ? item.local_group_id : null, { source: item.id, page: snapshot.page, platform: filterPlatform, search, problems: matrixFilter === 'problem' })" class="text-primary-700 underline dark:text-primary-300">{{ t(p + '.openAccount') }}</a>
                   <button type="button" :disabled="saving || uncertain" class="text-primary-700 underline disabled:opacity-50 dark:text-primary-300" @click="pending = { item, kind: 'toggle' }">{{ t(p + (item.enabled ? '.pause' : '.resume')) }}</button>
                   <button type="button" :disabled="saving || uncertain" class="text-red-600 underline disabled:opacity-50 dark:text-red-400" @click="pending = { item, kind: 'remove' }">{{ t(p + '.remove') }}</button>
                 </div>
@@ -164,7 +165,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { accountLocation, focusAccountLink, useAccountJourney } from '@/router/upstreamWorkbench'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -302,6 +304,16 @@ async function load(page = 1, explicit = false): Promise<boolean> {
   } catch (e) { if (alive && seq === generation) error.value = status(e) === 403 ? 'forbidden' : 'failed'; return false }
   finally { if (alive && seq === generation) reading.value = false }
 }
+const journey = useAccountJourney()
+onMounted(async () => {
+  const pos = journey.position()
+  if (scope || !pos?.source || typeof pos.page !== 'number' || !Number.isSafeInteger(pos.page) || pos.page < 1) return
+  hasOpened = true
+  search.value = typeof pos.search === 'string' ? pos.search.slice(0, 200) : ''
+  filterPlatform.value = CONCRETE_PLATFORM_OPTIONS.find(option => option.value === pos.platform)?.value ?? ''
+  matrixFilter.value = pos.problems === true ? 'problem' : 'all'
+  if (await load(pos.page)) await focusAccountLink(`source-account-${pos.source}-${pos.account}`)
+})
 function opened(event: Event) {
   if ((event.currentTarget as HTMLDetailsElement).open && !hasOpened) { hasOpened = true; void load() }
 }

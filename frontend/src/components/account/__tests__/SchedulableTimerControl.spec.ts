@@ -13,7 +13,7 @@ const task = { account_id: 7, action: 'open', version: 3, execute_at: '2026-10-2
 const snapshot = () => ({ tasks: [], history: [], server_now: '2026-10-22T00:00:00Z', poll_seconds: 30, open_grace_seconds: 900, max_delay_minutes: 527040 })
 let wrapper: VueWrapper
 const dialogStub = { props: ['show', 'title'], template: '<section v-if="show" role="dialog" :aria-label="title"><slot /></section>' }
-function render(props: { accountId: number; refreshKey?: number; schedulable?: boolean; switching?: boolean; canManageTimers?: boolean } = { accountId: 7 }) {
+function render(props: { accountId: number; readOnly?: boolean; refreshKey?: number; schedulable?: boolean; switching?: boolean; canManageTimers?: boolean } = { accountId: 7 }) {
   wrapper = mount(SchedulableTimerControl, { props, global: { stubs: { BaseDialog: dialogStub } } })
   return wrapper
 }
@@ -32,6 +32,31 @@ beforeEach(() => {
 })
 afterEach(() => wrapper?.unmount())
 describe('unified scheduling tasks with one-shot compatibility', () => {
+  it('shows a read-only schedule without opening, writing or polling', async () => {
+    vi.useFakeTimers()
+    try {
+      api.list.mockResolvedValueOnce({ ...snapshot(), tasks: [task, { ...task, action: 'close', recurrence: 'daily', daily_time: '18:30' }] })
+      render({ accountId: 7, readOnly: true }); await flushPromises()
+      expect(wrapper.text()).toContain('timer.once')
+      expect(wrapper.text()).toContain('timer.dailyAt')
+      expect(wrapper.text()).toContain('timer.manualOverrideHint')
+      expect(wrapper.find('button').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(61000)
+      expect(api.list).toHaveBeenCalledTimes(1)
+      for (const fn of [api.save, api.cancel, api.saveDailyWindow, api.preview]) expect(fn).not.toHaveBeenCalled()
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+  it('keeps failed or mismatched reads distinct from an empty schedule', async () => {
+    api.list.mockResolvedValueOnce({ ...snapshot(), tasks: [{ ...task, account_id: 8 }] }).mockRejectedValueOnce(new Error('private'))
+    render({ accountId: 7, readOnly: true }); await flushPromises()
+    for (let n = 0; n < 2; n++) {
+      expect(wrapper.get('[role="alert"]').text()).toContain('accountLink.timersUnknown')
+      expect(wrapper.text()).not.toContain('accountLink.noTimers')
+      expect(wrapper.find('[data-test="timer-manage"]').exists()).toBe(false)
+      await wrapper.get('button').trigger('click'); await flushPromises()
+    }
+    expect(wrapper.text()).toContain('accountLink.noTimers')
+  })
   it('has one entry instead of the old on/off timer buttons and saves an 8h one-shot', async () => {
     render()
     await flushPromises()

@@ -1,9 +1,11 @@
 <template>
   <div class="mb-1 min-w-0 text-left text-xs" @click.stop>
-    <div class="flex flex-wrap items-center gap-2">
+    <div v-if="!readOnly" class="flex flex-wrap items-center gap-2">
       <button type="button" data-test="timer-manage" class="text-primary-600 hover:underline disabled:opacity-50 dark:text-primary-400" :disabled="busy || loading || switching" :aria-expanded="expanded" @click="begin()">{{ t('admin.accounts.timer.manage') }}</button>
       <NewFeatureBadge v-if="canManageTimers && noticeUserId != null" :notice-id="NEW_FEATURE_NOTICES.accountDailyScheduling" :user-id="noticeUserId" compact />
     </div>
+    <p v-if="readOnly && loading" role="status">{{ t('common.loading') }}</p>
+    <p v-else-if="readOnly && snapshot && !pending.length">{{ t('upstreamOps.accountLink.noTimers') }}</p>
     <p v-if="dailyWindow" data-test="timer-daily-window" class="mt-1 max-w-72 whitespace-normal break-words text-gray-600 dark:text-dark-300">{{ dailyWindow }}</p>
     <div v-if="pending.length" data-test="timer-pending-summary" class="mt-1 max-w-80 whitespace-normal break-words text-gray-600 dark:text-dark-300">
       <p class="font-medium">{{ t('admin.accounts.timer.pending') }}</p>
@@ -12,9 +14,10 @@
         {{ taskLocalTime(task) }} · {{ countdown(task) }}
       </p>
     </div>
+    <p v-if="pending.length" class="mt-1 max-w-64 whitespace-normal text-amber-800 dark:text-amber-300">{{ t(readOnly ? 'admin.accounts.timer.manualOverrideHint' : 'upstreamOps.accountLink.switchConsequence') }}</p>
     <p v-if="error && !expanded" class="mt-1 max-w-80 whitespace-normal text-red-600" role="alert">{{ error }}</p>
     <button v-if="loadFailed" type="button" class="text-primary-600 underline" @click="load">{{ t('admin.accounts.timer.reload') }}</button>
-    <BaseDialog v-if="expanded" :show="expanded" :title="accountName ? `${t('admin.accounts.timer.manage')} · ${accountName}` : t('admin.accounts.timer.manage')" width="normal" :close-on-escape="!busy && !switching" :show-close-button="!busy && !switching" @close="expanded = false">
+    <BaseDialog v-if="expanded && !readOnly" :show="expanded" :title="accountName ? `${t('admin.accounts.timer.manage')} · ${accountName}` : t('admin.accounts.timer.manage')" width="normal" :close-on-escape="!busy && !switching" :show-close-button="!busy && !switching" @close="expanded = false">
       <div data-test="timer-form" class="max-w-full space-y-3 whitespace-normal text-sm">
       <p v-if="error" class="text-red-600" role="alert">{{ error }}</p>
       <button v-if="loadFailed" type="button" data-test="timer-reload" class="text-primary-600 underline" @click="begin(action)">{{ t('admin.accounts.timer.reload') }}</button>
@@ -117,7 +120,7 @@ import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { schedulableTimersAPI, type SchedulableTimer, type TimerAction, type TimerInput, type TimerPreview, type TimerSnapshot } from '@/api/admin/schedulableTimers'
 
-const props = withDefaults(defineProps<{ accountId: number; accountName?: string; refreshKey?: number; noticeUserId?: number; schedulable?: boolean; switching?: boolean; canManageTimers?: boolean }>(), { canManageTimers: true })
+const props = withDefaults(defineProps<{ accountId: number; readOnly?: boolean; accountName?: string; refreshKey?: number; noticeUserId?: number; schedulable?: boolean; switching?: boolean; canManageTimers?: boolean }>(), { canManageTimers: true })
 const emit = defineEmits<{ executed: []; toggle: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
@@ -174,6 +177,13 @@ async function load() {
   try {
     const data = await schedulableTimersAPI.list(props.accountId)
     if (disposed || sequence !== loadSequence) return
+    if (props.readOnly && (!Number.isFinite(Date.parse(data.server_now)) || !Array.isArray(data.tasks) ||
+      data.tasks.some(task => task?.account_id !== props.accountId || !['open', 'close'].includes(task.action) ||
+        !['pending', 'executed', 'skipped', 'cancelled', 'failed'].includes(task.status) ||
+        !Number.isFinite(Date.parse(task.execute_at)) || !task.timezone ||
+        (task.recurrence !== undefined && !['once', 'daily'].includes(task.recurrence)) ||
+        (task.recurrence === 'daily' && !task.daily_time && !task.local_time)) ||
+      new Set(data.tasks.map(task => task.action)).size !== data.tasks.length)) throw new Error('Invalid task snapshot')
     const executed = data.tasks.some(task => snapshot.value?.tasks.some(previous =>
       previous.action === task.action && previous.status === 'pending' &&
       ((task.status === 'executed' && previous.version === task.version) ||
@@ -188,7 +198,8 @@ async function load() {
   } catch {
     if (disposed || sequence !== loadSequence) return
     loadFailed.value = true
-    error.value = reasonText('internal')
+    if (props.readOnly) snapshot.value = null
+    error.value = props.readOnly ? t('upstreamOps.accountLink.timersUnknown') : reasonText('internal')
   } finally { if (sequence === loadSequence) loading.value = false }
 }
 function localParts(timestamp: string, timezone: string) {
@@ -278,7 +289,7 @@ onMounted(() => {
   if (!props.canManageTimers) return
   void load()
   interval = setInterval(() => { now.value = epoch + performance.now() - received }, 1000)
-  refreshInterval = setInterval(() => { if (!busy.value && document.visibilityState === 'visible') void load() }, 30000)
+  if (!props.readOnly) refreshInterval = setInterval(() => { if (!busy.value && document.visibilityState === 'visible') void load() }, 30000)
 })
 onUnmounted(() => { disposed = true; loadSequence++; clearInterval(interval); clearInterval(refreshInterval) })
 </script>

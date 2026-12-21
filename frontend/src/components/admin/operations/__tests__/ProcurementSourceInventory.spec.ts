@@ -1,3 +1,4 @@
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, ref } from 'vue'
@@ -80,6 +81,18 @@ async function draft(w: ReturnType<typeof mount>) {
 }
 
 describe('source registration in the existing operations page', () => {
+  it('restores source filters and the precise row, without reading quotes or submitting changes', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/upstream-overview', component: Inventory }] })
+    await router.push({ path: '/admin/upstream-overview', state: { supplyPosition: { source: 1, account: 9, search: 'Supplier', platform: 'openai', page: 2 } } })
+    vi.mocked(listProcurementSources).mockResolvedValue({ ...page(), page: 2, total: 21 })
+    const w = mount(Inventory, { attachTo: document.body, global: { plugins: [router], stubs: { Select: SelectStub, ConfirmDialog: Confirmation } } })
+    wrappers.push(w); await flushPromises()
+    expect(listProcurementSources).toHaveBeenCalledWith({ page: 2, page_size: 20, platform: 'openai', search: 'Supplier' }, expect.any(AbortSignal))
+    expect(w.get('#source-account-1-9').attributes('href')).toBe('/admin/accounts?account_id=9&group_id=7')
+    expect(document.activeElement?.id).toBe('source-account-1-9')
+    expect(getUpstreamGroupCatalog).not.toHaveBeenCalled()
+    expect(updateAccount).not.toHaveBeenCalled()
+  })
   it.each(['catalog_unavailable', 'model_not_exact', 'provider_mismatch', 'unsupported_scope'] as const)('shows the received fee ceiling when local comparison is %s', async status => {
     const next = pricedPage(), q = next.items[0]!.evidence!.models.entries[0]!.unit_quote!
     Object.assign(q, { status, components: [], baseline_hash: '', catalog_updated_at: null,

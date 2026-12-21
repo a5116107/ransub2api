@@ -1,3 +1,4 @@
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -111,6 +112,35 @@ describe('quality operations', () => {
   const preset = (): QualityRulePreset => ({ id: 17, name: 'Saved probe', model_id: 'preset-model', cron_expression: '0 * * * *', enabled: false, max_results: 75,
     pelican_config: { question_kind: 'state_probe', test_channel: 'account', prompt: '', reasoning_effort: 'high', parallel_count: 1,
       quality: { action: 'observe_only', expected_answer: '', remove_group_ids: [], auto_restore: false } }, created_at: '', updated_at: '' })
+
+  it('opens only the exact linked account rules and keeps the full store independent', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/account-quality', component: AccountQualityView }] })
+    await router.push('/admin/account-quality?account_id=2')
+    vi.mocked(listQualityPlans).mockResolvedValue(rules())
+    const w = mount(AccountQualityView, { global: { plugins: [createPinia(), router], stubs: { Teleport: true } } })
+    await flushPromises()
+    expect(w.get('[data-testid="quality-account-filter"] a').attributes('href')).toBe('/admin/accounts?account_id=2')
+    expect(w.findAll('[data-plan-id]').map(el => el.attributes('data-plan-id'))).toEqual(['2'])
+    expect(useAccountQualityStore().plans).toHaveLength(3)
+    expect(w.find('[data-testid="quality-bulk-edit"]').exists()).toBe(false)
+    await w.get('[data-testid="quality-create-rule"]').trigger('click'); await flushPromises()
+    expect(w.get('[data-testid="quality-fixed-account"]').text()).toContain('Account 2')
+    expect(w.find('[data-testid="quality-account-scope-all"]').exists()).toBe(false)
+    for (const query of ['account_id=2&account_id=1', 'plan_id=3&plan_id=1', 'plan_id=99', 'account_id=2&plan_id=3', 'plan_id=0']) {
+      await router.push('/admin/account-quality?' + query); await flushPromises()
+      expect(w.findAll('[data-plan-id]')).toHaveLength(0)
+      expect(w.find('[data-testid="quality-create-rule"]').exists()).toBe(false)
+      expect(w.find('[data-testid="quality-fixed-account"]').exists()).toBe(false)
+      expect(w.get('[data-testid="quality-account-filter"] [role="alert"]').text()).toContain('accountLink.')
+      expect(w.text()).not.toContain('#-1')
+    }
+    expect(createQualityTemplate).not.toHaveBeenCalled()
+    await router.push('/admin/account-quality?plan_id=3'); await flushPromises()
+    expect(w.findAll('[data-plan-id]')).toHaveLength(3)
+    expect(w.get('#quality-plan-3').attributes('aria-pressed')).toBe('true')
+    expect(runQualityPlan).not.toHaveBeenCalled()
+    w.unmount()
+  })
 
   it('previews the normalized single-rule save payload without saving or running it', async () => {
     const rule = rules()[0]

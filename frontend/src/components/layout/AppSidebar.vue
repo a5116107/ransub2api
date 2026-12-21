@@ -909,8 +909,8 @@ const adminNavItems = computed((): NavItem[] => {
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
     { path: '/admin/smart-ops', label: t('accountOps.smartTitle'), icon: SmartOpsIcon, expandOnly: true, children: SMART_OPS_MENU_ITEMS.map(item => ({
       path: item.path, label: t(item.label), icon: smartOpsIcons[item.path] ?? SmartOpsIcon, noticeId: item.noticeId,
-      hideInSimpleMode: item.path === '/admin/lottery',
-      featureFlag: item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled : item.path === '/admin/ai-ops' ? () => authStore.isAdmin : undefined,
+      featureFlag: item.path === '/admin/request-captures' ? () => adminSettingsStore.requestCaptureEnabled : item.path === '/admin/ai-ops' ? () => authStore.isAdmin :
+        item.path === '/admin/lottery' ? () => !authStore.isSimpleMode : undefined,
     })) },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: PluginIcon, featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: BellIcon },

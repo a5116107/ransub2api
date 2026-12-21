@@ -5,7 +5,7 @@
         <div class="flex items-center gap-2"><h2 class="text-xl font-semibold">{{ t('matureProviders.title') }}</h2><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.matureProviders" :user-id="auth.user?.id" /></div>
         <p class="mt-1 text-sm text-gray-500">{{ t('matureProviders.description') }}</p>
       </div>
-      <div class="flex items-center gap-2"><a href="/admin/account-ops" class="btn btn-secondary">{{ t('accountOps.accountRules') }}</a><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.accountOpsProviderBalance" :user-id="auth.user?.id" /></div>
+      <div v-if="toolVisible('/admin/channel-config')" class="flex items-center gap-2"><a href="/admin/account-ops" class="btn btn-secondary">{{ t('accountOps.accountRules') }}</a><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.accountOpsProviderBalance" :user-id="auth.user?.id" /></div>
       <button class="btn btn-primary" data-testid="provider-add" @click="edit()">{{ t('matureProviders.add') }}</button>
     </header>
     <form class="flex flex-wrap gap-2" @submit.prevent="search">
@@ -75,6 +75,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -83,6 +84,7 @@ import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { listProviders, saveProvider, refreshProvider, deleteProvider, type MatureProvider, type ProviderInput } from '@/api/admin/matureProviders'
 const props = defineProps<{ passive?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
+const toolVisible = useSmartToolVisibility()
 const { t } = useI18n(), auth = useAuthStore()
 const providers = ref<MatureProvider[]>([]), total = ref(0), page = ref(1), pageSize = 20
 const query = ref(''), status = ref(''), loading = ref(false), error = ref(''), busy = ref<number | null>(null)

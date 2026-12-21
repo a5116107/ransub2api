@@ -29,7 +29,8 @@
       <!-- Main Status Badge (shown when not rate limited/overloaded) -->
       <template v-else>
         <div v-if="isTempUnschedulable" class="flex flex-col items-center gap-1">
-          <button
+          <span v-if="readOnly" class="badge text-xs" :class="statusClass">{{ statusText }}</span>
+          <button v-else
             type="button"
             :class="['badge text-xs', statusClass, 'cursor-pointer']"
             :title="t('admin.accounts.status.viewTempUnschedDetails')"
@@ -47,7 +48,7 @@
       </template>
 
       <!-- Error Info Indicator -->
-      <HelpTooltip v-if="hasError && account.error_message" class="!ml-0" width-class="w-72">
+      <HelpTooltip v-if="!readOnly && hasError && account.error_message" class="!ml-0" width-class="w-72">
         <template #trigger>
           <svg
             class="h-4 w-4 cursor-help text-red-500 transition-colors hover:text-red-600 dark:text-red-400 dark:hover:text-red-300"
@@ -161,6 +162,7 @@ const { t } = useI18n()
 
 const props = withDefaults(defineProps<{
   account: Account
+  readOnly?: boolean
   globalBpsEnabled?: boolean
 }>(), { globalBpsEnabled: true })
 
@@ -365,7 +367,7 @@ const statusClass = computed(() => {
   if (!props.account.schedulable) {
     return 'badge-gray'
   }
-  return 'badge-success'
+  return props.readOnly ? 'badge-gray' : 'badge-success'
 })
 
 // Computed: status text
@@ -385,7 +387,7 @@ const statusText = computed(() => {
   if (!props.account.schedulable) {
     return t('admin.accounts.status.paused')
   }
-  return t(`admin.accounts.status.${props.account.status}`)
+  return props.readOnly ? t('upstreamOps.accountLink.accountEnabled') : t(`admin.accounts.status.${props.account.status}`)
 })
 
 const handleTempUnschedClick = () => {

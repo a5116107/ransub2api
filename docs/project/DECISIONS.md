@@ -7899,3 +7899,13 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 交付物仅为规划文档与离线图册，不改业务代码、数据库、生产配置或生产服务。脱敏生产观察仍按 2026-12-21 只读摘要记录；`STATE.md` 保留原 28 项分母（20 完成、8 进行中），U01–U20 是实施索引，不改变分母。
 - 验证：Markdown/HTML 链接与锚点 300 个无缺失；Mermaid 23 张图（主设计 12 张、生产观察 11 张）可解析并重渲染；离线图册 Edge 1440/390/320 三种宽度无横向溢出、无重复 ID、无断 marker、foreignObject 文字边界 0 越界、9 张新图 148 个有文字节点；无 JS 仍可读图和清单；相关本地 Go 服务测试 24 项通过（`go test -mod=readonly -tags=unit -p 2 ./internal/service -run ... -count=1 -timeout=3m`，1.700s）。
 - 交付边界：当前工作树 `production` 与自有 `origin/production` 同步于 `dab52f50e`，上游 remote 不作为推送目标；本轮文档待提交后按既有自有仓库同步约定交付。
+
+## 2026-12-21 — 从销售产品查到账号，再核对操作结果（U01–U06）
+
+- 基线 `366938791`。延用销售分组和管理接口，不另建池或复制调度。概览按当前客户关系或管理配置取产品，单有采购来源或历史用量不算在售。按产品合并问题，近期模型、已安排答题、移组、价格和复核范围分开。最后一次用量先按时间和记录号确定，再核回执；最新缺证或冲突不借更早记录。数值超过 JS 安全范围的供货组编号保持字符串。复核过期或读取失败保留清单、撤下通过结论。
+- 概览、产品、站点、账号、待处理保留原权限、旧入口及工具偏好。账号往返记住原页和焦点，核账号与分组，不因删除、错号或拒权选中别人。原编辑前重读；只读页不自动触发检测。性能、AI 运维、到期、限流、过载和临时暂停分别列出。手动开关、性能解除及待执行计划分开核对，不把调度开启称作能接单。
+- 账号影响只认明确选择，单次最多 100 个，按整批预演直接产品的开关数，绝不把分批结果相加推测最后来源。手动开关仍由原事务取消待执行计划，写后独立重读，失败和不一致逐个显示；只重查不重写。性能解除按同账号、原代次、修订恰增一及暂停/评估均关闭读回，不顺手解除其他暂停。新增开关 8 项、性能 7 项先复现再通过。
+- 隔离 PG 扩测暴露应用时钟与数据库时钟不一致，导致复核偶发空值。改用同库 `clock_timestamp()` 做截止核对，时钟读取失败保留产品、撤下复核；补时钟偏差和失败用例。性能测试实例补齐配置并在退出时停止。真实管理 HTTP 及原事务覆盖 3→2、联合 3→0、同值写取消两项计划、过期旧代次、保留手动关闭和 AI 暂停；默认价 0.20 的成本上限 0.17、客户价 0.10 的上限 0.085 分开验证。
+- `backend`：`go test -mod=readonly -tags=integration -p 2 ./internal/repository -run '^Test(SupplyOverviewCurrentSalesPostgresHTTP|AccountPerformancePostgres.*|ProcurementManagementSourceScopePostgresLifecycle|ProcurementProductImpactPostgresAdminHTTP|UpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup|UpstreamOperationsSourceUsage.*)$' -count=1 -timeout=5m` → `ok 33.526s`（本机隔离 PostgreSQL 18.1 / Redis 8.4）；`go test -mod=readonly -tags=unit -p 2` 专项 service / handler/admin / accounttimer / handler/admin/accounttimerapi / server/routes / repository 六包分别 `ok 4.015s / 0.826s / 0.305s / 0.887s / 1.482s / 2.099s`；`go vet -mod=readonly -tags=unit ./internal/service ./internal/handler/admin ./internal/repository ./internal/server/routes` 通过。
+- `frontend`：`pnpm exec vitest run` 经营、账号、导航、定时、性能及文案等专项 `Test Files 42 passed (42)`、`Tests 1630 passed (1630)`；`pnpm run typecheck`、`pnpm exec eslint`（46 个改动文件）均退出 0。Edge 本地应用、隔离响应和模拟写入：45 产品第 2 页→账号→指定计划→返回原焦点，中英、刷新、键盘、缺失账号、503 恢复、批量写入差异只 GET、解除性能保留 AI 暂停通过；1440/390/320 无横向溢出，`page errors [] writes [] blocked []`（无意外写入）。不等同于生产登录或真实上游联调。
+- U06 尚有普通编辑、移出、逐模型最后合格来源和独立备用；U07 恢复并发与 U08 跨页另验。父项仍 20/28，R3 单列。仅同步自有仓库，不发布或改生产。回退同步恢复前后端原版本，无迁移；已经确认执行的开关、解除和取消的计划不随程序回退而撤销。

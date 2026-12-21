@@ -39,6 +39,7 @@ describe('channel configuration',()=>{
   await vi.waitFor(() => expect(w.find('[data-testid="accounts"]').exists()).toBe(true))
   expect(w.get('[data-testid="profit"]').attributes('data-channel')).toBe('7')
   expect(w.get('[data-testid="accounts"]').attributes('data-account')).toBe('42')
+  expect(w.get('#channel-account-42').attributes('href')).toBe('/admin/accounts?account_id=42')
   await w.get('[data-testid="configuration-channel"]').setValue(9)
   await w.find('form').trigger('submit'); await flushPromises()
   expect(router.currentRoute.value.path).toBe('/admin/upstream-overview')

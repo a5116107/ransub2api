@@ -1,6 +1,44 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <section v-if="locating" class="card mx-auto w-full max-w-3xl space-y-4 p-5" data-testid="located-account">
+      <div class="flex flex-wrap items-center gap-3 text-sm">
+        <button v-if="hasOrigin" class="btn btn-secondary" type="button" data-testid="account-back" @click="router?.back()">{{ t('upstreamOps.accountLink.back') }}</button>
+        <a href="/admin/accounts" class="text-primary-700 underline dark:text-primary-300" @click.exact.prevent="router?.push('/admin/accounts')">{{ t('upstreamOps.accountLink.list') }}</a>
+      </div>
+      <p v-if="locatingError" role="alert">{{ t(`upstreamOps.accountLink.${locatingError}`) }}</p>
+      <p v-else-if="!located" role="status">{{ t('common.loading') }}</p>
+      <template v-else>
+        <h1 ref="accountTitle" tabindex="-1" class="break-words text-xl font-semibold">{{ located.name }} <span class="text-sm font-normal text-gray-500">#{{ located.id }}</span></h1>
+        <div class="flex flex-wrap items-center gap-3 text-sm">
+          <AccountStatusIndicator :account="located" :global-bps-enabled="appStore.cachedPublicSettings?.excel_bps_enabled !== false" read-only />
+          <span>{{ t(located.schedulable ? 'upstreamOps.accountLink.switchOn' : 'admin.accounts.schedulableDisabled') }}</span>
+        </div>
+        <div class="flex flex-wrap gap-3 text-sm">
+          <button class="btn btn-primary" type="button" data-testid="edit-located" :disabled="readingAccount" @click="readLocated(true)">{{ t('common.edit') }}</button>
+          <a v-if="channelLocation(located)" id="located-channel" @click="journey.openTool($event, located.id, 'channel')" class="btn btn-secondary" :href="channelLocation(located)">{{ located.upstream_channel_binding?.channel?.name || t('channelConfig.title') }}</a>
+          <a v-if="authStore.isAdmin && toolVisible('/admin/account-quality')" id="located-quality" @click="journey.openTool($event, located.id, 'quality')" class="btn btn-secondary" :href="`/admin/account-quality?account_id=${located.id}`">{{ t('qualityOps.title') }}</a>
+        </div>
+        <AccountSupplyImpact :key="located.id" :account-ids="[located.id]" inline @switch-read="enabled => { if (located) located.schedulable = enabled }" />
+        <details v-if="located.groups?.length" class="border-t pt-3 text-sm dark:border-dark-600">
+          <summary class="cursor-pointer font-medium">{{ t('upstreamOps.accountLink.allGroups') }} · {{ located.groups.length }}</summary>
+          <p class="mt-2 break-words">{{ located.groups.map(group => group.name).join(' / ') }}</p>
+        </details>
+        <details :key="`schedule-${located.id}`" class="space-y-3 border-t pt-3 text-sm dark:border-dark-600" data-testid="account-impact" @toggle="showAccountImpact = ($event.target as HTMLDetailsElement).open">
+          <summary class="cursor-pointer font-medium">{{ t('upstreamOps.accountLink.impact') }}</summary>
+          <template v-if="showAccountImpact">
+            <p class="text-gray-600 dark:text-gray-300">{{ t('upstreamOps.accountLink.scope') }}</p>
+            <SchedulableTimerControl :account-id="located.id" read-only />
+            <div v-if="located.type === 'apikey' || located.type === 'gateway'" class="space-y-1">
+              <p class="text-xs text-gray-500">{{ t('upstreamOps.accountLink.billing') }}</p>
+              <UpstreamBillingRateCell v-if="located.extra?.upstream_billing_probe" :account="located" :now="upstreamBillingNow" read-only />
+              <span v-else>{{ t('upstreamOps.unknown') }}</span>
+            </div>
+          </template>
+        </details>
+      </template>
+      <button v-if="locatingError === 'failed'" type="button" class="btn btn-secondary" @click="readLocated()">{{ t('upstreamOps.refresh') }}</button>
+    </section>
+    <TablePageLayout v-else>
       <template #filters>
         <div class="flex flex-wrap-reverse items-start justify-between gap-3">
           <AccountTableFilters
@@ -18,7 +56,7 @@
             @create="showCreate = true"
           >
             <template #after>
-              <a href="/admin/upstream-channels" class="btn btn-secondary" data-testid="manage-upstream-channels">{{ t('upstreamEntities.manage') }}</a>
+              <a v-if="authStore.isAdmin && toolVisible('/admin/channel-config')" href="/admin/upstream-channels" class="btn btn-secondary" data-testid="manage-upstream-channels">{{ t('upstreamEntities.manage') }}</a>
               <!-- Auto Refresh Dropdown -->
               <div class="relative" ref="autoRefreshDropdownRef" data-testid="account-auto-refresh">
                 <div class="flex items-center gap-1">
@@ -221,6 +259,9 @@
           :selecting-all="selectingAllResults"
           :all-results-selected="allResultsSelected"
           :can-export2fa="authStore.isAdmin"
+          :can-preview-impact="authStore.isAdmin"
+          :switching="selIds.some(id => togglingSchedulableIds.has(id))"
+          @preview-impact="switchPreview = [...selIds]"
           @delete="handleBulkDelete"
           @reset-status="handleBulkResetStatus"
           @refresh-token="handleBulkRefreshToken"
@@ -233,6 +274,13 @@
           @select-all-results="handleSelectAllResults"
           @toggle-schedulable="handleBulkToggleSchedulable"
         />
+        <div v-if="switchIssues.size" role="status" class="mb-2 max-h-36 overflow-auto rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-200" data-testid="switch-review">
+          <div v-for="[id, issue] in switchIssues" :key="id" class="flex flex-wrap items-baseline gap-2">
+            <strong>#{{ id }}</strong>
+            <span v-for="reason in issue.reasons" :key="reason">{{ t(`upstreamOps.accountLink.${reason}`) }}</span>
+            <button type="button" class="underline" :disabled="togglingSchedulableIds.has(id)" @click="checkSwitch([id], issue.expected, 'read')">{{ t('upstreamOps.accountLink.recheck') }}</button>
+          </div>
+        </div>
         <div ref="accountTableRef" class="flex min-h-0 flex-1 flex-col overflow-hidden" :aria-busy="loading" :inert="loading && accounts.length > 0">
         <DataTable
           ref="dataTableRef"
@@ -265,7 +313,7 @@
             <span class="font-mono text-xs text-gray-500 dark:text-gray-400">#{{ value }}</span>
           </template>
           <template #cell-name="{ row, value }">
-            <a v-if="row.upstream_channel_binding" href="/admin/upstream-channels" class="block text-xs text-primary-600" data-testid="account-current-upstream">{{ row.upstream_channel_binding.channel ? `${row.upstream_channel_binding.channel.name} · ${row.upstream_channel_binding.channel.code}` : t('upstreamEntities.unbound') }}</a>
+            <component :is="channelLocation(row) ? 'a' : 'span'" v-if="row.upstream_channel_binding" :href="channelLocation(row)" class="block text-xs" :class="channelLocation(row) ? 'text-primary-600' : 'text-gray-500'" data-testid="account-current-upstream">{{ row.upstream_channel_binding.channel ? `${row.upstream_channel_binding.channel.name} · ${row.upstream_channel_binding.channel.code}` : t('upstreamEntities.unbound') }}</component>
             <div class="flex flex-col">
               <div class="flex items-center gap-1">
                 <HelpTooltip
@@ -361,6 +409,7 @@
               <button type="button" role="switch" :aria-checked="row.schedulable" :aria-label="t('admin.accounts.schedulable')" @click="handleToggleSchedulable(row)" :disabled="togglingSchedulableIds.has(row.id)" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
                 <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
               </button>
+              <button v-if="authStore.isAdmin" type="button" class="text-xs text-primary-700 hover:underline dark:text-primary-300" :data-testid="`preview-switch-${row.id}`" :disabled="togglingSchedulableIds.has(row.id)" @click="switchPreview = [row.id]">{{ t('upstreamOps.accountLink.preview') }}</button>
             </div>
           </template>
           <template #cell-performance="{ row }">
@@ -534,11 +583,14 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
+    <BaseDialog v-if="authStore.isAdmin && !locating && switchPreview" :show="true" :title="t('upstreamOps.accountLink.previewTitle', { count: switchPreview.length })" @close="switchPreview = null">
+      <AccountSupplyImpact :account-ids="switchPreview" />
+    </BaseDialog>
     <NewAPIUpstreamConfigDialog v-if="authStore.isAdmin" :show="newAPIConfigAccount !== null" :account="newAPIConfigAccount" @close="newAPIConfigAccount = null" @saved="reload" />
-    <CreateAccountModal :show="showCreate" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="loadProxyCatalog" @close="showCreate = false" @created="reload" />
-    <EditAccountModal :show="showEdit" :account="edAcc" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="loadProxyCatalog" @close="showEdit = false" @updated="handleAccountUpdated" />
+    <CreateAccountModal v-if="!locating" :show="showCreate" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="loadProxyCatalog" @close="showCreate = false" @created="reload" />
+    <EditAccountModal v-if="!locating || showEdit" :show="showEdit" :account="edAcc" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesLoadError" :groups="groups" @retry-proxies="loadProxyCatalog" @close="showEdit = false" @updated="handleAccountUpdated" />
     <ReAuthAccountModal :show="showReAuth" :account="reAuthAcc" @close="closeReAuthModal" @reauthorized="handleAccountUpdated" />
-    <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" @tested="reload" />
+    <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <IQTestModal :show="showIQTest" :account="iqTestingAcc" :accounts="accounts" @close="closeIQTestModal" />
     <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
@@ -577,7 +629,10 @@
 
 <script setup lang="ts">
 import { isValidAccountCostMultiplier } from '@/utils/accountCost'
-import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch } from 'vue'
+import { ref, reactive, computed, inject, nextTick, onMounted, onUnmounted, toRaw, watch } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
+import { positiveRouteID, useAccountJourney } from '@/router/upstreamWorkbench'
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -596,6 +651,10 @@ import DataTable from '@/components/common/DataTable.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import { getSupplyAccountImpact, supplyImpactLimit } from '@/api/admin/supplyOverview'
+import { validAccountImpact } from '@/utils/supplyOverview'
+import AccountSupplyImpact from '@/components/admin/account/AccountSupplyImpact.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
@@ -641,6 +700,21 @@ import type { Account, AccountListItem, AccountPlatform, AccountSchedulerGroupSc
 const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const route = inject(routeLocationKey, undefined), router = inject(routerKey, undefined)
+const toolVisible = useSmartToolVisibility()
+const locating = computed(() => route?.query.account_id !== undefined)
+const journey = useAccountJourney()
+const hasOrigin = computed(() => locating.value && journey.hasOrigin())
+const showAccountImpact = ref(false)
+const located = ref<Account | null>(null)
+const locatingError = ref(''), readingAccount = ref(false)
+const accountTitle = ref<HTMLElement | null>(null)
+let detailRequest: AbortController | undefined
+function channelLocation(account: AccountListItem) {
+  if (!authStore.isAdmin || !toolVisible('/admin/channel-config')) return undefined
+  const channel = account.upstream_channel_binding?.channel_id
+  return `/admin/upstream-channels?account_id=${account.id}${channel ? `&channel_id=${channel}` : ''}`
+}
 const concurrencyUpgradeEnabled = ref(false)
 let concurrencyUpgradeRequest = 0
 
@@ -1371,7 +1445,14 @@ useSwipeSelect(accountTableRef, {
   batchUpdate
 }, swipeVirtualContext)
 
+const switchPreview = ref<number[] | null>(null)
+let switchReads = new AbortController()
+const switchIssues = reactive(new Map<number, { expected: boolean; reasons: string[] }>())
 const resetAutoRefreshCache = () => {
+  switchReads.abort()
+  switchReads = new AbortController()
+  switchIssues.clear()
+  switchPreview.value = null
   accountListContextVersion += 1
   cancelAutoRefreshRequest()
   upstreamBillingRateETag.value = null
@@ -1397,6 +1478,7 @@ const loadPerformanceErrorThreshold = async () => {
 let performanceAbort: AbortController | null = null
 let performanceRequest = 0
 const refreshPerformance = async () => {
+  if (locating.value) return
   const ids = accounts.value.map(account => account.id)
   if (!isColumnVisible('performance') || !ids.length) return
   performanceAbort?.abort()
@@ -1427,6 +1509,7 @@ type AccountLoadOptions = {
 }
 
 const load = async (options: AccountLoadOptions = {}) => {
+  if (locating.value) return
   const requestParams = params as any
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
@@ -1438,6 +1521,7 @@ const load = async (options: AccountLoadOptions = {}) => {
 }
 
 const reload = async () => {
+  if (locating.value) return
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
@@ -1540,7 +1624,7 @@ const applyUpstreamBillingRateSnapshots = async (
 }
 
 const refreshUpstreamBillingRates = async (force = false) => {
-  if (accountViewDisposed || upstreamBillingRateRefreshing.value || loading.value || accounts.value.length === 0) return
+  if (locating.value || accountViewDisposed || upstreamBillingRateRefreshing.value || loading.value || accounts.value.length === 0) return
   if (!force && (
     probingUpstreamBilling.size > 0 ||
     isAnyModalOpen.value ||
@@ -1665,6 +1749,9 @@ watch(accounts, (rows) => {
 
 const isAnyModalOpen = computed(() => {
   return (
+    togglingSchedulableIds.size > 0 ||
+    performanceAccount.value !== null ||
+    switchPreview.value !== null ||
     newAPIConfigAccount.value !== null ||
     showCreate.value ||
     showEdit.value ||
@@ -1768,7 +1855,7 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
 }
 
 const refreshAccountsIncrementally = async () => {
-  if (accountViewDisposed || autoRefreshFetching.value) return
+  if (locating.value || accountViewDisposed || autoRefreshFetching.value) return
   syncAccountListDerivedParams()
   const requestContextVersion = accountListContextVersion
   const controller = new AbortController()
@@ -1910,7 +1997,7 @@ const syncPendingListChanges = async () => {
 
 const refreshCurrentPageUpstreamModels = async () => {
   const contextVersion = accountListContextVersion
-  const canContinue = () => authStore.isAdmin && autoRefreshEnabled.value &&
+  const canContinue = () => !locating.value && authStore.isAdmin && autoRefreshEnabled.value &&
     (autoRefreshUpstreamModels.oauth || autoRefreshUpstreamModels.apikey) &&
     !accountViewDisposed && contextVersion === accountListContextVersion && !document.hidden &&
     !loading.value && !isAnyModalOpen.value && !menu.show && !showAccountToolsDropdown.value &&
@@ -2244,8 +2331,9 @@ const syncGatewayModels = async (account: AccountListItem) => {
 }
 
 const handleEdit = async (a: AccountListItem) => {
+  const version = accountListContextVersion
   const account = await loadAccountDetails(a)
-  if (!account) return
+  if (!account || account.id !== a.id || accountViewDisposed || locating.value || version !== accountListContextVersion) return
   edAcc.value = account
   showEdit.value = true
 }
@@ -2349,116 +2437,119 @@ const handleBulkProbeUpstreamBilling = async () => {
     accountIDs.forEach(id => probingUpstreamBilling.delete(id))
   }
 }
-const updateSchedulableInList = (accountIds: number[], schedulable: boolean) => {
-  if (accountIds.length === 0) return
-  const idSet = new Set(accountIds)
-  accounts.value = accounts.value.map((account) => (idSet.has(account.id) ? { ...account, schedulable } : account))
+// One result per requested ID. Do not update a different account or erase the
+// user's selection if counts, IDs and per-account receipts disagree.
+function switchReceipt(result: Awaited<ReturnType<typeof adminAPI.accounts.bulkUpdate>>, ids: number[]) {
+  if (!result || result.success_ids != null && !Array.isArray(result.success_ids) ||
+      result.failed_ids != null && !Array.isArray(result.failed_ids) || result.results != null && !Array.isArray(result.results)) return null
+  const rows = result.results ?? []
+  if (rows.some(r => !r || typeof r.success !== 'boolean')) return null
+  const stated = !!(result.success_ids?.length || result.failed_ids?.length)
+  const successful = stated ? result.success_ids ?? [] : rows.filter(r => r.success).map(r => r.account_id)
+  const failed = stated ? result.failed_ids ?? [] : rows.filter(r => !r.success).map(r => r.account_id)
+  const unique = new Set([...successful, ...failed])
+  if (unique.size !== ids.length || successful.length + failed.length !== ids.length || !ids.every(id => unique.has(id)) ||
+    (result.success !== undefined && result.success !== successful.length) || (result.failed !== undefined && result.failed !== failed.length)) return null
+  if (rows.length) {
+    const ok = new Set(successful)
+    if (rows.length !== ids.length || new Set(rows.map(r => r.account_id)).size !== ids.length ||
+      rows.some(r => !unique.has(r.account_id) || ok.has(r.account_id) !== r.success)) return null
+  }
+  return { successful, failed }
 }
-const normalizeBulkSchedulableResult = (
-  result: {
-    success?: number
-    failed?: number
-    success_ids?: number[]
-    failed_ids?: number[]
-    results?: Array<{ account_id: number; success: boolean }>
-  },
-  accountIds: number[]
-) => {
-  const responseSuccessIds = Array.isArray(result.success_ids) ? result.success_ids : []
-  const responseFailedIds = Array.isArray(result.failed_ids) ? result.failed_ids : []
-  if (responseSuccessIds.length > 0 || responseFailedIds.length > 0) {
-    return {
-      successIds: responseSuccessIds,
-      failedIds: responseFailedIds,
-      successCount: typeof result.success === 'number' ? result.success : responseSuccessIds.length,
-      failedCount: typeof result.failed === 'number' ? result.failed : responseFailedIds.length,
-      hasIds: true,
-      hasCounts: true
-    }
-  }
 
-  const results = Array.isArray(result.results) ? result.results : []
-  if (results.length > 0) {
-    const successIds = results.filter(item => item.success).map(item => item.account_id)
-    const failedIds = results.filter(item => !item.success).map(item => item.account_id)
-    return {
-      successIds,
-      failedIds,
-      successCount: typeof result.success === 'number' ? result.success : successIds.length,
-      failedCount: typeof result.failed === 'number' ? result.failed : failedIds.length,
-      hasIds: true,
-      hasCounts: true
-    }
-  }
-
-  const hasExplicitCounts = typeof result.success === 'number' || typeof result.failed === 'number'
-  const successCount = typeof result.success === 'number' ? result.success : 0
-  const failedCount = typeof result.failed === 'number' ? result.failed : 0
-  if (hasExplicitCounts && failedCount === 0 && successCount === accountIds.length && accountIds.length > 0) {
-    return {
-      successIds: accountIds,
-      failedIds: [],
-      successCount,
-      failedCount,
-      hasIds: true,
-      hasCounts: true
-    }
-  }
-
-  return {
-    successIds: [],
-    failedIds: [],
-    successCount,
-    failedCount,
-    hasIds: false,
-    hasCounts: hasExplicitCounts
-  }
-}
 const timerRefreshKey = ref(0)
+watch([selIds, timerRefreshKey, () => authStore.user?.id, () => authStore.isAdmin, locating], () => {
+  switchPreview.value = null
+})
 let timerListRefresh: ReturnType<typeof setTimeout> | undefined
 const handleTimerExecuted = () => {
+  switchPreview.value = null
   if (timerListRefresh !== undefined) return
   timerListRefresh = setTimeout(() => {
     timerListRefresh = undefined
     void load({ refreshTodayStats: false })
   }, 150)
 }
-const handleBulkToggleSchedulable = async (schedulable: boolean) => {
-  const accountIds = [...selIds.value]
+const handleBulkToggleSchedulable = (on: boolean) => {
+  if (!selectingAllResults.value) return checkSwitch(selIds.value, on, 'bulk')
+}
+
+// Keep the original manual-write transaction. The second request is always a GET:
+// retrying even a same-value write could cancel a newly scheduled change.
+async function checkSwitch(ids: number[], expected: boolean, mode: 'single' | 'bulk' | 'read') {
+  if (!ids.length || new Set(ids).size !== ids.length || ids.some(id => togglingSchedulableIds.has(id) || !Number.isSafeInteger(id) || id < 1)) return
+  const { signal } = switchReads
+  const selected = selIds.value
+  ids.forEach(id => togglingSchedulableIds.add(id))
+  let targets = ids
+  let acknowledged = false
   try {
-    const result = await adminAPI.accounts.bulkUpdate(accountIds, { schedulable })
-    timerRefreshKey.value++
-    const { successIds, failedIds, successCount, failedCount, hasIds, hasCounts } = normalizeBulkSchedulableResult(result, accountIds)
-    if (!hasIds && !hasCounts) {
-      appStore.showError(t('admin.accounts.bulkSchedulableResultUnknown'))
-      setSelectedIds(accountIds)
-      load().catch((error) => {
-        console.error('Failed to refresh accounts:', error)
-      })
-      return
+    if (mode !== 'read') {
+      switchPreview.value = null
+      try {
+        if (mode === 'bulk') {
+          const result = await adminAPI.accounts.bulkUpdate(ids, { schedulable: expected })
+          if (signal.aborted) return
+          const receipt = switchReceipt(result, ids)
+          if (!receipt) appStore.showError(t('admin.accounts.bulkSchedulableResultUnknown'))
+          else {
+            targets = receipt.successful
+            acknowledged = true
+            if (receipt.failed.length) {
+              appStore.showError(t('admin.accounts.bulkSchedulablePartial', { success: targets.length, failed: receipt.failed.length }))
+              if (selIds.value === selected) setSelectedIds(receipt.failed)
+            } else {
+              appStore.showSuccess(t(expected ? 'admin.accounts.bulkSchedulableEnabled' : 'admin.accounts.bulkSchedulableDisabled', { count: targets.length }))
+              if (selIds.value === selected) clearSelection()
+            }
+          }
+        } else {
+          const updated = await adminAPI.accounts.setSchedulable(ids[0], expected)
+          if (signal.aborted) return
+          acknowledged = (updated?.id === undefined || updated.id === ids[0]) && updated?.schedulable === expected
+          if (!acknowledged) appStore.showError(t('upstreamOps.accountLink.switchUnknown'))
+        }
+      } catch (error) {
+        if (signal.aborted) return
+        if (mode === 'bulk') console.error('Failed to bulk toggle schedulable:', error)
+        else console.error('Failed to toggle schedulable:', error)
+        appStore.showError(t(mode === 'bulk' ? 'common.error' : 'admin.accounts.failedToToggleSchedulable'))
+      }
+      if (acknowledged && targets.length) {
+        const changed = new Set(targets)
+        accounts.value = accounts.value.map(a => changed.has(a.id) ? { ...a, schedulable: expected } : a)
+        timerRefreshKey.value++
+        enterAutoRefreshSilentWindow()
+      }
     }
-    if (successIds.length > 0) {
-      updateSchedulableInList(successIds, schedulable)
+    if (!authStore.isAdmin) return
+    // Only split the per-account readback, never a product impact preview.
+    for (let start = 0; start < targets.length; start += supplyImpactLimit) {
+      const batch = targets.slice(start, start + supplyImpactLimit)
+      const data = await getSupplyAccountImpact(batch, signal).catch(() => null)
+      if (signal.aborted) return
+      if (!data?.switches || !validAccountImpact(data, batch)) {
+        for (const id of batch) switchIssues.set(id, { expected, reasons: ['switchUnknown'] })
+        continue
+      }
+      const pending = new Set(data.timers.map(task => task.account_id))
+      const current = new Map<number, boolean>()
+      for (const state of data.switches) {
+        const id = state.account_id
+        current.set(id, state.schedulable)
+        const reasons: string[] = []
+        if (state.schedulable !== expected) reasons.push('differentSwitch')
+        if (pending.has(id)) reasons.push('pendingTimer')
+        if (state.schedulable && !state.active) reasons.push('notActive')
+        if (state.schedulable) for (const hold of state.holds ?? []) reasons.push(`holds.${hold}`)
+        if (reasons.length) switchIssues.set(id, { expected, reasons })
+        else switchIssues.delete(id)
+      }
+      accounts.value = accounts.value.map(a => current.has(a.id) ? { ...a, schedulable: current.get(a.id)! } : a)
     }
-    if (successCount > 0 && failedCount === 0) {
-      const message = schedulable
-        ? t('admin.accounts.bulkSchedulableEnabled', { count: successCount })
-        : t('admin.accounts.bulkSchedulableDisabled', { count: successCount })
-      appStore.showSuccess(message)
-    }
-    if (failedCount > 0) {
-      const message = hasCounts || hasIds
-        ? t('admin.accounts.bulkSchedulablePartial', { success: successCount, failed: failedCount })
-        : t('admin.accounts.bulkSchedulableResultUnknown')
-      appStore.showError(message)
-      setSelectedIds(failedIds.length > 0 ? failedIds : accountIds)
-    } else {
-      if (hasIds) clearSelection()
-      else setSelectedIds(accountIds)
-    }
-  } catch (error) {
-    console.error('Failed to bulk toggle schedulable:', error)
-    appStore.showError(t('common.error'))
+  } finally {
+    ids.forEach(id => togglingSchedulableIds.delete(id))
   }
 }
 const buildBulkEditFilterSnapshot = () => {
@@ -2700,6 +2791,10 @@ const handleProbeUpstreamBilling = async (account: Account) => {
   }
 }
 const handleAccountUpdated = (updatedAccount: Account) => {
+  if (locating.value) {
+    if (located.value?.id === updatedAccount.id) void readLocated()
+    return
+  }
   patchAccountInList(updatedAccount)
   enterAutoRefreshSilentWindow()
 }
@@ -2955,22 +3050,7 @@ const confirmCreateSparkShadow = async () => {
 }
 const handleDelete = (a: Account) => { deletingAcc.value = a; showDeleteDialog.value = true }
 const confirmDelete = async () => { if(!deletingAcc.value) return; try { await adminAPI.accounts.delete(deletingAcc.value.id); showDeleteDialog.value = false; deletingAcc.value = null; reload() } catch (error) { console.error('Failed to delete account:', error) } }
-const handleToggleSchedulable = async (a: Account) => {
-  if (togglingSchedulableIds.has(a.id)) return
-  const nextSchedulable = !a.schedulable
-  togglingSchedulableIds.add(a.id)
-  try {
-    const updated = await adminAPI.accounts.setSchedulable(a.id, nextSchedulable)
-    timerRefreshKey.value++
-    updateSchedulableInList([a.id], updated?.schedulable ?? nextSchedulable)
-    enterAutoRefreshSilentWindow()
-  } catch (error) {
-    console.error('Failed to toggle schedulable:', error)
-    appStore.showError(t('admin.accounts.failedToToggleSchedulable'))
-  } finally {
-    togglingSchedulableIds.delete(a.id)
-  }
-}
+const handleToggleSchedulable = (a: Account) => checkSwitch([a.id], !a.schedulable, 'single')
 const handleShowTempUnsched = (a: Account) => { tempUnschedAcc.value = a; showTempUnsched.value = true }
 const handleTempUnschedReset = async (updated: Account) => {
   showTempUnsched.value = false
@@ -3028,7 +3108,74 @@ const handleClickOutside = (event: MouseEvent) => {
   }
 }
 
-onMounted(async () => {
+// Resolve the exact account independently of list pagination or saved filters.
+// Refresh the same object and its membership before handing it to the original editor.
+async function readLocated(edit = false) {
+  detailRequest?.abort()
+  const signal = (detailRequest = new AbortController()).signal
+  const id = positiveRouteID(route?.query.account_id), group = positiveRouteID(route?.query.group_id)
+  locatingError.value = ''
+  readingAccount.value = true
+  if (!edit) { located.value = null; showAccountImpact.value = false }
+  try {
+    if (!authStore.isAdmin) { locatingError.value = 'forbidden'; return }
+    if (!id || (route?.query.group_id !== undefined && !group)) { locatingError.value = 'invalid'; return }
+    const account = await adminAPI.accounts.getById(id, signal)
+    if (signal.aborted) return
+    if (account?.id !== id || !account.name || !['active', 'inactive', 'error'].includes(account.status) || typeof account.schedulable !== 'boolean') {
+      locatingError.value = 'failed'; return
+    }
+    if (group && !account.group_ids?.includes(group)) { locatingError.value = 'changed'; return }
+    located.value = account
+    upstreamBillingNow.value = Date.now()
+    if (edit) {
+      const [catalog] = await Promise.all([adminAPI.groups.getAll(), loadProxyCatalog()])
+      if (signal.aborted) return
+      groups.value = catalog
+      edAcc.value = account
+      showEdit.value = true
+    } else {
+      await nextTick()
+      if (!signal.aborted) {
+        const pos = journey.position()
+        const tool = pos?.account === id && !pos.plan && (pos.detail === 'quality' || pos.detail === 'channel') ? pos.detail : ''
+        const link = tool ? document.getElementById(`located-${tool}`) : null
+        ;(link ?? accountTitle.value)?.focus()
+      }
+    }
+  } catch (error) {
+    if (signal.aborted) return
+    const status = (error as { status?: number })?.status
+    locatingError.value = status === 403 ? 'forbidden' : status === 404 ? 'missing' : 'failed'
+  } finally {
+    if (!signal.aborted) {
+      readingAccount.value = false
+      if (locatingError.value) located.value = null
+    }
+  }
+}
+
+function enterAccountPage() {
+  detailRequest?.abort()
+  performanceAccount.value = null
+  showEdit.value = false; edAcc.value = null; located.value = null
+  if (locating.value) {
+    pauseAutoRefresh()
+    clearTimeout(timerListRefresh); timerListRefresh = undefined
+    pendingTodayStatsRefresh.value = false
+    resetAutoRefreshCache()
+    performanceAbort?.abort()
+    menu.show = false
+    void readLocated()
+  } else {
+    void startAccountList()
+  }
+}
+watch([() => route?.query.account_id, () => route?.query.group_id, () => authStore.user?.id, () => authStore.isAdmin], () => {
+  if (route?.path === '/admin/accounts') enterAccountPage()
+})
+
+onMounted(() => {
   if (typeof window !== 'undefined') {
     desktopViewportMediaQuery = window.matchMedia(desktopViewportQuery)
     isDesktopViewport.value = desktopViewportMediaQuery.matches
@@ -3042,7 +3189,11 @@ onMounted(async () => {
     }
   }
 
-  load()
+  enterAccountPage()
+})
+
+async function startAccountList() {
+  void load()
   void loadPerformanceErrorThreshold()
   loadUpstreamBillingProbeGlobalState()
   const [, groupsResult] = await Promise.allSettled([
@@ -3051,7 +3202,7 @@ onMounted(async () => {
   ])
   // Catalog requests can finish after scope disposal; never reattach listeners
   // or resume the refresh interval for a page that has already been left.
-  if (accountViewDisposed) return
+  if (accountViewDisposed || locating.value) return
   if (groupsResult.status === 'fulfilled') {
     groups.value = groupsResult.value
   } else {
@@ -3068,9 +3219,11 @@ onMounted(async () => {
   } else {
     pauseAutoRefresh()
   }
-})
+}
 
 onUnmounted(() => {
+  switchReads.abort()
+  detailRequest?.abort()
   accountViewDisposed = true
   accountListContextVersion++
   cancelAutoRefreshRequest()

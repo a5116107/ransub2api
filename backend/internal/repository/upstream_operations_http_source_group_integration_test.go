@@ -22,7 +22,7 @@ import (
 )
 
 func TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup(t *testing.T) {
-	db, _ := repository.UpstreamChannelsTestDatabase(t)
+	db, client := repository.UpstreamChannelsTestDatabase(t)
 	baseURL := "https://source-http-" + uuid.NewString() + ".invalid"
 	var providerID int64
 	require.NoError(t, db.QueryRow(`INSERT INTO mature_providers(name,site_type,base_url) VALUES($1,'sub2api',$2) RETURNING id`, "source-http-"+uuid.NewString(), baseURL).Scan(&providerID))
@@ -76,7 +76,7 @@ func TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup(t *testin
 	require.NoError(t, err)
 	require.Equal(t, service.ProviderProfitSyncResult{Matched: 1, Unmatched: 1}, synced)
 
-	handler := admin.NewChannelHandler(service.NewChannelService(channelRepo, nil, nil, nil, nil), nil, nil)
+	handler := admin.NewChannelHandler(service.NewChannelService(channelRepo, repository.NewGroupRepository(client, db), nil, nil, nil), nil, nil)
 	router := gin.New()
 	router.GET("/upstream-operations/snapshot", handler.UpstreamOperations)
 	request := httptest.NewRequest("GET", fmt.Sprintf("/upstream-operations/snapshot?account_id=%d&dimension=account&from=%s&until=%s", accountID, window.From.Format(time.RFC3339), window.Until.Format(time.RFC3339)), nil)
@@ -122,4 +122,51 @@ func TestUpstreamOperationsHTTPReturnsOnlyReceiptVerifiedSupplierGroup(t *testin
 	require.True(t, verified)
 	require.True(t, pending)
 	require.NotZero(t, pendingUsageID)
+
+	// The product read must agree with the report without searching back for
+	// proof. The newer ID wins even at identical usage timestamps.
+	_, err = db.Exec(`UPDATE api_keys SET group_id=$1 WHERE id=$2`, localSalesGroupID, apiKeyID)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE usage_logs SET created_at=$1 WHERE id=$2`, at, pendingUsageID)
+	require.NoError(t, err)
+	router.GET("/supply/overview", handler.SupplyOverview)
+	lastSource := func(status string) *service.SupplyLastSource {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/supply/overview", nil))
+		require.Equal(t, 200, w.Code, w.Body.String())
+		for _, value := range []string{baseURL, requestID, originHash, "fixture-only", "wire-model"} {
+			require.NotContains(t, w.Body.String(), value)
+		}
+		var result struct {
+			Data service.SupplyOverview `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		require.Len(t, result.Data.Products, 1)
+		product := result.Data.Products[0]
+		require.Equal(t, localSalesGroupID, product.ID)
+		require.NotNil(t, product.Risks)
+		last := product.Risks.LastSource
+		require.NotNil(t, last)
+		require.Equal(t, status, last.Status)
+		require.Equal(t, accountID, last.AccountID)
+		require.Equal(t, "public-model", last.Model)
+		require.True(t, at.Equal(last.ObservedAt))
+		if status != "verified" {
+			require.Empty(t, last.ProviderID)
+			require.Empty(t, last.ProviderName)
+			require.Empty(t, last.SupplierGroupID)
+		}
+		return last
+	}
+	lastSource("pending")
+	_, err = db.Exec(`UPDATE usage_logs SET created_at=$1 WHERE id=$2`, at.Add(-time.Second), pendingUsageID)
+	require.NoError(t, err)
+	last := lastSource("verified")
+	require.Equal(t, fmt.Sprint(providerID), last.ProviderID)
+	require.NotEmpty(t, last.ProviderName)
+	require.Equal(t, fmt.Sprint(supplierGroupID), last.SupplierGroupID)
+	_, err = db.Exec(`UPDATE provider_profit_charges SET upstream_group_conflict=true WHERE usage_log_id=$1`, usageID)
+	require.NoError(t, err)
+	lastSource("conflict")
 }

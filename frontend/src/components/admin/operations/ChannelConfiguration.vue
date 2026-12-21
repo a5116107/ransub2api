@@ -4,7 +4,7 @@
       <form class="card flex flex-wrap items-end gap-3 p-4" @submit.prevent="selectChannel(channelDraft)">
         <label class="text-sm">{{ t('channelConfig.currentChannel') }}<input v-model.number="channelDraft" class="input mt-1 block" type="number" min="0" step="1" data-testid="configuration-channel" /></label>
         <button class="btn btn-secondary">{{ t('profitOps.apply') }}</button><button type="button" class="btn btn-secondary" @click="selectChannel(0)">{{ t('profitOps.overview') }}</button>
-        <span v-if="scope.account_id" class="text-sm">{{ t('profitOps.account') }} #{{ scope.account_id }}</span>
+        <a v-if="scope.account_id" class="text-sm underline" :id="`channel-account-${scope.account_id}`" :href="accountLocation(scope.account_id)" @click="journey.visit($event, scope.account_id, null, {})">{{ t(journey.fromAccount(scope.account_id) ? 'upstreamOps.accountLink.backToAccount' : 'profitOps.account') }} #{{ scope.account_id }}</a>
       </form>
       <p v-if="stale" role="status" class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950">{{ t('channelConfig.stale') }}</p>
       <div class="grid min-w-0 gap-5" data-testid="channel-config-panels">
@@ -32,6 +32,7 @@
 </template>
 
 <script setup lang="ts">
+import { accountLocation, focusAccountLink, useAccountJourney } from '@/router/upstreamWorkbench'
 import { defineAsyncComponent, onMounted, onBeforeUnmount, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -61,7 +62,12 @@ function locatePanel(panel: unknown) {
     })
   }
 }
-onMounted(() => locatePanel(route.query.panel))
+const journey = useAccountJourney()
+onMounted(() => {
+  const account = journey.position()?.account
+  if (account && account === scope.value.account_id) void focusAccountLink(`channel-account-${account}`)
+  else locatePanel(route.query.panel)
+})
 watch(() => route.query.panel, locatePanel)
 const scope=ref<Partial<OperationsQuery>>(profitScopeFromQuery(route.query))
 const channelDraft=ref(scope.value.channel_id || 0)

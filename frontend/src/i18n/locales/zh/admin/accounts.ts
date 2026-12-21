@@ -934,10 +934,10 @@ export default {
       rateLimited: '限流中',
       usageError: '获取失败',
       testing: '测试中...',
-      bulkSchedulableEnabled: '成功启用 {count} 个账号的调度',
-      bulkSchedulableDisabled: '成功停止 {count} 个账号的调度',
+      bulkSchedulableEnabled: '已提交 {count} 个账号的开启请求',
+      bulkSchedulableDisabled: '已提交 {count} 个账号的关闭请求',
       bulkSchedulablePartial: '部分调度更新成功：成功 {success} 个，失败 {failed} 个',
-      bulkSchedulableResultUnknown: '批量调度结果不完整，请稍后重试或刷新列表',
+      bulkSchedulableResultUnknown: '部分结果待核，请先查看当前状态',
       bulkExport2fa: {
         title: '批量导出 2FA',
         hint: '备份选中的 {count} 个账号。仅支持已保存邮箱、密码和 2FA 的 OpenAI 托管账号；读取已保存凭据，不会登录或更换 2FA。',

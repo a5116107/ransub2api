@@ -10,6 +10,8 @@ import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useNewFeatureNoticeStore } from '@/stores/newFeatureNotices'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 
+const readImpact=vi.hoisted(()=>vi.fn())
+vi.mock('@/api/admin/supplyOverview',async original=>({...await original<typeof import('@/api/admin/supplyOverview')>(),getSupplyAccountImpact:readImpact}))
 const api=vi.hoisted(()=>({getPerformance:vi.fn(),getPerformanceEvents:vi.fn(),savePerformance:vi.fn(),releasePerformance:vi.fn()}))
 vi.mock('@/api/admin',()=>({adminAPI:{accounts:api}}))
 let wrappers:VueWrapper[]=[]
@@ -18,7 +20,7 @@ async function open(locale='en',noticeUserId?:number,pinia=createPinia()){
  const w=mount(Dialog,{props:{accountId:7,accountName:'Synthetic account',noticeUserId},global:{plugins:[pinia,createI18n({legacy:false,locale,messages:{en,zh}})],stubs:{BaseDialog:{template:'<section><slot/><slot name="footer"/></section>'}}}})
  wrappers.push(w);await flushPromises();return w
 }
-beforeEach(()=>{localStorage.clear();vi.resetAllMocks();api.getPerformance.mockResolvedValue({7:structuredClone(metric)});api.getPerformanceEvents.mockResolvedValue([]);api.savePerformance.mockResolvedValue(undefined);api.releasePerformance.mockResolvedValue(undefined)})
+beforeEach(()=>{localStorage.clear();vi.resetAllMocks();readImpact.mockResolvedValue({account_ids:[7],observed_at:'2026-12-21T12:00:00Z',products:[],timers:[],conflicts:[],history_incomplete:false,switches:[{account_id:7,schedulable:true,active:true}]});api.getPerformance.mockResolvedValue({7:structuredClone(metric)});api.getPerformanceEvents.mockResolvedValue([]);api.savePerformance.mockResolvedValue(undefined);api.releasePerformance.mockResolvedValue(undefined)})
 afterEach(()=>{wrappers.forEach(w=>w.unmount());wrappers=[]})
 describe('Account performance dialog',()=>{
  it('sends all directional thresholds and exact revision, with blank bounds as null',async()=>{
@@ -117,6 +119,39 @@ describe('Account performance dialog',()=>{
  it('release uses ownership generation and never calls the manual scheduling API',async()=>{
   const w=await open();await w.get('[data-testid="performance-release"]').trigger('click');await flushPromises()
   expect(api.releasePerformance).toHaveBeenCalledWith(7,4,2)
+ })
+ it('shows all independent holds and confirms only the released performance pause',async()=>{
+  const impact = {account_ids:[7],observed_at:'2026-12-21T12:00:00Z',products:[{id:3,name:'Economy',selected:1,enabled:0,if_closed:0,if_opened:1}],
+   timers:[],conflicts:[],history_incomplete:false,switches:[{account_id:7,schedulable:false,active:true,holds:['performance','ai','limited']}]}
+  readImpact.mockResolvedValueOnce(impact).mockResolvedValueOnce({...impact,switches:[{...impact.switches[0],holds:['ai','limited']}]})
+  const w=await open('zh')
+  expect(w.text()).toContain('Economy');expect(w.text()).toContain('AI 运维暂停');expect(w.text()).toContain('调度已关')
+  expect(w.text()).not.toContain('关闭后没有开启调度的账号')
+  api.getPerformance.mockResolvedValueOnce({7:{...metric,paused:false,paused_at:null,revision:5}})
+  await w.get('[data-testid="performance-release"]').trigger('click');await flushPromises()
+  expect(w.get('[role="status"]').text()).toContain('已解除性能暂停')
+  expect(w.text()).toContain('AI 运维暂停');expect(w.text()).toContain('调度已关')
+  expect(w.find('[data-testid="performance-release"]').exists()).toBe(false)
+  expect(readImpact).toHaveBeenCalledTimes(2);expect(api.releasePerformance).toHaveBeenCalledTimes(1)
+  expect(w.emitted('updated')).toHaveLength(1)
+ })
+ it.each([{account_id:8},{revision:6},{pause_generation:3},{paused:true},{config:{...metric.config,enabled:true}}])('revokes the release result until a separate read matches the target: %j', async patch=>{
+  const w=await open('zh')
+  api.getPerformance.mockResolvedValueOnce({7:{...metric,paused:false,paused_at:null,revision:5,...patch}})
+  await w.get('[data-testid="performance-release"]').trigger('click');await flushPromises()
+  expect(w.find('[data-testid="release-result"]').exists()).toBe(false)
+  expect(w.get('[data-testid="performance-warning"]').text()).toContain('重新加载')
+  expect(w.emitted('updated')).toBeUndefined()
+  expect(w.get('[data-testid="performance-save"]').attributes('disabled')).toBeDefined()
+ })
+ it('preserves the alert after a lost response until explicit reload; never retries release',async()=>{
+  const w=await open('zh')
+  api.releasePerformance.mockRejectedValueOnce(new Error('lost response'))
+  await w.get('[data-testid="performance-release"]').trigger('click');await flushPromises()
+  expect(w.get('[data-testid="performance-release"]').attributes('disabled')).toBeDefined()
+  await w.get('[data-testid="performance-reload"]').trigger('click');await flushPromises()
+  expect(w.get('[data-testid="performance-release"]').attributes('disabled')).toBeUndefined()
+  expect(api.releasePerformance).toHaveBeenCalledTimes(1)
  })
  it('retains edits after a conflict and requires reload before retry',async()=>{
   api.savePerformance.mockRejectedValue({response:{status:409}})

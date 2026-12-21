@@ -7,7 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -20,8 +22,12 @@ type supplyOverviewGroupReader struct {
 	err error
 }
 
-func (r supplyOverviewGroupReader) ListActive(context.Context) ([]service.Group, error) {
-	return []service.Group{}, r.err
+func (r supplyOverviewGroupReader) SupplyObservationTime(context.Context) (time.Time, error) {
+	return time.Now(), r.err
+}
+
+func (r supplyOverviewGroupReader) ListSupplyProducts(context.Context) ([]service.SupplyOverviewProduct, error) {
+	return []service.SupplyOverviewProduct{}, r.err
 }
 
 type supplyOverviewChannelReader struct {
@@ -54,8 +60,53 @@ func TestSupplyOverviewHTTPReadAndPermissions(t *testing.T) {
 			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 			require.NotContains(t, w.Body.String(), "private database credentials")
 			if tc.status == http.StatusOK {
+				require.Contains(t, w.Body.String(), `"products":[]`)
 				require.Contains(t, w.Body.String(), `"lines":[]`)
 				require.Contains(t, w.Body.String(), `"dispatchable":false`)
+			}
+		})
+	}
+}
+
+func (r supplyOverviewGroupReader) ReadSupplyAccountImpact(_ context.Context, ids []int64) (*service.SupplyAccountImpact, error) {
+	return &service.SupplyAccountImpact{AccountIDs: ids}, r.err
+}
+
+func TestSupplyAccountImpactHTTPSelection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, query string
+		ctx         context.Context
+		err         error
+		status      int
+	}{
+		{"explicit", "ids=2,1&timezone=UTC", t.Context(), nil, 200},
+		{"empty", "", t.Context(), nil, 400},
+		{"empty member", "ids=1,,2", t.Context(), nil, 400},
+		{"duplicate query", "ids=1&ids=2", t.Context(), nil, 400},
+		{"duplicate id", "ids=1,1", t.Context(), nil, 400},
+		{"mixed selection", "ids=1&account_id=2", t.Context(), nil, 400},
+		{"invalid", "ids=0", t.Context(), nil, 400},
+		{"unsafe", "ids=9007199254740992", t.Context(), nil, 400},
+		{"over limit", "ids=" + strings.Repeat("1,", 100) + "2", t.Context(), nil, 400},
+		{"observer", "ids=1", service.WithObserverScope(t.Context(), []int64{1}), nil, 403},
+		{"restricted", "ids=1", adminaccess.WithPrincipal(t.Context(), &adminaccess.Principal{}), nil, 403},
+		{"missing", "ids=1", t.Context(), service.ErrAccountNotFound, 404},
+		{"db error", "ids=1", t.Context(), errors.New("private SQL"), 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewChannelHandler(service.NewChannelService(supplyOverviewChannelReader{}, supplyOverviewGroupReader{err: tc.err}, nil, nil, nil), nil, nil)
+			r := gin.New()
+			r.GET("/impact", h.SupplyAccountImpact)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/impact?"+tc.query, nil).WithContext(tc.ctx))
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+			require.NotContains(t, w.Body.String(), "private SQL")
+			if tc.status == 200 {
+				require.Contains(t, w.Body.String(), `"account_ids":[2,1]`)
+			} else {
+				require.NotContains(t, w.Body.String(), "account_ids")
 			}
 		})
 	}
