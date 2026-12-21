@@ -7918,3 +7918,11 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 首轮前端 4 项新用例失败，接入后单页不出现多余翻页按钮，测试改核按钮隐藏。最终 `pnpm exec vitest run ProcurementSourceInventory procurementSources UpstreamWorkbenchNavigation UpstreamChannelOperationsView MatureProviders ProcurementProductImpact localeKeyCompleteness UpstreamAnalyticsSupply upstream-workbench ChannelConfiguration --maxWorkers=3 --minWorkers=1` → `Test Files 10 passed (10)`、`Tests 789 passed (789)`；`pnpm run typecheck`、改动 10 文件 `pnpm exec eslint` 退出 0。
 - Edge 本地应用与模拟接口：首次新用户引导覆盖目标按钮，改用已读引导的隔离测试账号复测。中英、1440/390/320，21 站点 41 条登记，站点第 2 页 → 站内第 2 页 → 原账号 → 返回同一焦点，键盘展开，0.05/0.1/0.2 与未知分开，筛出问题、查看报价详情、503 恢复。4 轮合计 `requests 36 page errors [] writes [] blocked []`（36 是清册读取次数），未访问真实服务商。不是生产登录、真实报价或自动调度验收。
 - U08 导入后认领与跨页选择、U09 登记一致性及 U06/U07 其余项仍开放。原任务 20/28，R3 单列。仅同步自有仓库，不发布；前后端一起回退至本批之前即可，无持久化变更或迁移。
+
+## 2026-12-22 — U06 账号编辑移组预览（本地）
+
+- 基线 `d178e8937`。原编辑器在账号管理与上游经营共用。变更分组、启用状态或适用的线路字段后，保存旁提供「查看影响」，点击才以账号编号读取原影响接口，不发草稿、密钥或拟选分组。优先显示将失去最后一个正常且已开调度账号的产品，其他关联按保留与移出分别计算；不将普通编辑说成立即开关或取消计划。单账号在同一快照附原分组，未分组返回空数组；批量不附。缺字段、成员或启用状态不符只报待核，换对象、关闭或继续改动撤下旧预览。
+- `backend`：隔离 PostgreSQL `go test -mod=readonly -tags=integration -p 2 ./internal/repository -run '^Test(SupplyOverviewCurrentSalesPostgresHTTP|AccountGroupBindings.*)$' -count=1 -timeout=4m -v` → `ok 18.798s`，原绑定移除一个产品后管理 HTTP 独立读取，其他产品、开关和两个计划保留，另验空组、批量与权限。`go test -mod=readonly -tags=unit -p 2` 专项 service、handler/admin、repository、server/routes `ok 1.610s / 0.770s / 0.772s / 1.477s`；四包 `go vet` 退出 0。
+- 扩大回归 78 项失败，单测复现 Grok 初始化时预览提前求值 `buildModelRestrictionMapping`；把预览监听移至表单初始化后，单测与 25 文件 1033 项通过。补测末位风险优先与保存旁入口后，`pnpm exec vitest run EditAccountModal CreateAccountModal PR899Independent AccountPerformanceDialog AccountsView. ProcurementSourceInventory UpstreamAnalyticsSupply UpstreamWorkbenchNavigation UpstreamChannelOperationsView localeKeyCompleteness --maxWorkers=3 --minWorkers=1` → `Test Files 28 passed (28)`、`Tests 1179 passed (1179)`；`pnpm run typecheck`、8 文件 `pnpm exec eslint` 退出 0。
+- 本地 Edge 与隔离模拟响应：原 WS 模式行固定宽度导致编辑表单 390/320 中文分别溢出 85/155px，320 英文溢出 138px。新建和编辑改为窄屏纵排，编辑 1440/390/320 中文及 320 英文、创建 320 中英复测溢出 0。原账号→编辑→移出 A 1→0、保留 B 3→3，焦点、成员变化、503 后重读和取消均过，`impact GET 20 page errors [] writes [] blocked []`。非真实供应商、生产或实际供货资格验收。
+- 仅只读快照，不改变保存、并发或调度。逐模型最后合格来源、独立备用、固定组选路变化及 U07 另验。父项 20/28，R3 单列。回退前后端至本批前，无迁移，不发布。

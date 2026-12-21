@@ -6,6 +6,7 @@
       <p role="alert">{{ t(`${key}.impactFailed`) }}</p>
       <button type="button" class="btn btn-secondary btn-sm" @click="load">{{ t('upstreamOps.refresh') }}</button>
     </div>
+    <p v-else-if="editStale" role="alert" class="text-amber-800 dark:text-amber-300">{{ t(`${key}.editStale`) }}</p>
     <template v-else>
       <div class="flex flex-wrap items-baseline justify-between gap-2">
         <h3 class="font-medium">{{ t(`${key}.products`, { count: result.products.length }) }}</h3>
@@ -18,17 +19,28 @@
       </ul>
       <p v-if="!result.products.length">{{ t(`${key}.noProducts`) }}</p>
       <ul v-else class="max-h-64 space-y-2 overflow-auto">
-        <li v-for="p in result.products" :key="p.id" class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800">
-          <a v-if="toolVisible(UPSTREAM_WORKBENCH_PATH)" class="font-medium text-primary-700 underline dark:text-primary-300" :id="`linked-product-${p.id}`"
+        <li v-for="p in products" :key="p.id" :data-testid="edit ? `edit-${p.removed ? 'removed' : 'kept'}-${p.id}` : undefined" class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800">
+          <a v-if="!edit && toolVisible(UPSTREAM_WORKBENCH_PATH)" class="font-medium text-primary-700 underline dark:text-primary-300" :id="inline ? `linked-product-${p.id}` : undefined"
             :href="`${UPSTREAM_WORKBENCH_PATH}?view=products&product_id=${p.id}`"
             @click="inline && journey.openTool($event, accountIds[0]!, 'product')">{{ p.name }}</a>
           <strong v-else>{{ p.name }}</strong>
-          <p v-if="!performanceOnly && p.if_closed === 0" class="font-medium text-amber-800 dark:text-amber-300">{{ t(`${key}.${p.enabled ? 'lastEnabled' : 'alreadyEmpty'}`) }}</p>
-          <p v-if="!performanceOnly" class="tabular-nums">{{ t(`${key}.counts`, { now: p.enabled, off: p.if_closed, on: p.if_opened }) }}</p>
+          <div v-if="edit" class="tabular-nums">
+            <p v-if="p.removed" class="text-amber-800 dark:text-amber-300">
+              {{ t(`${key}.editRemoved`, { now: p.enabled, after: p.after }) }}
+              <strong v-if="p.losesLast" class="block">{{ t(`${key}.editLast`) }}</strong>
+            </p>
+            <p v-else>
+              {{ t(`${key}.editKept`, { now: p.enabled, after: p.after }) }}
+              <strong v-if="p.losesLast" class="block text-amber-800 dark:text-amber-300">{{ t(`${key}.editDisabled`) }}</strong>
+            </p>
+          </div>
+          <p v-else-if="!performanceOnly && p.if_closed === 0" class="font-medium text-amber-800 dark:text-amber-300">{{ t(`${key}.${p.enabled ? 'lastEnabled' : 'alreadyEmpty'}`) }}</p>
+          <p v-if="!performanceOnly && !edit" class="tabular-nums">{{ t(`${key}.counts`, { now: p.enabled, off: p.if_closed, on: p.if_opened }) }}</p>
         </li>
       </ul>
       <p v-if="!performanceOnly && result.products.length" class="text-xs text-gray-600 dark:text-gray-300">{{ t(`${key}.impactNote`) }}</p>
-      <template v-if="!performanceOnly && result.timers.length">
+      <p v-if="edit && result.timers.length" class="text-xs">{{ t(`${key}.editTimers`, { count: result.timers.length }) }}</p>
+      <template v-else-if="!performanceOnly && result.timers.length">
         <p class="font-medium text-amber-800 dark:text-amber-300">{{ t(`${key}.cancelTimers`, { count: result.timers.length }) }}</p>
         <ul v-if="!inline" class="max-h-36 space-y-1 overflow-auto text-xs">
           <li v-for="task in result.timers" :key="`${task.account_id}-${task.action}`">
@@ -36,15 +48,15 @@
           </li>
         </ul>
       </template>
-      <p v-else-if="!inline && !performanceOnly">{{ t(`${key}.noTimers`) }}</p>
+      <p v-else-if="!edit && !inline && !performanceOnly">{{ t(`${key}.noTimers`) }}</p>
       <p v-if="result.history_incomplete" role="alert" class="text-amber-800 dark:text-amber-300">{{ t(`${key}.historyUnknown`) }}</p>
       <details v-if="result.conflicts.length" class="space-y-2">
         <summary class="cursor-pointer font-medium text-amber-800 dark:text-amber-300">{{ t(`${key}.conflict`) }} · {{ result.conflicts.length }}</summary>
         <div v-for="row in result.conflicts" :key="`${row.plan_id}-${row.group_id}`" class="text-xs">
           <span>#{{ row.account_id }} · {{ t('nav.groups') }} #{{ row.group_id }}</span>
-          <a v-if="toolVisible('/admin/account-quality')" class="ml-2 text-primary-700 underline dark:text-primary-300"
+          <a v-if="!edit && toolVisible('/admin/account-quality')" class="ml-2 text-primary-700 underline dark:text-primary-300"
             :href="`/admin/account-quality?account_id=${row.account_id}&plan_id=${row.plan_id}`"
-            :id="`linked-plan-${row.plan_id}-${row.group_id}`"
+            :id="inline ? `linked-plan-${row.plan_id}-${row.group_id}` : undefined"
             @click="inline && journey.openTool($event, row.account_id, 'quality', row.group_id)">{{ t(`${key}.checkPlan`, { id: row.plan_id }) }}</a>
           <p>{{ t(`${key}.conflictTimes`, { removed: row.removed_at ? formatDateTime(row.removed_at) : t('upstreamOps.unknown'), joined: formatDateTime(row.joined_at) }) }}</p>
         </div>
@@ -63,17 +75,39 @@ import { formatDateTime } from '@/utils/format'
 import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import { validAccountImpact } from '@/utils/supplyOverview'
 
-const props = defineProps<{ accountIds: number[]; inline?: boolean; performanceOnly?: boolean }>()
+const props = defineProps<{
+  accountIds: number[]; inline?: boolean; performanceOnly?: boolean
+  edit?: { original: number[]; next: number[]; wasActive: boolean; active: boolean }
+}>()
 const emit = defineEmits<{ switchRead: [enabled: boolean] }>()
 const key = 'upstreamOps.accountLink'
 const { t } = useI18n()
 const toolVisible = useSmartToolVisibility()
 const journey = useAccountJourney()
 const result = shallowRef<SupplyAccountImpact | null>(null)
+const editStale = computed(() => {
+  const edit = props.edit, data = result.value
+  if (!edit || !data) return false
+  const groups = data.group_ids
+  return !groups || data.switches?.[0]?.active !== edit.wasActive || groups.length !== edit.original.length ||
+    groups.some(id => !edit.original.includes(id))
+})
+const products = computed(() => {
+  const edit = props.edit, data = result.value
+  if (!data || editStale.value) return []
+  const kept = new Set(edit?.next)
+  const rows = data.products.map(product => {
+    const removed = !!edit && !kept.has(product.id)
+    const after = product.if_closed + Number(!removed && !!edit?.active && !!data.switches?.[0]?.schedulable)
+    return { ...product, removed, after, losesLast: product.enabled > 0 && !after }
+  })
+  // A retained product must not hide a last-account warning below the fold.
+  return edit ? rows.sort((a, b) => Number(b.losesLast) - Number(a.losesLast) || Number(b.removed) - Number(a.removed)) : rows
+})
 const restrictions = computed(() => (result.value?.switches ?? []).map(a => {
   const labels = (a.holds ?? []).map(h => t(`${key}.holds.${h}`))
   if (!a.active && !props.inline) labels.unshift(t(`${key}.inactive`))
-  if (props.performanceOnly && !a.schedulable) labels.unshift(t(`${key}.switchOff`))
+  if ((props.performanceOnly || props.edit) && !a.schedulable) labels.unshift(t(`${key}.switchOff`))
   return { id: a.account_id, labels }
 }).filter(entry => entry.labels.length))
 const loading = ref(false)

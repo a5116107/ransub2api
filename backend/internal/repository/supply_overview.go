@@ -410,7 +410,8 @@ func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int
    CASE WHEN a.rate_limit_reset_at>now() THEN 'limited' END,
    CASE WHEN a.overload_until>now() THEN 'overloaded' END,
    CASE WHEN a.temp_unschedulable_until>now() THEN 'cooldown' END
- ],NULL)
+ ],NULL),CASE WHEN cardinality($1::bigint[])=1 THEN
+   ARRAY(SELECT ag.group_id FROM account_groups ag WHERE ag.account_id=a.id ORDER BY ag.group_id) END
  FROM unnest($1::bigint[]) WITH ORDINALITY AS chosen(id,ord)
  JOIN accounts a ON a.id=chosen.id AND a.deleted_at IS NULL
  LEFT JOIN account_performance_monitors m ON m.account_id=a.id
@@ -421,8 +422,12 @@ func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int
 	defer func() { _ = chosenRows.Close() }()
 	for chosenRows.Next() {
 		var state service.SupplyAccountSwitch
-		if err := chosenRows.Scan(&out.ObservedAt, &state.AccountID, &state.Schedulable, &state.Active, pq.Array(&state.Holds)); err != nil {
+		var groups []int64
+		if err := chosenRows.Scan(&out.ObservedAt, &state.AccountID, &state.Schedulable, &state.Active, pq.Array(&state.Holds), pq.Array(&groups)); err != nil {
 			return nil, err
+		}
+		if len(ids) == 1 {
+			out.GroupIDs = &groups
 		}
 		out.Switches = append(out.Switches, state)
 	}

@@ -928,6 +928,16 @@ export default {
     }
   },
   "accountLink": {
+    "editRemove": "将移出：",
+    "editAdd": "将加入（不代表已供货）：",
+    "editRoute": "线路或选组设置有变，请重新核对模型、报价和实际供货组。",
+    "editStatus": "更改账号状态会影响所有关联产品。",
+    "editRemoved": "移出后，已开调度 {now} → {after}",
+    "editKept": "保留关联，已开调度 {now} → {after}",
+    "editLast": "将移出最后一个已开调度的账号。",
+    "editDisabled": "停用后，这个产品没有已开调度的正常账号。",
+    "editStale": "原分组或状态待核，请重新打开账号后再比较。",
+    "editTimers": "仍有 {count} 个待执行计划。普通编辑不是立即开关。",
     "accountEnabled": "账号已启用",
     "inactive": "账号未启用或异常",
     "switchOff": "调度已关",

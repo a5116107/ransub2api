@@ -117,11 +117,19 @@ export function validAccountImpact(value: SupplyAccountImpact, ids: number[]) {
   if (value.switches !== undefined && (!Array.isArray(value.switches) || value.switches.length !== ids.length ||
     !value.switches.every((a, i) => a && a.account_id === ids[i] && typeof a.schedulable === 'boolean' && typeof a.active === 'boolean' &&
       (a.holds === undefined || Array.isArray(a.holds) && a.holds.length === new Set(a.holds).size && a.holds.every(h => supplyHolds.includes(h)))))) return false
+  const groups = value.group_ids
+  if (groups !== undefined && (ids.length !== 1 || !Array.isArray(groups) || !groups.every(id => count(id) && id > 0) ||
+    new Set(groups).size !== groups.length || !value.switches)) return false
   const selected = new Set(ids), products = new Set<number>(), timers = new Set<string>(), conflicts = new Set<string>()
   for (const p of value.products) {
     if (!p || !count(p.id) || !p.id || products.has(p.id) || typeof p.name !== 'string' || !p.name.trim() ||
       ![p.selected, p.enabled, p.if_closed, p.if_opened].every(count) || !p.selected || p.selected > ids.length ||
       p.if_closed > p.enabled || p.if_opened < p.enabled || p.if_opened - p.if_closed > p.selected) return false
+    if (groups) {
+      const state = value.switches![0]!
+      if (!groups.includes(p.id) || p.enabled - p.if_closed !== Number(state.active && state.schedulable) ||
+        p.if_opened - p.if_closed !== Number(state.active)) return false
+    }
     products.add(p.id)
   }
   for (const task of value.timers) {

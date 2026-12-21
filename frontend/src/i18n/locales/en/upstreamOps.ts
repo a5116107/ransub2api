@@ -928,6 +928,16 @@ export default {
     }
   },
   "accountLink": {
+    "editRemove": "Leaving:",
+    "editAdd": "Joining (not supply approval):",
+    "editRoute": "Route or group settings changed. Check models, quotes and the actual supplier group again.",
+    "editStatus": "Account status changes affect every linked product.",
+    "editRemoved": "After removal, scheduling on: {now} → {after}",
+    "editKept": "Still linked, scheduling on: {now} → {after}",
+    "editLast": "This removes the last active account with scheduling on.",
+    "editDisabled": "Disabling leaves no active account with scheduling on for this product.",
+    "editStale": "Reopen the account to verify its current groups and status before comparing.",
+    "editTimers": "Pending schedules: {count}. Editing is not an immediate scheduling switch.",
     "accountEnabled": "Account active",
     "inactive": "Inactive or in error",
     "switchOff": "Routing off",

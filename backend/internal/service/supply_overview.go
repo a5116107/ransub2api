@@ -290,6 +290,9 @@ func (r *SupplyProductRisks) Evaluate(input ProfitPreviewGroupInput, plans map[i
 // SupplyAccountImpact is a read-only comparison of account switches. It does
 // not claim eligibility, capacity, model coverage or independent fallback.
 type SupplyAccountImpact struct {
+	// Single-account membership snapshot only. Omitted for a batch; an
+	// explicit empty array means unassigned, not an older server.
+	GroupIDs          *[]int64                   `json:"group_ids,omitempty"`
 	AccountIDs        []int64                    `json:"account_ids"`
 	ObservedAt        time.Time                  `json:"observed_at"`
 	Switches          []SupplyAccountSwitch      `json:"switches"`

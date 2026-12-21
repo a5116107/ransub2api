@@ -2545,8 +2545,8 @@
         v-if="editingAccount?.platform === 'openai' && (editingAccount?.type === 'oauth' || editingAccount?.type === 'setup-token' || editingAccount?.type === 'apikey')"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between">
-          <div>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="min-w-0 [overflow-wrap:anywhere]">
             <label class="input-label mb-0">{{ t('admin.accounts.openai.wsMode') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.wsModeDesc') }}
@@ -2555,7 +2555,7 @@
               {{ t(openAIWSModeHintKey) }}
             </p>
           </div>
-          <div class="w-52">
+          <div class="w-full min-w-0 sm:w-52 sm:shrink-0">
             <Select v-model="openaiResponsesWebSocketV2Mode" data-testid="edit-openai-ws-mode-select" :options="openAIWSModeOptions" />
           </div>
         </div>
@@ -3844,6 +3844,18 @@
         data-tour="account-form-groups"
       />
 
+      <section
+        v-if="account && editImpact" ref="editReview" tabindex="-1" data-testid="edit-memberships"
+        :aria-label="t('upstreamOps.accountLink.preview')"
+        class="min-w-0 space-y-2 rounded-lg border border-amber-300 p-3 text-sm dark:border-amber-800"
+      >
+        <p v-if="editImpact.removed.length" class="break-words font-medium">{{ t('upstreamOps.accountLink.editRemove') }} {{ groupNames(editImpact.removed) }}</p>
+        <p v-if="editImpact.added.length" class="break-words">{{ t('upstreamOps.accountLink.editAdd') }} {{ groupNames(editImpact.added) }}</p>
+        <p v-if="editImpact.routeChanged">{{ t('upstreamOps.accountLink.editRoute') }}</p>
+        <p v-if="editImpact.statusChanged">{{ t('upstreamOps.accountLink.editStatus') }}</p>
+        <AccountSupplyImpact v-if="previewEdit" :account-ids="[account.id]" :edit="editImpact" />
+      </section>
+
       <AccountGroupModelLimits
         v-model="groupAllowedModels"
         :groups="groupsForModelLimits"
@@ -3854,7 +3866,12 @@
     </form>
 
     <template #footer>
-      <div v-if="editingAccount" class="flex justify-end gap-3">
+      <div v-if="editingAccount" class="flex flex-wrap items-center justify-end gap-3">
+        <button
+          v-if="editImpact" type="button" data-testid="edit-impact-open"
+          class="mr-auto text-sm font-medium text-primary-700 underline dark:text-primary-300"
+          @click="showEditImpact"
+        >{{ t('upstreamOps.accountLink.preview') }}</button>
         <button @click="handleClose" type="button" class="btn btn-secondary">
           {{ t('common.cancel') }}
         </button>
@@ -3969,6 +3986,7 @@ import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import AccountSupplyImpact from '@/components/admin/account/AccountSupplyImpact.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import GatewayModelSettings from '@/components/account/GatewayModelSettings.vue'
 import AccountGroupModelLimits from '@/components/account/AccountGroupModelLimits.vue'
@@ -5278,6 +5296,42 @@ const billingBaseUrl = computed(() => (
     : editBaseUrl.value
 ).trim())
 const savedBillingBaseUrl = ref('')
+// Compare only local draft values. No route or credential is sent to the
+// impact endpoint, stored in navigation history or rendered in the preview.
+const previewEdit = ref(false)
+const editReview = ref<HTMLElement | null>(null)
+async function showEditImpact() {
+  previewEdit.value = true
+  await nextTick()
+  editReview.value?.focus({ preventScroll: true })
+  editReview.value?.scrollIntoView?.({ block: 'start' })
+}
+const savedProxyMode = ref('')
+const savedProxyIds = ref<number[]>([])
+const editImpact = computed(() => {
+  const account = props.account
+  if (!account || !props.show || authStore.isObserver) return null
+  const original = account.group_ids ?? [], next = form.group_ids
+  const removed = original.filter(id => !next.includes(id)), added = next.filter(id => !original.includes(id))
+  const wasActive = account.status === 'active', active = form.status === 'active'
+  const headers = headerOverrideCapable.value ? splitHeaderOverridesObject(account.credentials?.[HEADER_OVERRIDES_CREDENTIAL_KEY]) : []
+  const headersChanged = headerOverrideCapable.value && (
+    headerOverrideEnabled.value !== (account.credentials?.[HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY] === true) ||
+    headerOverrideEnabled.value && (headers.length !== headerOverrideRows.value.length || headers.some((row, i) =>
+      row.name !== headerOverrideRows.value[i]?.name || row.value !== headerOverrideRows.value[i]?.value)))
+  // Read every field even when an earlier one changed: another change must withdraw the old review.
+  const routeChanged = [
+    platformChanged.value, headersChanged, grokDiagnosticsDirty.value, !!editApiKey.value.trim(),
+    billingBaseUrl.value !== savedBillingBaseUrl.value, (form.proxy_id ?? null) !== (account.proxy_id ?? null),
+    openaiProxyMode.value !== savedProxyMode.value, openaiProxyIds.value.join(',') !== savedProxyIds.value.join(',')
+  ].some(Boolean)
+  const statusChanged = account.status !== form.status
+  if (!removed.length && !added.length && !statusChanged && !routeChanged) return null
+  return { original, next, removed, added, wasActive, active, statusChanged, routeChanged }
+})
+function groupNames(ids: number[]) {
+  return ids.map(id => selectableGroups.value.find(g => g.id === id)?.name || `#${id}`).join(' · ')
+}
 const upstreamGroupSource = computed(() => {
   const account = editingAccount.value
   if (!account) return null
@@ -5409,7 +5463,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   form.status = (newAccount.status === 'active' || newAccount.status === 'inactive' || newAccount.status === 'error')
     ? newAccount.status
     : 'active'
-  form.group_ids = newAccount.group_ids || []
+  form.group_ids = [...(newAccount.group_ids ?? [])]
   groupAllowedModels.value = groupAllowedModelsFromAccount(newAccount)
   form.expires_at = newAccount.expires_at ?? null
 
@@ -5920,6 +5974,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   }
   editApiKey.value = ''
   savedBillingBaseUrl.value = billingBaseUrl.value
+  savedProxyMode.value = openaiProxyMode.value
+  savedProxyIds.value = [...openaiProxyIds.value]
 }
 
 const changePlatform = (platform: unknown) => {
@@ -5972,6 +6028,8 @@ watch(
   },
   { immediate: true, flush: 'sync' }
 )
+
+watch([editImpact, () => authStore.user?.id], () => { previewEdit.value = false })
 
 // Model mapping helpers
 const addModelMapping = () => {

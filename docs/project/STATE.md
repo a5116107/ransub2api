@@ -3,11 +3,11 @@
 <!-- resume:start -->
 任务：12-22 D7 上游经营与账号；原28项20完成、8进行中，R3单列。
 授权：本地开发验证、同步自有 origin/production，不发布或操作生产。
-验证命令：go test -tags=integration ./internal/repository -run ^TestProcurementSourceMapping；pnpm exec vitest run（专项）。
-验证结果：U08百站五页、跨页问题、账号往返。PG 72.346s、前端10文件789项、Edge模拟、类型/lint/vet过。
-验证来源：769fb195b 后工作树，见 DECISIONS；生产仍 .9。
-下一步：U06普通编辑、移出与最后来源；U07恢复并发；U08认领/U09登记；R3两窗。
-尝试：旧清册按行分页漏跨页问题，已先按站汇总再分页。
+验证命令：go test -tags=integration ./internal/repository -run ^TestSupplyOverview；pnpm exec vitest run（专项）。
+验证结果：U06移组1→0、保留3→3与计划。PG18.798s、前端28文件1179项、中英Edge模拟、类型/lint/vet过。
+验证来源：d178e8937 后工作树，见 DECISIONS；生产仍 .9。
+下一步：U09原子登记、U08认领；U06逐模型、U07恢复并发；R3两窗。
+尝试：修复预览初始化及窄屏溢出，重验通过。
 阻塞：本地可继续；生产回执、付费与上线待接入方或授权。
 <!-- resume:end -->
 ## 目标与入口
@@ -37,7 +37,7 @@
 | D7.1 | done | 中性对照状态、中英/UI与公网加载已验；单样本结论保留 |
 | D7.2 | done | 同源API/PG、中英总览及故障恢复见DECISIONS |
 | D7 | in_progress | U01–05清单、风险、待处理、导航、往返过；完整组合待验 |
-| U06 | partial | 直接产品、计时、移组冲突、六项限制；单/批开关及性能解除读回过。编辑、移出、逐模型及独立备用待验 |
+| U06 | partial | 直接产品、计划、移组冲突、六限制、开关、性能解除、编辑移出预览过。逐模型/独立备用/固定组选路待验 |
 | U07/U09 | pending | 账号恢复与人工冲突、原子登记待验 |
 | U08 | partial | 按站汇总、问题筛选、双层分页已验；导入认领和跨页选择待验 |
 | U10–17/U19–20 | pending | 分项见D2–D9；依赖及通过条件见§13.4；U20需试用授权 |
