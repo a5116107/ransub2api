@@ -2241,6 +2241,72 @@ describe('quality operations', () => {
     expect(wrapper.text()).not.toContain('qualityOps.outcomes.comparison_pending')
     wrapper.unmount()
   })
+  const failedRound = { id: 103, plan_id: 4, account_id: 1, account_name: 'Test account', status: 'failed',
+    round_complete: true, passed_count: 0, total_count: 1, expected_count: 1, skipped_count: 0, result_ids: [103],
+    quality_action: 'inconclusive', pelican_config: { question_kind: 'candy', quality: { action: 'remove_groups', remove_group_ids: [21] } } }
+  const noGrader = { kind: 'llm', verdict: 'unknown', reason: 'judge_no_available_account', dependency: {
+    version: 1, status: 'blocked', reason: 'no_candidates', candidate_accounts: 0, slot_checks: 0, busy_accounts: 0,
+    request_calls: 0, failed_calls: 0, budget_deferred_calls: 0, self_grading_excluded: true, rule_removes_grading_group: true, independence: 'not_established' } }
+  it.each([
+    { code: 402, label: 'answerPaymentRequired' },
+    { code: 503, label: 'answerUnavailable' },
+    { judgment: noGrader, label: 'noGrader' },
+    { judgment: { ...noGrader, reason: 'judge_request_failed', dependency: { ...noGrader.dependency,
+      reason: 'judge_request_failed', candidate_accounts: 1, slot_checks: 1, request_calls: 1, failed_calls: 1 } }, label: 'gradingFailed' },
+  ])('shows $label without reading answer bodies or blaming the account', async ({ code, judgment, label }) => {
+    const operation = { ...failedRound, error_message: judgment ? 'judge_inconclusive' : 'provider detail', quality_judgment: judgment,
+      pelican_config: { ...failedRound.pelican_config, question_kind: code === 503 ? 'random_reasoning' : 'candy', quality_http_status: code } }
+    vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [operation] as any, next_cursor: 0 })
+    vi.mocked(scheduledTests.getResult).mockResolvedValueOnce({ ...operation, response_text: judgment ? '21' : '' } as any)
+    const wrapper = mountView(); await flushPromises()
+    const row = wrapper.get('[data-operation-id="103"]')
+    expect(row.get('.cell-secondary').text()).toBe(`qualityOps.${label}`)
+    expect(row.get('.test-count').classes()).toContain('test-neutral')
+    expect(row.text()).not.toContain('provider detail')
+    expect(scheduledTests.getResult).not.toHaveBeenCalled()
+    await row.get('.detail-button').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="quality-round-overview"]').text()).toContain(`qualityOps.${label}`)
+    const badge = wrapper.get('[data-testid="quality-result-badge"]')
+    expect(badge.text()).toBe(`qualityOps.${label}`)
+    expect(badge.classes()).toContain(judgment ? 'tone-neutral' : 'tone-danger')
+    expect(wrapper.text()).not.toContain('qualityOps.wrongAnswer')
+    wrapper.unmount()
+  })
+  it('never promotes the latest sample to a mixed, partial or inconsistent round', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const sample = { ...failedRound, error_message: 'judge_inconclusive', quality_judgment: noGrader }
+    for (const change of [{ result_ids: [102] }, { result_ids: [103, 102], total_count: 2 }, { expected_count: 2 },
+      { round_complete: undefined }, { skipped_count: 1 }, { passed_count: 1 }, { quality_429_streak: 1 }]) {
+      expect(vm.roundResult({ ...sample, ...change }).label).toBe('qualityOps.roundInconclusive')
+    }
+    for (const change of [{ reason: 'judge_request_failed' }, { kind: 'jev' }, { dependency: undefined },
+      { dependency: { ...noGrader.dependency, version: 2 } }, { dependency: { ...noGrader.dependency, candidate_accounts: 1 } },
+      { reason: 'judge_request_failed', dependency: { ...noGrader.dependency, reason: 'judge_request_failed' } }]) {
+      expect(vm.resultLabel({ ...sample, quality_judgment: { ...noGrader, ...change } })).toBe('qualityOps.judgeUnknown')
+    }
+    const http = { ...failedRound, error_message: '402: text alone', pelican_config: { ...failedRound.pelican_config, quality_http_status: 503 } }
+    for (const change of [{ response_text: '21' }, { pelican_config: failedRound.pelican_config }, { budget_deferral: {} },
+      { pelican_config: { ...http.pelican_config, question_kind: 'tool_call' } }]) {
+      expect(vm.resultLabel({ ...http, ...change })).toBe('qualityOps.requestError')
+    }
+    expect(vm.resultLabel({ ...http, error_message: 'answer_mismatch' })).toBe('qualityOps.wrongAnswer')
+    expect(vm.resultLabel({ ...http, quality_judgment: noGrader })).toBe('qualityOps.judgeUnknown')
+    expect(vm.resultLabel({ ...http, quality_judgment: { ...noGrader, reason: 'answer_budget_deferred' } })).toBe('qualityOps.judgeBudgetDeferred')
+    wrapper.unmount()
+  })
+  it('keeps unopened samples free of another sample’s budget or rate-limit status', async () => {
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    const op = { ...failedRound, result_ids: [103, 102], total_count: 2, expected_count: 2 }
+    for (const change of [{ pelican_config: { ...op.pelican_config, quality_429_streak: 2 } },
+      { quality_judgment: { ...noGrader, reason: 'judge_budget_deferred' } }]) {
+      vi.mocked(scheduledTests.getResult).mockResolvedValueOnce({ ...op, ...change } as any)
+      await vm.operationDetails({ ...op, ...change }); await flushPromises()
+      const unopened = wrapper.findAll('.result-navigation button')[1]
+      expect(unopened.text()).toContain('qualityOps.notLoaded')
+      expect(scheduledTests.getResult).not.toHaveBeenCalledWith(4, 102)
+    }
+    wrapper.unmount()
+  })
   it('keeps an ungraded round neutral in the list, overview and sample details', async () => {
     const operation = { id: 103, plan_id: 4, account_id: 1, account_name: 'Synthetic account', status: 'failed',
       round_complete: true, passed_count: 0, total_count: 1, error_message: 'judge_inconclusive', quality_action: 'inconclusive', result_ids: [103],
@@ -2536,6 +2602,29 @@ describe('quality operations', () => {
     await wrapper.get('#quality-rule-form').trigger('submit'); await flushPromises()
     expect(wrapper.text()).toContain('账号 #1 不支持检测模型：model-A')
     expect(wrapper.find('#quality-rule-form').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('does not infer a legacy model verdict from just the first loaded answer', async () => {
+    const cfg = { question_kind: 'candy', model_id: 'test-model', model_ids: ['test-model'], quality: { action: 'remove_models', remove_models: ['test-model'] } }
+    const operation = { ...failedRound, total_count: 2, expected_count: 2, result_ids: [103, 102], pelican_config: cfg }
+    const first = { ...operation, status: 'success', error_message: '', response_text: '21', quality_judgment: { kind: 'llm', verdict: 'correct' } }
+    const second = { ...operation, id: 102, status: 'failed', error_message: 'request error', pelican_config: { ...cfg, quality_http_status: 503 } }
+    vi.mocked(scheduledTests.getResult).mockResolvedValueOnce(first as any).mockResolvedValueOnce(second as any)
+    const wrapper = mountView(); await flushPromises(); const vm = wrapper.vm as any
+    await vm.operationDetails(operation); await flushPromises()
+    const verdict = () => wrapper.get('[data-testid="quality-model-summary"] tbody td:nth-child(2)').text()
+    expect(verdict()).toBe('qualityOps.notLoaded')
+    expect(scheduledTests.getResult).not.toHaveBeenCalledWith(4, 102)
+    await vm.selectResult(vm.results[1]); await flushPromises()
+    expect(verdict()).toBe('qualityOps.roundInconclusive')
+    expect(wrapper.get('[data-testid="quality-result-badge"]').text()).toBe('qualityOps.answerUnavailable')
+    vm.results[1] = { ...first, id: 102 }; await flushPromises()
+    expect(verdict()).toBe('qualityOps.passed')
+    vm.results[1].quality_judgment = noGrader; await flushPromises()
+    expect(verdict()).toBe('qualityOps.roundInconclusive')
+    vm.results[1] = { ...second, error_message: 'answer_mismatch', quality_judgment: { verdict: 'incorrect' }, pelican_config: cfg }; await flushPromises()
+    expect(verdict()).toBe('qualityOps.roundNotPassed')
     wrapper.unmount()
   })
 

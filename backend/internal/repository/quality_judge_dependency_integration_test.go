@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -211,4 +212,254 @@ func TestQualityJudgeDependencyPostgresDetailAndMembershipIndependence(t *testin
 	var enabled bool
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT schedulable FROM accounts WHERE id=$1`, accountID).Scan(&enabled))
 	require.True(t, enabled, "diagnostic reads must preserve manual account state")
+}
+
+// The same group both sells the model and supplies its judge. A retained
+// account rule, not membership in that product, authorizes the next round.
+func TestQualityJudgeDependencySharedProductRetestsPostgres(t *testing.T) {
+	db, client := repository.UpstreamChannelsTestDatabase(t)
+	ctx := t.Context()
+	var answers, grades, answerStatus, gradeStatus atomic.Int32
+	var mismatch atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var status int32
+		var text string
+		switch r.URL.Path {
+		case "/answer/v1/responses":
+			answers.Add(1)
+			status, text = answerStatus.Load(), "21"
+			if mismatch.Load() {
+				text = "29"
+			}
+		case "/grade/v1/responses":
+			grades.Add(1)
+			status, text = gradeStatus.Load(), `{"verdict":"correct","reason":"equal"}`
+			if mismatch.Load() {
+				text = `{"verdict":"incorrect","reason":"different"}`
+			}
+		default:
+			t.Errorf("unexpected local endpoint %s", r.URL.Path)
+			http.Error(w, "unknown endpoint", http.StatusBadRequest)
+			return
+		}
+		if status != 0 {
+			message := "service unavailable"
+			if status == http.StatusPaymentRequired {
+				message = "insufficient balance"
+			}
+			http.Error(w, message, int(status))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n\n", text)
+	}))
+	t.Cleanup(server.Close)
+	cfg := &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true, AllowPrivateHosts: true}}}
+	cfg.Runtime.Role = config.RuntimeRoleGateway // drive only the original single-plan worker
+	accounts, groups := repository.NewAccountRepository(client, db, nil), repository.NewGroupRepository(client, db)
+	plans, results := repository.NewScheduledTestPlanRepository(db), repository.NewScheduledTestResultRepository(db)
+	budget := repository.NewMonitoringProbeBudgetRepository(db)
+	settings := service.DefaultMonitoringProbeBudgetSettings()
+	settings.Enabled, settings.RequestsPerDay, settings.RequestsPerMinute, settings.RecoveryReservePercent = true, 10000, 1000, 0
+	settings.KeyRequestsPerMinute, settings.SiteRequestsPerMinute = 1000, 1000
+	_, err := budget.SaveSettings(ctx, settings)
+	require.NoError(t, err)
+	tester := service.NewAccountTestService(accounts, nil, nil, nil, nil, repository.NewHTTPUpstream(cfg), cfg, nil)
+	tester.SetMonitoringBudget(service.NewMonitoringProbeBudgetService(budget))
+	scheduled := service.ProvideScheduledTestService(plans, results, nil, tester)
+	slots := service.NewConcurrencyService(nil)
+	judge := service.NewQualityJudgeService(accounts, groups, slots, tester, nil, budget)
+	runner := service.ProvideScheduledTestRunnerService(plans, scheduled, tester, nil, cfg, judge, nil, nil, &service.ChannelMonitorV2Service{}, slots, nil)
+	t.Cleanup(runner.Stop)
+	var group int64
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO groups(name,platform,status) VALUES('Shared product','openai','active') RETURNING id`).Scan(&group))
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	add := func(kind string) int64 {
+		t.Helper()
+		var id int64
+		model := kind + "-model"
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable,concurrency,credentials)
+ VALUES($1,'openai','apikey','active',true,0,jsonb_build_object('api_key','local-shared-test','base_url',$2::text,'model_mapping',jsonb_build_object($3::text,$3::text))) RETURNING id`, kind, server.URL+"/"+kind+"/v1", model).Scan(&id))
+		exec(`INSERT INTO account_groups(account_id,group_id,priority,allowed_models) VALUES($1,$2,7,jsonb_build_array($3::text))`, id, group, model)
+		return id
+	}
+	var rules []*service.ScheduledTestPlan
+	for range 17 {
+		policy := &service.QualityPolicy{Action: "remove_groups", RemoveGroupIDs: []int64{group}, AutoRestore: true, ExpectedAnswer: "21", EvidenceValidForSeconds: 300,
+			Judge: &service.QualityJudgeConfig{GroupID: group, ModelID: "grade-model", Prompt: "Compare values"}}
+		rule, err := scheduled.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: add("answer"), ModelID: "answer-model", CronExpression: "*/30 * * * *", Enabled: true, MaxResults: 30,
+			PelicanConfig: &service.PelicanTestConfig{ParallelCount: 1, QuestionKind: "candy", ReasoningEffort: "medium", Prompt: "Return one number", Quality: policy}})
+		require.NoError(t, err)
+		rules = append(rules, rule)
+	}
+	due := func(rule *service.ScheduledTestPlan) *service.ScheduledTestPlan {
+		t.Helper()
+		exec(`UPDATE scheduled_test_plans SET next_run_at=$1 WHERE id=$2`, time.Now().Add(-time.Minute), rule.ID)
+		list, err := plans.ListDue(ctx, time.Now())
+		require.NoError(t, err)
+		for _, item := range list {
+			if item.ID == rule.ID {
+				return item
+			}
+		}
+		t.Fatal("missing due account plan")
+		return nil
+	}
+	run := func(rule *service.ScheduledTestPlan, action string, member bool) *service.ScheduledTestResult {
+		t.Helper()
+		p := due(rule)
+		require.True(t, runner.RunQuotaScheduledPlanForTesting(ctx, p))
+		history, err := scheduled.ListResults(ctx, p.ID, 1)
+		require.NoError(t, err)
+		require.Len(t, history, 1)
+		row := history[0]
+		require.Equal(t, action, row.QualityAction, "result %s: %s", row.Status, row.ErrorMessage)
+		require.NotNil(t, row.PelicanConfig)
+		require.NotNil(t, row.PelicanConfig.QualityMeasurement)
+		m := row.PelicanConfig.QualityMeasurement
+		require.Equal(t, "unknown", m.Dimensions["model_identity"].Status)
+		if action == "inconclusive" {
+			require.Nil(t, m.ValidUntil)
+			require.Equal(t, "unknown", m.Dimensions["answer_correctness"].Status)
+		} else {
+			require.NotNil(t, m.ValidUntil)
+			require.Equal(t, 5*time.Minute, m.ValidUntil.Sub(m.ObservedAt))
+		}
+		var present bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_groups WHERE account_id=$1 AND group_id=$2)`, p.AccountID, group).Scan(&present))
+		require.Equal(t, member, present)
+		return row
+	}
+	for _, rule := range rules {
+		row := run(rule, "inconclusive", true)
+		require.NotNil(t, row.QualityJudgment)
+		d := row.QualityJudgment.Dependency
+		require.NotNil(t, d)
+		require.Equal(t, "no_candidates", d.Reason)
+		require.True(t, d.RuleRemovesGradingGroup && d.SelfGradingExcluded)
+		require.Zero(t, d.RequestCalls)
+	}
+	require.EqualValues(t, 17, answers.Load())
+	require.Zero(t, grades.Load())
+	grader := add("grade")
+	for i, status := range []int{http.StatusPaymentRequired, http.StatusServiceUnavailable} {
+		answerStatus.Store(int32(status))
+		before := answers.Load()
+		row := run(rules[i], "inconclusive", true)
+		// A payment rejection is final. The native 503 policy allows two
+		// retries, each a separate physical request, still only one result.
+		require.Equal(t, []int32{1, 3}[i], answers.Load()-before)
+		require.Zero(t, grades.Load())
+		require.Equal(t, status, row.PelicanConfig.QualityHTTPStatus)
+		require.Empty(t, row.ResponseText)
+		require.Nil(t, row.QualityJudgment)
+	}
+	answerStatus.Store(0)
+	gradeStatus.Store(http.StatusServiceUnavailable)
+	row := run(rules[2], "inconclusive", true)
+	require.NotNil(t, row.QualityJudgment)
+	require.NotNil(t, row.QualityJudgment.Dependency)
+	require.Equal(t, "judge_request_failed", row.QualityJudgment.Dependency.Reason)
+	gradeStatus.Store(0)
+	mismatch.Store(true)
+	rule := rules[3]
+	row = run(rule, "groups_removed", false)
+	require.NotNil(t, row.QualityJudgment)
+	require.Equal(t, "incorrect", row.QualityJudgment.Verdict)
+	require.Equal(t, grader, row.QualityJudgment.AccountID)
+	mismatch.Store(false)
+	exec(`UPDATE accounts SET schedulable=false WHERE id=$1`, grader)
+	row = run(rule, "inconclusive", false)
+	require.NotNil(t, row.QualityJudgment)
+	require.NotNil(t, row.QualityJudgment.Dependency)
+	require.Equal(t, "no_candidates", row.QualityJudgment.Dependency.Reason)
+	exec(`UPDATE accounts SET schedulable=true WHERE id=$1`, grader)
+	run(rule, "restored", true)
+	var priority int
+	var models string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT priority,allowed_models::text FROM account_groups WHERE account_id=$1 AND group_id=$2`, rule.AccountID, group).Scan(&priority, &models))
+	require.Equal(t, 7, priority)
+	require.JSONEq(t, `["answer-model"]`, models)
+	mismatch.Store(true)
+	run(rule, "groups_removed", false)
+	mismatch.Store(false)
+	exec(`INSERT INTO account_groups(account_id,group_id,priority) VALUES($1,$2,99)`, rule.AccountID, group)
+	row = run(rule, "restore_conflict", true)
+	require.NotNil(t, row.PelicanConfig.QualityRestoreDiagnostic)
+	require.Equal(t, "membership_already_present", row.PelicanConfig.QualityRestoreDiagnostic.Reason)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT priority FROM account_groups WHERE account_id=$1 AND group_id=$2`, rule.AccountID, group).Scan(&priority))
+	require.Equal(t, 99, priority)
+	// The operator sees rounds, not retries. Verify the public history shape
+	// without requiring a second detail request to classify each failure.
+	router := gin.New()
+	router.GET("/api/v1/admin/account-quality-results", admin.NewScheduledTestHandler(scheduled).ListQualityHistory)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/admin/account-quality-results", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	var page service.QualityHistoryPage
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+	require.Len(t, page.Items, 25)
+	reasons := make(map[string]int)
+	for _, op := range page.Items {
+		require.True(t, op.RoundComplete)
+		require.Equal(t, []int64{op.ID}, op.ResultIDs)
+		require.Equal(t, 1, op.TotalCount)
+		require.Zero(t, op.SkippedCount)
+		require.Empty(t, op.ResponseText)
+		require.NotNil(t, op.PelicanConfig)
+		require.NotNil(t, op.PelicanConfig.Quality)
+		require.Equal(t, "candy", op.PelicanConfig.QuestionKind)
+		if op.QualityAction == "inconclusive" {
+			require.Zero(t, op.PassedCount)
+			require.Equal(t, "failed", op.Status)
+		}
+		if op.QualityJudgment == nil {
+			require.Equal(t, "inconclusive", op.QualityAction)
+			reasons[fmt.Sprintf("http_%d", op.PelicanConfig.QualityHTTPStatus)]++
+		} else if op.QualityAction == "inconclusive" {
+			require.Zero(t, op.PelicanConfig.QualityHTTPStatus)
+			require.Equal(t, "judge_inconclusive", op.ErrorMessage)
+			require.Equal(t, "llm", op.QualityJudgment.Kind)
+			require.Equal(t, "unknown", op.QualityJudgment.Verdict)
+			d := op.QualityJudgment.Dependency
+			require.NotNil(t, d)
+			require.Equal(t, "blocked", d.Status)
+			if d.Reason == "no_candidates" {
+				require.Equal(t, "judge_no_available_account", op.QualityJudgment.Reason)
+			} else {
+				require.Equal(t, "judge_request_failed", op.QualityJudgment.Reason)
+				require.Equal(t, 1, d.FailedCalls)
+			}
+			reasons[d.Reason]++
+		} else {
+			reasons[op.QualityAction]++
+		}
+	}
+	require.Equal(t, map[string]int{"http_402": 1, "http_503": 1, "no_candidates": 18, "judge_request_failed": 1, "groups_removed": 2, "restored": 1, "restore_conflict": 1}, reasons)
+	paused, retired := due(rules[4]), due(rules[5])
+	pause := *paused
+	pause.Enabled = false
+	_, err = scheduled.UpdatePlan(ctx, &pause)
+	require.NoError(t, err)
+	exec(`UPDATE accounts SET deleted_at=clock_timestamp() WHERE id=$1`, retired.AccountID)
+	require.False(t, runner.RunQuotaScheduledPlanForTesting(ctx, paused))
+	require.False(t, runner.RunQuotaScheduledPlanForTesting(ctx, retired))
+	require.EqualValues(t, 27, answers.Load())
+	require.EqualValues(t, 5, grades.Load())
+	summary, err := budget.Summary(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, answers.Load()+grades.Load(), summary.DayUsed)
+	require.Zero(t, summary.ActiveRequests)
+	require.Zero(t, summary.UsagePending)
+	require.EqualValues(t, 5, summary.UsageUnknown, "one 402, three answer 503s and one grading 503 lack usage")
+	require.EqualValues(t, 27, summary.UsageReported)
+	require.EqualValues(t, 135, summary.DayTokens)
+	var downstream int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM usage_logs`).Scan(&downstream))
+	require.Zero(t, downstream)
+	t.Logf("17 shared grading rules: rounds=%d answers=%d grades=%d budget=%d unknown=%d tokens=%d active=%d downstream=%d", len(page.Items), answers.Load(), grades.Load(), summary.DayUsed, summary.UsageUnknown, summary.DayTokens, summary.ActiveRequests, downstream)
 }

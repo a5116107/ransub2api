@@ -66,10 +66,10 @@
           <div class="operations-scroll" data-testid="operations-scroll" :aria-busy="store.operationsLoading">
             <table class="operations-table"><thead><tr><th>{{ t('qualityOps.time') }}</th><th>{{ t('qualityOps.accounts') }}</th><th>{{ t('qualityOps.testResult') }}</th><th>{{ t('qualityOps.accountAction') }}</th><th><span class="sr-only">{{ t('qualityOps.details') }}</span></th></tr></thead><tbody>
               <template v-if="!store.operationsLoaded && store.operationsLoading"><tr v-for="n in 6" :key="`loading-${n}`" class="loading-row"><td v-for="c in 5" :key="c"><span class="cell-skeleton" /></td></tr></template>
-              <tr v-for="operation in filteredOperations" :key="operation.id" :class="{ 'selected-row': detailOperation?.id === operation.id && !!historyPlan }" :data-operation-id="operation.id">
+              <tr v-for="{ operation, outcome } in operationRows" :key="operation.id" :class="{ 'selected-row': detailOperation?.id === operation.id && !!historyPlan }" :data-operation-id="operation.id">
                 <td class="time-cell" :data-label="t('qualityOps.time')"><strong>{{ clock(operation.started_at) }}</strong><span>{{ day(operation.started_at) }}</span></td>
                 <td class="account-cell"><button :title="operation.account_name" @click="store.selectedPlanId = operation.plan_id"><strong>{{ operation.account_name || `#${operation.account_id}` }}</strong></button><span>{{ t('qualityOps.rule') }} {{ operation.plan_id }}<span class="mx-1">·</span>#{{ operation.account_id }}</span></td>
-                <td :data-label="t('qualityOps.testResult')"><span class="test-count" :class="roundResult(operation).className"><Icon :name="roundResult(operation).icon" size="xs" />{{ operation.passed_count }} / {{ operation.total_count }}</span><span class="cell-secondary">{{ roundResult(operation).label }}<template v-if="operation.skipped_count"> · {{ t('qualityOps.skippedCount', { n: operation.skipped_count }) }}</template></span><span v-if="operation.quality_429_streak" class="block text-xs text-amber-700 dark:text-amber-300">{{ rateLimitLabel(operation.quality_429_streak) }}</span></td>
+                <td :data-label="t('qualityOps.testResult')"><span class="test-count" :class="outcome.className"><Icon :name="outcome.icon" size="xs" />{{ operation.passed_count }} / {{ operation.total_count }}</span><span class="cell-secondary">{{ outcome.label }}<template v-if="operation.skipped_count"> · {{ t('qualityOps.skippedCount', { n: operation.skipped_count }) }}</template></span><span v-if="operation.quality_429_streak" class="block text-xs text-amber-700 dark:text-amber-300">{{ rateLimitLabel(operation.quality_429_streak) }}</span></td>
                 <td class="action-cell" :data-label="t('qualityOps.accountAction')"><button class="outcome-badge" :class="tone(operation.quality_action)" @click="operationDetails(operation)"><span />{{ operationLabel(operation) }}</button><span class="cell-secondary" :title="operationGroups(operation)">{{ operationGroups(operation) }}</span></td>
                 <td class="detail-cell"><button class="detail-button" :aria-label="t('qualityOps.openRound', { account: operation.account_name, time: date(operation.started_at) })" @click="operationDetails(operation)"><span>{{ t('qualityOps.details') }}</span><Icon name="arrowRight" size="sm" /></button></td>
               </tr>
@@ -509,8 +509,9 @@ let alive = true, poll: ReturnType<typeof setInterval> | undefined
 const historyPlan = ref<ScheduledTestPlan | null>(null), detailOperation = ref<QualityOperation | null>(null)
 const results = ref<ScheduledTestResult[]>([]), selectedResultId = ref<number | null>(null)
 const selectedResult = ref<ScheduledTestResult | null>(null)
-const judgeDependency = computed(() => {
-  const judgment = selectedResult.value?.quality_judgment, d = judgment?.dependency
+const judgeDependency = computed(() => readJudgeDependency(selectedResult.value?.quality_judgment))
+function readJudgeDependency(judgment: ScheduledTestResult['quality_judgment']) {
+  const d = judgment?.dependency
   const unknown = { status: 'unknown', reason: judgment?.kind === 'jev' ? 'external_grader' : 'not_recorded', observation: null, counts: [] } as const
   if (!d || judgment?.kind !== 'llm') return unknown
   const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -527,9 +528,10 @@ const judgeDependency = computed(() => {
   if (!known || d.status === 'blocked' && judgment.verdict !== 'unknown' ||
     beforeInventory.includes(d.reason) && d.candidate_accounts !== null ||
     d.reason === 'no_candidates' && d.candidate_accounts !== 0 ||
+    d.reason === 'judge_request_failed' && (!d.failed_calls || d.failed_calls + d.budget_deferred_calls !== d.request_calls) ||
     d.reason === 'all_slots_busy' && (!d.candidate_accounts || d.busy_accounts !== d.candidate_accounts)) return { ...unknown, reason: 'unsupported' }
   return { status: d.status, reason: d.reason, observation: d, counts: keys.map(key => [key, d[key]] as const) }
-})
+}
 const measurement = computed(() => {
   const value = selectedResult.value?.pelican_config?.quality_measurement
   if (!value) return null
@@ -759,6 +761,7 @@ const filteredOperations = computed(() => scopedOperations.value.filter(op => {
   if (store.operationFilter === 'failed') return !allPassed(op)
   return true
 }))
+const operationRows = computed(() => filteredOperations.value.map(operation => ({ operation, outcome: roundResult(operation) })))
 const operationIndex = computed(() => filteredOperations.value.findIndex(op => op.id === detailOperation.value?.id))
 const detailAccountName = computed(() => detailOperation.value?.account_name || (historyPlan.value ? name(historyPlan.value) : ''))
 const detailAction = computed(() => detailOperation.value?.quality_action || selectedResult.value?.quality_action)
@@ -776,11 +779,20 @@ const detailTestModels = computed(() => {
   return cfg?.model_ids?.length ? cfg.model_ids : cfg?.model_id ? [cfg.model_id] : []
 })
 function modelVerdictLabel(model: string) {
-  const verdict = detailOperation.value?.pelican_config?.quality_model_outcomes?.[model]
-  if (verdict) return t({ passed: 'qualityOps.passed', failed: 'qualityOps.roundNotPassed', inconclusive: 'qualityOps.judgeUnknown', skipped: 'qualityOps.skipped' }[verdict])
-  const samples = results.value.filter(result => result.status && result.pelican_config?.model_id === model)
-  if (!samples.length || samples.some(result => !loadedAnswers.has(result.id))) return t('qualityOps.notLoaded')
-  return samples.every(result => result.status === 'success') ? t('qualityOps.passed') : resultLabel(samples.find(result => result.status !== 'success')!)
+  const op = detailOperation.value
+  const verdict = op?.pelican_config?.quality_model_outcomes?.[model]
+  const labels = { passed: 'qualityOps.passed', failed: 'qualityOps.roundNotPassed', inconclusive: 'qualityOps.roundInconclusive', skipped: 'qualityOps.skipped' }
+  if (verdict && Object.prototype.hasOwnProperty.call(labels, verdict)) return t(labels[verdict])
+  // Until all bodies are loaded we don't know which model the remaining samples belong to.
+  if (!op || op.round_complete !== true || comparisonPending(op) || results.value.length !== (op.expected_count ?? op.total_count + (op.skipped_count ?? 0))) return t('qualityOps.roundInconclusive')
+  if (results.value.some(result => !result.status)) return t('qualityOps.notLoaded')
+  const samples = results.value.filter(result => result.pelican_config?.model_id === model)
+  if (!samples.length) return t('qualityOps.roundInconclusive')
+  if (samples.length === 1 && samples[0].status !== 'success') return resultLabel(samples[0])
+  if (samples.some(result => result.status === 'failed' && result.error_message === 'answer_mismatch' && result.quality_judgment?.verdict === 'incorrect')) return t(labels.failed)
+  if (samples.every(result => result.status === 'skipped')) return t(labels.skipped)
+  if (samples.every(result => result.status === 'success' && result.quality_judgment?.verdict === 'correct')) return t(labels.passed)
+  return t(labels.inconclusive)
 }
 function modelCooldownLabel(model: string) {
   if (detailAction.value === 'action_error') return t('qualityOps.cooldownUnconfirmed')
@@ -810,7 +822,12 @@ function allPassed(op: QualityOperation) {
 function roundResult(op: QualityOperation) {
   const key = op.status === 'skipped' ? 'skipped' : op.round_complete === false ? 'roundIncomplete' :
     comparisonPending(op) ? 'outcomes.comparison_pending' : allPassed(op) ? 'roundPassed' : op.quality_action === 'inconclusive' ? 'roundInconclusive' : 'roundNotPassed'
-  return { label: t(`qualityOps.${key}`),
+  // History projects the latest sample, not a common cause across the round.
+  const single = key === 'roundInconclusive' && op.round_complete === true && op.total_count === 1 && op.passed_count === 0 &&
+    !op.skipped_count && !op.quality_429_streak && (op.expected_count == null || op.expected_count === 1) &&
+    op.result_ids?.length === 1 && op.result_ids[0] === op.id
+  const issue = single ? sampleIssue(op) : null
+  return { label: t(`qualityOps.${issue ?? key}`),
     className: key === 'roundPassed' ? 'test-passed' : key === 'roundNotPassed' ? 'test-other' : 'test-neutral',
     icon: key === 'roundPassed' ? 'checkCircle' as const : key === 'roundNotPassed' ? 'exclamationCircle' as const : 'infoCircle' as const }
 }
@@ -874,17 +891,36 @@ function actionExplanation(action: string) {
 const probeLabels: Record<StateProbeVerdict, string> = { healthy: 'qualityOps.probeHealthy', degraded: 'qualityOps.probeDegraded', inconclusive: 'qualityOps.probeInconclusive' }
 function isProbePlan(plan: ScheduledTestPlan) { return plan.pelican_config?.question_kind === STATE_PROBE_QUESTION }
 function isProbeResult(result: ScheduledTestResult) { return result.pelican_config?.question_kind === STATE_PROBE_QUESTION }
+function sampleIssue(result: ScheduledTestResult) {
+  const cfg = result.pelican_config, judgment = result.quality_judgment
+  if (result.status !== 'failed' || !cfg?.quality || (cfg.question_kind !== 'candy' && cfg.question_kind !== 'random_reasoning') ||
+    cfg.quality_429_streak || result.budget_deferral || judgment?.budget_deferral) return null
+  if (!judgment) {
+    if (result.response_text || result.error_message === 'answer_mismatch' || result.error_message === 'answer_budget_deferred' || isJudgeInconclusive(result)) return null
+    if (cfg.quality_http_status === 402) return 'answerPaymentRequired'
+    if (cfg.quality_http_status === 503) return 'answerUnavailable'
+    return null
+  }
+  if (cfg.quality_http_status || result.error_message !== 'judge_inconclusive') return null
+  const dependency = readJudgeDependency(judgment)
+  if (dependency.status !== 'blocked') return null
+  if (dependency.reason === 'no_candidates' && judgment.reason === 'judge_no_available_account') return 'noGrader'
+  if (dependency.reason === 'judge_request_failed' && judgment.reason === 'judge_request_failed') return 'gradingFailed'
+  return null
+}
 function resultLabel(result: ScheduledTestResult) {
+  if (!result.status) return t('qualityOps.notLoaded')
   if (isJudgeBudgetDeferred(result)) return t('qualityOps.judgeBudgetDeferred')
   if (result.pelican_config?.quality_429_streak) return rateLimitLabel(result.pelican_config.quality_429_streak)
   if (result.status === 'skipped') return t(result.error_message === 'model_catalog_unavailable' ? 'qualityOps.catalogUnavailable' : result.error_message === 'model_unavailable' ? 'qualityOps.modelUnavailableSkipped' : 'qualityOps.modelUnsupportedSkipped')
-  if (!result.status) return t('qualityOps.notLoaded')
   if (result.pelican_config?.question_kind === 'ciallo') {
     if (result.quality_judgment?.kind === 'ciallo') return judgmentReason(result)
     return t('qualityOps.ciallo.unassessable')
   }
   const verdict = stateProbeVerdict(result)
   if (verdict) return t(probeLabels[verdict])
+  const issue = sampleIssue(result)
+  if (issue) return t(`qualityOps.${issue}`)
   if (isJudgeInconclusive(result)) return t('qualityOps.judgeUnknown')
   return t(result.status === 'success' ? 'qualityOps.passed' : result.error_message === 'answer_mismatch' ? 'qualityOps.wrongAnswer' : 'qualityOps.requestError')
 }
@@ -898,7 +934,6 @@ function rateLimitLabel(n: number) {
 }
 // 探针「无法判断」不是账号问题，用中性色，避免和降智混在一起。
 function resultTextClass(result: ScheduledTestResult) {
-  if (isJudgeBudgetDeferred(result)) return 'text-gray-500 dark:text-gray-400'
   if (!result.status) return 'text-gray-400'
   if (result.status === 'skipped') return 'text-gray-500 dark:text-gray-400'
   if (stateProbeVerdict(result) === 'inconclusive') return 'text-gray-500'
@@ -907,7 +942,6 @@ function resultTextClass(result: ScheduledTestResult) {
 }
 function resultTone(result: ScheduledTestResult) {
   if (!result.status || isJudgeInconclusive(result)) return 'tone-neutral'
-  if (isJudgeBudgetDeferred(result)) return 'tone-neutral'
   if (result.status === 'skipped') return 'tone-neutral'
   if (stateProbeVerdict(result) === 'inconclusive') return 'tone-neutral'
   return result.status === 'success' ? 'tone-success' : 'tone-danger'
@@ -1538,7 +1572,10 @@ async function history(plan: ScheduledTestPlan) {
 async function operationDetails(operation: QualityOperation) {
   closeDetails(); detailOperation.value = operation
   historyPlan.value = plans.value.find(p => p.id === operation.plan_id) || { id: operation.plan_id, account_id: operation.account_id, account_name: operation.account_name } as ScheduledTestPlan
-  results.value = operation.result_ids.map(id => ({ ...operation, id, status: '', error_message: '', response_text: '' }))
+  results.value = operation.result_ids.map(id => ({
+    id, plan_id: operation.plan_id, status: '', error_message: '', response_text: '', latency_ms: 0,
+    started_at: '', finished_at: '', created_at: ''
+  }))
   if (results.value[0]) await selectResult(results.value[0])
 }
 async function selectResult(result: ScheduledTestResult) {
