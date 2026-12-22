@@ -87,6 +87,18 @@
                 />
                 <NewFeatureBadge
                   v-if="tab.key === 'gateway'"
+                  :notice-id="NEW_FEATURE_NOTICES.betaPolicyAllowlists"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
+                  v-if="tab.key === 'gateway'"
+                  :notice-id="NEW_FEATURE_NOTICES.openaiSameUserContinuation"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
+                  v-if="tab.key === 'gateway'"
                   :notice-id="NEW_FEATURE_NOTICES.deepSeekSearch"
                   :user-id="authStore.user?.id"
                   class="settings-tab-badge"
@@ -957,11 +969,17 @@
                 {{ t("common.loading") }}
               </div>
 
+              <div v-else-if="betaPolicyLoadFailed" role="alert" class="text-sm text-red-600">
+                {{ t("admin.settings.betaPolicy.loadFailed") }}
+                <button type="button" data-testid="retry-beta-policy" class="underline" @click="loadBetaPolicySettings">
+                  {{ t("common.retry") }}
+                </button>
+              </div>
               <template v-else>
                 <!-- Rule Cards -->
                 <div
-                  v-for="rule in betaPolicyForm.rules"
-                  :key="rule.beta_token"
+                  v-for="(rule, index) in betaPolicyForm.rules"
+                  :key="rule.beta_token + ':' + index"
                   class="rounded-lg border border-gray-200 p-4 dark:border-dark-600"
                 >
                   <div class="mb-3 flex items-center gap-2">
@@ -1026,6 +1044,31 @@
                       {{ t("admin.settings.betaPolicy.errorMessageHint") }}
                     </p>
                   </div>
+
+                  <section class="mt-4 space-y-2 rounded-lg bg-gray-50 p-3 dark:bg-dark-800">
+                    <h3 class="flex items-center gap-2 text-sm font-medium text-gray-800 dark:text-gray-100">
+                      {{ t("admin.settings.betaPolicy.allowlist") }}
+                      <NewFeatureBadge
+                        :notice-id="NEW_FEATURE_NOTICES.betaPolicyAllowlists"
+                        :user-id="authStore.user?.id"
+                      />
+                    </h3>
+                    <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.betaPolicy.allowlistHint") }}
+                    </p>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <BetaAllowlistPicker
+                        v-model="rule.allow_account_ids"
+                        kind="account"
+                        :disabled="betaPolicySaving"
+                      />
+                      <BetaAllowlistPicker
+                        v-model="rule.allow_group_ids"
+                        kind="group"
+                        :disabled="betaPolicySaving"
+                      />
+                    </div>
+                  </section>
 
                   <!-- Quick Presets (only for tokens with presets) -->
                   <div v-if="betaPresets[rule.beta_token]?.length" class="mt-3">
@@ -1180,6 +1223,7 @@
                 >
                   <button
                     type="button"
+                    data-testid="save-beta-policy"
                     @click="saveBetaPolicySettings"
                     :disabled="betaPolicySaving"
                     class="btn btn-primary btn-sm"
@@ -1840,6 +1884,7 @@
                 </div>
                 <Toggle
                   v-model="form.totp_enabled"
+                  data-testid="totp-toggle"
                   :disabled="!form.totp_encryption_key_configured"
                 />
               </div>
@@ -1915,7 +1960,7 @@
                     {{ t("admin.settings.security.stepUpHint") }}
                   </p>
                 </div>
-                <Toggle v-model="form.step_up_enabled" />
+                <Toggle v-model="form.step_up_enabled" data-testid="step-up-toggle" />
               </div>
 
               <!-- 会话 IP/UA 绑定 -->
@@ -5694,6 +5739,7 @@
 
               <EncryptedHistory409Settings
                 v-model="form.openai_409_omit_encrypted_history_enabled"
+                v-model:same-user="form.openai_same_user_continuation_enabled"
                 :user-id="authStore.user?.id"
               />
               <EncryptedHistory400Settings
@@ -6306,6 +6352,7 @@
                     class="text-sm font-medium text-gray-700 dark:text-gray-300"
                   >
                     {{ t("admin.settings.webSearchEmulation.providers") }}
+                    <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.searchApiProvider" :user-id="authStore.user?.id" />
                   </label>
                   <button
                     type="button"
@@ -6355,6 +6402,7 @@
                           { value: 'tavily', label: 'Tavily' },
                           { value: 'deepseek', label: 'DeepSeek' },
                           { value: 'exa', label: 'Exa' },
+                          { value: 'searchapi', label: 'SearchApi' },
                         ]"
                         class="w-36"
                         @click.stop
@@ -7994,6 +8042,7 @@
                 {{ t('admin.settings.features.pelicanShowcase.movedLink') }}
                 <span aria-hidden="true">→</span>
               </router-link>
+              <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.pelicanSelfTests" :user-id="authStore.user?.id" class="ml-2" />
             </p>
           </div>
         </div>
@@ -10014,6 +10063,7 @@ import type {
   DefaultSubscriptionSetting,
   DefaultPlatformQuotasMap,
   OpenAIFastPolicyRule,
+  BetaPolicyRule,
   WeChatConnectMode,
   WebSearchEmulationConfig,
   WebSearchProviderConfig,
@@ -10086,6 +10136,7 @@ import GroupQualityRoutingSettings from "@/components/admin/GroupQualityRoutingS
 import SmartOpsSidebarSettings from "@/components/settings/SmartOpsSidebarSettings.vue";
 import ErrorRequestSettings from '@/components/settings/ErrorRequestSettings.vue';
 import NewFeatureBadge from "@/components/common/NewFeatureBadge.vue";
+import BetaAllowlistPicker from "@/components/admin/settings/BetaAllowlistPicker.vue";
 import GroupSelector from "@/components/common/GroupSelector.vue";
 import { NEW_FEATURE_NOTICES } from "@/constants/newFeatureNotices";
 import { DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS } from "@/constants/smartOpsMenu";
@@ -10312,17 +10363,10 @@ const rectifierForm = reactive({
 
 // Beta Policy 状态
 const betaPolicyLoading = ref(true);
+const betaPolicyLoadFailed = ref(false);
 const betaPolicySaving = ref(false);
 const betaPolicyForm = reactive({
-  rules: [] as Array<{
-    beta_token: string;
-    action: "pass" | "filter" | "block";
-    scope: "all" | "oauth" | "apikey" | "bedrock";
-    error_message?: string;
-    model_whitelist?: string[];
-    fallback_action?: "pass" | "filter" | "block";
-    fallback_error_message?: string;
-  }>,
+  rules: [] as BetaPolicyRule[],
 });
 
 // OpenAI Fast/Flex Policy 状态
@@ -11094,6 +11138,7 @@ const form = reactive<SettingsForm>({
   grok_default_base_url_mode: "cli",
   grok_video_source_url_enabled: false,
   openai_409_omit_encrypted_history_enabled: false,
+  openai_same_user_continuation_enabled: false,
   openai_400_omit_encrypted_history_enabled: false,
   // Identity patch (Claude -> Gemini)
   enable_identity_patch: true,
@@ -12198,6 +12243,22 @@ const claudeSyncedVersionLabel = computed(() => {
   });
 });
 
+// Other tabs can save this form too. Only send a security switch if the
+// operator changed it since the last successful load or save in this view.
+const securitySwitchKeys = [
+  "totp_enabled",
+  "passkey_enabled",
+  "session_binding_enabled",
+  "step_up_enabled",
+] as const;
+const savedSecuritySwitches = new Map<(typeof securitySwitchKeys)[number], boolean>();
+
+function rememberSecuritySwitches() {
+  for (const key of securitySwitchKeys) {
+    savedSecuritySwitches.set(key, form[key]);
+  }
+}
+
 async function loadSettings() {
   loading.value = true;
   loadFailed.value = false;
@@ -12390,6 +12451,8 @@ async function loadSettings() {
         }));
       openaiFastPolicyLoaded.value = true;
     }
+
+    rememberSecuritySwitches();
 
     // Load web search emulation config separately
     await loadWebSearchConfig();
@@ -12711,10 +12774,6 @@ async function saveSettings() {
       promo_code_enabled: form.promo_code_enabled,
       invitation_code_enabled: form.invitation_code_enabled,
       password_reset_enabled: form.password_reset_enabled,
-      totp_enabled: form.totp_enabled,
-      passkey_enabled: form.passkey_enabled,
-      session_binding_enabled: form.session_binding_enabled,
-      step_up_enabled: form.step_up_enabled,
       // 清空数字框时 v-model.number 会得到空串，后端 int 字段解析空串会 400 拒绝整次保存；
       // 空/非法值回退默认 180（与后端 parseAuditLogRetentionDays("") 语义一致，0 仍表示永久保留）。
       audit_log_retention_days: Number.isFinite(form.audit_log_retention_days)
@@ -12888,6 +12947,7 @@ async function saveSettings() {
       grok_default_base_url_mode: form.grok_default_base_url_mode,
       grok_video_source_url_enabled: form.grok_video_source_url_enabled,
       openai_409_omit_encrypted_history_enabled: form.openai_409_omit_encrypted_history_enabled,
+      openai_same_user_continuation_enabled: form.openai_same_user_continuation_enabled,
       openai_400_omit_encrypted_history_enabled: form.openai_400_omit_encrypted_history_enabled,
       enable_identity_patch: form.enable_identity_patch,
       identity_patch_prompt: form.identity_patch_prompt,
@@ -13138,6 +13198,12 @@ async function saveSettings() {
     );
     appendAuthSourceDefaultsToUpdateRequest(payload, authSourceDefaults);
 
+    for (const [key, saved] of savedSecuritySwitches) {
+      if (form[key] !== saved) {
+        payload[key] = form[key];
+      }
+    }
+
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
@@ -13152,6 +13218,7 @@ async function saveSettings() {
       }
     }
     form.smart_ops_hidden_menu_items = [...adminSettingsStore.smartOpsHiddenMenuItems];
+    rememberSecuritySwitches();
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
     }
@@ -13788,9 +13855,11 @@ async function loadBetaPolicySettings() {
   betaPolicyLoading.value = true;
   try {
     const settings = await adminAPI.settings.getBetaPolicySettings();
+    if (!Array.isArray(settings.rules)) throw new Error("Invalid Beta policy");
     betaPolicyForm.rules = settings.rules;
-  } catch (_error: unknown) {
-    // Silent fail - settings will use defaults
+    betaPolicyLoadFailed.value = false;
+  } catch {
+    betaPolicyLoadFailed.value = true;
   } finally {
     betaPolicyLoading.value = false;
   }
@@ -13880,6 +13949,8 @@ async function saveBetaPolicySettings() {
       const hasWhitelist = whitelist && whitelist.length > 0;
       return {
         beta_token: rule.beta_token,
+        allow_account_ids: rule.allow_account_ids ?? [],
+        allow_group_ids: rule.allow_group_ids ?? [],
         action: rule.action,
         scope: rule.scope,
         error_message: rule.error_message,
