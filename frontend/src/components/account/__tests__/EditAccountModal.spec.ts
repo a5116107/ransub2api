@@ -376,6 +376,20 @@ describe('EditAccountModal supply preview', () => {
     await flushPromises()
     return w
   }
+  it('shows model losses only for removed products, not active retained memberships', async () => {
+    const w = await editor()
+    const data = receipt()
+    impactRead.mockResolvedValueOnce({ ...data, products: data.products.map(p => ({ ...p,
+      models: { last: [`model-${p.id}`], reduced: [], partial: false, expires_at: '2026-12-21T10:00:15Z' }
+    })) })
+    w.getComponent(GroupSelectorStub).vm.$emit('update:modelValue', [20, 30]); await flushPromises()
+    await w.get('[data-testid="edit-impact-open"]').trigger('click'); await flushPromises()
+    const panel = w.get('[data-testid="supply-impact"]')
+    expect(panel.text()).toContain('model-10')
+    expect(panel.text()).not.toContain('model-20')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+    w.unmount()
+  })
   it('previews only the removed product, preserving other products, switches and scheduled plans', async () => {
     const w = await editor()
     expect(impactRead).not.toHaveBeenCalled()

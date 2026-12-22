@@ -26,6 +26,11 @@ type sqlExecutor interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+// Borrow a caller-owned SQL transaction; its owner closes the snapshot.
+func entClientForSQLTx(tx *sql.Tx) *dbent.Client {
+	return dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+}
+
 type groupRepository struct {
 	client *dbent.Client
 	sql    sqlExecutor
@@ -342,7 +347,7 @@ func (r *groupRepository) GetByIDLite(ctx context.Context, id int64) (*service.G
 			return nil, err
 		}
 		defer func() { _ = tx.Rollback() }()
-		client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+		client := entClientForSQLTx(tx)
 		m, err = client.Group.Query().Where(group.IDEQ(id)).Only(ctx)
 		if err != nil {
 			return nil, translatePersistenceError(err, service.ErrGroupNotFound, nil)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+	"github.com/stretchr/testify/require"
 )
 
 type supplyOverviewGroups struct {
@@ -236,5 +237,66 @@ func TestSupplyOverviewMembershipDeadlineAndRevision(t *testing.T) {
 	preview.CurrentSupply.ManagementRevision = 2
 	if row := read(); row.ValidUntil == nil || !row.ValidUntil.Equal(expires) {
 		t.Fatalf("membership outlived its evidence: %+v", row)
+	}
+}
+
+func TestSupplyAccountImpactLossByExactModelUse(t *testing.T) {
+	r, group, accounts, capacity := procurementSupplyFixture(t)
+	r.ObserveCurrentSupply(group, accounts, capacity)
+	c := r.CurrentSupply
+	require.Equal(t, "qualified_member", c.Scopes[0].State)
+	first, second := accounts[0].ID, accounts[0].ID+1
+	model := r.Scopes[0].Request.PublicModel
+	p := SupplySwitchProduct{ID: group.ID, Enabled: 2, IfClosed: 1}
+	selected := map[int64]bool{first: true}
+	read := func() *SupplyModelLoss {
+		p.ObserveModelLoss(r, r.State.Revision, group.ProcurementPolicy.Revision, selected, r.ReadCompletedAt)
+		return p.Models
+	}
+	add := func(id int64, name string, tier string, state string) {
+		scope := r.Scopes[0]
+		scope.Request.AccountID = id
+		scope.Request.PublicModel, scope.Request.Scope.Model, scope.Request.Scope.ServiceTier = name, name, tier
+		c.Scopes = append(c.Scopes, ProcurementSupplyScope{ScopeIndex: len(r.Scopes), AccountID: id, State: state})
+		r.Scopes = append(r.Scopes, scope)
+	}
+	tier := r.Scopes[0].Request.Scope.ServiceTier
+	add(first, model, tier, "qualified_member")
+	require.Equal(t, &SupplyModelLoss{Last: []string{model}, Reduced: []string{}, Partial: true, ExpiresAt: c.ExpiresAt}, read(), "same account twice is not an alternative")
+	add(second, model, tier, "qualified_member")
+	require.Equal(t, &SupplyModelLoss{Last: []string{}, Reduced: []string{model}, ExpiresAt: c.ExpiresAt}, read())
+	add(first, model, "other-tier", "qualified_member")
+	add(second, model, "other-tier", "awaiting_membership")
+	add(second, "other-model", tier, "qualified_member")
+	add(first, "other-model", tier, "qualified_member")
+	require.Equal(t, &SupplyModelLoss{Last: []string{model}, Reduced: []string{"other-model"}, ExpiresAt: c.ExpiresAt}, read(), "another tier cannot cover a lost use")
+	selected[second] = true
+	p.IfClosed = 0
+	require.ElementsMatch(t, []string{model, "other-model"}, read().Last)
+	require.Empty(t, p.Models.Reduced)
+	c.Scopes[1].State = "evidence_pending"
+	require.True(t, read().Partial)
+	c.Scopes[1].State = "qualified_member"
+	for _, test := range []struct {
+		name   string
+		change func(*ProcurementSupplyObservation)
+	}{
+		{"product", func(c *ProcurementSupplyObservation) { c.GroupID++ }},
+		{"revision", func(c *ProcurementSupplyObservation) { c.ManagementRevision++ }},
+		{"policy", func(c *ProcurementSupplyObservation) { c.PolicyRevision++ }},
+		{"expired", func(c *ProcurementSupplyObservation) { c.ExpiresAt = r.ReadCompletedAt }},
+		{"clock", func(c *ProcurementSupplyObservation) { c.ReadCompletedAt = c.ReadCompletedAt.Add(time.Second) }},
+		{"missing scope", func(c *ProcurementSupplyObservation) { c.Scopes = c.Scopes[1:] }},
+		{"index", func(c *ProcurementSupplyObservation) { c.Scopes[0].ScopeIndex++ }},
+		{"account", func(c *ProcurementSupplyObservation) { c.Scopes[0].AccountID++ }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			copy := *c
+			copy.Scopes = append([]ProcurementSupplyScope(nil), c.Scopes...)
+			r.CurrentSupply = &copy
+			require.NotNil(t, read())
+			test.change(&copy)
+			require.Nil(t, read())
+		})
 	}
 }

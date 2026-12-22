@@ -435,6 +435,51 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 		require.Equal(t, view.ReadCompletedAt, view.CurrentSupply.ReadCompletedAt)
 		return view
 	}
+	router.GET("/impact", h.SupplyAccountImpact)
+	impact := func() map[int64]map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/impact?ids=%d", accountID), nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		for _, sensitive := range []string{account.GetCredential("api_key"), fp, "scope_index", "source_mapping", "protocol_options", "credentials", "_quality_observed_route"} {
+			require.NotContains(t, w.Body.String(), sensitive)
+		}
+		var response struct {
+			Data struct {
+				Products []map[string]any `json:"products"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		rows := map[int64]map[string]any{}
+		for _, row := range response.Data.Products {
+			rows[int64(row["id"].(float64))] = row
+		}
+		return rows
+	}
+	assertLast := func(row map[string]any) {
+		t.Helper()
+		require.Contains(t, row, "models")
+		models := row["models"].(map[string]any)
+		require.Equal(t, []any{selection.Request.PublicModel}, models["last"])
+		require.Equal(t, []any{}, models["reduced"])
+		require.NotEmpty(t, models["expires_at"])
+	}
+	initial := impact()
+	assertLast(initial[product])
+	assertLast(initial[secondProduct.ID])
+	require.False(t, initial[product]["models"].(map[string]any)["partial"].(bool))
+	t.Run("another enabled account is not qualified by its switch", func(t *testing.T) {
+		var unreviewed int64
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,credentials,extra,schedulable) VALUES('Unreviewed','openai','apikey','{}','{}',true) RETURNING id`).Scan(&unreviewed))
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM accounts WHERE id=$1`, unreviewed) })
+		_, err := db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, unreviewed, product)
+		require.NoError(t, err)
+		row := impact()[product]
+		require.EqualValues(t, 1, row["if_closed"])
+		assertLast(row)
+		require.True(t, row["models"].(map[string]any)["partial"].(bool))
+	})
 	first := read()
 	row := first.CurrentSupply.Scopes[0]
 	require.NotNil(t, first.CurrentSupply.Issues)
@@ -464,6 +509,9 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.Equal(t, before, after)
 	_, err = db.ExecContext(ctx, `DELETE FROM account_groups WHERE account_id=$1 AND group_id=$2`, accountID, product)
 	require.NoError(t, err)
+	remaining := impact()
+	require.NotContains(t, remaining, product)
+	assertLast(remaining[secondProduct.ID])
 	missingPreview := read()
 	missing := missingPreview.CurrentSupply.Scopes[0]
 	require.Equal(t, "awaiting_membership", missing.State, "qualified evidence alone never manufactures membership")
@@ -477,6 +525,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.Equal(t, "qualified_member", manual.State, "manual ownership protects writes, not a second scheduling veto")
 	_, err = db.ExecContext(ctx, `UPDATE accounts SET schedulable=false WHERE id=$1`, accountID)
 	require.NoError(t, err)
+	require.NotContains(t, impact()[product], "models")
 	paused := read()
 	require.NotEqual(t, "qualified_member", paused.CurrentSupply.Scopes[0].State)
 	require.Contains(t, paused.CurrentSupply.Issues, service.ProcurementSupplyIssue{Kind: "account_controls", State: "failed", ScopeIndices: []int{0}})
@@ -484,6 +533,7 @@ func TestProcurementCurrentSupplySavedAuthorityRedisAndAdminHTTP(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "qualified_member", read().CurrentSupply.Scopes[0].State)
 	require.Empty(t, read().CurrentSupply.Issues)
+	assertLast(impact()[product])
 	view, err := repo.PreviewProcurementManagement(ctx, product, nil, service.ProcurementManagementEvidence{ReviewSaved: true, Pricing: channels.ProcurementComponentPrice})
 	require.NoError(t, err)
 	require.Nil(t, view.CurrentSupply, "automatic-maintenance reads do not join volatile capacity")

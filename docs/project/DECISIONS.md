@@ -7956,3 +7956,10 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 扩大回归时 `TestGatewayFinalBillingTargetAndGroup/query` 暴露 `beta=true` 没有适用范围也放行。构造器标准参数通过地址比对不等于同价。利润保护下，自动同步只有基础倍率时最终拦截；首次返回原因与 `TestGatewayFinalAdmissionBeforeNetwork/target` 不同，已复用原缺上游倍率原因，不误标故障。纯手工倍率、无附加查询的旧请求、明确覆盖的声明与人工补录沿用旧路径。最新账号撤价→恢复→撤价，本地真实 HTTP 服务只收到中间 1 次。无迁移；回退先隔离缺证线路。
 - `TestBillingApplicabilityGeminiExactContract` 五个内部断言与后来的原生缓存及答题读取合同相反：同一 Gemini 请求形状共用解析器应识别，旧答题读取仍须拒绝（本文件 7042–7045 行）。保留全部价格正反例，原位改验实际旧读取 scope_unconfirmed、无规则 not_configured、联合与身份 unknown 且无有效期；未改原缓存、质量和网关验收。计价不授权验真。
 - `go test -mod=readonly -tags=unit -p 2` service/repository/handler/admin/domain 专项分别 `ok 48.905s / 6.673s / 1.473s / 0.508s`；`go test -race -tags=unit ./internal/service` Messages、Gemini、最终发出与同源切换专项 `ok 1.733s`，service 与 repository 的 `go vet -mod=readonly -tags=unit` 通过。未调用正式供应商；实际响应价、工具及媒体费用和 WS 账号桥接仍待验证。
+
+## 2026-12-22 — U06 关闭、停用或移组时提示具体的模型损失（本地）
+
+- 原账号影响 HTTP 只返回开关人数，真实双产品用例缺 models，界面 10 个新用例先失败。现在在原有开关、计划和独立移组冲突读取完成后，以同一只读快照和已有管理核对、计价、成员资格核对直接关联产品。复用同一 SQL 事务的 Ent 客户端构造及产品总览的有效性检查，清掉四处重复构造。仅管理员预览显式请求在组核对，不查 Redis、不占槽、不影响自动维护、确认指纹或调度。无表变更、额外请求、日志或后台任务。
+- 同模型同用法按账号去重后分别看移出和保留，任一用法失去最后合格成员就优先提示。缺证、未评估、其他档和未入产品不充当备用；独立性、固定组实际出站与在途会话另验。附加核对共限 2 秒，受阻不隐藏已读的开关和计划；显示期限按数据库时差扣除请求用时。旧响应、重复模型、时间倒退、策略或账号不符均不报安全。普通编辑不套全局关号，只有停用才把保留的产品一起算。回退还原原预览，不撤销关系与计划。
+- `go test -mod=readonly -tags=integration -p 2 ./internal/repository` 隔离 PostgreSQL + Redis 管理 HTTP 两组 `ok 15.747s`，补同组双号、单关少一个/两号都关失去最后一个、强制预算用尽、恢复、人工成员及其他启用未核账号，七组 `ok 38.412s`；原管理、并发、规模、价格及产品扩展回归 `ok 252.515s`。service、handler/admin 专项 `ok 1.594s / 0.883s`，首次 repository 单测筛选无匹配，扩到 GroupRepo/Procurement/Quality 后 `ok 6.412s`。service 专项 race `ok 2.957s`，三包 vet 退出 0。读回不增加原夹具的 3 次本机合成检测。
+- `pnpm exec vitest run` 账号、开关、编辑、性能、供货与翻译等最终 12 文件 561 通过，ESLint 与 typecheck 退出 0。Edge 模拟接口中文 1440/320、英文 390：风险置顶、键盘展开、过期撤下、旧版及刷新恢复，`overflow 0 reads [['42'], ['42'], ['42']] writes [] errors [] external set()`；未访问线上。Vite 已退出，43217 监听为 0。U06 本项为受影响模型预览，不授权供货。U09 临时目录复核 10 个文件共 254418757 字节，清理被宿主拦截，未绕行。

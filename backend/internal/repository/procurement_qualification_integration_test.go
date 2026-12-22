@@ -125,7 +125,7 @@ func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*
 	pricing := service.NewPricingService(&config.Config{Pricing: config.PricingConfig{DataDir: dir, UpdateIntervalHours: 24}}, nil)
 	require.NoError(t, pricing.Initialize())
 	t.Cleanup(pricing.Stop)
-	channelService := service.NewChannelService(repo, nil, nil, pricing, nil)
+	channelService := service.NewChannelService(repo, NewGroupRepository(integrationEntClient, integrationDB), nil, pricing, nil)
 	command := &service.ProcurementPreviewCommand{ProductGroupID: &product.ID, EvaluateCandidate: true, SourceMapping: &service.ProcurementSourceObservationSelection{ID: mapping.ID, Revision: mapping.Revision, GroupRevision: mapping.SourceGroupRevision, SiteRevision: mapping.SiteRevision}, Requests: []service.ProfitPreviewRequestScope{{AccountID: plan.AccountID, PublicModel: scope.Model, Scope: scope}}}
 	var cacheResultID int64
 	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT max(id) FROM scheduled_test_results WHERE plan_id=$1`, cachePlan.ID).Scan(&cacheResultID))
@@ -174,6 +174,36 @@ func TestProcurementApprovedSourceDiscoveryLifecycle(t *testing.T) {
 	state = tick()
 	require.Equal(t, 2, state.CurrentOwned)
 	require.Equal(t, 1, state.LastRun.Added)
+	t.Run("switch preview compares the whole batch against the same saved uses", func(t *testing.T) {
+		firstID := command.Requests[0].AccountID
+		single, err := channels.SupplyAccountImpact(ctx, []int64{firstID})
+		require.NoError(t, err)
+		require.Len(t, single.Products, 1)
+		require.NotNil(t, single.Products[0].Models)
+		require.Equal(t, []string{command.Requests[0].PublicModel}, single.Products[0].Models.Reduced)
+		require.Empty(t, single.Products[0].Models.Last)
+		both, err := channels.SupplyAccountImpact(ctx, []int64{secondID, firstID})
+		require.NoError(t, err)
+		require.Len(t, both.Products, 1)
+		require.NotNil(t, both.Products[0].Models)
+		require.Equal(t, []string{command.Requests[0].PublicModel}, both.Products[0].Models.Last)
+		require.Empty(t, both.Products[0].Models.Reduced)
+		require.False(t, both.Products[0].Models.Partial)
+		groups := newGroupRepositoryWithSQL(integrationEntClient, db)
+		stalled := false
+		limited, err := groups.ReadSupplyAccountImpact(ctx, []int64{firstID}, func(budget context.Context, in service.ProcurementComponentPriceInput) *service.ProcurementComponentPricePreview {
+			stalled = true
+			<-budget.Done()
+			return channels.ProcurementComponentPrice(budget, in)
+		})
+		require.True(t, stalled)
+		require.NoError(t, err)
+		require.Equal(t, single.Switches, limited.Switches)
+		require.Equal(t, single.Timers, limited.Timers)
+		require.Len(t, limited.Products, 1)
+		require.Nil(t, limited.Products[0].Models)
+		require.Equal(t, 1, limited.Products[0].IfClosed)
+	})
 	// The same approved supply may serve two products, each with its own
 	// price boundaries and ownership. One product's rejection cannot steal
 	// or suspend the other product's links.

@@ -9,8 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	dbaccountgroup "github.com/Wei-Shaw/sub2api/ent/accountgroup"
@@ -78,7 +76,7 @@ func (r *channelRepository) PreviewProcurementProductImpact(ctx context.Context,
 }
 
 func loadProcurementProductReview(ctx context.Context, tx *sql.Tx, groupID int64) (*service.Group, []service.Account, *service.ProcurementManagementReview, error) {
-	client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+	client := entClientForSQLTx(tx)
 	entity, err := client.Group.Query().Where(dbgroup.IDEQ(groupID), dbgroup.DeletedAtIsNil()).Only(ctx)
 	if dbent.IsNotFound(err) {
 		return nil, nil, nil, service.ErrGroupNotFound

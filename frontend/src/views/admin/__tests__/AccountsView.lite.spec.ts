@@ -247,6 +247,43 @@ describe('admin AccountsView lite account list', () => {
     expect(updateAccount).not.toHaveBeenCalled()
     w.unmount()
   })
+  it('surfaces lost model coverage ahead of account counts, then withdraws it without polling', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const base = impact()
+      const models = { last: ['lost-model'], reduced: ['reduced-model'], partial: true, expires_at: '2026-12-21T08:00:05Z' }
+      const product = { ...base.products[0]!, enabled: 3, if_closed: 2, if_opened: 3 }
+      readImpact.mockResolvedValueOnce({ ...base, products: [product, { ...product, id: 8, name: 'At risk', models }] })
+      const { w } = await locate()
+      const panel = w.get('[data-testid="supply-impact"]')
+      expect(panel.get('li').text()).toContain('At risk')
+      expect(panel.text()).toContain('accountLink.modelLast')
+      expect(panel.text()).toContain('lost-model')
+      expect(panel.text()).toContain('reduced-model')
+      expect(panel.text()).toContain('accountLink.modelPending')
+      expect(panel.text()).not.toContain('accountLink.lastEnabled')
+      await vi.advanceTimersByTimeAsync(5001)
+      expect(panel.text()).not.toMatch(/lost-model|reduced-model|modelLast/)
+      expect(panel.text()).toContain('Economy')
+      expect(readImpact).toHaveBeenCalledTimes(1)
+      w.unmount()
+    } finally { vi.useRealTimers() }
+  })
+  it.each([
+    undefined, null, { last: ['alpha'], reduced: ['alpha'] }, { last: ['alpha', 'alpha'] },
+    { last: ['alpha'], expires_at: '2026-12-21T08:00:00Z' }, { last: ['alpha'], partial: 'false' },
+    { last: [], reduced: ['alpha'] }, { last: [42] }
+  ])('keeps counts and withholds old or contradictory model evidence %#', async patch => {
+    const base = impact()
+    const models = patch && { reduced: [], partial: false, expires_at: '2026-12-21T08:00:12Z', ...patch }
+    readImpact.mockResolvedValueOnce({ ...base, products: [{ ...base.products[0], models }] })
+    const { w } = await locate()
+    const panel = w.get('[data-testid="supply-impact"]')
+    expect(panel.text()).toContain('accountLink.lastEnabled')
+    expect(panel.text()).toContain('accountLink.modelPending')
+    expect(panel.text()).not.toMatch(/alpha|modelLast|modelReduced/)
+    w.unmount()
+  })
   it('separates directly linked products from raw groups, links to the exact plan and never restores on read', async () => {
     const { w } = await locate()
     expect(readImpact).toHaveBeenCalledWith([42], expect.any(AbortSignal))

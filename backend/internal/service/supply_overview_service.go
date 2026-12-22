@@ -93,16 +93,12 @@ func (s *ChannelService) SupplyOverview(ctx context.Context, capacity UpstreamKe
 		if preview == nil || p.Policy == nil {
 			continue
 		}
-		c := preview.CurrentSupply
-		if c == nil || c.Version != 1 || c.State != "observed" || c.Dispatchable || c.GroupID != p.ID || c.ManagementRevision != p.ManagementRevision || c.PolicyRevision != p.Policy.Revision || c.ReadCompletedAt.IsZero() || c.ReadCompletedAt.After(out.ObservedAt) || !c.ExpiresAt.After(out.ObservedAt) || len(c.Scopes) == 0 || len(c.Scopes) != len(preview.Scopes) || c.Issues == nil {
+		c := preview.reviewedSupply(p.ID, p.ManagementRevision, p.Policy.Revision, out.ObservedAt)
+		if c == nil {
 			continue
 		}
 		review := &SupplyProductReview{Scopes: len(c.Scopes), ExpiresAt: c.ExpiresAt, Issues: c.Issues}
-		for index, scope := range c.Scopes {
-			if scope.ScopeIndex != index || scope.AccountID != preview.Scopes[index].Request.AccountID {
-				review = nil
-				break
-			}
+		for _, scope := range c.Scopes {
 			if scope.State == "qualified_member" {
 				review.Qualified++
 			}
@@ -130,7 +126,7 @@ func ValidSupplySelection(ids []int64) bool {
 }
 
 type supplyAccountImpactReader interface {
-	ReadSupplyAccountImpact(context.Context, []int64) (*SupplyAccountImpact, error)
+	ReadSupplyAccountImpact(context.Context, []int64, ProcurementComponentPriceEvaluator) (*SupplyAccountImpact, error)
 }
 
 func (s *ChannelService) SupplyAccountImpact(ctx context.Context, ids []int64) (*SupplyAccountImpact, error) {
@@ -147,7 +143,7 @@ func (s *ChannelService) SupplyAccountImpact(ctx context.Context, ids []int64) (
 	if !ok || ctx.Err() != nil {
 		return nil, ErrProcurementManagementUnavailable
 	}
-	out, err := reader.ReadSupplyAccountImpact(ctx, ids)
+	out, err := reader.ReadSupplyAccountImpact(ctx, ids, s.ProcurementComponentPrice)
 	if errors.Is(err, ErrAccountNotFound) {
 		return nil, ErrAccountNotFound
 	}

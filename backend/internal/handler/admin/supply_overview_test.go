@@ -68,7 +68,7 @@ func TestSupplyOverviewHTTPReadAndPermissions(t *testing.T) {
 	}
 }
 
-func (r supplyOverviewGroupReader) ReadSupplyAccountImpact(_ context.Context, ids []int64) (*service.SupplyAccountImpact, error) {
+func (r supplyOverviewGroupReader) ReadSupplyAccountImpact(_ context.Context, ids []int64, _ service.ProcurementComponentPriceEvaluator) (*service.SupplyAccountImpact, error) {
 	return &service.SupplyAccountImpact{AccountIDs: ids}, r.err
 }
 

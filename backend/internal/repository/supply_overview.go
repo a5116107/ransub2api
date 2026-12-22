@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -389,16 +390,20 @@ func loadSupplyPlans(ctx context.Context, db sqlQueryer, bindings map[int64]map[
 
 // ReadSupplyAccountImpact reads only direct product memberships. A procurement
 // source may be shared by many products but is not a current assignment.
-func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int64) (*service.SupplyAccountImpact, error) {
+func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int64, pricing service.ProcurementComponentPriceEvaluator) (*service.SupplyAccountImpact, error) {
 	if _, scoped := service.ObserverGroupIDs(ctx); scoped || adminaccess.RestrictedFromContext(ctx) != nil {
 		return nil, service.ErrObserverScope
 	}
-	tx, err := r.client.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	db, ok := r.sql.(*sql.DB)
+	if !ok || db == nil {
+		return nil, service.ErrProcurementManagementUnavailable
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	client := tx.Client()
+	client := entClientForSQLTx(tx)
 	out := &service.SupplyAccountImpact{AccountIDs: ids, Products: []service.SupplySwitchProduct{}, Timers: []service.SupplyPendingTimer{}, Conflicts: []service.SupplyMembershipConflict{}}
 	// Return the individual switch even for a paused or unassigned account.
 	// Preserve selection order and reject the entire read if a target vanished.
@@ -445,7 +450,9 @@ func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int
  SELECT p.id,p.name,count(*) FILTER (WHERE a.id=ANY($2)),
         count(*) FILTER (WHERE a.status='active' AND a.schedulable) AS enabled,
         count(*) FILTER (WHERE a.status='active' AND a.schedulable AND NOT (a.id=ANY($2))) AS after_close,
-        count(*) FILTER (WHERE a.status='active' AND (a.schedulable OR a.id=ANY($2)))
+        count(*) FILTER (WHERE a.status='active' AND (a.schedulable OR a.id=ANY($2))),
+        COALESCE(max(p.procurement_management->>'revision') FILTER (WHERE p.procurement_management ? 'scopes'),''),
+        COALESCE(max(p.procurement_policy->>'revision'),'')
  FROM products p JOIN account_groups ag ON p.id=ag.group_id JOIN accounts a ON a.id=ag.account_id
  WHERE a.deleted_at IS NULL AND p.id IN (SELECT group_id FROM account_groups WHERE account_id=ANY($2))
  GROUP BY p.id,p.name ORDER BY after_close,enabled DESC,p.id`, multi, pq.Array(ids))
@@ -453,10 +460,23 @@ func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	type reviewTarget struct {
+		index              int
+		management, policy int64
+	}
+	var targets []reviewTarget
 	for rows.Next() {
+		var management, policy string
 		var p service.SupplySwitchProduct
-		if err := rows.Scan(&p.ID, &p.Name, &p.Selected, &p.Enabled, &p.IfClosed, &p.IfOpened); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Selected, &p.Enabled, &p.IfClosed, &p.IfOpened, &management, &policy); err != nil {
 			return nil, err
+		}
+		if p.Enabled > p.IfClosed && management != "" && policy != "" {
+			m, mErr := strconv.ParseInt(management, 10, 64)
+			v, vErr := strconv.ParseInt(policy, 10, 64)
+			if mErr == nil && vErr == nil && m > 0 && v > 0 {
+				targets = append(targets, reviewTarget{len(out.Products), m, v})
+			}
 		}
 		out.Products = append(out.Products, p)
 	}
@@ -468,6 +488,40 @@ func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int
 	}
 	if err := loadSupplyMembershipConflicts(ctx, client, out); err != nil {
 		return nil, err
+	}
+	// The optional evidence review is last: a canceled PostgreSQL query may
+	// abort this read-only transaction. In that case retain the completed
+	// switch/timer snapshot, but never publish the interrupted model result.
+	if len(targets) > 0 {
+		budget, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		selected := make(map[int64]bool, len(ids))
+		for _, id := range ids {
+			selected[id] = true
+		}
+		options := service.ProcurementManagementEvidence{ReviewSaved: true, ObserveMembers: true, Pricing: pricing}
+		for _, target := range targets {
+			if budget.Err() != nil {
+				break
+			}
+			p := &out.Products[target.index]
+			view, err := buildProcurementManagementPreview(budget, tx, p.ID, nil, out.ObservedAt, options)
+			if err == nil && view != nil && budget.Err() == nil {
+				p.ObserveModelLoss(view, target.management, target.policy, selected, view.ReadCompletedAt)
+			}
+		}
+		var completed time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&completed); err != nil || completed.Before(out.ObservedAt) {
+			for i := range out.Products {
+				out.Products[i].Models = nil
+			}
+			return out, ctx.Err()
+		}
+		for i, p := range out.Products {
+			if p.Models != nil && !p.Models.ExpiresAt.After(completed) {
+				out.Products[i].Models = nil
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

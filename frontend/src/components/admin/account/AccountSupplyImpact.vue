@@ -36,6 +36,14 @@
           </div>
           <p v-else-if="!performanceOnly && p.if_closed === 0" class="font-medium text-amber-800 dark:text-amber-300">{{ t(`${key}.${p.enabled ? 'lastEnabled' : 'alreadyEmpty'}`) }}</p>
           <p v-if="!performanceOnly && !edit" class="tabular-nums">{{ t(`${key}.counts`, { now: p.enabled, off: p.if_closed, on: p.if_opened }) }}</p>
+          <div v-for="loss in p.losses" :key="loss.label" class="mt-1 text-amber-800 dark:text-amber-300">
+            <strong>{{ t(`${key}.${loss.label}`) }}</strong> {{ loss.names.slice(0, 2).join(' · ') }}
+            <details v-if="loss.names.length > 2">
+              <summary class="cursor-pointer text-xs">{{ t(`${key}.modelMore`, { count: loss.names.length - 2 }) }}</summary>
+              {{ loss.names.slice(2).join(' · ') }}
+            </details>
+          </div>
+          <span v-if="p.pending" class="text-xs text-gray-600 dark:text-gray-300">{{ t(`${key}.modelPending`) }}</span>
         </li>
       </ul>
       <p v-if="!performanceOnly && result.products.length" class="text-xs text-gray-600 dark:text-gray-300">{{ t(`${key}.impactNote`) }}</p>
@@ -73,7 +81,7 @@ import { getSupplyAccountImpact, supplyImpactLimit as limit, type SupplyAccountI
 import { UPSTREAM_WORKBENCH_PATH, focusAccountLink, useAccountJourney } from '@/router/upstreamWorkbench'
 import { formatDateTime } from '@/utils/format'
 import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
-import { validAccountImpact } from '@/utils/supplyOverview'
+import { modelLossLifetime, validAccountImpact } from '@/utils/supplyOverview'
 
 const props = defineProps<{
   accountIds: number[]; inline?: boolean; performanceOnly?: boolean
@@ -92,6 +100,20 @@ const editStale = computed(() => {
   return !groups || data.switches?.[0]?.active !== edit.wasActive || groups.length !== edit.original.length ||
     groups.some(id => !edit.original.includes(id))
 })
+const currentModels = shallowRef(new Set<number>())
+let expiry: ReturnType<typeof setTimeout> | undefined
+// Translate the database lifetime to elapsed time. Include request time and
+// don't extend it when the browser clock lags behind the database.
+function expireModels(data: SupplyAccountImpact, start: number, wall: number) {
+  const deadlines = data.products.map(p => ({ id: p.id, ttl: modelLossLifetime(p, data.observed_at) }))
+  function update() {
+    const elapsed = Math.max(performance.now() - start, Date.now() - wall)
+    const live = deadlines.filter(d => d.ttl > elapsed)
+    currentModels.value = new Set(live.map(d => d.id))
+    if (live.length) expiry = setTimeout(update, Math.ceil(Math.min(...live.map(d => d.ttl)) - elapsed))
+  }
+  update()
+}
 const products = computed(() => {
   const edit = props.edit, data = result.value
   if (!data || editStale.value) return []
@@ -99,10 +121,16 @@ const products = computed(() => {
   const rows = data.products.map(product => {
     const removed = !!edit && !kept.has(product.id)
     const after = product.if_closed + Number(!removed && !!edit?.active && !!data.switches?.[0]?.schedulable)
-    return { ...product, removed, after, losesLast: product.enabled > 0 && !after }
+    const closing = !props.performanceOnly && after < product.enabled
+    const models = closing && currentModels.value.has(product.id) ? product.models : undefined
+    const losses = models ? [
+      { label: 'modelLast', names: models.last }, { label: 'modelReduced', names: models.reduced }
+    ].filter(loss => loss.names.length) : []
+    const losesLast = product.enabled > 0 && !after
+    const priority = models?.last.length ? 3 : losesLast ? 2 : models ? 1 : 0
+    return { ...product, removed, after, losesLast, priority, losses, pending: closing && (!models || models.partial) }
   })
-  // A retained product must not hide a last-account warning below the fold.
-  return edit ? rows.sort((a, b) => Number(b.losesLast) - Number(a.losesLast) || Number(b.removed) - Number(a.removed)) : rows
+  return rows.sort((a, b) => b.priority - a.priority || Number(b.removed) - Number(a.removed))
 })
 const restrictions = computed(() => (result.value?.switches ?? []).map(a => {
   const labels = (a.holds ?? []).map(h => t(`${key}.holds.${h}`))
@@ -115,6 +143,8 @@ let request: AbortController | undefined
 async function load() {
   const origin = props.inline && !request ? journey.position() : null
   request?.abort()
+  clearTimeout(expiry)
+  currentModels.value = new Set()
   result.value = null
   loading.value = false
   const ids = [...props.accountIds]
@@ -122,8 +152,10 @@ async function load() {
   const signal = (request = new AbortController()).signal
   loading.value = true
   try {
+    const start = performance.now(), wall = Date.now()
     const data = await getSupplyAccountImpact(ids, signal)
     if (signal.aborted || !validAccountImpact(data, ids) || (props.performanceOnly && !data.switches)) return
+    if (!props.performanceOnly) expireModels(data, start, wall)
     result.value = data
     if (props.inline && data.switches?.[0]) emit('switchRead', data.switches[0].schedulable)
   } catch {
@@ -138,5 +170,5 @@ async function load() {
   }
 }
 watch(() => props.accountIds.join(','), load, { immediate: true })
-onBeforeUnmount(() => request?.abort())
+onBeforeUnmount(() => { request?.abort(); clearTimeout(expiry) })
 </script>

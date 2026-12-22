@@ -287,8 +287,8 @@ func (r *SupplyProductRisks) Evaluate(input ProfitPreviewGroupInput, plans map[i
 	}
 }
 
-// SupplyAccountImpact is a read-only comparison of account switches. It does
-// not claim eligibility, capacity, model coverage or independent fallback.
+// SupplyAccountImpact compares switches and losses within saved model reviews.
+// Neither is a promise of capacity, independent fallback or dispatch.
 type SupplyAccountImpact struct {
 	// Single-account membership snapshot only. Omitted for a batch; an
 	// explicit empty array means unassigned, not an older server.
@@ -310,12 +310,101 @@ type SupplyAccountSwitch struct {
 }
 
 type SupplySwitchProduct struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Selected int    `json:"selected"`
-	Enabled  int    `json:"enabled"`
-	IfClosed int    `json:"if_closed"`
-	IfOpened int    `json:"if_opened"`
+	ID       int64            `json:"id"`
+	Name     string           `json:"name"`
+	Selected int              `json:"selected"`
+	Enabled  int              `json:"enabled"`
+	IfClosed int              `json:"if_closed"`
+	IfOpened int              `json:"if_opened"`
+	Models   *SupplyModelLoss `json:"models,omitempty"`
+}
+
+// The only public detail is the model name. A single lost use of a model
+// takes precedence over a different use that retains another qualified member.
+type SupplyModelLoss struct {
+	Last      []string  `json:"last"`
+	Reduced   []string  `json:"reduced"`
+	Partial   bool      `json:"partial"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (r *ProcurementManagementPreview) reviewedSupply(id, management, policy int64, at time.Time) *ProcurementSupplyObservation {
+	if r == nil || r.State == nil || r.State.GroupID != id || r.State.Revision != management {
+		return nil
+	}
+	c := r.CurrentSupply
+	if c == nil || c.Version != 1 || c.State != "observed" || c.Dispatchable || c.GroupID != id ||
+		c.ManagementRevision != management || c.PolicyRevision != policy || c.ReadCompletedAt.IsZero() ||
+		c.ReadCompletedAt.After(at) || !c.ExpiresAt.After(at) || len(c.Scopes) == 0 || len(c.Scopes) != len(r.Scopes) || c.Issues == nil {
+		return nil
+	}
+	for i, row := range c.Scopes {
+		if row.ScopeIndex != i || row.AccountID != r.Scopes[i].Request.AccountID {
+			return nil
+		}
+	}
+	return c
+}
+
+// Compare each exact saved use within this product. Presence (not a sum)
+// prevents duplicate rows or shared accounts from multiplying alternatives.
+func (p *SupplySwitchProduct) ObserveModelLoss(r *ProcurementManagementPreview, management, policy int64, selected map[int64]bool, at time.Time) {
+	p.Models = nil
+	c := r.reviewedSupply(p.ID, management, policy, at)
+	if c == nil || p.Enabled <= p.IfClosed {
+		return
+	}
+	type coverage struct{ selected, retained bool }
+	uses := map[AvailabilityRequestScope]coverage{}
+	members := map[int64]bool{}
+	loss := &SupplyModelLoss{Last: []string{}, Reduced: []string{}, ExpiresAt: c.ExpiresAt}
+	for i, row := range c.Scopes {
+		if row.State != "qualified_member" {
+			if row.State != "evidence_failed" && row.State != "awaiting_membership" {
+				loss.Partial = true
+			}
+			continue
+		}
+		req := r.Scopes[i].Request
+		// The current qualification contract covers exact native models only.
+		if req.PublicModel == "" || req.Scope.Model != req.PublicModel || req.AccountID <= 0 {
+			return
+		}
+		members[req.AccountID] = true
+		use := uses[req.Scope]
+		if selected[req.AccountID] {
+			use.selected = true
+		} else {
+			use.retained = true
+		}
+		uses[req.Scope] = use
+	}
+	removed := 0
+	for id := range members {
+		if selected[id] {
+			removed++
+		}
+	}
+	if removed == 0 || removed > p.Enabled-p.IfClosed || len(members)-removed > p.IfClosed {
+		return
+	}
+	loss.Partial = loss.Partial || len(members) < p.Enabled
+	last := map[string]bool{}
+	for scope, use := range uses {
+		if use.selected {
+			last[scope.Model] = last[scope.Model] || !use.retained
+		}
+	}
+	for model, lost := range last {
+		if lost {
+			loss.Last = append(loss.Last, model)
+		} else {
+			loss.Reduced = append(loss.Reduced, model)
+		}
+	}
+	sort.Strings(loss.Last)
+	sort.Strings(loss.Reduced)
+	p.Models = loss
 }
 
 type SupplyPendingTimer struct {

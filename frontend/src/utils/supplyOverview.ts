@@ -144,3 +144,16 @@ export function validAccountImpact(value: SupplyAccountImpact, ids: number[]) {
   }
   return true
 }
+
+// Model losses are optional. A stale or malformed section must not hide the
+// switch and timer snapshot needed for readback after a partial batch.
+export function modelLossLifetime(product: SupplyAccountImpact['products'][number], observed: string) {
+  const m = product.models
+  if (!m || !date(m.expires_at) || typeof m.partial !== 'boolean' || !Array.isArray(m.last) || !Array.isArray(m.reduced) ||
+    product.enabled <= product.if_closed || (!product.if_closed && m.reduced.length)) return 0
+  const names = [...m.last, ...m.reduced]
+  const lifetime = Date.parse(m.expires_at) - Date.parse(observed)
+  return names.length && names.length <= 1000 && new Set(names).size === names.length &&
+    names.every(name => typeof name === 'string' && name && name === name.trim()) &&
+    lifetime > 0 && lifetime <= 30000 ? lifetime : 0
+}

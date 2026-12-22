@@ -10,9 +10,6 @@ import (
 	"math"
 	"time"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	dbgroup "github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -173,7 +170,7 @@ func previewProcurementClassificationInTx(ctx context.Context, tx *sql.Tx, comma
 	}
 	// Reuse the original Account projection and group/proxy mapper in this
 	// exact SQL snapshot; no second credential-bearing inventory is persisted.
-	client := dbent.NewClient(dbent.Driver(entsql.NewDriver(dialect.Postgres, entsql.Conn{ExecQuerier: tx})))
+	client := entClientForSQLTx(tx)
 	var product *service.Group
 	var draftPreview *service.ProcurementPolicyDraftPreview
 	if command.ProductGroupID != nil {
