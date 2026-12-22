@@ -2,15 +2,11 @@
 
 ## 1. 范围与基线
 
-目标为 ranxi2001/sub2api 的 production，基线 `77455cf755fa0f119367b911704f11df88e7917e`。
-本功能在隔离工作树实现，提前发布 [Draft PR #602](https://github.com/ranxi2001/sub2api/pull/602)。
-只增加账号连接测试的可观察时间和 UI，不改变 hi/prompt、凭据选择、请求次数、计费或普通路由。
-保留基线已合并的 API-key/OAuth 管理边界修复，无 migration、配置开关或生产数据要求。
+账号管理的显式测试只展示真实可观察的时间和结果，不改变模型请求、凭据选择、请求次数、计费或普通路由。测试连接可能触发原有的错误态恢复，不是纯只读预览；查看回执不再发测试请求。
 
 ## 2. 真实调用链与采集边界
 
-两处真实入口 `components/account/AccountTestModal.vue` 和
-`components/admin/account/AccountTestModal.vue` 均 POST `/api/v1/admin/accounts/:id/test`，
+账号列表实际挂载 `components/admin/account/AccountTestModal.vue`；组件库导出的 `components/account/AccountTestModal.vue` 有不同的专用模式。两者均 POST `/api/v1/admin/accounts/:id/test`，
 经过 `admin.AccountHandler.Test` → `AccountTestService.TestAccountConnection` → 实际平台分支。
 handler 在解析参数前保存开始时间，service 建立独立 requesttiming collector；后台直接调用从 service 入口开始。
 service 退出时先完成平台函数的 body close 和共用 keepalive 清理，再生成最终计时；不含 handler 后续限流恢复。
@@ -70,6 +66,10 @@ keepalive 停止并等待协程退出后才发最终事件。上游 body 仍由�
 支持英文/中文；小屏单列，长时区及说明可换行。
 旧客户端忽略未知 timing 事件即可继续消费。无持久化或 DTO 数据库字段，不需要迁移或重新计费。
 
+**账号测试回执与操作入口（U07/U18）。** 同一读取器处理已经存在的 `upstream_response`，仅展示服务端实际提供的 100–599 整数状态。只收原诊断限定的短标识，拒绝嵌套内容、原始头和正文。摘要先显示测试结果，再列最近一次上游响应；模型、请求编号、错误码留在折叠项，窄屏分行。两处使用同一套请求取消、输出和结果逻辑，各自保留请求头、模式、媒体和通知差异。只接收首个业务终态，允许其后的最终计时；测试进行中重复点击不再发请求。多次响应只看最后一次，不能据此证明模型真实、整轮成功、利润、计费或供货。失败、断流保留已收到的响应；重试、换号清空，迟到事件不覆盖新结果。后台计时与原有测试模式不变。
+
+两处共用模型列表加载、优先级、授权提示和错误重试。只允许当前打开的账号更新选择；关闭或切换时清空旧选择，旧请求不改新账号的模型、模式或提示。模型列表重试只重读列表。管理弹窗的图片和音频测试不能同时使用，复用一份本地文件选择。换账号、切换模式、重新选择、取消、超限或关闭均撤下旧内容，读取未完成不发送。凭证运营入口服从站点设置，隐藏不取消失败解释与重试；不把账号或凭据放进链接。验证已打开/重新打开、异步换号、待授权、旧服务端与两处原协议的回归。无新依赖、日志、表、存储、后台任务或额外上游调用；回退前端即可。
+
 ## 6. 安全与范围审查
 
 公开 DTO 是固定字段白名单：时间戳、范围/时长、片段数、模式、结果、稳定原因码。
@@ -78,28 +78,15 @@ keepalive 停止并等待协程退出后才发最终事件。上游 body 仍由�
 远端 fixture 的 adapter 只把虚构请求转向进程内 httptest HTTP，仍使用真实 repository transport；浏览器只重放这些 synthetic SSE。
 截图/raw artifact 不提交到源码。未使用付费/生产账号，无 merge/release/deploy。
 
-## 7. 回归与远端验收方法
+## 7. 本地隔离回归
 
-本机仅文件阅读、编辑、gofmt、git diff --check 和 git/GitHub 操作；绝不执行 Go build/test/run/generate、Docker 或前端动态命令。
-所有动态验证位于 `.github/workflows/account-connection-timing.yml`，checkout 并断言精确 PR head SHA。
+在 `backend` 运行 `go test -race -tags=unit ./internal/integration/accountconnectiontiming -run '^TestAccountConnectionTiming' -count=1`，设置 `ACCOUNT_TIMING_FIXTURES_DIR` 为本次专用的空目录。把同一路径交给 `frontend` 的 `pnpm exec vitest run AccountConnectionTiming AccountTestModal localeKeyCompleteness`。无夹具时跳过的事件测试不算通过。只使用本机模拟响应，不访问生产或收费模型。
 
-- 先写生命周期回归，再实现；remote 在独立 baseline archive 中运行同一测试，要求是实际断言失败的 RED，不能以编译失败冒充 RED，不回滚交付 checkout。
-- 前端同一真实组件事件序列回归在独立 baseline archive 验证 RED；GREEN 使用当前 head。
 - `go test -race -tags=unit ./internal/service ./internal/handler/admin ./internal/integration/accountconnectiontiming -run ...`：真实 packages 编译与 synthetic 用例，保留 API-key/OAuth 管理边界回归，并运行既有账号、图片、compact、BPS、Grok 等定向回归。
 - `go test -race ./internal/pkg/requesttiming`：全部 collector 测试；可控 clock 验证具体毫秒、首事件不覆盖、范围、分段累计和头时间不被正文准备覆盖。
 - `go test ./internal/service ./internal/handler/admin -run '^$'`：无 unit tag 的普通 packages 编译；不使用 file-list 伪装集成。
 - 真实 admin handler → service → repository HTTP transport → synthetic SSE：通道门控制 headers/content/terminal，无窄 sleep 范围断言；API-key/OAuth Responses、Chat、HTTP 拒绝、EOF、metadata-only、非流；可控取消/超时与真实客户端断开；同一服务实例的并发请求隔离。
 - handler 捕获的 `.sse` artifact 由两处真实 Vue modal 通过 fetch/reader 消费，覆盖中英、旧协议、缺终态和取消清理；不是仅 mock timing 字段。另跑类型、定向 lint、locale 完整性。
-- 远端 Chromium 挂载两处实际组件，重放同一个 handler artifact，验证英文/中文、Asia/Seoul UTC+09:00、默认折叠、390px 无水平溢出，并保存截图与 verification.json。
+- 使用 Chromium 内核浏览器挂载两处实际组件，重放同一份本地响应，核对中英、Asia/Seoul UTC+09:00、默认折叠、键盘重试与展开，并检查 320/390px 长编号不挤压标题或造成水平溢出。
 
-验证状态以 PR 中当前 exact head 的 run/job 链接、已读取的 raw 和 artifact 为准，本文不把待运行项写成通过。
-没有进行真实厂商/生产联调；委托路径只展示实际可观察的阶段。浏览器证据来自隔离 Vite harness，而非生产部署。
-
-## 8. Agent 披露与交付
-
-Hermes 协调模型 gpt-6.1-sol；推理强度不适用（工具未提供）。
-Codex 是唯一实现者，未派生子 Agent。Hermes 另有独立验收子 agent，模型 gpt-6.1-sol，推理强度未知（runtime 未提供），参与独立静态与远端 raw 验收。
-本次 Codex session `01a18d6e-f0f1-72c1-8e3e-84c145366772` 的
-turn_context.model=`gpt-6.1-sol`、effort=`xhigh` 已从本机 session 元数据核实，cwd 匹配隔离工作树；不公开原始 session。
-分支允许且已执行 commit/push/create Draft；PR 保持 Draft，不 merge、不 release、不 deploy。
-完整 8 节 PR 正文持续更新实际结果、失败修复、未覆盖项及当前 exact head 证据。
+隔离浏览器场景参考 `.github/scripts/account-connection-timing-browser.mjs`。界面夹具、截图和临时输出不进源码；发布、线上加载与真实上游联调另验。

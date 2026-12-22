@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
+import { smartToolVisibility } from '@/utils/smartOpsSidebar'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountModal from '../AccountTestModal.vue'
 import AdminModal from '../../admin/account/AccountTestModal.vue'
@@ -29,10 +30,11 @@ function responseStream(text: string) {
   return { response: { ok: true, body: { getReader: () => reader } }, reader }
 }
 
-function mountModal(component: typeof AccountModal, locale = 'en') {
+function mountModal(component: typeof AccountModal, locale = 'en', hideOps = false) {
   return mount(component, {
     props: { show: false, account: { id: 42, name: 'Synthetic', platform: 'openai', type: 'apikey', credentials: {}, extra: {} } as any },
     global: {
+      provide: { [smartToolVisibility]: (path: string) => !hideOps || path !== '/admin/token-guard-v2' },
       plugins: [createI18n({ legacy: false, locale, messages: { en, zh } })],
       stubs: { BaseDialog: { template: '<div><slot/><slot name="footer"/></div>' }, Select: true, TextArea: true, Icon: true }
     }
@@ -56,6 +58,112 @@ for (const [name, component] of [['account', AccountModal], ['admin', AdminModal
       expect(wrapper.text()).toContain('Timing was not supplied')
       expect(reader.releaseLock).toHaveBeenCalledOnce()
       expect(wrapper.find('details[open]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it.each(['zh', 'en'])('keeps only the last response separate from terminal failure (%s)', async locale => {
+      const { response } = responseStream([
+        { type: 'test_start', model: 'alias' },
+        { type: 'upstream_response', upstream_status: 503, request_id: 'earlier' },
+        { type: 'upstream_response', upstream_status: 200, upstream_model: 'actual', request_id: 'final-42', upstream_error_code: { text: 'private' } },
+        { type: 'error', error: 'stream broke' },
+        { type: 'upstream_response', upstream_status: 204, request_id: 'late' },
+        { type: 'test_complete', success: true },
+      ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''))
+      const send = vi.fn().mockResolvedValue(response)
+      vi.stubGlobal('fetch', send)
+      const wrapper = mountModal(component, locale)
+      await wrapper.setProps({ show: true }); await flushPromises()
+      await (wrapper.vm as any).startTest(); await flushPromises()
+      const panel = wrapper.get('[data-testid="upstream-evidence"]')
+      expect(panel.get('summary').text()).toContain('HTTP 200')
+      expect(panel.get('summary').text()).toMatch(locale === 'zh' ? /^账号测试失败/ : /^Test failed/)
+      expect(wrapper.text()).toContain('stream broke')
+      expect(panel.text()).toContain('final-42')
+      expect(panel.text()).not.toMatch(/private|earlier|accountTestTiming\./)
+      expect(panel.attributes('open')).toBeUndefined()
+      expect((wrapper.vm as any).status).toBe('error')
+      await panel.get('summary').trigger('click')
+      expect(send).toHaveBeenCalledOnce()
+      await wrapper.setProps({ account: { ...wrapper.props('account')!, id: 51 } }); await flushPromises()
+      expect(wrapper.find('[data-testid="upstream-evidence"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('never interprets a malformed reply or test start as a successful response', async () => {
+      const wrapper = mountModal(component)
+      await wrapper.setProps({ show: true }); await flushPromises()
+      const vm = wrapper.vm as any
+      vm.handleEvent({ type: 'test_start', upstream_status: 200 })
+      for (const value of ['200', 0, 200.5, 600]) vm.handleEvent({ type: 'upstream_response', upstream_status: value })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="upstream-evidence"]').exists()).toBe(false)
+      vm.handleEvent({ type: 'upstream_response', upstream_status: 403, upstream_model: 'https://private.invalid', upstream_error_code: 'USER_INACTIVE', request_id: 'a'.repeat(161) })
+      await flushPromises()
+      const panel = wrapper.get('[data-testid="upstream-evidence"]')
+      expect(panel.text()).toContain('USER_INACTIVE')
+      expect(panel.text()).not.toMatch(/private|aaaaaaa/)
+      wrapper.unmount()
+    })
+
+    it('keeps retry available when operations is hidden, ignoring a late model list on switch', async () => {
+      let resolve!: (models: unknown[]) => void
+      getAvailableModels.mockReturnValueOnce(new Promise(done => { resolve = done }))
+        .mockRejectedValueOnce({ reason: 'OPENAI_EXCEL_AUTH_FAILED', message: 'private' })
+      const wrapper = mountModal(component, 'en', true)
+      await wrapper.setProps({ show: true }); await flushPromises()
+      await wrapper.setProps({ account: { ...wrapper.props('account')!, id: 51, extra: { openai_excel_bps_authorization_pending: true } } }); await flushPromises()
+      resolve([{ id: 'stale' }]); await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).not.toContain('private')
+      expect(wrapper.find('a[href="/admin/token-guard-v2"]').exists()).toBe(false)
+      expect((wrapper.vm as any).selectedModelId).toBe('')
+      await wrapper.get('[role="alert"] button').trigger('click'); await flushPromises()
+      expect(getAvailableModels.mock.calls).toEqual([[42], [51], [51]])
+      expect((wrapper.vm as any).selectedModelId).toBe('synthetic-model')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('starts one test while the first request is in flight and clears it before retry', async () => {
+      let resolve!: (value: unknown) => void
+      const first = responseStream('data: {"type":"upstream_response","upstream_status":200}\n\ndata: {"type":"test_complete","success":true}\n\n')
+      const fresh = responseStream(legacy)
+      const send = vi.fn().mockImplementationOnce(() => new Promise(done => { resolve = done })).mockResolvedValue(fresh.response)
+      vi.stubGlobal('fetch', send)
+      const wrapper = mountModal(component)
+      await wrapper.setProps({ show: true }); await flushPromises()
+      const vm = wrapper.vm as any
+      const a = vm.startTest(), b = vm.startTest()
+      resolve(first.response)
+      await Promise.all([a, b]); await flushPromises()
+      expect(send).toHaveBeenCalledOnce()
+      expect(wrapper.get('[data-testid="upstream-evidence"] summary').text()).toMatch(/^Test completed successfully/)
+      await vm.startTest(); await flushPromises()
+      expect(send).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('[data-testid="upstream-evidence"]').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+    it('keeps per-entry notifications, media and final measurements after the result', async () => {
+      const { response } = responseStream([
+        { type: 'audio', audio_url: 'data:audio/ogg;base64,QUJD', mime_type: 'audio/ogg' },
+        { type: 'video', video_url: 'data:video/mp4;base64,QUJD', mime_type: 'video/mp4' },
+        { type: 'test_complete', success: true },
+        { type: 'error', error: 'late-error' },
+        { type: 'timing', timing: { version: 1, outcome: 'success', finished_at: '2026-01-01T01:02:03Z', total_ms: 83 } }
+      ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(''))
+      const send = vi.fn().mockResolvedValue(response)
+      vi.stubGlobal('fetch', send)
+      const wrapper = mountModal(component)
+      await wrapper.setProps({ show: true }); await flushPromises()
+      await (wrapper.vm as any).startTest(); await flushPromises()
+      expect(send.mock.calls[0][1].headers['X-Admin-UI-Request']).toBe(name === 'admin' ? '1' : undefined)
+      expect(wrapper.emitted('tested')?.length ?? 0).toBe(name === 'admin' ? 0 : 1)
+      expect(wrapper.findAll('audio,video')).toHaveLength(name === 'admin' ? 2 : 0)
+      expect(wrapper.text()).not.toContain('late-error')
+      expect(wrapper.get('[data-testid="account-test-timing"]').text()).toContain('83 ms')
+      await wrapper.setProps({ account: { ...wrapper.props('account')!, id: 44 } }); await flushPromises()
+      expect(wrapper.findAll('audio,video')).toHaveLength(0)
       wrapper.unmount()
     })
 

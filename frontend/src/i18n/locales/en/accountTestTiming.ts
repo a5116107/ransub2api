@@ -1,4 +1,9 @@
 export default {
+  "latestResponse": "Latest upstream response",
+  "responseNote": "A response alone does not mean the test passed. Check the test result.",
+  "responseModel": "Requested model",
+  "requestId": "Request ID",
+  "errorCode": "Error code",
   "started": "Request started (local time)",
   "finished": "Request finished (local time)",
   "total": "Total",

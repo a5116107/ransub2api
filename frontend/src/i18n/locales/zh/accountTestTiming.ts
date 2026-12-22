@@ -1,4 +1,9 @@
 export default {
+  "latestResponse": "最近一次上游响应",
+  "responseNote": "收到响应不代表测试成功。请以本次测试结果为准。",
+  "responseModel": "请求模型",
+  "requestId": "请求编号",
+  "errorCode": "错误码",
   "started": "请求开始（本地时间）",
   "finished": "请求完成（本地时间）",
   "total": "总耗时",

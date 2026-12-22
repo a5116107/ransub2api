@@ -7,6 +7,7 @@ import { getCredentialEncryption, initializeCredentialEncryption } from '@/api/a
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OpenAITwoFAImport from '../OpenAITwoFAImport.vue'
+import { smartToolVisibility } from '@/utils/smartOpsSidebar'
 import { deleteTwoFALogin, getTwoFALogin, startTwoFALogin } from '@/api/admin/openaiRelogin'
 
 vi.mock('vue-i18n', async importOriginal => ({ ...await importOriginal<typeof import('vue-i18n')>(), useI18n: () => ({ t: (key: string) => key }) }))
@@ -31,6 +32,14 @@ async function start(wrapper: ReturnType<typeof mount>, input: string) {
 }
 
 describe('OpenAI initial 2FA import', () => {
+  it('omits the credential operations shortcut when hidden', async () => {
+    const wrapper = mount(OpenAITwoFAImport, { props: { importCredential: vi.fn() }, global: {
+      provide: { [smartToolVisibility]: (path: string) => path !== '/admin/token-guard-v2' }
+    } })
+    await flushPromises()
+    expect(wrapper.find('a[href^="/admin/token-guard-v2"]').exists()).toBe(false)
+    expect(startTwoFALogin).not.toHaveBeenCalled()
+  })
   it('imports each account, skips completed rows, and retries creation without logging in again', async () => {
     const importCredential = vi.fn().mockResolvedValueOnce('created').mockRejectedValueOnce(new Error('do not display credential'))
     const wrapper = mount(OpenAITwoFAImport, { props: { importCredential } })
