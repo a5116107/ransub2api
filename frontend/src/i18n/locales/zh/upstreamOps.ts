@@ -181,6 +181,7 @@ export default {
       site: '已有站点', newSite: '新站点', chooseSite: '选择站点', noGroups: '还没有该厂商的本地来源分组',
       check: '核对账号', checking: '正在核对…', group: '上游固定组', hint: '每次只登记同一站点的一个固定组。',
       other: '其他厂商，另行登记', missing: '原账号已找不到', pending: '待认领', unmatched: '该账号没有此组',
+      split: '同编号有不同组名，请分开勾选', reselect: '组名不符，请重选固定组',
       unpriced: '缺本人报价，暂不比价', manual: '没有可用报价，按填写的编号登记', saved: '已核对登记 · 供货待核',
       review: '结果待核', changed: '账号或分组已变化，请重新选择', join: '一起加组', declare: '只登记',
       save: '登记 {count} 个账号', confirm: '已核对所选账号、站点和固定组', done: '已核实 {count} 个',

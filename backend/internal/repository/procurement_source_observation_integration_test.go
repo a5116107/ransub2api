@@ -574,4 +574,78 @@ func TestProcurementSourceObservationPostgresNativeEvidenceAndZeroOutbound(t *te
 	require.Equal(t, outboundBaseline, sends.Load(), "reading saved source monitoring never contacts the supplier")
 	_, err = repo.PreviewProcurementClassification(service.WithObserverScope(ctx, []int64{groupID}), command)
 	require.ErrorIs(t, err, service.ErrObserverScope)
+	t.Run("changes to actual registrations withdraw previous evidence", func(t *testing.T) {
+		old := *command.SourceMapping
+		recheck := func(reason string) {
+			t.Helper()
+			stale := read()
+			require.Equal(t, "mapping_changed", stale.SourceObservation.State)
+			require.Nil(t, stale.Quality)
+			require.Nil(t, stale.Availability)
+			require.Nil(t, stale.Traffic)
+			require.Nil(t, stale.CacheProbe)
+			require.Nil(t, stale.ToolCall)
+			require.Nil(t, stale.ModelTrace)
+			current, err := repo.GetProcurementSourceMapping(ctx, mapping.ID)
+			require.NoError(t, err)
+			*command.SourceMapping = service.ProcurementSourceObservationSelection{ID: current.ID, Revision: current.Revision, GroupRevision: current.SourceGroupRevision, SiteRevision: current.SiteRevision}
+			fresh := read()
+			require.Equal(t, reason, fresh.SourceObservation.Reason)
+			if reason == "source_scope_matching" {
+				require.Equal(t, "pass", fresh.Quality.Status)
+			} else {
+				require.Nil(t, fresh.Quality)
+				require.Empty(t, current.Evidence.Models.Entries)
+			}
+		}
+		var peer int64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('observation peer','openai','apikey') RETURNING id`).Scan(&peer))
+		t.Cleanup(func() {
+			_, _ = integrationDB.ExecContext(context.Background(), `DELETE FROM accounts WHERE id=$1`, peer)
+		})
+		_, err := integrationDB.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, peer, groupID)
+		require.NoError(t, err)
+		entry := domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: mapping.SiteCode, SiteName: mapping.SiteName, Platform: mapping.Platform, ExternalGroupID: mapping.ExternalGroupID, LocalGroupID: groupID, AccountID: peer, Confirm: true}
+		added, err := repo.CreateProcurementSourceMapping(ctx, entry)
+		require.NoError(t, err)
+		require.Equal(t, mapping.SourceGroupID, added.SourceGroupID)
+		recheck("source_scope_matching")
+		require.NoError(t, repo.DeleteProcurementSourceMapping(ctx, added.ID, added.Revision, true))
+		recheck("source_scope_matching")
+		entry.ExternalGroupID = "neighbor"
+		_, err = repo.CreateProcurementSourceMapping(ctx, entry)
+		require.NoError(t, err)
+		prior := *command.SourceMapping
+		recheck("source_scope_matching")
+		require.Equal(t, prior.GroupRevision, command.SourceMapping.GroupRevision)
+		require.Greater(t, command.SourceMapping.SiteRevision, prior.SiteRevision)
+		entry.SiteName = "Renamed supplier"
+		_, err = repo.RenameProcurementSourceSite(ctx, mapping.SourceSiteID, domain.ProcurementSupplierSiteRenameCommand{Version: 1, ExpectedRevision: command.SourceMapping.SiteRevision, Name: entry.SiteName, Confirm: true})
+		require.NoError(t, err)
+		recheck("source_scope_matching")
+		for _, enabled := range []bool{false, true} {
+			_, err = repo.SetProcurementSourceGroupEnabled(ctx, mapping.SourceGroupID, command.SourceMapping.GroupRevision, enabled, true)
+			require.NoError(t, err)
+			if enabled {
+				recheck("source_scope_matching")
+			} else {
+				recheck("source_group_paused")
+			}
+		}
+		*command.SourceMapping = old
+		require.Equal(t, "mapping_changed", read().SourceObservation.State)
+		const member = `SELECT to_jsonb(ag)::text FROM account_groups ag WHERE account_id=$1 AND group_id=$2`
+		var original, retained string
+		require.NoError(t, integrationDB.QueryRowContext(ctx, member, plan.AccountID, groupID).Scan(&original))
+		require.NoError(t, repo.DeleteProcurementSourceMapping(ctx, mapping.ID, mapping.Revision, true))
+		entry.AccountID, entry.ExternalGroupID = plan.AccountID, mapping.ExternalGroupID
+		replacement, err := repo.CreateProcurementSourceMapping(ctx, entry)
+		require.NoError(t, err)
+		require.NotEqual(t, mapping.ID, replacement.ID)
+		_, err = repo.PreviewProcurementClassification(ctx, command)
+		require.ErrorIs(t, err, service.ErrProcurementSourceMappingConflict)
+		require.NoError(t, integrationDB.QueryRowContext(ctx, member, plan.AccountID, groupID).Scan(&retained))
+		require.Equal(t, original, retained)
+		require.Equal(t, outboundBaseline, sends.Load())
+	})
 }

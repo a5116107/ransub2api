@@ -181,6 +181,7 @@ export default {
       site: 'Existing supplier', newSite: 'New supplier', chooseSite: 'Choose supplier', noGroups: 'No local source groups for this provider',
       check: 'Check accounts', checking: 'Checking…', group: 'Fixed upstream group', hint: 'Register one fixed group at one supplier at a time.',
       other: 'Different provider, register separately', missing: 'Account no longer found', pending: 'Unassigned', unmatched: 'Group not available for this account',
+      split: 'Same ID, different names. Select separately.', reselect: 'Name mismatch. Select the group again.',
       unpriced: 'No personal quote to compare', manual: 'No quote. Register using the ID entered.', saved: 'Registration confirmed · Supply not verified',
       review: 'Result unconfirmed', changed: 'Account or group changed. Select again.', join: 'Also join group', declare: 'Register only',
       save: 'Register {count} accounts', confirm: 'I checked the selected accounts, supplier and fixed group', done: '{count} confirmed',

@@ -144,8 +144,10 @@ func reviewSourceBinding(ctx context.Context, tx *sql.Tx, platform string, accou
 			}
 		}
 	}
-	// A change to a parent/proxy must also invalidate the earlier comparison.
-	version := fmt.Sprintf("registration/v1:%s:%d:%d:%s:%t:%d:%d:%d:%x", platform, accountID, groupID, out.Action, out.Mixed, account.UpdatedAt.UnixMicro(), group.UpdatedAt.UnixMicro(), member.Time.UnixMicro(), route)
+	// Bind consent to the displayed names even if a rename did not bump a
+	// timestamp. v1 writers must not accept a review from the new lock protocol.
+	version := fmt.Sprintf("registration/v2:%s:%d:%d:%s:%t:%d:%d:%d:%x:%q:%q", platform, accountID, groupID, out.Action, out.Mixed,
+		account.UpdatedAt.UnixMicro(), group.UpdatedAt.UnixMicro(), member.Time.UnixMicro(), route, out.AccountName, out.LocalGroupName)
 	out.VersionKey = fmt.Sprintf("%x", sha256.Sum256([]byte(version)))
 	return out, nil
 }
@@ -177,7 +179,7 @@ func (r *channelRepository) CreateProcurementSourceMapping(ctx context.Context, 
 		return nil, service.ErrProcurementSourceMappingConflict
 	}
 	// Lock before the account, in the same order as manual binding writers.
-	// FOR UPDATE also serializes FK inserts granting access to the destination.
+	// FOR UPDATE serializes both FK grants and product JSON source references.
 	if !command.JoinLocalGroup {
 		if err := lockLiveGroups(ctx, tx, []int64{command.LocalGroupID}); err != nil {
 			if errors.Is(err, service.ErrGroupNotFound) {

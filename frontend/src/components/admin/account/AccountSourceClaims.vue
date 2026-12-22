@@ -47,9 +47,9 @@
             <span v-if="platform && !localGroups.length" class="input-hint">{{ t(c + 'noGroups') }}</span>
           </label>
           <label v-if="options.length" class="min-w-0 sm:col-span-2">{{ t(c + 'group') }}
-            <select class="input mt-1 w-full" data-testid="claim-options" :value="external" @change="pick(($event.target as HTMLSelectElement).value)">
+            <select class="input mt-1 w-full" data-testid="claim-options" :value="nameMismatch ? '' : external" @change="pick(($event.target as HTMLSelectElement).value)">
               <option value="">{{ t(c + 'group') }}</option>
-              <option v-for="option in options" :key="option.id" :value="option.id">{{ option.name }} · {{ option.id }}</option>
+              <option v-for="option in options" :key="option.id" :value="option.id" :disabled="option.conflict">{{ option.conflict ? t(c + 'split') : option.name }} · {{ option.id }}</option>
             </select>
           </label>
           <details v-if="platform" :open="!options.length" class="min-w-0 sm:col-span-2">
@@ -101,7 +101,7 @@ import Select from '@/components/common/Select.vue'
 import { accountLocation, UPSTREAM_WORKBENCH_PATH } from '@/router/upstreamWorkbench'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { supplyImpactLimit } from '@/api/admin/supplyOverview'
-import { listProcurementClaims, listProcurementSources, type ProcurementClaimAccount, type ProcurementRegistration, type ProcurementSiteSummary, type UpstreamGroupQuote } from '@/api/admin/procurementSources'
+import { listProcurementClaims, listProcurementSources, type ProcurementClaimAccount, type ProcurementRegistration, type ProcurementSiteSummary } from '@/api/admin/procurementSources'
 import { useProcurementQuotes } from '@/composables/useProcurementQuotes'
 import { prepareRegistration, inspectRegistration, saveRegistration, confirmedRegistration, type RegistrationAttempt } from '@/utils/procurementRegistration'
 import type { AdminGroup } from '@/types'
@@ -132,18 +132,31 @@ const target = computed(() => newSite.value ? { site_name: name.value, site_code
 const platforms = computed(() => CONCRETE_PLATFORM_OPTIONS.filter(option => accounts.value.some(a => !a.mapping_id && a.platform === option.value && !confirmed.has(a.account_id))))
 const localGroups = computed(() => props.groups.filter(g => g.platform === platform.value))
 const destination = computed(() => localGroups.value.find(g => g.id === local.value))
-const valid = computed(() => !!(destination.value && target.value.site_name && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(target.value.site_code) && external.value))
-const options = computed(() => {
-  const choices = new Map<string, UpstreamGroupQuote>()
+// A supplier's group codes are not globally unique. Avoid silently using
+// the first account's label for another account with a conflicting quote.
+const catalogGroups = computed(() => {
+  const choices = new Map<string, { id: string; name: string; conflict: boolean }>()
   for (const a of accounts.value) {
     const cat = quotes[a.account_id]?.catalog
-    if (cat?.status === 'ok') for (const group of cat.groups) if (!choices.has(group.id)) choices.set(group.id, group)
+    if (a.mapping_id || excluded.has(a.account_id) || cat?.status !== 'ok') continue
+    for (const { id, name } of cat.groups) {
+      const current = choices.get(id)
+      if (!current) choices.set(id, { id, name, conflict: false })
+      else if (current.name !== name) current.conflict = true
+    }
   }
-  return Array.from(choices.values())
+  return choices
 })
+const options = computed(() => Array.from(catalogGroups.value.values()))
+const chosen = computed(() => catalogGroups.value.get(external.value))
+const nameMismatch = computed(() => !!(chosen.value?.name && externalName.value && externalName.value !== chosen.value.name))
+const valid = computed(() => !!(destination.value && target.value.site_name && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(target.value.site_code) &&
+  external.value && !chosen.value?.conflict && !nameMismatch.value))
 function pick(id: string) {
+  const group = catalogGroups.value.get(id)
+  if (group?.conflict) return
   external.value = id
-  externalName.value = options.value.find(o => o.id === id)?.name ?? ''
+  externalName.value = group?.name ?? ''
 }
 function selectSite(id: number) { site.value = sites.value.find(s => s.id === id) ?? (site.value?.id === id ? site.value : undefined) }
 let lookup: AbortController | undefined
@@ -162,13 +175,16 @@ async function findSites(search: string) {
 
 function describe(account: ProcurementClaimAccount) {
   const id = account.account_id, check = checks.get(id), issue = problems.get(id), catalog = quotes[id]?.catalog
-  const option = catalog?.status === 'ok' && catalog.groups.find(g => g.id === external.value)
+  const groups = catalog?.status === 'ok' ? catalog.groups : []
+  const option = groups.find(g => g.id === external.value)
+  const shown = option ?? (!external.value && groups.length === 1 ? groups[0] : undefined)
+  const conflict = shown && catalogGroups.value.get(shown.id)?.conflict
   const registered = !attempts.has(id) && (!!account.mapping_id || confirmed.has(id))
   const selectable = !registered && !!account.platform && (!platform.value || account.platform === platform.value)
   const checked = selectable && !excluded.has(id)
   const mismatch = catalog?.status === 'ok' && external.value && !option
   const expired = catalog && !['ok', 'not_observed'].includes(catalog.status)
-  const blocked = !!(expired || quoteErrors[id] || mismatch || quoteReading[id] || account.catalog_supported && !catalog)
+  const blocked = !!(expired || quoteErrors[id] || mismatch || conflict || nameMismatch.value || quoteReading[id] || account.catalog_supported && !catalog)
   const ready = !!(checked && !blocked && !issue && !attempts.has(id) && check?.version_key)
   let message = t(c + 'pending'), quote = ''
   if (confirmed.has(id)) message = t(c + 'saved')
@@ -180,6 +196,10 @@ function describe(account: ProcurementClaimAccount) {
   else if (quoteReading[id]) message = t('common.loading')
   else if (quoteErrors[id]) message = t(p + 'catalog.failed')
   else if (expired) message = t(p + 'catalog.states.' + catalog.status)
+  else if (conflict) {
+    message = t(c + 'split')
+    quote = `${shown.name} · #${shown.id}`
+  } else if (option && nameMismatch.value) message = t(c + 'reselect')
   else if (mismatch) message = t(c + 'unmatched')
   else if (issue) message = t(p + issue)
   else if (check) message = t((ready ? c : p + 'registration.') + check.action)

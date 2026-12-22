@@ -1,14 +1,14 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-任务：12-22 D7 上游经营与账号；原28项20完成、8进行中，R3单列。
+任务：12-22 D7 账号与供货；原28项20完成、8进行中，R3单列。
 授权：本地开发验证、同步自有 origin/production，不发布或操作生产。
-验证命令：go test -tags=integration ./internal/repository -run ^TestProcurementSource；pnpm exec vitest run（专项）。
-验证结果：U08导入/跨页认领，PG百站1800账号、27文件1070测、Edge模拟中英、类型/lint/vet过。
-验证来源：370dc1870后工作树，详DECISIONS；生产仍.9。
-下一步：U09策略并发与撤证；U06逐模型、U07恢复并发；R3两窗。
-尝试：单组按号读，多组按号汇总，原并发与万号边界通过。
-阻塞：本地可继续；生产回执、付费与上线待接入方或授权。
+验证命令：go test -tags=integration ./internal/repository；pnpm exec vitest run（专项）。
+验证结果：U09 PG并发、跨版本409零写、重查后单份；Edge中英和377测过。
+验证来源：f5b613c81后工作树，详DECISIONS；生产仍.9。
+下一步：U06逐模型、U07恢复并发；R3两窗。
+尝试：登记与审批双顺序已验，旧节点不开放加组。
+阻塞：生产回执、付费与上线待接入方或授权。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -40,7 +40,7 @@
 | U06 | partial | 直接产品、计划、移组冲突、六限制、开关、性能解除、编辑移出预览过。逐模型/独立备用/固定组选路待验 |
 | U07 | pending | 账号恢复与人工冲突待验 |
 | U08 | done | 百站汇总、问题/双层分页、导入认领、跨页与失效报价已验 |
-| U09 | partial | 单个和批量登记、部分成功、冲突/回滚/重查过；策略并发、混版与撤证待验 |
+| U09 | partial | 登记/并发/重查/撤证及双版互拒过；待U06，混版禁加组 |
 | U10–17/U20 | pending | 见D2–D9及§13.4；U20需试用授权 |
 | U18 | partial | Edge中英、键盘、320/390/1440及故障已验；非公网或完整旅程 |
 | U19 | partial | 900组/1800账号/7200报价组合/45产品清册已验；预算、多节点与混版待验 |
@@ -90,4 +90,4 @@
 - D5/D6待供应商/接入方补可信前缀/缓存共享/存活；净收益实证后验D7/D8。
 - Windows符号链接待宿主开放（Linux过）；d93/gemini-codex 421MB待宿主释放，见DECISIONS。
 - 凭据待`.codex/secrets/hudy-chatgpt.json`，验证后入group2。
-- 历史临时集成EXE待宿主释放，详DECISIONS。
+- 历史临时EXE及本轮U09临时目录待宿主清理，详DECISIONS。

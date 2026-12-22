@@ -568,6 +568,16 @@ describe('source registration in the existing operations page', () => {
     expect((w.get('[data-testid="source-external-id"]').element as HTMLInputElement).value).toBe('vip')
     expect(w.find('#source-local-group').exists()).toBe(true)
   })
+  it.each(['account_name', 'local_group_name'])('disambiguates names and withholds consent if %s changes while choosing', async field => {
+    vi.mocked(reviewProcurementRegistration).mockResolvedValue({ ...review, account_name: 'Route A', local_group_name: 'Local source', [field]: 'Renamed' })
+    const w = await view(); await draft(w)
+    expect(w.get('#source-account').text()).toContain('Route A · #9')
+    expect(w.get('#source-local-group').text()).toContain('Local source · #7')
+    expect(w.get('[data-testid="registration-review"]').text()).toContain('claims.changed')
+    await w.get('[data-testid="source-form"]').trigger('submit'); await flushPromises()
+    expect(createProcurementSource).not.toHaveBeenCalled()
+    expect(updateAccount).not.toHaveBeenCalled()
+  })
   it('adds the membership and registration in one reviewed request, never a separate account edit', async () => {
     vi.mocked(reviewProcurementRegistration).mockResolvedValue({ ...review, action: 'join' })
     const w = await view(); await draft(w)

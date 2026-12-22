@@ -54,6 +54,7 @@
         <p v-if="submitted && error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t(p + '.' + error) }}</p>
         <div v-if="draft.account_id && draft.local_group_id && !saved" class="space-y-2 text-sm" data-testid="registration-review">
           <p v-if="reviewing" role="status">{{ t('common.loading') }}</p>
+          <p v-else-if="reviewChanged && !submitted" role="alert" class="text-amber-800 dark:text-amber-300">{{ t(p + '.claims.changed') }}</p>
           <p v-else-if="review && !submitted" role="status" :class="!review.version_key && 'text-amber-800 dark:text-amber-300'">
             {{ t(p + '.registration.' + review.action) }}
             <strong v-if="existing" class="block break-words">{{ existing.site_name }} / {{ existing.external_group_name || existing.external_group_id }}</strong>
@@ -62,8 +63,8 @@
           <p v-else-if="!submitted" role="alert" class="text-amber-800 dark:text-amber-300">{{ t(p + '.registration.failed') }}</p>
           <button v-if="!reviewing && !saving && (!review || submitted)" type="button" class="btn btn-secondary btn-sm" data-testid="source-recheck" @click="reviewSelection">{{ t('upstreamOps.accountLink.recheck') }}</button>
         </div>
-        <label v-if="review?.mixed && !submitted" class="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-300"><input v-model="mixedRiskConfirmed" type="checkbox" class="mt-1" :disabled="saving" data-testid="source-mixed-risk" /><span>{{ t(p + '.wizard.mixedRisk') }}</span></label>
-        <label v-show="review?.version_key && !submitted && !saved" class="flex items-start gap-2 text-sm"><input v-model="consent" type="checkbox" class="mt-1" :disabled="saving || !review?.version_key || !!submitted" data-testid="source-consent" /><span>{{ t(p + '.consent') }}</span></label>
+        <label v-if="review?.mixed && !reviewChanged && !submitted" class="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-300"><input v-model="mixedRiskConfirmed" type="checkbox" class="mt-1" :disabled="saving" data-testid="source-mixed-risk" /><span>{{ t(p + '.wizard.mixedRisk') }}</span></label>
+        <label v-show="review?.version_key && !reviewChanged && !submitted && !saved" class="flex items-start gap-2 text-sm"><input v-model="consent" type="checkbox" class="mt-1" :disabled="saving || !review?.version_key || !!submitted" data-testid="source-consent" /><span>{{ t(p + '.consent') }}</span></label>
         <div class="flex flex-wrap gap-2">
           <button v-show="!saved" type="submit" class="btn btn-primary" data-testid="source-save" :disabled="!canSave">{{ t(p + (saving ? '.saving' : '.save')) }}</button>
           <button v-if="saved" type="button" class="btn btn-primary" data-testid="source-next" @click="nextRegistration">{{ t(p + '.registration.next') }}</button>
@@ -311,7 +312,14 @@ watch(draft, () => {
   }
 })
 watch([showForm, () => draft.platform, () => draft.account_id, () => draft.local_group_id], reviewSelection)
-const canSave = computed(() => !!(showForm.value && !saving.value && !reading.value && !uncertain.value && !submitted.value &&
+const reviewChanged = computed(() => {
+  const checked = review.value
+  if (!checked?.version_key || checked.account_name === undefined && checked.local_group_name === undefined) return false
+  return checked.account_name !== accounts.value.find(row => row.id === draft.account_id)?.name ||
+    checked.local_group_name !== groups.value.find(row => row.id === draft.local_group_id)?.name
+})
+watch(reviewChanged, () => { consent.value = false; mixedRiskConfirmed.value = false }, { flush: 'sync' })
+const canSave = computed(() => !!(showForm.value && !reviewChanged.value && !saving.value && !reading.value && !uncertain.value && !submitted.value &&
   !reviewing.value && !saved.value && consent.value && draft.external_group_id && review.value?.version_key &&
   (review.value.action === 'join' || review.value.action === 'declare') && (!review.value.mixed || mixedRiskConfirmed.value)))
 
@@ -341,8 +349,8 @@ async function reviewSelection() {
     if (!signal.aborted) reviewing.value = false
   }
 }
-const groupOptions = computed(() => groups.value.map(row => ({ value: row.id, label: row.name })))
-const accountOptions = computed(() => accounts.value.map(row => ({ value: row.id, label: row.name })))
+const groupOptions = computed(() => groups.value.map(row => ({ value: row.id, label: `${row.name} · #${row.id}` })))
+const accountOptions = computed(() => accounts.value.map(row => ({ value: row.id, label: `${row.name} · #${row.id}` })))
 // Rate cells use only the server-declared group rate from current, valid selection evidence; anything else is unknown.
 function groupRate(item: ProcurementSourceMapping): number | null {
   const s = item.evidence?.selection, r = s?.effective_group_rate

@@ -702,6 +702,19 @@ func TestProcurementSourceMappingHTTPAtomicRegistration(t *testing.T) {
 		require.Equal(t, original, current)
 	}
 	preview := read(query, "join")
+	// The original declaration format can still describe an existing member,
+	// but must never grant a new membership, even with partial new fields.
+	legacy := fmt.Sprintf(`{"version":1,"site_code":"older","site_name":"Older","platform":"openai","external_group_id":"7","local_group_id":%d,"account_id":%d,"confirm":true}`, target, account)
+	run("POST", "/maps", legacy, 400)
+	for _, extra := range []string{`"join_local_group":true`, `"join_local_group":false`, `"expected_registration":""`, `"confirm_mixed_channel_risk":true`} {
+		run("POST", "/maps", strings.TrimSuffix(legacy, "}")+","+extra+"}", 400)
+	}
+	// A rename without timestamp maintenance must still invalidate consent.
+	exec(`UPDATE groups SET name='Different name' WHERE id=$1`, target)
+	run("POST", "/maps", command("older", "openai", account, target, preview, true, false), 409)
+	exec(`UPDATE groups SET name='Target' WHERE id=$1`, target)
+	state(0, 0, 0, 0)
+	preview = read(query, "join")
 	require.Len(t, preview["version_key"], 64)
 	require.Equal(t, false, preview["mixed"])
 	for _, suffix := range []string{"&account_id=1", "&view=registration", "&local_group_id=1", "&page=2", "&platform=openai"} {

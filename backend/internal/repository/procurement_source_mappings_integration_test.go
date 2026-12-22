@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -118,6 +120,177 @@ func TestProcurementSourceMappingWritersLockSiteBeforeChildren(t *testing.T) {
 	_ = holder.Rollback()
 	require.NoError(t, <-finished)
 	require.NoError(t, err, "child must remain unlocked while the writer waits for its parent")
+}
+
+func TestProcurementSourceMappingProductReferenceConcurrency(t *testing.T) {
+	db, client := UpstreamChannelsTestDatabase(t)
+	groups := newGroupRepositoryWithSQL(client, db)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
+	draft := func(name string, sources ...int64) *service.Group {
+		return &service.Group{Name: name, Platform: "openai", Status: "active", RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard,
+			ProcurementPolicy: &domain.ProcurementPolicy{Version: 6, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "not_required", Availability: "not_required", SourceGroupIDs: sources}}
+	}
+	prepare := func(t *testing.T, name string) domain.ProcurementSourceMappingCommand {
+		t.Helper()
+		target, _ := seedProcurementSourceMappingRoute(t, db, name+"-target", "openai")
+		_, account := seedProcurementSourceMappingRoute(t, db, name+"-candidate", "openai")
+		check, err := repo.ReviewProcurementRegistration(t.Context(), "openai", account, target)
+		require.NoError(t, err)
+		require.Equal(t, "join", check.Action)
+		return domain.ProcurementSourceMappingCommand{Version: 1, SiteCode: name, SiteName: name, Platform: "openai", ExternalGroupID: "001", LocalGroupID: target, AccountID: account, Confirm: true, JoinLocalGroup: true, ExpectedRegistration: check.VersionKey}
+	}
+	startRegistration := func(t *testing.T, cmd domain.ProcurementSourceMappingCommand, blocker int) <-chan error {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			_, err := repo.CreateProcurementSourceMapping(t.Context(), cmd)
+			done <- err
+		}()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			err := db.QueryRowContext(t.Context(), `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))`, blocker).Scan(&waiting)
+			return err == nil && waiting
+		}, 3*time.Second, 20*time.Millisecond, "the registration must wait for this transaction")
+		return done
+	}
+	t.Run("registration owns the source first", func(t *testing.T) {
+		ctx := t.Context()
+		cmd := prepare(t, "join-first")
+		other, _ := seedProcurementSourceMappingRoute(t, db, "unrelated", "openai")
+		product := draft("existing", other)
+		require.NoError(t, groups.Create(ctx, product))
+		lock, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = lock.Rollback() }()
+		var pid int
+		require.NoError(t, lock.QueryRowContext(ctx, `SELECT pg_backend_pid() FROM accounts WHERE id=$1 FOR UPDATE`, cmd.AccountID).Scan(&pid))
+		// Registration has already locked its destination, but needs the account.
+		done := startRegistration(t, cmd, pid)
+		defer func() { _ = lock.Rollback(); require.NoError(t, <-done) }()
+		for _, name := range []string{"create", "copy", "edit", "oauth"} {
+			t.Run(name, func(t *testing.T) {
+				writeCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				g := draft(name, other, cmd.LocalGroupID)
+				var err error
+				switch name {
+				case "create":
+					err = groups.Create(writeCtx, g)
+				case "copy":
+					err = groups.CreateFromSource(writeCtx, g, product.ID)
+				default:
+					g.ID, g.ProcurementPolicy.Revision, g.RequireOAuthOnly = product.ID, 2, name == "oauth"
+					g.ProcurementPolicyExpectedRevision = &product.ProcurementPolicy.Revision
+					err = groups.Update(writeCtx, g)
+				}
+				require.ErrorIs(t, err, service.ErrProcurementPolicyConflict)
+			})
+		}
+		var n int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM groups WHERE name IN ('create','copy','edit','oauth')`).Scan(&n))
+		require.Zero(t, n)
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM scheduler_outbox WHERE group_id=$1`, product.ID).Scan(&n))
+		require.Equal(t, 1, n)
+		current, err := groups.GetByIDLite(ctx, product.ID)
+		require.NoError(t, err)
+		require.Equal(t, []int64{other}, current.ProcurementPolicy.SourceGroupIDs)
+		require.EqualValues(t, 1, current.ProcurementPolicy.Revision)
+		require.NoError(t, groups.Create(ctx, draft("other-source", other)))
+		// No policy revision means a legacy edit, not a request to replace the policy.
+		current.ProcurementPolicy = draft("ignored", cmd.LocalGroupID).ProcurementPolicy
+		current.Description = "legacy edit"
+		require.NoError(t, groups.Update(ctx, current))
+		require.Equal(t, []int64{other}, current.ProcurementPolicy.SourceGroupIDs)
+	})
+	t.Run("policy transaction owns the source first", func(t *testing.T) {
+		ctx := t.Context()
+		cmd := prepare(t, "policy-first")
+		product := draft("updated-product")
+		require.NoError(t, groups.Create(ctx, product))
+		tx, err := client.Tx(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		var pid int
+		require.NoError(t, scanSingleRow(ctx, tx, `SELECT pg_backend_pid()`, nil, &pid))
+		product.ProcurementPolicyExpectedRevision = &product.ProcurementPolicy.Revision
+		product.ProcurementPolicy = draft("new", cmd.LocalGroupID).ProcurementPolicy.WithRevision(2)
+		require.NoError(t, groups.Update(dbent.NewTxContext(ctx, tx), product))
+		before, err := groups.GetByIDLite(ctx, product.ID)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, before.ProcurementPolicy.Revision)
+		done := startRegistration(t, cmd, pid)
+		require.NoError(t, tx.Commit())
+		require.ErrorIs(t, <-done, service.ErrProcurementSourceMappingConflict)
+		check, err := repo.ReviewProcurementRegistration(ctx, cmd.Platform, cmd.AccountID, cmd.LocalGroupID)
+		require.NoError(t, err)
+		require.Equal(t, "sales", check.Action)
+		var n int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM account_groups WHERE account_id=$1 AND group_id=$2)+
+		(SELECT count(*) FROM scheduler_outbox WHERE account_id=$1)+(SELECT count(*) FROM procurement_supplier_sites WHERE code=$3)+
+		(SELECT count(*) FROM procurement_supplier_group_accounts WHERE account_id=$1)`, cmd.AccountID, cmd.LocalGroupID, cmd.SiteCode).Scan(&n))
+		require.Zero(t, n)
+	})
+	t.Run("old review cannot join on a new writer", func(t *testing.T) {
+		ctx := t.Context()
+		cmd := prepare(t, "older-review")
+		var accountAt, groupAt time.Time
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT a.updated_at,g.updated_at FROM accounts a,groups g WHERE a.id=$1 AND g.id=$2`, cmd.AccountID, cmd.LocalGroupID).Scan(&accountAt, &groupAt))
+		route, err := accountRouteFingerprint(ctx, tx, cmd.AccountID, false)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit())
+		// The prior writer checks equality against this exact v1 review, too.
+		legacy := fmt.Sprintf("registration/v1:openai:%d:%d:join:false:%d:%d:%d:%x", cmd.AccountID, cmd.LocalGroupID, accountAt.UnixMicro(), groupAt.UnixMicro(), time.Time{}.UnixMicro(), route)
+		old := cmd
+		old.ExpectedRegistration = fmt.Sprintf("%x", sha256.Sum256([]byte(legacy)))
+		require.NotEqual(t, old.ExpectedRegistration, cmd.ExpectedRegistration)
+		_, err = repo.CreateProcurementSourceMapping(ctx, old)
+		require.ErrorIs(t, err, service.ErrProcurementSourceMappingConflict)
+		_, err = repo.CreateProcurementSourceMapping(ctx, cmd)
+		require.NoError(t, err)
+	})
+	t.Run("failed publication preserves the stored policy and draft", func(t *testing.T) {
+		ctx := t.Context()
+		source, _ := seedProcurementSourceMappingRoute(t, db, "publish", "openai")
+		product := draft("before")
+		require.NoError(t, groups.Create(ctx, product))
+		_, err := db.ExecContext(ctx, `CREATE FUNCTION fail_product_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF EXISTS(SELECT FROM groups WHERE id=NEW.group_id AND name='after') THEN RAISE EXCEPTION 'failed publication'; END IF;
+		RETURN NEW; END $$; CREATE TRIGGER fail_product_update BEFORE INSERT ON scheduler_outbox FOR EACH ROW EXECUTE FUNCTION fail_product_update()`)
+		require.NoError(t, err)
+		change := draft("after", source)
+		require.ErrorContains(t, groups.Create(ctx, change), "failed publication")
+		require.Zero(t, change.ID)
+		change.ID = product.ID
+		change.ProcurementPolicy.Revision = 2
+		change.ProcurementPolicyExpectedRevision = &product.ProcurementPolicy.Revision
+		require.ErrorContains(t, groups.Update(ctx, change), "failed publication")
+		require.NotNil(t, change.ProcurementPolicyExpectedRevision)
+		current, err := groups.GetByIDLite(ctx, product.ID)
+		require.NoError(t, err)
+		require.Equal(t, "before", current.Name)
+		require.EqualValues(t, 1, current.ProcurementPolicy.Revision)
+		require.Nil(t, current.ProcurementPolicy.SourceGroupIDs)
+	})
+	t.Run("outer rollback releases sources and outbox", func(t *testing.T) {
+		ctx := t.Context()
+		cmd := prepare(t, "rolled-back")
+		tx, err := client.Tx(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		txCtx := dbent.NewTxContext(ctx, tx)
+		first, second := draft("first", cmd.LocalGroupID), draft("second", cmd.LocalGroupID)
+		require.NoError(t, groups.Create(txCtx, first))
+		require.NoError(t, groups.CreateFromSource(txCtx, second, first.ID))
+		require.NoError(t, tx.Rollback())
+		var n int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM groups WHERE id IN ($1,$2))+(SELECT count(*) FROM scheduler_outbox WHERE group_id IN ($1,$2))`, first.ID, second.ID).Scan(&n))
+		require.Zero(t, n)
+		_, err = repo.CreateProcurementSourceMapping(ctx, cmd)
+		require.NoError(t, err)
+	})
 }
 
 func seedProcurementSourceMappingRoute(t *testing.T, db *sql.DB, name, platform string) (int64, int64) {
