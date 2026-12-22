@@ -98,6 +98,19 @@ export async function updateQualityPreset(id: number, body: QualityRulePresetReq
   return data
 }
 
+export interface QualityGroupReview {
+  plan_id: number
+  account_id: number
+  observed_at: string
+  removed_at: string | null
+  groups: { group_id: number; group_name: string; group_exists: boolean; joined_at: string | null }[]
+}
+
+export async function reviewQualityGroups(id: number, signal: AbortSignal): Promise<QualityGroupReview> {
+  const { data } = await apiClient.get<QualityGroupReview>(`/admin/account-quality-plans/${id}/group-review`, { signal })
+  return data
+}
+
 export interface QualityOwnershipEntry {
   kind: 'model' | 'group'
   model?: string

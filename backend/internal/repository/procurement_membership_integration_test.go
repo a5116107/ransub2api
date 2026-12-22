@@ -16,6 +16,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
@@ -500,4 +501,60 @@ func testProcurementAutomaticMembershipAdminHTTP(t *testing.T, discover, partial
 		require.NoError(t, os.WriteFile(path, raw, 0600))
 	}
 	require.EqualValues(t, 3, sends.Load())
+}
+
+func TestProcurementAutomaticMembershipRespectsPerformanceAndManualClose(t *testing.T) {
+	f := newAutomaticMembershipFixture(t)
+	ctx := t.Context()
+	maintenance := assertions.Type[service.ProcurementMembershipMaintainer](t, f.repo)
+	performance := repository.NewAccountPerformanceRepository(f.db, nil, &config.Config{})
+	accounts := repository.NewAccountRepository(f.client, f.db, nil)
+	manual := accounttimer.WithManualIntent(ctx, 9)
+	exec := func(q string) { t.Helper(); _, err := f.db.ExecContext(ctx, q, f.account); require.NoError(t, err) }
+	t.Cleanup(func() {
+		for _, table := range []string{"account_schedulable_timer_audit", "account_schedulable_timers", "account_performance_events", "account_performance_monitors"} {
+			_, _ = f.db.Exec(`DELETE FROM `+table+` WHERE account_id=$1`, f.account)
+		}
+	})
+	otherGroups := func() string {
+		t.Helper()
+		var raw string
+		require.NoError(t, f.db.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(m) ORDER BY group_id),'[]')::text FROM account_groups m WHERE account_id=$1 AND group_id<>$2`, f.account, f.group).Scan(&raw))
+		return raw
+	}
+	others := otherGroups()
+	require.NotEqual(t, "[]", others)
+	check := func(on, paused, pending, owned bool) {
+		t.Helper()
+		require.NoError(t, maintenance.ReconcileProcurementMemberships(ctx, f.channels.ProcurementComponentPrice))
+		var current, held, scheduled, member bool
+		require.NoError(t, f.db.QueryRowContext(ctx, `SELECT a.schedulable,COALESCE(m.paused,false),
+ EXISTS(SELECT FROM account_schedulable_timers WHERE account_id=a.id AND status='pending'),
+ EXISTS(SELECT FROM account_groups WHERE account_id=a.id AND group_id=$2)
+ FROM accounts a LEFT JOIN account_performance_monitors m ON m.account_id=a.id WHERE a.id=$1`, f.account, f.group).Scan(&current, &held, &scheduled, &member))
+		require.Equal(t, []bool{on, paused, pending, owned}, []bool{current, held, scheduled, member}, "switch, performance, timer, membership")
+		require.Equal(t, others, otherGroups())
+		require.EqualValues(t, 3, f.sends.Load())
+	}
+	check(true, false, false, true)
+	exec(`INSERT INTO account_performance_monitors(account_id,config,revision,paused,pause_generation) VALUES($1,'{"enabled":true}',1,true,1)`)
+	check(true, true, false, false)
+	require.NoError(t, accounts.SetSchedulable(manual, f.account, false))
+	exec(`INSERT INTO account_schedulable_timers(account_id,action,version,execute_at,timezone,requested_by,status,next_attempt_at) VALUES($1,'open',1,now()+interval '1 day','UTC',9,'pending',now()+interval '1 day')`)
+	require.NoError(t, performance.Release(ctx, f.account, 1, 1, 9))
+	require.ErrorIs(t, performance.Release(ctx, f.account, 1, 1, 9), service.ErrPerformanceConflict)
+	check(false, false, true, false)
+	exec(`UPDATE account_performance_monitors SET paused=true, config='{"enabled":true}',revision=3,pause_generation=2 WHERE account_id=$1`)
+	require.ErrorIs(t, performance.Release(ctx, f.account, 3, 1, 9), service.ErrPerformanceConflict)
+	check(false, true, true, false)
+	require.NoError(t, accounts.SetSchedulable(manual, f.account, true))
+	check(true, true, false, false)
+	require.NoError(t, performance.Release(ctx, f.account, 3, 2, 9))
+	check(true, false, false, true)
+	var scope string
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT allowed_models::text FROM account_groups WHERE account_id=$1 AND group_id=$2 AND ownership->>'kind'='procurement'`, f.account, f.group).Scan(&scope))
+	require.JSONEq(t, `["gpt-6-astra"]`, scope)
+	events, err := performance.Events(ctx, f.account)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
 }

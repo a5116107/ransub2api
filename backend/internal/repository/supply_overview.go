@@ -592,36 +592,18 @@ func loadSupplyMembershipConflicts(ctx context.Context, db sqlQueryer, out *serv
 			out.HistoryIncomplete = true
 			continue
 		}
-		var removedAt *time.Time
-		if state.Action == service.QualityActionIsolateModels && state.Groups != nil && len(state.Removed) == 0 {
-			state = state.Groups
-		} else if state.Action == "remove_groups" && state.Groups == nil {
-			if !state.AccountVersion.IsZero() && !state.AccountVersion.After(out.ObservedAt) {
-				removedAt = &state.AccountVersion
-			}
-		} else {
-			if len(state.Removed) > 0 || state.Groups != nil {
-				out.HistoryIncomplete = true
-			}
-			continue
-		}
-		if state.Action != "remove_groups" || len(state.Removed) == 0 || state.Groups != nil {
-			out.HistoryIncomplete = true
+		ids, removedAt, incomplete := state.savedRemovalIDs(accountID, out.ObservedAt)
+		out.HistoryIncomplete = out.HistoryIncomplete || incomplete
+		if len(ids) == 0 {
 			continue
 		}
 		var joined map[int64]time.Time
 		if err := json.Unmarshal(current, &joined); err != nil {
 			return err
 		}
-		seen := map[int64]bool{}
-		for _, g := range state.Removed {
-			if g.GroupID <= 0 || (g.AccountID != 0 && g.AccountID != accountID) || seen[g.GroupID] {
-				out.HistoryIncomplete = true
-				continue
-			}
-			seen[g.GroupID] = true
-			if at, ok := joined[g.GroupID]; ok {
-				out.Conflicts = append(out.Conflicts, service.SupplyMembershipConflict{AccountID: accountID, PlanID: planID, GroupID: g.GroupID, JoinedAt: at, RemovedAt: removedAt})
+		for _, id := range ids {
+			if at, ok := joined[id]; ok {
+				out.Conflicts = append(out.Conflicts, service.SupplyMembershipConflict{AccountID: accountID, PlanID: planID, GroupID: id, JoinedAt: at, RemovedAt: removedAt})
 			}
 		}
 	}

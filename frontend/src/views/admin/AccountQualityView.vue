@@ -52,6 +52,8 @@
               <div class="rule-target" :title="planGroups(plan)"><Icon name="users" size="xs" /><span>{{ planGroups(plan) }}</span></div>
               <div class="rule-schedule"><span>{{ t('qualityOps.nextRun') }}</span><time :datetime="plan.next_run_at || undefined">{{ plan.enabled ? date(plan.next_run_at) : '—' }}</time></div>
               <div v-if="!isProbePlan(plan) && plan.pelican_config?.question_kind !== 'ciallo' && !plan.pelican_config?.quality?.judge" class="rule-warning">{{ t('qualityOps.configureJudge') }}</div>
+              <QualityGroupReview v-if="groupReviewPlan === plan.id"
+                :key="`${identity()}:${plan.updated_at}`" :plan-id="plan.id" :account-id="plan.account_id" />
               <footer class="rule-actions"><button @click="history(plan)"><Icon name="document" size="xs" />{{ t('qualityOps.historyShort') }}</button><button data-testid="quality-rule-edit" :disabled="!!pending[plan.id] || plan.pelican_config?.quality?.action === 'openai_two_fa_admission'" @click="edit(plan)">{{ t('qualityOps.editShort') }}</button><button :disabled="!!pending[plan.id] || !plan.enabled || running(plan)" @click="run(plan)"><Icon name="play" size="xs" />{{ pending[plan.id] === 'run' ? t('qualityOps.submitting') : t('qualityOps.runShort') }}</button><button data-testid="quality-rule-copy" :disabled="busy || !!pending[plan.id] || !canCopyRules || !plan.pelican_config?.quality || plan.pelican_config.quality.action === 'openai_two_fa_admission'" :title="t(!canCopyRules ? 'qualityOps.copyPermission' : plan.pelican_config?.quality?.action === 'openai_two_fa_admission' ? 'qualityOps.copyUnsupported' : 'qualityOps.copy')" @click="copyRule(plan)"><Icon name="copy" size="xs" />{{ t('qualityOps.copy') }}</button><button data-testid="quality-rule-save-preset" :disabled="busy || !!pending[plan.id] || !canCopyRules || !plan.pelican_config?.quality || plan.pelican_config.quality.action === 'openai_two_fa_admission'" :title="t(!canCopyRules ? 'qualityOps.reusePermission' : 'qualityOps.savePreset')" @click="saveRuleAsPreset(plan)">{{ t('qualityOps.savePreset') }}</button></footer>
             </article>
             <div v-if="store.rulesLoaded && !filteredPlans.length && (linkedAccountID || scopedPlans.length || !templates.length)" class="panel-empty"><Icon name="inbox" size="lg" /><p>{{ scopedPlans.length ? t('qualityOps.noMatchingRules') : t('qualityOps.empty') }}</p><button v-if="!scopedPlans.length" class="btn btn-secondary" @click="newPlan">{{ t('qualityOps.create') }}</button></div>
@@ -257,16 +259,18 @@
         <div v-if="detailOperation" class="round-overview"><div data-testid="quality-round-overview"><span>{{ t('qualityOps.testResult') }}</span><strong :class="roundResult(detailOperation).className">{{ detailOperation.passed_count }} / {{ detailOperation.total_count }} {{ t('qualityOps.passed') }}</strong><span>{{ roundResult(detailOperation).label }}</span><span v-if="detailOperation.skipped_count">{{ t('qualityOps.skippedCount', { n: detailOperation.skipped_count }) }}</span></div><div><span>{{ t('qualityOps.accountAction') }}</span><strong>{{ operationLabel(detailOperation) }}</strong></div></div>
         <aside v-if="detailAction === 'restore_conflict'" class="conflict-explanation" role="note">
           <Icon name="exclamationTriangle" size="md" />
-          <div v-if="detailRestoreDiagnostic" data-testid="quality-restore-diagnostic">
+          <div v-if="detailRestoreDiagnostic" class="min-w-0" data-testid="quality-restore-diagnostic">
             <h4>{{ t('qualityOps.restoreDiagnosticTitle') }}</h4>
             <p>{{ restoreDiagnosticReason }}</p>
-            <p v-if="detailRestoreDiagnostic.disposition === 'external_membership_present'">{{ t('qualityOps.externalMembershipHelp') }}</p>
+            <p v-if="detailRestoreDiagnostic.scope !== 'remove_groups' && detailRestoreDiagnostic.disposition === 'external_membership_present'">{{ t('qualityOps.externalMembershipHelp') }}</p>
             <p v-if="detailRestoreDiagnostic.scope === 'isolate_models'">{{ t('qualityOps.isolationRestoreRolledBack') }}</p>
             <details class="conflict-causes">
               <summary>{{ t('qualityOps.restoreDiagnosticEvidence') }}</summary>
               <pre class="whitespace-pre-wrap break-words text-xs">{{ JSON.stringify(detailRestoreDiagnostic, null, 2) }}</pre>
             </details>
-            <strong v-if="detailRestoreDiagnostic.reason !== 'scheduling_changed'">{{ t('qualityOps.restoreDiagnosticNextStep') }}</strong>
+            <QualityGroupReview v-if="detailRestoreDiagnostic.scope === 'remove_groups' && canCopyRules && (!detailOperation || detailOperation.account_id === historyPlan.account_id)"
+              :key="detailOperation?.id ?? selectedResultId ?? historyPlan.id" :plan-id="historyPlan.id" :account-id="historyPlan.account_id" />
+            <strong v-else-if="detailRestoreDiagnostic.reason !== 'scheduling_changed' && detailRestoreDiagnostic.scope !== 'remove_groups'">{{ t('qualityOps.restoreDiagnosticNextStep') }}</strong>
             <QualityOwnershipReview v-if="detailRestoreDiagnostic.scope === 'isolate_models'" :plan-id="historyPlan.id" :disabled="!canCopyRules" @reconciled="store.refreshRules(true)" />
           </div>
           <div v-else-if="detailBPS"><h4>{{ t('qualityOps.conflictTitle') }}</h4><p>{{ t('qualityOps.bpsConflictExplanation') }}</p><details class="conflict-causes"><summary>{{ t('qualityOps.conflictChecks') }}</summary><ul><li>{{ t('qualityOps.bpsConflictOptions') }}</li><li>{{ t('qualityOps.bpsConflict403') }}</li><li>{{ t('qualityOps.bpsConflictAvailability') }}</li></ul></details><p class="conflict-limit">{{ t('qualityOps.conflictUnknown') }}</p><strong>{{ t('qualityOps.bpsConflictNextStep') }}</strong></div>
@@ -390,6 +394,7 @@ import * as groupsAPI from '@/api/admin/groups'
 import { CANDY_PROMPT, STATE_PROBE_QUESTION, stateProbeVerdict, type StateProbeVerdict } from '@/utils/intelligenceTest'
 import { buildQualityRulePatch, copyQualityRuleConfig, qualityRuleFieldValue, qualityActionPayload, qualityUsesGroups, qualityUsesModelResults, qualityUsesRetestRest, defaultQualityBPS, qualityBPSError, qualityBPSForm, qualityJudgeConfigured, qualityRuleFields, type QualityRuleField } from '@/utils/qualityRulePatch'
 import { DEFAULT_STATE_PROBE_CRON } from '@/utils/intelligenceTest'
+import QualityGroupReview from '@/components/admin/operations/QualityGroupReview.vue'
 import QualityOwnershipReview from '@/components/admin/operations/QualityOwnershipReview.vue'
 import QualityProbeSchedule from '@/components/admin/operations/QualityProbeSchedule.vue'
 import QualityModelShortcuts from '@/components/admin/operations/QualityModelShortcuts.vue'
@@ -651,6 +656,15 @@ const attentionCount = computed(() => {
   return [...latest.values()].filter(op => attentionActions.has(op.quality_action || '')).length
 })
 const selectedPlan = computed(() => scopedPlans.value.find(p => p.id === store.selectedPlanId))
+const groupReviewPlan = computed(() => {
+  const plan = selectedPlan.value
+  if (!canCopyRules.value || historyPlan.value || store.rulesError || !plan) return null
+  const action = plan.pelican_config?.quality?.action
+  // A plan may still hold a saved removal after its configured action changed.
+  const linkedConflict = linkedAccountID.value === plan.account_id && linkedPlanID.value === plan.id
+  if (action === 'isolate_models' || action === 'openai_two_fa_admission') return null
+  return action === 'remove_groups' || linkedConflict ? plan.id : null
+})
 const filteredPlans = computed(() => {
   const query = store.search.trim().toLowerCase()
   return scopedPlans.value.filter(p => !query || `${name(p)} ${p.account_id} ${p.id} ${p.model_id} ${p.pelican_config?.rule_name || ''}`.toLowerCase().includes(query))

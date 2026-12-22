@@ -8,7 +8,7 @@ import MonitoringProbePlanBudget from '@/components/admin/account/MonitoringProb
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import * as accountsAPI from '@/api/admin/accounts'
 import scheduledTests from '@/api/admin/scheduledTests'
-import { updateQualityPreset, previewQualityOwnership, restoreQualityOwnership, removeQualityOwnedModel, createQualityPreset, listQualityPresets, type QualityRulePreset, createQualityTemplate, deleteQualityTemplate, listQualityPlans, listQualityOperations, listQualityTemplates, runQualityPlan, updateQualityTemplate, type QualityRuleTemplate } from '@/api/admin/accountQuality'
+import { reviewQualityGroups, type QualityGroupReview, updateQualityPreset, previewQualityOwnership, restoreQualityOwnership, removeQualityOwnedModel, createQualityPreset, listQualityPresets, type QualityRulePreset, createQualityTemplate, deleteQualityTemplate, listQualityPlans, listQualityOperations, listQualityTemplates, runQualityPlan, updateQualityTemplate, type QualityRuleTemplate } from '@/api/admin/accountQuality'
 import { useAccountQualityStore } from '@/stores/accountQuality'
 import { useAuthStore } from '@/stores/auth'
 import type { QualityMeasurement, ScheduledTestPlan, ScheduledTestResult } from '@/types'
@@ -22,7 +22,7 @@ vi.mock('@/stores/auth', async () => {
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 vi.mock('@/api/admin/accountQuality', () => ({ listQualityPlans: vi.fn(), runQualityPlan: vi.fn(), listQualityOperations: vi.fn().mockResolvedValue({items:[],next_cursor:0}),
-  previewQualityOwnership: vi.fn().mockResolvedValue({ plan_id: 1, models: [], group_ids: [], entries: [], action: '', ownership_retained: false, relinquishable_count: 0 }), reconcileQualityOwnership: vi.fn(), restoreQualityOwnership: vi.fn(), removeQualityOwnedModel: vi.fn(), listQualityPresets: vi.fn(), createQualityPreset: vi.fn(), updateQualityPreset: vi.fn(), listQualityTemplates: vi.fn().mockResolvedValue([]), createQualityTemplate: vi.fn(), updateQualityTemplate: vi.fn(), deleteQualityTemplate: vi.fn() }))
+  reviewQualityGroups: vi.fn(), previewQualityOwnership: vi.fn().mockResolvedValue({ plan_id: 1, models: [], group_ids: [], entries: [], action: '', ownership_retained: false, relinquishable_count: 0 }), reconcileQualityOwnership: vi.fn(), restoreQualityOwnership: vi.fn(), removeQualityOwnedModel: vi.fn(), listQualityPresets: vi.fn(), createQualityPreset: vi.fn(), updateQualityPreset: vi.fn(), listQualityTemplates: vi.fn().mockResolvedValue([]), createQualityTemplate: vi.fn(), updateQualityTemplate: vi.fn(), deleteQualityTemplate: vi.fn() }))
 // IQTestModal also imports these modules through the admin barrel and named APIs.
 vi.mock('@/api/admin/scheduledTests', () => {
   const scheduledTestsAPI = { create: vi.fn(), update: vi.fn(), delete: vi.fn(), listResults: vi.fn(), getResult: vi.fn() }
@@ -2258,6 +2258,81 @@ describe('quality operations', () => {
     expect(wrapper.text()).toContain('qualityOps.llmReasons.no_available_account')
     expect(wrapper.text()).not.toContain('judge_no_available_account')
     wrapper.unmount()
+  })
+  const groupReview: QualityGroupReview = {
+    plan_id: 2, account_id: 2, observed_at: '2026-12-22T11:00:00Z', removed_at: '2026-12-21T07:00:00Z',
+    groups: [
+      { group_id: 7, group_name: 'Shared pool', group_exists: true, joined_at: '2026-12-20T05:00:00Z' },
+      { group_id: 8, group_name: '', group_exists: false, joined_at: null },
+      { group_id: 9, group_name: 'Backup', group_exists: true, joined_at: null }
+    ]
+  }
+  const reviewButton = '[data-testid="quality-review-groups"]'
+  const reviewRefresh = '[data-testid="quality-review-refresh"]'
+  it('checks only the selected plan on request and drops old memberships on retry, switch, collapse or role change', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/account-quality', component: AccountQualityView }] })
+    await router.push('/admin/account-quality?account_id=2&plan_id=2')
+    const plans = rules()
+    plans[1].pelican_config!.quality!.action = 'disable_scheduling'
+    vi.mocked(listQualityPlans).mockResolvedValue(plans)
+    const read = vi.mocked(reviewQualityGroups).mockReset().mockResolvedValue(groupReview)
+    const w = mount(AccountQualityView, { global: { plugins: [createPinia(), router], stubs: { Teleport: true } } })
+    await flushPromises()
+    expect(read).not.toHaveBeenCalled()
+    await w.get(reviewButton).trigger('click'); await flushPromises()
+    expect(read).toHaveBeenCalledWith(2, expect.any(AbortSignal))
+    expect(w.text()).toContain('Shared pool')
+    for (const key of ['joined', 'missing', 'outside']) expect(w.text()).toContain('qualityOps.groupReview.' + key)
+    for (const bad of [{ plan_id: 1 }, { account_id: 3 }, { observed_at: '' }, { removed_at: '2037-01-01T00:00:00Z' },
+      { groups: [groupReview.groups[0], groupReview.groups[0]] }, { groups: [{ ...groupReview.groups[0], joined_at: undefined }] }]) {
+      read.mockResolvedValueOnce({ ...groupReview, ...bad } as QualityGroupReview)
+      await w.get(reviewRefresh).trigger('click'); await flushPromises()
+      expect(w.text()).toContain('qualityOps.groupReview.unavailable')
+      expect(w.text()).not.toContain('Shared pool')
+    }
+    read.mockRejectedValueOnce(new Error('private-review'))
+    await w.get(reviewRefresh).trigger('click'); await flushPromises()
+    expect(w.text()).not.toContain('private-review')
+    read.mockResolvedValueOnce({ ...groupReview, removed_at: null, groups: [] })
+    await w.get(reviewRefresh).trigger('click'); await flushPromises()
+    expect(w.text()).toContain('qualityOps.groupReview.empty')
+    let finish!: (value: QualityGroupReview) => void
+    for (const action of ['close', 'switch', 'role']) {
+      read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      await w.get(reviewRefresh).trigger('click')
+      const signal = read.mock.calls.at(-1)![1]
+      if (action === 'switch') await router.push('/admin/account-quality?account_id=1&plan_id=1')
+      else if (action === 'role') (useAuthStore().user as any).role = 'observer'
+      else await w.get(reviewButton).trigger('click')
+      await flushPromises(); expect(signal.aborted).toBe(true)
+      finish(groupReview); await flushPromises()
+      expect(w.text()).not.toContain('Shared pool')
+      if (action !== 'role') { await w.get(reviewButton).trigger('click'); await flushPromises() }
+    }
+    expect(w.find(reviewButton).exists()).toBe(false)
+    expect(previewQualityOwnership).not.toHaveBeenCalled()
+    expect(scheduledTests.update).not.toHaveBeenCalled()
+    expect(runQualityPlan).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it('keeps the historical result separate from the current standalone group check', async () => {
+    const op = { id: 10, plan_id: 2, account_id: 2, account_name: 'Linked account', quality_action: 'restore_conflict',
+      passed_count: 1, total_count: 1, result_ids: [], pelican_config: { quality: { action: 'remove_groups' },
+        quality_restore_diagnostic: { reason: 'membership_already_present', disposition: 'external_membership_present', scope: 'remove_groups', ownership_retained: true } } }
+    const read = vi.mocked(reviewQualityGroups).mockReset().mockResolvedValue({ ...groupReview, removed_at: null })
+    const w = mountView(); await flushPromises()
+    await (w.vm as any).operationDetails(op); await flushPromises()
+    expect(read).not.toHaveBeenCalled()
+    const detail = w.get('[data-testid="quality-restore-diagnostic"]')
+    await detail.get(reviewButton).trigger('click'); await flushPromises()
+    expect(detail.text()).toContain('Shared pool')
+    expect(detail.text()).toContain('qualityOps.groupReview.noDate')
+    expect(detail.text()).toContain('qualityOps.restoreReasons.membership_already_present')
+    expect(detail.text()).not.toContain('qualityOps.restoreDiagnosticNextStep')
+    expect(previewQualityOwnership).not.toHaveBeenCalled()
+    expect(restoreQualityOwnership).not.toHaveBeenCalled()
+    expect(runQualityPlan).not.toHaveBeenCalled()
+    w.unmount()
   })
   it('explains why a later scheduling decision took precedence and links to the exact account', async () => {
     const op = { id: 10, plan_id: 4, account_id: 17, account_name: 'Linked account', status: 'success', error_message: '',

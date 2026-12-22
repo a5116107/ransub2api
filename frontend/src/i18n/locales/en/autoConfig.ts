@@ -117,7 +117,7 @@ export default {
     "isolationPending": "Isolation group unavailable; customer scheduling paused until isolation can finish",
     "streak29": "29 streak {count}/{required}",
     "outcomes": {
-        "admission_passed": "Admission passed; scheduling enabled",
+        "admission_passed": "Admission passed; check the account switch for scheduling",
         "admission_isolated": "Moved to isolation group",
         "admission_conflict": "Admission snapshot mismatch; account unchanged",
         "admission_isolation_pending": "Isolation group unavailable; customer scheduling paused"
@@ -134,7 +134,7 @@ export default {
     "chooseGroup": "Select an active OpenAI group",
     "unavailableGroup": "Group #{id} is unavailable; choose another",
     "active": "Active",
-    "passHint": "After {count} complete answers of 21 in a row, set concurrency to {concurrency} and enable scheduling. Normal upgrades count customer successes starting after admission.",
+    "passHint": "After {count} consecutive complete answers of 21, set concurrency to {concurrency}. Scheduling opens by default, except when paused on import or switched off manually or by a timer. Upgrade progress starts after admission.",
     "isolationRule": "After {count} complete answers of 29 in a row, move to the selected isolation group.",
     "isolationHint": "Isolation removes all original groups, preserves the proxy and current concurrency, and stops automatic upgrades. Tests continue, but later correct answers never restore the account automatically. Saved changes apply only to new accounts; existing accounts keep their imported policy. Other answers, errors and incomplete responses break both streaks.",
     "invalid": "Enter a valid test model, effort, positive counts/concurrency/interval, and select an active OpenAI isolation group.",

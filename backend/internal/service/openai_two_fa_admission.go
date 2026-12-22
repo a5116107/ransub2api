@@ -36,25 +36,26 @@ func (c OpenAITwoFAAdmissionConfig) Validate() error {
 }
 
 type OpenAITwoFAAdmissionState struct {
-	KeepSchedulingOnPass bool                       `json:"keep_scheduling_on_pass,omitempty"` // preserve the native scheduling flag when the import was configured to start paused
-	Policy               OpenAITwoFAAdmissionConfig `json:"policy"`
-	Phase                string                     `json:"phase"`
-	PlanID               int64                      `json:"plan_id"`
-	PassStreak           int                        `json:"pass_streak"`
-	IsolationStreak      int                        `json:"isolation_streak"`
-	IsolationSchedulable *bool                      `json:"isolation_schedulable,omitempty"`
-	ApprovedAt           *time.Time                 `json:"approved_at,omitempty"`
-	LastStartedAt        *time.Time                 `json:"last_started_at,omitempty"`
+	KeepSchedulingOnPass   bool                       `json:"keep_scheduling_on_pass,omitempty"` // preserve the native scheduling flag when the import was configured to start paused
+	Policy                 OpenAITwoFAAdmissionConfig `json:"policy"`
+	Phase                  string                     `json:"phase"`
+	PlanID                 int64                      `json:"plan_id"`
+	PassStreak             int                        `json:"pass_streak"`
+	IsolationStreak        int                        `json:"isolation_streak"`
+	IsolationSchedulable   *bool                      `json:"isolation_schedulable,omitempty"`
+	IsolationSwitchEventID int64                      `json:"isolation_switch_event_id,omitempty"`
+	ApprovedAt             *time.Time                 `json:"approved_at,omitempty"`
+	LastStartedAt          *time.Time                 `json:"last_started_at,omitempty"`
 }
 
 func AdvanceOpenAITwoFAAdmission(s OpenAITwoFAAdmissionState, outcome string, started, now time.Time) (OpenAITwoFAAdmissionState, string) {
-	if s.Phase == "isolation_pending" {
-		return s, "admission_isolated"
-	}
 	if s.Phase == "isolated" || (s.LastStartedAt != nil && !started.After(*s.LastStartedAt)) {
 		return s, "observed"
 	}
 	s.LastStartedAt = &started
+	if s.Phase == "isolation_pending" {
+		return s, "admission_isolated"
+	}
 	switch outcome {
 	case "passed":
 		s.IsolationStreak = 0

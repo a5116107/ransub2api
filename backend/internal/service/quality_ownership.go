@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"strings"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -11,6 +13,36 @@ const QualityScopeConflictReason = "QUALITY_ISOLATION_SCOPE_CONFLICT"
 
 func QualityScopeConflict(message string) error {
 	return infraerrors.Conflict(QualityScopeConflictReason, message)
+}
+
+// QualityGroupReview describes a saved standalone removal, not permission to
+// reconcile, restore, or assume ownership of any current membership.
+type QualityGroupReview struct {
+	PlanID     int64                  `json:"plan_id"`
+	AccountID  int64                  `json:"account_id"`
+	ObservedAt time.Time              `json:"observed_at"`
+	RemovedAt  *time.Time             `json:"removed_at"`
+	Groups     []QualityReviewedGroup `json:"groups"`
+}
+
+type QualityReviewedGroup struct {
+	GroupID     int64      `json:"group_id"`
+	GroupName   string     `json:"group_name"`
+	GroupExists bool       `json:"group_exists"`
+	JoinedAt    *time.Time `json:"joined_at"`
+}
+
+func (s *ScheduledTestService) ReviewQualityGroups(ctx context.Context, id int64) (*QualityGroupReview, error) {
+	if _, scoped := ObserverGroupIDs(ctx); scoped || adminaccess.RestrictedFromContext(ctx) != nil {
+		return nil, ErrObserverScope
+	}
+	repo, ok := s.planRepo.(interface {
+		ReviewQualityGroups(context.Context, int64) (*QualityGroupReview, error)
+	})
+	if !ok {
+		return nil, infraerrors.ServiceUnavailable("QUALITY_GROUP_REVIEW_UNAVAILABLE", "group review is unavailable")
+	}
+	return repo.ReviewQualityGroups(ctx, id)
 }
 
 // Only enumerations, business IDs and opaque digests cross this boundary.

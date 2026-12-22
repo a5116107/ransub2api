@@ -117,7 +117,7 @@ export default {
     "isolationPending": "隔离分组不可用，已暂停客户调度并等待隔离",
     "streak29": "29 连续 {count}/{required}",
     "outcomes": {
-        "admission_passed": "准入通过，已开放调度",
+        "admission_passed": "准入通过，调度以账号开关为准",
         "admission_isolated": "已移入隔离分组",
         "admission_conflict": "准入快照不匹配，未修改账号",
         "admission_isolation_pending": "隔离分组不可用，已暂停客户调度"
@@ -134,7 +134,7 @@ export default {
     "chooseGroup": "请选择启用的 OpenAI 分组",
     "unavailableGroup": "分组 #{id} 不可用，请重新选择",
     "active": "启用",
-    "passHint": "连续 {count} 次完整答对 21 后，自动升至 {concurrency} 并发并打开调度。普通并发升档从通过后开始计客户成功请求。",
+    "passHint": "连续 {count} 次完整答对 21 后，并发设为 {concurrency}。默认开启调度；导入设为暂停、手动或定时关闭的账号保持关闭。通过后才开始计算升档。",
     "isolationRule": "连续 {count} 次完整回答 29，移入所选隔离分组。",
     "isolationHint": "隔离会移出全部原分组，保留代理和当前并发、停止自动升档；测试继续，后续答对不会自动恢复。此处配置保存后用于新账号，已有账号沿用导入时规则。其他答案、报错或不完整回复会打断连续计数。",
     "invalid": "请填写有效的测试模型、思考等级、正整数次数/并发/间隔，并选择启用的 OpenAI 隔离分组。",
