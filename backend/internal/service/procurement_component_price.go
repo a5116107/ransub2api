@@ -96,8 +96,19 @@ func procurementTextCostEvaluator(channels *ChannelService, billingGroup *Group,
 				return nil // HTTP or connection-only metadata cannot attest to a mapped WS turn.
 			}
 		}
-		if http, physical := ctx.Value(procurementPhysicalHTTPKey{}).(bool); physical && !http && mappedModels && scope.Protocol != "responses_ws_v2" {
-			return nil // An HTTP bridge has a separate per-turn billing contract.
+		if mappedModels && scope.Protocol != "responses_ws_v2" {
+			// A WS-to-HTTP bridge cannot borrow a native HTTP quote. During
+			// selection the scope describes the predicted wire, not the ingress.
+			// Check each possible transport, then trust only the actual send path.
+			nativeHTTP, physical := ctx.Value(procurementPhysicalHTTPKey{}).(bool)
+			bridge := physical && !nativeHTTP
+			if !physical {
+				candidate, _ := ctx.Value(upstreamBillingCandidateKey{}).(upstreamBillingCandidate)
+				bridge = candidate.scope != nil && candidate.scope.Protocol == "responses_ws_v2"
+			}
+			if bridge {
+				return nil
+			}
 		}
 		started := time.Now()
 		at := started

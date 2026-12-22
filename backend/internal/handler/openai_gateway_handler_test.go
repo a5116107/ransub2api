@@ -3150,6 +3150,12 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	upstreamPayloadCh := make(chan []byte, frameCount)
 	upstreamErrCh := make(chan error, 1)
 	var channelSvc *service.ChannelService
+	var bridgeTurns atomic.Int32
+	httpBridge := tc.ingressMode == service.OpenAIWSIngressModeHTTPBridge || tc.timing != nil && tc.timing.mode == service.OpenAIWSIngressModeHTTPBridge
+	completed := func(id string, payload []byte) string {
+		return fmt.Sprintf(`{"type":"response.completed","response":{"id":%q,"model":%q,"usage":{"input_tokens":2,"output_tokens":1}}}`,
+			id, gjson.GetBytes(payload, "model").String())
+	}
 	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if tc.timing != nil && tc.timing.serveHTTP(w, r, upstreamPayloadCh) {
 			return
@@ -3157,7 +3163,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		if tc.timing != nil {
 			tc.timing.poolHandshake()
 		}
-		if tc.accountPlatform == service.PlatformGrok {
+		if tc.accountPlatform == service.PlatformGrok || httpBridge {
 			payload, err := io.ReadAll(r.Body)
 			if err != nil {
 				upstreamErrCh <- err
@@ -3165,7 +3171,11 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 			}
 			upstreamPayloadCh <- payload
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_grok_test\",\"model\":%q,\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n", gjson.GetBytes(payload, "model").String())
+			id := "resp_grok_test"
+			if httpBridge {
+				id = fmt.Sprintf("resp_usage_e2e_%d", bridgeTurns.Add(1))
+			}
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", completed(id, payload))
 			return
 		}
 		conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{
@@ -3213,11 +3223,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 				tc.timing.writeWS(conn, frame, payload)
 				continue
 			}
-			response := fmt.Sprintf(
-				`{"type":"response.completed","response":{"id":"resp_usage_e2e_%d","model":%q,"usage":{"input_tokens":2,"output_tokens":1}}}`,
-				frame,
-				gjson.GetBytes(payload, "model").String(),
-			)
+			response := completed(fmt.Sprintf("resp_usage_e2e_%d", frame), payload)
 			if gjson.GetBytes(payload, "type").String() == "session.update" {
 				// Session configuration is acknowledged without creating a billable turn.
 				response = `{"type":"session.updated"}`
@@ -3603,7 +3609,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		}
 	}
 
-	if tc.accountPlatform == service.PlatformGrok || (tc.timing != nil && tc.timing.mode == service.OpenAIWSIngressModeHTTPBridge) {
+	if tc.accountPlatform == service.PlatformGrok || httpBridge {
 		upstreamErrCh <- nil
 	}
 	select {

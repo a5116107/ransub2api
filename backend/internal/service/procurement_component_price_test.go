@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -1254,6 +1255,97 @@ func TestProcurementTextCostSchedulersPreserveHealthyStickyAndRelease(t *testing
 			require.Equal(t, 4, concurrency.totalAcquires())
 			require.Equal(t, 2, concurrency.releaseCount(first.ID))
 			require.Equal(t, 2, concurrency.releaseCount(second.ID))
+		})
+	}
+}
+
+func TestProcurementTextCostWSBridgeSelection(t *testing.T) {
+	for _, engine := range []string{"true", "false"} {
+		t.Run(engine, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			channels, in := procurementTerminalTextFixture(t)
+			_, standby := procurementTerminalTextFixture(t)
+			first, second := in.Account, standby.Account
+			first.ID, second.ID = 901, 902
+			for _, account := range []*Account{first, second} {
+				account.Extra["openai_responses_supported"] = true
+				snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
+				ws := billingApplicabilityEntry("responses_ws_v2", "unspecified", true)
+				httpEntry := billingApplicabilityEntry("responses_http", "unspecified", true)
+				ws["price_reference"], httpEntry["price_reference"] = json.RawMessage(terminalTextPriceCeilingFixture), json.RawMessage(terminalTextPriceCeilingFixture)
+				snapshot.Data[upstreamBillingApplicabilityKey] = billingApplicabilityFixture(*snapshot.ReceivedAt, ws, httpEntry)
+				account.Extra[UpstreamBillingProbeExtraKey] = snapshot
+			}
+			const modeKey = "openai_apikey_responses_websockets_v2_mode"
+			const binding = "openai:ws-text-cost"
+			cache := &stubGatewayCache{sessionBindings: map[string]int64{binding: first.ID}}
+			slots := &upstreamCostTrackingConcurrencyCache{loadMap: map[int64]*AccountLoadInfo{first.ID: {AccountID: first.ID}, second.ID: {AccountID: second.ID}}}
+			svc := &OpenAIGatewayService{cfg: passthroughLifecycleConfig(), channelService: channels, cache: cache,
+				rateLimitService: newOpenAIAdvancedSchedulerRateLimitService(engine), concurrencyService: NewConcurrencyService(slots)}
+			request := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+			request.Header.Set("Upgrade", "websocket")
+			const target = "gpt-fixture"
+			for _, tc := range []struct {
+				name, primary, backup string
+				threshold             int64
+				smart, options        string
+				want                  int64
+			}{
+				{name: "healthy", primary: OpenAIWSIngressModeCtxPool, backup: OpenAIWSIngressModePassthrough, want: first.ID},
+				{name: "bridge", primary: OpenAIWSIngressModeHTTPBridge, backup: OpenAIWSIngressModePassthrough, want: second.ID},
+				{name: "empty", primary: OpenAIWSIngressModeHTTPBridge, backup: OpenAIWSIngressModeHTTPBridge},
+				// Only passthrough knows the final routing size before normalization.
+				{name: "size", primary: OpenAIWSIngressModePassthrough, backup: OpenAIWSIngressModeCtxPool, threshold: 1, want: second.ID},
+				{name: "smart", primary: OpenAIWSIngressModeCtxPool, backup: OpenAIWSIngressModePassthrough, threshold: 1 << 20, smart: "auto", options: `,"store":true,"max_output_tokens":8000`},
+				{name: "shadow", primary: OpenAIWSIngressModePassthrough, backup: OpenAIWSIngressModeHTTPBridge, threshold: 1 << 20, smart: "shadow", options: `,"store":true,"max_output_tokens":8000`, want: first.ID},
+				{name: "stateless", primary: OpenAIWSIngressModePassthrough, backup: OpenAIWSIngressModeHTTPBridge, threshold: 1 << 20, smart: "http", options: `,"store":false`, want: first.ID},
+				{name: "recovered", primary: OpenAIWSIngressModeCtxPool, backup: OpenAIWSIngressModePassthrough, want: first.ID},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ws := &svc.cfg.Gateway.OpenAIWS
+					ws.HTTPBridgeEnabled, ws.HTTPBridgeThresholdBytes = tc.threshold > 0, tc.threshold
+					ws.SmartProtocol = config.GatewayOpenAIWSSmartProtocolConfig{Enabled: tc.smart != "", Mode: tc.smart}
+					body := `{"type":"response.create","model":"public-alias","input":"fixture"` + tc.options + `}`
+					first.Extra[modeKey], second.Extra[modeKey] = tc.primary, tc.backup
+					svc.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{*first, *second}}
+					ctx := WithOpenAIWSTurnBillingModel(profitControlTestCtx(in.Product), "public-alias", target, ChannelMappingResult{MappedModel: target})
+					ctx, _ = svc.WithOpenAIRequestPricingContext(ctx, &in.Product.ID)
+					gate := assertions.Type[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
+					gate.procurementGroup = func(context.Context) (*Group, error) { return in.Product, nil }
+					ctx = svc.WithUpstreamBillingWSCandidateRequest(ctx, request, []byte(body), target, nil)
+					acquired, released := slots.totalAcquires(), slots.releaseCount(tc.want)
+					selected, _, err := svc.SelectAccountWithSchedulerForCapability(ctx, &in.Product.ID, "", "ws-text-cost", target, nil,
+						OpenAIUpstreamTransportResponsesWebsocketV2Ingress, OpenAIEndpointCapabilityChatCompletions, false, false, true, PlatformOpenAI)
+					if tc.want == 0 {
+						require.ErrorIs(t, err, ErrNoAvailableAccounts)
+						require.Nil(t, selected)
+						require.Equal(t, acquired, slots.totalAcquires())
+					} else {
+						require.NoError(t, err)
+						require.NotNil(t, selected)
+						require.True(t, selected.Acquired)
+						require.NotNil(t, selected.ReleaseFunc)
+						selected.ReleaseFunc()
+						require.Equal(t, tc.want, selected.Account.ID)
+						require.Equal(t, acquired+1, slots.totalAcquires())
+						require.Equal(t, released+1, slots.releaseCount(tc.want))
+					}
+					if tc.name == "recovered" {
+						// A mode change while waiting for a slot invalidates the original quote.
+						changed := *first
+						changed.Extra = maps.Clone(first.Extra)
+						changed.Extra[modeKey] = OpenAIWSIngressModeHTTPBridge
+						svc.schedulerSnapshot = NewSchedulerSnapshotService(&gatewayProfitSnapshotCache{account: &changed}, nil, gatewayProfitAccountRepo{}, nil, nil)
+						latest, vetoed, reason := svc.ProfitControlVetoLatest(ctx, selected.Account)
+						require.Same(t, &changed, latest)
+						require.True(t, vetoed)
+						require.Equal(t, "procurement_text_cost_unavailable", reason)
+					}
+					require.Equal(t, first.ID, cache.sessionBindings[binding])
+					require.Zero(t, cache.deletedSessions[binding])
+				})
+			}
 		})
 	}
 }

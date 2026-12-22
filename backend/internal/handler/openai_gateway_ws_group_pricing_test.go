@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // 分组调价对已打开的 WebSocket 连接生效：同一条连接的两个 turn 之间由管理端
@@ -209,6 +210,52 @@ func TestOpenAIResponsesWebSocket_AdmissionAndUsageKeepCurrentModel(t *testing.T
 			require.Equal(t, "public-next", got.logs[1].RequestedModel)
 			require.NotEqual(t, got.logs[0].RequestID, got.logs[1].RequestID)
 		})
+	}
+}
+
+// Compare the actual bill without strict procurement protection. A valid
+// HTTP price alone is not permission to dispatch a mapped WS bridge turn.
+func TestOpenAIResponsesWebSocket_MappedTurnSaleAndWireModels(t *testing.T) {
+	const sol, terra, gpt = "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.4"
+	// Local catalog totals for two input tokens and one output token.
+	totals := map[string]float64{sol: 28e-6, terra: 16e-6, gpt: 20e-6}
+	public, keys, channels := [2]string{"public-first", "public-next"}, [2]string{sol, terra}, [2]string{terra, gpt}
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool, service.OpenAIWSIngressModeHTTPBridge} {
+		wire := [2]string{gpt, sol}
+		if mode == service.OpenAIWSIngressModePassthrough {
+			wire = channels // Native passthrough ignores ordinary account mapping.
+		}
+		for _, tc := range []struct {
+			source string
+			sale   [2]string
+		}{
+			{service.BillingModelSourceRequested, keys},
+			{service.BillingModelSourceChannelMapped, channels},
+			{service.BillingModelSourceUpstream, wire},
+		} {
+			t.Run(mode+"/"+tc.source, func(t *testing.T) {
+				repo := newWSGroupPricingAPIKeyRepoStub(.5)
+				repo.apiKey.ModelMapping = map[string]string{public[0]: keys[0], public[1]: keys[1]}
+				got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+					firstPayload:  `{"type":"response.create","model":"public-first","input":"one"}`,
+					secondPayload: `{"type":"response.create","model":"public-next","input":"two"}`,
+					ingressMode:   mode, apiKeyService: newWSGroupPricingAPIKeyService(repo), apiKeyCredential: wsGroupPricingKey,
+					billingModelSource: tc.source, channelMapping: map[string]string{sol: terra, terra: gpt},
+					accountModelMapping: map[string]any{terra: gpt, gpt: sol},
+				})
+				require.Len(t, got.logs, 2)
+				require.NotEqual(t, got.logs[0].RequestID, got.logs[1].RequestID)
+				for i, log := range got.logs {
+					require.Equal(t, wire[i], gjson.GetBytes(got.upstreamPayloads[i], "model").String())
+					require.Equal(t, public[i], gjson.GetBytes(got.clientEvents[i], "response.model").String())
+					require.Equal(t, public[i], log.RequestedModel)
+					require.NotNil(t, log.UpstreamModel)
+					require.Equal(t, wire[i], *log.UpstreamModel)
+					require.InDelta(t, totals[tc.sale[i]], log.TotalCost, 1e-12, "turn %d price for %s", i+1, tc.sale[i])
+					require.InDelta(t, totals[tc.sale[i]]*.5, log.ActualCost, 1e-12)
+				}
+			})
+		}
 	}
 }
 
