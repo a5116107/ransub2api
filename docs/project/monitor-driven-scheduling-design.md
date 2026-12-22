@@ -3411,6 +3411,10 @@ flowchart TD
 ```mermaid
 flowchart TD
   A[上游站点 · 登记来源] --> B[站点和账号 → 上游固定组 → 本地来源组]
+  A1[账号管理 · 本次导入成功或跨页勾选] --> A2[待认领 · 只看选定账号，已登记单列]
+  A2 --> A3[确认同一站点、厂商、固定组和本地组]
+  A3 -->|组不符、报价失效或读取异常| A4[保留选中 · 查看账号再核对]
+  A3 -->|只提交明确勾选的可登记项| C
   B --> C{核对当前关系}
   C -->|已经登记| D[查看原站点和组，不重复登记]
   C -->|仍在组内| E[只登记，不改账号分组]
@@ -3475,7 +3479,7 @@ flowchart TD
 **返回约定。** 同一份菜单定义供侧栏、搜索、设置和相关工具使用。当前源码为 15 项、默认隐藏 7 项；已保存空列表表示全显示；未设置、全部隐藏、未知路径、简洁模式与角色限制分别测试。设置是站点级，隐藏不是撤权；工具被隐藏时保留问题结论，提供可见的有权处理路径或说明需管理员处理。观察员不借深链获得新权限。
 
 - 保留 `/admin/channel-config`、`/admin/channel-operations`、`/admin/upstream-channels`、`/admin/profit-operations`、`/admin/account-ops` 现有重定向、对应面板、合法查询与锚点。新方案无视图参数默认去经营概览；显式 `view=all` 留作兼容，不作为新手落点。保留旧 `/admin/smart-ops`、`/admin/astra-gateway` 的原有行为。
-- **示例旅程（目标）**：`/admin/upstream-overview?view=issues&group_id=201&page=2` → `/admin/accounts?account_id=301&group_id=201` → `/admin/account-quality?plan_id=401` → 返回原账号 → 原第 2 页同一问题。示例编号仅供测试。沿用现有 `plan_id` 和渠道筛选解析；账号页精确定位、跨页选择、模型/档位与返回焦点为待补能力。缺权限、对象删除或参数不匹配时不默认选第一行。
+- **示例旅程（目标）**：`/admin/upstream-overview?view=issues&group_id=201&page=2` → `/admin/accounts?account_id=301&group_id=201` → `/admin/account-quality?plan_id=401` → 返回原账号 → 原第 2 页同一问题。示例编号仅供测试。沿用现有 `plan_id` 和渠道筛选解析；账号页按编号定位，跨页选择冻结为明确账号；模型/档位与完整返回旅程仍须核对。缺权限、对象删除或参数不匹配时不默认选第一行。
 - 仅允许站内已知页面和合法标识；用页面历史保存滚动、焦点、展开项及无敏感信息的筛选。刷新仍可定位；直接打开无历史则返回对应列表。切换产品、站点或账号即清除不兼容筛选，取消旧读取，迟到结果不得覆盖。按账号/产品重新校验权限，地址不带密钥、请求正文或任意返回网址。
 
 <a id="supply-rules"></a>
@@ -3593,7 +3597,7 @@ flowchart TD
 | [销售组](../../frontend/src/views/admin/GroupsView.vue)、[供给摘要](../../backend/internal/service/supply_overview_service.go)、[派生线路](../../backend/internal/service/supply_line.go) | 从既有销售使用关系（有效下游凭据、订阅等）与产品策略找产品，独立列待确认的无销售依据组。仅作采购来源的组不算缺货产品；双重用途在两处各显其角色。不以全量 `ListActive` 直接代替现有筛选，也不给所有组逐一做重预演。现有概览拒绝受限身份，不能先取全量再到前端裁剪 |
 | [导航](../../frontend/src/constants/smartOpsMenu.ts)、[侧栏](../../frontend/src/components/layout/AppSidebar.vue)、[页内工具](../../frontend/src/components/admin/operations/SmartOpsNav.vue)、[路由](../../frontend/src/router/upstreamWorkbench.ts)、[偏好](../../backend/internal/service/setting_smart_ops_sidebar.go) | 已共享 15 项清单，但页内过滤与侧栏不同。默认 `all` 和 [总览加载](../../frontend/src/components/admin/operations/UpstreamAnalytics.vue) 会联带读报表；按页面需要加载。[旧侧栏说明](../smart-ops-sidebar.md)的 11 项、[退役说明](../smart-ops-retirement.md)所述两工具已移除与本分支路由不一致，发布按实际版本核实 |
 | [账号页](../../frontend/src/views/admin/AccountsView.vue)、[账号编辑](../../frontend/src/components/account/EditAccountModal.vue)、[质量页](../../frontend/src/views/admin/AccountQualityView.vue)、[渠道筛选](../../frontend/src/components/admin/operations/channelConfigScope.ts) | 现有账号与总览复用编辑器。修复账号行到渠道、清册到账号、质量记录到账号丢定位；复用 `plan_id`。全局按钮仍可从全部账号进入，不误带上一行 |
-| [来源清册](../../frontend/src/components/admin/operations/ProcurementSourceInventory.vue)、[待处理](../../frontend/src/components/admin/operations/ProcurementSupplyIssues.vue)、[映射约束](../../backend/migrations/357_procurement_source_mappings.sql) | 单账号登记按 U09 先核对、同时写成员和来源，失败不留半关联。每个平台内同一个账号只有一个明确固定组；多组需分别可确定的账号线路，共用凭据要共算容量。登记问题按站点跨页统计，不从登记推算可上架或利润 |
+| [来源清册](../../frontend/src/components/admin/operations/ProcurementSourceInventory.vue)、[待处理](../../frontend/src/components/admin/operations/ProcurementSupplyIssues.vue)、[映射约束](../../backend/migrations/357_procurement_source_mappings.sql) | 单个或批量登记都按 U09 逐个核对，新增成员和来源一起保存，单项失败不留半关联。每个平台内同一个账号只有一个明确固定组；多组需分别可确定的账号线路，共用凭据要共算容量。登记问题按站点跨页统计，不从登记推算可上架或利润 |
 | [来源批准](../../backend/internal/service/procurement_source_observation.go)、[发现候选](../../backend/internal/repository/procurement_membership_maintenance.go) | 现有批准依赖产品策略的本地来源组、账号快照、可用映射与本轮范围。按固定组勾选时须反查实际生效的账号集合；若更宽就拦截，不能把显示筛选当后端授权 |
 | [规则入口](../../backend/internal/server/routes/admin.go)、[资格与当前供给](../../backend/internal/service/procurement_qualification.go)、[产品写入冲突](../../backend/internal/repository/procurement_product_writers.go)、[判题](../../backend/internal/service/quality_judge.go) | 在原 `/api/v1/admin` 下复用 `/supply/overview`、`/upstream-procurement/source-mappings`、`products/:id/impact`、`products/:id/management/preview`、`monitoring-preview` 等原入口；后三者同属 `/upstream-procurement/`。审核与自动维护仍走原成员管理，不复制执行器 |
 | [定时计划](../../backend/internal/accounttimer/store.go)、[性能解除](../../backend/internal/repository/account_performance.go)、[质量恢复](../../backend/internal/repository/account_quality_groups.go)、[归属核对](../../backend/internal/repository/quality_ownership.go) | 原职责独立，账号详情只聚合影响。每条限制记录归属、版本、时间、恢复条件和实际变化。并发检查后提交，冲突保留草稿；普通测试恢复运行态不代表解除质量限制 |
@@ -3636,11 +3640,17 @@ flowchart TD
 
 站点默认折叠；展开时在同一请求中指定当前页的 `site_id`、`site_page`，仅返回该站命中的一页明细。站点和站内各每页 20，按固定标识、厂商、外部分组标识、组与账号编号稳定排序。站点移页或筛掉后不替换，不沿用原行。展开、筛选、翻页与从账号返回都按原作用域重读，不请求上游或刷新证据。未提交的输入不改变原列表、分页或返回定位。倍率按有效证据展示，不合并不同固定组；到期撤下。老响应只标本页，缺少指定站点或问题范围的回执不当作全量结果。
 
-沿用原管理权限、15 秒超时和只读一致快照；跨页只计算登记状态，不逐行加载报价目录或价格详情，不返回线路原值。一次超过 10,000 条匹配登记时提示缩小范围，不用截断结果报总数。无新表、依赖、日志或后台任务。用隔离库、管理 HTTP、前端合同和本地浏览器验证百站、末页问题、同名站、同站多档、空组、过期、干扰回包、返回和失败重读；回退前后端版本即可。导入后批量认领仍须另验。
+沿用原管理权限、15 秒超时和只读一致快照；跨页只计算登记状态，不逐行加载报价目录或价格详情，不返回线路原值。一次超过 10,000 条匹配登记时提示缩小范围，不用截断结果报总数。无新表、依赖、日志或后台任务。用隔离库、管理 HTTP、前端合同和本地浏览器验证百站、末页问题、同名站、同站多档、空组、过期、干扰回包、返回和失败重读；回退前后端版本即可。
+
+**U08 批量认领 · 一次确认一个站点和固定组。** [原账号导入](../../frontend/src/components/admin/account/ImportDataModal.vue)只为管理员返回实际创建成功的 `account_ids`，个数、唯一性和范围必须吻合。导入入口与表格勾选分开，不把新账号选进删除或调度操作。旧响应或回执不符仍可从账号列表手选。表格全选取得明确编号后冻结；选本页、改变条件或身份撤销在途全选。弹窗不再用搜索条件取账号。原清册 `GET …/source-mappings?view=claims&ids=…` 每次 1–100 个不同编号，限完整管理权限，按输入顺序只读账号名称、厂商、是否支持已存报价和已有登记摘要。缺失项只返回编号，不补其他账号。超过 100 的选择分批显示，明确范围，每批独立确认，未处理保留。无新路由、存储、依赖或定时任务。
+
+[批量登记](../../frontend/src/components/admin/account/AccountSourceClaims.vue)复用账号页的本地组、原清册站点搜索、已存报价目录与 U09 事务。按实际厂商分开核对。仅当前调用账号唯一且有效的组可预填，管理目录多选项不推测调用组；需按上游原编号确认，同名或同倍率不合并。无报价可按明确编号只登记，缺本人价不比价。过期、授权变化、组不匹配和读取异常不套用旧报价。预览分清仅登记、一起加组、需核对和已登记。只提交本批勾选、已确认且核对版本有效的项；逐账号串行提交并独立读回，单项失败不回滚其他已确认项，网络不明只重查，不自动重放。身份变化撤下旧数据并停止后续写入。原审计逐账号记录，无额外日志或外部请求。用管理 HTTP、隔离库、前端合同及浏览器核对部分成功、过期、窄屏、跨页与拒权。回退隐藏入口，不删除已登记关系。
+
+**账号归属读取。** 站点登记按固定组分行；销售产品按不重复的账号计数。同一账号属于多个批准的本地来源分组时，保留所有组号供原接替逻辑使用，不重复计容量。沿用产品策略的只读快照，单组只取账号，多组按账号聚合排序后的组号。上限按账号而非关系行计算，数据库至多返回 10,001 个账号，第 10,001 个只用于拒绝整份超限结果，绝不取前一万当完整授权。回退旧读取逻辑不改表或关系。
 
 **U09 单账号登记 · 先显示影响，一次保存。** 用原清册 `GET …/source-mappings?view=registration&platform=…&account_id=…&local_group_id=…` 只读核对一个明确的账号和本地组。只给出仅登记、一起加入、已登记、涉及销售、限制不符及混合渠道提示，已登记可按编号重查并列出原站点和固定组。结果紧邻提交，质量冲突可从原账号查看。服务商余额面板分页缺失时仅本区报错，不影响登记。账号、分组、是否已是成员、线路及混合风险构成不透明的核对版本，不返回凭据或原始线路。换对象、换管理员、关闭和读失败撤旧；旧服务端不回退为先写账号。新页面只提交一次原 POST，带核对版本、明确的加入意图和必要的混合确认。旧请求仅可登记原有成员，不得新增绑定。账号与组同一具体厂商，不能从名称或近似倍率猜组，外部组仍是字符串。
 
-原站点锁后先锁目标组，再锁账号和线路，重新核版本、确认与受限身份。仅新增时检查销售保护：目标有未删密钥或额外绑定、订阅、销售/利润/采购配置、受渠道或用户授权、回退或产品来源引用时拦截；不按「最近没流量」放行。目标仍有移组/隔离记录或质量记录无法判读时，先在原账号检查，不在登记时加回。已有成员只登记，不重写原优先级、模型限制和其他人工关系。新增一条绑定、对应调度通知和登记同事务提交，任何失败全部回滚，不执行检测、调度切换或取消计划。成功以独立 GET 核对登记编号、版本、固定组、账号、当前线路和成员；超时或回执有差异保留草稿，按原账号找登记再核对，不重放。核对一致只说明当前存在，不证明谁写入。沿用原权限、审计、限时、表和依赖。隔离库测冲突、失败回滚、并发、权限、销售与跨厂商；浏览器测中英、窄屏、网络中断与重查。回退前后端不撤销已确认的关系，旧前端仍有分步写风险，混版不启用登记。批量逐账号复用该约定，未验前不扩选。
+原站点锁后先锁目标组，再锁账号和线路，重新核版本、确认与受限身份。仅新增时检查销售保护：目标有未删密钥或额外绑定、订阅、销售/利润/采购配置、受渠道或用户授权、回退或产品来源引用时拦截；不按「最近没流量」放行。目标仍有移组/隔离记录或质量记录无法判读时，先在原账号检查，不在登记时加回。已有成员只登记，不重写原优先级、模型限制和其他人工关系。新增一条绑定、对应调度通知和登记同事务提交，任何失败全部回滚，不执行检测、调度切换或取消计划。成功以独立 GET 核对登记编号、版本、固定组、账号、当前线路和成员；超时或回执有差异保留草稿，按原账号找登记再核对，不重放。核对一致只说明当前存在，不证明谁写入。沿用原权限、审计、限时、表和依赖。隔离库测冲突、失败回滚、并发、权限、销售与跨厂商；浏览器测中英、窄屏、网络中断与重查。回退前后端不撤销已确认的关系，旧前端仍有分步写风险，混版不启用登记。批量逐账号复用该约定，不按筛选条件写入。
 
 ## 13. 实施任务、验收与回滚
 

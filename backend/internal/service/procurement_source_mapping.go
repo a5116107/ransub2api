@@ -120,16 +120,32 @@ type ProcurementSourceSiteState struct {
 // ProcurementRegistration describes only the change to a single local binding.
 // VersionKey is a comparison value, never authorization or dispatch evidence.
 type ProcurementRegistration struct {
-	AccountID    int64  `json:"account_id"`
-	LocalGroupID int64  `json:"local_group_id"`
-	Platform     string `json:"platform"`
-	Action       string `json:"action"`
-	Mixed        bool   `json:"mixed"`
-	MappingID    int64  `json:"mapping_id,omitempty"`
-	VersionKey   string `json:"version_key,omitempty"`
+	AccountName    string `json:"account_name"`
+	LocalGroupName string `json:"local_group_name"`
+	AccountID      int64  `json:"account_id"`
+	LocalGroupID   int64  `json:"local_group_id"`
+	Platform       string `json:"platform"`
+	Action         string `json:"action"`
+	Mixed          bool   `json:"mixed"`
+	MappingID      int64  `json:"mapping_id,omitempty"`
+	VersionKey     string `json:"version_key,omitempty"`
+}
+
+// ProcurementClaimAccount is an ordered selection receipt. Missing or deleted
+// accounts are represented by their requested ID alone, never a substitute.
+type ProcurementClaimAccount struct {
+	AccountID        int64  `json:"account_id"`
+	Name             string `json:"name,omitempty"`
+	Platform         string `json:"platform,omitempty"`
+	CatalogSupported *bool  `json:"catalog_supported,omitempty"`
+	MappingID        int64  `json:"mapping_id,omitempty"`
+	SiteCode         string `json:"site_code,omitempty"`
+	SiteName         string `json:"site_name,omitempty"`
+	ExternalGroupID  string `json:"external_group_id,omitempty"`
 }
 
 type ProcurementSourceMappingRepository interface {
+	ListProcurementClaims(context.Context, []int64) ([]ProcurementClaimAccount, error)
 	ReviewProcurementRegistration(context.Context, string, int64, int64) (*ProcurementRegistration, error)
 	ListProcurementSourceMappings(context.Context, string, string, int, int, int64, ...ProcurementSiteView) (*ProcurementSourceMappingPage, error)
 	GetProcurementSourceMapping(context.Context, int64) (*ProcurementSourceMapping, error)

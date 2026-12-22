@@ -36,6 +36,42 @@ const sourceMappingFilter = `($1='' OR s.code ILIKE '%'||$1||'%' OR s.name ILIKE
 
 const sourceMappingOrder = ` ORDER BY s.code,s.id,g.platform,g.external_group_id,g.id,COALESCE(a.id,0)`
 
+// Read only the named accounts and their current-platform declarations. This
+// screen does not need secrets, route fingerprints, model evidence or prices.
+func (r *channelRepository) ListProcurementClaims(ctx context.Context, ids []int64) ([]service.ProcurementClaimAccount, error) {
+	if err := procurementSourceMappingAccess(ctx); err != nil {
+		return nil, err
+	}
+	if !service.ValidSupplySelection(ids) {
+		return nil, service.ErrProcurementSourceMappingInvalid
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT chosen.id,COALESCE(a.name,''),COALESCE(a.platform,''),COALESCE(a.type,''),
+ COALESCE(m.id,0),COALESCE(s.code,''),COALESCE(s.name,''),COALESCE(g.external_group_id,'')
+ FROM unnest($1::bigint[]) WITH ORDINALITY AS chosen(id,pos)
+ LEFT JOIN accounts a ON a.id=chosen.id AND a.deleted_at IS NULL
+ LEFT JOIN procurement_supplier_group_accounts m ON m.account_id=a.id AND m.platform=a.platform
+ LEFT JOIN procurement_supplier_groups g ON g.id=m.source_group_id
+ LEFT JOIN procurement_supplier_sites s ON s.id=g.site_id ORDER BY chosen.pos`, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	items := make([]service.ProcurementClaimAccount, 0, len(ids))
+	for rows.Next() {
+		var item service.ProcurementClaimAccount
+		var accountType string
+		if err := rows.Scan(&item.AccountID, &item.Name, &item.Platform, &accountType, &item.MappingID, &item.SiteCode, &item.SiteName, &item.ExternalGroupID); err != nil {
+			return nil, err
+		}
+		if item.Platform != "" {
+			supported := service.IsUpstreamBillingProbeIdentity(item.Platform, accountType)
+			item.CatalogSupported = &supported
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 type sourceMappingRow struct {
 	item    service.ProcurementSourceMapping
 	route   []byte

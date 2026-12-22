@@ -253,6 +253,11 @@
         </div>
       </template>
       <template #table>
+        <div v-if="authStore.isAdmin && importedIDs.length" class="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-primary-200 p-3 text-sm dark:border-primary-800" role="status">
+          <strong>{{ t('upstreamOps.sources.claims.imported', { count: importedIDs.length }) }}</strong>
+          <button class="btn btn-primary btn-sm" type="button" data-testid="claim-imported" :disabled="selectingAllResults" @click="openClaims(true)">{{ t('upstreamOps.sources.claims.title') }}</button>
+          <button type="button" class="btn btn-secondary btn-sm" @click="importedIDs = []">{{ t('common.close') }}</button>
+        </div>
         <AccountBulkActionsBar
           :selected-ids="selIds"
           :total-results="pagination.total"
@@ -260,6 +265,8 @@
           :all-results-selected="allResultsSelected"
           :can-export2fa="authStore.isAdmin"
           :can-preview-impact="authStore.isAdmin"
+          :can-register="authStore.isAdmin"
+          @register="openClaims(false)"
           :switching="selIds.some(id => togglingSchedulableIds.has(id))"
           @preview-impact="switchPreview = [...selIds]"
           @delete="handleBulkDelete"
@@ -270,7 +277,7 @@
           @edit-filtered="openBulkEditFiltered"
           @export-2fa="export2faIds = [...selIds]"
           @clear="clearSelection"
-          @select-page="selectPage"
+          @select-page="selectCurrentPage"
           @select-all-results="handleSelectAllResults"
           @toggle-schedulable="handleBulkToggleSchedulable"
         />
@@ -596,6 +603,7 @@
     <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
     <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @iq-test="handleIQTest" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal v-if="authStore.isAdmin" :show="showSync" @close="showSync = false" @synced="reload" />
+    <AccountSourceClaims v-if="claim && authStore.isAdmin" :ids="claim.ids" :origin="claim.origin" :groups="groups" @close="closeClaims" />
     <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
       :show="showBulkEdit"
@@ -659,6 +667,7 @@ import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
+import AccountSourceClaims from '@/components/admin/account/AccountSourceClaims.vue'
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
 import BulkExport2FADialog from '@/components/admin/account/BulkExport2FADialog.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
@@ -808,6 +817,8 @@ const showCreate = ref(false)
 const showEdit = ref(false)
 const showSync = ref(false)
 const showImportData = ref(false)
+const importedIDs = ref<number[]>([])
+const claim = ref<{ ids: number[]; origin: 'import' | 'all' | 'selection' } | null>(null)
 const export2faIds = ref<number[]>([])
 const showExportDataDialog = ref(false)
 const includeProxyOnExport = ref(true)
@@ -1405,7 +1416,6 @@ const {
   clear: clearSelectedIds,
   removeMany: removeSelectedAccounts,
   toggleVisible,
-  selectVisible: selectCurrentPage,
   batchUpdate
 } = useTableSelection<AccountListItem>({
   rows: accounts,
@@ -1428,9 +1438,24 @@ const clearSelection = () => {
   clearSelectedIds()
 }
 
-const selectPage = () => {
-  selectCurrentPage()
+function selectCurrentPage() {
+  setSelectedIds(accounts.value.map(a => a.id))
+  selectedAllResultIDs.value = null
 }
+
+// A later manual choice must win over an in-flight all-results request.
+watch(selIds, () => {
+  if (selectingAllResults.value) {
+    selectionRequestVersion.value++
+    selectingAllResults.value = false
+  }
+  if (claim.value?.origin !== 'import') claim.value = null
+}, { flush: 'sync' })
+watch([() => authStore.user?.id, () => authStore.isAdmin, locating], () => {
+  importedIDs.value = []
+  claim.value = null
+  clearSelection()
+}, { flush: 'sync' })
 
 const swipeVirtualContext: SwipeSelectVirtualContext = {
   getVirtualizer: () => dataTableRef.value?.virtualizer ?? null,
@@ -1756,7 +1781,7 @@ const isAnyModalOpen = computed(() => {
     showCreate.value ||
     showEdit.value ||
     showSync.value ||
-    showImportData.value ||
+    showImportData.value || claim.value !== null ||
     showExportDataDialog.value ||
     export2faIds.value.length > 0 ||
     showBulkEdit.value ||
@@ -2572,6 +2597,7 @@ const handleSelectAllResults = async () => {
 
   const requestVersion = ++selectionRequestVersion.value
   const filters = buildBulkEditFilterSnapshot()
+  const total = pagination.total
   selectingAllResults.value = true
   try {
     const ids = await fetchAllAccountIds(
@@ -2580,11 +2606,12 @@ const handleSelectAllResults = async () => {
     )
     if (requestVersion !== selectionRequestVersion.value) return
 
+    if (ids.length !== total || pagination.total !== total) throw new Error('Selection changed')
+    selectingAllResults.value = false
     setSelectedIds(ids)
     selectedAllResultIDs.value = new Set(ids)
-  } catch (error) {
+  } catch {
     if (requestVersion !== selectionRequestVersion.value) return
-    console.error('Failed to select all account results:', error)
     appStore.showError(t('admin.accounts.bulkActions.selectAllFailed'))
   } finally {
     if (requestVersion === selectionRequestVersion.value) {
@@ -2656,7 +2683,25 @@ const handleBulkUpdated = () => {
   clearSelection()
   reload()
 }
-const handleDataImported = () => { showImportData.value = false; reload() }
+function handleDataImported(ids: number[] = []) {
+  showImportData.value = false
+  importedIDs.value = authStore.isAdmin ? ids : []
+  void reload()
+}
+function openClaims(imported: boolean) {
+  if (!authStore.isAdmin || selectingAllResults.value || claim.value || locating.value) return
+  const ids = imported ? importedIDs.value : selIds.value
+  if (ids.length) claim.value = { ids: [...ids], origin: imported ? 'import' : allResultsSelected.value ? 'all' : 'selection' }
+}
+function closeClaims(confirmed: number[]) {
+  const current = claim.value
+  claim.value = null
+  if (!current || !confirmed.length) return
+  const done = new Set(confirmed)
+  importedIDs.value = importedIDs.value.filter(id => !done.has(id))
+  if (current.origin !== 'import') removeSelectedAccounts(confirmed)
+  void load()
+}
 const ACCOUNT_UNGROUPED_GROUP_QUERY_VALUE = 'ungrouped'
 const ACCOUNT_PRIVACY_MODE_UNSET_QUERY_VALUE = '__unset__'
 const buildAccountQueryFilters = () => ({

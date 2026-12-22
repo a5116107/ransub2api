@@ -1,4 +1,6 @@
 import { apiClient } from '../client'
+import { exactAccountIDs } from '@/utils/accountSelection'
+import { supplyImpactLimit } from './supplyOverview'
 import type { UpstreamBillingApplicabilityEntry } from '@/types'
 import type { ProcurementClassification, ProcurementPreviewCommand, ProcurementRequestScope, ProcurementToolCallObservation, ProcurementSourceTrafficObservation } from './procurementCatalog'
 import { previewProcurementScopes } from './procurementCatalog'
@@ -65,6 +67,8 @@ export interface ProcurementSourcePage {
 }
 type RegistrationTarget = { account_id: number; local_group_id: number; platform: string }
 export interface ProcurementRegistration extends RegistrationTarget {
+  account_name?: string
+  local_group_name?: string
   action: 'join' | 'declare' | 'registered' | 'sales' | 'quality' | 'restricted'
   mixed: boolean
   mapping_id?: number
@@ -437,6 +441,27 @@ export function validProcurementSourcePage(value: unknown): value is Procurement
 }
 
 const base = '/admin/upstream-procurement/source-mappings'
+export interface ProcurementClaimAccount {
+  account_id: number; name?: string; platform?: string; catalog_supported?: boolean
+  mapping_id?: number; site_code?: string; site_name?: string; external_group_id?: string
+}
+
+export async function listProcurementClaims(ids: number[], signal?: AbortSignal): Promise<ProcurementClaimAccount[]> {
+  if (!ids.length || ids.length > supplyImpactLimit || !exactAccountIDs(ids, ids.length)) throw new Error('Invalid account selection')
+  const { data } = await apiClient.get<unknown>(base, { params: { view: 'claims', ids: ids.join(',') }, signal })
+  const text = (v: unknown) => typeof v === 'string' && v.trim().length > 0
+  if (!record(data) || data.version !== 1 || !Array.isArray(data.items) || data.items.length !== ids.length ||
+    !data.items.every((row, i) => {
+      if (!record(row) || row.account_id !== ids[i]) return false
+      if (row.platform === undefined) return Object.keys(row).length === 1
+      if (!text(row.platform) || !text(row.name) || typeof row.catalog_supported !== 'boolean') return false
+      return row.mapping_id === undefined
+        ? row.site_code === undefined && row.site_name === undefined && row.external_group_id === undefined
+        : integer(row.mapping_id) && text(row.site_code) && text(row.site_name) && text(row.external_group_id)
+    })) throw new Error('Unverified supplier account selection')
+  return data.items
+}
+
 export async function reviewProcurementRegistration(target: RegistrationTarget, signal?: AbortSignal): Promise<ProcurementRegistration> {
   const { account_id, local_group_id, platform } = target
   if (!integer(account_id) || !integer(local_group_id) || !platform) throw new Error('Invalid registration selection')

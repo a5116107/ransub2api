@@ -3,16 +3,16 @@
 <!-- resume:start -->
 任务：12-22 D7 上游经营与账号；原28项20完成、8进行中，R3单列。
 授权：本地开发验证、同步自有 origin/production，不发布或操作生产。
-验证命令：go test -tags=integration ./internal/repository -run ^TestProcurementSourceMapping；pnpm exec vitest run（专项）。
-验证结果：U09单账号加组登记、保护与断网重查。PG102.909s、前端22文件1015项、Edge中英模拟、类型/lint/vet过。
-验证来源：d17c1da8c 后工作树，见 DECISIONS；生产仍 .9。
-下一步：U08导入认领和跨页、U09批量；U06逐模型、U07恢复并发；R3两窗。
-尝试：分步写改为同事务；两人并发一成一冲突，通知或登记失败全回滚。
+验证命令：go test -tags=integration ./internal/repository -run ^TestProcurementSource；pnpm exec vitest run（专项）。
+验证结果：U08导入/跨页认领，PG百站1800账号、27文件1070测、Edge模拟中英、类型/lint/vet过。
+验证来源：370dc1870后工作树，详DECISIONS；生产仍.9。
+下一步：U09策略并发与撤证；U06逐模型、U07恢复并发；R3两窗。
+尝试：单组按号读，多组按号汇总，原并发与万号边界通过。
 阻塞：本地可继续；生产回执、付费与上线待接入方或授权。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
-固定售价、多源调度、质量与缓存；现金价延期。U01–20责任与验收见§13.4。
+固定售价、多源调度、质量与缓存；现金价延期。U01–20见§13.4。
 ## 任务进度（原28项，子项与R3不另计）
 | 任务 | 状态 | 已验证范围 / 剩余验收 |
 | --- | --- | --- |
@@ -25,7 +25,7 @@
 | D3/D3.2 | in_progress | 线路围栏/v6/资格已验；身份、插件及其他scope待核 |
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界回归过 |
 | D4.2 | done | 配置故障/空/错组拒绝与恢复；HTTP/WS/免费及双平台已验 |
-| M1–M15 | done | 含M2.1–.3与M14回收，详DECISIONS |
+| M1–M15 | done | 含M2.1–.3与M14回收 |
 | D4 | in_progress | 三平台HTTP、OpenAI原生WS Key/渠道成本已验；响应价/WS账号桥接/工具媒体待核 |
 | D5 | in_progress | D5.4.6–.13已验；工具往返/供货组/缓存域待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
@@ -39,10 +39,11 @@
 | D7 | in_progress | U01–05清单、风险、待处理、导航、往返过；组合待验 |
 | U06 | partial | 直接产品、计划、移组冲突、六限制、开关、性能解除、编辑移出预览过。逐模型/独立备用/固定组选路待验 |
 | U07 | pending | 账号恢复与人工冲突待验 |
-| U08 | partial | 按站汇总、问题筛选、双层分页已验；导入认领和跨页选择待验 |
-| U09 | partial | 单账号登记、冲突/回滚/重查过；批量部分成功、跨版本与完整撤证待验 |
-| U10–17/U19–20 | pending | 分项见D2–D9；依赖及通过条件见§13.4；U20需试用授权 |
+| U08 | done | 百站汇总、问题/双层分页、导入认领、跨页与失效报价已验 |
+| U09 | partial | 单个和批量登记、部分成功、冲突/回滚/重查过；策略并发、混版与撤证待验 |
+| U10–17/U20 | pending | 见D2–D9及§13.4；U20需试用授权 |
 | U18 | partial | Edge中英、键盘、320/390/1440及故障已验；非公网或完整旅程 |
+| U19 | partial | 900组/1800账号/7200报价组合/45产品清册已验；预算、多节点与混版待验 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |
 | D7.4-C2.1/C2.2 | done | 五门/工作台.3已上线；scope审核/原子确认双平台已验，非auto |
 | D7.4-C2.3/C2.4 | done | scope持久/恢复及只读差量双平台已验；非auto |

@@ -21,7 +21,10 @@
       <p v-if="error && !(submitted && showForm)" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t(p + '.' + error) }}</p>
       <p v-if="missingOrigin && !error" role="status" class="text-sm text-amber-700 dark:text-amber-300">{{ t(p + '.sites.missing') }}</p>
       <form v-if="showForm" class="space-y-4 rounded-lg border border-gray-200 p-4 dark:border-dark-600" data-testid="source-form" @submit.prevent="save">
-        <h3 class="font-medium">{{ t(p + '.register') }}</h3>
+        <div class="flex flex-wrap justify-between gap-2">
+          <h3 class="font-medium">{{ t(p + '.register') }}</h3>
+          <a href="/admin/accounts" class="text-sm text-primary-700 underline dark:text-primary-300">{{ t(p + '.claims.fromAccounts') }}</a>
+        </div>
         <fieldset class="grid min-w-0 gap-3 sm:grid-cols-2" data-testid="source-step-account">
           <legend class="mb-2 text-sm font-medium">{{ t(p + '.wizard.step1') }}</legend>
           <label class="text-sm">{{ t(p + '.siteName') }}<input v-model="draft.site_name" class="input mt-1 w-full" maxlength="100" required :disabled="saving" data-testid="source-site-name" /></label>
@@ -35,8 +38,9 @@
           <legend class="mb-2 text-sm font-medium">{{ t(p + '.wizard.step2') }}</legend>
           <p v-if="quoteReading[draft.account_id]" role="status" class="text-sm sm:col-span-2">{{ t('common.loading') }}</p>
           <p v-else-if="quoteErrors[draft.account_id]" role="alert" class="text-sm text-red-600 sm:col-span-2 dark:text-red-400">{{ t(p + '.catalog.failed') }}</p>
-          <label v-else-if="quotes[draft.account_id]?.catalog.groups.length" class="min-w-0 text-sm sm:col-span-2">{{ t(p + '.wizard.upstreamGroup') }}<select :value="draft.external_group_id" class="input mt-1 w-full" :disabled="saving" data-testid="source-upstream-group" @change="pickUpstreamGroup(($event.target as HTMLSelectElement).value)"><option value="">{{ t(p + '.choose') }}</option><option v-for="row in quotes[draft.account_id]!.catalog.groups" :key="row.id" :value="row.id">{{ row.name || row.id }} · {{ quoteRate(row.personal_rate) }}</option></select></label>
-          <label class="min-w-0 text-sm">{{ t(p + '.externalID') }}<input v-model="draft.external_group_id" class="input mt-1 w-full" maxlength="256" required :disabled="saving" data-testid="source-external-id" /></label>
+          <label v-else-if="groupChoices.length" class="min-w-0 text-sm sm:col-span-2">{{ t(p + '.wizard.upstreamGroup') }}<select :value="draft.external_group_id" class="input mt-1 w-full" :disabled="saving" data-testid="source-upstream-group" @change="pickUpstreamGroup(($event.target as HTMLSelectElement).value)"><option value="">{{ t(p + '.choose') }}</option><option v-for="row in groupChoices" :key="row.id" :value="row.id">{{ row.name || row.id }} · {{ row.personal_rate === null ? t(p + '.claims.unpriced') : quoteRate(row.personal_rate) }}</option></select></label>
+          <p v-else-if="currentCatalog" class="text-sm text-amber-800 sm:col-span-2 dark:text-amber-300" data-testid="source-catalog-hold">{{ t(p + (currentCatalog.status === 'ok' ? '.catalog.empty' : '.catalog.states.' + currentCatalog.status)) }}</p>
+          <label class="min-w-0 text-sm">{{ t(p + '.externalID') }}<input v-model="draft.external_group_id" class="input mt-1 w-full" maxlength="256" required :disabled="saving" data-testid="source-external-id" @input="pickedGroup = ''; draft.external_group_name = ''" /></label>
           <label class="min-w-0 text-sm">{{ t(p + '.externalName') }}<input v-model="draft.external_group_name" data-testid="source-external-name" class="input mt-1 w-full" maxlength="100" :disabled="saving" /></label>
         </fieldset>
         <fieldset v-if="draft.external_group_id" class="min-w-0" data-testid="source-step-line">
@@ -158,10 +162,10 @@
                     <p v-else class="text-xs text-amber-800 dark:text-amber-300">{{ t(p + '.evidence.noCurrentScopes') }}</p>
                   </div>
                 </details>
-                <details v-if="!scope && item.account_id && !item.account_deleted" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" :data-testid="`source-quote-${item.account_id}`" @toggle="quoteOpened($event, item.account_id)">
+                <details v-if="!scope && item.account_id && !item.account_deleted" class="min-w-0 rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-600" :data-testid="`source-quote-${item.account_id}`" @toggle="quoteOpened($event, item)">
                   <summary class="cursor-pointer font-medium">{{ t(p + '.catalog.title') }}</summary>
                   <div class="mt-3 min-w-0 space-y-3">
-                    <button type="button" class="btn btn-secondary" :disabled="quoteReading[item.account_id]" data-testid="source-quote-refresh" @click="readQuote(item.account_id)">{{ t(p + '.catalog.read') }}</button>
+                    <button type="button" class="btn btn-secondary" :disabled="quoteReading[item.account_id]" data-testid="source-quote-refresh" @click="refreshQuote(item)">{{ t(p + '.catalog.read') }}</button>
                     <p v-if="quoteReading[item.account_id]" role="status">{{ t('common.loading') }}</p>
                     <p v-else-if="quoteErrors[item.account_id]" role="alert" class="text-red-600 dark:text-red-400">{{ t(p + '.catalog.failed') }}</p>
                     <template v-else-if="quotes[item.account_id]">
@@ -214,12 +218,14 @@ import Select from '@/components/common/Select.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { formatDateTimeToMinute } from '@/utils/format'
+import { useProcurementQuotes } from '@/composables/useProcurementQuotes'
+import { prepareRegistration, inspectRegistration, confirmedRegistration, saveRegistration, type RegistrationAttempt } from '@/utils/procurementRegistration'
 import { useObservationClock } from '@/composables/useObservationClock'
 import { list as listGroups } from '@/api/admin/groups'
 import { list as listAccounts } from '@/api/admin/accounts'
 import {
-  listProcurementSources, reviewProcurementRegistration, matchesRegistration, type ProcurementRegistration, createProcurementSource, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog,
-  type ProcurementSourceMapping, type ProcurementSourcePage, type ProcurementSiteSummary, type CreateProcurementSourceMapping, type UpstreamGroupCatalogView, type ProcurementSourceUnitQuote
+  listProcurementSources, type ProcurementRegistration, getProcurementSource, setProcurementSourceEnabled, deleteProcurementSource,
+  type ProcurementSourceMapping, type ProcurementSourcePage, type ProcurementSiteSummary, type ProcurementSourceUnitQuote
 } from '@/api/admin/procurementSources'
 import type { AccountListItem, AdminGroup, GroupPlatform } from '@/types'
 import ProcurementSourceModelMonitoring from './ProcurementSourceModelMonitoring.vue'
@@ -257,42 +263,43 @@ const reading = ref(false), saving = ref(false), showForm = ref(false), consent 
 const saved = ref<ProcurementSourceMapping | null>(null), found = ref(false), mixedRiskConfirmed = ref(false)
 const review = ref<ProcurementRegistration | null>(null), reviewing = ref(false)
 const existing = ref<ProcurementSourceMapping | null>(null)
-const submitted = ref<{ command: CreateProcurementSourceMapping; receipt?: ProcurementSourceMapping } | null>(null)
+const submitted = ref<RegistrationAttempt | null>(null)
 let reviewController: AbortController | undefined
 const blankRegistration = { site_code: '', site_name: '', platform: 'openai', external_group_id: '', external_group_name: '', local_group_id: 0, account_id: 0 }
 const draft = reactive({ ...blankRegistration })
 const groups = ref<AdminGroup[]>([]), accounts = ref<AccountListItem[]>([]), groupsLoading = ref(false), accountsLoading = ref(false)
 const pending = ref<{ item: ProcurementSourceMapping; kind: 'remove' | 'toggle' } | null>(null)
-const quotes = reactive<Record<number, UpstreamGroupCatalogView | undefined>>({}), quoteErrors = reactive<Record<number, boolean>>({}), quoteReading = reactive<Record<number, boolean>>({})
+const { quotes, quoteErrors, quoteReading, readQuote, clearQuotes, expire } = useProcurementQuotes()
+const pickedGroup = ref('')
+const currentCatalog = computed(() => quotes[draft.account_id]?.catalog)
+const groupChoices = computed(() => currentCatalog.value?.status === 'ok' ? currentCatalog.value.groups : [])
+watch(groupChoices, choices => {
+  if (!pickedGroup.value || saved.value || submitted.value) return
+  const selected = choices.find(row => row.id === pickedGroup.value)
+  if (!selected || selected.name !== draft.external_group_name) pickUpstreamGroup('')
+}, { flush: 'sync' })
 const quotePages = reactive<Record<number, number>>({}), quoteSearch = reactive<Record<number, string>>({})
 const modelPages = reactive<Record<number, number>>({}), modelSearch = reactive<Record<number, string>>({})
 const filteredModels = (item: ProcurementSourceMapping) => (item.evidence?.models.entries ?? []).filter(row => `${row.model} ${row.service_tier} ${row.protocol}`.toLowerCase().includes((modelSearch[item.id] ?? '').trim().toLowerCase()))
 const visibleModels = (item: ProcurementSourceMapping) => filteredModels(item).slice(((modelPages[item.id] ?? 1) - 1) * 10, (modelPages[item.id] ?? 1) * 10)
-const quoteControllers = new Map<number, AbortController>()
-function quoteOpened(event: Event, id: number) { if ((event.target as HTMLDetailsElement).open && !quotes[id] && !quoteReading[id]) void readQuote(id) }
-async function readQuote(id: number) {
-  quoteControllers.get(id)?.abort()
-  const abort = new AbortController(); quoteControllers.set(id, abort)
-  quoteReading[id] = true; quoteErrors[id] = false; delete quotes[id]; quotePages[id] = 1
-  try {
-    const read = await getUpstreamGroupCatalog(id, abort.signal)
-    if (alive && quoteControllers.get(id) === abort) quotes[id] = read
-  } catch {
-    if (alive && !abort.signal.aborted) quoteErrors[id] = true
-  } finally {
-    if (quoteControllers.get(id) === abort) { quoteReading[id] = false; quoteControllers.delete(id) }
-  }
+function quoteOpened(event: Event, item: ProcurementSourceMapping) {
+  if ((event.target as HTMLDetailsElement).open && !quotes[item.account_id] && !quoteReading[item.account_id]) void refreshQuote(item)
+}
+function refreshQuote(item: ProcurementSourceMapping) {
+  quotePages[item.account_id] = 1
+  return readQuote(item.account_id, item.platform)
 }
 const quoteRate = (rate: number | null) => rate === null ? '—' : String(rate)
 const filteredQuotes = (id: number) => (quotes[id]?.catalog.groups ?? []).filter(row => `${row.id} ${row.name}`.toLowerCase().includes((quoteSearch[id] ?? '').trim().toLowerCase()))
 const visibleQuotes = (id: number) => filteredQuotes(id).slice(((quotePages[id] ?? 1) - 1) * 20, (quotePages[id] ?? 1) * 20)
-function clearSourceDetails() { quoteControllers.forEach(controller => controller.abort()); quoteControllers.clear(); for (const state of [quotes, quoteErrors, quoteReading, quotePages, quoteSearch, modelPages, modelSearch]) for (const key of Object.keys(state)) delete state[Number(key)] }
+function clearSourceDetails() { clearQuotes(); for (const state of [quotePages, quoteSearch, modelPages, modelSearch]) for (const key of Object.keys(state)) delete state[Number(key)] }
 let alive = true, hasOpened = false, generation = 0, groupsGeneration = 0, accountsGeneration = 0
 let controller: AbortController | undefined, groupsController: AbortController | undefined, accountsController: AbortController | undefined
 watch(() => draft.platform, () => { draft.local_group_id = 0; draft.account_id = 0; groups.value = []; accounts.value = []; groupsController?.abort(); groupsGeneration++; accountsController?.abort(); accountsGeneration++ })
-watch(() => draft.account_id, id => { draft.external_group_id = ''; draft.external_group_name = ''; draft.local_group_id = 0; if (id) void readQuote(id) })
+watch(() => draft.account_id, id => { draft.external_group_id = ''; draft.external_group_name = ''; draft.local_group_id = 0; pickedGroup.value = ''; if (id) void readQuote(id, draft.platform) })
 function pickUpstreamGroup(id: string) {
-  const quote = quotes[draft.account_id]?.catalog.groups.find(row => row.id === id)
+  const quote = groupChoices.value.find(row => row.id === id)
+  pickedGroup.value = quote?.id ?? ''
   draft.external_group_id = quote?.id ?? ''; draft.external_group_name = quote?.name ?? ''
 }
 watch(draft, () => {
@@ -317,32 +324,22 @@ async function reviewSelection() {
   const last = submitted.value
   reviewing.value = true
   try {
-    const current = await reviewProcurementRegistration({ account_id, local_group_id, platform }, signal)
-    if (signal.aborted) return
+    const { current, existing: read } = await inspectRegistration({ account_id, local_group_id, platform }, signal)
+    if (signal.aborted || submitted.value !== last) return
     review.value = current
-    // No POST on recovery, including when the original response was lost.
-    if (current.mapping_id) {
-      const read = await getProcurementSource(current.mapping_id)
-      if (signal.aborted || submitted.value !== last) return
-      if (read.id !== current.mapping_id || read.account_id !== account_id || read.platform !== platform) throw new Error('Registration changed')
-      existing.value = read
-      if (last && matchesRegistration(read, last.command) && sameReceipt(read, last.receipt)) {
-        saved.value = read; found.value = true
-        matrixFilter.value = 'all'; await load(1)
-      }
+    existing.value = read
+    if (read && last && confirmedRegistration(read, last)) {
+      saved.value = read; found.value = true
+      matrixFilter.value = 'all'; await load(1)
     }
     if (!last || signal.aborted || submitted.value !== last) return
     submitted.value = null; uncertain.value = false
-    if (error.value === 'conflict' || error.value === 'saveUnconfirmed') error.value = ''
+    if (['conflict', 'saveUnconfirmed', 'forbidden'].includes(error.value)) error.value = ''
   } catch {
     if (!signal.aborted) review.value = null
   } finally {
     if (!signal.aborted) reviewing.value = false
   }
-}
-function sameReceipt(read: ProcurementSourceMapping, written?: ProcurementSourceMapping) {
-  return !written || read.id === written.id && read.revision === written.revision && read.site_id === written.site_id &&
-    read.site_revision === written.site_revision && read.source_group_id === written.source_group_id && read.source_group_revision === written.source_group_revision
 }
 const groupOptions = computed(() => groups.value.map(row => ({ value: row.id, label: row.name })))
 const accountOptions = computed(() => accounts.value.map(row => ({ value: row.id, label: row.name })))
@@ -490,6 +487,10 @@ async function nextRegistration() {
 }
 function toggleForm() {
   if (!showForm.value && saved.value) void nextRegistration()
+  if (!showForm.value && !draft.site_code && !draft.site_name) {
+    const active = inventory.value?.sites.find(s => s.id === inventory.value?.site_id)
+    if (active) { draft.site_code = active.code; draft.site_name = active.name }
+  }
   showForm.value = !showForm.value
   if (showForm.value && !groups.value.length) void loadGroups('')
 }
@@ -514,22 +515,16 @@ async function loadAccounts(query: string) {
   finally { if (alive && seq === accountsGeneration) accountsLoading.value = false }
 }
 async function save() {
+  expire()
   const checked = review.value
   if (!canSave.value || !checked?.version_key || checked.account_id !== draft.account_id ||
     checked.local_group_id !== draft.local_group_id || checked.platform !== draft.platform) return
   saving.value = true; saved.value = null; found.value = false; error.value = ''
-  const command: CreateProcurementSourceMapping = {
-    version: 1, ...draft, confirm: true, expected_registration: checked.version_key,
-    join_local_group: checked.action === 'join', confirm_mixed_channel_risk: checked.mixed
-  }
-  submitted.value = { command }
+  const attempt = prepareRegistration(draft, checked)
+  submitted.value = attempt
   try {
-    const written = await createProcurementSource(command)
-    if (!alive || !submitted.value) return
-    submitted.value.receipt = written
-    const read = await getProcurementSource(written.id)
-    if (!matchesRegistration(read, command) || !sameReceipt(read, written)) throw new Error('Saved state changed')
-    if (!alive || !submitted.value) return
+    const read = await saveRegistration(attempt, () => alive && !!submitted.value)
+    if (!read) return
     matrixFilter.value = 'all'
     if (!await load(1)) throw new Error('Read-back failed')
     if (!alive || !submitted.value) return

@@ -6,7 +6,7 @@ import { previewProcurementManagement, saveProcurementManagement } from '../proc
 import { sourceTrafficFixture } from './sourceTraffic.fixture'
 import { upstreamCacheResult, upstreamMessagesCacheResult } from '@/api/__tests__/upstreamCacheProbe.fixture'
 import { modelTraceScheduledFixture } from '@/api/__tests__/modelTrace.fixture'
-import { listProcurementSources, reviewProcurementRegistration, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
+import { listProcurementClaims, listProcurementSources, reviewProcurementRegistration, getProcurementSource, createProcurementSource, validProcurementSourceMapping, validProcurementSourcePage, setProcurementSourceEnabled, deleteProcurementSource, getUpstreamGroupCatalog, validUpstreamGroupCatalog, validProcurementSourceEvidence, validProcurementUnitQuote, type ProcurementSourceUnitQuote, type ProcurementSourceEvidence, type UpstreamGroupCatalogView, type ProcurementSourceMapping } from '../procurementSources'
 
 vi.mock('../../client', () => ({ apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() } }))
 export const sourceFixture = (): ProcurementSourceMapping => ({
@@ -753,5 +753,26 @@ describe('administrator-only source declaration contract', () => {
   it('accepts an explicitly unmapped group only as blocked, not a source account', () => {
     expect(validProcurementSourceMapping({ ...sourceFixture(), id: 0, account_id: 0, revision: 0, conclusion: 'blocked' })).toBe(true)
     expect(validProcurementSourceMapping({ ...sourceFixture(), id: 0, account_id: 9, revision: 0 })).toBe(false)
+  })
+})
+
+describe('exact claim roster', () => {
+  const waiting = { account_id: 2, name: 'A', platform: 'openai', catalog_supported: true }
+  const claimed = { ...waiting, account_id: 1, mapping_id: 3, site_code: 'a', site_name: 'Supplier', external_group_id: '00042' }
+  const missing = { account_id: 99 }
+  it('preserves order, missing accounts and original fixed group IDs', async () => {
+    const items = [waiting, claimed, missing]
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { version: 1, items } })
+    expect(await listProcurementClaims([2, 1, 99])).toEqual(items)
+    expect(apiClient.get).toHaveBeenCalledWith('/admin/upstream-procurement/source-mappings', { params: { view: 'claims', ids: '2,1,99' }, signal: undefined })
+  })
+  it('rejects old, reordered, extra or partial rows', async () => {
+    for (const items of [[claimed, waiting], [waiting], [waiting, missing], [waiting, claimed, missing], [waiting, { ...claimed, site_code: '' }], [waiting, { ...claimed, mapping_id: undefined }], [waiting, { ...claimed, external_group_id: 42 }]]) {
+      vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { version: 1, items } })
+      await expect(listProcurementClaims([2, 1])).rejects.toThrow()
+    }
+    for (const ids of [[], [1,1], [0], [Number.MAX_SAFE_INTEGER + 1], Array.from({ length: 101 }, (_, i) => i + 1)]) {
+      await expect(listProcurementClaims(ids)).rejects.toThrow()
+    }
   })
 })

@@ -959,7 +959,7 @@ export default {
       bulkActions: {
         selected: '已选择 {count} 个账号',
         selectedAll: '已选择全部 {count} 个账号',
-        selectCurrentPage: '本页全选',
+        selectCurrentPage: '只选本页',
         selectAllResults: '全选所有结果（{count}）',
         selectingAll: '正在选择全部结果...',
         selectAllFailed: '获取全部账号失败，原有选择未改变',

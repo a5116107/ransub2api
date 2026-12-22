@@ -1,5 +1,5 @@
 <template>
-  <div class="mb-4 flex items-center justify-between rounded-lg bg-primary-50 p-3 dark:bg-primary-900/20">
+  <div class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-primary-50 p-3 dark:bg-primary-900/20">
     <div class="flex flex-wrap items-center gap-2">
       <span v-if="allResultsSelected" class="text-sm font-medium text-primary-900 dark:text-primary-100">
         {{ t('admin.accounts.bulkActions.selectedAll', { count: selectedIds.length }) }}
@@ -44,6 +44,7 @@
     </div>
     <div class="flex flex-wrap justify-end gap-2">
       <template v-if="selectedIds.length > 0">
+        <button v-if="canRegister" type="button" data-testid="claim-selected" class="btn btn-secondary btn-sm" :disabled="selectingAll || switching" @click="$emit('register')">{{ t('upstreamOps.sources.claims.title') }}</button>
         <button @click="$emit('delete')" class="btn btn-danger btn-sm">{{ t('admin.accounts.bulkActions.delete') }}</button>
         <button @click="$emit('reset-status')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.resetStatus') }}</button>
         <button @click="$emit('refresh-token')" class="btn btn-secondary btn-sm">{{ t('admin.accounts.bulkActions.refreshToken') }}</button>
@@ -71,6 +72,7 @@ defineProps<{
   selectingAll: boolean
   allResultsSelected: boolean
   switching?: boolean
+  canRegister?: boolean
   canPreviewImpact?: boolean
   canExport2fa?: boolean
 }>()
@@ -82,6 +84,7 @@ defineEmits([
   'clear',
   'select-page',
   'select-all-results',
+  'register',
   'preview-impact',
   'toggle-schedulable',
   'reset-status',

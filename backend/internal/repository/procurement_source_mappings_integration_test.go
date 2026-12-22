@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil/assertions"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -366,4 +367,154 @@ func TestProcurementSourceMappingSiteRoutesAndLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 9999, page.Inventory.Problems)
 	require.Len(t, page.Items, 20)
+}
+
+// Exercise the full site/claim read matrix without issuing probes or treating
+// the two routes sharing the same credential as independent capacity.
+func TestProcurementSourceMappingClaimMatrix(t *testing.T) {
+	ctx := t.Context()
+	db, client := UpstreamChannelsTestDatabase(t)
+	repo := assertions.Type[service.ProcurementSourceMappingRepository](t, NewChannelRepository(db))
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := tx.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	encode := func(v any) string {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		require.NoError(t, err)
+		return string(raw)
+	}
+	exec(`INSERT INTO procurement_supplier_sites(code,name) SELECT 'matrix-'||lpad(n::text,3,'0'),'Same supplier' FROM generate_series(1,100) n`)
+	at := time.Now().UTC().Add(-time.Minute)
+	until := at.Add(time.Hour)
+	for _, platform := range []string{"openai", "anthropic", "gemini"} {
+		entries := []map[string]any{}
+		for _, model := range []string{"one", "two"} {
+			for _, tier := range []string{"unspecified", "priority"} {
+				entries = append(entries, map[string]any{"model": platform + "-" + model, "protocol": "responses_http", "service_tier": tier, "reasoning_effort": "unspecified", "context": "all", "group_rate_applies": true})
+			}
+		}
+		for i, rate := range []float64{.05, .1, .2} {
+			external := strconv.Itoa(41 + i)
+			source := "matrix-" + platform + "-" + external
+			creds := map[string]any{"api_key": "matrix-shared", "base_url": "https://matrix.invalid/v1", "header_override_enabled": true, "header_overrides": map[string]any{"X-Sub2API-Group-ID": external}}
+			fingerprint := service.AccountRouteFingerprint(&service.Account{Platform: platform, Type: "apikey", Credentials: creds})
+			snap := service.UpstreamBillingProbeSnapshot{Status: "ok", LastAttemptAt: at, ReceivedAt: &at, FreshUntil: &until, Data: map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "peak_rate_enabled": false, "resolved_rate_multiplier": rate, "selected_group_id": external, "observed_at": at, "rate_applicability": map[string]any{"schema_version": 1, "source_version": "matrix", "observed_at": at, "expires_at": until, "entries": entries}}}
+			exec(`INSERT INTO groups(name,platform,rate_multiplier) VALUES($1,$2,$3)`, source, platform, rate)
+			exec(`INSERT INTO procurement_supplier_groups(site_id,platform,external_group_id,local_group_id)
+     SELECT s.id,g.platform,$2,g.id FROM procurement_supplier_sites s CROSS JOIN groups g WHERE g.name=$1 AND s.code LIKE 'matrix-%'`, source, external)
+			exec(`WITH inserted AS (INSERT INTO accounts(name,platform,type,credentials,extra,schedulable)
+     SELECT 'pair-'||sg.id||'-'||n,sg.platform,'apikey',$2::jsonb,jsonb_build_object('upstream_billing_probe',$3::jsonb),true
+     FROM procurement_supplier_groups sg JOIN groups g ON sg.local_group_id=g.id CROSS JOIN generate_series(1,2) n WHERE g.name=$1 RETURNING id,name),
+     mappings AS (INSERT INTO procurement_supplier_group_accounts(source_group_id,site_id,platform,account_id,route_fingerprint)
+       SELECT sg.id,sg.site_id,sg.platform,a.id,$4 FROM inserted a JOIN procurement_supplier_groups sg ON sg.id=split_part(a.name,'-',2)::bigint RETURNING account_id,source_group_id)
+     INSERT INTO account_groups(account_id,group_id) SELECT m.account_id,sg.local_group_id FROM mappings m JOIN procurement_supplier_groups sg ON sg.id=m.source_group_id`, source, encode(creds), encode(snap), fingerprint[:])
+			exec(`WITH products AS (INSERT INTO groups(name,platform,profit_control_enabled) SELECT $1||'-sale-'||n,$2,true FROM generate_series(1,5) n RETURNING id)
+     INSERT INTO account_groups(account_id,group_id) SELECT ag.account_id,p.id FROM products p CROSS JOIN account_groups ag JOIN groups g ON g.id=ag.group_id WHERE g.name=$1`, source, platform)
+		}
+	}
+	require.NoError(t, tx.Commit())
+	var scopes int
+	require.NoError(t, db.QueryRow(`SELECT sum(jsonb_array_length(extra->'upstream_billing_probe'->'data'->'rate_applicability'->'entries')) FROM accounts WHERE name LIKE 'pair-%'`).Scan(&scopes))
+	require.Equal(t, 7200, scopes)
+	products, err := newGroupRepositoryWithSQL(client, db).ListSupplyProducts(ctx)
+	require.NoError(t, err)
+	require.Len(t, products, 45)
+	for _, product := range products {
+		require.EqualValues(t, 200, product.BoundAccounts)
+		require.EqualValues(t, 200, product.EnabledAccounts)
+	}
+	start := time.Now()
+	seen := map[int64]bool{}
+	var last int64
+	for n := 1; n <= 5; n++ {
+		page, err := repo.ListProcurementSourceMappings(ctx, "matrix-", "", n, 20, 0, service.ProcurementSiteView{})
+		require.NoError(t, err)
+		require.Len(t, page.Inventory.Sites, 20)
+		require.Empty(t, page.Items)
+		require.Equal(t, 1800, page.Inventory.Rows)
+		require.Zero(t, page.Inventory.Problems)
+		for _, site := range page.Inventory.Sites {
+			require.False(t, seen[site.ID])
+			seen[site.ID] = true
+			last = site.ID
+			require.Equal(t, 9, site.Groups)
+			require.Equal(t, 18, site.Pending)
+			require.Len(t, site.Platforms, 3)
+		}
+	}
+	require.Len(t, seen, 100)
+	pages := time.Since(start)
+	var ids []int64
+	require.NoError(t, db.QueryRow(`SELECT array_agg(id ORDER BY id DESC) FROM accounts WHERE name LIKE 'pair-%'`).Scan(pq.Array(&ids)))
+	require.Len(t, ids, 1800)
+	start = time.Now()
+	for i := 0; i < len(ids); i += service.SupplyImpactLimit {
+		batch := ids[i : i+service.SupplyImpactLimit]
+		list, err := repo.ListProcurementClaims(ctx, batch)
+		require.NoError(t, err)
+		require.Len(t, list, len(batch))
+		for j, item := range list {
+			require.Equal(t, batch[j], item.AccountID)
+			require.Positive(t, item.MappingID)
+			require.NotEmpty(t, item.SiteCode)
+		}
+	}
+	_, err = repo.ListProcurementClaims(ctx, ids[:101])
+	require.ErrorIs(t, err, service.ErrProcurementSourceMappingInvalid)
+	for _, limited := range []context.Context{service.WithObserverScope(ctx, []int64{1}), adminaccess.WithPrincipal(ctx, &adminaccess.Principal{})} {
+		_, err = repo.ListProcurementClaims(limited, ids[:1])
+		require.ErrorIs(t, err, service.ErrObserverScope)
+	}
+	t.Logf("100 sites / 900 groups / 1800 accounts / %d quoted scopes / %d products: five summary pages %s; 18 exact claim batches %s", scopes, len(products), pages, time.Since(start))
+	page, err := repo.ListProcurementSourceMappings(ctx, "matrix-", "openai", 5, 20, 0, service.ProcurementSiteView{SiteID: last, SitePage: 1})
+	require.NoError(t, err)
+	require.Equal(t, 600, page.Inventory.Rows)
+	require.Len(t, page.Items, 6)
+	rates := map[float64]int{}
+	for _, item := range page.Items {
+		require.Equal(t, last, item.SourceSiteID)
+		require.False(t, item.Dispatchable)
+		require.Equal(t, "receipt_confirmed", item.Evidence.Selection.Status)
+		require.Len(t, item.Evidence.Models.Entries, 4)
+		require.NotNil(t, item.Evidence.Selection.EffectiveGroupRate)
+		rates[*item.Evidence.Selection.EffectiveGroupRate]++
+	}
+	require.Equal(t, map[float64]int{.05: 2, .1: 2, .2: 2}, rates)
+	// Share one account between the first two OpenAI sources. Count it
+	// once for the product, retaining both groups for local failover order.
+	first, second := page.Items[0], page.Items[2]
+	require.Less(t, first.LocalGroupID, second.LocalGroupID)
+	_, err = db.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id) VALUES($1,$2)`, first.AccountID, second.LocalGroupID)
+	require.NoError(t, err)
+	policy := &domain.ProcurementPolicy{Version: 6, Revision: 1, Sources: &domain.ProcurementSources{}, Buckets: &domain.ProcurementBuckets{}, Quality: "not_required", Availability: "not_required", SourceGroupIDs: []int64{first.LocalGroupID}}
+	product := &service.Group{ID: products[0].ID, Platform: "openai", ProcurementPolicy: policy}
+	single, err := loadProcurementSources(ctx, db, product)
+	require.NoError(t, err)
+	require.Len(t, single.AccountIDs, 200)
+	require.Equal(t, []int64{first.LocalGroupID}, single.AccountSourceGroups[first.AccountID])
+	policy.SourceGroupIDs = append(policy.SourceGroupIDs, second.LocalGroupID)
+	combined, err := loadProcurementSources(ctx, db, product)
+	require.NoError(t, err)
+	require.Len(t, combined.AccountIDs, 400)
+	require.Len(t, combined.AccountSourceGroups, 400)
+	require.Equal(t, policy.SourceGroupIDs, combined.AccountSourceGroups[first.AccountID])
+	require.Equal(t, []int64{second.LocalGroupID}, combined.AccountSourceGroups[second.AccountID])
+	_, err = db.ExecContext(ctx, `UPDATE accounts SET status='inactive' WHERE id IN (SELECT account_id FROM procurement_supplier_group_accounts WHERE site_id=$1)`, last)
+	require.NoError(t, err)
+	failed, err := repo.ListProcurementSourceMappings(ctx, "matrix-", "", 1, 20, 0, service.ProcurementSiteView{SiteID: last, SitePage: 1, ProblemsOnly: true})
+	require.NoError(t, err)
+	require.Equal(t, 1, failed.Inventory.ProblemSites)
+	require.Equal(t, 18, failed.Inventory.Problems)
+	require.Len(t, failed.Items, 18)
+	for _, row := range failed.Items {
+		require.Equal(t, last, row.SourceSiteID)
+		require.Empty(t, row.Evidence.Models.Entries)
+		require.False(t, row.Dispatchable)
+	}
 }

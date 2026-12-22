@@ -13,6 +13,7 @@ import (
 
 	"log/slog"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -90,6 +91,7 @@ type DataImportResult struct {
 	ProxyReused    int               `json:"proxy_reused"`
 	ProxyFailed    int               `json:"proxy_failed"`
 	AccountCreated int               `json:"account_created"`
+	AccountIDs     []int64           `json:"account_ids,omitempty"`
 	AccountFailed  int               `json:"account_failed"`
 	Errors         []DataImportError `json:"errors,omitempty"`
 }
@@ -318,6 +320,8 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 
 	dataPayload := req.Data
 	result := DataImportResult{}
+	_, observer := service.ObserverGroupIDs(ctx)
+	includeCreatedIDs := !observer && adminaccess.FromContext(ctx) == nil
 
 	existingProxies, err := h.listAllProxies(ctx)
 	if err != nil {
@@ -556,6 +560,9 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 		}
 		h.scheduleGrokImportProbe(created)
 		result.AccountCreated++
+		if includeCreatedIDs {
+			result.AccountIDs = append(result.AccountIDs, created.ID)
+		}
 	}
 
 	// 异步设置 Antigravity 隐私，避免大量导入时阻塞请求

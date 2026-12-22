@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 )
 
@@ -114,6 +115,20 @@ func (s *ChannelService) SupplyOverview(ctx context.Context, capacity UpstreamKe
 
 const SupplyImpactLimit = 100
 
+func ValidSupplySelection(ids []int64) bool {
+	if len(ids) == 0 || len(ids) > SupplyImpactLimit {
+		return false
+	}
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || id > domain.MaxProcurementPolicyRevision || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
 type supplyAccountImpactReader interface {
 	ReadSupplyAccountImpact(context.Context, []int64) (*SupplyAccountImpact, error)
 }
@@ -122,15 +137,8 @@ func (s *ChannelService) SupplyAccountImpact(ctx context.Context, ids []int64) (
 	if _, scoped := ObserverGroupIDs(ctx); scoped || adminaccess.RestrictedFromContext(ctx) != nil {
 		return nil, ErrObserverScope
 	}
-	if len(ids) == 0 || len(ids) > SupplyImpactLimit {
+	if !ValidSupplySelection(ids) {
 		return nil, ErrProcurementCatalogInvalid
-	}
-	seen := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		if id <= 0 || id > 9007199254740991 || seen[id] {
-			return nil, ErrProcurementCatalogInvalid
-		}
-		seen[id] = true
 	}
 	if s == nil {
 		return nil, ErrProcurementManagementUnavailable

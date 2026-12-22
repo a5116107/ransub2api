@@ -200,6 +200,14 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </details>
 <details id="registration-review"><summary>登记来源或移出产品，什么会变？</summary>
 <p class="note">本地操作示例 · 不代表线上已启用。图中人数只统计正常且已开调度的账号。</p>
+<div class="flow-step"><strong>多个账号：账号管理 → 登记到站点</strong>只用本次导入成功的账号，或手动勾选、只选本页、全选筛选结果。</div>
+<span class="flow-arrow" aria-hidden="true">↓</span>
+<div class="flow-branch">
+<div class="flow-step"><strong>分批核对</strong>每批至多 100 个。确认同一站点、厂商和固定组，选择本地来源分组。</div>
+<div class="flow-step hold"><strong>先看例外</strong>过期、组不符或读取失败先查账号。缺本人报价不比价，公开参考不代替本人价。</div>
+<div class="flow-step keep"><strong>逐个确认</strong>只保存勾选且可登记的账号。部分成功保留结果，不确定的只重查这一项。</div>
+</div>
+<span class="flow-arrow" aria-hidden="true">↓</span>
 <div class="flow-pair">
 <figure><figcaption>上游站点 → 登记来源</figcaption>
 <div class="flow-step"><strong>选站点和账号</strong>选上游固定组，再选本地来源组</div><span class="flow-arrow" aria-hidden="true">↓</span>
@@ -399,7 +407,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 <p><strong>返回约定。</strong> 同一份菜单定义供侧栏、搜索、设置和相关工具使用。当前源码为 15 项、默认隐藏 7 项；已保存空列表表示全显示；未设置、全部隐藏、未知路径、简洁模式与角色限制分别测试。设置是站点级，隐藏不是撤权；工具被隐藏时保留问题结论，提供可见的有权处理路径或说明需管理员处理。观察员不借深链获得新权限。</p>
 <ul>
 <li>保留 <code>/admin/channel-config</code>、<code>/admin/channel-operations</code>、<code>/admin/upstream-channels</code>、<code>/admin/profit-operations</code>、<code>/admin/account-ops</code> 现有重定向、对应面板、合法查询与锚点。新方案无视图参数默认去经营概览；显式 <code>view=all</code> 留作兼容，不作为新手落点。保留旧 <code>/admin/smart-ops</code>、<code>/admin/astra-gateway</code> 的原有行为。</li>
-<li><strong>示例旅程（目标）</strong>：<code>/admin/upstream-overview?view=issues&amp;group_id=201&amp;page=2</code> → <code>/admin/accounts?account_id=301&amp;group_id=201</code> → <code>/admin/account-quality?plan_id=401</code> → 返回原账号 → 原第 2 页同一问题。示例编号仅供测试。沿用现有 <code>plan_id</code> 和渠道筛选解析；账号页精确定位、跨页选择、模型/档位与返回焦点为待补能力。缺权限、对象删除或参数不匹配时不默认选第一行。</li>
+<li><strong>示例旅程（目标）</strong>：<code>/admin/upstream-overview?view=issues&amp;group_id=201&amp;page=2</code> → <code>/admin/accounts?account_id=301&amp;group_id=201</code> → <code>/admin/account-quality?plan_id=401</code> → 返回原账号 → 原第 2 页同一问题。示例编号仅供测试。沿用现有 <code>plan_id</code> 和渠道筛选解析；账号页按编号定位，跨页选择冻结为明确账号；模型/档位与完整返回旅程仍须核对。缺权限、对象删除或参数不匹配时不默认选第一行。</li>
 <li>仅允许站内已知页面和合法标识；用页面历史保存滚动、焦点、展开项及无敏感信息的筛选。刷新仍可定位；直接打开无历史则返回对应列表。切换产品、站点或账号即清除不兼容筛选，取消旧读取，迟到结果不得覆盖。按账号/产品重新校验权限，地址不带密钥、请求正文或任意返回网址。</li>
 </ul>
 </details>
@@ -596,7 +604,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </tr>
 <tr>
 <td><a href="../../frontend/src/components/admin/operations/ProcurementSourceInventory.vue">来源清册</a>、<a href="../../frontend/src/components/admin/operations/ProcurementSupplyIssues.vue">待处理</a>、<a href="../../backend/migrations/357_procurement_source_mappings.sql">映射约束</a></td>
-<td>单账号登记按 U09 先核对、同时写成员和来源，失败不留半关联。每个平台内同一个账号只有一个明确固定组；多组需分别可确定的账号线路，共用凭据要共算容量。登记问题按站点跨页统计，不从登记推算可上架或利润</td>
+<td>单个或批量登记都按 U09 逐个核对，新增成员和来源一起保存，单项失败不留半关联。每个平台内同一个账号只有一个明确固定组；多组需分别可确定的账号线路，共用凭据要共算容量。登记问题按站点跨页统计，不从登记推算可上架或利润</td>
 </tr>
 <tr>
 <td><a href="../../backend/internal/service/procurement_source_observation.go">来源批准</a>、<a href="../../backend/internal/repository/procurement_membership_maintenance.go">发现候选</a></td>

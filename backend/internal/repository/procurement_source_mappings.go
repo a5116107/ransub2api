@@ -58,12 +58,12 @@ func reviewSourceBinding(ctx context.Context, tx *sql.Tx, platform string, accou
 	group := service.Group{ID: groupID, Platform: platform}
 	var member sql.NullTime
 	var configured bool
-	err := tx.QueryRowContext(ctx, `SELECT a.type,a.updated_at,g.updated_at,g.status,g.require_oauth_only,ag.created_at,COALESCE(m.id,0),
+	err := tx.QueryRowContext(ctx, `SELECT a.name,g.name,a.type,a.updated_at,g.updated_at,g.status,g.require_oauth_only,ag.created_at,COALESCE(m.id,0),
   (g.profit_control_enabled OR g.procurement_policy IS NOT NULL OR g.procurement_management IS NOT NULL OR g.subscription_type='subscription')
   FROM accounts a JOIN groups g ON g.id=$2
   LEFT JOIN account_groups ag ON ag.account_id=a.id AND ag.group_id=g.id
   LEFT JOIN procurement_supplier_group_accounts m ON m.account_id=a.id AND m.platform=a.platform
-  WHERE a.id=$1 AND a.platform=$3 AND g.platform=$3 AND a.deleted_at IS NULL AND g.deleted_at IS NULL`, accountID, groupID, platform).Scan(&account.Type, &account.UpdatedAt, &group.UpdatedAt, &group.Status, &group.RequireOAuthOnly, &member, &out.MappingID, &configured)
+  WHERE a.id=$1 AND a.platform=$3 AND g.platform=$3 AND a.deleted_at IS NULL AND g.deleted_at IS NULL`, accountID, groupID, platform).Scan(&out.AccountName, &out.LocalGroupName, &account.Type, &account.UpdatedAt, &group.UpdatedAt, &group.Status, &group.RequireOAuthOnly, &member, &out.MappingID, &configured)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrProcurementSourceMappingInvalid
 	}

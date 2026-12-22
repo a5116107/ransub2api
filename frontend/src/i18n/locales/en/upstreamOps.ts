@@ -174,6 +174,19 @@ export default {
     },
     title: 'Registered sites', subtitle: 'Registration does not confirm supply',
     scope: 'Registration records a source. Models, costs and supply still need verification.',
+    claims: {
+      manualEntry: 'Enter group manually', fromAccounts: 'Import or register in Accounts',
+      title: 'Register with supplier', imported: '{count} accounts from this import', import: 'This import', all: 'All filtered results', selection: 'Checked accounts',
+      range: '{total} total · This batch: {from}–{to}', selected: 'Selected', ready: 'Ready', held: 'Review', registered: 'Registered',
+      site: 'Existing supplier', newSite: 'New supplier', chooseSite: 'Choose supplier', noGroups: 'No local source groups for this provider',
+      check: 'Check accounts', checking: 'Checking…', group: 'Fixed upstream group', hint: 'Register one fixed group at one supplier at a time.',
+      other: 'Different provider, register separately', missing: 'Account no longer found', pending: 'Unassigned', unmatched: 'Group not available for this account',
+      unpriced: 'No personal quote to compare', manual: 'No quote. Register using the ID entered.', saved: 'Registration confirmed · Supply not verified',
+      review: 'Result unconfirmed', changed: 'Account or group changed. Select again.', join: 'Also join group', declare: 'Register only',
+      save: 'Register {count} accounts', confirm: 'I checked the selected accounts, supplier and fixed group', done: '{count} confirmed',
+      recheck: 'Recheck this account', retry: 'Reload', skipped: 'Unchecked', inspect: 'View suppliers', registeredAt: 'Registered at {site} · {group}',
+      effect: '{join} will also join the group; {declare} will only be registered. No listing or paid checks.'
+    },
     registration: {
       next: 'Add another at this site',
       declare: 'Already in this group. Only the registration will be saved.', join: 'Saving also adds this account to the group. Other groups stay unchanged.',

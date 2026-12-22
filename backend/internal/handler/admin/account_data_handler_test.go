@@ -318,6 +318,18 @@ func TestImportDataReusesProxyAndSkipsDefaultGroup(t *testing.T) {
 	require.True(t, adminSvc.createdAccounts[0].SkipDefaultGroupBind)
 }
 
+func TestImportDataReturnsOnlyCreatedAccountIDs(t *testing.T) {
+	router, _ := setupAccountDataRouter()
+	body := []byte(`{"data":{"proxies":[],"accounts":[{"name":"duplicate"},{"name":"duplicate","platform":"openai","type":"oauth","credentials":{"token":"fixture"}}]}}`)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/data", bytes.NewReader(body)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"account_created":1`)
+	require.Contains(t, w.Body.String(), `"account_failed":1`)
+	require.Contains(t, w.Body.String(), `"account_ids":[300]`)
+	require.NotContains(t, w.Body.String(), "fixture")
+}
+
 func TestExportDataExcludesCodexTicketMaterial(t *testing.T) {
 	router, adminSvc := setupAccountDataRouter()
 	extra := map[string]any{

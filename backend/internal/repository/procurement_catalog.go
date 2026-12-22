@@ -516,7 +516,13 @@ func loadProcurementSources(ctx context.Context, db sqlQueryer, product *service
 		return nil, service.ErrProcurementPolicyInvalid
 	}
 	groups := policy.SourceGroupIDs
-	out := &domain.ProcurementSourceSnapshot{Version: 1, ProductGroupID: product.ID, PolicyRevision: policy.Revision, GroupIDs: append([]int64{}, groups...), AccountIDs: []int64{}}
+	out := &domain.ProcurementSourceSnapshot{Version: 1, ProductGroupID: product.ID, PolicyRevision: policy.Revision, GroupIDs: append([]int64{}, groups...), AccountIDs: []int64{}, AccountSourceGroups: map[int64][]int64{}}
+	if len(groups) == 0 {
+		if err := out.ValidateFor(product.ID, policy); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
 	var count int
 	if err := scanSingleRow(ctx, db, `SELECT count(*) FROM groups WHERE id=ANY($1) AND id<>$2 AND deleted_at IS NULL AND status='active' AND platform=$3`, []any{pq.Array(groups), product.ID, product.Platform}, &count); err != nil {
 		return nil, err
@@ -524,26 +530,34 @@ func loadProcurementSources(ctx context.Context, db sqlQueryer, product *service
 	if count != len(groups) {
 		return nil, service.ErrProcurementPolicyInvalid
 	}
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT a.id, ag.group_id FROM account_groups ag JOIN accounts a ON a.id=ag.account_id WHERE ag.group_id=ANY($1) AND a.deleted_at IS NULL AND a.platform=$2 ORDER BY a.id, ag.group_id`, pq.Array(groups), product.Platform)
+	// Bound by distinct accounts, not membership rows: a single account may
+	// be in every approved group. The extra ID makes ValidateFor reject an
+	// oversized snapshot, never silently authorize a prefix of the pool.
+	const members = ` FROM account_groups ag JOIN accounts a ON a.id=ag.account_id WHERE ag.group_id=ANY($1) AND a.deleted_at IS NULL AND a.platform=$2`
+	const byAccount = ` ORDER BY a.id LIMIT 10001`
+	query := `SELECT DISTINCT a.id` + members + byAccount
+	if len(groups) > 1 {
+		query = `SELECT a.id,array_agg(DISTINCT ag.group_id ORDER BY ag.group_id)` + members + ` GROUP BY a.id` + byAccount
+	}
+	rows, err := db.QueryContext(ctx, query, pq.Array(groups), product.Platform)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out.AccountSourceGroups = map[int64][]int64{}
 	for rows.Next() {
-		var id, groupID int64
-		if err := rows.Scan(&id, &groupID); err != nil {
+		var id int64
+		var sources []int64
+		if len(groups) == 1 {
+			err = rows.Scan(&id)
+			sources = []int64{groups[0]}
+		} else {
+			err = rows.Scan(&id, pq.Array(&sources))
+		}
+		if err != nil {
 			return nil, err
 		}
-		if n := len(out.AccountIDs); n == 0 || out.AccountIDs[n-1] != id {
-			if n == 10000 {
-				// Over the authority cap: keep the 10001st id so ValidateFor rejects it.
-				out.AccountIDs = append(out.AccountIDs, id)
-				break
-			}
-			out.AccountIDs = append(out.AccountIDs, id)
-		}
-		out.AccountSourceGroups[id] = append(out.AccountSourceGroups[id], groupID)
+		out.AccountIDs = append(out.AccountIDs, id)
+		out.AccountSourceGroups[id] = sources
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

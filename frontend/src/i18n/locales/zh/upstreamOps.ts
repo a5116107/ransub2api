@@ -174,6 +174,19 @@ export default {
     },
     title: '已登记站点', subtitle: '登记不等于已供货',
     scope: '登记只记录来源。模型、成本和供货能力仍需核实。',
+    claims: {
+      manualEntry: '手动填写固定组', fromAccounts: '导入或批量登记，去账号管理',
+      title: '登记到站点', imported: '本次导入 {count} 个账号', import: '本次导入', all: '全部筛选结果', selection: '手动勾选',
+      range: '共 {total} 个 · 本批 {from}–{to}', selected: '本次选中', ready: '可登记', held: '需核对', registered: '已登记',
+      site: '已有站点', newSite: '新站点', chooseSite: '选择站点', noGroups: '还没有该厂商的本地来源分组',
+      check: '核对账号', checking: '正在核对…', group: '上游固定组', hint: '每次只登记同一站点的一个固定组。',
+      other: '其他厂商，另行登记', missing: '原账号已找不到', pending: '待认领', unmatched: '该账号没有此组',
+      unpriced: '缺本人报价，暂不比价', manual: '没有可用报价，按填写的编号登记', saved: '已核对登记 · 供货待核',
+      review: '结果待核', changed: '账号或分组已变化，请重新选择', join: '一起加组', declare: '只登记',
+      save: '登记 {count} 个账号', confirm: '已核对所选账号、站点和固定组', done: '已核实 {count} 个',
+      recheck: '只重查这项', retry: '重新读取', skipped: '未勾选', inspect: '查看站点', registeredAt: '已登记在 {site} · {group}',
+      effect: '{join} 个一起加组，{declare} 个只登记。不会上架或发起付费检查。'
+    },
     registration: {
       next: '继续登记本站',
       declare: '账号已在组内，只保存登记。', join: '保存时一起加入这个分组，其他分组不变。',

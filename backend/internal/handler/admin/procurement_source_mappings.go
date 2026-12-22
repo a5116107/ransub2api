@@ -46,7 +46,7 @@ func procurementInventoryView(q url.Values) (int64, []service.ProcurementSiteVie
 			return 0, nil, false
 		}
 	}
-	if q.Has("account_id") {
+	if q.Has("account_id") || q.Has("ids") {
 		return 0, nil, false
 	}
 	if !q.Has("view") {
@@ -102,6 +102,22 @@ func (h *ChannelHandler) ProcurementSourceMappings(c *gin.Context) {
 			return
 		}
 		query, err := url.ParseQuery(c.Request.URL.RawQuery)
+		if query.Get("view") == "claims" {
+			singleView := len(query["view"]) == 1
+			delete(query, "view")
+			ids, ok := supplySelectionIDs(query)
+			if err != nil || !ok || !singleView {
+				procurementSourceMappingError(c, service.ErrProcurementSourceMappingInvalid)
+				return
+			}
+			items, err := repo.ListProcurementClaims(ctx, ids)
+			if err != nil {
+				procurementSourceMappingError(c, err)
+				return
+			}
+			response.Success(c, gin.H{"version": 1, "items": items})
+			return
+		}
 		if query.Get("view") == "registration" {
 			accountID, accountErr := strconv.ParseInt(query.Get("account_id"), 10, 64)
 			groupID, groupErr := strconv.ParseInt(query.Get("local_group_id"), 10, 64)

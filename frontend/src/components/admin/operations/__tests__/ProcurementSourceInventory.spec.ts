@@ -357,6 +357,17 @@ describe('source registration in the existing operations page', () => {
     expect(getUpstreamGroupCatalog).not.toHaveBeenCalled()
     expect(createProcurementSource).not.toHaveBeenCalled()
   })
+  it('prefills only the expanded supplier and links to the original account import', async () => {
+    const site = { id: 2, code: 'supplier-a', name: 'Supplier A', platforms: ['openai'], groups: 1, rows: 1, pending: 1, paused: 0, problems: 0 }
+    const inventory = { problems_only: false, platform: '', site_id: 2, site_page: 1, site_count: 1, rows: 1, problem_sites: 0, problems: 0, sites: [site] }
+    vi.mocked(listProcurementSources).mockResolvedValue({ ...page(), inventory })
+    const w = await view()
+    await w.findAll('button').find(button => button.text() === 'upstreamOps.sources.register')!.trigger('click')
+    expect(w.get<HTMLInputElement>('[data-testid="source-site-code"]').element.value).toBe('supplier-a')
+    expect(w.get<HTMLInputElement>('[data-testid="source-site-name"]').element.value).toBe('Supplier A')
+    expect(w.get('[data-testid="source-form"] a').attributes('href')).toBe('/admin/accounts')
+    expect(reviewProcurementRegistration).not.toHaveBeenCalled()
+  })
   it('restores the exact site, problem filter, two page numbers and account focus', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/upstream-overview', component: Inventory }] })
     const position = { source: 1, account: 9, search: 'Supplier', platform: 'openai', page: 2, site: 2, sitePage: 3, problems: true }
@@ -521,6 +532,30 @@ describe('source registration in the existing operations page', () => {
     expect(createProcurementSource).toHaveBeenCalledTimes(1)
     await w.get('[data-testid="source-refresh"]').trigger('click'); await flushPromises()
     expect(createProcurementSource).toHaveBeenCalledTimes(1)
+  })
+  it('withdraws the selected catalog group and consent at expiry, without refreshing evidence', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
+    const q = quotation()
+    q.catalog.fresh_until = '2026-11-28T00:00:02Z'
+    vi.mocked(getUpstreamGroupCatalog).mockResolvedValue(q)
+    const w = await view(); await draft(w)
+    await w.get('[data-testid="source-upstream-group"]').setValue('vip')
+    await w.get('[data-testid="source-consent"]').setValue(true)
+    expect(w.get('[data-testid="source-save"]').attributes('disabled')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(w.find('[data-testid="source-upstream-group"]').exists()).toBe(false)
+    expect(w.get('[data-testid="source-catalog-hold"]').text()).toContain('states.expired')
+    expect(w.get<HTMLInputElement>('[data-testid="source-external-id"]').element.value).toBe('')
+    expect(w.get('[data-testid="source-save"]').attributes('disabled')).toBeDefined()
+    expect(getUpstreamGroupCatalog).toHaveBeenCalledTimes(1)
+    expect(createProcurementSource).not.toHaveBeenCalled()
+  })
+  it.each(['failed', 'expired', 'authorization_changed'] as const)('does not suggest historical groups after %s', async status => {
+    const q = quotation(); q.catalog.status = status
+    vi.mocked(getUpstreamGroupCatalog).mockResolvedValue(q)
+    const w = await view(); await draft(w)
+    expect(w.find('[data-testid="source-upstream-group"]').exists()).toBe(false)
+    expect(w.get('[data-testid="source-catalog-hold"]').text()).toContain('states.' + status)
   })
   it('wizard fills the external group from the account catalog', async () => {
     vi.mocked(getUpstreamGroupCatalog).mockResolvedValue(quotation())

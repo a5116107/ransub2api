@@ -770,6 +770,42 @@ func TestProcurementSourceMappingHTTPAtomicRegistration(t *testing.T) {
 	require.Equal(t, false, saved["dispatchable"])
 	require.Equal(t, "00042", saved["external_group_id"])
 	state(1, 1, 1, 1)
+	// A cross-page selection is an exact, ordered list, not another account search.
+	unclaimed := insert(`INSERT INTO accounts(name,platform,type) VALUES('Candidate','openai','apikey') RETURNING id`)
+	deleted := insert(`INSERT INTO accounts(name,platform,type,deleted_at) VALUES('Deleted','openai','oauth',now()) RETURNING id`)
+	claimPath := fmt.Sprintf("/maps?view=claims&ids=%d,%d,%d&timezone=UTC", unclaimed, deleted, account)
+	claims := run("GET", claimPath, "", 200)
+	require.EqualValues(t, 1, claims["version"])
+	rows := claims["items"].([]any)
+	require.Len(t, rows, 3)
+	require.Equal(t, map[string]any{"account_id": float64(unclaimed), "name": "Candidate", "platform": "openai", "catalog_supported": true}, rows[0])
+	require.Equal(t, map[string]any{"account_id": float64(deleted)}, rows[1])
+	claim := rows[2].(map[string]any)
+	require.EqualValues(t, account, claim["account_id"])
+	require.Equal(t, saved["site_name"], claim["site_name"])
+	require.Equal(t, saved["site_code"], claim["site_code"])
+	require.Equal(t, id, claim["mapping_id"])
+	require.Equal(t, "00042", claim["external_group_id"])
+	for _, suffix := range []string{"", "1,1", "1,,2", "1&platform=openai", "1&ids=2", "1&view=registration", "1&search=foo", "01", "0", "9007199254740992", strings.Repeat("1,", 100) + "2"} {
+		run("GET", "/maps?view=claims&ids="+suffix, "", 400)
+	}
+	run("GET", "/maps?ids=1", "", 400)
+	// One stale account in a batch must not alter confirmed members or gain a binding.
+	third := insert(`INSERT INTO accounts(name,platform,type) VALUES('Third','openai','apikey') RETURNING id`)
+	check := func(id int64) map[string]any {
+		return read(fmt.Sprintf("/maps?view=registration&platform=openai&account_id=%d&local_group_id=%d", id, target), "join")
+	}
+	one, two := check(unclaimed), check(third)
+	require.Equal(t, "Candidate", one["account_name"])
+	require.Equal(t, "Target", one["local_group_name"])
+	exec(`UPDATE accounts SET name='New name',updated_at=now() WHERE id=$1`, third)
+	site := saved["site_code"].(string)
+	created := run("POST", "/maps", command(site, "openai", unclaimed, target, one, true, false), 200)
+	run("GET", fmt.Sprintf("/maps/%.0f", created["id"]), "", 200)
+	run("POST", "/maps", command(site, "openai", third, target, two, true, false), 409)
+	require.Zero(t, insert(`SELECT count(*) FROM account_groups WHERE account_id=$1`, third))
+	require.Zero(t, insert(`SELECT count(*) FROM scheduler_outbox WHERE account_id=$1`, third))
+	state(1, 1, 1, 2)
 	// A pre-existing relation is not rewritten, even on a sales product.
 	second := insert(`INSERT INTO accounts(name,platform,type) VALUES('Manual','openai','apikey') RETURNING id`)
 	exec(`INSERT INTO account_groups(account_id,group_id,priority) VALUES($1,$2,52)`, second, kept)

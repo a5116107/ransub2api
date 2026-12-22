@@ -835,7 +835,7 @@ export default {
       bulkActions: {
         selected: '{count} account(s) selected',
         selectedAll: 'All {count} account(s) selected',
-        selectCurrentPage: 'Select this page',
+        selectCurrentPage: 'Select this page only',
         selectAllResults: 'Select all results ({count})',
         selectingAll: 'Selecting all results...',
         selectAllFailed: 'Failed to load all accounts. The previous selection was kept.',

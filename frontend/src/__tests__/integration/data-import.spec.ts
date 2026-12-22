@@ -15,7 +15,7 @@ vi.mock('@/stores/app', () => ({
 }))
 
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ isObserver: false })
+  useAuthStore: () => ({ isObserver: false, isAdmin: true, user: { id: 1 } })
 }))
 
 vi.mock('@/api/admin', () => ({
@@ -245,5 +245,21 @@ describe('ImportDataModal', () => {
 
     expect(wrapper.emitted('imported')).toHaveLength(1)
     expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it.each([
+    [[7, 3], [7, 3]], [[7, 7], []], [[7, 0], []], [[7], []], [[7, 3, 2], []], [undefined, []]
+  ] as const)('offers only exact receipts from successful imports (%j)', async (ids, expected) => {
+    const { adminAPI } = await import('@/api/admin')
+    vi.mocked(adminAPI.accounts.importData).mockResolvedValue({ proxy_created: 0, proxy_reused: 0, proxy_failed: 0,
+      account_created: 2, account_failed: 1, account_ids: ids && [...ids] })
+    const wrapper = mountModal()
+    const input = wrapper.get('input[type="file"]')
+    setInputFiles(input.element, [makeJsonFile('mixed.json', JSON.stringify({ proxies: [], accounts: [{}, {}, {}] }))])
+    await input.trigger('change')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await wrapper.findAll('button.btn-secondary')[1]!.trigger('click')
+    expect(wrapper.emitted('imported')).toEqual([[expected]])
   })
 })
