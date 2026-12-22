@@ -88,7 +88,10 @@ export interface SupplyAccountImpact {
   observed_at: string
   products: {
     id: number; name: string; selected: number; enabled: number; if_closed: number; if_opened: number
-    models?: { last: string[]; reduced: string[]; partial: boolean; expires_at: string }
+    models?: {
+      last: string[]; reduced: string[]; partial: boolean; expires_at: string
+      single_site?: string[]; shared_key?: string[]
+    }
   }[]
   timers: { account_id: number; action: 'open' | 'close'; recurrence: 'once' | 'daily'; execute_at: string }[]
   conflicts: { account_id: number; plan_id: number; group_id: number; joined_at: string; removed_at: string | null }[]

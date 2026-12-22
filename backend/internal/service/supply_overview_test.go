@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -297,6 +298,94 @@ func TestSupplyAccountImpactLossByExactModelUse(t *testing.T) {
 			require.NotNil(t, read())
 			test.change(&copy)
 			require.Nil(t, read())
+		})
+	}
+}
+
+func TestSupplyAccountImpactSharedDependencies(t *testing.T) {
+	for _, scenario := range []string{"same-site", "same-key", "both", "unknown-site", "unknown-key", "invalid-approval", "different", "duplicate", "different-tier", "lost-tier", "batch"} {
+		t.Run(scenario, func(t *testing.T) {
+			view, group, accounts, _ := procurementSupplyFixture(t)
+			first := accounts[0].ID
+			model := view.Scopes[0].Request.PublicModel
+			selected := map[int64]bool{first: true}
+			product := SupplySwitchProduct{ID: group.ID, Enabled: 3, IfClosed: 2}
+			var key, site []string
+			secondSite, secondKey := int64(92734), "synthetic-other"
+			switch scenario {
+			case "same-site", "both", "invalid-approval":
+				secondSite = 92733
+			case "unknown-site":
+				secondSite = 0
+			case "unknown-key":
+				secondKey = ""
+			case "batch":
+				selected[first+2], product.IfClosed = true, 1
+			}
+			if scenario == "same-key" || scenario == "both" {
+				secondKey = "synthetic-shared"
+				key = []string{model}
+			}
+			if scenario == "same-site" || scenario == "batch" || scenario == "duplicate" || scenario == "different-tier" {
+				site = []string{model}
+			}
+			add := func(id, siteID int64, credential, tier string) {
+				index := len(view.Scopes)
+				account := accounts[0]
+				account.ID, account.Type, account.Platform = id, AccountTypeAPIKey, PlatformOpenAI
+				account.Credentials = map[string]any{"api_key": credential}
+				if id > first && id == first+int64(len(accounts)) {
+					accounts = append(accounts, account)
+				}
+				selection := view.Scopes[0]
+				selection.Request.AccountID = id
+				selection.SourceMapping.ID += int64(index)
+				selection.Request.Scope.ServiceTier = tier
+				view.Scopes = append(view.Scopes, selection)
+				review := *view.Reconciliation.Changes[0].Checks[0].Review
+				review.AccountID, review.Scope = id, selection.Request.Scope
+				evidence := *review.QualificationEvidence
+				evidence.AccountID, evidence.Scope, evidence.SourceMapping = id, selection.Request.Scope, &selection.SourceMapping
+				review.QualificationEvidence = &evidence
+				p := *review.Product
+				p.SourceApproval = &ProcurementSourceGroupApprovalPreview{Version: 1, MappingID: selection.SourceMapping.ID, LocalGroupID: 11 + int64(index), State: "pass", registeredSiteID: siteID}
+				if scenario == "invalid-approval" && id == first+2 {
+					p.SourceApproval.MappingID++
+				}
+				review.Product = &p
+				view.Reconciliation.Changes = append(view.Reconciliation.Changes, ProcurementMembershipChange{AccountID: id, MembershipState: "manual", Checks: []ProcurementMembershipScopeCheck{{ScopeIndex: index, Review: &review}}})
+			}
+			tier := view.Scopes[0].Request.Scope.ServiceTier
+			add(first+1, 92733, "synthetic-shared", tier)
+			switch scenario {
+			case "duplicate":
+				add(first+1, 92733, "synthetic-shared", tier)
+				product.Enabled, product.IfClosed = 2, 1
+			case "different-tier":
+				add(first+2, secondSite, secondKey, "other")
+			default:
+				add(first+2, secondSite, secondKey, tier)
+			}
+			if scenario == "lost-tier" {
+				add(first, 92733, "", "other")
+			}
+			view.ObserveCurrentSupply(group, accounts, ObserveAccountUpstreamKeyCapacity(t.Context(), nil, accounts))
+			product.ObserveModelLoss(view, view.State.Revision, group.ProcurementPolicy.Revision, selected, view.ReadCompletedAt)
+			require.NotNil(t, product.Models)
+			require.Equal(t, key, product.Models.SharedKey)
+			require.Equal(t, site, product.Models.SingleSite)
+			if scenario == "lost-tier" {
+				require.Equal(t, []string{model}, product.Models.Last)
+				require.Empty(t, product.Models.Reduced)
+			} else {
+				require.Equal(t, []string{model}, product.Models.Reduced)
+				require.Empty(t, product.Models.Last)
+			}
+			body, err := json.Marshal([]any{view.CurrentSupply, product})
+			require.NoError(t, err)
+			for _, forbidden := range []string{":92733", ":92734", "synthetic-shared", "synthetic-other", "keyPool", "registeredSite", `"pool"`} {
+				require.NotContains(t, string(body), forbidden)
+			}
 		})
 	}
 }

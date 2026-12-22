@@ -510,7 +510,13 @@ func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int
 		for _, id := range ids {
 			selected[id] = true
 		}
-		options := service.ProcurementManagementEvidence{ReviewSaved: true, ObserveMembers: true, Pricing: pricing}
+		options := service.ProcurementManagementEvidence{
+			ReviewSaved: true, Pricing: pricing,
+			// Local aliases only: never contact Redis or claim available capacity.
+			ObserveKeyCapacity: func(ctx context.Context, accounts []service.Account) map[int64]service.UpstreamKeyCapacity {
+				return service.ObserveAccountUpstreamKeyCapacity(ctx, nil, accounts)
+			},
+		}
 		for _, target := range targets {
 			if budget.Err() != nil {
 				break

@@ -146,6 +146,53 @@ func ProcurementQualificationTestFixture(t *testing.T, sourceGroups ...int64) (*
 	return integrationDB, integrationEntClient, command, channelService, &sends, fingerprintPlan.ID
 }
 
+// All three fixtures have separate sockets and account IDs, but use the same
+// synthetic upstream key. Reading impact must neither probe nor change members.
+func TestSupplyAccountImpactSharedKeyAndSite(t *testing.T) {
+	db, _, command, channels, sends, _ := ProcurementQualificationTestFixture(t)
+	ctx := t.Context()
+	repo := assertions.Type[*channelRepository](t, NewChannelRepository(db))
+	source, err := repo.GetProcurementSourceMapping(ctx, command.SourceMapping.ID)
+	require.NoError(t, err)
+	enableProcurementSourceDiscoveryFixture(t, repo, channels, command)
+	_, _, second, _, sends2, _ := ProcurementQualificationTestFixture(t, source.LocalGroupID)
+	_, _, third, _, sends3, _ := ProcurementQualificationTestFixture(t, source.LocalGroupID)
+	require.NoError(t, channels.ReconcileProcurementMemberships(ctx))
+	model := []string{command.Requests[0].PublicModel}
+	ids := []int64{command.Requests[0].AccountID, second.Requests[0].AccountID, third.Requests[0].AccountID}
+	for n := 1; n <= len(ids); n++ {
+		impact, err := channels.SupplyAccountImpact(ctx, ids[:n])
+		require.NoError(t, err)
+		require.Len(t, impact.Products, 1)
+		p := impact.Products[0]
+		require.Equal(t, 3, p.Enabled)
+		require.Equal(t, 3-n, p.IfClosed)
+		require.NotNil(t, p.Models)
+		require.False(t, p.Models.Partial)
+		switch n {
+		case 1:
+			require.Equal(t, model, p.Models.SharedKey)
+			require.Empty(t, p.Models.SingleSite)
+		case 2:
+			require.Equal(t, model, p.Models.SingleSite)
+			require.Empty(t, p.Models.SharedKey)
+		case 3:
+			require.Equal(t, model, p.Models.Last)
+			require.Empty(t, p.Models.Reduced)
+			require.Empty(t, p.Models.SingleSite)
+			require.Empty(t, p.Models.SharedKey)
+		}
+		body, err := json.Marshal(p)
+		require.NoError(t, err)
+		for _, private := range []string{"qualification-source", "site_id", "pool", "mapping_id", "fingerprint", "private-route-fixture"} {
+			require.NotContains(t, string(body), private)
+		}
+	}
+	for _, total := range []*atomic.Int64{sends, sends2, sends3} {
+		require.EqualValues(t, 3, total.Load())
+	}
+}
+
 func TestProcurementApprovedSourceDiscoveryLifecycle(t *testing.T) {
 	db, _, command, channels, sends, _ := ProcurementQualificationTestFixture(t)
 	ctx, id := t.Context(), *command.ProductGroupID
@@ -182,6 +229,7 @@ func TestProcurementApprovedSourceDiscoveryLifecycle(t *testing.T) {
 		require.NotNil(t, single.Products[0].Models)
 		require.Equal(t, []string{command.Requests[0].PublicModel}, single.Products[0].Models.Reduced)
 		require.Empty(t, single.Products[0].Models.Last)
+		require.Equal(t, single.Products[0].Models.Reduced, single.Products[0].Models.SingleSite)
 		both, err := channels.SupplyAccountImpact(ctx, []int64{secondID, firstID})
 		require.NoError(t, err)
 		require.Len(t, both.Products, 1)

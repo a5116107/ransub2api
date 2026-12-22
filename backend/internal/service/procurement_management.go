@@ -61,7 +61,6 @@ type ProcurementManagementPreviewCommand struct {
 
 // Internal options reuse the native price evaluator, not a caller verdict.
 type ProcurementManagementEvidence struct {
-	ObserveMembers     bool // membership only, without a Redis capacity read
 	ObserveKeyCapacity func(context.Context, []Account) map[int64]UpstreamKeyCapacity
 	ExpandedSources    bool
 	DiscoverSources    bool

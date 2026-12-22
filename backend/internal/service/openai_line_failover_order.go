@@ -85,11 +85,8 @@ func (o *openAILineFailoverOrder) sharesSource(accountID int64) bool {
 	return false
 }
 
-// split stably partitions candidates into same-source and other; ok is false
-// when the order is disabled or either side would be empty.
-// split stably partitions candidates into same-source and the rest. A
-// same-source account matched by demote (degraded, e.g. sticky-escape error
-// rate or TTFT) joins the rest: it stays a candidate but loses line priority.
+// split stably puts healthy same-source candidates first. A demoted account
+// stays in the remaining set. Disabled or one-sided orders return ok=false.
 func (o *openAILineFailoverOrder) split(order []openAIAccountCandidateScore, demote func(accountID int64) bool) (same, other []openAIAccountCandidateScore, ok bool) {
 	if o == nil || len(order) < 2 {
 		return nil, nil, false

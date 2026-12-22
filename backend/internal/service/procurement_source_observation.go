@@ -77,10 +77,12 @@ type ProcurementSourceObservation struct {
 // Approval is for this exact registered group, not another approved group
 // containing the same account. It is still only a read-only product preview.
 type ProcurementSourceGroupApprovalPreview struct {
-	Version      int    `json:"version"`
-	MappingID    int64  `json:"mapping_id"`
-	LocalGroupID int64  `json:"local_group_id"`
-	State        string `json:"state"`
+	// Internal grouping only, never part of the approval or its JSON digest.
+	registeredSiteID int64
+	Version          int    `json:"version"`
+	MappingID        int64  `json:"mapping_id"`
+	LocalGroupID     int64  `json:"local_group_id"`
+	State            string `json:"state"`
 }
 
 func AssessProcurementSourceGroupApproval(product *Group, source *ProcurementSourceMapping) *ProcurementSourceGroupApprovalPreview {
@@ -97,6 +99,7 @@ func AssessProcurementSourceGroupApproval(product *Group, source *ProcurementSou
 	if product.Platform == source.Platform && slices.Contains(product.ProcurementPolicy.SourceGroupIDs, source.LocalGroupID) &&
 		slices.Contains(product.ProcurementSources.AccountIDs, source.AccountID) {
 		out.State = "pass"
+		out.registeredSiteID = source.SourceSiteID
 	}
 	return out
 }

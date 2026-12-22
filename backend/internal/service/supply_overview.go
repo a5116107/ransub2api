@@ -323,10 +323,13 @@ type SupplySwitchProduct struct {
 // The only public detail is the model name. A single lost use of a model
 // takes precedence over a different use that retains another qualified member.
 type SupplyModelLoss struct {
-	Last      []string  `json:"last"`
-	Reduced   []string  `json:"reduced"`
-	Partial   bool      `json:"partial"`
-	ExpiresAt time.Time `json:"expires_at"`
+	Last    []string `json:"last"`
+	Reduced []string `json:"reduced"`
+	// Disjoint subsets of Reduced. Older clients keep the generic warning.
+	SharedKey  []string  `json:"shared_key,omitempty"`
+	SingleSite []string  `json:"single_site,omitempty"`
+	Partial    bool      `json:"partial"`
+	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 func (r *ProcurementManagementPreview) reviewedSupply(id, management, policy int64, at time.Time) *ProcurementSupplyObservation {
@@ -355,7 +358,11 @@ func (p *SupplySwitchProduct) ObserveModelLoss(r *ProcurementManagementPreview, 
 	if c == nil || p.Enabled <= p.IfClosed {
 		return
 	}
-	type coverage struct{ selected, retained bool }
+	type coverage struct {
+		selected, multiple bool
+		retained, site     int64
+		pool               int
+	}
 	uses := map[AvailabilityRequestScope]coverage{}
 	members := map[int64]bool{}
 	loss := &SupplyModelLoss{Last: []string{}, Reduced: []string{}, ExpiresAt: c.ExpiresAt}
@@ -375,8 +382,16 @@ func (p *SupplySwitchProduct) ObserveModelLoss(r *ProcurementManagementPreview, 
 		use := uses[req.Scope]
 		if selected[req.AccountID] {
 			use.selected = true
+		} else if use.retained == 0 {
+			use.retained, use.site, use.pool = req.AccountID, row.registeredSiteID, row.keyPool
 		} else {
-			use.retained = true
+			use.multiple = use.multiple || use.retained != req.AccountID
+			if use.site != row.registeredSiteID {
+				use.site = 0
+			}
+			if use.pool != row.keyPool {
+				use.pool = 0
+			}
 		}
 		uses[req.Scope] = use
 	}
@@ -390,14 +405,31 @@ func (p *SupplySwitchProduct) ObserveModelLoss(r *ProcurementManagementPreview, 
 		return
 	}
 	loss.Partial = loss.Partial || len(members) < p.Enabled
-	last := map[string]bool{}
+	// One warning per public model, taking its highest-risk exact use.
+	const (
+		reduced = iota + 1
+		singleSite
+		sharedKey
+		last
+	)
+	risks := make(map[string]int)
 	for scope, use := range uses {
-		if use.selected {
-			last[scope.Model] = last[scope.Model] || !use.retained
+		if !use.selected {
+			continue
 		}
+		risk := reduced
+		switch {
+		case use.retained == 0:
+			risk = last
+		case use.multiple && use.pool > 0:
+			risk = sharedKey
+		case use.site > 0:
+			risk = singleSite
+		}
+		risks[scope.Model] = max(risks[scope.Model], risk)
 	}
-	for model, lost := range last {
-		if lost {
+	for model, risk := range risks {
+		if risk == last {
 			loss.Last = append(loss.Last, model)
 		} else {
 			loss.Reduced = append(loss.Reduced, model)
@@ -405,6 +437,14 @@ func (p *SupplySwitchProduct) ObserveModelLoss(r *ProcurementManagementPreview, 
 	}
 	sort.Strings(loss.Last)
 	sort.Strings(loss.Reduced)
+	for _, model := range loss.Reduced {
+		switch risks[model] {
+		case sharedKey:
+			loss.SharedKey = append(loss.SharedKey, model)
+		case singleSite:
+			loss.SingleSite = append(loss.SingleSite, model)
+		}
+	}
 	p.Models = loss
 }
 

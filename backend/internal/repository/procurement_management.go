@@ -120,10 +120,8 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	expandedSources := state.Version == 5 || len(evidence) == 1 && evidence[0].ExpandedSources
 	reconcileSaved := len(evidence) == 1 && evidence[0].ReconcileSaved
 	var observeKeyCapacity func(context.Context, []service.Account) map[int64]service.UpstreamKeyCapacity
-	var observeMembers bool
 	if len(evidence) == 1 && evidence[0].ReviewSaved {
 		observeKeyCapacity = evidence[0].ObserveKeyCapacity
-		observeMembers = evidence[0].ObserveMembers || observeKeyCapacity != nil
 	}
 	if state.Mode == "auto" && !reviewSaved {
 		return nil, service.ErrProcurementManagementConflict
@@ -175,15 +173,12 @@ func buildProcurementManagementPreview(ctx context.Context, tx *sql.Tx, id int64
 	}
 	// Only the explicit administrator read joins Key occupancy. Confirmation
 	// digests and the automatic membership writer never consume volatile load.
-	if observeMembers {
+	if observeKeyCapacity != nil {
 		defer func() {
 			if resultErr != nil || out == nil {
 				return
 			}
-			var capacity map[int64]service.UpstreamKeyCapacity
-			if observeKeyCapacity != nil {
-				capacity = observeKeyCapacity(ctx, accounts)
-			}
+			capacity := observeKeyCapacity(ctx, accounts)
 			var completed time.Time
 			if err := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&completed); err != nil {
 				out, resultErr = nil, err

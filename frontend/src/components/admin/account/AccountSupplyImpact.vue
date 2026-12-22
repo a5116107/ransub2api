@@ -38,7 +38,7 @@
           </div>
           <p v-else-if="!performanceOnly && p.if_closed === 0" class="font-medium text-amber-800 dark:text-amber-300">{{ t(`${key}.${p.enabled ? 'lastEnabled' : 'alreadyEmpty'}`) }}</p>
           <p v-if="!performanceOnly && !edit" class="tabular-nums">{{ t(`${key}.counts`, { now: p.enabled, off: p.if_closed, on: p.if_opened }) }}</p>
-          <div v-for="loss in p.losses" :key="loss.label" class="mt-1 text-amber-800 dark:text-amber-300">
+          <div v-for="loss in p.losses" :key="loss.label" class="mt-1 [overflow-wrap:anywhere] text-amber-800 dark:text-amber-300">
             <strong>{{ t(`${key}.${loss.label}`) }}</strong> {{ loss.names.slice(0, 2).join(' · ') }}
             <details v-if="loss.names.length > 2">
               <summary class="cursor-pointer text-xs">{{ t(`${key}.modelMore`, { count: loss.names.length - 2 }) }}</summary>
@@ -83,7 +83,7 @@ import { getSupplyAccountImpact, supplyImpactLimit as limit, type SupplyAccountI
 import { UPSTREAM_WORKBENCH_PATH, focusAccountLink, useAccountJourney } from '@/router/upstreamWorkbench'
 import { formatDateTime } from '@/utils/format'
 import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
-import { guardRestoreReason, modelLossLifetime, validAccountImpact } from '@/utils/supplyOverview'
+import { guardRestoreReason, modelConcentration, modelLossLifetime, validAccountImpact } from '@/utils/supplyOverview'
 
 const props = defineProps<{
   accountIds: number[]; inline?: boolean; performanceOnly?: boolean
@@ -125,12 +125,16 @@ const products = computed(() => {
     const after = product.if_closed + Number(!removed && !!edit?.active && !!data.switches?.[0]?.schedulable)
     const closing = !props.performanceOnly && after < product.enabled
     const models = closing && currentModels.value.has(product.id) ? product.models : undefined
+    const risk = models && modelConcentration(product)
     const losses = models ? [
-      { label: 'modelLast', names: models.last }, { label: 'modelReduced', names: models.reduced }
+      { label: 'modelLast', names: models.last },
+      { label: 'modelSharedKey', names: risk?.keys ?? [] },
+      { label: 'modelSingleSite', names: risk?.sites ?? [] },
+      { label: 'modelReduced', names: risk?.other ?? models.reduced }
     ].filter(loss => loss.names.length) : []
     const losesLast = product.enabled > 0 && !after
-    const priority = models?.last.length ? 3 : losesLast ? 2 : models ? 1 : 0
-    return { ...product, removed, after, losesLast, priority, losses, pending: closing && (!models || models.partial) }
+    const priority = models?.last.length ? 4 : losesLast ? 3 : risk?.keys.length || risk?.sites.length ? 2 : models ? 1 : 0
+    return { ...product, removed, after, losesLast, priority, losses, pending: closing && (!models || models.partial || !risk) }
   })
   return rows.sort((a, b) => b.priority - a.priority || Number(b.removed) - Number(a.removed))
 })

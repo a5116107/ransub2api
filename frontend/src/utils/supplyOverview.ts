@@ -151,6 +151,19 @@ export function guardRestoreReason(value: unknown) {
   return value === 'possible' ? 'guardRestore' : 'guardUnknown'
 }
 
+// These optional warnings refine the existing reduced list. Reject conflicting
+// labels without suppressing an otherwise valid loss of the last supplier.
+export function modelConcentration(product: SupplyAccountImpact['products'][number]) {
+  const m = product.models
+  if (!m) return null
+  const { shared_key: keys = [], single_site: sites = [] } = m
+  if (!Array.isArray(keys) || !Array.isArray(sites) || (keys.length && product.if_closed < 2) ||
+    keys.length + sites.length > m.reduced.length) return null
+  const remaining = new Set(m.reduced)
+  for (const name of [...keys, ...sites]) if (!remaining.delete(name)) return null
+  return { keys, sites, other: [...remaining] }
+}
+
 // Model losses are optional. A stale or malformed section must not hide the
 // switch and timer snapshot needed for readback after a partial batch.
 export function modelLossLifetime(product: SupplyAccountImpact['products'][number], observed: string) {

@@ -251,6 +251,42 @@ describe('admin AccountsView lite account list', () => {
     expect(updateAccount).not.toHaveBeenCalled()
     w.unmount()
   })
+  it('shows one reason per model, puts shared dependencies first and withdraws them on expiry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const base = impact()
+      const models = { last: [], reduced: ['one-site', 'one-key', 'fewer'], single_site: ['one-site'], shared_key: ['one-key'], partial: false, expires_at: '2026-12-21T08:00:05Z' }
+      const product = { ...base.products[0]!, enabled: 3, if_closed: 2, if_opened: 3 }
+      readImpact.mockResolvedValueOnce({ ...base, products: [
+        { ...product, models: { last: [], reduced: ['legacy'], partial: false, expires_at: models.expires_at } },
+        { ...product, id: 8, name: 'Shared', models }
+      ] })
+      const { w } = await locate()
+      const panel = w.get('[data-testid="supply-impact"]')
+      expect(panel.get('li').text()).toContain('Shared')
+      expect(panel.text()).toMatch(/modelSharedKey.*one-key.*modelSingleSite.*one-site.*modelReduced.*fewer/)
+      expect(panel.text().match(/one-site|one-key/g)).toHaveLength(2)
+      expect(panel.text()).toContain('legacy')
+      await vi.advanceTimersByTimeAsync(5001)
+      expect(panel.text()).not.toMatch(/one-site|one-key|fewer|legacy|modelSharedKey|modelSingleSite/)
+      expect(readImpact).toHaveBeenCalledOnce()
+      expect(updateAccount).not.toHaveBeenCalled()
+      w.unmount()
+    } finally { vi.useRealTimers() }
+  })
+  it.each([
+    { single_site: ['unrelated'] }, { shared_key: 'alpha' }, { single_site: null },
+    { shared_key: ['alpha', 'alpha'] }, { shared_key: ['alpha'], single_site: ['alpha'] }, { single_site: ['lost'] }
+  ])('drops contradictory source labels without losing verified model warnings %#', async patch => {
+    const base = impact()
+    const models = { last: ['lost'], reduced: ['alpha'], partial: false, expires_at: '2026-12-21T08:00:12Z', ...patch }
+    readImpact.mockResolvedValueOnce({ ...base, products: [{ ...base.products[0], enabled: 3, if_closed: 2, if_opened: 3, models }] })
+    const { w } = await locate()
+    const panel = w.get('[data-testid="supply-impact"]')
+    expect(panel.text()).toMatch(/modelLast.*lost.*modelReduced.*alpha.*modelPending/)
+    expect(panel.text()).not.toMatch(/unrelated|modelSingleSite|modelSharedKey/)
+    w.unmount()
+  })
   it('surfaces lost model coverage ahead of account counts, then withdraws it without polling', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
     try {
