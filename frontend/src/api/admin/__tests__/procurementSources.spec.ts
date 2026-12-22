@@ -401,6 +401,17 @@ describe('exact saved source monitoring identity', () => {
     if (['valid', 'zero-cache', 'unknown-cache', 'interrupted', 'no_samples', 'scope_not_covered', 'query_failed'].includes(mode)) expect((await read).result.qualification).toBe('not_evaluated')
     else await expect(read).rejects.toThrow('Invalid source traffic observation')
   })
+  it.each([
+    { hit_attempts: 0, attempt_hit_rate: 0 }, { read_tokens: 0, token_read_rate: 0 },
+    { hit_attempts: 0, read_tokens: 0, token_read_rate: 1e-12, attempt_hit_rate: 0 },
+    { observed_attempts: 2, unknown_attempts: 0, coverage: 1, attempt_hit_rate: .5, read_tokens: 1000, token_read_rate: 1 },
+  ])('does not promote contradictory hit counts in source monitoring: %j', async change => {
+    const data = monitoringFixture(), traffic = sourceTrafficFixture(data.observed_at)
+    Object.assign(traffic.stats!.raw_cache, change)
+    data.results[0]!.traffic_observation = traffic
+    vi.mocked(apiClient.post).mockResolvedValue({ data })
+    await expect(readProcurementSourceMonitoring(sourceFixture(), evidenceFixture().models.entries[0]!, true)).rejects.toThrow('Invalid source traffic observation')
+  })
   it('accepts only a historical sample of the fixed tool scope, preserving mapped model and no admission', async () => {
     const { data, r, entry } = toolMonitoringFixture()
     vi.mocked(apiClient.post).mockResolvedValue({ data })

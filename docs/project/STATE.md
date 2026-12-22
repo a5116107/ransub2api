@@ -1,14 +1,14 @@
 # 项目状态
 ## 恢复检查点
 <!-- resume:start -->
-任务：12-22 U11 预算；原28项20完成、8进行中，R3单列。
-授权：本地开发验证、同步自有 origin/production，不发布或操作生产。
-验证命令：go test -race（unit/integration）；pnpm exec vitest run。
-验证结果：U11本地通过；PG/Redis、767测、Edge。
-验证来源：26066588f后工作树，详DECISIONS；生产.9。
-下一步：U14缓存口径；U06回执；R3两窗。
-尝试：分清答题/判题延期，撤旧读数。
-阻塞：生产回执、付费与上线待接入方或授权。
+任务：12-22 U14缓存；原28项20完成、8进行中，R3单列。
+授权：本地验证、同步自有origin/production，不发布或操作生产。
+验证命令：go test -race；pnpm exec vitest run。
+验证结果：缓存读数PG/HTTP、1278测、Edge过。
+验证来源：086fa607b后，详DECISIONS；生产.9。
+下一步：U13重试费用；U06回执；R3两窗。
+尝试：撤旧读数和多余翻页，修窄屏。
+阻塞：回执、付费与上线待接入方或授权。
 <!-- resume:end -->
 ## 目标与入口
 [方案](monitor-driven-scheduling-design.md#supply-plan) · [清单](monitor-driven-scheduling-design.md#supply-tasks) · [图册](production-observation-flow.html) · [历史](DECISIONS.md)
@@ -43,7 +43,8 @@
 | U09 | partial | 登记/并发/重查/撤证及双版互拒过；待U06，混版禁加组 |
 | U11 | done | 查漏/空档/判题/移组复测、排队/页内告警、取消与重启本地过 |
 | U12 | partial | 17规则同组/归因/恢复过；身份、工具待证 |
-| U10/U13–17/U20 | pending | 见§13.4；U20待授权 |
+| U14 | partial | 缓存/耗时/本人过；工具、共享域与冷热待证 |
+| U10/U13/U15–17/U20 | pending | 见§13.4；U20待授权 |
 | U18 | partial | 账号双入口/Edge中英三屏键盘过；公网/组合待验 |
 | U19 | partial | 900组/1800账号/7200报价/45产品、100 Key多进程/判题重启过；全通道/混版待验 |
 | D7.4-A1 | done | 来源登记闭环已验，见设计12.1.11 |

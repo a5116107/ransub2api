@@ -8019,3 +8019,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 基线 26066588f。17 条启用规则共用判题组，隔离 PG17/Redis7：日限额 150 时答出 21 后判题延期，重建执行器与预算仓库后答题延期。原管理 HTTP 分清两者；保留回答，不更新旧证据、不移组。两次 `answers=29 grades=6 budget=35 tokens=150 unknown=5 active=0 pending=0 downstream=0`；恢复后 30/7/37/160。`go test -race -mod=readonly -p 2 -tags=integration ./internal/repository` 判题专项 `ok 17.024s`。取消/重启等 4 项 `ok 20.597s`，`17 sent, 7 deferred; no leaked SQL/Redis leases or downstream usage`；service unit 预算与取消专项分别 `ok 5.924s`、`ok 1.295s`，两包 vet 退出 0。
 - 扩测 727.595s 中独立判题恢复、100 Key 多进程重启、共享队列 HTTP 和暂停恢复均过（6 次延期、34 个原计划恢复、35 次物理调用），仅跳过受限队首的 key_tokens 失败。隔离同窗过，跨 UTC 分钟原队首恢复资格，重现 concurrency_limit。固定原测试同窗，另验跨窗保序，等待不计费。首版读取汇总触发只读事务禁用 nextval，改只读原计数表；最终 `TestMonitoringProbeBudgetSharedWaitSkipsIneligibleHead` 13 场 `ok 44.187s`，新窗 2 次、累计 14 Token。未改生产排队策略，不把分项复验记为整套重跑。
 - 质量、账号、队列统一核对原因、范围和时间；旧版或冲突不猜时间，单样本才上提延期。预算页按同次已保存配置显示达限，读失败、版本冲突撤下旧用量，不丢草稿。`pnpm exec vitest run` 16 文件 767 过，ESLint 14 文件、typecheck 退出 0。Edge 真实页面模拟 GET，中英 320/390/1440 共 12 场，`maxOverflow 0 clipped [] reads 60 unexpected [] errors [] missing []`。图册 320 无溢出、289 引用有效。U11 本地验收完成，U19 全通道与混版另验。无新通知通道、迁移、生产或付费请求；回退仅影响展示。
+
+## 2026-12-22 — U14 缓存读数与独立等待（本地）
+
+- 基线 086fa607b。原页面分别格式化比例，可能把计数冲突或覆盖 9999/10000 显示成完整；尝试失败仍可沿用旧成功率和分页。复用同一校核：区分最终请求、每次发送与本人筛选，按各自分母算报告、命中与读取；不同等待阶段另核。旧版纯比例标缺明细，不造次数；明确零覆盖不因残留命中计数或时间消失。首次回归误抹零覆盖，已纠正；补测过期分区与半套旧明细先 3 失败，后两文件 194 过。折叠解释，线路一次按账号归集，去重复时间校验。
+- 隔离 `go test -race -mod=readonly -p 2`：PG17/Redis7 repository（integration）18 项 `ok 29.253s`，handler（unit）本人统计 3 项 `ok 1.221s`。`pnpm exec vitest run` 17 文件 1278 过，ESLint 19 文件与 `pnpm run typecheck` 退出 0。Edge 真实组件、简化布局、模拟只读 API，Enter 展开、冲突、失败与重读，中英 320/390/1440 共 12 场。首轮英文 320 线路筛选全宽加左距溢出 8px，改用上下间距；原断言复测快照和本人统计各 24 次，`maxOverflow 0 clipped [] errors [] unexpected [] missing []`。图册 3 屏无溢出、113 链接检查无缺失，预览 43217 监听 0。
+- 原接口、权限、统计 SQL、计费和调度不变，回退只影响显示。未访问生产或付费供应商；工具往返、真实供货组、缓存共享域、冷热与存活仍需独立证据，不授权高缓存承诺。

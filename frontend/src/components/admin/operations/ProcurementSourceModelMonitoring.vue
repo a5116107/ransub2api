@@ -45,12 +45,12 @@
         <p class="text-sm text-gray-600 dark:text-gray-300" data-testid="source-traffic-state">{{ t(p + '.trafficStates.' + (traffic?.status ?? 'not_linked')) }}</p>
         <template v-if="trafficStats">
           <dl class="grid min-w-0 grid-cols-2 gap-3 text-sm sm:grid-cols-3">
-            <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.tokenRate') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-cache-rate">{{ trafficPercent(trafficStats.raw_cache.token_read_rate) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t('upstreamOps.rawCache.tokenRate') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-cache-rate">{{ observationPercent(trafficStats.raw_cache.token_read_rate) }}</dd></div>
             <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficFirstText') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-first-text">{{ trafficMS(trafficStats.waits.first_text.mean_ms) }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficSuccess') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-success">{{ trafficPercent(trafficStats.confirmed_success_rate) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t(p + '.trafficSuccess') }}</dt><dd class="font-semibold tabular-nums" data-testid="source-traffic-success">{{ observationPercent(trafficStats.confirmed_success_rate) }}</dd></div>
           </dl>
           <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCounts', { requests: trafficStats.logical_requests, attempts: trafficStats.attempts, succeeded: trafficStats.succeeded, failed: trafficStats.failed, interrupted: trafficStats.interrupted, unknown: trafficStats.unknown }) }}</p>
-          <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCoverage', { cache: trafficPercent(trafficStats.raw_cache.coverage), text: trafficPercent(trafficStats.waits.first_text.coverage), outcome: trafficPercent(trafficStats.outcome_coverage) }) }}</p>
+          <p class="break-words text-xs text-gray-500">{{ t(p + '.trafficCoverage', { cache: observationPercent(trafficStats.raw_cache.coverage), text: observationPercent(trafficStats.waits.first_text.coverage), outcome: observationPercent(trafficStats.outcome_coverage) }) }}</p>
           <p class="text-xs text-gray-500">{{ t(p + '.trafficRateBoundary') }}</p>
           <details class="min-w-0" data-testid="source-traffic-details">
             <summary class="cursor-pointer text-sm">{{ t('upstreamOps.sources.details') }}</summary>
@@ -110,6 +110,7 @@ import { toolCallFreshnessState, toolCallRouteReason, toolCallVerdict } from '@/
 import ProcurementScopeObservations from './ProcurementScopeObservations.vue'
 import ToolCallProbeCard from '../account/ToolCallProbeCard.vue'
 import ModelTraceScheduledResult from '../account/ModelTraceScheduledResult.vue'
+import { observationPercent } from '@/utils/observationMetrics'
 import UpstreamAttemptCacheMetrics from './UpstreamAttemptCacheMetrics.vue'
 import UpstreamWaitMetrics from './UpstreamWaitMetrics.vue'
 import UpstreamOutputMetrics from './UpstreamOutputMetrics.vue'
@@ -239,7 +240,6 @@ const tool = computed(() => snapshot.value?.result.tool_call_observation)
 const cache = computed(() => snapshot.value?.result.cache_probe_observation)
 const traffic = computed(() => snapshot.value?.result.traffic_observation)
 const trafficStats = computed(() => traffic.value?.status === 'observed' ? traffic.value.stats : undefined)
-function trafficPercent(n: number | null | undefined) { return n != null && Number.isFinite(n) && n >= 0 && n <= 1 ? `${(n * 100).toFixed(1)}%` : '—' }
 function trafficMS(n: number | null | undefined) { return n != null && Number.isFinite(n) && n >= 0 ? `${n.toLocaleString(locale.value, { maximumFractionDigits: 1 })} ms` : '—' }
 const canRefresh = computed(() => !reading.value && (error.value === 'changed' || state.value === 'mapping_changed' || state.value === 'expired' || reason.value === 'model_scope_not_declared' || reason.value === 'mapping_unavailable'))
 let controller: AbortController | undefined

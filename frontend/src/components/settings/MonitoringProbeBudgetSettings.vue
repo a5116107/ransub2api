@@ -217,7 +217,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api'
-import { isProbeTimestamp } from '@/utils/monitoringProbeBudget'
+import { isObservationTime } from '@/utils/observationMetrics'
 import Toggle from '@/components/common/Toggle.vue'
 import MonitoringProbeQueueRuntime from './MonitoringProbeQueueRuntime.vue'
 import type { MonitoringProbeBudgetSummary, MonitoringProbeCoverage, MonitoringProbeCandidateDimension, UsageMonitoringRuntime, OllamaMonitoringRuntime } from '@/types/monitoringProbeBudget'
@@ -337,7 +337,7 @@ const cnRuntimeInterval = computed(() => {
 })
 const cnInventory = computed(() => {
   const scan = cnRuntime.value?.last_scan
-  return scan && typeof scan.complete === 'boolean' && isProbeTimestamp(scan.observed_at) &&
+  return scan && typeof scan.complete === 'boolean' && isObservationTime(scan.observed_at) &&
     [scan.targets, scan.balance_targets, scan.quota_targets].every(value => Number.isSafeInteger(value) && value >= 0) &&
     scan.targets === scan.balance_targets + scan.quota_targets ? scan : null
 })
@@ -351,7 +351,7 @@ const cnPriority = computed(() => {
 // Both activity-driven runners expose the same bounded observation. Neither
 // this presentation nor a successful scan forecasts future physical calls.
 function usageRuntimeView(kind: 'ollama' | 'opencode', raw: UsageMonitoringRuntime | OllamaMonitoringRuntime | null | undefined) {
-  const runtime = raw?.version === 1 && raw.scope === 'responding_process' && isProbeTimestamp(raw.observed_at) ? raw : null
+  const runtime = raw?.version === 1 && raw.scope === 'responding_process' && isObservationTime(raw.observed_at) ? raw : null
   const state = runtime?.state && ['running', 'stopping', 'stopped', 'not_started', 'unavailable'].includes(runtime.state) ? runtime.state : 'unknown'
   const periodicState = runtime?.periodic_state && ['enabled', 'disabled', 'role_disabled', 'not_started', 'stopping', 'stopped'].includes(runtime.periodic_state) ? runtime.periodic_state : 'unknown'
   const refreshes = runtime && Number.isSafeInteger(runtime.active_refreshes) && runtime.active_refreshes >= 0 && runtime.active_refreshes <= 4 ? runtime.active_refreshes : null
@@ -359,7 +359,7 @@ function usageRuntimeView(kind: 'ollama' | 'opencode', raw: UsageMonitoringRunti
     [runtime.pending_rate_limit_probes, runtime.active_rate_limit_probes].every(value => Number.isSafeInteger(value) && typeof value === 'number' && value >= 0) &&
     typeof runtime.active_rate_limit_probes === 'number' && runtime.active_rate_limit_probes <= 1 && refreshes !== null
     ? { pending: runtime.pending_rate_limit_probes as number, active: runtime.active_rate_limit_probes, refreshes } : null
-  const lastScan = runtime?.last_scan && isProbeTimestamp(runtime.last_scan.observed_at) ? runtime.last_scan : null
+  const lastScan = runtime?.last_scan && isObservationTime(runtime.last_scan.observed_at) ? runtime.last_scan : null
   const scanState = lastScan?.state && ['observed', 'disabled', 'not_leader', 'coordination_unavailable', 'settings_unavailable', 'inventory_unavailable'].includes(lastScan.state) ? lastScan.state : 'unknown'
   const limit = runtime?.scan_limit
   const scan = lastScan && scanState === 'observed' && typeof lastScan.limit_reached === 'boolean' &&
@@ -372,7 +372,7 @@ function usageRuntimeView(kind: 'ollama' | 'opencode', raw: UsageMonitoringRunti
 const usageRuntimes = computed(() => [usageRuntimeView('ollama', coverage.value?.ollama_usage), usageRuntimeView('opencode', coverage.value?.opencode_usage)])
 const responsesRuntime = computed(() => {
   const runtime = coverage.value?.responses_capability
-  return runtime?.version === 1 && runtime.scope === 'responding_process' && isProbeTimestamp(runtime.observed_at) ? runtime : null
+  return runtime?.version === 1 && runtime.scope === 'responding_process' && isObservationTime(runtime.observed_at) ? runtime : null
 })
 const responsesCounts = computed(() => {
   const r = responsesRuntime.value
@@ -435,7 +435,7 @@ function capacityReason(reason: string) {
 }
 
 function displayWindow(value: string | undefined) {
-  return value && isProbeTimestamp(value) ? value : t(`${prefix}.unknownUsage`)
+  return value && isObservationTime(value) ? value : t(`${prefix}.unknownUsage`)
 }
 
 function validateForm() {
@@ -474,7 +474,7 @@ function clearObservation() {
 async function readObservation(savedRevision?: number) {
   clearObservation()
   const next = await adminAPI.accounts.getMonitoringProbeBudget()
-  if (!isProbeTimestamp(next.observed_at) || !measured(next.settings.revision) || typeof next.settings.enabled !== 'boolean' ||
+  if (!isObservationTime(next.observed_at) || !measured(next.settings.revision) || typeof next.settings.enabled !== 'boolean' ||
       (savedRevision !== undefined && next.settings.revision !== savedRevision)) return false
   Object.assign(form, next.settings)
   summary.value = next

@@ -43,7 +43,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { isProbeTimestamp, readProbeDeferral } from '@/utils/monitoringProbeBudget'
+import { isObservationTime } from '@/utils/observationMetrics'
+import { readProbeDeferral } from '@/utils/monitoringProbeBudget'
 import MonitoringProbeBudgetNotice from '@/components/admin/account/MonitoringProbeBudgetNotice.vue'
 import type { MonitoringProbeBudgetDeferral, MonitoringProbeGroupQueues, MonitoringProbeQueueRuntime as QueueRuntime } from '@/types/monitoringProbeBudget'
 
@@ -56,7 +57,7 @@ const counts = (...values: unknown[]) => values.every(value => typeof value === 
 const displayTime = (value: string) => new Date(value).toLocaleString(locale.value === 'zh' ? 'zh-CN' : 'en-US')
 
 function runtime(value: QueueRuntime | null | undefined): QueueRuntime | null {
-  if (!value || value.version !== 1 || value.scope !== 'responding_process' || !isProbeTimestamp(value.observed_at) || !states.has(value.state)) return null
+  if (!value || value.version !== 1 || value.scope !== 'responding_process' || !isObservationTime(value.observed_at) || !states.has(value.state)) return null
   const id = value.instance_id
   if (typeof id !== 'string' || !(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) || value.state === 'unavailable' && id === '' && value.last_scan === null && value.cycle === null)) return null
   if (['unavailable', 'unobserved'].includes(value.state) && (value.last_scan !== null || value.cycle !== null)) return null
@@ -65,20 +66,20 @@ function runtime(value: QueueRuntime | null | undefined): QueueRuntime | null {
 
 function inventory(value: QueueRuntime | null) {
   const scan = value?.last_scan
-  return scan && isProbeTimestamp(scan.observed_at) && Date.parse(scan.observed_at) <= Date.parse(value!.observed_at) &&
+  return scan && isObservationTime(scan.observed_at) && Date.parse(scan.observed_at) <= Date.parse(value!.observed_at) &&
     counts(scan.targets, scan.due) && scan.due <= scan.targets ? scan : null
 }
 
 function cycle(value: QueueRuntime | null, scan: ReturnType<typeof inventory>) {
   const run = value?.cycle
-  if (!run || !scan || !isProbeTimestamp(run.started_at) || Date.parse(run.started_at) !== Date.parse(scan.observed_at) ||
+  if (!run || !scan || !isObservationTime(run.started_at) || Date.parse(run.started_at) !== Date.parse(scan.observed_at) ||
     !counts(...metrics.map(key => run[key])) || run.active > 4 || run.deferred > run.finished ||
     !Number.isSafeInteger(run.queued + run.active + run.finished) || run.queued + run.active + run.finished !== scan.due) return null
-  if (run.finished_at !== null && (!isProbeTimestamp(run.finished_at) || Date.parse(run.finished_at) < Date.parse(run.started_at) ||
+  if (run.finished_at !== null && (!isObservationTime(run.finished_at) || Date.parse(run.finished_at) < Date.parse(run.started_at) ||
     Date.parse(run.finished_at) > Date.parse(value!.observed_at) || run.active !== 0)) return null
   if (['idle', 'budget_paused', 'deferred', 'canceled'].includes(value!.state) && run.finished_at === null ||
     ['running', 'queued'].includes(value!.state) && run.finished_at !== null) return null
-  if (run.oldest_pending_at !== null && (!isProbeTimestamp(run.oldest_pending_at) || Date.parse(run.oldest_pending_at) > Date.parse(run.started_at))) return null
+  if (run.oldest_pending_at !== null && (!isObservationTime(run.oldest_pending_at) || Date.parse(run.oldest_pending_at) > Date.parse(run.started_at))) return null
   if (run.queued + run.active > 0 && run.oldest_pending_at === null) return null
   const denial = run.budget_deferral
   if (denial !== null && (!denial || typeof denial.reason !== 'string' || typeof denial.scope !== 'string')) return null

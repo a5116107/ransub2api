@@ -1,3 +1,4 @@
+import { matchesRatio as ratio, validAttemptCache, validWait, waitSourceMatches } from '@/utils/observationMetrics'
 import { apiClient } from '../client'
 import { exactAccountIDs } from '@/utils/accountSelection'
 import { supplyImpactLimit } from './supplyOverview'
@@ -148,7 +149,6 @@ function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, 
   if (v.status === 'no_samples') return v.stats === undefined
   const s = v.stats, count = (n: unknown): n is number => integer(n, 0)
   const nonnegative = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0
-  const ratio = (n: unknown, numerator: number, denominator: number) => denominator === 0 ? n === null : nonnegative(n) && Math.abs(n - numerator / denominator) <= 1e-9 * Math.max(1, numerator / denominator)
   const sampleAt = (date: unknown, samples: number) => samples === 0 ? date === null : instant(date) && Date.parse(date) >= Date.parse(v.window_from) && Date.parse(date) <= Date.parse(v.window_until)
   if (!record(s) || ![s.attempts, s.logical_requests, s.succeeded, s.failed, s.interrupted, s.unknown, s.unattributed_attempts].every(count) ||
     Object.keys(s).some(k => !['attempts', 'logical_requests', 'succeeded', 'failed', 'interrupted', 'unknown', 'unattributed_attempts', 'outcome_coverage', 'confirmed_success_rate', 'attempts_per_request', 'latest_sample_at', 'raw_cache', 'waits', 'output'].includes(k)) ||
@@ -157,17 +157,12 @@ function validSourceTraffic(v: ProcurementSourceTrafficObservation, at: string, 
     !ratio(s.outcome_coverage, s.succeeded + s.failed, s.attempts) || !ratio(s.confirmed_success_rate, s.succeeded, s.succeeded + s.failed) ||
     !ratio(s.attempts_per_request, s.attempts, s.logical_requests)) return false
   const c = s.raw_cache, w = s.waits, o = s.output
-  if (!record(c) || c.version !== 1 || c.source !== 'canonical_physical_attempt_cache_reports' || c.attempts !== s.attempts ||
-    ![c.observed_attempts, c.unknown_attempts, c.hit_attempts, c.input_tokens, c.read_tokens].every(count) ||
-    c.observed_attempts + c.unknown_attempts !== s.attempts || c.hit_attempts > c.observed_attempts || c.read_tokens > c.input_tokens ||
-    (c.observed_attempts > 0 ? c.input_tokens < c.observed_attempts : c.input_tokens !== 0 || c.read_tokens !== 0) ||
-    !ratio(c.coverage, c.observed_attempts, s.attempts) || !ratio(c.attempt_hit_rate, c.hit_attempts, c.observed_attempts) ||
-    !ratio(c.token_read_rate, c.read_tokens, c.input_tokens) || !sampleAt(c.latest_sample_at, c.observed_attempts)) return false
+  if (!validAttemptCache(c, s.attempts) || !sampleAt(c.latest_sample_at, c.observed_attempts)) return false
   const sampleCounts = (x: unknown) => record(x) && count(x.samples) && count(x.unknown_samples) && x.samples + x.unknown_samples === s.attempts && ratio(x.coverage, x.samples, s.attempts)
-  if (!record(w) || w.version !== 1 || w.source !== (v.transport === 'ws_turn' ? 'canonical_physical_ws_turn_generation_start' : 'canonical_physical_http_attempt') ||
+  if (!waitSourceMatches(w, v.transport, 'attempts') ||
     !(['first_byte', 'first_event', 'first_reasoning', 'first_text'] as const).every(key => {
       const m = w[key]
-      return record(m) && sampleCounts(m) && (m.samples === 0 ? m.mean_ms === null : nonnegative(m.mean_ms)) && sampleAt(m.latest_sample_at, m.samples)
+      return validWait(m) && m.samples + m.unknown_samples === s.attempts && sampleAt(m.latest_sample_at, m.samples)
     })) return false
   if (!record(o) || o.version !== 1 || o.source !== 'canonical_physical_attempt_output' || o.attempts !== s.attempts ||
     !(['max_gap', 'tail_wait'] as const).every(key => {

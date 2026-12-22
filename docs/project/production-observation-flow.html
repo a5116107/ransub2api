@@ -581,7 +581,7 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </tr>
 <tr>
 <td>缓存表现</td>
-<td>覆盖率＝可观测请求 / 全部同口径请求；请求命中率＝发生读取的请求 / 可观测请求；Token 读取率＝可观测读取量之和 / 相应输入量之和。分母为零显示暂无依据</td>
+<td>先看有几次报告，再看命中了几次、读了多少。<a href="#cache-readings">用 4 次请求算一遍</a></td>
 </tr>
 <tr>
 <td>价格与接替</td>
@@ -590,6 +590,16 @@ blockquote{margin:18px 0;padding:8px 18px;background:#eef5ff;border-left:4px sol
 </tbody>
 </table></div>
 <p>所有指标带时间窗、更新时间、样本分母、未知数和适用范围。默认只见结论，展开才见明细。禁止用综合分掩盖硬失败；客户查询限定本人凭据与可见产品，不含站点、账号、内部映射、检测原文或采购价。只读角色仍按原权限，不从管理员聚合推导越权数据。</p>
+</details>
+<details id="cache-readings"><summary>4 次请求，为什么命中 50%，却只读了 10%？</summary>
+<p class="note">本地页面示例 · 非生产数据。点「怎么算？」展开每个数字的说明。</p>
+<p><strong>先选看谁</strong>　运行明细 → 最终请求的缓存（已记用量，按最终账号和线路）或每次尝试（包含重试和失败）；客户 → 使用记录（仅本人同一筛选）。三处不相加。</p>
+<blockquote>
+<p><strong>4 次请求 → 2 次有报告</strong>　覆盖率 2/4＝50%。另外 2 次未知。</p>
+<p><strong>2 次有报告 → 1 次有读取</strong>　请求命中率 1/2＝50%。</p>
+<p><strong>1,000 个输入 → 读了 100 个</strong>　输入读取占比 100/1,000＝10%。</p>
+</blockquote>
+<p><strong>再看首段正文等了多久。</strong>耗时用自己的样本。没有分母或报告矛盾时，不把未知当零；查询失败先刷新。即便读取比例高，也不证明快、跨账号共享或模型真实。</p>
 </details>
 <details class=""><summary>实施参考 · 现有源码与需要补齐的地方</summary>
 <div class="table-wrap" tabindex="0" role="region" aria-label="明细表，窄屏可横向滚动"><table>

@@ -759,6 +759,42 @@ describe('user UsageView', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { hit_requests: 0, request_hit_rate: 0 }, { observed_requests: 0, unknown_requests: 2, coverage: 0 },
+    { hit_requests: 2, request_hit_rate: 1, read_tokens: 1, token_read_rate: .01 },
+    { token_read_rate: 1 }, { request_hit_rate: .5 }, { coverage: 1 }, { total_requests: 3, unknown_requests: 2, coverage: 1 / 3 },
+    { input_tokens: undefined }, { unknown_requests: -1 }, { read_tokens: 0, token_read_rate: 0 },
+  ])('keeps inconsistent raw reports out of personal usage: %j', async change => {
+    appStoreState.cachedPublicSettings.usage_show_cache_rate_to_users = true
+    getStats.mockResolvedValue({ total_requests: 2, raw_cache: { total_requests: 2, observed_requests: 1, hit_requests: 1,
+      unknown_requests: 1, input_tokens: 100, read_tokens: 50, token_read_rate: .5, request_hit_rate: 1, coverage: .5, ...change } })
+    const wrapper = mountUsageView(); await flushPromises()
+    const panel = wrapper.get('[data-testid="raw-cache-stats"]')
+    expect(panel.get('[data-testid="raw-cache-token-rate"]').text()).toBe('—')
+    expect(panel.get('[data-testid="raw-cache-request-rate"]').text()).toBe('—')
+    expect(panel.text()).toContain('usage.rawCache.unknown')
+    expect(panel.find('progress').exists()).toBe(false)
+    expect(panel.text()).not.toContain('usage.rawCache.counts')
+    wrapper.unmount()
+  })
+  it('labels older rates without counter details instead of presenting them as full evidence', async () => {
+    appStoreState.cachedPublicSettings.usage_show_cache_rate_to_users = true
+    getStats.mockResolvedValue({ raw_cache: { total_requests: 1, observed_requests: 1, token_read_rate: 1, request_hit_rate: 1, coverage: 1 } })
+    const wrapper = mountUsageView(); await flushPromises()
+    const panel = wrapper.get('[data-testid="raw-cache-stats"]')
+    expect(panel.text()).toContain('usage.rawCache.summaryOnly')
+    expect(panel.text()).not.toContain('usage.rawCache.counts')
+    expect(panel.find('progress').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('does not trust a fractional hit on one request in an older report', async () => {
+    appStoreState.cachedPublicSettings.usage_show_cache_rate_to_users = true
+    getStats.mockResolvedValue({ raw_cache: { total_requests: 1, observed_requests: 1, token_read_rate: .5, request_hit_rate: .5, coverage: 1 } })
+    const wrapper = mountUsageView(); await flushPromises()
+    expect(wrapper.get('[data-testid="raw-cache-request-rate"]').text()).toBe('—')
+    expect(wrapper.get('[data-testid="raw-cache-stats"]').text()).toContain('usage.rawCache.unknown')
+    wrapper.unmount()
+  })
   it('does not request or display raw-cache statistics when user visibility is off', async () => {
     const wrapper = mountUsageView(); await flushPromises()
     expect(wrapper.find('[data-testid="raw-cache-stats"]').exists()).toBe(false)
