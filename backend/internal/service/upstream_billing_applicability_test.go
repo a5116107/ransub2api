@@ -71,8 +71,19 @@ func TestBillingApplicabilityGeminiExactContract(t *testing.T) {
 			declaration := decode()
 			require.NotNil(t, declaration)
 			require.True(t, billingApplicabilityScopeShapeKnown(in.Request.Scope))
-			require.False(t, availabilityEvidenceScopeShapeKnown(in.Request.Scope), "pricing must not authorize Gemini answer/identity evidence")
 			require.Equal(t, "covered", declaration.verdict(&in.Request.Scope, in.EvaluatedAt))
+			// Price, cache and native diagnostics recognize the same wire shape.
+			// Check authorization at the readers, not at the shared shape parser.
+			legacy := AssessQualityScopeEvidence(in.Account, in.Request.Scope, nil, in.EvaluatedAt, false)
+			require.Equal(t, "scope_unconfirmed", legacy.Reason)
+			require.Equal(t, "unknown", legacy.Status)
+			require.Equal(t, "unknown", legacy.ModelIdentity)
+			answer := AssessModelBehaviorQualityEvidence(in.Account, in.Request.Scope, nil, in.EvaluatedAt, false)
+			require.Equal(t, "not_configured", answer.Status)
+			joint := AssessModelBehaviorScopeEvidence(in.Account, in.Request.Scope, answer, nil, in.EvaluatedAt)
+			require.Equal(t, "unknown", joint.Status)
+			require.Equal(t, "unknown", joint.ModelIdentity)
+			require.Nil(t, joint.ValidUntil)
 			for _, version := range []int{1, 2, 3, 4, 5, 6, 8} {
 				fixture["schema_version"] = version
 				require.Nil(t, decode(), "old/future version %d must not authorize native Gemini", version)
@@ -327,6 +338,58 @@ func TestBillingApplicabilityNativeMessagesPhysicalHTTP(t *testing.T) {
 			require.EqualValues(t, 2, sends.Load())
 		})
 	}
+}
+
+func TestBillingApplicabilityNativeMessagesWithdrawnQuote(t *testing.T) {
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	ctx := context.WithValue(t.Context(), openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: 41, platform: PlatformAnthropic, threshold: 1})
+	const body = `{"model":"gpt-fixture","messages":[{"role":"user","content":"fixture"}],"stream":true}`
+	build := func() *http.Request {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, buildAnthropicMessagesURL(server.URL), strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+		req.Header.Set("X-Api-Key", "fixture-key")
+		return req
+	}
+	scope := availabilityScopeForRequest(build(), []byte(body))
+	require.NotNil(t, scope)
+	at := time.Now().UTC().Add(-time.Second)
+	entry := billingApplicabilityEntry("messages_http", "unspecified", true)
+	entry["capability"], entry["thinking_mode"], entry["protocol_options"] = "text", scope.ThinkingMode, scope.ProtocolOptions
+	fixture := billingApplicabilityFixture(at, entry)
+	fixture["schema_version"] = 5
+	selected := billingApplicabilityAccount(t, at, fixture)
+	selected.Platform, selected.Credentials["base_url"] = PlatformAnthropic, server.URL
+	selected.Status, selected.Schedulable, selected.GroupIDs = StatusActive, true, []int64{41}
+	// The scheduler's copy remains covered. Only the authoritative final read
+	// sees that the upstream retained its base rate but withdrew the scope.
+	latest := *selected
+	latest.Extra = mergeMap(nil, selected.Extra)
+	probe := decodeUpstreamBillingProbeSnapshot(latest.Extra)
+	probe.Data = mergeMap(nil, probe.Data)
+	delete(probe.Data, upstreamBillingApplicabilityKey)
+	latest.Extra[UpstreamBillingProbeExtraKey] = probe
+	require.False(t, upstreamBillingHasApplicability(&latest))
+	require.True(t, upstreamBillingHasApplicability(selected))
+	for _, account := range []*Account{&latest, selected, &latest} {
+		guarded, err := guardGatewayUpstreamRequest(build(), selected, &gatewayFinalAdmissionRepo{latest: account}, nil)
+		if account == &latest {
+			require.ErrorContains(t, err, openAIProfitFilterReasonUpstreamRateUnavailable)
+			require.False(t, IsOpenAIInitialAdmissionRejection(err))
+			require.Nil(t, guarded)
+			continue
+		}
+		require.NoError(t, err)
+		response, err := server.Client().Do(guarded)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+	}
+	require.EqualValues(t, 1, sends.Load())
 }
 
 func TestBillingApplicabilityNativeMessagesRejectsMalformedDimensions(t *testing.T) {

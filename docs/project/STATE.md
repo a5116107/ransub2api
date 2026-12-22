@@ -4,7 +4,7 @@
 任务：12-22 D7 账号与供货；原28项20完成、8进行中，R3单列。
 授权：本地开发验证、同步自有 origin/production，不发布或操作生产。
 验证命令：go test -tags=integration ./internal/repository；pnpm exec vitest run（专项）。
-验证结果：U09 PG并发、跨版本409零写、重查后单份；Edge中英和377测过。
+验证结果：U09双向409、重查单份；D4撤价零转发；四包、race、Edge/377测过。
 验证来源：f5b613c81后工作树，详DECISIONS；生产仍.9。
 下一步：U06逐模型、U07恢复并发；R3两窗。
 尝试：登记与审批双顺序已验，旧节点不开放加组。
@@ -26,7 +26,7 @@
 | D4.1 | done | 双故障/账号消失拒绝、回源与未装门边界回归过 |
 | D4.2 | done | 配置故障/空/错组拒绝与恢复；HTTP/WS/免费及双平台已验 |
 | M1–M15 | done | 含M2.1–.3与M14回收 |
-| D4 | in_progress | 三平台HTTP、OpenAI原生WS Key/渠道成本已验；响应价/WS账号桥接/工具媒体待核 |
+| D4 | in_progress | 三平台HTTP含Messages撤价、OpenAI原生WS Key/渠道成本已验；响应价/WS账号桥接/工具媒体待核 |
 | D5 | in_progress | D5.4.6–.13已验；工具往返/供货组/缓存域待验 |
 | D5.3.14 | done | 文本/函数独立观测；PG47.158s/双平台/UI已验 |
 | D6 | in_progress | 已验Responses/Chat/Messages/Gemini文本HTTP/WS；其他协议/软迁移待验 |

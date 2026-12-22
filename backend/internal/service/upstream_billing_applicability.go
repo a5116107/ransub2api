@@ -357,6 +357,12 @@ func upstreamBillingScopeDeclarationAt(account *Account, at time.Time) (*upstrea
 
 func guardUpstreamBillingHTTPApplicability(account *Account, request *http.Request) error {
 	if !upstreamBillingHasApplicability(account) {
+		// The native Messages builder can add a query absent from the billing
+		// probe. Recognizing its URL does not extend a synced base rate to it.
+		if account != nil && account.IsAnthropic() && request != nil && request.URL != nil &&
+			request.URL.RawQuery == "beta=true" && upstreamBillingRateSyncEnabled(account) {
+			return denyOpenAITurn(openAIProfitFilterReasonUpstreamRateUnavailable)
+		}
 		return nil
 	}
 	payload, confirmed := availabilityRequestPayload(request)
