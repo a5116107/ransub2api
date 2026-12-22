@@ -60,6 +60,9 @@
               <p class="break-words text-sm font-medium"><a class="underline" :href="accountLocation(account.account_id, account.in_product ? productID : null)" :id="`impact-bound-${account.account_id}`" @click="journey.visit($event, account.account_id, account.in_product ? productID : null, { product: productID ?? undefined, detail: 'bound' })">{{ account.name }} · #{{ account.account_id }}</a></p>
               <p class="break-words">{{ t(`${p}.review.sources.${account.in_product ? 'bound' : 'unbound'}`) }} · {{ t(`${p}.review.sources.${account.in_approved_sources === null ? 'unconfirmed' : account.in_approved_sources ? 'approved' : 'outside'}`) }}</p>
               <p class="break-words text-gray-500">{{ t(`${p}.review.sources.nativeState`, { platform: account.platform, status: nativeStatus(account.status) }) }} · {{ t(`${p}.review.sources.${account.schedulable ? 'schedulingOn' : 'schedulingOff'}`) }}</p>
+              <button v-if="account.in_product && result.report.platform === 'openai' && account.platform === 'openai'" type="button" class="text-sm text-primary-700 underline dark:text-primary-300" data-testid="price-for-account" @click="emit('checkPrice', result.report.group_id, account.account_id, account.name)">
+                {{ t(`${p}.workflow.checkPrice`) }}<span class="sr-only"> {{ account.name }} #{{ account.account_id }}</span>
+              </button>
               <label v-if="managementState && account.in_product && account.in_approved_sources === true" class="flex items-start gap-2 text-sm"><input v-model="selectedMemberships" type="checkbox" :value="account.account_id" :disabled="managementBusy" :data-testid="`management-select-${account.account_id}`" /><span>{{ t(`${p}.authorization.select`, { name: account.name }) }}</span></label>
             </li>
           </ul>
@@ -326,6 +329,9 @@
                 <div><dt class="text-xs text-gray-500">{{ t(`${p}.admissionU`) }}</dt><dd class="break-all font-semibold tabular-nums" data-testid="product-impact-u">{{ formatRate(row.effective_upstream_rate) }}</dd><dd class="text-xs text-gray-500">{{ t(`${p}.sources.${row.rate_source}`) }}</dd></div>
                 <div><dt class="text-xs text-gray-500">{{ t(`${p}.estimateC`) }}</dt><dd class="break-all font-semibold tabular-nums" data-testid="product-impact-c">{{ formatRate(row.estimated_cost_rate) }}</dd><dd class="text-xs text-gray-500">{{ t(`${p}.estimates.${row.estimated_cost_source}`) }}</dd></div>
               </dl>
+              <button v-if="result.report.platform === 'openai' && row.platform === 'openai'" type="button" class="text-sm text-primary-700 underline dark:text-primary-300" data-testid="price-for-account" @click="emit('checkPrice', result.report.group_id, row.account_id, row.name)">
+                {{ t(`${p}.workflow.checkPrice`) }}<span class="sr-only"> {{ row.name }} #{{ row.account_id }}</span>
+              </button>
               <p v-if="row.rejected_under_min_d" class="text-xs text-amber-800 dark:text-amber-300">{{ t(`${p}.rejectedAtMin`) }}</p>
               <ul v-if="row.warnings?.length" class="space-y-1 text-xs text-amber-800 dark:text-amber-300">
                 <li v-for="warning in row.warnings" :key="warning">{{ t(`${p}.warnings.${knownWarning(warning)}`) }}</li>
@@ -436,7 +442,10 @@ const toolVisible = useSmartToolVisibility()
 const { t } = useI18n(), p = 'upstreamOps.productImpact'
 const props = defineProps<{ initialProduct?: AdminGroup | null }>()
 const productID = ref<number | null>(null), products = ref<AdminGroup[]>([]), productsTotal = ref(0)
-const emit = defineEmits<{ selected: [product: AdminGroup | null] }>()
+const emit = defineEmits<{
+  selected: [product: AdminGroup | null]
+  checkPrice: [groupID: number, accountID: number, name: string]
+}>()
 function selectProduct(id: number | null) {
   emit('selected', products.value.find(row => row.id === id) ?? (selected.value?.id === id ? selected.value : null))
 }

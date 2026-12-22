@@ -2,6 +2,33 @@ import type { AvailabilityScopeEvidence, QualityScopeEvidence, ProcurementCompon
 import qualityMessages from '@/i18n/locales/en/upstreamOps'
 import { validProcurementCacheRequirement } from '@/utils/procurementPolicy'
 
+export const openAIServiceTiers: readonly string[] = ['unspecified', 'auto', 'default', 'priority', 'flex', 'scale']
+export const openAIReasoningEfforts: readonly string[] = ['unspecified', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+// Quote strings can differ beyond the precision of a JavaScript number.
+function comparePrice(left: string, right: string) {
+  const [a, af = ''] = left.split('.'), [b, bf = ''] = right.split('.'), scale = Math.max(af.length, bf.length)
+  const av = BigInt(a! + af.padEnd(scale, '0')), bv = BigInt(b! + bf.padEnd(scale, '0'))
+  return av < bv ? -1 : av > bv ? 1 : 0
+}
+
+// Only for validated rows. An inclusive ceiling check is not a positive spread.
+export function procurementComponentPriceState(row: ProcurementComponentPrice['components'][number]) {
+  if (row.state !== 'pass' || row.purchase === null || row.sale === null || comparePrice(row.purchase, row.sale) !== 0) return row.state
+  return comparePrice(row.sale, '0') === 0 ? 'free' : 'breakEven'
+}
+
+export function procurementPreviewReason(reason: string | undefined) {
+  if (!reason || ['candidate_sources_unconfirmed', 'candidate_source_not_approved', 'profit_gate_disabled', 'product_inactive', 'account_not_in_product'].includes(reason)) return ''
+  if (reason === 'rejected_procurement_bucket') return 'upstreamOps.procurement.bucketRejected'
+  if (reason === 'rejected_procurement_catalog_unavailable' || reason === 'catalog_unavailable') return 'upstreamOps.procurement.catalogUnavailable'
+  if (typeof reason === 'string') {
+    if (reason.startsWith('rejected_') && Object.prototype.hasOwnProperty.call(qualityMessages.productImpact.classes, reason)) return `upstreamOps.productImpact.classes.${reason}`
+    if (Object.prototype.hasOwnProperty.call(qualityMessages.procurement.previewReasons, reason)) return `upstreamOps.procurement.previewReasons.${reason}`
+  }
+  return 'upstreamOps.procurement.previewReasons.unknown'
+}
+
 export function validProcurementComponentPrice(value: unknown, observedAt: string): value is ProcurementComponentPrice {
   const object = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
   const keys = (v: Record<string, unknown>, expected: string) => Object.keys(v).sort().join(',') === expected
@@ -20,11 +47,6 @@ export function validProcurementComponentPrice(value: unknown, observedAt: strin
   if (value.components.length !== 4 || !value.billing_model || typeof value.valid_until !== 'string' ||
     !Number.isFinite(Date.parse(value.valid_until)) || Date.parse(value.valid_until) <= Date.parse(observedAt) || Date.parse(value.valid_until) > Date.parse(observedAt) + 30000) return false
   const decimal = (v: unknown): v is string => typeof v === 'string' && v.length <= 700 && /^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(v)
-  const compare = (left: string, right: string) => {
-    const [a, af = ''] = left.split('.'), [b, bf = ''] = right.split('.'), scale = Math.max(af.length, bf.length)
-    const av = BigInt(a! + af.padEnd(scale, '0')), bv = BigInt(b! + bf.padEnd(scale, '0'))
-    return av < bv ? -1 : av > bv ? 1 : 0
-  }
   let state = 'pass'
   const codes = ['input', 'output', 'cache_read', 'cache_write']
   for (const [i, row] of value.components.entries()) {
@@ -33,8 +55,8 @@ export function validProcurementComponentPrice(value: unknown, observedAt: strin
     if (value.version === 2 && (row.sale === null ? row.witness !== undefined : !object(row.witness) || !keys(row.witness, 'cache_mode,context_tokens') ||
       !Number.isSafeInteger(row.witness.context_tokens) || Number(row.witness.context_tokens) < (row.code === 'output' ? 0 : 1) || Number(row.witness.context_tokens) >= 2147483647 ||
       !((row.code === 'cache_write' ? modes : ['none']).includes(String(row.witness.cache_mode))))) return false
-    if (row.limit !== null && compare(row.limit as string, row.sale as string) > 0) return false
-    const expected = row.purchase === null || row.limit === null ? 'unknown' : compare(row.purchase as string, row.limit as string) > 0 ? 'fail' : 'pass'
+    if (row.limit !== null && comparePrice(row.limit as string, row.sale as string) > 0) return false
+    const expected = row.purchase === null || row.limit === null ? 'unknown' : comparePrice(row.purchase as string, row.limit as string) > 0 ? 'fail' : 'pass'
     if (row.state !== expected) return false
     if (expected === 'fail') state = 'fail'
     else if (expected === 'unknown' && state === 'pass') state = 'unknown'
@@ -132,14 +154,14 @@ function priceGateState(product: ProductPreview) {
   return product.state === 'constraints_passed' ? 'pass' : ['product_inactive', 'not_associated'].includes(product.state) || product.state === 'blocked' && ['rejected_threshold', 'rejected_procurement_range', 'rejected_procurement_source', 'rejected_procurement_bucket', 'rejected_account_sale_rate_mismatch'].includes(product.price_class) ? 'fail' : 'unknown'
 }
 
-export function validPriceSnapshot(product: ProductPreview, observedAt: string): boolean {
+function validPriceSnapshot(product: ProductPreview, observedAt: string): boolean {
   const until = product.price_valid_until
   if (priceGateState(product) === 'unknown') return until === null
   return typeof until === 'string' && Number.isFinite(Date.parse(until)) &&
     Date.parse(until) > Date.parse(observedAt) && Date.parse(until) <= Date.parse(observedAt) + 30000
 }
 
-export function validAccountControls(controls: NonNullable<ProcurementClassification['product_procurement']>['account_controls'], observedAt: string): boolean {
+function validAccountControls(controls: ProductPreview['account_controls'], observedAt: string): boolean {
   if (!controls || controls.version !== 1 || !['pass', 'fail', 'unknown'].includes(controls.state) ||
     !Object.prototype.hasOwnProperty.call(qualityMessages.procurement.accountControlsReasons, controls.reason) ||
     !Number.isFinite(Date.parse(controls.evaluated_at)) || Date.parse(controls.evaluated_at) !== Date.parse(observedAt)) return false
@@ -171,10 +193,28 @@ function validProductCache(item: ProcurementClassification, observedAt: string):
   return cache.state === expected
 }
 
+// From v3 the readback includes deadlines for both price and account checks.
+export function hasTimedProcurementChecks(version: number | undefined) {
+  return version !== undefined && Number.isInteger(version) && version >= 3 && version <= 12
+}
+
 export function validEvaluatedGates(item: ProcurementClassification, observedAt: string): boolean {
-  const product = item.product_procurement, gates = product?.evaluated_gates
-  if (gates === undefined) return product?.component_price === undefined // Legacy responses grant no aggregate pass.
-  if (!gates || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(gates.version) || !product?.answer_quality || !product.availability ||
+  const product = item.product_procurement
+  if (!product) return true
+  const gates = product.evaluated_gates, observations: ProcurementEvaluatedGate[] = []
+  for (const [gate, evidence, name] of [
+    [product.answer_quality, item.quality_evidence, 'answer_quality'], [product.availability, item.availability_evidence, 'availability']
+  ] as const) {
+    if (gates === undefined && gate === undefined) continue
+    if (!gate || gate.version !== 1 || typeof gate.required !== 'boolean' || !['not_required', 'pass', 'fail', 'unknown'].includes(gate.state) ||
+      gate.required === (gate.state === 'not_required') || gate.required && gate.state !== 'unknown' && (!evidence || evidence.status !== gate.state)) return false
+    if (gate.required) observations.push({ key: name, state: gate.state, reason: `${name}_${gate.state === 'pass' ? 'passed' : gate.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: ['pass', 'fail'].includes(gate.state) ? evidence?.valid_until ?? null : null })
+  }
+  // A legacy receipt can still have individual checks, never a combined pass.
+  if (gates === undefined) return product.component_price === undefined &&
+    (product.price_valid_until === undefined || validPriceSnapshot(product, observedAt)) &&
+    (product.account_controls === undefined || validAccountControls(product.account_controls, observedAt))
+  if (!gates || (!hasTimedProcurementChecks(gates.version) && gates.version !== 1 && gates.version !== 2) ||
     !['pass', 'fail', 'unknown'].includes(gates.state) || Date.parse(gates.evaluated_at) !== Date.parse(observedAt)) return false
   const hasSource = [6, 8, 10, 12].includes(gates.version), hasBehavior = [7, 8, 11, 12].includes(gates.version), hasCache = [9, 10, 11, 12].includes(gates.version)
   if (hasCache !== (product.cache !== undefined)) return false
@@ -187,13 +227,7 @@ export function validEvaluatedGates(item: ProcurementClassification, observedAt:
     if (!validAccountControls(controls, observedAt)) return false
     checks.push({ key: 'account_controls', state: controls!.state, reason: `account_controls_${controls!.state === 'pass' ? 'passed' : controls!.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: controls!.valid_until })
   } else if (controls !== undefined) return false // Do not mix contracts or infer the missing check.
-  for (const [gate, evidence, name] of [
-    [product.answer_quality, item.quality_evidence, 'answer_quality'], [product.availability, item.availability_evidence, 'availability']
-  ] as const) {
-    if (gate.version !== 1 || typeof gate.required !== 'boolean' || !['not_required', 'pass', 'fail', 'unknown'].includes(gate.state) ||
-      gate.required === (gate.state === 'not_required') || gate.required && gate.state !== 'unknown' && (!evidence || evidence.status !== gate.state)) return false
-    if (gate.required) checks.push({ key: name, state: gate.state, reason: `${name}_${gate.state === 'pass' ? 'passed' : gate.state === 'fail' ? 'failed' : 'unavailable'}`, valid_until: ['pass', 'fail'].includes(gate.state) ? evidence?.valid_until ?? null : null })
-  }
+  checks.push(...observations)
   if (!hasSource && !hasBehavior && !hasCache && (product.component_price !== undefined) !== (gates.version === 5)) return false
   if (product.component_price !== undefined) {
     const cp = product.component_price!

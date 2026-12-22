@@ -1,5 +1,6 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { smartToolVisibility } from '@/utils/smartOpsSidebar'
 import ProcurementCatalogManager from '../ProcurementCatalogManager.vue'
 import ProcurementEvaluatedGates from '../ProcurementEvaluatedGates.vue'
 import catalogSource from '../ProcurementCatalogManager.vue?raw'
@@ -393,6 +394,272 @@ beforeEach(() => {
 afterEach(() => { for (const w of wrappers.splice(0)) w.unmount(); vi.useRealTimers() })
 
 describe('catalog editing and scope classification in the original operations page', () => {
+  it('opens only the selected product’s account, preserves comparisons and separates the next product', async () => {
+    const w = mount(ProcurementCatalogManager, { props: { productGroupId: 42, productName: 'Sales' } })
+    wrappers.push(w)
+    w.vm.openForAccount(41, 7, 'Other')
+    expect((w.element as HTMLDetailsElement).open).toBe(false)
+    w.vm.openForAccount(42, 7, 'North')
+    expect((w.element as HTMLDetailsElement).open).toBe(true)
+    await w.trigger('toggle'); await flushPromises()
+    const account = w.get<HTMLInputElement>('[data-testid="procurement-account"]')
+    expect(account.element.value).toBe('7')
+    expect(account.element.labels?.[0]?.textContent).toContain('North')
+    await w.get('[data-testid="procurement-public-model"]').setValue('public-model')
+    await w.get('[data-testid="procurement-wire-model"]').setValue('wire-model')
+    await w.get('[data-testid="procurement-sale-user"]').setValue('12')
+    await w.get('[data-testid="procurement-candidate"]').setValue(true)
+    await w.get('[data-testid="bucket-name"]').setValue('Keep my draft')
+    vi.mocked(saveProcurementCatalog).mockRejectedValueOnce({ status: 409, reason: 'PROCUREMENT_CATALOG_CONFLICT' })
+    await submitSave(w); await flushPromises()
+    w.vm.openForAccount(42, 8, 'South'); await flushPromises()
+    expect(account.element.value).toBe('8')
+    expect(w.get<HTMLInputElement>('[data-testid="procurement-sale-user"]').element.value).toBe('')
+    expect(w.get<HTMLInputElement>('[data-testid="procurement-candidate"]').element.checked).toBe(false)
+    expect(w.get<HTMLInputElement>('[data-testid="procurement-wire-model"]').element.value).toBe('wire-model')
+    await w.setProps({ productGroupId: 43 })
+    expect(account.element.value).toBe('')
+    expect(w.text()).not.toContain('South')
+    expect(w.get<HTMLInputElement>('[data-testid="bucket-name"]').element.value).toBe('Keep my draft')
+    expect(w.find('[data-testid="catalog-conflict"]').exists()).toBe(true)
+    expect(readProcurementCatalog).toHaveBeenCalledTimes(1)
+    expect(saveProcurementCatalog).toHaveBeenCalledTimes(1)
+    expect(previewProcurementScopes).not.toHaveBeenCalled()
+  })
+
+  it.each(['menu', 'account', 'controls'])('omits the account shortcut for a missing account or hidden tool (%s)', async mode => {
+    const w = mount(ProcurementCatalogManager, { global: { provide: { [smartToolVisibility]: (path: string) => mode !== 'menu' || path !== '/admin/accounts' } } })
+    wrappers.push(w); (w.element as HTMLDetailsElement).open = true
+    await w.trigger('toggle'); await flushPromises(); await setupProbe(w)
+    await w.get('[data-testid="procurement-product"]').setValue('42')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const out = productPreview(requests, 'not_required'), row = out.results[0]!, p = row.product_procurement!
+      if (mode === 'account') row.state = 'account_unavailable'
+      if (mode === 'controls') {
+        Object.assign(p.account_controls!, { state: 'unknown', reason: 'account_unavailable', valid_until: null })
+        Object.assign(p.evaluated_gates!, { state: 'unknown', reason: 'account_controls_unavailable', passed_gates: 1 })
+      }
+      return out
+    })
+    await submitPreview(w); await flushPromises()
+    expect(w.get('[data-testid="catalog-preview-result"]').text()).toContain('#7')
+    expect(w.find('[data-testid="check-account"]').exists()).toBe(false)
+  })
+
+  it('shows the failed check alongside the supply conclusion before opening the full list', async () => {
+    const w = await open(); await setupProbe(w); await w.setProps({ productGroupId: 42 })
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => withGateDetails(productPreview(requests, 'fail')))
+    await submitPreview(w); await flushPromises()
+    const section = w.get('[data-testid="product-evaluated-gates"]')
+    const details = section.get<HTMLDetailsElement>('details')
+    expect(details.element.open).toBe(false)
+    expect(details.get('summary').text()).toContain(prefix + 'gateDetailsTitle')
+    expect(details.findAll('[data-testid="product-evaluated-gate"]')).toHaveLength(3)
+    expect(details.text()).not.toContain(prefix + 'qualificationTitle')
+    expect(section.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.fail')
+    expect(section.text()).toContain(prefix + 'evaluatedGatesReasons.answer_quality_failed')
+    expect(details.text()).not.toContain(prefix + 'evaluatedGatesCoverage')
+  })
+
+  it('shows the customer price first without suggesting the default rate was used, retains exact limits only in details', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    const w = await open(); await setupProbe(w); await w.setProps({ productGroupId: 42 })
+    await w.get('[data-testid="procurement-sale-user"]').setValue('55')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const out = withGateDetails(productPreview(requests, 'not_required')), product = out.results[0]!.product_procurement!
+      Object.assign(product, { price_basis: 'user_group', sale_user_id: 55, threshold: 0.11999999999999998 })
+      product.component_price = { ...componentPriceFixture('pass'), basis: 'user_group_base_context' }
+      return withComponentGate(out)
+    })
+    await submitPreview(w); await flushPromises()
+    const panel = w.get('[data-testid="catalog-preview-result"]')
+    expect(panel.text()).toContain(prefix + 'productUserBasis')
+    expect(panel.text()).not.toContain(prefix + 'qualificationBoundary')
+    expect(panel.text()).not.toContain(prefix + 'productDefaultBasis')
+    const basis = panel.get<HTMLDetailsElement>('[data-testid="price-basis"]')
+    expect(basis.element.open).toBe(false)
+    expect(basis.text()).toContain('0.11999999999999998')
+    expect(panel.text().indexOf(prefix + 'componentPrice.states.pass')).toBeLessThan(panel.text().indexOf('0.11999999999999998'))
+    await vi.advanceTimersByTimeAsync(31000)
+    expect(panel.text()).not.toContain('0.11999999999999998')
+    expect(panel.text()).not.toContain('0.025')
+    expect(panel.text()).toContain(prefix + 'productStates.expired')
+  })
+
+  it('a cancelled result cannot unlock the current price check while it is still in flight', async () => {
+    const w = await open(); await setupProbe(w); await w.setProps({ productGroupId: 41 })
+    const finish: Array<() => void> = []
+    vi.mocked(previewProcurementScopes).mockImplementation(({ requests }) => new Promise(resolve => {
+      finish.push(() => resolve(productPreview(requests, 'not_required')))
+    }))
+    await submitPreview(w); await w.setProps({ productGroupId: 42 }); await submitPreview(w)
+    finish[0]!(); await flushPromises(); await submitPreview(w)
+    expect(previewProcurementScopes).toHaveBeenCalledTimes(2)
+    expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(false)
+    finish[1]!(); await flushPromises()
+    expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(true)
+  })
+
+  it('follows the selected product, supports bands only and never carries over a customer or an edit', async () => {
+    const w = await open(); await setupProbe(w)
+    await w.setProps({ productGroupId: 42, productName: 'Product A' })
+    const product = () => w.get<HTMLSelectElement>('[data-testid="procurement-product"]')
+    expect(product().element.value).toBe('42')
+    expect(product().text()).toContain('Product A')
+    expect(w.get<HTMLDetailsElement>('[data-testid="catalog-editor"]').element.open).toBe(false)
+    await w.get('[data-testid="procurement-sale-user"]').setValue('55')
+    await w.get('[data-testid="procurement-candidate"]').setValue(true)
+    await product().setValue('')
+    await submitPreview(w); await flushPromises()
+    expect(vi.mocked(previewProcurementScopes).mock.calls[0]![0]).toEqual({ requests: [expect.anything()] })
+    expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(true)
+    await product().setValue('42')
+    expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(false)
+    let finish!: () => void
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(({ requests }) => new Promise(resolve => {
+      finish = () => resolve(productPreview(requests, 'not_required'))
+    }))
+    await submitPreview(w)
+    expect(vi.mocked(previewProcurementScopes).mock.calls[1]![0].product_group_id).toBe(42)
+    await w.setProps({ productGroupId: 43, productName: 'Product B' })
+    finish(); await flushPromises()
+    expect(product().element.value).toBe('43')
+    expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(false)
+    await w.get('[data-testid="bucket-name"]').setValue('Unpublished band')
+    await w.setProps({ productGroupId: undefined, productName: undefined })
+    expect(product().element.value).toBe('')
+    expect(w.get<HTMLInputElement>('[data-testid="bucket-name"]').element.value).toBe('Unpublished band')
+    expect(saveProcurementCatalog).not.toHaveBeenCalled()
+    expect(readProcurementCatalog).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels a superseded check, accepts the new one immediately and keeps the account link scoped', async () => {
+    const w = await open(); await setupProbe(w)
+    await w.setProps({ productGroupId: 41, productName: 'A' })
+    await w.get('[data-testid="procurement-sale-user"]').setValue('55')
+    await w.get('[data-testid="procurement-candidate"]').setValue(true)
+    let finish!: () => void
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(() => new Promise((_, reject) => {
+      finish = () => reject(new Error('Late failure'))
+    })).mockImplementationOnce(async ({ requests }) => productPreview(requests, 'not_required'))
+    await submitPreview(w)
+    await w.setProps({ productGroupId: 42, productName: 'B' })
+    const calls = vi.mocked(previewProcurementScopes).mock.calls
+    expect(calls[0]![1]?.aborted).toBe(true)
+    expect(w.get<HTMLInputElement>('[data-testid="procurement-sale-user"]').element.value).toBe('')
+    expect(w.get<HTMLInputElement>('[data-testid="procurement-candidate"]').element.checked).toBe(false)
+    await submitPreview(w); await flushPromises()
+    expect(calls[1]![0]).toEqual({ requests: [expect.anything()], product_group_id: 42 })
+    finish(); await flushPromises()
+    expect(w.find('[data-testid="procurement-error"]').exists()).toBe(false)
+    const link = w.get('[data-testid="check-account"]')
+    expect(link.attributes('href')).toBe('/admin/accounts?account_id=7')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toContain('noreferrer')
+    await w.setProps({ productGroupId: 43 })
+    expect(w.find('[data-testid="check-account"]').exists()).toBe(false)
+    expect(saveProcurementCatalog).not.toHaveBeenCalled()
+  })
+
+  it('keeps the selected wire settings visible and distinguishes WS streaming from the HTTP choice', async () => {
+    const w = await open(); await setupProbe(w)
+    const options = w.get<HTMLDetailsElement>('[data-testid="request-options"]')
+    expect(options.element.open).toBe(false)
+    await w.get('[data-testid="procurement-verbosity"]').setValue('medium')
+    expect(options.get('summary').text()).toContain('responsesVerbosityOptions.medium')
+    await w.get('[data-testid="procurement-protocol"]').setValue('responses_ws_v2')
+    const stream = w.get<HTMLInputElement>('[data-testid="procurement-stream"]')
+    expect(stream.element.checked).toBe(true)
+    expect(stream.element.disabled).toBe(true)
+    await w.get('[data-testid="procurement-protocol"]').setValue('chat_http')
+    expect(w.find('[data-testid="request-options"]').exists()).toBe(false)
+    expect(stream.element.checked).toBe(false)
+    await submitPreview(w); await flushPromises()
+    const request = vi.mocked(previewProcurementScopes).mock.calls[0]![0].requests[0]!
+    expect(request.scope.stream).toBe(false)
+    expect(request.scope).not.toHaveProperty('text_verbosity')
+  })
+
+  it('does not round an account number to a different account before checking', async () => {
+    const w = await open(); await setupProbe(w)
+    for (const value of ['1.00000000000000001', '7e2', '9007199254740992']) {
+      await w.get('[data-testid="procurement-account"]').setValue(value)
+      await submitPreview(w)
+    }
+    expect(previewProcurementScopes).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes an entirely zero quote from an item at the product limit', async () => {
+    const w = await open(); await setupProbe(w)
+    await w.setProps({ productGroupId: 42 })
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const out = withGateDetails(productPreview(requests, 'not_required')), cp = componentPriceFixture('pass')
+      for (const row of cp.components) Object.assign(row, { sale: '0.00', purchase: '0', limit: '0' })
+      out.results[0]!.product_procurement!.component_price = cp
+      return withComponentGate(out)
+    })
+    await submitPreview(w); await flushPromises()
+    const block = w.get('[data-testid="product-component-price"]')
+    expect(block.get('summary').text()).toContain(prefix + 'componentPrice.states.free')
+    expect(block.text()).not.toContain('base_components_covered')
+  })
+
+  it('offers actual wire options and rejects a reply carrying an extra capability', async () => {
+    const w = await open(); await setupProbe(w)
+    const tier = w.get<HTMLSelectElement>('select[data-testid="procurement-tier"]')
+    const effort = w.get<HTMLSelectElement>('select[data-testid="procurement-effort"]')
+    expect(Array.from(tier.element.options, o => o.value)).toEqual(['unspecified','auto','default','priority','flex','scale'])
+    expect(Array.from(effort.element.options, o => o.value)).toEqual(['unspecified','none','minimal','low','medium','high','xhigh','max'])
+    await submitPreview(w); await flushPromises()
+    expect(vi.mocked(previewProcurementScopes).mock.calls[0]![0].requests[0]!.scope).toMatchObject({ service_tier: 'unspecified', reasoning_effort: 'unspecified' })
+    expect(w.get('[data-testid="catalog-preview-result"]').text()).not.toContain(' · unspecified')
+    await tier.setValue('priority'); await effort.setValue('xhigh')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const req = requests[0]!
+      return { ...fixture(), observed_at: '2026-11-19T00:00:00Z', results: [{ ...req, scope: { ...req.scope, speed: 'fast' }, state: 'classified', applicability: 'covered', rate_source: 'manual', effective_rate: '0.025', bucket: fixture().catalog.buckets[0]!, qualification: 'not_evaluated' }] }
+    })
+    await submitPreview(w); await flushPromises()
+    expect(vi.mocked(previewProcurementScopes).mock.calls[1]![0].requests[0]!.scope).toMatchObject({ service_tier: 'priority', reasoning_effort: 'xhigh' })
+    expect(w.find('[data-testid="catalog-preview-result"]').exists()).toBe(false)
+    expect(w.get('[data-testid="procurement-error"]').text()).toContain(prefix + 'previewFailed')
+  })
+
+  it.each(['profit_upstream_scope_not_declared', 'profit_upstream_scope_conflict', 'model_mapping_unconfirmed', 'unknown.future', 'constructor', 'admitted'])('explains %s once without echoing an untrusted reason', async reason => {
+    const w = await open(); await setupProbe(w); await w.get('[data-testid="procurement-product"]').setValue('42')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const out = productPreview(requests, 'not_required'), row = out.results[0]!
+      Object.assign(row, { state: 'scope_unconfirmed', applicability: 'unknown', bucket: null, reason })
+      const product = row.product_procurement!
+      Object.assign(product, { state: 'not_evaluated', reason })
+      delete product.evaluated_gates; delete product.price_valid_until
+      return out
+    })
+    await submitPreview(w); await flushPromises()
+    const key = ['unknown.future', 'constructor', 'admitted'].includes(reason) ? 'unknown' : reason
+    const text = w.get('[data-testid="catalog-preview-result"]').text()
+    expect(text.split(prefix + 'previewReasons.' + key)).toHaveLength(2)
+    expect(text).not.toContain(key === 'unknown' ? reason : ' ' + reason)
+  })
+
+  it.each([['1.000', 'breakEven'], ['0.99999999999999999999', 'pass']])('separates zero priced cache and %s procurement from a positive spread', async (purchase, expected) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
+    const w = await open(); await setupProbe(w); await w.get('[data-testid="procurement-product"]').setValue('42')
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const out = withGateDetails(productPreview(requests, 'not_required')), cp = componentPriceFixture('pass')
+      Object.assign(cp.components[0]!, { purchase, limit: '1' })
+      out.results[0]!.product_procurement!.component_price = cp
+      return withComponentGate(out)
+    })
+    await submitPreview(w); await flushPromises()
+    const block = w.get('[data-testid="product-component-price"]')
+    expect(block.get('summary').text()).toContain(prefix + 'componentPrice.states.' + expected)
+    expect(block.findAll('dt')[0]!.text()).toContain(prefix + 'componentPrice.rowStates.' + expected)
+    expect(block.findAll('dt')[2]!.text()).toContain(prefix + 'componentPrice.rowStates.free')
+    await vi.advanceTimersByTimeAsync(21000)
+    expect(block.get('summary').text()).toContain(prefix + 'componentPrice.states.unknown')
+    expect(block.text()).not.toContain('breakEven')
+  })
+
   it('previews client functions independently and drops that capability for Chat', async () => {
     const w = await open(); await setupProbe(w)
     await w.get('[data-testid="procurement-capability"]').setValue('client_function')
@@ -683,6 +950,25 @@ describe('catalog editing and scope classification in the original operations pa
     await submitPreview(w); await flushPromises()
     expect(w.get('[data-testid="product-evaluated-gates-status"]').text()).toContain(prefix + 'evaluatedGatesStates.pass')
   })
+  it('withdraws legacy prices at the reported deadline even without a check summary', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
+    const w = await open(); await setupProbe(w); await w.setProps({ productGroupId: 42 })
+    vi.mocked(previewProcurementScopes).mockImplementationOnce(async ({ requests }) => {
+      const response = productPreview(requests, 'not_required'), product = response.results[0]!.product_procurement!
+      delete product.evaluated_gates
+      product.price_valid_until = '2026-11-19T00:00:02Z'
+      return response
+    })
+    await submitPreview(w); await flushPromises()
+    const basis = w.get('[data-testid="price-basis"]')
+    expect(basis.text()).toContain('0.025')
+    expect(w.get('[data-testid="product-procurement-state"]').text()).toContain(prefix + 'productStates.unknown')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(basis.text()).not.toContain('0.025')
+    expect(w.get('[data-testid="product-procurement-state"]').text()).toContain(prefix + 'productStates.expired')
+    expect(w.get('[data-testid="product-account-controls"]').text()).toContain(prefix + 'accountControlsStates.pass')
+  })
+
   it('keeps legacy v2 price unknown while retaining its checked account result', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'performance'] })
     vi.setSystemTime(new Date('2026-11-19T00:00:00Z'))

@@ -313,6 +313,21 @@ describe('single workbench view navigation', () => {
     expect(w.get('[role="alert"]').text()).toContain('lookupFailed')
     expect(getById).toHaveBeenCalledTimes(2)
   })
+  it('only passes the confirmed product to pricing, never a raw or failed route target', async () => {
+    let finish!: () => void
+    vi.mocked(getById).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ ...product, status: 'active' } as never) }))
+      .mockResolvedValueOnce({ ...product, status: 'active' } as never)
+    const { w, router } = await open('/admin/upstream-overview?view=products&product_id=2')
+    const price = () => w.get('[data-testid="workbench-stage-products"] > section:last-child')
+    expect(price().attributes('product-group-id')).toBeUndefined()
+    finish(); await flushPromises()
+    expect(price().attributes('product-group-id')).toBe('2')
+    expect(price().attributes('product-name')).toBe(product.name)
+    await router.push('/admin/upstream-overview?view=products&product_id=3'); await flushPromises()
+    expect(price().attributes('product-group-id')).toBeUndefined()
+    expect(price().attributes('product-name')).toBeUndefined()
+    expect(w.get('[role="alert"]').text()).toContain('lookupFailed')
+  })
   it('reopens exactly the product requested by a saved link', async () => {
     vi.mocked(getById).mockResolvedValue({ ...product, status: 'active' } as never)
     const { w } = await open('/admin/upstream-overview?view=products&product_id=2')

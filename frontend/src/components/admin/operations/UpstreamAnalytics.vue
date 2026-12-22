@@ -162,8 +162,8 @@
       <section v-if="showSection('products')" class="min-w-0 space-y-4" data-testid="workbench-stage-products">
         <p v-if="failedLookup" role="alert" class="text-sm text-amber-800 dark:text-amber-300">{{ t('upstreamOps.supply.lookupFailed') }}</p>
         <p v-if="openingProduct" role="status">{{ t('common.loading') }}</p>
-        <ProcurementProductImpact v-else :initial-product="inspectedProduct" @selected="selectProduct" />
-        <ProcurementCatalogManager />
+        <ProcurementProductImpact v-else :initial-product="inspectedProduct" @selected="selectProduct" @check-price="(group, account, name) => catalogManager?.openForAccount(group, account, name)" />
+        <ProcurementCatalogManager ref="catalogManager" :product-group-id="inspectedProduct?.id" :product-name="inspectedProduct?.name" />
       </section>
       <details v-if="showSection('issues')" class="min-w-0" :open="activeTab === 'all'" @toggle="manualOpen = ($event.target as HTMLDetailsElement).open">
         <summary class="cursor-pointer text-sm font-medium">{{ t('upstreamOps.supply.manualReview') }}</summary>
@@ -409,11 +409,12 @@ function selectView(view: UpstreamWorkbenchView) {
   }
   activeTab.value = view
 }
+const catalogManager = ref<InstanceType<typeof ProcurementCatalogManager> | null>(null)
 const inspectedProduct = ref<AdminGroup | null>(null)
 function selectProduct(product: AdminGroup | null) {
-  if (activeTab.value !== 'products' || !router || !route) return
   inspectedProduct.value = product
   failedLookup.value = null
+  if (activeTab.value !== 'products' || !router || !route) return
   if (positiveRouteID(route.query.product_id) === product?.id) return
   journey.remember({})
   void router.replace({ query: { ...route.query, product_id: product?.id }, hash: route.hash })

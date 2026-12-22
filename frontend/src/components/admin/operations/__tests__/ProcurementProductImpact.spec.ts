@@ -147,6 +147,25 @@ it('opens an existing product passed by the issue overview without publishing, p
   expect(saveProcurementManagement).not.toHaveBeenCalled()
 })
 
+it('offers a precise price check only from supported, bound accounts in the current product', async () => {
+  const next = fixture()
+  next.management_review = managementPreviewFixture().review
+  vi.mocked(previewProcurementProductImpact).mockResolvedValue(next)
+  const w = view(); await choose(w); await preview(w)
+  const sources = w.findAll('[data-testid="product-source-account"]')
+  expect(sources[3]!.find('[data-testid="price-for-account"]').exists()).toBe(false)
+  await sources[0]!.get('[data-testid="price-for-account"]').trigger('click')
+  await w.findAll('[data-testid="product-impact-account"]')[1]!.get('[data-testid="price-for-account"]').trigger('click')
+  expect(w.emitted('checkPrice')).toEqual([[2, 9, 'Supplier 9'], [2, 14, 'Supplier 14']])
+  expect(previewProcurementManagement).not.toHaveBeenCalled()
+  expect(saveProcurementManagement).not.toHaveBeenCalled()
+  expect(applyProcurementRecipe).not.toHaveBeenCalled()
+  const other = fixture(); other.report.platform = 'gemini'
+  vi.mocked(previewProcurementProductImpact).mockResolvedValue(other); await preview(w)
+  expect(w.find('[data-testid="product-impact-account"]').exists()).toBe(true)
+  expect(w.find('[data-testid="price-for-account"]').exists()).toBe(false)
+})
+
 it('guides an existing product through approved sources before checking supply, without starting detection or saving', async () => {
   const next = fixture()
   next.management_review = managementPreviewFixture().review

@@ -1,6 +1,6 @@
 import type { ProcurementClassification, ProcurementManagementPreview, ProcurementManagementState, ProcurementManagementReview, ProcurementProductImpact, ProcurementWriterReview, ProcurementMonitoringSelection, ProcurementSharedMonitoringPreview, ProcurementSharedMonitoringState, ProcurementMembershipScopeSelection } from '@/api/admin/procurementCatalog'
 import type { QualityRulePreset } from '@/api/admin/accountQuality'
-import { validEvaluatedGates, validCandidate, validAvailabilityEvidence, validQualityEvidence, validProcurementQualification, validMessagesEvidenceScope, validGeminiEvidenceScope } from '@/utils/procurementScopeEvidence'
+import { openAIServiceTiers, openAIReasoningEfforts, validEvaluatedGates, validCandidate, validAvailabilityEvidence, validQualityEvidence, validProcurementQualification, validMessagesEvidenceScope, validGeminiEvidenceScope } from '@/utils/procurementScopeEvidence'
 import type { MonitoringProbeCoverage } from '@/types/monitoringProbeBudget'
 import { upstreamKeyCapacityState } from '@/utils/upstreamKeyCapacity'
 
@@ -23,7 +23,7 @@ function validManagementScopes(scopes: ProcurementMembershipScopeSelection[] | u
     const native = validMessagesEvidenceScope(scope) || validGeminiEvidenceScope(scope)
     if (scope.model !== request.public_model || !native && (![2, 3, 4, 5].includes(scope.version) || !['responses_http', 'responses_ws_v2', 'chat_http'].includes(scope.protocol) ||
       typeof scope.stream !== 'boolean' || scope.model !== request.public_model || !['text', 'client_function'].includes(scope.capability) ||
-      !['unspecified', 'auto', 'default', 'priority', 'flex', 'scale'].includes(scope.service_tier) || !['unspecified', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(scope.reasoning_effort) ||
+      !openAIServiceTiers.includes(scope.service_tier) || !openAIReasoningEfforts.includes(scope.reasoning_effort) ||
       scope.version !== (scope.capability === 'client_function' ? 5 : scope.text_verbosity ? 4 : scope.reasoning_summary || scope.include_encrypted_content ? 3 : 2) || Object.keys(scope).some(k => !['version', 'protocol', 'stream', 'model', 'service_tier', 'reasoning_effort', 'capability', 'reasoning_summary', 'include_encrypted_content', 'text_verbosity'].includes(k)) ||
       scope.reasoning_summary !== undefined && !['auto', 'concise', 'detailed'].includes(scope.reasoning_summary) ||
       scope.text_verbosity !== undefined && !['low', 'medium', 'high'].includes(scope.text_verbosity) ||
