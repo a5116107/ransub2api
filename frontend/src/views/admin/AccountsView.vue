@@ -661,7 +661,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { getSupplyAccountImpact, supplyImpactLimit } from '@/api/admin/supplyOverview'
-import { validAccountImpact } from '@/utils/supplyOverview'
+import { guardRestoreReason, validAccountImpact } from '@/utils/supplyOverview'
 import AccountSupplyImpact from '@/components/admin/account/AccountSupplyImpact.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
@@ -2567,6 +2567,8 @@ async function checkSwitch(ids: number[], expected: boolean, mode: 'single' | 'b
         if (state.schedulable !== expected) reasons.push('differentSwitch')
         if (pending.has(id)) reasons.push('pendingTimer')
         if (state.schedulable && !state.active) reasons.push('notActive')
+        const guard = guardRestoreReason(state.guard_restore)
+        if (!expected && guard) reasons.push(guard)
         if (state.schedulable) for (const hold of state.holds ?? []) reasons.push(`holds.${hold}`)
         if (reasons.length) switchIssues.set(id, { expected, reasons })
         else switchIssues.delete(id)

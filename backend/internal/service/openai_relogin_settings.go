@@ -9,7 +9,6 @@ import (
 )
 
 const openAIReloginSettingsKey = "openai_relogin_service_config"
-const legacyTokenGuardSettingsKey = "account_token_guard_config_v1"
 
 type OpenAIReloginConfig struct {
 	ReloginEndpoint string            `json:"relogin_endpoint"`

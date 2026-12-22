@@ -84,7 +84,7 @@ export const supplyHolds = ['performance', 'ai', 'expired', 'limited', 'overload
 export interface SupplyAccountImpact {
   account_ids: number[]
   group_ids?: number[]
-  switches?: { account_id: number; schedulable: boolean; active: boolean; holds?: (typeof supplyHolds[number])[] }[]
+  switches?: { account_id: number; schedulable: boolean; active: boolean; holds?: (typeof supplyHolds[number])[]; guard_restore?: 'possible' | 'unknown' }[]
   observed_at: string
   products: {
     id: number; name: string; selected: number; enabled: number; if_closed: number; if_opened: number

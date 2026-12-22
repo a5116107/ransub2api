@@ -4,6 +4,7 @@ import { defineComponent, reactive } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import AccountsView from '../AccountsView.vue'
+import { smartToolVisibility } from '@/utils/smartOpsSidebar'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 
@@ -82,6 +83,7 @@ vi.mock('@/stores/app', () => ({
 }))
 
 const auth = reactive({ token: 'test-token', isSimpleMode: false, isAdmin: false })
+const hiddenTools = reactive(new Set<string>())
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 
 vi.mock('vue-i18n', async () => {
@@ -132,6 +134,7 @@ function mountView(stubActionMenu = true, realUsageCell = false, router?: Router
     attachTo: document.body,
     global: {
       plugins: router ? [router] : [],
+      provide: { [smartToolVisibility]: (path: string) => !hiddenTools.has(path) },
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
         TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' },
@@ -196,6 +199,7 @@ const fullAccount = {
 describe('admin AccountsView lite account list', () => {
   beforeEach(() => {
     localStorage.clear()
+    hiddenTools.clear()
     auth.isAdmin = false
     listAccounts.mockReset().mockResolvedValue({ items: [listRow], total: 1, page: 1, page_size: 20, pages: 1 })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'compact-etag', data: null })
@@ -293,6 +297,29 @@ describe('admin AccountsView lite account list', () => {
     expect(panel.get('a[href="/admin/account-quality?account_id=42&plan_id=51"]').exists()).toBe(true)
     expect(panel.text()).toContain('accountLink.conflict')
     expect(panel.text()).not.toContain('codex')
+    expect(updateAccount).not.toHaveBeenCalled(); expect(probeUpstreamBilling).not.toHaveBeenCalled()
+    w.unmount()
+  })
+  it('keeps the risk visible when the guard link is hidden and withdraws an old warning on refresh', async () => {
+    const row = { account_id: 42, active: true, schedulable: false }
+    const snapshot = (guard_restore?: string) => ({ ...impact(), products: [], switches: [{ ...row, guard_restore }] })
+    readImpact.mockResolvedValueOnce(snapshot('possible')).mockResolvedValueOnce(snapshot('private-unrecognized')).mockResolvedValueOnce(snapshot())
+    const { w } = await locate()
+    const panel = w.get('[data-testid="supply-impact"]')
+    const link = 'a[href="/admin/token-guard#restore-scheduling"]'
+    expect(panel.text()).toContain('accountLink.guardRestore')
+    expect(panel.get(link).attributes('rel')).toContain('noopener')
+    hiddenTools.add('/admin/token-guard'); await flushPromises()
+    expect(panel.find(link).exists()).toBe(false)
+    expect(panel.text()).toContain('accountLink.guardRestore')
+    await panel.get('button').trigger('click'); await flushPromises()
+    expect(panel.text()).toContain('accountLink.guardUnknown')
+    expect(panel.text()).not.toContain('private-unrecognized')
+    expect(panel.text()).not.toContain('accountLink.guardRestore')
+    hiddenTools.clear()
+    await panel.get('button').trigger('click'); await flushPromises()
+    expect(panel.text()).not.toContain('accountLink.guardUnknown')
+    expect(panel.find(link).exists()).toBe(false)
     expect(updateAccount).not.toHaveBeenCalled(); expect(probeUpstreamBilling).not.toHaveBeenCalled()
     w.unmount()
   })

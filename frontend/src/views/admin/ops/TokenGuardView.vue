@@ -67,7 +67,7 @@
               <label class="field-label">{{ t('tokenGuard.reloginHeaders') }}</label>
               <textarea v-model="reloginHeadersText" rows="3" class="input w-full" placeholder="Header-Name: value"></textarea>
               <p class="field-hint">{{ t('tokenGuard.headersHint') }}</p>
-              <label class="kind-option"><input v-model="draft.restore_schedulable" type="checkbox" /><span><strong>{{ t('tokenGuard.restoreSchedulable') }}</strong><small>{{ t('tokenGuard.scopeNote') }}</small></span></label>
+              <label class="kind-option"><input id="restore-scheduling" v-model="draft.restore_schedulable" type="checkbox" /><span><strong>{{ t('tokenGuard.restoreSchedulable') }}</strong><small>{{ t('tokenGuard.scopeNote') }}</small></span></label>
 
               <label class="field-label">{{ t('tokenGuard.reloginAccounts') }}</label>
               <textarea v-model="reloginText" rows="7" class="input w-full font-mono text-xs" placeholder="user@example.com----password----JBSWY3DPEHPK3PXP"></textarea>
@@ -113,7 +113,7 @@
                     <td><span class="failure-badge" :class="item.enabled ? probeClass(item.probe_state) : ''">{{ item.enabled ? probeLabel(item.probe_state) : t('tokenGuard.managedPaused') }}</span><small>{{ item.blocked_reason || item.probe_detail }}</small></td>
                     <td>-</td>
                     <td>{{ item.last_reauth_at ? `${t('tokenGuard.managedReauth')} · ${date(item.last_reauth_at)}` : '-' }}</td>
-                    <td><RouterLink class="link-btn" to="/admin/token-guard-v2">{{ t('tokenGuard.managedOpen') }}</RouterLink></td>
+                    <td><RouterLink v-if="toolVisible('/admin/token-guard-v2')" class="link-btn" to="/admin/token-guard-v2">{{ t('tokenGuard.managedOpen') }}</RouterLink></td>
                   </tr>
                 </tbody>
               </table>
@@ -148,6 +148,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
+import { focusAccountLink } from '@/router/upstreamWorkbench'
+import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import SmartOpsNav from '@/components/admin/operations/SmartOpsNav.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -168,6 +170,7 @@ import {
 import { listTokenGuardV2Accounts, type TokenGuardV2Account } from '@/api/admin/accountTokenGuardV2'
 
 const { t, te } = useI18n()
+const toolVisible = useSmartToolVisibility()
 const remote = ref<TokenGuardStatus | null>(null)
 const draft = ref<TokenGuardConfig | null>(null)
 const reloginText = ref('')
@@ -361,7 +364,9 @@ async function relogin(item: { account_id: number }) {
 }
 
 onMounted(() => {
-  void load()
+  void load().then(() => {
+    if (alive && window.location.hash === '#restore-scheduling') void focusAccountLink('restore-scheduling')
+  })
   void loadGroups()
   timer = setInterval(() => { if (document.visibilityState === 'visible') void load(true) }, 30_000)
 })
@@ -389,6 +394,8 @@ onBeforeUnmount(() => { alive = false; if (timer) clearInterval(timer) })
 .section-title h3, .events-heading h3 { @apply text-base font-semibold; }
 .section-title p, .events-heading p { @apply mt-1 text-xs text-gray-400; }
 .settings-form { @apply p-5; }
+.settings-form fieldset { min-inline-size: 0; }
+.settings-form .kind-option span { @apply min-w-0 break-words; }
 .enable-row { @apply mb-6 flex items-center justify-between gap-4; }
 .enable-row strong, .kind-option strong { @apply block text-sm font-medium; }
 .enable-row small, .kind-option small { @apply mt-1 block text-xs leading-relaxed text-gray-400; }

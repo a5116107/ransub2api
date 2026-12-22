@@ -405,9 +405,13 @@ func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int
 	defer func() { _ = tx.Rollback() }()
 	client := entClientForSQLTx(tx)
 	out := &service.SupplyAccountImpact{AccountIDs: ids, Products: []service.SupplySwitchProduct{}, Timers: []service.SupplyPendingTimer{}, Conflicts: []service.SupplyMembershipConflict{}}
+	settings := service.NewSettingService(NewSettingRepository(client), nil)
+	guardGroups, guardWarning := settings.GuardRestoreScope(ctx)
 	// Return the individual switch even for a paused or unassigned account.
 	// Preserve selection order and reject the entire read if a target vanished.
-	chosenRows, err := client.QueryContext(ctx, `SELECT now(),a.id,a.schedulable,a.status='active',
+	chosenRows, err := client.QueryContext(ctx, `SELECT now(),a.id,a.schedulable,a.status,a.type,a.platform,a.parent_account_id,
+ EXISTS(SELECT FROM account_token_guard_v2_accounts v WHERE v.account_id=a.id),
+ (COALESCE(cardinality($2::bigint[]),0)=0 OR EXISTS(SELECT FROM account_groups ag WHERE ag.account_id=a.id AND ag.group_id=ANY($2))),
  array_remove(ARRAY[
    CASE WHEN m.paused THEN 'performance' END,
    CASE WHEN ai.ai_paused THEN 'ai' END,
@@ -420,16 +424,23 @@ func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int
  FROM unnest($1::bigint[]) WITH ORDINALITY AS chosen(id,ord)
  JOIN accounts a ON a.id=chosen.id AND a.deleted_at IS NULL
  LEFT JOIN account_performance_monitors m ON m.account_id=a.id
- LEFT JOIN ai_ops_controls ai ON ai.account_id=a.id ORDER BY chosen.ord`, pq.Array(ids))
+ LEFT JOIN ai_ops_controls ai ON ai.account_id=a.id ORDER BY chosen.ord`, pq.Array(ids), pq.Array(guardGroups))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = chosenRows.Close() }()
 	for chosenRows.Next() {
 		var state service.SupplyAccountSwitch
+		var a service.Account
 		var groups []int64
-		if err := chosenRows.Scan(&out.ObservedAt, &state.AccountID, &state.Schedulable, &state.Active, pq.Array(&state.Holds), pq.Array(&groups)); err != nil {
+		var managed, inScope bool
+		if err := chosenRows.Scan(&out.ObservedAt, &state.AccountID, &state.Schedulable, &a.Status, &a.Type, &a.Platform, &a.ParentAccountID,
+			&managed, &inScope, pq.Array(&state.Holds), pq.Array(&groups)); err != nil {
 			return nil, err
+		}
+		state.Active = a.Status == service.StatusActive
+		if inScope && a.LegacyGuardEligible(managed) {
+			state.GuardRestore = guardWarning
 		}
 		if len(ids) == 1 {
 			out.GroupIDs = &groups
@@ -442,7 +453,7 @@ func (r *groupRepository) ReadSupplyAccountImpact(ctx context.Context, ids []int
 	if len(out.Switches) != len(ids) {
 		return nil, service.ErrAccountNotFound
 	}
-	multi, err := service.NewSettingService(NewSettingRepository(client), nil).APIKeyMultiGroupEnabled(ctx)
+	multi, err := settings.APIKeyMultiGroupEnabled(ctx)
 	if err != nil {
 		return nil, err
 	}

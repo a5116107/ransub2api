@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
 
 import TokenGuardView from '../TokenGuardView.vue'
+import { smartToolVisibility } from '@/utils/smartOpsSidebar'
 
 const api = vi.hoisted(() => ({
   status: vi.fn(),
@@ -46,8 +47,10 @@ const managed = (id: number, name: string, extra: Record<string, unknown> = {}) 
 
 let wrapper: VueWrapper | undefined
 
-const mountView = () => mount(TokenGuardView, {
+const mountView = (hidden = false) => mount(TokenGuardView, {
+  attachTo: document.body,
   global: {
+    provide: { [smartToolVisibility]: (path: string) => !hidden || path !== '/admin/token-guard-v2' },
     stubs: {
       AppLayout: { template: '<main><slot /></main>' },
       SmartOpsNav: true,
@@ -87,6 +90,30 @@ afterEach(() => {
 })
 
 describe('TokenGuardView', () => {
+  it('focuses the saved scheduling switch without changing or running the guard', async () => {
+    const original = location.href
+    try {
+      history.replaceState(null, '', '#restore-scheduling')
+      wrapper = mountView()
+      await flushPromises()
+      const toggle = wrapper.get<HTMLInputElement>('#restore-scheduling')
+      expect(document.activeElement).toBe(toggle.element)
+      expect(toggle.element.checked).toBe(true)
+      expect(api.relogin).not.toHaveBeenCalled()
+      expect(api.status).toHaveBeenCalledTimes(1)
+    } finally {
+      history.replaceState(null, '', original)
+    }
+  })
+  it('keeps the read-only status but omits a hidden operations link', async () => {
+    wrapper = mountView(true)
+    await flushPromises()
+    expect(wrapper.findAll('tr.managed-row')).toHaveLength(2)
+    expect(wrapper.get('tr.managed-row').text()).toContain('tokenGuard.managedBadge')
+    expect(wrapper.get('tr.managed-row').findComponent(RouterLinkStub).exists()).toBe(false)
+    expect(api.relogin).not.toHaveBeenCalled()
+  })
+
   it('lists 2FA-imported accounts managed by credential operations as read-only rows', async () => {
     wrapper = mountView()
     await flushPromises()

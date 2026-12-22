@@ -973,6 +973,9 @@ export default {
       "cooldown": "临时暂停"
     },
     "allGroups": "所有分组",
+    "guardRestore": "按当前设置，凭证守护修复异常时可能重新打开调度。",
+    "guardUnknown": "凭证守护是否会重开调度待核。",
+    "reviewGuard": "核对「修复后恢复调度」",
     "switchUnknown": "开关状态待核，请先刷新。",
     "differentSwitch": "开关与刚才的操作不一致。",
     "pendingTimer": "还有待执行计划。",

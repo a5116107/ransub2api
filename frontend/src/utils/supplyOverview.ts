@@ -145,6 +145,12 @@ export function validAccountImpact(value: SupplyAccountImpact, ids: number[]) {
   return true
 }
 
+// A malformed optional warning must not hide the actual switch and timers.
+export function guardRestoreReason(value: unknown) {
+  if (value === undefined) return ''
+  return value === 'possible' ? 'guardRestore' : 'guardUnknown'
+}
+
 // Model losses are optional. A stale or malformed section must not hide the
 // switch and timer snapshot needed for readback after a partial batch.
 export function modelLossLifetime(product: SupplyAccountImpact['products'][number], observed: string) {

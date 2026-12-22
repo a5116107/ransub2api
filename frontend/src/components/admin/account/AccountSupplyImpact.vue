@@ -17,6 +17,8 @@
           <span v-if="accountIds.length > 1">#{{ entry.id }} · </span>{{ entry.labels.join(' · ') }}
         </li>
       </ul>
+      <a v-if="restrictions.some(r => r.guard) && toolVisible('/admin/token-guard')" href="/admin/token-guard#restore-scheduling"
+        class="inline-block text-primary-700 underline dark:text-primary-300" rel="noopener noreferrer" target="_blank">{{ t(`${key}.reviewGuard`) }}</a>
       <p v-if="!result.products.length">{{ t(`${key}.noProducts`) }}</p>
       <ul v-else class="max-h-64 space-y-2 overflow-auto">
         <li v-for="p in products" :key="p.id" :data-testid="edit ? `edit-${p.removed ? 'removed' : 'kept'}-${p.id}` : undefined" class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-800">
@@ -81,7 +83,7 @@ import { getSupplyAccountImpact, supplyImpactLimit as limit, type SupplyAccountI
 import { UPSTREAM_WORKBENCH_PATH, focusAccountLink, useAccountJourney } from '@/router/upstreamWorkbench'
 import { formatDateTime } from '@/utils/format'
 import { useSmartToolVisibility } from '@/utils/smartOpsSidebar'
-import { modelLossLifetime, validAccountImpact } from '@/utils/supplyOverview'
+import { guardRestoreReason, modelLossLifetime, validAccountImpact } from '@/utils/supplyOverview'
 
 const props = defineProps<{
   accountIds: number[]; inline?: boolean; performanceOnly?: boolean
@@ -136,7 +138,9 @@ const restrictions = computed(() => (result.value?.switches ?? []).map(a => {
   const labels = (a.holds ?? []).map(h => t(`${key}.holds.${h}`))
   if (!a.active && !props.inline) labels.unshift(t(`${key}.inactive`))
   if ((props.performanceOnly || props.edit) && !a.schedulable) labels.unshift(t(`${key}.switchOff`))
-  return { id: a.account_id, labels }
+  const guard = guardRestoreReason(a.guard_restore)
+  if (guard) labels.push(t(`${key}.${guard}`))
+  return { id: a.account_id, labels, guard }
 }).filter(entry => entry.labels.length))
 const loading = ref(false)
 let request: AbortController | undefined

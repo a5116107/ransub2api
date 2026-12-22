@@ -303,10 +303,11 @@ type SupplyAccountImpact struct {
 }
 
 type SupplyAccountSwitch struct {
-	AccountID   int64    `json:"account_id"`
-	Schedulable bool     `json:"schedulable"`
-	Active      bool     `json:"active"`
-	Holds       []string `json:"holds,omitempty"`
+	AccountID    int64    `json:"account_id"`
+	Schedulable  bool     `json:"schedulable"`
+	Active       bool     `json:"active"`
+	Holds        []string `json:"holds,omitempty"`
+	GuardRestore string   `json:"guard_restore,omitempty"`
 }
 
 type SupplySwitchProduct struct {

@@ -973,6 +973,9 @@ export default {
       "cooldown": "Temporary pause"
     },
     "allGroups": "All groups",
+    "guardRestore": "Credential Guard may turn scheduling back on after a repair.",
+    "guardUnknown": "Check whether Credential Guard can turn scheduling back on.",
+    "reviewGuard": "Review “Restore scheduling after repair”",
     "switchUnknown": "Switch not verified. Refresh first.",
     "differentSwitch": "The switch differs from your request.",
     "pendingTimer": "A scheduled change is pending.",

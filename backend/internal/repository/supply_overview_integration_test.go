@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,6 +204,86 @@ func TestSupplyOverviewCurrentSalesPostgresHTTP(t *testing.T) {
 		require.Nil(t, all.Conflicts[0].RemovedAt)
 		readImpact(404, accounts[1], 9999999)
 		require.Equal(t, saved, stateBefore())
+		t.Run("old guard may reopen selected accounts but never owns managed accounts", func(t *testing.T) {
+			const key = "account_token_guard_config_v1"
+			settings := repository.NewSettingRepository(client)
+			set := func(config string) { require.NoError(t, settings.Set(ctx, key, config)) }
+			other := group("Guard only", "openai")
+			eligible := insert(`INSERT INTO accounts(name,platform,type,credentials,extra,schedulable) VALUES('Guard one','openai','oauth','{}','{}',false)`)
+			failed := insert(`INSERT INTO accounts(name,platform,type,credentials,extra,status) VALUES('Guard two','openai','setup-token','{}','{}','error')`)
+			exec(`INSERT INTO account_groups(account_id,group_id) VALUES($1,$3),($2,$3)`, eligible, failed, other)
+			ids := []int64{failed, accounts[1], eligible}
+			check := func(expected ...string) {
+				t.Helper()
+				snapshot := readImpact(200, ids...)
+				require.Len(t, snapshot.Timers, 2)
+				require.Equal(t, expected, []string{snapshot.Switches[0].GuardRestore, snapshot.Switches[1].GuardRestore, snapshot.Switches[2].GuardRestore})
+				require.False(t, snapshot.Switches[2].Schedulable)
+			}
+			check("", "", "")
+			set(fmt.Sprintf(`{"enabled":true,"auto_relogin":false,"group_ids":[%d]}`, source))
+			check("", "", "")
+			set(fmt.Sprintf(`{"enabled":true,"auto_relogin":false,"group_ids":[%d],"probe_model":"private-fixture"}`, other))
+			before := stateBefore()
+			check("possible", "", "possible")
+			require.Equal(t, "possible", readImpact(200, eligible).Switches[0].GuardRestore)
+			require.Equal(t, before, stateBefore())
+			set(`{"enabled":true,"auto_relogin":false,"restore_schedulable":false}`)
+			check("", "", "")
+			set(`{"enabled":false,"restore_schedulable":true}`)
+			check("", "", "")
+			exec(`INSERT INTO account_token_guard_v2_accounts(account_id,enabled) VALUES($1,false)`, failed)
+			set(`{"enabled":true,"auto_relogin":false}`)
+			check("", "", "possible")
+			set(`{"enabled":"private-fixture"}`)
+			check("", "", "unknown")
+			set(`{"enabled":true,"auto_relogin":false}`)
+			exec(`UPDATE accounts SET status='disabled' WHERE id=$1`, eligible)
+			check("", "", "")
+
+			// Drive the original recovery with one in-process health response.
+			// Only this explicit cycle may contact it, never the impact read.
+			var probes atomic.Int32
+			local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				probes.Add(1)
+				_, _ = w.Write([]byte(`{"status":"active"}`))
+			}))
+			defer local.Close()
+			repo := repository.NewAdminAccountRepository(client, db, nil)
+			management := service.NewAdminService(&config.Config{}, nil, nil, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			guard := service.NewAccountTokenGuardService(settings, repository.NewAccountTokenGuardRepository(db), repo, management, nil)
+			for i, restore := range []bool{false, true} {
+				exec(`UPDATE accounts SET status='error', credentials='{"access_token":"private-fixture"}' WHERE id=$1`, eligible)
+				require.NoError(t, repo.SetSchedulable(accounttimer.WithManualIntent(ctx, user), eligible, false))
+				set(fmt.Sprintf(`{"enabled":true,"auto_relogin":false,"probe_endpoint":%q,"group_ids":[%d],"restore_schedulable":%t}`, local.URL, other, restore))
+				cfg, err := guard.GetConfig(ctx)
+				require.NoError(t, err)
+				require.Equal(t, local.URL, cfg.ProbeEndpoint)
+				selected := readImpact(200, eligible).Switches[0]
+				require.Equal(t, restore, selected.GuardRestore == "possible")
+				require.False(t, selected.Schedulable)
+				require.Equal(t, int32(i), probes.Load())
+				stats, err := guard.RunCycle(ctx, false)
+				require.NoError(t, err)
+				require.Equal(t, 1, stats.StateFixed)
+				require.Zero(t, stats.Failed)
+				observed := readImpact(200, eligible).Switches[0]
+				require.True(t, observed.Active)
+				require.Equal(t, restore, observed.Schedulable)
+				var on bool
+				var message, event string
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT s.schedulable,s.last_fix_result,e.detail FROM account_token_guard_states s JOIN account_token_guard_events e USING(account_id) WHERE s.account_id=$1 AND e.kind='state_fixed' ORDER BY e.id DESC LIMIT 1`, eligible).Scan(&on, &message, &event))
+				require.Equal(t, restore, on)
+				require.Equal(t, message, event)
+				require.Contains(t, message, []string{"调度开关已关", "调度开关已开"}[i])
+				require.Equal(t, int32(i+1), probes.Load())
+				t.Logf("guard restore=%t switch=%t observed=%s", restore, on, message)
+			}
+			exec(`DELETE FROM settings WHERE key=$1`, key)
+			exec(`DELETE FROM account_groups WHERE group_id=$1`, other)
+			exec(`DELETE FROM accounts WHERE id IN ($1,$2)`, failed, eligible)
+			exec(`DELETE FROM groups WHERE id=$1`, other)
+		})
 		// Ordinary removal affects only the membership selected in the editor.
 		require.NotNil(t, one.GroupIDs)
 		require.ElementsMatch(t, []int64{openai, source}, *one.GroupIDs)
