@@ -35,6 +35,8 @@ export interface SupplyOverviewProduct {
     conflict_rules: number
     rebound_rules: number
     models: { model: string; requests: number; promised: boolean; supported: number; planned: number }[]
+    /** Up to three missing accounts per model. Null: incomplete plans; absent: older host. */
+    unplanned_accounts?: Record<string, number[]> | null
     rates: { account_id: number; name: string; saved: number | null; effective: number | null; quote: number | null }[]
     price: { ceiling: number; lowest_ceiling: number; excluded: number; excluded_at_lowest: number } | null
   }

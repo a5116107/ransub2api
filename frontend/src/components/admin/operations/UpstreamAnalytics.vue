@@ -83,6 +83,23 @@
                     <template v-if="product.risks">
                       <p v-if="product.risks.price && product.enabled_accounts" class="font-medium" data-testid="supply-price">{{ t('upstreamOps.supply.simulate', { ceiling: multiplier(product.risks.price.ceiling), count: product.risks.price.excluded, total: product.enabled_accounts }) }}</p>
                       <p v-if="product.risks.price && product.risks.price.lowest_ceiling < product.risks.price.ceiling">{{ t('upstreamOps.supply.lowest', { ceiling: multiplier(product.risks.price.lowest_ceiling), count: product.risks.price.excluded_at_lowest }) }}</p>
+                      <ul v-if="product.checks.length" class="divide-y divide-gray-200 dark:divide-dark-700">
+                        <li v-for="m in product.checks" :key="m.model" class="space-y-1 py-2" data-testid="model-check">
+                          <div class="flex flex-wrap items-baseline gap-x-2">
+                            <span class="min-w-0 font-semibold" data-testid="check-name">{{ m.model }}</span>
+                            <span v-if="m.promised" class="text-xs text-primary-700 dark:text-primary-300">{{ t('upstreamOps.supply.promised') }}</span>
+                            <span class="text-xs text-gray-600 dark:text-gray-300">{{ m.requests === null ? t('upstreamOps.supply.usageUnknown') : t('upstreamOps.supply.recent', { count: m.requests }) }}</span>
+                          </div>
+                          <p v-if="!m.supported" class="text-amber-800 dark:text-amber-300">{{ t('upstreamOps.supply.noSupport') }}</p>
+                          <p v-else-if="m.missing === null">{{ t('upstreamOps.supply.planUnknown') }}</p>
+                          <div v-else-if="m.missing" class="flex flex-wrap items-baseline gap-x-2">
+                            <span class="text-amber-800 dark:text-amber-300">{{ t('upstreamOps.supply.missingChecks', { count: m.missing, total: m.supported }) }}</span>
+                            <a v-for="a in m.links" :key="a.account_id" class="min-w-0 text-primary-700 underline dark:text-primary-300" :href="accountLocation(a.account_id, product.id)" @click="visitAccount($event, product.id, a.account_id)">{{ a.name || `#${a.account_id}` }}</a>
+                            <span v-if="m.links.length && m.missing > m.links.length">{{ t('upstreamOps.supply.moreAccounts', { count: m.missing - m.links.length }) }}</span>
+                          </div>
+                          <p v-else>{{ t('upstreamOps.supply.planned', { supported: m.supported }) }}</p>
+                        </li>
+                      </ul>
                       <ul class="space-y-1">
                         <li v-for="a in product.risks.rates" :key="a.account_id">
                           <a :id="`account-${product.id}-${a.account_id}`" class="text-primary-700 underline dark:text-primary-300" :href="accountLocation(a.account_id, product.id)" :data-testid="`account-${product.id}-${a.account_id}`" @click="visitAccount($event, product.id, a.account_id)">{{ a.name || `#${a.account_id}` }}</a>
@@ -90,11 +107,6 @@
                         </li>
                       </ul>
                       <p v-if="product.risks.rates.length" class="text-xs text-gray-600 dark:text-gray-300">{{ t('upstreamOps.supply.quoteNote') }}</p>
-                      <ul class="space-y-1">
-                        <li v-for="m in product.risks.models" :key="m.model" data-testid="model-check">
-                          {{ m.model }} · {{ t('upstreamOps.supply.recent', { count: m.requests }) }} · {{ m.supported ? t('upstreamOps.supply.planned', m) : t('upstreamOps.supply.unsupported') }}
-                        </li>
-                      </ul>
                       <p data-testid="last-source">
                         <template v-if="product.risks.last_source">
                           {{ t('upstreamOps.supply.lastUse', { at: formatDateTimeToMinute(product.risks.last_source.observed_at), account: product.risks.last_source.account_id, model: product.risks.last_source.model }) }} ·

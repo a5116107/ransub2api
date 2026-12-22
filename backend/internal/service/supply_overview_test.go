@@ -241,6 +241,38 @@ func TestSupplyOverviewMembershipDeadlineAndRevision(t *testing.T) {
 	}
 }
 
+func TestSupplyOverviewAnswerCoverageUsesAccountTargets(t *testing.T) {
+	g := &Group{ID: 3, Platform: PlatformOpenAI, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"alpha", "beta"}}}
+	in := ProfitPreviewGroupInput{Group: g}
+	for _, id := range []int64{7, 6, 5, 4, 3, 2, 1} {
+		a := &Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		switch id {
+		case 1:
+			a.Credentials = map[string]any{"model_mapping": map[string]any{"alpha": "wire", "other": "wire", "beta": "wire-b"}}
+		case 2:
+			a.AccountGroups = []AccountGroup{{GroupID: g.ID, AccountID: id, AllowedModels: []string{"beta"}}}
+		}
+		in.Accounts = append(in.Accounts, a)
+	}
+	plan := func(kind string, enabled bool, models ...string) ScheduledTestPlan {
+		return ScheduledTestPlan{Enabled: enabled, ModelID: "beta", PelicanConfig: &PelicanTestConfig{
+			QuestionKind: kind, ModelIDs: models, Quality: &QualityPolicy{Action: QualityActionObserveOnly},
+		}}
+	}
+	plans := map[int64][]ScheduledTestPlan{
+		1: {plan("candy", true, "other"), plan(QualityRandomQuestionKind, true, "alpha", "other")},
+		2: {plan(QualityCialloQuestionKind, true)},
+		3: {plan("candy", false, "alpha"), plan("connectivity", true, "alpha")},
+		4: {plan("candy", true, "other")}, // same alias, but a different account mapping
+	}
+	r := SupplyProductRisks{Models: []SupplyModelCoverage{{Model: "alpha"}, {Model: "beta"}, {Model: "retired"}}, UnplannedAccounts: map[string][]int64{}}
+	r.Evaluate(in, plans)
+	require.Equal(t, []SupplyModelCoverage{
+		{Model: "alpha", Supported: 6, Planned: 1}, {Model: "beta", Supported: 7, Planned: 1}, {Model: "retired"},
+	}, r.Models)
+	require.Equal(t, map[string][]int64{"alpha": {3, 4, 5}, "beta": {1, 3, 4}}, r.UnplannedAccounts)
+}
+
 func TestSupplyAccountImpactLossByExactModelUse(t *testing.T) {
 	r, group, accounts, capacity := procurementSupplyFixture(t)
 	r.ObserveCurrentSupply(group, accounts, capacity)

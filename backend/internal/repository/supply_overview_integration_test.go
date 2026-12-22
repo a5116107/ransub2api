@@ -133,6 +133,8 @@ func TestSupplyOverviewCurrentSalesPostgresHTTP(t *testing.T) {
 	require.Equal(t, 1, risk.ConflictRules)
 	require.Equal(t, 1, risk.ReboundRules)
 	require.Equal(t, []service.SupplyModelCoverage{{Model: "alpha", Requests: 1, Promised: true, Supported: 3, Planned: 1}, {Model: "beta", Promised: true, Supported: 3}}, risk.Models)
+	require.Equal(t, map[string][]int64{"alpha": accounts[2:], "beta": accounts[1:]}, risk.UnplannedAccounts)
+	require.Equal(t, map[string][]int64{}, products[gemini].Risks.UnplannedAccounts)
 	require.NotNil(t, risk.Price)
 	require.InDelta(t, .17, risk.Price.Ceiling, .00001)
 	require.InDelta(t, .085, risk.Price.LowestCeiling, .00001)
@@ -408,6 +410,44 @@ func TestSupplyOverviewCurrentSalesPostgresHTTP(t *testing.T) {
 	require.True(t, risk.Partial)
 	require.Nil(t, risk.Rates[0].Quote)
 	require.Zero(t, risk.Models[0].Planned)
+	require.Nil(t, risk.UnplannedAccounts)
+
+	exec(`UPDATE scheduled_test_plans SET pelican_config=jsonb_set(pelican_config,'{quality,action}','"remove_models"') WHERE account_id=$1 AND pelican_config IS NOT NULL`, accounts[1])
+	exec(`INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,requested_model,group_id,created_at)
+ VALUES($1,$2,$3,'claude-1','local-wire','alpha',$4,now())`, user, primary, accounts[0], claude)
+	t.Run("promised models retain their actual usage below the top twenty", func(t *testing.T) {
+		exec(`UPDATE groups SET model_allowlist='{"enabled":true,"models":["hot-1","alpha","beta","unused","alpha"]}' WHERE id=$1`, openai)
+		exec(`INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,requested_model,group_id,created_at)
+ SELECT $1,$2,$3,'usage-'||m||'-'||n,'local-wire','hot-'||m,$4,now() FROM generate_series(1,20) m CROSS JOIN generate_series(1,4) n`, user, salesKey, accounts[1], openai)
+		exec(`INSERT INTO usage_logs(user_id,api_key_id,account_id,request_id,model,requested_model,group_id,created_at) VALUES
+ ($1,$2,$3,'beta-1','beta','',$4,now()),($1,$2,$3,'beta-2','local-wire','beta',$4,now()),
+ ($1,$2,$3,'beta-3','local-wire','beta',$4,now()),($1,$2,$3,'old-usage','local-wire','alpha',$4,now()-interval '8 days'),
+ ($1,$2,$3,'other-1','local-wire','other',$4,now()),($1,$2,$3,'other-2','local-wire','other',$4,now())`, user, salesKey, accounts[1], openai)
+		unchanged := before()
+		all := read(claude, openai, gemini)
+		require.Equal(t, unchanged, before())
+		require.Equal(t, []service.SupplyModelCoverage{{Model: "alpha", Requests: 1, Supported: 1}}, all[claude].Risks.Models)
+		checks := all[openai].Risks
+		require.True(t, checks.Partial)
+		require.Len(t, checks.Models, 23)
+		byName := map[string]service.SupplyModelCoverage{}
+		for _, m := range checks.Models {
+			byName[m.Model] = m
+		}
+		require.Len(t, byName, 23)
+		require.NotContains(t, byName, "other")
+		require.EqualValues(t, 3, byName["beta"].Requests, "rank 21")
+		require.EqualValues(t, 1, byName["alpha"].Requests, "rank 23")
+		require.EqualValues(t, 4, byName["hot-1"].Requests)
+		require.True(t, byName["hot-1"].Promised)
+		require.False(t, byName["hot-2"].Promised)
+		require.Equal(t, service.SupplyModelCoverage{Model: "unused", Promised: true, Supported: 3}, byName["unused"])
+		require.Equal(t, 1, byName["alpha"].Planned)
+		require.Equal(t, accounts[2:], checks.UnplannedAccounts["alpha"])
+		require.Equal(t, accounts[1:], checks.UnplannedAccounts["beta"])
+		require.NotContains(t, checks.UnplannedAccounts, "hot-2")
+		t.Logf("traffic: rows=%d rank21=%d rank23=%d unused=%d", len(checks.Models), byName["beta"].Requests, byName["alpha"].Requests, byName["unused"].Requests)
+	})
 
 	settings := repository.NewSettingRepository(client)
 	require.NoError(t, settings.Set(ctx, service.SettingKeyAPIKeyMultiGroupEnabled, "off"))
@@ -457,4 +497,43 @@ func TestSupplyOverviewCurrentSalesPostgresHTTP(t *testing.T) {
 	exec(`UPDATE users SET deleted_at=now() WHERE id=$1`, user)
 	exec(`UPDATE groups SET status='active',profit_control_enabled=false WHERE id IN ($1,$2)`, claude, openai)
 	read()
+
+	t.Run("bounded coverage does not invent a missing plan", func(t *testing.T) {
+		exec(`UPDATE groups SET profit_control_enabled=true,model_allowlist='{"enabled":false,"models":["hidden"]}' WHERE id=$1`, claude)
+		risk := read(claude)[claude].Risks
+		require.False(t, risk.Partial)
+		require.Len(t, risk.Models, 1)
+		require.False(t, risk.Models[0].Promised)
+		exec(`UPDATE groups SET model_allowlist='{"enabled":true,"models":["*","", " abc "]}' WHERE id=$1`, claude)
+		risk = read(claude)[claude].Risks
+		require.True(t, risk.Partial)
+		require.Equal(t, []service.SupplyModelCoverage{{Model: "alpha", Requests: 1, Supported: 1}, {Model: "abc", Promised: true, Supported: 1}}, risk.Models)
+		require.Equal(t, accounts[:1], risk.UnplannedAccounts["alpha"])
+		exec(`UPDATE groups SET model_allowlist=jsonb_build_object('enabled',true,'models',
+ (SELECT jsonb_agg('name-'||n ORDER BY n) FROM generate_series(1,102) n)) WHERE id=$1`, claude)
+		risk = read(claude)[claude].Risks
+		require.True(t, risk.Partial)
+		require.Len(t, risk.Models, 100)
+		require.Equal(t, "alpha", risk.Models[0].Model)
+		require.Equal(t, "name-99", risk.Models[99].Model)
+		require.Len(t, risk.UnplannedAccounts, 99)
+		exec(`UPDATE groups SET model_allowlist=jsonb_set(model_allowlist,'{models}',(model_allowlist->'models')||'["alpha"]'::jsonb) WHERE id=$1`, claude)
+		risk = read(claude)[claude].Risks
+		require.Len(t, risk.Models, 100)
+		require.True(t, risk.Models[0].Promised, "a popular model remains promised even when listed last")
+		require.Equal(t, accounts[:1], risk.UnplannedAccounts["alpha"])
+		// One observation rule per account. Place this product's actual plan
+		// after the global limit, where a truncated read would miss it.
+		exec(`WITH others AS (INSERT INTO accounts(name,platform,type,credentials,extra,schedulable)
+ SELECT 'batch-'||n,'anthropic','apikey','{}','{}',true FROM generate_series(1,10000) n RETURNING id)
+ INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,max_results,auto_recover,pelican_config)
+ SELECT id,'other','0 * * * *',true,10,false,'{"question_kind":"candy","quality":{"action":"observe_only"}}'::jsonb FROM others`)
+		exec(`INSERT INTO scheduled_test_plans(account_id,model_id,cron_expression,enabled,max_results,auto_recover,pelican_config)
+ VALUES($1,'name-1','0 * * * *',true,10,false,'{"question_kind":"candy","quality":{"action":"observe_only"}}')`, accounts[0])
+		risk = read(claude)[claude].Risks
+		require.True(t, risk.Partial)
+		require.Nil(t, risk.UnplannedAccounts)
+		require.Zero(t, risk.Models[1].Planned, "the late plan was not read")
+		require.EqualValues(t, 1, risk.Models[0].Requests)
+	})
 }

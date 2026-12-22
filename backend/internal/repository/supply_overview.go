@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -261,16 +263,56 @@ func loadSupplyLastSources(ctx context.Context, db sqlQueryer, ids []int64, sinc
 
 // Public request models, not provider rewrites or connection-test targets.
 func loadSupplyModels(ctx context.Context, db sqlQueryer, ids []int64, since, until time.Time, risks map[int64]*service.SupplyProductRisks, inputs map[int64]*service.ProfitPreviewGroupInput) error {
+	// Keep the traffic ranking independent of the allowlist. Join the bounded
+	// list of exact promises before trimming so an infrequent model isn't
+	// reported as zero. Names are public (pre-mapping) and product-specific.
+	const limit = 100
+	var groupIDs []int64
+	var names []string
+	overflow := make(map[int64][]string)
+	for _, id := range ids {
+		list := inputs[id].Group.ModelAllowlist
+		if !list.Enabled {
+			continue
+		}
+		seen := make(map[string]bool)
+		for i, name := range list.Models {
+			name = strings.TrimSpace(name)
+			if seen[name] {
+				continue
+			}
+			if len(seen) >= limit {
+				risks[id].Partial = true
+				overflow[id] = list.Models[i:]
+				break
+			}
+			if name == "" || strings.Contains(name, "*") {
+				risks[id].Partial = true
+				continue
+			}
+			seen[name] = true
+			groupIDs = append(groupIDs, id)
+			names = append(names, name)
+		}
+		if len(seen) == 0 {
+			risks[id].Partial = true
+		}
+	}
 	rows, err := db.QueryContext(ctx, `WITH usage AS (
   SELECT group_id,COALESCE(NULLIF(requested_model,''),model) AS public_model,count(*) AS n
   FROM usage_logs WHERE group_id=ANY($1) AND created_at>=$2 AND created_at<$3 GROUP BY 1,2
  ), ranked AS (
   SELECT *,row_number() OVER (PARTITION BY group_id ORDER BY n DESC,public_model) AS pos FROM usage
+ ), models AS (
+  SELECT group_id,public_model,n,pos,ord FROM ranked
+  FULL JOIN unnest($4::bigint[],$5::text[]) WITH ORDINALITY AS promises(group_id,public_model,ord)
+  USING (group_id,public_model) WHERE pos<=21 OR ord IS NOT NULL
  ), overrides AS (
   SELECT group_id,min(rate_multiplier)::float8 AS lowest FROM user_group_rate_multipliers
   WHERE group_id=ANY($1) AND rate_multiplier>=0 AND rate_multiplier NOT IN ('NaN'::numeric,'Infinity'::numeric) GROUP BY 1
- ) SELECT id,lowest,public_model,n,pos FROM unnest($1::bigint[]) AS products(id)
- LEFT JOIN overrides ON overrides.group_id=id LEFT JOIN ranked ON ranked.group_id=id AND ranked.pos<=21 ORDER BY id,pos`, pq.Array(ids), since, until)
+ ) SELECT id,lowest,public_model,n,pos,ord IS NOT NULL FROM unnest($1::bigint[]) AS products(id)
+ LEFT JOIN overrides ON overrides.group_id=id LEFT JOIN models ON models.group_id=id
+ ORDER BY id,CASE WHEN pos<=20 THEN pos END,ord`, pq.Array(ids), since, until, pq.Array(groupIDs), pq.Array(names))
 	if err != nil {
 		return err
 	}
@@ -280,21 +322,32 @@ func loadSupplyModels(ctx context.Context, db sqlQueryer, ids []int64, since, un
 		var low sql.NullFloat64
 		var model sql.NullString
 		var n, pos sql.NullInt64
-		if err := rows.Scan(&id, &low, &model, &n, &pos); err != nil {
+		var promised bool
+		if err := rows.Scan(&id, &low, &model, &n, &pos, &promised); err != nil {
 			return err
 		}
 		if low.Valid {
 			inputs[id].UserOverrides = map[int64]float64{0: low.Float64}
 		}
-		if !pos.Valid {
-			continue
+		if !pos.Valid && !promised {
+			continue // product with neither traffic nor an explicit promise
 		}
 		r := risks[id]
-		if pos.Int64 > 20 || model.String == "" {
+		if pos.Int64 > 20 {
+			r.Partial = true
+			if !promised {
+				continue // rank 21 is the truncation sentinel
+			}
+		}
+		if len(r.Models) >= limit || strings.TrimSpace(model.String) == "" {
 			r.Partial = true
 			continue
 		}
-		r.Models = append(r.Models, service.SupplyModelCoverage{Model: model.String, Requests: n.Int64})
+		// A top-20 model may also be listed beyond the bounded SQL input.
+		if !promised && len(overflow[id]) > 0 && !strings.Contains(model.String, "*") {
+			promised = slices.ContainsFunc(overflow[id], func(name string) bool { return strings.TrimSpace(name) == model.String })
+		}
+		r.Models = append(r.Models, service.SupplyModelCoverage{Model: model.String, Requests: n.Int64, Promised: promised})
 	}
 	return errors.Join(rows.Err(), rows.Close())
 }
@@ -311,6 +364,11 @@ func loadSupplyPlans(ctx context.Context, db sqlQueryer, bindings map[int64]map[
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	// Traffic may be truncated even when the plans for every displayed
+	// model are known. Invalidate account links only for incomplete plans.
+	for _, r := range risks {
+		r.UnplannedAccounts = make(map[string][]int64)
+	}
 	plans := map[int64][]service.ScheduledTestPlan{}
 	count := 0
 	for rows.Next() {
@@ -318,6 +376,7 @@ func loadSupplyPlans(ctx context.Context, db sqlQueryer, bindings map[int64]map[
 		if count > limit {
 			for _, r := range risks {
 				r.Partial = true
+				r.UnplannedAccounts = nil
 			}
 			break
 		}
@@ -357,6 +416,7 @@ func loadSupplyPlans(ctx context.Context, db sqlQueryer, bindings map[int64]map[
 		if invalid {
 			for _, r := range risks {
 				r.Partial = true
+				r.UnplannedAccounts = nil
 			}
 		}
 		for id := range targets {
@@ -369,6 +429,7 @@ func loadSupplyPlans(ctx context.Context, db sqlQueryer, bindings map[int64]map[
 			if rule.Risk == "unknown" {
 				invalid = true
 				r.Partial = true
+				r.UnplannedAccounts = nil
 				continue
 			}
 			if rule.JudgeDependsOnProduct {

@@ -8007,3 +8007,9 @@ GitHub连接辅助仅对GET的瞬时断连做最多三次有限重试；POST等�
 - 基线 f3b531f96。17 个账号各有一条启用的答题规则，移出的销售组同时用于判题。隔离 PostgreSQL 17 / Redis 7、本机模拟答题与判题，沿现有计划领取、执行、预算和管理历史 HTTP 重演。无候选时只答题，不移组、不延长有效期；402 发一次，503 按原策略共三次，各算一轮。明确不符移组后复测不依赖销售关系；判题停调时保持移出，通过后只恢复原优先级 7 和模型。外部已加回优先级 99 时报告冲突且不改写。规则停用和账号删除后旧领取不再发出请求。不是把调度关等同撤销检测授权，也未验证独立身份或真实付费。
 - 初版把 25 轮误算成 25 次答题，核对原生重试并逐项断言，不改次数。上轮扩测会话丢失，`go test -race -mod=readonly -p 2 -tags=integration ./internal/repository` 判题、恢复、共享、预算、概览专项重跑 `ok 43.821s`，强化管理 HTTP 后判题专项 `ok 25.356s`。`rounds=25 answers=27 grades=5 budget=32 unknown=5 tokens=135 active=0 downstream=0`，无候选 18、402/503/判题失败各 1、移组 2、恢复及恢复冲突各 1。`-tags=unit` service `ok 6.787s`，repository vet 退出 0。
 - 质量运维四类提示复用判题依赖校验，只对完整单样本上提原因。已修复未读取样本继承别条的限流/预算，以及旧模型汇总只读到一条就显示通过。先红 5 项和 1 项；项目编译目标不支持 Object.hasOwn，沿用原类型目标。`pnpm exec vitest run` 4 文件 414 过，ESLint、typecheck 退出 0。Edge 真实页面、模拟管理 API，320/390/1440 中英键盘 `maxOverflow 0 clipped [] reads 36 unexpected [] errors []`，旧汇总 6 场 12 次按需读取、0 错误。离线图册 320 无溢出、289 引用有效，43217 已停。无生产操作、无迁移；回退前端只影响展示。
+
+## 2026-12-22 — U11 按产品查漏与低频用量（本地）
+
+- 基线 11beb7a7d。管理 HTTP 原查流量前 20，服务层再补承诺，排名 21 实测 `expected: int(3) actual: int64(0)`。改为原批量查询按产品和公开模型合并，含第 21 项截断信号、前 20 之外的精确承诺、零用量和第 100 项以后的热门承诺标记。移除旧补零路径。沿原价格预演核对组内支持和映射答题，不把价格否决等同不支持。只投影每模型前 3 个缺计划账号，超限或未知规则不列漏检。原页面按缺口和用量排序，保留账号往返及混版降级。不加计划、不改价、不改调度，无迁移；回退旧版仅影响只读结果，旧版不完整零值待核。
+- 首次超限夹具触发同账号观察范围唯一约束；改为 1 万个独立账号、被查账号的真实计划在截断后，未松动约束。隔离 PG17/Redis7，`go test -race -mod=readonly -p 2 -tags=integration ./internal/repository` 概览、来源回执、判题 `ok 26.994s`，`traffic: rows=23 rank21=3 rank23=1 unused=0`；`-tags=unit` service 供给、利润 `ok 1.397s`，两包 vet 退出 0。前端 3 项先红，`pnpm exec vitest run UpstreamWorkbenchNavigation UpstreamAnalyticsSupply localeKeyCompleteness` 3 文件 27 过，ESLint、typecheck 退出 0。
+- Edge 真实工作台、模拟 API 和账号落点：中英 320/390/1440，45 产品跨页键盘查漏 → #212（产品 21）→ 返回同一筛选/页码及账号焦点，`maxOverflow 0 clipped [] reads 12 unexpected [] errors []`。离线图册 320 无溢出、289 引用有效，43217 监听 0。未触生产和付费供应商。排队、告警与生产验收分列。

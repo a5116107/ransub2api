@@ -103,6 +103,89 @@ describe('single workbench view navigation', () => {
       rates: [1,2,3].map(k => ({ account_id: 1000 + 3*i + k, name: `Source ${k}`, saved: .1, effective: .1, quote: .1 })),
       price: { ceiling: .17, lowest_ceiling: .17, excluded: 0, excluded_at_lowest: 0 } }
   })) })
+  it('prioritizes missed checks by usage and returns from a missing account on the same filtered page', async () => {
+    const data = many()
+    for (const { risks: r } of data.products!) {
+      const ids = r!.rates.map(a => a.account_id)
+      r!.partial = true // usage ranking was truncated, not the plan inventory
+      r!.models = [
+        { model: 'ready', requests: 200, promised: false, supported: 3, planned: 3 },
+        { model: 'cold', requests: 0, promised: true, supported: 2, planned: 1 },
+        { model: 'retired', requests: 1, promised: false, supported: 0, planned: 0 },
+        { model: 'popular', requests: 50, promised: true, supported: 3, planned: 1 }
+      ]
+      r!.unplanned_accounts = { popular: ids.slice(1), cold: ids.slice(0, 1) }
+    }
+    vi.mocked(getSupplyOverview).mockResolvedValue(data)
+    const { w, router } = await open('/admin/upstream-overview?view=issues')
+    expect(w.get('[data-testid="issue-filter"]').text()).toContain('unplanned (45)')
+    await w.get('input[type="search"]').setValue('Sale')
+    await w.get('[data-testid="issue-filter"]').setValue('unplanned')
+    await w.get('[data-testid="next-products"]').trigger('click')
+    const facts = w.get('[data-testid="supply-facts-21"]')
+    const checks = facts.findAll('[data-testid="model-check"]')
+    expect(checks.map(row => row.get('[data-testid="check-name"]').text())).toEqual(['popular', 'retired', 'cold', 'ready'])
+    expect(checks[0]!.text()).toContain('supply.promised')
+    expect(checks[0]!.text()).toContain('supply.missingChecks')
+    expect(checks[0]!.findAll('a').map(a => a.text())).toEqual(['Source 2', 'Source 3'])
+    expect(checks[1]!.text()).toContain('supply.noSupport')
+    expect(checks[1]!.text()).not.toContain('supply.promised')
+    expect(checks[1]!.find('a').exists()).toBe(false)
+    expect(checks[2]!.text()).toContain('supply.recent')
+    expect(checks[3]!.text()).toContain('supply.planned')
+    const account = checks[0]!.get('a')
+    expect(account.attributes('href')).toBe('/admin/accounts?account_id=1062&group_id=21')
+    await account.trigger('click'); await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(account.attributes('href'))
+    router.back(); await vi.waitFor(() => expect(document.activeElement?.id).toBe('account-21-1062'))
+    expect(w.get('[data-testid="supply-facts-21"]').attributes('open')).toBeDefined()
+    expect((w.get('input[type="search"]').element as HTMLInputElement).value).toBe('Sale')
+    expect((w.get('[data-testid="issue-filter"]').element as HTMLSelectElement).value).toBe('unplanned')
+    expect(getSupplyOverview).toHaveBeenCalledTimes(2)
+    expect(readOperations).not.toHaveBeenCalled()
+  })
+  it('keeps prices and counts separate from incomplete, legacy or inconsistent plan lists', async () => {
+    const data = many()
+    const lists = [undefined, undefined, null, {}, { alpha: [1013, 1013] }, { alpha: [1016, 9999] },
+      { alpha: [1019, 1020, 1021] }, { alpha: [1022, -1] }, { alpha: [1025, Number.MAX_SAFE_INTEGER + 1] }, [], { alpha: 'bad' }]
+    data.products = data.products!.slice(0, lists.length)
+    data.products.forEach((row, i) => {
+      const r = row.risks!
+      r.models[0]!.requests = 0
+      r.models[0]!.planned = 1
+      r.partial = i === 1 || i === 2
+      r.unplanned_accounts = lists[i] as typeof r.unplanned_accounts
+    })
+    vi.mocked(getSupplyOverview).mockResolvedValue(data)
+    const { w } = await open('/admin/upstream-overview?view=issues')
+    expect(w.get('[data-testid="issue-filter"]').text()).toContain('unplanned (1)')
+    expect(w.findAll('[data-testid="supply-price"]')).toHaveLength(lists.length)
+    const checks = w.findAll('[data-testid="model-check"]')
+    expect(checks[0]!.text()).toContain('supply.missingChecks')
+    expect(checks[1]!.text()).toContain('supply.usageUnknown')
+    for (const c of checks.slice(1)) {
+      expect(c.text()).toContain('supply.planUnknown')
+      expect(c.text()).not.toContain('supply.missingChecks')
+    }
+    expect(w.find('[data-testid="model-check"] a').exists()).toBe(false)
+  })
+  it('limits links to three, handles arbitrary model names and clears links on refresh', async () => {
+    const data = many(); data.products = data.products!.slice(0, 1)
+    const p = data.products[0]!, r = p.risks!
+    p.bound_accounts = p.enabled_accounts = 4
+    r.rates.push({ ...r.rates[0]!, account_id: 1004 })
+    r.models = [{ model: '__proto__', supported: 4, planned: 0, promised: true, requests: 7 }]
+    r.unplanned_accounts = { ['__proto__']: [1001, 1002, 1003] }
+    const next = structuredClone(data)
+    next.products![0]!.risks!.unplanned_accounts = { ['__proto__']: [1001, 1002, 1003, 1004] }
+    vi.mocked(getSupplyOverview).mockResolvedValueOnce(data).mockResolvedValueOnce(next)
+    const { w } = await open('/admin/upstream-overview')
+    expect(w.findAll('[data-testid="model-check"] a')).toHaveLength(3)
+    expect(w.get('[data-testid="model-check"]').text()).toContain('supply.moreAccounts')
+    await w.get('[data-testid="refresh-operations"]').trigger('click'); await flushPromises()
+    expect(w.find('[data-testid="model-check"] a').exists()).toBe(false)
+    expect(w.get('[data-testid="model-check"]').text()).toContain('supply.planUnknown')
+  })
   it('rejects duplicate, inconsistent and uncovered reviews without losing the sales roster', async () => {
     const data = many(), rows = data.products!.slice(0, 6)
     data.products = rows

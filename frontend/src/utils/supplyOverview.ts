@@ -65,6 +65,28 @@ function validReview(p: SupplyOverviewProduct) {
   return unresolved.size === review.scopes - review.qualified && [...capacity].every(i => !unresolved.has(i))
 }
 
+// Missing account IDs are optional evidence, never a reason to discard prices.
+// An older host could report zero when promised models fell below its top 20.
+function modelChecks(r: NonNullable<SupplyOverviewProduct['risks']>) {
+  const raw = r.unplanned_accounts
+  const gaps = raw && typeof raw === 'object' && !Array.isArray(raw) ? new Map(Object.entries(raw)) : null
+  const accounts = new Map(r.rates.map(a => [a.account_id, a]))
+  const checks = r.models.map(m => {
+    const missing = m.supported - m.planned
+    const ids = gaps?.get(m.model)
+    const verified = raw === undefined ? !r.partial : !!gaps && (missing === 0 ? ids === undefined :
+      Array.isArray(ids) && ids.length === Math.min(missing, 3) && new Set(ids).size === ids.length && ids.every(id => accounts.has(id)))
+    return {
+      ...m,
+      requests: !m.requests && r.partial && raw === undefined ? null : m.requests,
+      missing: verified ? missing : null,
+      links: verified && ids ? ids.map(id => accounts.get(id)!) : []
+    }
+  })
+  const needsCheck = (m: typeof checks[number]) => !m.supported || m.missing !== 0
+  return checks.sort((a, b) => Number(needsCheck(b)) - Number(needsCheck(a)) || (b.requests ?? -1) - (a.requests ?? -1))
+}
+
 export function salesProducts(snapshot: SupplyOverview | null) {
   const rows = snapshot?.products
   if (!Array.isArray(rows) || new Set(rows.map(row => row?.id)).size !== rows.length ||
@@ -73,13 +95,13 @@ export function salesProducts(snapshot: SupplyOverview | null) {
       !['manual','review','auto'].includes(row.management) || typeof row.has_saved_scopes !== 'boolean' || typeof row.profit_control_enabled !== 'boolean' ||
       !count(row.bound_accounts) || !count(row.enabled_accounts) || row.enabled_accounts > row.bound_accounts)) return null
   const failed = new Set(snapshot?.failed_product_ids)
-  return rows.map((p): SupplyOverviewProduct => {
+  return rows.map(p => {
     const risks = p.risks && validRisks(p) ? { ...p.risks, last_source: lastSource(p.risks) } : undefined
-    return { ...p, risks, review: !failed.has(p.id) && validReview(p) ? p.review : undefined }
+    return { ...p, risks, checks: risks ? modelChecks(risks) : [], review: !failed.has(p.id) && validReview(p) ? p.review : undefined }
   })
 }
 
-export function supplyConcerns(p: SupplyOverviewProduct, failed: boolean, serverTime: number) {
+export function supplyConcerns(p: NonNullable<ReturnType<typeof salesProducts>>[number], failed: boolean, serverTime: number) {
   const r = p.risks, price = r?.price
   const review = p.review && Date.parse(p.review.expires_at) > serverTime ? p.review : undefined
   const reasons = new Set<string>()
@@ -96,15 +118,16 @@ export function supplyConcerns(p: SupplyOverviewProduct, failed: boolean, server
   }
   if (price && price.excluded_at_lowest > price.excluded) reasons.add('discount')
   if (r?.models.some(m => !m.supported)) reasons.add('unsupported')
-  if (r?.models.some(m => m.planned < m.supported)) reasons.add('unplanned')
+  if (p.checks.some(m => m.missing)) reasons.add('unplanned')
   if (r?.conflict_rules) reasons.add('conflicts')
   if (r?.judge_rules) reasons.add('judges')
   if (r?.rates.some(a => a.quote !== null && a.saved !== null && a.quote !== a.saved)) reasons.add('differentRates')
   if (r?.last_source?.status === 'conflict') reasons.add('sourceConflict')
   if (r && (r.last_source === undefined || r.last_source?.status === 'pending')) reasons.add('sourcePending')
-  const incomplete = !r || reasons.has('sourcePending') || r.partial || !r.models.length || !price || !!failed || (p.has_saved_scopes && !review)
-  if (!r || r.partial || !price) reasons.add('riskUnknown')
-  else if (!r.models.length && p.enabled_accounts) reasons.add('unknownModels')
+  const riskUnknown = !r || r.partial || !price || p.checks.some(m => m.missing === null)
+  const incomplete = riskUnknown || reasons.has('sourcePending') || !p.checks.length || !!failed || (p.has_saved_scopes && !review)
+  if (riskUnknown) reasons.add('riskUnknown')
+  else if (!p.checks.length && p.enabled_accounts) reasons.add('unknownModels')
   return { ...p, review, incomplete, reasons: [...reasons] }
 }
 

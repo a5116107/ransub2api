@@ -177,6 +177,9 @@ type SupplyProductRisks struct {
 	Models        []SupplyModelCoverage `json:"models"`
 	Rates         []SupplyAccountRate   `json:"rates"`
 	Price         *SupplyPriceCheck     `json:"price"`
+	// First three missing accounts per model, by ID. Null means the plan
+	// inventory is incomplete; an empty object means no known gaps.
+	UnplannedAccounts map[string][]int64 `json:"unplanned_accounts"`
 }
 
 type SupplyModelCoverage struct {
@@ -206,35 +209,14 @@ type SupplyPriceCheck struct {
 // account restrictions and price vetoes as the detailed product preview.
 func (r *SupplyProductRisks) Evaluate(input ProfitPreviewGroupInput, plans map[int64][]ScheduledTestPlan) {
 	g := input.Group
-	positions := make(map[string]int)
-	for i, m := range r.Models {
-		positions[m.Model] = i
-	}
-	if g.ModelAllowlistEnabled() {
-		for _, name := range g.ModelAllowlist.Models {
-			name = strings.TrimSpace(name)
-			if name == "" || strings.Contains(name, "*") {
-				r.Partial = true
-				continue
-			}
-			index, found := positions[name]
-			if !found {
-				if len(r.Models) >= 100 {
-					r.Partial = true
-					continue
-				}
-				index = len(r.Models)
-				positions[name] = index
-				r.Models = append(r.Models, SupplyModelCoverage{Model: name})
-			}
-			r.Models[index].Promised = true
-		}
-	}
 	input.AssumeEnabled = true
 	input.Models = nil
-	for _, m := range r.Models {
-		if g.ModelAllowlist.Allows(m.Model) {
-			input.Models = append(input.Models, m.Model)
+	coverage := make(map[string]*SupplyModelCoverage, len(r.Models))
+	for i := range r.Models {
+		name := r.Models[i].Model
+		if g.ModelAllowlist.Allows(name) {
+			input.Models = append(input.Models, name)
+			coverage[name] = &r.Models[i]
 		}
 	}
 	report := PreviewProfitAdmission([]ProfitPreviewGroupInput{input}, r.ObservedAt)[0]
@@ -278,10 +260,12 @@ func (r *SupplyProductRisks) Evaluate(input ProfitPreviewGroupInput, plans map[i
 			}
 		}
 		for _, model := range v.SupportedModels {
-			entry := &r.Models[positions[model]]
+			entry := coverage[model]
 			entry.Supported++
 			if mapped := AvailabilityModelForAccount(account, model); mapped != "" && targets[mapped] {
 				entry.Planned++
+			} else if r.UnplannedAccounts != nil && len(r.UnplannedAccounts[model]) < 3 {
+				r.UnplannedAccounts[model] = append(r.UnplannedAccounts[model], account.ID)
 			}
 		}
 	}
