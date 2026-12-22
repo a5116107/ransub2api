@@ -89,6 +89,18 @@ func NewQualityJudgeService(accounts AccountRepository, groups GroupRepository, 
 	return &QualityJudgeService{accounts: accounts, groups: groups, slots: slots, request: tests.runQualityJudgeRequest, jev: newQualityJevJudge(moderation, tests), monitoringBudget: NewMonitoringProbeBudgetService(budgetRepo)}
 }
 
+// Both the read-only draft and a real grading attempt use the same group
+// gate. Passing it says nothing about account availability or independence.
+func qualityJudgeGroupIssue(group *Group, model string) string {
+	if group == nil || !group.IsActive() {
+		return "judge_group_unavailable"
+	}
+	if !group.ModelAllowlist.Allows(model) {
+		return "judge_model_not_allowed"
+	}
+	return ""
+}
+
 func (s *QualityJudgeService) Judge(ctx context.Context, testedAccount int64, cfg *PelicanTestConfig, answer string) (result *QualityJudgment) {
 	result = &QualityJudgment{Verdict: "unknown", Reason: "judge_not_configured"}
 	if cfg == nil || cfg.Quality == nil || cfg.Quality.Judge == nil {
@@ -137,12 +149,11 @@ func (s *QualityJudgeService) Judge(ctx context.Context, testedAccount int64, cf
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	group, err := s.groups.GetByID(ctx, judge.GroupID)
-	if err != nil || group == nil || group.Status != StatusActive {
-		result.Reason = "judge_group_unavailable"
-		return result
+	if err != nil {
+		group = nil
 	}
-	if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(judge.ModelID) {
-		result.Reason = "judge_model_not_allowed"
+	if reason := qualityJudgeGroupIssue(group, judge.ModelID); reason != "" {
+		result.Reason = reason
 		return result
 	}
 	accounts, err := s.accounts.ListSchedulableByGroupID(ctx, judge.GroupID)

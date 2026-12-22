@@ -2885,3 +2885,58 @@ func TestMonitoringProbeCoverageSerializesBudgetAndInterval(t *testing.T) {
 	require.ErrorContains(t, repo.SaveBillingProbeSettings(ctx, service.UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: 5}), "runner_capacity")
 	require.NoError(t, repo.SaveBillingProbeSettings(ctx, service.UpstreamBillingProbeSettings{Enabled: false, IntervalMinutes: 5}), "stopping the runner remains possible")
 }
+
+func TestMonitoringProbeMatchingSchedulesSameSnapshot(t *testing.T) {
+	db, _ := newBillingAuditDatabase(t)
+	ctx := t.Context()
+	var a, b int64
+	for _, id := range []*int64{&a, &b} {
+		require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type) VALUES('Matching draft','openai','apikey') RETURNING id`).Scan(id))
+	}
+	budget := NewMonitoringProbeBudgetRepository(db)
+	policy := service.DefaultMonitoringProbeBudgetSettings()
+	native := service.NewScheduledTestService(NewScheduledTestPlanRepository(db), nil)
+	draft := &service.MonitoringProbePlanDraft{AccountID: a, ModelID: "model-a", CronExpression: "*/30 * * * *", Enabled: true, MaxResults: 100, PelicanConfig: &service.PelicanTestConfig{QuestionKind: service.UpstreamCacheQuestionKind, RuleName: "Draft", ParallelCount: 1, CacheProbeEvidenceValidForSeconds: 300, CacheProbe: &service.UpstreamCacheProbeInput{Model: "model-a", PrefixBlocks: 16, IntervalsMS: []int{0}, TimeoutSeconds: 10}}}
+	add := func(account int64, enabled bool, prefix int, cron string) int64 {
+		t.Helper()
+		plan, err := draft.Plan(time.Now())
+		require.NoError(t, err)
+		plan.AccountID, plan.Enabled, plan.MaxResults, plan.CronExpression = account, enabled, 50, cron
+		plan.PelicanConfig.RuleName = "Existing"
+		plan.PelicanConfig.CacheProbe.PrefixBlocks = prefix
+		saved, err := native.CreatePlan(ctx, plan)
+		require.NoError(t, err)
+		return saved.ID
+	}
+	cron := draft.CronExpression
+	add(b, true, 16, cron)
+	add(a, true, 32, cron)
+	add(a, false, 16, cron)
+	add(a, true, 16, "0 * * * *")
+	first := add(a, true, 16, cron)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = loadMonitoringProbeBudgetSettings(ctx, tx, "")
+	require.NoError(t, err)
+	add(a, true, 16, cron)
+	before, err := compileMonitoringProbeCoverage(ctx, tx, policy, nil, draft)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	require.Equal(t, 1, before.PlanChange.MatchingSchedules)
+	preview := func(want int, delta int64) {
+		t.Helper()
+		out, err := budget.PreviewCoverage(ctx, policy, draft)
+		require.NoError(t, err)
+		require.Equal(t, want, out.PlanChange.MatchingSchedules)
+		require.Equal(t, delta, out.PlanChange.DeltaMinimumRequestsPerDay)
+		require.Equal(t, "Draft", draft.PelicanConfig.RuleName)
+	}
+	preview(2, 96)
+	draft.PlanID = first
+	preview(1, 0)
+	draft.PelicanConfig.CacheProbe.IntervalsMS = []int{5}
+	preview(0, 0)
+	draft.Enabled = false
+	preview(0, -96)
+}

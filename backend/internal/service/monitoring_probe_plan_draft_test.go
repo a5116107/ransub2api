@@ -139,3 +139,21 @@ func TestMonitoringProbePlanDraftNativeValidationAndIsolation(t *testing.T) {
 	_, err = draft.Plan(at)
 	require.ErrorIs(t, err, ErrMonitoringProbePlanDraft)
 }
+
+func TestMonitoringProbeDraftJudgeRequiresMatchingInventory(t *testing.T) {
+	judge := &QualityJudgeConfig{GroupID: 11, ModelID: "grader"}
+	cfg := &PelicanTestConfig{QuestionKind: "candy", Quality: &QualityPolicy{Judge: judge}}
+	target := MonitoringProbeCoveragePlan{Plan: ScheduledTestPlan{Enabled: true, AccountID: 1, PelicanConfig: cfg}}
+	require.Equal(t, "incomplete", target.DraftJudgeWarning())
+	pool := &MonitoringProbeCoveragePool{ID: 11, Group: &Group{ID: 11, Status: StatusActive}, Accounts: []Account{{ID: 1}}}
+	target.JudgeGroup = pool
+	require.Equal(t, "incomplete", target.DraftJudgeWarning())
+	pool.Complete = true
+	require.Equal(t, "no_other_account", target.DraftJudgeWarning())
+	pool.Group.ID = 12
+	require.Equal(t, "incomplete", target.DraftJudgeWarning())
+	pool.Group = nil
+	require.Equal(t, "judge_group_unavailable", target.DraftJudgeWarning())
+	cfg.QuestionKind = OpenAICodexStateProbeQuestionKind
+	require.Empty(t, target.DraftJudgeWarning(), "a self-evaluated probe does not call the group")
+}
