@@ -113,6 +113,7 @@ export default {
     "membership_already_present": "原分组的成员关系已存在，不能将外部设置认领为本规则恢复。",
     "group_missing": "原分组已删除或不存在，自动恢复被拒绝。",
     "account_not_active": "检查时账号不是 active 状态，自动恢复被拒绝。",
+    "scheduling_changed": "检测到人工开关或定时执行记录，已保留当前设置。请在账号管理核对调度开关。",
     "account_expired": "账号有效期条件未满足，未能恢复调度。",
     "model_entry_changed": "模型限制与本规则写入的条目不匹配，保留现有设置。",
     "concurrency_changed": "当前并发与本规则写入的并发不匹配，未覆盖现有并发。",

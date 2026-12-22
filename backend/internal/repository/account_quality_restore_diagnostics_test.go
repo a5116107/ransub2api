@@ -143,8 +143,8 @@ func TestQualityRestoreDiagnosticsIgnoreUnrelatedAccountVersion(t *testing.T) {
 				mock.ExpectExec("INSERT INTO account_groups").WithArgs(plan.AccountID, int64(21), 7, state.Removed[0].CreatedAt, nil, nil).WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectExec("UPDATE accounts SET updated_at").WithArgs(plan.AccountID).WillReturnResult(sqlmock.NewResult(0, 1))
 			} else {
-				mock.ExpectExec("UPDATE accounts SET schedulable=true").WithArgs(plan.AccountID).WillReturnResult(sqlmock.NewResult(0, 1))
-				mock.ExpectQuery("SELECT schedulable FROM accounts").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"schedulable"}).AddRow(true))
+				mock.ExpectQuery("SELECT COALESCE.*FROM account_schedulable_timer_audit").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"event"}).AddRow(0))
+				mock.ExpectQuery("UPDATE accounts SET schedulable=true.*RETURNING schedulable").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"schedulable"}).AddRow(true))
 			}
 			mock.ExpectExec("DELETE FROM account_quality_states").WithArgs(plan.ID).WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("INSERT INTO scheduler_outbox").WithArgs(plan.AccountID, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -174,8 +174,8 @@ func TestQualityRestoreDiagnosticsAccountGuards(t *testing.T) {
 			reason := "account_not_active"
 			if status == "active" {
 				reason = "account_expired"
-				mock.ExpectExec("UPDATE accounts SET schedulable=true").WithArgs(plan.AccountID).WillReturnResult(sqlmock.NewResult(0, 0))
-				mock.ExpectQuery("SELECT schedulable FROM accounts").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"schedulable"}).AddRow(false))
+				mock.ExpectQuery("SELECT COALESCE.*FROM account_schedulable_timer_audit").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"event"}).AddRow(0))
+				mock.ExpectQuery("UPDATE accounts SET schedulable=true.*RETURNING schedulable").WithArgs(plan.AccountID).WillReturnRows(sqlmock.NewRows([]string{"schedulable"}))
 			}
 			mock.ExpectRollback()
 			got, err := NewScheduledTestPlanRepository(db).ApplyQualityOutcome(context.Background(), plan, until, "passed")

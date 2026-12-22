@@ -2259,6 +2259,40 @@ describe('quality operations', () => {
     expect(wrapper.text()).not.toContain('judge_no_available_account')
     wrapper.unmount()
   })
+  it('explains why a later scheduling decision took precedence and links to the exact account', async () => {
+    const op = { id: 10, plan_id: 4, account_id: 17, account_name: 'Linked account', status: 'success', error_message: '',
+      quality_action: 'restore_conflict', passed_count: 1, total_count: 1, result_ids: [], pelican_config: {
+        quality: { action: 'disable_scheduling', auto_restore: true },
+        quality_restore_diagnostic: { reason: 'scheduling_changed', disposition: 'manual_required', scope: 'disable_scheduling', ownership_retained: true }
+      } }
+    vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [op as any], next_cursor: 0 })
+    const wrapper = mountView(); await flushPromises()
+    await (wrapper.vm as any).operationDetails(op); await flushPromises()
+    const detail = wrapper.get('[data-testid="quality-restore-diagnostic"]')
+    expect(detail.text()).toContain('qualityOps.restoreReasons.scheduling_changed')
+    expect(wrapper.get('.account-management-link').attributes('href')).toBe('/admin/accounts?account_id=17')
+    expect(detail.text()).not.toContain('qualityOps.restoreDiagnosticNextStep')
+    expect(detail.find('[data-testid="quality-ownership-review"]').exists()).toBe(false)
+    expect(previewQualityOwnership).not.toHaveBeenCalled()
+    expect(scheduledTests.update).not.toHaveBeenCalled()
+    expect(runQualityPlan).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it.each(['remove_groups', 'disable_scheduling', 'isolate_models'])('offers model reconciliation only for supported ownership (%s)', async scope => {
+    const op = { id: 11, plan_id: 4, account_id: 17, account_name: 'Linked account', status: 'success', error_message: '',
+      quality_action: 'restore_conflict', passed_count: 1, total_count: 1, result_ids: [], pelican_config: {
+        quality: { action: scope },
+        quality_restore_diagnostic: { reason: 'account_not_active', disposition: 'manual_required', scope, ownership_retained: true }
+      } }
+    const wrapper = mountView(); await flushPromises()
+    await (wrapper.vm as any).operationDetails(op); await flushPromises()
+    const detail = wrapper.get('[data-testid="quality-restore-diagnostic"]')
+    expect(detail.find('[data-testid="quality-ownership-review"]').exists()).toBe(scope === 'isolate_models')
+    expect(vi.mocked(previewQualityOwnership).mock.calls).toEqual(scope === 'isolate_models' ? [[op.plan_id]] : [])
+    expect(restoreQualityOwnership).not.toHaveBeenCalled()
+    expect(removeQualityOwnedModel).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
   it('shows one operation row per round and loads response bodies only on demand', async () => {
     const operation = { id: 10, plan_id: 4, account_id: 1, account_name: 'Test account', status: 'success', error_message: '', quality_action: 'restored', passed_count: 2, total_count: 2, result_ids: [10, 9], pelican_config: { quality: { action: 'remove_groups', remove_group_ids: [21] } } }
     vi.mocked(listQualityOperations).mockResolvedValueOnce({ items: [operation] as any, next_cursor: 10 })

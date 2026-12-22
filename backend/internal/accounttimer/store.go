@@ -366,7 +366,7 @@ func (s *Store) list(ctx context.Context, q taskQuerier, id int64) (Snapshot, er
 	if err != nil {
 		return out, err
 	}
-	rows, err = q.QueryContext(ctx, `SELECT action,version,actor_id,execute_at,timezone,actual_at,result,reason,recurrence,daily_time FROM account_schedulable_timer_audit WHERE account_id=$1 ORDER BY id DESC LIMIT 20`, id)
+	rows, err = q.QueryContext(ctx, `SELECT action,version,actor_id,execute_at,timezone,actual_at,result,reason,recurrence,daily_time FROM account_schedulable_timer_audit WHERE account_id=$1 AND result<>'manual' ORDER BY id DESC LIMIT 20`, id)
 	if err != nil {
 		return out, err
 	}
@@ -563,6 +563,8 @@ type Executor interface {
 
 // CancelPending must run AFTER locking the account and INSIDE the account update
 // transaction. Only explicit administrator schedulable edits set this context.
+// Record the override even when no timer was pending and the value is unchanged.
+// A manual marker is not a scheduled task and stays out of timer history.
 func CancelPending(ctx context.Context, exec Executor, id int64, now time.Time) error {
 	actor := ManualActor(ctx)
 	if actor <= 0 {
@@ -575,8 +577,20 @@ func CancelPending(ctx context.Context, exec Executor, id int64, now time.Time) 
  UPDATE account_schedulable_timers SET status='cancelled',version=version+1,actual_at=$3,reason='manual_override'
  WHERE account_id=$1 AND status='pending' RETURNING *)
  INSERT INTO account_schedulable_timer_audit (account_id,action,version,actor_id,execute_at,timezone,actual_at,result,reason,recurrence,daily_time)
- SELECT account_id,action,version-1,$2,execute_at,timezone,$3,'cancelled','manual_override',recurrence,daily_time FROM cancelled`, id, actor, now)
+ SELECT account_id,action,version-1,$2::bigint,execute_at,timezone,$3,'cancelled','manual_override',recurrence,daily_time FROM cancelled
+ UNION ALL SELECT $1::bigint,'switch',0,$2,$3,'UTC',$3,'manual','switch_intent','once','' WHERE NOT EXISTS(SELECT FROM cancelled)`, id, actor, now)
 	return err
+}
+
+// LastSwitchEvent is read under the same account row lock as the switch.
+// Audit IDs order operations even across hosts with different clocks. Merely
+// saving, skipping or cancelling a future task does not change this value.
+func LastSwitchEvent(ctx context.Context, tx *sql.Tx, id int64) (int64, error) {
+	var event int64
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT id FROM account_schedulable_timer_audit
+ WHERE account_id=$1 AND (result IN ('manual','executed') OR (result='cancelled' AND reason='manual_override'))
+ ORDER BY id DESC LIMIT 1),0)`, id).Scan(&event)
+	return event, err
 }
 
 // Manual atomically cancels both actions and applies the immediate switch.

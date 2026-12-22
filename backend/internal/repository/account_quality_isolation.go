@@ -98,17 +98,15 @@ func restoreQualityAccountActionForIsolation(ctx context.Context, tx *sql.Tx, pl
 			return fmt.Errorf("无法自动切换模型隔离：原分组已删除或分组归属已被人工修改，请先检查账号分组；本次修改未保存")
 		}
 	case "disable_scheduling":
-		result, err := tx.ExecContext(ctx, `UPDATE accounts SET schedulable=true,updated_at=clock_timestamp()
- WHERE id=$1 AND (expires_at IS NULL OR expires_at>NOW())`, plan.AccountID)
+		reason, err := restoreQualityScheduling(ctx, tx, plan.AccountID, state.SwitchEventID)
 		if err != nil {
 			return err
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
+		if reason == "scheduling_changed" {
+			return service.QualityScopeConflict("调度开关已有新操作，请核对账号后再切换规则。本次未保存。")
 		}
-		if n != 1 {
-			return fmt.Errorf("无法自动切换模型隔离：账号已过期，不能恢复调度；本次修改未保存")
+		if reason != "" {
+			return fmt.Errorf("账号已过期，调度未恢复，本次修改未保存")
 		}
 	default:
 		return fmt.Errorf("unsupported previous quality action: %s", state.Action)

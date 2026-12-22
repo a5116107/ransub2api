@@ -113,6 +113,7 @@ export default {
     "membership_already_present": "An original membership already exists; an external setting cannot be claimed as this rule's restore.",
     "group_missing": "An original group is deleted or missing; automatic restoration was refused.",
     "account_not_active": "The account was not active at the check; automatic restoration was refused.",
+    "scheduling_changed": "A manual switch or timer action was recorded. The current setting was kept. Check scheduling in Accounts.",
     "account_expired": "The account expiry condition prevented scheduling restoration.",
     "model_entry_changed": "A model restriction differs from the entry written by this rule; current settings were preserved.",
     "concurrency_changed": "Current concurrency differs from this rule's applied value; current concurrency was not overwritten.",
